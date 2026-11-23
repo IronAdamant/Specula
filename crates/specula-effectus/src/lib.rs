@@ -1,0 +1,52 @@
+//! Specula Effectus (*effectus*, "an effect; what is brought about"): the library of effects
+//! (docs/design/EFFECTUS.md). A table of named effects (fire, smoke, explosion, sparks and the
+//! rest) that an agent starts from by name and changes by numbers, each composed into what the
+//! engine already plays: a Scintilla effect with its light, a decal, a generated sound recipe, a
+//! suggested camera shake, and the Elementa behaviour it can start (named, not run).
+//!
+//! - [`table`]: the entries, their arguments (unit, default, range), colour roles, kinds and
+//!   aliases; [`find`] and [`nearest`].
+//! - [`args`]: an entry's arguments checked as given.
+//! - [`compose()`]: an entry and its arguments to a [`Composite`]; [`Cost`]: what it costs,
+//!   measured from what was composed, known before anything is spawned.
+//! - [`catalogue`]: the answers an agent reads (the index under 3 KB, rows, one entry).
+//! - [`project`]: a project's own effect files.
+//!
+//! **Presentation, never simulation.** Nothing here decides anything in a world. **Reproducible
+//! anyway:** the same arguments compose the same bytes on every machine (IEEE `+ − × ÷`, `sqrt`
+//! and `specula_core::dmath` only; the crate carries the determinism lints).
+//!
+//! **The eight built-ins are entries.** `fire`, `embers`, `smoke`, `motes`, `trail`, `dust_puff`,
+//! `impact` and `sparks` compose at their default arguments byte for byte the effect Scintilla's
+//! library holds (a test holds it), so every world that plays them sees nothing change.
+
+#![forbid(unsafe_code)]
+
+pub mod args;
+pub mod catalogue;
+pub mod compose;
+pub mod edit;
+mod entries;
+pub mod project;
+pub mod sound;
+pub mod table;
+
+pub use args::{ArgError, Args, Value};
+pub use compose::{compose, cost, BehaviourStart, ComposeError, Composite, Cost, Palette, Sound, SoundPart};
+pub use project::ProjectEffect;
+pub use table::{aliases, args_of, entries, entry, families, find, nearest, Alias, Arg, Entry, Found, Kind, Parts, Role, Unit};
+
+/// Composes an entry by a word (a name or an alias) with arguments as JSON: the one call most
+/// callers need.
+pub fn compose_word(word: &str, args: Option<&specula_core::Json>, palette: Option<&Palette>) -> Result<Composite, ComposeError> {
+    let found = find(word).map_err(|near| ComposeError {
+        code: "unknown_effect".into(),
+        field: "effect".into(),
+        message: format!("no entry named '{word}'{}", if near.is_empty() { String::new() } else { format!(" (nearest: {})", near.join(", ")) }),
+    })?;
+    let a = Args::parse(&found, args).map_err(|e| ComposeError { code: e.code.into(), field: e.field.clone(), message: e.to_string() })?;
+    compose(&found, &a, palette)
+}
+
+#[cfg(test)]
+mod tests;

@@ -1,0 +1,414 @@
+//! An entry and its arguments composed into everything one play of it needs (a Scintilla effect
+//! with its light, a decal, a sound recipe, a suggested shake, a behaviour named), and what that
+//! costs, measured from what was composed.
+
+use crate::args::{hex, hex_of, Args, Value};
+use crate::edit::{self, Notes};
+use crate::table::{Found, Kind};
+use specula_core::Json;
+use specula_scintilla::check::{self, particle_px, Limits};
+use specula_scintilla::{eval, DecalSpec, Effect, Params};
+
+/// What an entry's own code is given: the arguments and each role's colour, resolved.
+pub struct Ctx<'a> {
+    pub args: &'a Args,
+    /// `(role, #rrggbb)`, in the entry's order.
+    pub roles: Vec<(&'static str, String)>,
+}
+
+impl Ctx<'_> {
+    /// A role's colour as `#rrggbb`.
+    pub fn role(&self, name: &str) -> &str {
+        self.roles.iter().find(|r| r.0 == name).map_or("#ffffff", |r| r.1.as_str())
+    }
+}
+
+/// What an entry's own code makes: the effect's JSON with its own arguments applied, at its
+/// natural size (the common arguments are applied after), and its other parts.
+pub struct Made {
+    pub effect: Json,
+    pub decal: Option<DecalSpec>,
+    /// A sound recipe (JSON as `specula-audio` reads it), at size 1.
+    pub sound: Option<Box<dyn Fn(f64) -> Json>>,
+    pub shake: Option<f32>,
+    pub notes: Notes,
+}
+
+impl Made {
+    pub fn of(effect: Json) -> Made {
+        Made { effect, decal: None, sound: None, shake: None, notes: Notes::default() }
+    }
+}
+
+/// An entry's sound, as composed.
+#[derive(Clone, Debug, PartialEq)]
+pub enum SoundPart {
+    /// A recipe generated from the arguments.
+    Recipe(Json),
+    /// A project's own recipe by name (a project effect file's `sound`).
+    Named(String),
+}
+
+/// The sound of one play: what, and the gain it plays at (the `volume` argument).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Sound {
+    pub part: SoundPart,
+    pub gain_db: f32,
+    pub looping: bool,
+}
+
+/// An Elementa behaviour, named with its numbers: **not run** (Elementa is stage 5 and 6). An
+/// entry names one only when its caller asked for it (`spread`, `blast`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct BehaviourStart {
+    pub name: &'static str,
+    pub args: Vec<(&'static str, f64)>,
+}
+
+/// Everything one play of an entry needs: data the engine already takes.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Composite {
+    /// The word it was asked by and the entry it is.
+    pub name: &'static str,
+    pub entry: &'static str,
+    pub kind: Kind,
+    /// Particles and the light, validated by `Effect::parse` (photosensitivity included).
+    pub effect: Effect,
+    pub decal: Option<DecalSpec>,
+    pub sound: Option<Sound>,
+    /// Metres of camera shake it would suggest: data only (the camera is the game's).
+    pub shake: Option<f32>,
+    pub behaviour: Option<BehaviourStart>,
+    /// Mixed into the instance's seed (0: as the component's params say).
+    pub seed: u32,
+    /// What was held at a limit, and what this stage does not do yet.
+    pub notes: Vec<String>,
+}
+
+impl Composite {
+    /// Seconds after the start when every part has ended (`None`: a loop that plays until
+    /// removed): its particles and light, its sound and its decal.
+    pub fn ends_after(&self) -> Option<f32> {
+        let mut end = self.effect.finished_after()?;
+        if let Some(l) = &self.effect.light {
+            end = end.max(l.duration.unwrap_or(0.0));
+        }
+        if let Some(s) = &self.sound {
+            if s.looping {
+                return None;
+            }
+            if let SoundPart::Recipe(r) = &s.part {
+                end = end.max(r.get("duration").and_then(Json::as_f64).unwrap_or(0.0) as f32);
+            }
+        }
+        if let Some(d) = &self.decal {
+            end = end.max(d.life? + d.fade_in);
+        }
+        Some(end)
+    }
+}
+
+/// Why an entry could not be composed (a fault of the entry, or a project file's effect).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ComposeError {
+    pub code: String,
+    pub field: String,
+    pub message: String,
+}
+
+impl std::fmt::Display for ComposeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "'{}': {} ({})", self.field, self.message, self.code)
+    }
+}
+
+/// A project's colours by name (`style.json`'s `palette`), and its optional `effects` section
+/// naming which palette colour each family's role takes (`{"magic": {"core": "rune_glow"}}`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Palette {
+    pub colours: Vec<(String, [f32; 3])>,
+    /// `(family, role, palette colour's name)`.
+    pub roles: Vec<(String, String, String)>,
+}
+
+/// Palette colours read at most.
+pub const MAX_PALETTE: usize = 256;
+
+impl Palette {
+    /// From a `style.json` (only `palette` and `effects` are read; anything else is ignored).
+    pub fn from_style(style: &Json) -> Palette {
+        let mut p = Palette::default();
+        if let Some(o) = style.get("palette").and_then(Json::as_object) {
+            for (k, v) in o.iter().take(MAX_PALETTE) {
+                if let Some(c) = crate::args::colour(v) {
+                    p.colours.push((k.clone(), c));
+                }
+            }
+        }
+        if let Some(o) = style.get("effects").and_then(Json::as_object) {
+            for (family, map) in o.iter().take(64) {
+                for (role, name) in map.as_object().unwrap_or(&[]).iter().take(16) {
+                    if let Some(n) = name.as_str() {
+                        p.roles.push((family.clone(), role.clone(), n.to_owned()));
+                    }
+                }
+            }
+        }
+        p
+    }
+
+    fn named(&self, name: &str) -> Option<[f32; 3]> {
+        self.colours.iter().find(|c| c.0 == name).map(|c| c.1)
+    }
+
+    /// A family's role: the `effects` section's colour, else the palette's `<family>_<role>`.
+    pub fn role(&self, family: &str, role: &str) -> Option<[f32; 3]> {
+        if let Some((_, _, n)) = self.roles.iter().find(|r| r.0 == family && r.1 == role) {
+            if let Some(c) = self.named(n) {
+                return Some(c);
+            }
+        }
+        self.named(&format!("{family}_{role}"))
+    }
+}
+
+/// Composes `found` with `args` (from [`Args::parse`]), colours by `palette` where the call gave
+/// none.
+pub fn compose(found: &Found, args: &Args, palette: Option<&Palette>) -> Result<Composite, ComposeError> {
+    let entry = found.entry;
+    // Colours: given in the call, else the project's palette, else the entry's own.
+    let roles: Vec<(&'static str, String)> = entry
+        .roles
+        .iter()
+        .map(|r| {
+            let given = args.given(r.name).then(|| args.get(r.name)).flatten();
+            let c = match given {
+                Some(Value::Colour(c)) => Some(c),
+                _ => palette.and_then(|p| p.role(entry.family, r.name)),
+            };
+            let default = hex(r.default).expect("a role's default is #rrggbb");
+            (r.name, match c {
+                Some(c) if c != default => hex_of(c),
+                _ => r.default.to_owned(),
+            })
+        })
+        .collect();
+    let ctx = Ctx { args, roles };
+    let mut made = (entry.make)(&ctx);
+    let mut notes = std::mem::take(&mut made.notes);
+    let mut json = made.effect;
+    for r in entry.roles {
+        let to = ctx.role(r.name);
+        if to != r.default {
+            edit::recolour(&mut json, r.default, to);
+        }
+    }
+    let size = args.changed("size");
+    if let Some(s) = size {
+        edit::froude(&mut json, s, &mut notes);
+    }
+    if let Some(k) = args.changed("intensity") {
+        edit::intensity(&mut json, k, &mut notes);
+    }
+    if entry.parts.light && !args.flag("light") {
+        edit::remove(&mut json, "light");
+    }
+    if entry.kind == Kind::Loop {
+        if let Some(d) = args.opt("duration") {
+            edit::duration(&mut json, d);
+        }
+    }
+    if args.flag("plane") {
+        edit::plane(&mut json);
+        notes.add("2D variant: no soft edges and ground discs become lines; particles still move along Z until stage 3 (E7), and a decal is drawn only in 3D");
+    }
+    let effect = parse_within_flash_rule(json, &mut notes)?;
+    let scale = size.unwrap_or(1.0);
+    let decal = made.decal.map(|mut d| {
+        if scale != 1.0 {
+            for x in d.size.iter_mut() {
+                *x = (*x * scale as f32).clamp(0.01, 1000.0);
+            }
+        }
+        d
+    });
+    let sound = match (made.sound, entry.parts.sound && args.flag("sound")) {
+        (Some(f), true) => {
+            let recipe = f(scale);
+            let looping = recipe.get("loop").is_some();
+            Some(Sound { part: SoundPart::Recipe(recipe), gain_db: args.num("volume") as f32, looping })
+        }
+        _ => None,
+    };
+    let behaviour = entry.behaviour.filter(|b| args.flag(b.arg)).map(|b| BehaviourStart {
+        name: b.name,
+        args: entry.args.iter().filter(|a| matches!(a.default, crate::table::Default::Num(_))).map(|a| (a.name, args.num(a.name) * if a.unit == crate::table::Unit::Metres { scale } else { 1.0 })).collect(),
+    });
+    Ok(Composite {
+        name: found.name(),
+        entry: entry.name,
+        kind: entry.kind,
+        effect,
+        decal,
+        sound,
+        shake: made.shake.map(|s| s * scale.sqrt() as f32),
+        behaviour,
+        seed: args.num("seed") as u32,
+        notes: notes.0,
+    })
+}
+
+/// Steps a composition takes against flashing before it gives up.
+pub const FLASH_STEPS: usize = 16;
+
+/// Parses the composed effect; where Scintilla refuses it for flashing more than three times a
+/// second (WCAG 2.3.1), the entry is built to the rule instead of refused, a step at a time on
+/// what the refusal names: the particles fade in rather than appear at once; saturated red is
+/// moved towards grey (red flashes) or the particles and light are dimmed (brightening and
+/// darkening); a longer fade; and last, a part that still flashes is left out. The composite
+/// says what was done. No arguments an agent can give make an entry that flashes
+/// (docs/design/EFFECTUS.md, "Budgets and safety").
+fn parse_within_flash_rule(mut json: Json, notes: &mut Notes) -> Result<Effect, ComposeError> {
+    let mut done: Vec<&str> = Vec::new();
+    for step in 0..=FLASH_STEPS {
+        match Effect::parse(&json) {
+            Ok(e) => {
+                if !done.is_empty() {
+                    done.dedup();
+                    notes.add(format!("{} to stay within 3 flashes a second", done.join(", then ")));
+                }
+                return Ok(e);
+            }
+            Err(e) if e.code == "photosensitive" && step < FLASH_STEPS => {
+                let red = e.message.starts_with("red");
+                match step {
+                    0 => {
+                        edit::soften(&mut json, &e.field, 0.15);
+                        done.push("faded in");
+                    }
+                    4 => {
+                        edit::soften(&mut json, &e.field, 0.4);
+                        done.push("faded in longer");
+                    }
+                    _ if step >= 9 && edit::drop_named(&mut json, &e.field) => done.push("a part left out"),
+                    _ if red => {
+                        edit::desaturate(&mut json, &e.field, 0.5);
+                        done.push("its reds greyed");
+                    }
+                    _ => {
+                        edit::dim(&mut json, &e.field, 0.5);
+                        done.push("dimmed");
+                    }
+                }
+            }
+            Err(e) => return Err(ComposeError { code: e.code.to_owned(), field: e.field.clone(), message: e.message }),
+        }
+    }
+    unreachable!("the loop returns at its last step")
+}
+
+/// What one play costs, known before it is spawned (docs/design/EFFECTUS.md, "Counted before it
+/// is built"): measured from the composed effect, by the same functions `vfx_check` and the
+/// frame's budget use.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Cost {
+    /// Most particles alive at once (`Effect::peak`).
+    pub particles: f32,
+    /// CPU work at that peak (`work_per_particle` × each emitter's peak).
+    pub work: f32,
+    /// Screens of particle pixels at the reference view ([`Cost::view_m`] away, 1280 × 720,
+    /// 50°), as `vfx_check`'s `overdraw` counts them.
+    pub fill: f32,
+    /// The reference view's distance: 8 m, or farther for a large effect (two and a half times
+    /// its reach), so that it is seen whole.
+    pub view_m: f32,
+    pub lights: u32,
+    pub decals: u32,
+    /// Draw calls added: 0 (every particle joins the one instanced draw).
+    pub draw_calls: u32,
+    /// Decal batches added (0 or 1).
+    pub decal_batches: u32,
+    /// Seconds of sound (0: none).
+    pub sound_s: f32,
+    pub looping_sound: bool,
+    /// Flashes in the worst second (one instance at 3 m; at most 3).
+    pub flash_hz: f32,
+    /// Seconds until every part has ended (`None`: plays until removed).
+    pub ends_s: Option<f32>,
+    /// How far particles travel from the emitter (m).
+    pub reach_m: f32,
+}
+
+/// The reference view's distance for an effect of this reach.
+pub fn view_distance(reach: f32) -> f32 {
+    (2.5 * reach).max(8.0)
+}
+
+impl Cost {
+    pub fn of(c: &Composite) -> Cost {
+        let e = &c.effect;
+        let reach = e.reach();
+        let view_m = view_distance(reach);
+        let limits = Limits { view_distance: view_m, ..Limits::default() };
+        let screen = (limits.width * limits.height) as f32;
+        let ppm = particle_px(1.0, view_m, limits.fov_y_deg, limits.height);
+        let fill: f32 = e.emitters.iter().map(|m| m.fill_area(1.0) * ppm * ppm).sum::<f32>() / screen;
+        let sound_s = match &c.sound {
+            Some(Sound { part: SoundPart::Recipe(r), .. }) => r.get("duration").and_then(Json::as_f64).unwrap_or(0.0) as f32,
+            _ => 0.0,
+        };
+        Cost {
+            particles: e.peak(),
+            work: e.emitters.iter().map(|m| m.peak() * eval::work_per_particle(m)).sum(),
+            fill,
+            view_m,
+            lights: u32::from(e.light.is_some()),
+            decals: u32::from(c.decal.is_some()),
+            draw_calls: 0,
+            decal_batches: u32::from(c.decal.is_some()),
+            sound_s,
+            looping_sound: c.sound.as_ref().is_some_and(|s| s.looping),
+            flash_hz: specula_scintilla::flash::flash(e, &Params::default()).hz,
+            ends_s: c.ends_after(),
+            reach_m: reach,
+        }
+    }
+
+    /// The reference view `vfx_check` would use for this cost's `fill`.
+    pub fn limits(&self) -> Limits {
+        Limits { view_distance: self.view_m, ..Limits::default() }
+    }
+
+    pub fn to_json(&self) -> Json {
+        let r = |x: f32, p: f64| Json::from(specula_core::dmath::round_f64(f64::from(x) * p) / p);
+        let mut f = vec![
+            ("particles", r(self.particles, 1.0)),
+            ("work", r(self.work, 1.0)),
+            ("fill_screens", r(self.fill, 1000.0)),
+            ("view_m", r(self.view_m, 10.0)),
+            ("lights", Json::from(self.lights)),
+            ("decals", Json::from(self.decals)),
+            ("draw_calls", Json::from(self.draw_calls)),
+            ("flash_hz", r(self.flash_hz, 100.0)),
+            ("reach_m", r(self.reach_m, 100.0)),
+        ];
+        if self.sound_s > 0.0 {
+            f.push(("sound_s", r(self.sound_s, 100.0)));
+            if self.looping_sound {
+                f.push(("sound_loops", Json::from(true)));
+            }
+        }
+        f.push(("ends_s", self.ends_s.map_or(Json::Null, |e| r(e, 100.0))));
+        Json::obj(f)
+    }
+}
+
+/// [`compose`] then [`Cost::of`].
+pub fn cost(found: &Found, args: &Args, palette: Option<&Palette>) -> Result<Cost, ComposeError> {
+    compose(found, args, palette).map(|c| Cost::of(&c))
+}
+
+/// The checks `vfx_check` runs, at the cost's reference view (used by the tests and the tools).
+pub fn checks(c: &Composite, cost: &Cost) -> Vec<check::Check> {
+    check::check(&c.effect, &Params::default(), &cost.limits(), None)
+}

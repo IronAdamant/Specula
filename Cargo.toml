@@ -41,6 +41,7 @@ members = [
     "games/quaestio",
     "games/exemplum",
     "tools/examen",
+    "crates/specula-effectus",
 ]
 
 # Lints every member inherits (`[lints] workspace = true` in its Cargo.toml; crates/specula/tests/
@@ -146,6 +147,8 @@ opt-level = 3
 [profile.dev.package.specula-tempus]
 opt-level = 2
 [profile.dev.package.specula-formae]
+opt-level = 2
+[profile.dev.package.specula-effectus]
 opt-level = 2
 [profile.dev.package.specula]
 opt-level = 2

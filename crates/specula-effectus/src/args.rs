@@ -1,0 +1,221 @@
+//! An entry's arguments as given: checked against the entry (names, types, ranges, whole
+//! numbers), with every one the caller left out at its default.
+
+use crate::table::{args_of, Arg, Default, Found, Unit};
+use specula_core::Json;
+
+/// Arguments one call may give.
+pub const MAX_ARGS: usize = 32;
+
+/// One argument's value.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Value {
+    Num(f64),
+    Bool(bool),
+    /// sRGB, 0..1.
+    Colour([f32; 3]),
+    /// Not set (a loop's `duration`).
+    None,
+}
+
+/// Why arguments were refused: structured, with the argument it is about.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ArgError {
+    /// `unknown_arg`, `bad_type`, `out_of_range`, `not_integer`, `too_many`.
+    pub code: &'static str,
+    /// The argument (`args.radius`), or `args`.
+    pub field: String,
+    pub message: String,
+    /// For an unknown argument: the entry's argument names.
+    pub allowed: Option<String>,
+}
+
+impl std::fmt::Display for ArgError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "'{}': {}", self.field, self.message)?;
+        if let Some(a) = &self.allowed {
+            write!(f, " (allowed: {a})")?;
+        }
+        Ok(())
+    }
+}
+
+/// Every argument of one entry, resolved (given, set by the alias, or default).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Args {
+    pub(crate) values: Vec<(Arg, Value, bool)>,
+}
+
+impl Args {
+    /// Every argument at its default (an alias's numbers set).
+    pub fn defaults(found: &Found) -> Args {
+        let mut values: Vec<(Arg, Value, bool)> = args_of(found.entry)
+            .into_iter()
+            .map(|a| {
+                let v = match a.default {
+                    Default::Num(n) => Value::Num(n),
+                    Default::Bool(b) => Value::Bool(b),
+                    Default::Colour(c) => Value::Colour(hex(c).expect("a role's default is #rrggbb")),
+                    Default::None => Value::None,
+                };
+                (a, v, false)
+            })
+            .collect();
+        if let Some(al) = found.alias {
+            for (name, x) in al.sets {
+                if let Some(slot) = values.iter_mut().find(|s| s.0.name == *name) {
+                    slot.1 = Value::Num(*x);
+                    slot.2 = true;
+                }
+            }
+        }
+        Args { values }
+    }
+
+    /// The arguments `v` gives (an object, or null for none) over the defaults.
+    pub fn parse(found: &Found, v: Option<&Json>) -> Result<Args, ArgError> {
+        let mut args = Args::defaults(found);
+        let Some(v) = v.filter(|v| !v.is_null()) else { return Ok(args) };
+        let o = v.as_object().ok_or_else(|| ArgError { code: "bad_type", field: "args".into(), message: "'args' must be an object of the entry's arguments: {name: value}".into(), allowed: None })?;
+        if o.len() > MAX_ARGS {
+            return Err(ArgError { code: "too_many", field: "args".into(), message: format!("{} arguments; at most {MAX_ARGS}", o.len()), allowed: None });
+        }
+        for (k, x) in o {
+            args.set(found, k, x)?;
+        }
+        Ok(args)
+    }
+
+    /// Sets one argument from JSON (checked).
+    pub fn set(&mut self, found: &Found, name: &str, x: &Json) -> Result<(), ArgError> {
+        let field = format!("args.{}", name.chars().take(64).collect::<String>());
+        let Some(slot) = self.values.iter_mut().find(|s| s.0.name == name) else {
+            let names: Vec<&str> = self.values.iter().map(|s| s.0.name).collect();
+            return Err(ArgError { code: "unknown_arg", field, message: format!("'{}' takes no argument '{name}'", found.entry.name), allowed: Some(names.join(", ")) });
+        };
+        let a = slot.0;
+        let value = match a.unit {
+            Unit::Bool => Value::Bool(x.as_bool().ok_or_else(|| ArgError { code: "bad_type", field: field.clone(), message: "must be true or false".into(), allowed: None })?),
+            Unit::Colour => Value::Colour(colour(x).ok_or_else(|| ArgError { code: "bad_type", field: field.clone(), message: "must be an sRGB colour: \"#rrggbb\" or [r, g, b] from 0 to 1".into(), allowed: None })?),
+            _ => {
+                if x.is_null() && a.default == Default::None {
+                    Value::None
+                } else {
+                    let n = x.as_f64().filter(|n| n.is_finite()).ok_or_else(|| ArgError { code: "bad_type", field: field.clone(), message: format!("must be a number ({})", a.unit.name()), allowed: None })?;
+                    if !(a.min..=a.max).contains(&n) {
+                        return Err(ArgError { code: "out_of_range", field, message: format!("{n} is outside {}..{} {}", a.min, a.max, a.unit.name()), allowed: Some(format!("{}..={}", a.min, a.max)) });
+                    }
+                    if a.integer && specula_core::dmath::fract_f64(n) != 0.0 {
+                        return Err(ArgError { code: "not_integer", field, message: format!("{n} must be a whole number"), allowed: None });
+                    }
+                    Value::Num(n)
+                }
+            }
+        };
+        slot.1 = value;
+        slot.2 = true;
+        Ok(())
+    }
+
+    /// A number (a missing name or a non-number is a fault of the entry's own code).
+    pub fn num(&self, name: &str) -> f64 {
+        match self.get(name) {
+            Some(Value::Num(n)) => n,
+            other => panic!("argument {name} is not a number here ({other:?})"),
+        }
+    }
+
+    /// A number only when it is not the argument's default (`None` at the default: the
+    /// composition then leaves that part of the natural look exactly as it is).
+    pub fn changed(&self, name: &str) -> Option<f64> {
+        let (a, v, _) = self.values.iter().find(|s| s.0.name == name)?;
+        match (*v, a.default) {
+            (Value::Num(n), Default::Num(d)) if n.to_bits() != d.to_bits() => Some(n),
+            (Value::Num(n), Default::None) => Some(n),
+            _ => None,
+        }
+    }
+
+    pub fn flag(&self, name: &str) -> bool {
+        matches!(self.get(name), Some(Value::Bool(true)))
+    }
+
+    /// The optional number (a loop's `duration`).
+    pub fn opt(&self, name: &str) -> Option<f64> {
+        match self.get(name) {
+            Some(Value::Num(n)) => Some(n),
+            _ => None,
+        }
+    }
+
+    pub fn get(&self, name: &str) -> Option<Value> {
+        self.values.iter().find(|s| s.0.name == name).map(|s| s.1)
+    }
+
+    /// Whether the caller (or the alias) gave this argument.
+    pub fn given(&self, name: &str) -> bool {
+        self.values.iter().any(|s| s.0.name == name && s.2)
+    }
+
+    /// Every argument and its value, in the catalogue's order.
+    pub fn iter(&self) -> impl Iterator<Item = (&Arg, &Value)> {
+        self.values.iter().map(|s| (&s.0, &s.1))
+    }
+
+    /// The arguments given (and set by an alias), canonical: in the entry's order, numbers as
+    /// numbers, colours as `#rrggbb` when that reads back exactly.
+    pub fn given_json(&self) -> Json {
+        Json::obj(self.values.iter().filter(|s| s.2).map(|(a, v, _)| (a.name, value_json(v))))
+    }
+
+    /// Every argument and its value.
+    pub fn to_json(&self) -> Json {
+        Json::obj(self.values.iter().map(|(a, v, _)| (a.name, value_json(v))))
+    }
+}
+
+pub(crate) fn value_json(v: &Value) -> Json {
+    match v {
+        Value::Num(n) => Json::from(*n),
+        Value::Bool(b) => Json::from(*b),
+        Value::Colour(c) => {
+            let h = hex_of(*c);
+            if hex(&h) == Some(*c) {
+                Json::from(h)
+            } else {
+                Json::arr(c.map(Json::from))
+            }
+        }
+        Value::None => Json::Null,
+    }
+}
+
+/// `#rrggbb` to sRGB 0..1 (as Scintilla reads it: each byte / 255).
+pub fn hex(s: &str) -> Option<[f32; 3]> {
+    let h = s.strip_prefix('#')?;
+    if h.len() != 6 || !h.is_ascii() {
+        return None;
+    }
+    let byte = |i: usize| u8::from_str_radix(&h[i..i + 2], 16).ok().map(|b| b as f32 / 255.0);
+    Some([byte(0)?, byte(2)?, byte(4)?])
+}
+
+/// sRGB 0..1 to `#rrggbb`, nearest byte.
+pub fn hex_of(c: [f32; 3]) -> String {
+    let b = |x: f32| (x.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+    format!("#{:02x}{:02x}{:02x}", b(c[0]), b(c[1]), b(c[2]))
+}
+
+/// `"#rrggbb"` or `[r, g, b]` (0..1).
+pub fn colour(x: &Json) -> Option<[f32; 3]> {
+    if let Some(s) = x.as_str() {
+        return hex(s);
+    }
+    match x.as_array() {
+        Some([r, g, b]) => {
+            let c = |v: &Json| v.as_f64().filter(|v| (0.0..=1.0).contains(v)).map(|v| v as f32);
+            Some([c(r)?, c(g)?, c(b)?])
+        }
+        _ => None,
+    }
+}

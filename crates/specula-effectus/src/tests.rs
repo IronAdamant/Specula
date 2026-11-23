@@ -1,0 +1,443 @@
+//! The whole-table tests (docs/design/EFFECTUS.md, "How an entry is verified"): every entry is
+//! tested by being in the table.
+
+use crate::catalogue::{self, MAX_ANSWER_BYTES, MAX_INDEX_BYTES, MAX_ROWS_BYTES, MAX_SHORT_BYTES};
+use crate::compose::{compose, Cost, Palette, SoundPart};
+use crate::table::{aliases, args_of, entries, find, nearest, Default, Entry, Found, Kind, Unit};
+use crate::{Args, ProjectEffect};
+use specula_core::rng::Rng;
+use specula_core::Json;
+use specula_scintilla::check::Limits;
+use specula_scintilla::eval::{self, EmitterPlan, EvalStats, Instance, Placement};
+use specula_scintilla::{library, Params};
+
+fn found(e: &'static Entry) -> Found {
+    Found { entry: e, alias: None }
+}
+
+/// The numeric arguments whose corners are drawn: the entry's own numbers, `size`, `intensity`
+/// and a loop's `duration` (sound, volume and seed change no particle).
+fn corner_args(e: &Entry) -> Vec<crate::table::Arg> {
+    args_of(e).into_iter().filter(|a| !matches!(a.unit, Unit::Bool | Unit::Colour) && !matches!(a.name, "seed" | "volume")).collect()
+}
+
+/// Every corner of the numeric arguments (and with `duration` left out), with `plane` off and on.
+fn corners(e: &'static Entry) -> Vec<Args> {
+    let f = found(e);
+    let nums = corner_args(e);
+    let mut out = Vec::new();
+    for bits in 0u32..(1 << nums.len()) {
+        for plane in [false, true] {
+            let mut a = Args::defaults(&f);
+            for (i, n) in nums.iter().enumerate() {
+                let v = if bits >> i & 1 == 1 { n.max } else { n.min };
+                a.set(&f, n.name, &Json::from(v)).unwrap();
+            }
+            a.set(&f, "plane", &Json::from(plane)).unwrap();
+            out.push(a);
+        }
+    }
+    out
+}
+
+/// Arguments drawn inside the box (32 per entry, seeded), with booleans drawn too.
+fn inside(e: &'static Entry, n: usize) -> Vec<Args> {
+    let f = found(e);
+    let mut rng = Rng::named(7, e.name);
+    (0..n)
+        .map(|_| {
+            let mut a = Args::defaults(&f);
+            for arg in args_of(e) {
+                let v = match arg.unit {
+                    Unit::Bool => Json::from(rng.chance(0.5)),
+                    Unit::Colour => Json::from(crate::args::hex_of([rng.f32(), rng.f32(), rng.f32()])),
+                    _ if arg.default == Default::None && rng.chance(0.5) => continue,
+                    _ => {
+                        let x = arg.min + (arg.max - arg.min) * f64::from(rng.f32());
+                        Json::from(if arg.integer { specula_core::dmath::round_f64(x) } else { x })
+                    }
+                };
+                a.set(&f, arg.name, &v).unwrap();
+            }
+            a
+        })
+        .collect()
+}
+
+/// Every role at one colour.
+fn coloured(e: &'static Entry, base: &Args, hex: &str) -> Args {
+    let f = found(e);
+    let mut a = base.clone();
+    for r in e.roles {
+        a.set(&f, r.name, &Json::from(hex)).unwrap();
+    }
+    a
+}
+
+/// Composes and holds everything the design guarantees of one composition.
+fn holds(e: &'static Entry, a: &Args, what: &str) -> Cost {
+    let f = found(e);
+    let c = compose(&f, a, None).unwrap_or_else(|err| panic!("{} {what} {}: {err}", e.name, a.given_json()));
+    let back = specula_scintilla::Effect::parse(&c.effect.to_json()).unwrap_or_else(|err| panic!("{} {what}: round trip {err}", e.name));
+    assert_eq!(back, c.effect, "{} {what}: the effect reads back the same", e.name);
+    let cost = Cost::of(&c);
+    let checks = crate::compose::checks(&c, &cost);
+    let get = |n: &str| checks.iter().find(|x| x.check == n).unwrap_or_else(|| panic!("check {n}"));
+    let limits = Limits::default();
+    assert_eq!(get("peak_particles").value, f64::from(cost.particles), "{} {what}: cost.particles is vfx_check's peak", e.name);
+    assert_eq!(get("overdraw").value, f64::from(cost.fill), "{} {what}: cost.fill is vfx_check's overdraw at the reference view", e.name);
+    assert_eq!(get("flash_rate").value, f64::from(cost.flash_hz), "{} {what}: cost.flash_hz is vfx_check's flash rate", e.name);
+    assert!(cost.particles <= limits.max_per_effect, "{} {what} {}: {} particles at its peak, over {}", e.name, a.given_json(), cost.particles, limits.max_per_effect);
+    assert!(cost.fill <= limits.fill_cap, "{} {what} {}: {} screens of fill at {} m, over {}", e.name, a.given_json(), cost.fill, cost.view_m, limits.fill_cap);
+    assert!(cost.flash_hz <= 3.0, "{} {what} {}: flashes {} a second", e.name, a.given_json(), cost.flash_hz);
+    let errors: Vec<_> = checks.iter().filter(|x| !x.ok && x.severity == "error").collect();
+    assert!(errors.is_empty(), "{} {what} {}: {errors:?}", e.name, a.given_json());
+    assert_eq!(cost.lights, u32::from(c.effect.light.is_some()));
+    assert_eq!(cost.decals, u32::from(c.decal.is_some()));
+    assert_eq!(cost.draw_calls, 0);
+    if e.kind == Kind::Oneshot {
+        assert!(cost.ends_s.is_some(), "{} {what}: a one-shot ends", e.name);
+    }
+    cost
+}
+
+#[test]
+fn every_entry_holds_at_its_defaults_and_every_corner() {
+    let mut n = 0;
+    for e in entries() {
+        holds(e, &Args::defaults(&found(e)), "defaults");
+        for a in corners(e) {
+            holds(e, &a, "corner");
+            n += 1;
+        }
+        // Colours at the extremes: white, saturated red (the red-flash signal), black, at the
+        // defaults and the largest and smallest corners.
+        let cs = corners(e);
+        let picks = [Args::defaults(&found(e)), cs[cs.len() - 2].clone(), cs[0].clone()];
+        for base in &picks {
+            for hex in ["#ffffff", "#ff0000", "#000000"] {
+                holds(e, &coloured(e, base, hex), hex);
+            }
+        }
+        // Every boolean flipped by itself at the defaults and both extreme corners.
+        for base in &picks {
+            for arg in args_of(e).into_iter().filter(|a| a.unit == Unit::Bool) {
+                let mut a = base.clone();
+                a.set(&found(e), arg.name, &Json::from(!a.flag(arg.name))).unwrap();
+                holds(e, &a, arg.name);
+            }
+        }
+    }
+    assert!(n > 100, "{n} corners");
+}
+
+#[test]
+fn every_entry_holds_inside_its_box() {
+    for e in entries() {
+        for a in inside(e, 32) {
+            holds(e, &a, "inside");
+        }
+    }
+}
+
+#[test]
+fn every_alias_names_an_entry_with_numbers_in_range() {
+    for al in aliases() {
+        let f = find(al.name).unwrap_or_else(|_| panic!("{}", al.name));
+        assert_eq!(f.entry.name, al.of);
+        assert!(crate::table::entry(al.name).is_none(), "{}: an alias is not also an entry", al.name);
+        for (k, v) in al.sets {
+            let arg = args_of(f.entry).into_iter().find(|a| a.name == *k).unwrap_or_else(|| panic!("{}: no argument {k}", al.name));
+            assert!((arg.min..=arg.max).contains(v), "{}: {k} = {v}", al.name);
+        }
+        holds(f.entry, &Args::defaults(&f), al.name);
+    }
+    let mut words: Vec<&str> = entries().iter().map(|e| e.name).chain(aliases().iter().map(|a| a.name)).collect();
+    let n = words.len();
+    words.sort();
+    words.dedup();
+    assert_eq!(words.len(), n, "names and aliases are unique");
+}
+
+#[test]
+fn every_argument_is_well_formed() {
+    for e in entries() {
+        let all = args_of(e);
+        for (i, a) in all.iter().enumerate() {
+            assert!(a.name.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'), "{}.{}", e.name, a.name);
+            assert!(all[..i].iter().all(|b| b.name != a.name), "{}.{} twice", e.name, a.name);
+            if let Default::Num(d) = a.default {
+                assert!(a.min <= d && d <= a.max, "{}.{}: default outside its range", e.name, a.name);
+            }
+            if let Default::Colour(c) = a.default {
+                assert!(crate::args::hex(c).is_some(), "{}.{}", e.name, a.name);
+            }
+        }
+        if let Some(b) = e.behaviour {
+            assert!(e.args.iter().any(|a| a.name == b.arg && a.default == Default::Bool(false)), "{}: a behaviour is off unless asked", e.name);
+        }
+        assert!(e.parts.particles);
+        assert!(!e.about.is_empty() && e.about.len() <= 200);
+    }
+}
+
+#[test]
+fn the_eight_built_ins_compose_byte_for_byte() {
+    let mut seen = 0;
+    for (name, effect) in library::builtins() {
+        let e = crate::table::entry(name).unwrap_or_else(|| panic!("built-in {name} is an entry"));
+        assert!(e.builtin);
+        let c = compose(&found(e), &Args::defaults(&found(e)), None).unwrap();
+        assert_eq!(&c.effect, effect.as_ref(), "{name}");
+        assert_eq!(c.effect.to_json().to_string(), effect.to_json().to_string(), "{name}: the same bytes");
+        seen += 1;
+    }
+    assert_eq!(seen, 8);
+    assert_eq!(entries().iter().filter(|e| e.builtin).count(), 8);
+}
+
+/// Sepulcra's palette names its fire colours `fire_core`, `fire_flame`, `fire_ember`, the very
+/// colours of the built-in fire: through its palette, its fire is unchanged.
+#[test]
+fn sepulcras_palette_leaves_its_fire_as_it_was() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../games/sepulcra/assets/style.json");
+    let style = Json::parse(&std::fs::read_to_string(path).expect("Sepulcra's style.json")).unwrap();
+    let pal = Palette::from_style(&style);
+    assert!(pal.role("fire", "core").is_some(), "the palette names fire_core");
+    for (name, effect) in library::builtins() {
+        let e = crate::table::entry(name).unwrap();
+        let c = compose(&found(e), &Args::defaults(&found(e)), Some(&pal)).unwrap();
+        assert_eq!(c.effect.to_json().to_string(), effect.to_json().to_string(), "{name}");
+    }
+    // A palette that differs gives the entry its colour; a call's colour wins over it.
+    let green = Palette { colours: vec![("fire_flame".into(), [0.2, 0.9, 0.3])], roles: vec![] };
+    let fire = find("fire").unwrap();
+    let c = compose(&fire, &Args::defaults(&fire), Some(&green)).unwrap();
+    assert!(c.effect.to_json().to_string().contains("#33e64d"), "{}", c.effect.to_json());
+    let a = Args::parse(&fire, Some(&Json::parse(r##"{"flame": "#0000ff"}"##).unwrap())).unwrap();
+    let c = compose(&fire, &a, Some(&green)).unwrap();
+    assert!(c.effect.to_json().to_string().contains("#0000ff") && !c.effect.to_json().to_string().contains("#33e64d"));
+    // The effects section maps a role to a palette colour of another name.
+    let mapped = Palette { colours: vec![("rune_glow".into(), [0.2, 0.9, 0.3])], roles: vec![("fire".into(), "flame".into(), "rune_glow".into())] };
+    let c = compose(&fire, &Args::defaults(&fire), Some(&mapped)).unwrap();
+    assert!(c.effect.to_json().to_string().contains("#33e64d"));
+}
+
+#[test]
+fn one_shots_end_when_they_say() {
+    for e in entries().iter().filter(|e| e.kind == Kind::Oneshot) {
+        let mut sets = vec![Args::defaults(&found(e))];
+        sets.extend(corners(e).into_iter().step_by(7));
+        for a in sets {
+            let c = compose(&found(e), &a, None).unwrap();
+            let end = c.ends_after().unwrap_or_else(|| panic!("{} ends", e.name));
+            let fx_end = c.effect.finished_after().unwrap();
+            let t = f64::from(fx_end) + 0.01;
+            let inst = Instance { effect: &c.effect, params: Params::default(), seed: 1, start: 0.0, placement: Placement::at([0.0; 3]), track: None, ground: None };
+            let mut out = Vec::new();
+            let mut st = EvalStats::default();
+            eval::evaluate(&inst, t, &[EmitterPlan::default(); 8], 100_000, u64::MAX, &mut out, &mut st);
+            assert_eq!(st.live, 0, "{} {}: particles alive after the end", e.name, a.given_json());
+            if let Some(l) = &c.effect.light {
+                assert_eq!(l.level(f64::from(end) + 0.01, 1), 0.0, "{}: the light is out", e.name);
+            }
+            if let Some(s) = &c.sound {
+                if let SoundPart::Recipe(r) = &s.part {
+                    assert!(r.get("duration").and_then(Json::as_f64).unwrap() as f32 <= end, "{}: the sound ends by the end", e.name);
+                }
+            }
+            if let Some(d) = &c.decal {
+                let mut d = d.clone();
+                d.start = Some(0.0);
+                assert_eq!(d.opacity_at(f64::from(end) + 0.01), 0.0, "{}: the decal is gone", e.name);
+            }
+        }
+    }
+}
+
+#[test]
+fn the_live_count_never_passes_the_predicted_peak() {
+    for e in entries() {
+        let mut sets = vec![Args::defaults(&found(e))];
+        sets.extend(corners(e).into_iter().step_by(5));
+        for a in sets {
+            let c = compose(&found(e), &a, None).unwrap();
+            let peak = c.effect.peak();
+            let span = f64::from(c.effect.finished_after().unwrap_or(3.0 * c.effect.max_lifetime()));
+            for i in 0..16 {
+                let t = span * f64::from(i) / 15.0;
+                for seed in [1, 99] {
+                    let inst = Instance { effect: &c.effect, params: Params::default(), seed, start: 0.0, placement: Placement::at([0.0; 3]), track: None, ground: None };
+                    let mut out = Vec::new();
+                    let mut st = EvalStats::default();
+                    eval::evaluate(&inst, t, &[EmitterPlan::default(); 8], 100_000, u64::MAX, &mut out, &mut st);
+                    // Scintilla's peak counts a stream as rate x lifetime; births jittered inside
+                    // their slot can put up to two more of each stream alive at once (the window
+                    // of a lifetime holds ceil(rate x lifetime) + 1 slots).
+                    let streams = c.effect.emitters.iter().filter(|m| m.rate > 0.0).count() as f32;
+                    assert!(st.live as f32 <= peak + 2.0 * streams, "{} {} at {t:.2} s: {} alive, peak {peak}", e.name, a.given_json(), st.live);
+                }
+            }
+        }
+    }
+}
+
+/// The bytes of every entry composed at its defaults: any change to the table's composition is
+/// a decision (change the number here with it, and say why in the commit).
+#[test]
+fn the_table_at_its_defaults_is_held_by_a_golden_hash() {
+    let mut h = specula_core::hash::StableHasher::with_seed(0xEFFE_C705);
+    for e in entries() {
+        let c = compose(&found(e), &Args::defaults(&found(e)), None).unwrap();
+        h.write_str(e.name);
+        h.write_str(&c.effect.to_json().to_string());
+        h.write_str(&c.decal.as_ref().map_or(String::new(), |d| d.to_json().to_string()));
+        h.write_str(&c.sound.as_ref().map_or(String::new(), |s| match &s.part {
+            SoundPart::Recipe(r) => r.to_string(),
+            SoundPart::Named(n) => n.clone(),
+        }));
+        h.write_f32(c.shake.unwrap_or(-1.0));
+    }
+    let got = h.finish();
+    assert_eq!(got, GOLDEN, "the table's composition changed: {got:#018x}");
+}
+
+const GOLDEN: u64 = 0xacc0_a1a2_de67_d0a6;
+
+#[test]
+fn words_are_found_and_typos_answered_with_the_nearest() {
+    assert_eq!(find("torch").unwrap().entry.name, "fire");
+    assert_eq!(find("explosion").unwrap().alias, None);
+    let near = find("explosoin").unwrap_err();
+    assert_eq!(near.first(), Some(&"explosion"), "{near:?}");
+    assert!(nearest("sprk").contains(&"sparks"), "{:?}", nearest("sprk"));
+    assert!(find("").is_err());
+    let f = find("bonfire").unwrap();
+    let a = Args::defaults(&f);
+    assert_eq!(a.num("radius"), 1.6);
+    assert!(a.given("radius") && !a.given("height"));
+}
+
+#[test]
+fn arguments_are_refused_as_data() {
+    let f = find("fire").unwrap();
+    let bad = |s: &str| Args::parse(&f, Some(&Json::parse(s).unwrap())).unwrap_err();
+    let e = bad(r#"{"radios": 1}"#);
+    assert_eq!((e.code, e.field.as_str()), ("unknown_arg", "args.radios"));
+    assert!(e.allowed.unwrap().contains("radius"));
+    assert_eq!(bad(r#"{"radius": 9}"#).code, "out_of_range");
+    assert_eq!(bad(r#"{"radius": "big"}"#).code, "bad_type");
+    assert_eq!(bad(r#"{"core": "red"}"#).code, "bad_type");
+    assert_eq!(bad(r#"{"seed": 1.5}"#).code, "not_integer");
+    assert_eq!(bad(r#"{"light": 1}"#).code, "bad_type");
+    assert_eq!(bad("[1]").code, "bad_type");
+    let many = format!("{{{}}}", (0..40).map(|i| format!("\"a{i}\": 1")).collect::<Vec<_>>().join(","));
+    assert_eq!(bad(&many).code, "too_many");
+    // A behaviour is named only when asked, and never run here.
+    let c = compose(&f, &Args::defaults(&f), None).unwrap();
+    assert!(c.behaviour.is_none());
+    let a = Args::parse(&f, Some(&Json::parse(r#"{"spread": true, "radius": 1}"#).unwrap())).unwrap();
+    let c = compose(&f, &a, None).unwrap();
+    assert_eq!(c.behaviour.as_ref().map(|b| b.name), Some("ignite"));
+}
+
+#[test]
+fn answers_stay_under_their_ceilings() {
+    let index = catalogue::index().to_string();
+    assert!(index.len() <= MAX_INDEX_BYTES, "the index is {} bytes", index.len());
+    for e in entries() {
+        assert!(index.contains(e.name), "{} is in the index", e.name);
+    }
+    for al in aliases() {
+        assert!(index.contains(al.name), "{} is in the index", al.name);
+    }
+    let words = entries().iter().map(|e| e.name).chain(aliases().iter().map(|a| a.name));
+    for w in words {
+        let f = find(w).unwrap();
+        let short = catalogue::describe(&f, &Args::defaults(&f), None, false).unwrap().to_string();
+        assert!(short.len() <= MAX_SHORT_BYTES, "{w}: {} bytes", short.len());
+        let full = catalogue::describe(&f, &Args::defaults(&f), None, true).unwrap().to_string();
+        assert!(full.len() <= MAX_ANSWER_BYTES, "{w}: {} bytes full", full.len());
+    }
+    let mut cursor = 0;
+    let mut seen = 0;
+    loop {
+        let page = catalogue::rows(None, None, cursor, 64);
+        let s = page.to_string();
+        assert!(s.len() <= MAX_ROWS_BYTES, "a page is {} bytes", s.len());
+        seen += page.get("rows").and_then(Json::as_array).unwrap().len();
+        match page.get("next_cursor").and_then(Json::as_u64) {
+            Some(n) => cursor = n as usize,
+            None => break,
+        }
+    }
+    assert_eq!(seen, entries().len());
+    assert_eq!(catalogue::rows(Some("fire"), None, 0, 64).get("total").and_then(Json::as_u64), Some(2));
+}
+
+#[test]
+fn a_composition_is_the_same_bytes_every_time() {
+    for e in entries() {
+        for a in inside(e, 4) {
+            let x = compose(&found(e), &a, None).unwrap();
+            let y = compose(&found(e), &a, None).unwrap();
+            assert_eq!(x.effect.to_json().to_string(), y.effect.to_json().to_string());
+            assert_eq!(x, y);
+        }
+    }
+}
+
+#[test]
+fn project_files_keep_an_entry_or_a_whole_effect() {
+    let pe = ProjectEffect::parse(&Json::parse(r##"{"effectus": 1, "from": "explosion", "args": {"radius": 4, "core": "#9cff4f"}, "sound": "my_boom"}"##).unwrap()).unwrap();
+    let c = pe.compose(None, None).unwrap();
+    assert_eq!(c.entry, "explosion");
+    assert!(matches!(&c.sound.as_ref().unwrap().part, SoundPart::Named(n) if n == "my_boom"));
+    let c2 = pe.compose(Some(&Json::parse(r#"{"radius": 1}"#).unwrap()), None).unwrap();
+    assert_ne!(c.effect, c2.effect, "a component's args go over the file's");
+    let whole = ProjectEffect::parse(&Json::parse(r#"{"effectus": 1, "effect": {"emitters": [{"rate": 4}]}}"#).unwrap()).unwrap();
+    assert!(whole.compose(None, None).is_ok());
+    assert!(whole.compose(Some(&Json::parse(r#"{"radius": 1}"#).unwrap()), None).is_err());
+    for bad in [
+        r#"{"from": "fire"}"#,
+        r#"{"effectus": 2, "from": "fire"}"#,
+        r#"{"effectus": 1, "from": "fier"}"#,
+        r#"{"effectus": 1, "from": "fire", "args": {"radius": 99}}"#,
+        r#"{"effectus": 1, "from": "fire", "effect": {}}"#,
+        r#"{"effectus": 1, "effect": {"emitters": []}}"#,
+        r#"{"effectus": 1, "from": "fire", "sound": "../x"}"#,
+        r#"{"effectus": 1, "from": "fire", "evil": 1}"#,
+        "[]",
+    ] {
+        assert!(ProjectEffect::parse(&Json::parse(bad).unwrap()).is_err(), "{bad}");
+    }
+    let e = ProjectEffect::parse(&Json::parse(r#"{"effectus": 1, "from": "fier"}"#).unwrap()).unwrap_err();
+    assert_eq!(e.code, "unknown_effect");
+    assert!(e.message.contains("fire"));
+}
+
+#[test]
+#[ignore = "a probe: prints the arguments that fail inside each entry's box"]
+fn probe_inside() {
+    let mut steps = std::collections::BTreeMap::new();
+    for e in entries() {
+        let mut fails = 0;
+        for a in inside(e, 1000) {
+            if let Ok(c) = compose(&found(e), &a, None) {
+                for n in c.notes.iter().filter(|n| n.contains("flashes")) {
+                    *steps.entry(n.clone()).or_insert(0) += 1;
+                }
+            }
+            if let Err(err) = compose(&found(e), &a, None) {
+                fails += 1;
+                if fails <= 4 {
+                    println!("{}: {} -> {}", e.name, a.given_json(), err.message.split(':').next().unwrap_or(""));
+                }
+            }
+        }
+        println!("{}: {fails} of 1000 refused", e.name);
+    }
+    for (k, v) in steps {
+        println!("{v}: {k}");
+    }
+}

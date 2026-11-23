@@ -1,0 +1,191 @@
+//! What an agent reads: the catalogue (every name by family, under [`MAX_INDEX_BYTES`]), rows
+//! with each argument (a page under [`MAX_ROWS_BYTES`]), and one entry with its cost and what to
+//! paste (under [`MAX_SHORT_BYTES`] unless `full`). The engine's `effectus_list` and
+//! `effectus_get` answer these as they are.
+
+use crate::args::{value_json, Args, Value};
+use crate::compose::{compose, ComposeError, Composite, Cost, Palette, SoundPart};
+use crate::table::{aliases, args_of, entries, families, Arg, Default, Entry, Found, Unit};
+use specula_core::Json;
+
+/// The first answer (nothing asked), bytes.
+pub const MAX_INDEX_BYTES: usize = 3 * 1024;
+/// A page of rows, bytes.
+pub const MAX_ROWS_BYTES: usize = 8 * 1024;
+/// One entry without `full`, bytes.
+pub const MAX_SHORT_BYTES: usize = 3 * 1024;
+/// Any answer, bytes.
+pub const MAX_ANSWER_BYTES: usize = 64 * 1024;
+/// Rows a page holds at most.
+pub const MAX_ROWS: usize = 64;
+
+fn num(x: f64) -> String {
+    format!("{x}")
+}
+
+/// One argument as a line: `radius m 0.16 (0.03..5)`.
+pub fn arg_line(a: &Arg) -> String {
+    match (a.unit, a.default) {
+        (Unit::Bool, Default::Bool(b)) => format!("{} bool {b}", a.name),
+        (Unit::Colour, Default::Colour(c)) => format!("{} colour {c}", a.name),
+        (_, Default::None) => format!("{} {} none ({}..{})", a.name, a.unit.name(), num(a.min), num(a.max)),
+        (_, Default::Num(d)) => format!("{} {} {} ({}..{})", a.name, a.unit.name(), num(d), num(a.min), num(a.max)),
+        _ => a.name.to_string(),
+    }
+}
+
+fn aliases_of(e: &Entry) -> Vec<&'static str> {
+    aliases().iter().filter(|a| a.of == e.name).map(|a| a.name).collect()
+}
+
+/// Every name by family, one line each, and how to ask for more.
+pub fn index() -> Json {
+    let fams: Vec<Json> = families()
+        .into_iter()
+        .map(|f| {
+            let names: Vec<String> = entries()
+                .iter()
+                .filter(|e| e.family == f)
+                .map(|e| {
+                    let al = aliases_of(e);
+                    if al.is_empty() {
+                        e.name.to_string()
+                    } else {
+                        format!("{} ({})", e.name, al.join(", "))
+                    }
+                })
+                .collect();
+            Json::obj([("family", Json::from(f)), ("entries", Json::from(names.join(", ")))])
+        })
+        .collect();
+    Json::obj([
+        ("entries", Json::from(entries().len())),
+        ("families", Json::Arr(fams)),
+        (
+            "next",
+            Json::from(
+                "effectus_get {name, args?} for one entry: its numbers (unit default (range)), what it costs, and the vfx component to paste into world_spawn; \
+                 effectus_list {family | word, rows: true} for rows with every argument. Every entry takes size, intensity and seed; loops take duration; colours by role \
+                 (a project's palette names them <family>_<role>).",
+            ),
+        ),
+    ])
+}
+
+/// One entry as a row: what it is, its kind, parts, aliases and every argument.
+pub fn row(e: &Entry) -> Json {
+    let mut f = vec![
+        ("name", Json::from(e.name)),
+        ("family", Json::from(e.family)),
+        ("kind", Json::from(e.kind.name())),
+        ("parts", Json::from(e.parts.letters())),
+        ("about", Json::from(e.about)),
+    ];
+    let al = aliases_of(e);
+    if !al.is_empty() {
+        f.push(("aliases", Json::from(al.join(", "))));
+    }
+    f.push(("args", Json::arr(args_of(e).iter().map(|a| Json::from(arg_line(a))))));
+    Json::obj(f)
+}
+
+/// A page of rows: entries of `family`, or whose name, alias, family or line contains `word`
+/// (`None`: all), from `cursor`, at most `limit`, ending early before [`MAX_ROWS_BYTES`].
+pub fn rows(family: Option<&str>, word: Option<&str>, cursor: usize, limit: usize) -> Json {
+    let all: Vec<&Entry> = entries()
+        .iter()
+        .filter(|e| family.is_none_or(|f| e.family == f))
+        .filter(|e| word.is_none_or(|w| e.name.contains(w) || e.family.contains(w) || e.about.contains(w) || aliases_of(e).iter().any(|a| a.contains(w))))
+        .collect();
+    let mut out = Vec::new();
+    let mut bytes = 64;
+    let mut at = cursor;
+    while at < all.len() && out.len() < limit.min(MAX_ROWS) {
+        let r = row(all[at]);
+        let n = r.to_string().len() + 1;
+        if !out.is_empty() && bytes + n > MAX_ROWS_BYTES - 128 {
+            break;
+        }
+        bytes += n;
+        out.push(r);
+        at += 1;
+    }
+    Json::obj([("total", Json::from(all.len())), ("rows", Json::Arr(out)), ("next_cursor", if at < all.len() { Json::from(at) } else { Json::Null })])
+}
+
+/// The `vfx` component that plays this entry with the given arguments.
+pub fn component(found: &Found, args: &Args) -> Json {
+    let given = args.given_json();
+    let mut f = vec![("effect", Json::from(found.name()))];
+    // An alias's own numbers are its; only the caller's go into `args`.
+    let own: Vec<(String, Json)> = given.as_object().unwrap_or(&[]).iter().filter(|(k, _)| found.alias.is_none_or(|a| !a.sets.iter().any(|(n, _)| n == k))).cloned().collect();
+    if !own.is_empty() {
+        f.push(("args", Json::Obj(own)));
+    }
+    Json::obj(f)
+}
+
+/// A project file (`effects/<name>.json`) that keeps this entry with these numbers.
+pub fn file(found: &Found, args: &Args) -> Json {
+    Json::obj([("effectus", Json::from(1)), ("from", Json::from(found.entry.name)), ("args", args.given_json())])
+}
+
+/// One entry, its arguments' values, what it costs at them, and what to paste. `full` adds the
+/// composed Scintilla effect, decal and sound recipe.
+pub fn describe(found: &Found, args: &Args, palette: Option<&Palette>, full: bool) -> Result<Json, ComposeError> {
+    let c = compose(found, args, palette)?;
+    let cost = Cost::of(&c);
+    let e = found.entry;
+    let mut f = vec![("name", Json::from(found.name()))];
+    if found.alias.is_some() {
+        f.push(("entry", Json::from(e.name)));
+    }
+    f.extend([
+        ("family", Json::from(e.family)),
+        ("kind", Json::from(e.kind.name())),
+        ("parts", Json::from(e.parts.letters())),
+        ("about", Json::from(e.about)),
+        ("args", Json::arr(args_of(e).iter().map(|a| Json::from(arg_line(a))))),
+    ]);
+    let given = args.given_json();
+    if given.as_object().is_some_and(|o| !o.is_empty()) {
+        f.push(("given", given));
+    }
+    f.push(("cost", cost.to_json()));
+    if let Some(b) = &c.behaviour {
+        f.push(("behaviour", Json::obj([("name", Json::from(b.name)), ("run", Json::from(false)), ("args", Json::obj(b.args.iter().map(|(k, v)| (*k, Json::from(*v)))))])));
+    }
+    if let Some(s) = c.shake {
+        f.push(("shake_m", Json::from(specula_core::dmath::round_f64(f64::from(s) * 1000.0) / 1000.0)));
+    }
+    if !c.notes.is_empty() {
+        f.push(("notes", Json::arr(c.notes.iter().map(|n| Json::from(n.as_str())))));
+    }
+    f.push(("component", Json::obj([("vfx", component(found, args))])));
+    f.push(("file", file(found, args)));
+    if full {
+        f.push(("effect", c.effect.to_json()));
+        if let Some(d) = &c.decal {
+            f.push(("decal", d.to_json()));
+        }
+        if let Some(s) = &c.sound {
+            f.push(("sound", match &s.part {
+                SoundPart::Recipe(r) => r.clone(),
+                SoundPart::Named(n) => Json::from(n.as_str()),
+            }));
+            f.push(("sound_gain_db", Json::from(s.gain_db)));
+        }
+    }
+    Ok(Json::obj(f))
+}
+
+/// Every argument and its value (for an answer that lists them all).
+pub fn values(args: &Args) -> Json {
+    Json::obj(args.iter().filter(|(_, v)| !matches!(v, Value::None)).map(|(a, v)| (a.name, value_json(v))))
+}
+
+/// What a composite is, in one line (for tools that list many).
+pub fn line(c: &Composite) -> String {
+    let cost = Cost::of(c);
+    format!("{} ({}): {} particles at peak, {} light, {} decal, sound {:.1} s", c.name, c.entry, cost.particles, cost.lights, cost.decals, cost.sound_s)
+}

@@ -168,6 +168,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "specula-effectus"
+version = "0.3.0"
+dependencies = [
+ "specula-audio",
+ "specula-core",
+ "specula-scintilla",
+]
+
+[[package]]
 name = "specula-examen"
 version = "0.3.0"
 dependencies = [
