@@ -1964,6 +1964,25 @@ mod tests {
         assert_eq!(json.get("decal").and_then(|d| d.get("texture")).and_then(Json::as_str), Some("scorch"));
     }
 
+    /// A world with effects as an earlier engine saved it, before effects had targets: loaded, it
+    /// hashes exactly as it did then, and saved again it writes no field it didn't have.
+    #[test]
+    fn a_saved_world_with_effects_hashes_as_before() {
+        let files: &[(&str, &str)] = &[("world.json", include_str!("vfx_fixture/world.json"))];
+        let read = |name: &str| files.iter().find(|(n, _)| *n == name).map(|(_, t)| t.replace("\r\n", "\n")).ok_or_else(|| crate::persist::PersistError::new("missing", name.to_owned()));
+        let (w, _) = crate::persist::load_with(read).unwrap();
+        assert_eq!(w.fx_entities().count(), 5);
+        assert_eq!(w.state_hash(), GOLDEN_SAVED_WORLD, "a world saved before targets hashes as it did");
+        for (name, text) in crate::persist::render(&w) {
+            let old = files.iter().find(|(n, _)| *n == name).map(|(_, t)| t.replace("\r\n", "\n"));
+            if let Some(old) = old {
+                assert_eq!(text, old, "{name} saves as it did");
+            }
+        }
+    }
+
+    const GOLDEN_SAVED_WORLD: u64 = 6_963_218_272_581_107_155;
+
     #[test]
     fn views_project_and_cull() {
         let cam = crate::sight::Camera::new(Vec3::new(0.0, 2.0, 10.0), Vec3::ZERO, 50.0);

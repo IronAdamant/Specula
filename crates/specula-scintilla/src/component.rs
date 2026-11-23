@@ -445,4 +445,40 @@ mod tests {
         assert_ne!(h(&a), h(&b));
         assert_eq!(h(&a), h(&a.clone()));
     }
+
+    /// Components as worlds already hold them hash exactly as they did before targets existed
+    /// (pinned before the `to` and `to_entity` fields were added).
+    #[test]
+    fn components_without_a_target_hash_as_before() {
+        let mut h = StableHasher::with_seed(7);
+        for text in [r#""fire""#, r##"{"effect": "motes", "params": {"tint": "#56c8e0", "rate": 0.6, "size": 0.9, "seed": 3, "light": false}, "start": 12.5}"##, r#"{"effect": "sparks", "start": 0}"#] {
+            VfxSpec::parse(&Json::parse(text).unwrap()).unwrap().hash_into(&mut h);
+        }
+        assert_eq!(h.finish(), GOLDEN_COMPONENTS);
+    }
+
+    #[test]
+    fn targets_parse_round_trip_and_hash() {
+        let p = VfxSpec::parse(&Json::parse(r#"{"effect": "arc", "to": [1, 2.5, -3]}"#).unwrap()).unwrap();
+        assert_eq!(p.to, Some([1.0, 2.5, -3.0]));
+        assert_eq!(VfxSpec::parse(&p.to_json()).unwrap(), p);
+        let e = VfxSpec::parse(&Json::parse(r#"{"effect": "arc", "to_entity": 42}"#).unwrap()).unwrap();
+        assert_eq!(e.to_entity, Some(42));
+        assert_eq!(VfxSpec::parse(&e.to_json()).unwrap(), e);
+        let both = VfxSpec::parse(&Json::parse(r#"{"effect": "arc", "to": [0, 0, 0], "to_entity": 1}"#).unwrap()).unwrap_err();
+        assert_eq!(both.field, "vfx.to");
+        assert_eq!(VfxSpec::parse(&Json::parse(r#"{"effect": "arc", "to": [0, 0]}"#).unwrap()).unwrap_err().field, "vfx.to");
+        let h = |s: &VfxSpec| {
+            let mut h = StableHasher::with_seed(1);
+            s.hash_into(&mut h);
+            h.finish()
+        };
+        let plain = VfxSpec::new("arc");
+        assert_ne!(h(&plain), h(&p));
+        assert_ne!(h(&p), h(&VfxSpec { to: Some([1.0, 2.5, -3.5]), ..p.clone() }));
+        assert_ne!(h(&e), h(&VfxSpec { to_entity: Some(43), ..e.clone() }));
+        assert!(!plain.to_json().to_string().contains("to"), "no target, no field");
+    }
+
+    const GOLDEN_COMPONENTS: u64 = 10_723_070_268_222_717_169;
 }

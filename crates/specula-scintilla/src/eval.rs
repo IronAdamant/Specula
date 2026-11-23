@@ -782,6 +782,66 @@ mod tests {
 
     const GOLDEN_FOUNTAIN: (usize, u32) = (147, 450_199_383);
 
+    /// Every bit of every particle in `ps`, folded into `h`.
+    fn fold(mut h: u32, ps: &[Particle]) -> u32 {
+        for p in ps {
+            for v in p.position.iter().chain([p.size, p.rotation, p.additive].iter()).chain(p.color.iter()).chain(p.stretch.iter()) {
+                h = crate::noise::hash3(h, v.to_bits(), 0x601D);
+            }
+            h = crate::noise::hash3(h, u32::from(p.frame), u32::from(p.material));
+            h = crate::noise::hash3(h, p.id, 0xB117);
+        }
+        h
+    }
+
+    /// The eight built-in effects evaluated at several times, turned and scaled, with and without
+    /// params, a world-space one along a track and one on the ground: pinned before beams, flat
+    /// particles, orbits, the plane variant and wind were added, so none of them changed a
+    /// particle of what was already there.
+    #[test]
+    fn the_built_in_effects_evaluate_exactly_as_before() {
+        struct Flat;
+        impl Ground for Flat {
+            fn height(&self, _x: f32, _z: f32, _y: f32) -> Option<f32> {
+                Some(-0.2)
+            }
+        }
+        let mut track = Track::new();
+        for i in 0..=150 {
+            let t = i as f64 / 30.0;
+            track.push(t, [t as f32 * 1.5, 0.5, dmath::sin(t as f32 * 0.7)]);
+        }
+        // Turned 30° about Y, scaled 1.5, at (2, 1, -3).
+        let (s, c) = (0.5f32 * 1.5, 0.866_025_4f32 * 1.5);
+        let model = [c, 0.0, -s, 0.0, 0.0, 1.5, 0.0, 0.0, s, 0.0, c, 0.0, 2.0, 1.0, -3.0, 1.0];
+        let tinted = Params { rate: 1.5, size: 0.8, speed: 1.2, alpha: 0.9, intensity: 1.3, tint: [0.4, 0.9, 1.0], light: true, seed: 5 };
+        let mut counts = Vec::new();
+        let mut h = 0x0B11_7111u32;
+        for (name, effect) in crate::library::builtins() {
+            for params in [Params::default(), tinted] {
+                for placement in [Placement::at([0.0; 3]), Placement::from_model(&model)] {
+                    for t in [0.05, 0.4, 1.3, 3.7, 12.25] {
+                        let inst = Instance { effect, params, seed: seed_of(11, 0.25, params.seed), start: 0.25, placement, track: Some(&track), ground: Some(&Flat) };
+                        let mut out = Vec::new();
+                        let mut stats = EvalStats::default();
+                        evaluate(&inst, t, &[EmitterPlan::default(); 8], usize::MAX, u64::MAX, &mut out, &mut stats);
+                        h = fold(h, &out);
+                        let (lo, hi) = bounds(&inst, t);
+                        for v in lo.iter().chain(hi.iter()) {
+                            h = crate::noise::hash3(h, v.to_bits(), 0xB0B0);
+                        }
+                        counts.push(out.len());
+                    }
+                }
+            }
+            let _ = name;
+        }
+        let total: usize = counts.iter().sum();
+        assert_eq!((total, h), GOLDEN_BUILTINS, "{counts:?}");
+    }
+
+    const GOLDEN_BUILTINS: (usize, u32) = (1969, 3_001_444_252);
+
     #[test]
     fn particles_stay_within_the_analytic_reach() {
         let e = effect(FOUNTAIN);
