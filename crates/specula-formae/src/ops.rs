@@ -93,6 +93,23 @@ impl Solid {
         Solid::check_detail(detail)?;
         Ok(self.make.error(detail))
     }
+    /// Whether its build at `detail` goes past its first event: a bevel, a pillow or terraces on
+    /// a figure whose inset closes an edge, pinches in two or ends a region before the profile's
+    /// deepest inset (FORMAE.md, "A raise past its first event"). Such a build has no closed
+    /// volume or area ([`Solid::closed`] gives its bounds alone). The answer is worked out once
+    /// a detail and kept.
+    pub fn past_its_events(&self, detail: u32) -> Result<bool, Error> {
+        Solid::check_detail(detail)?;
+        Ok(self.make.past(detail))
+    }
+    /// The same solid stopping at its first event, as the plain raise did (tests only).
+    #[cfg(test)]
+    pub(crate) fn plain_only(&self) -> Solid {
+        match self.make.plain_only() {
+            Some(make) => Solid { operator: self.operator, figure: self.figure, make },
+            None => self.clone(),
+        }
+    }
     /// The genus: 0 for a ball, 1 for a ring.
     pub fn genus(&self) -> u32 {
         self.make.genus()

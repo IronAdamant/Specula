@@ -59,10 +59,21 @@ pub(crate) trait Make {
     fn limited(&self, _builds: u32) -> Option<std::rc::Rc<dyn Make>> {
         None
     }
+    /// The same construction stopping at its first event, as the plain raise did before the raise
+    /// past events was built (the tests hold the two the same wherever the plain one holds).
+    #[cfg(test)]
+    fn plain_only(&self) -> Option<std::rc::Rc<dyn Make>> {
+        None
+    }
     /// Its distance field, where the construction has one of its own, its parametric pieces
     /// sampled at `detail` ([`crate::field`]); `None`: the field is its build's.
     fn field(&self, _detail: u32) -> Option<crate::field::Plan> {
         None
+    }
+    /// Whether its build at `detail` goes past its first event (a raise whose inset closes an
+    /// edge, pinches or ends a region: `crate::ultra`).
+    fn past(&self, _detail: u32) -> bool {
+        false
     }
     /// Whether it has curved surfaces.
     #[cfg_attr(not(test), allow(dead_code, reason = "read by the tests only"))]

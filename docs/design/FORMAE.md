@@ -63,6 +63,74 @@ In the three senses the word has in games, all built:
   depth and a shade from 0 to 1.
 - **Layered**: a solid cut by a plane, or into evenly spaced layers (what sprite stacking draws).
 
+### A raise past its first event
+
+A bevel, a pillow and terraces are a profile of insets: at each the figure's outline is moved in
+by a depth and the bands between are faces. **The plain raise** moves every sampled corner along
+its miter, which keeps every edge parallel to its figure's and every band a planar trapezoid, and
+it stops where that stops being true: the first inset at which an edge closes (its length reaches
+0) or the inset outline stops being simple. A heart's point and notch, a crescent's horns, a
+gear's teeth and a dart's notch meet that at a fraction of a millimetre, so until 2026-11-24 they
+took no soft edge at all (`inset_too_deep`). **The plain raise is kept as it was**: wherever its
+own test of its deepest inset holds, it builds the raise, bit for bit as before (held by a test
+over every figure of the table).
+
+Where it does not hold, **the raise goes past its events** (`crate::ultra`, built 2026-11-24):
+
+- **The inset is a straight skeleton's wavefront with round joins at inward corners.** Each edge
+  moves in at unit speed parallel to itself; a convex corner rides its miter, as before; an inward
+  corner that turns by more than a step of the detail (`2π / detail`) is first cut into corners
+  that each turn by at most a step, joined by edges of no length that grow with the inset: the
+  polygon round an arc of radius `s` about the corner, which is what the true inset (the points at
+  least `s` from the outline) has there. Mitred, a heart's notch (it turns back by nearly 180°)
+  would race into the figure at `1 / sin(α / 2)` and cut the heart in two at once.
+- **Its events**, in order of inset: an edge closes (it goes, and its neighbours meet at a new
+  corner); an inward corner meets an edge across the figure (the edge is split: the ring is cut in
+  two where the figure pinches, as a dart's wings part, or two rings join where a hole's wavefront
+  meets the outline's); a ring ends (down to two corners, a ridge, or one, a point: a crescent's
+  horn, a star's point, a heart's lobe). Two pieces of one line that meet again are one piece.
+  Events within a hundred-millionth of the solid's size of a level of the profile happen at it,
+  and corners within a millionth of it at an event are one, so a symmetric figure's simultaneous
+  events (a star's ten edges closing at its middle) make one node and no edge under the floor.
+- **The mesh** is the skeleton lifted by the profile: a point at inset `s` stands at the
+  profile's height for `s`. Each edge's face of the skeleton between two of the profile's insets
+  is a polygon (its edge at the lower inset, its corners' paths with the events on them, its
+  edge at the upper), cut into triangles; walls are quads over each ring where the profile rises
+  at one inset; the caps are the rings at the first and the last inset (one face a region, or cut
+  by the cap's cutter where a region has holes). Where a part of the figure ends before the last
+  inset its top is its ridges (a heart's point, a crescent's horns), not a flat.
+  At each level, a round join's own corners within a ten-thousandth of the size of each other
+  (at a pillow's first, shallow levels they stand microns apart) share one point, so that a
+  modeller holding points in `f32` keeps them all.
+- **Why it is sound**, checked on every build, not assumed: the rings at every level are a
+  well-made outline (each region simple, wound right, its holes inside, the regions clear of each
+  other: `Outline::validate`); every band face is a triangle that turns counter-clockwise in plan
+  past rounding; and the mesh is closed, of its genus, with a positive volume (`Mesh::validate`).
+  Then the triangles of a band tile the region between its two wavefronts once (the cap's
+  argument), the top is a graph over the figure, and it does not cross itself, as the plain
+  raise's does not. **A build that fails any of these is not made**: the plain raise's refusal
+  stands (`inset_too_deep`), naming the deepest inset that holds by either route.
+- **Counted before it is built, and bounded.** A raise whose plain count (a ring of the figure's
+  samples at each of the profile's points) is over the ceiling is refused by it before any work.
+  Otherwise the count is its plan's: the skeleton and the mesh are worked out once at a detail
+  and kept, so `count` and `build` agree exactly (the count costs what the build does, once).
+  The work is at most 2²⁰ pairs of an inward corner and a line it could meet, and eight times
+  the outline's corners in corners made; past either the raise is not made.
+- **What it still refuses**, and why:
+  - **An inset past the figure's middle** (a pillow's flat top, or terraces, deeper than the
+    figure is thick: every part of it ends first; or, cut both ways, a bottom bevel that leaves
+    no floor). The solid would not stand from the ground to the top it was asked for. The
+    refusal names the deepest inset that holds.
+  - **A build whose skeleton cannot be shown sound** at that detail (two events so near in
+    place and inset that rounding decides their order: at a needle's tip, or between parts
+    nearer than the floor). The refusal is the plain raise's; another detail may hold.
+  - **Work past its bound** (a very fine detail of a figure of many inward corners).
+- **What it gives up.** Past its events an inset polygon's area is no longer `A − P s + K s²`, so
+  such a raise has no closed volume or surface (`Solid::closed` gives its bounds alone, and
+  `Solid::past_its_events` says which); its error adds the round joins' polygon,
+  `s (sec(θ / 2) − 1)` for the deepest inset `s` and the joins' step `θ`. A refusal's search for
+  the deepest inset that holds builds past events too, so it costs up to 41 such plans.
+
 ## How the engine and the modeller take it
 
 - **In a recipe** (`crates/specula-model`, PROCEDURAL_MODELLING.md, "Shapes by name"): an

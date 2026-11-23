@@ -20,10 +20,11 @@ fn size(s: &Spec) -> f64 {
 
 /// For every figure of straight sides, the closed volume and surface of each raised form with
 /// flat steps (slab, chamfer, terraces, relief) are what is built, to rounding (the inset
-/// polygon's area `A − P s + K s²` is exact for it): to 1e-12 of the volume.
+/// polygon's area `A − P s + K s²` is exact for it): to 1e-12 of the volume. A raise past its
+/// first event has none (its inset's area is no longer that polygon's), and says so.
 #[test]
 fn raised_straight_figures_hold_their_closed_forms_exactly() {
-    let mut checked = 0;
+    let (mut checked, mut past) = (0, 0);
     for f in figures().into_iter().filter(straight) {
         let w = size(&f);
         let made = [slab(&f, 0.3), bevelled(&f, 0.3, 0.01 * w, false, false), bevelled(&f, 0.3, 0.01 * w, false, true), stepped(&f, 3, 0.1, 0.01 * w), relief(&f, 0.2, 0.1, 0.05)];
@@ -35,6 +36,11 @@ fn raised_straight_figures_hold_their_closed_forms_exactly() {
                 Err(e) => panic!("{} {}: {e}", s.operator, f.name()),
             };
             let (b, c) = (m.measures(), s.closed());
+            if s.past_its_events(64).unwrap() {
+                assert!(c.size.is_none() && c.boundary.is_none() && c.bounds.is_some(), "{} of {}: past its events, a closed volume is said", s.operator, f.name());
+                past += 1;
+                continue;
+            }
             let (vb, vc) = (b.size.unwrap(), c.size.expect("a closed volume"));
             assert!((vb - vc).abs() <= 1e-12 * vc.abs() + 1e-15, "{} of {}: built {vb}, closed {vc}", s.operator, f.name());
             let (ab, ac) = (b.boundary.unwrap(), c.boundary.expect("a closed area"));
@@ -44,6 +50,7 @@ fn raised_straight_figures_hold_their_closed_forms_exactly() {
         }
     }
     assert!(checked > 60, "only {checked}");
+    assert!(past > 0, "no straight figure went past its events");
 }
 
 /// The same at a needle's corners (review 3, finding 1): a trapezoid 1396 m wide and 6 mm high

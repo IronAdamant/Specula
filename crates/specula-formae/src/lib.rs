@@ -67,12 +67,15 @@ pub mod outline;
 pub mod spec;
 pub(crate) mod solid;
 pub mod table;
+mod ultra;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod tests_solid;
 #[cfg(test)]
 mod tests_raise;
+#[cfg(test)]
+mod tests_ultra;
 
 pub use anchor::{Anchor, On};
 pub use detail::{detail_for, sag, segments, DETAIL_DEFAULT, DETAIL_MAX, DETAIL_MIN};
