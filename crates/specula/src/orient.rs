@@ -226,7 +226,8 @@ fn lines(f: &Facts, said: &str, folders: bool, kits: bool) -> String {
     let mut out: Vec<String> = vec![HEADER.to_owned(), tools_line(), kits_line(kits), library_line()];
     match &f.project {
         None => out.push("No project is open: specula new NAME makes one that builds and plays; specula open NAME opens one; this engine then serves it.".to_owned()),
-        Some(name) => out.push(format!("Project: {name} (its folder's name), open in this engine.")),
+        // (Said the same by an engine that has it open and by `specula new` before one does.)
+        Some(name) => out.push(format!("Project: {name} (its folder's name).")),
     }
     if let Some(a) = assets_line(f, folders) {
         out.push(a);
@@ -245,7 +246,7 @@ fn lines(f: &Facts, said: &str, folders: bool, kits: bool) -> String {
         out.push(match &f.game {
             None => "Game file: none (game.json at the project's root makes it a game the engine runs: notes/how.md of a new project says how).".to_owned(),
             Some(m) if m.is_empty() => "Game file: game.json (game_state shows how a run stands).".to_owned(),
-            Some(m) => format!("Game file: game.json, its rules in {} (game_state shows how a run stands; specula run . plays it with no window).", m.iter().map(|d| format!("modules/{d}")).collect::<Vec<_>>().join(", ")),
+            Some(m) => format!("Game file: game.json, its rules in {} (game_state shows how a run stands; specula run . plays it with no window).", m.iter().map(|d| if d.starts_with("modules/") { d.clone() } else { format!("modules/{d}") }).collect::<Vec<_>>().join(", ")),
         });
         out.push(if f.brief || f.how {
             "Read first: notes/brief.md, then notes/how.md (it names the rest).".to_owned()

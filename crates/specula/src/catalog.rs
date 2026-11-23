@@ -511,7 +511,7 @@ pub struct Walked {
     pub cut: bool,
 }
 
-/// The model recipes under `<assets>/models` that the project store does not mirror (the store
+/// The model recipes under `<assets>/models` (and `<assets>/assets/models`) that the project store does not mirror (the store
 /// mirrors a recipe only in a folder named `recipes`; a new project's recipes, and
 /// `model_build_all`'s, live under `models/`). Read from the disk, so never on the engine
 /// thread: bounded by [`MAX_WALK`] entries, [`MAX_WALK_DEPTH`] folders down, [`MAX_WALK_FILE`] a
@@ -520,7 +520,10 @@ pub struct Walked {
 pub fn walk_models(assets: &std::path::Path) -> Walked {
     let mut out = Walked::default();
     let folder = crate::project::MODEL_FOLDERS[0];
-    let mut todo = vec![(assets.join(folder), folder.to_owned(), 0usize)];
+    // (`assets/models` too: a project folder opened with no marker is its own assets root, so
+    // its recipes are a folder further down.)
+    let mut todo: Vec<(std::path::PathBuf, String, usize)> =
+        [folder.to_owned(), format!("{}/{folder}", crate::project::ASSETS)].into_iter().rev().map(|rel| (assets.join(&rel), rel, 0usize)).collect();
     let (mut seen, mut read) = (0usize, 0u64);
     while let Some((dir, rel, depth)) = todo.pop() {
         let Ok(entries) = std::fs::read_dir(&dir) else { continue };

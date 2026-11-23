@@ -207,10 +207,14 @@ fn the_model_folder_walk_is_bounded() {
     std::fs::create_dir_all(&deep).unwrap();
     std::fs::write(deep.join("too_deep.json"), "{}").unwrap();
     std::fs::write(models.join("notes.txt"), "not json").unwrap();
+    // (A folder opened with no marker is its own assets root: its recipes are under assets/models.)
+    std::fs::create_dir_all(dir.join("assets/models")).unwrap();
+    std::fs::write(dir.join("assets/models/lamp.json"), r#"{"name": "lamp", "parts": []}"#).unwrap();
     let w = walk_models(&dir);
     let paths: Vec<&str> = w.files.iter().map(|(p, ..)| p.as_str()).collect();
-    assert_eq!(paths, ["assets/models/crate.json", "assets/models/props/big.json"], "{paths:?}");
-    assert!(w.files[1].2.is_empty() && !w.cut);
+    assert_eq!(paths, ["assets/assets/models/lamp.json", "assets/models/crate.json", "assets/models/props/big.json"], "{paths:?}");
+    assert!(w.files[2].2.is_empty() && !w.cut);
+    let w = Walked { files: w.files.into_iter().skip(1).collect(), cut: w.cut };
     // A row of the large one says it does not read, and nothing breaks.
     let s = Store { files: w.files, ..Store::default() };
     assert!(answer(&s, &Query { name: Some("big".into()), ..Query::default() }).unwrap().to_string().contains("does not read as JSON"));

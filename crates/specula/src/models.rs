@@ -1318,21 +1318,34 @@ impl Library {
         self.anim_overlays.borrow().get(&built.id).map(|o| o.problems.clone()).unwrap_or_default()
     }
 
-    /// What is built of each recipe a live handle names (the first build by handle a
-    /// source): its finest level's triangles and its bounds, by the recipe's path below the
-    /// assets root. Nothing is built: only what the library holds now (the project catalogue's
-    /// rows, docs/design/ORIENTATION.md). At most `max` sources.
+    /// What is built of each recipe: its finest level's triangles and its bounds, by the
+    /// recipe's path below the assets root; first what a live handle shows, then any build the
+    /// cache holds of a recipe as the library last read it (`model_build`'s; with parameters,
+    /// the first by key). Nothing is built: only what the library holds now (the project
+    /// catalogue's rows, docs/design/ORIENTATION.md). At most `max` sources.
     pub fn built_facts(&self, max: usize) -> BTreeMap<String, (u64, [f32; 3], [f32; 3])> {
+        let facts = |built: &Built| {
+            let m = &built.model;
+            (m.lods.first().map_or(0, |l| l.triangle_count() as u64), m.bounds.min, m.bounds.max)
+        };
         let mut out = BTreeMap::new();
         for h in 0..self.handles.len() as u32 {
             if out.len() >= max {
-                break;
+                return out;
             }
             let (Some(spec), Some(built)) = (self.handle_spec(h), self.built(h)) else { continue };
-            out.entry(spec.recipe.clone()).or_insert_with(|| {
-                let m = &built.model;
-                (m.lods.first().map_or(0, |l| l.triangle_count() as u64), m.bounds.min, m.bounds.max)
-            });
+            out.entry(spec.recipe.clone()).or_insert_with(|| facts(built));
+        }
+        for (recipe, info) in &self.recipes {
+            if out.len() >= max {
+                break;
+            }
+            if out.contains_key(recipe) {
+                continue;
+            }
+            if let Some((_, built)) = self.builds.range((info.content, String::new(), None)..).next().filter(|(k, _)| k.0 == info.content) {
+                out.insert(recipe.clone(), facts(built));
+            }
         }
         out
     }

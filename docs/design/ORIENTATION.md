@@ -93,8 +93,9 @@ data are not assets (the orientation and `memory_list` say the notes).
 
 **And the model folder's recipes, which the store does not mirror.** The store takes a JSON
 file as a recipe only in a folder named `recipes`; a new project's recipes, and
-`model_build_all`'s, are under `assets/models/`. So the catalogue also walks `assets/models`
-on the caller's thread (`catalog::walk_models`): at most 8,192 entries, 8 folders down, 1 MB a
+`model_build_all`'s, are under `assets/models/`. So the catalogue also walks the assets root's
+`models` folder, and its `assets/models` (a folder opened with no marker is its own assets root,
+so its recipes are one folder further down), on the caller's thread (`catalog::walk_models`): at most 8,192 entries, 8 folders down, 1 MB a
 file and 16 MB in all, never through a link, texture graphs left out, nothing written. A walk
 that stopped at a bound says so (`walk_cut`). The orientation counts the same recipes, walked
 at a handshake, an `agent_hello`, a first `tools_catalog` and every `project_catalog`, never
@@ -166,6 +167,12 @@ files as fully as a new one ("Notes: none yet", "Game file: none", "Read first: 
 {}"), and catalogued from them; nothing is written into it.
 `orient::tests::an_existing_project_is_told_from_its_files_and_left_as_it_was` holds every
 file's bytes and time, and the list of files, the same before and after.
+
+**What the engine itself writes when it opens one** (found doing the job by hand, not changed
+here): `--project` on a folder with no marker writes the marker (`specula.project.json`, its
+name only, so the folder is its own assets root), and an engine running there makes
+`.specula-cache/` and `.specula-trace/` in it. The catalogue and the orientation write nothing;
+the asset files were the same, bytes and times, after a run.
 
 ## What was measured
 

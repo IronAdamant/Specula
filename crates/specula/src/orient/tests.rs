@@ -82,7 +82,7 @@ fn each_state_says_where_things_are() {
     let none = text(&Facts::default(), "");
     assert!(none.contains("No project is open") && none.contains("specula new NAME") && !none.contains("Its assets") && !none.contains("Notes:"), "{none}");
     let new = text(&new_project(), "");
-    assert!(new.contains("Project: crypt") && new.contains("notes/brief.md and notes/how.md") && new.contains("modules/crypt") && new.contains("Read first: notes/brief.md"), "{new}");
+    assert!(new.contains("Project: crypt") && new.contains("notes/brief.md and notes/how.md") && new.contains("modules/crypt") && !new.contains("modules/modules") && new.contains("Read first: notes/brief.md"), "{new}");
     let old = text(&existing_project(), "");
     assert!(old.contains("Project: old_town") && old.contains("Notes: none yet") && old.contains("Game file: none") && old.contains("Read first: project_catalog"), "{old}");
     // (Assets open with no project, as an engine started on an assets folder alone has them.)
