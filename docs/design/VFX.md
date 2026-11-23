@@ -131,16 +131,35 @@ form of time, and every particle still joins the one instanced draw.
   to all of `branch_length` × the path long, at 0.6 of its width, cut in half as many segments (at least 2). The path
   takes a new shape `reshape` times a second of the stroke's age (0: one shape for its life); its ends stay on the
   emitter and the target, so it **follows a moving target** frame by frame. Each segment is drawn as **one particle at
-  its middle, stretched along it**: the vertex shader already lays a quad of `size + |stretch on screen|` along a world
-  vector (`particle.vert`), which also covers each joint by half a width; no shader changed for beams. The size curve
+  its middle, stretched along it**: the vertex shader lays a quad of `size + |stretch on screen|` along a world vector
+  (`particle.vert`), which also covers each joint by half a width. **Drawn as a capsule** (`Particle::capsule`, the
+  record's last float `4 + additive`): a stretched quad shows its whole texture stretched, and the first pictures
+  showed what that does to a round texture along a path, a string of lenses pinched at every joint; a capsule shows
+  the texture's middle column along its body and its two halves as round ends (`particle.frag` unfolds the
+  coordinate and samples with the unfolded footprint), so the segments join into one even line. Only beams' segments
+  are capsules; every other particle samples exactly as before. **Paths are shared** by beam emitters born on the same
+  schedule (the same rate and delay, or the same burst time and interval) with the same `segments`, `jag` and
+  `reshape`: a path's seed is the instance's, the schedule's and the stroke's place in it, never the emitter's, so a
+  wide faint glow lies under its bolt (in the first pictures the glow took a path of its own). The size curve
   is the stroke's width, colour and alpha are over its life; a beam takes no motion fields, spawn shape, world space or
   flat facing (each refused by name). **Cost before spawning:** a stroke is `segments + branches × max(2, segments/2)`
   particles, so `Effect::peak`, `expected` and `fill_area` count strokes × that; a stroke is thinned or kept whole.
   Culling grows the box from the emitter to the target by the path's sway (at most `√2 × jag × length`), its branches
   and a width.
 - **A target** on the component: `vfx: {effect, to: [x, y, z]}` (a world point) or `to_entity: id` (that entity's
-  position now; one that is gone leaves the beams without a target, said in the frame's problems). Hashed only when
-  present, so worlds without targets hash as before. The evaluator takes it as `Instance::target`.
+  position now, followed as it moves). Hashed only when present, so worlds without targets hash as before. The
+  evaluator takes it as `Instance::target`; `crate::vfx::aim` says where an instance aims. **`to_entity` is held as
+  the id, as a parent and a joint's bodies are**, because that is what survives: a save and a load keep every
+  persistent id (so a world replaced wholesale by a saved one aims where it did when saved), a world never hands an
+  id out twice, and an undone delete brings the same id back. **While the target is gone** (deleted, or not in the
+  world loaded) **the instance's beam emitters are dropped** (its other emitters play on; the frame's problems say
+  so), and the beams come back with the entity: a bolt at a monster that died does not swing up to its free length.
+  Transient ids restart with every world, so the effect rules (`write_rules`, every checked writer) refuse a target
+  that isn't there (`not_found`: the next spawn would take its id) and a saved instance aiming at a transient entity
+  (`transient_target`); a transient instance may aim at one. One that got there another way (an exempt writer) is
+  dropped at evaluation the same way. Tested: `vfx::tests::a_beam_keeps_its_target_through_a_load_a_delete_and_an_undo`
+  and `a_target_must_be_there_and_saved_like_its_beam`. Not covered: an exempt writer (the hosted game, a module's
+  tick) aiming at an id no entity has yet, which the next spawn would take.
 - **Flat particles** (`"facing": "camera" | "up" | "plane"`): `up` lies in the emitter's local XZ (a shockwave ring on
   the ground, a ripple), `plane` in its XY (a 2D game's marks); rotation and spin turn it about its normal. The one
   shader change: a flat particle's record holds its unit normal where the stretch was and `2 + additive` in the last
@@ -328,13 +347,50 @@ checked too. Bounded: under a millisecond for any legal effect (`flash_cost`, a 
 **Beams.** A stroke's area is its width × its drawn length, the length taken as the reference view's diagonal with its
 branches at their longest (a target can be anywhere, so the longest a beam can show there), capped at the view. A beam
 that takes new shapes (`reshape` once a stroke lives long enough to see one, or new strokes born one after another)
-changes pixels while its total light stays the same, which the summed timelines can't see; so each new shape is
-judged apart: the path of width `w` sways in a band `b = max(w, jag × length / 2)`, a pixel of the band is lit with
-chance `p = w / b` and changes at a new shape with chance `2p(1 − p)`, so it flashes `shapes a second × p(1 − p)`
-times a second, which counts when the band's lit area is a significant change. That is judged at 48 lengths from the
-diagonal down and the worst is kept (cause `beam`). So a straight beam (`jag` 0) never flashes by reshaping, a thin arc
-reshaping 12 times a second passes, and a wide bright jagged one at 30 is refused (`flash::tests::beams_at_every_corner`
-runs every corner of a beam's arguments).
+changes pixels while its total light stays the same, which the summed timelines can't see. **Every new shape is
+counted as a transition throughout the band the path sways in**, so a beam flashes `floor((ceil(new shapes a second)
++ 1) / 2)` times a second wherever that band is a significant change (its changing area, the band, or for a path
+wider than its sway only its two edges, × the drawn length × the stroke's peak signal, at any of 48 lengths from the
+diagonal down; cause `beam`). New shapes a second are births × the shapes one stroke takes in its life (overlapping
+strokes add up), and at least one stroke's reshapes. **So a visible jagged beam takes at most 6 new shapes a second**
+(7 changes in any one second at most, 3 flashes); a straight one (`jag` 0) and one too faint to be a significant change
+anywhere are free. `flash::tests::beams_count_every_new_shape` and `beams_at_every_corner` hold it.
+
+*Measured, 2026-11-24.* The first model counted a pixel's mean: lit with chance `p = width / band` at each shape, it
+flashes `shapes × p(1 − p)` times a second, which never passes 3 below 12 shapes a second. Checked against frames: a
+probe outside the repository (`C:/lv/lanes/scin/2/flashprobe`) evaluates beams with this crate, draws every segment
+as the shader does (the `soft` texture, additive, colour clamped at white, over black: the most contrast) at the
+reference view (1280 × 720, 60°, 3 m), at 60 frames a second for 5 s, along the view's diagonal at the lengths where
+`p` is 0.5, 0.25 and 0.12 and the whole diagonal, and measures them by the flash watch's own rules (`flashwatch.rs`,
+copied: 2x2 texels, 32-pixel cells by their mean and their pattern, a cell failing over 3 flashes in the trailing
+second, the frame failing when failing cells cover 2.78% of it), and also the share of texels that themselves flash
+more than 3 times. White beams, `emissive` 6, 16 segments; "worst" is the worst length:
+
+| beam (width, jag, branches) | shapes/s | first model | watch: failing area, worst frame (frames over / 240) | texels over 3 a second |
+|---|---|---|---|---|
+| 0.3 m, 0.6, 0 | 12 | accepted (3.00) | **7.9% (193)** | 3.6% |
+| 0.1 m, 0.15, 0 | 12 | accepted (3.00) | **6.2% (139)** | 1.0% |
+| 0.1 m, 0.6, 8 (64 segments) | 12 | accepted (2.98) | **58.9% (240)** | 33.7% |
+| 0.1 m, 0.6, 0 | 12 | accepted (2.98) | 2.1% (0) | 0.4% |
+| 0.02 m, 0.6, 0 | 20.5 | accepted (2.97) | 0.3% (0) | 0.06% |
+| 0.01 m, 0.6, 0 | 30 | accepted (2.41) | 0.1% (0) | 0.03% |
+| 0.1 m, 0.6, 0 | 12.5 / 15 / 20 / 30 | refused | 2.4% (0) / 3.3% (20) / 5.9% (240) / 13.2% (240) | up to 3.1% |
+| 0.02 m, 0.6, 0 | 21 | refused | 0.3% (0) | 0.06% |
+
+So the first model was **not safe**: it accepted beams that fail the watch in most of their frames (wide ones, and
+branched ones, whose lit share of the band is far above `width / band`), and it also refused thin ones that measure
+far under the limit. A second model counted, exactly, the chance that a pixel changes at least 8 times among the
+shapes of a second (`ceil(shapes) + 1` independent shapes); it still accepted wide beams at 7 shapes a second that
+failed the watch in single frames (3.0% to 4.6% failing area: 0.3 m wide at `jag` 0.15 and 0.3, 0.2 m at 0.15),
+because the watch's cells count a pattern transition whenever a quarter of their texels change, which a beam wider
+than a few pixels does at nearly every shape, and a 1 s window can hold one shape more than the rate. Counting every
+new shape is the rule that holds by construction; measured at 6 shapes a second (0.3 m at `jag` 0.15, 0.3 and 0.6;
+0.1 m and 0.3 m with 8 branches over 64 segments; 0.2 m; 0.01 m), **no texel and no cell flashed more than 3 times in
+any second (failing area 0 in all 240 frames of every case)**. What it refuses that measured safe: thin beams (0.01 to
+0.05 m at the reference view, failing area under 2.7%) at 7 to 30 shapes a second. That is kept refused: the watch's
+cells are 32 pixels at any resolution, so a beam 2 pixels wide at 720 lines is 6 at 2160 and changes a cell's mean by
+the threshold. Not measured: the engine's own window and captures of these cases (the probe's drawing is the
+shader's, by hand), resolutions above 720 lines, frame rates other than 60.
 
 **For a flash governor** (several effects at once: the cues' stage, not built here), `flash::coverage(effect, params)`
 answers, as a pure function, the share of the reference frame the effect covers (area × alpha, its light's reach

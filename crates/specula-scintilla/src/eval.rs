@@ -35,6 +35,9 @@ pub struct Particle {
     pub id: u32,
     /// The quad's normal when it lies flat (`facing` up or plane); zero: it faces the camera.
     pub facing: [f32; 3],
+    /// A beam's segment: drawn as a capsule along its stretch, so segments join into one line
+    /// (the GPU layer's `Particle::capsule`).
+    pub capsule: bool,
 }
 
 /// Where an emitter's entity is now.
@@ -567,7 +570,10 @@ fn emitter(inst: &Instance, k: usize, e: &Emitter, prep: &Prep, plan: &EmitterPl
                 }
                 match &e.beam {
                     None => particle(inst, e, prep, plan, id, em_start, birth, local, t, limit, out, stats),
-                    Some(b) => stroke(inst, e, b, prep, plan, id, birth, local, limit, out, stats),
+                    Some(b) => {
+                        let path = hash3(hash3(inst.seed ^ PATH_RATE, prep.rate.to_bits(), e.delay.to_bits()), i as u32, (i >> 32) as u32);
+                        stroke(inst, e, b, prep, plan, id, path, birth, local, limit, out, stats)
+                    }
                 }
             }
         }
@@ -611,7 +617,10 @@ fn emitter(inst: &Instance, k: usize, e: &Emitter, prep: &Prep, plan: &EmitterPl
             let id = hash3(cycle_seed, j, 0x0B57);
             match &e.beam {
                 None => particle(inst, e, prep, plan, id, em_start, fired, local, t, limit, out, stats),
-                Some(b) => stroke(inst, e, b, prep, plan, id, fired, local, limit, out, stats),
+                Some(beam) => {
+                    let path = hash3(hash3(hash3(inst.seed ^ PATH_BURST, (b.time + e.delay).to_bits(), b.interval.to_bits()), bi as u32, c as u32), j, 0x0B57);
+                    stroke(inst, e, beam, prep, plan, id, path, fired, local, limit, out, stats)
+                }
             }
         }
     }
@@ -809,6 +818,7 @@ fn particle(
             Facing::Up => pl.rotate([0.0, 1.0, 0.0]),
             Facing::Plane => prep.zw,
         },
+        capsule: false,
     });
     stats.drawn += 1;
 }
@@ -875,11 +885,18 @@ fn sideways(dir: [f32; 3], plane: bool, zw: [f32; 3]) -> ([f32; 3], [f32; 3]) {
     }
 }
 
-/// One beam stroke born at `birth`: its main path and branches, one particle per segment at
-/// the segment's middle, stretched along it (the quad is the segment plus a width, so joints
-/// are covered). Thinned as a whole stroke.
+/// The seeds of beams' paths: the instance's, the schedule (rate and delay; or a burst's time
+/// and interval) and the stroke's place in it (its birth number; or its burst, cycle and place
+/// in the burst), never its emitter's, so beam emitters born on the same schedule with the same
+/// `segments`, `jag` and `reshape` take the same path: a glow under its bolt.
+const PATH_RATE: u32 = 0x9A7B_0001;
+const PATH_BURST: u32 = 0x9A7B_0002;
+
+/// One beam stroke born at `birth`: its main path and branches (shaped from `path_seed`), one
+/// capsule per segment at the segment's middle, stretched along it (the quad is the segment
+/// plus a width, so joints are covered). Thinned as a whole stroke.
 #[allow(clippy::too_many_arguments)]
-fn stroke(inst: &Instance, e: &Emitter, b: &Beam, prep: &Prep, plan: &EmitterPlan, id: u32, birth: f64, local: f64, limit: usize, out: &mut Vec<Particle>, stats: &mut EvalStats) {
+fn stroke(inst: &Instance, e: &Emitter, b: &Beam, prep: &Prep, plan: &EmitterPlan, id: u32, path_seed: u32, birth: f64, local: f64, limit: usize, out: &mut Vec<Particle>, stats: &mut EvalStats) {
     stats.visited += 1;
     stats.work += W_VISIT;
     let age = (local - birth) as f32;
@@ -901,7 +918,7 @@ fn stroke(inst: &Instance, e: &Emitter, b: &Beam, prep: &Prep, plan: &EmitterPla
     let color = [c[0] * prep.tint[0] * glow, c[1] * prep.tint[1] * glow, c[2] * prep.tint[2] * glow, (e.alpha.eval(u) * inst.params.alpha).clamp(0.0, 1.0)];
     // A new shape `reshape` times a second of the stroke's age.
     let k = if b.reshape > 0.0 { dmath::floor(age * b.reshape) as u32 } else { 0 };
-    let shape = hash3(id, k, 0x5EA7);
+    let shape = hash3(path_seed, k, 0x5EA7);
     let (a, end) = beam_ends(inst, e, b);
     let axis = [end[0] - a[0], end[1] - a[1], end[2] - a[2]];
     let len = (axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2]).sqrt();
@@ -927,6 +944,7 @@ fn stroke(inst: &Instance, e: &Emitter, b: &Beam, prep: &Prep, plan: &EmitterPla
                 frame: 0,
                 id: hash3(id, tag, i as u32),
                 facing: [0.0; 3],
+                capsule: true,
             });
             stats.drawn += 1;
         }
@@ -1258,11 +1276,31 @@ mod tests {
 
     const ARC: &str = r##""lifetime": 0.5, "size": 0.04, "color": "#bfe6ff", "emissive": 3, "alpha": [[0, 1], [1, 1]], "texture": "soft""##;
 
+    /// Beam emitters born on the same schedule with the same segments, jag and reshape take the
+    /// same path (a glow under its bolt), whatever else differs; another schedule, another path.
+    /// Their segments are drawn as capsules; other particles never are.
+    #[test]
+    fn beams_born_together_share_their_path() {
+        let bolt = r##"{"bursts": [{"count": 1, "cycles": 0, "interval": 0.5}], "lifetime": 0.5, "size": 0.04, "color": "#ffffff", "texture": "soft", "beam": {"segments": 16, "jag": 0.3, "branches": 2, "reshape": 4}}"##;
+        let glow = r##"{"bursts": [{"count": 1, "cycles": 0, "interval": 0.5}], "lifetime": 0.5, "size": 0.3, "color": "#4080ff", "alpha": [[0, 0.3], [1, 0.3]], "texture": "soft", "beam": {"segments": 16, "jag": 0.3, "reshape": 4}}"##;
+        let late = r##"{"bursts": [{"time": 0.05, "count": 1, "cycles": 0, "interval": 0.5}], "lifetime": 0.5, "size": 0.3, "color": "#4080ff", "alpha": [[0, 0.3], [1, 0.3]], "texture": "soft", "beam": {"segments": 16, "jag": 0.3, "reshape": 4}}"##;
+        let e = effect(&format!(r#"{{"emitters": [{bolt}, {glow}, {late}, {{"rate": 5, "lifetime": 1}}]}}"#));
+        for t in [0.1, 0.3, 0.7, 1.45] {
+            let (ps, _) = eval_with(&e, t, Placement::at([0.0, 1.0, 0.0]), Some([4.0, 2.0, 0.0]), [0.0; 3]);
+            let beams: Vec<&Particle> = ps.iter().filter(|p| p.capsule).collect();
+            assert_eq!(beams.len(), 16 + 2 * 8 + 16 + 16, "{t}");
+            assert!(ps.iter().filter(|p| !p.capsule).all(|p| p.stretch == [0.0; 3]), "only beams are capsules");
+            let (bolt, glow, late) = (&beams[..16], &beams[32..48], &beams[48..]);
+            assert!(bolt.iter().zip(glow).all(|(a, b)| a.position == b.position && a.stretch == b.stretch), "{t}: the glow lies on the bolt");
+            assert!(bolt.iter().zip(late).any(|(a, b)| a.position != b.position), "{t}: another schedule takes another path");
+        }
+    }
+
     /// A beam runs from the emitter to its target, follows the target as it moves, and draws
     /// exactly the particles its cost says.
     #[test]
     fn beams_follow_their_target_and_cost_what_they_say() {
-        let e = effect(&format!(r#"{{"emitters": [{{"bursts": [{{"count": 1}}], "beam": {{"segments": 16, "jag": 0.3, "branches": 3, "branch_length": 0.4, "reshape": 12}}, {ARC}}}]}}"#));
+        let e = effect(&format!(r#"{{"emitters": [{{"bursts": [{{"count": 1}}], "beam": {{"segments": 16, "jag": 0.3, "branches": 3, "branch_length": 0.4, "reshape": 6}}, {ARC}}}]}}"#));
         let b = e.emitters[0].beam.unwrap();
         assert_eq!(b.particles(), 16 + 3 * 8);
         assert_eq!(e.peak(), 40.0, "the cost before spawning");
@@ -1288,10 +1326,10 @@ mod tests {
                 }
             }
         }
-        // A new shape 12 times a second; the same shape within one twelfth.
+        // A new shape 6 times a second; the same shape within one sixth.
         let shape = |t: f64| eval_with(&e, t, Placement::at(from), Some([5.0, 1.0, 0.0]), [0.0; 3]).0.iter().map(|p| p.position).collect::<Vec<_>>();
-        assert_eq!(shape(0.01), shape(0.08));
-        assert_ne!(shape(0.08), shape(0.09));
+        assert_eq!(shape(0.01), shape(0.16));
+        assert_ne!(shape(0.16), shape(0.17));
         // Without a target: `length` along its direction.
         let (ps, _) = eval_with(&e, 0.2, Placement::at([0.0; 3]), None, [0.0; 3]);
         let last = ps[15];

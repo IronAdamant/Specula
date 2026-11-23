@@ -2301,7 +2301,7 @@ pub(crate) fn definitions() -> Vec<ToolDef> {
             (
                 "vfx",
                 described(
-                    "A visual effect at the entity (cosmetic: never read by the simulation): an effect name (vfx_get lists built-ins and the world's own) or {effect, params? {rate, size, speed, alpha, intensity (x multipliers), tint (sRGB colour multiplied in; pale built-ins take a family colour), light (true/false), seed}, start (world time s or \"now\"; default now: one-shot bursts play then)}; false removes it. Particles are a function of world time, so captures repeat; vfx_preview films an effect, vfx_check checks its budget and readability",
+                    "A visual effect at the entity (cosmetic: never read by the simulation): an effect name (vfx_get lists built-ins and the world's own) or {effect, params? {rate, size, speed, alpha, intensity (x multipliers), tint (sRGB colour multiplied in; pale built-ins take a family colour), light (true/false), seed}, start (world time s or \"now\"; default now: one-shot bursts play then), to ([x,y,z]: where its beams end) or to_entity (an entity id: beams follow it, and are not drawn while it is gone)}; false removes it. Particles are a function of world time, so captures repeat; vfx_preview films an effect, vfx_check checks its budget and readability",
                 ),
             ),
             (

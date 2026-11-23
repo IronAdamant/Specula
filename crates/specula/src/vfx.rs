@@ -54,7 +54,7 @@ pub fn error_text(e: &VfxError) -> String {
     s
 }
 
-/// `vfx`: an effect name, `{effect, params?, start?}`, or `false` to remove it.
+/// `vfx`: an effect name, `{effect, params?, start?, to?, to_entity?}`, or `false` to remove it.
 pub fn vfx_arg(args: &Json) -> Result<Option<Option<VfxSpec>>, String> {
     match args.get("vfx") {
         None | Some(Json::Null) => Ok(None),
@@ -429,6 +429,9 @@ pub fn write_rules(world: &World, changes: &[crate::world::Change]) -> Result<()
                 .with("path", path.clone())
                 .with("field", "vfx.params"));
             }
+            if let Some(id) = spec.to_entity {
+                target_rule(world, path, &after.name, after.transient, id)?;
+            }
         }
         // A library effect gained or changed: every instance already playing it with params.
         let library_effect = under_library(path) && after.tags.contains(EFFECT_TAG) && root.is_some() && after.parent == root;
@@ -455,6 +458,61 @@ pub fn write_rules(world: &World, changes: &[crate::world::Change]) -> Result<()
         }
     }
     Ok(())
+}
+
+/// The target rule of [`write_rules`]: an instance's `vfx.to_entity` must name an entity the
+/// world has once the write is done (an id nobody holds yet would be taken by whatever is
+/// spawned under it next), and an instance saved with the world (not transient) must not aim at
+/// a transient entity: those are never saved, and their ids name other entities after a load.
+fn target_rule(world: &World, path: &str, name: &str, transient: bool, id: u64) -> Result<(), crate::world::WorldError> {
+    use crate::world::WorldError;
+    match world.get(id) {
+        None => Err(WorldError::new("not_found", format!("'vfx.to_entity': there is no entity {id} for '{name}''s beams to aim at (world_find gives ids; 'to' takes a point)"))
+            .with("path", path.to_owned())
+            .with("field", "vfx.to_entity")
+            .with("id", id)),
+        Some(t) if t.transient && !transient => Err(WorldError::new(
+            "transient_target",
+            format!("'vfx.to_entity': entity {id} is transient (a game's presentation, never saved, and its id names another entity after a load), so '{name}', which is saved, can't aim at it; aim from a transient entity, or at a point with 'to'"),
+        )
+        .with("path", path.to_owned())
+        .with("field", "vfx.to_entity")
+        .with("id", id)),
+        Some(_) => Ok(()),
+    }
+}
+
+/// Where an instance's beams go this frame ([`aim`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Aim {
+    /// No target: beams run their `length` along their direction.
+    Free,
+    /// A point in the world: `vfx.to`, or where `vfx.to_entity` is now.
+    At([f32; 3]),
+    /// `vfx.to_entity` names no entity in this world (deleted, or not in the world loaded), or a
+    /// transient one while the instance is saved with the world (after a load its id names
+    /// another): the instance's beams are dropped, its other emitters play on.
+    Lost(u64),
+}
+
+/// Where `holder`'s instance aims its beams. A target is held as the entity's id, as parents and
+/// joints are: ids are kept by a save and a load (and so by a world replaced wholesale with a
+/// saved one) and never handed out again in a world, and an undone delete brings the same id
+/// back, so the beam finds its target again. Transient ids restart with each world, hence
+/// [`Aim::Lost`] for a saved instance aiming at one.
+pub fn aim(world: &World, holder: &crate::world::Entity, spec: &VfxSpec) -> Aim {
+    match (spec.to, spec.to_entity) {
+        (Some(to), _) => Aim::At(to),
+        (None, Some(id)) => match world.get(id) {
+            Some(t) if t.transient && !holder.transient => Aim::Lost(id),
+            Some(t) => {
+                let p = t.world_position();
+                Aim::At([p.x, p.y, p.z])
+            }
+            None => Aim::Lost(id),
+        },
+        (None, None) => Aim::Free,
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1461,22 +1519,16 @@ impl Vfx {
             }
             let placement = Placement::from_model(&e.model().to_cols_array());
             let track = if effect.world_space() { self.tracks.get(&e.id) } else { None };
-            let target = match (spec.to, spec.to_entity) {
-                (Some(to), _) => Some(to),
-                (None, Some(id)) => match world.get(id) {
-                    Some(t) => {
-                        let p = t.world_position();
-                        Some([p.x, p.y, p.z])
-                    }
-                    None => {
-                        report.problem(|m| {
-                            use std::fmt::Write;
-                            let _ = write!(m, "entity {} '{}': its 'vfx.to_entity' {id} is gone; its beams have no target", e.id, e.name);
-                        });
-                        None
-                    }
-                },
-                (None, None) => None,
+            let (target, lost) = match aim(world, e, spec) {
+                Aim::Free => (None, false),
+                Aim::At(p) => (Some(p), false),
+                Aim::Lost(id) => {
+                    report.problem(|m| {
+                        use std::fmt::Write;
+                        let _ = write!(m, "entity {} '{}': its 'vfx.to_entity' {id} is not in this world (deleted, or transient and not saved with it); its beams are not drawn", e.id, e.name);
+                    });
+                    (None, true)
+                }
             };
             let inst = Instance { effect, params: spec.params, seed: eval::seed_of(e.id, start, spec.params.seed), start, placement, track, ground: None, target, wind };
             let (lo, hi) = eval::bounds(&inst, t);
@@ -1509,14 +1561,17 @@ impl Vfx {
                     }
                     _ => m.mean_area(),
                 };
+                // A beam whose target is lost is dropped (it neither swings to its free length nor
+                // takes a share of the budget).
+                let dropped = lost && m.beam.is_some();
                 s.cands.push(Candidate {
                     priority: m.priority,
                     distance,
                     key: e.id << 3 | k as u64,
-                    expected: s.expected[k],
+                    expected: if dropped { 0.0 } else { s.expected[k] },
                     px_per_particle: area * px_m * px_m,
                     work: eval::work_per_particle(m),
-                    lod_keep: lod_keep(distance, &m.lod),
+                    lod_keep: if dropped { 0.0 } else { lod_keep(distance, &m.lod) },
                 });
             }
             let long = effect.emitters.iter().any(|m| m.beam.is_some());
@@ -1716,6 +1771,7 @@ impl Vfx {
                 material: q.material,
                 frame: q.frame,
                 facing: q.facing,
+                capsule: q.capsule,
             });
         }
     }
@@ -1880,6 +1936,7 @@ impl Vfx {
                 material: q.material,
                 frame: q.frame,
                 facing: q.facing,
+                capsule: q.capsule,
             });
         }
         facts
@@ -2043,6 +2100,96 @@ mod tests {
     }
 
     const GOLDEN_SAVED_WORLD: u64 = 6_963_218_272_581_107_155;
+
+    fn cube_at(x: f32) -> SpawnSpec {
+        let mut s = SpawnSpec::new(Shape::Cube);
+        s.position = Vec3::new(x, 1.0, 0.0);
+        s
+    }
+
+    fn aimed(w: &World, id: u64) -> Aim {
+        let e = w.get(id).unwrap();
+        aim(w, e, e.vfx.as_ref().unwrap())
+    }
+
+    /// The effect rules on each step, as the write policy runs them.
+    fn rules(w: &World, c: &crate::world::Change) -> Result<(), crate::world::WorldError> {
+        write_rules(w, std::slice::from_ref(c))
+    }
+
+    /// A beam aimed at an entity holds its id, as parents and joints do: it follows the entity,
+    /// still ends on it after a save and a load (the world a wholesale replacement loads), is
+    /// dropped while the entity is deleted (no other entity ever takes the id) and finds it
+    /// again when the delete is undone.
+    #[test]
+    fn a_beam_keeps_its_target_through_a_load_a_delete_and_an_undo() {
+        use crate::journal::{commit, Journal, Kind, UndoRequest};
+        let mut w = World::default();
+        w.set_recording(crate::world::Recording::Full);
+        let mut j = Journal::default();
+        let target = commit(&mut w, &mut j, 0, "ann", Kind::Spawn, Some(&mut rules), |w| w.spawn(cube_at(5.0), "ann").map(|e| e.id)).unwrap().0;
+        let mut s = SpawnSpec::new(Shape::Group);
+        s.vfx = Some(VfxSpec { to_entity: Some(target), ..VfxSpec::new("fire") });
+        let holder = commit(&mut w, &mut j, 0, "ann", Kind::Spawn, Some(&mut rules), |w| w.spawn(s, "ann").map(|e| e.id)).unwrap().0;
+        assert_eq!(aimed(&w, holder), Aim::At([5.0, 1.0, 0.0]));
+        commit(&mut w, &mut j, 0, "ann", Kind::Set, Some(&mut rules), |w| w.update(&EntityKey::Id(target), UpdateSpec { position: Some(Vec3::new(2.0, 3.0, -1.0)), ..Default::default() }, "ann").map(|_| ())).unwrap();
+        assert_eq!(aimed(&w, holder), Aim::At([2.0, 3.0, -1.0]), "it follows its target");
+        // Saved and loaded (what world_load and save_read replace the live world with).
+        let files = crate::persist::render(&w);
+        let read = |f: &str| files.iter().find(|(n, _)| n == f).map(|(_, t)| t.clone()).ok_or_else(|| crate::persist::PersistError::new("not_found", f));
+        let (back, _) = crate::persist::load_with(read).unwrap();
+        assert_eq!(back.get(holder).unwrap().vfx.as_ref().unwrap().to_entity, Some(target));
+        assert_eq!(aimed(&back, holder), Aim::At([2.0, 3.0, -1.0]), "a load keeps ids");
+        assert_eq!(back.state_hash(), w.state_hash());
+        // Deleted: dropped, and the id is never handed out again.
+        commit(&mut w, &mut j, 0, "ann", Kind::Delete, Some(&mut rules), |w| w.delete(&EntityKey::Id(target), None).map(|_| ())).unwrap();
+        assert_eq!(aimed(&w, holder), Aim::Lost(target));
+        let other = commit(&mut w, &mut j, 0, "ann", Kind::Spawn, Some(&mut rules), |w| w.spawn(cube_at(9.0), "ann").map(|e| e.id)).unwrap().0;
+        assert_ne!(other, target);
+        assert_eq!(aimed(&w, holder), Aim::Lost(target), "a later entity never takes the target's place");
+        // Both undone: the target is back under its id, and the beam ends on it again.
+        j.undo(&mut w, 0, "ann", &UndoRequest { ids: None, count: 2, force: false }, None).unwrap();
+        assert_eq!(aimed(&w, holder), Aim::At([2.0, 3.0, -1.0]), "an undone delete brings the target back");
+    }
+
+    /// The effect rules refuse a target that isn't there (an id the next spawn would take), and a
+    /// saved instance aiming at a transient entity (its id names another after a load); at
+    /// evaluation, an instance that got there another way (an exempt writer) is dropped.
+    #[test]
+    fn a_target_must_be_there_and_saved_like_its_beam() {
+        let mut w = World::default();
+        w.set_recording(crate::world::Recording::Full);
+        let saved = w.spawn(cube_at(1.0), "t").unwrap().id;
+        let mut t = cube_at(2.0);
+        t.transient = true;
+        let shown = w.spawn(t, "game").unwrap().id;
+        let _ = w.take_changes();
+        let aim_at = |w: &mut World, to: u64, transient: bool| {
+            let mut s = SpawnSpec::new(Shape::Group);
+            s.transient = transient;
+            s.vfx = Some(VfxSpec { to_entity: Some(to), ..VfxSpec::new("fire") });
+            let id = w.spawn(s, "t").unwrap().id;
+            let c = w.take_changes();
+            (id, write_rules(w, &c))
+        };
+        let (a, ok) = aim_at(&mut w, saved, false);
+        assert!(ok.is_ok() && aimed(&w, a) == Aim::At([1.0, 1.0, 0.0]));
+        let (b, err) = aim_at(&mut w, shown, false);
+        assert_eq!(err.unwrap_err().code, "transient_target");
+        assert_eq!(aimed(&w, b), Aim::Lost(shown), "a saved beam at a transient entity isn't drawn");
+        let (c, ok) = aim_at(&mut w, shown, true);
+        assert!(ok.is_ok() && aimed(&w, c) == Aim::At([2.0, 1.0, 0.0]), "a transient beam may aim at one");
+        let (d, err) = aim_at(&mut w, 999, false);
+        assert_eq!(err.unwrap_err().code, "not_found");
+        assert_eq!(aimed(&w, d), Aim::Lost(999));
+        // A point needs no entity.
+        let mut s = SpawnSpec::new(Shape::Group);
+        s.vfx = Some(VfxSpec { to: Some([0.0, 4.0, 0.0]), ..VfxSpec::new("fire") });
+        let e = w.spawn(s, "t").unwrap().id;
+        let c = w.take_changes();
+        assert!(write_rules(&w, &c).is_ok());
+        assert_eq!(aimed(&w, e), Aim::At([0.0, 4.0, 0.0]));
+    }
 
     #[test]
     fn views_project_and_cull() {

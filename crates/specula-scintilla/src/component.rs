@@ -110,7 +110,9 @@ pub struct VfxSpec {
     /// Where its beams go: a world point (`None`: no target, or [`VfxSpec::to_entity`]).
     pub to: Option<[f32; 3]>,
     /// Where its beams go: an entity's position, followed as it moves (`None`: no target, or
-    /// [`VfxSpec::to`]). An entity that is gone leaves the beams without a target.
+    /// [`VfxSpec::to`]). Held as the id, as parents and joints are (a save and a load keep ids).
+    /// While the entity is gone (deleted, or not in the world loaded) the beams are not drawn,
+    /// and they come back with it (an undone delete).
     pub to_entity: Option<u64>,
 }
 

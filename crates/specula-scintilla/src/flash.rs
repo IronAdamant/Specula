@@ -673,24 +673,27 @@ fn flash_windows(
 const BEAM_LENGTHS: usize = 48;
 
 /// A beam that takes new shapes (`reshape`, or new strokes born one after another) changes
-/// pixels even while its total light stays the same: each shape lights a path of its width in
-/// a band its sway makes, so a pixel of the band is lit with chance `p` = width / band and
-/// changes at a new shape with chance `2p(1 − p)`. Flashes a second at a pixel are half that
-/// times the shapes a second; they count when the band's lit area at the reference view is a
-/// significant change. Judged at every length from the view's diagonal down; the worst wins.
+/// pixels even while its total light stays the same, which the summed timelines can't see.
+/// Each new shape is counted as a transition everywhere in the band the path sways in: in any
+/// one second the band sees at most `ceil(new shapes a second) + 1` of them, so a beam flashes
+/// half that many times a second, when the band's lit area is a significant change at some
+/// length from the view's diagonal down. So a beam may take at most 6 new shapes a second.
+///
+/// Why every shape counts, measured (2026-11-24, docs/design/VFX.md, "Beams"): a pixel of the
+/// band is lit with chance `p` = width / band at each shape, so on average it flashes
+/// `shapes × p(1 − p)` times a second, the model this replaced. Rendered and run through the
+/// flash watch's own rules, a wide jagged beam at 12 shapes a second that the mean passed
+/// failed in half its frames, and a count of the pixels that flash more than 3 times still
+/// passed beams at 7 that failed: the watch's cells see a quarter of their pixels change at
+/// nearly every shape of a beam wider than a few pixels (more at higher resolutions), and its
+/// windows hold one shape more than the rate.
 fn beam_shapes(p: &Prep, k: usize, work: &mut u64, out: &mut Flash) {
     let e = p.e;
     let Some(b) = &e.beam else { return };
     if b.jag <= 0.0 {
         return;
     }
-    let params = p.params;
-    // New shapes a second: its reshapes (once a stroke lives long enough to see one) or its
-    // births, when strokes follow each other.
-    let reshape = if b.reshape * e.lifetime[1] >= 1.0 { b.reshape } else { 0.0 };
-    let births = e.rate * params.rate
-        + e.bursts.iter().filter(|x| x.cycles != 1 && x.interval > 0.0).map(|x| dmath::round(x.count as f32 * params.rate) / x.interval).sum::<f32>();
-    let shapes = reshape.max(births);
+    let shapes = beam_shapes_per_s(e, b, p.params);
     if shapes <= 0.0 {
         return;
     }
@@ -711,27 +714,40 @@ fn beam_shapes(p: &Prep, k: usize, work: &mut u64, out: &mut Flash) {
         *work += 1;
     }
     let ppm = px_per_m();
-    let width = widest * params.size * p.r2 * ppm;
+    let width = widest * p.params.size * p.r2 * ppm;
     let swing = significant_change();
     let diag = ref_diagonal_m() * ppm;
-    let mut best = (0.0f32, "");
+    // Reported up to 30 a second (more is refused all the same).
+    let flashes = dmath::floor((dmath::ceil(shapes) + 1.0) * 0.5).min(30.0);
     for i in 0..BEAM_LENGTHS {
         // From the diagonal down to a few widths, geometrically.
         let len = diag * dmath::pow(0.85, i as f32);
-        let band = width.max(b.jag * len * 0.5);
-        let chance = (width / band).min(1.0);
-        let area = (band * b.drawn_length(len)).min(REF_WIDTH * REF_HEIGHT);
-        let hz = shapes * chance * (1.0 - chance);
+        *work += 1;
+        // What a new shape can change: the band the path sways in, but for a path wider than
+        // its sway only its two edges (the middle stays lit).
+        let sway = b.jag * len * 0.5;
+        let area = ((width + sway).min(2.0 * sway) * b.drawn_length(len)).min(REF_WIDTH * REF_HEIGHT);
         for (v, signal) in [(peak.bright, "brightening"), (peak.dark, "darkening"), (peak.red, "red")] {
-            if area * v >= swing && hz > best.0 {
-                best = (hz, signal);
+            if area * v >= swing {
+                worst(flashes, Some(k), "beam", signal, out);
+                return;
             }
         }
-        *work += 1;
     }
-    if best.0 > 0.0 {
-        worst(best.0, Some(k), "beam", best.1, out);
-    }
+}
+
+/// New shapes a beam emitter's strokes take a second: each stroke born is one, and each one
+/// alive reshapes `reshape` times a second (once it lives long enough to see one), so births ×
+/// the shapes a stroke takes in its life (overlapping strokes add up); at least the reshapes of
+/// one stroke.
+fn beam_shapes_per_s(e: &Emitter, b: &crate::effect::Beam, params: &Params) -> f32 {
+    let births = e.rate * params.rate
+        + e.bursts.iter().filter(|x| x.cycles != 1 && x.interval > 0.0).map(|x| dmath::round(x.count as f32 * params.rate) / x.interval).sum::<f32>();
+    let life = e.lifetime[1];
+    let reshape = if b.reshape * life >= 1.0 { b.reshape } else { 0.0 };
+    let per_stroke = if reshape > 0.0 { dmath::ceil(reshape * life) } else { 1.0 };
+    // A stroke born once still reshapes.
+    (births * per_stroke).max(reshape)
 }
 
 /// What a flash governor over several effects needs of one effect at its onset, at the
@@ -927,7 +943,7 @@ mod tests {
 
     /// Beams at every corner of their arguments (the hard case): the model stays bounded and
     /// says what a person would see. A straight beam never flashes by changing shape; a bright,
-    /// wide, jagged one reshaping 30 times a second does; a thin arc at 12 does not.
+    /// wide, jagged one reshaping 30 times a second does; a thin branched arc at 6 does not.
     #[test]
     fn beams_at_every_corner() {
         let beam = |segments: u32, branches: u32, jag: f32, reshape: f32, width: f32, emissive: f32, births: &str| {
@@ -963,11 +979,45 @@ mod tests {
         let wild = hz(&beam(16, 4, 0.6, 30.0, 0.3, 6.0, loop_));
         assert!(wild.hz > 3.0 && wild.cause == "beam", "{wild:?}");
         assert!(Effect::parse(&Json::parse(&beam(16, 4, 0.6, 30.0, 0.3, 6.0, loop_)).unwrap()).is_err(), "refused when parsed");
-        let arc = hz(&beam(16, 2, 0.3, 12.0, 0.03, 3.0, loop_));
+        let arc = hz(&beam(16, 2, 0.3, 6.0, 0.03, 3.0, loop_));
         assert!(arc.hz <= 3.0, "{arc:?}");
         // Strokes born ten a second, each a new shape, count as reshaping ten times a second.
         let strokes = hz(&beam(16, 0, 0.6, 0.0, 0.3, 6.0, r#""bursts": [{"count": 1, "cycles": 0, "interval": 0.1}]"#).replace(r#""lifetime": 1"#, r#""lifetime": 0.1"#));
         assert!(strokes.hz > 3.0, "{strokes:?}");
+    }
+
+    /// Measured on rendered frames (docs/design/VFX.md, "Beams"): a wide, bright, jagged beam
+    /// taking 12 shapes a second, which the mean rate (3.0) passed, failed the flash watch in
+    /// more than half its frames; it is refused. Six shapes a second can never pass three flashes
+    /// (seven changes at most in a second), whatever the beam; seven can, and are refused
+    /// wherever the band is bright enough to matter; a beam too dim to matter is free.
+    #[test]
+    fn beams_count_every_new_shape() {
+        let beam = |width: f32, jag: f32, reshape: f32, emissive: f32, births: &str| {
+            format!(
+                r##"{{"emitters": [{{{births}, "lifetime": 1, "size": {width}, "color": "#ffffff", "emissive": {emissive}, "alpha": [[0, 1], [1, 1]], "texture": "soft",
+                    "beam": {{"segments": 16, "jag": {jag}, "branches": 8, "branch_length": 1, "reshape": {reshape}}}}}]}}"##
+            )
+        };
+        let one = r#""bursts": [{"count": 1, "cycles": 0, "interval": 1}]"#;
+        let wide = hz(&beam(0.3, 0.6, 12.0, 6.0, one));
+        assert!(wide.hz > 3.0 && wide.cause == "beam", "{wide:?}");
+        for width in [0.005, 0.05, 0.3, 1.0] {
+            for jag in [0.1, 0.3, 0.6] {
+                assert!(hz(&beam(width, jag, 6.0, 6.0, one)).hz <= 3.0, "{width} {jag}");
+                let f = hz(&beam(width, jag, 7.0, 6.0, one));
+                assert!(f.hz == 4.0 && f.cause == "beam", "{width} {jag}: {f:?}");
+            }
+        }
+        // Too faint to be a significant change anywhere.
+        assert!(hz(&beam(0.005, 0.6, 30.0, 0.0005, one)).hz <= 3.0);
+        // Overlapping strokes add up: four alive at once, each reshaping twice a second.
+        let four = r#""bursts": [{"count": 1, "cycles": 0, "interval": 0.25}]"#;
+        let f = hz(&beam(0.05, 0.3, 2.0, 6.0, four));
+        assert!(f.hz > 3.0, "8 new shapes a second: {f:?}");
+        // One stroke born once still reshapes.
+        let once = r#""bursts": [{"count": 1}]"#;
+        assert!(hz(&beam(0.05, 0.3, 30.0, 6.0, once).replace(r#""lifetime": 1"#, r#""lifetime": 3"#)).hz > 3.0);
     }
 
     /// What a governor needs: the share of the frame covered and the strength over the onset.
