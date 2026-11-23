@@ -82,6 +82,8 @@ mod playtest_engine;
 mod procgen_tools;
 pub mod project;
 mod project_engine;
+pub mod orient;
+mod catalog;
 mod asset_scan;
 mod project_kinds;
 mod project_text;
@@ -887,6 +889,9 @@ fn run_with(mut game: Option<Box<dyn Game>>) -> Result<(), String> {
                 .with_procgen(procgen_tools::Context { assets: assets.clone(), style: args.style.clone(), captures: engine.capture_dir.clone() })
                 .with_start_gate(Arc::clone(&start_gate));
             engine.scopes = Some(tools.shared_scopes());
+            // Where everything is, made before the first handshake can ask for it.
+            engine.orient = tools.shared_orient();
+            engine.orient_refresh();
             let tools = Arc::new(tools);
             // The editor's draw tools call tools that run on their caller's thread (terrain_edit,
             // model_paint): the engine keeps a way to the handler that doesn't keep it alive.
@@ -1325,6 +1330,10 @@ struct Engine {
     /// Each session's tool scope, shared with the tools: a playtest calls only what its starter
     /// may (see `toolscope`).
     scopes: Option<Arc<toolscope::Scopes>>,
+    /// The orientation's facts, shared with the tools (see [`orient`]), and the store's files
+    /// revision they were made at.
+    pub(crate) orient: Arc<orient::Shared>,
+    pub(crate) orient_seen: Option<(u64, usize)>,
     /// The protocol's tool handler, for the editor's draw tools (`Engine::editor_tool`); `None`
     /// in an engine no server was started for.
     tools: Option<std::sync::Weak<tools::Tools>>,
@@ -1551,6 +1560,8 @@ impl Engine {
             flash_epoch: Instant::now(),
             formats: response::Defaults::new(response::Format::Concise),
             scopes: None,
+            orient: Default::default(),
+            orient_seen: None,
             tools: None,
             project: project::Disk::default(),
             project_retry: Instant::now(),

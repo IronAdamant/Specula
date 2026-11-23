@@ -301,8 +301,7 @@ about: game.json, modules/{{module}}/
 What is here is the smallest game with every part, made by `specula new`: tap five times before
 the time runs out. It has a title screen, a pause menu, settings (volume, language, difficulty),
 won and lost screens, one module with the rules, and its own checks (`specula check .`).
-Shapes by name (a gear, a heart, an arch, a star, a gem...) are a library that recipes and
-`shape2d` items take: `specula call formae_list '{}'` names them all.
+{{library}}
 
 Replace this note with what the game is to be (memory_note {id: "brief", ...}): every agent is
 given it at its first call.
@@ -374,9 +373,11 @@ game from its start with no window, and prints how it stands as one JSON object:
   that input, then ten ticks), and the state is printed after it, until the input ends. It
   is how a program of yours plays by reaction, in one run, should a script of inputs not do.
 
-**Shapes by name:** `specula call formae_list '{}'` names a library of figures and solids (a
-gear, a heart, an arch, a star, a torus, a gem...) that model recipes and `shape2d` items take
-by name; `formae_get` gives one ready to paste.
+**Shapes by name, and what is here already:**
+
+{{library}}
+
+{{catalog}}
 
 **game.json** (an unknown key is refused, by name)
 
@@ -513,7 +514,8 @@ const GITIGNORE: &str = "# Build output and what the engine keeps beside a proje
 /// its text: everything but the marker and the SDK. `module`: its module's name.
 pub fn files(name: &str, module: &str) -> Vec<(String, String)> {
     // (The role's word is the authority table's own: no source but that one spells it.)
-    let fill = |text: &str| text.replace("{{lead}}", crate::authority::ROLE_LEAD).replace("{{module}}", module).replace("{{title}}", &quoted(name)).replace("{{title_toml}}", &quoted(name)).replace("{{title_note}}", &name.replace(['\n', '\r'], " "));
+    // (The notes' pointing lines are the orientation's own: docs/design/ORIENTATION.md.)
+    let fill = |text: &str| text.replace("{{library}}", &crate::orient::library_line()).replace("{{catalog}}", &crate::orient::catalog_line()).replace("{{lead}}", crate::authority::ROLE_LEAD).replace("{{module}}", module).replace("{{title}}", &quoted(name)).replace("{{title_toml}}", &quoted(name)).replace("{{title_note}}", &name.replace(['\n', '\r'], " "));
     let mut out: Vec<(String, String)> = Vec::new();
     out.push(("game.json".to_owned(), fill(GAME)));
     // The shell's own screens and words, with this game's HUD and its three lines.

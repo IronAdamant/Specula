@@ -68,6 +68,9 @@ pub enum ProjectCall {
     /// Every file of one kind as the store holds it now (`(path, version, text)`, at most
     /// `max`; text shared, not copied): the string tables `l10n_*` read together.
     OfKind { kind: FileKind, max: usize, reply: Sender<Vec<(String, u64, Arc<str>)>> },
+    /// What the project catalogue reads: every file of the store (texts shared, not copied),
+    /// the project's folder name, and what the model library holds built now.
+    Catalog { reply: Sender<crate::catalog::Store> },
 }
 
 /// An entity change committed with a project file ([`ProjectCall::Commit`]'s `also`).
@@ -104,7 +107,7 @@ impl ProjectCall {
     pub fn class(&self) -> Class {
         match self {
             ProjectCall::List { .. } | ProjectCall::Snapshot { .. } => Class::Read,
-            ProjectCall::FixGate { .. } | ProjectCall::ModuleTexts { .. } | ProjectCall::Owner { .. } | ProjectCall::OfKind { .. } => Class::Read,
+            ProjectCall::FixGate { .. } | ProjectCall::ModuleTexts { .. } | ProjectCall::Owner { .. } | ProjectCall::OfKind { .. } | ProjectCall::Catalog { .. } => Class::Read,
             ProjectCall::Commit { .. } | ProjectCall::Mount { .. } | ProjectCall::CommitFixes { .. } => Class::Disk,
         }
     }
@@ -159,6 +162,7 @@ pub fn call(tools: &Tools, session: &SessionInfo, name: &str, args: &Json) -> To
         "project_delete" => edit_tool(tools, session, args, "project_delete", None),
         "project_mount" => mount_tool(tools, session, args),
         "project_upload" => crate::project_binary::upload_tool(tools, session, args),
+        "project_catalog" => crate::catalog::tool(tools, session, args),
         other => Err(format!("unknown project tool '{other}'")),
     };
     out.unwrap_or_else(|m| ToolOutput::error(argument_error(&m).to_string()))

@@ -319,8 +319,11 @@ impl State {
                 ]),
             ),
         ]);
-        if let Some(instructions) = &self.config.instructions {
-            result.set("instructions", Json::from(instructions.as_str()));
+        // (The handler's, made now from its state, or the fixed text; a handler that panics
+        // gives the fixed text.)
+        let made = specula_core::trace::catch_unwind(AssertUnwindSafe(|| self.handler.instructions(&info))).ok().flatten();
+        if let Some(instructions) = made.as_deref().or(self.config.instructions.as_deref()) {
+            result.set("instructions", Json::from(instructions));
         }
         json_response(200, &rpc_result(id.clone(), result)).header("Mcp-Session-Id", info.id)
     }

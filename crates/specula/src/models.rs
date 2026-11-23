@@ -1318,6 +1318,25 @@ impl Library {
         self.anim_overlays.borrow().get(&built.id).map(|o| o.problems.clone()).unwrap_or_default()
     }
 
+    /// What is built of each recipe a live handle names (the first build by handle a
+    /// source): its finest level's triangles and its bounds, by the recipe's path below the
+    /// assets root. Nothing is built: only what the library holds now (the project catalogue's
+    /// rows, docs/design/ORIENTATION.md). At most `max` sources.
+    pub fn built_facts(&self, max: usize) -> BTreeMap<String, (u64, [f32; 3], [f32; 3])> {
+        let mut out = BTreeMap::new();
+        for h in 0..self.handles.len() as u32 {
+            if out.len() >= max {
+                break;
+            }
+            let (Some(spec), Some(built)) = (self.handle_spec(h), self.built(h)) else { continue };
+            out.entry(spec.recipe.clone()).or_insert_with(|| {
+                let m = &built.model;
+                (m.lods.first().map_or(0, |l| l.triangle_count() as u64), m.bounds.min, m.bounds.max)
+            });
+        }
+        out
+    }
+
     /// A live handle whose spec names `source` and whose build is ready (the first by handle).
     pub fn handle_for_source(&self, source: &str) -> Option<u32> {
         (0..self.handles.len() as u32).find(|&h| self.handle_spec(h).is_some_and(|s| s.recipe == source) && self.built(h).is_some())

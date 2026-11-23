@@ -272,6 +272,7 @@ pub(crate) const BRIEFS: &[(&str, &str)] = &[
     ("lex_session", "saved simulation runs"),
     ("lex_live", "run a rule set live in the engine"),
     ("project_list", "the game's text files"),
+    ("project_catalog", "what the project holds, with snippets to reuse"),
     ("project_read", "a project file's text and version"),
     ("project_write", "write a whole project file"),
     ("project_patch", "edit a project file with ops"),
