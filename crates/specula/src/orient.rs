@@ -52,12 +52,24 @@ pub fn kind_label(k: FileKind) -> Option<&'static str> {
         FileKind::Timeline => "timelines",
         FileKind::AnimSet => "animations",
         FileKind::Style | FileKind::StyleRules => "styles",
-        FileKind::Rust | FileKind::Cargo | FileKind::Json | FileKind::Taste | FileKind::StyleData | FileKind::StyleNotes | FileKind::Note | FileKind::Game => return None,
+        // (A module is listed once, by its Cargo.toml: its sources and data are its parts.)
+        FileKind::Cargo => "modules",
+        FileKind::Rust | FileKind::Json | FileKind::Taste | FileKind::StyleData | FileKind::StyleNotes | FileKind::Note | FileKind::Game => return None,
     })
 }
 
 /// The labels in the order the orientation and the catalogue give them.
-pub const LABELS: [&str; 10] = ["recipes", "models", "images", "sounds", "music", "interface", "strings", "timelines", "animations", "styles"];
+pub const LABELS: [&str; 11] = ["recipes", "models", "images", "sounds", "music", "interface", "strings", "timelines", "animations", "styles", "modules"];
+
+/// A listed file's folder and name: a module's `Cargo.toml` is named by its module's folder
+/// and listed in the folder above it; any other file by its stem, in its own folder.
+pub fn entry_name(path: &str, kind: FileKind) -> (&str, &str) {
+    let (dir, file) = path.rsplit_once('/').unwrap_or(("", path));
+    if kind == FileKind::Cargo {
+        return dir.rsplit_once('/').unwrap_or(("", dir));
+    }
+    (dir, file.rsplit_once('.').map_or(file, |(s, _)| s))
+}
 
 /// A name from the project as the orientation may show it: at most [`MAX_NAME`] characters of
 /// letters, digits, `_ - . /` and space (anything else becomes `?`).
@@ -98,7 +110,7 @@ impl Facts {
                 }
                 k => {
                     if let Some(label) = kind_label(k) {
-                        let folder = path.rsplit_once('/').map_or("", |(d, _)| d);
+                        let folder = entry_name(path, k).0;
                         *f.assets.entry(label).or_default().entry(plain(folder)).or_default() += 1;
                     }
                 }
@@ -120,6 +132,8 @@ impl Facts {
         let root = scan(&Mount { name: crate::project::ROOT_MOUNT.into(), root: folder.to_path_buf(), kind: MountKind::Root });
         let mut files: Vec<(String, FileKind)> = assets.files.into_iter().map(|(p, k)| (format!("{}/{p}", crate::project::ASSETS), k)).collect();
         files.extend(root.files);
+        // (The model folder's recipes, which the store does not mirror: as the catalogue finds them.)
+        files.extend(crate::catalog::walk_models(&folder.join(crate::project::ASSETS)).files.into_iter().map(|(p, k, _)| (p, k)));
         let game = files.iter().any(|(p, k)| *k == FileKind::Game && p == crate::project::GAME_FILE).then(|| std::fs::read_to_string(folder.join(crate::project::GAME_FILE)).unwrap_or_default());
         let name = folder.file_name().map(|n| n.to_string_lossy().into_owned());
         Facts::of_files(name.as_deref(), files.iter().map(|(p, k)| (p.as_str(), *k)), game.as_deref())
@@ -144,7 +158,7 @@ pub fn library_line() -> String {
 
 /// The project catalogue's line (also the pointing line of a new project's brief).
 pub fn catalog_line() -> String {
-    "What this project holds (recipes, models, images, sounds, screens): project_catalog lists it, each with one line and the snippet that reuses it (from a shell: specula call project_catalog '{}').".to_owned()
+    "What is here to reuse: `specula call project_catalog '{}'`.".to_owned()
 }
 
 /// The tools' line.
@@ -297,8 +311,24 @@ pub struct Shared {
 
 #[derive(Default)]
 struct State {
+    /// What the store holds (set by the engine thread).
     facts: Facts,
+    /// The assets mount's folder, whose model folder a caller's thread walks.
+    root: Option<std::path::PathBuf>,
+    /// The model recipes the last walk of `root` found (paths).
+    walked: Vec<String>,
     told: BTreeMap<String, Facts>,
+}
+
+impl State {
+    /// The store's facts with the walked recipes counted in.
+    fn now(&self) -> Facts {
+        let mut f = self.facts.clone();
+        for path in &self.walked {
+            *f.assets.entry("recipes").or_default().entry(plain(entry_name(path, FileKind::Recipe).0)).or_default() += 1;
+        }
+        f
+    }
 }
 
 impl Shared {
@@ -306,21 +336,51 @@ impl Shared {
         self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// The engine's facts now.
+    /// The facts now (the store's, and the model folder as last walked).
     pub fn facts(&self) -> Facts {
-        self.lock().facts.clone()
+        self.lock().now()
     }
 
-    /// Sets the facts (the engine thread, when the store's files or mounts moved).
+    /// Sets the store's facts and the assets folder (the engine thread, when the store's files
+    /// or mounts moved). Reads no disk.
     pub fn set(&self, facts: Facts) {
         self.lock().facts = facts;
     }
 
-    /// The orientation now, told to `session` (so its next answers say only what changes
-    /// after). `said`: what is given beside it ([`text`]).
-    pub fn tell(&self, session: &str, said: &str) -> String {
+    /// The assets folder whose model folder is walked (the engine thread; `None`: none).
+    pub fn set_root(&self, root: Option<std::path::PathBuf>) {
         let mut st = self.lock();
-        let facts = st.facts.clone();
+        if st.root != root {
+            st.walked.clear();
+            st.root = root;
+        }
+    }
+
+    /// What a walk of `root`'s model folder found (a caller's thread: the catalogue's, or a
+    /// handshake's); kept when `root` is still the assets folder.
+    pub fn walked(&self, root: Option<std::path::PathBuf>, paths: Vec<String>) {
+        let mut st = self.lock();
+        if st.root == root {
+            st.walked = paths;
+        }
+    }
+
+    /// Walks the model folder again, on the calling thread (never the engine's).
+    fn walk(&self) {
+        let root = self.lock().root.clone();
+        if let Some(r) = &root {
+            let found = crate::catalog::walk_models(r).files.into_iter().map(|(p, ..)| p).collect();
+            self.walked(root, found);
+        }
+    }
+
+    /// The orientation now, told to `session` (so its next answers say only what changes
+    /// after). `said`: what is given beside it ([`text`]). The model folder is walked first,
+    /// on the calling thread.
+    pub fn tell(&self, session: &str, said: &str) -> String {
+        self.walk();
+        let mut st = self.lock();
+        let facts = st.now();
         if st.told.len() >= MAX_SESSIONS && !st.told.contains_key(session) {
             // (Sessions end through `forget`; this only bounds a store a client never closes.)
             st.told.pop_first();
@@ -340,7 +400,8 @@ impl Shared {
     fn owed(&self, session: &str) -> Option<(String, Facts)> {
         let st = self.lock();
         let old = st.told.get(session)?;
-        change(old, &st.facts).map(|l| (l, st.facts.clone()))
+        let now = st.now();
+        change(old, &now).map(|l| (l, now))
     }
 
     /// `out` with the line `session` is owed under [`CHANGED_KEY`], when it is owed one and the

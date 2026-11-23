@@ -775,6 +775,10 @@ impl CallerThread {
             "security_incidents" => CallerThread::Security,
             n if n.starts_with("l10n_") => CallerThread::L10n,
             n if n.starts_with("memory_") => CallerThread::Memory,
+            // (A recipe's format is a table: answered with the shape library's, on the caller's thread.)
+            "model_schema" => CallerThread::Formae,
+            // (Every recipe of a folder: listed and waited for on the caller's thread, with the studio's.)
+            "model_build_all" => CallerThread::Studio,
             n if n.starts_with("formae_") => CallerThread::Formae,
             n if n.starts_with("lex_") => CallerThread::Lex,
             n if n.starts_with("studio_") => CallerThread::Studio,
@@ -2296,7 +2300,9 @@ pub(crate) fn definitions() -> Vec<ToolDef> {
                      hull, its fields, offset, rotation_deg}: one body of several shapes), offset?, is_trigger? \
                      (reports enter/exit, never blocks), \
                      layer? (a name, default \"default\"), mask? (layer names it collides with; default all), \
-                     friction? (default 0.6), restitution? (bounce 0..1)}; false removes it",
+                     friction? (default 0.6; two that meet grip by the geometric mean of theirs), restitution? (bounce 0..1; the \
+                     larger of the two that meet counts), carries? (on a kinematic body: what comes to rest on it is given \
+                     its speed and its changes after, so a thing on a moving platform stays on it)}; false removes it",
                 ),
             ),
             (
@@ -2723,9 +2729,11 @@ pub(crate) fn definitions() -> Vec<ToolDef> {
                           time and whether the build cache already had it, and for animated models the bones and \
                           clips (name, duration, loop). Recipe errors come back structured (code, path into the \
                           recipe, message). A .glb/.gltf path imports a glTF asset (textures, materials, skin, \
-                          clips). Iterate on a recipe file with this, then world_spawn it as shape \"model\". \
-                          Named shapes (a gear, a heart, an arch, a gem, a torus...) go in a recipe by name: \
-                          formae_list names them."
+                          clips). The answer says whether the model is closed (watertight) and how many of its \
+                          edges are open. Iterate on a recipe file with this, then world_spawn it as shape \
+                          \"model\", or picture it with studio_sheet. model_schema says how a recipe is written, \
+                          with an example that builds: ask it before writing one. Named shapes (a gear, a heart, \
+                          an arch, a gem, a torus...) go in a recipe by name: formae_list names them."
                 .into(),
             input_schema: schema(
                 vec![
@@ -3060,8 +3068,9 @@ pub(crate) fn definitions() -> Vec<ToolDef> {
             description: "How the hosted game's run stands, as one bounded object: phase (title, running, paused, won, \
                           lost), outcome, the tick it ended on, score and standings when the game file names them, the \
                           screens that are up, the locale, the player's settings, `reads` (each key the game's outcome \
-                          reads, with its value now: why the run is where it is), the game file's modules, and problems \
-                          (files that did not load). A playtest's `expect` reads it (`{\"outcome\": \"won\"}`). For a project \
+                          reads, with its value now: why the run is where it is), the game file's modules, problems \
+                          (files that did not load), and not_shown (values the modules keep that no screen is given, \
+                          each with why: a text too long, a kind a screen cannot show). A playtest's `expect` reads it (`{\"outcome\": \"won\"}`). For a project \
                           with a game.json (docs/design/FIRST_HOUR.md); `no_game` otherwise."
                 .into(),
             input_schema: schema(vec![], &[]),

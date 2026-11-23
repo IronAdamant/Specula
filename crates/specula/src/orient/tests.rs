@@ -146,6 +146,89 @@ fn a_session_is_told_once_per_change() {
     assert_eq!(told(&shared.annotate("s", answer(), 1 << 20)), None);
 }
 
+/// Every file below `dir`: its path, its bytes and its time.
+fn snapshot(dir: &std::path::Path) -> Vec<(std::path::PathBuf, Vec<u8>, std::time::SystemTime)> {
+    let mut out = Vec::new();
+    let mut todo = vec![dir.to_path_buf()];
+    while let Some(d) = todo.pop() {
+        for e in std::fs::read_dir(&d).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                todo.push(p.clone());
+            }
+            let meta = std::fs::metadata(&p).unwrap();
+            out.push((p.clone(), if p.is_file() { std::fs::read(&p).unwrap() } else { Vec::new() }, meta.modified().unwrap()));
+        }
+    }
+    out.sort();
+    out
+}
+
+/// **An existing project made before this** (no notes, no game file, no `about` lines): told
+/// from its files as fully as a new one, and catalogued, with nothing written into its folder
+/// (every file's bytes and time, and the list of files, the same after).
+#[test]
+fn an_existing_project_is_told_from_its_files_and_left_as_it_was() {
+    let dir = std::env::temp_dir().join(format!("specula-orient-existing-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let project = dir.join("old_town");
+    std::fs::create_dir_all(project.join("assets/models/ruins")).unwrap();
+    for name in ["crate", "barrel", "lantern"] {
+        std::fs::write(project.join(format!("assets/models/{name}.json")), format!(r#"{{"name": "{name}", "parts": [{{"name": "body", "material": "matte", "shape": {{"op": "box", "size": [1, 1, 1]}}}}]}}"#)).unwrap();
+    }
+    std::fs::write(project.join("assets/models/ruins/arch.json"), r#"{"name": "arch", "parts": [{"name": "stones", "include": "crate"}]}"#).unwrap();
+    std::fs::write(project.join("assets/style.json"), "{}").unwrap();
+    let before = snapshot(&project);
+    let f = Facts::of_folder(&project);
+    let t = text(&f, "");
+    assert!(t.contains("Project: old_town") && t.contains("4 recipes (assets/models 3, assets/models/ruins 1)") && t.contains("Notes: none yet") && t.contains("Game file: none") && t.contains("Read first: project_catalog"), "{t}");
+    // The catalogue over the same files: the store's (its style) and the model folder's walk,
+    // as the tool puts them together.
+    let mut store = crate::catalog::Store {
+        project: Some("old_town".into()),
+        files: before.iter().filter(|(p, ..)| p.is_file()).filter_map(|(p, bytes, _)| {
+            let rel = p.strip_prefix(&project).unwrap().to_string_lossy().replace('\\', "/");
+            let kind = crate::project::kind_for(crate::project::MountKind::Assets, rel.strip_prefix("assets/")?)?;
+            Some((rel, kind, Arc::from(String::from_utf8_lossy(bytes).as_ref())))
+        }).collect(),
+        ..Default::default()
+    };
+    assert_eq!(store.files.len(), 1, "the store mirrors the style alone: recipes under models/ are not its kind");
+    let walked = crate::catalog::walk_models(&project.join("assets"));
+    assert!(!walked.cut);
+    store.files.extend(walked.files);
+    let index = crate::catalog::answer(&store, &crate::catalog::Query::default()).unwrap().to_string();
+    assert!(index.contains("assets/models (3): barrel crate lantern") && index.contains("assets/models/ruins (1): arch"), "{index}");
+    let row = crate::catalog::answer(&store, &crate::catalog::Query { name: Some("arch".into()), ..Default::default() }).unwrap().to_string();
+    assert!(row.contains(r#""made":"1 part: stones (include crate)""#), "{row}");
+    assert_eq!(snapshot(&project), before, "the project's folder changed");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The line that says what changed, and the sessions kept, are bounded.
+#[test]
+fn the_change_line_and_the_sessions_kept_are_bounded() {
+    let mut huge = Facts::default();
+    for (i, label) in LABELS.iter().enumerate() {
+        huge.assets.entry(label).or_default().insert(format!("f{i}"), i + 1);
+    }
+    let line = change(&Facts { project: huge.project.clone(), ..Facts::default() }, &huge).unwrap();
+    assert!(line.len() <= MAX_CHANGE, "{line}");
+    let shared = Shared::default();
+    for i in 0..MAX_SESSIONS + 100 {
+        let _ = shared.tell(&format!("s{i}"), "");
+    }
+    assert!(shared.lock().told.len() <= MAX_SESSIONS);
+}
+
+/// The same facts give the same text, every time.
+#[test]
+fn the_same_answer_twice() {
+    for f in [Facts::default(), new_project(), existing_project()] {
+        assert_eq!(text(&f, ""), text(&f.clone(), ""));
+    }
+}
+
 /// Tools with a stand-in engine thread: agent_hello answers, and the project store lends no
 /// notes (the memory brief is then `None`).
 fn tools() -> Tools {
@@ -200,7 +283,8 @@ fn every_path_gives_the_same_orientation() {
     let made = crate::scaffold::files("crypt", "crypt");
     let note = |p: &str| made.iter().find(|(q, _)| q == p).map(|(_, t)| t.clone()).unwrap();
     assert!(note("notes/brief.md").contains(&library_line()), "{}", note("notes/brief.md"));
-    assert!(note("notes/how.md").contains(&library_line()) && note("notes/how.md").contains(&catalog_line()));
+    // (The how-to is at its 16 KB ceiling: the catalogue's line is the brief's, beside the library's.)
+    assert!(note("notes/brief.md").contains(&catalog_line()), "{}", note("notes/brief.md"));
     // agent_hello does not say twice what the brief says.
     let memory = Json::obj([("brief", Json::obj([("text", Json::from(note("notes/brief.md")))]))]);
     let shared = Shared::default();

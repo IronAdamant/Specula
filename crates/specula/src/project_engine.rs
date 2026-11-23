@@ -264,10 +264,13 @@ impl Engine {
             ProjectCall::Catalog { reply } => {
                 // The store's entries (at most MAX_FILES, texts shared) and what the library holds
                 // built: no disk and no build (the project catalogue: docs/design/ORIENTATION.md).
-                let root = self.project.mounts().into_iter().find(|m| m.kind == project::MountKind::Root).and_then(|m| m.root.file_name().map(|n| n.to_string_lossy().into_owned()));
+                // The assets folder goes with them: the caller walks its model folder.
+                let mounts = self.project.mounts();
+                let root = mounts.iter().find(|m| m.kind == project::MountKind::Root).and_then(|m| m.root.file_name().map(|n| n.to_string_lossy().into_owned()));
+                let assets_root = mounts.iter().find(|m| m.kind == project::MountKind::Assets).map(|m| m.root.clone());
                 let files = self.world.files().iter().map(|(p, f)| (p.clone(), f.kind, Arc::clone(&f.text))).collect();
                 let built = self.library.lock().built_facts(project::MAX_FILES);
-                let _ = reply.send(crate::catalog::Store { project: root, files, built });
+                let _ = reply.send(crate::catalog::Store { project: root, files, built, assets_root, cut: false });
                 ToolOutput::text("{}")
             }
             ProjectCall::Owner { reply } => {
@@ -826,6 +829,9 @@ impl Engine {
         let game = root.as_ref().and_then(|_| files.get(project::GAME_FILE)).map(|f| f.text.as_ref());
         let facts = crate::orient::Facts::of_files(root.as_deref(), files.iter().map(|(p, f)| (p.as_str(), f.kind)), game);
         self.orient.set(facts);
+        // (The model folder's recipes, which the store does not mirror, are walked on a
+        // caller's thread: at a handshake, a hello, the catalogue.)
+        self.orient.set_root(mounts.iter().find(|m| m.kind == MountKind::Assets).map(|m| m.root.clone()));
     }
 
     /// At start: the assets root becomes the `assets` mount, its files the store's first entry.

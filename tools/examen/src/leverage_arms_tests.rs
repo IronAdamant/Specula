@@ -37,6 +37,10 @@ impl Drop for Scratch {
 }
 
 // ---- the brief as it was made before arms were data (copied unchanged, to hold it) ----------
+// Changed on purpose on 2026-11-21, here and in `leverage.rs` alike, after the six-job
+// comparison: the play line names `--at`, `--keys` and `--set`; two lines say that the brief's
+// headless run is the play command itself and that the engine makes the searches; and a job's
+// `"lead"` is said to an engine builder. Runs made before that day had the brief without them.
 
 fn before_arm_text(arm: &str, run: &Path, change: bool) -> Vec<String> {
     let (tool, rd) = lev::me(run);
@@ -55,7 +59,9 @@ fn before_arm_text(arm: &str, run: &Path, change: bool) -> Vec<String> {
         } else {
             "- You build it with the Specula engine. Your work folder is a Specula project made by the engine (`specula new`): a small sample game that builds and plays, with every part in place. Start with one read, from that folder: `cat notes/how.md game.json modules/*/src/lib.rs modules/*/actions.json assets/ui/hud.json assets/ui/settings.json assets/strings/en.json` (how such a game is built and run; the sample's game file, rules, inputs, two of its screens and its words). That is the reading done: notes/how.md is complete for a game of this size. Replace the sample's rules, screens and words with your game's, and delete the sample's `checks` folder.".to_owned()
         },
-        format!("- Run the game with no window with `{tool} play {rd} --ticks N [--inputs T:WORD,T:WORD,...] [--seed N] [--settings FOLDER] [--frame FILE.png --size WxH] [--follow]`: the engine's own `specula run` on your work folder (notes/how.md says what it takes and what it prints). It builds the module first and prints the game's state as JSON; no engine need be started for it. Paths in it are taken from the folder you run it in."),
+        format!("- Run the game with no window with `{tool} play {rd} --ticks N [--inputs T:WORD,T:WORD,...] [--seed N] [--settings FOLDER] [--frame FILE.png --size WxH] [--at T,T,T] [--keys LINE,LINE] [--set NAME=NUMBER] [--follow]`: the engine's own `specula run` on your work folder (notes/how.md says what it takes and what it prints). It builds the module first and prints the game's state as JSON; no engine need be started for it. Paths in it are taken from the folder you run it in. `--at` prints the state at each of those ticks in one run: read what a thing does over a run from one run, never a run a tick."),
+        "- The headless run a brief asks for is this `play` command, and no program of yours around it: the brief's input words are the game file's `\"inputs\"`, its JSON is the game file's `\"report\"` (a line can read the world itself, and the sounds asked for: notes/how.md), and an option of the brief's such as a board to start on is `--set board=2`, read by the rules with `cx.param(\"board\", 1.0)?`.".to_owned(),
+        format!("- What the engine looks for itself, each one command (notes/how.md, \"When the engine should look for you\"): `{tool} find {rd} --ticks N --until \"LINE OP VALUE\" --words W,W,...` finds a script of inputs that reaches a condition; `{tool} tune {rd} --ticks N --vary NAME=LOW..HIGH --until \"LINE OP VALUE\"` finds the value of a number of the rules' at which one begins to hold. Write no player and no search of your own."),
         format!("- Also there, and not needed to build or run a game: `{tool} check {rd} [--only NAME]` (the engine's own `specula check`: it plays every run that `checks/runs.json` lists and says which did not hold; notes/how.md); and an engine left running, with its tools (`{tool} engine start {rd}`, `{tool} engine stop {rd}`, `{tool} tools {rd} [FILTER]`, `{tool} call {rd} TOOL '{{json}}'` or `TOOL @args.json`). Never run the engine's executable yourself."),
         format!("- notes/how.md is written to be enough for a game of this size. Where it is not, the engine's documents are in {} (design notes for each area in `docs/design/`), with {}.", posix(&repo.join("docs")), posix(&repo.join("README.md"))),
         "- The two checks the brief asks for can be the `play` command, with the game file's `report` saying what it prints; or small scripts of yours.".to_owned(),
@@ -70,6 +76,14 @@ fn before_brief_text(j: &Json, arm: &str, run: &Path, s: &Json) -> String {
     lines.extend(j.get("brief").and_then(Json::as_array).unwrap_or(&[]).iter().filter_map(Json::as_str).map(str::to_owned));
     lines.push(String::new());
     lines.extend(before_arm_text(arm, run, j.get("change_of").is_some()));
+    // (2026-11-21: the lead's word on the job, for a builder who works through the engine.)
+    let lead: Vec<&str> = j.get("lead").and_then(Json::as_array).map(|l| l.iter().filter_map(Json::as_str).collect()).unwrap_or_default();
+    if arm != "plain" && !lead.is_empty() && s.get("lead").and_then(Json::as_bool) != Some(false) {
+        let (tool, rd) = lev::me(run);
+        lines.push(String::new());
+        lines.push("From the lead, who has read this brief and chosen for it".to_owned());
+        lines.extend(lead.iter().map(|l| format!("- {}", l.replace("{tool}", &tool).replace("{run}", &rd))));
+    }
     lines.push(String::new());
     lines.push("Limits and rules".to_owned());
     lines.push(format!(
@@ -81,6 +95,30 @@ fn before_brief_text(j: &Json, arm: &str, run: &Path, s: &Json) -> String {
     lines.extend(s.get("rules").and_then(Json::as_array).unwrap_or(&[]).iter().filter_map(Json::as_str).map(|r| format!("- {r}")));
     lines.push("- When you finish, answer with: what you built, the commands for the two checks, what you checked yourself, and what does not work.".to_owned());
     lines.join("\n") + "\n"
+}
+
+/// Settings that say `"lead": false` leave the lead's lines out of every brief (a pass of cold
+/// builders over the same jobs), and say so in the run's record; anything else there is refused.
+#[test]
+fn settings_can_leave_the_leads_lines_out() {
+    // (The data's own settings may say either: both are set here.)
+    let mut given = lev::settings().unwrap();
+    given.set("lead", Json::Bool(true));
+    let mut cold = given.clone();
+    cold.set("lead", Json::Bool(false));
+    assert!(lev::check_settings(&cold).is_empty());
+    let mut odd = given.clone();
+    odd.set("lead", Json::from("no"));
+    assert!(lev::check_settings(&odd).iter().any(|p| p.contains("lead must be true or false")));
+    let all = arms::arms_of(&given).unwrap();
+    let engine = all.iter().find(|a| a.kind == Kind::Engine).unwrap();
+    let run = absolute(Path::new("ROOT")).join("x-engine-1");
+    let mut job = lev::job("small").unwrap();
+    job.set("lead", Json::arr([Json::from("Write the game whole.")]));
+    let said = |s: &Json| lev::brief_text(&job, engine, &run, s, None).unwrap();
+    assert!(said(&given).contains("From the lead") && said(&given).contains("- Write the game whole."));
+    assert!(!said(&cold).contains("From the lead") && !said(&cold).contains("Write the game whole."));
+    assert!(lev::lead_given(&given) && !lev::lead_given(&cold));
 }
 
 /// Every job and arm of `evals/leverage` is told, to the byte, what it was told before arms
@@ -134,7 +172,7 @@ fn arms_as_data_are_read_and_refused_saying_what_and_where() {
     assert!(said.contains("arms[2] (none): the name none is arms[0]'s too"), "{said}");
     // A baseline that is not an arm, and none at all.
     let said = problems(&props_with(|s| s.set("baseline", Json::Str("plain".to_owned()))));
-    assert!(said.contains("baseline names no arm (\"plain\"; the arms are none, found, told)"), "{said}");
+    assert!(said.contains("baseline names no arm (\"plain\"; the arms are none, found, told, guided)"), "{said}");
     let said = problems(&props_with(|s| {
         lev::take(s, "baseline");
     }));
@@ -183,7 +221,7 @@ fn an_engine_arm_with_no_executable_resolved_is_refused_and_nothing_is_made() {
     assert!(refused(&a).contains("is not a file"));
     // An arm the data has not.
     a.arm = "engine".into();
-    assert!(refused(&a).contains("arm must be one of [\"none\", \"found\", \"told\"]"));
+    assert!(refused(&a).contains("arm must be one of [\"none\", \"found\", \"told\", \"guided\"]"));
     assert!(!out.exists() || std::fs::read_dir(&out).unwrap().next().is_none(), "a refused prepare makes no run");
     // The default data's engine arm still asks for --exe as it did.
     let d = lev::Prepare { job: "small".into(), arm: "engine".into(), n: 1, out: out.clone(), exe: Exes::default(), port: None, from: None, build: None, data: None };
@@ -219,7 +257,11 @@ fn the_shape_librarys_three_arms() {
     let s = lev::settings_in(&data).unwrap();
     let all = arms::arms_of(&s).unwrap();
     let names: Vec<(&str, Kind, &str)> = all.iter().map(|a| (a.name.as_str(), a.kind, a.exe.as_str())).collect();
-    assert_eq!(names, [("none", Kind::Engine, "base"), ("found", Kind::Engine, "library"), ("told", Kind::Engine, "library")]);
+    // (`guided`, 2026-11-21: after the engine was given a page on models in a new project's
+    // notes, an arm whose brief points at that page and no longer at a design document.)
+    assert_eq!(names, [("none", Kind::Engine, "base"), ("found", Kind::Engine, "library"), ("told", Kind::Engine, "library"), ("guided", Kind::Engine, "library")]);
+    let guided = all[3].text.as_ref().unwrap();
+    assert!(guided.iter().any(|l| l.contains("notes/models.md")) && !guided.iter().any(|l| l.contains("PROCEDURAL_MODELLING") || l.contains("formae") || l.contains("librar")), "{guided:?}");
     assert_eq!(arms::baseline_of(&s), "none");
     assert_eq!(s.get("runs_per_cell").and_then(Json::as_f64), Some(2.0));
     let (none, found, told) = (&all[0], &all[1], &all[2]);
