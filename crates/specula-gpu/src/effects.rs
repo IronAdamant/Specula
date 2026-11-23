@@ -57,6 +57,9 @@ pub struct Particle {
     pub material: u16,
     /// Flipbook frame (cells in reading order, wrapped).
     pub frame: u16,
+    /// The quad's normal when it lies flat in the world (a ring on the ground, a 2D mark):
+    /// rotated about it by `rotation`, never stretched. Zero: it faces the camera.
+    pub facing: [f32; 3],
 }
 
 /// What particles look like: shared by many.
@@ -313,6 +316,13 @@ impl EffectsPlan {
     }
 }
 
+/// The unit normal of a flat particle's `facing` (`None`: zero or not finite, so it faces the
+/// camera).
+fn flat_normal(f: [f32; 3]) -> Option<[f32; 3]> {
+    let l = (f[0] * f[0] + f[1] * f[1] + f[2] * f[2]).sqrt();
+    (l.is_finite() && l > 1e-6).then(|| [f[0] / l, f[1] / l, f[2] / l])
+}
+
 /// Pack the frame's effects into `out` (reused: no allocation once warm).
 pub fn plan_effects(fx: &crate::Effects, textures: &Textures, cache: &mut LinearCache, out: &mut EffectsPlan) {
     out.particles.clear();
@@ -337,7 +347,12 @@ pub fn plan_effects(fx: &crate::Effects, textures: &Textures, cache: &mut Linear
                 p.material as u32 | (p.frame as u32) << 16,
                 finite(p.rotation, 0.0).to_bits(),
             ],
-            c: [finite(p.stretch[0], 0.0), finite(p.stretch[1], 0.0), finite(p.stretch[2], 0.0), finite(p.additive, 1.0).clamp(0.0, 1.0)],
+            c: match flat_normal(p.facing) {
+                // A flat quad: its unit normal where the stretch was, and 2 added to `additive`
+                // (the shader's flag: `additive` is 0..1, so 2..3 means flat).
+                Some(n) => [n[0], n[1], n[2], finite(p.additive, 1.0).clamp(0.0, 1.0) + 2.0],
+                None => [finite(p.stretch[0], 0.0), finite(p.stretch[1], 0.0), finite(p.stretch[2], 0.0), finite(p.additive, 1.0).clamp(0.0, 1.0)],
+            },
         });
     }
     const IDENTITY: [f32; 16] = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];

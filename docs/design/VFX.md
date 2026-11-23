@@ -24,7 +24,8 @@ Foundations **F3** (the Intel iGPU is the reference), **F2** (determinism: effec
   is refused with `reserved` if it writes in `/vfx` (making, changing, moving in or out, deleting) or gives an entity
   the `vfx_effect` tag anywhere. Claims on `/vfx` hold for `vfx_set` too. An effect entity a loaded world holds outside
   `/vfx` isn't an effect (`vfx_info`'s library problems say so) and may be deleted by anyone.
-- **A component.** `vfx: {effect, params}` on any entity plays the effect there. `params` are a fixed set of
+- **A component.** `vfx: {effect, params, to?, to_entity?}` on any entity plays the effect there (`to`, `to_entity`:
+  where its beams go). `params` are a fixed set of
   overrides every effect understands (rate, size, speed, tint, alpha, intensity, light on/off, seed). `decal: {...}`
   projects a texture onto the opaque surfaces inside the entity's box. Both go through `world_spawn` / `world_set` /
   `world_batch`, so claims, versions, the journal and undo apply unchanged.
@@ -112,6 +113,55 @@ brazier's fire, a rune's motes) need no track.
 
 `seed = hash(entity id, bits of the component's start time, params.seed)`; particle `i` hashes `(seed, i, field)`.
 Hashes, not a stateful RNG: a particle's numbers don't depend on how many came before it, or which were culled.
+
+### Beams, flat particles, orbits, the plane variant and wind (M6, for the effects library)
+
+Added 2026-11-24 for `specula-effectus` (docs/design/EFFECTUS.md, changes E1 to E4, E7, E8). Each is an optional field
+whose default is what was there before: every older effect parses, evaluates, draws and hashes bit for bit as it did
+(`eval::tests::the_built_in_effects_evaluate_exactly_as_before` pins every particle of the eight built-ins;
+`component::tests::components_without_a_target_hash_as_before` and the engine's
+`vfx::tests::a_saved_world_with_effects_hashes_as_before` pin the components and a saved world). Each stays a closed
+form of time, and every particle still joins the one instanced draw.
+
+- **Beams** (`"beam": {segments, jag, branches, branch_length, reshape, length}`, or `true` for the defaults 16, 0.25,
+  0, 0.3, 0, 1 m). Every birth of a beam emitter (its rate or bursts, as for particles) is a **stroke**: a path from the
+  emitter to the instance's target (below), or `length` metres along its `direction` without one, cut into 4 to 64
+  `segments` whose midpoints are displaced sideways by seeded midpoint displacement (each by up to `jag` × the span it
+  splits, on both perpendiculars), with up to 8 `branches` leaving the middle half of the path 20° to 50° off it, half
+  to all of `branch_length` × the path long, at 0.6 of its width, cut in half as many segments (at least 2). The path
+  takes a new shape `reshape` times a second of the stroke's age (0: one shape for its life); its ends stay on the
+  emitter and the target, so it **follows a moving target** frame by frame. Each segment is drawn as **one particle at
+  its middle, stretched along it**: the vertex shader already lays a quad of `size + |stretch on screen|` along a world
+  vector (`particle.vert`), which also covers each joint by half a width; no shader changed for beams. The size curve
+  is the stroke's width, colour and alpha are over its life; a beam takes no motion fields, spawn shape, world space or
+  flat facing (each refused by name). **Cost before spawning:** a stroke is `segments + branches × max(2, segments/2)`
+  particles, so `Effect::peak`, `expected` and `fill_area` count strokes × that; a stroke is thinned or kept whole.
+  Culling grows the box from the emitter to the target by the path's sway (at most `√2 × jag × length`), its branches
+  and a width.
+- **A target** on the component: `vfx: {effect, to: [x, y, z]}` (a world point) or `to_entity: id` (that entity's
+  position now; one that is gone leaves the beams without a target, said in the frame's problems). Hashed only when
+  present, so worlds without targets hash as before. The evaluator takes it as `Instance::target`.
+- **Flat particles** (`"facing": "camera" | "up" | "plane"`): `up` lies in the emitter's local XZ (a shockwave ring on
+  the ground, a ripple), `plane` in its XY (a 2D game's marks); rotation and spin turn it about its normal. The one
+  shader change: a flat particle's record holds its unit normal where the stretch was and `2 + additive` in the last
+  float (`additive` is 0..1, so the shader reads 1.5 and above as flat). A flat particle isn't stretched (refused).
+- **Orbit** (`"orbit_deg": [min, max]`, degrees a second per particle): the ballistic position (relative to the emitter)
+  turned by ω × age about the emitter's local Y (local Z in the plane variant), the velocity turned with it plus ω × r
+  (streaks follow it). A turn keeps the distance from the axis, so the reach is unchanged but for a streak's length.
+  **Inward** (`"direction": "inward"`): towards the centre from the spawn point (charge-ups, gathers).
+- **The plane variant** (`"plane": true`, for 2D games): spawn points, velocities (at the same speed), gravity, noise,
+  orbit, wind and beams' sway all kept in the emitter's local XY plane, so nothing moves along its Z. Under a 2D
+  game's orthographic camera layers are planes parallel to the quads, so **two things change and only for this
+  variant (3D looks as it did):** its soft edge is off (`Emitter::soft_edge`: a fade measured against a sprite in the
+  same plane faded the whole effect, as the designer's probe saw), and it is drawn 1 cm in front of its plane
+  (`PLANE_LIFT`), so an effect at a sprite's depth is drawn over that sprite instead of fighting it. An effect placed
+  *behind* a cutout sprite is still hidden by the sprite's opaque pixels and drawn past its edge: that is the right
+  layering, and kept; blended sprites write no depth, so effects draw over them whatever their z, as before.
+- **Wind drift** (`"wind": factor`, 0..2): the world's wind now × the particle's age × the factor is added to its
+  position (and to its velocity, for streaks). The wind is `world_env.wind`: its direction's horizontal part ×
+  `strength` × 4 m/s (strength 1 is a 4 m/s breeze: FOLIAGE.md) × the foliage's slow gust envelope, so it changes
+  smoothly in world time (`eval::wind_at`). A wind taken as it is now for all of a particle's age is the closed form's
+  price: when the wind turns quickly a cloud moves as one. Culling grows by the wind × the factor × the longest life.
 
 ## Drawing (F3)
 
@@ -275,6 +325,23 @@ the 10° central field) that is also a tenth of the larger side; a flash is a pa
 Each particle's own life (curves, built-in flipbook frames) and a flipbook's frame sequence at its frame rate are
 checked too. Bounded: under a millisecond for any legal effect (`flash_cost`, a work-count test).
 
+**Beams.** A stroke's area is its width × its drawn length, the length taken as the reference view's diagonal with its
+branches at their longest (a target can be anywhere, so the longest a beam can show there), capped at the view. A beam
+that takes new shapes (`reshape` once a stroke lives long enough to see one, or new strokes born one after another)
+changes pixels while its total light stays the same, which the summed timelines can't see; so each new shape is
+judged apart: the path of width `w` sways in a band `b = max(w, jag × length / 2)`, a pixel of the band is lit with
+chance `p = w / b` and changes at a new shape with chance `2p(1 − p)`, so it flashes `shapes a second × p(1 − p)`
+times a second, which counts when the band's lit area is a significant change. That is judged at 48 lengths from the
+diagonal down and the worst is kept (cause `beam`). So a straight beam (`jag` 0) never flashes by reshaping, a thin arc
+reshaping 12 times a second passes, and a wide bright jagged one at 30 is refused (`flash::tests::beams_at_every_corner`
+runs every corner of a beam's arguments).
+
+**For a flash governor** (several effects at once: the cues' stage, not built here), `flash::coverage(effect, params)`
+answers, as a pure function, the share of the reference frame the effect covers (area × alpha, its light's reach
+included) and its brightening in significant changes, 120 times a second over its first second, and `onset`: the rise of
+its brightening over that second from nothing before it began, in significant changes (its start is a transition at 1
+or more; a flash is two transitions).
+
 **Per instance, in the write policy** (`crate::vfx::write_rules`, run by every checked writer after the reserved-data
 rules: agents' commits under every `Rule`, what agents ask the hosted game, a module or a live Lex run to do, and
 modules' own requests): an instance made or changed must name an effect there is (`unknown_effect`) and, played with
@@ -361,7 +428,12 @@ only for now;** a *protect* mode that dims what flashes in the failing cells for
     "space": "local",          // local | world (world: particles stay where they were born)
     "inherit_velocity": 0,
     "collide": {"plane": 0, "mode": "kill"},  // or {"ground": true, ...}: the world's ground grid
-    "lod": {"start": 25, "end": 70, "min": 0.25}, "priority": 1, "cull_px": 1.5
+    "lod": {"start": 25, "end": 70, "min": 0.25}, "priority": 1, "cull_px": 1.5,
+    "facing": "camera",        // camera | up (flat in local XZ) | plane (flat in local XY)
+    "orbit_deg": 0,            // degrees a second about the local Y (local Z with plane), min..max
+    "plane": false,            // the 2D variant: everything kept in the local XY plane
+    "wind": 0                  // drift with the world's wind × age × this
+    // "beam": {"segments": 16, "jag": 0.25, "branches": 0, "branch_length": 0.3, "reshape": 0, "length": 1}
   }],
   "light": {"color": "#ff7a1f", "intensity": 2, "range": 4.5, "offset": [0, 0.6, 0], "flicker": 0.25}
 }

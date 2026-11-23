@@ -37,7 +37,7 @@
 //! million additions ([`Flash::work`]); about a millisecond.
 
 use crate::component::Params;
-use crate::effect::{Effect, Emitter, Flipbook, TextureRef, MAX_FLASH_HZ};
+use crate::effect::{Effect, Emitter, Flipbook, Light, TextureRef, MAX_FLASH_HZ};
 use crate::textures;
 use specula_core::dmath;
 use std::sync::OnceLock;
@@ -109,12 +109,14 @@ fn frame_levels(texture: &TextureRef, cols: u32, rows: u32, frames: u32) -> Opti
     Some(levels)
 }
 
-/// The three signals of one moment.
+/// The three signals of one moment, and the area covered (pixels × alpha: not a signal, what
+/// [`coverage`] reports).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Light3 {
     bright: f32,
     dark: f32,
     red: f32,
+    area: f32,
 }
 
 impl std::ops::AddAssign for Light3 {
@@ -122,6 +124,7 @@ impl std::ops::AddAssign for Light3 {
         self.bright += o.bright;
         self.dark += o.dark;
         self.red += o.red;
+        self.area += o.area;
     }
 }
 
@@ -136,7 +139,7 @@ impl std::ops::Add for Light3 {
 impl std::ops::Mul<f32> for Light3 {
     type Output = Light3;
     fn mul(self, k: f32) -> Light3 {
-        Light3 { bright: self.bright * k, dark: self.dark * k, red: self.red * k }
+        Light3 { bright: self.bright * k, dark: self.dark * k, red: self.red * k, area: self.area * k }
     }
 }
 
@@ -146,8 +149,11 @@ struct Prep<'a> {
     params: &'a Params,
     levels: Option<Vec<f32>>,
     tint: [f32; 3],
-    /// Mean of the random size factor squared.
+    /// Mean of the random size factor squared (a beam: of the factor: only its width varies).
     r2: f32,
+    /// A beam's drawn length at the reference view (pixels): the view's diagonal, the longest
+    /// a target anywhere can make it on screen, with its branches at their longest.
+    beam_px: Option<f32>,
 }
 
 impl Prep<'_> {
@@ -175,7 +181,11 @@ impl Prep<'_> {
         let u = (age / life).clamp(0.0, 1.0);
         let size = e.size.eval(u) * self.params.size * px_per_m();
         let frame = e.flipbook.as_ref().map(|fb| frame_at(fb, u, age));
-        let area = size * size * self.r2;
+        let area = match self.beam_px {
+            // Length × width (a stroke is one pulse), at most the view.
+            Some(len) => (size * len * self.r2).min(REF_WIDTH * REF_HEIGHT),
+            None => size * size * self.r2,
+        };
         let g = e.emissive * self.params.intensity;
         let c = e.color.eval(u);
         let c = [c[0] * self.tint[0] * g, c[1] * self.tint[1] * g, c[2] * self.tint[2] * g];
@@ -185,7 +195,7 @@ impl Prep<'_> {
         let sum = r + gg + b;
         // Saturated red with a red value of at least 20 (`(R − G − B) × 320`): its area counts.
         let red = if sum > 0.0 && r / sum >= 0.8 { (((r - gg - b) * 320.0) / 20.0).clamp(0.0, 1.0) } else { 0.0 };
-        (Light3 { bright: area * alpha * luma, dark: area * alpha * (1.0 - e.additive) * (1.0 - luma), red: area * alpha * red }, frame)
+        (Light3 { bright: area * alpha * luma, dark: area * alpha * (1.0 - e.additive) * (1.0 - luma), red: area * alpha * red, area: area * alpha }, frame)
     }
 
     /// One particle's light over its life, exactly: at every key of its curves (alpha, colour,
@@ -501,13 +511,14 @@ impl Flash {
     }
 }
 
-/// How fast `effect`, played with `params`, flashes (see the module docs).
-pub fn flash(effect: &Effect, params: &Params) -> Flash {
+/// The view's diagonal at the reference distance (metres): the longest a beam shows there.
+fn ref_diagonal_m() -> f32 {
+    (REF_WIDTH * REF_WIDTH + REF_HEIGHT * REF_HEIGHT).sqrt() / px_per_m()
+}
+
+fn preps<'a>(effect: &'a Effect, params: &'a Params) -> Vec<Prep<'a>> {
     let tint = params.tint.map(crate::curve::srgb_to_linear);
-    let mut out = Flash { cause: "none", signal: "", ..Flash::default() };
-    let mut work = 0u64;
-    let mut judge = Judge::default();
-    let preps: Vec<Prep> = effect
+    effect
         .emitters
         .iter()
         .map(|e| {
@@ -516,9 +527,20 @@ pub fn flash(effect: &Effect, params: &Params) -> Flash {
                 None => frame_levels(&e.texture, 1, 1, 1),
             };
             let r = e.size_random;
-            Prep { e, params, levels, tint, r2: (r[0] * r[0] + r[0] * r[1] + r[1] * r[1]) / 3.0 }
+            match &e.beam {
+                Some(b) => Prep { e, params, levels, tint, r2: 0.5 * (r[0] + r[1]), beam_px: Some(b.drawn_length(ref_diagonal_m()) * px_per_m()) },
+                None => Prep { e, params, levels, tint, r2: (r[0] * r[0] + r[0] * r[1] + r[1] * r[1]) / 3.0, beam_px: None },
+            }
         })
-        .collect();
+        .collect()
+}
+
+/// How fast `effect`, played with `params`, flashes (see the module docs).
+pub fn flash(effect: &Effect, params: &Params) -> Flash {
+    let mut out = Flash { cause: "none", signal: "", ..Flash::default() };
+    let mut work = 0u64;
+    let mut judge = Judge::default();
+    let preps = preps(effect, params);
     // Each emitter's pulse; and each particle's own life, padded with nothing either side.
     let mut pulses = Vec::with_capacity(preps.len());
     for (k, p) in preps.iter().enumerate() {
@@ -549,7 +571,21 @@ pub fn flash(effect: &Effect, params: &Params) -> Flash {
         }
         pulses.push(Pulse::mix(&own_points[0], own_points.get(1).map(Vec::as_slice)));
     }
-    // Every train: bursts at their cycles, rate emitters' births at regular times.
+    let trains = trains(effect, params);
+    let folded: Vec<Option<Folded>> = trains.iter().map(|tr| tr.period.is_finite().then(|| Folded::new(&pulses[tr.emitter], tr.period, &mut work))).collect();
+    let lives: Vec<f64> = effect.emitters.iter().map(|e| f64::from(e.lifetime[1])).collect();
+    let max_life = lives.iter().copied().fold(0.0, f64::max);
+    let light = light_of(effect, params).map(|(l, bright, _)| (l, bright));
+    flash_windows(&trains, &pulses, &folded, &lives, max_life, light, effect.emitters.len() == 1, &mut judge, &mut work, &mut out);
+    for (k, p) in preps.iter().enumerate() {
+        beam_shapes(p, k, &mut work, &mut out);
+    }
+    out.work = work;
+    out
+}
+
+/// Every train: bursts at their cycles, rate emitters' births at regular times.
+fn trains(effect: &Effect, params: &Params) -> Vec<Train> {
     let mut trains = Vec::new();
     for (k, e) in effect.emitters.iter().enumerate() {
         let rate = f64::from(e.rate * params.rate);
@@ -566,21 +602,39 @@ pub fn flash(effect: &Effect, params: &Params) -> Flash {
             trains.push(Train { emitter: k, onset: f64::from(e.delay + b.time), period, cycles, count });
         }
     }
-    let folded: Vec<Option<Folded>> = trains.iter().map(|tr| tr.period.is_finite().then(|| Folded::new(&pulses[tr.emitter], tr.period, &mut work))).collect();
-    let lives: Vec<f64> = effect.emitters.iter().map(|e| f64::from(e.lifetime[1])).collect();
-    let max_life = lives.iter().copied().fold(0.0, f64::max);
-    // The light's own area and brightness at the reference view.
-    let light = effect.light.filter(|_| params.light).map(|l| {
+    trains
+}
+
+/// The light's brightening and the area its range covers at the reference view.
+fn light_of(effect: &Effect, params: &Params) -> Option<(Light, f32, f32)> {
+    let tint = params.tint.map(crate::curve::srgb_to_linear);
+    effect.light.filter(|_| params.light).map(|l| {
         let c = l.color.map(crate::curve::srgb_to_linear);
         let luma = 0.2126 * c[0] * tint[0] + 0.7152 * c[1] * tint[1] + 0.0722 * c[2] * tint[2];
         let reach = l.range * px_per_m();
         let area = (std::f32::consts::PI * reach * reach).min(REF_WIDTH * REF_HEIGHT);
         // Lit surfaces reflect about 15% (typical albedo).
-        (l, area * 0.15 * (luma * l.intensity * params.intensity).min(1.0))
-    });
+        (l, area * 0.15 * (luma * l.intensity * params.intensity).min(1.0), area)
+    })
+}
+
+/// The summed timelines judged in windows around every onset and end, and the steady state.
+#[allow(clippy::too_many_arguments)]
+fn flash_windows(
+    trains: &[Train],
+    pulses: &[Pulse],
+    folded: &[Option<Folded>],
+    lives: &[f64],
+    max_life: f64,
+    light: Option<(Light, f32)>,
+    single: bool,
+    judge: &mut Judge,
+    work: &mut u64,
+    out: &mut Flash,
+) {
     // Windows: around every onset and end, and the steady state.
     let mut starts: Vec<f64> = vec![0.0, max_life];
-    for tr in &trains {
+    for tr in trains {
         starts.push(tr.onset);
         if tr.last().is_finite() {
             starts.push((tr.last() - 0.5).max(tr.onset));
@@ -592,25 +646,153 @@ pub fn flash(effect: &Effect, params: &Params) -> Flash {
     starts.dedup_by(|a, b| *a - *b < WINDOW_S * 0.5);
     let n = (WINDOW_S * SAMPLE_HZ) as usize;
     let mut series = vec![Light3::default(); n];
-    let one = effect.emitters.len() == 1 && light.is_none();
+    let one = single && light.is_none();
     for &w0 in &starts {
         series.iter_mut().for_each(|s| *s = Light3::default());
-        for (tr, f) in trains.iter().zip(&folded) {
+        for (tr, f) in trains.iter().zip(folded) {
             let life = lives[tr.emitter];
             if w0 + WINDOW_S < tr.onset || w0 > tr.last() + life {
                 continue;
             }
             for (i, s) in series.iter_mut().enumerate() {
-                *s += train_at(tr, &pulses[tr.emitter], f.as_ref(), life, w0 + i as f64 / SAMPLE_HZ, &mut work);
+                *s += train_at(tr, &pulses[tr.emitter], f.as_ref(), life, w0 + i as f64 / SAMPLE_HZ, work);
             }
         }
         if let Some((l, area)) = light {
             for (i, s) in series.iter_mut().enumerate() {
                 s.bright += area * l.level(w0 + i as f64 / SAMPLE_HZ, 0);
             }
-            work += n as u64;
+            *work += n as u64;
         }
-        judge.series(&series, w0, 1.0 / SAMPLE_HZ, if one { Some(0) } else { None }, "combined", &mut out);
+        judge.series(&series, w0, 1.0 / SAMPLE_HZ, if one { Some(0) } else { None }, "combined", out);
+    }
+}
+
+/// Lengths a beam is judged at, from the reference view's diagonal down (a target can be at
+/// any distance: the shorter the path, the narrower the band it sways in).
+const BEAM_LENGTHS: usize = 48;
+
+/// A beam that takes new shapes (`reshape`, or new strokes born one after another) changes
+/// pixels even while its total light stays the same: each shape lights a path of its width in
+/// a band its sway makes, so a pixel of the band is lit with chance `p` = width / band and
+/// changes at a new shape with chance `2p(1 − p)`. Flashes a second at a pixel are half that
+/// times the shapes a second; they count when the band's lit area at the reference view is a
+/// significant change. Judged at every length from the view's diagonal down; the worst wins.
+fn beam_shapes(p: &Prep, k: usize, work: &mut u64, out: &mut Flash) {
+    let e = p.e;
+    let Some(b) = &e.beam else { return };
+    if b.jag <= 0.0 {
+        return;
+    }
+    let params = p.params;
+    // New shapes a second: its reshapes (once a stroke lives long enough to see one) or its
+    // births, when strokes follow each other.
+    let reshape = if b.reshape * e.lifetime[1] >= 1.0 { b.reshape } else { 0.0 };
+    let births = e.rate * params.rate
+        + e.bursts.iter().filter(|x| x.cycles != 1 && x.interval > 0.0).map(|x| dmath::round(x.count as f32 * params.rate) / x.interval).sum::<f32>();
+    let shapes = reshape.max(births);
+    if shapes <= 0.0 {
+        return;
+    }
+    // The brightest the stroke gets (signal per pixel of its area), over its life.
+    let life = e.lifetime[1];
+    let mut peak = Light3::default();
+    let mut widest = 0.0f32;
+    for i in 0..=64 {
+        let age = life * i as f32 / 64.0 * 0.999;
+        let (l, frame) = p.base(age, life);
+        let l = l * p.coverage(frame);
+        if l.area > 0.0 {
+            peak.bright = peak.bright.max(l.bright / l.area);
+            peak.dark = peak.dark.max(l.dark / l.area);
+            peak.red = peak.red.max(l.red / l.area);
+        }
+        widest = widest.max(e.size.eval(i as f32 / 64.0));
+        *work += 1;
+    }
+    let ppm = px_per_m();
+    let width = widest * params.size * p.r2 * ppm;
+    let swing = significant_change();
+    let diag = ref_diagonal_m() * ppm;
+    let mut best = (0.0f32, "");
+    for i in 0..BEAM_LENGTHS {
+        // From the diagonal down to a few widths, geometrically.
+        let len = diag * dmath::pow(0.85, i as f32);
+        let band = width.max(b.jag * len * 0.5);
+        let chance = (width / band).min(1.0);
+        let area = (band * b.drawn_length(len)).min(REF_WIDTH * REF_HEIGHT);
+        let hz = shapes * chance * (1.0 - chance);
+        for (v, signal) in [(peak.bright, "brightening"), (peak.dark, "darkening"), (peak.red, "red")] {
+            if area * v >= swing && hz > best.0 {
+                best = (hz, signal);
+            }
+        }
+        *work += 1;
+    }
+    if best.0 > 0.0 {
+        worst(best.0, Some(k), "beam", best.1, out);
+    }
+}
+
+/// What a flash governor over several effects needs of one effect at its onset, at the
+/// reference view (3 m, 60°, 1280 × 720): its brightening and the share of the frame it
+/// covers, 120 times a second from its start for [`COVERAGE_S`] (or until it ends).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Coverage {
+    /// Seconds between samples (1/120).
+    pub step_s: f32,
+    /// The share of the frame the effect covers (area × alpha, its light's reach included),
+    /// 0..1 at each sample.
+    pub cover: Vec<f32>,
+    /// Its brightening at each sample, in significant changes (1 = the smallest change of light
+    /// that counts as a transition; a flash is a pair of transitions).
+    pub strength: Vec<f32>,
+    /// The rise of its brightening over its onset (the first [`COVERAGE_S`]) from nothing before
+    /// it began, in significant changes: 1 or more and its start is a transition.
+    pub onset: f32,
+    /// Work done (as [`Flash::work`]).
+    pub work: u64,
+}
+
+/// Seconds of an effect's onset [`coverage`] follows.
+pub const COVERAGE_S: f64 = 1.0;
+
+/// The covered share and strength of `effect` played with `params` over its onset (a pure
+/// function of the effect: the same numbers on every machine; see [`Coverage`]).
+pub fn coverage(effect: &Effect, params: &Params) -> Coverage {
+    let mut work = 0u64;
+    let preps = preps(effect, params);
+    let mut pulses = Vec::with_capacity(preps.len());
+    for p in &preps {
+        let e = p.e;
+        let lives = if e.lifetime[0] == e.lifetime[1] { vec![e.lifetime[0]] } else { vec![e.lifetime[0], e.lifetime[1]] };
+        let own: Vec<Vec<(f64, Light3)>> = lives.iter().map(|&l| p.pulse(l, &mut work)).collect();
+        pulses.push(Pulse::mix(&own[0], own.get(1).map(Vec::as_slice)));
+    }
+    let trains = trains(effect, params);
+    let folded: Vec<Option<Folded>> = trains.iter().map(|tr| tr.period.is_finite().then(|| Folded::new(&pulses[tr.emitter], tr.period, &mut work))).collect();
+    let lives: Vec<f64> = effect.emitters.iter().map(|e| f64::from(e.lifetime[1])).collect();
+    let light = light_of(effect, params);
+    let end = effect.finished_after().map_or(COVERAGE_S, |f| f64::from(f).min(COVERAGE_S));
+    let n = (end * SAMPLE_HZ) as usize + 1;
+    let screen = REF_WIDTH * REF_HEIGHT;
+    let swing = significant_change();
+    let mut out = Coverage { step_s: (1.0 / SAMPLE_HZ) as f32, cover: Vec::with_capacity(n), strength: Vec::with_capacity(n), onset: 0.0, work: 0 };
+    for i in 0..n {
+        let t = i as f64 / SAMPLE_HZ;
+        let mut v = Light3::default();
+        for (tr, f) in trains.iter().zip(&folded) {
+            v += train_at(tr, &pulses[tr.emitter], f.as_ref(), lives[tr.emitter], t, &mut work);
+        }
+        if let Some((l, bright, area)) = light {
+            let level = l.level(t, 0);
+            v.bright += bright * level;
+            v.area += area * level;
+        }
+        out.cover.push((v.area / screen).clamp(0.0, 1.0));
+        out.strength.push(v.bright / swing);
+        // From nothing before it began.
+        out.onset = out.onset.max(v.bright / swing);
     }
     out.work = work;
     out
@@ -741,6 +923,75 @@ mod tests {
         // An asset flipbook's frames can't be read here: said so.
         let f = hz(r##"{"emitters": [{"rate": 1, "lifetime": 2, "size": 3, "texture": "fx/strobe.png", "flipbook": {"cols": 2, "rows": 1, "frames": 2, "fps": 12}, "color": "#ffffff"}]}"##);
         assert_eq!(f.unchecked, vec![0]);
+    }
+
+    /// Beams at every corner of their arguments (the hard case): the model stays bounded and
+    /// says what a person would see. A straight beam never flashes by changing shape; a bright,
+    /// wide, jagged one reshaping 30 times a second does; a thin arc at 12 does not.
+    #[test]
+    fn beams_at_every_corner() {
+        let beam = |segments: u32, branches: u32, jag: f32, reshape: f32, width: f32, emissive: f32, births: &str| {
+            format!(
+                r##"{{"emitters": [{{{births}, "lifetime": 1, "size": {width}, "color": "#ffffff", "emissive": {emissive}, "alpha": [[0, 1], [1, 1]], "texture": "soft",
+                    "beam": {{"segments": {segments}, "jag": {jag}, "branches": {branches}, "branch_length": 1, "reshape": {reshape}}}}}]}}"##
+            )
+        };
+        let loop_ = r#""bursts": [{"count": 1, "cycles": 0, "interval": 1}]"#;
+        let mut seen = 0;
+        for segments in [4, 64] {
+            for branches in [0, 8] {
+                for jag in [0.0, 0.6] {
+                    for reshape in [0.0, 30.0] {
+                        for width in [0.005, 0.3] {
+                            for emissive in [0.2, 6.0] {
+                                for births in [loop_, r#""rate": 0.5"#, r#""bursts": [{"count": 3, "cycles": 3, "interval": 0.34}]"#] {
+                                    let f = hz(&beam(segments, branches, jag, reshape, width, emissive, births));
+                                    assert!(f.work < 4_000_000, "{f:?}");
+                                    assert!(f.hz.is_finite() && f.hz <= 30.0, "{f:?}");
+                                    if jag == 0.0 {
+                                        assert_ne!(f.cause, "beam", "a straight beam has one shape: {f:?}");
+                                    }
+                                    seen += 1;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(seen, 192);
+        let wild = hz(&beam(16, 4, 0.6, 30.0, 0.3, 6.0, loop_));
+        assert!(wild.hz > 3.0 && wild.cause == "beam", "{wild:?}");
+        assert!(Effect::parse(&Json::parse(&beam(16, 4, 0.6, 30.0, 0.3, 6.0, loop_)).unwrap()).is_err(), "refused when parsed");
+        let arc = hz(&beam(16, 2, 0.3, 12.0, 0.03, 3.0, loop_));
+        assert!(arc.hz <= 3.0, "{arc:?}");
+        // Strokes born ten a second, each a new shape, count as reshaping ten times a second.
+        let strokes = hz(&beam(16, 0, 0.6, 0.0, 0.3, 6.0, r#""bursts": [{"count": 1, "cycles": 0, "interval": 0.1}]"#).replace(r#""lifetime": 1"#, r#""lifetime": 0.1"#));
+        assert!(strokes.hz > 3.0, "{strokes:?}");
+    }
+
+    /// What a governor needs: the share of the frame covered and the strength over the onset.
+    #[test]
+    fn coverage_follows_the_onset() {
+        let impact = crate::library::builtin("impact").unwrap();
+        let c = coverage(impact, &Params::default());
+        assert_eq!(c.step_s, 1.0 / 120.0);
+        assert_eq!(c.cover.len(), c.strength.len());
+        assert!(c.cover.iter().all(|v| (0.0..=1.0).contains(v)));
+        assert!(c.onset > 1.0, "an impact's onset is a significant change: {}", c.onset);
+        // Over by its end (its light and particles gone).
+        assert_eq!(*c.cover.last().unwrap(), 0.0);
+        let peak = c.cover.iter().copied().fold(0.0, f32::max);
+        assert!(peak > 0.0);
+        // Twice as bright, twice the strength; the same cover.
+        let bright = coverage(impact, &Params { intensity: 2.0, ..Params::default() });
+        assert!(bright.strength.iter().zip(&c.strength).all(|(a, b)| *a >= *b));
+        assert_eq!(bright.cover, c.cover);
+        // Pure: the same numbers again.
+        assert_eq!(coverage(impact, &Params::default()), c);
+        // Small dim motes barely cover anything.
+        let motes = coverage(crate::library::builtin("motes").unwrap(), &Params::default());
+        assert!(motes.onset < 0.2 && motes.cover.iter().all(|v| *v < 0.01), "{}", motes.onset);
     }
 
     #[test]

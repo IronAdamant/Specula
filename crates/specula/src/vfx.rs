@@ -1158,6 +1158,10 @@ struct Pending {
     distance: f32,
     /// First candidate (emitter) of this instance in the frame's candidate list.
     first: usize,
+    /// Where its beams go (`vfx.to`, or `vfx.to_entity`'s position now).
+    target: Option<[f32; 3]>,
+    /// It has beams: its particles cover their stretch too (see [`quad_px`]).
+    long: bool,
 }
 
 /// Reused per-frame scratch.
@@ -1174,6 +1178,8 @@ struct Scratch {
     /// Each shown instance's particles in `cpu`, and its distance.
     ranges: Vec<(usize, usize)>,
     pending_distance: Vec<f32>,
+    /// Each shown instance has beams (see [`quad_px`]).
+    pending_long: Vec<bool>,
     /// `(hash, pixels)` of every evaluated particle when the fill cap cuts after evaluation, the
     /// order to consider them in, and which are kept.
     fill_order: Vec<(u32, f32)>,
@@ -1424,6 +1430,7 @@ impl Vfx {
         let s = &mut self.scratch;
         s.pending.clear();
         s.cands.clear();
+        let wind = world_wind(world, t);
         for e in world.fx_entities() {
             let Some(spec) = &e.vfx else { continue };
             if !in_frame(e, include_ui) {
@@ -1454,7 +1461,24 @@ impl Vfx {
             }
             let placement = Placement::from_model(&e.model().to_cols_array());
             let track = if effect.world_space() { self.tracks.get(&e.id) } else { None };
-            let inst = Instance { effect, params: spec.params, seed: eval::seed_of(e.id, start, spec.params.seed), start, placement, track, ground: None };
+            let target = match (spec.to, spec.to_entity) {
+                (Some(to), _) => Some(to),
+                (None, Some(id)) => match world.get(id) {
+                    Some(t) => {
+                        let p = t.world_position();
+                        Some([p.x, p.y, p.z])
+                    }
+                    None => {
+                        report.problem(|m| {
+                            use std::fmt::Write;
+                            let _ = write!(m, "entity {} '{}': its 'vfx.to_entity' {id} is gone; its beams have no target", e.id, e.name);
+                        });
+                        None
+                    }
+                },
+                (None, None) => None,
+            };
+            let inst = Instance { effect, params: spec.params, seed: eval::seed_of(e.id, start, spec.params.seed), start, placement, track, ground: None, target, wind };
             let (lo, hi) = eval::bounds(&inst, t);
             let (lo, hi) = (Vec3::new(lo[0], lo[1], lo[2]), Vec3::new(hi[0], hi[1], hi[2]));
             if !view.sees(lo, hi) {
@@ -1476,17 +1500,27 @@ impl Vfx {
                 // Pixels one particle covers: the mean of size² × alpha (a spiking size curve
                 // counts by its square), and what it costs to evaluate.
                 let px_m = spec.params.size * placement.scale * px;
+                // A beam's segments: as long as its path to the target, cut in its segments.
+                let area = match (&m.beam, target) {
+                    (Some(b), Some(_)) => {
+                        let (a, z) = eval::beam_ends(&inst, m, b);
+                        let len = ((z[0] - a[0]) * (z[0] - a[0]) + (z[1] - a[1]) * (z[1] - a[1]) + (z[2] - a[2]) * (z[2] - a[2])).sqrt();
+                        m.mean_area_at(len / (spec.params.size * placement.scale).max(1e-6))
+                    }
+                    _ => m.mean_area(),
+                };
                 s.cands.push(Candidate {
                     priority: m.priority,
                     distance,
                     key: e.id << 3 | k as u64,
                     expected: s.expected[k],
-                    px_per_particle: m.mean_area() * px_m * px_m,
+                    px_per_particle: area * px_m * px_m,
                     work: eval::work_per_particle(m),
                     lod_keep: lod_keep(distance, &m.lod),
                 });
             }
-            s.pending.push(Pending { entity: e.id, effect: Arc::clone(effect), params: spec.params, start, seed: inst.seed, placement, distance, first });
+            let long = effect.emitters.iter().any(|m| m.beam.is_some());
+            s.pending.push(Pending { entity: e.id, effect: Arc::clone(effect), params: spec.params, start, seed: inst.seed, placement, distance, first, target, long });
         }
         // The emitter cap: the nearest instances keep theirs.
         let max_emitters = self.budget.max_emitters as usize;
@@ -1524,6 +1558,7 @@ impl Vfx {
         let max_work = (2.0 * f64::from(self.budget.max_work)).max(1.0e4) as u64;
         s.ranges.clear();
         s.pending_distance.clear();
+        s.pending_long.clear();
         for p in &s.pending {
             if report.stats.work >= max_work {
                 report.problem(|m| {
@@ -1551,12 +1586,12 @@ impl Vfx {
                     }
                 };
                 let grid = m.flipbook.map_or_else(|| natural_grid(&m.texture), |f| [f.cols, f.rows]);
-                let key = (texture, grid, m.soft.to_bits(), m.lit);
+                let key = (texture, grid, m.soft_edge().to_bits(), m.lit);
                 let material = match s.material_keys.iter().position(|k| *k == key) {
                     Some(i) => i,
                     None if s.material_keys.len() < specula_gpu::MAX_PARTICLE_MATERIALS => {
                         s.material_keys.push(key);
-                        self.frame.materials.push(specula_gpu::ParticleMaterial { texture, grid, soft: m.soft, lit: m.lit });
+                        self.frame.materials.push(specula_gpu::ParticleMaterial { texture, grid, soft: m.soft_edge(), lit: m.lit });
                         s.material_keys.len() - 1
                     }
                     None => {
@@ -1575,6 +1610,8 @@ impl Vfx {
                 placement: p.placement,
                 track,
                 ground: ground.as_ref().map(|g| g as &dyn eval::Ground),
+                target: p.target,
+                wind,
             };
             let before = s.cpu.len();
             let mut st = EvalStats::default();
@@ -1595,10 +1632,11 @@ impl Vfx {
             add_stats(&mut report.stats, &st);
             let drawn = &s.cpu[before..];
             let ppm = view.px_per_m(p.distance);
-            let fill_px: f32 = drawn.iter().map(|q| (q.size * ppm) * (q.size * ppm) * q.color[3]).sum();
+            let fill_px: f32 = drawn.iter().map(|q| quad_px(q, ppm, p.long)).sum();
             report.shown.push(Shown { entity: p.entity, drawn: st.drawn, live: st.live, bounds, fill_px });
             s.ranges.push((before, s.cpu.len()));
             s.pending_distance.push(p.distance);
+            s.pending_long.push(p.long);
         }
         // The fill cap again, on what was actually evaluated (an estimate can't see a size curve
         // spiking in a burst): past it, particles are kept in the order of a stable hash of
@@ -1609,9 +1647,10 @@ impl Vfx {
             s.fill_order.clear();
             for (i, &(a, b)) in s.ranges.iter().enumerate() {
                 let ppm = view.px_per_m(s.pending_distance[i]);
+                let long = s.pending_long[i];
                 for j in a..b {
                     let q = &s.cpu[j];
-                    let px = (q.size * ppm) * (q.size * ppm) * q.color[3];
+                    let px = quad_px(q, ppm, long);
                     s.fill_order.push((specula_scintilla::noise::hash3(q.id, 0xF111, 0), px));
                 }
             }
@@ -1676,6 +1715,7 @@ impl Vfx {
                 additive: q.additive,
                 material: q.material,
                 frame: q.frame,
+                facing: q.facing,
             });
         }
     }
@@ -1799,10 +1839,10 @@ impl Vfx {
                 continue;
             };
             let grid = m.flipbook.map_or_else(|| natural_grid(&m.texture), |f| [f.cols, f.rows]);
-            let key = (Some(texture), grid, m.soft.to_bits(), m.lit);
+            let key = (Some(texture), grid, m.soft_edge().to_bits(), m.lit);
             let material = s.material_keys.iter().position(|k| *k == key).unwrap_or_else(|| {
                 s.material_keys.push(key);
-                out.materials.push(specula_gpu::ParticleMaterial { texture: Some(texture), grid, soft: m.soft, lit: m.lit });
+                out.materials.push(specula_gpu::ParticleMaterial { texture: Some(texture), grid, soft: m.soft_edge(), lit: m.lit });
                 s.material_keys.len() - 1
             });
             s.plans.push(EmitterPlan { keep, size_boost: 1.0, material: material as u16 });
@@ -1817,13 +1857,14 @@ impl Vfx {
             facts.problems.push(format!("evaluation stopped after {max_work} work units (twice [vfx] max_work)"));
         }
         s.keys.clear();
+        let long = inst.effect.emitters.iter().any(|m| m.beam.is_some());
         for (i, q) in s.cpu.iter().enumerate() {
             let p = Vec3::new(q.position[0], q.position[1], q.position[2]);
             let (a, b) = particle_box(q);
             facts.bounds = Some(facts.bounds.map_or((a, b), |(lo, hi)| (lo.min(a), hi.max(b))));
             let d = (p - view.eye).dot(view.forward);
             let ppm = view.px_per_m(d.max(0.05));
-            facts.fill_px += (q.size * ppm) * (q.size * ppm) * q.color[3];
+            facts.fill_px += quad_px(q, ppm, long);
             s.keys.push(u64::from(!order_bits(d)) << 32 | i as u64);
         }
         s.keys.sort_unstable();
@@ -1838,10 +1879,30 @@ impl Vfx {
                 additive: q.additive,
                 material: q.material,
                 frame: q.frame,
+                facing: q.facing,
             });
         }
         facts
     }
+}
+
+/// The pixels × alpha a particle covers at `ppm` pixels a metre: its square, or for an instance
+/// with beams (`long`) its quad lengthened by its stretch (a beam's segment). Other effects keep
+/// the square, so their fill and thinning are what they were.
+fn quad_px(q: &eval::Particle, ppm: f32, long: bool) -> f32 {
+    let side = q.size * ppm;
+    if long {
+        let l = (q.stretch[0] * q.stretch[0] + q.stretch[1] * q.stretch[1] + q.stretch[2] * q.stretch[2]).sqrt();
+        side * (q.size + l) * ppm * q.color[3]
+    } else {
+        side * side * q.color[3]
+    }
+}
+
+/// The world's wind as particles feel it at `t` (m/s): `world_env.wind`, strength 1 = 4 m/s.
+pub fn world_wind(world: &World, t: f64) -> [f32; 3] {
+    let w = &world.env().light.wind;
+    eval::wind_at(w.direction, w.strength, w.gust, t)
 }
 
 /// The box a particle's quad can cover: a rotated square (half diagonal) and its stretch.

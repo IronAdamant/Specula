@@ -8,7 +8,7 @@
 
 use crate::component::Params;
 use crate::curve::srgb_to_linear;
-use crate::effect::{Collide, CollideMode, Direction, Effect, Emitter, Shape, Space, Surface};
+use crate::effect::{Beam, Collide, CollideMode, Direction, Effect, Emitter, Facing, Shape, Space, Surface, BRANCH_WIDTH, PLANE_LIFT};
 use crate::noise::{curl, hash3, unit};
 use specula_core::dmath;
 use std::sync::OnceLock;
@@ -33,6 +33,8 @@ pub struct Particle {
     pub frame: u16,
     /// The particle's own hash (stable for its life: a later thinning keeps the same ones).
     pub id: u32,
+    /// The quad's normal when it lies flat (`facing` up or plane); zero: it faces the camera.
+    pub facing: [f32; 3],
 }
 
 /// Where an emitter's entity is now.
@@ -65,7 +67,8 @@ impl Placement {
         }
     }
 
-    fn rotate(&self, v: [f32; 3]) -> [f32; 3] {
+    /// A local direction in world space (the placement's rotation, no scale).
+    pub fn rotate(&self, v: [f32; 3]) -> [f32; 3] {
         let a = &self.axes;
         [
             a[0][0] * v[0] + a[1][0] * v[1] + a[2][0] * v[2],
@@ -251,6 +254,33 @@ pub struct Instance<'a> {
     /// World-space emitters: where the entity was (`None`: always where it is now).
     pub track: Option<&'a Track>,
     pub ground: Option<&'a dyn Ground>,
+    /// Where a beam goes (world point; `None`: `beam.length` along the emitter's direction).
+    pub target: Option<[f32; 3]>,
+    /// The world's wind now (m/s, world): emitters with a `wind` factor drift with it.
+    pub wind: [f32; 3],
+}
+
+impl<'a> Instance<'a> {
+    /// An instance with no track, ground, target or wind (add them with struct update syntax).
+    pub fn new(effect: &'a Effect, params: Params, seed: u32, start: f64, placement: Placement) -> Instance<'a> {
+        Instance { effect, params, seed, start, placement, track: None, ground: None, target: None, wind: [0.0; 3] }
+    }
+}
+
+/// The world's wind as particles feel it (m/s, world): `direction`'s horizontal part, unit, ×
+/// `strength` × [`crate::effect::WIND_M_PER_S`], under the slow gust envelope the foliage's sway
+/// has (`frame.glsl`'s `wind_offset` at the origin: `1 + 0.4 × gust × sin(2π × 0.07 t)`), so it
+/// changes smoothly in world time.
+pub fn wind_at(direction: [f32; 3], strength: f32, gust: f32, t: f64) -> [f32; 3] {
+    let len = (direction[0] * direction[0] + direction[2] * direction[2]).sqrt();
+    if len < 1e-6 || strength <= 0.0 {
+        return [0.0; 3];
+    }
+    let phase = t * 0.07;
+    let frac = (phase - dmath::floor_f64(phase)) as f32;
+    let envelope = 1.0 + 0.4 * gust * dmath::sin(std::f32::consts::TAU * frac);
+    let k = strength * crate::effect::WIND_M_PER_S * envelope / len;
+    [direction[0] * k, 0.0, direction[2] * k]
 }
 
 /// An instance's seed from its entity, its start time and `params.seed`.
@@ -315,6 +345,11 @@ const F_ROT: u32 = 10;
 const F_SPIN: u32 = 11;
 const F_FRAME: u32 = 12;
 const F_JITTER: u32 = 13;
+const F_ORBIT: u32 = 14;
+const F_PLANE: u32 = 15;
+// A beam's: its shape, each midpoint's two sideways numbers, each branch's start, turn and length.
+const F_SHAPE: u32 = 16;
+const F_BRANCH: u32 = 17;
 
 /// Unit vectors at 4096 angles around the circle (random angles need no more precision), built
 /// once with `dmath`.
@@ -343,6 +378,22 @@ fn cap(u1: f32, u2: f32, cos_max: f32) -> [f32; 3] {
     let s = (1.0 - c * c).max(0.0).sqrt();
     let [x, z] = around(u2);
     [x * s, c, z * s]
+}
+
+/// `v` without its part along the unit vector `n`.
+#[inline]
+fn in_plane(v: [f32; 3], n: [f32; 3]) -> [f32; 3] {
+    let d = v[0] * n[0] + v[1] * n[1] + v[2] * n[2];
+    [v[0] - n[0] * d, v[1] - n[1] * d, v[2] - n[2] * d]
+}
+
+/// `v` turned by the angle whose sine and cosine are `s`, `c` about the unit axis `k`
+/// (Rodrigues).
+#[inline]
+fn turn(v: [f32; 3], k: [f32; 3], s: f32, c: f32) -> [f32; 3] {
+    let kv = cross(k, v);
+    let d = (k[0] * v[0] + k[1] * v[1] + k[2] * v[2]) * (1.0 - c);
+    [v[0] * c + kv[0] * s + k[0] * d, v[1] * c + kv[1] * s + k[1] * d, v[2] * c + kv[2] * s + k[2] * d]
 }
 
 /// An orthonormal basis `(t, d, b)` around the unit vector `d`.
@@ -421,6 +472,12 @@ struct Prep {
     basis: [[f32; 3]; 3],
     tint: [f32; 3],
     gravity: [f32; 3],
+    /// The emitter's local Z in the world: the plane variant's normal (and its orbit axis).
+    zw: [f32; 3],
+    /// The axis particles orbit about (local Y; local Z in the plane variant).
+    axis: [f32; 3],
+    /// The drift a second of age adds: the wind × the emitter's factor (in plane: in its plane).
+    wind: [f32; 3],
     /// Dead particles that touched the surface (kill) count here.
     stick_iters: u32,
     /// Stop once `stats.work` reaches this (the caller's work budget).
@@ -460,9 +517,13 @@ pub fn evaluate(inst: &Instance, t: f64, plans: &[EmitterPlan], limit: usize, ma
         };
         let along = match e.direction {
             Direction::Along(d) => d,
-            Direction::Radial => [0.0, 1.0, 0.0],
+            Direction::Radial | Direction::Inward => [0.0, 1.0, 0.0],
         };
-        let prep = Prep { rate: e.rate * inst.params.rate, cos_spread, basis: basis(along), tint, gravity: e.gravity, stick_iters: STICK_ITERS, cap: max_work };
+        let zw = inst.placement.rotate([0.0, 0.0, 1.0]);
+        let flat = |v: [f32; 3]| if e.plane { in_plane(v, zw) } else { v };
+        let wind = if e.wind > 0.0 { flat(inst.wind.map(|w| w * e.wind)) } else { [0.0; 3] };
+        let axis = if e.plane { zw } else { inst.placement.rotate([0.0, 1.0, 0.0]) };
+        let prep = Prep { rate: e.rate * inst.params.rate, cos_spread, basis: basis(along), tint, gravity: flat(e.gravity), zw, axis, wind, stick_iters: STICK_ITERS, cap: max_work };
         if stats.work >= max_work || out.len() >= limit {
             return;
         }
@@ -504,7 +565,10 @@ fn emitter(inst: &Instance, k: usize, e: &Emitter, prep: &Prep, plan: &EmitterPl
                 if birth > to || birth >= end {
                     continue;
                 }
-                particle(inst, e, prep, plan, id, em_start, birth, local, t, limit, out, stats);
+                match &e.beam {
+                    None => particle(inst, e, prep, plan, id, em_start, birth, local, t, limit, out, stats),
+                    Some(b) => stroke(inst, e, b, prep, plan, id, birth, local, limit, out, stats),
+                }
             }
         }
     }
@@ -545,7 +609,10 @@ fn emitter(inst: &Instance, k: usize, e: &Emitter, prep: &Prep, plan: &EmitterPl
                 continue;
             }
             let id = hash3(cycle_seed, j, 0x0B57);
-            particle(inst, e, prep, plan, id, em_start, fired, local, t, limit, out, stats);
+            match &e.beam {
+                None => particle(inst, e, prep, plan, id, em_start, fired, local, t, limit, out, stats),
+                Some(b) => stroke(inst, e, b, prep, plan, id, fired, local, limit, out, stats),
+            }
         }
     }
 }
@@ -588,18 +655,32 @@ fn particle(
     let u = age / life;
     let pl = &inst.placement;
     let scale = pl.scale;
-    let off = spawn(&e.shape, unit(id, F_S1, 0), unit(id, F_S2, 0), unit(id, F_S3, 0));
-    let dir = match e.direction {
+    let mut off = spawn(&e.shape, unit(id, F_S1, 0), unit(id, F_S2, 0), unit(id, F_S3, 0));
+    if e.plane {
+        off[2] = 0.0;
+    }
+    let mut dir = match e.direction {
         Direction::Along(_) => align(cap(unit(id, F_D1, 0), unit(id, F_D2, 0), prep.cos_spread), &prep.basis),
-        Direction::Radial => {
+        Direction::Radial | Direction::Inward => {
             let l = (off[0] * off[0] + off[1] * off[1] + off[2] * off[2]).sqrt();
-            if l > 1e-6 {
-                [off[0] / l, off[1] / l, off[2] / l]
+            let out = if l > 1e-6 { [off[0] / l, off[1] / l, off[2] / l] } else { cap(unit(id, F_D1, 0), unit(id, F_D2, 0), -1.0) };
+            if e.direction == Direction::Inward {
+                out.map(|v| -v)
             } else {
-                cap(unit(id, F_D1, 0), unit(id, F_D2, 0), -1.0)
+                out
             }
         }
     };
+    if e.plane {
+        // In the plane, at the same speed (a direction straight out of it: a random one in it).
+        let l = (dir[0] * dir[0] + dir[1] * dir[1]).sqrt();
+        dir = if l > 1e-4 {
+            [dir[0] / l, dir[1] / l, 0.0]
+        } else {
+            let [x, y] = around(unit(id, F_PLANE, 0));
+            [x, y, 0.0]
+        };
+    }
     let speed = (e.speed[0] + (e.speed[1] - e.speed[0]) * unit(id, F_SPEED, 0)) * inst.params.speed * scale;
     let off_w = pl.rotate([off[0] * scale, off[1] * scale, off[2] * scale]);
     let dir_w = pl.rotate(dir);
@@ -617,17 +698,38 @@ fn particle(
         }
         _ => pl.position,
     };
+    let omega = if e.orbit_deg != [0.0, 0.0] { (e.orbit_deg[0] + (e.orbit_deg[1] - e.orbit_deg[0]) * unit(id, F_ORBIT, 0)).to_radians() } else { 0.0 };
     let at = |a: f32| -> ([f32; 3], [f32; 3]) {
-        let (d, v) = ballistic(v0, prep.gravity, e.drag, a);
-        let rel = [off_w[0] + d[0], off_w[1] + d[1], off_w[2] + d[2]];
+        let (d, mut v) = ballistic(v0, prep.gravity, e.drag, a);
+        let mut rel = [off_w[0] + d[0], off_w[1] + d[1], off_w[2] + d[2]];
+        if omega != 0.0 {
+            // The ballistic position turned by ω·age about the axis through the emitter; the
+            // velocity turned with it, plus ω × r.
+            let (s, c) = dmath::sin_cos(omega * a);
+            rel = turn(rel, prep.axis, s, c);
+            let w = cross(prep.axis, rel);
+            let vt = turn(v, prep.axis, s, c);
+            v = [vt[0] + w[0] * omega, vt[1] + w[1] * omega, vt[2] + w[2] * omega];
+        }
         let mut p = [origin[0] + rel[0], origin[1] + rel[1], origin[2] + rel[2]];
         if let Some(n) = &e.noise {
             // Local emitters' field moves with them; world ones' stays in the world.
             let q = if e.space == Space::Local { rel } else { p };
             let phase = (birth + f64::from(a)) * f64::from(n.speed);
             let c = curl([q[0] * n.frequency, q[1] * n.frequency, q[2] * n.frequency], phase, inst.seed);
+            let c = if e.plane { in_plane(c, prep.zw) } else { c };
             let s = n.strength * a * scale;
             p = [p[0] + c[0] * s, p[1] + c[1] * s, p[2] + c[2] * s];
+        }
+        if e.wind > 0.0 {
+            // The wind as it is now, for the whole of the particle's age (closed form).
+            let w = prep.wind;
+            p = [p[0] + w[0] * a, p[1] + w[1] * a, p[2] + w[2] * a];
+            v = [v[0] + w[0], v[1] + w[1], v[2] + w[2]];
+        }
+        if e.plane {
+            let z = prep.zw;
+            p = [p[0] + z[0] * PLANE_LIFT, p[1] + z[1] * PLANE_LIFT, p[2] + z[2] * PLANE_LIFT];
         }
         (p, v)
     };
@@ -702,8 +804,162 @@ fn particle(
         material: plan.material,
         frame,
         id,
+        facing: match e.facing {
+            Facing::Camera => [0.0; 3],
+            Facing::Up => pl.rotate([0.0, 1.0, 0.0]),
+            Facing::Plane => prep.zw,
+        },
     });
     stats.drawn += 1;
+}
+
+/// Where an instance's beams run: from the emitter to its target, or `length` (scaled) along
+/// its direction.
+pub fn beam_ends(inst: &Instance, e: &Emitter, b: &Beam) -> ([f32; 3], [f32; 3]) {
+    let a = inst.placement.position;
+    let end = match inst.target {
+        Some(t) => t,
+        None => {
+            let d = match e.direction {
+                Direction::Along(d) => inst.placement.rotate(d),
+                _ => inst.placement.rotate([0.0, 1.0, 0.0]),
+            };
+            let l = b.length * inst.placement.scale;
+            [a[0] + d[0] * l, a[1] + d[1] * l, a[2] + d[2] * l]
+        }
+    };
+    (a, end)
+}
+
+/// The points of a path from `a` to `b` cut into `n` segments (`out[0..=n]`), each midpoint
+/// displaced sideways by up to `jag` × the span it splits along `p1` and `p2` (seeded midpoint
+/// displacement: the same seed, the same path). The ends stay where they are.
+#[allow(clippy::too_many_arguments)]
+fn displace(a: [f32; 3], b: [f32; 3], n: usize, jag: f32, p1: [f32; 3], p2: [f32; 3], seed: u32, out: &mut [[f32; 3]; 65]) {
+    out[0] = a;
+    out[n] = b;
+    let len = ((b[0] - a[0]) * (b[0] - a[0]) + (b[1] - a[1]) * (b[1] - a[1]) + (b[2] - a[2]) * (b[2] - a[2])).sqrt();
+    // Spans to split (an explicit stack: one entry per level and side, at most 2 × log2(64)).
+    let mut stack = [(0usize, 0usize); 16];
+    let mut top = 1;
+    stack[0] = (0, n);
+    while top > 0 {
+        top -= 1;
+        let (lo, hi) = stack[top];
+        if hi - lo < 2 {
+            continue;
+        }
+        let mid = (lo + hi) / 2;
+        let f = (mid - lo) as f32 / (hi - lo) as f32;
+        let span = jag * len * (hi - lo) as f32 / n as f32;
+        let r1 = (unit(seed, mid as u32, F_SHAPE) - 0.5) * span;
+        let r2 = (unit(seed, mid as u32 + 64, F_SHAPE) - 0.5) * span;
+        let (pa, pb) = (out[lo], out[hi]);
+        out[mid] = std::array::from_fn(|k| pa[k] + (pb[k] - pa[k]) * f + p1[k] * r1 + p2[k] * r2);
+        stack[top] = (lo, mid);
+        stack[top + 1] = (mid, hi);
+        top += 2;
+    }
+}
+
+/// The two sideways directions of a path along the unit `dir`; in the plane variant only the
+/// one in the plane whose normal is `zw`.
+fn sideways(dir: [f32; 3], plane: bool, zw: [f32; 3]) -> ([f32; 3], [f32; 3]) {
+    if plane {
+        let p = cross(zw, dir);
+        let l = (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt();
+        (if l > 1e-6 { p.map(|v| v / l) } else { [0.0; 3] }, [0.0; 3])
+    } else {
+        let [t, _, b] = basis(dir);
+        (t, b)
+    }
+}
+
+/// One beam stroke born at `birth`: its main path and branches, one particle per segment at
+/// the segment's middle, stretched along it (the quad is the segment plus a width, so joints
+/// are covered). Thinned as a whole stroke.
+#[allow(clippy::too_many_arguments)]
+fn stroke(inst: &Instance, e: &Emitter, b: &Beam, prep: &Prep, plan: &EmitterPlan, id: u32, birth: f64, local: f64, limit: usize, out: &mut Vec<Particle>, stats: &mut EvalStats) {
+    stats.visited += 1;
+    stats.work += W_VISIT;
+    let age = (local - birth) as f32;
+    let life = e.lifetime[0] + (e.lifetime[1] - e.lifetime[0]) * unit(id, F_LIFE, 0);
+    if !(0.0..life).contains(&age) {
+        return;
+    }
+    let n = b.particles();
+    stats.live += n;
+    if unit(id, F_KEEP, 0) >= plan.keep {
+        stats.thinned += n;
+        return;
+    }
+    let u = age / life;
+    let scale = inst.placement.scale;
+    let width = e.size.eval(u) * (e.size_random[0] + (e.size_random[1] - e.size_random[0]) * unit(id, F_SIZE, 0)) * inst.params.size * scale * plan.size_boost;
+    let c = e.color.eval(u);
+    let glow = e.emissive * inst.params.intensity;
+    let color = [c[0] * prep.tint[0] * glow, c[1] * prep.tint[1] * glow, c[2] * prep.tint[2] * glow, (e.alpha.eval(u) * inst.params.alpha).clamp(0.0, 1.0)];
+    // A new shape `reshape` times a second of the stroke's age.
+    let k = if b.reshape > 0.0 { dmath::floor(age * b.reshape) as u32 } else { 0 };
+    let shape = hash3(id, k, 0x5EA7);
+    let (a, end) = beam_ends(inst, e, b);
+    let axis = [end[0] - a[0], end[1] - a[1], end[2] - a[2]];
+    let len = (axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2]).sqrt();
+    let dir = if len > 1e-6 { axis.map(|v| v / len) } else { inst.placement.rotate([0.0, 1.0, 0.0]) };
+    let (p1, p2) = sideways(dir, e.plane, prep.zw);
+    let lift = if e.plane { prep.zw.map(|z| z * PLANE_LIFT) } else { [0.0; 3] };
+    let before = out.len();
+    let emit = |path: &[[f32; 3]], w: f32, tag: u32, out: &mut Vec<Particle>, stats: &mut EvalStats| -> bool {
+        for i in 0..path.len() - 1 {
+            if out.len() >= limit || stats.work >= prep.cap {
+                return false;
+            }
+            stats.work += W_POSITION + W_FINISH;
+            let (p, q) = (path[i], path[i + 1]);
+            out.push(Particle {
+                position: std::array::from_fn(|j| 0.5 * (p[j] + q[j]) + lift[j]),
+                size: w,
+                color,
+                rotation: 0.0,
+                stretch: std::array::from_fn(|j| q[j] - p[j]),
+                additive: e.additive,
+                material: plan.material,
+                frame: 0,
+                id: hash3(id, tag, i as u32),
+                facing: [0.0; 3],
+            });
+            stats.drawn += 1;
+        }
+        true
+    };
+    let segs = b.segments as usize;
+    let mut main = [[0.0f32; 3]; 65];
+    displace(a, end, segs, b.jag, p1, p2, shape, &mut main);
+    let mut whole = emit(&main[..=segs], width, 0, out, stats);
+    let bs = b.branch_segments() as usize;
+    let mut path = [[0.0f32; 3]; 65];
+    for j in 0..b.branches {
+        if !whole {
+            break;
+        }
+        // From a point of the middle half of the main path, turned 20° to 50° off it towards a
+        // random side, half to all of `branch_length` × the main path long.
+        let h = hash3(shape, j, F_BRANCH);
+        let from = main[segs / 4 + (h as usize % (segs / 2 + 1))];
+        let (ts, tc) = dmath::sin_cos((20.0 + 30.0 * unit(h, 1, F_BRANCH)).to_radians());
+        let (ss, sc) = dmath::sin_cos(unit(h, 2, F_BRANCH) * std::f32::consts::TAU);
+        let perp: [f32; 3] = if e.plane { p1.map(|v| if ss >= 0.0 { v } else { -v }) } else { std::array::from_fn(|k| p1[k] * sc + p2[k] * ss) };
+        let bdir: [f32; 3] = std::array::from_fn(|k| dir[k] * tc + perp[k] * ts);
+        let bl = b.branch_length * len * (0.5 + 0.5 * unit(h, 3, F_BRANCH));
+        let to: [f32; 3] = std::array::from_fn(|k| from[k] + bdir[k] * bl);
+        let (q1, q2) = sideways(bdir, e.plane, prep.zw);
+        displace(from, to, bs, b.jag, q1, q2, hash3(shape, j, F_BRANCH + 1), &mut path);
+        whole = emit(&path[..=bs], width * BRANCH_WIDTH, 1 + j, out, stats);
+    }
+    if !whole && out.len() >= limit {
+        // Alive, not drawn: the output was full.
+        stats.dropped += n - (out.len() - before) as u32;
+    }
 }
 
 /// The world box an instance's particles can be in at `t` (for culling): the emitter (or its
@@ -722,8 +978,27 @@ pub fn bounds(inst: &Instance, t: f64) -> ([f32; 3], [f32; 3]) {
         _ => (p, p, 0.0),
     };
     let params = &inst.params;
-    let r = inst.effect.reach() * inst.placement.scale * params.speed.max(1.0) * params.size.max(1.0) + thrown;
-    (lo.map(|v| v - r), hi.map(|v| v + r))
+    let mut r = inst.effect.reach() * inst.placement.scale * params.speed.max(1.0) * params.size.max(1.0) + thrown;
+    // Wind drift: the wind now × the emitter's factor × the longest age.
+    let w = (inst.wind[0] * inst.wind[0] + inst.wind[1] * inst.wind[1] + inst.wind[2] * inst.wind[2]).sqrt();
+    let drift = inst.effect.emitters.iter().map(|e| e.wind * e.lifetime[1]).fold(0.0, f32::max) * w;
+    if drift > 0.0 {
+        r += drift;
+    }
+    let (mut lo, mut hi) = (lo.map(|v| v - r), hi.map(|v| v + r));
+    // Beams to a target: the line to it, its sway and branches, and a width each side.
+    for e in &inst.effect.emitters {
+        let (Some(b), Some(_)) = (&e.beam, inst.target) else { continue };
+        let (a, end) = beam_ends(inst, e, b);
+        let len = ((end[0] - a[0]) * (end[0] - a[0]) + (end[1] - a[1]) * (end[1] - a[1]) + (end[2] - a[2]) * (end[2] - a[2])).sqrt();
+        let width = e.size.max() * e.size_random[1] * params.size.max(1.0) * inst.placement.scale * crate::budget::MAX_SIZE_BOOST;
+        let grow = b.sway_per_m() * len * (1.0 + b.branch_length) + b.branch_length * len + width + len / b.segments as f32;
+        for k in 0..3 {
+            lo[k] = lo[k].min(a[k].min(end[k]) - grow);
+            hi[k] = hi[k].max(a[k].max(end[k]) + grow);
+        }
+    }
+    (lo, hi)
 }
 
 /// Particles an instance is expected to have alive at `t` (analytic, before thinning), per
@@ -747,7 +1022,7 @@ mod tests {
     }
 
     fn run(e: &Effect, t: f64, placement: Placement, track: Option<&Track>) -> (Vec<Particle>, EvalStats) {
-        let inst = Instance { effect: e, params: Params::default(), seed: seed_of(7, 0.0, 0), start: 0.0, placement, track, ground: None };
+        let inst = Instance { effect: e, params: Params::default(), seed: seed_of(7, 0.0, 0), start: 0.0, placement, track, ground: None, target: None, wind: [0.0; 3] };
         let mut out = Vec::new();
         let mut stats = EvalStats::default();
         evaluate(&inst, t, &[EmitterPlan::default(); 8], usize::MAX, u64::MAX, &mut out, &mut stats);
@@ -821,7 +1096,7 @@ mod tests {
             for params in [Params::default(), tinted] {
                 for placement in [Placement::at([0.0; 3]), Placement::from_model(&model)] {
                     for t in [0.05, 0.4, 1.3, 3.7, 12.25] {
-                        let inst = Instance { effect, params, seed: seed_of(11, 0.25, params.seed), start: 0.25, placement, track: Some(&track), ground: Some(&Flat) };
+                        let inst = Instance { effect, params, seed: seed_of(11, 0.25, params.seed), start: 0.25, placement, track: Some(&track), ground: Some(&Flat), target: None, wind: [0.0; 3] };
                         let mut out = Vec::new();
                         let mut stats = EvalStats::default();
                         evaluate(&inst, t, &[EmitterPlan::default(); 8], usize::MAX, u64::MAX, &mut out, &mut stats);
@@ -842,6 +1117,214 @@ mod tests {
 
     const GOLDEN_BUILTINS: (usize, u32) = (1969, 3_001_444_252);
 
+    fn eval_with(e: &Effect, t: f64, placement: Placement, target: Option<[f32; 3]>, wind: [f32; 3]) -> (Vec<Particle>, EvalStats) {
+        let inst = Instance { target, wind, ..Instance::new(e, Params::default(), seed_of(3, 0.0, 0), 0.0, placement) };
+        let mut out = Vec::new();
+        let mut stats = EvalStats::default();
+        evaluate(&inst, t, &[EmitterPlan::default(); 8], usize::MAX, u64::MAX, &mut out, &mut stats);
+        (out, stats)
+    }
+
+    fn len3(v: [f32; 3]) -> f32 {
+        (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt()
+    }
+
+    /// Orbiting particles are the ballistic ones turned by ω·age about the emitter's axis, and
+    /// their positions over a short step move by the velocity the closed form gives (stepping
+    /// agrees with the closed form).
+    #[test]
+    fn orbits_turn_the_ballistic_path_and_agree_with_stepping() {
+        let base = r#""bursts": [{"count": 12}], "lifetime": 4, "shape": {"kind": "disc", "radius": 0.5}, "speed": [0.5, 1], "spread_deg": 40, "gravity": [0, -1, 0], "drag": 0.3, "stretch": 1"#;
+        let still = effect(&format!(r#"{{"emitters": [{{{base}}}]}}"#));
+        let turning = effect(&format!(r#"{{"emitters": [{{{base}, "orbit_deg": 90}}]}}"#));
+        let at = Placement::at([1.0, 2.0, 3.0]);
+        let t = 1.5f32;
+        let (a, _) = eval_with(&still, f64::from(t), at, None, [0.0; 3]);
+        let (b, _) = eval_with(&turning, f64::from(t), at, None, [0.0; 3]);
+        assert_eq!(a.len(), b.len());
+        let (s, c) = dmath::sin_cos(90f32.to_radians() * t);
+        for (p, q) in a.iter().zip(&b) {
+            let r = [p.position[0] - 1.0, p.position[1] - 2.0, p.position[2] - 3.0];
+            // About +Y: x' = x c + z s, z' = −x s + z c.
+            let want = [1.0 + r[0] * c + r[2] * s, p.position[1], 3.0 - r[0] * s + r[2] * c];
+            for k in 0..3 {
+                assert!((q.position[k] - want[k]).abs() < 1e-4, "{:?} vs {want:?}", q.position);
+            }
+        }
+        // Stepping: the position a millisecond on is where the velocity (stretch 1 s = velocity)
+        // says.
+        let h = 1e-3f32;
+        let (c2, _) = eval_with(&turning, f64::from(t + h), at, None, [0.0; 3]);
+        for (p, q) in b.iter().zip(&c2) {
+            for k in 0..3 {
+                let stepped = p.position[k] + p.stretch[k] * h;
+                assert!((q.position[k] - stepped).abs() < 2e-4, "{k}: {} vs {stepped}", q.position[k]);
+            }
+        }
+        // Integrated by small steps from birth (Euler on the turned frame's velocity): lands where
+        // the closed form does.
+        let one = effect(r#"{"emitters": [{"bursts": [{"count": 1}], "lifetime": 4, "speed": 1, "direction": [1, 0, 0], "orbit_deg": 120}]}"#);
+        let (start, _) = eval_with(&one, 0.0, Placement::at([0.0; 3]), None, [0.0; 3]);
+        let mut x = start[0].position;
+        let steps = 20_000;
+        let dt = 2.0 / steps as f32;
+        let w = 120f32.to_radians();
+        for i in 0..steps {
+            let a = i as f32 * dt;
+            // Velocity: the turned launch velocity plus ω × r.
+            let (s, c) = dmath::sin_cos(w * a);
+            let v = [c, 0.0, -s];
+            let wr = [w * x[2], 0.0, -w * x[0]];
+            x = [x[0] + (v[0] + wr[0]) * dt, x[1], x[2] + (v[2] + wr[2]) * dt];
+        }
+        let (end, _) = eval_with(&one, 2.0, Placement::at([0.0; 3]), None, [0.0; 3]);
+        assert!(len3([end[0].position[0] - x[0], 0.0, end[0].position[2] - x[2]]) < 2e-3, "{:?} vs {x:?}", end[0].position);
+        // Within the analytic reach still.
+        let (ps, _) = eval_with(&turning, 3.9, Placement::at([0.0; 3]), None, [0.0; 3]);
+        assert!(ps.iter().all(|p| len3(p.position) <= turning.reach()));
+    }
+
+    #[test]
+    fn inward_particles_gather() {
+        let e = effect(r#"{"emitters": [{"bursts": [{"count": 30}], "lifetime": 1, "shape": {"kind": "sphere", "radius": 2, "surface": true}, "direction": "inward", "speed": 1.5}]}"#);
+        let (ps, _) = eval_with(&e, 0.9, Placement::at([0.0; 3]), None, [0.0; 3]);
+        assert_eq!(ps.len(), 30);
+        // Each moved 1.35 m towards the centre from 2 m out.
+        assert!(ps.iter().all(|p| (len3(p.position) - 0.65).abs() < 1e-3), "{:?}", ps.iter().map(|p| len3(p.position)).collect::<Vec<_>>());
+        assert_eq!(Effect::parse(&e.to_json()).unwrap(), e);
+    }
+
+    /// The plane variant: nothing moves along the emitter's local Z, whatever shape, direction,
+    /// gravity, noise, orbit and wind push that way; drawn a fixed lift in front of its plane.
+    #[test]
+    fn the_plane_variant_never_moves_along_z() {
+        let e = effect(
+            r#"{"emitters": [{"rate": 40, "lifetime": [0.5, 2], "shape": {"kind": "sphere", "radius": 0.4}, "direction": "radial", "speed": [0.5, 2],
+                "gravity": [0.3, -2, 1.5], "drag": 0.5, "noise": {"strength": 0.6}, "orbit_deg": [-40, 60], "wind": 1, "plane": true, "soft": 0.3},
+                {"rate": 10, "lifetime": 1, "spread_deg": 80, "speed": 2, "plane": true, "direction": [0, 0, 1]}]}"#,
+        );
+        assert_eq!(e.emitters[0].soft_edge(), 0.0, "no soft edge against coplanar sprites");
+        for t in [0.3, 1.0, 2.7, 6.0] {
+            let (ps, s) = eval_with(&e, t, Placement::at([1.0, 2.0, -4.0]), None, [3.0, 0.0, 2.0]);
+            assert!(s.drawn > 10);
+            for p in &ps {
+                assert_eq!(p.position[2], -4.0 + PLANE_LIFT, "{p:?}");
+            }
+        }
+        // Turned: the emitter's own Z, whatever it is in the world.
+        let m = [0.0, 0.0, -1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0];
+        let (ps, _) = eval_with(&e, 1.5, Placement::from_model(&m), None, [3.0, 0.0, 2.0]);
+        assert!(ps.iter().all(|p| (p.position[0] - PLANE_LIFT).abs() < 1e-5), "local Z is world X here");
+        assert_eq!(Effect::parse(&e.to_json()).unwrap(), e);
+    }
+
+    #[test]
+    fn flat_particles_carry_their_normal() {
+        for (facing, want) in [("camera", [0.0; 3]), ("up", [0.0, 1.0, 0.0]), ("plane", [0.0, 0.0, 1.0])] {
+            let e = effect(&format!(r#"{{"emitters": [{{"bursts": [{{"count": 3}}], "lifetime": 1, "facing": "{facing}", "rotation_deg": [0, 90]}}]}}"#));
+            let (ps, _) = eval_with(&e, 0.5, Placement::at([0.0; 3]), None, [0.0; 3]);
+            assert!(ps.iter().all(|p| p.facing == want), "{facing}");
+            assert_eq!(Effect::parse(&e.to_json()).unwrap(), e);
+        }
+        // A flat particle isn't stretched.
+        assert!(Effect::parse(&Json::parse(r#"{"emitters": [{"rate": 1, "facing": "up", "stretch": 0.1}]}"#).unwrap()).is_err());
+    }
+
+    /// Wind: the drift is the wind × age × the emitter's factor, exactly; emitters without a
+    /// factor don't feel it.
+    #[test]
+    fn wind_drifts_particles_by_wind_times_age() {
+        let e = effect(r#"{"emitters": [{"bursts": [{"count": 8}], "lifetime": 3, "speed": [0.2, 0.5], "spread_deg": 30, "wind": 0.5}, {"name": "still", "bursts": [{"count": 4}], "lifetime": 3, "speed": 0.3}]}"#);
+        let w = [2.0, 0.0, -1.0];
+        let (calm, _) = eval_with(&e, 1.25, Placement::at([0.0; 3]), None, [0.0; 3]);
+        let (windy, _) = eval_with(&e, 1.25, Placement::at([0.0; 3]), None, w);
+        for (i, (a, b)) in calm.iter().zip(&windy).enumerate() {
+            let k = if i < 8 { 0.5 * 1.25 } else { 0.0 };
+            for j in 0..3 {
+                assert!((b.position[j] - (a.position[j] + w[j] * k)).abs() < 1e-5, "{i}");
+            }
+        }
+        let inst = Instance { wind: w, ..Instance::new(&e, Params::default(), 1, 0.0, Placement::at([0.0; 3])) };
+        let (lo, hi) = bounds(&inst, 1.0);
+        assert!(windy.iter().all(|p| (0..3).all(|k| p.position[k] >= lo[k] && p.position[k] <= hi[k])));
+        // The world's wind: strength 1 is 4 m/s along its horizontal direction, smooth in time.
+        let v = wind_at([1.0, 0.5, 0.0], 1.0, 0.0, 3.0);
+        assert_eq!(v, [4.0, 0.0, 0.0]);
+        let g = |t: f64| wind_at([0.6, 0.0, 0.8], 2.0, 1.0, t);
+        let steps: Vec<f32> = (0..200).map(|i| len3(std::array::from_fn(|k| g(f64::from(i) * 0.05 + 0.05)[k] - g(f64::from(i) * 0.05)[k]))).collect();
+        assert!(steps.iter().all(|d| *d < 0.1), "smooth: {steps:?}");
+        assert_eq!(wind_at([0.0, 1.0, 0.0], 3.0, 0.5, 1.0), [0.0; 3], "no horizontal part: no wind");
+    }
+
+    const ARC: &str = r##""lifetime": 0.5, "size": 0.04, "color": "#bfe6ff", "emissive": 3, "alpha": [[0, 1], [1, 1]], "texture": "soft""##;
+
+    /// A beam runs from the emitter to its target, follows the target as it moves, and draws
+    /// exactly the particles its cost says.
+    #[test]
+    fn beams_follow_their_target_and_cost_what_they_say() {
+        let e = effect(&format!(r#"{{"emitters": [{{"bursts": [{{"count": 1}}], "beam": {{"segments": 16, "jag": 0.3, "branches": 3, "branch_length": 0.4, "reshape": 12}}, {ARC}}}]}}"#));
+        let b = e.emitters[0].beam.unwrap();
+        assert_eq!(b.particles(), 16 + 3 * 8);
+        assert_eq!(e.peak(), 40.0, "the cost before spawning");
+        let from = [1.0, 1.0, 0.0];
+        for target in [[5.0, 1.0, 0.0], [2.0, 4.0, -3.0], [1.0, 1.0, 0.0]] {
+            let (ps, s) = eval_with(&e, 0.2, Placement::at(from), Some(target), [0.0; 3]);
+            assert_eq!((ps.len(), s.live, s.drawn), (40, 40, 40));
+            assert!(ps.len() as f32 <= e.peak());
+            // The main path: segment ends meet, the first starts at the emitter, the last ends at
+            // the target.
+            let ends: Vec<([f32; 3], [f32; 3])> = ps[..16].iter().map(|p| (std::array::from_fn(|k| p.position[k] - 0.5 * p.stretch[k]), std::array::from_fn(|k| p.position[k] + 0.5 * p.stretch[k]))).collect();
+            for k in 0..3 {
+                assert!((ends[0].0[k] - from[k]).abs() < 1e-4 && (ends[15].1[k] - target[k]).abs() < 1e-4, "{target:?}: {ends:?}");
+                for w in ends.windows(2) {
+                    assert!((w[0].1[k] - w[1].0[k]).abs() < 1e-4);
+                }
+            }
+            let inst = Instance { target: Some(target), ..Instance::new(&e, Params::default(), 1, 0.0, Placement::at(from)) };
+            let (lo, hi) = bounds(&inst, 0.2);
+            for p in &ps {
+                for k in 0..3 {
+                    assert!(p.position[k] >= lo[k] && p.position[k] <= hi[k], "{p:?} outside {lo:?}..{hi:?}");
+                }
+            }
+        }
+        // A new shape 12 times a second; the same shape within one twelfth.
+        let shape = |t: f64| eval_with(&e, t, Placement::at(from), Some([5.0, 1.0, 0.0]), [0.0; 3]).0.iter().map(|p| p.position).collect::<Vec<_>>();
+        assert_eq!(shape(0.01), shape(0.08));
+        assert_ne!(shape(0.08), shape(0.09));
+        // Without a target: `length` along its direction.
+        let (ps, _) = eval_with(&e, 0.2, Placement::at([0.0; 3]), None, [0.0; 3]);
+        let last = ps[15];
+        assert!((last.position[1] + 0.5 * last.stretch[1] - 1.0).abs() < 1e-4);
+        // Thinned as whole strokes.
+        let inst = Instance { target: Some([5.0, 1.0, 0.0]), ..Instance::new(&e, Params::default(), 1, 0.0, Placement::at(from)) };
+        let mut out = Vec::new();
+        let mut st = EvalStats::default();
+        evaluate(&inst, 0.2, &[EmitterPlan { keep: 0.0, ..Default::default() }], usize::MAX, u64::MAX, &mut out, &mut st);
+        assert!(out.is_empty());
+        // A full output drops the rest of a stroke, counted.
+        let mut st = EvalStats::default();
+        evaluate(&inst, 0.2, &[EmitterPlan::default()], 10, u64::MAX, &mut out, &mut st);
+        assert_eq!((out.len(), st.dropped), (10, 30));
+        // The plane variant keeps the sway in its plane.
+        let flat = effect(&format!(r#"{{"emitters": [{{"bursts": [{{"count": 1}}], "plane": true, "beam": {{"segments": 32, "jag": 0.6, "branches": 8}}, {ARC}}}]}}"#));
+        let (ps, _) = eval_with(&flat, 0.2, Placement::at([0.0, 0.0, 2.0]), Some([4.0, 3.0, 2.0]), [0.0; 3]);
+        assert!(ps.iter().all(|p| p.position[2] == 2.0 + PLANE_LIFT && p.stretch[2] == 0.0));
+        assert_eq!(Effect::parse(&flat.to_json()).unwrap(), flat);
+    }
+
+    #[test]
+    fn beams_refuse_what_they_cannot_do() {
+        for extra in [r#""speed": 1"#, r#""noise": {"strength": 1}"#, r#""space": "world""#, r#""facing": "up""#, r#""shape": "sphere""#, r#""direction": "radial""#, r#""wind": 1"#] {
+            let text = format!(r#"{{"emitters": [{{"rate": 1, "beam": true, {extra}}}]}}"#);
+            let e = Effect::parse(&Json::parse(&text).unwrap()).unwrap_err();
+            assert_eq!(e.code, "invalid_value", "{extra}: {e:?}");
+        }
+        let e = Effect::parse(&Json::parse(r#"{"emitters": [{"rate": 1, "beam": {"segments": 65}}]}"#).unwrap()).unwrap_err();
+        assert_eq!(e.field, "emitters[0].beam.segments");
+        assert!(Effect::parse(&Json::parse(r#"{"emitters": [{"rate": 1, "beam": {"reshape": 31}}]}"#).unwrap()).is_err());
+    }
+
     #[test]
     fn particles_stay_within_the_analytic_reach() {
         let e = effect(FOUNTAIN);
@@ -851,7 +1334,7 @@ mod tests {
             let d = (p.position[0] * p.position[0] + p.position[1] * p.position[1] + p.position[2] * p.position[2]).sqrt();
             assert!(d <= reach, "{d} > {reach}");
         }
-        let inst = Instance { effect: &e, params: Params::default(), seed: 1, start: 0.0, placement: Placement::at([0.0; 3]), track: None, ground: None };
+        let inst = Instance { effect: &e, params: Params::default(), seed: 1, start: 0.0, placement: Placement::at([0.0; 3]), track: None, ground: None, target: None, wind: [0.0; 3] };
         let (lo, hi) = bounds(&inst, 5.0);
         assert!(lo[1] <= -reach + 1e-4 && hi[1] >= reach - 1e-4);
     }
@@ -868,7 +1351,7 @@ mod tests {
     #[test]
     fn thinning_keeps_a_stable_subset() {
         let e = effect(FOUNTAIN);
-        let inst = Instance { effect: &e, params: Params::default(), seed: 3, start: 0.0, placement: Placement::at([0.0; 3]), track: None, ground: None };
+        let inst = Instance { effect: &e, params: Params::default(), seed: 3, start: 0.0, placement: Placement::at([0.0; 3]), track: None, ground: None, target: None, wind: [0.0; 3] };
         let (mut all, mut half) = (Vec::new(), Vec::new());
         let mut s = EvalStats::default();
         evaluate(&inst, 4.0, &[EmitterPlan::default()], usize::MAX, u64::MAX, &mut all, &mut s);
@@ -892,7 +1375,7 @@ mod tests {
     fn fast_repeating_bursts_thin_across_cycles_and_work_is_capped() {
         // One particle every 1/100 s living 10 s: 1,000 alive, all from separate cycles.
         let e = effect(r#"{"emitters": [{"bursts": [{"count": 1, "cycles": 0, "interval": 0.01}], "lifetime": 10}]}"#);
-        let inst = Instance { effect: &e, params: Params::default(), seed: 3, start: 0.0, placement: Placement::at([0.0; 3]), track: None, ground: None };
+        let inst = Instance { effect: &e, params: Params::default(), seed: 3, start: 0.0, placement: Placement::at([0.0; 3]), track: None, ground: None, target: None, wind: [0.0; 3] };
         let (mut all, mut few) = (Vec::new(), Vec::new());
         let (mut s, mut sf) = (EvalStats::default(), EvalStats::default());
         evaluate(&inst, 20.0, &[EmitterPlan::default()], usize::MAX, u64::MAX, &mut all, &mut s);
@@ -1004,7 +1487,7 @@ mod tests {
             ("kill", r#", "collide": {"plane": -0.5, "mode": "kill"}"#),
         ] {
             let e = effect(&format!(r#"{{"emitters": [{{{base}{extra}}}]}}"#));
-            let inst = Instance { effect: &e, params: Params::default(), seed: 3, start: 0.0, placement: Placement::at([0.0; 3]), track: None, ground: None };
+            let inst = Instance { effect: &e, params: Params::default(), seed: 3, start: 0.0, placement: Placement::at([0.0; 3]), track: None, ground: None, target: None, wind: [0.0; 3] };
             let mut out = Vec::with_capacity(8000);
             let mut s = EvalStats::default();
             let start = std::time::Instant::now();
@@ -1018,7 +1501,7 @@ mod tests {
         }
         // Thinned: visits only.
         let e = effect(&format!(r#"{{"emitters": [{{{base}}}]}}"#));
-        let inst = Instance { effect: &e, params: Params::default(), seed: 3, start: 0.0, placement: Placement::at([0.0; 3]), track: None, ground: None };
+        let inst = Instance { effect: &e, params: Params::default(), seed: 3, start: 0.0, placement: Placement::at([0.0; 3]), track: None, ground: None, target: None, wind: [0.0; 3] };
         let mut out = Vec::new();
         let mut s = EvalStats::default();
         let start = std::time::Instant::now();
@@ -1035,7 +1518,7 @@ mod tests {
     #[allow(clippy::disallowed_methods, reason = "a timing report, outside the results")]
     fn eval_cost_of_5000_particles() {
         let e = effect(r##"{"emitters": [{"rate": 2000, "lifetime": [2, 3], "speed": [1, 2], "spread_deg": 40, "gravity": [0, 1, 0], "drag": 1, "noise": {"strength": 0.3}, "size": [[0, 0.1], [1, 0.3]], "color": [[0, "#ffd27a"], [1, "#c2410c"]]}]}"##);
-        let inst = Instance { effect: &e, params: Params::default(), seed: 3, start: 0.0, placement: Placement::at([0.0; 3]), track: None, ground: None };
+        let inst = Instance { effect: &e, params: Params::default(), seed: 3, start: 0.0, placement: Placement::at([0.0; 3]), track: None, ground: None, target: None, wind: [0.0; 3] };
         let mut out = Vec::with_capacity(8000);
         let mut s = EvalStats::default();
         evaluate(&inst, 10.0, &[EmitterPlan::default()], usize::MAX, u64::MAX, &mut out, &mut s);

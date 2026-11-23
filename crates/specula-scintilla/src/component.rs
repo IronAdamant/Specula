@@ -107,11 +107,19 @@ pub struct VfxSpec {
     pub params: Params,
     /// World time the effect starts at. `None` in a request: now (the world fills it in).
     pub start: Option<f64>,
+    /// Where its beams go: a world point (`None`: no target, or [`VfxSpec::to_entity`]).
+    pub to: Option<[f32; 3]>,
+    /// Where its beams go: an entity's position, followed as it moves (`None`: no target, or
+    /// [`VfxSpec::to`]). An entity that is gone leaves the beams without a target.
+    pub to_entity: Option<u64>,
 }
+
+/// The farthest a `to` point may be on each axis (metres).
+pub const MAX_TO: f32 = 1.0e6;
 
 impl VfxSpec {
     pub fn new(effect: impl Into<String>) -> VfxSpec {
-        VfxSpec { effect: effect.into(), params: Params::default(), start: None }
+        VfxSpec { effect: effect.into(), params: Params::default(), start: None, to: None, to_entity: None }
     }
 
     /// From `"name"` or `{effect, params?, start?}`. (`false` / `null` removing the component is
@@ -123,9 +131,9 @@ impl VfxSpec {
             return Ok(VfxSpec::new(name));
         }
         if v.as_object().is_none() {
-            return Err(VfxError::new("bad_type", "vfx", "'vfx' must be an effect name or {effect, params?, start?} (false removes it)").value(v));
+            return Err(VfxError::new("bad_type", "vfx", "'vfx' must be an effect name or {effect, params?, start?, to?, to_entity?} (false removes it)").value(v));
         }
-        read::keys(v, &at, &["effect", "params", "start"])?;
+        read::keys(v, &at, &["effect", "params", "start", "to", "to_entity"])?;
         let effect = v.get("effect").and_then(Json::as_str).ok_or_else(|| VfxError::new("missing_field", "vfx.effect", "'vfx.effect' is required: the effect's name (vfx_get lists them)"))?;
         check_name(effect, "vfx.effect")?;
         let params = match v.get("params") {
@@ -133,7 +141,18 @@ impl VfxSpec {
             Some(p) => Params::parse(p, &at.key("params"))?,
         };
         let start = parse_start(v, &at)?;
-        Ok(VfxSpec { effect: effect.to_owned(), params, start })
+        let to = match v.get("to") {
+            None | Some(Json::Null) => None,
+            Some(t) => Some(read::vec3(t, &at.key("to"), MAX_TO)?),
+        };
+        let to_entity = match v.get("to_entity") {
+            None | Some(Json::Null) => None,
+            Some(t) => Some(read::int(t, &at.key("to_entity"), 1, u64::MAX >> 1)?),
+        };
+        if to.is_some() && to_entity.is_some() {
+            return Err(VfxError::new("invalid_value", "vfx.to", "'vfx' takes 'to' (a world point) or 'to_entity' (an entity's id), not both"));
+        }
+        Ok(VfxSpec { effect: effect.to_owned(), params, start, to, to_entity })
     }
 
     pub fn to_json(&self) -> Json {
@@ -145,14 +164,30 @@ impl VfxSpec {
         if let Some(s) = self.start {
             f.push(("start", Json::from(s)));
         }
+        if let Some(t) = self.to {
+            f.push(("to", Json::arr(t.map(Json::from))));
+        }
+        if let Some(id) = self.to_entity {
+            f.push(("to_entity", Json::from(id)));
+        }
         Json::obj(f)
     }
 
+    /// Hashes the target only when there is one, so components without one (every world saved
+    /// before targets existed) hash exactly as before.
     pub fn hash_into(&self, h: &mut StableHasher) {
         h.write_str("vfx");
         h.write_str(&self.effect);
         self.params.hash_into(h);
         h.write_f64(self.start.unwrap_or(0.0));
+        if let Some(t) = self.to {
+            h.write_str("to");
+            t.iter().for_each(|v| h.write_f32(*v));
+        }
+        if let Some(id) = self.to_entity {
+            h.write_str("to_entity");
+            h.write_u64(id);
+        }
     }
 
     /// Approximate heap bytes (the world's memory accounting).

@@ -4,7 +4,8 @@
 // One particle; must match `ParticleRecord` in src/effects.rs (std430, 48 bytes).
 //   a = position.xyz, size (m)
 //   b = colour rg (half floats), colour ba (half floats), material | frame << 16, rotation bits
-//   c = stretch vector.xyz (world), additive (0 = alpha, 1 = additive)
+//   c = stretch vector.xyz (world), additive (0 = alpha, 1 = additive); a flat particle has its
+//       unit normal in xyz and 2 + additive in w (so w >= 1.5 means flat)
 struct ParticleRec {
     vec4 a;
     uvec4 b;

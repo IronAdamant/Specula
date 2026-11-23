@@ -1,6 +1,7 @@
 #version 460
 // Particles, vertex stage (src/effects.rs): instance i is particle i, six vertices a quad facing
-// the camera (rotated, or stretched along a world vector for sparks). Everything per particle
+// the camera (rotated, or stretched along a world vector for sparks), or lying flat in the world
+// about a normal (rings on the ground, 2D marks). Everything per particle
 // is worked out here, once per corner: the flipbook cell, lighting at the particle's centre
 // (lit materials: ambient, sun and point lights, no normal: volumes), fog. The fragment stage
 // gets flat varyings only (no record reads per fragment).
@@ -28,6 +29,7 @@ void main() {
     vec4 color = vec4(unpackHalf2x16(r.b.x), unpackHalf2x16(r.b.y));
     float rot = uintBitsToFloat(r.b.w);
     vec2 q = QUAD[gl_VertexIndex];
+    bool flat_quad = r.c.w >= 1.5;
     vec3 fwd = ortho_view() ? pc.cam_forward.xyz : normalize(pos - pc.cam_pos.xyz);
     // The stretch as seen on screen (its part along the view ray doesn't show).
     vec3 s = r.c.xyz - fwd * dot(r.c.xyz, fwd);
@@ -35,7 +37,18 @@ void main() {
     vec3 right;
     vec3 up;
     float w = size;
-    if (sl > 1e-4) {
+    if (flat_quad) {
+        // In the plane of the normal, turned by the rotation (the basis eval.rs's `basis` makes:
+        // for +Z, right is +X and up +Y, as a 2D camera sees them).
+        vec3 n = r.c.xyz;
+        vec3 helper = abs(n.y) < 0.99 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+        vec3 t = normalize(cross(helper, n));
+        vec3 b = cross(n, t);
+        float c = cos(rot);
+        float sn = sin(rot);
+        right = t * c + b * sn;
+        up = b * c - t * sn;
+    } else if (sl > 1e-4) {
         right = s / sl;
         up = normalize(cross(fwd, right));
         w = size + sl;
@@ -58,7 +71,7 @@ void main() {
     if ((m.info.w & MAT_LIT) != 0u) {
         c *= gi_ambient(pos, vec3(0.0), vec3(0.0)) + pc.frame.sun_color.rgb * 0.55 + point_lights(pos, vec3(0.0));
     }
-    float additive = clamp(r.c.w, 0.0, 1.0);
+    float additive = clamp(flat_quad ? r.c.w - 2.0 : r.c.w, 0.0, 1.0);
     if (FOG) {
         vec3 d = pos - pc.frame.camera_time.xyz;
         float dist = length(d);

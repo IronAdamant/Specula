@@ -76,6 +76,83 @@ pub enum Direction {
     Along([f32; 3]),
     /// Away from the emitter's centre (through the spawn point; a random direction at the centre).
     Radial,
+    /// Towards the emitter's centre (from the spawn point; a random direction at the centre):
+    /// gathers, charge-ups.
+    Inward,
+}
+
+/// Which way a particle's quad faces.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Facing {
+    /// Towards the camera (as every particle did before flat ones existed).
+    #[default]
+    Camera,
+    /// Flat in the emitter's local XZ plane: a shockwave on the ground, a ripple.
+    Up,
+    /// Flat in the emitter's local XY plane: a 2D game's marks.
+    Plane,
+}
+
+/// The most segments a beam's path is cut into, and the fewest.
+pub const MAX_BEAM_SEGMENTS: u32 = 64;
+pub const MIN_BEAM_SEGMENTS: u32 = 4;
+/// The most branches a beam stroke has.
+pub const MAX_BEAM_BRANCHES: u32 = 8;
+/// The most times a second a beam's path may be reshaped.
+pub const MAX_RESHAPE_HZ: f32 = 30.0;
+/// The most a beam's path is displaced, as a ratio of the span being displaced.
+pub const MAX_JAG: f32 = 0.6;
+/// A branch's width, as a ratio of the main path's.
+pub const BRANCH_WIDTH: f32 = 0.6;
+
+/// A beam emitter's path (E1, docs/design/VFX.md "Beams"): every birth of the emitter is one
+/// **stroke**, a path from the emitter to its target (or `length` metres along its direction
+/// when it has none) cut into `segments`, displaced by seeded midpoint displacement and drawn
+/// as one particle per segment, stretched along it. The size curve is the stroke's width.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Beam {
+    /// The main path's segments (4..=64).
+    pub segments: u32,
+    /// How far each midpoint is displaced sideways, as a ratio of the span it splits (0: straight).
+    pub jag: f32,
+    /// Side paths leaving the main one (0..=8).
+    pub branches: u32,
+    /// A branch's longest length, as a ratio of the main path's (0..=1).
+    pub branch_length: f32,
+    /// Times a second the path takes a new shape (0: one shape for the stroke's life).
+    pub reshape: f32,
+    /// Metres along the emitter's direction when the instance has no target.
+    pub length: f32,
+}
+
+impl Default for Beam {
+    fn default() -> Self {
+        Beam { segments: 16, jag: 0.25, branches: 0, branch_length: 0.3, reshape: 0.0, length: 1.0 }
+    }
+}
+
+impl Beam {
+    /// Segments of each branch.
+    pub fn branch_segments(&self) -> u32 {
+        (self.segments / 2).max(2)
+    }
+
+    /// Particles one stroke draws: the main path's segments and every branch's.
+    pub fn particles(&self) -> u32 {
+        self.segments + self.branches * self.branch_segments()
+    }
+
+    /// The farthest the displaced path strays sideways from the straight line, per metre of the
+    /// line: each level of midpoints adds at most `jag × span × √2 / 2`, and the spans halve.
+    pub fn sway_per_m(&self) -> f32 {
+        std::f32::consts::SQRT_2 * self.jag
+    }
+
+    /// Metres drawn by a stroke whose main path is `length` long (branches at their longest),
+    /// each with the lateral sway it may add.
+    pub fn drawn_length(&self, length: f32) -> f32 {
+        length * (1.0 + self.branches as f32 * self.branch_length)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -253,7 +330,25 @@ pub struct Emitter {
     pub priority: f32,
     /// Emitters smaller than this on screen (pixels) are skipped.
     pub cull_px: f32,
+    /// Which way the quads face (`Camera`: as before).
+    pub facing: Facing,
+    /// A beam: each birth is a stroke from the emitter to its target (`None`: particles).
+    pub beam: Option<Beam>,
+    /// Degrees a second particles turn about the emitter's axis (its local Y; local Z in the
+    /// plane variant), min..max per particle: whirls, portals.
+    pub orbit_deg: [f32; 2],
+    /// The 2D variant: spawn points, velocities, gravity, noise, orbit and wind kept in the
+    /// emitter's local XY plane, soft edges off, drawn just in front of its plane.
+    pub plane: bool,
+    /// How much of the world's wind particles drift with (0: none, 1: carried by it).
+    pub wind: f32,
 }
+
+/// How far in front of its own plane (metres along the emitter's local +Z) the plane variant
+/// draws: an effect at a sprite's depth is drawn over that sprite, never cut by it.
+pub const PLANE_LIFT: f32 = 0.01;
+/// What `world_env.wind.strength` 1 is, in metres a second (FOLIAGE.md: a gentle breeze).
+pub const WIND_M_PER_S: f32 = 4.0;
 
 /// An effect's light: a point light at the emitter, optionally flickering.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -300,7 +395,8 @@ const EFFECT_KEYS: &[&str] = &["description", "emitters", "light"];
 const EMITTER_KEYS: &[&str] = &[
     "name", "rate", "bursts", "delay", "duration", "lifetime", "shape", "direction", "spread_deg", "speed", "gravity", "drag",
     "noise", "size", "size_random", "color", "alpha", "emissive", "rotation_deg", "spin_deg", "texture", "flipbook", "blend",
-    "soft", "lit", "stretch", "space", "inherit_velocity", "collide", "lod", "priority", "cull_px",
+    "soft", "lit", "stretch", "space", "inherit_velocity", "collide", "lod", "priority", "cull_px", "facing", "beam", "orbit_deg",
+    "plane", "wind",
 ];
 const SHAPES: &str = "point, sphere, box, disc, cone, line";
 
@@ -470,9 +566,10 @@ impl Emitter {
         let direction = match v.get("direction") {
             None | Some(Json::Null) => Direction::Along([0.0, 1.0, 0.0]),
             Some(Json::Str(s)) if s == "radial" => Direction::Radial,
+            Some(Json::Str(s)) if s == "inward" => Direction::Inward,
             Some(d) => {
                 let p = at.key("direction");
-                let [x, y, z] = read::vec3(d, &p, 1e3).map_err(|e| VfxError { message: format!("'{p}' must be [x, y, z] (any length above 0) or \"radial\""), ..e })?;
+                let [x, y, z] = read::vec3(d, &p, 1e3).map_err(|e| VfxError { message: format!("'{p}' must be [x, y, z] (any length above 0), \"radial\" or \"inward\""), ..e })?;
                 let len = (x * x + y * y + z * z).sqrt();
                 if len < 1e-6 {
                     return Err(VfxError::new("invalid_value", p.as_str(), format!("'{p}' must not be zero")).value(d));
@@ -535,7 +632,23 @@ impl Emitter {
             None | Some(Json::Null) => TextureRef::Builtin("soft"),
             Some(t) => TextureRef::parse(t, &at.key("texture"), false)?,
         };
-        Ok(Emitter {
+        let facing = match v.get("facing") {
+            None | Some(Json::Null) => Facing::Camera,
+            Some(Json::Str(s)) if s == "camera" => Facing::Camera,
+            Some(Json::Str(s)) if s == "up" => Facing::Up,
+            Some(Json::Str(s)) if s == "plane" => Facing::Plane,
+            Some(f) => {
+                return Err(VfxError::new("invalid_value", at.key("facing").as_str(), format!("'{}' must be \"camera\" (the default), \"up\" (flat in the emitter's XZ: a ring on the ground) or \"plane\" (flat in its XY: 2D marks)", at.key("facing")))
+                    .allowed("camera | up | plane")
+                    .value(f))
+            }
+        };
+        let beam = match v.get("beam") {
+            None | Some(Json::Null) | Some(Json::Bool(false)) => None,
+            Some(Json::Bool(true)) => Some(Beam::default()),
+            Some(b) => Some(parse_beam(b, &at.key("beam"))?),
+        };
+        let em = Emitter {
             name,
             rate,
             bursts,
@@ -577,7 +690,71 @@ impl Emitter {
             lod,
             priority: read::num_or(v, "priority", at, 0.0, 100.0, 1.0)?,
             cull_px: read::num_or(v, "cull_px", at, 0.0, 100.0, 1.5)?,
-        })
+            facing,
+            beam,
+            orbit_deg: read::range_or(v, "orbit_deg", at, -3600.0, 3600.0, [0.0, 0.0])?,
+            plane: read::boolean_or(v, "plane", at, false)?,
+            wind: read::num_or(v, "wind", at, 0.0, 2.0, 0.0)?,
+        };
+        em.check_combination(at)?;
+        Ok(em)
+    }
+
+    /// Refuses fields that mean nothing together (each named, with what to change).
+    fn check_combination(&self, at: &Path) -> Result<()> {
+        let refuse = |field: &str, why: &str| Err(VfxError::new("invalid_value", at.key(field).as_str(), format!("'{}': {why}", at.key(field))));
+        if self.facing != Facing::Camera && self.stretch > 0.0 {
+            return refuse("stretch", "a flat particle ('facing' up or plane) isn't stretched along its velocity; give it 'stretch': 0 or 'facing': \"camera\"");
+        }
+        if self.beam.is_some() {
+            let moving = [
+                ("speed", self.speed[1] > 0.0),
+                ("gravity", self.gravity != [0.0; 3]),
+                ("drag", self.drag > 0.0),
+                ("noise", self.noise.is_some()),
+                ("stretch", self.stretch > 0.0),
+                ("collide", self.collide.is_some()),
+                ("inherit_velocity", self.inherit_velocity > 0.0),
+                ("orbit_deg", self.orbit_deg != [0.0, 0.0]),
+                ("wind", self.wind > 0.0),
+                ("space", self.space == Space::World),
+                ("facing", self.facing != Facing::Camera),
+                ("shape", self.shape != Shape::Point),
+                ("direction", !matches!(self.direction, Direction::Along(_))),
+            ];
+            if let Some((field, _)) = moving.iter().find(|(_, set)| *set) {
+                return refuse(
+                    field,
+                    "a beam's strokes run from the emitter to its target (or 'beam.length' along 'direction'), segment by segment, drawn facing the camera: they take no motion, spawn shape, world space or flat facing; leave it out",
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// Particles one birth makes: 1, or a beam stroke's segments.
+    pub fn per_birth(&self) -> u32 {
+        self.beam.map_or(1, |b| b.particles())
+    }
+
+    /// The quad's area (m²) of a particle `size` across: `size²`, or for a beam segment of a
+    /// path `length` long, its width times its drawn length (the segment plus half a width each
+    /// end, which covers the joints).
+    pub fn quad_area(&self, size: f32, length: f32) -> f32 {
+        match &self.beam {
+            None => size * size,
+            Some(b) => size * (size + length / b.segments as f32),
+        }
+    }
+
+    /// The soft edge drawn: the plane variant has none (a soft edge measured against a
+    /// coplanar sprite would fade the effect away).
+    pub fn soft_edge(&self) -> f32 {
+        if self.plane {
+            0.0
+        } else {
+            self.soft
+        }
     }
 
     pub fn to_json(&self) -> Json {
@@ -605,6 +782,7 @@ impl Emitter {
         f.push(("shape", shape_json(&self.shape)));
         f.push(("direction", match self.direction {
             Direction::Radial => Json::from("radial"),
+            Direction::Inward => Json::from("inward"),
             Direction::Along(d) => v3(d),
         }));
         f.push(("spread_deg", Json::from(self.spread_deg)));
@@ -693,25 +871,66 @@ impl Emitter {
         if self.cull_px != 1.5 {
             f.push(("cull_px", Json::from(self.cull_px)));
         }
+        match self.facing {
+            Facing::Camera => {}
+            Facing::Up => f.push(("facing", Json::from("up"))),
+            Facing::Plane => f.push(("facing", Json::from("plane"))),
+        }
+        if let Some(b) = &self.beam {
+            f.push((
+                "beam",
+                Json::obj([
+                    ("segments", Json::from(b.segments)),
+                    ("jag", Json::from(b.jag)),
+                    ("branches", Json::from(b.branches)),
+                    ("branch_length", Json::from(b.branch_length)),
+                    ("reshape", Json::from(b.reshape)),
+                    ("length", Json::from(b.length)),
+                ]),
+            ));
+        }
+        if self.orbit_deg != [0.0, 0.0] {
+            f.push(("orbit_deg", range(self.orbit_deg)));
+        }
+        if self.plane {
+            f.push(("plane", Json::from(true)));
+        }
+        if self.wind > 0.0 {
+            f.push(("wind", Json::from(self.wind)));
+        }
         Json::obj(f)
     }
 
     /// See [`Effect::reach`].
     pub fn reach(&self) -> f32 {
         let l = self.lifetime[1];
+        let half = 0.5 * std::f32::consts::SQRT_2 * crate::budget::MAX_SIZE_BOOST * self.size.max() * self.size_random[1];
+        if let Some(b) = &self.beam {
+            // Without a target: `length` along its direction, swaying sideways, with branches.
+            return b.drawn_length(b.length) + b.sway_per_m() * b.length + half + b.length / b.segments as f32;
+        }
         let g = (self.gravity[0] * self.gravity[0] + self.gravity[1] * self.gravity[1] + self.gravity[2] * self.gravity[2]).sqrt();
         // |v(a)| <= |v0| + |g| a, so |p(a) - p0| <= |v0| a + |g| a² / 2 (drag only slows); the
         // curl field's magnitude stays below 2 (tested).
         let travel = self.speed[1] * l + 0.5 * g * l * l + self.noise.map_or(0.0, |n| 2.0 * n.strength * l);
         // A rotated quad reaches its half diagonal; the budget may grow sizes up to 1.5x.
-        let half = 0.5 * std::f32::consts::SQRT_2 * crate::budget::MAX_SIZE_BOOST * self.size.max() * self.size_random[1];
-        let streak = self.stretch * (self.speed[1] + g * l);
+        let speed = self.speed[1] + g * l;
+        // Turning about the axis keeps a particle's distance from it, but a streak follows the
+        // turned velocity: ω × r adds to it.
+        let omega = self.orbit_deg[0].abs().max(self.orbit_deg[1].abs()).to_radians();
+        let streak = self.stretch * (speed + omega * (self.shape.extent() + travel));
+        // Wind drift is added by the instance (it knows the wind): see `eval::bounds`.
         self.shape.extent() + travel + half + streak
     }
 
     /// The mean over a particle's life of size² × alpha (m², at scale 1): what one particle
     /// covers on average (a spiking size curve counts by its square, not its mean's square).
     pub fn mean_area(&self) -> f32 {
+        self.mean_area_at(self.beam.map_or(0.0, |b| b.length))
+    }
+
+    /// [`Emitter::mean_area`] for a beam whose main path is `length` metres (particles: the same).
+    pub fn mean_area_at(&self, length: f32) -> f32 {
         const N: usize = 64;
         let r = self.size_random;
         let r2 = (r[0] * r[0] + r[0] * r[1] + r[1] * r[1]) / 3.0;
@@ -719,7 +938,7 @@ impl Emitter {
             .map(|i| {
                 let u = (i as f32 + 0.5) / N as f32;
                 let s = self.size.eval(u);
-                s * s * self.alpha.eval(u)
+                self.quad_area(s, length) * self.alpha.eval(u)
             })
             .sum();
         sum / N as f32 * r2
@@ -734,7 +953,7 @@ impl Emitter {
             .map(|i| {
                 let u = i as f32 / N as f32;
                 let s = self.size.eval(u);
-                s * s * self.alpha.eval(u)
+                self.quad_area(s, self.beam.map_or(0.0, |b| b.length)) * self.alpha.eval(u)
             })
             .fold(0.0f32, f32::max)
             * r
@@ -756,7 +975,7 @@ impl Emitter {
                 b.count as f32 * overlap.max(1.0)
             })
             .sum();
-        rate * (alive * self.mean_area() + bursts * self.max_area())
+        rate * (alive * self.mean_area() + bursts * self.max_area()) * self.per_birth() as f32
     }
 
     /// See [`Effect::peak`].
@@ -770,7 +989,7 @@ impl Emitter {
             Some(d) => self.rate * d.min(self.lifetime[1]),
             None => self.rate * self.lifetime[1],
         };
-        rated + bursts
+        (rated + bursts) * self.per_birth() as f32
     }
 
     /// Seconds after the effect starts when this emitter's last particle is gone.
@@ -816,7 +1035,7 @@ impl Emitter {
                 n += b.count as f32 * recent.max(1.0);
             }
         }
-        n
+        n * self.per_birth() as f32
     }
 }
 
@@ -868,6 +1087,22 @@ fn shape_json(s: &Shape) -> Json {
         Shape::Cone { radius, angle_deg } => Json::obj([("kind", Json::from("cone")), ("radius", Json::from(*radius)), ("angle_deg", Json::from(*angle_deg))]),
         Shape::Line { length } => Json::obj([("kind", Json::from("line")), ("length", Json::from(*length))]),
     }
+}
+
+fn parse_beam(v: &Json, at: &Path) -> Result<Beam> {
+    if v.as_object().is_none() {
+        return Err(VfxError::new("bad_type", at.as_str(), format!("'{at}' must be true or {{segments, jag, branches, branch_length, reshape, length}}")).value(v));
+    }
+    read::keys(v, at, &["segments", "jag", "branches", "branch_length", "reshape", "length"])?;
+    let d = Beam::default();
+    Ok(Beam {
+        segments: read::int_or(v, "segments", at, u64::from(MIN_BEAM_SEGMENTS), u64::from(MAX_BEAM_SEGMENTS), u64::from(d.segments))? as u32,
+        jag: read::num_or(v, "jag", at, 0.0, MAX_JAG, d.jag)?,
+        branches: read::int_or(v, "branches", at, 0, u64::from(MAX_BEAM_BRANCHES), u64::from(d.branches))? as u32,
+        branch_length: read::num_or(v, "branch_length", at, 0.0, 1.0, d.branch_length)?,
+        reshape: read::num_or(v, "reshape", at, 0.0, MAX_RESHAPE_HZ, d.reshape)?,
+        length: read::num_or(v, "length", at, 0.01, MAX_EXTENT, d.length)?,
+    })
 }
 
 fn parse_flipbook(v: &Json, at: &Path) -> Result<Flipbook> {
