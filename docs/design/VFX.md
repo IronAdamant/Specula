@@ -253,6 +253,18 @@ An effect may carry a point light (`light: {color, intensity, range, offset, fli
 flickering with deterministic noise of time. Effects add at most `[vfx] lights` lights (nearest to the camera first)
 after the world's own, within the frame's 16.
 
+**An effect that ends dims its light with its particles** (2026-11-24; `vfx::light_fade`, the world and
+`vfx_preview` alike): from its last particle's birth the light's level is the light the particles still give over
+what they gave then (closed form: each emitter's stream and bursts, every particle fading to nothing over its life,
+weighted by its emissive brightness), so it falls as they die and is out with the last one, never a step. Before,
+it stayed at full until the last particle died and then went out at once (a pop). A light's reach also follows the
+flame as drawn: the entity's scale **and `params.size`** (it followed the scale only). Both are the engine's light
+code, not an effect's definition: every effect that ends, Sepulcra's own copies among them, now fades its light out
+where it popped, and a Sepulcra fire drawn at `params.size` 1.15 lights 15% further; the effects still compose byte
+for byte. A light's own range and intensity at an entry's arguments are composed by the library of effects
+(`specula-effectus`: `size` scales the range; the entries' other arguments, such as a fire's `radius`, are each
+entry's own).
+
 ### Photosensitivity
 
 Player safety (WCAG 2.3.1: no more than three flashes in any one second, general and red). Two layers: per-effect

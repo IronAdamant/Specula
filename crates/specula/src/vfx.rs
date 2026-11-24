@@ -735,6 +735,92 @@ pub fn write_rules(world: &World, changes: &[crate::world::Change]) -> Result<()
 }
 
 // ---------------------------------------------------------------------------------------------
+// An effect's light as it ends
+
+/// Lives a lifetime range is sampled at (midpoints): enough that a range's average is smooth.
+const LIFE_SAMPLES: usize = 8;
+
+/// The light one particle of life `l` gives at age `s`, as a fraction of its first: falling
+/// linearly to nothing at its death (particles fade out), so a burst's light never steps.
+fn glow(s: f64, l: f64) -> f64 {
+    if l <= 0.0 { 0.0 } else { (1.0 - s / l).clamp(0.0, 1.0) }
+}
+
+/// `∫₀ˢ glow(u, l) du`: what a stream born over the last `s` seconds gives, per unit of rate.
+fn glow_integral(s: f64, l: f64) -> f64 {
+    let s = s.max(0.0);
+    if l <= 0.0 {
+        0.0
+    } else if s >= l {
+        l / 2.0
+    } else {
+        s - s * s / (2.0 * l)
+    }
+}
+
+/// The light the particles give `age` seconds in, closed form: each emitter's stream and
+/// bursts, every particle fading to nothing over its life (lives averaged over the emitter's
+/// range), weighted by its emissive brightness (every emitter alike when none glows).
+fn emitted(effect: &Effect, age: f64) -> f64 {
+    let any_glow = effect.emitters.iter().any(|e| e.emissive > 0.0);
+    effect
+        .emitters
+        .iter()
+        .map(|e| {
+            let w = if any_glow { f64::from(e.emissive.max(0.0)) } else { 1.0 };
+            let (l0, l1) = (f64::from(e.lifetime[0].min(e.lifetime[1])), f64::from(e.lifetime[0].max(e.lifetime[1])));
+            let a = age - f64::from(e.delay);
+            let end = e.duration.map_or(f64::INFINITY, f64::from);
+            let mut alive = 0.0;
+            for i in 0..LIFE_SAMPLES {
+                let l = l0 + (l1 - l0) * (i as f64 + 0.5) / LIFE_SAMPLES as f64;
+                if e.rate > 0.0 && a > 0.0 {
+                    alive += f64::from(e.rate) * (glow_integral(a, l) - glow_integral(a - end, l));
+                }
+                for b in &e.bursts {
+                    for k in 0..b.cycles.min(64) {
+                        let s = a - f64::from(b.time) - f64::from(b.interval) * f64::from(k);
+                        if s >= 0.0 {
+                            alive += f64::from(b.count) * glow(s, l);
+                        }
+                    }
+                }
+            }
+            w * alive / LIFE_SAMPLES as f64
+        })
+        .sum()
+}
+
+/// How far an effect that ends has died down, 0..1: 1 until its last particle is born, then the
+/// light its remaining particles give over what they gave at that last birth (closed form,
+/// [`emitted`]): it falls as they fade and die and is 0 when the last one is gone, never a step.
+/// A loop that plays until removed is 1. (Before 2026-11-24 the light stayed at full until the
+/// last particle died, then went out: a pop.)
+pub fn light_fade(effect: &Effect, age: f64) -> f32 {
+    let Some(end) = effect.finished_after() else { return 1.0 };
+    let end = f64::from(end);
+    // The last birth of any emitter: after it nothing new glows, so the light only falls.
+    let last_birth = effect.emitters.iter().filter_map(|e| Some(f64::from(e.finished_after()? - e.lifetime[0].max(e.lifetime[1])))).fold(0.0, f64::max);
+    if age <= last_birth {
+        return 1.0;
+    }
+    if age >= end {
+        return 0.0;
+    }
+    let at_birth = emitted(effect, last_birth);
+    if at_birth <= 0.0 {
+        return 0.0;
+    }
+    (emitted(effect, age) / at_birth).clamp(0.0, 1.0) as f32
+}
+
+/// An effect's light `age` seconds in: its own level (flicker, a flash's dimming) times how far
+/// the effect has died down ([`light_fade`]). The world and the preview both draw this.
+pub fn light_level(effect: &Effect, light: &specula_scintilla::effect::Light, age: f64, seed: u32) -> f32 {
+    light.level(age, seed) * light_fade(effect, age)
+}
+
+// ---------------------------------------------------------------------------------------------
 // Photosensitivity at evaluation time
 
 /// Verdicts of `flash` for an effect played with params (the effect itself passed when parsed):
@@ -1986,8 +2072,8 @@ impl Vfx {
             let start = spec.start.unwrap_or(0.0);
             let age = t - start;
             let seed = self.library.seed_of(spec);
-            let level = l.level(age, eval::seed_of(e.id, start, seed));
-            if level <= 0.0 || effect.finished_after().is_some_and(|f| age > f64::from(f)) {
+            let level = light_level(effect, l, age, eval::seed_of(e.id, start, seed));
+            if level <= 0.0 {
                 continue;
             }
             let model = e.model();
@@ -1997,7 +2083,8 @@ impl Vfx {
                 position: [p.x, p.y, p.z],
                 color: [l.color[0] * tint[0], l.color[1] * tint[1], l.color[2] * tint[2]],
                 intensity: l.intensity * level * spec.params.intensity,
-                range: l.range * Placement::from_model(&model.to_cols_array()).scale,
+                // Its reach follows the flame as drawn: the entity's scale and the params' size.
+                range: l.range * Placement::from_model(&model.to_cols_array()).scale * spec.params.size,
             };
             // Lights near the view matter most (a light off screen can still light what's on it).
             let d = (p - view.eye).length() - light.range;
@@ -2184,6 +2271,39 @@ fn box_bounds(m: &Mat4) -> (Vec3, Vec3) {
 mod tests {
     use super::*;
     use crate::world::{EntityKey, Shape, SpawnSpec, UpdateSpec};
+
+    /// An effect's light dies down with its particles: over its last second it never rises, never
+    /// falls by more than a tenth of its full level between two frames at 60 Hz (where the
+    /// particles' own lives allow: a life of l seconds fades a burst by 1/(60 l) a frame), and is
+    /// out no later than its last particle. Before, it stayed full and then went out at once.
+    #[test]
+    fn an_effects_light_fades_with_its_particles_and_never_steps() {
+        let fx = crate::effectus::Effects::default();
+        for (name, args) in [("fire", r#"{"duration": 2}"#), ("torch", r#"{"duration": 1.5}"#), ("campfire", r#"{"duration": 3}"#), ("explosion", "{}"), ("impact", "{}"), ("sparks", r#"{"duration": 1}"#), ("dust_puff", "{}")] {
+            let a = Json::parse(args).unwrap();
+            let (e, _) = crate::effectus::compose_now(name, Some(&a).filter(|a| a.as_object().is_some_and(|o| !o.is_empty())), &fx).unwrap();
+            let end = f64::from(e.finished_after().expect("it ends"));
+            let min_life = e.emitters.iter().map(|m| f64::from(m.lifetime[0].min(m.lifetime[1]))).fold(f64::INFINITY, f64::min);
+            let allowed = (1.0 / (60.0 * min_life)).max(0.1) + 1e-6;
+            let mut prev = light_fade(&e, end - 1.0);
+            let mut t = end - 1.0;
+            while t < end + 0.2 {
+                t += 1.0 / 60.0;
+                let f = light_fade(&e, t);
+                assert!(f <= prev + 1e-6, "{name}: rises at {t:.3} s ({prev} -> {f})");
+                assert!(prev - f <= allowed as f32, "{name}: a step of {} at {t:.3} s (allowed {allowed:.3})", prev - f);
+                prev = f;
+            }
+            assert_eq!(light_fade(&e, end), 0.0, "{name}: out with its last particle");
+            assert!(light_fade(&e, end - 0.5 * min_life) > 0.0 || name == "explosion" || name == "impact", "{name}: still glowing just before");
+            if let Some(l) = &e.light {
+                assert_eq!(light_level(&e, l, end + 0.01, 7), 0.0, "{name}");
+            }
+        }
+        // A loop that plays until removed keeps its light.
+        let (e, _) = crate::effectus::compose_now("fire", None, &fx).unwrap();
+        assert_eq!(light_fade(&e, 1000.0), 1.0);
+    }
 
     #[test]
     fn budgets_parse_per_adapter() {
