@@ -1,6 +1,6 @@
 # Design: the library of effects (`specula-effectus`, `specula-elementa`)
 
-Status: **designed, not built** (lane `m6-effectus`, 2026-11-24). Nothing in this note exists yet
+Status: **designed; Elementa's pure crate built (stage 5, below), the rest not built** (lane `m6-effectus`, 2026-11-24). Nothing in this note exists yet
 except where it says "I read" or "exists". Foundations F1 (an agent finds and changes an effect by
 name and numbers, in a batch, bounded), F2 (behaviour is simulation and holds its rules; looks are
 reproducible), F3 (the Intel iGPU is the reference; every cost known before spawning), F5 (every
@@ -407,7 +407,7 @@ things are made of them:
   },
   "tags": {"tree": "wood", "crate": "wood", "pond": "water", "fence_iron": "metal"},
   "cell_m": 0.5, "spread_hz": 10,
-  "limits": {"nodes": 4096, "burning": 512, "work": 32768}
+  "limits": {"nodes": 4096, "burning": 512, "work": 262144}
 }
 ```
 
@@ -429,9 +429,14 @@ determinism lints.
 
 **Bounded, and said before it runs.** `elements.json` limits: nodes tracked (4,096 by default,
 16,384 at most; past it the newest by id are left out and the count is reported), nodes burning
-at once (512 by default; a node that would ignite past it waits in id order), work per step
-(32,768 neighbour checks by default; a step that would pass it is cut at a node boundary in id
-order and the rest carried to the next step: still deterministic, and reported as `deferred`).
+at once (512 by default; a node that would ignite past it waits: as built, the longest
+waiting catch first, below), work per step
+(32,768 neighbour checks by default in the note; as built 262,144 units, a cell lookup costing
+its two binary searches; a step that would pass it is cut at a node boundary in id
+order and the rest carried to the next step: still deterministic, and reported as `deferred`;
+as built, a cut query resumes where it stopped and heat the budget could not give is not
+given: with the same nodes burning a node then catches no sooner, but over a whole fire the
+limit can change what catches; below, "What a limit may change").
 Each limit is checked when the file is written, with the worst case it allows (nodes ×
 neighbours), and `elementa_check` answers the cost of a scenario before it is run (below).
 
@@ -461,6 +466,667 @@ new request op `element` (`Cx::element(id)`), and starts behaviour with ops `ign
 `Cx::push` is. **What a frozen or burning creature does is the rules' decision**: Elementa tells
 them it is in a `frozen` cell; a Lex `effect` such as `slow` or a module's own status does the
 rest.
+
+## Elementa as built (stage 5, the pure crate)
+
+Built in `crates/specula-elementa` (lane `m6-elementa`, 2026-11-24): std and `specula-core`
+only, `[lints] workspace = true`, the determinism `clippy.toml`, listed under `SIMULATION`.
+Nothing of the engine calls it yet (stage 6). What the note above left open, decided here:
+
+**Changed from the note, and why.**
+
+- **`cell_m` and `reach_m` are two numbers.** The note's "reach is its size plus `cell_m`" gave
+  one number two jobs. `cell_m` (default 2 m, 0.25..64) is the neighbour grid's cell;
+  `reach_m` (default 0.5 m, 0..`cell_m`) is the gap between two things' boxes that heat
+  crosses. Holding the reach within one cell is what keeps a query inside its cells (below).
+- **Nodes: 32,768 at most**, not 16,384 (the default stays 4,096): the forest this stage was
+  asked to hold is 20,000 nodes. The worst case at 32,768 is said before a run (below).
+- **Past the node limit**, `add` refuses the node with the limit's number (`limit`, `max`,
+  `asked`) and `add_many` keeps the lowest ids of the batch and reports how many were left
+  out. Both count into `refused`, which is saved and shown.
+- **Acts in stage 5: `ignite`, `chill`, `wet`**, on a node or a sphere (radius up to 64 m), at
+  most 64 between two ticks. `blast`, `strike`, `push` and wind zones are stages 9 and 10; the
+  materials already carry `conducts` for the strike. Water does not wet its neighbours yet
+  (stage 8: rain wetting its area).
+- **A node's box is its entity's world bounds** (centre and half size), not a sphere: gaps are
+  box to box, so a long log and a wall are what they look like.
+
+**The state and the step.** Each node keeps `heat` (−1..1), `fuel` (seconds), `wet` (0..1), a
+phase (intact, burning, burnt, frozen) and `since` (the tick it began). The world gives a wind
+(m/s; `world_env.wind.strength` 1 is 4 m/s, question 6) and an ambient heat (−1..1; below the
+freezing line of a material it freezes). `step()` is called every tick; every
+`tick_hz / spread_hz` ticks (6 at 60 Hz) a spread step of `dt = 1 / spread_hz` s runs:
+
+1. **Heat given.** The burning nodes, in id order from a cursor and round to the start, each at
+   most once a step and within the work budget, give each neighbour within the reach
+   `heat_out × (1 − gap / reach) × lean × dt`, where
+   `lean = max(W_MIN, 1 + K_WIND × (wind · u) + K_UP × u.y)` and `u` is the unit vector from
+   the burning centre to the neighbour's. One walk of a node's neighbour query is a **pass**:
+   every neighbour reached in it is given exactly that, once, whichever step of the pass
+   reaches it. A query the budget cuts resumes at the next step where it stopped (the cursor
+   holds the node, the query's cell, and the id of the next neighbour in that cell), and the
+   next step starts there, so the rotation is fair. **Heat a burning node could not give
+   because the budget ran out is not given**, then or later: a node the budget does not reach
+   in a step gives nothing that step, and a pass that spans k steps gives its neighbours one
+   step's heat in those k. With room in the budget every pass is one step and this is the
+   plain rate. (Built twice before: on `b4e2012f` the heat was dropped and a cut query
+   restarted, so the same neighbours were always left out; on `52be4bf7` each node was "owed"
+   the steps it missed and gave them in one lump, which gave the first part of a cut query
+   half the heat of the rest and let a lump cross a gap the plain rate never crosses: see
+   "What a limit may change".) Gains are summed first and applied after, so no node's place in
+   the order changes another's result. A burning node of a material with `embers` throws, as
+   its query's pass ends, with chance `embers × dt` (only in a wind of at least 1 m/s), an
+   ember downwind past its box by `reach + U(0,1) × 3 m × min(wind / 4 m/s, 4)`; it gives 0.25
+   heat to what it lands in. The draw is a hash of the run's ember key (from the seed), the
+   node's id and the tick, never a stream read in the order the budget reached nodes, and an
+   ember lands whole or, when the budget left cannot look at every node of its cell, not at all
+   (`embers_dropped`).
+2. **Taken in.** Wetness takes heat first (`LATENT`: 0.5 heat dries wet 1 to 0); the rest
+   raises heat, to at most 1. Ice's water is held: a frozen node warms without drying.
+3. **What ends**, in id order: a burning node at wetness 0.5 or more goes out (`by: wet`),
+   below its `ignite` goes out (`by: cold`; it keeps its fuel), with no fuel left burns out;
+   an intact node at or below its `freeze` freezes; a frozen one above `freeze + 0.1` thaws.
+4. **What catches**: every intact node with fuel, heat at or above its `ignite` and wetness at
+   most 0.05 is ready; while fewer than `limits.burning` burn, the ready catch **longest waiting
+   first** (the tick each became ready, kept per node and saved), then hottest, then in an
+   order drawn afresh each step from a hash of id and tick; the rest wait (counted). Never by
+   id itself: on `b4e2012f` the lowest ids caught first, so under the limit the fire ran the
+   way the entities' ids ran, against the wind (the reviewer's forest: 3,017 caught on one
+   side, 295 on the other, mirrored when the ids were). Now the same forest with the ids
+   rising or falling gives 1,441 and 1,835, or 1,415 and 1,862 (more downwind, as the wind has
+   a +z part), and a field with the wind across it gives 151 and 150 either way
+   (`under_the_burning_limit_the_fire_does_not_follow_the_ids`).
+5. **Time.** A burning node burns `dt` of fuel, moves `min(1, 2 × dt)` of the way to its
+   `flame` heat and dries 0.1 a second; any other moves `min(1, cool × dt)` of the way to the
+   ambient heat and dries `1/600 + 0.05 × max(heat, 0)` a second, never below its `quench`.
+6. **Events**, sorted by node id and then kind (ignited, burnt, extinguished, frozen, thawed),
+   queued for the engine to take; at most 64 of a kind named, the rest counted.
+
+So the time for heat to cross one gap is a recurrence, not a guess: `steps_to_ignite(from, to)`
+runs the same arithmetic in the same order and a run equals it exactly (the line test holds
+every one of 40 gaps to it, both ways), when the work budget has room.
+
+**What a limit may change.** The promise is narrow, and stated exactly: **with the same nodes
+burning, a tight work budget never makes a node catch sooner, or catch at all where it would
+not with room.** It is not a promise about a whole fire. Over a whole fire, a tight budget can
+change what catches as well as when, either way.
+
+- *What is promised, and why it holds.* With the same nodes burning, the work limit gives every
+  node, at every step, at most the heat it is given with room. Each burning node gives each
+  neighbour at most one step's heat a step (exactly that with room), and embers are a subset of
+  room's (the same draws, keyed by node and tick, taken only on the steps whose pass ends). A
+  node's heat is a monotone function of what it is given: wetness takes heat first, the rest
+  raises heat, relaxing keeps the order, and drying is faster when hotter. So, with the same
+  nodes burning, a node under a tight budget is no hotter and no drier than with room, catches
+  no sooner, and catches only if it catches with room. Within one step, heat from several
+  burning nodes is summed in the order they are reached, so a tight budget may add the same
+  terms in another order: a difference of a rounding, which no test has met. Held by
+  `a_tight_budget_never_crosses_a_gap_that_room_cannot` (the second reviewer's case: a target
+  the model says never catches caught at tick 174 on `52be4bf7` under a tight budget) and
+  `in_random_worlds_a_tight_budget_catches_no_more_and_none_sooner` (60 random worlds of
+  sources that burn for an hour, targets that catch and give no heat, wind and embers, and 80
+  to 200 burning decoys that eat the budget: every world that differs differs by catching
+  fewer or later). The third reviewer's own 200 such worlds (targets with random thresholds,
+  half of them frozen at the start, wet, in a winter) found none sooner and none caught only
+  under the tight budget.
+- *What is not promised: a whole fire.* Once what catches burns in turn, the burning nodes are
+  no longer the same: a tight budget changes when each catches, so when each burns out, so
+  which fires burn at the same time. Two fires that miss each other with room can meet under a
+  tight budget and together light a node that neither lights alone. The third reviewer built
+  one (`over_a_whole_fire_a_tight_budget_can_change_what_catches`, held as a test of what
+  happens, so that a change to it is seen): a line of brush (front B) runs at a target from one
+  side, a single brush (A) on the other side is lit by an act at a set tick, and the target
+  catches only if both burn at once; far-off decoys eat a tight budget. With room, B reaches the
+  target at tick 4,704 and has burnt out by 5,904, long before A is lit at 8,322, and the
+  target never catches. Under a work limit of 1,024, B reaches it at 8,262, both burn at once,
+  and the target catches at 8,904. The same can come of a wind change or a second fire at a set
+  time. Random chains (probe `chains`, 400 worlds whose catches give heat and throw embers, 30 s
+  each) showed 603 nodes caught only with room and none only under the tight budget: such
+  meetings are rare in random worlds, not impossible, and the count is no guarantee.
+- *The burning limit* chooses which ready nodes catch; holding a node back can let it cool
+  below catching, and changes which fires burn at once. It is under no promise of this kind,
+  only that it does not steer a fire by id (below).
+- *Fairness.* No neighbour is left out for ever: a cut query resumes where it stopped, at the
+  next step, first (`a_crowded_cell_is_heated_whole_across_steps`: 2,000 tufts in one cell at
+  the smallest budget all catch), and nothing but its own node, or more than 1,024 changes
+  the pass must remember, ends it (next item). Nothing
+  leans by id or place: every sink at one gap from one torch, 2,000 of them in one cell, is
+  given the same heat under a budget that cuts the query every pass
+  (`every_neighbour_of_a_cut_query_is_given_the_same_heat`; on `52be4bf7` the first half of the
+  query had half the heat of the second), and a forest with its ids mirrored burns the same
+  (below).
+- *A cut query when the world changes before it resumes.* It resumes by ids, not by places in
+  a list, so a node added or removed in between moves nothing. What a change does is decided by
+  **whether the pass has given the node its heat**, not by where the node is when it moves. A
+  node on neither of the pass's two lists was given its heat exactly when it lies where the pass
+  has been (a query cell before the cursor's, or in it at a lower id than the next) and within
+  the cut node's reach by the heating's own test (`box_gap` at most the reach): the pass gave
+  it heat when it looked there, and nothing it has not looked at. The lists hold the nodes whose
+  place says the wrong thing, and every add, move and remove keeps them so:
+  - the **skip list**: nodes given their heat that are now somewhere the pass may meet them
+    again (ahead of the cut, out of its reach, or gone). The rest of the pass passes over them,
+    so none is heated twice, even removed and added again ahead of the resume point. A listed
+    node that comes back where the pass has been is taken off.
+  - the **missed list**: nodes not given their heat that are now where the pass has been (moved
+    or added behind the cut, within its reach), so that one that goes ahead again is given its
+    heat once when the pass meets it. Off it when it leaves.
+
+  So a move that changes nothing the pass would see lists nothing: a passed node jiggling where
+  it is, or any node beyond the reach (the fourth reviewer's `jitter`: 1,100 nodes two metres
+  out of the reach jiggled by 0.1 mm after every cut ended 149 of 299 passes on `b2d675d4`,
+  1,289 of 2,000 sinks were never heated and the lowest ids got twice the heat; now no pass
+  ends and every sink is given exactly what it is with no crowd). A node moved behind the cut
+  and back (the reviewer's `wrongskip`: 0 heat on `b2d675d4` against 0.005148 for a sink that
+  stayed) is given exactly what a staying sink is. A node that sits behind the cut while the
+  pass goes on misses that pass (the pass had looked there before it came), and is given its
+  heat in every other. Two cases are counted on the safe side: a node that was burning when
+  the pass looked at it (given nothing) counts as given; and once the cut node itself has moved
+  within its query's cells (`cut_moved`, saved), "where the pass has been" is every place before
+  the cursor in its query, reach or not, since its reach was elsewhere when it looked.
+  The query goes on to its end. Its own node ends it: removed, no longer burning, or moved so
+  that its query's cells change. **And the one bound:** more than 1,024 nodes on either list at
+  once (`MAX_SKIP`) end it. Only nodes within the cut node's reach (once it has moved, any in
+  its query's cells before the cursor) are ever listed: 1,025 nodes it had given heat to moved
+  ahead of the cut, out of its reach or removed, or 1,025 it had not moved or added behind the
+  cut within its reach. The lists accumulate over the whole pass, not between two spread steps,
+  less the nodes that came back. Nothing is heated twice in a pass, and the result is a
+  function of the saved state (the cursor, both lists and `cut_moved` are saved and hashed, and
+  changed only by these calls). **The order of the calls matters in two cases.** When the cut
+  node moves within its cells in the same gap as another node: a node beyond its reach in a
+  passed cell that moves ahead of the cut is heated in that pass if it moves first, and counted
+  as given (skipped) if the cut node moves first, so the worlds differ (the fifth reviewer's
+  `cutorder`, held as `the_order_of_the_change_feed_matters_when_the_cut_node_moves`). And
+  near the list bound, where a removal from a list and an insertion into it in one order or the
+  other decide whether it overflows. Both err toward less heat and neither is a determinism
+  fault (the same calls in the same order give the same world), but the engine must feed its
+  changes in one fixed order (by entity id, say) so that a run, its replay and a prediction
+  meet them in the same order. Otherwise, calls on different nodes commute.
+  `cut_moved` is held by `a_cut_node_that_moves_never_lets_a_node_it_heated_be_heated_again`
+  (the reviewer's `zz_moved`: without the flag a sink was heated a second time in every such
+  pass, 0.0108 against 0.0012) and `whether_the_cut_node_moved_is_part_of_the_hash_and_the_save`;
+  the reach in "where the pass has been" by
+  `a_node_out_of_the_reach_where_the_pass_has_been_is_heated_when_it_comes_ahead`.
+  Tested: `a_cut_query_heats_no_neighbour_twice_when_nodes_come_and_go`, `..._when_nodes_move`
+  (the mover against a staying sink of the same run: exactly equal; with the skip list taken
+  out it had exactly twice, which the comparison with room it made before could not see),
+  `a_mover_cannot_starve_a_cut_query` (the third reviewer's `starve`),
+  `a_node_removed_and_added_again_ahead_of_the_cut_is_not_heated_twice` (the reviewer's
+  `readd`), `a_crowd_moving_out_of_the_reach_neither_ends_a_cut_query_nor_tilts_it`,
+  `a_node_moved_behind_the_cut_and_back_is_still_given_its_heat_once`, and
+  `whatever_ends_a_cut_pass_the_state_it_leaves_saves_and_loads` (a pass finishing with both
+  lists in use, its node removed, put out or moved out of its cells, 1,024 and 1,025 on each
+  list, a batch add of 1,024 and 1,025 behind the cut: the state's save loads at every tick; on
+  `b2d675d4` the reviewer's mutants that kept the list past its pass, or let it grow past 1,024,
+  left saves that load refused, and no test said so).
+- *Embers and crowded cells.* An ember lands whole or not at all: partly landing would give the
+  lowest ids in its cell the heat and leave the rest, the lean by id this design removes. So an
+  ember never lands in a cell holding more nodes than the work limit can look at after the
+  lookup, whatever else burns (the third reviewer's `crowdember`: 1,500 grass tufts in one 2 m
+  cell all catch from embers with room and none at a work limit of 1,024). It keeps the promise
+  (less heat is given), and it is said before a run: `Elementa::crowded_cells()` counts such cells,
+  and a prediction answers `crowded_cells` and `most_in_a_cell`
+  (`an_ember_never_lands_in_a_cell_more_crowded_than_the_work_limit_and_check_says_so`). A
+  project that wants embers to reach a crowded place gives it a smaller cell or a larger work
+  limit. (A resumable ember would need a queue of pending embers in the saved state, for a case
+  a project fixes by its cell size; not built.)
+
+**Elementa's numbers.** None is measured from real materials; each is the engine's own, chosen
+so that a fire reads at game speed and an agent can predict it. The shape of the wind's effect
+follows what fire science reports (a head fire runs many times faster than a fire backing into
+the wind; Rothermel's 1972 spread model is the usual reference), but no number is taken from it.
+
+| Constant | Value | Why this value |
+|---|---|---|
+| `K_WIND` | 0.25 per m/s | a 4 m/s wind (strength 1, a breeze) doubles the heat given downwind |
+| `W_MIN` | 0.1 | a fire backing into a strong wind still creeps, at a tenth |
+| `K_UP` | 0.5 | heat rises: a thing above gets 1.5 times, below 0.5 times (+Y up, 2D and 3D alike) |
+| `LATENT` | 0.5 | a soaked thing takes 0.5 heat to dry, more than catching dry wood takes (0.35): wet visibly resists |
+| `WET_BLOCK` | 0.05 | damp is not wet: a nearly dry thing catches |
+| `DOUSE` | 0.5 | half soaked puts a fire out |
+| `DRY_BASE`, `DRY_HOT` | 1/600 s⁻¹, 0.05 s⁻¹ per heat | wet dries in ten minutes alone, in seconds beside a fire |
+| `BURN_DRY` | 0.1 s⁻¹ | a fire dries itself; a douse under 0.5 is beaten in a few seconds |
+| `FLAME_RATE` | 2 s⁻¹ | a burning thing settles at its flame heat in about a second |
+| `THAW_MARGIN` | 0.1 | a thing at its freezing line does not freeze and thaw every step |
+| ember heat, range, wind | 0.25, 3 m, 1 m/s | one ember warms; two close together light dry wood; calm air carries none |
+
+The built-in materials (a project overrides any field and adds its own; a new burning material
+with no `flame`, `burn_s` or `heat_out` gets midway to 1, 10 s and 0.5):
+
+| Material | ignite | burn_s | heat_out | flame | cool | embers | conducts | freeze | quench | starts at |
+|---|---|---|---|---|---|---|---|---|---|---|
+| cloth | 0.25 | 12 | 0.5 | 0.7 | 0.2 | 0.03 | | | | 0 |
+| flesh | 0.6 | 8 | 0.2 | 0.7 | 0.3 | | | | | 0 |
+| grass | 0.2 | 6 | 0.4 | 0.6 | 0.2 | 0.02 | | | | 0 |
+| ice | | | | | 0.006 | | | −0.2 | 1 | −0.6 (frozen) |
+| metal | | | | | 0.3 | | yes | | | 0 |
+| oil | 0.15 | 20 | 1.0 | 0.95 | 0.1 | | | | | 0 |
+| snow | | | | | 0.012 | | | −0.15 | 0.5 | −0.4 (frozen) |
+| stone | | | | | 0.05 | | | | | 0 |
+| water | | | | | 0.1 | | yes | −0.5 | 1 | 0 |
+| wood | 0.35 | 40 | 0.6 | 0.8 | 0.1 | 0.05 | | | | 0 |
+
+**Ambient 0 is a mild day**: everything frozen thaws, since every built-in's freezing line
+plus the thaw margin is below 0 (a test holds it). Ice thaws in about five minutes (measured:
+between 4 and 6) and snow in about three (2 to 4); in a world at ambient −0.5 neither thaws in
+20 minutes. A world that keeps its ice sets its ambient heat below −0.2. (On `b4e2012f` ice
+thawed in 89 s and snow never did: its line plus the margin was exactly 0, which heat only
+approaches from below.) Water never warms from a fire (its quench of 1 takes the heat as
+drying), so a pond is never lit and never boils.
+
+**`elements.json`**, as parsed: `{"elements": 1, "materials": {...}, "tags": {...}, "cell_m",
+"reach_m", "spread_hz", "limits": {"nodes", "burning", "work"}}`. At most 64 KB (refused
+before parsing), 64 materials, 1,024 tags, names of 1 to 32 bytes of `a-z0-9_`; every key
+known (`unknown_key` lists the known ones), every number finite and in its range
+(`out_of_range` names the path, the value and the range), a key given twice refused, a tag
+naming no material refused, `"ignite": null` takes a threshold away, and a burning material's
+`flame` must be above its `ignite` (or it would put itself out). The engine's tick rate must be
+a whole multiple of `spread_hz` (1..60). An object of the file has at most 1,024 keys (refused
+before its duplicates are looked for, which is a sort, not a comparison of every pair), and the
+JSON parser stops at 128 levels of nesting.
+
+**Near, without hashing.** Space is cut into cubes of `cell_m`. Each node is entered in every
+cell its box overlaps, at most 64 (refused at `add` as `too_large`, with the count, otherwise:
+a tree 1 × 10 × 1 m covers at most 2 × 6 × 2 cells of 2 m); the entries are one `Vec` of
+(cell, node) sorted by cell, and within a cell by node, which is id order. A cell's nodes are a
+binary search away; a query walks its cells in x, y, z order and counts a node met in several
+cells once, in the first cell the two boxes share, so no set is needed. A burning node's query
+covers, on each axis, at most `a + 2k` cells where the node covers `a` and `k = ⌊d / cell⌋ + 1`
+cells hold `d`, the reach plus the rounding margin at its largest (below) plus the two roundings
+that subtract them; so at most the most of `(a+2k)(b+2k)(c+2k)` over `abc ≤ 64` lookups
+(`config::query_lookups`, said before a run as `worst_case().query_lookups`). At the default
+cell 2 m and reach 0.5 m `k = 1`: 594, the figure before the margin. With the reach equal to the
+cell `k = 2`: 1,700 for a node 64 cells long, 216 for one over two cells on each axis (a unit cube
+at whole coordinates at a 1 m cell, which looks up 125). At a 0.25 m cell the margin far
+from the origin is two cells and `k` reaches 4. A crowded cell has no cap of its own, so one
+query can be longer than the work budget: it is resumed where it stopped, at the next step
+(above).
+
+**The exact test decides, never the cells.** A query's and an act's cells are their box grown
+by the reach (or the radius) **and by a rounding margin**, `reach_pad = (|centre| + 2 half +
+2 reach + 10,000) × 2^-21` m on each axis (`grid::reach_box`): about 5 mm near the origin, 0.5 m
+at 1,000 km. Its comment proves, from f32's rounding, that every node `box_gap` puts within the
+reach has an entry in those cells, so the grid's candidates hold every node the exact test
+accepts and that test alone decides. Without it, on `b2d675d4`, a node touching an act's sphere
+at a cell boundary was missed by the grid and reached by the scan an out-of-date grid takes:
+the fourth reviewer's `actgrid` reached 0 nodes live and 1 after a load of the same state, the
+hashes parted after 60 ticks, and `check` (which makes the grid current) predicted another run
+(573 such nodes in 18 million samples near the origin). The spread query had the same fault
+without a second path to show it: a neighbour within the reach whose top corner rounded into
+the cell below was never heated (973 of 18 million boundary samples near the origin, 41,000
+hundreds of km out; the test below, run on `b2d675d4`, fails on a sink at gap 0.8833394 within a
+reach of 0.8834 that should have had 3.43e-6 of heat and had 0. A reach that is a round fraction
+of the cell rounds exactly far more often and hides it, so the test uses 0.4417 of the cell). An ember holds a point by the corners the grid enters a node by
+(`grid::holds`), so the one cell it looks in holds every node that test accepts. Held by
+`tests/boundaries.rs`: the reviewer's case live, after a load and in a prediction; acts in 90
+random worlds of 64 spheres with nodes within four places of each sphere's bottom and top
+boundary, out to 980 km and at cells of 0.25, 2 and 64 m, live (walking the grid) and after a
+load (looking at every node) against a look at every node, the same nodes and the same saved
+bytes; the spread query in 60 such worlds, every sink's heat exactly the model's for its gap,
+or 0 past the reach; and the ember's cell for 600,000 points at boundaries. Cost: a box
+within the margin of a cell boundary looks up one more cell on that side.
+
+**The grid kept up to date, not rebuilt.** The grid is derived: never saved or hashed. A node
+that moves within the cells it already covers changes nothing in it (the common case: a thing
+walking at 2 m/s crosses a 2 m cell boundary about once a second). An add, a remove, or a move
+into other cells records the node's id; **only a spread step** brings the grid up to date, once,
+and without sorting it again: the changed nodes' entries are made and sorted on their own, and
+merged in one pass with the entries kept (renumbered in the same pass, as an add or a remove
+shifts the nodes after it). Its cost is
+`old nodes + nodes + sort(changed ids) + sort(new entries) + old entries + entries`, where
+`sort(k) = k × (1 + ⌈log2 k⌉)` (`grid::update_ops`), said before it runs by
+`pending_grid_ops()` and counted in the step's `grid_ops` (a test holds the two equal). Past
+`max(nodes, 1,024)` changes waiting, the update makes every entry afresh (one sort, the old
+rebuild's cost), so the list of changes never grows past that. An act never updates the grid:
+when the grid is out of date it looks at every node once instead (`ActReport::scanned`),
+within its bound. So acts interleaved with adds and moves cost no grid work at all (on
+`52be4bf7` each act after a change rebuilt the whole grid: a tick of 64 acts and adds cost
+9.4 million grid operations where its largest single rebuild cost 147,000), and the grid is updated at most
+once a tick.
+
+**What moving things cost** (the probes `grid` and `moving` in a release build on the
+development laptop, an i7 with other lanes building at the same time, one run each, so a time
+here can be off by a factor of two either way; a spread step's time, the grid's part, with no
+fire unless said; "moved" is into other cells every tick, so with a spread step every 6 ticks
+about six times the share has changed by the step):
+
+| World | Moved a tick | `52be4bf7` | now | grid ops now |
+|---|---|---|---|---|
+| forest of 20,000 (cell 2 m, 64,416 entries) | none | 1.1 ms | 0.4 ms | 0 |
+| | 1% | 21.6 ms | 2.1 ms | 240,170 |
+| | 10% | 19.2 ms | 12.2 ms | 878,023 |
+| | 100% | 25.6 ms | 14.1 ms | 1,283,904 |
+| 32,768 nodes, cell 2 m (73,734 entries) | 1% | 50.0 ms | 2.3 ms | 306,946 |
+| | 10% | 46.3 ms | 9.4 ms | 925,952 |
+| | 100% | 24.2 ms | 20.5 ms | 1,572,984 |
+| 32,768 nodes, cell 0.25 m (1,166,544 entries) | 1% | 325 ms | 29 ms | 3,358,245 |
+| | 10% | 335 ms | 124 ms | 12,133,812 |
+| | 100% | 297 ms | 235 ms | 28,095,360 |
+
+With a fire as well (`moving`: the 32,768 nodes at cell 2 m with the default limits, work
+262,144 and 512 burning): a spread step about 4 to 17 ms with nothing moving or moving within
+their cells, 10 ms with 1% moving into other cells, 15 ms with 10%, 55 ms with all; the moves
+themselves about 1 µs a call (25 to 55 ms a tick for 32,768 calls). The grid's part of these is
+the table above; the rest is the work budget and the node passes.
+
+**For the engine's stage, therefore:** feed `move_node` only for nodes that moved (the change
+feed), and expect what crosses cells to cost: at the default limits a world of 20,000 to
+32,000 nodes affords about 1% of its nodes crossing cells a tick (2 to 10 ms a spread step,
+once every 6 ticks), not 10% (9 to 15 ms, most of a frame on the reference device); a cell of
+2 m, not 0.25 m (sixteen times the entries); the default work limit. A world that needs more
+movers should track only those that matter to fire as nodes, or give them a larger cell. Every
+figure here is a time on one machine; what the tests hold is the counts.
+
+**The rule a project checks before a run** (the practical ceiling): with `c` the nodes expected
+to cross into other cells between two spread steps (those crossing a tick, times
+`ticks_per_step()`, at most the nodes), `moving_grid_ops(c)` plus `ops_per_step` is a spread
+step's counted cost. The grid's part grows with the entries (a node covers at most
+`(⌊2h/cell⌋ + 2)` cells on each axis, at most 64: a 0.5 m thing at a 0.25 m cell is 64 entries,
+at 2 m one to eight) and, past a few crossings, is a pass over all of them. Here an operation
+of a grid update cost about 10 to 20 ns, so keep `moving_grid_ops(c)` under about a million
+for a step within a frame on this laptop (about 10 to 20 ms here; measure the reference
+device), and expect a tenth of a second at 10 million. A world over it moves fewer tracked
+things, or tracks them at a larger cell.
+
+**What it costs for 20,000 nodes** (counted by the test `a_forest_of_20000_steps_within_the_
+stated_work_bound`, never timed: a 141 × 142 m forest at 1 m spacing, wood 0.7 × 3 × 0.7 m and
+grass 0.6 × 0.4 × 0.6 m, `reach_m` 1, a 4 m/s wind, the default limits): 64,416 grid entries
+(3.2 a node; about 1 MB, and 1.1 MB of nodes); every spread step 20,000 node updates, the ready
+nodes and the events sorted (counted as sorts), and at most the work limit (262,144); about
+281,000 ops a step on average over 120 s. **Work** is cell lookups plus neighbour checks, and a
+cell lookup costs what it is: `lookup_cost(entries) = 1 + 2⌈log2(entries + 1)⌉`, the two binary
+searches over the whole grid that find where the cell's entries begin and end (35 in this
+forest), and resuming inside a cell its binary search. (On `17a5a593` and before, a lookup was
+counted 1, so the counts were not proportional to time: a still world at the node limit spent
+about 400 to 500 ms on one spread step of a million counted operations.) A burning node's
+heating costs about 540 work in this forest, so the default work limit heats about 490 burning
+nodes a step. `StepReport` says the cells looked up (`cells`), the work spent finding them
+(`lookups`) and on neighbours (`checks`); `work ≤ limits.work` every step is what the test
+asserts, and `a_cell_lookup_is_counted_as_its_two_binary_searches` holds the lookup's price.
+
+**What a setting of the work limit costs in time** (one machine's figure: the development
+laptop, release build, nothing moving, 32,768 nodes all allowed to burn and burning, the budget
+spent every step; two runs of five steps each, the range of all ten, with other lanes building):
+
+| `limits.work` | cell 0.25 m (30,925 burning) | cell 2 m (13,085 burning) |
+|---|---|---|
+| 32,768 | 4 to 8 ms | 2 to 4 ms |
+| 65,536 | 5 to 12 ms | 3 to 4 ms |
+| 131,072 | 2 to 9 ms | 3 to 5 ms |
+| 262,144 (the default) | 7 to 13 ms | 5 to 16 ms |
+| 524,288 (the most allowed) | 10 to 21 ms | 6 to 17 ms |
+
+So the work limit's maximum is now 524,288 (`MAX_WORK`; it was 1,048,576 counted the old way,
+which measured 400 to 500 ms a step in a still world at the node limit and 1.6 s in a churned
+tick): in a **still** world no work setting the crate accepts means much more than a frame's
+worth of one core on this laptop for the spread step, with a spread step every 6 ticks. That
+does not hold once the step updates the grid: **what holds is the counted bound**
+(`ops_per_step + grid_ops`, and the grid's part said before by `pending_grid_ops()` or, before
+a run, `moving_grid_ops`), which every figure below stayed within; its time is the world's
+choice of cell size and motion. The fourth reviewer's figures (one machine: this laptop,
+release, other work possibly running; probes `timing`, `allmove` and `t10`), 32,768 nodes all
+burning, a spread step:
+
+| Cell | Crossing cells a tick | A spread step | Grid ops |
+|---|---|---|---|
+| 2 m | none | 5.3 to 6.3 ms (default work), 9.7 to 12.2 ms (524,288) | 0 |
+| 2 m | 1% | 6.9 to 10 ms | |
+| 2 m | 10% | 36 to 130 ms in one run, 11 to 35 ms in another | 760,064 |
+| 0.25 m (1.52 million entries) | none | 7.4 to 17 ms | 0 |
+| 0.25 m | 1% | 48 to 153 ms | 4.8 million |
+| 0.25 m | 10% | 208 to 307 ms | 22.6 million |
+| 0.25 m, every node 64 cells (2,097,152 entries) | every node | 304 to 1,015 ms | 50.95 million (bound 53.15 million) |
+
+So **at small cells a spread step that updates the grid can cost hundreds of milliseconds**, and
+a second when everything crosses; the rule for a project is under "For the engine's lane"
+(below). A whole tick can still cost far
+more where the world asks for it: the third reviewer's churned tick at the node limit (cell
+0.25 m, 64 acts each after an add, a remove or a move, so each act looks at all 32,768 nodes;
+its busiest tick also made the grid's 1.2 million entries) counted 29.8 million operations, and
+the slowest such tick took 445 ms here, about 15 ns an operation; `tick_ops` says that count before it runs. The default rose from 32,768 to 262,144, because the
+same work counted honestly is about eight times the number: at 32,768 the forest's work limit
+alone let 2,750 catch in two minutes, at 262,144 it lets 9,563, against 9,761 at the old
+default counted the old way. The times are not in `worst_case()`, which holds counts only, the
+same on every machine; the engine measures its own (`perf_frame`).
+
+**What the limits do to a large fire** (the same forest, 120 s, lit in its middle; the probe
+`forest` in a release build; caught counts every node that burned or burns):
+
+| Limits | Caught | With the ids mirrored | Steps the burning limit held nodes | Steps the work limit cut |
+|---|---|---|---|---|
+| the most work allowed (burning 20,000, work 524,288) | 12,858 | 12,865 | 0 | 1,147 |
+| work 262,144 alone (the default) | 9,563 | 9,594 | 0 | 1,167 |
+| work 32,768 alone (the old default's number) | 2,750 | 2,709 | 0 | 1,199 |
+| burning 512 alone | 3,338 | 3,339 | 1,162 | 0 |
+| both, the defaults (burning 512, work 262,144) | 3,346 | 3,343 | 1,161 | 1,167 |
+
+So **the burning limit is what slows a large fire at the defaults**: at most 512 things burn at
+once, and grass and wood burn for 6 and 40 s, so the front advances only as fast as old fires
+burn out; with it, the work limit changes almost nothing (3,346 against 3,338). That is its
+purpose (the look of 512 burning things is stage 7's budget on the reference device), and it
+is said before a run. **The work limit alone** holds a large fire to about half of the forest
+in two minutes at the default, and no setting the crate allows lets the whole forest burn at
+full speed: with up to about 6,000 burning at once (as with room, 30 s in) at about 540 work
+each that would need about 3 million a step (counted the old way, `52be4bf7` let it: all
+20,000 caught at a work limit of 1,048,576, at a time its counts did not show). Followed over time (caught and burning
+every 10 s), the fire does not stall or die; it advances steadily where more work lets it
+accelerate:
+
+| Work limit | 10 s | 30 s | 60 s | 90 s | 120 s |
+|---|---|---|---|---|---|
+| 524,288 (the most) | 1,745 / 1,446 burning | 4,884 / 2,590 | 8,142 / 2,376 | 10,804 / 1,880 | 12,858 / 1,418 |
+| 262,144 (the default) | 1,232 / 940 | 3,150 / 1,648 | 5,692 / 1,817 | 7,967 / 1,651 | 9,563 / 1,159 |
+| 32,768 | 359 / 249 | 785 / 406 | 1,363 / 406 | 2,056 / 484 | 2,750 / 478 |
+
+A player would see a large fire, with the burning limit raised and the work limit not, spread
+at about a constant pace rather than faster and faster, and not steered: with the ids mirrored
+the counts are within 2%, and the front leans with the wind (4,003 below the lit row and 5,478
+above it, downwind, with the ids rising; 4,056 and 5,456 mirrored). Which things catch can
+differ from a fire with more work, as well as when (above, "What a limit may change"). A game
+that wants a whole forest to burn at full speed raises the burning limit and accepts the work
+limit's pace, or tracks fewer, larger nodes.
+
+**Bounded, and said before a run.** `Config::worst_case()` says, before any run:
+
+- `ops_per_step`: a spread step, `step_ops(n, work) = n + sort(n) + sort(2n) + work + 2 ×
+  1,024 × (1 + ⌈log2(n + 1)⌉)` at `n = limits.nodes` (every node updated; at most every node
+  ready, sorted; at most two events a node, sorted; the work budget, in which every lookup is
+  counted at its price; a resumed query's skip list of at most 1,024 ids marked and unmarked):
+  1,118,304 at 20,000 nodes and work 65,536 (a config test holds the arithmetic). Sorting is
+  counted as a sort, `k × (1 + ⌈log2 k⌉)`; on `52be4bf7` the ready nodes' sort was counted as
+  one operation each.
+- `grid_ops`: the worst grid update, every node at the limit changed and covering 64 cells
+  (`update_ops(n, n, max(n, 1,024), 64n, 64n, 64n)`: about 31 million at 20,000 nodes and 51
+  million at 32,768). A real update after a few changes is far less (the table above).
+- `act_ops`: one act, `3n + 1` (its work at most `2n + 1`, and one update a node it reaches).
+- `query_lookups`: the most cells one neighbour query looks up at this cell and reach, the
+  rounding margin included (`config::query_lookups`, "Near, without hashing"): 594 at the
+  defaults, 1,700 with the reach equal to the cell.
+- `call_ops`: one add, remove or move, `n + 3⌈log2(n + 1)⌉ + 2 + 2(⌈log2 1,025⌉ + 1,024)` (a
+  binary search, the node list shifted by one place, and, while a query is cut, the cut node's
+  search and each of its two lists searched and shifted). A move within its cells is a binary search and
+  a few comparisons; `add_many` of `m` costs at most `m + sort(m) + m(⌈log2(n + 1)⌉ + 1) + n + m`,
+  and while a query is cut `⌈log2(n + 1)⌉ + 1 + m(2⌈log2 1,025⌉ + 1) + 2(1,024 + m)` more for its
+  lists (`Elementa::add_many_ops`), a merge, not a sort of the whole list.
+- `WorstCase::moving_grid_ops(c)`: the grid update a spread step makes at worst when `c` nodes
+  crossed into other cells since the last, at the node limit with 64 cells a node;
+  `Elementa::moving_grid_ops(c)` the same for a world as it is (its entries, and the most
+  cells a node of its largest size can cover). Said before a run, so a project knows what its
+  motion costs at its cell size.
+- **A tick**, with `a` acts (at most 64) and `c` adds, removes and moves made in it in any
+  order: at most `ops_per_step + grid_ops + a × act_ops + c × call_ops` (`WorstCase::tick_ops`),
+  since only the spread step updates the grid. `StepReport::calls_ops` says what the calls since
+  the last tick cost, so `ops() + calls_ops` is the whole tick; the test
+  `a_tick_of_acts_between_adds_removes_and_moves_stays_within_its_bound` runs 600 ticks of 64
+  acts, each after an add, a move into another cell or a remove, and holds every tick to this
+  bound with the grid's part as `pending_grid_ops()` said, and to the worst case.
+- Memory: about 60 bytes a node plus 16 bytes an entry, twice for the entries (the grid keeps a
+  second buffer to merge into); at 32,768 nodes the worst about 70 MB.
+
+**Nothing allocated once warm.** A step and an act reuse their buffers (the gains, the ready
+queue, the step's events, the act's hits and cells, the grid's entries and its merge buffers),
+sized for every node when nodes are added; the grid's grow only when it holds more entries than
+it ever has. Events can be taken by `swap_events(&mut buf)` (copied into the caller's buffer,
+this state keeping its own) instead of `take_events()`, which hands over the list. The test
+`a_warm_state_allocates_nothing_in_its_steps_and_acts` runs 1,200 ticks of a fire with moves,
+acts and events, then 4,800 more, and holds every buffer's capacity unchanged. (On `52be4bf7`
+the ready queue, the step's events, an act's hits and cells, and each grid rebuild's sort were
+new each time.) A step that would pass the work limit stops at it, in the middle of a node's
+query if it must, and the next step resumes there: deterministic, reported as `deferred` and
+`truncated`. Between spread steps a tick does nothing but count (0 ops). An act's work is at
+most twice the node count plus one: the sphere's cells are looked up only when the grid is up
+to date and finding them (each lookup at its price) costs no more than the node count, and if
+that and their entries cost more than the node count, or the grid is out of date, each node is
+looked at once instead (on `b4e2012f` an act among nodes of 64 cells each cost 65 times the
+node count; now at most 2,001 for 1,000 nodes, `an_acts_work_is_at_most_twice_the_node_count`). The clock stops at tick 2^62 (146 million
+years at 1,000 Hz) and the refusal count saturates, so neither wraps.
+
+**The prediction.** `Elementa::check(&Scenario {acts, wind, ambient, ticks, max_ops})` runs the
+scenario on a copy (the state is untouched, and the copy starts with none of the live tick's
+64 acts spent), at most 36,000 ticks and `max_ops` ops but never more than `MAX_CHECK_OPS`
+(2^30, about a second or two of one core; the step that reaches the ceiling is the last), and
+answers `Prediction`: how many caught, burnt out, were put out, froze and thawed; up to 64 burnt
+ids; the peak burning; the first and last ignition and when the fire went out; the ops spent,
+the worst step, the steps cut, the most that waited; `bound_ops` (`check_bound`: a pending
+grid update, every act's worst case and every step's, said before it runs); `cut` when the
+ceiling stopped it; `crowded_cells` and `most_in_a_cell` (where no ember can land, said before
+the run); and the end state's hash. A test holds that a run of the same scenario
+gives the same counts and the same hash, and that the state's hash and bytes are the same
+before and after a prediction.
+
+**The save section `elementa`, version 1.** Self-contained: the config it ran under (every
+material, tag, the grid, the limits), the tick rate, tick, the ember key, the cursor (node,
+cell, next neighbour's id), its skip list, its missed list and `cut_moved`, `refused`, wind, ambient, every node (id, material, centre, half,
+heat, fuel, wet, phase, since, ready_at) in id order, and the events still waiting. Floats are
+their bits. **Its layout changed on 2026-11-24 while staying version 1** (the per-node `owed`
+went, the cursor's entry index became a neighbour id with a skip list, and the stream's two
+words became the ember key; then, after the fourth review, the missed list and `cut_moved`
+followed the skip list): nothing has shipped, so no save of the earlier layout exists to read. On load: a
+tick past 2^62 is refused; every count against its cap and the bytes left before anything is
+allocated (`r.count`), the config by the same `validate` a file passes, ids strictly rising,
+materials in the table, every number in its range, a phase its material allows (only what can
+burn burns, only what can freeze is frozen), no `since` or event after the save's tick, a wait
+to catch only by an intact node and not after the save's tick, at most the burning limit
+burning, a cursor part-way through a query only on a burning node and at a cell of that node's
+query (`a_cursor_part_way_through_a_query_is_checked_on_load`; the neighbour id it resumes at
+may be any id), the two lists and `cut_moved` only with such a cursor, each list rising, of at most 1,024 ids, and no id on both, at most 64 named events a kind, nothing left over. On `52be4bf7` a hand-made
+save with `owed` at `u32::MAX` loaded and lit four soaked neighbours in two steps; the field is
+gone. A load saves to the same bytes, gives the same step report on the next tick (on
+`b4e2012f` it said `burning 0` until the next spread step) and continues to the same hash
+(tested 600 ticks past a save taken mid-fire; its first spread step makes the grid whole, and
+reports that in `grid_ops` where the live run does not). The fuzzing test cuts the section at
+every length, flips every bit (and runs 60 ticks after every seventh flip that loads), and
+makes 3,000 random edits with extreme values (stepping every edit that loads); and, aimed,
+writes the tick at `u64::MAX` and past 2^62 (refused), at 2^62 (loads and steps without
+wrapping), and the refusal count at `u64::MAX` (loads; a refused node leaves it there):
+nothing panics or hangs, and a count of `u32::MAX` is refused before allocation.
+
+**The hash** (`Elementa::hash`) covers the config's hash, tick rate, tick, ember key, the
+cursor's three parts, its two lists and `cut_moved`, `refused`, wind, ambient, every node's every field, and the waiting
+events. Tested: the same seed and inputs give the same hash at each of 10,000 ticks, twice, and
+with the nodes added in a batch, one at a time in reverse, and in interleaved batches; another
+seed differs; a grid kept up to date by merges gives the same hashes over 600 ticks as one made
+whole after a load.
+
+**For the engine's lane (stage 6).** What it calls, all in `specula_elementa`:
+
+- *Setting up.* `Config::parse(&text)` for `elements.json` (or `Config::default()`), then
+  `Elementa::new(config, tick_hz, seed)`. `config.tag(tag)` and `config.material(name)` map an
+  entity to a material index. `config.worst_case()` (with `tick_ops(acts, calls)`) and
+  `elementa.info()` (JSON, a few hundred bytes) for `elementa_info`.
+- *The change feed.* `add(NodeDesc::new(entity_id, material, centre, half))` (with
+  `.fuel(s)`, `.heat(h)`, `.wet(w)` from an `element` component), `add_many(&[...])` at a load
+  or a project start, `move_node(id, centre, half)` for an entity that moved, `remove(id)` for
+  one deleted. Errors are `ElementaError` (`code`, `message`, `details`; `to_json()`).
+  `pending_grid_ops()` says what the next spread step's grid update will cost, and
+  `moving_grid_ops(c)` what it costs with `c` nodes crossing cells between two steps (the rule
+  before a run, under "What moving things cost");
+  `grid_is_current()` whether there is one.
+- *The world.* `set_wind(Vec3)` in m/s (strength × 4) and `set_ambient(h)` whenever
+  `world_env` changes.
+- *Module ops.* `act(Act { kind: ActKind::Ignite | Chill | Wet, target: Target::Node(id) |
+  Target::Sphere { at, radius }, amount })` inside the tick that asks, as `Cx::push` is; the
+  answer's `ActReport` says how many it reached, its work, and whether it looked at every node
+  (`scanned`). `node(id)` answers `Cx::element(id)`.
+- *The tick.* `step()` once per tick, after physics and before the tick hash; it answers a
+  `StepReport` (for traces and `perf_frame`; `ops() + calls_ops` is the tick's cost). Then
+  `swap_events(&mut buf)` (or `take_events()`): `Events { list, unnamed }`, each
+  `Event { tick, kind, id, at, by }`, `kind.name()` is the module event's name
+  (`element.ignited`, ...) and `Event::to_json()` its data; tell the modules at the next tick.
+- *The hash.* `hash()` into the tick hash and the save header's subsystem hashes.
+- *The save.* `save_state(&mut ByteWriter)` and `Elementa::restore_state(&mut ByteReader)`
+  (or `save()` and `load(&bytes)` for a whole section), section version `SECTION_VERSION` (1).
+  A load replaces the whole state, its config included; the engine compares the saved config's
+  hash with the project's file and says so if they differ.
+- *The prediction.* `check(&Scenario)` on a clone, on a worker (`Engine::offload`); it never
+  reads the world. `check_bound(ticks, acts)` is the ceiling to say before it runs;
+  `MAX_CHECK_OPS` caps it whatever a caller asks.
+- *What the engine must decide:* how many moving things it tracks and at what cell (the costs
+  above), and **one fixed order for the change feed** (by entity id, say, the same in a live run,
+  a replay and a prediction): the initial population may come in any order below the node limit
+  (past it `add_many` keeps the lowest ids, `add` the first given), but within a tick the order
+  of moves matters when the cut node moves and near the list bound ("A cut query when the world
+  changes", above). A spread step's cost falls on every sixth tick at 60 Hz; whether the engine
+  spreads it over ticks is its decision.
+- *Avoiding the margin's doubled cost.* A world whose things sit on whole coordinates, with the
+  reach equal to the cell, puts every query box's sides on cell boundaries, and the margin then
+  takes in one more cell on each low side: unit cubes at whole coordinates, cell 1 m, reach 1 m,
+  look up 125 cells a query against 64 on `b2d675d4`, 1.93 times the work (the fifth reviewer's
+  `cost`; acts at whole coordinates 15 to 36% more work). The same world fed with every
+  coordinate offset by half a cell looks up 64
+  (`a_world_on_whole_coordinates_pays_for_the_margin_and_half_a_cell_of_offset_takes_it_away`):
+  the engine may add one fixed offset to every position and sphere it gives Elementa (the proof
+  holds for any coordinates within `MAX_COORD`, so the offset must keep them there, and the
+  same offset must be added to every act and taken from every event's `at`). A reach under the
+  cell by more than the margin does too (the same cubes at reach 0.9 m look up 27). Unit cubes at
+  a 2 m cell and reach 0.5 m, half-metre things at the defaults, and 1 m things on a 2 m lattice
+  at reach 1 cost what they did.
+- *What stage 6 must not assume* (the fifth reviewer's final list, each checked against the code
+  and the tests named):
+  - That a tight work limit only delays a fire. With the same nodes burning it never lights a
+    node sooner or at all; over a whole fire it can change what catches, either way
+    (`over_a_whole_fire_a_tight_budget_can_change_what_catches`).
+  - That a cut query reaches every neighbour in its pass. Its own node removed, put out or moved
+    out of its query's cells ends it, and so do more than 1,024 ids on either of its lists over
+    the pass (`whatever_ends_a_cut_pass_the_state_it_leaves_saves_and_loads`).
+  - That every neighbour is heated in every pass. A node that comes behind the cut while the pass
+    goes on misses that pass; once the cut node moves within its cells, nodes counted as given
+    can miss it too (`the_order_of_the_change_feed_matters_when_the_cut_node_moves`).
+  - That the order of the change feed does not matter. When the cut node moves, and past the
+    list bound, the same calls in another order give another world. Feed them in one fixed order.
+  - That embers reach every cell. None lands in a cell holding more nodes than the work limit
+    can look at; `crowded_cells()` and a prediction's `crowded_cells` say where.
+  - That counted operations are time, or that a spread step is a few milliseconds whenever nodes
+    move. At cell 0.25 m and the node cap a step with a grid update cost tenths of a second here,
+    up to a second with every node crossing cells; `moving_grid_ops` and `pending_grid_ops` say
+    the count before. Measure a spread step at the chosen limits on the reference device.
+  - That acts see a current grid. After an add, a remove or a move into other cells, an act looks
+    at every node until the next spread step (`ActReport::scanned`), so 64 acts in such a tick
+    cost up to 64 times the node count. What it reaches is the same either way; its cost is not.
+  - That a world on whole coordinates is cheap. Where a box grown by the reach lands on cell
+    boundaries, a query looks up about twice the cells (the item above says how to avoid it).
+  - That moves within a cell cost the cut lists nothing. They cost the grid nothing; within the
+    cut node's reach they can put a node on a list.
+  - That `add_many` is inside `tick_ops` (it is counted apart, `Elementa::add_many_ops`), or that
+    `take_events()` allocates nothing (it hands over the list; `swap_events` copies into the
+    caller's buffer and allocates nothing once warm).
+  - That the margin's proof survives a change to `box_gap`, to how cells are computed, to
+    `MAX_COORD`, `MAX_HALF` or the act radius limit. Any such change must redo it (the comment on
+    `grid::reach_box`), and `tests/boundaries.rs` must still pass.
+
+**Not done in stage 5, or unsure.** Insertion order changes nothing below the node limit; past
+it, single `add`s keep what came first, so an engine that adds in id order should use
+`add_many`. A burning node's heat to a node above it uses only the centres' direction, so a
+wide flat thing below a tall one leans less than it might. Burnt nodes stay tracked (counting
+against the node limit) until the engine removes them. The work limit's promise is for the
+same nodes burning only; over a whole fire it can change what catches (the `meet` test). A cut
+query ends early only by its own node, or past 1,024 ids on one of its two lists. An ember
+never lands in a cell more crowded than the work limit allows (said before a run). The
+grid update is linear in the grid's entries whenever anything crossed cells, not in what
+changed: a single node crossing a cell boundary costs a pass over every entry (the 1% rows of
+the table above are mostly that pass). Among nodes ready at the same tick and
+equally hot, which catch first under the burning limit is a fixed hash of id and tick: no
+spatial lean, but not chosen by anything physical either. Nothing here was run inside the
+engine.
 
 ## The look is the project's
 
