@@ -146,7 +146,7 @@ fn a_projects_words_hold_only_what_a_person_sees() {
     assert_eq!(words("a\u{0}{b}[c]<d>\"e\\f`g\n\nh"), "a bcdefg h");
     let long = words(&"word ".repeat(400));
     assert!(long.chars().count() <= MAX_ABOUT && long.ends_with("..."), "{long}");
-    let marked = words(&format!("{}", "e\u{301}\u{301}\u{301} ".repeat(200)));
+    let marked = words(&"e\u{301}\u{301}\u{301} ".repeat(200));
     assert!(marked.chars().count() <= MAX_ABOUT, "{}", marked.chars().count());
 }
 
