@@ -32,9 +32,9 @@ pub mod sound;
 pub mod table;
 
 pub use args::{ArgError, Args, Value};
-pub use compose::{compose, cost, BehaviourStart, ComposeError, Composite, Cost, Palette, Sound, SoundPart};
+pub use compose::{compose, cost, BehaviourStart, ComposeError, Composite, Cost, Gore, Palette, Sound, SoundPart, GORE_SET_CALL, GORE_UNSET};
 pub use project::ProjectEffect;
-pub use table::{aliases, args_of, entries, entry, families, find, nearest, Alias, Arg, Entry, Found, Kind, Parts, Role, Unit};
+pub use table::{aliases, args_of, entries, entry, families, find, gore_parts, nearest, Alias, Arg, Entry, Found, Kind, Parts, Role, Unit};
 
 /// Composes an entry by a word (a name or an alias) with arguments as JSON: the one call most
 /// callers need.

@@ -80,6 +80,13 @@ fn get(args: &Json) -> Result<Json, String> {
     let effects = crate::effectus::published();
     let palette = effects.as_ref().and_then(|f| f.palette.as_ref());
     let mut out = catalogue::describe(&found, &a, palette, full).map_err(|e| e.to_string())?;
+    // Blood or gore while the project has not chosen its gore setting: left out, and said in
+    // the engine's own fixed words with the call that sets it.
+    let gore = palette.map_or(fx::Gore::Unset, |p| p.gore);
+    if gore == fx::Gore::Unset && !fx::gore_parts(found.entry.name).is_empty() {
+        out.set("gore", Json::from(fx::GORE_UNSET));
+        out.set("gore_set", Json::from(fx::GORE_SET_CALL));
+    }
     out.set(
         "colours",
         Json::from(if palette.is_some() { "the project's palette (assets/style.json) where args give none: as the world composes it" } else { "the entry's own (no project palette)" }),

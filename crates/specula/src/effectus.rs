@@ -161,7 +161,7 @@ fn palette_of(files: &BTreeMap<String, ProjectFile>) -> Option<Palette> {
     if let Some((_, p)) = g.as_ref().filter(|(h, _)| *h == f.hash) {
         return p.clone();
     }
-    let p = Json::parse(&f.text).ok().map(|j| Palette::from_style(&j)).filter(|p| !p.colours.is_empty());
+    let p = Json::parse(&f.text).ok().map(|j| Palette::from_style(&j)).filter(|p| !p.colours.is_empty() || !p.roles.is_empty() || p.gore != fx::Gore::Unset);
     *g = Some((f.hash, p.clone()));
     p
 }
@@ -195,6 +195,17 @@ impl Effects {
             h.write_u64(s.hash);
         }
         Effects { revision, files: out, palette: palette_of(files), problems, fingerprint: h.finish() }
+    }
+
+    /// The project's gore setting (`style.json`'s `effects.gore`; unset without one).
+    pub fn gore(&self) -> fx::Gore {
+        self.palette.as_ref().map_or(fx::Gore::Unset, |p| p.gore)
+    }
+
+    /// The answer's lines while the gore setting is unset and `c` left blood or gore out:
+    /// the engine's fixed words and the one call that sets it.
+    pub fn gore_lines(c: &Composite) -> Option<[(&'static str, Json); 2]> {
+        c.gore_unset.then(|| [("gore", Json::from(fx::GORE_UNSET)), ("gore_set", Json::from(fx::GORE_SET_CALL))])
     }
 
     /// `slot`'s effects if they were read at `world`'s files' revision, else read again (and
@@ -608,6 +619,7 @@ mod tests {
         let mut lib = Library::default();
         lib.refresh(&w, 0);
         assert!(lib.effects().problems.is_empty(), "{:?}", lib.effects().problems);
+        assert_eq!(lib.effects().gore(), specula_effectus::Gore::On, "Sepulcra's gore is on (its style.json)");
         let plays = sepulcra_plays();
         assert!(plays.contains("fire") && plays.contains("dust_puff") && plays.len() >= 6, "{plays:?}");
         for name in &plays {
@@ -768,6 +780,39 @@ mod tests {
         assert_eq!(e.vfx.library.composing(), 0);
         e.build_effects(&view, t, false, &mut lights, false);
         assert!(e.vfx.capture.stats.drawn > 0, "drawn once it is back: {}", e.vfx.capture.to_json());
+    }
+
+    /// The project's gore setting is part of what a composition is made from (a change of it
+    /// re-composes), unset says so in the engine's fixed words with the call that sets it, and
+    /// the project's state is one line.
+    #[test]
+    fn the_gore_setting_is_the_projects_and_unset_is_said() {
+        let blood = r##"{"effectus": 1, "gore": ["blood"], "effect": {"emitters": [
+            {"name": "blood", "rate": 12, "lifetime": 0.5, "speed": 2, "size": 0.05, "color": "#c00000"},
+            {"name": "dust", "rate": 6, "lifetime": 0.8, "speed": 0.5, "size": 0.2, "color": "#9c937e"}]}}"##;
+        let with_style = |style: Option<&str>| {
+            let mut files = BTreeMap::new();
+            files.insert("assets/effects/hit.json".to_string(), file(blood));
+            if let Some(t) = style {
+                files.insert(STYLE.to_string(), ProjectFile::new(FileKind::Style, Arc::from(t), 1, Arc::from("t")));
+            }
+            Effects::read(&files, None)
+        };
+        let unset = with_style(None);
+        let on = with_style(Some(r#"{"effects": {"gore": "on"}}"#));
+        let off = with_style(Some(r#"{"effects": {"gore": "off"}}"#));
+        assert_ne!(on.fingerprint, off.fingerprint, "a change of the setting re-composes");
+        assert_eq!(unset.gore().line(), format!("gore: unset. {}", specula_effectus::GORE_UNSET));
+        assert_eq!(on.gore().line(), "gore: on");
+        let (e, c) = compose_now("hit", None, &unset).unwrap();
+        assert_eq!(e.emitters.len(), 1);
+        let lines = Effects::gore_lines(&c).expect("unset is said");
+        assert_eq!(lines[0].1.as_str(), Some(specula_effectus::GORE_UNSET));
+        assert!(lines[1].1.as_str().is_some_and(|s| s.contains("project_patch") && s.contains("effects.gore")));
+        let (e, c) = compose_now("hit", None, &on).unwrap();
+        assert!(e.emitters.iter().any(|m| m.name == "blood") && Effects::gore_lines(&c).is_none());
+        let (e, _) = compose_now("hit", None, &off).unwrap();
+        assert!(e.emitters.iter().all(|m| m.name != "blood"));
     }
 
     /// Effects are presentation: a world playing every entry (with and without arguments, a

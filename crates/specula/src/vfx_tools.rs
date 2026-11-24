@@ -77,21 +77,27 @@ pub(crate) fn on_caller(command: &crate::tools::Command) -> Option<Json> {
     };
     // A name the project or the table does not hold (a world effect, or none) is the engine's.
     crate::effectus::check(&spec.effect, spec.args.as_ref(), &fx, |_| false).ok()?;
-    let (effect, _) = warm(&spec.effect, spec.args.as_ref()).ok()?;
+    let (effect, composite) = warm(&spec.effect, spec.args.as_ref()).ok()?;
     let params = Params { seed: 0, ..spec.params };
-    let over = check::check(&effect, &params, &Limits::default(), None).into_iter().find(|c| c.check == "overdraw" && !c.ok)?;
-    Some(Json::obj([
-        ("check", Json::from("overdraw")),
-        ("fill_screens", round(over.value, 2)),
-        ("limit", round(over.limit, 2)),
-        (
+    let mut note = Json::obj(Vec::<(&str, Json)>::new());
+    if let Some(over) = check::check(&effect, &params, &Limits::default(), None).into_iter().find(|c| c.check == "overdraw" && !c.ok) {
+        note.set("check", Json::from("overdraw"));
+        note.set("fill_screens", round(over.value, 2));
+        note.set("limit", round(over.limit, 2));
+        note.set(
             "note",
             Json::from(format!(
                 "accepted and drawn, but about {:.1} screens of particle pixels at 8 m is past vfx_check's overdraw error ({:.1}): the frame's fill cap thins its particles; a smaller size or rate looks as meant",
                 over.value, over.limit
             )),
-        ),
-    ]))
+        );
+    }
+    // The project has not chosen its gore setting: the engine's fixed words, never a question
+    // of its own to a person (the agent asks the project's owner, or goes on with the safe form).
+    for (k, v) in crate::effectus::Effects::gore_lines(&composite).into_iter().flatten() {
+        note.set(k, v);
+    }
+    note.as_object().is_some_and(|o| !o.is_empty()).then_some(note)
 }
 
 /// An answer with [`on_caller`]'s note added as `effect_note` (an answer that is not a JSON
@@ -638,6 +644,10 @@ impl Engine {
     }
 
     fn vfx_check(&self, subject: Subject, params: Option<Params>, palette: &[[f32; 3]]) -> ToolOutput {
+        let gore = match &subject {
+            Subject::Name(n, a) => self.vfx.library.compose(n, a.as_ref()).ok().and_then(|(_, c)| crate::effectus::Effects::gore_lines(&c)),
+            _ => None,
+        };
         let (effect, params, name) = match self.subject(subject, params) {
             Ok(s) => s,
             Err(e) => return e,
@@ -657,6 +667,10 @@ impl Engine {
             ("passed", Json::Arr(passed)),
             ("summary", summary(&name, &effect, "")),
         ]);
+        let mut out = out;
+        for (k, v) in gore.into_iter().flatten() {
+            out.set(k, v);
+        }
         ToolOutput::text(out.to_string())
     }
 
@@ -685,6 +699,8 @@ impl Engine {
                     ("files", Json::from(fx.files.len())),
                     ("problems", Json::arr(fx.problems.iter().take(16).map(crate::effectus::Problem::to_json))),
                     ("problems_total", Json::from(fx.problems.len())),
+                    // The project's gore setting, one line (unset: the engine's fixed words).
+                    ("gore", Json::from(fx.gore().line())),
                 ])
             }),
             ("entities", Json::obj([("vfx", Json::from(vfx)), ("decal", Json::from(decals))])),
@@ -832,16 +848,16 @@ impl Engine {
         }
         let mut lights = Vec::new();
         if let (Some(l), true) = (&effect.light, params.light) {
-            let level = l.level(t, seed);
-            // As in the world: an effect's light is out once its last particle is gone (a loop
-            // given a duration ends).
-            if level > 0.0 && !effect.finished_after().is_some_and(|f| t > f64::from(f)) {
+            // As in the world: an effect's light dies down with its particles and is out once
+            // the last is gone (a loop given a duration ends).
+            let level = crate::vfx::light_level(&effect, l, t, seed);
+            if level > 0.0 {
                 let tint = params.tint;
                 lights.push(specula_gpu::PointLight {
                     position: [p.x + l.offset[0], p.y + l.offset[1], p.z + l.offset[2]],
                     color: [l.color[0] * tint[0], l.color[1] * tint[1], l.color[2] * tint[2]],
                     intensity: l.intensity * level * params.intensity,
-                    range: l.range,
+                    range: l.range * params.size,
                 });
             }
         }

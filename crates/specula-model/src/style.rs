@@ -86,7 +86,18 @@ impl Style {
                         style.materials.insert(name.clone(), parse_material(&path, m)?);
                     }
                 }
-                other => return Err(RecipeError::new(other, ErrorCode::UnknownField, "style accepts style, description, proposals, palette, materials")),
+                // The library of effects' section (specula-effectus reads it: which palette colour
+                // a family's role takes, and the project's gore setting); models don't use it.
+                "effects" => {
+                    let o = v.as_object().ok_or_else(|| style_err("effects", "must be an object: {family: {role: palette colour}, gore: \"on\" | \"off\" | \"#rrggbb\"}"))?;
+                    if let Some((_, g)) = o.iter().find(|(k, _)| k == "gore") {
+                        let ok = g.is_null() || g.as_str().is_some_and(|s| s == "on" || s == "off" || parse_hex(s).is_some());
+                        if !ok {
+                            return Err(style_err("effects.gore", "is \"on\", \"off\" or a colour \"#rrggbb\" (blood recoloured): the project owner's choice"));
+                        }
+                    }
+                }
+                other => return Err(RecipeError::new(other, ErrorCode::UnknownField, "style accepts style, description, proposals, palette, materials, effects")),
             }
         }
         Ok(style)

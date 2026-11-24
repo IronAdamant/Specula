@@ -229,7 +229,7 @@ fn sepulcras_palette_leaves_its_fire_as_it_was() {
         assert_eq!(c.effect.to_json().to_string(), effect.to_json().to_string(), "{name}");
     }
     // A palette that differs gives the entry its colour; a call's colour wins over it.
-    let green = Palette { colours: vec![("fire_flame".into(), [0.2, 0.9, 0.3])], roles: vec![] };
+    let green = Palette { colours: vec![("fire_flame".into(), [0.2, 0.9, 0.3])], roles: vec![], ..Palette::default() };
     let fire = find("fire").unwrap();
     let c = compose(&fire, &Args::defaults(&fire), Some(&green)).unwrap();
     assert!(c.effect.to_json().to_string().contains("#33e64d"), "{}", c.effect.to_json());
@@ -237,7 +237,7 @@ fn sepulcras_palette_leaves_its_fire_as_it_was() {
     let c = compose(&fire, &a, Some(&green)).unwrap();
     assert!(c.effect.to_json().to_string().contains("#0000ff") && !c.effect.to_json().to_string().contains("#33e64d"));
     // The effects section maps a role to a palette colour of another name.
-    let mapped = Palette { colours: vec![("rune_glow".into(), [0.2, 0.9, 0.3])], roles: vec![("fire".into(), "flame".into(), "rune_glow".into())] };
+    let mapped = Palette { colours: vec![("rune_glow".into(), [0.2, 0.9, 0.3])], roles: vec![("fire".into(), "flame".into(), "rune_glow".into())], ..Palette::default() };
     let c = compose(&fire, &Args::defaults(&fire), Some(&mapped)).unwrap();
     assert!(c.effect.to_json().to_string().contains("#33e64d"));
 }
@@ -435,3 +435,96 @@ fn project_files_keep_an_entry_or_a_whole_effect() {
     assert!(e.message.contains("fire"));
 }
 
+
+fn with_gore(g: crate::Gore) -> Palette {
+    Palette { gore: g, ..Palette::default() }
+}
+
+/// Gore is the project owner's choice: off (and unset) is complete. Over the whole table and
+/// every alias, at the defaults and at every corner of the arguments: no part marked as blood or
+/// gore is composed, no decal so marked, and unset says why in the engine's own words; on keeps
+/// every marked part (so a name in the list that is no part of the entry fails here).
+#[test]
+fn gore_off_and_unset_leave_out_every_marked_part_of_every_entry() {
+    for (name, parts) in crate::entries::GORE {
+        let e = crate::table::entry(name).unwrap_or_else(|| panic!("the gore list names '{name}', an entry"));
+        let on = compose(&found(e), &Args::defaults(&found(e)), Some(&with_gore(crate::Gore::On))).unwrap();
+        for p in *parts {
+            assert!(*p == "decal" && on.decal.is_some() || on.effect.emitters.iter().any(|m| m.name == *p), "{name}: '{p}' is a part of it");
+        }
+    }
+    let mut checked = 0;
+    for e in entries() {
+        let parts = crate::table::gore_parts(e.name);
+        let mut sets = corners(e);
+        sets.push(Args::defaults(&found(e)));
+        for args in &sets {
+            for g in [crate::Gore::Off, crate::Gore::Unset] {
+                let c = compose(&found(e), args, Some(&with_gore(g))).unwrap();
+                assert!(c.effect.emitters.iter().all(|m| !parts.contains(&m.name.as_str())), "{}: gore shown when {g:?}", e.name);
+                assert!(!(parts.contains(&"decal") && c.decal.is_some()), "{}: a gore decal when {g:?}", e.name);
+                assert_eq!(c.gore_unset, g == crate::Gore::Unset && !parts.is_empty(), "{}", e.name);
+                assert_eq!(c.notes.iter().any(|n| n == crate::GORE_UNSET), c.gore_unset, "{}", e.name);
+                checked += 1;
+            }
+        }
+    }
+    for a in aliases() {
+        let f = find(a.name).unwrap();
+        let c = compose(&f, &Args::defaults(&f), Some(&with_gore(crate::Gore::Off))).unwrap();
+        let parts = crate::table::gore_parts(f.entry.name);
+        assert!(c.effect.emitters.iter().all(|m| !parts.contains(&m.name.as_str())), "{}", a.name);
+    }
+    assert!(checked > 0);
+}
+
+/// A project's own whole effect marks its blood (`"gore": [..]`): off and unset leave it out
+/// (unset says so), on keeps it, recoloured gives it the project's colour at its own
+/// brightness; an effect that is all blood shows nothing when off.
+#[test]
+fn a_project_effect_files_blood_follows_the_gore_setting() {
+    let file = |gore: &str| {
+        Json::parse(&format!(
+            r##"{{"effectus": 1, "gore": {gore}, "effect": {{"emitters": [
+                {{"name": "blood", "rate": 12, "lifetime": 0.5, "speed": 2, "size": 0.05, "color": [[0, "#c00000"], [1, "#600000"]], "alpha": [[0, 1], [1, 0]]}},
+                {{"name": "dust", "rate": 6, "lifetime": 0.8, "speed": 0.5, "size": 0.2, "color": "#9c937e", "alpha": [[0, 0.6], [1, 0]]}}]}}}}"##
+        ))
+        .unwrap()
+    };
+    let pe = ProjectEffect::parse(&file(r#"["blood"]"#)).unwrap();
+    let names = |g: crate::Gore| {
+        let c = pe.compose(None, Some(&with_gore(g))).unwrap();
+        (c.effect.emitters.iter().map(|m| m.name.clone()).collect::<Vec<_>>(), c)
+    };
+    let (off, c) = names(crate::Gore::Off);
+    assert_eq!(off, vec!["dust".to_owned()]);
+    assert!(!c.gore_unset && !c.effect.to_json().to_string().contains("c00000"));
+    let (unset, c) = names(crate::Gore::Unset);
+    assert_eq!(unset, vec!["dust".to_owned()]);
+    assert!(c.gore_unset && c.notes.iter().any(|n| n == crate::GORE_UNSET));
+    let (none, c) = (names(crate::Gore::Unset).0, pe.compose(None, None).unwrap());
+    assert_eq!(none, vec!["dust".to_owned()], "no palette is unset");
+    assert!(c.gore_unset);
+    assert_eq!(names(crate::Gore::On).0, vec!["blood".to_owned(), "dust".to_owned()]);
+    let (_, c) = names(crate::Gore::Recoloured([0.2, 0.3, 1.0]));
+    let blood = c.effect.emitters.iter().find(|m| m.name == "blood").unwrap();
+    let j = blood.to_json().to_string();
+    assert!(!j.contains("c00000") && !j.contains("600000"), "recoloured: {j}");
+    assert!(c.effect.emitters.iter().find(|m| m.name == "dust").unwrap().to_json().to_string().contains("9c937e"), "the dust keeps its colour");
+    // All blood, off: nothing shows.
+    let all = ProjectEffect::parse(&file(r#"["blood", "dust"]"#)).unwrap();
+    let c = all.compose(None, Some(&with_gore(crate::Gore::Off))).unwrap();
+    assert_eq!(c.effect.emitters.len(), 1);
+    let m = &c.effect.emitters[0];
+    assert!(m.name != "blood" && m.emissive == 0.0 && c.effect.peak() < 1.0, "nothing shows: {}", c.effect.to_json());
+    assert!(m.alpha.to_json().to_string().contains('0') && !m.alpha.to_json().to_string().contains('1'), "invisible: {}", m.alpha.to_json());
+    // The list names the effect's own emitters, and only a whole effect has one.
+    assert!(ProjectEffect::parse(&file(r#"["guts"]"#)).is_err());
+    assert!(ProjectEffect::parse(&Json::parse(r#"{"effectus": 1, "from": "fire", "gore": ["flames"]}"#).unwrap()).is_err());
+    // The setting from a style: on, off, a colour; anything else is unset (and refused by the style's own check).
+    for (v, g) in [(r#""on""#, crate::Gore::On), (r#""off""#, crate::Gore::Off), (r##""#3050ff""##, crate::Gore::Recoloured(crate::args::hex("#3050ff").unwrap())), ("7", crate::Gore::Unset)] {
+        let s = Json::parse(&format!(r#"{{"effects": {{"gore": {v}}}}}"#)).unwrap();
+        assert_eq!(Palette::from_style(&s).gore, g, "{v}");
+    }
+    assert_eq!(Palette::from_style(&Json::parse("{}").unwrap()).gore, crate::Gore::Unset, "unset in a new project");
+}

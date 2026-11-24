@@ -337,6 +337,23 @@ above, this one is what is built:
 - Text from a file reaches an agent only under its own field (`project_says`, in refusals and in
   `vfx_info`'s `project_effects.problems`): at most 200 characters, control characters dropped, a
   quoted word at most 32; never inside the engine's sentence.
+- **Gore is the project owner's choice** (the owner, 2026-11-24): `assets/style.json`'s
+  `"effects": {"gore": "on" | "off" | "#rrggbb"}` (recoloured), **unset in a new project**. The
+  style is where it lives because every project has one under its assets (a hosted game such as
+  Sepulcra has no game file), the effects already read their colours from it, and a change of
+  it re-composes (it is part of what a composition is made from) while, like colour, it is never
+  hashed. An entry marks its blood and gore parts (`specula-effectus`'s `entries::GORE`: emitter
+  names, and `"decal"`; a whole project effect lists its own, `"gore": [..]`); `off` leaves them
+  out, recoloured gives them the colour at their own brightness, and **unset leaves them out and
+  the answer (`world_spawn`'s `effect_note`, `effectus_get`, `vfx_check`) says, in the engine's
+  fixed words, that the project has not chosen and its owner should be asked, with the one call
+  that sets it** (`gore`, `gore_set`); `vfx_info`'s `project_effects.gore` is the one line of
+  the project's state. The engine never asks a person and never blocks. A test holds off over
+  the whole table and every alias, at the defaults and every corner, and over a project file
+  with a blood part. Sepulcra's is on. **Not wired yet:** a player's own choice in its place at
+  run time would come from the project shell's saved player settings (a game file's setting
+  named `gore`, `crate::shell`'s `Settings`) through a `Game` method read by the effect
+  library's refresh, overriding the style's value before the fingerprint.
 - A component plays the composition's particles, light and decal (the scorch lies level under
   the effect's origin, from its start); its sound plays with a cue (stage 1c, not built). The
   instance's seed is its params' seed mixed with its own `seed` argument (or a project file's);

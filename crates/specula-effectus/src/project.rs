@@ -9,7 +9,7 @@
 //! `from` names an entry of the table (or an alias), never another file: there are no chains.
 
 use crate::args::Args;
-use crate::compose::{compose, ComposeError, Composite, Palette, Sound, SoundPart};
+use crate::compose::{compose, ComposeError, Composite, Gore, Palette, Sound, SoundPart, GORE_UNSET};
 use crate::table::{find, Found, Kind};
 use specula_core::Json;
 use specula_scintilla::Effect;
@@ -18,14 +18,17 @@ use specula_scintilla::Effect;
 pub const VERSION: u64 = 1;
 /// Characters of a project sound's name.
 pub const MAX_SOUND_NAME: usize = 64;
+/// Emitters a whole effect file may mark as blood or gore.
+pub const MAX_GORE_PARTS: usize = 8;
 
 /// A project effect file, read.
 #[derive(Clone, Debug)]
 pub enum ProjectEffect {
     /// An entry with its numbers (and a project sound in place of the generated one).
     From { found: Found, args: Json, sound: Option<String> },
-    /// A whole effect.
-    Whole(Box<Effect>),
+    /// A whole effect, and the names of its emitters that are blood or gore (the file's
+    /// `"gore": [..]`: left out or recoloured by the project's gore setting, as an entry's are).
+    Whole(Box<Effect>, Vec<String>),
 }
 
 /// Characters of a file's own word quoted in a message (a key, a name): the rest is cut, and
@@ -51,8 +54,8 @@ impl ProjectEffect {
     pub fn parse(v: &Json) -> Result<ProjectEffect, ComposeError> {
         let o = v.as_object().ok_or_else(|| err("", "an effect file is an object: {\"effectus\": 1, \"from\": NAME, \"args\": {...}} or {\"effectus\": 1, \"effect\": {...}}"))?;
         for (k, _) in o {
-            if !["effectus", "from", "args", "sound", "effect", "notes"].contains(&k.as_str()) {
-                return Err(err("", format!("unknown key '{}' (an effect file takes effectus, from, args, sound, notes, or effectus and effect)", words(k))));
+            if !["effectus", "from", "args", "sound", "effect", "gore", "notes"].contains(&k.as_str()) {
+                return Err(err("", format!("unknown key '{}' (an effect file takes effectus, from, args, sound, notes, or effectus, effect and gore)", words(k))));
             }
         }
         if v.get("effectus").and_then(Json::as_u64) != Some(VERSION) {
@@ -69,8 +72,18 @@ impl ProjectEffect {
                 if v.get("args").is_some() || v.get("sound").is_some() {
                     return Err(err("args", "a whole effect takes no 'args' or 'sound' (those are an entry's: use 'from')"));
                 }
-                Effect::parse(e).map(|e| ProjectEffect::Whole(Box::new(e))).map_err(|e| ComposeError { code: e.code.to_owned(), field: format!("effect.{}", e.field), message: e.message })
+                let effect = Effect::parse(e).map_err(|e| ComposeError { code: e.code.to_owned(), field: format!("effect.{}", e.field), message: e.message })?;
+                let mut gore = Vec::new();
+                if let Some(g) = v.get("gore").filter(|g| !g.is_null()) {
+                    let list = g.as_array().filter(|a| a.len() <= MAX_GORE_PARTS).ok_or_else(|| err("gore", format!("'gore' lists the effect's emitters that are blood or gore, by name: at most {MAX_GORE_PARTS}")))?;
+                    for n in list {
+                        let n = n.as_str().filter(|n| effect.emitters.iter().any(|m| m.name == *n)).ok_or_else(|| err("gore", "each name in 'gore' is one of the effect's emitters (by its name)"))?;
+                        gore.push(n.to_owned());
+                    }
+                }
+                Ok(ProjectEffect::Whole(Box::new(effect), gore))
             }
+            (Some(_), None) if v.get("gore").is_some() => Err(err("gore", "'gore' marks a whole effect's emitters; an entry's blood and gore are the entry's own")),
             (Some(f), None) => {
                 let name = f.as_str().ok_or_else(|| err("from", "'from' is an entry's name (effectus_list names them)"))?;
                 let found = find(name).map_err(|near| {
@@ -97,7 +110,7 @@ impl ProjectEffect {
     /// needs to know (a whole effect takes none; an entry's are its names, units and ranges).
     pub fn check_args(&self, over: Option<&Json>) -> Result<(), ComposeError> {
         match self {
-            ProjectEffect::Whole(_) => match over.and_then(Json::as_object) {
+            ProjectEffect::Whole(..) => match over.and_then(Json::as_object) {
                 Some(o) if !o.is_empty() => Err(err("args", "this project effect is a whole effect: it takes no args")),
                 _ => Ok(()),
             },
@@ -116,21 +129,34 @@ impl ProjectEffect {
     /// Composes the file's effect, a component's `args` (if any) over the file's.
     pub fn compose(&self, over: Option<&Json>, palette: Option<&Palette>) -> Result<Composite, ComposeError> {
         match self {
-            ProjectEffect::Whole(e) => {
+            ProjectEffect::Whole(e, gore_parts) => {
                 if over.is_some_and(|o| o.as_object().is_some_and(|o| !o.is_empty())) {
                     return Err(err("args", "this project effect is a whole effect: it takes no args"));
                 }
+                // Its blood and gore as the project chose (unset: left out, and the answer says so).
+                let gore = palette.map_or(Gore::Unset, |p| p.gore);
+                let (effect, gore_unset, notes) = if gore_parts.is_empty() || gore == Gore::On {
+                    ((**e).clone(), false, Vec::new())
+                } else {
+                    let parts: Vec<&str> = gore_parts.iter().map(String::as_str).collect();
+                    let mut j = e.to_json();
+                    crate::edit::gore(&mut j, &parts, gore);
+                    let effect = Effect::parse(&j).map_err(|x| ComposeError { code: x.code.to_owned(), field: format!("gore.{}", x.field), message: format!("with the project's gore setting ({}): {}", gore.line(), x.message) })?;
+                    let unset = gore == Gore::Unset;
+                    (effect, unset, if unset { vec![GORE_UNSET.to_owned()] } else { Vec::new() })
+                };
                 Ok(Composite {
                     name: "(project effect)",
                     entry: "(project effect)",
-                    kind: if e.finished_after().is_some() { Kind::Oneshot } else { Kind::Loop },
-                    effect: (**e).clone(),
+                    kind: if effect.finished_after().is_some() { Kind::Oneshot } else { Kind::Loop },
+                    effect,
                     decal: None,
                     sound: None,
                     shake: None,
                     behaviour: None,
                     seed: 0,
-                    notes: Vec::new(),
+                    gore_unset,
+                    notes,
                 })
             }
             ProjectEffect::From { found, args, sound } => {

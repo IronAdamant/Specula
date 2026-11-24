@@ -29,6 +29,13 @@ pub(crate) const ALIASES: &[Alias] = &[
     Alias { name: "hit", of: "impact", sets: &[] },
 ];
 
+/// Which parts of an entry are blood or gore, by entry: its emitters by name, and `"decal"` for
+/// its decal. The project's gore setting leaves them out (`off`, and unset), recolours them
+/// (recoloured) or keeps them (`on`); every other part plays whatever the setting
+/// (docs/design/EFFECTUS.md, "Gore is the project owner's choice"). An entry with blood (a
+/// `blood_hit`) adds its row here; a test holds every name to a part the entry has.
+pub(crate) const GORE: &[(&str, &[&str])] = &[];
+
 /// A built-in effect's JSON exactly as Scintilla's library holds it (the old built-ins compose
 /// from it, so at their defaults they are what they were).
 pub(crate) fn builtin(name: &str) -> Json {
