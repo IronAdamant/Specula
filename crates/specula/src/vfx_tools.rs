@@ -850,7 +850,7 @@ impl Engine {
         if let (Some(l), true) = (&effect.light, params.light) {
             // As in the world: an effect's light dies down with its particles and is out once
             // the last is gone (a loop given a duration ends).
-            let level = crate::vfx::light_level(&effect, l, t, seed);
+            let level = crate::vfx::light_level(effect, l, t, seed);
             if level > 0.0 {
                 let tint = params.tint;
                 lights.push(specula_gpu::PointLight {
