@@ -8,10 +8,13 @@ use specula_core::dmath;
 
 /// Built-in particle textures.
 /// `flames`, `puff`, `streak` and `chunk` are the library of effects' (specula-effectus): a
-/// flame of several tongues, a billow of smoke over its life, a spark's streak, a broken stone.
-pub const PARTICLE_NAMES: &[&str] = &["soft", "spark", "smoke", "flame", "ring", "rune", "dust", "flames", "puff", "streak", "chunk"];
-/// Built-in decal textures (`cracks_normal` is a tangent-space normal map).
-pub const DECAL_NAMES: &[&str] = &["scorch", "rune_circle", "cracks", "cracks_normal", "soft"];
+/// flame of several tongues, a billow of smoke over its life, a spark's streak, a broken stone;
+/// light seen through a lens (`glare`), a drop of liquid in flight (`drop`) and a broad sheet of
+/// flame over its life (`blaze`).
+pub const PARTICLE_NAMES: &[&str] = &["soft", "spark", "smoke", "flame", "ring", "rune", "dust", "flames", "puff", "streak", "chunk", "glare", "drop", "blaze"];
+/// Built-in decal textures (`cracks_normal` is a tangent-space normal map). `burn` and `splatter`
+/// are atlases of four variants (2 × 2: an effect picks one by `uv`, and may mirror it).
+pub const DECAL_NAMES: &[&str] = &["scorch", "rune_circle", "cracks", "cracks_normal", "soft", "burn", "splatter"];
 
 /// An RGBA8 image (straight alpha), top row first.
 #[derive(Clone, Debug, PartialEq)]
@@ -91,6 +94,11 @@ pub fn builtin(name: &str) -> Option<Image> {
         "puff" => sheet(96, 4, puff),
         "streak" => single(64, streak),
         "chunk" => single(64, chunk),
+        "glare" => single(128, glare),
+        "drop" => single(64, drop),
+        "blaze" => sheet(96, 4, blaze),
+        "burn" => sheet(256, 2, burn),
+        "splatter" => sheet(256, 2, splatter),
         "scorch" => single(256, |x, y| {
             // Dark soot, noisy at the rim; meant for the multiply mode (white = untouched).
             let r = radius(x, y);
@@ -221,6 +229,159 @@ fn chunk(x: f32, y: f32) -> [f32; 4] {
     let inside = smooth(edge, edge - 0.08, r);
     let shade = 0.55 + 0.45 * (0.5 - 0.7 * py + 0.3 * px).clamp(0.0, 1.0) + 0.1 * (fbm([x * 9.0, y * 9.0, 4.4], 83) - 0.5);
     [shade, shade, shade, inside]
+}
+
+/// Light seen through a lens: a small core that saturates and a glow falling off as 1/r^2 around
+/// it, nothing with an edge.
+fn glare(x: f32, y: f32) -> [f32; 4] {
+    let (px, py) = (x - 0.5, y - 0.5);
+    let r = 2.0 * (px * px + py * py).sqrt();
+    let core = dmath::exp(-(r / 0.07) * (r / 0.07));
+    let halo = 1.0 / (1.0 + (r / 0.09) * (r / 0.09));
+    let w = (1.0 - r * r).max(0.0);
+    [1.0, 1.0, 1.0, (core + 0.6 * halo * w * w).min(1.0)]
+}
+
+/// A burn on the ground, variant `v` of 4 (multiply: white is untouched): darkest at the centre
+/// but never black, a char gradient outward, rays thrown out from the centre, a broken edge,
+/// soot specks beyond it.
+fn burn(x: f32, y: f32, v: u32) -> [f32; 4] {
+    let vf = v as f32 * 7.31;
+    let (cx, cy) = (0.5 + 0.04 * (unit_hash(v, 1) - 0.5), 0.5 + 0.04 * (unit_hash(v, 2) - 0.5));
+    let (px, py) = (x - cx, y - cy);
+    let r = 2.0 * (px * px + py * py).sqrt();
+    let (c, s) = if r > 1e-5 { (2.0 * px / r, 2.0 * py / r) } else { (1.0, 0.0) };
+    let n1 = fbm([c * 1.4 + vf, s * 1.4, 0.3], 101);
+    let fine = fbm([x * 16.0 + vf, y * 16.0, 1.1], 107);
+    let edge = 0.58 + 0.28 * (n1 - 0.5) + 0.16 * (fine - 0.5);
+    let mottle = fbm([x * 9.0 + vf, y * 9.0, 2.9], 109);
+    let inside = smooth(edge + 0.02, edge - 0.06, r) * (1.0 - 0.6 * smooth(0.45, 0.75, fine) * smooth(edge - 0.25, edge, r));
+    // Rays: thin spokes of soot thrown out past the edge, of their own lengths.
+    let nr = fbm([c * 11.0 + vf, s * 11.0, 4.7], 103);
+    let ray = smooth(0.55, 0.72, nr);
+    let ray_len = edge + 0.36 * smooth(0.5, 0.9, fbm([c * 3.0 + vf, s * 3.0, 6.1], 113));
+    let ray_a = 0.85 * ray * smooth(ray_len, ray_len - 0.3, r) * smooth(0.15, 0.35, r);
+    // Soot specks beyond the edge: one dot in some cells, fewer farther out.
+    let g = 40.0;
+    let (gx, gy) = (dmath::floor(x * g), dmath::floor(y * g));
+    let (ix, iy) = (gx as u32, gy as u32);
+    let h = |k: u32| (hash3(ix.wrapping_add(v * 131), iy, k) & 0xffff) as f32 / 65535.0;
+    let (sx0, sy0) = ((gx + 0.2 + 0.6 * h(1)) / g, (gy + 0.2 + 0.6 * h(2)) / g);
+    let (dx, dy) = (sx0 - cx, sy0 - cy);
+    let dr = 2.0 * (dx * dx + dy * dy).sqrt();
+    let clump = fbm([c * 4.0 + vf, s * 4.0, 8.3], 117);
+    let p = 0.75 * smooth(0.98, 0.6, dr) * smooth(edge - 0.1, edge + 0.08, dr) * smooth(0.3, 0.65, clump);
+    let (sx, sy) = ((x - sx0) * g, (y - sy0) * g);
+    let sr = 0.12 + 0.2 * h(3);
+    let speck = if h(4) < p { smooth(sr, sr * 0.6, (sx * sx + sy * sy).sqrt()) } else { 0.0 };
+    let ai = inside * (0.8 + 0.2 * mottle);
+    let ar = ray_a;
+    let asp = 0.8 * speck;
+    let t = (r / edge.max(0.05)).min(1.0);
+    let tone_in = 0.17 + 0.5 * dmath::pow(t, 1.4) + 0.14 * (mottle - 0.5);
+    let tone_ray = 0.3 + 0.35 * (r / ray_len.max(0.05)).min(1.0);
+    let tone_sp = 0.3;
+    let sum = (ai + ar + asp).max(1e-4);
+    let tone = (tone_in * ai + tone_ray * ar + tone_sp * asp) / sum;
+    let a = (ai + ar + asp).min(1.0) * smooth(1.0, 0.92, r);
+    [tone, tone * 0.9, tone * 0.8, a]
+}
+
+/// Blood thrown along +y (the image's rows: the decal's +Z, the blow's direction), variant `v`
+/// of 4: a stain where most landed, drops flung ahead stretched along their flight with a point
+/// at their front, fine spatter between. Luminance is thickness (a thick stain is darker).
+fn splatter(x: f32, y: f32, v: u32) -> [f32; 4] {
+    let vf = v as f32 * 5.17;
+    // The hit is the image's centre; blood lands ahead of it (+y): the stain a little ahead,
+    // the drops farther.
+    let (ox, oy) = (0.5, 0.6);
+    let (px, py) = (x - ox, y - oy);
+    let ang = dmath::atan2(py, px);
+    let wob = fbm([dmath::cos(ang) * 2.0 + vf, dmath::sin(ang) * 2.0, 0.7], 151);
+    let e = ((px / 0.07) * (px / 0.07) + (py / 0.09) * (py / 0.09)).sqrt();
+    let lobes = fbm([dmath::cos(ang) * 5.0 + vf, dmath::sin(ang) * 5.0, 2.3], 153);
+    let rim = 1.0 + 0.6 * (wob - 0.5) + 0.45 * smooth(0.55, 0.8, lobes);
+    let main = smooth(rim, rim - 0.08, e);
+    let mut a = main;
+    let mut thick = main * 0.6;
+    for i in 0..34u32 {
+        let h = |k: u32| unit_hash(i + 97 * v, k);
+        let d = 0.05 + 0.32 * dmath::pow(h(1), 0.8);
+        let side = (h(2) - 0.5) * (0.15 + 1.4 * d);
+        let (dx, dy) = (side, d);
+        let len = (dx * dx + dy * dy).sqrt().max(1e-4);
+        let (ux, uy) = (dx / len, dy / len);
+        let (cx, cy) = (ox + dx, oy + dy);
+        let sz = 0.005 + 0.022 * (1.0 - 2.0 * d).max(0.1) * h(3);
+        let el = 1.0 + 6.0 * d * h(4);
+        let (qx, qy) = (x - cx, y - cy);
+        let along = qx * ux + qy * uy;
+        let across = -qx * uy + qy * ux;
+        let body = ((along / (sz * el)) * (along / (sz * el)) + (across / sz) * (across / sz)).sqrt();
+        let tl = sz * el * 1.6;
+        let tf = ((along - sz * el * 0.5) / tl).clamp(0.0, 1.0);
+        let tw = sz * 0.35 * (1.0 - tf);
+        let tail = if along > 0.0 && along < sz * el + tl { smooth(tw, tw * 0.5, across.abs()) * smooth(1.0, 0.8, tf) } else { 0.0 };
+        let da = smooth(1.0, 0.8, body).max(tail);
+        a = a.max(da);
+        thick = thick.max(da * (0.45 + 0.3 * h(5)));
+    }
+    let g = 48.0;
+    let (gx, gy) = (dmath::floor(x * g), dmath::floor(y * g));
+    let h = |k: u32| (hash3(gx as u32 + v * 61, gy as u32, k) & 0xffff) as f32 / 65535.0;
+    let (sx, sy) = ((gx + 0.5) / g - ox, (gy + 0.5) / g - oy);
+    let cone = smooth(-0.03, 0.06, sy) * smooth(0.15 + 0.8 * sy.max(0.0), 0.06 + 0.5 * sy.max(0.0), sx.abs()) * smooth(0.97, 0.85, sy + oy);
+    if h(1) < 0.3 * cone {
+        let k = 0.15 + 0.2 * h(2);
+        let (qx, qy) = ((x * g - gx - 0.2 - 0.6 * h(3)) / k, (y * g - gy - 0.2 - 0.6 * h(4)) / k);
+        let dot = smooth(1.0, 0.7, (qx * qx + qy * qy).sqrt());
+        a = a.max(dot);
+        thick = thick.max(dot * 0.3);
+    }
+    let shade = 1.0 - 0.55 * thick;
+    let edge = smooth(0.5, 0.47, (x - 0.5).abs().max((y - 0.5).abs()));
+    [shade, shade, shade, a * edge]
+}
+
+/// A drop of liquid drawn stretched along its motion, front at the right: a round head and a
+/// tail thinning behind it, a highlight on the head.
+fn drop(x: f32, y: f32) -> [f32; 4] {
+    let (hx, hy, hr) = (0.7, 0.5, 0.2);
+    let dh = ((x - hx) * (x - hx) + (y - hy) * (y - hy)).sqrt();
+    let head = smooth(hr, hr - 0.04, dh);
+    let t = ((x - 0.08) / (hx - 0.08)).clamp(0.0, 1.0);
+    let w = hr * dmath::pow(t, 1.2);
+    let tail = if x < hx { smooth(w, w - 0.03, (y - hy).abs()) * smooth(0.06, 0.12, x) } else { 0.0 };
+    let a = head.max(tail);
+    let hl = smooth(0.09, 0.0, ((x - 0.75) * (x - 0.75) + (y - 0.42) * (y - 0.42)).sqrt());
+    let shade = 0.7 + 0.3 * hl;
+    [shade, shade, shade, a]
+}
+
+/// A broad sheet of flame over its life, frame `frame` of 16: a wide body rising from its base,
+/// its top a ragged ridge of tongues; as it ages it lifts off its base and tears into holes and
+/// pieces. Brightest low in the middle.
+fn blaze(x: f32, y: f32, frame: u32) -> [f32; 4] {
+    let age = frame as f32 / 15.0;
+    let v = 1.0 - y;
+    let wx = x + 0.06 * (fbm([v * 2.2 - age * 1.7, age * 1.9, 0.3], 127) - 0.5) * (0.3 + v);
+    let n_edge = fbm([wx * 6.0, v * 3.5 - age * 2.5, 1.0 + age], 131);
+    // A body wide at its base, narrowing upward.
+    let hw = 0.36 * dmath::pow((1.0 - 0.9 * v).max(0.0), 0.8) * (0.85 + 0.3 * n_edge);
+    let q = 1.0 - (wx - 0.5).abs() / hw.max(1e-3);
+    // Its top: a ridge of tongues, of their own heights.
+    let ridge = fbm([wx * 4.0 + age * 1.3, v * 0.8 + age * 0.9, 3.3], 137);
+    let top = 0.45 + 0.5 * smooth(0.3, 0.75, ridge) - 0.12 * age;
+    let tip = smooth(top, top - 0.4, v);
+    let tear = fbm([wx * 5.0, v * 4.0 - age * 3.0, 7.0 + age * 1.5], 139);
+    let tt = 0.8 - 0.5 * v * (0.35 + age);
+    let keep = 1.0 - smooth(tt, tt + 0.08, tear);
+    let lift = smooth(0.0, 0.04 + 0.3 * age * age, v);
+    let side = smooth(0.0, 0.08, x) * smooth(1.0, 0.92, x);
+    let a = smooth(0.0, 0.3, q) * tip * keep * lift * side;
+    let core = (smooth(0.1, 0.8, q) * (1.0 - v * 1.3)).clamp(0.0, 1.0);
+    let lum = 0.45 + 0.55 * core;
+    [lum, lum, lum, a]
 }
 
 /// Distance from the image centre in units of the half-size (1 at the edge's midpoint).
@@ -355,6 +516,36 @@ mod tests {
         assert_eq!(builtin("smoke").unwrap().grid, [4, 4]);
         assert!(!builtin("cracks_normal").unwrap().srgb);
         assert!(builtin("nope").is_none());
+    }
+
+    #[test]
+    fn a_burn_is_dark_at_its_centre_but_never_black_and_its_four_variants_differ() {
+        let img = builtin("burn").unwrap();
+        assert_eq!(img.grid, [2, 2]);
+        let side = img.width as usize;
+        let px = |x: usize, y: usize| &img.pixels[(y * side + x) * 4..(y * side + x) * 4 + 4];
+        for k in 0..4 {
+            let (ox, oy) = ((k % 2) * side / 2, (k / 2) * side / 2);
+            let c = px(ox + side / 4, oy + side / 4);
+            // Covered, dark, but not black: char, not a shadow.
+            assert!(c[3] > 200 && c[0] < 110 && c[0] > 20, "variant {k}'s centre {c:?}");
+        }
+        let tile = |k: usize| -> Vec<u8> {
+            let (ox, oy) = ((k % 2) * side / 2, (k / 2) * side / 2);
+            (0..side / 2).flat_map(|y| px(ox, oy + y).iter().copied().chain(px(ox + side / 4, oy + y).iter().copied()).collect::<Vec<u8>>()).collect()
+        };
+        for a in 0..4 {
+            for b in a + 1..4 {
+                assert_ne!(tile(a), tile(b), "variants {a} and {b}");
+            }
+        }
+        // Its edge is not a circle: the radius where it ends varies around it.
+        let reach = |dx: i64, dy: i64| -> usize {
+            let c = (side / 4) as i64;
+            (0..side / 4).take_while(|r| px((c + dx * *r as i64) as usize, (c + dy * *r as i64) as usize)[3] > 128).count()
+        };
+        let r = [reach(1, 0), reach(-1, 0), reach(0, 1), reach(0, -1)];
+        assert!(r.iter().max().unwrap() - r.iter().min().unwrap() > 3, "{r:?}");
     }
 
     #[test]
