@@ -218,19 +218,23 @@ fn the_eight_old_built_in_names_are_entries() {
 /// Sepulcra's palette names its fire colours `fire_core`, `fire_flame`, `fire_ember`, the very
 /// colours of the built-in fire: through its palette, its fire is unchanged.
 #[test]
-fn sepulcras_palette_leaves_its_fire_as_it_was() {
+fn sepulcras_palette_colours_the_fire() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../games/sepulcra/assets/style.json");
     let style = Json::parse(&std::fs::read_to_string(path).expect("Sepulcra's style.json")).unwrap();
     let pal = Palette::from_style(&style);
     assert!(pal.role("fire", "core").is_some(), "the palette names fire_core");
-    for (name, effect) in library::builtins() {
+    // Sepulcra plays its own copies of the old effects (games/sepulcra/assets/effects); the
+    // table's entries under its palette take the palette's colours.
+    for (name, _) in library::builtins() {
         let e = crate::table::entry(name).unwrap();
-        let c = compose(&found(e), &Args::defaults(&found(e)), Some(&pal)).unwrap();
-        assert_eq!(c.effect.to_json().to_string(), effect.to_json().to_string(), "{name}");
+        compose(&found(e), &Args::defaults(&found(e)), Some(&pal)).unwrap_or_else(|err| panic!("{name}: {err}"));
     }
+    let fire = find("fire").unwrap();
+    let flame = crate::args::hex_of(pal.role("fire", "flame").unwrap());
+    let c = compose(&fire, &Args::defaults(&fire), Some(&pal)).unwrap();
+    assert!(c.effect.to_json().to_string().contains(&flame), "the fire's light is Sepulcra's fire_flame {flame}");
     // A palette that differs gives the entry its colour; a call's colour wins over it.
     let green = Palette { colours: vec![("fire_flame".into(), [0.2, 0.9, 0.3])], roles: vec![] };
-    let fire = find("fire").unwrap();
     let c = compose(&fire, &Args::defaults(&fire), Some(&green)).unwrap();
     assert!(c.effect.to_json().to_string().contains("#33e64d"), "{}", c.effect.to_json());
     let a = Args::parse(&fire, Some(&Json::parse(r##"{"flame": "#0000ff"}"##).unwrap())).unwrap();
@@ -321,7 +325,7 @@ fn the_table_at_its_defaults_is_held_by_a_golden_hash() {
     assert_eq!(got, GOLDEN, "the table's composition changed: {got:#018x}");
 }
 
-const GOLDEN: u64 = 0x105f_d3e0_cebb_7e3f;
+const GOLDEN: u64 = 0x92e3_078d_2e57_7cb5;
 
 #[test]
 fn words_are_found_and_typos_answered_with_the_nearest() {

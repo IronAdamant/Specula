@@ -17,7 +17,7 @@ pub(crate) const LISTS: [&[Entry]; 5] = [fire::ENTRIES, smoke::ENTRIES, explosio
 pub(crate) const ALIASES: &[Alias] = &[
     Alias { name: "torch", of: "fire", sets: &[("radius", 0.08), ("height", 1.2)] },
     Alias { name: "campfire", of: "fire", sets: &[("radius", 0.35), ("smoke", 0.3), ("embers", 0.3)] },
-    Alias { name: "bonfire", of: "fire", sets: &[("radius", 1.6), ("smoke", 0.5), ("embers", 0.6)] },
+    Alias { name: "bonfire", of: "fire", sets: &[("radius", 1.6), ("smoke", 0.4), ("embers", 0.6)] },
     Alias { name: "brazier", of: "fire", sets: &[] },
     Alias { name: "blast", of: "explosion", sets: &[] },
     Alias { name: "boom", of: "explosion", sets: &[] },

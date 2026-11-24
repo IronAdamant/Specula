@@ -266,11 +266,21 @@ Stage 1a (`crates/specula-effectus`): nine entries, the four of stage 1 (`fire`,
 `duration` for a loop) and one colour argument per role. Where it differs from the design's table
 above, this one is what is built:
 
-- `fire`'s `embers` defaults to 0, not 0.3, so that `fire` at its defaults is the old built-in
-  byte for byte (decision 2); `torch`, `campfire` and `bonfire` set it.
+- `fire`'s `embers` defaults to 0 (a brazier or a torch throws few); `campfire` and `bonfire`
+  set it.
+- **How the looks are made (2026-11-24, lane `m6-effectus-look`).** Each entry is composed from
+  a model of what it physically is, written beside it in its module: fire as a buoyant diffusion
+  flame (flame length as size^0.8, speeds and times as its square root, more tongues rather than
+  bigger ones), smoke as an entraining plume (puffs widen and thin as they rise), sparks as hot
+  ballistic bodies streaked by their speed, an explosion as a pressure front, a fireball and a
+  rising cap of smoke on three timescales. Colour comes from temperature (`heat.rs`: Newton's
+  cooling through the role colours, brightness falling with it). The particle textures they use
+  are functions in Scintilla's `textures.rs` (`flames`, `puff`, `streak`, `chunk`); no picture
+  is drawn by hand.
 - A colour role may not share an argument's name: `fire`'s smoke colour is the role `soot`, and
   `explosion`'s are `cloud` (its smoke) and `rubble` (its debris).
-- `explosion`'s shock ring is a camera-facing ring until E2 gives it a ground ring (stage 3).
+- `explosion`'s ground ring is dust thrown out along the ground (`shockwave`) until E2 gives it a
+  flat ring (stage 3).
 - `fire`'s `spread` and `explosion`'s `blast` name their Elementa behaviour in the composite;
   nothing runs it until Elementa is in the engine.
 - `size` scales an entry as Froude scaling does: lengths by `size`, times by its square root (so
@@ -292,11 +302,11 @@ above, this one is what is built:
 <!-- effectus-table: begin -->
 | Family | Entry (aliases) | Kind | Its own args (unit default (range)) | Colour roles | Parts | Behaviour |
 |---|---|---|---|---|---|---|
-| fire | `fire` (`torch` (radius 0.08, height 1.2), `campfire` (radius 0.35, smoke 0.3, embers 0.3), `bonfire` (radius 1.6, smoke 0.5, embers 0.6), `brazier`) | loop | `radius m 0.16 (0.03..5)`, `height ratio 1 (0.3..3)`, `smoke ratio 0 (0..1)`, `embers ratio 0 (0..1)`, `flicker ratio 0.22 (0..0.6)`, `spread bool false` | `core` #ffd27a, `flame` #ff7a1f, `ember` #c2410c, `soot` #4a515c | P L S B | ignite (`spread`) |
-| smoke | `smoke` | loop | `rate /s 4 (0.5..40)`, `darkness ratio 0.5 (0..1)`, `rise m/s 0.4 (0..3)`, `spread m 1.5 (0.2..10)` | `body` #4a515c, `tail` #2a3448 | P | none |
-| explosion | `explosion` (`blast`, `boom`, `grenade` (radius 1.2, debris 16)) | oneshot | `radius m 2 (0.2..30)`, `smoke ratio 0.6 (0..1)`, `debris count 24 (0..200)`, `fireball ratio 1 (0..1)`, `shockwave bool true`, `scorch bool true`, `blast bool false` | `core` #fff2c8, `flame` #ffb347, `ember` #e2541c, `char` #5a2a1a, `cloud` #4a4440, `soot` #2a2624, `rubble` #3a3430 | P L D S B | blast (`blast`) |
-| sparks | `sparks` (`welding` (rate 40, speed 2)) | loop | `rate /s 18 (1..200)`, `speed m/s 3 (0.5..12)` | `hot` #fff2c8, `cool` #ff7a1f | P | none |
-| fire | `embers` | loop | `rate /s 5 (0.5..60)`, `rise m/s 0.8 (0..4)` | `core` #ffd27a, `flame` #ff7a1f, `ember` #c2410c | P | none |
+| fire | `fire` (`torch` (radius 0.08, height 1.2), `campfire` (radius 0.35, smoke 0.3, embers 0.3), `bonfire` (radius 1.6, smoke 0.4, embers 0.6), `brazier`) | loop | `radius m 0.16 (0.03..5)`, `height ratio 1 (0.3..3)`, `smoke ratio 0 (0..1)`, `embers ratio 0 (0..1)`, `flicker ratio 0.22 (0..0.6)`, `spread bool false` | `core` #ffe6b0, `flame` #ff8a2a, `ember` #a02808, `soot` #2e2a28 | P L S B | ignite (`spread`) |
+| smoke | `smoke` | loop | `rate /s 7 (0.5..40)`, `darkness ratio 0.5 (0..1)`, `rise m/s 0.4 (0..3)`, `spread m 1.5 (0.2..10)` | `body` #5a5e64, `tail` #4a4e56 | P | none |
+| explosion | `explosion` (`blast`, `boom`, `grenade` (radius 1.2, debris 16)) | oneshot | `radius m 2 (0.2..30)`, `smoke ratio 0.6 (0..1)`, `debris count 24 (0..200)`, `fireball ratio 1 (0..1)`, `shockwave bool true`, `scorch bool true`, `blast bool false` | `core` #fff4d8, `flame` #ffb347, `ember` #e2541c, `char` #5a2a18, `cloud` #4a4542, `soot` #221c1a, `rubble` #3e3632, `dust` #8a8072 | P L D S B | blast (`blast`) |
+| sparks | `sparks` (`welding` (rate 40, speed 2)) | loop | `rate /s 90 (1..400)`, `speed m/s 3.75 (0.5..12)` | `hot` #fff0b0, `cool` #ff8a2a | P | none |
+| fire | `embers` | loop | `rate /s 8 (0.5..60)`, `rise m/s 0.7 (0..4)` | `core` #ffd27a, `flame` #ff7a1f, `ember` #c2410c | P | none |
 | magic | `motes` (`aura`, `glimmer` (rate 3)) | loop | `radius m 0.55 (0.1..5)`, `rate /s 7 (0.5..60)` | `glow` #ffffff, `fade` #a8b8c0 | P | none |
 | trail | `trail` (`ghost_trail`) | loop | `width m 0.4 (0.05..3)`, `life s 1 (0.2..4)` | `wisp` #ffffff, `fade` #9aa4a8 | P | none |
 | dust | `dust_puff` | oneshot | `radius m 0.35 (0.05..5)` | `dust` #9c937e, `shade` #5b6470, `grit` #7d7564 | P | none |

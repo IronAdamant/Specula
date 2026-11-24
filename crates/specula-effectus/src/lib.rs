@@ -26,6 +26,7 @@ pub mod args;
 pub mod catalogue;
 pub mod compose;
 pub mod edit;
+pub mod heat;
 mod entries;
 pub mod project;
 pub mod sound;
