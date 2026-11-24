@@ -504,9 +504,18 @@ fn a_forest_of_20000_things_steps_within_its_counted_bound() {
     assert!(caught > 100, "the fire spread: {caught}");
     spread_ms.sort_by(f64::total_cmp);
     let median = spread_ms[spread_ms.len() / 2];
-    println!(
-        "forest of 20000 (one machine's figure, this build): first tick (the whole feed) {first_ms:.1} ms; spread step median {median:.2} ms, \
-         slowest tick {most_ms:.2} ms; most counted ops a tick {most_ops} (bound {}); {caught} caught, {burning} burning at 20 s",
-        worst.tick_ops(0, 0)
+    // One machine's figure, said as a trace event (stderr shows warn and up), never asserted.
+    specula_core::trace_event!(
+        &ELEMENTA,
+        Warn,
+        "test.forest_measured",
+        note = "one machine's figure, this build",
+        first_tick_ms = first_ms,
+        spread_median_ms = median,
+        slowest_tick_ms = most_ms,
+        most_ops_a_tick = most_ops,
+        bound = worst.tick_ops(0, 0),
+        caught = caught as u64,
+        burning = u64::from(burning)
     );
 }

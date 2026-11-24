@@ -1168,6 +1168,13 @@ module's act is; the effects library's lane calls it where the entry is spawned.
 **What it costs.** The forest of 20,000 tagged things through the engine's change feed
 (`a_forest_of_20000_things_steps_within_its_counted_bound`): every tick's counted cost within
 `worst_case().tick_ops(0, 0)`, every step's work within `limits.work`, burning within its limit.
+In its 1,200 ticks the most a tick counted was 1,442,954 ops against a bound of 32,394,912 (the
+bound is dominated by the worst grid update, every node covering 64 cells, which a still forest
+never makes). One machine's figure (the development laptop, the test's build at opt-level 1,
+other lanes building at once, one run): the first tick, which feeds all 20,000 things, 99.9 ms;
+a spread step's median 9.1 ms; the slowest tick 78.7 ms. 1,084 had caught and 512 burned (the
+burning limit) at 20 s. This is the engine's change feed and step on a world with no engine
+around it; in a running engine the tick shows in the profiler's zone `elementa`.
 
 **What stage 6 does not do, or is unsure of.** No ambient heat from the world yet (it stays 0:
 stage 8). Acts asked by a live Lex run's staged hooks reach Elementa at the next return after the

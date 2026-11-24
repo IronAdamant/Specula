@@ -157,7 +157,7 @@ pub const KITS: &[Kit] = &[
         name: "check_physics",
         about: "colliders, bodies and joints that behave",
         tools: &["physics_check", "physics_explain", "physics_raycast", "physics_overlap", "physics_contacts"],
-        more: &["world_set", "time_control", "physics_cast", "physics_events", "physics_info", "physics_impulse", "physics_joint", "physics_joints"],
+        more: &["world_set", "time_control", "physics_cast", "physics_events", "physics_info", "physics_impulse", "physics_joint", "physics_joints", "elementa_info", "elementa_check"],
         steps: "give entities collider and body components (world_set); time_control steps some ticks; physics_check asserts the outcomes you expect (at_rest, no_penetration, no_tunnelling ...); physics_explain one that misbehaves; physics_raycast, physics_overlap and physics_contacts ask what is where and what touches",
         done: "physics_check passes every outcome you asserted for the scene",
     },
