@@ -88,6 +88,9 @@ pub enum JobKind {
     /// The start screen's disk work: a folder checked or made, the project list read or
     /// written, the clipboard read for a pasted path (`launch_window`).
     Launch,
+    /// An effect's measured flash check, for an instance's params or an effect written or loaded
+    /// without one (`Engine::start_flash_checks`; the effect is not drawn until it is in).
+    FlashCheck,
 }
 
 impl JobKind {
@@ -118,6 +121,7 @@ impl JobKind {
             JobKind::TimelineSound => "timeline_sound",
             JobKind::ModuleSound => "module_sound",
             JobKind::Launch => "launch",
+            JobKind::FlashCheck => "flash_check",
         }
     }
 }

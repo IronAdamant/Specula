@@ -473,7 +473,13 @@ impl Effect {
 
     /// The measured flash check ([`crate::pictura::measure`]) at default params, as an error.
     pub fn check_measured(&self) -> Result<()> {
-        let m = crate::pictura::measure(self, &crate::component::Params::default());
+        self.check_measured_with(&crate::component::Params::default())
+    }
+
+    /// The measured flash check played with `params` (an instance's), as an error: what an
+    /// instance must pass before it is drawn. Bounded as [`Effect::check_measured`] is.
+    pub fn check_measured_with(&self, params: &crate::component::Params) -> Result<()> {
+        let m = crate::pictura::measure(self, params);
         if m.ok() {
             return Ok(());
         }

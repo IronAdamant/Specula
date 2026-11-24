@@ -344,7 +344,59 @@ impl Engine {
         }
         self.vfx.library.refresh(&self.world, self.world_generation);
         self.vfx.request_textures(&mut self.gpu, &self.world, fresh);
-        self.vfx.textures.pending()
+        self.vfx.textures.pending() + self.vfx_flash_waiting()
+    }
+
+    /// Instances whose measured flash verdict is not in yet (a capture waits for them as for
+    /// textures, so what it shows never depends on when a worker ran); the checks they need are
+    /// started.
+    pub(crate) fn vfx_flash_waiting(&mut self) -> usize {
+        let revision = self.vfx.library.revision;
+        let mut pending = 0;
+        for e in self.world.fx_entities() {
+            let Some(spec) = &e.vfx else { continue };
+            let Some(effect) = self.vfx.library.get(&spec.effect) else { continue };
+            pending += usize::from(self.vfx.flash_cache.state(effect, &spec.params, revision) == crate::vfx::Flash::Pending);
+        }
+        self.start_flash_checks();
+        pending
+    }
+
+    /// Starts the next measured flash check asked for ([`crate::vfx::FlashCache`]) on a worker:
+    /// one at a time (each takes milliseconds to seconds, and the pool has two threads), never on
+    /// the engine thread. Its verdict goes to the shared store, where the next frame finds it.
+    pub(crate) fn start_flash_checks(&mut self) {
+        while !self.vfx.flash_job {
+            let Some((effect, params, key)) = self.vfx.flash_cache.next_request() else { return };
+            if crate::vfx::verdict(&key).is_some() {
+                // Made meanwhile (on a caller's thread).
+                self.vfx.flash_cache.answered(&key);
+                continue;
+            }
+            self.vfx.flash_job = true;
+            let o = crate::workers::Offload::engine(crate::workers::JobKind::FlashCheck);
+            let started = self.offload(
+                o,
+                move |_| {
+                    let _ = crate::vfx::measure_here(&effect, &params);
+                },
+                move |e: &mut Engine, r| {
+                    if let Err(f) = r {
+                        // A check that could not finish is a refusal, never a pass (and is not
+                        // tried again for ever).
+                        crate::vfx::remember(key, &Err(format!("its flashing could not be measured ({f:?})")));
+                    }
+                    e.vfx.flash_job = false;
+                    e.vfx.flash_cache.answered(&key);
+                    e.start_flash_checks();
+                },
+            );
+            if started.is_err() {
+                self.vfx.flash_job = false;
+                self.vfx.flash_cache.answered(&key);
+                return;
+            }
+        }
     }
 
     pub(crate) fn vfx_call(&mut self, call: VfxCall, w: Writer, tick: u64) -> ToolOutput {
@@ -502,11 +554,21 @@ impl Engine {
         }
     }
 
-    fn vfx_check(&self, subject: Subject, params: Option<Params>, palette: &[[f32; 3]]) -> ToolOutput {
+    fn vfx_check(&mut self, subject: Subject, params: Option<Params>, palette: &[[f32; 3]]) -> ToolOutput {
         let (effect, params, name) = match self.subject(subject, params) {
             Ok(s) => s,
             Err(e) => return e,
         };
+        // The measured flash check's verdict (an inline definition's was made on the caller's
+        // thread; one not made yet is asked of a worker: ask again in a moment).
+        let state = self.vfx.flash_cache.state_of(&effect, &params);
+        let refused = matches!(state, crate::vfx::Flash::Fail(_));
+        let measured = match state {
+            crate::vfx::Flash::Pass => Json::obj([("ok", Json::from(true))]),
+            crate::vfx::Flash::Fail(why) => Json::obj([("ok", Json::from(false)), ("why", Json::from(why))]),
+            crate::vfx::Flash::Pending => Json::obj([("pending", Json::from(true)), ("why", Json::from("being measured on a worker: not drawn until it passes; call again in a moment"))]),
+        };
+        self.start_flash_checks();
         let checks = check::check(&effect, &params, &self.check_limits(), (!palette.is_empty()).then_some(palette));
         let errors = checks.iter().filter(|c| !c.ok && c.severity == "error").count();
         let warnings = checks.iter().filter(|c| !c.ok && c.severity == "warning").count();
@@ -515,11 +577,12 @@ impl Engine {
         let passed: Vec<Json> = checks.iter().filter(|c| c.ok).map(|c| Json::obj([("check", Json::from(c.check)), ("value", round(c.value, 3)), ("limit", round(c.limit, 3))])).collect();
         let out = Json::obj([
             ("effect", Json::from(name.as_str())),
-            ("ok", Json::from(errors == 0)),
-            ("errors", Json::from(errors)),
+            ("ok", Json::from(errors == 0 && !refused)),
+            ("errors", Json::from(errors + usize::from(refused))),
             ("warnings", Json::from(warnings)),
             ("failed", Json::Arr(failed)),
             ("passed", Json::Arr(passed)),
+            ("flash_measured", measured),
             ("summary", summary(&name, &effect, "")),
         ]);
         ToolOutput::text(out.to_string())

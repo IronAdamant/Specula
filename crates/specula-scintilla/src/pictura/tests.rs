@@ -157,7 +157,7 @@ fn coarse_never_looser_many() {
 }
 
 fn coarse_against_fine(seeds: std::ops::Range<u64>) {
-    let fine = Options { texel: 2, widen: false, stop_at_failure: false, seeds: 1, ..Options::default() };
+    let fine = Options { texel: 2, widen: false, stop_at_failure: false, seeds: 1, max_work: u64::MAX, ..Options::default() };
     let coarse = Options { stop_at_failure: false, seeds: 1, ..Options::default() };
     let (mut both, mut stricter) = (0, 0);
     for seed in seeds {

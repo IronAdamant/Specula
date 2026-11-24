@@ -94,11 +94,13 @@ pub struct Options {
     pub widen: bool,
     /// Stop at the first frame that fails.
     pub stop_at_failure: bool,
+    /// The most work it may take ([`MAX_WORK`]; more only to measure the check itself).
+    pub max_work: u64,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Options { texel: TEXEL, fps: FPS, seeds: SEEDS, widen: true, stop_at_failure: true }
+        Options { texel: TEXEL, fps: FPS, seeds: SEEDS, widen: true, stop_at_failure: true, max_work: MAX_WORK }
     }
 }
 
@@ -158,18 +160,36 @@ struct Tex {
 }
 
 impl Tex {
-    /// Bilinear, clamped to the frame's cell (`frame` in the flipbook's grid).
-    fn sample(&self, u: f32, v: f32, frame: u16, frames: [u32; 2]) -> [f32; 4] {
+    /// The cell of flipbook frame `frame` (in a grid of `frames`), found once for a particle.
+    fn cell(&self, frame: u16, frames: [u32; 2]) -> TexCell<'_> {
         let (cols, rows) = (frames[0].max(1) as usize, frames[1].max(1) as usize);
         let (cw, ch) = (self.w / cols, self.h / rows);
         let f = usize::from(frame) % (cols * rows);
-        let (ox, oy) = ((f % cols) * cw, (f / cols) * ch);
+        TexCell { tex: self, ox: (f % cols) * cw, oy: (f / cols) * ch, cw, ch }
+    }
+}
+
+/// One flipbook frame of a texture.
+#[derive(Clone, Copy)]
+struct TexCell<'a> {
+    tex: &'a Tex,
+    ox: usize,
+    oy: usize,
+    cw: usize,
+    ch: usize,
+}
+
+impl TexCell<'_> {
+    /// Bilinear, clamped to the cell.
+    #[inline]
+    fn sample(&self, u: f32, v: f32) -> [f32; 4] {
+        let (cw, ch, ox, oy) = (self.cw, self.ch, self.ox, self.oy);
         let x = (u * cw as f32 - 0.5).clamp(0.0, cw as f32 - 1.0);
         let y = (v * ch as f32 - 0.5).clamp(0.0, ch as f32 - 1.0);
         let (x0, y0) = (x as usize, y as usize);
         let (x1, y1) = ((x0 + 1).min(cw - 1), (y0 + 1).min(ch - 1));
         let (fx, fy) = (x - x0 as f32, y - y0 as f32);
-        let g = |x: usize, y: usize| self.rgba[(oy + y) * self.w + ox + x];
+        let g = |x: usize, y: usize| self.tex.rgba[(oy + y) * self.tex.w + ox + x];
         let (a, b, c, d) = (g(x0, y0), g(x1, y0), g(x0, y1), g(x1, y1));
         let mut o = [0.0; 4];
         for k in 0..4 {
@@ -222,22 +242,31 @@ fn display(curve: Curve, c: f32) -> f32 {
     }
 }
 
-/// The check's frame: linear display values at texel centres over a background, and the texels
-/// drawn this frame and the last (only those can differ from the background).
+/// One of the frames the check draws at once: a background and a display curve, and its linear
+/// display values at texel centres.
+struct Layer {
+    bg: f32,
+    curve: Curve,
+    px: Vec<[f32; 3]>,
+}
+
+/// The check's frame: one rasterisation of the particles into every layer (each background and
+/// curve: the geometry, the coverage and the texture's sample are the same for all of them, and
+/// each layer's values are computed by the same operations in the same order as if it were drawn
+/// alone), and the texels drawn this frame and the last (only those can differ from the
+/// background).
 struct Canvas {
     texel: u32,
     gw: u32,
     gh: u32,
-    px: Vec<[f32; 3]>,
-    bg: f32,
+    layers: Vec<Layer>,
     /// Texels drawn this frame `[x0, y0, x1, y1)`, and the frame before.
     drawn: Option<[u32; 4]>,
     before: Option<[u32; 4]>,
     focal: f32,
     min_px: f32,
-    /// Texels written this frame.
+    /// Texels written this frame (in each layer).
     writes: u64,
-    curve: Curve,
 }
 
 fn union(a: Option<[u32; 4]>, b: Option<[u32; 4]>) -> Option<[u32; 4]> {
@@ -248,19 +277,22 @@ fn union(a: Option<[u32; 4]>, b: Option<[u32; 4]>) -> Option<[u32; 4]> {
 }
 
 impl Canvas {
-    fn new(texel: u32, bg: f32, widen: bool, curve: Curve) -> Canvas {
+    fn new(texel: u32, layers: &[(f32, Curve)], widen: bool) -> Canvas {
         let (gw, gh) = (WIDTH.div_ceil(texel), HEIGHT.div_ceil(texel));
         let focal = HEIGHT as f32 * 0.5 / dmath::tan((FOV_Y_DEG * 0.5).to_radians());
         let min_px = if widen { MIN_TEXELS * texel as f32 } else { 0.0 };
-        Canvas { texel, gw, gh, px: vec![[bg; 3]; (gw * gh) as usize], bg, drawn: None, before: None, focal, min_px, writes: 0, curve }
+        let layers = layers.iter().map(|&(bg, curve)| Layer { bg, curve, px: vec![[bg; 3]; (gw * gh) as usize] }).collect();
+        Canvas { texel, gw, gh, layers, drawn: None, before: None, focal, min_px, writes: 0 }
     }
 
     /// Back to the background where the last frame drew, ready for the next.
     fn clear(&mut self) {
         if let Some([x0, y0, x1, y1]) = self.drawn {
-            for y in y0..y1 {
-                let row = (y * self.gw) as usize;
-                self.px[row + x0 as usize..row + x1 as usize].iter_mut().for_each(|p| *p = [self.bg; 3]);
+            for l in &mut self.layers {
+                for y in y0..y1 {
+                    let row = (y * self.gw) as usize;
+                    l.px[row + x0 as usize..row + x1 as usize].iter_mut().for_each(|p| *p = [l.bg; 3]);
+                }
             }
         }
         self.before = self.drawn.take();
@@ -289,15 +321,6 @@ impl Canvas {
             return None;
         }
         Some([x0 as u32, y0 as u32, x1 as u32, y1 as u32])
-    }
-
-    fn blend(&mut self, x: u32, y: u32, c: [f32; 3], a: f32, additive: f32) {
-        let p = &mut self.px[(y * self.gw + x) as usize];
-        let keep = 1.0 - a * (1.0 - additive);
-        for k in 0..3 {
-            p[k] = (c[k] * a + p[k] * keep).max(0.0);
-        }
-        self.writes += 1;
     }
 
     fn mark(&mut self, r: [u32; 4]) {
@@ -336,11 +359,25 @@ impl Canvas {
         let capsule = q.capsule && sl > 1e-3;
         let half_body = 0.5 * sl / size;
         let (rgb, alpha) = ([q.color[0] * look.lit, q.color[1] * look.lit, q.color[2] * look.lit], q.color[3]);
+        let cell = look.tex.map(|t| t.cell(q.frame, frames));
         let t = self.texel as f32;
         let mut any = false;
         for y in r[1]..r[3] {
-            for x in r[0]..r[2] {
-                let dd = [(x as f32 + 0.5) * t - c[0], (y as f32 + 0.5) * t - c[1]];
+            let dy = (y as f32 + 0.5) * t - c[1];
+            // The texels of this row the quad can reach: |along| <= len / 2 and |across| <= size / 2
+            // are each a band of x, and they meet in a span; it is widened by a quarter of a texel
+            // each side (two pixels: far more than the rounding of these sums), and every texel in
+            // it is still tested below exactly as before, so the drawing is the same as trying
+            // every texel of the box (a long slanted beam's box is mostly empty).
+            let (Some(a), Some(b)) = (band(right[0], dy * right[1], 0.5 * len), band(up[0], dy * up[1], 0.5 * size)) else { continue };
+            let (lo, hi) = (a.0.max(b.0), a.1.min(b.1));
+            if hi < lo {
+                continue;
+            }
+            let xa = dmath::ceil((c[0] + lo) / t - 0.75).clamp(r[0] as f32, r[2] as f32) as u32;
+            let xb = (dmath::floor((c[0] + hi) / t - 0.25) + 1.0).clamp(xa as f32, r[2] as f32) as u32;
+            for x in xa..xb {
+                let dd = [(x as f32 + 0.5) * t - c[0], dy];
                 let along = dd[0] * right[0] + dd[1] * right[1];
                 let v = 0.5 - (dd[0] * up[0] + dd[1] * up[1]) / size;
                 let u = if capsule {
@@ -352,7 +389,7 @@ impl Canvas {
                 if !(0.0..=1.0).contains(&u) || !(0.0..=1.0).contains(&v) {
                     continue;
                 }
-                if self.shade(x, y, u, v, q, look, frames, rgb, alpha) {
+                if self.shade(x, y, u, v, cell, q.additive, rgb, alpha) {
                     any = true;
                 }
             }
@@ -392,6 +429,7 @@ impl Canvas {
         let Some(r) = self.texels(lo, hi) else { return };
         let eye = [0.0, 0.0, EYE_DISTANCE];
         let (rgb, alpha) = ([q.color[0] * look.lit, q.color[1] * look.lit, q.color[2] * look.lit], q.color[3]);
+        let cell = look.tex.map(|t| t.cell(q.frame, frames));
         let rel = [q.position[0] - eye[0], q.position[1] - eye[1], q.position[2] - eye[2]];
         let num = dot(rel, n);
         let t = self.texel as f32;
@@ -413,7 +451,7 @@ impl Canvas {
                 if !(0.0..=1.0).contains(&u) || !(0.0..=1.0).contains(&v) {
                     continue;
                 }
-                if self.shade(x, y, u, v, q, look, frames, rgb, alpha) {
+                if self.shade(x, y, u, v, cell, q.additive, rgb, alpha) {
                     any = true;
                 }
             }
@@ -425,19 +463,42 @@ impl Canvas {
 
     #[allow(clippy::too_many_arguments)]
     #[inline]
-    fn shade(&mut self, x: u32, y: u32, u: f32, v: f32, q: &Particle, look: &Look, frames: [u32; 2], rgb: [f32; 3], alpha: f32) -> bool {
-        let tx = match look.tex {
-            Some(tex) => tex.sample(u, v, q.frame, frames),
+    fn shade(&mut self, x: u32, y: u32, u: f32, v: f32, cell: Option<TexCell<'_>>, additive: f32, rgb: [f32; 3], alpha: f32) -> bool {
+        let tx = match cell {
+            Some(c) => c.sample(u, v),
             None => [1.0; 4],
         };
         let a = (tx[3] * alpha).clamp(0.0, 1.0);
         if a < 1.0 / 512.0 {
             return false;
         }
-        let c = [display(self.curve, rgb[0] * tx[0]), display(self.curve, rgb[1] * tx[1]), display(self.curve, rgb[2] * tx[2])];
-        self.blend(x, y, c, a, q.additive);
+        let lin = [rgb[0] * tx[0], rgb[1] * tx[1], rgb[2] * tx[2]];
+        let mut aces = None;
+        let keep = 1.0 - a * (1.0 - additive);
+        let i = (y * self.gw + x) as usize;
+        for l in &mut self.layers {
+            let c = match l.curve {
+                Curve::Clamp => lin.map(|v| display(Curve::Clamp, v)),
+                Curve::Aces => *aces.get_or_insert_with(|| lin.map(|v| display(Curve::Aces, v))),
+            };
+            let p = &mut l.px[i];
+            for k in 0..3 {
+                p[k] = (c[k] * a + p[k] * keep).max(0.0);
+            }
+        }
+        self.writes += 1;
         true
     }
+}
+
+/// The offsets `dx` with `|dx k + c| <= h` (a band across a row): `None` when there are none (`k`
+/// is 0 and `|c| > h`), every offset when `k` is 0 and `|c| <= h`.
+fn band(k: f32, c: f32, h: f32) -> Option<(f32, f32)> {
+    if k.abs() < 1e-6 {
+        return if c.abs() <= h { Some((f32::MIN, f32::MAX)) } else { None };
+    }
+    let (a, b) = ((-h - c) / k, (h - c) / k);
+    Some((a.min(b), a.max(b)))
 }
 
 fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
@@ -529,11 +590,14 @@ fn views(effect: &Effect) -> Vec<View> {
 pub fn estimate(effect: &Effect, params: &Params, opts: &Options) -> u64 {
     let seconds: f64 = windows(effect, params).iter().map(|(a, b)| b - a).sum();
     let frames = seconds * opts.fps;
-    let passes = 2.0 * views(effect).len() as f64 * f64::from(seeds(effect, opts)) * if blended(effect) { 2.0 } else { 1.0 };
+    // Each frame of each placement and seed is evaluated and drawn once, into every layer at once
+    // (a background and a curve), and every layer is watched.
+    let passes = views(effect).len() as f64 * f64::from(seeds(effect, opts));
+    let layers = layers(effect).len() as f64;
     let texels = f64::from(WIDTH.div_ceil(opts.texel) * HEIGHT.div_ceil(opts.texel));
     let per_particle = effect.emitters.iter().map(|e| eval::work_per_particle(e) as f64).fold(1.0, f64::max);
     let particles = (f64::from(effect.peak()) * f64::from(params.rate.max(0.0))).min(MAX_PARTICLES as f64);
-    (frames * passes * (particles * per_particle + texels * (1.0 + f64::from(MAX_FILL)))) as u64
+    (frames * passes * (particles * per_particle + texels * (f64::from(MAX_FILL) + 1.1 * layers))) as u64
 }
 
 fn seeds(effect: &Effect, opts: &Options) -> u32 {
@@ -563,12 +627,12 @@ pub fn measure_with(effect: &Effect, params: &Params, opts: &Options) -> Measure
         return out;
     }
     let need = estimate(effect, params, opts);
-    if need > MAX_WORK {
-        out.unverified = Some(format!("it would take {need} units of work to draw (at most {MAX_WORK}): fewer or smaller particles"));
+    if need > opts.max_work {
+        out.unverified = Some(format!("it would take {need} units of work to draw (at most {}): fewer or smaller particles", opts.max_work));
         return out;
     }
     let looks = looks(effect);
-    let backgrounds: &[(f32, &'static str)] = if blended(effect) { &[(0.0, "black"), (1.0, "white")] } else { &[(0.0, "black")] };
+    let layers = layers(effect);
     let mut particles = Vec::new();
     let mut expected = vec![0.0f32; effect.emitters.len()];
     let mut cells = Cells::default();
@@ -576,21 +640,24 @@ pub fn measure_with(effect: &Effect, params: &Params, opts: &Options) -> Measure
         for s in 0..seeds(effect, opts) {
             let seed = eval::seed_of(1, 0.0, s);
             let inst = Instance { target: view.target, ..Instance::new(effect, *params, seed, 0.0, Placement::at(view.at)) };
-            for (&(bg, bg_name), curve) in backgrounds.iter().flat_map(|b| [(b, Curve::Aces), (b, Curve::Clamp)]) {
-                for &(a, b) in &spans {
-                    let mut canvas = Canvas::new(opts.texel, bg, opts.widen, curve);
-                    let mut history = History::default();
-                    let mut watch = Watch::new("check");
-                    let n = dmath::ceil_f64((b - a) * opts.fps) as u32;
-                    for i in 0..n {
-                        let t = a + f64::from(i) / opts.fps;
-                        out.work += frame_particles(&inst, effect, t, &mut expected, &mut particles);
-                        canvas.clear();
-                        draw_frame(&mut canvas, &particles, &looks, effect);
-                        out.work += canvas.writes;
-                        let region = union(canvas.drawn, canvas.before).unwrap_or([0, 0, 0, 0]);
+            for &(a, b) in &spans {
+                // One canvas draws every background and curve; each has its own history and watch,
+                // fed exactly as if it were drawn alone.
+                let mut canvas = Canvas::new(opts.texel, &layers, opts.widen);
+                let mut watched: Vec<(History, Watch)> = layers.iter().map(|_| (History::default(), Watch::new("check"))).collect();
+                let n = dmath::ceil_f64((b - a) * opts.fps) as u32;
+                for i in 0..n {
+                    let t = a + f64::from(i) / opts.fps;
+                    out.work += frame_particles(&inst, effect, t, &mut expected, &mut particles);
+                    canvas.clear();
+                    draw_frame(&mut canvas, &particles, &looks, effect);
+                    out.work += canvas.writes;
+                    let region = union(canvas.drawn, canvas.before).unwrap_or([0, 0, 0, 0]);
+                    out.frames += 1;
+                    for (layer, (history, watch)) in canvas.layers.iter().zip(&mut watched) {
+                        let bg = layer.bg;
                         let (bl, br) = vigil::measure(bg, bg, bg);
-                        let (gw, px) = (canvas.gw, &canvas.px);
+                        let (gw, px) = (canvas.gw, &layer.px);
                         history.update_texels(opts.texel, (WIDTH, HEIGHT), region, (bl, br), &mut cells, |x, y| {
                             let p = px[(y * gw + x) as usize];
                             if p == [bg; 3] {
@@ -600,31 +667,39 @@ pub fn measure_with(effect: &Effect, params: &Params, opts: &Options) -> Measure
                         });
                         out.work += u64::from((region[2] - region[0]) * (region[3] - region[1])) + u64::from(cells.width * cells.height);
                         watch.feed(&cells, t);
-                        out.frames += 1;
                         let r = watch.report;
                         let worse = r.area.max(r.red_area) > out.area.max(out.red_area) || (r.over && !out.over);
                         out.flashes = out.flashes.max(r.flashes);
                         out.red_flashes = out.red_flashes.max(r.red_flashes);
                         if worse || out.view.is_empty() {
-                            let bg_name = match curve {
-                                Curve::Aces => bg_name,
-                                Curve::Clamp if bg == 0.0 => "black, not tone-mapped",
-                                Curve::Clamp => "white, not tone-mapped",
+                            let bg_name = match (layer.curve, bg == 0.0) {
+                                (Curve::Aces, true) => "black",
+                                (Curve::Aces, false) => "white",
+                                (Curve::Clamp, true) => "black, not tone-mapped",
+                                (Curve::Clamp, false) => "white, not tone-mapped",
                             };
-                            (out.area, out.red_area, out.at_s, out.view, out.background, out.seed) = (r.area.max(out.area), r.red_area.max(out.red_area), t, view.name, bg_name, s);
+                            (out.at_s, out.view, out.background, out.seed) = (t, view.name, bg_name, s);
                         }
+                        (out.area, out.red_area) = (out.area.max(r.area), out.red_area.max(r.red_area));
                         if r.over {
                             out.over = true;
-                            if opts.stop_at_failure {
-                                return out;
-                            }
                         }
+                    }
+                    if out.over && opts.stop_at_failure {
+                        return out;
                     }
                 }
             }
         }
     }
     out
+}
+
+/// The frames the check draws of `effect` at once: over black (what brightens) and, for effects
+/// with blended particles, over white (what darkens), each with the ACES curve and without.
+fn layers(effect: &Effect) -> Vec<(f32, Curve)> {
+    let bgs: &[f32] = if blended(effect) { &[0.0, 1.0] } else { &[0.0] };
+    bgs.iter().flat_map(|&b| [(b, Curve::Aces), (b, Curve::Clamp)]).collect()
 }
 
 /// What a flash governor over several effects needs of one effect (the next stage's, docs/design/
@@ -668,19 +743,17 @@ pub fn coverage(effect: &Effect, params: &Params) -> Coverage {
     let mut expected = vec![0.0f32; effect.emitters.len()];
     for view in views(effect) {
         let inst = Instance { target: view.target, ..Instance::new(effect, *params, seed, 0.0, Placement::at(view.at)) };
-        let mut black = Canvas::new(TEXEL, 0.0, true, Curve::Aces);
-        let mut white = Canvas::new(TEXEL, 1.0, true, Curve::Aces);
-        let texels = (black.gw * black.gh) as f32;
-        let mut last: Vec<(f32, f32)> = vec![(0.0, 0.0); (black.gw * black.gh) as usize];
+        let mut canvas = Canvas::new(TEXEL, &[(0.0, Curve::Aces), (1.0, Curve::Aces)], true);
+        let texels = (canvas.gw * canvas.gh) as f32;
+        let mut last: Vec<(f32, f32)> = vec![(0.0, 0.0); (canvas.gw * canvas.gh) as usize];
         for i in 0..n {
             let t = i as f64 / FPS;
             out.work += frame_particles(&inst, effect, t, &mut expected, &mut particles);
-            black.clear();
-            white.clear();
-            draw_frame(&mut black, &particles, &looks, effect);
-            draw_frame(&mut white, &particles, &looks, effect);
-            out.work += black.writes + white.writes + 2 * texels as u64;
+            canvas.clear();
+            draw_frame(&mut canvas, &particles, &looks, effect);
+            out.work += 2 * canvas.writes + 2 * texels as u64;
             let (mut cover, mut changed, mut up, mut down, mut red) = (0u32, 0u32, 0.0f32, 0.0f32, 0u32);
+            let (black, white) = (&canvas.layers[0], &canvas.layers[1]);
             for (k, (b, w)) in black.px.iter().zip(&white.px).enumerate() {
                 let (lb, rb) = vigil::measure(b[0].min(1.0), b[1].min(1.0), b[2].min(1.0));
                 let (lw, _) = vigil::measure(w[0].min(1.0), w[1].min(1.0), w[2].min(1.0));
@@ -779,9 +852,9 @@ pub fn frame(effect: &Effect, params: &Params, seed: u32, at: [f32; 3], target: 
     let mut particles = Vec::new();
     let mut expected = vec![0.0f32; effect.emitters.len()];
     frame_particles(&inst, effect, t, &mut expected, &mut particles);
-    let mut canvas = Canvas::new(texel, background, false, if tone_mapped { Curve::Aces } else { Curve::Clamp });
+    let mut canvas = Canvas::new(texel, &[(background, if tone_mapped { Curve::Aces } else { Curve::Clamp })], false);
     draw_frame(&mut canvas, &particles, &looks, effect);
-    canvas.px
+    canvas.layers.swap_remove(0).px
 }
 
 #[cfg(test)]

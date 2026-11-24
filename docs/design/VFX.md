@@ -426,19 +426,54 @@ light. Two placements (the emitter at the centre; for beams, a beam corner to co
 diagonal, the longest whose sway stays in view), two seeds for beams, over black and (blended particles) over white.
 Windows of 2 s from every onset and end and the steady state, each fed to a fresh watch. The grid is coarse: texels
 8 pixels across, sampled at their centres, a particle narrower than 1.5 texels drawn that wide at full brightness.
+Each frame is evaluated once and rasterised once into every background and curve at once (each layer's values made
+by the same operations as if it were drawn alone, so the verdicts are those of four separate drawings); a slanted
+quad is tried only over the texels of each row it can reach; a texel whose value did not change is not stepped (exact:
+stepping is idempotent, `vigil::tests::skipping_is_exact` holds it against stepping every texel over 4,000 frames).
+
 **How coarse it may be, measured:** against the watch's own resolution (2-pixel texels, nothing widened) on the
 same drawing, 120 random effects weighted to the dangerous ones: never looser, 19 stricter
-(`pictura::tests::coarse_never_looser_many` runs 400); against the engine's own frames (the flash report of each
-capture's packet, 90 to 400 captures an effect), the results of the comparison are in "Measured (2026-11-24, the
-measured check)" below. **Cost**, release, this laptop under load: the built-ins 30 ms to 2.3 s (smoke: big blended
-puffs over two backgrounds and two curves), the review's heaviest beam 17 s; it is bounded by an estimate made
-before any work (`pictura::estimate`, at most `MAX_WORK`; past it the effect is refused as unverifiable). It runs
-where effects are written, never on a frame: `vfx_set`'s and `vfx_check`'s arguments are read on the caller's thread
-(`vfx::parse_measured`), and the verdict is remembered by the effect's content (`vfx::measured`, 4096 kept), so the
-write rules on the engine thread find it; an effect written another way (`world_set` on `/vfx`, an undo after the
-memory let it go) is measured there once, in the profile zone `vfx_measure`. A composition (the effects library) calls
-`Effect::check_measured` on its worker. **Not measured per instance:** params at play time (rate, size, alpha,
-intensity) keep the analytic rule; the measured verdict is the effect's at default params.
+(`pictura::tests::coarse_never_looser_many` runs 400); against the engine's own frames, "Measured (2026-11-24, the
+measured check)" below. **Why it reads the review's 0.3 m jagged beam at 6 shapes a second higher than the review
+did:** the review's probe drew it at one length and one seed and measured 1.6%; the check also draws it corner to
+corner, and there it fails at the watch's own resolution too: 4.5% (one seed) and 5.2% (two), against 6.0% at
+4-pixel texels and 10.9% at the check's 8. So the refusal is right, and the coarse grid reads about twice the area
+of the fine one on beams (a texel of 8 pixels flips whole where the watch's 2-pixel texels flip in part); 4-pixel
+texels would read closer for four times the cost, so the check keeps 8.
+
+**Cost**, release, this laptop with other lanes building (all four cores busy): the built-ins 18 ms (impact) to
+650 ms (smoke, whose big puffs are drawn over two backgrounds and two curves), most of them 50 to 150 ms, after a
+one-time 180 ms to decode the built-in textures; a lightning bolt (`bolt` in the pictures) about a second; the
+heaviest beam the cost probe has (64 segments, 8 branches, 60 strokes alive) 8 s, at half its ceiling. Before this
+pass the same were 30 ms to 2.3 s and 17 s. **The ceiling is said before the work:** `pictura::estimate` (frames
+× placements × seeds × (particles × their evaluation cost + texels × (the fill cap + the layers))) is at most
+`MAX_WORK`, 300 million units, about 16 s on this machine loaded (the heaviest beam: 149 million, 8 s); past it the effect is refused as unverifiable,
+and an effect whose windows add up to more than 24 s of frames is refused the same way.
+
+**Where it runs: never on the engine thread.** The verdicts are kept by the effect's content and the params it
+plays with (`vfx::verdict_key`: a hash of its JSON and the params' bits, the seed left out; 4,096 kept, the oldest
+half let go past that and measured again when next needed). `vfx_set`'s, `vfx_check`'s and `vfx_preview`'s
+arguments are measured on the caller's thread (`vfx::parse_measured`), so `vfx_set` refuses a failing effect with
+what it measured. **Everything else is measured on a worker**, one check at a time (`JobKind::FlashCheck`,
+`Engine::start_flash_checks`): an instance's own params (rate, size, alpha, intensity, tint, light), an effect written
+by `world_set` on `/vfx`, an effect in a world loaded from disk, and a verdict the store let go. Until its verdict
+is in, **such an instance is not drawn** (`vfx::FlashCache`, `Flash::Pending`; the frame report counts it as
+`flash_pending`); once in, it is drawn if it passes, and never if it fails (`flashing`, and a `photosensitive`
+problem naming what was measured). A capture waits for pending verdicts as it waits for textures loading, so what a
+capture shows never depends on when a worker ran. A built-in effect at its default params passes without a lookup
+(every one passes the check: `pictura::tests::every_built_in_effect_passes`). The write rules on the engine thread
+look verdicts up only: a write is refused when the verdict it needs is known to fail; when it is not known yet the
+write is taken and the instance waits undrawn. `vfx_check` reports the verdict (`flash_measured`: ok, why, or
+pending, which asks a worker for it). A composition (the effects library) calls `Effect::check_measured` (default
+params) or `Effect::check_measured_with` (an instance's) on its own worker.
+
+**Both checks, and what each covers.** An effect, and an instance with its params, must pass both. The analytic rule
+(`flash`) is cheap and runs everywhere (parse, the write rules, every instance as it is first evaluated); it sees
+what the drawing cannot: flicker faster than 30 Hz (sampled 120 times a second; at 60 frames a second the drawing
+would alias it), the flicker of an effect's light on the surfaces round it (not drawn), a flipbook's frame rate, and
+each particle's own life curves. The measured check sees what the analytic rule models badly: several emitters
+together, a beam's shapes with a pulse or a pop, branches, patterns, red, the real coverage of textures, both curves
+and both backgrounds.
 
 **What is and is not guaranteed today.** An effect at rest, at the reference view, alone, is safe by the measured
 check. **Motion is watched and warned, not prevented:** a beam swept across the view by a moving target or emitter

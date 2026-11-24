@@ -222,7 +222,23 @@ impl History {
     /// other one must be `outside` now and at the previous update (moving a texel on to the value
     /// it already has changes nothing, so leaving it is exact). Cells are [`CELL`] pixels across:
     /// `texel` divides it. A new size (or texel) starts every texel afresh, read whole.
+    ///
+    /// **Why skipping is exact.** A texel whose value equals the one it was last moved on to is
+    /// not stepped (and a texel outside `region` is one whose value is still `outside`, which it
+    /// was last moved on to). Stepping is idempotent: after `step(v)` the state is one where
+    /// `step(v)` again changes nothing. With direction 0, either `v` counted (the extreme became
+    /// `v`, and `counts(v, v)` is false) or it did not (nothing changed, so it still does not).
+    /// Moving up, either `v` raised the extreme to `v` (now `v > v` and `counts(v, v)` are false),
+    /// or it turned the direction with the extreme at `v` (the same), or it did neither (nothing
+    /// changed). Moving down is the mirror. So skipping that step leaves every state as stepping
+    /// would; the texel's value still counts in its cell's mean. `skipping_is_exact` holds it
+    /// against stepping every texel over thousands of frames.
     pub fn update_texels(&mut self, texel: u32, extent: (u32, u32), region: [u32; 4], outside: (f32, f32), cells: &mut Cells, value: impl Fn(u32, u32) -> (f32, f32)) {
+        self.update_texels_with(texel, extent, region, outside, cells, value, true);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn update_texels_with(&mut self, texel: u32, extent: (u32, u32), region: [u32; 4], outside: (f32, f32), cells: &mut Cells, value: impl Fn(u32, u32) -> (f32, f32), skip: bool) {
         let (width, height) = extent;
         let (hw, hh) = (width.div_ceil(texel), height.div_ceil(texel));
         let key = (width * 64 + texel, height);
@@ -272,7 +288,7 @@ impl History {
                 let (mut el, mut er) = (false, false);
                 if !t.started {
                     *t = Texel { lum, red, started: true, last: (lum, red), ..Texel::default() };
-                } else if t.last != (lum, red) {
+                } else if !skip || t.last != (lum, red) {
                     el = step(&mut t.lum, &mut t.lum_dir, lum, counts_lum);
                     er = step(&mut t.red, &mut t.red_dir, red, counts_red);
                     t.last = (lum, red);
@@ -316,9 +332,18 @@ impl Ring {
         self.len = (self.len + 1).min(KEEP);
     }
 
-    /// Flashes (pairs of transitions) in `(now − WINDOW_S, now]`.
+    /// Flashes (pairs of transitions) in `(now − WINDOW_S, now]`. Times are pushed in order (a
+    /// watch starts afresh when time goes back), so counting from the newest stops at the first
+    /// one outside the window: the same count as testing them all.
     fn flashes(&self, now: f64) -> u32 {
-        let n = (0..self.len).filter(|&k| self.times[(self.next + KEEP - 1 - k) % KEEP] > now - WINDOW_S).count();
+        let mut n = 0;
+        for k in 0..self.len {
+            if self.times[(self.next + KEEP - 1 - k) % KEEP] > now - WINDOW_S {
+                n += 1;
+            } else {
+                break;
+            }
+        }
         (n / 2) as u32
     }
 }
@@ -520,5 +545,73 @@ impl Watch {
     pub fn reset_counts(&mut self) {
         self.cells.clear();
         self.times.clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Skipping a texel whose value did not change (and the texels outside the drawn region) is
+    /// exact: the same cells and the same verdicts as stepping every texel, every frame.
+    #[test]
+    fn skipping_is_exact() {
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        // 80 x 45 texels of 8 px; values from a few levels, so many repeat and many cross.
+        let (texel, extent) = (8u32, (640u32, 360u32));
+        let (gw, gh) = (extent.0 / texel, extent.1 / texel);
+        let levels = [0.0f32, 0.05, 0.12, 0.3, 0.5, 0.79, 0.85, 1.0];
+        let outside = (0.0f32, 0.0f32);
+        let mut grid = vec![outside; (gw * gh) as usize];
+        let (mut skipped, mut full) = (History::default(), History::default());
+        let (mut cs, mut cf) = (Cells::default(), Cells::default());
+        let (mut ws, mut wf) = (Watch::new("skip"), Watch::new("full"));
+        let mut before: Option<[u32; 4]> = None;
+        let mut failures = 0;
+        for frame in 0..4000u32 {
+            // A random box drawn this frame; everything else back to the outside value.
+            grid.iter_mut().for_each(|v| *v = outside);
+            let drawn = if next() % 5 == 0 {
+                None
+            } else {
+                let (x0, y0) = ((next() % u64::from(gw)) as u32, (next() % u64::from(gh)) as u32);
+                let (x1, y1) = ((x0 + 1 + (next() % 30) as u32).min(gw), (y0 + 1 + (next() % 20) as u32).min(gh));
+                let base = levels[(next() % 8) as usize];
+                for y in y0..y1 {
+                    for x in x0..x1 {
+                        let r = next();
+                        // Mostly the box's level (so texels repeat), sometimes another, sometimes red.
+                        let l = if r % 4 == 0 { levels[((r >> 8) % 8) as usize] } else { base };
+                        let red = if r % 7 == 0 { l * 0.5 } else { 0.0 };
+                        grid[(y * gw + x) as usize] = (l, red);
+                    }
+                }
+                Some([x0, y0, x1, y1])
+            };
+            let region = match (drawn, before) {
+                (Some(a), Some(b)) => [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])],
+                (Some(a), None) | (None, Some(a)) => a,
+                (None, None) => [0, 0, 0, 0],
+            };
+            before = drawn;
+            let g = &grid;
+            skipped.update_texels(texel, extent, region, outside, &mut cs, |x, y| g[(y * gw + x) as usize]);
+            full.update_texels_with(texel, extent, [0, 0, gw, gh], outside, &mut cf, |x, y| g[(y * gw + x) as usize], false);
+            assert_eq!(cs, cf, "frame {frame}: the cells differ");
+            let t = f64::from(frame) / 60.0;
+            ws.feed(&cs, t);
+            wf.feed(&cf, t);
+            assert_eq!(ws.report.flashes, wf.report.flashes, "frame {frame}");
+            assert_eq!(ws.report.red_flashes, wf.report.red_flashes, "frame {frame}");
+            assert_eq!((ws.report.area, ws.report.red_area, ws.report.over), (wf.report.area, wf.report.red_area, wf.report.over), "frame {frame}");
+            failures += u32::from(wf.report.over);
+        }
+        assert!(failures > 0, "the frames must flash somewhere, or the test proves nothing");
     }
 }

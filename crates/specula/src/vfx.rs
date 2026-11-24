@@ -221,31 +221,35 @@ pub struct Library {
     pub revision: u64,
 }
 
-/// The measured flash check's verdicts by effect (a hash of its JSON), shared by every thread:
-/// an effect is measured once, where it is written (`vfx_set`'s and `vfx_check`'s arguments are
-/// read on the caller's thread), and the write rules on the engine thread find the verdict here.
-/// Bounded: past [`MEASURED_KEPT`] the oldest half goes.
-static MEASURED: std::sync::Mutex<Option<BTreeMap<u64, (u64, Result<(), String>)>>> = std::sync::Mutex::new(None);
+/// The measured flash check's verdicts, shared by every thread, by [`VerdictKey`]: an effect's
+/// content (a hash of its JSON) and the params it is played with (the seed left out). A verdict is
+/// made where an effect is written (`vfx_set`'s, `vfx_check`'s and `vfx_preview`'s arguments are
+/// read on the caller's thread: [`measure_here`]) or on a worker ([`Engine::start_flash_checks`],
+/// for an instance's own params, an effect written by `world_set` or loaded from disk, or one the
+/// store let go); **never on the engine thread**, which only looks verdicts up ([`verdict`]) and
+/// draws nothing whose verdict is not in ([`FlashCache`]). Bounded: past [`MEASURED_KEPT`] the
+/// oldest half of the verdicts goes (one let go is measured again when next needed).
+static MEASURED: std::sync::Mutex<Option<BTreeMap<VerdictKey, (u64, Result<(), String>)>>> = std::sync::Mutex::new(None);
 const MEASURED_KEPT: usize = 4096;
 
-fn effect_key(e: &Effect) -> u64 {
+/// An effect's content and the params it plays with (see [`MEASURED`]).
+pub type VerdictKey = (u64, [u32; 9]);
+
+/// The key of `effect` played with `params`.
+pub fn verdict_key(effect: &Effect, params: &Params) -> VerdictKey {
     // FNV-1a over the effect's canonical JSON.
-    e.to_json().to_string().bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3))
+    let h = effect.to_json().to_string().bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
+    (h, params_key(params))
 }
 
-/// Whether `effect` passes the measured flash check ([`Effect::check_measured`]): remembered,
-/// so it is drawn and scored once per effect. On the engine thread a verdict not yet known is
-/// measured there (an effect written by `world_set` rather than `vfx_set`, or an undo after the
-/// memory let it go): bounded, and the zone `vfx_measure` shows its cost.
-pub fn measured(effect: &Effect) -> Result<(), String> {
+/// The verdict for `key`, if it has been made (a lookup: what the engine thread may do).
+pub fn verdict(key: &VerdictKey) -> Option<Result<(), String>> {
+    MEASURED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref().and_then(|m| m.get(key)).map(|(_, v)| v.clone())
+}
+
+pub(crate) fn remember(key: VerdictKey, v: &Result<(), String>) {
     static USES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let key = effect_key(effect);
     let n = USES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    if let Some((_, v)) = MEASURED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_mut().and_then(|m| m.get_mut(&key)) {
-        return v.clone();
-    }
-    let _z = crate::profile::zone("vfx_measure");
-    let verdict = effect.check_measured().map_err(|err| error_text(&err));
     let mut memo = MEASURED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let m = memo.get_or_insert_with(BTreeMap::new);
     if m.len() >= MEASURED_KEPT {
@@ -254,14 +258,28 @@ pub fn measured(effect: &Effect) -> Result<(), String> {
         let cut = ages[ages.len() / 2];
         m.retain(|_, (u, _)| *u > cut);
     }
-    m.insert(key, (n, verdict.clone()));
-    verdict
+    m.insert(key, (n, v.clone()));
 }
 
-/// An effect from JSON for a write: parsed ([`Effect::parse`]) and measured ([`measured`]).
+/// Whether `effect` played with `params` passes the measured flash check
+/// ([`Effect::check_measured_with`]), measured here if no verdict is known: **for a caller's
+/// thread or a worker only** (it takes milliseconds to seconds, bounded by
+/// [`specula_scintilla::pictura::MAX_WORK`]).
+pub fn measure_here(effect: &Effect, params: &Params) -> Result<(), String> {
+    let key = verdict_key(effect, params);
+    if let Some(v) = verdict(&key) {
+        return v;
+    }
+    let v = effect.check_measured_with(params).map_err(|err| error_text(&err));
+    remember(key, &v);
+    v
+}
+
+/// An effect from JSON for a write, on the caller's thread: parsed ([`Effect::parse`]) and
+/// measured at its default params ([`measure_here`]).
 pub fn parse_measured(v: &Json) -> Result<Effect, String> {
     let e = Effect::parse(v).map_err(|err| error_text(&err))?;
-    measured(&e)?;
+    measure_here(&e, &Params::default())?;
     Ok(e)
 }
 
@@ -441,7 +459,9 @@ pub fn write_rules(world: &World, changes: &[crate::world::Change]) -> Result<()
             return Err(WorldError::new("too_many_effect_params", format!("this write plays effects with more than {MAX_WRITE_FLASH_CHECKS} different params, each checked for flashing: split it")));
         }
         checked.push((name.to_owned(), key));
-        Ok(specula_scintilla::flash::flash(effect, params).hz > specula_scintilla::effect::MAX_FLASH_HZ)
+        // The analytic rule, and the measured verdict when it is known (one not known yet is made
+        // on a worker, and the instance is not drawn until it is in: `FlashCache`).
+        Ok(specula_scintilla::flash::flash(effect, params).hz > specula_scintilla::effect::MAX_FLASH_HZ || matches!(verdict(&verdict_key(effect, params)), Some(Err(_))))
     };
     for c in changes {
         let (path, after, before) = match c {
@@ -481,9 +501,10 @@ pub fn write_rules(world: &World, changes: &[crate::world::Change]) -> Result<()
         let library_effect = under_library(path) && after.tags.contains(EFFECT_TAG) && root.is_some() && after.parent == root;
         if library_effect && before.is_none_or(|b| b.props.get(EFFECT_PROP) != after.props.get(EFFECT_PROP) || b.name != after.name) {
             let Ok(effect) = effect_of(after) else { continue };
-            // Drawn and scored as the flash watch scores the screen (already known when vfx_set
-            // wrote it: its arguments were measured on the caller's thread).
-            if let Err(why) = measured(&effect) {
+            // Drawn and scored as the flash watch scores the screen: known when vfx_set wrote it
+            // (its arguments were measured on the caller's thread). Written another way, its
+            // verdict is made on a worker, and nothing plays it until then (`FlashCache`).
+            if let Some(Err(why)) = verdict(&verdict_key(&effect, &Params::default())) {
                 return Err(WorldError::new("photosensitive", format!("'{}': {why}", after.name)).with("path", path.clone()));
             }
             let mut playing: Vec<String> = Vec::new();
@@ -567,13 +588,31 @@ pub fn aim(world: &World, holder: &crate::world::Entity, spec: &VfxSpec) -> Aim 
 // ---------------------------------------------------------------------------------------------
 // Photosensitivity at evaluation time
 
-/// Verdicts of `flash` for an effect played with params (the effect itself passed when parsed):
-/// whatever set the params (a spawn before `vfx_set` changed the effect, a loaded world, an undo,
-/// game code), an instance that would flash isn't drawn.
+/// Whether an instance may be drawn, as far as flashing goes ([`FlashCache::state`]).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Flash {
+    /// Both checks passed: drawn.
+    Pass,
+    /// The analytic rule or the measured check refused it (why): not drawn.
+    Fail(String),
+    /// The measured check's verdict is not in yet (asked of a worker): not drawn until it is.
+    Pending,
+}
+
+/// The flash verdicts of the effects instances play, with their params, on the engine thread:
+/// the analytic rule ([`specula_scintilla::flash`], cheap, here) and the measured check (made on
+/// a worker or a caller's thread, looked up here: [`verdict`]). Whatever wrote the instance or
+/// the effect (a spawn before `vfx_set` changed the effect, a world loaded from disk, an undo,
+/// `world_set`, game code), **nothing is drawn whose measured verdict is not in**, and nothing that
+/// fails either check. A verdict not known is asked for once ([`FlashCache::next_request`]).
 #[derive(Default)]
 pub struct FlashCache {
     revision: u64,
-    verdicts: BTreeMap<(usize, [u32; 9]), bool>,
+    verdicts: BTreeMap<(usize, [u32; 9]), (Flash, Option<VerdictKey>)>,
+    /// Verdicts to make: the effect, its params and their key, oldest first.
+    requests: std::collections::VecDeque<(Arc<Effect>, Params, VerdictKey)>,
+    /// Keys asked for and not answered yet (asked once each).
+    asked: BTreeSet<VerdictKey>,
 }
 
 /// Params as bits, the seed left out (it never changes how often an effect flashes).
@@ -581,27 +620,98 @@ pub fn params_key(p: &Params) -> [u32; 9] {
     [p.rate.to_bits(), p.size.to_bits(), p.speed.to_bits(), p.alpha.to_bits(), p.intensity.to_bits(), p.tint[0].to_bits(), p.tint[1].to_bits(), p.tint[2].to_bits(), u32::from(p.light)]
 }
 
+/// Verdicts waiting to be made at once, at most (more wait their turn, undrawn).
+pub const MAX_FLASH_REQUESTS: usize = 256;
+
 impl FlashCache {
-    /// Whether `effect` played with `params` stays within 3 flashes a second.
-    pub fn ok(&mut self, effect: &Arc<Effect>, params: &Params, revision: u64) -> bool {
+    /// Whether `effect` played with `params` may be drawn (see [`Flash`]). A built-in effect at
+    /// its default params passes without a lookup: every one passes the measured check
+    /// (`pictura::tests::every_built_in_effect_passes`).
+    pub fn state(&mut self, effect: &Arc<Effect>, params: &Params, revision: u64) -> Flash {
         let key = params_key(params);
-        if key == params_key(&Params::default()) {
-            return true;
+        let default = key == params_key(&Params::default());
+        if default && library::builtins().iter().any(|(_, e)| Arc::ptr_eq(e, effect)) {
+            return Flash::Pass;
         }
         if revision != self.revision {
             self.verdicts.clear();
             self.revision = revision;
         }
         let k = (Arc::as_ptr(effect) as usize, key);
-        if let Some(v) = self.verdicts.get(&k) {
-            return *v;
+        if let Some((state, vk)) = self.verdicts.get_mut(&k) {
+            if *state != Flash::Pending {
+                return state.clone();
+            }
+            let vk = vk.expect("a pending verdict has its key");
+            match verdict(&vk) {
+                Some(v) => {
+                    self.asked.remove(&vk);
+                    *state = match v {
+                        Ok(()) => Flash::Pass,
+                        Err(why) => Flash::Fail(why),
+                    };
+                    return state.clone();
+                }
+                None => {
+                    // Let go by the store before it was read (or never asked: the queue was full).
+                    if !self.asked.contains(&vk) && self.requests.len() < MAX_FLASH_REQUESTS {
+                        self.asked.insert(vk);
+                        self.requests.push_back((Arc::clone(effect), *params, vk));
+                    }
+                    return Flash::Pending;
+                }
+            }
         }
         if self.verdicts.len() >= 1024 {
             self.verdicts.clear();
         }
-        let ok = specula_scintilla::flash::flash(effect, params).hz <= specula_scintilla::effect::MAX_FLASH_HZ;
-        self.verdicts.insert(k, ok);
-        ok
+        let (state, vk) = self.judge(effect, params, default);
+        self.verdicts.insert(k, (state.clone(), vk));
+        state
+    }
+
+    /// [`FlashCache::state`] without remembering it by the effect's address (for an effect that
+    /// is not the library's, such as an inline definition: its address is soon another's).
+    pub fn state_of(&mut self, effect: &Arc<Effect>, params: &Params) -> Flash {
+        self.judge(effect, params, params_key(params) == params_key(&Params::default())).0
+    }
+
+    fn judge(&mut self, effect: &Arc<Effect>, params: &Params, default: bool) -> (Flash, Option<VerdictKey>) {
+        // The analytic rule first (cheap; it also sees what the measured check cannot: flicker
+        // faster than 30 Hz, and the flicker of the effect's light). At default params it was
+        // held when the effect was parsed.
+        if !default && specula_scintilla::flash::flash(effect, params).hz > specula_scintilla::effect::MAX_FLASH_HZ {
+            let why = format!("it flashes more than {} times a second with these params (lower params.rate, size, alpha or intensity)", specula_scintilla::effect::MAX_FLASH_HZ);
+            return (Flash::Fail(why), None);
+        }
+        let vk = verdict_key(effect, params);
+        let state = match verdict(&vk) {
+            Some(Ok(())) => Flash::Pass,
+            Some(Err(why)) => Flash::Fail(why),
+            None => {
+                if !self.asked.contains(&vk) && self.requests.len() < MAX_FLASH_REQUESTS {
+                    self.asked.insert(vk);
+                    self.requests.push_back((Arc::clone(effect), *params, vk));
+                }
+                Flash::Pending
+            }
+        };
+        (state, Some(vk))
+    }
+
+    /// The oldest verdict asked for, to be made on a worker.
+    pub fn next_request(&mut self) -> Option<(Arc<Effect>, Params, VerdictKey)> {
+        self.requests.pop_front()
+    }
+
+    /// Verdicts asked for and not made yet.
+    pub fn waiting(&self) -> usize {
+        self.asked.len()
+    }
+
+    /// A verdict made: asked again if it is needed again and let go.
+    pub fn answered(&mut self, key: &VerdictKey) {
+        self.asked.remove(key);
     }
 }
 
@@ -1163,8 +1273,10 @@ pub struct Report {
     pub screen_px: f32,
     pub over_particles: bool,
     pub over_fill: bool,
-    /// Instances not drawn: their params make the effect flash (photosensitivity).
+    /// Instances not drawn: they flash with their params (photosensitivity), and those whose
+    /// measured flash verdict is not in yet (drawn once it is, in a few frames).
     pub flashing: u32,
+    pub flash_pending: u32,
     /// Expected CPU work after the budget, and whether the work budget cut something.
     pub work_expected: f32,
     pub over_work: bool,
@@ -1234,6 +1346,7 @@ impl Report {
                 ("fill_thinned", Json::from(self.fill_thinned)),
             ])),
             ("flashing", Json::from(self.flashing)),
+            ("flash_pending", Json::from(self.flash_pending)),
             ("work", Json::obj([("expected", Json::from(self.work_expected.round())), ("done", Json::from(self.stats.work)), ("over", Json::from(self.over_work))])),
             ("fill_screens", Json::from(round3(self.fill_px / self.screen_px.max(1.0)))),
             ("fill_px", Json::from(self.fill_px.round())),
@@ -1317,8 +1430,10 @@ pub struct Vfx {
     /// `--vfx off` turns every effect and decal off (the simulation is the same either way).
     pub enabled: bool,
     pub budget: Budget,
-    /// Params that make an effect flash, checked as instances are evaluated.
+    /// The flash verdicts of what instances play, looked up as they are evaluated.
     pub flash_cache: FlashCache,
+    /// A measured flash check is running on a worker (one at a time).
+    pub flash_job: bool,
     pub library: Library,
     pub textures: Textures,
     tracks: BTreeMap<u64, Track>,
@@ -1337,6 +1452,7 @@ impl Vfx {
         Vfx {
             enabled: true,
             flash_cache: FlashCache::default(),
+            flash_job: false,
             budget: Budget::defaults("integrated"),
             library: Library::default(),
             textures: Textures::new(assets),
@@ -1578,13 +1694,20 @@ impl Vfx {
             report.instances += 1;
             // Params that make this effect flash (set before a vfx_set changed it, loaded, undone,
             // or by game code): not drawn, and said so.
-            if !self.flash_cache.ok(effect, &spec.params, self.library.revision) {
-                report.flashing += 1;
-                report.problem(|m| {
-                    use std::fmt::Write;
-                    let _ = write!(m, "photosensitive: entity {} '{}' plays '{}' with params that flash more than 3 times a second; not drawn (lower params.rate, size, alpha or intensity)", e.id, e.name, spec.effect);
-                });
-                continue;
+            match self.flash_cache.state(effect, &spec.params, self.library.revision) {
+                Flash::Pass => {}
+                Flash::Pending => {
+                    report.flash_pending += 1;
+                    continue;
+                }
+                Flash::Fail(why) => {
+                    report.flashing += 1;
+                    report.problem(|m| {
+                        use std::fmt::Write;
+                        let _ = write!(m, "photosensitive: entity {} '{}' plays '{}' with these params; not drawn: {why}", e.id, e.name, spec.effect);
+                    });
+                    continue;
+                }
             }
             let start = spec.start.unwrap_or(0.0);
             if effect.finished_after().is_some_and(|f| t - start > f64::from(f)) || t < start {
@@ -2325,5 +2448,39 @@ mod tests {
         // Zoomed far out, a 2D view thins as a far perspective view does.
         let far = View::of(&crate::sight::Camera::view_2d(0.0, 0.0, 200.0), 960, 540);
         assert_eq!(lod_keep(far.lod_distance(100.0), &lod), lod.min);
+    }
+
+    /// Nothing is drawn whose measured flash verdict is not in: an instance's own params (or a
+    /// world effect never measured) are pending, asked of a worker once, and drawn only once the
+    /// verdict passes; a failing verdict is never drawn; a built-in at its default params passes
+    /// without a lookup (each passes: `pictura::tests::every_built_in_effect_passes`).
+    #[test]
+    fn nothing_is_drawn_before_its_measured_verdict() {
+        let mut fc = FlashCache::default();
+        let fire = library::builtin("fire").unwrap();
+        assert_eq!(fc.state(fire, &Params::default(), 0), Flash::Pass);
+        assert!(fc.next_request().is_none(), "a built-in at its defaults asks for nothing");
+        // A world effect, as a loaded world gives it: never measured.
+        let text = r##"{"emitters": [{"rate": 4, "lifetime": 1, "size": 0.2, "color": "#80c0ff", "texture": "soft"}]}"##;
+        let mine = Arc::new(Effect::parse(&Json::parse(text).unwrap()).unwrap());
+        let quiet = Params { rate: 0.75, ..Params::default() };
+        for params in [Params::default(), quiet] {
+            assert_eq!(fc.state(&mine, &params, 0), Flash::Pending);
+            assert_eq!(fc.state(&mine, &params, 0), Flash::Pending, "still pending, asked once");
+        }
+        let mut asked = Vec::new();
+        while let Some((e, p, k)) = fc.next_request() {
+            asked.push(k);
+            // What the worker does.
+            assert_eq!(measure_here(&e, &p), Ok(()));
+            fc.answered(&k);
+        }
+        assert_eq!(asked.len(), 2, "one request each");
+        assert_eq!(fc.state(&mine, &Params::default(), 0), Flash::Pass);
+        assert_eq!(fc.state(&mine, &quiet, 0), Flash::Pass);
+        // A verdict that fails is never drawn, and the write rules refuse it once it is known.
+        let loud = Params { rate: 0.5, ..Params::default() };
+        remember(verdict_key(&mine, &loud), &Err("measured: it flashes".into()));
+        assert!(matches!(fc.state(&mine, &loud, 0), Flash::Fail(w) if w.contains("measured")));
     }
 }

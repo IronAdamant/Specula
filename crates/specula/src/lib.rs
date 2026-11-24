@@ -2951,6 +2951,8 @@ impl Engine {
             self.disk_pump();
             self.serve_captures();
             self.pump_captures();
+            // Measured flash checks the frames asked for (on a worker; drawn once in).
+            self.start_flash_checks();
             self.pump_workers(Some(server));
             // (Leaving alone the jobs this frame's pulses looked at: `Schedule::frame_pump`.)
             schedule.frame_pump(&inbox, &mut WindowSide { engine: self, server, ui });
@@ -3212,6 +3214,8 @@ impl Engine {
             self.disk_pump();
             self.serve_captures();
             self.pump_captures();
+            // Measured flash checks the frames asked for (on a worker; drawn once in).
+            self.start_flash_checks();
             self.pump_workers(Some(server));
             self.pump_steps(steps::HEADLESS_SHARE, server, false);
             self.timeline_sweep(server);
