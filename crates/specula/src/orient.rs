@@ -1,46 +1,63 @@
 //! **Where everything is**, told to an agent without being asked (docs/design/ORIENTATION.md).
 //!
 //! One function, [`text`], makes the orientation from the engine's state ([`Facts`]): where the
-//! tools are, where the shape library is and what it holds, where the project's own assets are
-//! and what they hold, where its notes are, and what to read first. Every place that shows it
-//! calls that function: the MCP handshake's `instructions`, `agent_hello`'s answer, the tool
+//! tools are, where the shape library is and what it holds, whether a project is open and how
+//! many files of each kind it holds, its notes, and what to read first. Every place that shows
+//! it calls that function: the MCP handshake's `instructions`, `agent_hello`'s answer, the tool
 //! catalogue's first answer, the shell's `specula list`, `tools`, `open` and `new`, and the
 //! pointing lines of a new project's notes ([`library_line`], [`catalog_line`]).
 //!
-//! **Bounded.** It is at most [`MAX_BYTES`] bytes whatever the project holds: a kind's folders
-//! are named while they fit and counted past that, and every name that comes from the project
-//! (its folder's name, its folders' names) is cut to [`MAX_NAME`] characters of a plain set
-//! (letters, digits, `_ - . /` and space); nothing else of a project's files is in it.
+//! **The engine's words only.** An agent takes this text as the engine speaking, so nothing a
+//! project controls is in it as words: not its folder's name, not a file's or a folder's name,
+//! not a module's name, not a line of any file. A project is "open" or not, with its counts by
+//! kind; the engine's own fixed paths (`notes/brief.md`, `game.json`) are named because the
+//! engine fixes them. A project's names and words are given only by `project_catalog`, under
+//! fields that say they are the project's (docs/design/SECURITY.md, "A project's words").
 //!
-//! **Told once when it changes.** [`Shared`] keeps the facts each session was last told; the
-//! next answer to a session whose facts moved carries one line saying what changed and the one
-//! call that shows it ([`Shared::annotate`]), within the answer's ceiling, and no more until it
-//! changes again.
+//! **Bounded and cheap.** It is at most [`MAX_BYTES`] bytes whatever the project holds. The
+//! facts are a dozen counts: made once when the store's files move ([`Facts::of_files`], on the
+//! engine thread, a walk of the store's entries in memory), kept as one shared, immutable
+//! snapshot with a version number ([`Shared`]); a session remembers only the version it was last
+//! told. No call's work grows with the project's files or with the number of sessions.
+//!
+//! **Told once when it changes.** The next answer to a session whose version is behind carries
+//! one line saying what changed and the one call that shows it ([`Shared::annotate`]), within the
+//! answer's ceiling, and no more until it changes again.
 
 use crate::project::FileKind;
-use specula_core::Json;
-use std::collections::BTreeMap;
-use std::sync::Mutex;
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 /// The orientation's ceiling, in bytes.
 pub const MAX_BYTES: usize = 1536;
-/// The most characters of a name from the project (its folder, a folder of its assets).
-pub const MAX_NAME: usize = 40;
-/// The most folders named for one kind before the rest are counted.
-pub const MAX_FOLDERS: usize = 3;
 /// The most characters of the line that says what changed.
 pub const MAX_CHANGE: usize = 300;
-/// The most sessions whose last told facts are kept (the protocol keeps fewer sessions open).
+/// The most sessions whose last told version is kept (the protocol keeps fewer sessions open).
 pub const MAX_SESSIONS: usize = 1024;
+/// The most snapshots kept to say what changed since a session's version (an older version is
+/// told that things changed, and where to look, without the counts).
+pub const RECENT: usize = 16;
 /// The first words of the orientation: how a shell finds it in the handshake's instructions.
 pub const HEADER: &str = "Where things are (the engine says this again, once, when it changes):";
 /// The key an answer carries the line that says what changed under.
 pub const CHANGED_KEY: &str = "orientation_changed";
+/// The folder of a project's own effects, below the assets root (as the store keeps it).
+pub const EFFECTS: &str = "assets/effects/";
 
-/// What a kind of project file is called in the orientation and the project's catalogue, or
-/// `None` for files that are not a project's assets (notes and the game file are told on lines
-/// of their own; module sources by the game file; taste state is private).
-pub fn kind_label(k: FileKind) -> Option<&'static str> {
+/// What a project file is called in the orientation and the project's catalogue, or `None` for
+/// files that are not a project's assets (notes and the game file are told on lines of their
+/// own; module sources and data by their module; taste and style state are private).
+///
+/// A file in the project's effect folder ([`EFFECTS`]) is an effect whatever kind the store
+/// gives it; any other kind without a label here is not listed.
+pub fn kind_label(path: &str, k: FileKind) -> Option<&'static str> {
+    if matches!(k, FileKind::Taste | FileKind::StyleData | FileKind::StyleNotes | FileKind::Note | FileKind::Game | FileKind::Rust) {
+        return None;
+    }
+    if path.starts_with(EFFECTS) {
+        return Some("effects");
+    }
     Some(match k {
         FileKind::Recipe => "recipes",
         FileKind::Glb | FileKind::Gltf => "models",
@@ -52,14 +69,16 @@ pub fn kind_label(k: FileKind) -> Option<&'static str> {
         FileKind::Timeline => "timelines",
         FileKind::AnimSet => "animations",
         FileKind::Style | FileKind::StyleRules => "styles",
-        // (A module is listed once, by its Cargo.toml: its sources and data are its parts.)
+        // (A module, a game's rule set, is listed once, by its Cargo.toml: its sources and data
+        // are its parts.)
         FileKind::Cargo => "modules",
-        FileKind::Rust | FileKind::Json | FileKind::Taste | FileKind::StyleData | FileKind::StyleNotes | FileKind::Note | FileKind::Game => return None,
+        // (A module's data and any kind added later: no label until it is given one here.)
+        _ => return None,
     })
 }
 
 /// The labels in the order the orientation and the catalogue give them.
-pub const LABELS: [&str; 11] = ["recipes", "models", "images", "sounds", "music", "interface", "strings", "timelines", "animations", "styles", "modules"];
+pub const LABELS: [&str; 12] = ["recipes", "models", "images", "sounds", "music", "interface", "strings", "timelines", "animations", "effects", "styles", "modules"];
 
 /// A listed file's folder and name: a module's `Cargo.toml` is named by its module's folder
 /// and listed in the folder above it; any other file by its stem, in its own folder.
@@ -71,77 +90,68 @@ pub fn entry_name(path: &str, kind: FileKind) -> (&str, &str) {
     (dir, file.rsplit_once('.').map_or(file, |(s, _)| s))
 }
 
-/// A name from the project as the orientation may show it: at most [`MAX_NAME`] characters of
-/// letters, digits, `_ - . /` and space (anything else becomes `?`).
-pub fn plain(name: &str) -> String {
-    let mut out: String = name.chars().take(MAX_NAME).map(|c| if c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '/' | ' ') { c } else { '?' }).collect();
-    if name.chars().count() > MAX_NAME {
-        out.push_str("...");
-    }
-    out
-}
-
-/// What the orientation is made from.
+/// What the orientation is made from: counts and the engine's own facts, no names.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Facts {
-    /// The project's folder name ([`plain`]), or `None`: no project is open.
-    pub project: Option<String>,
-    /// Each kind's folders (the file's parent path, [`plain`]) and their counts.
-    pub assets: BTreeMap<&'static str, BTreeMap<String, usize>>,
+    /// A project is open (its root folder is mounted).
+    pub project: bool,
+    /// How many files of each label.
+    pub assets: BTreeMap<&'static str, usize>,
     /// The project's notes: how many, and whether `notes/brief.md` and `notes/how.md` are there.
     pub notes: usize,
     pub brief: bool,
     pub how: bool,
-    /// The game file is there, with the module folders it names (at most four, [`plain`]).
-    pub game: Option<Vec<String>>,
+    /// `game.json` is at the project's root.
+    pub game: bool,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Store entries [`Facts::of_files`] looked at on this thread (the tests count work).
+    pub(crate) static VISITED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 impl Facts {
-    /// The facts of a store's files: `(path, kind)` of each, the project's folder name (`None`:
-    /// no project open) and the game file's text when there is one. Reads nothing else.
-    pub fn of_files<'a>(project: Option<&str>, files: impl IntoIterator<Item = (&'a str, FileKind)>, game: Option<&str>) -> Facts {
-        let mut f = Facts { project: project.map(plain), ..Facts::default() };
+    /// The facts of a store's files, `(path, kind)` of each; `project`: a project is open.
+    /// Reads no text and no disk.
+    pub fn of_files<'a>(project: bool, files: impl IntoIterator<Item = (&'a str, FileKind)>) -> Facts {
+        let mut f = Facts { project, ..Facts::default() };
         for (path, kind) in files {
+            #[cfg(test)]
+            VISITED.with(|v| v.set(v.get() + 1));
             match kind {
                 FileKind::Note => {
                     f.notes += 1;
                     f.brief |= path == "notes/brief.md";
                     f.how |= path == "notes/how.md";
                 }
+                FileKind::Game => f.game |= path == crate::project::GAME_FILE,
                 k => {
-                    if let Some(label) = kind_label(k) {
-                        let folder = entry_name(path, k).0;
-                        *f.assets.entry(label).or_default().entry(plain(folder)).or_default() += 1;
+                    if let Some(label) = kind_label(path, k) {
+                        *f.assets.entry(label).or_default() += 1;
                     }
                 }
             }
         }
-        f.game = game.map(|text| {
-            let modules = Json::parse(text).ok().and_then(|j| j.get("modules").and_then(Json::as_array).map(|a| a.iter().filter_map(Json::as_str).take(4).map(plain).collect()));
-            modules.unwrap_or_default()
-        });
         f
     }
 
     /// The facts of a project folder as the engine would mirror it (its `assets` folder and its
-    /// own folder's game file and notes), read from the disk: for a shell's command that has no
-    /// engine to ask (`specula new`). Writes nothing.
+    /// own folder's game file and notes), from a listing of the disk (`project::scan`): for a
+    /// shell's command that has no engine to ask (`specula new`). Reads no file's text; writes
+    /// nothing.
     pub fn of_folder(folder: &std::path::Path) -> Facts {
         use crate::project::{scan, Mount, MountKind};
         let assets = scan(&Mount { name: crate::project::ASSETS.into(), root: folder.join(crate::project::ASSETS), kind: MountKind::Assets });
         let root = scan(&Mount { name: crate::project::ROOT_MOUNT.into(), root: folder.to_path_buf(), kind: MountKind::Root });
         let mut files: Vec<(String, FileKind)> = assets.files.into_iter().map(|(p, k)| (format!("{}/{p}", crate::project::ASSETS), k)).collect();
         files.extend(root.files);
-        // (The model folder's recipes, which the store does not mirror: as the catalogue finds them.)
-        files.extend(crate::catalog::walk_models(&folder.join(crate::project::ASSETS)).files.into_iter().map(|(p, k, _)| (p, k)));
-        let game = files.iter().any(|(p, k)| *k == FileKind::Game && p == crate::project::GAME_FILE).then(|| std::fs::read_to_string(folder.join(crate::project::GAME_FILE)).unwrap_or_default());
-        let name = folder.file_name().map(|n| n.to_string_lossy().into_owned());
-        Facts::of_files(name.as_deref(), files.iter().map(|(p, k)| (p.as_str(), *k)), game.as_deref())
+        Facts::of_files(true, files.iter().map(|(p, k)| (p.as_str(), *k)))
     }
 
     /// How many files of one label.
     pub fn count(&self, label: &str) -> usize {
-        self.assets.get(label).map_or(0, |f| f.values().sum())
+        self.assets.get(label).copied().unwrap_or(0)
     }
 }
 
@@ -177,44 +187,29 @@ fn kits_line(named: bool) -> String {
     }
 }
 
-/// The assets line: each kind's count and folders. `folders`: name them (while
-/// [`MAX_FOLDERS`] fit), else counts alone.
-fn assets_line(f: &Facts, folders: bool) -> Option<String> {
-    let parts: Vec<String> = LABELS
-        .iter()
-        .filter_map(|label| {
-            let by = f.assets.get(label)?;
-            let n: usize = by.values().sum();
-            if !folders {
-                return Some(format!("{n} {label}"));
-            }
-            let mut named: Vec<String> = by.iter().take(MAX_FOLDERS).map(|(d, c)| format!("{} {c}", if d.is_empty() { "." } else { d })).collect();
-            if by.len() > MAX_FOLDERS {
-                named.push(format!("+{} folders", by.len() - MAX_FOLDERS));
-            }
-            Some(format!("{n} {label} ({})", named.join(", ")))
-        })
-        .collect();
+/// The assets line: each kind's count.
+fn assets_line(f: &Facts) -> Option<String> {
+    let parts: Vec<String> = LABELS.iter().filter_map(|label| f.assets.get(label).map(|n| format!("{n} {label}"))).collect();
     if parts.is_empty() {
         return None;
     }
-    let whose = if f.project.is_some() { "Its assets" } else { "Assets open (no project)" };
-    Some(format!("{whose}: {}; project_catalog lists them, each with one line of what it is and the snippet that reuses it.", parts.join(", ")))
+    let whose = if f.project { "Its assets" } else { "Assets open (no project)" };
+    Some(format!("{whose}: {}; project_catalog lists them by folder and name, each with one line of what it is and the snippet that reuses it.", parts.join(", ")))
 }
 
 /// The orientation of `f`, at most [`MAX_BYTES`] bytes, one fact a line. A line whose text is
 /// already in `said` (the project's brief and how-to, given beside it) is left out, so nothing
 /// is said twice.
 pub fn text(f: &Facts, said: &str) -> String {
-    for (folders, kits) in [(true, true), (false, true), (false, false)] {
-        let t = lines(f, said, folders, kits);
+    for kits in [true, false] {
+        let t = lines(f, said, kits);
         if t.len() <= MAX_BYTES {
             return t;
         }
     }
     // (Unreachable by construction: the shortest form is a few hundred bytes. Cut at a
     // character, never past the ceiling.)
-    let t = lines(f, said, false, false);
+    let t = lines(f, said, false);
     let mut end = MAX_BYTES;
     while !t.is_char_boundary(end) {
         end -= 1;
@@ -222,31 +217,32 @@ pub fn text(f: &Facts, said: &str) -> String {
     t[..end].to_owned()
 }
 
-fn lines(f: &Facts, said: &str, folders: bool, kits: bool) -> String {
+fn lines(f: &Facts, said: &str, kits: bool) -> String {
     let mut out: Vec<String> = vec![HEADER.to_owned(), tools_line(), kits_line(kits), library_line()];
-    match &f.project {
-        None => out.push("No project is open: specula new NAME makes one that builds and plays; specula open NAME opens one; this engine then serves it.".to_owned()),
-        // (Said the same by an engine that has it open and by `specula new` before one does.)
-        Some(name) => out.push(format!("Project: {name} (its folder's name).")),
-    }
-    if let Some(a) = assets_line(f, folders) {
+    out.push(if f.project {
+        // (Said the same by an engine that has it open and by `specula new` before one does;
+        // never its folder's name: that is the project's word, not the engine's.)
+        "Project: one is open; this engine serves it.".to_owned()
+    } else {
+        "No project is open: specula new NAME makes one that builds and plays; specula open NAME opens one; this engine then serves it.".to_owned()
+    });
+    if let Some(a) = assets_line(f) {
         out.push(a);
     }
-    if f.project.is_some() {
+    if f.project {
         out.push(match (f.notes, f.brief, f.how) {
             (0, ..) => "Notes: none yet (nothing is written into a project unasked); memory_note {kind: \"brief\", title, text} keeps what the game is, for every agent after you.".to_owned(),
             (n, brief, how) => {
                 let named: Vec<&str> = [(brief, "notes/brief.md"), (how, "notes/how.md")].into_iter().filter(|(h, _)| *h).map(|(_, p)| p).collect();
                 let rest = n - named.len();
-                let named = if named.is_empty() { String::new() } else { format!("{}{}", named.join(" and "), if rest > 0 { format!(" and {rest} more") } else { String::new() }) };
-                let named = if named.is_empty() { format!("{n} notes") } else { named };
+                let named = if named.is_empty() { format!("{n} notes") } else { format!("{}{}", named.join(" and "), if rest > 0 { format!(" and {rest} more") } else { String::new() }) };
                 format!("Notes: {named} in notes/ (agent_hello gives the brief and the how-to; memory_list lists them all).")
             }
         });
-        out.push(match &f.game {
-            None => "Game file: none (game.json at the project's root makes it a game the engine runs: notes/how.md of a new project says how).".to_owned(),
-            Some(m) if m.is_empty() => "Game file: game.json (game_state shows how a run stands).".to_owned(),
-            Some(m) => format!("Game file: game.json, its rules in {} (game_state shows how a run stands; specula run . plays it with no window).", m.iter().map(|d| if d.starts_with("modules/") { d.clone() } else { format!("modules/{d}") }).collect::<Vec<_>>().join(", ")),
+        out.push(if f.game {
+            "Game file: game.json; its rules are the modules it names (game_state shows how a run stands; specula run . plays it with no window).".to_owned()
+        } else {
+            "Game file: none (game.json at the project's root makes it a game the engine runs: notes/how.md of a new project says how).".to_owned()
         });
         out.push(if f.brief || f.how {
             "Read first: notes/brief.md, then notes/how.md (it names the rest).".to_owned()
@@ -266,25 +262,24 @@ pub fn from_instructions(instructions: &str) -> Option<&str> {
     instructions.starts_with(HEADER).then(|| instructions.split("\n\n").next().unwrap_or(instructions))
 }
 
+/// What a session is told when its version is older than every snapshot kept.
+pub const CHANGED_LONG_AGO: &str = "the project's files changed: tools_catalog {} shows where everything is now.";
+
 /// What changed from `old` to `new`, and the one call that shows it: `None` when nothing did.
+/// Counts and the engine's own words only.
 pub fn change(old: &Facts, new: &Facts) -> Option<String> {
     if old == new {
         return None;
     }
     let mut what: Vec<String> = Vec::new();
     let call = if old.project != new.project {
-        what.push(match &new.project {
-            Some(p) => format!("project {p} is open"),
-            None => "no project is open".to_owned(),
-        });
+        what.push(if new.project { "a project is open".to_owned() } else { "no project is open".to_owned() });
         "tools_catalog {} shows where everything is now"
     } else if old.assets != new.assets {
         for label in LABELS {
             let (a, b) = (old.count(label), new.count(label));
             if a != b {
                 what.push(format!("{label} {a} -> {b}"));
-            } else if old.assets.get(label) != new.assets.get(label) {
-                what.push(format!("{label} moved between folders"));
             }
         }
         "project_catalog {} shows them"
@@ -292,7 +287,7 @@ pub fn change(old: &Facts, new: &Facts) -> Option<String> {
         what.push(format!("notes {} -> {}", old.notes, new.notes));
         "memory_list {} shows them"
     } else {
-        what.push(if new.game.is_some() { "the game file changed".to_owned() } else { "the game file is gone".to_owned() });
+        what.push(if new.game { "the game file is there".to_owned() } else { "the game file is gone".to_owned() });
         "game_state {} shows how a run stands"
     };
     let mut line = format!("{}: {call}.", what.join("; "));
@@ -302,142 +297,174 @@ pub fn change(old: &Facts, new: &Facts) -> Option<String> {
     Some(line)
 }
 
-/// The facts now, and what each session was last told: shared by the engine thread (which
-/// sets the facts when the project's files change) and the protocol threads (which tell).
-#[derive(Default)]
+/// One state of the facts, shared by every session that reads it, never changed.
+#[derive(Debug)]
+pub struct Snapshot {
+    /// Moves by one each time the facts differ from the snapshot before.
+    pub version: u64,
+    pub facts: Facts,
+    /// `text(&facts, "")`, made once.
+    pub plain: String,
+}
+
+struct Snaps {
+    /// The ticket of the refresh that set the newest facts ([`Shared::ticket`]).
+    order: u64,
+    /// The last [`RECENT`] snapshots, oldest first; the last is now. Never empty.
+    kept: VecDeque<Arc<Snapshot>>,
+}
+
+/// The facts now, and the version each session was last told: shared by the engine thread
+/// (which sets the facts when the project's files change) and the protocol threads (which
+/// tell). Every lock is held for a constant amount of work: a pointer cloned or pushed, a
+/// comparison of a dozen counts, or a lookup in the map of at most [`MAX_SESSIONS`] sessions.
 pub struct Shared {
-    state: Mutex<State>,
+    tickets: AtomicU64,
+    snaps: Mutex<Snaps>,
+    told: Mutex<BTreeMap<String, u64>>,
 }
 
-#[derive(Default)]
-struct State {
-    /// What the store holds (set by the engine thread).
-    facts: Facts,
-    /// The assets mount's folder, whose model folder a caller's thread walks.
-    root: Option<std::path::PathBuf>,
-    /// The model recipes the last walk of `root` found (paths).
-    walked: Vec<String>,
-    told: BTreeMap<String, Facts>,
-}
-
-impl State {
-    /// The store's facts with the walked recipes counted in.
-    fn now(&self) -> Facts {
-        let mut f = self.facts.clone();
-        for path in &self.walked {
-            *f.assets.entry("recipes").or_default().entry(plain(entry_name(path, FileKind::Recipe).0)).or_default() += 1;
-        }
-        f
+impl Default for Shared {
+    fn default() -> Shared {
+        let facts = Facts::default();
+        let first = Arc::new(Snapshot { version: 0, plain: text(&facts, ""), facts });
+        Shared { tickets: AtomicU64::new(0), snaps: Mutex::new(Snaps { order: 0, kept: VecDeque::from([first]) }), told: Mutex::new(BTreeMap::new()) }
     }
+}
+
+fn locked<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 impl Shared {
-    fn lock(&self) -> std::sync::MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    /// A refresh's place in line: taken (on the engine thread) before its facts are made, and
+    /// given back with them to [`Shared::set`], so facts made later never lose to facts made
+    /// earlier, wherever each was made.
+    pub fn ticket(&self) -> u64 {
+        self.tickets.fetch_add(1, Ordering::Relaxed) + 1
     }
 
-    /// The facts now (the store's, and the model folder as last walked).
-    pub fn facts(&self) -> Facts {
-        self.lock().now()
+    /// The facts as of now.
+    pub fn now(&self) -> Arc<Snapshot> {
+        Arc::clone(locked(&self.snaps).kept.back().expect("never empty"))
     }
 
-    /// Sets the store's facts and the assets folder (the engine thread, when the store's files
-    /// or mounts moved). Reads no disk.
-    pub fn set(&self, facts: Facts) {
-        self.lock().facts = facts;
-    }
-
-    /// The assets folder whose model folder is walked (the engine thread; `None`: none).
-    pub fn set_root(&self, root: Option<std::path::PathBuf>) {
-        let mut st = self.lock();
-        if st.root != root {
-            st.walked.clear();
-            st.root = root;
+    /// The facts made by the refresh holding `ticket`. Kept unless a later ticket's facts are
+    /// already set; a new version only when they differ from the newest. Answers whether they
+    /// were kept.
+    pub fn set(&self, ticket: u64, facts: Facts) -> bool {
+        let plain = text(&facts, "");
+        let mut s = locked(&self.snaps);
+        if ticket <= s.order {
+            return false;
         }
+        s.order = ticket;
+        let back = s.kept.back().expect("never empty");
+        if back.facts == facts {
+            return true;
+        }
+        let version = back.version + 1;
+        s.kept.push_back(Arc::new(Snapshot { version, facts, plain }));
+        if s.kept.len() > RECENT {
+            s.kept.pop_front();
+        }
+        true
     }
 
-    /// What a walk of `root`'s model folder found (a caller's thread: the catalogue's, or a
-    /// handshake's); kept when `root` is still the assets folder.
-    pub fn walked(&self, root: Option<std::path::PathBuf>, paths: Vec<String>) {
-        let mut st = self.lock();
-        if st.root == root {
-            st.walked = paths;
-        }
+    /// The facts of a version still kept.
+    fn kept(&self, version: u64) -> Option<Arc<Snapshot>> {
+        locked(&self.snaps).kept.iter().find(|s| s.version == version).cloned()
     }
 
-    /// Walks the model folder again, on the calling thread (never the engine's).
-    fn walk(&self) {
-        let root = self.lock().root.clone();
-        if let Some(r) = &root {
-            let found = crate::catalog::walk_models(r).files.into_iter().map(|(p, ..)| p).collect();
-            self.walked(root, found);
+    fn remember(&self, session: &str, version: u64) {
+        let mut told = locked(&self.told);
+        if told.len() >= MAX_SESSIONS && !told.contains_key(session) {
+            // (Sessions end through `forget`; this only bounds a map a client never closes.)
+            told.pop_first();
         }
+        told.insert(session.to_owned(), version);
     }
 
     /// The orientation now, told to `session` (so its next answers say only what changes
-    /// after). `said`: what is given beside it ([`text`]). The model folder is walked first,
-    /// on the calling thread.
+    /// after). `said`: what is given beside it ([`text`]).
     pub fn tell(&self, session: &str, said: &str) -> String {
-        self.walk();
-        let mut st = self.lock();
-        let facts = st.now();
-        if st.told.len() >= MAX_SESSIONS && !st.told.contains_key(session) {
-            // (Sessions end through `forget`; this only bounds a store a client never closes.)
-            st.told.pop_first();
+        let now = self.now();
+        self.remember(session, now.version);
+        if said.is_empty() {
+            now.plain.clone()
+        } else {
+            text(&now.facts, said)
         }
-        st.told.insert(session.to_owned(), facts.clone());
-        drop(st);
-        text(&facts, said)
     }
 
     /// A session ended.
     pub fn forget(&self, session: &str) {
-        self.lock().told.remove(session);
+        locked(&self.told).remove(session);
     }
 
-    /// The line `session` is owed, if its facts moved since it was last told (`None` for a
-    /// session never told anything: its first contact gave it the orientation, or will).
-    fn owed(&self, session: &str) -> Option<(String, Facts)> {
-        let st = self.lock();
-        let old = st.told.get(session)?;
-        let now = st.now();
-        change(old, &now).map(|l| (l, now))
+    /// How many sessions are remembered.
+    pub fn sessions(&self) -> usize {
+        locked(&self.told).len()
+    }
+
+    /// The line `session` is owed and the version it brings it to, if its version is behind
+    /// (`None` for a session never told anything: its first contact gave it the orientation,
+    /// or will).
+    fn owed(&self, session: &str) -> Option<(String, u64)> {
+        let was = *locked(&self.told).get(session)?;
+        let now = self.now();
+        if was == now.version {
+            return None;
+        }
+        let line = match self.kept(was) {
+            Some(old) => change(&old.facts, &now.facts)?,
+            None => CHANGED_LONG_AGO.to_owned(),
+        };
+        Some((line, now.version))
     }
 
     /// `out` with the line `session` is owed under [`CHANGED_KEY`], when it is owed one and the
     /// answer is a JSON object that has room for it under `ceiling` bytes; the session is then
-    /// told. Otherwise `out` as it is (and the line waits for an answer with room).
+    /// told. Otherwise `out` as it is (and the line waits for an answer with room). The answer's
+    /// own text is kept byte for byte (the line is written in before its closing brace, never by
+    /// serialising the answer again, which would round an integer past 2^53).
     pub fn annotate(&self, session: &str, mut out: specula_protocol::ToolOutput, ceiling: usize) -> specula_protocol::ToolOutput {
         if out.is_error {
             return out;
         }
-        let Some((line, facts)) = self.owed(session) else { return out };
-        let Some((i, t)) = out.content.iter().enumerate().find_map(|(i, c)| match c {
-            specula_protocol::Content::Text(t) => Some((i, t)),
-            specula_protocol::Content::Image { .. } => None,
-        }) else {
-            return out;
-        };
-        let Ok(mut j) = Json::parse(t) else { return out };
-        if j.as_object().is_none() {
-            return out;
-        }
-        j.set(CHANGED_KEY, Json::from(line));
-        let before = std::mem::replace(&mut out.content[i], specula_protocol::Content::Text(j.to_string()));
+        let Some((line, version)) = self.owed(session) else { return out };
+        let Some(i) = out.content.iter().position(|c| matches!(c, specula_protocol::Content::Text(_))) else { return out };
+        let specula_protocol::Content::Text(t) = &out.content[i] else { return out };
+        let Some(with) = with_line(t, &line) else { return out };
+        let before = std::mem::replace(&mut out.content[i], specula_protocol::Content::Text(with));
         // (Within the answer's ceiling as the one choke point counts it, or not at all.)
         if crate::bounds::text_bytes(&out) > ceiling {
             out.content[i] = before;
             return out;
         }
-        self.lock().told.insert(session.to_owned(), facts);
+        self.remember(session, version);
         out
     }
+}
+
+/// `answer` (a JSON object's text) with `"orientation_changed": line` as its last member, or
+/// `None` when it is not one object or already has that member.
+fn with_line(answer: &str, line: &str) -> Option<String> {
+    let parsed = specula_core::Json::parse(answer).ok()?;
+    if parsed.as_object().is_none() || parsed.get(CHANGED_KEY).is_some() {
+        return None;
+    }
+    let body = answer.trim_end();
+    let body = body.strip_suffix('}')?;
+    let empty = body.trim().strip_prefix('{').is_some_and(|rest| rest.trim().is_empty());
+    let member = format!("{}:{}", specula_core::Json::from(CHANGED_KEY), specula_core::Json::from(line));
+    Some(format!("{body}{}{member}}}", if empty { "" } else { "," }))
 }
 
 /// The orientation `agent_hello` answers with beside the project's memory (`memory`: what
 /// [`crate::memory_tools::brief`] gives), without the lines the brief's and the how-to's texts
 /// already carry. The session is told.
-pub fn hello(shared: &Shared, session: &str, memory: Option<&Json>) -> String {
+pub fn hello(shared: &Shared, session: &str, memory: Option<&specula_core::Json>) -> String {
     let said: String = ["brief", "how"].iter().filter_map(|k| memory?.get(k)?.get("text")?.as_str()).collect::<Vec<_>>().join("\n");
     shared.tell(session, &said)
 }

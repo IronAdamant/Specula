@@ -1638,7 +1638,7 @@ mod tests {
         assert!(crypt.join("assets").is_dir() && crypt.join(crate::launch_list::MARKER).is_file());
         // Its answer says first where everything is in it, from its files.
         assert_eq!(j.as_object().unwrap()[0], ("orientation".to_owned(), Json::from(crate::orient::text(&crate::orient::Facts::of_folder(&crypt), ""))), "{j}");
-        assert!(j.get("orientation").and_then(Json::as_str).is_some_and(|o| o.contains("Project: crypt")), "{j}");
+        assert!(j.get("orientation").and_then(Json::as_str).is_some_and(|o| o.contains("Project: one is open") && !o.contains("crypt")), "{j}");
         let (_, j) = run(Cli::New { name: "frost".into(), parent: Some(dir.join("elsewhere")), bare: true }, &c);
         assert!(dir.join("elsewhere").join("frost").is_dir(), "{j}");
         let names = |j: &Json| j.get("projects").and_then(Json::as_array).unwrap().iter().map(|p| p.get("name").and_then(Json::as_str).unwrap().to_owned()).collect::<Vec<_>>();

@@ -264,13 +264,10 @@ impl Engine {
             ProjectCall::Catalog { reply } => {
                 // The store's entries (at most MAX_FILES, texts shared) and what the library holds
                 // built: no disk and no build (the project catalogue: docs/design/ORIENTATION.md).
-                // The assets folder goes with them: the caller walks its model folder.
-                let mounts = self.project.mounts();
-                let root = mounts.iter().find(|m| m.kind == project::MountKind::Root).and_then(|m| m.root.file_name().map(|n| n.to_string_lossy().into_owned()));
-                let assets_root = mounts.iter().find(|m| m.kind == project::MountKind::Assets).map(|m| m.root.clone());
+                let open = self.project.mounts().iter().any(|m| m.kind == project::MountKind::Root);
                 let files = self.world.files().iter().map(|(p, f)| (p.clone(), f.kind, Arc::clone(&f.text))).collect();
                 let built = self.library.lock().built_facts(project::MAX_FILES);
-                let _ = reply.send(crate::catalog::Store { project: root, files, built, assets_root, cut: false });
+                let _ = reply.send(crate::catalog::Store { open, files, built });
                 ToolOutput::text("{}")
             }
             ProjectCall::Owner { reply } => {
@@ -814,24 +811,21 @@ impl Engine {
     }
 
     /// The orientation's facts (docs/design/ORIENTATION.md), made again when the store's files
-    /// or its mounts moved since they were last made: a walk of the store's entries (at most
-    /// [`project::MAX_FILES`]), their paths and kinds, and the game file's text when there is
-    /// one. Reads no disk.
+    /// or its mounts moved since they were last made: a walk of the store's entries in memory (at
+    /// most [`project::MAX_FILES`]), their paths and kinds; no text and no disk. A dozen counts
+    /// come out, set as one shared snapshot ([`crate::orient::Shared::set`]).
     pub(crate) fn orient_refresh(&mut self) {
         let mounts = self.project.mounts();
         let key = (self.world.files_revision(), mounts.len());
         if self.orient_seen == Some(key) {
             return;
         }
+        let _zone = specula_core::profile::zone("orient_refresh");
         self.orient_seen = Some(key);
-        let root = mounts.iter().find(|m| m.kind == MountKind::Root).and_then(|m| m.root.file_name().map(|n| n.to_string_lossy().into_owned()));
-        let files = self.world.files();
-        let game = root.as_ref().and_then(|_| files.get(project::GAME_FILE)).map(|f| f.text.as_ref());
-        let facts = crate::orient::Facts::of_files(root.as_deref(), files.iter().map(|(p, f)| (p.as_str(), f.kind)), game);
-        self.orient.set(facts);
-        // (The model folder's recipes, which the store does not mirror, are walked on a
-        // caller's thread: at a handshake, a hello, the catalogue.)
-        self.orient.set_root(mounts.iter().find(|m| m.kind == MountKind::Assets).map(|m| m.root.clone()));
+        let ticket = self.orient.ticket();
+        let open = mounts.iter().any(|m| m.kind == MountKind::Root);
+        let facts = crate::orient::Facts::of_files(open, self.world.files().iter().map(|(p, f)| (p.as_str(), f.kind)));
+        self.orient.set(ticket, facts);
     }
 
     /// At start: the assets root becomes the `assets` mount, its files the store's first entry.

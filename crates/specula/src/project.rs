@@ -415,7 +415,7 @@ pub fn kind_for(mount: MountKind, rel: &str) -> Option<FileKind> {
                 return None;
             }
             match parent? {
-                "recipes" => Some(FileKind::Recipe),
+                "recipes" | "models" => Some(FileKind::Recipe),
                 "ui" if name == "theme.json" => Some(FileKind::UiTheme),
                 "ui" => Some(FileKind::UiScreen),
                 "sounds" => Some(FileKind::Sound),
