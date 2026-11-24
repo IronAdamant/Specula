@@ -7,7 +7,9 @@ use crate::noise::{hash3, value_noise};
 use specula_core::dmath;
 
 /// Built-in particle textures.
-pub const PARTICLE_NAMES: &[&str] = &["soft", "spark", "smoke", "flame", "ring", "rune", "dust"];
+/// `flames`, `puff`, `streak` and `chunk` are the library of effects' (specula-effectus): a
+/// flame of several tongues, a billow of smoke over its life, a spark's streak, a broken stone.
+pub const PARTICLE_NAMES: &[&str] = &["soft", "spark", "smoke", "flame", "ring", "rune", "dust", "flames", "puff", "streak", "chunk"];
 /// Built-in decal textures (`cracks_normal` is a tangent-space normal map).
 pub const DECAL_NAMES: &[&str] = &["scorch", "rune_circle", "cracks", "cracks_normal", "soft"];
 
@@ -85,6 +87,10 @@ pub fn builtin(name: &str) -> Option<Image> {
             let shade = 0.85 + 0.15 * n;
             [shade, shade, shade, mask * 0.9]
         }),
+        "flames" => sheet(96, 4, flames),
+        "puff" => sheet(96, 4, puff),
+        "streak" => single(64, streak),
+        "chunk" => single(64, chunk),
         "scorch" => single(256, |x, y| {
             // Dark soot, noisy at the rim; meant for the multiply mode (white = untouched).
             let r = radius(x, y);
@@ -116,6 +122,105 @@ pub fn builtin(name: &str) -> Option<Image> {
         }
         _ => return None,
     })
+}
+
+/// A number in 0..1 from two small integers.
+fn unit_hash(a: u32, b: u32) -> f32 {
+    (hash3(a, b, 0x5eed) & 0xffff) as f32 / 65535.0
+}
+
+/// A flame, frame `frame` of 16: a base that licks up into two to four tongues, each of its own
+/// height and lean, pointed and ragged at the tip; brightest low in the middle (the particle's
+/// colour gives the hue, this the shape and the hot core).
+fn flames(x: f32, y: f32, frame: u32) -> [f32; 4] {
+    let v = 1.0 - y;
+    let k = frame as f32;
+    // A ripple moving up the whole flame.
+    let wx = x + 0.06 * (fbm([v * 3.0 - k * 0.37, k * 0.71, 0.4], 61) - 0.5) * (0.2 + v);
+    let mut d = 0.0f32;
+    let tongues = 2 + (unit_hash(frame, 9) * 2.99) as u32;
+    for i in 0..tongues {
+        let h = 0.45 + 0.5 * unit_hash(frame, 10 + i);
+        let c = 0.5 + 0.34 * (unit_hash(frame, 20 + i) - 0.5) * (i.min(1) as f32);
+        let lean = 0.25 * (unit_hash(frame, 30 + i) - 0.5);
+        let w0 = 0.10 + 0.08 * unit_hash(frame, 40 + i) + 0.06 * (1.0 - h);
+        let t = (v / h).clamp(0.0, 1.0);
+        let cx = c + lean * t * t * h;
+        let w = w0 * dmath::pow(1.0 - t, 0.75) * (1.0 + 0.6 * (1.0 - smooth(0.0, 0.25, v)));
+        let edge = fbm([(wx - cx) * 9.0, v * 5.0 - k * 0.9, k * 0.31 + i as f32], 71 + i);
+        let q = 1.0 - (wx - cx).abs() / w.max(1e-3) + 0.5 * (edge - 0.5);
+        d = d.max(q.min(w * 40.0) * (1.0 - smooth(0.7, 1.0, t)));
+    }
+    // A broad base joining the tongues.
+    let base_w = 0.26 * (1.0 - smooth(0.0, 0.3, v));
+    d = d.max((1.0 - (wx - 0.5).abs() / base_w.max(1e-3)).min(base_w * 40.0));
+    let foot = smooth(0.0, 0.08, v);
+    let a = smooth(0.0, 0.3, d) * foot;
+    let core = (smooth(0.2, 0.9, d) * (1.0 - v * 1.2)).clamp(0.0, 1.0);
+    let lum = 0.45 + 0.55 * core;
+    [lum, lum, lum, a]
+}
+
+/// A billow of smoke, frame `frame` of 16 over its life: a dense puff of overlapping rounded
+/// lobes lit from above, loosening and thinning into ragged wisps by the last frames.
+fn puff(x: f32, y: f32, frame: u32) -> [f32; 4] {
+    let age = frame as f32 / 15.0;
+    // Warped, so the lobes are not circles.
+    let wx = 0.09 * (fbm([x * 3.0, y * 3.0, 1.0 + age * 0.7], 85) - 0.5);
+    let wy = 0.09 * (fbm([x * 3.0, y * 3.0, 9.0 + age * 0.7], 86) - 0.5);
+    let (px, py) = (x - 0.5 + wx, y - 0.5 + wy);
+    let mut d = 0.0f32;
+    let mut lit = 0.0f32;
+    for i in 0..9u32 {
+        let (cx, cy, r) = if i == 0 {
+            (0.0, 0.03, 0.26)
+        } else {
+            let ang = (i as f32 - 1.0) / 8.0 * std::f32::consts::TAU + 0.7 * unit_hash(i, 3);
+            let reach = 0.15 + 0.08 * unit_hash(i, 4) + 0.07 * age;
+            (reach * dmath::cos(ang), reach * dmath::sin(ang) * 0.85, 0.12 + 0.08 * unit_hash(i, 5))
+        };
+        let (dx, dy) = (px - cx, py - cy);
+        let q = (1.0 - (dx * dx + dy * dy).sqrt() / r).max(0.0);
+        d += 0.55 * q;
+        lit = lit.max(q * (0.5 - 1.2 * dy / r).clamp(0.0, 1.0));
+    }
+    // Late in life the lobes melt into one broad, thinning veil.
+    let broad = (1.0 - (px * px + py * py).sqrt() / 0.46).max(0.0) * 1.2;
+    d = d + (broad - d) * age * age;
+    let n = fbm([x * 4.0 + age * 0.8, y * 4.0 - age * 1.3, 2.0 + age], 89);
+    let fine = fbm([x * 11.0, y * 11.0 - age * 2.0, 5.0 + age * 0.5], 97);
+    let dens = d * (0.55 + 0.9 * n) + (0.25 + 0.2 * age) * (fine - 0.5) - (0.05 + 0.22 * age) * (1.2 - n);
+    let a = smooth(0.0, 0.7 + 0.5 * age, dens) * (1.0 - 0.3 * age);
+    let shade = (0.6 + 0.4 * lit.min(1.0) + 0.15 * (fine - 0.5)).clamp(0.0, 1.0);
+    [shade, shade, shade, a]
+}
+
+/// Drawn stretched along its motion, the front at the right: a hot head and a tail that thins
+/// behind it.
+fn streak(x: f32, y: f32) -> [f32; 4] {
+    let across = (y - 0.5).abs() * 2.0;
+    let head = smooth(1.0, 0.72, x) * smooth(0.0, 0.62, x);
+    let width = 0.25 + 0.75 * head;
+    let body = (1.0 - across / width.max(1e-3)).clamp(0.0, 1.0);
+    let along = smooth(0.0, 0.7, x) * smooth(1.0, 0.86, x);
+    let a = (body * body * along).min(1.0);
+    [1.0, 1.0, 1.0, a]
+}
+
+/// A broken stone: a jagged polygon, lit from the upper left, hard-edged.
+fn chunk(x: f32, y: f32) -> [f32; 4] {
+    let (px, py) = (x - 0.5, y - 0.5);
+    let angle = dmath::atan2(py, px);
+    let r = 2.0 * (px * px + py * py).sqrt();
+    let sector = (angle + std::f32::consts::PI) / std::f32::consts::TAU * 6.0;
+    let k = dmath::floor(sector);
+    let f = sector - k;
+    let r0 = 0.45 + 0.5 * unit_hash(k as u32 % 6, 1);
+    let r1 = 0.45 + 0.5 * unit_hash((k as u32 + 1) % 6, 1);
+    let edge = r0 + (r1 - r0) * f;
+    let inside = smooth(edge, edge - 0.08, r);
+    let shade = 0.55 + 0.45 * (0.5 - 0.7 * py + 0.3 * px).clamp(0.0, 1.0) + 0.1 * (fbm([x * 9.0, y * 9.0, 4.4], 83) - 0.5);
+    [shade, shade, shade, inside]
 }
 
 /// Distance from the image centre in units of the half-size (1 at the edge's midpoint).
