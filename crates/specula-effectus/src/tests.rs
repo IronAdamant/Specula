@@ -81,14 +81,16 @@ fn holds(e: &'static Entry, a: &Args, what: &str) -> Cost {
     let back = specula_scintilla::Effect::parse(&c.effect.to_json()).unwrap_or_else(|err| panic!("{} {what}: round trip {err}", e.name));
     assert_eq!(back, c.effect, "{} {what}: the effect reads back the same", e.name);
     let cost = Cost::of(&c);
-    let checks = crate::compose::checks(&c, &cost);
+    let checks = crate::compose::checks(&c, &cost, true);
     let get = |n: &str| checks.iter().find(|x| x.check == n).unwrap_or_else(|| panic!("check {n}"));
     let limits = Limits::default();
     assert_eq!(get("peak_particles").value, f64::from(cost.particles), "{} {what}: cost.particles is vfx_check's peak", e.name);
-    assert_eq!(get("overdraw").value, f64::from(cost.fill), "{} {what}: cost.fill is vfx_check's overdraw at the reference view", e.name);
+    assert_eq!(get("overdraw").value, f64::from(cost.fill_framed), "{} {what}: cost.fill_framed is vfx_check's overdraw at the framing view", e.name);
+    let at_8m = crate::compose::checks(&c, &cost, false);
+    assert_eq!(at_8m.iter().find(|x| x.check == "overdraw").unwrap().value, f64::from(cost.fill), "{} {what}: cost.fill is vfx_check's overdraw", e.name);
     assert_eq!(get("flash_rate").value, f64::from(cost.flash_hz), "{} {what}: cost.flash_hz is vfx_check's flash rate", e.name);
     assert!(cost.particles <= limits.max_per_effect, "{} {what} {}: {} particles at its peak, over {}", e.name, a.given_json(), cost.particles, limits.max_per_effect);
-    assert!(cost.fill <= limits.fill_cap, "{} {what} {}: {} screens of fill at {} m, over {}", e.name, a.given_json(), cost.fill, cost.view_m, limits.fill_cap);
+    assert!(cost.fill_framed <= limits.fill_cap, "{} {what} {}: {} screens of fill at {} m, over {}", e.name, a.given_json(), cost.fill_framed, cost.view_m, limits.fill_cap);
     assert!(cost.flash_hz <= 3.0, "{} {what} {}: flashes {} a second", e.name, a.given_json(), cost.flash_hz);
     let errors: Vec<_> = checks.iter().filter(|x| !x.ok && x.severity == "error").collect();
     assert!(errors.is_empty(), "{} {what} {}: {errors:?}", e.name, a.given_json());
@@ -137,6 +139,21 @@ fn every_entry_holds_inside_its_box() {
         for a in inside(e, 32) {
             holds(e, &a, "inside");
         }
+    }
+}
+
+/// At its defaults, and as every alias, an entry fits `vfx_check`'s own reference view (8 m) on
+/// one instance's fill cap: what an agent that names it and changes nothing gets passes the check.
+#[test]
+fn every_entry_and_alias_as_named_passes_vfx_check_at_8_m() {
+    let words = entries().iter().map(|e| e.name).chain(aliases().iter().map(|a| a.name));
+    for w in words {
+        let f = find(w).unwrap();
+        let c = compose(&f, &Args::defaults(&f), None).unwrap();
+        let cost = Cost::of(&c);
+        let failed: Vec<_> = crate::compose::checks(&c, &cost, false).into_iter().filter(|x| !x.ok && x.severity == "error").collect();
+        assert!(failed.is_empty(), "{w}: {failed:?}");
+        assert!(cost.fill <= Limits::default().fill_cap, "{w}: {} screens at 8 m", cost.fill);
     }
 }
 
@@ -302,7 +319,7 @@ fn the_table_at_its_defaults_is_held_by_a_golden_hash() {
     assert_eq!(got, GOLDEN, "the table's composition changed: {got:#018x}");
 }
 
-const GOLDEN: u64 = 0xacc0_a1a2_de67_d0a6;
+const GOLDEN: u64 = 0x105f_d3e0_cebb_7e3f;
 
 #[test]
 fn words_are_found_and_typos_answered_with_the_nearest() {
@@ -415,3 +432,4 @@ fn project_files_keep_an_entry_or_a_whole_effect() {
     assert_eq!(e.code, "unknown_effect");
     assert!(e.message.contains("fire"));
 }
+

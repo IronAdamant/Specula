@@ -316,11 +316,13 @@ pub struct Cost {
     pub particles: f32,
     /// CPU work at that peak (`work_per_particle` × each emitter's peak).
     pub work: f32,
-    /// Screens of particle pixels at the reference view ([`Cost::view_m`] away, 1280 × 720,
-    /// 50°), as `vfx_check`'s `overdraw` counts them.
+    /// Screens of particle pixels at `vfx_check`'s reference view (8 m away, 1280 × 720, 50°),
+    /// as its `overdraw` counts them: what the frame's fill cap is held against.
     pub fill: f32,
-    /// The reference view's distance: 8 m, or farther for a large effect (two and a half times
-    /// its reach), so that it is seen whole.
+    /// The same at a view that frames the effect whole ([`Cost::view_m`] away): what a large
+    /// effect costs when the camera stands back to see it.
+    pub fill_framed: f32,
+    /// The framing view's distance: 8 m, or two and a half times the effect's reach.
     pub view_m: f32,
     pub lights: u32,
     pub decals: u32,
@@ -349,10 +351,13 @@ impl Cost {
         let e = &c.effect;
         let reach = e.reach();
         let view_m = view_distance(reach);
-        let limits = Limits { view_distance: view_m, ..Limits::default() };
+        let limits = Limits::default();
         let screen = (limits.width * limits.height) as f32;
-        let ppm = particle_px(1.0, view_m, limits.fov_y_deg, limits.height);
-        let fill: f32 = e.emitters.iter().map(|m| m.fill_area(1.0) * ppm * ppm).sum::<f32>() / screen;
+        let fill_at = |d: f32| {
+            let ppm = particle_px(1.0, d, limits.fov_y_deg, limits.height);
+            e.emitters.iter().map(|m| m.fill_area(1.0) * ppm * ppm).sum::<f32>() / screen
+        };
+        let (fill, fill_framed) = (fill_at(limits.view_distance), fill_at(view_m));
         let sound_s = match &c.sound {
             Some(Sound { part: SoundPart::Recipe(r), .. }) => r.get("duration").and_then(Json::as_f64).unwrap_or(0.0) as f32,
             _ => 0.0,
@@ -361,6 +366,7 @@ impl Cost {
             particles: e.peak(),
             work: e.emitters.iter().map(|m| m.peak() * eval::work_per_particle(m)).sum(),
             fill,
+            fill_framed,
             view_m,
             lights: u32::from(e.light.is_some()),
             decals: u32::from(c.decal.is_some()),
@@ -374,8 +380,8 @@ impl Cost {
         }
     }
 
-    /// The reference view `vfx_check` would use for this cost's `fill`.
-    pub fn limits(&self) -> Limits {
+    /// The framing view (`vfx_check`'s limits at [`Cost::view_m`]), for this cost's `fill_framed`.
+    pub fn framed(&self) -> Limits {
         Limits { view_distance: self.view_m, ..Limits::default() }
     }
 
@@ -385,7 +391,8 @@ impl Cost {
             ("particles", r(self.particles, 1.0)),
             ("work", r(self.work, 1.0)),
             ("fill_screens", r(self.fill, 1000.0)),
-            ("view_m", r(self.view_m, 10.0)),
+            ("fill_screens_framed", r(self.fill_framed, 1000.0)),
+            ("framed_at_m", r(self.view_m, 10.0)),
             ("lights", Json::from(self.lights)),
             ("decals", Json::from(self.decals)),
             ("draw_calls", Json::from(self.draw_calls)),
@@ -408,7 +415,7 @@ pub fn cost(found: &Found, args: &Args, palette: Option<&Palette>) -> Result<Cos
     compose(found, args, palette).map(|c| Cost::of(&c))
 }
 
-/// The checks `vfx_check` runs, at the cost's reference view (used by the tests and the tools).
-pub fn checks(c: &Composite, cost: &Cost) -> Vec<check::Check> {
-    check::check(&c.effect, &Params::default(), &cost.limits(), None)
+/// The checks `vfx_check` runs, at its own reference view (`framed`: at the framing view).
+pub fn checks(c: &Composite, cost: &Cost, framed: bool) -> Vec<check::Check> {
+    check::check(&c.effect, &Params::default(), &if framed { cost.framed() } else { Limits::default() }, None)
 }

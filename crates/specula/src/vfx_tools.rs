@@ -311,6 +311,16 @@ fn summary(name: &str, e: &Effect, source: &str) -> Json {
     Json::obj(f)
 }
 
+/// The preview stage's ground: flat at y = 0, so what lands on the ground (`collide: {ground:
+/// true}`: sparks, debris) lands there as it would in a world, instead of falling out of frame.
+struct StageGround;
+
+impl eval::Ground for StageGround {
+    fn height(&self, _x: f32, _z: f32, _y: f32) -> Option<f32> {
+        Some(0.0)
+    }
+}
+
 /// The night stage previews render on (STYLE.md's moonlight, brightened for small tiles).
 fn stage() -> specula_gpu::Environment {
     let rgb = |r: u8, g: u8, b: u8| [r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0];
@@ -651,7 +661,7 @@ impl Engine {
             let p = job.where_at(t);
             let probe_cam = crate::sight::Camera::new(Vec3::new(0.0, 2.0, 10.0), Vec3::ZERO, 40.0);
             let probe_view = View::of(&probe_cam, tile, tile);
-            let inst = Instance { effect: &job.effect, params: job.params, seed: job.seed, start: 0.0, placement: Placement::at([p.x, p.y, p.z]), track: Some(&track), ground: None };
+            let inst = Instance { effect: &job.effect, params: job.params, seed: job.seed, start: 0.0, placement: Placement::at([p.x, p.y, p.z]), track: Some(&track), ground: Some(&StageGround) };
             let f = self.vfx.preview_frame(&mut self.gpu, &inst, t, &probe_view, PREVIEW_LIMIT, &mut job.frame);
             let b = f.bounds.unwrap_or((p - Vec3::new(0.2, 0.0, 0.2), p + Vec3::new(0.2, 0.4, 0.2)));
             job.union = Some(job.union.map_or(b, |(lo, hi)| (lo.min(b.0), hi.max(b.1))));
@@ -691,7 +701,7 @@ impl Engine {
             .into_iter()
             .collect();
         let (effect, params, seed) = (&job.effect, job.params, job.seed);
-        let inst = Instance { effect, params, seed, start: 0.0, placement: Placement::at([p.x, p.y, p.z]), track: Some(&track), ground: None };
+        let inst = Instance { effect, params, seed, start: 0.0, placement: Placement::at([p.x, p.y, p.z]), track: Some(&track), ground: Some(&StageGround) };
         let facts = self.vfx.preview_frame(&mut self.gpu, &inst, t, &view, PREVIEW_LIMIT, &mut job.frame);
         for m in facts.problems {
             if !job.problems.contains(&m) && job.problems.len() < 8 {
@@ -701,7 +711,9 @@ impl Engine {
         let mut lights = Vec::new();
         if let (Some(l), true) = (&effect.light, params.light) {
             let level = l.level(t, seed);
-            if level > 0.0 {
+            // As in the world: an effect's light is out once its last particle is gone (a loop
+            // given a duration ends).
+            if level > 0.0 && !effect.finished_after().is_some_and(|f| t > f64::from(f)) {
                 let tint = params.tint;
                 lights.push(specula_gpu::PointLight {
                     position: [p.x + l.offset[0], p.y + l.offset[1], p.z + l.offset[2]],

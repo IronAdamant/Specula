@@ -276,6 +276,10 @@ above, this one is what is built:
   fade in instead of appearing at once, then its reds are moved towards grey or its brightness is
   lowered, and last a part that still flashes is left out; `notes` says what was done. Over 9,000
   seeded random argument sets (1,000 an entry), 235 needed a step and none needed a part left out.
+- `cost` answers the fill at `vfx_check`'s own view (8 m) and at a view that frames the effect
+  whole (two and a half times its reach): at its defaults and as every alias each entry passes
+  `vfx_check` at 8 m, and at every corner its framed fill is within one screen. A 30 m blast seen
+  from 8 m is many screens of fill by nature; the frame's fill cap thins it.
 - A generated sound's loudness is held where the synthesiser meets it under its −1 dBFS peak
   ceiling: a fire from −40 to −25 LUFS, an explosion from −24 to −20, an impact from −30 to −20.
 

@@ -80,8 +80,12 @@ fn make(ctx: &Ctx) -> Made {
     if let Some(r) = a.changed("radius") {
         let s = r / RADIUS;
         edit::froude(&mut j, s, &mut notes);
-        // A larger fire has more tongues of flame, not only larger ones.
-        edit::counts(&mut j, s.sqrt().sqrt(), None, &mut notes);
+        // A larger fire has more tongues of flame rather than only larger ones: its particles
+        // grow as the square root of its radius, and there are more of them in the wider ring.
+        for e in edit::emitters(&mut j).iter_mut() {
+            edit::scale(e, "size", 1.0 / s.sqrt(), 0.0, 50.0, "particle size m", &mut notes);
+        }
+        edit::counts(&mut j, s.sqrt(), None, &mut notes);
     }
     let seed = a.num("seed") as u64;
     let mut made = Made::of(j);
