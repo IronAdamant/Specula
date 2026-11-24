@@ -938,6 +938,11 @@ impl Journal {
         self.len() == 0
     }
 
+    /// The id the next entry appended will have.
+    pub fn next_seq(&self) -> u64 {
+        self.next_seq
+    }
+
     /// The newest entry's id (0 before the first).
     pub fn last_seq(&self) -> u64 {
         self.next_seq - 1

@@ -77,7 +77,7 @@ fn a_tick_of_acts_between_adds_removes_and_moves_stays_within_its_bound() {
         let total = r.ops() + r.calls_ops;
         let said = step_ops(n, e.config().limits.work) + due + acts * act_ops(n) + calls * Elementa::call_ops(n);
         assert!(total <= said, "tick {t}: {total} ops against {said}");
-        assert!(total <= worst.tick_ops(acts, calls), "tick {t}: {total} against the worst case");
+        assert!(total <= worst.tick_ops(acts, calls, 0), "tick {t}: {total} against the worst case");
         if r.spread {
             assert_eq!(r.grid_ops, due, "the one update of the tick is the one said");
             updates += 1;

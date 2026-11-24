@@ -453,6 +453,35 @@ impl Claims {
         dead.len()
     }
 
+    /// Another agent's live claim, not shared with `w`, covering the entity at `path` whose world
+    /// position is `at`: a claim on its path or an ancestor's, or a region holding the point.
+    pub fn blocking_entity<'a>(&'a self, path: &'a str, at: Vec3, w: Writer, now: Instant) -> Option<&'a Claim> {
+        let blocked = |c: &&Claim| !c.lets(w, now);
+        self.covering(path).find(blocked).or_else(|| self.by_ids(&self.regions).filter(blocked).find(|c| c.scope.contains_point(at)))
+    }
+
+    /// The structured refusal [`Claims::check`] gives, for claim `c` (`claimed`).
+    pub(crate) fn refusal(c: &Claim, now: Instant, message: String) -> WorldError {
+        claim_error("claimed", c, now, message)
+    }
+
+    /// Whether every one of `changes` lies inside a live claim `w` itself holds or shares, by its
+    /// path (and its old path) or, for a region claim, by every point it touches. Empty: false.
+    pub fn holds_every(&self, world: &World, changes: &[Change], w: Writer, now: Instant) -> bool {
+        let mine = |c: &Claim| c.expires > now && c.lets(w, now);
+        !changes.is_empty()
+            && changes.iter().all(|change| {
+                let mut paths = vec![change.path()];
+                if let Change::Set { prev_path: Some(p), .. } = change {
+                    paths.push(p);
+                }
+                paths.iter().all(|p| self.covering(p).any(mine)) || {
+                    let points = change_points(world, change);
+                    !points.is_empty() && points.iter().all(|p| self.by_ids(&self.regions).any(|c| mine(c) && c.scope.contains_point(*p)))
+                }
+            })
+    }
+
     /// Whether any live claim could reject a write by `w` (when none can, commands skip the
     /// step-by-step check entirely).
     pub fn could_block(&self, w: Writer, now: Instant) -> bool {

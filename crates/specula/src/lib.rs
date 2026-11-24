@@ -3690,7 +3690,13 @@ impl Engine {
                 // lead authority. Without it the undo runs unforced: the caller's own clean undo
                 // still works, and one that needed force is refused as such.
                 let have = authority::authority(&self.swarm, &request.session.id);
-                let unforced = req.force && have < authority::Authority::Lead;
+                // The holder of a claim may undo fire's deletions and chars of what it holds, without
+                // force and without being a lead (the lead, 2026-11-25: elementa).
+                let fire_holder = self.fire_undo_by_holder(&req, w);
+                if fire_holder {
+                    req.force = true;
+                }
+                let unforced = req.force && have < authority::Authority::Lead && !fire_holder;
                 if unforced {
                     req.force = false;
                 }

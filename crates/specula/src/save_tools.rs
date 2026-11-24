@@ -800,7 +800,7 @@ impl Engine {
         }
         let logic = self.logic.save_state();
         // Elementa's state as it is (with the acts asked for and not yet given).
-        let elementa = self.elementa.save_section();
+        let elementa = self.elementa.save_section(&self.world, self.world_generation);
         // Navigation's state as it is (its build state as data: nothing is built for a save, so
         // saving never changes the run). Only a switch to new settings or a load still being
         // prepared is refused (`nav_building`, retry).
@@ -1039,7 +1039,7 @@ impl Engine {
         physics.threads = self.physics.threads;
         self.physics = physics;
         // Elementa: the save's state (a save without one starts it from the world at the first tick).
-        notes.extend(self.elementa.restore(p.elementa, &self.world));
+        notes.extend(self.elementa.restore(p.elementa, &self.world, self.world_generation));
         // Live Lex runs: the save's (those running before stop: their world is gone).
         notes.extend(self.lex_live.apply_state(p.lex_live));
         if let Some(snap) = p.logic {

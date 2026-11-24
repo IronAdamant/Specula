@@ -6,6 +6,7 @@ use crate::project::{FileKind, ProjectFile};
 use crate::world::{EntityKey, SpawnSpec, UpdateSpec};
 
 mod engine_tests;
+mod fire_tests;
 
 const HZ: u32 = 60;
 
@@ -39,10 +40,19 @@ fn crates(w: &mut World, n: usize) -> Vec<u64> {
 
 type Told = Vec<(&'static str, Value)>;
 
+/// One tick as the engine runs it, without the engine: the host's tick, its events as the rules
+/// hear them, and the tick's hash recorded (no destruction: that is the engine's, `engine_tests`).
+fn step(h: &mut Host, w: &World, t: u64) -> Told {
+    h.tick(w, 0, HZ, t);
+    let told = h.told_events(w, t, Vec::new());
+    h.record_hash(t);
+    told
+}
+
 fn ticks(h: &mut Host, w: &World, from: u64, n: u64) -> Vec<(u64, Option<u64>, Told)> {
     (from..from + n)
         .map(|t| {
-            let told = h.tick(w, 0, HZ, t);
+            let told = step(h, w, t);
             (t, h.hash(), told)
         })
         .collect()
@@ -60,7 +70,7 @@ fn a_tag_or_the_prop_tracks_a_thing_and_a_wrong_prop_is_said_by_id() {
     let sized = cube(&mut w, "sized", Vec3::new(15.0, 1.0, 0.0), 1.0, &[], Some(Json::obj([("material", Json::from("wood")), ("size", Json::arr([Json::from(2.0), Json::from(4.0), Json::from(2.0)]))])));
     let _plain = cube(&mut w, "plain", Vec3::new(18.0, 1.0, 0.0), 1.0, &[], None);
     let mut h = Host::default();
-    h.tick(&w, 0, HZ, 0);
+    step(&mut h, &w, 0);
     let sim = h.sim().expect("it runs");
     let ids: Vec<u64> = sim.nodes().iter().map(|n| n.id).collect();
     assert_eq!(ids, vec![tree, grass, sized]);
@@ -74,13 +84,13 @@ fn a_tag_or_the_prop_tracks_a_thing_and_a_wrong_prop_is_said_by_id() {
     // Taking the tag away untracks it; putting the prop right tracks it.
     w.update(&EntityKey::Id(tree), UpdateSpec { remove_tags: vec!["tree".into()], ..UpdateSpec::default() }, "t").unwrap();
     w.update(&EntityKey::Id(wrong), UpdateSpec { props: Some(Json::obj([(PROP, Json::from("stone"))])), ..UpdateSpec::default() }, "t").unwrap();
-    h.tick(&w, 0, HZ, 1);
+    step(&mut h, &w, 1);
     let sim = h.sim().unwrap();
     assert!(sim.node(tree).is_none() && sim.node(wrong).is_some());
     assert!(!h.problems().contains_key(&wrong));
     // A thing larger than the crate takes is said, never tracked in part.
     let huge = cube(&mut w, "huge", Vec3::new(0.0, 0.0, 50.0), 100.0, &[], Some(Json::from("wood")));
-    h.tick(&w, 0, HZ, 2);
+    step(&mut h, &w, 2);
     assert_eq!(h.problems()[&huge].get("error").and_then(Json::as_str), Some("too_large"));
     assert!(h.sim().unwrap().node(huge).is_none());
 }
@@ -91,10 +101,10 @@ fn nothing_runs_in_a_world_with_nothing_to_burn() {
     cube(&mut w, "a", Vec3::ZERO, 1.0, &[], None);
     let mut h = Host::default();
     for t in 0..10 {
-        assert!(h.tick(&w, 0, HZ, t).is_empty());
+        assert!(step(&mut h, &w, t).is_empty());
     }
     assert!(h.hash().is_none() && !h.is_active(), "an ordinary world's hashes and saves are as before");
-    assert!(h.save_section().is_none());
+    assert!(h.save_section(&w, 0).is_none());
 }
 
 /// A fire along a row of crates: each catches in turn, and the rules are told at the step's
@@ -135,7 +145,7 @@ fn a_fire_hashes_the_same_at_every_tick_run_twice() {
             if t == 300 {
                 w.update(&EntityKey::Id(ids[4]), UpdateSpec { position: Some(Vec3::new(4.2, 0.4, 0.3)), ..UpdateSpec::default() }, "t").unwrap();
             }
-            h.tick(&w, 0, HZ, t);
+            step(&mut h, &w, t);
             hashes.push(h.hash());
         }
         hashes
@@ -185,8 +195,8 @@ fn changes_made_in_any_order_within_a_tick_reach_the_same_state() {
                 b.update(&EntityKey::Id(*id), UpdateSpec { position: Some(*p), ..UpdateSpec::default() }, "alice").unwrap();
             }
         }
-        ha.tick(&a, 0, HZ, t);
-        hb.tick(&b, 0, HZ, t);
+        step(&mut ha, &a, t);
+        step(&mut hb, &b, t);
         cut += ha.sim().unwrap().last_report().truncated;
         assert_eq!(ha.hash(), hb.hash(), "tick {t}");
     }
@@ -213,9 +223,9 @@ fn a_fire_saved_and_loaded_at_every_tick_goes_on_bit_for_bit() {
     let mut hashes = Vec::new();
     for t in 0..N {
         // (A save is taken between ticks: the world as it is, and the section.)
-        saves.push((w.clone(), h.save_section()));
+        saves.push((w.clone(), h.save_section(&w, 0)));
         script(&mut w, &ids, t);
-        h.tick(&w, 0, HZ, t);
+        step(&mut h, &w, t);
         hashes.push(h.hash());
     }
     assert!(h.sim().unwrap().nodes().iter().any(|n| n.phase != Phase::Intact), "a fire ran");
@@ -223,10 +233,10 @@ fn a_fire_saved_and_loaded_at_every_tick_goes_on_bit_for_bit() {
         let mut w2 = world;
         let mut h2 = Host::default();
         let restored = section.as_deref().map(|b| Host::parse_section(b).expect("loads"));
-        h2.restore(restored, &w2);
+        h2.restore(restored, &w2, 0);
         for t in t0 as u64..N {
             script(&mut w2, &ids, t);
-            h2.tick(&w2, 0, HZ, t);
+            step(&mut h2, &w2, t);
             assert_eq!(h2.hash(), hashes[t as usize], "saved before tick {t0}, at tick {t}");
         }
     }
@@ -237,18 +247,18 @@ fn an_act_waiting_between_two_ticks_is_saved_and_hashed() {
     let mut w = World::default();
     crates(&mut w, 3);
     let mut h = Host::default();
-    h.tick(&w, 0, HZ, 0);
+    step(&mut h, &w, 0);
     let before = h.hash();
     h.queue(vec![Asked::check(ActKind::Wet, Target::Sphere { at: Vec3::new(1.0, 0.4, 0.0), radius: 0.5 }, 0.8).unwrap()]);
     assert_ne!(h.hash(), before, "a waiting act is state");
-    let bytes = h.save_section().unwrap();
+    let bytes = h.save_section(&w, 0).unwrap();
     let r = Host::parse_section(&bytes).unwrap();
-    assert_eq!(r.pending, h.pending());
+    assert_eq!(r.fire.pending, h.pending());
     let mut h2 = Host::default();
-    h2.restore(Some(r), &w);
+    h2.restore(Some(r), &w, 0);
     assert_eq!(h2.hash(), h.hash());
-    h.tick(&w, 0, HZ, 1);
-    h2.tick(&w, 0, HZ, 1);
+    step(&mut h, &w, 1);
+    step(&mut h2, &w, 1);
     assert_eq!(h2.hash(), h.hash());
     assert!(h.pending().is_empty());
     // Past the ceiling a tick, the rest are dropped (and counted), never kept unbounded.
@@ -264,25 +274,25 @@ fn past_the_node_limit_the_lowest_ids_are_in_and_a_load_waits_alike() {
     elements_file(&mut w, r#"{"elements": 1, "tags": {"crate": "wood"}, "limits": {"nodes": 1024}}"#);
     let ids: Vec<u64> = (0..1100).map(|i| cube(&mut w, &format!("c{i}"), Vec3::new((i % 40) as f32 * 2.0, 0.4, (i / 40) as f32 * 2.0), 0.8, &["crate"], None)).collect();
     let mut h = Host::default();
-    h.tick(&w, 0, HZ, 0);
+    step(&mut h, &w, 0);
     let tracked = |h: &Host| h.sim().unwrap().nodes().iter().map(|n| n.id).collect::<Vec<_>>();
     assert_eq!(tracked(&h), ids[..1024]);
-    assert_eq!(h.waiting().iter().copied().collect::<Vec<_>>(), ids[1024..]);
+    assert_eq!(h.waiting().keys().copied().collect::<Vec<_>>(), ids[1024..]);
     assert_eq!(h.sim().unwrap().refused(), 0, "nothing was refused by the crate");
-    let saved = (w.clone(), h.save_section().unwrap());
+    let saved = (w.clone(), h.save_section(&w, 0).unwrap());
     // Three go: the three lowest waiting come in.
     for id in &ids[10..13] {
         w.delete(&EntityKey::Id(*id), None).unwrap();
     }
-    h.tick(&w, 0, HZ, 1);
+    step(&mut h, &w, 1);
     assert!(tracked(&h).contains(&ids[1024]) && tracked(&h).contains(&ids[1026]) && !tracked(&h).contains(&ids[1027]));
     let (mut w2, bytes) = saved;
     let mut h2 = Host::default();
-    h2.restore(Some(Host::parse_section(&bytes).unwrap()), &w2);
+    h2.restore(Some(Host::parse_section(&bytes).unwrap()), &w2, 0);
     for id in &ids[10..13] {
         w2.delete(&EntityKey::Id(*id), None).unwrap();
     }
-    h2.tick(&w2, 0, HZ, 1);
+    step(&mut h2, &w2, 1);
     assert_eq!(tracked(&h2), tracked(&h));
     assert_eq!(h2.waiting(), h.waiting());
     assert_eq!(h2.hash(), h.hash());
@@ -296,10 +306,10 @@ fn a_save_without_the_section_starts_from_the_world() {
     crates(&mut w, 4);
     let mut fresh = Host::default();
     let mut loaded = Host::default();
-    assert!(loaded.restore(None, &w).is_none());
+    assert!(loaded.restore(None, &w, 0).is_none());
     for t in 0..120 {
-        fresh.tick(&w, 0, HZ, t);
-        loaded.tick(&w, 0, HZ, t);
+        step(&mut fresh, &w, t);
+        step(&mut loaded, &w, t);
         assert_eq!(fresh.hash(), loaded.hash());
     }
 }
@@ -314,10 +324,10 @@ fn a_changed_file_restarts_and_a_broken_one_is_said() {
     ticks(&mut h, &w, 0, 400);
     assert!(h.sim().unwrap().burning() > 0);
     elements_file(&mut w, r#"{"elements": 1, "tags": {"crate": "wood"}, "cell_m": 1}"#);
-    h.tick(&w, 0, HZ, 400);
+    step(&mut h, &w, 400);
     assert_eq!(h.sim().unwrap().config().cell_m, 1.0);
     elements_file(&mut w, r#"{"elements": 1, "tags": {"crate": "unknown"}}"#);
-    h.tick(&w, 0, HZ, 401);
+    step(&mut h, &w, 401);
     assert_eq!(h.sim().unwrap().config().cell_m, 1.0, "the broken file does not run");
     let info = h.info_json(&w, None);
     assert!(info.get("config_problem").is_some(), "{info}");
@@ -331,17 +341,17 @@ fn a_damaged_section_is_refused_and_never_panics() {
     crates(&mut w, 6);
     let mut h = Host::default();
     for t in 0..200 {
-        h.tick(&w, 0, HZ, t);
+        step(&mut h, &w, t);
     }
     h.queue(vec![Asked::check(ActKind::Ignite, Target::Node(1), 0.5).unwrap(), Asked::check(ActKind::Chill, Target::Sphere { at: Vec3::new(1.0, 2.0, 3.0), radius: 2.0 }, 1.5).unwrap()]);
-    let good = h.save_section().unwrap();
+    let good = h.save_section(&w, 0).unwrap();
     assert!(Host::parse_section(&good).is_ok());
     let try_it = |bytes: &[u8]| match Host::parse_section(bytes) {
         Ok(r) => {
             let mut h2 = Host::default();
-            h2.restore(Some(r), &w);
+            h2.restore(Some(r), &w, 0);
             for t in 200..230 {
-                h2.tick(&w, 0, HZ, t);
+                step(&mut h2, &w, t);
             }
             true
         }
@@ -385,8 +395,20 @@ fn a_damaged_section_is_refused_and_never_panics() {
     assert!(Host::parse_section(&huge).is_err());
     // Another version is said by name.
     let mut v2 = good.clone();
-    v2[0..4].copy_from_slice(&2u32.to_le_bytes());
+    v2[0..4].copy_from_slice(&(SECTION_VERSION + 1).to_le_bytes());
     assert_eq!(Host::parse_section(&v2).err().map(|e| e.code), Some("unsupported_version"));
+    // A version 1 section (the crate's state, the acts, the doomed and the destroyed ids) still
+    // loads; its next feed reads every entity.
+    let mut w1 = ByteWriter::with_capacity(64);
+    w1.u32(1);
+    w1.blob(&h.sim().unwrap().save());
+    for _ in 0..2 {
+        w1.len_u32(0);
+    }
+    w1.len_u32(1);
+    w1.u64(7);
+    let old = Host::parse_section(&w1.into_bytes()).expect("a version 1 section loads");
+    assert!(old.fire.doomed.is_empty() && old.dirty == Dirty::All);
 }
 
 /// A prediction from the state now equals a run in which nothing moves and the same acts come
@@ -401,7 +423,7 @@ fn a_prediction_equals_the_run() {
     }
     let mut h = Host::default();
     for t in 0..30 {
-        h.tick(&w, 0, HZ, t);
+        step(&mut h, &w, t);
     }
     let ask = Asked::check(ActKind::Ignite, Target::Sphere { at: Vec3::new(3.0, 0.2, 3.0), radius: 1.0 }, 1.0).unwrap();
     let scenario = specula_elementa::Scenario { acts: vec![ask.act()], wind: None, ambient: None, ticks: 900, max_ops: specula_elementa::MAX_CHECK_OPS };
@@ -479,18 +501,18 @@ fn a_forest_of_20000_things_steps_within_its_counted_bound() {
     }
     let mut h = Host::default();
     let started = std::time::Instant::now();
-    h.tick(&w, 0, HZ, 0);
+    step(&mut h, &w, 0);
     let first_ms = started.elapsed().as_secs_f64() * 1000.0;
     let worst = h.sim().unwrap().config().worst_case();
     assert_eq!(h.sim().unwrap().nodes().len(), 20_000);
     let (mut most_ops, mut most_ms, mut spread_ms) = (0u64, 0f64, Vec::new());
     for t in 1..=1200 {
         let s = std::time::Instant::now();
-        h.tick(&w, 0, HZ, t);
+        step(&mut h, &w, t);
         let ms = s.elapsed().as_secs_f64() * 1000.0;
         let (_, r) = h.last().copied().unwrap();
         let ops = r.ops() + r.calls_ops;
-        assert!(ops <= worst.tick_ops(0, 0), "tick {t}: {ops} ops over the bound {}", worst.tick_ops(0, 0));
+        assert!(ops <= worst.tick_ops(0, 0, 2), "tick {t}: {ops} ops over the bound {}", worst.tick_ops(0, 0, 2));
         assert!(r.work <= h.sim().unwrap().config().limits.work);
         assert!(r.burning <= h.sim().unwrap().config().limits.burning);
         most_ops = most_ops.max(ops);
@@ -514,8 +536,35 @@ fn a_forest_of_20000_things_steps_within_its_counted_bound() {
         spread_median_ms = median,
         slowest_tick_ms = most_ms,
         most_ops_a_tick = most_ops,
-        bound = worst.tick_ops(0, 0),
+        bound = worst.tick_ops(0, 0, 2),
         caught = caught as u64,
         burning = u64::from(burning)
     );
+}
+
+/// What fire does to a burnt-out thing, from the world alone: deleted with its subtree; charred
+/// when something below it is fireproof (however deep) or when more than 4,096 things are below
+/// it; spared when it is fireproof itself or its material keeps it; and the tracked things a
+/// deletion takes are it and its tracked descendants.
+#[test]
+fn a_fate_is_decided_from_the_subtree() {
+    let mut w = World::default();
+    let root = cube(&mut w, "root", Vec3::ZERO, 1.0, &[], Some(Json::from("wood")));
+    let mid = w.spawn(SpawnSpec { name: Some("mid".into()), parent: Some(EntityKey::Id(root)), ..SpawnSpec::new(Shape::Group) }, "t").unwrap().id;
+    let leaf = w.spawn(SpawnSpec { name: Some("leaf".into()), parent: Some(EntityKey::Id(mid)), props: Json::obj([(PROP, Json::from("wood"))]), ..SpawnSpec::new(Shape::Cube) }, "t").unwrap().id;
+    assert_eq!(fate(&w, Burnt::Gone, root), Fate::Gone);
+    assert_eq!(tracked_below(&w, |c| c == leaf, root), vec![root, leaf], "it and its tracked descendants");
+    assert_eq!(fate(&w, Burnt::Kept, root), Fate::Spared);
+    assert_eq!(fate(&w, Burnt::Charred, root), Fate::Charred);
+    w.update(&EntityKey::Id(leaf), UpdateSpec { add_tags: vec![FIREPROOF_TAG.to_owned()], ..UpdateSpec::default() }, "t").unwrap();
+    assert_eq!(fate(&w, Burnt::Gone, root), Fate::Charred, "a fireproof thing two levels down keeps it from deletion");
+    assert_eq!(fate(&w, Burnt::Gone, leaf), Fate::Spared, "the fireproof thing itself is spared");
+    // More than MAX_WALK below: charred, never deleted unseen.
+    let big = cube(&mut w, "big", Vec3::new(10.0, 0.0, 0.0), 1.0, &[], Some(Json::from("wood")));
+    for i in 0..MAX_WALK {
+        w.spawn(SpawnSpec { name: Some(format!("k{i}")), parent: Some(EntityKey::Id(big)), ..SpawnSpec::new(Shape::Group) }, "t").unwrap();
+    }
+    assert_eq!(fate_walk(&w, Burnt::Gone, big), (Fate::Gone, MAX_WALK), "exactly 4,096 below: deleted");
+    w.spawn(SpawnSpec { name: Some("one_more".into()), parent: Some(EntityKey::Id(big)), ..SpawnSpec::new(Shape::Group) }, "t").unwrap();
+    assert_eq!(fate(&w, Burnt::Gone, big), Fate::Charred, "4,097 below: charred");
 }

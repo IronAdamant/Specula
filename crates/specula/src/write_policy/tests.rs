@@ -352,6 +352,21 @@ fn exempt_move(f: &mut Fix, why: Exempt<'static>) -> Result<(), WorldError> {
     f.live.exempt(&mut f.sw, 1, why, |wd| wd.update(&EntityKey::Id(id), moved(3.0), why.by()).map(|_| ()))
 }
 
+/// Fire deleting a claimed entity that burnt out, as `Engine::elementa_destroy` does: a delete
+/// under `Exempt::Elementa`, each checked for reserved data by `module_request`; the entity is
+/// gone and the entry is fire's, recorded in full (it can be undone).
+fn exempt_fire_delete(f: &mut Fix) -> Result<(), WorldError> {
+    let id = f.abox;
+    let out = f.live.exempt(&mut f.sw, 1, Exempt::Elementa { kind: Kind::Delete }, |wd| {
+        let mark = wd.mark();
+        wd.delete(&EntityKey::Id(id), None).map(drop).and_then(|()| module_request(wd, mark))
+    });
+    assert!(f.live.get(id).is_none(), "fire deleted it");
+    let entry = f.sw.journal().entries().last().unwrap();
+    assert!(entry.kind == Kind::Delete && entry.undoable(), "a delete, recorded in full");
+    out
+}
+
 /// What `procgen_scatter` sends for three placements at `at` (one `world_batch` of model spawns,
 /// under `parent` if given), committed as mallory's world_batch.
 fn procgen_scatter(f: &mut Fix, at: [f32; 3], parent: Option<&str>) -> Result<(), WorldError> {
@@ -676,7 +691,7 @@ const ROWS: &[(&str, Write, Expect)] = &[
     ("physics' pose write-back (exempt)", |f| exempt_move(f, Exempt::Physics), Expect::Exempt("physics")),
     ("navigation's steering (exempt)", |f| exempt_move(f, Exempt::Nav), Expect::Exempt("nav")),
     ("an anim reload resettling graphs (exempt)", |f| exempt_move(f, Exempt::AnimReload), Expect::Exempt("anim_reload")),
-    ("fire destroying what burnt out (exempt)", |f| exempt_move(f, Exempt::Elementa { kind: Kind::Delete }), Expect::Exempt("elementa")),
+    ("fire destroying what burnt out (exempt)", exempt_fire_delete, Expect::Exempt("elementa")),
     ("a module's tick (exempt)", |f| {
         let id = f.abox;
         f.live.session(&mut f.sw, 1, Opener::Modules, |wd, sw| {

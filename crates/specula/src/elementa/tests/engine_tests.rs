@@ -46,6 +46,9 @@ impl Module for Firewatch {
     }
 }
 
+/// Each engine's own saves folder.
+static SAVES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 fn engine() -> Option<crate::Engine> {
     engine_with(true)
 }
@@ -53,6 +56,8 @@ fn engine() -> Option<crate::Engine> {
 /// Six crates of wood 1 m apart, the last fireproof, and the module if `module`.
 fn engine_with(module: bool) -> Option<crate::Engine> {
     let mut e = crate::workers::charge_tests::engine()?;
+    // Saves go to a scratch folder of the test's own, never into the source tree.
+    e.saves_dir = std::env::temp_dir().join(format!("specula-elementa-saves-{}-{}", std::process::id(), SAVES.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
     let w = Writer::new("t", Some("t"));
     for i in 0..6 {
         let mut s = SpawnSpec::new(Shape::Cube);
@@ -117,8 +122,8 @@ fn a_modules_fire_is_heard_at_the_next_tick_replays_twins_and_survives_a_load() 
     // Elementa wrote nothing in the world: the journal replays to the live world hash.
     let replayed = a.swarm.journal().replay().expect("replayable");
     assert_eq!(replayed.state_hash(), a.state_hash(), "the journal's replay reaches the live world hash");
-    // Undone (with force: the entry is fire's), a destroyed crate comes back burnt out and
-    // never burns again.
+    // Undone (with force: the entry is fire's, and no claim is held), a destroyed crate comes
+    // back whole: tracked afresh with its own fuel, and not taken again unless fire reaches it.
     let seq = by_fire[0];
     let gone: Vec<u64> = a.swarm.journal().entries().find(|x| x.seq == seq).unwrap().changes.iter().filter_map(|c| match c {
         crate::world::Change::Delete { before, .. } => Some(before.id),
@@ -128,13 +133,15 @@ fn a_modules_fire_is_heard_at_the_next_tick_replays_twins_and_survives_a_load() 
     let tick_now = a.clock.tick();
     a.world.undo(&mut a.swarm, tick_now, Writer::new("t", Some("t")), &req).map_err(|e| e.to_json().to_string()).expect("undoes");
     assert!(gone.iter().all(|id| a.world.get(*id).is_some()), "back: {gone:?}");
+    tick(&mut a);
+    for id in &gone {
+        let n = a.elementa.sim().unwrap().node(*id).expect("tracked again");
+        assert!(n.phase == specula_elementa::Phase::Intact && n.fuel == 4.0, "back whole: {n:?}");
+    }
     for _ in 0..600 {
         tick(&mut a);
     }
-    for id in &gone {
-        let n = a.elementa.sim().unwrap().node(*id).expect("tracked again");
-        assert!(n.phase != specula_elementa::Phase::Burning && n.fuel == 0.0 && a.world.get(*id).is_some(), "{n:?}");
-    }
+    assert!(gone.iter().all(|id| a.world.get(*id).is_some()), "not taken again: the fire was out");
     // A twin run, and a run saved and loaded mid-fire, give the same hashes at every tick.
     let Some(mut b) = engine() else { return };
     const SAVE_AT: usize = 300;
@@ -148,6 +155,7 @@ fn a_modules_fire_is_heard_at_the_next_tick_replays_twins_and_survives_a_load() 
     for (t, want) in run_a.iter().enumerate().skip(SAVE_AT) {
         assert_eq!(&tick(&mut b), want, "after the load, tick {t}");
     }
+    let _ = std::fs::remove_dir_all(&b.saves_dir);
     // world_hash says Elementa's own hash beside the world's.
     let report = a.hash_report(4, None);
     let text = match &report.content[0] {
@@ -167,7 +175,7 @@ fn a_charred_thing_stays_as_ash_under_fires_name() {
     assert_eq!(x.color, super::CHAR_COLOR);
     assert!(x.tags.contains(super::CHARRED_TAG));
     assert_eq!(told.len(), 1);
-    assert_eq!(told[0].1.get("how").and_then(Value::as_str), Some("charred"));
+    assert_eq!(told[0].get("how").and_then(Value::as_str), Some("charred"));
     let last = e.swarm.journal().entries().last().unwrap();
     assert_eq!((&*last.by, last.kind), (super::AGENT, crate::journal::Kind::Set));
 }
@@ -187,16 +195,26 @@ fn a_prediction_with_destruction_equals_the_run() {
         ambient: None,
         max_ops: specula_elementa::MAX_CHECK_OPS,
     };
-    let copy = e.elementa.sim().unwrap().clone();
-    let mut doom = e.elementa.doom(&e.world);
-    let p = copy.check_with(&spec.scenario(), |sim, ev| doom.between(sim, ev)).unwrap();
+    let (p, hash) = predict(&e, &spec);
     assert!(p.burnt >= 2, "{p:?}");
     e.elementa.queue(spec.acts.clone());
     for _ in 0..1200 {
         tick(&mut e);
     }
-    assert_eq!(e.elementa.sim().unwrap().hash(), p.hash, "the prediction ends where the run does");
+    assert_eq!(e.elementa.hash(), Some(hash), "the prediction ends where the run does");
     // Without the destruction in the copy it would not: the run took nodes away.
     let plain = e.elementa.sim().unwrap().nodes().len();
     assert!(plain < 6, "fire destroyed some: {plain} left");
+}
+
+/// A prediction as `elementa_check` makes it (the forecast on this thread, the copy run with the
+/// run's own code between its steps): the prediction and the state hash it ends at.
+pub(super) fn predict(e: &crate::Engine, spec: &crate::elementa_tools::CheckSpec) -> (specula_elementa::Prediction, u64) {
+    let (copy, forecast) = e.elementa.forecast(&e.world, e.world_generation).expect("something runs");
+    let mut acts = e.elementa.pending().to_vec();
+    acts.extend(spec.acts.iter().copied());
+    let spec = crate::elementa_tools::CheckSpec { acts, ..spec.clone() };
+    let cell = std::cell::RefCell::new(forecast);
+    let p = copy.check_hooked(&spec.scenario(), |sim| cell.borrow_mut().before(sim), |sim, _| cell.borrow_mut().after(sim), || false).unwrap();
+    (p, cell.into_inner().hash)
 }

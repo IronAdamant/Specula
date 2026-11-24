@@ -63,23 +63,29 @@ impl ElementaCall {
 #[derive(Default)]
 pub struct Checks {
     next: u64,
-    open: Vec<(u64, JobOwner, Reply)>,
+    /// Each one's id, owner, answer, and the flag that stops its worker at its next tick.
+    open: Vec<(u64, JobOwner, Reply, Stop)>,
 }
 
+/// Set to stop a prediction's worker (it looks before each tick).
+type Stop = std::sync::Arc<std::sync::atomic::AtomicBool>;
+
 impl Checks {
-    fn add(&mut self, owner: JobOwner, reply: Reply) -> Option<u64> {
+    fn add(&mut self, owner: JobOwner, reply: Reply, stop: Stop) -> Option<u64> {
         if self.open.len() >= MAX_CHECKS {
             return None;
         }
         self.next += 1;
-        self.open.push((self.next, owner, reply));
+        self.open.push((self.next, owner, reply, stop));
         Some(self.next)
     }
 
-    fn take(&mut self, id: u64) -> Option<(JobOwner, Reply)> {
-        let i = self.open.iter().position(|(j, _, _)| *j == id)?;
-        let (_, o, r) = self.open.remove(i);
-        Some((o, r))
+    /// Takes one out; its worker is told to stop (a no-op once it has finished).
+    fn take(&mut self, id: u64) -> Option<(JobOwner, Reply, Stop)> {
+        let i = self.open.iter().position(|(j, _, _, _)| *j == id)?;
+        let (_, o, r, s) = self.open.remove(i);
+        s.store(true, std::sync::atomic::Ordering::Relaxed);
+        Some((o, r, s))
     }
 
     /// Predictions waiting.
@@ -306,9 +312,9 @@ impl crate::Engine {
                     Some(name) => o.name == *name,
                     None => o.is(&me),
                 };
-                let ids: Vec<u64> = self.elementa.checks.open.iter().filter(|(_, o, _)| theirs(o)).map(|(id, _, _)| *id).collect();
+                let ids: Vec<u64> = self.elementa.checks.open.iter().filter(|(_, o, _, _)| theirs(o)).map(|(id, _, _, _)| *id).collect();
                 for id in &ids {
-                    if let Some((_, reply)) = self.elementa.checks.take(*id) {
+                    if let Some((_, reply, _)) = self.elementa.checks.take(*id) {
                         let _ = reply.refuse(&WorldError::new("cancelled", format!("this prediction was cancelled by {}", me.name)).with("by", me.name.as_str()));
                     }
                 }
@@ -322,37 +328,56 @@ impl crate::Engine {
     pub(crate) fn start_elementa_check(&mut self, request: Request) {
         let Command::Elementa(ElementaCall::Check(spec)) = request.command else { return };
         let reply = request.reply;
-        let Some(sim) = self.elementa.sim() else {
+        // The copy and its ground: the state as the next tick's feed leaves it, each burnable
+        // thing's fate decided from the world now (nothing in the world moves in a prediction);
+        // what fire destroys and admits between two steps is then done to the copy by the run's
+        // own code ([`crate::elementa::Fire`]).
+        let Some((copy, forecast)) = self.elementa.forecast(&self.world, self.world_generation) else {
             reply.refuse(&WorldError::new("no_elementa", "nothing is tracked: give a thing the prop element (\"wood\") or a tag elements.json maps; there is nothing to predict"));
             return;
         };
+        // The acts already waiting come first, as at the run's next tick (at most 64 in all).
+        let mut spec = spec;
+        let mut acts = self.elementa.pending().to_vec();
+        acts.extend(spec.acts);
+        acts.truncate(MAX_PENDING_ACTS);
+        spec.acts = acts;
         let scenario = spec.scenario();
         // Said before it runs: the most its ticks and acts can cost, and the ceiling it stops at
         // (the step that reaches the ceiling is its last).
-        let bound = sim.check_bound(scenario.ticks, scenario.acts.len());
+        let bound = copy.check_bound(scenario.ticks, scenario.acts.len());
         let ceiling = scenario.max_ops.min(MAX_CHECK_OPS);
-        let copy = Box::new(sim.clone());
-        // What fire destroys between two steps, decided from the world now, done to the copy as
-        // a run does it (nothing in the world moves in a prediction).
-        let mut doom = self.elementa.doom(&self.world);
-        let (from_tick, nodes) = (self.clock.tick(), sim.nodes().len());
+        let (from_tick, nodes) = (self.clock.tick(), copy.nodes().len());
         let owner = JobOwner { name: self.swarm.agent_name(&request.session), key: self.swarm.key(&request.session) };
-        let Some(id) = self.elementa.checks.add(owner.clone(), reply.clone()) else {
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let Some(id) = self.elementa.checks.add(owner.clone(), reply.clone(), std::sync::Arc::clone(&stop)) else {
             reply.refuse(&WorldError::new("job_busy", format!("{MAX_CHECKS} predictions are running; call again in a moment")).with("retry_after_s", 1).with("retry", true));
             return;
         };
         let kind = crate::workers::JobKind::ElementaCheck;
         let o = crate::workers::Offload::agent(kind, owner, &request.session.id, request.call).class(Class::Big);
-        let work = move |_: &crate::workers::Cancel| copy.check_with(&scenario, |sim, ev| doom.between(sim, ev));
-        let then = move |e: &mut crate::Engine, r: Result<Result<specula_elementa::Prediction, specula_elementa::ElementaError>, crate::workers::Failed>| {
-            let Some((_, reply)) = e.elementa.checks.take(id) else { return };
+        let work = move |cancel: &crate::workers::Cancel| {
+            let stopped = || cancel.is_set() || stop.load(std::sync::atomic::Ordering::Relaxed);
+            let cell = std::cell::RefCell::new(forecast);
+            let p = copy.check_hooked(&scenario, |sim| cell.borrow_mut().before(sim), |sim, _| cell.borrow_mut().after(sim), stopped);
+            let f = cell.into_inner();
+            p.map(|p| (p, f.hash, f.inexact))
+        };
+        let then = move |e: &mut crate::Engine, r: Result<Result<(specula_elementa::Prediction, u64, Option<&'static str>), specula_elementa::ElementaError>, crate::workers::Failed>| {
+            let Some((_, reply, _)) = e.elementa.checks.take(id) else { return };
             let out = match r {
-                Ok(Ok(p)) => {
+                Ok(Ok((p, hash, inexact))) => {
                     let mut j = p.to_json();
                     j.set("from_tick", Json::from(from_tick));
                     j.set("nodes", Json::from(nodes));
+                    // The one state hash (world_hash's elementa.state_hash and recent give the same).
+                    j.set("hash", Json::from(format!("{hash:016x}")));
+                    j.set("exact", Json::from(inexact.is_none()));
+                    if let Some(why) = inexact {
+                        j.set("why_not_exact", Json::from(why));
+                    }
                     j.set("said_before", Json::obj([("bound_ops", Json::from(bound)), ("ceiling_ops", Json::from(ceiling))]));
-                    j.set("note", Json::from("from the state at from_tick, on a copy: nothing in the world moved; ticks are counted from the start"));
+                    j.set("note", Json::from("from the state at from_tick, on a copy: nothing in the world moved; ticks are counted from the start; hash is Elementa's state hash after the last tick, as world_hash's elementa.recent gives it"));
                     bounded(j)
                 }
                 Ok(Err(err)) => ToolOutput::error(err.to_json().to_string()),

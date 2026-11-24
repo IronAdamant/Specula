@@ -853,6 +853,59 @@ impl Elementa {
         }
     }
 
+    /// What [`Elementa::remove_many`] of `m` ids costs at most at `n` nodes: each looked up and
+    /// noted as a single remove is (its search and the cut pass's two lists), and one pass over
+    /// the nodes (where `m` single removes would shift the list `m` times).
+    pub fn remove_many_ops(n: u64, m: u64) -> u64 {
+        n + m * (Elementa::call_ops(n) - n)
+    }
+
+    /// Stops tracking every node of `ids` (any order; ids not tracked, or given twice, are left
+    /// alone); how many went. The same as removing each by [`Elementa::remove`] in ascending id
+    /// order, in one pass over the node list: costs at most [`Elementa::remove_many_ops`].
+    pub fn remove_many(&mut self, ids: &[u64]) -> u32 {
+        let n = self.nodes.len();
+        // Each id's search and the one pass here; each note counts its own part (as a single
+        // remove's does), so that the whole is within [`Elementa::remove_many_ops`].
+        self.calls_ops += n as u64 + ids.len() as u64 * (log2_ceil(n as u64 + 1) + 1);
+        let mut at: Vec<usize> = ids.iter().filter_map(|id| self.nodes.binary_search_by_key(id, |x| x.id).ok()).collect();
+        at.sort_unstable();
+        at.dedup();
+        if at.is_empty() {
+            return 0;
+        }
+        let mut mask = std::mem::take(&mut self.skip_mask);
+        mask.clear();
+        mask.resize(n, false);
+        for (k, &i) in at.iter().enumerate() {
+            let (id, c, h) = (self.nodes[i].id, self.nodes[i].center, self.nodes[i].half);
+            // As a single remove: noted while the others are still listed (nothing a note reads
+            // depends on them), and the change counted at the length the list has after it.
+            self.note_change(id, Some((c, h)), None);
+            mask[i] = true;
+            if self.nodes[i].phase == Phase::Burning {
+                self.report.burning = self.report.burning.saturating_sub(1);
+            }
+            self.changes.push(id, n - k - 1);
+        }
+        let mut k = 0;
+        self.nodes.retain(|_| {
+            k += 1;
+            !mask[k - 1]
+        });
+        mask.clear();
+        self.skip_mask = mask;
+        at.len() as u32
+    }
+
+    /// The ids of the nodes that burnt out at the step just run, in id order: every one, however
+    /// many (a step's events name at most [`MAX_EVENTS_PER_KIND`] of a kind and count the rest).
+    /// None when this tick ran no spread step. One pass over the nodes.
+    pub fn burnt_now(&self) -> impl Iterator<Item = u64> + '_ {
+        let stepped = self.report.spread && self.report.tick == self.tick;
+        self.nodes.iter().filter(move |n| stepped && n.phase == Phase::Burnt && n.since == self.tick).map(|n| n.id)
+    }
+
     /// What the cut query's pass has looked at, to tell where it has been; `None` with no cut.
     fn cut_view(&self) -> Option<CutView> {
         if !self.cursor.is_mid() {

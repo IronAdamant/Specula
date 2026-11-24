@@ -662,7 +662,9 @@ impl Swarm {
     /// past them are counted, unexamined; the newest 64 kept per holder, the rest counted)
     /// naming the writer and the agent who started it, shown in the holder's claim_list. Costs
     /// nothing while nobody holds a claim.
-    pub(crate) fn note_claim_crossings(&mut self, world: &World, changes: &[Change], by: &str, tick: u64) {
+    /// `entry` is the journal entry the changes go into; fire's (`by` Elementa's) notices say
+    /// that the holder may undo it ([`crate::elementa`]).
+    pub(crate) fn note_claim_crossings(&mut self, world: &World, changes: &[Change], by: &str, tick: u64, entry: u64) {
         let now = Instant::now();
         let w = Writer::new(by, None);
         let started_by = self.starters.get(by).cloned();
@@ -684,7 +686,12 @@ impl Swarm {
                 ("op", Json::from(c.op())),
                 ("claim", e.detail("claim").cloned().unwrap_or(Json::Null)),
                 ("holder", e.detail("owner").cloned().unwrap_or(Json::Null)),
+                ("entry", Json::from(entry)),
             ]);
+            let mut notice = notice;
+            if by == crate::elementa::AGENT {
+                notice.set("undo", Json::from(format!("fire did this: as the claim's holder you may undo it without force (world_undo {{\"ids\": [{entry}]}}); it comes back whole")));
+            }
             let holder = e.detail("owner").and_then(Json::as_str).unwrap_or_default().to_owned();
             if self.claim_notices.len() >= MAX_AGENTS && !self.claim_notices.contains_key(&holder) {
                 self.claim_notices.pop_first();

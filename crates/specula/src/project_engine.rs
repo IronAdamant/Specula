@@ -216,6 +216,17 @@ impl Engine {
                 ToolOutput::text("{}")
             }
             ProjectCall::Commit { path, base, file, replace_unreadable, also, reply } => {
+                // An elements.json that would start tracking things under another agent's claim
+                // is refused, unless a lead or the owner writes it (the lead, 2026-11-25).
+                if let (crate::elementa::FILE, Some((_, text))) = (path.as_str(), &file) {
+                    let lead = self.swarm.authority_of_key(w.session.unwrap_or(w.name)) >= crate::authority::Authority::Lead;
+                    if !lead {
+                        if let Err(e) = self.elementa.check_file_claims(&self.world, &self.swarm.claims, w, Instant::now(), text) {
+                            let _ = reply.send(Committed::Refused(e));
+                            return ToolOutput::text("{}");
+                        }
+                    }
+                }
                 match self.project_commit(&path, base, file, replace_unreadable, also, w, by, crate::write_policy::Rule::Project) {
                     CommitStep::Now(done) => {
                         let _ = reply.send(done);

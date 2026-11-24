@@ -121,7 +121,21 @@ impl Elementa {
     /// burnt out takes those nodes away before the next step), done to the copy the same way,
     /// so that a prediction meets what a run meets. It may remove nodes; anything else it does
     /// is its own to keep deterministic.
-    pub fn check_with(&self, s: &Scenario, mut between: impl FnMut(&mut Elementa, &crate::sim::Events)) -> Result<Prediction, ElementaError> {
+    pub fn check_with(&self, s: &Scenario, between: impl FnMut(&mut Elementa, &crate::sim::Events)) -> Result<Prediction, ElementaError> {
+        self.check_hooked(s, |_| {}, between, || false)
+    }
+
+    /// [`Elementa::check_with`] with a hook before each tick's step too (`before`: what the
+    /// engine's feed does at a tick's start, after the first tick), and `cancelled`, asked before
+    /// each tick: once it answers true the prediction ends with `cancelled` (a cancel stops a
+    /// worker within one tick's work).
+    pub fn check_hooked(
+        &self,
+        s: &Scenario,
+        mut before: impl FnMut(&mut Elementa),
+        mut between: impl FnMut(&mut Elementa, &crate::sim::Events),
+        cancelled: impl Fn() -> bool,
+    ) -> Result<Prediction, ElementaError> {
         if s.ticks == 0 || s.ticks > MAX_CHECK_TICKS {
             return Err(ElementaError::range("ticks", f64::from(s.ticks), 1.0, f64::from(MAX_CHECK_TICKS)));
         }
@@ -153,9 +167,19 @@ impl Elementa {
                 p.cut = true;
                 break;
             }
+            if cancelled() {
+                return Err(ElementaError::new("cancelled", format!("the prediction was cancelled at tick {t}")).with("tick", t));
+            }
+            if t > 1 {
+                before(&mut sim);
+            }
             let r = *sim.step();
             p.ticks = t;
             p.ops += r.ops();
+            if t > 1 {
+                // What `before` added and removed (the first tick's calls are the acts, counted above).
+                p.ops += r.calls_ops;
+            }
             p.worst_step_ops = p.worst_step_ops.max(r.ops());
             p.worst_step_work = p.worst_step_work.max(r.work);
             p.deferred_steps += u32::from(r.deferred > 0 || r.truncated > 0);

@@ -97,6 +97,17 @@ impl Burnt {
     }
 }
 
+/// What fire leaves of a material by default: `flesh` is `charred` (a creature is the rules' to
+/// end: they hear `burnt` and decide; the lead's decision of 2026-11-24, the owner's to
+/// overturn), every other material that burns is `gone`, and one that never burns is `kept`.
+pub fn default_burnt(name: &str, ignite: Option<f32>) -> Burnt {
+    match (name, ignite) {
+        ("flesh", _) => Burnt::Charred,
+        (_, Some(_)) => Burnt::Gone,
+        (_, None) => Burnt::Kept,
+    }
+}
+
 /// The limits of a run, checked when the data is given and said before a run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Limits {
@@ -171,7 +182,7 @@ pub fn built_in() -> Vec<Material> {
             cool,
             embers,
             conducts,
-            burnt: if ignite.is_some() { Burnt::Gone } else { Burnt::Kept },
+            burnt: default_burnt(name, ignite),
             freeze,
             quench,
             start_heat,
@@ -427,8 +438,11 @@ impl Config {
             if let Some(v) = get(pairs, "nodes") {
                 c.limits.nodes = whole(v, "limits.nodes", 1, MAX_NODES)?;
             }
-            if let Some(v) = get(pairs, "burning") {
-                c.limits.burning = whole(v, "limits.burning", 1, MAX_NODES)?;
+            match get(pairs, "burning") {
+                Some(v) => c.limits.burning = whole(v, "limits.burning", 1, MAX_NODES)?,
+                // Not given: the default, held to the node limit (`{"limits": {"nodes": 6}}` alone is
+                // a whole file).
+                None => c.limits.burning = c.limits.burning.min(c.limits.nodes),
             }
             if let Some(v) = get(pairs, "work") {
                 c.limits.work = whole(v, "limits.work", MIN_WORK, MAX_WORK)?;
@@ -579,6 +593,7 @@ impl Config {
             act_ops: act_ops(n),
             query_lookups: query_lookups(self.cell_m, self.reach_m),
             call_ops: crate::sim::Elementa::call_ops(n),
+            batch_ops: crate::sim::Elementa::remove_many_ops(n, n).max(crate::sim::Elementa::add_many_ops(n, n)),
             steps_per_second: self.spread_hz,
             grid_entries: entries,
             // Nodes and their per-node buffers; the entries twice (the grid merges into a second
@@ -613,6 +628,7 @@ impl Config {
                     ("act_ops", Json::from(w.act_ops)),
                     ("query_lookups", Json::from(w.query_lookups)),
                     ("call_ops", Json::from(w.call_ops)),
+                    ("batch_ops", Json::from(w.batch_ops)),
                     ("steps_per_second", Json::from(w.steps_per_second)),
                     ("grid_entries", Json::from(w.grid_entries)),
                     ("bytes", Json::from(w.bytes)),
@@ -651,6 +667,9 @@ pub struct WorstCase {
     pub query_lookups: u64,
     /// One add, remove or move ([`crate::sim::Elementa::call_ops`]).
     pub call_ops: u64,
+    /// One batch at the node limit: an [`crate::sim::Elementa::add_many`] or a
+    /// [`crate::sim::Elementa::remove_many`] of every node, whichever costs more.
+    pub batch_ops: u64,
     pub steps_per_second: u32,
     /// Grid entries when every node covers the most cells it may.
     pub grid_entries: u64,
@@ -662,10 +681,11 @@ impl WorstCase {
     /// The most one tick costs, with `acts` acts and `calls` adds, removes and moves made in it
     /// (in any order, interleaved as they come): a spread step, one grid update, and each call.
     /// An act never updates the grid (it looks at every node instead when the grid is out of
-    /// date), so acts between changes add no grid work. `add_many` is counted apart
-    /// ([`crate::sim::Elementa::add_many_ops`]).
-    pub fn tick_ops(&self, acts: u64, calls: u64) -> u64 {
-        self.ops_per_step + self.grid_ops + acts * self.act_ops + calls * self.call_ops
+    /// date), so acts between changes add no grid work. `batches` is the number of
+    /// [`crate::sim::Elementa::add_many`] and [`crate::sim::Elementa::remove_many`] calls (the
+    /// engine's feed makes at most one of each a tick), each at most [`WorstCase::batch_ops`].
+    pub fn tick_ops(&self, acts: u64, calls: u64, batches: u64) -> u64 {
+        self.ops_per_step + self.grid_ops + acts * self.act_ops + calls * self.call_ops + batches * self.batch_ops
     }
 
     /// The grid update a spread step makes at worst when `crossing` nodes moved into other cells

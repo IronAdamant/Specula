@@ -769,7 +769,8 @@ pub fn journal_exempt(world: &mut dyn WorldWrite, swarm: &mut Swarm, tick: u64, 
         _ => None,
     };
     if matches!(why, Exempt::Module { .. } | Exempt::LexLive { .. } | Exempt::Elementa { .. }) && !swarm.claims.is_empty() && !changes.is_empty() {
-        swarm.note_claim_crossings(world, &changes, why.by(), tick);
+        let entry = swarm.journal().next_seq();
+        swarm.note_claim_crossings(world, &changes, why.by(), tick, entry);
     }
     swarm.journal_mut(&KEY).append_snapshot(tick, why.by(), None, why.kind(), changes, world.next_id());
     after_journaled(world, swarm);

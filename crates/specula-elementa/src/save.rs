@@ -18,8 +18,12 @@ use specula_core::hash::StableHasher;
 /// on 2026-11-24 while still version 1: the per-node `owed` went, the cursor resumes by id
 /// with a skip list, and the stream's two words became the ember key; then, the same day, the
 /// skip list was followed by the missed list and the cut node's moved flag. Nothing had shipped,
-/// so no save of an earlier layout exists to read.)
-pub const SECTION_VERSION: u32 = 1;
+/// so no save of an earlier layout exists to read.) Version 2 (2026-11-25) adds what fire leaves
+/// of each material (`burnt`, one byte after `conducts`); a version 1 section still loads, each
+/// material taking [`crate::config::default_burnt`].
+pub const SECTION_VERSION: u32 = 2;
+/// The oldest section version read.
+pub const OLDEST_VERSION: u32 = 1;
 
 /// Bytes a material takes at least (an empty name's length, flags and floats).
 const MATERIAL_BYTES: usize = 4 + 1 + 4 * 5 + 1 + 1 + 1 + 4 * 3 + 4;
@@ -140,8 +144,8 @@ impl Elementa {
     /// Reads the section [`Elementa::save_state`] wrote, checking everything.
     pub fn restore_state(r: &mut ByteReader<'_>) -> Result<Elementa, ElementaError> {
         let version = r.u32("version")?;
-        if version != SECTION_VERSION {
-            return Err(ElementaError::new("unsupported_version", format!("elementa section version {version}; this engine reads {SECTION_VERSION}"))
+        if !(OLDEST_VERSION..=SECTION_VERSION).contains(&version) {
+            return Err(ElementaError::new("unsupported_version", format!("elementa section version {version}; this engine reads {OLDEST_VERSION} to {SECTION_VERSION}"))
                 .with("version", version)
                 .with("supported", SECTION_VERSION));
         }
@@ -157,14 +161,20 @@ impl Elementa {
                 *x = r.f32(f)?;
             }
             let conducts = r.bool(f)?;
-            let burnt = crate::config::Burnt::from_u8(r.u8(f)?).ok_or_else(|| invalid(format!("material {name}: what fire leaves is not one of gone, kept or charred")))?;
+            let burnt = if version >= 2 {
+                Some(crate::config::Burnt::from_u8(r.u8(f)?).ok_or_else(|| invalid(format!("material {name}: what fire leaves is not one of gone, kept or charred")))?)
+            } else {
+                None
+            };
             let has_freeze = r.bool(f)?;
             let freeze = r.f32(f)?;
             let quench = r.f32(f)?;
             let start_heat = r.f32(f)?;
+            let ignite = has_ignite.then_some(ignite);
+            let burnt = burnt.unwrap_or_else(|| crate::config::default_burnt(&name, ignite));
             materials.push(Material {
                 name,
-                ignite: has_ignite.then_some(ignite),
+                ignite,
                 burn_s: v[0],
                 heat_out: v[1],
                 flame: v[2],

@@ -603,7 +603,8 @@ All of it is a spawn, in the module's `start` or `tick` (`use specula_sdk::{Spaw
   delete it; a run that ends with one out there says so.
 - **Fire**: a thing with the prop `element` (`"wood"`) burns; `cx.ignite(at, r, heat)?`,
   `.chill(`, `.wet(` and `.ignite_entity(id, h)`, `.chill_entity(`, `.wet_entity(`;
-  `cx.element(id)?`. Rules hear `element` (`kind`); fire deletes what burns out.
+  `cx.element(id)?`. Rules hear `element` (`kind`); what burns out is deleted, charred
+  (`flesh`) or kept, as its material says; a `fireproof` thing never is.
 - **Light**: `.light(intensity, range_m)` on any spawn (1 lights a white surface 1 m away
   fully). The camera of a 3D game is `game.json`'s `"view": {"eye": [x, y, z], "target": [x,
   y, z], "fov_y_deg": 50}`.
