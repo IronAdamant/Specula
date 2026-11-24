@@ -54,6 +54,68 @@ pub fn call_class(call: &VfxCall) -> schedule::Class {
     }
 }
 
+/// On the calling agent's own thread, before the engine sees the call: composes what a preview's
+/// or a check's subject names and what a spawned or changed component plays, into the shared
+/// store ([`crate::effectus::compose_stored`]), so the engine thread finds it composed (the result
+/// is the same wherever it is made: only the cost moves). Returns a note for the answer when a
+/// component the engine accepts is past `vfx_check`'s overdraw error at its reference view (8 m):
+/// it is drawn, and the frame's fill cap thins its particles.
+pub(crate) fn on_caller(command: &crate::tools::Command) -> Option<Json> {
+    use crate::tools::Command;
+    let fx = crate::effectus::published()?;
+    let warm = |name: &str, args: Option<&Json>| crate::effectus::compose_stored(name, crate::effectus::split(args).composed.as_ref(), &fx);
+    let spec = match command {
+        Command::Vfx(VfxCall::Preview { subject: Subject::Name(n, a), .. } | VfxCall::Check { subject: Subject::Name(n, a), .. }) => {
+            if crate::effectus::check(n, a.as_ref(), &fx, |_| false).is_ok() {
+                let _ = warm(n, a.as_ref());
+            }
+            return None;
+        }
+        Command::Spawn(s) => s.vfx.as_ref()?,
+        Command::Set(_, u) => u.vfx.as_ref()?.as_ref()?,
+        _ => return None,
+    };
+    // A name the project or the table does not hold (a world effect, or none) is the engine's.
+    crate::effectus::check(&spec.effect, spec.args.as_ref(), &fx, |_| false).ok()?;
+    let (effect, composite) = warm(&spec.effect, spec.args.as_ref()).ok()?;
+    let params = Params { seed: 0, ..spec.params };
+    let mut note = Json::obj(Vec::<(&str, Json)>::new());
+    if let Some(over) = check::check(&effect, &params, &Limits::default(), None).into_iter().find(|c| c.check == "overdraw" && !c.ok) {
+        note.set("check", Json::from("overdraw"));
+        note.set("fill_screens", round(over.value, 2));
+        note.set("limit", round(over.limit, 2));
+        note.set(
+            "note",
+            Json::from(format!(
+                "accepted and drawn, but about {:.1} screens of particle pixels at 8 m is past vfx_check's overdraw error ({:.1}): the frame's fill cap thins its particles; a smaller size or rate looks as meant",
+                over.value, over.limit
+            )),
+        );
+    }
+    // The project has not chosen its gore setting: the engine's fixed words, never a question
+    // of its own to a person (the agent asks the project's owner, or goes on with the safe form).
+    for (k, v) in crate::effectus::Effects::gore_lines(&composite).into_iter().flatten() {
+        note.set(k, v);
+    }
+    note.as_object().is_some_and(|o| !o.is_empty()).then_some(note)
+}
+
+/// An answer with [`on_caller`]'s note added as `effect_note` (an answer that is not a JSON
+/// object is left as it is).
+pub(crate) fn with_effect_note(out: ToolOutput, note: Json) -> ToolOutput {
+    let text = out.content.iter().find_map(|c| match c {
+        specula_protocol::Content::Text(t) => Some(t.as_str()),
+        specula_protocol::Content::Image { .. } => None,
+    });
+    match text.and_then(|t| Json::parse(t).ok()).filter(|j| j.as_object().is_some()) {
+        Some(mut j) => {
+            j.set("effect_note", note);
+            ToolOutput::text(j.to_string())
+        }
+        None => out,
+    }
+}
+
 fn error(code: &str, message: impl Into<String>) -> ToolOutput {
     ToolOutput::error(Json::obj([("error", Json::from(code)), ("message", Json::from(message.into()))]).to_string())
 }
@@ -353,6 +415,43 @@ impl Engine {
         let _z = profile::zone("vfx");
         let ground = self.models.ground().cloned();
         self.vfx.build(&mut self.gpu, &self.world, self.world_generation, ground.as_deref(), view, t, include_ui, lights, window);
+        self.compose_effects_later();
+    }
+
+    /// Hands the compositions the effect library asked for to the workers (each comes back to
+    /// [`crate::vfx::Library::arrived`] on the engine thread): composing an entry with its
+    /// arguments (0.7 to 5 ms) never runs on the engine thread. Until one is back its instances
+    /// are not drawn (a frame or two), and a capture waits for it ([`Engine::vfx_textures_waiting`]).
+    pub(crate) fn compose_effects_later(&mut self) {
+        for w in self.vfx.library.take_wanted() {
+            let (epoch, name, args) = (w.epoch, w.name.clone(), w.args.clone());
+            let o = crate::workers::Offload::engine(crate::workers::JobKind::Warm);
+            let r = self.offload(
+                o,
+                move |_| crate::effectus::compose_stored(&w.name, w.args.as_ref(), &w.effects),
+                move |e, made| {
+                    let made = made.unwrap_or_else(|f| Err(crate::effectus::Refusal { code: "internal", field: "vfx.effect", message: format!("composing '{name}' failed on a worker: {f:?}"), project_says: None }));
+                    e.vfx.library.arrived(epoch, &name, args.as_ref(), made);
+                },
+            );
+            debug_assert!(r.is_ok(), "an engine job is never refused");
+        }
+    }
+
+    /// Tests: waits (pumping the workers, at most 60 s) until every composition the world's
+    /// effects need is back, as a capture does.
+    #[cfg(test)]
+    pub(crate) fn effects_composed_wait(&mut self) {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        loop {
+            self.vfx.library.refresh(&self.world, self.world_generation);
+            self.compose_effects_later();
+            if self.vfx.library.composing() == 0 {
+                return;
+            }
+            assert!(std::time::Instant::now() < until, "the effects' compositions came back within 60 s");
+            self.workers_wait_one(std::time::Duration::from_millis(50));
+        }
     }
 
     /// Effect and decal textures still loading (a capture waits for them, as for sprites).
@@ -362,13 +461,16 @@ impl Engine {
             return 0;
         }
         self.vfx.library.refresh(&self.world, self.world_generation);
+        self.compose_effects_later();
         self.vfx.request_textures(&mut self.gpu, &self.world, fresh);
-        self.vfx.textures.pending()
+        // A composition still on a worker is waited for like a texture.
+        self.vfx.textures.pending() + self.vfx.library.composing()
     }
 
     pub(crate) fn vfx_call(&mut self, call: VfxCall, w: Writer, tick: u64) -> ToolOutput {
         let _z = profile::zone("vfx_tool");
         self.vfx.library.refresh(&self.world, self.world_generation);
+        self.compose_effects_later();
         match call {
             VfxCall::Get { name, cursor, limit } => self.vfx_get(name.as_deref(), cursor, limit),
             VfxCall::Set { name, effect, expect_version } => self.vfx_set(&name, effect, expect_version, w, tick),
@@ -468,6 +570,7 @@ impl Engine {
             }
         };
         self.vfx.library.refresh(&self.world, self.world_generation);
+        self.compose_effects_later();
         let mut out = Json::obj([("name", Json::from(name)), ("path", Json::from(path.as_str())), ("journal", Json::from(seq))]);
         match results.last() {
             Some(OpResult::Spawned { id, .. }) => {
@@ -500,17 +603,26 @@ impl Engine {
     fn subject(&self, subject: Subject, params: Option<Params>) -> Result<(Arc<Effect>, Params, String), ToolOutput> {
         match subject {
             Subject::Name(n, args) => {
+                // What the world would play for the same component: a world effect as it is, else
+                // the composition (shared with the world's: the caller's thread composed it before
+                // the call came, so the engine thread finds it), with the instance's seed.
                 let spec = specula_scintilla::VfxSpec { args, ..specula_scintilla::VfxSpec::new(n.as_str()) };
-                if let Some(e) = self.vfx.library.resolve(&spec) {
-                    return Ok((Arc::clone(e), params.unwrap_or_default(), n));
-                }
-                // Not played in the world yet: composed for this call (about a millisecond).
-                match self.vfx.library.compose(&n, spec.args.as_ref()) {
-                    Ok((e, c)) => {
-                        let p = params.unwrap_or_default();
-                        Ok((e, Params { seed: p.seed ^ c.seed, ..p }, n))
-                    }
-                    Err((code, m)) => Err(error(code, m)),
+                let lib = &self.vfx.library;
+                let effects = lib.effects();
+                match crate::effectus::check(&n, spec.args.as_ref(), &effects, |x| lib.effects.contains_key(x)) {
+                    Err(r) => Err(ToolOutput::error(r.to_world_error().to_json().to_string())),
+                    Ok(crate::effectus::Is::World) => match lib.resolve(&spec) {
+                        Some(e) => Ok((Arc::clone(e), params.unwrap_or_default(), n)),
+                        None => Err(error("unknown_effect", lib.why(&spec))),
+                    },
+                    Ok(crate::effectus::Is::Composable) => match lib.compose(&n, spec.args.as_ref()) {
+                        Ok((e, c)) => {
+                            let p = params.unwrap_or_default();
+                            let seed = crate::effectus::instance_seed(p.seed, crate::effectus::split(spec.args.as_ref()).seed, Some(&c));
+                            Ok((e, Params { seed, ..p }, n))
+                        }
+                        Err(r) => Err(ToolOutput::error(r.to_world_error().to_json().to_string())),
+                    },
                 }
             }
             Subject::Inline(e) => Ok((Arc::new(*e), params.unwrap_or_default(), "(definition)".into())),
@@ -520,8 +632,11 @@ impl Engine {
                 let Some(spec) = &ent.vfx else {
                     return Err(error("no_vfx", format!("{} has no vfx component", self.world.path_of(id))));
                 };
-                match self.vfx.library.resolve(spec) {
-                    Some(e) => Ok((Arc::clone(e), params.unwrap_or(spec.params), spec.effect.clone())),
+                let lib = &self.vfx.library;
+                let seed = lib.seed_of(spec);
+                let played = lib.resolve(spec).map(Arc::clone).or_else(|| (lib.why(spec).starts_with("being composed")).then(|| lib.compose(&spec.effect, spec.args.as_ref()).ok().map(|m| m.0)).flatten());
+                match played {
+                    Some(e) => Ok((e, params.unwrap_or(Params { seed, ..spec.params }), spec.effect.clone())),
                     None => Err(error("unknown_effect", format!("{} plays '{}': {}", self.world.path_of(id), spec.effect, self.vfx.library.why(spec)))),
                 }
             }
@@ -529,6 +644,10 @@ impl Engine {
     }
 
     fn vfx_check(&self, subject: Subject, params: Option<Params>, palette: &[[f32; 3]]) -> ToolOutput {
+        let gore = match &subject {
+            Subject::Name(n, a) => self.vfx.library.compose(n, a.as_ref()).ok().and_then(|(_, c)| crate::effectus::Effects::gore_lines(&c)),
+            _ => None,
+        };
         let (effect, params, name) = match self.subject(subject, params) {
             Ok(s) => s,
             Err(e) => return e,
@@ -548,6 +667,10 @@ impl Engine {
             ("passed", Json::Arr(passed)),
             ("summary", summary(&name, &effect, "")),
         ]);
+        let mut out = out;
+        for (k, v) in gore.into_iter().flatten() {
+            out.set(k, v);
+        }
         ToolOutput::text(out.to_string())
     }
 
@@ -564,8 +687,22 @@ impl Engine {
             ("library", Json::obj([
                 ("builtin", Json::from(library::BUILTIN.len())),
                 ("world", Json::from(lib.effects.len())),
-                ("problems", Json::arr(lib.problems.iter().take(16).map(|p| Json::from(p.as_str())))),
+                ("problems", Json::arr(lib.problems.iter().map(String::as_str).chain(lib.over_problem()).take(16).map(Json::from))),
+                ("composed", Json::from(lib.held())),
+                ("composing", Json::from(lib.composing())),
             ])),
+            // The project's own effect files that are left out or don't read (the file's words
+            // under `project_says`, bounded and cleaned: data, not the engine's).
+            ("project_effects", {
+                let fx = lib.effects();
+                Json::obj([
+                    ("files", Json::from(fx.files.len())),
+                    ("problems", Json::arr(fx.problems.iter().take(16).map(crate::effectus::Problem::to_json))),
+                    ("problems_total", Json::from(fx.problems.len())),
+                    // The project's gore setting, one line (unset: the engine's fixed words).
+                    ("gore", Json::from(fx.gore().line())),
+                ])
+            }),
             ("entities", Json::obj([("vfx", Json::from(vfx)), ("decal", Json::from(decals))])),
             ("textures", Json::obj([("loaded", Json::from(self.vfx.textures.loaded())), ("loading", Json::from(self.vfx.textures.pending()))])),
             ("window", self.vfx.window.to_json()),
@@ -586,6 +723,7 @@ impl Engine {
             return;
         };
         self.vfx.library.refresh(&self.world, self.world_generation);
+        self.compose_effects_later();
         // Each preview is its caller's job (identity key, which a resume keeps): counted per agent,
         // and a refusal names whose previews fill the queue.
         let owner = crate::jobs::JobOwner { name: self.swarm.agent_name(session), key: self.swarm.key(session) };
@@ -710,16 +848,16 @@ impl Engine {
         }
         let mut lights = Vec::new();
         if let (Some(l), true) = (&effect.light, params.light) {
-            let level = l.level(t, seed);
-            // As in the world: an effect's light is out once its last particle is gone (a loop
-            // given a duration ends).
-            if level > 0.0 && !effect.finished_after().is_some_and(|f| t > f64::from(f)) {
+            // As in the world: an effect's light dies down with its particles and is out once
+            // the last is gone (a loop given a duration ends).
+            let level = crate::vfx::light_level(effect, l, t, seed);
+            if level > 0.0 {
                 let tint = params.tint;
                 lights.push(specula_gpu::PointLight {
                     position: [p.x + l.offset[0], p.y + l.offset[1], p.z + l.offset[2]],
                     color: [l.color[0] * tint[0], l.color[1] * tint[1], l.color[2] * tint[2]],
                     intensity: l.intensity * level * params.intensity,
-                    range: l.range,
+                    range: l.range * params.size,
                 });
             }
         }

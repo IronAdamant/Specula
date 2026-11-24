@@ -208,28 +208,49 @@ pub struct WorldEffect {
 
 /// Why a name and arguments play nothing: a code and a message.
 pub type Refused = (&'static str, String);
-/// A composition: the effect that plays and everything else it carries.
-pub type Played = Result<(Arc<Effect>, Arc<specula_effectus::Composite>), Refused>;
+/// A composition: the effect that plays and everything else it carries, or why it plays nothing.
+pub type Played = crate::effectus::Made;
 
-/// A name and arguments composed by the library of effects (`crate::effectus`), or why they
-/// don't compose: kept until the project's effects, its palette or the world's library change.
+/// A name and its composed arguments ([`crate::effectus::Split::composed`]: without the seed
+/// and the volume) that the world plays: composed (or why it does not compose), or still being
+/// composed on a worker. Kept until the project's effects or its palette change.
 pub struct Composed {
     pub name: String,
     pub args: Option<Json>,
-    pub result: Played,
+    /// `None` while a worker composes it.
+    pub result: Option<Played>,
+    /// The refresh it was last needed at (when full, the least recently needed go first).
+    used: u64,
+}
+
+/// A composition the library wants made off the engine thread ([`Library::take_wanted`]).
+pub struct Wanted {
+    pub epoch: u64,
+    pub name: String,
+    pub args: Option<Json>,
+    pub effects: Arc<crate::effectus::Effects>,
 }
 
 /// Built-in effects and the world's own, read again only when an effect entity changed; the
 /// project's own effect files and the library of effects' entries, composed once per distinct
-/// name and arguments the world plays.
+/// name and arguments the world plays (off the engine thread).
 #[derive(Default)]
 pub struct Library {
     seen: Option<(u64, u64)>,
-    /// The project's effect files and palette.
-    pub project: crate::effectus::Project,
-    /// Composed (name, args), by [`crate::effectus::key`].
+    /// The project's effect files and palette, read once per change of its files.
+    project: Option<Arc<crate::effectus::Effects>>,
+    /// Held compositions, by [`crate::effectus::key`].
     composed: BTreeMap<u64, Vec<Composed>>,
     composed_len: usize,
+    /// Compositions to make on a worker (the engine takes them).
+    wanted: Vec<Wanted>,
+    /// Bumped whenever the compositions are forgotten (a worker's answer from before is dropped).
+    epoch: u64,
+    /// Refreshes counted, for which compositions were needed last.
+    needed: u64,
+    /// Instances whose composition cannot be held (past [`crate::effectus::MAX_COMPOSED`]), by id.
+    over: BTreeSet<u64>,
+    over_problem: Option<String>,
     /// Effect entities that failed to parse, by id: `(version, why)` (not parsed again until
     /// they change).
     failed: BTreeMap<u64, (u64, String)>,
@@ -237,7 +258,7 @@ pub struct Library {
     pub effects: BTreeMap<String, WorldEffect>,
     /// Effect entities left out, and why.
     pub problems: Vec<String>,
-    /// Bumped whenever the world's effects change.
+    /// Bumped whenever the world's effects or the compositions change.
     pub revision: u64,
 }
 
@@ -249,13 +270,11 @@ pub fn effect_of(e: &Entity) -> Result<Effect, String> {
 
 impl Library {
     /// Reads the world's effects again if an effect entity changed since the last call, the
-    /// project's effect files and palette if a file changed, and composes what the world's
-    /// components play that is not composed yet.
+    /// project's effect files and palette if a file changed, and asks for the compositions of
+    /// what the world's components play that it does not hold yet ([`Library::take_wanted`]:
+    /// the engine composes them on a worker).
     pub fn refresh(&mut self, world: &World, generation: u64) {
-        let files_changed = self.project.refresh(world);
-        if files_changed {
-            self.forget_composed();
-        }
+        let files_changed = self.project_changed(world);
         let epoch = world.draw_epoch();
         if self.seen == Some((generation, epoch)) && !files_changed {
             return;
@@ -266,103 +285,210 @@ impl Library {
         };
         self.seen = Some((generation, epoch));
         if stale {
-            let before = self.revision;
             self.refresh_world(world);
-            if self.revision != before {
-                self.forget_composed();
-            }
         }
         self.sync_composed(world);
     }
 
-    fn forget_composed(&mut self) {
-        if !self.composed.is_empty() {
-            self.composed.clear();
-            self.composed_len = 0;
+    /// The project's effects (read once per change of its files).
+    pub fn effects(&self) -> Arc<crate::effectus::Effects> {
+        self.project.clone().unwrap_or_default()
+    }
+
+    /// Reads the project's effects again if its files changed; forgets the compositions when
+    /// what they are made from changed (a file's text, the palette).
+    fn project_changed(&mut self, world: &World) -> bool {
+        let before = self.project.as_ref().map(|p| p.fingerprint);
+        if !crate::effectus::Effects::current(&mut self.project, world) {
+            return false;
         }
+        if self.project.as_ref().map(|p| p.fingerprint) == before {
+            return false;
+        }
+        self.forget_composed();
+        true
+    }
+
+    fn forget_composed(&mut self) {
+        self.composed.clear();
+        self.composed_len = 0;
+        self.wanted.clear();
+        self.epoch += 1;
         self.revision += 1;
     }
 
-    /// Composes every (name, args) the world's components play that is not composed yet, at
-    /// most [`crate::effectus::MAX_COMPOSED`] (past it, cleared and composed again from what
-    /// plays now; what is still past it is reported and not drawn).
+    /// Holds a composition for every (name, composed args) the world's components play: from
+    /// the shared store when it is there, else asked of a worker ([`Library::take_wanted`]). At
+    /// most [`crate::effectus::MAX_COMPOSED`]: when full, those no component plays any more go
+    /// first (least recently needed, then by key), never all at once; instances still past it
+    /// are reported (vfx_info's library problems, and each frame's) and not drawn.
     fn sync_composed(&mut self, world: &World) {
-        for pass in 0..2 {
-            let mut over = false;
-            for e in world.fx_entities() {
-                let Some(spec) = &e.vfx else { continue };
-                if self.direct(spec) || self.composed(spec).is_some() {
-                    continue;
+        self.needed += 1;
+        let now = self.needed;
+        let effects = self.effects();
+        let mut past: Vec<(u64, String, Option<Json>, u64)> = Vec::new();
+        for e in world.fx_entities() {
+            let Some(spec) = &e.vfx else { continue };
+            if self.direct(spec) {
+                continue;
+            }
+            let composed = crate::effectus::split(spec.args.as_ref()).composed;
+            let key = crate::effectus::key(&spec.effect, composed.as_ref());
+            if let Some(c) = self.slot_mut(key, &spec.effect, composed.as_ref()) {
+                c.used = now;
+                continue;
+            }
+            if self.composed_len >= crate::effectus::MAX_COMPOSED {
+                past.push((key, spec.effect.clone(), composed, e.id));
+                continue;
+            }
+            self.hold(key, &spec.effect, composed, now, &effects);
+        }
+        self.over.clear();
+        self.over_problem = None;
+        if past.is_empty() {
+            return;
+        }
+        // Full: what no component plays now goes, least recently needed first, then by key.
+        let mut idle: Vec<(u64, u64, usize)> = self.composed.iter().flat_map(|(k, v)| v.iter().enumerate().filter(|(_, c)| c.used < now).map(move |(i, c)| (c.used, *k, i))).collect();
+        idle.sort_unstable();
+        let mut freed: Vec<(u64, usize)> = idle.into_iter().take(past.len()).map(|(_, k, i)| (k, i)).collect();
+        // Remove from the back of each list so the indices stay right.
+        freed.sort_unstable_by(|a, b| b.cmp(a));
+        for (k, i) in freed {
+            if let Some(v) = self.composed.get_mut(&k) {
+                v.remove(i);
+                if v.is_empty() {
+                    self.composed.remove(&k);
                 }
-                if self.composed_len >= crate::effectus::MAX_COMPOSED {
-                    over = true;
-                    continue;
-                }
-                let result = self.compose(&spec.effect, spec.args.as_ref());
-                self.composed_len += 1;
-                self.composed.entry(crate::effectus::key(&spec.effect, spec.args.as_ref())).or_default().push(Composed { name: spec.effect.clone(), args: spec.args.clone(), result });
+                self.composed_len -= 1;
             }
-            if !over {
-                return;
+        }
+        self.revision += 1;
+        for (key, name, composed, id) in past {
+            if let Some(c) = self.slot_mut(key, &name, composed.as_ref()) {
+                c.used = now;
+            } else if self.composed_len < crate::effectus::MAX_COMPOSED {
+                self.hold(key, &name, composed, now, &effects);
+            } else {
+                self.over.insert(id);
             }
-            if pass == 0 {
-                self.composed.clear();
-                self.composed_len = 0;
-            } else if !self.problems.iter().any(|p| p.contains("distinct effects")) {
-                self.problems.push(format!("more than {} distinct effects and arguments play at once: the rest are not drawn", crate::effectus::MAX_COMPOSED));
-            }
+        }
+        if !self.over.is_empty() {
+            let paths: Vec<String> = self.over.iter().take(4).map(|id| world.path_of(*id)).collect();
+            self.over_problem = Some(format!(
+                "{} instances are not drawn: more than {} distinct effects with their arguments play at once (the seed and the volume don't count; first: {})",
+                self.over.len(),
+                crate::effectus::MAX_COMPOSED,
+                paths.join(", ")
+            ));
         }
     }
 
-    /// Composes a name and arguments now (a tool's subject, or a component not composed yet).
-    pub fn compose(&self, name: &str, args: Option<&Json>) -> Played {
-        match crate::effectus::resolve(name, args, &self.project.files, |n| self.effects.contains_key(n), self.project.palette.as_ref())? {
-            crate::effectus::Found::World => Err(("internal", format!("'{name}' is a world effect"))),
-            crate::effectus::Found::Composed(c) => {
-                // The old built-ins at their defaults are the built-in itself (one parse, one
-                // flash verdict for every instance).
-                let effect = match library::builtin(c.entry) {
-                    Some(b) if **b == c.effect => Arc::clone(b),
-                    _ => Arc::new(c.effect.clone()),
-                };
-                Ok((effect, Arc::new(*c)))
-            }
+    /// Distinct compositions held (composed or being composed).
+    pub fn held(&self) -> usize {
+        self.composed_len
+    }
+
+    /// Instances not drawn because their composition cannot be held, said once for all of them.
+    pub fn over_problem(&self) -> Option<&str> {
+        self.over_problem.as_deref()
+    }
+
+    fn slot_mut(&mut self, key: u64, name: &str, composed: Option<&Json>) -> Option<&mut Composed> {
+        self.composed.get_mut(&key)?.iter_mut().find(|c| c.name == name && c.args.as_ref() == composed)
+    }
+
+    fn slot(&self, spec: &VfxSpec) -> Option<&Composed> {
+        let composed = crate::effectus::split(spec.args.as_ref()).composed;
+        self.composed.get(&crate::effectus::key(&spec.effect, composed.as_ref()))?.iter().find(|c| c.name == spec.effect && c.args == composed)
+    }
+
+    fn hold(&mut self, key: u64, name: &str, composed: Option<Json>, now: u64, effects: &Arc<crate::effectus::Effects>) {
+        let result = crate::effectus::stored(name, composed.as_ref(), effects);
+        if result.is_none() {
+            self.wanted.push(Wanted { epoch: self.epoch, name: name.to_owned(), args: composed.clone(), effects: Arc::clone(effects) });
         }
+        self.composed_len += 1;
+        self.composed.entry(key).or_default().push(Composed { name: name.to_owned(), args: composed, result, used: now });
+    }
+
+    /// The compositions to make off the engine thread (the engine offloads them; each answer
+    /// comes back through [`Library::arrived`]).
+    pub fn take_wanted(&mut self) -> Vec<Wanted> {
+        std::mem::take(&mut self.wanted)
+    }
+
+    /// Compositions asked for and not back yet.
+    pub fn composing(&self) -> usize {
+        self.composed.values().flatten().filter(|c| c.result.is_none()).count()
+    }
+
+    /// A composition a worker made: held if it is still wanted (an older one, from before the
+    /// project's effects changed, is dropped).
+    pub fn arrived(&mut self, epoch: u64, name: &str, composed: Option<&Json>, made: Played) {
+        if epoch != self.epoch {
+            return;
+        }
+        let key = crate::effectus::key(name, composed);
+        if let Some(c) = self.slot_mut(key, name, composed).filter(|c| c.result.is_none()) {
+            c.result = Some(made);
+        }
+    }
+
+    /// Makes every wanted composition here, now (tests, and an engine with no worker thread).
+    pub fn compose_wanted_now(&mut self) {
+        for w in self.take_wanted() {
+            let made = crate::effectus::compose_stored(&w.name, w.args.as_ref(), &w.effects);
+            self.arrived(w.epoch, &w.name, w.args.as_ref(), made);
+        }
+    }
+
+    /// Composes a name and arguments for a tool's subject (from the store when anyone made it;
+    /// else here: a tool's subject is composed on its caller's thread first, so this finds it).
+    pub fn compose(&self, name: &str, args: Option<&Json>) -> Played {
+        let composed = crate::effectus::split(args).composed;
+        crate::effectus::compose_stored(name, composed.as_ref(), &self.effects())
     }
 
     /// Whether a component plays a world effect as it is (no composition).
     fn direct(&self, spec: &VfxSpec) -> bool {
-        spec.args.is_none() && !self.project.files.contains_key(&spec.effect) && self.effects.contains_key(&spec.effect)
+        spec.args.is_none() && !self.project.as_ref().is_some_and(|p| p.files.contains_key(&spec.effect)) && self.effects.contains_key(&spec.effect)
     }
 
-    /// A component's composition, if it was composed.
+    /// A component's composition, if it is composed.
     pub fn composed(&self, spec: &VfxSpec) -> Option<&Composed> {
-        self.composed.get(&crate::effectus::key(&spec.effect, spec.args.as_ref()))?.iter().find(|c| c.name == spec.effect && c.args == spec.args)
+        self.slot(spec).filter(|c| c.result.is_some())
     }
 
     /// The effect a component plays: a world effect, or its composition; `None` when it names
-    /// nothing or its arguments don't compose ([`Library::why`]).
+    /// nothing, its arguments don't compose, or its composition is not ready yet
+    /// ([`Library::why`]).
     pub fn resolve(&self, spec: &VfxSpec) -> Option<&Arc<Effect>> {
         if self.direct(spec) {
             return self.effects.get(&spec.effect).map(|w| &w.effect);
         }
-        if let Some(c) = self.composed(spec) {
-            return c.result.as_ref().ok().map(|r| &r.0);
-        }
-        // Not composed yet (before the next refresh): an old built-in at its defaults is itself.
-        (spec.args.is_none() && !self.project.files.contains_key(&spec.effect)).then(|| library::builtin(&spec.effect)).flatten()
+        self.slot(spec)?.result.as_ref()?.as_ref().ok().map(|r| &r.0)
     }
 
     /// The composite a component plays (its decal, sound and seed), when it is composed.
     pub fn composite(&self, spec: &VfxSpec) -> Option<&Arc<specula_effectus::Composite>> {
-        self.composed(spec).and_then(|c| c.result.as_ref().ok()).map(|r| &r.1)
+        self.slot(spec)?.result.as_ref()?.as_ref().ok().map(|r| &r.1)
+    }
+
+    /// The seed an instance plays with (its own `seed` argument, else its composition's).
+    pub fn seed_of(&self, spec: &VfxSpec) -> u32 {
+        crate::effectus::instance_seed(spec.params.seed, crate::effectus::split(spec.args.as_ref()).seed, self.composite(spec).map(|c| &**c))
     }
 
     /// Why a component plays nothing.
     pub fn why(&self, spec: &VfxSpec) -> String {
-        match self.composed(spec).map(|c| &c.result) {
-            Some(Err((_, m))) => m.clone(),
-            _ => format!("no effect named '{}' (vfx_get and effectus_list list them)", spec.effect),
+        match self.slot(spec).map(|c| &c.result) {
+            Some(Some(Err(r))) => r.line(),
+            Some(None) => "being composed off the engine thread (drawn when it is ready, a frame or two)".to_owned(),
+            Some(Some(Ok(_))) => "composed".to_owned(),
+            None if !self.over.is_empty() => format!("not drawn: more than {} distinct effects with their arguments play at once", crate::effectus::MAX_COMPOSED),
+            None => format!("no effect named '{}' (vfx_get and effectus_list list them)", spec.effect),
         }
     }
 
@@ -505,34 +631,27 @@ pub fn write_rules(world: &World, changes: &[crate::world::Change]) -> Result<()
             .and_then(|e| effect_of(e).ok())
             .map(Arc::new)
     };
-    // The project's effect files and palette, read once per write when a component needs them.
-    let mut project: Option<crate::effectus::Project> = None;
-    // Effects looked up once per write, by name and arguments: a world effect, or a composition
-    // (a project effect or a library entry; an old built-in at its defaults is itself). At most
-    // MAX_WRITE_FLASH_CHECKS compositions a write.
-    let mut found: Vec<(u64, Result<Arc<Effect>, Refused>)> = Vec::new();
-    let mut lookup = |name: &str, args: Option<&Json>| -> Result<Arc<Effect>, WorldError> {
+    // The project's effects (lent by the write policy: a pointer, read once per change of the
+    // files), taken once per write when a component needs them.
+    let mut project: Option<Arc<crate::effectus::Effects>> = None;
+    // Names and arguments checked once per write (no composition: the entry and its
+    // arguments' names, units and ranges, a few microseconds each).
+    let mut found: BTreeMap<u64, Result<bool, crate::effectus::Refusal>> = BTreeMap::new();
+    let mut lookup = |p: &crate::effectus::Effects, name: &str, args: Option<&Json>| -> Result<bool, WorldError> {
         let key = crate::effectus::key(name, args);
-        let result = match found.iter().find(|(k, _)| *k == key) {
-            Some((_, r)) => r.clone(),
+        let result = match found.get(&key) {
+            Some(r) => r.clone(),
             None => {
-                if found.len() >= MAX_WRITE_FLASH_CHECKS {
-                    return Err(WorldError::new("too_many_effect_params", format!("this write plays more than {MAX_WRITE_FLASH_CHECKS} different effects and arguments, each composed and checked: split it")));
-                }
-                let p = project.get_or_insert_with(|| crate::effectus::project_for(world));
-                let r = match crate::effectus::resolve(name, args, &p.files, |n| world_effect(n).is_some(), p.palette.as_ref()) {
-                    Ok(crate::effectus::Found::World) => world_effect(name).ok_or(("unknown_effect", format!("'vfx.effect': the world effect '{name}' does not parse"))),
-                    Ok(crate::effectus::Found::Composed(c)) => Ok(match library::builtin(c.entry) {
-                        Some(b) if **b == c.effect => Arc::clone(b),
-                        _ => Arc::new(c.effect),
-                    }),
+                let r = match crate::effectus::check(name, args, p, |n| world_effect(n).is_some()) {
+                    Ok(crate::effectus::Is::World) => world_effect(name).map(|_| true).ok_or_else(|| crate::effectus::Refusal { code: "unknown_effect", field: "vfx.effect", message: format!("'vfx.effect': the world effect '{name}' does not parse"), project_says: None }),
+                    Ok(crate::effectus::Is::Composable) => Ok(false),
                     Err(e) => Err(e),
                 };
-                found.push((key, r.clone()));
+                found.insert(key, r.clone());
                 r
             }
         };
-        result.map_err(|(code, message)| WorldError::new(code, message))
+        result.map_err(|r| r.to_world_error())
     };
     let mut checked: Vec<(u64, [u32; 9])> = Vec::new();
     let mut flashes = |name: u64, effect: &Effect, params: &Params| -> Result<bool, WorldError> {
@@ -554,14 +673,28 @@ pub fn write_rules(world: &World, changes: &[crate::world::Change]) -> Result<()
         };
         // An instance made or changed.
         if let Some(spec) = after.vfx.as_ref().filter(|s| before.is_none_or(|b| b.vfx.as_ref() != Some(*s))) {
-            let effect = match lookup(&spec.effect, spec.args.as_ref()) {
-                Ok(e) => e,
-                Err(e) => {
-                    let field = if e.code == "unknown_effect" { "vfx.effect" } else { "vfx.args" };
-                    return Err(e.with("path", path.clone()).with("field", field));
+            let p = Arc::clone(project.get_or_insert_with(|| crate::effectus::effects_for(world)));
+            let world_named = lookup(&p, &spec.effect, spec.args.as_ref()).map_err(|e| e.with("path", path.clone()))?;
+            // Default params never flash (every effect passed the rule when it was parsed or
+            // composed): only params need the effect itself.
+            let composed = crate::effectus::split(spec.args.as_ref()).composed;
+            let effect = if params_key(&spec.params) == none {
+                None
+            } else if world_named {
+                Some(world_effect(&spec.effect).ok_or_else(|| WorldError::new("unknown_effect", format!("'vfx.effect': the world effect '{}' does not parse", spec.effect)).with("path", path.clone()).with("field", "vfx.effect"))?)
+            } else {
+                // Composed once for everyone (the effect library's workers and the tools' callers
+                // store what they compose): here only when nobody has yet.
+                match crate::effectus::compose_stored(&spec.effect, composed.as_ref(), &p) {
+                    Ok((e, _)) => Some(e),
+                    Err(r) => return Err(r.to_world_error().with("path", path.clone())),
                 }
             };
-            if flashes(crate::effectus::key(&spec.effect, spec.args.as_ref()), &effect, &spec.params)? {
+            let flashing = match &effect {
+                Some(e) => flashes(crate::effectus::key(&spec.effect, composed.as_ref()), e, &spec.params)?,
+                None => false,
+            };
+            if flashing {
                 return Err(WorldError::new(
                     "photosensitive",
                     format!(
@@ -602,6 +735,92 @@ pub fn write_rules(world: &World, changes: &[crate::world::Change]) -> Result<()
 }
 
 // ---------------------------------------------------------------------------------------------
+// An effect's light as it ends
+
+/// Lives a lifetime range is sampled at (midpoints): enough that a range's average is smooth.
+const LIFE_SAMPLES: usize = 8;
+
+/// The light one particle of life `l` gives at age `s`, as a fraction of its first: falling
+/// linearly to nothing at its death (particles fade out), so a burst's light never steps.
+fn glow(s: f64, l: f64) -> f64 {
+    if l <= 0.0 { 0.0 } else { (1.0 - s / l).clamp(0.0, 1.0) }
+}
+
+/// `∫₀ˢ glow(u, l) du`: what a stream born over the last `s` seconds gives, per unit of rate.
+fn glow_integral(s: f64, l: f64) -> f64 {
+    let s = s.max(0.0);
+    if l <= 0.0 {
+        0.0
+    } else if s >= l {
+        l / 2.0
+    } else {
+        s - s * s / (2.0 * l)
+    }
+}
+
+/// The light the particles give `age` seconds in, closed form: each emitter's stream and
+/// bursts, every particle fading to nothing over its life (lives averaged over the emitter's
+/// range), weighted by its emissive brightness (every emitter alike when none glows).
+fn emitted(effect: &Effect, age: f64) -> f64 {
+    let any_glow = effect.emitters.iter().any(|e| e.emissive > 0.0);
+    effect
+        .emitters
+        .iter()
+        .map(|e| {
+            let w = if any_glow { f64::from(e.emissive.max(0.0)) } else { 1.0 };
+            let (l0, l1) = (f64::from(e.lifetime[0].min(e.lifetime[1])), f64::from(e.lifetime[0].max(e.lifetime[1])));
+            let a = age - f64::from(e.delay);
+            let end = e.duration.map_or(f64::INFINITY, f64::from);
+            let mut alive = 0.0;
+            for i in 0..LIFE_SAMPLES {
+                let l = l0 + (l1 - l0) * (i as f64 + 0.5) / LIFE_SAMPLES as f64;
+                if e.rate > 0.0 && a > 0.0 {
+                    alive += f64::from(e.rate) * (glow_integral(a, l) - glow_integral(a - end, l));
+                }
+                for b in &e.bursts {
+                    for k in 0..b.cycles.min(64) {
+                        let s = a - f64::from(b.time) - f64::from(b.interval) * f64::from(k);
+                        if s >= 0.0 {
+                            alive += f64::from(b.count) * glow(s, l);
+                        }
+                    }
+                }
+            }
+            w * alive / LIFE_SAMPLES as f64
+        })
+        .sum()
+}
+
+/// How far an effect that ends has died down, 0..1: 1 until its last particle is born, then the
+/// light its remaining particles give over what they gave at that last birth (closed form,
+/// [`emitted`]): it falls as they fade and die and is 0 when the last one is gone, never a step.
+/// A loop that plays until removed is 1. (Before 2026-11-24 the light stayed at full until the
+/// last particle died, then went out: a pop.)
+pub fn light_fade(effect: &Effect, age: f64) -> f32 {
+    let Some(end) = effect.finished_after() else { return 1.0 };
+    let end = f64::from(end);
+    // The last birth of any emitter: after it nothing new glows, so the light only falls.
+    let last_birth = effect.emitters.iter().filter_map(|e| Some(f64::from(e.finished_after()? - e.lifetime[0].max(e.lifetime[1])))).fold(0.0, f64::max);
+    if age <= last_birth {
+        return 1.0;
+    }
+    if age >= end {
+        return 0.0;
+    }
+    let at_birth = emitted(effect, last_birth);
+    if at_birth <= 0.0 {
+        return 0.0;
+    }
+    (emitted(effect, age) / at_birth).clamp(0.0, 1.0) as f32
+}
+
+/// An effect's light `age` seconds in: its own level (flicker, a flash's dimming) times how far
+/// the effect has died down ([`light_fade`]). The world and the preview both draw this.
+pub fn light_level(effect: &Effect, light: &specula_scintilla::effect::Light, age: f64, seed: u32) -> f32 {
+    light.level(age, seed) * light_fade(effect, age)
+}
+
+// ---------------------------------------------------------------------------------------------
 // Photosensitivity at evaluation time
 
 /// Verdicts of `flash` for an effect played with params (the effect itself passed when parsed):
@@ -610,7 +829,9 @@ pub fn write_rules(world: &World, changes: &[crate::world::Change]) -> Result<()
 #[derive(Default)]
 pub struct FlashCache {
     revision: u64,
-    verdicts: BTreeMap<(usize, [u32; 9]), bool>,
+    /// By the effect's address, the effect itself held with its verdict: an address can't be
+    /// reused by another effect while its verdict is kept, so a verdict is never another's.
+    verdicts: BTreeMap<(usize, [u32; 9]), (Arc<Effect>, bool)>,
 }
 
 /// Params as bits, the seed left out (it never changes how often an effect flashes).
@@ -630,14 +851,14 @@ impl FlashCache {
             self.revision = revision;
         }
         let k = (Arc::as_ptr(effect) as usize, key);
-        if let Some(v) = self.verdicts.get(&k) {
+        if let Some((_, v)) = self.verdicts.get(&k) {
             return *v;
         }
         if self.verdicts.len() >= 1024 {
             self.verdicts.clear();
         }
         let ok = specula_scintilla::flash::flash(effect, params).hz <= specula_scintilla::effect::MAX_FLASH_HZ;
-        self.verdicts.insert(k, ok);
+        self.verdicts.insert(k, (Arc::clone(effect), ok));
         ok
     }
 }
@@ -1444,18 +1665,6 @@ impl Vfx {
         self.tracks.clear();
     }
 
-    /// Unknown effect names in a component an agent sets: a structured error naming them.
-    pub fn check_name(&self, spec: &VfxSpec) -> Result<(), String> {
-        if self.library.resolve(spec).is_some() {
-            return Ok(());
-        }
-        let lib = &self.library;
-        match crate::effectus::resolve(&spec.effect, spec.args.as_ref(), &lib.project.files, |n| lib.effects.contains_key(n), lib.project.palette.as_ref()) {
-            Ok(_) => Ok(()),
-            Err((_, m)) => Err(m),
-        }
-    }
-
     /// Builds a frame's effects into the frame buffers: particles (sorted far to near), their
     /// materials, decals, and effect lights appended to `lights`. `window`: the report goes to
     /// [`Vfx::window`], else [`Vfx::capture`].
@@ -1605,7 +1814,7 @@ impl Vfx {
                 });
                 continue;
             };
-            let seed = spec.params.seed ^ self.library.composite(spec).map_or(0, |c| c.seed);
+            let seed = self.library.seed_of(spec);
             report.instances += 1;
             // Params that make this effect flash (set before a vfx_set changed it, loaded, undone,
             // or by game code): not drawn, and said so.
@@ -1862,9 +2071,9 @@ impl Vfx {
             let Some(l) = &effect.light else { continue };
             let start = spec.start.unwrap_or(0.0);
             let age = t - start;
-            let seed = spec.params.seed ^ self.library.composite(spec).map_or(0, |c| c.seed);
-            let level = l.level(age, eval::seed_of(e.id, start, seed));
-            if level <= 0.0 || effect.finished_after().is_some_and(|f| age > f64::from(f)) {
+            let seed = self.library.seed_of(spec);
+            let level = light_level(effect, l, age, eval::seed_of(e.id, start, seed));
+            if level <= 0.0 {
                 continue;
             }
             let model = e.model();
@@ -1874,7 +2083,8 @@ impl Vfx {
                 position: [p.x, p.y, p.z],
                 color: [l.color[0] * tint[0], l.color[1] * tint[1], l.color[2] * tint[2]],
                 intensity: l.intensity * level * spec.params.intensity,
-                range: l.range * Placement::from_model(&model.to_cols_array()).scale,
+                // Its reach follows the flame as drawn: the entity's scale and the params' size.
+                range: l.range * Placement::from_model(&model.to_cols_array()).scale * spec.params.size,
             };
             // Lights near the view matter most (a light off screen can still light what's on it).
             let d = (p - view.eye).length() - light.range;
@@ -2061,6 +2271,39 @@ fn box_bounds(m: &Mat4) -> (Vec3, Vec3) {
 mod tests {
     use super::*;
     use crate::world::{EntityKey, Shape, SpawnSpec, UpdateSpec};
+
+    /// An effect's light dies down with its particles: over its last second it never rises, never
+    /// falls by more than a tenth of its full level between two frames at 60 Hz (where the
+    /// particles' own lives allow: a life of l seconds fades a burst by 1/(60 l) a frame), and is
+    /// out no later than its last particle. Before, it stayed full and then went out at once.
+    #[test]
+    fn an_effects_light_fades_with_its_particles_and_never_steps() {
+        let fx = crate::effectus::Effects::default();
+        for (name, args) in [("fire", r#"{"duration": 2}"#), ("torch", r#"{"duration": 1.5}"#), ("campfire", r#"{"duration": 3}"#), ("explosion", "{}"), ("impact", "{}"), ("sparks", r#"{"duration": 1}"#), ("dust_puff", "{}")] {
+            let a = Json::parse(args).unwrap();
+            let (e, _) = crate::effectus::compose_now(name, Some(&a).filter(|a| a.as_object().is_some_and(|o| !o.is_empty())), &fx).unwrap();
+            let end = f64::from(e.finished_after().expect("it ends"));
+            let min_life = e.emitters.iter().map(|m| f64::from(m.lifetime[0].min(m.lifetime[1]))).fold(f64::INFINITY, f64::min);
+            let allowed = (1.0 / (60.0 * min_life)).max(0.1) + 1e-6;
+            let mut prev = light_fade(&e, end - 1.0);
+            let mut t = end - 1.0;
+            while t < end + 0.2 {
+                t += 1.0 / 60.0;
+                let f = light_fade(&e, t);
+                assert!(f <= prev + 1e-6, "{name}: rises at {t:.3} s ({prev} -> {f})");
+                assert!(prev - f <= allowed as f32, "{name}: a step of {} at {t:.3} s (allowed {allowed:.3})", prev - f);
+                prev = f;
+            }
+            assert_eq!(light_fade(&e, end), 0.0, "{name}: out with its last particle");
+            assert!(light_fade(&e, end - 0.5 * min_life) > 0.0 || name == "explosion" || name == "impact", "{name}: still glowing just before");
+            if let Some(l) = &e.light {
+                assert_eq!(light_level(&e, l, end + 0.01, 7), 0.0, "{name}");
+            }
+        }
+        // A loop that plays until removed keeps its light.
+        let (e, _) = crate::effectus::compose_now("fire", None, &fx).unwrap();
+        assert_eq!(light_fade(&e, 1000.0), 1.0);
+    }
 
     #[test]
     fn budgets_parse_per_adapter() {

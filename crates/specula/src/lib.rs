@@ -1896,6 +1896,7 @@ impl Engine {
             // World-space effects' tracks (cosmetic: read only), as of the tick's end.
             let tick_end = self.world.world_time() + 1.0 / f64::from(self.clock.hz());
             self.vfx.tick(&self.world, self.world_generation, tick_end);
+            self.compose_effects_later();
             self.check_world_replaced();
             self.clock.finish_tick();
             {

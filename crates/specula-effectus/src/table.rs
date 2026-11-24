@@ -294,3 +294,9 @@ fn edit_distance(a: &[u8], b: &[u8]) -> usize {
     }
     prev[b.len()]
 }
+
+/// The parts of entry `name` that are blood or gore ([`crate::entries`]'s `GORE`): emitter names,
+/// and `"decal"` for its decal. Empty for an entry without any.
+pub fn gore_parts(name: &str) -> &'static [&'static str] {
+    crate::entries::GORE.iter().find(|(n, _)| *n == name).map_or(&[], |(_, p)| *p)
+}

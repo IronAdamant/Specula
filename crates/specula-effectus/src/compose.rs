@@ -81,6 +81,9 @@ pub struct Composite {
     pub behaviour: Option<BehaviourStart>,
     /// Mixed into the instance's seed (0: as the component's params say).
     pub seed: u32,
+    /// Blood or gore was left out because the project has not chosen its gore setting: the
+    /// answer says [`GORE_UNSET`].
+    pub gore_unset: bool,
     /// What was held at a limit, and what this stage does not do yet.
     pub notes: Vec<String>,
 }
@@ -129,6 +132,50 @@ pub struct Palette {
     pub colours: Vec<(String, [f32; 3])>,
     /// `(family, role, palette colour's name)`.
     pub roles: Vec<(String, String, String)>,
+    /// The project's gore setting (`style.json`'s `effects.gore`).
+    pub gore: Gore,
+}
+
+/// A project's choice of blood and gore (the owner, 2026-11-24: "up to a project owner"),
+/// `style.json`'s `"effects": {"gore": "on" | "off" | "#rrggbb"}`. Unset in a new project: the
+/// engine does not choose, draws the safe form (as `off`) and says so ([`GORE_UNSET`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Gore {
+    #[default]
+    Unset,
+    On,
+    Off,
+    /// Blood that is not red: every colour of a gore part takes this one at its own brightness.
+    Recoloured([f32; 3]),
+}
+
+/// What an answer says, in the engine's own fixed words, while a project's gore is unset and
+/// what was asked for has blood or gore.
+pub const GORE_UNSET: &str = "This project has not chosen its gore setting, so blood and gore are left out. Ask the project's owner: on, off or recoloured (a colour); then set it with the call in gore_set.";
+/// The one call that sets it.
+pub const GORE_SET_CALL: &str = r##"project_patch {"path": "assets/style.json", "ops": [{"set": "effects.gore", "value": "on"}]} (or "off", or a colour "#rrggbb")"##;
+
+impl Gore {
+    /// From `effects.gore`: `"on"`, `"off"` or a colour `"#rrggbb"` (`null` or absent: unset).
+    pub fn parse(v: Option<&Json>) -> Result<Gore, String> {
+        match v {
+            None | Some(Json::Null) => Ok(Gore::Unset),
+            Some(Json::Str(s)) if s == "on" => Ok(Gore::On),
+            Some(Json::Str(s)) if s == "off" => Ok(Gore::Off),
+            Some(Json::Str(s)) if crate::args::hex(s).is_some() => Ok(Gore::Recoloured(crate::args::hex(s).expect("checked"))),
+            Some(_) => Err("effects.gore is \"on\", \"off\" or a colour \"#rrggbb\" (recoloured): the project owner's choice".into()),
+        }
+    }
+
+    /// One line: what the setting is.
+    pub fn line(&self) -> String {
+        match self {
+            Gore::Unset => format!("gore: unset. {GORE_UNSET}"),
+            Gore::On => "gore: on".into(),
+            Gore::Off => "gore: off".into(),
+            Gore::Recoloured(c) => format!("gore: recoloured {}", crate::args::hex_of(*c)),
+        }
+    }
 }
 
 /// Palette colours read at most.
@@ -146,7 +193,8 @@ impl Palette {
             }
         }
         if let Some(o) = style.get("effects").and_then(Json::as_object) {
-            for (family, map) in o.iter().take(64) {
+            p.gore = Gore::parse(o.iter().find(|(k, _)| k == "gore").map(|(_, v)| v)).unwrap_or(Gore::Unset);
+            for (family, map) in o.iter().filter(|(k, _)| k != "gore").take(64) {
                 for (role, name) in map.as_object().unwrap_or(&[]).iter().take(16) {
                     if let Some(n) = name.as_str() {
                         p.roles.push((family.clone(), role.clone(), n.to_owned()));
@@ -222,6 +270,17 @@ pub fn compose(found: &Found, args: &Args, palette: Option<&Palette>) -> Result<
         edit::plane(&mut json);
         notes.add("2D variant: no soft edges and ground discs become lines; particles still move along Z until stage 3 (E7), and a decal is drawn only in 3D");
     }
+    // Blood and gore as the project chose (unset: left out, and the answer says so).
+    let gore = palette.map_or(Gore::Unset, |p| p.gore);
+    let parts = crate::table::gore_parts(entry.name);
+    let mut gore_unset = false;
+    if !parts.is_empty() {
+        edit::gore(&mut json, parts, gore);
+        gore_unset = gore == Gore::Unset;
+        if gore_unset {
+            notes.add(GORE_UNSET);
+        }
+    }
     let effect = parse_within_flash_rule(json, &mut notes)?;
     let scale = size.unwrap_or(1.0);
     let decal = made.decal.map(|mut d| {
@@ -232,6 +291,15 @@ pub fn compose(found: &Found, args: &Args, palette: Option<&Palette>) -> Result<
         }
         d
     });
+    // A decal marked as gore (`"decal"` among the parts): left out or recoloured like the rest.
+    let decal = match (decal, parts.contains(&"decal"), gore) {
+        (Some(_), true, Gore::Off | Gore::Unset) => None,
+        (Some(mut d), true, Gore::Recoloured(c)) => {
+            d.color = c;
+            Some(d)
+        }
+        (d, _, _) => d,
+    };
     let sound = match (made.sound, entry.parts.sound && args.flag("sound")) {
         (Some(f), true) => {
             let recipe = f(scale);
@@ -254,6 +322,7 @@ pub fn compose(found: &Found, args: &Args, palette: Option<&Palette>) -> Result<
         shake: made.shake.map(|s| s * scale.sqrt() as f32),
         behaviour,
         seed: args.num("seed") as u32,
+        gore_unset,
         notes: notes.0,
     })
 }

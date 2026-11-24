@@ -147,6 +147,9 @@ fn fixture() -> Fix {
         wd.put_file("assets/recipes/fixture.json", Some(crate::project::ProjectFile::new(crate::project::FileKind::Recipe, Arc::from("{}"), 1, Arc::from("disk"))), true);
         // Taste state (the human's picks), as a rows' target.
         wd.put_file("assets/taste/onboarding.json", Some(crate::project::ProjectFile::new(crate::project::FileKind::Taste, Arc::from("{}"), 1, Arc::from("disk"))), true);
+        // The project's own effects: one that reads, one that does not (stage 1b of the library of effects).
+        wd.put_file("assets/effects/my_boom.json", Some(crate::project::ProjectFile::new(crate::project::FileKind::Effectus, Arc::from(r#"{"effectus": 1, "from": "explosion", "args": {"radius": 2}}"#), 1, Arc::from("disk"))), true);
+        wd.put_file("assets/effects/broken.json", Some(crate::project::ProjectFile::new(crate::project::FileKind::Effectus, Arc::from(r#"{"effectus": 1, "from": "no_such_entry"}"#), 1, Arc::from("disk"))), true);
         Ok(())
     })
     .unwrap();
@@ -617,6 +620,15 @@ const ROWS: &[(&str, Write, Expect)] = &[
         s.vfx.as_mut().unwrap().args = Some(Json::parse(r#"{"radios": 1}"#).unwrap());
         wd.spawn(s, "mallory").map(|_| ())
     }), Expect::Refused("invalid_effect_args")),
+    // A project's own effect files are read by the effect rules while the files are lent out
+    // (the policy's own copy, read once per change of the files): under the world's rule, a
+    // component may play one; a file that does not read is refused, the world as it was.
+    ("world_spawn playing a project effect under the world's rule", |f| agent(f, MALLORY, Kind::Spawn, Rule::World, |wd| {
+        let mut s = playing("mine", "my_boom", 1.0, 1.0);
+        s.vfx.as_mut().unwrap().args = Some(Json::parse(r#"{"debris": 4, "seed": 9}"#).unwrap());
+        wd.spawn(s, "mallory").map(|_| ())
+    }), Expect::Allowed),
+    ("world_spawn playing a project effect file that does not read", |f| agent(f, MALLORY, Kind::Spawn, Rule::World, |wd| wd.spawn(playing("broke", "broken", 1.0, 1.0), "mallory").map(|_| ())), Expect::Refused("invalid_effect_file")),
     ("world_set turning an instance's params up until it flashes", |f| agent(f, MALLORY, Kind::Set, Rule::World, |wd| {
         let mut v = specula_scintilla::VfxSpec::new("glow");
         (v.params.rate, v.params.size) = (4.0, 20.0);

@@ -89,10 +89,10 @@ impl Args {
 
     /// Sets one argument from JSON (checked).
     pub fn set(&mut self, found: &Found, name: &str, x: &Json) -> Result<(), ArgError> {
-        let field = format!("args.{}", name.chars().take(64).collect::<String>());
+        let field = format!("args.{}", crate::project::words(name));
         let Some(slot) = self.values.iter_mut().find(|s| s.0.name == name) else {
             let names: Vec<&str> = self.values.iter().map(|s| s.0.name).collect();
-            return Err(ArgError { code: "unknown_arg", field, message: format!("'{}' takes no argument '{name}'", found.entry.name), allowed: Some(names.join(", ")) });
+            return Err(ArgError { code: "unknown_arg", field, message: format!("'{}' takes no argument '{}'", found.entry.name, crate::project::words(name)), allowed: Some(names.join(", ")) });
         };
         let a = slot.0;
         let value = match a.unit {

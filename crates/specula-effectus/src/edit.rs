@@ -363,3 +363,56 @@ pub fn drop_named(effect: &mut Json, field: &str) -> bool {
         false
     }
 }
+
+/// The project's gore setting on the emitters named in `parts` (an entry's or a project file's
+/// blood and gore, `crate::table::gore_parts`): `on` leaves them; `off` and unset take them out
+/// (an effect keeps at least one emitter, so when every one is gore the first is kept emitting
+/// nothing); recoloured gives each of their colours the setting's colour at the colour's own
+/// brightness. Returns whether anything was taken out.
+pub fn gore(effect: &mut Json, parts: &[&str], gore: crate::compose::Gore) -> bool {
+    use crate::compose::Gore;
+    let named = |e: &Json| e.get("name").and_then(Json::as_str).is_some_and(|n| parts.contains(&n));
+    match gore {
+        Gore::On => false,
+        Gore::Recoloured(c) => {
+            fn walk(j: &mut Json, to: [f32; 3]) {
+                match j {
+                    Json::Str(s) => {
+                        if let Some(from) = crate::args::hex(s) {
+                            let v = from.iter().copied().fold(0.0f32, f32::max);
+                            let m = to.iter().copied().fold(0.0f32, f32::max).max(1e-3);
+                            *s = crate::args::hex_of([to[0] * v / m, to[1] * v / m, to[2] * v / m].map(|x| x.clamp(0.0, 1.0)));
+                        }
+                    }
+                    Json::Arr(items) => items.iter_mut().for_each(|x| walk(x, to)),
+                    Json::Obj(pairs) => pairs.iter_mut().for_each(|(_, x)| walk(x, to)),
+                    _ => {}
+                }
+            }
+            for e in emitters(effect).iter_mut().filter(|e| named(e)) {
+                if let Some(col) = field(e, "color") {
+                    walk(col, c);
+                }
+            }
+            false
+        }
+        Gore::Off | Gore::Unset => {
+            let list = emitters(effect);
+            let before = list.len();
+            if list.iter().all(named) {
+                // Nothing may show (an effect keeps one emitter): the first stays, a rare
+                // invisible particle with no light of its own.
+                list.truncate(1);
+                if let Some(Json::Obj(p)) = list.first_mut() {
+                    p.retain(|(k, _)| !["rate", "bursts", "name", "alpha", "emissive", "duration", "delay"].contains(&k.as_str()));
+                    p.push(("rate".into(), Json::from(0.1)));
+                    p.push(("alpha".into(), Json::from(0)));
+                    p.push(("emissive".into(), Json::from(0)));
+                }
+                return before > 0;
+            }
+            list.retain(|e| !named(e));
+            list.len() != before
+        }
+    }
+}
