@@ -22,7 +22,7 @@ fn the_t3_stage_dressing_is_valid() {
     let effects = stage.get("effects").and_then(Json::as_object).expect("effects");
     let mut names = vec!["motes".to_string()];
     for (name, file) in effects {
-        Effect::parse(&read(file.as_str().unwrap())).unwrap_or_else(|e| panic!("effect {name}: {e:?}"));
+        Effect::parse_checked(&read(file.as_str().unwrap())).unwrap_or_else(|e| panic!("effect {name}: {e:?}"));
         names.push(name.clone());
     }
     let subjects = stage.get("subjects").and_then(Json::as_object).expect("subjects");

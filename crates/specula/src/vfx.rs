@@ -221,6 +221,50 @@ pub struct Library {
     pub revision: u64,
 }
 
+/// The measured flash check's verdicts by effect (a hash of its JSON), shared by every thread:
+/// an effect is measured once, where it is written (`vfx_set`'s and `vfx_check`'s arguments are
+/// read on the caller's thread), and the write rules on the engine thread find the verdict here.
+/// Bounded: past [`MEASURED_KEPT`] the oldest half goes.
+static MEASURED: std::sync::Mutex<Option<BTreeMap<u64, (u64, Result<(), String>)>>> = std::sync::Mutex::new(None);
+const MEASURED_KEPT: usize = 4096;
+
+fn effect_key(e: &Effect) -> u64 {
+    // FNV-1a over the effect's canonical JSON.
+    e.to_json().to_string().bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3))
+}
+
+/// Whether `effect` passes the measured flash check ([`Effect::check_measured`]): remembered,
+/// so it is drawn and scored once per effect. On the engine thread a verdict not yet known is
+/// measured there (an effect written by `world_set` rather than `vfx_set`, or an undo after the
+/// memory let it go): bounded, and the zone `vfx_measure` shows its cost.
+pub fn measured(effect: &Effect) -> Result<(), String> {
+    static USES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let key = effect_key(effect);
+    let n = USES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    if let Some((_, v)) = MEASURED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_mut().and_then(|m| m.get_mut(&key)) {
+        return v.clone();
+    }
+    let _z = crate::profile::zone("vfx_measure");
+    let verdict = effect.check_measured().map_err(|err| error_text(&err));
+    let mut memo = MEASURED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let m = memo.get_or_insert_with(BTreeMap::new);
+    if m.len() >= MEASURED_KEPT {
+        let mut ages: Vec<u64> = m.values().map(|(u, _)| *u).collect();
+        ages.sort_unstable();
+        let cut = ages[ages.len() / 2];
+        m.retain(|_, (u, _)| *u > cut);
+    }
+    m.insert(key, (n, verdict.clone()));
+    verdict
+}
+
+/// An effect from JSON for a write: parsed ([`Effect::parse`]) and measured ([`measured`]).
+pub fn parse_measured(v: &Json) -> Result<Effect, String> {
+    let e = Effect::parse(v).map_err(|err| error_text(&err))?;
+    measured(&e)?;
+    Ok(e)
+}
+
 /// The effect a world entity holds, or why it holds none.
 pub fn effect_of(e: &Entity) -> Result<Effect, String> {
     let v = e.props.get(EFFECT_PROP).ok_or_else(|| format!("'{}' is tagged {EFFECT_TAG} but has no props.{EFFECT_PROP}", e.name))?;
@@ -437,6 +481,11 @@ pub fn write_rules(world: &World, changes: &[crate::world::Change]) -> Result<()
         let library_effect = under_library(path) && after.tags.contains(EFFECT_TAG) && root.is_some() && after.parent == root;
         if library_effect && before.is_none_or(|b| b.props.get(EFFECT_PROP) != after.props.get(EFFECT_PROP) || b.name != after.name) {
             let Ok(effect) = effect_of(after) else { continue };
+            // Drawn and scored as the flash watch scores the screen (already known when vfx_set
+            // wrote it: its arguments were measured on the caller's thread).
+            if let Err(why) = measured(&effect) {
+                return Err(WorldError::new("photosensitive", format!("'{}': {why}", after.name)).with("path", path.clone()));
+            }
             let mut playing: Vec<String> = Vec::new();
             for x in world.fx_entities() {
                 let Some(v) = x.vfx.as_ref().filter(|v| v.effect == after.name) else { continue };
@@ -1278,6 +1327,9 @@ pub struct Vfx {
     /// The last window frame's and the last capture's reports.
     pub window: Report,
     pub capture: Report,
+    /// The world's wind and its last few changes, as frames saw them (particles drift by the wind
+    /// over their own age: a change acts from when it was seen).
+    pub wind: eval::Wind,
 }
 
 impl Vfx {
@@ -1293,6 +1345,7 @@ impl Vfx {
             frame: Frame::default(),
             window: Report::default(),
             capture: Report::default(),
+            wind: eval::Wind::NONE,
         }
     }
 
@@ -1497,10 +1550,19 @@ impl Vfx {
 
     #[allow(clippy::too_many_arguments)]
     fn build_particles(&mut self, gpu: &mut Gpu, world: &World, ground: Option<&crate::anim::GroundGrid>, view: &View, t: f64, include_ui: bool, report: &mut Report) {
+        {
+            let w = &world.env().light.wind;
+            if self.wind.changes().is_empty() {
+                // The wind the world had from the start (as far as anything here knows).
+                self.wind = eval::Wind::steady(w.direction, w.strength, w.gust);
+            } else {
+                self.wind.change(t, w.direction, w.strength, w.gust);
+            }
+        }
+        let wind = self.wind;
         let s = &mut self.scratch;
         s.pending.clear();
         s.cands.clear();
-        let wind = world_wind(world, t);
         for e in world.fx_entities() {
             let Some(spec) = &e.vfx else { continue };
             if !in_frame(e, include_ui) {
@@ -1581,7 +1643,8 @@ impl Vfx {
                     distance,
                     key: e.id << 3 | k as u64,
                     expected: if dropped { 0.0 } else { s.expected[k] },
-                    px_per_particle: area * px_m * px_m,
+                    // A flat particle covers its footprint, never more than the view.
+                    px_per_particle: if m.facing == specula_scintilla::effect::Facing::Camera { area * px_m * px_m } else { (area * px_m * px_m).min((view.width * view.height) as f32) },
                     work: eval::work_per_particle(m),
                     lod_keep: if dropped { 0.0 } else { lod_keep(view.lod_distance(distance), &m.lod) },
                 });
@@ -1699,7 +1762,7 @@ impl Vfx {
             add_stats(&mut report.stats, &st);
             let drawn = &s.cpu[before..];
             let ppm = view.px_per_m(p.distance);
-            let fill_px: f32 = drawn.iter().map(|q| quad_px(q, ppm, p.long)).sum();
+            let fill_px: f32 = drawn.iter().map(|q| quad_px(q, ppm, p.long, view)).sum();
             report.shown.push(Shown { entity: p.entity, drawn: st.drawn, live: st.live, bounds, fill_px });
             s.ranges.push((before, s.cpu.len()));
             s.pending_distance.push(p.distance);
@@ -1717,7 +1780,7 @@ impl Vfx {
                 let long = s.pending_long[i];
                 for j in a..b {
                     let q = &s.cpu[j];
-                    let px = quad_px(q, ppm, long);
+                    let px = quad_px(q, ppm, long, view);
                     s.fill_order.push((specula_scintilla::noise::hash3(q.id, 0xF111, 0), px));
                 }
             }
@@ -1932,7 +1995,7 @@ impl Vfx {
             facts.bounds = Some(facts.bounds.map_or((a, b), |(lo, hi)| (lo.min(a), hi.max(b))));
             let d = (p - view.eye).dot(view.forward);
             let ppm = view.px_per_m(d.max(0.05));
-            facts.fill_px += quad_px(q, ppm, long);
+            facts.fill_px += quad_px(q, ppm, long, view);
             s.keys.push(u64::from(!order_bits(d)) << 32 | i as u64);
         }
         s.keys.sort_unstable();
@@ -1957,8 +2020,24 @@ impl Vfx {
 
 /// The pixels × alpha a particle covers at `ppm` pixels a metre: its square, or for an instance
 /// with beams (`long`) its quad lengthened by its stretch (a beam's segment). Other effects keep
-/// the square, so their fill and thinning are what they were.
-fn quad_px(q: &eval::Particle, ppm: f32, long: bool) -> f32 {
+/// the square, so their fill and thinning are what they were. A flat particle (facing up, or the
+/// plane variant's) covers its projected footprint: its square seen at its own distance and
+/// slant, at most the whole view (review 1, finding 6: a ring 30 m across on the ground was
+/// priced as a square facing the camera and dropped whole as the player reached it).
+fn quad_px(q: &eval::Particle, ppm: f32, long: bool, view: &View) -> f32 {
+    if q.facing != [0.0; 3] {
+        let p = Vec3::new(q.position[0], q.position[1], q.position[2]);
+        let n = Vec3::new(q.facing[0], q.facing[1], q.facing[2]);
+        let to_eye = match view.ortho {
+            Some(_) => -view.forward,
+            None => view.eye - p,
+        };
+        let d = to_eye.length().max(1e-3);
+        let slant = (n.dot(to_eye) / (d * n.length().max(1e-6))).abs();
+        let along = (p - view.eye).dot(view.forward).max(0.05);
+        let k = view.px_per_m(along);
+        return (q.size * k * q.size * k * slant).min((view.width * view.height) as f32) * q.color[3];
+    }
     let side = q.size * ppm;
     if long {
         let l = (q.stretch[0] * q.stretch[0] + q.stretch[1] * q.stretch[1] + q.stretch[2] * q.stretch[2]).sqrt();
@@ -1968,11 +2047,6 @@ fn quad_px(q: &eval::Particle, ppm: f32, long: bool) -> f32 {
     }
 }
 
-/// The world's wind as particles feel it at `t` (m/s): `world_env.wind`, strength 1 = 4 m/s.
-pub fn world_wind(world: &World, t: f64) -> [f32; 3] {
-    let w = &world.env().light.wind;
-    eval::wind_at(w.direction, w.strength, w.gust, t)
-}
 
 /// The box a particle's quad can cover: a rotated square (half diagonal) and its stretch.
 fn particle_box(q: &eval::Particle) -> (Vec3, Vec3) {
@@ -2213,6 +2287,29 @@ mod tests {
         assert!(r[0] > 200 && r[0] + r[2] < 440, "{r:?}");
         assert!((v.px_per_m(10.0) - 360.0 * 0.5 / (25f32.to_radians().tan() * 10.0)).abs() < 1e-3);
         assert_eq!(v.lod_distance(42.0), 42.0, "a perspective view's LOD is the eye's distance");
+    }
+
+    #[test]
+    fn flat_particles_cost_their_footprint() {
+        // Eye height, looking ahead and down a little, as a player does (review 1, finding 6).
+        let cam = crate::sight::Camera::new(Vec3::new(0.0, 1.7, 0.0), Vec3::new(0.0, 1.0, -10.0), 60.0);
+        let view = View::of(&cam, 1280, 720);
+        let screen = 1280.0 * 720.0;
+        let ring = |z: f32, y: f32| eval::Particle { position: [0.0, y, z], size: 30.0, color: [1.0, 1.0, 1.0, 0.5], facing: [0.0, 1.0, 0.0], ..eval::Particle::default() };
+        let px = |q: &eval::Particle| quad_px(q, view.px_per_m(-q.position[2]), false, &view);
+        // Near: a ring 30 m across, 6 m ahead on the ground, is at most the view (× its alpha),
+        // under the fill cap of 1.5 screens: drawn, not dropped whole.
+        let near = px(&ring(-6.0, 0.0));
+        assert!(near > 0.1 * screen && near <= 0.5 * screen + 1.0, "{near}");
+        // Far: smaller.
+        let far = px(&ring(-80.0, 0.0));
+        assert!(far > 0.0 && far < near, "{far} {near}");
+        // Edge-on (its plane through the eye): next to nothing.
+        let edge = px(&ring(-6.0, 1.7));
+        assert!(edge < 1.0, "{edge}");
+        // Facing the camera: the square, as before.
+        let q = eval::Particle { size: 0.5, color: [1.0; 4], ..eval::Particle::default() };
+        assert_eq!(quad_px(&q, 100.0, false, &view), 2500.0);
     }
 
     #[test]

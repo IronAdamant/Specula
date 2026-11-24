@@ -224,7 +224,14 @@ impl Prep<'_> {
                 }
             }
         }
-        times.retain(|t| *t < life);
+        // A particle shows until the end of its life: the key at `life` is read just before it
+        // (at `life` itself it is gone), so a constant particle's pulse is its whole life.
+        let end = life * (1.0 - 1e-4);
+        for t in &mut times {
+            if *t >= life {
+                *t = end;
+            }
+        }
         let mut points: Vec<(f64, Light3)> = Vec::with_capacity(times.len() + 2 * steps.len() + 1);
         for &t in &times {
             points.push((f64::from(t), self.light(t, life)));
@@ -690,7 +697,10 @@ const BEAM_LENGTHS: usize = 48;
 fn beam_shapes(p: &Prep, k: usize, work: &mut u64, out: &mut Flash) {
     let e = p.e;
     let Some(b) = &e.beam else { return };
-    if b.jag <= 0.0 {
+    // A shape can differ when the path is displaced or when branches leave it (each new shape
+    // puts them elsewhere, a straight trunk too: review 1 of 2026-11-24, finding 1).
+    let branched = b.branches > 0 && b.branch_length > 0.0;
+    if b.jag <= 0.0 && !branched {
         return;
     }
     let shapes = beam_shapes_per_s(e, b, p.params);
@@ -725,7 +735,8 @@ fn beam_shapes(p: &Prep, k: usize, work: &mut u64, out: &mut Flash) {
         *work += 1;
         // What a new shape can change: the band the path sways in, but for a path wider than
         // its sway only its two edges (the middle stays lit).
-        let sway = b.jag * len * 0.5;
+        // Branches sweep a wedge as wide as they are long.
+        let sway = (b.jag * len * 0.5).max(if branched { b.branch_length * len * 0.5 } else { 0.0 });
         let area = ((width + sway).min(2.0 * sway) * b.drawn_length(len)).min(REF_WIDTH * REF_HEIGHT);
         for (v, signal) in [(peak.bright, "brightening"), (peak.dark, "darkening"), (peak.red, "red")] {
             if area * v >= swing {
@@ -761,69 +772,10 @@ fn beam_shapes_per_s(e: &Emitter, b: &crate::effect::Beam, params: &Params) -> f
     (births * per_stroke + once * per_once).max(reshape)
 }
 
-/// What a flash governor over several effects needs of one effect at its onset, at the
-/// reference view (3 m, 60°, 1280 × 720): its brightening and the share of the frame it
-/// covers, 120 times a second from its start for [`COVERAGE_S`] (or until it ends).
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Coverage {
-    /// Seconds between samples (1/120).
-    pub step_s: f32,
-    /// The share of the frame the effect covers (area × alpha, its light's reach included),
-    /// 0..1 at each sample.
-    pub cover: Vec<f32>,
-    /// Its brightening at each sample, in significant changes (1 = the smallest change of light
-    /// that counts as a transition; a flash is a pair of transitions).
-    pub strength: Vec<f32>,
-    /// The rise of its brightening over its onset (the first [`COVERAGE_S`]) from nothing before
-    /// it began, in significant changes: 1 or more and its start is a transition.
-    pub onset: f32,
-    /// Work done (as [`Flash::work`]).
-    pub work: u64,
-}
-
-/// Seconds of an effect's onset [`coverage`] follows.
-pub const COVERAGE_S: f64 = 1.0;
-
-/// The covered share and strength of `effect` played with `params` over its onset (a pure
-/// function of the effect: the same numbers on every machine; see [`Coverage`]).
-pub fn coverage(effect: &Effect, params: &Params) -> Coverage {
-    let mut work = 0u64;
-    let preps = preps(effect, params);
-    let mut pulses = Vec::with_capacity(preps.len());
-    for p in &preps {
-        let e = p.e;
-        let lives = if e.lifetime[0] == e.lifetime[1] { vec![e.lifetime[0]] } else { vec![e.lifetime[0], e.lifetime[1]] };
-        let own: Vec<Vec<(f64, Light3)>> = lives.iter().map(|&l| p.pulse(l, &mut work)).collect();
-        pulses.push(Pulse::mix(&own[0], own.get(1).map(Vec::as_slice)));
-    }
-    let trains = trains(effect, params);
-    let folded: Vec<Option<Folded>> = trains.iter().map(|tr| tr.period.is_finite().then(|| Folded::new(&pulses[tr.emitter], tr.period, &mut work))).collect();
-    let lives: Vec<f64> = effect.emitters.iter().map(|e| f64::from(e.lifetime[1])).collect();
-    let light = light_of(effect, params);
-    let end = effect.finished_after().map_or(COVERAGE_S, |f| f64::from(f).min(COVERAGE_S));
-    let n = (end * SAMPLE_HZ) as usize + 1;
-    let screen = REF_WIDTH * REF_HEIGHT;
-    let swing = significant_change();
-    let mut out = Coverage { step_s: (1.0 / SAMPLE_HZ) as f32, cover: Vec::with_capacity(n), strength: Vec::with_capacity(n), onset: 0.0, work: 0 };
-    for i in 0..n {
-        let t = i as f64 / SAMPLE_HZ;
-        let mut v = Light3::default();
-        for (tr, f) in trains.iter().zip(&folded) {
-            v += train_at(tr, &pulses[tr.emitter], f.as_ref(), lives[tr.emitter], t, &mut work);
-        }
-        if let Some((l, bright, area)) = light {
-            let level = l.level(t, 0);
-            v.bright += bright * level;
-            v.area += area * level;
-        }
-        out.cover.push((v.area / screen).clamp(0.0, 1.0));
-        out.strength.push(v.bright / swing);
-        // From nothing before it began.
-        out.onset = out.onset.max(v.bright / swing);
-    }
-    out.work = work;
-    out
-}
+/// What a flash governor needs of one effect: the measured check's own frames, summarised over
+/// time ([`crate::pictura::coverage`]). The model this replaced read the light of a particle
+/// only to half its life and a beam at the view's diagonal (review 1 of 2026-11-24, finding 5).
+pub use crate::pictura::{coverage, Coverage, COVERAGE_S};
 
 #[cfg(test)]
 mod tests {
@@ -952,9 +904,12 @@ mod tests {
         assert_eq!(f.unchecked, vec![0]);
     }
 
-    /// Beams at every corner of their arguments (the hard case): the model stays bounded and
-    /// says what a person would see. A straight beam never flashes by changing shape; a bright,
-    /// wide, jagged one reshaping 30 times a second does; a thin branched arc at 6 does not.
+    /// Beams at every corner of their arguments (the hard case): the model stays bounded. A
+    /// straight beam without branches never flashes by changing shape; a straight one whose
+    /// branches move does (review 1 of 2026-11-24: the old rule let it pass, and the flash watch
+    /// failed it over 35% of the frame); a bright, wide, jagged one reshaping 30 times a second
+    /// does; a thin branched arc at 6 does not. This rule is the fast first refusal: what it
+    /// passes is then drawn and scored ([`crate::pictura`]).
     #[test]
     fn beams_at_every_corner() {
         let beam = |segments: u32, branches: u32, jag: f32, reshape: f32, width: f32, emissive: f32, births: &str| {
@@ -975,8 +930,11 @@ mod tests {
                                     let f = hz(&beam(segments, branches, jag, reshape, width, emissive, births));
                                     assert!(f.work < 4_000_000, "{f:?}");
                                     assert!(f.hz.is_finite() && f.hz <= 30.0, "{f:?}");
-                                    if jag == 0.0 {
+                                    if jag == 0.0 && branches == 0 {
                                         assert_ne!(f.cause, "beam", "a straight beam has one shape: {f:?}");
+                                    }
+                                    if jag == 0.0 && branches == 8 && reshape == 30.0 && width == 0.3 && emissive == 6.0 {
+                                        assert_eq!(f.cause, "beam", "its branches move at every shape: {f:?}");
                                     }
                                     seen += 1;
                                 }
@@ -1042,28 +1000,40 @@ mod tests {
         assert!(hz(&beam(0.05, 0.3, 0.0, 6.0, apart).replace(r#""lifetime": 1"#, r#""lifetime": 0.15"#)).hz <= 3.0, "three at a time");
     }
 
-    /// What a governor needs: the share of the frame covered and the strength over the onset.
+    /// What a governor needs: the share of the view covered, what changed, the light up and down
+    /// and the red, from the measured check's own frames, for as long as the effect shows.
     #[test]
-    fn coverage_follows_the_onset() {
-        let impact = crate::library::builtin("impact").unwrap();
-        let c = coverage(impact, &Params::default());
-        assert_eq!(c.step_s, 1.0 / 120.0);
-        assert_eq!(c.cover.len(), c.strength.len());
-        assert!(c.cover.iter().all(|v| (0.0..=1.0).contains(v)));
-        assert!(c.onset > 1.0, "an impact's onset is a significant change: {}", c.onset);
-        // Over by its end (its light and particles gone).
-        assert_eq!(*c.cover.last().unwrap(), 0.0);
+    fn coverage_follows_the_effect_while_it_shows() {
+        // A constant particle covers its whole life (the old model's pulse ended at half of it:
+        // review 1, finding 5): one 1 s stroke a second of a 1 m beam.
+        let beam = r##"{"emitters": [{"bursts": [{"count": 1, "cycles": 0, "interval": 1}], "lifetime": 1, "size": 0.05, "color": "#ffffff", "emissive": 2, "alpha": [[0, 1], [1, 1]], "texture": "soft",
+            "beam": {"segments": 16, "jag": 0.2, "length": 1}}]}"##;
+        let e = Effect::parse_unchecked(&Json::parse(beam).unwrap()).unwrap();
+        let c = coverage(&e, &Params::default());
+        assert_eq!(c.step_s, 1.0 / 60.0);
+        assert_eq!(c.cover.len(), 61);
+        for (i, v) in c.cover.iter().enumerate().take(60) {
+            assert!(*v > 0.0, "still on screen at sample {i}: {v}");
+        }
+        // Drawn as it is: a 1 m beam at 3 m covers a few per cent of the view, not its diagonal.
         let peak = c.cover.iter().copied().fold(0.0, f32::max);
-        assert!(peak > 0.0);
-        // Twice as bright, twice the strength; the same cover.
-        let bright = coverage(impact, &Params { intensity: 2.0, ..Params::default() });
-        assert!(bright.strength.iter().zip(&c.strength).all(|(a, b)| *a >= *b));
-        assert_eq!(bright.cover, c.cover);
+        assert!(peak > 0.002 && peak < 0.05, "{peak}");
+        // Its start changes what it covers; it is white (no red); it brightens and, additive,
+        // darkens nothing.
+        assert!(c.changed[0] > 0.0 && c.onset >= peak * 0.9);
+        assert!(c.red.iter().all(|r| *r == 0.0) && c.down.iter().all(|d| *d == 0.0));
+        // A beam taking 12 shapes a second changes the view again and again; held still, it doesn't.
+        let jumpy = Effect::parse_unchecked(&Json::parse(&beam.replace(r#""length": 1"#, r#""length": 1, "reshape": 12"#)).unwrap()).unwrap();
+        let j = coverage(&jumpy, &Params::default());
+        let changes = |c: &Coverage| c.changed.iter().skip(1).take(55).filter(|v| **v > 0.0).count();
+        assert!(changes(&j) >= 10 && changes(&c) == 0, "{} {}", changes(&j), changes(&c));
+        // Dust darkens a pale view; an impact's end is seen.
+        let dust = coverage(crate::library::builtin("dust_puff").unwrap(), &Params::default());
+        assert!(dust.down.iter().any(|d| *d > 0.0));
+        let impact = coverage(crate::library::builtin("impact").unwrap(), &Params::default());
+        assert!(impact.cover.iter().any(|v| *v > 0.0) && *impact.cover.last().unwrap() == 0.0);
         // Pure: the same numbers again.
-        assert_eq!(coverage(impact, &Params::default()), c);
-        // Small dim motes barely cover anything.
-        let motes = coverage(crate::library::builtin("motes").unwrap(), &Params::default());
-        assert!(motes.onset < 0.2 && motes.cover.iter().all(|v| *v < 0.01), "{}", motes.onset);
+        assert_eq!(coverage(&e, &Params::default()), c);
     }
 
     #[test]

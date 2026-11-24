@@ -143,7 +143,27 @@ form of time, and every particle still joins the one instanced draw.
   wide faint glow lies under its bolt (in the first pictures the glow took a path of its own). The size curve
   is the stroke's width, colour and alpha are over its life; a beam takes no motion fields, spawn shape, world space or
   flat facing (each refused by name). **Cost before spawning:** a stroke is `segments + branches × max(2, segments/2)`
-  particles, so `Effect::peak`, `expected` and `fill_area` count strokes × that; a stroke is thinned or kept whole.
+  particles, so `Effect::peak`, `expected` and `fill_area` count strokes × that. **Thinned** (the budget), a stroke
+  keeps every other point of its main path and loses its branches; it is never left out, so a beam on screen never
+  vanishes for seconds (review 1 of 2026-11-24, finding 8: one stroke a second at a keep near a half drew nothing in
+  every other second), and beam emitters are never strided.
+  **Lightning** (the owner, 2026-11-24: "lightning capped at three flashes is good. Use maths to make each lightning
+  random in appearance, but they're always struck at their targets"). Every stroke is a new bolt: its path, fine
+  jitter and branches come from a seed that changes with the stroke (the instance, the schedule and the stroke's place
+  in it: the same instance, schedule and time give the same bolt), and the main path's last point **is** the target,
+  to the bit, every stroke, following it if it moves; only the path between the ends is random. A bolt is a branching
+  process, and its look is in optional fields whose defaults draw exactly as before: `taper` (the main path's width
+  at its end as a share of the source's), `brightness_end` (its brightness there), `branch_width` (a branch's width at
+  its root as a share of the trunk's there; 0.6), `branch_taper` (a branch's width and brightness at its tip as a
+  share of its root's: 0 thins and fades it to nothing), `branch_brightness` (its root's brightness as a share of the
+  trunk's: side channels carry less), `branch_from: [from, to]` (branches spread evenly over that stretch of the
+  trunk, one to each part, instead of at random in its middle half; they leave forward, 20° to 50° off it) and
+  `roughness` (every point moved sideways by up to that share of a segment: rough at every scale on top of the
+  midpoint displacement, so 64 segments are not a zigzag of sticks). A glow under the bolt is a second, wide, faint
+  emitter on the same schedule with the same `segments`, `jag`, `reshape` and `roughness`: it shares the path.
+  `eval::tests::every_bolt_is_new_and_strikes_its_target` (40 seeds × 10 strokes) holds it. Every bolt is a new
+  shape, which is what the measured flash check counts (below): a strike more often than three times a second over
+  enough of the view is refused.
   Culling grows the box from the emitter to the target by the path's sway (at most `√2 × jag × length`), its branches
   and a width.
 - **A target** on the component: `vfx: {effect, to: [x, y, z]}` (a world point) or `to_entity: id` (that entity's
@@ -163,7 +183,12 @@ form of time, and every particle still joins the one instanced draw.
 - **Flat particles** (`"facing": "camera" | "up" | "plane"`): `up` lies in the emitter's local XZ (a shockwave ring on
   the ground, a ripple), `plane` in its XY (a 2D game's marks); rotation and spin turn it about its normal. The one
   shader change: a flat particle's record holds its unit normal where the stretch was and `2 + additive` in the last
-  float (`additive` is 0..1, so the shader reads 1.5 and above as flat). A flat particle isn't stretched (refused).
+  float (`additive` is 0..1, so the shader reads 1.5 and above as flat). A flat particle isn't stretched (refused). Its fill
+  is its footprint: its square seen at its own distance and slant, at most the whole view (`vfx::quad_px`; before
+  review 1 of 2026-11-24, finding 6, it was priced as a square facing the camera, so a ring 30 m across on the ground
+  was over the fill cap from 6 m and dropped whole as the player reached it; `vfx::tests::flat_particles_cost_their_footprint`
+  holds near, far and edge-on). The counts are true: what the evaluator's stride steps over is counted live and
+  thinned (finding 7: twenty fires reported `thinned 0` while three quarters were).
 - **Orbit** (`"orbit_deg": [min, max]`, degrees a second per particle): the ballistic position (relative to the emitter)
   turned by ω × age about the emitter's local Y (local Z in the plane variant), the velocity turned with it plus ω × r
   (streaks follow it). A turn keeps the distance from the axis, so the reach is unchanged but for a streak's length.
@@ -183,11 +208,24 @@ form of time, and every particle still joins the one instanced draw.
   every fourth index at that keep, so the three it never looks at are counted neither `live` nor `thinned` (seen in the
   third pass's 2D pictures: 33 of 135 expected; one fire alone, 6 of 23). A 5 m tall 2D view now draws everything; a
   200 m tall one thins as a far 3D view does. Test: `vfx::tests::an_orthographic_view_thins_by_its_scale_not_its_eye`.
-- **Wind drift** (`"wind": factor`, 0..2): the world's wind now × the particle's age × the factor is added to its
-  position (and to its velocity, for streaks). The wind is `world_env.wind`: its direction's horizontal part ×
-  `strength` × 4 m/s (strength 1 is a 4 m/s breeze: FOLIAGE.md) × the foliage's slow gust envelope, so it changes
-  smoothly in world time (`eval::wind_at`). A wind taken as it is now for all of a particle's age is the closed form's
-  price: when the wind turns quickly a cloud moves as one. Culling grows by the wind × the factor × the longest life.
+- **Wind drift** (`"wind": factor`, 0..2): the world's wind **integrated over the particle's own age** × the factor is
+  added to its position (and the wind now to its velocity, for streaks). The wind is `world_env.wind`: its direction's
+  horizontal part × `strength` × 4 m/s (strength 1 is a 4 m/s breeze: FOLIAGE.md) × the foliage's slow gust envelope
+  (`eval::wind_at`). The engine keeps its last 8 changes as frames saw them (`eval::Wind`, `Vfx::wind`), and the
+  drift is the integral change by change, the gust envelope in closed form, so a change acts on a particle only from
+  when it changed: no particle jumps (review 1, finding 9: the wind now × the whole age moved a 3 s old particle 24 m
+  in one frame when the wind rose from 0 to 8 m/s; `eval::tests::wind_drifts_particles_by_the_wind_over_their_age`
+  steps the wind and bounds every particle's move in a frame by its speed and the wind's). Before the oldest change
+  kept, the oldest wind is taken. Culling grows by the strongest wind kept, its gusts at their highest, × the factor ×
+  the longest life. **A plume in wind** stays a plume when each puff is longer along the wind than the gap between
+  puffs: `stretch` already lengthens a quad along its velocity, which includes the wind, so `"stretch": 1 / rate`
+  (seconds) joins consecutive puffs at any wind strength (the beads the picture check saw at strength 0.5 and the row
+  of discs at 1.5 are 8 puffs a second at 2 and 6 m/s, with no stretch).
+- **Noise centred** (`"noise": {..., "centred": true}`): the field's value on the emitter's axis at each particle's
+  height is taken away. A field a metre or more across moves every puff of a column the same way: the smoke the
+  picture check saw leaning about 30° in still air was the effect's own noise (64 seeds: 29° a seed on average, the
+  direction averaging out, no bias; without noise 2.5°), not the drift; centred, 3.8°
+  (`eval::tests::centred_noise_keeps_a_plume_upright`). The built-in smoke is unchanged (it is pinned).
 
 ## Drawing (F3)
 
@@ -333,8 +371,13 @@ after the world's own, within the frame's 16.
 Player safety (WCAG 2.3.1: no more than three flashes in any one second, general and red). Two layers: per-effect
 checks are the early warning agents see first; the **flash watch** on the final image covers what no effect can know.
 
-**Per effect** (`specula_scintilla::flash`, refused when parsed with the `photosensitive` code, wherever the effect
-comes from: `vfx_set`, props, a loaded world). At a close reference view (3 m, 60°, 720 lines) three signals are summed
+**Per effect, two steps.** (1) A fast analytic first refusal (`specula_scintilla::flash`, refused when parsed with the
+`photosensitive` code, wherever the effect comes from: `vfx_set`, props, a loaded world). (2) **The measured check**
+(`specula_scintilla::pictura`, below), which decides: an effect is accepted when written only if its own particles,
+drawn and scored by the flash watch's own measure, pass. The analytic rule stays only as a margin in front of it: what
+it passes is then measured; what it refuses and the measured check would pass stays refused (its light flicker, which
+the drawing does not see, and flicker faster than 60 frames a second, which the drawing would alias). The analytic
+model: At a close reference view (3 m, 60°, 720 lines) three signals are summed
 over everything one instance plays at once, then sampled 120 times a second in windows around every onset (each
 emitter's start, each burst's first and last cycle) and in the steady state, so late strobes are seen:
 
@@ -364,11 +407,54 @@ count the same way: the most strokes born less than a second plus a life apart, 
 most a second (before 2026-11-24's third pass they counted for nothing, so three one-off bursts of three short
 bolts, nine shapes in 0.4 s, passed). **So a visible jagged beam takes at most 6 new shapes a second**
 (7 changes in any one second at most, 3 flashes); a straight one (`jag` 0) and one too faint to be a significant change
-anywhere are free. `flash::tests::beams_count_every_new_shape` and `beams_at_every_corner` hold it.
+anywhere are free, and so (until review 1 of 2026-11-24) was a straight one: wrongly, since its branches move at
+every shape (the watch failed such a beam over 35% of the frame); a straight beam is free only without branches.
+`flash::tests::beams_count_every_new_shape` and `beams_at_every_corner` hold it. **This rule has holes the measured
+check closes** (the review's: two beam emitters on different paths judged one at a time, not summed; a beam's shapes
+and the summed timeline judged apart, so a beam at its limit plus a pulse or a pop passed): three builders wrote three
+hand-made rules and each was shown to pass something the watch fails, so the lead's decision was to stop modelling
+and measure.
+
+**The measured check** (`pictura::measure`; refusal `photosensitive` with what it measured, or `flash_unverified`
+past its ceiling). The effect's own particles as the evaluator gives them, drawn on the CPU at the reference view
+(eye 3 m from the emitter, 60°, 1280 × 720) at 60 frames a second, then scored by the watch's own code
+(`specula_scintilla::vigil`, which the window and the captures run on real frames: one implementation). Drawn as the
+shader draws: camera-facing, stretched, capsule and flat quads, each emitter's built-in texture and flipbook frame
+(an asset texture taken as a solid square), the display transform both ways (ACES at exposure 1, and linear, as a
+world that does not tone-map shows it: the frame clamps at white only when shown), premultiplied blending in linear
+light. Two placements (the emitter at the centre; for beams, a beam corner to corner over 80% of the view's
+diagonal, the longest whose sway stays in view), two seeds for beams, over black and (blended particles) over white.
+Windows of 2 s from every onset and end and the steady state, each fed to a fresh watch. The grid is coarse: texels
+8 pixels across, sampled at their centres, a particle narrower than 1.5 texels drawn that wide at full brightness.
+**How coarse it may be, measured:** against the watch's own resolution (2-pixel texels, nothing widened) on the
+same drawing, 120 random effects weighted to the dangerous ones: never looser, 19 stricter
+(`pictura::tests::coarse_never_looser_many` runs 400); against the engine's own frames (the flash report of each
+capture's packet, 90 to 400 captures an effect), the results of the comparison are in "Measured (2026-11-24, the
+measured check)" below. **Cost**, release, this laptop under load: the built-ins 30 ms to 2.3 s (smoke: big blended
+puffs over two backgrounds and two curves), the review's heaviest beam 17 s; it is bounded by an estimate made
+before any work (`pictura::estimate`, at most `MAX_WORK`; past it the effect is refused as unverifiable). It runs
+where effects are written, never on a frame: `vfx_set`'s and `vfx_check`'s arguments are read on the caller's thread
+(`vfx::parse_measured`), and the verdict is remembered by the effect's content (`vfx::measured`, 4096 kept), so the
+write rules on the engine thread find it; an effect written another way (`world_set` on `/vfx`, an undo after the
+memory let it go) is measured there once, in the profile zone `vfx_measure`. A composition (the effects library) calls
+`Effect::check_measured` on its worker. **Not measured per instance:** params at play time (rate, size, alpha,
+intensity) keep the analytic rule; the measured verdict is the effect's at default params.
+
+**What is and is not guaranteed today.** An effect at rest, at the reference view, alone, is safe by the measured
+check. **Motion is watched and warned, not prevented:** a beam swept across the view by a moving target or emitter
+(a straight laser whose target swings across the view fails 30% of the frame at 2 Hz; any bright effect on a fast
+emitter, which is older than beams), several effects together, a camera closer than 3 m and an entity's scale are
+seen only by the flash watch on the final image, which warns. A governor that dims one-shots when together they would
+flash (the next stage of the effects library) needs from the engine, at runtime, the watch's own per-frame result
+fed back: which cells are failing or close to it (the cells' flash counts in the last second, 40 × 23 values at
+720p) and which effects cover them (each instance's screen box, already in the frame report); the window's watch
+already runs every frame on the GPU and is read back a frame or two late, so the cost is reading its cells into the
+effects' build (about 1,000 values a frame) and a lag of two frames; for captures, the per-view history already
+exists.
 
 *Measured, 2026-11-24.* The first model counted a pixel's mean: lit with chance `p = width / band` at each shape, it
 flashes `shapes × p(1 − p)` times a second, which never passes 3 below 12 shapes a second. Checked against frames: a
-probe outside the repository (`C:/lv/lanes/scin/2/flashprobe`) evaluates beams with this crate, draws every segment
+probe outside the repository evaluates beams with this crate, draws every segment
 as the shader does (the `soft` texture, additive, colour clamped at white, over black: the most contrast) at the
 reference view (1280 × 720, 60°, 3 m), at 60 frames a second for 5 s, along the view's diagonal at the lengths where
 `p` is 0.5, 0.25 and 0.12 and the whole diagonal, and measures them by the flash watch's own rules (`flashwatch.rs`,
@@ -402,11 +488,13 @@ cells are 32 pixels at any resolution, so a beam 2 pixels wide at 720 lines is 6
 the threshold. Not measured: the engine's own window and captures of these cases (the probe's drawing is the
 shader's, by hand), resolutions above 720 lines, frame rates other than 60.
 
-**For a flash governor** (several effects at once: the cues' stage, not built here), `flash::coverage(effect, params)`
-answers, as a pure function, the share of the reference frame the effect covers (area × alpha, its light's reach
-included) and its brightening in significant changes, 120 times a second over its first second, and `onset`: the rise of
-its brightening over that second from nothing before it began, in significant changes (its start is a transition at 1
-or more; a flash is two transitions).
+**For a flash governor**, `flash::coverage(effect, params)` (now `pictura::coverage`) answers from the measured
+check's own frames, 60 times a second over the effect's first second (or until it ends): `cover` (the share of the
+view it shows on), `changed` (the share that changed by a transition's worth since the frame before: starts, ends,
+flicker, a beam's new shape), `up` and `down` (the mean luminance it adds over black and takes over white), `red`
+(the share it makes saturated red) and `onset`. The model it replaced read a particle's light only to half its life
+(the end of a pulse was dropped), counted brightening only, and took every beam at the view's diagonal (review 1,
+finding 5); `flash::tests::coverage_follows_the_effect_while_it_shows` holds the new one.
 
 **Per instance, in the write policy** (`crate::vfx::write_rules`, run by every checked writer after the reserved-data
 rules: agents' commits under every `Rule`, what agents ask the hosted game, a module or a live Lex run to do, and

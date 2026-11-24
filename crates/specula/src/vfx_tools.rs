@@ -67,7 +67,7 @@ fn subject_arg(args: &Json) -> Result<Subject, String> {
         return Ok(Subject::Name(n.to_owned()));
     }
     if let Some(d) = args.get("definition").filter(|v| !v.is_null()) {
-        return Effect::parse(d).map(|e| Subject::Inline(Box::new(e))).map_err(|e| crate::vfx::error_text(&e));
+        return crate::vfx::parse_measured(d).map(|e| Subject::Inline(Box::new(e)));
     }
     let e = args.get("entity").expect("counted");
     Ok(Subject::Entity(match e {
@@ -101,7 +101,7 @@ pub fn parse(name: &str, args: &Json) -> Option<Result<VfxCall, String>> {
             let effect = match args.get("effect") {
                 None => return Err("'effect' is required: the effect (see vfx_get for examples), or null to delete the world's effect".into()),
                 Some(Json::Null) => None,
-                Some(e) => Some(Box::new(Effect::parse(e).map_err(|err| crate::vfx::error_text(&err))?)),
+                Some(e) => Some(Box::new(crate::vfx::parse_measured(e)?)),
             };
             let expect_version = tools::int_arg(args, "expect_version", 1, u64::MAX >> 11)?;
             Ok(VfxCall::Set { name: n.to_owned(), effect, expect_version })
@@ -182,7 +182,7 @@ pub fn definitions() -> Vec<ToolDef> {
             description: "Writes an effect into the world's library, validated (structured errors name the field and what is \
                           allowed): a Group entity /vfx/<name> tagged vfx_effect holding it in props.vfx_effect, so it is \
                           journaled, claim-aware, undoable and saved with the world; every vfx component naming it plays the new \
-                          version at once (only /vfx's children are effects: a claim on /vfx covers the library; the tag is refused elsewhere, and an effect moved out of /vfx stops being one). Refused (photosensitive): an effect that would flash more than 3 times a second on its own (WCAG 2.3.1, one instance at 3 m: bursts, streams and its light summed; brightening, darkening, red), and a change that would make an instance already playing it flash with its params. The flash watch checks the final image (perf_frame, vfx_info). effect = {description?, emitters: [1..8 of {name?, rate (particles/s) and/or bursts \
+                          version at once (only /vfx's children are effects: a claim on /vfx covers the library; the tag is refused elsewhere, and an effect moved out of /vfx stops being one). Refused (photosensitive): an effect that would flash more than 3 times a second on its own (WCAG 2.3.1): its particles drawn at 3 m and scored as the flash watch scores the screen (more than 3 flashes a second over 2.8% of the view fails; brightening, darkening, red), and its light's flicker; and a change that would make an instance already playing it flash with its params. The flash watch checks the final image (perf_frame, vfx_info): it alone sees motion (an emitter or a beam's target swept across the view) and several effects together, and it warns, it does not prevent. effect = {description?, emitters: [1..8 of {name?, rate (particles/s) and/or bursts \
                           [{time, count, cycles (0 = forever), interval}], delay, duration (s; none = loops), lifetime [min, max] \
                           s, shape (point | {kind: sphere radius surface | box size | disc radius | cone radius angle_deg | line \
                           length}), direction ([x,y,z] or \"radial\"), spread_deg, speed [min, max] m/s, gravity [x,y,z], drag \
@@ -635,7 +635,7 @@ impl Engine {
             let p = job.where_at(t);
             let probe_cam = crate::sight::Camera::new(Vec3::new(0.0, 2.0, 10.0), Vec3::ZERO, 40.0);
             let probe_view = View::of(&probe_cam, tile, tile);
-            let inst = Instance { effect: &job.effect, params: job.params, seed: job.seed, start: 0.0, placement: Placement::at([p.x, p.y, p.z]), track: Some(&track), ground: None, target: None, wind: [0.0; 3] };
+            let inst = Instance { effect: &job.effect, params: job.params, seed: job.seed, start: 0.0, placement: Placement::at([p.x, p.y, p.z]), track: Some(&track), ground: None, target: None, wind: specula_scintilla::eval::Wind::NONE };
             let f = self.vfx.preview_frame(&mut self.gpu, &inst, t, &probe_view, PREVIEW_LIMIT, &mut job.frame);
             let b = f.bounds.unwrap_or((p - Vec3::new(0.2, 0.0, 0.2), p + Vec3::new(0.2, 0.4, 0.2)));
             job.union = Some(job.union.map_or(b, |(lo, hi)| (lo.min(b.0), hi.max(b.1))));
@@ -675,7 +675,7 @@ impl Engine {
             .into_iter()
             .collect();
         let (effect, params, seed) = (&job.effect, job.params, job.seed);
-        let inst = Instance { effect, params, seed, start: 0.0, placement: Placement::at([p.x, p.y, p.z]), track: Some(&track), ground: None, target: None, wind: [0.0; 3] };
+        let inst = Instance { effect, params, seed, start: 0.0, placement: Placement::at([p.x, p.y, p.z]), track: Some(&track), ground: None, target: None, wind: specula_scintilla::eval::Wind::NONE };
         let facts = self.vfx.preview_frame(&mut self.gpu, &inst, t, &view, PREVIEW_LIMIT, &mut job.frame);
         for m in facts.problems {
             if !job.problems.contains(&m) && job.problems.len() < 8 {

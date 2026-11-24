@@ -102,8 +102,10 @@ pub const MAX_BEAM_BRANCHES: u32 = 8;
 pub const MAX_RESHAPE_HZ: f32 = 30.0;
 /// The most a beam's path is displaced, as a ratio of the span being displaced.
 pub const MAX_JAG: f32 = 0.6;
-/// A branch's width, as a ratio of the main path's.
+/// A branch's width, as a ratio of the main path's (the default of `beam.branch_width`).
 pub const BRANCH_WIDTH: f32 = 0.6;
+/// The most fine jitter a beam's path takes, as a share of a segment's length.
+pub const MAX_ROUGHNESS: f32 = 0.5;
 
 /// A beam emitter's path (E1, docs/design/VFX.md "Beams"): every birth of the emitter is one
 /// **stroke**, a path from the emitter to its target (or `length` metres along its direction
@@ -123,11 +125,43 @@ pub struct Beam {
     pub reshape: f32,
     /// Metres along the emitter's direction when the instance has no target.
     pub length: f32,
+    /// The main path's width at its end, as a ratio of its width at the source (1: even; lightning
+    /// thins towards where it strikes).
+    pub taper: f32,
+    /// A branch's width at its root, as a ratio of the main path's there.
+    pub branch_width: f32,
+    /// A branch's width at its tip, as a ratio of its width at its root (0: it thins to nothing).
+    pub branch_taper: f32,
+    /// A branch's brightness (its colour and so its glow) at its root, as a ratio of the main
+    /// path's, fading along it to `branch_taper` of that (the side channels carry less).
+    pub branch_brightness: f32,
+    /// Where along the main path branches leave (fractions of it): `None`, at random in its
+    /// middle half (as before); given, spread evenly over the range, one to each stretch.
+    pub branch_from: Option<[f32; 2]>,
+    /// Fine jitter on top of the displacement: every point of the path moved sideways by up to
+    /// this share of a segment's length, so a path of many segments is rough at every scale.
+    pub roughness: f32,
+    /// The main path's brightness at its end, as a ratio of its brightness at the source.
+    pub brightness_end: f32,
 }
 
 impl Default for Beam {
     fn default() -> Self {
-        Beam { segments: 16, jag: 0.25, branches: 0, branch_length: 0.3, reshape: 0.0, length: 1.0 }
+        Beam {
+            segments: 16,
+            jag: 0.25,
+            branches: 0,
+            branch_length: 0.3,
+            reshape: 0.0,
+            length: 1.0,
+            taper: 1.0,
+            branch_width: BRANCH_WIDTH,
+            branch_taper: 1.0,
+            branch_brightness: 1.0,
+            branch_from: None,
+            roughness: 0.0,
+            brightness_end: 1.0,
+        }
     }
 }
 
@@ -174,6 +208,11 @@ pub struct Noise {
     pub frequency: f32,
     /// How fast the field evolves (per second).
     pub speed: f32,
+    /// The field's value on the emitter's own axis (its local Y, at each particle's height) taken
+    /// away, so the swirl stays and the plume as a whole does not lean: a field a metre or more
+    /// across moves every puff of a column the same way, and in still air smoke leaned about 30°
+    /// (the picture check of 2026-11-24; measured: 29° a seed on average, no bias over seeds).
+    pub centred: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -422,8 +461,32 @@ impl Effect {
         Ok(effect)
     }
 
-    /// [`Effect::parse`] without the flash refusal (for measuring).
-    pub(crate) fn parse_unchecked(v: &Json) -> Result<Effect> {
+    /// [`Effect::parse`], then the measured flash check ([`Effect::check_measured`]): what an
+    /// effect written by an agent, a project's file or a composition must pass. It takes
+    /// milliseconds to a second (bounded: [`crate::pictura::MAX_WORK`]), so it runs where effects
+    /// are written (a caller's thread, a worker), never on the engine thread's frame.
+    pub fn parse_checked(v: &Json) -> Result<Effect> {
+        let effect = Effect::parse(v)?;
+        effect.check_measured()?;
+        Ok(effect)
+    }
+
+    /// The measured flash check ([`crate::pictura::measure`]) at default params, as an error.
+    pub fn check_measured(&self) -> Result<()> {
+        let m = crate::pictura::measure(self, &crate::component::Params::default());
+        if m.ok() {
+            return Ok(());
+        }
+        let (code, advice) = match m.unverified {
+            Some(_) => ("flash_unverified", "make it lighter to draw so it can be checked"),
+            None => ("photosensitive", "more than 3 flashes a second over that much of the view can trigger photosensitive seizures (WCAG 2.3.1); slow the bursts, streams or reshapes, make it smaller or dimmer, or overlap and soften its particles"),
+        };
+        Err(VfxError::new(code, "emitters", format!("{}: {advice}", m.describe())).allowed(format!("at most {MAX_FLASH_HZ} flashes a second over less than 2.8% of the view")))
+    }
+
+    /// [`Effect::parse`] without the flash refusal: for measuring the checks themselves, never for
+    /// accepting an effect.
+    pub fn parse_unchecked(v: &Json) -> Result<Effect> {
         let at = Path::root("");
         read::keys(v, &Path::root("effect"), EFFECT_KEYS)?;
         let description = match v.get("description") {
@@ -619,11 +682,16 @@ impl Emitter {
             None | Some(Json::Null) => None,
             Some(n) => {
                 let p = at.key("noise");
-                read::keys(n, &p, &["strength", "frequency", "speed"])?;
+                read::keys(n, &p, &["strength", "frequency", "speed", "centred"])?;
                 let noise = Noise {
                     strength: read::num_or(n, "strength", &p, 0.0, 50.0, 0.5)?,
                     frequency: read::num_or(n, "frequency", &p, 0.001, 20.0, 1.0)?,
                     speed: read::num_or(n, "speed", &p, 0.0, 20.0, 0.5)?,
+                    centred: match n.get("centred") {
+                        None | Some(Json::Null) => false,
+                        Some(Json::Bool(b)) => *b,
+                        Some(other) => return Err(VfxError::new("bad_type", p.key("centred").as_str(), format!("'{}' is true or false", p.key("centred"))).value(other)),
+                    },
                 };
                 (noise.strength > 0.0).then_some(noise)
             }
@@ -721,11 +789,15 @@ impl Emitter {
                 ("facing", self.facing != Facing::Camera),
                 ("shape", self.shape != Shape::Point),
                 ("direction", !matches!(self.direction, Direction::Along(_))),
+                // A stroke's segments are drawn unrotated, on frame 0 (review 1, finding 11).
+                ("flipbook", self.flipbook.is_some()),
+                ("rotation_deg", self.rotation_deg != [0.0, 0.0]),
+                ("spin_deg", self.spin_deg != [0.0, 0.0]),
             ];
             if let Some((field, _)) = moving.iter().find(|(_, set)| *set) {
                 return refuse(
                     field,
-                    "a beam's strokes run from the emitter to its target (or 'beam.length' along 'direction'), segment by segment, drawn facing the camera: they take no motion, spawn shape, world space or flat facing; leave it out",
+                    "a beam's strokes run from the emitter to its target (or 'beam.length' along 'direction'), segment by segment, drawn facing the camera, unrotated, on one picture: they take no motion, spawn shape, world space, flat facing, flipbook, rotation or spin; leave it out",
                 );
             }
         }
@@ -794,7 +866,11 @@ impl Emitter {
             f.push(("drag", Json::from(self.drag)));
         }
         if let Some(n) = &self.noise {
-            f.push(("noise", Json::obj([("strength", Json::from(n.strength)), ("frequency", Json::from(n.frequency)), ("speed", Json::from(n.speed))])));
+            let mut j = Json::obj([("strength", Json::from(n.strength)), ("frequency", Json::from(n.frequency)), ("speed", Json::from(n.speed))]);
+            if n.centred {
+                j.set("centred", Json::from(true));
+            }
+            f.push(("noise", j));
         }
         f.push(("size", self.size.to_json()));
         if self.size_random != [1.0, 1.0] {
@@ -888,6 +964,24 @@ impl Emitter {
                     ("length", Json::from(b.length)),
                 ]),
             ));
+            // The look of a bolt: written only when set, so older effects read and hash as before.
+            if let Some((_, Json::Obj(beam))) = f.last_mut() {
+                let d = Beam::default();
+                let mut put = |k: &str, v: f32, dv: f32| {
+                    if v != dv {
+                        beam.push((k.to_owned(), Json::from(v)));
+                    }
+                };
+                put("taper", b.taper, d.taper);
+                put("branch_width", b.branch_width, d.branch_width);
+                put("branch_taper", b.branch_taper, d.branch_taper);
+                put("branch_brightness", b.branch_brightness, d.branch_brightness);
+                put("roughness", b.roughness, d.roughness);
+                put("brightness_end", b.brightness_end, d.brightness_end);
+                if let Some(r) = b.branch_from {
+                    beam.push(("branch_from".to_owned(), Json::arr(r.map(Json::from))));
+                }
+            }
         }
         if self.orbit_deg != [0.0, 0.0] {
             f.push(("orbit_deg", range(self.orbit_deg)));
@@ -912,7 +1006,7 @@ impl Emitter {
         let g = (self.gravity[0] * self.gravity[0] + self.gravity[1] * self.gravity[1] + self.gravity[2] * self.gravity[2]).sqrt();
         // |v(a)| <= |v0| + |g| a, so |p(a) - p0| <= |v0| a + |g| a² / 2 (drag only slows); the
         // curl field's magnitude stays below 2 (tested).
-        let travel = self.speed[1] * l + 0.5 * g * l * l + self.noise.map_or(0.0, |n| 2.0 * n.strength * l);
+        let travel = self.speed[1] * l + 0.5 * g * l * l + self.noise.map_or(0.0, |n| if n.centred { 4.0 } else { 2.0 } * n.strength * l);
         // A rotated quad reaches its half diagonal; the budget may grow sizes up to 1.5x.
         let speed = self.speed[1] + g * l;
         // Turning about the axis keeps a particle's distance from it, but a streak follows the
@@ -1093,8 +1187,22 @@ fn parse_beam(v: &Json, at: &Path) -> Result<Beam> {
     if v.as_object().is_none() {
         return Err(VfxError::new("bad_type", at.as_str(), format!("'{at}' must be true or {{segments, jag, branches, branch_length, reshape, length}}")).value(v));
     }
-    read::keys(v, at, &["segments", "jag", "branches", "branch_length", "reshape", "length"])?;
+    read::keys(
+        v,
+        at,
+        &["segments", "jag", "branches", "branch_length", "reshape", "length", "taper", "branch_width", "branch_taper", "branch_brightness", "branch_from", "roughness", "brightness_end"],
+    )?;
     let d = Beam::default();
+    let branch_from = match v.get("branch_from") {
+        None | Some(Json::Null) => None,
+        Some(r) => {
+            let pair = r.as_array().filter(|a| a.len() == 2).and_then(|a| Some([a[0].as_f64()? as f32, a[1].as_f64()? as f32]));
+            match pair {
+                Some([lo, hi]) if (0.0..=1.0).contains(&lo) && (lo..=1.0).contains(&hi) => Some([lo, hi]),
+                _ => return Err(VfxError::new("invalid_value", at.key("branch_from").as_str(), format!("'{}' is [from, to]: fractions of the main path, 0 <= from <= to <= 1", at.key("branch_from"))).value(r)),
+            }
+        }
+    };
     Ok(Beam {
         segments: read::int_or(v, "segments", at, u64::from(MIN_BEAM_SEGMENTS), u64::from(MAX_BEAM_SEGMENTS), u64::from(d.segments))? as u32,
         jag: read::num_or(v, "jag", at, 0.0, MAX_JAG, d.jag)?,
@@ -1102,6 +1210,13 @@ fn parse_beam(v: &Json, at: &Path) -> Result<Beam> {
         branch_length: read::num_or(v, "branch_length", at, 0.0, 1.0, d.branch_length)?,
         reshape: read::num_or(v, "reshape", at, 0.0, MAX_RESHAPE_HZ, d.reshape)?,
         length: read::num_or(v, "length", at, 0.01, MAX_EXTENT, d.length)?,
+        taper: read::num_or(v, "taper", at, 0.0, 1.0, d.taper)?,
+        branch_width: read::num_or(v, "branch_width", at, 0.0, 1.0, d.branch_width)?,
+        branch_taper: read::num_or(v, "branch_taper", at, 0.0, 1.0, d.branch_taper)?,
+        branch_brightness: read::num_or(v, "branch_brightness", at, 0.0, 1.0, d.branch_brightness)?,
+        branch_from,
+        roughness: read::num_or(v, "roughness", at, 0.0, MAX_ROUGHNESS, d.roughness)?,
+        brightness_end: read::num_or(v, "brightness_end", at, 0.0, 1.0, d.brightness_end)?,
     })
 }
 

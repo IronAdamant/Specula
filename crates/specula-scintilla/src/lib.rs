@@ -10,7 +10,8 @@
 //! - [`component`]: the world's `vfx` and `decal` components.
 //! - [`library`]: the built-in effects; [`textures`]: the built-in (procedural) textures.
 //! - [`check`]: `vfx_check`'s budget and readability checks; [`flash`]: photosensitivity (how
-//!   often an effect flashes).
+//!   often an effect flashes: a fast first refusal); [`pictura`]: the measured flash check (the
+//!   effect's own particles drawn on the CPU and scored by [`vigil`], the flash watch's measure).
 //!
 //! **Cosmetic, never simulation:** nothing here writes the world. **Reproducible anyway (F2
 //! style):** counter-based hashes, IEEE `+ − × ÷`, `sqrt` and `specula_core::dmath` only, so
@@ -28,7 +29,9 @@ pub mod eval;
 pub mod flash;
 pub mod library;
 pub mod noise;
+pub mod pictura;
 pub mod textures;
+pub mod vigil;
 
 pub use component::{DecalMode, DecalSpec, Params, VfxSpec};
 pub use effect::{Effect, Emitter, TextureRef};
