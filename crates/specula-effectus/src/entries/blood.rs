@@ -114,7 +114,7 @@ fn make(ctx: &Ctx) -> Made {
             opacity: 0.95,
             roughness: 0.3,
             specular: 0.5,
-            uv: ahead(super::explosion::variant(seed ^ 0xb100d)),
+            uv: super::explosion::variant(seed ^ 0xb100d),
             life: Some(stays * 4.0 / 3.0),
             fade_in: 0.6,
             fade_out: stays / 3.0,
@@ -124,12 +124,6 @@ fn make(ctx: &Ctx) -> Made {
     made.shake = Some((0.03 * s.sqrt()) as f32);
     made.sound = Some(Box::new(move |scale| crate::sound::impact(radius * scale, seed)));
     made
-}
-
-/// A variant's rectangle turned so that the image's lower rows (where `splatter` throws its
-/// drops) lie along the entity's +Z, the blow's direction.
-fn ahead(uv: [f32; 4]) -> [f32; 4] {
-    [uv[0], uv[3], uv[2], uv[1]]
 }
 
 /// An sRGB `#rrggbb` as the decal's tint (sRGB, as `DecalSpec::color` holds it).
