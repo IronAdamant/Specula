@@ -209,7 +209,7 @@ fn builtin_tex(name: &str) -> Option<&'static Tex> {
             .filter_map(|n| {
                 let img = textures::builtin(n)?;
                 let lin = |c: u8| if img.srgb { vigil::linear(c) } else { f32::from(c) / 255.0 };
-                let rgba = img.pixels.chunks_exact(4).map(|p| [lin(p[0]), lin(p[1]), lin(p[2]), f32::from(p[3]) / 255.0]).collect();
+                let rgba = img.pixels.as_chunks::<4>().0.iter().map(|p| [lin(p[0]), lin(p[1]), lin(p[2]), f32::from(p[3]) / 255.0]).collect();
                 Some((*n, Tex { w: img.width as usize, h: img.height as usize, grid: img.grid, rgba }))
             })
             .collect()

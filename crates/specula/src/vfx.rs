@@ -229,7 +229,9 @@ pub struct Library {
 /// store let go); **never on the engine thread**, which only looks verdicts up ([`verdict`]) and
 /// draws nothing whose verdict is not in ([`FlashCache`]). Bounded: past [`MEASURED_KEPT`] the
 /// oldest half of the verdicts goes (one let go is measured again when next needed).
-static MEASURED: std::sync::Mutex<Option<BTreeMap<VerdictKey, (u64, Result<(), String>)>>> = std::sync::Mutex::new(None);
+static MEASURED: std::sync::Mutex<Option<Verdicts>> = std::sync::Mutex::new(None);
+/// Verdicts by key, each with when it was last made (for letting the oldest go).
+type Verdicts = BTreeMap<VerdictKey, (u64, Result<(), String>)>;
 const MEASURED_KEPT: usize = 4096;
 
 /// An effect's content and the params it plays with (see [`MEASURED`]).

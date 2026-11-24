@@ -529,7 +529,18 @@ view it shows on), `changed` (the share that changed by a transition's worth sin
 flicker, a beam's new shape), `up` and `down` (the mean luminance it adds over black and takes over white), `red`
 (the share it makes saturated red) and `onset`. The model it replaced read a particle's light only to half its life
 (the end of a pulse was dropped), counted brightening only, and took every beam at the view's diagonal (review 1,
-finding 5); `flash::tests::coverage_follows_the_effect_while_it_shows` holds the new one.
+finding 5); `flash::tests::coverage_follows_the_effect_while_it_shows` holds the new one. **Against the engine's own frames**
+(2026-11-24, integrated GPU, release engine, a world over black with the ACES curve at exposure 1, no bloom; each
+effect alone at the reference view, 61 captures over its first second, measured per 8-pixel texel at its centre
+pixel as the coverage measures over black; the engine's instance has its own seed, so the particles are not the same ones): for effects that brighten (additive, or bright alpha-blended) the
+covered share agrees to within 0.004 of the view at every frame (most within 0.0015: fire 0.0098 / 0.0090 at its
+largest, check / engine; trail 0.0143 / 0.0149; impact 0.0336 / 0.0331; a random alpha-blended effect 0.1508 /
+0.1503), the changed share to within 0.0023 of the view at its largest (column 0.0196 / 0.0219), `up` to within 0.0015, and red to within
+0.0005 (fire, the only red one: 0.0014 / 0.0019). Two kinds differ by design: an effect that darkens (smoke,
+dust_puff) shows `cover` over white, which a capture over black cannot see; and a beam's figures are the larger of
+the centre and the beam across the view, which the captures did not draw (arc: 0.087 against 0.015 at the centre
+alone). The darkening side (`down`, cover over white) is not compared with engine frames: a world's white background
+goes through the curve (ACES maps 1 to 0.80), the check's white does not.
 
 **Per instance, in the write policy** (`crate::vfx::write_rules`, run by every checked writer after the reserved-data
 rules: agents' commits under every `Rule`, what agents ask the hosted game, a module or a live Lex run to do, and
@@ -678,6 +689,65 @@ separate puffs along the ground: an effect meant for strong wind needs more puff
 over the puff's size). The two adapters' frames differ only at a few edge pixels (under 0.06% of the pixels by more
 than 15 of 255), and the 3D frames are byte-identical across fresh engines. A world's wind is a 4 m/s breeze until
 `world_env` says otherwise (strength 1, the foliage's default), so an effect with `"wind": 1` drifts in a new world.
+
+## Measured (2026-11-24, the measured check)
+
+**The check against the engine's own frames.** 150 random effects on each adapter (integrated and discrete GPU,
+the same 150 on both, fresh headless engines, the release engine of `61040436`, which draws what the analytic rule
+accepts and so also what the measured check refuses; the drawing of particles is the same as now for every key those
+effects use), weighted to the dangerous kinds: of the 135 compared, 48 with beams, 39 with saturated red `#ff1010`, 78 with
+alpha-blended emitters (dark puffs), and bursts, pulsing alpha and several emitters throughout. Each placed as the check places it (the emitter at the centre;
+a beam corner to corner too), captured at 60 a second over the check's windows, each capture's own flash report read
+from its packet (a camera nudged per window, so each window has a fresh watch), the effect deleted after. 15 the
+older engine's analytic rule refused were skipped; 135 compared on each adapter:
+
+| | integrated | discrete |
+|---|---|---|
+| both fail | 11 | 11 |
+| both pass | 108 | 108 |
+| the check stricter (refuses, the watch passes) | 16 | 16 |
+| **the check looser (passes, the watch fails)** | **0** | **0** |
+
+The adapters agree on every verdict. Of the 16 stricter, 6 have alpha-blended emitters, which the check also draws
+over white (what darkens), and a capture never showed them over anything but the world's dark background. The other
+10 are additive only. Drawn again at the watch's own resolution (2-pixel texels, nothing widened): 6 pass there, so
+they are refused by the coarse grid alone ("How coarse it may be"); 4 fail there too (4.5% down to 2.8% of the
+view), on the ACES curve, which the captured world (a new world: no tone mapping) did not use, or on one of the
+check's two seeds, where the engine's instance had a seed of its own. Each stricter effect's file and the probe's
+log are kept outside the repository.
+
+**What it refuses that was accepted before.** Every built-in effect, the fidelity stage's three effects and the
+saved-world fixture's three instances with their params pass. Of the probe effects of the third pass, the
+orbiting column (90 small bright sparks a second, `emissive` 3) is refused: 8 flashes a second over 9.1% of the view
+on the check's grid and 5.3% at the watch's own resolution, so a real flash by the watch's measure (moving bright
+dots flip texels and whole cells' patterns); at 30 a second it passes. Dimmer (`emissive` 0.6) and larger did not.
+
+**Pictures and frame costs** (2026-11-25; a debug engine of this branch for the pictures, captures of 960 x 540,
+both adapters; frames and their list kept outside the repository). Lightning (`bolt2`: 64 segments, `jag` 0.5, six
+branches from 10% to 85% of the path, `taper` 0.25, `branch_width` 0.45, `branch_taper` 0, `branch_brightness` 0.5,
+`roughness` 0.5, `brightness_end` 0.75, and a glow on the same path at alpha 0.18): from 7.5 m a bright, thin,
+tapering, rough channel whose branches leave forward, thin out, dim and end; a row of ten emitters on one target
+draws ten different bolts, every one ending on it. Close up (2 m) the path is still a polyline of straight pieces
+(64 segments over 6 m are 10 cm each) and the branches are one-pixel lines: there it reads as a wire, not a bolt.
+The glow's lumps at the corners are not visible at this glow's alpha (no shader change made). The column and the
+gather are told apart from above (tangential streaks round a circle against radial ones). Smoke with
+`noise.centred` rises straight in still air; in wind 0.5 both plumes lean smoothly; at 1.5 the plain one breaks into
+a row of puffs and the stretched one (`stretch` 0.125, about 1 / rate) stays one band; at 3 the stretched one too
+separates into long ovals with gaps.
+
+| scene | particles drawn | work units | fill (screens) | `particles` pass, Intel iGPU / RTX 4090 Laptop (ms) | the measured check of its effect |
+|---|---|---|---|---|---|
+| one lightning stroke, 7.5 m | 320 | 3,202 | 0.017 | 0.044-0.048 / 0.035-0.060 | 0.65 s |
+| one lightning stroke, close | 320 | 3,202 | 0.10 | 0.063-0.082 / 0.038-0.044 | (the same) |
+| ten strokes on one target | 3,200 | 32,061-32,512 | 0.11 | 0.24-0.25 / 0.09-0.10 | (the same) |
+| orbiting column, 30 a second | 60-90 | 660-991 | 0.004 | 0.023-0.030 / 0.031-0.035 | 0.45 s |
+| two smoke plumes in wind 3 | 58-62 | 2,394-2,554 | 0.03 | 0.035-0.092 / 0.042-0.054 | 1.2 s and 1.7 s |
+| 2D: twenty fires and spark fountains, a 200 m view | up to 193 | up to 3,670 | 0 | up to 0.019 / 0.065 | 0.32 s and 0.20 s |
+| 2D: one fire close, an 8 m view | up to 38 | up to 742 | 0.015 | up to 0.028 / 0.039 | (the same) |
+
+Budgets (integrated / discrete): 4,000 / 6,000 particles, 100,000 / 160,000 work units, a fill of 1.5 / 3 screens:
+every scene is far under them. The check's times are this laptop's with all four cores busy (other lanes' builds);
+the ring, the gather and the arc took 0.49 s, 0.28 s and 1.9 s.
 
 ## Seams for later
 
