@@ -176,6 +176,13 @@ form of time, and every particle still joins the one instanced draw.
   (`PLANE_LIFT`), so an effect at a sprite's depth is drawn over that sprite instead of fighting it. An effect placed
   *behind* a cutout sprite is still hidden by the sprite's opaque pixels and drawn past its edge: that is the right
   layering, and kept; blended sprites write no depth, so effects draw over them whatever their z, as before.
+  **LOD under an orthographic view** (every 2D view, plane variant or not): an effect's LOD distance is where a
+  perspective view of the same angle draws a metre as large (`vfx::View::lod_distance`), not the eye's distance.
+  `Camera::view_2d` puts the eye 100 m back, past every default `lod.end` (90 m), so until 2026-11-24 every effect in a
+  2D view drew `lod.min` (a quarter) of its particles, and the report said nothing of it: the evaluator visits only
+  every fourth index at that keep, so the three it never looks at are counted neither `live` nor `thinned` (seen in the
+  third pass's 2D pictures: 33 of 135 expected; one fire alone, 6 of 23). A 5 m tall 2D view now draws everything; a
+  200 m tall one thins as a far 3D view does. Test: `vfx::tests::an_orthographic_view_thins_by_its_scale_not_its_eye`.
 - **Wind drift** (`"wind": factor`, 0..2): the world's wind now × the particle's age × the factor is added to its
   position (and to its velocity, for streaks). The wind is `world_env.wind`: its direction's horizontal part ×
   `strength` × 4 m/s (strength 1 is a 4 m/s breeze: FOLIAGE.md) × the foliage's slow gust envelope, so it changes
@@ -352,7 +359,10 @@ counted as a transition throughout the band the path sways in**, so a beam flash
 + 1) / 2)` times a second wherever that band is a significant change (its changing area, the band, or for a path
 wider than its sway only its two edges, × the drawn length × the stroke's peak signal, at any of 48 lengths from the
 diagonal down; cause `beam`). New shapes a second are births × the shapes one stroke takes in its life (overlapping
-strokes add up), and at least one stroke's reshapes. **So a visible jagged beam takes at most 6 new shapes a second**
+strokes add up), and at least one stroke's reshapes. Strokes from bursts that fire once (a strike of several bolts)
+count the same way: the most strokes born less than a second plus a life apart, each with the shapes it takes in at
+most a second (before 2026-11-24's third pass they counted for nothing, so three one-off bursts of three short
+bolts, nine shapes in 0.4 s, passed). **So a visible jagged beam takes at most 6 new shapes a second**
 (7 changes in any one second at most, 3 flashes); a straight one (`jag` 0) and one too faint to be a significant change
 anywhere are free. `flash::tests::beams_count_every_new_shape` and `beams_at_every_corner` hold it.
 
@@ -519,6 +529,32 @@ a budget change never makes a saved world unreadable).
   from the window (`vfx_check.py` part 3c).
 - **Determinism:** `scripts/vfx_check.py` (both adapters) shows `world_hash` identical with `--vfx on` and `off`,
   captures byte-identical across fresh engines, and Sepulcra's hashes equal on and off over 40 checkpoints.
+
+## Measured (2026-11-24, the beams, flat particles, orbits, the plane variant and wind)
+
+Captures of 960 × 540 through `sight_frame` (headless release engine, both adapters, `perf_frame` and `vfx_info` read
+after each; other engines shared the GPUs, so the passes' times are a shared machine's). Budget: `max_particles`
+6000 / 4000 (integrated), `max_work` 160,000 / 100,000, `fill_cap` 3 / 1.5 screens. Every scene is far under all three
+and nothing was thinned:
+
+| scene | particles drawn | work units | fill (screens) | `particles` pass, RTX 4090 Laptop / Intel iGPU (ms) | effects CPU (ms) |
+|---|---|---|---|---|---|
+| jagged beam, 24 segments + 4 branches, and a glow on its path, to a target | 96 | 962 | 0.05 (0.38 close up) | 0.01-0.05 / 0.06-0.14 | 0.04-0.34 |
+| a ring flat on the ground (one particle) | 1 | 11 | 0.01-0.04 | 0.005-0.05 / 0.02-0.08 | 0.02-1.2 (first frame of the scene) |
+| an orbiting column and an inward gather | 231-330 | 2,543-3,632 | 0.01 | 0.04 / 0.04 | 0.11-0.34 |
+| smoke in wind (`lit`, alpha) | 14 | 369 | 0.01 | 0.006-0.05 / 0.03-0.08 | 0.05-0.08 |
+| 2D: four fires and three spark fountains, plane variant, around a cutout sprite | 132-134 | 2,603-2,687 | 0.13 | 0.04-0.05 / 0.08-0.09 | 0.19-0.32 |
+
+What the pictures showed (the frames are kept outside the repository): the capsule bolt reads as one even line with no
+knots at its joints, even close up; its glow lies under it on the same path; it ends on its target as the target
+moves, and is gone while the target is deleted (`vfx_info` says why; the `sight_frame` answer's own `problems` do
+not); the ring lies flat (a circle from above, an ellipse on the ground from the side); the 2D fires at and in front
+of the sprite draw over it, one behind it is hidden by it, and one behind its edge is cut at the edge; smoke leans
+smoothly at wind strengths 0.3 and 0.5 (1.2 and 2 m/s), and at 1.5 (6 m/s) with 8 puffs a second it becomes a row of
+separate puffs along the ground: an effect meant for strong wind needs more puffs a second (about the wind's speed
+over the puff's size). The two adapters' frames differ only at a few edge pixels (under 0.06% of the pixels by more
+than 15 of 255), and the 3D frames are byte-identical across fresh engines. A world's wind is a 4 m/s breeze until
+`world_env` says otherwise (strength 1, the foliage's default), so an effect with `"wind": 1` drifts in a new world.
 
 ## Seams for later
 
