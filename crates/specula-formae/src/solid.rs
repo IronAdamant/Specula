@@ -37,6 +37,21 @@ use std::sync::OnceLock;
 pub(crate) trait Make {
     /// The points and faces a build at `detail` has, exactly, before any work.
     fn count(&self, detail: u32) -> (u64, u64);
+    /// A bound on [`Make::count`] at `detail` with no plan made: the count itself where it is
+    /// known without one (every construction but a raise past its events).
+    fn count_most(&self, detail: u32) -> (u64, u64) {
+        self.count(detail)
+    }
+    /// The same construction with its own budget of steps for the work a count or a build plans
+    /// (a raise past its events: `crate::ultra::Meter`), and its caller's cancel; `None` where
+    /// it plans nothing.
+    fn budgeted(&self, _steps: u64, _cancel: Option<std::rc::Rc<dyn Fn() -> bool>>) -> Option<std::rc::Rc<dyn Make>> {
+        None
+    }
+    /// The steps its plans have spent so far (0 where it plans nothing).
+    fn spent(&self) -> u64 {
+        0
+    }
     /// The build at `detail`, and the fault its construction found (a section that crosses
     /// itself at this detail), if any. The mesh's own check is the library's.
     fn build(&self, detail: u32) -> (Mesh, Option<SolidFault>);

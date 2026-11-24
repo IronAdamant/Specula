@@ -58,7 +58,9 @@ use crate::outline::Outline;
 use crate::solid::Make;
 use crate::spec::Spec;
 use crate::table::{Kind, LEN_MAX, LEN_MIN};
+use crate::ultra::{Meter, Why};
 use crate::Measures;
+use std::cell::RefCell;
 use std::rc::Rc;
 
 /// The names of the raised forms, as a plane figure's kin may name them.
@@ -142,19 +144,38 @@ pub(crate) struct Terrace {
     /// The least distance a caller keeps two points apart (a modeller holding points in `f32`:
     /// [`crate::ops::Solid::with_floor`]); 0 for none past the library's own.
     pub floor: f64,
-    /// How the raise is made at each detail asked for so far (worked out once and kept: the
-    /// count of a raise past its events is its plan's).
-    pub routes: std::cell::RefCell<Vec<(u32, Route)>>,
+    /// What a raise past its events may spend, and has spent (shared with the solids its
+    /// refusal builds, and with the same solid's search limited: one budget).
+    pub meter: Rc<Meter>,
+    /// How the raise is made at the last few details asked for (worked out once and kept, so a
+    /// count and the build that follows make one plan; shared as the meter is).
+    pub routes: Rc<RefCell<Vec<(u32, Route)>>>,
 }
+
+/// The most routes a solid keeps (the details asked for last): a count and its build, and a
+/// caller that asks again, with no mesh kept for every detail ever asked.
+const ROUTES_KEPT: usize = 2;
+
+/// The steps a raise past its events may spend unless its caller gives a budget of its own
+/// ([`crate::ops::Solid::with_work`]): four to eight seconds of the development laptop's core
+/// (a step measured at 20 to 40 ns on a busy machine, to 70 under a caller's floor), room for a
+/// heart a metre across pillowed at detail 256 (80 million): FORMAE.md, "A raise past its first
+/// event".
+pub const PAST_WORK: u64 = 200_000_000;
+
+/// The most plans a refusal of a raise past its events makes to name an inset that holds (each
+/// one built before it is named).
+pub const PAST_SEARCH: u32 = 3;
 
 /// How a raise is made at a detail.
 #[derive(Clone)]
 pub(crate) enum Route {
-    /// As the plain raise makes it (or refuses it): the inset passes no event, or the raise past
-    /// its events could not be made (then the plain raise's refusal stands).
+    /// As the plain raise makes it (or refuses it): the inset passes no event.
     Plain,
     /// Past its events (`crate::ultra`): the mesh, made and checked.
     Past(Rc<Mesh>),
+    /// Past its events and not made: why.
+    Refused(Why),
 }
 
 /// Which raised form a terrace is, with the numbers it was asked for: what sets its deepest inset
@@ -462,20 +483,52 @@ impl Terrace {
 
 impl Make for Terrace {
     fn count(&self, detail: u32) -> (u64, u64) {
-        if let Route::Past(mesh) = self.route(detail) {
-            return (mesh.points.len() as u64, mesh.faces.len() as u64);
+        match self.route(detail) {
+            Route::Past(mesh) => (mesh.points.len() as u64, mesh.faces.len() as u64),
+            Route::Refused(Why::Over(points, faces)) => (points, faces),
+            _ => self.plain_count(detail),
         }
-        self.plain_count(detail)
+    }
+
+    fn count_most(&self, detail: u32) -> (u64, u64) {
+        if let Some(r) = self.kept(detail) {
+            return match r {
+                Route::Past(mesh) => (mesh.points.len() as u64, mesh.faces.len() as u64),
+                Route::Refused(Why::Over(points, faces)) => (points, faces),
+                _ => self.plain_count(detail),
+            };
+        }
+        match self.may_pass(detail) {
+            None => self.plain_count(detail),
+            // (A closed mesh of `V` points and genus `g` whose faces are polygons has at most
+            // `2V − 4 + 4g` of them, the most when every face is a triangle.)
+            Some(sm) => {
+                let points = crate::ultra::most_points(&sm, self.profile(detail).len() as u64, detail);
+                let (plain_points, plain_faces) = self.plain_count(detail);
+                (points.max(plain_points), (2 * points + 4 * self.genus() as u64).max(plain_faces))
+            }
+        }
     }
 
     fn limited(&self, builds: u32) -> Option<Rc<dyn Make>> {
         self.depth.param()?;
-        Some(Rc::new(Terrace { rings: self.rings.clone(), start: self.start, steps: self.steps.clone(), plane: self.plane, polygon: self.polygon, slab: self.slab, depth: self.depth, search: builds.min(SEARCH_BUILDS), past: self.past, floor: self.floor, routes: Default::default() }))
+        // (The same plans and budget: a search limited is the same solid.)
+        Some(Rc::new(Terrace { search: builds.min(SEARCH_BUILDS), ..self.clone() }))
+    }
+
+    fn budgeted(&self, steps: u64, cancel: Option<Rc<dyn Fn() -> bool>>) -> Option<Rc<dyn Make>> {
+        Some(Rc::new(Terrace { meter: Rc::new(Meter::new(steps, cancel)), routes: Default::default(), ..self.clone() }))
+    }
+
+    fn spent(&self) -> u64 {
+        self.meter.spent()
     }
 
     fn build(&self, detail: u32) -> (Mesh, Option<SolidFault>) {
-        if let Route::Past(mesh) = self.route(detail) {
-            return ((*mesh).clone(), None);
+        match self.route(detail) {
+            Route::Past(mesh) => return ((*mesh).clone(), None),
+            Route::Refused(why) => return (Mesh { points: Vec::new(), faces: Vec::new(), surfaces: Vec::new(), chord_error: 0.0 }, Some(self.past_refusal(why, detail))),
+            Route::Plain => {}
         }
         let sm = sample(&self.rings, detail);
         let outline = Outline { rings: sm.ranges.iter().map(|r| sm.q[r.clone()].to_vec()).collect(), chord_error: sm.err };
@@ -531,12 +584,12 @@ impl Make for Terrace {
     }
 
     fn floored(&self, floor: f64) -> Option<Rc<dyn Make>> {
-        Some(Rc::new(Terrace { rings: self.rings.clone(), start: self.start, steps: self.steps.clone(), plane: self.plane, polygon: self.polygon, slab: self.slab, depth: self.depth, search: self.search, past: self.past, floor, routes: Default::default() }))
+        Some(Rc::new(Terrace { floor, routes: Default::default(), ..self.clone() }))
     }
 
     #[cfg(test)]
     fn plain_only(&self) -> Option<Rc<dyn Make>> {
-        Some(Rc::new(Terrace { rings: self.rings.clone(), start: self.start, steps: self.steps.clone(), plane: self.plane, polygon: self.polygon, slab: self.slab, depth: self.depth, search: self.search, past: false, floor: self.floor, routes: Default::default() }))
+        Some(Rc::new(Terrace { past: false, routes: Default::default(), ..self.clone() }))
     }
 }
 
@@ -553,35 +606,54 @@ impl Terrace {
     /// where the plain count is over the ceiling (refused by it before any work); past its events
     /// otherwise, where that can be made, and plain (refused as before) where it cannot.
     pub(crate) fn route(&self, detail: u32) -> Route {
-        if let Some((_, r)) = self.routes.borrow().iter().find(|(d, _)| *d == detail) {
-            return r.clone();
+        if let Some(r) = self.kept(detail) {
+            return r;
         }
         let r = self.route_at(detail);
-        self.routes.borrow_mut().push((detail, r.clone()));
+        let mut kept = self.routes.borrow_mut();
+        if kept.len() >= ROUTES_KEPT {
+            kept.remove(0);
+        }
+        kept.push((detail, r.clone()));
         r
     }
 
-    fn route_at(&self, detail: u32) -> Route {
+    /// The route kept for `detail`, if it was worked out lately.
+    fn kept(&self, detail: u32) -> Option<Route> {
+        self.routes.borrow().iter().find(|(d, _)| *d == detail).map(|(_, r)| r.clone())
+    }
+
+    /// The sampled figure where the raise at `detail` may go past its events (its plan is then
+    /// made: `crate::ultra`), `None` where it is the plain raise's (the profile insets nothing,
+    /// the plain raise's own test of its deepest inset holds, the figure is not well made, or the
+    /// plain count is over the ceiling, which refuses it before any work). Work linear in the
+    /// figure's samples (a sampling and an outline's check), and no plan.
+    fn may_pass(&self, detail: u32) -> Option<Sampled> {
         let s_max = self.s_max(detail);
         if !self.past || s_max <= 0.0 || self.plain_count(detail).0 > crate::MAX_POINTS {
-            return Route::Plain;
+            return None;
         }
         let sm = sample(&self.rings, detail);
         let outline = Outline { rings: sm.ranges.iter().map(|r| sm.q[r.clone()].to_vec()).collect(), chord_error: sm.err };
         if outline.validate().is_err() {
-            return Route::Plain;
+            return None;
         }
         if let Some(m) = miters(&sm.q, &sm.ranges) {
             if inset_holds(&sm.q, &m, &sm.ranges, s_max, collapse(&sm.q, &m, &sm.ranges)) {
-                return Route::Plain;
+                return None;
             }
         }
+        Some(sm)
+    }
+
+    fn route_at(&self, detail: u32) -> Route {
+        let Some(sm) = self.may_pass(detail) else { return Route::Plain };
         match self.raise_past(&sm, detail) {
             Ok(mesh) => Route::Past(Rc::new(mesh)),
-            Err(_why) => {
+            Err(why) => {
                 #[cfg(test)]
-                crate::ultra::WHY.with(|w| w.borrow_mut().push(_why));
-                Route::Plain
+                crate::ultra::WHY.with(|w| w.borrow_mut().push(why));
+                Route::Refused(why)
             }
         }
     }
@@ -591,11 +663,103 @@ impl Terrace {
         self.profile(detail).iter().map(|p| p.0[0]).fold(0.0f64, f64::max)
     }
 
-    /// The same raised form with its inset's parameter `p`.
+    /// The same raised form with its inset's parameter `p` (the same budget: what a refusal's
+    /// search builds is charged to the solid refused).
     fn with(&self, p: f64) -> Terrace {
         let depth = self.depth.with(p);
         let (start, steps) = depth.profile();
-        Terrace { rings: self.rings.clone(), start, steps, plane: self.plane, polygon: self.polygon, slab: self.slab, depth, search: self.search, past: self.past, floor: self.floor, routes: Default::default() }
+        Terrace { start, steps, depth, routes: Default::default(), ..self.clone() }
+    }
+
+    /// Why a raise past its events was refused, as the library's fault: the cause as a code,
+    /// its numbers, and where one is found, an inset that holds (built before it is named).
+    fn past_refusal(&self, why: Why, detail: u32) -> SolidFault {
+        let s_max = self.s_max(detail);
+        let param = self.depth.param().map_or("inset", |p| p.0);
+        let d = detail as f64;
+        // (Fractions of the middle, for an inset past it; the profile's deepest inset is the
+        // parameter times a constant, so a fraction of the inset is that of the parameter.)
+        let under_middle = |m: f64| [0.9, 0.7, 0.5].map(|f| f * m / s_max);
+        let ends;
+        let (code, mut values, tries): (&'static str, Vec<(&'static str, f64)>, &[f64]) = match why {
+            Why::Ends(middle) => {
+                ends = under_middle(middle);
+                ("past_middle", vec![("middle", middle)], &ends)
+            }
+            Why::FigureFloor(gap) => {
+                let mut v = vec![("gap", gap), ("floor", self.floor)];
+                // The figure's samples scale with it, so it keeps the floor at this detail from
+                // this size; and its samples draw nearer as the detail grows (FORMAE.md).
+                let size = self.plane.bounds.map_or(0.0, |(lo, hi)| (hi[0] - lo[0]).max(hi[1] - lo[1]));
+                v.push(("size", size));
+                v.push(("size_that_holds", size * self.floor / gap));
+                if let Some(k) = self.coarser_keeping_floor(detail) {
+                    v.push(("detail_that_holds", k as f64));
+                }
+                ("figure_under_floor", v, &[])
+            }
+            Why::Floor(gap) => ("under_floor", vec![("gap", gap), ("floor", self.floor)], &[0.75, 0.5, 0.25]),
+            Why::Work => ("work", vec![("budget", self.meter.budget() as f64), ("spent", self.meter.spent() as f64)], &[]),
+            Why::Bound => ("work", vec![("budget", self.meter.budget() as f64), ("spent", self.meter.spent() as f64), ("past_its_own_bounds", 1.0)], &[]),
+            Why::Cancelled => ("cancelled", vec![("spent", self.meter.spent() as f64)], &[]),
+            _ => ("not_sound", Vec::new(), &[0.75, 0.5, 0.25]),
+        };
+        values.push(("detail", d));
+        let holds = self.inset_that_holds(detail, tries);
+        SolidFault::PastRefused { inset: s_max, param, why: code, values, holds }
+    }
+
+    /// The first of the fractions `tries` of the asked parameter at which the same form is
+    /// built at `detail` (by either route), with its deepest inset: at most [`PAST_SEARCH`] plans,
+    /// charged to this solid's budget.
+    fn inset_that_holds(&self, detail: u32, tries: &[f64]) -> Option<(f64, f64)> {
+        let (_, asked) = self.depth.param()?;
+        // (A caller that limits a refusal's search to nothing gets no search here either.)
+        for &f in tries.iter().take(PAST_SEARCH.min(self.search) as usize) {
+            let p = asked * f;
+            if p < LEN_MIN {
+                break;
+            }
+            let t = self.with(p);
+            let built = match t.route(detail) {
+                Route::Past(_) => true,
+                Route::Refused(_) => false,
+                Route::Plain => {
+                    let sm = sample(&t.rings, detail);
+                    miters(&sm.q, &sm.ranges).is_some_and(|m| t.raise(&sm, &m, detail).1.is_none())
+                }
+            };
+            if built {
+                return Some((t.s_max(detail), p));
+            }
+            if matches!(t.kept(detail), Some(Route::Refused(Why::Work | Why::Cancelled))) {
+                break;
+            }
+        }
+        None
+    }
+
+    /// The greatest detail under `detail` at which the figure's own samples keep the floor, if
+    /// one does (a halving search on the samples alone: no plan).
+    fn coarser_keeping_floor(&self, detail: u32) -> Option<u32> {
+        let keeps = |k: u32| {
+            let sm = sample(&self.rings, k);
+            let flat: Vec<crate::maths::P3> = sm.q.iter().map(|p| [p[0], 0.0, p[1]]).collect();
+            crate::ultra::least_gap(&flat, self.floor).is_none()
+        };
+        let (mut lo, mut hi) = (crate::DETAIL_MIN, detail);
+        if !keeps(lo) {
+            return None;
+        }
+        while hi - lo > 1 {
+            let mid = lo + (hi - lo) / 2;
+            if keeps(mid) {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        Some(lo)
     }
 
     /// The deepest inset that holds at `detail`, and the parameter's value that gives it: the
@@ -612,11 +776,10 @@ impl Terrace {
         if self.search == 0 {
             return None;
         }
-        // (Held by either route: past its events, or plainly.)
-        let holds = |p: f64| {
-            let t = self.with(p);
-            matches!(t.route(detail), Route::Past(_)) || t.raise(sm, m, detail).1.is_none()
-        };
+        // (Held by the plain raise: this refusal is the plain raise's, made where no raise past
+        // its events was planned, and a value at which the plain raise holds is built by it. A
+        // plan past events at each halving cost 41 plans: review of 2026-11-24, finding 1.)
+        let holds = |p: f64| self.with(p).raise(sm, m, detail).1.is_none();
         let mut lo = LEN_MIN;
         if !(lo < asked && holds(lo)) {
             return None;
@@ -787,14 +950,19 @@ impl Terrace {
                 series: p.series,
             };
         }
-        // Past its events the closed forms of an inset polygon's area no longer hold (said from
-        // the raise at the default detail: for a figure of straight sides, the same at every
-        // detail, its samples being its corners). Its bounds do: a raise past its events stands
-        // from the ground to its top or is not made.
-        if let Route::Past(_) = self.route(crate::DETAIL_DEFAULT) {
+        // Only a polygon's raise has closed forms (curved figures' measures are as built).
+        if !self.polygon {
             return Measures { bounds, ..Measures::default() };
         }
-        if !self.polygon {
+        // Past its events the closed forms of an inset polygon's area no longer hold. Whether a
+        // polygon's raise passes an event is the same at every detail (its samples are its
+        // corners, and its profile's deepest inset is exact at every detail), so it is told from
+        // the plain raise's own test of that inset, with no plan: where that fails, the raise is
+        // past its events at every detail it is built at, or refused. Its bounds still hold: a
+        // raise past its events stands from the ground to its top or is not made. (Review of
+        // 2026-11-24, finding 4: told from a plan at the default detail, which failed there and
+        // held at another, 33 values were said for builds past their events, some negative.)
+        if self.past && self.may_pass(crate::DETAIL_MIN).is_some() {
             return Measures { bounds, ..Measures::default() };
         }
         let (Some(a), Some(pp)) = (p.size, p.boundary) else { return Measures { bounds, ..Measures::default() } };
@@ -806,10 +974,13 @@ impl Terrace {
             (Some(l), Some(ls)) => Some(area_at(self.start[0]) + area_at(top[0]) + pp * l - 2.0 * k * ls),
             _ => None,
         };
-        Measures { size: Some(volume), boundary, centroid: None, bounds, series: None }
+        // (A volume or an area is never negative: one that is says the formula does not hold.)
+        Measures { size: Some(volume).filter(|v| *v > 0.0), boundary: boundary.filter(|b| *b > 0.0), centroid: None, bounds, series: None }
     }
 
     fn error_at(&self, detail: u32) -> Option<f64> {
+        // (A raise past its events kept, or one that may pass them: a plan, whose error is its
+        // build's. The modeller asks for a detail it builds, whose plan is kept.)
         if let (true, Route::Past(mesh)) = (self.polygon, self.route(detail)) {
             return Some(mesh.chord_error);
         }
@@ -1059,7 +1230,7 @@ fn terrace(figure: &Spec, operator: &'static str, rings: Vec<Vec<Seg>>, plane: M
     let polygon = polygon(&rings);
     let (start, steps) = depth.profile();
     let slab = matches!(depth, Depth::Slab { .. });
-    Solid::new(operator, figure.form.name, Rc::new(Terrace { rings, start, steps, plane, polygon, slab, depth, search: SEARCH_BUILDS, past: true, floor: 0.0, routes: Default::default() }))
+    Solid::new(operator, figure.form.name, Rc::new(Terrace { rings, start, steps, plane, polygon, slab, depth, search: SEARCH_BUILDS, past: true, floor: 0.0, meter: Rc::new(Meter::new(PAST_WORK, None)), routes: Default::default() }))
 }
 
 /// The figure with straight sides `thickness` metres tall (holes go through it: a slab of an

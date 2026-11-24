@@ -21,9 +21,10 @@
 //!
 //! Events within a hundred-thousandth of the solid's size of a level of the profile happen at it,
 //! corners within five millionths of it at an event are one, and at a level a piece shorter than
-//! that closes there; so a symmetric figure's simultaneous events make one node and no edge under
-//! the floor. A caller that keeps its points farther apart says so
-//! ([`crate::ops::Solid::with_floor`]), and each of these is at least that.
+//! that closes there; so a symmetric figure's simultaneous events make one node. A caller's floor
+//! ([`crate::ops::Solid::with_floor`]) changes none of this: it takes the figure's features
+//! finer than it out first ([`simplified`]) and is the distance under which points joined by
+//! an edge are made one after the events ([`keep_apart`]).
 //!
 //! **The mesh.** The skeleton is lifted by the profile: a point of the figure at inset `s` stands
 //! at the profile's height for `s`. Each edge's face of the skeleton between two of the profile's
@@ -37,14 +38,14 @@
 //! counter-clockwise in plan past rounding, and the mesh is closed (every edge used once each
 //! way, [`Mesh::validate`]): the triangles of a band between two insets then tile the region
 //! between its two wavefronts once (`cap`'s argument), so the top is a graph over the figure and
-//! does not cross itself, as the plain raise's is. What does not pass is not built: the plain
-//! raise's refusal stands ([`crate::raise`], `inset_too_deep`).
+//! does not cross itself, as the plain raise's is. What does not pass is not built: it is refused
+//! with its cause ([`Why`]).
 //!
 //! **Its count** is its plan's: the skeleton and the mesh are worked out once at a detail and
 //! kept, so [`Make::count`](crate::solid::Make) is exact. A raise whose plain count is over the
-//! ceiling is refused by it before any of this. The work is bounded: at most [`MAX_CANDIDATES`]
-//! pairs of an inward corner and a line it could meet, and a number of events linear in the
-//! corners.
+//! ceiling is refused by it before any of this; its points and faces are held to the ceiling, and
+//! to [`most_points`] (said before any plan), before any face is cut. Its work is charged as it
+//! runs to the solid's [`Meter`]: a budget the caller gives, and a cancel it is asked.
 //!
 //! Deterministic: only IEEE operations, square roots and the crate's own trigonometry; every
 //! choice is ordered by inset, then by index.
@@ -55,11 +56,13 @@ use crate::maths::*;
 use crate::mesh::{Face, Mesh, Surface};
 use crate::outline::EDGE_FLOOR;
 use crate::raise::{step_name, Sampled, Step, Terrace};
+use std::cell::Cell;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BinaryHeap};
+use std::rc::Rc;
 
 /// The most pairs of an inward corner and a line it could meet that a plan keeps: past it the
-/// raise is not made (the plain raise's refusal stands).
+/// raise is refused for its work.
 pub(crate) const MAX_CANDIDATES: usize = 1 << 20;
 
 #[cfg(test)]
@@ -79,8 +82,18 @@ const MAX_LOOP: usize = 4096;
 /// Why a raise past its events was not made.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Why {
-    /// Over the bound of work.
+    /// Its work would pass the budget it was given ([`Meter`]).
     Work,
+    /// Its caller cancelled it ([`Meter`]).
+    Cancelled,
+    /// Past a bound of its own on what a plan makes, whatever its budget: more pairs of an inward
+    /// corner and a line than [`MAX_CANDIDATES`], more corners than eight times the outline's, a
+    /// face of more than 4,096 points, or more points than [`most_points`] said before it was
+    /// planned (that bound is what a caller counts on).
+    Bound,
+    /// Its points are over the ceiling ([`crate::MAX_POINTS`]): its exact points and faces, known
+    /// before any face was cut.
+    Over(u64, u64),
     /// A corner between two lines that turn straight back (no miter), in a ring not ending.
     Miter,
     /// A face's edges do not close into loops.
@@ -92,13 +105,75 @@ pub(crate) enum Why {
     /// The mesh is not well made.
     Mesh,
     /// Every region ends before the profile's last inset (or, cut both ways, before its first):
-    /// the solid would not stand where it was asked to, top or bottom.
-    Ends,
+    /// the solid would not stand where it was asked to, top or bottom. The inset at which the
+    /// last part of the figure ended: its middle at this detail.
+    Ends(f64),
+    /// Two points of the mesh nearer than a caller's floor, this far apart.
+    Floor(f64),
+    /// Two points of the sampled figure itself nearer than a caller's floor, this far apart: no
+    /// raise of it keeps the floor at this detail.
+    FigureFloor(f64),
+}
+
+impl Why {
+    /// Whether the same plan at other tolerances could do otherwise (a check that rounding may
+    /// decide), or not (the work, the ceiling, the figure, an inset past the middle).
+    fn final_at_any_tolerance(self) -> bool {
+        matches!(self, Why::Work | Why::Cancelled | Why::Bound | Why::Over(..) | Why::Ends(_) | Why::FigureFloor(_))
+    }
+}
+
+/// How many steps of a plan pass between two asks of its caller whether it was cancelled.
+const POLL: u64 = 1 << 16;
+
+/// What a raise past its events may spend and has spent, in **steps**: one step is one pass of
+/// an inner loop of the plan (a line looked at for a corner's meeting, a corner looked at in a
+/// level's rings, a point of a face looked at while it is cut, ...), each a few nanoseconds of a
+/// reference core. Every loop of the plan that can run more than linearly in its input is
+/// charged here as it runs, so a plan stops (refused as [`Why::Work`]) when its budget is spent,
+/// and asks its caller whether it was cancelled every [`POLL`] steps. Shared by a solid and the
+/// solids its refusal builds to name an inset that holds, so that all of it is one budget.
+pub(crate) struct Meter {
+    budget: u64,
+    spent: Cell<u64>,
+    poll: Cell<u64>,
+    cancel: Option<Rc<dyn Fn() -> bool>>,
+}
+
+impl Meter {
+    pub(crate) fn new(budget: u64, cancel: Option<Rc<dyn Fn() -> bool>>) -> Meter {
+        Meter { budget, spent: Cell::new(0), poll: Cell::new(POLL), cancel }
+    }
+    /// Spends `n` steps: an error once the budget is passed or the caller has cancelled.
+    pub(crate) fn spend(&self, n: u64) -> Result<(), Why> {
+        // (Most charges are made before the work they stand for: one that would pass the budget
+        // is refused before that work, and not counted as spent.)
+        let s = self.spent.get().saturating_add(n);
+        if s > self.budget {
+            return Err(Why::Work);
+        }
+        self.spent.set(s);
+        if s >= self.poll.get() {
+            self.poll.set(s.saturating_add(POLL));
+            if self.cancel.as_ref().is_some_and(|c| c()) {
+                return Err(Why::Cancelled);
+            }
+        }
+        Ok(())
+    }
+    pub(crate) fn spent(&self) -> u64 {
+        self.spent.get()
+    }
+    pub(crate) fn budget(&self) -> u64 {
+        self.budget
+    }
 }
 
 /// A line of the outline: `n · p = c + t` at inset `t` (`n` the inward unit normal, `u` the
 /// direction), and the sample it is the edge of (or the corner it is a round join at).
 struct Line {
+    /// Whether it is a round join's line (of the corner `sample`), not an edge of the outline.
+    join: bool,
     n: Pt,
     c: f64,
     u: Pt,
@@ -195,7 +270,8 @@ fn miter(u0: Pt, u1: Pt) -> Option<Pt> {
 }
 
 /// The wavefront and everything it met.
-struct Wave {
+struct Wave<'m> {
+    meter: &'m Meter,
     lines: Vec<Line>,
     verts: Vec<Vert>,
     nodes: Vec<Node>,
@@ -220,7 +296,7 @@ struct Wave {
     stretch: f64,
 }
 
-impl Wave {
+impl Wave<'_> {
     fn pos(&self, v: usize, t: f64) -> Pt {
         let x = &self.verts[v];
         [x.p0[0] + (t - x.t0) * x.m[0], x.p0[1] + (t - x.t0) * x.m[1]]
@@ -275,6 +351,7 @@ impl Wave {
             return Ok(());
         }
         let p = self.pos(v, now);
+        self.meter.spend(self.lines.len() as u64)?;
         let mut c = Vec::new();
         for (e, ln) in self.lines.iter().enumerate() {
             if e == x.l || e == x.r {
@@ -303,7 +380,7 @@ impl Wave {
         }
         self.cand_total += c.len();
         if self.cand_total > MAX_CANDIDATES {
-            return Err(Why::Work);
+            return Err(Why::Bound);
         }
         c.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
         if let Some(&(t, e)) = c.first() {
@@ -460,6 +537,7 @@ impl Wave {
         let p = self.pos(v, t);
         let u = self.lines[e].u;
         let xp = dot(p, u);
+        self.meter.spend(self.by_line[e].len() as u64 + 1)?;
         let mut found = None;
         for i in 0..self.by_line[e].len() {
             let a = self.by_line[e][i];
@@ -502,6 +580,25 @@ impl Wave {
         Ok(())
     }
 
+    /// The outline's corner whose round join `v` is a corner of (a line of it on either side).
+    fn join_of(&self, v: usize) -> Option<usize> {
+        let (l, r) = (&self.lines[self.verts[v].l], &self.lines[self.verts[v].r]);
+        if l.join {
+            Some(l.sample)
+        } else if r.join {
+            Some(r.sample)
+        } else {
+            None
+        }
+    }
+
+    /// Whether two corners are corners of one round join: born with it at the outline, or made
+    /// since by an event between its own lines (review of 2026-11-24: at a heart's notch, corners
+    /// of the join remade at an inset of microns stood 6 µm apart at a level, unwelded).
+    fn join_mates(&self, a: usize, b: usize) -> bool {
+        self.join_of(a).is_some() && self.join_of(a) == self.join_of(b)
+    }
+
     /// Where corner `v` stands at inset `s` (its birth node's place if it was born then).
     fn at(&self, v: usize, s: f64) -> Pt {
         let b = self.verts[v].birth;
@@ -517,12 +614,13 @@ impl Wave {
     /// run's first is that first corner's point (at a shallow inset they stand microns apart,
     /// nearer than a modeller keeps two points). A run that reaches round to the ring's first
     /// corner joins its run.
-    fn welds(&self, rings: &[Vec<usize>], s: f64, weld: f64) -> BTreeMap<usize, usize> {
+    fn welds(&self, rings: &[Vec<usize>], s: f64, weld: f64) -> Result<BTreeMap<usize, usize>, Why> {
+        self.meter.spend(2 * rings.iter().map(|r| r.len() as u64).sum::<u64>())?;
         let mut map = BTreeMap::new();
         for ring in rings {
             // Runs of corners, each run born at one corner of the outline and each corner within
             // `weld` of the run's first.
-            let sibling = |a: usize, b: usize| self.verts[a].birth == self.verts[b].birth && self.nodes[self.verts[a].birth].t == 0.0 && dist(self.at(a, s), self.at(b, s)) < weld;
+            let sibling = |a: usize, b: usize| self.join_mates(a, b) && dist(self.at(a, s), self.at(b, s)) < weld;
             let mut runs: Vec<Vec<usize>> = vec![vec![ring[0]]];
             for &v in &ring[1..] {
                 let run = runs.last_mut().expect("one run");
@@ -551,22 +649,24 @@ impl Wave {
                 }
             }
         }
-        map
+        Ok(map)
     }
 
-    /// At a level `s`: every piece shorter than `near` closes there (an edge about to close just
-    /// after a level would leave two of the level's points nearer than a modeller keeps), but a
-    /// round join's own corners, which are welded instead.
-    fn close_short(&mut self, s: f64) -> Result<(), Why> {
+    /// At a level `s`: every piece shorter than `near` (the event tolerance, or a caller's floor)
+    /// closes there (an edge about to close just after a level would leave two of the level's
+    /// points nearer than a modeller keeps), but a round join's own corners, which are welded
+    /// instead.
+    fn close_short(&mut self, s: f64, near: f64) -> Result<(), Why> {
         loop {
+            self.meter.spend(self.verts.len() as u64)?;
             let mut found = None;
             for v in 0..self.verts.len() {
                 if !self.alive(v) {
                     continue;
                 }
                 let b = self.verts[v].next;
-                let siblings = self.verts[v].birth == self.verts[b].birth && self.nodes[self.verts[v].birth].t == 0.0;
-                if b != v && !siblings && dist(self.at(v, s), self.at(b, s)) < self.near {
+                let siblings = self.join_mates(v, b);
+                if b != v && !siblings && dist(self.at(v, s), self.at(b, s)) < near {
                     found = Some((v, b));
                     break;
                 }
@@ -577,7 +677,8 @@ impl Wave {
     }
 
     /// The rings of live corners, each from its least index, in order of it.
-    fn rings(&self) -> Vec<Vec<usize>> {
+    fn rings(&self) -> Result<Vec<Vec<usize>>, Why> {
+        self.meter.spend(self.verts.len() as u64)?;
         let mut seen = vec![false; self.verts.len()];
         let mut out = Vec::new();
         for s in 0..self.verts.len() {
@@ -596,7 +697,7 @@ impl Wave {
             }
             out.push(ring);
         }
-        out
+        Ok(out)
     }
 }
 
@@ -628,13 +729,15 @@ fn in_tri(x: Pt, a: Pt, b: Pt, c: Pt) -> bool {
 /// A counter-clockwise simple polygon (points by index) cut into triangles that each turn
 /// counter-clockwise past rounding: each time the ear whose least height over its longest side
 /// is greatest.
-fn ears(pts: &[Pt], mut ring: Vec<u32>) -> Result<Vec<[u32; 3]>, Why> {
+fn ears(pts: &[Pt], mut ring: Vec<u32>, meter: &Meter) -> Result<Vec<[u32; 3]>, Why> {
     if ring.len() > MAX_LOOP {
-        return Err(Why::Work);
+        return Err(Why::Bound);
     }
     let mut out = Vec::with_capacity(ring.len().saturating_sub(2));
     while ring.len() > 3 {
         let m = ring.len();
+        // (Each corner looked at, and each point looked at for it.)
+        meter.spend((m * m) as u64)?;
         let mut best: Option<(f64, usize)> = None;
         for i in 0..m {
             let (a, b, c) = (ring[(i + m - 1) % m], ring[i], ring[(i + 1) % m]);
@@ -669,7 +772,9 @@ fn ears(pts: &[Pt], mut ring: Vec<u32>) -> Result<Vec<[u32; 3]>, Why> {
 ///
 /// An edge given both ways in one face is taken out first: it bounds nothing (a face of no area
 /// between them, as a round join's piece merged away before it grew leaves).
-fn loops(pts: &[Pt], mut edges: Vec<(u32, u32)>) -> Result<Vec<Vec<u32>>, Why> {
+fn loops(pts: &[Pt], mut edges: Vec<(u32, u32)>, meter: &Meter) -> Result<Vec<Vec<u32>>, Why> {
+    // (Sorted, searched once an edge, and each point's ways on looked at once each.)
+    meter.spend(4 * edges.len() as u64 * (1 + u64::from(usize::BITS - edges.len().leading_zeros())))?;
     edges.sort_unstable();
     edges.dedup();
     let both: Vec<bool> = edges.iter().map(|&(a, b)| edges.binary_search(&(b, a)).is_ok()).collect();
@@ -724,28 +829,161 @@ fn loops(pts: &[Pt], mut edges: Vec<(u32, u32)>) -> Result<Vec<Vec<u32>>, Why> {
     Ok(out)
 }
 
+/// The most points a raise past its events may have at a detail, before it is planned: from the
+/// figure's samples `n` (and `h` holes), its corners `c` with their round joins' corners, and the
+/// profile's `levels` points. A straight skeleton of a figure of `c` corners and `h` holes has at
+/// most `c − 2 + 2h` events, each of which makes at most two corners and two nodes, and at most
+/// `c + 2h` of them split a ring (one more corner each), so no level has more than `2c + 4h`
+/// corners and no more than `n + 4c + 8h` nodes are made. With twice that for what the
+/// tolerances' cascades add: `levels · (4c + 8h + 16)` points at the levels and six times
+/// `n + 8c + 16h + 32` for the nodes (a node stands in a band, or at a level, and a profile
+/// reaches each inset at most three times: a bevel cut both ways, its wall between). A star of a
+/// hundred points bevelled round both ways passed the bound of half this.
+/// A plan is held to it ([`Why::Bound`]), so a caller may count on it with no plan made.
+pub(crate) fn most_points(sm: &Sampled, levels: u64, detail: u32) -> u64 {
+    let step = TAU / detail as f64;
+    let mut c = 0u64;
+    for r in &sm.ranges {
+        let n = r.len();
+        let at = |i: usize| sm.q[r.start + (i % n)];
+        for i in 0..n {
+            let (u0, u1) = (unit(sub(at(i), at(i + n - 1))), unit(sub(at(i + 1), at(i))));
+            let phi = atan2(cross(u0, u1), dot(u0, u1));
+            c += if phi < 0.0 && -phi > step { ceil(-phi / step) as u64 } else { 1 };
+        }
+    }
+    let (n, h) = (sm.q.len() as u64, sm.ranges.len().saturating_sub(1) as u64);
+    levels.saturating_mul(4 * c + 8 * h + 16).saturating_add(6 * (n + 8 * c + 16 * h + 32))
+}
+
+fn unit(d: Pt) -> Pt {
+    let l = len(d);
+    [d[0] / l, d[1] / l]
+}
+
+/// The sampled figure with its features finer than `fl` taken out, for a raise under a caller's
+/// floor: in each ring, a sample whose two neighbours stand within `2 fl` of each other goes (the
+/// tip of a needle or a cusp: a heart's point and notch, whose curve's samples bunch as its speed
+/// falls to nothing there), and two neighbours within `fl` of each other become one at their
+/// middle; again until none is left, a ring keeping at least three. What moved is added to the
+/// chord error (the farthest a sample that went stood from the edge that replaced it). At most
+/// a quadratic number of looks in a ring's samples, each pass linear.
+fn simplified(sm: &Sampled, fl: f64) -> (Sampled, u64) {
+    let (mut q, mut ranges, mut curved, mut piece, mut err) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), sm.err);
+    let mut work = 0u64;
+    for r in &sm.ranges {
+        let mut ring: Vec<usize> = r.clone().collect();
+        let mut pos: Vec<Pt> = ring.iter().map(|&i| sm.q[i]).collect();
+        // (Passes over the ring, each linear, at most `PASSES`: a sample goes in place, and the
+        // look goes on from the one before it.)
+        for _ in 0..PASSES {
+            let mut changed = false;
+            let mut i = 0;
+            while i < ring.len() && ring.len() > 3 {
+                let n = ring.len();
+                work += 1;
+                let (a, b) = (pos[(i + n - 1) % n], pos[(i + 1) % n]);
+                if dist(a, b) < 2.0 * fl {
+                    err = err.max(seg_dist(pos[i], a, b));
+                    ring.remove(i);
+                    pos.remove(i);
+                    work += n as u64;
+                    changed = true;
+                    i = i.saturating_sub(1);
+                    continue;
+                }
+                let j = (i + 1) % n;
+                if dist(pos[i], pos[j]) < fl {
+                    let mid = [0.5 * (pos[i][0] + pos[j][0]), 0.5 * (pos[i][1] + pos[j][1])];
+                    err = err.max(0.5 * dist(pos[i], pos[j]));
+                    pos[i] = mid;
+                    ring.remove(j);
+                    pos.remove(j);
+                    work += n as u64;
+                    changed = true;
+                    continue;
+                }
+                i += 1;
+            }
+            if !changed {
+                break;
+            }
+        }
+        let from = q.len();
+        for (k, &i) in ring.iter().enumerate() {
+            q.push(pos[k]);
+            curved.push(sm.curved[i]);
+            piece.push(sm.piece[i]);
+        }
+        ranges.push(from..q.len());
+    }
+    (Sampled { q, ranges, curved, piece, err }, work)
+}
+
+/// The most passes [`simplified`] makes over a ring.
+const PASSES: usize = 8;
+
+/// The distance from `p` to the segment `a b`.
+fn seg_dist(p: Pt, a: Pt, b: Pt) -> f64 {
+    let ab = sub(b, a);
+    let l2 = dot(ab, ab);
+    let t = if l2 > 0.0 { (dot(sub(p, a), ab) / l2).clamp(0.0, 1.0) } else { 0.0 };
+    dist(p, [a[0] + t * ab[0], a[1] + t * ab[1]])
+}
+
+/// The steps an outline's check costs ([`crate::Outline::validate`]: a tree of boxes, near
+/// `n log n`, and each hole looked for in the outer ring).
+fn validate_cost(points: u64, rings: u64) -> u64 {
+    4 * points * (1 + u64::from(u64::BITS - points.leading_zeros())) + rings * points
+}
+
 impl Terrace {
     /// The raise past its events at `detail` from the sampled figure: a well-made mesh, or why
-    /// not (the module's documentation).
+    /// not (the module's documentation). Every step of it is charged to the solid's [`Meter`].
     pub(crate) fn raise_past(&self, sm: &Sampled, detail: u32) -> Result<Mesh, Why> {
+        let meter = &*self.meter;
+        meter.spend(16 * sm.q.len() as u64)?;
+        // Under a caller's floor, the figure's own features finer than it go first: a point
+        // whose neighbours stand within two floors of each other (the tip of a cusp, a heart's
+        // point and notch, where the samples bunch) and samples within a floor of each other
+        // (`simplified`). What is left must keep the floor: else no raise of it can.
+        let simple;
+        let sm = if self.floor > 0.0 {
+            let (s, work) = simplified(sm, self.floor);
+            meter.spend(work)?;
+            simple = s;
+            &simple
+        } else {
+            sm
+        };
+        let flat: Vec<P3> = sm.q.iter().map(|p| [p[0], 0.0, p[1]]).collect();
+        if self.floor > 0.0 {
+            let outline = crate::Outline { rings: sm.ranges.iter().map(|r| sm.q[r.clone()].to_vec()).collect(), chord_error: 0.0 };
+            if let Some(g) = least_gap(&flat, self.floor) {
+                return Err(Why::FigureFloor(g));
+            }
+            if outline.validate().is_err() {
+                return Err(Why::FigureFloor(0.0));
+            }
+        }
         // Its tolerances, then four and sixteen times them (where two events fall so near that
         // which comes first is rounding's to say, a coarser merge makes them one), then a tenth
-        // and a hundredth of them (where a merge moved a node across a face beside it), never
-        // under a caller's floor. Each try is checked whole; the first that passes is the build
-        // (the same one every time).
+        // and a hundredth of them (where a merge moved a node across a face beside it). Each try
+        // is checked whole; the first that passes is the build (the same one every time).
         let mut why = Why::Work;
         for scale in [1.0, 4.0, 16.0, 0.1, 0.01] {
-            match self.raise_past_at(sm, detail, scale) {
+            let r = self.raise_past_at(sm, &flat, detail, scale);
+            match r {
                 Ok(m) => return Ok(m),
-                // (Work and an inset past the middle are the same at any tolerance.)
-                Err(w @ (Why::Work | Why::Ends)) => return Err(w),
+                Err(w) if w.final_at_any_tolerance() => return Err(w),
                 Err(w) => why = w,
             }
         }
         Err(why)
     }
 
-    fn raise_past_at(&self, sm: &Sampled, detail: u32, scale: f64) -> Result<Mesh, Why> {
+    fn raise_past_at(&self, sm: &Sampled, flat: &[P3], detail: u32, scale: f64) -> Result<Mesh, Why> {
+        let meter = &*self.meter;
         let mut prof = self.profile(detail);
         let mut levels: Vec<f64> = prof.iter().map(|p| p.0[0]).collect();
         levels.sort_by(f64::total_cmp);
@@ -768,15 +1006,23 @@ impl Terrace {
         }
         let diag = (dist(lo, hi) * dist(lo, hi) + y_top * y_top).sqrt();
         let tau = 100.0 * EDGE_FLOOR * diag;
-        // (A caller's floor raises each: a modeller keeps no two points within 20 µm.)
-        // (A coarser try scales a caller's floor too; a finer one never goes under it.)
-        let tol = |rel: f64| if scale >= 1.0 { rel.max(self.floor) * scale } else { (rel * scale).max(self.floor) };
-        let weld = tol(WELD * diag);
-        // Events this near a level of the profile happen at it: a node a hair past a level stood
-        // microns from that level's corners, under a modeller's floor.
-        let snap = tol(0.1 * WELD * diag);
-        let near = tol(0.05 * WELD * diag);
+        // The tolerances of the events (scaled by the try). A caller's floor changes no event: a
+        // round join's own corners within it share a point, and the rest is the mesh's, made
+        // after the events ([`keep_apart`]). (Where the floor moved the events, as it first did,
+        // an event a floor before a level was made at the level, its corners stood where they
+        // would have been a floor earlier, and the faces beside it folded: a heart built or was
+        // refused by turns as its inset grew. Review of 2026-11-24, finding 2.)
+        let base_snap = 0.1 * WELD * diag * scale;
+        let near = 0.05 * WELD * diag * scale;
+        // (A round join's own corners are welded at the same distance at every try: a finer try
+        // left a notch's join at a pillow's shallow levels as corners 6 µm apart.)
+        let weld = (WELD * diag).max(self.floor) * scale.max(1.0);
+        let level_near = near;
+        let nl = levels.len();
+        let before = |i: usize| if i == 0 { 0.0 } else { base_snap };
+        let after = |_: usize| base_snap;
         let mut w = Wave {
+            meter,
             lines: Vec::new(),
             verts: Vec::new(),
             nodes: Vec::new(),
@@ -789,7 +1035,7 @@ impl Terrace {
             seq: 0,
             tau,
             near,
-            limit: s_max + snap,
+            limit: s_max + after(nl - 1),
             lo: [lo[0] - tau, lo[1] - tau],
             hi: [hi[0] + tau, hi[1] + tau],
             stretch: 1.0,
@@ -804,10 +1050,9 @@ impl Terrace {
             let first_line = w.lines.len();
             for i in 0..n {
                 let d = sub(at(i + 1), at(i));
-                let l = len(d);
-                let u = [d[0] / l, d[1] / l];
+                let u = unit(d);
                 let nn = [-u[1], u[0]];
-                w.lines.push(Line { n: nn, c: dot(nn, at(i)), u, sample: r.start + i });
+                w.lines.push(Line { join: false, n: nn, c: dot(nn, at(i)), u, sample: r.start + i });
             }
             firsts.push(first_line);
         }
@@ -828,7 +1073,7 @@ impl Terrace {
                     for j in 1..k {
                         let u = rotate(u0, phi * j as f64 / k as f64);
                         let nn = [-u[1], u[0]];
-                        w.lines.push(Line { n: nn, c: dot(nn, q), u, sample: r.start + i });
+                        w.lines.push(Line { join: true, n: nn, c: dot(nn, q), u, sample: r.start + i });
                         chain.push(w.lines.len() - 1);
                     }
                 }
@@ -860,41 +1105,91 @@ impl Terrace {
         let most_verts = 8 * (first_verts + w.lines.len()) + 64;
         let mut now = 0.0f64;
         let mut snaps: Vec<Vec<Vec<usize>>> = Vec::new();
-        for &s in &levels {
+        for (i, &s) in levels.iter().enumerate() {
             if s > 0.0 {
                 while let Some(ev) = w.heap.peek() {
-                    if ev.t > s + snap {
+                    if ev.t > s + after(i) {
                         break;
                     }
                     let ev = w.heap.pop().expect("peeked");
-                    let mut t = if ev.t >= s - snap { s } else { ev.t };
+                    meter.spend(1 + u64::from(usize::BITS - w.heap.len().leading_zeros()))?;
+                    let mut t = if ev.t >= s - before(i) { s } else { ev.t };
                     t = t.max(now);
                     now = t;
                     if w.verts.len() > most_verts {
-                        return Err(Why::Work);
+                        return Err(Why::Bound);
                     }
                     match ev.kind {
                         EDGE => w.close(ev.a, ev.b, t)?,
                         _ => w.meet(ev.a, ev.b, t)?,
                     }
                 }
+                w.close_short(s, level_near)?;
             }
-            if s > 0.0 {
-                w.close_short(s)?;
-            }
-            let rings = w.rings();
+            let rings = w.rings()?;
+            let corners_now: u64 = rings.iter().map(|r| r.len() as u64).sum();
+            meter.spend(validate_cost(corners_now, rings.len() as u64))?;
             if !sound(&w, &rings, s) {
                 return Err(Why::Mesh);
             }
             snaps.push(rings);
         }
-        let welds: Vec<BTreeMap<usize, usize>> = snaps.iter().zip(&levels).map(|(rings, &s)| w.welds(rings, s, weld)).collect();
-        self.mesh_of(&w, sm, &prof, &levels, &snaps, &welds, detail, join_turn)
+        // It stands where it was asked to, on the first level's inset and up to the last's: or
+        // every part of the figure ended first (an inset past its middle, which is where the
+        // last part ended).
+        let snap_of = |k: usize| levels.partition_point(|&x| x < prof[k].0[0]);
+        let last = prof.len() - 1;
+        // (A part that ends at the last inset itself stands there as a ridge: built.)
+        if snaps[snap_of(0)].is_empty() || snaps[snap_of(last)].is_empty() {
+            let middle = w.nodes.iter().map(|n| n.t).fold(0.0f64, f64::max);
+            let reach = |k: usize| prof[k].0[0] - before(levels.partition_point(|&x| x < prof[k].0[0]));
+            if (snaps[snap_of(0)].is_empty() && middle < reach(0)) || (snaps[snap_of(last)].is_empty() && middle < reach(last)) {
+                return Err(Why::Ends(middle));
+            }
+        }
+        let mut welds = Vec::with_capacity(snaps.len());
+        for (rings, &s) in snaps.iter().zip(&levels) {
+            welds.push(w.welds(rings, s, weld)?);
+        }
+        let most = most_points(sm, prof.len() as u64, detail);
+        let (mesh, dirs) = self.mesh_of(&w, sm, &prof, &levels, &snaps, &welds, detail, join_turn, most)?;
+        // No two points nearer than the merge distance the plan keeps (a twentieth of `WELD` of
+        // its size, or half the figure's own least gap where its samples are nearer than that),
+        // nor than a caller's floor: two points this near are one, made one after the events.
+        // (The merge after the events: a grid of the points, each face's edges, a second check of
+        // the mesh whole.)
+        let corners = mesh.faces.iter().map(|f| f.verts.len() as u64).sum::<u64>();
+        meter.spend(64 * mesh.points.len() as u64 + 4 * corners * (1 + u64::from(u64::BITS - corners.leading_zeros())))?;
+        let merge = 0.05 * WELD * diag;
+        let own = least_gap(flat, merge).map_or(merge, |g| 0.5 * g);
+        let keep = own.max(self.floor);
+        if self.floor > 0.0 {
+            // (Where two points nearer than the floor are joined by no short edge, or the merge
+            // turns a face, merging at twice and four times the floor joins them through their
+            // neighbours: each try checked whole, the first that passes kept.)
+            let genus = (self.rings.len() - 1) as u32;
+            let mut why = Why::Floor(0.0);
+            for k in [1.0, 2.0, 4.0] {
+                meter.spend(64 * mesh.points.len() as u64)?;
+                match keep_apart(mesh.clone(), &dirs, k * keep, true, genus) {
+                    Ok(m) => return Ok(m),
+                    Err(w) => why = if k == 1.0 { w } else { why },
+                }
+            }
+            Err(why)
+        } else {
+            // (With no caller's floor, a merge that fails its checks leaves the mesh as made,
+            // which passed them: well made, with the points it had.)
+            Ok(keep_apart(mesh.clone(), &dirs, keep, false, (self.rings.len() - 1) as u32).unwrap_or(mesh))
+        }
     }
 
-    /// The mesh of the skeleton lifted by the profile.
+    /// The mesh of the skeleton lifted by the profile, in two passes: first every point, the
+    /// walls and the faces' loops (so its points and faces are known, and held to `most` and to
+    /// the ceiling, before any face is cut), then the faces cut into triangles and the caps.
     #[allow(clippy::too_many_arguments, reason = "the plan's parts, each used once")]
-    fn mesh_of(&self, w: &Wave, sm: &Sampled, prof: &[(Pt, bool)], levels: &[f64], snaps: &[Vec<Vec<usize>>], welds: &[BTreeMap<usize, usize>], detail: u32, join_turn: f64) -> Result<Mesh, Why> {
+    fn mesh_of(&self, w: &Wave, sm: &Sampled, prof: &[(Pt, bool)], levels: &[f64], snaps: &[Vec<Vec<usize>>], welds: &[BTreeMap<usize, usize>], detail: u32, join_turn: f64, most: u64) -> Result<(Mesh, Vec<i8>), Why> {
+        let meter = w.meter;
         let snap_of = |k: usize| levels.partition_point(|&x| x < prof[k].0[0]);
         let mut pts = Pts { keys: BTreeMap::new(), points: Vec::new(), flat: Vec::new(), welds: (0..prof.len()).map(|k| welds[snap_of(k)].clone()).collect() };
         let death_t = |v: usize| w.verts[v].death.map_or(f64::INFINITY, |n| w.nodes[n].t);
@@ -903,6 +1198,9 @@ impl Terrace {
         let last = prof.len() - 1;
         let mut prof_err = 0.0f64;
         let mut bands_round = false;
+        // The first pass: each band's faces as loops (with their surface and which way they
+        // face), the walls as faces.
+        let mut loops_of: Vec<(Vec<u32>, u32, bool)> = Vec::new();
         for j in 0..last {
             let (a, b) = (prof[j].0, prof[j + 1].0);
             let round = prof[j + 1].1;
@@ -936,6 +1234,7 @@ impl Terrace {
                 // A wall: a quad over each piece of each ring at this inset.
                 for ring in &snaps[snap_of(j)] {
                     let n = ring.len();
+                    meter.spend(4 * n as u64)?;
                     for i in 0..n {
                         let (v, nx) = (ring[i], ring[(i + 1) % n]);
                         let (p0, p1) = (pts.corner(w, prof, v, j), pts.corner(w, prof, nx, j));
@@ -962,6 +1261,7 @@ impl Terrace {
             let band = Band { j, kl, kh, tl: prof[kl].0[0], th: prof[kh].0[0], yl: prof[kl].0[1], yh: prof[kh].0[1] };
             let mut edges: BTreeMap<usize, Vec<(u32, u32)>> = BTreeMap::new();
             // Each corner's path through the band.
+            meter.spend(4 * (w.verts.len() + w.ends.len()) as u64)?;
             for v in 0..w.verts.len() {
                 let x = &w.verts[v];
                 let (t0, t1) = (w.nodes[x.birth].t, death_t(v));
@@ -1003,24 +1303,21 @@ impl Terrace {
                     }
                 }
             }
+            if pts.points.len() as u64 > most {
+                return Err(Why::Bound);
+            }
             for (line, es) in edges {
                 let surface = surface_of(&mut surfaces, line);
-                for ring in loops(&pts.flat, es)? {
+                for ring in loops(&pts.flat, es, meter)? {
                     if ring.len() < 3 {
                         return Err(Why::Chain);
                     }
-                    let poly: Vec<Pt> = ring.iter().map(|&i| pts.flat[i as usize]).collect();
-                    if area2(&poly) <= 0.0 {
-                        return Err(Why::Ear);
-                    }
-                    for t in ears(&pts.flat, ring)? {
-                        let verts = if rising { vec![t[0], t[1], t[2]] } else { vec![t[2], t[1], t[0]] };
-                        faces.push(Face { verts, surface, normals: None });
-                    }
+                    loops_of.push((ring, surface, rising));
                 }
             }
         }
         // The caps: the rings at the first level, facing down, and at the last, facing up.
+        let mut caps: Vec<(Vec<Vec<u32>>, u32, bool)> = Vec::new();
         for (k, surface, up) in [(0usize, 0u32, false), (last, 1u32, true)] {
             let mut rings: Vec<Vec<u32>> = Vec::new();
             for ring in &snaps[snap_of(k)] {
@@ -1036,30 +1333,66 @@ impl Terrace {
                 }
             }
             for region in regions(&pts.flat, rings)? {
-                if region.len() == 1 {
-                    let mut v = region[0].clone();
-                    if !up {
-                        v.reverse();
+                caps.push((region, surface, up));
+            }
+        }
+        // Its points and faces are known now: held to what was said before it was planned, and
+        // to the ceiling, before any face is cut.
+        let points = pts.points.len() as u64;
+        if points > most {
+            return Err(Why::Bound);
+        }
+        let mut face_count = faces.len() as u64 + loops_of.iter().map(|l| l.0.len() as u64 - 2).sum::<u64>();
+        for (region, _, _) in &caps {
+            face_count += if region.len() == 1 { 1 } else { cap::triangles_of(region.iter().map(|r| r.len() as u64).sum(), region.len() as u64) };
+        }
+        if points > crate::MAX_POINTS {
+            return Err(Why::Over(points, face_count));
+        }
+        // The second pass: each loop cut into triangles that turn counter-clockwise, the caps.
+        // (Each face's way in plan: 0 for a wall, ±1 for a band's triangle, ±2 for a cap's face,
+        // the sign counter-clockwise or clockwise: what is checked again when points are made one.)
+        let mut dirs: Vec<i8> = vec![0; faces.len()];
+        for (ring, surface, rising) in loops_of {
+            let poly: Vec<Pt> = ring.iter().map(|&i| pts.flat[i as usize]).collect();
+            if area2(&poly) <= 0.0 {
+                return Err(Why::Ear);
+            }
+            for t in ears(&pts.flat, ring, meter)? {
+                let verts = if rising { vec![t[0], t[1], t[2]] } else { vec![t[2], t[1], t[0]] };
+                faces.push(Face { verts, surface, normals: None });
+                dirs.push(if rising { 1 } else { -1 });
+            }
+        }
+        for (region, surface, up) in caps {
+            if region.len() == 1 {
+                let mut v = region[0].clone();
+                if !up {
+                    v.reverse();
+                }
+                faces.push(Face { verts: v, surface, normals: None });
+                dirs.push(if up { 2 } else { -2 });
+            } else {
+                // The cutter's points are the region's own, numbered from 0. (Its ears are
+                // charged as this module's are, before it runs: it cannot be stopped part way.)
+                let n: u64 = region.iter().map(|r| r.len() as u64).sum();
+                meter.spend(n.saturating_mul(n).saturating_mul(region.len() as u64))?;
+                let (mut local_pts, mut back, mut local) = (Vec::new(), Vec::new(), Vec::new());
+                for r in &region {
+                    let mut lr = Vec::new();
+                    for &i in r {
+                        lr.push(local_pts.len() as u32);
+                        local_pts.push(pts.flat[i as usize]);
+                        back.push(i);
                     }
-                    faces.push(Face { verts: v, surface, normals: None });
-                } else {
-                    // The cutter's points are the region's own, numbered from 0.
-                    let (mut local_pts, mut back, mut local) = (Vec::new(), Vec::new(), Vec::new());
-                    for r in &region {
-                        let mut lr = Vec::new();
-                        for &i in r {
-                            lr.push(local_pts.len() as u32);
-                            local_pts.push(pts.flat[i as usize]);
-                            back.push(i);
-                        }
-                        local.push(lr);
-                    }
-                    let tris = cap::cut(&local_pts, &local).map_err(|_| Why::Cap)?;
-                    for t in tris {
-                        let t = t.map(|i| back[i as usize]);
-                        let verts = if up { vec![t[0], t[1], t[2]] } else { vec![t[2], t[1], t[0]] };
-                        faces.push(Face { verts, surface, normals: None });
-                    }
+                    local.push(lr);
+                }
+                let tris = cap::cut(&local_pts, &local).map_err(|_| Why::Cap)?;
+                for t in tris {
+                    let t = t.map(|i| back[i as usize]);
+                    let verts = if up { vec![t[0], t[1], t[2]] } else { vec![t[2], t[1], t[0]] };
+                    faces.push(Face { verts, surface, normals: None });
+                    dirs.push(if up { 2 } else { -2 });
                 }
             }
         }
@@ -1075,16 +1408,18 @@ impl Terrace {
         }
         let s_max = *levels.last().unwrap_or(&0.0);
         let join = if join_turn > 0.0 { 1.0 / cos(0.5 * join_turn) - 1.0 } else { 0.0 };
-        let fig_err = if self.polygon { 0.0 } else { sm.err };
+        let fig_err = sm.err;
         let chord_error = fig_err + s_max * (sec + join) + if bands_round { prof_err * w.stretch } else { 0.0 };
         let mesh = Mesh { points: pts.points, faces, surfaces, chord_error };
         // It stands where it was asked to: on the first level's height and up to the top's.
         let (y0, y_top) = (prof[0].0[1], prof.iter().map(|p| p.0[1]).fold(f64::NEG_INFINITY, f64::max));
         if !mesh.bounds().is_some_and(|(lo, hi)| lo[1] == y0 && hi[1] == y_top) {
-            return Err(Why::Ends);
+            return Err(Why::Mesh);
         }
+        let n = mesh.faces.iter().map(|f| f.verts.len() as u64).sum::<u64>();
+        meter.spend(8 * n * (1 + u64::from(u64::BITS - n.leading_zeros())))?;
         mesh.validate((self.rings.len() - 1) as u32).map_err(|_| Why::Mesh)?;
-        Ok(mesh)
+        Ok((mesh, dirs))
     }
 }
 
@@ -1224,6 +1559,267 @@ fn sound(w: &Wave, rings: &[Vec<usize>], s: f64) -> bool {
         }
     }
     true
+}
+
+/// The mesh with no two points nearer than `keep`: each group of points joined by edges shorter
+/// than `keep` is made one point (a point of a wall or a cap where the group has one, so those
+/// stay flat; else the least numbered), the faces that lose their area go, and what is left is
+/// checked again whole: every band triangle and cap face still turns its way in plan (`dirs`,
+/// from [`Terrace::mesh_of`]), the mesh is well made, and no two points are nearer than `keep`.
+/// Under a caller's floor (`strict`), two points nearer than `keep` with no short edge between
+/// them are refused as [`Why::Floor`] with the least gap; with none, they are kept (two sides of
+/// a needle, as the figure's own samples there are: no edge joins them to be made one). A mesh
+/// that fails a check is refused as [`Why::Floor`]. (Review of 2026-11-24, findings 2 and 6:
+/// the floor applied after the events, not to them; and points a hundredth of the merge distance
+/// apart, at a heart's point, that no event had merged.) The chord error grows by `keep` where a
+/// point moved.
+fn keep_apart(mesh: Mesh, dirs: &[i8], keep: f64, strict: bool, genus: u32) -> Result<Mesh, Why> {
+    let pairs = near_pairs(&mesh.points, keep);
+    if pairs.is_empty() {
+        return Ok(mesh);
+    }
+    let least = pairs.iter().map(|p| p.2).fold(f64::INFINITY, f64::min);
+    let n = mesh.points.len();
+    let mut edges = std::collections::BTreeSet::new();
+    let mut fixed = vec![false; n];
+    for (f, face) in mesh.faces.iter().enumerate() {
+        let m = face.verts.len();
+        for i in 0..m {
+            let (a, b) = (face.verts[i], face.verts[(i + 1) % m]);
+            edges.insert((a.min(b), a.max(b)));
+            if dirs[f] == 0 || dirs[f].abs() == 2 {
+                fixed[a as usize] = true;
+            }
+        }
+    }
+    fn find(p: &mut [usize], mut x: usize) -> usize {
+        while p[x] != x {
+            p[x] = p[p[x]];
+            x = p[x];
+        }
+        x
+    }
+    // (Two points also join where they face each other across one edge: the two triangles on
+    // that edge, as a thin quad's far corners, which its diagonal does not join.)
+    let mut near: std::collections::BTreeMap<u32, Vec<u32>> = std::collections::BTreeMap::new();
+    for &(a, b) in &edges {
+        near.entry(a).or_default().push(b);
+        near.entry(b).or_default().push(a);
+    }
+    let across = |i: usize, j: usize| {
+        let (ni, nj) = (&near[&(i as u32)], &near[&(j as u32)]);
+        let both: Vec<u32> = ni.iter().copied().filter(|x| nj.contains(x)).collect();
+        both.iter().any(|&a| both.iter().any(|&c| a < c && edges.contains(&(a, c))))
+    };
+    let mut parent: Vec<usize> = (0..n).collect();
+    for &(i, j, _) in &pairs {
+        if edges.contains(&(i.min(j) as u32, i.max(j) as u32)) || across(i, j) {
+            let (a, b) = (find(&mut parent, i), find(&mut parent, j));
+            if a == b {
+                continue;
+            }
+            // (The root is the point a group keeps: a fixed one before a free one, then the least.)
+            if (fixed[a], std::cmp::Reverse(a)) > (fixed[b], std::cmp::Reverse(b)) {
+                parent[b] = a;
+            } else {
+                parent[a] = b;
+            }
+        }
+    }
+    for &(i, j, d) in &pairs {
+        if strict && find(&mut parent, i) != find(&mut parent, j) {
+            return Err(Why::Floor(d));
+        }
+    }
+    // The faces on the kept points, each corner once; then the points in use, in order.
+    let rep: Vec<usize> = (0..n).map(|i| find(&mut parent, i)).collect();
+    // Where a group keeps no fixed point, it stands where its band triangles all still turn
+    // their way: at one of its points, in order, or at their middle (the first that does).
+    let mut place = mesh.points.clone();
+    let mut groups: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for (i, &r) in rep.iter().enumerate() {
+        if r != i {
+            groups.entry(r).or_default().push(i);
+        }
+    }
+    let mut touching: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for (f, face) in mesh.faces.iter().enumerate() {
+        if dirs[f].abs() == 1 && face.verts.iter().any(|&v| rep[v as usize] != v as usize || groups.contains_key(&(v as usize))) {
+            for &v in &face.verts {
+                touching.entry(rep[v as usize]).or_default().push(f);
+            }
+        }
+    }
+    for (&r, members) in &groups {
+        if fixed[r] {
+            continue;
+        }
+        let mut all = vec![r];
+        all.extend_from_slice(members);
+        let k = all.len() as f64;
+        let middle = [0, 1, 2].map(|c| all.iter().map(|&i| mesh.points[i][c]).sum::<f64>() / k);
+        let mut tries: Vec<P3> = all.iter().map(|&i| mesh.points[i]).collect();
+        tries.push(middle);
+        let faces_here = touching.get(&r).cloned().unwrap_or_default();
+        for t in tries {
+            place[r] = t;
+            let turns = faces_here.iter().all(|&f| {
+                let v: Vec<usize> = mesh.faces[f].verts.iter().map(|&i| rep[i as usize]).collect();
+                if v[0] == v[1] || v[1] == v[2] || v[0] == v[2] {
+                    return true;
+                }
+                let p = |i: usize| [place[i][0], -place[i][2]];
+                if dirs[f] > 0 {
+                    left(p(v[0]), p(v[1]), p(v[2]))
+                } else {
+                    left(p(v[2]), p(v[1]), p(v[0]))
+                }
+            });
+            if turns {
+                break;
+            }
+        }
+    }
+    let mut faces = Vec::with_capacity(mesh.faces.len());
+    let mut kept_dirs = Vec::with_capacity(mesh.faces.len());
+    for (f, face) in mesh.faces.iter().enumerate() {
+        let mut v: Vec<u32> = face.verts.iter().map(|&i| rep[i as usize] as u32).collect();
+        v.dedup();
+        while v.len() > 1 && v.first() == v.last() {
+            v.pop();
+        }
+        if v.len() < 3 {
+            continue;
+        }
+        let mut sorted = v.clone();
+        sorted.sort_unstable();
+        sorted.dedup();
+        if sorted.len() != v.len() {
+            return Err(Why::Floor(least));
+        }
+        faces.push(Face { verts: v, surface: face.surface, normals: face.normals.clone() });
+        kept_dirs.push(dirs[f]);
+    }
+    // Two triangles on the same three points, turned opposite ways (a thin quad folded shut), go.
+    let key = |v: &[u32]| {
+        let k = (0..v.len()).min_by_key(|&k| v[k]).unwrap_or(0);
+        let r: Vec<u32> = (0..v.len()).map(|i| v[(k + i) % v.len()]).collect();
+        r
+    };
+    let mut seen: std::collections::BTreeMap<Vec<u32>, usize> = std::collections::BTreeMap::new();
+    let mut gone = vec![false; faces.len()];
+    for (f, face) in faces.iter().enumerate() {
+        let mut back = face.verts.clone();
+        back.reverse();
+        if let Some(&g) = seen.get(&key(&back)) {
+            if !gone[g] {
+                gone[g] = true;
+                gone[f] = true;
+                continue;
+            }
+        }
+        seen.insert(key(&face.verts), f);
+    }
+    let mut f = 0;
+    faces.retain(|_| {
+        f += 1;
+        !gone[f - 1]
+    });
+    let mut f = 0;
+    kept_dirs.retain(|_| {
+        f += 1;
+        !gone[f - 1]
+    });
+    let mut new_id = vec![u32::MAX; n];
+    let mut points = Vec::new();
+    for face in &mut faces {
+        for i in face.verts.iter_mut() {
+            let k = *i as usize;
+            if new_id[k] == u32::MAX {
+                new_id[k] = points.len() as u32;
+                points.push(place[k]);
+            }
+            *i = new_id[k];
+        }
+    }
+    let out = Mesh { points, faces, surfaces: mesh.surfaces, chord_error: mesh.chord_error + keep };
+    let plan = |i: u32| {
+        let p = out.points[i as usize];
+        [p[0], -p[2]]
+    };
+    for (face, &d) in out.faces.iter().zip(&kept_dirs) {
+        if d == 0 {
+            continue;
+        }
+        let mut ring: Vec<Pt> = face.verts.iter().map(|&i| plan(i)).collect();
+        if d < 0 {
+            ring.reverse();
+        }
+        let turns = if ring.len() == 3 { left(ring[0], ring[1], ring[2]) } else { (crate::Outline { rings: vec![ring], chord_error: 0.0 }).validate().is_ok() };
+        if !turns {
+            return Err(Why::Floor(least));
+        }
+    }
+    out.validate(genus).map_err(|_| Why::Floor(least))?;
+    if strict {
+        if let Some(g) = least_gap(&out.points, keep) {
+            return Err(Why::Floor(g));
+        }
+    }
+    Ok(out)
+}
+
+/// Every pair of points nearer than `fl`: `(i, j, distance)`, `i < j` (a grid of cells `fl` wide).
+fn near_pairs(points: &[P3], fl: f64) -> Vec<(usize, usize, f64)> {
+    let cell = |p: P3| [floor(p[0] / fl) as i64, floor(p[1] / fl) as i64, floor(p[2] / fl) as i64];
+    let mut grid: BTreeMap<[i64; 3], Vec<usize>> = BTreeMap::new();
+    let mut out = Vec::new();
+    for (i, p) in points.iter().enumerate() {
+        let c = cell(*p);
+        for dx in -1..=1 {
+            for dy in -1..=1 {
+                for dz in -1..=1 {
+                    if let Some(list) = grid.get(&[c[0] + dx, c[1] + dy, c[2] + dz]) {
+                        for &j in list {
+                            let d = crate::maths::dist3(*p, points[j]);
+                            if d < fl {
+                                out.push((j, i, d));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        grid.entry(c).or_default().push(i);
+    }
+    out
+}
+
+/// The least distance between two points nearer than `floor`, if any: a grid of cells `floor`
+/// wide, each point against the 27 cells about its own (near-linear for points `floor` apart).
+pub(crate) fn least_gap(points: &[P3], fl: f64) -> Option<f64> {
+    let cell = |p: P3| [floor(p[0] / fl) as i64, floor(p[1] / fl) as i64, floor(p[2] / fl) as i64];
+    let mut grid: BTreeMap<[i64; 3], Vec<usize>> = BTreeMap::new();
+    let mut least: Option<f64> = None;
+    for (i, p) in points.iter().enumerate() {
+        let c = cell(*p);
+        for dx in -1..=1 {
+            for dy in -1..=1 {
+                for dz in -1..=1 {
+                    if let Some(list) = grid.get(&[c[0] + dx, c[1] + dy, c[2] + dz]) {
+                        for &j in list {
+                            let d = crate::maths::dist3(*p, points[j]);
+                            if d < fl && least.is_none_or(|l| d < l) {
+                                least = Some(d);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        grid.entry(c).or_default().push(i);
+    }
+    least
 }
 
 /// Whether `p` is inside the polygon (crossings of a ray along +x).

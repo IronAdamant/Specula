@@ -70,6 +70,33 @@ impl Solid {
         let (points, parts) = self.make.count(detail);
         Ok(Count { points, parts })
     }
+    /// A bound on [`Solid::count`] with no plan made, cheap at every detail: the count itself for
+    /// every solid but a raise that may pass its events, whose count is its plan's; for that
+    /// one a bound its plan is held to (FORMAE.md, "A raise past its first event"). What a
+    /// caller that weighs many details uses (the modeller's faceting record), where a count at
+    /// each would plan each.
+    pub fn count_most(&self, detail: u32) -> Result<Count, Error> {
+        Solid::check_detail(detail)?;
+        let (points, parts) = self.make.count_most(detail);
+        Ok(Count { points, parts })
+    }
+    /// The same solid with a budget of `steps` for the work its count and its build plan (a raise
+    /// past its events, and the plans its refusal makes to name an inset that holds: one budget),
+    /// and the caller's `cancel`, asked every few thousand steps. Past the budget, or cancelled,
+    /// the build is refused (`too_much_work`, `cancelled`) with what was spent. Without one, a
+    /// raise past its events has [`crate::raise::PAST_WORK`]. A step is one pass of an inner loop
+    /// of the plan, a few nanoseconds of a reference core. A form that plans nothing is the same.
+    pub fn with_work(&self, steps: u64, cancel: Option<Rc<dyn Fn() -> bool>>) -> Solid {
+        match self.make.budgeted(steps, cancel) {
+            Some(make) => Solid { operator: self.operator, figure: self.figure, make },
+            None => self.clone(),
+        }
+    }
+    /// The steps its count and build have planned so far (0 for a solid that plans nothing):
+    /// what a caller charges for them.
+    pub fn work_spent(&self) -> u64 {
+        self.make.spent()
+    }
     /// Builds it at `detail`: a well-made mesh, or a refusal as data (the ceiling first, then
     /// the same rules as a table form's solid: [`Spec::build`]).
     pub fn build(&self, detail: u32) -> Result<Mesh, Error> {

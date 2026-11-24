@@ -92,8 +92,7 @@ Where it does not hold, **the raise goes past its events** (`crate::ultra`, buil
   Events within a hundred-thousandth of the solid's size of a level of the profile happen at it,
   corners within five millionths of it at an event are one, and at a level a piece shorter than
   that closes there, so a symmetric figure's simultaneous events (a star's ten edges closing at
-  its middle) make one node and no edge under the floor. A caller that keeps its points farther
-  apart says so (`Solid::with_floor`: the modeller's 25 µm), and each of these is at least that.
+  its middle) make one node.
 - **The mesh** is the skeleton lifted by the profile: a point at inset `s` stands at the
   profile's height for `s`. Each edge's face of the skeleton between two of the profile's insets
   is a polygon (its edge at the lower inset, its corners' paths with the events on them, its
@@ -102,8 +101,30 @@ Where it does not hold, **the raise goes past its events** (`crate::ultra`, buil
   by the cap's cutter where a region has holes). Where a part of the figure ends before the last
   inset its top is its ridges (a heart's point, a crescent's horns), not a flat.
   At each level, a round join's own corners within a ten-thousandth of the size of each other
-  (at a pillow's first, shallow levels they stand microns apart) share one point, so that a
-  modeller holding points in `f32` keeps them all.
+  (at a pillow's first, shallow levels they stand microns apart) share one point.
+- **No two points joined by an edge are nearer than the merge distance**, made so after the
+  events, not by them: five millionths of the solid's size, or half the figure's own least gap
+  where its samples stand nearer than that (a heart's curve bunches its samples at its point and
+  notch, where its speed falls to nothing). Points joined by an edge shorter than it are made one
+  (a wall's or a cap's point where the group has one, so those stay flat), the faces that lose
+  their area go, and the whole is checked again (each band triangle and cap face still turns its
+  way in plan, the mesh well made). Two points that near with no edge between them (the two
+  sides of a needle) are kept, as the figure's own are, and with no caller's floor a merge that
+  fails its checks leaves the mesh as made (a round bevel cut both ways on a heart at detail 256
+  keeps points 1.2e-7 of its size apart at its point so). Until the review of 2026-11-24 points a
+  hundredth of that apart survived at a heart's point (edges of 1.2e-7 of its size): slivers that
+  shade as noise, which a mesh an artist uses must not have.
+- **Under a caller's floor** (`Solid::with_floor`: a modeller holding points in `f32` keeps none
+  within 20 µm, and asks for 25 µm at a small reach, more at a large one), the floor is the merge
+  distance (then twice and four times it, where points nearer than it are joined by no short
+  edge: each try checked whole), two points nearer than it still refuse the build
+  (`under_floor`, with the gap), and nothing else changes in the events. (The floor once moved
+  the events themselves: an event a floor before a level was made at the level with its corners
+  where they stood a floor earlier, the faces beside it folded, and a heart was built and refused
+  by turns as its inset grew.) The figure's own features finer than the floor go first: a sample
+  whose neighbours stand within two floors of each other (the tip of a cusp: a 30 cm heart's
+  point is cut back by under half a millimetre) and samples within a floor of each other, the
+  chord error growing by what moved.
 - **Why it is sound**, checked on every build, not assumed: the rings at every level are a
   well-made outline (each region simple, wound right, its holes inside, the regions clear of each
   other: `Outline::validate`); every band face is a triangle that turns counter-clockwise in plan
@@ -112,30 +133,56 @@ Where it does not hold, **the raise goes past its events** (`crate::ultra`, buil
   argument), the top is a graph over the figure, and it does not cross itself, as the plain
   raise's does not. Where two events fall so near that rounding decides their order, the
   tolerances above decide what the skeleton does, so a plan that fails a check is made again
-  at four and sixteen times them, then at a tenth and a hundredth (never under a caller's
-  floor), and the first that passes every check is the build: the same one every time, at
-  most five plans. **A build that fails at all of them is not made**: the plain raise's
-  refusal stands (`inset_too_deep`), naming the deepest inset that holds by either route.
-- **Counted before it is built, and bounded.** A raise whose plain count (a ring of the figure's
-  samples at each of the profile's points) is over the ceiling is refused by it before any work.
-  Otherwise the count is its plan's: the skeleton and the mesh are worked out once at a detail
-  and kept, so `count` and `build` agree exactly (the count costs what the build does, once).
-  The work is at most 2²⁰ pairs of an inward corner and a line it could meet, and eight times
-  the outline's corners in corners made; past either the raise is not made.
-- **What it still refuses**, and why:
-  - **An inset past the figure's middle** (a pillow's flat top, or terraces, deeper than the
-    figure is thick: every part of it ends first; or, cut both ways, a bottom bevel that leaves
-    no floor). The solid would not stand from the ground to the top it was asked for. The
-    refusal names the deepest inset that holds.
-  - **A build whose skeleton cannot be shown sound** at that detail (two events so near in
-    place and inset that rounding decides their order: at a needle's tip, or between parts
-    nearer than the floor). The refusal is the plain raise's; another detail may hold.
-  - **Work past its bound** (a very fine detail of a figure of many inward corners).
+  at four and sixteen times them, then at a tenth and a hundredth, and the first that passes
+  every check is the build: the same one every time, at most five plans.
+- **Counted before it is built.** A raise whose plain count (a ring of the figure's samples at
+  each of the profile's points) is over the ceiling is refused by it before any work. Otherwise
+  the count is its plan's: the skeleton, its points and its faces' loops are worked out once at a
+  detail and held to the ceiling (and to the bound below) before any face is cut; the route is
+  kept, with its mesh, for the last two details asked, so `count` and `build` agree exactly and
+  make one plan. **`Solid::count_most`** answers with no plan at any detail: the count where the
+  raise is the plain one, and else a bound its plan is held to (`levels · (4c + 8h + 16)` points
+  at the levels and six times `n + 8c + 16h + 32` for the nodes, for `n` samples, `c` corners
+  with their round joins' and `h` holes: a straight skeleton has at most `c − 2 + 2h` events).
+  The modeller weighs other details with it (its faceting record), where it planned each detail
+  before: a crescent's pillow at detail 256 took 58 s and kept 4.7 million points.
+- **Its work is bounded, said before it is spent, and can be stopped.** Every loop of a plan that
+  can run more than linearly is charged as it runs, in steps (a line looked at for a corner's
+  meeting, a corner of a level's rings, a point of a face looked at while it is cut; a cap's
+  cutter, which cannot be stopped part way, is charged its square before it runs), to a budget
+  the caller gives (`Solid::with_work`, with a cancel asked every 65,536 steps), or
+  `raise::PAST_WORK` (200 million, four to eight seconds) without one; the solids a refusal builds to
+  name an inset spend from the same budget. Past it, or cancelled, the build is refused
+  (`too_much_work` with the budget and what was spent; `cancelled`); `Solid::work_spent` says
+  what was spent, and the modeller charges it to the model's build.
+- **What it still refuses**, each with its cause as a code and its numbers:
+  - **`inset_past_middle`**: every part of the figure ends before the inset asked for (a
+    pillow's flat top, or terraces, deeper than the figure is thick; or, cut both ways, a bottom
+    bevel that leaves no floor), so the solid would not stand from the ground to the top asked.
+    It names `middle`, the inset at which the last part ended at this detail, and an inset that
+    holds (fractions of the middle tried in turn, the first that is built named: at most three
+    plans; not the deepest). **Up to the middle the raise is built**, however small its top: a
+    star chamfered deep is a faceted pyramid and a dart a ridged roof, as a hip roof is on a
+    building's plan (the straight skeleton's roof): intended forms, not accidents.
+  - **`figure_under_floor`**: under a caller's floor, the figure's own samples still nearer than
+    it once its finer features went. No raise of it keeps the floor at that detail, at any inset
+    alike; it names the gap, the size from which the figure keeps it at that detail, and a
+    coarser detail whose samples keep it.
+  - **`under_floor`**: two points of the build nearer than the floor with no short edge between.
+  - **`inset_not_sound`**: no plan passed every check at any tolerance tried (two events so near
+    that rounding decides their order). Another detail or inset may hold; one tried is named.
+  - **`too_much_work`** and **`cancelled`**, above.
+  - The plain raise's own refusal (`inset_too_deep`, the deepest inset that holds by a halving of
+    plain builds) stands only where no plan past events was made.
 - **What it gives up.** Past its events an inset polygon's area is no longer `A − P s + K s²`, so
   such a raise has no closed volume or surface (`Solid::closed` gives its bounds alone, and
-  `Solid::past_its_events` says which); its error adds the round joins' polygon,
-  `s (sec(θ / 2) − 1)` for the deepest inset `s` and the joins' step `θ`. A refusal's search for
-  the deepest inset that holds builds past events too, so it costs up to 41 such plans.
+  `Solid::past_its_events` says which). Whether a polygon's raise passes an event is the same at
+  every detail, so `closed` tells it from the plain raise's own test with no plan, and never says
+  a negative measure. Its error adds the round joins' polygon, `s (sec(θ / 2) − 1)` for the
+  deepest inset `s` and the joins' step `θ`, and what the merge and the floor moved.
+- **A pillow sits on a surface.** Its base is the figure, flat, and its side rises straight for
+  its thickness before the round begins, so its bottom rim is a real edge, square: the form
+  checks' razor figure for a pillow is that rim, and it is right.
 
 ## How the engine and the modeller take it
 

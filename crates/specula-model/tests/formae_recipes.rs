@@ -361,3 +361,40 @@ fn an_unknown_field_is_named_in_its_refusal() {
         assert!(er.message.contains(&format!("{stranger} is not")) && er.message.contains(takes), "{er}");
     }
 }
+
+/// A raise past its events through the modeller (review of 2026-11-24, findings 1 to 3): its
+/// work is bounded by the model's budget and charged to it, building or refusing; a refusal says
+/// its cause; under the modeller's floor a heart takes every soft edge an agent asks for at
+/// details 64 and 128, from a millimetre and a half up, as it does without the floor.
+#[test]
+fn a_raise_past_its_events_is_bounded_charged_and_kept_apart() {
+    let shape = |form: &str, a: &str, raise: &str, detail: u32| recipe(&format!(r#"{{"op": "form", "form": "{form}", "args": {a}, "detail": {detail}, "raise": {raise}}}"#));
+    let crescent = args(&[("radius", 0.15), ("cut", 0.135), ("offset", 0.075)]);
+    let cases = [
+        ("lune", crescent.clone(), r#"{"as": "pillow", "thickness": 0.015, "rise": 0.015, "inset": 0.03}"#.to_string(), 256),
+        ("gear", args(&[("root", 0.04009)]), r#"{"as": "bevelled", "thickness": 0.11, "width": 0.05, "round": true, "both": true}"#.to_string(), 256),
+        ("gear", args(&[("teeth", 200.0)]), r#"{"as": "pillow", "thickness": 0.05, "rise": 0.05, "inset": 0.01}"#.to_string(), 256),
+        ("star", args(&[("points", 100.0), ("inner", 0.3)]), r#"{"as": "pillow", "thickness": 0.05, "rise": 0.02, "inset": 0.02}"#.to_string(), 256),
+    ];
+    for (form, a, raise, d) in &cases {
+        match try_make(&shape(form, a, raise, *d)) {
+            Ok(m) => {
+                sound(&m, form);
+                assert!(m.extras.work > 0 && m.extras.work <= specula_model::work::MAX_BUILD, "{form}: {}", m.extras.work);
+            }
+            Err(er) => assert!(matches!(er.code, ErrorCode::Limit | ErrorCode::Geometry) && !er.message.is_empty(), "{form} {raise}: {er}"),
+        }
+    }
+    // The review's heart: 1.5 mm built, 1.87 refused, 2.24 built, 2.6 refused, 3.3 built; now
+    // every inset builds at 64 and 128, and so does the 30 mm pillow refused at 128.
+    for d in [64u32, 128] {
+        for i in [0.0015, 0.0018675, 0.00224, 0.0026, 0.0033, 0.006, 0.012, 0.03] {
+            let text = shape("heart", &args(&[("width", 0.3)]), &format!(r#"{{"as": "pillow", "thickness": 0.02, "rise": 0.02, "inset": {i}}}"#), d);
+            let m = try_make(&text).unwrap_or_else(|er| panic!("heart pillow {i} at {d}: {er}"));
+            sound(&m, "heart");
+        }
+    }
+    // Past its middle: refused as a geometry fault, with the middle named.
+    let er = refused(&shape("heart", &args(&[("width", 0.3)]), r#"{"as": "pillow", "thickness": 0.02, "rise": 0.02, "inset": 0.2}"#, 64));
+    assert!(er.code == ErrorCode::Geometry && er.message.contains("inset_past_middle") && er.message.contains("middle"), "{er}");
+}

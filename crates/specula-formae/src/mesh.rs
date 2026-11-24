@@ -219,6 +219,23 @@ pub enum SolidFault {
     /// A flat cap with holes could not be cut into triangles that tile it (a mistake: the
     /// outline was checked first).
     CapNotCut,
+    /// A raise that goes past its first event (`crate::ultra`) was not made, and why.
+    PastRefused {
+        /// The inset asked for, metres.
+        inset: f64,
+        /// The parameter of the raised form that sets the inset (`width`, `inset` or `run`).
+        param: &'static str,
+        /// Why, as a code: `past_middle` (every part of the figure ends before the inset asked
+        /// for), `figure_under_floor` (the figure's own samples are nearer than the caller's
+        /// floor at this detail), `under_floor` (two points of the build would be), `work` (its
+        /// plan would pass its budget), `cancelled`, `not_sound` (no plan passed its checks).
+        why: &'static str,
+        /// The numbers that go with it, by name.
+        values: Vec<(&'static str, f64)>,
+        /// An inset that holds at this detail and the parameter's value that gives it, where one
+        /// was found: the same form built with that value was built, by either route.
+        holds: Option<(f64, f64)>,
+    },
 }
 
 /// How far, as a multiple of the machine epsilon times the solid's reach `R` (its greatest

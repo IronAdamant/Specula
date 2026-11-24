@@ -84,6 +84,13 @@ fn raise_takes(kind: &str) -> (&'static [&'static str], usize) {
 /// the modeller's steps; the Möbius band is weighed apart ([`HEAVY`]).
 pub const FORM_POINT: u64 = 10_000;
 
+/// The work units of one step of a raise that goes past its events (`formae::ops::Solid::with_work`:
+/// one pass of an inner loop of its plan). Measured 2026-11-24 on the development laptop, busy
+/// with other builds, over a crescent, a heart, gears of 12 to 200 teeth and stars of 15 and 100
+/// points at details 128 and 256: 18 to 40 ns a step, and up to 71 under the modeller's floor
+/// (whose merge after the events is charged less finely); 75 covers them.
+pub const PAST_STEP: u64 = 75;
+
 /// Forms that cost far more a point than [`FORM_POINT`], with their own weight: the Möbius band
 /// searches its twisted strips for faces that cross (its wedge check does not prove them apart),
 /// measured at 99,000 ns a point at 16,384 points on the same busy machine (the helix and the
@@ -123,7 +130,13 @@ fn refused(path: &str, er: formae::Error) -> RecipeError {
         // tenth of a millimetre and called the square edge rounded. Since 2026-11-24 a heart, a
         // crescent, a star and a dart take a soft edge past their points and notches: what is
         // refused now is an inset past the figure's middle.)
-        formae::Error::Constraint { rule, .. } if *rule == "inset_too_deep" => e(
+        // A raise past its events that would spend more than the build's budget has left.
+        formae::Error::Constraint { rule, values, .. } if *rule == "too_much_work" => {
+            let num = |k: &str| values.iter().find(|v| v.0 == k).map_or(0.0, |v| v.1);
+            e(path, ErrorCode::Limit, format!("{er}. The model's work budget (about 1.5 s) is shared by all its parts: a coarser detail for this form")).with_numbers(num("spent"), num("budget"))
+        }
+        formae::Error::Constraint { rule, .. } if *rule == "cancelled" => e(path, ErrorCode::Limit, crate::work::CANCELLED),
+        formae::Error::Constraint { rule, .. } if matches!(*rule, "inset_too_deep" | "inset_past_middle" | "inset_not_sound" | "under_floor" | "figure_under_floor") => e(
             path,
             ErrorCode::Geometry,
             format!(
@@ -561,8 +574,13 @@ impl Ctx<'_> {
             _ => raise::relief(spec, num("height")?, num("margin")?, num("plate")?),
         };
         // (Where a raise past its events chooses where its points go, it keeps them as far apart
-        // as this modeller does: [`floor_at`] at the least reach, with room for the step to f32.)
-        made.map(|s| s.with_floor(1.25 * floor_at(0.0))).map_err(|er| refused(&r.path, er))
+        // as this modeller does: [`floor_at`] at the solid's reach, from its closed bounds, which
+        // need no plan, with room for the step to f32.)
+        made.map(|s| {
+            let reach = s.closed().bounds.map_or(0.0, |(lo, hi)| lo.iter().chain(hi.iter()).fold(0.0f64, |a, x| a.max(x.abs())));
+            s.with_floor(1.25 * floor_at(reach))
+        })
+        .map_err(|er| refused(&r.path, er))
     }
 
     /// A shape by name: a solid of the library, or a plane figure raised. Counted (its triangles
@@ -578,7 +596,14 @@ impl Ctx<'_> {
         let found = look_up(&n.at("form"), word, if raise_node.is_some() { FKind::Plane } else { FKind::Solid }, true)?;
         let spec = formae::Spec::of(found, &self.form_values(n, &found)?).map_err(|er| refused(&n.at("args"), er))?;
         let detail = self.form_detail(n)?;
-        let solid = raise_node.map(|r| self.raised(&spec, r)).transpose()?;
+        // A raise that goes past its events plans its count (and the build reuses the plan): its
+        // plan may spend what is left of the model's work budget and no more, asks whether the
+        // build was cancelled as it goes, and what it spent is charged after (below).
+        let before = self.tally.work.get();
+        let solid = raise_node
+            .map(|r| self.raised(&spec, r))
+            .transpose()?
+            .map(|s| s.with_work(procgen::MAX_BUILD_WORK.saturating_sub(before) / PAST_STEP, Some(std::rc::Rc::new(crate::work::cancelled) as std::rc::Rc<dyn Fn() -> bool>)));
         let (points, genus) = match &solid {
             Some(s) => (s.count(detail).map_err(|er| refused(&n.path, er))?.points, s.genus()),
             None => (spec.count(detail).map_err(|er| refused(&n.path, er))?.points, spec.genus().unwrap_or(0)),
@@ -596,7 +621,11 @@ impl Ctx<'_> {
             Some(s) => {
                 let left = procgen::MAX_BUILD_WORK.saturating_sub(self.tally.work.get());
                 let room = u32::try_from(left / one.max(1)).unwrap_or(u32::MAX);
-                s.with_search(room.min(s.search_builds())).build(detail).map_err(|er| refused(&n.path, er))?
+                let built = s.with_search(room.min(s.search_builds())).build(detail);
+                // (What its plans spent, the count's and the build's and a refusal's search: one
+                // budget, charged whether it built or not.)
+                charge(self.tally, &n.path, s.work_spent().saturating_mul(PAST_STEP))?;
+                built.map_err(|er| refused(&n.path, er))?
             }
             None => match spec.build(detail).map_err(|er| refused(&n.path, er))? {
                 Built::Mesh(m) => m,
@@ -605,9 +634,12 @@ impl Ctx<'_> {
         };
         let mut s = to_shape(&mesh, &n.path)?;
         let what = found.form.name;
+        // (At other details, a raise's bound with no plan: a raise past its events would plan each
+        // detail asked. The record bounds what a build makes, so a bound serves it.)
         let size = |k: u32| {
             let points = match &solid {
-                Some(s) => s.count(k).ok()?.points,
+                Some(s) if k == detail => s.count(k).ok()?.points,
+                Some(s) => s.count_most(k).ok()?.points,
                 None => spec.count(k).ok()?.points,
             };
             Some(((2 * points + 4 * u64::from(genus)).saturating_sub(4), points))
