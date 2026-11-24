@@ -139,6 +139,9 @@ pub(crate) struct Terrace {
     /// Whether the raise goes past its first event (`crate::ultra`) where the plain raise stops;
     /// always, but for the tests of the plain raise's refusal.
     pub past: bool,
+    /// The least distance a caller keeps two points apart (a modeller holding points in `f32`:
+    /// [`crate::ops::Solid::with_floor`]); 0 for none past the library's own.
+    pub floor: f64,
     /// How the raise is made at each detail asked for so far (worked out once and kept: the
     /// count of a raise past its events is its plan's).
     pub routes: std::cell::RefCell<Vec<(u32, Route)>>,
@@ -467,7 +470,7 @@ impl Make for Terrace {
 
     fn limited(&self, builds: u32) -> Option<Rc<dyn Make>> {
         self.depth.param()?;
-        Some(Rc::new(Terrace { rings: self.rings.clone(), start: self.start, steps: self.steps.clone(), plane: self.plane, polygon: self.polygon, slab: self.slab, depth: self.depth, search: builds.min(SEARCH_BUILDS), past: self.past, routes: Default::default() }))
+        Some(Rc::new(Terrace { rings: self.rings.clone(), start: self.start, steps: self.steps.clone(), plane: self.plane, polygon: self.polygon, slab: self.slab, depth: self.depth, search: builds.min(SEARCH_BUILDS), past: self.past, floor: self.floor, routes: Default::default() }))
     }
 
     fn build(&self, detail: u32) -> (Mesh, Option<SolidFault>) {
@@ -527,9 +530,13 @@ impl Make for Terrace {
         matches!(self.route(detail), Route::Past(_))
     }
 
+    fn floored(&self, floor: f64) -> Option<Rc<dyn Make>> {
+        Some(Rc::new(Terrace { rings: self.rings.clone(), start: self.start, steps: self.steps.clone(), plane: self.plane, polygon: self.polygon, slab: self.slab, depth: self.depth, search: self.search, past: self.past, floor, routes: Default::default() }))
+    }
+
     #[cfg(test)]
     fn plain_only(&self) -> Option<Rc<dyn Make>> {
-        Some(Rc::new(Terrace { rings: self.rings.clone(), start: self.start, steps: self.steps.clone(), plane: self.plane, polygon: self.polygon, slab: self.slab, depth: self.depth, search: self.search, past: false, routes: Default::default() }))
+        Some(Rc::new(Terrace { rings: self.rings.clone(), start: self.start, steps: self.steps.clone(), plane: self.plane, polygon: self.polygon, slab: self.slab, depth: self.depth, search: self.search, past: false, floor: self.floor, routes: Default::default() }))
     }
 }
 
@@ -588,7 +595,7 @@ impl Terrace {
     fn with(&self, p: f64) -> Terrace {
         let depth = self.depth.with(p);
         let (start, steps) = depth.profile();
-        Terrace { rings: self.rings.clone(), start, steps, plane: self.plane, polygon: self.polygon, slab: self.slab, depth, search: self.search, past: self.past, routes: Default::default() }
+        Terrace { rings: self.rings.clone(), start, steps, plane: self.plane, polygon: self.polygon, slab: self.slab, depth, search: self.search, past: self.past, floor: self.floor, routes: Default::default() }
     }
 
     /// The deepest inset that holds at `detail`, and the parameter's value that gives it: the
@@ -1052,7 +1059,7 @@ fn terrace(figure: &Spec, operator: &'static str, rings: Vec<Vec<Seg>>, plane: M
     let polygon = polygon(&rings);
     let (start, steps) = depth.profile();
     let slab = matches!(depth, Depth::Slab { .. });
-    Solid::new(operator, figure.form.name, Rc::new(Terrace { rings, start, steps, plane, polygon, slab, depth, search: SEARCH_BUILDS, past: true, routes: Default::default() }))
+    Solid::new(operator, figure.form.name, Rc::new(Terrace { rings, start, steps, plane, polygon, slab, depth, search: SEARCH_BUILDS, past: true, floor: 0.0, routes: Default::default() }))
 }
 
 /// The figure with straight sides `thickness` metres tall (holes go through it: a slab of an

@@ -59,6 +59,11 @@ pub(crate) trait Make {
     fn limited(&self, _builds: u32) -> Option<std::rc::Rc<dyn Make>> {
         None
     }
+    /// The same construction keeping its points at least `floor` metres apart where it chooses
+    /// where they go (a raise past its events); `None` where it chooses nothing of the kind.
+    fn floored(&self, _floor: f64) -> Option<std::rc::Rc<dyn Make>> {
+        None
+    }
     /// The same construction stopping at its first event, as the plain raise did before the raise
     /// past events was built (the tests hold the two the same wherever the plain one holds).
     #[cfg(test)]

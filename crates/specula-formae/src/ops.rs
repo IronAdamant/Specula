@@ -102,6 +102,18 @@ impl Solid {
         Solid::check_detail(detail)?;
         Ok(self.make.past(detail))
     }
+    /// The same solid, its caller keeping no two points nearer than `floor` metres (a modeller
+    /// that holds points in `f32` and welds those within a few microns): where a raise past its
+    /// events chooses where its points go, it keeps them that far apart (its welds, its merges
+    /// and its events' snap to a level of the profile are at least that). A form that chooses
+    /// nothing of the kind is the same. `floor` is at most a hundredth of a metre.
+    pub fn with_floor(&self, floor: f64) -> Solid {
+        let floor = if floor.is_finite() { floor.clamp(0.0, 0.01) } else { 0.0 };
+        match self.make.floored(floor) {
+            Some(make) => Solid { operator: self.operator, figure: self.figure, make },
+            None => self.clone(),
+        }
+    }
     /// The same solid stopping at its first event, as the plain raise did (tests only).
     #[cfg(test)]
     pub(crate) fn plain_only(&self) -> Solid {

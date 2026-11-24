@@ -143,3 +143,34 @@ fn a_plan_is_made_once_a_detail() {
     assert_eq!((a.points, a.parts), (m.points.len() as u64, m.faces.len() as u64));
     assert!(s.past_its_events(64).unwrap());
 }
+
+/// Under a modeller's floor (`Solid::with_floor`: it holds points in `f32` and keeps none within
+/// 20 µm), the five figures at a prop's size (30 cm) build with no two points nearer than it.
+#[test]
+fn a_callers_floor_keeps_the_points_apart() {
+    let heart = Spec::new("heart", Some(Kind::Plane), &[("width", 0.3)]).unwrap();
+    let lune = Spec::new("lune", Some(Kind::Plane), &[("radius", 0.15), ("cut", 0.12), ("offset", 0.1)]).unwrap();
+    let crescent = Spec::new("lune", Some(Kind::Plane), &[("radius", 0.15), ("cut", 0.135), ("offset", 0.075)]).unwrap();
+    let star = Spec::new("star", Some(Kind::Plane), &[("outer", 0.15), ("inner", 0.065)]).unwrap();
+    let dart = Spec::new("dart", Some(Kind::Plane), &[("width", 0.24), ("length", 0.3), ("notch", 0.12)]).unwrap();
+    let floor = 2.5e-5;
+    let mut past = 0;
+    for f in [&heart, &lune, &crescent, &star, &dart] {
+        for s in [pillow(f, 0.02, 0.02, 0.03).unwrap(), bevelled(f, 0.04, 0.015, true, true).unwrap(), bevelled(f, 0.04, 0.015, true, false).unwrap()] {
+            let s = s.with_floor(floor);
+            let m = s.build(64).unwrap_or_else(|e| panic!("{} {}: {e}", f.name(), s.operator));
+            past += usize::from(s.past_its_events(64).unwrap());
+            let mut p: Vec<[f64; 3]> = m.points.clone();
+            p.sort_by(|a, b| a[0].total_cmp(&b[0]));
+            for i in 0..p.len() {
+                for q in &p[i + 1..] {
+                    if q[0] - p[i][0] >= 0.8 * floor {
+                        break;
+                    }
+                    assert!(crate::maths::dist3(p[i], *q) >= 0.8 * floor, "{} {}: two points {:e} apart", f.name(), s.operator, crate::maths::dist3(p[i], *q));
+                }
+            }
+        }
+    }
+    assert!(past >= 8, "only {past} went past their events");
+}

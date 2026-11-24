@@ -19,9 +19,11 @@
 //!   joined (a hole's wavefront meets the outer one);
 //! - *a ring ends*: down to two corners (a ridge between them) or one (a point).
 //!
-//! Events within `τ` (a hundred-millionth of the solid's size) of a level of the profile happen at
-//! it, and corners within a millionth of it at an event are one, so a symmetric figure's
-//! simultaneous events make one node and no edge under the floor.
+//! Events within a hundred-thousandth of the solid's size of a level of the profile happen at it,
+//! corners within five millionths of it at an event are one, and at a level a piece shorter than
+//! that closes there; so a symmetric figure's simultaneous events make one node and no edge under
+//! the floor. A caller that keeps its points farther apart says so
+//! ([`crate::ops::Solid::with_floor`]), and each of these is at least that.
 //!
 //! **The mesh.** The skeleton is lifted by the profile: a point of the figure at inset `s` stands
 //! at the profile's height for `s`. Each edge's face of the skeleton between two of the profile's
@@ -206,8 +208,8 @@ struct Wave {
     /// The corners ever made with each line after them (for a meeting's edge).
     by_line: Vec<Vec<usize>>,
     seq: u64,
-    /// The tolerance in inset and along a line: events this near a level happen at it, and a
-    /// corner this near a piece's end meets the piece.
+    /// The tolerance along a line and in front of it: a corner this near a piece's end meets
+    /// the piece, and one no farther in front of a line than this never meets it.
     tau: f64,
     /// Two corners nearer than this at an event are one: the edge between them closes there.
     near: f64,
@@ -552,6 +554,28 @@ impl Wave {
         map
     }
 
+    /// At a level `s`: every piece shorter than `near` closes there (an edge about to close just
+    /// after a level would leave two of the level's points nearer than a modeller keeps), but a
+    /// round join's own corners, which are welded instead.
+    fn close_short(&mut self, s: f64) -> Result<(), Why> {
+        loop {
+            let mut found = None;
+            for v in 0..self.verts.len() {
+                if !self.alive(v) {
+                    continue;
+                }
+                let b = self.verts[v].next;
+                let siblings = self.verts[v].birth == self.verts[b].birth && self.nodes[self.verts[v].birth].t == 0.0;
+                if b != v && !siblings && dist(self.at(v, s), self.at(b, s)) < self.near {
+                    found = Some((v, b));
+                    break;
+                }
+            }
+            let Some((a, b)) = found else { return Ok(()) };
+            self.close(a, b, s)?;
+        }
+    }
+
     /// The rings of live corners, each from its least index, in order of it.
     fn rings(&self) -> Vec<Vec<usize>> {
         let mut seen = vec![false; self.verts.len()];
@@ -704,10 +728,35 @@ impl Terrace {
     /// The raise past its events at `detail` from the sampled figure: a well-made mesh, or why
     /// not (the module's documentation).
     pub(crate) fn raise_past(&self, sm: &Sampled, detail: u32) -> Result<Mesh, Why> {
-        let prof = self.profile(detail);
+        // Its tolerances, then four and sixteen times them (where two events fall so near that
+        // which comes first is rounding's to say, a coarser merge makes them one), then a tenth
+        // and a hundredth of them (where a merge moved a node across a face beside it), never
+        // under a caller's floor. Each try is checked whole; the first that passes is the build
+        // (the same one every time).
+        let mut why = Why::Work;
+        for scale in [1.0, 4.0, 16.0, 0.1, 0.01] {
+            match self.raise_past_at(sm, detail, scale) {
+                Ok(m) => return Ok(m),
+                // (Work and an inset past the middle are the same at any tolerance.)
+                Err(w @ (Why::Work | Why::Ends)) => return Err(w),
+                Err(w) => why = w,
+            }
+        }
+        Err(why)
+    }
+
+    fn raise_past_at(&self, sm: &Sampled, detail: u32, scale: f64) -> Result<Mesh, Why> {
+        let mut prof = self.profile(detail);
         let mut levels: Vec<f64> = prof.iter().map(|p| p.0[0]).collect();
         levels.sort_by(f64::total_cmp);
-        levels.dedup();
+        // Insets that differ by rounding alone are one level (a bevel cut both ways reaches the
+        // same inset by two quarter circles, a few ulps apart): the profile takes the level's.
+        let twin = 1e-9 * levels.last().copied().unwrap_or(0.0).max(f64::MIN_POSITIVE);
+        levels.dedup_by(|b, a| *b - *a <= twin);
+        for p in prof.iter_mut() {
+            let k = levels.partition_point(|&x| x < p.0[0] - twin);
+            p.0[0] = levels[k.min(levels.len() - 1)];
+        }
         let s_max = *levels.last().unwrap_or(&0.0);
         let y_top = prof.iter().map(|p| p.0[1]).fold(0.0f64, f64::max);
         let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
@@ -719,7 +768,14 @@ impl Terrace {
         }
         let diag = (dist(lo, hi) * dist(lo, hi) + y_top * y_top).sqrt();
         let tau = 100.0 * EDGE_FLOOR * diag;
-        let weld = WELD * diag;
+        // (A caller's floor raises each: a modeller keeps no two points within 20 µm.)
+        // (A coarser try scales a caller's floor too; a finer one never goes under it.)
+        let tol = |rel: f64| if scale >= 1.0 { rel.max(self.floor) * scale } else { (rel * scale).max(self.floor) };
+        let weld = tol(WELD * diag);
+        // Events this near a level of the profile happen at it: a node a hair past a level stood
+        // microns from that level's corners, under a modeller's floor.
+        let snap = tol(0.1 * WELD * diag);
+        let near = tol(0.05 * WELD * diag);
         let mut w = Wave {
             lines: Vec::new(),
             verts: Vec::new(),
@@ -732,8 +788,8 @@ impl Terrace {
             by_line: Vec::new(),
             seq: 0,
             tau,
-            near: 0.01 * weld,
-            limit: s_max + tau,
+            near,
+            limit: s_max + snap,
             lo: [lo[0] - tau, lo[1] - tau],
             hi: [hi[0] + tau, hi[1] + tau],
             stretch: 1.0,
@@ -807,11 +863,11 @@ impl Terrace {
         for &s in &levels {
             if s > 0.0 {
                 while let Some(ev) = w.heap.peek() {
-                    if ev.t > s + tau {
+                    if ev.t > s + snap {
                         break;
                     }
                     let ev = w.heap.pop().expect("peeked");
-                    let mut t = if ev.t >= s - tau { s } else { ev.t };
+                    let mut t = if ev.t >= s - snap { s } else { ev.t };
                     t = t.max(now);
                     now = t;
                     if w.verts.len() > most_verts {
@@ -822,6 +878,9 @@ impl Terrace {
                         _ => w.meet(ev.a, ev.b, t)?,
                     }
                 }
+            }
+            if s > 0.0 {
+                w.close_short(s)?;
             }
             let rings = w.rings();
             if !sound(&w, &rings, s) {
@@ -906,7 +965,10 @@ impl Terrace {
             for v in 0..w.verts.len() {
                 let x = &w.verts[v];
                 let (t0, t1) = (w.nodes[x.birth].t, death_t(v));
-                if t0.max(band.tl) >= t1.min(band.th) {
+                // A corner born and gone at one inset (a cascade of events at once) still runs
+                // from one node to another: an edge at that inset, in each band it bounds.
+                let instant = t0 == t1 && x.death != Some(x.birth) && band.tl <= t0 && t0 <= band.th;
+                if t0.max(band.tl) >= t1.min(band.th) && !instant {
                     continue;
                 }
                 let lower = if t0 >= band.tl { pts.at_node(w, &band, x.birth) } else { pts.corner(w, prof, v, kl) };

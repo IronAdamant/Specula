@@ -120,13 +120,15 @@ fn refused(path: &str, er: formae::Error) -> RecipeError {
         formae::Error::DetailOutOfRange { .. } => e(path, ErrorCode::OutOfRange, er.to_string()),
         // A raise that cannot go as deep as asked: say the way out. (A measured comparison's
         // builder spent nine builds finding that a heart takes no soft edge, then asked for a
-        // tenth of a millimetre and called the square edge rounded.)
+        // tenth of a millimetre and called the square edge rounded. Since 2026-11-24 a heart, a
+        // crescent, a star and a dart take a soft edge past their points and notches: what is
+        // refused now is an inset past the figure's middle.)
         formae::Error::Constraint { rule, .. } if *rule == "inset_too_deep" => e(
             path,
             ErrorCode::Geometry,
             format!(
-                "{er}. What to do: a figure that narrows to a point or has a sharp notch (a heart, a crescent, a thin tooth) takes no deeper inset than the one named, so it cannot be \
-                 given a soft edge this way; for a soft edge on such a figure, sculpt it (model_schema {{\"of\": \"sdf\"}} has a soft heart to start from), or raise it as a slab"
+                "{er}. What to do: ask for the inset named (a soft edge is a few hundredths of the figure's width, and points and notches take it), or another detail; \
+                 a body rounded all over, with no flat top, is a sculpt (model_schema {{\"of\": \"sdf\"}})"
             ),
         ),
         _ => e(path, ErrorCode::Geometry, er.to_string()),
@@ -558,7 +560,9 @@ impl Ctx<'_> {
             }
             _ => raise::relief(spec, num("height")?, num("margin")?, num("plate")?),
         };
-        made.map_err(|er| refused(&r.path, er))
+        // (Where a raise past its events chooses where its points go, it keeps them as far apart
+        // as this modeller does: [`floor_at`] at the least reach, with room for the step to f32.)
+        made.map(|s| s.with_floor(1.25 * floor_at(0.0))).map_err(|er| refused(&r.path, er))
     }
 
     /// A shape by name: a solid of the library, or a plane figure raised. Counted (its triangles

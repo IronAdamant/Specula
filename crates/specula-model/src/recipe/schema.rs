@@ -37,23 +37,36 @@ pub const SCHEMA_EXAMPLE: &str = r#"{
   ]
 }"#;
 
-/// A sculpt that builds under any style with a material called `painted`: a soft heart, 0.3 wide,
-/// standing upright (two round cones from the lobes to the point, joined smoothly, flattened).
-/// What a raised figure cannot do for a shape with a point and a notch. (A test builds it.)
+/// A sculpt that builds under any style with a material called `painted`: a heart rounded all
+/// over, 0.3 wide, standing upright: two balls for the lobes and one round cone for the body
+/// down to the point, joined smoothly, flattened by half. (A test builds it.)
+///
+/// **Why it is built so** (2026-11-24, measured with the form checks): the example before it was
+/// two round cones from the lobes to the point. Where two bodies overlap side by side their
+/// union has a valley, so it had a groove down its middle (crease 1.50 m of edges, a smoothing
+/// wide enough to fill the groove filled the notch too); and it was flattened to 0.35, which
+/// makes the rim turn with a radius of about `0.35² × 0.075` m, under one cell of a grid of 48,
+/// so its rim was ragged (seam 0.32 m; unflattened at the same grid, 0). Both were the field the
+/// example asked for, not the mesher: with the body one cone and the rim at least two cells
+/// round (a half's flattening, a grid of 64) the crease is 0.17 m, the seam 0.04 m and no edge a
+/// razor. A heart, a crescent, a star or a dart with a flat face and a soft edge is a raised
+/// figure instead (`{"op": "form", "form": "heart", "raise": {"as": "pillow", ...}}`).
 pub const SCHEMA_SCULPT_EXAMPLE: &str = r#"{
   "name": "soft_heart",
+  "description": "rounded all over; a flat face with a soft edge is a raise: {op: form, form: heart, raise: {as: pillow, ...}}",
   "parts": [
     {
       "name": "heart",
       "material": "painted",
       "shape": {
         "op": "sdf",
-        "resolution": 48,
+        "resolution": 64,
         "tree": {
-          "op": "union", "smooth": 0.03, "stretch": [1, 1, 0.35],
+          "op": "union", "smooth": 0.03, "stretch": [1, 1, 0.5],
           "of": [
-            { "op": "round_cone", "from": [-0.07, 0.2, 0], "to": [0, 0.03, 0], "radius": 0.075, "radius_to": 0.012 },
-            { "op": "round_cone", "from": [0.07, 0.2, 0], "to": [0, 0.03, 0], "radius": 0.075, "radius_to": 0.012 }
+            { "op": "sphere", "radius": 0.07, "at": [-0.075, 0.205, 0] },
+            { "op": "sphere", "radius": 0.07, "at": [0.075, 0.205, 0] },
+            { "op": "round_cone", "from": [0, 0.16, 0], "to": [0, 0.035, 0], "radius": 0.09, "radius_to": 0.012 }
           ]
         }
       }
@@ -301,13 +314,13 @@ mod tests {
         let shared = sdf.get("every_node_may_take").and_then(|v| v.as_str()).unwrap();
         assert_eq!(shared, "at, rotate, scale, stretch, mirror, repeat, elongate, twist, bend, round, shell, displace, color", "the shared fields moved: SDF_SHARED no longer counts them");
         assert!(text.len() <= SCHEMA_FIRST_BYTES, "{} bytes", text.len());
-        // The soft heart builds, closed, 0.3 wide and tall, about 0.05 thick, standing upright.
+        // The soft heart builds, closed, 0.29 wide, 0.25 tall, 0.09 thick, standing upright.
         let style = Style::parse(r##"{ "style": "t", "palette": { "ink": "#202020" }, "materials": { "painted": { "color": "#d04060", "roughness": 0.5 } } }"##).unwrap();
         let model = build(SCHEMA_SCULPT_EXAMPLE, &BuildParams::new(&style)).unwrap_or_else(|e| panic!("the sculpt example does not build: {e:?}"));
         assert_eq!(model.open_edges, 0, "the soft heart is not closed");
         let b = model.bounds;
         let size = [b.max[0] - b.min[0], b.max[1] - b.min[1], b.max[2] - b.min[2]];
-        assert!((size[0] - 0.29).abs() < 0.03 && (size[1] - 0.26).abs() < 0.04 && (size[2] - 0.052).abs() < 0.015, "{size:?}");
+        assert!((size[0] - 0.29).abs() < 0.03 && (size[1] - 0.25).abs() < 0.04 && (size[2] - 0.09).abs() < 0.015, "{size:?}");
         assert!(b.min[1] > 0.0 && b.min[1] < 0.04, "it does not stand just over the ground: {b:?}");
     }
 

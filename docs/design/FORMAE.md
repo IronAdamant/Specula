@@ -89,9 +89,11 @@ Where it does not hold, **the raise goes past its events** (`crate::ultra`, buil
   two where the figure pinches, as a dart's wings part, or two rings join where a hole's wavefront
   meets the outline's); a ring ends (down to two corners, a ridge, or one, a point: a crescent's
   horn, a star's point, a heart's lobe). Two pieces of one line that meet again are one piece.
-  Events within a hundred-millionth of the solid's size of a level of the profile happen at it,
-  and corners within a millionth of it at an event are one, so a symmetric figure's simultaneous
-  events (a star's ten edges closing at its middle) make one node and no edge under the floor.
+  Events within a hundred-thousandth of the solid's size of a level of the profile happen at it,
+  corners within five millionths of it at an event are one, and at a level a piece shorter than
+  that closes there, so a symmetric figure's simultaneous events (a star's ten edges closing at
+  its middle) make one node and no edge under the floor. A caller that keeps its points farther
+  apart says so (`Solid::with_floor`: the modeller's 25 µm), and each of these is at least that.
 - **The mesh** is the skeleton lifted by the profile: a point at inset `s` stands at the
   profile's height for `s`. Each edge's face of the skeleton between two of the profile's insets
   is a polygon (its edge at the lower inset, its corners' paths with the events on them, its
@@ -108,8 +110,12 @@ Where it does not hold, **the raise goes past its events** (`crate::ultra`, buil
   past rounding; and the mesh is closed, of its genus, with a positive volume (`Mesh::validate`).
   Then the triangles of a band tile the region between its two wavefronts once (the cap's
   argument), the top is a graph over the figure, and it does not cross itself, as the plain
-  raise's does not. **A build that fails any of these is not made**: the plain raise's refusal
-  stands (`inset_too_deep`), naming the deepest inset that holds by either route.
+  raise's does not. Where two events fall so near that rounding decides their order, the
+  tolerances above decide what the skeleton does, so a plan that fails a check is made again
+  at four and sixteen times them, then at a tenth and a hundredth (never under a caller's
+  floor), and the first that passes every check is the build: the same one every time, at
+  most five plans. **A build that fails at all of them is not made**: the plain raise's
+  refusal stands (`inset_too_deep`), naming the deepest inset that holds by either route.
 - **Counted before it is built, and bounded.** A raise whose plain count (a ring of the figure's
   samples at each of the profile's points) is over the ceiling is refused by it before any work.
   Otherwise the count is its plan's: the skeleton and the mesh are worked out once at a detail
