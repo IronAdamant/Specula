@@ -1318,11 +1318,13 @@ impl Library {
         self.anim_overlays.borrow().get(&built.id).map(|o| o.problems.clone()).unwrap_or_default()
     }
 
-    /// What is built of each recipe: its finest level's triangles and its bounds, by the
-    /// recipe's path below the assets root; first what a live handle shows, then any build the
-    /// cache holds of a recipe as the library last read it (`model_build`'s; with parameters,
-    /// the first by key). Nothing is built: only what the library holds now (the project
-    /// catalogue's rows, docs/design/ORIENTATION.md). At most `max` sources.
+    /// What is built of each recipe **as the recipe itself gives it** (its own parameters and
+    /// seed: a build with other values is another model): its finest level's triangles and its
+    /// bounds, by the recipe's path below the assets root; first what a live handle with no
+    /// parameters and no seed shows, then the cache's build of the recipe's text as the library
+    /// last read it, with no parameters and no seed (`model_build`'s). Nothing is built: only
+    /// what the library holds now (the project catalogue's rows, docs/design/ORIENTATION.md).
+    /// At most `max` sources.
     pub fn built_facts(&self, max: usize) -> BTreeMap<String, (u64, [f32; 3], [f32; 3])> {
         let facts = |built: &Built| {
             let m = &built.model;
@@ -1334,7 +1336,9 @@ impl Library {
                 return out;
             }
             let (Some(spec), Some(built)) = (self.handle_spec(h), self.built(h)) else { continue };
-            out.entry(spec.recipe.clone()).or_insert_with(|| facts(built));
+            if spec.params.is_empty() && spec.seed.is_none() {
+                out.entry(spec.recipe.clone()).or_insert_with(|| facts(built));
+            }
         }
         for (recipe, info) in &self.recipes {
             if out.len() >= max {
@@ -1343,7 +1347,7 @@ impl Library {
             if out.contains_key(recipe) {
                 continue;
             }
-            if let Some((_, built)) = self.builds.range((info.content, String::new(), None)..).next().filter(|(k, _)| k.0 == info.content) {
+            if let Some(built) = self.builds.get(&(info.content, String::new(), None)) {
                 out.insert(recipe.clone(), facts(built));
             }
         }
@@ -6513,5 +6517,31 @@ mod tests {
             }
         }
         assert!(checked > 100_000, "{checked} posed vertices checked");
+    }
+
+    /// **What the catalogue says is built is the recipe as it gives itself**: a handle with
+    /// parameters or a seed is another model and is not shown as the recipe's; a build in the cache
+    /// is found by the recipe's own content, so two recipes each get their own.
+    #[test]
+    fn built_facts_are_the_recipes_own() {
+        let root = scratch("built-facts", &[("block", &block(1.0)), ("tall", &block(2.0))]);
+        let mut lib = Library::new(&root, None);
+        // Only a parameterised and a seeded handle of block: nothing of block is shown.
+        lib.resolve(&ModelSpec::new("recipes/block.json").with_param("tier", 3.0)).unwrap();
+        let mut seeded = ModelSpec::new("recipes/block.json");
+        seeded.seed = Some(9);
+        lib.resolve(&seeded).unwrap();
+        settle(&mut lib);
+        assert!(!lib.built_facts(64).contains_key("recipes/block.json"), "a parameterised build shown as the recipe's");
+        // Each recipe's own build: tier 1 is 1 m with its halo above, tall is twice that.
+        lib.request(&ModelSpec::new("recipes/block.json")).unwrap();
+        lib.resolve(&ModelSpec::new("recipes/tall.json")).unwrap();
+        settle(&mut lib);
+        let facts = lib.built_facts(64);
+        let (b, t) = (facts["recipes/block.json"], facts["recipes/tall.json"]);
+        assert!((b.2[1] - 1.9).abs() < 0.01 && (t.2[1] - b.2[1] - 1.0).abs() < 0.01, "tier 1 and its own height each: {b:?} {t:?}");
+        assert!(b.0 > 0 && b.0 == t.0, "{b:?} {t:?}");
+        assert!(lib.built_facts(1).len() == 1, "at most max");
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
