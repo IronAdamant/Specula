@@ -111,10 +111,14 @@ pub enum FileKind {
     Wav,
     /// Ogg Vorbis audio (music, long sounds), streamed by the engine's audio service.
     Ogg,
+    /// `*.json` under `effects/` at the assets root: a project's own effect, an entry of the
+    /// library of effects with its numbers or a whole Scintilla effect (docs/design/EFFECTUS.md;
+    /// `crate::effectus`).
+    Effectus,
 }
 
 impl FileKind {
-    pub const ALL: [FileKind; 23] = [
+    pub const ALL: [FileKind; 24] = [
         FileKind::Recipe,
         FileKind::Style,
         FileKind::StyleRules,
@@ -138,6 +142,7 @@ impl FileKind {
         FileKind::Gltf,
         FileKind::Wav,
         FileKind::Ogg,
+        FileKind::Effectus,
     ];
 
     pub fn name(self) -> &'static str {
@@ -165,6 +170,7 @@ impl FileKind {
             FileKind::Gltf => "gltf",
             FileKind::Wav => "wav",
             FileKind::Ogg => "ogg",
+            FileKind::Effectus => "effectus",
         }
     }
 
@@ -423,6 +429,8 @@ pub fn kind_for(mount: MountKind, rel: &str) -> Option<FileKind> {
                 "anims" => Some(FileKind::AnimSet),
                 "timelines" => Some(FileKind::Timeline),
                 "strings" => Some(FileKind::Strings),
+                // A project's own effects, flat at the assets root (`effects/<name>.json`).
+                "effects" if segments.len() == 2 => Some(FileKind::Effectus),
                 _ => None,
             }
         }
@@ -602,6 +610,10 @@ pub fn read_entry(path: &Path, kind: FileKind, store: Option<&crate::blobs::Cont
         // engine thread never parses one to play or list it (docs/design/TIMELINE.md).
         if kind == FileKind::Timeline {
             crate::timeline::warm(&read.0, read.1.hash);
+        }
+        // So is an effect file (the engine thread finds it parsed: `crate::effectus`).
+        if kind == FileKind::Effectus {
+            crate::effectus::warm(&read.0, read.1.hash);
         }
         Ok(read)
     }
@@ -1230,6 +1242,8 @@ mod tests {
         assert_eq!(kind_for(a, "sounds/ui_click.json"), Some(FileKind::Sound));
         assert_eq!(kind_for(a, "anims/wraith.json"), Some(FileKind::AnimSet));
         assert_eq!(kind_for(a, "timelines/intro.json"), Some(FileKind::Timeline));
+        assert_eq!(kind_for(a, "effects/boom.json"), Some(FileKind::Effectus));
+        assert_eq!(kind_for(a, "fx/effects/boom.json"), None, "a project's effects are at the assets root");
         assert_eq!(kind_for(a, "strings/de.json"), Some(FileKind::Strings));
         assert_eq!(kind_for(a, "timelines/notes.txt"), None);
         assert_eq!(kind_for(a, "style.json"), Some(FileKind::Style));

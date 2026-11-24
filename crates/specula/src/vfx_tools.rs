@@ -30,9 +30,10 @@ const MAX_PALETTE: usize = 32;
 /// Largest effect JSON `vfx_get` returns whole.
 const MAX_EFFECT_BYTES: usize = 24 * 1024;
 
-/// What a tool looks at: a library effect, an inline one, or an entity's.
+/// What a tool looks at: a library effect (with the library entry's arguments), an inline one,
+/// or an entity's.
 pub enum Subject {
-    Name(String),
+    Name(String, Option<Json>),
     Inline(Box<Effect>),
     Entity(EntityKey),
 }
@@ -64,7 +65,14 @@ fn subject_arg(args: &Json) -> Result<Subject, String> {
     }
     if let Some(n) = tools::string_arg(args, "effect")? {
         component::check_name(n, "effect").map_err(|e| crate::vfx::error_text(&e))?;
-        return Ok(Subject::Name(n.to_owned()));
+        // The library entry's arguments: checked as a component's are (their shape here, against
+        // the entry when composed).
+        let spec = Json::obj([("effect", Json::from(n)), ("args", args.get("args").cloned().unwrap_or(Json::Null))]);
+        let parsed = specula_scintilla::VfxSpec::parse(&spec).map_err(|e| crate::vfx::error_text(&e).replace("'vfx.args", "'args"))?;
+        return Ok(Subject::Name(n.to_owned(), parsed.args));
+    }
+    if args.get("args").is_some_and(|a| !a.is_null()) {
+        return Err("'args' goes with 'effect' (a library entry's numbers): an inline definition or an entity's component has its own".into());
     }
     if let Some(d) = args.get("definition").filter(|v| !v.is_null()) {
         return Effect::parse(d).map(|e| Subject::Inline(Box::new(e))).map_err(|e| crate::vfx::error_text(&e));
@@ -107,7 +115,7 @@ pub fn parse(name: &str, args: &Json) -> Option<Result<VfxCall, String>> {
             Ok(VfxCall::Set { name: n.to_owned(), effect, expect_version })
         })(),
         "vfx_preview" => (|| {
-            tools::check_keys(args, name, &[&["effect", "definition", "entity", "params", "frames", "duration", "start", "tile", "move"]])?;
+            tools::check_keys(args, name, &[&["effect", "args", "definition", "entity", "params", "frames", "duration", "start", "tile", "move"]])?;
             let subject = subject_arg(args)?;
             let frames = tools::int_arg(args, "frames", 2, u64::from(MAX_PREVIEW_FRAMES))?.unwrap_or(8) as u32;
             let duration = tools::num_arg(args, "duration")?;
@@ -126,7 +134,7 @@ pub fn parse(name: &str, args: &Json) -> Option<Result<VfxCall, String>> {
             Ok(VfxCall::Preview { subject, params: params_arg(args)?, frames, duration, start, tile, motion: [motion.x, motion.y, motion.z] })
         })(),
         "vfx_check" => (|| {
-            tools::check_keys(args, name, &[&["effect", "definition", "entity", "params", "palette"]])?;
+            tools::check_keys(args, name, &[&["effect", "args", "definition", "entity", "params", "palette"]])?;
             let subject = subject_arg(args)?;
             let mut palette = Vec::new();
             if let Some(p) = args.get("palette").filter(|v| !v.is_null()) {
@@ -150,7 +158,8 @@ pub fn definitions() -> Vec<ToolDef> {
     let t = |ty: &str, d: &str| Json::obj([("type", Json::from(ty)), ("description", Json::from(d))]);
     let subject = || {
         vec![
-            ("effect", t("string", "A library effect by name (built-in or the world's)")),
+            ("effect", t("string", "A library effect by name: a project's own (assets/effects/), the world's (vfx_set), or an entry of the library of effects (effectus_list)")),
+            ("args", Json::obj([("type", Json::from("object")), ("maxProperties", Json::from(specula_scintilla::component::MAX_ARGS)), ("description", Json::from("With 'effect': the library entry's arguments, {name: value} (effectus_get lists them)"))])),
             ("definition", t("object", "An effect given inline, not yet in the library (the vfx_set form)")),
             ("entity", Json::obj([("description", Json::from("An entity with a vfx component: id, \"/path\" or a unique name (its effect and params)"))])),
         ]
@@ -480,13 +489,20 @@ impl Engine {
     /// The effect and params a subject names.
     fn subject(&self, subject: Subject, params: Option<Params>) -> Result<(Arc<Effect>, Params, String), ToolOutput> {
         match subject {
-            Subject::Name(n) => match self.vfx.library.get(&n) {
-                Some(e) => Ok((Arc::clone(e), params.unwrap_or_default(), n)),
-                None => {
-                    let names: Vec<&str> = self.vfx.library.names().take(64).collect();
-                    Err(error("unknown_effect", format!("no effect named '{n}' (there are: {})", names.join(", "))))
+            Subject::Name(n, args) => {
+                let spec = specula_scintilla::VfxSpec { args, ..specula_scintilla::VfxSpec::new(n.as_str()) };
+                if let Some(e) = self.vfx.library.resolve(&spec) {
+                    return Ok((Arc::clone(e), params.unwrap_or_default(), n));
                 }
-            },
+                // Not played in the world yet: composed for this call (about a millisecond).
+                match self.vfx.library.compose(&n, spec.args.as_ref()) {
+                    Ok((e, c)) => {
+                        let p = params.unwrap_or_default();
+                        Ok((e, Params { seed: p.seed ^ c.seed, ..p }, n))
+                    }
+                    Err((code, m)) => Err(error(code, m)),
+                }
+            }
             Subject::Inline(e) => Ok((Arc::new(*e), params.unwrap_or_default(), "(definition)".into())),
             Subject::Entity(key) => {
                 let id = self.world.resolve(&key).map_err(|e| world_error(&e))?;
@@ -494,9 +510,9 @@ impl Engine {
                 let Some(spec) = &ent.vfx else {
                     return Err(error("no_vfx", format!("{} has no vfx component", self.world.path_of(id))));
                 };
-                match self.vfx.library.get(&spec.effect) {
+                match self.vfx.library.resolve(spec) {
                     Some(e) => Ok((Arc::clone(e), params.unwrap_or(spec.params), spec.effect.clone())),
-                    None => Err(error("unknown_effect", format!("{} plays '{}', which isn't in the library", self.world.path_of(id), spec.effect))),
+                    None => Err(error("unknown_effect", format!("{} plays '{}': {}", self.world.path_of(id), spec.effect, self.vfx.library.why(spec)))),
                 }
             }
         }

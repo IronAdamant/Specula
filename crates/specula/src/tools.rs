@@ -740,6 +740,9 @@ pub enum CallerThread {
     /// The `formae_*` tools: the shape library is read and its forms built here (pure: nothing
     /// of the world is read).
     Formae,
+    /// The `effectus_*` tools: the library of effects is read and its entries composed here
+    /// (pure: nothing of the world is read).
+    Effectus,
 }
 
 impl CallerThread {
@@ -761,6 +764,7 @@ impl CallerThread {
             // (Every recipe of a folder: listed and waited for on the caller's thread, with the studio's.)
             "model_build_all" => CallerThread::Studio,
             n if n.starts_with("formae_") => CallerThread::Formae,
+            n if n.starts_with("effectus_") => CallerThread::Effectus,
             n if n.starts_with("lex_") => CallerThread::Lex,
             n if n.starts_with("studio_") => CallerThread::Studio,
             n if n.starts_with("project_") => CallerThread::Project,
@@ -800,6 +804,7 @@ impl CallerThread {
             CallerThread::L10n => "l10n_* tools read and write string tables on your connection: translate and check before or after the playtest (ui_check {pseudo: true} works inside one)",
             CallerThread::Memory => "memory_* tools read and write the project's notes on your connection: read what the project remembers before the playtest, and note what it showed after",
             CallerThread::Formae => "formae_* tools read the shape library on your connection: look forms up before or after the playtest",
+            CallerThread::Effectus => "effectus_* tools read the library of effects on your connection: look entries up before or after the playtest (a step may world_set a vfx component with its args)",
         }
     }
 }
@@ -904,6 +909,8 @@ impl Tools {
                 Some(CallerThread::Memory) => return crate::memory_tools::call(self, session, name, arguments),
                 // The shape library is pure: its catalogue and its forms are answered on this thread.
                 Some(CallerThread::Formae) => return crate::formae_tools::call(session, name, arguments),
+                // The library of effects is pure: its catalogue and its entries are answered on this thread.
+                Some(CallerThread::Effectus) => return crate::effectus_tools::call(session, name, arguments),
                 // (Answered above.)
                 // tools_* reach here only from a caller that skipped `ToolHandler::call` (tests).
                 Some(CallerThread::LogicBuild | CallerThread::LogicReload | CallerThread::MergeSuggest | CallerThread::Scope) | None => parse(name, arguments),
@@ -3094,6 +3101,7 @@ pub(crate) fn definitions() -> Vec<ToolDef> {
     .chain(crate::l10n_tools::definitions())
     .chain(crate::memory_tools::definitions())
     .chain(crate::formae_tools::definitions())
+    .chain(crate::effectus_tools::definitions())
     .chain(crate::trace_tools::definitions())
     .chain(crate::editor_tools::definitions())
     .chain(crate::inputguard_tools::definitions())

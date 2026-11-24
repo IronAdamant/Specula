@@ -415,29 +415,3 @@ fn project_files_keep_an_entry_or_a_whole_effect() {
     assert_eq!(e.code, "unknown_effect");
     assert!(e.message.contains("fire"));
 }
-
-#[test]
-#[ignore = "a probe: prints the arguments that fail inside each entry's box"]
-fn probe_inside() {
-    let mut steps = std::collections::BTreeMap::new();
-    for e in entries() {
-        let mut fails = 0;
-        for a in inside(e, 1000) {
-            if let Ok(c) = compose(&found(e), &a, None) {
-                for n in c.notes.iter().filter(|n| n.contains("flashes")) {
-                    *steps.entry(n.clone()).or_insert(0) += 1;
-                }
-            }
-            if let Err(err) = compose(&found(e), &a, None) {
-                fails += 1;
-                if fails <= 4 {
-                    println!("{}: {} -> {}", e.name, a.given_json(), err.message.split(':').next().unwrap_or(""));
-                }
-            }
-        }
-        println!("{}: {fails} of 1000 refused", e.name);
-    }
-    for (k, v) in steps {
-        println!("{v}: {k}");
-    }
-}

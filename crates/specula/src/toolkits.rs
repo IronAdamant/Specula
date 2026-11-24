@@ -132,9 +132,9 @@ pub const KITS: &[Kit] = &[
     Kit {
         name: "make_effect",
         about: "particles, effects and decals as data",
-        tools: &["vfx_get", "vfx_set", "vfx_preview", "vfx_check"],
+        tools: &["effectus_list", "effectus_get", "vfx_get", "vfx_set", "vfx_preview", "vfx_check"],
         more: &["vfx_info", "sight_frame"],
-        steps: "vfx_get an effect the game has as the pattern; vfx_set yours; vfx_preview for a sheet over its lifetime; vfx_check",
+        steps: "effectus_list and effectus_get for a named effect to start from (its numbers, its cost, the component to paste); vfx_get an effect the game has as the pattern; vfx_set yours, or a project file under assets/effects/; vfx_preview {effect, args} for a sheet over its lifetime; vfx_check",
         done: "vfx_check passes (its budget, and the photosensitivity limits)",
     },
     Kit {

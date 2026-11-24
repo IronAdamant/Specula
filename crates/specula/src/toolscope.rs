@@ -99,6 +99,7 @@ pub const FAMILIES: &[Family] = &[
     fam("trace", "the structured log: events, one call's causal tree, crash reports, incidents", &["trace_"], &[]),
     fam("editor", "the window's human editor: what it shows, and driving it as the human (owner)", &["editor_"], &[]),
     fam("security", "the input monitor: keyboard, clipboard and screen takeovers, frozen sessions, swarm pauses (lead, owner)", &["security_"], &[]),
+    fam("effectus", "the library of effects: fire, smoke, explosions, sparks... by name, changed by numbers, each one's cost before it is spawned", &["effectus_"], &[]),
 ];
 
 /// The catalog line of the hosted game's family.
@@ -365,6 +366,8 @@ pub(crate) const BRIEFS: &[(&str, &str)] = &[
     ("logic_status", "loaded modules and their state"),
     ("logic_input", "hold a module's input actions"),
     ("logic_hook", "call a module's native hook"),
+    ("effectus_list", "library of effects: every name in one short answer"),
+    ("effectus_get", "one effect: its numbers, its cost, the spawn to paste"),
 ];
 
 /// Longest a derived brief (a game's tools) may be.

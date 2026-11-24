@@ -556,7 +556,7 @@ title: What a module can put in the world (3D, physics, light, sound)
 kind: fact
 about: modules/, assets/sounds/, game.json
 ---
-All of it is a spawn, in the module's `start` or `tick` (`use specula_sdk::{Spawn, Vec3}`):
+All of it is a spawn, in the module's `start` or `tick` (`use specula_sdk::{Spawn, Value, Vec3}`):
 
     cx.spawn(Spawn::new("cube").name("floor").parent(ROOT).position(Vec3::new(0.0, -0.1, 0.0))
         .scale(Vec3::new(8.0, 0.2, 8.0)).color("#8c96a3").collider_box(Vec3::new(1.0, 1.0, 1.0)))?;
@@ -618,6 +618,9 @@ All of it is a spawn, in the module's `start` or `tick` (`use specula_sdk::{Spaw
   `sounds/NAME.wav` for every recipe, with no engine started. A sound with no file plays nothing and changes nothing: `specula run` names it. The player's
   `volume` setting scales everything played (the engine does it, on the master bus: no rule is
   needed, and 0 is silence); a run with no window plays nothing aloud.
+- **Effects**: `.field("vfx", "fire")`; with numbers `.field("vfx", Value::parse_json(r#"{"effect":
+  "explosion", "args": {"radius": 1}}"#)?)`. `specula call effectus_list '{}'` names them (fire,
+  smoke, explosion, sparks...); `effectus_get` gives one's numbers and cost.
 - **Seeing it**: `specula run . --ticks 40 --frame out.png --size 800x480` writes what the
   camera sees at that tick. Any other field of a spawn (`specula tools world_spawn` lists
   them) goes in by `.field("name", value)`.

@@ -293,6 +293,28 @@ above, this one is what is built:
 | impact | `impact` (`hit`) | oneshot | `radius m 0.3 (0.05..3)` | `spark` #ffffff, `cool` #c8d8e0 | P L S | none |
 <!-- effectus-table: end -->
 
+**Stage 1b, the engine** (`crates/specula/src/effectus.rs`, `effectus_tools.rs`, `vfx.rs`):
+
+- The `vfx` component takes `args` (`{"effect": "explosion", "args": {"radius": 1}}`): at most
+  32, each a number, a boolean, a short text (a colour) or `[r, g, b]`; hashed only when present,
+  so every world without them hashes as before. The write policy's effect rules check them
+  against the entry (`invalid_effect_args`) and name the nearest words for an unknown name.
+- A name is found in `assets/effects/<name>.json` (the file kind `effectus`), then `/vfx`, then
+  the table; the eight old built-in names stay the table's, as before. While the write policy
+  lends the project files away from a writer, the effect rules still read the effect files and
+  the palette (`effectus::lend`).
+- An effect file is parsed where it is read (the project watcher's thread, or the writer's thread
+  that validates it) and kept by its text's hash; the engine thread takes the parse. Composing a
+  name with its arguments is done once per distinct pair the world plays, at most 256, and kept
+  until a file, the palette or `/vfx` changes. Text from a file reaches an agent only through
+  parsed fields, at most 200 characters, control characters dropped.
+- A component plays the composition's particles, light and decal (the scorch lies level under
+  the effect's origin, from its start); its sound plays with a cue (stage 1c, not built). The
+  composition's seed is mixed into the instance's.
+- `effectus_list` and `effectus_get` (family `effectus`, read-only, answered on the caller's
+  thread); `vfx_preview` and `vfx_check` take `{effect, args}`. A new project's `notes/world.md`
+  says how a module plays one.
+
 ## Cosmetic and behaviour: designed apart, offered under one name
 
 **The line.** Anything an entry draws or plays is cosmetic: it is never hashed, never written

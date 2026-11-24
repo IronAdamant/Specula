@@ -72,6 +72,8 @@ pub const READ_BY_TESTS: &[&str] = &[
     // crates/specula-formae/tests/doc_table.rs holds that the modelling document's list of shapes
     // points at the shape library.
     "docs/design/PROCEDURAL_MODELLING.md",
+    // crates/specula-effectus/tests/doc_table.rs holds the library of effects' table of built entries.
+    "docs/design/EFFECTUS.md",
 ];
 
 /// Folders whose every file is read by tests, by the tooling or by the live checks, whatever

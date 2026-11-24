@@ -606,6 +606,17 @@ const ROWS: &[(&str, Write, Expect)] = &[
     ("world_spawn playing an effect there isn't", |f| agent(f, MALLORY, Kind::Spawn, Rule::World, |wd| wd.spawn(playing("odd", "nowhere", 1.0, 1.0), "mallory").map(|_| ())), Expect::Refused("unknown_effect")),
     ("world_spawn playing an effect with params that flash", |f| agent(f, MALLORY, Kind::Spawn, Rule::World, |wd| wd.spawn(playing("loud", "glow", 4.0, 20.0), "mallory").map(|_| ())), Expect::Refused("photosensitive")),
     ("world_spawn playing an effect calmly", |f| agent(f, MALLORY, Kind::Spawn, Rule::World, |wd| wd.spawn(playing("quiet", "spark", 1.0, 1.0), "mallory").map(|_| ())), Expect::Allowed),
+    // The library of effects (crate::effectus): an entry's arguments are checked against it.
+    ("world_spawn playing a library entry with its arguments", |f| agent(f, MALLORY, Kind::Spawn, Rule::World, |wd| {
+        let mut s = playing("blast", "explosion", 1.0, 1.0);
+        s.vfx.as_mut().unwrap().args = Some(Json::parse(r#"{"radius": 1}"#).unwrap());
+        wd.spawn(s, "mallory").map(|_| ())
+    }), Expect::Allowed),
+    ("world_spawn playing a library entry with an argument it does not take", |f| agent(f, MALLORY, Kind::Spawn, Rule::World, |wd| {
+        let mut s = playing("blast", "explosion", 1.0, 1.0);
+        s.vfx.as_mut().unwrap().args = Some(Json::parse(r#"{"radios": 1}"#).unwrap());
+        wd.spawn(s, "mallory").map(|_| ())
+    }), Expect::Refused("invalid_effect_args")),
     ("world_set turning an instance's params up until it flashes", |f| agent(f, MALLORY, Kind::Set, Rule::World, |wd| {
         let mut v = specula_scintilla::VfxSpec::new("glow");
         (v.params.rate, v.params.size) = (4.0, 20.0);

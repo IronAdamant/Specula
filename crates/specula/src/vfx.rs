@@ -206,10 +206,30 @@ pub struct WorldEffect {
     pub version: u64,
 }
 
-/// Built-in effects and the world's own, read again only when an effect entity changed.
+/// Why a name and arguments play nothing: a code and a message.
+pub type Refused = (&'static str, String);
+/// A composition: the effect that plays and everything else it carries.
+pub type Played = Result<(Arc<Effect>, Arc<specula_effectus::Composite>), Refused>;
+
+/// A name and arguments composed by the library of effects (`crate::effectus`), or why they
+/// don't compose: kept until the project's effects, its palette or the world's library change.
+pub struct Composed {
+    pub name: String,
+    pub args: Option<Json>,
+    pub result: Played,
+}
+
+/// Built-in effects and the world's own, read again only when an effect entity changed; the
+/// project's own effect files and the library of effects' entries, composed once per distinct
+/// name and arguments the world plays.
 #[derive(Default)]
 pub struct Library {
     seen: Option<(u64, u64)>,
+    /// The project's effect files and palette.
+    pub project: crate::effectus::Project,
+    /// Composed (name, args), by [`crate::effectus::key`].
+    composed: BTreeMap<u64, Vec<Composed>>,
+    composed_len: usize,
     /// Effect entities that failed to parse, by id: `(version, why)` (not parsed again until
     /// they change).
     failed: BTreeMap<u64, (u64, String)>,
@@ -228,10 +248,16 @@ pub fn effect_of(e: &Entity) -> Result<Effect, String> {
 }
 
 impl Library {
-    /// Reads the world's effects again if an effect entity changed since the last call.
+    /// Reads the world's effects again if an effect entity changed since the last call, the
+    /// project's effect files and palette if a file changed, and composes what the world's
+    /// components play that is not composed yet.
     pub fn refresh(&mut self, world: &World, generation: u64) {
+        let files_changed = self.project.refresh(world);
+        if files_changed {
+            self.forget_composed();
+        }
         let epoch = world.draw_epoch();
-        if self.seen == Some((generation, epoch)) {
+        if self.seen == Some((generation, epoch)) && !files_changed {
             return;
         }
         let stale = match self.seen.filter(|(g, _)| *g == generation).and_then(|(_, e)| world.draw_changes_since(e)) {
@@ -239,9 +265,108 @@ impl Library {
             Some(mut changed) => changed.any(|id| self.ids.contains(&id) || world.get(id).is_some_and(|x| x.tags.contains(EFFECT_TAG))),
         };
         self.seen = Some((generation, epoch));
-        if !stale {
-            return;
+        if stale {
+            let before = self.revision;
+            self.refresh_world(world);
+            if self.revision != before {
+                self.forget_composed();
+            }
         }
+        self.sync_composed(world);
+    }
+
+    fn forget_composed(&mut self) {
+        if !self.composed.is_empty() {
+            self.composed.clear();
+            self.composed_len = 0;
+        }
+        self.revision += 1;
+    }
+
+    /// Composes every (name, args) the world's components play that is not composed yet, at
+    /// most [`crate::effectus::MAX_COMPOSED`] (past it, cleared and composed again from what
+    /// plays now; what is still past it is reported and not drawn).
+    fn sync_composed(&mut self, world: &World) {
+        for pass in 0..2 {
+            let mut over = false;
+            for e in world.fx_entities() {
+                let Some(spec) = &e.vfx else { continue };
+                if self.direct(spec) || self.composed(spec).is_some() {
+                    continue;
+                }
+                if self.composed_len >= crate::effectus::MAX_COMPOSED {
+                    over = true;
+                    continue;
+                }
+                let result = self.compose(&spec.effect, spec.args.as_ref());
+                self.composed_len += 1;
+                self.composed.entry(crate::effectus::key(&spec.effect, spec.args.as_ref())).or_default().push(Composed { name: spec.effect.clone(), args: spec.args.clone(), result });
+            }
+            if !over {
+                return;
+            }
+            if pass == 0 {
+                self.composed.clear();
+                self.composed_len = 0;
+            } else if !self.problems.iter().any(|p| p.contains("distinct effects")) {
+                self.problems.push(format!("more than {} distinct effects and arguments play at once: the rest are not drawn", crate::effectus::MAX_COMPOSED));
+            }
+        }
+    }
+
+    /// Composes a name and arguments now (a tool's subject, or a component not composed yet).
+    pub fn compose(&self, name: &str, args: Option<&Json>) -> Played {
+        match crate::effectus::resolve(name, args, &self.project.files, |n| self.effects.contains_key(n), self.project.palette.as_ref())? {
+            crate::effectus::Found::World => Err(("internal", format!("'{name}' is a world effect"))),
+            crate::effectus::Found::Composed(c) => {
+                // The old built-ins at their defaults are the built-in itself (one parse, one
+                // flash verdict for every instance).
+                let effect = match library::builtin(c.entry) {
+                    Some(b) if **b == c.effect => Arc::clone(b),
+                    _ => Arc::new(c.effect.clone()),
+                };
+                Ok((effect, Arc::new(*c)))
+            }
+        }
+    }
+
+    /// Whether a component plays a world effect as it is (no composition).
+    fn direct(&self, spec: &VfxSpec) -> bool {
+        spec.args.is_none() && !self.project.files.contains_key(&spec.effect) && self.effects.contains_key(&spec.effect)
+    }
+
+    /// A component's composition, if it was composed.
+    pub fn composed(&self, spec: &VfxSpec) -> Option<&Composed> {
+        self.composed.get(&crate::effectus::key(&spec.effect, spec.args.as_ref()))?.iter().find(|c| c.name == spec.effect && c.args == spec.args)
+    }
+
+    /// The effect a component plays: a world effect, or its composition; `None` when it names
+    /// nothing or its arguments don't compose ([`Library::why`]).
+    pub fn resolve(&self, spec: &VfxSpec) -> Option<&Arc<Effect>> {
+        if self.direct(spec) {
+            return self.effects.get(&spec.effect).map(|w| &w.effect);
+        }
+        if let Some(c) = self.composed(spec) {
+            return c.result.as_ref().ok().map(|r| &r.0);
+        }
+        // Not composed yet (before the next refresh): an old built-in at its defaults is itself.
+        (spec.args.is_none() && !self.project.files.contains_key(&spec.effect)).then(|| library::builtin(&spec.effect)).flatten()
+    }
+
+    /// The composite a component plays (its decal, sound and seed), when it is composed.
+    pub fn composite(&self, spec: &VfxSpec) -> Option<&Arc<specula_effectus::Composite>> {
+        self.composed(spec).and_then(|c| c.result.as_ref().ok()).map(|r| &r.1)
+    }
+
+    /// Why a component plays nothing.
+    pub fn why(&self, spec: &VfxSpec) -> String {
+        match self.composed(spec).map(|c| &c.result) {
+            Some(Err((_, m))) => m.clone(),
+            _ => format!("no effect named '{}' (vfx_get and effectus_list list them)", spec.effect),
+        }
+    }
+
+    fn refresh_world(&mut self, world: &World) {
         let root = world.find_path(&format!("/{LIBRARY_GROUP}")).ok();
         let tagged: Vec<&Entity> = world.persistent_entities().filter(|e| e.tags.contains(EFFECT_TAG)).collect();
         self.ids = tagged.iter().map(|e| e.id).chain(root).collect();
@@ -301,7 +426,8 @@ impl Library {
         self.failed.retain(|id, _| live.contains(id));
     }
 
-    /// An effect by name: a built-in, or the world's.
+    /// An effect by name, without arguments: a built-in, or the world's (see [`Library::resolve`]
+    /// for what a component plays).
     pub fn get(&self, name: &str) -> Option<&Arc<Effect>> {
         library::builtin(name).or_else(|| self.effects.get(name).map(|w| &w.effect))
     }
@@ -355,7 +481,9 @@ pub const MAX_WRITE_FLASH_CHECKS: usize = 64;
 /// or a live Lex run to do, and modules' own requests), against the world as written:
 ///
 /// - an effect instance (a `vfx` component) made or changed must name an effect there is (a
-///   built-in, or a child of `/vfx` that parses), else `unknown_effect`;
+///   project effect file, a child of `/vfx` that parses, or an entry of the library of effects,
+///   `crate::effectus`), else `unknown_effect`, and its `args` must be the entry's, else
+///   `invalid_effect_args`;
 /// - played with its params (the seed left out), it must stay within 3 flashes a second
 ///   (WCAG 2.3.1), else `photosensitive`;
 /// - an effect the library gains or changes must stay so for every instance already playing it
@@ -368,35 +496,54 @@ pub fn write_rules(world: &World, changes: &[crate::world::Change]) -> Result<()
     use crate::world::{Change, WorldError};
     let none = params_key(&Params::default());
     let root = world.find_path(&format!("/{LIBRARY_GROUP}")).ok();
-    // Effects looked up once per write: a built-in, or the library's child of that name.
-    let mut found: Vec<(String, Option<Arc<Effect>>)> = Vec::new();
-    let mut lookup = |name: &str| -> Option<Arc<Effect>> {
-        if let Some(e) = library::builtin(name) {
-            return Some(Arc::clone(e));
-        }
-        if let Some((_, e)) = found.iter().find(|(n, _)| n == name) {
-            return e.clone();
-        }
-        let e = world
+    let world_effect = |name: &str| -> Option<Arc<Effect>> {
+        world
             .find_path(&format!("/{LIBRARY_GROUP}/{name}"))
             .ok()
             .and_then(|id| world.get(id))
             .filter(|e| root.is_some() && e.parent == root && e.tags.contains(EFFECT_TAG))
             .and_then(|e| effect_of(e).ok())
-            .map(Arc::new);
-        found.push((name.to_owned(), e.clone()));
-        e
+            .map(Arc::new)
     };
-    let mut checked: Vec<(String, [u32; 9])> = Vec::new();
-    let mut flashes = |name: &str, effect: &Effect, params: &Params| -> Result<bool, WorldError> {
+    // The project's effect files and palette, read once per write when a component needs them.
+    let mut project: Option<crate::effectus::Project> = None;
+    // Effects looked up once per write, by name and arguments: a world effect, or a composition
+    // (a project effect or a library entry; an old built-in at its defaults is itself). At most
+    // MAX_WRITE_FLASH_CHECKS compositions a write.
+    let mut found: Vec<(u64, Result<Arc<Effect>, Refused>)> = Vec::new();
+    let mut lookup = |name: &str, args: Option<&Json>| -> Result<Arc<Effect>, WorldError> {
+        let key = crate::effectus::key(name, args);
+        let result = match found.iter().find(|(k, _)| *k == key) {
+            Some((_, r)) => r.clone(),
+            None => {
+                if found.len() >= MAX_WRITE_FLASH_CHECKS {
+                    return Err(WorldError::new("too_many_effect_params", format!("this write plays more than {MAX_WRITE_FLASH_CHECKS} different effects and arguments, each composed and checked: split it")));
+                }
+                let p = project.get_or_insert_with(|| crate::effectus::project_for(world));
+                let r = match crate::effectus::resolve(name, args, &p.files, |n| world_effect(n).is_some(), p.palette.as_ref()) {
+                    Ok(crate::effectus::Found::World) => world_effect(name).ok_or(("unknown_effect", format!("'vfx.effect': the world effect '{name}' does not parse"))),
+                    Ok(crate::effectus::Found::Composed(c)) => Ok(match library::builtin(c.entry) {
+                        Some(b) if **b == c.effect => Arc::clone(b),
+                        _ => Arc::new(c.effect),
+                    }),
+                    Err(e) => Err(e),
+                };
+                found.push((key, r.clone()));
+                r
+            }
+        };
+        result.map_err(|(code, message)| WorldError::new(code, message))
+    };
+    let mut checked: Vec<(u64, [u32; 9])> = Vec::new();
+    let mut flashes = |name: u64, effect: &Effect, params: &Params| -> Result<bool, WorldError> {
         let key = params_key(params);
-        if key == none || checked.iter().any(|(n, k)| n == name && *k == key) {
+        if key == none || checked.iter().any(|(n, k)| *n == name && *k == key) {
             return Ok(false);
         }
         if checked.len() >= MAX_WRITE_FLASH_CHECKS {
             return Err(WorldError::new("too_many_effect_params", format!("this write plays effects with more than {MAX_WRITE_FLASH_CHECKS} different params, each checked for flashing: split it")));
         }
-        checked.push((name.to_owned(), key));
+        checked.push((name, key));
         Ok(specula_scintilla::flash::flash(effect, params).hz > specula_scintilla::effect::MAX_FLASH_HZ)
     };
     for c in changes {
@@ -407,17 +554,14 @@ pub fn write_rules(world: &World, changes: &[crate::world::Change]) -> Result<()
         };
         // An instance made or changed.
         if let Some(spec) = after.vfx.as_ref().filter(|s| before.is_none_or(|b| b.vfx.as_ref() != Some(*s))) {
-            let Some(effect) = lookup(&spec.effect) else {
-                let mut names: Vec<&str> = library::BUILTIN.iter().map(|(n, _)| *n).collect();
-                let world_names: Vec<String> = root
-                    .map(|r| world.persistent_entities().filter(|e| e.parent == Some(r) && e.tags.contains(EFFECT_TAG)).take(32).map(|e| e.name.clone()).collect())
-                    .unwrap_or_default();
-                names.extend(world_names.iter().map(String::as_str));
-                return Err(WorldError::new("unknown_effect", format!("'vfx.effect': no effect named '{}' (built-ins and the world's: {}; vfx_set adds one)", spec.effect, names.join(", ")))
-                    .with("path", path.clone())
-                    .with("field", "vfx.effect"));
+            let effect = match lookup(&spec.effect, spec.args.as_ref()) {
+                Ok(e) => e,
+                Err(e) => {
+                    let field = if e.code == "unknown_effect" { "vfx.effect" } else { "vfx.args" };
+                    return Err(e.with("path", path.clone()).with("field", field));
+                }
             };
-            if flashes(&spec.effect, &effect, &spec.params)? {
+            if flashes(crate::effectus::key(&spec.effect, spec.args.as_ref()), &effect, &spec.params)? {
                 return Err(WorldError::new(
                     "photosensitive",
                     format!(
@@ -436,8 +580,8 @@ pub fn write_rules(world: &World, changes: &[crate::world::Change]) -> Result<()
             let Ok(effect) = effect_of(after) else { continue };
             let mut playing: Vec<String> = Vec::new();
             for x in world.fx_entities() {
-                let Some(v) = x.vfx.as_ref().filter(|v| v.effect == after.name) else { continue };
-                if flashes(&after.name, &effect, &v.params)? {
+                let Some(v) = x.vfx.as_ref().filter(|v| v.effect == after.name && v.args.is_none()) else { continue };
+                if flashes(crate::effectus::key(&after.name, None) ^ 1, &effect, &v.params)? {
                     playing.push(world.path_of(x.id));
                 }
             }
@@ -1240,14 +1384,14 @@ impl Vfx {
         let library = &self.library;
         for e in world.fx_entities() {
             let Some(spec) = &e.vfx else { continue };
-            if !library.get(&spec.effect).is_some_and(|f| f.world_space()) {
+            if !library.resolve(spec).is_some_and(|f| f.world_space()) {
                 continue;
             }
             let p = e.world_position();
             self.tracks.entry(e.id).or_default().push(t, [p.x, p.y, p.z]);
         }
         if !self.tracks.is_empty() {
-            self.tracks.retain(|id, _| world.get(*id).is_some_and(|e| e.vfx.as_ref().is_some_and(|v| library.get(&v.effect).is_some_and(|f| f.world_space()))));
+            self.tracks.retain(|id, _| world.get(*id).is_some_and(|e| e.vfx.as_ref().is_some_and(|v| library.resolve(v).is_some_and(|f| f.world_space()))));
         }
     }
 
@@ -1256,10 +1400,13 @@ impl Vfx {
     pub fn request_textures(&mut self, gpu: &mut Gpu, world: &World, fresh: bool) {
         self.pump_textures(gpu, world, fresh);
         for e in world.fx_entities() {
-            if let Some(effect) = e.vfx.as_ref().and_then(|v| self.library.get(&v.effect)) {
+            if let Some(effect) = e.vfx.as_ref().and_then(|v| self.library.resolve(v)) {
                 for t in effect.textures() {
                     self.textures.get(gpu, t);
                 }
+            }
+            if let Some(d) = e.vfx.as_ref().and_then(|v| self.library.composite(v)).and_then(|c| c.decal.as_ref()) {
+                self.textures.get(gpu, &d.texture);
             }
             if let Some(d) = &e.decal {
                 self.textures.get(gpu, &d.texture);
@@ -1277,7 +1424,7 @@ impl Vfx {
             return;
         }
         for e in world.fx_entities() {
-            if let Some(effect) = e.vfx.as_ref().and_then(|v| self.library.get(&v.effect)) {
+            if let Some(effect) = e.vfx.as_ref().and_then(|v| self.library.resolve(v)) {
                 for t in effect.textures() {
                     self.textures.touch(t, false);
                 }
@@ -1299,11 +1446,14 @@ impl Vfx {
 
     /// Unknown effect names in a component an agent sets: a structured error naming them.
     pub fn check_name(&self, spec: &VfxSpec) -> Result<(), String> {
-        if self.library.get(&spec.effect).is_some() {
+        if self.library.resolve(spec).is_some() {
             return Ok(());
         }
-        let names: Vec<&str> = self.library.names().take(64).collect();
-        Err(format!("'vfx.effect': no effect named '{}' (built-ins and the world's: {}; vfx_set adds one)", spec.effect, names.join(", ")))
+        let lib = &self.library;
+        match crate::effectus::resolve(&spec.effect, spec.args.as_ref(), &lib.project.files, |n| lib.effects.contains_key(n), lib.project.palette.as_ref()) {
+            Ok(_) => Ok(()),
+            Err((_, m)) => Err(m),
+        }
     }
 
     /// Builds a frame's effects into the frame buffers: particles (sorted far to near), their
@@ -1341,8 +1491,18 @@ impl Vfx {
     fn build_decals(&mut self, gpu: &mut Gpu, world: &World, view: &View, t: f64, include_ui: bool, report: &mut Report) {
         let s = &mut self.scratch;
         s.decals.clear();
-        for e in world.fx_entities() {
-            let Some(d) = &e.decal else { continue };
+        // An entity's decal component, and the decal its effect's composition carries (a
+        // scorch under an explosion), which lives from the effect's start.
+        for (e, own) in world.fx_entities().flat_map(|e| [(e, true), (e, false)]) {
+            let held;
+            let d = if own {
+                let Some(d) = &e.decal else { continue };
+                d
+            } else {
+                let Some((spec, d)) = e.vfx.as_ref().and_then(|v| self.library.composite(v).and_then(|c| c.decal.as_ref()).map(|d| (v, d))) else { continue };
+                held = DecalSpec { start: Some(spec.start.unwrap_or(0.0)), ..d.clone() };
+                &held
+            };
             if !in_frame(e, include_ui) {
                 continue;
             }
@@ -1350,7 +1510,15 @@ impl Vfx {
             if opacity <= 0.0 {
                 continue;
             }
-            let model = e.model() * Mat4::from_trs(Vec3::ZERO, specula_core::math::Quat::IDENTITY, Vec3::new(d.size[0], d.size[1], d.size[2]));
+            let model = if own {
+                e.model() * Mat4::from_trs(Vec3::ZERO, specula_core::math::Quat::IDENTITY, Vec3::new(d.size[0], d.size[1], d.size[2]))
+            } else {
+                // Level, under the effect's origin, whatever the entity's turn: a scorch lies on
+                // the ground (its box projects down).
+                let p = e.world_position();
+                let k = Placement::from_model(&e.model().to_cols_array()).scale;
+                Mat4::from_trs(p, specula_core::math::Quat::IDENTITY, Vec3::new(d.size[0] * k, d.size[1] * k, d.size[2] * k))
+            };
             let (lo, hi) = box_bounds(&model);
             if !view.sees(lo, hi) {
                 report.decals_skipped += 1;
@@ -1394,7 +1562,7 @@ impl Vfx {
             let screen = (view.width.max(1) * view.height.max(1)) as f32;
             let weight = if d.mode == DecalMode::Lit { 2.0 } else { 1.0 };
             let area = weight * view.screen_rect(lo, hi).map_or(0.0, |r| (r[2] * r[3]) as f32 / screen);
-            s.decals.push((distance, d.order, e.id, gd, lo, hi, area));
+            s.decals.push((distance, d.order, e.id << 1 | u64::from(!own), gd, lo, hi, area));
         }
         // The nearest win: at most `max_decals`, covering at most `decal_fill_cap` screens.
         s.decals.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.2.cmp(&b.2)));
@@ -1414,7 +1582,7 @@ impl Vfx {
         s.decals.sort_unstable_by(|a, b| a.1.cmp(&b.1).then(a.2.cmp(&b.2)));
         for (_, _, id, d, lo, hi, _) in s.decals.iter() {
             self.frame.decals.push(*d);
-            report.shown_decals.push(ShownDecal { entity: *id, lo: *lo, hi: *hi });
+            report.shown_decals.push(ShownDecal { entity: *id >> 1, lo: *lo, hi: *hi });
         }
         report.decals = self.frame.decals.len() as u32;
     }
@@ -1429,13 +1597,15 @@ impl Vfx {
             if !in_frame(e, include_ui) {
                 continue;
             }
-            let Some(effect) = self.library.get(&spec.effect) else {
+            let Some(effect) = self.library.resolve(spec) else {
+                let why = self.library.why(spec);
                 report.problem(|m| {
                     use std::fmt::Write;
-                    let _ = write!(m, "entity {} '{}': no effect named '{}' (vfx_get lists them)", e.id, e.name, spec.effect);
+                    let _ = write!(m, "entity {} '{}': {why}", e.id, e.name);
                 });
                 continue;
             };
+            let seed = spec.params.seed ^ self.library.composite(spec).map_or(0, |c| c.seed);
             report.instances += 1;
             // Params that make this effect flash (set before a vfx_set changed it, loaded, undone,
             // or by game code): not drawn, and said so.
@@ -1454,7 +1624,7 @@ impl Vfx {
             }
             let placement = Placement::from_model(&e.model().to_cols_array());
             let track = if effect.world_space() { self.tracks.get(&e.id) } else { None };
-            let inst = Instance { effect, params: spec.params, seed: eval::seed_of(e.id, start, spec.params.seed), start, placement, track, ground: None };
+            let inst = Instance { effect, params: spec.params, seed: eval::seed_of(e.id, start, seed), start, placement, track, ground: None };
             let (lo, hi) = eval::bounds(&inst, t);
             let (lo, hi) = (Vec3::new(lo[0], lo[1], lo[2]), Vec3::new(hi[0], hi[1], hi[2]));
             if !view.sees(lo, hi) {
@@ -1688,11 +1858,12 @@ impl Vfx {
             if !spec.params.light || !in_frame(e, include_ui) {
                 continue;
             }
-            let Some(effect) = self.library.get(&spec.effect) else { continue };
+            let Some(effect) = self.library.resolve(spec) else { continue };
             let Some(l) = &effect.light else { continue };
             let start = spec.start.unwrap_or(0.0);
             let age = t - start;
-            let level = l.level(age, eval::seed_of(e.id, start, spec.params.seed));
+            let seed = spec.params.seed ^ self.library.composite(spec).map_or(0, |c| c.seed);
+            let level = l.level(age, eval::seed_of(e.id, start, seed));
             if level <= 0.0 || effect.finished_after().is_some_and(|f| age > f64::from(f)) {
                 continue;
             }

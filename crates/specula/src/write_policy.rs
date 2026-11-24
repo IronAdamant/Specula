@@ -968,6 +968,10 @@ impl Live {
     /// entity) is a hidden write; the engine's settings it moved are put back.
     fn guarded<T>(&mut self, swarm: &mut Swarm, tick: u64, entry: &str, files: Files, records: Records, f: impl FnOnce(&mut dyn WorldWrite, &mut Swarm) -> T) -> (T, Found) {
         let (epochs, clock, files_revision, moves) = (self.world.epochs(), self.world.clock_parts(), self.world.files_revision(), self.world.moves());
+        // The project's effect files and palette stay readable to the effect rules
+        // (`crate::vfx::write_rules`) while the files are lent: a component may name a project
+        // effect whatever rule writes it.
+        let _effects = (files == Files::Lent).then(|| crate::effectus::lend(self.world.files()));
         let keep = match files {
             Files::Lent => self.world.lend_files(),
             Files::Kept => self.world.files_snapshot(),
