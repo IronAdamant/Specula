@@ -1176,6 +1176,19 @@ a spread step's median 9.1 ms; the slowest tick 78.7 ms. 1,084 had caught and 51
 burning limit) at 20 s. This is the engine's change feed and step on a world with no engine
 around it; in a running engine the tick shows in the profiler's zone `elementa`.
 
+**Tried cold by hand once** (2026-11-24: a headless engine on a scratch project with an
+`elements.json` mapping `crate` to wood and `tuft` to grass, 48 tagged boxes on a 1 m grid by
+one `world_batch`, a burning brand spawned from the shell with `"element": {"material": "wood",
+"heat": 1, "fuel_s": 20}`, 30 Hz; the transcript, 19 calls with their byte counts, is kept with
+the lane's report). `elementa_info` answered 1.1 to 2.9 KB a call. At tick 302 the tufts had
+burnt out and been destroyed and 25 things burned; `elementa_check {"ticks": 1800}` from there
+predicted 25 burnt and the state hash `246d8c5f1fdee881`, and the run 1,800 ticks on reached
+exactly that hash (its host hash, with the destroyed ids, beside it); a `save_write` at tick 302
+and a `save_read` of it ran on to the same world and Elementa hashes; `world_hash {verify}`
+matched the journal's replay; `world_history` showed fire's deletions under `elementa`. Found
+on the way and mended: `elementa_info` said "built-in" for a project whose file no tick had read
+yet.
+
 **What stage 6 does not do, or is unsure of.** No ambient heat from the world yet (it stays 0:
 stage 8). Acts asked by a live Lex run's staged hooks reach Elementa at the next return after the
 stage is kept. A charred model is designed, not built. A `kept` material's burnt node stays

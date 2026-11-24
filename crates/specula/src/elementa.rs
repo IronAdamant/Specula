@@ -1124,7 +1124,8 @@ impl Host {
         let w = config.worst_case();
         let mut out = vec![
             ("active", Json::from(self.sim.is_some())),
-            ("config", Json::from(if self.file.is_some() { FILE } else { "built-in (no elements.json)" })),
+            // (The store's file, whether or not a tick has read it yet.)
+            ("config", Json::from(if world.files().contains_key(FILE) { FILE } else { "built-in (no elements.json)" })),
         ];
         if let Some(p) = &self.config_problem {
             out.push(("config_problem", p.clone()));
