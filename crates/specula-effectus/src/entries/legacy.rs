@@ -4,13 +4,19 @@
 //!
 //! - **Embers**: hot specks carried up on a plume, swirled by the curl noise where each one is,
 //!   cooling by Newton's law ([`crate::heat`]) from yellow to a dull red as they rise, drawn as
-//!   short streaks along their motion.
+//!   short streaks along their motion. They come from somewhere: a few coals glowing on the
+//!   ground below them (deep orange to red, breathing slowly), and each ember is bright enough
+//!   for the frame's bloom to give it a glow.
 //! - **Dust puff**: dust lifted by a blow and thrown out along the ground, held back by drag,
 //!   widening and settling as it thins; a little rises on the disturbed air; grit thrown
 //!   ballistically lands and lies. Lit, so it is the ground's colour in the light that falls on it.
-//! - **Impact**: a hit's sparks thrown out from the point and stopped fast by drag, a ring and a
-//!   short glow (the pressure of the blow), a light that dims over a quarter of a second, and a
-//!   little dust. Pale, so a tint gives it a family.
+//! - **Impact**: a hit's sparks thrown out from the point and stopped fast by drag, a hard bright
+//!   point of light at the blow (the `glare` texture: no edge, the bloom gives it its glare), a
+//!   soft burst of the struck surface's dust, and a small light that dims over a quarter of a
+//!   second: its intensity is the glow's, a few centimetres up, so it lights a hand's breadth of
+//!   ground and not the whole yard. Pale, so a tint gives it a family. A larger hit is not a
+//!   brighter one: above its natural radius the point's glow is scaled down as the burst grows,
+//!   so radius 3 is a big hit and not a white sphere.
 
 use super::{builtin, template};
 use crate::heat::{self, Cooling};
@@ -87,13 +93,17 @@ fn embers(ctx: &Ctx) -> Made {
     let a = ctx.args;
     let mut notes = Notes::default();
     let colour = heat::curve(&[(1.0, ctx.role("core")), (0.75, ctx.role("flame")), (0.45, ctx.role("ember"))], Cooling { k: 1.3, ambient: 0.3, power: 1.2 }, 4);
+    let coals = heat::curve(&[(1.0, ctx.role("flame")), (0.6, ctx.role("ember"))], Cooling { k: 0.6, ambient: 0.5, power: 1.0 }, 3);
     let mut j = template(&format!(
         r##"{{"description": "Effectus embers: hot specks carried up and swirled on the heat, cooling as they rise.",
   "emitters": [
     {{"name": "embers", "rate": 8, "lifetime": [1.6, 3.0], "shape": {{"kind": "disc", "radius": 0.25}}, "direction": [0, 1, 0], "spread_deg": 20,
      "speed": [0.4, 1.0], "gravity": [0, 0.35, 0], "drag": 0.7, "noise": {{"strength": 0.55, "frequency": 1.1, "speed": 0.8}},
-     "size": [[0, 0.024], [1, 0.012]], "size_random": [0.7, 1.3], "color": {colour}, "alpha": [[0, 0], [0.06, 1], [0.75, 0.9], [1, 0]],
-     "emissive": 6, "texture": "streak", "stretch": 0.08, "blend": "additive", "priority": 2}}
+     "size": [[0, 0.03], [1, 0.014]], "size_random": [0.7, 1.3], "color": {colour}, "alpha": [[0, 0], [0.06, 1], [0.75, 0.9], [1, 0]],
+     "emissive": 7, "texture": "streak", "stretch": 0.08, "blend": "additive", "priority": 2}},
+    {{"name": "coals", "rate": 2.5, "lifetime": [2.0, 3.2], "shape": {{"kind": "disc", "radius": 0.2}}, "speed": 0, "size": [[0, 0.07], [1, 0.05]],
+     "size_random": [0.6, 1.4], "color": {coals}, "alpha": [[0, 0], [0.3, 0.9], [0.7, 0.9], [1, 0]], "emissive": 2.5, "texture": "soft",
+     "blend": "additive", "soft": 0.03, "priority": 2}}
   ]}}"##
     ));
     let e = edit::emitter(&mut j, "embers").expect("embers' emitter");
@@ -188,23 +198,28 @@ fn impact(ctx: &Ctx) -> Made {
     let mut notes = Notes::default();
     let (spark, cool) = (ctx.role("spark"), ctx.role("cool"));
     let mut j = template(&format!(
-        r##"{{"description": "Effectus impact: sparks thrown out and stopped fast, a ring and a short glow, a little dust.",
+        r##"{{"description": "Effectus impact: sparks thrown out and stopped fast, a hard bright point at the blow, a soft burst of dust.",
   "emitters": [
     {{"name": "sparks", "bursts": [{{"time": 0, "count": 30}}], "lifetime": [0.2, 0.45], "shape": {{"kind": "sphere", "radius": 0.05}}, "direction": "radial",
      "speed": [3, 6], "drag": 5, "gravity": [0, -3, 0], "size": [[0, 0.03], [1, 0.015]], "color": [[0, "{spark}"], [1, "{cool}"]],
      "alpha": [[0, 1], [0.7, 1], [1, 0]], "emissive": 5, "texture": "streak", "stretch": 0.05, "blend": "additive", "priority": 4}},
-    {{"name": "ring", "bursts": [{{"time": 0, "count": 1}}], "lifetime": 0.25, "size": [[0, 0.15], [1, 1.1]], "color": "{spark}",
-     "alpha": [[0, 0.9], [1, 0]], "emissive": 2.5, "texture": "ring", "blend": "additive", "priority": 4}},
-    {{"name": "glow", "bursts": [{{"time": 0, "count": 1}}], "lifetime": 0.15, "size": [[0, 0.5], [1, 0.25]], "color": "{spark}",
-     "alpha": [[0, 0.8], [1, 0]], "emissive": 2, "texture": "soft", "blend": "additive", "soft": 0.1, "priority": 4}},
-    {{"name": "dust", "bursts": [{{"time": 0.01, "count": 5}}], "lifetime": [0.4, 0.7], "shape": {{"kind": "sphere", "radius": 0.05}}, "direction": "radial",
-     "speed": [0.6, 1.2], "drag": 4, "size": [[0, 0.08], [1, 0.3]], "color": "#9aa0a6", "alpha": [[0, 0], [0.1, 0.4], [1, 0]], "emissive": 1,
+    {{"name": "glow", "bursts": [{{"time": 0, "count": 1}}], "lifetime": 0.09, "direction": [0, 1, 0], "speed": 4, "drag": 40,
+     "size": [[0, 0.35], [1, 0.5]], "color": "{spark}", "alpha": [[0, 1], [0.4, 0.6], [1, 0]], "emissive": 14, "texture": "glare",
+     "blend": "additive", "soft": 0.02, "priority": 4}},
+    {{"name": "dust", "bursts": [{{"time": 0.01, "count": 9}}], "lifetime": [0.4, 0.8], "shape": {{"kind": "sphere", "radius": 0.05}}, "direction": "radial",
+     "speed": [0.8, 1.8], "drag": 4.5, "size": [[0, 0.08], [1, 0.32]], "color": "#9aa0a6", "alpha": [[0, 0], [0.1, 0.45], [1, 0]], "emissive": 1,
      "rotation_deg": [0, 360], "texture": "puff", "flipbook": {{"cols": 4, "rows": 4, "over_life": true}}, "blend": "alpha", "lit": true, "soft": 0.1, "priority": 3}}
   ],
-  "light": {{"color": "{spark}", "intensity": 1.5, "range": 2, "offset": [0, 0.3, 0], "duration": 0.25}}}}"##
+  "light": {{"color": "{spark}", "intensity": 0.12, "range": 1.2, "offset": [0, 0.12, 0], "duration": 0.25}}}}"##
     ));
     if let Some(r) = a.changed("radius") {
-        edit::froude(&mut j, r / 0.3, &mut notes);
+        let s = r / 0.3;
+        edit::froude(&mut j, s, &mut notes);
+        if s > 1.0 {
+            if let Some(g) = edit::emitter(&mut j, "glow") {
+                edit::scale(g, "emissive", 1.0 / s, 0.0, 100.0, "emissive", &mut notes);
+            }
+        }
     }
     let radius = a.num("radius");
     let seed = a.num("seed") as u64;

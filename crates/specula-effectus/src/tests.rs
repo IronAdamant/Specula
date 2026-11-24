@@ -325,7 +325,9 @@ fn the_table_at_its_defaults_is_held_by_a_golden_hash() {
     assert_eq!(got, GOLDEN, "the table's composition changed: {got:#018x}");
 }
 
-const GOLDEN: u64 = 0x92e3_078d_2e57_7cb5;
+// Re-pinned in round 2 of the look (lights from the flame's area, sheets for large fires, a flash of
+// light, burns and splatters drawn by functions, steam, welding and blood_hit as entries).
+const GOLDEN: u64 = 0xaf70_379a_10be_c7bc;
 
 #[test]
 fn words_are_found_and_typos_answered_with_the_nearest() {

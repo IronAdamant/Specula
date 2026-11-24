@@ -64,7 +64,8 @@ impl Args {
         if let Some(al) = found.alias {
             for (name, x) in al.sets {
                 if let Some(slot) = values.iter_mut().find(|s| s.0.name == *name) {
-                    slot.1 = Value::Num(*x);
+                    // A boolean argument an alias sets takes 0 as false and anything else as true.
+                    slot.1 = if matches!(slot.0.default, Default::Bool(_)) { Value::Bool(*x != 0.0) } else { Value::Num(*x) };
                     slot.2 = true;
                 }
             }

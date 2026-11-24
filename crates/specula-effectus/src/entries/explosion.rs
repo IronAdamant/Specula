@@ -2,8 +2,12 @@
 //! thrown out, dust racing along the ground, a cap of smoke rising after, a scorch and a boom.
 //!
 //! The model, and its timescales (at the default radius, 2 m):
-//! - **The pressure front** (tens of milliseconds): the flash (a light dimming over half a
-//!   second, and a white bloom gone in 0.12 s) and the dust it lifts off the ground, thrown
+//! - **The pressure front** (tens of milliseconds): the flash, which is light and not a solid:
+//!   a small white-hot core lifted off the ground by the expanding gas, so bright that the
+//!   frame's bloom spreads it into glare (its texture, `glare`, falls off as 1/r^2 and has no
+//!   edge), gone in a tenth of a second; and a light thrown on the ground and on what stands near
+//!   (40 at 1.2 m up, dimming over 0.6 s: the fireball's own glow after the flash). And the dust
+//!   it lifts off the ground, thrown
 //!   outward along it and held back by drag (a ring of dust racing out, until the particle
 //!   system has flat rings).
 //! - **The fireball** (a few tenths of a second): hot gas thrown out radially and stopped by
@@ -15,6 +19,15 @@
 //! - **Ballistic bodies**: sparks (hot, cooling, streaked by their speed, sliding when they
 //!   land) and debris (hot when thrown, cooling to stone, landing and lying on the ground).
 //!
+//! - **A larger blast is not a brighter one**: a fireball's surface is as hot at any size, and a
+//!   large one is optically thick, so above the natural radius the fireball is drawn more as
+//!   cover than as added glow (its additive share falls as 1/sqrt(s)): a 30 m blast is a
+//!   fireball, not a white sphere.
+//! - **The scorch** (`burn`, a function: darkest at the centre but never black, a char gradient,
+//!   rays and soot specks thrown out, a broken edge): one of four drawn variants, mirrored or
+//!   not, by the seed, so two scorches differ; it darkens in as the fireball burns and stays
+//!   `scorch_s` seconds, then fades over a third of that (up to an hour).
+//!
 //! Sudden and heavy: everything starts within 0.03 s, and the tail is seconds.
 
 use crate::args::{hex, hex_of};
@@ -22,7 +35,7 @@ use crate::heat::{self, Cooling};
 use crate::compose::{Ctx, Made};
 use crate::edit::{self, Notes};
 use crate::table::{count, flag, num, Behaviour, Entry, Kind, Parts, Role, Unit};
-use specula_core::Json;
+use specula_core::{dmath, Json};
 use specula_scintilla::effect::TextureRef;
 use specula_scintilla::{DecalMode, DecalSpec};
 
@@ -38,6 +51,7 @@ pub(crate) const ENTRIES: &[Entry] = &[Entry {
         num("fireball", "how much fire there is in it", Unit::Ratio, 1.0, 0.0, 1.0),
         flag("shockwave", "dust thrown out along the ground by the blast", true),
         flag("scorch", "a scorch mark on the ground", true),
+        num("scorch_s", "seconds the scorch stays before it fades over a third of that (up to an hour)", Unit::Seconds, 30.0, 1.0, 3600.0),
         flag("blast", "also start Elementa's blast (named, not run until stage 9)", false),
     ],
     roles: &[
@@ -75,8 +89,9 @@ fn template(ctx: &Ctx) -> Json {
     super::template(&format!(
         r##"{{"description": "Effectus explosion: flash, fireball and charring shell, sparks, debris, ground dust and a rising cap of smoke.",
   "emitters": [
-    {{"name": "flash", "bursts": [{{"time": 0, "count": 1}}], "lifetime": 0.12, "size": [[0, 2.0], [1, 3.0]], "color": "{core}",
-     "alpha": [[0, 0.8], [1, 0]], "emissive": 2.5, "texture": "soft", "blend": "additive", "soft": 0.6, "priority": 5}},
+    {{"name": "flash", "bursts": [{{"time": 0, "count": 1}}], "lifetime": 0.1, "direction": [0, 1, 0], "speed": 14, "drag": 30,
+     "size": [[0, 1.0], [1, 1.8]], "color": "{core}", "alpha": [[0, 1], [0.3, 0.7], [1, 0]], "emissive": 30, "texture": "glare",
+     "blend": "additive", "soft": 0.1, "priority": 5}},
     {{"name": "fireball", "bursts": [{{"time": 0, "count": 12}}], "lifetime": [0.35, 0.65], "shape": {{"kind": "sphere", "radius": 0.35}},
      "direction": "radial", "speed": [3, 7], "drag": 5, "gravity": [0, 1.5, 0], "noise": {{"strength": 0.3, "frequency": 0.8, "speed": 0.8}},
      "size": [[0, 0.6], [0.2, 1.3], [1, 1.1]], "size_random": [0.8, 1.2], "color": {fireball},
@@ -105,13 +120,28 @@ fn template(ctx: &Ctx) -> Json {
      "color": [[0, "{cloud}"], [1, "{haze}"]], "alpha": [[0, 0], [0.08, 0.75], [0.5, 0.35], [1, 0]], "emissive": 1, "rotation_deg": [-30, 30],
      "spin_deg": [-15, 15], "texture": "puff", "flipbook": {{"cols": 4, "rows": 4, "over_life": true}}, "blend": "alpha", "soft": 0.6, "lit": true, "priority": 1}}
   ],
-  "light": {{"color": "{flame}", "intensity": 30, "range": 16, "offset": [0, 1.2, 0], "duration": 0.5}}}}"##,
+  "light": {{"color": "{flash}", "intensity": 40, "range": 16, "offset": [0, 1.2, 0], "duration": 0.6}}}}"##,
         core = ctx.role("core"),
-        flame = ctx.role("flame"),
+        flash = hex_of({
+            let (c, f) = (hex(ctx.role("core")).unwrap_or([1.0; 3]), hex(ctx.role("flame")).unwrap_or([1.0; 3]));
+            [0.5 * (c[0] + f[0]), 0.5 * (c[1] + f[1]), 0.5 * (c[2] + f[2])]
+        }),
         dust = ctx.role("dust"),
         cloud = ctx.role("cloud"),
         haze = hex_of(hex(ctx.role("cloud")).unwrap_or([0.29, 0.27, 0.26]).map(|x| (x * 1.25).min(1.0))),
     ))
+}
+
+/// One of a 2 x 2 atlas's four variants, mirrored or not, by `seed`: eight marks, as texture
+/// rectangles.
+pub(crate) fn variant(seed: u64) -> [f32; 4] {
+    let h = (seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 40) as u32;
+    let (u, v) = ((h & 1) as f32 * 0.5, ((h >> 1) & 1) as f32 * 0.5);
+    if (h >> 2) & 1 == 1 {
+        [u + 0.5, v, u, v + 0.5]
+    } else {
+        [u, v, u + 0.5, v + 0.5]
+    }
 }
 
 fn drop(j: &mut Json, name: &str) {
@@ -170,6 +200,12 @@ fn make(ctx: &Ctx) -> Made {
         // A larger blast throws more fire, sparks and smoke, not only larger ones (debris is
         // counted by its own argument).
         edit::counts(&mut j, s.sqrt().clamp(0.5, 3.0), Some(&["fireball", "char", "sparks", "smoke", "skirt"]), &mut notes);
+        if s > 1.0 {
+            // Optically thick: a larger fireball covers more than it adds (see the notes).
+            if let Some(e) = edit::emitter(&mut j, "fireball") {
+                e.set("blend", Json::from(dmath::round_f64(1000.0 / s.sqrt()) / 1000.0));
+            }
+        }
     }
     let debris = a.num("debris");
     let seed = a.num("seed") as u64;
@@ -177,18 +213,37 @@ fn make(ctx: &Ctx) -> Made {
     made.notes = notes;
     if a.flag("scorch") {
         let w = (2.4 * radius) as f32;
+        let stays = a.num("scorch_s") as f32;
         made.decal = Some(DecalSpec {
-            texture: TextureRef::Builtin("scorch"),
+            texture: TextureRef::Builtin("burn"),
             size: [w, (0.75 * radius).max(0.5) as f32, w],
             mode: DecalMode::Multiply,
-            opacity: 0.9,
-            life: Some(30.0),
-            fade_in: 0.05,
-            fade_out: 10.0,
+            opacity: 0.95,
+            uv: variant(seed),
+            life: Some(stays * 4.0 / 3.0),
+            fade_in: 0.3,
+            fade_out: stays / 3.0,
             ..DecalSpec::default()
         });
     }
     made.shake = Some((0.12 * (radius / RADIUS).sqrt()) as f32);
     made.sound = Some(Box::new(move |scale| crate::sound::explosion(radius * scale, debris, seed)));
     made
+}
+
+#[cfg(test)]
+mod tests {
+    use super::variant;
+
+    #[test]
+    fn seeds_pick_every_variant_of_a_mark_mirrored_or_not() {
+        let mut seen: Vec<[u32; 4]> = (0..64u64).map(|s| variant(s).map(|x| (x * 2.0) as u32)).collect();
+        for v in &seen {
+            assert_eq!(v[0].abs_diff(v[2]), 1, "{v:?}: one cell wide");
+            assert_eq!(v[3] - v[1], 1, "{v:?}: one cell tall, never flipped upside down (the blow's direction is +v)");
+        }
+        seen.sort_unstable();
+        seen.dedup();
+        assert_eq!(seen.len(), 8, "four cells, each mirrored or not");
+    }
 }

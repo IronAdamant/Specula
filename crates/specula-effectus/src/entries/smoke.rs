@@ -7,6 +7,20 @@
 //! billows into a veil over its life) and drifts on the curl noise evaluated where it is. It is
 //! lit (the sun's light by day, a fire's light below it at night). `darkness` runs from white
 //! steam (0) through the role colours (0.5) to black oily smoke (1).
+//!
+//! A plume keeps rising and widening as long as it is seen: each puff lives up to the particle
+//! system's ten seconds, rising on its buoyancy against drag (its rise slows as it mixes but
+//! never stops), growing to several times its birth size by the end, its opacity falling as its
+//! area grows (the soot in it is spread wider) until it has dissolved. A puff is turned at any
+//! angle and spins slowly, so the plume turns over rather than repeating one billow.
+//!
+//! **At night unlit smoke is nearly invisible, and that is right:** smoke scatters the light
+//! that falls on it and emits none, so with only the moon on it it shows as a faint veil against
+//! the sky. Lit from below by a fire (`fire`'s own smoke, or a fire under a `smoke`) it reads.
+//!
+//! **Steam** is its own entry: water droplets condensing as hot vapour meets cold air, so it is
+//! white, rises fast, grows brighter for a moment as it condenses, and dissolves within a couple
+//! of seconds as the droplets evaporate again: not smoke recoloured.
 
 use super::template;
 use crate::args::{hex, hex_of};
@@ -14,7 +28,8 @@ use crate::compose::{Ctx, Made};
 use crate::edit::{self, Notes};
 use crate::table::{num, Entry, Kind, Parts, Role, Unit};
 
-pub(crate) const ENTRIES: &[Entry] = &[Entry {
+pub(crate) const ENTRIES: &[Entry] = &[
+Entry {
     name: "smoke",
     family: "smoke",
     about: "A rising plume of soft, lit puffs that widen, turn over and thin to nothing; white steam to black oily smoke by darkness",
@@ -30,7 +45,59 @@ pub(crate) const ENTRIES: &[Entry] = &[Entry {
     behaviour: None,
     builtin: true,
     make,
+},
+Entry {
+    name: "steam",
+    family: "smoke",
+    about: "White vapour that rises fast from a hot source, brightens as it condenses and dissolves within a couple of seconds",
+    kind: Kind::Loop,
+    args: &[
+        num("rate", "puffs a second", Unit::PerSecond, 10.0, 1.0, 40.0),
+        num("rise", "how fast it leaves the source", Unit::MetresPerSecond, 1.4, 0.2, 5.0),
+        num("radius", "radius of the source", Unit::Metres, 0.1, 0.02, 2.0),
+    ],
+    roles: &[Role { name: "vapour", default: "#f4f6f8" }],
+    parts: Parts { particles: true, light: false, decal: false, sound: false, behaviour: false },
+    behaviour: None,
+    builtin: false,
+    make: steam,
 }];
+
+/// Steam (see the module's notes): fast at the source and slowed by drag, growing as it mixes;
+/// clear at birth (vapour is invisible until it condenses), brightest a little above the source,
+/// gone in about two seconds.
+fn steam(ctx: &Ctx) -> Made {
+    let a = ctx.args;
+    let mut notes = Notes::default();
+    let v = ctx.role("vapour");
+    let mut j = template(&format!(
+        r##"{{"description": "Effectus steam: white vapour rising fast, brightening as it condenses, dissolving.",
+  "emitters": [
+    {{"name": "steam", "rate": 10, "lifetime": [1.2, 2.0], "shape": {{"kind": "disc", "radius": 0.1}}, "direction": [0, 1, 0], "spread_deg": 12,
+     "speed": [1.1, 1.7], "gravity": [0, 0.5, 0], "drag": 1.2, "noise": {{"strength": 0.3, "frequency": 1.2, "speed": 0.6}},
+     "size": [[0, 0.16], [0.4, 0.65], [1, 1.3]], "size_random": [0.8, 1.25], "color": "{v}",
+     "alpha": [[0, 0], [0.12, 0.2], [0.3, 0.42], [0.6, 0.2], [1, 0]], "emissive": 1.15, "rotation_deg": [0, 360], "spin_deg": [-30, 30],
+     "texture": "puff", "flipbook": {{"cols": 4, "rows": 4, "over_life": true}}, "blend": "alpha", "soft": 0.3, "lit": true, "priority": 0.5}}
+  ]}}"##
+    ));
+    let e = edit::emitter(&mut j, "steam").expect("steam's emitter");
+    if let Some(r) = a.changed("rate") {
+        edit::scale(e, "rate", r / 10.0, 0.0, 2000.0, "rate /s", &mut notes);
+    }
+    if let Some(r) = a.changed("rise") {
+        edit::scale(e, "speed", r / 1.4, 0.0, 100.0, "speed m/s", &mut notes);
+    }
+    if let Some(r) = a.changed("radius") {
+        let k = r / 0.1;
+        if let Some(sh) = edit::field(e, "shape") {
+            edit::scale(sh, "radius", k, 0.0, 100.0, "spawn shape m", &mut notes);
+        }
+        edit::scale(e, "size", k.sqrt(), 0.0, 50.0, "particle size m", &mut notes);
+    }
+    let mut made = Made::of(j);
+    made.notes = notes;
+    made
+}
 
 /// White steam and black soot, the ends `darkness` runs between.
 const STEAM: [f32; 3] = [0.85, 0.86, 0.87];
@@ -50,10 +117,10 @@ fn make(ctx: &Ctx) -> Made {
     let mut j = template(&format!(
         r##"{{"description": "Effectus smoke: a plume of lit puffs that widen, turn over and thin.",
   "emitters": [
-    {{"name": "smoke", "rate": 7, "lifetime": [3.5, 5], "shape": {{"kind": "disc", "radius": 0.15}}, "spread_deg": 10,
-     "speed": [0.3, 0.5], "gravity": [0, 0.12, 0], "drag": 0.35, "noise": {{"strength": 0.22, "frequency": 0.5, "speed": 0.25}},
-     "size": [[0, 0.3], [0.3, 0.9], [1, 1.9]], "size_random": [0.8, 1.25], "color": [[0, "{body}"], [1, "{tail}"]],
-     "alpha": [[0, 0], [0.08, 0.7], [0.4, 0.45], [1, 0]], "emissive": 1, "rotation_deg": [-25, 25], "spin_deg": [-12, 12],
+    {{"name": "smoke", "rate": 5, "lifetime": [7, 9.5], "shape": {{"kind": "disc", "radius": 0.15}}, "spread_deg": 10,
+     "speed": [0.3, 0.5], "gravity": [0, 0.1, 0], "drag": 0.25, "noise": {{"strength": 0.3, "frequency": 0.35, "speed": 0.2}},
+     "size": [[0, 0.3], [0.2, 0.9], [0.6, 2.0], [1, 3.0]], "size_random": [0.7, 1.35], "color": [[0, "{body}"], [1, "{tail}"]],
+     "alpha": [[0, 0], [0.06, 0.65], [0.3, 0.4], [0.7, 0.15], [1, 0]], "emissive": 1, "rotation_deg": [0, 360], "spin_deg": [-14, 14],
      "texture": "puff", "flipbook": {{"cols": 4, "rows": 4, "over_life": true}}, "blend": "alpha", "soft": 0.5, "lit": true, "priority": 0.5}}
   ]}}"##
     ));
