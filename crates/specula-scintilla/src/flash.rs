@@ -739,15 +739,26 @@ fn beam_shapes(p: &Prep, k: usize, work: &mut u64, out: &mut Flash) {
 /// New shapes a beam emitter's strokes take a second: each stroke born is one, and each one
 /// alive reshapes `reshape` times a second (once it lives long enough to see one), so births ×
 /// the shapes a stroke takes in its life (overlapping strokes add up); at least the reshapes of
-/// one stroke.
+/// one stroke. Bursts that fire once (a strike of two or three bolts) are counted by the most
+/// strokes any one second can hold: those born less than a second plus a life apart, each with
+/// the shapes it takes in at most a second.
 fn beam_shapes_per_s(e: &Emitter, b: &crate::effect::Beam, params: &Params) -> f32 {
-    let births = e.rate * params.rate
-        + e.bursts.iter().filter(|x| x.cycles != 1 && x.interval > 0.0).map(|x| dmath::round(x.count as f32 * params.rate) / x.interval).sum::<f32>();
+    let repeats = |x: &crate::effect::Burst| x.cycles != 1 && x.interval > 0.0;
+    let strokes = |x: &crate::effect::Burst| dmath::round(x.count as f32 * params.rate);
+    let births = e.rate * params.rate + e.bursts.iter().filter(|x| repeats(x)).map(|x| strokes(x) / x.interval).sum::<f32>();
     let life = e.lifetime[1];
     let reshape = if b.reshape * life >= 1.0 { b.reshape } else { 0.0 };
     let per_stroke = if reshape > 0.0 { dmath::ceil(reshape * life) } else { 1.0 };
+    // Strokes born once (a burst that fires once, or with no interval: it fires at its time only).
+    let once = e
+        .bursts
+        .iter()
+        .filter(|x| !repeats(x))
+        .map(|first| e.bursts.iter().filter(|x| !repeats(x) && x.time >= first.time && x.time - first.time < 1.0 + life).map(strokes).sum::<f32>())
+        .fold(0.0f32, f32::max);
+    let per_once = if reshape > 0.0 { dmath::ceil(reshape * life.min(1.0)) } else { 1.0 };
     // A stroke born once still reshapes.
-    (births * per_stroke).max(reshape)
+    (births * per_stroke + once * per_once).max(reshape)
 }
 
 /// What a flash governor over several effects needs of one effect at its onset, at the
@@ -1018,6 +1029,17 @@ mod tests {
         // One stroke born once still reshapes.
         let once = r#""bursts": [{"count": 1}]"#;
         assert!(hz(&beam(0.05, 0.3, 30.0, 6.0, once).replace(r#""lifetime": 1"#, r#""lifetime": 3"#)).hz > 3.0);
+        assert!(hz(&beam(0.05, 0.3, 6.0, 6.0, once).replace(r#""lifetime": 1"#, r#""lifetime": 3"#)).hz <= 3.0, "six a second, held");
+        // Strokes born once add up as repeating ones do: a strike of three bolts at once, or
+        // three strikes a fifth of a second apart, each with three strokes and still shapes.
+        let three = r#""bursts": [{"count": 3}]"#;
+        assert!(hz(&beam(0.05, 0.3, 3.0, 6.0, three)).hz > 3.0, "nine new shapes in a second");
+        assert!(hz(&beam(0.05, 0.3, 2.0, 6.0, three)).hz <= 3.0, "six");
+        let strikes = r#""bursts": [{"time": 0, "count": 3}, {"time": 0.2, "count": 3}, {"time": 0.4, "count": 3}]"#;
+        assert!(hz(&beam(0.05, 0.3, 0.0, 6.0, strikes).replace(r#""lifetime": 1"#, r#""lifetime": 0.15"#)).hz > 3.0, "nine strokes in 0.4 s");
+        // Strikes far enough apart are counted one second at a time.
+        let apart = r#""bursts": [{"time": 0, "count": 3}, {"time": 2, "count": 3}, {"time": 4, "count": 3}]"#;
+        assert!(hz(&beam(0.05, 0.3, 0.0, 6.0, apart).replace(r#""lifetime": 1"#, r#""lifetime": 0.15"#)).hz <= 3.0, "three at a time");
     }
 
     /// What a governor needs: the share of the frame covered and the strength over the onset.
