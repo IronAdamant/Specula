@@ -1,0 +1,10 @@
+{"effectus": 1,
+ "notes": "Sepulcra's own copy of the engine's old built-in effect 'smoke', exactly as it was before the library of effects: the game keeps its look while the library's entry of the same name changes.",
+ "effect": {"description": "Slow lit smoke rising and spreading; dark and cool, so it reads against the night.",
+    "emitters": [
+      {"name": "smoke", "rate": 4, "lifetime": [3, 4.5], "shape": {"kind": "disc", "radius": 0.15}, "spread_deg": 12,
+       "speed": [0.25, 0.5], "gravity": [0, 0.12, 0], "drag": 0.4, "noise": {"strength": 0.25, "frequency": 0.6, "speed": 0.3},
+       "size": [[0, 0.35], [1, 1.5]], "color": [[0, "#4a515c"], [1, "#2a3448"]], "alpha": [[0, 0], [0.15, 0.32], [1, 0]],
+       "emissive": 1, "rotation_deg": [0, 360], "spin_deg": [-20, 20], "texture": "smoke",
+       "flipbook": {"cols": 4, "rows": 4, "over_life": true}, "blend": "alpha", "soft": 0.5, "lit": true, "priority": 0.5}
+    ]}}

@@ -1,0 +1,12 @@
+{"effectus": 1,
+ "notes": "Sepulcra's own copy of the engine's old built-in effect 'motes', exactly as it was before the library of effects: the game keeps its look while the library's entry of the same name changes.",
+ "effect": {"description": "Glowing motes and drifting glyphs around a carved stone (pale: tint it with its family's colour).",
+    "emitters": [
+      {"name": "motes", "rate": 7, "lifetime": [1.8, 3], "shape": {"kind": "sphere", "radius": 0.55, "surface": true},
+       "spread_deg": 30, "speed": [0.05, 0.2], "gravity": [0, 0.15, 0], "noise": {"strength": 0.18, "frequency": 1.1, "speed": 0.5},
+       "size": [[0, 0.03], [0.3, 0.07], [1, 0.02]], "color": [[0, "#ffffff"], [1, "#a8b8c0"]], "alpha": [[0, 0], [0.2, 1], [1, 0]],
+       "emissive": 3, "texture": "soft", "blend": "additive", "priority": 1},
+      {"name": "glyphs", "rate": 1.2, "lifetime": [2, 2.8], "shape": {"kind": "disc", "radius": 0.4}, "speed": [0.12, 0.25],
+       "size": [[0, 0.1], [0.5, 0.16], [1, 0.12]], "color": "#ffffff", "alpha": [[0, 0], [0.25, 0.85], [1, 0]], "emissive": 2.4,
+       "spin_deg": [-30, 30], "texture": "rune", "blend": "additive", "priority": 1}
+    ]}}

@@ -150,9 +150,15 @@ under `SIMULATION` in `crates/specula/tests/determinism_lints.rs`, as `specula-f
 `specula-scintilla` are: the safe side, since it is pure).
 
 **The eight built-ins become entries.** `fire`, `embers`, `smoke`, `motes`, `trail`, `dust_puff`,
-`impact` and `sparks` are entries of the table whose composition **at default args is byte for
-byte the effect `library.rs` holds now**, held by a test. So Sepulcra, every saved world and
-`vfx_check.py`'s hashes see nothing change, and the old names gain args.
+`impact` and `sparks` are entries of the table, and the old names gain args. They were first
+built byte for byte the effects `library.rs` holds at their defaults; **since 2026-11-24 they are
+free to change** (the picture check found the old looks not good enough). **Sepulcra keeps its
+look by carrying its own copies** (`games/sepulcra/assets/effects/<name>.json`, whole effects,
+found before the table), and a test holds that every effect Sepulcra plays composes byte for byte
+what it did before the library existed (`every_effect_sepulcra_plays_composes_byte_for_byte_as_before_the_library`,
+its reference pinned in `crates/specula/tests/data/sepulcra_effects_before.json`). A saved world of
+another project that names an old built-in looks different once the table changes them (effects
+are cosmetic and never hashed); a project that wants the old look copies the effect.
 
 ## The first table
 
@@ -606,7 +612,7 @@ being there, as in `specula-formae`):
 - the bytes of the whole table's composition at defaults are held by a golden hash, so any
   drift is a decision;
 - in 2D, no composed particle moves along Z;
-- the eight old built-ins compose byte for byte as `library.rs` holds them;
+- every effect Sepulcra plays composes byte for byte what it did before the library (its own copies of the old built-ins);
 - the document's table is written from the crate's and a test holds them equal.
 
 **Looked at, for every entry, before it is called done:** `vfx_preview` filmstrips at named

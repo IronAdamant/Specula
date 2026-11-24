@@ -17,8 +17,8 @@
 //! and `specula_core::dmath` only; the crate carries the determinism lints).
 //!
 //! **The eight built-ins are entries.** `fire`, `embers`, `smoke`, `motes`, `trail`, `dust_puff`,
-//! `impact` and `sparks` compose at their default arguments byte for byte the effect Scintilla's
-//! library holds (a test holds it), so every world that plays them sees nothing change.
+//! `impact` and `sparks` were first built from the effects Scintilla's library holds; their look is
+//! the table's to change (a game that keeps the old look carries copies: Sepulcra does).
 
 #![forbid(unsafe_code)]
 
