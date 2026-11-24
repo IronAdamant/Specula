@@ -259,6 +259,18 @@ the asset files were the same, bytes and times, after a run.
 ## What was measured
 
 Nothing was measured with the comparison's harness (the owner ended the paid measuring on
-2026-11-24). A cold agent's first calls on a scratch project, with their sizes, and the
-handshake, hello and first catalogue on a project at the store's limits, in a release build,
-were run by hand: see the lane's report.
+2026-11-24). By hand, release build, on a laptop that was compiling other lanes at the time
+(2026-11-25):
+
+- A project at the store's limit (4,001 files, 4,000 recipes in `assets/models`, about 9 MB):
+  a handshake 0.03 s (three in a row), `agent_hello` 0.03 s, the first `project_catalog {}`
+  0.05 s (2.8 KB), a page of 50 rows 0.09 s. Before (the walk, debug build, the review's
+  project of 7,438 files): 8 to 10 s a handshake, 22.9 s a catalogue.
+- The engine thread's refresh at 4,096 entries: 0.22 ms at best and 0.54 ms on average in a
+  loop of 200; in the running engine, while another session rewrote recipes thirty times, the
+  zone `orient_refresh` had a median of 0.26 ms a refresh (one of thirty was 28 ms, on a
+  machine busy with other builds). So it stays on the engine thread: it reads only memory,
+  once a change, and a frame does not notice a quarter of a millisecond.
+- The engine's own start on the review's project (7,462 files on disk, most in folders below
+  `models` that the store does not mirror) took 25 to 30 s before its first answer from the
+  engine thread, with this change and without it: the start, not the orientation.
