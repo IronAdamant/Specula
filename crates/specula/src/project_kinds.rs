@@ -365,7 +365,7 @@ pub fn validate(path: &str, kind: FileKind, text: &str, old: Option<&str>, conte
                 Err(e) => out.push(Problem { file: path.to_owned(), severity: "error", code: "json".into(), at: String::new(), message: e.message, offset: Some(e.offset) }),
                 Ok(j) => match specula_effectus::ProjectEffect::parse(&j).and_then(|p| p.compose(None, None)) {
                     Err(e) => out.push(Problem { file: path.to_owned(), severity: "error", code: e.code.clone(), at: e.field.clone(), message: crate::effectus::clean(&e.message), offset: None }),
-                    Ok(_) => crate::effectus::warm(text, crate::project::text_hash(text)),
+                    Ok(_) => crate::effectus::warm(&std::sync::Arc::from(text), crate::project::text_hash(text)),
                 },
             }
         }

@@ -5,9 +5,9 @@
 //!
 //! **Where the work runs.** Both are answered on the calling agent's own protocol thread
 //! (`CallerThread::Effectus`), never on the engine thread: they read nothing of the world (the
-//! table is pure), so nothing waits on the engine. A project's own effects and palette are the
-//! world's and play where the world plays; these tools answer the library's entries in their own
-//! colours. Every argument has a limit in the schema and every answer a ceiling (64 KiB; the
+//! table is pure), so nothing waits on the engine. `effectus_get` composes in the project's
+//! palette as the engine last read it (`crate::effectus::published`), as the world does, and
+//! says which colours it used. Every argument has a limit in the schema and every answer a ceiling (64 KiB; the
 //! index under 3 KiB and one entry without `full` under 3 KiB, held by tests).
 
 use crate::tools::{argument_error, check_keys, int_arg, string_arg};
@@ -75,7 +75,15 @@ fn get(args: &Json) -> Result<Json, String> {
     let found = fx::find(&name).map_err(|near| format!("'name': no effect named '{name}'{} (effectus_list names them all)", if near.is_empty() { String::new() } else { format!("; nearest: {}", near.join(", ")) }))?;
     let given = args.get("args").filter(|a| !a.is_null());
     let a = Args::parse(&found, given).map_err(|e| e.to_string())?;
-    let mut out = catalogue::describe(&found, &a, None, full).map_err(|e| e.to_string())?;
+    // In the project's colours, as the world composes it (the project's palette as the engine
+    // last read it), and its cost with them.
+    let effects = crate::effectus::published();
+    let palette = effects.as_ref().and_then(|f| f.palette.as_ref());
+    let mut out = catalogue::describe(&found, &a, palette, full).map_err(|e| e.to_string())?;
+    out.set(
+        "colours",
+        Json::from(if palette.is_some() { "the project's palette (assets/style.json) where args give none: as the world composes it" } else { "the entry's own (no project palette)" }),
+    );
     // What to paste: the component as world_spawn takes it, and the project file that keeps it.
     let component = catalogue::component(&found, &a);
     let spawn = Json::obj([("shape", Json::from("group")), ("name", Json::from(format!("{}_1", found.name()))), ("position", Json::arr([Json::from(0), Json::from(0), Json::from(0)])), ("vfx", component)]);

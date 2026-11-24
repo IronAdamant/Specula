@@ -312,15 +312,36 @@ above, this one is what is built:
 - A name is found in `assets/effects/<name>.json` (the file kind `effectus`), then `/vfx`, then
   the table; the eight old built-in names stay the table's, as before. While the write policy
   lends the project files away from a writer, the effect rules still read the effect files and
-  the palette (`effectus::lend`).
-- An effect file is parsed where it is read (the project watcher's thread, or the writer's thread
-  that validates it) and kept by its text's hash; the engine thread takes the parse. Composing a
-  name with its arguments is done once per distinct pair the world plays, at most 256, and kept
-  until a file, the palette or `/vfx` changes. Text from a file reaches an agent only through
-  parsed fields, at most 200 characters, control characters dropped.
+  the palette: the policy reads them once per change of the files into one immutable, shared
+  `effectus::Effects`, and a lend is a pointer's copy (`effectus::lend`; a thread-local, because
+  a module's own requests reach the rules from inside the module host with nothing but the
+  world's handle, and the world may hold no field for it, AGENTS rule 13).
+- An effect file is parsed where it is read (the project watcher's thread) and kept by its text.
+  **A write is validated without composing**: the entry and its arguments' names, units and
+  ranges (`effectus::check`); only an instance with both `args` and non-default `params` needs
+  its effect for the flash check, taken from the shared store (made on the engine thread only if
+  nobody composed it before: the agent's own call composes it on its connection thread first).
+- **A composition is keyed by the name and its arguments without `seed` and `volume`**
+  (`effectus::split`): neither changes what is composed (the seed varies an instance's pattern,
+  the volume its sound's gain), so a thousand torches with a thousand seeds are one composition,
+  each instance taking its own seed at play. It is made once per key, **off the engine thread**
+  (the effect library's refresh asks, the engine offloads it to a worker, the answer comes back
+  in a cheap `then`; a tool's subject is composed on its caller's thread), kept in one shared
+  store (`effectus::compose_stored`, at most 512) that the write, the refresh and the preview all
+  read, and held by the world's effect library until a file or the palette changes. **An
+  instance whose composition is not ready is not drawn for a frame or two**, and a capture waits
+  for it as for a texture, so a picture never depends on a worker's timing.
+- At most 256 compositions are held for what a world plays; when full, those no instance plays
+  any more go first (least recently needed, then by key), never all at once, and instances still
+  past it are not drawn and are said, by path, in `vfx_info`'s library problems and each frame's.
+- Text from a file reaches an agent only under its own field (`project_says`, in refusals and in
+  `vfx_info`'s `project_effects.problems`): at most 200 characters, control characters dropped, a
+  quoted word at most 32; never inside the engine's sentence.
 - A component plays the composition's particles, light and decal (the scorch lies level under
   the effect's origin, from its start); its sound plays with a cue (stage 1c, not built). The
-  composition's seed is mixed into the instance's.
+  instance's seed is its params' seed mixed with its own `seed` argument (or a project file's);
+  `vfx_preview` and `vfx_check` of `{effect, args}` show what the world would play for the same
+  call, seed included.
 - `effectus_list` and `effectus_get` (family `effectus`, read-only, answered on the caller's
   thread); `vfx_preview` and `vfx_check` take `{effect, args}`. A new project's `notes/world.md`
   says how a module plays one.
@@ -443,8 +464,11 @@ its own entry (below); it never edits the library.
 
 ## Budgets and safety
 
-- **Before spawning.** `cost(args)` (above) is answered by `effectus_get` and by every spawn's
-  answer. The table's test holds every entry, at its default args and at every corner of its args
+- **Before spawning.** `cost(args)` (above) is answered by `effectus_get` (in the project's
+  palette) and by `vfx_check`; a spawn's answer does not repeat it (settled 2026-11-24: it would
+  cost a composition on every spawn), except that a component accepted past `vfx_check`'s
+  `overdraw` error at its 8 m view says so (`effect_note`: it is drawn and the frame's fill cap
+  thins its particles). The table's test holds every entry, at its default args and at every corner of its args
   box, inside `[vfx] max_per_effect` (1,500 particles) and the `overdraw` fill cap at the
   reference view; most entries sit far under (an `explosion` at default is about 140 particles at
   its peak: fireball 40, smoke 24, debris 24, sparks 40, ring 1, glow 1; to be measured).
@@ -534,8 +558,8 @@ run on the caller's protocol thread, and have answer ceilings (64 KB).
 - *From here to there* (a laser at a target, an arc between two pylons): the component or the
   cue with `to: [x, y, z]` or `to_entity`; the beam follows a moving target.
 
-**Cost.** `effectus_get {name, args}` answers the cost before anything is spawned; every spawn
-and cue answer carries it again, and `vfx_check` / `vfx_preview` take `{effect, args}` as they
+**Cost.** `effectus_get {name, args}` answers the cost before anything is spawned; a spawn's
+answer says only when it is past the overdraw error (`effect_note`), and `vfx_check` / `vfx_preview` take `{effect, args}` as they
 take a built-in's name now.
 
 **Change and keep.** A project's own effects are **files**, `effects/<name>.json` (a new
@@ -645,7 +669,7 @@ its hashes.
 | Elementa in the tick, its section, events to modules, module ops | `crates/specula/src/lib.rs` (one call in `advance_clock_ticks`), `logic/handler.rs`, a new `crates/specula/src/elementa.rs` | changed / new |
 | File kinds `effects/*.json`, `elements.json` | `crates/specula/src/project.rs`, `project_kinds.rs` | changed |
 | SDK | `crates/specula-sdk/src/module.rs`: `Cx::effect`, `Cx::element`, `Cx::ignite`, `chill`, `wet`, `blast`, `strike`; `Spawn::effect`; an `Args` builder | **new ops on the existing request channel: no change to the ABI** (`sound` was added the same way) |
-| A new project's pages | `notes/how.md` gains two lines: `effectus_list` and `elements.json` | changed |
+| A new project's pages | `notes/world.md` gains a line: `effectus_list` (stage 1b; `elements.json` with Elementa) | changed |
 
 ## What it does not do
 
@@ -688,8 +712,8 @@ note in this document of what was measured.
 | Stage | Adds | Tests | Pictures | Size (lines) |
 |---|---|---|---|---|
 | **1a** | `specula-effectus`: the table's types (entry, args with units and ranges, roles, aliases, kinds), `nearest`, the catalogue text, `compose` and `cost`; entries `fire`, `smoke`, `explosion` (with its scorch decal, its light and a generated boom), `sparks`, and the eight old built-ins as entries byte for byte | the whole-table tests above (corners, cost equals effect, flash, peak, end, sound loudness, golden hash, the old built-ins, the document's table) | none (pure crate) | 1,800 |
-| **1b** | The engine takes it: the component's `args`, names resolved through `effects/*.json` then `/vfx` then the table; `effectus_list`, `effectus_get`; `vfx_preview` and `vfx_check` take `{effect, args}`; the `effects/` file kind; `notes/how.md` | tool tests (bounds, ceilings, access, family), a world with every stage-1 entry hashes the same with effects on and off | filmstrips of the four entries at onset, peak and tail | 1,200 |
-| **1c** | One-shot cues: `Cx::effect`, `effectus_play`, cue instances with decal and sound, the `effects` save section, sight packets list cues, the flash governor | a module's cue plays and ends by itself; save and load show the same frame; the governor dims the fourth explosion in a second and reports it; cues never change `world_hash` | a burst of explosions, before and after the governor | 1,200 |
+| **1b** | The engine takes it: the component's `args`, names resolved through `effects/*.json` then `/vfx` then the table; `effectus_list`, `effectus_get`; `vfx_preview` and `vfx_check` take `{effect, args}`; the `effects/` file kind; `notes/world.md` | tool tests (bounds, ceilings, access, family), a world with every stage-1 entry hashes the same with effects on and off | filmstrips of the four entries at onset, peak and tail | 1,200 |
+| **1c** | One-shot cues: `Cx::effect`, `effectus_play`, cue instances with decal and sound, the `effects` save section, sight packets list cues, the flash governor; **note:** `volume` allows +6 dB, and recipes peak as high as −1.07 dBFS (the explosion at radius 30, size 10): a cue's gain must hold the −1 dBFS ceiling, by limiting or by capping `volume` at the recipe's headroom | a module's cue plays and ends by itself; save and load show the same frame; the governor dims the fourth explosion in a second and reports it; cues never change `world_hash` | a burst of explosions, before and after the governor | 1,200 |
 | **2** | E1 beams, E4 targets, the `beam` texture: `lightning`, `arc`, `laser`, `bolt` | flash at every corner (the hard case), a beam follows a moving target, a beam's cost | each at three moments; an arc held still and moving | 1,400 |
 | **3** | E2 flat particles, E3 orbit and inward, E7 the plane variant, E8 wind drift; the 2D variant of every entry so far; the ground ring of `explosion` | no Z motion in 2D; orbit closed form against stepping; a window check (`window_check.py`) after the shader change | every entry so far in 2D; a shockwave from above and the side | 1,000 |
 | **4** | The rest of the cosmetic table (cold, wind, weather, water, dust, magic, impact, heal, trails, ambient), E5 textures, one family file each | the whole-table tests pick them up | a contact sheet per family, 3D and 2D | 2,500 |

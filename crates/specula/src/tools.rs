@@ -923,9 +923,13 @@ impl Tools {
                 return ToolOutput::error(argument_error(&e).to_pretty());
             }
         };
+        // What a component or a subject plays is composed here, off the engine thread.
+        let effect_note = crate::vfx_tools::on_caller(&command);
         let mut out = self.send(session, command);
         if out.is_error {
             self.evidence_refused(session, made);
+        } else if let Some(note) = effect_note {
+            out = crate::vfx_tools::with_effect_note(out, note);
         }
         if name == "agent_hello" && !out.is_error {
             // The trace attributes this session's calls to its agent from now on.
