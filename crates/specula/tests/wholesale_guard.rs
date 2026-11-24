@@ -139,6 +139,8 @@ const FIELDS: &[(&str, Class)] = &[
     ("flash_epoch", NoIds("a time")),
     ("formats", NoIds("response formats")),
     ("scopes", NoIds("tool scopes")),
+    ("orient", NoIds("the orientation's facts: counts and folder names of project files, and what each session was told")),
+    ("orient_seen", NoIds("a files revision and a count of mounts")),
     ("project", NoIds("project files by path")),
     ("project_retry", NoIds("a time")),
     ("content", NoIds("file bytes by hash")),

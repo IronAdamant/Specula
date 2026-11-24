@@ -272,13 +272,12 @@ pub fn change(old: &Facts, new: &Facts) -> Option<String> {
         return None;
     }
     let mut what: Vec<String> = Vec::new();
-    let call;
-    if old.project != new.project {
+    let call = if old.project != new.project {
         what.push(match &new.project {
             Some(p) => format!("project {p} is open"),
             None => "no project is open".to_owned(),
         });
-        call = "tools_catalog {} shows where everything is now";
+        "tools_catalog {} shows where everything is now"
     } else if old.assets != new.assets {
         for label in LABELS {
             let (a, b) = (old.count(label), new.count(label));
@@ -288,14 +287,14 @@ pub fn change(old: &Facts, new: &Facts) -> Option<String> {
                 what.push(format!("{label} moved between folders"));
             }
         }
-        call = "project_catalog {} shows them";
+        "project_catalog {} shows them"
     } else if (old.notes, old.brief, old.how) != (new.notes, new.brief, new.how) {
         what.push(format!("notes {} -> {}", old.notes, new.notes));
-        call = "memory_list {} shows them";
+        "memory_list {} shows them"
     } else {
         what.push(if new.game.is_some() { "the game file changed".to_owned() } else { "the game file is gone".to_owned() });
-        call = "game_state {} shows how a run stands";
-    }
+        "game_state {} shows how a run stands"
+    };
     let mut line = format!("{}: {call}.", what.join("; "));
     if line.len() > MAX_CHANGE {
         line = format!("{} things changed: {call}.", what.len());
@@ -444,5 +443,4 @@ pub fn hello(shared: &Shared, session: &str, memory: Option<&Json>) -> String {
 }
 
 #[cfg(test)]
-#[path = "orient/tests.rs"]
 mod tests;

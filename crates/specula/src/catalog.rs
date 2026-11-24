@@ -630,5 +630,4 @@ pub fn definitions() -> Vec<ToolDef> {
 }
 
 #[cfg(test)]
-#[path = "catalog/tests.rs"]
 mod tests;
