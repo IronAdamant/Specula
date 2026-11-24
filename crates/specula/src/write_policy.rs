@@ -300,6 +300,14 @@ pub enum Exempt<'a> {
     Nav,
     /// Anim sets changed on disk resettle the graphs that use them: under `anim_reload`.
     AnimReload,
+    /// Fire destroying what burnt out (the owner, 2026-11-24: "Fire destroys things itself"):
+    /// Elementa's own rule, after its step, under `elementa`: a burnt-out thing deleted (`kind`
+    /// `delete`) or charred (`set`), at most 64 a tick, by id. Exempt from claims as physics
+    /// is (a fire is the simulation, and a tick can't be refused halfway); a claim's holder is
+    /// told of it as of a module's tick ([`Swarm::note_claim_crossings`]); every write is checked
+    /// for reserved data first and refused there ([`module_request`]); recorded in full, so it
+    /// can be undone.
+    Elementa { kind: Kind },
 }
 
 impl Exempt<'_> {
@@ -311,13 +319,14 @@ impl Exempt<'_> {
             Exempt::Physics => crate::physics::AGENT,
             Exempt::Nav => crate::nav::AGENT,
             Exempt::AnimReload => crate::anim::RELOAD_AGENT,
+            Exempt::Elementa { .. } => crate::elementa::AGENT,
         }
     }
 
     /// The journal kind of its entries.
     pub fn kind(&self) -> Kind {
         match self {
-            Exempt::Game { kind, .. } | Exempt::Module { kind, .. } => *kind,
+            Exempt::Game { kind, .. } | Exempt::Module { kind, .. } | Exempt::Elementa { kind } => *kind,
             Exempt::GameStart { .. } => Kind::GameStart,
             Exempt::LexLive { .. } => Kind::GameTick,
             Exempt::Physics => Kind::Physics,
@@ -331,7 +340,7 @@ impl Exempt<'_> {
     /// rare anim resettle.
     fn recording(&self) -> Recording {
         match self {
-            Exempt::GameStart { .. } | Exempt::AnimReload => Recording::Full,
+            Exempt::GameStart { .. } | Exempt::AnimReload | Exempt::Elementa { .. } => Recording::Full,
             _ => Recording::Snapshot,
         }
     }
@@ -759,7 +768,7 @@ pub fn journal_exempt(world: &mut dyn WorldWrite, swarm: &mut Swarm, tick: u64, 
         Exempt::Game { .. } | Exempt::GameStart { .. } => reserved(&changes, Reserved::GAME).err(),
         _ => None,
     };
-    if matches!(why, Exempt::Module { .. } | Exempt::LexLive { .. }) && !swarm.claims.is_empty() && !changes.is_empty() {
+    if matches!(why, Exempt::Module { .. } | Exempt::LexLive { .. } | Exempt::Elementa { .. }) && !swarm.claims.is_empty() && !changes.is_empty() {
         swarm.note_claim_crossings(world, &changes, why.by(), tick);
     }
     swarm.journal_mut(&KEY).append_snapshot(tick, why.by(), None, why.kind(), changes, world.next_id());

@@ -55,12 +55,46 @@ pub struct Material {
     pub embers: f32,
     /// Lightning passes through it (stage 10 reads it; stored and saved now).
     pub conducts: bool,
+    /// What fire leaves of a thing of it that burns out ([`Burnt`]; the owner, 2026-11-24:
+    /// "Fire destroys things itself"). The engine acts on it; this crate only keeps it.
+    pub burnt: Burnt,
     /// The heat at or below which it freezes; `None`: it never freezes.
     pub freeze: Option<f32>,
     /// Wetness it never dries below (water is always wet).
     pub quench: f32,
     /// The heat a new node of this material starts at (ice starts frozen).
     pub start_heat: f32,
+}
+
+/// What fire leaves of a thing that burns out (`"burnt"` in a material of `elements.json`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Burnt {
+    /// The engine destroys it (the default for what burns).
+    Gone = 0,
+    /// It stays as it was; the rules decide (they hear that it burnt out).
+    Kept = 1,
+    /// It stays, charred: coloured as ash and burnt out for good.
+    Charred = 2,
+}
+
+impl Burnt {
+    pub const ALL: [Burnt; 3] = [Burnt::Gone, Burnt::Kept, Burnt::Charred];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Burnt::Gone => "gone",
+            Burnt::Kept => "kept",
+            Burnt::Charred => "charred",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Burnt> {
+        Burnt::ALL.into_iter().find(|b| b.name() == s)
+    }
+
+    pub fn from_u8(v: u8) -> Option<Burnt> {
+        Burnt::ALL.get(usize::from(v)).copied()
+    }
 }
 
 /// The limits of a run, checked when the data is given and said before a run.
@@ -137,6 +171,7 @@ pub fn built_in() -> Vec<Material> {
             cool,
             embers,
             conducts,
+            burnt: if ignite.is_some() { Burnt::Gone } else { Burnt::Kept },
             freeze,
             quench,
             start_heat,
@@ -151,8 +186,8 @@ impl Default for Config {
 }
 
 const TOP_KEYS: [&str; 7] = ["elements", "materials", "tags", "cell_m", "reach_m", "spread_hz", "limits"];
-const MATERIAL_KEYS: [&str; 10] =
-    ["ignite", "burn_s", "heat_out", "flame", "cool", "embers", "conducts", "freeze", "quench", "start_heat"];
+const MATERIAL_KEYS: [&str; 11] =
+    ["ignite", "burn_s", "heat_out", "flame", "cool", "embers", "conducts", "freeze", "quench", "start_heat", "burnt"];
 const LIMIT_KEYS: [&str; 3] = ["nodes", "burning", "work"];
 
 /// Keys an object of the file may have, at most (the tags' cap, the largest).
@@ -298,6 +333,7 @@ impl Config {
                             cool: 0.1,
                             embers: 0.0,
                             conducts: false,
+                            burnt: Burnt::Gone,
                             freeze: None,
                             quench: 0.0,
                             start_heat: 0.0,
@@ -310,6 +346,10 @@ impl Config {
                     let p = format!("{path}.{key}");
                     if key == "conducts" {
                         mat.conducts = value.as_bool().ok_or_else(|| wrong_type(&p, "true or false"))?;
+                        continue;
+                    }
+                    if key == "burnt" {
+                        mat.burnt = value.as_str().and_then(Burnt::parse).ok_or_else(|| wrong_type(&p, "gone, kept or charred"))?;
                         continue;
                     }
                     let (min, max) = range_of(key);
@@ -509,6 +549,7 @@ impl Config {
                 h.write_f32(x);
             }
             h.write_bool(m.conducts);
+            h.write_u8(m.burnt as u8);
             h.write_bool(m.freeze.is_some());
             h.write_f32(m.freeze.unwrap_or(0.0));
         }

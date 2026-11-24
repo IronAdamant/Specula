@@ -178,6 +178,7 @@ const FIELDS: &[(&str, Class)] = &[
     ("project_deferred", NoIds("project calls, by path")),
     ("project_waiters", NoIds("project calls, by path")),
     ("steps", Keyed("a job that holds an entity id records world_generation and stops (changed_during_job)")),
+    ("elementa", Reset("self.elementa.reset()")),
 ];
 
 fn engine_fields(lib: &str) -> Vec<String> {

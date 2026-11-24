@@ -601,6 +601,11 @@ All of it is a spawn, in the module's `start` or `tick` (`use specula_sdk::{Spaw
   board whose underside is at -0.2 that is -5.2: for "below y = -5" compare its place
   yourself): `entity` (its path), `position`. Put it back at rest (`cx.place_at_rest(id, v)?`) or
   delete it; a run that ends with one out there says so.
+- **Fire, cold, wet**: a thing with the prop `element` (`"wood"`, `"grass"`, `"water"`...) or a
+  tag `elements.json` maps burns, freezes, gets wet. `cx.ignite(at, radius, heat)?`,
+  `cx.chill(at, r, a)?`, `cx.wet(at, r, a)?`, `.ignite_entity(id, h)`, `.chill_entity(id, a)`,
+  `.wet_entity(id, a)`; `cx.element(id)?` its state. The rules hear `element` (`kind`:
+  `ignited`, `burnt`, `extinguished`, `frozen`, `thawed`) and delete what burnt themselves.
 - **Light**: `.light(intensity, range_m)` on any spawn (1 lights a white surface 1 m away
   fully). The camera of a 3D game is `game.json`'s `"view": {"eye": [x, y, z], "target": [x,
   y, z], "fov_y_deg": 50}`.

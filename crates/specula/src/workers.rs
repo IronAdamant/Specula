@@ -88,6 +88,8 @@ pub enum JobKind {
     /// The start screen's disk work: a folder checked or made, the project list read or
     /// written, the clipboard read for a pasted path (`launch_window`).
     Launch,
+    /// An Elementa prediction run on a copy of its state (`elementa_check`).
+    ElementaCheck,
 }
 
 impl JobKind {
@@ -118,6 +120,7 @@ impl JobKind {
             JobKind::TimelineSound => "timeline_sound",
             JobKind::ModuleSound => "module_sound",
             JobKind::Launch => "launch",
+            JobKind::ElementaCheck => "elementa_check",
         }
     }
 }

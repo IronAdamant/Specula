@@ -363,7 +363,7 @@ pub const VOICE_NAMES: [&str; 5] = ["operator", "engine", "specula", "system", "
 
 /// Whether `name` is (or looks like) an engine writer's: agents can't say agent_hello with it.
 pub fn reserved_writer(name: &str) -> bool {
-    const NAMES: [&str; 6] = [crate::physics::AGENT, crate::nav::AGENT, crate::anim::RELOAD_AGENT, crate::project::DISK_AGENT, crate::write_policy::STRAY_AGENT, TASTE_AGENT];
+    const NAMES: [&str; 7] = [crate::physics::AGENT, crate::nav::AGENT, crate::elementa::AGENT, crate::anim::RELOAD_AGENT, crate::project::DISK_AGENT, crate::write_policy::STRAY_AGENT, TASTE_AGENT];
     let sk = skeleton(name.trim());
     NAMES.iter().chain([&WINDOW_OWNER, &RUN_OPERATOR]).chain(VOICE_NAMES.iter()).any(|n| skeleton(n) == sk) || RESERVED_PREFIXES.iter().any(|p| sk.starts_with(p))
 }
@@ -685,6 +685,9 @@ pub fn access(tool: &str) -> Option<Access> {
         | "merge_suggest" | "vfx_get" | "vfx_check" | "vfx_info" | "logic_status" | "perf_frame" | "perf_memory" | "perf_light" | "engine_info" | "game_state" | "balance_targets"
         | "disk_status" | "tools_catalog" | "trace_query" | "trace_follow" | "trace_call" | "trace_crash" | "trace_incidents" | "terrain_info" | "gi_info"
         | "gi_check" | "editor_state" => ReadOnly,
+        // Elementa (docs/design/EFFECTUS.md): reads; a prediction runs on a copy, and its
+        // cancel ends only the caller's own (a lead's `force` any agent's, as a job's cancel is).
+        "elementa_info" | "elementa_check" => ReadOnly,
         // The interface's sight tools: they lay it out (and put the player's interface back) and read it.
         "ui_tree" | "ui_check" | "ui_frame" => ReadOnly,
         // A player's input, synthesised: the frames' world changes commit as the caller's through

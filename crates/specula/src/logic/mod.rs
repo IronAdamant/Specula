@@ -315,6 +315,8 @@ struct Done {
     reply: Value,
     events: Vec<EventRec>,
     sounds: Vec<SoundCue>,
+    /// Acts on Elementa the call asked for (`Cx::ignite` and the rest): queued only if it commits.
+    acts: Vec<crate::elementa::Asked>,
     state_undo: Vec<(String, Option<Value>)>,
     rng_undo: Vec<(String, Option<Rng>)>,
 }
@@ -338,6 +340,10 @@ struct CallParts<'a> {
     pending_events: usize,
     fp: &'a mut FpLog,
     params: &'a BTreeMap<String, Param>,
+    /// Elementa, lent for the calls of a tick (`Cx::element` reads it), and the acts already
+    /// waiting for it (they and this call's share its ceiling a tick).
+    elementa: Option<&'a specula_elementa::Elementa>,
+    pending_acts: usize,
 }
 
 /// Runs one call of `code` as module `name`, with the world recorded in full. On failure the
@@ -356,6 +362,9 @@ fn invoke(code: &ModuleCode, name: &str, parts: CallParts<'_>, call: u32, input:
         events: Vec::new(),
         pending_events: parts.pending_events,
         sounds: Vec::new(),
+        elementa: parts.elementa,
+        acts: Vec::new(),
+        pending_acts: parts.pending_acts,
         log: parts.log,
         params: parts.params,
         state_undo: Vec::new(),
@@ -370,7 +379,7 @@ fn invoke(code: &ModuleCode, name: &str, parts: CallParts<'_>, call: u32, input:
         parts.fp.note(tick, &agent, d);
     }
     if out.ok() {
-        Ok(Done { reply: out.reply, events: h.events, sounds: h.sounds, state_undo: h.state_undo, rng_undo: h.rng_undo })
+        Ok(Done { reply: out.reply, events: h.events, sounds: h.sounds, acts: h.acts, state_undo: h.state_undo, rng_undo: h.rng_undo })
     } else {
         undo_shared(h.shared, std::mem::take(&mut h.state_undo), std::mem::take(&mut h.rng_undo));
         world.rollback_to(mark);
@@ -382,6 +391,7 @@ fn invoke(code: &ModuleCode, name: &str, parts: CallParts<'_>, call: u32, input:
 struct Staged {
     events_at: usize,
     sounds_at: usize,
+    acts_at: usize,
     undo: Vec<(String, Done)>,
 }
 
@@ -416,6 +426,11 @@ pub struct LogicHost {
     sounds: Vec<SoundCue>,
     /// Sounds dropped because [`MAX_PENDING_SOUNDS`] were waiting.
     sounds_dropped: u64,
+    /// Acts on Elementa committed calls asked for, for the engine to give it
+    /// ([`LogicHost::take_acts`]): simulation input, in the order asked.
+    acts: Vec<crate::elementa::Asked>,
+    /// Elementa, lent by the engine around the modules' calls (`Cx::element`).
+    elementa: Option<Box<specula_elementa::Elementa>>,
     /// Builders' modules waiting for the owner or a granted lead ([`proposals`]).
     pub(crate) proposals: proposals::Proposals,
     /// Numbers a run was given for its rules to read (`specula run --set friction=0.3`;
@@ -461,6 +476,8 @@ impl Default for LogicHost {
             fp: FpLog::default(),
             sounds: Vec::new(),
             sounds_dropped: 0,
+            acts: Vec::new(),
+            elementa: None,
             proposals: proposals::Proposals::default(),
         }
     }
@@ -624,8 +641,33 @@ impl LogicHost {
         params: &'a BTreeMap<String, Param>,
         pending: usize,
         name: &str,
+        elementa: (Option<&'a specula_elementa::Elementa>, usize),
     ) -> CallParts<'a> {
-        CallParts { shared: shared.entry(name.to_owned()).or_default(), mover: &mut **mover, log, pending_events: pending, fp, params }
+        CallParts { shared: shared.entry(name.to_owned()).or_default(), mover: &mut **mover, log, pending_events: pending, fp, params, elementa: elementa.0, pending_acts: elementa.1 }
+    }
+
+    /// Elementa, lent by the engine for the calls that follow (`Cx::element` reads it).
+    pub fn lend_elementa(&mut self, sim: Option<Box<specula_elementa::Elementa>>) {
+        self.elementa = sim;
+    }
+
+    /// Elementa back from the calls.
+    pub fn take_elementa(&mut self) -> Option<Box<specula_elementa::Elementa>> {
+        self.elementa.take()
+    }
+
+    /// The acts on Elementa committed calls asked for since the last take, in the order asked
+    /// (none while a caller may still refuse staged calls: they wait for its answer).
+    pub fn take_acts(&mut self) -> Vec<crate::elementa::Asked> {
+        if self.staged.is_some() {
+            return Vec::new();
+        }
+        std::mem::take(&mut self.acts)
+    }
+
+    /// Queues committed calls' acts (the handler bounds them to Elementa's ceiling a tick).
+    fn queue_acts(&mut self, acts: Vec<crate::elementa::Asked>) {
+        self.acts.extend(acts);
     }
 
     /// An event from the engine itself (`from: "engine"`), delivered to every module with the
@@ -723,12 +765,13 @@ impl LogicHost {
             Phase::Hook => "hook",
             Phase::Stop => "stop",
         };
-        let parts = Self::parts(&mut self.shared, &mut self.mover, &mut self.log, &mut self.fp, &self.params, self.pending_events.len(), name);
+        let parts = Self::parts(&mut self.shared, &mut self.mover, &mut self.log, &mut self.fp, &self.params, self.pending_events.len(), name, (self.elementa.as_deref(), self.acts.len()));
         let result = match invoke(&slot.code, name, parts, call, input, world, tick, what) {
             Ok(mut done) => match commit(world, mark, &agent, phase) {
                 Ok(()) => {
                     self.pending_events.extend(std::mem::take(&mut done.events));
                     self.queue_sounds(std::mem::take(&mut done.sounds));
+                    self.queue_acts(std::mem::take(&mut done.acts));
                     let reply = std::mem::replace(&mut done.reply, Value::Null);
                     if let Some(s) = &mut self.staged {
                         s.undo.push((name.to_owned(), done));
@@ -793,15 +836,17 @@ impl LogicHost {
         let saved = self.shared.get(&name).cloned();
         let mut events = Vec::new();
         let mut sounds = Vec::new();
+        let mut acts: Vec<crate::elementa::Asked> = Vec::new();
         // 1. The old build stops (a disabled one isn't called again).
         let mut stop_error = None;
         if let Some(old) = self.slots.get(&name).filter(|s| s.disabled.is_none()) {
             let stop = Value::map().with("tick", tick).with("tick_hz", tick_hz).with("reason", "reload");
-            let parts = Self::parts(&mut self.shared, &mut self.mover, &mut self.log, &mut self.fp, &self.params, self.pending_events.len(), &name);
+            let parts = Self::parts(&mut self.shared, &mut self.mover, &mut self.log, &mut self.fp, &self.params, self.pending_events.len(), &name, (self.elementa.as_deref(), self.acts.len() + acts.len()));
             match invoke(&old.code, &name, parts, entry::STOP, &stop, world, tick, "stop") {
                 Ok(done) => {
                     events.extend(done.events);
                     sounds.extend(done.sounds);
+                    acts.extend(done.acts);
                 }
                 Err(f) => stop_error = Some(f.json),
             }
@@ -821,7 +866,7 @@ impl LogicHost {
             .with("reloaded", reloaded)
             .with("generation", generation);
         let t1 = Instant::now();
-        let parts = Self::parts(&mut self.shared, &mut self.mover, &mut self.log, &mut self.fp, &self.params, self.pending_events.len() + events.len(), &name);
+        let parts = Self::parts(&mut self.shared, &mut self.mover, &mut self.log, &mut self.fp, &self.params, self.pending_events.len() + events.len(), &name, (self.elementa.as_deref(), self.acts.len() + acts.len()));
         let started = invoke(&code, &name, parts, entry::START, &start, world, tick, "start");
         let start_ms = t1.elapsed().as_secs_f64() * 1000.0;
         // 3. Commit, or put everything back.
@@ -840,6 +885,7 @@ impl LogicHost {
             Ok(done) => {
                 events.extend(done.events);
                 sounds.extend(done.sounds);
+                acts.extend(done.acts);
                 commit(world, mark, &agent, Phase::Start).err()
             }
         };
@@ -855,6 +901,7 @@ impl LogicHost {
         }
         self.pending_events.extend(events);
         self.queue_sounds(sounds);
+        self.queue_acts(acts);
         let mut previous_build = None;
         if let Some(old) = self.slots.remove(&name) {
             previous_build = Some(old.code.build_hash());
@@ -1163,7 +1210,7 @@ impl LogicHost {
     /// [`LogicHost::drop_staged`], each successful call's state, RNG draws and events can still
     /// be taken back (the caller rolls the world back itself).
     pub fn stage(&mut self) {
-        self.staged = Some(Staged { events_at: self.pending_events.len(), sounds_at: self.sounds.len(), undo: Vec::new() });
+        self.staged = Some(Staged { events_at: self.pending_events.len(), sounds_at: self.sounds.len(), acts_at: self.acts.len(), undo: Vec::new() });
     }
 
     /// A module's state store and RNG streams, and the events queued (tests).
@@ -1189,6 +1236,7 @@ impl LogicHost {
         }
         self.pending_events.truncate(s.events_at);
         self.sounds.truncate(s.sounds_at);
+        self.acts.truncate(s.acts_at);
     }
 
     /// Calls native hook `hook` (`module/name`) with `args`, for `caller` (an agent, or `lex`)

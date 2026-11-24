@@ -676,6 +676,7 @@ const ROWS: &[(&str, Write, Expect)] = &[
     ("physics' pose write-back (exempt)", |f| exempt_move(f, Exempt::Physics), Expect::Exempt("physics")),
     ("navigation's steering (exempt)", |f| exempt_move(f, Exempt::Nav), Expect::Exempt("nav")),
     ("an anim reload resettling graphs (exempt)", |f| exempt_move(f, Exempt::AnimReload), Expect::Exempt("anim_reload")),
+    ("fire destroying what burnt out (exempt)", |f| exempt_move(f, Exempt::Elementa { kind: Kind::Delete }), Expect::Exempt("elementa")),
     ("a module's tick (exempt)", |f| {
         let id = f.abox;
         f.live.session(&mut f.sw, 1, Opener::Modules, |wd, sw| {
@@ -882,7 +883,7 @@ fn the_table_names_every_writer() {
         };
         assert!(has(row), "{rule:?} has a row");
     }
-    for why in [Exempt::Game { name: "g", kind: Kind::GameTick }, Exempt::GameStart { name: "g" }, Exempt::Module { agent: "m", kind: Kind::GameTick }, Exempt::LexLive { agent: "l" }, Exempt::Physics, Exempt::Nav, Exempt::AnimReload] {
+    for why in [Exempt::Game { name: "g", kind: Kind::GameTick }, Exempt::GameStart { name: "g" }, Exempt::Module { agent: "m", kind: Kind::GameTick }, Exempt::LexLive { agent: "l" }, Exempt::Physics, Exempt::Nav, Exempt::AnimReload, Exempt::Elementa { kind: Kind::Delete }] {
         let row = match why {
             Exempt::Game { .. } => "the hosted game's tick",
             Exempt::GameStart { .. } => "the hosted game's start",
@@ -891,6 +892,7 @@ fn the_table_names_every_writer() {
             Exempt::Physics => "physics' pose write-back",
             Exempt::Nav => "navigation's steering",
             Exempt::AnimReload => "an anim reload",
+            Exempt::Elementa { .. } => "fire destroying what burnt out",
         };
         assert!(has(row), "{why:?} has a row");
     }

@@ -113,6 +113,15 @@ impl Elementa {
     /// [`MAX_CHECK_OPS`]; the step that reaches it is the last one run); meant for a worker
     /// thread (it never reads the world). Events already waiting here are not counted.
     pub fn check(&self, s: &Scenario) -> Result<Prediction, ElementaError> {
+        self.check_with(s, |_, _| {})
+    }
+
+    /// [`Elementa::check`], with `between` called after each tick's step with that step's
+    /// events, before the next: what the engine does between two steps (fire destroying what
+    /// burnt out takes those nodes away before the next step), done to the copy the same way,
+    /// so that a prediction meets what a run meets. It may remove nodes; anything else it does
+    /// is its own to keep deterministic.
+    pub fn check_with(&self, s: &Scenario, mut between: impl FnMut(&mut Elementa, &crate::sim::Events)) -> Result<Prediction, ElementaError> {
         if s.ticks == 0 || s.ticks > MAX_CHECK_TICKS {
             return Err(ElementaError::range("ticks", f64::from(s.ticks), 1.0, f64::from(MAX_CHECK_TICKS)));
         }
@@ -162,6 +171,7 @@ impl Elementa {
                     p.burnt_ids.push(e.id);
                 }
             }
+            between(&mut sim, &ev);
             p.ignited += ev.count(EventKind::Ignited);
             p.burnt += ev.count(EventKind::Burnt);
             p.extinguished += ev.count(EventKind::Extinguished);

@@ -1073,10 +1073,11 @@ mod tests {
             Exempt::Physics,
             Exempt::Nav,
             Exempt::AnimReload,
+            Exempt::Elementa { kind: Kind::Delete },
         ];
         for why in &all {
             match why {
-                Exempt::Game { .. } | Exempt::GameStart { .. } | Exempt::Module { .. } | Exempt::LexLive { .. } | Exempt::Physics | Exempt::Nav | Exempt::AnimReload => {}
+                Exempt::Game { .. } | Exempt::GameStart { .. } | Exempt::Module { .. } | Exempt::LexLive { .. } | Exempt::Physics | Exempt::Nav | Exempt::AnimReload | Exempt::Elementa { .. } => {}
             }
             let e = sw.hello(&s, why.by().to_owned(), "builder".into(), None, &live).unwrap_err();
             assert!(matches!(e.code, "name_reserved" | "name_invalid"), "{}: {}", why.by(), e.code);

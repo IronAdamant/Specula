@@ -71,6 +71,8 @@ mod safe_path;
 pub mod savegame;
 pub mod physics;
 pub mod physics_told;
+pub mod elementa;
+mod elementa_tools;
 mod physics_tools;
 mod joint_tools;
 mod ragdoll_tools;
@@ -1273,6 +1275,8 @@ struct Engine {
     fp: fpguard::FpLog,
     /// The physics simulation and its bridge to the world (see [`physics`]).
     physics: physics::Physics,
+    /// Fire, cold and wetness, ticking after physics (see [`elementa`]).
+    elementa: elementa::Host,
     /// Navmeshes, nav agents and minds (see [`nav`]).
     nav: nav::Nav,
     /// Lex rule sets the engine steps live on its tick (see [`lex_live`]).
@@ -1542,6 +1546,7 @@ impl Engine {
                 fp
             },
             physics: physics::Physics::default(),
+            elementa: elementa::Host::default(),
             nav: nav::Nav::default(),
             lex_live: lex_live::Live::default(),
             lex_natives: specula_lex::Natives::new(),
@@ -1635,6 +1640,7 @@ impl Engine {
         self.tick_hashes.clear();
         self.trace.clear();
         self.physics.reset();
+        self.elementa.reset();
         // Live Lex runs presented into the old world: callers stop them and say so (world_load
         // with `Live::stop_all`, save_read with the save's runs in `Live::apply_state`), keeping
         // perf.toml's [lex_live] limits.
@@ -1866,8 +1872,10 @@ impl Engine {
             if !self.logic.is_empty() {
                 let _l = profile::zone("modules");
                 self.lend_physics();
+                self.lend_elementa();
                 // The game's rules: journaled, exempt from claims.
                 sim_writes::module_tick(&mut self.world, &mut self.swarm, &mut self.logic, self.clock.tick(), self.clock.hz());
+                self.return_elementa();
                 self.return_physics();
                 // Holds the window's human took back this tick, on the monitor's record.
                 self.security_holds();
@@ -1880,7 +1888,9 @@ impl Engine {
             // Live Lex rule sets step on the same tick, after the modules (whose hooks they call).
             if !self.lex_live.is_empty() {
                 let _l = profile::zone("lex_live");
+                self.lend_elementa();
                 self.lex_live_tick();
+                self.return_elementa();
             }
             // Timelines step on the same tick (their writes as their starters, claims checked).
             self.timeline_tick();
@@ -1891,6 +1901,10 @@ impl Engine {
             // What physics has to tell the rules (a touch, a body out of the world): heard at
             // the next tick, as every event from the engine is.
             self.tell_modules_of_physics();
+            // Fire, cold and wetness step after physics (they read where things ended up), on
+            // the same fixed tick, before the tick's hash; what they tell the rules is heard
+            // at the next tick, as physics' events are.
+            self.elementa_tick();
             // World-space effects' tracks (cosmetic: read only), as of the tick's end.
             let tick_end = self.world.world_time() + 1.0 / f64::from(self.clock.hz());
             self.vfx.tick(&self.world, self.world_generation, tick_end);
@@ -3361,6 +3375,11 @@ impl Engine {
             self.start_hash_verify(request);
             return;
         }
+        if matches!(request.command, Command::Elementa(elementa_tools::ElementaCall::Check(_))) {
+            // A prediction on a copy, run on a worker (see `elementa_tools`).
+            self.start_elementa_check(request);
+            return;
+        }
         let by = self.swarm.agent_name(&request.session);
         // Project files this call changes (an undo, a load) are on disk before it answers.
         let files_before = self.world.files_revision();
@@ -3732,6 +3751,7 @@ impl Engine {
                 ToolOutput::text(list.to_string())
             }
             Command::Physics(call) => self.physics_call(call, w, tick),
+            Command::Elementa(call) => self.elementa_call(call, w, &request.session),
             Command::Nav(call) => self.nav_call(call, w, tick),
             Command::Place(call) => self.place_call(call, w, tick),
             Command::Stream(call) => self.stream_call(call, &request.session),
@@ -3745,7 +3765,9 @@ impl Engine {
                 Some(refused) => refused,
                 None => {
                     self.lend_physics();
+                    self.lend_elementa();
                     let out = sim_writes::logic_tools(&mut self.world, &mut self.swarm, &mut self.logic, &self.clock, call, w);
+                    self.return_elementa();
                     self.return_physics();
                     self.journal_module_events(Some(w));
                     out
@@ -3864,6 +3886,11 @@ impl Engine {
                 "physics",
                 Json::obj([("state_hash", Json::from(journal::hex(h))), ("recent", Json::arr(self.physics.hashes.range(pstart..).map(pair)))]),
             );
+        }
+        // Elementa's state (fire, cold and wetness: nothing of it is in the world).
+        if let Some(h) = self.elementa.hash() {
+            let estart = self.elementa.hashes.len().saturating_sub(recent);
+            out.set("elementa", Json::obj([("state_hash", Json::from(journal::hex(h))), ("recent", Json::arr(self.elementa.hashes.range(estart..).map(pair)))]));
         }
         // Navigation's hidden state (navmeshes, corridors, minds).
         if let Some(h) = self.nav.last_hash() {
@@ -4251,6 +4278,7 @@ fn call_class(command: &Command) -> Class {
         Command::Game { .. } | Command::GameAct { .. } => Class::Game,
         Command::Logic(_) => Class::Disk,
         Command::Physics(call) => call.class(),
+        Command::Elementa(call) => call.class(),
         Command::Nav(call) => call.class(),
         Command::Place(call) => call.class(),
         Command::Stream(call) => call.class(),

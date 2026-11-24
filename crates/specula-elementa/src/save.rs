@@ -22,7 +22,7 @@ use specula_core::hash::StableHasher;
 pub const SECTION_VERSION: u32 = 1;
 
 /// Bytes a material takes at least (an empty name's length, flags and floats).
-const MATERIAL_BYTES: usize = 4 + 1 + 4 * 5 + 1 + 1 + 4 * 3 + 4;
+const MATERIAL_BYTES: usize = 4 + 1 + 4 * 5 + 1 + 1 + 1 + 4 * 3 + 4;
 const TAG_BYTES: usize = 4 + 2;
 const NODE_BYTES: usize = 8 + 2 + 12 + 12 + 4 * 3 + 1 + 8 + 8;
 const EVENT_BYTES: usize = 1 + 8 + 8 + 12 + 1;
@@ -59,6 +59,7 @@ impl Elementa {
                 w.f32(x);
             }
             w.bool(m.conducts);
+            w.u8(m.burnt as u8);
             w.bool(m.freeze.is_some());
             w.f32(m.freeze.unwrap_or(0.0));
             w.f32(m.quench);
@@ -156,6 +157,7 @@ impl Elementa {
                 *x = r.f32(f)?;
             }
             let conducts = r.bool(f)?;
+            let burnt = crate::config::Burnt::from_u8(r.u8(f)?).ok_or_else(|| invalid(format!("material {name}: what fire leaves is not one of gone, kept or charred")))?;
             let has_freeze = r.bool(f)?;
             let freeze = r.f32(f)?;
             let quench = r.f32(f)?;
@@ -169,6 +171,7 @@ impl Elementa {
                 cool: v[3],
                 embers: v[4],
                 conducts,
+                burnt,
                 freeze: has_freeze.then_some(freeze),
                 quench,
                 start_heat,

@@ -23,7 +23,7 @@ pub const MAX_STATE_BYTES: usize = 1 << 20;
 /// Longest log line kept (longer ones are cut).
 const MAX_LOG_CHARS: usize = 400;
 
-const OPS: &str = "find, get, query, spawn, set, delete, state_get, state_set, rng, rng_restart, move_character, touching, emit, log, trace, sound";
+const OPS: &str = "find, get, query, spawn, set, delete, state_get, state_set, rng, rng_restart, move_character, touching, emit, log, trace, sound, element, ignite, chill, wet";
 /// Most sounds one module call may ask for (the SDK's number, so modules can budget for it).
 pub const MAX_SOUNDS_PER_CALL: usize = specula_sdk::MAX_SOUNDS_PER_CALL;
 /// Tagged entities one `query {tag, near}` looks at, at most (the tag index's entries, never the
@@ -60,6 +60,12 @@ pub(super) struct ModuleHandler<'a> {
     pub traced: usize,
     /// Sounds this call asked for (queued by the host only if the call commits).
     pub sounds: Vec<SoundCue>,
+    /// Elementa as of the tick's start, when the engine lent it (`element` reads it).
+    pub elementa: Option<&'a specula_elementa::Elementa>,
+    /// Acts on Elementa this call asked for (queued by the host only if the call commits).
+    pub acts: Vec<crate::elementa::Asked>,
+    /// Acts already waiting for Elementa's next tick (they and this call's share its ceiling).
+    pub pending_acts: usize,
 }
 
 /// The SDK's error map from a world error: `{code, message, ...details}`.
@@ -346,6 +352,39 @@ impl ModuleHandler<'_> {
                     return Err(refuse("too_many_sounds", format!("at most {MAX_SOUNDS_PER_CALL} sounds per call")));
                 }
                 self.sounds.push(SoundCue { module: self.module.to_owned(), name: name.to_owned(), at, gain: gain as f32, tick: self.tick });
+                Ok(Value::Null)
+            }
+            // A thing's state in Elementa as of this tick's start (docs/design/EFFECTUS.md): null
+            // when it is not tracked. Read only.
+            "element" => {
+                let id = id_arg(req)?;
+                Ok(crate::elementa::node_value(self.elementa, id))
+            }
+            // An act on Elementa: queued, given to it after the modules' calls of this tick (in
+            // the order asked), so it shows from this tick's step on; a failed call asks nothing.
+            "ignite" | "chill" | "wet" => {
+                use specula_elementa::{ActKind, Target};
+                let kind = match op {
+                    "ignite" => ActKind::Ignite,
+                    "chill" => ActKind::Chill,
+                    _ => ActKind::Wet,
+                };
+                let amount = req.get("amount").and_then(Value::as_f64).ok_or_else(|| refuse("invalid_field", "'amount' must be a number"))? as f32;
+                let target = match (req.get("id").and_then(Value::as_u64), req.get("at")) {
+                    (Some(id), None | Some(Value::Null)) => Target::Node(id),
+                    (None, Some(at)) => {
+                        let at = at.as_vec3().ok_or_else(|| refuse("invalid_field", "'at' must be [x, y, z]"))?;
+                        let radius = req.get("radius").and_then(Value::as_f64).ok_or_else(|| refuse("invalid_field", "'radius' must be a number of metres"))? as f32;
+                        Target::Sphere { at, radius }
+                    }
+                    _ => return Err(refuse("invalid_field", format!("'{op}' takes an entity 'id', or 'at' and 'radius'"))),
+                };
+                let act = crate::elementa::Asked::check(kind, target, amount).map_err(|m| refuse("invalid_field", m))?;
+                let most = crate::elementa::MAX_PENDING_ACTS;
+                if self.pending_acts + self.acts.len() >= most {
+                    return Err(refuse("too_many_acts", format!("at most {most} acts on Elementa wait for one tick; this tick has them")));
+                }
+                self.acts.push(act);
                 Ok(Value::Null)
             }
             other => Err(refuse("unknown_op", format!("no request '{other}' (this engine answers: {OPS}); is the module's SDK newer than the engine?"))),

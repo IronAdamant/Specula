@@ -495,6 +495,10 @@ impl Engine {
         if let Some(h) = self.physics.hash() {
             self.trace.scratch.push(("physics", h));
         }
+        // And Elementa's (fire, cold and wetness: it writes nothing in the world).
+        if let Some(h) = self.elementa.hash() {
+            self.trace.scratch.push(("elementa", h));
+        }
         // So is navigation's (corridors, crowd velocities, minds' running nodes).
         if let Some(h) = self.nav.last_hash() {
             self.trace.scratch.push(("nav", h));

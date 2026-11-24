@@ -1,0 +1,512 @@
+//! Elementa in the engine: the host's change feed, ticks, saves, events and predictions, on a
+//! world with no engine around it (the engine's own wiring: `engine_tests`).
+
+use super::*;
+use crate::project::{FileKind, ProjectFile};
+use crate::world::{EntityKey, SpawnSpec, UpdateSpec};
+
+mod engine_tests;
+
+const HZ: u32 = 60;
+
+/// A cube named `name` at `at`, `size` on a side, with `tags` and an `element` prop if given.
+pub(super) fn cube(w: &mut World, name: &str, at: Vec3, size: f32, tags: &[&str], element: Option<Json>) -> u64 {
+    let mut s = SpawnSpec::new(Shape::Cube);
+    s.name = Some(name.into());
+    s.position = at;
+    s.scale = Vec3::new(size, size, size);
+    s.tags = tags.iter().map(|t| (*t).to_owned()).collect();
+    if let Some(e) = element {
+        s.props = Json::obj([(PROP, e)]);
+    }
+    w.spawn(s, "t").unwrap().id
+}
+
+fn elements_file(w: &mut World, text: &str) {
+    w.put_file_raw(FILE, Some(ProjectFile::new(FileKind::Elements, text.into(), 1, "t".into())), false);
+}
+
+/// A row of wood crates 1 m apart (gaps of 0.2 m), the first lit.
+fn crates(w: &mut World, n: usize) -> Vec<u64> {
+    elements_file(w, r#"{"elements": 1, "tags": {"crate": "wood"}}"#);
+    (0..n)
+        .map(|i| {
+            let lit = (i == 0).then(|| Json::obj([("heat", Json::from(1.0))]));
+            cube(w, &format!("c{i}"), Vec3::new(i as f32, 0.4, 0.0), 0.8, &["crate"], lit)
+        })
+        .collect()
+}
+
+type Told = Vec<(&'static str, Value)>;
+
+fn ticks(h: &mut Host, w: &World, from: u64, n: u64) -> Vec<(u64, Option<u64>, Told)> {
+    (from..from + n)
+        .map(|t| {
+            let told = h.tick(w, 0, HZ, t);
+            (t, h.hash(), told)
+        })
+        .collect()
+}
+
+#[test]
+fn a_tag_or_the_prop_tracks_a_thing_and_a_wrong_prop_is_said_by_id() {
+    let mut w = World::default();
+    elements_file(&mut w, r#"{"elements": 1, "tags": {"tree": "wood"}}"#);
+    let tree = cube(&mut w, "tree", Vec3::new(0.0, 1.0, 0.0), 1.0, &["tree"], None);
+    let grass = cube(&mut w, "grass", Vec3::new(3.0, 0.2, 0.0), 0.4, &[], Some(Json::from("grass")));
+    let _out = cube(&mut w, "kept_out", Vec3::new(6.0, 1.0, 0.0), 1.0, &["tree"], Some(Json::Bool(false)));
+    let wrong = cube(&mut w, "wrong", Vec3::new(9.0, 1.0, 0.0), 1.0, &[], Some(Json::from("unobtanium")));
+    let bad_key = cube(&mut w, "bad_key", Vec3::new(12.0, 1.0, 0.0), 1.0, &[], Some(Json::obj([("material", Json::from("wood")), ("colour", Json::from(1))])));
+    let sized = cube(&mut w, "sized", Vec3::new(15.0, 1.0, 0.0), 1.0, &[], Some(Json::obj([("material", Json::from("wood")), ("size", Json::arr([Json::from(2.0), Json::from(4.0), Json::from(2.0)]))])));
+    let _plain = cube(&mut w, "plain", Vec3::new(18.0, 1.0, 0.0), 1.0, &[], None);
+    let mut h = Host::default();
+    h.tick(&w, 0, HZ, 0);
+    let sim = h.sim().expect("it runs");
+    let ids: Vec<u64> = sim.nodes().iter().map(|n| n.id).collect();
+    assert_eq!(ids, vec![tree, grass, sized]);
+    assert_eq!(h.problems().keys().copied().collect::<Vec<_>>(), vec![wrong, bad_key]);
+    assert_eq!(h.problems()[&wrong].get("error").and_then(Json::as_str), Some("unknown_material"));
+    assert_eq!(h.problems()[&bad_key].get("error").and_then(Json::as_str), Some("unknown_key"));
+    // The box: the entity's world bounds, offset; `size` its own, on the entity's position.
+    let t = sim.node(tree).unwrap();
+    assert_eq!((t.center - offset(), t.half), (Vec3::new(0.0, 1.0, 0.0), Vec3::new(0.5, 0.5, 0.5)));
+    assert_eq!(sim.node(sized).unwrap().half, Vec3::new(1.0, 2.0, 1.0));
+    // Taking the tag away untracks it; putting the prop right tracks it.
+    w.update(&EntityKey::Id(tree), UpdateSpec { remove_tags: vec!["tree".into()], ..UpdateSpec::default() }, "t").unwrap();
+    w.update(&EntityKey::Id(wrong), UpdateSpec { props: Some(Json::obj([(PROP, Json::from("stone"))])), ..UpdateSpec::default() }, "t").unwrap();
+    h.tick(&w, 0, HZ, 1);
+    let sim = h.sim().unwrap();
+    assert!(sim.node(tree).is_none() && sim.node(wrong).is_some());
+    assert!(!h.problems().contains_key(&wrong));
+    // A thing larger than the crate takes is said, never tracked in part.
+    let huge = cube(&mut w, "huge", Vec3::new(0.0, 0.0, 50.0), 100.0, &[], Some(Json::from("wood")));
+    h.tick(&w, 0, HZ, 2);
+    assert_eq!(h.problems()[&huge].get("error").and_then(Json::as_str), Some("too_large"));
+    assert!(h.sim().unwrap().node(huge).is_none());
+}
+
+#[test]
+fn nothing_runs_in_a_world_with_nothing_to_burn() {
+    let mut w = World::default();
+    cube(&mut w, "a", Vec3::ZERO, 1.0, &[], None);
+    let mut h = Host::default();
+    for t in 0..10 {
+        assert!(h.tick(&w, 0, HZ, t).is_empty());
+    }
+    assert!(h.hash().is_none() && !h.is_active(), "an ordinary world's hashes and saves are as before");
+    assert!(h.save_section().is_none());
+}
+
+/// A fire along a row of crates: each catches in turn, and the rules are told at the step's
+/// tick, by id, with the place it is at in the world (the offset taken back).
+#[test]
+fn a_row_of_crates_burns_in_turn_and_the_rules_are_told() {
+    let mut w = World::default();
+    let ids = crates(&mut w, 5);
+    let mut h = Host::default();
+    let mut ignited: Vec<(u64, u64)> = Vec::new();
+    for (t, _, told) in ticks(&mut h, &w, 0, 60 * 60) {
+        for (name, v) in told {
+            assert_eq!(name, "element");
+            if v.get("kind").and_then(Value::as_str) == Some("ignited") {
+                let id = v.get("id").and_then(Value::as_u64).unwrap();
+                let at = v.get("at").and_then(Value::as_vec3).unwrap();
+                let want = w.get(id).unwrap().world_position();
+                assert!((at - want).length() < 1e-4, "{at:?} {want:?}");
+                assert_eq!(v.get("tick").and_then(Value::as_u64), Some(t));
+                ignited.push((t, id));
+            }
+        }
+    }
+    let order: Vec<u64> = ignited.iter().map(|(_, id)| *id).collect();
+    assert_eq!(order, ids, "each catches in turn: {ignited:?}");
+    assert!(ignited.windows(2).all(|p| p[0].0 < p[1].0));
+}
+
+/// The same world and the same changes at the same ticks: the same hash at every tick.
+#[test]
+fn a_fire_hashes_the_same_at_every_tick_run_twice() {
+    let run = || {
+        let mut w = World::default();
+        let ids = crates(&mut w, 6);
+        let mut h = Host::default();
+        let mut hashes = Vec::new();
+        for t in 0..1200 {
+            if t == 300 {
+                w.update(&EntityKey::Id(ids[4]), UpdateSpec { position: Some(Vec3::new(4.2, 0.4, 0.3)), ..UpdateSpec::default() }, "t").unwrap();
+            }
+            h.tick(&w, 0, HZ, t);
+            hashes.push(h.hash());
+        }
+        hashes
+    };
+    let (a, b) = (run(), run());
+    assert!(a.iter().all(Option::is_some));
+    assert_eq!(a, b);
+}
+
+/// The fixed order of the change feed: two agents' moves and tags in one tick, made in either
+/// order, reach the same state, with queries cut part-way by a tight work limit (where the
+/// crate's result depends on the order of the calls).
+#[test]
+fn changes_made_in_any_order_within_a_tick_reach_the_same_state() {
+    let setup = || {
+        let mut w = World::default();
+        elements_file(&mut w, r#"{"elements": 1, "tags": {"tuft": "grass"}, "limits": {"work": 1024, "burning": 4096}}"#);
+        let mut ids = Vec::new();
+        for i in 0..400u32 {
+            let lit = (i % 37 == 0).then(|| Json::obj([("heat", Json::from(1.0))]));
+            ids.push(cube(&mut w, &format!("t{i}"), Vec3::new((i % 20) as f32 * 0.5, 0.2, (i / 20) as f32 * 0.5), 0.4, &["tuft"], lit));
+        }
+        (w, ids)
+    };
+    let (mut a, ids) = setup();
+    let (mut b, ids_b) = setup();
+    assert_eq!(ids, ids_b);
+    let (mut ha, mut hb) = (Host::default(), Host::default());
+    let mut cut = 0;
+    for t in 0..240u64 {
+        if t % 7 == 3 {
+            let movers: Vec<(u64, Vec3)> = (0..12)
+                .map(|k| {
+                    let id = ids[((t as usize) * 13 + k * 31) % ids.len()];
+                    let p = a.get(id).unwrap().position;
+                    (id, p + Vec3::new(0.05 * (k as f32 - 6.0), 0.0, 0.1))
+                })
+                .collect();
+            let tagger = ids[(t as usize * 7) % ids.len()];
+            for (id, p) in &movers {
+                a.update(&EntityKey::Id(*id), UpdateSpec { position: Some(*p), ..UpdateSpec::default() }, "alice").unwrap();
+            }
+            a.update(&EntityKey::Id(tagger), UpdateSpec { add_tags: vec!["marked".into()], ..UpdateSpec::default() }, "bob").unwrap();
+            // The other world: bob first, then alice's moves in the opposite order.
+            b.update(&EntityKey::Id(tagger), UpdateSpec { add_tags: vec!["marked".into()], ..UpdateSpec::default() }, "bob").unwrap();
+            for (id, p) in movers.iter().rev() {
+                b.update(&EntityKey::Id(*id), UpdateSpec { position: Some(*p), ..UpdateSpec::default() }, "alice").unwrap();
+            }
+        }
+        ha.tick(&a, 0, HZ, t);
+        hb.tick(&b, 0, HZ, t);
+        cut += ha.sim().unwrap().last_report().truncated;
+        assert_eq!(ha.hash(), hb.hash(), "tick {t}");
+    }
+    assert!(cut > 0, "the work limit cut queries part-way");
+}
+
+/// A save taken at any tick of a short fire, loaded into a new host with the world as it was,
+/// goes on to the same hash at every later tick.
+#[test]
+fn a_fire_saved_and_loaded_at_every_tick_goes_on_bit_for_bit() {
+    let script = |w: &mut World, ids: &[u64], t: u64| {
+        if t == 40 {
+            w.update(&EntityKey::Id(ids[3]), UpdateSpec { position: Some(Vec3::new(3.1, 0.4, 0.0)), ..UpdateSpec::default() }, "t").unwrap();
+        }
+        if t == 90 {
+            w.delete(&EntityKey::Id(ids[5]), None).unwrap();
+        }
+    };
+    let mut w = World::default();
+    let ids = crates(&mut w, 8);
+    let mut h = Host::default();
+    const N: u64 = 150;
+    let mut saves = Vec::new();
+    let mut hashes = Vec::new();
+    for t in 0..N {
+        // (A save is taken between ticks: the world as it is, and the section.)
+        saves.push((w.clone(), h.save_section()));
+        script(&mut w, &ids, t);
+        h.tick(&w, 0, HZ, t);
+        hashes.push(h.hash());
+    }
+    assert!(h.sim().unwrap().nodes().iter().any(|n| n.phase != Phase::Intact), "a fire ran");
+    for (t0, (world, section)) in saves.into_iter().enumerate() {
+        let mut w2 = world;
+        let mut h2 = Host::default();
+        let restored = section.as_deref().map(|b| Host::parse_section(b).expect("loads"));
+        h2.restore(restored, &w2);
+        for t in t0 as u64..N {
+            script(&mut w2, &ids, t);
+            h2.tick(&w2, 0, HZ, t);
+            assert_eq!(h2.hash(), hashes[t as usize], "saved before tick {t0}, at tick {t}");
+        }
+    }
+}
+
+#[test]
+fn an_act_waiting_between_two_ticks_is_saved_and_hashed() {
+    let mut w = World::default();
+    crates(&mut w, 3);
+    let mut h = Host::default();
+    h.tick(&w, 0, HZ, 0);
+    let before = h.hash();
+    h.queue(vec![Asked::check(ActKind::Wet, Target::Sphere { at: Vec3::new(1.0, 0.4, 0.0), radius: 0.5 }, 0.8).unwrap()]);
+    assert_ne!(h.hash(), before, "a waiting act is state");
+    let bytes = h.save_section().unwrap();
+    let r = Host::parse_section(&bytes).unwrap();
+    assert_eq!(r.pending, h.pending());
+    let mut h2 = Host::default();
+    h2.restore(Some(r), &w);
+    assert_eq!(h2.hash(), h.hash());
+    h.tick(&w, 0, HZ, 1);
+    h2.tick(&w, 0, HZ, 1);
+    assert_eq!(h2.hash(), h.hash());
+    assert!(h.pending().is_empty());
+    // Past the ceiling a tick, the rest are dropped (and counted), never kept unbounded.
+    h.queue(vec![Asked::check(ActKind::Ignite, Target::Node(1), 1.0).unwrap(); MAX_PENDING_ACTS + 5]);
+    assert_eq!(h.pending().len(), MAX_PENDING_ACTS);
+}
+
+/// Past the node limit the lowest ids are tracked and the rest wait, and are taken in, lowest
+/// first, as room comes; a load holds the same waiting set, and adds the same.
+#[test]
+fn past_the_node_limit_the_lowest_ids_are_in_and_a_load_waits_alike() {
+    let mut w = World::default();
+    elements_file(&mut w, r#"{"elements": 1, "tags": {"crate": "wood"}, "limits": {"nodes": 1024}}"#);
+    let ids: Vec<u64> = (0..1100).map(|i| cube(&mut w, &format!("c{i}"), Vec3::new((i % 40) as f32 * 2.0, 0.4, (i / 40) as f32 * 2.0), 0.8, &["crate"], None)).collect();
+    let mut h = Host::default();
+    h.tick(&w, 0, HZ, 0);
+    let tracked = |h: &Host| h.sim().unwrap().nodes().iter().map(|n| n.id).collect::<Vec<_>>();
+    assert_eq!(tracked(&h), ids[..1024]);
+    assert_eq!(h.waiting().iter().copied().collect::<Vec<_>>(), ids[1024..]);
+    assert_eq!(h.sim().unwrap().refused(), 0, "nothing was refused by the crate");
+    let saved = (w.clone(), h.save_section().unwrap());
+    // Three go: the three lowest waiting come in.
+    for id in &ids[10..13] {
+        w.delete(&EntityKey::Id(*id), None).unwrap();
+    }
+    h.tick(&w, 0, HZ, 1);
+    assert!(tracked(&h).contains(&ids[1024]) && tracked(&h).contains(&ids[1026]) && !tracked(&h).contains(&ids[1027]));
+    let (mut w2, bytes) = saved;
+    let mut h2 = Host::default();
+    h2.restore(Some(Host::parse_section(&bytes).unwrap()), &w2);
+    for id in &ids[10..13] {
+        w2.delete(&EntityKey::Id(*id), None).unwrap();
+    }
+    h2.tick(&w2, 0, HZ, 1);
+    assert_eq!(tracked(&h2), tracked(&h));
+    assert_eq!(h2.waiting(), h.waiting());
+    assert_eq!(h2.hash(), h.hash());
+}
+
+/// A save from before Elementa (no section) loads, and the run starts it from the world at
+/// the first tick, as a fresh run does.
+#[test]
+fn a_save_without_the_section_starts_from_the_world() {
+    let mut w = World::default();
+    crates(&mut w, 4);
+    let mut fresh = Host::default();
+    let mut loaded = Host::default();
+    assert!(loaded.restore(None, &w).is_none());
+    for t in 0..120 {
+        fresh.tick(&w, 0, HZ, t);
+        loaded.tick(&w, 0, HZ, t);
+        assert_eq!(fresh.hash(), loaded.hash());
+    }
+}
+
+/// A changed elements.json starts Elementa again from the world (traced); one that does not
+/// parse leaves what ran running and says why.
+#[test]
+fn a_changed_file_restarts_and_a_broken_one_is_said() {
+    let mut w = World::default();
+    crates(&mut w, 4);
+    let mut h = Host::default();
+    ticks(&mut h, &w, 0, 400);
+    assert!(h.sim().unwrap().burning() > 0);
+    elements_file(&mut w, r#"{"elements": 1, "tags": {"crate": "wood"}, "cell_m": 1}"#);
+    h.tick(&w, 0, HZ, 400);
+    assert_eq!(h.sim().unwrap().config().cell_m, 1.0);
+    elements_file(&mut w, r#"{"elements": 1, "tags": {"crate": "unknown"}}"#);
+    h.tick(&w, 0, HZ, 401);
+    assert_eq!(h.sim().unwrap().config().cell_m, 1.0, "the broken file does not run");
+    let info = h.info_json(&w, None);
+    assert!(info.get("config_problem").is_some(), "{info}");
+}
+
+/// A damaged section is refused with a structured error, never a panic or a hang: cut at
+/// every length, every bit flipped, and random edits; every section that loads steps on.
+#[test]
+fn a_damaged_section_is_refused_and_never_panics() {
+    let mut w = World::default();
+    crates(&mut w, 6);
+    let mut h = Host::default();
+    for t in 0..200 {
+        h.tick(&w, 0, HZ, t);
+    }
+    h.queue(vec![Asked::check(ActKind::Ignite, Target::Node(1), 0.5).unwrap(), Asked::check(ActKind::Chill, Target::Sphere { at: Vec3::new(1.0, 2.0, 3.0), radius: 2.0 }, 1.5).unwrap()]);
+    let good = h.save_section().unwrap();
+    assert!(Host::parse_section(&good).is_ok());
+    let try_it = |bytes: &[u8]| match Host::parse_section(bytes) {
+        Ok(r) => {
+            let mut h2 = Host::default();
+            h2.restore(Some(r), &w);
+            for t in 200..230 {
+                h2.tick(&w, 0, HZ, t);
+            }
+            true
+        }
+        Err(e) => {
+            assert_eq!(e.section.as_deref(), Some("elementa"), "{e:?}");
+            assert!(!e.message.is_empty());
+            false
+        }
+    };
+    for n in 0..good.len() {
+        assert!(!try_it(&good[..n]), "cut at {n} loads");
+    }
+    let mut loaded = 0;
+    for bit in 0..good.len() * 8 {
+        let mut b = good.clone();
+        b[bit / 8] ^= 1 << (bit % 8);
+        // (Every seventh flip that loads is stepped.)
+        if Host::parse_section(&b).is_ok() {
+            loaded += 1;
+            if loaded % 7 == 0 {
+                try_it(&b);
+            }
+        }
+    }
+    let mut rng = specula_core::rng::Rng::named(7, "elementa/fuzz");
+    for _ in 0..2000 {
+        let mut b = good.clone();
+        for _ in 0..1 + rng.below(4) {
+            let at = rng.below(b.len() as u32) as usize;
+            b[at] = match rng.below(4) {
+                0 => 0,
+                1 => 0xff,
+                _ => rng.below(256) as u8,
+            };
+        }
+        try_it(&b);
+    }
+    // A count past every cap is refused before anything is allocated.
+    let mut huge = good.clone();
+    huge[4..8].copy_from_slice(&u32::MAX.to_le_bytes());
+    assert!(Host::parse_section(&huge).is_err());
+    // Another version is said by name.
+    let mut v2 = good.clone();
+    v2[0..4].copy_from_slice(&2u32.to_le_bytes());
+    assert_eq!(Host::parse_section(&v2).err().map(|e| e.code), Some("unsupported_version"));
+}
+
+/// A prediction from the state now equals a run in which nothing moves and the same acts come
+/// at the next tick: the same counts and the same end hash.
+#[test]
+fn a_prediction_equals_the_run() {
+    let mut w = World::default();
+    elements_file(&mut w, r#"{"elements": 1, "tags": {"tuft": "grass", "tree": "wood"}}"#);
+    for i in 0..300u32 {
+        let (x, z) = ((i % 20) as f32 * 0.7, (i / 20) as f32 * 0.7);
+        cube(&mut w, &format!("g{i}"), Vec3::new(x, 0.2, z), 0.4, &[if i % 5 == 0 { "tree" } else { "tuft" }], None);
+    }
+    let mut h = Host::default();
+    for t in 0..30 {
+        h.tick(&w, 0, HZ, t);
+    }
+    let ask = Asked::check(ActKind::Ignite, Target::Sphere { at: Vec3::new(3.0, 0.2, 3.0), radius: 1.0 }, 1.0).unwrap();
+    let scenario = specula_elementa::Scenario { acts: vec![ask.act()], wind: None, ambient: None, ticks: 900, max_ops: specula_elementa::MAX_CHECK_OPS };
+    let p = h.sim().unwrap().check(&scenario).unwrap();
+    assert!(p.ignited > 10 && !p.cut, "{p:?}");
+    h.queue(vec![ask]);
+    let mut ignited = 0u64;
+    for (_, _, told) in ticks(&mut h, &w, 30, 900) {
+        ignited += told.iter().filter(|(_, v)| v.get("kind").and_then(Value::as_str) == Some("ignited")).count() as u64;
+    }
+    assert_eq!(h.sim().unwrap().hash(), p.hash);
+    assert_eq!(ignited, p.ignited);
+}
+
+/// The offset: a world on whole coordinates (unit cubes whose sides lie on whole metres, a
+/// 1 m cell and reach: the crate's own worst case) looks up the cells it would off the
+/// boundaries, and one whose cubes sit on whole coordinates is no worse for it.
+#[test]
+fn the_offset_keeps_whole_coordinates_off_the_cell_boundaries() {
+    let json = r#"{"elements": 1, "materials": {"wood": {"burn_s": 3600}}, "cell_m": 1, "reach_m": 1, "limits": {"nodes": 4096, "burning": 4096, "work": 524288}}"#;
+    let cells = |shift: f32, off: f32| {
+        let config = Config::parse(json).unwrap();
+        let wood = config.material("wood").unwrap();
+        let mut e = Elementa::new(config, HZ, SEED).unwrap();
+        let d: Vec<NodeDesc> = (0..100u64)
+            .map(|i| {
+                let p = Vec3::new((i % 5) as f32, (i / 5 % 5) as f32, (i / 25) as f32) * 3.0 + Vec3::new(shift, shift, shift);
+                NodeDesc::new(i, wood, p + Vec3::new(off, off, off), Vec3::new(0.5, 0.5, 0.5)).heat(1.0)
+            })
+            .collect();
+        e.add_many(&d).unwrap();
+        for _ in 0..12 {
+            e.step();
+        }
+        let r = loop {
+            let r = *e.step();
+            if r.spread {
+                break r;
+            }
+        };
+        assert_eq!(r.processed, 100);
+        r.cells / r.processed
+    };
+    // Sides on whole metres (centres at x.5): the margin takes in a cell more on each low side.
+    assert_eq!(cells(0.5, 0.0), 125);
+    assert_eq!(cells(0.5, OFFSET), 64);
+    // Centres on whole metres: no worse with the offset.
+    assert!(cells(0.0, OFFSET) <= cells(0.0, 0.0));
+}
+
+/// The forest the crate was built for, through the engine's change feed: 20,000 tagged things,
+/// lit in the middle; every tick's counted cost within the bound the limits say before a run.
+/// The time is printed beside it as one machine's figure (never asserted).
+#[test]
+fn a_forest_of_20000_things_steps_within_its_counted_bound() {
+    let mut w = World::default();
+    elements_file(&mut w, r#"{"elements": 1, "tags": {"tree": "wood", "tuft": "grass"}, "reach_m": 1, "limits": {"nodes": 20000}}"#);
+    let mut n = 0u32;
+    'grid: for z in 0..142 {
+        for x in 0..141 {
+            if n == 20_000 {
+                break 'grid;
+            }
+            let tree = (x + z) % 3 == 0;
+            let mut s = SpawnSpec::new(Shape::Cube);
+            s.position = Vec3::new(x as f32, if tree { 1.5 } else { 0.2 }, z as f32);
+            s.scale = if tree { Vec3::new(0.7, 3.0, 0.7) } else { Vec3::new(0.6, 0.4, 0.6) };
+            s.tags = [if tree { "tree" } else { "tuft" }.to_owned()].into_iter().collect();
+            if x == 70 && z == 70 {
+                s.props = Json::obj([(PROP, Json::obj([("heat", Json::from(1.0))]))]);
+            }
+            w.spawn(s, "t").unwrap();
+            n += 1;
+        }
+    }
+    let mut h = Host::default();
+    let started = std::time::Instant::now();
+    h.tick(&w, 0, HZ, 0);
+    let first_ms = started.elapsed().as_secs_f64() * 1000.0;
+    let worst = h.sim().unwrap().config().worst_case();
+    assert_eq!(h.sim().unwrap().nodes().len(), 20_000);
+    let (mut most_ops, mut most_ms, mut spread_ms) = (0u64, 0f64, Vec::new());
+    for t in 1..=1200 {
+        let s = std::time::Instant::now();
+        h.tick(&w, 0, HZ, t);
+        let ms = s.elapsed().as_secs_f64() * 1000.0;
+        let (_, r) = h.last().copied().unwrap();
+        let ops = r.ops() + r.calls_ops;
+        assert!(ops <= worst.tick_ops(0, 0), "tick {t}: {ops} ops over the bound {}", worst.tick_ops(0, 0));
+        assert!(r.work <= h.sim().unwrap().config().limits.work);
+        assert!(r.burning <= h.sim().unwrap().config().limits.burning);
+        most_ops = most_ops.max(ops);
+        most_ms = most_ms.max(ms);
+        if r.spread {
+            spread_ms.push(ms);
+        }
+    }
+    let burning = h.sim().unwrap().burning();
+    let caught = h.sim().unwrap().nodes().iter().filter(|n| n.phase != Phase::Intact).count();
+    assert!(caught > 100, "the fire spread: {caught}");
+    spread_ms.sort_by(f64::total_cmp);
+    let median = spread_ms[spread_ms.len() / 2];
+    println!(
+        "forest of 20000 (one machine's figure, this build): first tick (the whole feed) {first_ms:.1} ms; spread step median {median:.2} ms, \
+         slowest tick {most_ms:.2} ms; most counted ops a tick {most_ops} (bound {}); {caught} caught, {burning} burning at 20 s",
+        worst.tick_ops(0, 0)
+    );
+}

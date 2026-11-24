@@ -104,6 +104,9 @@ pub enum FileKind {
     /// `game.json` at a project's root: the game file (`specula_ludus::GameFile`), which the
     /// project shell follows while the engine runs.
     Game,
+    /// `elements.json` at a project's root: what Elementa's fire, cold and wetness know of the
+    /// project's things (`specula_elementa::Config`; docs/design/EFFECTUS.md).
+    Elements,
     /// Binary files (see [`FileKind::is_binary`]).
     Png,
     Glb,
@@ -114,7 +117,7 @@ pub enum FileKind {
 }
 
 impl FileKind {
-    pub const ALL: [FileKind; 23] = [
+    pub const ALL: [FileKind; 24] = [
         FileKind::Recipe,
         FileKind::Style,
         FileKind::StyleRules,
@@ -133,6 +136,7 @@ impl FileKind {
         FileKind::Strings,
         FileKind::Note,
         FileKind::Game,
+        FileKind::Elements,
         FileKind::Png,
         FileKind::Glb,
         FileKind::Gltf,
@@ -160,6 +164,7 @@ impl FileKind {
             FileKind::Strings => "strings",
             FileKind::Note => "note",
             FileKind::Game => "game",
+            FileKind::Elements => "elements",
             FileKind::Png => "png",
             FileKind::Glb => "glb",
             FileKind::Gltf => "gltf",
@@ -435,6 +440,7 @@ pub fn kind_for(mount: MountKind, rel: &str) -> Option<FileKind> {
         // The game file, and notes named by their ids (`notes/gate-lives.md`), flat.
         MountKind::Root => match segments.as_slice() {
             [GAME_FILE] => Some(FileKind::Game),
+            [crate::elementa::FILE] => Some(FileKind::Elements),
             [NOTES, file] => file.strip_suffix(".md").is_some_and(specula_memoria::id_ok).then_some(FileKind::Note),
             _ => None,
         },

@@ -322,6 +322,8 @@ pub enum Command {
     EvidenceRefused(crate::evidence::Made),
     /// `security_clear` and `security_allow_lead` (see [`crate::inputguard_tools`]).
     Security(crate::inputguard_tools::SecurityCall),
+    /// `elementa_info` and `elementa_check` (see [`crate::elementa_tools`]).
+    Elementa(crate::elementa_tools::ElementaCall),
 }
 
 /// time_control's actions on the simulation clock.
@@ -1140,7 +1142,7 @@ pub(crate) fn parse(name: &str, args: &Json) -> Result<Command, String> {
                                                         .or_else(|| crate::inputguard_tools::parse(other, args).map(|c| c.map(Command::Security)))
                                                     {
                                                         Some(call) => call,
-                                                        None => crate::logic::tools::parse(other, args).unwrap_or_else(|| Err(format!("unknown tool '{}'", crate::bounds::echo(other)))),
+                                                        None => crate::logic::tools::parse(other, args).or_else(|| crate::elementa_tools::parse(other, args).map(|c| c.map(Command::Elementa))).unwrap_or_else(|| Err(format!("unknown tool '{}'", crate::bounds::echo(other)))),
                                                     },
                                                 },
                                             },
@@ -3097,6 +3099,7 @@ pub(crate) fn definitions() -> Vec<ToolDef> {
     .chain(crate::trace_tools::definitions())
     .chain(crate::editor_tools::definitions())
     .chain(crate::inputguard_tools::definitions())
+    .chain(crate::elementa_tools::definitions())
     .collect()
 }
 
