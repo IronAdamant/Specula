@@ -1008,6 +1008,18 @@ impl View {
         }
     }
 
+    /// The distance an effect's LOD is measured at. Under a perspective view it is the distance
+    /// from the eye; under an orthographic one (a 2D game's view) the eye's distance changes
+    /// nothing on screen (`view_2d` puts the eye 100 m back, past every default `lod.end`, and
+    /// every effect drew a quarter of its particles), so it is the distance at which a
+    /// perspective view of the same `fov_y_deg` draws a metre as large as this view does.
+    pub fn lod_distance(&self, distance: f32) -> f32 {
+        match self.ortho {
+            Some(h) => h.max(1e-3) * 0.5 / (self.fov_y_deg.to_radians() * 0.5).tan().max(1e-3),
+            None => distance,
+        }
+    }
+
     /// Whether any of the box can be in view (conservative).
     pub fn sees(&self, lo: Vec3, hi: Vec3) -> bool {
         let clip: [Vec4; 8] = std::array::from_fn(|i| {
@@ -1571,7 +1583,7 @@ impl Vfx {
                     expected: if dropped { 0.0 } else { s.expected[k] },
                     px_per_particle: area * px_m * px_m,
                     work: eval::work_per_particle(m),
-                    lod_keep: if dropped { 0.0 } else { lod_keep(distance, &m.lod) },
+                    lod_keep: if dropped { 0.0 } else { lod_keep(view.lod_distance(distance), &m.lod) },
                 });
             }
             let long = effect.emitters.iter().any(|m| m.beam.is_some());
@@ -2200,5 +2212,21 @@ mod tests {
         let r = v.screen_rect(Vec3::new(-1.0, -1.0, -1.0), Vec3::ONE).unwrap();
         assert!(r[0] > 200 && r[0] + r[2] < 440, "{r:?}");
         assert!((v.px_per_m(10.0) - 360.0 * 0.5 / (25f32.to_radians().tan() * 10.0)).abs() < 1e-3);
+        assert_eq!(v.lod_distance(42.0), 42.0, "a perspective view's LOD is the eye's distance");
+    }
+
+    #[test]
+    fn an_orthographic_view_thins_by_its_scale_not_its_eye() {
+        let lod = specula_scintilla::effect::Lod::default();
+        // A 2D game's view: the eye 100 m back, past every default `lod.end`.
+        let near = View::of(&crate::sight::Camera::view_2d(0.0, 0.0, 5.0), 960, 540);
+        assert_eq!(lod_keep(near.lod_distance(100.0), &lod), 1.0, "a 5 m tall 2D view draws every particle");
+        // The LOD distance is where a perspective view of the same angle draws a metre as large.
+        let d = near.lod_distance(100.0);
+        let persp = View { ortho: None, ..near };
+        assert!((persp.px_per_m(d) - near.px_per_m(100.0)).abs() < 1e-2, "{} vs {}", persp.px_per_m(d), near.px_per_m(100.0));
+        // Zoomed far out, a 2D view thins as a far perspective view does.
+        let far = View::of(&crate::sight::Camera::view_2d(0.0, 0.0, 200.0), 960, 540);
+        assert_eq!(lod_keep(far.lod_distance(100.0), &lod), lod.min);
     }
 }
