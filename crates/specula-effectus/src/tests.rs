@@ -198,15 +198,17 @@ fn every_argument_is_well_formed() {
     }
 }
 
+/// The eight old built-in names stay entries of the table (a saved world naming one still plays
+/// something). What they compose is the table's to change: a game that keeps the old look
+/// carries its own copies (Sepulcra does: the engine's
+/// `every_effect_sepulcra_plays_composes_byte_for_byte_as_before_the_library`).
 #[test]
-fn the_eight_built_ins_compose_byte_for_byte() {
+fn the_eight_old_built_in_names_are_entries() {
     let mut seen = 0;
-    for (name, effect) in library::builtins() {
+    for (name, _) in library::builtins() {
         let e = crate::table::entry(name).unwrap_or_else(|| panic!("built-in {name} is an entry"));
         assert!(e.builtin);
-        let c = compose(&found(e), &Args::defaults(&found(e)), None).unwrap();
-        assert_eq!(&c.effect, effect.as_ref(), "{name}");
-        assert_eq!(c.effect.to_json().to_string(), effect.to_json().to_string(), "{name}: the same bytes");
+        compose(&found(e), &Args::defaults(&found(e)), None).unwrap_or_else(|err| panic!("{name}: {err}"));
         seen += 1;
     }
     assert_eq!(seen, 8);

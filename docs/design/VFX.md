@@ -15,7 +15,8 @@ Foundations **F3** (the Intel iGPU is the reference), **F2** (determinism: effec
   velocity, gravity, drag, curl-like noise, size, colour and alpha over life, rotation and spin, flipbooks, additive or
   alpha blending, soft edges, optional collision) and an optional light. Every field is validated with structured
   errors (`{error, field, value, allowed, message}`) that say what to change.
-- **A library.** Built-in effects (fire, embers, motes, trail, dust puff, impact, smoke, sparks) plus the world's own:
+- **A library.** Built-in effects (fire, embers, motes, trail, dust puff, impact, smoke, sparks: since the library of
+  effects these are entries of its table, free to change; Sepulcra plays its own copies of the old ones, EFFECTUS.md) plus the world's own:
   `vfx_set` writes an effect as a world entity under `/vfx/` (tag `vfx_effect`, `props.vfx_effect`; only `/vfx`'s
   children are effects, so a claim on `/vfx` covers the library), so it is journaled, claim-aware, undoable and saved
   with the world like every other edit. `vfx_get` reads one (or lists them). The library is **reserved data of the

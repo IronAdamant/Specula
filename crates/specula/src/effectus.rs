@@ -4,7 +4,8 @@
 //! **A name is found** in a project's own effect files (`assets/effects/<name>.json`), then the
 //! world's library (`/vfx`, written by `vfx_set`), then the table of `specula-effectus` (by name
 //! or alias). The eight old built-in names stay the table's (a world effect can't take them, as
-//! before), and at their defaults they compose byte for byte what they were.
+//! before); what they compose is the table's to change (Sepulcra carries its own copies of the
+//! old ones, found first as project effects).
 //!
 //! **Colours** come from the call's `args`, else the project's palette (`assets/style.json`:
 //! `<family>_<role>`, or its `effects` section), else the entry's own.
@@ -306,6 +307,87 @@ mod tests {
         w.update(&EntityKey::Id(fire), UpdateSpec { vfx: Some(Some(VfxSpec { args: Some(Json::parse(r#"{"smoke": 1}"#).unwrap()), ..VfxSpec::new("fire") })), ..UpdateSpec::default() }, "t").unwrap();
         lib.refresh(&w, 0);
         assert!(lib.resolve(&spec(&w, fire)).unwrap().emitters.iter().any(|e| e.name == "smoke"));
+    }
+
+    /// Every effect name Sepulcra plays (its app's `VfxSpec::new("..")` and `tinted("..", ..)`,
+    /// and any `"effect": ".."` in a file of its assets or Lex rules that names a `"vfx"`).
+    fn sepulcra_plays() -> std::collections::BTreeSet<String> {
+        fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    walk(&p, out);
+                } else if p.extension().is_some_and(|x| x == "rs" || x == "json") {
+                    out.push(p);
+                }
+            }
+        }
+        let games = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../games");
+        let mut files = Vec::new();
+        for d in ["sepulcra-app/src", "sepulcra/src", "sepulcra/lex", "sepulcra/assets", "sepulcra/data"] {
+            walk(&games.join(d), &mut files);
+        }
+        assert!(files.len() > 20, "Sepulcra's sources are where they were: {}", files.len());
+        let mut names = std::collections::BTreeSet::new();
+        for f in files {
+            // The game's own copies are what plays, not what names it.
+            if f.parent().is_some_and(|p| p.ends_with("effects")) {
+                continue;
+            }
+            let text = std::fs::read_to_string(&f).unwrap_or_default();
+            let vfx_json = f.extension().is_some_and(|x| x == "json") && text.contains("\"vfx\"");
+            for pat in ["VfxSpec::new(\"", "tinted(\"", "\"effect\": \""] {
+                if pat.starts_with("\"effect\"") && !vfx_json {
+                    continue;
+                }
+                for (i, _) in text.match_indices(pat) {
+                    let rest = &text[i + pat.len()..];
+                    let name: String = rest.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
+                    if !name.is_empty() && rest[name.len()..].starts_with('"') {
+                        names.insert(name);
+                    }
+                }
+            }
+        }
+        names
+    }
+
+    /// Sepulcra carries its own copies of the eight old built-in effects (its
+    /// `assets/effects/<name>.json`, found before the library's table), so every effect it plays
+    /// composes byte for byte what it did before the library of effects existed, whatever the
+    /// table's entries of the same names become. The reference is pinned: the bytes of each old
+    /// built-in at the commit before the library (`tests/data/sepulcra_effects_before.json`).
+    #[test]
+    fn every_effect_sepulcra_plays_composes_byte_for_byte_as_before_the_library() {
+        let before = Json::parse(include_str!("../tests/data/sepulcra_effects_before.json")).unwrap();
+        let before = before.as_object().unwrap();
+        assert_eq!(before.len(), 8, "the eight old built-ins");
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../games/sepulcra/assets");
+        let mut w = World::default();
+        for (name, _) in before {
+            let rel = format!("effects/{name}.json");
+            let text = std::fs::read_to_string(dir.join(&rel)).unwrap_or_else(|e| panic!("Sepulcra's own {rel}: {e}"));
+            assert_eq!(crate::project::kind_for(crate::project::MountKind::Assets, &rel), Some(FileKind::Effectus), "{rel}");
+            w.put_file_raw(&format!("assets/{rel}"), Some(file(&text)), false);
+        }
+        let style = std::fs::read_to_string(dir.join("style.json")).unwrap();
+        w.put_file_raw(STYLE, Some(ProjectFile::new(FileKind::Style, Arc::from(style.as_str()), 1, Arc::from("t"))), false);
+        let mut lib = Library::default();
+        lib.refresh(&w, 0);
+        assert!(lib.project.problems.is_empty(), "{:?}", lib.project.problems);
+        let plays = sepulcra_plays();
+        assert!(plays.contains("fire") && plays.contains("dust_puff") && plays.len() >= 6, "{plays:?}");
+        for name in &plays {
+            let want = before.iter().find(|(n, _)| n == name).and_then(|(_, b)| b.as_str()).unwrap_or_else(|| panic!("Sepulcra plays '{name}', which has no copy pinned here"));
+            let (effect, c) = lib.compose(name, None).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+            assert_eq!(c.entry, "(project effect)", "{name} is Sepulcra's own");
+            assert_eq!(effect.to_json().to_string(), want, "{name}: the same bytes as before the library");
+        }
+        // Every copy, played or not, is the old built-in's bytes.
+        for (name, b) in before {
+            let (effect, _) = lib.compose(name, None).unwrap();
+            assert_eq!(effect.to_json().to_string(), b.as_str().unwrap(), "{name}");
+        }
     }
 
     #[test]

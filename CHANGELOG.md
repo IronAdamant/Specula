@@ -686,6 +686,14 @@ The proto-1.0. Its scope was talked through with the owner on 2026-11-16 (the an
     have been read before "names no project" holds; an empty list is exactly that; the release
     executable, as the script ran; pictures are waited for, bounded, where fixed sleeps were; a
     folder used before is refused. 85 expectations.
+- **Part 4, the library of effects** ([docs/design/EFFECTUS.md](docs/design/EFFECTUS.md), stages 1a and
+  1b, not merged yet): **Sepulcra carries its own copies of the eight old built-in effects**
+  (`games/sepulcra/assets/effects/<name>.json`, found before the library's table), and a test holds
+  that every effect it plays composes byte for byte what it did before the library existed. The
+  table's `fire`, `sparks` and the rest are then free to look right: **a saved world of another
+  project that names an old built-in will look different** after they change (effects are cosmetic
+  and never hashed); a project that wants the old look copies the effect into its own
+  `assets/effects/`.
 
 ### M5, done (2026-11-06 to 2026-11-15)
 

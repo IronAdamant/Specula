@@ -155,8 +155,8 @@ pub struct Entry {
     pub roles: &'static [Role],
     pub parts: Parts,
     pub behaviour: Option<Behaviour>,
-    /// One of the eight effects Scintilla had built in before the table: at its default
-    /// arguments it composes byte for byte that effect.
+    /// One of the eight effects Scintilla had built in before the table (its name stays an
+    /// entry; its look is the table's to change).
     pub builtin: bool,
     pub(crate) make: fn(&Ctx) -> Made,
 }
