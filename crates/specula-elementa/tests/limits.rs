@@ -290,7 +290,11 @@ fn a_forest_of_20000_steps_within_the_stated_work_bound() {
         assert!(r.work <= 262_144, "step at tick {}: work {}", r.tick, r.work);
         assert_eq!(r.work, r.lookups + r.checks);
         assert!(r.burning <= 512, "{} burning", r.burning);
-        assert_eq!(r.node_updates, 20_000);
+        // A step looks at the nodes that burn, wait, settle or are reached (stage 6's fourth
+        // review: never at everything tracked), so at most every node; it pinned 20,000 when
+        // every step looked at every node.
+        assert!(r.node_updates <= 20_000);
+        assert!(r.node_updates >= r.burning, "every burning node is looked at");
         assert!(r.grid_ops <= worst.grid_ops);
         assert!(r.ops() <= worst.ops_per_step + r.grid_ops, "ops {} at tick {}", r.ops(), r.tick);
         cut += u32::from(r.deferred > 0 || r.truncated > 0);
