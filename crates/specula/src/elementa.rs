@@ -119,6 +119,11 @@ fn fate_walk(world: &World, burnt: Burnt, id: u64) -> (Fate, usize) {
     if burnt == Burnt::Charred {
         return (Fate::Charred, 0);
     }
+    // (Most burnable things have nothing below them: no walk and no allocation for those, so a
+    // prediction's fates over a forest of 32,000 cost a read or two each on the engine thread.)
+    if world.children_of(Some(id)).next().is_none() {
+        return (Fate::Gone, 0);
+    }
     let (mut stack, mut seen) = (vec![id], 0usize);
     while let Some(at) = stack.pop() {
         for c in world.children_of(Some(at)) {
