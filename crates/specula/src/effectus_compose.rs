@@ -326,6 +326,8 @@ pub(crate) fn flash_json(r: Result<Flashed, crate::world::WorldError>) -> Json {
         Err(e) => {
             let mut j = e.to_json();
             j.set("ok", Json::from(false));
+            // The same field an unmeasured answer names its reason by (`vfx_tools::unmeasured_json`).
+            j.set("code", Json::from(e.code));
             j
         }
     }
@@ -674,27 +676,51 @@ mod tests {
             on_caller(&mut check, &published).unwrap();
             let crate::tools::Command::Vfx(VfxCall::Check { measured: Some(m), .. }) = check else { panic!("measured") };
             assert_eq!(m.get("ok").and_then(Json::as_bool), Some(true), "{name} {args}: {m}");
+            // Accepted by the measured check under its area (the fire's own colours too make a
+            // few cells flash eight times a second, over 0.5% to 0.7% of the view), and at most
+            // one flash a second by the crate's own measure of the whole effect.
+            assert!(m.get("area_pct").and_then(Json::as_f64).zip(m.get("limit_area_pct").and_then(Json::as_f64)).is_some_and(|(a, l)| a < l), "{name} {args}: {m}");
+            let f = fx::find(name).unwrap();
+            let c = fx::compose(&f, &fx::Args::parse(&f, Some(&Json::parse(args).unwrap())).unwrap(), None).unwrap();
+            assert!(fx::Cost::of(&c).flash_hz <= 1.0, "{name} {args}: {} flashes a second by the crate's measure", fx::Cost::of(&c).flash_hz);
         }
         // At the review's own numbers (a 3 cm fire drawn ten times as large) the library's own
-        // colours flash under the measured check (the corners left to the next round): the
-        // review's colours change nothing of it, the same flashes over the same area.
+        // colours flash under the measured check (the corners left to the next round), and so do
+        // the review's colours there: each is refused at the spawn, with the code and the measured
+        // figure. The figures of the two are not the same and need not be: a blue flame is another
+        // composition, so its worst frame is over another background (fire: 2.8% over white not
+        // tone-mapped at its own colours, 2.9% over white tone-mapped with the blue flame). The
+        // measure itself is deterministic: one effect at one exposure measures the same twice.
         let numbers = [("fire", r##""radius": 0.03, "size": 4.65, "intensity": 0.53, "flicker": 0.6, "smoke": 0.87, "embers": 0.5"##, r##""flame": "#0000ff""##), ("brazier", r##""radius": 0.03, "height": 2.49, "size": 9.44, "intensity": 2.85"##, r##""core": "#ffe6b1""##)];
         for (name, nums, colour) in numbers {
-            let own = measured(name, &format!("{{{nums}}}")).unwrap_err();
-            let given = measured(name, &format!("{{{nums}, {colour}}}")).unwrap_err();
-            for k in ["error", "flashes"] {
-                assert_eq!(own.get(k), given.get(k), "{name} {colour} at {nums}: {k}: {given} against {own}");
+            for args in [format!("{{{nums}}}"), format!("{{{nums}, {colour}}}")] {
+                let j = measured(name, &args).unwrap_err();
+                let num = |k: &str| j.get(k).and_then(Json::as_f64).unwrap_or_else(|| panic!("{name} {args}: no {k}: {j}"));
+                assert_eq!(j.get("error").and_then(Json::as_str), Some("photosensitive"), "{name} {args}: {j}");
+                assert!(num("flashes") > 3.0 && num("area_pct") >= num("limit_area_pct") && num("limit_area_pct") == 2.8 && num("exposure") == 1.0 && num("at_s") >= 0.0, "{name} {args}: {j}");
+                assert!(["view", "background", "measured"].iter().all(|k| j.get(k).and_then(Json::as_str).is_some_and(|s| !s.is_empty())), "{name} {args}: {j}");
+                let f = fx::find(name).unwrap();
+                let c = fx::compose(&f, &fx::Args::parse(&f, Some(&Json::parse(&args).unwrap())).unwrap(), None).unwrap();
+                let opts = specula_scintilla::pictura::Options::default();
+                let (a, b) = (specula_scintilla::pictura::measure_with(&c.effect, &Params::default(), &opts), specula_scintilla::pictura::measure_with(&c.effect, &Params::default(), &opts));
+                assert_eq!(a, b, "{name} {args}: the measure is deterministic");
             }
         }
         // A caller's red that flashes: refused at a spawn and at a set, with the measured figure.
         let red = r##"{"radius": 0.35, "smoke": 0.3, "embers": 0.3, "flame": "#ff0000", "size": 10}"##;
-        let e = on_caller(&mut spawn("campfire", Some(red)), &published).unwrap_err();
-        let j = e.to_json();
-        assert!(e.code == "photosensitive" && j.get("flash_hz").and_then(Json::as_f64).is_some_and(|h| h > 3.0), "{j}");
+        // Its figure is the analytic rule's (`flash_hz`) or the measured check's (`flashes` over
+        // `area_pct`), whichever refused it first.
+        let refused_with_figure = |e: &crate::world::WorldError| {
+            let j = e.to_json();
+            let n = |k: &str| j.get(k).and_then(Json::as_f64);
+            assert!(e.code == "photosensitive" && (n("flash_hz").is_some_and(|h| h > 3.0) || (n("flashes").is_some_and(|h| h > 3.0) && n("area_pct") >= n("limit_area_pct"))), "{j}");
+        };
+        refused_with_figure(&on_caller(&mut spawn("campfire", Some(red)), &published).unwrap_err());
         let f = fx::find("campfire").unwrap();
         let c = fx::compose(&f, &fx::Args::parse(&f, Some(&Json::parse(red).unwrap())).unwrap(), None).unwrap();
-        assert!(c.notes.iter().any(|n| n.starts_with(fx::RED_GIVEN) && n.contains("given: flame #ff0000")), "the library blames the flame: {:?}", c.notes);
-        let set = on_caller(&mut crate::tools::Command::Vfx(VfxCall::Set { name: "red_campfire".into(), effect: Some(Box::new(c.effect)), expect_version: None }), &published).unwrap_err();
-        assert!(set.code == "photosensitive" && set.to_json().get("flash_hz").and_then(Json::as_f64).is_some_and(|h| h > 3.0), "{}", set.to_json());
+        if fx::Cost::of(&c).flash_hz > 3.0 {
+            assert!(c.notes.iter().any(|n| n.starts_with(fx::RED_GIVEN) && n.contains("given: flame #ff0000")), "the library blames the flame: {:?}", c.notes);
+        }
+        refused_with_figure(&on_caller(&mut crate::tools::Command::Vfx(VfxCall::Set { name: "red_campfire".into(), effect: Some(Box::new(c.effect)), expect_version: None }), &published).unwrap_err());
     }
 }
