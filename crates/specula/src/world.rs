@@ -2896,11 +2896,14 @@ impl World {
         // A change of the wind is recorded at the world time it takes effect (a loaded world
         // brings its own history), so what effects drift by is the world's, not a frame's.
         let (b, a) = (before.light.wind, self.env.light.wind);
-        if patch.wind_history.is_none() && (b.direction, b.strength, b.gust) != (a.direction, a.strength, a.gust) {
+        // One set at the world's start (time 0, before anything has played: a game's set-up) is
+        // the wind for all time, as before histories existed, so such worlds hash as they did.
+        let now = self.world_time();
+        let at_start = now <= 0.0 && self.env.wind_history.changes().is_empty();
+        if patch.wind_history.is_none() && !at_start && (b.direction, b.strength, b.gust) != (a.direction, a.strength, a.gust) {
             if self.env.wind_history.changes().is_empty() {
                 self.env.wind_history = specula_scintilla::eval::Wind::steady(b.direction, b.strength, b.gust);
             }
-            let now = self.world_time();
             self.env.wind_history.change(now, a.direction, a.strength, a.gust);
         }
         self.revision += 1;
