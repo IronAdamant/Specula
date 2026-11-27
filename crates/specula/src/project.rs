@@ -2428,7 +2428,7 @@ mod tests {
                 5 => put(&dir, &format!("notes/c{round:04}.md"), "x"),
                 _ => {
                     let n = &notes[next(notes.len())];
-                    if !n.ends_with("brief.md") && !n.ends_with("how.md") {
+                    if !matches!(n.file_stem().and_then(|s| s.to_str()), Some("brief" | "how")) {
                         std::fs::remove_file(n).unwrap();
                     }
                 }
