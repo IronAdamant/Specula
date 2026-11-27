@@ -621,6 +621,22 @@ pub fn evaluate(inst: &Instance, t: f64, plans: &[EmitterPlan], limit: usize, ma
     }
 }
 
+/// What seeds emitter `k`'s particles: its name (with how many before it share the name), so an
+/// emitter that comes or goes as an argument moves (a fire's sheets from radius 0.4 m, its
+/// tongues gone past 1 m) reshuffles none of the others; an emitter with no name is seeded by its
+/// index.
+fn emitter_key(effect: &Effect, k: usize) -> u32 {
+    let e = &effect.emitters[k];
+    if e.name.is_empty() {
+        return k as u32;
+    }
+    let mut h = specula_core::hash::StableHasher::with_seed(0xE1A7);
+    h.write_str(&e.name);
+    h.write_u32(effect.emitters[..k].iter().filter(|o| o.name == e.name).count() as u32);
+    let v = h.finish();
+    (v ^ (v >> 32)) as u32
+}
+
 #[allow(clippy::too_many_arguments)]
 fn emitter(inst: &Instance, k: usize, e: &Emitter, prep: &Prep, plan: &EmitterPlan, t: f64, limit: usize, out: &mut Vec<Particle>, stats: &mut EvalStats) {
     let em_start = inst.start + e.delay as f64;
@@ -629,7 +645,7 @@ fn emitter(inst: &Instance, k: usize, e: &Emitter, prep: &Prep, plan: &EmitterPl
         return;
     }
     let lmax = e.lifetime[1] as f64;
-    let stream_seed = hash3(inst.seed, k as u32, 0xE1A7_0000);
+    let stream_seed = hash3(inst.seed, emitter_key(inst.effect, k), 0xE1A7_0000);
     // Thinned emitters visit only every `stride`-th particle (keeping each of those with
     // probability keep × stride): the work follows what is drawn, not what would live.
     if plan.keep <= 0.0 {

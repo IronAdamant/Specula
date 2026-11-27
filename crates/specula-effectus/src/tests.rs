@@ -1388,3 +1388,38 @@ fn the_measured_checks_estimate_holds_over_every_corner() {
     estimate_holds_over_the_library(1);
 }
 
+
+/// Particles are seeded by their emitter's own name, not its place (review 2 of the look lane,
+/// minor): at a fire's radius 0.41 m (the sheets have come in before the embers and the smoke)
+/// and 1.01 m (the tongues and licks have gone), every emitter of the composition draws the same
+/// particles, at the same places, with any one other emitter taken out.
+#[test]
+fn an_emitter_that_comes_or_goes_reshuffles_no_other() {
+    let f = find("fire").unwrap();
+    for radius in [0.41, 1.01] {
+        let mut a = Args::defaults(&f);
+        for (k, v) in [("radius", radius), ("smoke", 0.8), ("embers", 0.8)] {
+            a.set(&f, k, &Json::from(v)).unwrap();
+        }
+        let c = compose(&f, &a, None).unwrap();
+        let names: Vec<String> = c.effect.emitters.iter().map(|m| m.name.clone()).collect();
+        assert!(names.len() >= 3, "{names:?}");
+        // Each emitter's particles at 2 s, by name (its material is its index in the plans).
+        let drawn = |e: &specula_scintilla::Effect| -> Vec<(String, Vec<([u32; 3], u32)>)> {
+            let inst = Instance { effect: e, params: Params::default(), seed: 7, start: 0.0, placement: Placement::at([0.0; 3]), track: None, ground: None, target: None, wind: eval::Wind::NONE };
+            let plans: Vec<EmitterPlan> = (0..e.emitters.len()).map(|k| EmitterPlan { material: k as u16, ..EmitterPlan::default() }).collect();
+            let (mut out, mut st) = (Vec::new(), EvalStats::default());
+            eval::evaluate(&inst, 2.0, &plans, 100_000, u64::MAX, &mut out, &mut st);
+            e.emitters.iter().enumerate().map(|(k, m)| (m.name.clone(), out.iter().filter(|p| usize::from(p.material) == k).map(|p| (p.position.map(f32::to_bits), p.id)).collect())).collect()
+        };
+        let whole = drawn(&c.effect);
+        for gone in &names {
+            let mut less = c.effect.clone();
+            less.emitters.retain(|m| &m.name != gone);
+            for (name, ps) in drawn(&less) {
+                let before = &whole.iter().find(|w| w.0 == name).unwrap().1;
+                assert!(&ps == before, "radius {radius}: without {gone}, {name} draws other particles");
+            }
+        }
+    }
+}
