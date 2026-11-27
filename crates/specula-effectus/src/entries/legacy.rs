@@ -39,7 +39,7 @@ pub(crate) const ENTRIES: &[Entry] = &[
         about: "Hot embers carried up and swirled on the heat, cooling from yellow to a dull red as they rise",
         kind: Kind::Loop,
         args: &[num("rate", "embers a second", Unit::PerSecond, 8.0, 0.5, 60.0), num("rise", "how fast they rise", Unit::MetresPerSecond, 0.7, 0.0, 4.0)],
-        roles: &[Role { name: "core", default: "#ffd27a" }, Role { name: "flame", default: "#ff7a1f" }, Role { name: "ember", default: "#c2410c" }],
+        roles: &[Role { name: "core", default: "#ffd27a" }, Role { name: "flame", default: "#ff921f" }, Role { name: "ember", default: "#c26f0c" }],
         parts: P,
         behaviour: None,
         builtin: true,
@@ -98,8 +98,8 @@ pub(crate) const ENTRIES: &[Entry] = &[
 fn embers(ctx: &Ctx) -> Made {
     let a = ctx.args;
     let mut notes = Notes::default();
-    let colour = heat::curve(&[(1.0, ctx.role("core")), (0.75, ctx.role("flame")), (0.45, ctx.role("ember"))], Cooling { k: 1.3, ambient: 0.3, power: 1.2 }, 4);
-    let coals = heat::curve(&[(1.0, ctx.role("flame")), (0.6, ctx.role("ember"))], Cooling { k: 0.6, ambient: 0.5, power: 1.0 }, 3);
+    let colour = heat::curve_of(&[ctx.stop(1.0, "core"), ctx.stop(0.75, "flame"), ctx.stop(0.45, "ember")], Cooling { k: 1.3, ambient: 0.3, power: 1.2 }, 4);
+    let coals = heat::curve_of(&[ctx.stop(1.0, "flame"), ctx.stop(0.6, "ember")], Cooling { k: 0.6, ambient: 0.5, power: 1.0 }, 3);
     let mut j = template(&format!(
         r##"{{"description": "Effectus embers: hot specks carried up and swirled on the heat, cooling as they rise.",
   "emitters": [
@@ -240,7 +240,7 @@ fn impact(ctx: &Ctx) -> Made {
      "speed": [0.8, 1.8], "drag": 4.5, "size": [[0, 0.08], [1, 0.32]], "color": "#9aa0a6", "alpha": [[0, 0], [0.1, 0.45], [1, 0]], "emissive": 1,
      "rotation_deg": [0, 360], "texture": "billow", "flipbook": {{"cols": 4, "rows": 4, "fps": 0, "random_start": true}}, "blend": "alpha", "lit": true, "soft": 0.1, "priority": 3}}
   ],
-  "light": {{"color": "{spark}", "intensity": 0.12, "range": 1.2, "offset": [0, 0.12, 0], "duration": 0.25}}}}"##
+  "light": {{"color": "{spark}", "intensity": 0.12, "range": 1.549, "offset": [0, 0.12, 0], "duration": 0.25}}}}"##
     ));
     if let Some(r) = a.changed("radius") {
         let s = r / 0.3;
@@ -253,6 +253,12 @@ fn impact(ctx: &Ctx) -> Made {
                 edit::scale(g, "size", 1.0 / s.sqrt(), 0.0, 50.0, "particle size m", &mut notes);
             }
         }
+    }
+    // The light's reach is its own law's (r = sqrt(I / 0.05), EFFECTUS.md), written divided by
+    // `size` as every entry's is: a larger hit is not a brighter one, so it does not reach
+    // further (the radius's Froude scaling above would have taken it from 1.5 m to 15).
+    if let Some(l) = edit::field(&mut j, "light") {
+        l.set("range", Json::from(specula_core::dmath::round_f64((0.12f64 / 0.05).sqrt() / a.num("size") * 1000.0) / 1000.0));
     }
     let radius = a.num("radius");
     let seed = a.num("seed") as u64;

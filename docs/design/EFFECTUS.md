@@ -294,15 +294,31 @@ above, this one is what is built:
   repair (fade in, then grey a red or dim, last leave a part out, each said in `notes`) stays
   as the composer's last line for a project's whole effect files and is a fault of an entry if it
   ever acts on one.
-- **A colour given is never moved** (the lead, 2026-11-27). The composition holds the library's
-  own colours and gradients out of the rule's saturated red (each entry's author chooses them to
-  keep the rule by construction, and a default says nothing). A colour the caller, the project's
-  palette or its gore setting gives is drawn as given, gradients made from it included: if a
-  saturated red so given then flashes (a large fire in pure red), the composition is drawn as
-  composed and its `notes` say so in fixed words (`RED_GIVEN`) with Scintilla's measured figure,
-  and the caller's check (`vfx_check`, `effectus_get`, an agent's own spawn) refuses it with that
-  figure. It is never mended behind the caller's back. The sweep below counts how often that
-  happens over drawn harsh colours.
+- **A colour given is never moved, stop by stop** (the lead, 2026-11-27 and 2026-11-28). The
+  library's own colours keep the rule's saturated red out **by their own values**: every role's
+  own colour and every constant an entry draws with has a red share under the hold's (the fire's
+  ember is #a05b08, not #a02808), so the hold changes nothing at the library's colours and a
+  colour a step off its own draws a step off, at the same flash rate (a test, every entry and
+  role). The hold is still there, **per colour stop**: a stop no given colour reaches (the
+  composition at the library's own colours has it the same) is held exactly as it is with no
+  colour given, and a stop a given colour reaches (the call's, the palette's, the gore
+  setting's, or one the entry made from it) is drawn as given, bit for bit, on every emitter;
+  giving one colour changes no other stop, emitter or light (a test, every entry, role and harsh
+  colour). If a composition then flashes, **whose fault it is is tested:** the given colours are
+  put back to the library's own one at a time (then together), and only if the flash goes so is
+  it the caller's: the composition is drawn as composed and its `notes` say so in fixed words
+  (`RED_GIVEN`, or `FLASH_GIVEN` for a flash of brightness) naming the role and its colour with
+  Scintilla's measured figure, and the caller's check (`vfx_check`, `effectus_get`, an agent's
+  own spawn or set, measured on its own thread) refuses it. Any other flash would be the
+  library's fault: a test over the drawn sets (150 a word, and 2,000 by hand) fails on one, and
+  on a note that blames a colour whose reset does not cure it.
+- **The cooling model never changes a key the caller gave** (`heat::curve_of`): a key a given
+  stop reaches is the stops' colour at its θ times θ^power and nothing else (a white after a
+  dark is a flare, a black is black). The two laws of cooling (never brighter than the key
+  before, never darker than θ⁴ of the first) act only on keys the library's own stops make. So
+  a colour a step off the fire's own moves the keys it reaches in brightness by up to 36 steps
+  of a byte (the law lifts the library's own tongues that much), at the same flash rate: open,
+  for the lead.
 - `cost` answers the fill at `vfx_check`'s own view (8 m) and at a view that frames the effect
   whole (two and a half times its reach): at its defaults and as every alias each entry passes
   `vfx_check` at 8 m, and at every corner its framed fill is within one screen. A 30 m blast seen
@@ -313,13 +329,13 @@ above, this one is what is built:
 <!-- effectus-table: begin -->
 | Family | Entry (aliases) | Kind | Its own args (unit default (range)) | Colour roles | Parts | Behaviour |
 |---|---|---|---|---|---|---|
-| fire | `fire` (`torch` (radius 0.08, height 1.2, carried 1), `campfire` (radius 0.35, smoke 0.3, embers 0.3), `bonfire` (radius 1.6, smoke 0.4, embers 0.6), `brazier`) | loop | `radius m 0.16 (0.03..5)`, `height ratio 1 (0.3..3)`, `smoke ratio 0 (0..1)`, `embers ratio 0 (0..1)`, `flicker ratio 0.22 (0..0.6)`, `carried bool false`, `spread bool false` | `core` #ffe6b0, `flame` #ff8a2a, `ember` #a02808, `soot` #2e2a28 | P L S B | ignite (`spread`) |
+| fire | `fire` (`torch` (radius 0.08, height 1.2, carried 1), `campfire` (radius 0.35, smoke 0.3, embers 0.3), `bonfire` (radius 1.6, smoke 0.4, embers 0.6), `brazier`) | loop | `radius m 0.16 (0.03..5)`, `height ratio 1 (0.3..3)`, `smoke ratio 0 (0..1)`, `embers ratio 0 (0..1)`, `flicker ratio 0.22 (0..0.6)`, `carried bool false`, `spread bool false` | `core` #ffe6b0, `flame` #ff902a, `ember` #a05b08, `soot` #2e2a28 | P L S B | ignite (`spread`) |
 | smoke | `smoke` | loop | `rate /s 7 (0.5..40)`, `darkness ratio 0.5 (0..1)`, `rise m/s 0.4 (0..3)`, `spread m 1.5 (0.2..10)`, `night ratio 0 (0..1)` | `body` #5a5e64, `tail` #4a4e56 | P | none |
 | smoke | `steam` | loop | `rate /s 10 (1..40)`, `rise m/s 1.4 (0.2..5)`, `radius m 0.1 (0.02..2)` | `vapour` #f4f6f8 | P | none |
-| explosion | `explosion` (`blast`, `boom`, `grenade` (radius 1.2, debris 16)) | oneshot | `radius m 2 (0.2..30)`, `smoke ratio 0.6 (0..1)`, `debris count 24 (0..200)`, `fireball ratio 1 (0..1)`, `shockwave bool true`, `scorch bool true`, `scorch_s s 30 (1..3600)`, `blast bool false` | `core` #fff4d8, `flame` #ffb347, `ember` #e2541c, `char` #5a2a18, `cloud` #4a4542, `soot` #221c1a, `rubble` #3e3632, `dust` #8a8072 | P L D S B | blast (`blast`) |
-| sparks | `sparks` | loop | `rate /s 90 (1..400)`, `speed m/s 3.75 (0.5..12)` | `hot` #fff0b0, `cool` #ff8a2a | P | none |
-| sparks | `welding` | loop | `rate /s 45 (1..200)`, `speed m/s 2.2 (0.5..8)`, `brightness ratio 1 (0.2..2)` | `arc` #dce8ff, `hot` #fff0b0, `cool` #ff8a2a | P L | none |
-| fire | `embers` | loop | `rate /s 8 (0.5..60)`, `rise m/s 0.7 (0..4)` | `core` #ffd27a, `flame` #ff7a1f, `ember` #c2410c | P | none |
+| explosion | `explosion` (`blast`, `boom`, `grenade` (radius 1.2, debris 16)) | oneshot | `radius m 2 (0.2..30)`, `smoke ratio 0.6 (0..1)`, `debris count 24 (0..200)`, `fireball ratio 1 (0..1)`, `shockwave bool true`, `scorch bool true`, `scorch_s s 30 (1..3600)`, `blast bool false` | `core` #fff4d8, `flame` #ffb347, `ember` #e2801c, `char` #5a2a18, `cloud` #4a4542, `soot` #221c1a, `rubble` #3e3632, `dust` #8a8072 | P L D S B | blast (`blast`) |
+| sparks | `sparks` | loop | `rate /s 90 (1..400)`, `speed m/s 3.75 (0.5..12)` | `hot` #fff0b0, `cool` #ff902a | P | none |
+| sparks | `welding` | loop | `rate /s 45 (1..200)`, `speed m/s 2.2 (0.5..8)`, `brightness ratio 1 (0.2..2)` | `arc` #dce8ff, `hot` #fff0b0, `cool` #ff902a | P L | none |
+| fire | `embers` | loop | `rate /s 8 (0.5..60)`, `rise m/s 0.7 (0..4)` | `core` #ffd27a, `flame` #ff921f, `ember` #c26f0c | P | none |
 | magic | `motes` (`aura`, `glimmer` (rate 3)) | loop | `radius m 0.55 (0.1..5)`, `rate /s 7 (0.5..60)` | `glow` #ffffff, `fade` #a8b8c0 | P | none |
 | trail | `trail` (`ghost_trail`) | loop | `width m 0.4 (0.05..3)`, `life s 1 (0.2..4)` | `wisp` #ffffff, `fade` #9aa4a8 | P | none |
 | dust | `dust_puff` | oneshot | `radius m 0.35 (0.05..5)` | `dust` #9c937e, `shade` #5b6470, `grit` #7d7564 | P | none |
@@ -343,15 +359,15 @@ reference stages and said as such.
 | Entry | Intensity | Why |
 |---|---|---|
 | `fire` (and its aliases) | 0.6 × A(S) × `height`, S = `radius` / 0.16 × `size`; A(S) = S^1.8 up to a brazier (S ≤ 1), S^1.2 above; at most 1,000 | The flame's projected area as drawn (radius × flame length, L ~ S^0.8 by Heskestad's law) up to a brazier; above it a compromise, said: the full law would let a bonfire outshine the sun on the ground around it. One law for `radius` and `size` (a fire of radius 1.6 m lights as a brazier at size 10, a test). 0.6 at a brazier is the most that leaves the ground under it orange, not cream, by day. The ceiling of 1,000 (the effect format's) is reached only past a drawn radius of about 31 m with the tallest flames. Its flicker is at most 3 changes a second. |
-| `explosion` (and its aliases) | 40 × S² up to the natural radius (S = `radius` / 2 × `size` ≤ 1), 40 × S above, × (0.25 + 0.75 `fireball`) below a full fireball; dims over 0.6 s | The fireball's glowing area up to the natural radius; above it linear, a compromise (a 30 m blast at the area law would white out a yard). One rise and one fall: at most one flash a second at every radius and size (a test). |
+| `explosion` (and its aliases) | 40 × S² up to the natural radius (S = `radius` / 2 × `size` ≤ 1), 40 × S above, × (0.25 + 0.75 `fireball`) below a full fireball; dims over 0.6 s; at most 1,000 (reached at S = 25: `radius` 30 at `size` 1.67 or more) | The fireball's glowing area up to the natural radius; above it linear, a compromise (a 30 m blast at the area law would white out a yard). One rise and one fall: at most one flash a second at every radius and size (a test). |
 | `welding` | 0.2 × `brightness` | An arc's light is hard and small-ranged; its waver (2.8 changes a second, at most a half) is under the rule. |
-| `impact` | 0.12 for a quarter of a second | The glow's, a few centimetres up: it lights a hand's breadth, not the yard; a larger hit is not a brighter one (its glow scales down as the burst grows). |
+| `impact` | 0.12 for a quarter of a second, reaching sqrt(0.12 / 0.05) = 1.55 m at every radius and size | The glow's, a few centimetres up: it lights what is beside the blow, not the yard; a larger hit is not a brighter one (its glow scales down as the burst grows), so its light reaches no further. |
 | others | none | Smoke, steam, sparks, embers, motes, the trail, the dust puff and blood_hit bring no light of their own. |
 
 **What follows a physical law, and what is the engine's own estimate.** Laws: flame length as
 size^0.8 (Heskestad), speeds and times as its square root and `size` as Froude scaling (lengths
 by `size`, times by its square root); colour from temperature by Newton's cooling through the role
-colours, brightness as θ^power and never below θ⁴ of the first key (radiance as T⁴); sparks,
+colours, brightness as θ^power and, on what the library draws, never below θ⁴ of the first key (radiance as T⁴; never on a colour given); sparks,
 drops, debris and grit ballistic under gravity and drag (evaluated exactly by Scintilla);
 blood's spray as a sheet that breaks into drops (Rayleigh-Plateau) and its stain waiting for the
 drops' ballistic landing time from 1 m. The engine's own estimates, labelled where they are made:

@@ -32,7 +32,7 @@ Entry {
     about: "A shower of hot streaks thrown up, cooling from white to orange as they arc and fall, skidding on the ground",
     kind: Kind::Loop,
     args: &[num("rate", "sparks a second", Unit::PerSecond, 90.0, 1.0, 400.0), num("speed", "how fast they are thrown", Unit::MetresPerSecond, 3.75, 0.5, 12.0)],
-    roles: &[Role { name: "hot", default: "#fff0b0" }, Role { name: "cool", default: "#ff8a2a" }],
+    roles: &[Role { name: "hot", default: "#fff0b0" }, Role { name: "cool", default: "#ff902a" }],
     parts: Parts { particles: true, light: false, decal: false, sound: false, behaviour: false },
     behaviour: None,
     builtin: true,
@@ -48,7 +48,7 @@ Entry {
         num("speed", "how fast the spatter is thrown", Unit::MetresPerSecond, 2.2, 0.5, 8.0),
         num("brightness", "how bright the arc is (its current)", Unit::Ratio, 1.0, 0.2, 2.0),
     ],
-    roles: &[Role { name: "arc", default: "#dce8ff" }, Role { name: "hot", default: "#fff0b0" }, Role { name: "cool", default: "#ff8a2a" }],
+    roles: &[Role { name: "arc", default: "#dce8ff" }, Role { name: "hot", default: "#fff0b0" }, Role { name: "cool", default: "#ff902a" }],
     parts: Parts { particles: true, light: true, decal: false, sound: false, behaviour: false },
     behaviour: None,
     builtin: false,
@@ -60,7 +60,7 @@ fn welding(ctx: &Ctx) -> Made {
     let mut notes = Notes::default();
     let arc = ctx.role("arc");
     let k = a.num("brightness");
-    let spatter = heat::curve(&[(1.0, "#ffffff"), (0.85, ctx.role("hot")), (0.55, ctx.role("cool")), (0.3, "#a02808")], Cooling { k: 2.2, ambient: 0.2, power: 0.5 }, 6);
+    let spatter = heat::curve_of(&[(1.0, "#ffffff", "#ffffff"), ctx.stop(0.85, "hot"), ctx.stop(0.55, "cool"), (0.3, "#a05b08", "#a05b08")], Cooling { k: 2.2, ambient: 0.2, power: 0.5 }, 6);
     let r = |x: f64| specula_core::dmath::round_f64(x * 1000.0) / 1000.0;
     let mut j = template(&format!(
         r##"{{"description": "Effectus welding: a crackling blue-white arc, its hard light, spatter thrown from it.",
@@ -93,7 +93,7 @@ fn welding(ctx: &Ctx) -> Made {
 fn make(ctx: &Ctx) -> Made {
     let a = ctx.args;
     let mut notes = Notes::default();
-    let colour = heat::curve(&[(1.0, "#ffffff"), (0.85, ctx.role("hot")), (0.55, ctx.role("cool")), (0.3, "#a02808")], Cooling { k: 1.8, ambient: 0.25, power: 0.5 }, 6);
+    let colour = heat::curve_of(&[(1.0, "#ffffff", "#ffffff"), ctx.stop(0.85, "hot"), ctx.stop(0.55, "cool"), (0.3, "#a05b08", "#a05b08")], Cooling { k: 1.8, ambient: 0.25, power: 0.5 }, 6);
     let mut j = template(&format!(
         r##"{{"description": "Effectus sparks: hot streaks thrown up, cooling as they arc and fall, skidding on the ground.",
   "emitters": [

@@ -67,7 +67,7 @@ pub(crate) const ENTRIES: &[Entry] = &[
             flag("carried", "it moves with what holds it (a torch): its flames, smoke and embers stay in the air where they were made, so they stream behind it", false),
             flag("spread", "also start Elementa's ignite (named, not run until stage 6)", false),
         ],
-        roles: &[Role { name: "core", default: "#ffe6b0" }, Role { name: "flame", default: "#ff8a2a" }, Role { name: "ember", default: "#a02808" }, Role { name: "soot", default: "#2e2a28" }],
+        roles: &[Role { name: "core", default: "#ffe6b0" }, Role { name: "flame", default: "#ff902a" }, Role { name: "ember", default: "#a05b08" }, Role { name: "soot", default: "#2e2a28" }],
         parts: Parts { particles: true, light: true, decal: false, sound: true, behaviour: true },
         behaviour: Some(Behaviour { name: "ignite", arg: "spread" }),
         builtin: true,
@@ -110,10 +110,12 @@ fn make(ctx: &Ctx) -> Made {
     // cools from white-yellow through orange to dark red-brown as it rises, and only then fades;
     // a lick or an ember starts cooler.
     let dark = hex_of(mix(rgb(ember), rgb(soot), 0.55));
-    let bed_c = heat::curve(&[(1.0, core), (0.6, flame)], Cooling { k: 1.0, ambient: 0.75, power: 1.5 }, 3);
-    let flames_c = heat::curve(&[(1.0, core), (0.75, flame), (0.5, ember), (0.25, &dark)], Cooling { k: 2.4, ambient: 0.12, power: 1.4 }, 7);
-    let licks_c = heat::curve(&[(1.0, flame), (0.55, ember), (0.3, &dark)], Cooling { k: 2.0, ambient: 0.15, power: 1.4 }, 5);
-    let embers_c = heat::curve(&[(1.0, flame), (0.6, ember), (0.35, &dark)], Cooling { k: 1.4, ambient: 0.3, power: 1.2 }, 4);
+    let dark0 = hex_of(mix(rgb(ctx.own("ember")), rgb(ctx.own("soot")), 0.55));
+    let dk = |t: f32| (t, dark.as_str(), dark0.as_str());
+    let bed_c = heat::curve_of(&[ctx.stop(1.0, "core"), ctx.stop(0.6, "flame")], Cooling { k: 1.0, ambient: 0.75, power: 1.5 }, 3);
+    let flames_c = heat::curve_of(&[ctx.stop(1.0, "core"), ctx.stop(0.75, "flame"), ctx.stop(0.5, "ember"), dk(0.25)], Cooling { k: 2.4, ambient: 0.12, power: 1.4 }, 7);
+    let licks_c = heat::curve_of(&[ctx.stop(1.0, "flame"), ctx.stop(0.55, "ember"), dk(0.3)], Cooling { k: 2.0, ambient: 0.15, power: 1.4 }, 5);
+    let embers_c = heat::curve_of(&[ctx.stop(1.0, "flame"), ctx.stop(0.6, "ember"), dk(0.35)], Cooling { k: 1.4, ambient: 0.3, power: 1.2 }, 4);
     let r = |x: f64| dmath::round_f64(x * 1000.0) / 1000.0;
     // A carried flame (a torch) sways on the air as it is held: a slower, wider curl.
     let (sway_s, sway_f) = if carried { (1.6, 0.6) } else { (1.0, 1.0) };
@@ -316,7 +318,8 @@ fn sheets_of(j: &mut Json, ctx: &Ctx, s: f64, h: f64, v: f64, tm: f64, fl: f64, 
     // (at the library's own colours, held out of the flash rule's saturated red by the composition;
     // a colour the caller gives is drawn as given), fading only once dark.
     let dark = hex_of(mix(rgb(ember), rgb(soot), 0.5));
-    let colour = heat::curve(&[(1.0, core), (0.8, flame), (0.5, ember), (0.25, &dark)], Cooling { k: 1.8, ambient: 0.2, power: 1.2 }, 6);
+    let dark0 = hex_of(mix(rgb(ctx.own("ember")), rgb(ctx.own("soot")), 0.5));
+    let colour = heat::curve_of(&[ctx.stop(1.0, "core"), ctx.stop(0.8, "flame"), ctx.stop(0.5, "ember"), (0.25, &dark, &dark0)], Cooling { k: 1.8, ambient: 0.2, power: 1.2 }, 6);
     let (f, e) = (rgb(flame), rgb(ember));
     let bed = format!(
         r##"[[0, "{b0}"], [0.4, "{b1}"], [1, "{b2}"]]"##,

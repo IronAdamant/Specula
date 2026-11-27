@@ -33,12 +33,65 @@ pub fn theta(c: Cooling, u: f32) -> f32 {
     c.ambient + (1.0 - c.ambient) * dmath::exp(-c.k * u)
 }
 
-/// A colour curve of `n` keys (2..16): the stops are `(θ, "#rrggbb")` from the hottest (θ = 1)
-/// down, and a key's colour is the stops' colour at its θ times θ^power. **A cooling thing never
-/// brightens:** a key brighter (in luminance) than the key before it is dimmed to that key's
-/// luminance, keeping its hue, so stops a caller gives in any order still cool (a white `char`
-/// after a dark `ember` is a grey of the ember's brightness, not a flare).
+/// A colour curve of `n` keys (2..16) from stops `(θ, colour, the library's own colour)`, from
+/// the hottest (θ = 1) down; a stop whose colour is its own is the library's, any other the
+/// caller's (given in the call, by the project's palette, or a colour the entry derives from one).
+///
+/// **A key a caller's stop reaches is never changed after the cooling model:** its colour is the
+/// stops' colour at its θ times θ^power, from what was given, in whatever order the stops come (a
+/// white after a dark is a flare, a black is black: the caller's choice, and the flash check's to
+/// measure). **A key only the library's stops make is the library's curve's key**, exactly as with
+/// no colour given: the model, and two laws on what the library draws ([`library_curve`]). So
+/// giving one colour changes no key it does not reach.
+pub fn curve_of(stops: &[(f32, &str, &str)], c: Cooling, n: usize) -> Json {
+    let n = n.clamp(2, 16);
+    let own: Vec<(f32, &str)> = stops.iter().map(|(t, _, o)| (*t, *o)).collect();
+    let library = library_curve(&own, c, n);
+    let given: Vec<bool> = stops.iter().map(|(_, s, o)| !s.eq_ignore_ascii_case(o)).collect();
+    if !given.iter().any(|g| *g) {
+        return library;
+    }
+    let cols: Vec<(f32, [f32; 3])> = stops.iter().map(|(t, s, _)| (*t, hex(s).unwrap_or([1.0; 3]))).collect();
+    // A key's colour by the model, and whether a caller's stop is in it.
+    let at = |t: f32| -> ([f32; 3], bool) {
+        if t >= cols[0].0 {
+            return (cols[0].1, given[0]);
+        }
+        for (i, w) in cols.windows(2).enumerate() {
+            let ((t0, c0), (t1, c1)) = (w[0], w[1]);
+            if t >= t1 {
+                let f = (t - t1) / (t0 - t1).max(1e-6);
+                let reached = (f > 0.0 && given[i]) || given[i + 1];
+                return ([c1[0] + (c0[0] - c1[0]) * f, c1[1] + (c0[1] - c1[1]) * f, c1[2] + (c0[2] - c1[2]) * f], reached);
+            }
+        }
+        (cols[cols.len() - 1].1, given[cols.len() - 1])
+    };
+    let lib: Vec<Json> = library.as_array().map(<[Json]>::to_vec).unwrap_or_default();
+    Json::arr((0..n).map(|i| {
+        let u = i as f32 / (n - 1) as f32;
+        let t = theta(c, u);
+        let (col, reached) = at(t);
+        match lib.get(i) {
+            Some(k) if !reached => k.clone(),
+            _ => {
+                let b = dmath::pow(t.max(1e-4), c.power);
+                Json::arr([Json::from(dmath::round_f64(f64::from(u) * 1000.0) / 1000.0), Json::from(hex_of(col.map(|x| x * b)).as_str())])
+            }
+        }
+    }))
+}
+
+/// [`curve_of`] with every stop the library's own.
 pub fn curve(stops: &[(f32, &str)], c: Cooling, n: usize) -> Json {
+    let own: Vec<(f32, &str, &str)> = stops.iter().map(|(t, s)| (*t, *s, *s)).collect();
+    curve_of(&own, c, n)
+}
+
+/// The library's own curve from its own stops: the cooling model and two laws that act on what
+/// the library draws and nowhere else. **A cooling thing never brightens:** a key brighter (in
+/// luminance) than the key before it is dimmed to that key's luminance, keeping its hue.
+fn library_curve(stops: &[(f32, &str)], c: Cooling, n: usize) -> Json {
     let n = n.clamp(2, 16);
     let stops: Vec<(f32, [f32; 3])> = stops.iter().map(|(t, s)| (*t, hex(s).unwrap_or([1.0; 3]))).collect();
     let at = |t: f32| -> [f32; 3] {
@@ -73,9 +126,9 @@ pub fn curve(stops: &[(f32, &str)], c: Cooling, n: usize) -> Json {
             col = col.map(|x| srgb_of(lin(x) * k));
         }
         // **Nor does it go dark at once:** radiance falls as T⁴, so a key is never dimmer than the
-        // first key times θ⁴ at its age (stops a caller gives, black after white, would otherwise
-        // snap the glow off in one key: a pulse so short that a stream of them flickers as a
-        // whole). A black key takes the last key's hue at that brightness.
+        // first key times θ⁴ at its age (θ^power scales sRGB, so with the stops' own darkening the
+        // model alone falls faster: it does on the fire's bed and tongues, and this lifts them).
+        // A black key takes the last key's hue at that brightness.
         let floor = (first * t * t * t * t).min(prev);
         let y = luminance(col);
         if y < floor && floor > 0.0 {
@@ -144,6 +197,19 @@ const MAX_KEYS: usize = 16;
 /// key is put in its place (up to the 16 keys a gradient has; past them every key is held with
 /// the clip left out, which no blend can cross). Returns whether anything changed.
 pub fn hold_gradient(keys: &mut Vec<(f32, [f32; 3])>, glow: f32) -> bool {
+    hold_gradient_traced(keys, glow).0
+}
+
+/// Where a held gradient's key came from: the key of that index before the hold, or a key the
+/// hold put between that index's key and the next.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Origin {
+    Key(usize),
+    Between(usize),
+}
+
+/// [`hold_gradient`], saying where each key of the held gradient came from.
+pub fn hold_gradient_traced(keys: &mut Vec<(f32, [f32; 3])>, glow: f32) -> (bool, Vec<Origin>) {
     let cooling = keys.len() > 1 && keys.windows(2).all(|w| luminance(w[1].1) <= luminance(w[0].1) + 1e-4);
     if !cooling || glow <= 0.0 {
         return hold_gradient_keys(keys, glow);
@@ -177,11 +243,12 @@ pub fn hold_gradient(keys: &mut Vec<(f32, [f32; 3])>, glow: f32) -> bool {
         }
         prev = prev.min(luminance(k.1));
     }
-    *keys != before
+    (*keys != before, (0..keys.len()).map(Origin::Key).collect())
 }
 
-fn hold_gradient_keys(keys: &mut Vec<(f32, [f32; 3])>, glow: f32) -> bool {
+fn hold_gradient_keys(keys: &mut Vec<(f32, [f32; 3])>, glow: f32) -> (bool, Vec<Origin>) {
     let before = keys.clone();
+    let mut origin: Vec<Origin> = (0..keys.len()).map(Origin::Key).collect();
     for k in keys.iter_mut() {
         k.1 = hold_red(k.1, glow);
     }
@@ -201,11 +268,15 @@ fn hold_gradient_keys(keys: &mut Vec<(f32, [f32; 3])>, glow: f32) -> bool {
                     }
                     let u = dmath::round(1000.0 * (u0 + (u1 - u0) * t)) / 1000.0;
                     keys.insert(i + 1, (u, hold_red(c, glow)));
+                    let from = match origin[i] {
+                        Origin::Key(j) | Origin::Between(j) => j,
+                    };
+                    origin.insert(i + 1, Origin::Between(from));
                     continue 'search;
                 }
             }
         }
-        return *keys != before;
+        return (*keys != before, origin);
     }
     // Out of keys: hold every key against its unclipped red, which a blend cannot cross (the
     // rule's share is linear in the colour, and the clip only ever lowers red).
@@ -218,7 +289,7 @@ fn hold_gradient_keys(keys: &mut Vec<(f32, [f32; 3])>, glow: f32) -> bool {
             k.1 = crate::args::hex(&hex_of(k.1)).unwrap_or(k.1);
         }
     }
-    true
+    (true, (0..keys.len()).map(Origin::Key).collect())
 }
 
 /// Whether a colour's unclipped red share passes the rule's (a blend with it may be red).

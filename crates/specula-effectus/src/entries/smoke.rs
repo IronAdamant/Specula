@@ -150,7 +150,8 @@ fn make(ctx: &Ctx) -> Made {
     // A large plume's puffs would outlive the format's longest life (`size` lengthens times by
     // its square root): held there, as many fewer would be alive at once, and each large puff's
     // coming and going would step the frame's darkness. So they live as long as the format allows
-    // and come as much faster, the same number alive: the plume is as dense, a little shorter.
+    // and come as much faster, the same number alive: the plume is as dense but only 1/`over` of
+    // its Froude height (`over` is 9.5 sqrt(size) / 10: 3 at size 10, so a third as tall).
     let over = (9.5 * a.num("size").sqrt() / f64::from(specula_scintilla::effect::MAX_LIFETIME)).max(1.0);
     if over > 1.0 {
         edit::scale(e, "lifetime", 1.0 / over, 0.01, 100.0, "lifetime s", &mut notes);

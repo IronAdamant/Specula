@@ -80,9 +80,9 @@ fn repaired(c: &crate::Composite) -> bool {
     c.notes.iter().any(|n| n.contains("to stay within 3 flashes a second"))
 }
 
-/// A saturated red the caller gave flashes and is drawn as given ([`crate::RED_GIVEN`]).
+/// A colour given flashes and is drawn as given ([`crate::RED_GIVEN`], [`crate::FLASH_GIVEN`]).
 fn red_given(c: &crate::Composite) -> bool {
-    c.notes.iter().any(|n| n.starts_with(crate::RED_GIVEN))
+    blamed(c).is_some()
 }
 
 /// Composes and holds everything the design guarantees of one composition.
@@ -376,7 +376,13 @@ fn the_table_at_its_defaults_is_held_by_a_golden_hash() {
 // aliases composed with gore unset changed (the engine side keeps an all-gore effect's timing by
 // a silent keeper emitter, `GORE_KEEPER`); the same hash without those compositions is
 // 0xd3be4ad54cb7aacc on both the look branch (f4bb5015) and the join.
-const GOLDEN: u64 = 0xd9cb_687a_2799_d57d;
+// Re-pinned on purpose (2026-11-28, the colour rule stop by stop): the library's red role colours
+// and the sparks' constant were put inside the flash rule by their own values (fire flame #ff902a
+// and ember #a05b08, explosion ember #e2801c, embers flame #ff921f and ember #c26f0c, sparks and
+// welding cool #ff902a and their last stop #a05b08), so the hold no longer moves them; and the
+// impact's light reaches 1.549 m by its own law at every radius and size (it was 1.2 m, and 15 m
+// at radius 3). Particles seeded by an emitter's name move no composition.
+const GOLDEN: u64 = 0x2fde_592a_9ed9_e82a;
 
 #[test]
 fn words_are_found_and_typos_answered_with_the_nearest() {
@@ -738,13 +744,14 @@ fn a_decals_variant_is_the_instances_own_from_its_seed() {
 ///
 /// **Known to fail, and so listed** (2026-11-27, the joining builder of m6-fx): the entries in
 /// `FLASHING_AT_DEFAULTS` (names or aliases) flash at the reference view at their defaults
-/// (`explosion`: 7 flashes a second over 2.8% of the view, 0.32 s in, over black; the alias
-/// `bonfire` of `fire`: 6 over 2.9%, 0.75 s in, over black without tone mapping). The engine does not measure an entry at
+/// (`explosion`: 7 flashes a second over 2.8% of the view, 0.32 s in, over black). The alias
+/// `bonfire` of `fire` flashed red (6 over 2.9%) until the fire's own ember and flame were put
+/// inside the flash rule by their own colours (2026-11-28). The engine does not measure an entry at
 /// its defaults at an agent's spawn (it relies on this test), so until each is calmed it is
 /// accepted there; the test fails when one listed passes (take it off) or one not listed fails.
 #[test]
 fn every_entry_passes_the_measured_check_at_its_defaults() {
-    const FLASHING_AT_DEFAULTS: &[&str] = &["bonfire", "explosion"];
+    const FLASHING_AT_DEFAULTS: &[&str] = &["explosion"];
     let words = entries().iter().map(|e| e.name).chain(aliases().iter().map(|a| a.name));
     let mut failing = Vec::new();
     for w in words {
@@ -828,7 +835,9 @@ fn drawn(f: &Found, rng: &mut Rng) -> Args {
 }
 
 /// `n` drawn sets a word, seeded: no entry is repaired against flashing, and each composition
-/// keeps the rule or, with a saturated red the caller gave, says so and is refused by the check.
+/// keeps the rule or, where a given colour is the cause (the flash goes with it put back to the
+/// library's own), says so and is refused by the check: a flash no given colour causes, and a note
+/// that blames a colour whose reset does not cure it, both fail ([`holds_blame`]).
 fn no_repair_over(n: usize, seed: u64) {
     for w in words() {
         let f = find(w).unwrap();
@@ -837,8 +846,7 @@ fn no_repair_over(n: usize, seed: u64) {
             let a = drawn(&f, &mut rng);
             let c = compose(&f, &a, None).unwrap_or_else(|err| panic!("{w} {}: {err}", a.given_json()));
             assert!(!repaired(&c), "{w} {}: repaired against flashing: {:?}", a.given_json(), c.notes);
-            let cost = Cost::of(&c);
-            assert!(cost.flash_hz <= 3.0 || red_given(&c), "{w} {}: flashes {} a second, unsaid", a.given_json(), cost.flash_hz);
+            holds_blame(&f, &a, &c, "drawn");
         }
     }
 }
@@ -857,53 +865,287 @@ fn no_entry_is_repaired_against_flashing_over_many_drawn_arguments() {
     no_repair_over(2000, 0x5EED_F1A5);
 }
 
-/// A colour the caller gives is drawn as given, never moved: a pure red flame on a bonfire comes
-/// back that red (it keeps the rule by the bonfire's own formula, so nothing is said; had it
-/// flashed, the composition would say so with the measured figure and the check refuse it: the
-/// test below). At its own colours the bonfire says nothing.
+/// The roles a composition's note blames for its flash (`given: flame #ff0000, ember #0000ff`), if
+/// it says a given colour flashes ([`crate::RED_GIVEN`] or [`crate::FLASH_GIVEN`]).
+fn blamed(c: &crate::Composite) -> Option<Vec<String>> {
+    let n = c.notes.iter().find(|n| n.starts_with(crate::RED_GIVEN) || n.starts_with(crate::FLASH_GIVEN))?;
+    let list = n.split("(given: ").nth(1)?.split(';').next()?;
+    Some(list.split(", ").map(|x| x.split(' ').next().unwrap_or("").to_owned()).collect())
+}
+
+/// Holds what a flash a composition has is said to be: none over 3 a second unless a given colour
+/// is blamed, and a blamed colour truly the cause (with it put back to the library's own the same
+/// numbers flash 3 a second or less); `a`'s colours are the call's (no palette).
+fn holds_blame(f: &Found, a: &Args, c: &crate::Composite, what: &str) {
+    let hz = Cost::of(c).flash_hz;
+    match blamed(c) {
+        None => assert!(hz <= 3.0, "{} {what} {}: flashes {hz} a second and blames no given colour: the library's own fault", f.name(), a.given_json()),
+        Some(roles) => {
+            assert!(hz > 3.0, "{} {what} {}: blames {roles:?} but flashes {hz} a second", f.name(), a.given_json());
+            let mut back = a.clone();
+            for r in &roles {
+                let role = f.entry.roles.iter().find(|x| x.name == r).unwrap_or_else(|| panic!("{} blames {r}, no role of it", f.name()));
+                back.set(f, r, &Json::from(role.default)).unwrap();
+            }
+            let b = compose(f, &back, None).unwrap();
+            let cured = Cost::of(&b).flash_hz;
+            assert!(cured <= 3.0 && blamed(&b).is_none(), "{} {what} {}: blames {roles:?}, but with them back to the library's own it still flashes {cured} a second", f.name(), a.given_json());
+        }
+    }
+}
+
+/// A composition's colour keys before any hold (what the entry made from the colours it was
+/// given) and its light's colour.
+fn unheld(f: &Found, a: &Args, palette: Option<&Palette>) -> specula_scintilla::Effect {
+    let parts = crate::table::gore_parts(f.entry.name);
+    let colours = crate::compose::Colours::of(f, a, palette, parts);
+    crate::compose::parse_unrepaired(&crate::compose::build(f, a, parts, &colours).json).unwrap()
+}
+
+/// The colour rule, stop by stop, of one composition `a` against the same numbers at the
+/// library's own colours `d`: every emitter is the default composition's but for its colours (no
+/// other field moves); a colour key no given colour reached (the same before any hold at both) is
+/// the default composition's key exactly, held as it is there; a key a given colour reached is
+/// drawn as the entry made it from what was given, bit for bit; the light's colour likewise.
+/// Returns how many emitters a given colour reached.
+fn holds_stops(f: &Found, d: &Args, a: &Args, palette: Option<&Palette>, own_palette: Option<&Palette>, what: &str) -> usize {
+    let at = || format!("{} {what} {}", f.name(), a.given_json());
+    let (dc, gc) = (compose(f, d, own_palette).unwrap(), compose(f, a, palette).unwrap());
+    assert!(!repaired(&gc), "{}: repaired: {:?}", at(), gc.notes);
+    let (du, gu) = (unheld(f, d, own_palette), unheld(f, a, palette));
+    assert_eq!(dc.effect.emitters.len(), gc.effect.emitters.len(), "{}: the emitters", at());
+    let strip = |e: &specula_scintilla::Effect, k: usize| {
+        let mut j = e.to_json();
+        let m = &mut crate::edit::emitters(&mut j)[k];
+        crate::edit::remove(m, "color");
+        m.clone()
+    };
+    let mut reached = 0;
+    for (k, (dm, gm)) in dc.effect.emitters.iter().zip(&gc.effect.emitters).enumerate() {
+        assert_eq!(strip(&dc.effect, k), strip(&gc.effect, k), "{}: emitter {} moved in more than its colours", at(), dm.name);
+        let (dk, gk) = (&du.emitters[k].color.keys, &gu.emitters[k].color.keys);
+        assert_eq!(dk.len(), gk.len(), "{}: {}'s keys", at(), dm.name);
+        let held_at = |keys: &[(f32, [f32; 3])], u: f32| keys.iter().find(|x| (x.0 - u).abs() < 6e-4).map(|x| x.1);
+        let mut any = false;
+        for (i, (dkey, gkey)) in dk.iter().zip(gk).enumerate() {
+            let drawn = held_at(&gm.color.keys, gkey.0).unwrap_or_else(|| panic!("{}: {} lost its key {i}", at(), dm.name));
+            if dkey.1 == gkey.1 {
+                assert_eq!(Some(drawn), held_at(&dm.color.keys, dkey.0), "{}: {}'s key {i}, which no given colour reached, is not the library's", at(), dm.name);
+            } else {
+                any = true;
+                assert_eq!(drawn, gkey.1, "{}: {}'s key {i}, a given colour's, is not drawn as given", at(), dm.name);
+            }
+        }
+        // A key the hold put between two keys is the default composition's.
+        for key in gm.color.keys.iter().filter(|x| !gk.iter().any(|g| (g.0 - x.0).abs() < 6e-4)) {
+            assert!(dm.color.keys.contains(key), "{}: {} has a key {key:?} the library's composition has not", at(), dm.name);
+        }
+        reached += usize::from(any);
+    }
+    match (&dc.effect.light, &gc.effect.light, &du.light, &gu.light) {
+        (Some(dl), Some(gl), Some(dul), Some(gul)) => {
+            let want = if dul.color == gul.color { dl.color } else { gul.color };
+            assert_eq!(gl.color, want, "{}: the light's colour", at());
+            assert_eq!((dl.intensity, dl.range), (gl.intensity, gl.range), "{}: the light", at());
+        }
+        (None, None, _, _) => {}
+        _ => panic!("{}: a light came or went", at()),
+    }
+    reached
+}
+
+/// A colour one step of a byte off `hex` (its blue, down where it can).
+fn one_bit_off(hex: &str) -> String {
+    let b = u8::from_str_radix(&hex[5..7], 16).unwrap();
+    format!("{}{:02x}", &hex[..5], if b > 0 { b - 1 } else { 1 })
+}
+
+/// Giving one colour changes nothing it does not reach: for every entry and every colour role,
+/// that role alone given each of the harsh colours, an arbitrary one, its own colour (drawn as
+/// the default is) and one a step off it, at the entry's defaults: every other stop of every
+/// emitter, every other field and the light are the default composition's, and what it reaches
+/// is drawn as given ([`holds_stops`]); a flash is said only when that colour is its cause.
+#[test]
+fn a_given_colour_changes_nothing_it_does_not_reach() {
+    for e in entries() {
+        let f = found(e);
+        let d = Args::defaults(&f);
+        let on = with_gore(crate::Gore::On);
+        for r in e.roles {
+            for x in HARSH.iter().map(|h| (*h).to_owned()).chain(["#3a7f22".to_owned(), r.default.to_owned(), one_bit_off(r.default)]) {
+                let mut a = d.clone();
+                a.set(&f, r.name, &Json::from(x.as_str())).unwrap();
+                let n = holds_stops(&f, &d, &a, Some(&on), Some(&on), &format!("{} {x}", r.name));
+                holds_blame(&f, &a, &compose(&f, &a, None).unwrap(), "one colour");
+                if x == r.default {
+                    assert_eq!(compose(&f, &a, Some(&on)).unwrap().effect, compose(&f, &d, Some(&on)).unwrap().effect, "{} {}: its own colour given is the default", e.name, r.name);
+                    assert_eq!(n, 0);
+                }
+            }
+        }
+    }
+}
+
+/// The largest step, in bytes, between two compositions' colour keys (the same emitters and keys).
+fn colour_jump(a: &crate::Composite, b: &crate::Composite) -> f32 {
+    let mut most = 0.0f32;
+    for (x, y) in a.effect.emitters.iter().zip(&b.effect.emitters) {
+        assert_eq!(x.color.keys.len(), y.color.keys.len(), "{}'s keys", x.name);
+        for (p, q) in x.color.keys.iter().zip(&y.color.keys) {
+            for c in 0..3 {
+                most = most.max((p.1[c] - q.1[c]).abs() * 255.0);
+            }
+        }
+    }
+    most
+}
+
+/// A colour a step off its default draws a step off the default: for every entry and role, at
+/// the defaults and at a large and a small set of numbers, the flash rate is the default's and
+/// nothing is blamed (review 2 of the look lane: a brazier's core one bit off flashed 14 a
+/// second, an explosion's flame 3), and no key moves by more than two steps of a byte but where
+/// the library's cooling laws lift its own keys ([`LIFTED_BY_THE_COOLING_LAWS`]).
+#[test]
+fn a_colour_a_step_off_its_default_draws_a_step_off() {
+    let (mut bad, mut seen_lifted) = (Vec::new(), Vec::new());
+    for e in entries() {
+        let f = found(e);
+        let mut sets = vec![Args::defaults(&f)];
+        for (lo, hi) in [(false, true), (true, false)] {
+            let mut a = Args::defaults(&f);
+            for arg in args_of(e).into_iter().filter(|x| matches!(x.name, "radius" | "size" | "intensity" | "height" | "amount" | "rate")) {
+                let v = if hi { arg.max } else if lo { arg.min } else { continue };
+                a.set(&f, arg.name, &Json::from(v)).unwrap();
+            }
+            sets.push(a);
+        }
+        for d in &sets {
+            let dc = compose(&f, d, None).unwrap();
+            let hz = Cost::of(&dc).flash_hz;
+            for r in e.roles {
+                let mut a = d.clone();
+                a.set(&f, r.name, &Json::from(one_bit_off(r.default).as_str())).unwrap();
+                let c = compose(&f, &a, None).unwrap();
+                let jump = colour_jump(&dc, &c);
+                let h = Cost::of(&c).flash_hz;
+                let lifted = LIFTED_BY_THE_COOLING_LAWS.contains(&(e.name, r.name));
+                if (jump > 2.0 + 1e-3 && !lifted) || (h - hz).abs() > 1e-3 || blamed(&c).is_some() {
+                    bad.push(format!("{} {} at {}: jump {jump:.0}, {h} Hz against {hz}", e.name, r.name, d.given_json()));
+                }
+                if lifted && jump > 2.0 + 1e-3 {
+                    seen_lifted.push((e.name, r.name));
+                }
+            }
+        }
+    }    assert!(bad.is_empty(), "{} steps off draw more than a step off:
+{}", bad.len(), bad.join("
+"));
+    for known in LIFTED_BY_THE_COOLING_LAWS {
+        assert!(seen_lifted.contains(known), "{known:?} draws a step off now: take it off LIFTED_BY_THE_COOLING_LAWS");
+    }
+}
+
+/// `(entry, role)` whose step off its own colour moves keys by more than two steps of a byte,
+/// **in brightness only** (the flash rate is the default's, held above): a key a given colour
+/// reaches is the cooling model's alone (`heat::curve_of`: a caller's key is never changed after
+/// the model), and the library's own keys there are lifted by its law that nothing cools darker
+/// than θ⁴ (up to 36 steps on the fire's tongues, 8 on `embers`). Open: whether the library's own
+/// stops should keep that law by their own powers (a change of the fire's look), or the law apply
+/// to a caller's keys too (which item 3 of the lead's decisions of 2026-11-28 forbids).
+const LIFTED_BY_THE_COOLING_LAWS: &[(&str, &str)] = &[("fire", "core"), ("fire", "flame"), ("fire", "ember"), ("fire", "soot"), ("embers", "core"), ("embers", "flame")];
+
+/// The review's own cases (review 2 of the look lane), each against the same numbers at the
+/// library's colours: a fire with a blue flame flashed 10 a second red and blamed the caller's
+/// red; a brazier whose core is one step off flashed 14 a second.
+#[test]
+fn the_reviews_colour_cases_draw_as_the_library_does() {
+    let set = |w: &str, nums: &[(&str, f64)], colours: &[(&str, &str)]| {
+        let f = find(w).unwrap();
+        let mut d = Args::defaults(&f);
+        for (k, v) in nums {
+            d.set(&f, k, &Json::from(*v)).unwrap();
+        }
+        let mut a = d.clone();
+        for (k, v) in colours {
+            a.set(&f, k, &Json::from(*v)).unwrap();
+        }
+        (f, d, a)
+    };
+    // Fire, flame #0000ff: every library stop as at the defaults, and it flashes as they do.
+    let (f, d, a) = set("fire", &[("radius", 0.03), ("size", 4.65), ("intensity", 0.53), ("flicker", 0.6), ("smoke", 0.87), ("embers", 0.5)], &[("flame", "#0000ff")]);
+    assert!(holds_stops(&f, &d, &a, None, None, "flame #0000ff") >= 2);
+    let (dc, c) = (compose(&f, &d, None).unwrap(), compose(&f, &a, None).unwrap());
+    let (hd, hg) = (Cost::of(&dc).flash_hz, Cost::of(&c).flash_hz);
+    assert!(hg <= hd + 1e-3 && hg <= 3.0 && blamed(&c).is_none(), "fire flame #0000ff: {hg} a second against {hd} at the library's colours: {:?}", c.notes);
+    // Brazier, core #ffe6b1 (its own is #ffe6b0): flashes as the default does.
+    let (f, d, a) = set("brazier", &[("radius", 0.03), ("height", 2.49), ("size", 9.44), ("intensity", 2.85)], &[("core", "#ffe6b1")]);
+    holds_stops(&f, &d, &a, None, None, "core #ffe6b1");
+    let (dc, c) = (compose(&f, &d, None).unwrap(), compose(&f, &a, None).unwrap());
+    let (hd, hg) = (Cost::of(&dc).flash_hz, Cost::of(&c).flash_hz);
+    assert!((hg - hd).abs() <= 1e-3 && hg <= 3.0 && blamed(&c).is_none(), "brazier core one step off: {hg} a second against {hd}");
+    // Its keys move in brightness where the cooling laws lift the library's own (the fire's core
+    // is in LIFTED_BY_THE_COOLING_LAWS), never in red: no key the library holds is let go.
+    assert!(colour_jump(&dc, &c) <= 16.0, "brazier core one step off: a key jumps {}", colour_jump(&dc, &c));
+}
+
+/// A colour the caller gives is drawn as given, never moved, on **every emitter it reaches** (not
+/// on the light alone): a pure red flame on a bonfire is drawn, in each of the emitters its
+/// stops reach, exactly as the bonfire made it from that red (unheld); if it flashes, the note
+/// blames the flame and putting the flame back cures it. At its own colours the bonfire says
+/// nothing; every role given as its default is the default composition, byte for byte.
 #[test]
 fn a_colour_given_is_drawn_as_given() {
     let f = find("bonfire").unwrap();
-    let own = compose(&f, &Args::defaults(&f), None).unwrap();
+    let d = Args::defaults(&f);
+    let own = compose(&f, &d, None).unwrap();
     assert!(own.notes.iter().all(|n| !n.contains("flash") && !n.contains("red")), "the default bonfire says nothing of flashing: {:?}", own.notes);
-    let mut a = Args::defaults(&f);
+    let mut a = d.clone();
     a.set(&f, "flame", &Json::from("#ff0000")).unwrap();
+    let reached = holds_stops(&f, &d, &a, None, None, "flame #ff0000");
+    assert!(reached >= 3, "the flame reaches the bed, the tongues, the licks and the embers: {reached} emitters");
     let c = compose(&f, &a, None).unwrap();
-    let text = c.effect.to_json().to_string();
-    assert!(text.contains("#ff0000"), "the caller's red is in the effect: {text}");
-    assert!(!repaired(&c), "nothing moved: {:?}", c.notes);
-    let cost = Cost::of(&c);
-    let flash = crate::compose::checks(&c, &cost, true).into_iter().find(|x| x.check == "flash_rate").unwrap();
-    if red_given(&c) {
-        assert!(!flash.ok && flash.value > 3.0, "said to flash; measured {}", flash.value);
-        assert!(c.notes.iter().any(|n| n.starts_with(crate::RED_GIVEN) && n.contains("flash")), "{:?}", c.notes);
-    } else {
-        assert!(flash.ok && cost.flash_hz <= 3.0, "unsaid, it keeps the rule: {}", cost.flash_hz);
-    }
-    // The library's own reds are still held by construction: every role given as its default is
-    // the default composition, byte for byte.
-    let mut d = Args::defaults(&f);
+    // Some key of a large emitter is a saturated red the hold would have moved: drawn, not moved.
+    let u = unheld(&f, &a, None);
+    let red_kept = c.effect.emitters.iter().zip(&u.emitters).any(|(m, n)| m.color.keys.iter().zip(&n.color.keys).any(|(x, y)| x == y && crate::heat::saturated_red(x.1, m.emissive.max(1.0))));
+    assert!(red_kept, "a saturated red the caller gave is drawn");
+    holds_blame(&f, &a, &c, "flame #ff0000");
+    let mut all = Args::defaults(&f);
     for r in f.entry.roles {
-        d.set(&f, r.name, &Json::from(r.default)).unwrap();
+        all.set(&f, r.name, &Json::from(r.default)).unwrap();
     }
-    assert_eq!(compose(&f, &d, None).unwrap().effect, own.effect);
+    assert_eq!(compose(&f, &all, None).unwrap().effect, own.effect);
 }
 
 /// An explosion is one flash: at most one a second by the crate's measure, at every radius
-/// (geometric steps from 0.2 to 30 m) and size, and never repaired.
+/// (geometric steps from 0.2 to 30 m) and size, and never repaired; and so with colours given:
+/// each role a step off its own, one at a time and all at once through a project's palette, at
+/// radii from 0.2 to 30 m and sizes 0.1 to 10.
 #[test]
 fn an_explosion_flashes_at_most_once_at_every_radius_and_size() {
     let f = find("explosion").unwrap();
+    let once = |a: &Args, palette: Option<&Palette>, what: &str| {
+        let c = compose(&f, a, palette).unwrap();
+        assert!(!repaired(&c), "{what} {}: {:?}", a.given_json(), c.notes);
+        let hz = Cost::of(&c).flash_hz;
+        assert!(hz <= 1.0 + 1e-3, "{what} {}: {hz} flashes a second", a.given_json());
+    };
     for k in 0..=24 {
         let radius = 0.2 * specula_core::dmath::exp_f64(f64::from(k) / 24.0 * specula_core::dmath::ln_f64(150.0));
         for size in [0.1, 1.0, 10.0] {
             let mut a = Args::defaults(&f);
             a.set(&f, "radius", &Json::from(radius.min(30.0))).unwrap();
             a.set(&f, "size", &Json::from(size)).unwrap();
-            let c = compose(&f, &a, None).unwrap();
-            assert!(!repaired(&c), "radius {radius} size {size}: {:?}", c.notes);
-            let hz = Cost::of(&c).flash_hz;
-            assert!(hz <= 1.0 + 1e-3, "radius {radius} size {size}: {hz} flashes a second");
+            once(&a, None, "the library's colours");
+            if k % 6 != 0 {
+                continue;
+            }
+            for r in f.entry.roles {
+                let mut b = a.clone();
+                b.set(&f, r.name, &Json::from(one_bit_off(r.default).as_str())).unwrap();
+                once(&b, None, &format!("{} a step off", r.name));
+            }
+            let palette = Palette { colours: f.entry.roles.iter().map(|r| (format!("{}_{}", f.entry.family, r.name), crate::args::hex(&one_bit_off(r.default)).unwrap())).collect(), ..Palette::default() };
+            once(&a, Some(&palette), "every role a step off by the palette");
         }
     }
 }
@@ -964,39 +1206,77 @@ fn strip(w: &str, arg: &str, n: usize) -> Vec<(f64, Measure)> {
         .collect()
 }
 
+/// The steps of a strip of values that are seams: in log scale (a floor of a thousandth of the
+/// strip's largest value), a step unlike **both** its neighbours by more than [`SEAM`] (a factor
+/// of about 1.35) is a seam in a formula, whichever way the strip grows; a step from or to almost
+/// nothing (under the floor) is a part appearing, not a seam, and a strip's own curve (a power
+/// law, a cap reached) changes its steps slowly or once, never one step against both sides.
+fn seams_of(s: &[f64]) -> Vec<usize> {
+    let top = s.iter().copied().fold(0.0, f64::max);
+    if top <= 0.0 {
+        return Vec::new();
+    }
+    let floor = top / 1000.0;
+    let l: Vec<f64> = s.iter().map(|v| specula_core::dmath::ln_f64(v + floor)).collect();
+    let r: Vec<f64> = l.windows(2).map(|w| w[1] - w[0]).collect();
+    (0..r.len())
+        .filter(|&i| {
+            if s[i].min(s[i + 1]) < floor {
+                return false;
+            }
+            let unlike = |j: Option<usize>| j.and_then(|j| r.get(j)).is_none_or(|x| (r[i] - x).abs() > SEAM);
+            (i > 0 || i + 1 < r.len()) && unlike(i.checked_sub(1)) && unlike(Some(i + 1))
+        })
+        .collect()
+}
+
+/// How far, in log scale, a step may differ from both its neighbours (a factor of e^0.3, 1.35).
+const SEAM: f64 = 0.3;
+
+/// The measures of one strip, by name.
+fn fields() -> [(&'static str, fn(&Measure) -> f64); 5] {
+    [("peak", |m| m.peak), ("fill", |m| m.fill), ("light", |m| m.light), ("range", |m| m.range), ("decal", |m| m.decal)]
+}
+
 /// Every number of every entry changes what it draws smoothly: along 48 steps of each (geometric
-/// where its range spans more than ten times), the peak, the fill, the light's intensity and
-/// reach and the decal's area of neighbouring steps are within 1.6 times of each other (a floor
-/// of a hundredth of the strip's largest value) or within four average steps of the strip (so a
-/// part that grows from nothing is not a seam). A step bigger than both is a seam in a formula.
+/// where its range spans more than ten times), no step of the peak, the fill, the light's
+/// intensity and reach or the decal's area is a seam ([`seams_of`]: a step several times unlike
+/// both its neighbours).
 #[test]
 fn every_number_changes_what_is_drawn_smoothly() {
-    type Get = fn(&Measure) -> f64;
-    let fields: [(&str, Get); 5] = [("peak", |m| m.peak), ("fill", |m| m.fill), ("light", |m| m.light), ("range", |m| m.range), ("decal", |m| m.decal)];
     let mut seams = Vec::new();
     for e in entries() {
         for arg in args_of(e).into_iter().filter(|a| !matches!(a.unit, Unit::Bool | Unit::Colour) && !matches!(a.name, "seed" | "volume" | "duration")) {
             let s = strip(e.name, arg.name, 48);
-            for (name, get) in fields {
-                let top = s.iter().map(|(_, m)| get(m)).fold(0.0, f64::max);
-                if top <= 0.0 {
-                    continue;
-                }
-                let floor = top / 100.0;
-                for p in s.windows(2) {
-                    let (a, b) = (get(&p[0].1) + floor, get(&p[1].1) + floor);
-                    // A seam: more than 1.6 times and more than four average steps at once (a
-                    // law from nothing, `x` or `x²` from 0, is not a seam).
-                    if a.max(b) / a.min(b) > 1.6 && (a - b).abs() > 4.0 * top / 48.0 {
-                        seams.push(format!("{} {}: {name} jumps from {} to {} between {} and {}", e.name, arg.name, get(&p[0].1), get(&p[1].1), p[0].0, p[1].0));
-                    }
+            for (name, get) in fields() {
+                let v: Vec<f64> = s.iter().map(|(_, m)| get(m)).collect();
+                for i in seams_of(&v) {
+                    seams.push(format!("{} {}: {name} goes from {} to {} between {} and {}", e.name, arg.name, v[i], v[i + 1], s[i].0, s[i + 1].0));
                 }
             }
         }
     }
-    assert!(seams.is_empty(), "{} seams:
-{}", seams.len(), seams.join("
-"));
+    assert!(seams.is_empty(), "{} seams:\n{}", seams.len(), seams.join("\n"));
+}
+
+/// The seam test fails on the seams it guards (review 2 of the look lane, major 3): on the eight
+/// strips the review seeded, every value after the 24th step taken down by 38% (x0.62) or 75%
+/// (x0.25) is found, and so is review 1's seam (the fire's peak from 139 to 80 at radius 0.64).
+#[test]
+fn the_seam_test_finds_a_step_seeded_into_a_real_strip() {
+    let strips: [(&str, &str, &str); 8] = [("fire", "radius", "peak"), ("fire", "radius", "fill"), ("fire", "radius", "light"), ("fire", "height", "peak"), ("explosion", "radius", "peak"), ("explosion", "radius", "light"), ("smoke", "rate", "peak"), ("fire", "smoke", "peak")];
+    for (w, arg, what) in strips {
+        let get = fields().into_iter().find(|f| f.0 == what).unwrap().1;
+        let s: Vec<f64> = strip(w, arg, 48).iter().map(|(_, m)| get(m)).collect();
+        assert!(seams_of(&s).is_empty(), "{w} {arg} {what} has a seam as it is");
+        for k in [0.62, 0.25] {
+            let seeded: Vec<f64> = s.iter().enumerate().map(|(i, v)| if i > 24 { v * k } else { *v }).collect();
+            assert!(!seams_of(&seeded).is_empty(), "{w} {arg} {what}: a step of x{k} after the 24th is not found");
+        }
+    }
+    let s = strip("fire", "radius", 48);
+    let v: Vec<f64> = s.iter().map(|(r, m)| if *r >= 0.64 { m.peak * 80.0 / 139.0 } else { m.peak }).collect();
+    assert!(!seams_of(&v).is_empty(), "review 1's seam on the fire's peak is not found");
 }
 
 /// What a number promises, it does: more never draws less.
@@ -1047,23 +1327,16 @@ fn the_numbers_that_promise_more_give_more() {
 }
 
 /// The composer's own handling of a red that flashes, on an effect that does (bursts of a large
-/// saturated red ten times a second): the library's own colour is greyed and said; a colour the
-/// caller gave is drawn as given, said with Scintilla's measured figure, and refused by the
-/// check (`Effect::parse`).
+/// saturated red ten times a second) and is the library's own: it is greyed and said. (A colour
+/// the caller gave is never greyed: `a_flash_is_blamed_on_a_given_colour_only_when_its_reset_cures_it`.)
 #[test]
-fn a_red_that_flashes_is_greyed_only_when_it_is_the_librarys_own() {
+fn a_librarys_own_red_that_flashes_is_greyed() {
     let text = r##"{"emitters": [{"name": "red", "bursts": [{"count": 1, "cycles": 0, "interval": 0.1}], "lifetime": 0.05, "size": 0.5, "emissive": 1, "color": "#ff0000", "alpha": [[0, 1], [1, 1]]}]}"##;
     let json = Json::parse(text).unwrap();
     assert!(specula_scintilla::Effect::parse(&json).is_err_and(|e| e.code == "photosensitive"), "the probe effect flashes");
     let mut own = crate::edit::Notes::default();
-    crate::compose::parse_within_flash_rule(json.clone(), &[], &mut own).unwrap();
+    crate::compose::parse_within_flash_rule(json, &mut own).unwrap();
     assert!(own.0.iter().any(|n| n.contains("to stay within 3 flashes a second")), "{:?}", own.0);
-    let mut given = crate::edit::Notes::default();
-    let as_given = crate::compose::parse_within_flash_rule(json, &["red".to_owned()], &mut given).unwrap();
-    assert_eq!(as_given.emitters[0].color.keys[0].1, [1.0, 0.0, 0.0], "the caller's red is drawn as given");
-    let note = given.0.iter().find(|n| n.starts_with(crate::RED_GIVEN)).unwrap_or_else(|| panic!("said: {:?}", given.0));
-    assert!(note.contains("emitters[0]") && note.contains("a second"), "with the field and the figure: {note}");
-    assert!(specula_scintilla::Effect::parse(&as_given.to_json()).is_err(), "and the check refuses it");
 }
 
 /// The measured check's estimate over the library (`pictura::estimate`, what the ceiling is held

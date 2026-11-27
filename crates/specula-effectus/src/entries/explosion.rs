@@ -65,7 +65,7 @@ pub(crate) const ENTRIES: &[Entry] = &[Entry {
     roles: &[
         Role { name: "core", default: "#fff4d8" },
         Role { name: "flame", default: "#ffb347" },
-        Role { name: "ember", default: "#e2541c" },
+        Role { name: "ember", default: "#e2801c" },
         Role { name: "char", default: "#5a2a18" },
         Role { name: "cloud", default: "#4a4542" },
         Role { name: "soot", default: "#221c1a" },
@@ -84,11 +84,11 @@ const RADIUS: f64 = 2.0;
 /// The heat ramps of the fireball (core, flame, ember), the charring shell (flame, char, soot),
 /// the sparks (white, core, flame, ember) and the debris (flame cooling to rubble).
 fn ramps(ctx: &Ctx) -> [Json; 4] {
-    let (core, flame, ember, chr, soot, rubble) = (ctx.role("core"), ctx.role("flame"), ctx.role("ember"), ctx.role("char"), ctx.role("soot"), ctx.role("rubble"));
-    let fireball = heat::curve(&[(1.0, core), (0.75, flame), (0.45, ember)], Cooling { k: 1.4, ambient: 0.35, power: 0.8 }, 6);
-    let shell = heat::curve(&[(1.0, flame), (0.7, ember), (0.45, chr), (0.25, soot)], Cooling { k: 3.0, ambient: 0.15, power: 0.0 }, 7);
-    let sparks = heat::curve(&[(1.0, "#ffffff"), (0.8, core), (0.55, flame), (0.35, ember)], Cooling { k: 1.8, ambient: 0.2, power: 0.6 }, 6);
-    let debris = heat::curve(&[(1.0, flame), (0.6, ember), (0.3, rubble)], Cooling { k: 12.0, ambient: 0.0, power: 0.0 }, 6);
+    let s = |t: f32, r: &str| ctx.stop(t, r);
+    let fireball = heat::curve_of(&[s(1.0, "core"), s(0.75, "flame"), s(0.45, "ember")], Cooling { k: 1.4, ambient: 0.35, power: 0.8 }, 6);
+    let shell = heat::curve_of(&[s(1.0, "flame"), s(0.7, "ember"), s(0.45, "char"), s(0.25, "soot")], Cooling { k: 3.0, ambient: 0.15, power: 0.0 }, 7);
+    let sparks = heat::curve_of(&[(1.0, "#ffffff", "#ffffff"), s(0.8, "core"), s(0.55, "flame"), s(0.35, "ember")], Cooling { k: 1.8, ambient: 0.2, power: 0.6 }, 6);
+    let debris = heat::curve_of(&[s(1.0, "flame"), s(0.6, "ember"), s(0.3, "rubble")], Cooling { k: 12.0, ambient: 0.0, power: 0.0 }, 6);
     [fireball, shell, sparks, debris]
 }
 
@@ -193,7 +193,7 @@ fn make(ctx: &Ctx) -> Made {
     if a.flag("scorch") {
         // The burn's first seconds: coals glowing in the scorched ground at its centre, fading
         // as they cool (the decal holds the char; a glow that dies has to be particles).
-        let glow = heat::curve(&[(1.0, ctx.role("flame")), (0.6, ctx.role("ember")), (0.3, ctx.role("char"))], Cooling { k: 1.6, ambient: 0.2, power: 1.0 }, 5);
+        let glow = heat::curve_of(&[ctx.stop(1.0, "flame"), ctx.stop(0.6, "ember"), ctx.stop(0.3, "char")], Cooling { k: 1.6, ambient: 0.2, power: 1.0 }, 5);
         edit::emitters(&mut j).push(super::template(&format!(
             r##"{{"name": "coals", "bursts": [{{"time": 0.12, "count": 7}}], "lifetime": [1.8, 3.4], "shape": {{"kind": "disc", "radius": 0.55}}, "speed": 0,
               "size": [[0, 0.45], [1, 0.3]], "size_random": [0.6, 1.4], "color": {glow}, "alpha": [[0, 0], [0.12, 0.85], [0.5, 0.5], [1, 0]],

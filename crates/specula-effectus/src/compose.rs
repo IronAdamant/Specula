@@ -14,12 +14,24 @@ pub struct Ctx<'a> {
     pub args: &'a Args,
     /// `(role, #rrggbb)`, in the entry's order.
     pub roles: Vec<(&'static str, String)>,
+    /// The entry's roles with their own colours (what [`Ctx::own`] reads).
+    pub defaults: &'static [crate::table::Role],
 }
 
 impl Ctx<'_> {
     /// A role's colour as `#rrggbb`.
     pub fn role(&self, name: &str) -> &str {
         self.roles.iter().find(|r| r.0 == name).map_or("#ffffff", |r| r.1.as_str())
+    }
+
+    /// A role's own colour (the library's, whatever was given), for [`crate::heat::curve_of`].
+    pub fn own(&self, name: &str) -> &'static str {
+        self.defaults.iter().find(|r| r.name == name).map_or("#ffffff", |r| r.default)
+    }
+
+    /// A role as a stop of [`crate::heat::curve_of`]: `(θ, its colour, its own colour)`.
+    pub fn stop(&self, theta: f32, name: &str) -> (f32, &str, &'static str) {
+        (theta, self.role(name), self.own(name))
     }
 }
 
@@ -297,81 +309,150 @@ pub fn compose_unrepaired(found: &Found, args: &Args, palette: Option<&Palette>)
     compose_with(found, args, palette, crate::table::gore_parts(found.entry.name), false)
 }
 
-fn compose_with(found: &Found, args: &Args, palette: Option<&Palette>, parts: &[&str], repair: bool) -> Result<Composite, ComposeError> {
-    let entry = found.entry;
-    // Colours: given in the call, else the project's palette, else the entry's own.
-    let roles: Vec<(&'static str, String)> = entry
-        .roles
-        .iter()
-        .map(|r| {
-            let given = args.given(r.name).then(|| args.get(r.name)).flatten();
-            let c = match given {
-                Some(Value::Colour(c)) => Some(c),
-                _ => palette.and_then(|p| p.role(entry.family, r.name)),
-            };
-            let default = hex(r.default).expect("a role's default is #rrggbb");
-            (r.name, match c {
-                Some(c) if c != default => hex_of(c),
-                _ => r.default.to_owned(),
+/// Where one composition's colours come from: each role's (the call's, else the project's
+/// palette's, else the entry's own) and the gore setting (where the entry has gore parts).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Colours {
+    pub(crate) roles: Vec<(&'static str, String)>,
+    pub(crate) gore: Gore,
+}
+
+impl Colours {
+    pub(crate) fn of(found: &Found, args: &Args, palette: Option<&Palette>, parts: &[&str]) -> Colours {
+        let entry = found.entry;
+        let roles = entry
+            .roles
+            .iter()
+            .map(|r| {
+                let given = args.given(r.name).then(|| args.get(r.name)).flatten();
+                let c = match given {
+                    Some(Value::Colour(c)) => Some(c),
+                    _ => palette.and_then(|p| p.role(entry.family, r.name)),
+                };
+                let default = hex(r.default).expect("a role's default is #rrggbb");
+                // A colour given equal to the default is the default, drawn as the default is.
+                (r.name, match c {
+                    Some(c) if c != default => hex_of(c),
+                    _ => r.default.to_owned(),
+                })
             })
-        })
-        .collect();
-    let ctx = Ctx { args, roles };
+            .collect();
+        let gore = if parts.is_empty() { Gore::Unset } else { palette.map_or(Gore::Unset, |p| p.gore) };
+        Colours { roles, gore }
+    }
+
+    /// The library's own: every role at the entry's colour, and gore recoloured drawn as on.
+    pub(crate) fn own(&self, found: &Found) -> Colours {
+        Colours {
+            roles: found.entry.roles.iter().map(|r| (r.name, r.default.to_owned())).collect(),
+            gore: match self.gore {
+                Gore::Recoloured(_) => Gore::On,
+                g => g,
+            },
+        }
+    }
+
+    /// What is not the library's own, by name (`gore` for the gore setting's colour), with its colour.
+    pub(crate) fn given(&self, own: &Colours) -> Vec<(&'static str, String)> {
+        let mut out: Vec<(&'static str, String)> = self.roles.iter().zip(&own.roles).filter(|(a, b)| a.1 != b.1).map(|(a, _)| a.clone()).collect();
+        if let (Gore::Recoloured(c), false) = (self.gore, self.gore == own.gore) {
+            out.push(("gore", hex_of(c)));
+        }
+        out
+    }
+
+    /// These colours with the ones `which` names put back to the library's own.
+    pub(crate) fn reset(&self, own: &Colours, which: &[&str]) -> Colours {
+        Colours {
+            roles: self.roles.iter().zip(&own.roles).map(|(a, b)| if which.contains(&a.0) { b.clone() } else { a.clone() }).collect(),
+            gore: if which.contains(&"gore") { own.gore } else { self.gore },
+        }
+    }
+}
+
+/// An entry made at some colours and edited by the common arguments, before any hold.
+pub(crate) struct Built {
+    pub(crate) json: Json,
+    made: Made,
+    notes: Notes,
+    gore_edit: edit::GoreEdit,
+}
+
+/// The entry made at `colours`, its colours written in, and the common arguments applied.
+pub(crate) fn build(found: &Found, args: &Args, parts: &[&str], colours: &Colours) -> Built {
+    let entry = found.entry;
+    let ctx = Ctx { args, roles: colours.roles.clone(), defaults: entry.roles };
     let mut made = (entry.make)(&ctx);
-    let mut notes = std::mem::take(&mut made.notes);
-    let mut json = made.effect;
+    let notes = std::mem::take(&mut made.notes);
+    let json = std::mem::replace(&mut made.effect, Json::Null);
+    let mut b = Built { json, made, notes, gore_edit: edit::GoreEdit::default() };
     for r in entry.roles {
         let to = ctx.role(r.name);
         if to != r.default {
-            edit::recolour(&mut json, r.default, to);
+            edit::recolour(&mut b.json, r.default, to);
         }
     }
     let size = args.changed("size");
     if let Some(s) = size {
-        edit::froude(&mut json, s, &mut notes);
+        edit::froude(&mut b.json, s, &mut b.notes);
         if s > 1.0 {
-            thin_clouds(&mut json, s);
+            thin_clouds(&mut b.json, s);
         }
     }
     if let Some(k) = args.changed("intensity") {
-        edit::intensity(&mut json, k, &mut notes);
+        edit::intensity(&mut b.json, k, &mut b.notes);
     }
     if entry.parts.light && !args.flag("light") {
-        edit::remove(&mut json, "light");
+        edit::remove(&mut b.json, "light");
     }
     if entry.kind == Kind::Loop {
         if let Some(d) = args.opt("duration") {
-            edit::duration(&mut json, d);
+            edit::duration(&mut b.json, d);
         }
     }
     if args.flag("plane") {
-        edit::plane(&mut json);
-        notes.add("2D variant: no soft edges and ground discs become lines; particles still move along Z until stage 3 (E7), and a decal is drawn only in 3D");
+        edit::plane(&mut b.json);
+        b.notes.add("2D variant: no soft edges and ground discs become lines; particles still move along Z until stage 3 (E7), and a decal is drawn only in 3D");
     }
     // Blood and gore as the project chose (unset: left out, and the answer says so).
-    let gore = palette.map_or(Gore::Unset, |p| p.gore);
-    let mut gore_unset = false;
-    let mut gore_edit = edit::GoreEdit::default();
     if !parts.is_empty() {
-        gore_edit = edit::gore(&mut json, parts, gore);
-        gore_unset = gore == Gore::Unset;
-        if gore_unset {
-            notes.add(GORE_UNSET);
+        b.gore_edit = edit::gore(&mut b.json, parts, colours.gore);
+        if colours.gore == Gore::Unset {
+            b.notes.add(GORE_UNSET);
         }
     }
-    // Saturated red over a large area is a red flash by itself. The library's own colours are
-    // held at its edge (the entry's author keeps the rule by construction, so a default never
-    // says anything); a colour given by the caller, the project's palette or its gore setting is
-    // drawn as given, never moved: if it then breaks the rule, the composition says so with the
-    // measured figure and the caller's check refuses it ([`RED_GIVEN`]).
-    let own_colours = ctx.roles.iter().zip(entry.roles).all(|(c, r)| c.1 == r.default) && (parts.is_empty() || !matches!(gore, Gore::Recoloured(_)));
-    let given = if own_colours { Vec::new() } else { given_colours(&ctx, found, &json) };
-    hold_reds(&mut json, &given)?;
+    b
+}
+
+/// [`build`], then held out of the flash rule's saturated red **stop by stop**: a colour stop the
+/// library made is held exactly as it is with no colour given (the same composition at the
+/// library's own colours is held, and each of its stops that the given colours did not reach is
+/// taken from it); a stop a given colour reached (the call's, the palette's or the gore
+/// setting's, or one the entry made from it) is drawn as given, bit for bit.
+pub(crate) fn held(found: &Found, args: &Args, parts: &[&str], colours: &Colours) -> Result<Built, ComposeError> {
+    let mut b = build(found, args, parts, colours);
+    let own = colours.own(found);
+    if *colours == own {
+        hold_reds(&mut b.json)?;
+    } else {
+        let o = build(found, args, parts, &own);
+        hold_own_stops(&mut b.json, &o.json)?;
+    }
+    Ok(b)
+}
+
+fn compose_with(found: &Found, args: &Args, palette: Option<&Palette>, parts: &[&str], repair: bool) -> Result<Composite, ComposeError> {
+    let entry = found.entry;
+    let colours = Colours::of(found, args, palette, parts);
+    let Built { json, made, mut notes, gore_edit } = held(found, args, parts, &colours)?;
+    let gore = palette.map_or(Gore::Unset, |p| p.gore);
+    let gore_unset = !parts.is_empty() && gore == Gore::Unset;
     let effect = if repair {
-        parse_within_flash_rule(json, &given, &mut notes)?
+        within_rule(found, args, parts, &colours, json, &mut notes)?
     } else {
         parse_unrepaired(&json)?
     };
+    let size = args.changed("size");
     let scale = size.unwrap_or(1.0);
     let decal = made.decal.map(|mut d| {
         if scale != 1.0 {
@@ -444,72 +525,95 @@ fn thin_clouds(json: &mut Json, s: f64) {
 }
 
 /// What a composition says when a colour it was given (by the caller, the project's palette or
-/// its gore setting) is saturated red on a part large enough to flash by itself: the colour is
-/// drawn as given and not moved, and the measured figure follows. `vfx_check`, `effectus_get`
-/// and an agent's own spawn refuse such an effect with that figure.
+/// its gore setting) makes it flash as saturated red: the colour is drawn as given and not moved.
+/// Said **only when the flash goes away with that colour put back to the library's own** (or,
+/// where no one colour does it, with all of them); the note then names the role and its colour
+/// (`given: flame #ff0000`) and gives Scintilla's measured figure. `vfx_check`, `effectus_get`
+/// and an agent's own spawn or set refuse such an effect with that figure. A flash that does not
+/// go away so is the library's own fault, and a test holds there are none over the drawn sets.
 pub const RED_GIVEN: &str = "a colour given is drawn as given and flashes as saturated red on a large part (WCAG 2.3.1, more than 3 a second); it is not moved: the check refuses it; a darker or less saturated red, or a smaller effect, keeps the rule";
-
-/// Which emitters (by name) carry a colour that is not the library's own: with every role at
-/// the entry's default, none; else each emitter whose `color` differs from the one the entry
-/// makes at its default colours with the same numbers (a caller's, a palette's or the gore
-/// setting's colour, or a gradient made from one).
-fn given_colours(ctx: &Ctx, found: &Found, json: &Json) -> Vec<String> {
-    let entry = found.entry;
-    let mut json = json.clone();
-    let list = edit::emitters(&mut json);
-    let own_ctx = Ctx { args: ctx.args, roles: entry.roles.iter().map(|r| (r.name, r.default.to_owned())).collect() };
-    let own = (entry.make)(&own_ctx).effect;
-    differing(list, &own)
-}
-
-/// The names of `list`'s emitters whose `color` is not the same-named emitter's in `own`.
-fn differing(list: &[Json], own: &Json) -> Vec<String> {
-    let mut own = own.clone();
-    let theirs = edit::emitters(&mut own);
-    list.iter()
-        .filter(|e| {
-            let o = theirs.iter().find(|o| edit::name(o) == edit::name(e));
-            o.is_none_or(|o| o.get("color").map(Json::to_string) != e.get("color").map(Json::to_string))
-        })
-        .map(|e| edit::name(e).to_owned())
-        .collect()
-}
+/// As [`RED_GIVEN`], for a flash of brightness (not of red) that the given colour makes.
+pub const FLASH_GIVEN: &str = "a colour given is drawn as given and makes the effect flash (WCAG 2.3.1, more than 3 a second); it is not moved: the check refuses it; a dimmer or steadier colour keeps the rule";
 
 /// Screen pixels per metre at the flash rule's reference view (3 m, 60°, 720 lines).
 fn flash_px_per_m() -> f32 {
     720.0 / (2.0 * 3.0 * specula_core::dmath::tan(30f32.to_radians()))
 }
 
-/// Holds out of saturated red ([`crate::heat::hold_red`]) every colour of every emitter whose
-/// particles together can cover the flash rule's significant area at its reference view
-/// (`peak × the largest particle's area`): a small emitter (sparks, embers) keeps its reds, which
-/// can never make a flash; nor does an emitter in `given` (a colour not the library's own, drawn as
-/// given). Returns how many colours changed.
-fn hold_reds(json: &mut Json, given: &[String]) -> Result<usize, ComposeError> {
-    let effect = parse_unrepaired(json)?;
-    let need = specula_scintilla::flash::significant_change();
+/// Whether an emitter's particles together can cover the flash rule's significant area at its
+/// reference view (`peak × the largest particle's area`): a small emitter (sparks, embers) keeps
+/// its reds, which can never make a flash.
+fn large(m: &specula_scintilla::effect::Emitter) -> bool {
     let px = flash_px_per_m();
+    let size = m.size.keys.iter().map(|k| k[1]).fold(0.0f32, f32::max) * m.size_random[1];
+    m.peak() * (size * px) * (size * px) >= specula_scintilla::flash::significant_change()
+}
+
+/// A gradient's keys (sRGB, as Scintilla read them) written back as JSON.
+fn keys_json(keys: &[(f32, [f32; 3])]) -> Json {
+    if keys.len() == 1 {
+        Json::from(hex_of(keys[0].1))
+    } else {
+        Json::arr(keys.iter().map(|(u, c)| Json::arr([Json::from(specula_core::dmath::round_f64(f64::from(*u) * 1000.0) / 1000.0), Json::from(hex_of(*c))])))
+    }
+}
+
+/// Holds out of saturated red ([`crate::heat::hold_gradient`]) every colour of every large
+/// emitter ([`large`]): the library's own colours, all of them. Returns how many gradients changed.
+pub(crate) fn hold_reds(json: &mut Json) -> Result<usize, ComposeError> {
+    let effect = parse_unrepaired(json)?;
     let mut changed = 0;
     for (m, e) in effect.emitters.iter().zip(edit::emitters(json).iter_mut()) {
-        if given.iter().any(|g| g == edit::name(e)) {
+        if !large(m) {
             continue;
         }
-        let size = m.size.keys.iter().map(|k| k[1]).fold(0.0f32, f32::max) * m.size_random[1];
-        let area = m.peak() * (size * px) * (size * px);
-        if area < need {
-            continue;
-        }
-        // The gradient's keys as Scintilla read them (sRGB), held, written back as `#rrggbb`.
         let mut keys: Vec<(f32, [f32; 3])> = m.color.keys.clone();
         if crate::heat::hold_gradient(&mut keys, m.emissive) {
             changed += 1;
-            let j = if keys.len() == 1 {
-                Json::from(hex_of(keys[0].1))
-            } else {
-                Json::arr(keys.iter().map(|(u, c)| Json::arr([Json::from(specula_core::dmath::round_f64(f64::from(*u) * 1000.0) / 1000.0), Json::from(hex_of(*c))])))
-            };
-            e.set("color", j);
+            e.set("color", keys_json(&keys));
         }
+    }
+    Ok(changed)
+}
+
+/// The hold stop by stop, where some colour was given: `json` is the composition at the given
+/// colours and `own` the same at the library's own, both before any hold. Each emitter's own
+/// gradient is held as [`hold_reds`] holds it; a stop of it that is the same in `json` (no given
+/// colour reached it) is taken held, and a stop that differs is `json`'s, as given; a key the hold
+/// put between two stops is kept only between two of the library's. An emitter with no own
+/// counterpart (by name) or whose keys lie elsewhere is drawn as given.
+fn hold_own_stops(json: &mut Json, own: &Json) -> Result<usize, ComposeError> {
+    let (theirs, ours) = (parse_unrepaired(json)?, parse_unrepaired(own)?);
+    let mut changed = 0;
+    for (k, (m, e)) in theirs.emitters.iter().zip(edit::emitters(json).iter_mut()).enumerate() {
+        let o = match m.name.is_empty() {
+            true => ours.emitters.get(k),
+            false => ours.emitters.iter().find(|o| o.name == m.name),
+        };
+        let Some(o) = o else { continue };
+        let (gk, ok) = (&m.color.keys, &o.color.keys);
+        if !large(o) || gk.len() != ok.len() || gk.iter().zip(ok).any(|(a, b)| a.0 != b.0) {
+            continue;
+        }
+        let mut keys = ok.clone();
+        let (moved, origin) = crate::heat::hold_gradient_traced(&mut keys, o.emissive);
+        if !moved {
+            continue;
+        }
+        let library = |i: usize| gk[i].1 == ok[i].1;
+        let mut merged = Vec::with_capacity(keys.len());
+        for (key, from) in keys.iter().zip(&origin) {
+            match *from {
+                crate::heat::Origin::Key(i) => merged.push(if library(i) { *key } else { gk[i] }),
+                crate::heat::Origin::Between(i) => {
+                    if library(i) && library(i + 1) {
+                        merged.push(*key);
+                    }
+                }
+            }
+        }
+        changed += 1;
+        e.set("color", keys_json(&merged));
     }
     Ok(changed)
 }
@@ -517,7 +621,7 @@ fn hold_reds(json: &mut Json, given: &[String]) -> Result<usize, ComposeError> {
 /// The effect as written, with no flash refusal (Scintilla keeps its own unchecked parse to
 /// itself): parsed with every particle a speck and the light dark, so the refusal cannot
 /// trigger, then given back each emitter's size and the light's intensity. For measuring only.
-fn parse_unrepaired(json: &Json) -> Result<Effect, ComposeError> {
+pub(crate) fn parse_unrepaired(json: &Json) -> Result<Effect, ComposeError> {
     let err = |e: specula_scintilla::error::VfxError| ComposeError { code: e.code.to_owned(), field: e.field.clone(), message: e.message };
     let mut quiet = json.clone();
     let mut sizes = Vec::new();
@@ -547,17 +651,45 @@ fn parse_unrepaired(json: &Json) -> Result<Effect, ComposeError> {
 /// Steps a composition takes against flashing before it gives up.
 pub const FLASH_STEPS: usize = 16;
 
-/// Parses the composed effect; where Scintilla refuses it for flashing more than three times a
-/// second (WCAG 2.3.1), the entry is built to the rule instead of refused, a step at a time on
-/// what the refusal names: the particles fade in rather than appear at once; saturated red is
-/// moved towards grey (red flashes) or the particles and light are dimmed (brightening and
-/// darkening); a longer fade; and last, a part that still flashes is left out. The composite
-/// says what was done. No numbers an agent can give make an entry that flashes
-/// (docs/design/EFFECTUS.md, "Budgets and safety"). **A colour given is never moved:** where
-/// the red that flashes is on an emitter in `given` (its colour the caller's, the palette's or
-/// the gore setting's), nothing is greyed: the effect comes back as composed, the note
-/// [`RED_GIVEN`] says so with Scintilla's measured figure, and the caller's check refuses it.
-pub(crate) fn parse_within_flash_rule(mut json: Json, given: &[String], notes: &mut Notes) -> Result<Effect, ComposeError> {
+/// Parses the held composition. Where Scintilla refuses it for flashing more than three times a
+/// second (WCAG 2.3.1), **whose fault it is is tested, not assumed:** the given colours are put
+/// back to the library's own one at a time (then all together); if the flash goes away so, the
+/// colour is the caller's (the call's, the palette's or the gore setting's): it is drawn as given,
+/// the note [`RED_GIVEN`] (or [`FLASH_GIVEN`]) names it with Scintilla's measured figure, and the
+/// caller's check refuses the effect. Otherwise the flash is the library's own and
+/// [`parse_within_flash_rule`] mends it (a fault of the entry: a test holds there is none).
+fn within_rule(found: &Found, args: &Args, parts: &[&str], colours: &Colours, json: Json, notes: &mut Notes) -> Result<Effect, ComposeError> {
+    let refused = match Effect::parse(&json) {
+        Ok(e) => return Ok(e),
+        Err(e) if e.code == "photosensitive" => e,
+        Err(e) => return Err(ComposeError { code: e.code.to_owned(), field: e.field.clone(), message: e.message }),
+    };
+    let own = colours.own(found);
+    let given = colours.given(&own);
+    let cures = |which: &[&str]| held(found, args, parts, &colours.reset(&own, which)).is_ok_and(|b| Effect::parse(&b.json).is_ok());
+    let names: Vec<&str> = given.iter().map(|g| g.0).collect();
+    let blamed: Vec<&(&str, String)> = match given.iter().find(|g| cures(&[g.0])) {
+        Some(g) => vec![g],
+        None if given.len() > 1 && cures(&names) => given.iter().collect(),
+        None => Vec::new(),
+    };
+    if !blamed.is_empty() {
+        let what = if refused.message.starts_with("red") { RED_GIVEN } else { FLASH_GIVEN };
+        let named: Vec<String> = blamed.iter().map(|(r, c)| format!("{r} {c}")).collect();
+        notes.add(format!("{what} (given: {}; {}: {})", named.join(", "), refused.field, refused.message));
+        return parse_unrepaired(&json);
+    }
+    parse_within_flash_rule(json, notes)
+}
+
+/// The library's own flash, mended: the entry is built to the rule instead of refused, a step at
+/// a time on what the refusal names: the particles fade in rather than appear at once; saturated
+/// red is moved towards grey (red flashes) or the particles and light are dimmed (brightening and
+/// darkening); a longer fade; and last, a part that still flashes is left out. The composite says
+/// what was done. No numbers an agent can give make an entry that flashes
+/// (docs/design/EFFECTUS.md, "Budgets and safety"); an entry keeps the rule by its own formula, so
+/// a test holds this is never reached over the drawn sets.
+pub(crate) fn parse_within_flash_rule(mut json: Json, notes: &mut Notes) -> Result<Effect, ComposeError> {
     let mut done: Vec<&str> = Vec::new();
     for step in 0..=FLASH_STEPS {
         match Effect::parse(&json) {
@@ -570,18 +702,6 @@ pub(crate) fn parse_within_flash_rule(mut json: Json, given: &[String], notes: &
             }
             Err(e) if e.code == "photosensitive" && step < FLASH_STEPS => {
                 let red = e.message.starts_with("red");
-                let on_given = match edit::named_of(&e.field) {
-                    Some(i) => edit::emitters(&mut json).get(i).is_some_and(|m| given.iter().any(|g| g == edit::name(m))),
-                    None => !given.is_empty(),
-                };
-                if red && on_given {
-                    if !done.is_empty() {
-                        done.dedup();
-                        notes.add(format!("{} to stay within 3 flashes a second", done.join(", then ")));
-                    }
-                    notes.add(format!("{RED_GIVEN} ({}: {})", e.field, e.message));
-                    return parse_unrepaired(&json);
-                }
                 match step {
                     0 => {
                         edit::soften(&mut json, &e.field, 0.15);
@@ -615,9 +735,9 @@ pub(crate) fn parse_within_flash_rule(mut json: Json, given: &[String], notes: &
 pub struct Cost {
     /// Most particles alive at once (`Effect::peak`).
     pub particles: f32,
-    /// CPU work at that peak (`work_per_particle` Ã— each emitter's peak).
+    /// CPU work at that peak (`work_per_particle` × each emitter's peak).
     pub work: f32,
-    /// Screens of particle pixels at `vfx_check`'s reference view (8 m away, 1280 Ã— 720, 50Â°),
+    /// Screens of particle pixels at `vfx_check`'s reference view (8 m away, 1280 × 720, 50°),
     /// as its `overdraw` counts them: what the frame's fill cap is held against.
     pub fill: f32,
     /// The same at a view that frames the effect whole ([`Cost::view_m`] away): what a large
