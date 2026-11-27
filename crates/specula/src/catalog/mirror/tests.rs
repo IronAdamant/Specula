@@ -22,7 +22,7 @@ fn files_keep_their_order_and_a_lent_copy_never_changes() {
     for _ in 0..5000 {
         let n = next(&mut seed) % 3000;
         let path = format!("assets/models/m{n:04}.json");
-        if next(&mut seed) % 4 == 0 {
+        if next(&mut seed).is_multiple_of(4) {
             assert_eq!(f.remove(&path).is_some(), want.remove(&path).is_some(), "{path}");
         } else {
             let hash = next(&mut seed);

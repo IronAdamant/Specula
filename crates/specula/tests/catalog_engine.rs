@@ -151,7 +151,7 @@ fn a_projects_nested_recipes_and_what_the_store_cannot_hold_through_the_engine()
     assert!(orientation.contains("Its assets: 5 recipes"), "{orientation}");
     let missing = 2 + usize::from(not_text);
     assert!(orientation.contains(&format!("Not in the store: {missing} recipes")), "{orientation}");
-    for voiced in [orientation.as_str(), &e.ok("tools_catalog", "{}").get("orientation").and_then(Json::as_str).unwrap().to_owned()] {
+    for voiced in [orientation.as_str(), e.ok("tools_catalog", "{}").get("orientation").and_then(Json::as_str).unwrap()] {
         assert!(!voiced.contains(HOSTILE) && !voiced.contains("project_delete"), "the project's words in the engine's voice: {voiced}");
     }
     let info = e.ok("engine_info", "{}");
