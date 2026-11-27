@@ -320,19 +320,19 @@ the asset files were the same, bytes and times, after a run.
 
 ## What was measured
 
-Nothing was measured with the comparison's harness (the owner ended the paid measuring on
-2026-11-24). By hand, release build, on a laptop that was compiling other lanes at the time
-(2026-11-25):
+By hand, release build, headless with the validation layer on, on the development laptop while
+other lanes compiled (2026-11-27; the third round of this lane). Earlier rounds' figures are in
+the git history of this page.
 
-- A project at the store's limit (4,001 files, 4,000 recipes in `assets/models`, about 9 MB):
-  a handshake 0.03 s (three in a row), `agent_hello` 0.03 s, the first `project_catalog {}`
-  0.05 s (2.8 KB), a page of 50 rows 0.09 s. Before (the walk, debug build, the review's
-  project of 7,438 files): 8 to 10 s a handshake, 22.9 s a catalogue.
-- The engine thread's refresh at 4,096 entries: 0.22 ms at best and 0.54 ms on average in a
-  loop of 200; in the running engine, while another session rewrote recipes thirty times, the
-  zone `orient_refresh` had a median of 0.26 ms a refresh (one of thirty was 28 ms, on a
-  machine busy with other builds). So it stays on the engine thread: it reads only memory,
-  once a change, and a frame does not notice a quarter of a millisecond.
-- The engine's own start on the review's project (7,462 files on disk, most in folders below
-  `models` that the store does not mirror) took 25 to 30 s before its first answer from the
-  engine thread, with this change and without it: the start, not the orientation.
+- **The catalogue on the engine thread** (`perf_zones`, `frame/requests`, over 31 calls of
+  `project_catalog {kind: "recipes", limit: 1}` paging on): 0.09 ms mean, 0.19 ms the most, with
+  4,070 recipes on disk; 0.08 ms mean, 0.10 ms the most, with 10,000 on disk (4,096 in the store,
+  5,904 counted past its limits). Before (review 2): 1.8 ms mean at 4,079 files, 13.7 ms the most
+  and six `engine.stall` at 10,009.
+- **The refresh while a file changes**: thirty `project_patch` calls on a full store; the zone
+  `orient_refresh` 0.009 ms mean, 0.195 ms the most (it looks at the one path that changed).
+- **What the store holds**: with 10,000 and with 19,990 recipes on disk, 4,096 in the store and
+  the rest said ("Not in the store: 15894 recipes, 1 styles (15895 past the store's limits)").
+- The engine's start is not this page's: the GPU stage with the validation layer takes 20 to
+  40 s with or without a project (the review measured it); a mount of a folder far past the
+  store's limits reads only what the store has room for.

@@ -679,7 +679,9 @@ impl Engine {
 
     /// Mounts `mount` and imports its files (one journal entry by `disk`); returns how many changed.
     fn project_mount_folder(&mut self, mount: Mount) -> usize {
-        let found = self.project.mount(mount);
+        // (The store's room for the project's files: past it a mount reads nothing more.)
+        let held = self.world.files().keys().filter(|p| !project::is_taste_state(&project::journal_path(p))).count();
+        let found = self.project.mount(mount, project::MAX_FILES.saturating_sub(held));
         let events = found.into_iter().map(|(path, kind, text, stamp)| Event::Changed { path, kind, text, stamp }).collect();
         self.project_import(events).len()
     }
@@ -823,7 +825,11 @@ impl Engine {
     pub(crate) fn orient_refresh(&mut self) {
         let _zone = specula_core::profile::zone("orient_refresh");
         let rev = self.world.files_revision();
-        self.catalog_mirror.update(self.world.files(), rev, self.swarm.journal());
+        if let crate::catalog::mirror::Update::Whole(entries) = self.catalog_mirror.update(self.world.files(), rev, self.swarm.journal()) {
+            // (Said: the one case that looks at every entry of the store, after a change the
+            // journal does not hold, such as a world loaded, or the first look.)
+            specula_core::trace_event!(&crate::trace_sink::ENGINE, Info, "orient.mirror_whole", entries = entries as u64);
+        }
         let (mounts, open) = self.project.mount_shape();
         let key = (rev, mounts, self.project.unlisted_rev, open);
         if self.orient_seen == Some(key) {
@@ -897,7 +903,7 @@ impl Engine {
                             self.project.note_conflict(&path, format!("changed on disk but not mirrored: {}", e.message));
                         }
                         let why = if e.code == "too_large" { project::Unmirrored::Unreadable } else { project::Unmirrored::PastLimit };
-                        self.project.refuse(&path, kind, why);
+                        self.project.refuse(&path, kind, why, Some((stamp.len, stamp.mtime)));
                         continue;
                     }
                     self.project.admitted(&path);

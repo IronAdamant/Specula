@@ -882,7 +882,7 @@ pub enum Event {
     Unlisted { mount: String, tally: Tally, truncated: bool },
     /// A file new on disk, of a listed kind, whose bytes cannot be mirrored: counted by
     /// [`Disk::drain`] until it is removed or mirrored.
-    Unmirrored { path: String, kind: FileKind },
+    Unmirrored { path: String, kind: FileKind, len: u64, mtime: Option<SystemTime> },
 }
 
 impl Event {
@@ -890,6 +890,15 @@ impl Event {
         match self {
             Event::Changed { path, .. } | Event::Removed { path } | Event::Unreadable { path, .. } | Event::Unmirrored { path, .. } => path,
             Event::Unlisted { mount, .. } => mount,
+        }
+    }
+}
+
+fn tally_less(t: &mut Tally, key: (&'static str, Unmirrored)) {
+    if let Some(n) = t.get_mut(&key) {
+        *n -= 1;
+        if *n == 0 {
+            t.remove(&key);
         }
     }
 }
@@ -908,6 +917,10 @@ struct Shared {
     stop: AtomicBool,
     /// Where binary files' bytes live (see [`crate::blobs`]).
     content: std::sync::OnceLock<Arc<crate::blobs::ContentStore>>,
+    /// Files the engine found and did not take in, with their size and time then: the watcher
+    /// reports one again only when it changed on disk (thousands past the store's limits would
+    /// otherwise come back as one import of thousands at its first walk).
+    refused: Mutex<BTreeMap<String, (u64, Option<SystemTime>)>>,
 }
 
 /// A disk change the engine found while writing (someone wrote the same file at the same time),
@@ -1116,6 +1129,8 @@ pub struct Disk {
     pub refused: BTreeMap<String, (&'static str, Unmirrored)>,
     /// Moves whenever [`Disk::unlisted`] or [`Disk::refused`] does.
     pub unlisted_rev: u64,
+    /// [`Disk::refused`] counted by label and why, kept as it moves.
+    refused_tally: Tally,
 }
 
 impl Drop for Disk {
@@ -1148,17 +1163,29 @@ impl Disk {
     }
 
     /// Adds a mount and reads its files: `(project path, kind, text, stamp)` for the caller to
-    /// import (and then [`Disk::stamp`]). Starts the watcher with the first mount.
-    pub fn mount(&mut self, mount: Mount) -> Vec<(String, FileKind, Arc<str>, Stamp)> {
+    /// import (and then [`Disk::stamp`]). Starts the watcher with the first mount. `room`: how
+    /// many more files of the project (taste state apart) the store has room for: past it a file
+    /// is not read, only counted as past the store's limits (the import refuses it anyway).
+    pub fn mount(&mut self, mount: Mount, room: usize) -> Vec<(String, FileKind, Arc<str>, Stamp)> {
         let found = scan(&mount);
         let mut skipped = found.skipped;
         let mut files = Vec::new();
         let content = self.content().cloned();
+        let mut left = room;
         for (rel, kind) in found.files {
-            match read_entry(&mount.disk_path(&rel), kind, content.as_deref()) {
-                Ok((text, stamp)) => files.push((mount.path_of(&rel), kind, text, stamp)),
+            let path = mount.path_of(&rel);
+            let disk = mount.disk_path(&rel);
+            if !is_taste_state(&journal_path(&path)) {
+                if left == 0 {
+                    self.refuse(&path, kind, Unmirrored::PastLimit, stat(&disk));
+                    continue;
+                }
+                left -= 1;
+            }
+            match read_entry(&disk, kind, content.as_deref()) {
+                Ok((text, stamp)) => files.push((path, kind, text, stamp)),
                 Err(e) => {
-                    self.refuse(&mount.path_of(&rel), kind, Unmirrored::Unreadable);
+                    self.refuse(&path, kind, Unmirrored::Unreadable, stat(&disk));
                     skipped.push((rel, e));
                 }
             }
@@ -1238,7 +1265,7 @@ impl Disk {
                         self.unlisted_rev += 1;
                     }
                 }
-                Event::Unmirrored { path, kind } => self.refuse(&path, kind, Unmirrored::Unreadable),
+                Event::Unmirrored { path, kind, len, mtime } => self.refuse(&path, kind, Unmirrored::Unreadable, Some((len, mtime))),
                 other => out.push(other),
             }
         }
@@ -1246,36 +1273,43 @@ impl Disk {
     }
 
     /// `path` (of `kind`) was found on disk and not taken into the store, for `why`: counted by
-    /// its label until it is mirrored or removed ([`Disk::admitted`]).
-    pub fn refuse(&mut self, path: &str, kind: FileKind, why: Unmirrored) {
+    /// its label until it is mirrored or removed ([`Disk::admitted`]). `meta`: its size and time
+    /// as found, so the watcher reports it again only once it changes on disk.
+    pub fn refuse(&mut self, path: &str, kind: FileKind, why: Unmirrored, meta: Option<(u64, Option<SystemTime>)>) {
+        if let Some(m) = meta {
+            self.shared.refused.lock().unwrap_or_else(|p| p.into_inner()).insert(path.to_owned(), m);
+        }
         let Some(label) = crate::orient::kind_label(path, kind) else { return };
-        if self.refused.get(path) == Some(&(label, why)) || (self.refused.len() >= MAX_REFUSED && !self.refused.contains_key(path)) {
+        let was = self.refused.get(path).copied();
+        if was == Some((label, why)) || (self.refused.len() >= MAX_REFUSED && was.is_none()) {
             return;
         }
+        if let Some(old) = was {
+            tally_less(&mut self.refused_tally, old);
+        }
         self.refused.insert(path.to_owned(), (label, why));
+        *self.refused_tally.entry((label, why)).or_default() += 1;
         self.unlisted_rev += 1;
     }
 
     /// `path` is in the store now, or gone from the disk: no longer counted as refused.
     pub fn admitted(&mut self, path: &str) {
-        if self.refused.remove(path).is_some() {
+        self.shared.refused.lock().unwrap_or_else(|p| p.into_inner()).remove(path);
+        if let Some(old) = self.refused.remove(path) {
+            tally_less(&mut self.refused_tally, old);
             self.unlisted_rev += 1;
         }
     }
 
     /// Every file of a listed kind the store does not hold, by label and why: what each mount's
-    /// last walk counted and what was refused one by one. A few dozen entries out whatever the
-    /// project holds; it walks [`Disk::refused`] (at most [`MAX_REFUSED`]), so it is made only
-    /// when [`Disk::unlisted_rev`] moves.
+    /// last walk counted and what was refused one by one (counted as they come and go). A few
+    /// dozen entries, whatever the project holds.
     pub fn unlisted_tally(&self) -> Tally {
-        let mut t: Tally = BTreeMap::new();
+        let mut t: Tally = self.refused_tally.clone();
         for m in self.unlisted.values() {
             for (k, n) in m {
                 *t.entry(*k).or_default() += n;
             }
-        }
-        for (label, why) in self.refused.values() {
-            *t.entry((label, *why)).or_default() += 1;
         }
         t
     }
@@ -1443,6 +1477,7 @@ fn watch(shared: &Shared, tx: &Sender<Event>) {
         }
         let mounts = shared.mounts.lock().unwrap_or_else(|p| p.into_inner()).clone();
         let stamps = shared.stamps.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        let refused = shared.refused.lock().unwrap_or_else(|p| p.into_inner()).clone();
         let mut seen: BTreeSet<String> = BTreeSet::new();
         let mut check = |path: String, kind: FileKind, disk: PathBuf, stamp: Option<Stamp>| -> bool {
             let meta = stat(&disk);
@@ -1453,7 +1488,7 @@ fn watch(shared: &Shared, tx: &Sender<Event>) {
                         return tx.send(Event::Removed { path }).is_ok();
                     }
                 }
-                (Some(m), s) if s.is_none_or(|s| !s.same_file(m)) && sent.get(&path) != Some(&m) => {
+                (Some(m), s) if s.is_none_or(|s| !s.same_file(m)) && sent.get(&path) != Some(&m) && (s.is_some() || refused.get(&path) != Some(&m)) => {
                     sent.insert(path.clone(), m);
                     match read_entry(&disk, kind, shared.content.get().map(|c| &**c)) {
                         // Same text as synced still goes in: the engine stamps the new time, and a
@@ -1461,7 +1496,7 @@ fn watch(shared: &Shared, tx: &Sender<Event>) {
                         Ok((text, st)) => return tx.send(Event::Changed { path, kind, text, stamp: st }).is_ok(),
                         // Mirrored files that turn unreadable are held; new ones are counted.
                         Err(why) if s.is_some() => return tx.send(Event::Unreadable { path, len: m.0, mtime: m.1, why }).is_ok(),
-                        Err(_) => return tx.send(Event::Unmirrored { path, kind }).is_ok(),
+                        Err(_) => return tx.send(Event::Unmirrored { path, kind, len: m.0, mtime: m.1 }).is_ok(),
                     }
                 }
                 _ => {}
@@ -1510,7 +1545,8 @@ fn watch(shared: &Shared, tx: &Sender<Event>) {
                 }
             }
             if whole {
-                let gone: Vec<String> = sent.iter().filter(|(p, m)| m.0 != u64::MAX && !stamps.contains_key(*p) && !found.contains(*p)).map(|(p, _)| p.clone()).collect();
+                let mut gone: Vec<String> = sent.iter().filter(|(p, m)| m.0 != u64::MAX && !stamps.contains_key(*p) && !found.contains(*p)).map(|(p, _)| p.clone()).collect();
+                gone.extend(refused.keys().filter(|p| !stamps.contains_key(*p) && !found.contains(*p) && !sent.contains_key(*p)).cloned());
                 for path in gone {
                     sent.remove(&path);
                     if tx.send(Event::Removed { path }).is_err() {
@@ -1658,7 +1694,7 @@ mod tests {
         }
         std::fs::write(root.join("recipes/big.json"), "x".repeat(MAX_FILE_BYTES + 1)).unwrap();
         let mut disk = Disk::default();
-        let files = disk.mount(Mount { name: ASSETS.into(), root: root.clone(), kind: MountKind::Assets });
+        let files = disk.mount(Mount { name: ASSETS.into(), root: root.clone(), kind: MountKind::Assets }, usize::MAX);
         let paths: Vec<&str> = files.iter().map(|f| f.0.as_str()).collect();
         assert_eq!(paths, ["assets/recipes/a.json", "assets/style.json", "assets/ui/hud.json", "assets/ui/theme.json"]);
         assert_eq!(disk.skipped[ASSETS].0.len(), 1, "the big recipe is listed as skipped");
@@ -1701,16 +1737,25 @@ mod tests {
         assert_eq!(s.unlisted, want);
         // The disk keeps them, and the files refused one by one beside them.
         let mut disk = Disk::default();
-        let found = disk.mount(m);
+        let found = disk.mount(m, usize::MAX);
         assert_eq!(found.len(), 3);
-        disk.refuse("assets/models/c.json", FileKind::Recipe, Unmirrored::PastLimit);
-        disk.refuse("assets/taste/x.json", FileKind::Taste, Unmirrored::PastLimit);
+        disk.refuse("assets/models/c.json", FileKind::Recipe, Unmirrored::PastLimit, None);
+        disk.refuse("assets/taste/x.json", FileKind::Taste, Unmirrored::PastLimit, None);
         let mut all = want.clone();
         all.insert(("recipes", Unmirrored::PastLimit), 1);
         assert_eq!(disk.unlisted_tally(), all, "taste state is not a listed kind");
         let rev = disk.unlisted_rev;
         disk.admitted("assets/models/c.json");
         assert!(disk.unlisted_rev > rev && disk.unlisted_tally() == want);
+        // A mount with room for one file reads one: the rest are counted past the store's limits,
+        // with their size and time, so the watcher does not report them again unchanged.
+        let mut small = Disk::default();
+        let found = small.mount(Mount { name: ASSETS.into(), root: root.clone(), kind: MountKind::Assets }, 1);
+        assert_eq!(found.len(), 1);
+        let mut past = want.clone();
+        past.insert(("recipes", Unmirrored::PastLimit), 2);
+        assert_eq!(small.unlisted_tally(), past);
+        assert_eq!(small.shared.refused.lock().unwrap().len(), 2);
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -1746,7 +1791,7 @@ mod tests {
         std::fs::write(root.join("sounds/gone.json"), "{\"g\": 1}").unwrap();
         let mut disk = Disk::default();
         let mut files = BTreeMap::new();
-        for (p, k, t, s) in disk.mount(Mount { name: ASSETS.into(), root: root.clone(), kind: MountKind::Assets }) {
+        for (p, k, t, s) in disk.mount(Mount { name: ASSETS.into(), root: root.clone(), kind: MountKind::Assets }, usize::MAX) {
             disk.stamp(&p, s);
             files.insert(p, ProjectFile::new(k, t, 1, Arc::from("disk")));
         }
@@ -1776,7 +1821,7 @@ mod tests {
         std::fs::write(root.join("sounds/s.json"), "{\"a\": 1}").unwrap();
         let mut disk = Disk::default();
         let mut files = BTreeMap::new();
-        for (p, k, t, s) in disk.mount(Mount { name: ASSETS.into(), root: root.clone(), kind: MountKind::Assets }) {
+        for (p, k, t, s) in disk.mount(Mount { name: ASSETS.into(), root: root.clone(), kind: MountKind::Assets }, usize::MAX) {
             disk.stamp(&p, s);
             files.insert(p, ProjectFile::new(k, t, 1, Arc::from("disk")));
         }
@@ -1838,7 +1883,7 @@ mod tests {
         // A delete through the link is refused like a write.
         std::fs::write(outside.join("t.json"), "{}").unwrap();
         let mut disk = Disk::default();
-        disk.mount(Mount { name: ASSETS.into(), root: root.clone(), kind: MountKind::Assets });
+        disk.mount(Mount { name: ASSETS.into(), root: root.clone(), kind: MountKind::Assets }, usize::MAX);
         std::fs::create_dir_all(outside.join("recipes")).unwrap();
         std::fs::write(outside.join("recipes/t.json"), "{}").unwrap();
         let (len, mtime) = stat(&outside.join("recipes/t.json")).unwrap();
@@ -1856,7 +1901,7 @@ mod tests {
         std::fs::create_dir_all(root.join("ui")).unwrap();
         std::fs::write(root.join("ui/hud.json"), "{\"a\": 1}").unwrap();
         let mut disk = Disk::default();
-        let found = disk.mount(Mount { name: ASSETS.into(), root: root.clone(), kind: MountKind::Assets });
+        let found = disk.mount(Mount { name: ASSETS.into(), root: root.clone(), kind: MountKind::Assets }, usize::MAX);
         let mut files = BTreeMap::new();
         for (p, k, t, s) in found {
             disk.stamp(&p, s);
