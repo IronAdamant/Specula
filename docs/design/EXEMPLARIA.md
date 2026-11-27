@@ -782,9 +782,10 @@ after the others, its name at the end of the `use {...}` line, its arm in the di
   modeller's texture graphs take no plane figure. A tree's recipe has the category `tree`.
 - **Three kinds** (`exemplaria/tree/`): `pedunculate_oak` (Q. robur, a dome), `silver_birch`
   (B. pendula, an ellipsoid, hanging twigs), `norway_spruce` (P. abies, a cone of whorls of five,
-  needle sprays). Heights and crown radii from Pretzsch et al. 2015 (S6 Tables 2 and 4: a 5%
-  quantile of height and a 95% of crown, both open-grown, so each tree is short and wide for
-  its trunk: the oak most), crown ratios from Westfall et al. 2019 (S24, northern US groups:
+  needle sprays). Heights and crown radii from Pretzsch et al. 2015 (S6 Tables 2 and 4). S6's height is a 5%
+  quantile, so a kind's height is the engine's own median from it (`own`: the curve times
+  exp(1.645 x 0.2) = 1.39, 0.2 an assumed spread of ln h; E1 has no median for these species,
+  a gap for the researcher); its crown is still S6's 95% quantile, open-grown and wide, crown ratios from Westfall et al. 2019 (S24, northern US groups:
   white oaks, yellow birch, spruce and fir), the spruce's branch angle from Budeanu et al. 2012
   (S11), divergence angles from Okabe 2015 and ABOP (S13, S2), the pipe exponent from ABOP and
   Eloy 2011 (S2, S5), leaf and needle lengths from Flora of North America (E2 §3). Branch counts,

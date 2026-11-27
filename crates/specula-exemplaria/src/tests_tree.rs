@@ -96,9 +96,32 @@ fn the_library_trees_build_whole_at_32_seeds_each_unlike_the_others() {
     assert_eq!(crate::draw::backstops::counts(), before, "no backstop acted");
 }
 
+/// A median from S6's 5% quantile of height: `exp(1.645 σ)`, σ = 0.2 the engine's own spread of
+/// `ln h` about the curve (each kind's note says so).
+const MEDIAN: f64 = 1.389_537_176_833_66;
+
+/// The trees are not squat: each kind's mean height at its mean trunk is a central estimate,
+/// inside what the derivation gives for a spread of `ln h` from 0.1 to 0.3 about S6's 5% curve
+/// (1.18 to 1.64 times it), and not the curve itself (research E1 caveat 3: the 5% quantile).
+#[test]
+fn each_kinds_height_is_a_median_not_the_five_percent_quantile() {
+    let z = 1.644_853_626_951_472_2;
+    for (name, a, alpha) in [("pedunculate_oak", -0.5239, 0.7163), ("silver_birch", 0.6952, 0.5490), ("norway_spruce", -0.1753, 0.9113)] {
+        let r = library::entry(name).unwrap().resolved().unwrap();
+        let s = r.draw(None);
+        let quantile = dmath::exp_f64(a + alpha * dmath::ln_f64(100.0 * s.get("trunk_diameter")));
+        let (lo, hi) = (quantile * dmath::exp_f64(z * 0.1), quantile * dmath::exp_f64(z * 0.3));
+        let h = s.get("height");
+        println!("{name}: {h:.2} m at a {:.2} m trunk; S6's 5% curve {quantile:.2} m; the band {lo:.2} to {hi:.2} m", s.get("trunk_diameter"));
+        assert!(h >= lo && h <= hi, "{name}: {h} m outside {lo}..{hi} m");
+        assert!((MEDIAN - dmath::exp_f64(z * 0.2)).abs() < 1e-12);
+    }
+}
+
 /// Stage T: a specimen's height and crown are its kind's allometry at its drawn trunk (Pretzsch
-/// et al. 2015: `ln y = a + α ln d`, d in cm), its crown's depth the kind's crown ratio of that
-/// height, the crown's two numbers moved together by the seed's `crown` trait and nothing else.
+/// et al. 2015: `ln y = a + α ln d`, d in cm; the height raised from S6's 5% quantile to a median
+/// by [`MEDIAN`]), its crown's depth the kind's crown ratio of that height, the crown's two
+/// numbers moved together by the seed's `crown` trait and nothing else.
 #[test]
 fn heights_and_crowns_follow_each_kinds_allometry() {
     // (kind, height a, α, crown radius a, α, crown ratio): research E1 S6 Tables 2 and 4, S24.
@@ -111,9 +134,9 @@ fn heights_and_crowns_follow_each_kinds_allometry() {
             let curve = |a: f64, b: f64| dmath::exp_f64(a + b * dmath::ln_f64(100.0 * d));
             let t = 1.0 + s.traits.iter().find(|x| x.0 == "crown").unwrap().1;
             let close = |got: f64, want: f64, what: &str| assert!((got - want).abs() <= 2e-4 + 1e-4 * want, "{name} {seed:?} {what}: {got} against {want}");
-            close(s.get("height"), curve(ah, bh), "height");
+            close(s.get("height"), MEDIAN * curve(ah, bh), "height");
             close(s.get("crown_radius"), curve(ac, bc) * t, "crown radius");
-            close(s.get("crown_depth"), ratio * curve(ah, bh) * t, "crown depth");
+            close(s.get("crown_depth"), ratio * MEDIAN * curve(ah, bh) * t, "crown depth");
             close(s.get("trunk_diameter"), d, "trunk");
         }
     }

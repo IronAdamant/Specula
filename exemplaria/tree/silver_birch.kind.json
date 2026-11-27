@@ -13,11 +13,11 @@
       "own": "the curves' own reference diameter, 25 cm, inside the measured d of 5.0 to 38.7 cm (Pretzsch et al. 2015, Table 1, research E1 S6); the spread is the engine's" }
   },
   "numbers": {
-    "height": { "mean": 11.7325, "exponent": 0.549,
-      "source": "ln h = 0.6952 + 0.5490 ln d, h m, d cm; the 5% quantile, n = 26 (Pretzsch et al. 2015, Table 4, research E1 S6): 11.7 m at 25 cm" },
+    "height": { "mean": 16.3027, "exponent": 0.549,
+      "own": "the engine's own median (research E1 has none for it): S6's 5% quantile, ln h = 0.6952 + 0.5490 ln d, h m, d cm, n = 26 (Pretzsch et al. 2015, Table 4), times exp(1.645 x 0.2) = 1.39, 0.2 an assumed spread of ln h about it (S6 prints no residual; 0.1 to 0.3 gives 1.18 to 1.64); the curve's exponent" },
     "crown_radius": { "mean": 3.0587, "exponent": 0.6483,
       "source": "ln cr = -0.9688 + 0.6483 ln d, cr m, d cm; the 95% quantile, n = 31 (Pretzsch et al. 2015, Table 2, research E1 S6): 3.1 m at 25 cm" },
-    "crown_depth": { "mean": 6.8049, "exponent": 0.549,
+    "crown_depth": { "mean": 9.4556, "exponent": 0.549,
       "source": "uncompacted crown ratio 0.58 of the height, yellow birch, n = 4,432 (Westfall et al. 2019, Table 1 row 14, research E1 S24; another birch; group labels by row order)" },
     "branches_1": { "mean": 24, "own": "no measured count; for the near level's budget" },
     "branches_2": { "mean": 150, "own": "no measured count" },

@@ -5,8 +5,9 @@
 //! **The size is the trunk's diameter at breast height** (1.3 m), the number every allometry of
 //! research E1 is given against: a kind's height and crown radius follow it by their measured
 //! exponents (Pretzsch et al. 2015: `ln y = a + α ln d`, so the number's mean is the curve at the
-//! kind's mean size and its exponent is `α`), and its crown's depth is a share of its height (a
-//! crown ratio). The diameter is also a number, `trunk_diameter` (the plan's share 1, exponent
+//! kind's mean size and its exponent is `α`; the height's curve is a 5% quantile, so a kind's
+//! height is the engine's own median from it, said in its note), and its crown's depth is a share
+//! of its height (a crown ratio). The diameter is also a number, `trunk_diameter` (the plan's share 1, exponent
 //! 1: the size itself), because the write places parts from numbers only.
 //!
 //! **Counts, angles and shares do not follow the size** (exponent 0): a number of exponent 0 a

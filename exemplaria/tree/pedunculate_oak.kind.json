@@ -2,7 +2,7 @@
   "kind": 1,
   "name": "pedunculate_oak",
   "plan": "tree",
-  "about": "an open-grown pedunculate oak (Quercus robur): short for its trunk, its crown spreading wider than it is tall",
+  "about": "an open-grown pedunculate oak (Quercus robur): a broad dome of a crown, wider than it is deep, on a thick trunk",
   "aliases": ["oak", "english_oak", "quercus_robur"],
   "licence": "MIT OR Apache-2.0",
   "crown_shape": "dome",
@@ -13,11 +13,11 @@
       "own": "a mature open-grown oak, inside the measured d of 3.6 to 196.1 cm (Pretzsch et al. 2015, Table 1, research E1 S6); the spread is the engine's" }
   },
   "numbers": {
-    "height": { "mean": 11.1215, "exponent": 0.7163,
-      "source": "ln h = -0.5239 + 0.7163 ln d, h m, d cm; the 5% quantile, open-grown, n = 69 (Pretzsch et al. 2015, Table 4, research E1 S6 and caveat 6.3)" },
+    "height": { "mean": 15.4537, "exponent": 0.7163,
+      "own": "the engine's own median (research E1 has none for it): S6's 5% quantile, ln h = -0.5239 + 0.7163 ln d, h m, d cm, open-grown, n = 69 (Pretzsch et al. 2015, Table 4), times exp(1.645 x 0.2) = 1.39, 0.2 an assumed spread of ln h about it (S6 prints no residual; 0.1 to 0.3 gives 1.18 to 1.64); the curve's exponent" },
     "crown_radius": { "mean": 6.7044, "exponent": 0.8157,
       "source": "ln cr = -1.4370 + 0.8157 ln d, cr m, d cm; the 95% quantile, open-grown, n = 4839 (Pretzsch et al. 2015, Table 2, research E1 S6)" },
-    "crown_depth": { "mean": 6.6729, "exponent": 0.7163,
+    "crown_depth": { "mean": 9.2722, "exponent": 0.7163,
       "source": "uncompacted crown ratio 0.60 of the height, select white oaks, n = 9,500 (Westfall et al. 2019, Table 1 row 9, research E1 S24; group labels by row order)" },
     "branches_1": { "mean": 24, "own": "no measured count; Weber and Penn's black oak has 40 limbs (research E1 S1, render parameters): fewer, for a near level under 16,000 triangles" },
     "branches_2": { "mean": 140, "own": "no measured count; about six to a limb (Weber and Penn's 120 a limb, research E1 S1, cut for the budget)" },
