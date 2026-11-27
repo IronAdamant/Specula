@@ -1248,7 +1248,11 @@ mod tests {
         assert_eq!((a.len(), h), GOLDEN_FOUNTAIN, "{sa:?}");
     }
 
-    const GOLDEN_FOUNTAIN: (usize, u32) = (147, 450_199_383);
+    // Re-pinned on purpose (2026-11-28): particles are seeded by their emitter's name, not its
+    // index (an emitter with no name is named `emitter_0` by the parser), so every particle's
+    // stream moved; nothing of the effect did (the effects library's golden hash of its composed
+    // effects' text holds unchanged across the change). Was (147, 450_199_383).
+    const GOLDEN_FOUNTAIN: (usize, u32) = (145, 259_498_739);
 
     /// Every bit of every particle in `ps`, folded into `h`.
     fn fold(mut h: u32, ps: &[Particle]) -> u32 {
@@ -1308,7 +1312,9 @@ mod tests {
         assert_eq!((total, h), GOLDEN_BUILTINS, "{counts:?}");
     }
 
-    const GOLDEN_BUILTINS: (usize, u32) = (1969, 3_001_444_252);
+    // Re-pinned on purpose (2026-11-28) for the seeding by an emitter's name and nothing else (see
+    // GOLDEN_FOUNTAIN): the built-ins' text is untouched. Was (1969, 3_001_444_252).
+    const GOLDEN_BUILTINS: (usize, u32) = (1952, 264_341_479);
 
     /// A horizontal wind `w` (m/s) for all time.
     fn steady(w: [f32; 3]) -> Wind {

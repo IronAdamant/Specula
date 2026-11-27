@@ -749,16 +749,31 @@ fn a_decals_variant_is_the_instances_own_from_its_seed() {
 /// inside the flash rule by their own colours (2026-11-28). The engine does not measure an entry at
 /// its defaults at an agent's spawn (it relies on this test), so until each is calmed it is
 /// accepted there; the test fails when one listed passes (take it off) or one not listed fails.
+///
+/// **At eight seeds, not one** (2026-11-28, the seventh builder): the check draws one seed of
+/// particles, and a game's instances each draw their own. When particles came to be seeded by
+/// their emitter's name, `steam` and `bonfire` began to fail at the check's own seed: measured at
+/// eight seeds (each emitter's stream keyed anew by a suffix to its name), steam failed at 5 of 8
+/// (8 flashes a second over 2.5% to 3.4% of the view) and the bonfire at 5 of 8 (6 to 8 over 1.4%
+/// to 4.5%), the explosion's alias `grenade` at 2. They had passed at the one seed by the luck of
+/// where their particles fell. An entry passes here only if it passes at every one of the eight.
 #[test]
 fn every_entry_passes_the_measured_check_at_its_defaults() {
-    const FLASHING_AT_DEFAULTS: &[&str] = &["explosion"];
+    const FLASHING_AT_DEFAULTS: &[&str] = &["explosion", "steam", "bonfire"];
     let words = entries().iter().map(|e| e.name).chain(aliases().iter().map(|a| a.name));
     let mut failing = Vec::new();
     for w in words {
         let f = find(w).unwrap();
         let c = compose(&f, &Args::defaults(&f), None).unwrap();
-        if let Err(e) = c.effect.check_measured() {
-            failing.push((f.entry.name, w, e.to_string()));
+        for s in 0..8u32 {
+            let mut e = c.effect.clone();
+            if s > 0 {
+                e.emitters.iter_mut().for_each(|m| m.name = format!("{}~{s}", m.name));
+            }
+            if let Err(err) = e.check_measured() {
+                failing.push((f.entry.name, w, format!("seed {s}: {err}")));
+                break;
+            }
         }
     }
     // A listed entry covers its aliases that compose the same; an alias of another listed by itself.
@@ -1413,6 +1428,18 @@ fn an_emitter_that_comes_or_goes_reshuffles_no_other() {
             e.emitters.iter().enumerate().map(|(k, m)| (m.name.clone(), out.iter().filter(|p| usize::from(p.material) == k).map(|p| (p.position.map(f32::to_bits), p.id)).collect())).collect()
         };
         let whole = drawn(&c.effect);
+        // These are where an emitter comes or goes (2 cm below, the set of emitters differs), and
+        // the composition with only the emitters the other side also has draws each as the whole.
+        let mut below = a.clone();
+        below.set(&f, "radius", &Json::from(radius - 0.02)).unwrap();
+        let other: Vec<String> = compose(&f, &below, None).unwrap().effect.emitters.iter().map(|m| m.name.clone()).collect();
+        assert_ne!(names, other, "an emitter comes or goes between radius {} and {radius}", radius - 0.02);
+        let mut common = c.effect.clone();
+        common.emitters.retain(|m| other.contains(&m.name));
+        assert!(!common.emitters.is_empty() && common.emitters.len() < names.len().max(other.len()), "{names:?} against {other:?}");
+        for (name, ps) in drawn(&common) {
+            assert!(ps == whole.iter().find(|w| w.0 == name).unwrap().1, "radius {radius}: {name} draws other particles with only the emitters radius {} has", radius - 0.02);
+        }
         for gone in &names {
             let mut less = c.effect.clone();
             less.emitters.retain(|m| &m.name != gone);
