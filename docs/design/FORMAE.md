@@ -171,7 +171,8 @@ parameter's unit (`radius=0.5 m, height_ratio=1.5 ratio`). Older stages have thr
 length names (`pointed_arch.radius`, `ogee_arch.radius`, `flower.inner`); they are left as they
 are, since recipes name them.
 
-- **Plane figures** (lines and arcs only, so everything about them is exact): four moulding
+- **Plane figures** (lines and arcs only, so everything about them is exact; the mouldings stood so in
+  stage 4 and are Gibbs's constructions since 2026-11-28, "The research's round" below): four moulding
   profiles in a profile's frame (back on `x = 0`, bed on `y = 0`, face toward `+x`, so an outline
   by name sweeps along a wall): `cavetto`, `cyma_recta`, `cyma_reversa` (each S is two equal arcs
   of at most a quarter turn, point-symmetric about its middle, so its area is a polygon's; an S
@@ -212,7 +213,7 @@ are, since recipes name them.
   and a fillet, a cyma out to the abacus; its mouldings are the library's own profiles turned. The
   cup's defaults are a drinking cup, a beaker with no handle (6.4 cm across at the foot, 8 at the
   rim, 10 tall); a bucket or a pot is its arguments (radius 0.4, top 0.45, height 0.5 were its
-  old defaults). The proportions of the bell, the vase and the baluster are the engine's own
+  old defaults). The proportions of the bell, the vase and the baluster were the engine's own (the bell's and the baluster's are the research's since 2026-11-28: "The research's round", below)
   (the research library holds no bells, vessels or balusters), and said in the code. Flat: `chamfered_box` (every edge cut at 45
   degrees and a triangle at each corner: 24 points, 26 faces), `stairs`, `crystal`, `gem` (a
   crown of triangles between the girdle and a table turned half a side, an upright girdle band
@@ -330,7 +331,7 @@ from its value and is not caught.
   mend, not done here: route a library outline's `extrude` through the library's slab (its cap
   cutter), or drop points collinear within rounding before ear clipping; then the round can be
   tangent.
-- The bell's sound bow is not thicker than its waist; the bell has no crown loop to hang it by.
+- The bell's sound bow is not thicker than its waist (mended on 2026-11-28: the research's round, below); the bell has no crown loop to hang it by.
 - The cup has no handle.
 
 **What the second picture check saw that is not in the forms** (round 3, measured):
@@ -381,6 +382,129 @@ arched wall of a grid over its ranges is raised by every profile or refused by a
 never `not_well_made`. The raises of every older plane figure (slab, bevelled, pillow, stepped
 and relief, random arguments) and every older solid were dumped before and after these mends:
 the same bytes.
+
+## The research's round: turned and moulded forms (2026-11-28)
+
+The bell, the baluster and the mouldings stand on the research of round 8, section D
+(`docs/research/library/R8-D1-baluster-and-moulding-constructions.md`, `R8-D2-tower-bell-profile.md`
+and their checks): stage 4's proportions for them were the engine's own, and the second picture
+check called the bell and the baluster doubtful. Every parameter whose meaning moved has a new
+name, and the old name is refused with it (`RENAMED`): no recipe is silently changed. Their bytes
+moved on purpose; stage 4's pin is now one a form (`PINNED_4_EACH`), and no other form's moved.
+
+- **The bell** is Grimthorpe's construction (1903, pp. 357-359, Fig. 80), in parts of the mouth's
+  diameter D (24 parts). Inside: a quarter ellipse from the lip, level there, up to the shoulder,
+  its half axes the sweep's height (14 parts) and the lip's radius less the shoulder's (6 parts),
+  then straight up to the crown. Outside: an arc of 3¾ parts from the lip up to the sound bow's
+  outside Q; Q is the sound bow's thickness (D/13) from the inside along the line from the outer
+  sweep's lower focus to the mouth 4 parts in; a faired piece (a biarc: Grimthorpe's "filled up
+  by hand") to the outer sweep, a second quarter ellipse ½ part lower, its level half axis the
+  inside's less the waist's thickness (D/39) and its upright one 11/14 of the inside's; up its
+  side and straight up to the crown, an arc about the mouth's middle (17 parts). Each ellipse is
+  drawn as eight biarcs through points of the true ellipse with its tangents there, so the
+  measures stay exact; they stand off it by under 1e-4 of its half axis at Grimthorpe's numbers
+  (1.3e-3 at 15 to 1, the most slender the ranges reach). The sound bow is measured on the drawn
+  inside, so it is D/13 on the build itself (`the_bell_stands_on_grimthorpes_numbers`). The bell
+  is a shell open below, closed, its wall thickest at the sound bow and thinnest at the waist,
+  as a cast bell's is: stage 4's "one thickness" is gone. Its refusals: `sweep_too_short` (the
+  outer sweep would have no foci), `sound_bow_past_its_line`, `sound_bow_off_the_outer_sweep`,
+  `crown_under_the_sweep` and `wall_crosses_itself` (sampled before building, so a crossing is
+  refused by name and not as a build not well made); each is reached by a test and its advice
+  builds.
+- **The baluster** takes Gibbs's bands (1732, Plate LXII, his stoutest stone baluster: plinth an
+  eighth, base mouldings to 2.4 eighths, the belly widest at 3.2, the neck from 5 to 6 eighths and
+  half the belly's breadth, a collar to 6.7, a small ovolo to 7, the block an eighth) or Ware's
+  (1902, p. 39: a base and a cap a quarter of the height each, the shaft a cyma reversa widest a
+  quarter up the shaft and turning half way between cap and base) by `pattern` (1 or 2), and
+  its breadth by `breadth_ratio` (¼ Gibbs's, the default; ⅓ Ware's). The base mouldings are a
+  torus, a fillet, Gibbs's two-centre scotia, a fillet and an astragal, the collar an astragal
+  and a fillet, the ovolo Gibbs's (its centre on its upper line), each the library's moulding
+  turned. Gibbs's belly is an arc about a centre near the axis through the base's top at 0.6 of
+  the belly's half breadth, and the curve in to the neck an arc about a centre level with the
+  neck's foot, tangent to it: the plate's dotted lines, which the research's check marks WEAK
+  (read from the plate; Gibbs's text says only that the dotted lines mark the centres). The
+  hollow's radius follows from the tangency: 2.49 eighths at Gibbs's numbers, its lowest reach
+  2.51, where the research reads "down to the top of the base mouldings" (2.4). A half round
+  never meets a ledge running back along it: the torus
+  sits with its centre four fifths of its radius over the plinth, and the astragals are met
+  running out below. On a baluster more slender than about a fifth, Gibbs's belly circle is so
+  large that the neck's foot lies inside it and no tangent hollow exists: there the curve in is
+  an S of two equal arcs, upright at both ends (the engine's own). No refusal: every argument in
+  the ranges builds (a slender one at a coarse detail can be `crosses_at_this_detail`, which
+  names a finer detail that holds).
+- **The mouldings** are Gibbs's constructions, each in the profile's frame: the `cavetto` (a flat
+  at its foot, then an arc leaving upright, its centre level with the foot, `(w² + h²) / 2w`
+  out: Gibbs's six fifths of the width at the default height `√1.4 w`; its old `radius` is gone);
+  the `ovolo` (an arc from the back's foot, its centre on its upper line where the chord's
+  perpendicular bisector meets it; less than a quarter while taller than wide: the word was an
+  alias of the quarter sector, which `quarter_round` still is); `torus_moulding` (a half round
+  its height across on a block; `torus` is the solid); the `scotia` (the two-centre hollow:
+  small radius 3/7 of its height, large 8/7, tangent on the line through the centres); the
+  `astragal` (a fillet a third of its height under a half round, projecting as much as it is
+  high: the word was an alias of `bead`, which `reed` now is); the `fillet` (`listel`); and the
+  cymas, Gibbs's S of two equal arcs on the diagonal, each turning `arc_angle` (60 degrees,
+  the research's reading of his plate). Ware defines the recta as level at its ends and the
+  reversa as upright; Gibbs's arcs give that where the S rises at 30 and 60 degrees, so the
+  defaults are drawn there and both sources hold (`the_mouldings_stand_on_gibbss_constructions`);
+  elsewhere `arc_angle` reaches Ware's (`2 atan(rise / run)`, `180 − 2 atan(rise / run)`). An S
+  that would dip under level or lean past upright is refused by those names (`dips_under_level`,
+  `leans_past_upright`: the old rules of a level- or upright-ended S are gone); a cove or an ovolo
+  over fifty times as tall as it is wide is refused (`too_tall_for_its_cove`,
+  `too_tall_for_its_round`), as its centre would be too far off to keep the measures' digits; a
+  cove or an ovolo wider than tall turns past a quarter (`wider_than_tall`). Each is a plane
+  figure, so it runs along a line raised as a slab (`"raise": {"as": "slab"}`) or swept along a
+  wall by the modeller, as stage 4's were; around a circle it is the baluster's own turning.
+  No new sweep was added.
+
+### Where the numbers come from
+
+One row a number. "Research" names the file and the row of its check (`.verify.md`); "the
+engine's own" says how it was chosen.
+
+| Form | Parameter or number | Default, range | Source |
+|---|---|---|---|
+| bell | `diameter` | 1 m (0.0001..10000) | the engine's own: stage 4's default mouth (radius 0.5) |
+| bell | the 24 parts of the diameter | 24 | R8-D2 D2-1, check row 3 |
+| bell | `sweep_ratio` | 14/24 (0.3..1.4) | R8-D2 D2-1, check 3; 12/24, the older English pattern, D2-3, check 16. Range: where the outer sweep keeps its foci (low) and the wall its clearance (high) |
+| bell | `shoulder_diameter_ratio` | 0.5 (0.15..0.85) | R8-D2 D2-1, check 4 (verified as reasoning) |
+| bell | `crown_ratio` | 17/24 (0.45..2.5) | R8-D2 D2-1 (16½ to 18, the figure 17), check 8; 1.2, the Britannica's rule, D2-4, check 18 (unsourced there, as the research says) |
+| bell | `sound_bow_ratio` | 1/13 (0.02..0.15) | R8-D2 D2-1, check 5 (1/12 heavy, 1/15 old thin: D2-2, checks 12 and 14; 1/10 at the lip, the Britannica's, D2-4) |
+| bell | `waist_thickness_ratio` | 1/39 (0.005..0.08) | R8-D2 D2-1, check 5. Grimthorpe rounds it to ⅔ part (1/36) in the construction; the stated rule is chosen, and it matches the figure's cb of 5⅖ parts (6 less 1/39 of 24 is 5.38), where ⅔ would give 5⅓ (check 10: the label is WEAK, read at low resolution) |
+| bell | lip arc | 3¾ parts | R8-D2 D2-1 (3½ to 4, "hardly any difference"): the middle, the engine's choice |
+| bell | outer sweep ½ part lower, 11/14 of the inside's height | | R8-D2 D2-1, check 6; 11/14 for sweeps other than 14 is the engine's reading |
+| bell | the sound bow's line to the mouth 4 parts in | | R8-D2 D2-1, check 7 |
+| bell | the faired piece meets the outer sweep 3 parts over Q | 3 parts | the engine's own: Grimthorpe leaves it to the hand; a biarc there keeps it smooth at both ends |
+| bell | the crown's thickness | 1 part | the engine's own: Grimthorpe gives none |
+| bell | eight biarcs to a quarter ellipse | 8 | the engine's own: under 1e-4 of the half axis at Grimthorpe's 14 by 6 (four gave 1.1e-3) |
+| baluster | `height` | 0.7 m | the engine's own, from Ware: a balustrade 3 to 4 ft high (3½ ft, 1.07 m) with rails ⅙ and ²⁄₆ of the space between them leaves 0.71 m (R8-D1 D1-2, check 11) |
+| baluster | `breadth_ratio` | ¼ (0.1..0.45) | R8-D1 D1-2, Gibbs, check 6 (a plate reading); ⅓ Ware's, check 10. Range: the engine's own, from slender (Gibbs's 12-part balusters are 1/6) to stouter than either |
+| baluster | `neck_ratio` | ½ (0.2..0.8) | R8-D1 D1-2, Gibbs, check 6; Ware's "less than half", check 10 |
+| baluster | `pattern` | 1 Gibbs's, 2 Ware's | Gibbs chosen: his bands are measured off a plate of one stone baluster at one scale; Ware's are rules of thumb in quarters |
+| baluster | Gibbs's bands (eighths): 1, 2.4, 3.2, 5, 6, 6.7, 7, 8 | | R8-D1 D1-2 table, check 6 (±0.2 part) |
+| baluster | Gibbs's belly-to-neck arcs | | R8-D1 D1-2, check 8: **WEAK** (read from the plate's dotted lines) |
+| baluster | the belly's foot at 0.6 of its half breadth | | the engine's own, from the plate reading: where the circle about (0, 3.2) of radius 1 meets 2.4 |
+| baluster | Ware's bands: base ¼, belly at ⅜, turn at ½, cap ¼ in thirds | | R8-D1 D1-2, Ware, checks 9 and 10. Ware's text puts the belly at "about one third" of the height while its rule (a quarter of the shaft over a base of a quarter) gives ⅜: the rule is taken |
+| baluster | the base mouldings' split of Gibbs's 1.4 eighths: torus 0.4, fillet 0.1, scotia 0.5, fillet 0.1, astragal 0.3 | | the engine's own (the plate does not measure them, D1-2 table) |
+| baluster | the torus's seat (centre 0.8 of its radius over the plinth), the collar (astragal 2/7 of its band, a quarter of the step out), the ovolo's projection (0.8 of its height) | | the engine's own |
+| cavetto | `width`, `height`, `fillet` | 0.1, √1.4 × 0.1, 0.01 | height: R8-D1 D1-3 (Gibbs's cavetto radius 6/5 of the projection), check 20; width and fillet the engine's own |
+| ovolo | `width`, `height` | 0.08, 0.1 | the construction: R8-D1 D1-3 (Tuscan ovolo), check 19; the ratio 0.8 the engine's own (Gibbs: "less than a quarter circle") |
+| torus_moulding | `width`, `height` | 0.05, 0.05 | the half round: R8-D1 D1-3, check 21; sizes the engine's own |
+| scotia | `width`, `height`, `fillet` | 0.06, 0.05, 0.005 | the 3/7 and 8/7: R8-D1 D1-3, check 22 (the construction checked as stated in the text; the plate's letters were not resolved, a known problem the research names); sizes and the ledges as wide as a fillet is tall the engine's own |
+| astragal | `width`, `height` | 0.03, 0.03 | the third to the fillet and the projection equal to the height: R8-D1 D1-3, check 20; size the engine's own |
+| fillet | `width`, `height` | 0.02, 0.01 | the engine's own |
+| cyma_recta | `arc_angle` | 60° (2..178) | R8-D1 D1-3, Gibbs's ogee, checks 16 and 17 (the equal radius is the research's reading of Plate XXIV, verified as reasoning) |
+| cyma_recta | `height` | 0.01 + 0.09 tan 30° | where Gibbs's 60° and Ware's definition (level at both ends, D1-3, check 14) agree |
+| cyma_reversa | `height` | 0.08 + 0.26 tan 60° | where Gibbs's 60° and Ware's definition (upright at both ends) agree |
+| cyma_recta, cyma_reversa | `width`, `fillet` | 0.1, 0.01; 0.3, 0.04 | the engine's own (stage 4's) |
+
+**What the research marks WEAK, and where it is used:** the bell's figure label cb (5⅖ against
+5⅓): the stated D/39 is used, which agrees with the label; Gibbs's two-arc belly-to-neck (a
+plate reading): used, as the only construction given; the equal-radius reading of Gibbs's ogee
+is "verified as reasoning", not WEAK, and is used.
+
+**Not done in this round:** the vessels (the goblet on the research's proportions, and the
+tumbler, beaker, mug, cup, bowl, dish, jug and jar of R8-D3 and the MPRG guide): left for the
+next lane, with a handoff note.
 
 ## Adding a form
 
@@ -531,7 +655,12 @@ Every form at its defaults and detail 64 (made from the crate; held by `crates/s
 | `epicycloid` | plane | plane | exact | exact | samples (error estimated) | 66 / 1 / 0 |
 | `hypocycloid` | plane | plane | exact | exact | samples (error estimated) | 64 / 1 / 0 |
 | `superformula` | plane | plane | exact | exact | samples (error estimated) | 66 / 1 / 0 |
-| `cavetto` | plane | plane | exact | exact | the form | 5 / 2 / 0 |
+| `cavetto` | plane | plane | exact | exact | the form | 4 / 2 / 0 |
+| `ovolo` | plane | plane | exact | exact | the form | 3 / 2 / 0 |
+| `torus_moulding` | plane | plane | exact | exact | the form | 4 / 2 / 0 |
+| `scotia` | plane | plane | exact | exact | the form | 9 / 3 / 0 |
+| `astragal` | plane | plane | exact | exact | the form | 5 / 2 / 0 |
+| `fillet` | plane | plane | exact | exact | the form | 4 / 1 / 0 |
 | `cyma_recta` | plane | plane | exact | exact | the form | 6 / 3 / 0 |
 | `cyma_reversa` | plane | plane | exact | exact | the form | 7 / 3 / 0 |
 | `bead` | plane | plane | exact | exact | the form | 2 / 2 / 0 |
@@ -653,7 +782,7 @@ Every form at its defaults and detail 64 (made from the crate; held by `crates/s
 | `goblet` | solid | turned | exact | exact | the form | 8 / 4 / 0 |
 | `bottle` | solid | turned | exact | exact | the form | 14 / 6 / 0 |
 | `vase` | solid | turned | exact | exact | the form | 21 / 16 / 0 |
-| `baluster` | solid | turned | exact | exact | the form | 19 / 11 / 0 |
+| `baluster` | solid | turned | exact | exact | the form | 24 / 11 / 0 |
 | `mushroom` | solid | turned | exact | exact | the form | 5 / 3 / 0 |
 | `crystal` | solid | convex_build | exact | exact | the form | 78 / 1 / 0 |
 | `gem` | solid | convex_build | exact | exact | the form | 145 / 1 / 0 |
@@ -796,9 +925,14 @@ Made from the crate; held by `crates/specula-formae/tests/doc_table.rs`.
 
 | Form | What it is | Parameters |
 |---|---|---|
-| `cavetto` | a cove moulding: a block less a quarter disc at its outer upper corner (back on x = 0, bed on y = 0) | `width` m 0.1 (0.0001..10000), `height` m 0.1 (0.0001..10000), `radius` m 0.08 (0.0001..10000) |
-| `cyma_recta` | an ogee moulding: an S of two equal arcs, convex below and concave above, level at its ends (a crown moulding's) | `width` m 0.1 (0.0001..10000), `height` m 0.1 (0.0001..10000), `fillet` m 0.012 (0.0001..10000) |
-| `cyma_reversa` | a reverse ogee moulding: an S of two equal arcs, concave below and convex above, upright at its ends | `width` m 0.3 (0.0001..10000), `height` m 0.45 (0.0001..10000), `fillet` m 0.04 (0.0001..10000) |
+| `cavetto` | a cove moulding (Gibbs's): a flat at its foot, then an arc leaving upright and curving out to the full projection at its top, its centre level with the foot (back on x = 0, bed on y = 0) | `width` m 0.1 (0.0001..10000), `height` m 0.11832159566199232 (0.0001..10000), `fillet` m 0.01 (0.0001..10000) |
+| `ovolo` | a quarter-round moulding (Gibbs's, less than a quarter when taller than wide): an arc from the back's foot out to the full projection at its top, its centre on its upper line | `width` m 0.08 (0.0001..10000), `height` m 0.1 (0.0001..10000) |
+| `torus_moulding` | a torus (Gibbs's): a half round its height across, on a block from the back (a bead when the block is nothing) | `width` m 0.05 (0.0001..10000), `height` m 0.05 (0.0001..10000) |
+| `scotia` | a scotia (Gibbs's two-centre hollow of a column's base) between a lower fillet and a narrower upper one | `width` m 0.06 (0.0001..10000), `height` m 0.05 (0.0001..10000), `fillet` m 0.005 (0.0001..10000) |
+| `astragal` | an astragal (Gibbs's): a fillet a third of its height and on it a half round of the other two thirds, projecting as much as it is high | `width` m 0.03 (0.0001..10000), `height` m 0.03 (0.0001..10000) |
+| `fillet` | a fillet (a listel): a plain flat band between mouldings | `width` m 0.02 (0.0001..10000), `height` m 0.01 (0.0001..10000) |
+| `cyma_recta` | an ogee moulding (Gibbs's construction): an S of two equal arcs, convex below and concave above, each turning arc_angle; level at its ends at the defaults (Ware's definition) | `width` m 0.1 (0.0001..10000), `height` m 0.06196152422706632 (0.0001..10000), `fillet` m 0.01 (0.0001..10000), `arc_angle` deg 60 (2..178) |
+| `cyma_reversa` | a reverse ogee moulding (Gibbs's construction): an S of two equal arcs, concave below and convex above, each turning arc_angle; upright at its ends at the defaults (Ware's definition) | `width` m 0.3 (0.0001..10000), `height` m 0.5303332099679083 (0.0001..10000), `fillet` m 0.04 (0.0001..10000), `arc_angle` deg 60 (2..178) |
 | `bead` | a bead moulding's profile: a half disc whose flat side is the back (back on x = 0, bed on y = 0, bulging toward +x); raised as a slab as long as the run, or swept along a wall, it is the moulding | `radius` m 0.02 (0.0001..10000) |
 
 #### plane forms, arch
@@ -1068,7 +1202,7 @@ Made from the crate; held by `crates/specula-formae/tests/doc_table.rs`.
 
 | Form | What it is | Parameters |
 |---|---|---|
-| `baluster` | a turned baluster (a balustrade's post, a table's leg): a plinth with a torus and a cavetto, a full belly low down, a long neck, a collar bead, a cyma out to the cap's block | `radius` m 0.06 (0.0001..10000), `height_ratio` ratio 9 (6..20), `bulb_ratio` ratio 0.95 (0.5..1), `neck_ratio` ratio 0.36 (0.2..0.7) |
+| `baluster` | a turned baluster (a balustrade's post, a table's leg) on Gibbs's bands or Ware's: a plinth, a torus, a scotia and an astragal, a full belly low down, the neck, a collar, an ovolo and the cap's block | `height` m 0.7 (0.0001..10000), `breadth_ratio` ratio 0.25 (0.1..0.45), `neck_ratio` ratio 0.5 (0.2..0.8), `pattern` count 1 (1..2) |
 | `mushroom` | a mushroom: a stem under a spherical cap | `stem` m 0.02 (0.0001..10000), `stem_height` m 0.06 (0.0001..10000), `cap` m 0.06 (0.0001..10000), `cap_height` m 0.04 (0.0001..10000) |
 
 #### solid forms, crystal
@@ -1150,9 +1284,9 @@ Made from the crate; held by `crates/specula-formae/tests/doc_table.rs`.
 | `ogee_moulding` | plane | `cyma_recta` | - |
 | `crown_moulding` | plane | `cyma_recta` | - |
 | `reverse_ogee` | plane | `cyma_reversa` | - |
-| `ovolo` | plane | `sector` | `angle` = 90 |
 | `quarter_round` | plane | `sector` | `angle` = 90 |
-| `astragal` | plane | `bead` | - |
+| `listel` | plane | `fillet` | - |
+| `reed` | plane | `bead` | - |
 | `half_round` | plane | `bead` | - |
 | `doorway` | plane | `arch_portal` | - |
 | `archway` | plane | `arch_portal` | - |

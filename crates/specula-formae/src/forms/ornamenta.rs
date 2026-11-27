@@ -16,7 +16,7 @@ use crate::error::{refuse, Refusal};
 use crate::geom::{arc, arc_ends, line, poly, ring, Geom, Seg};
 use crate::maths::*;
 use crate::spec::Args;
-use crate::table::{count, len, ratio, Alias, Form, Param, Set};
+use crate::table::{count, deg, len, ratio, Alias, Form, Param, Set};
 use crate::Measures;
 
 const O: Pt = [0.0, 0.0];
@@ -34,136 +34,310 @@ fn centroid_less(whole: (f64, Pt), parts: &[(f64, Pt)]) -> [f64; 3] {
 
 // ---------------------------------------------------------------- mouldings
 
-const P_CAVETTO: &[Param] = &[len("width", "its projection from the wall, along x", 0.1), len("height", "along y", 0.1), len("radius", "the cove's radius, under the width and the height", 0.08)];
-fn cavetto_parts(a: &Args) -> Result<(f64, f64, f64), Refusal> {
-    let (w, h, r) = (a.f("width"), a.f("height"), a.f("radius"));
-    if r >= w.min(h) {
-        return Err(refuse("radius_past_the_flats", "the cove's radius must be under the width and the height (a flat is left on each side)", &[("width", w), ("height", h), ("radius", r)]));
+// The mouldings are the research's constructions (R8-D1): Gibbs's *Rules for Drawing* (1732)
+// for the cavetto, the ovolo, the torus, the scotia, the astragal and the two cymas, and Ware's
+// *American Vignola* (1902) for what each word means. Each stands in the profile's frame (the
+// back on x = 0, the bed on y = 0, the face toward +x).
+
+/// A moulding's anchors: the back's foot, the back's middle, the back's top, and `front`, the
+/// face's farthest point out.
+fn mould_anchors(h: f64, front: Pt, front_on: On) -> Vec<Anchor> {
+    vec![out("back_foot", O, [-1.0, -1.0], On::Vertex), out("back", [0.0, 0.5 * h], [-1.0, 0.0], On::Boundary), out("top_back", [0.0, h], [-1.0, 1.0], On::Vertex), out("front", front, if matches!(front_on, On::Vertex) { [1.0, 1.0] } else { [1.0, 0.0] }, front_on)]
+}
+
+/// The cavetto (Gibbs, p. 9: the cove that joins a fillet to the shaft, its radius six fifths of
+/// the fillet's projection, tangent to the shaft): from a flat at its foot (the shaft's offset
+/// from the back), an arc leaving upright and curving out to the full projection at the top,
+/// its centre level with the foot, `(w² + h²) / 2w` out. Gibbs's six fifths are the default
+/// height, `√1.4` of the width; a cove that turns past a quarter (wider than tall) is refused.
+const P_CAVETTO: &[Param] = &[
+    len("width", "the cove's projection, along x", 0.1),
+    len("height", "along y (√1.4 of the width makes Gibbs's radius, six fifths of the width)", 0.118_321_595_661_992_32),
+    len("fillet", "the flat at its foot, from the back to where the cove leaves upright", 0.01),
+];
+fn cavetto_parts(a: &Args) -> Result<(f64, f64, f64, f64), Refusal> {
+    let (w, h, f) = (a.f("width"), a.f("height"), a.f("fillet"));
+    if w > h {
+        return Err(refuse("wider_than_tall", "a cove of at most a quarter turn (leaving upright at its foot) is no wider than it is tall", &[("width", w), ("height", h), ("fillet", f)]));
     }
-    Ok((w, h, r))
+    if h > 50.0 * w {
+        return Err(refuse("too_tall_for_its_cove", "the cove may be at most fifty times as tall as it is wide: taller, its centre is so far off that the measures lose their digits", &[("width", w), ("height", h), ("fillet", f)]));
+    }
+    Ok((w, h, f, (w * w + h * h) / (2.0 * w)))
 }
 fn cavetto_geom(a: &Args) -> Result<Geom, Refusal> {
-    let (w, h, r) = cavetto_parts(a)?;
-    // The block less a quarter disc about its outer upper corner: the concave cove.
-    Ok(ring(vec![line(O, [w, 0.0]), line([w, 0.0], [w, h - r]), arc([w, h], r, -0.5 * PI, -PI), line([w - r, h], [0.0, h]), line([0.0, h], O)]))
-}
-fn cavetto_closed(a: &Args) -> Measures {
-    let Ok((w, h, r)) = cavetto_parts(a) else { return Measures::default() };
-    let q = PI * r * r / 4.0;
-    let k = 4.0 * r / (3.0 * PI);
-    Measures { centroid: Some(centroid_less((w * h, [0.5 * w, 0.5 * h]), &[(q, [w - k, h - k])])), ..ap(Some(w * h - q), Some(2.0 * w + 2.0 * h - 2.0 * r + 0.5 * PI * r)) }
+    let (w, h, f, r) = cavetto_parts(a)?;
+    let c = [f + r, 0.0];
+    let a1 = atan2(h, w - r);
+    Ok(ring(vec![line(O, [f, 0.0]), arc_ends(c, r, PI, a1 - PI, [f, 0.0], [f + w, h]), line([f + w, h], [0.0, h]), line([0.0, h], O)]))
 }
 fn cavetto_anchors(a: &Args) -> Vec<Anchor> {
-    let (w, h, r) = (a.f("width"), a.f("height"), a.f("radius"));
-    let s = std::f64::consts::FRAC_1_SQRT_2;
-    vec![
-        out("back_foot", O, [-1.0, -1.0], On::Vertex),
-        out("bed", [0.5 * w, 0.0], [0.0, -1.0], On::Boundary),
-        out("back", [0.0, 0.5 * h], [-1.0, 0.0], On::Boundary),
-        out("cove", [w - r * s, h - r * s], [1.0, 1.0], On::Boundary),
-        at("top_back", [0.0, h], On::Vertex),
-    ]
+    let Ok((w, h, f, r)) = cavetto_parts(a) else { return Vec::new() };
+    let mut v = mould_anchors(h, [f + w, h], On::Vertex);
+    // The front is a sharp corner (the top meets the cove nearly level): out along the
+    // bisector of its two sides' directions, reversed.
+    let a1 = atan2(h, w - r);
+    let back = [-sin(a1), cos(a1)];
+    let bis = [-1.0 + back[0], back[1]];
+    v[3] = out("front", [f + w, h], [-bis[0], -bis[1]], On::Vertex);
+    // The cove's middle by its angle, its normal toward the centre's side (the air).
+    let m = 0.5 * (PI + atan2(h, w - r));
+    v.push(out("cove", polar([f + r, 0.0], r, m), [cos(m), sin(m)].map(|x| -x), On::Boundary));
+    v
 }
 
-/// How much flatter than square an S may be.
-const FLAT: f64 = 50.0;
-const P_CYMA: &[Param] = &[len("width", "its projection from the wall, along x", 0.1), len("height", "along y", 0.1), len("fillet", "the flats at the S's ends", 0.012)];
-const P_CYMA_REV: &[Param] = &[len("width", "its projection from the wall, along x", 0.3), len("height", "along y", 0.45), len("fillet", "the flats at the S's ends", 0.04)];
+/// The ovolo (Gibbs, p. 9, the Tuscan capital's: less than a quarter round): from the back's
+/// foot an arc out and up to the full projection, upright there, its centre on its upper line
+/// where the chord's perpendicular bisector meets it: `(w² − h²) / 2w` out, radius
+/// `(w² + h²) / 2w`. A quarter when as wide as tall; wider, it turns past a quarter: refused.
+const P_OVOLO: &[Param] = &[len("width", "its projection, along x", 0.08), len("height", "along y (taller than wide: less than a quarter round, as Gibbs's)", 0.1)];
+fn ovolo_parts(a: &Args) -> Result<(f64, f64, Pt, f64), Refusal> {
+    let (w, h) = (a.f("width"), a.f("height"));
+    if w > h {
+        return Err(refuse("wider_than_tall", "an ovolo of at most a quarter round (its centre on its upper line) is no wider than it is tall", &[("width", w), ("height", h)]));
+    }
+    if h > 50.0 * w {
+        return Err(refuse("too_tall_for_its_round", "the ovolo may be at most fifty times as tall as it is wide: taller, its centre is so far off that the measures lose their digits", &[("width", w), ("height", h)]));
+    }
+    Ok((w, h, [(w * w - h * h) / (2.0 * w), h], (w * w + h * h) / (2.0 * w)))
+}
+fn ovolo_geom(a: &Args) -> Result<Geom, Refusal> {
+    let (w, h, c, r) = ovolo_parts(a)?;
+    let a0 = atan2(-h, -c[0]);
+    Ok(ring(vec![arc_ends(c, r, a0, -a0, O, [w, h]), line([w, h], [0.0, h]), line([0.0, h], O)]))
+}
+fn ovolo_anchors(a: &Args) -> Vec<Anchor> {
+    let Ok((w, h, _, _)) = ovolo_parts(a) else { return Vec::new() };
+    mould_anchors(h, [w, h], On::Vertex)
+}
 
-/// The cyma recta: its S from `(f, 0)` to `(w, h − f)`, level at both ends, the arc below
-/// centred above its end (convex), the arc above centred below its end (concave); `(ρ, θ)` each
-/// arc's radius and turn.
-fn recta_parts(a: &Args) -> Result<(f64, f64, f64, f64, f64), Refusal> {
+/// The torus (Gibbs, p. 20: "a half circle on its height"): a half round its height across,
+/// on a block reaching out to it from the back.
+const P_TORUS: &[Param] = &[len("width", "its projection: the block behind the half round and the half round's radius, half the height", 0.05), len("height", "along y: the half round's diameter", 0.05)];
+fn torus_parts(a: &Args) -> Result<(f64, f64, f64), Refusal> {
+    let (w, h) = (a.f("width"), a.f("height"));
+    if w < 0.5 * h {
+        return Err(refuse("narrower_than_its_round", "a torus projects at least its half round's radius, half its height (at exactly that it is a bead)", &[("width", w), ("height", h)]));
+    }
+    Ok((w, h, w - 0.5 * h))
+}
+fn torus_geom(a: &Args) -> Result<Geom, Refusal> {
+    let (_, h, b) = torus_parts(a)?;
+    let mut v = Vec::new();
+    if b > 0.0 {
+        v.push(line(O, [b, 0.0]));
+    }
+    v.push(arc_ends([b, 0.5 * h], 0.5 * h, -0.5 * PI, PI, [b, 0.0], [b, h]));
+    if b > 0.0 {
+        v.push(line([b, h], [0.0, h]));
+    }
+    v.push(line([0.0, h], O));
+    Ok(ring(v))
+}
+fn torus_anchors(a: &Args) -> Vec<Anchor> {
+    let Ok((w, h, _)) = torus_parts(a) else { return Vec::new() };
+    mould_anchors(h, [w, 0.5 * h], On::Boundary)
+}
+
+/// The scotia (Gibbs, p. 20, the Ionic base's, "which serves for every order"): between a
+/// lower fillet and an upper one, a hollow of two arcs. The small one's radius is three
+/// sevenths of the hollow's height `s`, its centre that far under the hollow's top; the large
+/// one is about a point three sevenths of `s` out from the small centre and a seventh of `s` over
+/// the hollow's top, of radius 8/7 `s`; they meet, tangent, where the line from the large centre
+/// through the small one meets the small circle. The lower fillet's ledge and the upper one's are
+/// as wide as a fillet is tall (the engine's own).
+const P_SCOTIA: &[Param] = &[len("width", "the lower fillet's projection, along x", 0.06), len("height", "along y, both fillets and the hollow", 0.05), len("fillet", "each fillet's height", 0.005)];
+struct Scotia {
+    w: f64,
+    h: f64,
+    f: f64,
+    xb: f64,
+    xc: f64,
+    s: f64,
+}
+fn scotia_parts(a: &Args) -> Result<Scotia, Refusal> {
     let (w, h, f) = (a.f("width"), a.f("height"), a.f("fillet"));
-    let (dx, dy) = (0.5 * (w - f), 0.5 * (h - f));
-    if dx <= 0.0 || dy <= 0.0 {
-        return Err(refuse("fillet_past_the_profile", "the fillet must be under the width and the height", &[("width", w), ("height", h), ("fillet", f)]));
+    let nums = [("width", w), ("height", h), ("fillet", f)];
+    let s = h - 2.0 * f;
+    if s <= 0.0 {
+        return Err(refuse("fillets_past_the_height", "the two fillets must leave a hollow between them: under half the height each", &nums));
     }
-    if dx < dy {
-        return Err(refuse("taller_than_wide", "a cyma recta's S of two arcs of at most a quarter turn is no taller than it is wide (width − fillet at least height − fillet)", &[("width", w), ("height", h), ("fillet", f)]));
+    let xb = w - f;
+    let xc = xb - 3.0 / 7.0 * s;
+    if xb - 6.0 / 7.0 * s <= 0.0 {
+        return Err(refuse("deeper_than_its_width", "the hollow reaches 6/7 of its own height in from the lower fillet's ledge, past the back: a wider width or a lower height", &nums));
     }
-    if dx > FLAT * dy {
-        return Err(refuse("too_flat_for_its_arcs", "the S may be at most fifty times as wide as it is tall (width − fillet over height − fillet): flatter, its arcs' centres are so far off that the measures lose their digits", &[("width", w), ("height", h), ("fillet", f)]));
-    }
-    let rho = (dx * dx + dy * dy) / (2.0 * dy);
-    // The middle seen from the lower arc's centre `(f, ρ)`: `(dx, dy − ρ)`, `dy − ρ = (dy − dx)(dy + dx) / 2dy`.
-    let th = atan2(dx, (dx - dy) * (dx + dy) / (2.0 * dy));
-    Ok((w, h, f, rho, th))
+    Ok(Scotia { w, h, f, xb, xc, s })
 }
-fn recta_geom(a: &Args) -> Result<Geom, Refusal> {
-    let (w, h, f, rho, th) = recta_parts(a)?;
-    let (p0, p1) = ([f, 0.0], [w, h - f]);
-    let m = [0.5 * (f + w), 0.5 * (h - f)];
+fn scotia_geom(a: &Args) -> Result<Geom, Refusal> {
+    let Scotia { w, h, f, xb, xc, s } = scotia_parts(a)?;
+    let (r1, r2) = (3.0 / 7.0 * s, 8.0 / 7.0 * s);
+    let (cs, ca) = ([xc, h - f - r1], [xb, f + 8.0 / 7.0 * s]);
+    let e = add(cs, scale([-0.6, -0.8], r1));
+    // The large arc from straight under its centre (−90°), clockwise to the line through the
+    // centres (the direction (−0.6, −0.8)); the small one on, clockwise, to its top (90°).
+    let te = atan2(-0.8, -0.6);
+    let xu = xc + f;
     Ok(ring(vec![
-        line(O, p0),
-        arc_ends([f, rho], rho, -0.5 * PI, th, p0, m),
-        arc_ends([w, h - f - rho], rho, 0.5 * PI + th, -th, m, p1),
-        line(p1, [w, h]),
-        line([w, h], [0.0, h]),
+        line(O, [w, 0.0]),
+        line([w, 0.0], [w, f]),
+        line([w, f], [xb, f]),
+        arc_ends(ca, r2, -0.5 * PI, te + 0.5 * PI, [xb, f], e),
+        arc_ends(cs, r1, te, 0.5 * PI - te - TAU, e, [xc, h - f]),
+        line([xc, h - f], [xu, h - f]),
+        line([xu, h - f], [xu, h]),
+        line([xu, h], [0.0, h]),
         line([0.0, h], O),
     ]))
 }
+fn scotia_anchors(a: &Args) -> Vec<Anchor> {
+    let Ok(sc) = scotia_parts(a) else { return Vec::new() };
+    let mut v = mould_anchors(sc.h, [sc.w, 0.5 * sc.f], On::Boundary);
+    v.push(out("hollow", [sc.xc - 3.0 / 7.0 * sc.s, sc.h - sc.f - 3.0 / 7.0 * sc.s], [1.0, 0.0], On::Boundary));
+    v
+}
+
+/// The astragal (Gibbs, p. 9: under the capital, "of its height a third goes to the fillet; it
+/// projects as much as it is high"): a fillet a third of the height, and on it a half round of
+/// the other two thirds, its back where the fillet's face is.
+const P_ASTRAGAL: &[Param] = &[len("width", "its projection (Gibbs: as much as it is high)", 0.03), len("height", "along y: the fillet a third, the half round two thirds", 0.03)];
+fn astragal_parts(a: &Args) -> Result<(f64, f64, f64), Refusal> {
+    let (w, h) = (a.f("width"), a.f("height"));
+    if w <= h / 3.0 {
+        return Err(refuse("narrower_than_its_bead", "an astragal projects more than its half round's radius, a third of its height", &[("width", w), ("height", h)]));
+    }
+    Ok((w, h, w - h / 3.0))
+}
+fn astragal_geom(a: &Args) -> Result<Geom, Refusal> {
+    let (_, h, b) = astragal_parts(a)?;
+    let r = h / 3.0;
+    Ok(ring(vec![line(O, [b, 0.0]), line([b, 0.0], [b, r]), arc_ends([b, 2.0 * r], r, -0.5 * PI, PI, [b, r], [b, h]), line([b, h], [0.0, h]), line([0.0, h], O)]))
+}
+fn astragal_anchors(a: &Args) -> Vec<Anchor> {
+    let Ok((w, h, _)) = astragal_parts(a) else { return Vec::new() };
+    mould_anchors(h, [w, 2.0 * h / 3.0], On::Boundary)
+}
+
+/// The fillet (a listel): a plain band, its projection by its height.
+const P_FILLET: &[Param] = &[len("width", "its projection, along x", 0.02), len("height", "along y", 0.01)];
+fn fillet_geom(a: &Args) -> Result<Geom, Refusal> {
+    let (w, h) = (a.f("width"), a.f("height"));
+    Ok(ring(vec![line(O, [w, 0.0]), line([w, 0.0], [w, h]), line([w, h], [0.0, h]), line([0.0, h], O)]))
+}
+fn fillet_closed(a: &Args) -> Measures {
+    let (w, h) = (a.f("width"), a.f("height"));
+    Measures { centroid: Some([0.5 * w, 0.5 * h, 0.0]), ..ap(Some(w * h), Some(2.0 * (w + h))) }
+}
+fn fillet_anchors(a: &Args) -> Vec<Anchor> {
+    let (w, h) = (a.f("width"), a.f("height"));
+    mould_anchors(h, [w, 0.5 * h], On::Boundary)
+}
+
+/// The two cymas (Gibbs, pp. 19-20, Plate XXIV: "the diagonal of the square formed by the
+/// member's height and projection, halved; from its middle and its ends intersecting arcs give
+/// the two centres"; one rule, erect or reversed): an S of two equal arcs, point-symmetric
+/// about the diagonal's middle, each turning `arc_angle`. Gibbs strikes them with the half
+/// diagonal (the research's reading of his plate: each arc then turns 60 degrees, the default).
+/// Ware's definitions (the cyma recta level at its ends, the reversa upright) are the turn
+/// `2 atan(rise / run)` and `180 − 2 atan(rise / run)` of the S's own chord; at the defaults the two
+/// agree (the recta's S rising at 30 degrees, the reversa's at 60). The S's area is its
+/// chord's polygon (its two segments cancel).
+const P_CYMA: &[Param] = &[
+    len("width", "its projection from the wall, along x", 0.1),
+    len("height", "along y (here the S rises at 30 degrees, so Gibbs's turn leaves it level at its ends, as Ware defines a cyma recta)", 0.061_961_524_227_066_32),
+    len("fillet", "the flat at the S's foot and the face over its top", 0.01),
+    deg("arc_angle", "how far each of its two arcs turns: 60 Gibbs's construction; 2 atan(rise / run) of the S level at both ends, Ware's definition", 60.0, 2.0, 178.0),
+];
+const P_CYMA_REV: &[Param] = &[
+    len("width", "its projection from the wall, along x", 0.3),
+    len("height", "along y (here the S rises at 60 degrees, so Gibbs's turn leaves it upright at its ends, as Ware defines a cyma reversa)", 0.530_333_209_967_908_3),
+    len("fillet", "the flats at the S's ends", 0.04),
+    deg("arc_angle", "how far each of its two arcs turns: 60 Gibbs's construction; 180 − 2 atan(rise / run) of the S upright at both ends, Ware's definition", 60.0, 2.0, 178.0),
+];
+
+/// A cyma's S from `p0` to `p1`, each arc turning `th`: the half chord `c` long at the angle
+/// `phi`, each arc's radius `c / 2 sin(θ/2)`; `recta` bends the lower arc convex (to the left as
+/// it rises), the reversa concave. Its headings at the ends and at the middle, `phi ∓ θ/2` and
+/// `phi ± θ/2`, must lie between level and upright, or the S dips under its bed or leans back
+/// over itself.
+fn cyma_s(p0: Pt, p1: Pt, th: f64, recta: bool, nums: &[(&'static str, f64)]) -> Result<(Seg, Seg, f64), Refusal> {
+    let m = scale(add(p0, p1), 0.5);
+    let d = sub(m, p0);
+    let (c, phi) = (crate::maths::len(d), atan2(d[1], d[0]));
+    let (lo, hi) = (phi - 0.5 * th, phi + 0.5 * th);
+    if lo < -1e-12 {
+        return Err(refuse("dips_under_level", "the S would run below level (half its arcs' turn more than its rise's angle): a smaller arc_angle, or a taller height", nums));
+    }
+    if hi > 0.5 * PI + 1e-12 {
+        return Err(refuse("leans_past_upright", "the S would lean back past upright (its rise's angle and half its arcs' turn over 90 degrees): a smaller arc_angle, or a lower height", nums));
+    }
+    let rho = c / (2.0 * sin(0.5 * th));
+    // The lower arc leaves p0 heading `start`, its centre to its left (recta: turning left) or
+    // right (reversa).
+    let (start, turn) = if recta { (lo, 1.0) } else { (hi, -1.0) };
+    let n = [-sin(start) * turn, cos(start) * turn];
+    let c1 = add(p0, scale(n, rho));
+    let a0 = atan2(p0[1] - c1[1], p0[0] - c1[0]);
+    let c2 = sub(scale(m, 2.0), c1);
+    let a2 = atan2(m[1] - c2[1], m[0] - c2[0]);
+    Ok((arc_ends(c1, rho, a0, turn * th, p0, m), arc_ends(c2, rho, a2, -turn * th, m, p1), rho))
+}
+
+fn cyma_nums(a: &Args) -> [(&'static str, f64); 4] {
+    [("width", a.f("width")), ("height", a.f("height")), ("fillet", a.f("fillet")), ("arc_angle", a.f("arc_angle"))]
+}
+
+/// The cyma recta: its S from `(f, 0)` to `(w, h − f)`, the lower arc convex, the upper
+/// concave; a flat at its foot and the face over its top.
+fn recta_parts(a: &Args) -> Result<(f64, f64, f64, Seg, Seg, f64), Refusal> {
+    let (w, h, f) = (a.f("width"), a.f("height"), a.f("fillet"));
+    let nums = cyma_nums(a);
+    if f >= w || f >= h {
+        return Err(refuse("fillet_past_the_profile", "the fillet must be under the width and the height", &nums));
+    }
+    let (s1, s2, rho) = cyma_s([f, 0.0], [w, h - f], rad(a.f("arc_angle")), true, &nums)?;
+    Ok((w, h, f, s1, s2, rho))
+}
+fn recta_geom(a: &Args) -> Result<Geom, Refusal> {
+    let (w, h, f, s1, s2, _) = recta_parts(a)?;
+    Ok(ring(vec![line(O, [f, 0.0]), s1, s2, line([w, h - f], [w, h]), line([w, h], [0.0, h]), line([0.0, h], O)]))
+}
 fn recta_closed(a: &Args) -> Measures {
-    let Ok((w, h, f, rho, th)) = recta_parts(a) else { return Measures::default() };
-    // (The S's two segments cut from its chord cancel: the area is the polygon's.)
+    let Ok((w, h, f, _, _, rho)) = recta_parts(a) else { return Measures::default() };
+    let th = rad(a.f("arc_angle"));
     ap(Some(w * h - 0.5 * (w - f) * (h - f)), Some(w + h + 2.0 * f + 2.0 * rho * th))
 }
 fn recta_anchors(a: &Args) -> Vec<Anchor> {
-    let mut v = moulding_anchors(a);
-    if let Ok((w, h, f, rho, _)) = recta_parts(a) {
-        let m = [0.5 * (f + w), 0.5 * (h - f)];
-        v.push(out("s_middle", m, sub(m, [f, rho]), On::Vertex));
-    }
+    let Ok((w, h, f, _, _, _)) = recta_parts(a) else { return Vec::new() };
+    let mut v = mould_anchors(h, [w, h - 0.5 * f], On::Boundary);
+    v.push(at("s_middle", [0.5 * (f + w), 0.5 * (h - f)], On::Vertex));
     v
 }
-fn moulding_anchors(a: &Args) -> Vec<Anchor> {
-    let (w, h) = (a.f("width"), a.f("height"));
-    vec![out("back_foot", O, [-1.0, -1.0], On::Vertex), out("back", [0.0, 0.5 * h], [-1.0, 0.0], On::Boundary), out("top_back", [0.0, h], [-1.0, 1.0], On::Vertex), out("top_front", [w, h], [1.0, 1.0], On::Vertex)]
-}
 
-/// The cyma reversa: its S from `(f, f)` to `(w, h − f)`, upright at both ends, the arc below
-/// centred to its right (concave), the arc above to its left (convex).
-fn reversa_parts(a: &Args) -> Result<(f64, f64, f64, f64, f64), Refusal> {
+/// The cyma reversa: its S from `(f, f)` to `(w, h − f)`, the lower arc concave, the upper
+/// convex; a flat and a step at its foot, the face over its top.
+fn reversa_parts(a: &Args) -> Result<(f64, f64, f64, Seg, Seg, f64), Refusal> {
     let (w, h, f) = (a.f("width"), a.f("height"), a.f("fillet"));
-    let (dx, dy) = (0.5 * (w - f), 0.5 * (h - 2.0 * f));
-    if dx <= 0.0 || dy <= 0.0 {
-        return Err(refuse("fillet_past_the_profile", "the fillet must be under the width and under half the height", &[("width", w), ("height", h), ("fillet", f)]));
+    let nums = cyma_nums(a);
+    if f >= w || 2.0 * f >= h {
+        return Err(refuse("fillet_past_the_profile", "the fillet must be under the width and under half the height", &nums));
     }
-    if dy < dx {
-        return Err(refuse("wider_than_tall", "a cyma reversa's S of two arcs of at most a quarter turn is no wider than it is tall (height − 2 fillets at least width − fillet)", &[("width", w), ("height", h), ("fillet", f)]));
-    }
-    if dy > FLAT * dx {
-        return Err(refuse("too_tall_for_its_arcs", "the S may be at most fifty times as tall as it is wide (height − 2 fillets over width − fillet): taller, its arcs' centres are so far off that the measures lose their digits", &[("width", w), ("height", h), ("fillet", f)]));
-    }
-    let rho = (dx * dx + dy * dy) / (2.0 * dx);
-    // The middle seen from the lower arc's centre `(f + ρ, f)`: `(dx − ρ, dy)`.
-    let th = atan2(dy, (dy - dx) * (dy + dx) / (2.0 * dx));
-    Ok((w, h, f, rho, th))
+    let (s1, s2, rho) = cyma_s([f, f], [w, h - f], rad(a.f("arc_angle")), false, &nums)?;
+    Ok((w, h, f, s1, s2, rho))
 }
 fn reversa_geom(a: &Args) -> Result<Geom, Refusal> {
-    let (w, h, f, rho, th) = reversa_parts(a)?;
-    let (p0, p1) = ([f, f], [w, h - f]);
-    let m = [0.5 * (f + w), 0.5 * h];
-    Ok(ring(vec![
-        line(O, [f, 0.0]),
-        line([f, 0.0], p0),
-        arc_ends([f + rho, f], rho, PI, -th, p0, m),
-        arc_ends([w - rho, h - f], rho, -th, th, m, p1),
-        line(p1, [w, h]),
-        line([w, h], [0.0, h]),
-        line([0.0, h], O),
-    ]))
+    let (w, h, f, s1, s2, _) = reversa_parts(a)?;
+    Ok(ring(vec![line(O, [f, 0.0]), line([f, 0.0], [f, f]), s1, s2, line([w, h - f], [w, h]), line([w, h], [0.0, h]), line([0.0, h], O)]))
 }
 fn reversa_closed(a: &Args) -> Measures {
-    let Ok((w, h, f, rho, th)) = reversa_parts(a) else { return Measures::default() };
+    let Ok((w, h, f, _, _, rho)) = reversa_parts(a) else { return Measures::default() };
+    let th = rad(a.f("arc_angle"));
     ap(Some(w * h - 0.5 * (w - f) * h), Some(w + h + 3.0 * f + 2.0 * rho * th))
 }
 fn reversa_anchors(a: &Args) -> Vec<Anchor> {
-    let mut v = moulding_anchors(a);
-    if let Ok((w, h, f, rho, _)) = reversa_parts(a) {
-        let m = [0.5 * (f + w), 0.5 * h];
-        v.push(out("s_middle", m, sub([f + rho, f], m), On::Vertex));
-    }
+    let Ok((w, h, f, _, _, _)) = reversa_parts(a) else { return Vec::new() };
+    let mut v = mould_anchors(h, [w, h - 0.5 * f], On::Boundary);
+    v.push(at("s_middle", [0.5 * (f + w), 0.5 * h], On::Vertex));
     v
 }
 
@@ -730,9 +904,14 @@ fn carpet_anchors(a: &Args) -> Vec<Anchor> {
 const SLAB: &[&str] = &["slab"];
 
 pub(crate) const FORMS: &[Form] = &[
-    plane!("cavetto", Moulding, "a cove moulding: a block less a quarter disc at its outer upper corner (back on x = 0, bed on y = 0)", "the back's foot", P_CAVETTO, curved: true, kin: SLAB, cavetto_geom, cavetto_closed, cavetto_anchors),
-    plane!("cyma_recta", Moulding, "an ogee moulding: an S of two equal arcs, convex below and concave above, level at its ends (a crown moulding's)", "the back's foot", P_CYMA, curved: true, kin: SLAB, recta_geom, recta_closed, recta_anchors),
-    plane!("cyma_reversa", Moulding, "a reverse ogee moulding: an S of two equal arcs, concave below and convex above, upright at its ends", "the back's foot", P_CYMA_REV, curved: true, kin: SLAB, reversa_geom, reversa_closed, reversa_anchors),
+    plane!("cavetto", Moulding, "a cove moulding (Gibbs's): a flat at its foot, then an arc leaving upright and curving out to the full projection at its top, its centre level with the foot (back on x = 0, bed on y = 0)", "the back's foot", P_CAVETTO, curved: true, kin: SLAB, cavetto_geom, none, cavetto_anchors),
+    plane!("ovolo", Moulding, "a quarter-round moulding (Gibbs's, less than a quarter when taller than wide): an arc from the back's foot out to the full projection at its top, its centre on its upper line", "the back's foot", P_OVOLO, curved: true, kin: SLAB, ovolo_geom, none, ovolo_anchors),
+    plane!("torus_moulding", Moulding, "a torus (Gibbs's): a half round its height across, on a block from the back (a bead when the block is nothing)", "the back's foot", P_TORUS, curved: true, kin: SLAB, torus_geom, none, torus_anchors),
+    plane!("scotia", Moulding, "a scotia (Gibbs's two-centre hollow of a column's base) between a lower fillet and a narrower upper one", "the back's foot", P_SCOTIA, curved: true, kin: SLAB, scotia_geom, none, scotia_anchors),
+    plane!("astragal", Moulding, "an astragal (Gibbs's): a fillet a third of its height and on it a half round of the other two thirds, projecting as much as it is high", "the back's foot", P_ASTRAGAL, curved: true, kin: SLAB, astragal_geom, none, astragal_anchors),
+    plane!("fillet", Moulding, "a fillet (a listel): a plain flat band between mouldings", "the back's foot", P_FILLET, curved: false, kin: SLAB, fillet_geom, fillet_closed, fillet_anchors),
+    plane!("cyma_recta", Moulding, "an ogee moulding (Gibbs's construction): an S of two equal arcs, convex below and concave above, each turning arc_angle; level at its ends at the defaults (Ware's definition)", "the back's foot", P_CYMA, curved: true, kin: SLAB, recta_geom, recta_closed, recta_anchors),
+    plane!("cyma_reversa", Moulding, "a reverse ogee moulding (Gibbs's construction): an S of two equal arcs, concave below and convex above, each turning arc_angle; upright at its ends at the defaults (Ware's definition)", "the back's foot", P_CYMA_REV, curved: true, kin: SLAB, reversa_geom, reversa_closed, reversa_anchors),
     plane!("bead", Moulding, "a bead moulding's profile: a half disc whose flat side is the back (back on x = 0, bed on y = 0, bulging toward +x); raised as a slab as long as the run, or swept along a wall, it is the moulding", "the back's foot", P_BEAD, curved: true, kin: SLAB, bead_geom, bead_closed, bead_anchors),
     plane!("arch_portal", Arch, "a wall with a round-arched opening from its floor (a doorway or a gate's wall)", "the middle of the opening's floor", P_PORTAL, curved: true, kin: SLAB, portal_geom, portal_closed, portal_anchors),
     plane!("stair_profile", Stair, "the side of a flight of steps rising along +x, down to the floor", "the middle of its foot", P_STEPS, curved: false, kin: &["stairs", "slab"], steps_geom, steps_closed, steps_anchors),
@@ -750,9 +929,9 @@ pub(crate) const ALIASES: &[Alias] = &[
     alias!("ogee_moulding", Plane, "cyma_recta", "an ogee moulding", &[]),
     alias!("crown_moulding", Plane, "cyma_recta", "a crown moulding's S", &[]),
     alias!("reverse_ogee", Plane, "cyma_reversa", "a reverse ogee moulding", &[]),
-    alias!("ovolo", Plane, "sector", "a quarter-round moulding (a quarter disc)", &[Set::Fixed("angle", 90.0)]),
     alias!("quarter_round", Plane, "sector", "a quarter-round moulding (a quarter disc)", &[Set::Fixed("angle", 90.0)]),
-    alias!("astragal", Plane, "bead", "an astragal (a half-round bead)", &[]),
+    alias!("listel", Plane, "fillet", "a fillet (a plain band)", &[]),
+    alias!("reed", Plane, "bead", "a reed (a small half round, Ware's word for a bead)", &[]),
     alias!("half_round", Plane, "bead", "a half-round moulding", &[]),
     alias!("doorway", Plane, "arch_portal", "a wall with an arched doorway", &[]),
     alias!("archway", Plane, "arch_portal", "a wall with an arched opening", &[]),

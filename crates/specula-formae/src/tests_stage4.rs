@@ -26,12 +26,19 @@ fn refused(name: &str, kind: Kind, given: &[(&str, f64)], rule: &str) {
 #[test]
 fn every_new_rule_is_refused_with_its_numbers() {
     use Kind::{Plane, Solid};
-    refused("cavetto", Plane, &[("width", 0.1), ("height", 0.1), ("radius", 0.1)], "radius_past_the_flats");
-    refused("cyma_recta", Plane, &[("width", 0.05), ("height", 0.1), ("fillet", 0.01)], "taller_than_wide");
-    refused("cyma_recta", Plane, &[("width", 6.0), ("height", 0.1), ("fillet", 0.01)], "too_flat_for_its_arcs");
+    refused("cavetto", Plane, &[("width", 0.2), ("height", 0.1)], "wider_than_tall");
+    refused("ovolo", Plane, &[("width", 0.2), ("height", 0.1)], "wider_than_tall");
+    refused("cavetto", Plane, &[("width", 0.001), ("height", 0.1)], "too_tall_for_its_cove");
+    refused("ovolo", Plane, &[("width", 0.001), ("height", 0.1)], "too_tall_for_its_round");
+    refused("torus_moulding", Plane, &[("width", 0.01), ("height", 0.1)], "narrower_than_its_round");
+    refused("scotia", Plane, &[("height", 0.05), ("fillet", 0.03)], "fillets_past_the_height");
+    refused("scotia", Plane, &[("width", 0.02), ("height", 0.1), ("fillet", 0.005)], "deeper_than_its_width");
+    refused("astragal", Plane, &[("width", 0.005), ("height", 0.03)], "narrower_than_its_bead");
+    refused("cyma_recta", Plane, &[("width", 0.05), ("height", 0.1), ("fillet", 0.01)], "leans_past_upright");
+    refused("cyma_recta", Plane, &[("width", 6.0), ("height", 0.1), ("fillet", 0.01)], "dips_under_level");
     refused("cyma_recta", Plane, &[("width", 0.1), ("height", 0.1), ("fillet", 0.1)], "fillet_past_the_profile");
-    refused("cyma_reversa", Plane, &[("width", 0.12), ("height", 0.1), ("fillet", 0.01)], "wider_than_tall");
-    refused("cyma_reversa", Plane, &[("width", 0.01), ("height", 6.0), ("fillet", 0.001)], "too_tall_for_its_arcs");
+    refused("cyma_reversa", Plane, &[("width", 0.3), ("height", 0.1), ("fillet", 0.01)], "dips_under_level");
+    refused("cyma_reversa", Plane, &[("width", 0.01), ("height", 6.0), ("fillet", 0.001)], "leans_past_upright");
     refused("arch_portal", Plane, &[("width", 1.0), ("opening", 1.0)], "opening_wider_than_the_wall");
     refused("arch_portal", Plane, &[("height", 2.0), ("spring", 1.6), ("opening", 1.0)], "opening_taller_than_the_wall");
     refused("grate", Plane, &[("width", 1.0), ("columns", 8.0), ("bar", 0.12)], "bars_fill_the_grate");
@@ -429,4 +436,75 @@ fn an_old_parameter_name_is_refused_with_the_new_one() {
     assert!(e.renamed().is_none() && !e.to_string().contains("is now"), "{e}");
     let e = Spec::new("petal", Some(Kind::Plane), &[("width", 1.0)]).err().unwrap();
     assert!(e.to_string().contains("\"width\" is now \"width_ratio\""), "{e}");
+}
+
+/// The baluster at its defaults stands on Gibbs's bands (R8-D1, Plate LXII, his stoutest stone
+/// baluster), and with `pattern` 2 and a breadth of a third on Ware's, read from its build: the
+/// breadth a quarter (a third) of the height, the belly widest at 3.2 eighths (three eighths)
+/// of the height, the neck half the belly's breadth (Gibbs: from 5 to 6 eighths), the plinth an
+/// eighth (Ware: the base and the cap a quarter each, the neck's foot at three quarters).
+#[test]
+fn the_baluster_stands_on_gibbss_and_wares_numbers() {
+    for (given, breadth, widest, neck, neck_at) in [
+        (vec![], 0.25, 3.2 / 8.0, 0.5, (5.0 / 8.0, 6.0 / 8.0)),
+        (vec![("pattern", 2.0), ("breadth_ratio", 1.0 / 3.0), ("neck_ratio", 0.45)], 1.0 / 3.0, 0.375, 0.45, (0.75, 0.75)),
+    ] {
+        let mut g: Vec<(&str, f64)> = given.clone();
+        g.push(("height", 2.0));
+        let p = built_profile("baluster", &g, 256);
+        let h = p.iter().fold(0.0f64, |y, q| y.max(q[1]));
+        let rb = p.iter().fold(0.0f64, |x, q| x.max(q[0]));
+        assert!((h - 2.0).abs() < 1e-12 && (2.0 * rb / h - breadth).abs() < 1e-12, "{given:?}: {h} {rb}");
+        // The belly's widest is a vertex of the build, upright there.
+        assert!(p.iter().any(|q| q[0] == rb && (q[1] - widest * h).abs() < 1e-12), "{given:?}: no widest at {}", widest * h);
+        // The narrowest above the belly and under the collar is the neck.
+        let narrowest = p.iter().filter(|q| q[1] > widest * h && q[1] <= neck_at.1 * h + 1e-12 && q[0] > 0.0).fold(f64::INFINITY, |x, q| x.min(q[0]));
+        assert!((narrowest - neck * rb).abs() < 1e-12, "{given:?}: the neck {narrowest}");
+        assert!(p.iter().any(|q| (q[0] - neck * rb).abs() < 1e-12 && (q[1] - neck_at.0 * h).abs() < 1e-12), "{given:?}: the neck's foot");
+    }
+    // Gibbs's plinth: an eighth of the height, the full breadth.
+    let p = built_profile("baluster", &[], 256);
+    assert!(p.iter().any(|q| q[0] == 0.5 * 0.25 * 0.7 && (q[1] - 0.7 / 8.0).abs() < 1e-12));
+}
+
+/// A plane figure's outer ring as built.
+fn built_ring(name: &str, given: &[(&str, f64)], detail: u32) -> Vec<Pt> {
+    match Spec::new(name, Some(Kind::Plane), given).unwrap().build(detail).unwrap() {
+        Built::Outline(o) => o.rings[0].clone(),
+        _ => panic!("{name} is a plane figure"),
+    }
+}
+
+/// The mouldings at their defaults stand on the research's constructions (R8-D1), read from
+/// their builds: the cavetto's cove an arc of six fifths of its width about a centre level with
+/// its foot (Gibbs); the cymas' S level (the recta) and upright (the reversa) at both ends, as
+/// Ware defines them, from Gibbs's arcs of 60 degrees; the scotia's hollow 6/7 of its height in
+/// from its lower ledge; the astragal projecting as much as it is high; the torus a half round
+/// its height across.
+#[test]
+fn the_mouldings_stand_on_gibbss_constructions() {
+    let (w, f) = (0.1, 0.01);
+    let r = built_ring("cavetto", &[], 512);
+    let cove: Vec<Pt> = r.iter().copied().filter(|p| p[0] > f + 1e-9 && p[1] > 1e-9 && p[1] < 0.1183 - 1e-9).collect();
+    assert!(cove.len() > 50 && cove.iter().all(|p| (dist(*p, [f + 1.2 * w, 0.0]) - 1.2 * w).abs() < 1e-12), "the cove is not Gibbs's arc");
+    let heading = |a: Pt, b: Pt| atan2(b[1] - a[1], b[0] - a[0]) * 180.0 / PI;
+    let r = built_ring("cyma_recta", &[], 4096);
+    let i = r.iter().position(|p| *p == [f, 0.0]).unwrap();
+    let j = r.iter().position(|p| *p == [w, 0.061_961_524_227_066_32 - f]).unwrap();
+    assert!(heading(r[i], r[i + 1]).abs() < 0.1 && heading(r[j - 1], r[j]).abs() < 0.1, "the recta's S is not level at its ends: {} {}", heading(r[i], r[i + 1]), heading(r[j - 1], r[j]));
+    let (w, f) = (0.3, 0.04);
+    let r = built_ring("cyma_reversa", &[], 4096);
+    let i = r.iter().position(|p| *p == [f, f]).unwrap();
+    let j = r.iter().position(|p| *p == [w, 0.530_333_209_967_908_3 - f]).unwrap();
+    assert!((heading(r[i], r[i + 1]) - 90.0).abs() < 0.1 && (heading(r[j - 1], r[j]) - 90.0).abs() < 0.1, "the reversa's S is not upright at its ends");
+    // The scotia: width 0.06, height 0.05, fillets 0.005: its hollow 0.04 tall.
+    let r = built_ring("scotia", &[], 4096);
+    let deepest = r.iter().filter(|p| p[0] > 0.0).fold(f64::INFINITY, |x, p| x.min(p[0]));
+    assert!((deepest - (0.06 - 0.005 - 6.0 / 7.0 * 0.04)).abs() < 1e-8, "the scotia's hollow: {deepest}");
+    let r = built_ring("astragal", &[], 512);
+    let (xmax, ymax) = r.iter().fold((0.0f64, 0.0f64), |(x, y), p| (x.max(p[0]), y.max(p[1])));
+    assert!((xmax - ymax).abs() < 1e-12, "the astragal projects {xmax}, {ymax} high");
+    let r = built_ring("torus_moulding", &[("width", 0.08), ("height", 0.05)], 512);
+    let xmax = r.iter().fold(0.0f64, |x, p| x.max(p[0]));
+    assert!((xmax - 0.08).abs() < 1e-12, "the torus: {xmax}");
 }

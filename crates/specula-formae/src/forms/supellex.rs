@@ -776,40 +776,40 @@ fn vase_anchors(a: &Args) -> Vec<Anchor> {
 }
 
 const P_BALUSTER: &[Param] = &[
-    len("radius", "the plinth's and the cap's radius", 0.06),
-    ratio("height_ratio", "the height, as a share of the plinth's radius", 9.0, 6.0, 20.0),
-    ratio("bulb_ratio", "the belly's radius (the vase low down), as a share of the plinth's", 0.95, 0.5, 1.0),
-    ratio("neck_ratio", "the neck's radius (the narrowest, under the collar), as a share of the belly's", 0.36, 0.2, 0.7),
+    len("height", "the baluster's height", 0.7),
+    ratio("breadth_ratio", "the breadth of the belly, the plinth and the cap's block, as a share of the height: 1/4 Gibbs's stone baluster, 1/3 Ware's", 0.25, 0.1, 0.45),
+    ratio("neck_ratio", "the neck's breadth (the narrowest, under the collar), as a share of the belly's: 1/2 Gibbs's, under 1/2 Ware's", 0.5, 0.2, 0.8),
+    count("pattern", "whose bands: 1 Gibbs's (1732: a plinth an eighth, the belly widest at 0.4, a straight neck, a collar, an ovolo and a block an eighth), 2 Ware's (1902: a base and a cap a quarter each, the shaft a cyma reversa widest a quarter up it, turning at its middle)", 1.0, 1.0, 2.0),
 ];
-/// A baluster's heights as shares of its height: the plinth's top, the belly's widest, the neck's
-/// narrowest (under the collar), and the abacus's foot (the cap's flat block). (The engine's own
-/// proportions, after the vase baluster of a stone balustrade: the research library holds no
-/// balusters.)
-const BALUSTER_AT: [f64; 4] = [0.07, 0.27, 0.62, 0.93];
-/// The radii of its mouldings, as shares of the plinth's radius: the torus on the plinth, the
-/// cavetto above it, the bead of the collar.
-const BALUSTER_MOULDINGS: [f64; 3] = [0.16, 0.08, 0.1];
-/// An S of two arcs from `a` up to `b` (`s_join`), or, where `b` is more than forty times as high
-/// above `a` as it is across from it, the S over forty times the step and then straight up: the
-/// profile upright at both ends either way. A step of nothing is a straight line.
-fn s_up(a: Pt, b: Pt) -> Result<Vec<El>, (f64, f64)> {
-    let (dx, dy) = ((b[0] - a[0]).abs(), b[1] - a[1]);
-    if dx == 0.0 && dy > 0.0 {
-        return Ok(vec![El::Line(a, b)]);
-    }
-    if dy > 40.0 * dx {
-        let mid = [b[0], a[1] + 40.0 * dx];
-        let s = s_join(a, mid)?;
-        return Ok(vec![s[0], s[1], El::Line(mid, b)]);
-    }
-    Ok(s_join(a, b)?.to_vec())
-}
-/// A baluster up its outside, every moulding one of the library's profiles turned: a plinth (a
-/// disc) with a torus (a quarter round, convex) on it and a cavetto (concave) rising off that into the
-/// belly; the belly, an S out from the cavetto's foot and an S in, up a long neck, to the collar;
-/// the collar, a bead between two fillets; then a cyma (an S, concave and then convex) out to
-/// the cap's abacus (a disc), and its top. Solid. Review 2's picture check: "a thin spindle with
-/// plain disc ends".
+/// A baluster's bands, from the research (R8-D1). Gibbs (1732, Plate LXII, his stoutest of five,
+/// read from the plate in eighths of the height): the plinth to 1, the base mouldings to 2.4,
+/// the belly widest at 3.2, the neck from 5 to 6, the collar to 6.7, a small ovolo to 7, the
+/// block to 8; the belly an arc about a centre near the axis and the curve in to the neck an arc
+/// about a centre level with the neck's foot, far outside, tangent to it (the plate's dotted
+/// lines; WEAK in the research's check). Ware (1902, p. 39): the base a quarter of the height
+/// and the cap a quarter, the shaft between them a cyma reversa widest a quarter up the shaft and
+/// turning half way between cap and base. Each row: the plinth's top, the base's top (the
+/// mouldings fill it, as far as they are drawn), the belly's widest, the S's turn (Ware's only),
+/// the neck's foot, the neck's top, the collar's top, the ovolo's top, as shares of the height.
+const BALUSTER_BANDS: [[f64; 8]; 2] = [
+    [1.0 / 8.0, 2.4 / 8.0, 3.2 / 8.0, f64::NAN, 5.0 / 8.0, 6.0 / 8.0, 6.7 / 8.0, 7.0 / 8.0],
+    [0.1, 0.25, 0.375, 0.5, 0.75, 0.75, 0.75 + 1.0 / 12.0, 0.75 + 2.0 / 12.0],
+];
+/// The base's mouldings, Gibbs's band in eighths of the height (an eighth of the height is the
+/// unit; the engine's own split of his 1.4, which the plate does not measure): a torus (a half
+/// round on its height) 0.4, a fillet 0.1, a scotia (Gibbs's two-centre hollow) 0.5, a fillet
+/// 0.1, an astragal (a half round) 0.3.
+const BALUSTER_BASE: [f64; 5] = [0.4, 0.1, 0.5, 0.1, 0.3];
+/// The belly's foot, where it rises off the base's astragal, as a share of the belly's radius
+/// (Gibbs's plate: 0.6 of the full breadth's half, where an arc about a centre on the axis at
+/// 3.2 eighths, its radius the belly's, meets the base mouldings' top at 2.4).
+const BALUSTER_FOOT: f64 = 0.6;
+/// A baluster up its outside: a plinth; the base's mouldings (a torus, a fillet, a scotia, a
+/// fillet and an astragal: each the library's moulding turned); the belly; the curve in to the
+/// neck (Gibbs: an arc tangent to the belly's; Ware: the upper half of a cyma reversa, turning
+/// at the middle of the height); the neck; the collar (an astragal and a fillet); a small ovolo
+/// (Gibbs's, less than a quarter round, its centre on its upper line) out to the cap's block;
+/// the block. Solid.
 struct Baluster {
     h: f64,
     rb: f64,
@@ -817,52 +817,114 @@ struct Baluster {
     bulb: (f64, f64),
 }
 fn baluster_parts(a: &Args) -> Result<Baluster, Refusal> {
-    let rb = a.f("radius");
-    let h = a.f("height_ratio") * rb;
-    let rbulb = a.f("bulb_ratio") * rb;
-    let rneck = a.f("neck_ratio") * rbulb;
-    let nums = [("radius", rb), ("height_ratio", a.f("height_ratio")), ("bulb_ratio", a.f("bulb_ratio")), ("neck_ratio", a.f("neck_ratio"))];
-    let [yp, yb, yn, ya] = BALUSTER_AT.map(|k| k * h);
-    let [bt, bc, bk] = BALUSTER_MOULDINGS.map(|k| k * rb);
-    // The plinth's torus: a quarter round (an ovolo) up from a ledge in off the plinth's edge,
-    // over to a fillet running in (the half round of a torus whose lower half the plinth holds).
-    let xt = rb - bt - 0.04 * rb;
-    let yt = yp + bt;
-    // The cavetto: a quarter round from a ledge in off the torus, up to the belly's foot.
-    let r0 = 0.45 * rbulb;
-    let xc = r0 + bc;
-    let yc = yt + bc;
-    // The collar: a fillet, a bead and a fillet over the neck's top, each a fiftieth of the height.
-    let f = 0.02 * h;
-    let (yk0, yk1) = (yn + f, yn + f + 2.0 * bk);
-    let yq = yk1 + f;
-    // The cyma out to the abacus, its foot a ledge in from the cap's edge.
-    let ra = 0.84 * rb;
-    let belly = s_up([r0, yc], [rbulb, yb]).map_err(|x| steep("belly_too_steep", "the curve out from the cavetto to the belly", x, &nums))?;
-    let neck = s_up([rbulb, yb], [rneck, yn]).map_err(|x| steep("neck_too_steep", "the curve in from the belly to the neck", x, &nums))?;
-    let cyma = s_up([rneck, yq], [ra, ya]).map_err(|x| steep("cap_too_steep", "the cyma out from the collar to the cap", x, &nums))?;
-    let mut els: Vec<(El, &'static str)> = vec![
-        (El::Line(O, [rb, 0.0]), "plinth_under"),
-        (El::Line([rb, 0.0], [rb, yp]), "plinth"),
-        (El::Line([rb, yp], [xt + bt, yp]), "plinth_top"),
-        (El::Arc { c: [xt, yp], r: bt, a: [xt + bt, yp], b: [xt, yt], ccw: true }, "torus"),
-        (El::Line([xt, yt], [xc, yt]), "fillet"),
-        (El::Arc { c: [xc, yc], r: bc, a: [xc, yt], b: [r0, yc], ccw: false }, "cavetto"),
-    ];
-    els.extend(belly.into_iter().map(|e| (e, "belly")));
-    els.extend(neck.into_iter().map(|e| (e, "neck")));
-    els.extend([
-        (El::Line([rneck, yn], [rneck, yk0]), "collar"),
-        (El::Arc { c: [rneck, yk0 + bk], r: bk, a: [rneck, yk0], b: [rneck, yk1], ccw: true }, "bead"),
-        (El::Line([rneck, yk1], [rneck, yq]), "collar"),
-    ]);
-    els.extend(cyma.into_iter().map(|e| (e, "cyma")));
-    els.extend([(El::Line([ra, ya], [rb, ya]), "cap_under"), (El::Line([rb, ya], [rb, h]), "abacus"), (El::Line([rb, h], [0.0, h]), "top")]);
-    // (Every moulding has room at every argument: the cavetto's foot is at most 0.53 of the
-    // plinth's radius and the torus's back at 0.80; the collar's bead stands out to at most 0.80
-    // and the abacus's ledge is at 0.84. Each S rises more than its step across everywhere in
-    // the ranges, and one gentler than forty to one goes straight up after: no refusal.)
-    Ok(Baluster { h, rb, els, bulb: (rbulb, yb) })
+    let h = a.f("height");
+    let rb = 0.5 * a.f("breadth_ratio") * h;
+    let n = a.f("neck_ratio") * rb;
+    let pat = a.f("pattern") as usize - 1;
+    let [yp, ybase, yb, yi, yn0, yn1, yk, yo] = BALUSTER_BANDS[pat].map(|k| k * h);
+    let mut els: Vec<(El, &'static str)> = vec![(El::Line(O, [rb, 0.0]), "plinth_under"), (El::Line([rb, 0.0], [rb, yp]), "plinth")];
+    // The base's mouldings, in a unit of Gibbs's eighth of the height, made smaller where the
+    // band or the breadth is (the engine's own): so that they fill Ware's band, and project
+    // inside the plinth of a slender baluster.
+    let total: f64 = BALUSTER_BASE.iter().sum();
+    let mu = ((ybase - yp) / total).min(rb);
+    let [ht, hf1, hs, hf2, ha] = BALUSTER_BASE.map(|k| k * mu);
+    // The torus: a half round on its height (Gibbs), seated so that its centre stands four fifths
+    // of its radius over the plinth (the engine's own: a round resting on the plinth at its very
+    // foot would meet it in a cusp), its face at 0.95 of the plinth's radius.
+    let rt = ht / 1.8;
+    let xt = 0.95 * rb - rt;
+    let mut y = yp;
+    els.push((El::Line([rb, y], [xt + 0.6 * rt, y]), "plinth_top"));
+    els.push((El::Arc { c: [xt, y + 0.8 * rt], r: rt, a: [xt + 0.6 * rt, y], b: [xt, y + ht], ccw: true }, "torus"));
+    y += ht;
+    // A fillet up the torus's back, a ledge in to the scotia.
+    els.push((El::Line([xt, y], [xt, y + hf1]), "fillet"));
+    y += hf1;
+    let xbs = xt - hf1;
+    els.push((El::Line([xt, y], [xbs, y]), "fillet"));
+    // The scotia (Gibbs, p. 20): its small circle's radius three sevenths of its height, its
+    // centre that far under its top; its large arc about a point A three sevenths of the height
+    // out from it and a seventh over the top, of radius 8/7 of the height; the two tangent where
+    // the line from A through the small centre meets the small circle.
+    let (r1, r2) = (3.0 / 7.0 * hs, 8.0 / 7.0 * hs);
+    let xc = xbs - 3.0 / 7.0 * hs;
+    let (cs, ca) = ([xc, y + hs - r1], [xbs, y + hs + hs / 7.0]);
+    let e = add(cs, scale(unit(sub(cs, ca)), r1));
+    els.push((El::Arc { c: ca, r: r2, a: [xbs, y], b: e, ccw: false }, "scotia"));
+    els.push((El::Arc { c: cs, r: r1, a: e, b: [xc, y + hs], ccw: false }, "scotia"));
+    y += hs;
+    let xf2 = xc + hf2;
+    els.push((El::Line([xc, y], [xf2, y]), "fillet"));
+    els.push((El::Line([xf2, y], [xf2, y + hf2]), "fillet"));
+    y += hf2;
+    // The astragal: a half round, its back the further out of the fillet's face and the belly's
+    // foot, so that it is met running out below and left running in above.
+    let x0 = BALUSTER_FOOT * rb;
+    let xa = xf2.max(x0);
+    if xa > xf2 {
+        els.push((El::Line([xf2, y], [xa, y]), "astragal_ledge"));
+    }
+    els.push((El::Arc { c: [xa, y + 0.5 * ha], r: 0.5 * ha, a: [xa, y], b: [xa, y + ha], ccw: true }, "astragal"));
+    y += ha;
+    // The belly: an arc from its foot, upright at its widest. (Its rise is always more than its
+    // step out, so it turns by less than a quarter: the rise is at least a tenth of the height
+    // over Gibbs's bands and an eighth over Ware's, the step at most 0.4 of 0.225 of it.)
+    if xa > x0 {
+        els.push((El::Line([xa, y], [x0, y]), "belly_foot"));
+    }
+    let rho = ((rb - x0) * (rb - x0) + (yb - y) * (yb - y)) / (2.0 * (rb - x0));
+    let cb = [rb - rho, yb];
+    els.push((El::Arc { c: cb, r: rho, a: [x0, y], b: [rb, yb], ccw: true }, "belly"));
+    // In to the neck.
+    // Gibbs: an arc about a centre level with the neck's foot, outside, tangent to the belly's:
+    // its radius `(d² + Δ² − ρ²) / 2 (ρ − d)`, `d` the neck's reach past the belly's centre and
+    // `Δ` the rise between the two centres. On a baluster more slender than about a fifth the
+    // belly's circle is so large that the neck's foot lies inside it and no such arc exists;
+    // there the curve in is an S of two equal arcs, upright at both ends (the engine's own).
+    let (d, dy) = (n - cb[0], yn0 - cb[1]);
+    let rc = (d * d + dy * dy - rho * rho) / (2.0 * (rho - d));
+    if pat == 0 && !(rc > 0.0) {
+        let s = s_join([rb, yb], [n, yn0]).map_err(|x| steep("neck_too_steep", "the curve in from the belly to the neck", x, &[("height", h), ("breadth_ratio", a.f("breadth_ratio")), ("neck_ratio", a.f("neck_ratio"))]))?;
+        els.push((s[0], "belly"));
+        els.push((s[1], "neck_hollow"));
+    } else if pat == 0 {
+        let cc = [n + rc, yn0];
+        let t = add(cb, scale(unit(sub(cc, cb)), rho));
+        els.push((El::Arc { c: cb, r: rho, a: [rb, yb], b: t, ccw: true }, "belly"));
+        els.push((El::Arc { c: cc, r: rc, a: t, b: [n, yn0], ccw: false }, "neck_hollow"));
+    } else {
+        // Ware: the S from the widest to the neck's foot, upright at both, turning at `yi`: two
+        // arcs turning one angle `θ`, `tan(θ/2)` the step in over the rise, their radii the rises
+        // below and above the turn over `sin θ`.
+        let th = 2.0 * atan2(rb - n, yn0 - yb);
+        let st = sin(th);
+        let (q1, q2) = ((yi - yb) / st, (yn0 - yi) / st);
+        let ct = cos(th);
+        let m = [rb - q1 * (1.0 - ct), yi];
+        els.push((El::Arc { c: [rb - q1, yb], r: q1, a: [rb, yb], b: m, ccw: true }, "belly"));
+        els.push((El::Arc { c: [n + q2, yn0], r: q2, a: m, b: [n, yn0], ccw: false }, "neck_hollow"));
+    }
+    if yn1 > yn0 {
+        els.push((El::Line([n, yn0], [n, yn1]), "neck"));
+    }
+    // The collar: a ledge out from the neck, an astragal (a half round, two sevenths of the band
+    // tall, as Gibbs's plate) and a fillet up from its back; then the ovolo out to the block's
+    // underside.
+    let xk = n + 0.25 * (rb - n);
+    let rk = (2.0 / 7.0 * (yk - yn1)).min(0.3 * (rb - n));
+    els.push((El::Line([n, yn1], [xk, yn1]), "collar_ledge"));
+    els.push((El::Arc { c: [xk, yn1 + rk], r: rk, a: [xk, yn1], b: [xk, yn1 + 2.0 * rk], ccw: true }, "collar"));
+    els.push((El::Line([xk, yn1 + 2.0 * rk], [xk, yk]), "collar_fillet"));
+    let xf = xk;
+    // The ovolo (Gibbs, p. 9): from the fillet's top to its upper line, projecting four fifths
+    // of its height (the engine's own: less than a quarter round, as Gibbs makes it), its centre
+    // where the chord's perpendicular bisector meets its upper line.
+    let (ho, wo) = (yo - yk, (0.8 * (yo - yk)).min(0.9 * (rb - xf)));
+    let co = [xf + (wo * wo - ho * ho) / (2.0 * wo), yo];
+    els.push((El::Arc { c: co, r: (wo * wo + ho * ho) / (2.0 * wo), a: [xf, yk], b: [xf + wo, yo], ccw: true }, "ovolo"));
+    els.extend([(El::Line([xf + wo, yo], [rb, yo]), "cap_under"), (El::Line([rb, yo], [rb, h]), "abacus"), (El::Line([rb, h], [0.0, h]), "top")]);
+    Ok(Baluster { h, rb, els, bulb: (rb, yb) })
 }
 fn baluster_geom(a: &Args) -> Result<Geom, Refusal> {
     turned_els(&baluster_parts(a)?.els)
@@ -1337,7 +1399,7 @@ pub(crate) const FORMS: &[Form] = &[
     solid!("goblet", Vessel, "a goblet: a hollow half-ball cup on a stem and a round foot", STANDS, P_GOBLET, curved: true, kin: &[], goblet_geom, super::none, goblet_anchors),
     solid!("bottle", Vessel, "a hollow bottle open at the mouth: a straight body, a shoulder curving in to the neck (an S, smooth at both ends), a neck and a lip ring; its wall one thickness", STANDS, P_BOTTLE, curved: true, kin: &[], bottle_geom, super::none, bottle_anchors),
     solid!("vase", Vessel, "a hollow vase open at the mouth: a foot, a waist, a belly, a neck and a lip flaring out, every join smooth; its wall one thickness down to a floor at the waist", STANDS, P_VASE, curved: true, kin: &[], vase_geom, super::none, vase_anchors),
-    solid!("baluster", Lathe, "a turned baluster (a balustrade's post, a table's leg): a plinth with a torus and a cavetto, a full belly low down, a long neck, a collar bead, a cyma out to the cap's block", STANDS, P_BALUSTER, curved: true, kin: &[], baluster_geom, super::none, baluster_anchors),
+    solid!("baluster", Lathe, "a turned baluster (a balustrade's post, a table's leg) on Gibbs's bands or Ware's: a plinth, a torus, a scotia and an astragal, a full belly low down, the neck, a collar, an ovolo and the cap's block", STANDS, P_BALUSTER, curved: true, kin: &[], baluster_geom, super::none, baluster_anchors),
     solid!("mushroom", Lathe, "a mushroom: a stem under a spherical cap", STANDS, P_MUSHROOM, curved: true, kin: &[], mushroom_geom, mushroom_closed, mushroom_anchors),
     solid!("crystal", Crystal, "a crystal: a prism on a regular polygon with a pyramid on its top and, if asked, under its foot", "its lowest point, on y = 0", P_CRYSTAL, curved: false, kin: &["regular_polygon"], crystal_geom, crystal_closed, crystal_anchors),
     solid!("gem", Crystal, "a cut stone: a flat table, a crown of triangles, an upright girdle band (or a knife edge) and a pointed pavilion, every facet flat", "the pavilion's point, on y = 0", P_GEM, curved: false, kin: &["regular_polygon"], gem_geom, gem_closed, gem_anchors),
@@ -1431,13 +1493,23 @@ mod tests {
             joins("vase", &v.outer, &[true; 9]);
         }
         let b = baluster_parts(&args("baluster", &[])).unwrap();
-        // The plinth's foot, side and ledge meet at corners, and so do the torus and the ledge;
-        // then smooth up to the collar's bead, whose ends are corners; smooth up the cyma; corners
-        // at the cap's ledge, side and top.
-        let smooth = [false, false, false, true, true, true, true, true, true, true, false, false, true, true, false, false, false];
+        // Gibbs's: the plinth's foot, side and top, the torus and its fillet meet at corners; the
+        // ledge runs smooth into the scotia's large arc, that into its small one and on into the
+        // upper fillet's ledge; the astragal's ledge into it; the belly's two arcs, the hollow in
+        // to the neck and the neck are smooth; the collar's ledge into its astragal; the rest
+        // corners.
+        let smooth = [false, false, false, false, false, true, true, true, false, false, true, false, true, true, true, false, true, false, false, false, false, false];
         let els: Vec<El> = b.els.iter().map(|e| e.0).collect();
         assert_eq!(els.len(), smooth.len() + 1);
         joins("baluster", &els, &smooth);
+        // Ware's: every join meets, and the belly's S turns smooth into the neck.
+        let b = baluster_parts(&args("baluster", &[("pattern", 2.0), ("breadth_ratio", 1.0 / 3.0)])).unwrap();
+        let els: Vec<El> = b.els.iter().map(|e| e.0).collect();
+        let s = b.els.iter().position(|e| e.1 == "neck_hollow").unwrap();
+        let mut smooth = vec![false; els.len() - 1];
+        smooth[s - 2] = true;
+        smooth[s - 1] = true;
+        joins("Ware's baluster", &els, &smooth);
         let b = bell_parts(&args("bell", &[])).unwrap();
         // The outside is smooth from the lip's arc to the waist's top (the corner is the crown's
         // shoulder); the inside from the lip to the shoulder.

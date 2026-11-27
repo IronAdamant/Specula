@@ -952,9 +952,9 @@ fn t8_stage_4_builds_are_pinned() {
 }
 /// Each stage 4 form's own bytes at its defaults, at details 33 and the default.
 const PINNED_4_EACH: &[(&str, u64)] = &[
-    ("cavetto", 0xf5cb79cbcff36366),
-    ("cyma_recta", 0x67078bc7c5d18b00),
-    ("cyma_reversa", 0xfdb73e979bd40d2f),
+    ("cavetto", 0x08af0a031cd810bc),
+    ("cyma_recta", 0xf85a4c0a14ab8cf6),
+    ("cyma_reversa", 0xe49814eb5a1d65a8),
     ("bead", 0x9ae32148e83a683c),
     ("arch_portal", 0xda70d737f146e19e),
     ("stair_profile", 0xccf9f4222da41ca8),
@@ -972,7 +972,7 @@ const PINNED_4_EACH: &[(&str, u64)] = &[
     ("goblet", 0xf3d5181cb8ea5924),
     ("bottle", 0x0cfbe650692a5cc6),
     ("vase", 0xd0da604dd8390d4f),
-    ("baluster", 0xce8ad0f435394e59),
+    ("baluster", 0xa59c86b33c149b10),
     ("mushroom", 0x423e8256299abf48),
     ("crystal", 0xfaccae7007c7be10),
     ("gem", 0xd12470b5edb987dd),
@@ -983,8 +983,8 @@ const PINNED_4_EACH: &[(&str, u64)] = &[
 /// a girdle band and the bead is a form of its own. Moved in round 3: the bell's flare is an S
 /// from an upright lip, the baluster is moulded, the cup's defaults are a drinking cup and the
 /// leaf rounds into its stalk. Moved on 2026-11-28, the research's round: the bell is Grimthorpe's
-/// (R8-D2).)
-const PINNED_4: u64 = 0x71cb_41b6_0d46_cfe9;
+/// (R8-D2); then the baluster is Gibbs's or Ware's and the cavetto and the cymas Gibbs's (R8-D1).)
+const PINNED_4: u64 = 0x9984_1981_d3aa_ae46;
 
 // ---------------------------------------------------------------- particular checks
 
