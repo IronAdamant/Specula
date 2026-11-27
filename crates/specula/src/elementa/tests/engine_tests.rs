@@ -170,7 +170,7 @@ fn a_modules_fire_is_heard_at_the_next_tick_replays_twins_and_survives_a_load() 
 fn a_charred_thing_stays_as_ash_under_fires_name() {
     let Some(mut e) = engine() else { return };
     let id = e.world.find_path("/c2").unwrap();
-    let told = e.elementa_destroy(vec![(id, super::Fate::Charred)], 7);
+    let told = e.elementa_destroy(vec![super::Taken { id, fate: super::Fate::Charred, count: 1, whole: true }], 7);
     let x = e.world.get(id).unwrap();
     assert_eq!(x.color, super::CHAR_COLOR);
     assert!(x.tags.contains(super::CHARRED_TAG));
@@ -265,4 +265,77 @@ fn a_walk_saved_before_anything_is_tracked_goes_on_from_its_place() {
         }
         let _ = std::fs::remove_dir_all(&b.saves_dir);
     }
+}
+
+/// Fire's cap counts entities (review 2 of stage 6, M5): a lit wood thing with 2,000 untracked
+/// things below it, and a small one beside it, are taken over several ticks, never more than
+/// `MAX_TAKEN_PER_TICK` entities a tick, what has nothing below it first; a save and load at
+/// every tick of it goes on to the uninterrupted run's world and Elementa hashes; a prediction
+/// says how many ticks it took and ends at the run's hash.
+#[test]
+fn fire_takes_a_large_thing_over_several_ticks_counting_what_is_below_it() {
+    const BELOW: usize = 2_000;
+    const T: u64 = 240;
+    let make = || -> Option<crate::Engine> {
+        let mut e = crate::workers::charge_tests::engine()?;
+        e.saves_dir = std::env::temp_dir().join(format!("specula-elementa-saves-{}-{}", std::process::id(), SAVES.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+        let w = Writer::new("t", Some("t"));
+        let wood = |heat: f64| Json::obj([(super::PROP, Json::obj([("material", Json::from("wood")), ("heat", Json::from(heat)), ("fuel_s", Json::from(1.0))]))]);
+        e.world
+            .commit(&mut e.swarm, 0, w, journal::Kind::Spawn, crate::write_policy::Rule::World, |wd| {
+                for (name, x) in [("big", 0.0f32), ("small", 30.0)] {
+                    let mut s = SpawnSpec::new(Shape::Cube);
+                    s.name = Some(name.into());
+                    s.position = Vec3::new(x, 0.5, 0.0);
+                    s.props = wood(1.0);
+                    wd.spawn(s, "t")?;
+                }
+                for i in 0..BELOW {
+                    let mut s = SpawnSpec::new(Shape::Cube);
+                    s.name = Some(format!("p{i}"));
+                    s.parent = Some(crate::world::EntityKey::Path("/big".into()));
+                    s.position = Vec3::new((i % 50) as f32 * 0.02, 1.0 + (i / 50) as f32 * 0.02, 0.0);
+                    s.scale = Vec3::new(0.01, 0.01, 0.01);
+                    wd.spawn(s, "t")?;
+                }
+                Ok(())
+            })
+            .unwrap();
+        e.clock.set_paused(true);
+        Some(e)
+    };
+    let Some(mut a) = make() else { return };
+    let big = a.world.resolve(&crate::world::EntityKey::Path("/big".into())).expect("the big thing");
+    let spec = crate::elementa_tools::CheckSpec { acts: Vec::new(), ticks: T as u32, wind: None, ambient: None, max_ops: specula_elementa::MAX_CHECK_OPS };
+    let (cp, cf) = a.elementa.forecast(&a.world, a.world_generation).expect("something runs");
+    let cell = std::cell::RefCell::new(cf);
+    let p = cp.check_hooked(&spec.scenario(), |sim| cell.borrow_mut().before(sim), |sim, _| cell.borrow_mut().after(sim), || false).unwrap();
+    let forecast = cell.into_inner();
+    assert!(p.burnt >= 2, "{p:?}");
+    let run: Vec<(u64, Option<u64>)> = (0..T).map(|_| tick(&mut a)).collect();
+    assert!(a.world.get(big).is_none() && a.world.resolve(&crate::world::EntityKey::Path("/small".into())).is_err(), "both went");
+    assert_eq!(a.world.persistent_entities().filter(|x| x.name.starts_with('p')).count(), 0, "everything below went");
+    // Never more than a tick's entities, and the big thing over ceil(2001 / 512) ticks.
+    let mut by_tick: std::collections::BTreeMap<u64, usize> = std::collections::BTreeMap::new();
+    for x in a.swarm.journal().entries().filter(|x| &*x.by == super::AGENT) {
+        *by_tick.entry(x.tick).or_insert(0) += x.changes.iter().filter(|c| matches!(c, crate::world::Change::Delete { .. })).count();
+    }
+    assert!(by_tick.values().all(|n| *n <= super::MAX_TAKEN_PER_TICK), "{by_tick:?}");
+    assert!(by_tick.len() >= (BELOW + 1).div_ceil(super::MAX_TAKEN_PER_TICK), "{by_tick:?}");
+    // The prediction said so, and ends where the run does (nothing tracked is below the big one).
+    let took = forecast.parts.get(&big).copied();
+    assert!(matches!(took, Some((first, Some(last))) if last - first + 1 == (BELOW as u32 + 1).div_ceil(super::MAX_TAKEN_PER_TICK as u32)), "{took:?}");
+    assert!(forecast.inexact.is_none(), "{:?}", forecast.inexact);
+    assert_eq!(Some(forecast.hash), run.last().unwrap().1, "the prediction ends at the run's hash");
+    // A save and load at every tick from the first deletion to the last.
+    let first = *by_tick.keys().next().unwrap();
+    let last = *by_tick.keys().last().unwrap();
+    let Some(mut b) = make() else { return };
+    for t in 0..T {
+        if (first.saturating_sub(1)..=last).contains(&b.clock.tick()) {
+            b.save_and_load_now("elementa_parts").map_err(|e| e.to_json().to_string()).expect("saves and loads");
+        }
+        assert_eq!(tick(&mut b), run[t as usize], "tick {t}, with a load at every tick of the deletion");
+    }
+    let _ = std::fs::remove_dir_all(&b.saves_dir);
 }

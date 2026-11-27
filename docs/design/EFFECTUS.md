@@ -1061,10 +1061,12 @@ in one tick at 32,000 in release, against the 30 ms budget). Changes behind the 
 come through the change record; what is past it is read when the walk gets there, as it is
 then; within a slice, what Elementa kept of an entity no longer there is let go. The walk's
 place is state: hashed (only while a walk is under way, so a world fed whole hashes as before)
-and saved (engine section version 3, a feed mark of its own), so a run, its twin and a load
-from a save taken at any tick of the walk agree (tested at every tick of a three-slice walk
-with changes behind it and ahead of it). No worker is involved: the walk's slices are the
-engine thread's, at fixed ticks. While a walk is under way `elementa_check` is refused
+and saved (engine section version 3, a feed mark of its own; version 4 saves it with or without
+a simulation, so a walk under way before anything is tracked keeps its place too: review 2 of
+stage 6, M2), so a run, its twin and a load from a save taken at any tick of the walk agree
+(tested at every tick of a three-slice walk with changes behind it and ahead of it, and through
+the engine's own save and load at every tick of a walk that has tracked nothing yet). No worker
+is involved: the walk's slices are the engine thread's, at fixed ticks. While a walk is under way `elementa_check` is refused
 (`elementa_walking`, with the id it is past and `retry`): the ticks ahead read the world as it
 will be then, which a copy cannot; `elementa_info` says `walk`. The
 world's wind (`world_env.wind`: strength 1 is 4 m/s along its horizontal direction, so a world
@@ -1134,7 +1136,11 @@ unseen.
   notice a change (`claim_list` `notices`), each naming the journal `entry` and saying, with
   `undo`, that **the holder may undo it without `force`** and without being a lead
   (`Engine::fire_undo_by_holder`: every change of every entry named is fire's and inside a live
-  claim the caller holds or shares; a lead and the owner may as before, with `force`). **An undone
+  claim the caller holds or shares; a lead and the owner may as before, with `force`). That holds
+  whatever else burned that tick: **a tick's deletions are journaled by whose they are**, one
+  entry for each claim holder's things and one for the unclaimed, a kind at a time (the lead,
+  2026-11-28, after review 2's M3; which entry a deletion is in is the journal's, the simulation
+  never reads it). **An undone
   thing comes back whole**, one rule for its subtree: it and every tracked thing below it are new
   to the feed and tracked afresh from their world data (their own `element` numbers, else their
   material's fuel and heat), and are not taken again unless fire reaches them again. A charred
@@ -1149,9 +1155,18 @@ unseen.
   holder made burnable burns when fire reaches it, whoever lit it: that is the game.
 - *When and how many*: after the step, at one place in the tick. **Every node that burnt out at
   the step** (taken from the simulation's state, `Elementa::burnt_now`, never from the events,
-  which name at most 64 of a kind) whose material is not `kept` waits, by id; at most 64 a tick
-  are taken, lowest id first, and the rest wait for the next ticks until none is left
-  (`fire_destroys.waiting`). The nodes of what was deleted leave Elementa at the next tick's feed,
+  which name at most 64 of a kind) whose material is not `kept` waits, by id; lowest id first,
+  at most 64 things and **512 entities a tick** are taken (`MAX_TAKEN_PER_TICK`, the things below
+  a deleted one counted: review 2 measured one tick deleting 16,004 entities in 156 ms, about
+  10 us an entity, so 512 are about 5 ms), and the rest wait for the next ticks until none is left
+  (`fire_destroys.waiting`). A deletion larger than what is left of a tick waits for the next, the
+  things after it too; **one larger than a whole tick goes in parts**, 512 a tick of what is below
+  it, what has nothing below it first (the deepest first, lowest id first at each depth, each
+  deleted alone), and stays doomed (hashed and saved; what is still to go is the world's) until
+  it goes itself, which is when the rules are told. A prediction does the same by counts and
+  says, in `taken_over_ticks`, the step each such thing began to go and how many ticks it took;
+  it is marked inexact when tracked things are below one (it cannot know which of them a part
+  takes, and takes them when the thing itself goes). The nodes of what was deleted leave Elementa at the next tick's feed,
   and the room they leave takes in what waits under the node limit, lowest first.
 - *The same everywhere*: the queue is saved and hashed; the journal's replay applies the
   deletions as entries (it replays world states, never module code or Elementa). **A prediction
@@ -1262,7 +1277,14 @@ untracked changes 5.0 ms and the tick after deleting the forest 7.1 ms. The inci
 same probe shows are not Elementa's: on the merged line's release engine without this lane,
 `world_delete` of the forest held the engine thread 455 ms (394 with it), `save_write` 188 ms
 (158), `time_control` 31.7 ms (43 with it, of which Elementa's own tick was at most 16.7),
-`world_batch` of 1,000 spawns about 30 ms. One scripted fire of 48 tufts reached the same
+`world_batch` of 1,000 spawns about 30 ms. **Two corrections** (review 2 of stage 6): those
+`last_tick_ms` figures were taken inside `Host::tick` alone and left out the tick's hash, fire's
+destruction and what the rules are told, and the hash then walked the whole state each tick
+(3 ms a quiet tick at 32,000 tracked things, 9 ms at 100,000), so "a quiet tick 0.2 ms" was not
+Elementa's whole tick (it is now: below); and the third builder's "no zone over 5 ms around the
+steps" came from a `perf_zones` call the engine refused (`response_format` is not one of its
+arguments), so whose the `time_control` stalls are rests on the comparison with the line
+without the lane alone. One scripted fire of 48 tufts reached the same
 world and Elementa hashes, 48 destroyed, headless and windowed (`--no-activate`) and on the
 integrated (Intel) and the discrete (NVIDIA) adapter. Through the engine, by hand: a camera
 following a thing fire takes keeps its last view and frames on; a model taken while its build
@@ -1276,10 +1298,13 @@ destruction highest id first, the 64 cap removed, the prediction skipping destru
 fireproof check removed and the reserved-data check removed each fail at least one test. The
 burnt-out things waiting for fire left out of a save failed none until a test saved while more
 than 64 waited (`the_burnt_out_waiting_for_fire_are_saved`). The moves given to the crate in
-the reverse order fail none, and rightly: the crate's state does not depend on the order of
-its feed calls (`the_feed_gives_the_crate_its_calls_in_the_one_order` holds the host to the
-crate fed by hand under a tight work limit, and two worlds changed in opposite orders reach one
-hash), so the one order is kept for clarity, not because a result rests on it.
+the reverse order fail none, and rightly: the order of the moves among themselves does not
+change the crate's state (`the_feed_gives_the_crate_its_calls_in_the_one_order` holds the host
+to the crate fed by hand under a tight work limit, and two worlds changed in opposite orders
+reach one hash). **The order of the three batches does matter** (review 2, m4): a thing whose
+material changed is in both the removes and the adds, so an add before its remove is a
+duplicate id, and the room under the node limit is counted after the removes, so adds before
+removes would admit fewer of the waiting.
 
 **What stage 6 does not do, or is unsure of.** No ambient heat from the world yet (it stays 0:
 stage 8). Acts asked by a live Lex run's staged hooks reach Elementa at the next return after the

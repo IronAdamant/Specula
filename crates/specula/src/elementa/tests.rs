@@ -741,7 +741,14 @@ fn a_fate_is_decided_from_the_subtree() {
     let mid = w.spawn(SpawnSpec { name: Some("mid".into()), parent: Some(EntityKey::Id(root)), ..SpawnSpec::new(Shape::Group) }, "t").unwrap().id;
     let leaf = w.spawn(SpawnSpec { name: Some("leaf".into()), parent: Some(EntityKey::Id(mid)), props: Json::obj([(PROP, Json::from("wood"))]), ..SpawnSpec::new(Shape::Cube) }, "t").unwrap().id;
     assert_eq!(fate(&w, Burnt::Gone, root), Fate::Gone);
-    assert_eq!(tracked_below(&w, |c| c == leaf, root), vec![root, leaf], "it and its tracked descendants");
+    // The tracked things a deletion takes are found by a prediction's reading (root and leaf tracked).
+    let mut reader = FateReader::new(vec![(root, Burnt::Gone)], vec![root, leaf]);
+    assert!(reader.read(&w, usize::MAX));
+    let mut children: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
+    for (c, p) in &reader.parent {
+        children.entry(*p).or_default().push(*c);
+    }
+    assert_eq!(tracked_below(&children, root), vec![root, leaf], "it and its tracked descendants");
     assert_eq!(fate(&w, Burnt::Kept, root), Fate::Spared);
     assert_eq!(fate(&w, Burnt::Charred, root), Fate::Charred);
     w.update(&EntityKey::Id(leaf), UpdateSpec { add_tags: vec![FIREPROOF_TAG.to_owned()], ..UpdateSpec::default() }, "t").unwrap();
@@ -804,4 +811,68 @@ fn a_walk_tick_a_quiet_tick_and_info_after_a_load_keep_their_budgets_at_100000_t
     assert!(walk_most < specula_core::speed_budget(Duration::from_millis(WALK_TICK_BUDGET_MS)), "{said}");
     assert!(quiet_most < specula_core::speed_budget(Duration::from_millis(QUIET_TICK_BUDGET_MS)), "{said}");
     assert!(info_ms < specula_core::speed_budget(Duration::from_millis(INFO_BUDGET_MS)), "{said}");
+}
+
+/// A prediction's reading of fates (review 2 of stage 6, M4) reads each entity below burnable
+/// things once, however deep the burnable things nest, in steps of any size, and decides every
+/// fate as a run decides it (`fate`): chains of nested burnable groups over many cubes, one with
+/// a fireproof cube deep down, one with more below it than `MAX_WALK`.
+#[test]
+fn a_predictions_reading_reads_each_entity_below_burnable_things_once() {
+    let mut w = World::default();
+    elements_file(&mut w, r#"{"elements": 1, "tags": {"tree": "wood"}, "limits": {"nodes": 32768}}"#);
+    let mut burnable = Vec::new();
+    for (chain, cubes) in [(0usize, 400usize), (1, 400), (2, 4_200), (3, 300)] {
+        let mut parent: Option<u64> = None;
+        for d in 0..40 {
+            let mut s = SpawnSpec::new(Shape::Group);
+            s.name = Some(format!("g{chain}_{d}"));
+            s.position = Vec3::new(chain as f32 * 20.0, 0.0, 0.0);
+            s.tags = ["tree".to_owned()].into_iter().collect();
+            s.parent = parent.map(EntityKey::Id);
+            let id = w.spawn(s, "t").unwrap().id;
+            burnable.push(id);
+            parent = Some(id);
+        }
+        for i in 0..cubes {
+            let mut s = SpawnSpec::new(Shape::Cube);
+            s.name = Some(format!("c{chain}_{i}"));
+            s.parent = parent.map(EntityKey::Id);
+            s.position = Vec3::new((i % 20) as f32 * 0.1, 0.0, (i / 20) as f32 * 0.1);
+            s.scale = Vec3::new(0.05, 0.05, 0.05);
+            if chain == 1 && i == 7 {
+                s.tags = [FIREPROOF_TAG.to_owned()].into_iter().collect();
+            }
+            w.spawn(s, "t").unwrap();
+        }
+    }
+    let mut h = Host::default();
+    let mut t = 0;
+    while t < 4 || h.walking(&w, 0).is_some() {
+        step(&mut h, &w, t);
+        t += 1;
+    }
+    let (sim, fire, mut reader) = h.forecast_start(&w, 0).unwrap();
+    let mut steps = 0;
+    while !reader.read(&w, 1_000) {
+        steps += 1;
+    }
+    assert!(steps > 3, "read in steps: {steps}");
+    let entities = w.persistent_len();
+    assert!(reader.reads <= 2 * entities, "each entity read about once: {} reads of {entities}", reader.reads);
+    let (_, f) = Host::forecast_finish(sim, fire, reader);
+    for id in &burnable {
+        let (want, seen) = fate_walk(&w, Burnt::Gone, *id);
+        let (got, size) = f.fates[id];
+        assert_eq!(got, want, "entity {id}");
+        if want == Fate::Gone {
+            assert_eq!(size, seen + 1, "entity {id}: what a deletion takes");
+        }
+    }
+    assert!(f.fates.values().any(|(x, _)| *x == Fate::Gone) && f.fates.values().any(|(x, _)| *x == Fate::Charred));
+    assert!(f.inexact.is_some(), "the chain over 4,200 is said");
+    // The same read whole at once.
+    let (_, whole) = h.forecast(&w, 0).unwrap();
+    assert_eq!(whole.fates, f.fates);
+    assert_eq!(whole.children, f.children);
 }

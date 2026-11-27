@@ -27,8 +27,12 @@
 //!   lowest first, as room comes (a destruction makes room for the next tick).
 //! - **Fire destroys what burns out** (the owner, 2026-11-24): every node that burnt out at a step
 //!   (taken from the simulation's state, however many) whose material is not `kept` waits, by id;
-//!   at most [`MAX_DESTROY_PER_TICK`] a tick are deleted (`gone`, with what is below them) or
-//!   charred, lowest id first, through the write policy (`Exempt::Elementa`), until none is left.
+//!   lowest id first, they are deleted (`gone`, with what is below them) or charred through the
+//!   write policy (`Exempt::Elementa`), at most [`MAX_DESTROY_PER_TICK`] things and
+//!   [`MAX_TAKEN_PER_TICK`] entities a tick, the things below a deleted one counted, until none
+//!   is left. One with more below it than a tick takes goes over several ticks, what has nothing
+//!   below it first (the deepest first, lowest id first at each depth), and waits with the doomed
+//!   (hashed and saved) until it goes itself.
 //!   What happened is told to the rules at the next tick as the engine event `element` with
 //!   `kind` (`ignited`, `burnt`, `extinguished`, `frozen`, `thawed`, `destroyed`, or `more` with
 //!   the counts past the ceiling): at most [`MAX_TOLD`] events a tick, `more` included.
@@ -72,6 +76,11 @@ pub const CHARRED_TAG: &str = "charred";
 pub const CHAR_COLOR: [f32; 3] = [0.09, 0.08, 0.07];
 /// Things fire destroys or chars in one tick, at most: the rest wait for the next, lowest id first.
 pub const MAX_DESTROY_PER_TICK: usize = 64;
+/// Entities fire deletes or chars in one tick, at most, the things below a deleted one counted
+/// (a deletion costs the engine thread about 10 us an entity in a release build here: 512 are
+/// about 5 ms; review 2 of stage 6 measured 16,004 in one tick at 156 ms). A thing with more
+/// below it than this goes over several ticks, what has nothing below it first.
+pub const MAX_TAKEN_PER_TICK: usize = 512;
 /// Things below a burnt-out thing looked at for a fireproof one, at most: past it, the thing is
 /// charred instead of deleted (its subtree is never deleted unseen).
 pub const MAX_WALK: usize = 4096;
@@ -153,34 +162,178 @@ fn burnt_of(sim: &Elementa, id: u64) -> Burnt {
     sim.node(id).and_then(|n| sim.config().materials.get(usize::from(n.material))).map_or(Burnt::Kept, |m| m.burnt)
 }
 
-/// The tracked things a deletion of `id` takes with it (itself and the things below it that
-/// `tracked` says are, nodes or waiting), by id.
-fn tracked_below(world: &World, tracked: impl Fn(u64) -> bool, id: u64) -> Vec<u64> {
-    let mut out = vec![id];
-    let mut stack = vec![id];
-    while let Some(at) = stack.pop() {
-        for c in world.children_of(Some(at)) {
-            if tracked(c) {
-                out.push(c);
+/// Entities a prediction's reading of fates reads at most (its ceiling): past it, the burnable
+/// things not yet read are taken as charred (kept), and the answer says so.
+pub const MAX_FATE_READS: usize = 1 << 20;
+/// Entities a prediction's reading of fates reads in one step of its step job (about a
+/// millisecond of the engine thread).
+pub const FATE_READS_PER_STEP: usize = 8_192;
+
+/// What is below a burnable thing, as a prediction's reading found it.
+#[derive(Clone, Copy, Debug, Default)]
+struct Below {
+    /// Entities below it, all told.
+    count: usize,
+    /// Something below it is fireproof.
+    fireproof: bool,
+    /// It is fireproof itself, and it is there.
+    own_fireproof: bool,
+    present: bool,
+}
+
+/// One entity of a reading's walk below a burnable thing, with the children still to read.
+struct Frame {
+    id: u64,
+    children: Vec<u64>,
+    next: usize,
+    below: Below,
+    /// The nearest tracked thing at or above it within the walk.
+    tracked: Option<u64>,
+}
+
+/// A prediction's reading of fates (`elementa_check`'s start): every burnable tracked thing's
+/// fate, from what is below it in the world. Each entity below a burnable thing is read once, a
+/// burnable thing met below another giving what was read below it already, so the work is the
+/// entities below burnable things (never those times the depth), in steps of a step job, to a
+/// ceiling ([`MAX_FATE_READS`]).
+pub struct FateReader {
+    /// The burnable tracked things (nodes and waiting) by id, and what their material leaves.
+    todo: Vec<(u64, Burnt)>,
+    next: usize,
+    /// Every tracked thing (nodes and waiting), by id.
+    tracked: Vec<u64>,
+    read: BTreeMap<u64, Below>,
+    /// Each tracked thing found below another: the nearest tracked one above it.
+    parent: BTreeMap<u64, u64>,
+    walk: Vec<Frame>,
+    reads: usize,
+    ceiling: bool,
+}
+
+impl FateReader {
+    fn new(todo: Vec<(u64, Burnt)>, tracked: Vec<u64>) -> FateReader {
+        FateReader { todo, next: 0, tracked, read: BTreeMap::new(), parent: BTreeMap::new(), walk: Vec::new(), reads: 0, ceiling: false }
+    }
+
+    fn burnable(&self, id: u64) -> bool {
+        self.todo.binary_search_by_key(&id, |(i, _)| *i).is_ok()
+    }
+
+    fn frame(&mut self, world: &World, id: u64, tracked: Option<u64>) -> bool {
+        let Some(e) = world.get(id) else { return false };
+        let children: Vec<u64> = world.children_of(Some(id)).collect();
+        self.reads += 1 + children.len();
+        let below = Below { own_fireproof: fireproof(e), present: true, ..Below::default() };
+        self.walk.push(Frame { id, children, next: 0, below, tracked });
+        true
+    }
+
+    /// Reads on, about `budget` entities; `true` once every burnable thing is read (or the
+    /// ceiling is reached).
+    pub fn read(&mut self, world: &World, budget: usize) -> bool {
+        let stop = self.reads.saturating_add(budget);
+        loop {
+            if self.reads >= MAX_FATE_READS {
+                self.ceiling = true;
+                self.walk.clear();
+                return true;
             }
-            stack.push(c);
+            if self.reads >= stop {
+                return false;
+            }
+            let Some(top) = self.walk.last_mut() else {
+                while self.next < self.todo.len() && self.read.contains_key(&self.todo[self.next].0) {
+                    self.next += 1;
+                }
+                let Some(&(id, _)) = self.todo.get(self.next) else { return true };
+                self.next += 1;
+                if !self.frame(world, id, Some(id)) {
+                    self.read.insert(id, Below::default());
+                }
+                continue;
+            };
+            if top.next < top.children.len() {
+                let c = top.children[top.next];
+                top.next += 1;
+                let above = top.tracked;
+                if let Some(b) = self.read.get(&c).copied() {
+                    // A burnable thing read before: what is below it is known.
+                    self.reads += 1;
+                    let top = self.walk.last_mut().expect("a frame");
+                    top.below.count += b.count + 1;
+                    top.below.fireproof |= b.fireproof || b.own_fireproof;
+                    if let Some(a) = above {
+                        self.parent.insert(c, a);
+                    }
+                    continue;
+                }
+                let is_tracked = self.tracked.binary_search(&c).is_ok();
+                if is_tracked {
+                    if let Some(a) = above {
+                        self.parent.insert(c, a);
+                    }
+                }
+                self.frame(world, c, if is_tracked { Some(c) } else { above });
+            } else {
+                let f = self.walk.pop().expect("a frame");
+                if self.burnable(f.id) {
+                    self.read.insert(f.id, f.below);
+                }
+                if let Some(p) = self.walk.last_mut() {
+                    p.below.count += f.below.count + 1;
+                    p.below.fireproof |= f.below.fireproof || f.below.own_fireproof;
+                }
+            }
         }
     }
-    out.sort_unstable();
-    out
 }
 
 /// Where fire's fates are decided: the live world in a run, the world as it stood when a
 /// prediction began (less what fire took in it) in a prediction.
 pub trait Ground {
-    /// What fire does to tracked thing `id` that burnt out, its material leaving `burnt`.
-    fn fate_of(&self, burnt: Burnt, id: u64) -> Fate;
+    /// What fire does to tracked thing `id` that burnt out, its material leaving `burnt`, and
+    /// how many entities that takes (a deletion: itself and everything below it; else 1).
+    fn fate_of(&self, burnt: Burnt, id: u64) -> (Fate, usize);
 }
 
 impl Ground for World {
-    fn fate_of(&self, burnt: Burnt, id: u64) -> Fate {
-        fate(self, burnt, id)
+    fn fate_of(&self, burnt: Burnt, id: u64) -> (Fate, usize) {
+        let (f, seen) = fate_walk(self, burnt, id);
+        (f, if f == Fate::Gone { seen + 1 } else { 1 })
     }
+}
+
+/// What fire takes of one doomed thing this tick ([`Fire::take_doomed`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Taken {
+    pub id: u64,
+    pub fate: Fate,
+    /// The entities this tick takes of it: all of it (`whole`), or, for a thing with more below
+    /// it than a tick takes, that many of the things below it (it stays doomed).
+    pub count: usize,
+    pub whole: bool,
+}
+
+/// The `n` entities a part of the deletion of `id` takes this tick: of everything below it, what
+/// has nothing below it first (the deepest first, lowest id first at each depth), so that each
+/// is deleted alone. Bounded by the things below a thing deleted ([`MAX_WALK`]).
+pub fn part_order(world: &World, id: u64, n: usize) -> Vec<u64> {
+    let mut all: Vec<(usize, u64)> = Vec::new();
+    let mut level = vec![id];
+    let mut depth = 0usize;
+    while !level.is_empty() && all.len() <= MAX_WALK {
+        depth += 1;
+        let mut next = Vec::new();
+        for at in level {
+            for c in world.children_of(Some(at)) {
+                all.push((depth, c));
+                next.push(c);
+            }
+        }
+        level = next;
+    }
+    all.sort_unstable_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+    all.into_iter().take(n).map(|(_, x)| x).collect()
 }
 
 /// What decides a run besides the crate's state, and the code that decides it, shared by a run
@@ -329,16 +482,41 @@ impl Fire {
         }
     }
 
-    /// The burnt-out things fire takes this tick: at most [`MAX_DESTROY_PER_TICK`], lowest id
-    /// first, each with its fate now (spared and vanished ones leave the queue too).
-    pub(crate) fn take_doomed(&mut self, sim: &Elementa, ground: &dyn Ground) -> Vec<(u64, Fate)> {
-        let taken: Vec<u64> = self.doomed.iter().copied().take(MAX_DESTROY_PER_TICK).collect();
-        let mut out = Vec::with_capacity(taken.len());
-        for id in taken {
-            self.doomed.remove(&id);
-            let f = ground.fate_of(burnt_of(sim, id), id);
-            if f != Fate::Spared {
-                out.push((id, f));
+    /// What fire takes this tick: lowest id first, each with its fate now (spared and vanished
+    /// ones leave the queue too), at most [`MAX_DESTROY_PER_TICK`] things and
+    /// [`MAX_TAKEN_PER_TICK`] entities, a deletion counting everything below it. A deletion
+    /// larger than what is left of the tick waits for the next, and the things after it too; one
+    /// larger than a whole tick goes in parts, a tick's worth at a time, and stays doomed until
+    /// it goes itself.
+    pub(crate) fn take_doomed(&mut self, sim: &Elementa, ground: &dyn Ground) -> Vec<Taken> {
+        let mut out = Vec::new();
+        let (mut left, mut looked) = (MAX_TAKEN_PER_TICK, 0usize);
+        while let Some(id) = self.doomed.first().copied() {
+            if left == 0 || looked == MAX_DESTROY_PER_TICK {
+                break;
+            }
+            looked += 1;
+            let (fate, size) = ground.fate_of(burnt_of(sim, id), id);
+            match fate {
+                Fate::Spared => {
+                    self.doomed.remove(&id);
+                }
+                Fate::Charred => {
+                    self.doomed.remove(&id);
+                    left -= 1;
+                    out.push(Taken { id, fate, count: 1, whole: true });
+                }
+                Fate::Gone if size <= left => {
+                    self.doomed.remove(&id);
+                    left -= size;
+                    out.push(Taken { id, fate, count: size, whole: true });
+                }
+                Fate::Gone if left == MAX_TAKEN_PER_TICK => {
+                    // Alone and larger than a tick: a tick's worth of what is below it.
+                    out.push(Taken { id, fate, count: left, whole: false });
+                    left = 0;
+                }
+                Fate::Gone => break,
             }
         }
         out
@@ -425,9 +603,19 @@ impl Fire {
 /// thread from the state the next tick would start from, then run on a worker with the copy.
 pub struct Forecast {
     fire: Fire,
-    /// Each burnable node's fate as the world stood, and for those deleted, the tracked things a
-    /// deletion takes (`None`: itself alone).
-    fates: BTreeMap<u64, (Fate, Option<Vec<u64>>)>,
+    /// Each burnable node's fate as the world stood, and the entities a deletion takes (itself
+    /// and all below).
+    fates: BTreeMap<u64, (Fate, usize)>,
+    /// The tracked things found below each tracked thing, nearest first (what a deletion takes
+    /// of the simulation with it).
+    children: BTreeMap<u64, Vec<u64>>,
+    /// The entities each deletion took (whole, or a tick's part), by the thing deleted: a fate
+    /// asked later takes off what was taken below it.
+    taken: BTreeMap<u64, usize>,
+    /// The steps run, and the things taken over several ticks: (the step of the first part, the
+    /// step it went itself), at most [`MAX_SAID_PARTS`].
+    steps: u32,
+    pub parts: BTreeMap<u64, (u32, Option<u32>)>,
     /// Things fire deleted in the prediction (with what was below them).
     gone: BTreeSet<u64>,
     /// Ids fire deleted at the last tick, whose nodes the next tick's feed takes away.
@@ -441,17 +629,43 @@ pub struct Forecast {
     pub hashes: Vec<u64>,
 }
 
+/// Things taken over several ticks a prediction names, at most.
+pub const MAX_SAID_PARTS: usize = 16;
+
 struct Frozen<'a> {
-    fates: &'a BTreeMap<u64, (Fate, Option<Vec<u64>>)>,
+    fates: &'a BTreeMap<u64, (Fate, usize)>,
+    children: &'a BTreeMap<u64, Vec<u64>>,
     gone: &'a BTreeSet<u64>,
+    taken: &'a BTreeMap<u64, usize>,
+}
+
+/// The tracked things a deletion of `id` takes with it (itself and those found below it), by id.
+fn tracked_below(children: &BTreeMap<u64, Vec<u64>>, id: u64) -> Vec<u64> {
+    let mut out = vec![id];
+    let mut at = 0;
+    while at < out.len() {
+        if let Some(c) = children.get(&out[at]) {
+            out.extend(c.iter().copied());
+        }
+        at += 1;
+    }
+    out.sort_unstable();
+    out
 }
 
 impl Ground for Frozen<'_> {
-    fn fate_of(&self, _: Burnt, id: u64) -> Fate {
+    fn fate_of(&self, _: Burnt, id: u64) -> (Fate, usize) {
         if self.gone.contains(&id) {
-            return Fate::Spared;
+            return (Fate::Spared, 1);
         }
-        self.fates.get(&id).map_or(Fate::Spared, |(f, _)| *f)
+        match self.fates.get(&id) {
+            None => (Fate::Spared, 1),
+            Some((f, size)) => {
+                // What deletions below it (and its own parts) took is no longer there.
+                let took: usize = tracked_below(self.children, id).iter().map(|b| self.taken.get(b).copied().unwrap_or(0)).sum();
+                (*f, size.saturating_sub(took).max(1))
+            }
+        }
     }
 }
 
@@ -459,16 +673,32 @@ impl Forecast {
     /// After each step, as the engine does after a run's: what burnt out waits, fire takes its
     /// tick's share (lowest id first), and what it deletes is gone from the next tick's feed.
     pub fn after(&mut self, sim: &mut Elementa) {
+        self.steps += 1;
         self.fire.note_burnt(sim);
-        let taken = self.fire.take_doomed(sim, &Frozen { fates: &self.fates, gone: &self.gone });
-        for (id, f) in taken {
-            match f {
+        let taken = self.fire.take_doomed(sim, &Frozen { fates: &self.fates, children: &self.children, gone: &self.gone, taken: &self.taken });
+        for t in taken {
+            match t.fate {
                 Fate::Gone => {
-                    let below = self.fates.get(&id).and_then(|(_, b)| b.clone()).unwrap_or_else(|| vec![id]);
-                    self.removes.extend(below.iter().copied());
-                    self.gone.extend(below);
+                    *self.taken.entry(t.id).or_insert(0) += t.count;
+                    let below = tracked_below(&self.children, t.id);
+                    if !t.whole || self.parts.contains_key(&t.id) {
+                        if self.parts.len() < MAX_SAID_PARTS || self.parts.contains_key(&t.id) {
+                            let step = self.steps;
+                            let e = self.parts.entry(t.id).or_insert((step, None));
+                            if t.whole {
+                                e.1 = Some(step);
+                            }
+                        }
+                        if !t.whole && below.len() > 1 {
+                            self.inexact = Some("a thing with more below it than a tick takes goes over several ticks, and the prediction does not know which of the tracked things below it each tick takes (it takes them when the thing itself goes)");
+                        }
+                    }
+                    if t.whole {
+                        self.removes.extend(below.iter().copied());
+                        self.gone.extend(below);
+                    }
                 }
-                _ => self.fire.note_charred(id),
+                _ => self.fire.note_charred(t.id),
             }
         }
         self.hash = self.fire.hash(sim);
@@ -818,6 +1048,8 @@ pub struct Host {
     /// Destroyed, charred, and refused by the reserved-data rules, all told.
     pub destroyed_count: u64,
     pub charred_count: u64,
+    /// Entities fire deleted as parts of a thing larger than a tick takes, all told.
+    pub parts_taken: u64,
     pub destroy_refused: u64,
     /// Predictions in flight (`elementa_check`): kept across a reset, each answers about the
     /// state it was asked from.
@@ -1424,15 +1656,15 @@ impl Host {
     }
 
     /// The burnt-out things to destroy or char this tick ([`Fire::take_doomed`] on the world).
-    pub fn take_doomed(&mut self, world: &World) -> Vec<(u64, Fate)> {
+    pub fn take_doomed(&mut self, world: &World) -> Vec<Taken> {
         let Some(sim) = self.sim.as_ref() else { return Vec::new() };
         self.fire.take_doomed(sim, world)
     }
 
-    /// A prediction's start (on the engine thread, bounded by the burnable nodes): a copy of
-    /// the state as the next tick's feed leaves it, with each burnable node's fate decided from
-    /// the world now. `None` while nothing runs.
-    pub fn forecast(&self, world: &World, generation: u64) -> Option<(Box<Elementa>, Forecast)> {
+    /// A prediction's start: a copy of the state as the next tick's feed leaves it, and the
+    /// reading of its burnable things' fates ([`FateReader`], read on in steps); `None` while
+    /// nothing runs. The copy's work is bounded by the node limit and the waiting.
+    pub fn forecast_start(&self, world: &World, generation: u64) -> Option<(Box<Elementa>, Fire, FateReader)> {
         let src = self.sim.as_ref()?;
         let mut sim = Box::new((**src).clone());
         let mut fire = self.fire.clone();
@@ -1444,26 +1676,58 @@ impl Host {
             let (removes, moves, adds, _) = Self::plan(Some(&*sim), &mut fire, &config, world, &ids, None);
             Self::apply(&mut sim, &mut fire, &removes, &moves, adds);
         }
-        // Every burnable thing's fate, the waiting's too (they may come in as fire makes room).
+        // Every burnable thing's fate is read, the waiting's too (they may come in as fire
+        // makes room).
+        let materials = &sim.config().materials;
+        let burnt = |m: u16| materials.get(usize::from(m)).map_or(Burnt::Kept, |m| m.burnt);
+        let mut todo: Vec<(u64, Burnt)> = sim.nodes().iter().map(|n| (n.id, burnt(n.material))).chain(fire.waiting.iter().map(|(id, w)| (*id, burnt(w.material)))).filter(|(_, b)| *b != Burnt::Kept).collect();
+        todo.sort_unstable_by_key(|(id, _)| *id);
+        let mut tracked: Vec<u64> = sim.nodes().iter().map(|n| n.id).chain(fire.waiting.keys().copied()).collect();
+        tracked.sort_unstable();
+        Some((sim, fire, FateReader::new(todo, tracked)))
+    }
+
+    /// What a prediction's start reads against: the world's generation and draw epoch, the
+    /// restarts and the file. A reading over several steps holds only while this stays.
+    pub fn forecast_key(&self, world: &World, generation: u64) -> (u64, u64, u64, Option<u64>) {
+        (generation, world.draw_epoch(), self.restarts, self.file)
+    }
+
+    /// The prediction's ground from a finished reading.
+    pub fn forecast_finish(sim: Box<Elementa>, fire: Fire, reader: FateReader) -> (Box<Elementa>, Forecast) {
         let mut fates = BTreeMap::new();
         let mut inexact = None;
-        let materials = &sim.config().materials;
-        let burnable = sim.nodes().iter().map(|n| (n.id, n.material)).chain(fire.waiting.iter().map(|(id, w)| (*id, w.material)));
-        for (id, material) in burnable {
-            let burnt = materials.get(usize::from(material)).map_or(Burnt::Kept, |m| m.burnt);
-            if burnt == Burnt::Kept {
-                continue;
-            }
-            let (f, seen) = fate_walk(world, burnt, id);
-            if f == Fate::Charred && seen > MAX_WALK {
-                inexact = Some("a burnable thing has more than 4,096 things below it: fire chars it instead of deleting it, and if fire deletes enough of those below in the prediction a run may delete it instead");
-            }
-            let below = if f == Fate::Gone && seen > 0 { Some(tracked_below(world, |c| sim.node(c).is_some() || fire.waiting.contains_key(&c), id)) } else { None };
-            fates.insert(id, (f, below));
+        for &(id, burnt) in &reader.todo {
+            let fate = match reader.read.get(&id) {
+                None => {
+                    inexact = Some("the reading of fates reached its ceiling (MAX_FATE_READS entities below burnable things): the burnable things it did not read are taken as charred, and a run may delete some of them");
+                    (Fate::Charred, 1)
+                }
+                Some(b) if !b.present || b.own_fireproof => (Fate::Spared, 1),
+                Some(_) if burnt == Burnt::Charred => (Fate::Charred, 1),
+                Some(b) if b.count > MAX_WALK => {
+                    inexact = inexact.or(Some("a burnable thing has more than 4,096 things below it: fire chars it instead of deleting it, and if fire deletes enough of those below in the prediction a run may delete it instead"));
+                    (Fate::Charred, 1)
+                }
+                Some(b) if b.fireproof => (Fate::Charred, 1),
+                Some(b) => (Fate::Gone, b.count + 1),
+            };
+            fates.insert(id, fate);
+        }
+        let mut children: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
+        for (c, p) in &reader.parent {
+            children.entry(*p).or_default().push(*c);
         }
         let limit = sim.config().limits.nodes as usize;
         let hash = fire.hash(&sim);
-        Some((sim, Forecast { fire, fates, gone: BTreeSet::new(), removes: Vec::new(), limit, inexact, hash, hashes: Vec::new() }))
+        (sim, Forecast { fire, fates, children, taken: BTreeMap::new(), steps: 0, parts: BTreeMap::new(), gone: BTreeSet::new(), removes: Vec::new(), limit, inexact, hash, hashes: Vec::new() })
+    }
+
+    /// A prediction's start read whole at once (tests; the tool reads it in steps).
+    pub fn forecast(&self, world: &World, generation: u64) -> Option<(Box<Elementa>, Forecast)> {
+        let (sim, fire, mut reader) = self.forecast_start(world, generation)?;
+        reader.read(world, usize::MAX);
+        Some(Self::forecast_finish(sim, fire, reader))
     }
 
     /// Counts what was told, what found no room, and what no module was there to hear.
@@ -1901,6 +2165,8 @@ impl Host {
                 ("charred", Json::from(self.charred_count)),
                 ("refused", Json::from(self.destroy_refused)),
                 ("most_a_tick", Json::from(MAX_DESTROY_PER_TICK)),
+                ("entities_most_a_tick", Json::from(MAX_TAKEN_PER_TICK)),
+                ("taken_in_parts", Json::from(self.parts_taken)),
             ]),
         ));
         if self.restarts > 0 {
@@ -2087,31 +2353,74 @@ impl crate::Engine {
     /// traced); journaled under `elementa`, recorded in full so that `world_undo` brings a thing
     /// back (the claim's holder without force, as a lead may). Returns the `element` events
     /// `destroyed` to tell the rules.
-    fn elementa_destroy(&mut self, doomed: Vec<(u64, Fate)>, tick: u64) -> Vec<Value> {
+    fn elementa_destroy(&mut self, doomed: Vec<Taken>, tick: u64) -> Vec<Value> {
         use crate::journal::Kind;
         use crate::world::{EntityKey, UpdateSpec};
         let mut done: Vec<(u64, String, Vec3, Fate)> = Vec::new();
         let mut refused: Vec<(u64, WorldError)> = Vec::new();
-        for (fate_now, kind) in [(Fate::Gone, Kind::Delete), (Fate::Charred, Kind::Set)] {
-            let ids: Vec<u64> = doomed.iter().filter(|(_, f)| *f == fate_now).map(|(id, _)| *id).collect();
-            if ids.is_empty() {
-                continue;
+        // A part of a thing larger than a tick takes: what has nothing below it, one at a time
+        // (each deleted alone), before the tick's whole deletions; it is not told until it goes.
+        // Journaled by whose they are (the lead, 2026-11-28): one entry for each claim holder's
+        // things and one for the unclaimed, a tick and a kind, so that the holder may undo fire's
+        // entry on what it holds without force whatever else burned that tick. (Which entry a
+        // thing's deletion is in is the journal's; the simulation never reads a claim.)
+        let now = std::time::Instant::now();
+        let holder = |world: &World, claims: &crate::claims::Claims, id: u64| -> Option<String> {
+            if claims.is_empty() {
+                return None;
             }
-            self.world.exempt(&mut self.swarm, tick, crate::write_policy::Exempt::Elementa { kind }, |wd| {
-                for id in ids {
-                    let Some(at) = wd.get(id).map(Entity::world_position) else { continue };
-                    let path = wd.path_of(id);
-                    let mark = wd.mark();
-                    let wrote = match fate_now {
-                        Fate::Gone => wd.delete(&EntityKey::Id(id), None).map(drop),
-                        _ => wd.update(&EntityKey::Id(id), UpdateSpec { color: Some(CHAR_COLOR), add_tags: vec![CHARRED_TAG.to_owned()], ..UpdateSpec::default() }, AGENT).map(drop),
-                    };
-                    match wrote.and_then(|()| crate::write_policy::module_request(wd, mark)) {
-                        Ok(()) => done.push((id, path, at, fate_now)),
-                        Err(e) => refused.push((id, e)),
-                    }
+            let e = world.get(id)?;
+            claims.blocking_entity(&world.path_of(id), e.world_position(), crate::journal::Writer::new(AGENT, None), now).map(|c| c.owner.clone())
+        };
+        let mut groups: BTreeMap<Option<String>, (Vec<(u64, u64)>, Vec<u64>, Vec<u64>)> = BTreeMap::new();
+        for t in &doomed {
+            let g = groups.entry(holder(&self.world, &self.swarm.claims, t.id)).or_default();
+            match (t.whole, t.fate) {
+                (false, _) => g.0.extend(part_order(&self.world, t.id, t.count).into_iter().map(|x| (t.id, x))),
+                (true, Fate::Gone) => g.1.push(t.id),
+                (true, _) => g.2.push(t.id),
+            }
+        }
+        let mut parts_refused: Vec<u64> = Vec::new();
+        for (_, (mut parts, gone, charred)) in groups {
+            for (fate_now, kind) in [(Fate::Gone, Kind::Delete), (Fate::Charred, Kind::Set)] {
+                let ids: Vec<u64> = if fate_now == Fate::Gone { gone.clone() } else { charred.clone() };
+                let part_ids = if fate_now == Fate::Gone { std::mem::take(&mut parts) } else { Vec::new() };
+                if ids.is_empty() && part_ids.is_empty() {
+                    continue;
                 }
-            });
+                let mut part_count = 0u64;
+                self.world.exempt(&mut self.swarm, tick, crate::write_policy::Exempt::Elementa { kind }, |wd| {
+                    for (root, id) in part_ids {
+                        let mark = wd.mark();
+                        match wd.delete(&EntityKey::Id(id), None).map(drop).and_then(|()| crate::write_policy::module_request(wd, mark)) {
+                            Ok(()) => part_count += 1,
+                            Err(e) => {
+                                // Refused below it: the thing cannot go whole, so it leaves the queue.
+                                parts_refused.push(root);
+                                refused.push((id, e));
+                            }
+                        }
+                    }
+                    for id in ids {
+                        let Some(at) = wd.get(id).map(Entity::world_position) else { continue };
+                        let path = wd.path_of(id);
+                        let mark = wd.mark();
+                        let wrote = match fate_now {
+                            Fate::Gone => wd.delete(&EntityKey::Id(id), None).map(drop),
+                            _ => wd.update(&EntityKey::Id(id), UpdateSpec { color: Some(CHAR_COLOR), add_tags: vec![CHARRED_TAG.to_owned()], ..UpdateSpec::default() }, AGENT).map(drop),
+                        };
+                        match wrote.and_then(|()| crate::write_policy::module_request(wd, mark)) {
+                            Ok(()) => done.push((id, path, at, fate_now)),
+                            Err(e) => refused.push((id, e)),
+                        }
+                    }
+                });
+                self.elementa.parts_taken += part_count;
+            }
+        }
+        for root in parts_refused {
+            self.elementa.fire.doomed.remove(&root);
         }
         for (id, e) in refused {
             self.elementa.destroy_refused += 1;

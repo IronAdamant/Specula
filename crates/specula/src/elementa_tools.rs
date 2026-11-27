@@ -287,7 +287,7 @@ impl CheckSpec {
 
 /// A prediction's answer from its worker: what it found, its end hash and why it may not be
 /// exact, or the crate's refusal.
-type Predicted = Result<(specula_elementa::Prediction, u64, Option<&'static str>), specula_elementa::ElementaError>;
+type Predicted = Result<(specula_elementa::Prediction, u64, Option<&'static str>, Vec<(u64, u32, Option<u32>)>), specula_elementa::ElementaError>;
 
 impl crate::Engine {
     /// `elementa_info` and a cancel of predictions (answered at once).
@@ -329,29 +329,17 @@ impl crate::Engine {
         }
     }
 
-    /// `elementa_check`: a copy of the state now, run on a worker, answered when done.
+    /// `elementa_check`: a copy of the state now and the reading of its fates, in the steps of a
+    /// step job ([`ForecastJob`]), then the copy run on a worker, answered when done.
     pub(crate) fn start_elementa_check(&mut self, request: Request) {
         let Command::Elementa(ElementaCall::Check(spec)) = request.command else { return };
-        let reply = request.reply;
-        // The copy and its ground: the state as the next tick's feed leaves it, each burnable
-        // thing's fate decided from the world now (nothing in the world moves in a prediction);
-        // what fire destroys and admits between two steps is then done to the copy by the run's
-        // own code ([`crate::elementa::Fire`]).
-        // While every entity is being read a slice a tick, the next ticks read the world as it
-        // will be then, which a copy cannot: said, with when to ask again.
-        if let Some(after) = self.elementa.walking(&self.world, self.world_generation) {
-            reply.refuse(
-                &WorldError::new("elementa_walking", format!("Elementa is reading every entity, {} a tick by id (the first feed, a restart or a replacement): a prediction from here would not be the run's; call again in a moment", crate::elementa::WALK_PER_TICK))
-                    .with("after_id", after.map_or(Json::Null, Json::from))
-                    .with("retry_after_s", 1)
-                    .with("retry", true),
-            );
-            return;
-        }
-        let Some((copy, forecast)) = self.elementa.forecast(&self.world, self.world_generation) else {
-            reply.refuse(&WorldError::new("no_elementa", "nothing is tracked: give a thing the prop element (\"wood\") or a tag elements.json maps; there is nothing to predict"));
-            return;
-        };
+        let owner = JobOwner { name: self.swarm.agent_name(&request.session), key: self.swarm.key(&request.session) };
+        let job = ForecastJob { spec: Some(spec), owner: owner.clone(), session: request.session.id.clone(), call: request.call, at: None, restarts: 0 };
+        self.step_job(crate::steps::StepStart { owner, session: request.session.id.clone(), call: request.call, reply: request.reply, deadline: request.deadline, class: Class::Big }, Box::new(job));
+    }
+
+    /// The prediction itself, once its ground is read: on a worker, answered by `reply`.
+    fn run_elementa_check(&mut self, copy: Box<specula_elementa::Elementa>, forecast: crate::elementa::Forecast, spec: CheckSpec, owner: JobOwner, session: &str, call: u64, reply: Reply) -> Option<ToolOutput> {
         // The acts already waiting come first, as at the run's next tick (at most 64 in all).
         let mut spec = spec;
         let mut acts = self.elementa.pending().to_vec();
@@ -364,25 +352,24 @@ impl crate::Engine {
         let bound = copy.check_bound(scenario.ticks, scenario.acts.len());
         let ceiling = scenario.max_ops.min(MAX_CHECK_OPS);
         let (from_tick, nodes) = (self.clock.tick(), copy.nodes().len());
-        let owner = JobOwner { name: self.swarm.agent_name(&request.session), key: self.swarm.key(&request.session) };
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let Some(id) = self.elementa.checks.add(owner.clone(), reply.clone(), std::sync::Arc::clone(&stop)) else {
-            reply.refuse(&WorldError::new("job_busy", format!("{MAX_CHECKS} predictions are running; call again in a moment")).with("retry_after_s", 1).with("retry", true));
-            return;
+            return Some(world_error(&WorldError::new("job_busy", format!("{MAX_CHECKS} predictions are running; call again in a moment")).with("retry_after_s", 1).with("retry", true)));
         };
         let kind = crate::workers::JobKind::ElementaCheck;
-        let o = crate::workers::Offload::agent(kind, owner, &request.session.id, request.call).class(Class::Big);
+        let o = crate::workers::Offload::agent(kind, owner, session, call).class(Class::Big);
         let work = move |cancel: &crate::workers::Cancel| {
             let stopped = || cancel.is_set() || stop.load(std::sync::atomic::Ordering::Relaxed);
             let cell = std::cell::RefCell::new(forecast);
             let p = copy.check_hooked(&scenario, |sim| cell.borrow_mut().before(sim), |sim, _| cell.borrow_mut().after(sim), stopped);
             let f = cell.into_inner();
-            p.map(|p| (p, f.hash, f.inexact))
+            let parts: Vec<(u64, u32, Option<u32>)> = f.parts.iter().map(|(id, (a, b))| (*id, *a, *b)).collect();
+            p.map(|p| (p, f.hash, f.inexact, parts))
         };
         let then = move |e: &mut crate::Engine, r: Result<Predicted, crate::workers::Failed>| {
             let Some((_, reply, _)) = e.elementa.checks.take(id) else { return };
             let out = match r {
-                Ok(Ok((p, hash, inexact))) => {
+                Ok(Ok((p, hash, inexact, parts))) => {
                     let mut j = p.to_json();
                     j.set("from_tick", Json::from(from_tick));
                     j.set("nodes", Json::from(nodes));
@@ -393,6 +380,16 @@ impl crate::Engine {
                         j.set("why_not_exact", Json::from(why));
                     }
                     j.set("said_before", Json::obj([("bound_ops", Json::from(bound)), ("ceiling_ops", Json::from(ceiling))]));
+                    // Things fire took over several ticks (more below them than a tick takes):
+                    // the step it began and how many ticks it took (null: not gone by the end).
+                    if !parts.is_empty() {
+                        j.set(
+                            "taken_over_ticks",
+                            Json::arr(parts.iter().map(|(id, first, last)| {
+                                Json::obj([("id", Json::from(*id)), ("from_step", Json::from(*first)), ("ticks", last.map_or(Json::Null, |l| Json::from(l - first + 1)))])
+                            })),
+                        );
+                    }
                     j.set("note", Json::from("from the state at from_tick, on a copy: nothing in the world moved; ticks are counted from the start; hash is Elementa's state hash after the last tick, as world_hash's elementa.recent gives it"));
                     bounded(j)
                 }
@@ -403,7 +400,74 @@ impl crate::Engine {
         };
         if let Err(err) = self.offload(o, work, then) {
             self.elementa.checks.take(id);
-            reply.refuse(&err);
+            return Some(world_error(&err));
+        }
+        None
+    }
+}
+
+/// Predictions' reading of the world restarted at most this many times when the world changed
+/// between its steps; past it, refused (`world_changing`, with when to ask again).
+const MAX_RESTARTS: u32 = 3;
+
+/// `elementa_check`'s start in the steps of a step job (rule 15): a copy of the state, then the
+/// fates read [`crate::elementa::FATE_READS_PER_STEP`] entities a step. The reading holds only
+/// while the world stays as it was when the copy was made ([`crate::elementa::Host::forecast_key`]):
+/// when it changes between two steps the reading starts again from a new copy, so that the
+/// answer is always the prediction from one state (the tick it says), whatever ran between the
+/// steps and however many steps it took.
+struct ForecastJob {
+    spec: Option<CheckSpec>,
+    owner: JobOwner,
+    session: String,
+    call: u64,
+    at: Option<((u64, u64, u64, Option<u64>), Box<specula_elementa::Elementa>, crate::elementa::Fire, crate::elementa::FateReader)>,
+    restarts: u32,
+}
+
+impl crate::steps::StepJob for ForecastJob {
+    fn kind(&self) -> &'static str {
+        "elementa_check"
+    }
+
+    fn step(&mut self, e: &mut crate::Engine, reply: &Reply) -> crate::steps::Step {
+        use crate::steps::Step;
+        let key = e.elementa.forecast_key(&e.world, e.world_generation);
+        if self.at.as_ref().is_some_and(|(k, ..)| *k != key) {
+            self.at = None;
+            self.restarts += 1;
+            if self.restarts > MAX_RESTARTS {
+                return Step::Done(world_error(
+                    &WorldError::new("world_changing", format!("the world changed while the prediction read it, {MAX_RESTARTS} times: a prediction is from one state; call again when it is quieter (or with the clock paused)")).with("retry_after_s", 1).with("retry", true),
+                ));
+            }
+        }
+        if self.at.is_none() {
+            // While every entity is being read a slice a tick, the next ticks read the world as
+            // it will be then, which a copy cannot: said, with when to ask again.
+            if let Some(after) = e.elementa.walking(&e.world, e.world_generation) {
+                return Step::Done(world_error(
+                    &WorldError::new("elementa_walking", format!("Elementa is reading every entity, {} a tick by id (the first feed, a restart or a replacement): a prediction from here would not be the run's; call again in a moment", crate::elementa::WALK_PER_TICK))
+                        .with("after_id", after.map_or(Json::Null, Json::from))
+                        .with("retry_after_s", 1)
+                        .with("retry", true),
+                ));
+            }
+            let Some((copy, fire, reader)) = e.elementa.forecast_start(&e.world, e.world_generation) else {
+                return Step::Done(world_error(&WorldError::new("no_elementa", "nothing is tracked: give a thing the prop element (\"wood\") or a tag elements.json maps; there is nothing to predict")));
+            };
+            self.at = Some((key, copy, fire, reader));
+        }
+        let Some((_, _, _, reader)) = self.at.as_mut() else { return Step::Done(world_error(&WorldError::new("internal", "no prediction under way"))) };
+        if !reader.read(&e.world, crate::elementa::FATE_READS_PER_STEP) {
+            return Step::More;
+        }
+        let Some((_, copy, fire, reader)) = self.at.take() else { return Step::Done(world_error(&WorldError::new("internal", "no prediction under way"))) };
+        let (copy, forecast) = crate::elementa::Host::forecast_finish(copy, fire, reader);
+        let spec = self.spec.take().expect("one prediction a job");
+        match e.run_elementa_check(copy, forecast, spec, self.owner.clone(), &self.session, self.call, reply.clone()) {
+            Some(out) => Step::Done(out),
+            None => Step::Handed,
         }
     }
 }

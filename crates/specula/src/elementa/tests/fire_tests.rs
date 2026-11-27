@@ -534,3 +534,51 @@ fn the_burnt_out_waiting_for_fire_are_saved() {
     let _ = std::fs::remove_dir_all(&a.saves_dir);
     let _ = std::fs::remove_dir_all(&b.saves_dir);
 }
+
+/// M3 (review 2 of stage 6): a tick in which fire deletes the holder's claimed thing and another
+/// agent's thing journals them apart, one entry each; the holder undoes its own entry (without
+/// force, as `fire_undo_by_holder` allows it), the other thing stays gone, and the simulation is
+/// what its kept sums say, with the thing back and tracked afresh.
+#[test]
+fn fire_journals_a_ticks_deletions_by_whose_they_are() {
+    let Some(mut e) = engine() else { return };
+    let bob = Writer::new("bob", Some("bob"));
+    let carl = Writer::new("carl", Some("carl"));
+    group(&mut e, bob, "bobs");
+    let lit = || Some(Json::obj([("material", Json::from("wood")), ("heat", Json::from(1.0)), ("fuel_s", Json::from(2.0))]));
+    let b0 = spawn(&mut e, bob, "b0", Some("/bobs"), Vec3::new(0.0, 0.4, 0.0), &[], lit());
+    let c0 = spawn(&mut e, carl, "c0", None, Vec3::new(50.0, 0.4, 0.0), &[], lit());
+    let spec = crate::claims::ClaimSpec { scope: crate::claims::Scope::path("/bobs").unwrap(), lease: crate::claims::DEFAULT_LEASE, note: String::new() };
+    e.swarm.claims.take(&e.world, "bob", "bob", spec, std::time::Instant::now()).unwrap();
+    for _ in 0..900 {
+        tick(&mut e);
+        if e.world.get(b0).is_none() && e.world.get(c0).is_none() {
+            break;
+        }
+    }
+    assert!(e.world.get(b0).is_none() && e.world.get(c0).is_none(), "both burnt out and went");
+    let deleted = |x: &journal::Entry| -> Vec<u64> {
+        x.changes.iter().filter_map(|c| match c {
+            crate::world::Change::Delete { before, .. } => Some(before.id),
+            _ => None,
+        }).collect()
+    };
+    let fire: Vec<(u64, u64, Vec<u64>)> = e.swarm.journal().entries().filter(|x| &*x.by == super::super::AGENT && x.kind == journal::Kind::Delete).map(|x| (x.seq, x.tick, deleted(x))).collect();
+    let bobs = fire.iter().find(|(_, _, ids)| ids.contains(&b0)).expect("bob's entry").clone();
+    let carls = fire.iter().find(|(_, _, ids)| ids.contains(&c0)).expect("carl's entry").clone();
+    assert_eq!(bobs.1, carls.1, "the same tick took both");
+    assert_ne!(bobs.0, carls.0, "in two entries");
+    assert_eq!(bobs.2, vec![b0], "bob's entry holds bob's thing alone");
+    let req = journal::UndoRequest { ids: Some(vec![bobs.0]), count: 1, force: false };
+    assert!(e.fire_undo_by_holder(&req, bob), "the holder may undo its entry, whatever else burned that tick");
+    assert!(!e.fire_undo_by_holder(&journal::UndoRequest { ids: Some(vec![carls.0]), count: 1, force: false }, bob), "not carl's");
+    let tick_now = e.clock.tick();
+    e.world.undo(&mut e.swarm, tick_now, bob, &journal::UndoRequest { force: true, ..req }).map_err(|x| x.to_json().to_string()).expect("bob's undo");
+    tick(&mut e);
+    assert!(e.world.get(b0).is_some() && e.world.get(c0).is_none(), "bob's back, carl's still gone");
+    let sim = e.elementa.sim().expect("runs");
+    let n = sim.node(b0).expect("tracked afresh");
+    assert_eq!(n.phase, specula_elementa::Phase::Intact, "back whole: {n:?}");
+    assert!(sim.node(c0).is_none() && !e.elementa.doomed().contains(&c0));
+    assert_eq!(e.elementa.hash(), Some(e.elementa.fire.hash_full(sim)), "the kept sums are the state after the undo");
+}
