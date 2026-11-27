@@ -332,6 +332,17 @@ impl crate::Engine {
         // thing's fate decided from the world now (nothing in the world moves in a prediction);
         // what fire destroys and admits between two steps is then done to the copy by the run's
         // own code ([`crate::elementa::Fire`]).
+        // While every entity is being read a slice a tick, the next ticks read the world as it
+        // will be then, which a copy cannot: said, with when to ask again.
+        if let Some(after) = self.elementa.walking(&self.world, self.world_generation) {
+            reply.refuse(
+                &WorldError::new("elementa_walking", format!("Elementa is reading every entity, {} a tick by id (the first feed, a restart or a replacement): a prediction from here would not be the run's; call again in a moment", crate::elementa::WALK_PER_TICK))
+                    .with("after_id", after.map_or(Json::Null, Json::from))
+                    .with("retry_after_s", 1)
+                    .with("retry", true),
+            );
+            return;
+        }
         let Some((copy, forecast)) = self.elementa.forecast(&self.world, self.world_generation) else {
             reply.refuse(&WorldError::new("no_elementa", "nothing is tracked: give a thing the prop element (\"wood\") or a tag elements.json maps; there is nothing to predict"));
             return;

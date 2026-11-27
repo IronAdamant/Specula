@@ -75,6 +75,10 @@ pub const MAX_DESTROY_PER_TICK: usize = 64;
 /// Things below a burnt-out thing looked at for a fireproof one, at most: past it, the thing is
 /// charred instead of deleted (its subtree is never deleted unseen).
 pub const MAX_WALK: usize = 4096;
+/// Entities a walk of the whole world reads a tick, at most (the first feed, a restart, a
+/// replacement): the walk goes by id, so every run, its load and its replay read the same ones at
+/// the same tick, and the engine thread pays a slice a tick, never the whole world at once.
+pub const WALK_PER_TICK: usize = 4096;
 /// Things waiting to be destroyed, and things charred, at most each (never more than are tracked).
 pub const MAX_DOOMED: usize = specula_elementa::config::MAX_NODES as usize;
 
@@ -182,6 +186,9 @@ pub struct Fire {
     pub(crate) doomed: BTreeSet<u64>,
     /// Things fire charred (a charred thing whose tag is taken away is tracked afresh).
     pub(crate) charred: BTreeSet<u64>,
+    /// A walk of every entity under way ([`WALK_PER_TICK`] a tick, by id): `Some(after)`, the
+    /// last id it read (`None`: none yet). What is past it is read when the walk gets there.
+    pub(crate) walk: Option<Option<u64>>,
 }
 
 impl Fire {
@@ -267,6 +274,11 @@ impl Fire {
             for id in set {
                 h.write_u64(*id);
             }
+        }
+        // (Nothing is written when no walk is under way, so a world fed whole hashes as before.)
+        if let Some(after) = self.walk {
+            h.write_u8(0x57);
+            h.write_u64(after.map_or(0, |a| a.saturating_add(1)));
         }
         h.finish()
     }
@@ -370,7 +382,7 @@ pub const MAX_PENDING_ACTS: usize = specula_elementa::sim::MAX_ACTS_PER_TICK as 
 /// The engine's framing of the save section; the crate's section is inside it. Version 2
 /// (2026-11-25) keeps the things waiting for room, the charred, and what the next feed has to
 /// read; a version 1 section (with its list of destroyed ids, no longer used) still loads.
-pub const SECTION_VERSION: u32 = 2;
+pub const SECTION_VERSION: u32 = 3;
 /// Events Elementa tells the rules in one tick, at most, a `more` event with the counts past
 /// them included (so at most 63 named when there are more).
 pub const MAX_TOLD: usize = 64;
@@ -608,6 +620,9 @@ struct FeedOut {
 enum Dirty {
     All,
     Ids(Vec<u64>),
+    /// A walk of every entity under way, past this id (`None`: none read yet), and these ids
+    /// changed besides (section version 3).
+    Walk(Option<u64>, Vec<u64>),
 }
 
 /// Elementa's place in the engine: the simulation, and what feeds and reads it.
@@ -923,32 +938,50 @@ impl Host {
         Some(ids)
     }
 
-    /// Syncs Elementa with what changed in the world since the last sync (or everything).
+    /// Syncs Elementa with what changed in the world since the last sync, and with the next
+    /// slice of a walk of every entity while one is under way (one starts when the change record
+    /// cannot say what changed: the first feed, a restart, a wholesale replacement).
     fn sync(&mut self, world: &World, generation: u64, hz: u32) {
         let epoch = world.draw_epoch();
         let changed = self.changed(world, generation);
+        let walk = if changed.is_none() { Some(None) } else { self.fire.walk };
         let room_now = self.sim.as_ref().map_or(1, |s| (s.config().limits.nodes as usize).saturating_sub(s.nodes().len()));
-        if changed.as_ref().is_some_and(Vec::is_empty) && (self.fire.waiting.is_empty() || room_now == 0) {
+        if walk.is_none() && changed.as_ref().is_some_and(Vec::is_empty) && (self.fire.waiting.is_empty() || room_now == 0) {
             // Nothing changed, and nothing waiting can come in: nothing to do (no walk at all).
             self.synced = Some((generation, epoch));
             return;
         }
-        let full = changed.is_none();
-        let ids = match changed {
+        let mut ids = match changed {
             Some(ids) => ids,
             None => {
-                // Every entity (what the result depends on is the world and the nodes, never
-                // which of the ways ran).
+                // A walk of every entity starts (what the result depends on is the world and the
+                // nodes, never which of the ways ran).
                 self.full_feeds += 1;
                 self.fire.waiting.clear();
                 self.problem_ids.clear();
                 self.problems.clear();
-                world.persistent_entities().map(|e| e.id).collect()
+                Vec::new()
             }
         };
+        // The walk's slice: the next entities by id. What changed past the walk's place is read
+        // when the walk gets there, as it is then.
+        let (mut range, mut next_walk) = (None, None);
+        if let Some(after) = walk {
+            ids.retain(|id| after.is_some_and(|a| *id <= a));
+            let slice: Vec<u64> = world.persistent_entities_between(after, u64::MAX).take(WALK_PER_TICK).map(|e| e.id).collect();
+            let upto = match slice.last() {
+                Some(last) if slice.len() == WALK_PER_TICK => {
+                    next_walk = Some(Some(*last));
+                    *last
+                }
+                _ => u64::MAX,
+            };
+            range = Some((after, upto));
+            ids.extend(slice);
+        }
         self.dirty.clear();
         let config = self.config();
-        let (removes, moves, adds, out) = Self::plan(&self.sim, &mut self.fire, &config, world, &ids, full);
+        let (removes, moves, adds, out) = Self::plan(&self.sim, &mut self.fire, &config, world, &ids, range);
         for id in out.cleared {
             self.clear_problem(id);
         }
@@ -959,6 +992,7 @@ impl Host {
             return;
         }
         self.synced = Some((generation, epoch));
+        self.fire.walk = next_walk;
         let was_waiting = !self.fire.waiting.is_empty() || out.added_waiting;
         let Some(sim) = self.sim.as_mut() else { return };
         let refused = Self::apply(sim, &mut self.fire, &removes, &moves, adds);
@@ -972,10 +1006,21 @@ impl Host {
         self.biting.nodes = !self.fire.waiting.is_empty();
     }
 
-    /// What a feed of `ids` does: the removes (by id), the moves (by id) and the adds (by id),
-    /// and the problems found. `full`: `ids` is every entity, so nodes of any other id go too.
+    /// The walk of every entity under way, if any: `Some(after)`, the last id it read (`None`:
+    /// none yet); also when the next feed would start one.
+    pub fn walking(&self, world: &World, generation: u64) -> Option<Option<u64>> {
+        match self.fire.walk {
+            Some(w) => Some(w),
+            None if self.sim.is_some() && self.changed(world, generation).is_none() => Some(None),
+            None => None,
+        }
+    }
+
+    /// What a feed of `ids` (sorted) does: the removes (by id), the moves (by id) and the adds
+    /// (by id), and the problems found. `range` `(after, upto)`: `ids` holds every entity with an
+    /// id past `after` up to `upto` (a walk's slice), so what else is kept in it is gone.
     #[allow(clippy::type_complexity)]
-    fn plan(sim: &Option<Box<Elementa>>, fire: &mut Fire, config: &Config, world: &World, ids: &[u64], full: bool) -> (Vec<u64>, Vec<(u64, Want)>, Vec<(u64, Want)>, FeedOut) {
+    fn plan(sim: &Option<Box<Elementa>>, fire: &mut Fire, config: &Config, world: &World, ids: &[u64], range: Option<(Option<u64>, u64)>) -> (Vec<u64>, Vec<(u64, Want)>, Vec<(u64, Want)>, FeedOut) {
         let mut out = FeedOut::default();
         let mut removes: Vec<u64> = Vec::new();
         let mut moves: Vec<(u64, Want)> = Vec::new();
@@ -1028,19 +1073,14 @@ impl Host {
                 }
             }
         }
-        if full {
-            // Nodes whose entity is gone or no longer tracked.
+        if let Some((after, upto)) = range {
+            // Within the slice, what is kept of an entity that is not there now is let go.
+            let gone = |id: u64| after.is_none_or(|a| id > a) && id <= upto && ids.binary_search(&id).is_err();
             if let Some(s) = sim {
-                let mut i = 0;
-                for n in s.nodes() {
-                    while i < ids.len() && ids[i] < n.id {
-                        i += 1;
-                    }
-                    if !(i < ids.len() && ids[i] == n.id) {
-                        removes.push(n.id);
-                    }
-                }
+                removes.extend(s.nodes().iter().map(|n| n.id).filter(|id| gone(*id)));
             }
+            fire.charred.retain(|id| !gone(*id));
+            fire.doomed.retain(|id| !gone(*id));
             removes.sort_unstable();
             removes.dedup();
         }
@@ -1254,7 +1294,7 @@ impl Host {
         if let Some(ids) = self.changed(world, generation).filter(|ids| !ids.is_empty() || !fire.waiting.is_empty()) {
             let config = sim.config().clone();
             let holder = Some(sim);
-            let (removes, moves, adds, _) = Self::plan(&holder, &mut fire, &config, world, &ids, false);
+            let (removes, moves, adds, _) = Self::plan(&holder, &mut fire, &config, world, &ids, None);
             sim = holder.expect("put in above");
             Self::apply(&mut sim, &mut fire, &removes, &moves, adds);
         }
@@ -1369,10 +1409,16 @@ impl Host {
             }
         }
         write_ids(&mut w, self.problem_ids.iter());
-        match self.changed(world, generation) {
-            None => w.u8(0),
-            Some(ids) => {
+        match (self.changed(world, generation), self.fire.walk) {
+            (None, _) => w.u8(0),
+            (Some(ids), None) => {
                 w.u8(1);
+                write_ids(&mut w, ids.iter());
+            }
+            (Some(ids), Some(after)) => {
+                w.u8(2);
+                w.bool(after.is_some());
+                w.u64(after.unwrap_or(0));
                 write_ids(&mut w, ids.iter());
             }
         }
@@ -1450,6 +1496,11 @@ impl Host {
             dirty = match r.u8("dirty").map_err(decode)? {
                 0 => Dirty::All,
                 1 => Dirty::Ids(read_ids(&mut r, "dirty", MAX_DIRTY)?.into_iter().collect()),
+                2 if version >= 3 => {
+                    let some = r.bool("walk").map_err(decode)?;
+                    let after = r.u64("walk.after").map_err(decode)?;
+                    Dirty::Walk(some.then_some(after), read_ids(&mut r, "dirty", MAX_DIRTY)?.into_iter().collect())
+                }
                 k => return Err(bad(format!("an unknown feed mark {k}"))),
             };
         }
@@ -1488,13 +1539,21 @@ impl Host {
             }
         }
         self.problem_ids = r.problem_ids;
-        if let Dirty::Ids(ids) = r.dirty {
-            self.synced = Some((generation, world.draw_epoch()));
-            self.dirty = ids;
-        }
         (self.phases, self.pending_grid) = counts(&r.sim);
         self.sim = Some(r.sim);
         self.fire = r.fire;
+        match r.dirty {
+            Dirty::All => {}
+            Dirty::Ids(ids) => {
+                self.synced = Some((generation, world.draw_epoch()));
+                self.dirty = ids;
+            }
+            Dirty::Walk(after, ids) => {
+                self.synced = Some((generation, world.draw_epoch()));
+                self.dirty = ids;
+                self.fire.walk = Some(after);
+            }
+        }
         note
     }
 
@@ -1559,6 +1618,16 @@ impl Host {
             out.push(("hash", Json::from(format!("{hash:016x}"))));
         }
         out.push(("waiting_for_room", Json::from(self.fire.waiting.len())));
+        if let Some(after) = self.fire.walk {
+            out.push((
+                "walk",
+                Json::obj([
+                    ("after_id", after.map_or(Json::Null, Json::from)),
+                    ("per_tick", Json::from(WALK_PER_TICK)),
+                    ("note", Json::from("every entity is being read, by id, a slice a tick (the first feed, a restart or a replacement); elementa_check answers when it ends")),
+                ]),
+            ));
+        }
         out.push((
             "limits_biting",
             Json::obj([

@@ -311,6 +311,135 @@ fn info_says_the_state_now_between_ticks() {
     assert!(seen_burning, "a fire ran");
 }
 
+/// The first feed of a large world is a walk by id, [`WALK_PER_TICK`] entities a tick: each
+/// tick takes in the next slice, what changes behind the walk comes through the change record
+/// and what changes ahead of it is read when the walk gets there; a save taken at any tick of
+/// the walk (and after it) loads and goes on to the same hash at every later tick, and no
+/// prediction is offered while it walks (`walking`).
+#[test]
+fn a_large_world_is_walked_a_slice_a_tick_and_a_save_mid_walk_goes_on_alike() {
+    const N: usize = 2 * WALK_PER_TICK + 1000;
+    let script = |w: &mut World, ids: &[u64], t: u64| match t {
+        // Behind the walk (read at tick 0) and ahead of it (read at tick 2).
+        1 => {
+            w.update(&EntityKey::Id(ids[10]), UpdateSpec { position: Some(Vec3::new(0.0, 0.4, -3.0)), ..UpdateSpec::default() }, "t").unwrap();
+            w.update(&EntityKey::Id(ids[N - 10]), UpdateSpec { position: Some(Vec3::new(0.0, 0.4, -6.0)), ..UpdateSpec::default() }, "t").unwrap();
+            w.delete(&EntityKey::Id(ids[N - 20]), None).unwrap();
+        }
+        2 => {
+            w.update(&EntityKey::Id(ids[WALK_PER_TICK + 5]), UpdateSpec { remove_tags: vec!["crate".into()], ..UpdateSpec::default() }, "t").unwrap();
+        }
+        _ => {}
+    };
+    let mut w = World::default();
+    elements_file(&mut w, r#"{"elements": 1, "tags": {"crate": "wood"}, "limits": {"nodes": 32768}}"#);
+    let ids: Vec<u64> = (0..N)
+        .map(|i| {
+            let lit = (i == 7).then(|| Json::obj([("heat", Json::from(1.0))]));
+            cube(&mut w, &format!("c{i}"), Vec3::new((i % 100) as f32, 0.4, (i / 100) as f32), 0.8, &["crate"], lit)
+        })
+        .collect();
+    let mut h = Host::default();
+    const T: u64 = 240;
+    let (mut saves, mut hashes, mut nodes) = (Vec::new(), Vec::new(), Vec::new());
+    for t in 0..T {
+        saves.push((w.clone(), h.save_section(&w, 0)));
+        script(&mut w, &ids, t);
+        step(&mut h, &w, t);
+        hashes.push(h.hash());
+        nodes.push((h.sim().unwrap().nodes().len(), h.walking(&w, 0).is_some()));
+    }
+    // A slice a tick, by id: the first two ticks walk, the third reads the rest and ends it.
+    assert_eq!(nodes[0], (WALK_PER_TICK, true));
+    assert_eq!(nodes[1], (2 * WALK_PER_TICK, true));
+    assert_eq!(nodes[2], (N - 2, false), "all but the deleted one and the one untagged");
+    let sim = h.sim().unwrap();
+    assert!(sim.node(ids[N - 20]).is_none() && sim.node(ids[WALK_PER_TICK + 5]).is_none());
+    assert!((sim.node(ids[10]).unwrap().center - offset() - Vec3::new(0.0, 0.4, -3.0)).length() < 1e-5, "a change behind the walk comes in");
+    assert!((sim.node(ids[N - 10]).unwrap().center - offset() - Vec3::new(0.0, 0.4, -6.0)).length() < 1e-5, "one ahead of it is read as it is then");
+    assert!(sim.nodes().iter().any(|n| n.phase != Phase::Intact), "a fire ran");
+    // A twin run, and a load from a save at every tick of the walk and some after it.
+    for t0 in (0..6).chain([60, 200]) {
+        let (world, section) = saves[t0].clone();
+        let mut w2 = world;
+        let mut h2 = Host::default();
+        h2.restore(section.as_deref().map(|b| Host::parse_section(b).expect("loads")), &w2, 0);
+        for t in t0 as u64..T {
+            script(&mut w2, &ids, t);
+            step(&mut h2, &w2, t);
+            assert_eq!(h2.hash(), hashes[t as usize], "saved before tick {t0}, at tick {t}");
+        }
+    }
+}
+
+/// The change feed's one order, held against the crate fed by hand: what changed in a tick
+/// (things moved, given to the world in a scrambled order, things new and things deleted) reaches
+/// the crate as one batched remove, the moves by id and one `add_many` by id, under a work limit
+/// tight enough that the crate's result depends on the order of its calls; the host's state is
+/// the hand-fed crate's at every tick.
+#[test]
+fn the_feed_gives_the_crate_its_calls_in_the_one_order() {
+    let mut w = World::default();
+    elements_file(&mut w, r#"{"elements": 1, "tags": {"tuft": "grass"}, "limits": {"work": 1024, "burning": 4096}}"#);
+    let mut ids = Vec::new();
+    for i in 0..400u32 {
+        let lit = (i % 37 == 0).then(|| Json::obj([("heat", Json::from(1.0))]));
+        ids.push(cube(&mut w, &format!("t{i}"), Vec3::new((i % 20) as f32 * 0.5, 0.2, (i / 20) as f32 * 0.5), 0.4, &["tuft"], lit));
+    }
+    let mut h = Host::default();
+    step(&mut h, &w, 0);
+    let mut r: Elementa = h.sim().unwrap().clone();
+    let config = r.config().clone();
+    let want = |w: &World, id: u64| match member(&config, w.get(id).unwrap()) {
+        Ok(Some(x)) => x,
+        other => panic!("{id} is tracked: {other:?}"),
+    };
+    let mut scratch = Events::default();
+    let (mut made, mut cut) = (0u32, 0u32);
+    for t in 1..240u64 {
+        if t % 7 == 3 {
+            let alive: Vec<u64> = ids.iter().copied().filter(|id| w.get(*id).is_some()).collect();
+            let pick = |k: usize| alive[((t as usize) * 13 + k * 31) % alive.len()];
+            let mut gone: Vec<u64> = (0..3).map(|k| pick(k + 40)).collect();
+            gone.sort_unstable();
+            gone.dedup();
+            let mut movers: Vec<u64> = (0..12).map(pick).filter(|id| !gone.contains(id)).collect();
+            movers.sort_unstable();
+            movers.dedup();
+            // Given to the world scrambled: the last mover first, the deletions between.
+            for (k, id) in movers.iter().rev().enumerate() {
+                let p = w.get(*id).unwrap().position;
+                w.update(&EntityKey::Id(*id), UpdateSpec { position: Some(p + Vec3::new(0.05 * (k as f32 - 6.0), 0.0, 0.1)), ..UpdateSpec::default() }, "alice").unwrap();
+                if k == 4 {
+                    for g in gone.iter().rev() {
+                        w.delete(&EntityKey::Id(*g), None).unwrap();
+                    }
+                }
+            }
+            let mut new = Vec::new();
+            for k in 0..3 {
+                made += 1;
+                new.push(cube(&mut w, &format!("n{made}"), Vec3::new(k as f32 * 0.5, 0.2, -1.0 - (t as f32) * 0.01), 0.4, &["tuft"], None));
+                ids.push(*new.last().unwrap());
+            }
+            // By hand, in the one order.
+            r.remove_many(&gone);
+            for id in &movers {
+                let x = want(&w, *id);
+                r.move_node(*id, x.center, x.half).unwrap();
+            }
+            let descs: Vec<NodeDesc> = new.iter().map(|id| want(&w, *id).desc(*id)).collect();
+            r.add_many(&descs).unwrap();
+        }
+        step(&mut h, &w, t);
+        r.step();
+        r.swap_events(&mut scratch);
+        cut += r.last_report().truncated;
+        assert_eq!(h.sim().unwrap().hash(), r.hash(), "tick {t}");
+    }
+    assert!(cut > 0, "the work limit cut queries part-way");
+}
+
 /// Past the node limit the lowest ids are tracked and the rest wait, and are taken in, lowest
 /// first, as room comes; a load holds the same waiting set, and adds the same.
 #[test]
@@ -545,13 +674,23 @@ fn a_forest_of_20000_things_steps_within_its_counted_bound() {
         }
     }
     let mut h = Host::default();
-    let started = std::time::Instant::now();
-    step(&mut h, &w, 0);
-    let first_ms = started.elapsed().as_secs_f64() * 1000.0;
+    // The first feed walks the world a slice a tick: the slowest of those ticks is said.
+    let mut first_ms = 0f64;
+    let mut t0 = 0;
+    loop {
+        let started = std::time::Instant::now();
+        step(&mut h, &w, t0);
+        first_ms = first_ms.max(started.elapsed().as_secs_f64() * 1000.0);
+        t0 += 1;
+        if h.walking(&w, 0).is_none() {
+            break;
+        }
+    }
+    assert_eq!(t0, 20_000u64.div_ceil(WALK_PER_TICK as u64), "a slice a tick");
     let worst = h.sim().unwrap().config().worst_case();
     assert_eq!(h.sim().unwrap().nodes().len(), 20_000);
     let (mut most_ops, mut most_ms, mut spread_ms) = (0u64, 0f64, Vec::new());
-    for t in 1..=1200 {
+    for t in t0..t0 + 1200 {
         let s = std::time::Instant::now();
         step(&mut h, &w, t);
         let ms = s.elapsed().as_secs_f64() * 1000.0;

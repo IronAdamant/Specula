@@ -1051,9 +1051,22 @@ its hashes and saves are as they were.
 **The tick**, after physics and its events (it reads where things ended up), before the tick's
 hash, once each tick, in one fixed order: the file; the change feed (only what changed since the
 last tick, from the world's own change record of 1,024 changes; past it, from the entities' draw
-stamps, one read of a number each, with the known ids that are gone; every entity only at the
-first tick, after a config restart and after a wholesale replacement: a load reads what the
-saving run's next feed would have, kept in the save; and all ways give the same calls); the
+stamps, one read of a number each, with the known ids that are gone; a load reads what the
+saving run's next feed would have, kept in the save; and all ways give the same calls). **Every
+entity is read only by a walk**: at the first tick, after a config restart, after a wholesale
+replacement (and if the change record and the stamps both fall short), the feed walks the
+world by id, `WALK_PER_TICK` (4,096) entities a tick, so a world of 32,000 tracked things comes
+in over eight ticks and the engine thread never pays for the whole world at once (it was 45 ms
+in one tick at 32,000 in release, against the 30 ms budget). Changes behind the walk's place
+come through the change record; what is past it is read when the walk gets there, as it is
+then; within a slice, what Elementa kept of an entity no longer there is let go. The walk's
+place is state: hashed (only while a walk is under way, so a world fed whole hashes as before)
+and saved (engine section version 3, a feed mark of its own), so a run, its twin and a load
+from a save taken at any tick of the walk agree (tested at every tick of a three-slice walk
+with changes behind it and ahead of it). No worker is involved: the walk's slices are the
+engine thread's, at fixed ticks. While a walk is under way `elementa_check` is refused
+(`elementa_walking`, with the id it is past and `retry`): the ticks ahead read the world as it
+will be then, which a copy cannot; `elementa_info` says `walk`. The
 world's wind (`world_env.wind`: strength 1 is 4 m/s along its horizontal direction, so a world
 that never set a wind has the default 4 m/s breeze); the acts modules asked for, in the order
 asked; the step; fire's destruction (below). **The change feed in one fixed order**: one batched
@@ -1153,7 +1166,8 @@ unseen.
   where it may not, a burnable thing with more than 4,096 things below it whose count fire
   brings under that, is answered `exact: false` with why.
 
-**State, save and hash.** The save section `elementa` (engine framing version 2): the crate's
+**State, save and hash.** The save section `elementa` (engine framing version 3; versions 1
+and 2 load; 3 adds the walk's place to the feed mark): the crate's
 section (its own codec and every check it makes; its version 2 adds what fire leaves of each
 material, and a version 1 section loads with each material's default), the acts asked for and
 not yet given, the doomed, the charred, the things waiting for room with what each is, the ids
@@ -1184,8 +1198,11 @@ fire destroying them). Elementa's own state, like physics' hidden state, is not 
 hash: it is reproduced by a run from the same inputs (a twin run, a scripted run: both drive
 `advance_clock_ticks`) and by a save and load, both tested at every tick.
 
-**Tools.** `elementa_info` (read-only, on the engine thread, one pass over the nodes at most; the
-grid's figures are the last update's, kept by the tick: what runs and from which config, the limits and whether each is biting, things
+**Tools.** `elementa_info` (read-only, on the engine thread, no pass over the nodes for its
+summary: the counts by phase and the grid work pending are counted by each tick and by a load,
+the grid's figures are the last update's, and the hash is the one the tick recorded after fire's
+destruction unless an act was asked for since; a test holds each equal to the state computed
+afresh between ticks, with an act waiting and after a load: what runs and from which config, the limits and whether each is biting, things
 waiting for room, `crowded_cells`, the last step's counted cost, the worst case the limits allow,
 this machine's step time as a reading, acts, events, fire's destructions, the first eight
 problems; `id` for one thing; `list` for a page of up to 256 by phase; a ceiling of 64 KB).
