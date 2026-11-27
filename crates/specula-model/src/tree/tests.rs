@@ -28,8 +28,28 @@ fn broadleaf(height: f64, dbh: f64, seed: u64) -> TreeSpec {
     }
 }
 
+/// Open edges as the model counts them: after the finalize's weld ([`WELD`]), which joins points
+/// that round to one cell of its grid (an exact weld alone missed random_370's).
 fn open_edges(s: &Shape) -> usize {
-    s.open_edge_count()
+    let mut w = s.clone();
+    w.weld(WELD as f32);
+    w.open_edge_count()
+}
+
+/// Every branch the count placed is built or counted as pruned (each order had a branch to grow
+/// on), and what was built is what its branches make.
+fn accounted(spec: &TreeSpec, t: &Built) {
+    let c = spec.count();
+    let kept: u32 = t.stats.branches[1..].iter().sum();
+    let (placed, counted) = (kept + t.stats.pruned.iter().sum::<u32>(), c.branches[1..].iter().sum::<u32>());
+    // (An order with nothing kept below it may have had nothing to grow on.)
+    if (1..=MAX_ORDERS).all(|k| c.branches[k] == 0 || t.stats.branches[k] > 0) {
+        assert_eq!(placed, counted, "kept {:?}, pruned {:?}, counted {:?}", t.stats.branches, t.stats.pruned, c.branches);
+    } else {
+        assert!(placed <= counted, "kept {:?}, pruned {:?}, counted {:?}", t.stats.branches, t.stats.pruned, c.branches);
+    }
+    assert_eq!(t.wood.triangle_count(), wood_of(t.stats.branches).1, "what was built is what its branches make");
+    assert!(t.wood.triangle_count() <= c.wood_triangles && t.stats.work <= c.work);
 }
 
 #[test]
@@ -39,7 +59,7 @@ fn a_bare_tree_builds_closed_at_three_sizes() {
         let c = spec.count();
         let t = spec.build(u64::MAX).unwrap();
         assert_eq!(open_edges(&t.wood), 0, "a tree {h} m tall has open edges");
-        assert_eq!(t.wood.triangle_count(), c.wood_triangles, "the count before building is what was built");
+        accounted(&spec, &t);
         assert_eq!(c.branches, [1, 24, 140, 280]);
         assert!(t.stats.work <= c.work, "the work counted before ({}) bounds what was done ({})", c.work, t.stats.work);
         let b = t.wood.bounds();
@@ -64,7 +84,7 @@ fn every_whorled_and_drooping_tree_is_closed_too() {
     for spec in [spruce, birch] {
         let t = spec.build(u64::MAX).unwrap();
         assert_eq!(open_edges(&t.wood), 0);
-        assert_eq!(t.wood.triangle_count(), spec.count().wood_triangles);
+        accounted(&spec, &t);
     }
 }
 
@@ -168,7 +188,8 @@ fn the_ceilings_hold_and_are_refused_by_name() {
     assert!(c.triangles() <= MAX_TRIANGLES);
     let t = full.build(u64::MAX).unwrap();
     assert_eq!(open_edges(&t.wood), 0);
-    assert_eq!(t.wood.triangle_count() + t.leaves.triangle_count(), c.triangles());
+    accounted(&full, &t);
+    assert_eq!(t.leaves.triangle_count(), c.card_triangles, "every card is built, however many branches were pruned");
     let mut over = full.clone();
     over.orders[1].count += 1;
     assert_eq!(over.check(u64::MAX).unwrap_err().field, "orders");
@@ -211,19 +232,142 @@ fn shares_are_whole_and_add_up() {
     assert_eq!(s.iter().sum::<u32>(), 1000);
 }
 
+fn every_branch(n: u32) -> Vec<Order> {
+    vec![order(MAX_COUNT[0].min(n), 60.0, 1.0, 80.0, 0.1, 137.5, 1), order(MAX_COUNT[1].min(8 * n), 45.0, 0.5, 80.0, 0.1, 137.5, 1), order(MAX_COUNT[2].min(16 * n), 40.0, 0.5, 80.0, 0.1, 137.5, 1)]
+}
+
+/// What a kept branch is, by the three rules: as long as the least, as thick as the mesh's least
+/// ring where it leaves, and no nearer to the branch before it on its parent than the least gap
+/// (two of one whorl leave at one point).
+fn kept_by_the_rules(spec: &TreeSpec) {
+    let sk = spec.grow().unwrap();
+    let least = (LEAST_LENGTH[1] * spec.height).max(LEAST_LENGTH[0]);
+    for (i, b) in sk.branches.iter().enumerate().skip(1) {
+        assert!(b.length >= least * (1.0 - 1e-12), "branch {i}: {} m long, the least {least}", b.length);
+        assert!(b.radii[0] >= MIN_RADIUS, "branch {i}: {} m thick where it leaves", b.radii[0]);
+    }
+    for p in &sk.branches {
+        for w in p.children.windows(2) {
+            let (a, c) = (sk.branches[w[0]].at, sk.branches[w[1]].at);
+            assert!(a == c || c - a >= LEAST_GAP, "siblings {} and {} start {} m apart", w[0], w[1], c - a);
+        }
+    }
+    assert!(sk.branches.iter().flat_map(|b| b.radii.iter()).all(|r| *r >= MIN_RADIUS));
+}
+
+/// A tiny tree asked for every branch keeps what the mesh can hold, says what it left off, and
+/// is closed after the finalize's weld.
 #[test]
-fn a_tiny_trunk_with_every_branch_is_built_at_the_least_radius_and_stays_closed() {
-    let spec = TreeSpec {
-        orders: vec![order(MAX_COUNT[0], 60.0, 1.0, 80.0, 0.1, 137.5, 1), order(MAX_COUNT[1], 45.0, 0.5, 80.0, 0.1, 137.5, 1), order(MAX_COUNT[2], 40.0, 0.5, 80.0, 0.1, 137.5, 1)],
-        pipe: PIPE[0],
-        ..broadleaf(HEIGHT[0], DBH[0], 2)
-    };
+fn a_tiny_trunk_with_every_branch_prunes_what_the_mesh_cannot_hold_and_stays_closed() {
+    let spec = TreeSpec { orders: every_branch(64), pipe: PIPE[0], ..broadleaf(HEIGHT[0], DBH[0], 2) };
     let t = spec.build(u64::MAX).unwrap();
-    assert!(t.stats.floored > 0);
-    assert_eq!(t.stats.least_radius, MIN_RADIUS);
+    assert!(t.stats.pruned.iter().sum::<u32>() > 0, "{:?}", t.stats);
+    assert!(t.stats.least_radius >= MIN_RADIUS);
     assert_eq!(open_edges(&t.wood), 0);
+    accounted(&spec, &t);
+    kept_by_the_rules(&spec);
     let big = TreeSpec { crown_depth: HEIGHT[1], crown_radius: CROWN[1], pipe: PIPE[1], lean: LEAN[1], ..broadleaf(HEIGHT[1], DBH[1], 2) };
     assert_eq!(open_edges(&big.build(u64::MAX).unwrap().wood), 0);
+}
+
+fn random_370() -> TreeSpec {
+    let f = |x: f64| f64::from(x as f32);
+    let o = |count: u32, angle: f64, angle_top: f64, length: f64, aim: f64, pull: f64, divergence: f64, whorl: u32| Order { count, angle: f(angle), angle_top: f(angle_top), length: f(length), aim: f(aim), pull: f(pull), divergence: f(divergence), whorl };
+    TreeSpec {
+        height: f(0.3788),
+        dbh: f(0.0078),
+        crown_depth: f(0.0106),
+        crown_radius: f(5.434),
+        crown: Crown::Ellipsoid,
+        orders: vec![o(35, 12.25, 109.32, 0.9249, 108.61, 0.8748, 41.65, 9), o(471, 164.57, 164.57, 0.1549, 118.1, 0.2902, 37.32, 1), o(548, 149.82, 149.82, 1.189, 113.11, 0.436, 111.44, 1)],
+        pipe: f(2.1701),
+        lean: f(35.58),
+        spread: f(9.43),
+        leaves: None,
+        seed: specula_core::hash::stream_seed(370, "tree"),
+    }
+}
+
+/// Found by the plan's soundness search (random_370): a 0.38 m tree whose first order lay below
+/// its 1 cm crown, every branch lifted to the least length (0.5 mm), its second order 13 to a
+/// branch. Two of them started 16 µm apart in one direction and the finalize's 10 µm weld joined
+/// their rings along an edge (4 open edges; each tube alone was closed). Now each branch its
+/// rule makes shorter than the least is pruned, and the tree is closed.
+#[test]
+fn random_370_is_pruned_closed() {
+    let spec = random_370();
+    let t = spec.build(u64::MAX).unwrap();
+    assert_eq!(open_edges(&t.wood), 0, "{:?}", t.stats);
+    assert!(t.stats.pruned[0] > 0, "{:?}", t.stats);
+    accounted(&spec, &t);
+    kept_by_the_rules(&spec);
+}
+
+/// Each rule, met by itself: a branch shorter than the least, siblings crowded on a parent, a
+/// twig thinner than the least ring; each tree closed and every kept branch by the rules.
+#[test]
+fn each_rule_prunes_and_the_tree_stays_closed() {
+    // Short: a second order whose share of what its parent has left is under the least.
+    let short = TreeSpec { orders: vec![order(12, 60.0, 0.3, 80.0, 0.1, 137.5, 1), order(60, 45.0, 0.01, 80.0, 0.1, 137.5, 1)], ..broadleaf(2.0, 0.03, 4) };
+    // Crowded: 512 second-order branches on four first-order ones a millimetre long.
+    let crowded = TreeSpec { orders: vec![order(4, 60.0, 0.01, 80.0, 0.1, 137.5, 1), order(512, 45.0, 1.0, 80.0, 0.1, 137.5, 1)], ..broadleaf(0.3, 0.004, 6) };
+    // Thin: every branch of a 2 m tree with a 4 mm trunk.
+    let thin = TreeSpec { orders: every_branch(64), ..broadleaf(2.0, 0.004, 8) };
+    for (k, spec) in [short, crowded, thin].iter().enumerate() {
+        let t = spec.build(u64::MAX).unwrap();
+        assert!(t.stats.pruned[k] > 0, "rule {k}: {:?}", t.stats);
+        assert_eq!(open_edges(&t.wood), 0, "rule {k}");
+        accounted(spec, &t);
+        kept_by_the_rules(spec);
+    }
+}
+
+/// The smallest trunk the mesh holds builds (closed, its branches pruned to what it can carry);
+/// one under it is refused by name, with the number to give.
+#[test]
+fn the_smallest_trunk_builds_and_one_under_it_is_refused() {
+    let least = TreeSpec { orders: every_branch(64), ..broadleaf(HEIGHT[0], 2.0 * MIN_RADIUS, 3) };
+    let t = least.build(u64::MAX).unwrap();
+    assert_eq!(open_edges(&t.wood), 0);
+    assert!(t.stats.least_radius >= MIN_RADIUS);
+    let er = TreeSpec { dbh: 1.99 * MIN_RADIUS, ..least.clone() }.build(u64::MAX).unwrap_err();
+    assert_eq!((er.field, er.limit, er.max), ("dbh", false, Some(2.0 * MIN_RADIUS)), "{er:?}");
+    // The plan's least trunk (the recipe's) is well above it.
+    assert!(DBH[0] >= 2.0 * MIN_RADIUS);
+}
+
+fn random_524() -> TreeSpec {
+    let f = |x: f64| f64::from(x as f32);
+    TreeSpec {
+        height: f(0.5467),
+        dbh: f(0.0027),
+        crown_depth: f(0.2612),
+        crown_radius: f(3.3731),
+        crown: Crown::Column,
+        orders: vec![Order { count: 23, angle: f(121.57), angle_top: f(9.26), length: f(0.3523), aim: f(117.89), pull: f(0.7607), divergence: f(187.47), whorl: 12 }],
+        pipe: f(2.4007),
+        lean: f(14.47),
+        spread: f(11.22),
+        leaves: None,
+        seed: specula_core::hash::stream_seed(524, "tree"),
+    }
+}
+
+/// Found by the search from seed 3 (random_524): twelve first-order branches of one whorl, 0.36
+/// mm thick, leaving one point of a 2.7 mm trunk nearly level. Each ring's first point is its
+/// direction's nearest to straight up, so the rings of two level branches from one point share
+/// their top and bottom points, and the finalize's weld made their caps share a diagonal (4
+/// open edges). Now the weld is run on the wood and the later of two branches it would join is
+/// left off.
+#[test]
+fn random_524_is_pruned_closed() {
+    let spec = random_524();
+    let t = spec.build(u64::MAX).unwrap();
+    assert_eq!(open_edges(&t.wood), 0, "{:?}", t.stats);
+    assert!(t.stats.pruned[3] > 0, "{:?}", t.stats);
+    accounted(&spec, &t);
+    assert!(t.wood.owners.is_empty(), "the owners used to check the weld are not handed over");
+    assert!(t.wood.bounds().min[1].abs() < 1e-6, "it stands on the ground: {:?}", t.wood.bounds());
 }
 
 /// Found by the plan's soundness search (random_149): a tall thin column with one order.

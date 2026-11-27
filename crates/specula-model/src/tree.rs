@@ -29,11 +29,27 @@
 //! along a face, and has no open edge. (The simplest sound join: a collar or a boolean union
 //! would cost more work for a junction no closer to closed.) Where the pipe rule would make a
 //! child too thick for that, the child and everything it carries are made thinner together
-//! (`clamped` in the stats), so the pipe rule holds inside every branch it carries. A ring thinner than [`MIN_RADIUS`] is built
-//! at it (`floored`): a twig of a tiny tree with many branches, still a closed shell.
+//! (`clamped` in the stats), so the pipe rule holds inside every branch it carries.
+//!
+//! **Pruned, never opened** (found by the plan's soundness search: a 0.38 m tree whose
+//! sub-millimetre branches started 16 µm apart, two tubes the finalize's 10 µm weld joined along
+//! an edge): a branch below the trunk is left off, with everything it would carry, where it is
+//! too small for the mesh to keep apart from its neighbours, by four rules counted in the
+//! stats (`pruned`): **short**, its rule makes it shorter than [`LEAST_LENGTH`]; **crowded**, it
+//! starts nearer than [`LEAST_GAP`] along its parent to the branch before it; **thin**, its
+//! radius where it leaves is under [`MIN_RADIUS`]; **joined**, the finalize's weld, run on the
+//! wood before it is handed over, would join its tube to another's along an edge (or close it
+//! up in itself): the later of the two goes, and the wood is welded again, at most
+//! [`MAX_PASSES`] times (search 3's random_524: twelve branches of one whorl, 0.36 mm thick,
+//! leaving one point level, so every ring's top and bottom points were one point and two caps
+//! shared their diagonal). The first two are applied as each order is placed, so the next
+//! order is shared over the branches kept and the pipe rule counts only them; a thin or joined
+//! twig's pipes stay in its parent. A ring further along a kept branch thinner than
+//! [`MIN_RADIUS`] is built at it (`floored`). The trunk is never pruned: a tree whose trunk the
+//! mesh could not hold, or would weld shut, is refused by name (`dbh`, `orders`).
 //!
 //! **Bounded**: [`TreeSpec::count`] says the branches, vertices, triangles, cards and work
-//! before anything is built, exactly (a branch is shortened, never dropped), and
+//! before anything is built, as ceilings (exact where nothing is pruned), and
 //! [`TreeSpec::build`] refuses past [`MAX_TRIANGLES`] or the work it is given. **Deterministic**:
 //! `f64` through `dmath` and IEEE square roots, the jitter from PCG32 streams of the seed.
 
@@ -61,16 +77,35 @@ pub const PIPES: [f64; 4] = [0.4, 0.6, 0.8, 1.0];
 pub const INSIDE: f64 = 0.85;
 /// How far past the envelope a branch may reach (a share of its radius there).
 pub const SLACK: f64 = 1.1;
-/// The thinnest radius a branch's ring is built at, metres: the mesh welds points 10 µm apart,
-/// and a four-sided ring of this radius has its points 35 µm apart, over two of an `f32`'s steps
-/// at 200 m.
-pub const MIN_RADIUS: f64 = 2.5e-5;
+/// The finalize's weld, metres ([`crate::shape::Shape::finalize`]): points that round to one cell
+/// of this grid are one point, so two points up to `√3` of it apart (17.3 µm) may be welded.
+pub const WELD: f64 = 1e-5;
+/// The mesh's least ring, metres: a branch whose radius where it leaves (by the pipe rule, after
+/// the clamp into its parent) is under it is pruned, and a ring further along a branch that is
+/// thinner is built at it (`floored`). Ten welds: a kept child's base lies inside its parent by
+/// at least 0.15 of the parent's radius there, which is at least `MIN_RADIUS / 0.85`, so by
+/// 17.6 µm, past what the weld can join; a ten-sided ring of it has its points 62 µm apart.
+pub const MIN_RADIUS: f64 = 1e-4;
+/// The least length of a branch below the trunk, metres, and the least share of the tree's
+/// height (the larger holds): a branch its rule makes shorter is pruned. Its rings are then at
+/// least 0.5 mm over six segments, 83 µm, apart.
+pub const LEAST_LENGTH: [f64; 2] = [5e-4, 1e-3];
+/// The least way along its parent between two branches' starts, metres (two of one whorl
+/// leave at one point and are told apart by their angle around it): a branch closer to the one
+/// before it on its parent is pruned. Ten welds: two siblings of one direction start this far
+/// apart, so their rings are never welded into one.
+pub const LEAST_GAP: f64 = 1e-4;
 /// Below the crown's base, the envelope keeps its base radius for this share of the crown's
 /// depth (a drooping branch's tip may hang so far).
 pub const SKIRT: f64 = 0.35;
 /// Work units ([`crate::work`]) for one vertex made and one envelope test.
 pub const WORK_VERTEX: u64 = 400;
 pub const WORK_PROBE: u64 = 60;
+/// Work units for one vertex of the wood welded and its edges matched, once a pass.
+pub const WORK_WELD: u64 = 400;
+/// The most passes that leave off branches the weld would join (each after the first check):
+/// past them the tree is refused.
+pub const MAX_PASSES: u32 = 3;
 /// The least and most of each number the recipe's `tree` takes (where its geometry breaks, or a
 /// position no longer holds a recipe's step): height, trunk diameter, a crown's depth or
 /// radius, a branching angle, a length share, the pipe exponent, the lean, a leaf card's side.
@@ -183,7 +218,8 @@ pub struct TreeSpec {
     pub seed: u64,
 }
 
-/// What a tree will be, said before it is built (exact: branches are shortened, never dropped).
+/// What a tree will be, said before it is built: ceilings, exact where the build prunes nothing
+/// ([`Stats::pruned`]; [`wood_of`] gives what the branches built make).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Count {
     /// The trunk, then each order.
@@ -220,7 +256,11 @@ fn refuse(field: &'static str, limit: bool, message: String, measured: f64, max:
 /// What was built, besides its meshes.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Stats {
+    /// The branches built, by order (the trunk first).
     pub branches: [u32; MAX_ORDERS + 1],
+    /// Branches left off, with all they would have carried, by rule: short, crowded, thin,
+    /// joined (the module's notes, "Pruned, never opened").
+    pub pruned: [u32; 4],
     /// Branches the envelope shortened.
     pub trimmed: u32,
     /// Branches the pipe rule made too thick to start inside their parent, thinned.
@@ -374,7 +414,22 @@ pub(crate) struct Skeleton {
     pub trimmed: u32,
     pub clamped: u32,
     pub floored: u32,
+    pub pruned: [u32; 3],
     pub probes: u64,
+}
+
+/// The vertices and triangles of the wood of so many branches by order (the trunk first): each
+/// branch of `S` segments and `n` sides is `S·n + 1` vertices and `(S-1)·2n + n + (n-2)`
+/// triangles.
+pub fn wood_of(branches: [u32; MAX_ORDERS + 1]) -> (u64, usize) {
+    let (mut vertices, mut triangles) = (0u64, 0usize);
+    for k in 0..=MAX_ORDERS {
+        let (s, n) = (SEGMENTS[k] as u64, SIDES[k] as u64);
+        let b = u64::from(branches[k]);
+        vertices += b * (s * n + 1);
+        triangles += (b * ((s - 1) * 2 * n + n + (n - 2))) as usize;
+    }
+    (vertices, triangles)
 }
 
 impl TreeSpec {
@@ -387,30 +442,20 @@ impl TreeSpec {
         c
     }
 
-    /// The order the leaves are on: the last with branches (0: the trunk).
-    fn leaf_order(&self) -> usize {
-        let c = self.counts();
-        (0..=MAX_ORDERS).rev().find(|k| c[*k] > 0).unwrap_or(0)
-    }
-
     /// What the tree will be, before it is built.
     pub fn count(&self) -> Count {
         let branches = self.counts();
-        let mut vertices = 0u64;
-        let mut wood = 0usize;
+        let (vertices, wood) = wood_of(branches);
         let mut probes = 0u64;
-        for k in 0..=MAX_ORDERS {
-            let (s, n) = (SEGMENTS[k] as u64, SIDES[k] as u64);
-            let b = u64::from(branches[k]);
-            vertices += b * (s * n + 1);
-            wood += (b * ((s - 1) * 2 * n + n + (n - 2))) as usize;
-            if k > 0 {
-                probes += b * (u64::from(MARCH + BISECT) + (s + 1) * u64::from(BISECT + 1));
-            }
+        for k in 1..=MAX_ORDERS {
+            let s = SEGMENTS[k] as u64;
+            probes += u64::from(branches[k]) * (u64::from(MARCH + BISECT) + (s + 1) * u64::from(BISECT + 1));
         }
         let cards = self.leaves.as_ref().map_or(0, |l| l.cards);
         let card_vertices = 4 * u64::from(cards);
-        Count { branches, vertices, wood_triangles: wood, cards, card_triangles: 2 * cards as usize, work: (vertices + card_vertices) * WORK_VERTEX + probes * WORK_PROBE }
+        // (The wood and cards are made, and the wood welded, once a pass: at most `MAX_PASSES + 1`.)
+        let pass = (vertices + card_vertices) * WORK_VERTEX + vertices * WORK_WELD;
+        Count { branches, vertices, wood_triangles: wood, cards, card_triangles: 2 * cards as usize, work: pass * u64::from(MAX_PASSES + 1) + probes * WORK_PROBE }
     }
 
     /// The tree's numbers checked: what the geometry needs, and the ceilings.
@@ -420,6 +465,10 @@ impl TreeSpec {
         pos("dbh", self.dbh)?;
         pos("crown_depth", self.crown_depth)?;
         pos("crown_radius", self.crown_radius)?;
+        // The trunk is never pruned: it must be a tube the mesh holds.
+        if 0.5 * self.dbh < MIN_RADIUS {
+            return Err(refuse("dbh", false, format!("a trunk {} m across is thinner than the mesh's least ring ({MIN_RADIUS} m in radius): give dbh at least {} m", self.dbh, 2.0 * MIN_RADIUS), self.dbh, 2.0 * MIN_RADIUS));
+        }
         if self.crown_depth > self.height {
             return Err(refuse("crown_depth", false, format!("the crown is {} m deep on a tree {} m tall: a crown is no deeper than its tree", self.crown_depth, self.height), self.crown_depth, self.height));
         }
@@ -550,10 +599,14 @@ impl TreeSpec {
         let trunk_pts: Vec<P> = (0..=SEGMENTS[0]).map(|i| [0.0, h * f64::from(i) / f64::from(SEGMENTS[0]), 0.0]).collect();
         let mut b = vec![Branch { order: 0, parent: None, at: 0.0, length: h, points: trunk_pts, children: Vec::new(), radii: Vec::new(), weight: Vec::new() }];
         let (mut trimmed, mut probes) = (0u32, 0u64);
-        let least = (1e-3 * h).max(5e-4);
+        let least = (LEAST_LENGTH[1] * h).max(LEAST_LENGTH[0]);
+        // Left off by rule: short, crowded, thin (the module's notes).
+        let mut pruned = [0u32; 3];
         // The first order on the trunk, from the crown's base (or 0.8 of the height, for a
         // crown shallower than that leaves) to below the trunk's last segment.
         if counts[1] > 0 {
+            // The last kept branch's start (a whorl's branches share one).
+            let mut last: Option<f64> = None;
             let o = &self.orders[0];
             let top = 0.88 * h;
             let base = (h - self.crown_depth).min(0.8 * h).max(0.02 * h);
@@ -575,7 +628,16 @@ impl TreeSpec {
                     // Around the trunk: 0 is +X (the trunk's `up_of`).
                     let dir = turn(UP, angle, phi);
                     let start = [0.0, y, 0.0];
-                    let want = (o.length * self.reach(start, dir, &mut probes)).max(least);
+                    let want = o.length * self.reach(start, dir, &mut probes);
+                    if want < least {
+                        pruned[0] += 1;
+                        continue;
+                    }
+                    if last.is_some_and(|a| y != a && y - a < LEAST_GAP) {
+                        pruned[1] += 1;
+                        continue;
+                    }
+                    last = Some(y);
                     let (pts, len, cut) = self.trim(start, dir, want, least, 1, o, &mut probes);
                     trimmed += u32::from(cut);
                     b.push(Branch { order: 1, parent: Some(0), at: y, length: len, points: pts, children: Vec::new(), radii: Vec::new(), weight: Vec::new() });
@@ -597,6 +659,7 @@ impl TreeSpec {
             let shares = share_out(counts[k], &lengths);
             for (pi, m) in parents.iter().zip(shares) {
                 let mut phi = 90.0 + jitter(&mut rng, 30.0);
+                let mut last: Option<f64> = None;
                 for j in 0..m {
                     let p = &b[*pi];
                     let (lo, hi) = (0.15 * p.length, p.last_ring() - 0.05 * p.length);
@@ -605,8 +668,17 @@ impl TreeSpec {
                     let angle = (o.angle + jitter(&mut rng, self.spread)).clamp(ANGLE[0], 179.0);
                     let dir = turn(tangent, angle, phi);
                     phi += o.divergence + jitter(&mut rng, 10.0);
-                    let want = (o.length * (p.length - 0.6 * s)).max(least);
-                    let (pts, len, cut) = self.trim(at, dir, want, least.min(want), k, o, &mut probes);
+                    let want = o.length * (p.length - 0.6 * s);
+                    if want < least {
+                        pruned[0] += 1;
+                        continue;
+                    }
+                    if last.is_some_and(|a| s - a < LEAST_GAP) {
+                        pruned[1] += 1;
+                        continue;
+                    }
+                    last = Some(s);
+                    let (pts, len, cut) = self.trim(at, dir, want, least, k, o, &mut probes);
                     trimmed += u32::from(cut);
                     b.push(Branch { order: k, parent: Some(*pi), at: s, length: len, points: pts, children: Vec::new(), radii: Vec::new(), weight: Vec::new() });
                     let id = b.len() - 1;
@@ -655,8 +727,14 @@ impl TreeSpec {
             let f = factor[i] * scale;
             b[i].radii = rel[i].iter().map(|r| r * f).collect();
         }
-        // (A ring thinner than a mesh keeps is built at the least it keeps: a child there may cross
-        // its parent's surface, two closed shells that cross, never one that opens.)
+        // Thin: a branch whose radius where it leaves is under the mesh's least ring is left off,
+        // with everything on it; its pipes stay in its parent.
+        let gone: Vec<bool> = b.iter().map(|x| x.parent.is_some() && x.radii[0] < MIN_RADIUS).collect();
+        let (kept, thin) = without(b, gone);
+        b = kept;
+        pruned[2] = thin;
+        // A ring further along a kept branch thinner than the least is built at it: its children
+        // there were thinner still, and left off.
         let mut floored = 0u32;
         for r in b.iter_mut().flat_map(|x| x.radii.iter_mut()) {
             if *r < MIN_RADIUS {
@@ -664,16 +742,12 @@ impl TreeSpec {
                 floored += 1;
             }
         }
-        Ok(Skeleton { branches: b, trimmed, clamped, floored, probes })
+        Ok(Skeleton { branches: b, trimmed, clamped, floored, pruned, probes })
     }
 
-    /// Builds the tree. `max_work`: what is left of the build's work.
-    pub fn build(&self, max_work: u64) -> Result<Built, TreeError> {
-        let count = self.check(max_work)?;
-        if crate::work::cancelled() {
-            return Err(refuse("orders", true, crate::work::CANCELLED.to_string(), 0.0, 0.0));
-        }
-        let sk = self.grow()?;
+    /// The skeleton's wood (each triangle's branch in `owners`) and cards, leaned and standing on
+    /// the ground.
+    fn mesh(&self, sk: &Skeleton) -> (Shape, Shape) {
         let mut lean_rng = Rng::named(self.seed, "tree/lean");
         let toward = 360.0 * f64::from(lean_rng.f32());
         let (sp, cp) = sin_cos(toward);
@@ -685,23 +759,134 @@ impl TreeSpec {
             canon([r[0] as f32, r[1] as f32, r[2] as f32])
         };
         let mut wood = Shape::default();
-        for br in &sk.branches {
+        for (i, br) in sk.branches.iter().enumerate() {
             tube(&mut wood, br, SIDES[br.order] as usize, &lean);
+            wood.owners.resize(wood.tris.len(), i as u32);
         }
         let mut leaves = Shape::default();
         if let Some(l) = &self.leaves {
-            cards(&mut leaves, self, &sk, l, &lean);
+            cards(&mut leaves, self, sk, l, &lean);
         }
-        let mut st = Stats { branches: count.branches, trimmed: sk.trimmed, clamped: sk.clamped, floored: sk.floored, cards: count.cards, ..Stats::default() };
+        // The lean takes the trunk's base ring (and a low branch of a wide crown) below the
+        // ground: the tree is raised by its wood's lowest point, so it stands on the ground.
+        let low = wood.positions.iter().map(|p| p[1]).fold(0.0f32, f32::min);
+        if low < 0.0 {
+            for p in wood.positions.iter_mut().chain(leaves.positions.iter_mut()) {
+                *p = canon([p[0], p[1] - low, p[2]]);
+            }
+        }
+        (wood, leaves)
+    }
+
+    /// Builds the tree. `max_work`: what is left of the build's work.
+    pub fn build(&self, max_work: u64) -> Result<Built, TreeError> {
+        let count = self.check(max_work)?;
+        if crate::work::cancelled() {
+            return Err(refuse("orders", true, crate::work::CANCELLED.to_string(), 0.0, 0.0));
+        }
+        let mut sk = self.grow()?;
+        // Joined: the finalize's weld is run on the wood, and a branch it would join to another
+        // (or close up in itself) is left off with what it carries, the later of the two, until
+        // none is; the trunk never is.
+        let (mut work, mut joined) = (0u64, 0u32);
+        let mut pass = 0u32;
+        let (wood, leaves) = loop {
+            let (mut wood, leaves) = self.mesh(&sk);
+            work += (wood.positions.len() + leaves.positions.len()) as u64 * WORK_VERTEX + wood.positions.len() as u64 * WORK_WELD;
+            let bad = welded_together(&wood);
+            if bad.is_empty() {
+                wood.owners.clear();
+                break (wood, leaves);
+            }
+            pass += 1;
+            if bad[0] == 0 || pass > MAX_PASSES {
+                return Err(refuse("orders", false, format!("the trunk's own tube would be welded shut by the mesh's {WELD} m weld, or branches still were after {MAX_PASSES} prunings: give a thicker trunk (dbh) or fewer branches"), f64::from(pass), f64::from(MAX_PASSES)));
+            }
+            let mut gone = vec![false; sk.branches.len()];
+            for i in bad {
+                gone[i] = true;
+            }
+            let (kept, n) = without(std::mem::take(&mut sk.branches), gone);
+            sk.branches = kept;
+            joined += n;
+        };
+        let mut branches = [0u32; MAX_ORDERS + 1];
+        for br in &sk.branches {
+            branches[br.order] += 1;
+        }
+        let pruned = [sk.pruned[0], sk.pruned[1], sk.pruned[2], joined];
+        let mut st = Stats { branches, pruned, trimmed: sk.trimmed, clamped: sk.clamped, floored: sk.floored, cards: count.cards, ..Stats::default() };
         st.base_radius = sk.branches[0].radii[0];
         st.least_radius = sk.branches.iter().flat_map(|x| x.radii.iter().copied()).fold(f64::INFINITY, f64::min);
-        st.work = (wood.positions.len() + leaves.positions.len()) as u64 * WORK_VERTEX + sk.probes * WORK_PROBE;
-        debug_assert_eq!(wood.triangle_count(), count.wood_triangles);
+        st.work = work + sk.probes * WORK_PROBE;
+        debug_assert_eq!(wood.triangle_count(), wood_of(branches).1);
+        debug_assert!(wood.triangle_count() <= count.wood_triangles);
         debug_assert!(st.work <= count.work);
         Ok(Built { wood, leaves, stats: st })
     }
 }
 
+/// The branches without those `gone` and everything on them (`gone` is propagated to children:
+/// the branches are parents first), renumbered; and how many were left off.
+fn without(b: Vec<Branch>, mut gone: Vec<bool>) -> (Vec<Branch>, u32) {
+    for i in 1..b.len() {
+        let p = b[i].parent.unwrap_or(0);
+        gone[i] = gone[i] || gone[p];
+    }
+    let n = gone.iter().filter(|g| **g).count();
+    if n == 0 {
+        return (b, 0);
+    }
+    let mut id = vec![usize::MAX; b.len()];
+    let mut kept = Vec::with_capacity(b.len() - n);
+    for (i, x) in b.into_iter().enumerate() {
+        if !gone[i] {
+            id[i] = kept.len();
+            kept.push(x);
+        }
+    }
+    for x in &mut kept {
+        x.parent = x.parent.map(|p| id[p]);
+        x.children = x.children.iter().filter(|c| id[**c] != usize::MAX).map(|c| id[*c]).collect();
+    }
+    (kept, n as u32)
+}
+
+/// The branches (by index, ascending) the finalize's weld would join to another along an edge, or
+/// close up in themselves: the wood welded as the finalize does ([`WELD`]), each edge that is not
+/// matched by exactly one edge back laid on the latest branch whose triangles use it. `wood`
+/// carries each triangle's branch in `owners`.
+fn welded_together(wood: &Shape) -> Vec<usize> {
+    let mut w = wood.clone();
+    w.weld(WELD as f32);
+    // Every directed edge with its branch, sorted: an edge's uses are one run of the list.
+    let mut edges: Vec<(u32, u32, u32)> = Vec::with_capacity(3 * w.tris.len());
+    for (t, o) in w.tris.iter().zip(&w.owners) {
+        for k in 0..3 {
+            edges.push((t[k], t[(k + 1) % 3], *o));
+        }
+    }
+    edges.sort_unstable();
+    let uses = |a: u32, b: u32| {
+        let lo = edges.partition_point(|e| (e.0, e.1) < (a, b));
+        let hi = edges.partition_point(|e| (e.0, e.1) <= (a, b));
+        &edges[lo..hi]
+    };
+    let mut bad = Vec::new();
+    let mut i = 0;
+    while i < edges.len() {
+        let (a, b) = (edges[i].0, edges[i].1);
+        let on = uses(a, b);
+        let back = uses(b, a);
+        if on.len() != 1 || back.len() != 1 {
+            bad.push(on.iter().chain(back).map(|e| e.2).max().unwrap_or(0) as usize);
+        }
+        i += on.len();
+    }
+    bad.sort_unstable();
+    bad.dedup();
+    bad
+}
 /// A branch as a closed tube: its rings (frames carried along it so they do not twist), a cap
 /// at its base facing back, a point at its tip.
 fn tube(s: &mut Shape, br: &Branch, n: usize, place: &dyn Fn(P) -> V3) {
@@ -740,9 +925,10 @@ fn tube(s: &mut Shape, br: &Branch, n: usize, place: &dyn Fn(P) -> V3) {
     s.colors.resize(s.positions.len(), [1.0; 4]);
 }
 
-/// Leaf cards along the last order's branches, by the same divergence.
+/// Leaf cards along the last order's branches built (the trunk's crown, where none is), by the
+/// same divergence: all of them, however many were pruned.
 fn cards(s: &mut Shape, spec: &TreeSpec, sk: &Skeleton, l: &Leaves, place: &dyn Fn(P) -> V3) {
-    let order = spec.leaf_order();
+    let order = sk.branches.iter().map(|b| b.order).max().unwrap_or(0);
     let on: Vec<&Branch> = sk.branches.iter().filter(|b| b.order == order).collect();
     let divergence = if order == 0 { 137.5 } else { spec.orders[order - 1].divergence };
     let lengths: Vec<f64> = on.iter().map(|b| if order == 0 { spec.crown_depth } else { b.length }).collect();

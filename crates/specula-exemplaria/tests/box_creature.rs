@@ -3,13 +3,14 @@
 //! library, and the built rig measured against the drawn numbers.
 
 use specula_anim::{AnimSet, Skeleton};
-use specula_exemplaria::{expand, library, Roles};
+use specula_exemplaria::{expand, library, Plan, Roles};
 use specula_model::{build, BuildParams, Style};
 
 /// A project's style: its own presets, with `coat` and `claw` named through `roles`, and `eye`
-/// a preset of the role's own name.
+/// (and the trees' `bark` and `leaf`) a preset of the role's own name.
 const STYLE: &str = r##"{ "style": "probe",
-  "materials": { "fur": { "color": "#7a6a50" }, "horn": { "color": "#302820" }, "eye": { "color": "#d0a040", "emissive": 0.5 } },
+  "materials": { "fur": { "color": "#7a6a50" }, "horn": { "color": "#302820" }, "eye": { "color": "#d0a040", "emissive": 0.5 },
+    "bark": { "color": "#6a5a48" }, "leaf": { "color": "#4f7a3a" } },
   "roles": { "coat": "fur", "claw": "horn" } }"##;
 
 struct ByStyle<'a>(&'a Style);
@@ -93,7 +94,10 @@ fn every_seed_of_a_library_kind_builds_closed() {
             let seed = seed * 7_919 + 1;
             let x = expand(&r, Some(seed), &ByStyle(&style), "t").unwrap_or_else(|err| panic!("{} seed {seed}: {err}", e.name()));
             let model = build(&x.recipe, &BuildParams { seed: Some(seed), ..BuildParams::new(&style) }).unwrap_or_else(|err| panic!("{} seed {seed}: {err}\n{}", e.name(), x.recipe));
-            assert_eq!(model.open_edges, 0, "{} seed {seed}: closed", e.name());
+            // (A tree's leaf cards are open quads, four edges each: its wood is closed.)
+            let s = &x.specimen;
+            let cards = if r.plan.name() == "tree" && s.option("season") != "bare" { specula_core::dmath::round_f64(s.get("leaf_cards")).max(1.0) as usize } else { 0 };
+            assert_eq!(model.open_edges, 4 * cards, "{} seed {seed}: closed but for its {cards} leaf cards", e.name());
             assert!(model.lods[0].triangle_count() > 0 && f64::from(model.bounds.min[1]).abs() < 1e-3, "{} seed {seed}", e.name());
             if let Some(near) = r.kind.levels.get("near") {
                 assert!(model.lods[0].triangle_count() as u32 <= *near, "{} seed {seed}: within its near level", e.name());

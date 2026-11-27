@@ -36,7 +36,18 @@ fn whole(r: &Resolved, seed: Option<u64>, style: &Style) -> Result<Model, String
         return Err(format!("{} open edges where {cards} cards have {}\n{}", m.open_edges, 4 * cards, x.recipe));
     }
     let (h, lean) = (s.get("height"), s.get("lean"));
-    let reach = h + s.get("crown_radius") * dmath::sin_f64(lean.to_radians()) + s.get("leaf_card") + 1e-3;
+    // What leans above the height: the widest the tree is from its axis, its crown (and the
+    // tenth a branch may pass it) or its trunk's base (search 1's random_523: a trunk 9 m across
+    // on a tree 0.2 m tall, its rings tilted 6 cm up by a lean under a degree).
+    let base = m.extras.stats.iter().find_map(|(_, j)| j.get("base_radius")).and_then(|b| b.as_f64()).unwrap_or(0.0);
+    let widest = (specula_model::tree::SLACK * s.get("crown_radius")).max(base);
+    // (Twice: the tree is raised by what the lean takes below the ground, at most as much.)
+    let reach = h + 2.0 * widest * dmath::sin_f64(lean.to_radians()) + s.get("leaf_card") + 1e-3;
+    // Standing on the ground: the wood's lowest point at it (a low card may hang a side below).
+    let low = f64::from(m.bounds.min[1]);
+    if low > 1e-3 || low < -s.get("leaf_card") - 1e-3 {
+        return Err(format!("its lowest point at {} m: it does not stand on the ground\n{}", m.bounds.min[1], x.recipe));
+    }
     let top = f64::from(m.bounds.max[1]);
     if !(top <= reach && top >= 0.5 * h * dmath::cos_f64(lean.to_radians())) {
         return Err(format!("its top at {top} m for a height of {h} m (leaning {lean}°)\n{}", x.recipe));
@@ -212,13 +223,40 @@ fn the_tree_builds_whole_at_its_limits() {
 /// broken, and the first of them built by the modeller, whole.
 #[test]
 fn random_accepted_trees_draw_sound_and_build_whole() {
+    let (accepted, refused, pruned) = search(17);
+    println!("seed 17: {accepted} kinds accepted, {refused} refused; the 40 built pruned {pruned:?} (short, crowded, thin, joined)");
+}
+
+/// The same search from ten other seeds (run by hand: `cargo test -p specula-exemplaria --
+/// --ignored the_search_holds_from_ten_more_seeds`).
+#[test]
+#[ignore = "about ten times the soundness search; run by hand when the generator or the plan changes"]
+fn the_search_holds_from_ten_more_seeds() {
+    for seed in 1..=10 {
+        let (accepted, refused, pruned) = search(seed);
+        println!("seed {seed}: {accepted} kinds accepted, {refused} refused; the 40 built pruned {pruned:?} (short, crowded, thin, joined)");
+    }
+}
+
+/// The most random kinds one search tries.
+const MAX_TRIES: u64 = 20_000;
+
+/// The soundness search from one seed: the kinds accepted and refused, and what the built ones
+/// pruned in all (short, crowded, thin, joined).
+fn search(seed: u64) -> (u32, u32, [u64; 4]) {
     let style = style();
-    let mut g = specula_core::rng::Rng::new(17, 0);
+    let mut g = specula_core::rng::Rng::new(seed, 0);
+    let mut pruned = [0u64; 4];
     let mut f = |lo: f64, hi: f64| lo + (hi - lo) * f64::from(g.f32());
     let before = crate::draw::backstops::counts();
     let (mut accepted, mut refused, mut builds) = (0, 0, 0);
     let shapes = ["ellipsoid", "dome", "cone", "column"];
-    for i in 0..400 {
+    // (About one random kind in twenty-five is accepted: the search tries until a hundred are, the
+    // first 400 tries those it always made.)
+    for i in 0..MAX_TRIES {
+        if accepted == 100 {
+            break;
+        }
         let size = dmath::exp_f64(f(dmath::ln_f64(0.01), dmath::ln_f64(3.0)));
         let sd = size * f(0.0, 0.3);
         let mut numbers = Vec::new();
@@ -247,15 +285,21 @@ fn random_accepted_trees_draw_sound_and_build_whole() {
                     assert!(s.get("height") - s.get("crown_depth") >= 0.0003 - 1e-9, "random_{i} seed {k}: the crown deeper than the tree");
                 }
                 if builds < 40 {
-                    whole(&r, Some(i), &style).unwrap_or_else(|e| panic!("random_{i}: {e}\n{}", r.kind.to_json()));
+                    let m = whole(&r, Some(i), &style).unwrap_or_else(|e| panic!("search {seed}, random_{i}: {e}\n{}", r.kind.to_json()));
+                    for (_, j) in &m.extras.stats {
+                        for (k, rule) in ["short", "crowded", "thin", "joined"].iter().enumerate() {
+                            pruned[k] += j.get("pruned").and_then(|p| p.get(rule)).and_then(|n| n.as_u64()).unwrap_or(0);
+                        }
+                    }
                     builds += 1;
                 }
             }
             Err(_) => refused += 1,
         }
     }
-    assert_eq!(crate::draw::backstops::counts(), before, "no backstop acted over {accepted} kinds");
-    assert!(accepted >= 100 && builds == 40, "{accepted} accepted, {refused} refused");
+    assert_eq!(crate::draw::backstops::counts(), before, "search {seed}: no backstop acted over {accepted} kinds");
+    assert!(accepted >= 100 && builds == 40, "search {seed}: {accepted} accepted, {refused} refused");
+    (accepted, refused, pruned)
 }
 
 /// The same seed writes the same text and builds the same mesh, twice.
@@ -279,7 +323,9 @@ fn the_library_trees_are_inside_their_budget() {
         let m = whole(&r, None, &style).unwrap();
         let near = *r.kind.levels.get("near").unwrap() as usize;
         let tris: Vec<usize> = m.lods.iter().map(|l| l.triangle_count()).collect();
-        println!("{}: triangles by level {tris:?}, near budget {near}", r.kind.name);
+        let pruned = m.extras.stats.iter().find_map(|(_, j)| j.get("pruned")).map(|p| p.to_string());
+        let branches = m.extras.stats.iter().find_map(|(_, j)| j.get("branches")).map(|p| p.to_string());
+        println!("{}: triangles by level {tris:?}, near budget {near}; branches built {branches:?}, pruned {pruned:?}", r.kind.name);
         assert!(tris.iter().all(|t| *t <= near));
     }
 }

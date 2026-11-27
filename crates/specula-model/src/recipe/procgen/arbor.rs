@@ -86,6 +86,7 @@ impl Gen<'_, '_> {
             self.part.material.clone().ok_or_else(|| e(&n.at("materials"), ErrorCode::MissingField, format!("no material for the tree's {role} (give the part a material or materials.{role})")))
         };
         let tree::Built { wood, leaves: cards, stats: st } = built;
+        let wood_triangles = wood.triangle_count();
         let mut out = Vec::new();
         let bark = mat_of("bark")?;
         let colour = Some(self.material_color(&bark));
@@ -101,13 +102,14 @@ impl Gen<'_, '_> {
             Json::obj([
                 ("op", Json::from("tree")),
                 ("branches", Json::arr(st.branches.map(Json::from))),
+                ("pruned", Json::obj([("short", Json::from(st.pruned[0])), ("crowded", Json::from(st.pruned[1])), ("thin", Json::from(st.pruned[2])), ("joined", Json::from(st.pruned[3]))])),
                 ("trimmed", Json::from(st.trimmed)),
                 ("clamped", Json::from(st.clamped)),
                 ("floored", Json::from(st.floored)),
                 ("base_radius", round(st.base_radius)),
                 ("least_radius", round(st.least_radius)),
                 ("cards", Json::from(st.cards)),
-                ("wood_triangles", Json::from(count.wood_triangles)),
+                ("wood_triangles", Json::from(wood_triangles)),
                 ("card_triangles", Json::from(count.card_triangles)),
                 ("work", Json::from(st.work)),
             ]),

@@ -746,10 +746,21 @@ after the others, its name at the end of the `use {...}` line, its arm in the di
   each ring the sum of what it carries; the trunk at breast height is the `dbh` given and every
   other radius follows. **Closed**: each branch a closed tube starting on its parent's axis, at
   most 0.85 of what its parent's polygon holds there (a child the rule makes thicker is thinned
-  with everything it carries, `clamped`; a ring under 25 µm is built at 25 µm, `floored`); the
-  wood is closed shells that cross, never share a face, and the model's `open_edges` is the
-  cards' own (four a card). **Counted before it is built**, exactly (a branch the envelope
-  shortens is never dropped): at most 64, 512 and 1,024 branches by order and 4,096 cards,
+  with everything it carries, `clamped`); the wood is closed shells that cross, never share a
+  face, and the model's `open_edges` is the cards' own (four a card). **Pruned, never opened**
+  (the soundness search's random_370: sub-millimetre branches 16 µm apart, joined along an edge
+  by the finalize's 10 µm weld): a branch is left off, with all it would carry, when its rule
+  makes it shorter than 0.5 mm or a thousandth of the height (`short`), when it starts within
+  0.1 mm of the branch before it on its parent (`crowded`), or when its radius where it leaves
+  is under 0.1 mm (`thin`, the mesh's least ring; a ring further along a kept branch is built at
+  it, `floored`), or when the finalize's weld, run on the wood before it is handed over, would
+  join its tube to another's (`joined`: the later goes, at most three passes; the search's
+  random_524, level branches of one whorl whose rings shared their top and bottom points); the
+  build's stat line says each (`pruned`), and the cards are all built on what is kept. The trunk
+  is never pruned: a `dbh` under 0.2 mm, or a trunk the weld would close, is refused by name. A
+  leaning tree is raised by its wood's lowest point, so it stands on the ground. **Counted
+  before it is built**, as ceilings (exact where nothing is pruned): at most 64, 512 and 1,024
+  branches by order and 4,096 cards,
   54,854 triangles at their most, under its ceiling of 60,000; the work is counted by vertex
   and envelope test and refused past what the build has left. **No levels of its own**: the
   modeller's simplification makes the recipe's LODs as for any mesh (not tuned for a tree).
