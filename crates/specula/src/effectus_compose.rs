@@ -220,6 +220,8 @@ fn asset_image(seen: &Seen, path: &str) -> Option<specula_scintilla::textures::I
 /// ([`CALLER_MEASURE_WORK`]), spent by each check's estimate.
 pub(crate) fn caller_flash(name: &str, effect: &Effect, params: &Params, seen: &Seen, work_left: &mut u64) -> Result<Flashed, crate::world::WorldError> {
     use specula_scintilla::pictura;
+    #[cfg(test)]
+    tests::CHECKED_HERE.with(|c| c.set(c.get() + 1));
     let params = Params { seed: 0, ..*params };
     let hz = specula_scintilla::flash::flash(effect, &params).hz;
     if hz > specula_scintilla::effect::MAX_FLASH_HZ {
@@ -439,9 +441,12 @@ pub(crate) fn on_caller(command: &mut crate::tools::Command, published: &Publish
         // ranges: the write refuses it in the engine's words.
         let Ok(is) = check(s.effect, s.args, &fx, |x| world.contains_key(x)) else { continue };
         let pk = crate::vfx::params_key(s.params);
-        // A library entry (or a built-in) at its default params is held by the library's own
-        // tests over its arguments' ranges; anything else is measured.
-        let (effect, composite, k, entry) = match is {
+        // A library entry is exempt from measuring **only when every argument is its own** and
+        // the project colours none of its roles (the lead, 2026-11-28): the library's own tests
+        // hold every entry at its defaults (and only there). Any argument given (a colour above
+        // all, but also a size, a height, `night`) or a palette's or gore's colour is measured
+        // here, and remembered ([`caller_flash`]).
+        let (effect, composite, k, at_defaults) = match is {
             Is::World => match world.get(s.effect) {
                 Some(e) => (Arc::clone(e), None, key(s.effect, None) ^ 1, false),
                 None => continue,
@@ -460,12 +465,15 @@ pub(crate) fn on_caller(command: &mut crate::tools::Command, published: &Publish
                     }
                 };
                 match made {
-                    Ok((e, c)) => (e, Some(c), key(s.effect, composed.as_ref()), !fx.files.contains_key(s.effect)),
+                    Ok((e, c)) => {
+                        let own = !fx.files.contains_key(s.effect) && at_library_defaults(s.effect, composed.as_ref(), &fx);
+                        (e, Some(c), key(s.effect, composed.as_ref()), own)
+                    }
                     Err(r) => return Err(at(r.to_world_error())),
                 }
             }
         };
-        if (pk != none || !entry) && !seen_keys.contains(&(k, pk)) {
+        if (pk != none || !at_defaults) && !seen_keys.contains(&(k, pk)) {
             if flash_here >= CALLER_FLASH_BUDGET {
                 waiting += 1;
                 continue;
@@ -520,6 +528,19 @@ pub(crate) fn on_caller(command: &mut crate::tools::Command, published: &Publish
     Ok(note.as_object().is_some_and(|o| !o.is_empty()).then_some(note))
 }
 
+/// Whether a library entry is asked for exactly as the library's own tests hold it: every argument
+/// its own (given or not), and no role coloured by the project's palette or its gore setting.
+fn at_library_defaults(name: &str, composed: Option<&Json>, fx: &Effects) -> bool {
+    let Ok(found) = fx::find(name) else { return false };
+    let own = fx::Args::defaults(&found);
+    let args_own = match composed {
+        None => true,
+        Some(c) => fx::Args::parse(&found, Some(c)).is_ok_and(|a| a.to_json() == own.to_json()),
+    };
+    let coloured = fx.palette.as_ref().is_some_and(|p| found.entry.roles.iter().any(|r| p.role(found.entry.family, r.name).is_some()) || (matches!(p.gore, fx::Gore::Recoloured(_)) && !fx::gore_parts(found.entry.name).is_empty()));
+    args_own && !coloured
+}
+
 /// The refusal of params that flash, in the write policy's words, with the measured figure.
 pub(crate) fn photosensitive(effect: &str, hz: f32) -> crate::world::WorldError {
     crate::world::WorldError::new(
@@ -538,6 +559,11 @@ pub(crate) fn photosensitive(effect: &str, hz: f32) -> crate::world::WorldError 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    thread_local! {
+        /// Flash checks [`caller_flash`] began on this thread (each test has its own thread).
+        pub(super) static CHECKED_HERE: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    }
 
     /// What a call composes on its own thread is bounded: a batch of more distinct compositions
     /// than the budget composes the budget's worth here, says how many wait, and the store holds
@@ -609,5 +635,66 @@ mod tests {
         assert!(on_caller(&mut check, &published).unwrap().is_none());
         let crate::tools::Command::Vfx(VfxCall::Check { measured: Some(m), .. }) = check else { panic!("measured on the caller's thread") };
         assert_eq!(m.get("ok").and_then(Json::as_bool), Some(false), "{m}");
+    }
+
+    /// An entry is exempt from the caller's measured check **only when every argument is its own**
+    /// (the lead, 2026-11-28; review 2 of the look lane: a fire with a blue flame, or a brazier
+    /// whose core is one step off, was never measured at an agent's spawn): the review's colours
+    /// are measured at a spawn and pass at the entries' own numbers, and at the review's numbers
+    /// measure exactly as the library's own colours do there; a composition that does flash (a campfire whose flame the caller made pure red,
+    /// at size 10: the library blames the flame) is refused at a spawn and at `vfx_set` with the
+    /// code and the measured figure; and the same entry at its own arguments, given or not, is
+    /// not measured at all.
+    #[test]
+    fn an_entry_is_measured_at_an_agents_spawn_unless_every_argument_is_its_own() {
+        use crate::vfx_tools::{Subject, VfxCall};
+        let published = Published::default();
+        published.set(Arc::new(Effects::default()), Arc::new(BTreeMap::new()));
+        let spawn = |effect: &str, args: Option<&str>| {
+            let mut s = crate::world::SpawnSpec::new(crate::world::Shape::Group);
+            s.vfx = Some(specula_scintilla::VfxSpec { args: args.map(|a| Json::parse(a).unwrap()), ..specula_scintilla::VfxSpec::new(effect) });
+            crate::tools::Command::Spawn(s)
+        };
+        let checked = || CHECKED_HERE.with(std::cell::Cell::get);
+        // At its own arguments (none given, or each given as its own): not measured.
+        let before = checked();
+        on_caller(&mut spawn("fire", None), &published).unwrap();
+        on_caller(&mut spawn("fire", Some(r##"{"radius": 0.16, "flame": "#ff902a", "seed": 4}"##)), &published).unwrap();
+        assert_eq!(checked(), before, "an entry at its own arguments is the library's tests' to hold");
+        // The review's colours: measured at the spawn. At the entries' own numbers they pass.
+        let measured = |name: &str, args: &str| -> Result<(), Json> {
+            let before = checked();
+            let r = on_caller(&mut spawn(name, Some(args)), &published).map(|_| ()).map_err(|e| e.to_json());
+            assert_eq!(checked(), before + 1, "{name} {args} is measured at an agent's spawn");
+            r
+        };
+        for (name, args) in [("fire", r##"{"flame": "#0000ff"}"##), ("brazier", r##"{"core": "#ffe6b1"}"##)] {
+            measured(name, args).unwrap_or_else(|e| panic!("{name} {args}: {e}"));
+            let mut check = crate::tools::Command::Vfx(VfxCall::Check { subject: Subject::Name(name.into(), Some(Json::parse(args).unwrap())), params: None, palette: Vec::new(), measured: None });
+            on_caller(&mut check, &published).unwrap();
+            let crate::tools::Command::Vfx(VfxCall::Check { measured: Some(m), .. }) = check else { panic!("measured") };
+            assert_eq!(m.get("ok").and_then(Json::as_bool), Some(true), "{name} {args}: {m}");
+        }
+        // At the review's own numbers (a 3 cm fire drawn ten times as large) the library's own
+        // colours flash under the measured check (the corners left to the next round): the
+        // review's colours change nothing of it, the same flashes over the same area.
+        let numbers = [("fire", r##""radius": 0.03, "size": 4.65, "intensity": 0.53, "flicker": 0.6, "smoke": 0.87, "embers": 0.5"##, r##""flame": "#0000ff""##), ("brazier", r##""radius": 0.03, "height": 2.49, "size": 9.44, "intensity": 2.85"##, r##""core": "#ffe6b1""##)];
+        for (name, nums, colour) in numbers {
+            let own = measured(name, &format!("{{{nums}}}")).unwrap_err();
+            let given = measured(name, &format!("{{{nums}, {colour}}}")).unwrap_err();
+            for k in ["error", "flashes", "area_pct", "at_s"] {
+                assert_eq!(own.get(k), given.get(k), "{name} {colour} at {nums}: {k}: {given} against {own}");
+            }
+        }
+        // A caller's red that flashes: refused at a spawn and at a set, with the measured figure.
+        let red = r##"{"radius": 0.35, "smoke": 0.3, "embers": 0.3, "flame": "#ff0000", "size": 10}"##;
+        let e = on_caller(&mut spawn("campfire", Some(red)), &published).unwrap_err();
+        let j = e.to_json();
+        assert!(e.code == "photosensitive" && j.get("flash_hz").and_then(Json::as_f64).is_some_and(|h| h > 3.0), "{j}");
+        let f = fx::find("campfire").unwrap();
+        let c = fx::compose(&f, &fx::Args::parse(&f, Some(&Json::parse(red).unwrap())).unwrap(), None).unwrap();
+        assert!(c.notes.iter().any(|n| n.starts_with(fx::RED_GIVEN) && n.contains("given: flame #ff0000")), "the library blames the flame: {:?}", c.notes);
+        let set = on_caller(&mut crate::tools::Command::Vfx(VfxCall::Set { name: "red_campfire".into(), effect: Some(Box::new(c.effect)), expect_version: None }), &published).unwrap_err();
+        assert!(set.code == "photosensitive" && set.to_json().get("flash_hz").and_then(Json::as_f64).is_some_and(|h| h > 3.0), "{}", set.to_json());
     }
 }
