@@ -228,7 +228,24 @@ impl Effects {
 /// (`Vfx::published`, handed to its tool handler): two engines in one process never read each
 /// other's.
 #[derive(Default)]
-pub struct Published(Mutex<Option<(Arc<Effects>, Arc<WorldEffects>)>>);
+pub struct Published(Mutex<Option<(Arc<Effects>, Arc<WorldEffects>)>>, Mutex<Seen>);
+
+/// What the measured flash check is told of the world an effect will be shown in, as the engine
+/// last published it ([`Published::seen`]): the world's exposure and where its asset textures
+/// are. Read only on callers' threads.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Seen {
+    /// `world_env`'s exposure.
+    pub exposure: f32,
+    /// The engine's assets folder (`--assets`): an effect's asset texture is read from it.
+    pub assets: Option<std::path::PathBuf>,
+}
+
+impl Default for Seen {
+    fn default() -> Self {
+        Seen { exposure: 1.0, assets: None }
+    }
+}
 
 /// A world's own effects by name, as its library last read them.
 pub type WorldEffects = BTreeMap<String, Arc<Effect>>;
@@ -246,6 +263,19 @@ impl Published {
     /// The project's effects only.
     pub fn effects(&self) -> Option<Arc<Effects>> {
         self.get().map(|(e, _)| e)
+    }
+
+    /// The world's exposure and assets folder, as the engine last published them.
+    pub fn seen(&self) -> Seen {
+        self.1.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    pub fn set_exposure(&self, exposure: f32) {
+        self.1.lock().unwrap_or_else(|p| p.into_inner()).exposure = exposure;
+    }
+
+    pub fn set_assets(&self, assets: &std::path::Path) {
+        self.1.lock().unwrap_or_else(|p| p.into_inner()).assets = Some(assets.to_path_buf());
     }
 }
 
@@ -701,6 +731,8 @@ mod tests {
         if e.workers_threaded() {
             e.build_effects(&view, t, false, &mut lights, false);
             assert_eq!(e.vfx.capture.stats.drawn, 0, "not drawn before its composition is back");
+            assert!(lights.is_empty() && e.vfx.capture.lights == 0, "nor lit: an instance not drawn gives no light");
+            assert_eq!((e.vfx.capture.not_drawn, e.vfx.capture.composing), (1, 1), "{}", e.vfx.capture.to_json());
             assert!(e.vfx.capture.to_json().to_string().contains("being composed"), "{}", e.vfx.capture.to_json());
             assert!(e.vfx_textures_waiting(false) >= 1, "a capture waits for it");
         }
@@ -708,6 +740,8 @@ mod tests {
         assert_eq!(e.vfx.library.composing(), 0);
         e.build_effects(&view, t, false, &mut lights, false);
         assert!(e.vfx.capture.stats.drawn > 0, "drawn once it is back: {}", e.vfx.capture.to_json());
+        let lit = e.vfx.library.played(e.world.fx_entities().next().unwrap().id, e.world.fx_entities().next().unwrap().vfx.as_ref().unwrap()).is_ok_and(|fx| fx.light.is_some());
+        assert_eq!(!lights.is_empty(), lit, "lit with its particles once it is back");
     }
 
     /// The project's gore setting is part of what a composition is made from (a change of it
@@ -891,5 +925,103 @@ mod tests {
         let Some(late) = run(true) else { return };
         assert!(!early.is_empty(), "the trail is drawn");
         assert_eq!(early, late, "the same particles whether its composition came back before the ticks or after them");
+    }
+
+    /// Two engines given the same world and the same time draw the same wind-blown smoke, one of
+    /// which drew frames while the wind changed and one of which drew none (review 2 of the
+    /// particle lane, finding 7: the wind's change was recorded at the first frame that saw it).
+    #[test]
+    fn wind_blown_particles_are_the_same_whatever_frames_were_drawn() {
+        let dir = std::env::temp_dir().join(format!("specula-effectus-wind-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let run = |drew: bool| -> Option<Vec<([f32; 3], f32, [f32; 4])>> {
+            let mut e = crate::workers::charge_tests::engine_at(&dir)?;
+            e.clock.set_paused(true);
+            let w = || crate::journal::Writer::new("ann", Some("ann"));
+            let smoke = specula_scintilla::Effect::parse(&Json::parse(r##"{"emitters": [{"rate": 2, "lifetime": 4, "size": 0.5, "color": "#808080", "texture": "smoke", "blend": "alpha", "wind": 1}]}"##).unwrap()).unwrap();
+            let out = e.vfx_call(crate::vfx_tools::VfxCall::Set { name: "windy".into(), effect: Some(Box::new(smoke)), expect_version: None }, w(), 0);
+            assert!(!out.is_error, "{:?}", out.content);
+            let mut s = SpawnSpec::new(Shape::Group);
+            s.name = Some("plume".into());
+            s.vfx = Some(VfxSpec { start: Some(0.0), ..VfxSpec::new("windy") });
+            e.world.commit(&mut e.swarm, 0, w(), crate::journal::Kind::Spawn, crate::write_policy::Rule::World, |wd| wd.spawn(s, "ann").map(|_| ())).unwrap();
+            let view = crate::vfx::View::of(&crate::sight::Camera::new(specula_core::math::Vec3::new(0.0, 2.0, 12.0), specula_core::math::Vec3::new(0.0, 2.0, 0.0), 60.0), 320, 180);
+            let mut lights = Vec::new();
+            let step = |e: &mut crate::Engine, ticks: u64| {
+                e.clock.step(ticks);
+                e.advance_clock();
+            };
+            step(&mut e, 90);
+            if drew {
+                let t = e.world.world_time();
+                e.build_effects(&view, t, false, &mut lights, false);
+            }
+            let patch = crate::tools::parse_env(&Json::parse(r#"{"wind": {"direction": [1, 0, 0], "strength": 3}}"#).unwrap()).unwrap();
+            e.world.commit(&mut e.swarm, 0, w(), crate::journal::Kind::Env, crate::write_policy::Rule::World, |wd| wd.set_env(&patch)).unwrap();
+            step(&mut e, 60);
+            if drew {
+                let t = e.world.world_time();
+                e.build_effects(&view, t, false, &mut lights, false);
+            }
+            step(&mut e, 60);
+            e.effects_composed_wait();
+            let t = e.world.world_time();
+            e.build_effects(&view, t, false, &mut lights, false);
+            let frame = e.vfx.take_frame();
+            Some(frame.particles.iter().map(|p| (p.position, p.size, p.color)).collect())
+        };
+        let Some(drawn) = run(true) else { return };
+        let Some(fresh) = run(false) else { return };
+        assert!(!drawn.is_empty(), "the smoke is drawn");
+        assert_eq!(drawn, fresh, "the same particles whether or not frames were drawn while the wind changed");
+    }
+
+    /// A write is judged only by what is the same whenever it is asked: the same spawns get the
+    /// same answers before any composition is back and after compositions came back and frames
+    /// were drawn (review 2 of the particle lane, blocker 2: a spawn was accepted twice, then
+    /// refused once a worker's verdict existed). The gate runs this with every worker late too
+    /// (`SPECULA_TEST_WORKER_DELAY_MS`), and the window's and a headless engine's write rules are
+    /// one function.
+    #[test]
+    fn the_same_write_gets_the_same_answer_whenever_it_is_asked() {
+        let dir = std::env::temp_dir().join(format!("specula-effectus-same-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let Some(mut e) = crate::workers::charge_tests::engine_at(&dir) else { return };
+        e.clock.set_paused(true);
+        let w = || crate::journal::Writer::new("ann", Some("ann"));
+        let glow = specula_scintilla::Effect::parse(&Json::parse(r##"{"emitters": [{"rate": 2, "lifetime": 0.3, "size": 0.2, "color": "#ffffff", "emissive": 4}]}"##).unwrap()).unwrap();
+        assert!(!e.vfx_call(crate::vfx_tools::VfxCall::Set { name: "glowfx".into(), effect: Some(Box::new(glow)), expect_version: None }, w(), 0).is_error);
+        let specs = || {
+            let big = VfxSpec { params: specula_scintilla::Params { size: 5.5, intensity: 6.0, ..specula_scintilla::Params::default() }, ..VfxSpec::new("fire") };
+            let loud = VfxSpec { params: specula_scintilla::Params { rate: 4.0, size: 20.0, ..specula_scintilla::Params::default() }, ..VfxSpec::new("glowfx") };
+            let calm = VfxSpec { params: specula_scintilla::Params { size: 1.5, ..specula_scintilla::Params::default() }, ..VfxSpec::new("glowfx") };
+            [big, loud, calm]
+        };
+        let mut round = 0;
+        let mut answers = |e: &mut crate::Engine| -> Vec<Result<(), String>> {
+            round += 1;
+            specs()
+                .into_iter()
+                .enumerate()
+                .map(|(i, v)| {
+                    let mut s = SpawnSpec::new(Shape::Group);
+                    s.name = Some(format!("same_{round}_{i}"));
+                    s.vfx = Some(v);
+                    e.world.commit(&mut e.swarm, 0, w(), crate::journal::Kind::Spawn, crate::write_policy::Rule::World, |wd| wd.spawn(s, "ann").map(|_| ())).map(|_| ()).map_err(|err| err.code.to_owned())
+                })
+                .collect()
+        };
+        let first = answers(&mut e);
+        assert_eq!(first, [Ok(()), Err("photosensitive".to_owned()), Ok(())], "a library entry with params is judged by names, units and ranges; a world effect by the analytic rule");
+        e.effects_composed_wait();
+        let view = crate::vfx::View::of(&crate::sight::Camera::new(specula_core::math::Vec3::new(0.0, 1.0, 6.0), specula_core::math::Vec3::ZERO, 50.0), 320, 180);
+        let mut lights = Vec::new();
+        for k in 0..3 {
+            let t = e.world.world_time() + f64::from(k) * 0.5;
+            e.build_effects(&view, t, false, &mut lights, true);
+            e.build_effects(&view, t, false, &mut lights, false);
+        }
+        let second = answers(&mut e);
+        assert_eq!(first, second, "the same answers after compositions came back and frames were drawn");
     }
 }

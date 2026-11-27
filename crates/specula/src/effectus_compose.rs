@@ -17,7 +17,7 @@
 //! engine thread may read it), so a composition the agent's thread made is found by the engine,
 //! and the same inputs give the same composition wherever they were made: only the cost moves.
 
-use crate::effectus::{check, clean, key, split, Effects, Is, Made, Published, Refusal, FOLDER};
+use crate::effectus::{check, clean, key, split, Effects, Is, Made, Published, Refusal, Seen, FOLDER};
 use specula_core::Json;
 use specula_effectus as fx;
 use specula_scintilla::check::{self as fxcheck, Limits};
@@ -148,14 +148,197 @@ pub(crate) fn job(name: &str, composed: Option<&Json>, effects: &Effects) -> (Ma
     compose_stored_with_rule(name, composed, effects)
 }
 
-/// **The hook for the measured check** (`caller_flash_hz`): how often `effect` played with
-/// `params` flashes, in flashes a second (WCAG 2.3.1 allows 3), as an agent's own call is checked
-/// on its connection thread ([`on_caller`]) before it is handed to the engine. Today the
-/// analytic rule (`specula_scintilla::flash`); when this branch is joined with the particle
-/// lane's (`m6-scintilla2`), its measured check at the reference view is called here, and only
-/// here: one function, the caller's thread only, never the engine's.
-pub(crate) fn caller_flash_hz(effect: &Effect, params: &Params) -> f32 {
-    specula_scintilla::flash::flash(effect, params).hz
+/// Distinct measured checks the callers' threads remember (by the effect's content, its params,
+/// the exposure and its asset textures' files); past it the least recently used goes.
+pub const MAX_MEASURED_KEPT: usize = 1024;
+
+/// The work an agent's call may spend on measured flash checks on its own connection thread (the
+/// sum of the checks' estimates; each is at most `pictura::MAX_WORK`, about two seconds of a
+/// laptop's core): about four seconds a call at most. Past it, the remaining components are
+/// written with the analytic rule only, and the answer says how many (`effects_unmeasured`).
+pub const CALLER_MEASURE_WORK: u64 = 2 * specula_scintilla::pictura::MAX_WORK;
+
+/// A measured check remembered: what it was given, and what it said.
+type MeasuredKey = (u64, [u32; 9], u32, u64);
+
+#[derive(Default)]
+struct MeasuredStore {
+    clock: u64,
+    by_key: BTreeMap<MeasuredKey, (u64, Result<Json, crate::world::WorldError>)>,
+}
+
+/// The callers' threads' memory of measured checks (never the engine thread's: nothing in the
+/// engine's loop reads it, and no write, frame or capture waits on it).
+static MEASURED: Mutex<MeasuredStore> = Mutex::new(MeasuredStore { clock: 0, by_key: BTreeMap::new() });
+
+/// What [`caller_flash`] did with one component.
+pub(crate) enum Flashed {
+    /// Measured (or remembered), and it passes: what it measured.
+    Passed(Json),
+    /// Past the call's measuring budget: only the analytic rule was held.
+    Unmeasured,
+}
+
+/// FNV-1a over the effect's canonical JSON: its content, whatever its name.
+fn content_hash(effect: &Effect) -> u64 {
+    effect.to_json().to_string().bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3))
+}
+
+/// The files of an effect's asset textures as they are now (their paths, sizes and times): a
+/// remembered check is measured again when one changed.
+fn assets_stamp(effect: &Effect, seen: &Seen) -> u64 {
+    let mut h = specula_core::hash::StableHasher::with_seed(0xF1A5);
+    for e in &effect.emitters {
+        if let specula_scintilla::effect::TextureRef::Asset(p) = &e.texture {
+            h.write_str(p);
+            if let Some(m) = seen.assets.as_ref().and_then(|a| std::fs::metadata(a.join(p)).ok()) {
+                h.write_u64(m.len());
+                h.write_u64(m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos() as u64));
+            }
+        }
+    }
+    h.finish()
+}
+
+/// An asset texture's pixels as the engine would load it (sRGB colour), read on the caller's
+/// thread from the engine's assets folder.
+fn asset_image(seen: &Seen, path: &str) -> Option<specula_scintilla::textures::Image> {
+    let file = seen.assets.as_ref()?.join(path);
+    let img = crate::vfx::decode_png(path, &file).ok()?;
+    Some(specula_scintilla::textures::Image { width: img.width, height: img.height, pixels: img.rgba, srgb: true, grid: [1, 1] })
+}
+
+/// **The measured flash check, on an agent's own connection thread and nowhere else** (the lead,
+/// 2026-11-25: "the flash check is an author's tool; the governor is the guarantee"): `effect`
+/// (named `name` in the answer) played with `params`, first by the analytic rule (cheap), then
+/// drawn on the CPU at the reference view and scored with the flash watch's own measure
+/// (`specula_scintilla::pictura`): **one instance, still, at 3 m, at the world's exposure, with
+/// its asset textures' own pixels**. Refuses (`photosensitive` with the measured figures, or
+/// `flash_unverified` with the estimate and the ceiling) what flashes there. It says nothing of
+/// several instances, a near camera, scale, bloom or motion: only the governor (stage 1c, not built
+/// yet) can say nothing that flashes is shown. `work_left`: the call's measuring budget
+/// ([`CALLER_MEASURE_WORK`]), spent by each check's estimate.
+pub(crate) fn caller_flash(name: &str, effect: &Effect, params: &Params, seen: &Seen, work_left: &mut u64) -> Result<Flashed, crate::world::WorldError> {
+    use specula_scintilla::pictura;
+    let params = Params { seed: 0, ..*params };
+    let hz = specula_scintilla::flash::flash(effect, &params).hz;
+    if hz > specula_scintilla::effect::MAX_FLASH_HZ {
+        return Err(photosensitive(name, hz));
+    }
+    let key = (content_hash(effect), crate::vfx::params_key(&params), seen.exposure.to_bits(), assets_stamp(effect, seen));
+    {
+        let mut g = MEASURED.lock().unwrap_or_else(|p| p.into_inner());
+        g.clock += 1;
+        let now = g.clock;
+        if let Some((used, r)) = g.by_key.get_mut(&key) {
+            *used = now;
+            return r.clone().map(Flashed::Passed).map_err(|e| renamed(e, name));
+        }
+    }
+    let opts = pictura::Options::default();
+    let estimate = pictura::estimate(effect, &params, &opts);
+    if estimate <= opts.max_work && estimate > *work_left {
+        return Ok(Flashed::Unmeasured);
+    }
+    *work_left = work_left.saturating_sub(estimate);
+    let asset = |p: &str| asset_image(seen, p);
+    let scene = pictura::Scene { exposure: seen.exposure, asset: Some(&asset) };
+    let m = pictura::measure_in(effect, &params, &opts, &scene);
+    let r = measured_answer(name, &m);
+    let mut g = MEASURED.lock().unwrap_or_else(|p| p.into_inner());
+    if g.by_key.len() >= MAX_MEASURED_KEPT {
+        if let Some(oldest) = g.by_key.iter().min_by_key(|(k, (u, _))| (*u, **k)).map(|(k, _)| *k) {
+            g.by_key.remove(&oldest);
+        }
+    }
+    g.clock += 1;
+    let now = g.clock;
+    g.by_key.insert(key, (now, r.clone()));
+    r.map(Flashed::Passed)
+}
+
+/// A remembered refusal in this call's name.
+fn renamed(mut e: crate::world::WorldError, name: &str) -> crate::world::WorldError {
+    for (k, v) in &mut e.details {
+        if *k == "effect" {
+            *v = Json::from(name);
+        }
+    }
+    e
+}
+
+/// What one instance measured says, as an answer: what was measured (one instance, the view,
+/// the exposure) and, refused, the figures.
+fn measured_answer(name: &str, m: &specula_scintilla::pictura::Measured) -> Result<Json, crate::world::WorldError> {
+    use specula_scintilla::pictura;
+    let pct = |a: f32| (f64::from(a) * 1000.0).round() / 10.0;
+    let what = format!(
+        "one instance, still, scale 1, {} m away ({} degrees, {}x{}), exposure {}; not several instances, a nearer camera, bloom or motion",
+        pictura::EYE_DISTANCE,
+        pictura::FOV_Y_DEG,
+        pictura::WIDTH,
+        pictura::HEIGHT,
+        (f64::from(m.exposure) * 1000.0).round() / 1000.0
+    );
+    if let Some(u) = &m.unverified {
+        return Err(crate::world::WorldError::new("flash_unverified", format!("'{name}': its flashing could not be measured: {u}"))
+            .with("effect", name)
+            .with("field", "vfx")
+            .with("estimate", m.estimate)
+            .with("max_work", pictura::MAX_WORK)
+            .with("measured", what));
+    }
+    let worst_area = m.area.max(m.red_area);
+    if !m.ok() {
+        return Err(crate::world::WorldError::new(
+            "photosensitive",
+            format!("'{name}': {}: more than 3 flashes a second over that much of the view can trigger photosensitive seizures (WCAG 2.3.1); slow its bursts, streams or reshapes, make it smaller or dimmer, or lower params.rate, size, alpha or intensity", m.describe()),
+        )
+        .with("effect", name)
+        .with("field", "vfx")
+        .with("flashes", m.flashes.max(m.red_flashes))
+        .with("area_pct", pct(worst_area))
+        .with("limit_area_pct", pct(specula_scintilla::vigil::AREA))
+        .with("at_s", (m.at_s * 100.0).round() / 100.0)
+        .with("view", m.view)
+        .with("background", m.background)
+        .with("exposure", f64::from(m.exposure))
+        .with("measured", what));
+    }
+    Ok(Json::obj([
+        ("ok", Json::from(true)),
+        ("flashes", Json::from(m.flashes.max(m.red_flashes))),
+        ("area_pct", Json::from(pct(worst_area))),
+        ("limit_area_pct", Json::from(pct(specula_scintilla::vigil::AREA))),
+        ("exposure", Json::from(f64::from(m.exposure))),
+        ("estimate", Json::from(m.estimate)),
+        ("measured", Json::from(what)),
+    ]))
+}
+
+/// `flash_measured` of an answer: what [`caller_flash`] said, as data (`ok` false when refused).
+pub(crate) fn flash_json(r: Result<Flashed, crate::world::WorldError>) -> Json {
+    match r {
+        Ok(Flashed::Passed(j)) => j,
+        Ok(Flashed::Unmeasured) => Json::obj([("ok", Json::Null), ("measured", Json::from(false)), ("why", Json::from("past this call's measuring budget: held by the analytic rule only"))]),
+        Err(e) => {
+            let mut j = e.to_json();
+            j.set("ok", Json::from(false));
+            j
+        }
+    }
+}
+
+/// `effectus_get`'s `flash_measured`, on the agent's connection thread: the entry composed with
+/// its arguments in the project's palette (into the shared store), through [`caller_flash`] at its
+/// default params.
+pub(crate) fn entry_flash(name: &str, args: Option<&Json>, published: &Published) -> Json {
+    let fx = published.effects().unwrap_or_default();
+    let mut work = CALLER_MEASURE_WORK;
+    match compose_stored(name, split(args).composed.as_ref(), &fx) {
+        Ok((e, _)) => flash_json(caller_flash(name, &e, &Params::default(), &published.seen(), &mut work)),
+        Err(r) => Json::obj([("ok", Json::Null), ("measured", Json::from(false)), ("why", Json::from(r.message))]),
+    }
 }
 
 /// What a write's component plays, as the caller's thread sees it.
@@ -166,28 +349,55 @@ struct Spec<'a> {
     params: &'a Params,
 }
 
+/// A tool subject's effect as the caller's thread can have it: an inline definition, or an entry
+/// or project effect by name (composed here into the shared store), or a world effect by name.
+/// `None`: an entity's (its component is the engine's to read), or a name that does not compose
+/// (the engine says why).
+fn subject_effect(subject: &crate::vfx_tools::Subject, fx: &Arc<Effects>, world: &crate::effectus::WorldEffects) -> Option<(String, Arc<Effect>)> {
+    use crate::vfx_tools::Subject;
+    match subject {
+        Subject::Inline(e) => Some(("definition".to_owned(), Arc::new((**e).clone()))),
+        Subject::Name(n, a) => match check(n, a.as_ref(), fx, |x| world.contains_key(x)) {
+            Ok(Is::World) => world.get(n).map(|e| (n.clone(), Arc::clone(e))),
+            Ok(Is::Composable) => compose_stored(n, split(a.as_ref()).composed.as_ref(), fx).ok().map(|(e, _)| (n.clone(), e)),
+            Err(_) => None,
+        },
+        Subject::Entity(_) => None,
+    }
+}
+
 /// **On the calling agent's own connection thread**, before the engine sees the call: composes
 /// and checks for flashing what a spawn, a set, each op of a batch (in order), a preview's or a
 /// check's subject plays, into the shared store, so the engine thread finds it composed; up to
-/// [`CALLER_COMPOSE_BUDGET`] compositions and [`CALLER_FLASH_BUDGET`] flash checks a call, past
-/// which the rest wait to be composed and checked on a worker (and are not drawn until they
-/// are). Refuses (`Err`, the answer as the write policy words it) a component whose composition
-/// fails or whose params flash more than 3 times a second. `Ok(Some(note))`: what the answer
-/// adds (`effect_note`): an overdraw past vfx_check's error at its reference view, the gore
-/// setting's words, and for a batch, or a call past the budget, how many were checked and how
-/// many wait.
-pub(crate) fn on_caller(command: &crate::tools::Command, published: &Published) -> Result<Option<Json>, crate::world::WorldError> {
+/// [`CALLER_COMPOSE_BUDGET`] compositions, [`CALLER_FLASH_BUDGET`] flash checks and
+/// [`CALLER_MEASURE_WORK`] of measuring a call, past which the rest are written with names,
+/// units, ranges and the analytic rule only (composed on a worker; drawn once composed). Refuses
+/// (`Err`, the answer as the write policy words it) a component whose composition fails or that
+/// flashes at the reference view ([`caller_flash`]), and an effect `vfx_set` writes that does. A
+/// check's and a preview's subject is measured here and the result handed to the engine in the
+/// call (`flash_measured` of the answer). `Ok(Some(note))`: what the answer adds
+/// (`effect_note`): an overdraw past vfx_check's error at its reference view, the gore setting's
+/// words, and for a batch, or a call past a budget, how many were checked and how many were not.
+pub(crate) fn on_caller(command: &mut crate::tools::Command, published: &Published) -> Result<Option<Json>, crate::world::WorldError> {
     use crate::tools::Command;
-    use crate::vfx_tools::{Subject, VfxCall};
+    use crate::vfx_tools::VfxCall;
     use crate::world::Op;
+    let seen = published.seen();
+    let mut work_left = CALLER_MEASURE_WORK;
+    // An effect vfx_set writes: measured at its default params.
+    if let Command::Vfx(VfxCall::Set { name, effect: Some(e), .. }) = command {
+        caller_flash(name, e, &Params::default(), &seen, &mut work_left)?;
+        return Ok(None);
+    }
     let Some((fx, world)) = published.get() else { return Ok(None) };
     let mut specs: Vec<Spec> = Vec::new();
     let mut batch = false;
     match command {
-        Command::Vfx(VfxCall::Preview { subject: Subject::Name(n, a), .. } | VfxCall::Check { subject: Subject::Name(n, a), .. }) => {
-            // A subject is composed here so the engine finds it; its faults are the engine's to say.
-            if matches!(check(n, a.as_ref(), &fx, |x| world.contains_key(x)), Ok(Is::Composable)) {
-                let _ = compose_stored(n, split(a.as_ref()).composed.as_ref(), &fx);
+        Command::Vfx(VfxCall::Preview { subject, params, measured, .. } | VfxCall::Check { subject, params, measured, .. }) => {
+            // A subject is composed and measured here; its other faults are the engine's to say.
+            if let Some((name, effect)) = subject_effect(subject, &fx, &world) {
+                let p = params.unwrap_or_default();
+                *measured = Some(flash_json(caller_flash(&name, &effect, &p, &seen, &mut work_left)));
             }
             return Ok(None);
         }
@@ -211,9 +421,9 @@ pub(crate) fn on_caller(command: &crate::tools::Command, published: &Published) 
     }
     let none = crate::vfx::params_key(&Params::default());
     let (mut composed_here, mut flash_here) = (0usize, 0usize);
-    let (mut checked, mut waiting) = (0usize, 0usize);
+    let (mut checked, mut waiting, mut unmeasured) = (0usize, 0usize, 0usize);
     // (key, params) checked in this call.
-    let mut seen: Vec<(u64, [u32; 9])> = Vec::new();
+    let mut seen_keys: Vec<(u64, [u32; 9])> = Vec::new();
     let mut note = Json::obj(Vec::<(&str, Json)>::new());
     for s in &specs {
         let at = |e: crate::world::WorldError| match s.op {
@@ -224,9 +434,11 @@ pub(crate) fn on_caller(command: &crate::tools::Command, published: &Published) 
         // ranges: the write refuses it in the engine's words.
         let Ok(is) = check(s.effect, s.args, &fx, |x| world.contains_key(x)) else { continue };
         let pk = crate::vfx::params_key(s.params);
-        let (effect, composite, k) = match is {
+        // A library entry (or a built-in) at its default params is held by the library's own
+        // tests over its arguments' ranges; anything else is measured.
+        let (effect, composite, k, entry) = match is {
             Is::World => match world.get(s.effect) {
-                Some(e) => (Arc::clone(e), None, key(s.effect, None) ^ 1),
+                Some(e) => (Arc::clone(e), None, key(s.effect, None) ^ 1, false),
                 None => continue,
             },
             Is::Composable => {
@@ -243,21 +455,21 @@ pub(crate) fn on_caller(command: &crate::tools::Command, published: &Published) 
                     }
                 };
                 match made {
-                    Ok((e, c)) => (e, Some(c), key(s.effect, composed.as_ref())),
+                    Ok((e, c)) => (e, Some(c), key(s.effect, composed.as_ref()), !fx.files.contains_key(s.effect)),
                     Err(r) => return Err(at(r.to_world_error())),
                 }
             }
         };
-        if pk != none && !seen.contains(&(k, pk)) {
+        if (pk != none || !entry) && !seen_keys.contains(&(k, pk)) {
             if flash_here >= CALLER_FLASH_BUDGET {
                 waiting += 1;
                 continue;
             }
             flash_here += 1;
-            seen.push((k, pk));
-            let hz = caller_flash_hz(&effect, &Params { seed: 0, ..*s.params });
-            if hz > specula_scintilla::effect::MAX_FLASH_HZ {
-                return Err(at(photosensitive(s.effect, hz)));
+            seen_keys.push((k, pk));
+            match caller_flash(s.effect, &effect, s.params, &seen, &mut work_left).map_err(at)? {
+                Flashed::Passed(_) => {}
+                Flashed::Unmeasured => unmeasured += 1,
             }
         }
         checked += 1;
@@ -285,14 +497,17 @@ pub(crate) fn on_caller(command: &crate::tools::Command, published: &Published) 
             }
         }
     }
-    if batch || waiting > 0 {
+    if batch || waiting > 0 || unmeasured > 0 {
         note.set("effects_checked", Json::from(checked));
         note.set("effects_waiting", Json::from(waiting));
-        if waiting > 0 {
+        if unmeasured > 0 {
+            note.set("effects_unmeasured", Json::from(unmeasured));
+        }
+        if waiting > 0 || unmeasured > 0 {
             note.set(
                 "effects_note",
                 Json::from(format!(
-                    "{checked} components were composed and checked for flashing before the write; {waiting} past this call's budget ({CALLER_COMPOSE_BUDGET} compositions, {CALLER_FLASH_BUDGET} flash checks) are written unchecked for flashing and composed on the engine's workers, each drawn once its composition is back (vfx_info reports what the analytic rule says of each composition)"
+                    "{checked} components were composed and checked before the write ({unmeasured} of them by the analytic flash rule only, past this call's measuring budget); {waiting} past this call's budget ({CALLER_COMPOSE_BUDGET} compositions, {CALLER_FLASH_BUDGET} flash checks) are written checked for names, units and ranges only and composed on the engine's workers, each drawn once its composition is back (vfx_check measures one)"
                 )),
             );
         }
@@ -333,7 +548,7 @@ mod tests {
             s.vfx = Some(specula_scintilla::VfxSpec { args: Some(Json::parse(&format!(r#"{{"radius": {}}}"#, 0.0613 + f64::from(i) * 0.0007)).unwrap()), ..specula_scintilla::VfxSpec::new("fire") });
             ops.push(crate::world::Op::Spawn(s));
         }
-        let note = on_caller(&crate::tools::Command::Batch(ops), &published).unwrap().expect("a batch says what it checked");
+        let note = on_caller(&mut crate::tools::Command::Batch(ops), &published).unwrap().expect("a batch says what it checked");
         assert_eq!(note.get("effects_checked").and_then(Json::as_u64), Some(CALLER_COMPOSE_BUDGET as u64), "{note}");
         assert_eq!(note.get("effects_waiting").and_then(Json::as_u64), Some(40 - CALLER_COMPOSE_BUDGET as u64), "{note}");
         let fx = Effects::default();
@@ -357,12 +572,37 @@ mod tests {
             s.vfx = Some(v);
             s
         };
-        let e = on_caller(&crate::tools::Command::Spawn(loud()), &published).unwrap_err();
+        let e = on_caller(&mut crate::tools::Command::Spawn(loud()), &published).unwrap_err();
         assert_eq!(e.code, "photosensitive");
         let j = e.to_json();
         assert!(j.get("flash_hz").and_then(Json::as_f64).is_some_and(|h| h > 3.0) && j.get("limit_hz").and_then(Json::as_f64) == Some(3.0), "{j}");
         let calm = crate::world::SpawnSpec::new(crate::world::Shape::Group);
-        let e = on_caller(&crate::tools::Command::Batch(vec![crate::world::Op::Spawn(calm), crate::world::Op::Spawn(loud())]), &published).unwrap_err();
+        let e = on_caller(&mut crate::tools::Command::Batch(vec![crate::world::Op::Spawn(calm), crate::world::Op::Spawn(loud())]), &published).unwrap_err();
         assert_eq!(e.to_json().get("op").and_then(Json::as_u64), Some(1));
+    }
+
+    /// The measured flash check runs on the caller's thread, at the world's exposure as the engine
+    /// published it, and says what it measured: a dim pop four times a second (which the analytic
+    /// rule passes) is accepted by vfx_set at exposure 1 and refused at 8, with the exposure in
+    /// the refusal; a check's subject carries its result into the call (review 2 of the particle
+    /// lane, finding 5).
+    #[test]
+    fn the_measured_check_runs_on_the_callers_thread_at_the_worlds_exposure() {
+        use crate::vfx_tools::{Subject, VfxCall};
+        let dim = Effect::parse(&Json::parse(r##"{"emitters": [{"bursts": [{"count": 1, "cycles": 0, "interval": 0.25}], "lifetime": 0.1, "size": 2.5, "color": "#2a2a2a", "texture": "soft", "blend": "additive"}]}"##).unwrap()).unwrap();
+        let published = Published::default();
+        published.set(Arc::new(Effects::default()), Arc::new(BTreeMap::new()));
+        let set = |p: &Published| on_caller(&mut crate::tools::Command::Vfx(VfxCall::Set { name: "dim".into(), effect: Some(Box::new(dim.clone())), expect_version: None }), p);
+        assert!(set(&published).is_ok(), "passes at exposure 1");
+        published.set_exposure(8.0);
+        let e = set(&published).unwrap_err();
+        assert_eq!(e.code, "photosensitive");
+        let j = e.to_json();
+        assert_eq!(j.get("exposure").and_then(Json::as_f64), Some(8.0), "{j}");
+        assert!(j.get("measured").and_then(Json::as_str).is_some_and(|m| m.contains("one instance") && m.contains("exposure 8")), "{j}");
+        let mut check = crate::tools::Command::Vfx(VfxCall::Check { subject: Subject::Inline(Box::new(dim.clone())), params: None, palette: Vec::new(), measured: None });
+        assert!(on_caller(&mut check, &published).unwrap().is_none());
+        let crate::tools::Command::Vfx(VfxCall::Check { measured: Some(m), .. }) = check else { panic!("measured on the caller's thread") };
+        assert_eq!(m.get("ok").and_then(Json::as_bool), Some(false), "{m}");
     }
 }

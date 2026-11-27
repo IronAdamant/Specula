@@ -15,6 +15,7 @@ layout(location = 1) in vec3 v_world;
 layout(location = 2) flat in vec4 v_color;
 layout(location = 3) flat in uint v_slot;
 layout(location = 4) flat in vec2 v_params;
+layout(location = 5) flat in vec3 v_beam;
 
 layout(location = 0) out vec4 out_color;
 
@@ -32,8 +33,23 @@ float scene_distance(ivec2 px) {
 }
 
 void main() {
-    // Sampled first, while every pixel of the quad is still running (implicit derivatives).
-    vec4 tex = v_slot != 0u ? texture(textures[nonuniformEXT(v_slot - 1u)], v_uv) : vec4(1.0);
+    // Sampled first, while every pixel of the quad is still running (derivatives).
+    vec2 uv = v_uv;
+    // The footprint of the unfolded coordinate (a capsule's body repeats one column: its own
+    // derivative would jump at the ends).
+    vec2 lin = vec2(v_uv.x * v_beam.z, v_uv.y);
+    vec2 gx = dFdx(lin);
+    vec2 gy = dFdy(lin);
+    if (v_beam.x >= 0.0) {
+        float x = v_uv.x;
+        float u = 0.5 + sign(x) * max(abs(x) - v_beam.x, 0.0);
+        uv = vec2(v_beam.y + clamp(u, 0.0, 1.0) * v_beam.z, v_uv.y);
+    }
+    // Ordinary quads sample as they always have (implicit derivatives; v_beam is flat, so a 2x2
+    // quad of one particle takes one branch).
+    vec4 tex = v_slot == 0u ? vec4(1.0)
+        : v_beam.x >= 0.0 ? textureGrad(textures[nonuniformEXT(v_slot - 1u)], uv, gx, gy)
+        : texture(textures[nonuniformEXT(v_slot - 1u)], v_uv);
     float mine = dot(v_world - pc.cam_pos.xyz, pc.cam_forward.xyz);
     float scene = scene_distance(ivec2(gl_FragCoord.xy));
     if (scene < mine) {

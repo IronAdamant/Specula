@@ -152,6 +152,70 @@ fn particles_add_light_cover_and_hide_behind_geometry() {
     });
 }
 
+/// A flat particle lies in the world: one facing up is a patch on the ground (it lights the
+/// ground near it, not the air above it), where a camera-facing one of the same size stands up.
+#[test]
+fn flat_particles_lie_in_the_world() {
+    every_adapter("flat_particles", |test, adapter| {
+        let Some(mut gpu) = gpu_or_skip(test, adapter) else { return };
+        let scene = Scene::new(&mut gpu, [0.0, 3.0, 10.0]);
+        let materials = [ParticleMaterial::default()];
+        let at = [3.0, 0.05, 3.0];
+        let (base, _) = scene.render(&mut gpu, Environment::default(), Effects::default(), false, "flat_base");
+        let glow = Particle { position: at, size: 2.0, color: [3.0, 1.5, 0.3, 1.0], additive: 1.0, ..Default::default() };
+        let up = [Particle { facing: [0.0, 1.0, 0.0], rotation: 0.4, ..glow }];
+        let standing = [glow];
+        let (flat, _) = scene.render(&mut gpu, Environment::default(), Effects { particles: &up, materials: &materials, decals: &[] }, false, "flat_up");
+        let stats = gpu.last_frame_stats();
+        assert_eq!((stats.draws.particles, stats.draws.particle_draw_calls), (1, 1), "{test}");
+        let (tall, _) = scene.render(&mut gpu, Environment::default(), Effects { particles: &standing, materials: &materials, decals: &[] }, false, "flat_camera");
+        let ground = [3.0, 0.0, 3.6];
+        let air = [3.0, 0.85, 3.0];
+        assert!(sum(scene.px(&flat, ground)) > sum(scene.px(&base, ground)) + 60, "{test}: the flat one lights the ground {:?}", scene.px(&flat, ground));
+        assert!((sum(scene.px(&flat, air)) - sum(scene.px(&base, air))).abs() <= 3, "{test}: and not the air above it {:?}", scene.px(&flat, air));
+        assert!(sum(scene.px(&tall, air)) > sum(scene.px(&base, air)) + 60, "{test}: a camera-facing one stands up {:?}", scene.px(&tall, air));
+        assert!(validation_errors(test, gpu).is_empty(), "{test}: validation errors");
+    });
+}
+
+/// A beam's segment drawn as a capsule is as bright along its body as at its middle, where the
+/// same particle as a stretched quad shows its round texture stretched (a lens: dim towards the
+/// ends). Its ends stay round, and nothing is drawn past them.
+#[test]
+fn capsules_keep_their_brightness_along_the_body() {
+    every_adapter("capsules", |test, adapter| {
+        let Some(mut gpu) = gpu_or_skip(test, adapter) else { return };
+        let scene = Scene::new(&mut gpu, [0.0, 3.0, 10.0]);
+        // A soft round dot, as Scintilla's `soft`.
+        let n = 32u32;
+        let mut px = Vec::with_capacity((n * n * 4) as usize);
+        for y in 0..n {
+            for x in 0..n {
+                let (dx, dy) = ((x as f32 + 0.5) / n as f32 * 2.0 - 1.0, (y as f32 + 0.5) / n as f32 * 2.0 - 1.0);
+                let a = (1.0 - (dx * dx + dy * dy)).max(0.0);
+                px.extend_from_slice(&[255, 255, 255, (a * a * 255.0) as u8]);
+            }
+        }
+        let tex = gpu.upload_texture(n, n, specula_gpu::TextureFormat::Rgba8Srgb, &px).unwrap();
+        let materials = [ParticleMaterial { texture: Some(tex), ..ParticleMaterial::default() }];
+        // In the air against the clear colour, 3 m long and 0.4 m wide.
+        let mid = [0.0, 3.5, 4.0];
+        let seg = Particle { position: mid, size: 0.4, color: [1.0, 1.0, 1.0, 1.0], additive: 1.0, stretch: [3.0, 0.0, 0.0], ..Default::default() };
+        let (base, _) = scene.render(&mut gpu, Environment::default(), Effects::default(), false, "capsule_base");
+        let (lens, _) = scene.render(&mut gpu, Environment::default(), Effects { particles: &[seg], materials: &materials, decals: &[] }, false, "capsule_lens");
+        let (caps, _) = scene.render(&mut gpu, Environment::default(), Effects { particles: &[Particle { capsule: true, ..seg }], materials: &materials, decals: &[] }, false, "capsule_on");
+        let lit = |img: &[u8], p: [f32; 3]| sum(scene.px(img, p)) - sum(scene.px(&base, p));
+        // 1.4 m along: inside the capsule's body (1.5 m), 0.82 of the way out of the lens.
+        let along = [mid[0] + 1.4, mid[1], mid[2]];
+        let past = [mid[0] + 1.85, mid[1], mid[2]];
+        assert!(lit(&caps, mid) > 300 && lit(&lens, mid) > 300, "{test}: both light their middle: {} {}", lit(&caps, mid), lit(&lens, mid));
+        assert!(lit(&caps, along) * 10 >= lit(&caps, mid) * 9, "{test}: a capsule's body is even: {} vs {}", lit(&caps, along), lit(&caps, mid));
+        assert!(lit(&lens, along) * 2 < lit(&caps, along), "{test}: a stretched dot fades towards its ends: {} vs {}", lit(&lens, along), lit(&caps, along));
+        assert!(lit(&caps, past).abs() <= 3, "{test}: nothing past the round end: {}", lit(&caps, past));
+        assert!(validation_errors(test, gpu).is_empty(), "{test}: validation errors");
+    });
+}
+
 #[test]
 fn decals_paint_the_surface_in_their_box_only() {
     every_adapter("decals", |test, adapter| {

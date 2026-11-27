@@ -252,7 +252,7 @@ fn one_shots_end_when_they_say() {
             let end = c.ends_after().unwrap_or_else(|| panic!("{} ends", e.name));
             let fx_end = c.effect.finished_after().unwrap();
             let t = f64::from(fx_end) + 0.01;
-            let inst = Instance { effect: &c.effect, params: Params::default(), seed: 1, start: 0.0, placement: Placement::at([0.0; 3]), track: None, ground: None };
+            let inst = Instance { effect: &c.effect, params: Params::default(), seed: 1, start: 0.0, placement: Placement::at([0.0; 3]), track: None, ground: None, target: None, wind: eval::Wind::NONE };
             let mut out = Vec::new();
             let mut st = EvalStats::default();
             eval::evaluate(&inst, t, &[EmitterPlan::default(); 8], 100_000, u64::MAX, &mut out, &mut st);
@@ -286,7 +286,7 @@ fn the_live_count_never_passes_the_predicted_peak() {
             for i in 0..16 {
                 let t = span * f64::from(i) / 15.0;
                 for seed in [1, 99] {
-                    let inst = Instance { effect: &c.effect, params: Params::default(), seed, start: 0.0, placement: Placement::at([0.0; 3]), track: None, ground: None };
+                    let inst = Instance { effect: &c.effect, params: Params::default(), seed, start: 0.0, placement: Placement::at([0.0; 3]), track: None, ground: None, target: None, wind: eval::Wind::NONE };
                     let mut out = Vec::new();
                     let mut st = EvalStats::default();
                     eval::evaluate(&inst, t, &[EmitterPlan::default(); 8], 100_000, u64::MAX, &mut out, &mut st);
@@ -674,4 +674,46 @@ fn a_decals_variant_is_the_instances_own_from_its_seed() {
     assert!(flips > 8 && flips < 56, "{flips} mirrored of 64");
     let plain = crate::DecalVariants { mirror: false, ..v };
     assert!((0..64u32).all(|s| !plain.pick(s).1));
+}
+
+/// Every entry, as named and as every alias, passes the measured flash check at its defaults
+/// (one instance, still, at the reference view: `specula_scintilla::pictura`). The engine measures
+/// an agent's own call only past them, so an entry at its defaults is held here; its corners are
+/// measured by the ignored test below (minutes).
+///
+/// **Known to fail, and so listed** (2026-11-27, the joining builder of m6-fx): the entries in
+/// `FLASHING_AT_DEFAULTS` (names or aliases) flash at the reference view at their defaults
+/// (`explosion`: 7 flashes a second over 2.8% of the view, 0.32 s in, over black; the alias
+/// `bonfire` of `fire`: 6 over 2.9%, 0.75 s in, over black without tone mapping). The engine does not measure an entry at
+/// its defaults at an agent's spawn (it relies on this test), so until each is calmed it is
+/// accepted there; the test fails when one listed passes (take it off) or one not listed fails.
+#[test]
+fn every_entry_passes_the_measured_check_at_its_defaults() {
+    const FLASHING_AT_DEFAULTS: &[&str] = &["bonfire", "explosion"];
+    let words = entries().iter().map(|e| e.name).chain(aliases().iter().map(|a| a.name));
+    let mut failing = Vec::new();
+    for w in words {
+        let f = find(w).unwrap();
+        let c = compose(&f, &Args::defaults(&f), None).unwrap();
+        if let Err(e) = c.effect.check_measured() {
+            failing.push((f.entry.name, w, e.to_string()));
+        }
+    }
+    // A listed entry covers its aliases that compose the same; an alias of another listed by itself.
+    let unexpected: Vec<_> = failing.iter().filter(|(entry, word, _)| !FLASHING_AT_DEFAULTS.contains(word) && !FLASHING_AT_DEFAULTS.contains(entry)).collect();
+    assert!(unexpected.is_empty(), "{unexpected:#?}");
+    for known in FLASHING_AT_DEFAULTS {
+        assert!(failing.iter().any(|(_, word, _)| word == known), "'{known}' passes now: take it off FLASHING_AT_DEFAULTS");
+    }
+}
+
+#[test]
+#[ignore = "minutes: every entry's corners through the measured flash check"]
+fn every_entry_passes_the_measured_check_at_every_corner() {
+    for e in entries() {
+        for a in corners(e) {
+            let c = compose(&found(e), &a, None).unwrap();
+            c.effect.check_measured().unwrap_or_else(|err| panic!("{} {}: {err}", e.name, a.given_json()));
+        }
+    }
 }

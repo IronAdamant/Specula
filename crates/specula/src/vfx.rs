@@ -54,7 +54,7 @@ pub fn error_text(e: &VfxError) -> String {
     s
 }
 
-/// `vfx`: an effect name, `{effect, params?, start?}`, or `false` to remove it.
+/// `vfx`: an effect name, `{effect, params?, start?, to?, to_entity?}`, or `false` to remove it.
 pub fn vfx_arg(args: &Json) -> Result<Option<Option<VfxSpec>>, String> {
     match args.get("vfx") {
         None | Some(Json::Null) => Ok(None),
@@ -244,6 +244,25 @@ pub enum Wanted {
     Compose { epoch: u64, slot: u64, name: String, args: Option<Json>, effects: Arc<crate::effectus::Effects> },
 }
 
+/// Whether an instance whose bounds are not known yet (its composition is not back) may be in
+/// `view`: within [`CAPTURE_REACH_M`] (times its scale) of the view's frustum, from the entity and,
+/// for beams, from their target.
+fn near_view(world: &World, e: &Entity, spec: &VfxSpec, view: &View) -> bool {
+    let p = e.world_position();
+    let r = CAPTURE_REACH_M * Placement::from_model(&e.model().to_cols_array()).scale.max(1.0);
+    let (mut lo, mut hi) = (p, p);
+    if let Aim::At(t) = aim(world, e, spec) {
+        let t = Vec3::new(t[0], t[1], t[2]);
+        (lo, hi) = (lo.min(t), hi.max(t));
+    }
+    let pad = Vec3::new(r, r, r);
+    view.sees(lo - pad, hi + pad)
+}
+
+/// How far from a capture's view an instance whose composition is not back is still waited for
+/// (metres, times the entity's scale): farther ones are not drawn and not waited for.
+pub const CAPTURE_REACH_M: f32 = 50.0;
+
 /// Compositions the library has on the workers at once (an answer from before the project's
 /// effects changed counts until it is back): the rest wait, oldest first, so a flood of
 /// distinct compositions never floods the workers' queue.
@@ -306,6 +325,8 @@ pub struct Library {
     /// What this engine's tool handler reads on its callers' threads (one per engine).
     pub published: Arc<crate::effectus::Published>,
     published_at: Option<(usize, u64)>,
+    /// The world's exposure as last published (the measured check, on callers' threads, draws at it).
+    published_exposure: Option<u32>,
 }
 
 /// The effect a world entity holds, or why it holds none.
@@ -381,6 +402,11 @@ impl Library {
             }
         }
         self.publish();
+        let exposure = world.env().light.exposure;
+        if self.published_exposure != Some(exposure.to_bits()) {
+            self.published_exposure = Some(exposure.to_bits());
+            self.published.set_exposure(exposure);
+        }
         self.sync(world);
     }
 
@@ -626,6 +652,22 @@ impl Library {
     /// Compositions asked for and not back yet (a capture waits for them).
     pub fn composing(&self) -> usize {
         self.slots.values().filter(|c| c.result.is_none()).count()
+    }
+
+    /// Instances near one of `views` whose composition is not back yet (on a worker, or waiting
+    /// its turn): what a capture of those views waits for, and nothing else (review 2 of the
+    /// particle lane, finding 9: a capture of empty space waited 11.4 s for effects 4 km away).
+    /// "Near": within [`CAPTURE_REACH_M`] (times the entity's scale) of the view's frustum, from
+    /// the entity and, for beams, from their target (a composition's own bounds are not known
+    /// until it is back). A walk of the world's effect entities, with no allocation.
+    pub fn composing_near(&self, world: &World, views: &[View]) -> usize {
+        world
+            .fx_entities()
+            .filter(|e| {
+                let Some(spec) = &e.vfx else { return false };
+                self.played(e.id, spec) == Err(NotDrawn::Composing) && views.iter().any(|v| near_view(world, e, spec, v))
+            })
+            .count()
     }
 
     /// Jobs on the workers now (at most [`MAX_IN_FLIGHT`]).
@@ -968,11 +1010,17 @@ pub fn write_rules(world: &World, changes: &[crate::world::Change]) -> Result<()
                     return Err(crate::effectus_compose::photosensitive(&spec.effect, hz).with("path", path.clone()));
                 }
             }
+            if let Some(id) = spec.to_entity {
+                target_rule(world, path, &after.name, after.transient, id)?;
+            }
         }
         // A library effect gained or changed: every instance already playing it with params.
         let library_effect = under_library(path) && after.tags.contains(EFFECT_TAG) && root.is_some() && after.parent == root;
         if library_effect && before.is_none_or(|b| b.props.get(EFFECT_PROP) != after.props.get(EFFECT_PROP) || b.name != after.name) {
             let Ok(effect) = effect_of(after) else { continue };
+            // At its default params the analytic rule held it when it was parsed (`effect_of`);
+            // the measured check is an author's tool, run on the caller's thread by vfx_set before
+            // the write is handed over, never here (the lead, 2026-11-25).
             let mut playing: Vec<String> = Vec::new();
             for x in world.fx_entities() {
                 let Some(v) = x.vfx.as_ref().filter(|v| v.effect == after.name && v.args.is_none()) else { continue };
@@ -994,6 +1042,61 @@ pub fn write_rules(world: &World, changes: &[crate::world::Change]) -> Result<()
         }
     }
     Ok(())
+}
+
+/// The target rule of [`write_rules`]: an instance's `vfx.to_entity` must name an entity the
+/// world has once the write is done (an id nobody holds yet would be taken by whatever is
+/// spawned under it next), and an instance saved with the world (not transient) must not aim at
+/// a transient entity: those are never saved, and their ids name other entities after a load.
+fn target_rule(world: &World, path: &str, name: &str, transient: bool, id: u64) -> Result<(), crate::world::WorldError> {
+    use crate::world::WorldError;
+    match world.get(id) {
+        None => Err(WorldError::new("not_found", format!("'vfx.to_entity': there is no entity {id} for '{name}''s beams to aim at (world_find gives ids; 'to' takes a point)"))
+            .with("path", path.to_owned())
+            .with("field", "vfx.to_entity")
+            .with("id", id)),
+        Some(t) if t.transient && !transient => Err(WorldError::new(
+            "transient_target",
+            format!("'vfx.to_entity': entity {id} is transient (a game's presentation, never saved, and its id names another entity after a load), so '{name}', which is saved, can't aim at it; aim from a transient entity, or at a point with 'to'"),
+        )
+        .with("path", path.to_owned())
+        .with("field", "vfx.to_entity")
+        .with("id", id)),
+        Some(_) => Ok(()),
+    }
+}
+
+/// Where an instance's beams go this frame ([`aim`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Aim {
+    /// No target: beams run their `length` along their direction.
+    Free,
+    /// A point in the world: `vfx.to`, or where `vfx.to_entity` is now.
+    At([f32; 3]),
+    /// `vfx.to_entity` names no entity in this world (deleted, or not in the world loaded), or a
+    /// transient one while the instance is saved with the world (after a load its id names
+    /// another): the instance's beams are dropped, its other emitters play on.
+    Lost(u64),
+}
+
+/// Where `holder`'s instance aims its beams. A target is held as the entity's id, as parents and
+/// joints are: ids are kept by a save and a load (and so by a world replaced wholesale with a
+/// saved one) and never handed out again in a world, and an undone delete brings the same id
+/// back, so the beam finds its target again. Transient ids restart with each world, hence
+/// [`Aim::Lost`] for a saved instance aiming at one.
+pub fn aim(world: &World, holder: &crate::world::Entity, spec: &VfxSpec) -> Aim {
+    match (spec.to, spec.to_entity) {
+        (Some(to), _) => Aim::At(to),
+        (None, Some(id)) => match world.get(id) {
+            Some(t) if t.transient && !holder.transient => Aim::Lost(id),
+            Some(t) => {
+                let p = t.world_position();
+                Aim::At([p.x, p.y, p.z])
+            }
+            None => Aim::Lost(id),
+        },
+        (None, None) => Aim::Free,
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1554,7 +1657,7 @@ fn read_png(key: &str, file: &Path) -> (Option<SystemTime>, Result<specula_core:
     (file_stamp(file), decode_png(key, file))
 }
 
-fn decode_png(key: &str, file: &Path) -> Result<specula_core::png::Image, String> {
+pub(crate) fn decode_png(key: &str, file: &Path) -> Result<specula_core::png::Image, String> {
     let bytes = std::fs::read(file).map_err(|e| format!("texture {key}: {e}"))?;
     if bytes.len() < 24 || bytes[..8] != *b"\x89PNG\r\n\x1a\n" {
         return Err(format!("texture {key}: not a PNG"));
@@ -1616,6 +1719,18 @@ impl View {
                 let half = (self.fov_y_deg.to_radians() * 0.5).tan().max(1e-3);
                 self.height as f32 * 0.5 / (half * distance.max(0.05))
             }
+        }
+    }
+
+    /// The distance an effect's LOD is measured at. Under a perspective view it is the distance
+    /// from the eye; under an orthographic one (a 2D game's view) the eye's distance changes
+    /// nothing on screen (`view_2d` puts the eye 100 m back, past every default `lod.end`, and
+    /// every effect drew a quarter of its particles), so it is the distance at which a
+    /// perspective view of the same `fov_y_deg` draws a metre as large as this view does.
+    pub fn lod_distance(&self, distance: f32) -> f32 {
+        match self.ortho {
+            Some(h) => h.max(1e-3) * 0.5 / (self.fov_y_deg.to_radians() * 0.5).tan().max(1e-3),
+            None => distance,
         }
     }
 
@@ -1834,6 +1949,10 @@ struct Pending {
     distance: f32,
     /// First candidate (emitter) of this instance in the frame's candidate list.
     first: usize,
+    /// Where its beams go (`vfx.to`, or `vfx.to_entity`'s position now).
+    target: Option<[f32; 3]>,
+    /// It has beams: its particles cover their stretch too (see [`quad_px`]).
+    long: bool,
 }
 
 /// Reused per-frame scratch.
@@ -1850,6 +1969,8 @@ struct Scratch {
     /// Each shown instance's particles in `cpu`, and its distance.
     ranges: Vec<(usize, usize)>,
     pending_distance: Vec<f32>,
+    /// Each shown instance has beams (see [`quad_px`]).
+    pending_long: Vec<bool>,
     /// `(hash, pixels)` of every evaluated particle when the fill cap cuts after evaluation, the
     /// order to consider them in, and which are kept.
     fill_order: Vec<(u32, f32)>,
@@ -1885,7 +2006,11 @@ impl Vfx {
         Vfx {
             enabled: true,
             budget: Budget::defaults("integrated"),
-            library: Library::default(),
+            library: {
+                let l = Library::default();
+                l.published.set_assets(assets);
+                l
+            },
             textures: Textures::new(assets),
             tracks: BTreeMap::new(),
             ticks: 0,
@@ -2127,6 +2252,9 @@ impl Vfx {
 
     #[allow(clippy::too_many_arguments)]
     fn build_particles(&mut self, gpu: &mut Gpu, world: &World, ground: Option<&crate::anim::GroundGrid>, view: &View, t: f64, include_ui: bool, report: &mut Report) {
+        // The wind as the world recorded its changes (saved and hashed with it): a function of
+        // the world and the time alone, whatever frames this engine drew before.
+        let wind = world.env().effects_wind();
         let s = &mut self.scratch;
         s.pending.clear();
         s.cands.clear();
@@ -2139,6 +2267,11 @@ impl Vfx {
             // not drawn, counted and the frame says why (a capture that gave up waiting says so).
             let effect = match self.library.played(e.id, spec) {
                 Ok(effect) => effect,
+                // One nowhere near the view is as good as culled (a capture never waits for it).
+                Err(_) if !near_view(world, e, spec, view) => {
+                    report.culled += 1;
+                    continue;
+                }
                 Err(why) => {
                     report.not_drawn += 1;
                     report.composing += u32::from(why == NotDrawn::Composing);
@@ -2186,7 +2319,18 @@ impl Vfx {
             }
             let placement = Placement::from_model(&e.model().to_cols_array());
             let track = if effect.world_space() { self.tracks.get(&e.id).map(|t| &t.0) } else { None };
-            let inst = Instance { effect, params: spec.params, seed: eval::seed_of(e.id, start, seed), start, placement, track, ground: None };
+            let (target, lost) = match aim(world, e, spec) {
+                Aim::Free => (None, false),
+                Aim::At(p) => (Some(p), false),
+                Aim::Lost(id) => {
+                    report.problem(|m| {
+                        use std::fmt::Write;
+                        let _ = write!(m, "entity {} '{}': its 'vfx.to_entity' {id} is not in this world (deleted, or transient and not saved with it); its beams are not drawn", e.id, e.name);
+                    });
+                    (None, true)
+                }
+            };
+            let inst = Instance { effect, params: spec.params, seed: eval::seed_of(e.id, start, seed), start, placement, track, ground: None, target, wind };
             let (lo, hi) = eval::bounds(&inst, t);
             let (lo, hi) = (Vec3::new(lo[0], lo[1], lo[2]), Vec3::new(hi[0], hi[1], hi[2]));
             if !view.sees(lo, hi) {
@@ -2208,19 +2352,34 @@ impl Vfx {
                 // Pixels one particle covers: the mean of size² × alpha (a spiking size curve
                 // counts by its square), and what it costs to evaluate.
                 let px_m = spec.params.size * placement.scale * px;
+                // A beam's segments: as long as its path to the target, cut in its segments.
+                let area = match (&m.beam, target) {
+                    (Some(b), Some(_)) => {
+                        let (a, z) = eval::beam_ends(&inst, m, b);
+                        let len = ((z[0] - a[0]) * (z[0] - a[0]) + (z[1] - a[1]) * (z[1] - a[1]) + (z[2] - a[2]) * (z[2] - a[2])).sqrt();
+                        m.mean_area_at(len / (spec.params.size * placement.scale).max(1e-6))
+                    }
+                    _ => m.mean_area(),
+                };
+                // A beam whose target is lost is dropped (it neither swings to its free length nor
+                // takes a share of the budget).
+                let dropped = lost && m.beam.is_some();
                 s.cands.push(Candidate {
                     priority: m.priority,
                     distance,
                     key: e.id << 3 | k as u64,
                     // The emitter that only keeps an effect's time with its gore left out is
-                    // never evaluated (specula_effectus::GORE_KEEPER).
-                    expected: if unseen(m) { 0.0 } else { s.expected[k] },
-                    px_per_particle: m.mean_area() * px_m * px_m,
+                    // never evaluated (specula_effectus::GORE_KEEPER); a beam whose target is lost
+                    // is dropped.
+                    expected: if unseen(m) || dropped { 0.0 } else { s.expected[k] },
+                    // A flat particle covers its footprint, never more than the view.
+                    px_per_particle: if m.facing == specula_scintilla::effect::Facing::Camera { area * px_m * px_m } else { (area * px_m * px_m).min((view.width * view.height) as f32) },
                     work: eval::work_per_particle(m),
-                    lod_keep: lod_keep(distance, &m.lod),
+                    lod_keep: if dropped { 0.0 } else { lod_keep(view.lod_distance(distance), &m.lod) },
                 });
             }
-            s.pending.push(Pending { entity: e.id, effect: Arc::clone(effect), params: spec.params, start, seed: inst.seed, placement, distance, first });
+            let long = effect.emitters.iter().any(|m| m.beam.is_some());
+            s.pending.push(Pending { entity: e.id, effect: Arc::clone(effect), params: spec.params, start, seed: inst.seed, placement, distance, first, target, long });
         }
         // The emitter cap: the nearest instances keep theirs.
         let max_emitters = self.budget.max_emitters as usize;
@@ -2258,6 +2417,7 @@ impl Vfx {
         let max_work = (2.0 * f64::from(self.budget.max_work)).max(1.0e4) as u64;
         s.ranges.clear();
         s.pending_distance.clear();
+        s.pending_long.clear();
         for p in &s.pending {
             if report.stats.work >= max_work {
                 report.problem(|m| {
@@ -2285,12 +2445,12 @@ impl Vfx {
                     }
                 };
                 let grid = m.flipbook.map_or_else(|| natural_grid(&m.texture), |f| [f.cols, f.rows]);
-                let key = (texture, grid, m.soft.to_bits(), m.lit);
+                let key = (texture, grid, m.soft_edge().to_bits(), m.lit);
                 let material = match s.material_keys.iter().position(|k| *k == key) {
                     Some(i) => i,
                     None if s.material_keys.len() < specula_gpu::MAX_PARTICLE_MATERIALS => {
                         s.material_keys.push(key);
-                        self.frame.materials.push(specula_gpu::ParticleMaterial { texture, grid, soft: m.soft, lit: m.lit });
+                        self.frame.materials.push(specula_gpu::ParticleMaterial { texture, grid, soft: m.soft_edge(), lit: m.lit });
                         s.material_keys.len() - 1
                     }
                     None => {
@@ -2309,6 +2469,8 @@ impl Vfx {
                 placement: p.placement,
                 track,
                 ground: ground.as_ref().map(|g| g as &dyn eval::Ground),
+                target: p.target,
+                wind,
             };
             let before = s.cpu.len();
             let mut st = EvalStats::default();
@@ -2329,10 +2491,11 @@ impl Vfx {
             add_stats(&mut report.stats, &st);
             let drawn = &s.cpu[before..];
             let ppm = view.px_per_m(p.distance);
-            let fill_px: f32 = drawn.iter().map(|q| (q.size * ppm) * (q.size * ppm) * q.color[3]).sum();
+            let fill_px: f32 = drawn.iter().map(|q| quad_px(q, ppm, p.long, view)).sum();
             report.shown.push(Shown { entity: p.entity, drawn: st.drawn, live: st.live, bounds, fill_px });
             s.ranges.push((before, s.cpu.len()));
             s.pending_distance.push(p.distance);
+            s.pending_long.push(p.long);
         }
         // The fill cap again, on what was actually evaluated (an estimate can't see a size curve
         // spiking in a burst): past it, particles are kept in the order of a stable hash of
@@ -2343,9 +2506,10 @@ impl Vfx {
             s.fill_order.clear();
             for (i, &(a, b)) in s.ranges.iter().enumerate() {
                 let ppm = view.px_per_m(s.pending_distance[i]);
+                let long = s.pending_long[i];
                 for j in a..b {
                     let q = &s.cpu[j];
-                    let px = (q.size * ppm) * (q.size * ppm) * q.color[3];
+                    let px = quad_px(q, ppm, long, view);
                     s.fill_order.push((specula_scintilla::noise::hash3(q.id, 0xF111, 0), px));
                 }
             }
@@ -2410,6 +2574,8 @@ impl Vfx {
                 additive: q.additive,
                 material: q.material,
                 frame: q.frame,
+                facing: q.facing,
+                capsule: q.capsule,
             });
         }
     }
@@ -2544,10 +2710,10 @@ impl Vfx {
                 continue;
             };
             let grid = m.flipbook.map_or_else(|| natural_grid(&m.texture), |f| [f.cols, f.rows]);
-            let key = (Some(texture), grid, m.soft.to_bits(), m.lit);
+            let key = (Some(texture), grid, m.soft_edge().to_bits(), m.lit);
             let material = s.material_keys.iter().position(|k| *k == key).unwrap_or_else(|| {
                 s.material_keys.push(key);
-                out.materials.push(specula_gpu::ParticleMaterial { texture: Some(texture), grid, soft: m.soft, lit: m.lit });
+                out.materials.push(specula_gpu::ParticleMaterial { texture: Some(texture), grid, soft: m.soft_edge(), lit: m.lit });
                 s.material_keys.len() - 1
             });
             s.plans.push(EmitterPlan { keep, size_boost: 1.0, material: material as u16 });
@@ -2562,13 +2728,14 @@ impl Vfx {
             facts.problems.push(format!("evaluation stopped after {max_work} work units (twice [vfx] max_work)"));
         }
         s.keys.clear();
+        let long = inst.effect.emitters.iter().any(|m| m.beam.is_some());
         for (i, q) in s.cpu.iter().enumerate() {
             let p = Vec3::new(q.position[0], q.position[1], q.position[2]);
             let (a, b) = particle_box(q);
             facts.bounds = Some(facts.bounds.map_or((a, b), |(lo, hi)| (lo.min(a), hi.max(b))));
             let d = (p - view.eye).dot(view.forward);
             let ppm = view.px_per_m(d.max(0.05));
-            facts.fill_px += (q.size * ppm) * (q.size * ppm) * q.color[3];
+            facts.fill_px += quad_px(q, ppm, long, view);
             s.keys.push(u64::from(!order_bits(d)) << 32 | i as u64);
         }
         s.keys.sort_unstable();
@@ -2583,6 +2750,8 @@ impl Vfx {
                 additive: q.additive,
                 material: q.material,
                 frame: q.frame,
+                facing: q.facing,
+                capsule: q.capsule,
             });
         }
         facts
@@ -2599,6 +2768,35 @@ pub fn composite_decal_model(model: &Mat4, size: [f32; 3]) -> Mat4 {
     let f = model.transform_point(Vec3::new(0.0, 0.0, 1.0)) - p;
     let yaw = if f.x * f.x + f.z * f.z > 1e-12 { f.x.atan2(f.z) } else { 0.0 };
     Mat4::from_trs(p, specula_core::math::Quat::from_axis_angle(Vec3::new(0.0, 1.0, 0.0), yaw), Vec3::new(size[0] * k, size[1] * k, size[2] * k))
+}
+
+/// The pixels × alpha a particle covers at `ppm` pixels a metre: its square, or for an instance
+/// with beams (`long`) its quad lengthened by its stretch (a beam's segment). Other effects keep
+/// the square, so their fill and thinning are what they were. A flat particle (facing up, or the
+/// plane variant's) covers its projected footprint: its square seen at its own distance and
+/// slant, at most the whole view (review 1, finding 6: a ring 30 m across on the ground was
+/// priced as a square facing the camera and dropped whole as the player reached it).
+fn quad_px(q: &eval::Particle, ppm: f32, long: bool, view: &View) -> f32 {
+    if q.facing != [0.0; 3] {
+        let p = Vec3::new(q.position[0], q.position[1], q.position[2]);
+        let n = Vec3::new(q.facing[0], q.facing[1], q.facing[2]);
+        let to_eye = match view.ortho {
+            Some(_) => -view.forward,
+            None => view.eye - p,
+        };
+        let d = to_eye.length().max(1e-3);
+        let slant = (n.dot(to_eye) / (d * n.length().max(1e-6))).abs();
+        let along = (p - view.eye).dot(view.forward).max(0.05);
+        let k = view.px_per_m(along);
+        return (q.size * k * q.size * k * slant).min((view.width * view.height) as f32) * q.color[3];
+    }
+    let side = q.size * ppm;
+    if long {
+        let l = (q.stretch[0] * q.stretch[0] + q.stretch[1] * q.stretch[1] + q.stretch[2] * q.stretch[2]).sqrt();
+        side * (q.size + l) * ppm * q.color[3]
+    } else {
+        side * side * q.color[3]
+    }
 }
 
 /// The box a particle's quad can cover: a rotated square (half diagonal) and its stretch.
@@ -2754,6 +2952,115 @@ mod tests {
         assert_eq!(json.get("decal").and_then(|d| d.get("texture")).and_then(Json::as_str), Some("scorch"));
     }
 
+    /// A world with effects as an earlier engine saved it, before effects had targets: loaded, it
+    /// hashes exactly as it did then, and saved again it writes no field it didn't have.
+    #[test]
+    fn a_saved_world_with_effects_hashes_as_before() {
+        let files: &[(&str, &str)] = &[("world.json", include_str!("vfx_fixture/world.json"))];
+        let read = |name: &str| files.iter().find(|(n, _)| *n == name).map(|(_, t)| t.replace("\r\n", "\n")).ok_or_else(|| crate::persist::PersistError::new("missing", name.to_owned()));
+        let (w, _) = crate::persist::load_with(read).unwrap();
+        assert_eq!(w.fx_entities().count(), 5);
+        assert_eq!(w.state_hash(), GOLDEN_SAVED_WORLD, "a world saved before targets hashes as it did");
+        for (name, text) in crate::persist::render(&w) {
+            let old = files.iter().find(|(n, _)| *n == name).map(|(_, t)| t.replace("\r\n", "\n"));
+            if let Some(old) = old {
+                assert_eq!(text, old, "{name} saves as it did");
+            }
+        }
+    }
+
+    const GOLDEN_SAVED_WORLD: u64 = 6_963_218_272_581_107_155;
+
+    fn cube_at(x: f32) -> SpawnSpec {
+        let mut s = SpawnSpec::new(Shape::Cube);
+        s.position = Vec3::new(x, 1.0, 0.0);
+        s
+    }
+
+    fn aimed(w: &World, id: u64) -> Aim {
+        let e = w.get(id).unwrap();
+        aim(w, e, e.vfx.as_ref().unwrap())
+    }
+
+    /// The effect rules on each step, as the write policy runs them.
+    fn rules(w: &World, c: &crate::world::Change) -> Result<(), crate::world::WorldError> {
+        write_rules(w, std::slice::from_ref(c))
+    }
+
+    /// A beam aimed at an entity holds its id, as parents and joints do: it follows the entity,
+    /// still ends on it after a save and a load (the world a wholesale replacement loads), is
+    /// dropped while the entity is deleted (no other entity ever takes the id) and finds it
+    /// again when the delete is undone.
+    #[test]
+    fn a_beam_keeps_its_target_through_a_load_a_delete_and_an_undo() {
+        use crate::journal::{commit, Journal, Kind, UndoRequest};
+        let mut w = World::default();
+        w.set_recording(crate::world::Recording::Full);
+        let mut j = Journal::default();
+        let target = commit(&mut w, &mut j, 0, "ann", Kind::Spawn, Some(&mut rules), |w| w.spawn(cube_at(5.0), "ann").map(|e| e.id)).unwrap().0;
+        let mut s = SpawnSpec::new(Shape::Group);
+        s.vfx = Some(VfxSpec { to_entity: Some(target), ..VfxSpec::new("fire") });
+        let holder = commit(&mut w, &mut j, 0, "ann", Kind::Spawn, Some(&mut rules), |w| w.spawn(s, "ann").map(|e| e.id)).unwrap().0;
+        assert_eq!(aimed(&w, holder), Aim::At([5.0, 1.0, 0.0]));
+        commit(&mut w, &mut j, 0, "ann", Kind::Set, Some(&mut rules), |w| w.update(&EntityKey::Id(target), UpdateSpec { position: Some(Vec3::new(2.0, 3.0, -1.0)), ..Default::default() }, "ann").map(|_| ())).unwrap();
+        assert_eq!(aimed(&w, holder), Aim::At([2.0, 3.0, -1.0]), "it follows its target");
+        // Saved and loaded (what world_load and save_read replace the live world with).
+        let files = crate::persist::render(&w);
+        let read = |f: &str| files.iter().find(|(n, _)| n == f).map(|(_, t)| t.clone()).ok_or_else(|| crate::persist::PersistError::new("not_found", f));
+        let (back, _) = crate::persist::load_with(read).unwrap();
+        assert_eq!(back.get(holder).unwrap().vfx.as_ref().unwrap().to_entity, Some(target));
+        assert_eq!(aimed(&back, holder), Aim::At([2.0, 3.0, -1.0]), "a load keeps ids");
+        assert_eq!(back.state_hash(), w.state_hash());
+        // Deleted: dropped, and the id is never handed out again.
+        commit(&mut w, &mut j, 0, "ann", Kind::Delete, Some(&mut rules), |w| w.delete(&EntityKey::Id(target), None).map(|_| ())).unwrap();
+        assert_eq!(aimed(&w, holder), Aim::Lost(target));
+        let other = commit(&mut w, &mut j, 0, "ann", Kind::Spawn, Some(&mut rules), |w| w.spawn(cube_at(9.0), "ann").map(|e| e.id)).unwrap().0;
+        assert_ne!(other, target);
+        assert_eq!(aimed(&w, holder), Aim::Lost(target), "a later entity never takes the target's place");
+        // Both undone: the target is back under its id, and the beam ends on it again.
+        j.undo(&mut w, 0, "ann", &UndoRequest { ids: None, count: 2, force: false }, None).unwrap();
+        assert_eq!(aimed(&w, holder), Aim::At([2.0, 3.0, -1.0]), "an undone delete brings the target back");
+    }
+
+    /// The effect rules refuse a target that isn't there (an id the next spawn would take), and a
+    /// saved instance aiming at a transient entity (its id names another after a load); at
+    /// evaluation, an instance that got there another way (an exempt writer) is dropped.
+    #[test]
+    fn a_target_must_be_there_and_saved_like_its_beam() {
+        let mut w = World::default();
+        w.set_recording(crate::world::Recording::Full);
+        let saved = w.spawn(cube_at(1.0), "t").unwrap().id;
+        let mut t = cube_at(2.0);
+        t.transient = true;
+        let shown = w.spawn(t, "game").unwrap().id;
+        let _ = w.take_changes();
+        let aim_at = |w: &mut World, to: u64, transient: bool| {
+            let mut s = SpawnSpec::new(Shape::Group);
+            s.transient = transient;
+            s.vfx = Some(VfxSpec { to_entity: Some(to), ..VfxSpec::new("fire") });
+            let id = w.spawn(s, "t").unwrap().id;
+            let c = w.take_changes();
+            (id, write_rules(w, &c))
+        };
+        let (a, ok) = aim_at(&mut w, saved, false);
+        assert!(ok.is_ok() && aimed(&w, a) == Aim::At([1.0, 1.0, 0.0]));
+        let (b, err) = aim_at(&mut w, shown, false);
+        assert_eq!(err.unwrap_err().code, "transient_target");
+        assert_eq!(aimed(&w, b), Aim::Lost(shown), "a saved beam at a transient entity isn't drawn");
+        let (c, ok) = aim_at(&mut w, shown, true);
+        assert!(ok.is_ok() && aimed(&w, c) == Aim::At([2.0, 1.0, 0.0]), "a transient beam may aim at one");
+        let (d, err) = aim_at(&mut w, 999, false);
+        assert_eq!(err.unwrap_err().code, "not_found");
+        assert_eq!(aimed(&w, d), Aim::Lost(999));
+        // A point needs no entity.
+        let mut s = SpawnSpec::new(Shape::Group);
+        s.vfx = Some(VfxSpec { to: Some([0.0, 4.0, 0.0]), ..VfxSpec::new("fire") });
+        let e = w.spawn(s, "t").unwrap().id;
+        let c = w.take_changes();
+        assert!(write_rules(&w, &c).is_ok());
+        assert_eq!(aimed(&w, e), Aim::At([0.0, 4.0, 0.0]));
+    }
+
     #[test]
     fn views_project_and_cull() {
         let cam = crate::sight::Camera::new(Vec3::new(0.0, 2.0, 10.0), Vec3::ZERO, 50.0);
@@ -2763,6 +3070,77 @@ mod tests {
         let r = v.screen_rect(Vec3::new(-1.0, -1.0, -1.0), Vec3::ONE).unwrap();
         assert!(r[0] > 200 && r[0] + r[2] < 440, "{r:?}");
         assert!((v.px_per_m(10.0) - 360.0 * 0.5 / (25f32.to_radians().tan() * 10.0)).abs() < 1e-3);
+        assert_eq!(v.lod_distance(42.0), 42.0, "a perspective view's LOD is the eye's distance");
+    }
+
+    #[test]
+    fn flat_particles_cost_their_footprint() {
+        // Eye height, looking ahead and down a little, as a player does (review 1, finding 6).
+        let cam = crate::sight::Camera::new(Vec3::new(0.0, 1.7, 0.0), Vec3::new(0.0, 1.0, -10.0), 60.0);
+        let view = View::of(&cam, 1280, 720);
+        let screen = 1280.0 * 720.0;
+        let ring = |z: f32, y: f32| eval::Particle { position: [0.0, y, z], size: 30.0, color: [1.0, 1.0, 1.0, 0.5], facing: [0.0, 1.0, 0.0], ..eval::Particle::default() };
+        let px = |q: &eval::Particle| quad_px(q, view.px_per_m(-q.position[2]), false, &view);
+        // Near: a ring 30 m across, 6 m ahead on the ground, is at most the view (× its alpha),
+        // under the fill cap of 1.5 screens: drawn, not dropped whole.
+        let near = px(&ring(-6.0, 0.0));
+        assert!(near > 0.1 * screen && near <= 0.5 * screen + 1.0, "{near}");
+        // Far: smaller.
+        let far = px(&ring(-80.0, 0.0));
+        assert!(far > 0.0 && far < near, "{far} {near}");
+        // Edge-on (its plane through the eye): next to nothing.
+        let edge = px(&ring(-6.0, 1.7));
+        assert!(edge < 1.0, "{edge}");
+        // Facing the camera: the square, as before.
+        let q = eval::Particle { size: 0.5, color: [1.0; 4], ..eval::Particle::default() };
+        assert_eq!(quad_px(&q, 100.0, false, &view), 2500.0);
+    }
+
+    #[test]
+    fn an_orthographic_view_thins_by_its_scale_not_its_eye() {
+        let lod = specula_scintilla::effect::Lod::default();
+        // A 2D game's view: the eye 100 m back, past every default `lod.end`.
+        let near = View::of(&crate::sight::Camera::view_2d(0.0, 0.0, 5.0), 960, 540);
+        assert_eq!(lod_keep(near.lod_distance(100.0), &lod), 1.0, "a 5 m tall 2D view draws every particle");
+        // The LOD distance is where a perspective view of the same angle draws a metre as large.
+        let d = near.lod_distance(100.0);
+        let persp = View { ortho: None, ..near };
+        assert!((persp.px_per_m(d) - near.px_per_m(100.0)).abs() < 1e-2, "{} vs {}", persp.px_per_m(d), near.px_per_m(100.0));
+        // Zoomed far out, a 2D view thins as a far perspective view does.
+        let far = View::of(&crate::sight::Camera::view_2d(0.0, 0.0, 200.0), 960, 540);
+        assert_eq!(lod_keep(far.lod_distance(100.0), &lod), lod.min);
+    }
+
+    /// The wind effects drift by is the world's: each change recorded at the world time it took
+    /// effect and hashed with the world, the same for the same writes at the same times, whether
+    /// or not an engine drew a frame (review 2 of the particle lane, finding 7: two engines drew
+    /// the same smoke at the same time in different places, by the frames each had drawn).
+    #[test]
+    fn the_wind_effects_drift_by_is_the_worlds() {
+        let patch = |j: &str| crate::tools::parse_env(&Json::parse(j).unwrap()).unwrap();
+        let make = || {
+            let mut w = World::default();
+            w.set_clock_s(12.5);
+            w.set_env(&patch(r#"{"wind": {"direction": [1, 0, 0], "strength": 2}}"#)).unwrap();
+            w
+        };
+        let calm = World::default();
+        assert!(calm.env().wind_history.changes().is_empty(), "a world whose wind never changed has no history");
+        let (a, b) = (make(), make());
+        assert_eq!(a.state_hash(), b.state_hash());
+        assert_ne!(a.state_hash(), calm.state_hash(), "the history is hashed");
+        let wind = a.env().effects_wind();
+        assert_eq!(wind, b.env().effects_wind());
+        let d = crate::world::Env::default().light.wind;
+        assert_eq!(wind.drift(0.0, 12.0), eval::Wind::steady(d.direction, d.strength, d.gust).drift(0.0, 12.0), "the world's first wind before the change");
+        let after = wind.drift(12.5, 13.5);
+        assert!(after[0] > 1.5 && after[2].abs() < 1e-4, "{after:?}");
+        // A later change adds to it, from its own time.
+        let mut c = make();
+        c.set_clock_s(30.0);
+        c.set_env(&patch(r#"{"wind": {"strength": 0}}"#)).unwrap();
+        assert_eq!(c.env().wind_history.changes().iter().map(|x| x.0).collect::<Vec<_>>(), [f64::NEG_INFINITY, 12.5, 30.0]);
+        assert_eq!(c.env().effects_wind().drift(31.0, 40.0)[0], 0.0);
     }
 
     /// A world with one instance per name (compositions are made by the test: a worker does it
@@ -2907,7 +3285,7 @@ mod tests {
             assert!(effect.world_space(), "the trail keeps its particles where they were born");
             let track = vfx.track(ids[0]).expect("a track").clone();
             let e = w.get(ids[0]).unwrap();
-            let inst = Instance { effect: &effect, params: spec.params, seed: eval::seed_of(e.id, 0.0, vfx.library.seed_of(e.id, &spec)), start: spec.start.unwrap_or(0.0), placement: Placement::from_model(&e.model().to_cols_array()), track: Some(&track), ground: None };
+            let inst = Instance { effect: &effect, params: spec.params, seed: eval::seed_of(e.id, 0.0, vfx.library.seed_of(e.id, &spec)), start: spec.start.unwrap_or(0.0), placement: Placement::from_model(&e.model().to_cols_array()), track: Some(&track), ground: None, target: None, wind: eval::Wind::NONE };
             let plans: Vec<EmitterPlan> = effect.emitters.iter().map(|_| EmitterPlan { keep: 1.0, size_boost: 1.0, material: 0 }).collect();
             let mut out = Vec::new();
             let mut st = EvalStats::default();

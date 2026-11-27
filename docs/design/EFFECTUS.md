@@ -335,13 +335,24 @@ above, this one is what is built:
   call gets its refusal off the engine thread:** its connection thread composes and checks, before
   the call is handed over, what a spawn, a set, each op of a batch, a preview's and a check's
   subject play (`effectus_compose::on_caller`), up to 16 compositions (the dearest measured is
-  17 ms) and 64 flash checks a call; it refuses a composition that fails (`invalid_effect_args`)
-  or params that flash (`photosensitive`, with `flash_hz`, `limit_hz` and, in a batch, `op`). The
-  check it runs is one function, `effectus_compose::caller_flash_hz` (today the analytic rule; the
-  particle lane's measured check at the reference view goes there when the branches are joined).
-  Past the budget the rest are accepted unchecked and wait to be composed on a worker, as a
-  module's writes do, and the answer's `effect_note` says how many were checked and how many wait
-  (`effects_checked`, `effects_waiting`; always for a batch). **Nothing on the engine thread
+  17 ms), 64 flash checks and 110 million units of measuring a call; it refuses a composition
+  that fails (`invalid_effect_args`) or what flashes (`photosensitive`, with the figures, and in a
+  batch `op`). The check it runs is one function, `effectus_compose::caller_flash`: the analytic
+  rule (`flash_hz`, `limit_hz`), then the particle lane's measured check (docs/design/VFX.md, "The
+  measured check"), which covers **one instance, still, at the reference view (3 m), at the
+  world's exposure, with its asset textures' own pixels**, and says so in its answer (`measured`,
+  `exposure`, `area_pct`, `flashes`; `flash_unverified` with `estimate` and `max_work` past its
+  ceiling). It is an author's tool: **only the governor (stage 1c, not built yet) will be able to
+  say that nothing that flashes is shown.** An entry or a built-in at its default params is held
+  by the library's own tests over its arguments instead of being measured at each call
+  (`every_entry_passes_the_measured_check_at_its_defaults`; **one entry fails it today and is
+  listed there: `explosion`, 7 flashes a second over 2.8% of the view at its defaults, 0.32 s in,
+  over black, and `fire` as its alias `bonfire`, 6 over 2.9%: they must be calmed**, and until then an agent's spawn of one at its defaults is
+  accepted). Past the budget the rest are accepted
+  checked for names, units and ranges only and wait to be composed on a worker, as a module's
+  writes do, and the answer's `effect_note` says how many were checked, how many by the analytic
+  rule only and how many wait (`effects_checked`, `effects_unmeasured`, `effects_waiting`; always
+  for a batch). **Nothing on the engine thread
   composes:** one file composes (`effectus_compose.rs`: a worker's job, or the caller's thread),
   and `tests/engine_thread_guard.rs` refuses a composing call anywhere else.
 - **A composition is keyed by the name and its arguments without `seed` and `volume`**
@@ -1529,7 +1540,7 @@ z = 0 (blue), a flat blended sprite 2.5 × 3 m at z = 0 (red), the built-in `fir
 the cutout, at z = +0.5 in front of it, at z = −0.5 behind it at its edge, at z = 0 over the
 blended sprite, and `sparks` in the open; one `sight_frame` with `view_2d` (centre [2, 0],
 7 m high, 960 × 540). Seen in the frame (the lane's own reading; not yet checked by another
-model; the frame is kept outside the repository, `C:/lv/lanes/fx/probe/2d_probe.png`):
+model; the frame is kept outside the repository, with the lane's other probe pictures):
 
 - the fire coplanar with the cutout sprite is **faint and washed out**: its soft edge (0.12 m)
   fades it against the sprite's depth, as predicted. So the 2D variant sets `soft` to 0, or

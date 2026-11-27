@@ -927,7 +927,7 @@ impl Tools {
                 Some(CallerThread::LogicBuild | CallerThread::LogicReload | CallerThread::MergeSuggest | CallerThread::Scope) | None => parse(name, arguments),
             }
         };
-        let command = match parsed {
+        let mut command = match parsed {
             Ok(c) => c,
             Err(e) => {
                 self.evidence_refused(session, made);
@@ -936,7 +936,7 @@ impl Tools {
         };
         // What a component or a subject plays is composed and checked for flashing here, off
         // the engine thread (up to a budget a call: the rest wait for a worker).
-        let effect_note = match crate::effectus_compose::on_caller(&command, &self.effects) {
+        let effect_note = match crate::effectus_compose::on_caller(&mut command, &self.effects) {
             Ok(n) => n,
             Err(e) => {
                 self.evidence_refused(session, made);
@@ -1752,6 +1752,7 @@ pub(crate) fn parse_env(args: &Json) -> Result<EnvPatch, String> {
         ssao: effect_arg(args, "ssao", crate::effects::SsaoPatch::parse)?,
         wind: effect_arg(args, "wind", crate::effects::WindPatch::parse)?,
         physics: effect_arg(args, "physics", crate::physics::PhysicsPatch::parse)?,
+        wind_history: None,
     };
     world::check_env(&patch).map_err(value_error)?;
     Ok(patch)
@@ -2330,7 +2331,7 @@ pub(crate) fn definitions() -> Vec<ToolDef> {
             (
                 "vfx",
                 described(
-                    "A visual effect at the entity (cosmetic: never read by the simulation): an effect name (vfx_get lists built-ins and the world's own) or {effect, params? {rate, size, speed, alpha, intensity (x multipliers), tint (sRGB colour multiplied in; pale built-ins take a family colour), light (true/false), seed}, start (world time s or \"now\"; default now: one-shot bursts play then)}; false removes it. Particles are a function of world time, so captures repeat; vfx_preview films an effect, vfx_check checks its budget and readability",
+                    "A visual effect at the entity (cosmetic: never read by the simulation): an effect name (vfx_get lists built-ins and the world's own) or {effect, params? {rate, size, speed, alpha, intensity (x multipliers), tint (sRGB colour multiplied in; pale built-ins take a family colour), light (true/false), seed}, start (world time s or \"now\"; default now: one-shot bursts play then), to ([x,y,z]: where its beams end) or to_entity (an entity id: beams follow it, and are not drawn while it is gone)}; false removes it. Particles are a function of world time, so captures repeat; vfx_preview films an effect, vfx_check checks its budget and readability",
                 ),
             ),
             (

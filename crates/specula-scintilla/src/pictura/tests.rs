@@ -1,0 +1,283 @@
+use super::*;
+use specula_core::Json;
+
+fn effect(text: &str) -> Effect {
+    Effect::parse_unchecked(&Json::parse(text).unwrap()).unwrap()
+}
+
+/// The check as it draws and scores, under the ceiling it had until 2026-11-27 (300 million):
+/// what these tests hold is the drawing; the ceiling itself is held by
+/// `an_effect_over_the_ceiling_is_refused_with_its_estimate` (a beam of one stroke a second is
+/// estimated at about 60 million, over today's 55).
+fn check(text: &str) -> Measured {
+    measure_with(&effect(text), &Params::default(), &DRAWN)
+}
+
+const DRAWN: Options = Options { texel: TEXEL, fps: FPS, seeds: SEEDS, widen: true, stop_at_failure: true, max_work: 300_000_000 };
+
+/// One stroke a second, white, bright, additive: the review's beams (scin-review1.md).
+fn beam(jag: f32, branches: u32, reshape: f32, extra: &str) -> String {
+    format!(
+        r##"{{"bursts": [{{"count": 1, "cycles": 0, "interval": 1}}], "lifetime": 1, "size": 0.3, "color": "#ffffff", "emissive": 6, "texture": "soft", "blend": "additive"{extra},
+            "beam": {{"segments": 16, "jag": {jag}, "branches": {branches}, "branch_length": 1, "reshape": {reshape}}}}}"##
+    )
+}
+
+#[test]
+fn the_reviews_flashing_effects_are_refused() {
+    // 1: a straight beam whose eight branches jump at every reshape (the watch: 8 flashes over 35%).
+    let zap = format!(r#"{{"emitters": [{}]}}"#, beam(0.0, 8, 30.0, ""));
+    let m = check(&zap);
+    assert!(m.over && m.area >= crate::vigil::AREA, "zap: {m:?}");
+    let all = measure_with(&effect(&zap), &Params::default(), &Options { stop_at_failure: false, ..DRAWN });
+    assert!(all.area > 0.2, "zap, every frame: {all:?}");
+    // 2: two emitters on different paths, each at 6 shapes a second.
+    let two = format!(r#"{{"emitters": [{}, {}]}}"#, beam(0.6, 8, 6.0, ""), beam(0.6, 8, 6.0, r#", "delay": 0.08"#));
+    assert!(check(&two).over, "two");
+    // 3: a beam at 6 shapes a second whose alpha pulses twice a second.
+    let pulse = format!(r#"{{"emitters": [{}]}}"#, beam(0.6, 8, 6.0, r#", "alpha": [[0, 1], [0.25, 0.1], [0.5, 1], [0.75, 0.1], [1, 1]]"#));
+    assert!(check(&pulse).over, "pulse");
+    // 3b: the same beam beside a pop three times a second.
+    let pop = r##"{"bursts": [{"count": 1, "cycles": 0, "interval": 0.3334}], "lifetime": 0.1, "size": 3, "color": "#ffffff", "emissive": 1, "texture": "soft", "blend": "additive"}"##;
+    let beside = format!(r#"{{"emitters": [{}, {pop}]}}"#, beam(0.6, 8, 6.0, ""));
+    let m = check(&beside);
+    assert!(m.over, "beside: {m:?}");
+    // A control: one jagged emitter at 2 shapes a second passes. (At 6 the review's probe
+    // measured 1.6% of the view failing; this check, which widens what is thin and draws at the
+    // brighter of two display curves, finds 2.9% and refuses it: stricter, never looser.)
+    let one = format!(r#"{{"emitters": [{}]}}"#, beam(0.6, 8, 2.0, ""));
+    let m = check(&one);
+    assert!(m.ok(), "one: {m:?}");
+}
+
+#[test]
+fn a_strobe_fails_and_a_steady_glow_passes() {
+    let strobe = r##"{"emitters": [{"bursts": [{"count": 1, "cycles": 0, "interval": 0.2}], "lifetime": 0.05, "size": 2, "emissive": 6, "color": "#ffffff", "alpha": [[0, 1], [1, 1]]}]}"##;
+    let m = check(strobe);
+    assert!(m.over && m.flashes > 3, "{m:?}");
+    let steady = r##"{"emitters": [{"rate": 40, "lifetime": 1, "size": 0.4, "emissive": 2, "color": "#ffcc88", "alpha": [[0, 0], [0.3, 1], [1, 0]]}]}"##;
+    let m = check(steady);
+    assert!(m.ok(), "{m:?}");
+    // Red: a saturated red strobe slower than any general flash still fails on red.
+    let red = r##"{"emitters": [{"bursts": [{"count": 1, "cycles": 0, "interval": 0.2}], "lifetime": 0.1, "size": 3, "emissive": 1, "color": "#ff0000", "blend": "alpha", "alpha": [[0, 1], [1, 1]]}]}"##;
+    let m = check(red);
+    assert!(m.over && m.red_flashes > 3, "{m:?}");
+}
+
+#[test]
+fn every_built_in_effect_passes() {
+    for (name, e) in crate::library::builtins() {
+        let m = measure(e, &Params::default());
+        assert!(m.ok(), "{name}: {m:?}");
+    }
+}
+
+#[test]
+fn the_same_effect_measures_the_same() {
+    let text = format!(r#"{{"emitters": [{}]}}"#, beam(0.4, 3, 4.0, ""));
+    assert_eq!(check(&text), check(&text));
+}
+
+#[test]
+fn windows_see_late_starts_and_ends() {
+    let e = effect(r#"{"emitters": [{"rate": 4, "lifetime": 1, "delay": 5, "duration": 2}, {"bursts": [{"time": 9, "count": 3}], "lifetime": 0.5}]}"#);
+    let w = windows(&e, &Params::default());
+    let covers = |t: f64| w.iter().any(|(a, b)| (*a..*b).contains(&t));
+    for t in [0.1, 5.1, 6.6, 7.6, 9.1] {
+        assert!(covers(t), "{t}: {w:?}");
+    }
+    assert!(w.iter().map(|(a, b)| b - a).sum::<f64>() <= MAX_SECONDS);
+}
+
+#[test]
+fn a_late_strobe_is_found() {
+    // Quiet for 6 s, then a strobe for a second.
+    let text = r##"{"emitters": [{"rate": 2, "lifetime": 0.5, "size": 0.2}, {"delay": 6, "bursts": [{"count": 1, "cycles": 5, "interval": 0.2}], "lifetime": 0.05, "size": 3, "emissive": 4}]}"##;
+    assert!(check(text).over);
+}
+
+/// Random effects weighted to the dangerous ones (beams straight and jagged, with and without
+/// branches, pops, pulsing alphas, saturated red, flat rings, the plane variant, several
+/// emitters), from a seed.
+fn random_effect(seed: u64) -> String {
+    let mut s = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+    let mut f = move || {
+        s ^= s << 13;
+        s ^= s >> 7;
+        s ^= s << 17;
+        (s >> 40) as f32 / (1u64 << 24) as f32
+    };
+    let r3 = |v: f32| dmath::round(v * 1000.0) / 1000.0;
+    let n = 1 + (f() * 3.0) as usize;
+    let mut ems = Vec::new();
+    for k in 0..n {
+        let colour = ["#ffffff", "#ff1010", "#bfe6ff", "#fa0d71"][(f() * 4.0) as usize];
+        let alpha = if f() < 0.3 { "[[0, 1], [0.25, 0.1], [0.5, 1], [0.75, 0.1], [1, 1]]" } else { "[[0, 0], [0.2, 1], [1, 0]]" };
+        let blend = if f() < 0.7 { "additive" } else { "alpha" };
+        let delay = r3(f() * 0.5);
+        ems.push(match (f() * 4.0) as usize {
+            0 | 1 => format!(
+                r#"{{"name": "e{k}", "delay": {delay}, "bursts": [{{"count": 1, "cycles": 0, "interval": {}}}], "lifetime": {}, "size": {}, "color": "{colour}", "emissive": {}, "alpha": {alpha}, "blend": "{blend}", "beam": {{"segments": {}, "jag": {}, "branches": {}, "branch_length": {}, "reshape": {}}}}}"#,
+                r3(0.3 + f() * 1.5),
+                r3(0.1 + f() * 1.5),
+                r3(0.005 + f() * 0.3),
+                r3(0.3 + f() * 5.0),
+                4 + (f() * 60.0) as u32,
+                if f() < 0.25 { 0.0 } else { r3(f() * 0.6) },
+                (f() * 9.0) as u32,
+                r3(0.1 + f() * 0.9),
+                if f() < 0.3 { 0.0 } else { r3(f() * 30.0) }
+            ),
+            2 => format!(
+                r#"{{"name": "e{k}", "delay": {delay}, "bursts": [{{"count": {}, "cycles": 0, "interval": {}}}], "lifetime": {}, "size": {}, "color": "{colour}", "emissive": {}, "alpha": {alpha}, "blend": "{blend}"}}"#,
+                1 + (f() * 3.0) as u32,
+                r3(0.12 + f()),
+                r3(0.03 + f() * 0.4),
+                r3(0.3 + f() * 2.7),
+                r3(0.3 + f() * 4.0)
+            ),
+            _ => format!(
+                r#"{{"name": "e{k}", "delay": {delay}, "bursts": [{{"count": 1, "cycles": 0, "interval": {}}}], "lifetime": {}, "size": [[0, 0.2], [1, {}]], "color": "{colour}", "emissive": {}, "alpha": {alpha}, "texture": "ring", "blend": "additive", {}}}"#,
+                r3(0.2 + f() * 1.3),
+                r3(0.1 + f() * 0.9),
+                r3(1.0 + f() * 5.0),
+                r3(0.3 + f() * 4.0),
+                if f() < 0.5 { r#""facing": "up""# } else { r#""plane": true"# }
+            ),
+        });
+    }
+    format!(r#"{{"emitters": [{}]}}"#, ems.join(", "))
+}
+
+/// The check's coarse grid is never looser than the watch's own resolution (2-pixel texels,
+/// nothing widened) on the same drawing: a sample here; `coarse_never_looser_many` runs 400.
+#[test]
+fn the_coarse_grid_is_never_looser_than_the_watchs_own() {
+    coarse_against_fine(0..6);
+}
+
+#[test]
+#[ignore = "minutes: 400 random effects at the watch's own resolution"]
+fn coarse_never_looser_many() {
+    coarse_against_fine(0..400);
+}
+
+fn coarse_against_fine(seeds: std::ops::Range<u64>) {
+    let fine = Options { texel: 2, widen: false, stop_at_failure: false, seeds: 1, max_work: u64::MAX, ..Options::default() };
+    // The ceiling the comparison was first run under (MAX_WORK was 300 million until
+    // 2026-11-27): the grid is compared on the same effects, whatever the ceiling now is.
+    let coarse = Options { stop_at_failure: false, seeds: 1, max_work: 300_000_000, ..Options::default() };
+    let (mut both, mut stricter) = (0, 0);
+    for seed in seeds {
+        let text = random_effect(seed);
+        let e = effect(&text);
+        let c = measure_with(&e, &Params::default(), &coarse);
+        if c.unverified.is_some() {
+            continue;
+        }
+        let f = measure_with(&e, &Params::default(), &fine);
+        assert!(c.over || !f.over, "seed {seed}: the coarse grid passed what the watch's own resolution fails ({c:?} / {f:?}): {text}");
+        both += usize::from(c.over == f.over);
+        stricter += usize::from(c.over && !f.over);
+    }
+    assert!(both > 0, "{both} agreed, {stricter} stricter");
+}
+
+/// A strobe that only darkens: black, alpha-blended, over the whole view four or five times a
+/// second. Over black it shows nothing; over white it fails. Dropping the white background
+/// passes it (the particle lane's second review: a seeded fault no test killed).
+#[test]
+fn a_strobe_that_only_darkens_is_refused_over_white() {
+    let dark = r##"{"emitters": [{"bursts": [{"count": 1, "cycles": 0, "interval": 0.22}], "lifetime": 0.06, "size": 8, "color": "#000000", "blend": "alpha", "alpha": [[0, 1], [1, 1]]}]}"##;
+    let m = check(dark);
+    assert!(m.over && m.background.starts_with("white"), "{m:?}");
+}
+
+/// A grey strobe that only the ACES curve lifts over the watch's threshold: under it a linear
+/// 0.0976 shows at 0.12, as it is at under 0.1 (no transition). Dropping the ACES layer passes it
+/// (a seeded fault no test killed).
+#[test]
+fn a_strobe_only_the_aces_curve_shows_is_refused() {
+    let grey = r##"{"emitters": [{"bursts": [{"count": 1, "cycles": 0, "interval": 0.22}], "lifetime": 0.06, "size": 12, "color": "#585858", "blend": "additive", "alpha": [[0, 1], [1, 1]]}]}"##;
+    let m = check(grey);
+    assert!(m.over && !m.background.contains("not tone-mapped"), "{m:?}");
+}
+
+/// A beam is drawn with two seeds at each placement (its path is where its randomness shows):
+/// twice the frames of one seed. Dropping the second seed halves them (a seeded fault no test
+/// killed; an effect refused only at its second seed is not known, so the frames are counted).
+#[test]
+fn a_beam_is_drawn_with_two_seeds() {
+    let calm = effect(&format!(r#"{{"emitters": [{}]}}"#, beam(0.2, 0, 1.0, "")));
+    let two = measure_with(&calm, &Params::default(), &Options { max_work: DRAWN.max_work, ..Options::default() });
+    let one = measure_with(&calm, &Params::default(), &Options { seeds: 1, max_work: DRAWN.max_work, ..Options::default() });
+    assert!(two.ok() && one.ok(), "{two:?}");
+    assert_eq!(SEEDS, 2);
+    assert_eq!(two.frames, 2 * one.frames, "{two:?} / {one:?}");
+}
+
+/// The estimate is never under the work done (what makes `MAX_WORK` a ceiling said before the
+/// work): over the built-ins, random effects and one that fills the view to the fill cap in every
+/// frame, where the work comes within a factor of two of it (so a halved estimate fails here).
+#[test]
+fn the_estimate_bounds_the_work() {
+    let all = Options { stop_at_failure: false, max_work: u64::MAX, ..Options::default() };
+    let mut corpus: Vec<(String, Effect)> = crate::library::builtins().iter().map(|(n, e)| ((*n).to_owned(), (**e).clone())).collect();
+    corpus.extend((0..10).map(|s| (format!("random {s}"), effect(&random_effect(s)))));
+    let full = r##"{"emitters": [{"rate": 30, "lifetime": 1, "size": 24, "color": "#101010", "blend": "additive", "alpha": [[0, 0.05], [1, 0.05]]}]}"##;
+    corpus.push(("full".to_owned(), effect(full)));
+    for (name, e) in &corpus {
+        let m = measure_with(e, &Params::default(), &all);
+        assert!(m.unverified.is_none(), "{name}: {m:?}");
+        assert!(m.work <= m.estimate, "{name}: work {} over its estimate {}", m.work, m.estimate);
+        if name == "full" {
+            assert!(2 * m.work > m.estimate, "the full view's work {} is within a factor of two of its estimate {}", m.work, m.estimate);
+        }
+    }
+}
+
+/// An asset flipbook is drawn from its pixels: a 2-frame strobe (white, then clear) at 8 frames
+/// a second is refused, and refused as unverifiable when its pixels are not given (review 2,
+/// finding 4: drawn as a solid square it passed, and the engine's watch failed it at 11.8%).
+#[test]
+fn an_asset_flipbook_is_drawn_from_its_pixels() {
+    let text = r##"{"emitters": [{"rate": 0.1, "bursts": [{"count": 1}], "lifetime": 10, "size": 1.5, "color": "#ffffff", "blend": "additive", "texture": "fx/strobe.png", "flipbook": {"cols": 2, "rows": 1, "fps": 8}, "alpha": [[0, 1], [1, 1]]}]}"##;
+    let e = effect(text);
+    let mut pixels = Vec::new();
+    for _y in 0..64 {
+        for x in 0..128 {
+            pixels.extend_from_slice(if x < 64 { &[255, 255, 255, 255] } else { &[0, 0, 0, 0] });
+        }
+    }
+    let strobe = crate::textures::Image { width: 128, height: 64, pixels, srgb: true, grid: [1, 1] };
+    let asset = |p: &str| (p == "fx/strobe.png").then(|| strobe.clone());
+    let m = measure_in(&e, &Params::default(), &Options::default(), &Scene { exposure: 1.0, asset: Some(&asset) });
+    assert!(m.over && m.flashes > 3, "{m:?}");
+    let blind = measure(&e, &Params::default());
+    assert!(blind.unverified.as_deref().is_some_and(|u| u.contains("fx/strobe.png")), "{blind:?}");
+    // A flipbook of one frame over an unknown asset is drawn as a solid square, as before.
+    let still = effect(&text.replace(r#""cols": 2"#, r#""cols": 1"#));
+    assert!(measure(&still, &Params::default()).unverified.is_none());
+}
+
+/// The check draws at the exposure it is given and says which: a dim grey pop four times a
+/// second passes at exposure 1 and fails at 8 (review 2, finding 5: the engine's watch failed it
+/// at exposure 8, 6.0% of the view without tone mapping, 8.9% with it).
+#[test]
+fn the_check_draws_at_the_worlds_exposure() {
+    let dim = effect(r##"{"emitters": [{"bursts": [{"count": 1, "cycles": 0, "interval": 0.25}], "lifetime": 0.1, "size": 2.5, "color": "#2a2a2a", "texture": "soft", "blend": "additive"}]}"##);
+    let at = |exposure: f32| measure_in(&dim, &Params::default(), &Options::default(), &Scene { exposure, asset: None });
+    let one = at(1.0);
+    assert!(one.ok() && one.exposure == 1.0, "{one:?}");
+    let eight = at(8.0);
+    assert!(eight.over && eight.exposure == 8.0 && eight.describe().contains("exposure 8"), "{eight:?}");
+}
+
+/// The ceiling is said before the work, with the estimate and the ceiling in its words.
+#[test]
+fn an_effect_over_the_ceiling_is_refused_with_its_estimate() {
+    let heavy = effect(r##"{"emitters": [{"bursts": [{"count": 60, "cycles": 0, "interval": 1}], "lifetime": 1, "size": 0.3, "color": "#ffffff", "emissive": 6, "texture": "soft", "blend": "additive", "beam": {"segments": 64, "jag": 0.6, "branches": 8, "branch_length": 1, "reshape": 6}}]}"##);
+    let m = measure(&heavy, &Params::default());
+    let u = m.unverified.clone().unwrap_or_default();
+    assert!(m.estimate > MAX_WORK && u.contains(&m.estimate.to_string()) && u.contains(&MAX_WORK.to_string()) && m.work == 0, "{m:?}");
+}

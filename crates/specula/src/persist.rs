@@ -1195,8 +1195,15 @@ pub fn load_with_limits(
         return Err(bad("next_id", &format!("'next_id' {next_id} reaches the transient id range (at most {})", crate::world::MAX_NEXT_ID)));
     }
     let env = index.get("env").ok_or_else(|| bad("env", "'env' is missing"))?;
-    let env = check_keys(env, "env", &[ENV_KEYS])
-        .and_then(|()| parse_env(env))
+    // The wind's recorded changes are the world file's own (no tool sets them).
+    let wind_history = env.get("wind_history").map(crate::world::parse_wind_history).transpose().map_err(|m| bad("env.wind_history", &m))?;
+    let mut env = env.clone();
+    if let Json::Obj(pairs) = &mut env {
+        pairs.retain(|(k, _)| k != "wind_history");
+    }
+    let env = check_keys(&env, "env", &[ENV_KEYS])
+        .and_then(|()| parse_env(&env))
+        .map(|p| crate::world::EnvPatch { wind_history: Some(wind_history.unwrap_or(specula_scintilla::eval::Wind::NONE)), ..p })
         .map_err(|m| bad(&format!("env.{}", quoted_field(&m).unwrap_or_default()), &m))?;
     let listed: Vec<(String, String)> = match index.get("subtrees").and_then(Json::as_array) {
         Some(items) => items
@@ -1525,6 +1532,26 @@ mod tests {
             assert_eq!(b.to_json(&back.path_of(b.id)), e.to_json(&w.path_of(e.id)));
             assert_eq!(b.model().to_cols_array().map(f32::to_bits), e.model().to_cols_array().map(f32::to_bits));
         }
+        assert_eq!(files(&back), saved, "saving the loaded world gives the same bytes");
+    }
+
+    /// The wind's changes, recorded at the world times they took effect, are saved with the world
+    /// and come back exactly (and hash the same), so a loaded world's effects drift as the saved
+    /// one's did (review 2 of the particle lane, finding 7); a world whose wind never changed
+    /// saves as before.
+    #[test]
+    fn the_winds_history_saves_and_loads() {
+        let mut w = sample();
+        assert!(!files(&w).values().any(|f| f.contains("wind_history")), "no change, nothing saved");
+        w.set_clock_s(12.5);
+        w.set_env(&crate::tools::parse_env(&Json::parse(r#"{"wind": {"direction": [1, 0, 0], "strength": 2}}"#).unwrap()).unwrap()).unwrap();
+        w.set_clock_s(20.25);
+        w.set_env(&crate::tools::parse_env(&Json::parse(r#"{"wind": {"strength": 3.5, "gust": 0.5}}"#).unwrap()).unwrap()).unwrap();
+        assert_eq!(w.env().wind_history.changes().iter().map(|c| c.0).collect::<Vec<_>>(), [f64::NEG_INFINITY, 12.5, 20.25]);
+        let saved = files(&w);
+        let back = reload(&saved).unwrap();
+        assert_eq!(back.env().wind_history, w.env().wind_history);
+        assert_eq!(back.state_hash(), w.state_hash());
         assert_eq!(files(&back), saved, "saving the loaded world gives the same bytes");
     }
 

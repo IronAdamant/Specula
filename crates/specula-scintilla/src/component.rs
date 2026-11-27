@@ -117,11 +117,21 @@ pub struct VfxSpec {
     /// entry where the world is written; `None` (and an empty object) is its defaults. Only an
     /// effect with arguments hashes them, so worlds without any hash as before.
     pub args: Option<Json>,
+    /// Where its beams go: a world point (`None`: no target, or [`VfxSpec::to_entity`]).
+    pub to: Option<[f32; 3]>,
+    /// Where its beams go: an entity's position, followed as it moves (`None`: no target, or
+    /// [`VfxSpec::to`]). Held as the id, as parents and joints are (a save and a load keep ids).
+    /// While the entity is gone (deleted, or not in the world loaded) the beams are not drawn,
+    /// and they come back with it (an undone delete).
+    pub to_entity: Option<u64>,
 }
+
+/// The farthest a `to` point may be on each axis (metres).
+pub const MAX_TO: f32 = 1.0e6;
 
 impl VfxSpec {
     pub fn new(effect: impl Into<String>) -> VfxSpec {
-        VfxSpec { effect: effect.into(), params: Params::default(), start: None, args: None }
+        VfxSpec { effect: effect.into(), params: Params::default(), start: None, args: None, to: None, to_entity: None }
     }
 
     /// From `"name"` or `{effect, params?, start?}`. (`false` / `null` removing the component is
@@ -133,9 +143,9 @@ impl VfxSpec {
             return Ok(VfxSpec::new(name));
         }
         if v.as_object().is_none() {
-            return Err(VfxError::new("bad_type", "vfx", "'vfx' must be an effect name or {effect, args?, params?, start?} (false removes it)").value(v));
+            return Err(VfxError::new("bad_type", "vfx", "'vfx' must be an effect name or {effect, args?, params?, start?, to?, to_entity?} (false removes it)").value(v));
         }
-        read::keys(v, &at, &["effect", "args", "params", "start"])?;
+        read::keys(v, &at, &["effect", "args", "params", "start", "to", "to_entity"])?;
         let effect = v.get("effect").and_then(Json::as_str).ok_or_else(|| VfxError::new("missing_field", "vfx.effect", "'vfx.effect' is required: the effect's name (vfx_get lists them)"))?;
         check_name(effect, "vfx.effect")?;
         let params = match v.get("params") {
@@ -144,7 +154,18 @@ impl VfxSpec {
         };
         let start = parse_start(v, &at)?;
         let args = parse_args(v.get("args"))?;
-        Ok(VfxSpec { effect: effect.to_owned(), params, start, args })
+        let to = match v.get("to") {
+            None | Some(Json::Null) => None,
+            Some(t) => Some(read::vec3(t, &at.key("to"), MAX_TO)?),
+        };
+        let to_entity = match v.get("to_entity") {
+            None | Some(Json::Null) => None,
+            Some(t) => Some(read::int(t, &at.key("to_entity"), 1, u64::MAX >> 1)?),
+        };
+        if to.is_some() && to_entity.is_some() {
+            return Err(VfxError::new("invalid_value", "vfx.to", "'vfx' takes 'to' (a world point) or 'to_entity' (an entity's id), not both"));
+        }
+        Ok(VfxSpec { effect: effect.to_owned(), params, start, args, to, to_entity })
     }
 
     pub fn to_json(&self) -> Json {
@@ -159,9 +180,17 @@ impl VfxSpec {
         if let Some(s) = self.start {
             f.push(("start", Json::from(s)));
         }
+        if let Some(t) = self.to {
+            f.push(("to", Json::arr(t.map(Json::from))));
+        }
+        if let Some(id) = self.to_entity {
+            f.push(("to_entity", Json::from(id)));
+        }
         Json::obj(f)
     }
 
+    /// Hashes the target only when there is one, so components without one (every world saved
+    /// before targets existed) hash exactly as before.
     pub fn hash_into(&self, h: &mut StableHasher) {
         h.write_str("vfx");
         h.write_str(&self.effect);
@@ -170,6 +199,14 @@ impl VfxSpec {
         if let Some(a) = &self.args {
             h.write_str("args");
             hash_json(a, h);
+        }
+        if let Some(t) = self.to {
+            h.write_str("to");
+            t.iter().for_each(|v| h.write_f32(*v));
+        }
+        if let Some(id) = self.to_entity {
+            h.write_str("to_entity");
+            h.write_u64(id);
         }
     }
 
@@ -541,4 +578,40 @@ mod tests {
         old.write_f64(0.0);
         assert_eq!(h(&a), old.finish());
     }
+
+    /// Components as worlds already hold them hash exactly as they did before targets existed
+    /// (pinned before the `to` and `to_entity` fields were added).
+    #[test]
+    fn components_without_a_target_hash_as_before() {
+        let mut h = StableHasher::with_seed(7);
+        for text in [r#""fire""#, r##"{"effect": "motes", "params": {"tint": "#56c8e0", "rate": 0.6, "size": 0.9, "seed": 3, "light": false}, "start": 12.5}"##, r#"{"effect": "sparks", "start": 0}"#] {
+            VfxSpec::parse(&Json::parse(text).unwrap()).unwrap().hash_into(&mut h);
+        }
+        assert_eq!(h.finish(), GOLDEN_COMPONENTS);
+    }
+
+    #[test]
+    fn targets_parse_round_trip_and_hash() {
+        let p = VfxSpec::parse(&Json::parse(r#"{"effect": "arc", "to": [1, 2.5, -3]}"#).unwrap()).unwrap();
+        assert_eq!(p.to, Some([1.0, 2.5, -3.0]));
+        assert_eq!(VfxSpec::parse(&p.to_json()).unwrap(), p);
+        let e = VfxSpec::parse(&Json::parse(r#"{"effect": "arc", "to_entity": 42}"#).unwrap()).unwrap();
+        assert_eq!(e.to_entity, Some(42));
+        assert_eq!(VfxSpec::parse(&e.to_json()).unwrap(), e);
+        let both = VfxSpec::parse(&Json::parse(r#"{"effect": "arc", "to": [0, 0, 0], "to_entity": 1}"#).unwrap()).unwrap_err();
+        assert_eq!(both.field, "vfx.to");
+        assert_eq!(VfxSpec::parse(&Json::parse(r#"{"effect": "arc", "to": [0, 0]}"#).unwrap()).unwrap_err().field, "vfx.to");
+        let h = |s: &VfxSpec| {
+            let mut h = StableHasher::with_seed(1);
+            s.hash_into(&mut h);
+            h.finish()
+        };
+        let plain = VfxSpec::new("arc");
+        assert_ne!(h(&plain), h(&p));
+        assert_ne!(h(&p), h(&VfxSpec { to: Some([1.0, 2.5, -3.5]), ..p.clone() }));
+        assert_ne!(h(&e), h(&VfxSpec { to_entity: Some(43), ..e.clone() }));
+        assert!(!plain.to_json().to_string().contains("to"), "no target, no field");
+    }
+
+    const GOLDEN_COMPONENTS: u64 = 10_723_070_268_222_717_169;
 }

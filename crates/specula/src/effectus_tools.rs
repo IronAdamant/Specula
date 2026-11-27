@@ -96,6 +96,9 @@ fn get(args: &Json, published: &crate::effectus::Published) -> Result<Json, Stri
     let spawn = Json::obj([("shape", Json::from("group")), ("name", Json::from(format!("{}_1", found.name()))), ("position", Json::arr([Json::from(0), Json::from(0), Json::from(0)])), ("vfx", component)]);
     out.set("spawn", Json::from(format!("specula call world_spawn '{spawn}'")));
     out.set("save", Json::from(format!("project_write assets/effects/my_{}.json (then \"vfx\": \"my_{}\" plays it)", found.entry.name, found.entry.name)));
+    // The measured flash check of what this call would play (one instance at the reference view,
+    // at the world's exposure): an author's tool, as vfx_check's.
+    out.set("flash_measured", crate::effectus_compose::entry_flash(&name, given, published));
     if found.entry.parts.sound {
         out.set("plays", Json::from("a vfx component plays the particles, the light and the decal; the sound plays with a one-shot cue (stage 1c)"));
     }
