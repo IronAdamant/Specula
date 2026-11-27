@@ -141,7 +141,7 @@ fn refused(path: &str, er: formae::Error) -> RecipeError {
             e(path, ErrorCode::Limit, format!("{er}. The model's work budget (about 1.5 s) is shared by all its parts: a coarser detail for this form")).with_numbers(num("spent"), num("budget"))
         }
         formae::Error::Constraint { rule, .. } if *rule == "cancelled" => e(path, ErrorCode::Limit, crate::work::CANCELLED),
-        formae::Error::Constraint { rule, .. } if matches!(*rule, "inset_too_deep" | "inset_past_middle" | "inset_not_sound" | "under_floor" | "figure_under_floor") => e(
+        formae::Error::Constraint { rule, .. } if matches!(*rule, "inset_too_deep" | "inset_past_middle" | "inset_not_sound" | "inset_meets_parallel_sides" | "under_floor" | "figure_under_floor") => e(
             path,
             ErrorCode::Geometry,
             format!(

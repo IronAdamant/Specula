@@ -859,3 +859,33 @@ fn a_figure_under_the_floor_names_a_detail_and_a_size_that_keep_it() {
     }
     assert!(named >= 3, "only {named} refusals for the figure's own samples");
 }
+
+/// Parallel sides that meet along their length at once (the bars of sections and arrows, the
+/// sides of a frame or a polygon's ring, a band along a curve) are this stage's named limit:
+/// refused as `inset_meets_parallel_sides`, with the inset at which the part between them vanishes
+/// (`meets`, under the one asked) and an inset under it at which the same form was built; the
+/// advice is followed here and builds. A figure that is gone whole by that inset (an annulus, a
+/// band with its ends) is `inset_past_middle`, its middle that inset. (Until lane 5 every one was
+/// `inset_not_sound`, whose words blame rounding: 16,336 keys of the review's dump.)
+#[test]
+fn parallel_sides_that_meet_at_once_are_named_and_the_advice_builds() {
+    for (name, x) in [("h_section", 0.1), ("frame", 0.1), ("t_section", 0.2), ("arrow", 0.2), ("sine_band", 0.05), ("polygon_ring", 0.1)] {
+        let f = fig(name);
+        let w = extent(&f);
+        for d in [30u32, 64] {
+            let r = pillow(&f, 0.05 * w, 0.05 * w, x * w).unwrap().build(d);
+            assert_eq!(rule(&r), "inset_meets_parallel_sides", "{name} at {d}: {r:?}");
+            let Err(e) = r else { unreachable!() };
+            let (meets, asked) = (value(&e, "meets").unwrap(), value(&e, "inset").unwrap());
+            assert!(0.0 < meets && meets < asked, "{name} at {d}: meets {meets}, asked {asked}");
+            let p = value(&e, "inset_that_holds").unwrap_or_else(|| panic!("{name} at {d}: no inset that holds: {e:?}"));
+            assert!(p < meets, "{name} at {d}: offered {p}, meets {meets}");
+            let built = pillow(&f, 0.05 * w, 0.05 * w, p).unwrap().build(d);
+            assert!(built.is_ok(), "{name} at {d}: the offered inset {p} did not build: {built:?}");
+        }
+    }
+    let f = fig("annulus");
+    let w = extent(&f);
+    let r = pillow(&f, 0.05 * w, 0.05 * w, 0.1 * w).unwrap().build(30);
+    assert_eq!(rule(&r), "inset_past_middle", "annulus: {r:?}");
+}

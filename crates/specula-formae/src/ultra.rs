@@ -118,13 +118,17 @@ pub(crate) enum Why {
     /// Two points of the sampled figure itself nearer than a caller's floor, this far apart: no
     /// raise of it keeps the floor at this detail.
     FigureFloor(f64),
+    /// Two sides of the figure, parallel and facing each other, meet along their length at this
+    /// inset, before the profile's deepest, and a part of the figure goes on past it ([`parallel_meet`]):
+    /// a raise is not carried past such an event at this stage.
+    Parallel(f64),
 }
 
 impl Why {
     /// Whether the same plan at other tolerances could do otherwise (a check that rounding may
     /// decide), or not (the work, the ceiling, the figure, an inset past the middle).
     fn final_at_any_tolerance(self) -> bool {
-        matches!(self, Why::Work | Why::Cancelled | Why::Bound | Why::Over(..) | Why::Ends(_) | Why::FigureFloor(_))
+        matches!(self, Why::Work | Why::Cancelled | Why::Bound | Why::Over(..) | Why::Ends(_) | Why::FigureFloor(_) | Why::Parallel(_))
     }
 }
 
@@ -1211,6 +1215,165 @@ pub(crate) fn simplified_len(sm: &Sampled, fl: f64) -> u64 {
 const PASSES: usize = 8;
 
 /// The distance from `p` to the segment `a b`.
+/// Whether the segments `p q` and `a b` cross (each one's ends strictly on the two sides of the
+/// other's line).
+fn crosses(p: Pt, q: Pt, a: Pt, b: Pt) -> bool {
+    let o = |x: Pt, y: Pt, z: Pt| cross(sub(y, x), sub(z, x));
+    let (d1, d2, d3, d4) = (o(p, q, a), o(p, q, b), o(a, b, p), o(a, b, q));
+    ((d1 > 0.0 && d2 < 0.0) || (d1 < 0.0 && d2 > 0.0)) && ((d3 > 0.0 && d4 < 0.0) || (d3 < 0.0 && d4 > 0.0))
+}
+
+/// How far along `dir` (a unit vector) from `o` the ray first meets a side of `segs` (past a
+/// millionth of the figure's size `size`), or `size` where it meets none.
+fn ray_hit(o: Pt, dir: Pt, segs: &[(Pt, Pt)], size: f64) -> f64 {
+    let mut best = size;
+    for &(a, b) in segs {
+        op(1);
+        let e = sub(b, a);
+        let den = cross(dir, e);
+        if den == 0.0 {
+            continue;
+        }
+        let w = sub(a, o);
+        let (t, s) = (cross(w, e) / den, cross(w, dir) / den);
+        if t > 1e-6 * size && (0.0..=1.0).contains(&s) && t < best {
+            best = t;
+        }
+    }
+    best
+}
+
+/// The most candidates a side of the figure is looked at with for [`parallel_meet`]: the sides
+/// nearest in direction to its opposite.
+const PARALLEL_CANDIDATES: usize = 8;
+
+/// Where two sides of the figure, parallel and facing each other across it with nothing between
+/// them, meet along their length at once before the inset `s_max`: the bars of H, T, U, L and Z
+/// sections and of arrows and crosses, the sides of a frame, a band (straight or along a curve),
+/// a ring. The straight skeleton's literature calls it a simultaneous edge event (the library's
+/// research, round 8, R8-A1 and A2): the wavefronts of two sides coincide along a length at one
+/// inset, the part between them vanishes there, and what is left goes on as one or more parts. A
+/// raise past such an event is a later stage (FORMAE.md, "Not done"); this names it. Two sides are
+/// such a pair where their directions are opposite to within a quarter of the detail's step, each
+/// stands in front of the other, the gap between them is the same at both ends of each to within
+/// 2%, they overlap along at least half of the shorter, and no side crosses the gap between them;
+/// they meet at half the gap. The least such inset under `s_max`, and whether the whole figure is
+/// gone by it: no point of it found farther from its outline (at eight places along each side's
+/// inward normal from its middle and along each corner's bisector, up to where the ray leaves the
+/// figure) than that inset and a thousandth of it. `None` where there is no such pair, or where
+/// looking would pass what is left of the budget (nothing is then charged: the plan's own refusal
+/// stands). Linear in the pairs looked at and in the rays, each against every side: charged first.
+fn parallel_meet(sm: &Sampled, s_max: f64, detail: u32, meter: &Meter) -> Result<Option<(f64, bool)>, Why> {
+    let mut segs: Vec<(Pt, Pt)> = Vec::new();
+    let mut first = Vec::new();
+    for r in &sm.ranges {
+        let n = r.len();
+        first.push((segs.len(), n));
+        for i in 0..n {
+            segs.push((sm.q[r.start + i], sm.q[r.start + (i + 1) % n]));
+        }
+    }
+    let m = segs.len() as u64;
+    // (The sides sorted by direction; each looked at with its candidates, each candidate against
+    // every side; two rays a side, each against every side, and eight places on each, each against
+    // every side.)
+    let need = (8 * nlog(2 * m) + 16 * m).saturating_add(m.saturating_mul(m).saturating_mul(PARALLEL_CANDIDATES as u64 + 2 * 9));
+    if meter.spent().saturating_add(need) > meter.budget() {
+        return Ok(None);
+    }
+    meter.spend(need)?;
+    let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+    for p in &sm.q {
+        for k in 0..2 {
+            lo[k] = lo[k].min(p[k]);
+            hi[k] = hi[k].max(p[k]);
+        }
+    }
+    let size = dist(lo, hi);
+    let dirs: Vec<Pt> = segs.iter().map(|&(a, b)| unit(sub(b, a))).collect();
+    let ang: Vec<f64> = dirs.iter().map(|u| atan2(u[1], u[0])).collect();
+    // (Each direction, and again a turn on: the window about a side's opposite is then one run.)
+    let mut by: Vec<(f64, usize)> = ang.iter().copied().zip(0..).chain(ang.iter().map(|a| a + TAU).zip(0..)).collect();
+    op(2 * m);
+    by.sort_by(|a, b| {
+        op(1);
+        a.0.total_cmp(&b.0).then(a.1.cmp(&b.1))
+    });
+    let tol = (0.25 * TAU / f64::from(detail)).max(1e-6);
+    let mut meets = f64::INFINITY;
+    for i in 0..segs.len() {
+        op(1);
+        let target = ang[i] + PI;
+        let from = by.partition_point(|x| x.0 < target - tol);
+        for &(a, j) in by[from..].iter().take(PARALLEL_CANDIDATES) {
+            op(1);
+            if a > target + tol {
+                break;
+            }
+            if j <= i {
+                continue;
+            }
+            let ((a0, a1), (b0, b1)) = (segs[i], segs[j]);
+            let (ua, ub) = (dirs[i], dirs[j]);
+            let (na, nb) = ([-ua[1], ua[0]], [-ub[1], ub[0]]);
+            let (d0, d1) = (dot(na, sub(b0, a0)), dot(na, sub(b1, a0)));
+            let (e0, e1) = (dot(nb, sub(a0, b0)), dot(nb, sub(a1, b0)));
+            if d0.min(d1).min(e0).min(e1) <= 0.0 {
+                continue;
+            }
+            let gap = 0.25 * (d0 + d1 + e0 + e1);
+            if (d0 - d1).abs() > 0.02 * gap || (e0 - e1).abs() > 0.02 * gap || 0.5 * gap >= meets || 0.5 * gap > s_max {
+                continue;
+            }
+            let (la, lb) = (dist(a0, a1), dist(b0, b1));
+            let (x0, x1) = (dot(ua, sub(b0, a0)), dot(ua, sub(b1, a0)));
+            let (from_x, to_x) = (x1.min(x0).max(0.0), x1.max(x0).min(la));
+            if to_x - from_x < 0.5 * la.min(lb) {
+                continue;
+            }
+            let mid = 0.5 * (from_x + to_x);
+            let p = [a0[0] + mid * ua[0], a0[1] + mid * ua[1]];
+            let h = d0 + (d1 - d0) * ((mid - x0) / (x1 - x0)).clamp(0.0, 1.0);
+            let q = [p[0] + h * na[0], p[1] + h * na[1]];
+            let between = segs.iter().enumerate().any(|(k, &(c0, c1))| {
+                op(1);
+                k != i && k != j && crosses(p, q, c0, c1)
+            });
+            if !between {
+                meets = 0.5 * gap;
+            }
+        }
+    }
+    if !meets.is_finite() {
+        return Ok(None);
+    }
+    // Whether anything of the figure stands farther in than `meets`: along each side's normal from
+    // its middle, and each corner's bisector.
+    let mut deepest = 0.0f64;
+    for &(start, n) in &first {
+        for k in 0..n {
+            let (i, prev) = (start + k, start + (k + n - 1) % n);
+            let (a0, a1) = segs[i];
+            let ni = [-dirs[i][1], dirs[i][0]];
+            let np = [-dirs[prev][1], dirs[prev][0]];
+            let bis = [ni[0] + np[0], ni[1] + np[1]];
+            let rays = [([0.5 * (a0[0] + a1[0]), 0.5 * (a0[1] + a1[1])], ni), (a0, if len(bis) > 1e-9 { unit(bis) } else { ni })];
+            for (o, dir) in rays {
+                let reach = ray_hit(o, dir, &segs, size);
+                for f in 0..8 {
+                    let c = [o[0] + (f64::from(f) + 0.5) / 8.0 * reach * dir[0], o[1] + (f64::from(f) + 0.5) / 8.0 * reach * dir[1]];
+                    let clear = segs.iter().map(|&(s0, s1)| {
+                        op(1);
+                        seg_dist(c, s0, s1)
+                    });
+                    deepest = deepest.max(clear.fold(f64::INFINITY, f64::min));
+                }
+            }
+        }
+    }
+    Ok(Some((meets, deepest <= meets * (1.0 + 1e-3))))
+}
+
 fn seg_dist(p: Pt, a: Pt, b: Pt) -> f64 {
     let ab = sub(b, a);
     let l2 = dot(ab, ab);
@@ -1277,7 +1440,16 @@ impl Terrace {
                 Err(w) => why = w,
             }
         }
-        Err(why)
+        // No plan passed. Where two sides of the figure, parallel and facing each other, meet along
+        // their length before the deepest inset, that is the cause, named for itself: this stage
+        // does not carry a raise past such an event ([`parallel_meet`]); where the whole figure is
+        // gone by then, its middle is that inset.
+        let s_max = self.profile(detail).iter().map(|p| p.0[0]).fold(0.0f64, f64::max);
+        match parallel_meet(sm, s_max, detail, meter)? {
+            Some((s, true)) => Err(Why::Ends(s)),
+            Some((s, false)) => Err(Why::Parallel(s)),
+            None => Err(why),
+        }
     }
 
     fn raise_past_at(&self, sm: &Sampled, flat: &[P3], detail: u32, scale: f64) -> Result<Mesh, Why> {

@@ -228,7 +228,9 @@ pub enum SolidFault {
         /// Why, as a code: `past_middle` (every part of the figure ends before the inset asked
         /// for), `figure_under_floor` (the figure's own samples are nearer than the caller's
         /// floor at this detail), `under_floor` (two points of the build would be), `work` (its
-        /// plan would pass its budget), `cancelled`, `not_sound` (no plan passed its checks).
+        /// plan would pass its budget), `cancelled`, `parallel_sides` (two parallel sides facing
+        /// each other meet along their length before the inset asked, and a part goes on past
+        /// them), `not_sound` (no plan passed its checks).
         why: &'static str,
         /// The numbers that go with it, by name.
         values: Vec<(&'static str, f64)>,

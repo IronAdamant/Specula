@@ -742,11 +742,16 @@ impl Terrace {
         // (Fractions of the middle, for an inset past it; the profile's deepest inset is the
         // parameter times a constant, so a fraction of the inset is that of the parameter.)
         let under_middle = |m: f64| [0.9, 0.7, 0.5].map(|f| f * m / s_max);
-        let ends;
+        let (ends, parallel);
         let (code, mut values, tries): (&'static str, Vec<(&'static str, f64)>, &[f64]) = match why {
             Why::Ends(middle) => {
                 ends = under_middle(middle);
                 ("past_middle", vec![("middle", middle)], &ends)
+            }
+            Why::Parallel(meets) => {
+                // (Under the inset at which the part vanishes: the first of these that builds is named.)
+                parallel = [0.98, 0.9, 0.75, 0.5].map(|f| f * meets / s_max);
+                ("parallel_sides", vec![("meets", meets)], &parallel)
             }
             Why::FigureFloor(gap) => {
                 let mut v = vec![("gap", gap), ("floor", self.floor)];
