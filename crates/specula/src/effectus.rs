@@ -13,19 +13,24 @@
 //! **What a composition is keyed by.** A name and its arguments without `seed` and `volume`
 //! ([`split`]): the seed only varies an instance's pattern and the volume only its sound's gain,
 //! so neither changes what is composed, and a thousand torches with a thousand seeds are one
-//! composition. Each instance takes its own seed and volume at play.
+//! composition. Each instance plays its particles and its light with its own seed. (The sound is
+//! not played yet: the stored composite's sound recipe is made with seed 0 and the volume's
+//! default gain, so stage 1c, which plays it, must take each instance's `seed` and `volume` from
+//! its own arguments again, [`Split::seed`] and [`Split::volume`], or every torch would sound
+//! alike at one volume.) An instance's key is worked out once when its arguments change and kept
+//! by the effect library (`vfx::Library`): per tick and per frame an instance costs no allocation.
 //!
 //! **Off the engine thread.** An effect file is parsed where it is read (the project watcher's
 //! thread) and kept by its text ([`warm`]). The project's effects are read once per change of its
 //! files into one immutable, shared [`Effects`]: the write policy lends a pointer to it
-//! ([`lend`]). A write is validated without composing ([`check`]: the entry and its arguments'
-//! ranges). A composition is made once per distinct key, on a worker (the engine's `offload`, from
-//! the effect library's refresh) or on a caller's thread (a tool's subject), and kept in one
-//! shared store ([`compose_stored`]) that the write, the refresh and the preview all read; an
-//! instance whose composition is not ready yet is not drawn for a frame or two, and a capture
-//! waits for it as for a texture. The one composition still made on the engine thread is a
-//! write's flash check of an entry played with both `args` and non-default `params` that nobody
-//! composed before (see [`compose_stored`]).
+//! ([`lend`]). **A write never composes:** it checks names, units and ranges ([`check`]), and
+//! the analytic flash rule only where it needs no composition (`vfx::write_rules`). Composing runs
+//! only on a worker (the effect library asks, the engine offloads) or on an agent's own connection
+//! thread before its call is handed over (`crate::effectus_compose`, the one file that composes;
+//! the engine-thread guard refuses a composing call anywhere else). An instance is drawn once its
+//! composition is back, and waits for nothing else (no flash verdict: the governor, stage 1c, is
+//! the guarantee); until then it is not drawn (a frame or two), and a capture waits for it as for
+//! a texture.
 //!
 //! **Text from a project file is data.** An effect file's text is shown to agents only through
 //! the fields it parses to, bounded and with control characters stripped ([`clean`]), and in a
@@ -50,9 +55,6 @@ pub const MAX_FILES: usize = 256;
 /// seed and the volume); past it, those no instance plays any more go first (least recently
 /// needed, then by key), and instances still past it are reported and not drawn.
 pub const MAX_COMPOSED: usize = 256;
-/// Compositions the shared store keeps (every world, write and preview); past it the least
-/// recently used goes.
-pub const MAX_STORED: usize = 512;
 /// Bytes of an effect file's text the parse cache keeps in all.
 const PARSED_BUDGET: usize = 4 << 20;
 /// Characters of a project file's text shown to an agent (a message it caused).
@@ -208,31 +210,43 @@ impl Effects {
         c.gore_unset.then(|| [("gore", Json::from(fx::GORE_UNSET)), ("gore_set", Json::from(fx::GORE_SET_CALL))])
     }
 
-    /// `slot`'s effects if they were read at `world`'s files' revision, else read again (and
-    /// published for the callers' threads). Returns whether they were read again.
+    /// `slot`'s effects if they were read at `world`'s files' revision, else read again.
+    /// Returns whether they were read again.
     pub fn current(slot: &mut Option<Arc<Effects>>, world: &World) -> bool {
         let rev = world.files_revision();
         if slot.as_ref().is_some_and(|e| e.revision == Some(rev)) {
             return false;
         }
-        let fresh = Arc::new(Effects::read(world.files(), Some(rev)));
-        publish(&fresh);
-        *slot = Some(fresh);
+        *slot = Some(Arc::new(Effects::read(world.files(), Some(rev))));
         true
     }
 }
 
-/// The project's effects as last read by the engine, for the tools answered on callers'
-/// threads (a preview's subject composed there, `effectus_get` in the project's colours).
-static PUBLISHED: Mutex<Option<Arc<Effects>>> = Mutex::new(None);
+/// What one engine last read of its project's effects and its world's effects (under `/vfx`),
+/// for the tools answered on its callers' threads (a component composed and checked there
+/// before the call is handed over, `effectus_get` in the project's colours). One per engine
+/// (`Vfx::published`, handed to its tool handler): two engines in one process never read each
+/// other's.
+#[derive(Default)]
+pub struct Published(Mutex<Option<(Arc<Effects>, Arc<WorldEffects>)>>);
 
-fn publish(e: &Arc<Effects>) {
-    *PUBLISHED.lock().unwrap_or_else(|p| p.into_inner()) = Some(Arc::clone(e));
-}
+/// A world's own effects by name, as its library last read them.
+pub type WorldEffects = BTreeMap<String, Arc<Effect>>;
 
-/// The project's effects as the engine last read them (none before it has).
-pub fn published() -> Option<Arc<Effects>> {
-    PUBLISHED.lock().unwrap_or_else(|p| p.into_inner()).clone()
+impl Published {
+    pub fn set(&self, effects: Arc<Effects>, world: Arc<WorldEffects>) {
+        *self.0.lock().unwrap_or_else(|p| p.into_inner()) = Some((effects, world));
+    }
+
+    /// The project's effects and the world's, as the engine last read them (none before it has).
+    pub fn get(&self) -> Option<(Arc<Effects>, Arc<WorldEffects>)> {
+        self.0.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    /// The project's effects only.
+    pub fn effects(&self) -> Option<Arc<Effects>> {
+        self.get().map(|(e, _)| e)
+    }
 }
 
 std::thread_local! {
@@ -330,7 +344,7 @@ pub struct Refusal {
 }
 
 impl Refusal {
-    fn new(code: &'static str, field: &'static str, message: impl Into<String>) -> Refusal {
+    pub(crate) fn new(code: &'static str, field: &'static str, message: impl Into<String>) -> Refusal {
         Refusal { code, field, message: message.into(), project_says: None }
     }
 
@@ -352,7 +366,7 @@ impl Refusal {
     }
 }
 
-fn file_refusal(name: &str, e: &FileError) -> Refusal {
+pub(crate) fn file_refusal(name: &str, e: &FileError) -> Refusal {
     Refusal { code: "invalid_effect_file", field: "vfx.effect", message: format!("the project effect file {FOLDER}/{name}.json {}", e.message), project_says: Some(e.project_says.clone()) }
 }
 
@@ -390,96 +404,9 @@ pub fn check(name: &str, args: Option<&Json>, effects: &Effects, is_world: impl 
     }
 }
 
-/// A composition: the effect that plays and everything else it carries, or why it plays nothing.
+/// A composition: the effect that plays and everything else it carries, or why it plays nothing
+/// (made only off the engine thread: `crate::effectus_compose`).
 pub type Made = Result<(Arc<Effect>, Arc<Composite>), Refusal>;
-
-/// Composes a project effect or table entry now (no store: see [`compose_stored`]), from its
-/// composed arguments ([`Split::composed`]). A world effect's name is not looked for.
-pub fn compose_now(name: &str, composed: Option<&Json>, effects: &Effects) -> Made {
-    let c = if let Some(p) = effects.files.get(name) {
-        match p {
-            Ok(pe) => pe.compose(composed, effects.palette.as_ref()).map_err(|e| Refusal {
-                code: "invalid_effect_args",
-                field: "vfx.args",
-                message: format!("the project effect {FOLDER}/{name}.json does not compose ({})", e.code),
-                project_says: Some(clean(&e.to_string())),
-            })?,
-            Err(e) => return Err(file_refusal(name, e)),
-        }
-    } else {
-        let found = fx::find(name).map_err(|_| Refusal::new("unknown_effect", "vfx.effect", format!("'vfx.effect': no effect named '{name}' (effectus_list names the entries)")))?;
-        let a = fx::Args::parse(&found, composed).map_err(|e| Refusal::new("invalid_effect_args", "vfx.args", format!("'vfx.args': {e}")))?;
-        fx::compose(&found, &a, effects.palette.as_ref()).map_err(|e| Refusal::new("invalid_effect_args", "vfx.args", format!("'{name}' does not compose: {e}")))?
-    };
-    // An effect equal to an old built-in is that built-in (one parse, one flash verdict).
-    let effect = match specula_scintilla::library::builtin(c.entry) {
-        Some(b) if **b == c.effect => Arc::clone(b),
-        _ => Arc::new(c.effect.clone()),
-    };
-    Ok((effect, Arc::new(c)))
-}
-
-/// One composition the store keeps.
-struct Stored {
-    fingerprint: u64,
-    name: String,
-    composed: Option<Json>,
-    made: Made,
-    used: u64,
-}
-
-#[derive(Default)]
-struct Store {
-    by_key: BTreeMap<(u64, u64), Vec<Stored>>,
-    len: usize,
-    clock: u64,
-}
-
-static STORE: Mutex<Store> = Mutex::new(Store { by_key: BTreeMap::new(), len: 0, clock: 0 });
-
-/// The stored composition of a name and its composed arguments under `effects`, if any.
-pub fn stored(name: &str, composed: Option<&Json>, effects: &Effects) -> Option<Made> {
-    let mut g = STORE.lock().unwrap_or_else(|p| p.into_inner());
-    g.clock += 1;
-    let now = g.clock;
-    let s = g.by_key.get_mut(&(effects.fingerprint, key(name, composed)))?.iter_mut().find(|s| s.fingerprint == effects.fingerprint && s.name == name && s.composed.as_ref() == composed)?;
-    s.used = now;
-    Some(s.made.clone())
-}
-
-/// The composition of a name and its composed arguments under `effects`: from the store, else
-/// composed here (on the calling thread: a worker, a caller's thread, or, for a write's flash
-/// check of an entry with both `args` and `params` nobody composed before, the engine thread)
-/// and stored. The same inputs give the same composition wherever it was made, so no result
-/// depends on which thread made it first.
-pub fn compose_stored(name: &str, composed: Option<&Json>, effects: &Effects) -> Made {
-    if let Some(m) = stored(name, composed, effects) {
-        return m;
-    }
-    let made = compose_now(name, composed, effects);
-    let mut g = STORE.lock().unwrap_or_else(|p| p.into_inner());
-    let k = (effects.fingerprint, key(name, composed));
-    if g.by_key.get(&k).is_some_and(|v| v.iter().any(|s| s.fingerprint == effects.fingerprint && s.name == name && s.composed.as_ref() == composed)) {
-        return made;
-    }
-    if g.len >= MAX_STORED {
-        // The least recently used goes (then the lowest key): never all at once.
-        let oldest = g.by_key.iter().flat_map(|(k, v)| v.iter().enumerate().map(move |(i, s)| (s.used, *k, i))).min();
-        if let Some((_, ok, i)) = oldest {
-            let v = g.by_key.get_mut(&ok).expect("found");
-            v.remove(i);
-            if v.is_empty() {
-                g.by_key.remove(&ok);
-            }
-            g.len -= 1;
-        }
-    }
-    g.clock += 1;
-    let used = g.clock;
-    g.by_key.entry(k).or_default().push(Stored { fingerprint: effects.fingerprint, name: name.to_owned(), composed: composed.cloned(), made: made.clone(), used });
-    g.len += 1;
-    made
-}
 
 /// The seed an instance plays with: its params' seed mixed with its own `seed` argument, or the
 /// composition's (a project file's) when it gives none.
@@ -490,6 +417,7 @@ pub fn instance_seed(params_seed: u32, own: Option<u32>, composite: Option<&Comp
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::effectus_compose::{compose_now, stored};
     use crate::vfx::Library;
     use crate::world::{EntityKey, Shape, SpawnSpec, UpdateSpec};
     use specula_scintilla::VfxSpec;
@@ -519,38 +447,38 @@ mod tests {
         let bad = playing(&mut w, "bad", "fire", Some(r#"{"radios": 1}"#));
         lib.refresh(&w, 0);
         // Composed off the engine thread: nothing plays until the compositions are back.
-        assert!(lib.resolve(&spec(&w, boom)).is_none() && lib.composing() > 0);
-        assert!(lib.why(&spec(&w, boom)).contains("being composed"), "{}", lib.why(&spec(&w, boom)));
+        assert!(lib.resolve(boom, &spec(&w, boom)).is_none() && lib.composing() > 0);
+        assert!(lib.why(boom, &spec(&w, boom)).contains("being composed"), "{}", lib.why(boom, &spec(&w, boom)));
         lib.compose_wanted_now();
         assert_eq!(lib.composing(), 0);
-        let c = lib.composite(&spec(&w, boom)).expect("composed");
+        let c = lib.composite(boom, &spec(&w, boom)).expect("composed");
         assert_eq!(c.entry, "explosion");
         assert!(c.decal.is_some() && c.sound.is_some(), "the explosion's scorch and boom");
-        assert!(lib.resolve(&spec(&w, boom)).is_some());
+        assert!(lib.resolve(boom, &spec(&w, boom)).is_some());
         // The old built-in's name plays the table's entry; an alias, its own numbers.
-        assert!(lib.composite(&spec(&w, fire)).is_some_and(|c| c.entry == "fire"));
-        assert!(lib.resolve(&spec(&w, torch)).is_some_and(|e| **e != **lib.resolve(&spec(&w, fire)).unwrap()), "an alias with its numbers");
-        assert!(lib.resolve(&spec(&w, bad)).is_none());
-        assert!(lib.why(&spec(&w, bad)).contains("radius"), "{}", lib.why(&spec(&w, bad)));
+        assert!(lib.composite(fire, &spec(&w, fire)).is_some_and(|c| c.entry == "fire"));
+        assert!(lib.resolve(torch, &spec(&w, torch)).is_some_and(|e| **e != **lib.resolve(fire, &spec(&w, fire)).unwrap()), "an alias with its numbers");
+        assert!(lib.resolve(bad, &spec(&w, bad)).is_none());
+        assert!(lib.why(bad, &spec(&w, bad)).contains("radius"), "{}", lib.why(bad, &spec(&w, bad)));
         // A project file of a name is found first, and a component's args go over the file's.
-        let table_fire = Arc::clone(lib.resolve(&spec(&w, fire)).unwrap());
+        let table_fire = Arc::clone(lib.resolve(fire, &spec(&w, fire)).unwrap());
         w.put_file_raw("assets/effects/fire.json", Some(file(r#"{"effectus": 1, "from": "fire", "args": {"radius": 1}}"#)), false);
         lib.refresh(&w, 0);
         lib.compose_wanted_now();
-        let mine = lib.resolve(&spec(&w, fire)).unwrap();
+        let mine = lib.resolve(fire, &spec(&w, fire)).unwrap();
         assert!(**mine != *table_fire, "the project's fire");
-        assert!(lib.composite(&spec(&w, fire)).is_some());
+        assert!(lib.composite(fire, &spec(&w, fire)).is_some());
         // The project's palette colours what the call does not.
         w.put_file_raw("assets/effects/fire.json", None, false);
         w.put_file_raw(STYLE, Some(ProjectFile::new(FileKind::Style, Arc::from(r##"{"palette": {"fire_flame": "#33e64d"}}"##), 1, Arc::from("ann"))), false);
         lib.refresh(&w, 0);
         lib.compose_wanted_now();
-        assert!(lib.resolve(&spec(&w, fire)).unwrap().to_json().to_string().contains("#33e64d"));
+        assert!(lib.resolve(fire, &spec(&w, fire)).unwrap().to_json().to_string().contains("#33e64d"));
         // A changed component is composed when the world changes.
         w.update(&EntityKey::Id(fire), UpdateSpec { vfx: Some(Some(VfxSpec { args: Some(Json::parse(r#"{"smoke": 1}"#).unwrap()), ..VfxSpec::new("fire") })), ..UpdateSpec::default() }, "t").unwrap();
         lib.refresh(&w, 0);
         lib.compose_wanted_now();
-        assert!(lib.resolve(&spec(&w, fire)).unwrap().emitters.iter().any(|e| e.name == "smoke"));
+        assert!(lib.resolve(fire, &spec(&w, fire)).unwrap().emitters.iter().any(|e| e.name == "smoke"));
     }
 
     /// Every effect name Sepulcra plays (its app's `VfxSpec::new("..")` and `tinted("..", ..)`,
@@ -624,13 +552,13 @@ mod tests {
         assert!(plays.contains("fire") && plays.contains("dust_puff") && plays.len() >= 6, "{plays:?}");
         for name in &plays {
             let want = before.iter().find(|(n, _)| n == name).and_then(|(_, b)| b.as_str()).unwrap_or_else(|| panic!("Sepulcra plays '{name}', which has no copy pinned here"));
-            let (effect, c) = lib.compose(name, None).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+            let (effect, c) = compose_now(name, None, &lib.effects()).unwrap_or_else(|e| panic!("{name}: {e:?}"));
             assert_eq!(c.entry, "(project effect)", "{name} is Sepulcra's own");
             assert_eq!(effect.to_json().to_string(), want, "{name}: the same bytes as before the library");
         }
         // Every copy, played or not, is the old built-in's bytes.
         for (name, b) in before {
-            let (effect, _) = lib.compose(name, None).unwrap();
+            let (effect, _) = compose_now(name, None, &lib.effects()).unwrap();
             assert_eq!(effect.to_json().to_string(), b.as_str().unwrap(), "{name}");
         }
     }
@@ -709,9 +637,9 @@ mod tests {
         lib.refresh(&w, 0);
         assert_eq!(lib.held(), 1, "one composition for a thousand seeds");
         lib.compose_wanted_now();
-        assert!(ids.iter().all(|id| lib.resolve(&spec(&w, *id)).is_some()));
-        assert_eq!(lib.seed_of(&spec(&w, ids[5])), 5);
-        assert_eq!(lib.seed_of(&spec(&w, ids[999])), 999);
+        assert!(ids.iter().all(|id| lib.resolve(*id, &spec(&w, *id)).is_some()));
+        assert_eq!(lib.seed_of(ids[5], &spec(&w, ids[5])), 5);
+        assert_eq!(lib.seed_of(ids[999], &spec(&w, ids[999])), 999);
     }
 
     /// Past the limit of compositions a world holds, those no instance plays any more go first
@@ -725,15 +653,15 @@ mod tests {
         let ids: Vec<u64> = (0..MAX_COMPOSED).map(|i| playing(&mut w, &format!("a{i}"), "fire", Some(&radius(i)))).collect();
         lib.refresh(&w, 0);
         lib.compose_wanted_now();
-        assert!(ids.iter().all(|id| lib.resolve(&spec(&w, *id)).is_some()));
+        assert!(ids.iter().all(|id| lib.resolve(*id, &spec(&w, *id)).is_some()));
         // Ten more distinct ones while all are played: reported by path, not drawn, the rest kept.
         let more: Vec<u64> = (0..10).map(|i| playing(&mut w, &format!("b{i}"), "fire", Some(&radius(MAX_COMPOSED + i)))).collect();
         lib.refresh(&w, 0);
         assert!(lib.take_wanted().is_empty(), "nothing composed again");
         assert_eq!(lib.held(), MAX_COMPOSED);
-        assert!(ids.iter().all(|id| lib.resolve(&spec(&w, *id)).is_some()), "nothing held was dropped");
-        assert!(more.iter().all(|id| lib.resolve(&spec(&w, *id)).is_none()));
-        assert!(lib.why(&spec(&w, more[0])).contains("not drawn"), "{}", lib.why(&spec(&w, more[0])));
+        assert!(ids.iter().all(|id| lib.resolve(*id, &spec(&w, *id)).is_some()), "nothing held was dropped");
+        assert!(more.iter().all(|id| lib.resolve(*id, &spec(&w, *id)).is_none()));
+        assert!(lib.why(more[0], &spec(&w, more[0])).contains("not drawn"), "{}", lib.why(more[0], &spec(&w, more[0])));
         let p = lib.over_problem().expect("reported");
         assert!(p.contains("10 instances") && p.contains("/b0"), "{p}");
         // Twenty of the first stop playing: the ten new ones take their places, the others stay.
@@ -743,9 +671,9 @@ mod tests {
         lib.refresh(&w, 0);
         assert_eq!(lib.held(), MAX_COMPOSED, "ten went for the ten new ones, never all");
         lib.compose_wanted_now();
-        assert!(more.iter().all(|id| lib.resolve(&spec(&w, *id)).is_some()));
+        assert!(more.iter().all(|id| lib.resolve(*id, &spec(&w, *id)).is_some()));
         assert!(lib.over_problem().is_none());
-        assert!(ids[20..].iter().all(|id| lib.resolve(&spec(&w, *id)).is_some()), "the others are kept");
+        assert!(ids[20..].iter().all(|id| lib.resolve(*id, &spec(&w, *id)).is_some()), "the others are kept");
     }
 
     /// A composition is made on a worker, never on the engine thread: until it is back its
@@ -868,5 +796,100 @@ mod tests {
         }
         assert!(drawn > 0, "the effects were drawn where they were on");
         assert!(on.vfx.capture.problems.is_empty() || !on.vfx.capture.to_json().to_string().contains("no effect named"), "{}", on.vfx.capture.to_json());
+    }
+
+    /// A one-shot project effect that is all blood (with a red light), with gore on, off, unset
+    /// and recoloured, in the engine's frames: it ends at the same time in all four; with off
+    /// and unset nothing of it is drawn and it gives no light (review 2 of the library of
+    /// effects: it played for ever with its light on).
+    #[test]
+    fn an_all_gore_one_shot_ends_on_time_and_shows_nothing_without_gore() {
+        let dir = std::env::temp_dir().join(format!("specula-effectus-gore-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let splat = r##"{"effectus": 1, "gore": ["blood"], "effect": {"emitters": [
+            {"name": "blood", "bursts": [{"time": 0, "count": 40}], "lifetime": [0.3, 0.6], "speed": 2, "size": 0.08, "color": "#c00000", "emissive": 1}],
+            "light": {"color": "#ff0000", "intensity": 4, "range": 3}}}"##;
+        let view = crate::vfx::View::of(&crate::sight::Camera::new(specula_core::math::Vec3::new(0.0, 1.0, 4.0), specula_core::math::Vec3::ZERO, 50.0), 320, 180);
+        let mut ends = Vec::new();
+        for style in [Some(r#"{"effects": {"gore": "on"}}"#), Some(r#"{"effects": {"gore": "off"}}"#), None, Some(r##"{"effects": {"gore": "#20a020"}}"##)] {
+            let Some(mut e) = crate::workers::charge_tests::engine_at(&dir) else { return };
+            let w = crate::journal::Writer::new("ann", Some("ann"));
+            e.world
+                .commit(&mut e.swarm, 0, w, crate::journal::Kind::File, crate::write_policy::Rule::Project, |wd| {
+                    wd.put_file("assets/effects/splat.json", Some(file(splat)), false);
+                    if let Some(s) = style {
+                        wd.put_file(STYLE, Some(ProjectFile::new(FileKind::Style, Arc::from(s), 1, Arc::from("ann"))), false);
+                    }
+                    Ok(())
+                })
+                .unwrap();
+            let mut s = SpawnSpec::new(Shape::Group);
+            s.name = Some("hit".into());
+            s.vfx = Some(VfxSpec::new("splat"));
+            let w = crate::journal::Writer::new("ann", Some("ann"));
+            e.world.commit(&mut e.swarm, 0, w, crate::journal::Kind::Spawn, crate::write_policy::Rule::World, |wd| wd.spawn(s, "ann").map(|_| ())).unwrap();
+            e.clock.set_paused(true);
+            e.effects_composed_wait();
+            let start = e.world.fx_entities().next().and_then(|x| x.vfx.as_ref()).and_then(|v| v.start).unwrap_or(0.0);
+            let shown = matches!(style, Some(s) if !s.contains("off"));
+            let mut end = None;
+            for k in 0..120 {
+                let t = start + f64::from(k) * 0.01;
+                let mut lights = Vec::new();
+                e.build_effects(&view, t, false, &mut lights, false);
+                let c = &e.vfx.capture;
+                if !shown {
+                    assert_eq!((c.stats.drawn, c.lights), (0, 0), "{style:?} at {t}: nothing drawn, no light");
+                } else if k == 1 {
+                    assert!(c.stats.drawn > 0 && c.lights == 1, "{style:?}: drawn and lit");
+                }
+                if end.is_none() && c.finished == 1 {
+                    end = Some(k);
+                }
+            }
+            ends.push(end);
+        }
+        assert!(ends[0].is_some(), "it ends");
+        assert!(ends.iter().all(|x| *x == ends[0]), "the same end with gore on, off, unset and recoloured: {ends:?}");
+    }
+
+    /// Nothing a picture shows depends on when a worker returned: the same moving world-space
+    /// trail, its composition back before the ticks or only after them, gives the same frame
+    /// record (every particle's position, size and colour) once everything is back.
+    #[test]
+    fn a_frames_particles_are_the_same_whatever_the_workers_speed() {
+        let dir = std::env::temp_dir().join(format!("specula-effectus-late-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let run = |late: bool| -> Option<Vec<([f32; 3], f32, [f32; 4])>> {
+            let mut e = crate::workers::charge_tests::engine_at(&dir)?;
+            let mut s = SpawnSpec::new(Shape::Group);
+            s.name = Some("comet".into());
+            s.vfx = Some(VfxSpec { args: Some(Json::parse(r#"{"size": 1.21}"#).unwrap()), ..VfxSpec::new("trail") });
+            let w = crate::journal::Writer::new("ann", Some("ann"));
+            e.world.commit(&mut e.swarm, 0, w, crate::journal::Kind::Spawn, crate::write_policy::Rule::World, |wd| wd.spawn(s, "ann").map(|_| ())).unwrap();
+            let id = e.world.fx_entities().next().unwrap().id;
+            e.clock.set_paused(true);
+            if !late {
+                e.effects_composed_wait();
+            }
+            for k in 0..40 {
+                let w = crate::journal::Writer::new("ann", Some("ann"));
+                let p = specula_core::math::Vec3::new(k as f32 * 0.08, 0.5, 0.0);
+                e.world.commit(&mut e.swarm, 0, w, crate::journal::Kind::Set, crate::write_policy::Rule::World, |wd| wd.update(&EntityKey::Id(id), UpdateSpec { position: Some(p), ..UpdateSpec::default() }, "ann").map(|_| ())).unwrap();
+                e.clock.step(1);
+                e.advance_clock();
+            }
+            e.effects_composed_wait();
+            let view = crate::vfx::View::of(&crate::sight::Camera::new(specula_core::math::Vec3::new(1.5, 1.0, 5.0), specula_core::math::Vec3::new(1.5, 0.5, 0.0), 50.0), 320, 180);
+            let mut lights = Vec::new();
+            let t = e.world.world_time();
+            e.build_effects(&view, t, false, &mut lights, false);
+            let frame = e.vfx.take_frame();
+            Some(frame.particles.iter().map(|p| (p.position, p.size, p.color)).collect())
+        };
+        let Some(early) = run(false) else { return };
+        let Some(late) = run(true) else { return };
+        assert!(!early.is_empty(), "the trail is drawn");
+        assert_eq!(early, late, "the same particles whether its composition came back before the ticks or after them");
     }
 }

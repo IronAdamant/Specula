@@ -364,16 +364,59 @@ pub fn drop_named(effect: &mut Json, field: &str) -> bool {
     }
 }
 
+/// The name of the emitter that keeps an effect's own timing when its blood and gore are left
+/// out (`off`, and unset): a copy of the gore emitter that lasted longest, emitting nothing
+/// anyone sees (alpha 0, no glow) and evaluated by nobody (the engine's frames, previews and
+/// the light's fade leave an emitter of this name out). So the effect ends exactly when it
+/// would have with gore on: two players with different settings share a world, and an effect
+/// that ends itself must end at the same tick for both.
+pub const GORE_KEEPER: &str = "(gore left out: keeps the effect's time)";
+
+/// What [`gore`] did.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct GoreEdit {
+    /// A part was left out.
+    pub left_out: bool,
+    /// Every emitter was gore and was left out: nothing of the effect is seen (no particles, no
+    /// light; its caller leaves its decal, sound and shake out too), and it keeps its timing.
+    pub all: bool,
+}
+
+/// Seconds after an effect starts when one emitter's last particle is gone, read from its JSON
+/// as Scintilla reads it (`Emitter::finished_after`; `None`: it never ends).
+fn emitter_end(e: &Json) -> Option<f64> {
+    let num = |k: &str, d: f64| e.get(k).and_then(Json::as_f64).unwrap_or(d);
+    let delay = num("delay", 0.0);
+    let rate = num("rate", 0.0);
+    let mut last = if rate > 0.0 { delay + e.get("duration").and_then(Json::as_f64)? } else { delay };
+    for b in e.get("bursts").and_then(Json::as_array).unwrap_or(&[]) {
+        let cycles = b.get("cycles").and_then(Json::as_f64).unwrap_or(1.0);
+        if cycles == 0.0 {
+            return None;
+        }
+        let at = |k: &str| b.get(k).and_then(Json::as_f64).unwrap_or(0.0);
+        last = last.max(delay + at("time") + at("interval") * (cycles - 1.0));
+    }
+    let life = match e.get("lifetime") {
+        Some(Json::Arr(l)) => l.iter().filter_map(Json::as_f64).fold(0.0, f64::max),
+        Some(l) => l.as_f64().unwrap_or(1.0),
+        None => 1.0,
+    };
+    Some(last + life)
+}
+
 /// The project's gore setting on the emitters named in `parts` (an entry's or a project file's
-/// blood and gore, `crate::table::gore_parts`): `on` leaves them; `off` and unset take them out
-/// (an effect keeps at least one emitter, so when every one is gore the first is kept emitting
-/// nothing); recoloured gives each of their colours the setting's colour at the colour's own
-/// brightness. Returns whether anything was taken out.
-pub fn gore(effect: &mut Json, parts: &[&str], gore: crate::compose::Gore) -> bool {
+/// blood and gore, `crate::table::gore_parts`): `on` leaves them; recoloured gives each of their
+/// colours the setting's colour at the colour's own brightness; `off` and unset take them out,
+/// **and the effect keeps its own timing**: when an emitter taken out lasted longer than every
+/// one kept, a silent copy of it stays ([`GORE_KEEPER`]), so the effect ends exactly when it
+/// would have with gore on. When every emitter is gore, the effect's light goes too, and the
+/// caller leaves its decal, sound and shake out ([`GoreEdit::all`]).
+pub fn gore(effect: &mut Json, parts: &[&str], gore: crate::compose::Gore) -> GoreEdit {
     use crate::compose::Gore;
     let named = |e: &Json| e.get("name").and_then(Json::as_str).is_some_and(|n| parts.contains(&n));
     match gore {
-        Gore::On => false,
+        Gore::On => GoreEdit::default(),
         Gore::Recoloured(c) => {
             fn walk(j: &mut Json, to: [f32; 3]) {
                 match j {
@@ -394,25 +437,60 @@ pub fn gore(effect: &mut Json, parts: &[&str], gore: crate::compose::Gore) -> bo
                     walk(col, c);
                 }
             }
-            false
+            GoreEdit::default()
         }
         Gore::Off | Gore::Unset => {
             let list = emitters(effect);
-            let before = list.len();
-            if list.iter().all(named) {
-                // Nothing may show (an effect keeps one emitter): the first stays, a rare
-                // invisible particle with no light of its own.
-                list.truncate(1);
-                if let Some(Json::Obj(p)) = list.first_mut() {
-                    p.retain(|(k, _)| !["rate", "bursts", "name", "alpha", "emissive", "duration", "delay"].contains(&k.as_str()));
-                    p.push(("rate".into(), Json::from(0.1)));
+            if !list.iter().any(named) {
+                return GoreEdit::default();
+            }
+            let all = list.iter().all(named);
+            // The end of an effect: its emitters' latest (`None`, a loop, beats every number).
+            let end = |l: &[Json]| l.iter().map(emitter_end).try_fold(0.0f64, |a, e| e.map(|e| a.max(e)));
+            let before = end(list);
+            let gone: Vec<Json> = list.iter().filter(|e| named(e)).cloned().collect();
+            list.retain(|e| !named(e));
+            if list.is_empty() || end(list) != before {
+                // The gore emitter that lasted longest keeps the time, unseen.
+                let longest = gone.iter().max_by(|a, b| match (emitter_end(a), emitter_end(b)) {
+                    (None, None) => std::cmp::Ordering::Equal,
+                    (None, _) => std::cmp::Ordering::Greater,
+                    (_, None) => std::cmp::Ordering::Less,
+                    (Some(x), Some(y)) => x.total_cmp(&y),
+                });
+                if let Some(Json::Obj(mut p)) = longest.cloned() {
+                    // Its times as they were (delay, duration, lifetimes, bursts' times and
+                    // cycles), as few particles as keep them (a stream of 0.1 a second, bursts of
+                    // one), none of them seen.
+                    for (k, v) in p.iter_mut() {
+                        match k.as_str() {
+                            "rate" => *v = Json::from(v.as_f64().unwrap_or(0.0).min(0.1)),
+                            "bursts" => {
+                                let list = match v {
+                                    Json::Arr(l) => l.as_mut_slice(),
+                                    _ => &mut [],
+                                };
+                                for b in list {
+                                    if let Some(c) = field(b, "count") {
+                                        *c = Json::from(1);
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    p.retain(|(k, _)| !["name", "alpha", "emissive", "color"].contains(&k.as_str()));
+                    p.push(("name".into(), Json::from(GORE_KEEPER)));
                     p.push(("alpha".into(), Json::from(0)));
                     p.push(("emissive".into(), Json::from(0)));
+                    p.push(("color".into(), Json::from("#000000")));
+                    list.push(Json::Obj(p));
                 }
-                return before > 0;
             }
-            list.retain(|e| !named(e));
-            list.len() != before
+            if all {
+                remove(effect, "light");
+            }
+            GoreEdit { left_out: true, all }
         }
     }
 }

@@ -91,9 +91,12 @@ impl Style {
                 "effects" => {
                     let o = v.as_object().ok_or_else(|| style_err("effects", "must be an object: {family: {role: palette colour}, gore: \"on\" | \"off\" | \"#rrggbb\"}"))?;
                     if let Some((_, g)) = o.iter().find(|(k, _)| k == "gore") {
-                        let ok = g.is_null() || g.as_str().is_some_and(|s| s == "on" || s == "off" || parse_hex(s).is_some());
+                        // One rule with the library of effects (specula_effectus::Gore::parse): a
+                        // colour is #rrggbb, six digits; an alpha (#rrggbbaa) is refused, since
+                        // blood is recoloured, never made see-through.
+                        let ok = g.is_null() || g.as_str().is_some_and(|s| s == "on" || s == "off" || (s.len() == 7 && parse_hex(s).is_some()));
                         if !ok {
-                            return Err(style_err("effects.gore", "is \"on\", \"off\" or a colour \"#rrggbb\" (blood recoloured): the project owner's choice"));
+                            return Err(style_err("effects.gore", "is \"on\", \"off\" or a colour \"#rrggbb\" (blood recoloured; six digits, no alpha): the project owner's choice"));
                         }
                     }
                 }
@@ -176,5 +179,17 @@ mod tests {
         assert_eq!(Style::parse(r##"{"materials":{"a":{"colour":"#000000"}}}"##).unwrap_err().code, ErrorCode::UnknownField);
         assert_eq!(Style::parse(r#"{"palette":{"a":"red"}}"#).unwrap_err().path, "palette.a");
         assert_eq!(Style::parse("{").unwrap_err().code, ErrorCode::Json);
+    }
+
+    /// The gore setting is one rule here and in the library of effects: on, off or a colour of
+    /// six digits; an alpha is refused (it was accepted here and read as unset there).
+    #[test]
+    fn the_gore_setting_is_on_off_or_six_digits() {
+        for ok in [r#""on""#, r#""off""#, r##""#20a020""##, "null"] {
+            assert!(Style::parse(&format!(r#"{{"effects": {{"gore": {ok}}}}}"#)).is_ok(), "{ok}");
+        }
+        for bad in [r##""#20a02080""##, r##""#2a2""##, r#""red""#, "1"] {
+            assert_eq!(Style::parse(&format!(r#"{{"effects": {{"gore": {bad}}}}}"#)).unwrap_err().path, "effects.gore", "{bad}");
+        }
     }
 }

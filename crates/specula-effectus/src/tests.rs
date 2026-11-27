@@ -528,3 +528,150 @@ fn a_project_effect_files_blood_follows_the_gore_setting() {
     }
     assert_eq!(Palette::from_style(&Json::parse("{}").unwrap()).gore, crate::Gore::Unset, "unset in a new project");
 }
+
+/// Gore off and unset keep an effect's own timing and show nothing of what is gore, over the
+/// whole table: every entry composed with all of its parts marked as gore (and, again, with
+/// only its first emitter marked), through the same path an entry with blood takes
+/// (`compose_with_gore`). With on, off, unset and a colour the effect ends at the same time
+/// (its particles' end and its whole end); with off and unset and everything marked, nothing is
+/// seen: no emitter but the one that keeps the time (unseen), no light, no decal, no sound, no
+/// shake. Two players with different settings share a world: an effect that ends itself must
+/// end at the same tick for both.
+#[test]
+fn gore_off_and_unset_keep_every_entrys_timing_and_show_nothing_of_it() {
+    let settings = [crate::Gore::On, crate::Gore::Off, crate::Gore::Unset, crate::Gore::Recoloured([0.2, 0.4, 1.0])];
+    let mut checked = 0;
+    for e in entries() {
+        let f = found(e);
+        let mut sets = vec![Args::defaults(&f)];
+        sets.extend(corners(e).into_iter().step_by(7));
+        for args in &sets {
+            let on = compose(&f, args, Some(&with_gore(crate::Gore::On))).unwrap();
+            let names: Vec<String> = on.effect.emitters.iter().map(|m| m.name.clone()).collect();
+            let mut all: Vec<&str> = names.iter().map(String::as_str).collect();
+            all.push("decal");
+            for parts in [all.clone(), vec![all[0]]] {
+                let plain = crate::compose::compose_with_gore(&f, args, Some(&with_gore(crate::Gore::On)), &parts).unwrap();
+                for g in settings {
+                    let c = crate::compose::compose_with_gore(&f, args, Some(&with_gore(g)), &parts).unwrap();
+                    assert_eq!(c.effect.finished_after(), plain.effect.finished_after(), "{} {:?} {g:?}: the particles end when they would have", e.name, parts);
+                    // The whole end (its light, sound and decal too).
+                    assert_eq!(c.ends_after(), plain.ends_after(), "{} {:?} {g:?}: the effect ends when it would have", e.name, parts);
+                    if parts.len() == all.len() && matches!(g, crate::Gore::Off | crate::Gore::Unset) {
+                        assert!(c.effect.emitters.iter().all(|m| m.name == crate::GORE_KEEPER), "{} {g:?}: only the unseen keeper", e.name);
+                        assert!(c.effect.light.is_none() && c.decal.is_none() && c.sound.is_none() && c.shake.is_none(), "{} {g:?}: nothing seen or heard", e.name);
+                        assert!(c.effect.emitters.iter().all(|m| m.emissive == 0.0 && m.alpha.to_json().to_string() == "0"), "{} {g:?}", e.name);
+                    }
+                    // A gore decal recoloured keeps its own brightness, as its emitters do.
+                    if let (crate::Gore::Recoloured(to), Some(d0), Some(d)) = (g, &plain.decal, &c.decal) {
+                        if parts.contains(&"decal") {
+                            let max = |c: [f32; 3]| c.iter().copied().fold(0.0f32, f32::max);
+                            assert!((max(d.color) - max(d0.color).min(1.0)).abs() < 1e-4, "{}: {:?} from {:?}", e.name, d.color, d0.color);
+                            assert!((d.color[0] * to[2] - d.color[2] * to[0]).abs() < 1e-4, "{}: the setting's hue {:?}", e.name, d.color);
+                        }
+                    }
+                    checked += 1;
+                }
+            }
+        }
+    }
+    assert!(checked > 100, "{checked}");
+}
+
+/// A project's whole effect that is all blood, one shot with a red light: with on, off, unset
+/// and a colour it ends at the same time; off and unset show nothing and have no light (before
+/// 2026-11-25 the one emitter kept lost its bursts and played for ever, its light on).
+#[test]
+fn a_one_shot_project_effect_all_of_blood_keeps_its_end_and_loses_its_light() {
+    let pe = ProjectEffect::parse(
+        &Json::parse(
+            r##"{"effectus": 1, "gore": ["blood", "drops"], "effect": {"emitters": [
+                {"name": "blood", "bursts": [{"time": 0, "count": 30}], "lifetime": [0.3, 0.6], "speed": 3, "size": 0.05, "color": "#c00000"},
+                {"name": "drops", "bursts": [{"time": 0.1, "count": 4, "cycles": 3, "interval": 0.2}], "lifetime": 0.9, "speed": 1, "size": 0.03, "color": "#900000"}],
+                "light": {"color": "#ff0000", "intensity": 4, "range": 3}}}"##,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let on = pe.compose(None, Some(&with_gore(crate::Gore::On))).unwrap();
+    let end = on.effect.finished_after().expect("a one-shot");
+    assert!((end - 1.4).abs() < 1e-5, "{end}");
+    for g in [crate::Gore::On, crate::Gore::Off, crate::Gore::Unset, crate::Gore::Recoloured([0.1, 0.9, 0.2])] {
+        let c = pe.compose(None, Some(&with_gore(g))).unwrap();
+        assert_eq!(c.effect.finished_after(), Some(end), "{g:?}: the same end");
+        assert_eq!(c.ends_after(), on.ends_after(), "{g:?}: the same end, its light's too");
+        assert_eq!(c.kind, Kind::Oneshot, "{g:?}");
+        if matches!(g, crate::Gore::Off | crate::Gore::Unset) {
+            assert!(c.effect.light.is_none(), "{g:?}: no light");
+            assert!(c.effect.emitters.iter().all(|m| m.name == crate::GORE_KEEPER), "{g:?}");
+        } else {
+            assert!(c.effect.light.is_some(), "{g:?}");
+        }
+    }
+    // None given: unset.
+    assert_eq!(pe.compose(None, None).unwrap().effect.finished_after(), Some(end));
+}
+
+/// Words that say an entry is blood or gore. An entry whose name, line or emitters say one of
+/// them must be in the gore list (`entries::GORE`) with each such emitter marked: else gore off
+/// would show it. (The table has no blood entry yet: the look lane brings `blood_hit` and its
+/// kin, and this holds them to the list as they come.)
+const GORE_WORDS: [&str; 14] = ["blood", "gore", "gory", "gib", "viscera", "guts", "entrail", "flesh", "splatter", "bleed", "wound", "dismember", "innards", "offal"];
+
+#[test]
+fn every_entry_that_says_blood_or_gore_is_in_the_gore_list() {
+    let says = |s: &str| {
+        let s = s.to_ascii_lowercase();
+        GORE_WORDS.iter().any(|w| s.contains(w))
+    };
+    assert!(says("blood_hit") && says("Gibs") && !says("fire") && !says("embers"), "the words are found");
+    for e in entries() {
+        let c = compose(&found(e), &Args::defaults(&found(e)), Some(&with_gore(crate::Gore::On))).unwrap();
+        let parts = crate::table::gore_parts(e.name);
+        if says(e.name) || says(e.about) {
+            assert!(!parts.is_empty(), "'{}' says blood or gore ({}) and is not in entries::GORE", e.name, e.about);
+        }
+        for m in &c.effect.emitters {
+            if says(&m.name) {
+                assert!(parts.contains(&m.name.as_str()), "'{}': its emitter '{}' says blood or gore and is not marked in entries::GORE", e.name, m.name);
+            }
+        }
+    }
+    for a in aliases() {
+        if says(a.name) {
+            assert!(!crate::table::gore_parts(a.of).is_empty(), "the alias '{}' says blood or gore and its entry '{}' is not in entries::GORE", a.name, a.of);
+        }
+    }
+}
+
+/// One rule with the style's own check (specula-model `Style::parse`): a gore colour is six
+/// digits; an alpha is refused, never read as unset without a word.
+#[test]
+fn a_gore_colour_with_an_alpha_is_refused() {
+    assert!(crate::Gore::parse(Some(&Json::from("#20a02080"))).is_err());
+    assert!(crate::Gore::parse(Some(&Json::from("#20a020"))).is_ok());
+}
+
+/// A decal's variant is chosen at play time from the instance's seed (a composition no longer
+/// holds the seed): 64 seeds use every cell of a 4 x 4 atlas, mirrored and not, the same seed
+/// always the same cell, and a cell's rect lies inside the decal's.
+#[test]
+fn a_decals_variant_is_the_instances_own_from_its_seed() {
+    let v = crate::DecalVariants { cols: 4, rows: 4, mirror: true };
+    let mut seen = std::collections::BTreeSet::new();
+    for seed in 0..64u32 {
+        let (cell, mirror) = v.pick(seed);
+        assert!(cell < 16);
+        assert_eq!(v.pick(seed), (cell, mirror), "the same seed, the same cell");
+        seen.insert(cell);
+        let uv = v.uv([0.0, 0.5, 1.0, 1.0], seed);
+        let (lo, hi) = (uv[0].min(uv[2]), uv[0].max(uv[2]));
+        assert!(lo >= 0.0 && hi <= 1.0 + 1e-6 && uv[1] >= 0.5 && uv[3] <= 1.0 + 1e-6 && (hi - lo - 0.25).abs() < 1e-6, "{uv:?}");
+        assert_eq!(uv[0] > uv[2], mirror, "a mirrored cell has u0 and u1 swapped");
+    }
+    assert_eq!(seen.len(), 16, "64 seeds use every cell");
+    let flips = (0..64u32).filter(|s| v.pick(*s).1).count();
+    assert!(flips > 8 && flips < 56, "{flips} mirrored of 64");
+    let plain = crate::DecalVariants { mirror: false, ..v };
+    assert!((0..64u32).all(|s| !plain.pick(s).1));
+}

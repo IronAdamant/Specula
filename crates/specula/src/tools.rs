@@ -435,6 +435,10 @@ pub struct Tools {
     /// Closed while the engine starts: calls wait for it (see [`crate::startgate`]). `None`:
     /// whoever answers the calls is already answering (a test's engine).
     start: Option<std::sync::Arc<crate::startgate::StartGate>>,
+    /// The project's and the world's effects as this engine last read them: components are
+    /// composed and checked for flashing on the caller's thread from them
+    /// ([`crate::effectus_compose::on_caller`]), and `effectus_get` colours by them.
+    pub(crate) effects: std::sync::Arc<crate::effectus::Published>,
 }
 
 impl Tools {
@@ -474,7 +478,14 @@ impl Tools {
             uploads: Default::default(),
             audio: None,
             start: None,
+            effects: Default::default(),
         }
+    }
+
+    /// This engine's effects as its effect library publishes them (`vfx::Library::published`).
+    pub fn with_effects(mut self, effects: std::sync::Arc<crate::effectus::Published>) -> Tools {
+        self.effects = effects;
+        self
     }
 
     /// The gate the engine opens when its loop begins: calls before that wait for it.
@@ -910,7 +921,7 @@ impl Tools {
                 // The shape library is pure: its catalogue and its forms are answered on this thread.
                 Some(CallerThread::Formae) => return crate::formae_tools::call(session, name, arguments),
                 // The library of effects is pure: its catalogue and its entries are answered on this thread.
-                Some(CallerThread::Effectus) => return crate::effectus_tools::call(session, name, arguments),
+                Some(CallerThread::Effectus) => return crate::effectus_tools::call(self, session, name, arguments),
                 // (Answered above.)
                 // tools_* reach here only from a caller that skipped `ToolHandler::call` (tests).
                 Some(CallerThread::LogicBuild | CallerThread::LogicReload | CallerThread::MergeSuggest | CallerThread::Scope) | None => parse(name, arguments),
@@ -923,8 +934,15 @@ impl Tools {
                 return ToolOutput::error(argument_error(&e).to_pretty());
             }
         };
-        // What a component or a subject plays is composed here, off the engine thread.
-        let effect_note = crate::vfx_tools::on_caller(&command);
+        // What a component or a subject plays is composed and checked for flashing here, off
+        // the engine thread (up to a budget a call: the rest wait for a worker).
+        let effect_note = match crate::effectus_compose::on_caller(&command, &self.effects) {
+            Ok(n) => n,
+            Err(e) => {
+                self.evidence_refused(session, made);
+                return ToolOutput::error(e.to_json().to_pretty());
+            }
+        };
         let mut out = self.send(session, command);
         if out.is_error {
             self.evidence_refused(session, made);

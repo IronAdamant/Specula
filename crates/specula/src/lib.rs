@@ -139,6 +139,7 @@ mod l10n_tools;
 mod memory_tools;
 mod formae_tools;
 pub mod effectus;
+mod effectus_compose;
 mod effectus_tools;
 pub mod launch_cli;
 pub mod launch_client;
@@ -889,6 +890,7 @@ fn run_with(mut game: Option<Box<dyn Game>>) -> Result<(), String> {
                 .with_studio(Arc::clone(&engine.studio.shared))
                 .with_content(Arc::clone(&content))
                 .with_audio(Arc::clone(&audio))
+                .with_effects(Arc::clone(&engine.vfx.library.published))
                 .with_procgen(procgen_tools::Context { assets: assets.clone(), style: args.style.clone(), captures: engine.capture_dir.clone() })
                 .with_start_gate(Arc::clone(&start_gate));
             engine.scopes = Some(tools.shared_scopes());

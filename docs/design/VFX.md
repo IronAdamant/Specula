@@ -193,7 +193,14 @@ thinned as one index (so a fast burst of one is thinned like a rate), a repeatin
 second, and an effect whose analytic peak exceeds 50,000 particles is refused when parsed (a safety limit far above any
 budget; `vfx_check`'s `max_per_effect` is the budget).
 
-**Textures.** Built-in textures are made on first use. PNGs under the assets folder are decoded on a loader thread,
+**Textures.** Built-in textures are generated at first use **on the effect textures' loader thread, never the
+engine thread** (2026-11-25; a texture's function can take seconds: the look lane's `splatter` 3 to 4 s in a release
+build), their mip levels made there too, and uploaded queued; until a texture an instance draws with is ready the
+instance is not drawn, the frame says so (`texture NAME: still loading`) and a capture waits for it, as a
+`vfx_preview` waits a frame at a time. Nothing simulated reads a texture; the flash check's coverage of the built-in
+textures is made once per process by whoever checks first (a worker at start-up, `warm_effects`), never by a frame.
+`tests/engine_thread_guard.rs` refuses a call of a built-in texture's function anywhere but the loader thread.
+PNGs under the assets folder are decoded on the same loader thread (their mip levels made there too),
 keyed by the file's canonical path (case-folded on Windows: `FX/a.png` and `fx/A.png` share one texture) and their
 colour space (decal normal maps load linear, colour textures sRGB), reloaded when the file changes
 (window frames look once a second; a capture looks first and waits, and `vfx_preview` loads what it needs on the spot,
@@ -256,7 +263,13 @@ after the world's own, within the frame's 16.
 **An effect that ends dims its light with its particles** (2026-11-24; `vfx::light_fade`, the world and
 `vfx_preview` alike): from its last particle's birth the light's level is the light the particles still give over
 what they gave then (closed form: each emitter's stream and bursts, every particle fading to nothing over its life,
-weighted by its emissive brightness), so it falls as they die and is out with the last one, never a step. Before,
+weighted by its emissive brightness; a burst's cycles summed in closed form, for any count Scintilla allows, up to
+1,000: until 2026-11-25 only the first 64 were counted, and a 200-cycle burst's light went from full to nothing in
+one frame), so it falls as they die and is out with the last one, never a step. The emitter that only keeps an
+effect's time with its gore left out (`specula_effectus::GORE_KEEPER`) is never evaluated, drawn or counted here.
+`perf_light` reads no effect light (its budgets and counts are the scene's lights), so a reach that follows
+`params.size` changes none of its figures; the frame's own effect-light count is by number (`[vfx] lights`), not
+by reach. Before,
 it stayed at full until the last particle died and then went out at once (a pop). A light's reach also follows the
 flame as drawn: the entity's scale **and `params.size`** (it followed the scale only). Both are the engine's light
 code, not an effect's definition: every effect that ends, Sepulcra's own copies among them, now fades its light out
@@ -288,16 +301,24 @@ the 10° central field) that is also a tenth of the larger side; a flash is a pa
 Each particle's own life (curves, built-in flipbook frames) and a flipbook's frame sequence at its frame rate are
 checked too. Bounded: under a millisecond for any legal effect (`flash_cost`, a work-count test).
 
-**Per instance, in the write policy** (`crate::vfx::write_rules`, run by every checked writer after the reserved-data
-rules: agents' commits under every `Rule`, what agents ask the hosted game, a module or a live Lex run to do, and
-modules' own requests): an instance made or changed must name an effect there is (`unknown_effect`) and, played with
-its params, stay within three flashes a second (`photosensitive`); an effect `vfx_set` adds or changes must stay so
-for every instance already playing it with params (`photosensitive`, naming them). One write asks for at most 64
-distinct effect-and-params checks (`too_many_effect_params`). Whatever the policy exempts (a loaded world, an undo,
-the hosted game's own calls, ticks) is caught as instances are evaluated: such an instance isn't drawn, and the frame
-reports it (`flashing`, and a `photosensitive` problem), as data. So nothing that flashes is drawn, whichever path
-wrote it, and writers that can be told are told when they write. The regression table
-(`write_policy/tests.rs`) has a row for each path.
+**Per instance, in the write policy** (`crate::vfx::write_rules`, run by every checked writer: agents' commits
+under every `Rule`, what agents ask the hosted game, a module or a live Lex run to do, and modules' own requests). **A
+write is judged only by what is the same whenever it is asked** (the lead, 2026-11-25): an instance made or changed
+must name an effect there is (`unknown_effect`, `invalid_effect_file`) with arguments in their ranges
+(`invalid_effect_args`); a **world effect** played with params must stay within three flashes a second by the
+analytic rule (`photosensitive`), and an effect `vfx_set` adds or changes must stay so for every instance already
+playing it with params (`photosensitive`, naming them); one write asks for at most 64 distinct effect-and-params
+checks (`too_many_effect_params`). A library entry or a project effect with params is accepted on names, units and
+ranges (the rule needs the composed effect: it is made on a worker, where the rule's figure is recorded with the
+composition and reported in `vfx_info`'s `rule_flashing` and the frame's problems, never a gate). **A write never
+composes** (until 2026-11-25 it composed inline, and a `world_batch` of 64 torches held the engine thread half a
+second). **Nothing at drawing waits for or is refused by a flash check** (no verdict, no pending state: the particle
+lane's second review showed a verdict made on a worker deciding what a capture drew and whether a module's write
+succeeded by the worker's timing, and still not making play safe): **the guarantee that a player is not shown a
+flash is the governor's** (stage 1c), which measures the frame about to be shown. Until it is built, an instance a
+module, a game or a loaded world plays with params that flash is drawn (the flash watch reports it). An agent's own
+call is checked on its connection thread before it is handed over (`crate::effectus_compose::on_caller`, its check
+`caller_flash_hz`) and refused when its params flash. The regression table (`write_policy/tests.rs`) has a row for each path.
 
 **Not covered per effect** (the flash watch covers them): several instances together, an entity's scale, a camera
 closer than 3 m, flipbooks over asset PNGs (`flash_unchecked`, a warning), sizes and lifetimes beyond the mixes above,

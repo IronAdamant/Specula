@@ -28,6 +28,9 @@ impl Ctx<'_> {
 pub struct Made {
     pub effect: Json,
     pub decal: Option<DecalSpec>,
+    /// The decal's texture is an atlas of variants: the engine picks one per instance from its
+    /// seed at play time ([`DecalVariants`]).
+    pub decal_variants: Option<DecalVariants>,
     /// A sound recipe (JSON as `specula-audio` reads it), at size 1.
     pub sound: Option<Box<dyn Fn(f64) -> Json>>,
     pub shake: Option<f32>,
@@ -36,7 +39,49 @@ pub struct Made {
 
 impl Made {
     pub fn of(effect: Json) -> Made {
-        Made { effect, decal: None, sound: None, shake: None, notes: Notes::default() }
+        Made { effect, decal: None, decal_variants: None, sound: None, shake: None, notes: Notes::default() }
+    }
+}
+
+/// A decal whose texture (its `uv` rect) is an atlas of `cols × rows` variants, `mirror`
+/// doubling them by flipping in x. **The variant is chosen at play time, from the instance's
+/// seed** (a composition is keyed without the seed, so it cannot be chosen when composed): the
+/// engine takes `h = hash(instance seed, "decal")` through `specula_core::hash` (never a
+/// `HashMap`'s), the cell `h mod (cols × rows)` (in reading order: row by row from the rect's
+/// top-left) and the mirror from the next bit of the same hash, the same in the world, a preview
+/// and a capture ([`DecalVariants::pick`]). With none, a decal is drawn whole.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DecalVariants {
+    pub cols: u32,
+    pub rows: u32,
+    pub mirror: bool,
+}
+
+impl DecalVariants {
+    /// The most cells an atlas has.
+    pub const MAX_CELLS: u32 = 256;
+
+    /// The cell (in reading order) and whether it is mirrored, for an instance's seed.
+    pub fn pick(&self, seed: u32) -> (u32, bool) {
+        let mut h = specula_core::hash::StableHasher::with_seed(0xDEC4);
+        h.write_u32(seed);
+        h.write_str("decal");
+        let v = h.finish();
+        let cells = (self.cols.max(1) * self.rows.max(1)).min(Self::MAX_CELLS);
+        let cell = (v % u64::from(cells)) as u32;
+        (cell, self.mirror && (v >> 32) & 1 == 1)
+    }
+
+    /// The uv rect `[u0, v0, u1, v1]` of the cell an instance's seed picks, inside `uv` (the
+    /// decal's whole rect); a mirrored cell has its u0 and u1 swapped.
+    pub fn uv(&self, uv: [f32; 4], seed: u32) -> [f32; 4] {
+        let (cell, mirror) = self.pick(seed);
+        let (cols, rows) = (self.cols.max(1), self.rows.max(1));
+        let (cx, cy) = (cell % cols, cell / cols);
+        let (w, h) = ((uv[2] - uv[0]) / cols as f32, (uv[3] - uv[1]) / rows as f32);
+        let (u0, v0) = (uv[0] + w * cx as f32, uv[1] + h * cy as f32);
+        let (u0, u1) = if mirror { (u0 + w, u0) } else { (u0, u0 + w) };
+        [u0, v0, u1, v0 + h]
     }
 }
 
@@ -75,6 +120,8 @@ pub struct Composite {
     /// Particles and the light, validated by `Effect::parse` (photosensitivity included).
     pub effect: Effect,
     pub decal: Option<DecalSpec>,
+    /// The decal is an atlas of variants, one picked per instance at play time.
+    pub decal_variants: Option<DecalVariants>,
     pub sound: Option<Sound>,
     /// Metres of camera shake it would suggest: data only (the camera is the game's).
     pub shake: Option<f32>,
@@ -84,6 +131,10 @@ pub struct Composite {
     /// Blood or gore was left out because the project has not chosen its gore setting: the
     /// answer says [`GORE_UNSET`].
     pub gore_unset: bool,
+    /// When every part was gore and is left out (gore off or unset): the end it has with them
+    /// (`Some(None)`: it plays until removed). It ends then whatever the setting, so two players
+    /// with different settings, who share a world, see it end at the same tick.
+    pub gore_end: Option<Option<f32>>,
     /// What was held at a limit, and what this stage does not do yet.
     pub notes: Vec<String>,
 }
@@ -92,6 +143,9 @@ impl Composite {
     /// Seconds after the start when every part has ended (`None`: a loop that plays until
     /// removed): its particles and light, its sound and its decal.
     pub fn ends_after(&self) -> Option<f32> {
+        if let Some(end) = self.gore_end {
+            return end;
+        }
         let mut end = self.effect.finished_after()?;
         if let Some(l) = &self.effect.light {
             end = end.max(l.duration.unwrap_or(0.0));
@@ -223,6 +277,12 @@ impl Palette {
 /// Composes `found` with `args` (from [`Args::parse`]), colours by `palette` where the call gave
 /// none.
 pub fn compose(found: &Found, args: &Args, palette: Option<&Palette>) -> Result<Composite, ComposeError> {
+    compose_with_gore(found, args, palette, crate::table::gore_parts(found.entry.name))
+}
+
+/// [`compose`], with `parts` as the entry's blood and gore (tests hold the gore setting over
+/// every entry with all its parts marked, through this same path).
+pub(crate) fn compose_with_gore(found: &Found, args: &Args, palette: Option<&Palette>, parts: &[&str]) -> Result<Composite, ComposeError> {
     let entry = found.entry;
     // Colours: given in the call, else the project's palette, else the entry's own.
     let roles: Vec<(&'static str, String)> = entry
@@ -272,10 +332,10 @@ pub fn compose(found: &Found, args: &Args, palette: Option<&Palette>) -> Result<
     }
     // Blood and gore as the project chose (unset: left out, and the answer says so).
     let gore = palette.map_or(Gore::Unset, |p| p.gore);
-    let parts = crate::table::gore_parts(entry.name);
     let mut gore_unset = false;
+    let mut gore_edit = edit::GoreEdit::default();
     if !parts.is_empty() {
-        edit::gore(&mut json, parts, gore);
+        gore_edit = edit::gore(&mut json, parts, gore);
         gore_unset = gore == Gore::Unset;
         if gore_unset {
             notes.add(GORE_UNSET);
@@ -295,12 +355,17 @@ pub fn compose(found: &Found, args: &Args, palette: Option<&Palette>) -> Result<
     let decal = match (decal, parts.contains(&"decal"), gore) {
         (Some(_), true, Gore::Off | Gore::Unset) => None,
         (Some(mut d), true, Gore::Recoloured(c)) => {
-            d.color = c;
+            // The setting's colour at the decal's own brightness, as the emitters' colours are.
+            let v = d.color.iter().copied().fold(0.0f32, f32::max);
+            let m = c.iter().copied().fold(0.0f32, f32::max).max(1e-3);
+            d.color = c.map(|x| (x * v / m).clamp(0.0, 1.0));
             Some(d)
         }
+        // Every part was gore and is left out: nothing of it is seen or heard.
+        (_, _, Gore::Off | Gore::Unset) if gore_edit.all => None,
         (d, _, _) => d,
     };
-    let sound = match (made.sound, entry.parts.sound && args.flag("sound")) {
+    let sound = match (made.sound, entry.parts.sound && args.flag("sound") && !gore_edit.all) {
         (Some(f), true) => {
             let recipe = f(scale);
             let looping = recipe.get("loop").is_some();
@@ -317,12 +382,18 @@ pub fn compose(found: &Found, args: &Args, palette: Option<&Palette>) -> Result<
         entry: entry.name,
         kind: entry.kind,
         effect,
+        decal_variants: made.decal_variants.filter(|_| decal.is_some()),
         decal,
         sound,
-        shake: made.shake.map(|s| s * scale.sqrt() as f32),
+        shake: made.shake.filter(|_| !gore_edit.all).map(|s| s * scale.sqrt() as f32),
         behaviour,
         seed: args.num("seed") as u32,
         gore_unset,
+        gore_end: match gore_edit.all {
+            // Everything was gore: the end it has with it (composed again with gore on: rare).
+            true => Some(compose_with_gore(found, args, Some(&Palette { gore: Gore::On, ..palette.cloned().unwrap_or_default() }), parts)?.ends_after()),
+            false => None,
+        },
         notes: notes.0,
     })
 }

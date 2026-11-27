@@ -317,20 +317,59 @@ above, this one is what is built:
   a module's own requests reach the rules from inside the module host with nothing but the
   world's handle, and the world may hold no field for it, AGENTS rule 13).
 - An effect file is parsed where it is read (the project watcher's thread) and kept by its text.
-  **A write is validated without composing**: the entry and its arguments' names, units and
-  ranges (`effectus::check`); only an instance with both `args` and non-default `params` needs
-  its effect for the flash check, taken from the shared store (made on the engine thread only if
-  nobody composed it before: the agent's own call composes it on its connection thread first).
+  **A write never composes, and is judged only by what is the same whenever it is asked** (the
+  lead, 2026-11-25, after the engine side's second review measured a `world_batch` of 64 torches
+  holding the engine thread 497 ms, and the particle lane's second review showed a verdict made on
+  a worker deciding writes and captures by its timing): names, units and ranges
+  (`effectus::check`), and the analytic flash rule only where it needs no composition (a world
+  effect under `/vfx` played with params, and a `vfx_set` change against the instances already
+  playing it: `specula_scintilla::flash`, a pure function of the effect and the params, at most 64
+  a write). A library entry or a project effect played with params is accepted on its names,
+  units and ranges; **the rule's figure for a composition is worked out where it is made (on a
+  worker) and kept with it, and reported** (`vfx_info`'s `rule_flashing`, the frame's problem
+  "this effect flashes by the rule: N a second against 3"), **never a gate.** Nothing is ever
+  pending a flash verdict: an instance waits for its composition only, and **the guarantee that a
+  player is not shown a flash is the governor's** (stage 1c). An argument set inside its ranges
+  that then fails to compose shows as not drawn, with the composition's words, in the frame's
+  problems (the regression table's row "in-range arguments nobody composed"). **An agent's own
+  call gets its refusal off the engine thread:** its connection thread composes and checks, before
+  the call is handed over, what a spawn, a set, each op of a batch, a preview's and a check's
+  subject play (`effectus_compose::on_caller`), up to 16 compositions (the dearest measured is
+  17 ms) and 64 flash checks a call; it refuses a composition that fails (`invalid_effect_args`)
+  or params that flash (`photosensitive`, with `flash_hz`, `limit_hz` and, in a batch, `op`). The
+  check it runs is one function, `effectus_compose::caller_flash_hz` (today the analytic rule; the
+  particle lane's measured check at the reference view goes there when the branches are joined).
+  Past the budget the rest are accepted unchecked and wait to be composed on a worker, as a
+  module's writes do, and the answer's `effect_note` says how many were checked and how many wait
+  (`effects_checked`, `effects_waiting`; always for a batch). **Nothing on the engine thread
+  composes:** one file composes (`effectus_compose.rs`: a worker's job, or the caller's thread),
+  and `tests/engine_thread_guard.rs` refuses a composing call anywhere else.
 - **A composition is keyed by the name and its arguments without `seed` and `volume`**
   (`effectus::split`): neither changes what is composed (the seed varies an instance's pattern,
-  the volume its sound's gain), so a thousand torches with a thousand seeds are one composition,
-  each instance taking its own seed at play. It is made once per key, **off the engine thread**
-  (the effect library's refresh asks, the engine offloads it to a worker, the answer comes back
-  in a cheap `then`; a tool's subject is composed on its caller's thread), kept in one shared
-  store (`effectus::compose_stored`, at most 512) that the write, the refresh and the preview all
-  read, and held by the world's effect library until a file or the palette changes. **An
-  instance whose composition is not ready is not drawn for a frame or two**, and a capture waits
-  for it as for a texture, so a picture never depends on a worker's timing.
+  the volume its sound's gain), so a thousand torches with a thousand seeds are one composition.
+  Each instance plays its particles and its light with its own seed. **Its sound is not played
+  yet** (stage 1c): the stored composite's sound recipe is made with seed 0 and the volume's
+  default gain, so stage 1c must take each instance's own `seed` and `volume` again (its
+  arguments, `Split::seed` and `Split::volume`) when it plays one, or every torch sounds alike at
+  one volume. An instance's key is worked out **once when its arguments change** and kept by the
+  effect library (by entity id, checked each pass by a hash of its arguments made where they are):
+  per tick and per frame an instance allocates nothing (`tests/effects_alloc.rs`: 2,000 instances
+  with arguments, 100 ticks, no allocation). A composition is made once per key, **off the engine
+  thread** (the effect library asks, the engine offloads it, the answer comes back in a cheap
+  `then`), at most 8 jobs of the library's on the workers at once (compositions and flash checks
+  together, the rest waiting oldest first: a flood of distinct compositions never floods the
+  queue), kept in one shared store (at most 512) that the refresh, the preview and the caller's
+  thread all read, and held by the world's effect library until a file or the palette changes.
+  **An instance whose composition is not ready is not drawn for a frame or two**, and a capture
+  waits for it as for a texture. **What a capture shows once everything is back does not depend on
+  when a worker returned:** particles are evaluated in closed form at the frame's time from the
+  instance's own start (a late composition draws the effect at its true age, bursts that fired
+  before it came back included); a composite's decal lies from the effect's start; and a moving
+  instance's track is recorded **from its first tick whether or not its composition is back**
+  (at most 128 samples an instance, dropped as soon as a composition says the effect keeps
+  nothing where it was born), so a late composition draws the whole trail (held by
+  `a_frames_particles_are_the_same_whatever_the_workers_speed`, which compares the frame record's
+  particles, and by the gate's run with every worker late).
 - At most 256 compositions are held for what a world plays; when full, those no instance plays
   any more go first (least recently needed, then by key), never all at once, and instances still
   past it are not drawn and are said, by path, in `vfx_info`'s library problems and each frame's.
@@ -344,18 +383,37 @@ above, this one is what is built:
   it re-composes (it is part of what a composition is made from) while, like colour, it is never
   hashed. An entry marks its blood and gore parts (`specula-effectus`'s `entries::GORE`: emitter
   names, and `"decal"`; a whole project effect lists its own, `"gore": [..]`); `off` leaves them
-  out, recoloured gives them the colour at their own brightness, and **unset leaves them out and
+  out, recoloured gives them (a gore decal too) the colour at their own brightness, and **unset leaves them out and
   the answer (`world_spawn`'s `effect_note`, `effectus_get`, `vfx_check`) says, in the engine's
   fixed words, that the project has not chosen and its owner should be asked, with the one call
   that sets it** (`gore`, `gore_set`); `vfx_info`'s `project_effects.gore` is the one line of
-  the project's state. The engine never asks a person and never blocks. A test holds off over
-  the whole table and every alias, at the defaults and every corner, and over a project file
-  with a blood part. Sepulcra's is on. **Not wired yet:** a player's own choice in its place at
+  the project's state. The engine never asks a person and never blocks. **An effect keeps its own
+  timing whatever the setting:** two players with different settings share a world, so an effect
+  that ends must end at the same tick for both. When a part left out outlasted every part kept, a
+  copy of it that nobody sees keeps the time (`specula_effectus::GORE_KEEPER`: never evaluated,
+  drawn or counted in the light's fade); an effect that is all gore, with gore off or unset, has
+  no particles, no light, no decal, no sound and no shake, and its `ends_after` is the one it has
+  with gore on. The colour is six digits (`#rrggbb`) in both readers of the style (an alpha is
+  refused, never read as unset). Tests hold it over every entry of the table with all its parts,
+  and with its first emitter only, marked as gore, through the same code path an entry with blood
+  takes (on, off, unset and a colour: the same end; off and unset: nothing seen); over a one-shot
+  project file all of blood with a red light; in the engine's frames (nothing drawn, no light, the
+  same end tick); and a test fails if an entry whose name, line or emitters say blood, gore,
+  gibs, viscera or the like is not in the gore list (the table has none yet: the look lane brings
+  `blood_hit` and its kin). Sepulcra's is on. **Not wired yet:** a player's own choice in its place at
   run time would come from the project shell's saved player settings (a game file's setting
   named `gore`, `crate::shell`'s `Settings`) through a `Game` method read by the effect
   library's refresh, overriding the style's value before the fingerprint.
 - A component plays the composition's particles, light and decal (the scorch lies level under
-  the effect's origin, from its start); its sound plays with a cue (stage 1c, not built). The
+  the effect's origin, from its start, **turned by the entity's yaw** as its particles are, never
+  tilted; until 2026-11-25 it always lay along world +Z). **A decal's variant is the instance's
+  own, chosen at play time:** a composition's decal may carry `decal_variants: {cols, rows,
+  mirror}` (`specula_effectus::DecalVariants`: its texture rect is an atlas of `cols × rows`
+  cells, `mirror` doubling them by a flip in x); the engine takes `hash(instance seed, "decal")`
+  through `specula_core::hash`, the cell is that mod the cells (in reading order) and the mirror
+  the next bit, the same in the world, a preview and a capture; with none the decal is drawn
+  whole. (The seed is not part of a composition's key, so an atlas cell picked when composing
+  would make every scorch the same.) An entry's code sets `Made::decal_variants`; its sound plays with a cue (stage 1c, not built). The
   instance's seed is its params' seed mixed with its own `seed` argument (or a project file's);
   `vfx_preview` and `vfx_check` of `{effect, args}` show what the world would play for the same
   call, seed included.

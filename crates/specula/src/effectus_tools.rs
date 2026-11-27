@@ -6,7 +6,7 @@
 //! **Where the work runs.** Both are answered on the calling agent's own protocol thread
 //! (`CallerThread::Effectus`), never on the engine thread: they read nothing of the world (the
 //! table is pure), so nothing waits on the engine. `effectus_get` composes in the project's
-//! palette as the engine last read it (`crate::effectus::published`), as the world does, and
+//! palette as the engine last read it (`crate::effectus::Published`), as the world does, and
 //! says which colours it used. Every argument has a limit in the schema and every answer a ceiling (64 KiB; the
 //! index under 3 KiB and one entry without `full` under 3 KiB, held by tests).
 
@@ -26,10 +26,10 @@ fn text(args: &Json, key: &str, max: usize) -> Result<Option<String>, String> {
     }
 }
 
-pub fn call(_session: &SessionInfo, name: &str, args: &Json) -> ToolOutput {
+pub fn call(tools: &crate::tools::Tools, _session: &SessionInfo, name: &str, args: &Json) -> ToolOutput {
     let out = match name {
         "effectus_list" => list(args),
-        "effectus_get" => get(args),
+        "effectus_get" => get(args, &tools.effects),
         other => Err(format!("unknown effectus tool '{other}'")),
     };
     match out {
@@ -65,7 +65,7 @@ fn list(args: &Json) -> Result<Json, String> {
     Ok(catalogue::rows(family.as_deref(), word.as_deref(), cursor, limit))
 }
 
-fn get(args: &Json) -> Result<Json, String> {
+fn get(args: &Json, published: &crate::effectus::Published) -> Result<Json, String> {
     check_keys(args, "effectus_get", &[&["name", "args", "full"]])?;
     let name = text(args, "name", MAX_WORD)?.ok_or("'name' is required: an entry's name or alias (effectus_list names them)")?;
     let full = match args.get("full") {
@@ -77,7 +77,7 @@ fn get(args: &Json) -> Result<Json, String> {
     let a = Args::parse(&found, given).map_err(|e| e.to_string())?;
     // In the project's colours, as the world composes it (the project's palette as the engine
     // last read it), and its cost with them.
-    let effects = crate::effectus::published();
+    let effects = published.effects();
     let palette = effects.as_ref().and_then(|f| f.palette.as_ref());
     let mut out = catalogue::describe(&found, &a, palette, full).map_err(|e| e.to_string())?;
     // Blood or gore while the project has not chosen its gore setting: left out, and said in
@@ -163,7 +163,9 @@ mod tests {
 
     fn ask(name: &str, args: &str) -> (bool, String) {
         let session = SessionInfo { id: "t".into(), client_name: "t".into(), client_version: "0".into(), protocol_version: "0".into() };
-        let out = call(&session, name, &Json::parse(args).unwrap());
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let tools = crate::tools::Tools::new(tx, Vec::new());
+        let out = call(&tools, &session, name, &Json::parse(args).unwrap());
         let text = out
             .content
             .iter()

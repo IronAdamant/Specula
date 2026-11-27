@@ -135,12 +135,16 @@ impl ProjectEffect {
                 }
                 // Its blood and gore as the project chose (unset: left out, and the answer says so).
                 let gore = palette.map_or(Gore::Unset, |p| p.gore);
+                let mut gore_end = None;
                 let (effect, gore_unset, notes) = if gore_parts.is_empty() || gore == Gore::On {
                     ((**e).clone(), false, Vec::new())
                 } else {
                     let parts: Vec<&str> = gore_parts.iter().map(String::as_str).collect();
                     let mut j = e.to_json();
-                    crate::edit::gore(&mut j, &parts, gore);
+                    if crate::edit::gore(&mut j, &parts, gore).all {
+                        // Everything was gore: it ends when it would have with it (its light too).
+                        gore_end = Some(e.finished_after().map(|f| e.light.as_ref().map_or(f, |l| f.max(l.duration.unwrap_or(0.0)))));
+                    }
                     let effect = Effect::parse(&j).map_err(|x| ComposeError { code: x.code.to_owned(), field: format!("gore.{}", x.field), message: format!("with the project's gore setting ({}): {}", gore.line(), x.message) })?;
                     let unset = gore == Gore::Unset;
                     (effect, unset, if unset { vec![GORE_UNSET.to_owned()] } else { Vec::new() })
@@ -151,11 +155,13 @@ impl ProjectEffect {
                     kind: if effect.finished_after().is_some() { Kind::Oneshot } else { Kind::Loop },
                     effect,
                     decal: None,
+                    decal_variants: None,
                     sound: None,
                     shake: None,
                     behaviour: None,
                     seed: 0,
                     gore_unset,
+                    gore_end,
                     notes,
                 })
             }

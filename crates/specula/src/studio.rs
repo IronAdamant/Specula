@@ -1184,6 +1184,11 @@ impl Engine {
             }
             crate::vfx_tools::PreviewStep::Handed => {}
             crate::vfx_tools::PreviewStep::More => self.studio.previews.push_back(job),
+            // Its textures are not ready: no more preview work this frame.
+            crate::vfx_tools::PreviewStep::Waiting => {
+                self.studio.previews.push_back(job);
+                return false;
+            }
         }
         true
     }
