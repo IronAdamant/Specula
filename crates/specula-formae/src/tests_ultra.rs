@@ -502,9 +502,6 @@ fn a_callers_floor_keeps_the_points_apart() {
     assert!(past >= 40, "only {past} went past their events");
 }
 
-/// The figures of promise 1 at a size: a heart, a crescent, a lune, a five-pointed star, a dart,
-/// a teardrop and a gear of 12 teeth, their lengths scaled from the library's defaults so that
-/// the greater side of each is `size`.
 /// The greater side of a figure: its closed bounds, or its outline's at detail 64 where it has none.
 fn extent(s: &Spec) -> f64 {
     let b = s.closed().ok().and_then(|m| m.bounds).or_else(|| match s.build(64) {
@@ -514,8 +511,15 @@ fn extent(s: &Spec) -> f64 {
     b.map_or(1.0, |(lo, hi)| (hi[0] - lo[0]).max(hi[1] - lo[1]))
 }
 
+/// A figure of promise 1: its label, its form, and its arguments at the library's default size,
+/// each with whether it is a length (scaled with the size).
+type Ordinary = (&'static str, &'static str, &'static [(&'static str, f64, bool)]);
+
+/// The figures of promise 1 at a size: a heart, a crescent, a lune, a five-pointed star, a dart,
+/// a teardrop and a gear of 12 teeth, their lengths scaled from the library's defaults so that
+/// the greater side of each is `size_of`.
 fn ordinary_figures(size_of: f64) -> Vec<(&'static str, Spec)> {
-    let figures: [(&str, &str, &[(&str, f64, bool)]); 7] = [
+    let figures: [Ordinary; 7] = [
         ("heart", "heart", &[("width", 1.0, true)]),
         ("crescent", "lune", &[("radius", 0.5, true), ("cut", 0.45, true), ("offset", 0.25, true)]),
         ("lune", "lune", &[("radius", 0.15, true), ("cut", 0.12, true), ("offset", 0.1, true)]),
@@ -558,7 +562,7 @@ fn ordinary_case(s: &Solid, top: f64, d: u32, floor: f64, own: f64) -> Result<()
     // No two points nearer than the floor, or (with none) than the merge distance: a twentieth of
     // a ten-thousandth of the plan's size, or half the figure's own least gap `own` where its
     // samples are nearer than that.
-    let merge = 0.05 * crate::ultra::WELD * ((hi[0] - lo[0]).powi(2) + (hi[2] - lo[2]).powi(2)).sqrt();
+    let merge = 0.05 * crate::ultra::WELD * crate::maths::dist([lo[0], lo[2]], [hi[0], hi[2]]);
     let keep = if floor > 0.0 { floor } else { merge.min(0.5 * own) };
     let least = least_distance(&m);
     if least < keep * (1.0 - 1e-9) {

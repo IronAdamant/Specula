@@ -112,7 +112,7 @@ impl Step {
                     return 1;
                 }
                 let h = 2.0 * crate::maths::asin(x);
-                let most = ((t1 - t0).abs() / h).floor().max(1.0);
+                let most = crate::maths::floor((t1 - t0).abs() / h).max(1.0);
                 k.min(most as u64)
             }
         }

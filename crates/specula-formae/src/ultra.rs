@@ -806,9 +806,9 @@ impl Wave<'_> {
                     along.push(along[k] + gap[(first + k) % n]);
                 }
                 let l = along[len];
-                let groups = (l / (1.25 * weld)).floor().max(1.0);
+                let groups = floor(l / (1.25 * weld)).max(1.0);
                 let part = l / groups;
-                let group = |x: f64| (x / part).floor().clamp(0.0, groups - 1.0);
+                let group = |x: f64| floor(x / part).clamp(0.0, groups - 1.0);
                 let mut k = 0;
                 while k <= len {
                     op(1);
@@ -1128,9 +1128,8 @@ fn simplified(sm: &Sampled, fl: f64, meter: &Meter) -> Result<Sampled, Why> {
             let m = kept.len();
             let mut merged: Vec<(Pt, usize)> = Vec::with_capacity(m);
             let mut fresh = false;
-            for k in 0..m {
+            for (k, &x) in kept.iter().enumerate() {
                 op(1);
-                let x = kept[k];
                 let room = merged.len() + (m - k) > 3;
                 match merged.last_mut() {
                     Some(last) if !fresh && room && dist(last.0, x.0) < fl => {
