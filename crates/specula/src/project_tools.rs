@@ -68,9 +68,11 @@ pub enum ProjectCall {
     /// Every file of one kind as the store holds it now (`(path, version, text)`, at most
     /// `max`; text shared, not copied): the string tables `l10n_*` read together.
     OfKind { kind: FileKind, max: usize, reply: Sender<Vec<(String, u64, Arc<str>)>> },
-    /// What the project catalogue reads: every file of the store (texts shared, not copied),
-    /// the project's folder name, and what the model library holds built now.
-    Catalog { reply: Sender<crate::catalog::Store> },
+    /// What the project catalogue reads: the store's mirror as of now (one shared copy of the
+    /// entries, lent by a pointer: `catalog::mirror`), whether a project is open, the counts of
+    /// what is not in the store, and the model library, which the caller's thread asks what is
+    /// built of the rows it shows.
+    Catalog { reply: Sender<(crate::catalog::Store, Arc<crate::models::SharedLibrary>)> },
 }
 
 /// An entity change committed with a project file ([`ProjectCall::Commit`]'s `also`).

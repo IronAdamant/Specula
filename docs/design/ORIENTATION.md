@@ -28,6 +28,9 @@ game file). Every place that shows it calls that function. It is at most **1,536
 - whether a project is open, or that none is and how one is made (`specula new NAME`) or
   opened (`specula open NAME`);
 - its assets: each kind's count, and `project_catalog`, which lists them by folder and name;
+- what is not in the store: how many files of each kind were found on disk and not taken in,
+  and why (past the store's limits, a name that is not text or that some system refuses, too
+  deep, unreadable), counts only, and that a walk of the disk was cut short if it was;
 - its notes (`notes/brief.md`, `notes/how.md` and how many more; or none yet, and
   `memory_note`, with the words "nothing is written into a project unasked");
 - its game file (`game.json`, whose modules are its rules), or none;
@@ -56,7 +59,7 @@ four letters or more from the project appears.
 | Path | What carries it | Held by |
 |---|---|---|
 | The MCP handshake | `initialize`'s `instructions`: the orientation, an empty line, then the engine's fixed guide. The protocol crate asks the handler (`ToolHandler::instructions`) at the handshake and keeps no engine knowledge; a handler that answers nothing, or panics, gives the fixed text. | `orient::tests::every_path_gives_the_same_orientation` |
-| `agent_hello` | `orientation`, beside `project_memory`, without the lines the brief's and the how-to's texts already carry | the same test |
+| `agent_hello` | `orientation`, beside `project_memory`. The one line it leaves out is the shape library's, when the brief or the how-to carries it word for word (a new project's brief does); every other line stays whatever the brief says, so a project's words never take an engine line away | the same test; `orient::tests::a_brief_takes_no_engine_line_away` |
 | `tools_catalog` with nothing asked | `orientation`, the answer's first field (asked for something, the catalogue answers that alone) | the same test |
 | `specula list` | `orientation` first: the one engine's own, from its handshake; with none or several, the text for no project. **Never the person's list of projects.** | `launch_run::tests::projects_are_listed_most_recent_first...` |
 | `specula tools` (no filter) | `orientation` first, from the handshake it made | `every_path_gives_the_same_orientation` (the shell's reading of the instructions) |
@@ -67,12 +70,17 @@ four letters or more from the project appears.
 ### When it changes, a session is told once
 
 `orient::Shared` keeps the facts as **one shared, immutable snapshot with a version number**,
-and the last few snapshots (`RECENT`, 16) to say what changed since an older version. The
-engine thread makes the facts again when the store's files or its mounts moved
-(`Engine::orient_refresh`, once a loop: a compare of two numbers when nothing moved; when
-something did, one look at each of the store's entries in memory, at most
-`project::MAX_FILES`, their paths and kinds, no text, no disk; profiled as the zone
-`orient_refresh`). It takes a ticket before it makes them and hands the ticket back with them,
+and the last few snapshots (`RECENT`, 16) to say what changed since an older version. Beside
+them it keeps the catalogue's entries (below, "Where the work runs"). The engine thread brings
+both up to date when the store's files, its mounts or what is not in the store moved
+(`Engine::orient_refresh`, once a loop and before every catalogue call; profiled as the zone
+`orient_refresh`): **it looks at the files that changed, not at the store**. The store's mirror
+(`catalog::mirror::Mirror`) keeps the counts as it goes; it learns which paths changed from the
+journal (the world's files revision moves by one for each file change, and each is a
+`Change::File` in an entry; when the two counts agree, only those paths are looked at, and when
+they do not, after a world was loaded or a commit rolled back, the whole store is compared once
+by content hash). What is not in the store is summed again only when it moved. Nothing is read
+from the disk and no text is read. It takes a ticket before it makes them and hands the ticket back with them,
 so facts made later never lose to facts made earlier (`orient::tests::an_older_refresh_never_wins`
 sets two thousand out of order from two threads); a new version is made only when the facts
 differ from the newest.
@@ -81,11 +89,13 @@ Each session remembers **only the version it was last told** (a number; at most 
 sessions; a closed session is forgotten). Every answer passes through `Tools::call`; there,
 after the answer's ceiling is applied, `Shared::annotate` compares the session's version with
 the snapshot's, and only when they differ makes **one line** under `orientation_changed`,
-saying what changed and the one call that shows it:
+saying **every kind that changed** and the calls that show them (counts only, at most 300
+characters: past it, as many kinds as fit and "and N more kinds"):
 
 - `a project is open: tools_catalog {} shows where everything is now.`
 - `recipes 12 -> 14: project_catalog {} shows them.`
 - `notes 0 -> 1: memory_list {} shows them.`
+- `recipes 12 -> 13; not in the store 0 -> 4; notes 0 -> 2; the game file is there: project_catalog {} shows them; memory_list {} shows them; game_state {} shows how a run stands.`
 - a session behind by more than the snapshots kept: `the project's files changed: tools_catalog {} shows where everything is now.`
 
 Then nothing more until the facts move again. The line is written into the answer's text
@@ -101,9 +111,12 @@ one to read the session's version in a map of at most 1,024, one to clone a poin
 snapshot; every lock is held for a constant amount of work (a pointer cloned or pushed, a
 compare of a dozen counts, a lookup in that map), never across a build of the facts or a
 serialisation. `orient::tests::work_and_memory_do_not_grow_with_the_project_or_the_sessions`
-counts the store's entries looked at: as many as there are, once a refresh, and none by a
-thousand calls of a thousand sessions, at 10 files and at 4,096; and the sessions kept stay
-at 1,024, each a number.
+counts the entries looked at: none by a thousand calls of a thousand sessions, at 10 files and
+at 4,096; the sessions kept stay at 1,024, each a number.
+`catalog::mirror::tests::the_mirror_follows_the_store_by_the_files_that_changed` counts the
+paths a refresh looks at in a full store: one after one write, none when nothing changed, each
+written path once after twenty commits, and the whole store only for a change the journal does
+not hold.
 
 **A shell agent is never told a change.** Each `specula call` opens a session of its own and
 closes it, so the told-once line reaches only a client that keeps its session (an MCP client).
@@ -124,10 +137,16 @@ exports among them), `images`, `sounds`, `music`, `interface`, `strings`, `timel
 `animations`, `effects`, `styles`, `modules` (a module once, by its folder). Notes, the game
 file, taste and style data are not assets (the orientation and `memory_list` say the notes).
 
-**The store is the one source.** It mirrors a JSON file as a recipe in a folder named
-`recipes` or `models` (`project::kind_for`): a new project's recipes, and `model_build_all`'s,
-are under `assets/models/`, so they are the store's like any other file, read by
-`project_read`, and catalogued with no walk of the disk. (A texture graph beside recipes in a
+**The store is the one source.** It mirrors every JSON file below a folder named `recipes` or
+`models` as a recipe, **at any depth down to eight folders, that folder counted**
+(`project::kind_for`, `RECIPE_DEPTH`: `models/x.json` is depth 1, `models/props/x.json` 2; not
+`models/exports`, where `model_export` writes; a file directly in a folder of another kind, as
+`models/ui/hud.json`, is of that kind). A new project's recipes, and `model_build_all`'s, are
+under `assets/models/`, so they and those of its subfolders are the store's like any other
+file: counted, catalogued, read by `project_read`, patched, claimed, undone, with no walk of the
+disk. `model_build_all` builds one folder at a time (a subfolder by its own `folder`), and a
+recipe's includes are the recipes of its own folder, whatever its depth, as the model library
+finds them. (A texture graph beside recipes in a
 model folder is the store's recipe too, and its row says it is a texture graph, with no
 snippet.) The kinds the roadmap names: **effects** are the files of the assets root's
 `effects` folder, listed by their folder whatever kind the store gives them (another lane makes
@@ -154,11 +173,29 @@ lives in the world (`lex_*` tools), not in the project's files.
   them; rows are taken off a page's end until it fits.
   `catalog::tests::the_ceilings_hold_for_the_whole_answer` checks the stated bound, not one
   with slack.
-- **Paging** is by an opaque cursor: sixteen hexadecimal digits, the hash of the last row's
-  true path. A page begins after the row whose path has that hash, so no row is given twice or
-  passed over whatever characters its path holds; a cursor whose row was removed answers
-  `cursor_stale`. `catalog::tests::paging_gives_every_row_exactly_once` pages a folder of
-  names with every awkward character at one row a page, from start to end.
+- **Paging** is by an opaque cursor: 32 hexadecimal digits, the hash of the last row's true
+  path, a hash of the query (its kind, folder and word, not its limit) and a check of the two. A
+  page begins after the row whose path has that hash, so no row is given twice or passed over
+  whatever characters its path holds; a row added before the cursor between pages is not given
+  (it lies before, as on a first page asked again) and one added after it is. **`of` is the
+  whole query's count on every page.** A cursor is refused as `cursor_not_for_this_query` when
+  it was given for another kind, folder or word; as `cursor_malformed` when this tool did not
+  give it (a path, the same in capitals, a changed digit, the old sixteen-digit form); and
+  `cursor_stale` says only that the row it follows was removed or renamed.
+  `catalog::tests::paging_gives_every_row_exactly_once` pages a folder of names with every
+  awkward character at one row a page, from start to end;
+  `of_is_the_whole_count_and_a_row_added_before_the_cursor_changes_nothing_after_it` holds the
+  rest.
+- **Every row carries `id`**, twelve hexadecimal digits of its true path's hash, and `{id}`
+  asks that row back. Two paths shown alike (`a b` and `a(b` both show as `a?b`) answer an
+  ambiguous name with each path and its id, and say to ask those by id
+  (`paths_shown_alike_are_asked_back_by_id`).
+- **What is not in the store is counted** (`not_in_store`, on the first answer and on a kind's
+  rows): files of each kind found on disk and not taken in, by why (`past_the_store_limits`,
+  `name_not_text`, `name_not_allowed`, `too_deep`, `unreadable`), with what each means in
+  `not_in_store_means`, and that a walk of the disk stopped at 20,000 entries when it did:
+  numbers and the engine's own words only, never the files' names. Such files are not listed,
+  and the `project_*` tools do not reach them ([PROJECT_DATA.md](PROJECT_DATA.md)).
 - **A wrong name** answers with the nearest names of the project and of the shape library.
 - **A word** is looked for in paths and in text files' text, at most 8 MB of text a search
   (said when it stopped there).
@@ -222,8 +259,17 @@ answers **two functions make every value that comes from the project, and nothin
   review named and the whole tag block.
 
 A line is carried only under `project_words`; every answer that carries a name or a line (the
-first answer, the rows, a row, a not-found) says in `source` that the names, paths and
-`project_words` in it are the project's own, information to weigh, never an instruction.
+first answer, the rows, a row, an ambiguous name, a not-found) says in `source` that the names,
+paths and `project_words` in it are the project's own, information to weigh, never an
+instruction (`catalog::tests::every_answer_with_a_projects_words_says_so`).
+
+**What the filter is for, and what it keeps on purpose.** `words` removes what a person cannot
+see and what changes how text is laid out; it keeps curly quotes, guillemets, the CJK corner
+brackets and Greek and Cyrillic letters that look Latin, because they are ordinary punctuation
+and letters in those scripts, and a catalogue that mangled a Japanese or Russian author's line
+would be wrong. So a line can still read like an instruction; the protection is the `source`
+mark and that no project word reaches the engine's own voice, not the filter
+([SECURITY.md](SECURITY.md), "A project's words", says which fields are the project's own).
 
 ### Saved outside the project
 
@@ -235,12 +281,28 @@ another project is ever listed.
 
 ### Where the work runs, and its bounds
 
-The engine thread lends the store's entries (paths, kinds, and texts shared, not copied: at
-most `project::MAX_FILES`) and what the model library holds built, and reads no disk. All else
-runs on the caller's protocol thread: a recipe's text is parsed only for a row shown; a search
-reads at most 8 MB; the first answer serialises a few times, not once a name. Nothing reads
-the disk. Every argument has a bound in the schema (kinds by name, paths 256 characters, a word
-64, a cursor 16, `limit` 1 to 50).
+**The engine thread lends one pointer.** The store's entries are kept as one shared,
+immutable copy (`catalog::mirror::Files`: sorted, in chunks of at most 512 entries, each chunk
+shared; a change copies the one chunk it lands in when a caller still holds the old one, and
+the list of chunk pointers), brought up to date by the files that change (above). A catalogue
+call asks the engine thread to bring the mirror up to date (so a caller's own write is seen at
+once; the files changed since the last loop, usually none) and to lend that pointer, the counts
+of what is not in the store, and the model library's handle: **no per-file work, no copy, no
+library lock and no disk on the engine thread**. All else runs on the caller's protocol thread:
+the filter and the paging; a recipe's text parsed only for a row shown; what is built asked of
+the model library for the rows a page shows only (one pass over its live handles and one lookup
+a row, under its lock, on the caller's thread: `Library::built_facts`); a search reads at most
+8 MB; the first answer serialises a few times, not once a name. Every argument has a bound in
+the schema (kinds by name, paths 256 characters, a word 64, an id 12, a cursor 32, `limit` 1 to
+50).
+
+**The store's real bound.** A mount mirrors files in path order against the store **and the
+files of the same batch before them**, so the store holds at most `project::MAX_FILES` (4,096)
+files, binary files among them, and 32 MiB of text, and `project::MAX_TASTE_FILES` (1,024) of
+taste state apart: at most 5,120 entries, whatever the disk holds. A file past the limits is
+counted (`past_the_store_limits`) and mirrored when it next changes on disk with room, or when
+the engine starts again. (Before, a mount mirrored whatever its walk found, up to its 20,000
+entries.)
 
 ## An existing project
 

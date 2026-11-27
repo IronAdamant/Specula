@@ -1346,10 +1346,15 @@ struct Engine {
     /// Each session's tool scope, shared with the tools: a playtest calls only what its starter
     /// may (see `toolscope`).
     scopes: Option<Arc<toolscope::Scopes>>,
-    /// The orientation's facts, shared with the tools (see [`orient`]), and the store's files
-    /// revision they were made at.
+    /// The orientation's facts, shared with the tools (see [`orient`]), and what they were made
+    /// at: the store's files revision, the mounts, the count of what is not in the store, and
+    /// whether a project is open.
     pub(crate) orient: Arc<orient::Shared>,
-    pub(crate) orient_seen: Option<(u64, usize)>,
+    pub(crate) orient_seen: Option<(u64, usize, u64, bool)>,
+    /// The store as the catalogue and the orientation read it, kept by the files that change
+    /// (`catalog::mirror`), and the counts of what is not in the store as last made.
+    pub(crate) catalog_mirror: catalog::mirror::Mirror,
+    pub(crate) orient_unlisted: Option<(u64, project::Tally)>,
     /// The protocol's tool handler, for the editor's draw tools (`Engine::editor_tool`); `None`
     /// in an engine no server was started for.
     tools: Option<std::sync::Weak<tools::Tools>>,
@@ -1580,6 +1585,8 @@ impl Engine {
             scopes: None,
             orient: Default::default(),
             orient_seen: None,
+            catalog_mirror: Default::default(),
+            orient_unlisted: None,
             tools: None,
             project: project::Disk::default(),
             project_retry: Instant::now(),
@@ -2019,7 +2026,7 @@ impl Engine {
         // no time of this machine becomes a tick.
         if let Some(running) = self.script_clock.as_mut() {
             *running = !paused;
-            self.clock_set_by = Some((format!("game:{}", self.game_name), if paused { "pause" } else { "resume" }));
+            self.clock_set_by = Some((format!("game:{}", crate::catalog::token(&self.game_name, crate::catalog::MAX_NAME)), if paused { "pause" } else { "resume" }));
             self.game_clock_told = Some(paused);
             return Some(paused);
         }
@@ -2074,7 +2081,7 @@ impl Engine {
         }
         // (Said even when the clock stood still already: a step cut short by the run's end
         // says who ended it.)
-        self.clock_set_by = Some((format!("game:{}", self.game_name), if paused { "pause" } else { "resume" }));
+        self.clock_set_by = Some((format!("game:{}", crate::catalog::token(&self.game_name, crate::catalog::MAX_NAME)), if paused { "pause" } else { "resume" }));
         self.game_clock_told = Some(paused);
     }
 
@@ -4131,7 +4138,10 @@ impl Engine {
             ("frames_captured", Json::from(self.frames_captured)),
             ("captures", Json::from(self.capture_dir.display().to_string())),
             // The project this engine has open (`--project`, or started in its folder).
-            ("project", self.opened_project.as_ref().map_or(Json::Null, |(path, name)| Json::obj([("name", Json::from(name.as_str())), ("path", Json::from(path.display().to_string()))]))),
+            // (Its name is the project's word, shown as a token; its path is its own folder:
+            // both the project's, as `project_source` says: docs/design/SECURITY.md.)
+            ("project", self.opened_project.as_ref().map_or(Json::Null, |(path, name)| Json::obj([("name", Json::from(crate::catalog::token(name, crate::catalog::MAX_NAME))), ("path", Json::from(path.display().to_string()))]))),
+            ("project_source", Json::from(crate::catalog::NAMES_SOURCE)),
             ("agents", Json::arr(agents)),
             ("clock", self.clock_json()),
             ("swarm", {
@@ -4185,7 +4195,7 @@ impl Engine {
             }
         }
         if let Some(game) = &self.game {
-            info.set("game", Json::obj([("name", Json::from(self.game_name.as_str())), ("status", game.status())]));
+            info.set("game", Json::obj([("name", Json::from(crate::catalog::token(&self.game_name, crate::catalog::MAX_NAME))), ("status", game.status())]));
         }
         // (Compact: the answer is tidied to compact JSON on its way out, and laying it out
         // over lines here first was a second pass over 15 KB on the engine thread.)

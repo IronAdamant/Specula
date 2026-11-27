@@ -1324,31 +1324,31 @@ impl Library {
     /// parameters and no seed shows, then the cache's build of the recipe's text as the library
     /// last read it, with no parameters and no seed (`model_build`'s). Nothing is built: only
     /// what the library holds now (the project catalogue's rows, docs/design/ORIENTATION.md).
-    /// At most `max` sources.
-    pub fn built_facts(&self, max: usize) -> BTreeMap<String, (u64, [f32; 3], [f32; 3])> {
+    /// Only the sources named in `only` (the rows a catalogue page shows): one pass over the
+    /// live handles and one lookup a source, so a caller holds the library's lock for that and
+    /// no more.
+    pub fn built_facts(&self, only: &[&str]) -> BTreeMap<String, (u64, [f32; 3], [f32; 3])> {
         let facts = |built: &Built| {
             let m = &built.model;
             (m.lods.first().map_or(0, |l| l.triangle_count() as u64), m.bounds.min, m.bounds.max)
         };
+        let wanted: BTreeSet<&str> = only.iter().copied().collect();
         let mut out = BTreeMap::new();
         for h in 0..self.handles.len() as u32 {
-            if out.len() >= max {
+            if out.len() >= wanted.len() {
                 return out;
             }
             let (Some(spec), Some(built)) = (self.handle_spec(h), self.built(h)) else { continue };
-            if spec.params.is_empty() && spec.seed.is_none() {
+            if spec.params.is_empty() && spec.seed.is_none() && wanted.contains(spec.recipe.as_str()) {
                 out.entry(spec.recipe.clone()).or_insert_with(|| facts(built));
             }
         }
-        for (recipe, info) in &self.recipes {
-            if out.len() >= max {
-                break;
-            }
+        for recipe in wanted {
             if out.contains_key(recipe) {
                 continue;
             }
-            if let Some(built) = self.builds.get(&(info.content, String::new(), None)) {
-                out.insert(recipe.clone(), facts(built));
+            if let Some(built) = self.recipes.get(recipe).and_then(|info| self.builds.get(&(info.content, String::new(), None))) {
+                out.insert(recipe.to_owned(), facts(built));
             }
         }
         out
@@ -6529,16 +6529,17 @@ mod tests {
         seeded.seed = Some(9);
         lib.resolve(&seeded).unwrap();
         settle(&mut lib);
-        assert!(!lib.built_facts(64).contains_key("recipes/block.json"), "a parameterised build shown as the recipe's");
+        let both = ["recipes/block.json", "recipes/tall.json"];
+        assert!(!lib.built_facts(&both).contains_key("recipes/block.json"), "a parameterised build shown as the recipe's");
         // Each recipe's own build: tier 1 is 1 m with its halo above, tall is twice that.
         lib.request(&ModelSpec::new("recipes/block.json")).unwrap();
         lib.resolve(&ModelSpec::new("recipes/tall.json")).unwrap();
         settle(&mut lib);
-        let facts = lib.built_facts(64);
+        let facts = lib.built_facts(&both);
         let (b, t) = (facts["recipes/block.json"], facts["recipes/tall.json"]);
         assert!((b.2[1] - 1.9).abs() < 0.01 && (t.2[1] - b.2[1] - 1.0).abs() < 0.01, "tier 1 and its own height each: {b:?} {t:?}");
         assert!(b.0 > 0 && b.0 == t.0, "{b:?} {t:?}");
-        assert!(lib.built_facts(1).len() == 1, "at most max");
+        assert_eq!(lib.built_facts(&both[..1]).keys().collect::<Vec<_>>(), [&both[0].to_owned()], "only what was asked");
         let _ = std::fs::remove_dir_all(&root);
     }
 }

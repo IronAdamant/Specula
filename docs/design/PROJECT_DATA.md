@@ -75,7 +75,7 @@ Only files of known kinds are mirrored; everything else on disk is left alone:
 
 | Kind | Which files | Validated before commit by | Hot reload after commit |
 |---|---|---|---|
-| `recipe` | `*.json` in a folder named `recipes` | `specula_model::Recipe::parse` with the style that governs it (the first `style.json` walking up) | the model library re-reads it now; models using it rebuild (captures wait for them) |
+| `recipe` | `*.json` below a folder named `recipes` or `models`, at any depth down to 8 folders, that folder counted (`models/x.json` is 1, `models/props/x.json` 2; the nearest such folder counts; not in `models/exports`, where `model_export` writes; a file directly in a folder of another kind below, such as `models/ui/hud.json`, is of that kind) | `specula_model::Recipe::parse` with the style that governs it (the first `style.json` walking up) | the model library re-reads it now; models using it rebuild (captures wait for them) |
 | `style` | `style.json` | `Style::parse`, then every recipe it governs, or will (a new, closer style takes over the recipes below it), is parsed again: an edit that breaks a recipe that loaded is refused. Deleting one checks the recipes against the style they fall back to. With `--style FILE` every recipe is checked against that file instead | as recipes |
 | `style_rules` | `style.toml` | the TOML parser and `MotionRules::from_toml` (the `[motion]` table) | read fresh by every `anim_check` |
 | `ui_screen` | `*.json` in a folder named `ui`, except `theme.json` | `specula_ui::Screen::parse` with that folder's `theme.json` | the hosted game (`Game::assets_changed`): Sepulcra reloads its HUD (window and captures) |
@@ -93,8 +93,18 @@ Only files of known kinds are mirrored; everything else on disk is left alone:
 | `wav` | `*.wav` under a folder named `audio` or `sounds` | parses | the hosted game |
 
 Scans skip hidden entries (names starting with `.`, which is also where the engine's temporary files go), symbolic
-links, and the folders `target`, `worlds`, `saves`, `captures`, `node_modules`; they go at most 8 folders deep and
-look at most 20,000 entries. Files larger than 1 MiB, or not UTF-8, are listed under `skipped` and not mirrored.
+links, and the folders `target`, `worlds`, `saves`, `captures`, `node_modules`; they look at most 20,000 entries a
+mount and go at most 24 folders deep, past what can be mirrored (a project path holds at most 16 names) only to count
+what is there. Files larger than 1 MiB, or not UTF-8, are listed under `skipped` and not mirrored.
+
+**What the store cannot mirror is counted, and said** (`project::Unmirrored`): a file of a listed kind found on disk
+and not taken in, by the kind it would be listed as and why: past the store's limits (a mount mirrors files in path
+order until the store is full, against the files of the same batch before it; one past them is mirrored when it next
+changes on disk with room, or when the engine starts again), a name that is not Unicode text, a name some system
+refuses, too deep, or bytes that cannot be mirrored. The orientation says the counts in one line, and
+`project_catalog` by kind and why (`not_in_store`), in the engine's own words with numbers only, never the files'
+names ([ORIENTATION.md](ORIENTATION.md)). The watcher's walk every five seconds counts them again; a file refused one
+by one is no longer counted once it is mirrored or gone from the disk.
 
 **Rust sources are validated by building them.** The project tools don't parse Rust; a module edit is committed
 (journaled, written, undoable) and `build: true` (or `"check"`) runs `logic_build` for the module straight after,
@@ -219,11 +229,11 @@ humans, editors, Git and the next engine see. They are kept equal like this:
 | What | Limit | Past it |
 |---|---|---|
 | One file | 1 MiB of UTF-8 text | `too_large` (writes); `skipped` (scans) |
-| Files in the store | 4,096 | `store_full` |
-| Text in the store | 32 MiB | `store_full` |
+| Files in the store | 4,096 (binary files among them), and 1,024 of taste state apart | `store_full` (writes); counted as past the store's limits (scans and imports) |
+| Text in the store | 32 MiB | as above |
 | Ops per patch | 200 | argument error |
 | Module mounts | 16 | `mount_limit` |
-| Scan | depth 8, 20,000 entries | the rest is not mirrored (`scan_truncated`) |
+| Scan | 20,000 entries a mount, 24 folders deep; recipes 8 folders below their `models` or `recipes` folder; 16 names a path | the rest is not mirrored and is counted (`too_deep`; a walk cut short is said) |
 | Response | 64 KiB (reads, listings), 8 KiB (conflict diffs) | cursors, `next_line`, cut diffs |
 | File text in the journal | 64 MiB | oldest texts dropped (`too_old` on undo) |
 

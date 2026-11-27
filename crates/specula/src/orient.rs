@@ -103,6 +103,11 @@ pub struct Facts {
     pub how: bool,
     /// `game.json` is at the project's root.
     pub game: bool,
+    /// Files of a listed kind found on disk that the store does not hold, by label and why
+    /// (counts only: `project::Unmirrored`).
+    pub unlisted: crate::project::Tally,
+    /// A walk of the disk stopped at its entry budget: there may be more than counted.
+    pub cut_short: bool,
 }
 
 #[cfg(test)]
@@ -119,34 +124,83 @@ impl Facts {
         for (path, kind) in files {
             #[cfg(test)]
             VISITED.with(|v| v.set(v.get() + 1));
-            match kind {
-                FileKind::Note => {
-                    f.notes += 1;
-                    f.brief |= path == "notes/brief.md";
-                    f.how |= path == "notes/how.md";
+            f.count_file(path, kind, true);
+        }
+        f
+    }
+
+    /// The counts with one file of the store more (`add`) or less: what [`Facts::of_files`]
+    /// counts, one file at a time (the store's mirror keeps them so: `catalog::mirror`).
+    pub fn count_file(&mut self, path: &str, kind: FileKind, add: bool) {
+        match kind {
+            FileKind::Note => {
+                if add {
+                    self.notes += 1;
+                } else {
+                    self.notes = self.notes.saturating_sub(1);
                 }
-                FileKind::Game => f.game |= path == crate::project::GAME_FILE,
-                k => {
-                    if let Some(label) = kind_label(path, k) {
-                        *f.assets.entry(label).or_default() += 1;
+                if path == "notes/brief.md" {
+                    self.brief = add;
+                }
+                if path == "notes/how.md" {
+                    self.how = add;
+                }
+            }
+            FileKind::Game => {
+                if path == crate::project::GAME_FILE {
+                    self.game = add;
+                }
+            }
+            k => {
+                if let Some(label) = kind_label(path, k) {
+                    let n = self.assets.entry(label).or_default();
+                    if add {
+                        *n += 1;
+                    } else {
+                        *n = n.saturating_sub(1);
+                        if *n == 0 {
+                            self.assets.remove(label);
+                        }
                     }
                 }
             }
         }
-        f
     }
 
     /// The facts of a project folder as the engine would mirror it (its `assets` folder and its
     /// own folder's game file and notes), from a listing of the disk (`project::scan`): for a
     /// shell's command that has no engine to ask (`specula new`). Reads no file's text; writes
-    /// nothing.
+    /// nothing. As the engine mirrors a mount, the first [`crate::project::MAX_FILES`] files in
+    /// path order are counted as the store's and the rest as past its limits (by count: the
+    /// store's limit of text is not read here); what the walk could not mirror is counted too.
     pub fn of_folder(folder: &std::path::Path) -> Facts {
-        use crate::project::{scan, Mount, MountKind};
-        let assets = scan(&Mount { name: crate::project::ASSETS.into(), root: folder.join(crate::project::ASSETS), kind: MountKind::Assets });
+        use crate::project::{scan, Mount, MountKind, Unmirrored};
+        let assets_mount = Mount { name: crate::project::ASSETS.into(), root: folder.join(crate::project::ASSETS), kind: MountKind::Assets };
+        let assets = scan(&assets_mount);
         let root = scan(&Mount { name: crate::project::ROOT_MOUNT.into(), root: folder.to_path_buf(), kind: MountKind::Root });
         let mut files: Vec<(String, FileKind)> = assets.files.into_iter().map(|(p, k)| (format!("{}/{p}", crate::project::ASSETS), k)).collect();
         files.extend(root.files);
-        Facts::of_files(true, files.iter().map(|(p, k)| (p.as_str(), *k)))
+        let mut f = Facts { project: true, cut_short: assets.truncated || root.truncated, ..Facts::default() };
+        let mut held = [0usize; 2];
+        for (p, k) in &files {
+            let pool = usize::from(crate::project::is_taste_state(&crate::project::journal_path(p)));
+            let max = if pool == 1 { crate::project::MAX_TASTE_FILES } else { crate::project::MAX_FILES };
+            if held[pool] < max {
+                held[pool] += 1;
+                f.count_file(p, *k, true);
+            } else if let Some(label) = kind_label(p, *k) {
+                *f.unlisted.entry((label, Unmirrored::PastLimit)).or_default() += 1;
+            }
+        }
+        for (k, n) in assets.unlisted.into_iter().chain(root.unlisted) {
+            *f.unlisted.entry(k).or_default() += n;
+        }
+        f
+    }
+
+    /// Files of a listed kind not in the store, of all kinds and reasons.
+    pub fn unlisted_total(&self) -> usize {
+        self.unlisted.values().sum()
     }
 
     /// How many files of one label.
@@ -197,9 +251,46 @@ fn assets_line(f: &Facts) -> Option<String> {
     Some(format!("{whose}: {}; project_catalog lists them by folder and name, each with one line of what it is and the snippet that reuses it.", parts.join(", ")))
 }
 
-/// The orientation of `f`, at most [`MAX_BYTES`] bytes, one fact a line. A line whose text is
-/// already in `said` (the project's brief and how-to, given beside it) is left out, so nothing
-/// is said twice.
+/// The files of a listed kind the store does not hold: how many of each kind, and why, in the
+/// engine's own words with numbers only.
+fn unlisted_line(f: &Facts) -> Option<String> {
+    use crate::project::Unmirrored;
+    if f.unlisted.is_empty() && !f.cut_short {
+        return None;
+    }
+    let mut by_label: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut by_why: BTreeMap<Unmirrored, usize> = BTreeMap::new();
+    for ((label, why), n) in &f.unlisted {
+        *by_label.entry(label).or_default() += n;
+        *by_why.entry(*why).or_default() += n;
+    }
+    let kinds: Vec<String> = LABELS.iter().filter_map(|l| by_label.get(l).map(|n| format!("{n} {l}"))).collect();
+    let whys: Vec<String> = by_why
+        .iter()
+        .map(|(w, n)| {
+            let said = match w {
+                Unmirrored::PastLimit => "past the store's limits",
+                Unmirrored::NameNotText => "with a name that is not text",
+                Unmirrored::NameNotAllowed => "with a name some system refuses",
+                Unmirrored::TooDeep => "too deep",
+                Unmirrored::Unreadable => "unreadable",
+            };
+            format!("{n} {said}")
+        })
+        .collect();
+    let mut line = if kinds.is_empty() { "Not in the store: none counted".to_owned() } else { format!("Not in the store: {} ({})", kinds.join(", "), whys.join(", ")) };
+    if f.cut_short {
+        line.push_str(&format!("; a walk of the disk stopped at {} entries, so there may be more", crate::project::SCAN_ENTRIES));
+    }
+    line.push_str("; project_* tools do not reach them; project_catalog {} counts them by kind and why.");
+    Some(line)
+}
+
+/// The orientation of `f`, at most [`MAX_BYTES`] bytes, one fact a line. `said`: the project's
+/// brief and how-to, given beside it: the shape library's line, which a new project's brief
+/// carries word for word ([`library_line`]), is left out when `said` holds it whole; no other
+/// line is ever left out, whatever `said` holds (the project's words never take an engine
+/// line away).
 pub fn text(f: &Facts, said: &str) -> String {
     for kits in [true, false] {
         let t = lines(f, said, kits);
@@ -218,7 +309,12 @@ pub fn text(f: &Facts, said: &str) -> String {
 }
 
 fn lines(f: &Facts, said: &str, kits: bool) -> String {
-    let mut out: Vec<String> = vec![HEADER.to_owned(), tools_line(), kits_line(kits), library_line()];
+    let library = library_line();
+    // (The one line the engine leaves out of what it says beside the brief, by what it is, not
+    // by comparing every line with the project's text: the brief's copy is word for word.)
+    let library = (!said.contains(library.as_str())).then_some(library);
+    let mut out: Vec<String> = vec![HEADER.to_owned(), tools_line(), kits_line(kits)];
+    out.extend(library);
     out.push(if f.project {
         // (Said the same by an engine that has it open and by `specula new` before one does;
         // never its folder's name: that is the project's word, not the engine's.)
@@ -228,6 +324,9 @@ fn lines(f: &Facts, said: &str, kits: bool) -> String {
     });
     if let Some(a) = assets_line(f) {
         out.push(a);
+    }
+    if let Some(u) = unlisted_line(f) {
+        out.push(u);
     }
     if f.project {
         out.push(match (f.notes, f.brief, f.how) {
@@ -252,7 +351,6 @@ fn lines(f: &Facts, said: &str, kits: bool) -> String {
     } else {
         out.push("Read first: formae_list {} (what can be named), then tools_catalog {kits: true} (the tools by job).".to_owned());
     }
-    out.retain(|l| l == HEADER || !said.contains(l.as_str()));
     out.join("\n")
 }
 
@@ -265,34 +363,52 @@ pub fn from_instructions(instructions: &str) -> Option<&str> {
 /// What a session is told when its version is older than every snapshot kept.
 pub const CHANGED_LONG_AGO: &str = "the project's files changed: tools_catalog {} shows where everything is now.";
 
-/// What changed from `old` to `new`, and the one call that shows it: `None` when nothing did.
-/// Counts and the engine's own words only.
+/// What changed from `old` to `new`, every kind that moved, and the calls that show them:
+/// `None` when nothing did. Counts and the engine's own words only, within [`MAX_CHANGE`]
+/// (past it, as many kinds as fit and how many more).
 pub fn change(old: &Facts, new: &Facts) -> Option<String> {
     if old == new {
         return None;
     }
+    if old.project != new.project {
+        return Some(format!("{}: tools_catalog {{}} shows where everything is now.", if new.project { "a project is open" } else { "no project is open" }));
+    }
     let mut what: Vec<String> = Vec::new();
-    let call = if old.project != new.project {
-        what.push(if new.project { "a project is open".to_owned() } else { "no project is open".to_owned() });
-        "tools_catalog {} shows where everything is now"
-    } else if old.assets != new.assets {
-        for label in LABELS {
-            let (a, b) = (old.count(label), new.count(label));
-            if a != b {
-                what.push(format!("{label} {a} -> {b}"));
-            }
+    let mut calls: Vec<&str> = Vec::new();
+    for label in LABELS {
+        let (a, b) = (old.count(label), new.count(label));
+        if a != b {
+            what.push(format!("{label} {a} -> {b}"));
         }
-        "project_catalog {} shows them"
-    } else if (old.notes, old.brief, old.how) != (new.notes, new.brief, new.how) {
+    }
+    let (ua, ub) = (old.unlisted_total(), new.unlisted_total());
+    if ua != ub || old.cut_short != new.cut_short {
+        what.push(format!("not in the store {ua} -> {ub}"));
+    }
+    if old.assets != new.assets || old.unlisted != new.unlisted || old.cut_short != new.cut_short {
+        calls.push("project_catalog {} shows them");
+    }
+    if (old.notes, old.brief, old.how) != (new.notes, new.brief, new.how) {
         what.push(format!("notes {} -> {}", old.notes, new.notes));
-        "memory_list {} shows them"
-    } else {
+        calls.push("memory_list {} shows them");
+    }
+    if old.game != new.game {
         what.push(if new.game { "the game file is there".to_owned() } else { "the game file is gone".to_owned() });
-        "game_state {} shows how a run stands"
-    };
-    let mut line = format!("{}: {call}.", what.join("; "));
+        calls.push("game_state {} shows how a run stands");
+    }
+    if what.is_empty() {
+        // (The counts are equal and something else moved: the reasons files are not listed.)
+        what.push("why files are not in the store".to_owned());
+    }
+    let tail = format!(": {}.", calls.join("; "));
+    let mut line = format!("{}{tail}", what.join("; "));
+    let mut shown = what.len();
+    while line.len() > MAX_CHANGE && shown > 1 {
+        shown -= 1;
+        line = format!("{} and {} more kinds{tail}", what[..shown].join("; "), what.len() - shown);
+    }
     if line.len() > MAX_CHANGE {
-        line = format!("{} things changed: {call}.", what.len());
+        line = format!("{} kinds changed{tail}", what.len());
     }
     Some(line)
 }
@@ -305,6 +421,12 @@ pub struct Snapshot {
     pub facts: Facts,
     /// `text(&facts, "")`, made once.
     pub plain: String,
+}
+
+/// The store as the catalogue reads it, with the ticket of the refresh that made it.
+struct Lent {
+    order: u64,
+    files: crate::catalog::mirror::Files,
 }
 
 struct Snaps {
@@ -322,13 +444,20 @@ pub struct Shared {
     tickets: AtomicU64,
     snaps: Mutex<Snaps>,
     told: Mutex<BTreeMap<String, u64>>,
+    /// The store's entries as of the newest refresh (one shared copy: `catalog::mirror`).
+    lent: Mutex<Lent>,
 }
 
 impl Default for Shared {
     fn default() -> Shared {
         let facts = Facts::default();
         let first = Arc::new(Snapshot { version: 0, plain: text(&facts, ""), facts });
-        Shared { tickets: AtomicU64::new(0), snaps: Mutex::new(Snaps { order: 0, kept: VecDeque::from([first]) }), told: Mutex::new(BTreeMap::new()) }
+        Shared {
+            tickets: AtomicU64::new(0),
+            snaps: Mutex::new(Snaps { order: 0, kept: VecDeque::from([first]) }),
+            told: Mutex::new(BTreeMap::new()),
+            lent: Mutex::new(Lent { order: 0, files: crate::catalog::mirror::Files::default() }),
+        }
     }
 }
 
@@ -369,6 +498,23 @@ impl Shared {
             s.kept.pop_front();
         }
         true
+    }
+
+    /// [`Shared::set`] with the store's entries made by the same refresh: kept with the same
+    /// rule (a later ticket's entries are never replaced by an earlier one's).
+    pub fn set_with(&self, ticket: u64, facts: Facts, files: crate::catalog::mirror::Files) -> bool {
+        {
+            let mut lent = locked(&self.lent);
+            if ticket > lent.order {
+                *lent = Lent { order: ticket, files };
+            }
+        }
+        self.set(ticket, facts)
+    }
+
+    /// The store's entries as of the newest refresh: one pointer, shared.
+    pub fn files(&self) -> crate::catalog::mirror::Files {
+        locked(&self.lent).files.clone()
     }
 
     /// The facts of a version still kept.

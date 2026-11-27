@@ -149,7 +149,7 @@ fn pick_project<'a>(list: &'a ProjectList, which: &Which) -> Result<&'a Project,
 
 /// The running engine a command means, or why none.
 pub(crate) fn pick_engine(target: &Target, engines: &[Instance], list: &ProjectList) -> Result<Instance, (i32, Json)> {
-    let listed = || Json::arr(engines.iter().take(16).map(Instance::to_json));
+    let listed = || Json::arr(engines.iter().take(16).map(Instance::shown));
     match target {
         Target::Port(p) => Ok(engines.iter().find(|i| i.port == *p).cloned().unwrap_or(Instance { launcher: false, pid: 0, port: *p, project: None, world: None, window: false, started: 0, version: String::new(), game: None })),
         Target::Any => match engines {
@@ -197,6 +197,9 @@ pub fn run(cli: Cli, ctx: &Ctx) -> (i32, Json) {
             if let Some(p) = problem {
                 out.push(("problem", Json::from(p)));
             }
+            if !list.projects.is_empty() {
+                out.push(("source", Json::from(crate::catalog::NAMES_SOURCE)));
+            }
             (0, Json::obj(out))
         }
         Cli::List => {
@@ -208,7 +211,7 @@ pub fn run(cli: Cli, ctx: &Ctx) -> (i32, Json) {
                 _ => None,
             }
             .unwrap_or_else(|| crate::orient::text(&crate::orient::Facts::default(), ""));
-            (0, Json::obj([("orientation", Json::from(orientation)), ("engines", Json::arr(engines.iter().map(Instance::to_json))), ("count", Json::from(engines.len()))]))
+            (0, Json::obj([("orientation", Json::from(orientation)), ("engines", Json::arr(engines.iter().map(Instance::shown))), ("count", Json::from(engines.len())), ("source", Json::from(crate::catalog::NAMES_SOURCE))]))
         }
         Cli::New { name, parent, bare } => {
             let Some(parent) = parent.or_else(|| ctx.home.as_ref().map(|h| h.join(PROJECTS_FOLDER))) else {

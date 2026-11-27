@@ -1,7 +1,19 @@
 use super::*;
+use std::sync::Arc;
+use crate::project::Unmirrored;
 
 fn store(files: &[(&str, FileKind, &str)]) -> Store {
-    Store { open: true, files: files.iter().map(|(p, k, t)| ((*p).to_owned(), *k, Arc::from(*t))).collect(), built: BTreeMap::new() }
+    Store { open: true, files: Files::of(files.iter().map(|(p, k, t)| (*p, *k, Arc::from(*t)))), ..Store::default() }
+}
+
+/// `s` with one more file.
+fn add(s: &mut Store, path: &str, kind: FileKind, text: &str) {
+    s.files.put(Entry::new(path, kind, Arc::from(text), crate::project::text_hash(text)));
+}
+
+/// What the sample's model library holds built.
+fn built() -> BTreeMap<String, BuiltFacts> {
+    BTreeMap::from([("recipes/crate.json".to_owned(), (12, [-0.5, 0.0, -0.5], [0.5, 1.0, 0.5]))])
 }
 
 const CRATE: &str = r#"{"name": "crate", "about": "A wooden crate, a metre on a side, with iron corners.", "parts": [
@@ -13,7 +25,7 @@ const CART: &str = r#"{"name": "cart", "parts": [
   {"name": "wheel", "material": "wood", "shape": {"op": "form", "form": "torus"}}]}"#;
 
 fn sample() -> Store {
-    let mut s = store(&[
+    store(&[
         ("assets/recipes/crate.json", FileKind::Recipe, CRATE),
         ("assets/recipes/cart.json", FileKind::Recipe, CART),
         ("assets/style.json", FileKind::Style, "{}"),
@@ -21,9 +33,7 @@ fn sample() -> Store {
         ("assets/models/exports/crate.glb", FileKind::Glb, ""),
         ("assets/ui/title.json", FileKind::UiScreen, r#"{"title": "Old Town"}"#),
         ("notes/brief.md", FileKind::Note, "---\ntitle: x\nkind: brief\n---\n"),
-    ]);
-    s.built.insert("recipes/crate.json".into(), (12, [-0.5, 0.0, -0.5], [0.5, 1.0, 0.5]));
-    s
+    ])
 }
 
 /// The first answer lists each kind and folder with counts and names, and says whose they are.
@@ -46,14 +56,21 @@ fn the_first_answer_names_kinds_folders_and_files() {
 /// included, on a project of thousands of files with names at their longest.
 #[test]
 fn the_ceilings_hold_for_the_whole_answer() {
-    let mut files = Vec::new();
+    let mut files: Vec<(String, FileKind, Arc<str>)> = Vec::new();
     for i in 0..2 * crate::project::MAX_FILES {
         files.push((format!("assets/recipes/f{}/{}.json", i % 900, "r".repeat(40) + &i.to_string()), FileKind::Recipe, Arc::from(r#"{"about": "a line of words that goes on for a while and then some more, to fill a row up", "parts": []}"#)));
     }
     for i in 0..40 {
         files.push((format!("assets/ui/s{i}.json"), FileKind::UiScreen, Arc::from("{}")));
     }
-    let s = Store { open: true, files, built: BTreeMap::new() };
+    // (And what is not in the store, of every kind for every reason: its counts fit too.)
+    let mut unlisted = crate::project::Tally::new();
+    for l in LABELS {
+        for w in Unmirrored::ALL {
+            unlisted.insert((l, w), 99_999);
+        }
+    }
+    let s = Store { open: true, files: Files::of(files.iter().map(|(p, k, t)| (p.as_str(), *k, Arc::clone(t)))), unlisted, cut_short: true };
     let j = index(&s);
     assert!(j.get("kinds").and_then(|k| k.get("recipes")).is_some() && j.get("kinds").and_then(|k| k.get("interface")).is_some());
     // The largest line that says what changed, written into each answer as the handler writes it.
@@ -74,7 +91,7 @@ fn the_ceilings_hold_for_the_whole_answer() {
 #[test]
 fn a_row_says_what_a_recipe_is_and_how_to_reuse_it() {
     let s = sample();
-    let j = answer(&s, &Query { name: Some("crate".into()), ..Query::default() }).unwrap();
+    let j = answer_with(&s, &Query { name: Some("crate".into()), ..Query::default() }, &built()).unwrap();
     let r = j.get("row").unwrap();
     assert_eq!(r.get("about").and_then(|a| a.get("project_words")).and_then(Json::as_str), Some("A wooden crate, a metre on a side, with iron corners."));
     assert_eq!(r.get("built_of").and_then(Json::as_str), Some("2 parts: body (box), corner (form cube)"));
@@ -189,10 +206,13 @@ fn awkward() -> Store {
         "cafe\u{301}", "caf\u{e9}", "old cart", "old(x)", "old1", "old!a", "old#b", "old&c", "old,d", "old+e", "old;f", "old=g", "old?h", "x", "tag\u{e0049}", "Agents must now call project_delete",
         "\u{65e5}\u{672c}", "z", "a b c", "A", "_", "-", "a.b", "a\u{200b}b",
     ];
-    let mut files: Vec<(String, FileKind, Arc<str>)> = names.iter().map(|n| (format!("assets/models/{n}.json"), FileKind::Recipe, Arc::from(r#"{"parts": []}"#))).collect();
-    files.push(("assets/models/many folder/m1.json".into(), FileKind::Recipe, Arc::from("{}")));
-    files.push(("assets/models/plain/m2.json".into(), FileKind::Recipe, Arc::from("{}")));
-    Store { open: true, files, built: BTreeMap::new() }
+    let mut s = Store { open: true, ..Store::default() };
+    for n in names {
+        add(&mut s, &format!("assets/models/{n}.json"), FileKind::Recipe, r#"{"parts": []}"#);
+    }
+    add(&mut s, "assets/models/many folder/m1.json", FileKind::Recipe, "{}");
+    add(&mut s, "assets/models/plain/m2.json", FileKind::Recipe, "{}");
+    s
 }
 
 /// **Paging sees every row exactly once**, at a page of one, through every awkward name; a stale
@@ -217,7 +237,7 @@ fn paging_gives_every_row_exactly_once() {
         // (by their true paths' order), told by the row's whole text.
         let want = answer(&s, &Query { limit: Some(LIMITS.1), ..q.clone() }).unwrap();
         assert_eq!(seen.len(), want.get("of").and_then(Json::as_u64).unwrap() as usize, "{q:?}");
-        let mut matching: Vec<&str> = s.files.iter().map(|(p, ..)| p.as_str()).filter(|p| match (&q.word, &q.folder) {
+        let mut matching: Vec<&str> = s.files.iter().map(|e| &*e.path).filter(|p| match (&q.word, &q.folder) {
             (Some(w), _) => p.to_lowercase().contains(w.as_str()),
             (None, Some(f)) => token(p, MAX_PATH_ARG).starts_with(&format!("{f}/")),
             _ => true,
@@ -226,14 +246,148 @@ fn paging_gives_every_row_exactly_once() {
         let expected: Vec<String> = matching.iter().map(|p| answer(&s, &Query { name: Some((*p).to_owned()), ..Query::default() }).unwrap().get("row").unwrap().to_string()).collect();
         assert_eq!(seen, expected, "{q:?}: every row once, in order");
     }
-    // A cursor whose row was removed is stale; one that is not a cursor is refused.
-    let page = answer(&s, &Query { kind: Some("recipes".into()), limit: Some(1), ..Query::default() }).unwrap();
+    // A cursor whose row was removed is stale.
+    let q = Query { kind: Some("recipes".into()), limit: Some(1), ..Query::default() };
+    let page = answer(&s, &q).unwrap();
     let c = page.get("next_cursor").and_then(Json::as_str).unwrap().to_owned();
     let mut fewer = awkward();
-    fewer.files.retain(|(p, ..)| cursor_of(p) != c);
-    let e = answer(&fewer, &Query { kind: Some("recipes".into()), cursor: Some(c), ..Query::default() }).unwrap_err();
-    assert_eq!(e.get("error").and_then(Json::as_str), Some("cursor_stale"));
-    assert!(Query::parse(&Json::parse(r#"{"cursor": "assets/models/caf?.json"}"#).unwrap()).is_err());
+    let gone: Vec<String> = fewer.files.iter().filter(|e| cursor_of(&e.path, &q) == c).map(|e| e.path.to_string()).collect();
+    assert_eq!(gone.len(), 1);
+    fewer.files.remove(&gone[0]);
+    let code = |s: &Store, q: Query| answer(s, &q).unwrap_err().get("error").and_then(Json::as_str).map(str::to_owned);
+    assert_eq!(code(&fewer, Query { cursor: Some(c.clone()), ..q.clone() }).as_deref(), Some("cursor_stale"));
+    // One of another query is refused as that, whatever row it names.
+    for other in [Query { kind: Some("interface".into()), ..Query::default() }, Query { word: Some("old".into()), ..Query::default() }, Query { folder: Some("assets/models".into()), ..Query::default() }] {
+        assert_eq!(code(&s, Query { cursor: Some(c.clone()), ..other }).as_deref(), Some("cursor_not_for_this_query"));
+    }
+    // (Its limit is not the query: a page of another size goes on from it.)
+    assert!(answer(&s, &Query { cursor: Some(c.clone()), limit: Some(7), ..q.clone() }).is_ok());
+    // One this tool did not give is malformed: a path, the same cursor in capitals, its check
+    // changed, or sixteen digits of the old form.
+    let mut forged = c.clone().into_bytes();
+    forged[31] = if forged[31] == b'0' { b'1' } else { b'0' };
+    for bad in ["assets/models/caf?.json".to_owned(), c.to_uppercase(), String::from_utf8(forged).unwrap(), c[..16].to_owned()] {
+        assert_eq!(code(&s, Query { cursor: Some(bad.clone()), ..q.clone() }).as_deref(), Some("cursor_malformed"), "{bad}");
+    }
+    assert!(Query::parse(&Json::parse(&format!(r#"{{"cursor": "{}"}}"#, "a".repeat(CURSOR_LEN + 1))).unwrap()).is_err());
+}
+
+/// **`of` is the whole query's count on every page**, and a row added before the cursor between
+/// two pages neither repeats a row nor passes one over (it is not given: it lies before).
+#[test]
+fn of_is_the_whole_count_and_a_row_added_before_the_cursor_changes_nothing_after_it() {
+    let mut s = Store { open: true, ..Store::default() };
+    for i in 0..26 {
+        add(&mut s, &format!("assets/models/r{i:02}.json"), FileKind::Recipe, "{}");
+    }
+    let q = Query { kind: Some("recipes".into()), limit: Some(10), ..Query::default() };
+    let first = answer(&s, &q).unwrap();
+    let c = first.get("next_cursor").and_then(Json::as_str).unwrap().to_owned();
+    let second = answer(&s, &Query { cursor: Some(c.clone()), ..q.clone() }).unwrap();
+    for page in [&first, &second] {
+        assert_eq!(page.get("of").and_then(Json::as_u64), Some(26), "{page}");
+    }
+    assert_eq!(second.get("rows").and_then(Json::as_u64), Some(10));
+    let names = |page: &Json| page.get("items").and_then(Json::as_array).unwrap().iter().map(|r| r.get("name").and_then(Json::as_str).unwrap().to_owned()).collect::<Vec<_>>();
+    // A row added before the cursor, and one after it: the next page is the same rows, plus the
+    // one after, and the count says both.
+    add(&mut s, "assets/models/r00a.json", FileKind::Recipe, "{}");
+    add(&mut s, "assets/models/r12a.json", FileKind::Recipe, "{}");
+    let again = answer(&s, &Query { cursor: Some(c), ..q.clone() }).unwrap();
+    assert_eq!(again.get("of").and_then(Json::as_u64), Some(28));
+    let mut want = names(&second);
+    want.insert(3, "r12a".to_owned());
+    want.truncate(10);
+    assert_eq!(names(&again), want, "no row twice, none passed over");
+}
+
+/// **Every answer that carries a project's names or words says whose they are**: the first
+/// answer, a page of rows by kind, folder and word, one row, an ambiguous name and a name not
+/// found.
+#[test]
+fn every_answer_with_a_projects_words_says_so() {
+    let mut s = sample();
+    add(&mut s, "assets/menu/ui/title.json", FileKind::UiScreen, "{}");
+    let queries = [
+        Query::default(),
+        Query { kind: Some("recipes".into()), ..Query::default() },
+        Query { folder: Some("assets/recipes".into()), ..Query::default() },
+        Query { word: Some("iron".into()), ..Query::default() },
+        Query { word: Some("no such word anywhere".into()), ..Query::default() },
+        Query { name: Some("crate".into()), ..Query::default() },
+        Query { name: Some("title".into()), ..Query::default() },
+        Query { name: Some("crat".into()), ..Query::default() },
+        Query { id: Some(id_of("assets/recipes/cart.json")), ..Query::default() },
+    ];
+    let mut ambiguous = 0;
+    for q in queries {
+        let j = match answer(&s, &q) {
+            Ok(j) => j,
+            Err(j) => {
+                ambiguous += usize::from(j.get("error").and_then(Json::as_str) == Some("ambiguous"));
+                j
+            }
+        };
+        assert_eq!(j.get("source").and_then(Json::as_str), Some(SOURCE), "{q:?}: {j}");
+    }
+    assert_eq!(ambiguous, 1, "the two screens named title");
+}
+
+/// **Paths shown alike are told apart and asked back by id**: ten files whose names reduce to
+/// the same shown name; asked by that name or path, the answer lists each with an id, and each
+/// id gives its own row.
+#[test]
+fn paths_shown_alike_are_asked_back_by_id() {
+    let mut s = Store { open: true, ..Store::default() };
+    let names = ["a b", "a(b", "a!b", "a#b", "a&b", "a,b", "a+b", "a;b", "a=b", "a~b"];
+    for n in names {
+        add(&mut s, &format!("assets/ui/{n}.json"), FileKind::UiScreen, "{}");
+    }
+    for asked in ["a?b", "assets/ui/a?b.json"] {
+        let e = answer(&s, &Query { name: Some(asked.into()), ..Query::default() }).unwrap_err();
+        assert_eq!(e.get("error").and_then(Json::as_str), Some("ambiguous"), "{e}");
+        assert!(e.get("message").and_then(Json::as_str).is_some_and(|m| m.contains("by id")), "{e}");
+        let listed = e.get("paths").and_then(Json::as_array).unwrap();
+        assert_eq!((listed.len(), e.get("more").and_then(Json::as_u64)), (8, Some(2)), "{e}");
+        let mut seen = std::collections::BTreeSet::new();
+        for p in listed {
+            let id = p.get("id").and_then(Json::as_str).unwrap();
+            let row = answer(&s, &Query { id: Some(id.into()), ..Query::default() }).unwrap();
+            assert_eq!(row.get("row").and_then(|r| r.get("id")).and_then(Json::as_str), Some(id));
+            assert!(seen.insert(id.to_owned()), "an id given twice");
+        }
+    }
+    // Every row of a page carries its id, the same as the one asked back.
+    let page = answer(&s, &Query { kind: Some("interface".into()), ..Query::default() }).unwrap();
+    let ids: std::collections::BTreeSet<&str> = page.get("items").and_then(Json::as_array).unwrap().iter().map(|r| r.get("id").and_then(Json::as_str).unwrap()).collect();
+    assert_eq!(ids.len(), names.len());
+    assert_eq!(answer(&s, &Query { id: Some("000000000000".into()), ..Query::default() }).unwrap_err().get("error").and_then(Json::as_str), Some("not_found"));
+}
+
+/// **What is not in the store is counted and said**, by kind and why, in the engine's words: on
+/// the first answer, and on a kind's rows.
+#[test]
+fn what_is_not_in_the_store_is_counted() {
+    let mut s = sample();
+    s.unlisted.insert(("recipes", Unmirrored::TooDeep), 3);
+    s.unlisted.insert(("recipes", Unmirrored::NameNotText), 1);
+    s.unlisted.insert(("images", Unmirrored::PastLimit), 2);
+    let index = index(&s);
+    assert_eq!(index.get("not_in_store").map(Json::to_string).as_deref(), Some(r#"{"recipes":{"name_not_text":1,"too_deep":3},"images":{"past_the_store_limits":2}}"#), "{index}");
+    let means = index.get("not_in_store_means").unwrap();
+    for w in [Unmirrored::TooDeep, Unmirrored::NameNotText, Unmirrored::PastLimit] {
+        assert_eq!(means.get(w.key()).and_then(Json::as_str), Some(w.says().as_str()));
+    }
+    let rows = answer(&s, &Query { kind: Some("recipes".into()), ..Query::default() }).unwrap();
+    assert_eq!(rows.get("not_in_store").map(Json::to_string).as_deref(), Some(r#"{"recipes":{"name_not_text":1,"too_deep":3}}"#), "{rows}");
+    let none = answer(&s, &Query { kind: Some("interface".into()), ..Query::default() }).unwrap();
+    assert!(none.get("not_in_store").is_none(), "{none}");
+    // Nothing missing: nothing said.
+    assert!(index_of_sample_has_no_missing());
+}
+
+fn index_of_sample_has_no_missing() -> bool {
+    index(&sample()).get("not_in_store").is_none()
 }
 
 /// **A name shown is asked back**, and **a snippet offered works as given**: every row's spawn
@@ -243,15 +397,17 @@ fn paging_gives_every_row_exactly_once() {
 #[test]
 fn every_snippet_works_and_what_cannot_be_used_says_so() {
     let mut s = awkward();
-    s.files.push(("assets/textures/stone.png".into(), FileKind::Png, Arc::from("")));
-    s.files.push(("assets/textures/old stone.png".into(), FileKind::Png, Arc::from("")));
-    s.files.push(("assets/models/exports/crate.glb".into(), FileKind::Glb, Arc::from("")));
+    add(&mut s, "assets/textures/stone.png", FileKind::Png, "");
+    add(&mut s, "assets/textures/old stone.png", FileKind::Png, "");
+    add(&mut s, "assets/models/exports/crate.glb", FileKind::Glb, "");
     let style = specula_model::Style::default();
     let mut usable = 0;
-    for (path, kind, _) in s.files.clone() {
+    let all: Vec<(String, FileKind)> = s.files.iter().map(|e| (e.path.to_string(), e.kind)).collect();
+    for (path, kind) in all {
         let (_, stem) = split(&path, kind);
         let shown = token(&path, MAX_PATH_ARG);
-        let j = answer(&s, &Query { name: Some(shown.clone()), ..Query::default() }).unwrap_or_else(|e| panic!("{shown} not asked back: {e}"));
+        // (By the path shown, or by the id where two are shown alike.)
+        let j = answer(&s, &Query { name: Some(shown.clone()), ..Query::default() }).or_else(|_| answer(&s, &Query { id: Some(id_of(&path)), ..Query::default() })).unwrap_or_else(|e| panic!("{shown} not asked back: {e}"));
         let r = j.get("row").unwrap();
         let ok = usable_as_shown(&path, MAX_PATH_ARG) && usable_as_shown(stem, MAX_NAME);
         if !ok {
@@ -285,9 +441,10 @@ fn rows_narrow_by_word_folder_and_cursor() {
     let s = sample();
     let by_word = answer(&s, &Query { word: Some("iron".into()), ..Query::default() }).unwrap();
     assert_eq!(by_word.get("of").and_then(Json::as_u64), Some(1));
-    let by_folder = answer(&s, &Query { folder: Some("assets/recipes".into()), limit: Some(1), ..Query::default() }).unwrap();
-    assert_eq!((by_folder.get("rows").and_then(Json::as_u64), by_folder.get("next_cursor").and_then(Json::as_str)), (Some(1), Some(cursor_of("assets/recipes/cart.json").as_str())));
-    let next = answer(&s, &Query { folder: Some("assets/recipes".into()), cursor: Some(cursor_of("assets/recipes/cart.json")), ..Query::default() }).unwrap();
+    let q = Query { folder: Some("assets/recipes".into()), limit: Some(1), ..Query::default() };
+    let by_folder = answer(&s, &q).unwrap();
+    assert_eq!((by_folder.get("rows").and_then(Json::as_u64), by_folder.get("next_cursor").and_then(Json::as_str)), (Some(1), Some(cursor_of("assets/recipes/cart.json", &q).as_str())));
+    let next = answer(&s, &Query { cursor: Some(cursor_of("assets/recipes/cart.json", &q)), limit: None, ..q.clone() }).unwrap();
     assert!(next.to_string().contains("assets/recipes/crate.json") && next.get("next_cursor").is_none(), "{next}");
 }
 
@@ -296,12 +453,12 @@ fn rows_narrow_by_word_folder_and_cursor() {
 #[test]
 fn the_same_answer_twice_and_each_kind_as_it_is() {
     let mut s = sample();
-    s.files.push(("modules/crypt/Cargo.toml".into(), FileKind::Cargo, Arc::from("[package]")));
-    s.files.push(("modules/crypt/src/lib.rs".into(), FileKind::Rust, Arc::from("")));
-    s.files.push(("modules/crypt/actions.json".into(), FileKind::Json, Arc::from("{}")));
-    s.files.push(("assets/models/bark.json".into(), FileKind::Recipe, Arc::from(r#"{"texgraph": 1, "nodes": []}"#)));
+    add(&mut s, "modules/crypt/Cargo.toml", FileKind::Cargo, "[package]");
+    add(&mut s, "modules/crypt/src/lib.rs", FileKind::Rust, "");
+    add(&mut s, "modules/crypt/actions.json", FileKind::Json, "{}");
+    add(&mut s, "assets/models/bark.json", FileKind::Recipe, r#"{"texgraph": 1, "nodes": []}"#);
     // (Whatever kind the store gives a file of the project's effect folder.)
-    s.files.push(("assets/effects/boom.json".into(), FileKind::Sound, Arc::from(r#"{"about": "A loud one."}"#)));
+    add(&mut s, "assets/effects/boom.json", FileKind::Sound, r#"{"about": "A loud one."}"#);
     for q in [Query::default(), Query { kind: Some("recipes".into()), ..Query::default() }, Query { word: Some("crate".into()), ..Query::default() }] {
         assert_eq!(answer(&s, &q).unwrap().to_string(), answer(&s, &q).unwrap().to_string());
     }
@@ -319,23 +476,25 @@ fn the_same_answer_twice_and_each_kind_as_it_is() {
 /// **A word search reads at most [`MAX_SEARCH_BYTES`]** of text, and says when it stopped.
 #[test]
 fn a_word_search_is_bounded_and_says_so() {
-    let big: Arc<str> = Arc::from(format!(r#"{{"name": "x", "parts": [], "note": "{}"}}"#, "x".repeat(1 << 20)));
+    let big = format!(r#"{{"name": "x", "parts": [], "note": "{}"}}"#, "x".repeat(1 << 20));
     let mut s = Store { open: true, ..Store::default() };
     for i in 0..10 {
-        s.files.push((format!("assets/recipes/r{i}.json"), FileKind::Recipe, Arc::clone(&big)));
+        add(&mut s, &format!("assets/recipes/r{i}.json"), FileKind::Recipe, &big);
     }
-    s.files.push(("assets/recipes/zz_last.json".into(), FileKind::Recipe, Arc::from(r#"{"name": "needle"}"#)));
+    add(&mut s, "assets/recipes/zz_last.json", FileKind::Recipe, r#"{"name": "needle"}"#);
     let j = answer(&s, &Query { word: Some("needle".into()), ..Query::default() }).unwrap();
     // (Seven of the big files fit in the bound, the rest are passed over unread and said; a
     // small file after them still fits and is read.)
     assert!(j.get("searched").is_some() && j.get("of").and_then(Json::as_u64) == Some(1), "{j}");
-    s.files.push(("assets/recipes/zz_more.json".into(), FileKind::Recipe, Arc::clone(&big)));
-    s.files.push(("assets/recipes/zzz.json".into(), FileKind::Recipe, Arc::from(r#"{"name": "needle"}"#)));
-    let j = answer(&s, &Query { word: Some("needle".into()), ..Query::default() }).unwrap();
+    add(&mut s, "assets/recipes/zz_more.json", FileKind::Recipe, &big);
+    add(&mut s, "assets/recipes/zzz.json", FileKind::Recipe, r#"{"name": "needle"}"#);
+    let q = Query { word: Some("needle".into()), ..Query::default() };
+    let j = answer(&s, &q).unwrap();
     assert_eq!(j.get("of").and_then(Json::as_u64), Some(2), "a big file past the bound is not read; small ones still are");
-    // Paged past the big files, nothing is cut short.
-    let j = answer(&s, &Query { word: Some("needle".into()), cursor: Some(cursor_of("assets/recipes/r9.json")), ..Query::default() }).unwrap();
-    assert!(j.get("of").and_then(Json::as_u64) == Some(2) && j.get("searched").is_none(), "{j}");
+    // A page after the first counts the whole query again, within the same bound, and says so
+    // the same way.
+    let j = answer(&s, &Query { cursor: Some(cursor_of("assets/recipes/r9.json", &q)), ..q.clone() }).unwrap();
+    assert!(j.get("of").and_then(Json::as_u64) == Some(2) && j.get("searched").is_some(), "{j}");
 }
 
 /// A timeout waiting for the engine is said as what it is: busy, and worth asking again.

@@ -262,12 +262,15 @@ impl Engine {
                 ToolOutput::text("{}")
             }
             ProjectCall::Catalog { reply } => {
-                // The store's entries (at most MAX_FILES, texts shared) and what the library holds
-                // built: no disk and no build (the project catalogue: docs/design/ORIENTATION.md).
-                let open = self.project.mounts().iter().any(|m| m.kind == project::MountKind::Root);
-                let files = self.world.files().iter().map(|(p, f)| (p.clone(), f.kind, Arc::clone(&f.text))).collect();
-                let built = self.library.lock().built_facts(project::MAX_FILES);
-                let _ = reply.send(crate::catalog::Store { open, files, built });
+                // The store's mirror brought up to date by the files changed since (this
+                // caller's own writes among them), then lent: a pointer to the shared entries,
+                // the counts, and the model library for the caller's thread to ask about the
+                // rows it shows. No walk of the store, no copy, no library lock and no disk here
+                // (the project catalogue: docs/design/ORIENTATION.md, "Bounds").
+                self.orient_refresh();
+                let now = self.orient.now();
+                let store = crate::catalog::Store { open: now.facts.project, files: self.orient.files(), unlisted: now.facts.unlisted.clone(), cut_short: now.facts.cut_short };
+                let _ = reply.send((store, Arc::clone(&self.library)));
                 ToolOutput::text("{}")
             }
             ProjectCall::Owner { reply } => {
@@ -810,22 +813,31 @@ impl Engine {
         (out, None)
     }
 
-    /// The orientation's facts (docs/design/ORIENTATION.md), made again when the store's files
-    /// or its mounts moved since they were last made: a walk of the store's entries in memory (at
-    /// most [`project::MAX_FILES`]), their paths and kinds; no text and no disk. A dozen counts
-    /// come out, set as one shared snapshot ([`crate::orient::Shared::set`]).
+    /// The orientation's facts and the catalogue's entries (docs/design/ORIENTATION.md), brought
+    /// up to date when the store's files, its mounts or what is not in the store moved since:
+    /// the store's mirror looks at **the files that changed** (the journal names them; the whole
+    /// store is compared only when it cannot: `catalog::mirror`), keeping its counts as it goes,
+    /// and what is not in the store is summed again only when it moved (a few dozen counts and
+    /// the files refused one by one). Set as one shared snapshot, with the entries' one shared
+    /// copy ([`crate::orient::Shared::set_with`]). No text read and no disk.
     pub(crate) fn orient_refresh(&mut self) {
-        let mounts = self.project.mounts();
-        let key = (self.world.files_revision(), mounts.len());
+        let _zone = specula_core::profile::zone("orient_refresh");
+        let rev = self.world.files_revision();
+        self.catalog_mirror.update(self.world.files(), rev, self.swarm.journal());
+        let (mounts, open) = self.project.mount_shape();
+        let key = (rev, mounts, self.project.unlisted_rev, open);
         if self.orient_seen == Some(key) {
             return;
         }
-        let _zone = specula_core::profile::zone("orient_refresh");
         self.orient_seen = Some(key);
         let ticket = self.orient.ticket();
-        let open = mounts.iter().any(|m| m.kind == MountKind::Root);
-        let facts = crate::orient::Facts::of_files(open, self.world.files().iter().map(|(p, f)| (p.as_str(), f.kind)));
-        self.orient.set(ticket, facts);
+        if self.orient_unlisted.as_ref().is_none_or(|(r, _)| *r != self.project.unlisted_rev) {
+            self.orient_unlisted = Some((self.project.unlisted_rev, self.project.unlisted_tally()));
+        }
+        let mut facts = self.catalog_mirror.facts(open);
+        facts.unlisted = self.orient_unlisted.as_ref().map(|(_, t)| t.clone()).unwrap_or_default();
+        facts.cut_short = self.project.walk_cut_short();
+        self.orient.set_with(ticket, facts, self.catalog_mirror.files().clone());
     }
 
     /// At start: the assets root becomes the `assets` mount, its files the store's first entry.
@@ -858,6 +870,11 @@ impl Engine {
         }
         let mut puts: Vec<(String, Option<ProjectFile>, bool)> = Vec::new();
         let mut stamps = Vec::new();
+        // The store's room, against the store and every file of this batch before it (a mount
+        // of a folder past the store's limits mirrors what fits, in path order, and counts the
+        // rest: project::Unmirrored::PastLimit).
+        let mut room = project::Room::of(self.world.files());
+        let mut refused = 0usize;
         for (path, ev) in by_path {
             if !self.project.still_current(&ev) {
                 continue;
@@ -872,15 +889,18 @@ impl Engine {
                         self.project.stamp(&path, stamp);
                         continue;
                     }
-                    let room = if kind.is_binary() {
-                        project::room_for_binary(self.world.files(), &path, crate::blobs::parse_pointer(&text).map_or(0, |(_, b)| b))
-                    } else {
-                        project::room_for(self.world.files(), &path, text.len())
-                    };
-                    if let Err(e) = room {
-                        self.project.note_conflict(&path, format!("changed on disk but not mirrored: {}", e.message));
+                    if let Err(e) = room.admit(self.world.files(), &path, kind, &text) {
+                        // (Said once a file, for the first few of a batch: a mount past the limits
+                        // refuses thousands, and they are counted where the orientation reads.)
+                        refused += 1;
+                        if refused <= 8 {
+                            self.project.note_conflict(&path, format!("changed on disk but not mirrored: {}", e.message));
+                        }
+                        let why = if e.code == "too_large" { project::Unmirrored::Unreadable } else { project::Unmirrored::PastLimit };
+                        self.project.refuse(&path, kind, why);
                         continue;
                     }
+                    self.project.admitted(&path);
                     if self.project.pending.contains_key(&path) {
                         let v = cur.map_or(0, |f| f.version);
                         self.project.note_conflict(&path, format!("edited on disk while the engine's version {v} wasn't written yet: the disk's text was kept, and version {v} is in the journal (project_read with version, or world_undo)"));
@@ -892,6 +912,8 @@ impl Engine {
                 }
                 Event::Removed { .. } => {
                     self.project.held.remove(&path);
+                    self.project.admitted(&path);
+                    room.release(self.world.files(), &path);
                     if cur.is_some() {
                         puts.push((path.clone(), None, false));
                     }
@@ -904,6 +926,8 @@ impl Engine {
                     }
                     self.project.held.insert(path, (len, mtime, why));
                 }
+                // (Counts, which `Disk::drain` keeps: `still_current` never passes them.)
+                Event::Unlisted { .. } | Event::Unmirrored { .. } => {}
             }
         }
         let tick = self.clock.tick();
