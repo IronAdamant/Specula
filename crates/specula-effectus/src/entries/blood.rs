@@ -61,27 +61,28 @@ fn make(ctx: &Ctx) -> Made {
     let mut j = template(&format!(
         r##"{{"description": "Effectus blood hit: a hard point of light and dust where it lands; blood thrown along the blow in drops that fall; chunks.",
   "emitters": [
-    {{"name": "flash", "bursts": [{{"time": 0, "count": 1}}], "lifetime": 0.06, "size": [[0, 0.22], [1, 0.32]], "color": "#ffffff",
+    {{"name": "flash", "bursts": [{{"time": 0, "count": 1}}], "lifetime": 0.07, "size": [[0, 0.26], [1, 0.38]], "color": "#ffffff",
      "alpha": [[0, 1], [1, 0]], "emissive": 7, "texture": "glare", "blend": "additive", "soft": 0.02, "priority": 4}},
-    {{"name": "dust", "bursts": [{{"time": 0.01, "count": 10}}], "lifetime": [0.4, 0.8], "shape": {{"kind": "sphere", "radius": 0.04}}, "direction": [0, 0.28, -0.96],
-     "spread_deg": 70, "speed": [0.6, 1.4], "drag": 4.5, "gravity": [0, 0.2, 0], "size": [[0, 0.08], [1, 0.3]], "color": "{dust}",
-     "alpha": [[0, 0], [0.1, 0.5], [1, 0]], "emissive": 1, "rotation_deg": [0, 360], "texture": "puff", "flipbook": {{"cols": 4, "rows": 4, "over_life": true}},
+    {{"name": "dust", "bursts": [{{"time": 0.01, "count": 16}}], "lifetime": [0.45, 0.9], "shape": {{"kind": "sphere", "radius": 0.05}}, "direction": [0, 0.28, -0.96],
+     "spread_deg": 75, "speed": [0.8, 1.8], "drag": 4.5, "gravity": [0, 0.2, 0], "size": [[0, 0.1], [1, 0.38]], "size_random": [0.7, 1.4], "color": "{dust}",
+     "alpha": [[0, 0], [0.08, 0.65], [1, 0]], "emissive": 1, "rotation_deg": [0, 360], "texture": "billow", "flipbook": {{"cols": 4, "rows": 4, "fps": 0, "random_start": true}},
      "blend": "alpha", "lit": true, "soft": 0.1, "priority": 3}},
-    {{"name": "grit", "bursts": [{{"time": 0, "count": 8}}], "lifetime": [0.3, 0.6], "shape": {{"kind": "sphere", "radius": 0.03}}, "direction": [0, 0.6, -0.8],
-     "spread_deg": 60, "speed": [1.5, 3.0], "gravity": [0, -9.8, 0], "size": 0.02, "size_random": [0.6, 1.4], "color": "{dust}",
-     "alpha": [[0, 1], [0.8, 1], [1, 0]], "emissive": 1, "rotation_deg": [0, 360], "texture": "chunk", "blend": "alpha", "lit": true,
+    {{"name": "grit", "bursts": [{{"time": 0, "count": 14}}], "lifetime": [0.35, 0.7], "shape": {{"kind": "sphere", "radius": 0.03}}, "direction": [0, 0.6, -0.8],
+     "spread_deg": 65, "speed": [1.5, 3.4], "gravity": [0, -9.8, 0], "size": 0.022, "size_random": [0.5, 1.5], "color": "{dust}",
+     "alpha": [[0, 1], [0.8, 1], [1, 0]], "emissive": 1, "rotation_deg": [0, 360], "spin_deg": [-720, 720], "texture": "shard",
+     "flipbook": {{"cols": 4, "rows": 4, "fps": 0, "random_start": true}}, "blend": "alpha", "lit": true,
      "collide": {{"ground": true, "mode": "stick"}}, "priority": 2}},
     {{"name": "spray", "bursts": [{{"time": 0, "count": 26}}], "lifetime": [0.5, 0.9], "shape": {{"kind": "sphere", "radius": 0.03}}, "direction": [0, 0.28, 0.96],
      "spread_deg": 22, "speed": [1.8, 4.2], "gravity": [0, -9.8, 0], "drag": 0.6, "size": [[0, 0.036], [1, 0.03]], "size_random": [0.6, 1.5],
-     "color": [[0, "{blood}"], [1, "{dark}"]], "alpha": [[0, 1], [0.9, 1], [1, 0]], "emissive": 1, "texture": "drop", "stretch": 0.012,
+     "color": [[0, "{blood}"], [1, "{dark}"]], "alpha": [[0, 1], [0.9, 1], [1, 0]], "emissive": 1, "texture": "drop", "stretch": 0.005,
      "blend": "alpha", "lit": true, "collide": {{"ground": true, "mode": "kill"}}, "priority": 3}},
     {{"name": "drops", "bursts": [{{"time": 0, "count": 60}}], "lifetime": [0.4, 0.8], "shape": {{"kind": "sphere", "radius": 0.03}}, "direction": [0, 0.28, 0.96],
      "spread_deg": 32, "speed": [2.5, 5.5], "gravity": [0, -9.8, 0], "drag": 1.2, "size": 0.011, "size_random": [0.6, 1.4],
-     "color": "{blood}", "alpha": [[0, 1], [0.9, 1], [1, 0]], "emissive": 1, "texture": "drop", "stretch": 0.01,
+     "color": "{blood}", "alpha": [[0, 1], [0.9, 1], [1, 0]], "emissive": 1, "texture": "drop", "stretch": 0.004,
      "blend": "alpha", "lit": true, "collide": {{"ground": true, "mode": "kill"}}, "priority": 2}},
     {{"name": "mist", "bursts": [{{"time": 0, "count": 5}}], "lifetime": [0.35, 0.6], "shape": {{"kind": "sphere", "radius": 0.04}}, "direction": [0, 0.28, 0.96],
      "spread_deg": 30, "speed": [0.6, 1.4], "drag": 5, "gravity": [0, -0.6, 0], "size": [[0, 0.06], [1, 0.22]], "color": "{blood}",
-     "alpha": [[0, 0], [0.1, 0.45], [1, 0]], "emissive": 1, "rotation_deg": [0, 360], "texture": "puff", "flipbook": {{"cols": 4, "rows": 4, "over_life": true}},
+     "alpha": [[0, 0], [0.1, 0.45], [1, 0]], "emissive": 1, "rotation_deg": [0, 360], "texture": "billow", "flipbook": {{"cols": 4, "rows": 4, "fps": 0, "random_start": true}},
      "blend": "alpha", "lit": true, "soft": 0.05, "priority": 2}},
     {{"name": "chunks", "bursts": [{{"time": 0, "count": 3}}], "lifetime": [1.5, 2.5], "shape": {{"kind": "sphere", "radius": 0.03}}, "direction": [0, 0.6, 0.8],
      "spread_deg": 30, "speed": [1.5, 3.0], "gravity": [0, -9.8, 0], "size": 0.045, "size_random": [0.7, 1.3], "color": "{dark}",
@@ -105,25 +106,47 @@ fn make(ctx: &Ctx) -> Made {
     made.notes = notes;
     if amount > 0.0 {
         let stays = a.num("mark_s") as f32;
-        let k = (s * amount.max(0.25).sqrt()) as f32;
+        // As much stain as blood: its area follows the amount (its sides as the square root).
+        let k = (s * amount.sqrt()) as f32;
         made.decal = Some(DecalSpec {
             texture: TextureRef::Builtin("splatter"),
             size: [1.3 * k, 3.0 * k.max(0.5), 3.0 * k],
             color: specula_scintilla_rgb(ctx.role("blood")),
             mode: DecalMode::Lit,
             opacity: 0.95,
-            roughness: 0.3,
-            specular: 0.5,
-            uv: super::explosion::variant(seed ^ 0xb100d),
+            // Wet: smooth and glossy, so the sun's (or the moon's) highlight lies on it.
+            roughness: 0.22,
+            specular: 0.7,
+            uv: [0.0, 0.0, 1.0, 1.0],
             life: Some(stays * 4.0 / 3.0),
-            fade_in: 0.6,
+            fade_in: landing_s(radius) as f32,
             fade_out: stays / 3.0,
             ..DecalSpec::default()
         });
+        made.decal_variants = Some(crate::compose::DecalVariants { cols: 2, rows: 2, mirror: true });
     }
     made.shake = Some((0.03 * s.sqrt()) as f32);
     made.sound = Some(Box::new(move |scale| crate::sound::impact(radius * scale, seed)));
     made
+}
+
+/// The height a blow is taken to land at (a body's middle), m, for the stain's timing: the
+/// entry cannot know how high its origin stands, so it is said.
+const HIT_HEIGHT: f64 = 1.0;
+
+/// Seconds until the spray's median drop lands, by its own ballistics: thrown at the spray's
+/// middle speed along its direction (0.28 up, 0.96 along), falling `HIT_HEIGHT` under gravity
+/// (drag left out: at these speeds it shortens the flight by a few hundredths), its speed scaled
+/// as the square root of the hit's size (the composition's Froude scaling). The stain fades in
+/// over that time, so it is whole when the drops are down; it cannot wait for them (a decal fades
+/// in from the start of its effect: a delay is the particle system's, see the lane's list).
+fn landing_s(radius: f64) -> f64 {
+    let s = radius / RADIUS;
+    let v = 3.0 * s.sqrt(); // the middle of the spray's 1.8 to 4.2 m/s, scaled
+    let vy = 0.28 * v;
+    let g = 9.8;
+    let t = (vy + (vy * vy + 2.0 * g * HIT_HEIGHT).sqrt()) / g;
+    specula_core::dmath::round_f64(t * 1000.0) / 1000.0
 }
 
 /// An sRGB `#rrggbb` as the decal's tint (sRGB, as `DecalSpec::color` holds it).
