@@ -758,12 +758,20 @@ fn tally(t: &mut Tally, mount: &Mount, rel: &str, kind: FileKind, why: Unmirrore
 /// Lists the files of known kinds under `mount` (see the module docs for what is skipped), and
 /// counts those of a listed kind it cannot mirror ([`Scanned::unlisted`]).
 pub fn scan(mount: &Mount) -> Scanned {
+    scan_within(mount, SCAN_ENTRIES)
+}
+
+/// [`scan`] within `budget` entries. Folders of recipes (`models`, `recipes`) are walked after
+/// every other folder, so a walk cut short by its budget in a project of tens of thousands of
+/// recipes has still seen the project's own files (its screens, strings and style folder).
+pub fn scan_within(mount: &Mount, budget: usize) -> Scanned {
     let mut out = Scanned::default();
-    let mut budget = SCAN_ENTRIES;
+    let mut budget = budget;
+    let mut deferred: Vec<(PathBuf, String, usize, bool)> = Vec::new();
     // (A folder whose name is not text is walked by its name made text, to count what is in it:
     // nothing below it can be named, so nothing below it is mirrored.)
     let mut stack: Vec<(PathBuf, String, usize, bool)> = vec![(mount.root.clone(), String::new(), 0, false)];
-    while let Some((dir, rel, depth, lossy_dir)) = stack.pop() {
+    while let Some((dir, rel, depth, lossy_dir)) = stack.pop().or_else(|| deferred.pop()) {
         let Ok(entries) = std::fs::read_dir(&dir) else { continue };
         let mut names: Vec<(String, bool, std::ffi::OsString, std::fs::FileType, Option<Meta>)> = Vec::new();
         for entry in entries.flatten() {
@@ -797,7 +805,8 @@ pub fn scan(mount: &Mount) -> Scanned {
                     continue;
                 }
                 if depth + 1 < SCAN_DEPTH && !SKIP_DIRS.contains(&name.as_str()) {
-                    stack.push((dir.join(&os), child_rel, depth + 1, lossy));
+                    let into = if matches!(name.as_str(), "models" | "recipes") { &mut deferred } else { &mut stack };
+                    into.push((dir.join(&os), child_rel, depth + 1, lossy));
                 }
             } else if ft.is_file() {
                 if lossy {
@@ -2469,6 +2478,28 @@ mod tests {
         want.insert(("recipes", Unmirrored::NameTooLong), 1);
         assert_eq!(s.unlisted, want);
         assert!(Unmirrored::NameTooLong.says().contains("longer than 128 characters"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// **A walk cut short by its budget has seen the project's own files** (found measuring
+    /// 19,990 recipes: the walk spent its 20,000 entries in `models/` and two screens of `ui/`
+    /// were neither mirrored nor counted): folders of recipes are walked last.
+    #[test]
+    fn a_walk_cut_short_has_seen_the_projects_own_files() {
+        let root = scratch("cut-walk");
+        for i in 0..60 {
+            put(&root, &format!("models/r{i:03}.json"), "{}");
+        }
+        for p in ["ui/hud.json", "ui/title.json", "ui/theme.json", "strings/en.json", "style/notes.md", "style.json"] {
+            put(&root, p, "{}");
+        }
+        let s = scan_within(&Mount { name: ASSETS.into(), root: root.clone(), kind: MountKind::Assets }, 30);
+        assert!(s.truncated);
+        let kinds: Vec<FileKind> = s.files.iter().map(|(_, k, _)| *k).collect();
+        for k in [FileKind::UiScreen, FileKind::UiTheme, FileKind::Strings, FileKind::StyleNotes, FileKind::Style] {
+            assert!(kinds.contains(&k), "{k:?} seen: {:?}", s.files.iter().map(|f| &f.0).collect::<Vec<_>>());
+        }
+        assert_eq!(s.files.iter().filter(|(_, k, _)| *k == FileKind::UiScreen).count(), 2);
         let _ = std::fs::remove_dir_all(&root);
     }
 }

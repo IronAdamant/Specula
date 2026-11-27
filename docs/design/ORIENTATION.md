@@ -303,7 +303,10 @@ path (16,432), `limit` 1 to 50).
 batch before them**, in one order across the mounts of a start: the project's own kinds first
 (`project::rank`: the game file, the style files, the theme, the strings, the screens, the
 `style/` folder, the notes), then the rest, by path within a rank, whatever the disk's listing
-order. So the store holds at most `project::MAX_FILES` (4,096) files, binary files among them,
+order. A walk of the disk looks in folders of recipes (`models`, `recipes`) after every
+other folder, so a walk cut short at its 20,000 entries by tens of thousands of recipes has still
+seen the project's own files (measured at 19,990: before, two screens were neither mirrored nor
+counted). So the store holds at most `project::MAX_FILES` (4,096) files, binary files among them,
 and 32 MiB of text, and `project::MAX_TASTE_FILES` (1,024) of taste state apart: at most 5,120
 entries, whatever the disk holds. A file is read only when the store has room for its size as
 its directory entry gives it, so a mount reads at most the store's room in bytes as in files (a
