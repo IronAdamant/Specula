@@ -9,7 +9,8 @@ use specula_model::{build, BuildParams, Style};
 /// A project's style: its own presets, with `coat` and `claw` named through `roles`, and `eye`
 /// a preset of the role's own name.
 const STYLE: &str = r##"{ "style": "probe",
-  "materials": { "fur": { "color": "#7a6a50" }, "horn": { "color": "#302820" }, "eye": { "color": "#d0a040", "emissive": 0.5 } },
+  "materials": { "fur": { "color": "#7a6a50" }, "horn": { "color": "#302820" }, "eye": { "color": "#d0a040", "emissive": 0.5 },
+    "hull": { "color": "#8a3a2e" }, "panel": { "color": "#5a5e62" }, "glass": { "color": "#9cb4c4" }, "tyre": { "color": "#26262a" } },
   "roles": { "coat": "fur", "claw": "horn" } }"##;
 
 struct ByStyle<'a>(&'a Style);

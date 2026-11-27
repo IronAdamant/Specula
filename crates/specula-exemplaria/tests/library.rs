@@ -14,7 +14,8 @@ use std::path::Path;
 /// Box–Muller clipped at 2.5 spreads, so every seed's numbers moved; and the box creature's write
 /// changed so that no two parts share a face (shins into thigh and foot, the tail into the trunk,
 /// the head behind and above the neck), so the mean's text moved too. Nothing had shipped.
-/// (Before: moved on 2026-11-24 for review 1's streams.)
+/// (Before: moved on 2026-11-24 for review 1's streams.) The machines' rows were added on
+/// 2026-11-28 (stage M's first slice: the cart, the car and the truck of the plan `wheeled`).
 const TABLE: &[(&str, Option<u64>, u64)] = &[
     ("box_creature", None, 0x0a1027edc258978b),
     ("box_creature", Some(0), 0x3f639edfc4ea243e),
@@ -23,6 +24,18 @@ const TABLE: &[(&str, Option<u64>, u64)] = &[
     ("box_creature", Some(42), 0x9c62f0dd481a002e),
     ("box_creature", Some(123_456_789), 0x984671fd77be4ee5),
     ("box_creature", Some(9_007_199_254_740_991), 0x23ac80452470e66e),
+    ("hand_cart", None, 0x9a84116f84c2da74),
+    ("hand_cart", Some(1), 0x21fc9ad56439bad5),
+    ("hand_cart", Some(7), 0x1ca92515ab74f34b),
+    ("hand_cart", Some(42), 0x9b3c0114bb1d9a17),
+    ("small_car", None, 0x1b848c38b37c5f04),
+    ("small_car", Some(1), 0x0a3aa979b00e089a),
+    ("small_car", Some(7), 0xaf7c09739dfd85bd),
+    ("small_car", Some(42), 0x3bf0a6752e94fcf6),
+    ("flatbed_truck", None, 0x6d4f71c68fbf8193),
+    ("flatbed_truck", Some(1), 0x65256def5fee6605),
+    ("flatbed_truck", Some(7), 0xb3941ce3a76d0ad4),
+    ("flatbed_truck", Some(42), 0x8046dad2489b4d29),
 ];
 
 fn written(name: &str, seed: Option<u64>) -> u64 {
@@ -80,5 +93,16 @@ fn every_file_of_the_folder_is_built_in_and_nothing_built_in_is_missing() {
     for ((p, disk), (_, built)) in on_disk.iter().zip(&table) {
         // (A checkout may hold CRLF; the built text is the file's bytes at build time.)
         assert_eq!(disk.replace("\r\n", "\n"), built.replace("\r\n", "\n"), "{p}");
+    }
+}
+
+/// A specimen is the same bytes each time it is written (the machines' kinds, at their mean and
+/// two seeds).
+#[test]
+fn a_specimen_is_the_same_bytes_twice() {
+    for name in ["hand_cart", "small_car", "flatbed_truck"] {
+        for seed in [None, Some(3), Some(77_777)] {
+            assert_eq!(written(name, seed), written(name, seed), "{name} {seed:?}");
+        }
     }
 }

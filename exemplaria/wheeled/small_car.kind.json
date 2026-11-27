@@ -1,0 +1,43 @@
+{
+  "kind": 1,
+  "name": "small_car",
+  "plan": "wheeled",
+  "about": "a small passenger car (a hatchback): two axles, front steering, a glass cabin on the hull",
+  "aliases": ["car", "hatchback"],
+  "licence": "MIT OR Apache-2.0",
+  "axles": "two",
+  "steering": "front",
+  "top": "cabin",
+  "size": {
+    "length": { "mean": 4.284, "unit": "m",
+      "source": "VW Golf Mk8 hatchback, 4,284 mm long (Wikipedia infobox, CC BY-SA 4.0; research J22-7)" }
+  },
+  "numbers": {
+    "wheelbase": { "mean": 2.524, "spread": 0.058, "source": "Passenger, small class average 2.524 m (Sommer, Penn State ME 481 notes, citing Heydinger et al. 1999, SAE 1999-01-1336; research J22-1); spread: the CV of the three small cars of the NHTSA table, Tercel 2.375, Civic 2.621, Neon 2.642 m (J22-1, computed)" },
+    "track": { "mean": 1.446, "spread": 0.026, "source": "Passenger, small class average 1.446 m (Sommer, citing SAE 1999-01-1336; research J22-1); spread: the CV of the front tracks of the Tercel 1.400, Civic 1.471 and Neon 1.458 m (J22-1, computed)" },
+    "hull_width": { "mean": 1.789, "source": "VW Golf Mk8, 1,789 mm wide (Wikipedia infobox; research J22-7)" },
+    "axle_spread": { "mean": 1.0, "own": "unused with two axles; set inside the wheels' room so that the plan's relations, which hold every axle count, are kept" },
+    "wheel_radius": { "mean": 0.315, "own": "no tyre size is delivered (J22 gives none): a 63 cm tyre, as a 205/55 R16" },
+    "wheel_width": { "mean": 0.205, "own": "no tyre size is delivered: a 205 mm section" },
+    "clearance": { "mean": 0.15, "own": "no ground clearance of a car is delivered (J22-7 gives the Abrams' only)" },
+    "deck_height": { "mean": 0.68, "own": "the hull's underside 5 cm above the tyres' tops: the plan's box car has its wheels under the hull, where a car has them in arches" },
+    "hull_depth": { "mean": 0.32, "own": "no section of a car's body is delivered: the waist about a metre up" },
+    "cabin_height": { "mean": 0.472, "own": "so that the roof is at the Golf's 1,456 mm (J22-7) over the engine's own deck and hull" },
+    "front_overhang": { "mean": 0.88, "own": "the Golf's two overhangs together are 1,648 mm (its length less its wheelbase, J22-7, computed): how they split is the engine's own" },
+    "rear_overhang": { "mean": 0.77, "own": "as front_overhang" },
+    "cabin_share": { "mean": 0.5, "own": "no cabin length is delivered: about half the car's length" },
+    "cabin_place": { "mean": 0.42, "own": "no cabin place is delivered: a little behind the middle, as a hatchback's" },
+    "steer_lock": { "mean": 35.0, "own": "no steering lock is delivered (research D1, Not found: Ackermann and steering)" }
+  },
+  "vary": {
+    "width": { "spread": 0.0, "own": "the track's measured spread is its own: the width does not vary beyond it" },
+    "height": { "spread": 0.03, "own": "a length's spread of 3 in a hundred: the NHTSA small cars' CG heights (0.502, 0.513, 0.507 m, J22-1) vary by about 1 in a hundred, so the body's heights are the engine's choice" },
+    "wheels": { "spread": 0.04, "own": "cars of one class are sold on wheels of a few sizes: the engine's choice" }
+  },
+  "roles": { "hull": "#8a3a2e", "panel": "#5a5e62", "glass": "#9cb4c4", "tyre": "#26262a" },
+  "motion": {
+    "roll": { "froude": 1.0, "own": "a parking pace, about 1.8 m/s on a 31 cm wheel (v² = Fr g r)" },
+    "steer": {}
+  },
+  "levels": { "near": 900 }
+}

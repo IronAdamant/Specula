@@ -1,0 +1,44 @@
+{
+  "kind": 1,
+  "name": "flatbed_truck",
+  "plan": "wheeled",
+  "about": "a rigid three-axle truck with a cab and a walled bed: one steered front axle, a rear tandem",
+  "aliases": ["truck", "hauler", "lorry"],
+  "licence": "MIT OR Apache-2.0",
+  "axles": "three",
+  "steering": "front",
+  "top": "cab_bed",
+  "size": {
+    "length": { "mean": 9.0, "sd": 0.6, "unit": "m",
+      "own": "no truck is measured in the delivered research (J22-7 has a bus and two tanks; EU lorry limits were not read, J22 Not found): a medium rigid truck, spread about 7 in a hundred" }
+  },
+  "numbers": {
+    "wheelbase": { "mean": 4.6, "spread": 0.06, "own": "no truck is measured: the front axle to the tandem's first axle (5.35 m to the tandem's centre)" },
+    "axle_spread": { "mean": 1.5, "own": "no truck is measured: a rear tandem's axles 1.5 m apart" },
+    "track": { "mean": 2.05, "own": "no truck is measured: the wheels inside a heavy vehicle's body" },
+    "hull_width": { "mean": 2.55, "own": "no truck is measured: a heavy vehicle's width, just under the New Flyer Xcelsior bus's 102 in (J22-7), taken for a truck's" },
+    "wheel_radius": { "mean": 0.5, "own": "no tyre size is delivered: a 1 m truck tyre, as a 295/80 R22.5" },
+    "wheel_width": { "mean": 0.3, "own": "no tyre size is delivered: a 30 cm section (single tyres: the plan has no twin wheels)" },
+    "clearance": { "mean": 0.28, "own": "no truck's clearance is delivered" },
+    "deck_height": { "mean": 1.06, "own": "the bed's underside 6 cm above the tyres' tops" },
+    "hull_depth": { "mean": 0.25, "own": "no truck is measured: a bed's floor and its rails" },
+    "cabin_height": { "mean": 1.9, "own": "so that the cab's roof is about 3.2 m up, within the 10 to 11 ft of the heavy vehicle in J22-7 (the bus)" },
+    "wall_height": { "mean": 0.6, "spread": 0.1, "own": "no truck is measured: a bed's sides of about 60 cm" },
+    "front_overhang": { "mean": 1.4, "own": "no truck is measured: the cab over the front axle" },
+    "rear_overhang": { "mean": 1.6, "own": "no truck is measured" },
+    "cabin_share": { "mean": 0.245, "own": "no truck is measured: a day cab about 2.2 m long" },
+    "cabin_place": { "mean": 1.0, "own": "a cab before its bed sits at the front (the plan places it there whatever this says)" },
+    "steer_lock": { "mean": 35.0, "own": "no steering lock is delivered (research D1, Not found: Ackermann and steering)" }
+  },
+  "vary": {
+    "width": { "spread": 0.02, "own": "a made thing's widths vary little: the engine's choice" },
+    "height": { "spread": 0.04, "own": "cabs and beds of several heights: the engine's choice" },
+    "wheels": { "spread": 0.03, "own": "truck tyres of a few sizes: the engine's choice" }
+  },
+  "roles": { "hull": "#c8a030", "panel": "#3c3f42", "glass": "#8fa8b8", "tyre": "#222224" },
+  "motion": {
+    "roll": { "froude": 0.5, "own": "a crawl, about 1.6 m/s on a 50 cm wheel (v² = Fr g r)" },
+    "steer": {}
+  },
+  "levels": { "near": 1300 }
+}

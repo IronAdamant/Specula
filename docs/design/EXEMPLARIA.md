@@ -732,6 +732,48 @@ after the others, its name at the end of the `use {...}` line, its arm in the di
 - **Not in S0**: the `footfalls` and `stride` checks (stage Q), and the checks of form and motion
   a copy's `taken` will carry (the stages that make them).
 
+**Stage M's first slice: `wheeled`, `mechanism`, `rolling`** (lane `m6-machina`). What it built,
+beyond the code's own notes (`plans/wheeled.rs`, `gen/mechanism.rs`):
+
+- **The plan `wheeled`**: a hull above the wheels (its underside above the tyres' tops), a frame
+  `0.2 × track` wide between them carrying the axles, and on the hull a glass cabin, a walled bed,
+  a cab before a walled bed, or nothing (option `top`); `axles` `two`, `three` (a rear tandem) or
+  `four` (a front pair that both steer, and a rear tandem); `steering` `front` or `none`. An
+  option's value is a name (a lowercase letter first), so the axle counts are words. Its parts
+  are boxes and the modeller's cylinders, each closed, on one bone; a cylinder is laid along X by
+  three ops (turned half a side about its axis, so a vertex is at its bottom and the wheel stands
+  on it; laid down; moved). **Eight relations**, each of two or three numbers; one bounds a
+  constraint that is not linear (a steered wheel sweeps a circle of `√(r² + w²/4)`, held by
+  `r + w/2`), and one holds the generator's own condition (the turn's centre outside the inner
+  wheel at a lock of at most 45°: the wheelbase more than half the track). **The relations hold
+  every axle count at once** (a plan's relations do not read its options): a two-axle kind's
+  `axle_spread` is unused and set inside its wheels' room. Three numbers have exponent 0 (two
+  ratios of the cabin, the steering's lock in degrees): a kind sets them by `mean`, since a share
+  is of the size. **Suspension: none**: J22-4 gives ride frequencies and damping, no travel.
+- **The plan's recipe category** (`Plan::category`, `creature` by default): a machine's is
+  `machine`. A new project's style gains the role `tyre` (`scaffold.rs`, one word in its
+  `"roles"` line), so every plan role resolves in it.
+- **The generator `mechanism`** (in `specula-anim`; it takes the clip's loop mode, as `keys`
+  does): wheels about model X by `distance · t / duration / radius` (one turn of the first wheel
+  a loop by default; a loop whose wheels would not each turn whole is refused with the distance
+  that loops), knuckles about Y by Ackermann's geometry toward one centre on the rear group's
+  middle line, lock to lock; a clip either steers or travels (a turn's root moves on a curve,
+  which a clip's straight `distance` cannot say).
+- **The check `rolling`** (`checks::check_rolling`, limit `ROLLING_CM_S`, 1 cm/s): each `wheel*`
+  bone's rim point touching the ground, followed as a point of the wheel a millisecond either
+  side of each frame, against the ground the clip travels. It is not one of `CHECKS` (those run
+  on every clip, and the Sepulcra test holds that each of them runs there): whether `check_clip`
+  should run it for every rig with wheels is the lead's to decide. The foot-sliding check does
+  not hold a wheel: it measures a foot bone's head, which on a wheel is the hub, moving at the
+  ground speed.
+- **Tests** (`src/tests_wheeled.rs`, `tests/wheeled.rs`): every number at its least and at its
+  most in all 24 layouts; each relation one step inside its edge (built) and two outside (refused,
+  named); 1,000 random accepted kinds drawn 100 times each and 400 built at three seeds (closed,
+  of their parts' volume, no two flat faces in one plane, inside the bounds the parts say, each
+  wheel's centre its radius up); the library kinds at 32 seeds; along the path, each library
+  kind at eight seeds rolls (every wheel), steers by Ackermann at the lock, passes no wheel
+  through another part over either clip, and passes the anim checks that apply.
+
 ### The size
 
 The roadmap says 40,000 to 60,000 lines. The stages above come to about **56,000**, with the figure's
