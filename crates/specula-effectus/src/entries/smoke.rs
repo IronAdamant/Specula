@@ -17,16 +17,23 @@
 //! **At night unlit smoke is nearly invisible, and that is right:** smoke scatters the light
 //! that falls on it and emits none, so with only the moon on it it shows as a faint veil against
 //! the sky. Lit from below by a fire (`fire`'s own smoke, or a fire under a `smoke`) it reads.
+//! A game that must see smoke at night anyway raises `night`: an unlit veil of the same puffs at
+//! that fraction of their opacity and a quarter of their colour (the game's choice, not physics;
+//! it doubles the particles).
+//!
+//! **Each puff is its own shape**: one of sixteen billows (`billow`, a function), turned at any
+//! angle and of its own size, so a plume is not one stamp repeated.
 //!
 //! **Steam** is its own entry: water droplets condensing as hot vapour meets cold air, so it is
-//! white, rises fast, grows brighter for a moment as it condenses, and dissolves within a couple
-//! of seconds as the droplets evaporate again: not smoke recoloured.
+//! white, thin and fibrous (`wisp`: threads of vapour, not a ball), rises fast and dissolves
+//! within about one and a half seconds as the droplets evaporate again: not smoke recoloured.
 
 use super::template;
 use crate::args::{hex, hex_of};
 use crate::compose::{Ctx, Made};
 use crate::edit::{self, Notes};
 use crate::table::{num, Entry, Kind, Parts, Role, Unit};
+use specula_core::Json;
 
 pub(crate) const ENTRIES: &[Entry] = &[
 Entry {
@@ -39,6 +46,7 @@ Entry {
         num("darkness", "0 white steam, 0.5 grey smoke, 1 black oily smoke", Unit::Ratio, 0.5, 0.0, 1.0),
         num("rise", "how fast it rises", Unit::MetresPerSecond, 0.4, 0.0, 3.0),
         num("spread", "how wide a puff grows", Unit::Metres, 1.5, 0.2, 10.0),
+        num("night", "how much it shows with no light on it (0: only by the light that falls on it, as smoke is; a game that must see smoke at night raises it: an unlit veil, up to twice the particles)", Unit::Ratio, 0.0, 0.0, 1.0),
     ],
     roles: &[Role { name: "body", default: "#5a5e64" }, Role { name: "tail", default: "#4a4e56" }],
     parts: Parts { particles: true, light: false, decal: false, sound: false, behaviour: false },
@@ -73,11 +81,11 @@ fn steam(ctx: &Ctx) -> Made {
     let mut j = template(&format!(
         r##"{{"description": "Effectus steam: white vapour rising fast, brightening as it condenses, dissolving.",
   "emitters": [
-    {{"name": "steam", "rate": 10, "lifetime": [1.2, 2.0], "shape": {{"kind": "disc", "radius": 0.1}}, "direction": [0, 1, 0], "spread_deg": 12,
-     "speed": [1.1, 1.7], "gravity": [0, 0.5, 0], "drag": 1.2, "noise": {{"strength": 0.3, "frequency": 1.2, "speed": 0.6}},
-     "size": [[0, 0.16], [0.4, 0.65], [1, 1.3]], "size_random": [0.8, 1.25], "color": "{v}",
-     "alpha": [[0, 0], [0.12, 0.2], [0.3, 0.42], [0.6, 0.2], [1, 0]], "emissive": 1.15, "rotation_deg": [0, 360], "spin_deg": [-30, 30],
-     "texture": "puff", "flipbook": {{"cols": 4, "rows": 4, "over_life": true}}, "blend": "alpha", "soft": 0.3, "lit": true, "priority": 0.5}}
+    {{"name": "steam", "rate": 10, "lifetime": [0.9, 1.7], "shape": {{"kind": "disc", "radius": 0.1}}, "direction": [0, 1, 0], "spread_deg": 10,
+     "speed": [1.4, 2.2], "gravity": [0, 0.6, 0], "drag": 1.6, "noise": {{"strength": 0.45, "frequency": 1.6, "speed": 1.0}},
+     "size": [[0, 0.14], [0.4, 0.5], [1, 0.85]], "size_random": [0.7, 1.35], "color": "{v}",
+     "alpha": [[0, 0], [0.15, 0.32], [0.4, 0.4], [0.7, 0.15], [1, 0]], "emissive": 1.15, "rotation_deg": [-25, 25], "spin_deg": [-20, 20],
+     "texture": "wisp", "flipbook": {{"cols": 4, "rows": 4, "fps": 0, "random_start": true}}, "blend": "alpha", "soft": 0.2, "lit": true, "priority": 0.5}}
   ]}}"##
     ));
     let e = edit::emitter(&mut j, "steam").expect("steam's emitter");
@@ -117,15 +125,16 @@ fn make(ctx: &Ctx) -> Made {
     let mut j = template(&format!(
         r##"{{"description": "Effectus smoke: a plume of lit puffs that widen, turn over and thin.",
   "emitters": [
-    {{"name": "smoke", "rate": 5, "lifetime": [7, 9.5], "shape": {{"kind": "disc", "radius": 0.15}}, "spread_deg": 10,
+    {{"name": "smoke", "rate": 7, "lifetime": [7, 9.5], "shape": {{"kind": "disc", "radius": 0.15}}, "spread_deg": 10,
      "speed": [0.3, 0.5], "gravity": [0, 0.1, 0], "drag": 0.25, "noise": {{"strength": 0.3, "frequency": 0.35, "speed": 0.2}},
-     "size": [[0, 0.3], [0.2, 0.9], [0.6, 2.0], [1, 3.0]], "size_random": [0.7, 1.35], "color": [[0, "{body}"], [1, "{tail}"]],
-     "alpha": [[0, 0], [0.06, 0.65], [0.3, 0.4], [0.7, 0.15], [1, 0]], "emissive": 1, "rotation_deg": [0, 360], "spin_deg": [-14, 14],
-     "texture": "puff", "flipbook": {{"cols": 4, "rows": 4, "over_life": true}}, "blend": "alpha", "soft": 0.5, "lit": true, "priority": 0.5}}
+     "size": [[0, 0.3], [0.2, 0.9], [0.6, 2.0], [1, 3.0]], "size_random": [0.6, 1.45], "color": [[0, "{body}"], [1, "{tail}"]],
+     "alpha": [[0, 0], [0.08, 0.55], [0.3, 0.34], [0.7, 0.13], [1, 0]], "emissive": 1, "rotation_deg": [0, 360], "spin_deg": [-14, 14],
+     "texture": "billow", "flipbook": {{"cols": 4, "rows": 4, "fps": 0, "random_start": true}}, "blend": "alpha", "soft": 0.5, "lit": true, "priority": 0.5}}
   ]}}"##
     ));
     let rate = a.num("rate");
     let spread = a.num("spread");
+    let night = a.num("night");
     let e = edit::emitter(&mut j, "smoke").expect("smoke's emitter");
     if a.changed("rate").is_some() {
         edit::scale(e, "rate", rate / 7.0, 0.0, 2000.0, "rate /s", &mut notes);
@@ -143,6 +152,22 @@ fn make(ctx: &Ctx) -> Made {
     let thin = (1.5 / spread).min(1.0).sqrt() * (7.0 / rate).min(1.0).sqrt().max(0.35);
     if thin < 1.0 {
         edit::scale(e, "alpha", thin, 0.0, 1.0, "alpha", &mut notes);
+    }
+    if night > 0.0 {
+        // A veil of its own grey that no light needs to show: the same puffs, unlit, at `night`
+        // of their opacity and a quarter of their colour (what a dark-adapted eye makes of smoke
+        // against a night sky). Physically smoke emits nothing; this is the game's choice. Below
+        // a quarter it is fewer puffs, not fainter ones, so its cost grows from none with it.
+        let mut veil = e.clone();
+        veil.set("name", Json::from("veil"));
+        veil.set("lit", Json::from(false));
+        let ramp = (night / 0.25).min(1.0);
+        edit::scale(&mut veil, "rate", ramp, 0.0, 2000.0, "rate /s", &mut notes);
+        edit::scale(&mut veil, "alpha", night / ramp, 0.0, 1.0, "alpha", &mut notes);
+        let grey = hex_of(hex(&body).unwrap_or([0.35; 3]).map(|x| x * 0.25));
+        veil.set("color", Json::from(grey));
+        veil.set("priority", Json::from(0.4));
+        edit::emitters(&mut j).push(veil);
     }
     let mut made = Made::of(j);
     made.notes = notes;
