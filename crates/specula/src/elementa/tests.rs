@@ -238,6 +238,7 @@ fn a_fire_saved_and_loaded_at_every_tick_goes_on_bit_for_bit() {
             script(&mut w2, &ids, t);
             step(&mut h2, &w2, t);
             assert_eq!(h2.hash(), hashes[t as usize], "saved before tick {t0}, at tick {t}");
+            assert_eq!(h2.hash(), h2.sim().map(|s| h2.fire.hash_full(s)), "saved before tick {t0}, at tick {t}: a load's sums");
         }
     }
 }
@@ -347,6 +348,8 @@ fn a_large_world_is_walked_a_slice_a_tick_and_a_save_mid_walk_goes_on_alike() {
         script(&mut w, &ids, t);
         step(&mut h, &w, t);
         hashes.push(h.hash());
+        // The kept sums are the state, whatever path reached it.
+        assert_eq!(h.hash(), h.sim().map(|s| h.fire.hash_full(s)), "tick {t}: the kept sums parted from the state");
         nodes.push((h.sim().unwrap().nodes().len(), h.walking(&w, 0).is_some()));
     }
     // A slice a tick, by id: the first two ticks walk, the third reads the rest and ends it.
@@ -368,6 +371,7 @@ fn a_large_world_is_walked_a_slice_a_tick_and_a_save_mid_walk_goes_on_alike() {
             script(&mut w2, &ids, t);
             step(&mut h2, &w2, t);
             assert_eq!(h2.hash(), hashes[t as usize], "saved before tick {t0}, at tick {t}");
+            assert_eq!(h2.hash(), h2.sim().map(|s| h2.fire.hash_full(s)), "saved before tick {t0}, at tick {t}: a load's sums");
         }
     }
 }
@@ -751,4 +755,53 @@ fn a_fate_is_decided_from_the_subtree() {
     assert_eq!(fate_walk(&w, Burnt::Gone, big), (Fate::Gone, MAX_WALK), "exactly 4,096 below: deleted");
     w.spawn(SpawnSpec { name: Some("one_more".into()), parent: Some(EntityKey::Id(big)), ..SpawnSpec::new(Shape::Group) }, "t").unwrap();
     assert_eq!(fate(&w, Burnt::Gone, big), Fate::Charred, "4,097 below: charred");
+}
+
+/// What Elementa costs the engine thread at 100,000 tracked things (32,768 nodes, the rest
+/// waiting for room): a tick of the walk, a quiet tick (nothing changed: the hash is the kept
+/// sums, no walk of the state) and `elementa_info` after a load, each within the budget
+/// EFFECTUS.md states ("Elementa's budget on the engine thread").
+#[test]
+fn a_walk_tick_a_quiet_tick_and_info_after_a_load_keep_their_budgets_at_100000_things() {
+    use std::time::{Duration, Instant};
+    const N: usize = 100_000;
+    let mut w = World::default();
+    elements_file(&mut w, r#"{"elements": 1, "tags": {"tree": "wood"}, "limits": {"nodes": 32768}}"#);
+    for i in 0..N {
+        cube(&mut w, &format!("t{i}"), Vec3::new((i % 320) as f32 * 1.5, 0.4, (i / 320) as f32 * 1.5), 0.8, &["tree"], None);
+    }
+    let mut h = Host::default();
+    let (mut t, mut walk_most, mut walk_ticks) = (0u64, Duration::ZERO, 0);
+    loop {
+        let s = Instant::now();
+        step(&mut h, &w, t);
+        walk_most = walk_most.max(s.elapsed());
+        t += 1;
+        walk_ticks += 1;
+        if h.walking(&w, 0).is_none() {
+            break;
+        }
+        assert!(walk_ticks < 128, "the walk ends");
+    }
+    assert_eq!(walk_ticks, N.div_ceil(WALK_PER_TICK), "a slice a tick");
+    assert_eq!((h.sim().unwrap().nodes().len(), h.waiting().len()), (32_768, N - 32_768));
+    let mut quiet_most = Duration::ZERO;
+    for _ in 0..120 {
+        let s = Instant::now();
+        step(&mut h, &w, t);
+        quiet_most = quiet_most.max(s.elapsed());
+        t += 1;
+    }
+    let bytes = h.save_section(&w, 0).unwrap();
+    let mut h2 = Host::default();
+    h2.restore(Some(Host::parse_section(&bytes).unwrap()), &w, 0);
+    let s = Instant::now();
+    let info = h2.info_json(&w, None);
+    let info_ms = s.elapsed();
+    assert_eq!(info.get("hash").and_then(Json::as_str).map(str::to_owned), h.hash().map(|x| format!("{x:016x}")), "info after a load says the state's hash");
+    let ms = |d: Duration| d.as_secs_f64() * 1000.0;
+    let said = format!("walk tick at most {:.3} ms over {walk_ticks}, quiet tick at most {:.3} ms, info after a load {:.3} ms", ms(walk_most), ms(quiet_most), ms(info_ms));
+    assert!(walk_most < specula_core::speed_budget(Duration::from_millis(WALK_TICK_BUDGET_MS)), "{said}");
+    assert!(quiet_most < specula_core::speed_budget(Duration::from_millis(QUIET_TICK_BUDGET_MS)), "{said}");
+    assert!(info_ms < specula_core::speed_budget(Duration::from_millis(INFO_BUDGET_MS)), "{said}");
 }

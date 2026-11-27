@@ -5,7 +5,7 @@ use crate::error::ElementaError;
 use crate::grid::{
     box_gap, cell_box, cell_of, cells_in, holds, log2_ceil, node_cells, reach_box, sort_ops, Changes, Grid, MAX_COORD, MAX_NODE_CELLS,
 };
-use specula_core::hash::avalanche;
+use specula_core::hash::{avalanche, StableHasher};
 use specula_core::json::Json;
 use specula_core::math::Vec3;
 use specula_core::rng::Rng;
@@ -86,7 +86,7 @@ impl Phase {
 }
 
 /// One thing Elementa tracks: an entity's id, what it is made of, its box, and its state.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Node {
     pub id: u64,
     pub material: u16,
@@ -456,6 +456,9 @@ pub struct Elementa {
     pub(crate) ember_key: u64,
     /// Sorted by id.
     pub(crate) nodes: Vec<Node>,
+    /// The wrapping sum of [`node_hash`] over every node, kept as nodes are added, changed and
+    /// removed, so that [`Elementa::hash`] never walks the nodes ([`Elementa::hash_full`] does).
+    pub(crate) node_sum: u64,
     pub(crate) wind: Vec3,
     pub(crate) ambient: f32,
     /// Where the next spread step starts giving heat.
@@ -532,6 +535,46 @@ pub(crate) fn relax(n: &mut Node, m: &Material, ambient: f32, dt: f32) {
     }
 }
 
+/// One node's share of [`Elementa::hash`]: every field of it, by its exact bits, through the
+/// stable hasher, which ends in a full 64-bit avalanche. The shares are summed (wrapping), so the
+/// sum does not depend on the order nodes came in or changed, only on which nodes there are and
+/// what each is: the same state reached by a run, a load or a prediction sums the same.
+///
+/// Why the sum is no weaker than the ordered hash it replaced, for what it guards (a desync, or
+/// a save that differs by accident): two different sets of nodes differ in at least one share
+/// (ids are unique, and every field is in the share), and with shares that behave as independent
+/// uniform 64-bit values two different sums agree with probability 2^-64, as two different inputs
+/// of the ordered 64-bit hash did. A sum is weaker only against states chosen to collide (it is
+/// linear), which nothing here faces: it checks that two runs agree, it defends against no one.
+pub fn node_hash(n: &Node) -> u64 {
+    let mut h = StableHasher::with_seed(0x6e6f_6465_7375_6d00);
+    h.write_u64(n.id);
+    h.write_u32(u32::from(n.material));
+    for v in [n.center.x, n.center.y, n.center.z, n.half.x, n.half.y, n.half.z, n.heat, n.fuel, n.wet] {
+        h.write_f32(v);
+    }
+    h.write_u8(n.phase as u8);
+    h.write_u64(n.since);
+    h.write_u64(n.ready_at);
+    h.finish()
+}
+
+/// `sum` with node `old`'s share replaced by `new`'s, hashing only when the node changed.
+#[inline]
+fn resum(sum: u64, old: &Node, new: &Node) -> u64 {
+    if same_bits(old, new) {
+        return sum;
+    }
+    sum.wrapping_sub(node_hash(old)).wrapping_add(node_hash(new))
+}
+
+/// Whether two nodes are the same to the bit (floats by their bits, as the hash reads them).
+#[inline]
+fn same_bits(a: &Node, b: &Node) -> bool {
+    let f = |n: &Node| [n.center.x, n.center.y, n.center.z, n.half.x, n.half.y, n.half.z, n.heat, n.fuel, n.wet].map(f32::to_bits);
+    a.id == b.id && a.material == b.material && a.phase == b.phase && a.since == b.since && a.ready_at == b.ready_at && f(a) == f(b)
+}
+
 /// Whether an intact node is ready to catch.
 pub(crate) fn ready(n: &Node, m: &Material) -> bool {
     match m.ignite {
@@ -591,6 +634,7 @@ impl Elementa {
             tick: 0,
             ember_key: Rng::named(seed, "elementa").next_u64(),
             nodes: Vec::new(),
+            node_sum: 0,
             wind: Vec3::ZERO,
             ambient: 0.0,
             cursor: Cursor::default(),
@@ -774,6 +818,7 @@ impl Elementa {
         }
         self.calls_ops += n - at as u64;
         self.note_change(d.id, None, Some((d.center, d.half)));
+        self.node_sum = self.node_sum.wrapping_add(node_hash(&node));
         self.nodes.insert(at, node);
         self.changes.push(d.id, self.nodes.len());
         self.reserve();
@@ -808,6 +853,9 @@ impl Elementa {
         self.refused = self.refused.saturating_add(left_out as u64);
         let added = made.len() as u32;
         self.note_added(&made);
+        for n in &made {
+            self.node_sum = self.node_sum.wrapping_add(node_hash(n));
+        }
         let cap = self.nodes.len() + made.len();
         for d in &made {
             self.changes.push(d.id, cap);
@@ -843,7 +891,9 @@ impl Elementa {
                 self.calls_ops += n - i as u64;
                 let (c, h) = (self.nodes[i].center, self.nodes[i].half);
                 self.note_change(id, Some((c, h)), None);
-                if self.nodes.remove(i).phase == Phase::Burning {
+                let gone = self.nodes.remove(i);
+                self.node_sum = self.node_sum.wrapping_sub(node_hash(&gone));
+                if gone.phase == Phase::Burning {
                     self.report.burning = self.report.burning.saturating_sub(1);
                 }
                 self.changes.push(id, self.nodes.len());
@@ -882,6 +932,7 @@ impl Elementa {
             // As a single remove: noted while the others are still listed (nothing a note reads
             // depends on them), and the change counted at the length the list has after it.
             self.note_change(id, Some((c, h)), None);
+            self.node_sum = self.node_sum.wrapping_sub(node_hash(&self.nodes[i]));
             mask[i] = true;
             if self.nodes[i].phase == Phase::Burning {
                 self.report.burning = self.report.burning.saturating_sub(1);
@@ -902,8 +953,10 @@ impl Elementa {
     /// many (a step's events name at most [`MAX_EVENTS_PER_KIND`] of a kind and count the rest).
     /// None when this tick ran no spread step. One pass over the nodes.
     pub fn burnt_now(&self) -> impl Iterator<Item = u64> + '_ {
+        // (No pass at all on a tick that ran no spread step.)
         let stepped = self.report.spread && self.report.tick == self.tick;
-        self.nodes.iter().filter(move |n| stepped && n.phase == Phase::Burnt && n.since == self.tick).map(|n| n.id)
+        let nodes = if stepped { &self.nodes[..] } else { &[] };
+        nodes.iter().filter(move |n| n.phase == Phase::Burnt && n.since == self.tick).map(|n| n.id)
     }
 
     /// What the cut query's pass has looked at, to tell where it has been; `None` with no cut.
@@ -1062,8 +1115,10 @@ impl Elementa {
         let (old_c, old_h) = (self.nodes[i].center, self.nodes[i].half);
         self.note_change(id, Some((old_c, old_h)), Some((center, half)));
         let before = node_cells(&self.nodes[i], self.config.cell_m);
+        let old = node_hash(&self.nodes[i]);
         self.nodes[i].center = center;
         self.nodes[i].half = half;
+        self.node_sum = self.node_sum.wrapping_sub(old).wrapping_add(node_hash(&self.nodes[i]));
         if node_cells(&self.nodes[i], self.config.cell_m) != before {
             self.changes.push(id, self.nodes.len());
         }
@@ -1204,6 +1259,7 @@ impl Elementa {
         }
         for &i in &hit {
             let n = &mut self.nodes[i as usize];
+            let old = *n;
             match a.kind {
                 ActKind::Ignite => {
                     if matches!(n.phase, Phase::Intact | Phase::Frozen) && a.amount > n.heat {
@@ -1213,6 +1269,7 @@ impl Elementa {
                 ActKind::Chill => n.heat = (n.heat - a.amount).max(-1.0),
                 ActKind::Wet => n.wet = (n.wet + a.amount).min(1.0),
             }
+            self.node_sum = resum(self.node_sum, &old, n);
         }
         self.acts += 1;
         report.nodes = hit.len() as u32;
@@ -1391,9 +1448,11 @@ impl Elementa {
         let mut events = std::mem::take(&mut self.step_events);
         events.clear();
         let ev = |kind, n: &Node, by| Event { tick, kind, id: n.id, at: n.center, by };
+        let mut sum = self.node_sum;
         for (j, node) in self.nodes.iter_mut().enumerate() {
             let m = &self.config.materials[usize::from(node.material)];
             rep.node_updates += 1;
+            let old = *node;
             if self.gain[j] > 0.0 {
                 absorb(node, self.gain[j]);
             }
@@ -1436,7 +1495,9 @@ impl Elementa {
                 }
                 Phase::Burnt => {}
             }
+            sum = resum(sum, &old, node);
         }
+        self.node_sum = sum;
         // A cut query whose node no longer burns gives up the rest of it.
         if self.cursor.is_mid() {
             let burns = self.node(self.cursor.id).is_some_and(|x| x.phase == Phase::Burning);
@@ -1452,15 +1513,20 @@ impl Elementa {
         let limit = self.config.limits.burning;
         let mut queue = std::mem::take(&mut self.queue);
         queue.clear();
+        let mut sum = self.node_sum;
         for (j, node) in self.nodes.iter_mut().enumerate() {
             let m = &self.config.materials[usize::from(node.material)];
             if ready(node, m) {
                 if node.ready_at == NOT_READY {
+                    let old = *node;
                     node.ready_at = tick;
+                    sum = resum(sum, &old, node);
                 }
                 queue.push((node.ready_at, node.heat, avalanche(node.id ^ tick.wrapping_mul(0x9e37_79b9_7f4a_7c15)), j as u32));
-            } else {
+            } else if node.ready_at != NOT_READY {
+                let old = *node;
                 node.ready_at = NOT_READY;
+                sum = resum(sum, &old, node);
             }
         }
         rep.ordered = queue.len() as u32;
@@ -1469,9 +1535,11 @@ impl Elementa {
         let room = limit.saturating_sub(burning) as usize;
         for &(_, _, _, j) in queue.iter().take(room) {
             let node = &mut self.nodes[j as usize];
+            let old = *node;
             node.phase = Phase::Burning;
             node.since = tick;
             node.ready_at = NOT_READY;
+            sum = resum(sum, &old, node);
             events.push(ev(EventKind::Ignited, node, None));
         }
         rep.waiting = queue.len().saturating_sub(room) as u32;
@@ -1479,8 +1547,11 @@ impl Elementa {
         self.queue = queue;
         for node in self.nodes.iter_mut() {
             let m = &self.config.materials[usize::from(node.material)];
+            let old = *node;
             relax(node, m, self.ambient, dt);
+            sum = resum(sum, &old, node);
         }
+        self.node_sum = sum;
         rep.sort_ops += sort_ops(events.len() as u64);
         events.sort_unstable_by_key(|e| (e.id, e.kind));
         rep.events = events.len() as u32;

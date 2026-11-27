@@ -301,6 +301,7 @@ impl Elementa {
                     .with("cells", cells));
             }
         }
+        e.node_sum = nodes.iter().fold(0u64, |s, n| s.wrapping_add(crate::sim::node_hash(n)));
         e.nodes = nodes;
         e.mark_all_changed();
         e.report.burning = burning as u32;
@@ -338,8 +339,21 @@ impl Elementa {
     }
 
     /// A stable hash of the whole state: config, clock, stream, wind, every node, waiting events.
-    /// The grid and the last report are derived and left out.
+    /// The grid and the last report are derived and left out. The nodes enter as their count and
+    /// the sum of their shares ([`crate::sim::node_hash`]), kept as they change: no walk of the
+    /// nodes, so a tick's hash costs the same at one node or at the node limit. Equal to
+    /// [`Elementa::hash_full`], which sums them afresh.
     pub fn hash(&self) -> u64 {
+        self.hash_with(self.node_sum)
+    }
+
+    /// [`Elementa::hash`] with the nodes' shares summed afresh (one pass over the nodes): what
+    /// the kept sum must equal, whatever path reached the state (tests hold the two together).
+    pub fn hash_full(&self) -> u64 {
+        self.hash_with(self.nodes.iter().fold(0u64, |s, n| s.wrapping_add(crate::sim::node_hash(n))))
+    }
+
+    fn hash_with(&self, node_sum: u64) -> u64 {
         let mut h = StableHasher::with_seed(0x656c_656d_656e_7461);
         h.write_u64(self.config.hash());
         h.write_u32(self.tick_hz);
@@ -362,16 +376,7 @@ impl Elementa {
             h.write_f32(v);
         }
         h.write_u64(self.nodes.len() as u64);
-        for n in &self.nodes {
-            h.write_u64(n.id);
-            h.write_u32(u32::from(n.material));
-            for v in [n.center.x, n.center.y, n.center.z, n.half.x, n.half.y, n.half.z, n.heat, n.fuel, n.wet] {
-                h.write_f32(v);
-            }
-            h.write_u8(n.phase as u8);
-            h.write_u64(n.since);
-            h.write_u64(n.ready_at);
-        }
+        h.write_u64(node_sum);
         h.write_u64(self.events.list.len() as u64);
         for e in &self.events.list {
             h.write_u8(e.kind as u8);

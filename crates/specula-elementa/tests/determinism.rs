@@ -239,3 +239,46 @@ fn mid_cut_moves_adds_and_acts_give_one_hash_in_any_call_order_and_through_a_loa
     assert!(mids > 500 && reached > 1000, "{mids} ticks mid-cut, {reached} nodes reached by acts");
     assert_eq!(a.node(0).unwrap().phase, Phase::Burning);
 }
+
+#[test]
+fn the_kept_node_sum_is_the_state_whatever_path_reached_it() {
+    // The hash keeps the nodes' shares as a running sum (no walk of the nodes a tick): at every
+    // tick of a fire with adds, moves, removes and acts between the steps, it equals the sum made
+    // afresh, after a load too, and a state reached by another path hashes the same.
+    let mut e = build("batch");
+    let mut g = 0x5eed_u64;
+    let mut next = || {
+        g = g.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        g >> 33
+    };
+    while e.tick() < 2_000 {
+        inputs(&mut e);
+        let ids: Vec<u64> = e.nodes().iter().map(|n| n.id).collect();
+        if e.tick() % 7 == 3 && !ids.is_empty() {
+            let id = ids[(next() as usize) % ids.len()];
+            let n = *e.node(id).unwrap();
+            e.move_node(id, n.center + Vec3::new(0.25, 0.0, 0.0), n.half).unwrap();
+        }
+        if e.tick() % 11 == 5 && !ids.is_empty() {
+            let id = ids[(next() as usize) % ids.len()];
+            let n = *e.node(id).unwrap();
+            assert!(e.remove(id));
+            e.add(NodeDesc::new(id, n.material, n.center, n.half)).unwrap();
+            e.remove_many(&[ids[(next() as usize) % ids.len()], 999_999]);
+        }
+        e.step();
+        assert_eq!(e.hash(), e.hash_full(), "tick {}: the kept sum parted from the nodes", e.tick());
+        if e.tick().is_multiple_of(97) {
+            let l = Elementa::load(&e.save()).unwrap();
+            assert_eq!(l.hash(), l.hash_full());
+            assert_eq!(l.hash(), e.hash(), "tick {}: a load hashes as the run", e.tick());
+        }
+    }
+    assert!(e.nodes().iter().any(|n| n.phase != specula_elementa::Phase::Intact), "the fire ran");
+    // The same nodes added in another order hash the same.
+    let (mut a, mut b) = (build("batch"), build("reverse"));
+    assert_eq!(a.hash(), b.hash());
+    a.step();
+    b.step();
+    assert_eq!(a.hash(), b.hash());
+}

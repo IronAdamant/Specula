@@ -79,6 +79,12 @@ pub const MAX_WALK: usize = 4096;
 /// replacement): the walk goes by id, so every run, its load and its replay read the same ones at
 /// the same tick, and the engine thread pays a slice a tick, never the whole world at once.
 pub const WALK_PER_TICK: usize = 4096;
+/// Elementa's budget on the engine thread, in milliseconds of this machine's time at 100,000
+/// tracked things (EFFECTUS.md, "Elementa's budget on the engine thread"; held by a speed-budget
+/// test): a tick of a walk of the world, a quiet tick, and `elementa_info` in any state.
+pub const WALK_TICK_BUDGET_MS: u64 = 16;
+pub const QUIET_TICK_BUDGET_MS: u64 = 2;
+pub const INFO_BUDGET_MS: u64 = 2;
 /// Things waiting to be destroyed, and things charred, at most each (never more than are tracked).
 pub const MAX_DOOMED: usize = specula_elementa::config::MAX_NODES as usize;
 
@@ -185,15 +191,131 @@ pub struct Fire {
     /// Acts asked for and not yet given (applied at the next tick, in order).
     pub(crate) pending: Vec<Asked>,
     /// Tracked things that have no node: past the node limit, lowest ids added first as room comes.
-    pub(crate) waiting: BTreeMap<u64, Want>,
+    pub(crate) waiting: Waiting,
     /// Burnt-out things waiting to be destroyed or charred (lowest id first, a tick's ceiling at
     /// a time).
-    pub(crate) doomed: BTreeSet<u64>,
+    pub(crate) doomed: IdSet,
     /// Things fire charred (a charred thing whose tag is taken away is tracked afresh).
-    pub(crate) charred: BTreeSet<u64>,
+    pub(crate) charred: IdSet,
     /// A walk of every entity under way ([`WALK_PER_TICK`] a tick, by id): `Some(after)`, the
     /// last id it read (`None`: none yet). What is past it is read when the walk gets there.
     pub(crate) walk: Option<Option<u64>>,
+}
+
+/// One id's share of a set's running sum ([`IdSet`]): a full 64-bit avalanche of the id.
+fn id_share(id: u64) -> u64 {
+    let mut h = StableHasher::with_seed(0x6964_7365_7473_756d);
+    h.write_u64(id);
+    h.finish()
+}
+
+/// One waiting thing's share of [`Waiting`]'s running sum: its id and everything it is.
+fn want_share(id: u64, w: &Want) -> u64 {
+    let mut h = StableHasher::with_seed(0x7761_6974_7375_6d00);
+    h.write_u64(id);
+    write_want(&mut h, w);
+    h.finish()
+}
+
+/// A set of ids with the wrapping sum of their shares kept as it changes, so that [`Fire::hash`]
+/// never walks it (the sum is order-free: why it is as safe as the ordered hash it replaced is
+/// said at `specula_elementa::sim::node_hash`). Read as a `BTreeSet`; changed only through its
+/// own methods, which keep the sum.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct IdSet {
+    set: BTreeSet<u64>,
+    sum: u64,
+}
+
+impl std::ops::Deref for IdSet {
+    type Target = BTreeSet<u64>;
+    fn deref(&self) -> &BTreeSet<u64> {
+        &self.set
+    }
+}
+
+impl From<BTreeSet<u64>> for IdSet {
+    fn from(set: BTreeSet<u64>) -> IdSet {
+        let sum = set.iter().fold(0u64, |s, id| s.wrapping_add(id_share(*id)));
+        IdSet { set, sum }
+    }
+}
+
+impl IdSet {
+    pub fn insert(&mut self, id: u64) -> bool {
+        let new = self.set.insert(id);
+        if new {
+            self.sum = self.sum.wrapping_add(id_share(id));
+        }
+        new
+    }
+
+    pub fn remove(&mut self, id: &u64) -> bool {
+        let was = self.set.remove(id);
+        if was {
+            self.sum = self.sum.wrapping_sub(id_share(*id));
+        }
+        was
+    }
+
+    pub fn retain(&mut self, mut keep: impl FnMut(&u64) -> bool) {
+        let mut sum = self.sum;
+        self.set.retain(|id| {
+            let k = keep(id);
+            if !k {
+                sum = sum.wrapping_sub(id_share(*id));
+            }
+            k
+        });
+        self.sum = sum;
+    }
+
+    /// The sum, summed afresh (what the kept one must equal: tests hold them together).
+    pub fn sum_full(&self) -> u64 {
+        IdSet::from(self.set.clone()).sum
+    }
+}
+
+/// The things waiting for room, with what each is, and the wrapping sum of their shares kept as
+/// it changes ([`IdSet`]'s reasons). Read as a `BTreeMap`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Waiting {
+    map: BTreeMap<u64, Want>,
+    sum: u64,
+}
+
+impl std::ops::Deref for Waiting {
+    type Target = BTreeMap<u64, Want>;
+    fn deref(&self) -> &BTreeMap<u64, Want> {
+        &self.map
+    }
+}
+
+impl Waiting {
+    pub fn insert(&mut self, id: u64, w: Want) {
+        if let Some(old) = self.map.insert(id, w) {
+            self.sum = self.sum.wrapping_sub(want_share(id, &old));
+        }
+        self.sum = self.sum.wrapping_add(want_share(id, &w));
+    }
+
+    pub fn remove(&mut self, id: &u64) -> Option<Want> {
+        let old = self.map.remove(id);
+        if let Some(w) = &old {
+            self.sum = self.sum.wrapping_sub(want_share(*id, w));
+        }
+        old
+    }
+
+    pub fn clear(&mut self) {
+        self.map.clear();
+        self.sum = 0;
+    }
+
+    /// The sum, summed afresh.
+    pub fn sum_full(&self) -> u64 {
+        self.map.iter().fold(0u64, |s, (id, w)| s.wrapping_add(want_share(*id, w)))
+    }
 }
 
 impl Fire {
@@ -232,53 +354,63 @@ impl Fire {
     /// The new (`adds`, sorted by id) and the waiting together, lowest ids first while there is
     /// `room`: what to add; the rest wait. The run's feed and a prediction's both admit so.
     pub(crate) fn admit(&mut self, room: usize, adds: Vec<(u64, Want)>) -> Vec<NodeDesc> {
-        if room == 0 {
-            // No room: the new wait with the others (nothing waiting is looked at).
-            self.waiting.extend(adds);
-            return Vec::new();
-        }
         for (id, _) in &adds {
             self.waiting.remove(id);
         }
+        // The lowest ids of both, up to the room: what is looked at is the room and the adds,
+        // never the whole of what waits.
         let mut take = Vec::new();
+        let mut from_wait = Vec::new();
         let mut adds = adds.into_iter().peekable();
-        let mut wait = std::mem::take(&mut self.waiting).into_iter().peekable();
-        loop {
-            let from_adds = match (adds.peek(), wait.peek()) {
-                (Some((a, _)), Some((b, _))) => a < b,
-                (Some(_), None) => true,
-                (None, Some(_)) => false,
-                (None, None) => break,
-            };
-            let (id, w) = if from_adds { adds.next() } else { wait.next() }.expect("peeked");
-            if take.len() < room {
+        {
+            let mut wait = self.waiting.iter().map(|(id, w)| (*id, *w)).peekable();
+            while take.len() < room {
+                let from_adds = match (adds.peek(), wait.peek()) {
+                    (Some((a, _)), Some((b, _))) => a < b,
+                    (Some(_), None) => true,
+                    (None, Some(_)) => false,
+                    (None, None) => break,
+                };
+                let (id, w) = if from_adds { adds.next() } else { wait.next().inspect(|(id, _)| from_wait.push(*id)) }.expect("peeked");
                 take.push(w.desc(id));
-            } else {
-                self.waiting.insert(id, w);
             }
+        }
+        for id in from_wait {
+            self.waiting.remove(&id);
+        }
+        for (id, w) in adds {
+            self.waiting.insert(id, w);
         }
         take
     }
 
     /// The one state hash: the crate's, the acts waiting, the things waiting for room (with what
-    /// each is), the doomed and the charred.
+    /// each is), the doomed and the charred. No walk of anything the world's size sets: the
+    /// crate's nodes, the waiting, the doomed and the charred enter as their counts and running
+    /// sums ([`IdSet`], [`Waiting`], `specula_elementa::sim::node_hash`), so a tick's hash costs
+    /// the same at one tracked thing or a hundred thousand; the acts are at most 64.
     pub fn hash(&self, sim: &Elementa) -> u64 {
+        self.hash_with(sim.hash(), self.waiting.sum, self.doomed.sum, self.charred.sum)
+    }
+
+    /// [`Fire::hash`] with every sum made afresh (a walk of everything): what the kept sums must
+    /// give, whatever path reached the state (tests hold the two together).
+    pub fn hash_full(&self, sim: &Elementa) -> u64 {
+        self.hash_with(sim.hash_full(), self.waiting.sum_full(), self.doomed.sum_full(), self.charred.sum_full())
+    }
+
+    fn hash_with(&self, sim: u64, waiting: u64, doomed: u64, charred: u64) -> u64 {
         let mut h = StableHasher::with_seed(0x656c_6d65_6e74_6163);
-        h.write_u64(sim.hash());
+        h.write_u64(sim);
         h.write_u64(self.pending.len() as u64);
         for a in &self.pending {
             write_act(&mut h, a);
         }
         h.write_u64(self.waiting.len() as u64);
-        for (id, w) in &self.waiting {
-            h.write_u64(*id);
-            write_want(&mut h, w);
-        }
-        for set in [&self.doomed, &self.charred] {
-            h.write_u64(set.len() as u64);
-            for id in set {
-                h.write_u64(*id);
-            }
+        h.write_u64(waiting);
+        for (len, sum) in [(self.doomed.len(), doomed), (self.charred.len(), charred)] {
+            h.write_u64(len as u64);
+            h.write_u64(sum);
         }
         // (Nothing is written when no walk is under way, so a world fed whole hashes as before.)
         if let Some(after) = self.walk {
@@ -386,8 +518,10 @@ pub const MAX_PROBLEMS: usize = 256;
 pub const MAX_PENDING_ACTS: usize = specula_elementa::sim::MAX_ACTS_PER_TICK as usize;
 /// The engine's framing of the save section; the crate's section is inside it. Version 2
 /// (2026-11-25) keeps the things waiting for room, the charred, and what the next feed has to
-/// read; a version 1 section (with its list of destroyed ids, no longer used) still loads.
-pub const SECTION_VERSION: u32 = 3;
+/// read; version 3 a walk's place; version 4 (2026-11-28) whether a simulation runs, so that a
+/// walk under way before anything is tracked is saved too. Versions 1 to 3 still load (a
+/// version 1 section's list of destroyed ids is no longer used).
+pub const SECTION_VERSION: u32 = 4;
 /// Events Elementa tells the rules in one tick, at most, a `more` event with the counts past
 /// them included (so at most 63 named when there are more).
 pub const MAX_TOLD: usize = 64;
@@ -664,10 +798,10 @@ pub struct Host {
     /// the nodes into other cells costs (counted), so that `elementa_info` reads them for free.
     crowded: (u32, u32),
     moving_1pc: u64,
-    /// As of the last tick: nodes by phase (intact, burning, burnt, frozen) and the grid work
-    /// pending, so that `elementa_info` reads them for free.
+    /// Nodes by phase (intact, burning, burnt, frozen), counted when they can have changed (a
+    /// spread step, a feed that added or removed, a load), so that `elementa_info` reads them for
+    /// free and a quiet tick never counts.
     phases: [usize; 4],
-    pending_grid: u64,
     /// Counters for `elementa_info` (not hashed: they say what was done, never decide it).
     acts_applied: u64,
     acts_failed: u64,
@@ -692,7 +826,8 @@ pub struct Host {
 
 /// What a save's `elementa` section holds, parsed (on a worker) and checked.
 pub struct Restored {
-    pub sim: Box<Elementa>,
+    /// `None`: nothing ran yet, but a walk of the world was under way (version 4).
+    pub sim: Option<Box<Elementa>>,
     fire: Fire,
     dirty: Dirty,
     problem_ids: BTreeSet<u64>,
@@ -763,7 +898,7 @@ impl Host {
 
     /// Tracked things waiting for room under the node limit, with what each is.
     pub fn waiting(&self) -> &BTreeMap<u64, Want> {
-        &self.fire.waiting
+        &self.fire.waiting.map
     }
 
     /// Things not tracked because their `element` is wrong (why, for the first 256).
@@ -778,11 +913,11 @@ impl Host {
 
     /// The burnt-out things waiting for fire, and the things it charred.
     pub fn doomed(&self) -> &BTreeSet<u64> {
-        &self.fire.doomed
+        &self.fire.doomed.set
     }
 
     pub fn charred(&self) -> &BTreeSet<u64> {
-        &self.fire.charred
+        &self.fire.charred.set
     }
 
     /// The last step's report and the tick it ran at.
@@ -946,7 +1081,7 @@ impl Host {
     /// Syncs Elementa with what changed in the world since the last sync, and with the next
     /// slice of a walk of every entity while one is under way (one starts when the change record
     /// cannot say what changed: the first feed, a restart, a wholesale replacement).
-    fn sync(&mut self, world: &World, generation: u64, hz: u32) {
+    fn sync(&mut self, world: &World, generation: u64, hz: u32) -> bool {
         let epoch = world.draw_epoch();
         let changed = self.changed(world, generation);
         let walk = if changed.is_none() { Some(None) } else { self.fire.walk };
@@ -954,7 +1089,7 @@ impl Host {
         if walk.is_none() && changed.as_ref().is_some_and(Vec::is_empty) && (self.fire.waiting.is_empty() || room_now == 0) {
             // Nothing changed, and nothing waiting can come in: nothing to do (no walk at all).
             self.synced = Some((generation, epoch));
-            return;
+            return false;
         }
         let mut ids = match changed {
             Some(ids) => ids,
@@ -994,12 +1129,13 @@ impl Host {
             self.note_problem(id, p);
         }
         if !adds.is_empty() && !self.ensure_sim(hz) {
-            return;
+            return false;
         }
         self.synced = Some((generation, epoch));
         self.fire.walk = next_walk;
         let was_waiting = !self.fire.waiting.is_empty() || out.added_waiting;
-        let Some(sim) = self.sim.as_mut() else { return };
+        let Some(sim) = self.sim.as_mut() else { return false };
+        let fed = !removes.is_empty() || !adds.is_empty() || !moves.is_empty();
         let refused = Self::apply(sim, &mut self.fire, &removes, &moves, adds);
         let limit = sim.config().limits.nodes;
         for (id, p) in refused {
@@ -1009,6 +1145,7 @@ impl Host {
             specula_core::trace_event!(&ELEMENTA, Warn, "elementa.node_limit", waiting = self.fire.waiting.len() as u64, limit = u64::from(limit), why = "more things are tracked than limits.nodes: the lowest ids are in, the rest wait for room");
         }
         self.biting.nodes = !self.fire.waiting.is_empty();
+        fed
     }
 
     /// The walk of every entity under way, if any: `Some(after)`, the last id it read (`None`:
@@ -1134,12 +1271,11 @@ impl Host {
             // (Never: the modules' calls give it back before the tick goes on.)
             return false;
         }
-        let started = std::time::Instant::now();
         self.follow_file(world, hz);
         if self.sim.is_none() && (self.file.is_some() || !self.fire.pending.is_empty()) {
             self.ensure_sim(hz);
         }
-        self.sync(world, generation, hz);
+        let fed = self.sync(world, generation, hz);
         let Some(sim) = self.sim.as_mut() else {
             // Nothing runs: acts reach nothing.
             self.acts_dropped += self.fire.pending.len() as u64;
@@ -1175,7 +1311,9 @@ impl Host {
             let n = sim.nodes().len() as u64;
             self.moving_1pc = sim.moving_grid_ops(n.div_ceil(100) * u64::from(sim.ticks_per_step()));
         }
-        (self.phases, self.pending_grid) = counts(sim);
+        if r.spread || fed {
+            self.phases = phases(sim);
+        }
         let limits = sim.config().limits;
         self.last = Some((tick, r));
         // Traces when a limit starts or stops biting (never a print; nothing feeds back).
@@ -1203,11 +1341,16 @@ impl Host {
             }
             self.biting.crowded = self.crowded.0;
         }
+        true
+    }
+
+    /// The engine thread's time for one tick of Elementa (everything it cost: the feed, the
+    /// step, fire's destruction, the hash, what the rules are told), this machine's figure.
+    pub fn note_ms(&mut self, ms: f64) {
         if self.step_ms.len() == TIMES {
             self.step_ms.pop_front();
         }
-        self.step_ms.push_back(started.elapsed().as_secs_f64() * 1000.0);
-        true
+        self.step_ms.push_back(ms);
     }
 
     /// Records the tick's hash ([`Fire::hash`], after fire's destruction: what `world_hash`, a
@@ -1374,14 +1517,29 @@ impl Host {
         }
     }
 
-    /// The section a save keeps (`None` while nothing runs), with what the next feed has to
-    /// read (so that a load goes on as the saving run would, without reading every entity).
+    /// The section a save keeps (`None` while nothing runs and no walk of the world is under
+    /// way), with what the next feed has to read (so that a load goes on as the saving run would,
+    /// without reading every entity, and a walk goes on from its place).
     pub fn save_section(&self, world: &World, generation: u64) -> Option<Vec<u8>> {
-        let sim = self.sim.as_ref()?;
-        let inner = sim.save();
-        let mut w = ByteWriter::with_capacity(inner.len() + 64 + self.fire.pending.len() * 32 + self.fire.waiting.len() * 48);
+        if self.sim.is_none() && self.fire.walk.is_none() {
+            return None;
+        }
+        let inner = self.sim.as_ref().map(|s| s.save()).unwrap_or_default();
+        let mut w = ByteWriter::with_capacity(inner.len() + 64 + self.fire.pending.len() * 32 + self.fire.waiting.len() * 48 + self.problem_ids.len() * 8);
         w.u32(SECTION_VERSION);
-        w.blob(&inner);
+        w.bool(self.sim.is_some());
+        if self.sim.is_some() {
+            self.write_fire(&mut w, &inner);
+        }
+        write_ids(&mut w, self.problem_ids.iter());
+        self.write_mark(&mut w, world, generation);
+        Some(w.into_bytes())
+    }
+
+    /// The simulation's part of the section: the crate's state, the acts, the doomed, the
+    /// charred and the waiting.
+    fn write_fire(&self, w: &mut ByteWriter, inner: &[u8]) {
+        w.blob(inner);
         w.len_u32(self.fire.pending.len());
         for a in &self.fire.pending {
             w.u8(kind_code(a.kind));
@@ -1398,10 +1556,10 @@ impl Host {
             }
             w.f32(a.amount);
         }
-        write_ids(&mut w, self.fire.doomed.iter());
-        write_ids(&mut w, self.fire.charred.iter());
+        write_ids(w, self.fire.doomed.iter());
+        write_ids(w, self.fire.charred.iter());
         w.len_u32(self.fire.waiting.len());
-        for (id, x) in &self.fire.waiting {
+        for (id, x) in self.fire.waiting.iter() {
             w.u64(*id);
             w.u16(x.material);
             w.vec3(x.center);
@@ -1411,21 +1569,24 @@ impl Host {
                 w.f32(v.unwrap_or(0.0));
             }
         }
-        write_ids(&mut w, self.problem_ids.iter());
+    }
+
+    /// What the next feed has to read: every entity (0), these ids (1), or a walk's place and
+    /// these ids (2).
+    fn write_mark(&self, w: &mut ByteWriter, world: &World, generation: u64) {
         match (self.changed(world, generation), self.fire.walk) {
             (None, _) => w.u8(0),
             (Some(ids), None) => {
                 w.u8(1);
-                write_ids(&mut w, ids.iter());
+                write_ids(w, ids.iter());
             }
             (Some(ids), Some(after)) => {
                 w.u8(2);
                 w.bool(after.is_some());
                 w.u64(after.unwrap_or(0));
-                write_ids(&mut w, ids.iter());
+                write_ids(w, ids.iter());
             }
         }
-        Some(w.into_bytes())
     }
 
     /// Reads and checks a save's section (any thread): the crate's own checks of its section,
@@ -1438,6 +1599,17 @@ impl Host {
                 .in_section("elementa")
                 .with("version", version));
         }
+        let has_sim = version < 4 || r.bool("has_sim").map_err(decode)?;
+        let mut fire = Fire::default();
+        let mut dirty = Dirty::All;
+        let mut problem_ids = BTreeSet::new();
+        if !has_sim {
+            // A walk under way before anything was tracked: the problems found and its place.
+            problem_ids = read_ids(&mut r, "problems", MAX_DIRTY)?;
+            dirty = Self::read_mark(&mut r, version)?;
+            r.finish().map_err(decode)?;
+            return Ok(Restored { sim: None, fire, dirty, problem_ids });
+        }
         let inner = r.blob("elementa", crate::savegame::MAX_SECTION_BYTES).map_err(decode)?;
         let sim = Elementa::load(inner).map_err(|e| {
             let mut s = crate::savegame::SaveError::new("bad_save", format!("the save's elementa state doesn't load: {}", e.message)).in_section("elementa");
@@ -1445,7 +1617,6 @@ impl Host {
             s
         })?;
         let n = r.count("acts", MAX_PENDING_ACTS, 1 + 1 + 8 + 4).map_err(decode)?;
-        let mut fire = Fire::default();
         for i in 0..n {
             let bad_act = |m: String| bad(format!("act {i}: {m}"));
             let kind = kind_of(r.u8("acts.kind").map_err(decode)?).ok_or_else(|| bad_act("an unknown kind".into()))?;
@@ -1461,15 +1632,13 @@ impl Host {
             let amount = r.f32("acts.amount").map_err(decode)?;
             fire.pending.push(Asked::check(kind, target, amount).map_err(bad_act)?);
         }
-        fire.doomed = read_ids(&mut r, "doomed", MAX_DOOMED)?;
-        let mut dirty = Dirty::All;
-        let mut problem_ids = BTreeSet::new();
+        fire.doomed = read_ids(&mut r, "doomed", MAX_DOOMED)?.into();
         if version == 1 {
             // Version 1 kept the ids fire destroyed (so that one brought back came back burnt
             // out); a thing brought back now comes back whole, so they are read and let go.
             read_ids(&mut r, "destroyed", 16_384)?;
         } else {
-            fire.charred = read_ids(&mut r, "charred", MAX_DOOMED)?;
+            fire.charred = read_ids(&mut r, "charred", MAX_DOOMED)?.into();
             let n = r.count("waiting", MAX_DIRTY, 8 + 2 + 24 + 15).map_err(decode)?;
             let mut last = None;
             let materials = sim.config().materials.len();
@@ -1496,19 +1665,24 @@ impl Host {
                 fire.waiting.insert(id, want);
             }
             problem_ids = read_ids(&mut r, "problems", MAX_DIRTY)?;
-            dirty = match r.u8("dirty").map_err(decode)? {
-                0 => Dirty::All,
-                1 => Dirty::Ids(read_ids(&mut r, "dirty", MAX_DIRTY)?.into_iter().collect()),
-                2 if version >= 3 => {
-                    let some = r.bool("walk").map_err(decode)?;
-                    let after = r.u64("walk.after").map_err(decode)?;
-                    Dirty::Walk(some.then_some(after), read_ids(&mut r, "dirty", MAX_DIRTY)?.into_iter().collect())
-                }
-                k => return Err(bad(format!("an unknown feed mark {k}"))),
-            };
+            dirty = Self::read_mark(&mut r, version)?;
         }
         r.finish().map_err(decode)?;
-        Ok(Restored { sim: Box::new(sim), fire, dirty, problem_ids })
+        Ok(Restored { sim: Some(Box::new(sim)), fire, dirty, problem_ids })
+    }
+
+    /// What the next feed has to read, as [`Host::write_mark`] wrote it.
+    fn read_mark(r: &mut ByteReader<'_>, version: u32) -> Result<Dirty, crate::savegame::SaveError> {
+        Ok(match r.u8("dirty").map_err(decode)? {
+            0 => Dirty::All,
+            1 => Dirty::Ids(read_ids(r, "dirty", MAX_DIRTY)?.into_iter().collect()),
+            2 if version >= 3 => {
+                let some = r.bool("walk").map_err(decode)?;
+                let after = r.u64("walk.after").map_err(decode)?;
+                Dirty::Walk(some.then_some(after), read_ids(r, "dirty", MAX_DIRTY)?.into_iter().collect())
+            }
+            k => return Err(bad(format!("an unknown feed mark {k}"))),
+        })
     }
 
     /// Puts a save's state in place (after the world was replaced: the reset has run, and
@@ -1521,11 +1695,35 @@ impl Host {
         // (A save from before Elementa, or of a world where nothing ran: it starts from the
         // world at the first tick, as the saving run would have.)
         let r = r?;
+        let Some(sim) = &r.sim else {
+            // A walk under way before anything was tracked (no file then, or one that did not
+            // run): its place and the problems it found; the file is read at the next tick, as
+            // the saving run had read it at its first.
+            for id in r.problem_ids.iter().take(MAX_PROBLEMS) {
+                if let Some(Err(p)) = world.get(*id).map(|e| member(&Config::default(), e)) {
+                    self.problems.insert(*id, p);
+                }
+            }
+            self.problem_ids = r.problem_ids;
+            match r.dirty {
+                Dirty::All => {}
+                Dirty::Ids(ids) => {
+                    self.synced = Some((generation, world.draw_epoch()));
+                    self.dirty = ids;
+                }
+                Dirty::Walk(after, ids) => {
+                    self.synced = Some((generation, world.draw_epoch()));
+                    self.dirty = ids;
+                    self.fire.walk = Some(after);
+                }
+            }
+            return None;
+        };
         let now = world.files().get(FILE).map(|f| (f.hash, std::sync::Arc::clone(&f.text)));
         self.file_seen = true;
         self.file = now.as_ref().map(|(h, _)| *h);
         let file_config = now.as_ref().map_or_else(|| Ok(Config::default()), |(_, t)| parse_config(t));
-        let saved = r.sim.config().clone();
+        let saved = sim.config().clone();
         let note = match &file_config {
             Ok(c) if *c == saved => None,
             _ => Some(Json::obj([
@@ -1534,16 +1732,18 @@ impl Host {
                 ("file_config_hash", file_config.as_ref().map_or(Json::Null, |c| Json::from(format!("{:016x}", c.hash())))),
             ])),
         };
-        self.base = Some(saved);
+        self.base = Some(saved.clone());
         // The problems' messages, from the world (at most 256 read).
         for id in r.problem_ids.iter().take(MAX_PROBLEMS) {
-            if let Some(Err(p)) = world.get(*id).map(|e| member(r.sim.config(), e)) {
+            if let Some(Err(p)) = world.get(*id).map(|e| member(&saved, e)) {
                 self.problems.insert(*id, p);
             }
         }
         self.problem_ids = r.problem_ids;
-        (self.phases, self.pending_grid) = counts(&r.sim);
-        self.sim = Some(r.sim);
+        if let Some(sim) = &r.sim {
+            self.phases = phases(sim);
+        }
+        self.sim = r.sim;
         self.fire = r.fire;
         match r.dirty {
             Dirty::All => {}
@@ -1611,7 +1811,8 @@ impl Host {
             out.push(("crowded_cells", Json::from(self.crowded.0)));
             out.push(("most_in_a_cell", Json::from(self.crowded.1)));
             out.push(("moving_grid_ops_1_percent", Json::from(self.moving_1pc)));
-            out.push(("pending_grid_ops", Json::from(self.pending_grid)));
+            // (Counted at the call, never a tick: a sort of at most the 1,024 changes kept.)
+            out.push(("pending_grid_ops", Json::from(sim.pending_grid_ops())));
             // The hash recorded after the last tick's step and destruction is the state now,
             // unless an act was asked for since (a load or a restart forgets both).
             let hash = match (self.hashes.back(), &self.last) {
@@ -1670,7 +1871,7 @@ impl Host {
                 Json::obj([
                     ("last_tick_ms", Json::from((last * 1000.0).round() / 1000.0)),
                     ("most_ms_recent", Json::from((most * 1000.0).round() / 1000.0)),
-                    ("note", Json::from("wall time on this machine, of the last 64 ticks: a reading, not a result")),
+                    ("note", Json::from("wall time on this machine of everything Elementa's tick cost the engine thread (feed, step, fire's destruction, hash, events), of the last 64 ticks: a reading, not a result")),
                 ]),
             ));
         }
@@ -1745,14 +1946,14 @@ impl Host {
     }
 }
 
-/// Nodes by phase (intact, burning, burnt, frozen) and the grid work pending: what
-/// `elementa_info` says, counted once a tick (and at a load), never at each call.
-fn counts(sim: &Elementa) -> ([usize; 4], u64) {
+/// Nodes by phase (intact, burning, burnt, frozen): what `elementa_info` says, counted when
+/// they can have changed, never at each call.
+fn phases(sim: &Elementa) -> [usize; 4] {
     let mut by = [0usize; 4];
     for n in sim.nodes() {
         by[phase_index(n.phase)] += 1;
     }
-    (by, sim.pending_grid_ops())
+    by
 }
 
 fn phase_index(p: Phase) -> usize {
@@ -1843,22 +2044,30 @@ impl crate::Engine {
     /// physics' events are.
     pub(crate) fn elementa_tick(&mut self) {
         let _z = specula_core::profile::zone("elementa");
+        let started = std::time::Instant::now();
+        if self.elementa_tick_body() {
+            self.elementa.note_ms(started.elapsed().as_secs_f64() * 1000.0);
+        }
+    }
+
+    /// [`Engine::elementa_tick`]'s work; `false` when nothing ran.
+    fn elementa_tick_body(&mut self) -> bool {
         let tick = self.clock.tick();
         if !self.elementa.tick(&self.world, self.world_generation, self.clock.hz(), tick) {
-            return;
+            return false;
         }
         // Fire destroys what burnt out (the owner's word), at this one place in the tick.
         let doomed = self.elementa.take_doomed(&self.world);
         let destroyed = if doomed.is_empty() { Vec::new() } else { self.elementa_destroy(doomed, tick) };
         self.elementa.record_hash(tick);
         if self.elementa.events.is_empty() && destroyed.is_empty() {
-            return;
+            return true;
         }
         let told = self.elementa.told_events(&self.world, tick, destroyed);
         if self.logic.is_empty() {
             // No module to hear them: counted as such, never as a lack of room.
             self.elementa.note_told(0, 0, told.len() as u64);
-            return;
+            return true;
         }
         let (mut said, mut unsaid) = (0, 0);
         for (name, data) in told {
@@ -1870,6 +2079,7 @@ impl crate::Engine {
             }
         }
         self.elementa.note_told(said, unsaid, 0);
+        true
     }
 
     /// Fire's own writes (`Exempt::Elementa`): each burnt-out thing deleted with what is below

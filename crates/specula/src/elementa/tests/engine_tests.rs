@@ -218,3 +218,51 @@ pub(super) fn predict(e: &crate::Engine, spec: &crate::elementa_tools::CheckSpec
     let p = copy.check_hooked(&spec.scenario(), |sim| cell.borrow_mut().before(sim), |sim, _| cell.borrow_mut().after(sim), || false).unwrap();
     (p, cell.into_inner().hash)
 }
+
+/// A walk of the world under way before anything is tracked (no elements.json; 4,201 untracked
+/// things, then 30 tufts with an `element`, the first lit) is saved with its place: a save and
+/// load through the engine's own path at every tick of the walk goes on to the uninterrupted
+/// run's world and Elementa hashes at every tick after (review 2 of stage 6, M2).
+#[test]
+fn a_walk_saved_before_anything_is_tracked_goes_on_from_its_place() {
+    const UNTRACKED: usize = 4_201;
+    const T: u64 = 45;
+    let make = || -> Option<crate::Engine> {
+        let mut e = crate::workers::charge_tests::engine()?;
+        e.saves_dir = std::env::temp_dir().join(format!("specula-elementa-saves-{}-{}", std::process::id(), SAVES.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+        let w = Writer::new("t", Some("t"));
+        e.world
+            .commit(&mut e.swarm, 0, w, journal::Kind::Spawn, crate::write_policy::Rule::World, |wd| {
+                for i in 0..UNTRACKED + 30 {
+                    let mut s = SpawnSpec::new(Shape::Cube);
+                    s.name = Some(format!("x{i}"));
+                    s.position = Vec3::new((i % 70) as f32 * 0.5, 0.2, (i / 70) as f32 * 0.5);
+                    s.scale = Vec3::new(0.4, 0.4, 0.4);
+                    if i >= UNTRACKED {
+                        let heat = if i == UNTRACKED { 1.0 } else { 0.0 };
+                        s.props = Json::obj([(super::PROP, Json::obj([("material", Json::from("wood")), ("heat", Json::from(heat))]))]);
+                    }
+                    wd.spawn(s, "t")?;
+                }
+                Ok(())
+            })
+            .unwrap();
+        e.clock.set_paused(true);
+        Some(e)
+    };
+    let Some(mut a) = make() else { return };
+    let run: Vec<(u64, Option<u64>)> = (0..T).map(|_| tick(&mut a)).collect();
+    assert!(run[0].1.is_none(), "nothing is tracked after the first slice");
+    assert!(run.iter().any(|(_, h)| h.is_some()), "the tufts are tracked once the walk reaches them");
+    for at in 0..4u64 {
+        let Some(mut b) = make() else { return };
+        for t in 0..at {
+            assert_eq!(tick(&mut b), run[t as usize], "before the save at {at}, tick {t}");
+        }
+        b.save_and_load_now("elementa_walk").map_err(|e| e.to_json().to_string()).expect("saves and loads");
+        for t in at..T {
+            assert_eq!(tick(&mut b), run[t as usize], "saved and loaded after tick {at}, at tick {t}");
+        }
+        let _ = std::fs::remove_dir_all(&b.saves_dir);
+    }
+}
