@@ -549,7 +549,7 @@ fn bell_parts(a: &Args) -> Result<Bell, Refusal> {
     let apart = wall_apart(&so, &sn, a0, w);
     let mut ring: Vec<Pt> = sn.iter().rev().copied().collect();
     ring.extend(so.iter().skip(1));
-    if !(apart > 1.0) || self_crossing(&ring) {
+    if apart.is_nan() || apart <= 1.0 || self_crossing(&ring) {
         let mut v = nums.to_vec();
         v.push(("apart", apart));
         return Err(refuse("wall_crosses_itself", "the outside comes within a tenth of the waist's thickness of the inside, or crosses it: a thicker waist_thickness_ratio, a thinner sound_bow_ratio, or a smaller sweep_ratio", &v));
@@ -884,7 +884,7 @@ fn baluster_parts(a: &Args) -> Result<Baluster, Refusal> {
     // there the curve in is an S of two equal arcs, upright at both ends (the engine's own).
     let (d, dy) = (n - cb[0], yn0 - cb[1]);
     let rc = (d * d + dy * dy - rho * rho) / (2.0 * (rho - d));
-    if pat == 0 && !(rc > 0.0) {
+    if pat == 0 && (rc.is_nan() || rc <= 0.0) {
         let s = s_join([rb, yb], [n, yn0]).map_err(|x| steep("neck_too_steep", "the curve in from the belly to the neck", x, &[("height", h), ("breadth_ratio", a.f("breadth_ratio")), ("neck_ratio", a.f("neck_ratio"))]))?;
         els.push((s[0], "belly"));
         els.push((s[1], "neck_hollow"));
