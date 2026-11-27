@@ -4,7 +4,8 @@
 //! - **Flame length** grows as the fire's size to the 0.8 (Heskestad: L ~ Q^(2/5), the heat
 //!   released Q growing with the burning area); rise speeds and times as the square root of L
 //!   (buoyancy: Froude). A larger fire is more tongues, each smaller than the whole (a tongue's
-//!   size as L^0.65), not one small fire blown up; the count is held under one instance's fill.
+//!   size as L^0.48: an exponent fitted by eye, not a law), not one small fire blown up; the
+//!   count is held under one instance's fill.
 //! - **Tongues** are a few coherent rising columns of their own height and lean (the `flames`
 //!   texture, a function: two to four tongues to a frame), born on the bed and held near it by
 //!   drag (so the base stays put on what burns), rising on buoyancy, swayed by the curl noise
@@ -14,20 +15,25 @@
 //!   licks that break off the tips start cooler. No pink: the hue only ever moves towards red.
 //! - **Opacity is the flame's emissivity.** A sooty wood flame absorbs as well as glows: its
 //!   opacity across a tongue of width w is e = 1 - exp(-k w). Drawn as a mix of glow and cover
-//!   (blend 0.4, about e = 0.6 for a brazier's tongues), so by day a flame covers the ground
-//!   behind it with its own saturated colour instead of adding to it and going pale.
-//! - **Light**: a point at the flame's centre of brightness (half the flame length up), its
-//!   intensity following the flame's projected area (I ~ radius x length ~ s^1.8) up to a
-//!   brazier, and as s^1.2 above it (a compromise, said: the engine's sun and point lights are
-//!   not in the units of real daylight, and the full law would let a bonfire outshine the sun on
-//!   the ground around it); its reach where that falls to a twentieth (r = sqrt(I / 0.05)), so a
-//!   candle lights a hand's breadth and a bonfire a yard. It breathes by `flicker` (never more
-//!   than 3 changes a second, the photosensitivity rule).
-//! - **A large fire is sheets, not many tongues** (radius 0.64 m and up): broad, tall sheets of
-//!   flame (the `blaze` texture: a wide body with a ragged ridge of tongues, lifting off its base
-//!   and tearing into holes as it ages) that merge where they overlap; fewer and larger, they
-//!   cover more for their fill than many small tongues. Its bed is embers glowing orange to deep
-//!   red with dark between them, not white.
+//!   (blend 0.55, more cover than glow), so by day a flame covers the ground behind it with its
+//!   own saturated colour instead of adding to it and going pale. A tongue fades out only after
+//!   it has cooled: by the time it turns transparent it is dark red-brown, so a dying tongue is
+//!   a dark wisp and never a pale peach ghost.
+//! - **Light**: a point at the flame's centre of brightness (0.6 of the flame length up), its
+//!   intensity following the flame's projected area as drawn (radius x length: S^1.8 x height,
+//!   S the fire's scale from `radius` and `size` together, so the two arguments are one law) up
+//!   to a brazier, and as S^1.2 above it (a compromise, said: the engine's sun and point lights
+//!   are not in the units of real daylight, and the full law would let a bonfire outshine the
+//!   sun on the ground around it); 0.6 at a brazier (an engine estimate: the most that leaves the
+//!   ground under it orange, not washed to cream, by day); its reach where that falls to a
+//!   twentieth (r = sqrt(I / 0.05)), so a candle lights a hand's breadth and a bonfire a yard. It
+//!   breathes by `flicker` (never more than 3 changes a second, the photosensitivity rule).
+//! - **A large fire is sheets, not many tongues**: from radius 0.4 m to 1 m the tongues give
+//!   way to broad, tall sheets of flame (the `blaze` texture: a wide body with a ragged ridge of
+//!   tongues, lifting off its base and tearing into dark holes as it ages) that merge where they
+//!   overlap, a blend over that range (no step): fewer and larger, they cover more for their
+//!   fill than many small tongues. Its bed is embers glowing orange to deep red with dark between
+//!   them, not white.
 //! - **`height`** stretches the flame: buoyancy and tongue size follow it, and the light with
 //!   it. **`flicker`** is how much the tongues sway (curl noise), change shape (their flipbook's
 //!   rate) and the light wavers; at 0 the flame burns steady.
@@ -72,6 +78,11 @@ pub(crate) const ENTRIES: &[Entry] = &[
 /// The fire's natural radius (a brazier's bowl).
 const RADIUS: f64 = 0.16;
 
+/// The fire's scale `s` (radius against a brazier's) where its tongues begin to give way to
+/// sheets, and where they are all sheets: radius 0.4 m and 1 m.
+const SHEETS_FROM: f64 = 2.5;
+const SHEETS_TO: f64 = 6.25;
+
 /// Fire as a buoyant diffusion flame (see the module's notes): every number below is the
 /// default fire's, scaled by the flame-length law from the arguments.
 fn make(ctx: &Ctx) -> Made {
@@ -82,25 +93,30 @@ fn make(ctx: &Ctx) -> Made {
     let h = pw(s, 0.8) * a.num("height"); // flame length, as Heskestad's L ~ Q^(2/5) with Q ~ area
     let v = h.sqrt(); // buoyant speeds (Froude)
     let tm = h.sqrt(); // times
-    let ts = pw(h, 0.48); // a tongue's size: a larger fire is more tongues, each smaller than the whole
+    let ts = pw(h, 0.48); // a tongue's size (an exponent fitted by eye: more tongues, each smaller)
     let hs = pw(h, 0.3); // a smoke puff's size
     let n = s.max(0.25).sqrt(); // counts, held under one instance's fill at 8 m
     let nf = pw(s.max(0.25), 0.12); // flames' count
     let big = pw(s.max(1.0), 0.25).min(2.0);
     let fl = a.num("flicker") / 0.22;
     let hgt = a.num("height");
-    let sheets = s >= 4.0;
-    let space = if a.flag("carried") { r#", "space": "world""# } else { "" };
+    // How far the tongues have given way to sheets: a smooth blend from radius 0.4 m to 1 m.
+    let b = smoothstep(SHEETS_FROM, SHEETS_TO, s);
+    let carried = a.flag("carried");
+    let space = if carried { r#", "space": "world""# } else { "" };
     let r_bed = 0.75 * radius;
     let (core, flame, ember, soot) = (ctx.role("core"), ctx.role("flame"), ctx.role("ember"), ctx.role("soot"));
     // Colour from temperature (crate::heat): the bed is the hottest and cools little; a tongue
-    // cools from white-yellow through orange to deep red as it rises; a lick or an ember starts
-    // cooler.
+    // cools from white-yellow through orange to dark red-brown as it rises, and only then fades;
+    // a lick or an ember starts cooler.
+    let dark = hex_of(mix(rgb(ember), rgb(soot), 0.55));
     let bed_c = heat::curve(&[(1.0, core), (0.6, flame)], Cooling { k: 1.0, ambient: 0.75, power: 1.5 }, 3);
-    let flames_c = heat::curve(&[(1.0, core), (0.7, flame), (0.4, ember)], Cooling { k: 1.6, ambient: 0.2, power: 1.5 }, 6);
-    let licks_c = heat::curve(&[(1.0, flame), (0.5, ember)], Cooling { k: 1.6, ambient: 0.25, power: 1.5 }, 5);
-    let embers_c = heat::curve(&[(1.0, core), (0.75, flame), (0.45, ember)], Cooling { k: 1.4, ambient: 0.35, power: 1.2 }, 4);
+    let flames_c = heat::curve(&[(1.0, core), (0.75, flame), (0.5, ember), (0.25, &dark)], Cooling { k: 2.4, ambient: 0.12, power: 1.4 }, 7);
+    let licks_c = heat::curve(&[(1.0, flame), (0.55, ember), (0.3, &dark)], Cooling { k: 2.0, ambient: 0.15, power: 1.4 }, 5);
+    let embers_c = heat::curve(&[(1.0, flame), (0.6, ember), (0.35, &dark)], Cooling { k: 1.4, ambient: 0.3, power: 1.2 }, 4);
     let r = |x: f64| dmath::round_f64(x * 1000.0) / 1000.0;
+    // A carried flame (a torch) sways on the air as it is held: a slower, wider curl.
+    let (sway_s, sway_f) = if carried { (1.6, 0.6) } else { (1.0, 1.0) };
     let mut text = format!(
         r##"{{"description": "Effectus fire: a bed of flame, tongues rising and cooling, licks breaking off, a warm light that breathes.",
   "emitters": [
@@ -111,75 +127,101 @@ fn make(ctx: &Ctx) -> Made {
      "direction": [0, 1, 0], "spread_deg": 6, "speed": [{fs0}, {fs1}], "gravity": [0, {f_g}, 0], "drag": {f_drag}{space},
      "noise": {{"strength": {f_ns}, "frequency": {f_nf}, "speed": {f_nv}}},
      "size": [[0, {fz0}], [0.35, {fz1}], [1, {fz2}]], "size_random": [0.6, 1.4], "color": {flames_c},
-     "alpha": [[0, 0], [0.15, 1], [0.45, 0.6], [0.75, 0]], "emissive": 3.6, "rotation_deg": [-16, 16], "texture": "flames",
-     "flipbook": {{"cols": 4, "rows": 4, "fps": {f_fps}, "random_start": true}}, "blend": 0.4, "soft": {fsoft}, "priority": 3}},
+     "alpha": [[0, 0], [0.12, 1], [0.5, 0.85], [0.8, 0.35], [1, 0]], "emissive": 3.4, "rotation_deg": [-16, 16], "texture": "flames",
+     "flipbook": {{"cols": 4, "rows": 4, "fps": {f_fps}, "random_start": true}}, "blend": 0.55, "soft": {fsoft}, "priority": 3}},
     {{"name": "licks", "rate": {l_rate}, "lifetime": [{ll0}, {ll1}], "shape": {{"kind": "disc", "radius": {l_r}}},
      "direction": [0, 1, 0], "spread_deg": 12, "speed": [{ls0}, {ls1}], "gravity": [0, 1.2, 0], "drag": {l_drag}{space},
      "noise": {{"strength": {l_ns}, "frequency": {l_nf}, "speed": {f_nv}}},
-     "size": [[0, {lz0}], [0.3, {lz1}], [1, {lz2}]], "size_random": [0.7, 1.3], "color": {licks_c}, "alpha": [[0, 0], [0.2, 0.8], [1, 0]],
-     "emissive": 3.2, "rotation_deg": [0, 360], "texture": "puff", "flipbook": {{"cols": 4, "rows": 4, "over_life": true}},
+     "size": [[0, {lz0}], [0.3, {lz1}], [1, {lz2}]], "size_random": [0.7, 1.3], "color": {licks_c}, "alpha": [[0, 0], [0.2, 0.8], [0.7, 0.4], [1, 0]],
+     "emissive": 3.0, "rotation_deg": [0, 360], "texture": "billow", "flipbook": {{"cols": 4, "rows": 4, "fps": 0, "random_start": true}},
      "blend": 0.8, "soft": {lsoft}, "priority": 2}}
   ],
-  "light": {{"color": "{flame}", "intensity": {li}, "range": {lr}, "offset": [0, {lo}, 0], "flicker": {flk}, "flicker_hz": 2.6}}}}"##,
+  "light": {{"color": "{lc}", "intensity": {li}, "range": {lr}, "offset": [0, {lo}, 0], "flicker": {flk}, "flicker_hz": 2.6}}}}"##,
         bed_rate = r(30.0 * n),
         bl0 = r(0.25 * tm),
         bl1 = r(0.45 * tm),
         r_bed = r(r_bed),
         bs0 = r(0.05 * v),
         bs1 = r(0.15 * v),
-        bsz0 = r(0.2 * ts),
-        bsz1 = r(0.16 * ts),
+        // The bed glows inside its own disc: a small fire's tongues stay large against it (L^0.48),
+        // its bed does not (no glow wider than the bowl, whose few large blobs would each be a
+        // flash of their own at a large `size`). Equal at a brazier and above.
+        bsz0 = r((0.2 * ts).min(1.25 * radius)),
+        bsz1 = r((0.16 * ts).min(radius)),
         bed_a = r(0.6 / n.max(1.0).sqrt()),
         bed_e = r(2.2 / pw(n.max(1.0), 0.35)),
         bsoft = r(0.08 * h),
-        f_rate = r(26.0 * nf / tm.max(1.0).sqrt()),
+        f_rate = r(26.0 * nf / tm.max(1.0).sqrt() * (1.0 - b)),
         fl0 = r(0.5 * tm),
         fl1 = r(0.9 * tm),
         fs0 = r(2.0 * v),
         fs1 = r(3.0 * v),
         f_drag = r(9.0 / tm),
-        f_ns = r(0.25 * pw(fl.max(1e-3), 1.5) * v),
+        f_ns = r(0.25 * sway_s * pw(fl.max(1e-3), 1.5) * v),
         f_fps = r(2.5 * fl),
         f_g = r(0.9 * hgt),
-        f_nf = r(2.0 / h),
+        f_nf = r(2.0 * sway_f / h),
         f_nv = r(1.6 / tm),
         fz0 = r(0.22 * ts * hgt.sqrt()),
         fz1 = r(0.42 * ts * big * hgt.sqrt()),
         fz2 = r(0.3 * ts * hgt.sqrt()),
         fsoft = r(0.12 * h),
-        l_rate = r(9.0 * n),
+        l_rate = r(9.0 * n * (1.0 - b)),
         ll0 = r(0.3 * tm),
         ll1 = r(0.5 * tm),
         l_r = r(0.5 * radius),
         ls0 = r(1.2 * v),
         ls1 = r(1.8 * v),
         l_drag = r(1.5 / tm),
-        l_ns = r(0.4 * pw(fl.max(1e-3), 1.5) * v),
+        // Licks are torn off the tips, not thrown: their curl is held under the tongues' own so a
+        // high flicker does not set pieces drifting off on their own.
+        l_ns = r(0.3 * pw(fl.clamp(1e-3, 1.8), 1.2) * v),
         l_nf = r(2.2 / h),
         lz0 = r(0.07 * h),
         lz1 = r(0.1 * h * big),
         lz2 = r(0.03 * h),
         lsoft = r(0.1 * h),
-        li = r(LIGHT * light_area(s) * hgt),
-        lr = r((LIGHT * light_area(s) * hgt / 0.05).sqrt().max(0.3)),
-        lo = r((0.5 * h).max(0.03)),
+        lc = flame,
+        li = r(light_intensity(a)),
+        lr = r(light_range(a)),
+        lo = r((0.6 * h).max(0.03)),
         flk = r(a.num("flicker")),
     );
     let k = a.num("embers");
     let sm = a.num("smoke");
     let mut j = template(&text);
-    if sheets {
-        sheets_of(&mut j, ctx, s, h, v, tm, fl, space);
+    if b > 0.0 {
+        sheets_of(&mut j, ctx, s, h, v, tm, fl, b, space);
+    }
+    // An emitter the blend has left with no rate (all sheets: no tongues or licks; the first
+    // touch of the blend: sheets that round to none) is left out, not written with nothing.
+    edit::emitters(&mut j).retain(|e| e.get("rate").and_then(Json::as_f64).is_none_or(|x| x > 0.0));
+    if carried {
+        // A torch's head: the burning wrap the flame leaves from, a compact knot of the hottest
+        // flame, so the fire has a source and not a disc of nothing.
+        text = format!(
+            r##"{{"name": "head", "rate": {rate}, "lifetime": [0.25, 0.4], "shape": {{"kind": "sphere", "radius": {hr}}}, "speed": [0.02, 0.08],
+              "size": [[0, {z0}], [1, {z1}]], "size_random": [0.8, 1.2], "color": [[0, "{core}"], [1, "{flame}"]], "alpha": [[0, 0], [0.3, 0.9], [1, 0]],
+              "emissive": 2.6, "texture": "soft", "blend": 0.35, "soft": {so}, "priority": 3{space}}}"##,
+            rate = r(24.0 * n),
+            hr = r(0.55 * radius),
+            z0 = r(1.5 * radius),
+            z1 = r(1.1 * radius),
+            so = r(0.5 * radius),
+        );
+        edit::emitters(&mut j).push(template(&text));
     }
     if k > 0.0 {
         let tt = tm.min(3.0);
         let hh = h.min(3.0);
+        // Embers: few, of many sizes, orange and dimmer than the flame (a coal's glow, not a
+        // spark's white), carried up and swirled.
         text = format!(
             r##"{{"name": "embers", "rate": {rate}, "lifetime": [{l0}, {l1}], "shape": {{"kind": "disc", "radius": {rb}}}, "direction": [0, 1, 0], "spread_deg": 20,
               "speed": [{s0}, {s1}], "gravity": [0, 0.3, 0], "drag": {dr}, "noise": {{"strength": {ns}, "frequency": {nf}, "speed": 0.7}},
-              "size": [[0, {z0}], [1, {z1}]], "color": {embers_c}, "alpha": [[0, 0], [0.05, 1], [0.7, 0.9], [1, 0]], "emissive": 5,
-              "texture": "streak", "stretch": 0.06, "blend": "additive", "priority": 2{space}}}"##,
-            rate = r(14.0 * k * n),
+              "size": [[0, {z0}], [1, {z1}]], "size_random": [0.4, 1.8], "color": {embers_c}, "alpha": [[0, 0], [0.05, 1], [0.7, 0.8], [1, 0]], "emissive": 2.2,
+              "texture": "spark", "stretch": 0.025, "blend": "additive", "priority": 2{space}}}"##,
+            rate = r(9.0 * k * n),
             l0 = r(1.2 * tt),
             l1 = r(2.4 * tt),
             rb = r(r_bed),
@@ -188,21 +230,24 @@ fn make(ctx: &Ctx) -> Made {
             dr = r(0.8 / tm),
             ns = r(0.5 * v),
             nf = r(0.9 / h),
-            z0 = r(0.03 * hh),
-            z1 = r(0.015 * hh),
+            z0 = r(0.035 * hh),
+            z1 = r(0.018 * hh),
         );
         edit::emitters(&mut j).push(template(&text));
     }
     if sm > 0.0 {
         let tt = tm.min(2.0);
         let tail = hex_of(hex(soot).unwrap_or([0.18, 0.16, 0.16]).map(|x| (x * 1.6).min(1.0)));
+        // Smoke fades in slowly, so it is thin while it rises through the fire's own light (a
+        // puff lit from a few centimetres glows orange) and full only above it.
         text = format!(
             r##"{{"name": "smoke", "rate": {rate}, "lifetime": [{l0}, {l1}], "shape": {{"kind": "disc", "radius": {rs}}}, "direction": [0, 1, 0], "spread_deg": 10,
               "speed": [{s0}, {s1}], "drag": {dr}, "gravity": [0, 0.15, 0], "noise": {{"strength": {ns}, "frequency": {nf}, "speed": 0.25}},
-              "size": [[0, {z0}], [0.4, {z1}], [1, {z2}]], "size_random": [0.8, 1.25], "color": [[0, "{soot}"], [1, "{tail}"]],
-              "alpha": [[0, 0], [0.15, {a0}], [0.5, {a1}], [1, 0]], "emissive": 1, "rotation_deg": [-25, 25], "spin_deg": [-12, 12], "texture": "puff",
-              "flipbook": {{"cols": 4, "rows": 4, "over_life": true}}, "blend": "alpha", "soft": {so}, "lit": true, "priority": 0.5{space}}}"##,
-            rate = r((2.0 + 5.0 * sm) * nf / if sheets { 1.6 } else { 1.0 }),
+              "size": [[0, {z0}], [0.4, {z1}], [1, {z2}]], "size_random": [0.7, 1.35], "color": [[0, "{soot}"], [1, "{tail}"]],
+              "alpha": [[0, 0], [0.3, {a0}], [0.55, {a1}], [1, 0]], "emissive": 1, "rotation_deg": [0, 360], "spin_deg": [-12, 12], "texture": "billow",
+              "flipbook": {{"cols": 4, "rows": 4, "fps": 0, "random_start": true}}, "blend": "alpha", "soft": {so}, "lit": true, "priority": 0.5{space}}}"##,
+            // From none at `smoke` 0 (no base rate that would appear at once), full by a quarter.
+            rate = r((2.0 + 5.0 * sm) * (sm / 0.25).min(1.0) * nf / (1.0 + 0.6 * b)),
             l0 = r(3.0 * tt),
             l1 = r(4.5 * tt),
             rs = r(0.6 * radius),
@@ -228,55 +273,68 @@ fn make(ctx: &Ctx) -> Made {
     made
 }
 
-/// The default fire's light intensity (at the natural radius, a brazier).
-const LIGHT: f64 = 1.0;
+/// The brazier's light intensity (an engine estimate, see the module's notes).
+const LIGHT: f64 = 0.6;
 
-/// The light's intensity against the default fire's, by the fire's size `s`: the flame's
-/// projected area (s^1.8) up to a brazier, s^1.2 above it (see the module's notes).
+/// The fire's scale as drawn: `radius` and the common `size` together (one law for both).
+fn scale(a: &crate::args::Args) -> f64 {
+    a.num("radius") / RADIUS * a.num("size")
+}
+
+/// The light's intensity: the flame's projected area as drawn, S^1.8 up to a brazier and S^1.2
+/// above it (see the module's notes), times `height`, held at the effect format's ceiling of
+/// 1,000 (reached only past a drawn radius, `radius` x `size`, of about 31 m with the tallest
+/// flames, 43 m at twice their height, and never at their natural height within the ranges).
+fn light_intensity(a: &crate::args::Args) -> f64 {
+    (LIGHT * light_area(scale(a)) * a.num("height")).min(1000.0)
+}
+
+/// The light's reach where it falls to a twentieth, written so that the common `size`'s uniform
+/// scale (which multiplies a light's range) lands on it.
+fn light_range(a: &crate::args::Args) -> f64 {
+    (light_intensity(a) / 0.05).sqrt().max(0.3) / a.num("size")
+}
+
+/// The light's intensity against a brazier's, by the fire's scale `s`: the flame's projected
+/// area (s^1.8) up to a brazier, s^1.2 above it (see the module's notes).
 fn light_area(s: f64) -> f64 {
     if s <= 1.0 {
         pw(s.max(1e-3), 1.8)
     } else {
-        pw(s.min(40.0), 1.2)
+        pw(s.min(400.0), 1.2)
     }
 }
 
 /// A large fire's flames as broad sheets that merge and tear (the `blaze` texture over each
-/// sheet's life), its licks left out, and its bed as embers glowing orange to deep red.
+/// sheet's life), at `b` of their full rate (0..1: the blend from tongues), and its bed as
+/// embers glowing orange to deep red as far as the sheets have taken over.
 #[allow(clippy::too_many_arguments)]
-fn sheets_of(j: &mut Json, ctx: &Ctx, s: f64, h: f64, v: f64, tm: f64, fl: f64, space: &str) {
+fn sheets_of(j: &mut Json, ctx: &Ctx, s: f64, h: f64, v: f64, tm: f64, fl: f64, b: f64, space: &str) {
     let r = |x: f64| dmath::round_f64(x * 1000.0) / 1000.0;
-    let (core, flame, ember) = (ctx.role("core"), ctx.role("flame"), ctx.role("ember"));
-    // A sheet cools from the bed's white-yellow through orange, but it is thinned and gone
-    // before it reaches the deep red of a small flame's tip: a big area of dark orange is
-    // saturated red in linear light, and born at a steady rate it would count as red flashes
-    // (the photosensitivity rule); a large fire's top is orange where it tears, not crimson.
-    let (c, f, e) = (rgb(core), rgb(flame), rgb(ember));
-    let colour = format!(
-        r##"[[0, "{c0}"], [0.15, "{c1}"], [0.45, "{c2}"], [0.75, "{c3}"], [1, "{c4}"]]"##,
-        c0 = core,
-        c1 = hex_of(mix(c, f, 0.6)),
-        c2 = flame,
-        c3 = hex_of(f.map(|x| x * 0.88)),
-        c4 = hex_of(f.map(|x| x * 0.7)),
-    );
+    let (core, flame, ember, soot) = (ctx.role("core"), ctx.role("flame"), ctx.role("ember"), ctx.role("soot"));
+    // A sheet cools from the bed's white-yellow through orange to dark red-brown at its torn top
+    // (held out of the flash rule's saturated red by the composition), fading only once dark.
+    let dark = hex_of(mix(rgb(ember), rgb(soot), 0.5));
+    let colour = heat::curve(&[(1.0, core), (0.8, flame), (0.5, ember), (0.25, &dark)], Cooling { k: 1.8, ambient: 0.2, power: 1.2 }, 6);
+    let (f, e) = (rgb(flame), rgb(ember));
     let bed = format!(
-        r##"[[0, "{flame}"], [0.4, "{b1}"], [1, "{b2}"]]"##,
-        b1 = hex_of(mix(f, e, 0.4)),
-        b2 = hex_of(mix(f, e, 0.7).map(|x| x * 0.7)),
+        r##"[[0, "{b0}"], [0.4, "{b1}"], [1, "{b2}"]]"##,
+        b0 = hex_of(mix(rgb(core), f, b as f32)),
+        b1 = hex_of(mix(f, e, 0.4 * b as f32)),
+        b2 = hex_of(mix(f, e, 0.7 * b as f32).map(|x| x * (1.0 - 0.3 * b as f32))),
     );
     let radius = ctx.args.num("radius");
     let hgt = ctx.args.num("height");
     // The flame length h already holds `height`; a sheet grows as its square root of it.
     let z = h / hgt.sqrt();
     let sheet = format!(
-        r##"{{"name": "flames", "rate": {rate}, "lifetime": [{l0}, {l1}], "shape": {{"kind": "disc", "radius": {rd}}},
+        r##"{{"name": "sheets", "rate": {rate}, "lifetime": [{l0}, {l1}], "shape": {{"kind": "disc", "radius": {rd}}},
      "direction": [0, 1, 0], "spread_deg": 6, "speed": [{s0}, {s1}], "gravity": [0, {g}, 0], "drag": {dr},
      "noise": {{"strength": {ns}, "frequency": {nf}, "speed": {nv}}},
      "size": [[0, {z0}], [0.3, {z1}], [1, {z2}]], "size_random": [0.8, 1.25], "color": {colour},
-     "alpha": [[0, 0], [0.25, 0.9], [0.6, 0.75], [1, 0]], "emissive": 2.6, "rotation_deg": [-8, 8], "texture": "blaze",
-     "flipbook": {{"cols": 4, "rows": 4, "over_life": true}}, "blend": 0.5, "soft": {so}, "priority": 3{space}}}"##,
-        rate = r(7.5 * pw(s / 10.0, 0.5)),
+     "alpha": [[0, 0], [0.35, 0.5], [0.6, 0.44], [0.85, 0.18], [1, 0]], "emissive": 2.6, "rotation_deg": [-8, 8], "texture": "blaze",
+     "flipbook": {{"cols": 4, "rows": 4, "over_life": true}}, "blend": 0.6, "soft": {so}, "priority": 3{space}}}"##,
+        rate = r(14.0 * pw(s / 10.0, 0.5) * b),
         l0 = r(0.52 * tm),
         l1 = r(0.8 * tm),
         rd = r(0.56 * radius),
@@ -293,17 +351,11 @@ fn sheets_of(j: &mut Json, ctx: &Ctx, s: f64, h: f64, v: f64, tm: f64, fl: f64, 
         so = r(0.12 * h),
     );
     let list = edit::emitters(j);
-    list.retain(|e| edit::name(e) != "licks");
-    if let Some(f) = list.iter_mut().find(|e| edit::name(e) == "flames") {
-        *f = template(&sheet);
-    }
-    if let Some(b) = list.iter_mut().find(|e| edit::name(e) == "bed") {
-        b.set("color", template(&bed));
-        b.set("emissive", Json::from(1.6));
-        b.set("blend", Json::from(0.5));
-        b.set("texture", Json::from("puff"));
-        b.set("flipbook", template(r#"{"cols": 4, "rows": 4, "fps": 0, "random_start": true}"#));
-        b.set("alpha", template("[[0, 0], [0.2, 0.6], [1, 0]]"));
+    list.push(template(&sheet));
+    if let Some(bd) = list.iter_mut().find(|e| edit::name(e) == "bed") {
+        bd.set("color", template(&bed));
+        let e0 = bd.get("emissive").and_then(Json::as_f64).unwrap_or(2.2);
+        bd.set("emissive", Json::from(r(e0 + (1.6 - e0) * b)));
     }
 }
 
@@ -333,6 +385,12 @@ fn rgb(h: &str) -> [f32; 3] {
 
 fn mix(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
     [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]
+}
+
+/// 0 below `lo`, 1 above `hi`, smooth between (no step anywhere).
+fn smoothstep(lo: f64, hi: f64, x: f64) -> f64 {
+    let t = ((x - lo) / (hi - lo)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
 }
 
 /// `x` to the power `y` (x > 0), deterministically.
