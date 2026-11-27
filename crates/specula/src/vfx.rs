@@ -789,6 +789,18 @@ impl Library {
         self.slot_any(id, spec)?.result.as_ref()?.as_ref().ok().map(|r| &r.1)
     }
 
+    /// The decal an instance's composition carries, as a frame draws it: its spec (living from
+    /// the effect's start), its uv rect (one cell of an atlas of variants, the cell and its
+    /// mirror picked by the instance's seed: [`specula_effectus::DecalVariants`]; the whole rect
+    /// without variants) and its model (at the entity, turned by its yaw only, level on the
+    /// ground: [`composite_decal_model`]). `None` while it is not composed or has no decal.
+    pub fn composed_decal(&self, e: &Entity, spec: &VfxSpec) -> Option<(DecalSpec, [f32; 4], Mat4)> {
+        let c = self.composite(e.id, spec)?;
+        let d = c.decal.as_ref()?;
+        let uv = c.decal_variants.map_or(d.uv, |var| var.uv(d.uv, self.seed_of(e.id, spec)));
+        Some((DecalSpec { start: Some(spec.start.unwrap_or(0.0)), ..d.clone() }, uv, composite_decal_model(&e.model(), d.size)))
+    }
+
     /// The seed an instance plays with (its own `seed` argument, else its composition's).
     pub fn seed_of(&self, id: u64, spec: &VfxSpec) -> u32 {
         crate::effectus::instance_seed(spec.params.seed, own_seed(spec), self.composite(id, spec).map(|c| &**c))
@@ -2163,15 +2175,17 @@ impl Vfx {
         for (e, own) in world.fx_entities().flat_map(|e| [(e, true), (e, false)]) {
             let held;
             let mut uv = None;
+            let mut composed_model = None;
             let d = if own {
                 let Some(d) = &e.decal else { continue };
                 d
             } else {
                 // Drawn with its instance only (composed, its textures ready).
-                let Some((spec, c, d)) = e.vfx.as_ref().filter(|v| self.library.played(e.id, v).is_ok_and(|f| !f.emitters.iter().any(|m| !unseen(m) && self.textures.waiting_for(&m.texture)))).and_then(|v| self.library.composite(e.id, v).and_then(|c| c.decal.as_ref().map(|d| (v, c, d)))) else { continue };
-                // An atlas of variants: the cell is the instance's own, from its seed, at play.
-                uv = c.decal_variants.map(|var| var.uv(d.uv, self.library.seed_of(e.id, spec)));
-                held = DecalSpec { start: Some(spec.start.unwrap_or(0.0)), ..d.clone() };
+                let Some(v) = e.vfx.as_ref().filter(|v| self.library.played(e.id, v).is_ok_and(|f| !f.emitters.iter().any(|m| !unseen(m) && self.textures.waiting_for(&m.texture)))) else { continue };
+                let Some((spec, cell, m)) = self.library.composed_decal(e, v) else { continue };
+                uv = Some(cell);
+                composed_model = Some(m);
+                held = spec;
                 &held
             };
             if !in_frame(e, include_ui) {
@@ -2181,10 +2195,9 @@ impl Vfx {
             if opacity <= 0.0 {
                 continue;
             }
-            let model = if own {
-                e.model() * Mat4::from_trs(Vec3::ZERO, specula_core::math::Quat::IDENTITY, Vec3::new(d.size[0], d.size[1], d.size[2]))
-            } else {
-                composite_decal_model(&e.model(), d.size)
+            let model = match composed_model {
+                Some(m) => m,
+                None => e.model() * Mat4::from_trs(Vec3::ZERO, specula_core::math::Quat::IDENTITY, Vec3::new(d.size[0], d.size[1], d.size[2])),
             };
             let (lo, hi) = box_bounds(&model);
             if !view.sees(lo, hi) {
@@ -3372,5 +3385,55 @@ mod tests {
         // Tilted 30 degrees: still level (the corner's height is the origin's), still turned.
         let m = at(90.0, 30.0);
         assert!(corner(&m).y.abs() < 1e-4 && close(corner(&m), corner(&at(90.0, 0.0))), "{:?}", corner(&m));
+    }
+
+    /// The library's marks as a frame draws them (`Library::composed_decal`, what `build_decals`
+    /// draws): the explosion's scorch and blood_hit's stain each draw **one cell** of their 2 x 2
+    /// atlas, the cell and its mirror the instance's own from its seed (three seeds, three
+    /// different marks), never the whole atlas; and blood_hit's stain turns with the entity's
+    /// yaw (the look lane's pictures showed four marks in a grid and a splatter that did not
+    /// turn). Gore is on (the project's `style.json`): unset, blood's stain is left out.
+    #[test]
+    fn the_librarys_marks_draw_one_cell_by_seed_and_turn_with_the_entity() {
+        let mut w = World::default();
+        w.put_file_raw(crate::effectus::STYLE, Some(crate::project::ProjectFile::new(crate::project::FileKind::Style, Arc::from(r#"{"effects": {"gore": "on"}}"#), 1, Arc::from("t"))), false);
+        let mut ids = Vec::new();
+        for (effect, yaw, seed) in [("explosion", 0.0, 1), ("explosion", 0.0, 2), ("explosion", 0.0, 3), ("blood_hit", 0.0, 1), ("blood_hit", 0.0, 2), ("blood_hit", 0.0, 3), ("blood_hit", 90.0, 1)] {
+            let mut s = SpawnSpec::new(Shape::Group);
+            s.name = Some(format!("{effect}_{yaw}_{seed}"));
+            s.position = Vec3::new(4.0, 0.0, -2.0);
+            s.rotation_deg = Vec3::new(0.0, yaw, 0.0);
+            s.vfx = Some(VfxSpec { args: Some(Json::parse(&format!(r#"{{"seed": {seed}}}"#)).unwrap()), ..VfxSpec::new(effect) });
+            ids.push((effect, yaw, w.spawn(s, "t").unwrap().id));
+        }
+        let mut lib = Library::default();
+        lib.refresh(&w, 0);
+        lib.compose_wanted_now();
+        lib.refresh(&w, 0);
+        let drawn = |id: u64| {
+            let e = w.get(id).unwrap();
+            let v = e.vfx.as_ref().unwrap();
+            assert!(lib.played(id, v).is_ok(), "{} is composed", e.name);
+            lib.composed_decal(e, v).unwrap_or_else(|| panic!("{} carries a mark", e.name))
+        };
+        for effect in ["explosion", "blood_hit"] {
+            let marks: Vec<_> = ids.iter().filter(|(n, yaw, _)| *n == effect && *yaw == 0.0).map(|(_, _, id)| drawn(*id)).collect();
+            for (d, uv, _) in &marks {
+                // One cell of the 2 x 2 atlas: half the whole rect each way (a mirrored cell runs
+                // from right to left).
+                assert!(((uv[2] - uv[0]).abs() - (d.uv[2] - d.uv[0]) / 2.0).abs() < 1e-6 && ((uv[3] - uv[1]) - (d.uv[3] - d.uv[1]) / 2.0).abs() < 1e-6, "{effect}: one cell {uv:?} of {:?}", d.uv);
+            }
+            let cells: BTreeSet<[u32; 4]> = marks.iter().map(|m| m.1.map(f32::to_bits)).collect();
+            assert_eq!(cells.len(), 3, "{effect}: three seeds, three marks: {:?}", marks.iter().map(|m| m.1).collect::<Vec<_>>());
+        }
+        // The stain at yaw 90: the same mark's long side turned from +Z to +X, level.
+        let at = |yaw: f32| ids.iter().find(|(n, y, _)| *n == "blood_hit" && *y == yaw).map(|(_, _, id)| drawn(*id)).unwrap();
+        let ((d0, uv0, m0), (d90, uv90, m90)) = (at(0.0), at(90.0));
+        assert_eq!((d0.size, uv0), (d90.size, uv90), "seed 1 both: the same mark");
+        assert!(d0.size[2] != d0.size[0], "a stain longer one way than the other: {:?}", d0.size);
+        let along = |m: &Mat4| m.transform_point(Vec3::new(0.0, 0.0, 0.5)) - m.transform_point(Vec3::ZERO);
+        let (a0, a90) = (along(&m0), along(&m90));
+        assert!(a0.x.abs() < 1e-4 && (a0.z - d0.size[2] / 2.0).abs() < 1e-4, "yaw 0: along +Z {a0:?}");
+        assert!(a90.z.abs() < 1e-4 && (a90.x - d0.size[2] / 2.0).abs() < 1e-4 && a90.y.abs() < 1e-4, "yaw 90: along +X {a90:?}");
     }
 }
