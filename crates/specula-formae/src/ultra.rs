@@ -388,6 +388,11 @@ struct Wave<'m> {
     stretch: f64,
     /// The corners whose next corner changed since it was last cleared ([`Wave::close_short`]).
     touched: Vec<usize>,
+    /// The inset by which an edge event is made at the event being made now: the event's own,
+    /// or, where the event is made at a level, the last inset an event is made at that level from
+    /// (the level's tolerance after it); and that tolerance.
+    due: f64,
+    window: f64,
 }
 
 impl Wave<'_> {
@@ -541,7 +546,7 @@ impl Wave<'_> {
                 return Ok(());
             }
             let here = self.nodes[node].p;
-            if dist(self.pos(next, t), here) < self.near {
+            if self.closes_here(v, next, next, t, here) {
                 let after = self.verts[next].next;
                 let prev = self.verts[v].prev;
                 let (l, r) = (self.verts[v].l, self.verts[next].r);
@@ -556,7 +561,7 @@ impl Wave<'_> {
                 continue;
             }
             let prev = self.verts[v].prev;
-            if dist(self.pos(prev, t), here) < self.near {
+            if self.closes_here(prev, v, prev, t, here) {
                 let before = self.verts[prev].prev;
                 let after = self.verts[v].next;
                 let (l, r) = (self.verts[prev].l, self.verts[v].r);
@@ -576,6 +581,30 @@ impl Wave<'_> {
         self.edge_event(prev, t);
         self.edge_event(v, t);
         self.split_cands(v, t)
+    }
+
+    /// Whether the corner `other`, at one end of the piece from `a` to `b`, is one with the node at
+    /// `here` made at `t` at its other end: nearer to it than the event tolerance, or on a piece
+    /// that is shrinking and whose own edge event is due by [`Wave::due`] (it closes at the same
+    /// inset, so at the same node), standing no farther from it than the two corners part in the
+    /// tolerance of a level. (Where an event within that tolerance of a level is made at the
+    /// level, the corners that meet at it stand apart there by their speeds times the snap: the
+    /// symmetric event of a heart's notch, its two round joins' lines closing at once with the
+    /// line between them, was made as two or three nodes microns apart joined by corners of no
+    /// inset, and a face beside them could not be cut. Lane 5's heart.md.)
+    fn closes_here(&self, a: usize, b: usize, other: usize, t: f64, here: Pt) -> bool {
+        let d = dist(self.pos(other, t), here);
+        if d < self.near {
+            return true;
+        }
+        let u = self.lines[self.verts[a].r].u;
+        let dm = sub(self.verts[b].m, self.verts[a].m);
+        let rate = dot(dm, u);
+        if rate >= 0.0 {
+            return false;
+        }
+        let l = dot(sub(self.pos(b, t), self.pos(a, t)), u);
+        t + l / -rate <= self.due && d < self.near + 2.0 * self.window * len(dm)
     }
 
     /// A new corner between lines `l` and `r` born at `node`, its ring running on from `from`
@@ -818,7 +847,12 @@ impl Wave<'_> {
                         end += 1;
                     }
                     let middle = (g + 0.5) * part;
-                    let keep = (k..=end).min_by(|&a, &b| (along[a] - middle).abs().total_cmp(&(along[b] - middle).abs())).unwrap_or(k);
+                    // (A corner born at this level stands at its birth node, which the corners that end
+                    // there reach too: it is the one kept, so the ring and the paths agree. Lane 5's
+                    // heart.md: a 30 cm heart at 8.6% welded such a corner to its neighbour, and a face
+                    // beside the node did not close.)
+                    let born = (k..=end).find(|&c| self.nodes[self.verts[ring[(first + c) % n]].birth].t == s);
+                    let keep = born.unwrap_or_else(|| (k..=end).min_by(|&a, &b| (along[a] - middle).abs().total_cmp(&(along[b] - middle).abs())).unwrap_or(k));
                     let to = ring[(first + keep) % n];
                     for c in k..=end {
                         op(1);
@@ -1315,6 +1349,8 @@ impl Terrace {
             hi: [hi[0] + tau, hi[1] + tau],
             stretch: 1.0,
             touched: Vec::new(),
+            due: 0.0,
+            window: base_snap,
         };
         // The lines: each ring's edges, then the round joins' lines at its inward corners.
         let step = TAU / detail as f64;
@@ -1394,6 +1430,7 @@ impl Terrace {
                     let mut t = if ev.t >= s - before(i) { s } else { ev.t };
                     t = t.max(now);
                     now = t;
+                    w.due = if t == s { s + after(i) } else { t };
                     if w.verts.len() > most_verts {
                         return Err(Why::Bound);
                     }
@@ -1402,6 +1439,7 @@ impl Terrace {
                         _ => w.meet(ev.a, ev.b, t)?,
                     }
                 }
+                w.due = s + after(i);
                 w.close_short(s, level_near)?;
             }
             let rings = w.rings()?;

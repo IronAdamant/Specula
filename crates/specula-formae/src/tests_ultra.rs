@@ -492,12 +492,10 @@ fn a_callers_floor_keeps_the_points_apart() {
     // (Within the ordinary, up to a tenth of the figure's size, every one: promise 1, held in full
     // by [`the_ordinary_cases_build_with_and_without_a_floor`]. Past it a refusal for the floor is
     // allowed, with its cause: promise 4.)
-    // (Named, with its cause: at detail 128 the 30 cm heart pillowed or round bevelled both ways
-    // 4 mm deep keeps, at its top, the two sides of its point 21.7 µm apart across it, where the
-    // point's two lines meet at a small angle and no edge joins them: the merge welds along edges
-    // only. FORMAE.md, "What is promised".)
-    const NAMED: [&str; 2] = ["heart false 0.004 at 128", "heart true 0.004 at 128"];
-    let ordinary: Vec<&String> = lost.iter().filter(|l| l.1 <= 0.1 * 0.3 && !NAMED.contains(&l.0.as_str())).map(|l| &l.0).collect();
+    // (Until lane 5's mends of the notch's events, the 30 cm heart pillowed or round bevelled both
+    // ways 4 mm deep at detail 128 was refused here, two corners 21.7 µm apart across its point at
+    // the top: it builds now, and none is named.)
+    let ordinary: Vec<&String> = lost.iter().filter(|l| l.1 <= 0.1 * 0.3).map(|l| &l.0).collect();
     assert!(ordinary.is_empty(), "built without the floor and refused with it, in the ordinary range: {ordinary:?} ({kept} of {free_built} kept)");
     assert!(past >= 40, "only {past} went past their events");
 }
@@ -640,6 +638,33 @@ fn the_ordinary_cases_build_with_and_without_a_floor() {
 fn the_ordinary_cases_build_with_and_without_a_floor_at_256() {
     let failed = ordinary_failures(&[256]);
     assert!(failed.is_empty(), "{} ordinary cases failed: {failed:#?}", failed.len());
+}
+
+/// The 30 cm heart at detail 256 was refused at five insets between insets that built (fine
+/// sweep of 2026-11-27): pillow and round bevel at 7.4%, pillow at 8.6%, and under the floor the
+/// pillow at 2.0% and 2.6%. The cause of each (FORMAE.md, "The heart's refusals"): its notch's
+/// symmetric event, made at a level it fell within the tolerance of, was made as two or three
+/// nodes microns apart ([`crate::ultra`]'s `Wave::closes_here`), and a corner born at a level was
+/// welded away from its node (`Wave::welds`). Each builds now, checked whole.
+#[test]
+#[ignore = "a minute in a debug build: five builds at detail 256"]
+fn the_hearts_refusals_between_insets_that_build_are_mended() {
+    let (_, heart) = ordinary_figures(0.3).into_iter().find(|f| f.0 == "heart").unwrap();
+    let w = extent(&heart);
+    let t = |x: f64| (2.2 * x * w).max(0.1 * w);
+    let cases = [
+        ("pillow 7.4%", pillow(&heart, 0.05 * w, 0.05 * w, 0.074 * w).unwrap(), 0.1 * w, 0.0),
+        ("round bevel 7.4%", bevelled(&heart, t(0.074), 0.074 * w, true, false).unwrap(), t(0.074), 0.0),
+        ("pillow 8.6%", pillow(&heart, 0.05 * w, 0.05 * w, 0.086 * w).unwrap(), 0.1 * w, 0.0),
+        ("pillow 2.0% under the floor", pillow(&heart, 0.05 * w, 0.05 * w, 0.02 * w).unwrap(), 0.1 * w, 2.5e-5),
+        ("pillow 2.6% under the floor", pillow(&heart, 0.05 * w, 0.05 * w, 0.026 * w).unwrap(), 0.1 * w, 2.5e-5),
+    ];
+    for (what, s, top, floor) in cases {
+        assert!(s.past_its_events(256).unwrap(), "{what}: not past its events");
+        if let Err(why) = ordinary_case(&s, top, 256, floor, f64::INFINITY) {
+            panic!("the 30 cm heart, {what}, at 256: {why}");
+        }
+    }
 }
 
 /// The figures a work test sweeps: the five, and the reviews' adversarial ones (gears and stars
