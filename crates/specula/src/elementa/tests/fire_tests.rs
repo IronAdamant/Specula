@@ -360,3 +360,131 @@ fn a_module_that_deletes_on_ignited_and_ignites_on_burnt_is_bounded_and_replays(
         assert_eq!(&(b.state_hash(), h), want, "twin, tick {i}");
     }
 }
+
+/// A spawn through the write policy, as an agent's would be.
+fn put(e: &mut crate::Engine, rule: crate::write_policy::Rule, s: SpawnSpec) -> u64 {
+    e.world.commit(&mut e.swarm, 0, t(), journal::Kind::Spawn, rule, |wd| wd.spawn(s, "t").map(|x| x.id)).unwrap().0
+}
+
+fn element(material: &str, heat: f32, fuel_s: f32) -> Json {
+    Json::obj([(super::super::PROP, Json::obj([("material", Json::from(material)), ("heat", Json::from(heat)), ("fuel_s", Json::from(fuel_s))]))])
+}
+
+/// Elementa steps after physics in the tick: a falling body's node is where physics put the body
+/// at this tick, never where it was at the last.
+#[test]
+fn the_step_sees_where_physics_put_things_this_tick() {
+    let Some(mut e) = engine() else { return };
+    let mut body = SpawnSpec::new(Shape::Cube);
+    body.name = Some("falling".into());
+    body.position = Vec3::new(0.0, 20.0, 0.0);
+    body.body = Some(crate::world::Body::new(crate::world::BodyKind::Dynamic, 5.0));
+    body.props = Json::obj([(super::super::PROP, Json::from("wood"))]);
+    let id = put(&mut e, crate::write_policy::Rule::World, body);
+    tick(&mut e);
+    let mut fell = 0.0f32;
+    for k in 0..30 {
+        let before = e.world.get(id).unwrap().world_position();
+        tick(&mut e);
+        let now = e.world.get(id).unwrap().world_position();
+        fell += before.y - now.y;
+        let node = e.elementa.sim().unwrap().node(id).expect("tracked").center - super::super::offset();
+        assert!((node - now).length() < 1e-3, "tick {k}: the node is at {node:?}, the body at {now:?} (it was at {before:?})");
+    }
+    assert!(fell > 0.5, "physics moved it: {fell} m");
+}
+
+/// Fire never deletes or chars reserved data: a burnable thing under /lex burns out and stays,
+/// and the refusal is counted (and traced `elementa.destroy_refused`).
+#[test]
+fn fire_never_takes_reserved_data_and_says_so() {
+    let Some(mut e) = engine() else { return };
+    let mut root = SpawnSpec::new(Shape::Group);
+    root.name = Some("lex".into());
+    put(&mut e, crate::write_policy::Rule::Lex, root);
+    let mut kept = SpawnSpec::new(Shape::Cube);
+    kept.name = Some("rule_box".into());
+    kept.parent = Some(crate::world::EntityKey::Path("/lex".into()));
+    kept.props = element("grass", 1.0, 1.0);
+    let id = put(&mut e, crate::write_policy::Rule::Lex, kept);
+    for _ in 0..200 {
+        tick(&mut e);
+    }
+    assert!(e.elementa.sim().unwrap().node(id).is_some_and(|n| n.phase == specula_elementa::Phase::Burnt), "it burnt out");
+    assert!(e.world.get(id).is_some(), "fire never deletes reserved data");
+    assert!(e.elementa.destroy_refused >= 1, "the refusal is counted");
+    assert!(!e.swarm.journal().entries().any(|x| &*x.by == super::super::AGENT), "nothing of fire's is journaled");
+}
+
+/// Fire takes a thing the navmesh goes around, and the navmesh mends where it stood (its tiles
+/// rebuild as for any deletion).
+#[test]
+fn fire_takes_a_navmesh_obstacle_and_the_navmesh_mends() {
+    let Some(mut e) = engine() else { return };
+    let mut floor = SpawnSpec::new(Shape::Cube);
+    floor.name = Some("floor".into());
+    floor.position = Vec3::new(0.0, -0.5, 0.0);
+    floor.scale = Vec3::new(20.0, 1.0, 20.0);
+    put(&mut e, crate::write_policy::Rule::World, floor);
+    let mut nav = SpawnSpec::new(Shape::Group);
+    nav.name = Some("nav".into());
+    put(&mut e, crate::write_policy::Rule::Nav, nav);
+    let settings = crate::nav::MeshSettings::new(
+        specula_via::Config { bounds_min: Vec3::new(-10.0, -1.0, -10.0), bounds_max: Vec3::new(10.0, 4.0, 10.0), tile_cells: 32, ..Default::default() },
+        crate::nav::Sources::default(),
+        8,
+    );
+    let mut mesh = SpawnSpec::new(Shape::Group);
+    mesh.name = Some("default".into());
+    mesh.parent = Some(crate::world::EntityKey::Path("/nav".into()));
+    mesh.props = Json::obj([(crate::nav::MESH_KEY, settings.to_json())]);
+    put(&mut e, crate::write_policy::Rule::Nav, mesh);
+    let mut block = SpawnSpec::new(Shape::Cube);
+    block.name = Some("crate".into());
+    block.position = Vec3::new(5.0, 0.5, 5.0);
+    block.props = element("grass", 1.0, 3.0);
+    put(&mut e, crate::write_policy::Rule::World, block);
+    let at = Vec3::new(5.0, 0.0, 5.0);
+    let hole = |e: &crate::Engine| e.nav.meshes.values().next().is_some_and(|s| s.mesh.poly_count() > 0 && s.mesh.nearest(at, Vec3::new(0.01, 0.5, 0.01)).is_none());
+    let mut was_hole = false;
+    for _ in 0..600 {
+        tick(&mut e);
+        was_hole |= hole(&e) && e.world.find_path("/crate").is_ok();
+    }
+    assert!(was_hole, "the crate was an obstacle");
+    assert!(e.world.find_path("/crate").is_err(), "fire took it");
+    assert!(e.nav.meshes.values().next().is_some_and(|s| s.mesh.nearest(at, Vec3::new(0.01, 0.5, 0.01)).is_some()), "the navmesh mended where it stood");
+}
+
+/// A save written, read and put in place at every tick of a short fire, through the engine's
+/// own save path, each run on from its load: the world's hash and Elementa's are a run without
+/// saves at every tick, through ignitions, burn-outs and fire's deletions.
+#[test]
+fn a_save_and_load_at_every_tick_of_a_fire_goes_on_alike() {
+    static SAVES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let build = || {
+        let mut e = engine()?;
+        e.saves_dir = std::env::temp_dir().join(format!("specula-elementa-every-{}-{}", std::process::id(), SAVES.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+        for i in 0..8 {
+            let mut s = SpawnSpec::new(Shape::Cube);
+            s.name = Some(format!("g{i}"));
+            s.position = Vec3::new(i as f32 * 0.9, 0.2, 0.0);
+            s.scale = Vec3::new(0.8, 0.4, 0.8);
+            s.props = element("grass", if i == 0 { 1.0 } else { 0.0 }, 0.5);
+            put(&mut e, crate::write_policy::Rule::World, s);
+        }
+        Some(e)
+    };
+    let Some(mut a) = build() else { return };
+    const N: usize = 150;
+    let run: Vec<(u64, Option<u64>)> = (0..N).map(|_| (tick(&mut a), a.state_hash())).map(|(h, s)| (s, h)).collect();
+    assert!(a.elementa.destroyed_count >= 4, "a fire ran and fire took what burnt out: {}", a.elementa.destroyed_count);
+    let Some(mut b) = build() else { return };
+    for (t, want) in run.iter().enumerate() {
+        b.save_and_load_now("every").map_err(|e| e.to_json().to_string()).expect("saves and loads");
+        let h = tick(&mut b);
+        assert_eq!(&(b.state_hash(), h), want, "loaded before tick {t}");
+    }
+    let _ = std::fs::remove_dir_all(&a.saves_dir);
+    let _ = std::fs::remove_dir_all(&b.saves_dir);
+}
