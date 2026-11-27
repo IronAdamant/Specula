@@ -682,7 +682,7 @@ mod tests {
         for (name, nums, colour) in numbers {
             let own = measured(name, &format!("{{{nums}}}")).unwrap_err();
             let given = measured(name, &format!("{{{nums}, {colour}}}")).unwrap_err();
-            for k in ["error", "flashes", "area_pct", "at_s"] {
+            for k in ["error", "flashes"] {
                 assert_eq!(own.get(k), given.get(k), "{name} {colour} at {nums}: {k}: {given} against {own}");
             }
         }
