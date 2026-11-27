@@ -149,8 +149,8 @@ fn no_word_of_a_project_reaches_the_engines_voice() {
     let store_files: Vec<(String, FileKind)> = {
         let assets = crate::project::scan(&crate::project::Mount { name: "assets".into(), root: project.join("assets"), kind: crate::project::MountKind::Assets });
         let root = crate::project::scan(&crate::project::Mount { name: String::new(), root: project.clone(), kind: crate::project::MountKind::Root });
-        let mut v: Vec<(String, FileKind)> = assets.files.into_iter().map(|(p, k)| (format!("assets/{p}"), k)).collect();
-        v.extend(root.files);
+        let mut v: Vec<(String, FileKind)> = assets.files.into_iter().map(|(p, k, _)| (format!("assets/{p}"), k)).collect();
+        v.extend(root.files.into_iter().map(|(p, k, _)| (p, k)));
         for i in 0..6 {
             v.push((format!("modules/{} {}/Cargo.toml", MADE_UP[i + 6], MADE_UP[(i + 8) % 12]), FileKind::Cargo));
         }

@@ -9,7 +9,6 @@ use crate::world::{Change, WorldError};
 use crate::Engine;
 use specula_core::Json;
 use specula_protocol::ToolOutput;
-use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -401,7 +400,7 @@ impl Engine {
         }
         let new = match file {
             Some((_, text)) => {
-                if let Err(e) = project::room_for(self.world.files(), path, text.len()) {
+                if let Err(e) = project::room_for(self.world.files(), path, kind, text.len()) {
                     return Err(Committed::Refused(e));
                 }
                 // Binary files: their bytes must be in the content store, within the store's bound.
@@ -679,9 +678,14 @@ impl Engine {
 
     /// Mounts `mount` and imports its files (one journal entry by `disk`); returns how many changed.
     fn project_mount_folder(&mut self, mount: Mount) -> usize {
-        // (The store's room for the project's files: past it a mount reads nothing more.)
-        let held = self.world.files().keys().filter(|p| !project::is_taste_state(&project::journal_path(p))).count();
-        let found = self.project.mount(mount, project::MAX_FILES.saturating_sub(held));
+        self.project_mount_folders(vec![mount])
+    }
+
+    /// Mounts `mounts` at once and imports their files (one journal entry by `disk`): read in
+    /// one order across them, the project's own kinds first, within the store's room
+    /// ([`project::Disk::mount_all`]). Returns how many changed.
+    fn project_mount_folders(&mut self, mounts: Vec<Mount>) -> usize {
+        let found = self.project.mount_all(mounts, self.world.files());
         let events = found.into_iter().map(|(path, kind, text, stamp)| Event::Changed { path, kind, text, stamp }).collect();
         self.project_import(events).len()
     }
@@ -846,96 +850,37 @@ impl Engine {
         self.orient.set_with(ticket, facts, self.catalog_mirror.files().clone());
     }
 
-    /// At start: the assets root becomes the `assets` mount, its files the store's first entry.
-    pub(crate) fn project_mount_assets(&mut self, root: PathBuf) {
+    /// At start: the assets root becomes the `assets` mount, and for an engine opened on a
+    /// project its own folder the root mount (docs/design/FIRST_HOUR.md, slices 3 and 6), which
+    /// mirrors the game file (`game.json`) and the notes (`notes/<id>.md`) and nothing else
+    /// (neither need exist yet: the first write makes it; a project whose assets root is the
+    /// project itself still has one path a file: the assets mount mirrors neither of the two).
+    /// Both are mounted at once, so a store past its limits keeps the project's own files of
+    /// either folder before any recipe; their files are the store's first entry.
+    pub(crate) fn project_mount_start(&mut self, assets: PathBuf, project: Option<&std::path::Path>) {
         self.swarm.reserve(DISK_AGENT);
-        let root = specula_logic::fix::canonical(&root);
-        let n = self.project_mount_folder(Mount { name: project::ASSETS.into(), root, kind: MountKind::Assets });
+        let mut mounts = vec![Mount { name: project::ASSETS.into(), root: specula_logic::fix::canonical(&assets), kind: MountKind::Assets }];
+        if let Some(p) = project {
+            mounts.push(Mount { name: project::ROOT_MOUNT.into(), root: specula_logic::fix::canonical(p), kind: MountKind::Root });
+        }
+        let began = Instant::now();
+        let n = self.project_mount_folders(mounts);
+        // (Said with counts only: what the mounts read and how long they took, for whoever
+        // measures a large project's start.)
+        let left_out: usize = self.project.unlisted_tally().values().sum();
+        specula_core::trace_event!(&crate::trace_sink::ENGINE, Info, "project.mounted", files = self.world.files().len() as u64, left_out = left_out as u64, text_bytes_read = self.project.bytes_read[0], binary_bytes_read = self.project.bytes_read[1], ms = began.elapsed().as_secs_f64() * 1000.0);
         if n > 0 {
             eprintln!("specula: {n} project files mirrored (project_list)");
         }
     }
 
-    /// At start, for an engine opened on a project: the project's own folder becomes the root
-    /// mount (docs/design/FIRST_HOUR.md, slices 3 and 6), which mirrors the game file
-    /// (`game.json`) and the notes (`notes/<id>.md`) and nothing else. Neither need exist yet:
-    /// the first write makes it. A project whose assets root is the project itself still has
-    /// one path a file: the assets mount mirrors neither of the two.
-    pub(crate) fn project_mount_root(&mut self, project: &std::path::Path) {
-        let root = specula_logic::fix::canonical(project);
-        self.project_mount_folder(Mount { name: project::ROOT_MOUNT.into(), root, kind: MountKind::Root });
-    }
-
     /// Imports what the disk holds (edits made outside the engine, mounts, races found while
     /// writing) as one journal entry by `disk`. Returns the paths whose text changed.
     fn project_import(&mut self, events: Vec<Event>) -> Vec<String> {
-        // The last word per path.
-        let mut by_path: BTreeMap<String, Event> = BTreeMap::new();
-        for ev in events {
-            by_path.insert(ev.path().to_owned(), ev);
-        }
-        let mut puts: Vec<(String, Option<ProjectFile>, bool)> = Vec::new();
-        let mut stamps = Vec::new();
-        // The store's room, against the store and every file of this batch before it (a mount
-        // of a folder past the store's limits mirrors what fits, in path order, and counts the
-        // rest: project::Unmirrored::PastLimit).
-        let mut room = project::Room::of(self.world.files());
-        let mut refused = 0usize;
-        for (path, ev) in by_path {
-            if !self.project.still_current(&ev) {
-                continue;
-            }
-            let cur = self.world.files().get(&path);
-            match ev {
-                Event::Changed { kind, text, stamp, .. } => {
-                    if cur.is_some_and(|f| f.hash == stamp.hash) {
-                        // Readable again, and what the store holds: nothing is held any more.
-                        self.project.held.remove(&path);
-                        self.project.pending.remove(&path);
-                        self.project.stamp(&path, stamp);
-                        continue;
-                    }
-                    if let Err(e) = room.admit(self.world.files(), &path, kind, &text) {
-                        // (Said once a file, for the first few of a batch: a mount past the limits
-                        // refuses thousands, and they are counted where the orientation reads.)
-                        refused += 1;
-                        if refused <= 8 {
-                            self.project.note_conflict(&path, format!("changed on disk but not mirrored: {}", e.message));
-                        }
-                        let why = if e.code == "too_large" { project::Unmirrored::Unreadable } else { project::Unmirrored::PastLimit };
-                        self.project.refuse(&path, kind, why, Some((stamp.len, stamp.mtime)));
-                        continue;
-                    }
-                    self.project.admitted(&path);
-                    if self.project.pending.contains_key(&path) {
-                        let v = cur.map_or(0, |f| f.version);
-                        self.project.note_conflict(&path, format!("edited on disk while the engine's version {v} wasn't written yet: the disk's text was kept, and version {v} is in the journal (project_read with version, or world_undo)"));
-                    }
-                    self.project.held.remove(&path);
-                    let version = self.world.file_version_floor(&path) + 1;
-                    puts.push((path.clone(), Some(ProjectFile::new(kind, text, version, Arc::from(DISK_AGENT))), cur.is_none()));
-                    stamps.push((path, Some(stamp)));
-                }
-                Event::Removed { .. } => {
-                    self.project.held.remove(&path);
-                    self.project.admitted(&path);
-                    room.release(self.world.files(), &path);
-                    if cur.is_some() {
-                        puts.push((path.clone(), None, false));
-                    }
-                    stamps.push((path, None));
-                }
-                Event::Unreadable { len, mtime, why, .. } => {
-                    let fresh = self.project.held.get(&path).is_none_or(|h| (h.0, h.1) != (len, mtime));
-                    if fresh {
-                        self.project.note_conflict(&path, format!("changed on disk into something that can't be mirrored ({why}): held, never overwritten; fix it on disk or replace it with replace_unreadable: true"));
-                    }
-                    self.project.held.insert(path, (len, mtime, why));
-                }
-                // (Counts, which `Disk::drain` keeps: `still_current` never passes them.)
-                Event::Unlisted { .. } | Event::Unmirrored { .. } => {}
-            }
-        }
+        // (What fits the store's room, the project's own files first; the rest refused and
+        // counted: project::Disk::import.)
+        let world = &self.world;
+        let project::Imported { puts, stamps } = self.project.import(world.files(), |p| world.file_version_floor(p), events);
         let tick = self.clock.tick();
         let changed: Vec<String> = puts.iter().map(|(p, _, _)| p.clone()).collect();
         if !puts.is_empty() {
@@ -1260,8 +1205,7 @@ mod notes_tests {
         std::fs::create_dir_all(root.join("target").join("notes")).unwrap();
         std::fs::write(root.join("target").join("notes").join("brief.md"), brief).unwrap();
         let Some(mut e) = crate::workers::charge_tests::engine_at(&root.join("assets")) else { return };
-        e.project_mount_assets(root.join("assets"));
-        e.project_mount_root(&root);
+        e.project_mount_start(root.join("assets"), Some(&root));
         let own: Vec<(&str, FileKind)> = e.world.files().iter().map(|(p, f)| (p.as_str(), f.kind)).collect();
         assert_eq!(
             own,

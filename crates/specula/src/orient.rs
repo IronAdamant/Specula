@@ -80,6 +80,27 @@ pub fn kind_label(path: &str, k: FileKind) -> Option<&'static str> {
 /// The labels in the order the orientation and the catalogue give them.
 pub const LABELS: [&str; 12] = ["recipes", "models", "images", "sounds", "music", "interface", "strings", "timelines", "animations", "effects", "styles", "modules"];
 
+/// The label of a file the store does not hold (`project::Unmirrored`), in the counts of what is
+/// left out: [`kind_label`], and for the kinds told on lines of their own or by their module,
+/// a label of the counts alone (the game file, the notes, the approved style folder, a
+/// module's sources and data), so that every kind left out is counted. Taste state is not
+/// (its own pool, private).
+pub fn left_out_label(path: &str, k: FileKind) -> Option<&'static str> {
+    kind_label(path, k).or(match k {
+        FileKind::Game => Some("game file"),
+        FileKind::Note => Some("notes"),
+        FileKind::StyleData | FileKind::StyleNotes => Some("style folder"),
+        FileKind::Rust | FileKind::Json => Some("module files"),
+        _ => None,
+    })
+}
+
+/// The labels of what is left out, in the order they are said: [`LABELS`], then the rest of
+/// [`left_out_label`]'s.
+pub const LEFT_OUT_LABELS: [&str; 16] = [
+    "recipes", "models", "images", "sounds", "music", "interface", "strings", "timelines", "animations", "effects", "styles", "modules", "game file", "notes", "style folder", "module files",
+];
+
 /// A listed file's folder and name: a module's `Cargo.toml` is named by its module's folder
 /// and listed in the folder above it; any other file by its stem, in its own folder.
 pub fn entry_name(path: &str, kind: FileKind) -> (&str, &str) {
@@ -170,26 +191,32 @@ impl Facts {
     /// The facts of a project folder as the engine would mirror it (its `assets` folder and its
     /// own folder's game file and notes), from a listing of the disk (`project::scan`): for a
     /// shell's command that has no engine to ask (`specula new`). Reads no file's text; writes
-    /// nothing. As the engine mirrors a mount, the first [`crate::project::MAX_FILES`] files in
-    /// path order are counted as the store's and the rest as past its limits (by count: the
-    /// store's limit of text is not read here); what the walk could not mirror is counted too.
+    /// nothing. As the engine mirrors a mount ([`crate::project::Disk::mount_all`]), files are
+    /// taken in its order (the project's own kinds first, then by path) while the store has
+    /// room for their sizes as the directory gives them, and the rest are counted as past its
+    /// limits or too large; what the walk could not mirror is counted too. (A file that is not
+    /// UTF-8 is counted as the store's here: no text is read.)
     pub fn of_folder(folder: &std::path::Path) -> Facts {
-        use crate::project::{scan, Mount, MountKind, Unmirrored};
+        use crate::project::{rank, scan, Mount, MountKind, Room, Unmirrored};
         let assets_mount = Mount { name: crate::project::ASSETS.into(), root: folder.join(crate::project::ASSETS), kind: MountKind::Assets };
         let assets = scan(&assets_mount);
         let root = scan(&Mount { name: crate::project::ROOT_MOUNT.into(), root: folder.to_path_buf(), kind: MountKind::Root });
-        let mut files: Vec<(String, FileKind)> = assets.files.into_iter().map(|(p, k)| (format!("{}/{p}", crate::project::ASSETS), k)).collect();
+        let mut files: Vec<(String, FileKind, crate::project::Meta)> = assets.files.into_iter().map(|(p, k, m)| (format!("{}/{p}", crate::project::ASSETS), k, m)).collect();
         files.extend(root.files);
+        files.sort_by(|a, b| (rank(a.1), &a.0).cmp(&(rank(b.1), &b.0)));
         let mut f = Facts { project: true, cut_short: assets.truncated || root.truncated, ..Facts::default() };
-        let mut held = [0usize; 2];
-        for (p, k) in &files {
-            let pool = usize::from(crate::project::is_taste_state(&crate::project::journal_path(p)));
-            let max = if pool == 1 { crate::project::MAX_TASTE_FILES } else { crate::project::MAX_FILES };
-            if held[pool] < max {
-                held[pool] += 1;
-                f.count_file(p, *k, true);
-            } else if let Some(label) = kind_label(p, *k) {
-                *f.unlisted.entry((label, Unmirrored::PastLimit)).or_default() += 1;
+        let none = std::collections::BTreeMap::new();
+        let mut room = Room::of(&none);
+        for (p, k, (len, _)) in &files {
+            let (text, blob) = if k.is_binary() { (0, *len) } else { (*len as usize, 0) };
+            match room.take(&none, p, *k, text, blob) {
+                Ok(()) => f.count_file(p, *k, true),
+                Err(e) => {
+                    if let Some(label) = left_out_label(p, *k) {
+                        let why = if e.code == "too_large" { Unmirrored::Unreadable } else { Unmirrored::PastLimit };
+                        *f.unlisted.entry((label, why)).or_default() += 1;
+                    }
+                }
             }
         }
         for (k, n) in assets.unlisted.into_iter().chain(root.unlisted) {
@@ -201,6 +228,11 @@ impl Facts {
     /// Files of a listed kind not in the store, of all kinds and reasons.
     pub fn unlisted_total(&self) -> usize {
         self.unlisted.values().sum()
+    }
+
+    /// How many files of one label ([`left_out_label`]) are not in the store, for any reason.
+    pub fn left_out(&self, label: &str) -> usize {
+        self.unlisted.iter().filter(|((l, _), _)| *l == label).map(|(_, n)| n).sum()
     }
 
     /// How many files of one label.
@@ -264,7 +296,7 @@ fn unlisted_line(f: &Facts) -> Option<String> {
         *by_label.entry(label).or_default() += n;
         *by_why.entry(*why).or_default() += n;
     }
-    let kinds: Vec<String> = LABELS.iter().filter_map(|l| by_label.get(l).map(|n| format!("{n} {l}"))).collect();
+    let kinds: Vec<String> = LEFT_OUT_LABELS.iter().filter_map(|l| by_label.get(l).map(|n| format!("{n} {l}"))).collect();
     let whys: Vec<String> = by_why
         .iter()
         .map(|(w, n)| {
@@ -274,6 +306,7 @@ fn unlisted_line(f: &Facts) -> Option<String> {
                 Unmirrored::NameNotAllowed => "with a name some system refuses",
                 Unmirrored::TooDeep => "too deep",
                 Unmirrored::Unreadable => "unreadable",
+                Unmirrored::NameTooLong => "with a name too long",
             };
             format!("{n} {said}")
         })
@@ -329,17 +362,27 @@ fn lines(f: &Facts, said: &str, kits: bool) -> String {
         out.push(u);
     }
     if f.project {
+        // (A kind on disk and left out of the store is said so, never "none": its count is in
+        // the line of what is not in the store.)
+        let (notes_out, game_out) = (f.left_out("notes"), f.left_out("game file"));
         out.push(match (f.notes, f.brief, f.how) {
+            (0, ..) if notes_out > 0 => format!("Notes: {notes_out} on disk are not in the store (the store is full); the memory_* tools do not reach them until there is room."),
             (0, ..) => "Notes: none yet (nothing is written into a project unasked); memory_note {kind: \"brief\", title, text} keeps what the game is, for every agent after you.".to_owned(),
             (n, brief, how) => {
                 let named: Vec<&str> = [(brief, "notes/brief.md"), (how, "notes/how.md")].into_iter().filter(|(h, _)| *h).map(|(_, p)| p).collect();
                 let rest = n - named.len();
                 let named = if named.is_empty() { format!("{n} notes") } else { format!("{}{}", named.join(" and "), if rest > 0 { format!(" and {rest} more") } else { String::new() }) };
-                format!("Notes: {named} in notes/ (agent_hello gives the brief and the how-to; memory_list lists them all).")
+                if notes_out > 0 {
+                    format!("Notes: {named} in notes/; {notes_out} more on disk are not in the store (agent_hello gives the brief and the how-to; memory_list lists those it holds).")
+                } else {
+                    format!("Notes: {named} in notes/ (agent_hello gives the brief and the how-to; memory_list lists them all).")
+                }
             }
         });
         out.push(if f.game {
             "Game file: game.json; its rules are the modules it names (game_state shows how a run stands; specula run . plays it with no window).".to_owned()
+        } else if game_out > 0 {
+            "Game file: game.json is on disk and not in the store (see what is not in the store): the engine does not run it until there is room.".to_owned()
         } else {
             "Game file: none (game.json at the project's root makes it a game the engine runs: notes/how.md of a new project says how).".to_owned()
         });

@@ -826,12 +826,9 @@ fn run_with(mut game: Option<Box<dyn Game>>) -> Result<(), String> {
     // Mounting them moves the world's revision, but nothing a world file holds has changed, so a
     // world that was clean before the mount stays clean (no false "unsaved changes" at start).
     let clean = !engine.dirty();
-    engine.project_mount_assets(assets.clone());
     // An engine opened on a project mirrors the project's own files too: its game file, which the
-    // shell follows while it runs, and its notes (the memory_* tools).
-    if let Some(p) = &project {
-        engine.project_mount_root(&p.path);
-    }
+    // shell follows while it runs, and its notes (the memory_* tools); both folders at once.
+    engine.project_mount_start(assets.clone(), project.as_ref().map(|p| p.path.as_path()));
     if clean {
         engine.saved_revision = engine.world.revision();
         engine.saved_seq = engine.swarm.journal().last_seq();
