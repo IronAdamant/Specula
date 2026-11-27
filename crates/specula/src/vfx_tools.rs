@@ -248,7 +248,7 @@ pub fn definitions() -> Vec<ToolDef> {
                           (1/s), noise {strength, frequency, speed} (curl-like swirl), size (m, or curve [[u, m]...] over life u \
                           0..1), size_random [min, max], color (\"#rrggbb\" or [[u, colour]...], sRGB), alpha (curve), emissive \
                           (HDR x; above 1 blooms), rotation_deg [min, max], spin_deg [min, max], texture (soft, spark, smoke, \
-                          flame, ring, rune, dust, or a .png under the assets folder), flipbook {cols, rows, fps | over_life: \
+                          flame, ring, rune, dust, flames, puff, streak, chunk, or a .png under the assets folder), flipbook {cols, rows, fps | over_life: \
                           true, random_start, frames}, blend (\"additive\" | \"alpha\" | 0..1 mix), soft (m of depth fade), lit, \
                           stretch (s: sparks streak along velocity), space (\"local\" | \"world\": trails), inherit_velocity, \
                           collide {plane: m above the emitter | ground: true, mode: kill | slide | stick, radius}, lod {start, \

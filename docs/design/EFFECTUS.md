@@ -266,22 +266,43 @@ Stage 1a (`crates/specula-effectus`): nine entries, the four of stage 1 (`fire`,
 `duration` for a loop) and one colour argument per role. Where it differs from the design's table
 above, this one is what is built:
 
-- `fire`'s `embers` defaults to 0, not 0.3, so that `fire` at its defaults is the old built-in
-  byte for byte (decision 2); `torch`, `campfire` and `bonfire` set it.
+- `fire`'s `embers` defaults to 0 (a brazier or a torch throws few); `campfire` and `bonfire`
+  set it.
+- **How the looks are made (2026-11-24, lane `m6-effectus-look`).** Each entry is composed from
+  a model of what it physically is, written beside it in its module: fire as a buoyant diffusion
+  flame (flame length as size^0.8, speeds and times as its square root, more tongues rather than
+  bigger ones), smoke as an entraining plume (puffs widen and thin as they rise), sparks as hot
+  ballistic bodies streaked by their speed, an explosion as a pressure front, a fireball and a
+  rising cap of smoke on three timescales. Colour comes from temperature (`heat.rs`: Newton's
+  cooling through the role colours, brightness falling with it). The particle textures they use
+  are functions in Scintilla's `textures.rs` (`flames`, `puff`, `streak`, `chunk`); no picture
+  is drawn by hand.
 - A colour role may not share an argument's name: `fire`'s smoke colour is the role `soot`, and
   `explosion`'s are `cloud` (its smoke) and `rubble` (its debris).
-- `explosion`'s shock ring is a camera-facing ring until E2 gives it a ground ring (stage 3).
+- `explosion`'s ground ring is dust thrown out along the ground (`shockwave`) until E2 gives it a
+  flat ring (stage 3).
 - `fire`'s `spread` and `explosion`'s `blast` name their Elementa behaviour in the composite;
   nothing runs it until Elementa is in the engine.
 - `size` scales an entry as Froude scaling does: lengths by `size`, times by its square root (so
   speeds by the square root and gravity unchanged), so a large fire rises and a large blast falls
   as large ones do. Every number is held inside Scintilla's limits, and a number held is said in
   the composite's `notes`.
-- Where a composition would flash more than three times a second (for example a fire grown to
-  tens of metres in a saturated red), it is built to the rule rather than refused: its particles
-  fade in instead of appearing at once, then its reds are moved towards grey or its brightness is
-  lowered, and last a part that still flashes is left out; `notes` says what was done. Over 9,000
-  seeded random argument sets (1,000 an entry), 235 needed a step and none needed a part left out.
+- **An entry keeps the flash rule by its own formula** (2026-11-27): no entry needs the
+  composer's repair at its defaults, at any corner of its numbers or over 150 drawn sets a word
+  (a test; 2,000 a word in an ignored one), and the probe's sweep of 1,500 drawn sets a word,
+  harsh colours among them, needed no repair either (the table under "The look, round 4"). The
+  repair (fade in, then grey a red or dim, last leave a part out, each said in `notes`) stays
+  as the composer's last line for a project's whole effect files and is a fault of an entry if it
+  ever acts on one.
+- **A colour given is never moved** (the lead, 2026-11-27). The composition holds the library's
+  own colours and gradients out of the rule's saturated red (each entry's author chooses them to
+  keep the rule by construction, and a default says nothing). A colour the caller, the project's
+  palette or its gore setting gives is drawn as given, gradients made from it included: if a
+  saturated red so given then flashes (a large fire in pure red), the composition is drawn as
+  composed and its `notes` say so in fixed words (`RED_GIVEN`) with Scintilla's measured figure,
+  and the caller's check (`vfx_check`, `effectus_get`, an agent's own spawn) refuses it with that
+  figure. It is never mended behind the caller's back. The sweep below counts how often that
+  happens over drawn harsh colours.
 - `cost` answers the fill at `vfx_check`'s own view (8 m) and at a view that frames the effect
   whole (two and a half times its reach): at its defaults and as every alias each entry passes
   `vfx_check` at 8 m, and at every corner its framed fill is within one screen. A 30 m blast seen
@@ -292,16 +313,143 @@ above, this one is what is built:
 <!-- effectus-table: begin -->
 | Family | Entry (aliases) | Kind | Its own args (unit default (range)) | Colour roles | Parts | Behaviour |
 |---|---|---|---|---|---|---|
-| fire | `fire` (`torch` (radius 0.08, height 1.2), `campfire` (radius 0.35, smoke 0.3, embers 0.3), `bonfire` (radius 1.6, smoke 0.5, embers 0.6), `brazier`) | loop | `radius m 0.16 (0.03..5)`, `height ratio 1 (0.3..3)`, `smoke ratio 0 (0..1)`, `embers ratio 0 (0..1)`, `flicker ratio 0.22 (0..0.6)`, `spread bool false` | `core` #ffd27a, `flame` #ff7a1f, `ember` #c2410c, `soot` #4a515c | P L S B | ignite (`spread`) |
-| smoke | `smoke` | loop | `rate /s 4 (0.5..40)`, `darkness ratio 0.5 (0..1)`, `rise m/s 0.4 (0..3)`, `spread m 1.5 (0.2..10)` | `body` #4a515c, `tail` #2a3448 | P | none |
-| explosion | `explosion` (`blast`, `boom`, `grenade` (radius 1.2, debris 16)) | oneshot | `radius m 2 (0.2..30)`, `smoke ratio 0.6 (0..1)`, `debris count 24 (0..200)`, `fireball ratio 1 (0..1)`, `shockwave bool true`, `scorch bool true`, `blast bool false` | `core` #fff2c8, `flame` #ffb347, `ember` #e2541c, `char` #5a2a1a, `cloud` #4a4440, `soot` #2a2624, `rubble` #3a3430 | P L D S B | blast (`blast`) |
-| sparks | `sparks` (`welding` (rate 40, speed 2)) | loop | `rate /s 18 (1..200)`, `speed m/s 3 (0.5..12)` | `hot` #fff2c8, `cool` #ff7a1f | P | none |
-| fire | `embers` | loop | `rate /s 5 (0.5..60)`, `rise m/s 0.8 (0..4)` | `core` #ffd27a, `flame` #ff7a1f, `ember` #c2410c | P | none |
+| fire | `fire` (`torch` (radius 0.08, height 1.2, carried 1), `campfire` (radius 0.35, smoke 0.3, embers 0.3), `bonfire` (radius 1.6, smoke 0.4, embers 0.6), `brazier`) | loop | `radius m 0.16 (0.03..5)`, `height ratio 1 (0.3..3)`, `smoke ratio 0 (0..1)`, `embers ratio 0 (0..1)`, `flicker ratio 0.22 (0..0.6)`, `carried bool false`, `spread bool false` | `core` #ffe6b0, `flame` #ff8a2a, `ember` #a02808, `soot` #2e2a28 | P L S B | ignite (`spread`) |
+| smoke | `smoke` | loop | `rate /s 7 (0.5..40)`, `darkness ratio 0.5 (0..1)`, `rise m/s 0.4 (0..3)`, `spread m 1.5 (0.2..10)`, `night ratio 0 (0..1)` | `body` #5a5e64, `tail` #4a4e56 | P | none |
+| smoke | `steam` | loop | `rate /s 10 (1..40)`, `rise m/s 1.4 (0.2..5)`, `radius m 0.1 (0.02..2)` | `vapour` #f4f6f8 | P | none |
+| explosion | `explosion` (`blast`, `boom`, `grenade` (radius 1.2, debris 16)) | oneshot | `radius m 2 (0.2..30)`, `smoke ratio 0.6 (0..1)`, `debris count 24 (0..200)`, `fireball ratio 1 (0..1)`, `shockwave bool true`, `scorch bool true`, `scorch_s s 30 (1..3600)`, `blast bool false` | `core` #fff4d8, `flame` #ffb347, `ember` #e2541c, `char` #5a2a18, `cloud` #4a4542, `soot` #221c1a, `rubble` #3e3632, `dust` #8a8072 | P L D S B | blast (`blast`) |
+| sparks | `sparks` | loop | `rate /s 90 (1..400)`, `speed m/s 3.75 (0.5..12)` | `hot` #fff0b0, `cool` #ff8a2a | P | none |
+| sparks | `welding` | loop | `rate /s 45 (1..200)`, `speed m/s 2.2 (0.5..8)`, `brightness ratio 1 (0.2..2)` | `arc` #dce8ff, `hot` #fff0b0, `cool` #ff8a2a | P L | none |
+| fire | `embers` | loop | `rate /s 8 (0.5..60)`, `rise m/s 0.7 (0..4)` | `core` #ffd27a, `flame` #ff7a1f, `ember` #c2410c | P | none |
 | magic | `motes` (`aura`, `glimmer` (rate 3)) | loop | `radius m 0.55 (0.1..5)`, `rate /s 7 (0.5..60)` | `glow` #ffffff, `fade` #a8b8c0 | P | none |
 | trail | `trail` (`ghost_trail`) | loop | `width m 0.4 (0.05..3)`, `life s 1 (0.2..4)` | `wisp` #ffffff, `fade` #9aa4a8 | P | none |
 | dust | `dust_puff` | oneshot | `radius m 0.35 (0.05..5)` | `dust` #9c937e, `shade` #5b6470, `grit` #7d7564 | P | none |
 | impact | `impact` (`hit`) | oneshot | `radius m 0.3 (0.05..3)` | `spark` #ffffff, `cool` #c8d8e0 | P L S | none |
+| blood | `blood_hit` | oneshot | `radius m 0.25 (0.05..1.5)`, `amount ratio 1 (0..2)`, `mark_s s 60 (1..3600)` | `blood` #7a0a0a, `dark` #3c0404, `dust` #9a948a | P D S | none |
 <!-- effectus-table: end -->
+
+### The look, round 4 (2026-11-27, lane `m6-effectus-look`)
+
+Every particle texture and decal the entries use is a function in Scintilla's `textures.rs`
+(`flames`, `blaze`, `billow`, `wisp`, `shard`, `drop`, `glare`, `streak`, `burn`, `splatter` and
+the older ones); no entry draws on an image a person made. Where a look is weak, the mend is in
+the mathematics of its model or its texture.
+
+**Each entry's light, and why.** A light's range is where its intensity falls to a twentieth
+(r = sqrt(I / 0.05)), written divided by `size` because the common `size` multiplies a light's
+range when it scales the entry; the intensity is not in physical units (the engine's sun and
+point lights are not), so each law below is the engine's own estimate fitted by eye on the
+reference stages and said as such.
+
+| Entry | Intensity | Why |
+|---|---|---|
+| `fire` (and its aliases) | 0.6 × A(S) × `height`, S = `radius` / 0.16 × `size`; A(S) = S^1.8 up to a brazier (S ≤ 1), S^1.2 above; at most 1,000 | The flame's projected area as drawn (radius × flame length, L ~ S^0.8 by Heskestad's law) up to a brazier; above it a compromise, said: the full law would let a bonfire outshine the sun on the ground around it. One law for `radius` and `size` (a fire of radius 1.6 m lights as a brazier at size 10, a test). 0.6 at a brazier is the most that leaves the ground under it orange, not cream, by day. The ceiling of 1,000 (the effect format's) is reached only past a drawn radius of about 31 m with the tallest flames. Its flicker is at most 3 changes a second. |
+| `explosion` (and its aliases) | 40 × S² up to the natural radius (S = `radius` / 2 × `size` ≤ 1), 40 × S above, × (0.25 + 0.75 `fireball`) below a full fireball; dims over 0.6 s | The fireball's glowing area up to the natural radius; above it linear, a compromise (a 30 m blast at the area law would white out a yard). One rise and one fall: at most one flash a second at every radius and size (a test). |
+| `welding` | 0.2 × `brightness` | An arc's light is hard and small-ranged; its waver (2.8 changes a second, at most a half) is under the rule. |
+| `impact` | 0.12 for a quarter of a second | The glow's, a few centimetres up: it lights a hand's breadth, not the yard; a larger hit is not a brighter one (its glow scales down as the burst grows). |
+| others | none | Smoke, steam, sparks, embers, motes, the trail, the dust puff and blood_hit bring no light of their own. |
+
+**What follows a physical law, and what is the engine's own estimate.** Laws: flame length as
+size^0.8 (Heskestad), speeds and times as its square root and `size` as Froude scaling (lengths
+by `size`, times by its square root); colour from temperature by Newton's cooling through the role
+colours, brightness as θ^power and never below θ⁴ of the first key (radiance as T⁴); sparks,
+drops, debris and grit ballistic under gravity and drag (evaluated exactly by Scintilla);
+blood's spray as a sheet that breaks into drops (Rayleigh-Plateau) and its stain waiting for the
+drops' ballistic landing time from 1 m. The engine's own estimates, labelled where they are made:
+every light's intensity (above); a tongue's size as L^0.48 (fitted by eye: more tongues, each
+smaller); the blend from tongues to sheets between radius 0.4 m and 1 m; a lit cloud thinning as
+1/sqrt(`size`) past the natural size (its fill grows as size^1.5, not size², a compromise of look
+and cost); the opacity of a flame as its emissivity (blend 0.55); a burn's albedos (char about
+0.05 to 0.09, ash about 0.3).
+
+**Particles and fill at the ends.** For each word, with its own numbers and `size` all at their
+minimum, at the defaults, and all at their maximum (flags and colours at their defaults, gore
+on): the peak particles alive, the fill at `vfx_check`'s reference view (8 m, 1280 × 720, 50°)
+and at a view that frames the effect whole (two and a half times its reach), measured by the
+crate's own `Cost` (the probe's `costs`):
+
+<!-- costs: begin -->
+| Word | Set | Peak particles | Fill at 8 m (screens) | Framed fill (view m) | Light I | Light range m | Flash /s |
+|---|---|---|---|---|---|---|---|
+| fire | min | 8 | 0.00 | 0.00 (8) | 0.00 | 0.30 | 0.0 |
+| fire | default | 41 | 0.02 | 0.01 (11) | 0.60 | 3.46 | 0.0 |
+| fire | max | 743 | 459.37 | 0.01 (1882) | 1000.00 | 100.00 | 0.0 |
+| smoke | min | 5 | 0.00 | 0.00 (8) | 0.00 | 0.00 | 0.0 |
+| smoke | default | 66 | 0.34 | 0.01 (49) | 0.00 | 0.00 | 0.0 |
+| smoke | max | 760 | 452.41 | 0.07 (634) | 0.00 | 0.00 | 0.0 |
+| steam | min | 2 | 0.00 | 0.00 (8) | 0.00 | 0.00 | 0.0 |
+| steam | default | 17 | 0.01 | 0.00 (19) | 0.00 | 0.00 | 0.0 |
+| steam | max | 68 | 25.97 | 0.00 (580) | 0.00 | 0.00 | 0.0 |
+| explosion | min | 41 | 0.00 | 0.00 (8) | 0.00 | 0.30 | 0.0 |
+| explosion | default | 136 | 0.99 | 0.01 (111) | 40.00 | 16.00 | 1.0 |
+| explosion | max | 544 | 6997.28 | 0.03 (4074) | 1000.00 | 100.00 | 1.0 |
+| sparks | min | 1 | 0.00 | 0.00 (8) | 0.00 | 0.00 | 0.0 |
+| sparks | default | 108 | 0.00 | 0.00 (36) | 0.00 | 0.00 | 0.0 |
+| sparks | max | 480 | 0.15 | 0.00 (706) | 0.00 | 0.00 | 0.0 |
+| welding | min | 5 | 0.00 | 0.00 (8) | 0.04 | 0.09 | 0.0 |
+| welding | default | 45 | 0.00 | 0.00 (19) | 0.20 | 2.00 | 0.0 |
+| welding | max | 184 | 0.07 | 0.00 (387) | 0.40 | 28.28 | 0.0 |
+| embers | min | 16 | 0.00 | 0.00 (8) | 0.00 | 0.00 | 0.0 |
+| embers | default | 38 | 0.00 | 0.00 (21) | 0.00 | 0.00 | 0.0 |
+| embers | max | 193 | 0.37 | 0.00 (767) | 0.00 | 0.00 | 0.0 |
+| motes | min | 2 | 0.00 | 0.00 (8) | 0.00 | 0.00 | 0.0 |
+| motes | default | 24 | 0.00 | 0.00 (8) | 0.00 | 0.00 | 0.0 |
+| motes | max | 209 | 4.71 | 0.01 (189) | 0.00 | 0.00 | 0.0 |
+| trail | min | 41 | 0.00 | 0.00 (8) | 0.00 | 0.00 | 0.0 |
+| trail | default | 41 | 0.01 | 0.01 (8) | 0.00 | 0.00 | 0.0 |
+| trail | max | 27 | 33.10 | 0.06 (186) | 0.00 | 0.00 | 0.0 |
+| dust_puff | min | 30 | 0.00 | 0.00 (8) | 0.00 | 0.00 | 0.0 |
+| dust_puff | default | 39 | 0.07 | 0.02 (17) | 0.00 | 0.00 | 1.0 |
+| dust_puff | max | 61 | 99.26 | 0.00 (2126) | 0.00 | 0.00 | 0.0 |
+| impact | min | 42 | 0.00 | 0.00 (8) | 0.12 | 0.02 | 0.0 |
+| impact | default | 42 | 0.00 | 0.00 (17) | 0.12 | 1.20 | 0.0 |
+| impact | max | 42 | 6.56 | 0.00 (1732) | 0.12 | 100.00 | 1.0 |
+| blood_hit | min | 31 | 0.00 | 0.00 (8) | 0.00 | 0.00 | 0.0 |
+| blood_hit | default | 125 | 0.01 | 0.00 (96) | 0.00 | 0.00 | 0.0 |
+| blood_hit | max | 219 | 12.91 | 0.00 (1820) | 0.00 | 0.00 | 1.0 |
+| torch | min | 35 | 0.00 | 0.00 (8) | 0.00 | 0.30 | 0.0 |
+| torch | default | 35 | 0.01 | 0.01 (8) | 0.21 | 2.03 | 0.0 |
+| torch | max | 68 | 2.96 | 0.00 (235) | 4.97 | 9.97 | 1.0 |
+| campfire | min | 59 | 0.00 | 0.00 (8) | 0.01 | 0.48 | 0.0 |
+| campfire | default | 103 | 0.13 | 0.00 (66) | 1.53 | 5.54 | 0.0 |
+| campfire | max | 127 | 78.64 | 0.01 (898) | 72.98 | 38.20 | 1.0 |
+| bonfire | min | 164 | 0.00 | 0.00 (8) | 0.18 | 1.90 | 0.0 |
+| bonfire | default | 268 | 0.95 | 0.00 (164) | 9.51 | 13.79 | 1.0 |
+| bonfire | max | 276 | 210.59 | 0.01 (1255) | 452.14 | 95.09 | 1.0 |
+| brazier | min | 8 | 0.00 | 0.00 (8) | 0.00 | 0.30 | 0.0 |
+| brazier | default | 41 | 0.02 | 0.01 (11) | 0.60 | 3.46 | 0.0 |
+| brazier | max | 743 | 459.37 | 0.01 (1882) | 1000.00 | 100.00 | 0.0 |
+| blast | min | 41 | 0.00 | 0.00 (8) | 0.00 | 0.30 | 0.0 |
+| blast | default | 136 | 0.99 | 0.01 (111) | 40.00 | 16.00 | 1.0 |
+| blast | max | 544 | 6997.28 | 0.03 (4074) | 1000.00 | 100.00 | 1.0 |
+| boom | min | 41 | 0.00 | 0.00 (8) | 0.00 | 0.30 | 0.0 |
+| boom | default | 136 | 0.99 | 0.01 (111) | 40.00 | 16.00 | 1.0 |
+| boom | max | 544 | 6997.28 | 0.03 (4074) | 1000.00 | 100.00 | 1.0 |
+| grenade | min | 76 | 0.00 | 0.00 (8) | 0.04 | 0.48 | 0.0 |
+| grenade | default | 104 | 0.27 | 0.00 (66) | 14.40 | 9.60 | 1.0 |
+| grenade | max | 110 | 21.60 | 0.00 (663) | 240.00 | 39.19 | 1.0 |
+| aura | min | 2 | 0.00 | 0.00 (8) | 0.00 | 0.00 | 0.0 |
+| aura | default | 24 | 0.00 | 0.00 (8) | 0.00 | 0.00 | 0.0 |
+| aura | max | 209 | 4.71 | 0.01 (189) | 0.00 | 0.00 | 0.0 |
+| glimmer | min | 10 | 0.00 | 0.00 (8) | 0.00 | 0.00 | 0.0 |
+| glimmer | default | 10 | 0.00 | 0.00 (8) | 0.00 | 0.00 | 0.0 |
+| glimmer | max | 10 | 0.24 | 0.00 (189) | 0.00 | 0.00 | 0.0 |
+| ghost_trail | min | 41 | 0.00 | 0.00 (8) | 0.00 | 0.00 | 0.0 |
+| ghost_trail | default | 41 | 0.01 | 0.01 (8) | 0.00 | 0.00 | 0.0 |
+| ghost_trail | max | 27 | 33.10 | 0.06 (186) | 0.00 | 0.00 | 0.0 |
+| hit | min | 42 | 0.00 | 0.00 (8) | 0.12 | 0.02 | 0.0 |
+| hit | default | 42 | 0.00 | 0.00 (17) | 0.12 | 1.20 | 0.0 |
+| hit | max | 42 | 6.56 | 0.00 (1732) | 0.12 | 100.00 | 1.0 |
+<!-- costs: end -->
+
+The camera at 8 m is inside the largest settings (a fire of radius 5 m at size 10 is 100 m
+across): their fill there is hundreds or thousands of screens by nature, and the framed column is
+what the entry holds.
+
+**The fill cap holds for the framed view.** At every corner and over the drawn sets, the framed
+fill (the camera far enough back to see the whole effect) is within one screen (a test). A camera
+inside a large effect (a bonfire at size 10 seen from 8 m is hundreds of screens of particle
+pixels) is not held by the entry: the frame's fill cap in the engine thins the nearest and
+largest particles first, so such a view costs the cap and looks thinner than the framed one.
 
 **Stage 1b, the engine** (`crates/specula/src/effectus.rs`, `effectus_tools.rs`, `vfx.rs`):
 

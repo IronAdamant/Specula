@@ -272,9 +272,14 @@ fn eval_keys(k: &[[f64; 2]], u: f64) -> f64 {
     k[k.len() - 1][1]
 }
 
+/// The one emitter a refusal's field names (`emitters[i]…`), if it names one.
+pub fn named_of(field: &str) -> Option<usize> {
+    field.strip_prefix("emitters[").and_then(|r| r.split(']').next()).and_then(|i| i.parse::<usize>().ok())
+}
+
 /// The emitters a flash refusal's field names (`emitters[2]`: that one; otherwise all of them).
 fn named(field: &str, n: usize) -> Vec<usize> {
-    field.strip_prefix("emitters[").and_then(|r| r.split(']').next()).and_then(|i| i.parse::<usize>().ok()).filter(|i| *i < n).map_or_else(|| (0..n).collect(), |i| vec![i])
+    named_of(field).filter(|i| *i < n).map_or_else(|| (0..n).collect(), |i| vec![i])
 }
 
 /// The first step against flashing: particles fade in over the first 15% of their life instead
