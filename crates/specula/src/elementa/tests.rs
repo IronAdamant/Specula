@@ -266,6 +266,51 @@ fn an_act_waiting_between_two_ticks_is_saved_and_hashed() {
     assert_eq!(h.pending().len(), MAX_PENDING_ACTS);
 }
 
+/// What `elementa_info` says between two ticks is the state now (it reads what the tick
+/// counted): its hash is the one computed afresh, with an act waiting and after a load, and its
+/// counts by phase are the nodes' (after a load too, before any tick has run).
+#[test]
+fn info_says_the_state_now_between_ticks() {
+    let fresh = |h: &Host| {
+        let sim = h.sim().unwrap();
+        let burning = sim.nodes().iter().filter(|n| n.phase == Phase::Burning).count();
+        let burnt = sim.nodes().iter().filter(|n| n.phase == Phase::Burnt).count();
+        (format!("{:016x}", h.hash().unwrap()), burning as u64, burnt as u64, sim.pending_grid_ops())
+    };
+    let said = |h: &Host, w: &World| {
+        let i = h.info_json(w, None);
+        let n = |k: &str| i.get(k).and_then(Json::as_u64).unwrap_or(u64::MAX);
+        (i.get("hash").and_then(Json::as_str).unwrap_or("").to_owned(), n("burning"), n("burnt"), n("pending_grid_ops"))
+    };
+    let mut w = World::default();
+    crates(&mut w, 6);
+    let mut h = Host::default();
+    let mut seen_burning = false;
+    for t in 0..900 {
+        step(&mut h, &w, t);
+        assert_eq!(said(&h, &w), fresh(&h), "tick {t}");
+        seen_burning |= fresh(&h).1 > 0;
+        if t == 200 {
+            h.queue(vec![Asked::check(ActKind::Wet, Target::Sphere { at: Vec3::new(3.0, 0.4, 0.0), radius: 0.5 }, 0.8).unwrap()]);
+            assert_eq!(said(&h, &w), fresh(&h), "an act waits");
+        }
+        if t == 400 {
+            let r = Host::parse_section(&h.save_section(&w, 0).unwrap()).unwrap();
+            let mut h2 = Host::default();
+            h2.restore(Some(r), &w, 0);
+            assert_eq!(said(&h2, &w), fresh(&h2), "after a load, before a tick");
+            // (The grid work pending is a count, not hashed state: a loaded simulation has its
+            // grid work pending again, 132 here against the run's 0; the hash is the same.)
+            let state = |h: &Host| {
+                let (hash, burning, burnt, _) = fresh(h);
+                (hash, burning, burnt)
+            };
+            assert_eq!(state(&h2), state(&h), "the load is the run's state");
+        }
+    }
+    assert!(seen_burning, "a fire ran");
+}
+
 /// Past the node limit the lowest ids are tracked and the rest wait, and are taken in, lowest
 /// first, as room comes; a load holds the same waiting set, and adds the same.
 #[test]

@@ -644,6 +644,10 @@ pub struct Host {
     /// the nodes into other cells costs (counted), so that `elementa_info` reads them for free.
     crowded: (u32, u32),
     moving_1pc: u64,
+    /// As of the last tick: nodes by phase (intact, burning, burnt, frozen) and the grid work
+    /// pending, so that `elementa_info` reads them for free.
+    phases: [usize; 4],
+    pending_grid: u64,
     /// Counters for `elementa_info` (not hashed: they say what was done, never decide it).
     acts_applied: u64,
     acts_failed: u64,
@@ -1126,6 +1130,7 @@ impl Host {
             let n = sim.nodes().len() as u64;
             self.moving_1pc = sim.moving_grid_ops(n.div_ceil(100) * u64::from(sim.ticks_per_step()));
         }
+        (self.phases, self.pending_grid) = counts(sim);
         let limits = sim.config().limits;
         self.last = Some((tick, r));
         // Traces when a limit starts or stops biting (never a print; nothing feeds back).
@@ -1487,6 +1492,7 @@ impl Host {
             self.synced = Some((generation, world.draw_epoch()));
             self.dirty = ids;
         }
+        (self.phases, self.pending_grid) = counts(&r.sim);
         self.sim = Some(r.sim);
         self.fire = r.fire;
         note
@@ -1531,15 +1537,7 @@ impl Host {
             ]),
         ));
         if let Some(sim) = &self.sim {
-            let mut count = [0usize; 4];
-            for n in sim.nodes() {
-                count[match n.phase {
-                    Phase::Intact => 0,
-                    Phase::Burning => 1,
-                    Phase::Burnt => 2,
-                    Phase::Frozen => 3,
-                }] += 1;
-            }
+            let count = self.phases;
             out.push(("tick", Json::from(sim.tick())));
             out.push(("nodes", Json::from(sim.nodes().len())));
             out.push(("burning", Json::from(count[1])));
@@ -1551,8 +1549,14 @@ impl Host {
             out.push(("crowded_cells", Json::from(self.crowded.0)));
             out.push(("most_in_a_cell", Json::from(self.crowded.1)));
             out.push(("moving_grid_ops_1_percent", Json::from(self.moving_1pc)));
-            out.push(("pending_grid_ops", Json::from(sim.pending_grid_ops())));
-            out.push(("hash", Json::from(format!("{:016x}", self.fire.hash(sim)))));
+            out.push(("pending_grid_ops", Json::from(self.pending_grid)));
+            // The hash recorded after the last tick's step and destruction is the state now,
+            // unless an act was asked for since (a load or a restart forgets both).
+            let hash = match (self.hashes.back(), &self.last) {
+                (Some((at, h)), Some((t, _))) if at == t && self.fire.pending.is_empty() => *h,
+                _ => self.fire.hash(sim),
+            };
+            out.push(("hash", Json::from(format!("{hash:016x}"))));
         }
         out.push(("waiting_for_room", Json::from(self.fire.waiting.len())));
         out.push((
@@ -1666,6 +1670,25 @@ impl Host {
             out.push(("list", Json::obj([("which", Json::from(which)), ("items", Json::Arr(items)), ("next_after", next.map_or(Json::Null, Json::from))])));
         }
         Json::obj(out)
+    }
+}
+
+/// Nodes by phase (intact, burning, burnt, frozen) and the grid work pending: what
+/// `elementa_info` says, counted once a tick (and at a load), never at each call.
+fn counts(sim: &Elementa) -> ([usize; 4], u64) {
+    let mut by = [0usize; 4];
+    for n in sim.nodes() {
+        by[phase_index(n.phase)] += 1;
+    }
+    (by, sim.pending_grid_ops())
+}
+
+fn phase_index(p: Phase) -> usize {
+    match p {
+        Phase::Intact => 0,
+        Phase::Burning => 1,
+        Phase::Burnt => 2,
+        Phase::Frozen => 3,
     }
 }
 
