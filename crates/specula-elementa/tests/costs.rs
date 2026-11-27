@@ -55,7 +55,7 @@ fn a_tick_of_acts_between_adds_removes_and_moves_stays_within_its_bound() {
                 }
                 1 => {
                     let id = 1 + (t * 64 + k) % 2900;
-                    let n = e.node(id).unwrap().clone();
+                    let n = *e.node(id).unwrap();
                     let dx = if t % 2 == 0 { 2.0 } else { -2.0 };
                     e.move_node(id, n.center + Vec3::new(dx, 0.0, 0.0), n.half).unwrap();
                 }
@@ -104,11 +104,11 @@ fn a_warm_state_allocates_nothing_in_its_steps_and_acts() {
         }
         for k in 0..20u64 {
             let id = 1 + k * 97;
-            let n = e.node(id).unwrap().clone();
+            let n = *e.node(id).unwrap();
             let dx = if t.is_multiple_of(2) { 2.0 } else { -2.0 };
             e.move_node(id, n.center + Vec3::new(dx, 0.0, 0.0), n.half).unwrap();
             let id = 2 + k * 89;
-            let n = e.node(id).unwrap().clone();
+            let n = *e.node(id).unwrap();
             e.move_node(id, n.center + Vec3::new(0.0, 0.0, 0.001), n.half).unwrap();
         }
         for k in 0..8u32 {

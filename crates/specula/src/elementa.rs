@@ -303,6 +303,10 @@ impl Ground for World {
     }
 }
 
+/// One holder's share of a tick's takes: the parts (thing, entity), the whole deletions and the
+/// chars.
+type Group = (Vec<(u64, u64)>, Vec<u64>, Vec<u64>);
+
 /// What fire takes of one doomed thing this tick ([`Fire::take_doomed`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Taken {
@@ -2381,7 +2385,7 @@ impl crate::Engine {
             let e = world.get(id)?;
             claims.blocking_entity(&world.path_of(id), e.world_position(), crate::journal::Writer::new(AGENT, None), now).map(|c| c.owner.clone())
         };
-        let mut groups: BTreeMap<Option<String>, (Vec<(u64, u64)>, Vec<u64>, Vec<u64>)> = BTreeMap::new();
+        let mut groups: BTreeMap<Option<String>, Group> = BTreeMap::new();
         for t in &doomed {
             let g = groups.entry(holder(&self.world, &self.swarm.claims, t.id)).or_default();
             match (t.whole, t.fate) {

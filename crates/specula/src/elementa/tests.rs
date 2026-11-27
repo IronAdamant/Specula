@@ -452,7 +452,13 @@ fn past_the_node_limit_the_lowest_ids_are_in_and_a_load_waits_alike() {
     elements_file(&mut w, r#"{"elements": 1, "tags": {"crate": "wood"}, "limits": {"nodes": 1024}}"#);
     let ids: Vec<u64> = (0..1100).map(|i| cube(&mut w, &format!("c{i}"), Vec3::new((i % 40) as f32 * 2.0, 0.4, (i / 40) as f32 * 2.0), 0.8, &["crate"], None)).collect();
     let mut h = Host::default();
-    step(&mut h, &w, 0);
+    // The walk reads them a slice a tick; past it, the lowest are in and the rest wait.
+    for t in 0..64 {
+        step(&mut h, &w, t);
+        if h.walking(&w, 0).is_none() {
+            break;
+        }
+    }
     let tracked = |h: &Host| h.sim().unwrap().nodes().iter().map(|n| n.id).collect::<Vec<_>>();
     assert_eq!(tracked(&h), ids[..1024]);
     assert_eq!(h.waiting().keys().copied().collect::<Vec<_>>(), ids[1024..]);
@@ -462,7 +468,7 @@ fn past_the_node_limit_the_lowest_ids_are_in_and_a_load_waits_alike() {
     for id in &ids[10..13] {
         w.delete(&EntityKey::Id(*id), None).unwrap();
     }
-    step(&mut h, &w, 1);
+    step(&mut h, &w, 100);
     assert!(tracked(&h).contains(&ids[1024]) && tracked(&h).contains(&ids[1026]) && !tracked(&h).contains(&ids[1027]));
     let (mut w2, bytes) = saved;
     let mut h2 = Host::default();
@@ -470,7 +476,7 @@ fn past_the_node_limit_the_lowest_ids_are_in_and_a_load_waits_alike() {
     for id in &ids[10..13] {
         w2.delete(&EntityKey::Id(*id), None).unwrap();
     }
-    step(&mut h2, &w2, 1);
+    step(&mut h2, &w2, 100);
     assert_eq!(tracked(&h2), tracked(&h));
     assert_eq!(h2.waiting(), h.waiting());
     assert_eq!(h2.hash(), h.hash());

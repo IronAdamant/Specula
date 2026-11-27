@@ -1055,8 +1055,8 @@ stamps, one read of a number each, with the known ids that are gone; a load read
 saving run's next feed would have, kept in the save; and all ways give the same calls). **Every
 entity is read only by a walk**: at the first tick, after a config restart, after a wholesale
 replacement (and if the change record and the stamps both fall short), the feed walks the
-world by id, `WALK_PER_TICK` (4,096) entities a tick, so a world of 32,000 tracked things comes
-in over eight ticks and the engine thread never pays for the whole world at once (it was 45 ms
+world by id, `WALK_PER_TICK` (1,024 since review 2; 4,096 before) entities a tick, so a world of
+32,000 tracked things comes in over 32 ticks and the engine thread never pays for the whole world at once (it was 45 ms
 in one tick at 32,000 in release, against the 30 ms budget). Changes behind the walk's place
 come through the change record; what is past it is read when the walk gets there, as it is
 then; within a slice, what Elementa kept of an entity no longer there is let go. The walk's
@@ -1292,6 +1292,27 @@ was under way is gone with nothing left behind; `world_place` moves a burning th
 goes on, and placing beside a thing fire took is `not_found`; `elements.json` rewritten every
 tick for 200 ticks restarted Elementa 199 times with no stall (each restart a walk, the most a
 tick 0.2 ms with 48 things).
+
+**Elementa's budget on the engine thread** (the lead, 2026-11-28, after review 2's M1). A
+quiet tick costs what changed, not what is tracked: the state's hash is kept as running sums
+(the crate's nodes, the things waiting for room, the doomed and the charred: each a wrapping sum
+of full-width 64-bit shares, updated where a node or an entry changes; `node_hash` says why two
+different states agree with probability about 2^-64, as the ordered hash's did), so no tick and
+no `elementa_info` walks the state to hash it; a test holds the kept sums to sums made afresh
+at every tick of a fire, a walk and a load. The phases are counted on spread steps and feeds that
+changed nodes only, the grid's pending work at `elementa_info`'s call. What `this_machine` says is
+now the whole of Elementa's tick on the engine thread (feed, step, fire's destruction, hash,
+events). The budgets, held by `a_walk_tick_a_quiet_tick_and_info_after_a_load_keep_their_budgets_at_100000_things`
+(100,000 tracked things: 32,768 nodes, 67,232 waiting; tight when the gate's `speed` step runs it
+alone): a walk tick 16 ms (a frame), a quiet tick 8 ms, `elementa_info` after a load 4 ms (its
+read budget). Measured in the test build (optimized, with debug information) on the development
+laptop with other lanes building, the most over the run: with a slice of 4,096 a walk tick took
+48.7 ms, a quiet tick 5.5 ms and `elementa_info` after a load 2.9 ms; so the walk reads **1,024
+entities a tick** (`WALK_PER_TICK`; 100,000 come in over 98 ticks, under two seconds at 60 Hz),
+and at 1,024 the test held all three tight budgets. A quiet tick that is a spread step still costs
+the crate's own passes over its nodes (the phases, the catching and the cooling: the crate's
+design, a few loads a node), which is why its budget is 8 ms and not less; the release engine
+was not measured by the fourth builder.
 
 **Seeded faults** (each alone, the Elementa tests run, then reverted): steps before physics,
 destruction highest id first, the 64 cap removed, the prediction skipping destruction, the

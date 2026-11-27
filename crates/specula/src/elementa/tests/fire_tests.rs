@@ -118,7 +118,11 @@ fn a_forest_of_thousands_burns_out_to_nothing() {
             let lit = (i == 0).then(|| Json::obj([("heat", Json::from(1.0))]));
             spawn(&mut e, t(), &format!("t{i}"), None, Vec3::new((i % 60) as f32 * 0.5, 0.2, (i / 60) as f32 * 0.5), &["tuft"], lit);
         }
+        // Until the walk has read them all (a prediction is from a state no walk is reading).
         tick(&mut e);
+        while e.elementa.walking(&e.world, e.world_generation).is_some() {
+            tick(&mut e);
+        }
         Some(e)
     };
     let Some(mut e) = build() else { return };

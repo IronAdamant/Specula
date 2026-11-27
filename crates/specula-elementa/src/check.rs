@@ -231,7 +231,7 @@ impl Elementa {
         }
         let dt = 1.0 / self.config.spread_hz as f32;
         let q = heat_rate(mf.heat_out, gap, reach, lean(self.wind, from.center, to.center)) * dt;
-        let mut n = to.clone();
+        let mut n = *to;
         n.phase = if n.phase == Phase::Frozen { Phase::Frozen } else { Phase::Intact };
         for s in 1..=MAX_IGNITE_STEPS {
             if q > 0.0 {

@@ -305,8 +305,11 @@ fn fire_takes_a_large_thing_over_several_ticks_counting_what_is_below_it() {
         Some(e)
     };
     let Some(mut a) = make() else { return };
-    // The first tick tracks them (the simulation starts with something to track).
-    let first_tick = tick(&mut a);
+    // The first ticks track them (the walk reads them, a slice a tick).
+    let mut warm = vec![tick(&mut a)];
+    while a.elementa.walking(&a.world, a.world_generation).is_some() {
+        warm.push(tick(&mut a));
+    }
     let big = a.world.resolve(&crate::world::EntityKey::Path("/big".into())).expect("the big thing");
     let spec = crate::elementa_tools::CheckSpec { acts: Vec::new(), ticks: T as u32, wind: None, ambient: None, max_ops: specula_elementa::MAX_CHECK_OPS };
     let (cp, cf) = a.elementa.forecast(&a.world, a.world_generation).expect("something runs");
@@ -314,7 +317,7 @@ fn fire_takes_a_large_thing_over_several_ticks_counting_what_is_below_it() {
     let p = cp.check_hooked(&spec.scenario(), |sim| cell.borrow_mut().before(sim), |sim, _| cell.borrow_mut().after(sim), || false).unwrap();
     let forecast = cell.into_inner();
     assert!(p.burnt >= 2, "{p:?}");
-    let run: Vec<(u64, Option<u64>)> = std::iter::once(first_tick).chain((0..T).map(|_| tick(&mut a))).collect();
+    let run: Vec<(u64, Option<u64>)> = warm.iter().copied().chain((0..T).map(|_| tick(&mut a))).collect();
     assert!(a.world.get(big).is_none() && a.world.resolve(&crate::world::EntityKey::Path("/small".into())).is_err(), "both went");
     assert_eq!(a.world.persistent_entities().filter(|x| x.name.starts_with('p')).count(), 0, "everything below went");
     // Never more than a tick's entities, and the big thing over ceil(2001 / 512) ticks.
@@ -333,11 +336,11 @@ fn fire_takes_a_large_thing_over_several_ticks_counting_what_is_below_it() {
     let first = *by_tick.keys().next().unwrap();
     let last = *by_tick.keys().last().unwrap();
     let Some(mut b) = make() else { return };
-    for t in 0..=T {
+    for (t, want) in run.iter().enumerate() {
         if (first.saturating_sub(1)..=last).contains(&b.clock.tick()) {
             b.save_and_load_now("elementa_parts").map_err(|e| e.to_json().to_string()).expect("saves and loads");
         }
-        assert_eq!(tick(&mut b), run[t as usize], "tick {t}, with a load at every tick of the deletion");
+        assert_eq!(&tick(&mut b), want, "tick {t}, with a load at every tick of the deletion");
     }
     let _ = std::fs::remove_dir_all(&b.saves_dir);
 }

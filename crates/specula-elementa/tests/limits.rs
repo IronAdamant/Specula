@@ -241,12 +241,12 @@ fn a_grid_update_is_said_before_it_runs_and_a_few_changes_cost_little() {
     }
     assert_eq!(e.pending_grid_ops(), 0);
     // A move within the cells a node covers changes nothing in the grid.
-    let n1 = e.node(1).unwrap().clone();
+    let n1 = *e.node(1).unwrap();
     e.move_node(1, n1.center + Vec3::new(0.01, 0.0, 0.0), n1.half).unwrap();
     assert!(e.grid_is_current() && e.pending_grid_ops() == 0);
     // Moving 30 nodes (1%) into other cells: no sort of the whole grid, far less than a rebuild.
     for id in 1..=30u64 {
-        let n = e.node(id).unwrap().clone();
+        let n = *e.node(id).unwrap();
         e.move_node(id, n.center + Vec3::new(5.0, 0.0, 0.0), n.half).unwrap();
     }
     let due = e.pending_grid_ops();
@@ -330,7 +330,7 @@ fn what_moving_things_cost_the_grid_is_said_before_a_run_and_holds() {
             assert!(said <= e.config().worst_case().moving_grid_ops(c) && said <= e.config().worst_case().grid_ops);
             let mut f = e.clone();
             for id in 1..=c.min(3000) {
-                let n = f.node(id).unwrap().clone();
+                let n = *f.node(id).unwrap();
                 f.move_node(id, n.center + Vec3::new(7.3, 0.0, 0.0), n.half).unwrap();
             }
             let due = f.pending_grid_ops();

@@ -339,6 +339,7 @@ impl crate::Engine {
     }
 
     /// The prediction itself, once its ground is read: on a worker, answered by `reply`.
+    #[allow(clippy::too_many_arguments, reason = "the prediction's copy, ground and spec, and whose call it answers: one each")]
     fn run_elementa_check(&mut self, copy: Box<specula_elementa::Elementa>, forecast: crate::elementa::Forecast, spec: CheckSpec, owner: JobOwner, session: &str, call: u64, reply: Reply) -> Option<ToolOutput> {
         // The acts already waiting come first, as at the run's next tick (at most 64 in all).
         let mut spec = spec;
@@ -406,6 +407,9 @@ impl crate::Engine {
     }
 }
 
+/// A reading under way: what it reads against, the copy, its fire, the reader.
+type Reading = ((u64, u64, u64, Option<u64>), Box<specula_elementa::Elementa>, crate::elementa::Fire, crate::elementa::FateReader);
+
 /// Predictions' reading of the world restarted at most this many times when the world changed
 /// between its steps; past it, refused (`world_changing`, with when to ask again).
 const MAX_RESTARTS: u32 = 3;
@@ -421,7 +425,7 @@ struct ForecastJob {
     owner: JobOwner,
     session: String,
     call: u64,
-    at: Option<((u64, u64, u64, Option<u64>), Box<specula_elementa::Elementa>, crate::elementa::Fire, crate::elementa::FateReader)>,
+    at: Option<Reading>,
     restarts: u32,
 }
 

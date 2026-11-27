@@ -223,7 +223,7 @@ fn in_random_worlds_the_spread_query_heats_what_a_look_at_every_node_heats() {
             for n in e.nodes() {
                 if n.material == torch {
                     assert_eq!(n.phase, Phase::Burning);
-                    source = Some(n.clone());
+                    source = Some(*n);
                     continue;
                 }
                 let s = source.as_ref().unwrap();
