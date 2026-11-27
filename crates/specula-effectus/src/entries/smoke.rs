@@ -147,6 +147,15 @@ fn make(ctx: &Ctx) -> Made {
     if a.changed("spread").is_some() {
         edit::scale(e, "size", spread / 1.5, 0.0, 50.0, "particle size m", &mut notes);
     }
+    // A large plume's puffs would outlive the format's longest life (`size` lengthens times by
+    // its square root): held there, as many fewer would be alive at once, and each large puff's
+    // coming and going would step the frame's darkness. So they live as long as the format allows
+    // and come as much faster, the same number alive: the plume is as dense, a little shorter.
+    let over = (9.5 * a.num("size").sqrt() / f64::from(specula_scintilla::effect::MAX_LIFETIME)).max(1.0);
+    if over > 1.0 {
+        edit::scale(e, "lifetime", 1.0 / over, 0.01, 100.0, "lifetime s", &mut notes);
+        edit::scale(e, "rate", over, 0.0, 2000.0, "rate /s", &mut notes);
+    }
     // Entrainment: a wider or a denser plume is thinner per puff, so a plume's opacity stays
     // about what one puff's is (and its fill within the frame's budget).
     let thin = (1.5 / spread).min(1.0).sqrt() * (7.0 / rate).min(1.0).sqrt().max(0.35);

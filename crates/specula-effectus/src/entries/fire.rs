@@ -193,9 +193,6 @@ fn make(ctx: &Ctx) -> Made {
     if b > 0.0 {
         sheets_of(&mut j, ctx, s, h, v, tm, fl, b, space);
     }
-    // An emitter the blend has left with no rate (all sheets: no tongues or licks; the first
-    // touch of the blend: sheets that round to none) is left out, not written with nothing.
-    edit::emitters(&mut j).retain(|e| e.get("rate").and_then(Json::as_f64).is_none_or(|x| x > 0.0));
     if carried {
         // A torch's head: the burning wrap the flame leaves from, a compact knot of the hottest
         // flame, so the fire has a source and not a disc of nothing.
@@ -265,6 +262,9 @@ fn make(ctx: &Ctx) -> Made {
         );
         edit::emitters(&mut j).push(template(&text));
     }
+    // An emitter left with no rate (all sheets: no tongues or licks; the first touch of the
+    // blend, or of `smoke` or `embers`: a rate that rounds to none) is left out, not written empty.
+    edit::emitters(&mut j).retain(|e| e.get("rate").and_then(Json::as_f64).is_none_or(|x| x > 0.0));
     hold(&mut j, &mut notes);
     let seed = a.num("seed") as u64;
     let mut made = Made::of(j);
@@ -313,7 +313,8 @@ fn sheets_of(j: &mut Json, ctx: &Ctx, s: f64, h: f64, v: f64, tm: f64, fl: f64, 
     let r = |x: f64| dmath::round_f64(x * 1000.0) / 1000.0;
     let (core, flame, ember, soot) = (ctx.role("core"), ctx.role("flame"), ctx.role("ember"), ctx.role("soot"));
     // A sheet cools from the bed's white-yellow through orange to dark red-brown at its torn top
-    // (held out of the flash rule's saturated red by the composition), fading only once dark.
+    // (at the library's own colours, held out of the flash rule's saturated red by the composition;
+    // a colour the caller gives is drawn as given), fading only once dark.
     let dark = hex_of(mix(rgb(ember), rgb(soot), 0.5));
     let colour = heat::curve(&[(1.0, core), (0.8, flame), (0.5, ember), (0.25, &dark)], Cooling { k: 1.8, ambient: 0.2, power: 1.2 }, 6);
     let (f, e) = (rgb(flame), rgb(ember));
@@ -334,7 +335,9 @@ fn sheets_of(j: &mut Json, ctx: &Ctx, s: f64, h: f64, v: f64, tm: f64, fl: f64, 
      "size": [[0, {z0}], [0.3, {z1}], [1, {z2}]], "size_random": [0.8, 1.25], "color": {colour},
      "alpha": [[0, 0], [0.35, 0.5], [0.6, 0.44], [0.85, 0.18], [1, 0]], "emissive": 2.6, "rotation_deg": [-8, 8], "texture": "blaze",
      "flipbook": {{"cols": 4, "rows": 4, "over_life": true}}, "blend": 0.6, "soft": {so}, "priority": 3{space}}}"##,
-        rate = r(14.0 * pw(s / 10.0, 0.5) * b),
+        // As many sheets alive at any `height` (their life grows as its square root): short-lived
+        // low sheets that were few at once stepped the frame's darkness together at a large size.
+        rate = r(14.0 * pw(s / 10.0, 0.5) * b / hgt.sqrt()),
         l0 = r(0.52 * tm),
         l1 = r(0.8 * tm),
         rd = r(0.56 * radius),

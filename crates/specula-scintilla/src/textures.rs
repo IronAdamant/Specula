@@ -817,7 +817,7 @@ fn levelled(mut img: Image, how: Levels) -> Image {
         for y in fy * ch..(fy + 1) * ch {
             for x in fx * cw..(fx + 1) * cw {
                 let i = ((y * width + x) * 4 + 3) as usize;
-                img.pixels[i] = (f64::from(img.pixels[i]) * k).round() as u8;
+                img.pixels[i] = dmath::round_f64(f64::from(img.pixels[i]) * k) as u8;
             }
         }
     }

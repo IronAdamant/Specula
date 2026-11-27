@@ -369,8 +369,10 @@ fn the_table_at_its_defaults_is_held_by_a_golden_hash() {
 // Re-pinned in the fourth round of the look (2026-11-27): the hash now covers every alias, every
 // eleventh corner, the textures' pixels, the decal atlases and the notes; it holds the third
 // round's new looks (billowed smoke, sheets for large fires, burn and splatter drawn anew, the one
-// light law of fire and of the blast) and the rule that a colour given is never moved.
-const GOLDEN: u64 = 0x3372_f6f4_4db2_e44b;
+// light law of fire and of the blast), the rule that a colour given is never moved, and the mends
+// that keep the flash rule by formula over 2,000 drawn sets a word (sheets as many alive at any
+// height; a large plume's puffs living no longer than the format allows).
+const GOLDEN: u64 = 0x62aa_8767_1ec2_6c28;
 
 #[test]
 fn words_are_found_and_typos_answered_with_the_nearest() {
