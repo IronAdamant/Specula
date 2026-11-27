@@ -217,7 +217,10 @@ form of time, and every particle still joins the one instanced draw.
   when it changed: no particle jumps (review 1, finding 9: the wind now × the whole age moved a 3 s old particle 24 m
   in one frame when the wind rose from 0 to 8 m/s; `eval::tests::wind_drifts_particles_by_the_wind_over_their_age`
   steps the wind and bounds every particle's move in a frame by its speed and the wind's). Before the oldest change
-  kept, the oldest wind is taken. Culling grows by the strongest wind kept, its gusts at their highest, × the factor ×
+  kept, the oldest wind is taken. **A wind set at world time 0 is the wind for all time** (the lead, 2026-11-28): a
+  world's wind history starts with it at minus infinity, so a world whose wind was set at its start and never changed
+  drifts its particles by that wind over their whole age, as before the history, and hashes as before (Sepulcra's
+  worlds); only a change after the start acts from when it was made. Culling grows by the strongest wind kept, its gusts at their highest, × the factor ×
   the longest life. **A plume in wind** stays a plume when each puff is longer along the wind than the gap between
   puffs: `stretch` already lengthens a quad along its velocity, which includes the wind, so `"stretch": 1 / rate`
   (seconds) joins consecutive puffs at any wind strength (the beads the picture check saw at strength 0.5 and the row
@@ -492,17 +495,28 @@ texels would read closer for four times the cost, so the check keeps 8.
 **Cost**, release, this laptop with other lanes building (all four cores busy): the built-ins 18 ms (impact) to
 650 ms (smoke, whose big puffs are drawn over two backgrounds and two curves), most of them 50 to 150 ms, after a
 one-time 180 ms to decode the built-in textures; a lightning bolt (`bolt` in the pictures) about a second. **The
-ceiling is said before the work:** `pictura::estimate` (frames × placements × seeds × (particles × their evaluation
-cost + texels × (the fill cap + the layers))) must be at most `MAX_WORK`, **55 million units**; past it the effect is
-refused as unverifiable (`flash_unverified`, with `estimate` and `max_work`), and so is one whose windows add up to
-more than 24 s of frames. Why 55 million (the particle lane's second review, 2026-11-25, on this laptop loaded): a
-unit costs about 36 ns at the top (an estimate of 104 million took 3.7 s; the heaviest beam the cost probe has, 64
-segments, 8 branches, 60 strokes alive, 149 million, 6.1 s), so 55 million keeps a check near two seconds; every
-built-in effect and every library entry, the large variants included, is estimated at 6.6 to 29 million, and what
-it refuses is the heaviest beam effects (that beam, random three-emitter beam effects at about 100 million). The
-estimate is never under the work done (50 random effects: work over estimate 0.04 to 0.38; the library's entries
-0.04 to 0.54; `pictura::tests::the_estimate_bounds_the_work`). On the Intel reference without other load: not
-measured. (It was 300 million, about 11 to 16 s here, until 2026-11-27.)
+ceiling is said before the work:** `pictura::estimate` must be at most `MAX_WORK`, **55 million units**; past it the
+effect is refused as unverifiable (`flash_unverified`, with `estimate` and `max_work`), and so is one whose windows
+add up to more than 24 s of frames. **The estimate comes from the effect's own extent at the check's own view**
+(2026-11-28; before, it charged every frame the full fill cap, 25 times a thin beam's work, and refused the plain
+single-stroke beam at 60 million: it is 14 million now): frame by frame over the frames the check draws, the
+evaluator's work in closed form (each emitter's visits and particles alive then, at its own cost per particle); the
+texels drawn and the texels watched from the particles themselves, sampled ten times a second (each emitter's texel
+box and the texels its quads can write, a texture's share of texels opaque enough to be written, the fill cap's
+thinning), between samples grown by how far its particles can move and what it can have given birth to, and from the
+emitter's reach where nothing was sampled; a window's first frame watches the whole view. The sampling costs about a
+sixth of the evaluation, and is skipped for an effect whose evaluation alone is over the ceiling. **It is never under
+the work done, and within a factor of 5 of it where the work is a tenth of the ceiling or more (where it refuses),
+within 16 below**: over the particle lane's set (built-ins, 24 random effects, the review's beams, the full view)
+1.38 to 3.35 at a tenth of the ceiling or more and up to 5.44 below; over the library's words at their defaults and
+every 37th corner, least 1.10, median 2.24, 4.62 at a tenth of the ceiling or more, 12.3 below (a small effect's
+reach, with worst-case speeds, is drawn far smaller than the box watched)
+(`pictura::tests::the_estimate_bounds_the_work`, `specula-effectus`
+`the_measured_checks_estimate_holds_over_the_library`, every corner in the ignored
+`the_measured_checks_estimate_holds_over_every_corner`). The ceiling also holds while a check runs: one whose work
+passes it stops and is unverified (`a_check_stops_at_the_ceiling_while_it_runs`). `Measured::work_parts` and
+`pictura::estimate_parts` give both by their parts (evaluated, drawn, watched). On the Intel reference without other
+load: not measured. (It was 300 million, about 11 to 16 s here, until 2026-11-27.)
 
 **Where it runs: on an agent's own connection thread, and nowhere else** (the lead, 2026-11-25: "the flash check
 is an author's tool; the governor is the guarantee"). `crate::effectus_compose::caller_flash` is its one entry in the
@@ -521,8 +535,15 @@ be drawn for one, no write is accepted or refused by one, no capture waits for o
 particle lane's second review showed that one made on a worker decided what a capture drew, whether a module's write
 succeeded, and stalled the engine thread past 1,024 distinct effects). A write is judged only by the analytic rule,
 which is a pure function of the write; an effect written another way (`world_set` on `/vfx`, a module, a world
-loaded from disk) is held to the analytic rule only. A subject the caller's thread cannot see (an entity's
-component; a playtest's or the editor's step) is answered `flash_measured: {measured: false}` with how to measure it.
+loaded from disk) is held to the analytic rule only. **A check that did not measure does not say `ok`** (the
+lead, 2026-11-28): an agent's `vfx_check` answers `ok: true` only when the measured check ran and passed. Its
+`{entity}` subject is measured too: the engine's answer carries what the entity plays (its effect as composed, its
+params and seed) to the agent's connection thread, which measures it there as any other subject and takes the
+hand-over out of the answer (`vfx_tools::finish_entity_check`); a subject that cannot be measured (past the call's
+budget, or its effect not read back) is answered `ok: false` with `flash_measured: {code: "unmeasured", why}`. A
+playtest's or the editor's step, which runs on the engine thread, stays analytic: its `ok` is the analytic checks'
+and its `flash_measured` says `measured: false` with how to measure it (the governor is its guarantee). Test:
+`vfx_tools::tests::an_agents_check_of_an_entity_is_measured_and_never_ok_unmeasured`.
 
 **Both checks, and what each covers.** An effect, and an instance with its params, must pass both. The analytic rule
 (`flash`) is cheap and runs everywhere (parse, the write rules, every instance as it is first evaluated); it sees
