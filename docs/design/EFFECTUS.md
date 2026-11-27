@@ -1249,11 +1249,44 @@ matched the journal's replay; `world_history` showed fire's deletions under `ele
 on the way and mended: `elementa_info` said "built-in" for a project whose file no tick had read
 yet.
 
+**Measured through a release engine** (2026-11-28, the development laptop with other lanes
+building, one run each: readings, not results). 32,000 tagged things spawned by `world_batch`,
+then single ticks: the walk's ticks took Elementa 10.0 ms and at most 16.7 ms each (eight of
+them; the one-tick first feed was 45 ms before the walk); a quiet tick 0.2 ms; a tick after
+2,000 changes to untracked things 9.0 ms; the first tick after a load 2.4 ms; the tick after
+deleting the forest 11.2 ms; `elementa_info` under its 4 ms budget (no incident; it was 5.15
+ms). `elementa_check` from that world held the engine thread 48 ms in that run (its copy and
+fates; a thing with nothing below it now costs no walk, not measured since). The incidents the
+same probe shows are not Elementa's: on the merged line's release engine without this lane,
+`world_delete` of the forest held the engine thread 455 ms (394 with it), `save_write` 188 ms
+(158), `time_control` 31.7 ms (43 with it, of which Elementa's own tick was at most 16.7),
+`world_batch` of 1,000 spawns about 30 ms. One scripted fire of 48 tufts reached the same
+world and Elementa hashes, 48 destroyed, headless and windowed (`--no-activate`) and on the
+integrated (Intel) and the discrete (NVIDIA) adapter. Through the engine, by hand: a camera
+following a thing fire takes keeps its last view and frames on; a model taken while its build
+was under way is gone with nothing left behind; `world_place` moves a burning thing and fire
+goes on, and placing beside a thing fire took is `not_found`; `elements.json` rewritten every
+tick for 200 ticks restarted Elementa 199 times with no stall (each restart a walk, the most a
+tick 0.2 ms with 48 things).
+
+**Seeded faults** (each alone, the Elementa tests run, then reverted): steps before physics,
+destruction highest id first, the 64 cap removed, the prediction skipping destruction, the
+fireproof check removed and the reserved-data check removed each fail at least one test. The
+burnt-out things waiting for fire left out of a save failed none until a test saved while more
+than 64 waited (`the_burnt_out_waiting_for_fire_are_saved`). The moves given to the crate in
+the reverse order fail none, and rightly: the crate's state does not depend on the order of
+its feed calls (`the_feed_gives_the_crate_its_calls_in_the_one_order` holds the host to the
+crate fed by hand under a tight work limit, and two worlds changed in opposite orders reach one
+hash), so the one order is kept for clarity, not because a result rests on it.
+
 **What stage 6 does not do, or is unsure of.** No ambient heat from the world yet (it stays 0:
 stage 8). Acts asked by a live Lex run's staged hooks reach Elementa at the next return after the
 stage is kept. A charred model is designed, not built. A `kept` material's burnt node stays
-tracked (counting against the node limit) until the rules delete it. The one-machine figures
-below are one run on the development laptop with other lanes building.
+tracked (counting against the node limit) until the rules delete it. A loaded simulation has
+its grid work pending again (a count, not hashed state: the next step's counted ops after a load
+differ from the run's, its result does not). While the world is being walked no prediction is
+offered. A text entity's box (a point) is untested. The one-machine figures are one run on the
+development laptop with other lanes building.
 
 ## The look is the project's
 
