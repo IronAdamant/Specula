@@ -92,10 +92,29 @@ impl Step {
             Step::Quarter { c, rs, ry, t1, .. } => ell(c, rs, ry, t1),
         }
     }
-    fn k(&self, detail: u32) -> u64 {
-        match self {
+    /// Its segments at `detail`: one for a line; a quarter's segments of a quarter turn, and under
+    /// a caller's floor no more than keep each chord at least two floors long (a pillow's round
+    /// half a millimetre deep at detail 256 has chords of 12 µm: two rings of the profile a
+    /// floor's half apart, in the plain raise as past its events). With no floor, as always.
+    pub(crate) fn k(&self, detail: u32, floor: f64) -> u64 {
+        match *self {
             Step::Line(_) => 1,
-            Step::Quarter { .. } => segments(0.25, detail),
+            Step::Quarter { rs, ry, t0, t1, .. } => {
+                let k = segments(0.25, detail);
+                let r = rs.abs().min(ry.abs());
+                if floor <= 0.0 || r <= 0.0 {
+                    return k;
+                }
+                // (A chord of a turn `h` of the ellipse is at least `2 r sin(h / 2)` for its least
+                // radius `r`: the most segments whose turn keeps that at two floors.)
+                let x = floor / r;
+                if x >= 1.0 {
+                    return 1;
+                }
+                let h = 2.0 * crate::maths::asin(x);
+                let most = ((t1 - t0).abs() / h).floor().max(1.0);
+                k.min(most as u64)
+            }
         }
     }
 }
@@ -170,10 +189,10 @@ pub(crate) struct Routes {
 const ROUTES_KEPT: usize = 2;
 
 /// The steps a raise past its events may spend unless its caller gives a budget of its own
-/// ([`crate::ops::Solid::with_work`]): four to eight seconds of the development laptop's core
-/// (a step measured at 20 to 40 ns on a busy machine, to 70 under a caller's floor), room for a
-/// heart a metre across pillowed at detail 256 (80 million): FORMAE.md, "A raise past its first
-/// event".
+/// ([`crate::ops::Solid::with_work`]): 7 to 17 s of the development laptop's core at the 6.6
+/// to 17.4 ns a step measured on 2026-11-27 with other builds beside it (the modeller's
+/// `PAST_STEP`), room for every ordinary case and more (a gear of 12 teeth round bevelled both
+/// ways at detail 256 takes 209 million): FORMAE.md, "A raise past its first event".
 pub const PAST_WORK: u64 = 1_000_000_000;
 
 /// The most plans a refusal of a raise past its events makes to name an inset that holds (each
@@ -398,7 +417,7 @@ impl Terrace {
             match *st {
                 Step::Line(p) => out.push((p, false)),
                 Step::Quarter { c, rs, ry, t0, t1 } => {
-                    let k = st.k(detail);
+                    let k = st.k(detail, self.floor);
                     for j in 1..=k {
                         let t = if j == k { t1 } else { t0 + (t1 - t0) * j as f64 / k as f64 };
                         out.push((ell(c, rs, ry, t), true));
@@ -409,7 +428,7 @@ impl Terrace {
         out
     }
     fn levels(&self, detail: u32) -> u64 {
-        1 + self.steps.iter().map(|s| s.k(detail)).sum::<u64>()
+        1 + self.steps.iter().map(|s| s.k(detail, self.floor)).sum::<u64>()
     }
     fn n(&self, detail: u32) -> u64 {
         self.rings.iter().flatten().map(|s| s.k(detail)).sum()
@@ -970,8 +989,8 @@ impl Terrace {
             if round {
                 // The step's chord sag on the profile's quarter ellipse: at most the greater radius
                 // times the versine of half the step's angle.
-                if let Some(Step::Quarter { rs, ry, .. }) = self.step_of(j, detail) {
-                    let k = segments(0.25, detail) as f64;
+                if let Some(st @ Step::Quarter { rs, ry, .. }) = self.step_of(j, detail) {
+                    let k = st.k(detail, self.floor) as f64;
                     prof_err = prof_err.max(rs.max(ry) * versin(0.25 * PI / k));
                 }
             }
@@ -1055,7 +1074,7 @@ impl Terrace {
     pub(crate) fn step_of(&self, j: usize, detail: u32) -> Option<Step> {
         let mut at = 0usize;
         for st in &self.steps {
-            let k = st.k(detail) as usize;
+            let k = st.k(detail, self.floor) as usize;
             if j < at + k {
                 return Some(*st);
             }

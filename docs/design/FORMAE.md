@@ -100,31 +100,83 @@ Where it does not hold, **the raise goes past its events** (`crate::ultra`, buil
   at one inset; the caps are the rings at the first and the last inset (one face a region, or cut
   by the cap's cutter where a region has holes). Where a part of the figure ends before the last
   inset its top is its ridges (a heart's point, a crescent's horns), not a flat.
-  At each level, a round join's own corners within a ten-thousandth of the size of each other
-  (at a pillow's first, shallow levels they stand microns apart) share one point.
-- **No two points joined by an edge are nearer than the merge distance**, made so after the
-  events, not by them: five millionths of the solid's size, or half the figure's own least gap
-  where its samples stand nearer than that (a heart's curve bunches its samples at its point and
-  notch, where its speed falls to nothing). Points joined by an edge shorter than it are made one
-  (a wall's or a cap's point where the group has one, so those stay flat), the faces that lose
-  their area go, and the whole is checked again (each band triangle and cap face still turns its
-  way in plan, the mesh well made). Two points that near with no edge between them (the two
-  sides of a needle) are kept, as the figure's own are, and with no caller's floor a merge that
-  fails its checks leaves the mesh as made (a round bevel cut both ways on a heart at detail 256
-  keeps points 1.2e-7 of its size apart at its point so). Until the review of 2026-11-24 points a
-  hundredth of that apart survived at a heart's point (edges of 1.2e-7 of its size): slivers that
-  shade as noise, which a mesh an artist uses must not have.
-- **Under a caller's floor** (`Solid::with_floor`: a modeller holding points in `f32` keeps none
-  within 20 µm, and asks for 25 µm at a small reach, more at a large one), the floor is the merge
-  distance (then twice and four times it, where points nearer than it are joined by no short
-  edge: each try checked whole), two points nearer than it still refuse the build
-  (`under_floor`, with the gap), and nothing else changes in the events. (The floor once moved
-  the events themselves: an event a floor before a level was made at the level with its corners
-  where they stood a floor earlier, the faces beside it folded, and a heart was built and refused
-  by turns as its inset grew.) The figure's own features finer than the floor go first: a sample
-  whose neighbours stand within two floors of each other (the tip of a cusp: a 30 cm heart's
-  point is cut back by under half a millimetre) and samples within a floor of each other, the
-  chord error growing by what moved.
+- **Near points: welds at a join, one merge, no ladder** (the lead's decision of 2026-11-27).
+  At each level, a round join's own corners nearer than a ten-thousandth of the plan's size (or
+  than the distance below, if greater) are welded: each run of a join's corners, each that near
+  the next, is cut evenly along its length into as many groups as keep them that far apart (one
+  for a join shorter than that), and each group is its middle corner's point (the corner
+  straight in from the outline's corner). One rule with and without a caller's floor, but for
+  the distance; the farthest a corner moved is in the chord error. Then **one merge, at one
+  distance**: points nearer than the merge distance (five millionths of the plan's diagonal, or
+  half the figure's own least gap where its samples stand nearer: a heart's curve bunches its
+  samples at its point and notch), or than a caller's floor where there is one, and joined by an
+  edge or facing each other across one, are made one; a group never grows wider than twice that
+  distance along any axis, and what a point moved is in the chord error. The faces that lose
+  their area go, and the whole is checked again after this, the last step that moves a point:
+  each band triangle and cap face still turns its way in plan, the mesh is well made, it stands
+  from the ground to its top, and **no two of its points are nearer than that distance**, or the
+  build is refused (`under_floor` with a floor, `inset_not_sound` without, each with the gap).
+  The merge is kept because the ordinary cases need it (measured 2026-11-27 on the table below):
+  without it, 30 of its 773 cases failed with no floor and 89 of 773 with one, at a heart's
+  point, a horn tip and a gear's root, where an event a fraction of a micron from a level
+  leaves its node microns from the level's own points; without the merge of two points facing
+  each other across one edge (the far corners of a thin quad cut along its diagonal, which no
+  edge joins), 4 and 11. It merges only along edges or across one, never two points that merely
+  stand near, and it is checked as the geometry literature asks of a weld (the library's
+  research, round 8, R8-A4): every band triangle and cap face of the result keeps its turn in
+  plan by a margin over rounding (so a sign that rounding could decide is a refusal, not a
+  guess), and the mesh as a whole is well made, closed and of its genus, which a contraction
+  that broke the link condition would not leave; such a merge is not undone and tried another
+  way: the build is refused (promise 4 below). Until 2026-11-27 a merge that failed was tried again at
+  twice and four times its distance (the ladder), and a group was held to one distance wide:
+  under a floor the heart's point then kept three nodes of its last events 20 and 25 µm apart.
+- **Under a caller's floor** the floor is that distance; nothing in the events changes. The
+  figure's own features finer than the floor go first (a sample whose neighbours stand within
+  two floors of each other, the tip of a cusp: a 30 cm heart's point is cut back by under half a
+  millimetre; samples within a floor of each other), and so do **the profile's own**: a round
+  step (a pillow's, a round bevel's quarter) is cut into no more segments than keep each chord
+  two floors long (a pillow's round half a millimetre deep at detail 256 has chords of 12 µm:
+  every ring of the profile a floor's half from the next, in the plain raise as past its
+  events). Both are in the chord error. With no floor, the profile is as it always was.
+- **What is promised, with and without a floor** (the lead's decision of 2026-11-27, in this
+  order):
+  1. **The ordinary cases build.** A heart, a crescent, a lune, a star of five points, a dart, a
+     teardrop and a gear of 12 teeth, at 5 cm, 30 cm and 5 m, at details 16, 64 and 256, as a
+     pillow, a bevel and a round bevel, at insets of 1, 3, 5 and 10% of the figure's size, and
+     the modeller's own examples (a 30 cm heart pillowed with a rise and a side of 2 cm at insets
+     of 1.5 mm to 3 cm, at details 64 and 128; the crescent pillowed at 256): every one builds a
+     sound mesh under the modeller's floor (25 µm) and without one, 1,546 cases in all, none
+     named as refused (`tests_ultra::the_ordinary_cases_build_with_and_without_a_floor` and
+     `..._at_256`, whose list of refused cases is empty). Swept finely (each figure at 30 cm, the
+     three profiles, insets from 0.5% to 12% in 116 steps, details 64 and 256, with and without
+     the floor: 9,744 builds), a build comes and goes with the inset only for **the heart at
+     detail 256**, and at 128 (the floor test's sweep) once: pillowed or round bevelled both ways
+     4 mm deep under the floor it keeps, at its top, the two sides of its point 21.7 µm apart
+     across it, where the point's lines meet at a small angle and no edge joins them
+     (`under_floor`; the merge welds along edges only). At 256: at 7.4% of its width every profile, floor or not, and at 8.6% the pillow with
+     no floor, are refused `inset_not_sound` (no plan at any of the five tolerances, nor at
+     ten tried by hand on one of them, passes: a face's edges do not close into loops, a face cannot be cut, or
+     the mesh is not well made; which events make it was not found); and under the floor the pillow at 2.0% and 2.6% is refused `under_floor` (two
+     points at its point 24 µm apart, a floor less one micron, that the merge did not join). Not mended.
+  2. **Nothing that builds is unsound**: closed, well made, standing from the ground to its top,
+     no two points nearer than the merge distance or the floor, the profile within the chord
+     error; checked after the last step that moves a point, on every build.
+  3. **Work is bounded by counted operations** (below).
+  4. **Past the ordinary** (figures of a centimetre and under at high detail, insets near the
+     middle, hundreds of teeth) a refusal is cheap, true and useful: `figure_under_floor` is said
+     from the figure's samples alone, before any plan, with the coarser detail whose samples keep
+     the floor and the size at which this detail does
+     (`tests_ultra::a_figure_under_the_floor_names_a_detail_and_a_size_that_keep_it`); the
+     others name their cause and, where a search is allowed, an inset that holds.
+  Where raises are still refused, measured over every plane figure of the table, its variants
+  and 24 profiles at details 8, 30, 64 and 256 (110,812 builds, the second review's dump):
+  45,901 build exactly as at `939185c7`, bit for bit; 14,925 more build past their events;
+  32,451 are refused `inset_past_middle` (a square or a rectangle past its middle among them),
+  863 `too_much_work`, and **16,336 `inset_not_sound`**, all but 14 (a hypocycloid of many cusps)
+  figures whose sides meet all along at once (bands of zigzags, battlements and sines, H, Z, T, U and L
+  sections, frames, chevrons, arrows, rings, spirals): two or more events at one inset along a
+  whole side, which the skeleton's tolerances do not make one node (the straight skeleton's
+  simultaneous events, R8-A2); the same cases refused so before, as `inset_too_deep`. Not mended.
 - **Why it is sound**, checked on every build, not assumed: the rings at every level are a
   well-made outline (each region simple, wound right, its holes inside, the regions clear of each
   other: `Outline::validate`); every band face is a triangle that turns counter-clockwise in plan
@@ -144,15 +196,29 @@ Where it does not hold, **the raise goes past its events** (`crate::ultra`, buil
   raise is the plain one, and else a bound its plan is held to (`levels · (4c + 8h + 16)` points
   at the levels and six times `n + 8c + 16h + 32` for the nodes, for `n` samples, `c` corners
   with their round joins' and `h` holes: a straight skeleton has at most `c − 2 + 2h` events).
+  It is loose: measured on 2026-11-27 over 565 builds past their events (the five figures at
+  30 cm, pillowed and round bevelled both ways, details 64 to 256), 4.5 to 9.7 times the points
+  built, 6.0 in the middle (a gear of 60 teeth round bevelled both ways at 256 is bounded at 4.2
+  million points, 135 times its plain count, and its plan is refused for its work).
   The modeller weighs other details with it (its faceting record), where it planned each detail
   before: a crescent's pillow at detail 256 took 58 s and kept 4.7 million points.
-- **Its work is bounded, said before it is spent, and can be stopped.** Every loop of a plan that
-  can run more than linearly is charged as it runs, in steps (a line looked at for a corner's
-  meeting, a corner of a level's rings, a point of a face looked at while it is cut; a cap's
-  cutter, which cannot be stopped part way, is charged its square before it runs), to a budget
-  the caller gives (`Solid::with_work`, with a cancel asked every 65,536 steps), or
-  `raise::PAST_WORK` (200 million, four to eight seconds) without one; the solids a refusal builds to
-  name an inset spend from the same budget. Past it, or cancelled, the build is refused
+- **Its work is bounded, said before it is spent, and can be stopped.** A **step** is one basic
+  operation of a plan (a line looked at for a corner's meeting, a corner of a level's rings, a
+  comparison of a sort, a point of a face looked at while it is cut, a pair of points looked at
+  for a merge). Every loop of a plan that can run more than a fixed number of times is charged
+  before it runs, at least the steps it will take (a cap's cutter, which cannot be stopped part
+  way, its square), so a plan stops before the work that would pass its budget; the tests count
+  the operations themselves and hold them to the steps charged, with none after a refusal
+  (`tests_ultra::charged_steps_bound_the_operations`, and `..._wide` to detail 1024). The budget
+  is the caller's (`Solid::with_work`, with a cancel asked at the first charge and every 65,536
+  steps after, so a cancel given before a plan is always answered `cancelled`), or
+  `raise::PAST_WORK` (a thousand million) without one. Measured on 2026-11-27 (release, one
+  thread, other builds beside it, fifteen plans twice): 6.6 to 17.4 ns a step, so the default is
+  7 to 17 s; a gear of 12 teeth round bevelled both ways at detail 256 took 209 million steps
+  (3.1 s), a flower of 24 petals round bevelled there 277 million (4.7 s), a 30 cm heart pillowed
+  1.5 mm under the floor at detail 128 21 million (0.14 to 0.19 s). The modeller charges 20 work
+  units a step (`PAST_STEP`, from these). The solids a refusal builds to name an inset spend
+  from the same budget. Past it, or cancelled, the build is refused
   (`too_much_work` with the budget and what was spent; `cancelled`); `Solid::work_spent` says
   what was spent, and the modeller charges it to the model's build.
 - **What it still refuses**, each with its cause as a code and its numbers:

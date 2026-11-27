@@ -85,11 +85,16 @@ fn raise_takes(kind: &str) -> (&'static [&'static str], usize) {
 pub const FORM_POINT: u64 = 10_000;
 
 /// The work units of one step of a raise that goes past its events (`formae::ops::Solid::with_work`:
-/// one pass of an inner loop of its plan). Measured 2026-11-24 on the development laptop, busy
-/// with other builds, over a crescent, a heart, gears of 12 to 200 teeth and stars of 15 and 100
-/// points at details 128 and 256: 18 to 40 ns a step, and up to 71 under the modeller's floor
-/// (whose merge after the events is charged less finely); 75 covers them.
-pub const PAST_STEP: u64 = 75;
+/// one basic operation of its plan, every loop charged before it runs, at least what it does).
+/// Measured 2026-11-27 on the development laptop with other lanes building beside it (release, one
+/// thread), over fifteen plans run twice (hearts of 5 and 30 cm pillowed and bevelled at details
+/// 64 to 256 with and without the modeller's floor, a crescent pillowed at 256, gears of 12, 60
+/// and 200 teeth, a flower of 24 petals and a hypocycloid of 24 cusps): 6.6 to 17.4 ns a step,
+/// the most on the flower and the hypocycloid (277 and 262 million steps, 4.7 and 4.6 s). 20
+/// covers them. (It was 75 from a calibration of 2026-11-24, made before every loop was charged
+/// what it does: a 30 cm heart pillowed 1.5 mm at detail 128 under the floor then spent 20.6
+/// million steps, 0.14 to 0.19 s, and was refused as more than the model's 1.5 s.)
+pub const PAST_STEP: u64 = 20;
 
 /// Forms that cost far more a point than [`FORM_POINT`], with their own weight: the Möbius band
 /// searches its twisted strips for faces that cross (its wedge check does not prove them apart),

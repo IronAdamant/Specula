@@ -118,9 +118,9 @@ fn the_figures_with_a_point_or_a_notch_take_soft_edges() {
         }
     }
     assert!(past >= 50, "only {past} builds went past their events");
-    // (Measured 2026-11-24: of 90, two keep points nearer, where the merge failed its checks and
-    // the mesh as made stands: a heart's point at detail 256.)
-    assert!(near.len() <= 2, "points nearer than the merge distance: {near:?}");
+    // (Until 2026-11-27 two of 90 kept points nearer, where the merge failed its checks and the
+    // mesh as made stood: a merge that fails now refuses the build, and none here does.)
+    assert!(near.is_empty(), "points nearer than the merge distance: {near:?}");
 }
 
 /// A hash of every bit of a mesh (FNV-1a): its points, faces, surfaces and chord error.
@@ -481,7 +481,7 @@ fn a_callers_floor_keeps_the_points_apart() {
                         }
                         (Ok(_), Err(_)) => {
                             assert!(matches!(rule(&r), "figure_under_floor" | "under_floor" | "too_much_work"), "{} {bevel} {x} at {d}: built without the floor, refused with it: {r:?}", f.name());
-                            lost.push(format!("{} {bevel} {x} at {d}", f.name()));
+                            lost.push((format!("{} {bevel} {x} at {d}", f.name()), x));
                         }
                         (Err(_), Err(_)) => assert!(rule(&r) == rule(&free) || matches!(rule(&r), "figure_under_floor" | "under_floor"), "{} {bevel} {x} at {d}: {r:?} with the floor, {free:?} without", f.name()),
                     }
@@ -489,8 +489,153 @@ fn a_callers_floor_keeps_the_points_apart() {
             }
         }
     }
-    assert!(100 * kept >= 97 * free_built, "{kept} of {free_built} kept under the floor; lost: {lost:?}");
+    // (Within the ordinary, up to a tenth of the figure's size, every one: promise 1, held in full
+    // by [`the_ordinary_cases_build_with_and_without_a_floor`]. Past it a refusal for the floor is
+    // allowed, with its cause: promise 4.)
+    // (Named, with its cause: at detail 128 the 30 cm heart pillowed or round bevelled both ways
+    // 4 mm deep keeps, at its top, the two sides of its point 21.7 µm apart across it, where the
+    // point's two lines meet at a small angle and no edge joins them: the merge welds along edges
+    // only. FORMAE.md, "What is promised".)
+    const NAMED: [&str; 2] = ["heart false 0.004 at 128", "heart true 0.004 at 128"];
+    let ordinary: Vec<&String> = lost.iter().filter(|l| l.1 <= 0.1 * 0.3 && !NAMED.contains(&l.0.as_str())).map(|l| &l.0).collect();
+    assert!(ordinary.is_empty(), "built without the floor and refused with it, in the ordinary range: {ordinary:?} ({kept} of {free_built} kept)");
     assert!(past >= 40, "only {past} went past their events");
+}
+
+/// The figures of promise 1 at a size: a heart, a crescent, a lune, a five-pointed star, a dart,
+/// a teardrop and a gear of 12 teeth, their lengths scaled from the library's defaults so that
+/// the greater side of each is `size`.
+/// The greater side of a figure: its closed bounds, or its outline's at detail 64 where it has none.
+fn extent(s: &Spec) -> f64 {
+    let b = s.closed().ok().and_then(|m| m.bounds).or_else(|| match s.build(64) {
+        Ok(crate::Built::Outline(o)) => o.measures().bounds,
+        _ => None,
+    });
+    b.map_or(1.0, |(lo, hi)| (hi[0] - lo[0]).max(hi[1] - lo[1]))
+}
+
+fn ordinary_figures(size_of: f64) -> Vec<(&'static str, Spec)> {
+    let figures: [(&str, &str, &[(&str, f64, bool)]); 7] = [
+        ("heart", "heart", &[("width", 1.0, true)]),
+        ("crescent", "lune", &[("radius", 0.5, true), ("cut", 0.45, true), ("offset", 0.25, true)]),
+        ("lune", "lune", &[("radius", 0.15, true), ("cut", 0.12, true), ("offset", 0.1, true)]),
+        ("star", "star", &[("points", 5.0, false), ("outer", 0.5, true), ("inner", 0.2, true)]),
+        ("dart", "dart", &[("width", 0.8, true), ("length", 1.0, true), ("notch", 0.4, true)]),
+        ("teardrop", "teardrop", &[("radius", 0.3, true), ("length", 0.8, true)]),
+        ("gear", "gear", &[("teeth", 12.0, false), ("root", 0.4, true), ("tip", 0.5, true)]),
+    ];
+    figures
+        .iter()
+        .map(|(label, form, base)| {
+            let plain: Vec<(&str, f64)> = base.iter().map(|x| (x.0, x.1)).collect();
+            let k = size_of / extent(&given(form, &plain));
+            let args: Vec<(&str, f64)> = base.iter().map(|x| (x.0, if x.2 { x.1 * k } else { x.1 })).collect();
+            (*label, given(form, &args))
+        })
+        .collect()
+}
+
+/// The ordinary cases that do not build, each with its reason (FORMAE.md, "What is promised"):
+/// none, since 2026-11-27. A case is named here only with its cause found.
+const ORDINARY_REFUSED: &[(&str, &str)] = &[];
+
+/// One case of promise 1: `Ok` with its mesh checked whole, or why it failed.
+fn ordinary_case(s: &Solid, top: f64, d: u32, floor: f64, own: f64) -> Result<(), String> {
+    let s = if floor > 0.0 { s.with_floor(floor) } else { s.clone() }.with_search(0);
+    let c = s.count(d).map_err(|e| format!("count: {e}"))?;
+    let m = match s.build(d) {
+        Ok(m) => m,
+        r => return Err(format!("{}: {r:?}", rule(&r))),
+    };
+    if (c.points, c.parts) != (m.points.len() as u64, m.faces.len() as u64) {
+        return Err(format!("counted {c:?}, built {} points", m.points.len()));
+    }
+    m.validate(s.genus()).map_err(|e| format!("not well made: {e:?}"))?;
+    let (lo, hi) = m.bounds().unwrap();
+    if lo[1] != 0.0 || (hi[1] - top).abs() > 1e-12 * top {
+        return Err(format!("stands from {} to {}, asked 0 to {top}", lo[1], hi[1]));
+    }
+    // No two points nearer than the floor, or (with none) than the merge distance: a twentieth of
+    // a ten-thousandth of the plan's size, or half the figure's own least gap `own` where its
+    // samples are nearer than that.
+    let merge = 0.05 * crate::ultra::WELD * ((hi[0] - lo[0]).powi(2) + (hi[2] - lo[2]).powi(2)).sqrt();
+    let keep = if floor > 0.0 { floor } else { merge.min(0.5 * own) };
+    let least = least_distance(&m);
+    if least < keep * (1.0 - 1e-9) {
+        return Err(format!("two points {least:e} apart, under {keep:e}"));
+    }
+    Ok(())
+}
+
+/// Every ordinary case at the details given, with and without a modeller's floor (25 µm, what
+/// the modeller asks at a small reach): the figures of [`ordinary_figures`] at 5 cm, 30 cm and
+/// 5 m, as a pillow, a bevel and a round bevel at insets of 1, 3, 5 and 10% of the size; and the
+/// modeller's own examples (a 30 cm heart pillowed with a rise and a side of 2 cm at insets
+/// from 1.5 mm to 3 cm, at details 64 and 128; the crescent pillowed at 256). The failures.
+fn ordinary_failures(details: &[u32]) -> Vec<String> {
+    let mut failed = Vec::new();
+    let own = |f: &Spec, d: u32| match f.build(d) {
+        Ok(crate::Built::Outline(o)) => least_distance(&Mesh { points: o.rings.iter().flatten().map(|p| [p[0], 0.0, p[1]]).collect(), faces: Vec::new(), surfaces: Vec::new(), chord_error: 0.0 }),
+        _ => f64::INFINITY,
+    };
+    let mut try_case = |key: String, s: &Solid, top: f64, d: u32, own: f64| {
+        for floor in [0.0, 2.5e-5] {
+            if let Err(why) = ordinary_case(s, top, d, floor, own) {
+                let key = format!("{key} floor {floor}");
+                if !ORDINARY_REFUSED.iter().any(|(k, _)| *k == key) {
+                    failed.push(format!("{key}: {why}"));
+                }
+            }
+        }
+    };
+    for size_of in [0.05, 0.3, 5.0] {
+        for (label, f) in ordinary_figures(size_of) {
+            let w = extent(&f);
+            for &d in details {
+                for x in [0.01, 0.03, 0.05, 0.1] {
+                    let t = (2.2 * x * w).max(0.1 * w);
+                    for (what, s, top) in [
+                        ("pillow", pillow(&f, 0.05 * w, 0.05 * w, x * w).unwrap(), 0.1 * w),
+                        ("bevel", bevelled(&f, t, x * w, false, false).unwrap(), t),
+                        ("round bevel", bevelled(&f, t, x * w, true, false).unwrap(), t),
+                    ] {
+                        try_case(format!("{label} {size_of} m {what} {x} at {d}"), &s, top, d, own(&f, d));
+                    }
+                }
+            }
+        }
+    }
+    let heart = given("heart", &[("width", 0.3)]);
+    for &d in details.iter().filter(|&&d| d == 64 || d == 128) {
+        for i in [0.0015, 0.0018675, 0.00224, 0.0026, 0.0033, 0.006, 0.012, 0.03] {
+            try_case(format!("the modeller's heart pillowed {i} at {d}"), &pillow(&heart, 0.02, 0.02, i).unwrap(), 0.04, d, own(&heart, d));
+        }
+    }
+    if details.contains(&256) {
+        let crescent = given("lune", &[("radius", 0.15), ("cut", 0.135), ("offset", 0.075)]);
+        try_case("the modeller's crescent pillowed 0.03 at 256".into(), &pillow(&crescent, 0.015, 0.015, 0.03).unwrap(), 0.03, 256, own(&crescent, 256));
+    }
+    failed
+}
+
+/// **Promise 1** (the lead's decision of 2026-11-27): the ordinary cases build a sound mesh,
+/// under the modeller's floor and without it, every one of them, at details 16 and 64 (and the
+/// modeller's heart at 128): counted exactly, well made, standing from the ground to the top
+/// asked, no two points nearer than the floor or the merge distance. A case that cannot build is
+/// named in [`ORDINARY_REFUSED`] with its reason, and in FORMAE.md. Detail 256 is
+/// [`the_ordinary_cases_build_with_and_without_a_floor_at_256`].
+#[test]
+fn the_ordinary_cases_build_with_and_without_a_floor() {
+    let failed = ordinary_failures(&[16, 64, 128]);
+    assert!(failed.is_empty(), "{} ordinary cases failed: {failed:#?}", failed.len());
+}
+
+/// The same at detail 256 (minutes in a debug build: run with `--include-ignored`).
+#[test]
+#[ignore = "minutes in a debug build: promise 1 at detail 256"]
+fn the_ordinary_cases_build_with_and_without_a_floor_at_256() {
+    let failed = ordinary_failures(&[256]);
+    assert!(failed.is_empty(), "{} ordinary cases failed: {failed:#?}", failed.len());
 }
 
 /// The figures a work test sweeps: the five, and the reviews' adversarial ones (gears and stars
@@ -610,6 +755,10 @@ fn charged_steps_bound_the_operations_wide() {
                         let cancelled = base.with_work(PAST_WORK, Some(std::rc::Rc::new(|| true)));
                         let (ops, charged, late, rule) = counted(&cancelled, d);
                         assert!(ops <= charged && late == 0, "{} at {d}, floor {floor}, cancelled: {ops} for {charged}, {late} late ({rule})", f.name());
+                        // (A cancel given before a plan is heard at its first charge: the plan answers
+                        // `cancelled`, never what it would have found. A raise that makes no plan, the
+                        // plain one, charges nothing and builds.)
+                        assert!(charged == 0 || rule == "cancelled", "{} at {d}, floor {floor}: cancelled before it began, answered {rule:?} ({charged} charged)", f.name());
                     }
                 }
             }
@@ -634,4 +783,50 @@ fn a_plan_past_the_ceiling_is_refused_before_its_faces_are_cut() {
     let over = WHY.with(|w| w.borrow().iter().find_map(|w| if let Why::Over(p, f) = w { Some((*p, *f)) } else { None }));
     assert_eq!(over, Some((c.points, c.parts)), "the plan's first pass did not refuse it: {:?}", WHY.with(|w| w.borrow().clone()));
     assert!(c.points > crate::MAX_POINTS && s.count_least(256).unwrap() <= crate::MAX_POINTS);
+}
+
+/// **Promise 4** for the floor: a figure too small for the floor at its detail is refused cheaply
+/// and truly (`figure_under_floor`, from its samples alone, before any plan), and usefully: the
+/// coarser detail it names keeps the floor (its samples are refused no more there), and so does
+/// the figure at the size it names at the detail asked (the lead's decision of 2026-11-27).
+#[test]
+fn a_figure_under_the_floor_names_a_detail_and_a_size_that_keep_it() {
+    let floor = 2.5e-5;
+    let mut named = 0;
+    // (Rings 15 and 10 µm thick: a figure whose own samples stand nearer than the floor once its
+    // finer features went. The library's curves at a centimetre and under lose their near
+    // samples to that simplification and build: a heart 2.5 mm wide pillowed at detail 4096 does.)
+    for (name, args) in [("annulus", vec![("radius", 0.01), ("inner", 0.009985)]), ("annulus", vec![("radius", 0.002), ("inner", 0.00199)])] {
+        let f = given(name, &args);
+        let w = extent(&f);
+        for d in [64u32, 256, 1024] {
+            let s = pillow(&f, 0.05 * w, 0.05 * w, 0.03 * w).unwrap().with_floor(floor).with_search(0);
+            let r = s.build(d);
+            if rule(&r) != "figure_under_floor" {
+                continue;
+            }
+            named += 1;
+            assert!(s.work_spent() < 1 << 20, "{name} at {d}: {} steps before it was refused", s.work_spent());
+            let e = r.unwrap_err();
+            let k = value(&e, "detail_that_holds").map(|k| k as u32);
+            if let Some(k) = k {
+                assert!(k < d, "{name} at {d}: named {k}");
+                let at_k = pillow(&f, 0.05 * w, 0.05 * w, 0.03 * w).unwrap().with_floor(floor).with_search(0).build(k);
+                assert_ne!(rule(&at_k), "figure_under_floor", "{name} at {d}: the detail named, {k}, does not keep the floor: {at_k:?}");
+                // (The greatest such detail: its samples keep the floor, the next one's do not.)
+                let gap = |k: u32| match f.build(k) {
+                    Ok(crate::Built::Outline(o)) => least_distance(&Mesh { points: o.rings.iter().flatten().map(|p| [p[0], 0.0, p[1]]).collect(), faces: Vec::new(), surfaces: Vec::new(), chord_error: 0.0 }),
+                    _ => 0.0,
+                };
+                assert!(gap(k) >= floor && gap(k + 1) < floor, "{name} at {d}: named {k}, whose samples stand {:e} apart and the next detail's {:e}", gap(k), gap(k + 1));
+            }
+            let grown = value(&e, "size_that_holds").expect("a size is named");
+            let k2 = 1.0001 * grown / w;
+            let big = given(name, &args.iter().map(|(a, v)| (*a, v * k2)).collect::<Vec<_>>());
+            let wb = extent(&big);
+            let at_size = pillow(&big, 0.05 * wb, 0.05 * wb, 0.03 * wb).unwrap().with_floor(floor).with_search(0).build(d);
+            assert_ne!(rule(&at_size), "figure_under_floor", "{name} at {d}: the size named, {grown}, does not keep the floor: {at_size:?}");
+        }
+    }
+    assert!(named >= 3, "only {named} refusals for the figure's own samples");
 }

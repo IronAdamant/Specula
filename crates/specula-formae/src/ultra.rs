@@ -23,8 +23,10 @@
 //! corners within five millionths of it at an event are one, and at a level a piece shorter than
 //! that closes there; so a symmetric figure's simultaneous events make one node. A caller's floor
 //! ([`crate::ops::Solid::with_floor`]) changes none of this: it takes the figure's features
-//! finer than it out first ([`simplified`]) and is the distance under which points joined by
-//! an edge are made one after the events ([`keep_apart`]).
+//! finer than it out first ([`simplified`]), cuts the profile's round steps no finer than chords of
+//! two floors ([`crate::raise`]), welds a round join's own corners at least a floor apart
+//! ([`Wave::welds`]), and is the distance under which points joined by an edge are made one after
+//! the events ([`keep_apart`]): once, at that distance, never again at a wider one.
 //!
 //! **The mesh.** The skeleton is lifted by the profile: a point of the figure at inset `s` stands
 //! at the profile's height for `s`. Each edge's face of the skeleton between two of the profile's
@@ -149,7 +151,9 @@ pub(crate) struct Meter {
 
 impl Meter {
     pub(crate) fn new(budget: u64, cancel: Option<Rc<dyn Fn() -> bool>>) -> Meter {
-        Meter { budget, spent: Cell::new(0), poll: Cell::new(POLL), stopped: Cell::new(None), cancel }
+        // (The first ask is at the first charge: a plan that refuses or builds in fewer than
+        // [`POLL`] steps still answers a cancel given before it, never what it found.)
+        Meter { budget, spent: Cell::new(0), poll: Cell::new(0), stopped: Cell::new(None), cancel }
     }
     /// Spends `n` steps, before the work they stand for: an error once the budget would be passed
     /// (the charge is then not counted as spent) or the caller has cancelled, and every time after.
@@ -753,52 +757,83 @@ impl Wave<'_> {
         }
     }
 
-    /// The corners of each ring at inset `s` welded to the one before them: a run of a round
-    /// join's corners (born together at one corner of the outline) each within `weld` of the
-    /// run's first is that first corner's point (at a shallow inset they stand microns apart,
-    /// nearer than a modeller keeps two points). A run that reaches round to the ring's first
-    /// corner joins its run.
-    fn welds(&self, rings: &[Vec<usize>], s: f64, weld: f64) -> Result<BTreeMap<usize, usize>, Why> {
-        self.meter.spend(4 * rings.iter().map(|r| r.len() as u64).sum::<u64>())?;
+    /// The corners of each ring at inset `s` welded together where a round join made them nearer
+    /// than `weld` (at a shallow inset its corners stand microns apart, nearer than a modeller
+    /// keeps two points): each run of a join's own corners, each within `weld` of the next, is cut
+    /// evenly along its length into as many groups as keep them `weld` apart (one, for a join
+    /// shorter than that), and each group is the point of its corner nearest the group's middle
+    /// (for a whole join, the corner straight in from the outline's corner, which keeps the faces
+    /// beside it turning one way). No two groups stand nearer than `weld` along the ring, and no
+    /// corner moves farther than its group's half length: the map, and the farthest a corner
+    /// moved (in the chord error). One rule with and without a caller's floor, but for `weld`.
+    fn welds(&self, rings: &[Vec<usize>], s: f64, weld: f64) -> Result<(BTreeMap<usize, usize>, f64), Why> {
+        self.meter.spend(8 * rings.iter().map(|r| r.len() as u64).sum::<u64>())?;
         let mut map = BTreeMap::new();
+        let mut moved = 0.0f64;
         for ring in rings {
-            // Runs of corners, each run born at one corner of the outline and each corner within
-            // `weld` of the run's first.
-            let sibling = |a: usize, b: usize| self.join_mates(a, b) && dist(self.at(a, s), self.at(b, s)) < weld;
-            let mut runs: Vec<Vec<usize>> = vec![vec![ring[0]]];
-            for &v in &ring[1..] {
+            let n = ring.len();
+            if n < 2 {
+                continue;
+            }
+            // Each piece of the ring: its length, and whether its two corners weld.
+            let mut gap = Vec::with_capacity(n);
+            let mut link = Vec::with_capacity(n);
+            for i in 0..n {
                 op(1);
-                let run = runs.last_mut().expect("one run");
-                if sibling(run[0], v) {
-                    run.push(v);
-                } else {
-                    runs.push(vec![v]);
-                }
+                let (a, b) = (ring[i], ring[(i + 1) % n]);
+                let d = dist(self.at(a, s), self.at(b, s));
+                gap.push(d);
+                link.push(self.join_mates(a, b) && d < weld);
             }
-            if runs.len() > 1 {
-                let last = runs.last().expect("runs")[0];
-                if runs[0].iter().chain(runs.last().expect("runs")).all(|&v| {
-                    op(1);
-                    sibling(last, v)
-                }) {
-                    let mut tail = runs.pop().expect("runs");
-                    tail.extend_from_slice(&runs[0]);
-                    runs[0] = tail;
+            // (A ring all of whose pieces weld is one join's alone: left to its events.)
+            let Some(cut) = (0..n).find(|&i| !link[i]) else { continue };
+            // The runs of welded pieces, from the corner after the first piece that does not weld.
+            let mut i = 0;
+            while i < n {
+                let first = (cut + 1 + i) % n;
+                let mut len = 0;
+                while i + len < n && link[(first + len) % n] {
+                    len += 1;
                 }
-            }
-            // Each run is its middle corner's point: for a whole round join, the point straight in
-            // from the outline's corner, which keeps the faces beside it turning one way.
-            for run in runs.iter().filter(|r| r.len() > 1) {
-                let mid = run[run.len() / 2];
-                for &v in run {
+                if len == 0 {
+                    i += 1;
+                    continue;
+                }
+                // A run of `len` pieces (`len + 1` corners), `l` long along the ring.
+                let mut along = Vec::with_capacity(len + 1);
+                along.push(0.0f64);
+                for k in 0..len {
+                    along.push(along[k] + gap[(first + k) % n]);
+                }
+                let l = along[len];
+                let groups = (l / (1.25 * weld)).floor().max(1.0);
+                let part = l / groups;
+                let group = |x: f64| (x / part).floor().clamp(0.0, groups - 1.0);
+                let mut k = 0;
+                while k <= len {
                     op(1);
-                    if v != mid {
-                        map.insert(v, mid);
+                    let g = group(along[k]);
+                    let mut end = k;
+                    while end < len && group(along[end + 1]) == g {
+                        end += 1;
                     }
+                    let middle = (g + 0.5) * part;
+                    let keep = (k..=end).min_by(|&a, &b| (along[a] - middle).abs().total_cmp(&(along[b] - middle).abs())).unwrap_or(k);
+                    let to = ring[(first + keep) % n];
+                    for c in k..=end {
+                        op(1);
+                        let v = ring[(first + c) % n];
+                        if v != to {
+                            map.insert(v, to);
+                            moved = moved.max(dist(self.at(v, s), self.at(to, s)));
+                        }
+                    }
+                    k = end + 1;
                 }
+                i += len;
             }
         }
-        Ok(map)
+        Ok((map, moved))
     }
 
     /// At a level `s`: every piece shorter than `near` (the event tolerance, or a caller's floor)
@@ -1249,9 +1284,15 @@ impl Terrace {
         // refused by turns as its inset grew. Review of 2026-11-24, finding 2.)
         let base_snap = 0.1 * WELD * diag * scale;
         let near = 0.05 * WELD * diag * scale;
-        // (A round join's own corners are welded at the same distance at every try: a finer try
-        // left a notch's join at a pillow's shallow levels as corners 6 µm apart.)
-        let weld = (WELD * diag * scale).max(self.floor);
+        // (The distance the mesh keeps its points apart: the merge distance, a twentieth of
+        // [`WELD`] of the plan's size, or half the figure's own least gap where its samples are
+        // nearer than that; under a caller's floor, the floor.)
+        let merge = 0.05 * WELD * diag;
+        let apart = least_gap(flat, merge, meter)?.map_or(merge, |g| 0.5 * g).max(self.floor);
+        // (A round join's own corners are welded at a ten-thousandth of the size, scaled by the
+        // try, and never nearer than the mesh keeps its points: a join's groups then stand apart
+        // by at least that, with a floor or without.)
+        let weld = (WELD * diag * scale).max(apart);
         let level_near = near;
         let nl = levels.len();
         let before = |i: usize| if i == 0 { 0.0 } else { base_snap };
@@ -1384,47 +1425,40 @@ impl Terrace {
             }
         }
         let mut welds = Vec::with_capacity(snaps.len());
+        let mut weld_moved = 0.0f64;
         for (rings, &s) in snaps.iter().zip(&levels) {
-            welds.push(w.welds(rings, s, weld)?);
+            let (map, moved) = w.welds(rings, s, weld)?;
+            welds.push(map);
+            weld_moved = weld_moved.max(moved);
         }
         let most = most_points(sm, prof.len() as u64, detail);
-        let (mesh, dirs) = self.mesh_of(&w, sm, &prof, &levels, &snaps, &welds, detail, join_turn, most)?;
-        self.finished(mesh, &dirs, flat, diag, (prof[0].0[1], y_top))
+        let (mut mesh, dirs) = self.mesh_of(&w, sm, &prof, &levels, &snaps, &welds, detail, join_turn, most)?;
+        // (A welded corner stands off the inset by at most how far it moved.)
+        mesh.chord_error += weld_moved;
+        self.finished(mesh, &dirs, apart, (prof[0].0[1], y_top))
     }
 
     /// The plan's mesh made what it is built as, and checked whole **after the last step that can
     /// move a point** (review of 2026-11-25, finding 3: the check that it stands from the ground
     /// to its top ran before the merge, which took a 0.2 mm figure's bottom ring away). Points
-    /// nearer than the merge distance (a twentieth of [`WELD`] of the plan's size, or half the
-    /// figure's own least gap where its samples are nearer than that) and joined by an edge, or
-    /// facing each other across one, are made one ([`keep_apart`]); under a caller's floor, the
-    /// floor is that distance (then twice and four times it). Then: every band triangle and cap
-    /// face still turns its way, the mesh is well made ([`Mesh::validate`]), it stands from the
-    /// first level's height to the top's, and no two of its points are nearer than the merge
-    /// distance, nor than the floor (else refused: [`Why::Near`], [`Why::Floor`]).
-    fn finished(&self, mesh: Mesh, dirs: &[i8], flat: &[P3], diag: f64, (y0, y_top): (f64, f64)) -> Result<Mesh, Why> {
-        let meter = &*self.meter;
+    /// nearer than `keep` (the merge distance, a twentieth of [`WELD`] of the plan's size, or half
+    /// the figure's own least gap where its samples are nearer than that; under a caller's floor,
+    /// the floor) and joined by an edge, or facing each other across one, are made one, once, at
+    /// that distance ([`keep_apart`]). Then: every band triangle and cap face still turns its way,
+    /// the mesh is well made ([`Mesh::validate`]), it stands from the first level's height to the
+    /// top's, and no two of its points are nearer than `keep` (else refused: [`Why::Near`],
+    /// [`Why::Floor`]). (Until 2026-11-27 a merge that failed was tried again at twice and four
+    /// times the distance: the lead's decision of that day took it out; a build either keeps its
+    /// points apart at the one distance or is refused.)
+    fn finished(&self, mesh: Mesh, dirs: &[i8], keep: f64, (y0, y_top): (f64, f64)) -> Result<Mesh, Why> {
         let genus = (self.rings.len() - 1) as u32;
-        let merge = 0.05 * WELD * diag;
-        let own = least_gap(flat, merge, meter)?.map_or(merge, |g| 0.5 * g);
-        // (Where two points nearer than it are joined by no short edge, or the merge turns a face,
-        // merging at twice and four times it joins them through their neighbours: each try
-        // checked whole, the first that passes kept. With no floor too: review of 2026-11-25,
-        // finding 6, where a merge that failed its checks left points nearer in the mesh.)
-        let keep = own.max(self.floor);
-        let mut why = Why::Floor(0.0);
-        let mut made = None;
-        for k in [1.0, 2.0, 4.0] {
-            match keep_apart(&mesh, dirs, k * keep, meter).and_then(|m| self.whole(m, keep, (y0, y_top), genus)) {
-                Ok(m) => {
-                    made = Some(m);
-                    break;
-                }
-                Err(w) if w.final_at_any_tolerance() => return Err(w),
-                Err(w) => why = if k == 1.0 { w } else { why },
-            }
-        }
-        made.ok_or(why)
+        // (A merge that would turn a face is a floor's refusal only where there is a floor: with
+        // none it is the plan's, `inset_not_sound`, as a gap the merge distance did not close.)
+        let merged = keep_apart(&mesh, dirs, keep, &self.meter).map_err(|w| match w {
+            Why::Floor(g) if self.floor <= 0.0 => Why::Near(g),
+            w => w,
+        });
+        merged.and_then(|m| self.whole(m, keep, (y0, y_top), genus))
     }
 
     /// The checks of a finished mesh, whole ([`Terrace::finished`]): well made, standing from
@@ -1516,8 +1550,8 @@ impl Terrace {
             }
             if round {
                 bands_round = true;
-                if let Some(Step::Quarter { rs, ry, .. }) = self.step_of(j, detail) {
-                    let k = crate::detail::segments(0.25, detail) as f64;
+                if let Some(st @ Step::Quarter { rs, ry, .. }) = self.step_of(j, detail) {
+                    let k = st.k(detail, self.floor) as f64;
                     prof_err = prof_err.max(rs.max(ry) * versin(0.25 * PI / k));
                 }
             }
@@ -1855,7 +1889,11 @@ fn sound(w: &Wave, rings: &[Vec<usize>], s: f64) -> Result<bool, Why> {
 /// whole ([`Terrace::finished`]). Two points nearer than `keep` with no edge to join them are left
 /// for that check to refuse. (Review of 2026-11-24, findings 2 and 6: the floor applied after the
 /// events, not to them; and points a hundredth of the merge distance apart at a heart's point.)
-/// The chord error grows by `keep` where a point moved. Every part of its work is charged before
+/// A group never grows wider than `2 keep` along an axis, and the chord error grows by the most a
+/// point moved. It merges along edges, or across one, never two points that merely stand near;
+/// a merge that would break the mesh's link condition (two faces made one, an edge in four) is
+/// not tested for itself but leaves a mesh [`Mesh::validate`] refuses (the library's research,
+/// round 8, R8-A4). Every part of its work is charged before
 /// it, at least what it does (review of 2026-11-25, finding 2: a merge charged 64 steps a point
 /// took 5 s for six million).
 fn keep_apart(mesh: &Mesh, dirs: &[i8], keep: f64, meter: &Meter) -> Result<Mesh, Why> {
@@ -1901,10 +1939,12 @@ fn keep_apart(mesh: &Mesh, dirs: &[i8], keep: f64, meter: &Meter) -> Result<Mesh
         near.entry(b).or_default().push(a);
     }
     let mut parent: Vec<usize> = (0..n).collect();
-    // (Each group's box, at its root: a group is never let grow wider than `keep` along any
-    // axis, so that no point moves farther than its diagonal. A chain of points each within
+    // (Each group's box, at its root: a group is never let grow wider than twice `keep` along
+    // any axis, so that no point moves farther than its diagonal. A chain of points each within
     // `keep` of the next, a round join's corners at a notch, once made one point that stood
-    // half a millimetre from some of them, and a face beside it turned over.)
+    // half a millimetre from some of them, and a face beside it turned over; at `keep` itself, a
+    // heart's point under a floor kept the three nodes of its tip's last events, 20 and 25 µm
+    // apart along it and 44 µm end to end, from one point.)
     let mut boxes: Vec<(P3, P3)> = mesh.points.iter().map(|&p| (p, p)).collect();
     for &(i, j, _) in &pairs {
         meter.spend(4 * lg)?;
@@ -1929,7 +1969,7 @@ fn keep_apart(mesh: &Mesh, dirs: &[i8], keep: f64, meter: &Meter) -> Result<Mesh
                 continue;
             }
             let joint = ([0, 1, 2].map(|c| boxes[a].0[c].min(boxes[b].0[c])), [0, 1, 2].map(|c| boxes[a].1[c].max(boxes[b].1[c])));
-            if (0..3).any(|c| joint.1[c] - joint.0[c] > keep) {
+            if (0..3).any(|c| joint.1[c] - joint.0[c] > 2.0 * keep) {
                 continue;
             }
             // (The root is the point a group keeps: a fixed one before a free one, then the least.)
@@ -2067,7 +2107,12 @@ fn keep_apart(mesh: &Mesh, dirs: &[i8], keep: f64, meter: &Meter) -> Result<Mesh
             *i = new_id[k];
         }
     }
-    let out = Mesh { points, faces, surfaces: mesh.surfaces.clone(), chord_error: mesh.chord_error + 2.0 * keep };
+    // (What a point moved is in the chord error: the farthest any point of a group stands from
+    // where the group was put.)
+    meter.spend(2 * n as u64)?;
+    op(n as u64);
+    let moved = (0..n).map(|i| crate::maths::dist3(mesh.points[i], place[rep[i]])).fold(0.0f64, f64::max);
+    let out = Mesh { points, faces, surfaces: mesh.surfaces.clone(), chord_error: mesh.chord_error + moved };
     let plan = |i: u32| {
         let p = out.points[i as usize];
         [p[0], -p[2]]
