@@ -63,6 +63,11 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, BinaryHeap};
 use std::rc::Rc;
 
+/// The greatest speed at which two corners are taken to part in a level's tolerance
+/// ([`Wave::closes_here`]): eight times the wavefront's own (a corner whose two lines meet at
+/// 15° runs at 7.7 times it).
+const PARTING: f64 = 8.0;
+
 /// The most pairs of an inward corner and a line it could meet that a plan keeps: past it the
 /// raise is refused for its work.
 pub(crate) const MAX_CANDIDATES: usize = 1 << 20;
@@ -397,6 +402,9 @@ struct Wave<'m> {
     /// (the level's tolerance after it); and that tolerance.
     due: f64,
     window: f64,
+    /// Whether an event made at a level closes at its node its neighbours' pieces due by then
+    /// ([`Wave::closes_here`]): the second series of a plan's tries, never the first.
+    join_due: bool,
 }
 
 impl Wave<'_> {
@@ -596,6 +604,9 @@ impl Wave<'_> {
     /// symmetric event of a heart's notch, its two round joins' lines closing at once with the
     /// line between them, was made as two or three nodes microns apart joined by corners of no
     /// inset, and a face beside them could not be cut. Lane 5's heart.md.)
+    /// (`PARTING` caps the speed at which two corners are taken to part: a corner between two lines
+    /// nearly opposite runs at thousands of times the wavefront's speed, and with it a keyhole's
+    /// stem, closing at its end as its sides meet, took a corner centimetres away into its node.)
     fn closes_here(&self, a: usize, b: usize, other: usize, t: f64, here: Pt) -> bool {
         let d = dist(self.pos(other, t), here);
         if d < self.near {
@@ -604,11 +615,11 @@ impl Wave<'_> {
         let u = self.lines[self.verts[a].r].u;
         let dm = sub(self.verts[b].m, self.verts[a].m);
         let rate = dot(dm, u);
-        if rate >= 0.0 {
+        if !self.join_due || rate >= 0.0 {
             return false;
         }
         let l = dot(sub(self.pos(b, t), self.pos(a, t)), u);
-        t + l / -rate <= self.due && d < self.near + 2.0 * self.window * len(dm)
+        t + l / -rate <= self.due && d < self.near + 2.0 * self.window * len(dm).min(PARTING)
     }
 
     /// A new corner between lines `l` and `r` born at `node`, its ring running on from `from`
@@ -1432,8 +1443,8 @@ impl Terrace {
         // and a hundredth of them (where a merge moved a node across a face beside it). Each try
         // is checked whole; the first that passes is the build (the same one every time).
         let mut why = Why::Work;
-        for scale in [1.0, 4.0, 16.0, 0.1, 0.01] {
-            let r = self.raise_past_at(sm, &flat, detail, scale);
+        for (join_due, scale) in [false, true].into_iter().flat_map(|j| [1.0, 4.0, 16.0, 0.1, 0.01].map(|s| (j, s))) {
+            let r = self.raise_past_at(sm, &flat, detail, scale, join_due);
             match r {
                 Ok(m) => return Ok(m),
                 Err(w) if w.final_at_any_tolerance() => return Err(w),
@@ -1452,7 +1463,7 @@ impl Terrace {
         }
     }
 
-    fn raise_past_at(&self, sm: &Sampled, flat: &[P3], detail: u32, scale: f64) -> Result<Mesh, Why> {
+    fn raise_past_at(&self, sm: &Sampled, flat: &[P3], detail: u32, scale: f64, join_due: bool) -> Result<Mesh, Why> {
         let meter = &*self.meter;
         let mut prof = self.profile(detail);
         meter.spend(4 * nlog(prof.len() as u64) + 2 * prof.len() as u64)?;
@@ -1523,6 +1534,7 @@ impl Terrace {
             touched: Vec::new(),
             due: 0.0,
             window: base_snap,
+            join_due,
         };
         // The lines: each ring's edges, then the round joins' lines at its inward corners.
         let step = TAU / detail as f64;
