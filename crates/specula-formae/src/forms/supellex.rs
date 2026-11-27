@@ -1,6 +1,6 @@
-//! Solids of stage 4: a rounded cylinder, hollow vessels (a cup, a bell, a goblet), turned props
-//! (a bottle, a vase, a baluster, a mushroom), a chamfered box, a crystal, a cut stone, a flight
-//! of stairs and a chain link.
+//! Solids of stage 4: a rounded cylinder, hollow vessels (a bell, a bottle, a vase), turned props
+//! (a baluster, a mushroom), a chamfered box, a crystal, a cut stone, a flight of stairs and a
+//! chain link. The drinking vessels are in [`super::vasa`].
 //!
 //! The turned ones are [`Rev`]s: a profile of lines and arcs from the axis to the axis, so their
 //! measures come from the profile exactly, their build is proved not to cross itself by the
@@ -120,7 +120,7 @@ impl El {
         }
     }
     /// The same piece run the other way.
-    fn rev(self) -> El {
+    pub(super) fn rev(self) -> El {
         match self {
             El::Line(a, b) => El::Line(b, a),
             El::Arc { c, r, a, b, ccw } => El::Arc { c, r, a: b, b: a, ccw: !ccw },
@@ -130,7 +130,7 @@ impl El {
     /// runs up the outside with the material on its left): a line moved along its normal, an arc
     /// about the same centre with `t` less radius where it turns left and `t` more where it turns
     /// right. `None` where an arc turning left is no larger than `t`.
-    fn inset(self, t: f64) -> Option<El> {
+    pub(super) fn inset(self, t: f64) -> Option<El> {
         match self {
             El::Line(a, b) => {
                 let d = sub(b, a);
@@ -148,7 +148,7 @@ impl El {
             }
         }
     }
-    fn end(self) -> Pt {
+    pub(super) fn end(self) -> Pt {
         match self {
             El::Line(_, b) | El::Arc { b, .. } => b,
         }
@@ -200,58 +200,8 @@ fn inside(outer: &[El], t: f64) -> Result<Vec<El>, f64> {
 }
 
 /// A turned form from named pieces laid out.
-fn turned_els(els: &[(El, &'static str)]) -> Result<Geom, Refusal> {
+pub(super) fn turned_els(els: &[(El, &'static str)]) -> Result<Geom, Refusal> {
     turned(els.iter().map(|&(e, name)| piece(e.seg(), name)).collect())
-}
-
-// ---------------------------------------------------------------- vessels
-
-const P_CUP: &[Param] = &[len("radius", "the outside's radius at the bottom", 0.032), len("top", "the outside's radius at the rim", 0.04), len("height", "the height", 0.1), len("wall", "the wall's thickness, measured across the wall", 0.003), len("floor", "the floor's thickness", 0.006)];
-/// A cup's numbers, and the inside's radii at the rim and at the floor. The inside is the
-/// outside's line moved `wall` across it (along its normal), so the wall is `wall` thick
-/// measured across, however the cup flares; level, it is `wall · L / h` (`L` the side's slant
-/// length): review 1 of stage 4 found a level offset, 0.0033 m across where 0.03 was asked.
-fn cup_parts(a: &Args) -> Result<Seven, Refusal> {
-    let (r, t, h, w, f) = (a.f("radius"), a.f("top"), a.f("height"), a.f("wall"), a.f("floor"));
-    if f >= h {
-        return Err(refuse("floor_over_the_rim", "the floor must be thinner than the cup is tall", &[("height", h), ("floor", f)]));
-    }
-    let level = w * ((t - r) * (t - r) + h * h).sqrt() / h;
-    let ti = t - level;
-    let rf = r + (t - r) * (f / h) - level;
-    if rf <= 0.0 || ti <= 0.0 {
-        return Err(refuse("wall_fills_the_cup", "the wall must leave a hole at the floor and at the rim", &[("radius", r), ("top", t), ("height", h), ("wall", w), ("floor", f), ("inside_at_floor", rf)]));
-    }
-    Ok((r, t, h, w, f, ti, rf))
-}
-fn cup_geom(a: &Args) -> Result<Geom, Refusal> {
-    let (r, t, h, _, f, ti, rf) = cup_parts(a)?;
-    turned(vec![
-        piece(line(O, [r, 0.0]), "bottom"),
-        piece(line([r, 0.0], [t, h]), "outside"),
-        piece(line([t, h], [ti, h]), "rim"),
-        piece(line([ti, h], [rf, f]), "inside"),
-        piece(line([rf, f], [0.0, f]), "floor"),
-    ])
-}
-fn frustum_v(h: f64, a: f64, b: f64) -> f64 {
-    PI * h * (a * a + a * b + b * b) / 3.0
-}
-fn cup_closed(a: &Args) -> Measures {
-    let Ok((r, t, h, _, f, ti, rf)) = cup_parts(a) else { return Measures::default() };
-    let v = frustum_v(h, r, t) - frustum_v(h - f, rf, ti);
-    let area = PI * r * r + PI * (r + t) * ((t - r) * (t - r) + h * h).sqrt() + PI * (t + ti) * (t - ti) + PI * (rf + ti) * ((ti - rf) * (ti - rf) + (h - f) * (h - f)).sqrt() + PI * rf * rf;
-    Measures { size: Some(v), boundary: Some(area), centroid: None, bounds: Some(([-r.max(t), 0.0, -r.max(t)], [r.max(t), h, r.max(t)])), series: None }
-}
-fn cup_anchors(a: &Args) -> Vec<Anchor> {
-    let Ok((r, t, h, _, f, ti, _)) = cup_parts(a) else { return Vec::new() };
-    vec![
-        out3("base", [0.0; 3], [0.0, -1.0, 0.0], On::Boundary),
-        at3("top", [0.0, h, 0.0], On::Free),
-        out3("rim", [0.5 * (t + ti), h, 0.0], [0.0, 1.0, 0.0], On::Boundary),
-        out3("inside_floor", [0.0, f, 0.0], [0.0, 1.0, 0.0], On::Boundary),
-        out3("side", [0.5 * (r + t), 0.5 * h, 0.0], [h, r - t, 0.0], On::Boundary),
-    ]
 }
 
 // ---------------------------------------------------------------- profiles of arcs
@@ -578,59 +528,6 @@ fn bell_anchors(a: &Args) -> Vec<Anchor> {
         at3("lip", [b.r, 0.0, 0.0], On::Vertex),
         out3("sound_bow", [b.q[0], b.q[1], 0.0], [nq[0], nq[1], 0.0], On::Boundary),
         at3("sound_bow_inside", [b.p[0], b.p[1], 0.0], On::Boundary),
-    ]
-}
-
-const P_GOBLET: &[Param] = &[
-    len("radius", "the cup's outside radius", 0.04),
-    len("wall", "the cup's wall", 0.003),
-    len("stem", "the stem's radius", 0.005),
-    len("length", "the stem's length", 0.08),
-    len("foot", "the foot's radius", 0.035),
-    len("base", "the foot's thickness", 0.004),
-];
-/// Seven numbers of a turned form, in the order its `_parts` function says.
-type Seven = (f64, f64, f64, f64, f64, f64, f64);
-fn goblet_parts(a: &Args) -> Result<Seven, Refusal> {
-    let (r, t, s, l, f, b) = (a.f("radius"), a.f("wall"), a.f("stem"), a.f("length"), a.f("foot"), a.f("base"));
-    let nums = [("radius", r), ("wall", t), ("stem", s), ("foot", f)];
-    if s >= r || s >= f {
-        return Err(refuse("stem_wider_than_cup_or_foot", "the stem must be narrower than the cup and the foot", &nums));
-    }
-    if t >= r {
-        return Err(refuse("wall_fills_the_cup", "the wall must be thinner than the cup's radius", &nums));
-    }
-    // Where the stem meets the cup's outside, the inside's lowest point must stay above it.
-    let drop = (r - s) * (r + s);
-    let d = drop.sqrt();
-    if r - d >= t {
-        return Err(refuse("wall_too_thin_over_the_stem", "the cup's inside would reach down into the stem: a thicker wall or a thinner stem", &nums));
-    }
-    Ok((r, t, s, l, f, b, d))
-}
-fn goblet_geom(a: &Args) -> Result<Geom, Refusal> {
-    let (r, t, s, l, f, b, d) = goblet_parts(a)?;
-    let yc = b + l + d;
-    let a0 = atan2(-d, s);
-    turned(vec![
-        piece(line(O, [f, 0.0]), "foot_under"),
-        piece(line([f, 0.0], [f, b]), "foot_edge"),
-        piece(line([f, b], [s, b]), "foot_top"),
-        piece(line([s, b], [s, b + l]), "stem"),
-        piece(arc_ends([0.0, yc], r, a0, -a0, [s, b + l], [r, yc]), "cup_outside"),
-        piece(line([r, yc], [r - t, yc]), "rim"),
-        piece(arc([0.0, yc], r - t, 0.0, -0.5 * PI), "cup_inside"),
-    ])
-}
-fn goblet_anchors(a: &Args) -> Vec<Anchor> {
-    let Ok((r, t, _, l, f, b, d)) = goblet_parts(a) else { return Vec::new() };
-    let yc = b + l + d;
-    vec![
-        out3("base", [0.0; 3], [0.0, -1.0, 0.0], On::Boundary),
-        out3("rim", [r - 0.5 * t, yc, 0.0], [0.0, 1.0, 0.0], On::Boundary),
-        out3("bowl_bottom", [0.0, yc - r + t, 0.0], [0.0, 1.0, 0.0], On::Boundary),
-        at3("mouth", [0.0, yc, 0.0], On::Free),
-        at3("foot_edge", [f, 0.0, 0.0], On::Boundary),
     ]
 }
 
@@ -1394,9 +1291,7 @@ pub(crate) const FORMS: &[Form] = &[
     solid!("rounded_cylinder", Cylinder, "a cylinder with its two rims rounded to a true radius (a puck, a coin, a button, a cushion)", STANDS, P_RCYL, curved: true, kin: &["circle"], rcyl_geom, rcyl_closed, rcyl_anchors),
     solid!("chamfered_box", Block, "a box with every edge cut at 45 degrees and a triangle at each corner (the bevelled cube of modelling tools)", STANDS, P_CBOX, curved: false, kin: &["rectangle"], cbox_geom, cbox_closed, cbox_anchors),
     solid!("stairs", Stair, "a straight flight of steps rising along +x, solid down to the floor", "the middle of its foot, on y = 0", P_STAIRS, curved: false, kin: &["stair_profile"], stairs_geom, stairs_closed, stairs_anchors),
-    solid!("cup", Vessel, "a drinking cup, a beaker with no handle: hollow, open at the top, a floor and a wall of one thickness measured across it, straight or tapered (wider than tall, a bucket or a pot: radius 0.4, top 0.45, height 0.5)", STANDS, P_CUP, curved: true, kin: &["u_section"], cup_geom, cup_closed, cup_anchors),
     solid!("bell", Vessel, "a tower bell on Grimthorpe's construction: the inside a quarter ellipse from the lip to the shoulder, the outside a lip arc, a thick sound bow and a second ellipse up the waist, a crown arc about the mouth's middle; hollow, open below", "the middle of the mouth, on y = 0", P_BELL, curved: true, kin: &[], bell_geom, super::none, bell_anchors),
-    solid!("goblet", Vessel, "a goblet: a hollow half-ball cup on a stem and a round foot", STANDS, P_GOBLET, curved: true, kin: &[], goblet_geom, super::none, goblet_anchors),
     solid!("bottle", Vessel, "a hollow bottle open at the mouth: a straight body, a shoulder curving in to the neck (an S, smooth at both ends), a neck and a lip ring; its wall one thickness", STANDS, P_BOTTLE, curved: true, kin: &[], bottle_geom, super::none, bottle_anchors),
     solid!("vase", Vessel, "a hollow vase open at the mouth: a foot, a waist, a belly, a neck and a lip flaring out, every join smooth; its wall one thickness down to a floor at the waist", STANDS, P_VASE, curved: true, kin: &[], vase_geom, super::none, vase_anchors),
     solid!("baluster", Lathe, "a turned baluster (a balustrade's post, a table's leg) on Gibbs's bands or Ware's: a plinth, a torus, a scotia and an astragal, a full belly low down, the neck, a collar, an ovolo and the cap's block", STANDS, P_BALUSTER, curved: true, kin: &[], baluster_geom, super::none, baluster_anchors),
@@ -1413,12 +1308,6 @@ pub(crate) const ALIASES: &[Alias] = &[
     alias!("beveled_box", Solid, "chamfered_box", "a chamfered box", &[]),
     alias!("staircase", Solid, "stairs", "a flight of stairs", &[]),
     alias!("steps", Solid, "stairs", "a flight of stairs", &[]),
-    alias!("bucket", Solid, "cup", "a cup wider at its rim", &[]),
-    alias!("pail", Solid, "cup", "a cup wider at its rim", &[]),
-    alias!("tumbler", Solid, "cup", "a cup", &[]),
-    alias!("flowerpot", Solid, "cup", "a cup wider at its rim", &[]),
-    alias!("chalice", Solid, "goblet", "a goblet", &[]),
-    alias!("wine_glass", Solid, "goblet", "a goblet", &[]),
     alias!("urn", Solid, "vase", "a vase", &[]),
     alias!("toadstool", Solid, "mushroom", "a mushroom", &[]),
     alias!("gemstone", Solid, "gem", "a cut stone", &[]),

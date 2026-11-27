@@ -1,0 +1,899 @@
+//! Drinking vessels on the research's numbers (R8-D3): a tumbler, a beaker, a mug, a cup and a
+//! goblet, and the machinery they share.
+//!
+//! - **The wall.** A vessel is a solid of revolution with a wall and an inside, closed (one
+//!   profile from the axis to the axis, as stage 4's vessels are). Its outside is chosen by
+//!   `profile` from the pottery guide's named profiles (MPRG 1998, section 4), each a short list
+//!   of lines and arcs through stated points: the base `(b, y0)`, the greatest diameter `(m, ym)`
+//!   and the rim `(r, h)` ([`outer`]). Every piece rises (runs upward, turning at most a quarter),
+//!   so the inside is the outside moved `wall` across ([`super::supellex::El::inset`]: a line
+//!   along its normal, an arc about its own centre), cut level at the floor and at the rim
+//!   ([`body`]). A profile whose numbers contradict it is refused by name with the number to
+//!   change.
+//! - **The handle** is a part of its own (the lead's decision of 2026-11-28): a closed strap (an
+//!   oval section, wider than thick) or rod (a round one) swept along two biarcs from an upper
+//!   point on the wall out to a grip and back to a lower one, its two ends sunk into the wall by
+//!   [`SINK`] of its thickness, as the sample library's joined parts overlap. It is never stitched
+//!   into the body: a vessel with handles builds each as `part` 1 or 2, in the body's own frame,
+//!   so that the parts placed together unmoved make the vessel.
+//! - **The classes** are the guide's proportion rules (MPRG section 3): a refusal names what the
+//!   numbers have become ("this is a mug: use `mug`").
+//!
+//! Absolute sizes are the engine's own: the guide gives none, and the research's only measured
+//! sizes are the ISO tasting glass's (the goblet's defaults).
+
+use super::supellex::{arc_to, biarc, sample, turned_els, unit, El};
+use crate::anchor::{at3, out3, Anchor, On};
+use crate::detail::segments;
+use crate::error::{refuse, Refusal};
+use crate::geom::{Geom, Seg};
+use crate::maths::*;
+use crate::mesh::{Face, Mesh, Surface};
+use crate::solid::Gen;
+use crate::spec::Args;
+use crate::table::{count, len, ratio, Alias, Form, Param};
+use crate::Measures;
+use std::rc::Rc;
+
+const O: Pt = [0.0, 0.0];
+
+/// The numbers a refusal carries.
+type Nums = Vec<(&'static str, f64)>;
+
+// ---------------------------------------------------------------- the profiles
+
+/// The guide's profiles that its written definitions make buildable from a few numbers (MPRG
+/// 1998, section 4), numbered as `profile` takes them in every vessel. Left out: shouldered (a
+/// marked angle between a neck and a body, which needs a neck these forms do not have), necked
+/// (a cup's or a mug's "rounded body under a deep neck": the same), globular and hemispherical (no
+/// basal angle: a round base the flat floor here cannot sit on), concave-sided (the waisted's
+/// curve without its constriction's height), biconical (the carinated's two cones, which the
+/// guide tells apart only by size and period).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Profile {
+    /// "Straight vertical sides; rim and base diameters about equal" (jugs, p. 18; mugs, p. 93).
+    Cylindrical,
+    /// "Straight sides flaring from the rim to a wider base" (mugs, p. 92).
+    Conical,
+    /// "Straight sides turned outward, obtuse angle to the base: an inverted truncated cone"
+    /// (bowls, p. 62; cups, p. 85; mugs, p. 94).
+    Flared,
+    /// "Convex body walls" (beakers, p. 82; cups, p. 86); "evenly rounded; a basal angle exists;
+    /// widest point near the middle" (jugs, p. 20).
+    Rounded,
+    /// "Little or no neck; evenly convex profile from rim to base; rim and base about equal"
+    /// (jugs, p. 16; mugs, p. 91).
+    Barrel,
+    /// "A sharp change of wall angle, generally at the maximum diameter; the carination may be in
+    /// the upper or lower half" (bowls, p. 60; cups, p. 85).
+    Carinated,
+    /// "A constriction above the base; the body above may be flared, rounded or cylindrical"
+    /// (beakers, p. 83); "a constriction between upper and lower body" (jugs, p. 21).
+    Waisted,
+}
+
+const PROFILES: [(Profile, &str); 7] = [
+    (Profile::Cylindrical, "cylindrical"),
+    (Profile::Conical, "conical"),
+    (Profile::Flared, "flared"),
+    (Profile::Rounded, "rounded"),
+    (Profile::Barrel, "barrel-shaped"),
+    (Profile::Carinated, "carinated"),
+    (Profile::Waisted, "waisted"),
+];
+
+impl Profile {
+    fn number(self) -> usize {
+        PROFILES.iter().position(|p| p.0 == self).unwrap_or(0) + 1
+    }
+    fn name(self) -> &'static str {
+        PROFILES[self.number() - 1].1
+    }
+}
+
+/// The carination's round: an arc of this many walls' thickness at the corner (the engine's own:
+/// the inside of a sharp corner moved across would cross itself, and the round keeps the corner
+/// sharp to the eye).
+const CARINA_ROUND: f64 = 2.0;
+/// The barrel's rim and base are "about equal": within this share of the greatest diameter (the
+/// engine's own reading; the guide gives no tolerance).
+const BARREL_EQUAL: f64 = 0.15;
+
+/// A vessel's wall as numbers: radii (half the diameters) and heights from the ground. `y0` is
+/// where the wall starts (0, or the top of a pedestal or a stem); `ym` the height of the greatest
+/// diameter (rounded and carinated) or of the waist (waisted); `w` the waist's radius.
+pub(super) struct Wall {
+    pub p: Profile,
+    pub r: f64,
+    pub m: f64,
+    pub ym: f64,
+    pub b: f64,
+    pub y0: f64,
+    pub h: f64,
+    pub w: f64,
+    pub t: f64,
+    pub floor: f64,
+}
+
+/// The arc from `p` (along the unit direction `t`) to `q`, refused when it would turn past a
+/// quarter (fold back past level).
+fn quarter(p: Pt, t: Pt, q: Pt, rule: &'static str, what: &str, nums: &Nums) -> Result<El, Refusal> {
+    let e = arc_to(p, t, q);
+    let d = sub(q, p);
+    // The turn of an arc leaving along t to q is twice the angle between t and the chord.
+    let cos_half = dot(t, d) / crate::maths::len(d);
+    if cos_half < cos(0.25 * PI) - 1e-12 {
+        return Err(refuse(rule, &format!("{what}: it would turn past level (more than a quarter turn); bring its ends nearer upright: a larger height_ratio, a turn_ratio nearer the middle, or the ratio of that end nearer the other's"), nums));
+    }
+    Ok(e)
+}
+
+fn dot(a: Pt, b: Pt) -> f64 {
+    a[0] * b[0] + a[1] * b[1]
+}
+
+/// The outside of a vessel's wall, from the base `(b, y0)` up to the rim `(r, h)`: every piece
+/// rising.
+pub(super) fn outer(v: &Wall, nums: &Nums) -> Result<Vec<El>, Refusal> {
+    let (bp, g, rp) = ([v.b, v.y0], [v.m, v.ym], [v.r, v.h]);
+    let name = v.p.name();
+    match v.p {
+        Profile::Cylindrical => {
+            if v.r != v.m || v.b != v.m {
+                return Err(refuse("cylinder_not_upright", "a cylindrical wall is upright, its rim and its base the greatest diameter: rim_ratio and base_ratio 1", nums));
+            }
+            Ok(vec![El::Line(bp, rp)])
+        }
+        Profile::Conical => {
+            if v.b != v.m || v.r >= v.m {
+                return Err(refuse("conical_not_widest_at_its_base", "a conical wall narrows straight from its base, the greatest diameter, to its rim: base_ratio 1 and a rim_ratio under 1", nums));
+            }
+            Ok(vec![El::Line(bp, rp)])
+        }
+        Profile::Flared => {
+            if v.r != v.m || v.b >= v.m {
+                return Err(refuse("flared_not_widest_at_its_rim", "a flared wall widens straight from its base to its rim, the greatest diameter: rim_ratio 1 and a base_ratio under 1", nums));
+            }
+            Ok(vec![El::Line(bp, rp)])
+        }
+        Profile::Rounded | Profile::Carinated if v.r >= v.m || v.b >= v.m => Err(refuse("girth_not_widest", &format!("a {name} wall is widest between its base and its rim: a rim_ratio and a base_ratio under 1"), nums)),
+        Profile::Barrel if v.r >= v.m || v.b >= v.m => Err(refuse("girth_not_widest", "a barrel-shaped wall is widest between its base and its rim: a rim_ratio and a base_ratio under 1", nums)),
+        Profile::Rounded => {
+            // Two arcs meeting upright at the greatest diameter.
+            let lower = quarter(g, [0.0, -1.0], bp, "turns_past_level", "the rounded wall's lower arc, from its girth down to its base", nums)?;
+            let upper = quarter(g, [0.0, 1.0], rp, "turns_past_level", "the rounded wall's upper arc, from its girth up to its rim", nums)?;
+            Ok(vec![lower.rev(), upper])
+        }
+        Profile::Barrel => {
+            if (v.r - v.b).abs() > BARREL_EQUAL * v.m {
+                return Err(refuse("barrel_rim_and_base_unequal", &format!("a barrel-shaped wall's rim and base are about equal (within {BARREL_EQUAL} of the greatest diameter, the engine's own reading of the guide): a base_ratio nearer the rim_ratio"), nums));
+            }
+            // One arc from the base to the rim, widest at the greatest diameter: its centre at
+            // `m − ρ`, its rises above and below the widest `√(2ρ δ − δ²)` for the steps in `δ`
+            // to the rim and to the base, which grow with ρ; ρ at least the larger step (each
+            // side turns at most a quarter).
+            let (dr, db, hh) = (v.m - v.r, v.m - v.b, v.h - v.y0);
+            let rise = |rho: f64| (2.0 * rho * dr - dr * dr).max(0.0).sqrt() + (2.0 * rho * db - db * db).max(0.0).sqrt();
+            let lo0 = dr.max(db);
+            if rise(lo0) > hh {
+                return Err(refuse("barrel_too_squat", "a barrel-shaped wall this low would turn past level at its rim or its base: a larger height_ratio, or a rim_ratio and a base_ratio nearer 1", nums));
+            }
+            let (mut lo, mut hi) = (lo0, lo0.max(hh));
+            while rise(hi) < hh {
+                hi *= 2.0;
+            }
+            for _ in 0..200 {
+                let mid = 0.5 * (lo + hi);
+                if rise(mid) < hh {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            let rho = 0.5 * (lo + hi);
+            let cy = v.y0 + (2.0 * rho * db - db * db).max(0.0).sqrt();
+            Ok(vec![El::Arc { c: [v.m - rho, cy], r: rho, a: bp, b: rp, ccw: true }])
+        }
+        Profile::Carinated => {
+            // Two lines meeting at the corner, rounded by an arc tangent to both.
+            let (u1, u2) = (unit(sub(g, bp)), unit(sub(rp, g)));
+            let turn = atan2(u1[0] * u2[1] - u1[1] * u2[0], dot(u1, u2));
+            let rho = CARINA_ROUND * v.t;
+            let l = rho * tan(0.5 * turn);
+            if l >= 0.5 * dist(g, bp) || l >= 0.5 * dist(rp, g) {
+                return Err(refuse("carination_round_past_a_side", &format!("the carination's round ({CARINA_ROUND} walls' thickness) reaches past half a side: a thinner wall, or a turn_ratio nearer the middle"), nums));
+            }
+            let (t1, t2) = (sub(g, scale(u1, l)), add(g, scale(u2, l)));
+            let c = add(t1, scale([-u1[1], u1[0]], rho));
+            Ok(vec![El::Line(bp, t1), El::Arc { c, r: rho, a: t1, b: t2, ccw: true }, El::Line(t2, rp)])
+        }
+        Profile::Waisted => {
+            if v.w >= v.r || v.w >= v.b {
+                return Err(refuse("waisted_with_no_waist", "a waisted wall narrows between its base and its rim: a waist_ratio under both the rim_ratio and the base_ratio", nums));
+            }
+            if v.r.max(v.b) != v.m {
+                return Err(refuse("waisted_not_widest_at_an_end", "a waisted wall is widest at its rim or at its base: rim_ratio or base_ratio 1", nums));
+            }
+            let wp = [v.w, v.ym];
+            let lower = quarter(wp, [0.0, -1.0], bp, "turns_past_level", "the waisted wall's lower curve, from its waist down to its base", nums)?;
+            let upper = quarter(wp, [0.0, 1.0], rp, "turns_past_level", "the waisted wall's upper curve, from its waist up to its rim", nums)?;
+            Ok(vec![lower.rev(), upper])
+        }
+    }
+}
+
+fn start(e: El) -> Pt {
+    match e {
+        El::Line(a, _) | El::Arc { a, .. } => a,
+    }
+}
+
+/// The point at the height `y` on a rising piece: within it, or (`before`) on its line or
+/// circle just before its start. `None` where there is none.
+fn at_height(e: El, y: f64, before: bool) -> Option<Pt> {
+    let (a, b) = (start(e), e.end());
+    if y == a[1] {
+        return Some(a);
+    }
+    if y == b[1] {
+        return Some(b);
+    }
+    match e {
+        El::Line(a, b) => {
+            let k = (y - a[1]) / (b[1] - a[1]);
+            ((0.0..=1.0).contains(&k) || (before && k < 0.0)).then(|| [a[0] + k * (b[0] - a[0]), y])
+        }
+        El::Arc { c, r, ccw, .. } => {
+            let q = r * r - (y - c[1]) * (y - c[1]);
+            if q < 0.0 {
+                return None;
+            }
+            let (a0, sweep) = match e.seg() {
+                Seg::Arc { a0, sweep, .. } => (a0, sweep),
+                _ => return None,
+            };
+            let s = if ccw { 1.0 } else { -1.0 };
+            let mut best: Option<(f64, Pt)> = None;
+            for x in [c[0] + q.sqrt(), c[0] - q.sqrt()] {
+                let mut d = s * (atan2(y - c[1], x - c[0]) - a0);
+                while d > PI {
+                    d -= TAU;
+                }
+                while d <= -PI {
+                    d += TAU;
+                }
+                let ok = if before { (-0.5 * PI..0.0).contains(&d) } else { (0.0..=sweep.abs()).contains(&d) };
+                if ok && best.is_none_or(|(bd, _)| d.abs() < bd.abs()) {
+                    best = Some((d, [x, y]));
+                }
+            }
+            best.map(|b| b.1)
+        }
+    }
+}
+
+/// The piece from `p` (a point on it, or on its line or circle before it) to its end.
+fn from(e: El, p: Pt) -> El {
+    match e {
+        El::Line(_, b) => El::Line(p, b),
+        El::Arc { c, r, b, ccw, .. } => El::Arc { c, r, a: p, b, ccw },
+    }
+}
+
+/// The piece from its start to `p`, a point on it.
+fn to(e: El, p: Pt) -> El {
+    match e {
+        El::Line(a, _) => El::Line(a, p),
+        El::Arc { c, r, a, ccw, .. } => El::Arc { c, r, a, b: p, ccw },
+    }
+}
+
+/// A vessel's body laid out: its profile from the axis to the axis, and its sides.
+pub(super) struct Body {
+    pub els: Vec<(El, &'static str)>,
+    /// The outside's pieces, rising from the base to the rim.
+    pub outer: Vec<El>,
+    /// The inside's pieces, rising from the floor to the rim.
+    pub inner: Vec<El>,
+    /// The floor's height inside.
+    pub yf: f64,
+    pub r: f64,
+    pub h: f64,
+    /// Where the rim's cut meets the inside.
+    pub rim_in: Pt,
+}
+
+/// A vessel's body: `under` the pieces from the axis to the wall's foot `(b, y0)` (a base, a
+/// pedestal, a stem), the wall's outside ([`outer`]), the rim, the inside (the outside moved
+/// `wall` across, cut level at the floor `y0 + floor` and, where it rises past the rim, at the
+/// rim's height; where it ends under it, the rim is cut square across the wall) and the floor.
+pub(super) fn body(v: &Wall, under: Vec<(El, &'static str)>, nums: &Nums) -> Result<Body, Refusal> {
+    let out = outer(v, nums)?;
+    let mut ins = Vec::with_capacity(out.len());
+    for e in &out {
+        match e.inset(v.t) {
+            Some(i) => ins.push(i),
+            None => {
+                let mut n = nums.clone();
+                if let El::Arc { r, .. } = e {
+                    n.push(("arc_radius", *r));
+                }
+                return Err(refuse("wall_past_a_curve", "the wall must be thinner than the radius of every arc of the outside that turns toward the inside: a thinner wall", &n));
+            }
+        }
+    }
+    let yf = v.y0 + v.floor;
+    let full = || {
+        let mut n = nums.clone();
+        n.push(("floor_height", yf));
+        refuse("wall_fills_the_vessel", "the wall and the floor leave no hollow inside: a thinner wall or floor, or a wider vessel", &n)
+    };
+    if yf >= v.h {
+        return Err(refuse("floor_over_the_rim", "the floor must be thinner than the vessel is tall above its foot: a thinner floor", nums));
+    }
+    // The floor's cut: on the first piece that reaches its height (or before the first).
+    let (i0, pf) = if yf < start(ins[0])[1] {
+        (0, at_height(ins[0], yf, true).ok_or_else(full)?)
+    } else {
+        let i = ins.iter().position(|e| e.end()[1] >= yf).ok_or_else(full)?;
+        (i, at_height(ins[i], yf, false).ok_or_else(full)?)
+    };
+    if !positive(pf[0]) {
+        return Err(full());
+    }
+    let mut inner: Vec<El> = Vec::new();
+    for (k, e) in ins.iter().enumerate().skip(i0) {
+        let e = if k == i0 { from(*e, pf) } else { *e };
+        if dist(start(e), e.end()) > 0.0 {
+            inner.push(e);
+        }
+    }
+    // The rim's cut.
+    let top = inner.last().map_or(pf, |e| e.end());
+    let rim_in = if top[1] > v.h {
+        let i = inner.iter().position(|e| e.end()[1] >= v.h).ok_or_else(full)?;
+        let p = at_height(inner[i], v.h, false).ok_or_else(full)?;
+        inner.truncate(i + 1);
+        inner[i] = to(inner[i], p);
+        if dist(start(inner[i]), p) == 0.0 {
+            inner.pop();
+        }
+        p
+    } else {
+        top
+    };
+    if inner.is_empty() || !positive(rim_in[0]) || rim_in[1] <= yf {
+        return Err(full());
+    }
+    let mut els = under;
+    let wall = match v.p {
+        Profile::Carinated => ["wall", "carination", "wall"],
+        _ => ["wall", "wall", "wall"],
+    };
+    for (k, e) in out.iter().enumerate() {
+        els.push((*e, wall[k.min(2)]));
+    }
+    els.push((El::Line([v.r, v.h], rim_in), "rim"));
+    for e in inner.iter().rev() {
+        els.push((e.rev(), "inside"));
+    }
+    els.push((El::Line(pf, [0.0, yf]), "floor"));
+    // The inside must not cross the axis or the outside (sampled; the build's own check proves
+    // the profile simple at each detail).
+    let ring: Vec<Pt> = sample(&els.iter().map(|e| e.0).collect::<Vec<_>>(), 16);
+    if sample(&inner, 16).iter().any(|p| !positive(p[0])) || super::supellex::self_crossing(&ring) {
+        return Err(full());
+    }
+    Ok(Body { els, outer: out, inner, yf, r: v.r, h: v.h, rim_in })
+}
+
+/// The x of a rising chain at the height `y`, if it reaches it.
+fn x_at(chain: &[El], y: f64) -> Option<f64> {
+    chain.iter().find(|e| start(**e)[1] <= y && e.end()[1] >= y).and_then(|e| at_height(*e, y, false)).map(|p| p[0])
+}
+
+/// The outward unit normal of a rising chain at the height `y` (the right of the way it runs).
+fn normal_at(chain: &[El], y: f64) -> Option<Pt> {
+    let e = chain.iter().find(|e| start(**e)[1] <= y && e.end()[1] >= y)?;
+    let p = at_height(*e, y, false)?;
+    let t = match *e {
+        El::Line(a, b) => unit(sub(b, a)),
+        El::Arc { c, ccw, .. } => {
+            let q = unit(sub(p, c));
+            if ccw {
+                [-q[1], q[0]]
+            } else {
+                [q[1], -q[0]]
+            }
+        }
+    };
+    Some([t[1], -t[0]])
+}
+
+// ---------------------------------------------------------------- the handle
+
+/// How deep a handle's ends sink into the wall, as a share of the wall's thickness (the engine's
+/// own: half, so that the end is hidden in the wall and never reaches the inside).
+pub(super) const SINK: f64 = 0.5;
+/// A finger's room: the least clear opening of a handle's loop, across and up, as a share of the
+/// body's height (the engine's own: 15 mm on a mug 0.1 m tall, about an adult's finger across at
+/// its middle joint).
+pub(super) const FINGER_ROOM: f64 = 0.15;
+/// The handle's top stands this share of the body's height under the rim ("commonly set just
+/// below the rim", MPRG p. 90), its foot this share over the base (the engine's own).
+const HANDLE_GAP: f64 = 0.04;
+const HANDLE_FOOT: f64 = 0.2;
+/// A strap's section is an oval this many times as wide as it is thick (the engine's own; the
+/// guide: "a flat strip, wider than thick").
+const STRAP_WIDTH: f64 = 2.5;
+
+/// A handle laid out in the plane z = 0 (on +x; the second is turned half a turn about the axis):
+/// its middle line (two biarcs: from the upper end out to the grip and back to the lower end),
+/// its section's half thickness in the plane `a` and half width across it `c`, its ends on the
+/// wall's outside and its grip.
+pub(super) struct Handle {
+    pub line: Vec<El>,
+    pub a: f64,
+    pub c: f64,
+    pub top: Pt,
+    pub foot: Pt,
+    pub grip: Pt,
+}
+
+/// A handle on a body, or its refusal: `reach` the grip's middle line out from the wall,
+/// `thickness` the section's thickness, `strap` an oval section (else round).
+pub(super) fn handle(bd: &Body, y0: f64, t: f64, reach: f64, thickness: f64, strap: bool, nums: &Nums) -> Result<Handle, Refusal> {
+    let (a, hh) = (0.5 * thickness, bd.h - y0);
+    let c = if strap { STRAP_WIDTH * a } else { a };
+    let (yu, yl) = (bd.h - a - HANDLE_GAP * hh, y0 + HANDLE_FOOT * hh + a);
+    let room = |what: &str| {
+        let mut n = nums.clone();
+        n.push(("finger_room", FINGER_ROOM * hh));
+        refuse("handle_without_a_fingers_room", &format!("the handle's loop must leave a finger's room ({FINGER_ROOM} of the body's height, the engine's own) {what}: a larger handle_ratio, a thinner handle_thickness, or a taller vessel"), &n)
+    };
+    let tight = || refuse("handle_bends_too_tight", "the handle's loop bends tighter than half its thickness (its ends overlap, or its inside would fold): a thinner handle_thickness or a larger handle_ratio", nums);
+    if yu - yl <= 2.0 * a {
+        return Err(tight());
+    }
+    let ends = |y: f64| -> Option<(Pt, Pt)> { Some(([x_at(&bd.outer, y)?, y], normal_at(&bd.outer, y)?)) };
+    let ((top, nu), (foot, nl)) = (ends(yu).ok_or_else(tight)?, ends(yl).ok_or_else(tight)?);
+    let yg = 0.5 * (yu + yl);
+    let grip = [x_at(&bd.outer, yg).unwrap_or(bd.r) + reach, yg];
+    let d = SINK * t;
+    let (su, sl) = (sub(top, scale(nu, d)), sub(foot, scale(nl, d)));
+    let mut line = biarc(su, nu, grip, [0.0, -1.0]).to_vec();
+    line.extend(biarc(grip, [0.0, -1.0], sl, scale(nl, -1.0)));
+    if line.iter().any(|e| matches!(e, El::Arc { r, .. } if *r <= a)) {
+        return Err(tight());
+    }
+    // Between the ends, the handle stays off the body by its own half thickness: walk in from
+    // each end past where it leaves the wall, and hold the rest.
+    let off = sample(&bd.outer, 32);
+    let clear = |p: Pt| {
+        let inside = x_at(&bd.outer, p[1]).is_some_and(|x| p[0] < x);
+        !inside && off.windows(2).map(|w| dist_to_segment(p, w[0], w[1])).fold(f64::INFINITY, f64::min) > a
+    };
+    let mid = sample(&line, 32);
+    let i0 = mid.iter().position(|p| clear(*p));
+    let i1 = mid.iter().rposition(|p| clear(*p));
+    let through = match (i0, i1) {
+        (Some(i), Some(j)) => !mid[i..=j].iter().all(|p| clear(*p)),
+        _ => true,
+    };
+    if through {
+        return Err(refuse("handle_through_the_body", "the handle's loop comes within half its thickness of the body between its ends: a larger handle_ratio", nums));
+    }
+    if yu - yl - 2.0 * a < FINGER_ROOM * hh {
+        return Err(room("between its ends"));
+    }
+    if reach - a < FINGER_ROOM * hh {
+        return Err(room("out from the wall"));
+    }
+    // Each end's section lies in the wall: off the outside and off the inside.
+    for (s, n) in [(su, nu), (sl, nl)] {
+        let tw = [-n[1], n[0]];
+        for j in 0..32 {
+            let (si, co) = sin_cos(TAU * j as f64 / 32.0);
+            let p = add(s, scale(tw, a * co));
+            let (rho, y) = ((p[0] * p[0] + c * si * c * si).sqrt(), p[1]);
+            let outside = x_at(&bd.outer, y).is_none_or(|x| rho >= x);
+            let into = y > bd.yf && x_at(&bd.inner, y).is_some_and(|x| rho <= x);
+            if outside || into {
+                return Err(refuse("handle_end_out_of_the_wall", &format!("an end of the handle (sunk {SINK} of the wall into it) would stand out of the wall or into the vessel: a thinner handle_thickness, or a thicker wall"), nums));
+            }
+        }
+    }
+    Ok(Handle { line, a, c, top, foot, grip })
+}
+
+/// The handle's sections along its middle line, at `detail`: each piece's own count of steps.
+fn handle_steps(line: &[El], detail: u32) -> u64 {
+    line.iter().map(|e| e.seg().k(detail)).sum::<u64>()
+}
+
+/// A handle's build: sections of `segments(1, detail)` points round its oval, one at each step of
+/// each piece of its middle line (the pieces' ends shared), neighbours joined by quads and each
+/// end closed by one flat face. Every section lies in a plane through its arc's axis (it is
+/// across the middle line, which runs in the plane z = 0), so two neighbouring sections on an arc
+/// are one turned about that axis and each quad is a planar trapezoid. `side` −1 turns it half a
+/// turn about the vessel's axis.
+fn handle_mesh(h: &Handle, side: f64, detail: u32) -> Mesh {
+    let mc = segments(1.0, detail) as usize;
+    let mut sec: Vec<(Pt, Pt)> = Vec::new();
+    for (k, e) in h.line.iter().enumerate() {
+        let s = e.seg();
+        let n = s.k(detail);
+        for i in 0..=n {
+            if i == 0 && k > 0 {
+                continue;
+            }
+            let p = s.at(i, n);
+            let t = match *e {
+                El::Line(a, b) => unit(sub(b, a)),
+                El::Arc { c, ccw, .. } => {
+                    let q = unit(sub(p, c));
+                    if ccw {
+                        [-q[1], q[0]]
+                    } else {
+                        [q[1], -q[0]]
+                    }
+                }
+            };
+            sec.push((p, t));
+        }
+    }
+    let mut points = Vec::with_capacity(sec.len() * mc);
+    let mut normals = Vec::with_capacity(sec.len() * mc);
+    for (p, t) in &sec {
+        let nn = [-t[1], t[0]];
+        for j in 0..mc {
+            let (s, co) = sin_cos(TAU * j as f64 / mc as f64);
+            let q = [p[0] + h.a * co * nn[0], p[1] + h.a * co * nn[1], h.c * s];
+            let nv = norm3([co / h.a * nn[0], co / h.a * nn[1], s / h.c]);
+            points.push([side * q[0], q[1], side * q[2]]);
+            normals.push([side * nv[0], nv[1], side * nv[2]]);
+        }
+    }
+    let ns = sec.len();
+    let mut faces = Vec::with_capacity((ns - 1) * mc + 2);
+    for i in 0..ns - 1 {
+        for j in 0..mc {
+            let j2 = (j + 1) % mc;
+            let v = vec![(i * mc + j) as u32, (i * mc + j2) as u32, ((i + 1) * mc + j2) as u32, ((i + 1) * mc + j) as u32];
+            let nv = v.iter().map(|&x| normals[x as usize]).collect();
+            faces.push(Face { verts: v, surface: 0, normals: Some(nv) });
+        }
+    }
+    faces.push(Face { verts: (0..mc as u32).rev().collect(), surface: 1, normals: None });
+    faces.push(Face { verts: ((ns - 1) * mc..ns * mc).map(|x| x as u32).collect(), surface: 1, normals: None });
+    let surfaces = vec![Surface { name: "handle".into(), smooth: true, radius: (h.a == h.c).then_some(h.a) }, Surface { name: "handle_ends".into(), smooth: false, radius: None }];
+    Mesh { points, faces, surfaces, chord_error: handle_error(h, detail) }
+}
+
+/// A bound on how far a handle's build is from the handle: its section's chord sag (an oval
+/// stepped evenly in its parameter: at most `max(a, c) (π/m)² / 2`) and its middle line's on each
+/// arc, with the section's reach.
+fn handle_error(h: &Handle, detail: u32) -> f64 {
+    let mc = segments(1.0, detail) as f64;
+    let along = h.line.iter().map(|e| match (e, e.seg()) {
+        (El::Arc { r, .. }, Seg::Arc { sweep, .. }) => (r + h.a) * versin(0.5 * sweep.abs() / e.seg().k(detail) as f64),
+        _ => 0.0,
+    });
+    h.a.max(h.c) * 0.5 * (PI / mc) * (PI / mc) + along.fold(0.0, f64::max)
+}
+
+/// A handle as a solid of its own: its count, build, exact measures (a section swept along a
+/// plane curve: its area times the line's length, its perimeter times it and the two ends) and
+/// error.
+fn handle_geom(h: Handle, side: f64) -> Geom {
+    let length: f64 = h.line.iter().map(|e| match (e, e.seg()) {
+        (El::Arc { r, .. }, Seg::Arc { sweep, .. }) => r * sweep.abs(),
+        (El::Line(a, b), _) => dist(*a, *b),
+        _ => 0.0,
+    }).sum();
+    let exact = Measures { size: Some(PI * h.a * h.c * length), boundary: Some(ellipse_perimeter(h.a, h.c) * length + 2.0 * PI * h.a * h.c), centroid: None, bounds: None, series: None };
+    let h = Rc::new(h);
+    let (hc, hb, he) = (h.clone(), h.clone(), h);
+    Geom::Solid(Rc::new(Gen {
+        count: Rc::new(move |d| {
+            let mc = segments(1.0, d);
+            let rings = handle_steps(&hc.line, d) + 1;
+            (rings * mc, (rings - 1) * mc + 2)
+        }),
+        build: Rc::new(move |d| (handle_mesh(&hb, side, d), None)),
+        exact,
+        error: Rc::new(move |d| Some(handle_error(&he, d))),
+        genus: 0,
+        check: None,
+        field: None,
+    }))
+}
+
+// ---------------------------------------------------------------- the forms' numbers
+
+/// What a vessel's arguments make: its wall, the pieces under it, and its handles' numbers.
+struct Vessel {
+    wall: Wall,
+    under: Vec<(El, &'static str)>,
+    nums: Nums,
+    handles: usize,
+    part: usize,
+    grip: (f64, f64, bool),
+}
+
+/// The common numbers: the greatest outside diameter, the height, rim, base, turn and waist.
+fn wall_of(a: &Args, p: Profile, h: f64, y0: f64) -> Wall {
+    let m = 0.5 * a.f("diameter");
+    let opt = |n: &str, or: f64| if a.has(n) { a.f(n) } else { or };
+    let turn = opt("turn_ratio", 0.5);
+    Wall { p, r: opt("rim_ratio", 1.0) * m, m, ym: y0 + turn * (h - y0), b: opt("base_ratio", 1.0) * m, y0, h, w: opt("waist_ratio", 1.0) * m, t: a.f("wall"), floor: opt("floor", a.f("wall")) }
+}
+
+fn nums_of(a: &Args, names: &[&'static str]) -> Nums {
+    names.iter().filter(|n| a.has(n)).map(|n| (*n, a.f(n))).collect()
+}
+
+/// The profile asked for, refused where the form does not take it.
+fn profile_of(a: &Args, takes: &[Profile], form: &str, nums: &Nums) -> Result<Profile, Refusal> {
+    let n = a.f("profile") as usize;
+    match takes.iter().find(|p| p.number() == n) {
+        Some(p) => Ok(*p),
+        None => {
+            let list: Vec<String> = takes.iter().map(|p| format!("{} {}", p.number(), p.name())).collect();
+            Err(refuse("profile_not_of_this_form", &format!("a {form} takes the profiles {}", list.join(", ")), nums))
+        }
+    }
+}
+
+const NAMES: &[&str] = &["diameter", "height_ratio", "rim_ratio", "base_ratio", "turn_ratio", "waist_ratio", "pedestal_ratio", "wall", "floor", "profile", "handles", "part", "handle_ratio", "handle_thickness", "handle_shape"];
+
+fn vessel(a: &Args, form: &'static str) -> Result<Vessel, Refusal> {
+    let nums = nums_of(a, NAMES);
+    let d = a.f("diameter");
+    let (h, m) = (a.f("height_ratio") * d, 0.5 * d);
+    let takes: &[Profile] = match form {
+        "tumbler" => &[Profile::Cylindrical, Profile::Flared],
+        "beaker" => &[Profile::Cylindrical, Profile::Conical, Profile::Flared, Profile::Rounded, Profile::Barrel, Profile::Carinated, Profile::Waisted],
+        "mug" => &[Profile::Cylindrical, Profile::Conical, Profile::Flared, Profile::Rounded, Profile::Barrel],
+        _ => &[Profile::Flared, Profile::Rounded, Profile::Carinated],
+    };
+    let p = profile_of(a, takes, form, &nums)?;
+    let r = if a.has("rim_ratio") { a.f("rim_ratio") * m } else { m };
+    let b = if a.has("base_ratio") { a.f("base_ratio") * m } else { m };
+    // The guide's classes (MPRG section 3).
+    match form {
+        "tumbler" | "beaker" if h <= 2.0 * m => {
+            return Err(refuse("lower_than_wide", &format!("a {form} is taller than its greatest diameter (MPRG 6.1); lower, by the guide it is a bowl or a jar: a height_ratio over 1"), &nums));
+        }
+        "mug" if h <= 2.0 * m && 2.0 * r > h && r > b => return Err(refuse("is_a_cup", "a mug is taller than every diameter (MPRG 6.3); with its rim wider than its height and its base, this is a cup: use `cup`, or a height_ratio over 1", &nums)),
+        "mug" if h <= 2.0 * m => return Err(refuse("lower_than_wide", "a mug is taller than every diameter (MPRG 6.3): a height_ratio over 1", &nums)),
+        "cup" if 2.0 * r <= h && h > 2.0 * m => return Err(refuse("is_a_mug", "a cup's rim is wider than its height (MPRG 6.2); taller than every diameter, this is a mug: use `mug`, or a height_ratio under the rim_ratio", &nums)),
+        "cup" if 2.0 * r <= h => return Err(refuse("taller_than_its_rim", "a cup's rim is wider than its height (MPRG 6.2): a height_ratio under the rim_ratio", &nums)),
+        "cup" if r <= b => return Err(refuse("base_past_the_rim", "a cup's rim is wider than its base (MPRG 6.2): a base_ratio under the rim_ratio", &nums)),
+        _ => {}
+    }
+    let hp = if a.has("pedestal_ratio") { a.f("pedestal_ratio") * h } else { 0.0 };
+    let wall = wall_of(a, p, h, hp);
+    let mut under = vec![(El::Line(O, [wall.b, 0.0]), if hp > 0.0 { "pedestal_under" } else { "base" })];
+    if hp > 0.0 {
+        let pn = PEDESTAL_NECK * wall.b;
+        under.push((El::Line([wall.b, 0.0], [pn, hp]), "pedestal"));
+        under.push((El::Line([pn, hp], [wall.b, hp]), "pedestal_top"));
+    }
+    let (handles, part) = if a.has("handles") { (a.f("handles") as usize, a.f("part") as usize) } else { (0, 0) };
+    if part > handles {
+        let mut n = nums.clone();
+        n.push(("handles", handles as f64));
+        return Err(refuse("no_such_part", &format!("part {part} is a handle, and this {form} has {handles}: part 0 is the body, 1 to {handles} its handles (or more handles)"), &n));
+    }
+    let grip = if a.has("handles") { (a.f("handle_ratio") * (h - hp), a.f("handle_thickness"), a.f("handle_shape") == 1.0) } else { (0.0, 0.0, false) };
+    Ok(Vessel { wall, under, nums, handles, part, grip })
+}
+
+/// A pedestal's column narrows to this share of the base's radius under the body (the engine's
+/// own; the guide: "a constricted column below the body", p. 175).
+const PEDESTAL_NECK: f64 = 0.55;
+
+fn vessel_geom(a: &Args, form: &'static str) -> Result<Geom, Refusal> {
+    let v = vessel(a, form)?;
+    let bd = body(&v.wall, v.under, &v.nums)?;
+    let hs = (1..=v.handles).map(|_| handle(&bd, v.wall.y0, v.wall.t, v.grip.0, v.grip.1, v.grip.2, &v.nums)).collect::<Result<Vec<_>, _>>()?;
+    match hs.into_iter().nth(v.part.wrapping_sub(1)) {
+        Some(h) if v.part > 0 => Ok(handle_geom(h, if v.part == 2 { -1.0 } else { 1.0 })),
+        _ => turned_els(&bd.els),
+    }
+}
+
+fn vessel_anchors(a: &Args, form: &'static str) -> Vec<Anchor> {
+    let Ok(v) = vessel(a, form) else { return Vec::new() };
+    let Ok(bd) = body(&v.wall, v.under, &v.nums) else { return Vec::new() };
+    let mut out = Vec::new();
+    let handles: Vec<Handle> = (1..=v.handles).filter_map(|_| handle(&bd, v.wall.y0, v.wall.t, v.grip.0, v.grip.1, v.grip.2, &v.nums).ok()).collect();
+    if v.part == 0 {
+        out.push(out3("base", [0.0; 3], [0.0, -1.0, 0.0], On::Boundary));
+        out.push(at3("top", [0.0, bd.h, 0.0], On::Free));
+        out.push(out3("rim", [0.5 * (bd.r + bd.rim_in[0]), 0.5 * (bd.h + bd.rim_in[1]), 0.0], [0.0, 1.0, 0.0], On::Boundary));
+        out.push(out3("inside_floor", [0.0, bd.yf, 0.0], [0.0, 1.0, 0.0], On::Boundary));
+        let ym = v.wall.ym;
+        if let (Some(x), Some(n)) = (x_at(&bd.outer, ym), normal_at(&bd.outer, ym)) {
+            out.push(out3("side", [x, ym, 0.0], [n[0], n[1], 0.0], On::Boundary));
+        }
+    }
+    for (i, h) in handles.iter().enumerate() {
+        let s = if i == 1 { -1.0 } else { 1.0 };
+        let on = if v.part == 0 { On::Boundary } else { On::Inside };
+        if v.part == 0 || v.part == i + 1 {
+            let nm = |w: &str| if v.handles == 1 { format!("handle_{w}") } else { format!("handle_{}_{w}", i + 1) };
+            out.push(at3(&nm("top"), [s * h.top[0], h.top[1], 0.0], on));
+            out.push(at3(&nm("foot"), [s * h.foot[0], h.foot[1], 0.0], on));
+            if v.part > 0 {
+                out.push(at3("grip", [s * h.grip[0], h.grip[1], 0.0], On::Inside));
+            }
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------- the goblet
+
+/// A goblet's foot is this share of its diameter thick (the engine's own; the ISO glass's is
+/// not given).
+const FOOT_THICK: f64 = 0.05;
+/// The bowl's floor inside stands this many walls over the stem's top (the engine's own: a
+/// glass's bowl is thickest where it meets the stem).
+const BOWL_FLOOR: f64 = 2.0;
+
+const GOBLET_NAMES: &[&str] = &["diameter", "bowl_ratio", "rim_ratio", "turn_ratio", "stem_ratio", "stem_diameter_ratio", "foot_ratio", "wall"];
+
+/// A goblet (R8-D3: the ISO tasting glass and five measured tulip bowls): a rounded bowl on a
+/// straight stem and a flat round foot.
+fn goblet_body(a: &Args) -> Result<(Body, f64), Refusal> {
+    let nums = nums_of(a, GOBLET_NAMES);
+    let d = a.f("diameter");
+    let m = 0.5 * d;
+    let hb = a.f("bowl_ratio") * d;
+    let share = a.f("stem_ratio");
+    let total = hb / (1.0 - share);
+    let y0 = total - hb;
+    let (s, rf) = (0.5 * a.f("stem_diameter_ratio") * d, 0.5 * a.f("foot_ratio") * d);
+    let tf = FOOT_THICK * 2.0 * rf;
+    if s >= rf {
+        return Err(refuse("stem_wider_than_cup_or_foot", "the stem must be narrower than the foot: a smaller stem_diameter_ratio or a larger foot_ratio", &nums));
+    }
+    if tf >= y0 {
+        return Err(refuse("foot_past_the_stem", &format!("the foot ({FOOT_THICK} of its diameter thick, the engine's own) leaves no stem: a larger stem_ratio or a smaller foot_ratio"), &nums));
+    }
+    let wall = Wall { p: Profile::Rounded, r: a.f("rim_ratio") * m, m, ym: y0 + a.f("turn_ratio") * hb, b: s, y0, h: total, w: 0.0, t: a.f("wall"), floor: BOWL_FLOOR * a.f("wall") };
+    let under = vec![(El::Line(O, [rf, 0.0]), "foot_under"), (El::Line([rf, 0.0], [rf, tf]), "foot_edge"), (El::Line([rf, tf], [s, tf]), "foot_top"), (El::Line([s, tf], [s, y0]), "stem")];
+    Ok((body(&wall, under, &nums)?, rf))
+}
+
+fn goblet_geom(a: &Args) -> Result<Geom, Refusal> {
+    turned_els(&goblet_body(a)?.0.els)
+}
+
+fn goblet_anchors(a: &Args) -> Vec<Anchor> {
+    let Ok((bd, rf)) = goblet_body(a) else { return Vec::new() };
+    vec![
+        out3("base", [0.0; 3], [0.0, -1.0, 0.0], On::Boundary),
+        out3("rim", [0.5 * (bd.r + bd.rim_in[0]), 0.5 * (bd.h + bd.rim_in[1]), 0.0], [0.0, 1.0, 0.0], On::Boundary),
+        out3("bowl_bottom", [0.0, bd.yf, 0.0], [0.0, 1.0, 0.0], On::Boundary),
+        at3("mouth", [0.0, bd.h, 0.0], On::Free),
+        at3("foot_edge", [rf, 0.0, 0.0], On::Vertex),
+    ]
+}
+
+// ---------------------------------------------------------------- the tables
+
+const PROFILE_ABOUT: &str = "the wall's outline (MPRG 1998, section 4): 1 cylindrical (upright: rim and base the greatest), 2 conical (narrowing straight from the base, the greatest, to the rim), 3 flared (widening straight from the base to the rim, the greatest), 4 rounded (two arcs, upright at the greatest diameter), 5 barrel-shaped (one arc from base to rim, widest between; rim and base about equal), 6 carinated (two straight sides meeting at the greatest diameter in a sharp angle), 7 waisted (curving in from the base to a waist and out to the rim); each form takes the ones its about names";
+
+macro_rules! vessel_params {
+    ($d:expr, $hr:expr, $hlo:expr, $rim:expr, $base:expr, $wall:expr, $floor:expr, $profile:expr) => {
+        [
+            len("diameter", "the greatest outside diameter (the engine's own size: the guide gives none)", $d),
+            ratio("height_ratio", "the height over the greatest diameter", $hr, $hlo, 10.0),
+            ratio("rim_ratio", "the rim's outside diameter over the greatest", $rim, 0.05, 1.0),
+            ratio("base_ratio", "the base's outside diameter over the greatest", $base, 0.05, 1.0),
+            len("wall", "the wall's thickness, measured across the wall", $wall),
+            len("floor", "the floor's thickness", $floor),
+            count("profile", PROFILE_ABOUT, $profile, 1.0, 7.0),
+        ]
+    };
+}
+
+const TURN: Param = ratio("turn_ratio", "where the wall turns, a share of the wall's height above its foot: the greatest diameter's height (rounded, carinated) or the waist's (waisted)", 0.5, 0.02, 0.98);
+const WAIST: Param = ratio("waist_ratio", "the waist's outside diameter over the greatest (waisted only)", 0.7, 0.05, 1.0);
+const HANDLES: [Param; 5] = [
+    count("handles", "how many loop handles (two stand opposed)", 1.0, 1.0, 2.0),
+    count("part", "which part to build: 0 the body, 1 or 2 a handle (a closed part of its own in the body's frame, its ends sunk into the wall: build each and set them together unmoved)", 0.0, 0.0, 2.0),
+    ratio("handle_ratio", "how far the handle's grip stands out from the wall (to its middle line), a share of the body's height", 0.3, 0.02, 2.0),
+    len("handle_thickness", "the handle's thickness (a strap's width is 2.5 times it)", 0.007),
+    count("handle_shape", "the handle's section: 1 a strap (an oval, wider than thick), 2 a rod (round)", 1.0, 1.0, 2.0),
+];
+
+const fn cat<const A: usize, const B: usize, const C: usize>(a: [Param; A], b: [Param; B]) -> [Param; C] {
+    let mut out = [a[0]; C];
+    let mut i = 0;
+    while i < A {
+        out[i] = a[i];
+        i += 1;
+    }
+    while i < C {
+        out[i] = b[i - A];
+        i += 1;
+    }
+    out
+}
+
+/// The tumbler (R8-D3: the Met's eight, median height over diameter 1.21): cylindrical or a
+/// little flared. Its base's share and its sizes are the engine's own.
+const P_TUMBLER: [Param; 7] = vessel_params!(0.075, 1.21, 0.1, 1.0, 0.8, 0.003, 0.006, 3.0);
+/// The beaker (R8-D3: the Met's 63, median 1.27): any of the seven profiles, on a pedestal if
+/// asked. Its base's share and its sizes are the engine's own.
+const P_BEAKER: [Param; 10] = cat::<7, 3, 10>(vessel_params!(0.08, 1.27, 0.1, 1.0, 0.75, 0.003, 0.005, 3.0), [TURN, WAIST, ratio("pedestal_ratio", "a pedestal's height (a solid column narrowing up to the body), a share of the whole height; 0 none", 0.0, 0.0, 0.6)]);
+/// The mug (R8-D3: the Met's nine, median 1.25), cylindrical at its defaults, one loop handle.
+const P_MUG: [Param; 13] = cat::<8, 5, 13>(cat::<7, 1, 8>(vessel_params!(0.08, 1.25, 0.1, 1.0, 1.0, 0.004, 0.006, 1.0), [TURN]), HANDLES);
+/// The cup: the guide has its rule (rim over base and height) and the research no measure (the
+/// Met's search found none): flared, its height 0.6 of its rim, the engine's own.
+const P_CUP: [Param; 13] = cat::<8, 5, 13>(cat::<7, 1, 8>(vessel_params!(0.1, 0.6, 0.1, 1.0, 0.5, 0.003, 0.005, 3.0), [TURN]), [HANDLES[0], HANDLES[1], ratio("handle_ratio", "how far the handle's grip stands out from the wall (to its middle line), a share of the body's height", 0.35, 0.02, 2.0), len("handle_thickness", "the handle's thickness (a strap's width is 2.5 times it)", 0.006), HANDLES[4]]);
+const P_GOBLET: &[Param] = &[
+    len("diameter", "the bowl's greatest outside diameter (65 mm: the ISO tasting glass)", 0.065),
+    ratio("bowl_ratio", "the bowl's height over its greatest diameter: 1.48 the measured tulip bowls' median (the ISO glass nominal 1.54)", 1.48, 0.3, 4.0),
+    ratio("rim_ratio", "the rim's outside diameter over the bowl's greatest: 0.71 the ISO glass's", 0.71, 0.2, 1.0),
+    ratio("turn_ratio", "where the bowl is widest, a share of its height (the engine's own: an elongated egg)", 0.35, 0.05, 0.95),
+    ratio("stem_ratio", "the stem and the foot's height, a share of the whole height: 0.35 the ISO glass's", 0.35, 0.05, 0.8),
+    ratio("stem_diameter_ratio", "the stem's diameter over the bowl's greatest: 0.14 (the ISO glass's 9 mm, WEAK in the research)", 0.14, 0.02, 0.9),
+    ratio("foot_ratio", "the foot's diameter over the bowl's greatest: 1 the ISO glass's", 1.0, 0.2, 3.0),
+    len("wall", "the bowl's wall, measured across it (the engine's own: 2.5 mm, which a build at the least detail keeps apart)", 0.0025),
+];
+
+fn tumbler_geom(a: &Args) -> Result<Geom, Refusal> {
+    vessel_geom(a, "tumbler")
+}
+fn tumbler_anchors(a: &Args) -> Vec<Anchor> {
+    vessel_anchors(a, "tumbler")
+}
+fn beaker_geom(a: &Args) -> Result<Geom, Refusal> {
+    vessel_geom(a, "beaker")
+}
+fn beaker_anchors(a: &Args) -> Vec<Anchor> {
+    vessel_anchors(a, "beaker")
+}
+fn mug_geom(a: &Args) -> Result<Geom, Refusal> {
+    vessel_geom(a, "mug")
+}
+fn mug_anchors(a: &Args) -> Vec<Anchor> {
+    vessel_anchors(a, "mug")
+}
+fn cup_geom(a: &Args) -> Result<Geom, Refusal> {
+    vessel_geom(a, "cup")
+}
+fn cup_anchors(a: &Args) -> Vec<Anchor> {
+    vessel_anchors(a, "cup")
+}
+
+const STANDS: &str = "the middle of its base, on y = 0";
+
+pub(crate) const FORMS: &[Form] = &[
+    solid!("tumbler", Vessel, "a tumbler: a drinking vessel with no handle, taller than wide (the Met's median 1.21), cylindrical or a little flared, a flat floor; hollow, its wall one thickness", STANDS, &P_TUMBLER, curved: true, kin: &[], tumbler_geom, super::none, tumbler_anchors),
+    solid!("beaker", Vessel, "a beaker: a drinking vessel with no handle, taller than its greatest diameter (MPRG 6.1; the Met's median 1.27); any of the guide's seven profiles, waisted by profile, on a pedestal by pedestal_ratio; hollow, its wall one thickness", STANDS, &P_BEAKER, curved: true, kin: &[], beaker_geom, super::none, beaker_anchors),
+    solid!("mug", Vessel, "a mug: taller than its rim, base and greatest diameter (MPRG 6.3; the Met's median 1.25), one or two loop handles, the top just below the rim; the body and each handle are parts of their own (part)", STANDS, &P_MUG, curved: true, kin: &[], mug_geom, super::none, mug_anchors),
+    solid!("cup", Vessel, "a cup: its rim wider than its base and its height (MPRG 6.2), flared, rounded or carinated, one or two loop handles; the body and each handle are parts of their own (part)", STANDS, &P_CUP, curved: true, kin: &["u_section"], cup_geom, super::none, cup_anchors),
+    solid!("goblet", Vessel, "a goblet: a rounded bowl (an elongated egg, its rim narrower than its girth) on a straight stem and a flat round foot, on the ISO tasting glass's numbers (R8-D3)", STANDS, P_GOBLET, curved: true, kin: &[], goblet_geom, super::none, goblet_anchors),
+];
+
+pub(crate) const ALIASES: &[Alias] = &[
+    alias!("tankard", Solid, "mug", "a tall conical mug (MPRG p. 92: tankard is used for tall ones)", &[crate::table::Set::Fixed("profile", 2.0), crate::table::Set::Fixed("base_ratio", 1.0), crate::table::Set::Fixed("rim_ratio", 0.85)]),
+    alias!("tyg", Solid, "mug", "a flared mug with two handles (MPRG p. 94)", &[crate::table::Set::Fixed("profile", 3.0), crate::table::Set::Fixed("rim_ratio", 1.0), crate::table::Set::Fixed("base_ratio", 0.75), crate::table::Set::Fixed("handles", 2.0)]),
+    alias!("double_cup", Solid, "cup", "a cup with two handles (MPRG p. 84)", &[crate::table::Set::Fixed("handles", 2.0)]),
+    alias!("bucket", Solid, "beaker", "a flared beaker", &[]),
+    alias!("pail", Solid, "beaker", "a flared beaker", &[]),
+    alias!("flowerpot", Solid, "beaker", "a flared beaker", &[]),
+    alias!("chalice", Solid, "goblet", "a goblet", &[]),
+    alias!("wine_glass", Solid, "goblet", "a goblet", &[]),
+];
+
+/// Whether `x` is over 0 (and not NaN).
+fn positive(x: f64) -> bool {
+    x > 0.0
+}

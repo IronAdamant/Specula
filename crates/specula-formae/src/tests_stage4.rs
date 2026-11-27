@@ -46,13 +46,13 @@ fn every_new_rule_is_refused_with_its_numbers() {
     refused("truss", Plane, &[("length", 4.0), ("bays", 100.0), ("bar", 0.05)], "bars_fill_a_bay");
     refused("banner", Plane, &[("length", 1.0), ("notch", 1.0)], "notch_past_the_hoist");
     refused("rounded_cylinder", Solid, &[("height", 0.2), ("fillet", 0.1)], "fillet_past_the_flats");
-    refused("cup", Solid, &[("height", 0.5), ("floor", 0.5)], "floor_over_the_rim");
-    refused("cup", Solid, &[("radius", 0.4), ("top", 0.45), ("wall", 0.45)], "wall_fills_the_cup");
+    refused("tumbler", Solid, &[("height_ratio", 1.2), ("floor", 0.5)], "floor_over_the_rim");
+    refused("tumbler", Solid, &[("wall", 0.05)], "wall_fills_the_vessel");
     for (given, rule, _) in BELL_REFUSALS {
         refused("bell", Solid, given, rule);
     }
-    refused("goblet", Solid, &[("radius", 0.04), ("stem", 0.04)], "stem_wider_than_cup_or_foot");
-    refused("goblet", Solid, &[("wall", 0.0001), ("stem", 0.01)], "wall_too_thin_over_the_stem");
+    refused("goblet", Solid, &[("stem_diameter_ratio", 0.5), ("foot_ratio", 0.4)], "stem_wider_than_cup_or_foot");
+    refused("goblet", Solid, &[("turn_ratio", 0.05)], "turns_past_level");
     refused("bottle", Solid, &[("height_ratio", 3.0), ("neck_length_ratio", 0.6), ("shoulder_ratio", 10.0)], "neck_and_shoulder_over_the_height");
     refused("bottle", Solid, &[("wall", 0.02)], "wall_fills_the_neck");
     refused("vase", Solid, &[("wall", 0.05)], "wall_fills_the_vase");
@@ -85,12 +85,12 @@ fn volumes_against_their_own_integrals() {
     let (rr, h, f) = (0.5, 0.2, 0.05);
     let round = |y: f64| rr - f + (f * f - (y - f) * (y - f)).max(0.0).sqrt();
     close("rounded_cylinder", vol("rounded_cylinder"), disc(&round, 0.0, f) + PI * rr * rr * (h - 2.0 * f) + disc(&round, 0.0, f));
-    // The cup: radius 0.032, top 0.04, height 0.1, wall 0.003, floor 0.006.
-    let (r, t, hh, w, fl) = (0.032, 0.04, 0.1, 0.003, 0.006);
+    // The tumbler: diameter 0.075, height 1.21 of it, the base 0.8 of it, wall 0.003, floor 0.006.
+    let (r, t, hh, w, fl) = (0.03, 0.0375, 1.21 * 0.075, 0.003, 0.006);
     let outer = |y: f64| r + (t - r) * y / hh;
     // The inside: the outside's line moved `w` across it, so `w L / h` in, level.
     let inner = |y: f64| outer(y) - w * ((t - r) * (t - r) + hh * hh).sqrt() / hh;
-    close("cup", vol("cup"), disc(&outer, 0.0, hh) - disc(&inner, fl, hh));
+    close("tumbler", vol("tumbler"), disc(&outer, 0.0, hh) - disc(&inner, fl, hh));
     // The mushroom: stem 0.02 to 0.06, a cap of radius 0.06 and height 0.04.
     let (s, hs, c, hc) = (0.02, 0.06, 0.06, 0.04);
     let rho = (c * c + hc * hc) / (2.0 * hc);

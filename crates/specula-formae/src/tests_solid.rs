@@ -282,10 +282,10 @@ fn t3(full: bool, parts: (usize, usize)) {
 ///   closed forms to rounding.
 /// - A curved solid: within [`allowed`] at details 128 and 256, and at its defaults the errors
 ///   fall by 3 to 5 times from one to the other (the sag goes with the square of a facet's
-///   size). For a hollow vessel the rates are not held, only the bounds: its volume is the
-///   outside's less the inside's and its area the two sides' sum, and the two sides' chords err
-///   in part against each other (on the research's profile the bell's volume error fell 2.3
-///   times and its area's 7.8; with half as many biarcs to an ellipse, 5.1).
+///   size). Every vessel's rate is held but the bell's, whose bound alone is: on the research's
+///   profile its volume error fell 2.3 times and its area's 7.8 (with half as many biarcs to an
+///   ellipse, 5.1), its sides drawn in many short biarcs; its own test holds its error under
+///   the bound across its range (`the_bells_error_is_within_its_bound_across_its_range`).
 /// - The centroid: moving at most `2 h A` of volume by at most the solid's size `D` moves it by
 ///   at most `2 (2 h A) D / V`.
 /// - The bounds: what is built lies within `2 h` of the closed bounds and reaches them to `2 h`.
@@ -341,7 +341,7 @@ fn t4(full: bool, parts: (usize, usize)) {
                 }
                 let lim = if i == 0 { allowed(m2).0 } else { allowed(m2).1 };
                 assert!(e2 <= lim, "{what}: {name} closed {c}, built {x2}: off by {e2}, allowed {lim}");
-                if label == "defaults" && e1 > 1000.0 * round && w.form.family != crate::table::Family::Vessel {
+                if label == "defaults" && e1 > 1000.0 * round && w.name() != "bell" {
                     let k = e1 / e2;
                     assert!((3.0..=5.0).contains(&k), "{what}: the {name}'s error fell by {k} from detail {d1} to {d2} ({e1} to {e2})");
                 }

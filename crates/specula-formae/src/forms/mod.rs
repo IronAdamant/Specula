@@ -68,6 +68,7 @@ pub(crate) mod ornamenta;
 pub(crate) mod polygons;
 pub(crate) mod round;
 pub(crate) mod supellex;
+pub(crate) mod vasa;
 
 use crate::anchor::Anchor;
 use crate::spec::Args;

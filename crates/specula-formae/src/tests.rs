@@ -910,7 +910,7 @@ const PINNED: u64 = 0x5828_3630_0961_f0e0;
 #[test]
 fn t8_stage_4_builds_are_pinned() {
     let names = [
-        "cavetto", "cyma_recta", "cyma_reversa", "bead", "arch_portal", "stair_profile", "grate", "truss", "banner", "leaf", "koch_snowflake", "sierpinski_carpet", "rounded_cylinder", "chamfered_box", "stairs", "cup",
+        "cavetto", "cyma_recta", "cyma_reversa", "bead", "arch_portal", "stair_profile", "grate", "truss", "banner", "leaf", "koch_snowflake", "sierpinski_carpet", "rounded_cylinder", "chamfered_box", "stairs", "tumbler", "beaker", "mug", "cup",
         "bell", "goblet", "bottle", "vase", "baluster", "mushroom", "crystal", "gem", "chain_link",
     ];
     let bytes_of = |name: &str, d: u32| {
@@ -967,9 +967,12 @@ const PINNED_4_EACH: &[(&str, u64)] = &[
     ("rounded_cylinder", 0x047c8e6edb5fd33b),
     ("chamfered_box", 0x1eaf1c461b6e24e8),
     ("stairs", 0x897f0678b31153d5),
-    ("cup", 0x9de38e5f9f0834f2),
+    ("tumbler", 0x0a9be2fbaa7e93a6),
+    ("beaker", 0x948edce83f8c7b16),
+    ("mug", 0xb8d12669acb0a59f),
+    ("cup", 0xe2be0ad53fb512c9),
     ("bell", 0x4be1831ec40169a8),
-    ("goblet", 0xf3d5181cb8ea5924),
+    ("goblet", 0xc560601f2c279e28),
     ("bottle", 0x0cfbe650692a5cc6),
     ("vase", 0xd0da604dd8390d4f),
     ("baluster", 0xa59c86b33c149b10),
@@ -983,8 +986,9 @@ const PINNED_4_EACH: &[(&str, u64)] = &[
 /// a girdle band and the bead is a form of its own. Moved in round 3: the bell's flare is an S
 /// from an upright lip, the baluster is moulded, the cup's defaults are a drinking cup and the
 /// leaf rounds into its stalk. Moved on 2026-11-28, the research's round: the bell is Grimthorpe's
-/// (R8-D2); then the baluster is Gibbs's or Ware's and the cavetto and the cymas Gibbs's (R8-D1).)
-const PINNED_4: u64 = 0x9984_1981_d3aa_ae46;
+/// (R8-D2); then the baluster is Gibbs's or Ware's and the cavetto and the cymas Gibbs's (R8-D1); then the
+/// cup and the goblet are remade on R8-D3, and the tumbler, the beaker and the mug join them.)
+const PINNED_4: u64 = 0x7587_74fd_c622_14a3;
 
 // ---------------------------------------------------------------- particular checks
 

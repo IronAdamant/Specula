@@ -378,6 +378,16 @@ pub const RENAMED: &[Renamed] = &[
     rn("baluster", "radius", Some("height"), "the baluster's height in metres (0.54 at the old defaults, 9 radii of 0.06), its breadth breadth_ratio of it"),
     rn("baluster", "height_ratio", Some("breadth_ratio"), "the breadth (the belly's, the plinth's) as a share of the height, not the height as a share of the radius: 9 was 0.22"),
     rn("baluster", "bulb_ratio", None, "the belly is the plinth's full breadth, as Gibbs and Ware draw it: breadth_ratio sets both"),
+    // The research's drinking vessels (R8-D3, 2026-11-28). The old cup, taller than wide and with
+    // no handle, is a tumbler or a beaker by the guide (`tumbler`, `beaker`).
+    rn("cup", "radius", Some("base_ratio"), "the base's outside diameter as a share of the greatest (the old radius was the base's, in metres)"),
+    rn("cup", "top", Some("diameter"), "the greatest outside diameter in metres (a flared cup's is its rim's: twice the old top); a cup taller than its rim is a mug (`mug`), one with no handle a tumbler or a beaker"),
+    rn("cup", "height", Some("height_ratio"), "the height as a share of the greatest diameter, under the rim's share (MPRG 6.2: a cup's rim is wider than its height)"),
+    rn("goblet", "radius", Some("diameter"), "the bowl's greatest outside diameter, twice the old radius"),
+    rn("goblet", "stem", Some("stem_diameter_ratio"), "the stem's diameter as a share of the bowl's greatest (0.14)"),
+    rn("goblet", "length", Some("stem_ratio"), "the stem and the foot's height as a share of the whole height (0.35)"),
+    rn("goblet", "foot", Some("foot_ratio"), "the foot's diameter as a share of the bowl's greatest (1)"),
+    rn("goblet", "base", None, "the foot is a twentieth of its diameter thick (the engine's own)"),
     rn("gem", "table", Some("table_ratio"), "the table's circumradius as a share of the girdle's"),
     rn("leaf", "width", Some("width_ratio"), "the blade's width at its widest, as a share of its length"),
     rn("leaf", "widest", Some("widest_ratio"), "how far up the blade it is widest, as a share of its length"),
@@ -392,11 +402,11 @@ pub fn renamed(word: &str, param: &str) -> Option<&'static Renamed> {
 
 /// The families' own lists, in catalogue order. A new family adds its list here; a new form in
 /// a family is one entry in that family's file.
-fn lists() -> [&'static [Form]; 7] {
-    [crate::forms::polygons::FORMS, crate::forms::round::FORMS, crate::forms::ornamenta::FORMS, crate::forms::curves::FORMS, crate::forms::flat::FORMS, crate::forms::curved::FORMS, crate::forms::supellex::FORMS]
+fn lists() -> [&'static [Form]; 8] {
+    [crate::forms::polygons::FORMS, crate::forms::round::FORMS, crate::forms::ornamenta::FORMS, crate::forms::curves::FORMS, crate::forms::flat::FORMS, crate::forms::curved::FORMS, crate::forms::supellex::FORMS, crate::forms::vasa::FORMS]
 }
-fn alias_lists() -> [&'static [Alias]; 7] {
-    [crate::forms::polygons::ALIASES, crate::forms::round::ALIASES, crate::forms::ornamenta::ALIASES, crate::forms::curves::ALIASES, crate::forms::flat::ALIASES, crate::forms::curved::ALIASES, crate::forms::supellex::ALIASES]
+fn alias_lists() -> [&'static [Alias]; 8] {
+    [crate::forms::polygons::ALIASES, crate::forms::round::ALIASES, crate::forms::ornamenta::ALIASES, crate::forms::curves::ALIASES, crate::forms::flat::ALIASES, crate::forms::curved::ALIASES, crate::forms::supellex::ALIASES, crate::forms::vasa::ALIASES]
 }
 
 /// Every form, in catalogue order.
