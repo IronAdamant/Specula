@@ -155,11 +155,81 @@ fn hash(h: &mut u64, m: &Mesh) {
     eat(m.chord_error.to_bits());
 }
 
-/// The hash of every raise the plain raise makes in [`every_raise_the_plain_raise_makes_is_made_as_before`],
-/// pinned: the same in the commit before the raise past events (939185c7), whose every build the
-/// review of 2026-11-24 also held bit for bit against this code over every plane figure, about
-/// six variants of each and 24 profiles at details 8, 30, 64 and 256 (45,901 builds).
-const PLAIN_HASH: u64 = 0xe3e1_643f_86e2_7467;
+/// The hash of every raise the plain raise makes of each plane figure in
+/// [`every_raise_the_plain_raise_makes_is_made_as_before`], pinned figure by figure: the same in
+/// the commit before the raise past events (939185c7; their hash over the whole table was
+/// `0xe3e1_643f_86e2_7467` there and here), whose every build the review of 2026-11-24 also held
+/// bit for bit against this code over every plane figure, about six variants of each and 24
+/// profiles at details 8, 30, 64 and 256 (45,901 builds). A figure by figure pin, so that a
+/// figure another lane adds to the table is not in it, and one another lane remakes moves its own
+/// line alone (review of 2026-11-25, finding 8).
+const PLAIN_HASHES: &[(&str, u64)] = &[
+    ("annular_sector", 0xc55057af7bfb6816),
+    ("annulus", 0x612436897c04f94f),
+    ("archimedean_spiral_band", 0x83ed0e847922ebb6),
+    ("arrow", 0xcc957bdbb7ae9e67),
+    ("battlement_band", 0x51b0b30af282bf50),
+    ("catenary_band", 0x8049bb4fa2b5f111),
+    ("chevron", 0x4ce6b22f11c07536),
+    ("circle", 0xc8fd406bf34eb616),
+    ("circular_segment", 0xa53346ccf832037f),
+    ("cross", 0x8ffbbb7bf2155e28),
+    ("dart", 0x905477d40742e760),
+    ("double_arrow", 0x4bd9f03f6d6dbde7),
+    ("ellipse", 0xf0f40e03ba8914ac),
+    ("elliptical_arc_band", 0xb17c1cf9876d4a7b),
+    ("epicycloid", 0xf8423b7552eab2d1),
+    ("flower", 0x546260763395bcab),
+    ("foil", 0x7d1f1fb32e7b2351),
+    ("frame", 0x30fd617790885bd2),
+    ("gear", 0x46fa0b3066ff319f),
+    ("h_section", 0x8bd4aeac9db78d29),
+    ("heart", 0x259ec673f0c260cc),
+    ("horseshoe_arch", 0xc77d6f756bba79e6),
+    ("hypocycloid", 0x61b3b41493dc408b),
+    ("involute_band", 0xdaeaf3b41cacb230),
+    ("keyhole", 0x8387c497b1b810b4),
+    ("kite", 0x692193e7803b93cf),
+    ("l_section", 0xb30000f090cc9bfb),
+    ("lens", 0x77d227fd65a803f4),
+    ("limacon", 0x46a870fdba0e142d),
+    ("logarithmic_spiral_band", 0xcbf29ce484222325),
+    ("lune", 0xac0e1d6c29b76ad2),
+    ("moss_egg", 0x5419a6554368954a),
+    ("ogee_arch", 0xb910ce5174984198),
+    ("oval", 0x1e3740665e9b309f),
+    ("ovoid", 0x2b730e2d912b396d),
+    ("parabola_band", 0xe802291d38d6d1e3),
+    ("parallelogram", 0x500d09eaa8cfe37b),
+    ("pointed_arch", 0x01091fa352725355),
+    ("polygon_ring", 0x4c6036a28813d0c7),
+    ("rectangle", 0x7aa0206ae37c82fe),
+    ("regular_polygon", 0xddd1326654297205),
+    ("reuleaux_polygon", 0x456bd16d049dd738),
+    ("rhombus", 0x907481ca887cc86b),
+    ("round_arch", 0x07ea3e4baece5b0f),
+    ("rounded_rectangle", 0x5c988df19bd67377),
+    ("saltire", 0xce5d5357512e4c64),
+    ("sawtooth_band", 0x8cf5a5e1dfa491e3),
+    ("sector", 0x0fba0b4ec47bfbfd),
+    ("semicircle", 0xfdfc1ae6d5961bff),
+    ("shield", 0x291ce625e83e3e47),
+    ("sine_band", 0x57ec0892eca6410c),
+    ("stadium", 0xd717a2b184f04427),
+    ("star", 0x5db13fa8a0ce2cb7),
+    ("star_polygon", 0xf80a12610a248065),
+    ("superellipse", 0x68cea21d6feab5c5),
+    ("superformula", 0xc5a674c94ee42d4f),
+    ("t_section", 0x9d8f01a2825fc875),
+    ("teardrop", 0xeeb284d8760dc645),
+    ("trapezium", 0xa63bbca79ed1b2f5),
+    ("triangle", 0xfa15a73e40ea5715),
+    ("triangle_sas", 0x8ff98cd2fe865e0e),
+    ("triangle_sss", 0x9aae1948a09fc733),
+    ("u_section", 0xbf87c8d379657561),
+    ("z_section", 0x50de017b8a92e639),
+    ("zigzag_band", 0x08f49ac6f5713117),
+];
 
 /// Every raise of every plane figure of the table that the plain raise makes is made exactly as
 /// it was made before the raise past events was built (the same mesh, bit for bit, and the same
@@ -169,7 +239,9 @@ const PLAIN_HASH: u64 = 0xe3e1_643f_86e2_7467;
 fn every_raise_the_plain_raise_makes_is_made_as_before() {
     let (mut same, mut past, mut refused) = (0, 0, 0);
     let mut h = 0xcbf29ce484222325u64;
+    let mut each: Vec<(&str, u64)> = Vec::new();
     for form in forms().iter().filter(|f| f.kind == Kind::Plane) {
+        let mut own = 0xcbf29ce484222325u64;
         let f = Spec::new(form.name, Some(Kind::Plane), &[]).unwrap();
         let w = size(&f);
         let mut made = soft(&f);
@@ -185,6 +257,7 @@ fn every_raise_the_plain_raise_makes_is_made_as_before() {
                         assert_eq!(s.count(d).unwrap(), plain.count(d).unwrap());
                         assert_eq!(s.count_most(d).unwrap(), plain.count(d).unwrap(), "{} {what} at {d}: the bound of a plain raise is its count", form.name);
                         hash(&mut h, &m);
+                        hash(&mut own, &m);
                         same += 1;
                     }
                     Err(_) => match s.build(d) {
@@ -195,9 +268,21 @@ fn every_raise_the_plain_raise_makes_is_made_as_before() {
                 }
             }
         }
+        each.push((form.name, own));
     }
     assert!(same > 500 && past > 50, "{same} as before, {past} past, {refused} refused");
-    assert_eq!(h, PLAIN_HASH, "the plain raises' hash: {h:#x} ({same} builds)");
+    let table: String = each.iter().map(|(n, h)| format!("    (\"{n}\", {h:#018x}),\n")).collect();
+    // (Every figure pinned is in the table, and makes what it made; a figure not pinned is one
+    // another lane added, and is not this test's.)
+    for &(name, pin) in PLAIN_HASHES {
+        let got = each.iter().find(|e| e.0 == name).map(|e| e.1);
+        assert_eq!(got, Some(pin), "{name}: the plain raises' hash moved, or the figure is gone; the table now:\n{table}");
+    }
+    assert!(PLAIN_HASHES.len() >= 60, "{table}");
+    // (Over the whole table as it stood at 939185c7, their hash was pinned there and here.)
+    if each.len() == PLAIN_HASHES.len() {
+        assert_eq!(h, 0xe3e1_643f_86e2_7467, "the plain raises' hash over the whole table");
+    }
 }
 
 /// What is still refused is refused as data, with its cause as a code: an inset past the
@@ -395,7 +480,7 @@ fn a_callers_floor_keeps_the_points_apart() {
                             kept += usize::from(free.is_ok());
                         }
                         (Ok(_), Err(_)) => {
-                            assert!(matches!(rule(&r), "figure_under_floor" | "under_floor"), "{} {bevel} {x} at {d}: built without the floor, refused with it: {r:?}", f.name());
+                            assert!(matches!(rule(&r), "figure_under_floor" | "under_floor" | "too_much_work"), "{} {bevel} {x} at {d}: built without the floor, refused with it: {r:?}", f.name());
                             lost.push(format!("{} {bevel} {x} at {d}", f.name()));
                         }
                         (Err(_), Err(_)) => assert!(rule(&r) == rule(&free) || matches!(rule(&r), "figure_under_floor" | "under_floor"), "{} {bevel} {x} at {d}: {r:?} with the floor, {free:?} without", f.name()),
@@ -406,4 +491,147 @@ fn a_callers_floor_keeps_the_points_apart() {
     }
     assert!(100 * kept >= 97 * free_built, "{kept} of {free_built} kept under the floor; lost: {lost:?}");
     assert!(past >= 40, "only {past} went past their events");
+}
+
+/// The figures a work test sweeps: the five, and the reviews' adversarial ones (gears and stars
+/// of many teeth and points, at a millimetre and at ten kilometres too, combs, spirals, a
+/// superformula, a ring of 256 sides, a frame).
+fn adversaries() -> Vec<Spec> {
+    let mut out: Vec<Spec> = FIVE.iter().map(|n| fig(n)).collect();
+    for (name, args) in [
+        ("heart", vec![("width", 0.01)]),
+        ("lune", vec![("radius", 0.15), ("cut", 0.135), ("offset", 0.075)]),
+        ("gear", vec![("teeth", 12.0)]),
+        ("gear", vec![("teeth", 60.0)]),
+        ("gear", vec![("teeth", 200.0)]),
+        ("gear", vec![("teeth", 200.0), ("root", 0.0004), ("tip", 0.0005)]),
+        ("gear", vec![("teeth", 200.0), ("root", 4000.0), ("tip", 5000.0)]),
+        ("star", vec![("points", 15.0)]),
+        ("star", vec![("points", 100.0)]),
+        ("star", vec![("points", 100.0), ("outer", 0.0005), ("inner", 0.0002)]),
+        ("zigzag_band", vec![("teeth", 1000.0)]),
+        ("archimedean_spiral_band", vec![("turns", 50.0)]),
+        ("archimedean_spiral_band", vec![("start", 0.0002), ("pitch", 0.0002), ("turns", 20.0), ("width", 0.0001)]),
+        ("involute_band", vec![("turns", 20.0)]),
+        ("superformula", vec![("m", 40.0)]),
+        ("hypocycloid", vec![("cusps", 24.0)]),
+        ("flower", vec![("petals", 24.0)]),
+        ("polygon_ring", vec![("sides", 256.0)]),
+        ("frame", vec![]),
+        ("rectangle", vec![]),
+    ] {
+        if let Ok(s) = Spec::new(name, Some(Kind::Plane), &args) {
+            out.push(s);
+        }
+    }
+    out
+}
+
+/// The profiles a work test raises each figure by, at an inset of `x` of its size.
+fn profiles(f: &Spec, x: f64) -> Vec<Solid> {
+    let w = size(f);
+    [
+        pillow(f, 0.05 * w, 0.05 * w, x * w),
+        bevelled(f, (2.2 * x * w).max(0.1 * w), x * w, true, false),
+        bevelled(f, (2.2 * x * w).max(0.1 * w), x * w, true, true),
+        bevelled(f, (2.2 * x * w).max(0.1 * w), x * w, false, false),
+        stepped(f, 8, 0.02 * w, x * w / 8.0),
+    ]
+    .into_iter()
+    .filter_map(Result::ok)
+    .collect()
+}
+
+/// One count and build of `s` at `d` with the operations counted: (operations, steps charged,
+/// operations after a refusal, the build's rule or "").
+fn counted(s: &Solid, d: u32) -> (u64, u64, u64, &'static str) {
+    crate::ultra::ops::reset();
+    let r = s.count(d).and_then(|_| s.build(d));
+    let (ops, charged, late) = crate::ultra::ops::read();
+    (ops, charged, late, rule(&r))
+}
+
+/// **Charged steps bound counted operations** (the lead's decision of 2026-11-25, which replaces
+/// timing calibrations): over the five figures and the reviews' adversarial ones, five profiles,
+/// three insets and details 16 and 64, with and without a modeller's floor, at the default budget
+/// and at budgets that stop a plan in each of its parts, every count and build does no more
+/// basic operations than the steps charged for them, and none at all after its meter refused
+/// (a refusal for work or a cancel stops before the work it was for). The wide sweep (details to
+/// 1024) is [`charged_steps_bound_the_operations_wide`].
+#[test]
+fn charged_steps_bound_the_operations() {
+    let (mut builds, mut worst, mut stopped) = (0u64, 0.0f64, 0u64);
+    for f in adversaries().into_iter().step_by(2) {
+        for x in [0.05, 0.2] {
+            for s in profiles(&f, x) {
+                for d in [16u32, 64] {
+                    for floor in [0.0, 2.5e-5] {
+                        for budget in [Some(3_000_000u64), Some(40_000)] {
+                            let s = if floor > 0.0 { s.with_floor(floor) } else { s.clone() }.with_search(3);
+                            let s = match budget {
+                                Some(b) => s.with_work(b, None),
+                                None => s.with_work(PAST_WORK, None),
+                            };
+                            let (ops, charged, late, rule) = counted(&s, d);
+                            assert!(ops <= charged, "{} at {d}, floor {floor}, budget {budget:?}: {ops} operations for {charged} steps ({rule})", f.name());
+                            assert_eq!(late, 0, "{} at {d}, floor {floor}, budget {budget:?}: {late} operations after its meter refused ({rule})", f.name());
+                            if charged > 0 {
+                                worst = worst.max(ops as f64 / charged as f64);
+                                builds += 1;
+                            }
+                            stopped += u64::from(rule == "too_much_work");
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(builds > 300 && stopped > 30, "{builds} planned, {stopped} stopped for work (worst {worst})");
+}
+
+/// The same over details 256 and 1024 too, and a cancel raised at its first ask (ignored by
+/// default for its time: run with `--include-ignored`).
+#[test]
+#[ignore = "minutes: the wide sweep of the work test"]
+fn charged_steps_bound_the_operations_wide() {
+    let (mut builds, mut worst) = (0u64, 0.0f64);
+    for f in adversaries() {
+        for x in [0.01, 0.05, 0.2] {
+            for s in profiles(&f, x) {
+                for d in [256u32, 1024] {
+                    for floor in [0.0, 2.5e-5] {
+                        let base = if floor > 0.0 { s.with_floor(floor) } else { s.clone() }.with_search(3);
+                        let (ops, charged, late, rule) = counted(&base.with_work(PAST_WORK, None), d);
+                        assert!(ops <= charged && late == 0, "{} at {d}, floor {floor}: {ops} operations for {charged} steps, {late} after a refusal ({rule})", f.name());
+                        if charged > 0 {
+                            worst = worst.max(ops as f64 / charged as f64);
+                            builds += 1;
+                        }
+                        let cancelled = base.with_work(PAST_WORK, Some(std::rc::Rc::new(|| true)));
+                        let (ops, charged, late, rule) = counted(&cancelled, d);
+                        assert!(ops <= charged && late == 0, "{} at {d}, floor {floor}, cancelled: {ops} for {charged}, {late} late ({rule})", f.name());
+                    }
+                }
+            }
+        }
+    }
+    assert!(builds > 200, "{builds} planned (worst {worst})");
+}
+
+/// A raise whose plain count is under the ceiling but whose plan is over it is refused by the
+/// ceiling from its plan's first pass, with its exact points and faces, before any face is cut
+/// (review of 2026-11-24, finding 1: a gear of 60 teeth bevelled round both ways at detail 256,
+/// plain 31,200 points, made 711,960 points and 1.4 million faces before it was refused).
+#[test]
+fn a_plan_past_the_ceiling_is_refused_before_its_faces_are_cut() {
+    let gear = given("gear", &[("teeth", 60.0)]);
+    let w = size(&gear);
+    let s = bevelled(&gear, (2.2 * 0.02 * w).max(0.1 * w), 0.02 * w, true, true).unwrap().with_search(0).with_work(4_000_000_000, None);
+    WHY.with(|w| w.borrow_mut().clear());
+    let c = s.count(256).unwrap();
+    let r = s.build(256);
+    assert_eq!(rule(&r), "too_many_points", "{r:?}");
+    let over = WHY.with(|w| w.borrow().iter().find_map(|w| if let Why::Over(p, f) = w { Some((*p, *f)) } else { None }));
+    assert_eq!(over, Some((c.points, c.parts)), "the plan's first pass did not refuse it: {:?}", WHY.with(|w| w.borrow().clone()));
+    assert!(c.points > crate::MAX_POINTS && s.count_least(256).unwrap() <= crate::MAX_POINTS);
 }

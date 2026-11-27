@@ -353,10 +353,19 @@ impl Mesh {
                 return Err(SolidFault::TooFew { face: fi });
             }
             for (i, &v) in f.verts.iter().enumerate() {
-                if v as usize >= self.points.len() || f.verts[..i].contains(&v) {
+                // (A corner repeated: looked for among those before it in a small face, by a sort
+                // in a large one, a cap's, whose looks would be the square of its corners.)
+                if v as usize >= self.points.len() || (f.verts.len() <= 32 && f.verts[..i].contains(&v)) {
                     return Err(SolidFault::BadIndex { face: fi });
                 }
                 used[v as usize] = true;
+            }
+            if f.verts.len() > 32 {
+                let mut sorted = f.verts.clone();
+                sorted.sort_unstable();
+                if sorted.windows(2).any(|w| w[0] == w[1]) {
+                    return Err(SolidFault::BadIndex { face: fi });
+                }
             }
             if f.surface as usize >= self.surfaces.len() {
                 return Err(SolidFault::BadIndex { face: fi });

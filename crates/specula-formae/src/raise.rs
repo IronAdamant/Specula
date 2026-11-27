@@ -147,12 +147,25 @@ pub(crate) struct Terrace {
     /// What a raise past its events may spend, and has spent (shared with the solids its
     /// refusal builds, and with the same solid's search limited: one budget).
     pub meter: Rc<Meter>,
-    /// How the raise is made at the last few details asked for (worked out once and kept, so a
-    /// count and the build that follows make one plan; shared as the meter is).
-    pub routes: Rc<RefCell<Vec<(u32, Route)>>>,
+    /// How the raise is made at the details asked for (worked out once and kept, so a count and
+    /// the build that follows make one plan; shared as the meter is).
+    pub routes: Rc<RefCell<Routes>>,
 }
 
-/// The most routes a solid keeps (the details asked for last): a count and its build, and a
+/// What a solid keeps of the routes it worked out: the last few whole, with their meshes; for
+/// every other detail asked, a refusal's cause, or what a plan that was built cost. A plan whose
+/// mesh was let go is made again, the same, for what it cost the first time and charged to no
+/// budget twice: a count and its build agree, and the build costs nothing more, whatever was
+/// asked between them (review of 2026-11-25, finding 6: after counts at two other details, a
+/// build was refused for the work its count had already paid).
+#[derive(Default)]
+pub(crate) struct Routes {
+    last: Vec<(u32, Route)>,
+    refused: std::collections::BTreeMap<u32, Why>,
+    paid: std::collections::BTreeMap<u32, u64>,
+}
+
+/// The most routes a solid keeps whole (the details asked for last): a count and its build, and a
 /// caller that asks again, with no mesh kept for every detail ever asked.
 const ROUTES_KEPT: usize = 2;
 
@@ -161,7 +174,7 @@ const ROUTES_KEPT: usize = 2;
 /// (a step measured at 20 to 40 ns on a busy machine, to 70 under a caller's floor), room for a
 /// heart a metre across pillowed at detail 256 (80 million): FORMAE.md, "A raise past its first
 /// event".
-pub const PAST_WORK: u64 = 200_000_000;
+pub const PAST_WORK: u64 = 1_000_000_000;
 
 /// The most plans a refusal of a raise past its events makes to name an inset that holds (each
 /// one built before it is named).
@@ -510,6 +523,20 @@ impl Make for Terrace {
         }
     }
 
+    fn count_least(&self, detail: u32) -> u64 {
+        if let Some(Route::Past(mesh)) = self.kept(detail) {
+            return mesh.points.len() as u64;
+        }
+        let Some(sm) = self.may_pass(detail) else { return self.plain_count(detail).0 };
+        // (Every build past its events has each of the figure's samples, as the floor leaves
+        // them, at each of its profile's points at no inset: no merge reaches them, as they stand
+        // at least twice the merge distance, and the floor, apart.)
+        let n = if self.floor > 0.0 { crate::ultra::simplified_len(&sm, self.floor) } else { sm.q.len() as u64 };
+        let twin = 1e-9 * self.s_max(detail).max(f64::MIN_POSITIVE);
+        let at_none = self.profile(detail).iter().filter(|p| p.0[0] <= twin).count() as u64;
+        n * at_none
+    }
+
     fn limited(&self, builds: u32) -> Option<Rc<dyn Make>> {
         self.depth.param()?;
         // (The same plans and budget: a search limited is the same solid.)
@@ -609,18 +636,34 @@ impl Terrace {
         if let Some(r) = self.kept(detail) {
             return r;
         }
-        let r = self.route_at(detail);
+        let paid = self.routes.borrow().paid.get(&detail).copied();
+        let r = match paid {
+            // (Made again for its own cost, from a meter of that budget asking the same cancel.)
+            Some(cost) => Terrace { meter: Rc::new(self.meter.again(cost)), routes: Default::default(), ..self.clone() }.route_at(detail),
+            None => {
+                let before = self.meter.spent();
+                let r = self.route_at(detail);
+                if let Route::Past(_) = r {
+                    self.routes.borrow_mut().paid.insert(detail, self.meter.spent() - before);
+                }
+                r
+            }
+        };
         let mut kept = self.routes.borrow_mut();
-        if kept.len() >= ROUTES_KEPT {
-            kept.remove(0);
+        if let Route::Refused(why) = r {
+            kept.refused.insert(detail, why);
         }
-        kept.push((detail, r.clone()));
+        if kept.last.len() >= ROUTES_KEPT {
+            kept.last.remove(0);
+        }
+        kept.last.push((detail, r.clone()));
         r
     }
 
-    /// The route kept for `detail`, if it was worked out lately.
+    /// The route kept for `detail`, if it was worked out lately (or refused).
     fn kept(&self, detail: u32) -> Option<Route> {
-        self.routes.borrow().iter().find(|(d, _)| *d == detail).map(|(_, r)| r.clone())
+        let kept = self.routes.borrow();
+        kept.last.iter().find(|(d, _)| *d == detail).map(|(_, r)| r.clone()).or_else(|| kept.refused.get(&detail).map(|&w| Route::Refused(w)))
     }
 
     /// The sampled figure where the raise at `detail` may go past its events (its plan is then
@@ -699,6 +742,7 @@ impl Terrace {
                 ("figure_under_floor", v, &[])
             }
             Why::Floor(gap) => ("under_floor", vec![("gap", gap), ("floor", self.floor)], &[0.75, 0.5, 0.25]),
+            Why::Near(gap) => ("not_sound", vec![("gap", gap)], &[0.75, 0.5, 0.25]),
             Why::Work => ("work", vec![("budget", self.meter.budget() as f64), ("spent", self.meter.spent() as f64)], &[]),
             Why::Bound => ("work", vec![("budget", self.meter.budget() as f64), ("spent", self.meter.spent() as f64), ("past_its_own_bounds", 1.0)], &[]),
             Why::Cancelled => ("cancelled", vec![("spent", self.meter.spent() as f64)], &[]),
@@ -725,6 +769,10 @@ impl Terrace {
                 Route::Past(_) => true,
                 Route::Refused(_) => false,
                 Route::Plain => {
+                    // (A plain raise: linear in its points, charged them before it is made.)
+                    if self.meter.spend(4 * t.plain_count(detail).0).is_err() {
+                        break;
+                    }
                     let sm = sample(&t.rings, detail);
                     miters(&sm.q, &sm.ranges).is_some_and(|m| t.raise(&sm, &m, detail).1.is_none())
                 }
@@ -743,9 +791,12 @@ impl Terrace {
     /// one does (a halving search on the samples alone: no plan).
     fn coarser_keeping_floor(&self, detail: u32) -> Option<u32> {
         let keeps = |k: u32| {
+            if self.meter.spend(4 * self.n(k)).is_err() {
+                return false;
+            }
             let sm = sample(&self.rings, k);
             let flat: Vec<crate::maths::P3> = sm.q.iter().map(|p| [p[0], 0.0, p[1]]).collect();
-            crate::ultra::least_gap(&flat, self.floor).is_none()
+            crate::ultra::least_gap(&flat, self.floor, &self.meter).is_ok_and(|g| g.is_none())
         };
         let (mut lo, mut hi) = (crate::DETAIL_MIN, detail);
         if !keeps(lo) {

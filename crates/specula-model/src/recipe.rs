@@ -1972,9 +1972,9 @@ impl Tally {
         crate::made::gather(&self.made.take(), &self.slots.take(), shapes, surface)
     }
 
-    /// A piece of `old` triangles is about to become `new`: fail before allocating if that
-    /// breaks the part or model limit, else record it.
-    fn grow(&self, path: &str, old: usize, new: usize) -> Result<(), RecipeError> {
+    /// Whether a piece of `old` triangles may become `new` (the part and model limits), and the
+    /// model's triangles then; nothing is recorded.
+    fn would_grow(&self, path: &str, old: usize, new: usize) -> Result<usize, RecipeError> {
         if new > MAX_PART_TRIANGLES {
             return Err(e(path, ErrorCode::Limit, format!("this would make a part of {new} triangles; at most {MAX_PART_TRIANGLES}"))
                 .with_numbers(new as f64, MAX_PART_TRIANGLES as f64));
@@ -1984,6 +1984,13 @@ impl Tally {
             return Err(e(path, ErrorCode::Limit, format!("this would make the model {total} triangles; at most {MAX_MODEL_TRIANGLES}"))
                 .with_numbers(total as f64, MAX_MODEL_TRIANGLES as f64));
         }
+        Ok(total)
+    }
+
+    /// A piece of `old` triangles is about to become `new`: fail before allocating if that
+    /// breaks the part or model limit, else record it.
+    fn grow(&self, path: &str, old: usize, new: usize) -> Result<(), RecipeError> {
+        let total = self.would_grow(path, old, new)?;
         self.triangles.set(total);
         if !self.rounds.borrow().is_empty() {
             self.totals.borrow_mut().push(total as u64);

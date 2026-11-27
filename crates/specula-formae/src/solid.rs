@@ -42,6 +42,11 @@ pub(crate) trait Make {
     fn count_most(&self, detail: u32) -> (u64, u64) {
         self.count(detail)
     }
+    /// The fewest points a build at `detail` can have, with no plan made: the count itself where
+    /// it is known without one.
+    fn count_least(&self, detail: u32) -> u64 {
+        self.count(detail).0
+    }
     /// The same construction with its own budget of steps for the work a count or a build plans
     /// (a raise past its events: `crate::ultra::Meter`), and its caller's cancel; `None` where
     /// it plans nothing.

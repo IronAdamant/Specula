@@ -80,6 +80,15 @@ impl Solid {
         let (points, parts) = self.make.count_most(detail);
         Ok(Count { points, parts })
     }
+    /// The fewest points its build at `detail` can have, cheap at every detail and with no plan
+    /// made: [`Solid::count`]'s points for every solid but a raise that may pass its events, and
+    /// for that one the figure's samples at each of its profile's points at no inset (its bottom
+    /// and its walls there, which every build of it has). What a caller with a limit of its own
+    /// (a part's triangles) holds first, before a count that plans.
+    pub fn count_least(&self, detail: u32) -> Result<u64, Error> {
+        Solid::check_detail(detail)?;
+        Ok(self.make.count_least(detail))
+    }
     /// The same solid with a budget of `steps` for the work its count and its build plan (a raise
     /// past its events, and the plans its refusal makes to name an inset that holds: one budget),
     /// and the caller's `cancel`, asked every few thousand steps. Past the budget, or cancelled,

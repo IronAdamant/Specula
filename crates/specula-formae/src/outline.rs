@@ -193,6 +193,30 @@ impl Outline {
     /// rounding; with every edge over the floor but two edges of a chevron 1e4 long 9e-13 apart,
     /// they were not, and it passed a figure it could not tell from a crossing one.)
     pub fn validate(&self) -> Result<(), Fault> {
+        self.validate_paced(&mut |_| true).unwrap_or(Ok(()))
+    }
+
+    /// [`Outline::validate`], asking `pace` before each part of its work for the steps it will
+    /// take (its tree of boxes, each pair of edges whose boxes meet, its holes' tests): `None`
+    /// where `pace` refused (a raise past its events whose budget is spent, `crate::ultra`).
+    pub(crate) fn validate_paced(&self, pace: &mut dyn FnMut(u64) -> bool) -> Option<Result<(), Fault>> {
+        let refused = std::cell::Cell::new(false);
+        let r = self.checked(&mut |n| {
+            let go = pace(n);
+            refused.set(refused.get() || !go);
+            go
+        });
+        (!refused.get()).then_some(r)
+    }
+
+    /// (Where `pace` refuses, an error that stands for no fault: [`Outline::validate_paced`] says `None`.)
+    fn checked(&self, pace: &mut dyn FnMut(u64) -> bool) -> Result<(), Fault> {
+        const PACED: Fault = Fault::TooFew { ring: usize::MAX };
+        let total: usize = self.rings.iter().map(Vec::len).sum();
+        if !pace(4 * total as u64) {
+            return Err(PACED);
+        }
+        crate::ultra::op(3 * total as u64);
         if self.rings.is_empty() {
             return Err(Fault::TooFew { ring: 0 });
         }
@@ -245,7 +269,17 @@ impl Outline {
             let n = self.rings[a.0].len();
             a.1 == b.1 || (a.1 + 1) % n == b.1 || (b.1 + 1) % n == a.1
         };
+        // (The tree: a selection at each of its levels, `n log n`.)
+        let lg = 1 + u64::from(usize::BITS - edges.len().leading_zeros());
+        if !pace(4 * edges.len() as u64 * lg) {
+            return Err(PACED);
+        }
+        crate::ultra::op(edges.len() as u64 * lg);
         let pair = |i: usize, j: usize| -> Option<Fault> {
+            if !pace(1) {
+                return Some(PACED);
+            }
+            crate::ultra::op(1);
             let (ea, eb) = (edges[i.min(j)], edges[i.max(j)]);
             let (a0, a1) = seg(ea);
             let (b0, b1) = seg(eb);
@@ -271,6 +305,11 @@ impl Outline {
             return Err(f);
         }
         // No crossings, so one point of a hole tells where the whole hole is.
+        let holes = self.rings.len() as u64 - 1;
+        if !pace(2 * holes * total as u64) {
+            return Err(PACED);
+        }
+        crate::ultra::op(holes * total as u64);
         let outer = Outline { rings: vec![self.rings[0].clone()], chord_error: 0.0 };
         for hi in 1..self.rings.len() {
             let p = self.rings[hi][0];

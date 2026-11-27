@@ -604,6 +604,14 @@ impl Ctx<'_> {
             .map(|r| self.raised(&spec, r))
             .transpose()?
             .map(|s| s.with_work(procgen::MAX_BUILD_WORK.saturating_sub(before) / PAST_STEP, Some(std::rc::Rc::new(crate::work::cancelled) as std::rc::Rc<dyn Fn() -> bool>)));
+        // (The fewest points the raise can have, with no plan, against the part's and the model's
+        // limits first: a raise past them is refused in milliseconds, as before any plan was
+        // made. Review of 2026-11-25, finding 1: a spiral whose plain count was already past the
+        // part's limit planned for 31.6 s before it was refused so.)
+        if let Some(s) = &solid {
+            let least = s.count_least(detail).map_err(|er| refused(&n.path, er))?;
+            self.tally.would_grow(&n.path, 0, (2 * least as usize + 4 * s.genus() as usize).saturating_sub(4))?;
+        }
         let (points, genus) = match &solid {
             Some(s) => (s.count(detail).map_err(|er| refused(&n.path, er))?.points, s.genus()),
             None => (spec.count(detail).map_err(|er| refused(&n.path, er))?.points, spec.genus().unwrap_or(0)),
@@ -636,10 +644,22 @@ impl Ctx<'_> {
         let what = found.form.name;
         // (At other details, a raise's bound with no plan: a raise past its events would plan each
         // detail asked. The record bounds what a build makes, so a bound serves it.)
+        // (Past its events the bound is loose, 4.5 to 112 times the count in the review of
+        // 2026-11-25, finding 7, and a record bounded by it advised almost no detail above the one
+        // built: the exact count at the built detail grown as the bound grows, under the bound.
+        // An estimate, not a bound: a detail it advises is counted again when it is built, and
+        // refused there if it is past a limit.)
+        let built_at = solid.as_ref().and_then(|s| Some((s.count(detail).ok()?.points, s.count_most(detail).ok()?.points)));
         let size = |k: u32| {
             let points = match &solid {
                 Some(s) if k == detail => s.count(k).ok()?.points,
-                Some(s) => s.count_most(k).ok()?.points,
+                Some(s) => {
+                    let most = s.count_most(k).ok()?.points;
+                    match built_at {
+                        Some((at, most_at)) if most_at > 0 => u64::try_from((u128::from(at) * u128::from(most)).div_ceil(u128::from(most_at))).unwrap_or(u64::MAX).min(most),
+                        _ => most,
+                    }
+                }
                 None => spec.count(k).ok()?.points,
             };
             Some(((2 * points + 4 * u64::from(genus)).saturating_sub(4), points))
