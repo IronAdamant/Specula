@@ -1301,7 +1301,7 @@ mod tests {
     fn an_agents_check_of_an_entity_is_measured_and_never_ok_unmeasured() {
         let Some(mut e) = crate::workers::charge_tests::engine() else { return };
         for (name, params) in [("loud", r#", "params": {"size": 5.5, "intensity": 6}"#), ("calm", "")] {
-            let spec = crate::tools::parse_spawn(&Json::parse(&format!(r#"{{"name": "{name}", "vfx": {{"effect": "fire"{params}}}}}"#)).unwrap()).unwrap();
+            let spec = crate::tools::parse_spawn(&Json::parse(&format!(r#"{{"name": "{name}", "shape": "group", "vfx": {{"effect": "fire"{params}}}}}"#)).unwrap()).unwrap();
             let w = crate::journal::Writer { name: "t", session: None, via: None };
             e.world.commit(&mut e.swarm, 0, w, crate::journal::Kind::Spawn, crate::write_policy::Rule::World, |wd| wd.spawn(spec, "t").map(|_| ())).unwrap();
         }
