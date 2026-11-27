@@ -41,12 +41,9 @@ fn every_new_rule_is_refused_with_its_numbers() {
     refused("rounded_cylinder", Solid, &[("height", 0.2), ("fillet", 0.1)], "fillet_past_the_flats");
     refused("cup", Solid, &[("height", 0.5), ("floor", 0.5)], "floor_over_the_rim");
     refused("cup", Solid, &[("radius", 0.4), ("top", 0.45), ("wall", 0.45)], "wall_fills_the_cup");
-    refused("bell", Solid, &[("waist_ratio", 0.95), ("flare_ratio", 0.05 / 0.75), ("wall", 0.05)], "wall_past_the_sound_bow");
-    refused("bell", Solid, &[("flare_ratio", 0.9), ("shoulder_ratio", 0.95)], "shoulder_under_the_flare");
-    refused("bell", Solid, &[("shoulder_ratio", 0.05), ("wall", 0.025)], "wall_past_the_shoulder");
-    refused("bell", Solid, &[("height_ratio", 0.6), ("flare_ratio", 0.5)], "flare_too_shallow");
-    // A flare 51 times as tall as its step (review 3, finding 6) is too steep, not too shallow.
-    refused("bell", Solid, &[("waist_ratio", 0.95), ("flare_ratio", 0.85), ("height_ratio", 3.0), ("shoulder_ratio", 0.05), ("wall", 0.01)], "flare_too_steep");
+    for (given, rule, _) in BELL_REFUSALS {
+        refused("bell", Solid, given, rule);
+    }
     refused("goblet", Solid, &[("radius", 0.04), ("stem", 0.04)], "stem_wider_than_cup_or_foot");
     refused("goblet", Solid, &[("wall", 0.0001), ("stem", 0.01)], "wall_too_thin_over_the_stem");
     refused("bottle", Solid, &[("height_ratio", 3.0), ("neck_length_ratio", 0.6), ("shoulder_ratio", 10.0)], "neck_and_shoulder_over_the_height");
@@ -289,24 +286,93 @@ fn the_leaf_builds_every_draw_it_built_before_its_round() {
     assert!(built >= 444, "{built} of 498 built");
 }
 
-/// The bell's flare is refused as too shallow or too steep by which side of the S's range it
-/// falls, and each refusal's advice, taken, builds (review 3 of stage 4, finding 6).
+/// Each of the bell's refusals, the arguments that reach it, and the change its advice names
+/// (the first it names) that builds.
+type Advised = (&'static [(&'static str, f64)], &'static str, (&'static str, f64));
+const BELL_REFUSALS: &[Advised] = &[
+    (&[("sweep_ratio", 0.3), ("shoulder_diameter_ratio", 0.15)], "sweep_too_short", ("sweep_ratio", 0.55)),
+    (&[("sweep_ratio", 0.9165), ("shoulder_diameter_ratio", 0.7057), ("crown_ratio", 1.2526), ("sound_bow_ratio", 0.126), ("waist_thickness_ratio", 0.0191)], "sound_bow_past_its_line", ("sound_bow_ratio", 1.0 / 13.0)),
+    (&[("sweep_ratio", 1.2254), ("shoulder_diameter_ratio", 0.3539), ("crown_ratio", 1.4), ("sound_bow_ratio", 0.0272), ("waist_thickness_ratio", 0.0649)], "sound_bow_off_the_outer_sweep", ("sweep_ratio", 0.9)),
+    (&[("crown_ratio", 0.5)], "crown_under_the_sweep", ("crown_ratio", 17.0 / 24.0)),
+    (&[("sweep_ratio", 1.1741), ("shoulder_diameter_ratio", 0.173), ("crown_ratio", 2.3353), ("sound_bow_ratio", 0.0539), ("waist_thickness_ratio", 0.0147)], "wall_crosses_itself", ("sweep_ratio", 0.9)),
+];
+
+/// Each of the bell's refusals is reached, and the first change its advice names builds.
 #[test]
-fn a_bells_flare_refusals_advise_what_mends_them() {
-    let shallow: &[(&str, f64)] = &[("height_ratio", 0.6), ("flare_ratio", 0.5)];
-    let steep: &[(&str, f64)] = &[("waist_ratio", 0.95), ("flare_ratio", 0.85), ("height_ratio", 3.0), ("shoulder_ratio", 0.05), ("wall", 0.01)];
-    for (given, rule, words, mended) in [
-        (shallow, "flare_too_shallow", "a larger height_ratio", ("height_ratio", 1.0)),
-        (steep, "flare_too_steep", "a smaller height_ratio or flare_ratio", ("flare_ratio", 0.5)),
-    ] {
+fn a_bells_refusals_advise_what_mends_them() {
+    for &(given, rule, mended) in BELL_REFUSALS {
         let e = Spec::new("bell", Some(Kind::Solid), given).and_then(|s| s.build(32)).err().unwrap();
         assert!(matches!(&e, Error::Constraint { rule: r, .. } if *r == rule), "{e}");
-        assert!(e.to_string().contains(words), "{e}");
+        assert!(e.to_string().contains(mended.0), "{rule}: the advice does not name {}: {e}", mended.0);
         let mut v = given.to_vec();
         v.retain(|(k, _)| *k != mended.0);
         v.push(mended);
-        assert!(Spec::new("bell", Some(Kind::Solid), &v).and_then(|s| s.build(32)).is_ok(), "{rule} mended by {mended:?} still refused");
+        if let Err(e) = Spec::new("bell", Some(Kind::Solid), &v).and_then(|s| s.build(32)) {
+            panic!("{rule} mended by {mended:?} still refused: {e}");
+        }
     }
+}
+
+/// The profile of a turned solid as built: the points of its build at the angle 0 (the plane
+/// z = 0, x ≥ 0), in the order of the profile, from the build itself.
+pub(crate) fn built_profile(name: &str, given: &[(&str, f64)], detail: u32) -> Vec<Pt> {
+    match Spec::new(name, Some(Kind::Solid), given).unwrap().build(detail).unwrap() {
+        Built::Mesh(m) => m.points.iter().filter(|p| p[2] == 0.0 && p[0] >= 0.0).map(|p| [p[0], p[1]]).collect(),
+        _ => panic!("{name} is a solid"),
+    }
+}
+
+/// Where the line from `a` to `b` first crosses the polyline `p` (its parameter along a→b).
+fn crossing(a: Pt, b: Pt, p: &[Pt]) -> Option<Pt> {
+    let d = sub(b, a);
+    for w in p.windows(2) {
+        let e = sub(w[1], w[0]);
+        let den = d[0] * e[1] - d[1] * e[0];
+        if den == 0.0 {
+            continue;
+        }
+        let f = sub(w[0], a);
+        let (t, u) = ((f[0] * e[1] - f[1] * e[0]) / den, (f[0] * d[1] - f[1] * d[0]) / den);
+        if (0.0..=1.0).contains(&t) && (0.0..=1.0).contains(&u) {
+            return Some(add(a, scale(d, t)));
+        }
+    }
+    None
+}
+
+/// The bell at its defaults stands on Grimthorpe's numbers (R8-D2), read from its build: the
+/// mouth D across, the crown 17/24 D high, the inside's diameter ½ D at the sweep's top 14/24 D
+/// up, the waist D/39 thick there, and the sound bow D/13 thick along his line from the outer
+/// sweep's lower focus to the mouth four parts in.
+#[test]
+fn the_bell_stands_on_grimthorpes_numbers() {
+    let d = 2.0;
+    let p = built_profile("bell", &[("diameter", d)], 512);
+    let (xmax, ymax) = p.iter().fold((0.0f64, 0.0f64), |(x, y), q| (x.max(q[0]), y.max(q[1])));
+    assert!((2.0 * xmax - d).abs() < 1e-12 && (ymax - 17.0 / 24.0 * d).abs() < 1e-12, "{xmax} {ymax}");
+    // The lip: the one point at the mouth, the profile's widest; the inside runs to it, the outside
+    // from it.
+    let lip = p.iter().position(|q| q[1] == 0.0).unwrap();
+    let (inside, outside) = (&p[..=lip], &p[lip..]);
+    let s = 14.0 / 24.0 * d;
+    let at_s = |side: &[Pt]| side.iter().filter(|q| (q[1] - s).abs() < 1e-12).map(|q| q[0]).fold(f64::INFINITY, f64::min);
+    assert!((2.0 * at_s(inside) - 0.5 * d).abs() < 1e-12, "the inside's diameter at the shoulder: {}", 2.0 * at_s(inside));
+    // The outside at the sweep's top is on the waist's upright: the waist's thickness there.
+    let outside_at_s = {
+        let up = outside.windows(2).find(|w| (w[0][1] - s) * (w[1][1] - s) <= 0.0 && w[0][1] != w[1][1]).unwrap();
+        up[0][0] + (s - up[0][1]) / (up[1][1] - up[0][1]) * (up[1][0] - up[0][0])
+    };
+    assert!((outside_at_s - at_s(inside) - d / 39.0).abs() < 1e-9, "the waist: {}", outside_at_s - at_s(inside));
+    // The sound bow, along Grimthorpe's line: from the outer sweep's lower focus (its centre ½
+    // part under the inside sweep's top, its half axes 11/14 of 14 parts and 6 parts less the
+    // waist) to the mouth four parts in from the lip.
+    let u = d / 24.0;
+    let (ay, bx) = (11.0 * u, 6.0 * u - d / 39.0);
+    let focus = [0.5 * d, s - 0.5 * u - (ay * ay - bx * bx).sqrt()];
+    let foot = [0.5 * d - 4.0 * u, 0.0];
+    let (pin, qout) = (crossing(foot, focus, inside).unwrap(), crossing(focus, foot, outside).unwrap());
+    let t = dist(pin, qout);
+    assert!((t - d / 13.0).abs() < 1e-5 * d, "the sound bow: {t} against {}", d / 13.0);
 }
 
 /// Grates at the corners of their ranges (one and eight columns and rows; the widest and the

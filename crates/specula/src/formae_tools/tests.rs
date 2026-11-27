@@ -355,8 +355,8 @@ fn rows_say_their_units() {
     let bell = ok("formae_get", r#"{"name": "bell"}"#).to_string();
     let row = ok("formae_list", r#"{"word": "bell"}"#).to_string();
     for text in [&bell, &row] {
-        assert!(text.contains("radius=0.5 m"), "{text}");
-        assert!(text.contains("height_ratio=1.5 ratio"), "{text}");
+        assert!(text.contains("diameter=1 m"), "{text}");
+        assert!(text.contains("shoulder_diameter_ratio=0.5 ratio"), "{text}");
     }
     let sector = ok("formae_list", r#"{"word": "sector"}"#).to_string();
     assert!(sector.contains("angle=") && sector.contains(" deg"), "{sector}");

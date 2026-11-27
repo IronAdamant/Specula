@@ -350,9 +350,16 @@ const fn rn(form: &'static str, old: &'static str, new: Option<&'static str>, in
 /// The parameters of stage 4's forms renamed or gone at its remake (review 1 of stage 4, finding
 /// 3: one unit for one name; review 2, finding 3: say the new name).
 pub const RENAMED: &[Renamed] = &[
-    rn("bell", "height", Some("height_ratio"), "the height as a share of the lip's radius (a bell 0.6 m tall with a 0.5 m lip is 1.2)"),
-    rn("bell", "crown", None, "the top is a shoulder rounding into a flat crown: waist_ratio (the waist's radius, a share of the lip's) and shoulder_ratio (the shoulder's radius, a share of the waist's) set it"),
-    rn("bell", "curve", None, "the flare is an S of two arcs from the lip up to the waist: flare_ratio (how high it rises, a share of the height) and waist_ratio set it"),
+    rn("bell", "height", Some("crown_ratio"), "the height on the axis as a share of the mouth's diameter (a bell 0.6 m tall with a 1 m mouth is 0.6)"),
+    rn("bell", "crown", None, "the crown is an arc about the mouth's middle: crown_ratio (its radius, a share of the mouth's diameter) sets it"),
+    rn("bell", "curve", None, "the inside is Grimthorpe's quarter ellipse: sweep_ratio (its height) and shoulder_diameter_ratio (the inside's diameter at its top) set it"),
+    // The research's bell (R8-D2, 2026-11-28): every parameter whose meaning moved has a new name.
+    rn("bell", "radius", Some("diameter"), "the mouth's diameter across the lip, twice the old radius"),
+    rn("bell", "height_ratio", Some("crown_ratio"), "the height on the axis as a share of the mouth's diameter, not its radius (1.5 was 0.75)"),
+    rn("bell", "waist_ratio", Some("waist_thickness_ratio"), "the waist is a thickness now, a share of the mouth's diameter (1/39); the inside's breadth at the shoulder is shoulder_diameter_ratio"),
+    rn("bell", "flare_ratio", Some("sweep_ratio"), "the flare is Grimthorpe's inside sweep: its height as a share of the mouth's diameter (14/24)"),
+    rn("bell", "shoulder_ratio", Some("shoulder_diameter_ratio"), "the inside's diameter at the shoulder as a share of the mouth's (a half), not a round's radius"),
+    rn("bell", "wall", Some("sound_bow_ratio"), "the wall is thickest at the sound bow (sound_bow_ratio, 1/13 of the diameter) and thinnest at the waist (waist_thickness_ratio, 1/39)"),
     rn("bottle", "height", Some("height_ratio"), "the height as a share of the body's radius"),
     rn("bottle", "neck", Some("neck_ratio"), "the neck's radius as a share of the body's"),
     rn("bottle", "neck_length", Some("neck_length_ratio"), "the neck's length, with its lip, as a share of the height"),

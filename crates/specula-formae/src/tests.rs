@@ -932,22 +932,59 @@ fn t8_stage_4_builds_are_pinned() {
         bytes
     };
     let mut all = Vec::new();
+    let mut each = Vec::new();
     for name in names {
+        let mut mine = Vec::new();
         for d in [33, DETAIL_DEFAULT] {
             let once = bytes_of(name, d);
             assert_eq!(once, bytes_of(name, d), "{name} at {d}: two builds differ");
-            all.extend(once);
+            mine.extend(once);
         }
+        each.push((name, specula_core::hash::hash_bytes(&mine)));
+        all.extend(mine);
     }
+    // Each form's own pin, so that a change to one form is seen to move that form's bytes and no
+    // other's (the round on the research's numbers, 2026-11-28).
+    let moved: Vec<String> = each.iter().filter(|(n, h)| PINNED_4_EACH.iter().find(|p| p.0 == *n).map(|p| p.1) != Some(*h)).map(|(n, h)| format!("(\"{n}\", {h:#018x})")).collect();
+    assert!(moved.is_empty(), "these stage 4 builds moved: {}", moved.join(", "));
     let h = specula_core::hash::hash_bytes(&all);
     assert_eq!(h, PINNED_4, "the stage 4 builds moved: hash {h:#018x}");
 }
+/// Each stage 4 form's own bytes at its defaults, at details 33 and the default.
+const PINNED_4_EACH: &[(&str, u64)] = &[
+    ("cavetto", 0xf5cb79cbcff36366),
+    ("cyma_recta", 0x67078bc7c5d18b00),
+    ("cyma_reversa", 0xfdb73e979bd40d2f),
+    ("bead", 0x9ae32148e83a683c),
+    ("arch_portal", 0xda70d737f146e19e),
+    ("stair_profile", 0xccf9f4222da41ca8),
+    ("grate", 0x8a0cc7b7f78004b4),
+    ("truss", 0x404ee6f54491702a),
+    ("banner", 0xf650cbae53595abb),
+    ("leaf", 0x7f41ea1c031aeb6a),
+    ("koch_snowflake", 0x9130e60003f5cecc),
+    ("sierpinski_carpet", 0x8fa539b4b6bb58f6),
+    ("rounded_cylinder", 0x047c8e6edb5fd33b),
+    ("chamfered_box", 0x1eaf1c461b6e24e8),
+    ("stairs", 0x897f0678b31153d5),
+    ("cup", 0x9de38e5f9f0834f2),
+    ("bell", 0x4be1831ec40169a8),
+    ("goblet", 0xf3d5181cb8ea5924),
+    ("bottle", 0x0cfbe650692a5cc6),
+    ("vase", 0xd0da604dd8390d4f),
+    ("baluster", 0xce8ad0f435394e59),
+    ("mushroom", 0x423e8256299abf48),
+    ("crystal", 0xfaccae7007c7be10),
+    ("gem", 0xd12470b5edb987dd),
+    ("chain_link", 0x951ce9e854454ad6),
+];
 /// (Moved in round 2 of stage 4: the grate and the truss have points on their borders, the cup its
 /// wall across, the bell, the bottle, the vase, the baluster and the leaf are remade, the gem has
 /// a girdle band and the bead is a form of its own. Moved in round 3: the bell's flare is an S
 /// from an upright lip, the baluster is moulded, the cup's defaults are a drinking cup and the
-/// leaf rounds into its stalk.)
-const PINNED_4: u64 = 0xfdc4_a4c6_e7c2_188e;
+/// leaf rounds into its stalk. Moved on 2026-11-28, the research's round: the bell is Grimthorpe's
+/// (R8-D2).)
+const PINNED_4: u64 = 0x71cb_41b6_0d46_cfe9;
 
 // ---------------------------------------------------------------- particular checks
 

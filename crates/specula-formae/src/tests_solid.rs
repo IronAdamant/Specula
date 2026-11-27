@@ -282,7 +282,10 @@ fn t3(full: bool, parts: (usize, usize)) {
 ///   closed forms to rounding.
 /// - A curved solid: within [`allowed`] at details 128 and 256, and at its defaults the errors
 ///   fall by 3 to 5 times from one to the other (the sag goes with the square of a facet's
-///   size).
+///   size). For a hollow vessel the rates are not held, only the bounds: its volume is the
+///   outside's less the inside's and its area the two sides' sum, and the two sides' chords err
+///   in part against each other (on the research's profile the bell's volume error fell 2.3
+///   times and its area's 7.8; with half as many biarcs to an ellipse, 5.1).
 /// - The centroid: moving at most `2 h A` of volume by at most the solid's size `D` moves it by
 ///   at most `2 (2 h A) D / V`.
 /// - The bounds: what is built lies within `2 h` of the closed bounds and reaches them to `2 h`.
@@ -338,7 +341,7 @@ fn t4(full: bool, parts: (usize, usize)) {
                 }
                 let lim = if i == 0 { allowed(m2).0 } else { allowed(m2).1 };
                 assert!(e2 <= lim, "{what}: {name} closed {c}, built {x2}: off by {e2}, allowed {lim}");
-                if label == "defaults" && e1 > 1000.0 * round {
+                if label == "defaults" && e1 > 1000.0 * round && w.form.family != crate::table::Family::Vessel {
                     let k = e1 / e2;
                     assert!((3.0..=5.0).contains(&k), "{what}: the {name}'s error fell by {k} from detail {d1} to {d2} ({e1} to {e2})");
                 }
@@ -909,12 +912,12 @@ fn t4_solids_closed_forms_hold_against_the_build_4() {
 #[test]
 fn the_bells_error_is_within_its_bound_across_its_range() {
     let mut checked = 0;
-    for hr in [1.5, 2.0, 2.5, 3.0] {
-        for wr in [0.45, 0.55, 0.7, 0.9] {
-            for fr in [0.45, 0.6, 0.8] {
-                for sr in [0.1, 0.4, 0.9] {
-                    for wall in [0.002, 0.025, 0.05] {
-                        let given = [("height_ratio", hr), ("waist_ratio", wr), ("flare_ratio", fr), ("shoulder_ratio", sr), ("wall", wall)];
+    for sw in [0.5, 14.0 / 24.0, 0.8] {
+        for sh in [0.4, 0.5, 0.6] {
+            for cr in [17.0 / 24.0, 1.2] {
+                for sb in [1.0 / 15.0, 1.0 / 13.0, 0.1] {
+                    for wt in [1.0 / 45.0, 1.0 / 39.0] {
+                        let given = [("sweep_ratio", sw), ("shoulder_diameter_ratio", sh), ("crown_ratio", cr), ("sound_bow_ratio", sb), ("waist_thickness_ratio", wt)];
                         let Ok(s) = Spec::new("bell", Some(Kind::Solid), &given) else { continue };
                         let Ok(c) = s.closed() else { continue };
                         let mut last = f64::INFINITY;
@@ -934,5 +937,5 @@ fn the_bells_error_is_within_its_bound_across_its_range() {
             }
         }
     }
-    assert!(checked >= 300, "{checked}");
+    assert!(checked >= 250, "{checked}");
 }

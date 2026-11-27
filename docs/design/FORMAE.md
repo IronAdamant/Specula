@@ -649,7 +649,7 @@ Every form at its defaults and detail 64 (made from the crate; held by `crates/s
 | `chamfered_box` | solid | convex_build | exact | exact | the form | 122 / 1 / 0 |
 | `stairs` | solid | mesh_build | exact | exact | the form | 44 / 133 / 44 |
 | `cup` | solid | turned | exact | exact | the form | 6 / 2 / 0 |
-| `bell` | solid | turned | exact | exact | the form | 12 / 8 / 0 |
+| `bell` | solid | turned | exact | exact | the form | 40 / 39 / 0 |
 | `goblet` | solid | turned | exact | exact | the form | 8 / 4 / 0 |
 | `bottle` | solid | turned | exact | exact | the form | 14 / 6 / 0 |
 | `vase` | solid | turned | exact | exact | the form | 21 / 16 / 0 |
@@ -1059,7 +1059,7 @@ Made from the crate; held by `crates/specula-formae/tests/doc_table.rs`.
 | Form | What it is | Parameters |
 |---|---|---|
 | `cup` | a drinking cup, a beaker with no handle: hollow, open at the top, a floor and a wall of one thickness measured across it, straight or tapered (wider than tall, a bucket or a pot: radius 0.4, top 0.45, height 0.5) | `radius` m 0.032 (0.0001..10000), `top` m 0.04 (0.0001..10000), `height` m 0.1 (0.0001..10000), `wall` m 0.003 (0.0001..10000), `floor` m 0.006 (0.0001..10000) |
-| `bell` | a hollow bell open below: from the lip a sound bow rounding in and a flare curving in to the waist (an S), a round shoulder and a flat crown, its wall one thickness | `radius` m 0.5 (0.0001..10000), `height_ratio` ratio 1.5 (0.6..3), `waist_ratio` ratio 0.55 (0.25..0.95), `flare_ratio` ratio 0.7 (0.05..0.9), `shoulder_ratio` ratio 0.4 (0.05..0.95), `wall` m 0.025 (0.0001..10000) |
+| `bell` | a tower bell on Grimthorpe's construction: the inside a quarter ellipse from the lip to the shoulder, the outside a lip arc, a thick sound bow and a second ellipse up the waist, a crown arc about the mouth's middle; hollow, open below | `diameter` m 1 (0.0001..10000), `sweep_ratio` ratio 0.5833333333333334 (0.3..1.4), `shoulder_diameter_ratio` ratio 0.5 (0.15..0.85), `crown_ratio` ratio 0.7083333333333334 (0.45..2.5), `sound_bow_ratio` ratio 0.07692307692307693 (0.02..0.15), `waist_thickness_ratio` ratio 0.02564102564102564 (0.005..0.08) |
 | `goblet` | a goblet: a hollow half-ball cup on a stem and a round foot | `radius` m 0.04 (0.0001..10000), `wall` m 0.003 (0.0001..10000), `stem` m 0.005 (0.0001..10000), `length` m 0.08 (0.0001..10000), `foot` m 0.035 (0.0001..10000), `base` m 0.004 (0.0001..10000) |
 | `bottle` | a hollow bottle open at the mouth: a straight body, a shoulder curving in to the neck (an S, smooth at both ends), a neck and a lip ring; its wall one thickness | `radius` m 0.038 (0.0001..10000), `height_ratio` ratio 8 (3..30), `neck_ratio` ratio 0.36 (0.1..0.9), `neck_length_ratio` ratio 0.28 (0.05..0.6), `shoulder_ratio` ratio 1.6 (1..10), `wall` m 0.003 (0.0001..10000) |
 | `vase` | a hollow vase open at the mouth: a foot, a waist, a belly, a neck and a lip flaring out, every join smooth; its wall one thickness down to a floor at the waist | `radius` m 0.12 (0.0001..10000), `height_ratio` ratio 3 (1.5..8), `foot_ratio` ratio 0.6 (0.2..0.98), `waist_ratio` ratio 0.6 (0.1..0.95), `neck_ratio` ratio 0.4 (0.1..0.95), `mouth_ratio` ratio 1.5 (1.05..4), `wall` m 0.006 (0.0001..10000) |
