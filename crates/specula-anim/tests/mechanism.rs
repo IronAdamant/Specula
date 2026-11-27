@@ -1,0 +1,110 @@
+//! The `mechanism` generator: wheels roll by the distance travelled (the `rolling` check holds
+//! their contact points still against the ground), steering meets at one centre by Ackermann's
+//! geometry, and what cannot be one clip is refused.
+
+use specula_anim::checks::{check_clip, check_rolling, MotionRules, ROLLING_CM_S};
+use specula_anim::math::euler_of;
+use specula_anim::{AnimErrorCode, AnimSet, Skeleton};
+use specula_model::{Bone, Rig};
+
+/// A cart: front wheels on knuckles (steered), rear wheels on the root; radius 0.3 m, track
+/// 1.2 m, wheelbase 2 m (front axle at z = +1).
+fn rig() -> Rig {
+    let b = |name: &str, parent: Option<usize>, head: [f32; 3], tail: [f32; 3]| Bone { name: name.into(), parent, head, tail };
+    Rig {
+        bones: vec![
+            b("root", None, [0.0; 3], [0.0, 0.1, 0.0]),
+            b("knuckle_1l", Some(0), [0.6, 0.3, 1.0], [0.7, 0.3, 1.0]),
+            b("wheel_1l", Some(1), [0.6, 0.3, 1.0], [0.7, 0.3, 1.0]),
+            b("knuckle_1r", Some(0), [-0.6, 0.3, 1.0], [-0.7, 0.3, 1.0]),
+            b("wheel_1r", Some(3), [-0.6, 0.3, 1.0], [-0.7, 0.3, 1.0]),
+            b("wheel_2l", Some(0), [0.6, 0.3, -1.0], [0.7, 0.3, -1.0]),
+            b("wheel_2r", Some(0), [-0.6, 0.3, -1.0], [-0.7, 0.3, -1.0]),
+        ],
+    }
+}
+
+const WHEELS: &str = r#"[{"bone": "wheel_1l", "radius": 0.3}, {"bone": "wheel_1r", "radius": 0.3}, {"bone": "wheel_2l", "radius": 0.3}, {"bone": "wheel_2r", "radius": 0.3}]"#;
+
+fn set_with(clips: &str) -> Result<AnimSet, specula_anim::AnimError> {
+    AnimSet::load(&format!(r#"{{ "anims": 1, "clips": [{clips}] }}"#), Skeleton::from_rig(&rig()).unwrap())
+}
+
+#[test]
+fn wheels_roll_without_slipping_and_loop() {
+    let set = set_with(&format!(r#"{{ "name": "roll", "kind": "mechanism", "duration": 1.1, "wheels": {WHEELS} }}"#)).unwrap();
+    let id = set.id("roll").unwrap();
+    let clip = set.clip(id);
+    // One turn of a 0.3 m wheel a loop, by default.
+    assert!((clip.distance - std::f32::consts::TAU * 0.3).abs() < 1e-5, "{}", clip.distance);
+    let rules = MotionRules::default();
+    let r = check_rolling(&set, "cart", id, &rules);
+    let c = &r.checks[0];
+    assert!(c.passed && c.value < ROLLING_CM_S, "{c:?}");
+    // The ground speed is the clip's own (the wheels' rims move at it, their contact points not).
+    assert!(c.detail.iter().any(|(k, v)| *k == "ground_speed_cm_s" && (*v - 100.0 * clip.speed()).abs() < 1e-3), "{c:?}");
+    let all = check_clip(&set, "cart", id, &rules, None);
+    for name in ["ground_penetration", "root_drift", "loop_seam"] {
+        let x = all.checks.iter().find(|c| c.check == name).unwrap_or_else(|| panic!("{name} ran: {all:?}"));
+        assert!(x.passed, "{x:?}");
+    }
+    // Two turns a loop, given as a distance.
+    let two = set_with(&format!(r#"{{ "name": "roll", "kind": "mechanism", "duration": 2.0, "distance": {}, "wheels": {WHEELS} }}"#, 2.0 * std::f32::consts::TAU * 0.3)).unwrap();
+    assert!(check_rolling(&two, "cart", two.id("roll").unwrap(), &rules).checks[0].passed);
+}
+
+/// A seeded fault: wheels said to be twice their size turn half as fast as the clip travels, so
+/// their contact points slide, and `rolling` says so.
+#[test]
+fn a_wheel_that_turns_too_slowly_slides_and_is_caught() {
+    let wrong = WHEELS.replace("0.3", "0.6");
+    let set = set_with(&format!(r#"{{ "name": "skid", "kind": "mechanism", "duration": 1.0, "wheels": {wrong} }}"#)).unwrap();
+    let id = set.id("skid").unwrap();
+    let c = check_rolling(&set, "cart", id, &MotionRules::default()).checks[0].clone();
+    // The clip travels 2π·0.6 m in 1 s; a 0.3 m wheel turned for 0.6 m slides at half of it.
+    let want = 100.0 * 0.5 * std::f32::consts::TAU * 0.6;
+    assert!(!c.passed && (c.value - want).abs() < 0.02 * want, "{c:?} against {want}");
+}
+
+/// Steering lock to lock: at each lock the inner wheel turns more, and the two front wheels'
+/// axles meet the rear axle's line at one point (`cot δo − cot δi = track / wheelbase`).
+#[test]
+fn steering_meets_at_one_centre_lock_to_lock() {
+    let set = set_with(r#"{ "name": "steer", "kind": "mechanism", "duration": 4.0, "steer": { "deg": 30, "centre": -1.0, "reference": 1.0, "knuckles": ["knuckle_1l", "knuckle_1r"] } }"#).unwrap();
+    let id = set.id("steer").unwrap();
+    let yaw = |bone: &str, t: f32| {
+        let mut pose = set.skeleton.rest_pose();
+        specula_anim::blend::sample(&set.skeleton, set.clip(id), set.track_bones(id), t, specula_anim::blend::Base::Rest, &mut pose);
+        euler_of(pose.local[set.skeleton.find(bone).unwrap()].r)[1].to_radians()
+    };
+    let cot = |x: f32| specula_core::dmath::cos(x) / specula_core::dmath::sin(x);
+    // t = 0: full right lock (the right wheel inner); t = 2: full left lock.
+    for (t, inner, outer, sign) in [(0.0, "knuckle_1r", "knuckle_1l", -1.0f32), (2.0, "knuckle_1l", "knuckle_1r", 1.0)] {
+        let (i, o) = (sign * yaw(inner, t), sign * yaw(outer, t));
+        assert!(i > 30f32.to_radians() && 30f32.to_radians() > o && o > 0.0, "t {t}: inner {i}, outer {o}");
+        assert!((cot(o) - cot(i) - 1.2 / 2.0).abs() < 2e-3, "t {t}: {} against {}", cot(o) - cot(i), 0.6);
+    }
+    // Straight ahead halfway between, and the wheels do not spin while it steers.
+    assert!(yaw("knuckle_1l", 1.0).abs() < 1e-3 && yaw("knuckle_1r", 3.0).abs() < 1e-3);
+    assert!(set.track_bones(id).iter().all(|&b| set.skeleton.names[b as usize].starts_with("knuckle")));
+}
+
+#[test]
+fn what_cannot_be_one_clip_is_refused() {
+    let code = |spec: &str| set_with(spec).map(|_| ()).unwrap_err();
+    // A loop whose wheels would not make whole turns.
+    let e = code(&format!(r#"{{ "name": "x", "kind": "mechanism", "duration": 1.0, "distance": 1.0, "wheels": {WHEELS} }}"#));
+    assert_eq!(e.code, AnimErrorCode::OutOfRange, "{e}");
+    assert!(e.path.ends_with("distance") && e.message.contains("whole turns"), "{e}");
+    // (Played once, any distance.)
+    assert!(set_with(&format!(r#"{{ "name": "x", "kind": "mechanism", "duration": 1.0, "loop": "once", "distance": 1.0, "wheels": {WHEELS} }}"#)).is_ok());
+    // Steering while travelling.
+    let e = code(&format!(r#"{{ "name": "x", "kind": "mechanism", "duration": 1.0, "wheels": {WHEELS}, "steer": {{ "deg": 20, "reference": 1.0, "centre": -1.0, "knuckles": ["knuckle_1l"] }} }}"#));
+    assert!(e.message.contains("either steers or travels"), "{e}");
+    // A lock past where the turn's centre reaches a wheel (tan 80° · 0.6 m > 2 m).
+    let e = code(r#"{ "name": "x", "kind": "mechanism", "duration": 1.0, "steer": { "deg": 80, "reference": 1.0, "centre": -1.0, "knuckles": ["knuckle_1l"] } }"#);
+    assert!(e.message.contains("smaller lock"), "{e}");
+    // A reference behind the centre, and a wheel with no radius.
+    assert!(code(r#"{ "name": "x", "kind": "mechanism", "duration": 1.0, "steer": { "deg": 20, "reference": -2.0, "knuckles": ["knuckle_1l"] } }"#).message.contains("ahead"));
+    assert_eq!(code(r#"{ "name": "x", "kind": "mechanism", "duration": 1.0, "wheels": [{"bone": "wheel_1l"}] }"#).code, AnimErrorCode::MissingField);
+}

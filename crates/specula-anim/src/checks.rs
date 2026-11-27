@@ -13,6 +13,7 @@
 //! | `pops` | at a transition: the largest per-frame joint jump beyond what the states moved on their own, scaled to a 1.8 m figure (a giant's hand may travel further in a frame than a person's) | cm/frame |
 //! | `root_drift` | root-motion travel per cycle against the clip's declared `distance` (in-place clips: the root leaving home) | cm |
 //! | `loop_seam` | the joint gap between a looping clip's last and first frame | mm |
+//! | `rolling` | for machines, by [`check_rolling`] (not run on every clip): each `wheel*` bone's point touching the ground, followed as a point of the wheel, against the ground the clip travels over; the fastest frame | cm/s |
 //!
 //! Subjects are clips (moving over the ground at their natural speed), graph states held with
 //! parameters (moving at their `match_speed` parameter), and transitions between two parameter
@@ -845,6 +846,70 @@ pub fn check_clip(set: &AnimSet, rig: &str, id: ClipId, rules: &MotionRules, mes
     loop_and_drift(&ctx, id, &s, &mut out);
     leap_apex(&ctx, clip, &s, 1.0 / clip.duration.max(1e-6) as f64, &mut out);
     skip_missing(&mut out, expect);
+    out
+}
+
+/// The fastest a wheel's contact point may move against the ground while it rolls (cm/s).
+pub const ROLLING_CM_S: f32 = 1.0;
+
+/// `rolling`: a machine's wheels roll without slipping (docs/design/EXEMPLARIA.md, stage M). For
+/// each bone named `wheel*`, standing on the ground at rest (its head, the wheel's centre, is its
+/// radius above it), the point of its rim touching the ground is followed as a point of the wheel
+/// while the clip travels at its natural speed: its speed against the ground at every frame at
+/// `sample_hz`, from the clip sampled a millisecond either side (a rolling wheel's contact point
+/// is at rest only at that instant, so a frame-to-frame difference would read the rim's arc).
+/// The worst wheel's fastest frame is the check, against [`ROLLING_CM_S`]. It is not one of
+/// [`CHECKS`] (those run on every clip): a machine's clips ask for it.
+pub fn check_rolling(set: &AnimSet, rig: &str, id: ClipId, rules: &MotionRules) -> Report {
+    let clip = set.clip(id);
+    let skel = &set.skeleton;
+    let mut out = Report::default();
+    let wheels: Vec<(usize, f32)> = skel.names.iter().enumerate().filter(|(_, n)| n.starts_with("wheel")).map(|(b, _)| (b, skel.heads[b][1])).collect();
+    if wheels.is_empty() {
+        out.skipped.push("rolling: no wheels (bones named wheel*)".into());
+        return out;
+    }
+    let v = if set.bound(id).root_t.is_some() { 0.0 } else { clip.speed() };
+    let n = frames_for(clip.duration, rules.sample_hz);
+    let dt = clip.duration / n as f32;
+    let eps = (0.25 * dt).min(1e-3);
+    let (mut pose, mut model) = (skel.rest_pose(), Vec::new());
+    let mut at = |t: f32, model: &mut Vec<Affine>| {
+        crate::blend::sample(skel, clip, set.track_bones(id), t, crate::blend::Base::Rest, &mut pose);
+        skel.model_space(&pose, model);
+    };
+    let (mut before, mut after) = (Vec::new(), Vec::new());
+    let (mut worst, mut when, mut bone) = (0.0f32, 0.0f32, wheels[0].0);
+    for k in 0..=n {
+        let t = (k as f32 * dt).min(clip.duration);
+        let (t0, t1) = ((t - eps).max(0.0), (t + eps).min(clip.duration));
+        at(t, &mut model);
+        at(t0, &mut before);
+        at(t1, &mut after);
+        for &(b, r) in &wheels {
+            let Some(inv) = crate::math::inverse(&model[b]) else { continue };
+            let contact = inv.apply_point(math3::sub(model[b].t, [0.0, r, 0.0]));
+            let p0 = math3::add(before[b].apply_point(contact), [0.0, 0.0, v * t0]);
+            let p1 = math3::add(after[b].apply_point(contact), [0.0, 0.0, v * t1]);
+            let speed = math3::length(math3::sub(p1, p0)) / (t1 - t0);
+            if speed > worst {
+                (worst, when, bone) = (speed, t, b);
+            }
+        }
+    }
+    let value = worst * 100.0;
+    out.checks.push(Check {
+        check: "rolling",
+        subject: format!("{rig}/{}", clip.name),
+        value,
+        limit: ROLLING_CM_S,
+        unit: "cm/s",
+        passed: value.is_finite() && value <= ROLLING_CM_S,
+        exempt: false,
+        at_s: Some(when),
+        bone: Some(skel.names[bone].clone()),
+        detail: vec![("ground_speed_cm_s", v * 100.0), ("wheels", wheels.len() as f32)],
+    });
     out
 }
 

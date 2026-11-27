@@ -18,6 +18,7 @@
 //! | `recoil` | a hit or kick: snaps to `pose` over `attack` s, then springs back (`frequency` Hz, `damping` ratio); made for additive layers | once |
 //! | `breathe` | breathing only: the last `spine` bone pitches `deg` and swells `scale`, `breaths` per loop, the head counters; made for additive layers | loop |
 //! | `chain` | secondary motion over another clip (`source`, earlier in the set): a bone `chain` (tail, shroud, cloth strip) simulated as a damped spring chain (`stiffness`, `damping`, `gravity`) driven by the source's motion and travel, then baked; loops seamlessly | the source's |
+//! | `mechanism` | rigid machines: `wheels` turn by `distance` over their `radius` (no slip), knuckles `steer` lock to lock by Ackermann's geometry (the inner wheel more) | loop |
 //!
 //! `"body": "auto"` fills `pelvis`, `spine`, `head`, `legs` and `arms` from the rig's bone names
 //! (`hips`/`pelvis`, `spine*`/`chest`, `head`, `thigh_X`/`shin_X`/`foot_X`, `upperarm_X`/`forearm_X`
@@ -49,7 +50,7 @@ use crate::set::AnimSet;
 use crate::skeleton::Skeleton;
 
 /// Generator kinds.
-pub const KINDS: &[&str] = &["gait", "idle", "hover", "swing", "leap", "collapse", "wobble", "keys", "pose", "recoil", "breathe", "chain"];
+pub const KINDS: &[&str] = &["gait", "idle", "hover", "swing", "leap", "collapse", "wobble", "keys", "pose", "recoil", "breathe", "chain", "mechanism"];
 /// Most keys a `keys` spec may list.
 pub const MAX_POSE_KEYS: usize = 256;
 /// Most bones a `chain` may simulate.
@@ -81,7 +82,8 @@ mod keyed;
 mod recoil;
 mod breathe;
 mod chain;
-use {gait::gait, hover::hover, swing::swing, leap::leap, collapse::collapse, keyed::keyed, recoil::recoil, breathe::breathe, chain::chain};
+mod mechanism;
+use {gait::gait, hover::hover, swing::swing, leap::leap, collapse::collapse, keyed::keyed, recoil::recoil, breathe::breathe, chain::chain, mechanism::mechanism};
 
 /// Generates the clip a spec describes, for `skel`. Errors carry paths under `path`. Kinds that
 /// build on other clips (`chain`) need [`generate_in`].
@@ -570,7 +572,7 @@ fn generate_inner(spec: &Json, skel: &Skeleton, set: Option<&AnimSet>) -> Result
     let rate = o.num("rate", (48.0 / duration).clamp(30.0, 120.0), 4.0, 120.0)?;
     let default_loop = match source {
         Some((set, id)) => set.clip(id).looping,
-        None if matches!(kind, "gait" | "idle" | "hover" | "wobble" | "pose" | "breathe") => LoopMode::Loop,
+        None if matches!(kind, "gait" | "idle" | "hover" | "wobble" | "pose" | "breathe" | "mechanism") => LoopMode::Loop,
         None => LoopMode::Once,
     };
     let looping = match o.str("loop")? {
@@ -603,6 +605,7 @@ fn generate_inner(spec: &Json, skel: &Skeleton, set: Option<&AnimSet>) -> Result
         "keys" | "pose" => keyed(&mut o, skel, &body, &times, duration, kind == "pose", looping)?,
         "recoil" => recoil(&mut o, skel, &body, &times, duration)?,
         "breathe" => breathe(&mut o, skel, &body, &times, duration)?,
+        "mechanism" => mechanism(&mut o, skel, &body, &times, duration, looping == LoopMode::Loop)?,
         "chain" => {
             let (set, id) = source.expect("chain has a source");
             chain(&mut o, set, id, &times, duration, looping)?
