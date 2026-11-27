@@ -237,7 +237,7 @@ pub fn expand(r: &Resolved, seed: Option<u64>, roles: &dyn Roles, from: &str) ->
     let mut top = vec![
         ("recipe", Json::from(1)),
         ("name", Json::from(name.as_str())),
-        ("category", Json::from("creature")),
+        ("category", Json::from(r.plan.category())),
         ("description", Json::from(description)),
     ];
     if let Some(x) = seed {

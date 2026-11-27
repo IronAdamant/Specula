@@ -250,7 +250,7 @@ fn a_new_projects_style_resolves_the_library_kinds_roles() {
     for e in library::ENTRIES {
         check_kind(e.text, &|_| None, &style, e.path).unwrap_or_else(|x| panic!("{}: {x}", e.path));
     }
-    for role in ["coat", "underside", "eye", "claw", "bark", "leaf", "hull", "panel", "glass"] {
+    for role in ["coat", "underside", "eye", "claw", "bark", "leaf", "hull", "panel", "glass", "tyre"] {
         assert!(style.role(role, Some("#808080")).is_ok(), "{role}");
     }
     for p in specula_exemplaria::plans::PLANS {

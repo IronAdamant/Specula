@@ -1,0 +1,395 @@
+//! The `wheeled` plan built by the modeller (EXEMPLARIA.md, "For the plans' lanes": the tests a
+//! plan owes): at every number's least and greatest, at each relation's edge, at random accepted
+//! kinds and seeds, and every library kind at its seeds; each body closed, of its parts' volume,
+//! with no two parts sharing a face, standing on its wheels, inside the bounds its parts say; the
+//! backstops never acting; one step past a least or a relation's edge refused by name.
+
+use crate::kind::Kind;
+use crate::plan::resolve;
+use crate::plans::wheeled::PLAN;
+use crate::tests_build::{mesh_volume, ByStyle};
+use crate::write::expand;
+use crate::{Plan, Resolved};
+use specula_core::Json;
+use specula_model::{build, BuildParams, Style};
+
+/// A style with the plan's roles as presets of their own names.
+const STYLE: &str = r##"{ "style": "probe", "materials": { "hull": { "color": "#8a3a2e" }, "panel": { "color": "#5a5e62" }, "glass": { "color": "#9cb4c4" }, "tyre": { "color": "#26262a" } } }"##;
+
+/// Two faces of two parts closer than this are one face (the written grid is 0.05 mm).
+const SAME: f64 = 2e-5;
+
+/// A part as the modeller builds it: its bounds, its flat faces on each axis, its volume.
+struct Solid {
+    name: String,
+    bounds: [[f64; 2]; 3],
+    flat: [bool; 3],
+    volume: f64,
+}
+
+/// Every part of a written recipe: a box (standing on its bottom face's centre, moved), or a
+/// cylinder laid along X by the plan's ops (turned about its axis, laid down, moved: its inner end
+/// at the move's x, its axis through the move's y and z), whose only flat faces are its ends.
+fn solids(recipe: &str) -> Vec<Solid> {
+    let j = Json::parse(recipe).unwrap();
+    let num = |v: &Json, i: usize| v.as_array().unwrap()[i].as_f64().unwrap();
+    j.get("parts")
+        .and_then(Json::as_array)
+        .unwrap()
+        .iter()
+        .map(|p| {
+            let name = p.get("name").and_then(Json::as_str).unwrap().to_string();
+            let shape = p.get("shape").unwrap();
+            let ops = p.get("ops").and_then(Json::as_array).unwrap();
+            let by = ops.last().unwrap().get("by").unwrap().clone();
+            let (x, y, z) = (num(&by, 0), num(&by, 1), num(&by, 2));
+            match shape.get("op").and_then(Json::as_str) {
+                Some("box") => {
+                    let size = shape.get("size").unwrap();
+                    let (sx, sy, sz) = (num(size, 0), num(size, 1), num(size, 2));
+                    Solid { name, bounds: [[x - sx / 2.0, x + sx / 2.0], [y, y + sy], [z - sz / 2.0, z + sz / 2.0]], flat: [true; 3], volume: sx * sy * sz }
+                }
+                Some("cylinder") => {
+                    assert_eq!(ops.len(), 3, "{name}: turned, laid down, moved");
+                    let r = shape.get("radius").and_then(Json::as_f64).unwrap();
+                    let h = shape.get("height").and_then(Json::as_f64).unwrap();
+                    let n = shape.get("sides").and_then(Json::as_f64).unwrap();
+                    let area = 0.5 * n * r * r * specula_core::dmath::sin_f64(std::f64::consts::TAU / n);
+                    Solid { name, bounds: [[x, x + h], [y - r, y + r], [z - r, z + r]], flat: [true, false, false], volume: area * h }
+                }
+                other => panic!("{name}: a {other:?}"),
+            }
+        })
+        .collect()
+}
+
+/// No two parts share a face: two parts either stand apart, or no flat face of one lies in the
+/// plane of a flat face of the other.
+fn no_shared_face(s: &[Solid]) -> Result<(), String> {
+    for (i, p) in s.iter().enumerate() {
+        for q in &s[i + 1..] {
+            let (a, b) = (&p.bounds, &q.bounds);
+            if (0..3).any(|k| a[k][1] < b[k][0] - SAME || b[k][1] < a[k][0] - SAME) {
+                continue;
+            }
+            for k in (0..3).filter(|&k| p.flat[k] && q.flat[k]) {
+                for fp in a[k] {
+                    for fq in b[k] {
+                        if (fp - fq).abs() <= SAME {
+                            return Err(format!("{} and {} share a face on axis {k} at {fp}", p.name, q.name));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// One specimen built and held to everything the plan promises.
+fn whole(r: &Resolved, seed: Option<u64>, style: &Style) -> Result<(), String> {
+    let x = expand(r, seed, &ByStyle(style), "t").map_err(|e| format!("{e}"))?;
+    let model = build(&x.recipe, &BuildParams { seed, ..BuildParams::new(style) }).map_err(|e| format!("{e}\n{}", x.recipe))?;
+    if model.open_edges != 0 {
+        return Err(format!("{} open edges\n{}", model.open_edges, x.recipe));
+    }
+    let parts = solids(&x.recipe);
+    no_shared_face(&parts).map_err(|m| format!("{m}\n{}", x.recipe))?;
+    if let Some(p) = parts.iter().find(|p| (0..3).any(|k| p.bounds[k][1] - p.bounds[k][0] <= SAME)) {
+        return Err(format!("{} has no volume", p.name));
+    }
+    let want: f64 = parts.iter().map(|p| p.volume).sum();
+    let mesh = mesh_volume(&model.lods[0]);
+    if !(mesh > 0.0 && (mesh - want).abs() <= 1e-4 * want) {
+        return Err(format!("mesh volume {mesh} against its parts' {want}\n{}", x.recipe));
+    }
+    // The model's bounds are its parts' (so the cylinders lie where the plan says: along X).
+    for k in 0..3 {
+        let lo = parts.iter().map(|p| p.bounds[k][0]).fold(f64::INFINITY, f64::min);
+        let hi = parts.iter().map(|p| p.bounds[k][1]).fold(f64::NEG_INFINITY, f64::max);
+        let (mlo, mhi) = (f64::from(model.bounds.min[k]), f64::from(model.bounds.max[k]));
+        let tol = 1e-3 + 1e-5 * hi.abs().max(lo.abs());
+        if (mlo - lo).abs() > tol || (mhi - hi).abs() > tol {
+            return Err(format!("axis {k}: built {mlo}..{mhi}, its parts {lo}..{hi}"));
+        }
+    }
+    if f64::from(model.bounds.min[1]).abs() > 1e-3 {
+        return Err(format!("it does not stand on the ground: {}", model.bounds.min[1]));
+    }
+    crate::tests::relations_hold(r, &x.specimen)?;
+    // Every wheel's centre its radius above the ground, left wheels on the left.
+    let s = &x.specimen;
+    let rig = model.rig.as_ref().ok_or("no rig")?;
+    let wheels: Vec<_> = rig.bones.iter().filter(|b| b.name.starts_with("wheel_")).collect();
+    let want_wheels = 2 * axle_count(s.option("axles"));
+    if wheels.len() != want_wheels {
+        return Err(format!("{} wheels, not {want_wheels}", wheels.len()));
+    }
+    for b in wheels {
+        let [hx, hy, _] = b.head.map(f64::from);
+        let left = b.name.ends_with('l');
+        if (hy - s.get("wheel_radius")).abs() > 1e-4 || (hx > 0.0) != left || (hx.abs() - s.get("track") / 2.0).abs() > 1e-4 {
+            return Err(format!("{} at ({hx}, {hy}) for a wheel of {} on a track of {}", b.name, s.get("wheel_radius"), s.get("track")));
+        }
+    }
+    Ok(())
+}
+
+/// A size with no spread: the numbers are where the test puts them.
+const FIXED: &str = r#", "size": {"length": {"mean": 4.3, "unit": "m", "own": "x"}}"#;
+
+fn kind_text(name: &str, rest: &str) -> String {
+    format!(r#"{{"kind": 1, "name": "{name}", "plan": "wheeled", "about": "x"{rest}}}"#)
+}
+
+fn resolved(text: &str) -> Result<Resolved, crate::error::Error> {
+    resolve(&Kind::parse(text).unwrap_or_else(|e| panic!("{text}: {e}")), None)
+}
+
+/// Every number set by `f`, with no traits varying.
+fn every(f: &dyn Fn(&crate::plan::NumberDef) -> f64) -> String {
+    let rows: Vec<String> = PLAN.numbers().iter().map(|n| format!(r#""{}": {{"mean": {}, "own": "x"}}"#, n.name, f(n))).collect();
+    format!(r#"{FIXED}, "numbers": {{{}}}, "vary": {{"width": {{"spread": 0.0, "own": "x"}}, "height": {{"spread": 0.0, "own": "x"}}, "wheels": {{"spread": 0.0, "own": "x"}}}}"#, rows.join(", "))
+}
+
+/// Every layout: axles, steering, top.
+fn layouts() -> Vec<String> {
+    let mut out = Vec::new();
+    for axles in ["two", "three", "four"] {
+        for steering in ["front", "none"] {
+            for top in ["cabin", "bed", "cab_bed", "none"] {
+                out.push(format!(r#", "axles": "{axles}", "steering": "{steering}", "top": "{top}""#));
+            }
+        }
+    }
+    out
+}
+
+/// The plan's ranges are where its geometry breaks: every number at its least, and at its most
+/// (the yielding numbers at theirs, the rest where every relation still holds), in every layout,
+/// whole; and one step under each least, refused by name.
+#[test]
+fn the_wheeled_plan_builds_whole_at_its_limits() {
+    let style = Style::parse(STYLE).unwrap();
+    let least = every(&|n| n.range[0]);
+    let most = every(&|n| n.range[1]);
+    for layout in layouts() {
+        for (name, numbers) in [("least", &least), ("most", &most)] {
+            let r = resolved(&kind_text(name, &format!("{numbers}{layout}"))).unwrap_or_else(|e| panic!("{name}{layout}: {e}"));
+            for seed in [None, Some(3)] {
+                whole(&r, seed, &style).unwrap_or_else(|m| panic!("{name}{layout} {seed:?}: {m}"));
+            }
+        }
+    }
+    let tiny = resolved(&kind_text("least", &least)).unwrap().draw(None);
+    assert!(PLAN.numbers().iter().all(|n| tiny.get(n.name) == n.range[0]), "{tiny:?}");
+    for n in PLAN.numbers() {
+        let text = kind_text("under", &format!(r#"{FIXED}, "numbers": {{"{}": {{"mean": {}, "own": "x"}}}}"#, n.name, n.range[0] - n.unit.step()));
+        // (A least one step above zero: a mean of zero is the parser's to refuse.)
+        let e = match Kind::parse(&text) {
+            Ok(k) => resolve(&k, None).unwrap_err(),
+            Err(e) => {
+                assert_eq!((e.code, e.path.clone()), ("out_of_range", format!("numbers.{}.mean", n.name)), "{e}");
+                continue;
+            }
+        };
+        assert_eq!((e.code, e.path.clone()), ("outside_plan", format!("numbers.{}.mean", n.name)), "{e}");
+    }
+}
+
+/// Each relation at its edge: its yielding number three steps inside it builds whole in every layout,
+/// and two steps outside it the kind is refused, naming the relation. (Where the plan's defaults
+/// would break another relation of the same yielding number first, a term is set apart.)
+#[test]
+fn the_wheeled_plan_builds_whole_at_its_relations_edges() {
+    let style = Style::parse(STYLE).unwrap();
+    let mean = |n: &str| PLAN.numbers().iter().find(|d| d.name == n).unwrap().share * PLAN.size().mean;
+    for rel in PLAN.relations() {
+        let mut set: Vec<(&str, f64)> = PLAN.numbers().iter().map(|n| (n.name, crate::draw::round(mean(n.name), n.unit))).collect();
+        let put = |set: &mut Vec<(&str, f64)>, n: &str, v: f64| set.iter_mut().find(|x| x.0 == n).unwrap().1 = v;
+        match rel.name {
+            // The deck's other relation is the stricter one at the defaults; the wheels smaller.
+            "frame_has_depth" => put(&mut set, "wheel_radius", 0.05),
+            "turns_outside_track" => {
+                put(&mut set, "wheel_radius", 0.2);
+                put(&mut set, "wheel_width", 0.1);
+            }
+            _ => {}
+        }
+        let get = |set: &Vec<(&str, f64)>, n: &str| set.iter().find(|x| x.0 == n).unwrap().1;
+        let (_, cy) = rel.terms.iter().find(|(n, _)| *n == rel.yields).unwrap();
+        let others: f64 = rel.terms.iter().filter(|(n, _)| *n != rel.yields).map(|(n, c)| c * get(&set, n)).sum();
+        let need = (rel.margin - others) / cy;
+        // (Steps of the sum: three inside, two outside, the yielding number rounded to its own.)
+        let step = 1e-4 / cy;
+        for (k, ok) in [(3.0, true), (-2.0, false)] {
+            let v = crate::draw::round(need + k * step, crate::plan::Unit::Metre);
+            put(&mut set, rel.yields, v);
+            let rows: Vec<String> = set.iter().map(|(n, v)| format!(r#""{n}": {{"mean": {v}, "own": "x"}}"#)).collect();
+            let numbers = format!(r#"{FIXED}, "numbers": {{{}}}, "vary": {{"width": {{"spread": 0.0, "own": "x"}}, "height": {{"spread": 0.0, "own": "x"}}, "wheels": {{"spread": 0.0, "own": "x"}}}}"#, rows.join(", "));
+            if ok {
+                for layout in layouts() {
+                    let r = resolved(&kind_text("edge", &format!("{numbers}{layout}"))).unwrap_or_else(|e| panic!("{} at {v}{layout}: {e}", rel.name));
+                    whole(&r, None, &style).unwrap_or_else(|m| panic!("{} at {v}{layout}: {m}", rel.name));
+                }
+            } else {
+                let e = resolved(&kind_text("past", &numbers)).unwrap_err();
+                assert_eq!((e.code, e.relation.as_ref().map(|b| b.relation.as_str())), ("outside_plan", Some(rel.name)), "{} at {v}: {e}", rel.name);
+            }
+        }
+    }
+}
+
+/// A random kind of the plan: sizes from a toy's to a large machine's, shares, exponents,
+/// spreads and ranges far from the defaults, random layouts; ratios and the lock by mean.
+fn random_kind(seed: u64) -> String {
+    let mut g = specula_core::rng::Rng::new(seed, 0x7768_6565_6c73);
+    let mut u = || (g.next_u64() >> 11) as f64 / (1u64 << 53) as f64;
+    let ln = specula_core::dmath::ln_f64;
+    let exp = specula_core::dmath::exp_f64;
+    let mut f = Vec::new();
+    let mut size_mean = PLAN.size().mean;
+    if u() < 0.8 {
+        size_mean = exp(ln(0.05) + u() * (ln(40.0) - ln(0.05)));
+        let mut row = vec![format!(r#""mean": {size_mean}"#)];
+        if u() < 0.8 {
+            row.push(format!(r#""sd": {}"#, size_mean * 0.12 * u()));
+        }
+        if u() < 0.3 {
+            row.push(format!(r#""range": [{}, {}]"#, size_mean * (1.0 - 0.3 * u()), size_mean * (1.0 + 0.3 * u())));
+        }
+        row.push(r#""unit": "m", "own": "x""#.into());
+        f.push(format!(r#""size": {{"length": {{{}}}}}"#, row.join(", ")));
+    }
+    let mut numbers = Vec::new();
+    for n in PLAN.numbers() {
+        if u() >= 0.6 {
+            continue;
+        }
+        let mut row = Vec::new();
+        if n.exponent == 0.0 {
+            let [lo, hi] = n.range;
+            row.push(format!(r#""mean": {}"#, lo + (hi - lo) * u()));
+        } else {
+            let share = n.share * exp((u() * 2.0 - 1.0) * ln(2.5));
+            row.push(if u() < 0.2 { format!(r#""mean": {}"#, share * size_mean) } else { format!(r#""share": {share}"#) });
+            if u() < 0.15 {
+                row.push(format!(r#""exponent": {}"#, 0.7 + 0.6 * u()));
+            }
+            if u() < 0.3 {
+                row.push(format!(r#""spread": {}"#, 0.15 * u() * u()));
+            }
+            if u() < 0.1 {
+                let at = share * size_mean;
+                row.push(format!(r#""range": [{}, {}]"#, at * (1.0 - 0.4 * u()), at * (1.0 + 0.4 * u())));
+            }
+        }
+        row.push(r#""own": "x""#.into());
+        numbers.push(format!(r#""{}": {{{}}}"#, n.name, row.join(", ")));
+    }
+    if !numbers.is_empty() {
+        f.push(format!(r#""numbers": {{{}}}"#, numbers.join(", ")));
+    }
+    let mut vary = Vec::new();
+    for t in ["width", "height", "wheels"] {
+        if u() < 0.6 {
+            vary.push(format!(r#""{t}": {{"spread": {}, "own": "x"}}"#, 0.12 * u() * u()));
+        }
+    }
+    if !vary.is_empty() {
+        f.push(format!(r#""vary": {{{}}}"#, vary.join(", ")));
+    }
+    let pick = |x: f64, of: &[&str]| of[((x * of.len() as f64) as usize).min(of.len() - 1)].to_string();
+    f.push(format!(r#""axles": "{}", "steering": "{}", "top": "{}""#, pick(u(), &["two", "three", "four"]), pick(u(), &["front", "none"]), pick(u(), &["cabin", "bed", "cab_bed", "none"])));
+    kind_text("random", &format!(", {}", f.join(", ")))
+}
+
+/// The random kinds the parser and the reach accept, from `seed` on, until `n` are found.
+fn accepted(n: usize, seed: u64) -> (Vec<Resolved>, u64) {
+    let (mut out, mut tried) = (Vec::new(), 0u64);
+    while out.len() < n {
+        assert!(tried < 200 * n as u64, "{} of {tried} random kinds accepted", out.len());
+        let text = random_kind(seed + tried);
+        tried += 1;
+        if let Ok(r) = resolved(&text) {
+            out.push(r);
+        }
+    }
+    (out, tried)
+}
+
+/// Random accepted kinds at random seeds: every draw inside the reach the catalogue prints and
+/// every relation held, with **no backstop acting** (100,000 draws); and 1,200 of them built by
+/// the modeller, each whole.
+#[test]
+fn random_accepted_wheeled_kinds_draw_inside_their_reach_and_build_whole() {
+    let style = Style::parse(STYLE).unwrap();
+    let (kinds, tried) = accepted(1_000, 1);
+    assert!(kinds.len() * 50 > tried as usize, "{} of {tried} accepted: the random kinds test little", kinds.len());
+    let mut g = specula_core::rng::Rng::new(5, 0);
+    let before = crate::draw::backstops::counts();
+    let mut sizes = (f64::INFINITY, 0.0f64);
+    for (i, r) in kinds.iter().enumerate() {
+        let reach = r.reach().unwrap();
+        for _ in 0..100 {
+            let s = r.draw(Some(g.next_u64() >> 11));
+            crate::tests::relations_hold(r, &s).unwrap_or_else(|m| panic!("kind {i}: {m}"));
+            for (v, b) in std::iter::once(&s.size).chain(&s.numbers).zip(&reach) {
+                assert_eq!(v.name, b.name);
+                let (lo, hi) = b.printed();
+                assert!(v.value >= lo && v.value <= hi, "kind {i}: {} {} outside its printed reach {lo}..{hi}", v.name, v.value);
+            }
+        }
+        if i < 400 {
+            for _ in 0..3 {
+                let seed = g.next_u64() >> 11;
+                whole(r, Some(seed), &style).unwrap_or_else(|m| panic!("kind {i} seed {seed}: {m}\n{}", r.kind.to_json()));
+            }
+        }
+        let l = r.draw(None).size.value;
+        sizes = (sizes.0.min(l), sizes.1.max(l));
+    }
+    let after = crate::draw::backstops::counts();
+    assert_eq!((after.0 - before.0, after.1 - before.1), (0, 0), "the backstops acted (held, kept)");
+    assert!(sizes.0 < 0.2 && sizes.1 > 20.0, "the kinds span sizes {sizes:?}");
+}
+
+/// The library's kinds of this plan: each accepted within the reach's ceiling of work (the
+/// figure is printed), and whole at its mean and 32 seeds with no backstop acting; each kind's
+/// specimens differ in what the brief asks (proportions, wheel size, body height).
+#[test]
+fn the_library_wheeled_kinds_build_whole_and_vary() {
+    let style = Style::parse(STYLE).unwrap();
+    let before = crate::draw::backstops::counts();
+    for e in crate::library::ENTRIES.iter().filter(|e| e.path.starts_with("wheeled/")) {
+        let r = e.resolved().unwrap();
+        let (_, work) = r.reach_within(crate::draw::MAX_REACH_WORK).unwrap();
+        println!("{}: the reach took {work} evaluations of {}", e.name(), crate::draw::MAX_REACH_WORK);
+        whole(&r, None, &style).unwrap_or_else(|m| panic!("{} at its mean: {m}", e.name()));
+        let mut seen = (Vec::new(), Vec::new(), Vec::new());
+        for seed in (0..32u64).map(|k| k * 7_919 + 1) {
+            whole(&r, Some(seed), &style).unwrap_or_else(|m| panic!("{} seed {seed}: {m}", e.name()));
+            let s = r.draw(Some(seed));
+            seen.0.push(s.get("wheelbase") / s.get("track"));
+            seen.1.push(s.get("wheel_radius"));
+            seen.2.push(s.get("deck_height") + s.get("hull_depth"));
+        }
+        let spread = |v: &[f64]| {
+            let (lo, hi) = (v.iter().copied().fold(f64::INFINITY, f64::min), v.iter().copied().fold(0.0, f64::max));
+            (hi - lo) / lo
+        };
+        let (p, w, h) = (spread(&seen.0), spread(&seen.1), spread(&seen.2));
+        println!("{}: over 32 seeds wheelbase/track varies {p:.3}, wheel radius {w:.3}, hull top {h:.3}", e.name());
+        assert!(p > 0.05 && w > 0.05 && h > 0.05, "{}: specimens alike ({p}, {w}, {h})", e.name());
+    }
+    assert_eq!(crate::draw::backstops::counts(), before, "no backstop acted");
+}
+
+/// The axles an option's word names.
+pub(crate) fn axle_count(word: &str) -> usize {
+    match word {
+        "three" => 3,
+        "four" => 4,
+        _ => 2,
+    }
+}
