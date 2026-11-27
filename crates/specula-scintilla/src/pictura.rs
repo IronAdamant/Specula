@@ -153,8 +153,11 @@ pub struct Scene<'a> {
     pub exposure: f32,
     /// An asset texture's pixels by its path, as the engine would load them (`None`, or `None`
     /// for a path: not known).
-    pub asset: Option<&'a dyn Fn(&str) -> Option<textures::Image>>,
+    pub asset: Option<AssetPixels<'a>>,
 }
+
+/// An asset texture's pixels by its path ([`Scene::asset`]).
+pub type AssetPixels<'a> = &'a dyn Fn(&str) -> Option<textures::Image>;
 
 impl Default for Scene<'_> {
     fn default() -> Self {
@@ -176,7 +179,7 @@ impl Measured {
         let (what, n, area) = if self.red_area > self.area { ("red flashes", self.red_flashes, self.red_area) } else { ("flashes", self.flashes, self.area) };
         format!(
             "one instance drawn still at 3 m at exposure {} and scored as the flash watch scores the screen makes {n} {what} a second over {:.1}% of the view (the limit is 3 over {:.1}%), {:.2} s after it starts ({}, over {})",
-            (f64::from(self.exposure) * 1000.0).round() / 1000.0,
+            dmath::round_f64(f64::from(self.exposure) * 1000.0) / 1000.0,
             area * 100.0,
             vigil::AREA * 100.0,
             self.at_s,

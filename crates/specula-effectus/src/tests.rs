@@ -707,13 +707,23 @@ fn every_entry_passes_the_measured_check_at_its_defaults() {
     }
 }
 
+/// Every corner of every entry's arguments through the measured check; it fails naming every
+/// corner refused (photosensitive, or unverifiable past `pictura::MAX_WORK`), not the first.
 #[test]
 #[ignore = "minutes: every entry's corners through the measured flash check"]
 fn every_entry_passes_the_measured_check_at_every_corner() {
+    let mut refused = Vec::new();
+    let mut n = 0;
     for e in entries() {
         for a in corners(e) {
+            n += 1;
             let c = compose(&found(e), &a, None).unwrap();
-            c.effect.check_measured().unwrap_or_else(|err| panic!("{} {}: {err}", e.name, a.given_json()));
+            if let Err(err) = c.effect.check_measured() {
+                refused.push(format!("{} {} [{}]: {}", e.name, a.given_json(), err.code, err.to_string().chars().take(140).collect::<String>()));
+            }
         }
     }
+    assert!(refused.is_empty(), "{} of {n} corners refused:
+{}", refused.len(), refused.join("
+"));
 }

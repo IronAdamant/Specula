@@ -894,7 +894,7 @@ mod tests {
     fn a_frames_particles_are_the_same_whatever_the_workers_speed() {
         let dir = std::env::temp_dir().join(format!("specula-effectus-late-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
-        let run = |late: bool| -> Option<Vec<([f32; 3], f32, [f32; 4])>> {
+        let run = |late: bool| -> Option<Vec<Drawn>> {
             let mut e = crate::workers::charge_tests::engine_at(&dir)?;
             let mut s = SpawnSpec::new(Shape::Group);
             s.name = Some("comet".into());
@@ -927,6 +927,9 @@ mod tests {
         assert_eq!(early, late, "the same particles whether its composition came back before the ticks or after them");
     }
 
+    /// A drawn particle's position, size and colour.
+    type Drawn = ([f32; 3], f32, [f32; 4]);
+
     /// Two engines given the same world and the same time draw the same wind-blown smoke, one of
     /// which drew frames while the wind changed and one of which drew none (review 2 of the
     /// particle lane, finding 7: the wind's change was recorded at the first frame that saw it).
@@ -934,7 +937,7 @@ mod tests {
     fn wind_blown_particles_are_the_same_whatever_frames_were_drawn() {
         let dir = std::env::temp_dir().join(format!("specula-effectus-wind-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
-        let run = |drew: bool| -> Option<Vec<([f32; 3], f32, [f32; 4])>> {
+        let run = |drew: bool| -> Option<Vec<Drawn>> {
             let mut e = crate::workers::charge_tests::engine_at(&dir)?;
             e.clock.set_paused(true);
             let w = || crate::journal::Writer::new("ann", Some("ann"));

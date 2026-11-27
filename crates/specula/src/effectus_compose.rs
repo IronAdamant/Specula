@@ -478,8 +478,8 @@ pub(crate) fn on_caller(command: &mut crate::tools::Command, published: &Publish
             let params = Params { seed: 0, ..*s.params };
             if let Some(over) = fxcheck::check(&effect, &params, &Limits::default(), None).into_iter().find(|c| c.check == "overdraw" && !c.ok) {
                 note.set("check", Json::from("overdraw"));
-                note.set("fill_screens", Json::from((f64::from(over.value) * 100.0).round() / 100.0));
-                note.set("limit", Json::from((f64::from(over.limit) * 100.0).round() / 100.0));
+                note.set("fill_screens", Json::from((over.value * 100.0).round() / 100.0));
+                note.set("limit", Json::from((over.limit * 100.0).round() / 100.0));
                 note.set(
                     "note",
                     Json::from(format!(

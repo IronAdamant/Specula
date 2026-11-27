@@ -1235,8 +1235,12 @@ enum Done {
     /// Its mip levels made there too (an image of 2048 x 2048 takes a while).
     Png(String, bool, Option<SystemTime>, Result<Mipped, String>),
     /// The image's size, whether it is colour (sRGB), and its mip levels (made there too).
-    Builtin(&'static str, Option<Result<(u32, u32, bool, Vec<Vec<u8>>), String>>),
+    Builtin(&'static str, Option<Result<BuiltinImage, String>>),
 }
+
+/// A built-in texture made on the loader thread: its size, whether it is colour (sRGB), and its
+/// mip levels.
+type BuiltinImage = (u32, u32, bool, Vec<Vec<u8>>);
 /// The loader thread's job and result channels.
 type Loader = (Sender<Job>, Receiver<Loaded>);
 
