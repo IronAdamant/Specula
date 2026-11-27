@@ -392,12 +392,17 @@ pub(crate) fn on_caller(command: &mut crate::tools::Command, published: &Publish
     let Some((fx, world)) = published.get() else { return Ok(None) };
     let mut specs: Vec<Spec> = Vec::new();
     let mut batch = false;
+    let entity_check = matches!(command, Command::Vfx(VfxCall::Check { subject: crate::vfx_tools::Subject::Entity(_), .. }));
     match command {
         Command::Vfx(VfxCall::Preview { subject, params, measured, .. } | VfxCall::Check { subject, params, measured, .. }) => {
             // A subject is composed and measured here; its other faults are the engine's to say.
             if let Some((name, effect)) = subject_effect(subject, &fx, &world) {
                 let p = params.unwrap_or_default();
                 *measured = Some(flash_json(caller_flash(&name, &effect, &p, &seen, &mut work_left)));
+            } else if entity_check {
+                // An entity's component is the engine's to read: measured on this thread after
+                // its answer (`vfx_tools::finish_entity_check`).
+                *measured = Some(crate::vfx_tools::entity_marker());
             }
             return Ok(None);
         }

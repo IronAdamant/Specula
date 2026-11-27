@@ -73,6 +73,69 @@ fn not_measured() -> Json {
     ])
 }
 
+/// What [`crate::effectus_compose::on_caller`] puts in `vfx_check {entity}`'s call from an
+/// agent's connection: the entity's component is measured on that thread after the engine's
+/// answer (which carries what it plays under [`MEASURE_ON_CALLER`]).
+pub(crate) fn entity_marker() -> Json {
+    Json::obj([("measure_entity_on_caller", Json::from(true))])
+}
+
+fn is_entity_marker(j: &Json) -> bool {
+    j.get("measure_entity_on_caller").and_then(Json::as_bool) == Some(true)
+}
+
+/// The key of `vfx_check {entity}`'s answer from the engine to the agent's connection thread:
+/// the entity's effect, params and name, measured there and then taken out of the answer.
+pub(crate) const MEASURE_ON_CALLER: &str = "_measure_on_caller";
+
+/// `flash_measured` of an agent's check that was not measured: `ok` false, code `unmeasured`.
+fn unmeasured_json(mut m: Json) -> Json {
+    let why = m.get("why").and_then(Json::as_str).unwrap_or("the measured flash check did not run").to_owned();
+    m.set("ok", Json::from(false));
+    m.set("code", Json::from("unmeasured"));
+    m.set("measured", Json::from(false));
+    m.set("why", Json::from(why));
+    m
+}
+
+/// `vfx_check {entity}` finished on the agent's connection thread: the entity's component, as
+/// the engine's answer says it plays, measured as any other subject is; the answer's
+/// `flash_measured`, `ok` and `errors` say what it found (`ok` false, `unmeasured`, where it
+/// could not be measured, with why). An answer without [`MEASURE_ON_CALLER`] is left as it is.
+pub(crate) fn finish_entity_check(out: ToolOutput, published: &crate::effectus::Published) -> ToolOutput {
+    if out.is_error {
+        return out;
+    }
+    let Some(mut j) = out.content.iter().find_map(|c| match c {
+        specula_protocol::Content::Text(t) => Json::parse(t).ok(),
+        specula_protocol::Content::Image { .. } => None,
+    }) else {
+        return out;
+    };
+    let Some(m) = j.get(MEASURE_ON_CALLER).cloned() else { return out };
+    if let Json::Obj(fields) = &mut j {
+        fields.retain(|(k, _)| k != MEASURE_ON_CALLER);
+    }
+    let name = m.get("name").and_then(Json::as_str).unwrap_or("(entity)").to_owned();
+    let effect = m.get("effect").map(Effect::parse_unchecked);
+    let params = m.get("params").map(|p| Params::parse(p, &specula_scintilla::error::Path::root("params")));
+    let flash = match (effect, params) {
+        (Some(Ok(e)), Some(Ok(p))) => {
+            let mut work = crate::effectus_compose::CALLER_MEASURE_WORK;
+            crate::effectus_compose::flash_json(crate::effectus_compose::caller_flash(&name, &e, &p, &published.seen(), &mut work))
+        }
+        _ => Json::obj([("ok", Json::Null), ("measured", Json::from(false)), ("why", Json::from("the entity's effect could not be read back on the caller's thread"))]),
+    };
+    let flash = if flash.get("ok").and_then(Json::as_bool).is_none() { unmeasured_json(flash) } else { flash };
+    let refused = flash.get("ok").and_then(Json::as_bool) == Some(false);
+    let ok = j.get("ok").and_then(Json::as_bool) == Some(true) && !refused;
+    let errors = j.get("errors").and_then(Json::as_u64).unwrap_or(0) + u64::from(refused);
+    j.set("ok", Json::from(ok));
+    j.set("errors", Json::from(errors));
+    j.set("flash_measured", flash);
+    ToolOutput::text(j.to_string())
+}
+
 /// An answer with [`crate::effectus_compose::on_caller`]'s note added as `effect_note` (an answer that is not a JSON
 /// object is left as it is).
 pub(crate) fn with_effect_note(out: ToolOutput, note: Json) -> ToolOutput {
@@ -682,14 +745,26 @@ impl Engine {
             Subject::Name(n, a) => crate::effectus_compose::stored(n, crate::effectus::split(a.as_ref()).composed.as_ref(), &self.vfx.library.effects()).and_then(Result::ok).and_then(|(_, c)| crate::effectus::Effects::gore_lines(&c)),
             _ => None,
         };
+        let entity = matches!(subject, Subject::Entity(_));
         let (effect, params, name) = match self.subject(subject, params) {
             Ok(s) => s,
             Err(e) => return e,
         };
-        // The measured flash check was made on the agent's own connection thread before the call
-        // came here (never on the engine thread); an entity's subject, or a call from elsewhere,
-        // was not measured, and the answer says so.
-        let measured = measured.unwrap_or_else(not_measured);
+        // The measured flash check is made on the agent's own connection thread, never here: a
+        // subject it can see before the call comes was measured then; an entity's component (the
+        // world is the engine's to read) is measured there after this answer, from what it plays
+        // (`MEASURE_ON_CALLER`); a call from elsewhere (a playtest's step, the editor) is not
+        // measured, and says so (`measured: false`), its `ok` the analytic checks'. An agent's
+        // check that was not measured is not `ok` (`unmeasured`).
+        let on_caller = entity && measured.as_ref().is_some_and(is_entity_marker);
+        let agents = measured.is_some();
+        let measured = match measured {
+            _ if on_caller => Json::obj([("ok", Json::Null), ("measured", Json::from(false)), ("why", Json::from("measured on the caller's thread after the engine's answer"))]),
+            Some(m) => m,
+            None => not_measured(),
+        };
+        let unmeasured = agents && !on_caller && measured.get("ok").and_then(Json::as_bool).is_none();
+        let measured = if unmeasured { unmeasured_json(measured) } else { measured };
         let refused = measured.get("ok").and_then(Json::as_bool) == Some(false);
         let checks = check::check(&effect, &params, &self.check_limits(), (!palette.is_empty()).then_some(palette));
         let errors = checks.iter().filter(|c| !c.ok && c.severity == "error").count();
@@ -710,6 +785,9 @@ impl Engine {
         let mut out = out;
         for (k, v) in gore.into_iter().flatten() {
             out.set(k, v);
+        }
+        if on_caller {
+            out.set(MEASURE_ON_CALLER, Json::obj([("name", Json::from(name.as_str())), ("effect", effect.to_json()), ("params", params.to_json())]));
         }
         ToolOutput::text(out.to_string())
     }
@@ -1206,4 +1284,68 @@ pub fn paint(vfx: &crate::vfx::Vfx, world: &World, p: &mut Painter) -> Json {
         ("decals", Json::from(decal_boxes)),
         ("legend", Json::obj([("effect", Json::from("#ff9e33")), ("decal", Json::from("#b880ff"))])),
     ])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::world::EntityKey;
+
+    /// `vfx_check {entity}` from an agent's connection (the path `ToolHandler::call` takes:
+    /// `on_caller`, the engine's answer, `finish_entity_check`) measures the entity's own effect
+    /// with its arguments and params on the caller's thread, as any other subject: a fire whose
+    /// params flash is refused by the measured check, a fire at its defaults passes it; what
+    /// cannot be measured is `ok: false`, `unmeasured`, with why; a call from elsewhere (a
+    /// playtest's step, the editor) stays analytic and says `measured: false`.
+    #[test]
+    fn an_agents_check_of_an_entity_is_measured_and_never_ok_unmeasured() {
+        let Some(mut e) = crate::workers::charge_tests::engine() else { return };
+        for (name, params) in [("loud", r#", "params": {"size": 5.5, "intensity": 6}"#), ("calm", "")] {
+            let spec = crate::tools::parse_spawn(&Json::parse(&format!(r#"{{"name": "{name}", "vfx": {{"effect": "fire"{params}}}}}"#)).unwrap()).unwrap();
+            let w = crate::journal::Writer { name: "t", session: None, via: None };
+            e.world.commit(&mut e.swarm, 0, w, crate::journal::Kind::Spawn, crate::write_policy::Rule::World, |wd| wd.spawn(spec, "t").map(|_| ())).unwrap();
+        }
+        e.vfx.library.refresh(&e.world, 0);
+        e.vfx.library.compose_wanted_now();
+        e.vfx.library.refresh(&e.world, 0);
+        let published = Arc::clone(&e.vfx.library.published);
+        let check = |e: &mut Engine, name: &str, agent: bool| -> Json {
+            let mut cmd = crate::tools::Command::Vfx(VfxCall::Check { subject: Subject::Entity(EntityKey::Name(name.into())), params: None, palette: Vec::new(), measured: None });
+            if agent {
+                assert!(crate::effectus_compose::on_caller(&mut cmd, &published).unwrap().is_none());
+            }
+            let crate::tools::Command::Vfx(call) = cmd else { unreachable!() };
+            let w = crate::journal::Writer { name: "t", session: None, via: None };
+            let mut out = e.vfx_call(call, w, 0);
+            if agent {
+                out = finish_entity_check(out, &published);
+            }
+            let text = out.content.iter().find_map(|c| match c {
+                specula_protocol::Content::Text(t) => Some(t.clone()),
+                specula_protocol::Content::Image { .. } => None,
+            });
+            Json::parse(&text.unwrap()).unwrap()
+        };
+        let loud = check(&mut e, "loud", true);
+        let m = loud.get("flash_measured").unwrap();
+        assert_eq!(loud.get("ok").and_then(Json::as_bool), Some(false), "{loud}");
+        assert!(m.get("code").and_then(Json::as_str) == Some("photosensitive") && m.get("measured").and_then(Json::as_str).is_some_and(|s| s.contains("one instance")), "measured: {m}");
+        assert!(loud.get(MEASURE_ON_CALLER).is_none(), "the hand-over is taken out: {loud}");
+        let calm = check(&mut e, "calm", true);
+        assert_eq!(calm.get("ok").and_then(Json::as_bool), Some(true), "{calm}");
+        assert_eq!(calm.get("flash_measured").and_then(|m| m.get("ok")).and_then(Json::as_bool), Some(true), "{calm}");
+        // A playtest's step or the editor: analytic, and says so.
+        let step = check(&mut e, "loud", false);
+        let m = step.get("flash_measured").unwrap();
+        assert!(m.get("measured").and_then(Json::as_bool) == Some(false) && m.get("why").is_some() && step.get(MEASURE_ON_CALLER).is_none(), "{step}");
+        // What cannot be measured is not ok.
+        let broken = ToolOutput::text(Json::obj([("ok", Json::from(true)), ("errors", Json::from(0)), (MEASURE_ON_CALLER, Json::obj([("name", Json::from("x")), ("effect", Json::from(5))]))]).to_string());
+        let j = Json::parse(&match &finish_entity_check(broken, &published).content[0] {
+            specula_protocol::Content::Text(t) => t.clone(),
+            specula_protocol::Content::Image { .. } => unreachable!(),
+        })
+        .unwrap();
+        let m = j.get("flash_measured").unwrap();
+        assert!(j.get("ok").and_then(Json::as_bool) == Some(false) && m.get("code").and_then(Json::as_str) == Some("unmeasured") && m.get("why").is_some(), "{j}");
+    }
 }

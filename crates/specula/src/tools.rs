@@ -943,7 +943,11 @@ impl Tools {
                 return ToolOutput::error(e.to_json().to_pretty());
             }
         };
+        let entity_check = matches!(&command, Command::Vfx(crate::vfx_tools::VfxCall::Check { subject: crate::vfx_tools::Subject::Entity(_), .. }));
         let mut out = self.send(session, command);
+        if entity_check {
+            out = crate::vfx_tools::finish_entity_check(out, &self.effects);
+        }
         if out.is_error {
             self.evidence_refused(session, made);
         } else if let Some(note) = effect_note {
