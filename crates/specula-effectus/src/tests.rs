@@ -74,10 +74,29 @@ fn coloured(e: &'static Entry, base: &Args, hex: &str) -> Args {
     a
 }
 
+/// The composer changed the entry to keep it under three flashes a second (faded, dimmed, greyed
+/// or left a part out): an entry keeps the rule by its own formula, so this is a fault of it.
+fn repaired(c: &crate::Composite) -> bool {
+    c.notes.iter().any(|n| n.contains("to stay within 3 flashes a second"))
+}
+
+/// A saturated red the caller gave flashes and is drawn as given ([`crate::RED_GIVEN`]).
+fn red_given(c: &crate::Composite) -> bool {
+    c.notes.iter().any(|n| n.starts_with(crate::RED_GIVEN))
+}
+
 /// Composes and holds everything the design guarantees of one composition.
 fn holds(e: &'static Entry, a: &Args, what: &str) -> Cost {
     let f = found(e);
     let c = compose(&f, a, None).unwrap_or_else(|err| panic!("{} {what} {}: {err}", e.name, a.given_json()));
+    assert!(!repaired(&c), "{} {what} {}: the entry was repaired against flashing: {:?}", e.name, a.given_json(), c.notes);
+    if red_given(&c) {
+        // A saturated red the caller gave, drawn as given: the check refuses it with its figure.
+        let cost = Cost::of(&c);
+        let flash = crate::compose::checks(&c, &cost, true).into_iter().find(|x| x.check == "flash_rate").unwrap();
+        assert!(!flash.ok && flash.value > 3.0, "{} {what} {}: said to flash, measured {}", e.name, a.given_json(), flash.value);
+        return cost;
+    }
     let back = specula_scintilla::Effect::parse(&c.effect.to_json()).unwrap_or_else(|err| panic!("{} {what}: round trip {err}", e.name));
     assert_eq!(back, c.effect, "{} {what}: the effect reads back the same", e.name);
     let cost = Cost::of(&c);
@@ -310,24 +329,48 @@ fn the_live_count_never_passes_the_predicted_peak() {
 #[test]
 fn the_table_at_its_defaults_is_held_by_a_golden_hash() {
     let mut h = specula_core::hash::StableHasher::with_seed(0xEFFE_C705);
-    for e in entries() {
-        let c = compose(&found(e), &Args::defaults(&found(e)), None).unwrap();
-        h.write_str(e.name);
+    let put = |h: &mut specula_core::hash::StableHasher, word: &str, c: &crate::Composite| {
+        h.write_str(word);
         h.write_str(&c.effect.to_json().to_string());
         h.write_str(&c.decal.as_ref().map_or(String::new(), |d| d.to_json().to_string()));
+        h.write_str(&format!("{:?}", c.decal_variants));
         h.write_str(&c.sound.as_ref().map_or(String::new(), |s| match &s.part {
             SoundPart::Recipe(r) => r.to_string(),
             SoundPart::Named(n) => n.clone(),
         }));
         h.write_f32(c.shake.unwrap_or(-1.0));
+        h.write_str(&c.notes.join("\n"));
+    };
+    // Every entry and every alias at its defaults, with blood on (gore unset leaves it out).
+    let on = with_gore(crate::Gore::On);
+    for w in entries().iter().map(|e| e.name).chain(aliases().iter().map(|a| a.name)) {
+        let f = find(w).unwrap();
+        put(&mut h, w, &compose(&f, &Args::defaults(&f), None).unwrap());
+        put(&mut h, w, &compose(&f, &Args::defaults(&f), Some(&on)).unwrap());
+    }
+    // Every eleventh corner of every entry (the numbers' extremes, plane on and off).
+    for e in entries() {
+        for a in corners(e).iter().step_by(11) {
+            put(&mut h, e.name, &compose(&found(e), a, Some(&on)).unwrap());
+        }
+    }
+    // Every texture the entries draw with, by its pixels.
+    for n in specula_scintilla::textures::PARTICLE_NAMES.iter().chain(specula_scintilla::textures::DECAL_NAMES) {
+        let img = specula_scintilla::textures::builtin(n).unwrap();
+        h.write_str(n);
+        h.write_u32(img.width);
+        h.write_u32(img.height);
+        h.write_bytes(&img.pixels);
     }
     let got = h.finish();
     assert_eq!(got, GOLDEN, "the table's composition changed: {got:#018x}");
 }
 
-// Re-pinned at the merge of the engine lane's gore setting: with no palette the project's gore is
-// unset, so blood_hit at its defaults composes without its blood (its flash, dust and grit only).
-const GOLDEN: u64 = 0x6210_622c_b74a_4bd8;
+// Re-pinned in the fourth round of the look (2026-11-27): the hash now covers every alias, every
+// eleventh corner, the textures' pixels, the decal atlases and the notes; it holds the third
+// round's new looks (billowed smoke, sheets for large fires, burn and splatter drawn anew, the one
+// light law of fire and of the blast) and the rule that a colour given is never moved.
+const GOLDEN: u64 = 0x3372_f6f4_4db2_e44b;
 
 #[test]
 fn words_are_found_and_typos_answered_with_the_nearest() {
@@ -533,4 +576,287 @@ fn a_project_effect_files_blood_follows_the_gore_setting() {
         assert_eq!(Palette::from_style(&s).gore, g, "{v}");
     }
     assert_eq!(Palette::from_style(&Json::parse("{}").unwrap()).gore, crate::Gore::Unset, "unset in a new project");
+}
+
+/// Every word an agent can name: the entries and their aliases.
+fn words() -> Vec<&'static str> {
+    entries().iter().map(|e| e.name).chain(aliases().iter().map(|a| a.name)).collect()
+}
+
+/// Colours a caller may give that are hardest on the flash rule: white, saturated and dark reds,
+/// black, pure green and blue.
+const HARSH: [&str; 7] = ["#ffffff", "#ff0000", "#000000", "#ff2000", "#800000", "#00ff00", "#0000ff"];
+
+/// One argument set drawn inside a word's box: each number at its minimum, its maximum or between
+/// (a quarter each end), every flag drawn, and three colours in ten from [`HARSH`]; an alias keeps
+/// the numbers it sets.
+fn drawn(f: &Found, rng: &mut Rng) -> Args {
+    let mut a = Args::defaults(f);
+    for arg in args_of(f.entry) {
+        if f.alias.is_some_and(|al| al.sets.iter().any(|(k, _)| *k == arg.name)) {
+            continue;
+        }
+        let v = match arg.unit {
+            Unit::Bool => Json::from(rng.chance(0.5)),
+            Unit::Colour => {
+                if rng.chance(0.7) {
+                    continue;
+                }
+                Json::from(HARSH[(rng.f32() * 6.999) as usize])
+            }
+            _ => {
+                if arg.default == Default::None && rng.chance(0.5) {
+                    continue;
+                }
+                let u = match (rng.f32() * 4.0) as u32 {
+                    0 => 0.0,
+                    1 => 1.0,
+                    _ => f64::from(rng.f32()),
+                };
+                let x = arg.min + (arg.max - arg.min) * u;
+                Json::from(if arg.integer { specula_core::dmath::round_f64(x) } else { x })
+            }
+        };
+        a.set(f, arg.name, &v).unwrap();
+    }
+    a
+}
+
+/// `n` drawn sets a word, seeded: no entry is repaired against flashing, and each composition
+/// keeps the rule or, with a saturated red the caller gave, says so and is refused by the check.
+fn no_repair_over(n: usize, seed: u64) {
+    for w in words() {
+        let f = find(w).unwrap();
+        let mut rng = Rng::named(seed, w);
+        for _ in 0..n {
+            let a = drawn(&f, &mut rng);
+            let c = compose(&f, &a, None).unwrap_or_else(|err| panic!("{w} {}: {err}", a.given_json()));
+            assert!(!repaired(&c), "{w} {}: repaired against flashing: {:?}", a.given_json(), c.notes);
+            let cost = Cost::of(&c);
+            assert!(cost.flash_hz <= 3.0 || red_given(&c), "{w} {}: flashes {} a second, unsaid", a.given_json(), cost.flash_hz);
+        }
+    }
+}
+
+/// No entry needs the composer's repair against flashing: 150 drawn sets a word, harsh colours
+/// among them (the defaults and every corner are held by `holds` above).
+#[test]
+fn no_entry_is_repaired_against_flashing_over_drawn_arguments() {
+    no_repair_over(150, 0x5EED_F1A6);
+}
+
+/// The same over 2,000 drawn sets a word (minutes in a debug build).
+#[test]
+#[ignore = "2,000 sets a word: run by hand after an entry's numbers change"]
+fn no_entry_is_repaired_against_flashing_over_many_drawn_arguments() {
+    no_repair_over(2000, 0x5EED_F1A5);
+}
+
+/// A colour the caller gives is drawn as given, never moved: a pure red flame on a bonfire comes
+/// back that red (it keeps the rule by the bonfire's own formula, so nothing is said; had it
+/// flashed, the composition would say so with the measured figure and the check refuse it: the
+/// test below). At its own colours the bonfire says nothing.
+#[test]
+fn a_colour_given_is_drawn_as_given() {
+    let f = find("bonfire").unwrap();
+    let own = compose(&f, &Args::defaults(&f), None).unwrap();
+    assert!(own.notes.iter().all(|n| !n.contains("flash") && !n.contains("red")), "the default bonfire says nothing of flashing: {:?}", own.notes);
+    let mut a = Args::defaults(&f);
+    a.set(&f, "flame", &Json::from("#ff0000")).unwrap();
+    let c = compose(&f, &a, None).unwrap();
+    let text = c.effect.to_json().to_string();
+    assert!(text.contains("#ff0000"), "the caller's red is in the effect: {text}");
+    assert!(!repaired(&c), "nothing moved: {:?}", c.notes);
+    let cost = Cost::of(&c);
+    let flash = crate::compose::checks(&c, &cost, true).into_iter().find(|x| x.check == "flash_rate").unwrap();
+    if red_given(&c) {
+        assert!(!flash.ok && flash.value > 3.0, "said to flash; measured {}", flash.value);
+        assert!(c.notes.iter().any(|n| n.starts_with(crate::RED_GIVEN) && n.contains("flash")), "{:?}", c.notes);
+    } else {
+        assert!(flash.ok && cost.flash_hz <= 3.0, "unsaid, it keeps the rule: {}", cost.flash_hz);
+    }
+    // The library's own reds are still held by construction: every role given as its default is
+    // the default composition, byte for byte.
+    let mut d = Args::defaults(&f);
+    for r in f.entry.roles {
+        d.set(&f, r.name, &Json::from(r.default)).unwrap();
+    }
+    assert_eq!(compose(&f, &d, None).unwrap().effect, own.effect);
+}
+
+/// An explosion is one flash: at most one a second by the crate's measure, at every radius
+/// (geometric steps from 0.2 to 30 m) and size, and never repaired.
+#[test]
+fn an_explosion_flashes_at_most_once_at_every_radius_and_size() {
+    let f = find("explosion").unwrap();
+    for k in 0..=24 {
+        let radius = 0.2 * specula_core::dmath::exp_f64(f64::from(k) / 24.0 * specula_core::dmath::ln_f64(150.0));
+        for size in [0.1, 1.0, 10.0] {
+            let mut a = Args::defaults(&f);
+            a.set(&f, "radius", &Json::from(radius.min(30.0))).unwrap();
+            a.set(&f, "size", &Json::from(size)).unwrap();
+            let c = compose(&f, &a, None).unwrap();
+            assert!(!repaired(&c), "radius {radius} size {size}: {:?}", c.notes);
+            let hz = Cost::of(&c).flash_hz;
+            assert!(hz <= 1.0 + 1e-3, "radius {radius} size {size}: {hz} flashes a second");
+        }
+    }
+}
+
+/// What one composition measures for the continuity and order checks.
+#[derive(Clone, Copy, Debug)]
+struct Measure {
+    peak: f64,
+    fill: f64,
+    light: f64,
+    range: f64,
+    decal: f64,
+    reach: f64,
+}
+
+fn measure(f: &Found, a: &Args) -> Measure {
+    let c = compose(f, a, Some(&with_gore(crate::Gore::On))).unwrap_or_else(|err| panic!("{} {}: {err}", f.name(), a.given_json()));
+    let cost = Cost::of(&c);
+    let (light, range) = c.effect.light.as_ref().map_or((0.0, 0.0), |l| (f64::from(l.intensity), f64::from(l.range)));
+    Measure {
+        peak: f64::from(cost.particles),
+        fill: f64::from(cost.fill),
+        light,
+        range,
+        decal: c.decal.as_ref().map_or(0.0, |d| f64::from(d.size[0]) * f64::from(d.size[2])),
+        reach: f64::from(cost.reach_m),
+    }
+}
+
+/// `n + 1` values from `lo` to `hi`: geometric where the range spans more than ten times.
+fn steps(lo: f64, hi: f64, n: usize) -> Vec<f64> {
+    let geometric = lo > 0.0 && hi / lo > 10.0;
+    (0..=n)
+        .map(|i| {
+            let t = i as f64 / n as f64;
+            if geometric {
+                lo * specula_core::dmath::exp_f64(t * specula_core::dmath::ln_f64(hi / lo))
+            } else {
+                lo + (hi - lo) * t
+            }
+            .clamp(lo, hi)
+        })
+        .collect()
+}
+
+/// The measures along one argument of a word, the others at their defaults.
+fn strip(w: &str, arg: &str, n: usize) -> Vec<(f64, Measure)> {
+    let f = find(w).unwrap();
+    let x = args_of(f.entry).into_iter().find(|a| a.name == arg).unwrap_or_else(|| panic!("{w}: no argument {arg}"));
+    steps(x.min, x.max, n)
+        .into_iter()
+        .map(|v| {
+            let v = if x.integer { specula_core::dmath::round_f64(v) } else { v };
+            let mut a = Args::defaults(&f);
+            a.set(&f, arg, &Json::from(v)).unwrap();
+            (v, measure(&f, &a))
+        })
+        .collect()
+}
+
+/// Every number of every entry changes what it draws smoothly: along 48 steps of each (geometric
+/// where its range spans more than ten times), the peak, the fill, the light's intensity and
+/// reach and the decal's area of neighbouring steps are within 1.6 times of each other (a floor
+/// of a hundredth of the strip's largest value) or within four average steps of the strip (so a
+/// part that grows from nothing is not a seam). A step bigger than both is a seam in a formula.
+#[test]
+fn every_number_changes_what_is_drawn_smoothly() {
+    type Get = fn(&Measure) -> f64;
+    let fields: [(&str, Get); 5] = [("peak", |m| m.peak), ("fill", |m| m.fill), ("light", |m| m.light), ("range", |m| m.range), ("decal", |m| m.decal)];
+    let mut seams = Vec::new();
+    for e in entries() {
+        for arg in args_of(e).into_iter().filter(|a| !matches!(a.unit, Unit::Bool | Unit::Colour) && !matches!(a.name, "seed" | "volume" | "duration")) {
+            let s = strip(e.name, arg.name, 48);
+            for (name, get) in fields {
+                let top = s.iter().map(|(_, m)| get(m)).fold(0.0, f64::max);
+                if top <= 0.0 {
+                    continue;
+                }
+                let floor = top / 100.0;
+                for p in s.windows(2) {
+                    let (a, b) = (get(&p[0].1) + floor, get(&p[1].1) + floor);
+                    // A seam: more than 1.6 times and more than four average steps at once (a
+                    // law from nothing, `x` or `x²` from 0, is not a seam).
+                    if a.max(b) / a.min(b) > 1.6 && (a - b).abs() > 4.0 * top / 48.0 {
+                        seams.push(format!("{} {}: {name} jumps from {} to {} between {} and {}", e.name, arg.name, get(&p[0].1), get(&p[1].1), p[0].0, p[1].0));
+                    }
+                }
+            }
+        }
+    }
+    assert!(seams.is_empty(), "{} seams:
+{}", seams.len(), seams.join("
+"));
+}
+
+/// What a number promises, it does: more never draws less.
+#[test]
+fn the_numbers_that_promise_more_give_more() {
+    let rises = |w: &str, arg: &str, what: &str, get: fn(&Measure) -> f64| {
+        let s = strip(w, arg, 32);
+        for p in s.windows(2) {
+            assert!(get(&p[1].1) >= get(&p[0].1) * (1.0 - 1e-6), "{w} {arg}: {what} falls from {} to {} between {} and {}", get(&p[0].1), get(&p[1].1), p[0].0, p[1].0);
+        }
+        assert!(get(&s[s.len() - 1].1) > get(&s[0].1), "{w} {arg}: {what} does not grow");
+    };
+    rises("fire", "radius", "light", |m| m.light);
+    rises("fire", "radius", "range", |m| m.range);
+    rises("fire", "height", "light", |m| m.light);
+    rises("explosion", "radius", "light", |m| m.light);
+    rises("explosion", "radius", "decal", |m| m.decal);
+    rises("blood_hit", "amount", "decal", |m| m.decal);
+    rises("blood_hit", "amount", "peak", |m| m.peak);
+    rises("impact", "radius", "reach", |m| m.reach);
+    rises("welding", "brightness", "light", |m| m.light);
+    // `rate` is the rate of the emitter it names.
+    for (w, emitter) in [("smoke", "smoke"), ("steam", "steam"), ("sparks", "sparks"), ("embers", "embers"), ("welding", "spatter")] {
+        let f = find(w).unwrap();
+        for r in [1.0, 5.0, 20.0] {
+            let mut a = Args::defaults(&f);
+            a.set(&f, "rate", &Json::from(r)).unwrap();
+            let c = compose(&f, &a, None).unwrap();
+            let m = c.effect.emitters.iter().find(|m| m.name == emitter).unwrap_or_else(|| panic!("{w}: an emitter {emitter}"));
+            assert!((f64::from(m.rate) - r).abs() < 1e-3 * r, "{w}: rate {r} gives {emitter} {}", m.rate);
+        }
+    }
+    // One law for `radius` and `size`: a fire of radius 1.6 m lights as a brazier at size 10.
+    let f = find("fire").unwrap();
+    let mut big = Args::defaults(&f);
+    big.set(&f, "radius", &Json::from(1.6)).unwrap();
+    let mut scaled = Args::defaults(&f);
+    scaled.set(&f, "size", &Json::from(10.0)).unwrap();
+    let (b, s) = (measure(&f, &big), measure(&f, &scaled));
+    assert!((b.light - s.light).abs() <= 1e-3 * b.light, "light {} against {}", b.light, s.light);
+    assert!((b.range - s.range).abs() <= 1e-3 * b.range, "reach {} against {}", b.range, s.range);
+    // Almost no blood leaves almost no mark.
+    let f = find("blood_hit").unwrap();
+    let mut little = Args::defaults(&f);
+    little.set(&f, "amount", &Json::from(0.01)).unwrap();
+    let (l, d) = (measure(&f, &little), measure(&f, &Args::defaults(&f)));
+    assert!(l.decal < 0.05 * d.decal, "amount 0.01 leaves {} m2 against {} m2", l.decal, d.decal);
+}
+
+/// The composer's own handling of a red that flashes, on an effect that does (bursts of a large
+/// saturated red ten times a second): the library's own colour is greyed and said; a colour the
+/// caller gave is drawn as given, said with Scintilla's measured figure, and refused by the
+/// check (`Effect::parse`).
+#[test]
+fn a_red_that_flashes_is_greyed_only_when_it_is_the_librarys_own() {
+    let text = r##"{"emitters": [{"name": "red", "bursts": [{"count": 1, "cycles": 0, "interval": 0.1}], "lifetime": 0.05, "size": 0.5, "emissive": 1, "color": "#ff0000", "alpha": [[0, 1], [1, 1]]}]}"##;
+    let json = Json::parse(text).unwrap();
+    assert!(specula_scintilla::Effect::parse(&json).is_err_and(|e| e.code == "photosensitive"), "the probe effect flashes");
+    let mut own = crate::edit::Notes::default();
+    crate::compose::parse_within_flash_rule(json.clone(), &[], &mut own).unwrap();
+    assert!(own.0.iter().any(|n| n.contains("to stay within 3 flashes a second")), "{:?}", own.0);
+    let mut given = crate::edit::Notes::default();
+    let as_given = crate::compose::parse_within_flash_rule(json, &["red".to_owned()], &mut given).unwrap();
+    assert_eq!(as_given.emitters[0].color.keys[0].1, [1.0, 0.0, 0.0], "the caller's red is drawn as given");
+    let note = given.0.iter().find(|n| n.starts_with(crate::RED_GIVEN)).unwrap_or_else(|| panic!("said: {:?}", given.0));
+    assert!(note.contains("emitters[0]") && note.contains("a second"), "with the field and the figure: {note}");
+    assert!(specula_scintilla::Effect::parse(&as_given.to_json()).is_err(), "and the check refuses it");
 }
