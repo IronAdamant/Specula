@@ -502,6 +502,8 @@ what relations are for, below). How a plan's author finds them:
   refuses a kind for its size only where a number the size drives leaves that number's range,
   and names the number (`number` in the error, the number's `reach`); the size's `range` is
   what the arithmetic needs and no more (the box creature's: one step to 10 km).
+- **A number that does not grow with the size is absolute**: one of exponent 0 (an angle, a
+  count, a ratio) a kind leaves out takes the plan's `share` as its value, in its own unit.
 - **Then build at them**: a test builds the smallest body (every number at its least) and the
   largest, and checks that one step under each least is refused by name
   (`the_box_creature_builds_whole_at_its_limits`). And a test builds thousands of random accepted
@@ -768,9 +770,9 @@ after the others, its name at the end of the `use {...}` line, its arm in the di
   the number research E1's allometry is given against; a kind's height and crown radius are
   its curve's value at the kind's mean size with the curve's exponent (`ln y = a + α ln d`:
   Pretzsch et al. 2015), the crown's depth a crown ratio of the height (same exponent). Thirty
-  numbers; counts, angles and shares have exponent 0, and since the frame gives a number left
-  out its share of the kind's mean size, **every library tree sets each of them by its mean**
-  (a test holds it). The ranges are the generator's own limits (a test holds them inside it).
+  numbers; counts, angles and shares have exponent 0, so one a kind leaves out is the plan's
+  default in its own unit (a spruce's: 84° at the crown's base, five to a whorl); the library's
+  trees set each by its mean all the same (a test holds it). The ranges are the generator's own limits (a test holds them inside it).
   **One relation**, `crown_within_height`; that a child is thinner than its parent is the
   generator's pipe rule, not a number's. A trait, `crown`, moves the crown's radius and depth
   together. Options `crown_shape`, `orders`, `foliage` (`broad`, `needles`), `season` (`leaf`,

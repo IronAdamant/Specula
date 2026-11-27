@@ -787,3 +787,22 @@ fn a_renamed_copy_draws_the_library_entrys_specimens() {
     let o = resolve(&Kind::parse(&own).unwrap(), None).unwrap();
     assert_ne!(o.draw(Some(7)).numbers, lib.draw(Some(7)).numbers, "its own key: its own specimens");
 }
+
+/// "For the plans' lanes": a number that does not grow with the size (exponent 0) and that a kind
+/// leaves out takes the plan's own default in its own unit, at any mean size; one the kind sets
+/// by `share` takes that value; a number that follows the size still takes its share of the
+/// kind's mean size (the tree plan: `angle_1` 84°, `height` 62 times the trunk).
+#[test]
+fn a_number_that_does_not_follow_the_size_is_absolute() {
+    let tree = &plans::tree::PLAN;
+    let angle = tree.numbers().iter().find(|n| n.name == "angle_1").unwrap();
+    let height = tree.numbers().iter().find(|n| n.name == "height").unwrap();
+    assert_eq!((angle.exponent, angle.share), (0.0, 84.0));
+    for size in [0.05, 0.3, 2.0] {
+        let text = format!(r#"{{"kind": 1, "name": "bare_defaults", "plan": "tree", "about": "a tree of defaults", "size": {{"dbh": {{"mean": {size}, "unit": "m", "own": "x"}}}}, "numbers": {{"angle_2": {{"share": 70, "own": "x"}}}}}}"#);
+        let s = resolve(&Kind::parse(&text).unwrap(), None).unwrap().draw(None);
+        assert_eq!(s.get("angle_1"), 84.0, "at a {size} m trunk");
+        assert_eq!(s.get("angle_2"), 70.0, "the kind's share of an angle is its value");
+        assert!((s.get("height") - height.share * size).abs() < 1e-9 * height.share * size, "a height follows the size: {}", s.get("height"));
+    }
+}

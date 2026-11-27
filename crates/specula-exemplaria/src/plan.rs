@@ -57,7 +57,8 @@ pub struct SizeDef {
 pub struct NumberDef {
     pub name: &'static str,
     pub unit: Unit,
-    /// Its default share of the size, at the mean size.
+    /// Its default share of the size, at the mean size; for a number of exponent 0 (it does not
+    /// follow the size: an angle, a count, a ratio) its default value, in its own unit.
     pub share: f64,
     /// How it grows with size: `value ∝ size^exponent` (1: in proportion).
     pub exponent: f64,

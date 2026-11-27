@@ -119,8 +119,9 @@ fn heights_and_crowns_follow_each_kinds_allometry() {
     }
 }
 
-/// The frame gives a number left out the plan's share times the kind's mean size: for a count, an
-/// angle or a share that is no default. Every library tree sets each such number by its mean.
+/// A number of exponent 0 a kind leaves out takes the plan's default as it is (the frame's rule),
+/// but the plan's defaults are one spruce's: every library tree sets each such number by its
+/// mean, with its own source or anchor.
 #[test]
 fn every_library_tree_sets_every_number_that_does_not_follow_its_size() {
     for r in trees() {

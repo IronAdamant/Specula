@@ -9,10 +9,10 @@
 //! crown ratio). The diameter is also a number, `trunk_diameter` (the plan's share 1, exponent
 //! 1: the size itself), because the write places parts from numbers only.
 //!
-//! **Counts, angles and shares do not follow the size** (exponent 0). The frame gives a number
-//! the kind leaves out the plan's share times the kind's mean size, which for an angle or a count
-//! is no default at all: **every library kind of this plan sets every one of them** by `mean`
-//! (a test holds it).
+//! **Counts, angles and shares do not follow the size** (exponent 0): a number of exponent 0 a
+//! kind leaves out takes the plan's own default in its own unit (the frame: "For the plans'
+//! lanes"), never a share of the size. The library's kinds set each by its `mean` all the same,
+//! each with its source or its anchor.
 //!
 //! **Whole at every number inside its range** (docs/design/EXEMPLARIA.md, "For the plans'
 //! lanes"): the generator's wood is a union of closed tubes, each starting inside its parent
@@ -49,39 +49,40 @@ const fn n(name: &'static str, unit: Unit, share: f64, exponent: f64, traits: &'
 
 use Unit::{Degree as D, Metre as M, Ratio as R};
 
-/// The plan's numbers. The defaults are the engine's own (a spruce of 18 m at a 0.3 m trunk);
-/// a kind sets every count, angle and share by its `mean` (the module's notes).
+/// The plan's numbers. The defaults are the engine's own (a spruce of 18 m at a 0.3 m trunk):
+/// a share of the size for the four that follow it, and for every number of exponent 0 (a count,
+/// an angle, a ratio, a card's side) its value in its own unit, which the frame takes as it is.
 static NUMBERS: [NumberDef; 30] = [
     n("trunk_diameter", M, 1.0, 1.0, &[], [0.001, 20.0], "the trunk's diameter at breast height (the size)"),
     n("height", M, 62.0, 0.9, &[], [0.05, 200.0], "ground to the crown's top"),
     n("crown_depth", M, 37.0, 0.9, &[("crown", 1.0)], [0.001, 200.0], "the live crown, its lowest branch to its top"),
     n("crown_radius", M, 9.6, 0.5, &[("crown", 1.0)], [0.001, 200.0], "the crown's widest reach from the trunk"),
-    n("branches_1", R, 200.0, 0.0, &[], [1.0, 64.0], "first-order branches, on the trunk"),
-    n("branches_2", R, 1000.0, 0.0, &[], [1.0, 512.0], "second-order branches, in all"),
-    n("branches_3", R, 2000.0, 0.0, &[], [1.0, 1024.0], "third-order branches, in all"),
-    n("angle_1", D, 280.0, 0.0, &[], [0.5, 175.0], "a first-order branch from the trunk, at the crown's base"),
-    n("angle_1_top", D, 200.0, 0.0, &[], [0.5, 175.0], "the same at the crown's top"),
-    n("angle_2", D, 200.0, 0.0, &[], [0.5, 175.0], "a second-order branch from its parent"),
-    n("angle_3", D, 150.0, 0.0, &[], [0.5, 175.0], "a third-order branch from its parent"),
-    n("length_1", R, 3.3, 0.0, &[], [0.01, 1.5], "a first-order branch's share of the way to the crown's edge"),
-    n("length_2", R, 1.5, 0.0, &[], [0.01, 1.5], "a second-order branch's share of what its parent has left past it"),
-    n("length_3", R, 1.5, 0.0, &[], [0.01, 1.5], "a third-order branch's share of what its parent has left past it"),
-    n("aim_1", D, 330.0, 0.0, &[], [0.01, 180.0], "where a first-order branch turns, degrees from straight up (90 level)"),
-    n("aim_2", D, 300.0, 0.0, &[], [0.01, 180.0], "the same for the second order"),
-    n("aim_3", D, 300.0, 0.0, &[], [0.01, 180.0], "the same for the third"),
-    n("pull_1", R, 0.5, 0.0, &[], [0.0001, 1.0], "how strongly a first-order branch turns, each segment"),
-    n("pull_2", R, 0.33, 0.0, &[], [0.0001, 1.0], "the same for the second order"),
-    n("pull_3", R, 0.33, 0.0, &[], [0.0001, 1.0], "the same for the third"),
-    n("divergence_1", D, 100.0, 0.0, &[], [0.01, 360.0], "degrees around the trunk from one branch, or whorl, to the next"),
-    n("divergence_2", D, 600.0, 0.0, &[], [0.01, 360.0], "the same around a first-order branch"),
-    n("divergence_3", D, 458.0, 0.0, &[], [0.01, 360.0], "the same around a second-order branch"),
-    n("whorl_1", R, 16.0, 0.0, &[], [1.0, 12.0], "first-order branches at one node (1: a spiral)"),
-    n("pipe", R, 6.67, 0.0, &[], [1.5, 3.0], "the pipe model's exponent: a parent's radius^this is its children's sum"),
-    n("lean", D, 3.3, 0.0, &[], [0.01, 45.0], "how far the tree leans from upright"),
-    n("spread", D, 33.0, 0.0, &[], [0.01, 45.0], "the jitter on every branching angle"),
-    n("leaf_cards", R, 2600.0, 0.0, &[], [1.0, 4096.0], "leaf cards, in all, on the last order"),
-    n("leaf_card", M, 1.67, 0.0, &[], [0.005, 5.0], "a card's side"),
-    n("leaf_size", M, 0.06, 0.0, &[], [0.002, 1.0], "one leaf's (or needle's) length: the cut-out mask's scale"),
+    n("branches_1", R, 60.0, 0.0, &[], [1.0, 64.0], "first-order branches, on the trunk"),
+    n("branches_2", R, 300.0, 0.0, &[], [1.0, 512.0], "second-order branches, in all"),
+    n("branches_3", R, 600.0, 0.0, &[], [1.0, 1024.0], "third-order branches, in all"),
+    n("angle_1", D, 84.0, 0.0, &[], [0.5, 175.0], "a first-order branch from the trunk, at the crown's base"),
+    n("angle_1_top", D, 60.0, 0.0, &[], [0.5, 175.0], "the same at the crown's top"),
+    n("angle_2", D, 60.0, 0.0, &[], [0.5, 175.0], "a second-order branch from its parent"),
+    n("angle_3", D, 45.0, 0.0, &[], [0.5, 175.0], "a third-order branch from its parent"),
+    n("length_1", R, 1.0, 0.0, &[], [0.01, 1.5], "a first-order branch's share of the way to the crown's edge"),
+    n("length_2", R, 0.45, 0.0, &[], [0.01, 1.5], "a second-order branch's share of what its parent has left past it"),
+    n("length_3", R, 0.45, 0.0, &[], [0.01, 1.5], "a third-order branch's share of what its parent has left past it"),
+    n("aim_1", D, 99.0, 0.0, &[], [0.01, 180.0], "where a first-order branch turns, degrees from straight up (90 level)"),
+    n("aim_2", D, 90.0, 0.0, &[], [0.01, 180.0], "the same for the second order"),
+    n("aim_3", D, 90.0, 0.0, &[], [0.01, 180.0], "the same for the third"),
+    n("pull_1", R, 0.15, 0.0, &[], [0.0001, 1.0], "how strongly a first-order branch turns, each segment"),
+    n("pull_2", R, 0.1, 0.0, &[], [0.0001, 1.0], "the same for the second order"),
+    n("pull_3", R, 0.1, 0.0, &[], [0.0001, 1.0], "the same for the third"),
+    n("divergence_1", D, 30.0, 0.0, &[], [0.01, 360.0], "degrees around the trunk from one branch, or whorl, to the next"),
+    n("divergence_2", D, 180.0, 0.0, &[], [0.01, 360.0], "the same around a first-order branch"),
+    n("divergence_3", D, 137.5, 0.0, &[], [0.01, 360.0], "the same around a second-order branch"),
+    n("whorl_1", R, 5.0, 0.0, &[], [1.0, 12.0], "first-order branches at one node (1: a spiral)"),
+    n("pipe", R, 2.0, 0.0, &[], [1.5, 3.0], "the pipe model's exponent: a parent's radius^this is its children's sum"),
+    n("lean", D, 1.0, 0.0, &[], [0.01, 45.0], "how far the tree leans from upright"),
+    n("spread", D, 10.0, 0.0, &[], [0.01, 45.0], "the jitter on every branching angle"),
+    n("leaf_cards", R, 780.0, 0.0, &[], [1.0, 4096.0], "leaf cards, in all, on the last order"),
+    n("leaf_card", M, 0.5, 0.0, &[], [0.005, 5.0], "a card's side"),
+    n("leaf_size", M, 0.018, 0.0, &[], [0.002, 1.0], "one leaf's (or needle's) length: the cut-out mask's scale"),
 ];
 
 /// Three of the recipe's steps.

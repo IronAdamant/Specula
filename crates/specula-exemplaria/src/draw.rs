@@ -346,15 +346,20 @@ impl Resolved {
     fn number_law(&self, n: &NumberDef, size_mean: f64) -> NumberLaw {
         let set = self.kind.numbers.get(n.name);
         let p = |f: &str| format!("numbers.{}.{f}", n.name);
+        let exponent_set = set.and_then(|s| s.exponent);
+        // A number that does not grow with the size (exponent 0: an angle, a count, a ratio) is
+        // absolute: its share is its value in its own unit, never a share of the size.
+        let absolute = exponent_set.unwrap_or(n.exponent) == 0.0;
         let (at_mean, at_mean_path, at_mean_whose) = match set {
             Some(s) => match s.mean {
                 Some(m) => (m, p("mean"), "the kind's"),
+                None if absolute => (s.share.unwrap_or(n.share), p("share"), "the kind's value, in its own unit (it does not follow the size)"),
                 None => (s.share.unwrap_or(n.share) * size_mean, p("share"), "the kind's share of its mean size"),
             },
+            None if absolute => (n.share, p("share"), "the plan's default, in its own unit (it does not follow the size)"),
             None if self.kind.size.is_some() => (n.share * size_mean, format!("size.{}.mean", self.plan.size().name), "the plan's share of the kind's mean size"),
             None => (n.share * size_mean, p("share"), "the plan's default"),
         };
-        let exponent_set = set.and_then(|s| s.exponent);
         NumberLaw {
             at_mean,
             at_mean_path,
