@@ -23,6 +23,12 @@ use crate::heat::{self, Cooling};
 use crate::compose::{Ctx, Made};
 use crate::edit::{self, Notes};
 use crate::table::{num, Entry, Kind, Parts, Role, Unit};
+use specula_core::{dmath, Json};
+
+/// `x` to the power `y` (x > 0), deterministically.
+fn pw(x: f64, y: f64) -> f64 {
+    dmath::exp_f64(y * dmath::ln_f64(x))
+}
 
 const P: Parts = Parts { particles: true, light: false, decal: false, sound: false, behaviour: false };
 
@@ -101,9 +107,11 @@ fn embers(ctx: &Ctx) -> Made {
      "speed": [0.4, 1.0], "gravity": [0, 0.35, 0], "drag": 0.7, "noise": {{"strength": 0.55, "frequency": 1.1, "speed": 0.8}},
      "size": [[0, 0.03], [1, 0.014]], "size_random": [0.7, 1.3], "color": {colour}, "alpha": [[0, 0], [0.06, 1], [0.75, 0.9], [1, 0]],
      "emissive": 7, "texture": "streak", "stretch": 0.08, "blend": "additive", "priority": 2}},
-    {{"name": "coals", "rate": 2.5, "lifetime": [2.0, 3.2], "shape": {{"kind": "disc", "radius": 0.2}}, "speed": 0, "size": [[0, 0.07], [1, 0.05]],
-     "size_random": [0.6, 1.4], "color": {coals}, "alpha": [[0, 0], [0.3, 0.9], [0.7, 0.9], [1, 0]], "emissive": 2.5, "texture": "soft",
-     "blend": "additive", "soft": 0.03, "priority": 2}}
+    {{"name": "coals", "rate": 3, "lifetime": [2.0, 3.2], "shape": {{"kind": "disc", "radius": 0.2}}, "speed": 0, "size": [[0, 0.11], [1, 0.08]],
+     "size_random": [0.6, 1.5], "color": {coals}, "alpha": [[0, 0], [0.3, 0.9], [0.7, 0.9], [1, 0]], "emissive": 3.2, "texture": "soft",
+     "blend": "additive", "soft": 0.03, "priority": 2}},
+    {{"name": "glow", "rate": 1.2, "lifetime": [3.0, 4.0], "shape": {{"kind": "disc", "radius": 0.08}}, "speed": 0, "size": [[0, 0.6], [1, 0.55]],
+     "color": {coals}, "alpha": [[0, 0], [0.4, 0.3], [0.6, 0.3], [1, 0]], "emissive": 1.2, "texture": "soft", "blend": "additive", "soft": 0.15, "priority": 1}}
   ]}}"##
     ));
     let e = edit::emitter(&mut j, "embers").expect("embers' emitter");
@@ -146,6 +154,13 @@ fn trail(ctx: &Ctx) -> Made {
     let mut j = builtin("trail");
     let mut notes = Notes::default();
     let e = edit::emitter(&mut j, "wisps").expect("trail's emitter");
+    // Each wisp a billow of its own shape, held (not a flipbook stepping over its life in step
+    // with its neighbours: a stream of those flickers as a whole, the flash rule's combined count).
+    e.set("texture", Json::from("billow"));
+    e.set("flipbook", template(r#"{"cols": 4, "rows": 4, "fps": 0, "random_start": true}"#));
+    // A wisp fades in over the first fifth of its life instead of appearing at once: a stream of
+    // wisps each appearing is a step at every birth.
+    e.set("alpha", template("[[0, 0], [0.2, 0.55], [1, 0]]"));
     if let Some(w) = a.changed("width") {
         let k = w / 0.4;
         if let Some(sh) = edit::field(e, "shape") {
@@ -169,24 +184,35 @@ fn dust_puff(ctx: &Ctx) -> Made {
     let mut j = template(&format!(
         r##"{{"description": "Effectus dust puff: dust thrown out along the ground, settling and thinning, and grit that falls.",
   "emitters": [
-    {{"name": "puff", "bursts": [{{"time": 0, "count": 14}}], "lifetime": [0.9, 1.6], "shape": {{"kind": "disc", "radius": 0.25}}, "direction": "radial",
-     "speed": [1.2, 2.4], "gravity": [0, 0.25, 0], "drag": 3.5, "size": [[0, 0.2], [0.3, 0.45], [1, 0.75]], "size_random": [0.8, 1.25],
-     "color": [[0, "{dust}"], [1, "{shade}"]], "alpha": [[0, 0], [0.06, 0.8], [0.4, 0.5], [1, 0]], "emissive": 1, "rotation_deg": [0, 360],
-     "spin_deg": [-40, 40], "texture": "puff", "flipbook": {{"cols": 4, "rows": 4, "over_life": true}}, "blend": "alpha", "soft": 0.2, "lit": true, "priority": 1.5}},
-    {{"name": "rise", "bursts": [{{"time": 0.02, "count": 6}}], "lifetime": [1.0, 1.8], "shape": {{"kind": "disc", "radius": 0.12}}, "direction": [0, 1, 0],
-     "spread_deg": 25, "speed": [0.6, 1.1], "gravity": [0, 0.1, 0], "drag": 1.6, "size": [[0, 0.2], [1, 0.6]], "size_random": [0.8, 1.2],
-     "color": "{dust}", "alpha": [[0, 0], [0.1, 0.55], [1, 0]], "emissive": 1, "rotation_deg": [0, 360], "spin_deg": [-30, 30], "texture": "puff",
-     "flipbook": {{"cols": 4, "rows": 4, "over_life": true}}, "blend": "alpha", "soft": 0.2, "lit": true, "priority": 1.5}},
-    {{"name": "grit", "bursts": [{{"time": 0, "count": 14}}], "lifetime": [0.4, 0.8], "shape": {{"kind": "disc", "radius": 0.2}}, "direction": [0, 1, 0],
-     "spread_deg": 60, "speed": [1.5, 3.0], "gravity": [0, -9.8, 0], "size": 0.035, "size_random": [0.6, 1.4], "color": "{grit}",
-     "alpha": [[0, 1], [0.8, 1], [1, 0]], "emissive": 1, "rotation_deg": [0, 360], "texture": "chunk", "blend": "alpha", "lit": true,
+    {{"name": "puff", "bursts": [{{"time": 0, "count": 16}}], "lifetime": [1.0, 1.8], "shape": {{"kind": "disc", "radius": 0.25}}, "direction": "radial",
+     "speed": [1.3, 2.6], "gravity": [0, 0.25, 0], "drag": 3.5, "size": [[0, 0.24], [0.3, 0.55], [1, 0.9]], "size_random": [0.7, 1.35],
+     "color": [[0, "{dust}"], [1, "{shade}"]], "alpha": [[0, 0], [0.06, 0.9], [0.4, 0.6], [1, 0]], "emissive": 1.15, "rotation_deg": [0, 360],
+     "spin_deg": [-40, 40], "texture": "billow", "flipbook": {{"cols": 4, "rows": 4, "fps": 0, "random_start": true}}, "blend": "alpha", "soft": 0.2, "lit": true, "priority": 1.5}},
+    {{"name": "rise", "bursts": [{{"time": 0.02, "count": 7}}], "lifetime": [1.1, 2.0], "shape": {{"kind": "disc", "radius": 0.12}}, "direction": [0, 1, 0],
+     "spread_deg": 25, "speed": [0.6, 1.2], "gravity": [0, 0.1, 0], "drag": 1.6, "size": [[0, 0.22], [1, 0.7]], "size_random": [0.7, 1.3],
+     "color": "{dust}", "alpha": [[0, 0], [0.1, 0.65], [1, 0]], "emissive": 1.15, "rotation_deg": [0, 360], "spin_deg": [-30, 30], "texture": "billow",
+     "flipbook": {{"cols": 4, "rows": 4, "fps": 0, "random_start": true}}, "blend": "alpha", "soft": 0.2, "lit": true, "priority": 1.5}},
+    {{"name": "grit", "bursts": [{{"time": 0, "count": 16}}], "lifetime": [0.4, 0.8], "shape": {{"kind": "disc", "radius": 0.2}}, "direction": [0, 1, 0],
+     "spread_deg": 60, "speed": [1.5, 3.2], "gravity": [0, -9.8, 0], "size": 0.035, "size_random": [0.5, 1.5], "color": "{grit}",
+     "alpha": [[0, 1], [0.8, 1], [1, 0]], "emissive": 1, "rotation_deg": [0, 360], "spin_deg": [-600, 600], "texture": "shard",
+     "flipbook": {{"cols": 4, "rows": 4, "fps": 0, "random_start": true}}, "blend": "alpha", "lit": true,
      "collide": {{"ground": true, "mode": "stick"}}, "priority": 1.5}}
   ]}}"##
     ));
     if let Some(r) = a.changed("radius") {
         let s = r / 0.35;
         edit::froude(&mut j, s, &mut notes);
-        edit::counts(&mut j, s.sqrt().clamp(0.5, 3.0), None, &mut notes);
+        // A larger puff is fewer of larger, thinner billows than its size alone would give: what
+        // a viewer sees of a dust cloud is its outline and its overall veil, not each puff, so
+        // past the natural size the count grows only as s^0.25 and each puff thins as 1/√s.
+        edit::counts(&mut j, pw(s, 0.25).clamp(0.6, 2.0), Some(&["puff", "rise"]), &mut notes);
+        if s > 1.0 {
+            for n in ["puff", "rise"] {
+                if let Some(e) = edit::emitter(&mut j, n) {
+                    edit::scale(e, "alpha", 1.0 / s.sqrt(), 0.0, 1.0, "alpha", &mut notes);
+                }
+            }
+        }
     }
     let mut made = Made::of(j);
     made.notes = notes;
@@ -200,15 +226,19 @@ fn impact(ctx: &Ctx) -> Made {
     let mut j = template(&format!(
         r##"{{"description": "Effectus impact: sparks thrown out and stopped fast, a hard bright point at the blow, a soft burst of dust.",
   "emitters": [
-    {{"name": "sparks", "bursts": [{{"time": 0, "count": 30}}], "lifetime": [0.2, 0.45], "shape": {{"kind": "sphere", "radius": 0.05}}, "direction": "radial",
-     "speed": [3, 6], "drag": 5, "gravity": [0, -3, 0], "size": [[0, 0.03], [1, 0.015]], "color": [[0, "{spark}"], [1, "{cool}"]],
-     "alpha": [[0, 1], [0.7, 1], [1, 0]], "emissive": 5, "texture": "streak", "stretch": 0.05, "blend": "additive", "priority": 4}},
+    {{"name": "sparks", "bursts": [{{"time": 0, "count": 26}}], "lifetime": [0.25, 0.6], "shape": {{"kind": "sphere", "radius": 0.05}}, "direction": "radial",
+     "speed": [2.5, 6.5], "drag": 2.5, "gravity": [0, -9.8, 0], "size": [[0, 0.018], [1, 0.01]], "size_random": [0.5, 1.6], "color": [[0, "{spark}"], [1, "{cool}"]],
+     "alpha": [[0, 1], [0.7, 1], [1, 0]], "emissive": 5, "texture": "streak", "stretch": 0.035, "blend": "additive", "priority": 4}},
+    {{"name": "chips", "bursts": [{{"time": 0, "count": 6}}], "lifetime": [0.5, 0.9], "shape": {{"kind": "sphere", "radius": 0.04}}, "direction": [0, 1, 0],
+     "spread_deg": 70, "speed": [1.5, 3.2], "gravity": [0, -9.8, 0], "size": 0.022, "size_random": [0.5, 1.6], "color": "#8a8a86",
+     "alpha": [[0, 1], [0.85, 1], [1, 0]], "emissive": 1, "rotation_deg": [0, 360], "spin_deg": [-720, 720], "texture": "shard",
+     "flipbook": {{"cols": 4, "rows": 4, "fps": 0, "random_start": true}}, "blend": "alpha", "lit": true, "collide": {{"ground": true, "mode": "stick"}}, "priority": 3}},
     {{"name": "glow", "bursts": [{{"time": 0, "count": 1}}], "lifetime": 0.09, "direction": [0, 1, 0], "speed": 4, "drag": 40,
      "size": [[0, 0.35], [1, 0.5]], "color": "{spark}", "alpha": [[0, 1], [0.4, 0.6], [1, 0]], "emissive": 14, "texture": "glare",
      "blend": "additive", "soft": 0.02, "priority": 4}},
     {{"name": "dust", "bursts": [{{"time": 0.01, "count": 9}}], "lifetime": [0.4, 0.8], "shape": {{"kind": "sphere", "radius": 0.05}}, "direction": "radial",
      "speed": [0.8, 1.8], "drag": 4.5, "size": [[0, 0.08], [1, 0.32]], "color": "#9aa0a6", "alpha": [[0, 0], [0.1, 0.45], [1, 0]], "emissive": 1,
-     "rotation_deg": [0, 360], "texture": "puff", "flipbook": {{"cols": 4, "rows": 4, "over_life": true}}, "blend": "alpha", "lit": true, "soft": 0.1, "priority": 3}}
+     "rotation_deg": [0, 360], "texture": "billow", "flipbook": {{"cols": 4, "rows": 4, "fps": 0, "random_start": true}}, "blend": "alpha", "lit": true, "soft": 0.1, "priority": 3}}
   ],
   "light": {{"color": "{spark}", "intensity": 0.12, "range": 1.2, "offset": [0, 0.12, 0], "duration": 0.25}}}}"##
     ));
@@ -216,8 +246,11 @@ fn impact(ctx: &Ctx) -> Made {
         let s = r / 0.3;
         edit::froude(&mut j, s, &mut notes);
         if s > 1.0 {
+            // A larger hit is not a larger sun: the point's glare grows as the square root of
+            // the hit and dims as it grows, so radius 3 is a big hit and not a white disc.
             if let Some(g) = edit::emitter(&mut j, "glow") {
                 edit::scale(g, "emissive", 1.0 / s, 0.0, 100.0, "emissive", &mut notes);
+                edit::scale(g, "size", 1.0 / s.sqrt(), 0.0, 50.0, "particle size m", &mut notes);
             }
         }
     }
