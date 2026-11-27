@@ -103,6 +103,7 @@ impl Gen<'_, '_> {
                 ("branches", Json::arr(st.branches.map(Json::from))),
                 ("trimmed", Json::from(st.trimmed)),
                 ("clamped", Json::from(st.clamped)),
+                ("floored", Json::from(st.floored)),
                 ("base_radius", round(st.base_radius)),
                 ("least_radius", round(st.least_radius)),
                 ("cards", Json::from(st.cards)),

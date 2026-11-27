@@ -210,3 +210,39 @@ fn shares_are_whole_and_add_up() {
     let s = share_out(1000, &[0.3, 1.7, 2.2, 0.01]);
     assert_eq!(s.iter().sum::<u32>(), 1000);
 }
+
+#[test]
+fn a_tiny_trunk_with_every_branch_is_built_at_the_least_radius_and_stays_closed() {
+    let spec = TreeSpec {
+        orders: vec![order(MAX_COUNT[0], 60.0, 1.0, 80.0, 0.1, 137.5, 1), order(MAX_COUNT[1], 45.0, 0.5, 80.0, 0.1, 137.5, 1), order(MAX_COUNT[2], 40.0, 0.5, 80.0, 0.1, 137.5, 1)],
+        pipe: PIPE[0],
+        ..broadleaf(HEIGHT[0], DBH[0], 2)
+    };
+    let t = spec.build(u64::MAX).unwrap();
+    assert!(t.stats.floored > 0);
+    assert_eq!(t.stats.least_radius, MIN_RADIUS);
+    assert_eq!(open_edges(&t.wood), 0);
+    let big = TreeSpec { crown_depth: HEIGHT[1], crown_radius: CROWN[1], pipe: PIPE[1], lean: LEAN[1], ..broadleaf(HEIGHT[1], DBH[1], 2) };
+    assert_eq!(open_edges(&big.build(u64::MAX).unwrap().wood), 0);
+}
+
+/// Found by the plan's soundness search (random_149): a tall thin column with one order.
+#[test]
+fn a_tall_thin_column_of_one_order_is_closed() {
+    let spec = TreeSpec {
+        height: 102.9994,
+        dbh: 0.2802,
+        crown_depth: 33.8139,
+        crown_radius: 0.7127,
+        crown: Crown::Column,
+        orders: vec![Order { angle_top: 27.12, ..order(48, 11.36, 0.1444, 29.84, 0.6888, 249.1, 8) }],
+        pipe: 1.543,
+        lean: 6.73,
+        spread: 44.25,
+        leaves: None,
+        seed: 149,
+    };
+    // (Its jitter took angles under 0 at a whorl of eight: identical tubes sharing every vertex.)
+    let t = spec.build(u64::MAX).unwrap();
+    assert_eq!(open_edges(&t.wood), 0);
+}

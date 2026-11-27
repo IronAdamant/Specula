@@ -29,7 +29,8 @@
 //! along a face, and has no open edge. (The simplest sound join: a collar or a boolean union
 //! would cost more work for a junction no closer to closed.) Where the pipe rule would make a
 //! child too thick for that, the child and everything it carries are made thinner together
-//! (`clamped` in the stats), so the pipe rule holds inside every branch it carries.
+//! (`clamped` in the stats), so the pipe rule holds inside every branch it carries. A ring thinner than [`MIN_RADIUS`] is built
+//! at it (`floored`): a twig of a tiny tree with many branches, still a closed shell.
 //!
 //! **Bounded**: [`TreeSpec::count`] says the branches, vertices, triangles, cards and work
 //! before anything is built, exactly (a branch is shortened, never dropped), and
@@ -76,11 +77,13 @@ pub const WORK_PROBE: u64 = 60;
 pub const HEIGHT: [f64; 2] = [0.05, 200.0];
 pub const DBH: [f64; 2] = [0.001, 20.0];
 pub const CROWN: [f64; 2] = [0.001, 200.0];
-pub const ANGLE: [f64; 2] = [0.0, 175.0];
+pub const ANGLE: [f64; 2] = [0.5, 175.0];
 pub const LENGTH: [f64; 2] = [0.01, 1.5];
 pub const PIPE: [f64; 2] = [1.5, 3.0];
 pub const LEAN: [f64; 2] = [0.0, 45.0];
 pub const LEAF: [f64; 2] = [0.005, 5.0];
+/// (A branching angle is at least half a degree, its jitter included: two branches of one whorl at
+/// 0 degrees were one tube twice, every vertex shared: found by the plan's soundness search.)
 /// Steps of the march to the envelope, and of each bisection.
 const MARCH: u32 = 48;
 const BISECT: u32 = 14;
@@ -222,6 +225,8 @@ pub struct Stats {
     pub trimmed: u32,
     /// Branches the pipe rule made too thick to start inside their parent, thinned.
     pub clamped: u32,
+    /// Rings thinner than [`MIN_RADIUS`], built at it.
+    pub floored: u32,
     /// The trunk's radius at its base and the thinnest ring's, metres.
     pub base_radius: f64,
     pub least_radius: f64,
@@ -368,6 +373,7 @@ pub(crate) struct Skeleton {
     pub branches: Vec<Branch>,
     pub trimmed: u32,
     pub clamped: u32,
+    pub floored: u32,
     pub probes: u64,
 }
 
@@ -544,7 +550,7 @@ impl TreeSpec {
         let trunk_pts: Vec<P> = (0..=SEGMENTS[0]).map(|i| [0.0, h * f64::from(i) / f64::from(SEGMENTS[0]), 0.0]).collect();
         let mut b = vec![Branch { order: 0, parent: None, at: 0.0, length: h, points: trunk_pts, children: Vec::new(), radii: Vec::new(), weight: Vec::new() }];
         let (mut trimmed, mut probes) = (0u32, 0u64);
-        let least = 1e-3 * h;
+        let least = (1e-3 * h).max(5e-4);
         // The first order on the trunk, from the crown's base (or 0.8 of the height, for a
         // crown shallower than that leaves) to below the trunk's last segment.
         if counts[1] > 0 {
@@ -565,7 +571,7 @@ impl TreeSpec {
                     }
                     made += 1;
                     let phi = phi0 + 360.0 * f64::from(k) / f64::from(whorl) + jitter(&mut rng, 12.0);
-                    let angle = (o.angle + (o.angle_top - o.angle) * t + jitter(&mut rng, self.spread)).clamp(0.0, 179.0);
+                    let angle = (o.angle + (o.angle_top - o.angle) * t + jitter(&mut rng, self.spread)).clamp(ANGLE[0], 179.0);
                     // Around the trunk: 0 is +X (the trunk's `up_of`).
                     let dir = turn(UP, angle, phi);
                     let start = [0.0, y, 0.0];
@@ -596,7 +602,7 @@ impl TreeSpec {
                     let (lo, hi) = (0.15 * p.length, p.last_ring() - 0.05 * p.length);
                     let s = (lo + (hi - lo) * (f64::from(j) + 0.5 + jitter(&mut rng, 0.25)) / f64::from(m)).clamp(lo, hi);
                     let (at, tangent) = p.at_length(s);
-                    let angle = (o.angle + jitter(&mut rng, self.spread)).clamp(0.0, 179.0);
+                    let angle = (o.angle + jitter(&mut rng, self.spread)).clamp(ANGLE[0], 179.0);
                     let dir = turn(tangent, angle, phi);
                     phi += o.divergence + jitter(&mut rng, 10.0);
                     let want = (o.length * (p.length - 0.6 * s)).max(least);
@@ -649,11 +655,16 @@ impl TreeSpec {
             let f = factor[i] * scale;
             b[i].radii = rel[i].iter().map(|r| r * f).collect();
         }
-        let thinnest = b.iter().flat_map(|x| x.radii.iter().copied()).fold(f64::INFINITY, f64::min);
-        if thinnest < MIN_RADIUS {
-            return Err(refuse("dbh", false, format!("the thinnest branch would be {thinnest:.6} m across its radius, under the {MIN_RADIUS} m a mesh keeps: a thicker trunk, or fewer branches"), thinnest, MIN_RADIUS));
+        // (A ring thinner than a mesh keeps is built at the least it keeps: a child there may cross
+        // its parent's surface, two closed shells that cross, never one that opens.)
+        let mut floored = 0u32;
+        for r in b.iter_mut().flat_map(|x| x.radii.iter_mut()) {
+            if *r < MIN_RADIUS {
+                *r = MIN_RADIUS;
+                floored += 1;
+            }
         }
-        Ok(Skeleton { branches: b, trimmed, clamped, probes })
+        Ok(Skeleton { branches: b, trimmed, clamped, floored, probes })
     }
 
     /// Builds the tree. `max_work`: what is left of the build's work.
@@ -681,7 +692,7 @@ impl TreeSpec {
         if let Some(l) = &self.leaves {
             cards(&mut leaves, self, &sk, l, &lean);
         }
-        let mut st = Stats { branches: count.branches, trimmed: sk.trimmed, clamped: sk.clamped, cards: count.cards, ..Stats::default() };
+        let mut st = Stats { branches: count.branches, trimmed: sk.trimmed, clamped: sk.clamped, floored: sk.floored, cards: count.cards, ..Stats::default() };
         st.base_radius = sk.branches[0].radii[0];
         st.least_radius = sk.branches.iter().flat_map(|x| x.radii.iter().copied()).fold(f64::INFINITY, f64::min);
         st.work = (wood.positions.len() + leaves.positions.len()) as u64 * WORK_VERTEX + sk.probes * WORK_PROBE;
