@@ -324,11 +324,17 @@ By hand, release build, headless with the validation layer on, on the developmen
 other lanes compiled (2026-11-27; the third round of this lane). Earlier rounds' figures are in
 the git history of this page.
 
-- **The catalogue on the engine thread** (`perf_zones`, `frame/requests`, over 31 calls of
-  `project_catalog {kind: "recipes", limit: 1}` paging on): 0.09 ms mean, 0.19 ms the most, with
-  4,070 recipes on disk; 0.08 ms mean, 0.10 ms the most, with 10,000 on disk (4,096 in the store,
-  5,904 counted past its limits). Before (review 2): 1.8 ms mean at 4,079 files, 13.7 ms the most
-  and six `engine.stall` at 10,009.
+- **The catalogue on the engine thread** (`perf_zones`, `frame/requests`, read after 60 pages of
+  `project_catalog {kind: "recipes", limit: 50}` and three more calls; three runs at each size, 13
+  to 16 frames in the zone): with 4,070 recipes on disk, 0.041 to 0.044 ms mean and 0.053 to
+  0.058 ms the most; with 10,000 on disk (4,096 in the store, 5,904 counted past its limits),
+  0.039 to 0.045 ms mean and 0.055 to 0.060 ms the most; with 19,990 on disk (4,096 in the store),
+  0.037 to 0.051 ms mean and 0.052 to 0.063 ms the most. Under `--strict-budget`, 9 runs, 3 stalls
+  past 4 ms, each seen once: `perf_zones` call 1, 5.23 ms wall and 5.22 ms CPU (4,070, run 1);
+  `project_catalog` call 2, 5.13 ms wall and 5.13 ms CPU (19,990, run 1); `perf_zones` call 65,
+  4.11 ms wall and 4.11 ms CPU (19,990, run 1). All three came in the first run of their size,
+  none in runs 2 and 3; the earlier stall at call 56 (21.9 ms) did not recur. Before (review 2):
+  1.8 ms mean at 4,079 files, 13.7 ms the most and six `engine.stall` at 10,009.
 - **The refresh while a file changes**: thirty `project_patch` calls on a full store; the zone
   `orient_refresh` 0.009 ms mean, 0.195 ms the most (it looks at the one path that changed).
 - **What the store holds**: with 10,000 and with 19,990 recipes on disk, 4,096 in the store and
