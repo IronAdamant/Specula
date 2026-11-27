@@ -173,15 +173,18 @@ lives in the world (`lex_*` tools), not in the project's files.
   them; rows are taken off a page's end until it fits.
   `catalog::tests::the_ceilings_hold_for_the_whole_answer` checks the stated bound, not one
   with slack.
-- **Paging** is by an opaque cursor: 32 hexadecimal digits, the hash of the last row's true
-  path, a hash of the query (its kind, folder and word, not its limit) and a check of the two. A
-  page begins after the row whose path has that hash, so no row is given twice or passed over
-  whatever characters its path holds; a row added before the cursor between pages is not given
+- **Paging** is by an opaque cursor of hexadecimal digits: a hash of the query (its kind,
+  folder and word, not its limit), a check, and the last row's true path, its bytes as digits. A
+  page begins at the first row after that path in the store's order, whether the row is still
+  there or was deleted or renamed meanwhile (review 3: the cursor of a deleted row was
+  `cursor_stale` and the caller began again, given rows twice), so every row that exists for the
+  whole walk is given exactly once whatever characters its path holds; a row added before the cursor between pages is not given
   (it lies before, as on a first page asked again) and one added after it is. **`of` is the
   whole query's count on every page.** A cursor is refused as `cursor_not_for_this_query` when
   it was given for another kind, folder or word; as `cursor_malformed` when this tool did not
-  give it (a path, the same in capitals, a changed digit, the old sixteen-digit form); and
-  `cursor_stale` says only that the row it follows was removed or renamed.
+  give it (a path, the same in capitals, a changed digit, sixteen digits alone).
+  `catalog::tests::a_cursor_survives_its_row_and_its_neighbours_changing` deletes the cursor's
+  row and those beside it and adds rows around it between every two pages;
   `catalog::tests::paging_gives_every_row_exactly_once` pages a folder of names with every
   awkward character at one row a page, from start to end;
   `of_is_the_whole_count_and_a_row_added_before_the_cursor_changes_nothing_after_it` holds the
@@ -293,16 +296,39 @@ the filter and the paging; a recipe's text parsed only for a row shown; what is 
 the model library for the rows a page shows only (one pass over its live handles and one lookup
 a row, under its lock, on the caller's thread: `Library::built_facts`); a search reads at most
 8 MB; the first answer serialises a few times, not once a name. Every argument has a bound in
-the schema (kinds by name, paths 256 characters, a word 64, an id 12, a cursor 32, `limit` 1 to
-50).
+the schema (kinds by name, paths 256 characters, a word 64, an id 12, a cursor 16 and two a byte of a
+path (16,432), `limit` 1 to 50).
 
-**The store's real bound.** A mount mirrors files in path order against the store **and the
-files of the same batch before them**, so the store holds at most `project::MAX_FILES` (4,096)
-files, binary files among them, and 32 MiB of text, and `project::MAX_TASTE_FILES` (1,024) of
-taste state apart: at most 5,120 entries, whatever the disk holds. A file past the limits is
-counted (`past_the_store_limits`) and mirrored when it next changes on disk with room, or when
-the engine starts again. (Before, a mount mirrored whatever its walk found, up to its 20,000
-entries.)
+**The store's real bound.** A mount reads files against the store **and the files of the same
+batch before them**, in one order across the mounts of a start: the project's own kinds first
+(`project::rank`: the game file, the style files, the theme, the strings, the screens, the
+`style/` folder, the notes), then the rest, by path within a rank, whatever the disk's listing
+order. So the store holds at most `project::MAX_FILES` (4,096) files, binary files among them,
+and 32 MiB of text, and `project::MAX_TASTE_FILES` (1,024) of taste state apart: at most 5,120
+entries, whatever the disk holds. A file is read only when the store has room for its size as
+its directory entry gives it, so a mount reads at most the store's room in bytes as in files (a
+folder of 4,096 files of 1 MiB each was up to 4 GiB read to keep 32 MiB); a file past a mirrored
+file's limit is counted without being read.
+
+**A full store never drops what a project cannot work without** (review 3). The last 256 places
+and 4 MiB of text (`project::KEPT_FILES`, `KEPT_BYTES`) are kept for the project's own kinds:
+other files never take them, so a note, a game file or a screen made on disk or by a tool while
+recipes fill the store still comes in; the project's own kinds may take any place free. What a
+full store leaves out is counted by kind and why, the game file and the notes among them
+(`project::Unmirrored`; `game file`, `notes`, `style folder` and `module files` are labels of the
+counts alone), and the orientation never says "none" of a kind that is on disk and was left out:
+"Notes: N on disk are not in the store", "Game file: game.json is on disk and not in the store".
+A file past the limits is mirrored when it next changes on disk with room; a start fills the
+store in the same order, so the same files stay out until some are deleted (it is not mirrored
+"when the engine starts again", as this page said before). With more of the project's own files
+than the store holds (4,100 notes), the game file and the style are taken first and the notes
+left out are counted and said. Held by `project::tests::a_full_store_keeps_the_projects_own_files_first`,
+`the_projects_own_files_past_the_limit_are_counted`,
+`a_mount_reads_no_more_bytes_than_the_store_has_room_for` and
+`the_watcher_at_the_limit_counts_as_a_fresh_mount_does` (300 seeded adds, deletes, renames and
+edits at the limit, against a fresh mount), and through the engine by
+`tests/store_limits.rs` (a `specula new` project with 4,097 and 4,200 recipes, and after a
+restart).
 
 ## An existing project
 
@@ -326,7 +352,8 @@ the git history of this page.
 
 - **The catalogue on the engine thread** (`perf_zones`, `frame/requests`, read after 60 pages of
   `project_catalog {kind: "recipes", limit: 50}` and three more calls; three runs at each size, 13
-  to 16 frames in the zone): with 4,070 recipes on disk, 0.041 to 0.044 ms mean and 0.053 to
+  to 19 frames in the zone; `perf_zones` keeps the last 120 frames, about 2 s, so these figures
+  are the last few pages and the three calls after them, not all 60 pages): with 4,070 recipes on disk, 0.041 to 0.044 ms mean and 0.053 to
   0.058 ms the most; with 10,000 on disk (4,096 in the store, 5,904 counted past its limits),
   0.039 to 0.045 ms mean and 0.055 to 0.060 ms the most; with 19,990 on disk (4,096 in the store),
   0.037 to 0.051 ms mean and 0.052 to 0.063 ms the most. Under `--strict-budget`, 9 runs, 3 stalls
@@ -337,8 +364,14 @@ the git history of this page.
   1.8 ms mean at 4,079 files, 13.7 ms the most and six `engine.stall` at 10,009.
 - **The refresh while a file changes**: thirty `project_patch` calls on a full store; the zone
   `orient_refresh` 0.009 ms mean, 0.195 ms the most (it looks at the one path that changed).
-- **What the store holds**: with 10,000 and with 19,990 recipes on disk, 4,096 in the store and
-  the rest said ("Not in the store: 15894 recipes, 1 styles (15895 past the store's limits)").
+- **What the store held then**: with 10,000 and with 19,990 recipes on disk, 4,096 in the store and
+  the rest said ("Not in the store: 15894 recipes, 1 styles (15895 past the store's limits)"): the
+  style was among what was left out, and at 4,200 the game file and the notes too, uncounted (review
+  3, finding 1; mended since: "The store's real bound").
 - The engine's start is not this page's: the GPU stage with the validation layer takes 20 to
   40 s with or without a project (the review measured it); a mount of a folder far past the
-  store's limits reads only what the store has room for.
+  store's limits reads only what the store has room for. The long wait of a first start on a
+  large project (222 s at 19,990 recipes on a cold disk; a caller waits up to 120 s and is told
+  `engine_starting`) is the model library's walk of every asset `.json` on the engine thread after
+  the server listens (`models::asset_streams`), not this lane's: it has been passed on to the
+  stalls' investigator.

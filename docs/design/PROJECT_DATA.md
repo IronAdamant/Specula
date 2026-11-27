@@ -98,10 +98,12 @@ mount and go at most 24 folders deep, past what can be mirrored (a project path 
 what is there. Files larger than 1 MiB, or not UTF-8, are listed under `skipped` and not mirrored.
 
 **What the store cannot mirror is counted, and said** (`project::Unmirrored`): a file of a listed kind found on disk
-and not taken in, by the kind it would be listed as and why: past the store's limits (a mount mirrors files in path
-order until the store is full, against the files of the same batch before it; one past them is mirrored when it next
-changes on disk with room, or when the engine starts again), a name that is not Unicode text, a name some system
-refuses, too deep, or bytes that cannot be mirrored. The orientation says the counts in one line, and
+and not taken in, by the kind it would be listed as and why: past the store's limits (a mount mirrors the project's own files
+first, the game file, notes, style, theme, strings and screens, then the rest by path, until the store is full, against the
+files of the same batch before it, with 256 places kept for the project's own files; one past them is mirrored when it
+next changes on disk with room, and a start fills the store in the same order, so it stays out until files are
+deleted: docs/design/ORIENTATION.md, "The store's real bound"), a name that is not Unicode text, a name some system
+refuses, a name longer than 128 characters, too deep, or bytes that cannot be mirrored. The orientation says the counts in one line, and
 `project_catalog` by kind and why (`not_in_store`), in the engine's own words with numbers only, never the files'
 names ([ORIENTATION.md](ORIENTATION.md)). The watcher's walk every five seconds counts them again; a file refused one
 by one is no longer counted once it is mirrored or gone from the disk.
