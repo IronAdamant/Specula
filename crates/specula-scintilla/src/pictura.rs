@@ -716,6 +716,13 @@ pub fn estimate(effect: &Effect, params: &Params, opts: &Options) -> u64 {
     estimate_parts(effect, params, opts).iter().sum::<f64>() as u64
 }
 
+/// One emitter's particles in one sampled frame ([`sample_extent`]): their texels' box and how
+/// many texels they can write (`None`: none drawn).
+type Sampled = Option<([f32; 4], f64)>;
+/// One emitter at one view: the texels one particle writes on the mean, its screen box in texels,
+/// how far its particles move and grow between two samples, and where one born since can be.
+type Bound = (f64, [f32; 4], [f32; 2], [f32; 4]);
+
 /// [`estimate`] by its parts, as [`Measured::work_parts`]: particles evaluated, texels drawn,
 /// texels watched.
 pub fn estimate_parts(effect: &Effect, params: &Params, opts: &Options) -> [f64; 3] {
@@ -768,13 +775,13 @@ pub fn estimate_parts(effect: &Effect, params: &Params, opts: &Options) -> [f64;
         .collect();
     let mut particles = Vec::new();
     let mut expected = vec![0.0f32; effect.emitters.len()];
-    let mut samples: Vec<(u32, Vec<Option<([f32; 4], f64)>>)> = Vec::new();
+    let mut samples: Vec<(u32, Vec<Sampled>)> = Vec::new();
     for view in views(effect) {
         let inst0 = Instance { target: view.target, ..Instance::new(effect, *params, eval::seed_of(1, 0.0, 0), 0.0, Placement::at(view.at)) };
         // Per emitter at this view: the texels one of its particles writes on the mean, its
         // screen box in texels (a margin of one for widening and rounding), and how far (texels)
         // its particles can move or grow between two samples.
-        let bound: Vec<(f64, [f32; 4], [f32; 2], [f32; 4])> = effect
+        let bound: Vec<Bound> = effect
             .emitters
             .iter()
             .map(|e| {
@@ -955,8 +962,8 @@ fn frame_eval_bound(effect: &Effect, rate: f32, at: f64, alive: &mut [(f64, f64)
 /// Where each emitter's particles of one frame are drawn (their texels' box) and how many texels
 /// they can write, past the fill cap thinned as the frame thins them (a fifth to spare for the
 /// hash that keeps each).
-fn sample_extent(canvas: &Canvas, particles: &[Particle], emitters: usize, alphas: &[Option<Vec<f32>>]) -> Vec<Option<([f32; 4], f64)>> {
-    let mut out: Vec<Option<([f32; 4], f64)>> = vec![None; emitters];
+fn sample_extent(canvas: &Canvas, particles: &[Particle], emitters: usize, alphas: &[Option<Vec<f32>>]) -> Vec<Sampled> {
+    let mut out: Vec<Sampled> = vec![None; emitters];
     let screen = f64::from(canvas.gw * canvas.gh);
     let fill: f64 = particles.iter().map(|q| footprint(canvas, q)).sum();
     let cap = f64::from(MAX_FILL) * screen;
@@ -997,7 +1004,7 @@ fn particle_texels(inst: &Instance, e: &crate::effect::Emitter, k: f32, min_px: 
     const N: usize = 32;
     let r = e.size_random;
     let r2 = (r[0] * r[0] + r[0] * r[1] + r[1] * r[1]) / 3.0;
-    let ms = (0..N).map(|i| e.size.eval((i as f32 + 0.5) / N as f32).powi(2)).sum::<f32>() / N as f32 * r2;
+    let ms = (0..N).map(|i| e.size.eval((i as f32 + 0.5) / N as f32)).map(|x| x * x).sum::<f32>() / N as f32 * r2;
     let scale = inst.params.size.max(0.0) * inst.placement.scale;
     let width = ms.sqrt() * scale;
     let long = match &e.beam {

@@ -246,15 +246,12 @@ fn the_estimate_bounds_the_work() {
         assert!(m.work <= m.estimate, "{name}: work {} over its estimate {}", m.work, m.estimate);
         let f = m.estimate as f64 / m.work.max(1) as f64;
         least = least.min(f);
-        let parts = estimate_parts(e, &Params::default(), &all);
-        println!("estimate {name}: {} / {} = {f:.2}  eval {:.0}/{} draw {:.0}/{} watch {:.0}/{}", m.estimate, m.work, parts[0], m.work_parts[0], parts[1], m.work_parts[1], parts[2], m.work_parts[2]);
         let w = if m.work >= MAX_WORK / 10 { &mut worst } else { &mut worst_small };
         if f > w.0 {
             *w = (f, name.clone());
         }
     }
-    println!("estimate over work: least {least:.2}, greatest {:.2} ({}) at a tenth of the ceiling or more, {:.2} ({}) below", worst.0, worst.1, worst_small.0, worst_small.1);
-    assert!(worst.0 <= ESTIMATE_FACTOR && worst_small.0 <= ESTIMATE_FACTOR_SMALL, "the estimate is {:.2} times the work of {} and {:.2} times that of {}", worst.0, worst.1, worst_small.0, worst_small.1);
+    assert!(worst.0 <= ESTIMATE_FACTOR && worst_small.0 <= ESTIMATE_FACTOR_SMALL, "the estimate is {:.2} times the work of {} and {:.2} times that of {} (least {least:.2})", worst.0, worst.1, worst_small.0, worst_small.1);
 }
 
 /// The single-stroke beam the join's handoff names (16 segments, one stroke a second) is

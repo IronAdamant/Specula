@@ -1097,14 +1097,11 @@ fn estimate_holds_over_the_library(step: usize) {
     }
     ratios.sort_by(|a, b| a.0.total_cmp(&b.0));
     let (least, median, most) = (&ratios[0], &ratios[ratios.len() / 2], &ratios[ratios.len() - 1]);
-    println!("estimate over work, {} sets: least {:.2} ({}), median {:.2}, greatest {:.2} ({}, work {})", ratios.len(), least.0, least.2, median.0, most.0, most.2, most.1);
     let big = ratios.iter().filter(|r| r.1 >= pictura::MAX_WORK / 10).map(|r| r.0).fold(0.0, f64::max);
-    println!("greatest where the work is a tenth of the ceiling or more: {big:.2}");
-    for r in ratios.iter().filter(|r| r.0 > pictura::ESTIMATE_FACTOR) {
-        println!("  {:.2} work {} {}", r.0, r.1, r.2);
-    }
-    assert!(big <= pictura::ESTIMATE_FACTOR, "{big}");
-    assert!(most.0 <= pictura::ESTIMATE_FACTOR_SMALL, "{most:?}");
+    // What the figures are (said only when it fails: a test prints nothing, `print_guard`).
+    let said = || format!("estimate over work, {} sets: least {:.2} ({}), median {:.2}, greatest {:.2} ({}, work {}); {big:.2} where the work is a tenth of the ceiling or more", ratios.len(), least.0, least.2, median.0, most.0, most.2, most.1);
+    assert!(big <= pictura::ESTIMATE_FACTOR, "{}", said());
+    assert!(most.0 <= pictura::ESTIMATE_FACTOR_SMALL, "{}", said());
 }
 
 #[test]
