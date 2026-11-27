@@ -488,3 +488,49 @@ fn a_save_and_load_at_every_tick_of_a_fire_goes_on_alike() {
     let _ = std::fs::remove_dir_all(&a.saves_dir);
     let _ = std::fs::remove_dir_all(&b.saves_dir);
 }
+
+/// What waits for fire between two ticks (more burnt out at one step than a tick takes) is part
+/// of a save: loaded while more than 64 wait, the run goes on to the same hashes and destroys them all.
+#[test]
+fn the_burnt_out_waiting_for_fire_are_saved() {
+    static SAVES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let build = || {
+        let mut e = engine()?;
+        e.saves_dir = std::env::temp_dir().join(format!("specula-elementa-doomed-{}-{}", std::process::id(), SAVES.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+        for i in 0..200 {
+            let mut s = SpawnSpec::new(Shape::Cube);
+            s.name = Some(format!("g{i}"));
+            s.position = Vec3::new((i % 20) as f32 * 3.0, 0.2, (i / 20) as f32 * 3.0);
+            s.props = element("grass", 1.0, 1.0);
+            put(&mut e, crate::write_policy::Rule::World, s);
+        }
+        Some(e)
+    };
+    let Some(mut a) = build() else { return };
+    let mut run = Vec::new();
+    let mut at = None;
+    for t in 0..200 {
+        let h = tick(&mut a);
+        run.push((a.state_hash(), h));
+        if at.is_none() && a.elementa.doomed().len() > 64 {
+            at = Some(t);
+        }
+    }
+    let at = at.expect("more burnt out at one step than a tick takes");
+    let Some(mut b) = build() else { return };
+    for want in &run[..=at] {
+        let h = tick(&mut b);
+        assert_eq!(&(b.state_hash(), h), want);
+    }
+    let waiting = b.elementa.doomed().clone();
+    assert!(waiting.len() > 64, "{}", waiting.len());
+    b.save_and_load_now("doomed").map_err(|e| e.to_json().to_string()).expect("saves and loads");
+    assert_eq!(b.elementa.doomed(), &waiting, "the load holds what waits for fire");
+    for (t, want) in run.iter().enumerate().skip(at + 1) {
+        let h = tick(&mut b);
+        assert_eq!(&(b.state_hash(), h), want, "after the load, tick {t}");
+    }
+    assert_eq!(b.world.persistent_entities().filter(|x| x.name.starts_with('g')).count(), 0, "fire took every one");
+    let _ = std::fs::remove_dir_all(&a.saves_dir);
+    let _ = std::fs::remove_dir_all(&b.saves_dir);
+}
