@@ -151,6 +151,7 @@ impl ProjectEffect {
                     kind: if effect.finished_after().is_some() { Kind::Oneshot } else { Kind::Loop },
                     effect,
                     decal: None,
+                    decal_variants: None,
                     sound: None,
                     shake: None,
                     behaviour: None,

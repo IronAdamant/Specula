@@ -28,6 +28,9 @@ impl Ctx<'_> {
 pub struct Made {
     pub effect: Json,
     pub decal: Option<DecalSpec>,
+    /// The decal's texture is an atlas of variants: the engine picks one per instance from its
+    /// seed at play time ([`DecalVariants`]).
+    pub decal_variants: Option<DecalVariants>,
     /// A sound recipe (JSON as `specula-audio` reads it), at size 1.
     pub sound: Option<Box<dyn Fn(f64) -> Json>>,
     pub shake: Option<f32>,
@@ -36,7 +39,49 @@ pub struct Made {
 
 impl Made {
     pub fn of(effect: Json) -> Made {
-        Made { effect, decal: None, sound: None, shake: None, notes: Notes::default() }
+        Made { effect, decal: None, decal_variants: None, sound: None, shake: None, notes: Notes::default() }
+    }
+}
+
+/// A decal whose texture (its `uv` rect) is an atlas of `cols × rows` variants, `mirror`
+/// doubling them by flipping in x. **The variant is chosen at play time, from the instance's
+/// seed** (a composition is keyed without the seed, so it cannot be chosen when composed): the
+/// engine takes `h = hash(instance seed, "decal")` through `specula_core::hash` (never a
+/// `HashMap`'s), the cell `h mod (cols × rows)` (in reading order: row by row from the rect's
+/// top-left) and the mirror from the next bit of the same hash, the same in the world, a preview
+/// and a capture ([`DecalVariants::pick`]). With none, a decal is drawn whole.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DecalVariants {
+    pub cols: u32,
+    pub rows: u32,
+    pub mirror: bool,
+}
+
+impl DecalVariants {
+    /// The most cells an atlas has.
+    pub const MAX_CELLS: u32 = 256;
+
+    /// The cell (in reading order) and whether it is mirrored, for an instance's seed.
+    pub fn pick(&self, seed: u32) -> (u32, bool) {
+        let mut h = specula_core::hash::StableHasher::with_seed(0xDEC4);
+        h.write_u32(seed);
+        h.write_str("decal");
+        let v = h.finish();
+        let cells = (self.cols.max(1) * self.rows.max(1)).min(Self::MAX_CELLS);
+        let cell = (v % u64::from(cells)) as u32;
+        (cell, self.mirror && (v >> 32) & 1 == 1)
+    }
+
+    /// The uv rect `[u0, v0, u1, v1]` of the cell an instance's seed picks, inside `uv` (the
+    /// decal's whole rect); a mirrored cell has its u0 and u1 swapped.
+    pub fn uv(&self, uv: [f32; 4], seed: u32) -> [f32; 4] {
+        let (cell, mirror) = self.pick(seed);
+        let (cols, rows) = (self.cols.max(1), self.rows.max(1));
+        let (cx, cy) = (cell % cols, cell / cols);
+        let (w, h) = ((uv[2] - uv[0]) / cols as f32, (uv[3] - uv[1]) / rows as f32);
+        let (u0, v0) = (uv[0] + w * cx as f32, uv[1] + h * cy as f32);
+        let (u0, u1) = if mirror { (u0 + w, u0) } else { (u0, u0 + w) };
+        [u0, v0, u1, v0 + h]
     }
 }
 
@@ -72,9 +117,13 @@ pub struct Composite {
     pub name: &'static str,
     pub entry: &'static str,
     pub kind: Kind,
-    /// Particles and the light, validated by `Effect::parse` (photosensitivity included).
+    /// Particles and the light, validated by `Effect::parse` (photosensitivity included), except
+    /// a saturated red the caller gave that flashes: drawn as given, said by [`RED_GIVEN`] and
+    /// refused by the caller's check.
     pub effect: Effect,
     pub decal: Option<DecalSpec>,
+    /// The decal is an atlas of variants, one picked per instance at play time.
+    pub decal_variants: Option<DecalVariants>,
     pub sound: Option<Sound>,
     /// Metres of camera shake it would suggest: data only (the camera is the game's).
     pub shake: Option<f32>,
@@ -223,6 +272,18 @@ impl Palette {
 /// Composes `found` with `args` (from [`Args::parse`]), colours by `palette` where the call gave
 /// none.
 pub fn compose(found: &Found, args: &Args, palette: Option<&Palette>) -> Result<Composite, ComposeError> {
+    compose_with(found, args, palette, true)
+}
+
+/// [`compose`] without the flash rule's repair: the effect as the entry made it, parsed without
+/// the photosensitivity refusal, so that a test or a probe can measure what the entry itself
+/// would flash and name the emitter. Never played: the engine composes with [`compose`].
+#[doc(hidden)]
+pub fn compose_unrepaired(found: &Found, args: &Args, palette: Option<&Palette>) -> Result<Composite, ComposeError> {
+    compose_with(found, args, palette, false)
+}
+
+fn compose_with(found: &Found, args: &Args, palette: Option<&Palette>, repair: bool) -> Result<Composite, ComposeError> {
     let entry = found.entry;
     // Colours: given in the call, else the project's palette, else the entry's own.
     let roles: Vec<(&'static str, String)> = entry
@@ -254,6 +315,9 @@ pub fn compose(found: &Found, args: &Args, palette: Option<&Palette>) -> Result<
     let size = args.changed("size");
     if let Some(s) = size {
         edit::froude(&mut json, s, &mut notes);
+        if s > 1.0 {
+            thin_clouds(&mut json, s);
+        }
     }
     if let Some(k) = args.changed("intensity") {
         edit::intensity(&mut json, k, &mut notes);
@@ -281,7 +345,19 @@ pub fn compose(found: &Found, args: &Args, palette: Option<&Palette>) -> Result<
             notes.add(GORE_UNSET);
         }
     }
-    let effect = parse_within_flash_rule(json, &mut notes)?;
+    // Saturated red over a large area is a red flash by itself. The library's own colours are
+    // held at its edge (the entry's author keeps the rule by construction, so a default never
+    // says anything); a colour given by the caller, the project's palette or its gore setting is
+    // drawn as given, never moved: if it then breaks the rule, the composition says so with the
+    // measured figure and the caller's check refuses it ([`RED_GIVEN`]).
+    let own_colours = ctx.roles.iter().zip(entry.roles).all(|(c, r)| c.1 == r.default) && (parts.is_empty() || !matches!(gore, Gore::Recoloured(_)));
+    let given = if own_colours { Vec::new() } else { given_colours(&ctx, found, &json) };
+    hold_reds(&mut json, &given)?;
+    let effect = if repair {
+        parse_within_flash_rule(json, &given, &mut notes)?
+    } else {
+        parse_unrepaired(&json)?
+    };
     let scale = size.unwrap_or(1.0);
     let decal = made.decal.map(|mut d| {
         if scale != 1.0 {
@@ -317,6 +393,7 @@ pub fn compose(found: &Found, args: &Args, palette: Option<&Palette>) -> Result<
         entry: entry.name,
         kind: entry.kind,
         effect,
+        decal_variants: made.decal_variants.filter(|_| decal.is_some()),
         decal,
         sound,
         shake: made.shake.map(|s| s * scale.sqrt() as f32),
@@ -327,6 +404,122 @@ pub fn compose(found: &Found, args: &Args, palette: Option<&Palette>) -> Result<
     })
 }
 
+/// An effect made `s` times larger by `size` is not `s²` times more smoke in front of the eye:
+/// what a viewer sees of a cloud is its outline and its overall veil, so each puff of a cloud
+/// (an alpha-blended, lit emitter: smoke, dust, steam) thins as 1/√s past the natural size. Its
+/// fill grows as s^1.5 instead of s² (a compromise of look and cost, said in EFFECTUS.md);
+/// flames, sparks and glows keep their opacity.
+fn thin_clouds(json: &mut Json, s: f64) {
+    let mut notes = Notes::default();
+    for e in edit::emitters(json).iter_mut() {
+        let cloud = e.get("lit").and_then(Json::as_bool).unwrap_or(false) && e.get("blend").and_then(Json::as_str) == Some("alpha");
+        if cloud {
+            edit::scale(e, "alpha", 1.0 / s.sqrt(), 0.0, 1.0, "alpha", &mut notes);
+        }
+    }
+}
+
+/// What a composition says when a colour it was given (by the caller, the project's palette or
+/// its gore setting) is saturated red on a part large enough to flash by itself: the colour is
+/// drawn as given and not moved, and the measured figure follows. `vfx_check`, `effectus_get`
+/// and an agent's own spawn refuse such an effect with that figure.
+pub const RED_GIVEN: &str = "a colour given is drawn as given and flashes as saturated red on a large part (WCAG 2.3.1, more than 3 a second); it is not moved: the check refuses it; a darker or less saturated red, or a smaller effect, keeps the rule";
+
+/// Which emitters (by name) carry a colour that is not the library's own: with every role at
+/// the entry's default, none; else each emitter whose `color` differs from the one the entry
+/// makes at its default colours with the same numbers (a caller's, a palette's or the gore
+/// setting's colour, or a gradient made from one).
+fn given_colours(ctx: &Ctx, found: &Found, json: &Json) -> Vec<String> {
+    let entry = found.entry;
+    let mut json = json.clone();
+    let list = edit::emitters(&mut json);
+    let own_ctx = Ctx { args: ctx.args, roles: entry.roles.iter().map(|r| (r.name, r.default.to_owned())).collect() };
+    let own = (entry.make)(&own_ctx).effect;
+    differing(list, &own)
+}
+
+/// The names of `list`'s emitters whose `color` is not the same-named emitter's in `own`.
+fn differing(list: &[Json], own: &Json) -> Vec<String> {
+    let mut own = own.clone();
+    let theirs = edit::emitters(&mut own);
+    list.iter()
+        .filter(|e| {
+            let o = theirs.iter().find(|o| edit::name(o) == edit::name(e));
+            o.is_none_or(|o| o.get("color").map(Json::to_string) != e.get("color").map(Json::to_string))
+        })
+        .map(|e| edit::name(e).to_owned())
+        .collect()
+}
+
+/// Screen pixels per metre at the flash rule's reference view (3 m, 60°, 720 lines).
+fn flash_px_per_m() -> f32 {
+    720.0 / (2.0 * 3.0 * specula_core::dmath::tan(30f32.to_radians()))
+}
+
+/// Holds out of saturated red ([`crate::heat::hold_red`]) every colour of every emitter whose
+/// particles together can cover the flash rule's significant area at its reference view
+/// (`peak × the largest particle's area`): a small emitter (sparks, embers) keeps its reds, which
+/// can never make a flash; nor does an emitter in `given` (a colour not the library's own, drawn as
+/// given). Returns how many colours changed.
+fn hold_reds(json: &mut Json, given: &[String]) -> Result<usize, ComposeError> {
+    let effect = parse_unrepaired(json)?;
+    let need = specula_scintilla::flash::significant_change();
+    let px = flash_px_per_m();
+    let mut changed = 0;
+    for (m, e) in effect.emitters.iter().zip(edit::emitters(json).iter_mut()) {
+        if given.iter().any(|g| g == edit::name(e)) {
+            continue;
+        }
+        let size = m.size.keys.iter().map(|k| k[1]).fold(0.0f32, f32::max) * m.size_random[1];
+        let area = m.peak() * (size * px) * (size * px);
+        if area < need {
+            continue;
+        }
+        // The gradient's keys as Scintilla read them (sRGB), held, written back as `#rrggbb`.
+        let mut keys: Vec<(f32, [f32; 3])> = m.color.keys.clone();
+        if crate::heat::hold_gradient(&mut keys, m.emissive) {
+            changed += 1;
+            let j = if keys.len() == 1 {
+                Json::from(hex_of(keys[0].1))
+            } else {
+                Json::arr(keys.iter().map(|(u, c)| Json::arr([Json::from(specula_core::dmath::round_f64(f64::from(*u) * 1000.0) / 1000.0), Json::from(hex_of(*c))])))
+            };
+            e.set("color", j);
+        }
+    }
+    Ok(changed)
+}
+
+/// The effect as written, with no flash refusal (Scintilla keeps its own unchecked parse to
+/// itself): parsed with every particle a speck and the light dark, so the refusal cannot
+/// trigger, then given back each emitter's size and the light's intensity. For measuring only.
+fn parse_unrepaired(json: &Json) -> Result<Effect, ComposeError> {
+    let err = |e: specula_scintilla::error::VfxError| ComposeError { code: e.code.to_owned(), field: e.field.clone(), message: e.message };
+    let mut quiet = json.clone();
+    let mut sizes = Vec::new();
+    for e in edit::emitters(&mut quiet).iter_mut() {
+        sizes.push(e.get("size").cloned());
+        e.set("size", Json::from(1e-4));
+    }
+    let intensity = json.get("light").and_then(|l| l.get("intensity")).and_then(Json::as_f64).unwrap_or(1.0);
+    if let Some(l) = edit::field(&mut quiet, "light") {
+        l.set("intensity", Json::from(0.0));
+    }
+    let mut effect = Effect::parse(&quiet).map_err(err)?;
+    for (k, (m, s)) in effect.emitters.iter_mut().zip(sizes).enumerate() {
+        if let Some(s) = s {
+            let at = specula_scintilla::error::Path::root(&format!("emitters[{k}].size"));
+            m.size = specula_scintilla::curve::Curve::parse(&s, &at, 0.0, specula_scintilla::effect::MAX_SIZE).map_err(err)?;
+        } else {
+            m.size = specula_scintilla::curve::Curve::constant(0.2);
+        }
+    }
+    if let Some(l) = effect.light.as_mut() {
+        l.intensity = intensity as f32;
+    }
+    Ok(effect)
+}
+
 /// Steps a composition takes against flashing before it gives up.
 pub const FLASH_STEPS: usize = 16;
 
@@ -335,9 +528,12 @@ pub const FLASH_STEPS: usize = 16;
 /// what the refusal names: the particles fade in rather than appear at once; saturated red is
 /// moved towards grey (red flashes) or the particles and light are dimmed (brightening and
 /// darkening); a longer fade; and last, a part that still flashes is left out. The composite
-/// says what was done. No arguments an agent can give make an entry that flashes
-/// (docs/design/EFFECTUS.md, "Budgets and safety").
-fn parse_within_flash_rule(mut json: Json, notes: &mut Notes) -> Result<Effect, ComposeError> {
+/// says what was done. No numbers an agent can give make an entry that flashes
+/// (docs/design/EFFECTUS.md, "Budgets and safety"). **A colour given is never moved:** where
+/// the red that flashes is on an emitter in `given` (its colour the caller's, the palette's or
+/// the gore setting's), nothing is greyed: the effect comes back as composed, the note
+/// [`RED_GIVEN`] says so with Scintilla's measured figure, and the caller's check refuses it.
+pub(crate) fn parse_within_flash_rule(mut json: Json, given: &[String], notes: &mut Notes) -> Result<Effect, ComposeError> {
     let mut done: Vec<&str> = Vec::new();
     for step in 0..=FLASH_STEPS {
         match Effect::parse(&json) {
@@ -350,6 +546,18 @@ fn parse_within_flash_rule(mut json: Json, notes: &mut Notes) -> Result<Effect, 
             }
             Err(e) if e.code == "photosensitive" && step < FLASH_STEPS => {
                 let red = e.message.starts_with("red");
+                let on_given = match edit::named_of(&e.field) {
+                    Some(i) => edit::emitters(&mut json).get(i).is_some_and(|m| given.iter().any(|g| g == edit::name(m))),
+                    None => !given.is_empty(),
+                };
+                if red && on_given {
+                    if !done.is_empty() {
+                        done.dedup();
+                        notes.add(format!("{} to stay within 3 flashes a second", done.join(", then ")));
+                    }
+                    notes.add(format!("{RED_GIVEN} ({}: {})", e.field, e.message));
+                    return parse_unrepaired(&json);
+                }
                 match step {
                     0 => {
                         edit::soften(&mut json, &e.field, 0.15);
@@ -383,9 +591,9 @@ fn parse_within_flash_rule(mut json: Json, notes: &mut Notes) -> Result<Effect, 
 pub struct Cost {
     /// Most particles alive at once (`Effect::peak`).
     pub particles: f32,
-    /// CPU work at that peak (`work_per_particle` × each emitter's peak).
+    /// CPU work at that peak (`work_per_particle` Ã— each emitter's peak).
     pub work: f32,
-    /// Screens of particle pixels at `vfx_check`'s reference view (8 m away, 1280 × 720, 50°),
+    /// Screens of particle pixels at `vfx_check`'s reference view (8 m away, 1280 Ã— 720, 50Â°),
     /// as its `overdraw` counts them: what the frame's fill cap is held against.
     pub fill: f32,
     /// The same at a view that frames the effect whole ([`Cost::view_m`] away): what a large

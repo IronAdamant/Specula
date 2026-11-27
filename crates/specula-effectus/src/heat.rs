@@ -34,7 +34,10 @@ pub fn theta(c: Cooling, u: f32) -> f32 {
 }
 
 /// A colour curve of `n` keys (2..16): the stops are `(θ, "#rrggbb")` from the hottest (θ = 1)
-/// down, and a key's colour is the stops' colour at its θ times θ^power.
+/// down, and a key's colour is the stops' colour at its θ times θ^power. **A cooling thing never
+/// brightens:** a key brighter (in luminance) than the key before it is dimmed to that key's
+/// luminance, keeping its hue, so stops a caller gives in any order still cool (a white `char`
+/// after a dark `ember` is a grey of the ember's brightness, not a flare).
 pub fn curve(stops: &[(f32, &str)], c: Cooling, n: usize) -> Json {
     let n = n.clamp(2, 16);
     let stops: Vec<(f32, [f32; 3])> = stops.iter().map(|(t, s)| (*t, hex(s).unwrap_or([1.0; 3]))).collect();
@@ -52,18 +55,209 @@ pub fn curve(stops: &[(f32, &str)], c: Cooling, n: usize) -> Json {
         }
         stops[stops.len() - 1].1
     };
+    let mut prev = f32::INFINITY;
+    let mut first = 0.0f32;
+    let mut last_col = [1.0f32; 3];
     Json::arr((0..n).map(|i| {
         let u = i as f32 / (n - 1) as f32;
         let t = theta(c, u);
         let b = dmath::pow(t.max(1e-4), c.power);
-        let col = at(t).map(|x| x * b);
+        let mut col = at(t).map(|x| x * b);
+        let y = luminance(col);
+        if i == 0 {
+            first = y;
+        }
+        if y > prev {
+            // Dimmed in linear light to the last key's luminance (hue and saturation kept).
+            let k = prev / y;
+            col = col.map(|x| srgb_of(lin(x) * k));
+        }
+        // **Nor does it go dark at once:** radiance falls as T⁴, so a key is never dimmer than the
+        // first key times θ⁴ at its age (stops a caller gives, black after white, would otherwise
+        // snap the glow off in one key: a pulse so short that a stream of them flickers as a
+        // whole). A black key takes the last key's hue at that brightness.
+        let floor = (first * t * t * t * t).min(prev);
+        let y = luminance(col);
+        if y < floor && floor > 0.0 {
+            let base = if y > 1e-5 { col } else { last_col };
+            let yb = luminance(base).max(1e-6);
+            col = base.map(|x| srgb_of((lin(x) * floor / yb).min(1.0)));
+        }
+        let col = crate::args::hex(&hex_of(col)).unwrap_or(col);
+        prev = prev.min(luminance(col));
+        last_col = col;
         Json::arr([Json::from(dmath::round_f64(f64::from(u) * 1000.0) / 1000.0), Json::from(hex_of(col).as_str())])
     }))
+}
+
+/// Relative luminance of an sRGB colour (linear light, Rec. 709 weights).
+pub fn luminance(srgb: [f32; 3]) -> f32 {
+    let l = srgb.map(lin);
+    0.2126 * l[0] + 0.7152 * l[1] + 0.0722 * l[2]
+}
+
+/// The flash rule's saturated red (WCAG 2.3.1 as Scintilla's `flash` measures it): a colour in
+/// linear light, times its glow and clipped at white, whose red is at least 0.8 of its sum. The
+/// rule weighs it by how far red stands above green and blue together (fully from 1/16), so even
+/// a dim deep red counts in part: a large area of it appearing or going is a red flash by itself.
+pub fn saturated_red(srgb: [f32; 3], glow: f32) -> bool {
+    let l = srgb.map(|x| (lin(x) * glow).min(1.0));
+    let sum = l[0] + l[1] + l[2];
+    sum > 0.0 && l[0] / sum >= 0.8 && l[0] - l[1] - l[2] > 0.0
+}
+
+/// The red share a held colour is brought to (under the rule's 0.8, with room for rounding).
+const HELD_SHARE: f32 = 0.78;
+
+/// `srgb` held out of [`saturated_red`] at `glow`: its green is raised (at the glow, after the
+/// clip) until red is [`HELD_SHARE`] of the sum, which keeps its brightness and moves its hue the
+/// least distance towards orange: the nearest colour the rule does not count as a red flash.
+/// A colour that is not saturated red comes back as it was.
+pub fn hold_red(srgb: [f32; 3], glow: f32) -> [f32; 3] {
+    if glow <= 0.0 || !saturated_red(srgb, glow) {
+        return srgb;
+    }
+    let l = srgb.map(lin);
+    let r = (l[0] * glow).min(1.0);
+    let b = (l[2] * glow).min(1.0);
+    // r / (r + g + b) = share  =>  g = r / share - r - b (at the glow; below the clip).
+    let g = (r / HELD_SHARE - r - b).clamp(0.0, 1.0);
+    let held = [l[0], (g / glow).max(l[1]), l[2]].map(srgb_of);
+    // Rounding to bytes can land back on the rule's edge: step green up until it is clear.
+    let mut c = crate::args::hex(&hex_of(held)).unwrap_or(held);
+    for _ in 0..8 {
+        if !saturated_red(c, glow) {
+            break;
+        }
+        c[1] = (c[1] + 1.0 / 255.0).min(1.0);
+        c = crate::args::hex(&hex_of(c)).unwrap_or(c);
+    }
+    c
+}
+
+/// Most keys a gradient may have (Scintilla's limit).
+const MAX_KEYS: usize = 16;
+
+/// A gradient's keys `(u, sRGB)` held out of saturated red at `glow`, between its keys as well:
+/// Scintilla blends keys in linear light, and a blend of two held colours can still cross the
+/// rule's edge where red is clipped at white and green is not, so wherever a blend is red a held
+/// key is put in its place (up to the 16 keys a gradient has; past them every key is held with
+/// the clip left out, which no blend can cross). Returns whether anything changed.
+pub fn hold_gradient(keys: &mut Vec<(f32, [f32; 3])>, glow: f32) -> bool {
+    let cooling = keys.len() > 1 && keys.windows(2).all(|w| luminance(w[1].1) <= luminance(w[0].1) + 1e-4);
+    if !cooling || glow <= 0.0 {
+        return hold_gradient_keys(keys, glow);
+    }
+    // A cooling ramp (each key no brighter than the one before) stays one: every key is held by
+    // its unclipped red share, which no blend of keys and no dimming can cross (the share does
+    // not change with brightness), and a key its held green made brighter than the key before is
+    // dimmed back, keeping its hue. So a cooling thing still only darkens, through dark
+    // red-brown to nothing.
+    let before = keys.clone();
+    let mut prev = f32::INFINITY;
+    for k in keys.iter_mut() {
+        if keys_red_between(k.1, glow) {
+            let l = k.1.map(lin);
+            let g = (l[0] / HELD_SHARE - l[0] - l[2]).max(l[1]);
+            k.1 = [l[0], g.min(1.0), l[2]].map(srgb_of);
+        }
+        let y = luminance(k.1);
+        if y > prev && y > 0.0 {
+            let f = prev / y;
+            k.1 = k.1.map(|x| srgb_of(lin(x) * f));
+        }
+        // Bytes, then green a step up wherever rounding put the share back on the edge.
+        k.1 = crate::args::hex(&hex_of(k.1)).unwrap_or(k.1);
+        for _ in 0..8 {
+            if !keys_red_between(k.1, glow) {
+                break;
+            }
+            k.1[1] = (k.1[1] + 1.0 / 255.0).min(1.0);
+            k.1 = crate::args::hex(&hex_of(k.1)).unwrap_or(k.1);
+        }
+        prev = prev.min(luminance(k.1));
+    }
+    *keys != before
+}
+
+fn hold_gradient_keys(keys: &mut Vec<(f32, [f32; 3])>, glow: f32) -> bool {
+    let before = keys.clone();
+    for k in keys.iter_mut() {
+        k.1 = hold_red(k.1, glow);
+    }
+    let mixed = |a: [f32; 3], b: [f32; 3], t: f32| -> [f32; 3] {
+        let (a, b) = (a.map(lin), b.map(lin));
+        [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t].map(srgb_of)
+    };
+    'search: loop {
+        for i in 0..keys.len().saturating_sub(1) {
+            let ((u0, c0), (u1, c1)) = (keys[i], keys[i + 1]);
+            for s in 1..32 {
+                let t = s as f32 / 32.0;
+                let c = mixed(c0, c1, t);
+                if saturated_red(c, glow) {
+                    if keys.len() >= MAX_KEYS {
+                        break 'search;
+                    }
+                    let u = dmath::round(1000.0 * (u0 + (u1 - u0) * t)) / 1000.0;
+                    keys.insert(i + 1, (u, hold_red(c, glow)));
+                    continue 'search;
+                }
+            }
+        }
+        return *keys != before;
+    }
+    // Out of keys: hold every key against its unclipped red, which a blend cannot cross (the
+    // rule's share is linear in the colour, and the clip only ever lowers red).
+    *keys = before;
+    for k in keys.iter_mut() {
+        if saturated_red(k.1, glow) || keys_red_between(k.1, glow) {
+            let l = k.1.map(lin);
+            let g = (l[0] / HELD_SHARE - l[0] - l[2]).max(l[1]);
+            k.1 = [l[0], g.min(1.0), l[2]].map(srgb_of);
+            k.1 = crate::args::hex(&hex_of(k.1)).unwrap_or(k.1);
+        }
+    }
+    true
+}
+
+/// Whether a colour's unclipped red share passes the rule's (a blend with it may be red).
+fn keys_red_between(srgb: [f32; 3], glow: f32) -> bool {
+    let l = srgb.map(lin);
+    let sum = l[0] + l[1] + l[2];
+    glow > 0.0 && sum > 0.0 && l[0] / sum >= HELD_SHARE
+}
+
+/// sRGB to linear light, exactly as Scintilla converts a gradient's keys.
+fn lin(c: f32) -> f32 {
+    specula_scintilla::curve::srgb_to_linear(c)
+}
+
+fn srgb_of(l: f32) -> f32 {
+    specula_scintilla::curve::linear_to_srgb(l)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_held_red_is_not_the_flash_rules_red_and_other_colours_are_untouched() {
+        for glow in [0.5f32, 1.0, 2.6, 3.6, 7.0, 30.0] {
+            for c in [[1.0f32, 0.0, 0.0], [0.63, 0.16, 0.03], [0.8, 0.05, 0.05], [0.3, 0.0, 0.0], [1.0, 0.13, 0.0]] {
+                let h = hold_red(c, glow);
+                assert!(!saturated_red(h, glow), "{c:?} at {glow}: held {h:?}");
+                assert!((h[0] - c[0]).abs() <= 1.0 / 255.0 && (h[2] - c[2]).abs() <= 1.0 / 255.0 && h[1] >= c[1], "only green rises (to the byte): {c:?} -> {h:?}");
+            }
+            for c in [[1.0f32, 0.55, 0.16], [0.9, 0.9, 0.9], [0.2, 0.3, 1.0], [0.0, 0.0, 0.0]] {
+                if !saturated_red(c, glow) {
+                    assert_eq!(hold_red(c, glow), c);
+                }
+            }
+        }
+        // The rule's own figures: pure red is red, and so is a dim deep red (weighed in part).
+        assert!(saturated_red([1.0, 0.0, 0.0], 1.0) && saturated_red([0.1, 0.0, 0.0], 1.0) && !saturated_red([1.0, 0.6, 0.2], 1.0));
+    }
 
     #[test]
     fn a_cooling_part_darkens_and_reddens_with_age() {
