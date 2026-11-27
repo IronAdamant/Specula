@@ -90,7 +90,7 @@ const PART_ABOUT: &[(&str, &str)] = &[
     ("when", "an expression: the part is built only when it is not 0"),
     ("shape", "one shape: {\"op\": NAME, ...its fields} (one of shape, include, generate)"),
     ("include", "another recipe's path, built in as this part"),
-    ("generate", "a generator: {\"op\": building | scatter | terrain, ...}"),
+    ("generate", "a generator: {\"op\": building | scatter | terrain | tree, ...}"),
     ("params", "{name: expression}: an included recipe's parameters"),
     ("ops", "operations applied in order: [{\"op\": NAME, ...its fields}]"),
     ("smooth_angle", "as the recipe's, for this part; given here it also smooths a faceted library solid"),

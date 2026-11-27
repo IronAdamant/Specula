@@ -114,6 +114,7 @@ pub mod shape;
 pub mod style;
 pub mod terrain;
 pub mod texgraph;
+pub mod tree;
 pub mod work;
 
 pub use collider::{Collider, ColliderKind};

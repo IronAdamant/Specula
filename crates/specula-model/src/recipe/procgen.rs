@@ -14,6 +14,8 @@ use crate::sdf;
 use crate::terrain::{self, Terrain, TerrainSpec};
 use crate::texgraph::{self, TexGraph, TextureSet};
 
+mod arbor;
+
 /// Most operands of one boolean, items of one scatter, variants of one item.
 pub(super) const MAX_OPERANDS: usize = 64;
 const MAX_ITEMS: usize = 16;
@@ -186,7 +188,7 @@ const SCATTER: &[Field] = &[
 ];
 
 /// Part generators (a part's `generate`).
-pub(super) const GENERATORS: &[(&str, &[Field])] = &[("building", BUILDING), ("scatter", SCATTER), ("terrain", TERRAIN)];
+pub(super) const GENERATORS: &[(&str, &[Field])] = &[("building", BUILDING), ("scatter", SCATTER), ("terrain", TERRAIN), ("tree", arbor::TREE)];
 
 /// Names of the generators (for docs and tools).
 pub fn generator_names() -> Vec<&'static str> {
@@ -907,6 +909,7 @@ impl Gen<'_, '_> {
             "building" => self.building(n),
             "terrain" => self.terrain(n),
             "scatter" => self.scatter(n),
+            "tree" => self.tree(n),
             other => Err(e(&n.path, ErrorCode::UnknownOp, format!("unknown generator '{other}'"))),
         }
     }
