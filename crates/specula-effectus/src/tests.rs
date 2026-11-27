@@ -1065,3 +1065,56 @@ fn a_red_that_flashes_is_greyed_only_when_it_is_the_librarys_own() {
     assert!(note.contains("emitters[0]") && note.contains("a second"), "with the field and the figure: {note}");
     assert!(specula_scintilla::Effect::parse(&as_given.to_json()).is_err(), "and the check refuses it");
 }
+
+/// The measured check's estimate over the library (`pictura::estimate`, what the ceiling is held
+/// against before any work): over every word at its defaults and the corners `step` apart, never
+/// under the work the check then does (all of it, no stop at a failing frame), and within
+/// `pictura::ESTIMATE_FACTOR` of it where the work is a tenth of the ceiling or more
+/// (`ESTIMATE_FACTOR_SMALL` below). Prints estimate over work: least, median, greatest.
+fn estimate_holds_over_the_library(step: usize) {
+    use specula_scintilla::pictura::{self, Options};
+    let all = Options { stop_at_failure: false, max_work: u64::MAX, ..Options::default() };
+    let mut sets: Vec<(String, crate::Composite)> = Vec::new();
+    for w in words() {
+        let f = find(w).unwrap();
+        sets.push((w.to_owned(), compose(&f, &Args::defaults(&f), None).unwrap()));
+    }
+    for e in entries() {
+        for a in corners(e).into_iter().step_by(step) {
+            sets.push((format!("{} {}", e.name, a.given_json()), compose(&found(e), &a, None).unwrap()));
+        }
+    }
+    let mut ratios: Vec<(f64, u64, String)> = Vec::new();
+    for (name, c) in &sets {
+        let m = pictura::measure_with(&c.effect, &Params::default(), &all);
+        if m.unverified.is_some() {
+            // Past the check's seconds of frames (not the ceiling: the ceiling is not held here).
+            continue;
+        }
+        assert!(m.work <= m.estimate, "{name}: work {} over its estimate {}", m.work, m.estimate);
+        let p = pictura::estimate_parts(&c.effect, &Params::default(), &all);
+        ratios.push((m.estimate as f64 / m.work.max(1) as f64, m.work, format!("{name} [eval {:.0}/{} draw {:.0}/{} watch {:.0}/{} frames {}]", p[0], m.work_parts[0], p[1], m.work_parts[1], p[2], m.work_parts[2], m.frames)));
+    }
+    ratios.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let (least, median, most) = (&ratios[0], &ratios[ratios.len() / 2], &ratios[ratios.len() - 1]);
+    println!("estimate over work, {} sets: least {:.2} ({}), median {:.2}, greatest {:.2} ({}, work {})", ratios.len(), least.0, least.2, median.0, most.0, most.2, most.1);
+    let big = ratios.iter().filter(|r| r.1 >= pictura::MAX_WORK / 10).map(|r| r.0).fold(0.0, f64::max);
+    println!("greatest where the work is a tenth of the ceiling or more: {big:.2}");
+    for r in ratios.iter().filter(|r| r.0 > pictura::ESTIMATE_FACTOR) {
+        println!("  {:.2} work {} {}", r.0, r.1, r.2);
+    }
+    assert!(big <= pictura::ESTIMATE_FACTOR, "{big}");
+    assert!(most.0 <= pictura::ESTIMATE_FACTOR_SMALL, "{most:?}");
+}
+
+#[test]
+fn the_measured_checks_estimate_holds_over_the_library() {
+    estimate_holds_over_the_library(37);
+}
+
+#[test]
+#[ignore = "minutes: every corner of every entry measured whole"]
+fn the_measured_checks_estimate_holds_over_every_corner() {
+    estimate_holds_over_the_library(1);
+}
+

@@ -1015,6 +1015,15 @@ impl Emitter {
             // Without a target: `length` along its direction, swaying sideways, with branches.
             return b.drawn_length(b.length) + b.sway_per_m() * b.length + half + b.length / b.segments as f32;
         }
+        let (travel, streak) = self.travel_and_streak(l);
+        // Wind drift is added by the instance (it knows the wind): see `eval::bounds`.
+        self.shape.extent() + travel + half + streak
+    }
+
+    /// The farthest a (non-beam) particle living `l` seconds travels from where it was born,
+    /// and the longest its streak (`stretch` × its velocity) can be (metres, at scale 1, the
+    /// `speed` multiplier 1).
+    pub fn travel_and_streak(&self, l: f32) -> (f32, f32) {
         let g = (self.gravity[0] * self.gravity[0] + self.gravity[1] * self.gravity[1] + self.gravity[2] * self.gravity[2]).sqrt();
         // |v(a)| <= |v0| + |g| a, so |p(a) - p0| <= |v0| a + |g| a² / 2 (drag only slows); the
         // curl field's magnitude stays below 2 (tested).
@@ -1024,9 +1033,7 @@ impl Emitter {
         // Turning about the axis keeps a particle's distance from it, but a streak follows the
         // turned velocity: ω × r adds to it.
         let omega = self.orbit_deg[0].abs().max(self.orbit_deg[1].abs()).to_radians();
-        let streak = self.stretch * (speed + omega * (self.shape.extent() + travel));
-        // Wind drift is added by the instance (it knows the wind): see `eval::bounds`.
-        self.shape.extent() + travel + half + streak
+        (travel, self.stretch * (speed + omega * (self.shape.extent() + travel)))
     }
 
     /// The mean over a particle's life of size² × alpha (m², at scale 1): what one particle

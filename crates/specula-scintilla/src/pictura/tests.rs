@@ -216,24 +216,67 @@ fn a_beam_is_drawn_with_two_seeds() {
     assert_eq!(two.frames, 2 * one.frames, "{two:?} / {one:?}");
 }
 
+/// The particle lane's own set for the estimate: the built-ins, random effects weighted to the
+/// dangerous ones, the review's beams (one stroke a second, plain, jagged, branched, reshaped)
+/// and one that fills the view to the fill cap in every frame.
+fn estimate_corpus(randoms: u64) -> Vec<(String, Effect)> {
+    let mut corpus: Vec<(String, Effect)> = crate::library::builtins().iter().map(|(n, e)| ((*n).to_owned(), (**e).clone())).collect();
+    corpus.extend((0..randoms).map(|s| (format!("random {s}"), effect(&random_effect(s)))));
+    for (jag, branches, reshape) in [(0.0, 0, 0.0), (0.2, 0, 1.0), (0.6, 8, 2.0), (0.6, 8, 6.0), (0.0, 8, 30.0), (0.4, 3, 4.0)] {
+        corpus.push((format!("beam jag {jag} branches {branches} reshape {reshape}"), effect(&format!(r#"{{"emitters": [{}]}}"#, beam(jag, branches, reshape, "")))));
+    }
+    let full = r##"{"emitters": [{"rate": 30, "lifetime": 1, "size": 24, "color": "#101010", "blend": "additive", "alpha": [[0, 0.05], [1, 0.05]]}]}"##;
+    corpus.push(("full".to_owned(), effect(full)));
+    corpus
+}
+
+
 /// The estimate is never under the work done (what makes `MAX_WORK` a ceiling said before the
-/// work): over the built-ins, random effects and one that fills the view to the fill cap in every
-/// frame, where the work comes within a factor of two of it (so a halved estimate fails here).
+/// work), and within [`ESTIMATE_FACTOR`] of it (an estimate that charged every frame the full fill
+/// cap was 25 times a thin beam's work, and refused it): over the particle lane's set, and the
+/// effects library's corners in `specula-effectus`. A halved estimate fails here on the full view.
 #[test]
 fn the_estimate_bounds_the_work() {
     let all = Options { stop_at_failure: false, max_work: u64::MAX, ..Options::default() };
-    let mut corpus: Vec<(String, Effect)> = crate::library::builtins().iter().map(|(n, e)| ((*n).to_owned(), (**e).clone())).collect();
-    corpus.extend((0..10).map(|s| (format!("random {s}"), effect(&random_effect(s)))));
-    let full = r##"{"emitters": [{"rate": 30, "lifetime": 1, "size": 24, "color": "#101010", "blend": "additive", "alpha": [[0, 0.05], [1, 0.05]]}]}"##;
-    corpus.push(("full".to_owned(), effect(full)));
-    for (name, e) in &corpus {
+    let (mut worst, mut worst_small) = ((0.0f64, String::new()), (0.0f64, String::new()));
+    let mut least = f64::MAX;
+    for (name, e) in &estimate_corpus(24) {
         let m = measure_with(e, &Params::default(), &all);
         assert!(m.unverified.is_none(), "{name}: {m:?}");
         assert!(m.work <= m.estimate, "{name}: work {} over its estimate {}", m.work, m.estimate);
-        if name == "full" {
-            assert!(2 * m.work > m.estimate, "the full view's work {} is within a factor of two of its estimate {}", m.work, m.estimate);
+        let f = m.estimate as f64 / m.work.max(1) as f64;
+        least = least.min(f);
+        let parts = estimate_parts(e, &Params::default(), &all);
+        println!("estimate {name}: {} / {} = {f:.2}  eval {:.0}/{} draw {:.0}/{} watch {:.0}/{}", m.estimate, m.work, parts[0], m.work_parts[0], parts[1], m.work_parts[1], parts[2], m.work_parts[2]);
+        let w = if m.work >= MAX_WORK / 10 { &mut worst } else { &mut worst_small };
+        if f > w.0 {
+            *w = (f, name.clone());
         }
     }
+    println!("estimate over work: least {least:.2}, greatest {:.2} ({}) at a tenth of the ceiling or more, {:.2} ({}) below", worst.0, worst.1, worst_small.0, worst_small.1);
+    assert!(worst.0 <= ESTIMATE_FACTOR && worst_small.0 <= ESTIMATE_FACTOR_SMALL, "the estimate is {:.2} times the work of {} and {:.2} times that of {}", worst.0, worst.1, worst_small.0, worst_small.1);
+}
+
+/// The single-stroke beam the join's handoff names (16 segments, one stroke a second) is
+/// measured again under today's ceiling: its estimate was 60 million when every frame was charged
+/// the full fill cap; from its own extent it is a fraction of the ceiling.
+#[test]
+fn a_single_stroke_beam_is_measured_under_the_ceiling() {
+    let e = effect(&format!(r#"{{"emitters": [{}]}}"#, beam(0.0, 0, 0.0, "")));
+    let m = measure(&e, &Params::default());
+    assert!(m.unverified.is_none() && m.estimate < MAX_WORK / 2 && m.estimate < 2 * m.work, "{m:?}");
+}
+
+/// The ceiling holds as the check runs too: a check is stopped once its work passes it (an
+/// estimate under the work, were there one, could not make a check run long).
+#[test]
+fn a_check_stops_at_the_ceiling_while_it_runs() {
+    let e = effect(&format!(r#"{{"emitters": [{}]}}"#, beam(0.6, 8, 2.0, "")));
+    let whole = measure_with(&e, &Params::default(), &Options { stop_at_failure: false, max_work: u64::MAX, ..Options::default() });
+    assert!(whole.ok() && whole.work > 1_000_000, "{whole:?}");
+    let ceiling = whole.work / 3;
+    let m = measure_in_unestimated(&e, &Params::default(), &Options { stop_at_failure: false, max_work: ceiling, ..Options::default() }, &Scene::default());
+    assert!(m.unverified.as_deref().is_some_and(|u| u.contains("passed the check's ceiling")) && m.work <= ceiling + whole.work / u64::from(whole.frames.max(1)) * 2, "{m:?}");
 }
 
 /// An asset flipbook is drawn from its pixels: a 2-frame strobe (white, then clear) at 8 frames
