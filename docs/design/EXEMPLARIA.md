@@ -732,6 +732,52 @@ after the others, its name at the end of the `use {...}` line, its arm in the di
 - **Not in S0**: the `footfalls` and `stride` checks (stage Q), and the checks of form and motion
   a copy's `taken` will carry (the stages that make them).
 
+**Stage T, the first slice (branch `m6-arbor`): what exists.**
+
+- **The generator** `generate: {"op": "tree", ...}` (`specula_model::tree`, its recipe glue in
+  `recipe/procgen/arbor.rs`): height, `dbh` (the trunk's diameter at 1.3 m, or a third of the
+  height under 3.9 m), the crown's depth and radius and outline (`ellipsoid`, `dome`, `cone`,
+  `column`), up to three `orders` (each a total `count` spread over the order below by length;
+  `angle` from the parent, `angle_top` for the first order at the crown's top; `length`;
+  `aim` and `pull`, the tropism: degrees from straight up each segment turns toward, and by
+  what share; `divergence`, the phyllotaxis; `whorl`), the pipe exponent, a lean, the jitter of
+  every angle, `leaves {cards, size}` and `materials {bark, leaf}`. **Radii are the pipe
+  model's**: every branch carries its own foliage as four pipes and its children's, `r^Δ` past
+  each ring the sum of what it carries; the trunk at breast height is the `dbh` given and every
+  other radius follows. **Closed**: each branch a closed tube starting on its parent's axis, at
+  most 0.85 of what its parent's polygon holds there (a child the rule makes thicker is thinned
+  with everything it carries, `clamped`; a ring under 25 µm is built at 25 µm, `floored`); the
+  wood is closed shells that cross, never share a face, and the model's `open_edges` is the
+  cards' own (four a card). **Counted before it is built**, exactly (a branch the envelope
+  shortens is never dropped): at most 64, 512 and 1,024 branches by order and 4,096 cards,
+  54,854 triangles at their most, under its ceiling of 60,000; the work is counted by vertex
+  and envelope test and refused past what the build has left. **No levels of its own**: the
+  modeller's simplification makes the recipe's LODs as for any mesh (not tuned for a tree).
+- **The plan** `tree` (`plans/tree.rs`): the size is the trunk's diameter at breast height,
+  the number research E1's allometry is given against; a kind's height and crown radius are
+  its curve's value at the kind's mean size with the curve's exponent (`ln y = a + α ln d`:
+  Pretzsch et al. 2015), the crown's depth a crown ratio of the height (same exponent). Thirty
+  numbers; counts, angles and shares have exponent 0, and since the frame gives a number left
+  out its share of the kind's mean size, **every library tree sets each of them by its mean**
+  (a test holds it). The ranges are the generator's own limits (a test holds them inside it).
+  **One relation**, `crown_within_height`; that a child is thinner than its parent is the
+  generator's pipe rule, not a number's. A trait, `crown`, moves the crown's radius and depth
+  together. Options `crown_shape`, `orders`, `foliage` (`broad`, `needles`), `season` (`leaf`,
+  `bare`). The leaf mask is a texture graph the plan writes into the recipe (`textures`): broad
+  leaves as the cells of a tiling Worley noise, needles as broken bent stripes, at a repeat of
+  five leaf lengths. It is the engine's own outline, not the shape library's leaf form: the
+  modeller's texture graphs take no plane figure. A tree's recipe has the category `tree`.
+- **Three kinds** (`exemplaria/tree/`): `pedunculate_oak` (Q. robur, a dome), `silver_birch`
+  (B. pendula, an ellipsoid, hanging twigs), `norway_spruce` (P. abies, a cone of whorls of five,
+  needle sprays). Heights and crown radii from Pretzsch et al. 2015 (S6 Tables 2 and 4: a 5%
+  quantile of height and a 95% of crown, both open-grown, so each tree is short and wide for
+  its trunk: the oak most), crown ratios from Westfall et al. 2019 (S24, northern US groups:
+  white oaks, yellow birch, spruce and fir), the spruce's branch angle from Budeanu et al. 2012
+  (S11), divergence angles from Okabe 2015 and ABOP (S13, S2), the pipe exponent from ABOP and
+  Eloy 2011 (S2, S5), leaf and needle lengths from Flora of North America (E2 §3). Branch counts,
+  every other angle, tropism, lean and the cards are the engine's own, each with its anchor: no
+  measured branch angle by order exists for these species (E1 §5, R7-2I Q40).
+
 ### The size
 
 The roadmap says 40,000 to 60,000 lines. The stages above come to about **56,000**, with the figure's

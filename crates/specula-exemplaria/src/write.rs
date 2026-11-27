@@ -71,6 +71,8 @@ pub struct Writing<'a> {
     parts: Vec<Json>,
     clips: Vec<Json>,
     facts: Vec<(String, f64, &'static str)>,
+    category: Option<&'static str>,
+    textures: Vec<(String, Json)>,
 }
 
 /// A point in metres, written to 0.1 mm.
@@ -118,6 +120,27 @@ impl Writing<'_> {
         }
         self.parts.push(Json::obj(o));
         Ok(())
+    }
+
+    /// A part a generator of the modeller makes (`{"op": "tree", ...}`), drawn in a role, with
+    /// the part's further fields after it (`texture`, `uv_scale`). It names no bone: a plan
+    /// whose parts are all generated writes no rig.
+    pub fn generated(&mut self, name: &str, role: &str, generate: Json, more: Vec<(&'static str, Json)>) -> Result<(), Error> {
+        let material = self.material(role)?;
+        let mut o = vec![("name", Json::from(name)), ("material", Json::from(material)), ("generate", generate)];
+        o.extend(more);
+        self.parts.push(Json::obj(o));
+        Ok(())
+    }
+
+    /// The recipe's category (`creature` unless a plan sets another).
+    pub fn category(&mut self, category: &'static str) {
+        self.category = Some(category);
+    }
+
+    /// A texture graph of the recipe's own (its `textures`), by name.
+    pub fn texture(&mut self, name: &str, graph: Json) {
+        self.textures.push((name.to_string(), graph));
     }
 
     /// A box of `size` whose bottom face is centred at `at` (a box stands on y = 0 at the origin).
@@ -220,7 +243,7 @@ pub fn expand(r: &Resolved, seed: Option<u64>, roles: &dyn Roles, from: &str) ->
         return Err(Error::new("out_of_range", "seed", format!("seed {x} is above {} (2^53 - 1), the largest a recipe's JSON holds exactly", crate::draw::MAX_SEED)));
     }
     let s = r.draw(seed);
-    let mut w = Writing { resolved: r, roles, presets: BTreeMap::new(), bones: Vec::new(), parts: Vec::new(), clips: Vec::new(), facts: Vec::new() };
+    let mut w = Writing { resolved: r, roles, presets: BTreeMap::new(), bones: Vec::new(), parts: Vec::new(), clips: Vec::new(), facts: Vec::new(), category: None, textures: Vec::new() };
     r.plan.write(&s, &mut w)?;
     let name = &r.kind.name;
     let seed_word = seed.map_or_else(|| "the mean (no seed)".to_string(), |x| format!("seed {x}"));
@@ -237,7 +260,7 @@ pub fn expand(r: &Resolved, seed: Option<u64>, roles: &dyn Roles, from: &str) ->
     let mut top = vec![
         ("recipe", Json::from(1)),
         ("name", Json::from(name.as_str())),
-        ("category", Json::from("creature")),
+        ("category", Json::from(w.category.unwrap_or("creature"))),
         ("description", Json::from(description)),
     ];
     if let Some(x) = seed {
@@ -249,6 +272,9 @@ pub fn expand(r: &Resolved, seed: Option<u64>, roles: &dyn Roles, from: &str) ->
     let counts = Counts { bones: w.bones.len(), parts: w.parts.len(), clips: w.clips.len() };
     if !w.bones.is_empty() {
         top.push(("rig", Json::obj([("bones", Json::Arr(w.bones))])));
+    }
+    if !w.textures.is_empty() {
+        top.push(("textures", Json::Obj(w.textures)));
     }
     top.push(("parts", Json::Arr(w.parts)));
     let recipe = text(&Json::obj(top));

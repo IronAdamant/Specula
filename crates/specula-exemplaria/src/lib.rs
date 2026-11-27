@@ -47,3 +47,5 @@ mod tests_build;
 mod tests_reach;
 #[cfg(test)]
 mod tests_table;
+#[cfg(test)]
+mod tests_tree;
