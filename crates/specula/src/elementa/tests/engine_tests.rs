@@ -254,7 +254,7 @@ fn a_walk_saved_before_anything_is_tracked_goes_on_from_its_place() {
     let run: Vec<(u64, Option<u64>)> = (0..T).map(|_| tick(&mut a)).collect();
     assert!(run[0].1.is_none(), "nothing is tracked after the first slice");
     assert!(run.iter().any(|(_, h)| h.is_some()), "the tufts are tracked once the walk reaches them");
-    for at in 0..4u64 {
+    for at in 0..6u64 {
         let Some(mut b) = make() else { return };
         for t in 0..at {
             assert_eq!(tick(&mut b), run[t as usize], "before the save at {at}, tick {t}");
@@ -305,6 +305,8 @@ fn fire_takes_a_large_thing_over_several_ticks_counting_what_is_below_it() {
         Some(e)
     };
     let Some(mut a) = make() else { return };
+    // The first tick tracks them (the simulation starts with something to track).
+    let first_tick = tick(&mut a);
     let big = a.world.resolve(&crate::world::EntityKey::Path("/big".into())).expect("the big thing");
     let spec = crate::elementa_tools::CheckSpec { acts: Vec::new(), ticks: T as u32, wind: None, ambient: None, max_ops: specula_elementa::MAX_CHECK_OPS };
     let (cp, cf) = a.elementa.forecast(&a.world, a.world_generation).expect("something runs");
@@ -312,7 +314,7 @@ fn fire_takes_a_large_thing_over_several_ticks_counting_what_is_below_it() {
     let p = cp.check_hooked(&spec.scenario(), |sim| cell.borrow_mut().before(sim), |sim, _| cell.borrow_mut().after(sim), || false).unwrap();
     let forecast = cell.into_inner();
     assert!(p.burnt >= 2, "{p:?}");
-    let run: Vec<(u64, Option<u64>)> = (0..T).map(|_| tick(&mut a)).collect();
+    let run: Vec<(u64, Option<u64>)> = std::iter::once(first_tick).chain((0..T).map(|_| tick(&mut a))).collect();
     assert!(a.world.get(big).is_none() && a.world.resolve(&crate::world::EntityKey::Path("/small".into())).is_err(), "both went");
     assert_eq!(a.world.persistent_entities().filter(|x| x.name.starts_with('p')).count(), 0, "everything below went");
     // Never more than a tick's entities, and the big thing over ceil(2001 / 512) ticks.
@@ -331,7 +333,7 @@ fn fire_takes_a_large_thing_over_several_ticks_counting_what_is_below_it() {
     let first = *by_tick.keys().next().unwrap();
     let last = *by_tick.keys().last().unwrap();
     let Some(mut b) = make() else { return };
-    for t in 0..T {
+    for t in 0..=T {
         if (first.saturating_sub(1)..=last).contains(&b.clock.tick()) {
             b.save_and_load_now("elementa_parts").map_err(|e| e.to_json().to_string()).expect("saves and loads");
         }

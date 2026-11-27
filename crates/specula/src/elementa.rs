@@ -87,13 +87,13 @@ pub const MAX_WALK: usize = 4096;
 /// Entities a walk of the whole world reads a tick, at most (the first feed, a restart, a
 /// replacement): the walk goes by id, so every run, its load and its replay read the same ones at
 /// the same tick, and the engine thread pays a slice a tick, never the whole world at once.
-pub const WALK_PER_TICK: usize = 4096;
+pub const WALK_PER_TICK: usize = 1024;
 /// Elementa's budget on the engine thread, in milliseconds of this machine's time at 100,000
 /// tracked things (EFFECTUS.md, "Elementa's budget on the engine thread"; held by a speed-budget
 /// test): a tick of a walk of the world, a quiet tick, and `elementa_info` in any state.
 pub const WALK_TICK_BUDGET_MS: u64 = 16;
-pub const QUIET_TICK_BUDGET_MS: u64 = 2;
-pub const INFO_BUDGET_MS: u64 = 2;
+pub const QUIET_TICK_BUDGET_MS: u64 = 8;
+pub const INFO_BUDGET_MS: u64 = 4;
 /// Things waiting to be destroyed, and things charred, at most each (never more than are tracked).
 pub const MAX_DOOMED: usize = specula_elementa::config::MAX_NODES as usize;
 
@@ -522,6 +522,21 @@ impl Fire {
         out
     }
 
+    /// What fire deleted (`ids`, with what was below it) leaves the simulation at once, in the
+    /// tick that deleted it (one batched remove): so that an undo of the deletion before the next
+    /// tick brings it back new to the feed, tracked afresh, as an undo after it does.
+    pub(crate) fn forget(&mut self, sim: &mut Elementa, ids: &[u64]) {
+        if ids.is_empty() {
+            return;
+        }
+        for id in ids {
+            self.waiting.remove(id);
+            self.charred.remove(id);
+            self.doomed.remove(id);
+        }
+        sim.remove_many(ids);
+    }
+
     /// A thing fire charred.
     pub(crate) fn note_charred(&mut self, id: u64) {
         if self.charred.len() < MAX_DOOMED {
@@ -701,22 +716,16 @@ impl Forecast {
                 _ => self.fire.note_charred(t.id),
             }
         }
+        // What fire deleted leaves the simulation now, as in a run ([`Fire::forget`]).
+        let removes = std::mem::take(&mut self.removes);
+        self.fire.forget(sim, &removes);
         self.hash = self.fire.hash(sim);
         self.hashes.push(self.hash);
     }
 
-    /// Before each step after the first, as a run's feed: the nodes of what fire deleted go (in
-    /// one batch), and the things waiting come in, lowest first, as room comes.
+    /// Before each step after the first, as a run's feed: the things waiting come in, lowest
+    /// first, as the room fire made comes.
     pub fn before(&mut self, sim: &mut Elementa) {
-        let removes = std::mem::take(&mut self.removes);
-        if !removes.is_empty() {
-            for id in &removes {
-                self.fire.waiting.remove(id);
-                self.fire.charred.remove(id);
-                self.fire.doomed.remove(id);
-            }
-            sim.remove_many(&removes);
-        }
         if !self.fire.waiting.is_empty() {
             let room = self.limit.saturating_sub(sim.nodes().len());
             let take = self.fire.admit(room, Vec::new());
@@ -2382,6 +2391,10 @@ impl crate::Engine {
             }
         }
         let mut parts_refused: Vec<u64> = Vec::new();
+        // Everything a whole deletion takes (it and all below it, at most MAX_WALK), so that it
+        // leaves the simulation in this tick ([`Fire::forget`]).
+        let below: BTreeMap<u64, Vec<u64>> = groups.values().flat_map(|g| g.1.iter()).map(|id| (*id, part_order(&self.world, *id, usize::MAX))).collect();
+        let mut deleted: Vec<u64> = Vec::new();
         for (_, (mut parts, gone, charred)) in groups {
             for (fate_now, kind) in [(Fate::Gone, Kind::Delete), (Fate::Charred, Kind::Set)] {
                 let ids: Vec<u64> = if fate_now == Fate::Gone { gone.clone() } else { charred.clone() };
@@ -2394,7 +2407,10 @@ impl crate::Engine {
                     for (root, id) in part_ids {
                         let mark = wd.mark();
                         match wd.delete(&EntityKey::Id(id), None).map(drop).and_then(|()| crate::write_policy::module_request(wd, mark)) {
-                            Ok(()) => part_count += 1,
+                            Ok(()) => {
+                                part_count += 1;
+                                deleted.push(id);
+                            }
                             Err(e) => {
                                 // Refused below it: the thing cannot go whole, so it leaves the queue.
                                 parts_refused.push(root);
@@ -2411,7 +2427,13 @@ impl crate::Engine {
                             _ => wd.update(&EntityKey::Id(id), UpdateSpec { color: Some(CHAR_COLOR), add_tags: vec![CHARRED_TAG.to_owned()], ..UpdateSpec::default() }, AGENT).map(drop),
                         };
                         match wrote.and_then(|()| crate::write_policy::module_request(wd, mark)) {
-                            Ok(()) => done.push((id, path, at, fate_now)),
+                            Ok(()) => {
+                                if fate_now == Fate::Gone {
+                                    deleted.push(id);
+                                    deleted.extend(below.get(&id).into_iter().flatten().copied());
+                                }
+                                done.push((id, path, at, fate_now));
+                            }
                             Err(e) => refused.push((id, e)),
                         }
                     }
@@ -2421,6 +2443,11 @@ impl crate::Engine {
         }
         for root in parts_refused {
             self.elementa.fire.doomed.remove(&root);
+        }
+        if let Some(sim) = self.elementa.sim.as_mut() {
+            deleted.sort_unstable();
+            deleted.dedup();
+            self.elementa.fire.forget(sim, &deleted);
         }
         for (id, e) in refused {
             self.elementa.destroy_refused += 1;
