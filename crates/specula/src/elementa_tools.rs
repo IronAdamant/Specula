@@ -284,6 +284,11 @@ impl CheckSpec {
     }
 }
 
+
+/// A prediction's answer from its worker: what it found, its end hash and why it may not be
+/// exact, or the crate's refusal.
+type Predicted = Result<(specula_elementa::Prediction, u64, Option<&'static str>), specula_elementa::ElementaError>;
+
 impl crate::Engine {
     /// `elementa_info` and a cancel of predictions (answered at once).
     pub(crate) fn elementa_call(&mut self, call: ElementaCall, w: Writer, session: &SessionInfo) -> ToolOutput {
@@ -374,7 +379,7 @@ impl crate::Engine {
             let f = cell.into_inner();
             p.map(|p| (p, f.hash, f.inexact))
         };
-        let then = move |e: &mut crate::Engine, r: Result<Result<(specula_elementa::Prediction, u64, Option<&'static str>), specula_elementa::ElementaError>, crate::workers::Failed>| {
+        let then = move |e: &mut crate::Engine, r: Result<Predicted, crate::workers::Failed>| {
             let Some((_, reply, _)) = e.elementa.checks.take(id) else { return };
             let out = match r {
                 Ok(Ok((p, hash, inexact))) => {

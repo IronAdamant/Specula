@@ -1256,7 +1256,9 @@ them; the one-tick first feed was 45 ms before the walk); a quiet tick 0.2 ms; a
 2,000 changes to untracked things 9.0 ms; the first tick after a load 2.4 ms; the tick after
 deleting the forest 11.2 ms; `elementa_info` under its 4 ms budget (no incident; it was 5.15
 ms). `elementa_check` from that world held the engine thread 48 ms in that run (its copy and
-fates; a thing with nothing below it now costs no walk, not measured since). The incidents the
+fates); with a thing that has nothing below it read without a walk, a second run of the same
+probe showed no incident for it, the walk's ticks at most 12.6 ms, the tick after 2,000
+untracked changes 5.0 ms and the tick after deleting the forest 7.1 ms. The incidents the
 same probe shows are not Elementa's: on the merged line's release engine without this lane,
 `world_delete` of the forest held the engine thread 455 ms (394 with it), `save_write` 188 ms
 (158), `time_control` 31.7 ms (43 with it, of which Elementa's own tick was at most 16.7),

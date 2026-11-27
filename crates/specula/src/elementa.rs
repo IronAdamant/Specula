@@ -986,7 +986,7 @@ impl Host {
         }
         self.dirty.clear();
         let config = self.config();
-        let (removes, moves, adds, out) = Self::plan(&self.sim, &mut self.fire, &config, world, &ids, range);
+        let (removes, moves, adds, out) = Self::plan(self.sim.as_deref(), &mut self.fire, &config, world, &ids, range);
         for id in out.cleared {
             self.clear_problem(id);
         }
@@ -1025,7 +1025,7 @@ impl Host {
     /// (by id), and the problems found. `range` `(after, upto)`: `ids` holds every entity with an
     /// id past `after` up to `upto` (a walk's slice), so what else is kept in it is gone.
     #[allow(clippy::type_complexity)]
-    fn plan(sim: &Option<Box<Elementa>>, fire: &mut Fire, config: &Config, world: &World, ids: &[u64], range: Option<(Option<u64>, u64)>) -> (Vec<u64>, Vec<(u64, Want)>, Vec<(u64, Want)>, FeedOut) {
+    fn plan(sim: Option<&Elementa>, fire: &mut Fire, config: &Config, world: &World, ids: &[u64], range: Option<(Option<u64>, u64)>) -> (Vec<u64>, Vec<(u64, Want)>, Vec<(u64, Want)>, FeedOut) {
         let mut out = FeedOut::default();
         let mut removes: Vec<u64> = Vec::new();
         let mut moves: Vec<(u64, Want)> = Vec::new();
@@ -1033,7 +1033,7 @@ impl Host {
         for &id in ids {
             let e = world.get(id);
             let want = e.map(|e| member(config, e));
-            let node = sim.as_ref().and_then(|s| s.node(id)).map(|n| (n.material, bits(n.center), bits(n.half)));
+            let node = sim.and_then(|s| s.node(id)).map(|n| (n.material, bits(n.center), bits(n.half)));
             // A charred thing whose `charred` tag was taken away (its char undone) is tracked
             // afresh, as a deleted one brought back is.
             let unchar = fire.charred.contains(&id) && !e.is_some_and(|e| e.tags.contains(CHARRED_TAG));
@@ -1298,9 +1298,7 @@ impl Host {
         // destruction's removes and the room it made).
         if let Some(ids) = self.changed(world, generation).filter(|ids| !ids.is_empty() || !fire.waiting.is_empty()) {
             let config = sim.config().clone();
-            let holder = Some(sim);
-            let (removes, moves, adds, _) = Self::plan(&holder, &mut fire, &config, world, &ids, None);
-            sim = holder.expect("put in above");
+            let (removes, moves, adds, _) = Self::plan(Some(&*sim), &mut fire, &config, world, &ids, None);
             Self::apply(&mut sim, &mut fire, &removes, &moves, adds);
         }
         // Every burnable thing's fate, the waiting's too (they may come in as fire makes room).

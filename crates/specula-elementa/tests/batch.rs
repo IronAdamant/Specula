@@ -107,7 +107,7 @@ fn every_node_that_burnt_out_at_a_step_is_listed_however_many() {
         all.extend(now);
     }
     assert_eq!(all.len(), 200, "every one, though the events named only {named}");
-    assert!(named <= 2 * MAX_EVENTS_PER_KIND && named < 200);
+    assert!(named <= 2 * MAX_EVENTS_PER_KIND, "{named}");
     let mut sorted = all.clone();
     sorted.sort_unstable();
     assert_eq!(all, sorted, "in id order (they burnt out at one step)");
