@@ -39,7 +39,8 @@ fn a_tick_of_acts_between_adds_removes_and_moves_stays_within_its_bound() {
     let wood = mat(&e, "wood");
     e.set_wind(Vec3::new(3.0, 0.0, 0.0)).unwrap();
     let c = forest_centre(3000);
-    e.act(Act { kind: ActKind::Ignite, target: Target::Sphere { at: c, radius: 3.0 }, amount: 1.0 }).unwrap();
+    // Lit in a corner, away from the line the wet acts below soak, so that fire burns through the run.
+    e.act(Act { kind: ActKind::Ignite, target: Target::Sphere { at: Vec3::new(5.0, 0.5, 5.0), radius: 3.0 }, amount: 1.0 }).unwrap();
     e.step();
     let worst = e.config().worst_case();
     let mut next_id = 100_000u64;
@@ -71,6 +72,7 @@ fn a_tick_of_acts_between_adds_removes_and_moves_stays_within_its_bound() {
         }
         let n = e.nodes().len() as u64;
         let due = e.pending_grid_ops();
+        let burning = e.burning() > 0;
         let r = *e.step();
         // Everything the tick cost: the step (with at most one grid update, the one said before
         // it) and every call made since the last tick.
@@ -78,15 +80,18 @@ fn a_tick_of_acts_between_adds_removes_and_moves_stays_within_its_bound() {
         let said = step_ops(n, e.config().limits.work) + due + acts * act_ops(n) + calls * Elementa::call_ops(n);
         assert!(total <= said, "tick {t}: {total} ops against {said}");
         assert!(total <= worst.tick_ops(acts, calls, 0), "tick {t}: {total} against the worst case");
-        if r.spread {
+        if r.spread && burning {
             assert_eq!(r.grid_ops, due, "the one update of the tick is the one said");
             updates += 1;
+        } else if r.spread {
+            // (Nothing burns: the grid is left as it is, stage 6's fourth review.)
+            assert_eq!(r.grid_ops, 0, "nothing burning, no grid work");
         } else {
             assert_eq!(r.grid_ops, 0, "between spread steps nothing updates the grid");
         }
         e.take_events();
     }
-    assert_eq!(updates, 100);
+    assert!(updates > 0 && updates <= 100, "a grid update at each spread step while something burns: {updates}");
 }
 
 #[test]

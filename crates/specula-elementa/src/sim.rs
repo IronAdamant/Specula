@@ -923,20 +923,24 @@ impl Elementa {
             self.changes.push(d.id, cap);
             self.stir_id(d.id);
         }
-        // Both lists are sorted by id, and no id is in both: one merge.
-        let old = std::mem::take(&mut self.nodes);
-        let mut merged = Vec::with_capacity(cap);
-        let (mut a, mut b) = (old.into_iter().peekable(), made.into_iter().peekable());
-        loop {
-            let take_a = match (a.peek(), b.peek()) {
-                (Some(x), Some(y)) => x.id < y.id,
-                (Some(_), None) => true,
-                (None, Some(_)) => false,
-                (None, None) => break,
-            };
-            merged.extend(if take_a { a.next() } else { b.next() });
+        // Both lists are sorted by id, and no id is in both: one merge, in place from the back,
+        // so that only the nodes above the lowest new id move (none when the new come after
+        // every node, as a walk of the world by id adds them).
+        let old_len = self.nodes.len();
+        let first = made.first().map_or(old_len, |d| self.nodes.partition_point(|x| x.id < d.id));
+        if let Some(&last) = made.last() {
+            self.nodes.resize(cap, last);
         }
-        self.nodes = merged;
+        let (mut i, mut k) = (old_len, cap);
+        for d in made.into_iter().rev() {
+            while i > first && self.nodes[i - 1].id > d.id {
+                self.nodes[k - 1] = self.nodes[i - 1];
+                i -= 1;
+                k -= 1;
+            }
+            self.nodes[k - 1] = d;
+            k -= 1;
+        }
         self.reserve();
         Ok(AddReport { added, left_out: left_out as u32, limit: max as u32 })
     }
@@ -1216,8 +1220,9 @@ impl Elementa {
         Ok(())
     }
 
-    /// Brings the grid up to date now (a spread step does this itself); its cost.
-    pub(crate) fn update_grid(&mut self) -> u64 {
+    /// Brings the grid up to date now; its cost. A spread step does this itself when something
+    /// burns (only burning nodes and their embers read the grid); acts read it when it is current.
+    pub fn update_grid(&mut self) -> u64 {
         self.grid.update(&self.nodes, &mut self.changes, self.config.cell_m)
     }
 
@@ -1437,9 +1442,6 @@ impl Elementa {
     fn spread(&mut self) {
         let dt = 1.0 / self.config.spread_hz as f32;
         let mut rep = StepReport { tick: self.tick, spread: true, nodes: self.nodes.len() as u32, ..StepReport::default() };
-        rep.grid_ops = self.update_grid();
-        rep.grid_updated = rep.grid_ops > 0;
-        rep.grid_entries = self.grid.len() as u32;
         let n = self.nodes.len();
         // The gains are 0 outside a step (each step zeroes what it gave): only a new tail is
         // written here, never the whole.
@@ -1463,6 +1465,17 @@ impl Elementa {
         self.stir_all = false;
         let mut touched = std::mem::take(&mut self.touched);
         touched.clear();
+        // The grid is read only by burning nodes' queries and their embers: it is brought up to
+        // date at a step where something burns (every burning node is looked at), and left as
+        // it is at a step where nothing does, which then costs nothing for what was added,
+        // moved or loaded (what changed waits in `changes` for the step that needs it; past
+        // `max(nodes, 1,024)` changes it is made afresh then). What the grid holds is a function
+        // of the nodes alone, so no result depends on when it was brought up to date.
+        if look.iter().any(|&j| self.nodes[j as usize].phase == Phase::Burning) {
+            rep.grid_ops = self.update_grid();
+            rep.grid_updated = rep.grid_ops > 0;
+        }
+        rep.grid_entries = self.grid.len() as u32;
 
         // Heat given: burning nodes in id order from the cursor, round to the start, within the
         // work budget, each at most once a step. A burning node's query gives each neighbour it

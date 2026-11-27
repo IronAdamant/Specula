@@ -212,6 +212,7 @@ fn an_acts_work_is_at_most_twice_the_node_count() {
 /// Steps until a spread step has run (it brings the grid up to date).
 fn settle(e: &mut specula_elementa::Elementa) {
     while !e.step().spread {}
+    e.update_grid();
     assert!(e.grid_is_current());
 }
 
@@ -226,10 +227,18 @@ fn a_grid_update_is_said_before_it_runs_and_a_few_changes_cost_little() {
     assert!(due <= e.config().worst_case().grid_ops);
     let bound = e.check_bound(60, 0);
     assert!(bound >= due + 10 * specula_elementa::config::step_ops(3000, 262_144), "the prediction's ceiling counts the update: {bound}");
-    let mut seen = 0;
+    // Nothing burns: a spread step leaves the grid alone (stage 6, fourth review), and what was
+    // said is what it costs when it is brought up to date, at a step where something burns.
     for _ in 0..12 {
+        assert_eq!(e.step().grid_ops, 0, "nothing burning, no grid work");
+    }
+    assert_eq!(e.pending_grid_ops(), due, "still due");
+    e.act(Act { kind: ActKind::Ignite, target: Target::Node(1), amount: 1.0 }).unwrap();
+    let mut seen = 0;
+    for _ in 0..24 {
+        let was = e.burning() > 0;
         let r = *e.step();
-        if r.spread {
+        if r.spread && was {
             if seen == 0 {
                 assert_eq!(r.grid_ops, due, "what was said is what it cost");
                 assert!(r.grid_updated && r.ops() >= due);
@@ -239,6 +248,7 @@ fn a_grid_update_is_said_before_it_runs_and_a_few_changes_cost_little() {
             seen += 1;
         }
     }
+    assert!(seen > 0, "something burnt");
     assert_eq!(e.pending_grid_ops(), 0);
     // A move within the cells a node covers changes nothing in the grid.
     let n1 = *e.node(1).unwrap();
