@@ -27,13 +27,15 @@
 //! why, and no snippet: a snippet is offered only when the engine accepts it as it is
 //! (`world_spawn`'s own parser is asked), and names the true path.
 //!
-//! **Paging** is by an opaque cursor that names the last row given by its raw path's hash and
-//! the query it was given for, so no row is given twice or passed over whatever characters a
-//! path holds (a row added before the cursor between pages is not given, as it would not be on
-//! a first page asked again; one added after it is). `of` is the whole query's count on every
-//! page. A cursor of another query is refused as that (`cursor_not_for_this_query`), one this
-//! tool did not give as malformed (`cursor_malformed`), and `cursor_stale` says the row it
-//! follows is gone. Every row carries `id`, a short stable name of its true path, which
+//! **Paging** is by an opaque cursor that carries the last row given (its true path, as
+//! hexadecimal digits) and the query it was given for: the next page begins at the first row
+//! after that path in the store's order, whether the row is still there or was deleted or
+//! renamed meanwhile, so every row that exists for the whole walk is given exactly once,
+//! whatever characters a path holds (a row added before the cursor between pages is not given,
+//! as it would not be on a first page asked again; one added after it is). `of` is the whole
+//! query's count on every page. A cursor of another query is refused as that
+//! (`cursor_not_for_this_query`), and one this tool did not give as malformed
+//! (`cursor_malformed`). Every row carries `id`, a short stable name of its true path, which
 //! `{id}` asks back: two paths shown alike (their characters each shown as `?`) are told apart
 //! and asked by it.
 //!
@@ -83,8 +85,9 @@ pub const MAX_SEARCH_BYTES: usize = 8 << 20;
 /// The longest `name` and `folder` arguments, and a path shown (longer is not usable).
 pub const MAX_PATH_ARG: usize = 256;
 pub const MAX_WORD: usize = 64;
-/// A cursor's length: 32 lowercase hexadecimal digits (the row's path, the query, a check).
-pub const CURSOR_LEN: usize = 32;
+/// A cursor's longest: 16 lowercase hexadecimal digits (the query, a check) and two a byte of
+/// the row's true path, which is at most 16 names of 128 characters of up to 4 bytes each.
+pub const CURSOR_LEN: usize = 16 + 2 * (crate::project::MAX_SEGMENTS * (crate::world::MAX_NAME_CHARS * 4 + 1));
 /// A row's `id`: twelve lowercase hexadecimal digits of its true path's hash.
 pub const ID_LEN: usize = 12;
 
@@ -256,7 +259,7 @@ fn not_in_store(store: &Store, only: Option<&str>) -> Option<Vec<(&'static str, 
     whys.sort();
     let mut j = vec![(
         "not_in_store",
-        Json::obj(LABELS.iter().filter_map(|l| by.remove(l).map(|v| ((*l).to_owned(), Json::obj(v))))),
+        Json::obj(crate::orient::LEFT_OUT_LABELS.iter().filter_map(|l| by.remove(l).map(|v| ((*l).to_owned(), Json::obj(v))))),
     )];
     let mut means: Vec<(String, Json)> = whys.iter().map(|w| (w.key().to_owned(), Json::from(w.says()))).collect();
     if store.cut_short {
@@ -295,7 +298,7 @@ pub fn index(store: &Store) -> Json {
         for ((label, _), n) in &store.unlisted {
             *totals.entry(label).or_default() += n;
         }
-        vec![("not_in_store", Json::obj(LABELS.iter().filter_map(|l| totals.get(l).map(|n| ((*l).to_owned(), Json::from(*n)))))), ("not_in_store_means", pointer())]
+        vec![("not_in_store", Json::obj(crate::orient::LEFT_OUT_LABELS.iter().filter_map(|l| totals.get(l).map(|n| ((*l).to_owned(), Json::from(*n)))))), ("not_in_store_means", pointer())]
     });
     let head = |kinds: Json| {
         let mut j = vec![("project_open", Json::from(store.open))];
@@ -624,27 +627,36 @@ fn cursor_check(path: u64, query: u32) -> u32 {
     h.finish() as u32
 }
 
-/// The cursor of a page whose last row is at `path`, for `q`.
+/// The cursor of a page whose last row is at `path`, for `q`: the query's key and a check (16
+/// hexadecimal digits), then the row's true path, its bytes as hexadecimal digits. It carries
+/// the path itself so that the next page begins at the first row after it in the store's order
+/// whether or not that row is still there.
 pub fn cursor_of(path: &str, q: &Query) -> String {
-    let (p, k) = (path_hash(path), query_key(q));
-    format!("{p:016x}{k:08x}{:08x}", cursor_check(p, k))
+    let k = query_key(q);
+    let mut c = format!("{k:08x}{:08x}", cursor_check(path_hash(path), k));
+    for b in path.bytes() {
+        c.push_str(&format!("{b:02x}"));
+    }
+    c
 }
 
-/// The path hash a cursor names, if it is one this tool gave for `q`; else the error.
-fn read_cursor(c: &str, q: &Query) -> Result<u64, Json> {
+/// The true path a cursor names, if it is one this tool gave for `q`; else the error.
+fn read_cursor(c: &str, q: &Query) -> Result<String, Json> {
     let err = |code: &str, message: &str| Json::obj([("error", Json::from(code)), ("message", Json::from(message)), ("retry", Json::from(false))]);
-    let malformed = || err("cursor_malformed", "this is not a cursor this tool gave: a cursor is a page's next_cursor as given (32 lowercase hexadecimal digits); ask again without one");
-    if c.len() != CURSOR_LEN || !c.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+    let malformed = || err("cursor_malformed", "this is not a cursor this tool gave: a cursor is a page's next_cursor as given (lowercase hexadecimal digits); ask again without one");
+    if c.len() <= 16 || c.len() > CURSOR_LEN || !c.len().is_multiple_of(2) || !c.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
         return Err(malformed());
     }
-    let (Ok(p), Ok(k), Ok(check)) = (u64::from_str_radix(&c[..16], 16), u32::from_str_radix(&c[16..24], 16), u32::from_str_radix(&c[24..], 16)) else { return Err(malformed()) };
-    if cursor_check(p, k) != check {
+    let (Ok(k), Ok(check)) = (u32::from_str_radix(&c[..8], 16), u32::from_str_radix(&c[8..16], 16)) else { return Err(malformed()) };
+    let bytes: Option<Vec<u8>> = (16..c.len()).step_by(2).map(|i| u8::from_str_radix(&c[i..i + 2], 16).ok()).collect();
+    let Some(path) = bytes.and_then(|b| String::from_utf8(b).ok()) else { return Err(malformed()) };
+    if cursor_check(path_hash(&path), k) != check {
         return Err(malformed());
     }
     if k != query_key(q) {
         return Err(err("cursor_not_for_this_query", "this cursor was given for another kind, folder or word: ask with the same kind, folder and word as the page that gave it, or without a cursor"));
     }
-    Ok(p)
+    Ok(path)
 }
 
 /// What `project_catalog` was asked.
@@ -723,16 +735,14 @@ pub fn answer_with(store: &Store, q: &Query, built: &dyn Built) -> Result<Json, 
     // (`of` is the whole query's count, on every page: the rows before the cursor are counted
     // too, never shown.)
     let mut matched = 0usize;
-    let mut started = after.is_none();
-    let mut found_cursor = after.is_none();
     // (Rows matched after the page's last: the page has a next.)
     let mut beyond = false;
     for (label, e) in &files {
         let path = &*e.path;
-        // (The cursor's row is found by its path whatever the query: a row that no longer
-        // matches is still where the page ended.)
-        let at_cursor = !found_cursor && after == Some(path_hash(path));
-        if q.kind.as_deref().is_some_and(|k| k != *label) && !at_cursor {
+        // (The next page begins after the cursor's path in the store's order, whether its row is
+        // still there, renamed or gone: no row that stays is given twice or passed over.)
+        let started = after.as_deref().is_none_or(|a| path > a);
+        if q.kind.as_deref().is_some_and(|k| k != *label) {
             continue;
         }
         let keep = q.kind.as_deref().is_none_or(|k| k == *label)
@@ -760,17 +770,6 @@ pub fn answer_with(store: &Store, q: &Query, built: &dyn Built) -> Result<Json, 
                 beyond = true;
             }
         }
-        if at_cursor {
-            found_cursor = true;
-            started = true;
-        }
-    }
-    if !found_cursor {
-        return Err(Json::obj([
-            ("error", Json::from("cursor_stale")),
-            ("message", Json::from("the row this cursor follows is no longer in the project (a file was removed or renamed): ask again without a cursor")),
-            ("retry", Json::from(false)),
-        ]));
     }
     let belows: Vec<&str> = rows.iter().filter(|(_, e)| matches!(e.kind, FileKind::Recipe | FileKind::Glb | FileKind::Gltf)).map(|(_, e)| e.path.strip_prefix("assets/").unwrap_or(&e.path)).collect();
     let built = built.built(&belows);

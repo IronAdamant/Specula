@@ -200,6 +200,49 @@ fn a_projects_words_are_bounded_and_plain() {
     assert_eq!(token(&"n".repeat(100), MAX_NAME).len(), MAX_NAME);
 }
 
+/// **A page's cursor survives its row being deleted** (review 3, finding 3): between every two
+/// pages the cursor's own row is deleted, a row just before it and one just after it are
+/// deleted, and new rows are added before and after it; every row that exists for the whole
+/// walk is given exactly once, in the store's order, and no row is given twice.
+#[test]
+fn a_cursor_survives_its_row_and_its_neighbours_changing() {
+    let mut s = Store { open: true, ..Store::default() };
+    for i in 0..60 {
+        add(&mut s, &format!("assets/models/r{i:03}.json"), FileKind::Recipe, "{}");
+    }
+    let always: Vec<String> = (0..60).filter(|i| i % 5 == 3).map(|i| format!("assets/models/r{i:03}.json")).collect();
+    let q = Query { kind: Some("recipes".into()), limit: Some(2), ..Query::default() };
+    let (mut cursor, mut given): (Option<String>, Vec<String>) = (None, Vec::new());
+    for step in 0..200 {
+        let page = answer(&s, &Query { cursor: cursor.clone(), ..q.clone() }).unwrap();
+        for r in page.get("items").and_then(Json::as_array).unwrap() {
+            given.push(r.get("path").and_then(Json::as_str).unwrap().to_owned());
+        }
+        let Some(c) = page.get("next_cursor").and_then(Json::as_str) else { break };
+        cursor = Some(c.to_owned());
+        // The cursor's row, and those beside it, deleted unless they stay the whole walk; new
+        // rows on both sides.
+        let last = given.last().unwrap().clone();
+        let paths: Vec<String> = s.files.iter().map(|e| e.path.to_string()).collect();
+        let at = paths.iter().position(|p| *p == last).unwrap();
+        for p in [Some(&last), at.checked_sub(1).and_then(|i| paths.get(i)), paths.get(at + 1)].into_iter().flatten() {
+            if !always.contains(p) {
+                s.files.remove(p);
+            }
+        }
+        add(&mut s, &format!("{}-before{step}.json", &last[..last.len() - 5]), FileKind::Recipe, "{}");
+        add(&mut s, &format!("{}_after{step}.json", &last[..last.len() - 5]), FileKind::Recipe, "{}");
+    }
+    let mut once = given.clone();
+    once.sort();
+    once.dedup();
+    assert_eq!(once.len(), given.len(), "no row given twice: {given:?}");
+    assert_eq!(once, given, "in the store's order");
+    for p in &always {
+        assert!(given.contains(p), "{p} existed for the whole walk and was given");
+    }
+}
+
 /// Every awkward character a file's name may hold on disk, in a folder of such names.
 fn awkward() -> Store {
     let names = [
@@ -246,16 +289,18 @@ fn paging_gives_every_row_exactly_once() {
         let expected: Vec<String> = matching.iter().map(|p| answer(&s, &Query { name: Some((*p).to_owned()), ..Query::default() }).unwrap().get("row").unwrap().to_string()).collect();
         assert_eq!(seen, expected, "{q:?}: every row once, in order");
     }
-    // A cursor whose row was removed is stale.
+    // A cursor whose row was removed goes on from the next row.
     let q = Query { kind: Some("recipes".into()), limit: Some(1), ..Query::default() };
     let page = answer(&s, &q).unwrap();
     let c = page.get("next_cursor").and_then(Json::as_str).unwrap().to_owned();
     let mut fewer = awkward();
     let gone: Vec<String> = fewer.files.iter().filter(|e| cursor_of(&e.path, &q) == c).map(|e| e.path.to_string()).collect();
     assert_eq!(gone.len(), 1);
+    let next_of = |s: &Store| answer(s, &Query { cursor: Some(c.clone()), ..q.clone() }).unwrap().get("items").unwrap().to_string();
+    let next = next_of(&s);
     fewer.files.remove(&gone[0]);
+    assert_eq!(next_of(&fewer), next, "the page after a deleted row is the page after it");
     let code = |s: &Store, q: Query| answer(s, &q).unwrap_err().get("error").and_then(Json::as_str).map(str::to_owned);
-    assert_eq!(code(&fewer, Query { cursor: Some(c.clone()), ..q.clone() }).as_deref(), Some("cursor_stale"));
     // One of another query is refused as that, whatever row it names.
     for other in [Query { kind: Some("interface".into()), ..Query::default() }, Query { word: Some("old".into()), ..Query::default() }, Query { folder: Some("assets/models".into()), ..Query::default() }] {
         assert_eq!(code(&s, Query { cursor: Some(c.clone()), ..other }).as_deref(), Some("cursor_not_for_this_query"));
