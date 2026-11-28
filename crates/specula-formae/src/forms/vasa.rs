@@ -132,6 +132,9 @@ const NECK_ROUND: f64 = 2.0;
 /// A shouldered wall's shoulder is rounded where it leaves the body: the round's tangent runs
 /// this share of the shorter side it joins (the engine's own: "rounded inward-sloping shoulder").
 const SHOULDER_ROUND: f64 = 0.4;
+/// The steepest S a shoulder takes from the girth in to the neck: its rise this many times its
+/// step in (the S's own bound, [`super::supellex::s_join`]); steeper, the wall rises upright first.
+const SHOULDER_STEEPEST: f64 = 50.0;
 
 /// The carination's round: an arc of this many walls' thickness at the corner (the engine's own:
 /// the inside of a sharp corner moved across would cross itself, and the round keeps the corner
@@ -209,21 +212,36 @@ fn corner(p: Pt, c: Pt, u2: Pt, rho: f64) -> (Vec<El>, f64) {
     (vec![El::Line(p, t1), El::Arc { c: cc, r: rho, a: t1, b: t2, ccw: turn > 0.0 }], l)
 }
 
+/// A round at a marked angle reaches at most this share of the shorter side it joins (the
+/// engine's own): where its walls' radius would reach further, its radius is cut to fit.
+const ROUND_REACH: f64 = 0.45;
+
 /// The neck's marked angle: from `p` straight to the neck's narrowest point `c`, rounded into
-/// the upright neck ([`NECK_ROUND`] walls), refused where the round reaches past half the
-/// shoulder or half the neck's `rise`.
-fn neck_corner(p: Pt, c: Pt, t: f64, rise: f64, nums: &Nums) -> Result<Vec<El>, Refusal> {
+/// the upright neck ([`NECK_ROUND`] walls, or less where that reaches past [`ROUND_REACH`] of the
+/// shoulder or of the neck's `rise`).
+fn neck_corner(p: Pt, c: Pt, t: f64, rise: f64) -> Vec<El> {
     let (e, l) = corner(p, c, [0.0, 1.0], NECK_ROUND * t);
-    if l >= 0.5 * dist(p, c) || l >= 0.5 * rise {
-        return Err(refuse("neck_round_past_a_side", &format!("the neck's marked angle, rounded by {NECK_ROUND} walls' thickness (the engine's own), reaches past half the shoulder or half the neck: a thinner wall, a larger neck_height_ratio, or the girth lower (turn_ratio)"), nums));
+    let most = ROUND_REACH * dist(p, c).min(rise);
+    if l <= most {
+        return e;
     }
-    Ok(e)
+    // (The round's tangent length is in proportion to its radius.)
+    corner(p, c, [0.0, 1.0], NECK_ROUND * t * most / l).0
 }
 
 /// The shoulder of a rounded or globular wall under a neck: an S of two arcs of one radius from
 /// the girth (upright) in to the neck's narrowest point (upright).
-fn shoulder(g: Pt, top: Pt, nums: &Nums) -> Result<[El; 2], Refusal> {
-    super::supellex::s_join(g, top).map_err(|(dy, dx)| {
+fn shoulder(g: Pt, top: Pt, nums: &Nums) -> Result<Vec<El>, Refusal> {
+    // Past fifty times its step in, the S's arcs are so wide that the measures' digits go: the
+    // wall rises upright from the girth until the S's rise is 49.5 steps (inside the bound by
+    // half a step, whatever the rounding; the engine's own).
+    let step = (g[0] - top[0]).abs();
+    if top[1] - g[1] > SHOULDER_STEEPEST * step && step > 0.0 {
+        let up = [g[0], top[1] - (SHOULDER_STEEPEST - 0.5) * step];
+        let s = super::supellex::s_join(up, top).map_err(|_| refuse("shoulder_turns_past_level", "the shoulder's S could not be made", nums))?;
+        return Ok(vec![El::Line(g, up), s[0], s[1]]);
+    }
+    super::supellex::s_join(g, top).map(|s| s.to_vec()).map_err(|(dy, dx)| {
         let mut n = nums.clone();
         n.push(("rise", dy));
         n.push(("across", dx));
@@ -271,10 +289,8 @@ fn lower(v: &Wall, neck: Option<f64>, nums: &Nums) -> Result<Vec<El>, Refusal> {
     let (bp, g, rp) = ([v.b, v.y0], [v.m, v.ym], [v.r, v.h]);
     let name = v.p.name();
     match v.p {
+        // (An end a profile makes the greatest is the greatest by construction: [`ends`].)
         Profile::Cylindrical => {
-            if (neck.is_none() && v.r != v.m) || v.b != v.m {
-                return Err(refuse("cylinder_not_upright", "a cylindrical wall is upright, its rim and its base the greatest diameter: rim_ratio and base_ratio 1", nums));
-            }
             if neck.is_some() {
                 let mut e = vec![El::Line(bp, g)];
                 e.extend(shoulder(g, rp, nums)?);
@@ -283,18 +299,12 @@ fn lower(v: &Wall, neck: Option<f64>, nums: &Nums) -> Result<Vec<El>, Refusal> {
             Ok(vec![El::Line(bp, rp)])
         }
         Profile::Conical => {
-            if v.b != v.m || v.r >= v.m {
-                return Err(refuse("conical_not_widest_at_its_base", "a conical wall narrows straight from its base, the greatest diameter, to its rim: base_ratio 1 and a rim_ratio under 1", nums));
-            }
             if let Some(rise) = neck {
-                return neck_corner(bp, rp, v.t, rise, nums);
+                return Ok(neck_corner(bp, rp, v.t, rise));
             }
             Ok(vec![El::Line(bp, rp)])
         }
         Profile::Hemispherical => {
-            if v.r != v.m {
-                return Err(refuse("hemispherical_not_widest_at_its_rim", "a hemispherical wall runs on one curve from its base up to its rim, the greatest diameter, upright there: rim_ratio 1", nums));
-            }
             // From the base level to the rim upright: a biarc, which turns a quarter in all.
             Ok(biarc(bp, [1.0, 0.0], rp, [0.0, 1.0]).to_vec())
         }
@@ -307,17 +317,12 @@ fn lower(v: &Wall, neck: Option<f64>, nums: &Nums) -> Result<Vec<El>, Refusal> {
             let (mut e, _) = corner(bp, g, u2, if turn > 1e-12 { l / tan(0.5 * turn) } else { 0.0 });
             let from = e[e.len() - 1].end();
             match neck {
-                Some(rise) => e.extend(neck_corner(from, rp, v.t, rise, nums)?),
+                Some(rise) => e.extend(neck_corner(from, rp, v.t, rise)),
                 None => e.push(El::Line(from, rp)),
             }
             Ok(e)
         }
-        Profile::Flared => {
-            if v.r != v.m || v.b >= v.m {
-                return Err(refuse("flared_not_widest_at_its_rim", "a flared wall widens straight from its base to its rim, the greatest diameter: rim_ratio 1 and a base_ratio under 1", nums));
-            }
-            Ok(vec![El::Line(bp, rp)])
-        }
+        Profile::Flared => Ok(vec![El::Line(bp, rp)]),
         // An open form's rounded wall whose rim is its greatest diameter (a bowl's, a dish's:
         // "convex walls"): one arc from the base up to the rim, upright there.
         Profile::Rounded if neck.is_none() && v.r == v.m && v.ym == v.h && v.b < v.m => {
@@ -375,16 +380,18 @@ fn lower(v: &Wall, neck: Option<f64>, nums: &Nums) -> Result<Vec<El>, Refusal> {
             // Two lines meeting at the corner, rounded by an arc tangent to both.
             let (u1, u2) = (unit(sub(g, bp)), unit(sub(rp, g)));
             let turn = atan2(u1[0] * u2[1] - u1[1] * u2[0], dot(u1, u2));
-            let rho = CARINA_ROUND * v.t;
-            let l = rho * tan(0.5 * turn);
-            if l >= 0.5 * dist(g, bp) || l >= 0.5 * dist(rp, g) {
-                return Err(refuse("carination_round_past_a_side", &format!("the carination's round ({CARINA_ROUND} walls' thickness) reaches past half a side: a thinner wall, or a turn_ratio nearer the middle"), nums));
+            // (Its radius is cut to fit where it would reach past ROUND_REACH of a side.)
+            let most = ROUND_REACH * dist(g, bp).min(dist(rp, g));
+            let mut rho = CARINA_ROUND * v.t;
+            let mut l = rho * tan(0.5 * turn);
+            if l > most {
+                (rho, l) = (rho * most / l, most);
             }
             let (t1, t2) = (sub(g, scale(u1, l)), add(g, scale(u2, l)));
             let c = add(t1, scale([-u1[1], u1[0]], rho));
             let mut e = vec![El::Line(bp, t1), El::Arc { c, r: rho, a: t1, b: t2, ccw: true }];
             match neck {
-                Some(rise) => e.extend(neck_corner(t2, rp, v.t, rise, nums)?),
+                Some(rise) => e.extend(neck_corner(t2, rp, v.t, rise)),
                 None => e.push(El::Line(t2, rp)),
             }
             Ok(e)
@@ -392,9 +399,6 @@ fn lower(v: &Wall, neck: Option<f64>, nums: &Nums) -> Result<Vec<El>, Refusal> {
         Profile::Waisted => {
             if v.w >= v.r || v.w >= v.b {
                 return Err(refuse("waisted_with_no_waist", "a waisted wall narrows between its base and its rim: a waist_ratio under both the rim_ratio and the base_ratio", nums));
-            }
-            if v.r.max(v.b) != v.m {
-                return Err(refuse("waisted_not_widest_at_an_end", "a waisted wall is widest at its rim or at its base: rim_ratio or base_ratio 1", nums));
             }
             let wp = [v.w, v.ym];
             let lower = quarter(wp, [0.0, -1.0], bp, "turns_past_level", "the waisted wall's lower curve, from its waist down to its base", nums)?;
@@ -899,13 +903,34 @@ fn open_form(form: &str) -> bool {
 
 /// The common numbers: the greatest outside diameter, the height, rim, base, turn and waist, and
 /// a neck where the form or the profile has one.
-fn wall_of(a: &Args, p: Profile, h: f64, y0: f64, necked: bool) -> Wall {
+fn wall_of(a: &Args, p: Profile, (r, b): (f64, f64), h: f64, y0: f64, necked: bool) -> Wall {
     let m = 0.5 * a.f("diameter");
     let opt = |n: &str, or: f64| if a.has(n) { a.f(n) } else { or };
     let turn = opt("turn_ratio", 0.5);
     let neck = (necked && p.takes_neck() && a.has("neck_ratio")).then(|| Neck { n: a.f("neck_ratio") * m, yn: h - a.f("neck_height_ratio") * (h - y0), angle: rad(a.f("rim_angle")) });
     let top = neck.map_or(h, |k| k.yn);
-    Wall { p, r: opt("rim_ratio", 1.0) * m, m, ym: y0 + turn * (top - y0), b: opt("base_ratio", 1.0) * m, y0, h, w: opt("waist_ratio", 1.0) * m, t: a.f("wall"), floor: opt("floor", a.f("wall")), neck }
+    Wall { p, r, m, ym: y0 + turn * (top - y0), b, y0, h, w: opt("waist_ratio", 1.0) * m, t: a.f("wall"), floor: opt("floor", a.f("wall")), neck }
+}
+
+/// The rim's and the base's radii. An end the profile makes the greatest diameter is the greatest
+/// by construction, its ratio not read: a cylindrical wall's rim and base, a conical one's base,
+/// a flared or hemispherical one's rim, a waisted one's wider end (MPRG section 4). An open
+/// form's base is a share of its rim's diameter (its rule: the rim wider than the base).
+fn ends(a: &Args, p: Profile, m: f64, open: bool) -> (f64, f64) {
+    let opt = |n: &str| if a.has(n) { a.f(n) } else { 1.0 };
+    let (mut r, mut b) = (opt("rim_ratio") * m, opt("base_ratio") * m);
+    match p {
+        Profile::Cylindrical => (r, b) = (m, m),
+        Profile::Conical => b = m,
+        Profile::Flared | Profile::Hemispherical => r = m,
+        Profile::Waisted if r >= b => r = m,
+        Profile::Waisted => b = m,
+        _ => {}
+    }
+    if open && p != Profile::Cylindrical {
+        b = opt("base_ratio") * r;
+    }
+    (r, b)
 }
 
 fn nums_of(a: &Args, names: &[&'static str]) -> Nums {
@@ -951,13 +976,17 @@ fn takes(form: &str) -> &'static [Profile] {
 fn vessel(a: &Args, form: &'static str) -> Result<Vessel, Refusal> {
     let nums = nums_of(a, NAMES);
     let d = a.f("diameter");
-    let (h, m) = (a.f("height_ratio") * d, 0.5 * d);
+    let m = 0.5 * d;
     let p = profile_of(a, takes(form), form, &nums)?;
+    let rb = ends(a, p, m, open_form(form));
+    // An open form's height is a share of its rim's diameter: its class by construction (MPRG
+    // 5.1, 5.3: a bowl at least a third, a dish from a seventh to a third).
+    let h = a.f("height_ratio") * if open_form(form) { 2.0 * rb.0 } else { d };
     let hp = if a.has("pedestal_ratio") { a.f("pedestal_ratio") * h } else { 0.0 };
     let t = a.f("wall");
     let ring = a.has("stand") && a.f("stand") == 2.0;
     let y0 = if ring { t } else { hp };
-    let mut wall = wall_of(a, p, h, y0, necked_form(form) || p == Profile::Necked);
+    let mut wall = wall_of(a, p, rb, h, y0, necked_form(form) || p == Profile::Necked);
     // An open form's rounded wall with its rim the greatest is one arc, widest at the rim.
     if open_form(form) && p == Profile::Rounded && wall.r == wall.m {
         wall.ym = wall.h;
@@ -973,27 +1002,23 @@ fn vessel(a: &Args, form: &'static str) -> Result<Vessel, Refusal> {
         "tumbler" | "beaker" if h <= 2.0 * m => {
             return Err(refuse("lower_than_wide", &format!("a {form} is taller than its greatest diameter (MPRG 6.1); lower, by the guide it is a bowl or a jar: a height_ratio over 1"), &nums));
         }
-        "mug" if h <= 2.0 * m && 2.0 * r > h && r > b => return Err(refuse("is_a_cup", "a mug is taller than every diameter (MPRG 6.3); with its rim wider than its height and its base, this is a cup: use `cup`, or a height_ratio over 1", &nums)),
-        "mug" if h <= 2.0 * m => return Err(refuse("lower_than_wide", "a mug is taller than every diameter (MPRG 6.3): a height_ratio over 1", &nums)),
-        "cup" if 2.0 * r <= h && h > 2.0 * m => return Err(refuse("is_a_mug", "a cup's rim is wider than its height (MPRG 6.2); taller than every diameter, this is a mug: use `mug`, or a height_ratio under the rim_ratio", &nums)),
+        // (A mug's and a cup's heights cannot meet: a mug's height_ratio is over 1, a cup's at
+        // most 1; a bowl's and a dish's bands are their height_ratio's ranges.)
+        "mug" if h <= 2.0 * m => return Err(refuse("lower_than_wide", "a mug is taller than every diameter (MPRG 6.3); lower, with its rim wider than its height, by the guide it is a cup (`cup`): a height_ratio over 1", &nums)),
         "cup" if 2.0 * r <= h => return Err(refuse("taller_than_its_rim", "a cup's rim is wider than its height (MPRG 6.2): a height_ratio under the rim_ratio", &nums)),
         "cup" if r <= b => return Err(refuse("base_past_the_rim", "a cup's rim is wider than its base (MPRG 6.2): a base_ratio under the rim_ratio", &nums)),
-        // A bowl is at least a third of its rim's diameter tall (p. 56), a dish from a seventh
-        // to a third (p. 73): at a third both, the guide's own tie.
-        "bowl" if 3.0 * h < 2.0 * r => return Err(refuse("is_a_dish", "a bowl is at least a third of its rim's diameter tall (MPRG 5.1); lower, by the guide it is a dish: use `dish`, or a larger height_ratio", &nums)),
-        "bowl" if h > DEEP_BOWL * 2.0 * r => return Err(refuse("is_a_beaker", &format!("a deep bowl is about as tall as its rim is wide (MPRG p. 58; here up to {DEEP_BOWL} times, the engine's reading); taller, open and with no handle, by the guide it is a beaker: use `beaker`, or a smaller height_ratio"), &nums)),
-        "dish" if 3.0 * h > 2.0 * r => return Err(refuse("is_a_bowl", "a dish is at most a third of its rim's diameter tall (MPRG 5.3); taller, by the guide it is a bowl: use `bowl`, or a smaller height_ratio", &nums)),
-        "dish" if 7.0 * h < 2.0 * r => return Err(refuse("flatter_than_a_dish", "a dish is at least a seventh of its rim's diameter tall (MPRG 5.3; the guide names nothing flatter): a larger height_ratio", &nums)),
         // A straight-sided bowl or dish is "roughly cylindrical": its rim is its base, the one
         // the rule r > b leaves out.
-        "bowl" | "dish" if r <= b && p != Profile::Cylindrical => return Err(refuse("base_past_the_rim", &format!("a {form}'s rim is wider than its base (MPRG 5.1, 5.3): a base_ratio under the rim_ratio"), &nums)),
+        "bowl" | "dish" if r <= b && p != Profile::Cylindrical => return Err(refuse("base_past_the_rim", &format!("a {form}'s rim is wider than its base (MPRG 5.1, 5.3): a base_ratio under 1"), &nums)),
         "jug" if 2.0 * r >= h => return Err(refuse("mouth_wider_than_tall", "a jug is taller than its mouth is wide (MPRG 3.1): a larger height_ratio, or a smaller neck_ratio or rim_angle", &nums)),
         "jar" if r >= m => return Err(refuse("is_a_bowl", "a jar's mouth is narrower than its girth (MPRG 4.1); as wide, by the guide it is open, a bowl: use `bowl`, or a smaller neck_ratio or rim_angle", &nums)),
         "jar" if b >= m => return Err(refuse("base_as_wide_as_the_girth", "a jar's base is narrower than its girth (MPRG 4.1): a base_ratio under 1", &nums)),
         _ => {}
     }
-    if p.round_base() && wall.floor < t {
-        return Err(refuse("round_base_floor_under_its_wall", "a round base runs into the wall on one curve, so its floor is at least the wall: a floor of at least the wall", &nums));
+    // A round base runs into the wall on one curve, so its floor is at least the wall (by
+    // construction: a thinner floor given is the wall's).
+    if p.round_base() {
+        wall.floor = wall.floor.max(t);
     }
     let mut under = vec![(El::Line(O, [b, 0.0]), if hp > 0.0 { "pedestal_under" } else { "base" })];
     if ring {
@@ -1174,18 +1199,30 @@ const PROFILE_ABOUT: &str = "the wall's outline (MPRG 1998, section 4): 1 cylind
 /// and 10, the jar 4, 6, 8 and 10.
 const CLOSED_ABOUT: &str = "the wall's outline (MPRG section 4), under a neck: 1 cylindrical, 2 conical, 4 rounded, 5 barrel-shaped, 6 carinated (biconical), 8 shouldered, 10 globular (a round base); each form takes the ones its about names";
 
+/// A vessel's numbers: its height and its base as the form states them (each range what the
+/// form's class allows), the rim's ratio from `$rim_lo`, and the profiles from `$plo` to `$phi`
+/// (the least and the greatest the form takes; between them, the ones its about names).
 macro_rules! vessel_params {
-    ($d:expr, $hr:expr, $hlo:expr, $rim:expr, $base:expr, $wall:expr, $floor:expr, $profile:expr) => {
+    ($d:expr, $height:expr, ($rim:expr, $rim_lo:expr), $base:expr, $wall:expr, $floor:expr, ($profile:expr, $plo:expr, $phi:expr)) => {
         [
             len("diameter", "the greatest outside diameter (the engine's own size: the guide gives none)", $d),
-            ratio("height_ratio", "the height over the greatest diameter", $hr, $hlo, 10.0),
-            ratio("rim_ratio", "the rim's outside diameter over the greatest", $rim, 0.05, 1.0),
-            ratio("base_ratio", "the base's outside diameter over the greatest", $base, 0.05, 1.0),
+            $height,
+            ratio("rim_ratio", "the rim's outside diameter over the greatest (not read where the profile makes the rim the greatest)", $rim, $rim_lo, 1.0),
+            $base,
             len("wall", "the wall's thickness, measured across the wall", $wall),
-            len("floor", "the floor's thickness", $floor),
-            count("profile", PROFILE_ABOUT, $profile, 1.0, 11.0),
+            len("floor", "the floor's thickness (a round base's at least the wall)", $floor),
+            count("profile", PROFILE_ABOUT, $profile, $plo, $phi),
         ]
     };
+}
+/// The height over the greatest diameter, from `lo` (a rule of the form's class, said in `about`).
+const fn height(about: &'static str, default: f64, lo: f64, hi: f64) -> Param {
+    ratio("height_ratio", about, default, lo, hi)
+}
+/// Taller than the greatest diameter: a tumbler, a beaker, a mug (MPRG 6.1, 6.3).
+const TALL: &str = "the height over the greatest diameter, over 1 (MPRG 6.1, 6.3; lower, by the guide a cup, a bowl or a jar)";
+const fn base(default: f64) -> Param {
+    ratio("base_ratio", "the base's outside diameter over the greatest (not read where the profile makes the base the greatest)", default, 0.05, 1.0)
 }
 
 const TURN: Param = ratio("turn_ratio", "where the wall turns, a share of the wall's height above its foot: the greatest diameter's height (rounded, carinated) or the waist's (waisted)", 0.5, 0.02, 0.98);
@@ -1214,15 +1251,16 @@ const fn cat<const A: usize, const B: usize, const C: usize>(a: [Param; A], b: [
 
 /// The tumbler (R8-D3: the Met's eight, median height over diameter 1.21): cylindrical or a
 /// little flared. Its base's share and its sizes are the engine's own.
-const P_TUMBLER: [Param; 7] = vessel_params!(0.075, 1.21, 0.1, 1.0, 0.8, 0.003, 0.006, 3.0);
+const P_TUMBLER: [Param; 7] = vessel_params!(0.075, height(TALL, 1.21, 1.0, 10.0), (1.0, 0.05), base(0.8), 0.003, 0.006, (3.0, 1.0, 3.0));
 /// The beaker (R8-D3: the Met's 63, median 1.27): any of the seven profiles, on a pedestal if
 /// asked. Its base's share and its sizes are the engine's own.
-const P_BEAKER: [Param; 10] = cat::<7, 3, 10>(vessel_params!(0.08, 1.27, 0.1, 1.0, 0.75, 0.003, 0.005, 3.0), [TURN, WAIST, ratio("pedestal_ratio", "a pedestal's height (a solid column narrowing up to the body), a share of the whole height; 0 none", 0.0, 0.0, 0.6)]);
+const P_BEAKER: [Param; 10] = cat::<7, 3, 10>(vessel_params!(0.08, height(TALL, 1.27, 1.0, 10.0), (1.0, 0.05), base(0.75), 0.003, 0.005, (3.0, 1.0, 7.0)), [TURN, WAIST, ratio("pedestal_ratio", "a pedestal's height (a solid column narrowing up to the body), a share of the whole height; 0 none", 0.0, 0.0, 0.6)]);
 /// A neck's numbers (the engine's own: the guide gives no neck's proportions, research 8).
-const fn neck(n: f64, nh: f64, angle: f64) -> [Param; 3] {
+/// Each range is where the form builds with its other numbers at their defaults.
+const fn neck(n: (f64, f64, f64), nh: (f64, f64, f64), angle: f64) -> [Param; 3] {
     [
-        ratio("neck_ratio", "the neck's least diameter over the greatest", n, 0.05, 0.98),
-        ratio("neck_height_ratio", "the neck's height, narrowest point to rim, a share of the height", nh, 0.02, 0.6),
+        ratio("neck_ratio", "the neck's least diameter over the greatest", n.0, n.1, n.2),
+        ratio("neck_height_ratio", "the neck's height, narrowest point to rim, a share of the height", nh.0, nh.1, nh.2),
         deg("rim_angle", "the rim's angle from upright: over 0 everted, under 0 inturned (MPRG 11.7)", angle, -60.0, 60.0),
     ]
 }
@@ -1232,36 +1270,40 @@ const SHAPE: Param = HANDLES[4];
 
 /// The mug (R8-D3: the Met's nine, median 1.25), cylindrical at its defaults, one loop handle;
 /// necked by profile 9 (its neck's numbers the engine's own).
-const P_MUG: [Param; 16] = cat::<11, 5, 16>(cat::<8, 3, 11>(cat::<7, 1, 8>(vessel_params!(0.08, 1.25, 0.1, 1.0, 1.0, 0.004, 0.006, 1.0), [TURN]), neck(0.8, 0.3, 10.0)), HANDLES);
+const P_MUG: [Param; 16] = cat::<11, 5, 16>(cat::<8, 3, 11>(cat::<7, 1, 8>(vessel_params!(0.08, height(TALL, 1.25, 1.0, 10.0), (1.0, 0.05), base(1.0), 0.004, 0.006, (1.0, 1.0, 9.0)), [TURN]), neck((0.8, 0.05, 0.98), (0.3, 0.02, 0.6), 10.0)), HANDLES);
 /// The cup: the guide has its rule (rim over base and height) and the research no measure (the
 /// Met's search found none): flared, its height 0.6 of its rim, the engine's own.
-const P_CUP: [Param; 16] = cat::<11, 5, 16>(cat::<8, 3, 11>(cat::<7, 1, 8>(vessel_params!(0.1, 0.6, 0.1, 1.0, 0.5, 0.003, 0.005, 3.0), [TURN]), neck(0.85, 0.3, 15.0)), [HANDLES[0], HANDLES[1], len("finger_room", "the clear gap from the handle to the wall (m): a measured finger (research A9)", ROOM_CUP), len("handle_thickness", "the handle's thickness (a strap's width is 2.5 times it)", 0.006), HANDLES[4]]);
+const P_CUP: [Param; 16] = cat::<11, 5, 16>(cat::<8, 3, 11>(cat::<7, 1, 8>(vessel_params!(0.1, height(CUP_HEIGHT, 0.6, 0.41, 1.0), (1.0, 0.6), base(0.5), 0.003, 0.005, (3.0, 3.0, 9.0)), [TURN]), neck((0.85, 0.05, 0.98), (0.3, 0.02, 0.6), 15.0)), [HANDLES[0], HANDLES[1], len("finger_room", "the clear gap from the handle to the wall (m): a measured finger (research A9)", ROOM_CUP), len("handle_thickness", "the handle's thickness (a strap's width is 2.5 times it)", 0.006), HANDLES[4]]);
 
-/// The open forms' numbers: the greatest diameter is the rim's unless a profile turns it in.
+/// A cup's height: under its rim's diameter (MPRG 6.2), so over the greatest at most 1 and under
+/// the rim_ratio; the rim_ratio's range is what that allows at the height's default.
+const CUP_HEIGHT: &str = "the height over the greatest diameter, under the rim_ratio (MPRG 6.2: a cup's rim is wider than its height; taller, a mug)";
+/// The open forms' numbers: the greatest diameter is the rim's unless a profile turns it in; the
+/// height and the base are shares of the rim's diameter, the height's range the form's band.
 macro_rules! open_params {
-    ($d:expr, $hr:expr, $base:expr, $wall:expr, $profile:expr) => {
-        cat::<7, 2, 9>(vessel_params!($d, $hr, 0.05, 1.0, $base, $wall, $wall, $profile), [TURN, STAND])
+    ($d:expr, $height:expr, $base:expr, $wall:expr, $profile:expr) => {
+        cat::<7, 2, 9>(vessel_params!($d, $height, (1.0, 0.05), ratio("base_ratio", "the base's outside diameter over the rim's (not read for a cylindrical wall)", $base, 0.05, 1.0), $wall, $wall, ($profile, 1.0, 11.0)), [TURN, STAND])
     };
 }
 /// The bowl (MPRG 5.1): its height at least a third of its rim's diameter (half here, the middle
 /// of the guide's shallow band, its first), its base 0.4 of its rim, hemispherical; its size the
 /// engine's own.
-const P_BOWL: [Param; 9] = open_params!(0.16, 0.5, 0.4, 0.005, 11.0);
+const P_BOWL: [Param; 9] = open_params!(0.16, height("the height over the rim's diameter: from a third (MPRG 5.1; lower, a dish) to 1.25 (the engine's reading of the deep bowl; taller, a beaker)", 0.5, 1.0 / 3.0, DEEP_BOWL), 0.4, 0.005, 11.0);
 /// The dish (MPRG 5.3): its height between a seventh and a third of its rim's diameter (0.24, the
 /// band's middle), its base 0.6 of its rim, flared; its size the engine's own.
-const P_DISH: [Param; 9] = open_params!(0.24, 0.24, 0.6, 0.006, 3.0);
+const P_DISH: [Param; 9] = open_params!(0.24, height("the height over the rim's diameter: from a seventh to a third (MPRG 5.3; taller, a bowl)", 0.24, 1.0 / 7.0, 1.0 / 3.0), 0.6, 0.006, 3.0);
 
 /// A closed form's numbers: no rim_ratio (the neck's rim sets the mouth).
 macro_rules! closed_params {
-    ($d:expr, $hr:expr, $base:expr, $wall:expr, $floor:expr, $profile:expr, $turn:expr) => {
+    ($d:expr, ($hr:expr, $hlo:expr, $hhi:expr), $base:expr, $wall:expr, $floor:expr, ($profile:expr, $plo:expr, $phi:expr), ($turn:expr, $tlo:expr, $thi:expr)) => {
         [
             len("diameter", "the greatest outside diameter, the girth (the engine's own size: the guide gives none)", $d),
-            ratio("height_ratio", "the height over the greatest diameter", $hr, 0.2, 10.0),
+            ratio("height_ratio", "the height over the greatest diameter", $hr, $hlo, $hhi),
             ratio("base_ratio", "the base's outside diameter over the greatest", $base, 0.05, 1.0),
             len("wall", "the wall's thickness, measured across the wall", $wall),
             len("floor", "the floor's thickness", $floor),
-            count("profile", CLOSED_ABOUT, $profile, 1.0, 11.0),
-            ratio("turn_ratio", "where the girth is, a share of the height from the wall's foot up to the neck", $turn, 0.02, 0.98),
+            count("profile", CLOSED_ABOUT, $profile, $plo, $phi),
+            ratio("turn_ratio", "where the girth is, a share of the height from the wall's foot up to the neck", $turn, $tlo, $thi),
         ]
     };
 }
@@ -1269,13 +1311,13 @@ macro_rules! closed_params {
 /// guide's medium band (one to two); rounded, its girth under the middle; its neck, its base and
 /// its size the engine's own.
 const P_JUG: [Param; 15] = cat::<11, 4, 15>(
-    cat::<10, 1, 11>(cat::<7, 3, 10>(closed_params!(0.14, 1.5, 0.7, 0.005, 0.006, 4.0, 0.45), neck(0.5, 0.2, 20.0)), [STAND]),
+    cat::<10, 1, 11>(cat::<7, 3, 10>(closed_params!(0.14, (1.5, 0.57, 10.0), 0.7, 0.005, 0.006, (4.0, 1.0, 10.0), (0.45, 0.13, 0.78)), neck((0.5, 0.28, 0.97), (0.2, 0.042, 0.6), 20.0)), [STAND]),
     [count("part", "which part to build: 0 the body, 1 the handle (a closed part of its own in the body's frame, its ends sunk into the wall: build both and set them together unmoved)", 0.0, 0.0, 1.0), HANDLES[2], len("handle_thickness", "the handle's thickness (a strap's width is 2.5 times it)", 0.008), SHAPE],
 );
 /// The jar (MPRG 4.1): a wide mouth, a short neck, a base under its girth; as tall as wide (the
 /// guide's medium); no handle unless asked; its neck, its base and its size the engine's own.
 const P_JAR: [Param; 16] = cat::<11, 5, 16>(
-    cat::<10, 1, 11>(cat::<7, 3, 10>(closed_params!(0.2, 1.0, 0.6, 0.006, 0.008, 4.0, 0.55), neck(0.75, 0.08, 30.0)), [STAND]),
+    cat::<10, 1, 11>(cat::<7, 3, 10>(closed_params!(0.2, (1.0, 0.4, 5.8), 0.6, 0.006, 0.008, (4.0, 4.0, 10.0), (0.55, 0.22, 0.86)), neck((0.75, 0.18, 0.95), (0.08, 0.02, 0.46), 30.0)), [STAND]),
     [count("handles", "loop handles, neck to shoulder (MPRG 4.2)", 0.0, 0.0, 2.0), HANDLES[1], HANDLES[2], THICK, SHAPE],
 );
 const P_GOBLET: &[Param] = &[
