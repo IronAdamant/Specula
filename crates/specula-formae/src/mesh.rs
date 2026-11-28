@@ -780,7 +780,7 @@ impl Mesh {
             let h = (1e-3 * r).min(0.5 * d);
             let q = add3(g, scale3(n, h));
             // (Rounding may not have put the point behind its own face.)
-            if !(h > 0.0) || t.side(q) != 1 {
+            if h.is_nan() || h <= 0.0 || t.side(q) != 1 {
                 out.unjudged += 1;
                 out.first_unjudged.get_or_insert(fi);
                 continue;
