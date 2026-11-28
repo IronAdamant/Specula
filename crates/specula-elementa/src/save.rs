@@ -302,6 +302,10 @@ impl Elementa {
             }
         }
         e.node_sum = nodes.iter().fold(0u64, |s, n| s.wrapping_add(crate::sim::node_hash(n)));
+        for n in &nodes {
+            e.phase_count[n.phase as usize] += 1;
+            e.most_new = e.most_new.max(crate::sim::cells_in_box(n, e.config().cell_m));
+        }
         e.nodes = nodes;
         e.mark_all_changed();
         e.report.burning = burning as u32;

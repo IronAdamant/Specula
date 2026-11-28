@@ -185,6 +185,8 @@ pub struct Grid {
     fresh: Vec<Entry>,
     map: Vec<u32>,
     new_counts: Vec<u8>,
+    /// The most cells one node covered at the last update.
+    most: u64,
 }
 
 /// What an update will do: counted by walking the ids only, never the entries.
@@ -236,6 +238,25 @@ impl Grid {
         sorted.ids.sort_unstable();
         let p = self.plan(nodes, &sorted, cell);
         update_ops(self.ids.len() as u64, nodes.len() as u64, p.changed, self.entries.len() as u64, p.entries, p.fresh)
+    }
+
+    /// At least what [`Grid::pending_ops`] says, counted without a pass: `nodes` nodes now, `most`
+    /// at least the cells any changed node covers (or, after "everything", any node). A changed node
+    /// makes at most `most` fresh entries, and the entries kept are at most the entries now.
+    pub fn pending_ops_bound(&self, nodes: u64, changes: &Changes, most: u64) -> u64 {
+        if changes.is_empty() {
+            return 0;
+        }
+        let changed = changes.ids.len() as u64;
+        let fresh = if changes.all { nodes } else { changed.min(nodes) } * most;
+        let old = self.entries.len() as u64;
+        let entries = if changes.all { fresh } else { old + fresh };
+        update_ops(self.ids.len() as u64, nodes, changed, old, entries, fresh)
+    }
+
+    /// The most cells one node covered at the last update.
+    pub fn most_cells(&self) -> u64 {
+        self.most
     }
 
     /// Brings the grid up to date with `nodes` after `changes`, and clears them. Answers its cost
@@ -297,6 +318,7 @@ impl Grid {
         self.ids.extend(nodes.iter().map(|n| n.id));
         std::mem::swap(&mut self.counts, &mut new_counts);
         self.new_counts = new_counts;
+        self.most = self.counts.iter().copied().max().map_or(0, u64::from);
         let ops = update_ops(old_nodes, nodes.len() as u64, raw, old_entries, self.entries.len() as u64, fresh.len() as u64);
         self.map = map;
         self.fresh = fresh;

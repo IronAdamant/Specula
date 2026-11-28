@@ -75,6 +75,9 @@ pub const MAX_TICK: u64 = 1 << 62;
 pub const NOT_READY: u64 = u64::MAX;
 /// Nodes a cut query's skip list holds, at most: past it, the query ends.
 pub const MAX_SKIP: usize = 1024;
+/// Nodes past which the buffers are made for the node limit at once ([`Elementa::capacities`]
+/// then never grow while nodes are added up to it).
+pub const ROOM_AT_ONCE: usize = 1024;
 
 /// Where a node stands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -474,6 +477,11 @@ pub struct Elementa {
     /// The wrapping sum of [`node_hash`] over every node, kept as nodes are added, changed and
     /// removed, so that [`Elementa::hash`] never walks the nodes ([`Elementa::hash_full`] does).
     pub(crate) node_sum: u64,
+    /// Nodes by phase (by `Phase as usize`: intact, burning, burnt, frozen), kept as they change.
+    pub(crate) phase_count: [u32; 4],
+    /// The most cells a node added or moved since the grid's last update covers (with the grid's
+    /// own most, a bound on what any changed node makes: [`Elementa::pending_grid_ops_bound`]).
+    pub(crate) most_new: u64,
     /// Ids of nodes the next spread step must look at (any order, maybe twice): those added or
     /// acted on since the last step, and those the last step left unsettled (burning, waiting
     /// for the burning limit, or still changing). Every other node is *at rest*: a step without
@@ -587,6 +595,12 @@ pub(crate) fn settle(n: &mut Node, m: &Material, ambient: f32) {
     n.heat = ambient;
 }
 
+/// The cells a node's box covers in a grid of `cell` metres.
+pub(crate) fn cells_in_box(n: &Node, cell: f32) -> u64 {
+    let (lo, hi) = node_cells(n, cell);
+    cells_in(lo, hi)
+}
+
 /// One node's share of [`Elementa::hash`]: every field of it, by its exact bits, through the
 /// stable hasher, which ends in a full 64-bit avalanche. The shares are summed (wrapping), so the
 /// sum does not depend on the order nodes came in or changed, only on which nodes there are and
@@ -687,6 +701,8 @@ impl Elementa {
             ember_key: Rng::named(seed, "elementa").next_u64(),
             nodes: Vec::new(),
             node_sum: 0,
+            phase_count: [0; 4],
+            most_new: 0,
             stir: Vec::new(),
             stir_all: false,
             wind: Vec3::ZERO,
@@ -732,10 +748,18 @@ impl Elementa {
     }
 
     /// Room in the step's and the acts' buffers for every node, so that a step or an act never
-    /// allocates for the number of nodes (only adding does).
+    /// allocates for the number of nodes (only adding does). Past [`ROOM_AT_ONCE`] nodes, the
+    /// nodes and every buffer are made for the node limit at once: growing them by doubling copied
+    /// everything held at each power of two, one tick in a walk of the world (4.6 ms at 32,768 nodes
+    /// measured from outside, where the others took 0.4), and the limit is at most
+    /// [`crate::config::MAX_NODES`], about 10 MB of buffers.
     fn reserve(&mut self) {
         let n = self.nodes.len();
+        let n = if n > ROOM_AT_ONCE { n.max(self.config.limits.nodes as usize) } else { n };
         let grow = |v: usize, want: usize| want.saturating_sub(v);
+        self.nodes.reserve(grow(self.nodes.len(), n));
+        // (The grid's list of changes holds up to one id a node before it says "everything".)
+        self.changes.ids.reserve(grow(self.changes.ids.len(), n + 1));
         self.gain.reserve(grow(self.gain.len(), n));
         self.queue.reserve(grow(self.queue.len(), n));
         self.step_events.reserve(grow(self.step_events.len(), 2 * n));
@@ -755,6 +779,7 @@ impl Elementa {
     /// do not grow).
     pub fn capacities(&self) -> Vec<usize> {
         let mut c = vec![
+            self.nodes.capacity(),
             self.gain.capacity(),
             self.queue.capacity(),
             self.step_events.capacity(),
@@ -810,6 +835,21 @@ impl Elementa {
     /// Nodes refused or left out for the node limit, all told.
     pub fn refused(&self) -> u64 {
         self.refused
+    }
+
+    /// Nodes by phase: intact, burning, burnt, frozen (kept as they change, never counted).
+    pub fn phase_counts(&self) -> [u32; 4] {
+        self.phase_count
+    }
+
+    /// [`Elementa::phase_counts`] counted afresh (a pass over every node): what the kept counts
+    /// must give (tests hold the two together).
+    pub fn phase_counts_full(&self) -> [u32; 4] {
+        let mut c = [0u32; 4];
+        for n in &self.nodes {
+            c[n.phase as usize] += 1;
+        }
+        c
     }
 
     pub fn burning(&self) -> u32 {
@@ -902,6 +942,8 @@ impl Elementa {
         self.calls_ops += n - at as u64;
         self.note_change(d.id, None, Some((d.center, d.half)));
         self.node_sum = self.node_sum.wrapping_add(node_hash(&node));
+        self.phase_count[node.phase as usize] += 1;
+        self.most_new = self.most_new.max(self.cells_of(&node));
         self.nodes.insert(at, node);
         self.changes.push(d.id, self.nodes.len());
         self.stir_id(d.id);
@@ -968,6 +1010,8 @@ impl Elementa {
         self.note_added(&made);
         for n in &made {
             self.node_sum = self.node_sum.wrapping_add(node_hash(n));
+            self.phase_count[n.phase as usize] += 1;
+            self.most_new = self.most_new.max(cells_in_box(n, self.config.cell_m));
         }
         let cap = self.nodes.len() + made.len();
         for d in &made {
@@ -1011,6 +1055,7 @@ impl Elementa {
                 self.note_change(id, Some((c, h)), None);
                 let gone = self.nodes.remove(i);
                 self.node_sum = self.node_sum.wrapping_sub(node_hash(&gone));
+                self.phase_count[gone.phase as usize] -= 1;
                 if gone.phase == Phase::Burning {
                     self.report.burning = self.report.burning.saturating_sub(1);
                 }
@@ -1051,6 +1096,7 @@ impl Elementa {
             // depends on them), and the change counted at the length the list has after it.
             self.note_change(id, Some((c, h)), None);
             self.node_sum = self.node_sum.wrapping_sub(node_hash(&self.nodes[i]));
+            self.phase_count[self.nodes[i].phase as usize] -= 1;
             mask[i] = true;
             if self.nodes[i].phase == Phase::Burning {
                 self.report.burning = self.report.burning.saturating_sub(1);
@@ -1239,6 +1285,7 @@ impl Elementa {
         self.node_sum = self.node_sum.wrapping_sub(old).wrapping_add(node_hash(&self.nodes[i]));
         if node_cells(&self.nodes[i], self.config.cell_m) != before {
             self.changes.push(id, self.nodes.len());
+            self.most_new = self.most_new.max(self.cells_of(&self.nodes[i]));
         }
         Ok(())
     }
@@ -1274,7 +1321,22 @@ impl Elementa {
     /// Brings the grid up to date now; its cost. A spread step does this itself when something
     /// burns (only burning nodes and their embers read the grid); acts read it when it is current.
     pub fn update_grid(&mut self) -> u64 {
-        self.grid.update(&self.nodes, &mut self.changes, self.config.cell_m)
+        let ops = self.grid.update(&self.nodes, &mut self.changes, self.config.cell_m);
+        if self.changes.is_empty() {
+            self.most_new = 0;
+        }
+        ops
+    }
+
+    fn cells_of(&self, n: &Node) -> u64 {
+        cells_in_box(n, self.config.cell_m)
+    }
+
+    /// At least [`Elementa::pending_grid_ops`], counted without a pass over the nodes or the grid
+    /// (that one walks every node): what `elementa_info` says, as a bound.
+    pub fn pending_grid_ops_bound(&self) -> u64 {
+        let most = self.grid.most_cells().max(self.most_new);
+        self.grid.pending_ops_bound(self.nodes.len() as u64, &self.changes, most)
     }
 
     /// How crowded the grid's cells are, as of its last update: how many cells hold so many
@@ -1672,6 +1734,10 @@ impl Elementa {
             }
             burning += u32::from(node.phase == Phase::Burning);
             sum = resum(sum, &old, node);
+            if old.phase != node.phase {
+                self.phase_count[old.phase as usize] -= 1;
+                self.phase_count[node.phase as usize] += 1;
+            }
         }
         self.node_sum = sum;
         // A cut query whose node no longer burns gives up the rest of it.
@@ -1717,6 +1783,8 @@ impl Elementa {
             node.since = tick;
             node.ready_at = NOT_READY;
             sum = resum(sum, &old, node);
+            self.phase_count[old.phase as usize] -= 1;
+            self.phase_count[Phase::Burning as usize] += 1;
             events.push(ev(EventKind::Ignited, node, None));
         }
         rep.waiting = queue.len().saturating_sub(room) as u32;
@@ -2034,6 +2102,14 @@ mod rest {
             }
             b.stir_everything();
             let (ra, rb) = (*a.step(), *b.step());
+            assert_eq!(a.phase_counts(), a.phase_counts_full(), "tick {t}: the kept phase counts");
+            assert!(a.pending_grid_ops_bound() >= a.pending_grid_ops(), "tick {t}: the bound is at least the work");
+            assert_eq!(a.pending_grid_ops_bound() == 0, a.pending_grid_ops() == 0, "tick {t}: no work, no bound");
+            if t % 250 == 0 {
+                let l = Elementa::load(&a.save()).unwrap();
+                assert_eq!(l.phase_counts(), a.phase_counts(), "tick {t}: a load's phase counts");
+                assert!(l.pending_grid_ops_bound() >= l.pending_grid_ops(), "tick {t}: the bound after a load");
+            }
             assert_eq!(a.hash(), b.hash(), "tick {t}");
             assert_eq!((ra.burning, ra.waiting, ra.events, ra.work), (rb.burning, rb.waiting, rb.events, rb.work), "tick {t}");
             assert_eq!(a.burnt_now().collect::<Vec<_>>(), b.burnt_now().collect::<Vec<_>>(), "tick {t}");
@@ -2095,6 +2171,30 @@ mod rest {
         let r = spread(&mut e);
         assert_eq!(r.node_updates, 0, "a step after the fire looks at nothing");
         assert!(e.nodes().iter().all(|n| n.heat.to_bits() == e.ambient().to_bits()), "every node is at the ambient");
+    }
+
+    /// A walk of the world adds a slice a tick up to the node limit: past [`ROOM_AT_ONCE`] nodes no
+    /// buffer grows again, so no add copies what is held (it did at every power of two: the one walk
+    /// tick over its budget, at 32,768 nodes).
+    #[test]
+    fn adding_up_to_the_node_limit_grows_no_buffer_past_the_first_thousand() {
+        let config = Config::parse(r#"{"elements": 1, "limits": {"nodes": 32768}}"#).unwrap();
+        let mut e = Elementa::new(config, 60, 9).unwrap();
+        let all = forest(&e, 32_768 + 512);
+        let mut held: Option<Vec<usize>> = None;
+        for slice in all.chunks(256) {
+            let r = e.add_many(slice).unwrap();
+            e.step();
+            let caps = e.capacities();
+            if e.nodes().len() > ROOM_AT_ONCE {
+                match &held {
+                    Some(h) => assert_eq!(h, &caps, "a buffer grew at {} nodes", e.nodes().len()),
+                    None => held = Some(caps),
+                }
+            }
+            assert!(r.added as usize + r.left_out as usize == slice.len());
+        }
+        assert_eq!(e.nodes().len(), 32_768, "the limit holds");
     }
 
     /// Settling changes when a node reaches the ambient, never what burns: in five scenarios
