@@ -132,6 +132,8 @@ const FIELDS: &[(&str, Class)] = &[
     ("commits", NoIds("commit counts per call")),
     ("multi_commit_calls", NoIds("a count")),
     ("dispatch_call", NoIds("a call id")),
+    ("dispatch_session", NoIds("the session of the call being answered: a session id, set and put back by dispatch")),
+    ("elements_check", NoIds("the check of an elements.json write: a flag the steps set and the write's answer; it names things by path")),
     ("playtests", NoIds("a load is refused while one runs; reports hold no live ids")),
     ("vfx", Reset("self.vfx.reset()")),
     ("gi", Reset("self.gi.reset()")),
