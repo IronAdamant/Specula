@@ -94,11 +94,17 @@ fn every_seed_of_a_library_kind_builds_closed() {
             let seed = seed * 7_919 + 1;
             let x = expand(&r, Some(seed), &ByStyle(&style), "t").unwrap_or_else(|err| panic!("{} seed {seed}: {err}", e.name()));
             let model = build(&x.recipe, &BuildParams { seed: Some(seed), ..BuildParams::new(&style) }).unwrap_or_else(|err| panic!("{} seed {seed}: {err}\n{}", e.name(), x.recipe));
-            // (A tree's leaf cards are open quads, four edges each: its wood is closed.)
+            // (A tree's leaf cards are open quads, four edges each, written in whole sprays of three:
+            // its wood is closed.)
             let s = &x.specimen;
-            let cards = if r.plan.name() == "tree" && s.option("season") != "bare" { specula_core::dmath::round_f64(s.get("leaf_cards")).max(1.0) as usize } else { 0 };
+            let tree = r.plan.name() == "tree";
+            let cards = if tree && s.option("season") != "bare" { 3 * (specula_core::dmath::round_f64(s.get("leaf_cards") / 3.0).max(1.0) as usize) } else { 0 };
             assert_eq!(model.open_edges, 4 * cards, "{} seed {seed}: closed but for its {cards} leaf cards", e.name());
-            assert!(model.lods[0].triangle_count() > 0 && f64::from(model.bounds.min[1]).abs() < 1e-3, "{} seed {seed}", e.name());
+            // On the ground: a tree's foot is sunk so its lean takes its highest point there and its
+            // lowest at most `2 r sin(lean)` below (`r` its widest); a low spray may hang a card below.
+            let sunk = if tree { 2.0 * model.extras.stats.iter().find_map(|(_, j)| j.get("base_radius")).and_then(|v| v.as_f64()).unwrap() * specula_core::dmath::sin_f64(s.get("lean").to_radians()) + if s.option("season") != "bare" { s.get("leaf_card") } else { 0.0 } } else { 0.0 };
+            let low = f64::from(model.bounds.min[1]);
+            assert!(model.lods[0].triangle_count() > 0 && low < 1e-3 && low > -sunk - 1e-3, "{} seed {seed}: its lowest point at {low}", e.name());
             if let Some(near) = r.kind.levels.get("near") {
                 assert!(model.lods[0].triangle_count() as u32 <= *near, "{} seed {seed}: within its near level", e.name());
             }

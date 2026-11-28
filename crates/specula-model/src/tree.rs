@@ -18,10 +18,31 @@
 //!   `length` of what its parent has left past it (`L_parent - 0.6 s`, Weber and Penn's rule,
 //!   research E1 S1); and every branch is shortened until it lies inside the envelope (with a
 //!   tenth to spare).
+//! - **The first order, whorl to whorl** ([`TreeSpec::whorls`]): its whorls (or single branches)
+//!   share the way from the crown's base to the top evenly, the lowest within a quarter of a
+//!   spacing above the base, the bare leader above the highest at most one spacing; the
+//!   trunk has a ring half a spacing below its top so the highest leaves below it. The angle
+//!   from the trunk and the aim each run from the order's at the crown's base to its `_top` at
+//!   the top, so a conifer's low branches droop and its high ones rise. **The crown's shape is
+//!   one function**, [`Crown::profile`]: a first-order branch is `length` of the way along it to
+//!   the envelope, whose radius at a share `t` of the crown is `crown_radius · profile(t)`; for
+//!   a level branch its length is that curve of the height (a cone's `1 - t`).
 //! - **Leaves** are cards (docs/design/FOLIAGE.md: a quad of two triangles, cut by a
-//!   code-made mask in the part's texture): a total count spread over the last order's branches
-//!   by length, placed along each by the same divergence. Their stream is their own, so a tree
-//!   bare and in leaf has the same wood.
+//!   code-made mask in the part's texture) in **sprays of three crossed square to one another**
+//!   ([`CARDS_A_SPRAY`]), the three normals' sum straight up and the spray turned round the
+//!   vertical by the seed: a spray seen from any direction presents at least a third of its
+//!   cards' area (`|n₁·v| + |n₂·v| + |n₃·v| ≥ 1`), and from any bearing level with it at least
+//!   [`SPRAY_LEVEL`], `√2/3` (each normal is `√(2/3)` across, a third of a turn apart), so no
+//!   spray vanishes edge-on. The sprays are a total spread over the last order's branches by
+//!   length, placed along each by the same divergence (a count not a multiple of three leaves
+//!   the last spray short). Their stream is their own, so a tree bare and in leaf has the same
+//!   wood.
+//! - **The foot** ([`TreeSpec::foot`]): the trunk widens toward the ground by `flare` over
+//!   `flare_height` (at most [`FLARE_TOP`] of the breast height, so the breast's diameter is the
+//!   one given) as `(1 - y/height)³`, its slope and bend meeting the trunk's at the top, with
+//!   [`LOBES`] buttress lobes by the seed; the trunk's sides are by its foot's girth (one every
+//!   [`TRUNK_EDGE`], [`TRUNK_SIDES`]), its foot's cap a fan from its axis; the foot is sunk so the
+//!   lean takes its highest point to the ground and its lowest at most `2 r sin(lean)` below.
 //!
 //! **Closed**: every branch is a closed tube (a capped base and a point at its tip) that starts
 //! on its parent's axis, its radius at most 0.85 of what the parent's polygon holds there, so
@@ -60,17 +81,45 @@ use specula_core::rng::Rng;
 
 /// The most orders of branches below the trunk.
 pub const MAX_ORDERS: usize = 3;
-/// The most branches of each order (a total, over all its parents).
-pub const MAX_COUNT: [u32; MAX_ORDERS] = [64, 512, 1024];
+/// The most branches of each order (a total, over all its parents): 96 first-order ones let a
+/// conifer carry whorls of four or five from its crown's base to its top (twenty whorls).
+pub const MAX_COUNT: [u32; MAX_ORDERS] = [96, 512, 1024];
 /// The most leaf cards.
 pub const MAX_CARDS: u32 = 4096;
-/// The most triangles of one tree (wood and cards): under a part's 65,536, and what every count
-/// inside [`MAX_COUNT`] and [`MAX_CARDS`] makes (54,854).
+/// The most triangles of one tree (wood and cards): under a part's 65,536, and above what every
+/// count inside [`MAX_COUNT`] and [`MAX_CARDS`] makes with the roundest, most ringed trunk
+/// (57,856: a test holds it).
 pub const MAX_TRIANGLES: usize = 60_000;
-/// Segments along a branch, by order (0 is the trunk).
+/// Segments along a branch, by order (0 is the trunk: its ten even segments, before the rings
+/// of its foot and its tip are added, [`TreeSpec::trunk_rings`]).
 pub const SEGMENTS: [u32; MAX_ORDERS + 1] = [10, 6, 4, 3];
-/// Sides of a branch's tube, by order.
+/// Sides of a branch's tube, by order (the trunk's are by its girth: [`TreeSpec::trunk_sides`]).
 pub const SIDES: [u32; MAX_ORDERS + 1] = [10, 6, 5, 4];
+/// The trunk's sides by its girth: one side for every [`TRUNK_EDGE`] metres round its foot
+/// (`π · dbh · (1 + flare)`), at least and at most these.
+pub const TRUNK_SIDES: [u32; 2] = [10, 32];
+pub const TRUNK_EDGE: f64 = 0.06;
+/// Leaf cards a spray: three, crossed square to one another (the module's notes, "Foliage").
+pub const CARDS_A_SPRAY: u32 = 3;
+/// The least a spray of three presents of its cards' area to a viewer level with it, from any
+/// bearing: `√2 / 3` (and a third from any direction at all).
+pub const SPRAY_LEVEL: f64 = 0.471_404_520_791_031_7;
+/// A spray's normals: `1/√3` up and `√(2/3)` across (square to one another, their sum up).
+const UP_OF_TRIAD: f64 = 0.577_350_269_189_625_8;
+const SIDE_OF_TRIAD: f64 = 0.816_496_580_927_726;
+/// The root flare's buttress lobes, by the seed: at least and at most this many (and at most a
+/// quarter of the trunk's sides: 3 to 5 is what 69.57% of buttressed trees have, Wang et al. 2025,
+/// research E2 7b, tropical trees, a relative), each this share of the flare's own widening deeper
+/// or shallower (the engine's own).
+pub const LOBES: [u32; 2] = [3, 5];
+pub const LOBE_DEPTH: f64 = 0.4;
+/// The flare's height at most this share of the breast height (so the trunk's diameter there is
+/// the one given).
+pub const FLARE_TOP: f64 = 0.75;
+/// The least and most of a flare's widening (a share of the trunk's radius at the ground) and of
+/// its height, metres.
+pub const FLARE: [f64; 2] = [0.0, 1.5];
+pub const FLARE_HEIGHT: [f64; 2] = [0.0, 200.0];
 /// Where along each branch its own foliage is carried as pipes (shares of its length).
 pub const PIPES: [f64; 4] = [0.4, 0.6, 0.8, 1.0];
 /// A branch's base radius at most this share of what its parent's polygon holds there.
@@ -174,8 +223,12 @@ pub struct Order {
     pub angle_top: f64,
     /// First order: the share of the way to the envelope; others: of what the parent has left.
     pub length: f64,
-    /// Degrees from straight up each segment turns toward, and by what share.
+    /// Degrees from straight up each segment turns toward (the first order's at the crown's
+    /// base), and by what share.
     pub aim: f64,
+    /// The first order's aim at the crown's top (others ignore it): a conifer's low branches
+    /// droop and its high ones rise.
+    pub aim_top: f64,
     pub pull: f64,
     /// Degrees around the parent from one child (or whorl) to the next.
     pub divergence: f64,
@@ -208,6 +261,10 @@ pub struct TreeSpec {
     pub lean: f64,
     /// Degrees of jitter on every branching angle.
     pub spread: f64,
+    /// The root flare: how much wider the trunk is at the ground (a share of its radius there)
+    /// and over what height, metres (at most [`FLARE_TOP`] of the breast height). 0: none.
+    pub flare: f64,
+    pub flare_height: f64,
     pub leaves: Option<Leaves>,
     pub seed: u64,
 }
@@ -261,9 +318,21 @@ pub struct Stats {
     pub clamped: u32,
     /// Rings thinner than [`MIN_RADIUS`], built at it.
     pub floored: u32,
-    /// The trunk's radius at its base and the thinnest ring's, metres.
+    /// The trunk's widest at its foot (its flare and lobes) and the thinnest ring's, metres.
     pub base_radius: f64,
     pub least_radius: f64,
+    /// The trunk's mean radius at the ground (its foot's lowest ring, the flare's), its own there
+    /// (the pipe rule's), and at breast height.
+    pub foot_radius: f64,
+    pub ground_radius: f64,
+    pub breast_radius: f64,
+    /// The trunk's sides and its foot's lobes.
+    pub trunk_sides: u32,
+    pub lobes: u32,
+    /// Where the lowest first-order branch leaves the trunk, and the bare leader above the
+    /// highest, metres (upright, before the lean); 0 with no first order.
+    pub lowest_branch: f64,
+    pub leader: f64,
     pub cards: u32,
     pub work: u64,
 }
@@ -274,6 +343,20 @@ pub struct Built {
     pub wood: Shape,
     pub leaves: Shape,
     pub stats: Stats,
+}
+
+/// The trunk's foot, as [`TreeSpec::foot`] makes it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Foot {
+    pub sides: u32,
+    /// The flare's widening at the ground (a share of the trunk's radius there) and its height.
+    pub flare: f64,
+    pub height: f64,
+    /// Buttress lobes, and the degrees round the first one's crest lies from.
+    pub lobes: u32,
+    pub phase: f64,
+    /// The tree's lean, degrees (the foot is sunk by it).
+    pub lean: f64,
 }
 
 type P = [f64; 3];
@@ -304,6 +387,10 @@ fn unit(a: P) -> P {
 }
 fn sin_cos(deg: f64) -> (f64, f64) {
     dmath::sin_cos_deg(deg)
+}
+/// Breast height for a tree of height `h`: 1.3 m, or a third of the height under 3.9 m.
+fn breast(h: f64) -> f64 {
+    1.3f64.min(h / 3.0)
 }
 /// `x^(1/Δ)` for `x > 0`.
 fn root(x: f64, pipe: f64) -> f64 {
@@ -364,40 +451,51 @@ pub(crate) struct Branch {
     /// Where on its parent it leaves, metres along.
     pub at: f64,
     pub length: f64,
-    /// `SEGMENTS[order] + 1` points along it, the last its tip.
+    /// `SEGMENTS[order] + 1` points along it (the trunk's: [`TreeSpec::trunk_rings`] and its
+    /// tip), the last its tip.
     pub points: Vec<P>,
+    /// How far along it each point is, metres (even, but for the trunk's foot and tip).
+    pub along: Vec<f64>,
     pub children: Vec<usize>,
-    /// Ring radii, `SEGMENTS[order]` of them (the tip is a point).
+    /// Ring radii, one a point but the tip (the tip is a point).
     pub radii: Vec<f64>,
     /// Pipes it carries past each ring (relative, before scaling).
     pub weight: Vec<f64>,
+}
+
+/// `n` even steps over `length`, its ends included.
+fn even(length: f64, n: usize) -> Vec<f64> {
+    (0..=n).map(|i| length * i as f64 / n as f64).collect()
 }
 
 impl Branch {
     fn segments(&self) -> usize {
         self.points.len() - 1
     }
+    /// The segment `s` metres along lies in, and the share of the way through it.
+    fn segment_at(&self, s: f64) -> (usize, f64) {
+        let n = self.segments();
+        let s = s.clamp(0.0, self.length);
+        let i = (self.along.partition_point(|a| *a <= s).max(1) - 1).min(n - 1);
+        let span = self.along[i + 1] - self.along[i];
+        (i, if span > 0.0 { ((s - self.along[i]) / span).clamp(0.0, 1.0) } else { 0.0 })
+    }
     /// The point and direction `s` metres along.
     fn at_length(&self, s: f64) -> (P, P) {
-        let n = self.segments();
-        let k = (s / self.length * n as f64).clamp(0.0, n as f64 - 1e-9);
-        let i = dmath::floor_f64(k) as usize;
-        let f = k - i as f64;
+        let (i, f) = self.segment_at(s);
         let (a, b) = (self.points[i], self.points[i + 1]);
         (add(a, mul(sub(b, a), f)), unit(sub(b, a)))
     }
     /// The tube's radius `s` metres along (rings linear between, to nothing at the tip).
     fn radius_at(&self, s: f64) -> f64 {
         let n = self.segments();
-        let k = (s / self.length * n as f64).clamp(0.0, n as f64);
-        let i = (dmath::floor_f64(k) as usize).min(n - 1);
-        let f = k - i as f64;
+        let (i, f) = self.segment_at(s);
         let next = if i + 1 < n { self.radii[i + 1] } else { 0.0 };
         self.radii[i] + (next - self.radii[i]) * f
     }
     /// The furthest along a child may leave: the start of the segment to the tip.
     fn last_ring(&self) -> f64 {
-        self.length * (self.segments() as f64 - 1.0) / self.segments() as f64
+        self.along[self.segments() - 1]
     }
 }
 
@@ -412,12 +510,20 @@ pub(crate) struct Skeleton {
     pub probes: u64,
 }
 
-/// The vertices and triangles of the wood of so many branches by order (the trunk first): each
-/// branch of `S` segments and `n` sides is `S·n + 1` vertices and `(S-1)·2n + n + (n-2)`
-/// triangles.
-pub fn wood_of(branches: [u32; MAX_ORDERS + 1]) -> (u64, usize) {
+/// The vertices and triangles of the wood of so many branches by order (the trunk first) on a
+/// trunk of `(rings, sides)` ([`TreeSpec::trunk`]): each branch below the trunk of `S` segments
+/// and `n` sides is `S·n + 1` vertices and `(S-1)·2n + n + (n-2)` triangles (its base cap a fan
+/// from one of its points); the trunk of `R` rings and `n` sides is `R·n + 2` vertices and
+/// `(R-1)·2n + 2n` triangles (its foot's cap a fan from a point on its axis, since the lobes
+/// make the foot's ring no longer convex).
+pub fn wood_of(branches: [u32; MAX_ORDERS + 1], (rings, sides): (u32, u32)) -> (u64, usize) {
     let (mut vertices, mut triangles) = (0u64, 0usize);
-    for k in 0..=MAX_ORDERS {
+    if branches[0] > 0 {
+        let (r, n) = (u64::from(rings), u64::from(sides));
+        vertices += r * n + 2;
+        triangles += ((r - 1) * 2 * n + 2 * n) as usize;
+    }
+    for k in 1..=MAX_ORDERS {
         let (s, n) = (SEGMENTS[k] as u64, SIDES[k] as u64);
         let b = u64::from(branches[k]);
         vertices += b * (s * n + 1);
@@ -436,10 +542,76 @@ impl TreeSpec {
         c
     }
 
+    /// The first order's layout on the trunk: the crown's base (where the lowest whorl, or
+    /// branch, leaves: the crown's depth below the top, at least 2% of the height up and at most
+    /// 80%), the whorls (nodes) and their spacing, the crown's base to the top shared evenly.
+    /// Node `j` leaves at `base + gap · (j + u)`, `u` the seed's in `[0, 0.25)`: the lowest
+    /// within a quarter spacing above the base, the bare leader above the highest between
+    /// three quarters of a spacing and one.
+    pub fn whorls(&self) -> Option<(f64, u32, f64)> {
+        let c = self.counts();
+        if c[1] == 0 {
+            return None;
+        }
+        let h = self.height;
+        let base = (h - self.crown_depth).min(0.8 * h).max(0.02 * h);
+        let nodes = c[1].div_ceil(self.orders[0].whorl.clamp(1, c[1]));
+        Some((base, nodes, (h - base) / f64::from(nodes)))
+    }
+
+    /// The flare's height, metres: as given, at most [`FLARE_TOP`] of the breast height.
+    fn flare_top(&self) -> f64 {
+        if self.flare > 0.0 {
+            self.flare_height.min(FLARE_TOP * breast(self.height))
+        } else {
+            0.0
+        }
+    }
+
+    /// Where along the trunk its rings are, metres: ten even (the ground's the first), the
+    /// flare's at a quarter, a half, three quarters and the whole of its height, and one half a
+    /// whorl's spacing below the top where the tenth below it is further (so the highest whorl
+    /// leaves below the trunk's last ring and the leader above it is short); a ring within a
+    /// fiftieth of a tenth of the one before it is left out. The tip is a point above the last.
+    pub fn trunk_rings(&self) -> Vec<f64> {
+        let h = self.height;
+        let mut at: Vec<f64> = (0..SEGMENTS[0]).map(|i| h * f64::from(i) / f64::from(SEGMENTS[0])).collect();
+        let f = self.flare_top();
+        if f > 0.0 {
+            at.extend([0.25, 0.5, 0.75, 1.0].map(|k| k * f));
+        }
+        if let Some((_, _, gap)) = self.whorls() {
+            if 0.5 * gap < h / f64::from(SEGMENTS[0]) {
+                at.push(h - 0.5 * gap);
+            }
+        }
+        at.sort_by(f64::total_cmp);
+        let close = 0.02 * h / f64::from(SEGMENTS[0]);
+        let mut out: Vec<f64> = Vec::with_capacity(at.len());
+        for a in at {
+            if out.last().is_none_or(|l| a - l > close) {
+                out.push(a);
+            }
+        }
+        out
+    }
+
+    /// The trunk's sides: one for every [`TRUNK_EDGE`] of its foot's girth, `π · dbh · (1 +
+    /// flare)`, within [`TRUNK_SIDES`].
+    pub fn trunk_sides(&self) -> u32 {
+        let girth = dmath::PI * self.dbh * (1.0 + self.flare.max(0.0));
+        (dmath::ceil_f64(girth / TRUNK_EDGE).min(f64::from(TRUNK_SIDES[1])) as u32).max(TRUNK_SIDES[0])
+    }
+
+    /// The trunk's rings and sides, before it is built.
+    pub fn trunk(&self) -> (u32, u32) {
+        (self.trunk_rings().len() as u32, self.trunk_sides())
+    }
+
     /// What the tree will be, before it is built.
     pub fn count(&self) -> Count {
         let branches = self.counts();
-        let (vertices, wood) = wood_of(branches);
+        let (vertices, wood) = wood_of(branches, self.trunk());
         let mut probes = 0u64;
         for k in 1..=MAX_ORDERS {
             let s = SEGMENTS[k] as u64;
@@ -458,6 +630,11 @@ impl TreeSpec {
         pos("dbh", self.dbh)?;
         pos("crown_depth", self.crown_depth)?;
         pos("crown_radius", self.crown_radius)?;
+        for (field, v, [lo, hi]) in [("flare", self.flare, FLARE), ("flare_height", self.flare_height, FLARE_HEIGHT)] {
+            if !(v >= lo && v <= hi) {
+                return Err(refuse(field, false, format!("{field} is {v}: it is {lo} to {hi}"), v, hi));
+            }
+        }
         // The trunk is never pruned: it must be a tube the mesh holds.
         if 0.5 * self.dbh < MIN_RADIUS {
             return Err(refuse("dbh", false, format!("a trunk {} m across is thinner than the mesh's least ring ({MIN_RADIUS} m in radius): give dbh at least {} m", self.dbh, 2.0 * MIN_RADIUS), self.dbh, 2.0 * MIN_RADIUS));
@@ -509,14 +686,15 @@ impl TreeSpec {
         dmath::hypot_f64(p[0], p[2]) <= slack * self.envelope(p[1])
     }
 
-    /// The points of a branch from `start` along `dir`, `length` long, turning toward `aim`.
-    fn path(&self, start: P, dir: P, length: f64, order: usize, o: &Order) -> Vec<P> {
+    /// The points of a branch from `start` along `dir`, `length` long, turning toward `aim`
+    /// (the order's, or for the first order its aim where it leaves the trunk).
+    fn path(&self, start: P, dir: P, length: f64, order: usize, (aim, pull): (f64, f64)) -> Vec<P> {
         let segs = SEGMENTS[order] as usize;
         let step = length / segs as f64;
         // The direction it turns toward: its own azimuth, `aim` degrees from straight up.
         let flat = [dir[0], 0.0, dir[2]];
         let flat = if dot(flat, flat) > 1e-18 { unit(flat) } else { [1.0, 0.0, 0.0] };
-        let (sa, ca) = sin_cos(o.aim);
+        let (sa, ca) = sin_cos(aim);
         let target = add(mul(UP, ca), mul(flat, sa));
         let mut d = dir;
         let mut p = start;
@@ -525,14 +703,14 @@ impl TreeSpec {
         for _ in 0..segs {
             p = add(p, mul(d, step));
             out.push(p);
-            d = unit(add(mul(d, 1.0 - o.pull), mul(target, o.pull)));
+            d = unit(add(mul(d, 1.0 - pull), mul(target, pull)));
         }
         out
     }
 
     /// The branch's points, shortened (by halving) until every point past its start is inside
     /// the envelope; `None` if it was not shortened.
-    fn trim(&self, (start, dir): (P, P), length: f64, least: f64, order: usize, o: &Order, probes: &mut u64) -> (Vec<P>, f64, bool) {
+    fn trim(&self, (start, dir): (P, P), length: f64, least: f64, order: usize, o: (f64, f64), probes: &mut u64) -> (Vec<P>, f64, bool) {
         let fits = |l: f64, probes: &mut u64| {
             let pts = self.path(start, dir, l, order, o);
             *probes += pts.len() as u64;
@@ -589,28 +767,29 @@ impl TreeSpec {
         let counts = self.counts();
         let mut rng = Rng::named(self.seed, "tree/branches");
         let h = self.height;
-        let trunk_pts: Vec<P> = (0..=SEGMENTS[0]).map(|i| [0.0, h * f64::from(i) / f64::from(SEGMENTS[0]), 0.0]).collect();
-        let mut b = vec![Branch { order: 0, parent: None, at: 0.0, length: h, points: trunk_pts, children: Vec::new(), radii: Vec::new(), weight: Vec::new() }];
+        let mut along = self.trunk_rings();
+        along.push(h);
+        let trunk_pts: Vec<P> = along.iter().map(|y| [0.0, *y, 0.0]).collect();
+        let mut b = vec![Branch { order: 0, parent: None, at: 0.0, length: h, points: trunk_pts, along, children: Vec::new(), radii: Vec::new(), weight: Vec::new() }];
+        let trunk_sides = self.trunk_sides();
         let (mut trimmed, mut probes) = (0u32, 0u64);
         let least = (LEAST_LENGTH[1] * h).max(LEAST_LENGTH[0]);
         // Left off by rule: short, crowded, thin (the module's notes).
         let mut pruned = [0u32; 3];
-        // The first order on the trunk, from the crown's base (or 0.8 of the height, for a
-        // crown shallower than that leaves) to below the trunk's last segment.
-        if counts[1] > 0 {
+        // The first order on the trunk, whorl by whorl from the crown's base to a spacing below
+        // the top ([`TreeSpec::whorls`]); its angle from the trunk and its aim each run from
+        // the order's at the crown's base to its `_top` at the top, by the share of the way.
+        if let Some((base, nodes, gap)) = self.whorls() {
             // The last kept branch's start (a whorl's branches share one).
             let mut last: Option<f64> = None;
             let o = &self.orders[0];
-            let top = 0.88 * h;
-            let base = (h - self.crown_depth).min(0.8 * h).max(0.02 * h);
-            let whorl = o.whorl.min(counts[1]);
-            let nodes = counts[1].div_ceil(whorl);
+            let whorl = o.whorl.clamp(1, counts[1]);
             let mut phi0 = 360.0 * f64::from(rng.f32());
             let mut made = 0;
             for j in 0..nodes {
-                let gap = (top - base) / f64::from(nodes);
-                let y = (base + gap * (f64::from(j) + 0.5 + jitter(&mut rng, 0.25))).clamp(base, top);
-                let t = if top > base { (y - base) / (top - base) } else { 0.0 };
+                let y = base + gap * (f64::from(j) + 0.25 * f64::from(rng.f32()));
+                let t = ((y - base) / (h - base)).clamp(0.0, 1.0);
+                let aim = o.aim + (o.aim_top - o.aim) * t;
                 for k in 0..whorl {
                     if made == counts[1] {
                         break;
@@ -631,9 +810,9 @@ impl TreeSpec {
                         continue;
                     }
                     last = Some(y);
-                    let (pts, len, cut) = self.trim((start, dir), want, least, 1, o, &mut probes);
+                    let (pts, len, cut) = self.trim((start, dir), want, least, 1, (aim, o.pull), &mut probes);
                     trimmed += u32::from(cut);
-                    b.push(Branch { order: 1, parent: Some(0), at: y, length: len, points: pts, children: Vec::new(), radii: Vec::new(), weight: Vec::new() });
+                    b.push(Branch { order: 1, parent: Some(0), at: y, length: len, points: pts, along: even(len, SEGMENTS[1] as usize), children: Vec::new(), radii: Vec::new(), weight: Vec::new() });
                     let id = b.len() - 1;
                     b[0].children.push(id);
                 }
@@ -671,9 +850,9 @@ impl TreeSpec {
                         continue;
                     }
                     last = Some(s);
-                    let (pts, len, cut) = self.trim((at, dir), want, least, k, o, &mut probes);
+                    let (pts, len, cut) = self.trim((at, dir), want, least, k, (o.aim, o.pull), &mut probes);
                     trimmed += u32::from(cut);
-                    b.push(Branch { order: k, parent: Some(*pi), at: s, length: len, points: pts, children: Vec::new(), radii: Vec::new(), weight: Vec::new() });
+                    b.push(Branch { order: k, parent: Some(*pi), at: s, length: len, points: pts, along: even(len, SEGMENTS[k] as usize), children: Vec::new(), radii: Vec::new(), weight: Vec::new() });
                     let id = b.len() - 1;
                     b[*pi].children.push(id);
                 }
@@ -687,7 +866,7 @@ impl TreeSpec {
             let len = b[i].length;
             let mut w = Vec::with_capacity(segs);
             for r in 0..segs {
-                let s = len * r as f64 / segs as f64;
+                let s = b[i].along[r];
                 let own = PIPES.iter().filter(|f| *f * len > s).count() as f64;
                 let kids: f64 = b[i].children.iter().filter(|c| b[**c].at > s).map(|c| carried[*c]).sum();
                 w.push(own + kids);
@@ -699,7 +878,7 @@ impl TreeSpec {
         // of what its parent's polygon holds where it leaves (thinned with all it carries).
         let pipe = self.pipe;
         let rel: Vec<Vec<f64>> = b.iter().map(|x| x.weight.iter().map(|w| root(*w, pipe)).collect()).collect();
-        let breast = 1.3f64.min(h / 3.0);
+        let breast = breast(h);
         b[0].radii = rel[0].clone();
         let scale = 0.5 * self.dbh / b[0].radius_at(breast);
         b[0].radii = rel[0].iter().map(|r| r * scale).collect();
@@ -708,7 +887,7 @@ impl TreeSpec {
         for i in 1..b.len() {
             let p = b[i].parent.unwrap_or(0);
             let want = factor[p] * scale * rel[i][0];
-            let sides = f64::from(SIDES[b[p].order]);
+            let sides = f64::from(if b[p].order == 0 { trunk_sides } else { SIDES[b[p].order] });
             let q = (b[i].at + want).min(b[p].last_ring());
             let room = INSIDE * dmath::cos_f64(dmath::PI / sides) * b[p].radius_at(q);
             factor[i] = if want > room {
@@ -740,7 +919,7 @@ impl TreeSpec {
 
     /// The skeleton's wood (each triangle's branch in `owners`) and cards, leaned and standing on
     /// the ground.
-    fn mesh(&self, sk: &Skeleton) -> (Shape, Shape) {
+    fn mesh(&self, sk: &Skeleton) -> (Shape, Shape, [f64; 2]) {
         let mut lean_rng = Rng::named(self.seed, "tree/lean");
         let toward = 360.0 * f64::from(lean_rng.f32());
         let (sp, cp) = sin_cos(toward);
@@ -752,25 +931,61 @@ impl TreeSpec {
             canon([r[0] as f32, r[1] as f32, r[2] as f32])
         };
         let mut wood = Shape::default();
+        let foot = self.foot();
+        let mut at_foot = [0.0; 2];
         for (i, br) in sk.branches.iter().enumerate() {
-            // Its place among the branches before it that leave the same point (a whorl's).
-            let k = br.parent.map_or(0, |p| sk.branches[p].children.iter().take_while(|c| **c != i).filter(|c| sk.branches[**c].at == br.at).count());
-            tube(&mut wood, br, SIDES[br.order] as usize, { let x = k as f64 * PHASE; x - dmath::floor_f64(x) }, &lean);
+            if i == 0 {
+                let (mean, widest) = trunk_tube(&mut wood, br, &foot, &lean);
+                at_foot = [mean, widest];
+            } else {
+                // Its place among the branches before it that leave the same point (a whorl's).
+                let k = br.parent.map_or(0, |p| sk.branches[p].children.iter().take_while(|c| **c != i).filter(|c| sk.branches[**c].at == br.at).count());
+                tube(&mut wood, br, SIDES[br.order] as usize, { let x = k as f64 * PHASE; x - dmath::floor_f64(x) }, &lean);
+            }
             wood.owners.resize(wood.tris.len(), i as u32);
         }
         let mut leaves = Shape::default();
         if let Some(l) = &self.leaves {
             cards(&mut leaves, self, sk, l, &lean);
         }
-        // The lean takes the trunk's base ring (and a low branch of a wide crown) below the
-        // ground: the tree is raised by its wood's lowest point, so it stands on the ground.
-        let low = wood.positions.iter().map(|p| p[1]).fold(0.0f32, f32::min);
+        // The foot is sunk so that the lean takes it no higher than the ground (its lowest ring
+        // and the point on its axis, the trunk's first vertices). A low branch the lean (or its
+        // droop) takes below the ground raises the tree by as much, so no branch is under it, but
+        // for its foot's lowest ring, which stays on the ground (the trunk's first segment is the
+        // longer for it).
+        let below = foot.sides as usize + 1;
+        let low = wood.positions.iter().skip(below).map(|p| p[1]).fold(0.0f32, f32::min);
         if low < 0.0 {
-            for p in wood.positions.iter_mut().chain(leaves.positions.iter_mut()) {
+            for p in wood.positions.iter_mut().skip(below).chain(leaves.positions.iter_mut()) {
                 *p = canon([p[0], p[1] - low, p[2]]);
             }
         }
-        (wood, leaves)
+        (wood, leaves, at_foot)
+    }
+
+    /// The trunk's foot: its sides, the flare's widening and height, the lobes and where they
+    /// lie round it (by the seed's own stream, so the branches are as they were), and how far
+    /// below the ground its lowest ring is set, `r tan(lean)`, `r` its widest there: the lean
+    /// then takes its highest point to the ground and its lowest at most `2 r sin(lean)` below.
+    fn foot(&self) -> Foot {
+        let sides = self.trunk_sides();
+        let mut rng = Rng::named(self.seed, "tree/flare");
+        let pick = LOBES[0] + (rng.f32() * (LOBES[1] - LOBES[0] + 1) as f32) as u32;
+        let lobes = if self.flare > 0.0 { pick.min(LOBES[1]).min(sides / 4) } else { 0 };
+        let phase = 360.0 * f64::from(rng.f32());
+        Foot { sides, flare: self.flare.max(0.0), height: self.flare_top(), lobes, phase, lean: self.lean }
+    }
+
+    /// The share the flare and its lobes add to the trunk's radius at `y` metres up, `θ` degrees
+    /// round: `flare · (1 - y/height)³ · (1 + LOBE_DEPTH · cos(lobes · θ + phase))` below the
+    /// flare's height (its slope and its bend meet the trunk's at the top), nothing above.
+    pub fn flare_at(foot: &Foot, y: f64, theta: f64) -> f64 {
+        if foot.flare <= 0.0 || foot.height <= 0.0 || y >= foot.height {
+            return 0.0;
+        }
+        let u = 1.0 - (y / foot.height).max(0.0);
+        let lobe = if foot.lobes > 0 { LOBE_DEPTH * sin_cos(f64::from(foot.lobes) * theta + foot.phase).1 } else { 0.0 };
+        foot.flare * u * u * u * (1.0 + lobe)
     }
 
     /// Builds the tree. `max_work`: what is left of the build's work.
@@ -780,7 +995,7 @@ impl TreeSpec {
             return Err(refuse("orders", true, crate::work::CANCELLED.to_string(), 0.0, 0.0));
         }
         let sk = self.grow()?;
-        let (mut wood, leaves) = self.mesh(&sk);
+        let (mut wood, leaves, [foot_radius, widest]) = self.mesh(&sk);
         // (Each triangle's branch is the tests' to ask of `mesh`, not handed over.)
         wood.owners.clear();
         let work = (wood.positions.len() + leaves.positions.len()) as u64 * WORK_VERTEX;
@@ -789,10 +1004,20 @@ impl TreeSpec {
             branches[br.order] += 1;
         }
         let mut st = Stats { branches, pruned: sk.pruned, trimmed: sk.trimmed, clamped: sk.clamped, floored: sk.floored, cards: count.cards, ..Stats::default() };
-        st.base_radius = sk.branches[0].radii[0];
+        st.base_radius = widest;
+        st.foot_radius = foot_radius;
+        st.ground_radius = sk.branches[0].radii[0];
+        st.breast_radius = sk.branches[0].radius_at(breast(self.height));
+        let foot = self.foot();
+        (st.trunk_sides, st.lobes) = (foot.sides, foot.lobes);
+        let firsts = || sk.branches.iter().filter(|x| x.order == 1).map(|x| x.at);
+        if branches[1] > 0 {
+            st.lowest_branch = firsts().fold(f64::INFINITY, f64::min);
+            st.leader = self.height - firsts().fold(0.0, f64::max);
+        }
         st.least_radius = sk.branches.iter().flat_map(|x| x.radii.iter().copied()).fold(f64::INFINITY, f64::min);
         st.work = work + sk.probes * WORK_PROBE;
-        debug_assert_eq!(wood.triangle_count(), wood_of(branches).1);
+        debug_assert_eq!(wood.triangle_count(), wood_of(branches, self.trunk()).1);
         debug_assert!(wood.triangle_count() <= count.wood_triangles);
         debug_assert!(st.work <= count.work);
         Ok(Built { wood, leaves, stats: st })
@@ -863,6 +1088,57 @@ fn tube(s: &mut Shape, br: &Branch, n: usize, phase: f64, place: &dyn Fn(P) -> V
     s.colors.resize(s.positions.len(), [1.0; 4]);
 }
 
+/// The trunk as a closed tube of `foot.sides`, its rings at `br.along`, each widened by the
+/// flare ([`TreeSpec::flare_at`]) and its lowest sunk `r tan(lean)` (`r` the widest of it) so
+/// that the lean takes its highest point to the ground; its foot's cap a fan from a point on its
+/// axis there (the lobed ring is not convex), a point at its tip. Its first vertices are the
+/// lowest ring's, then the axis point. Says the foot's mean and widest radius.
+fn trunk_tube(s: &mut Shape, br: &Branch, foot: &Foot, place: &dyn Fn(P) -> V3) -> (f64, f64) {
+    let n = foot.sides as usize;
+    let segs = br.segments();
+    let first = s.positions.len() as u32;
+    let theta = |j: usize| 360.0 * j as f64 / n as f64;
+    let radius = |i: usize, j: usize| br.radii[i] * (1.0 + TreeSpec::flare_at(foot, br.along[i], theta(j)));
+    let widest = (0..n).map(|j| radius(0, j)).fold(0.0, f64::max);
+    let mean = (0..n).map(|j| radius(0, j)).sum::<f64>() / n as f64;
+    let (sl, cl) = sin_cos(foot.lean);
+    let sink = if cl > 0.0 { widest * sl / cl } else { 0.0 };
+    for (i, point) in br.points.iter().enumerate().take(segs) {
+        let y = if i == 0 { -sink } else { point[1] };
+        for j in 0..n {
+            let (sa, ca) = sin_cos(theta(j));
+            let r = radius(i, j);
+            s.positions.push(place([r * ca, y, r * sa]));
+        }
+        if i == 0 {
+            s.positions.push(place([0.0, -sink, 0.0]));
+        }
+    }
+    let centre = first + n as u32;
+    s.positions.push(place(br.points[segs]));
+    let apex = s.positions.len() as u32 - 1;
+    // (The lowest ring and the point on its axis come first, for the mesh's raise.)
+    let ring = |i: usize, j: usize| first + (i * n + j % n) as u32 + u32::from(i > 0);
+    let mut tri = |t: [u32; 3]| {
+        s.tris.push(t);
+        s.tags.push(TAG_FACE);
+    };
+    // (θ runs from +X toward +Z, the other way round from a branch's rings: the windings are
+    // turned to match, so every face looks out.)
+    for i in 0..segs - 1 {
+        for j in 0..n {
+            tri([ring(i, j), ring(i + 1, j + 1), ring(i, j + 1)]);
+            tri([ring(i, j), ring(i + 1, j), ring(i + 1, j + 1)]);
+        }
+    }
+    for j in 0..n {
+        tri([ring(segs - 1, j), apex, ring(segs - 1, j + 1)]);
+        tri([centre, ring(0, j), ring(0, j + 1)]);
+    }
+    s.colors.resize(s.positions.len(), [1.0; 4]);
+    (mean, widest)
+}
+
 /// Leaf cards along the last order's branches built (the trunk's crown, where none is), by the
 /// same divergence: all of them, however many were pruned.
 fn cards(s: &mut Shape, spec: &TreeSpec, sk: &Skeleton, l: &Leaves, place: &dyn Fn(P) -> V3) {
@@ -872,26 +1148,37 @@ fn cards(s: &mut Shape, spec: &TreeSpec, sk: &Skeleton, l: &Leaves, place: &dyn 
     let lengths: Vec<f64> = on.iter().map(|b| if order == 0 { spec.crown_depth } else { b.length }).collect();
     let mut rng = Rng::named(spec.seed, "tree/leaves");
     let half = 0.5 * l.size;
-    for (b, m) in on.iter().zip(share_out(l.cards, &lengths)) {
+    // Sprays are shared over the branches, so only the tree's last spray can have fewer than
+    // three cards (when the count is not a multiple of three).
+    let mut left = l.cards;
+    for (b, sprays) in on.iter().zip(share_out(l.cards.div_ceil(CARDS_A_SPRAY), &lengths)) {
         let (lo, span) = if order == 0 { ((b.length - spec.crown_depth) / b.length, spec.crown_depth / b.length) } else { (0.3, 0.7) };
         let mut phi = 360.0 * f64::from(rng.f32());
-        for j in 0..m {
-            let f = lo + span * (f64::from(j) + 0.5) / f64::from(m);
+        for j in 0..sprays {
+            let f = lo + span * (f64::from(j) + 0.5) / f64::from(sprays);
             let (p, t) = b.at_length(f * b.length);
             let out = turn(t, 90.0, phi);
             phi += divergence + jitter(&mut rng, 15.0);
             let centre = add(p, mul(out, 0.7 * half));
-            let (sg, cg) = sin_cos(360.0 * f64::from(rng.f32()));
-            let ea = add(mul(t, cg), mul(out, sg));
-            let eb = add(mul(t, -sg), mul(out, cg));
-            let first = s.positions.len() as u32;
-            for (x, y) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
-                s.positions.push(place(add(centre, add(mul(ea, x * half), mul(eb, y * half)))));
+            // The spray's three normals: square to one another, their sum straight up, turned
+            // round the vertical by the seed. Card `k` lies across the other two.
+            let g = 360.0 * f64::from(rng.f32());
+            let normals: [P; 3] = std::array::from_fn(|k| {
+                let (sa, ca) = sin_cos(g + 120.0 * k as f64);
+                [SIDE_OF_TRIAD * ca, UP_OF_TRIAD, SIDE_OF_TRIAD * sa]
+            });
+            for k in 0..CARDS_A_SPRAY.min(left) as usize {
+                let (ea, eb) = (normals[(k + 1) % 3], normals[(k + 2) % 3]);
+                let first = s.positions.len() as u32;
+                for (x, y) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+                    s.positions.push(place(add(centre, add(mul(ea, x * half), mul(eb, y * half)))));
+                }
+                for tr in [[first, first + 1, first + 2], [first, first + 2, first + 3]] {
+                    s.tris.push(tr);
+                    s.tags.push(TAG_FACE);
+                }
             }
-            for tr in [[first, first + 1, first + 2], [first, first + 2, first + 3]] {
-                s.tris.push(tr);
-                s.tags.push(TAG_FACE);
-            }
+            left -= CARDS_A_SPRAY.min(left);
         }
     }
     s.colors.resize(s.positions.len(), [1.0; 4]);

@@ -4,7 +4,7 @@ use crate::{build, BuildParams, Style};
 const STYLE: &str = r##"{ "style": "probe", "materials": { "bark": { "color": "#6a5a48" }, "leaf": { "color": "#4f7a3a" } } }"##;
 
 fn order(count: u32, angle: f64, length: f64, aim: f64, pull: f64, divergence: f64, whorl: u32) -> Order {
-    Order { count, angle, angle_top: angle, length, aim, pull, divergence, whorl }
+    Order { count, angle, angle_top: angle, length, aim, aim_top: aim, pull, divergence, whorl }
 }
 
 /// A broadleaf of `height` metres, three orders.
@@ -23,6 +23,8 @@ fn broadleaf(height: f64, dbh: f64, seed: u64) -> TreeSpec {
         pipe: 2.0,
         lean: 4.0,
         spread: 10.0,
+        flare: 0.0,
+        flare_height: 0.0,
         leaves: None,
         seed,
     }
@@ -39,7 +41,7 @@ fn open_edges(s: &Shape) -> usize {
 /// points two cards share, and the points a card shares with the wood.
 fn apart(spec: &TreeSpec) -> [usize; 4] {
     let sk = spec.grow().unwrap();
-    let (wood, leaves) = spec.mesh(&sk);
+    let (wood, leaves, _) = spec.mesh(&sk);
     assert_eq!(wood.owners.len(), wood.tris.len());
     let key = |p: V3| p.map(f32::to_bits);
     // Every directed edge with its tube, sorted: a closed tube has each edge once, and once back.
@@ -98,7 +100,7 @@ fn accounted(spec: &TreeSpec, t: &Built) {
     } else {
         assert!(placed <= counted, "kept {:?}, pruned {:?}, counted {:?}", t.stats.branches, t.stats.pruned, c.branches);
     }
-    assert_eq!(t.wood.triangle_count(), wood_of(t.stats.branches).1, "what was built is what its branches make");
+    assert_eq!(t.wood.triangle_count(), wood_of(t.stats.branches, spec.trunk()).1, "what was built is what its branches make");
     assert!(t.wood.triangle_count() <= c.wood_triangles && t.stats.work <= c.work);
 }
 
@@ -173,7 +175,7 @@ fn radii_follow_the_pipe_rule_and_every_child_starts_inside_its_parent() {
         for (i, b) in sk.branches.iter().enumerate() {
             let unit = twig(b);
             for (r, radius) in b.radii.iter().enumerate() {
-                let s = b.length * r as f64 / b.radii.len() as f64;
+                let s = b.along[r];
                 let own = PIPES.iter().filter(|f| *f * b.length > s).count() as f64 * pw(unit);
                 let kids: Vec<&Branch> = b.children.iter().map(|c| &sk.branches[*c]).filter(|c| c.at > s).collect();
                 // (Where a child was thinned, its subtree carries less than the rule: only the
@@ -187,7 +189,8 @@ fn radii_follow_the_pipe_rule_and_every_child_starts_inside_its_parent() {
             if let Some(p) = b.parent {
                 let p = &sk.branches[p];
                 let q = (b.at + b.radii[0]).min(p.last_ring());
-                let room = INSIDE * dmath::cos_f64(dmath::PI / f64::from(SIDES[p.order])) * p.radius_at(q);
+                let sides = if p.order == 0 { spec.trunk_sides() } else { SIDES[p.order] };
+                let room = INSIDE * dmath::cos_f64(dmath::PI / f64::from(sides)) * p.radius_at(q);
                 assert!(b.radii[0] <= room * (1.0 + 1e-12), "branch {i}: radius {} where its parent holds {room}", b.radii[0]);
                 assert!(b.radii[0] < p.radius_at(b.at), "a child is thinner than its parent where it leaves");
             }
@@ -234,8 +237,11 @@ fn the_ceilings_hold_and_are_refused_by_name() {
         ..broadleaf(20.0, 0.6, 2)
     };
     let c = full.count();
-    assert_eq!(c.triangles(), 54_854);
-    assert!(c.triangles() <= MAX_TRIANGLES);
+    assert_eq!(c.triangles(), 57_600);
+    // The most: every count at its ceiling on the roundest trunk with every ring (a flare's four).
+    let most = wood_of([1, MAX_COUNT[0], MAX_COUNT[1], MAX_COUNT[2]], (SEGMENTS[0] + 5, TRUNK_SIDES[1])).1 + 2 * MAX_CARDS as usize;
+    assert_eq!(most, 57_856);
+    assert!(c.triangles() <= most && most <= MAX_TRIANGLES);
     let t = full.build(u64::MAX).unwrap();
     assert_eq!(open_edges(&t.wood), 0);
     accounted(&full, &t);
@@ -326,7 +332,7 @@ fn a_tiny_trunk_with_every_branch_prunes_what_the_mesh_cannot_hold_and_stays_clo
 
 fn random_370() -> TreeSpec {
     let f = |x: f64| f64::from(x as f32);
-    let o = |count: u32, angle: f64, angle_top: f64, length: f64, aim: f64, pull: f64, divergence: f64, whorl: u32| Order { count, angle: f(angle), angle_top: f(angle_top), length: f(length), aim: f(aim), pull: f(pull), divergence: f(divergence), whorl };
+    let o = |count: u32, angle: f64, angle_top: f64, length: f64, aim: f64, pull: f64, divergence: f64, whorl: u32| Order { count, angle: f(angle), angle_top: f(angle_top), length: f(length), aim: f(aim), aim_top: f(aim), pull: f(pull), divergence: f(divergence), whorl };
     TreeSpec {
         height: f(0.3788),
         dbh: f(0.0078),
@@ -337,6 +343,8 @@ fn random_370() -> TreeSpec {
         pipe: f(2.1701),
         lean: f(35.58),
         spread: f(9.43),
+        flare: 0.0,
+        flare_height: 0.0,
         leaves: None,
         seed: specula_core::hash::stream_seed(370, "tree"),
     }
@@ -400,10 +408,12 @@ fn random_524() -> TreeSpec {
         crown_depth: f(0.2612),
         crown_radius: f(3.3731),
         crown: Crown::Column,
-        orders: vec![Order { count: 23, angle: f(121.57), angle_top: f(9.26), length: f(0.3523), aim: f(117.89), pull: f(0.7607), divergence: f(187.47), whorl: 12 }],
+        orders: vec![Order { count: 23, angle: f(121.57), angle_top: f(9.26), length: f(0.3523), aim: f(117.89), aim_top: f(117.89), pull: f(0.7607), divergence: f(187.47), whorl: 12 }],
         pipe: f(2.4007),
         lean: f(14.47),
         spread: f(11.22),
+        flare: 0.0,
+        flare_height: 0.0,
         leaves: None,
         seed: specula_core::hash::stream_seed(524, "tree"),
     }
@@ -423,7 +433,10 @@ fn random_524_is_closed_with_every_branch() {
     assert_eq!(t.stats.branches, [1, 23, 0, 0], "{:?}", t.stats);
     accounted(&spec, &t);
     assert!(t.wood.owners.is_empty(), "each triangle's branch is not handed over");
-    assert!(t.wood.bounds().min[1].abs() < 1e-6, "it stands on the ground: {:?}", t.wood.bounds());
+    // Its foot stands on the ground: the lean takes its highest point there and its lowest at
+    // most `2 r sin(lean)` below (the branches the lean takes under the ground raise the rest).
+    let low = f64::from(t.wood.bounds().min[1]);
+    assert!(low <= 1e-6 && low >= -2.0 * t.stats.base_radius * dmath::sin_f64(spec.lean.to_radians()) - 1e-6, "it stands on the ground: {:?}", t.wood.bounds());
 }
 
 /// Found by the plan's soundness search (random_149): a tall thin column with one order.
@@ -439,10 +452,141 @@ fn a_tall_thin_column_of_one_order_is_closed() {
         pipe: 1.543,
         lean: 6.73,
         spread: 44.25,
+        flare: 0.0,
+        flare_height: 0.0,
         leaves: None,
         seed: 149,
     };
     // (Its jitter took angles under 0 at a whorl of eight: identical tubes sharing every vertex.)
     let t = spec.build(u64::MAX).unwrap();
     assert_eq!(open_edges(&t.wood), 0);
+}
+
+/// A conifer as the library's spruce is written: whorls of four from a low crown's base, the
+/// low ones drooping, a root flare.
+fn conifer(seed: u64) -> TreeSpec {
+    TreeSpec {
+        crown: Crown::Cone,
+        crown_depth: 17.5,
+        crown_radius: 2.9,
+        orders: vec![Order { angle_top: 60.0, aim_top: 75.0, ..order(80, 84.0, 1.0, 135.0, 0.25, 30.0, 4) }, order(200, 65.0, 0.45, 95.0, 0.1, 180.0, 1)],
+        flare: 0.45,
+        flare_height: 0.36,
+        lean: 1.0,
+        leaves: Some(Leaves { cards: 800, size: 0.5 }),
+        ..broadleaf(18.6, 0.3, seed)
+    }
+}
+
+/// Foliage is seen from every side: every spray of three cards presents at least `√2/3` of its
+/// cards' area to a viewer level with it from any of 72 bearings, and at least a third from any
+/// direction of a sphere's 600 (`|n·v|` summed over its cards, each card's normal from its own
+/// corners as built, the lean included).
+#[test]
+fn every_spray_is_seen_from_every_side() {
+    let t = conifer(3).build(u64::MAX).unwrap();
+    let l = &t.leaves;
+    assert_eq!(l.tris.len(), 1600);
+    let normal = |k: usize| {
+        let p = |i: u32| l.positions[i as usize].map(f64::from);
+        let [a, b, c] = l.tris[2 * k].map(p);
+        unit(cross(sub(b, a), sub(c, a)))
+    };
+    let views = |elev: f64, az: f64| {
+        let (se, ce) = sin_cos(elev);
+        let (sa, ca) = sin_cos(az);
+        [ce * ca, se, ce * sa]
+    };
+    let (mut level, mut any) = (f64::MAX, f64::MAX);
+    for s in 0..(800 / CARDS_A_SPRAY as usize) {
+        let n: Vec<P> = (0..3).map(|k| normal(3 * s + k)).collect();
+        let seen = |v: P| n.iter().map(|x| dot(*x, v).abs()).sum::<f64>() / 3.0;
+        for b in 0..72 {
+            level = level.min(seen(views(0.0, 5.0 * f64::from(b))));
+        }
+        for e in 0..25 {
+            for b in 0..24 {
+                any = any.min(seen(views(-90.0 + 7.5 * f64::from(e), 15.0 * f64::from(b))));
+            }
+        }
+    }
+    // (The lean of a degree tilts the sprays with the tree: a level viewer then sees a little
+    // less, never under the rule by more than the lean's cosine allows.)
+    assert!(level >= SPRAY_LEVEL * 0.999, "a spray level with the viewer shows {level} of its area");
+    assert!(any >= 1.0 / 3.0 - 1e-9, "a spray from some direction shows {any} of its area");
+}
+
+/// The trunk meets the ground in a flare: its mean radius at the ground is `1 + flare` of the
+/// trunk's own there (the lobes average out), its diameter at breast height is the one given,
+/// its foot stands on the ground (highest point at it, lowest at most `2 r sin(lean)` below), its
+/// sides are by its girth, and every face of it looks out (upright, from its axis).
+#[test]
+fn the_trunk_meets_the_ground_in_a_flare_and_looks_out() {
+    for (spec, sides) in [(conifer(5), 23), (TreeSpec { flare: 0.5, flare_height: 0.6, ..broadleaf(11.0, 0.6, 2) }, 32), (TreeSpec { flare: 0.3, flare_height: 0.25, ..broadleaf(11.7, 0.25, 4) }, 18)] {
+        let t = spec.build(u64::MAX).unwrap();
+        let sk = spec.grow().unwrap();
+        let r0 = sk.branches[0].radii[0];
+        assert!((t.stats.foot_radius - (1.0 + spec.flare) * r0).abs() < 1e-9 * r0, "{:?}", t.stats);
+        assert!((t.stats.breast_radius - 0.5 * spec.dbh).abs() < 1e-12, "{:?}", t.stats);
+        assert_eq!((t.stats.trunk_sides, spec.trunk_sides()), (sides, sides));
+        assert!(t.stats.lobes >= LOBES[0] && t.stats.lobes <= LOBES[1].min(sides / 4), "{:?}", t.stats);
+        assert_eq!(open_edges(&t.wood), 0);
+        accounted(&spec, &t);
+        let low = f64::from(t.wood.bounds().min[1]);
+        let sunk = 2.0 * t.stats.base_radius * dmath::sin_f64(spec.lean.to_radians());
+        assert!(low <= 1e-6 && low >= -sunk - 1e-6, "the foot's lowest point at {low}, {sunk} allowed");
+        // Upright, every trunk face looks away from the axis or down (the foot's cap) or up (its tip).
+        let up = TreeSpec { lean: 0.0, ..spec.clone() };
+        let sk = up.grow().unwrap();
+        let (wood, _, _) = up.mesh(&sk);
+        let mut faces = 0;
+        for (tri, o) in wood.tris.iter().zip(&wood.owners).filter(|(_, o)| **o == 0) {
+            let _ = o;
+            let [a, b, c] = tri.map(|i| wood.positions[i as usize].map(f64::from));
+            let n = cross(sub(b, a), sub(c, a));
+            let mid = mul(add(add(a, b), c), 1.0 / 3.0);
+            let away = [mid[0], 0.0, mid[2]];
+            let out = dot(n, away) > 0.0 || (dot(away, away) < 1e-18 && n[1] != 0.0) || (n[1] < 0.0 && mid[1] <= 1e-6) || n[1] > 0.0 && dot(n, away) >= 0.0;
+            assert!(out, "a trunk face turned in at {mid:?}: {n:?}");
+            faces += 1;
+        }
+        assert_eq!(faces, wood_of([1, 0, 0, 0], up.trunk()).1);
+    }
+    // No flare: the same rule of sides, no lobes, the trunk's own radius at the ground.
+    let t = broadleaf(12.0, 0.4, 7).build(u64::MAX).unwrap();
+    assert_eq!((t.stats.trunk_sides, t.stats.lobes), (21, 0));
+}
+
+/// The first order from the crown's base to its top: the lowest whorl within a quarter of a
+/// spacing above the crown's base, the bare leader above the highest between three quarters
+/// of a spacing and one; on a cone, the branches shorten whorl by whorl to the top (each
+/// whorl's longest no longer than the one below's), and the low ones droop (their tips below
+/// where they leave) while the high ones rise.
+#[test]
+fn whorls_run_from_the_crowns_base_to_its_top_and_shorten_on_a_cone() {
+    for seed in 1..=5 {
+        let spec = conifer(seed);
+        let (base, nodes, gap) = spec.whorls().unwrap();
+        assert_eq!(nodes, 20);
+        let t = spec.build(u64::MAX).unwrap();
+        assert!(t.stats.lowest_branch >= base && t.stats.lowest_branch < base + 0.25 * gap, "{:?} base {base} gap {gap}", t.stats);
+        assert!(t.stats.leader > 0.75 * gap && t.stats.leader <= gap, "{:?} gap {gap}", t.stats);
+        let sk = spec.grow().unwrap();
+        let firsts: Vec<&Branch> = sk.branches.iter().filter(|b| b.order == 1).collect();
+        assert_eq!(firsts.len(), 80);
+        let mut by_whorl: Vec<(f64, f64)> = Vec::new();
+        for b in &firsts {
+            match by_whorl.last_mut() {
+                Some(w) if w.0 == b.at => w.1 = w.1.max(b.length),
+                _ => by_whorl.push((b.at, b.length)),
+            }
+        }
+        assert_eq!(by_whorl.len(), 20);
+        for w in by_whorl.windows(2) {
+            assert!(w[1].1 <= w[0].1 * (1.0 + 1e-9), "seed {seed}: a whorl at {} m is {} m long over one of {} m", w[1].0, w[1].1, w[0].1);
+        }
+        let droop = |b: &Branch| b.points.last().unwrap()[1] - b.points[0][1];
+        assert!(firsts[..8].iter().all(|b| droop(b) < 0.0), "seed {seed}: the lowest two whorls droop: {:?}", firsts[..8].iter().map(|b| (b.at, b.length, droop(b))).collect::<Vec<_>>());
+        assert!(firsts[firsts.len() - 8..].iter().all(|b| droop(b) > 0.0), "seed {seed}: the highest two rise");
+    }
 }

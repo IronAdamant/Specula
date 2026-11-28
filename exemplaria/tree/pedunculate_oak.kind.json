@@ -13,12 +13,12 @@
       "own": "a mature open-grown oak, inside the measured d of 3.6 to 196.1 cm (Pretzsch et al. 2015, Table 1, research E1 S6); the spread is the engine's" }
   },
   "numbers": {
-    "height": { "mean": 15.4537, "exponent": 0.7163,
-      "own": "the engine's own median (research E1 has none for it): S6's 5% quantile, ln h = -0.5239 + 0.7163 ln d, h m, d cm, open-grown, n = 69 (Pretzsch et al. 2015, Table 4), times exp(1.645 x 0.2) = 1.39, 0.2 an assumed spread of ln h about it (S6 prints no residual; 0.1 to 0.3 gives 1.18 to 1.64); the curve's exponent" },
-    "crown_radius": { "mean": 4.8249, "exponent": 0.8157,
-      "own": "the engine's own median (research E1 has none for it): S6's 95% quantile, ln cr = -1.4370 + 0.8157 ln d, cr m, d cm, n = 4839 (Pretzsch et al. 2015, Table 2), divided by exp(1.645 x 0.2) = 1.39, 0.2 an assumed spread of ln cr about it as for the height (S6 prints no residual; S7's stand-grown crown widths of other oaks have CVs of 23 and 25%, research E1 4.1); the curve's exponent" },
-    "crown_depth": { "mean": 9.2722, "exponent": 0.7163,
-      "source": "uncompacted crown ratio 0.60 of the height, select white oaks, n = 9,500 (Westfall et al. 2019, Table 1 row 9, research E1 S24; group labels by row order)" },
+    "height": { "mean": 11.1215, "exponent": 0.7163,
+      "source": "open-grown: S6's 5% quantile itself, which research E1 reads as open-grown (section 4 and caveat 3: short for its diameter), ln h = -0.5239 + 0.7163 ln d, h m, d cm, n = 69 (Pretzsch et al. 2015, Table 4); the curve's exponent; 18.5 times the trunk's diameter" },
+    "crown_radius": { "mean": 6.7044, "exponent": 0.8157,
+      "source": "open-grown: S6's 95% quantile itself, which research E1 reads as the open-grown crown (section 4: 'open-grown maximum crown'), ln cr = -1.4370 + 0.8157 ln d, cr m, d cm, n = 4839 (Pretzsch et al. 2015, Table 2); the curve's exponent" },
+    "crown_depth": { "mean": 8.3411, "exponent": 0.7163,
+      "own": "open-grown: the engine's own crown ratio of 0.75 (a clear trunk a quarter of the height): research E1 has no open-grown ratio; stand-grown select white oaks have 0.60 (Westfall et al. 2019, Table 1 row 9, research E1 S24)" },
     "branches_1": { "mean": 24, "own": "no measured count; Weber and Penn's black oak has 40 limbs (research E1 S1, render parameters): fewer, for a near level under 16,000 triangles" },
     "branches_2": { "mean": 140, "own": "no measured count; about six to a limb (Weber and Penn's 120 a limb, research E1 S1, cut for the budget)" },
     "branches_3": { "mean": 280, "own": "no measured count; two to a branch, for the budget" },
@@ -30,6 +30,7 @@
     "length_2": { "mean": 0.55, "own": "Weber and Penn's rule of what the parent has left (research E1 S1); the share is the engine's" },
     "length_3": { "mean": 0.5, "own": "as length_2" },
     "aim_1": { "mean": 70, "own": "limbs rise and spread: no measured tropism (research E1; R7-2I Q40 not found)" },
+    "aim_1_top": { "mean": 70, "own": "as aim_1: the same tropism at the crown's top (no measured change along the trunk)" },
     "aim_2": { "mean": 90, "own": "branches level out: no measured tropism" },
     "aim_3": { "mean": 100, "own": "twigs droop a little: no measured tropism" },
     "pull_1": { "mean": 0.12, "own": "no measured tropism" },
@@ -42,8 +43,10 @@
     "pipe": { "mean": 2.0, "source": "area preservation, Delta = 2 (Prusinkiewicz and Lindenmayer 1990 p. 57); the literature's range 1.8 to 2.3 (Eloy 2011, research E1 S5 and 6.4)" },
     "lean": { "mean": 2.0, "spread": 0.3, "own": "no measured lean: a few degrees, varied by seed" },
     "spread": { "mean": 12, "own": "Weber and Penn's 2DownAngleV of 10 degrees (research E1 S1, render values), a little more" },
+    "flare": { "mean": 0.431, "own": "the engine's own fit to a stump at 1 ft against DBH (Wharton 1984, research E2 7a, inverted, inside bark; all hardwoods, Table 3: 1.14 at a 60 cm DBH): this widening at the ground gives it at 0.3 m under the generator's cubic over 0.975 m; the ground's own width is the curve's, not measured" },
+    "flare_height": { "mean": 1.625, "own": "the engine's own: three quarters of breast height, 0.975 m, the generator's most, over the trunk's diameter; no measured flare height (research E2 7)" },
     "leaf_cards": { "mean": 700, "own": "cards of many leaves each, enough to close the crown seen from a person's height, under the near level's budget" },
-    "leaf_card": { "mean": 1.0, "own": "a card the size of a twig's spray of leaves" },
+    "leaf_card": { "mean": 1.1, "own": "a card the size of a twig's spray of leaves, three crossed a spray: a little larger than one flat card, so the open-grown crown is closed seen from the side" },
     "leaf_size": { "mean": 0.11, "source": "blade (50-)70-150(-200) mm, Quercus robur (Flora of North America V3, research E2 3a): the middle of the usual range" }
   },
   "vary": {

@@ -734,7 +734,7 @@ after the others, its name at the end of the `use {...}` line, its arm in the di
 - **Not in S0**: the `footfalls` and `stride` checks (stage Q), and the checks of form and motion
   a copy's `taken` will carry (the stages that make them).
 
-**Stage T, the first two slices (branch `m6-arbor`): what exists.** Whole: every kind the plan accepts builds with no open edge (the soundness search from seed 17 and ten more, 100 accepted kinds each, 40 built); not yet looked at in the engine, not yet reviewed.
+**Stage T, the first four slices (branch `m6-arbor`): what exists.** Whole: every kind the plan accepts builds with no open edge (the soundness search from seed 17 and ten more, 100 accepted kinds each, 40 built); looked at once in the engine before the fourth slice (`C:/lv/lanes/arbor/4/picture-check-1.md`: the spruce "a telegraph pole with crossarms" from the side), the fourth slice not yet looked at; not yet reviewed.
 
 - **The generator** `generate: {"op": "tree", ...}` (`specula_model::tree`, its recipe glue in
   `recipe/procgen/arbor.rs`): height, `dbh` (the trunk's diameter at 1.3 m, or a third of the
@@ -743,7 +743,23 @@ after the others, its name at the end of the `use {...}` line, its arm in the di
   `angle` from the parent, `angle_top` for the first order at the crown's top; `length`;
   `aim` and `pull`, the tropism: degrees from straight up each segment turns toward, and by
   what share; `divergence`, the phyllotaxis; `whorl`), the pipe exponent, a lean, the jitter of
-  every angle, `leaves {cards, size}` and `materials {bark, leaf}`. **Radii are the pipe
+  every angle, `flare` and `flare_height` (the root flare), `leaves {cards, size}` and
+  `materials {bark, leaf}`. **The first order runs whorl to whorl from the crown's base to its
+  top**: the lowest within a quarter of a spacing above the base, the bare leader above the
+  highest at most one spacing; its angle and its `aim` each run from the order's at the base to
+  `angle_top` and `aim_top` at the top (a spruce's low whorls droop). **The crown's shape is one
+  function**, the outline's profile: a first-order branch reaches `length` of the way to the
+  envelope, of radius `crown_radius · profile(t)` at a share `t` of the crown (a cone's `1 - t`).
+  **Foliage is seen from every side**: cards come in sprays of three crossed square to one
+  another, their normals' sum straight up, so a spray shows at least a third of its cards'
+  area from any direction and `√2/3` from any bearing level with it; the library's trees
+  cover at least 0.75 of their crowns' silhouettes from eight bearings at five seeds (a test
+  holds it), and the spruce's silhouette, averaged over the bearings, narrows tenth by tenth
+  from its crown's base to its top. **The trunk meets the ground in a flare**: `1 + flare`
+  wider at the ground as `(1 - y/h)³` over `flare_height` (at most three quarters of breast
+  height), with three to five buttress lobes by the seed; the trunk's sides are by its foot's
+  girth (one every 6 cm, 10 to 32) and its foot is sunk so the lean takes its highest point to
+  the ground. **Radii are the pipe
   model's**: every branch carries its own foliage as four pipes and its children's, `r^Δ` past
   each ring the sum of what it carries; the trunk at breast height is the `dbh` given and every
   other radius follows. **Closed**: each branch a closed tube starting on its parent's axis, at
@@ -762,17 +778,18 @@ after the others, its name at the end of the `use {...}` line, its arm in the di
   kept branch is built at it, `floored`); the build's stat line says each (`pruned`), and the
   cards are all built on what is kept. The trunk is never pruned: a `dbh` under 0.2 mm is
   refused by name. A
-  leaning tree is raised by its wood's lowest point, so it stands on the ground. **Counted
-  before it is built**, as ceilings (exact where nothing is pruned): at most 64, 512 and 1,024
+  leaning tree's foot is sunk so the lean takes its highest point to the ground; a branch
+  the lean takes below the ground raises the rest by as much. **Counted
+  before it is built**, as ceilings (exact where nothing is pruned): at most 96, 512 and 1,024
   branches by order and 4,096 cards,
-  54,854 triangles at their most, under its ceiling of 60,000; the work is counted by vertex
+  57,856 triangles at their most, under its ceiling of 60,000; the work is counted by vertex
   and envelope test and refused past what the build has left. **No levels of its own**: the
   modeller's simplification makes the recipe's LODs as for any mesh (not tuned for a tree).
 - **The plan** `tree` (`plans/tree.rs`): the size is the trunk's diameter at breast height,
   the number research E1's allometry is given against; a kind's height and crown radius are
   its curve's value at the kind's mean size with the curve's exponent (`ln y = a + α ln d`:
-  Pretzsch et al. 2015), the crown's depth a crown ratio of the height (same exponent). Thirty
-  numbers; counts, angles and shares have exponent 0, so one a kind leaves out is the plan's
+  Pretzsch et al. 2015), the crown's depth a crown ratio of the height (same exponent). Thirty-three
+  numbers (`aim_1_top`, `flare` and `flare_height` the fourth slice's); counts, angles and shares have exponent 0, so one a kind leaves out is the plan's
   default in its own unit (a spruce's: 84° at the crown's base, five to a whorl); the library's
   trees set each by its mean all the same (a test holds it). The ranges are the generator's own limits (a test holds them inside it).
   **One relation**, `crown_within_height`; that a child is thinner than its parent is the
@@ -783,12 +800,17 @@ after the others, its name at the end of the `use {...}` line, its arm in the di
   five leaf lengths. It is the engine's own outline, not the shape library's leaf form: the
   modeller's texture graphs take no plane figure. A tree's recipe has the category `tree`.
 - **Three kinds** (`exemplaria/tree/`): `pedunculate_oak` (Q. robur, a dome), `silver_birch`
-  (B. pendula, an ellipsoid, hanging twigs), `norway_spruce` (P. abies, a cone of whorls of five,
-  needle sprays). Heights and crown radii from Pretzsch et al. 2015 (S6 Tables 2 and 4). S6's height is a 5%
-  quantile, so a kind's height is the engine's own median from it (`own`: the curve times
-  exp(1.645 x 0.2) = 1.39, 0.2 an assumed spread of ln h; E1 has no median for these species,
-  a gap for the researcher); its crown radius is the engine's own median from S6's 95% quantile in the same way (divided by 1.39, `own`), crown ratios from Westfall et al. 2019 (S24, northern US groups:
-  white oaks, yellow birch, spruce and fir), the spruce's branch angle from Budeanu et al. 2012
+  (B. pendula, an ellipsoid, hanging twigs), `norway_spruce` (P. abies, a cone of twenty whorls of four,
+  the low ones drooping, needle sprays). **All three are open-grown** (the owner, 2026-11-28:
+  "Open grown will do"; no number moves them toward a stand): each height is S6's 5% quantile
+  curve itself and each crown radius S6's 95% quantile curve itself (Pretzsch et al. 2015,
+  Tables 4 and 2), which research E1 reads as the open-grown ends (section 4, caveat 3), so
+  18.5, 46.9 and 62.1 times their trunks' diameters at their means; the open-grown crown
+  ratios 0.75, 0.83 and 0.92 are the engine's own (E1 has none; Westfall et al. 2019's 0.60,
+  0.58 and 0.61 are stand-grown, S24). (Before the fourth slice the heights and crowns were the
+  engine's medians from those quantiles, times or divided by 1.39.) The flares are the engine's
+  own fits to Wharton 1984's stump against DBH at 1 ft (E2 7a: 1.14, 1.07 and 1.15 at the
+  kinds' DBH), the lobes' three to five from Wang et al. 2025 (E2 7b, tropical), the spruce's branch angle from Budeanu et al. 2012
   (S11), divergence angles from Okabe 2015 and ABOP (S13, S2), the pipe exponent from ABOP and
   Eloy 2011 (S2, S5), leaf and needle lengths from Flora of North America (E2 §3). Branch counts,
   every other angle, tropism, lean and the cards are the engine's own, each with its anchor: no

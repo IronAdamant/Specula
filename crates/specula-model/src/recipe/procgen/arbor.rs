@@ -7,14 +7,14 @@
 //! the texture (a cut-out leaf mask) dresses the cards only.
 
 use super::*;
-use crate::tree::{self, Crown, Leaves, Order, TreeSpec, ANGLE, CROWN, DBH, HEIGHT, LEAF, LEAN, LENGTH, PIPE};
+use crate::tree::{self, Crown, Leaves, Order, TreeSpec, ANGLE, CROWN, DBH, FLARE, FLARE_HEIGHT, HEIGHT, LEAF, LEAN, LENGTH, PIPE};
 
-const ORDER: &[Field] = &[r("count", Int), o("angle", Num), o("angle_top", Num), o("length", Num), o("aim", Num), o("pull", Num), o("divergence", Num), o("whorl", Int)];
+const ORDER: &[Field] = &[r("count", Int), o("angle", Num), o("angle_top", Num), o("length", Num), o("aim", Num), o("aim_top", Num), o("pull", Num), o("divergence", Num), o("whorl", Int)];
 const LEAVES: &[Field] = &[r("cards", Int), r("size", Num)];
 const MATERIALS: &[Field] = &[o("bark", Material), o("leaf", Material)];
 /// A tree from numbers: its height, its trunk's diameter at breast height, its crown's depth,
 /// radius and outline, up to three orders of branches, the pipe model's exponent, a lean, the
-/// jitter of its angles, its leaf cards and their materials.
+/// jitter of its angles, its root flare, its leaf cards and their materials.
 pub(in crate::recipe) const TREE: &[Field] = &[
     r("height", Num),
     r("dbh", Num),
@@ -25,6 +25,8 @@ pub(in crate::recipe) const TREE: &[Field] = &[
     o("pipe", Num),
     o("lean", Num),
     o("spread", Num),
+    o("flare", Num),
+    o("flare_height", Num),
     o("leaves", Obj(LEAVES)),
     o("materials", Obj(MATERIALS)),
 ];
@@ -40,12 +42,14 @@ impl Gen<'_, '_> {
                 return Err(e(&n.at("orders"), ErrorCode::Limit, format!("at most {} orders of branches", tree::MAX_ORDERS)).with_numbers((k + 1) as f64, tree::MAX_ORDERS as f64));
             }
             let angle = num(on, "angle", 45.0, ANGLE)?;
+            let aim = num(on, "aim", 90.0, [0.0, 180.0])?;
             orders.push(Order {
                 count: c.int(on, "count", 0, 0, i64::from(tree::MAX_COUNT[k]))?,
                 angle,
                 angle_top: num(on, "angle_top", angle, ANGLE)?,
                 length: num(on, "length", if k == 0 { 1.0 } else { 0.5 }, LENGTH)?,
-                aim: num(on, "aim", 90.0, [0.0, 180.0])?,
+                aim,
+                aim_top: num(on, "aim_top", aim, [0.0, 180.0])?,
                 pull: num(on, "pull", 0.0, [0.0, 1.0])?,
                 divergence: num(on, "divergence", 137.5, [0.0, 360.0])?,
                 whorl: c.int(on, "whorl", 1, 1, 12)?,
@@ -65,6 +69,8 @@ impl Gen<'_, '_> {
             pipe: num(n, "pipe", 2.0, PIPE)?,
             lean: num(n, "lean", 0.0, LEAN)?,
             spread: num(n, "spread", 0.0, [0.0, 45.0])?,
+            flare: num(n, "flare", 0.0, FLARE)?,
+            flare_height: num(n, "flare_height", 0.0, FLARE_HEIGHT)?,
             leaves,
             seed: self.seed,
         };
@@ -110,6 +116,13 @@ impl Gen<'_, '_> {
                 ("clamped", Json::from(st.clamped)),
                 ("floored", Json::from(st.floored)),
                 ("base_radius", round(st.base_radius)),
+                ("foot_radius", round(st.foot_radius)),
+                ("ground_radius", round(st.ground_radius)),
+                ("breast_radius", round(st.breast_radius)),
+                ("trunk_sides", Json::from(st.trunk_sides)),
+                ("lobes", Json::from(st.lobes)),
+                ("lowest_branch", round(st.lowest_branch)),
+                ("leader", round(st.leader)),
                 ("least_radius", round(st.least_radius)),
                 ("cards", Json::from(st.cards)),
                 ("wood_triangles", Json::from(wood_triangles)),

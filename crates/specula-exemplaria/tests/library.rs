@@ -20,6 +20,11 @@ use std::path::Path;
 /// a median (the tree lane's second slice); nothing of the box creature moved. Moved on
 /// 2026-11-28, on purpose: each crown radius is a median from S6's 95% quantile (the third
 /// slice), so every tree's recipe text moved; nothing else did.
+/// Moved on 2026-11-28, on purpose (the fourth slice): the three trees are open-grown (S6's
+/// quantile curves themselves, the kinds' own open-grown crown ratios), written with a root
+/// flare, the first order's aim at the crown's top and cards in whole sprays of three, larger
+/// cards, and the spruce in twenty whorls of four that droop low; nothing of the box creature
+/// moved.
 const TABLE: &[(&str, Option<u64>, u64)] = &[
     ("box_creature", None, 0x0a1027edc258978b),
     ("box_creature", Some(0), 0x3f639edfc4ea243e),
@@ -28,18 +33,18 @@ const TABLE: &[(&str, Option<u64>, u64)] = &[
     ("box_creature", Some(42), 0x9c62f0dd481a002e),
     ("box_creature", Some(123_456_789), 0x984671fd77be4ee5),
     ("box_creature", Some(9_007_199_254_740_991), 0x23ac80452470e66e),
-    ("pedunculate_oak", None, 0x1e871c77661bf47f),
-    ("pedunculate_oak", Some(0), 0x4535500ff1c0066f),
-    ("pedunculate_oak", Some(1), 0x00bd5f6fb610aa6f),
-    ("pedunculate_oak", Some(7), 0x75bc9abc198e1da6),
-    ("silver_birch", None, 0x07c31b87d4d1174d),
-    ("silver_birch", Some(0), 0x17136148b8aa1292),
-    ("silver_birch", Some(1), 0x749dcbe4ffbe045b),
-    ("silver_birch", Some(7), 0x6ff9bea12fc06683),
-    ("norway_spruce", None, 0x949a6fe6a5f7ad76),
-    ("norway_spruce", Some(0), 0x24a00b436f2941d0),
-    ("norway_spruce", Some(1), 0xe7252d598175a3ec),
-    ("norway_spruce", Some(7), 0x4897418d80f8ff66),
+    ("pedunculate_oak", None, 0x69c6a4d57c23bc9e),
+    ("pedunculate_oak", Some(0), 0x3a784e5c553fa368),
+    ("pedunculate_oak", Some(1), 0xdc584976671196db),
+    ("pedunculate_oak", Some(7), 0xab70034377d2887c),
+    ("silver_birch", None, 0x614e215702774034),
+    ("silver_birch", Some(0), 0x19c7f30787a0a995),
+    ("silver_birch", Some(1), 0x96eba78b90299160),
+    ("silver_birch", Some(7), 0x3ee741f885124528),
+    ("norway_spruce", None, 0x9a92e977d3ae82f0),
+    ("norway_spruce", Some(0), 0x0e886481ec8594f3),
+    ("norway_spruce", Some(1), 0x33fcc48dabf16045),
+    ("norway_spruce", Some(7), 0xedc445e7e23b4b1a),
 ];
 
 fn written(name: &str, seed: Option<u64>) -> u64 {

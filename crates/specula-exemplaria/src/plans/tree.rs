@@ -5,9 +5,12 @@
 //! **The size is the trunk's diameter at breast height** (1.3 m), the number every allometry of
 //! research E1 is given against: a kind's height and crown radius follow it by their measured
 //! exponents (Pretzsch et al. 2015: `ln y = a + α ln d`, so the number's mean is the curve at the
-//! kind's mean size and its exponent is `α`; the height's curve is a 5% quantile, so a kind's
-//! height is the engine's own median from it, said in its note), and its crown's depth is a share
-//! of its height (a crown ratio). The diameter is also a number, `trunk_diameter` (the plan's share 1, exponent
+//! kind's mean size and its exponent is `α`; the library's kinds are open-grown, so they take
+//! the height's 5% quantile and the crown's 95% quantile themselves, which research E1 reads as
+//! open-grown, said in each note), and its crown's depth is a share of its height (a crown ratio).
+//! A tree's root flare (`flare`, `flare_height` over the trunk's diameter) and its first order's
+//! aim at the crown's top (`aim_1_top`) are numbers too; its leaf cards are written in whole
+//! sprays of three ([`sprays`]). The diameter is also a number, `trunk_diameter` (the plan's share 1, exponent
 //! 1: the size itself), because the write places parts from numbers only.
 //!
 //! **Counts, angles and shares do not follow the size** (exponent 0): a number of exponent 0 a
@@ -22,8 +25,8 @@
 //! generator's own limits (`specula_model::tree`, a test holds them inside), each where its
 //! geometry stops being a tree or a position no longer holds a recipe's step: a height from
 //! 5 cm to 200 m, a trunk from 1 mm to 20 m, a crown from 1 cm, an angle to 175° from its
-//! parent, every count to the ceilings that keep a tree under 60,000 triangles (64, 512 and 1,024
-//! branches by order, 4,096 cards: 54,854 at their most). **One relation**: the crown is no
+//! parent, every count to the ceilings that keep a tree under 60,000 triangles (96, 512 and 1,024
+//! branches by order, 4,096 cards: 57,856 at their most). **One relation**: the crown is no
 //! deeper than the tree is tall ([`RELATIONS`]). That a child is thinner than its parent is the
 //! generator's pipe rule, not a number's: the plan has no radius but the trunk's.
 //!
@@ -53,12 +56,12 @@ use Unit::{Degree as D, Metre as M, Ratio as R};
 /// The plan's numbers. The defaults are the engine's own (a spruce of 18 m at a 0.3 m trunk):
 /// a share of the size for the four that follow it, and for every number of exponent 0 (a count,
 /// an angle, a ratio, a card's side) its value in its own unit, which the frame takes as it is.
-static NUMBERS: [NumberDef; 30] = [
+static NUMBERS: [NumberDef; 33] = [
     n("trunk_diameter", M, 1.0, 1.0, &[], [0.001, 20.0], "the trunk's diameter at breast height (the size)"),
     n("height", M, 62.0, 0.9, &[], [0.05, 200.0], "ground to the crown's top"),
     n("crown_depth", M, 37.0, 0.9, &[("crown", 1.0)], [0.001, 200.0], "the live crown, its lowest branch to its top"),
     n("crown_radius", M, 9.6, 0.5, &[("crown", 1.0)], [0.001, 200.0], "the crown's widest reach from the trunk"),
-    n("branches_1", R, 60.0, 0.0, &[], [1.0, 64.0], "first-order branches, on the trunk"),
+    n("branches_1", R, 60.0, 0.0, &[], [1.0, 96.0], "first-order branches, on the trunk"),
     n("branches_2", R, 300.0, 0.0, &[], [1.0, 512.0], "second-order branches, in all"),
     n("branches_3", R, 600.0, 0.0, &[], [1.0, 1024.0], "third-order branches, in all"),
     n("angle_1", D, 84.0, 0.0, &[], [0.5, 175.0], "a first-order branch from the trunk, at the crown's base"),
@@ -68,7 +71,8 @@ static NUMBERS: [NumberDef; 30] = [
     n("length_1", R, 1.0, 0.0, &[], [0.01, 1.5], "a first-order branch's share of the way to the crown's edge"),
     n("length_2", R, 0.45, 0.0, &[], [0.01, 1.5], "a second-order branch's share of what its parent has left past it"),
     n("length_3", R, 0.45, 0.0, &[], [0.01, 1.5], "a third-order branch's share of what its parent has left past it"),
-    n("aim_1", D, 99.0, 0.0, &[], [0.01, 180.0], "where a first-order branch turns, degrees from straight up (90 level)"),
+    n("aim_1", D, 99.0, 0.0, &[], [0.01, 180.0], "where a first-order branch turns, degrees from straight up (90 level), at the crown's base"),
+    n("aim_1_top", D, 99.0, 0.0, &[], [0.01, 180.0], "the same at the crown's top"),
     n("aim_2", D, 90.0, 0.0, &[], [0.01, 180.0], "the same for the second order"),
     n("aim_3", D, 90.0, 0.0, &[], [0.01, 180.0], "the same for the third"),
     n("pull_1", R, 0.15, 0.0, &[], [0.0001, 1.0], "how strongly a first-order branch turns, each segment"),
@@ -81,7 +85,9 @@ static NUMBERS: [NumberDef; 30] = [
     n("pipe", R, 2.0, 0.0, &[], [1.5, 3.0], "the pipe model's exponent: a parent's radius^this is its children's sum"),
     n("lean", D, 1.0, 0.0, &[], [0.01, 45.0], "how far the tree leans from upright"),
     n("spread", D, 10.0, 0.0, &[], [0.01, 45.0], "the jitter on every branching angle"),
-    n("leaf_cards", R, 780.0, 0.0, &[], [1.0, 4096.0], "leaf cards, in all, on the last order"),
+    n("flare", R, 0.4, 0.0, &[], [0.001, 1.5], "the root flare: how much wider the trunk is at the ground, a share of its radius there"),
+    n("flare_height", R, 1.0, 0.0, &[], [0.01, 10.0], "the root flare's height over the trunk's diameter (at most three quarters of breast height)"),
+    n("leaf_cards", R, 780.0, 0.0, &[], [1.0, 4096.0], "leaf cards, in all, on the last order, in sprays of three (written as the nearest multiple of three)"),
     n("leaf_card", M, 0.5, 0.0, &[], [0.005, 5.0], "a card's side"),
     n("leaf_size", M, 0.018, 0.0, &[], [0.002, 1.0], "one leaf's (or needle's) length: the cut-out mask's scale"),
 ];
@@ -160,6 +166,9 @@ impl Plan for Tree {
             }
             o.push(("length", Json::from(v(&format!("length_{k}")))));
             o.push(("aim", Json::from(v(&format!("aim_{k}")))));
+            if k == 1 {
+                o.push(("aim_top", Json::from(v("aim_1_top"))));
+            }
             o.push(("pull", Json::from(v(&format!("pull_{k}")))));
             o.push(("divergence", Json::from(v(&format!("divergence_{k}")))));
             if k == 1 {
@@ -178,10 +187,13 @@ impl Plan for Tree {
             ("pipe", Json::from(v("pipe"))),
             ("lean", Json::from(v("lean"))),
             ("spread", Json::from(v("spread"))),
+            ("flare", Json::from(v("flare"))),
+            // (The generator's ceiling of 200 m is a trunk of 20 m at ten times: never past it.)
+            ("flare_height", m((v("flare_height") * v("trunk_diameter")).min(200.0))),
         ];
         w.category("tree");
         if leafy {
-            g.push(("leaves", Json::obj([("cards", whole("leaf_cards")), ("size", m(v("leaf_card")))])));
+            g.push(("leaves", Json::obj([("cards", Json::from(sprays(s.get("leaf_cards")))), ("size", m(v("leaf_card")))])));
             let bark = w.material("bark")?;
             g.push(("materials", Json::obj([("bark", Json::from(bark))])));
             w.texture("leafage", mask(s.option("foliage")));
@@ -242,4 +254,10 @@ pub fn mask(foliage: &str) -> Json {
         ("nodes", nodes),
         ("outputs", Json::obj([("base_color", s("colour")), ("opacity", s(opacity)), ("alpha_cutoff", num(0.5)), ("roughness", Json::obj([("value", num(0.8))]))])),
     ])
+}
+
+/// The leaf cards a specimen's `leaf_cards` writes: the nearest multiple of three (whole sprays,
+/// `specula_model::tree::CARDS_A_SPRAY`), at least three; at most 4,095 inside the plan's range.
+pub fn sprays(cards: f64) -> f64 {
+    3.0 * dmath::round_f64(cards / 3.0).max(1.0)
 }
