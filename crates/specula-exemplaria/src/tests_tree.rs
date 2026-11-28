@@ -96,8 +96,9 @@ fn the_library_trees_build_whole_at_32_seeds_each_unlike_the_others() {
     assert_eq!(crate::draw::backstops::counts(), before, "no backstop acted");
 }
 
-/// A median from S6's 5% quantile of height: `exp(1.645 σ)`, σ = 0.2 the engine's own spread of
-/// `ln h` about the curve (each kind's note says so).
+/// A median from S6's 5% quantile of height (times it) or 95% quantile of crown radius (divided
+/// by it): `exp(1.645 σ)`, σ = 0.2 the engine's own spread of `ln h` and `ln cr` about the curve
+/// (each kind's note says so).
 const MEDIAN: f64 = 1.389_537_176_833_66;
 
 /// The trees are not squat: each kind's mean height at its mean trunk is a central estimate,
@@ -118,10 +119,28 @@ fn each_kinds_height_is_a_median_not_the_five_percent_quantile() {
     }
 }
 
+/// The crowns are not all wide: each kind's mean crown radius at its mean trunk is a central
+/// estimate, inside what the derivation gives for a spread of `ln cr` from 0.1 to 0.3 below S6's
+/// 95% curve (1.18 to 1.64 times under it), and not the curve itself (research E1 caveat 3).
+#[test]
+fn each_kinds_crown_is_a_median_not_the_ninety_five_percent_quantile() {
+    let z = 1.644_853_626_951_472_2;
+    for (name, a, alpha) in [("pedunculate_oak", -1.4370, 0.8157), ("silver_birch", -0.9688, 0.6483), ("norway_spruce", -0.6713, 0.5083)] {
+        let r = library::entry(name).unwrap().resolved().unwrap();
+        let s = r.draw(None);
+        let quantile = dmath::exp_f64(a + alpha * dmath::ln_f64(100.0 * s.get("trunk_diameter")));
+        let (lo, hi) = (quantile / dmath::exp_f64(z * 0.3), quantile / dmath::exp_f64(z * 0.1));
+        let cr = s.get("crown_radius");
+        println!("{name}: a crown radius of {cr:.2} m at a {:.2} m trunk; S6's 95% curve {quantile:.2} m; the band {lo:.2} to {hi:.2} m", s.get("trunk_diameter"));
+        assert!(cr >= lo && cr <= hi, "{name}: {cr} m outside {lo}..{hi} m");
+    }
+}
+
 /// Stage T: a specimen's height and crown are its kind's allometry at its drawn trunk (Pretzsch
 /// et al. 2015: `ln y = a + α ln d`, d in cm; the height raised from S6's 5% quantile to a median
-/// by [`MEDIAN`]), its crown's depth the kind's crown ratio of that height, the crown's two
-/// numbers moved together by the seed's `crown` trait and nothing else.
+/// by [`MEDIAN`], the crown's radius lowered from S6's 95% quantile to one by the same factor),
+/// its crown's depth the kind's crown ratio of that height, the crown's two numbers moved
+/// together by the seed's `crown` trait and nothing else.
 #[test]
 fn heights_and_crowns_follow_each_kinds_allometry() {
     // (kind, height a, α, crown radius a, α, crown ratio): research E1 S6 Tables 2 and 4, S24.
@@ -135,10 +154,29 @@ fn heights_and_crowns_follow_each_kinds_allometry() {
             let t = 1.0 + s.traits.iter().find(|x| x.0 == "crown").unwrap().1;
             let close = |got: f64, want: f64, what: &str| assert!((got - want).abs() <= 2e-4 + 1e-4 * want, "{name} {seed:?} {what}: {got} against {want}");
             close(s.get("height"), MEDIAN * curve(ah, bh), "height");
-            close(s.get("crown_radius"), curve(ac, bc) * t, "crown radius");
+            close(s.get("crown_radius"), curve(ac, bc) / MEDIAN * t, "crown radius");
             close(s.get("crown_depth"), ratio * MEDIAN * curve(ah, bh) * t, "crown depth");
             close(s.get("trunk_diameter"), d, "trunk");
         }
+    }
+}
+
+/// The library's three trees at their means prune nothing, are whole, and say their build (the
+/// figures the lane's report gives: triangles and the work spent).
+#[test]
+fn each_kind_at_its_mean_prunes_nothing_and_says_its_build() {
+    let style = style();
+    for r in trees() {
+        let m = whole(&r, None, &style).unwrap();
+        let (_, j) = m.extras.stats.iter().find(|(_, j)| j.get("op").and_then(|o| o.as_str()) == Some("tree")).unwrap();
+        let n = |k: &str| j.get(k).and_then(|v| v.as_u64()).unwrap();
+        let pruned = j.get("pruned").unwrap();
+        for rule in ["short", "crowded", "thin"] {
+            assert_eq!(pruned.get(rule).and_then(|v| v.as_u64()), Some(0), "{}: pruned {rule}", r.kind.name);
+        }
+        let b = j.get("branches").and_then(|v| v.as_array()).unwrap().iter().map(|v| v.as_u64().unwrap() as u32).collect::<Vec<_>>();
+        let (vertices, _) = specula_model::tree::wood_of([b[0], b[1], b[2], b[3]]);
+        println!("{}: branches {b:?}, {} wood and {} card triangles, {vertices} wood vertices, work {}", r.kind.name, n("wood_triangles"), n("card_triangles"), n("work"));
     }
 }
 
@@ -248,7 +286,7 @@ fn the_tree_builds_whole_at_its_limits() {
 #[test]
 fn random_accepted_trees_draw_sound_and_build_whole() {
     let (accepted, refused, pruned) = search(17);
-    println!("seed 17: {accepted} kinds accepted, {refused} refused; the 40 built pruned {pruned:?} (short, crowded, thin, joined)");
+    println!("seed 17: {accepted} kinds accepted, {refused} refused; the 40 built pruned {pruned:?} (short, crowded, thin)");
 }
 
 /// The same search from ten other seeds (run by hand: `cargo test -p specula-exemplaria --
@@ -258,7 +296,7 @@ fn random_accepted_trees_draw_sound_and_build_whole() {
 fn the_search_holds_from_ten_more_seeds() {
     for seed in 1..=10 {
         let (accepted, refused, pruned) = search(seed);
-        println!("seed {seed}: {accepted} kinds accepted, {refused} refused; the 40 built pruned {pruned:?} (short, crowded, thin, joined)");
+        println!("seed {seed}: {accepted} kinds accepted, {refused} refused; the 40 built pruned {pruned:?} (short, crowded, thin)");
     }
 }
 
@@ -266,11 +304,11 @@ fn the_search_holds_from_ten_more_seeds() {
 const MAX_TRIES: u64 = 20_000;
 
 /// The soundness search from one seed: the kinds accepted and refused, and what the built ones
-/// pruned in all (short, crowded, thin, joined).
-fn search(seed: u64) -> (u32, u32, [u64; 4]) {
+/// pruned in all (short, crowded, thin).
+fn search(seed: u64) -> (u32, u32, [u64; 3]) {
     let style = style();
     let mut g = specula_core::rng::Rng::new(seed, 0);
-    let mut pruned = [0u64; 4];
+    let mut pruned = [0u64; 3];
     let mut f = |lo: f64, hi: f64| lo + (hi - lo) * f64::from(g.f32());
     let before = crate::draw::backstops::counts();
     let (mut accepted, mut refused, mut builds) = (0, 0, 0);
@@ -311,7 +349,7 @@ fn search(seed: u64) -> (u32, u32, [u64; 4]) {
                 if builds < 40 {
                     let m = whole(&r, Some(i), &style).unwrap_or_else(|e| panic!("search {seed}, random_{i}: {e}\n{}", r.kind.to_json()));
                     for (_, j) in &m.extras.stats {
-                        for (k, rule) in ["short", "crowded", "thin", "joined"].iter().enumerate() {
+                        for (k, rule) in ["short", "crowded", "thin"].iter().enumerate() {
                             pruned[k] += j.get("pruned").and_then(|p| p.get(rule)).and_then(|n| n.as_u64()).unwrap_or(0);
                         }
                     }

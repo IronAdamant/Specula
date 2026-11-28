@@ -15,8 +15,8 @@
   "numbers": {
     "height": { "mean": 15.4537, "exponent": 0.7163,
       "own": "the engine's own median (research E1 has none for it): S6's 5% quantile, ln h = -0.5239 + 0.7163 ln d, h m, d cm, open-grown, n = 69 (Pretzsch et al. 2015, Table 4), times exp(1.645 x 0.2) = 1.39, 0.2 an assumed spread of ln h about it (S6 prints no residual; 0.1 to 0.3 gives 1.18 to 1.64); the curve's exponent" },
-    "crown_radius": { "mean": 6.7044, "exponent": 0.8157,
-      "source": "ln cr = -1.4370 + 0.8157 ln d, cr m, d cm; the 95% quantile, open-grown, n = 4839 (Pretzsch et al. 2015, Table 2, research E1 S6)" },
+    "crown_radius": { "mean": 4.8249, "exponent": 0.8157,
+      "own": "the engine's own median (research E1 has none for it): S6's 95% quantile, ln cr = -1.4370 + 0.8157 ln d, cr m, d cm, n = 4839 (Pretzsch et al. 2015, Table 2), divided by exp(1.645 x 0.2) = 1.39, 0.2 an assumed spread of ln cr about it as for the height (S6 prints no residual; S7's stand-grown crown widths of other oaks have CVs of 23 and 25%, research E1 4.1); the curve's exponent" },
     "crown_depth": { "mean": 9.2722, "exponent": 0.7163,
       "source": "uncompacted crown ratio 0.60 of the height, select white oaks, n = 9,500 (Westfall et al. 2019, Table 1 row 9, research E1 S24; group labels by row order)" },
     "branches_1": { "mean": 24, "own": "no measured count; Weber and Penn's black oak has 40 limbs (research E1 S1, render parameters): fewer, for a near level under 16,000 triangles" },

@@ -15,8 +15,8 @@
   "numbers": {
     "height": { "mean": 25.8725, "exponent": 0.9113,
       "own": "the engine's own median (research E1 has none for it): S6's 5% quantile, ln h = -0.1753 + 0.9113 ln d, h m, d cm, n = 6713 (Pretzsch et al. 2015, Table 4), times exp(1.645 x 0.2) = 1.39, 0.2 an assumed spread of ln h about it (S6 prints no residual; 0.1 to 0.3 gives 1.18 to 1.64); the curve's exponent" },
-    "crown_radius": { "mean": 2.8792, "exponent": 0.5083,
-      "source": "ln cr = -0.6713 + 0.5083 ln d, cr m, d cm; the 95% quantile, n = 10,775 (Pretzsch et al. 2015, Table 2, research E1 S6)" },
+    "crown_radius": { "mean": 2.0721, "exponent": 0.5083,
+      "own": "the engine's own median: S6's 95% quantile, ln cr = -0.6713 + 0.5083 ln d, cr m, d cm, n = 10,775 (Pretzsch et al. 2015, Table 2, research E1 S6), divided by exp(1.645 x 0.2) = 1.39, 0.2 an assumed spread of ln cr (S6 prints no residual); the curve's exponent. Not used: S7's stand-grown eastern US mean, 2.61 m at 30 cm (research E1 4.2)" },
     "crown_depth": { "mean": 15.7822, "exponent": 0.9113,
       "source": "uncompacted crown ratio 0.61 of the height, spruce and balsam fir, n = 31,755 (Westfall et al. 2019, Table 1 row 5, research E1 S24; group labels by row order)" },
     "branches_1": { "mean": 50, "own": "ten whorls of five: no measured count of branches a whorl (research R7-2I Q42 not found)" },
