@@ -4008,7 +4008,7 @@ impl Engine {
                     "the window flashes: up to {} flashes (red {}) in the last second over {:.1}% of the view (WCAG 2.3.1 allows 3, over at most {:.1}%)",
                     r.flashes,
                     r.red_flashes,
-                    r.area.max(r.red_area) * 100.0,
+                    r.any_area * 100.0,
                     flashwatch::AREA * 100.0
                 ))),
             ]));

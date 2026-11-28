@@ -655,8 +655,48 @@ A texel *transitions* when it moves back from an extreme: relative luminance by 
 (general), or the red value `(R − G − B) × 320` by more than 20 while saturated red. Each cell is watched two ways: its
 mean luminance and red value (a uniform strobe), and its **pattern**: a frame where at least a quarter of its pixels
 transitioned counts one (a checkerboard, stripes or dots inverting, a red/green checker: their means don't move). A
-flash is a pair of transitions; a cell fails with more than three in the last second; the frame fails when failing
-cells cover 2.8% of the view (a quarter of 341 × 256 on the 1024 × 768 screen WCAG assumes, scaled to the viewport).
+flash is a pair of transitions, an odd one counting as a flash; a cell fails with more than three in the last
+second (seven transitions); the frame fails when the cells failing by either kind, general or red, together cover
+2.8% of the view (a quarter of 341 × 256 on the 1024 × 768 screen WCAG assumes, scaled to the viewport).
+
+**The thresholds against the standards** (checked once, 2026-11-28, against the research note R8-C5: WCAG 2.2's
+glossary and its Understanding page for 2.3.1, ITU-R BT.1702-3, and EA's IRIS as an open description of an
+analyser). Two were laxer and were made as strict as the standards, with a test each (`vigil`'s
+`seven_transitions_in_a_second_fail_and_six_pass` and `general_and_red_flashes_are_weighed_together`); the rest
+are equal or stricter, or differ where only a decision can settle them (below the table).
+
+| What | The engine measures | The standard says | Where the engine stands |
+|---|---|---|---|
+| Relative luminance | L = 0.2126 R + 0.7152 G + 0.0722 B on linearised sRGB (C ≤ 0.04045: C / 12.92, else ((C + 0.055) / 1.055)^2.4) | WCAG 2.2 glossary: the same | equal |
+| A general transition | a move back from an extreme by ΔL ≥ 0.1, the darker side L < 0.8 | WCAG: opposing changes of 10% or more of the maximum, darker image below 0.80; BT.1702: 20 cd/m² below 160 cd/m² on a 200 cd/m² SDR white (the same in relative units) | equal |
+| The first transition from rest | counts (a steady dark cell that lights is one transition) | WCAG note 2: a transition is between adjacent peaks and valleys | equal |
+| A flash | two transitions; an odd transition counts as one more (rounded up) | WCAG: a pair of opposing changes; BT.1702: "more than three flashes (six changes)"; IRIS: 4 to 6 transitions are 2 to 3 flashes | equal (it was laxer: rounded down, a cell failed only at eight transitions) |
+| The count | more than three flashes in the last second, a sliding window of 1 s at every frame | WCAG: no more than three in any one-second period; BT.1702: flashes 334 ms apart at 60 Hz always pass (at most three a second) | equal |
+| The area | the share of the view whose cells (32 px) fail, of either kind together, against 25% of 341 × 256 on 1024 × 768 = 2.78% of the view | WCAG: all flashes at the same time together within any 10° field, 0.006 sr, about 25% of a 10° field, 341 × 256 on 1024 × 768 for 15-17 in at 22-26 in; BT.1702: 25% of the whole screen | stricter: summed over the whole view, not one 10° window, and over cells that failed at any time in the last second, not at the same time (it was laxer: general and red were each weighed alone) |
+| Red | the red value (R − G − B) × 320 in linear light changing by more than 20 while R / (R + G + B) ≥ 0.8 | WCAG 2.2 note 3 (informative, after ISO 9241-391): one state with R / (R + G + B) ≥ 0.8 and the two differing by more than 0.2 in CIE u′v′; WCAG 2.0's working definition: the engine's | differs (for the lead, below) |
+| The pattern of a cell | a frame where a quarter of its pixels made a transition counts one | WCAG: the area of the pixels that flash; a fine balanced pattern (squares under 0.1°) is exempt | differs (for the lead, below) |
+| Long runs | not measured | BT.1702: flashing over 5 s may be a risk even if it complies; IRIS: 2 to 3 flashes a second over 5 s fails its own extended rule | not a threshold of either standard; not measured |
+| HDR | not applicable: frames are clamped at white before they are scored | BT.1702: a Michelson contrast of 1/17 above 160 cd/m² | equal for SDR |
+
+**Where the engine differs, for a decision, unchanged:**
+
+- **The viewing distance and the frame's size.** 2.78% of the view is WCAG's own share only when the view fills a
+  15-17 in screen seen from 22-26 in. A 27 in monitor at 60 cm puts a 10° field at about 82 cm² of its 2,009 cm², so
+  a quarter of it is about 1.0% of the screen (the engine is laxer there by about 2.7 times); a television at 2 m
+  under BT.1702 allows 25% of the screen (the engine is far stricter). Which display a game is judged for is a
+  decision, not a measurement.
+- **Red.** The engine counts a change of the red value within saturated red, WCAG 2.0's working definition; WCAG 2.2's
+  informative note counts a change of chromaticity by more than 0.2 in u′v′ with one state saturated red. The
+  engine is stricter where a red brightens or dims without changing hue (2.2 counts none: same chromaticity) and
+  where red turns orange (linear (1, 0, 0) to (1, 0.2, 0): a red value change of 0.2, 0.13 in u′v′); it is laxer where a dim
+  red, (R − G − B) under 0.0625 in linear light (an sRGB red under about 71 of 255), turns to another hue: 2.2's
+  note, read literally, counts it whatever its brightness (even a red of 1 of 255). Taking both would change the
+  window's shader (`flash.glsl`) as well as this crate.
+- **Sparse flashing pixels.** A cell counts when its mean moves by a transition or a quarter of its pixels move
+  together. Flashing pixels spread thinly over many cells (under a tenth of each cell's mean, under a quarter of its
+  pixels) count nowhere, though their sum could pass 2.78% of the view; WCAG counts the pixels. The quarter is what
+  keeps a fine balanced pattern, which WCAG exempts, from counting. Particles are large against a 32 px cell, so
+  the effects library does not meet it, but a frame's watch can.
 Reported in `perf_frame` (`flash`, and an `errors` entry), `vfx_info` and sight packets (`flash`, once a view has a
 history), with an event recorded when a failure starts; a minimised window's report goes `stale` and clears. **Warn
 only for now;** a *protect* mode that dims what flashes in the failing cells for shipped games is reserved

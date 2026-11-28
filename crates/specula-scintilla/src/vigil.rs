@@ -332,11 +332,15 @@ impl Ring {
         self.len = (self.len + 1).min(KEEP);
     }
 
-    /// Flashes (pairs of transitions) in `(now − WINDOW_S, now]`. Times are pushed in order (a
+    /// Flashes in `(now − WINDOW_S, now]`: its transitions over two, **rounded up**, so that a
+    /// cell fails (more than three) at seven transitions, as BT.1702 has it ("more than three
+    /// flashes (six changes)"; WCAG: a flash is a pair of opposing changes, and no more than three
+    /// in any second): seven transitions are three flashes and a half, over three. (Rounded down,
+    /// as it was until 2026-11-28, a cell failed only at eight.) Times are pushed in order (a
     /// watch starts afresh when time goes back), so counting from the newest stops at the first
     /// one outside the window: the same count as testing them all.
     fn flashes(&self, now: f64) -> u32 {
-        let mut n = 0;
+        let mut n = 0u32;
         for k in 0..self.len {
             if self.times[(self.next + KEEP - 1 - k) % KEEP] > now - WINDOW_S {
                 n += 1;
@@ -344,7 +348,7 @@ impl Ring {
                 break;
             }
         }
-        (n / 2) as u32
+        n.div_ceil(2)
     }
 }
 
@@ -411,7 +415,10 @@ pub struct Report {
     /// Share of the viewport whose cells made more than three (general, red).
     pub area: f32,
     pub red_area: f32,
-    /// A failure: either share reaches [`AREA`].
+    /// Share of the viewport whose cells made more than three of either kind: what WCAG weighs
+    /// ("all the flashes happening at the same time together"), general and red together.
+    pub any_area: f32,
+    /// A failure: the share of cells that made more than three of either kind reaches [`AREA`].
     pub over: bool,
     /// No new frame for a while (the window minimised or hidden): `over` is cleared.
     pub stale: bool,
@@ -430,6 +437,7 @@ impl Report {
             ("area", r3(self.area)),
             ("red_flashes", Json::from(self.red_flashes)),
             ("red_area", r3(self.red_area)),
+            ("any_area", r3(self.any_area)),
             ("threshold_area", r3(AREA)),
             ("samples_last_second", Json::from(self.samples)),
             ("grid", Json::arr(self.grid.map(Json::from))),
@@ -527,6 +535,7 @@ impl Watch {
                 rep.red_area += per;
             }
             if fl > 3 || fr > 3 {
+                rep.any_area += per;
                 let (x, y) = (i as u32 % grid[0], i as u32 / grid[0]);
                 (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
             }
@@ -534,7 +543,7 @@ impl Watch {
         if x0 != u32::MAX {
             rep.region = Some([x0, y0, x1 - x0 + 1, y1 - y0 + 1]);
         }
-        rep.over = rep.area >= AREA || rep.red_area >= AREA;
+        rep.over = rep.any_area >= AREA;
         self.report = rep;
         rep.over && !was
     }
@@ -613,5 +622,54 @@ mod tests {
             failures += u32::from(wf.report.over);
         }
         assert!(failures > 0, "the frames must flash somewhere, or the test proves nothing");
+    }
+
+    /// Cells of a 20 x 10 grid: `lum` where `on` says, black elsewhere; `red` the same.
+    fn grid(on: impl Fn(usize) -> (f32, f32)) -> Cells {
+        let n = 200;
+        let mut c = Cells { width: 20, height: 10, lum: vec![0.0; n], red: vec![0.0; n], lum_events: vec![0.0; n], red_events: vec![0.0; n] };
+        for i in 0..n {
+            (c.lum[i], c.red[i]) = on(i);
+        }
+        c
+    }
+
+    /// The thresholds against BT.1702 and WCAG (docs/design/VFX.md, "The thresholds against the
+    /// standards"): a cell fails at seven transitions in a second ("more than three flashes (six
+    /// changes)"), not only at eight; six pass. Rounded down, seven read as three flashes and
+    /// passed.
+    #[test]
+    fn seven_transitions_in_a_second_fail_and_six_pass() {
+        for (changes, fails) in [(6u32, false), (7, true)] {
+            let mut w = Watch::new("count");
+            // Every cell steps between 0 and 1 `changes` times, a step every 0.1 s, inside 0.9 s.
+            for k in 0..=changes {
+                let v = if k % 2 == 1 { 1.0 } else { 0.0 };
+                w.feed(&grid(|_| (v, 0.0)), 0.1 * f64::from(k));
+            }
+            assert_eq!(w.report.over, fails, "{changes} changes: {:?}", w.report);
+            assert_eq!(w.report.flashes, changes.div_ceil(2));
+        }
+    }
+
+    /// WCAG weighs "all the flashes happening at the same time together": a general flash over
+    /// 2% of the view beside a red flash over another 2% fail together (each alone is under the
+    /// 2.8%); before 2026-11-28 each kind was weighed alone, and this passed.
+    #[test]
+    fn general_and_red_flashes_are_weighed_together() {
+        let mut w = Watch::new("union");
+        // 4 of 200 cells (2%) flash white; 4 others flash a saturated red.
+        for k in 0..=8u32 {
+            let on = k % 2 == 1;
+            let cells = grid(|i| match (i, on) {
+                (0..=3, true) => (1.0, 0.0),
+                (100..=103, true) => (0.05, 1.0),
+                _ => (0.0, 0.0),
+            });
+            w.feed(&cells, 0.1 * f64::from(k));
+        }
+        let r = w.report;
+        assert!(r.area < AREA && r.red_area < AREA, "each kind alone is under the limit: {r:?}");
+        assert!((r.any_area - 0.04).abs() < 1e-6 && r.over, "together they fail: {r:?}");
     }
 }

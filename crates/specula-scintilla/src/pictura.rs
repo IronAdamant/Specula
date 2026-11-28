@@ -144,6 +144,9 @@ pub struct Measured {
     /// The largest share of the view whose cells flashed more than three times a second.
     pub area: f32,
     pub red_area: f32,
+    /// The largest share whose cells flashed more than three times a second of either kind
+    /// ([`vigil::Report::any_area`]: what the check fails on).
+    pub any_area: f32,
     /// Where the worst was: seconds after the effect started, the placement, background, seed.
     pub at_s: f64,
     pub view: &'static str,
@@ -195,7 +198,13 @@ impl Measured {
         if let Some(u) = &self.unverified {
             return format!("its flashing could not be measured: {u}");
         }
-        let (what, n, area) = if self.red_area > self.area { ("red flashes", self.red_flashes, self.red_area) } else { ("flashes", self.flashes, self.area) };
+        let (what, n, area) = if self.any_area > self.area.max(self.red_area) + 1e-6 {
+            ("flashes and red flashes", self.flashes.max(self.red_flashes), self.any_area)
+        } else if self.red_area > self.area {
+            ("red flashes", self.red_flashes, self.red_area)
+        } else {
+            ("flashes", self.flashes, self.area)
+        };
         format!(
             "one instance drawn still at 3 m at exposure {} and scored as the flash watch scores the screen makes {n} {what} a second over {:.1}% of the view (the limit is 3 over {:.1}%), {:.2} s after it starts ({}, over {})",
             dmath::round_f64(f64::from(self.exposure) * 1000.0) / 1000.0,
@@ -1301,7 +1310,7 @@ fn run(effect: &Effect, params: &Params, opts: &Options, scene: &Scene, spans: &
                         out.work_parts[2] += watched;
                         watch.feed(&cells, t);
                         let r = watch.report;
-                        let worse = r.area.max(r.red_area) > out.area.max(out.red_area) || (r.over && !out.over);
+                        let worse = r.any_area > out.any_area || (r.over && !out.over);
                         out.flashes = out.flashes.max(r.flashes);
                         out.red_flashes = out.red_flashes.max(r.red_flashes);
                         if worse || out.view.is_empty() {
@@ -1313,7 +1322,7 @@ fn run(effect: &Effect, params: &Params, opts: &Options, scene: &Scene, spans: &
                             };
                             (out.at_s, out.view, out.background, out.seed) = (t, view.name, bg_name, s);
                         }
-                        (out.area, out.red_area) = (out.area.max(r.area), out.red_area.max(r.red_area));
+                        (out.area, out.red_area, out.any_area) = (out.area.max(r.area), out.red_area.max(r.red_area), out.any_area.max(r.any_area));
                         if r.over {
                             out.over = true;
                         }

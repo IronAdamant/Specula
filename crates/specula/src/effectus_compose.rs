@@ -290,7 +290,7 @@ fn measured_answer(name: &str, m: &specula_scintilla::pictura::Measured) -> Resu
             .with("max_work", pictura::MAX_WORK)
             .with("measured", what));
     }
-    let worst_area = m.area.max(m.red_area);
+    let worst_area = m.any_area;
     if !m.ok() {
         return Err(crate::world::WorldError::new(
             "photosensitive",
