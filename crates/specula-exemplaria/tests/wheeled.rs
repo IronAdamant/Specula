@@ -140,5 +140,6 @@ fn every_wheeled_kind_rolls_steers_and_passes_through_nothing() {
         }
     }
     assert_eq!(kinds, 3, "the cart, the car and the truck");
-    println!("the fastest contact point over every wheel of every specimen: {fastest} cm/s");
+    // (Measured 2026-11-28: 0.506 cm/s, the cubic keys between samples; exact at the keys.)
+    assert!(fastest < 0.6 * specula_anim::checks::ROLLING_CM_S, "the fastest contact point: {fastest} cm/s");
 }

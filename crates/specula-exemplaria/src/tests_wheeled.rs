@@ -364,7 +364,8 @@ fn the_library_wheeled_kinds_build_whole_and_vary() {
     for e in crate::library::ENTRIES.iter().filter(|e| e.path.starts_with("wheeled/")) {
         let r = e.resolved().unwrap();
         let (_, work) = r.reach_within(crate::draw::MAX_REACH_WORK).unwrap();
-        println!("{}: the reach took {work} evaluations of {}", e.name(), crate::draw::MAX_REACH_WORK);
+        // (Measured 2026-11-28: 96, 116 and 96 evaluations; a quarter of the ceiling is room to grow.)
+        assert!(work <= crate::draw::MAX_REACH_WORK / 4, "{}: the reach took {work} evaluations", e.name());
         whole(&r, None, &style).unwrap_or_else(|m| panic!("{} at its mean: {m}", e.name()));
         let mut seen = (Vec::new(), Vec::new(), Vec::new());
         for seed in (0..32u64).map(|k| k * 7_919 + 1) {
@@ -379,7 +380,6 @@ fn the_library_wheeled_kinds_build_whole_and_vary() {
             (hi - lo) / lo
         };
         let (p, w, h) = (spread(&seen.0), spread(&seen.1), spread(&seen.2));
-        println!("{}: over 32 seeds wheelbase/track varies {p:.3}, wheel radius {w:.3}, hull top {h:.3}", e.name());
         assert!(p > 0.05 && w > 0.05 && h > 0.05, "{}: specimens alike ({p}, {w}, {h})", e.name());
     }
     assert_eq!(crate::draw::backstops::counts(), before, "no backstop acted");
