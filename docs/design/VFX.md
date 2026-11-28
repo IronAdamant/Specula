@@ -506,11 +506,14 @@ box and the texels its quads can write, a texture's share of texels opaque enoug
 thinning), between samples grown by how far its particles can move and what it can have given birth to, and from the
 emitter's reach where nothing was sampled; a window's first frame watches the whole view. The sampling costs about a
 sixth of the evaluation, and is skipped for an effect whose evaluation alone is over the ceiling. **It is never under
-the work done, and within a factor of 8 of it where the work is a tenth of the ceiling or more (where it refuses),
-within 20 below**: over the particle lane's set (built-ins, 24 random effects, the review's beams, the full view)
-1.38 to 3.35 at a tenth of the ceiling or more and up to 5.44 below; over the library's words at their defaults and
-every corner (1,915 sets, 2026-11-28), least 1.22; at a tenth of the ceiling or more 1.31 least, 2.16 median, 7.24
-greatest; 19.0 below (a small effect's reach, with worst-case speeds, is drawn far smaller than the box watched).
+the work done, and within a factor of 10 of it where the work is a tenth of the ceiling or more (where it refuses),
+within 20 below**: the stated factors are what is measured (2026-11-28): over the particle lane's set (built-ins,
+24 random effects, the review's beams, the full view) 1.38 to 3.35 at a tenth of the ceiling or more and up to 5.44
+below; over the library's words at their defaults and every corner (1,915 sets, 2026-11-28), least 1.22, median
+2.29; at a tenth of the ceiling or more (663 sets) 1.31 least, 2.15 median, **8.77 greatest** (a fire of radius 5
+and size 10 laid flat, whose sheets live up to ten seconds, fewer drawn, while the estimate's draw part stays at the
+fill cap: the factor was 8 until then); 19.0 below (a small effect's reach, with worst-case speeds, is drawn far
+smaller than the box watched). A check still stops itself at the ceiling whatever the estimate said.
 A particle's texels are charged as the share of its texture's frame the view can show, of its whole quad: an
 unstretched quad by the rings of its frame its visible part reaches; a flat or stretched one, whose visible part is
 not known, by its frame's whole share of its whole quad, up to its box in the view. (The factor was 5 and 16 until a smoke corner whose few puffs were each larger than the

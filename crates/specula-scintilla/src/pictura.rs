@@ -110,9 +110,13 @@ pub const MAX_WORK: u64 = 55_000_000;
 /// 1.22, median 2.29; where the work is a tenth of the ceiling or more (663 sets) 1.31 least, 2.15
 /// median, **8.77 greatest, over this factor** (a fire of radius 5, height 3, smoke 1, flicker
 /// 0.6, size 10, plane: its sheets now live up to the format's ten seconds, fewer drawn, while the
-/// estimate's draw part stays at the fill cap); 19.01 greatest below a tenth (the same motes). The
-/// factor is not raised here: that is the lead's decision.
-pub const ESTIMATE_FACTOR: f64 = 8.0;
+/// estimate's draw part stays at the fill cap); 19.01 greatest below a tenth (the same motes).
+///
+/// **The factor is what is measured** (the lead's decision, 2026-11-28): 10 where the work is a
+/// tenth of the ceiling or more (8.77 measured, the factor the next round above it), 20 below (19.01
+/// measured). It bounds how far the estimate may refuse what the check could have afforded; a
+/// check still stops itself at the ceiling whatever the estimate said.
+pub const ESTIMATE_FACTOR: f64 = 10.0;
 pub const ESTIMATE_FACTOR_SMALL: f64 = 20.0;
 /// The near plane (metres): nearer points are not drawn, as on the GPU.
 const NEAR: f32 = 0.05;
