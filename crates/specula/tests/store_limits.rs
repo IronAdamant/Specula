@@ -182,6 +182,8 @@ fn a_project_cluttered_with_other_files_keeps_its_own() {
     let project = new_project(&dir, "cluttered", 0);
     let count = |folder: &str, ext: &str| std::fs::read_dir(project.join(folder)).map(|d| d.flatten().filter(|e| e.file_name().to_string_lossy().ends_with(ext)).count()).unwrap_or(0);
     let (notes, screens, strings) = (count("notes", ".md"), count("assets/ui", ".json"), count("assets/strings", ".json"));
+    // (A new project has `assets/style.json`; `style.toml` is the studio's, made when asked for.)
+    let styles = ["style.json", "style.toml"].iter().filter(|n| project.join("assets").join(n).is_file()).count();
     assert!(notes >= 2 && screens >= 2 && strings >= 1, "{notes} {screens} {strings}");
     for folder in [project.clone(), project.join("assets").join("audio")] {
         std::fs::create_dir_all(&folder).unwrap();
@@ -202,7 +204,7 @@ fn a_project_cluttered_with_other_files_keeps_its_own() {
     let more = if notes > 2 { format!(" and {} more", notes - 2) } else { String::new() };
     assert!(notes_line.starts_with(&format!("Notes: notes/brief.md and notes/how.md{more} in notes/ (")), "every note: {orientation}");
     let held = counts(&orientation, "Its assets: ");
-    assert_eq!((count_of(&held, "interface"), count_of(&held, "strings"), count_of(&held, "styles")), (screens, strings, 2), "{orientation}");
+    assert_eq!((count_of(&held, "interface"), count_of(&held, "strings"), count_of(&held, "styles")), (screens, strings, styles), "{orientation}");
     drop(e);
     let _ = std::fs::remove_dir_all(&dir);
 }

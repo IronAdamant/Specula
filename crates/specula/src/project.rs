@@ -1040,10 +1040,13 @@ pub fn read_text(path: &Path) -> Result<(Arc<str>, Stamp), String> {
     read_text_counted(path).0
 }
 
+/// A file's bytes, with its size and time as asked before the read.
+type FileBytes = (Vec<u8>, u64, Option<SystemTime>);
+
 /// A regular file's bytes, at most `max` (one byte past it is read, to tell a file past the
 /// limit, whatever the file grew to since its size was asked), with the size and time asked
 /// before the read; and the bytes read, whatever came of it.
-fn read_bytes(path: &Path, max: u64, what: &str) -> (Result<(Vec<u8>, u64, Option<SystemTime>), String>, u64) {
+fn read_bytes(path: &Path, max: u64, what: &str) -> (Result<FileBytes, String>, u64) {
     let Some((len, mtime)) = stat(path) else { return (Err("not a regular file".to_owned()), 0) };
     if len > max {
         return (Err(format!("{len} bytes; {what} are mirrored up to {max}")), 0);
