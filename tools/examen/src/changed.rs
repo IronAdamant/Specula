@@ -298,6 +298,7 @@ mod tests {
             ("crates/specula/src/project.rs", "recipes/readme.md", "a path in a made-up project"),
             ("crates/specula/src/taste.rs", "assets/style/notes.md", "a project's own file"),
             ("crates/specula/src/project.rs", "gate-lives.md", "a path in a made-up project"),
+            ("crates/specula/src/project.rs", "assets/style/look.md", "a path in a made-up project"),
             ("crates/specula/src/project_engine.rs", "brief.md", "a note in a test's own project"),
             ("crates/specula/src/project_engine.rs", "half-written.md", "a note in a test's own project"),
             ("crates/specula/src/project_engine.rs", "readme.md", "a path no mount holds, asked for in a test"),
