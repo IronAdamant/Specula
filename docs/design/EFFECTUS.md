@@ -312,13 +312,16 @@ above, this one is what is built:
   own spawn or set, measured on its own thread) refuses it. Any other flash would be the
   library's fault: a test over the drawn sets (150 a word, and 2,000 by hand) fails on one, and
   on a note that blames a colour whose reset does not cure it.
-- **The cooling model never changes a key the caller gave** (`heat::curve_of`): a key a given
-  stop reaches is the stops' colour at its θ times θ^power and nothing else (a white after a
-  dark is a flare, a black is black). The two laws of cooling (never brighter than the key
-  before, never darker than θ⁴ of the first) act only on keys the library's own stops make. So
-  a colour a step off the fire's own moves the keys it reaches in brightness by up to 36 steps
-  of a byte (the law lifts the library's own tongues that much), at the same flash rate: open,
-  for the lead.
+- **A library colour is stored as it is drawn, and at compose time no key is changed**
+  (`heat::curve_of`; the lead, 2026-11-28). The library's curve is made once from its own stops:
+  the cooling model and its two laws (never brighter than the key before, never darker than θ⁴
+  of the first). A key no given stop reaches is that key exactly. A key a given stop reaches is
+  that key moved by exactly what the cooling model moves it: the change of the stops' colour at
+  its θ, times θ^power. No law looks at a colour given. So the default given explicitly is the
+  default, and a colour a step of a byte off a default draws at most a step off it in every key
+  (the laws' lift once made that a jump of up to 36 steps on the fire's tongues). What a caller
+  cannot take away is the library's own lift where its curve has one: a black given where the
+  fire's tail glows by the θ⁴ law draws that glow, not black.
 - `cost` answers the fill at `vfx_check`'s own view (8 m) and at a view that frames the effect
   whole (two and a half times its reach): at its defaults and as every alias each entry passes
   `vfx_check` at 8 m, and at every corner its framed fill is within one screen. A 30 m blast seen
@@ -367,7 +370,7 @@ reference stages and said as such.
 **What follows a physical law, and what is the engine's own estimate.** Laws: flame length as
 size^0.8 (Heskestad), speeds and times as its square root and `size` as Froude scaling (lengths
 by `size`, times by its square root); colour from temperature by Newton's cooling through the role
-colours, brightness as θ^power and, on what the library draws, never below θ⁴ of the first key (radiance as T⁴; never on a colour given); sparks,
+colours, brightness as θ^power and, on what the library draws, never below θ⁴ of the first key (radiance as T⁴; made once on the library's own colours, a colour given moving a key from there); sparks,
 drops, debris and grit ballistic under gravity and drag (evaluated exactly by Scintilla);
 blood's spray as a sheet that breaks into drops (Rayleigh-Plateau) and its stain waiting for the
 drops' ballistic landing time from 1 m. The engine's own estimates, labelled where they are made:

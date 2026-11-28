@@ -37,12 +37,17 @@ pub fn theta(c: Cooling, u: f32) -> f32 {
 /// the hottest (θ = 1) down; a stop whose colour is its own is the library's, any other the
 /// caller's (given in the call, by the project's palette, or a colour the entry derives from one).
 ///
-/// **A key a caller's stop reaches is never changed after the cooling model:** its colour is the
-/// stops' colour at its θ times θ^power, from what was given, in whatever order the stops come (a
-/// white after a dark is a flare, a black is black: the caller's choice, and the flash check's to
-/// measure). **A key only the library's stops make is the library's curve's key**, exactly as with
-/// no colour given: the model, and two laws on what the library draws ([`library_curve`]). So
-/// giving one colour changes no key it does not reach.
+/// **A library colour is stored as it is drawn** (the lead, 2026-11-28): the library's curve is
+/// made once from its own stops, the cooling model and its two laws on what it draws
+/// ([`library_curve`]), and those keys are what is drawn. **At compose time no key is changed**:
+/// a key no caller's stop reaches is the library's key exactly, and a key a caller's stop reaches
+/// is the library's key moved by exactly what the cooling model moves it, the change of the
+/// stops' colour at its θ times θ^power (clamped to the byte's range). No law looks at a colour
+/// given. So the default given explicitly is the default, a colour one step of a byte off a
+/// default draws at most one step off it in every key, and giving one colour changes no key it
+/// does not reach. What a caller cannot do is take away the library's own lift where its curve
+/// has one: a black given where the library's tail glows draws that glow (the laws' share of the
+/// key), not black.
 pub fn curve_of(stops: &[(f32, &str, &str)], c: Cooling, n: usize) -> Json {
     let n = n.clamp(2, 16);
     let own: Vec<(f32, &str)> = stops.iter().map(|(t, _, o)| (*t, *o)).collect();
@@ -52,34 +57,41 @@ pub fn curve_of(stops: &[(f32, &str, &str)], c: Cooling, n: usize) -> Json {
         return library;
     }
     let cols: Vec<(f32, [f32; 3])> = stops.iter().map(|(t, s, _)| (*t, hex(s).unwrap_or([1.0; 3]))).collect();
-    // A key's colour by the model, and whether a caller's stop is in it.
-    let at = |t: f32| -> ([f32; 3], bool) {
-        if t >= cols[0].0 {
-            return (cols[0].1, given[0]);
-        }
-        for (i, w) in cols.windows(2).enumerate() {
-            let ((t0, c0), (t1, c1)) = (w[0], w[1]);
-            if t >= t1 {
-                let f = (t - t1) / (t0 - t1).max(1e-6);
-                let reached = (f > 0.0 && given[i]) || given[i + 1];
-                return ([c1[0] + (c0[0] - c1[0]) * f, c1[1] + (c0[1] - c1[1]) * f, c1[2] + (c0[2] - c1[2]) * f], reached);
-            }
-        }
-        (cols[cols.len() - 1].1, given[cols.len() - 1])
-    };
+    let owns: Vec<(f32, [f32; 3])> = own.iter().map(|(t, s)| (*t, hex(s).unwrap_or([1.0; 3]))).collect();
     let lib: Vec<Json> = library.as_array().map(<[Json]>::to_vec).unwrap_or_default();
     Json::arr((0..n).map(|i| {
         let u = i as f32 / (n - 1) as f32;
         let t = theta(c, u);
-        let (col, reached) = at(t);
-        match lib.get(i) {
-            Some(k) if !reached => k.clone(),
-            _ => {
+        let (col, reached) = stops_at(&cols, &given, t);
+        let key = lib.get(i).cloned().unwrap_or(Json::Null);
+        let drawn = key.as_array().and_then(|k| k.get(1)).and_then(Json::as_str).and_then(hex);
+        match drawn {
+            Some(d) if reached => {
+                let (o, _) = stops_at(&owns, &given, t);
                 let b = dmath::pow(t.max(1e-4), c.power);
-                Json::arr([Json::from(dmath::round_f64(f64::from(u) * 1000.0) / 1000.0), Json::from(hex_of(col.map(|x| x * b)).as_str())])
+                let moved = [0, 1, 2].map(|j| (d[j] + (col[j] - o[j]) * b).clamp(0.0, 1.0));
+                Json::arr([Json::from(dmath::round_f64(f64::from(u) * 1000.0) / 1000.0), Json::from(hex_of(moved).as_str())])
             }
+            _ => key,
         }
     }))
+}
+
+/// The stops' colour at `t` (interpolated between the two stops either side) and whether a
+/// stop marked in `given` takes part in it.
+fn stops_at(cols: &[(f32, [f32; 3])], given: &[bool], t: f32) -> ([f32; 3], bool) {
+    if t >= cols[0].0 {
+        return (cols[0].1, given[0]);
+    }
+    for (i, w) in cols.windows(2).enumerate() {
+        let ((t0, c0), (t1, c1)) = (w[0], w[1]);
+        if t >= t1 {
+            let f = (t - t1) / (t0 - t1).max(1e-6);
+            let reached = (f > 0.0 && given[i]) || given[i + 1];
+            return ([c1[0] + (c0[0] - c1[0]) * f, c1[1] + (c0[1] - c1[1]) * f, c1[2] + (c0[2] - c1[2]) * f], reached);
+        }
+    }
+    (cols[cols.len() - 1].1, given[cols.len() - 1])
 }
 
 /// [`curve_of`] with every stop the library's own.

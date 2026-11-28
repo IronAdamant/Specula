@@ -1015,59 +1015,56 @@ fn colour_jump(a: &crate::Composite, b: &crate::Composite) -> f32 {
     most
 }
 
-/// A colour a step off its default draws a step off the default: for every entry and role, at
-/// the defaults and at a large and a small set of numbers, the flash rate is the default's and
-/// nothing is blamed (review 2 of the look lane: a brazier's core one bit off flashed 14 a
-/// second, an explosion's flame 3), and no key moves by more than two steps of a byte but where
-/// the library's cooling laws lift its own keys ([`LIFTED_BY_THE_COOLING_LAWS`]).
+/// A colour a step off its default draws a step off the default (the lead, 2026-11-28: "a library
+/// colour is stored as it is drawn"): for every entry and every alias (the fire's torch, campfire,
+/// bonfire and brazier among them) and every colour role, at the defaults and at a large and a
+/// small set of numbers, the default, the default given explicitly and a colour one step of a byte
+/// off it are neighbours: no key of any emitter moves by more than one step (the cooling laws'
+/// lift of the library's own keys once moved them by up to 36), the default given is the default
+/// exactly, the flash rate is the default's and nothing is blamed (review 2 of the look lane: a
+/// brazier's core one bit off flashed 14 a second, an explosion's flame 3).
 #[test]
 fn a_colour_a_step_off_its_default_draws_a_step_off() {
-    let (mut bad, mut seen_lifted) = (Vec::new(), Vec::new());
-    for e in entries() {
-        let f = found(e);
+    let mut bad = Vec::new();
+    for w in entries().iter().map(|e| e.name).chain(aliases().iter().map(|a| a.name)) {
+        let f = find(w).unwrap();
         let mut sets = vec![Args::defaults(&f)];
-        for (lo, hi) in [(false, true), (true, false)] {
+        for hi in [true, false] {
             let mut a = Args::defaults(&f);
-            for arg in args_of(e).into_iter().filter(|x| matches!(x.name, "radius" | "size" | "intensity" | "height" | "amount" | "rate")) {
-                let v = if hi { arg.max } else if lo { arg.min } else { continue };
-                a.set(&f, arg.name, &Json::from(v)).unwrap();
+            for arg in args_of(f.entry).into_iter().filter(|x| matches!(x.name, "radius" | "size" | "intensity" | "height" | "amount" | "rate")) {
+                a.set(&f, arg.name, &Json::from(if hi { arg.max } else { arg.min })).unwrap();
             }
             sets.push(a);
         }
         for d in &sets {
             let dc = compose(&f, d, None).unwrap();
             let hz = Cost::of(&dc).flash_hz;
-            for r in e.roles {
+            for r in f.entry.roles {
+                let mut given = d.clone();
+                given.set(&f, r.name, &Json::from(r.default)).unwrap();
+                if compose(&f, &given, None).unwrap().effect != dc.effect {
+                    bad.push(format!("{w} {} at {}: its own colour given is not the default", r.name, d.given_json()));
+                }
                 let mut a = d.clone();
                 a.set(&f, r.name, &Json::from(one_bit_off(r.default).as_str())).unwrap();
                 let c = compose(&f, &a, None).unwrap();
                 let jump = colour_jump(&dc, &c);
                 let h = Cost::of(&c).flash_hz;
-                let lifted = LIFTED_BY_THE_COOLING_LAWS.contains(&(e.name, r.name));
-                if (jump > 2.0 + 1e-3 && !lifted) || (h - hz).abs() > 1e-3 || blamed(&c).is_some() {
-                    bad.push(format!("{} {} at {}: jump {jump:.0}, {h} Hz against {hz}", e.name, r.name, d.given_json()));
-                }
-                if lifted && jump > 2.0 + 1e-3 {
-                    seen_lifted.push((e.name, r.name));
+                let steps = DERIVED_BY_A_GAIN.iter().find(|x| (x.0, x.1) == (f.entry.name, r.name)).map_or(1.0, |x| x.2.ceil());
+                if jump > steps + 1e-3 || (h - hz).abs() > 1e-3 || blamed(&c).is_some() {
+                    bad.push(format!("{w} {} at {}: jump {jump:.0}, {h} Hz against {hz}", r.name, d.given_json()));
                 }
             }
         }
-    }    assert!(bad.is_empty(), "{} steps off draw more than a step off:
-{}", bad.len(), bad.join("
-"));
-    for known in LIFTED_BY_THE_COOLING_LAWS {
-        assert!(seen_lifted.contains(known), "{known:?} draws a step off now: take it off LIFTED_BY_THE_COOLING_LAWS");
     }
+    assert!(bad.is_empty(), "{} steps off draw more than a step off:\n{}", bad.len(), bad.join("\n"));
 }
 
-/// `(entry, role)` whose step off its own colour moves keys by more than two steps of a byte,
-/// **in brightness only** (the flash rate is the default's, held above): a key a given colour
-/// reaches is the cooling model's alone (`heat::curve_of`: a caller's key is never changed after
-/// the model), and the library's own keys there are lifted by its law that nothing cools darker
-/// than θ⁴ (up to 36 steps on the fire's tongues, 8 on `embers`). Open: whether the library's own
-/// stops should keep that law by their own powers (a change of the fire's look), or the law apply
-/// to a caller's keys too (which item 3 of the lead's decisions of 2026-11-28 forbids).
-const LIFTED_BY_THE_COOLING_LAWS: &[(&str, &str)] = &[("fire", "core"), ("fire", "flame"), ("fire", "ember"), ("fire", "soot"), ("embers", "core"), ("embers", "flame")];
+/// `(entry, role, gain)`: a colour an entry draws as its role's colour times a gain over 1, so
+/// that one step of the role is up to the gain's steps of that colour, rounded up (smoke's tail
+/// above the fire is its soot times 1.6; the explosion's haze its cloud times 1.25). Every other
+/// role draws at most one step off.
+const DERIVED_BY_A_GAIN: &[(&str, &str, f32)] = &[("fire", "soot", 1.6), ("explosion", "cloud", 1.25)];
 
 /// The review's own cases (review 2 of the look lane), each against the same numbers at the
 /// library's colours: a fire with a blue flame flashed 10 a second red and blamed the caller's
@@ -1098,9 +1095,8 @@ fn the_reviews_colour_cases_draw_as_the_library_does() {
     let (dc, c) = (compose(&f, &d, None).unwrap(), compose(&f, &a, None).unwrap());
     let (hd, hg) = (Cost::of(&dc).flash_hz, Cost::of(&c).flash_hz);
     assert!((hg - hd).abs() <= 1e-3 && hg <= 3.0 && blamed(&c).is_none(), "brazier core one step off: {hg} a second against {hd}");
-    // Its keys move in brightness where the cooling laws lift the library's own (the fire's core
-    // is in LIFTED_BY_THE_COOLING_LAWS), never in red: no key the library holds is let go.
-    assert!(colour_jump(&dc, &c) <= 16.0, "brazier core one step off: a key jumps {}", colour_jump(&dc, &c));
+    // A library colour is stored as it is drawn: no key moves by more than the one step given.
+    assert!(colour_jump(&dc, &c) <= 1.0 + 1e-3, "brazier core one step off: a key jumps {}", colour_jump(&dc, &c));
 }
 
 /// A colour the caller gives is drawn as given, never moved, on **every emitter it reaches** (not
