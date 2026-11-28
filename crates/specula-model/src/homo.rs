@@ -241,10 +241,6 @@ pub const ARM_TOLERANCE: (f32, f32) = (-0.015, 0.01);
 /// the two bones run straight on and the join's width rises from nothing by 5 mm a centimetre
 /// (up to 2.7% over on forty bodies). The station is not moved to hide it.
 pub const WRIST_TOLERANCE: (f32, f32) = (-0.02, 0.03);
-/// The seat's depth is held from 1% shallow to 5% deep: where the two thighs' tops overlap (a
-/// woman's), the join of their backs bulges by up to 5 mm (4.6% on one of forty, a woman whose
-/// waist is three spreads small).
-pub const SEAT_DEPTH_TOLERANCE: (f32, f32) = (-0.01, 0.05);
 
 /// A person: its bones with their stations, how it is posed, and its smoothing width.
 #[derive(Clone, Debug)]
@@ -663,7 +659,7 @@ impl Homo {
             Mark { tolerance: (-JOINT_LENGTH_TOLERANCE, JOINT_LENGTH_TOLERANCE), ..l("waist depth", "waist_depth", m("waist_depth"), Read::Depth, Gauge::Level(h("waist_height_omphalion"))) },
             g("waist girth", "waist_circumference", Gauge::Level(h("waist_height_omphalion"))),
             l("hip breadth", "hip_breadth", m("hip_breadth"), Read::Breadth, Gauge::Most { lo: h("crotch_height"), hi: h("hip_height") }),
-            Mark { tolerance: SEAT_DEPTH_TOLERANCE, ..l("buttock depth", "buttock_depth", m("buttock_depth"), Read::Depth, Gauge::Level(h("buttock_height"))) },
+            l("buttock depth", "buttock_depth", m("buttock_depth"), Read::Depth, Gauge::Level(h("buttock_height"))),
             g("hip girth", "buttock_circumference", Gauge::Level(h("buttock_height"))),
             Mark { tolerance: CROTCH_TOLERANCE, ..l("leg length (crotch height)", "crotch_height", h("crotch_height"), Read::Length, Gauge::Parting(h("crotch_height") + 0.1)) },
             g("thigh girth", "thigh_circumference", across("thigh_l", "thigh")),

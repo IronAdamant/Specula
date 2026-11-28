@@ -131,8 +131,8 @@ nothing); the shoulders' breadth (arms hanging, as the survey measured it) from 
 wide (the frame puts each shoulder joint under its acromion, and the arm is as round as its flexed
 biceps from there); the ankle's girth from 2% short to 8% over (3 cm above its joint with the foot,
 whose join widens it, the more on a short shin); the wrist's girth from 2% short to 3% over (at its
-joint with the hand); where the legs part from 2.5% low to 1% high, and the seat's depth from 1%
-shallow to 5% deep (a woman's thighs' tops, centred on their joints, overlap); the arm to the
+joint with the hand); where the legs part from 2.5% low to 1% high (a woman's thighs' tops,
+centred on their joints, overlap); the arm to the
 fingertip from 1.5% short to 1% long (a station is at most twice its bone's length out).
 
 **Measured** (`crates/specula-model/tests/homo_bodies.rs`, which reads these two tables and fails when a row changes): each body built through its recipe at its own resolution (its stature in cells of 1.37 cm, at most 128), one closed surface, and measured with the old figure's own measuring (`figure::measure`: a level cut, or one square to a limb's bone at its station, its breadth, depth and tight girth; the hip breadth and the head's breadth and length are the greatest over their band, as the survey takes them; the shoulders on the same body with its arms hanging). The median man and woman are the survey's mean stature and weight, at which every dimension is its mean. Their meshes are pinned, the same bytes in debug and release: `0x58a0301c62d6f1f3` and `0xac74759e1547b6e0`.
@@ -150,7 +150,7 @@ fingertip from 1.5% short to 1% long (a station is at most twice its bone's leng
 | waist depth | waist_depth | 23.8 | 23.9 | +0.6% | -2.0% to +2.0% |
 | waist girth | waist_circumference | 94.1 | 94.3 | +0.3% | -2.0% to +2.0% |
 | hip breadth | hip_breadth | 34.6 | 34.4 | -0.6% | -1.0% to +1.0% |
-| buttock depth | buttock_depth | 24.6 | 24.7 | +0.4% | -1.0% to +5.0% |
+| buttock depth | buttock_depth | 24.6 | 24.7 | +0.4% | -1.0% to +1.0% |
 | hip girth | buttock_circumference | 102.0 | 102.0 | +0.0% | -2.0% to +2.0% |
 | leg length (crotch height) | crotch_height | 84.0 | 83.9 | -0.1% | -2.5% to +1.0% |
 | thigh girth | thigh_circumference | 62.5 | 62.7 | +0.3% | -2.0% to +2.0% |
@@ -179,7 +179,7 @@ fingertip from 1.5% short to 1% long (a station is at most twice its bone's leng
 | waist depth | waist_depth | 21.3 | 21.4 | +0.4% | -2.0% to +2.0% |
 | waist girth | waist_circumference | 86.1 | 86.3 | +0.2% | -2.0% to +2.0% |
 | hip breadth | hip_breadth | 35.4 | 35.1 | -0.7% | -1.0% to +1.0% |
-| buttock depth | buttock_depth | 23.3 | 23.3 | +0.2% | -1.0% to +5.0% |
+| buttock depth | buttock_depth | 23.3 | 23.3 | +0.2% | -1.1% to +1.1% |
 | hip girth | buttock_circumference | 102.1 | 102.0 | -0.1% | -2.0% to +2.0% |
 | leg length (crotch height) | crotch_height | 77.6 | 77.1 | -0.6% | -2.5% to +1.0% |
 | thigh girth | thigh_circumference | 61.6 | 61.7 | +0.1% | -2.0% to +2.0% |
