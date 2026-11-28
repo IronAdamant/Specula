@@ -767,6 +767,7 @@ impl Terrace {
             }
             Why::Floor(gap) => ("under_floor", vec![("gap", gap), ("floor", self.floor)], &[0.75, 0.5, 0.25]),
             Why::Near(gap) => ("not_sound", vec![("gap", gap)], &[0.75, 0.5, 0.25]),
+            Why::Turned(face) => ("not_sound", vec![("face_turned_in", face as f64)], &[0.75, 0.5, 0.25]),
             Why::Work => ("work", vec![("budget", self.meter.budget() as f64), ("spent", self.meter.spent() as f64)], &[]),
             Why::Bound => ("work", vec![("budget", self.meter.budget() as f64), ("spent", self.meter.spent() as f64), ("past_its_own_bounds", 1.0)], &[]),
             Why::Cancelled => ("cancelled", vec![("spent", self.meter.spent() as f64)], &[]),

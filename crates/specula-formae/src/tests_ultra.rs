@@ -989,3 +989,163 @@ fn the_keys_a_refusal_once_lost_still_build() {
     }
     assert!(lost.is_empty(), "{} of 67 keys are refused again: {lost:#?}", lost.len());
 }
+
+/// The ordinary cases (promise 1's table) at the sizes and details given, with and without the
+/// modeller's floor, each with its key; with the modeller's own heart and crescent where their
+/// details are asked.
+fn ordinary_cases(sizes: &[f64], details: &[u32]) -> Vec<(String, Solid, u32)> {
+    let mut out = Vec::new();
+    for &size_of in sizes {
+        for (label, f) in ordinary_figures(size_of) {
+            let w = extent(&f);
+            for &d in details {
+                for x in [0.01, 0.03, 0.05, 0.1] {
+                    let t = (2.2 * x * w).max(0.1 * w);
+                    for (what, s) in [("pillow", pillow(&f, 0.05 * w, 0.05 * w, x * w).unwrap()), ("bevel", bevelled(&f, t, x * w, false, false).unwrap()), ("round bevel", bevelled(&f, t, x * w, true, false).unwrap())] {
+                        for floor in [0.0, 2.5e-5] {
+                            let s = if floor > 0.0 { s.with_floor(floor) } else { s.clone() };
+                            out.push((format!("{label} {size_of} m {what} {x} at {d} floor {floor}"), s, d));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let heart = given("heart", &[("width", 0.3)]);
+    for &d in details.iter().filter(|&&d| d == 64 || d == 128) {
+        for i in [0.0015, 0.0018675, 0.00224, 0.0026, 0.0033, 0.006, 0.012, 0.03] {
+            for floor in [0.0, 2.5e-5] {
+                let s = pillow(&heart, 0.02, 0.02, i).unwrap();
+                out.push((format!("the modeller's heart pillowed {i} at {d} floor {floor}"), if floor > 0.0 { s.with_floor(floor) } else { s }, d));
+            }
+        }
+    }
+    if details.contains(&256) {
+        let crescent = given("lune", &[("radius", 0.15), ("cut", 0.135), ("offset", 0.075)]);
+        for floor in [0.0, 2.5e-5] {
+            let s = pillow(&crescent, 0.015, 0.015, 0.03).unwrap();
+            out.push((format!("the modeller's crescent pillowed 0.03 at 256 floor {floor}"), if floor > 0.0 { s.with_floor(floor) } else { s }, 256));
+        }
+    }
+    out
+}
+
+/// The reviewer's eight figures (dart, star, gear, lune, teardrop, heart, flower, hypocycloid) at
+/// their defaults, raised as the reviewer's checker raises them (pillows of the insets given,
+/// round bevels and chamfers of one edge and both, terraces), at the details given.
+fn eight_cases(details: &[u32], pillows: &[f64]) -> Vec<(String, Solid, u32)> {
+    let mut out = Vec::new();
+    for name in ["dart", "star", "gear", "lune", "teardrop", "heart", "flower", "hypocycloid"] {
+        let f = fig(name);
+        let w = extent(&f);
+        let mut v: Vec<(String, Result<Solid, Error>)> = Vec::new();
+        for &fr in pillows {
+            v.push((format!("pillow {fr}"), pillow(&f, 0.05 * w, 0.05 * w, fr * w)));
+        }
+        for fr in [0.005, 0.02, 0.05, 0.15] {
+            let t = (2.2 * fr * w).max(0.1 * w);
+            for (round, both) in [(true, false), (true, true), (false, false), (false, true)] {
+                v.push((format!("bevel {fr} round {round} both {both}"), bevelled(&f, t, fr * w, round, both)));
+            }
+        }
+        for (n, fr) in [(3u32, 0.01), (8, 0.02), (64, 0.003)] {
+            v.push((format!("stepped {n} {fr}"), stepped(&f, n, 0.02 * w, fr * w)));
+        }
+        for (what, s) in v {
+            let Ok(s) = s else { continue };
+            for &d in details {
+                out.push((format!("{name} {what} at {d}"), s.clone(), d));
+            }
+        }
+    }
+    out
+}
+
+/// The failures of the fold test over `cases`: a case that does not build (where `must`), and any
+/// built model with a face that points into its solid ([`Mesh::turned_in`]); and how many models
+/// it looked at.
+fn folds_in(cases: Vec<(String, Solid, u32)>, must: bool) -> (Vec<String>, usize) {
+    let (mut failed, mut looked) = (Vec::new(), 0);
+    for (key, s, d) in cases {
+        match s.with_search(0).build(d) {
+            Ok(m) => {
+                looked += 1;
+                if let Some(t) = m.turned_in() {
+                    failed.push(format!("{key}: {t:?}"));
+                }
+            }
+            Err(e) if must => failed.push(format!("{key}: not built: {e}")),
+            Err(_) => {}
+        }
+    }
+    (failed, looked)
+}
+
+/// **No built model has a face turned inward** (the lead's decision of 2026-11-28: a face whose
+/// normal points into the solid is a refusal, not a model). A fold keeps every edge paired and the
+/// volume positive, so [`Mesh::validate`] passes it; the raise's own check looks for it
+/// ([`crate::plica`]), and this test looks again, from outside the raise, at what it returns: the
+/// ordinary cases at 30 cm, details 16 and 64, with and without the modeller's floor (each must
+/// build), and the reviewer's eight figures at detail 16 (each that builds). The full set is
+/// [`no_built_model_has_a_face_turned_inward_anywhere`].
+#[test]
+fn no_built_model_has_a_face_turned_inward() {
+    let (failed, n) = folds_in(ordinary_cases(&[0.3], &[16, 64]), true);
+    assert!(failed.is_empty(), "{} of {n} ordinary cases: {failed:#?}", failed.len());
+    let (failed, n) = folds_in(eight_cases(&[16], &[0.01, 0.1, 0.3]), false);
+    assert!(failed.is_empty(), "{} of {n} built models of the eight figures: {failed:#?}", failed.len());
+    assert!(n >= 100, "only {n} of the eight figures' models built");
+}
+
+/// The same over the whole of promise 1's table (5 cm, 30 cm and 5 m; details 16, 64, 128 and
+/// 256; the modeller's heart and crescent) and the eight figures at details 8, 32, 64 and 256.
+#[test]
+#[ignore = "minutes in release: every ordinary case and the eight figures at four details"]
+fn no_built_model_has_a_face_turned_inward_anywhere() {
+    let (failed, n) = folds_in(ordinary_cases(&[0.05, 0.3, 5.0], &[16, 64, 128, 256]), true);
+    assert!(failed.is_empty(), "{} of {n} ordinary cases: {failed:#?}", failed.len());
+    let (failed, n) = folds_in(eight_cases(&[8, 32, 64, 256], &[0.002, 0.01, 0.03, 0.05, 0.1, 0.2, 0.3, 0.45]), false);
+    assert!(failed.is_empty(), "{} of {n} built models of the eight figures: {failed:#?}", failed.len());
+}
+
+/// The two models an independent picture check saw red in (2026-11-28): the 30 cm gear of 12
+/// teeth pillowed at 10% and the 30 cm heart pillowed at 3%, at detail 64, as the pictured recipes
+/// ask, with and without the modeller's floor. Neither has a face turned in: the red was the
+/// camera's near plane (0.05 m) cutting the solid open, its eye 0.07 and 0.06 m from the point it
+/// looked at. And a face turned by hand in each (a side, a round's triangle, the top) is found.
+#[test]
+fn the_pictured_gear_and_heart_have_no_face_turned_in() {
+    let gear = given("gear", &[("teeth", 12.0), ("root", 0.12025748049687596), ("tip", 0.15032185062109493)]);
+    let heart = given("heart", &[("width", 0.3)]);
+    for (what, s) in [("gear, pillow 10%", pillow(&gear, 0.015, 0.015, 0.03).unwrap()), ("heart, pillow 3%", pillow(&heart, 0.015, 0.015, 0.009).unwrap())] {
+        for floor in [0.0, 2.5e-5] {
+            let s = if floor > 0.0 { s.with_floor(floor) } else { s.clone() }.with_search(0);
+            assert!(s.past_its_events(64).unwrap(), "{what}: not past its events");
+            let m = s.build(64).unwrap_or_else(|e| panic!("{what} floor {floor}: {e}"));
+            assert_eq!(m.turned_in(), None, "{what} floor {floor}");
+            let mut faces: Vec<usize> = Vec::new();
+            for want in ["side", "round", "top"] {
+                faces.extend(m.faces.iter().position(|f| m.surfaces[f.surface as usize].name.starts_with(want)));
+            }
+            assert_eq!(faces.len(), 3, "{what}: a side, a round and a top");
+            for k in faces {
+                let mut bad = m.clone();
+                bad.faces[k].verts.reverse();
+                assert!(bad.turned_in().is_some(), "{what}: face {k} reversed was not found");
+            }
+        }
+    }
+}
+
+/// A fold that stays closed: a corner of a slab's top pushed down through its bottom. Every edge
+/// is still met once each way; the faces round that corner now pass through the solid, and one of
+/// them is found turned in.
+#[test]
+fn a_fold_that_keeps_the_mesh_closed_is_found() {
+    let mut m = crate::raise::slab(&fig("heart"), 0.1).unwrap().build(16).unwrap();
+    assert_eq!(m.turned_in(), None);
+    let top = (0..m.faces.len()).filter(|&k| m.area_vector(&m.faces[k])[1] > 0.0).max_by_key(|&k| m.faces[k].verts.len()).unwrap();
+    let v = m.faces[top].verts[m.faces[top].verts.len() / 2] as usize;
+    m.points[v][1] = -0.3;
+    assert!(m.turned_in().is_some(), "a corner pushed through the bottom: no face found turned in");
+}

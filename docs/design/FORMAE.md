@@ -208,7 +208,16 @@ Where it does not hold, **the raise goes past its events** (`crate::ultra`, buil
   past rounding; and the mesh is closed, of its genus, with a positive volume (`Mesh::validate`).
   Then the triangles of a band tile the region between its two wavefronts once (the cap's
   argument), the top is a graph over the figure, and it does not cross itself, as the plain
-  raise's does not. Where two events fall so near that rounding decides their order, the
+  raise's does not. That argument is also checked, from outside it, on every build (2026-11-28,
+  `Mesh::turned_in`, `plica.rs`): no face points into the solid, by the exact count of the
+  winding number (signed crossings of an upward ray) just in front of each face and just behind
+  it. `Mesh::validate` cannot see such a fold (every edge is still met once each way, the volume
+  still positive), and the turns checked in plan say nothing of a wall, whose face is upright.
+  A fold found is a refusal, `inset_not_sound` with `face_turned_in`. An independent picture
+  check saw two models red in places (a 30 cm gear pillowed at 10%, a 30 cm heart at 3%): neither
+  had a face turned in; the camera's near plane (0.05 m) cut them open, the eye 0.07 and 0.06 m
+  from its target. No model of promise 1's table, nor of the eight figures the reviewer's checker
+  sweeps, had one. Where two events fall so near that rounding decides their order, the
   tolerances above decide what the skeleton does, so a plan that fails a check is made again
   at four and sixteen times them, then at a tenth and a hundredth, and the first that passes
   every check is the build: the same one every time, at most five plans; where all five fail, the

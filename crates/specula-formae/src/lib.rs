@@ -64,6 +64,7 @@ pub mod field;
 pub mod slice;
 mod cap;
 pub mod outline;
+mod plica;
 pub mod spec;
 pub(crate) mod solid;
 pub mod table;
@@ -82,6 +83,7 @@ pub use detail::{detail_for, sag, segments, DETAIL_DEFAULT, DETAIL_MAX, DETAIL_M
 pub use error::Error;
 pub use mesh::{Face, Mesh, Round, SolidFault, Surface};
 pub use outline::{Curve, Fault, Outline, EDGE_FLOOR};
+pub use plica::TurnedIn;
 pub use spec::{params_of, Args, Spec};
 pub use table::{aliases, find, form, forms, nearest, Alias, Family, Form, Found, Kind, Param, Set, Unit};
 

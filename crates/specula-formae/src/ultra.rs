@@ -127,6 +127,9 @@ pub(crate) enum Why {
     /// inset, before the profile's deepest, and a part of the figure goes on past it ([`parallel_meet`]):
     /// a raise is not carried past such an event at this stage.
     Parallel(f64),
+    /// A face of the finished mesh points into the solid (a fold: [`crate::plica`]), this face;
+    /// the mesh is closed and wound one way all the same.
+    Turned(u64),
 }
 
 impl Why {
@@ -1694,6 +1697,20 @@ impl Terrace {
         mesh.validate(genus).map_err(|_| Why::Mesh)?;
         if !mesh.bounds().is_some_and(|(lo, hi)| lo[1] == y0 && hi[1] == y_top) {
             return Err(Why::Mesh);
+        }
+        // No face points into the solid ([`crate::plica`]): `validate` counts edges and the
+        // volume, which a fold keeps, and the turns checked in plan say nothing of a wall (its
+        // face is upright, its turn in plan zero) or of two faces of one band over one place.
+        let mut why = None;
+        let turned = mesh.turned_in_paced(&mut |n| match meter.spend(n) {
+            Ok(()) => true,
+            Err(w) => {
+                why = Some(w);
+                false
+            }
+        });
+        if let Some(t) = turned.ok_or(why.unwrap_or(Why::Work))? {
+            return Err(Why::Turned(t.face as u64));
         }
         if let Some(g) = least_gap(&mesh.points, keep, meter)? {
             return Err(if self.floor > 0.0 { Why::Floor(g) } else { Why::Near(g) });
