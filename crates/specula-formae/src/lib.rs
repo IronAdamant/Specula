@@ -83,7 +83,7 @@ mod tests_vasa;
 pub use anchor::{Anchor, On};
 pub use detail::{detail_for, sag, segments, DETAIL_DEFAULT, DETAIL_MAX, DETAIL_MIN};
 pub use error::{renamed_words, Error};
-pub use mesh::{Face, Mesh, Round, SolidFault, Surface};
+pub use mesh::{Face, Folds, Mesh, Round, SolidFault, Surface};
 pub use outline::{Curve, Fault, Outline, EDGE_FLOOR};
 pub use spec::{params_of, Args, Spec};
 pub use forms::vasa::proportion;

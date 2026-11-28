@@ -182,8 +182,9 @@ fn run(sets: usize, solid_sets: usize, least_builds: usize, every_word_builds: b
                             }
                         }
                         if detail == 8 {
-                            if let Some(fi) = mesh.face_turned_in() {
-                                fault(w.name(), format!("{what} at detail {detail}: face {fi} is turned in"));
+                            let folds = mesh.face_turned_in();
+                            if !folds.holds() {
+                                fault(w.name(), format!("{what} at detail {detail}: the fold check: {folds:?}"));
                                 continue;
                             }
                         }

@@ -665,62 +665,285 @@ impl Mesh {
         w / (4.0 * PI) > 0.5
     }
 
-    /// The first face turned in, if any: a point a hair off its centroid along its own outward
-    /// side (its area vector) found inside the solid by the winding number ([`Mesh::contains`]),
-    /// a triangle it is cut into turned against it, or a normal at one of its corners pointing
-    /// behind it. Unlike the signed volume
-    /// [`Mesh::validate`] reads, one folded face among many cannot hide here. It asks the whole
-    /// surface for each face, so a mesh of more than [`TURNED_IN_FACES`] faces is asked at that
-    /// many spread evenly through it; for tests and checks, not for every build.
-    pub fn face_turned_in(&self) -> Option<usize> {
+    /// Whether a face is turned in (the fold check).
+    ///
+    /// A face is **turned in** when any of these holds (the first found is named):
+    ///
+    /// 1. **An edge run the same way by two faces** (in a closed mesh wound one way, every edge
+    ///    is run once each way): of the faces on such edges, the one with the most of them (the
+    ///    lowest index at a tie). This finds one face of a closed box reversed, which the winding
+    ///    number below cannot: a reversed face leaves that field jumping by one across it, as at
+    ///    every face, and only spreads the error over the inside.
+    /// 2. **A triangle the face is cut into ([`Mesh::triangles`]) turned against the face**: the
+    ///    cosine between the triangle's normal and the face's area vector under −1e-9.
+    /// 3. **A normal given at a corner at or behind the face's plane** (its cosine with the face's
+    ///    unit normal at most 0, as [`Mesh::validate`] holds).
+    /// 4. **The face's front is not outside**: the winding number at a point just off the face's
+    ///    front is not 0 (outside a solid it is 0; inside one 1; inside a body wound inside out
+    ///    −1). It is counted as the signed crossings of a ray from the point to past the mesh
+    ///    (+1 through a triangle from its back to its front, −1 the other way).
+    ///
+    /// **Rule 4 is measured alike at any size and any proportion** (a cylinder 1e8 times longer
+    /// than wide; a wire 1e-4 thick wound 1e4 wide; a stair 1e8 times taller than deep). Every
+    /// test in it is a sign: of a point's offset from a triangle's nearest corner against the
+    /// triangle's normal (taken across its widest corner), or of the ray against an edge, each
+    /// a product of differences of nearby points, and each is decided only past a bound on its
+    /// rounding (16 ε times the lengths it multiplies), so that a sliver's or a far triangle's
+    /// test is as sure as a fat near one's. (The winding number as a sum of solid angles, by the
+    /// triple product, read a cylinder 1e-4 wide and 1e4 tall as 0.52 a hair outside its side;
+    /// mapping the mesh into its box, or into one face's frame, made some other part a sliver.)
+    /// The point is the face's largest triangle's centroid moved along its unit normal by the
+    /// **step** `h = min(r / 1000, d / 2)`, `r` being that triangle's inradius and `d` the
+    /// distance along the normal to the nearest other triangle the normal may meet (none: no
+    /// limit), so the point stays over the face and short of any other surface, on a thin wall
+    /// or in a narrow gap alike. The ray goes in the first of six fixed directions ([`RAYS`])
+    /// whose every meeting with a triangle is decided.
+    ///
+    /// **The least face it judges:** a face is judged when its largest triangle has an area, the
+    /// point is decided to be in front of that triangle (rounding of the point, about `ε` times
+    /// the size of its coordinates, did not put it on or behind it: so the step is more than
+    /// that) and one of the six rays is decided at every triangle. A face not judged is counted
+    /// in [`Folds::unjudged`] and the first is named, never passed in silence. Rule 4 asks the
+    /// whole surface for each face, so a mesh of more than [`TURNED_IN_FACES`] faces is asked at
+    /// that many spread evenly through it ([`Folds::asked`]); rules 1 to 3 read every face. For
+    /// tests and checks, not for every build: rule 4 costs about `asked × triangles × 2`.
+    pub fn face_turned_in(&self) -> Folds {
+        let mut out = Folds::default();
+        // Rule 1: an edge run the same way twice.
+        let edges = self.edges();
+        let mut same = vec![0u32; self.faces.len()];
+        for w in edges.windows(2) {
+            if (w[0].0, w[0].1) == (w[1].0, w[1].1) {
+                same[w[0].2 as usize] += 1;
+                same[w[1].2 as usize] += 1;
+            }
+        }
+        if let Some((fi, _)) = same.iter().enumerate().filter(|(_, n)| **n > 0).max_by(|a, b| a.1.cmp(b.1).then(b.0.cmp(&a.0))) {
+            out.turned_in = Some(fi);
+            return out;
+        }
         let cut = self.triangles();
-        // A triangle of a face turned against its face (a fold in how the face is cut).
+        // Rule 2: a triangle turned against its face. (Past rounding: a sliver's cross product
+        // is all rounding.)
         for (fi, t) in &cut {
             let [a, b, c] = t.map(|v| self.p(v));
-            // (Past rounding: a sliver's cross product is all rounding.)
             let (n, f) = (cross3(sub3(b, a), sub3(c, a)), self.area_vector(&self.faces[*fi as usize]));
             if dot3(n, f) < -1e-9 * len3(n) * len3(f) {
-                return Some(*fi as usize);
+                out.turned_in = Some(*fi as usize);
+                return out;
             }
         }
-        let tris: Vec<[P3; 3]> = cut.iter().map(|(_, t)| t.map(|v| self.p(v))).collect();
-        let inside = |p: P3| {
-            let mut w = 0.0;
-            for t in &tris {
-                let [a, b, c] = t.map(|q| sub3(q, p));
-                let (la, lb, lc) = (len3(a), len3(b), len3(c));
-                let num = dot3(a, cross3(b, c));
-                let den = la * lb * lc + dot3(a, b) * lc + dot3(a, c) * lb + dot3(b, c) * la;
-                w += 2.0 * atan2(num, den);
+        // Rule 3: a corner's normal behind its face.
+        for (fi, f) in self.faces.iter().enumerate() {
+            if let Some(ns) = &f.normals {
+                let n = norm3(self.area_vector(f));
+                if ns.iter().any(|q| {
+                    let c = dot3(*q, n);
+                    c.is_nan() || c <= 0.0
+                }) {
+                    out.turned_in = Some(fi);
+                    return out;
+                }
             }
-            w / (4.0 * PI) > 0.5
-        };
+        }
+        // Rule 4: the front of a face is outside.
+        let tris: Vec<Sharp> = cut.iter().map(|(_, t)| Sharp::of(t.map(|v| self.p(v)))).collect();
+        let mut own: Vec<Vec<usize>> = vec![Vec::new(); self.faces.len()];
+        for (i, (fi, _)) in cut.iter().enumerate() {
+            own[*fi as usize].push(i);
+        }
+        let span = self.size();
         let step = self.faces.len().div_ceil(TURNED_IN_FACES).max(1);
-        for (fi, f) in self.faces.iter().enumerate().step_by(step) {
-            let a = self.area_vector(f);
-            let area = len3(a);
-            if area.is_nan() || area <= 0.0 {
+        for fi in (0..self.faces.len()).step_by(step) {
+            out.asked += 1;
+            // The face's largest triangle.
+            let Some(&k) = own[fi].iter().filter(|&&k| tris[k].a2 > 0.0).max_by(|&&a, &&b| tris[a].a2.total_cmp(&tris[b].a2)) else {
+                out.unjudged += 1;
+                out.first_unjudged.get_or_insert(fi);
+                continue;
+            };
+            let t = &tris[k];
+            let n = scale3(t.n, 1.0 / t.a2);
+            let g = scale3(add3(add3(t.p[0], t.p[1]), t.p[2]), 1.0 / 3.0);
+            let r = t.a2 / (dist3(t.p[0], t.p[1]) + dist3(t.p[1], t.p[2]) + dist3(t.p[2], t.p[0]));
+            // The nearest other surface ahead (a triangle the ray may meet, as near as it may be).
+            let reach = 2.0 * span + 1.0;
+            let ahead = add3(g, scale3(n, reach));
+            let mut d = f64::INFINITY;
+            for (j, (cf, _)) in cut.iter().enumerate() {
+                if *cf as usize != fi {
+                    if let Some(x) = tris[j].meets_at(g, ahead, n) {
+                        d = d.min(x);
+                    }
+                }
+            }
+            let h = (1e-3 * r).min(0.5 * d);
+            let q = add3(g, scale3(n, h));
+            // (Rounding may not have put the point behind its own face.)
+            if !(h > 0.0) || t.side(q) != 1 {
+                out.unjudged += 1;
+                out.first_unjudged.get_or_insert(fi);
                 continue;
             }
-            let n = [a[0] / area, a[1] / area, a[2] / area];
-            if f.normals.as_ref().is_some_and(|ns| ns.iter().any(|q| dot3(*q, n) <= 0.0)) {
-                return Some(fi);
-            }
-            let k = f.verts.len() as f64;
-            let g = f.verts.iter().fold([0.0; 3], |g, &v| {
-                let p = self.p(v);
-                [g[0] + p[0] / k, g[1] + p[1] / k, g[2] + p[2] / k]
+            let far = 2.0 * (span + h) + 1.0;
+            let w = RAYS.iter().find_map(|dir| {
+                let f = add3(q, scale3(norm3(*dir), far));
+                tris.iter().try_fold(0i32, |w, t| t.crossing(q, f).map(|x| w + x))
             });
-            // A hair: a thousandth of the face's area over its perimeter (under its narrowest
-            // width, so under the gap to any face beside it: a sector's two cuts a degree apart,
-            // a long thin band), far over the rounding of the points.
-            let perimeter: f64 = (0..f.verts.len()).map(|i| len3(sub3(self.p(f.verts[(i + 1) % f.verts.len()]), self.p(f.verts[i])))).sum();
-            let hair = 1e-3 * area / perimeter;
-            if inside([g[0] + hair * n[0], g[1] + hair * n[1], g[2] + hair * n[2]]) {
-                return Some(fi);
+            match w {
+                None => {
+                    out.unjudged += 1;
+                    out.first_unjudged.get_or_insert(fi);
+                }
+                Some(0) => {}
+                Some(_) => {
+                    out.turned_in = Some(fi);
+                    return out;
+                }
             }
         }
-        None
+        out
+    }
+}
+
+/// The directions [`Mesh::face_turned_in`] casts its rays in, in turn, until one meets every
+/// triangle in a way the orientation tests decide (none along an axis or a diagonal, where
+/// built forms put their edges).
+const RAYS: [P3; 6] = [
+    [0.267, 0.534, 0.802],
+    [-0.613, 0.351, 0.707],
+    [0.389, -0.784, 0.484],
+    [-0.155, -0.452, -0.878],
+    [0.913, 0.129, -0.387],
+    [-0.701, -0.612, 0.366],
+];
+
+/// The sign of `v` past its rounding bound `err`: 1, −1, or 0 within it.
+fn sign_past(v: f64, err: f64) -> i32 {
+    if v > err {
+        1
+    } else if v < -err {
+        -1
+    } else {
+        0
+    }
+}
+
+/// A triangle as [`Mesh::face_turned_in`] reads it: its corners and its normal (twice its area
+/// along its unit normal) taken across its widest corner, whose two edges are the least
+/// parallel. Every test on it is a product of an offset from its nearest corner with that
+/// normal or with an edge (each a difference of nearby points, so as good as exact), decided
+/// only past a bound on its rounding: of a sliver's two long edges, nearly parallel, the
+/// cross product is mostly rounding, and so was its share of a winding number taken by the
+/// plain triple product (a cylinder 1e-4 wide and 1e4 tall read 0.52 a hair outside its side).
+struct Sharp {
+    p: [P3; 3],
+    n: P3,
+    /// Twice its area.
+    a2: f64,
+}
+
+impl Sharp {
+    fn of(p: [P3; 3]) -> Self {
+        // The longest edge runs from corner i to i + 1; the widest corner is across from it.
+        let i = (0..3).max_by(|&a, &b| dist3(p[a], p[(a + 1) % 3]).total_cmp(&dist3(p[b], p[(b + 1) % 3]))).unwrap_or(0);
+        let k = (i + 2) % 3;
+        let n = cross3(sub3(p[(k + 1) % 3], p[k]), sub3(p[(k + 2) % 3], p[k]));
+        let a2 = len3(n);
+        Sharp { p, n, a2: if a2.is_finite() { a2 } else { 0.0 } }
+    }
+
+    /// The corner nearest `x`.
+    fn nearest(&self, x: P3) -> P3 {
+        let d = self.p.map(|c| dist3(c, x));
+        self.p[if d[0] <= d[1] && d[0] <= d[2] {
+            0
+        } else if d[1] <= d[2] {
+            1
+        } else {
+            2
+        }]
+    }
+
+    /// Which side of the triangle's plane `x` is on: 1 its front, −1 its back, 0 within the
+    /// rounding of the test.
+    fn side(&self, x: P3) -> i32 {
+        let o = sub3(x, self.nearest(x));
+        sign_past(dot3(self.n, o), 16.0 * f64::EPSILON * self.a2 * len3(o))
+    }
+
+    /// The signs of the segment `q`-`f` against the triangle's three edges (all one sign: the
+    /// segment's line passes through the triangle; two opposite: it passes beside it).
+    fn edges(&self, q: P3, f: P3) -> [i32; 3] {
+        let dir = sub3(f, q);
+        [0, 1, 2].map(|i| {
+            let (a, b) = (self.p[i], self.p[(i + 1) % 3]);
+            let e = sub3(b, a);
+            let o = sub3(if dist3(a, q) <= dist3(b, q) { a } else { b }, q);
+            sign_past(dot3(dir, cross3(o, e)), 16.0 * f64::EPSILON * len3(dir) * len3(o) * len3(e))
+        })
+    }
+
+    /// How the segment from `q` to `f` passes the triangle: `Some(1)` through it from its back to
+    /// its front, `Some(-1)` the other way, `Some(0)` not through it, `None` when the tests
+    /// cannot tell (it passes within rounding of an edge, a corner or the plane).
+    fn crossing(&self, q: P3, f: P3) -> Option<i32> {
+        if self.a2 <= 0.0 {
+            return Some(0);
+        }
+        let (sq, sf) = (self.side(q), self.side(f));
+        // (Both ends on one side; or both in its plane, where the segment cannot pass from one
+        // side to the other.)
+        if sq == sf {
+            return Some(0);
+        }
+        let s = self.edges(q, f);
+        if s.contains(&1) && s.contains(&-1) {
+            return Some(0);
+        }
+        (sq != 0 && sf == -sq && s[0] != 0 && s.iter().all(|x| *x == s[0])).then_some(sf)
+    }
+
+    /// Where the ray from `o` along the unit `dir` (to `f`, past the mesh) may meet the
+    /// triangle, as a distance along it: wherever it does, or might within rounding, meet it.
+    fn meets_at(&self, o: P3, f: P3, dir: P3) -> Option<f64> {
+        if self.a2 <= 0.0 {
+            return None;
+        }
+        let (so, sf) = (self.side(o), self.side(f));
+        // (A ray in the triangle's plane runs along it and never meets it: a stair's side, cut
+        // into triangles, has centroids on the planes of its treads.)
+        if so == sf {
+            return None;
+        }
+        let s = self.edges(o, f);
+        if s.contains(&1) && s.contains(&-1) {
+            return None;
+        }
+        let along = dot3(self.n, dir);
+        let x = if along != 0.0 { dot3(self.n, sub3(self.nearest(o), o)) / along } else { 0.0 };
+        Some(x.max(0.0))
+    }
+}
+
+/// What [`Mesh::face_turned_in`] found.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Folds {
+    /// The first face found turned in (the check stops there).
+    pub turned_in: Option<usize>,
+    /// How many faces the winding number was asked about (rule 4), up to [`TURNED_IN_FACES`].
+    pub asked: usize,
+    /// How many of those it could not judge (a largest triangle with no area, a point that
+    /// rounding left on or behind its own face, or no ray whose every meeting the tests decide).
+    pub unjudged: usize,
+    /// The first face not judged.
+    pub first_unjudged: Option<usize>,
+}
+
+impl Folds {
+    /// No face turned in and every face asked judged.
+    pub fn holds(&self) -> bool {
+        self.turned_in.is_none() && self.unjudged == 0
     }
 }
 

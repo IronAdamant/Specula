@@ -47,7 +47,8 @@ fn check_body(what: &str, s: &Spec, wall: f64, floor: f64) {
     let m = mesh(s.build(DETAIL).unwrap());
     assert_eq!((c.points, c.parts), (m.points.len() as u64, m.faces.len() as u64), "{what}: the count before building");
     m.validate(0).unwrap_or_else(|f| panic!("{what}: {f:?}"));
-    assert_eq!(m.face_turned_in(), None, "{what}: a face turned in");
+    let folds = m.face_turned_in();
+    assert!(folds.holds(), "{what}: the fold check: {folds:?}");
     if m.faces.len() <= 4000 {
         assert_eq!(m.self_crossing(), None, "{what}: two faces cross");
     }
@@ -149,7 +150,8 @@ fn vessels_build_across_their_ranges() {
                             let c = s.count(DETAIL).unwrap();
                             assert_eq!((c.points, c.parts), (m.points.len() as u64, m.faces.len() as u64), "{what}: the handle's count");
                             m.validate(0).unwrap_or_else(|f| panic!("{what}: the handle: {f:?}"));
-                            assert_eq!(m.face_turned_in(), None, "{what}: the handle: a face turned in");
+                            let folds = m.face_turned_in();
+                            assert!(folds.holds(), "{what}: the handle: the fold check: {folds:?}");
                             assert_eq!(m.self_crossing(), None, "{what}: the handle crosses itself");
                         }
                     }
@@ -516,5 +518,34 @@ fn a_handle_is_a_part_of_its_own_with_its_ends_in_the_wall() {
                 assert!(body.distance(a.at) <= 2.0 * body.chord_error + 1e-12, "{what}: {} is off the body", a.name);
             }
         }
+    }
+}
+
+/// A refusal by a rule between a vessel's lengths names the rule and the numbers it read, and
+/// [`Spec::nearest_passing`] gives, for each read number that is the form's own, the nearest
+/// value of it that passes, moved alone: the set mended so builds. (Three vessels: a wall that
+/// fills a tumbler, a floor over a bowl's rim, a mug's handle with no finger's room.)
+#[test]
+fn a_refusal_between_lengths_gives_the_nearest_value_that_passes() {
+    for (form, given, rule, number) in [
+        ("tumbler", vec![("wall", 0.05)], "wall_fills_the_vessel", "wall"),
+        ("bowl", vec![("floor", 0.2)], "floor_over_the_rim", "floor"),
+        ("mug", vec![("part", 1.0), ("finger_room", 0.2)], "handle_without_a_fingers_room", "finger_room"),
+    ] {
+        let s = spec(form, &given);
+        let e = s.check().expect_err(form);
+        let Error::Constraint { rule: r, values, .. } = &e else { panic!("{form}: {e}") };
+        assert_eq!(*r, rule, "{form}: {e}");
+        assert!(values.iter().any(|(n, _)| *n == number), "{form}: the rule read {values:?}");
+        let near = s.nearest_passing(&e);
+        let (_, v) = *near.iter().find(|(n, _)| *n == number).unwrap_or_else(|| panic!("{form}: {near:?}"));
+        let mut mended: Vec<(&str, f64)> = given.iter().filter(|g| g.0 != number).copied().collect();
+        mended.push((number, v));
+        assert!(spec(form, &mended).check().is_ok(), "{form}: {number} = {v} still refused");
+        // (The nearest: a step of a millionth of the way back toward the given value is refused.)
+        let given_v = given.iter().find(|g| g.0 == number).unwrap().1;
+        let mut past: Vec<(&str, f64)> = given.iter().filter(|g| g.0 != number).copied().collect();
+        past.push((number, v + 1e-6 * (given_v - v)));
+        assert!(spec(form, &past).check().is_err(), "{form}: {number} = {v} is not the nearest that passes");
     }
 }

@@ -178,6 +178,42 @@ impl Spec {
         self.geom().map(|_| ())
     }
 
+    /// For a refusal by one of the form's rules between its numbers ([`Error::Constraint`] from
+    /// [`Spec::check`], [`Spec::count`] or [`Spec::build`]): each number the rule read that is
+    /// one of the form's own parameters and not a whole number, with the nearest value of it,
+    /// moved alone toward its default, at which the arguments pass every rule (to a part in 1e9
+    /// of the way: halved 40 times). A number whose default with the others as given does not
+    /// pass either is left out, as is every other refusal. So an agent mends a set in one step.
+    /// Asked for, not made with every refusal: it builds the form's figure about 40 times a
+    /// number.
+    pub fn nearest_passing(&self, refusal: &Error) -> Vec<(&'static str, f64)> {
+        let Error::Constraint { values, .. } = refusal else { return Vec::new() };
+        let passes = |vals: &[f64]| (self.form.imp.geom)(&Args { params: self.args.params, vals: vals.to_vec() }).is_ok();
+        let mut out = Vec::new();
+        for (i, p) in self.args.params.iter().enumerate() {
+            if p.integer || !values.iter().any(|(n, _)| *n == p.name) || out.iter().any(|(n, _): &(&str, f64)| *n == p.name) {
+                continue;
+            }
+            let mut vals = self.args.vals.clone();
+            let (mut bad, mut good) = (vals[i], p.default);
+            vals[i] = good;
+            if bad == good || !passes(&vals) {
+                continue;
+            }
+            for _ in 0..40 {
+                let mid = 0.5 * (bad + good);
+                vals[i] = mid;
+                if passes(&vals) {
+                    good = mid;
+                } else {
+                    bad = mid;
+                }
+            }
+            out.push((p.name, good));
+        }
+        out
+    }
+
     /// The points and parts (rings for a plane figure, 1 for a curve) a build at `detail`
     /// will have, exactly, before any work. (It is what the build has when it is made: a
     /// build can still be refused as not well made at that detail, which only sampling shows:

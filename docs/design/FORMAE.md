@@ -583,6 +583,17 @@ moved on purpose; stage 4's pin is now one a form (`PINNED_4_EACH`), and no othe
   (`no_such_part`) and the profile a form does not take. Drawn at random inside the ranges, 300
   sets a word (`tests/random_arguments.rs`), every vessel builds from some: a solid that built
   from none of its 40 sets is drawn on to 300 before it is called a word that never builds.
+- **A range is each number's own; the rules are between them.** A vessel's range says where
+  that number builds with the others at their defaults, not that any set drawn inside all the
+  ranges builds: the rules between the lengths (above) refuse most sets drawn independently
+  over 0.1 mm to 10 km. Of 300 sets drawn at random inside the ranges (detail 64), these built
+  (before the ranges were set where the forms build, then after): tumbler 0, 64; beaker 13, 63;
+  mug 5, 13; cup 0, 8; bowl 0, 27; dish 0, 24; plate 0, 65; jug 8, 19; jar 2, 9; double_cup 0,
+  9; flowerpot 13, 63; ginger_jar 2, 8; handled_jar 1, 10. That is a measure of how many rules a
+  vessel has, not a fault. A refusal by a rule names it and the numbers it read, and
+  `Spec::nearest_passing` gives, for each of those numbers that is the form's own, the nearest
+  value of it, moved alone, at which the set passes (the modeller's refusal of a `form` shape
+  says them), so that a set is mended in one step.
 - **The scaling law.** A form given every length `k` times is the same mesh `k` times as large
   (`tests/corners.rs`); no vessel's number is left out of it. `finger_room` is a size and is
   scaled with the rest by that law: what does not grow with a cup is the default, not the
