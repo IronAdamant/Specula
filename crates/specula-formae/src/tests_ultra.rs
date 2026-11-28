@@ -98,7 +98,10 @@ fn the_figures_with_a_point_or_a_notch_take_soft_edges() {
                 assert_eq!(s.build(d).unwrap(), m, "{name} {what} at {d}: not the same twice");
                 if s.past_its_events(d).unwrap() {
                     past += 1;
-                    assert!(s.plain_only().build(d).is_err(), "{name} {what} at {d}: went past events the plain raise holds");
+                    // (Where the plain raise holds, only an inward corner joined round sends it past.)
+                    let (rings, _) = crate::raise::rings_of(&f, "slab").unwrap();
+                    let inward = crate::raise::inward_corner(&crate::raise::sample(&rings, d), d);
+                    assert!(inward || s.plain_only().build(d).is_err(), "{name} {what} at {d}: went past events the plain raise holds, with no inward corner");
                     // A fresh solid (nothing kept) builds the same bytes.
                     let again = soft(&f).into_iter().find(|x| x.0 == what).unwrap().1;
                     assert_eq!(again.build(d).unwrap(), m, "{name} {what} at {d}: a fresh build differs");
@@ -1374,7 +1377,8 @@ fn profile_error(m: &Mesh, s_of: &dyn Fn(f64) -> Option<f64>, i: f64) -> f64 {
             let (e, w) = ([b[0] - a[0], b[1] - a[1]], [p[0] - a[0], p[2] - a[1]]);
             let l2 = e[0] * e[0] + e[1] * e[1];
             let t = if l2 > 0.0 { ((w[0] * e[0] + w[1] * e[1]) / l2).clamp(0.0, 1.0) } else { 0.0 };
-            ((w[0] - t * e[0]).powi(2) + (w[1] - t * e[1]).powi(2)).sqrt()
+            let (a, b) = (w[0] - t * e[0], w[1] - t * e[1]);
+            (a * a + b * b).sqrt()
         }).fold(f64::INFINITY, f64::min);
         worst = worst.max((d - s).abs() / i);
     }
@@ -1396,8 +1400,8 @@ fn an_inward_corner_is_joined_round_and_the_round_keeps_its_profile() {
         for x in [0.03, 0.1] {
             let i: f64 = x * 0.3;
             let (t, r, tb) = (0.015, 0.015, (2.2 * i).max(0.03));
-            let pil = move |y: f64| (y >= t).then(|| i * (1.0 - (1.0 - ((y - t) / r).min(1.0).powi(2)).sqrt()));
-            let rb = move |y: f64| (y >= tb - i).then(|| i * (1.0 - (1.0 - ((y - (tb - i)) / i).min(1.0).powi(2)).sqrt()));
+            let pil = move |y: f64| (y >= t).then(|| i * (1.0 - (1.0 - { let u = ((y - t) / r).min(1.0); u * u }).sqrt()));
+            let rb = move |y: f64| (y >= tb - i).then(|| i * (1.0 - (1.0 - { let u = ((y - (tb - i)) / i).min(1.0); u * u }).sqrt()));
             for (what, s, s_of) in [("pillow", pillow(&f, t, r, i).unwrap(), &pil as &dyn Fn(f64) -> Option<f64>), ("round bevel", bevelled(&f, tb, i, true, false).unwrap(), &rb)] {
                 let s = s.with_search(0);
                 assert!(s.past_its_events(64).unwrap(), "{name} {what} {x}: not joined round");
