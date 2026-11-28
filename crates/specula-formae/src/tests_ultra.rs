@@ -237,7 +237,7 @@ const PLAIN_HASHES: &[(&str, u64)] = &[
 /// events is only ever taken where the plain one stops.
 #[test]
 fn every_raise_the_plain_raise_makes_is_made_as_before() {
-    let (mut same, mut past, mut refused) = (0, 0, 0);
+    let (mut same, mut past, mut refused, mut joined) = (0, 0, 0, 0);
     let mut h = 0xcbf29ce484222325u64;
     let mut each: Vec<(&str, u64)> = Vec::new();
     for form in forms().iter().filter(|f| f.kind == Kind::Plane) {
@@ -252,10 +252,19 @@ fn every_raise_the_plain_raise_makes_is_made_as_before() {
                 let plain = s.plain_only();
                 match plain.build(d) {
                     Ok(m) => {
-                        assert!(!s.past_its_events(d).unwrap(), "{} {what} at {d}: the plain raise holds, and it went past", form.name);
-                        assert_eq!(s.build(d).unwrap(), m, "{} {what} at {d}: not as before", form.name);
-                        assert_eq!(s.count(d).unwrap(), plain.count(d).unwrap());
-                        assert_eq!(s.count_most(d).unwrap(), plain.count(d).unwrap(), "{} {what} at {d}: the bound of a plain raise is its count", form.name);
+                        // (Since 2026-11-28 a figure with an inward corner that turns by more than a step
+                        // goes past where the plain raise holds, its corners joined round, unless that
+                        // plan cannot be made; every other is as before.)
+                        let (rings, _) = crate::raise::rings_of(&f, "slab").unwrap();
+                        let inward = crate::raise::inward_corner(&crate::raise::sample(&rings, d), d);
+                        if s.past_its_events(d).unwrap() {
+                            assert!(inward, "{} {what} at {d}: the plain raise holds, no corner turns inward, and it went past", form.name);
+                            joined += 1;
+                        } else {
+                            assert_eq!(s.build(d).unwrap(), m, "{} {what} at {d}: not as before", form.name);
+                            assert_eq!(s.count(d).unwrap(), plain.count(d).unwrap());
+                            assert_eq!(s.count_most(d).unwrap(), plain.count(d).unwrap(), "{} {what} at {d}: the bound of a plain raise is its count", form.name);
+                        }
                         hash(&mut h, &m);
                         hash(&mut own, &m);
                         same += 1;
@@ -270,7 +279,7 @@ fn every_raise_the_plain_raise_makes_is_made_as_before() {
         }
         each.push((form.name, own));
     }
-    assert!(same > 500 && past > 50, "{same} as before, {past} past, {refused} refused");
+    assert!(same > 400 && past > 50 && joined > 50, "{same} as before, {joined} joined round, {past} past, {refused} refused");
     let table: String = each.iter().map(|(n, h)| format!("    (\"{n}\", {h:#018x}),\n")).collect();
     // (Every figure pinned is in the table, and makes what it made; a figure not pinned is one
     // another lane added, and is not this test's.)
@@ -1345,4 +1354,57 @@ fn the_detail_a_floor_refusal_names_keeps_the_floor() {
     assert!(k < 4096 && at >= floor && next < floor, "named {k}: its samples {at:e} apart, the next detail's {next:e}");
     let r = pillow(&heart, 1.25e-4, 1.25e-4, 2.5e-4).unwrap().with_floor(floor).with_search(0).build(k);
     assert_ne!(rule(&r), "figure_under_floor", "at the detail named, {k}: {r:?}");
+}
+
+/// The greatest distance of a point of `m`'s round from where the round's profile puts it, as a
+/// share of the inset `i`: each point's distance in plan from the outline (the bottom's edges)
+/// against the inset `s_of` its height asks for (`None` below the round).
+fn profile_error(m: &Mesh, s_of: &dyn Fn(f64) -> Option<f64>, i: f64) -> f64 {
+    let mut segs: Vec<([f64; 2], [f64; 2])> = Vec::new();
+    for f in m.faces.iter().filter(|f| f.verts.iter().all(|&v| m.points[v as usize][1] == 0.0)) {
+        for k in 0..f.verts.len() {
+            let (a, b) = (m.points[f.verts[k] as usize], m.points[f.verts[(k + 1) % f.verts.len()] as usize]);
+            segs.push(([a[0], a[2]], [b[0], b[2]]));
+        }
+    }
+    let mut worst = 0.0f64;
+    for p in &m.points {
+        let Some(s) = s_of(p[1]) else { continue };
+        let d = segs.iter().map(|&(a, b)| {
+            let (e, w) = ([b[0] - a[0], b[1] - a[1]], [p[0] - a[0], p[2] - a[1]]);
+            let l2 = e[0] * e[0] + e[1] * e[1];
+            let t = if l2 > 0.0 { ((w[0] * e[0] + w[1] * e[1]) / l2).clamp(0.0, 1.0) } else { 0.0 };
+            ((w[0] - t * e[0]).powi(2) + (w[1] - t * e[1]).powi(2)).sqrt()
+        }).fold(f64::INFINITY, f64::min);
+        worst = worst.max((d - s).abs() / i);
+    }
+    worst
+}
+
+/// **An inward corner is joined round, and the round keeps its profile there** (the first picture
+/// check, 2026-11-28: the star's "five inner corners creased"; the plain raise mitred them, and its
+/// rings stood up to 22% of the inset farther from the outline than the profile asks at a star's
+/// inner corner, 18% at a gear's roots). The pictured 30 cm star and gear at 3% and 10%, pillowed
+/// and round-bevelled, at detail 64: every point of the round stands within 2.5% of the inset of
+/// where the profile puts it (measured: 0.1% for the star and the gear at 3%; 1.8% for the gear at
+/// 10%, whose teeth end in ridges).
+#[test]
+fn an_inward_corner_is_joined_round_and_the_round_keeps_its_profile() {
+    let star = given("star", &[("points", 5.0), ("outer", 0.15771933363574006), ("inner", 0.06308773345429602)]);
+    let gear = given("gear", &[("teeth", 12.0), ("root", 0.12025748049687596), ("tip", 0.15032185062109493)]);
+    for (name, f) in [("star", star), ("gear", gear)] {
+        for x in [0.03, 0.1] {
+            let i: f64 = x * 0.3;
+            let (t, r, tb) = (0.015, 0.015, (2.2 * i).max(0.03));
+            let pil = move |y: f64| (y >= t).then(|| i * (1.0 - (1.0 - ((y - t) / r).min(1.0).powi(2)).sqrt()));
+            let rb = move |y: f64| (y >= tb - i).then(|| i * (1.0 - (1.0 - ((y - (tb - i)) / i).min(1.0).powi(2)).sqrt()));
+            for (what, s, s_of) in [("pillow", pillow(&f, t, r, i).unwrap(), &pil as &dyn Fn(f64) -> Option<f64>), ("round bevel", bevelled(&f, tb, i, true, false).unwrap(), &rb)] {
+                let s = s.with_search(0);
+                assert!(s.past_its_events(64).unwrap(), "{name} {what} {x}: not joined round");
+                let m = s.build(64).unwrap_or_else(|e| panic!("{name} {what} {x}: {e}"));
+                let e = profile_error(&m, s_of, i);
+                assert!(e <= 0.025, "{name} {what} {x}: a point of the round {:.1}% of the inset off its profile", 100.0 * e);
+            }
+        }
+    }
 }

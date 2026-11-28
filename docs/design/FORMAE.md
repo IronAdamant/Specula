@@ -73,7 +73,15 @@ it stops where that stops being true: the first inset at which an edge closes (i
 gear's teeth and a dart's notch meet that at a fraction of a millimetre, so until 2026-11-24 they
 took no soft edge at all (`inset_too_deep`). **The plain raise is kept as it was**: wherever its
 own test of its deepest inset holds, it builds the raise, bit for bit as before (held by a test
-over every figure of the table).
+over every figure of the table). **Except at an inward corner** (2026-11-28): a figure with a
+corner that turns inward by more than a step of the detail (a star's inner corners, a gear's roots,
+a cross's, an arrow's) is raised past its events even where the plain raise's inset holds, since
+the plain raise mitres such a corner and its round runs a crease in from it along the miter,
+standing up to 22% of the inset farther from the outline than the profile asks (a star's inner
+corner; 18% at a gear's root), where the true inset is an arc about the corner, which the plan's
+round join is (within 0.1% after it). Where that plan cannot be made, the plain raise builds it
+as before. A figure with no such corner (any convex figure, a teardrop, an ellipse, a curve
+sampled at the detail's own step) is as before, bit for bit.
 
 Where it does not hold, **the raise goes past its events** (`crate::ultra`, built 2026-11-24):
 
@@ -108,7 +116,12 @@ Where it does not hold, **the raise goes past its events** (`crate::ultra`, buil
   edge at the upper), cut into triangles; walls are quads over each ring where the profile rises
   at one inset; the caps are the rings at the first and the last inset (one face a region, or cut
   by the cap's cutter where a region has holes). Where a part of the figure ends before the last
-  inset its top is its ridges (a heart's point, a crescent's horns), not a flat.
+  inset its top is its ridges (a heart's point, a crescent's horns), not a flat. A part narrower than
+  twice the inset (a gear's tooth, a crescent's horn) is rounded on both sides up to that ridge,
+  which stands at the profile's height for half the part's width: the pictured 30 cm gear's teeth
+  (11 mm half-width at their tips) end in ridges once the inset passes 3.7% of its size, so
+  pillowed at 10% each tooth is a roof whose sides have gone 51° of the profile's quarter (its angle) when they meet.
+  That is the form a ball of the inset's radius leaves, not a fault.
 - **Near points: welds at a join, one merge, no ladder** (the lead's decision of 2026-11-27).
   At each level, a round join's own corners nearer than a ten-thousandth of the plan's size (or
   than the distance below, if greater) are welded: each run of a join's corners, each that near
@@ -210,8 +223,14 @@ Where it does not hold, **the raise goes past its events** (`crate::ultra`, buil
   argument), the top is a graph over the figure, and it does not cross itself, as the plain
   raise's does not. That argument is also checked, from outside it, on every build (2026-11-28,
   `Mesh::turned_in`, `plica.rs`): no face points into the solid, by the exact count of the
-  winding number (signed crossings of an upward ray) just in front of each face and just behind
-  it. `Mesh::validate` cannot see such a fold (every edge is still met once each way, the volume
+  winding number (signed crossings of an upward ray) just in front of each face (the number just
+  behind is that and one: the face alone lies between). Its cost is charged before its work, as
+  every part of a raise is: 6.65% of the steps of the 262 builds of the table at 30 cm (details
+  16 and 64) that go past their events, and 6.1% and 4.8% of the two dearest keys of the
+  review's dump (a twelve-lobed superformula round-bevelled both ways, a spiral band pillowed,
+  at 256), which at first it pushed over their budget (it cost 20% and 15% of them: every
+  triangle was clipped to its columns three times, two points counted a face, and every face's
+  inner points were made and charged at once). `Mesh::validate` cannot see such a fold (every edge is still met once each way, the volume
   still positive), and the turns checked in plan say nothing of a wall, whose face is upright.
   A fold found is a refusal, `inset_not_sound` with `face_turned_in`. An independent picture
   check saw two models red in places (a 30 cm gear pillowed at 10%, a 30 cm heart at 3%): neither

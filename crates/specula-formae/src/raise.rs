@@ -534,7 +534,7 @@ impl Make for Terrace {
             None => self.plain_count(detail),
             // (A closed mesh of `V` points and genus `g` whose faces are polygons has at most
             // `2V − 4 + 4g` of them, the most when every face is a triangle.)
-            Some(sm) => {
+            Some((sm, _)) => {
                 let points = crate::ultra::most_points(&sm, self.profile(detail).len() as u64, detail);
                 let (plain_points, plain_faces) = self.plain_count(detail);
                 (points.max(plain_points), (2 * points + 4 * self.genus() as u64).max(plain_faces))
@@ -546,7 +546,7 @@ impl Make for Terrace {
         if let Some(Route::Past(mesh)) = self.kept(detail) {
             return mesh.points.len() as u64;
         }
-        let Some(sm) = self.may_pass(detail) else { return self.plain_count(detail).0 };
+        let Some((sm, _)) = self.may_pass(detail) else { return self.plain_count(detail).0 };
         // (Every build past its events has each of the figure's samples, as the floor leaves
         // them, at each of its profile's points at no inset: no merge reaches them, as they stand
         // at least twice the merge distance, and the floor, apart.)
@@ -639,6 +639,23 @@ impl Make for Terrace {
     }
 }
 
+/// Whether a ring of `sm` has an inward corner that turns by more than a step of `detail` and a
+/// millionth of one: a corner the plan joins round ([`crate::ultra`]: by more than the step), less
+/// the corners of a curve sampled at the detail's own step, which turn by a step at most, and
+/// which a rounding of the angle could put an ulp over it.
+pub(crate) fn inward_corner(sm: &Sampled, detail: u32) -> bool {
+    let step = TAU / detail as f64;
+    sm.ranges.iter().any(|r| {
+        let n = r.len();
+        let at = |k: usize| sm.q[r.start + k % n];
+        (0..n).any(|i| {
+            let (u0, u1) = (sub(at(i + n), at(i + n - 1)), sub(at(i + 1), at(i)));
+            let phi = atan2(u0[0] * u1[1] - u0[1] * u1[0], u0[0] * u1[0] + u0[1] * u1[1]);
+            phi < 0.0 && -phi > step * (1.0 + 1e-6)
+        })
+    })
+}
+
 impl Terrace {
     /// The plain raise's count: a ring of the figure's samples at each of the profile's points.
     fn plain_count(&self, detail: u32) -> (u64, u64) {
@@ -690,7 +707,15 @@ impl Terrace {
     /// the plain raise's own test of its deepest inset holds, the figure is not well made, or the
     /// plain count is over the ceiling, which refuses it before any work). Work linear in the
     /// figure's samples (a sampling and an outline's check), and no plan.
-    fn may_pass(&self, detail: u32) -> Option<Sampled> {
+    ///
+    /// Since 2026-11-28 a figure with an inward corner that turns by more than a step of the detail
+    /// (a star's inner corners, a gear's roots, a cross's, an arrow's) goes past its events even
+    /// where the plain raise's inset holds: the plain raise mitres such a corner, so its round runs
+    /// a crease in from the corner along the miter (the first picture check's "five inner corners
+    /// creased"), where the true inset (the points at least `s` from the outline) is an arc about
+    /// the corner, which the plan's round join is. With it the answer says whether the plain
+    /// raise's inset holds.
+    fn may_pass(&self, detail: u32) -> Option<(Sampled, bool)> {
         let s_max = self.s_max(detail);
         if !self.past || s_max <= 0.0 || self.plain_count(detail).0 > crate::MAX_POINTS {
             return None;
@@ -700,18 +725,25 @@ impl Terrace {
         if outline.validate().is_err() {
             return None;
         }
-        if let Some(m) = miters(&sm.q, &sm.ranges) {
-            if inset_holds(&sm.q, &m, &sm.ranges, s_max, collapse(&sm.q, &m, &sm.ranges)) {
-                return None;
-            }
+        let holds = miters(&sm.q, &sm.ranges).is_some_and(|m| inset_holds(&sm.q, &m, &sm.ranges, s_max, collapse(&sm.q, &m, &sm.ranges)));
+        if holds && !inward_corner(&sm, detail) {
+            return None;
         }
-        Some(sm)
+        Some((sm, holds))
     }
 
     fn route_at(&self, detail: u32) -> Route {
-        let Some(sm) = self.may_pass(detail) else { return Route::Plain };
+        let Some((sm, holds)) = self.may_pass(detail) else { return Route::Plain };
         match self.raise_past(&sm, detail) {
             Ok(mesh) => Route::Past(Rc::new(mesh)),
+            // (Where the plain raise's inset holds and only its inward corners sent it past, a plan
+            // that cannot be made leaves it the plain raise, mitred there, as it was before
+            // 2026-11-28; a cancel is still a cancel.)
+            Err(why) if holds && why != Why::Cancelled => {
+                #[cfg(test)]
+                crate::ultra::WHY.with(|w| w.borrow_mut().push(why));
+                Route::Plain
+            }
             Err(why) => {
                 #[cfg(test)]
                 crate::ultra::WHY.with(|w| w.borrow_mut().push(why));
