@@ -89,8 +89,10 @@ fn given(found: &Found, v: Option<&Json>, what: &str) -> Result<Vec<(&'static st
     let mut out = Vec::new();
     for (k, x) in o {
         let Some(p) = params.iter().find(|p| p.name == k) else {
-            let list: Vec<&str> = params.iter().map(|p| p.name).collect();
-            return Err(format!("'{what}.args.{k}': '{}' takes {}", found.form.name, if list.is_empty() { "no parameters".to_string() } else { list.join(", ") }));
+            // The library's own refusal, so that a name the form took before says what became
+            // of it (`formae::RENAMED`) here as in every tool that relays it.
+            let e = Error::UnknownParam { form: found.name(), param: k.clone(), takes: params.iter().map(|p| p.name).collect() };
+            return Err(format!("'{what}.args.{k}': {}", refusal(&e)));
         };
         let x = x.as_f64().filter(|x| x.is_finite()).ok_or_else(|| format!("'{what}.args.{k}' must be a number"))?;
         out.push((p.name, x));
@@ -614,6 +616,10 @@ fn get_tool(args: &Json) -> Result<Json, String> {
     if let Some(g) = spec.genus() {
         out.push(("genus", Json::from(g)));
     }
+    // The guide's proportion class its numbers make (a jug, a jar, a bowl), as an agent asks by it.
+    if let Some(c) = formae::proportion(&spec) {
+        out.push(("proportion", Json::from(c)));
+    }
     let count = spec.count(detail).map_err(|e| refusal(&e))?;
     out.push(("count", Json::obj([("points", Json::from(count.points)), ("parts", Json::from(count.parts))])));
     if let Ok(Some(e)) = spec.error(detail) {
@@ -685,6 +691,9 @@ fn short_answer(found: Found, given: &[(&'static str, f64)], detail: u32, view: 
     ];
     if let Some(a) = found.alias {
         out.push(("alias_of", Json::from(a.of)));
+    }
+    if let Some(c) = formae::proportion(&spec) {
+        out.push(("proportion", Json::from(c)));
     }
     if f.curved {
         out.push(("detail", Json::from(format!("{detail}: segments in a full turn, {}..{}", formae::DETAIL_MIN, formae::DETAIL_MAX))));

@@ -90,8 +90,30 @@ fn every_form_is_answered_under_its_ceiling() {
     assert!(e.contains("icosahedron"), "{e}");
     let e = get_tool(&j(r#"{"name": "torus", "args": {"tub": 1}}"#)).unwrap_err();
     assert!(e.contains("tube"), "{e}");
+    // A call written for the older `bowl` (the open shell) is refused with the library's own
+    // words: the new parameters, and the shell's new name.
+    for old in ["radius", "thickness"] {
+        let e = get_tool(&j(&format!(r#"{{"name": "bowl", "kind": "solid", "args": {{"{old}": 0.1}}}}"#))).unwrap_err();
+        assert!(e.contains("bowl_shell") && e.contains("height_ratio") && e.contains("unknown_param"), "{old}: {e}");
+    }
     let big = ok("formae_get", r#"{"name": "sphere", "detail": 4096, "full": true}"#);
     assert!(big.get("built").and_then(|b| b.get("not_built")).is_some(), "{big}");
+}
+
+/// A vessel's proportion class (the guide's words an agent asks by) is in both answers, as the
+/// library reads it from the numbers; a form with none has none.
+#[test]
+fn a_vessels_proportion_class_is_shown() {
+    let cases = [("jug", "", "medium"), ("jug", r#", "args": {"height_ratio": 2.5}"#, "slender"), ("pitcher", "", "medium"), ("jar", r#", "args": {"height_ratio": 0.7}"#, "wide"), ("ginger_jar", "", "medium"), ("bowl", "", "shallow"), ("bowl", r#", "args": {"height_ratio": 1.1}"#, "deep")];
+    for (w, args, want) in cases {
+        for full in [false, true] {
+            let a = ok("formae_get", &format!(r#"{{"name": "{w}", "kind": "solid"{args}, "full": {full}}}"#));
+            assert_eq!(a.get("proportion").and_then(Json::as_str), Some(want), "{w}{args} full {full}: {a}");
+        }
+    }
+    for w in ["dish", "mug", "sphere"] {
+        assert!(ok("formae_get", &format!(r#"{{"name": "{w}", "kind": "solid"}}"#)).get("proportion").is_none(), "{w}");
+    }
 }
 
 /// Measures as built and in closed form are the library's: a ball's volume.
