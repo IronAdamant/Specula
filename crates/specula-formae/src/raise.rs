@@ -295,7 +295,7 @@ pub(crate) struct Sampled {
     pub err: f64,
 }
 
-fn sample(rings: &[Vec<Seg>], detail: u32) -> Sampled {
+pub(crate) fn sample(rings: &[Vec<Seg>], detail: u32) -> Sampled {
     let (mut q, mut ranges, mut curved, mut piece) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let mut err = 0.0f64;
     for (ri, r) in rings.iter().enumerate() {
@@ -1280,7 +1280,7 @@ impl Make for Relief {
 
 // ---------------------------------------------------------------- the functions
 
-fn rings_of(figure: &Spec, operator: &'static str) -> Result<(Vec<Vec<Seg>>, Measures), Error> {
+pub(crate) fn rings_of(figure: &Spec, operator: &'static str) -> Result<(Vec<Vec<Seg>>, Measures), Error> {
     if figure.form.kind != Kind::Plane {
         return Err(Error::Constraint { form: figure.form.name, rule: "plane_figure_only", message: format!("{operator} takes a closed plane figure, and {} is a {}", figure.name(), figure.form.kind.name()), values: Vec::new() });
     }
@@ -1300,6 +1300,18 @@ fn length(operator: &'static str, name: &'static str, v: f64) -> Result<f64, Err
 
 fn polygon(rings: &[Vec<Seg>]) -> bool {
     rings.iter().flatten().all(|s| matches!(s, Seg::Line { .. }))
+}
+
+/// The detail a refusal for a figure under `floor` at `detail` names (`detail_that_holds`: the
+/// greatest at which the figure's own samples keep the floor), as the refusal finds it. For the
+/// tests: the figures that reach that refusal in the library are rare.
+#[cfg(test)]
+pub(crate) fn detail_that_holds(figure: &Spec, floor: f64, detail: u32) -> Option<u32> {
+    let (rings, plane) = rings_of(figure, "slab").ok()?;
+    let depth = Depth::Slab { t: 1.0 };
+    let (start, steps) = depth.profile();
+    let t = Terrace { rings, start, steps, plane, polygon: false, slab: true, depth, search: 0, past: true, floor, meter: Rc::new(Meter::new(PAST_WORK, None)), routes: Default::default() };
+    t.coarser_keeping_floor(detail)
 }
 
 fn terrace(figure: &Spec, operator: &'static str, rings: Vec<Vec<Seg>>, plane: Measures, depth: Depth) -> Solid {

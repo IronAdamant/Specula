@@ -76,6 +76,9 @@ pub(crate) const MAX_CANDIDATES: usize = 1 << 20;
 thread_local! {
     /// Why each raise past its events on this thread was not made (the tests read it).
     pub(crate) static WHY: std::cell::RefCell<Vec<Why>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// How many tries the last raise past its events on this thread refused before the one it was
+    /// built by, or refused (0: built at its own tolerances, the first try).
+    pub(crate) static TRIED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
 /// Two corners of a ring at a level nearer than this share a point, and two corners at an event
@@ -1152,7 +1155,7 @@ fn unit(d: Pt) -> Pt {
 /// sample, uncharged, made an 8 mm spiral at detail 2048 take 33 s), charged before it runs. It
 /// depends on the figure, the detail and the floor alone, never on the inset: it cannot make a
 /// raise come and go as its inset grows.
-fn simplified(sm: &Sampled, fl: f64, meter: &Meter) -> Result<Sampled, Why> {
+pub(crate) fn simplified(sm: &Sampled, fl: f64, meter: &Meter) -> Result<Sampled, Why> {
     let (mut q, mut ranges, mut curved, mut piece, mut err) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), sm.err);
     for r in &sm.ranges {
         // (Each sample with the index of the sample it came from, for its piece.)
@@ -1446,12 +1449,18 @@ impl Terrace {
         // and a hundredth of them (where a merge moved a node across a face beside it). Each try
         // is checked whole; the first that passes is the build (the same one every time).
         let mut why = Why::Work;
+        #[cfg(test)]
+        TRIED.with(|t| t.set(0));
         for (join_due, scale) in [false, true].into_iter().flat_map(|j| [1.0, 4.0, 16.0, 0.1, 0.01].map(|s| (j, s))) {
             let r = self.raise_past_at(sm, &flat, detail, scale, join_due);
             match r {
                 Ok(m) => return Ok(m),
                 Err(w) if w.final_at_any_tolerance() => return Err(w),
-                Err(w) => why = w,
+                Err(w) => {
+                    #[cfg(test)]
+                    TRIED.with(|t| t.set(t.get() + 1));
+                    why = w;
+                }
             }
         }
         // No plan passed. Where two sides of the figure, parallel and facing each other, meet along

@@ -1149,3 +1149,110 @@ fn a_fold_that_keeps_the_mesh_closed_is_found() {
     m.points[v][1] = -0.3;
     assert!(m.turned_in().is_some(), "a corner pushed through the bottom: no face found turned in");
 }
+
+/// **A round join's corners are welded as the join is made** (seeded fault F8 took the weld away
+/// and the ordinary cases at details 16 to 128 still built: what it does is keep a join's corners
+/// apart). The 30 cm heart pillowed and round-bevelled at 0.5 to 0.7% at detail 64, with no floor:
+/// with the weld no two of its points stand nearer than 10.2 µm (33 µm in most), without it 2.2 to
+/// 2.8 µm (the join's corners at the notch, a few apart). The test holds a fifth of the weld
+/// distance (`WELD` of the plan's diagonal: 40 µm here, so 8.1 µm), between the two.
+#[test]
+fn a_round_joins_corners_are_welded_at_the_hearts_notch() {
+    let (_, heart) = ordinary_figures(0.3).into_iter().find(|f| f.0 == "heart").unwrap();
+    let w = extent(&heart);
+    for x in [0.005, 0.006, 0.007] {
+        let t = (2.2 * x * w).max(0.1 * w);
+        for (what, s) in [("pillow", pillow(&heart, 0.05 * w, 0.05 * w, x * w).unwrap()), ("round bevel", bevelled(&heart, t, x * w, true, false).unwrap())] {
+            let s = s.with_search(0);
+            assert!(s.past_its_events(64).unwrap(), "{what} {x}: not past its events");
+            let m = s.build(64).unwrap_or_else(|e| panic!("{what} {x}: {e}"));
+            let (lo, hi) = m.bounds().unwrap();
+            let weld = crate::ultra::WELD * crate::maths::dist([lo[0], lo[2]], [hi[0], hi[2]]);
+            let least = least_distance(&m);
+            assert!(least >= 0.2 * weld, "{what} {x}: two points {least:e} apart, under a fifth of the weld distance {weld:e}");
+        }
+    }
+}
+
+/// **A corner born at a level keeps its point in a join's weld** (seeded fault F12 took that
+/// away and the heart's test at 256 still passed: a later try built it). The 30 cm heart at
+/// detail 128, pillowed at 6.8% under the modeller's floor and at 8.4% with none and under it,
+/// round-bevelled at 8.4%: with the corner kept three are built by the first try, at their own
+/// tolerances, and one by the second; without it each is refused three or four tries (a face
+/// beside the node does not close) and a later tolerance builds a different mesh (4% more points,
+/// its least gap up to a third smaller).
+/// How many tries each case of [`a_corner_born_at_a_level_is_kept_at_its_node`] is refused before
+/// it is built (measured 2026-11-28; without the corner kept: 3, 3, 4 and 3).
+const KEPT_AT: &[(&str, u32)] = &[("pillow 6.8% floored", 1), ("pillow 8.4%", 0), ("pillow 8.4% floored", 0), ("round bevel 8.4%", 0)];
+
+#[test]
+fn a_corner_born_at_a_level_is_kept_at_its_node() {
+    let (_, heart) = ordinary_figures(0.3).into_iter().find(|f| f.0 == "heart").unwrap();
+    let w = extent(&heart);
+    let mut got: Vec<(&str, u32)> = Vec::new();
+    let t = |x: f64| (2.2 * x * w).max(0.1 * w);
+    for (what, s, floor) in [
+        ("pillow 6.8% floored", pillow(&heart, 0.05 * w, 0.05 * w, 0.068 * w).unwrap(), 2.5e-5),
+        ("pillow 8.4%", pillow(&heart, 0.05 * w, 0.05 * w, 0.084 * w).unwrap(), 0.0),
+        ("pillow 8.4% floored", pillow(&heart, 0.05 * w, 0.05 * w, 0.084 * w).unwrap(), 2.5e-5),
+        ("round bevel 8.4%", bevelled(&heart, t(0.084), 0.084 * w, true, false).unwrap(), 0.0),
+    ] {
+        let s = if floor > 0.0 { s.with_floor(floor) } else { s }.with_search(0);
+        crate::ultra::TRIED.with(|c| c.set(u32::MAX));
+        s.build(128).unwrap_or_else(|e| panic!("{what}: {e}"));
+        got.push((what, crate::ultra::TRIED.with(std::cell::Cell::get)));
+    }
+    assert_eq!(got, KEPT_AT, "the tries each was refused before it was built");
+}
+
+/// The samples of `figure` at `detail` as points of a mesh with no faces (for their least gap).
+fn samples_at(figure: &Spec, detail: u32) -> Mesh {
+    let (rings, _) = crate::raise::rings_of(figure, "slab").unwrap();
+    let sm = crate::raise::sample(&rings, detail);
+    Mesh { points: sm.q.iter().map(|p| [p[0], 0.0, p[1]]).collect(), faces: Vec::new(), surfaces: Vec::new(), chord_error: 0.0 }
+}
+
+/// **The floor's simplification is charged before its work** (a seeded fault of 2026-11-28, F7,
+/// took its charge a pass away and no test saw it: the whole plan's charges hid it). A heart
+/// 2.5 mm wide at detail 4096 under a 25 µm floor loses most of its notch's and point's samples:
+/// the simplification alone does no more operations than it charged, and a budget under its first
+/// pass stops it before any.
+#[test]
+fn the_floors_simplification_is_charged_before_its_work() {
+    use crate::ultra::{ops, simplified, Meter};
+    let heart = given("heart", &[("width", 0.0025)]);
+    let (rings, _) = crate::raise::rings_of(&heart, "slab").unwrap();
+    let sm = crate::raise::sample(&rings, 4096);
+    ops::reset();
+    let on = ops::On::new();
+    let s = simplified(&sm, 2.5e-5, &Meter::new(u64::MAX, None)).unwrap();
+    drop(on);
+    let (done, charged, _) = ops::read();
+    assert!(s.q.len() < sm.q.len(), "nothing was simplified: {} samples", sm.q.len());
+    assert!(done > 0 && done <= charged, "{done} operations, {charged} steps charged");
+    ops::reset();
+    let on = ops::On::new();
+    let r = simplified(&sm, 2.5e-5, &Meter::new(10, None));
+    drop(on);
+    let (done, _, late) = ops::read();
+    assert!(r.is_err(), "a budget of 10 steps simplified {} samples", sm.q.len());
+    assert_eq!((done, late), (0, 0), "operations done before the refusal, and after it");
+}
+
+/// **The detail a refusal under the floor names keeps the floor** (seeded fault F9: the search
+/// named the first detail that does not, and no test saw it, since no figure of the tests reached
+/// that refusal with a detail to name). A heart 2.5 mm wide, whose samples bunch at its notch and
+/// point as the detail grows: at 4096 they stand nearer than 25 µm; the detail named is the
+/// greatest whose samples keep 25 µm apart (the next one's do not), and the heart pillowed under
+/// that floor is not refused for its samples there.
+#[test]
+fn the_detail_a_floor_refusal_names_keeps_the_floor() {
+    let floor = 2.5e-5;
+    let heart = given("heart", &[("width", 0.0025)]);
+    assert!(least_distance(&samples_at(&heart, 4096)) < floor, "the heart's samples keep the floor at 4096");
+    let k = crate::raise::detail_that_holds(&heart, floor, 4096).expect("a detail is named");
+    let (at, next) = (least_distance(&samples_at(&heart, k)), least_distance(&samples_at(&heart, k + 1)));
+    assert!(k < 4096 && at >= floor && next < floor, "named {k}: its samples {at:e} apart, the next detail's {next:e}");
+    let r = pillow(&heart, 1.25e-4, 1.25e-4, 2.5e-4).unwrap().with_floor(floor).with_search(0).build(k);
+    assert_ne!(rule(&r), "figure_under_floor", "at the detail named, {k}: {r:?}");
+}
