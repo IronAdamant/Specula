@@ -4,6 +4,7 @@
 //! writes it into the document again (between its two markers; nothing else is touched).
 
 use specula_effectus::catalogue::arg_line;
+use specula_effectus::table::DERIVED_BY_A_GAIN;
 use specula_effectus::{aliases, entries, Entry, Unit};
 
 const BEGIN: &str = "<!-- effectus-table: begin -->";
@@ -20,7 +21,14 @@ fn row(e: &Entry) -> String {
         .map(|a| if a.sets.is_empty() { format!("`{}`", a.name) } else { format!("`{}` ({})", a.name, a.sets.iter().map(|(k, v)| format!("{k} {v}")).collect::<Vec<_>>().join(", ")) })
         .collect();
     let own: Vec<String> = e.args.iter().filter(|a| a.unit != Unit::Colour).map(|a| format!("`{}`", arg_line(a))).collect();
-    let roles: Vec<String> = e.roles.iter().map(|r| format!("`{}` {}", r.name, r.default)).collect();
+    let roles: Vec<String> = e
+        .roles
+        .iter()
+        .map(|r| match DERIVED_BY_A_GAIN.iter().find(|d| (d.0, d.1) == (e.name, r.name)) {
+            Some(d) => format!("`{}` {} (also {} × {})", r.name, r.default, d.2, d.3),
+            None => format!("`{}` {}", r.name, r.default),
+        })
+        .collect();
     format!(
         "| {} | `{}`{} | {} | {} | {} | {} | {} |\n",
         e.family,

@@ -805,6 +805,61 @@ fn every_entry_passes_the_measured_check_at_every_corner() {
 "));
 }
 
+/// Black is black and white is white (the lead, 2026-11-28), on every emitter that takes a role,
+/// for every entry and alias: with one role given black or white (and each harsh colour), every
+/// emitter key that at the defaults is that role's colour exactly (the role drawn whole, as at a
+/// stop's θ of one) is the given colour bit for bit; and with every role given black, every key
+/// of every emitter is black but those a library constant takes part in (the white-hot first
+/// stop of a spark, its last stop), and the light is black. An offset added at compose time (the
+/// library's lift moved onto a caller's colours) fails the second: it drew the fire's tail lifted.
+#[test]
+fn a_callers_colour_is_drawn_bit_for_bit_black_and_white_included() {
+    let keys = |c: &crate::Composite| -> Vec<(String, Vec<String>)> { c.effect.emitters.iter().map(|m| (m.name.clone(), m.color.keys.iter().map(|k| crate::args::hex_of(k.1)).collect())).collect() };
+    let mut bad = Vec::new();
+    for w in words() {
+        let f = find(w).unwrap();
+        let d = Args::defaults(&f);
+        let dk = keys(&compose(&f, &d, None).unwrap());
+        for r in f.entry.roles {
+            for x in ["#000000", "#ffffff"].iter().chain(HARSH.iter()) {
+                let mut a = d.clone();
+                a.set(&f, r.name, &Json::from(*x)).unwrap();
+                let gk = keys(&compose(&f, &a, None).unwrap());
+                for ((name, dkeys), (_, gkeys)) in dk.iter().zip(&gk) {
+                    for (i, k) in dkeys.iter().enumerate() {
+                        if k.eq_ignore_ascii_case(r.default) && gkeys.get(i).is_none_or(|g| !g.eq_ignore_ascii_case(x)) {
+                            bad.push(format!("{w} {} {x}: {name}'s key {i} is {:?}", r.name, gkeys.get(i)));
+                        }
+                    }
+                }
+            }
+        }
+        let mut black = d.clone();
+        for r in f.entry.roles {
+            black.set(&f, r.name, &Json::from("#000000")).unwrap();
+        }
+        let c = compose(&f, &black, None).unwrap();
+        for (name, ks) in keys(&c) {
+            for (i, k) in ks.iter().enumerate() {
+                if k != "#000000" && !CONSTANT_STOPS.contains(&(f.entry.name, name.as_str())) {
+                    bad.push(format!("{w} all black: {name}'s key {i} is {k}"));
+                }
+            }
+        }
+        if let Some(l) = &c.effect.light {
+            if l.color != [0.0; 3] {
+                bad.push(format!("{w} all black: the light is {:?}", l.color));
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{} keys not as given:\n{}", bad.len(), bad.join("\n"));
+}
+
+/// `(entry, emitter)`: an emitter whose colour has a stop of the library's own that is no role
+/// (a spark's white-hot start and its last stop), or is a constant colour (an impact's grey
+/// chips and dust, a blood hit's white flash), so a caller's black does not reach all of it.
+const CONSTANT_STOPS: &[(&str, &str)] = &[("explosion", "sparks"), ("sparks", "sparks"), ("welding", "spatter"), ("impact", "chips"), ("impact", "dust"), ("blood_hit", "flash")];
+
 /// Every word an agent can name: the entries and their aliases.
 fn words() -> Vec<&'static str> {
     entries().iter().map(|e| e.name).chain(aliases().iter().map(|a| a.name)).collect()
@@ -1050,7 +1105,7 @@ fn a_colour_a_step_off_its_default_draws_a_step_off() {
                 let c = compose(&f, &a, None).unwrap();
                 let jump = colour_jump(&dc, &c);
                 let h = Cost::of(&c).flash_hz;
-                let steps = DERIVED_BY_A_GAIN.iter().find(|x| (x.0, x.1) == (f.entry.name, r.name)).map_or(1.0, |x| specula_core::dmath::ceil(x.2));
+                let steps = crate::table::DERIVED_BY_A_GAIN.iter().find(|x| (x.0, x.1) == (f.entry.name, r.name)).map_or(1.0, |x| specula_core::dmath::ceil(x.3));
                 if jump > steps + 1e-3 || (h - hz).abs() > 1e-3 || blamed(&c).is_some() {
                     bad.push(format!("{w} {} at {}: jump {jump:.0}, {h} Hz against {hz}", r.name, d.given_json()));
                 }
@@ -1059,12 +1114,6 @@ fn a_colour_a_step_off_its_default_draws_a_step_off() {
     }
     assert!(bad.is_empty(), "{} steps off draw more than a step off:\n{}", bad.len(), bad.join("\n"));
 }
-
-/// `(entry, role, gain)`: a colour an entry draws as its role's colour times a gain over 1, so
-/// that one step of the role is up to the gain's steps of that colour, rounded up (smoke's tail
-/// above the fire is its soot times 1.6; the explosion's haze its cloud times 1.25). Every other
-/// role draws at most one step off.
-const DERIVED_BY_A_GAIN: &[(&str, &str, f32)] = &[("fire", "soot", 1.6), ("explosion", "cloud", 1.25)];
 
 /// The review's own cases (review 2 of the look lane), each against the same numbers at the
 /// library's colours: a fire with a blue flame flashed 10 a second red and blamed the caller's

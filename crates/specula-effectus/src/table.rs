@@ -106,6 +106,12 @@ pub struct Role {
     pub default: &'static str,
 }
 
+/// A colour an entry draws as one of its roles times a gain over one, so that one step of a byte
+/// of the role is up to the gain's steps of that colour (rounded up): `(entry, role, what it
+/// colours, gain)`. Every other colour an entry draws from a role is the role's, a mix of roles or
+/// the role at a brightness under one, and moves at most one step for one.
+pub const DERIVED_BY_A_GAIN: &[(&str, &str, &str, f32)] = &[("fire", "soot", "the smoke's tail", 1.6), ("explosion", "cloud", "the smoke's haze", 1.25)];
+
 /// The parts an entry can make.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Parts {

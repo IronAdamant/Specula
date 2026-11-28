@@ -37,44 +37,71 @@ pub fn theta(c: Cooling, u: f32) -> f32 {
 /// the hottest (θ = 1) down; a stop whose colour is its own is the library's, any other the
 /// caller's (given in the call, by the project's palette, or a colour the entry derives from one).
 ///
-/// **A library colour is stored as it is drawn** (the lead, 2026-11-28): the library's curve is
-/// made once from its own stops, the cooling model and its two laws on what it draws
-/// ([`library_curve`]), and those keys are what is drawn. **At compose time no key is changed**:
-/// a key no caller's stop reaches is the library's key exactly, and a key a caller's stop reaches
-/// is the library's key moved by exactly what the cooling model moves it, the change of the
-/// stops' colour at its θ times θ^power (clamped to the byte's range). No law looks at a colour
-/// given. So the default given explicitly is the default, a colour one step of a byte off a
-/// default draws at most one step off it in every key, and giving one colour changes no key it
-/// does not reach. What a caller cannot do is take away the library's own lift where its curve
-/// has one: a black given where the library's tail glows draws that glow (the laws' share of the
-/// key), not black.
+/// **Black is black** (the lead, 2026-11-28). A curve is its stops' colour at each key's θ times
+/// the curve's own brightness at that key, and nothing else: no colour is added to a key at
+/// compose time, the library's or a caller's. The brightness is θ^power and, where the cooling
+/// laws lift the library's own keys (a cooling thing never brightens; radiance never falls below
+/// θ⁴ of the first key), a gain in linear light **made once from the library's own stops and
+/// stored with the curve** ([`Ramp`]): it is the curve's, as its `power` is, and acts the same on
+/// every colour, so the library's defaults are drawn exactly as the laws made them (the table's
+/// golden hash did not move), a key a caller's colours alone reach is the cooling model of those
+/// colours exactly (a black given is black, a white given is white where θ is 1), a default
+/// given explicitly is the default, and a colour one step of a byte off a default draws at most
+/// one step off it (the gains are at most a few, and θ^power is under one where they act). No
+/// law looks at a colour given. Giving one colour changes no key it does not reach: such a key is
+/// the library's, byte for byte.
 pub fn curve_of(stops: &[(f32, &str, &str)], c: Cooling, n: usize) -> Json {
     let n = n.clamp(2, 16);
     let own: Vec<(f32, &str)> = stops.iter().map(|(t, _, o)| (*t, *o)).collect();
-    let library = library_curve(&own, c, n);
+    let (library, ramp) = library_curve(&own, c, n);
     let given: Vec<bool> = stops.iter().map(|(_, s, o)| !s.eq_ignore_ascii_case(o)).collect();
     if !given.iter().any(|g| *g) {
         return library;
     }
     let cols: Vec<(f32, [f32; 3])> = stops.iter().map(|(t, s, _)| (*t, hex(s).unwrap_or([1.0; 3]))).collect();
-    let owns: Vec<(f32, [f32; 3])> = own.iter().map(|(t, s)| (*t, hex(s).unwrap_or([1.0; 3]))).collect();
     let lib: Vec<Json> = library.as_array().map(<[Json]>::to_vec).unwrap_or_default();
     Json::arr((0..n).map(|i| {
         let u = i as f32 / (n - 1) as f32;
         let t = theta(c, u);
         let (col, reached) = stops_at(&cols, &given, t);
-        let key = lib.get(i).cloned().unwrap_or(Json::Null);
-        let drawn = key.as_array().and_then(|k| k.get(1)).and_then(Json::as_str).and_then(hex);
-        match drawn {
-            Some(d) if reached => {
-                let (o, _) = stops_at(&owns, &given, t);
-                let b = dmath::pow(t.max(1e-4), c.power);
-                let moved = [0, 1, 2].map(|j| (d[j] + (col[j] - o[j]) * b).clamp(0.0, 1.0));
-                Json::arr([Json::from(dmath::round_f64(f64::from(u) * 1000.0) / 1000.0), Json::from(hex_of(moved).as_str())])
-            }
-            _ => key,
+        if !reached {
+            return lib.get(i).cloned().unwrap_or(Json::Null);
         }
+        let b = dmath::pow(t.max(1e-4), c.power);
+        let drawn = ramp.0[i].apply(col.map(|x| x * b));
+        Json::arr([Json::from(dmath::round_f64(f64::from(u) * 1000.0) / 1000.0), Json::from(hex_of(drawn).as_str())])
     }))
+}
+
+/// A curve's own brightness beyond θ^power, key by key: the gains in linear light the cooling
+/// laws gave the library's own keys, made once from the library's stops ([`library_curve`]) and
+/// applied the same to every colour. A gain of none is no change (the laws did not act there).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Ramp(pub Vec<Gain>);
+
+/// The two laws' gains at one key, in the order they act: `dim` (a cooling thing never
+/// brightens: at most one) then `lift` (radiance never below θ⁴ of the first key: the floor's
+/// luminance over the key's, at least one), each as the library's own arithmetic made it.
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub struct Gain {
+    pub dim: Option<f32>,
+    pub lift: Option<(f32, f32)>,
+}
+
+impl Gain {
+    /// A colour (sRGB) at this key's brightness: each gain in linear light, in order (the lift
+    /// held at white), then rounded to bytes. Black stays black.
+    pub fn apply(&self, srgb: [f32; 3]) -> [f32; 3] {
+        let mut col = srgb;
+        if let Some(k) = self.dim {
+            col = col.map(|x| srgb_of(lin(x) * k));
+        }
+        if let Some((floor, y)) = self.lift {
+            col = col.map(|x| srgb_of((lin(x) * floor / y).min(1.0)));
+        }
+        let col = col.map(|x| x.clamp(0.0, 1.0));
+        crate::args::hex(&hex_of(col)).unwrap_or(col)
+    }
 }
 
 /// The stops' colour at `t` (interpolated between the two stops either side) and whether a
@@ -100,10 +127,11 @@ pub fn curve(stops: &[(f32, &str)], c: Cooling, n: usize) -> Json {
     curve_of(&own, c, n)
 }
 
-/// The library's own curve from its own stops: the cooling model and two laws that act on what
-/// the library draws and nowhere else. **A cooling thing never brightens:** a key brighter (in
-/// luminance) than the key before it is dimmed to that key's luminance, keeping its hue.
-fn library_curve(stops: &[(f32, &str)], c: Cooling, n: usize) -> Json {
+/// The library's own curve from its own stops, and the curve's [`Ramp`]: the cooling model and
+/// two laws, which are worked out here on the library's own colours only and kept as the gains
+/// they came to. **A cooling thing never brightens:** a key brighter (in luminance) than the key
+/// before it is dimmed to that key's luminance, keeping its hue.
+pub fn library_curve(stops: &[(f32, &str)], c: Cooling, n: usize) -> (Json, Ramp) {
     let n = n.clamp(2, 16);
     let stops: Vec<(f32, [f32; 3])> = stops.iter().map(|(t, s)| (*t, hex(s).unwrap_or([1.0; 3]))).collect();
     let at = |t: f32| -> [f32; 3] {
@@ -123,11 +151,13 @@ fn library_curve(stops: &[(f32, &str)], c: Cooling, n: usize) -> Json {
     let mut prev = f32::INFINITY;
     let mut first = 0.0f32;
     let mut last_col = [1.0f32; 3];
-    Json::arr((0..n).map(|i| {
+    let mut ramp = Vec::with_capacity(n);
+    let keys = Json::arr((0..n).map(|i| {
         let u = i as f32 / (n - 1) as f32;
         let t = theta(c, u);
         let b = dmath::pow(t.max(1e-4), c.power);
         let mut col = at(t).map(|x| x * b);
+        let mut gain = Gain::default();
         let y = luminance(col);
         if i == 0 {
             first = y;
@@ -136,23 +166,31 @@ fn library_curve(stops: &[(f32, &str)], c: Cooling, n: usize) -> Json {
             // Dimmed in linear light to the last key's luminance (hue and saturation kept).
             let k = prev / y;
             col = col.map(|x| srgb_of(lin(x) * k));
+            gain.dim = Some(k);
         }
         // **Nor does it go dark at once:** radiance falls as T⁴, so a key is never dimmer than the
         // first key times θ⁴ at its age (θ^power scales sRGB, so with the stops' own darkening the
         // model alone falls faster: it does on the fire's bed and tongues, and this lifts them).
-        // A black key takes the last key's hue at that brightness.
+        // A black key takes the last key's hue at that brightness (no library stop is black, so
+        // the library's own curves never come to it; it is no gain, and a caller's colour reaching
+        // such a key is drawn at θ^power alone).
         let floor = (first * t * t * t * t).min(prev);
         let y = luminance(col);
         if y < floor && floor > 0.0 {
             let base = if y > 1e-5 { col } else { last_col };
             let yb = luminance(base).max(1e-6);
             col = base.map(|x| srgb_of((lin(x) * floor / yb).min(1.0)));
+            if y > 1e-5 {
+                gain.lift = Some((floor, yb));
+            }
         }
         let col = crate::args::hex(&hex_of(col)).unwrap_or(col);
         prev = prev.min(luminance(col));
         last_col = col;
+        ramp.push(gain);
         Json::arr([Json::from(dmath::round_f64(f64::from(u) * 1000.0) / 1000.0), Json::from(hex_of(col).as_str())])
-    }))
+    }));
+    (keys, Ramp(ramp))
 }
 
 /// Relative luminance of an sRGB colour (linear light, Rec. 709 weights).
@@ -340,6 +378,82 @@ mod tests {
         }
         // The rule's own figures: pure red is red, and so is a dim deep red (weighed in part).
         assert!(saturated_red([1.0, 0.0, 0.0], 1.0) && saturated_red([0.1, 0.0, 0.0], 1.0) && !saturated_red([1.0, 0.6, 0.2], 1.0));
+    }
+
+    /// The keys of a curve as bytes.
+    fn bytes(j: &Json) -> Vec<String> {
+        j.as_array().unwrap().iter().map(|k| k.as_array().unwrap()[1].as_str().unwrap().to_owned()).collect()
+    }
+
+    /// The fire's tongues: the cooling laws lift four of their seven keys (by up to a gain of 2.2
+    /// in linear light), so they are where a colour added at compose time would show.
+    const TONGUES: Cooling = Cooling { k: 2.4, ambient: 0.12, power: 1.4 };
+    const OWN: [&str; 4] = ["#ffe6b0", "#ff902a", "#a05b08", "#61401a"];
+    const AT: [f32; 4] = [1.0, 0.75, 0.5, 0.25];
+
+    fn given(colours: [&str; 4]) -> Json {
+        let stops: Vec<(f32, &str, &str)> = (0..4).map(|i| (AT[i], colours[i], OWN[i])).collect();
+        curve_of(&stops, TONGUES, 7)
+    }
+
+    /// Black is black (the lead, 2026-11-28): a caller's black is drawn black at every key it
+    /// reaches, where the library's own keys there are lifted; a white given for the first stop is
+    /// white at θ = 1; nothing is added to a key at compose time.
+    #[test]
+    fn a_callers_black_is_black_and_its_white_white() {
+        let own: Vec<(f32, &str)> = (0..4).map(|i| (AT[i], OWN[i])).collect();
+        let (lib, ramp) = library_curve(&own, TONGUES, 7);
+        assert!(ramp.0.iter().filter(|g| g.lift.is_some()).count() >= 3, "the tongues' keys are lifted by the laws: {ramp:?}");
+        assert!(bytes(&given(["#000000"; 4])).iter().all(|k| k == "#000000"), "all black: {:?}", bytes(&given(["#000000"; 4])));
+        // The tail alone black: every key only the tail's stops reach is black.
+        let tail = given([OWN[0], OWN[1], "#000000", "#000000"]);
+        let (b, l) = (bytes(&tail), bytes(&lib));
+        for i in 0..7 {
+            let t = theta(TONGUES, i as f32 / 6.0);
+            if t <= 0.5 {
+                assert_eq!(b[i], "#000000", "key {i} (θ {t}) is the black's alone: {b:?}");
+            }
+            if t >= 0.75 {
+                assert_eq!(b[i], l[i], "key {i} (θ {t}) is no given stop's: {b:?}");
+            }
+        }
+        assert_eq!(bytes(&given(["#ffffff", OWN[1], OWN[2], OWN[3]]))[0], "#ffffff");
+        // The library's defaults are what the laws made: the default given is the default.
+        assert_eq!(given(OWN), lib);
+    }
+
+    /// The ramp is the library's lift, stored: applied to the library's own stops it gives the
+    /// library's own keys byte for byte; a colour one step of a byte off a stop moves no key by
+    /// more than one step.
+    #[test]
+    fn the_ramp_is_the_librarys_own_lift_and_one_step_is_one_step() {
+        let own: Vec<(f32, &str)> = (0..4).map(|i| (AT[i], OWN[i])).collect();
+        let (lib, ramp) = library_curve(&own, TONGUES, 7);
+        let cols: Vec<(f32, [f32; 3])> = own.iter().map(|(t, s)| (*t, hex(s).unwrap())).collect();
+        let yes = [true; 4];
+        for (i, key) in bytes(&lib).iter().enumerate() {
+            let t = theta(TONGUES, i as f32 / 6.0);
+            let (c, _) = stops_at(&cols, &yes, t);
+            let b = dmath::pow(t.max(1e-4), TONGUES.power);
+            assert_eq!(&hex_of(ramp.0[i].apply(c.map(|x| x * b))), key, "key {i}");
+        }
+        let l = bytes(&lib).iter().map(|k| hex(k).unwrap()).collect::<Vec<_>>();
+        for s in 0..4 {
+            for ch in 0..3 {
+                for d in [-1.0f32, 1.0] {
+                    let mut c = hex(OWN[s]).unwrap();
+                    c[ch] = (c[ch] + d / 255.0).clamp(0.0, 1.0);
+                    let off = hex_of(c);
+                    let mut colours = OWN;
+                    colours[s] = off.as_str();
+                    for (i, k) in bytes(&given(colours)).iter().enumerate() {
+                        let k = hex(k).unwrap();
+                        let most = (0..3).map(|j| (k[j] - l[i][j]).abs() * 255.0).fold(0.0f32, f32::max);
+                        assert!(most <= 1.0 + 1e-3, "stop {s} channel {ch} {d}: key {i} moves {most} steps");
+                    }
+                }
+            }
+        }
     }
 
     #[test]

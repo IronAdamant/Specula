@@ -312,16 +312,21 @@ above, this one is what is built:
   own spawn or set, measured on its own thread) refuses it. Any other flash would be the
   library's fault: a test over the drawn sets (150 a word, and 2,000 by hand) fails on one, and
   on a note that blames a colour whose reset does not cure it.
-- **A library colour is stored as it is drawn, and at compose time no key is changed**
-  (`heat::curve_of`; the lead, 2026-11-28). The library's curve is made once from its own stops:
-  the cooling model and its two laws (never brighter than the key before, never darker than θ⁴
-  of the first). A key no given stop reaches is that key exactly. A key a given stop reaches is
-  that key moved by exactly what the cooling model moves it: the change of the stops' colour at
-  its θ, times θ^power. No law looks at a colour given. So the default given explicitly is the
-  default, and a colour a step of a byte off a default draws at most a step off it in every key
-  (the laws' lift once made that a jump of up to 36 steps on the fire's tongues). What a caller
-  cannot take away is the library's own lift where its curve has one: a black given where the
-  fire's tail glows by the θ⁴ law draws that glow, not black.
+- **Black is black: no colour is added to a key at compose time** (`heat::curve_of`; the lead,
+  2026-11-28). A curve is its stops' colour at each key's θ times the curve's own brightness
+  there, and nothing else. That brightness is θ^power and, where the two cooling laws act on the
+  library's own keys (never brighter than the key before, never darker than θ⁴ of the first),
+  a gain in linear light worked out from the library's own stops alone and kept with the curve
+  (`heat::Ramp`): it belongs to the curve as its `power` does and acts the same on every colour.
+  So the library's defaults are drawn exactly as the laws made them (the table's golden hash did
+  not move), a key a caller's colours alone reach is the cooling model of those colours (a black
+  given is black at every key it reaches, a white given for the first stop is white at θ = 1),
+  the default given explicitly is the default, and a colour a step of a byte off a default draws
+  at most a step off it in every key (an offset added at compose time did that before, and drew
+  a caller's black as the library's lifted glow). A key no given stop reaches is the library's,
+  byte for byte. A role the entry also draws times a gain over one is said in the table below
+  (fire's `soot` is the smoke's tail × 1.6, the explosion's `cloud` its haze × 1.25): one step
+  of such a role is up to two steps of that colour.
 - `cost` answers the fill at `vfx_check`'s own view (8 m) and at a view that frames the effect
   whole (two and a half times its reach): at its defaults and as every alias each entry passes
   `vfx_check` at 8 m, and at every corner its framed fill is within one screen. A 30 m blast seen
@@ -332,10 +337,10 @@ above, this one is what is built:
 <!-- effectus-table: begin -->
 | Family | Entry (aliases) | Kind | Its own args (unit default (range)) | Colour roles | Parts | Behaviour |
 |---|---|---|---|---|---|---|
-| fire | `fire` (`torch` (radius 0.08, height 1.2, carried 1), `campfire` (radius 0.35, smoke 0.3, embers 0.3), `bonfire` (radius 1.6, smoke 0.4, embers 0.6), `brazier`) | loop | `radius m 0.16 (0.03..5)`, `height ratio 1 (0.3..3)`, `smoke ratio 0 (0..1)`, `embers ratio 0 (0..1)`, `flicker ratio 0.22 (0..0.6)`, `carried bool false`, `spread bool false` | `core` #ffe6b0, `flame` #ff902a, `ember` #a05b08, `soot` #2e2a28 | P L S B | ignite (`spread`) |
+| fire | `fire` (`torch` (radius 0.08, height 1.2, carried 1), `campfire` (radius 0.35, smoke 0.3, embers 0.3), `bonfire` (radius 1.6, smoke 0.4, embers 0.6), `brazier`) | loop | `radius m 0.16 (0.03..5)`, `height ratio 1 (0.3..3)`, `smoke ratio 0 (0..1)`, `embers ratio 0 (0..1)`, `flicker ratio 0.22 (0..0.6)`, `carried bool false`, `spread bool false` | `core` #ffe6b0, `flame` #ff902a, `ember` #a05b08, `soot` #2e2a28 (also the smoke's tail × 1.6) | P L S B | ignite (`spread`) |
 | smoke | `smoke` | loop | `rate /s 7 (0.5..40)`, `darkness ratio 0.5 (0..1)`, `rise m/s 0.4 (0..3)`, `spread m 1.5 (0.2..10)`, `night ratio 0 (0..1)` | `body` #5a5e64, `tail` #4a4e56 | P | none |
 | smoke | `steam` | loop | `rate /s 10 (1..40)`, `rise m/s 1.4 (0.2..5)`, `radius m 0.1 (0.02..2)` | `vapour` #f4f6f8 | P | none |
-| explosion | `explosion` (`blast`, `boom`, `grenade` (radius 1.2, debris 16)) | oneshot | `radius m 2 (0.2..30)`, `smoke ratio 0.6 (0..1)`, `debris count 24 (0..200)`, `fireball ratio 1 (0..1)`, `shockwave bool true`, `scorch bool true`, `scorch_s s 30 (1..3600)`, `blast bool false` | `core` #fff4d8, `flame` #ffb347, `ember` #e2801c, `char` #5a2a18, `cloud` #4a4542, `soot` #221c1a, `rubble` #3e3632, `dust` #8a8072 | P L D S B | blast (`blast`) |
+| explosion | `explosion` (`blast`, `boom`, `grenade` (radius 1.2, debris 16)) | oneshot | `radius m 2 (0.2..30)`, `smoke ratio 0.6 (0..1)`, `debris count 24 (0..200)`, `fireball ratio 1 (0..1)`, `shockwave bool true`, `scorch bool true`, `scorch_s s 30 (1..3600)`, `blast bool false` | `core` #fff4d8, `flame` #ffb347, `ember` #e2801c, `char` #5a2a18, `cloud` #4a4542 (also the smoke's haze × 1.25), `soot` #221c1a, `rubble` #3e3632, `dust` #8a8072 | P L D S B | blast (`blast`) |
 | sparks | `sparks` | loop | `rate /s 90 (1..400)`, `speed m/s 3.75 (0.5..12)` | `hot` #fff0b0, `cool` #ff902a | P | none |
 | sparks | `welding` | loop | `rate /s 45 (1..200)`, `speed m/s 2.2 (0.5..8)`, `brightness ratio 1 (0.2..2)` | `arc` #dce8ff, `hot` #fff0b0, `cool` #ff902a | P L | none |
 | fire | `embers` | loop | `rate /s 8 (0.5..60)`, `rise m/s 0.7 (0..4)` | `core` #ffd27a, `flame` #ff921f, `ember` #c26f0c | P | none |
@@ -370,7 +375,7 @@ reference stages and said as such.
 **What follows a physical law, and what is the engine's own estimate.** Laws: flame length as
 size^0.8 (Heskestad), speeds and times as its square root and `size` as Froude scaling (lengths
 by `size`, times by its square root); colour from temperature by Newton's cooling through the role
-colours, brightness as θ^power and, on what the library draws, never below θ⁴ of the first key (radiance as T⁴; made once on the library's own colours, a colour given moving a key from there); sparks,
+colours, brightness as θ^power and, on what the library draws, never below θ⁴ of the first key (radiance as T⁴; worked out on the library's own colours and kept as the curve's brightness, the same for a colour given); sparks,
 drops, debris and grit ballistic under gravity and drag (evaluated exactly by Scintilla);
 blood's spray as a sheet that breaks into drops (Rayleigh-Plateau) and its stain waiting for the
 drops' ballistic landing time from 1 m. The engine's own estimates, labelled where they are made:
