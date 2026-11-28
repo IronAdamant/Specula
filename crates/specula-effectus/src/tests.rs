@@ -1050,7 +1050,7 @@ fn a_colour_a_step_off_its_default_draws_a_step_off() {
                 let c = compose(&f, &a, None).unwrap();
                 let jump = colour_jump(&dc, &c);
                 let h = Cost::of(&c).flash_hz;
-                let steps = DERIVED_BY_A_GAIN.iter().find(|x| (x.0, x.1) == (f.entry.name, r.name)).map_or(1.0, |x| x.2.ceil());
+                let steps = DERIVED_BY_A_GAIN.iter().find(|x| (x.0, x.1) == (f.entry.name, r.name)).map_or(1.0, |x| specula_core::dmath::ceil(x.2));
                 if jump > steps + 1e-3 || (h - hz).abs() > 1e-3 || blamed(&c).is_some() {
                     bad.push(format!("{w} {} at {}: jump {jump:.0}, {h} Hz against {hz}", r.name, d.given_json()));
                 }
@@ -1244,8 +1244,11 @@ fn seams_of(s: &[f64]) -> Vec<usize> {
 /// How far, in log scale, a step may differ from both its neighbours (a factor of e^0.3, 1.35).
 const SEAM: f64 = 0.3;
 
+/// One measure of a strip: its name and how it is read.
+type Field = (&'static str, fn(&Measure) -> f64);
+
 /// The measures of one strip, by name.
-fn fields() -> [(&'static str, fn(&Measure) -> f64); 5] {
+fn fields() -> [Field; 5] {
     [("peak", |m| m.peak), ("fill", |m| m.fill), ("light", |m| m.light), ("range", |m| m.range), ("decal", |m| m.decal)]
 }
 
@@ -1430,6 +1433,9 @@ fn the_measured_checks_estimate_holds_over_every_corner() {
     let _ = estimate_holds_over_the_library(1);
 }
 
+/// Each particle an emitter draws: its position's bits and its id.
+type Placed = Vec<([u32; 3], u32)>;
+
 
 /// Particles are seeded by their emitter's own name, not its place (review 2 of the look lane,
 /// minor): at a fire's radius 0.41 m (the sheets have come in before the embers and the smoke)
@@ -1447,7 +1453,7 @@ fn an_emitter_that_comes_or_goes_reshuffles_no_other() {
         let names: Vec<String> = c.effect.emitters.iter().map(|m| m.name.clone()).collect();
         assert!(names.len() >= 3, "{names:?}");
         // Each emitter's particles at 2 s, by name (its material is its index in the plans).
-        let drawn = |e: &specula_scintilla::Effect| -> Vec<(String, Vec<([u32; 3], u32)>)> {
+        let drawn = |e: &specula_scintilla::Effect| -> Vec<(String, Placed)> {
             let inst = Instance { effect: e, params: Params::default(), seed: 7, start: 0.0, placement: Placement::at([0.0; 3]), track: None, ground: None, target: None, wind: eval::Wind::NONE };
             let plans: Vec<EmitterPlan> = (0..e.emitters.len()).map(|k| EmitterPlan { material: k as u16, ..EmitterPlan::default() }).collect();
             let (mut out, mut st) = (Vec::new(), EvalStats::default());
