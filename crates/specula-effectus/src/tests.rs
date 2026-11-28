@@ -1355,7 +1355,7 @@ fn a_librarys_own_red_that_flashes_is_greyed() {
 /// under the work the check then does (all of it, no stop at a failing frame), and within
 /// `pictura::ESTIMATE_FACTOR` of it where the work is a tenth of the ceiling or more
 /// (`ESTIMATE_FACTOR_SMALL` below). Prints estimate over work: least, median, greatest.
-fn estimate_holds_over_the_library(step: usize) {
+fn estimate_holds_over_the_library(step: usize) -> String {
     use specula_scintilla::pictura::{self, Options};
     let all = Options { stop_at_failure: false, max_work: u64::MAX, ..Options::default() };
     let mut sets: Vec<(String, crate::Composite)> = Vec::new();
@@ -1367,6 +1367,19 @@ fn estimate_holds_over_the_library(step: usize) {
         for a in corners(e).into_iter().step_by(step) {
             sets.push((format!("{} {}", e.name, a.given_json()), compose(&found(e), &a, None).unwrap()));
         }
+    }
+    // The corner the sweep of 2026-11-28 found under its work (smoke at rate 40, spread 10, size
+    // 10, rise 0, darkness 0, intensity 0, emitting for 0.1 s: 12.88 M estimated for 13.83 M of
+    // work, its few puffs each larger than the view, which shows their fuller middles), with its
+    // plane and its night at both ends, whatever `step` leaves out.
+    let f = find("smoke").unwrap();
+    for (plane, night) in [(false, 0.0), (true, 0.0), (false, 1.0), (true, 1.0)] {
+        let mut a = Args::defaults(&f);
+        for (k, v) in [("rate", 40.0), ("spread", 10.0), ("size", 10.0), ("rise", 0.0), ("darkness", 0.0), ("intensity", 0.0), ("duration", 0.1), ("night", night)] {
+            a.set(&f, k, &Json::from(v)).unwrap();
+        }
+        a.set(&f, "plane", &Json::from(plane)).unwrap();
+        sets.push((format!("smoke {} (the corner once under its work)", a.given_json()), compose(&f, &a, None).unwrap()));
     }
     let mut ratios: Vec<(f64, u64, String)> = Vec::new();
     for (name, c) in &sets {
@@ -1383,20 +1396,38 @@ fn estimate_holds_over_the_library(step: usize) {
     let (least, median, most) = (&ratios[0], &ratios[ratios.len() / 2], &ratios[ratios.len() - 1]);
     let big = ratios.iter().filter(|r| r.1 >= pictura::MAX_WORK / 10).map(|r| r.0).fold(0.0, f64::max);
     // What the figures are (said only when it fails: a test prints nothing, `print_guard`).
-    let said = || format!("estimate over work, {} sets: least {:.2} ({}), median {:.2}, greatest {:.2} ({}, work {}); {big:.2} where the work is a tenth of the ceiling or more", ratios.len(), least.0, least.2, median.0, most.0, most.2, most.1);
+    let large: Vec<&(f64, u64, String)> = ratios.iter().filter(|r| r.1 >= pictura::MAX_WORK / 10).collect();
+    let said = || {
+        let l = |i: usize| large.get(i).map_or_else(|| "none".to_owned(), |r| format!("{:.2} ({})", r.0, r.2));
+        format!(
+            "estimate over work, {} sets: least {:.2} ({}), median {:.2}, greatest {:.2} ({}, work {}); where the work is a tenth of the ceiling or more ({} sets): least {}, median {}, greatest {}",
+            ratios.len(),
+            least.0,
+            least.2,
+            median.0,
+            most.0,
+            most.2,
+            most.1,
+            large.len(),
+            l(0),
+            l(large.len() / 2),
+            l(large.len().saturating_sub(1))
+        )
+    };
     assert!(big <= pictura::ESTIMATE_FACTOR, "{}", said());
     assert!(most.0 <= pictura::ESTIMATE_FACTOR_SMALL, "{}", said());
+    said()
 }
 
 #[test]
 fn the_measured_checks_estimate_holds_over_the_library() {
-    estimate_holds_over_the_library(37);
+    let _ = estimate_holds_over_the_library(37);
 }
 
 #[test]
 #[ignore = "minutes: every corner of every entry measured whole"]
 fn the_measured_checks_estimate_holds_over_every_corner() {
-    estimate_holds_over_the_library(1);
+    let _ = estimate_holds_over_the_library(1);
 }
 
 

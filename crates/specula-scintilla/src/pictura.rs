@@ -94,8 +94,18 @@ pub const MAX_WORK: u64 = 55_000_000;
 /// the work is a tenth of the ceiling or more (where an estimate refuses), and within
 /// [`ESTIMATE_FACTOR_SMALL`] below that (a small effect's reach, worst-case speeds and noise
 /// included, is drawn much smaller than the box the estimate watches).
-pub const ESTIMATE_FACTOR: f64 = 5.0;
-pub const ESTIMATE_FACTOR_SMALL: f64 = 16.0;
+///
+/// Raised from 5 and 16 on 2026-11-28, when the estimate was made never to be under the work: a
+/// quad larger than the view is charged the share of its texture the view can show, of the whole
+/// quad, where it was charged the texture's mean share of the view alone (a smoke corner was
+/// estimated at 12.88 M for 13.83 M of work). Measured over every corner of the effects library
+/// (1,915 sets) after: estimate over work at least 1.22; where the work is a tenth of the ceiling
+/// or more (687 sets) 1.31 least, 2.16 median, 7.24 greatest (a fire of radius 5 and size 10 laid
+/// flat: a flat quad's visible part is not known, so it is charged its frame's whole share of its
+/// whole quad, up to its box in the view);
+/// 19.01 greatest below that (motes laid flat at size 10).
+pub const ESTIMATE_FACTOR: f64 = 8.0;
+pub const ESTIMATE_FACTOR_SMALL: f64 = 20.0;
 /// The near plane (metres): nearer points are not drawn, as on the GPU.
 const NEAR: f32 = 0.05;
 
@@ -399,8 +409,10 @@ impl Canvas {
     }
 
     /// The texels a particle's quad can touch (a box round it, as [`Canvas::draw`] bounds its
-    /// rows) and how many it can write (`None`: off the view or behind the eye).
-    fn extent(&self, q: &Particle) -> Option<([u32; 4], f64)> {
+    /// rows), how many it can write in the view, and how many its whole quad covers, in the view
+    /// or out of it, and for a quad unstretched (a square turned any way) the nearest and farthest
+    /// its visible part reaches from its centre, in half sides (`None`: off the view or behind the eye).
+    fn extent(&self, q: &Particle) -> Option<Extent> {
         let area = |r: [u32; 4]| f64::from((r[2] - r[0]) * (r[3] - r[1]));
         if q.facing != [0.0; 3] {
             let n = q.facing;
@@ -424,7 +436,9 @@ impl Canvas {
                 }
             }
             let r = self.texels(lo, hi)?;
-            return Some((r, area(r)));
+            let t = self.texel as f32;
+            let whole = f64::from(((hi[0] - lo[0]) / t + 1.0).max(0.0) * ((hi[1] - lo[1]) / t + 1.0).max(0.0));
+            return Some((r, area(r), whole.max(area(r)), None));
         }
         let (c, d) = self.project(q.position)?;
         let size = (q.size * self.focal / d).max(self.min_px);
@@ -438,7 +452,19 @@ impl Canvas {
         let h = 0.5 * (len + size);
         let r = self.texels([c[0] - h, c[1] - h], [c[0] + h, c[1] + h])?;
         let t = self.texel as f32;
-        Some((r, area(r).min(f64::from((len / t + 1.5) * (size / t + 1.5)))))
+        let whole = f64::from((len / t + 1.5) * (size / t + 1.5));
+        // Unstretched, the quad is its texture turned and scaled: what of it is in the view lies
+        // between the nearest and the farthest point of the visible box from its centre.
+        let reach = (sl <= 1e-3).then(|| {
+            let b = [r[0] as f32 * t, r[1] as f32 * t, r[2] as f32 * t, r[3] as f32 * t];
+            let dx = (b[0] - c[0]).max(c[0] - b[2]).max(0.0);
+            let dy = (b[1] - c[1]).max(c[1] - b[3]).max(0.0);
+            let fx = (c[0] - b[0]).abs().max((b[2] - c[0]).abs());
+            let fy = (c[1] - b[1]).abs().max((b[3] - c[1]).abs());
+            let half = (0.5 * size).max(1e-3);
+            [(dx * dx + dy * dy).sqrt() / half, (fx * fx + fy * fy).sqrt() / half]
+        });
+        Some((r, area(r).min(whole), whole, reach))
     }
 
     /// Draws one particle (`look` its emitter's), as `particle.vert` and `particle.frag` do.
@@ -719,6 +745,57 @@ pub fn estimate(effect: &Effect, params: &Params, opts: &Options) -> u64 {
 /// One emitter's particles in one sampled frame ([`sample_extent`]): their texels' box and how
 /// many texels they can write (`None`: none drawn).
 type Sampled = Option<([f32; 4], f64)>;
+/// What [`Canvas::extent`] says of one particle: its texels' box in the view, the texels it can
+/// write there, the texels its whole quad covers, and (unstretched) how far from its centre its
+/// visible part reaches, in half sides.
+type Extent = ([u32; 4], f64, f64, Option<[f32; 2]>);
+
+/// Rings of a frame's texels by their distance from its centre, out to a corner (√2 half sides).
+const RINGS: usize = 32;
+
+/// One flipbook frame's alphas, sorted: all of them, and ring by ring of distance from the
+/// frame's centre.
+struct FrameAlphas {
+    all: Vec<f32>,
+    rings: Vec<Vec<f32>>,
+}
+
+impl FrameAlphas {
+    /// Frame `f` of `t` in a grid of `frames`, its texels sampled to about 4,096.
+    fn of(t: &Tex, f: usize, frames: [u32; 2]) -> Self {
+        let c = t.cell(f as u16, frames);
+        let (cw, ch) = (c.cw.max(1), c.ch.max(1));
+        let n = cw * ch;
+        let (mut all, mut rings) = (Vec::new(), vec![Vec::new(); RINGS]);
+        for i in (0..n).step_by((n / 4096).max(1)) {
+            let (x, y) = (i % cw, i / cw);
+            let a = t.rgba.get((c.oy + y) * t.w + c.ox + x).map_or(0.0, |p| p[3]);
+            let (u, v) = ((x as f32 + 0.5) / cw as f32 * 2.0 - 1.0, (y as f32 + 0.5) / ch as f32 * 2.0 - 1.0);
+            let ring = ((u * u + v * v).sqrt() / std::f32::consts::SQRT_2 * RINGS as f32) as usize;
+            all.push(a);
+            rings[ring.min(RINGS - 1)].push(a);
+        }
+        all.sort_by(f32::total_cmp);
+        rings.iter_mut().for_each(|r| r.sort_by(f32::total_cmp));
+        FrameAlphas { all, rings }
+    }
+
+    /// The share of the frame's texels whose alpha is at least `need`: of all of them, or (with
+    /// `reach`, half sides from the centre) of those in the rings that reach overlaps, counted
+    /// whole (never fewer than the part of the frame the view shows).
+    fn share(&self, need: f32, reach: Option<[f32; 2]>) -> f64 {
+        let over = |v: &Vec<f32>| v.len() - v.partition_point(|&a| a < need);
+        let total = self.all.len().max(1) as f64;
+        match reach {
+            None => over(&self.all) as f64 / total,
+            Some([near, far]) => {
+                let ring = |r: f32| ((r / std::f32::consts::SQRT_2 * RINGS as f32).max(0.0) as usize).min(RINGS);
+                let (a, b) = (ring(near), (ring(far) + 1).min(RINGS));
+                self.rings[a.min(b)..b].iter().map(over).sum::<usize>() as f64 / total
+            }
+        }
+    }
+}
 /// One emitter at one view: the texels one particle writes on the mean, its screen box in texels,
 /// how far its particles move and grow between two samples, and where one born since can be.
 type Bound = (f64, [f32; 4], [f32; 2], [f32; 4]);
@@ -759,16 +836,15 @@ pub fn estimate_parts(effect: &Effect, params: &Params, opts: &Options) -> [f64;
     total[0] = analytic_eval;
     let sample = analytic_eval <= opts.max_work as f64;
     let canvas = Canvas::new(texel, &[], opts.widen);
-    // Each emitter's built-in texture's alphas, sorted (an asset's: not known, all written).
-    let alphas: Vec<Option<Vec<f32>>> = effect
+    // Each emitter's built-in texture's alphas, frame by frame of its flipbook and ring by ring
+    // (an asset's: not known, all written).
+    let alphas: Vec<Option<Vec<FrameAlphas>>> = effect
         .emitters
         .iter()
         .map(|e| match &e.texture {
             TextureRef::Builtin(n) => builtin_tex(n).map(|t| {
-                let step = (t.rgba.len() / 4096).max(1);
-                let mut v: Vec<f32> = t.rgba.iter().step_by(step).map(|p| p[3]).collect();
-                v.sort_by(f32::total_cmp);
-                v
+                let frames = e.flipbook.map_or(t.grid, |fb| [fb.cols, fb.rows]);
+                (0..(frames[0].max(1) * frames[1].max(1)) as usize).map(|f| FrameAlphas::of(t, f, frames)).collect()
             }),
             TextureRef::Asset(_) => None,
         })
@@ -962,7 +1038,7 @@ fn frame_eval_bound(effect: &Effect, rate: f32, at: f64, alive: &mut [(f64, f64)
 /// Where each emitter's particles of one frame are drawn (their texels' box) and how many texels
 /// they can write, past the fill cap thinned as the frame thins them (a fifth to spare for the
 /// hash that keeps each).
-fn sample_extent(canvas: &Canvas, particles: &[Particle], emitters: usize, alphas: &[Option<Vec<f32>>]) -> Vec<Sampled> {
+fn sample_extent(canvas: &Canvas, particles: &[Particle], emitters: usize, alphas: &[Option<Vec<FrameAlphas>>]) -> Vec<Sampled> {
     let mut out: Vec<Sampled> = vec![None; emitters];
     let screen = f64::from(canvas.gw * canvas.gh);
     let fill: f64 = particles.iter().map(|q| footprint(canvas, q)).sum();
@@ -970,21 +1046,24 @@ fn sample_extent(canvas: &Canvas, particles: &[Particle], emitters: usize, alpha
     let keep = if fill > cap { (1.2 * cap / fill).min(1.0) } else { 1.0 };
     for q in particles {
         // A texel is written where the texture's alpha times the particle's is at least 1/512
-        // (`Canvas::shade`): the share of its texture's texels that are.
+        // (`Canvas::shade`): the share of its frame's texels that are, of the whole quad.
         if q.color[3] < 1.0 / 512.0 {
             continue;
         }
         let k = usize::from(q.material).min(emitters.saturating_sub(1));
-        let share = alphas.get(k).and_then(Option::as_ref).map_or(1.0, |v| {
-            let need = 1.0 / 512.0 / q.color[3];
-            (v.len() - v.partition_point(|&a| a < need)) as f64 / v.len().max(1) as f64
-        });
+        let Some((r, w, whole, reach)) = canvas.extent(q) else { continue };
+        let frame = alphas.get(k).and_then(Option::as_ref).and_then(|cells| cells.get(usize::from(q.frame) % cells.len().max(1)));
+        let share = frame.map_or(1.0, |a| a.share(1.0 / 512.0 / q.color[3], reach));
         if share <= 0.0 {
             continue;
         }
-        let Some((r, w)) = canvas.extent(q) else { continue };
-        // A texel's worth to spare for the texture's sampling between its own texels.
-        let w = (w * share + 1.0).min(w);
+        // The share is of the whole quad and of the part of its texture the view shows: a quad
+        // larger than the view shows only part of its texture, often its fuller middle (smoke at
+        // size 10 and spread 10 emitting for 0.1 s, whose few puffs each cover the view, wrote a
+        // quarter more than the texture's mean share of the view allowed: 13.83 M of work against
+        // 12.88 M estimated, 2026-11-28). A texel's worth to spare for the texture's sampling
+        // between its own texels.
+        let w = (whole * share + 1.0).min(w);
         let r = [r[0] as f32, r[1] as f32, r[2] as f32, r[3] as f32];
         out[k] = Some(match out[k] {
             None => (r, w * keep),

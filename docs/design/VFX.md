@@ -506,11 +506,15 @@ box and the texels its quads can write, a texture's share of texels opaque enoug
 thinning), between samples grown by how far its particles can move and what it can have given birth to, and from the
 emitter's reach where nothing was sampled; a window's first frame watches the whole view. The sampling costs about a
 sixth of the evaluation, and is skipped for an effect whose evaluation alone is over the ceiling. **It is never under
-the work done, and within a factor of 5 of it where the work is a tenth of the ceiling or more (where it refuses),
-within 16 below**: over the particle lane's set (built-ins, 24 random effects, the review's beams, the full view)
+the work done, and within a factor of 8 of it where the work is a tenth of the ceiling or more (where it refuses),
+within 20 below**: over the particle lane's set (built-ins, 24 random effects, the review's beams, the full view)
 1.38 to 3.35 at a tenth of the ceiling or more and up to 5.44 below; over the library's words at their defaults and
-every 37th corner, least 1.10, median 2.24, 4.62 at a tenth of the ceiling or more, 12.3 below (a small effect's
-reach, with worst-case speeds, is drawn far smaller than the box watched)
+every corner (1,915 sets, 2026-11-28), least 1.22; at a tenth of the ceiling or more 1.31 least, 2.16 median, 7.24
+greatest; 19.0 below (a small effect's reach, with worst-case speeds, is drawn far smaller than the box watched).
+A particle's texels are charged as the share of its texture's frame the view can show, of its whole quad: an
+unstretched quad by the rings of its frame its visible part reaches; a flat or stretched one, whose visible part is
+not known, by its frame's whole share of its whole quad, up to its box in the view. (The factor was 5 and 16 until a smoke corner whose few puffs were each larger than the
+view, which showed their fuller middles, was found estimated at 12.88 M for 13.83 M of work.)
 (`pictura::tests::the_estimate_bounds_the_work`, `specula-effectus`
 `the_measured_checks_estimate_holds_over_the_library`, every corner in the ignored
 `the_measured_checks_estimate_holds_over_every_corner`). The ceiling also holds while a check runs: one whose work
