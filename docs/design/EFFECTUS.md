@@ -1145,13 +1145,31 @@ unseen.
   to the feed and tracked afresh from their world data (their own `element` numbers, else their
   material's fuel and heat), and are not taken again unless fire reaches them again. A charred
   thing whose char is undone (its `charred` tag taken away) is tracked afresh the same way.
-  **A write to `elements.json` that would start tracking things under another agent's claim is
-  refused** (`claimed`, naming the first claim, its owner and the thing, with `count`), unless a
-  lead or the owner makes it (`Host::check_file_claims`, on the engine thread at the commit: it
-  reads only the things carrying a tag the new file maps and the old one does not, from the
-  world's tag index, and the things whose `element` is wrong now, kept by id; never a walk of the
-  world, and nothing at all while no other agent holds a live claim). The `element` prop on
-  another's claimed thing is already a write on that thing and already refused. A thing its
+  **A write to `elements.json` after which fire could newly take or alter a thing under another
+  agent's claim is refused** (`claimed`, naming the lowest such thing, its claim and owner, with
+  `count`), unless a lead or the owner makes it (the lead, 2026-11-28, after review 2's m1). One
+  rule decides it for tags and materials alike (`fire_newly_reaches`): what fire can do to a
+  thing (nothing, burn it, char it, take it) under the new file is more than under the running
+  one: a tag newly tracked, a material made burnable, its `burnt` from kept to charred or gone or
+  from charred to gone, a tag mapped to a more dangerous material; and a thing nobody holds that
+  fire would newly take, with a claimed path's root below it (fire takes what is below). The
+  check (`ClaimsCheck`) reads only where such things can be: those whose `element` is wrong now,
+  those carrying a tag the two files map differently (the world's tag index), the tracked and
+  waiting things of a material made more dangerous, and, while Elementa is still reading the
+  world, every entity; each is decided by a walk up its parent ids to the claims' root entities
+  (resolved once) and a region test of its position, and only one under a claim is read under
+  both files. **It runs in the steps of a step job** (`ElementsCommit`,
+  `CLAIM_READS_PER_STEP` things a step; review 2's M6: done whole at the commit it held the
+  engine thread 138 ms at 100,000 tagged things), at most `MAX_CLAIM_READS` (2^20) things, past
+  which the write is refused `check_ceiling`, saying how far it read. **The world may change
+  between its steps; the write is checked against the world as it is when it is applied:** every
+  entity the world's change record names since the last step is decided again, and the last step
+  makes the write in the same step that decides its last things (one commit or none). When the
+  claims, the world's generation or Elementa's file change, a claim's root or an ancestor of one
+  changes, or more changed than the record holds, the check starts again; past 3 restarts the
+  write is refused `stale` (`retry: true`). A job the step queue refuses or drops answers the
+  write with why (`job_busy`, `session_closed`, `timed_out`, else `not_checked`). The `element`
+  prop on another's claimed thing is already a write on that thing and already refused. A thing its
   holder made burnable burns when fire reaches it, whoever lit it: that is the game.
 - *When and how many*: after the step, at one place in the tick. **Every node that burnt out at
   the step** (taken from the simulation's state, `Elementa::burnt_now`, never from the events,
@@ -1302,17 +1320,56 @@ no `elementa_info` walks the state to hash it; a test holds the kept sums to sum
 at every tick of a fire, a walk and a load. The phases are counted on spread steps and feeds that
 changed nodes only, the grid's pending work at `elementa_info`'s call. What `this_machine` says is
 now the whole of Elementa's tick on the engine thread (feed, step, fire's destruction, hash,
-events). The budgets, held by `a_walk_tick_a_quiet_tick_and_info_after_a_load_keep_their_budgets_at_100000_things`
-(100,000 tracked things: 32,768 nodes, 67,232 waiting; tight when the gate's `speed` step runs it
-alone): a walk tick 16 ms (a frame), a quiet tick 8 ms, `elementa_info` after a load 4 ms (its
-read budget). Measured in the test build (optimized, with debug information) on the development
-laptop with other lanes building, the most over the run: with a slice of 4,096 a walk tick took
-48.7 ms, a quiet tick 5.5 ms and `elementa_info` after a load 2.9 ms; so the walk reads **1,024
-entities a tick** (`WALK_PER_TICK`; 100,000 come in over 98 ticks, under two seconds at 60 Hz),
-and at 1,024 the test held all three tight budgets. A quiet tick that is a spread step still costs
-the crate's own passes over its nodes (the phases, the catching and the cooling: the crate's
-design, a few loads a node), which is why its budget is 8 ms and not less; the release engine
-was not measured by the fourth builder.
+events). **The hash is the kept sum's since this stage** (the fourth builder's mend of review
+2's M1): its value changed then; no save outside this lane held an Elementa section.
+
+**One budget: 4 ms on the engine thread at 100,000 tracked things** (the lead, 2026-11-28, after
+the fourth builder) for every tick of Elementa's (a walk tick, a tick with nothing burning), for
+`elementa_info` in any state and for a step of an `elements.json` write's claims check; measured
+from outside the code (the engine's own record of each call, and the test's clock around each
+call), held by `a_walk_tick_a_quiet_tick_and_info_after_a_load_keep_their_budgets_at_100000_things`
+(32,768 nodes, 67,232 waiting). What made it fit:
+
+- **A tick with nothing burning walks nothing.** The crate's spread step looked at every node
+  four times (heat given, phases, catching, cooling) and brought the grid up to date over every
+  node and entry whenever anything had moved or been added. It now looks only at the nodes that
+  are stirred: added or acted on since the last step, burning, waiting for the burning limit,
+  given heat, or changed by the last step; every other node is at rest (a step with no heat given
+  leaves it the same to the bit: its phase, readiness and cooling read only the node, its
+  material and the ambient; a new ambient or a load stirs every node once). The grid is brought up
+  to date only at a step where something burns (only burning nodes and their embers read it), and
+  a batch of new nodes is merged in place from the back (a walk adds in id order, so no node
+  moves). States and hashes are the same as before: a twin made to look at every node at each step
+  agrees tick for tick through a fire, a winter, a thaw, acts, moves, removes and adds, and the
+  crate's golden tests hold. The counted work moved: a step's `node_updates` is what it looked at,
+  and its `grid_ops` come at the first step something burns (`limits.rs`, `costs.rs` and
+  `boundaries.rs` said so before and say this now). A node given heat stays stirred until its heat
+  has settled to the bit: in f32 near an ambient of 0 that takes thousands of steps (a burnt forest
+  of 3,000 came to rest 69,582 ticks after a winter, a thaw and a fire). An act between a change
+  and the next burning step looks at every node (its own fallback, the same result).
+- **What a walk tick cost was not the reading** (the 12 µs an entity of the fourth builder's
+  figure was the whole tick in the test build): reading an entity's tag, box and material is about
+  0.45 µs in the release engine (the control of the probe below: the same world with a tag
+  nothing maps). The rest was work over everything held: the merge that moved every node at each
+  batch, the grid's update and the crowded-cells and moving-cost passes at each spread step, a pass
+  over every node for what left the slice, and the phases counted at every fed tick (now at
+  `elementa_info`'s call). A walk tick is now about 3.6 µs an entity in the test build, every part
+  counted, so **the walk reads 256 entities a tick** (`WALK_PER_TICK`): **a first feed of 100,000
+  things takes 391 ticks**, 6.5 s at 60 Hz (it is once a load or restart, deterministic and saved,
+  and `elementa_check` answers `elementa_walking` meanwhile).
+
+Measured on the release engine from outside (each call's own record in the engine's trace, the
+same world with a tag nothing maps as the control; the development laptop, 2026-11-28, other
+lanes building), 100,000 tagged things, 32,768 tracked: a walk tick 0.37 ms on average (about
+1.5 µs an entity), at most 4.6 ms, at the one tick the node limit is reached (not yet explained:
+the hand-back of the fifth builder says so); 120 ticks with nothing burning 1.0 ms in all (the
+review measured 1,100 ms before this stage's mends, 9 ms a tick); `elementa_info` 3.0 ms after
+the walk and 1.7 to 2.6 ms after a load (the pass over the grid's pending work, said before it
+runs, is most of it); the first tick after a load 0.013 ms of Elementa's (the call's 21 ms are the
+engine's own, as in the control). In the test build, this test alone: a walk tick at most 3.6 ms
+at 1,024 a tick (32.8 before), a tick with nothing burning 0.003 ms (5.5 before), `elementa_info`
+after a load 1.4 ms, a claims slice of 2,048 things 0.8 ms (the claims check of p6 below: no
+incident, where it held the engine thread 138 ms).
 
 **Seeded faults** (each alone, the Elementa tests run, then reverted): steps before physics,
 destruction highest id first, the 64 cap removed, the prediction skipping destruction, the

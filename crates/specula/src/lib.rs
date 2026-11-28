@@ -1328,6 +1328,9 @@ struct Engine {
     /// continuation, a project call held during a sync) records it, so its commits are charged to
     /// that call when it runs, never to whichever request happens to pump it ([`Engine::run_charged`]).
     pub(crate) dispatch_call: u64,
+    /// The protocol session of the tool call being dispatched (`None` outside one): a step job a
+    /// call starts is dropped when that session closes ([`Engine::step_job`]).
+    pub(crate) dispatch_session: Option<String>,
     /// Headless playtests: the running one and recent reports (see [`playtest`]).
     playtests: playtest_engine::Playtests,
     /// Particles, effects and decals (see [`vfx`]): cosmetic, never simulation.
@@ -1566,6 +1569,7 @@ impl Engine {
             commits: authority::CallCommits::default(),
             multi_commit_calls: 0,
             dispatch_call: 0,
+            dispatch_session: None,
             playtests: Default::default(),
             vfx,
             timeline: timeline::Player::default(),
@@ -3389,6 +3393,7 @@ impl Engine {
         let session = self.swarm.key(&request.session);
         self.swarm.begin_dispatch(&session);
         let outer_call = std::mem::replace(&mut self.dispatch_call, call_id);
+        let outer_session = self.dispatch_session.replace(request.session.id.clone());
         // An agent driving the window's human (editor_input) is journaled as `via`.
         let via = request.via.clone();
         let w = Writer::new(&by, Some(&session)).via(via.as_deref());
@@ -3807,6 +3812,7 @@ impl Engine {
         // The commits made by this dispatch (ticks it ran were paused: the simulation's; deferred
         // work it pumped was charged to its own calls).
         self.dispatch_call = outer_call;
+        self.dispatch_session = outer_session;
         let made = self.swarm.end_dispatch();
         // (An editor command an agent's frames caused is the window owner's write and that
         // agent's commit: `via`. Review R1 of m5-edswarm, minor 4: the cost view showed an

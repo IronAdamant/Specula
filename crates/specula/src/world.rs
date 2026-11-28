@@ -2692,6 +2692,14 @@ impl World {
         self.entities.get(&id)
     }
 
+    /// The ids carrying `tag` above `after` (from the first for `None`), ascending: a reader that
+    /// goes through the tag index a slice at a time.
+    pub fn tagged_after(&self, tag: &str, after: Option<u64>) -> impl Iterator<Item = u64> + '_ {
+        use std::ops::Bound;
+        let from = after.map_or(Bound::Unbounded, Bound::Excluded);
+        self.tagged.get(tag).into_iter().flat_map(move |s| s.range((from, Bound::Unbounded)).copied())
+    }
+
     /// The ids carrying `tag`, ascending (the tag index: no walk of the world).
     pub fn tagged(&self, tag: &str) -> impl Iterator<Item = u64> + '_ {
         self.tagged.get(tag).into_iter().flat_map(|s| s.iter().copied())

@@ -87,13 +87,20 @@ pub const MAX_WALK: usize = 4096;
 /// Entities a walk of the whole world reads a tick, at most (the first feed, a restart, a
 /// replacement): the walk goes by id, so every run, its load and its replay read the same ones at
 /// the same tick, and the engine thread pays a slice a tick, never the whole world at once.
-pub const WALK_PER_TICK: usize = 1024;
-/// Elementa's budget on the engine thread, in milliseconds of this machine's time at 100,000
-/// tracked things (EFFECTUS.md, "Elementa's budget on the engine thread"; held by a speed-budget
-/// test): a tick of a walk of the world, a quiet tick, and `elementa_info` in any state.
-pub const WALK_TICK_BUDGET_MS: u64 = 16;
-pub const QUIET_TICK_BUDGET_MS: u64 = 8;
+/// Sized from the walk's measured cost (EFFECTUS.md, "Elementa's budget on the engine thread"):
+/// about 3.6 microseconds an entity in the test build with every cost of the tick counted (the
+/// reading, the feed, the spread step that looks at what was added), so 256 a tick hold a walk
+/// tick under a millisecond there and its 4 ms budget with five times to spare.
+pub const WALK_PER_TICK: usize = 256;
+/// Elementa's one budget on the engine thread (the lead, 2026-11-28): 4 ms of this machine's time
+/// at 100,000 tracked things for every tick of it (a walk tick, a tick with nothing burning) and
+/// for `elementa_info` in any state, and for a step of the claims check of an `elements.json`
+/// write. Held by a speed-budget test, each figure there at five times its quiet measurement
+/// where that is under 4 ms.
+pub const WALK_TICK_BUDGET_MS: u64 = 4;
+pub const QUIET_TICK_BUDGET_MS: u64 = 1;
 pub const INFO_BUDGET_MS: u64 = 4;
+pub const CLAIM_STEP_BUDGET_MS: u64 = 4;
 /// Things waiting to be destroyed, and things charred, at most each (never more than are tracked).
 pub const MAX_DOOMED: usize = specula_elementa::config::MAX_NODES as usize;
 
@@ -1041,10 +1048,11 @@ pub struct Host {
     /// the nodes into other cells costs (counted), so that `elementa_info` reads them for free.
     crowded: (u32, u32),
     moving_1pc: u64,
-    /// Nodes by phase (intact, burning, burnt, frozen), counted when they can have changed (a
-    /// spread step, a feed that added or removed, a load), so that `elementa_info` reads them for
-    /// free and a quiet tick never counts.
+    /// Nodes by phase (intact, burning, burnt, frozen) as of a load, and whether they may have
+    /// changed since (a step with events, a feed, fire's removals): then `elementa_info` counts
+    /// them at its call (one pass over at most 32,768 nodes), and no tick ever does.
     phases: [usize; 4],
+    phases_stale: bool,
     /// Counters for `elementa_info` (not hashed: they say what was done, never decide it).
     acts_applied: u64,
     acts_failed: u64,
@@ -1463,11 +1471,25 @@ impl Host {
         if let Some((after, upto)) = range {
             // Within the slice, what is kept of an entity that is not there now is let go.
             let gone = |id: u64| after.is_none_or(|a| id > a) && id <= upto && ids.binary_search(&id).is_err();
+            // Only the slice's own ids are looked at (the nodes by id, the sets by range), never
+            // everything kept.
             if let Some(s) = sim {
-                removes.extend(s.nodes().iter().map(|n| n.id).filter(|id| gone(*id)));
+                let nodes = s.nodes();
+                let from = after.map_or(0, |a| nodes.partition_point(|n| n.id <= a));
+                let to = nodes.partition_point(|n| n.id <= upto);
+                removes.extend(nodes[from..to.max(from)].iter().map(|n| n.id).filter(|id| gone(*id)));
             }
-            fire.charred.retain(|id| !gone(*id));
-            fire.doomed.retain(|id| !gone(*id));
+            // (A range may not start past its end: the slice is past `after` whenever it has one.)
+            let lo = after.map_or(std::ops::Bound::Unbounded, |a| std::ops::Bound::Excluded(a.min(upto)));
+            let span = (lo, std::ops::Bound::Included(upto));
+            let lost: Vec<u64> = fire.charred.range(span).copied().filter(|id| gone(*id)).collect();
+            for id in &lost {
+                fire.charred.remove(id);
+            }
+            let lost: Vec<u64> = fire.doomed.range(span).copied().filter(|id| gone(*id)).collect();
+            for id in &lost {
+                fire.doomed.remove(id);
+            }
             removes.sort_unstable();
             removes.dedup();
         }
@@ -1556,8 +1578,10 @@ impl Host {
             let n = sim.nodes().len() as u64;
             self.moving_1pc = sim.moving_grid_ops(n.div_ceil(100) * u64::from(sim.ticks_per_step()));
         }
-        if r.spread || fed {
-            self.phases = phases(sim);
+        // Phases change only by a step's events, a feed, or fire's own removals: then they are
+        // counted at `elementa_info`'s call, never here (a walk feeds every tick).
+        if fed || (r.spread && r.events > 0) || sim.nodes().len() != self.phases.iter().sum::<usize>() {
+            self.phases_stale = true;
         }
         let limits = sim.config().limits;
         self.last = Some((tick, r));
@@ -1750,48 +1774,22 @@ impl Host {
         self.unheard += unheard;
     }
 
-    /// The things a new `elements.json` (`text`) would start tracking that are under a live
-    /// claim of someone other than `w`: refused (`claimed`, naming the first claim and how many
-    /// things), else `Ok`. Bounded, never a walk of the world: it reads the things carrying a tag
-    /// the new file maps and the old one does not (the world's tag index) and the things whose
-    /// `element` is wrong now (kept by id), and only while another agent holds a live claim.
+    /// Whether a new `elements.json` (`text`), written by `w`, would let fire newly take or alter
+    /// a thing under another agent's live claim ([`fire_newly_reaches`]): refused (`claimed`,
+    /// naming the first such thing's claim and how many things), else `Ok`. The whole check at
+    /// once ([`ClaimsCheck`] in steps is what a write runs, off the engine thread's budget).
     pub fn check_file_claims(&self, world: &World, claims: &crate::claims::Claims, w: crate::journal::Writer, now: std::time::Instant, text: &str) -> Result<(), WorldError> {
-        if claims.others(w, now).is_empty() {
-            return Ok(());
-        }
-        let Ok(new) = parse_config(text) else { return Ok(()) };
-        let old = self.config();
-        let mut candidates: BTreeSet<u64> = self.problem_ids.clone();
-        for (tag, _) in &new.tags {
-            if old.tag(tag).is_none() {
-                candidates.extend(world.tagged(tag));
-            }
-        }
-        let mut first: Option<WorldError> = None;
-        let mut count = 0u64;
-        for id in candidates {
-            let Some(e) = world.get(id) else { continue };
-            let path = world.path_of(id);
-            let Some(c) = claims.blocking_entity(&path, e.world_position(), w, now) else { continue };
-            let tracked_now = matches!(member(&old, e), Ok(Some(_)));
-            if tracked_now || !matches!(member(&new, e), Ok(Some(_))) {
-                continue;
-            }
-            count += 1;
-            if first.is_none() {
-                let message = format!(
-                    "this elements.json would make {} burnable, which {} holds claim {} on: a write that starts tracking another agent's claimed things is refused (a lead or the owner may make it; the holder may tag its own things)",
-                    world.path_of(id),
-                    c.owner,
-                    c.id
-                );
-                first = Some(crate::claims::Claims::refusal(c, now, message).with("entity_path", world.path_of(id).as_str()).with("file", FILE));
-            }
-        }
-        match first {
-            None => Ok(()),
-            Some(e) => Err(e.with("count", count)),
-        }
+        let generation = self.synced.map_or(0, |(g, _)| g);
+        let Some(mut check) = ClaimsCheck::start(self, world, generation, claims, w, now, text) else { return Ok(()) };
+        while !check.read(self, world, usize::MAX) {}
+        check.verdict(world, claims, now)
+    }
+
+    /// What a claims check reads against: the world's generation, the claims, the file Elementa
+    /// runs and its restarts. A check over several steps starts again when this moves (what
+    /// changes within one world is re-read by the entities' changes instead).
+    pub fn claims_key(&self, generation: u64, claims: &crate::claims::Claims) -> (u64, u64, Option<u64>, u64) {
+        (generation, claims.fingerprint(), self.file, self.restarts)
     }
 
     /// The section a save keeps (`None` while nothing runs and no walk of the world is under
@@ -2019,6 +2017,7 @@ impl Host {
         self.problem_ids = r.problem_ids;
         if let Some(sim) = &r.sim {
             self.phases = phases(sim);
+            self.phases_stale = false;
         }
         self.sim = r.sim;
         self.fire = r.fire;
@@ -2076,7 +2075,7 @@ impl Host {
             ]),
         ));
         if let Some(sim) = &self.sim {
-            let count = self.phases;
+            let count = if self.phases_stale { phases(sim) } else { self.phases };
             out.push(("tick", Json::from(sim.tick())));
             out.push(("nodes", Json::from(sim.nodes().len())));
             out.push(("burning", Json::from(count[1])));
@@ -2222,6 +2221,290 @@ impl Host {
             out.push(("list", Json::obj([("which", Json::from(which)), ("items", Json::Arr(items)), ("next_after", next.map_or(Json::Null, Json::from))])));
         }
         Json::obj(out)
+    }
+}
+
+/// What fire can do to a thing of material `m`: 0 nothing (it never burns), 1 burn it and leave
+/// it as it was, 2 char it, 3 take it with everything below it.
+fn fire_effect(m: &specula_elementa::config::Material) -> i8 {
+    match (m.ignite, m.burnt) {
+        (None, _) => 0,
+        (Some(_), Burnt::Kept) => 1,
+        (Some(_), Burnt::Charred) => 2,
+        (Some(_), Burnt::Gone) => 3,
+    }
+}
+
+/// What fire can do to entity `e` under `config` ([`fire_effect`]); -1 when it is not tracked.
+fn effect_on(config: &Config, e: &Entity) -> i8 {
+    match member(config, e) {
+        Ok(Some(w)) => config.materials.get(usize::from(w.material)).map_or(-1, fire_effect),
+        _ => -1,
+    }
+}
+
+/// The one rule for an `elements.json` write against other agents' claims (the lead,
+/// 2026-11-25 and 2026-11-28): whether going from `old` to `new` lets fire newly take or alter
+/// `e`. It does when `e` is tracked under `new` and was not under `old` (a tag newly mapped, an
+/// `element` naming a material only `new` has), or when what fire can do to it grows: a
+/// material made burnable, or what it leaves going from kept to charred or gone, or from
+/// charred to gone, by the material's own change or by a tag mapped to another one.
+pub fn fire_newly_reaches(old: &Config, new: &Config, e: &Entity) -> bool {
+    let after = effect_on(new, e);
+    after >= 0 && after > effect_on(old, e)
+}
+
+/// Things a claims check reads in one step of its step job (each a lookup and a walk up its
+/// parents; one under another's claim also what it is under both files).
+pub const CLAIM_READS_PER_STEP: usize = 2_048;
+/// The most a claims check reads; past it the write is refused (`check_ceiling`, saying how far
+/// it read): a lead or the owner may make it.
+pub const MAX_CLAIM_READS: usize = 1 << 20;
+
+/// Where a claims check finds the things a new file could reach.
+enum Source {
+    /// Things whose `element` is wrong under the running file (it may be right under the new).
+    Ids(Vec<u64>),
+    /// Things carrying a tag the two files map differently (newly, to another material, or no
+    /// longer), from the world's tag index.
+    Tag(String),
+    /// Tracked things of a material (its index in the running file) fire can do more to.
+    Nodes(BTreeSet<u16>),
+    /// Things waiting for room, of such a material.
+    Waiting(BTreeSet<u16>),
+    /// Every persistent entity: while Elementa is still reading the world (its first feed), what
+    /// is tracked does not yet say what the running file tracks.
+    All,
+}
+
+/// A check of an `elements.json` write against other agents' claims, read in steps
+/// ([`ClaimsCheck::read`]): the things the new file could reach, found by the sources above and
+/// decided one by one by [`fire_newly_reaches`] under the claims that stop the writer, resolved
+/// once (path claims by their root entity, met walking up parent ids; region claims by the
+/// thing's position). What changes in the world between two steps is decided again
+/// ([`ClaimsCheck::decide`] for each changed id), so the verdict is of the world as it is when
+/// the write is applied.
+pub struct ClaimsCheck {
+    old: Config,
+    new: Config,
+    sources: Vec<Source>,
+    at: usize,
+    after: Option<u64>,
+    /// A claim on `/` stops the writer everywhere.
+    everywhere: Option<u64>,
+    /// Path claims' root entities → the claim.
+    roots: BTreeMap<u64, u64>,
+    /// The roots' ancestors → the claim below each: what fire newly taking would take a root.
+    above: BTreeMap<u64, u64>,
+    regions: Vec<(u64, crate::claims::Scope)>,
+    /// Things refused so far → the claim that holds each (the lowest id is named).
+    refused: BTreeMap<u64, u64>,
+    pub reads: usize,
+    pub ceiling: bool,
+}
+
+impl ClaimsCheck {
+    /// The check of `text` written by `w`, or `None` when there is nothing to check: no claim
+    /// stops `w` where an entity is, or the text is not a file Elementa would run (its own
+    /// refusal answers that).
+    pub fn start(host: &Host, world: &World, generation: u64, claims: &crate::claims::Claims, w: crate::journal::Writer, now: std::time::Instant, text: &str) -> Option<ClaimsCheck> {
+        let blocking: Vec<&crate::claims::Claim> = claims.stopping(w, now).into_iter().filter(|c| c.expires > now).collect();
+        if blocking.is_empty() {
+            return None;
+        }
+        let new = parse_config(text).ok()?;
+        let old = host.config();
+        let (mut everywhere, mut roots, mut regions) = (None, BTreeMap::new(), Vec::new());
+        for c in &blocking {
+            match &c.scope {
+                crate::claims::Scope::Path(p) if p == "/" => everywhere = everywhere.or(Some(c.id)),
+                crate::claims::Scope::Path(p) => {
+                    if let Ok(id) = world.resolve(&crate::world::EntityKey::Path(p.clone())) {
+                        roots.entry(id).or_insert(c.id);
+                    }
+                }
+                region => regions.push((c.id, region.clone())),
+            }
+        }
+        if everywhere.is_none() && roots.is_empty() && regions.is_empty() {
+            // Only claims on project files or on paths no entity has: nothing fire can reach.
+            return None;
+        }
+        // Tags the two files map differently, by material name and what fire does to it.
+        let mapped = |c: &Config, t: &str| c.tag(t).and_then(|m| c.materials.get(usize::from(m))).map(|m| (m.name.clone(), fire_effect(m)));
+        let mut tags: BTreeSet<&str> = new.tags.iter().map(|(t, _)| t.as_str()).collect();
+        tags.extend(old.tags.iter().map(|(t, _)| t.as_str()));
+        let changed: Vec<String> = tags.into_iter().filter(|t| mapped(&old, t) != mapped(&new, t)).map(str::to_owned).collect();
+        // Materials (as the running file numbers them) the new file lets fire do more to.
+        let rising: BTreeSet<u16> = old
+            .materials
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| new.material(&m.name).and_then(|i| new.materials.get(usize::from(i))).is_some_and(|n| fire_effect(n) > fire_effect(m)))
+            .map(|(i, _)| i as u16)
+            .collect();
+        let mut sources = vec![Source::Ids(host.problem_ids.iter().copied().collect())];
+        if host.walking(world, generation).is_some() {
+            sources.push(Source::All);
+        } else {
+            sources.extend(changed.into_iter().map(Source::Tag));
+            if !rising.is_empty() {
+                sources.push(Source::Nodes(rising.clone()));
+                sources.push(Source::Waiting(rising));
+            }
+        }
+        // The roots' ancestors (a few each), each with the claim below it.
+        let mut above = BTreeMap::new();
+        for (root, c) in &roots {
+            let (mut at, mut depth) = (world.get(*root).and_then(|x| x.parent), 0);
+            while let Some(p) = at.filter(|_| depth <= crate::world::MAX_DEPTH) {
+                above.entry(p).or_insert(*c);
+                at = world.get(p).and_then(|x| x.parent);
+                depth += 1;
+            }
+        }
+        Some(ClaimsCheck { old, new, sources, at: 0, after: None, everywhere, roots, above, regions, refused: BTreeMap::new(), reads: 0, ceiling: false })
+    }
+
+    /// Whether a changed entity is one this check rests on (a path claim's root): then it starts
+    /// again, since what lies below the root is no longer known.
+    pub fn rests_on(&self, id: u64) -> bool {
+        self.roots.contains_key(&id) || self.above.contains_key(&id)
+    }
+
+    /// The claim that stops the writer at `e`, if any: on its path or an ancestor's (by parent
+    /// ids up to a root), or a region holding its position.
+    fn blocked(&self, world: &World, e: &Entity) -> Option<u64> {
+        if let Some(c) = self.everywhere {
+            return Some(c);
+        }
+        let (mut at, mut depth) = (Some(e.id), 0);
+        while let Some(id) = at.filter(|_| depth <= crate::world::MAX_DEPTH) {
+            if let Some(c) = self.roots.get(&id) {
+                return Some(*c);
+            }
+            at = world.get(id).and_then(|x| x.parent);
+            depth += 1;
+        }
+        if self.regions.is_empty() {
+            return None;
+        }
+        let p = e.world_position();
+        self.regions.iter().find(|(_, s)| s.contains_point(p)).map(|(c, _)| *c)
+    }
+
+    /// Decides one entity as it is now: refused when the new file lets fire newly take or alter
+    /// it and it is under another's claim (or fire would newly take it and a path claim's root
+    /// lies below it, since what fire takes goes with what is below it); let go of otherwise.
+    pub fn decide(&mut self, world: &World, id: u64) {
+        self.reads += 1;
+        let refuse = match world.get(id).filter(|e| !e.transient) {
+            None => None,
+            Some(e) => match self.blocked(world, e) {
+                Some(c) => fire_newly_reaches(&self.old, &self.new, e).then_some(c),
+                None => match self.above.get(&id) {
+                    Some(c) => (effect_on(&self.new, e) == 3 && effect_on(&self.old, e) < 3).then_some(*c),
+                    None => None,
+                },
+            },
+        };
+        match refuse {
+            Some(c) => self.refused.insert(id, c),
+            None => self.refused.remove(&id),
+        };
+    }
+
+    /// Reads up to `budget` more things from the sources; `true` when every source is read, or
+    /// the ceiling ([`MAX_CLAIM_READS`]) is reached ([`ClaimsCheck::verdict`] says which).
+    pub fn read(&mut self, host: &Host, world: &World, budget: usize) -> bool {
+        let mut left = budget;
+        while self.at < self.sources.len() {
+            if self.reads >= MAX_CLAIM_READS {
+                self.ceiling = true;
+                return true;
+            }
+            if left == 0 {
+                return false;
+            }
+            let room = left.min(MAX_CLAIM_READS - self.reads);
+            let after = self.after;
+            let from = after.map_or(std::ops::Bound::Unbounded, std::ops::Bound::Excluded);
+            // The next ids of this source, each looked at (counted as read), and those of them to
+            // decide.
+            let (looked, todo): (Option<u64>, Vec<u64>) = match &self.sources[self.at] {
+                Source::Ids(ids) => {
+                    let start = after.map_or(0, |a| ids.partition_point(|x| *x <= a));
+                    let next: Vec<u64> = ids[start..].iter().copied().take(room).collect();
+                    (next.last().copied(), next)
+                }
+                Source::Tag(t) => {
+                    let next: Vec<u64> = world.tagged_after(t, after).take(room).collect();
+                    (next.last().copied(), next)
+                }
+                Source::All => {
+                    let next: Vec<u64> = world.persistent_entities_between(after, u64::MAX).take(room).map(|e| e.id).collect();
+                    (next.last().copied(), next)
+                }
+                Source::Nodes(mats) => {
+                    let nodes = host.sim.as_ref().map_or(&[][..], |s| s.nodes());
+                    let start = after.map_or(0, |a| nodes.partition_point(|n| n.id <= a));
+                    let part = &nodes[start..(start + room).min(nodes.len())];
+                    self.reads += part.len();
+                    left -= part.len().min(left);
+                    (part.last().map(|n| n.id), part.iter().filter(|n| mats.contains(&n.material)).map(|n| n.id).collect())
+                }
+                Source::Waiting(mats) => {
+                    let part: Vec<(u64, u16)> = host.fire.waiting.range((from, std::ops::Bound::Unbounded)).take(room).map(|(id, w)| (*id, w.material)).collect();
+                    self.reads += part.len();
+                    left -= part.len().min(left);
+                    (part.last().map(|p| p.0), part.iter().filter(|p| mats.contains(&p.1)).map(|p| p.0).collect())
+                }
+            };
+            let Some(last) = looked else {
+                self.at += 1;
+                self.after = None;
+                continue;
+            };
+            self.after = Some(last);
+            if matches!(self.sources[self.at], Source::Ids(_) | Source::Tag(_) | Source::All) {
+                // (Each is counted by `decide`.)
+                left -= todo.len().min(left);
+            }
+            for id in todo {
+                self.decide(world, id);
+            }
+        }
+        true
+    }
+
+    /// The answer, once read: refused (`claimed`, naming the lowest refused thing's claim, with
+    /// `count`), or past the ceiling (`check_ceiling`, how far it read), else `Ok`.
+    pub fn verdict(&self, world: &World, claims: &crate::claims::Claims, now: std::time::Instant) -> Result<(), WorldError> {
+        if let Some((&id, &cid)) = self.refused.iter().next() {
+            let path = world.path_of(id);
+            let e = match claims.get(cid) {
+                Some(c) => crate::claims::Claims::refusal(
+                    c,
+                    now,
+                    format!(
+                        "this elements.json would let fire newly take or alter {path}, which {} holds claim {} on: a write that turns fire on another agent's claimed things is refused (a lead or the owner may make it; the holder may tag its own things)",
+                        c.owner, c.id
+                    ),
+                ),
+                None => WorldError::new("claimed", format!("this elements.json would let fire newly take or alter {path}, under claim {cid}")).with("claim", cid),
+            };
+            return Err(e.with("entity_path", path.as_str()).with("file", FILE).with("count", self.refused.len() as u64));
+        }
+        if self.ceiling {
+            return Err(WorldError::new(
+                "check_ceiling",
+                format!("the claims check of this elements.json read {} things, its ceiling, and found none it would turn fire on; it cannot say for the rest: a lead or the owner may write it", self.reads),
+            )
+            .with("read", self.reads as u64)
+            .with("ceiling", MAX_CLAIM_READS as u64)
+            .with("file", FILE));
+        }
+        Ok(())
     }
 }
 

@@ -319,7 +319,7 @@ fn info_says_the_state_now_between_ticks() {
 /// prediction is offered while it walks (`walking`).
 #[test]
 fn a_large_world_is_walked_a_slice_a_tick_and_a_save_mid_walk_goes_on_alike() {
-    const N: usize = 2 * WALK_PER_TICK + 1000;
+    const N: usize = 2 * WALK_PER_TICK + WALK_PER_TICK / 2;
     let script = |w: &mut World, ids: &[u64], t: u64| match t {
         // Behind the walk (read at tick 0) and ahead of it (read at tick 2).
         1 => {
@@ -391,7 +391,12 @@ fn the_feed_gives_the_crate_its_calls_in_the_one_order() {
         ids.push(cube(&mut w, &format!("t{i}"), Vec3::new((i % 20) as f32 * 0.5, 0.2, (i / 20) as f32 * 0.5), 0.4, &["tuft"], lit));
     }
     let mut h = Host::default();
-    step(&mut h, &w, 0);
+    // The first feed walks the world a slice a tick: the hand-fed crate starts after it.
+    let mut first = 0;
+    while first == 0 || h.walking(&w, 0).is_some() {
+        step(&mut h, &w, first);
+        first += 1;
+    }
     let mut r: Elementa = h.sim().unwrap().clone();
     let config = r.config().clone();
     let want = |w: &World, id: u64| match member(&config, w.get(id).unwrap()) {
@@ -400,7 +405,7 @@ fn the_feed_gives_the_crate_its_calls_in_the_one_order() {
     };
     let mut scratch = Events::default();
     let (mut made, mut cut) = (0u32, 0u32);
-    for t in 1..240u64 {
+    for t in first..240u64 {
         if t % 7 == 3 {
             let alive: Vec<u64> = ids.iter().copied().filter(|id| w.get(*id).is_some()).collect();
             let pick = |k: usize| alive[((t as usize) * 13 + k * 31) % alive.len()];
@@ -595,6 +600,154 @@ fn a_damaged_section_is_refused_and_never_panics() {
     assert!(old.fire.doomed.is_empty() && old.dirty == Dirty::All);
 }
 
+/// A section in the layout an earlier head's writer wrote, rebuilt here from that writer (no
+/// section of those heads was kept on disk): version 2 as `save_section` wrote it at
+/// `d147658f` (the crate's state, the acts, the doomed, the charred, the waiting, the problems,
+/// then the feed mark 0 or 1), version 3 as at `7f1762d7` (the same, and the walk's mark 2). The
+/// crate's own layout inside is unchanged since then (its version is 2 at all three heads and
+/// its writer's fields are the same), so the crate's save of now stands for theirs.
+fn older_section(h: &Host, w: &World, version: u32) -> Vec<u8> {
+    let mut b = ByteWriter::with_capacity(4096);
+    b.u32(version);
+    b.blob(&h.sim().unwrap().save());
+    b.len_u32(h.fire.pending.len());
+    for a in &h.fire.pending {
+        b.u8(kind_code(a.kind));
+        match a.target {
+            Target::Node(id) => {
+                b.u8(0);
+                b.u64(id);
+            }
+            Target::Sphere { at, radius } => {
+                b.u8(1);
+                b.vec3(at);
+                b.f32(radius);
+            }
+        }
+        b.f32(a.amount);
+    }
+    write_ids(&mut b, h.fire.doomed.iter());
+    write_ids(&mut b, h.fire.charred.iter());
+    b.len_u32(h.fire.waiting.len());
+    for (id, x) in h.fire.waiting.iter() {
+        b.u64(*id);
+        b.u16(x.material);
+        b.vec3(x.center);
+        b.vec3(x.half);
+        for v in [x.fuel_s, x.heat, x.wet] {
+            b.bool(v.is_some());
+            b.f32(v.unwrap_or(0.0));
+        }
+    }
+    write_ids(&mut b, h.problem_ids.iter());
+    match (h.changed(w, 0), h.fire.walk) {
+        (None, _) => b.u8(0),
+        (Some(ids), None) => {
+            b.u8(1);
+            write_ids(&mut b, ids.iter());
+        }
+        (Some(ids), Some(after)) => {
+            assert!(version >= 3, "version 2 knew no walk");
+            b.u8(2);
+            b.bool(after.is_some());
+            b.u64(after.unwrap_or(0));
+            write_ids(&mut b, ids.iter());
+        }
+    }
+    b.into_bytes()
+}
+
+/// Item 7 of stage 6's second review: sections of versions 2, 3 and 4 (the earlier heads' and
+/// this one's) load and go on as the saving run does, tick for tick, from a state with acts
+/// waiting, things waiting for room, a wrong `element` and a fire; version 1 loads (above).
+#[test]
+fn sections_of_every_version_load_and_go_on_as_the_saving_run() {
+    let mut w = World::default();
+    elements_file(&mut w, r#"{"elements": 1, "tags": {"crate": "wood"}, "limits": {"nodes": 5}}"#);
+    for i in 0..8 {
+        let lit = (i == 0).then(|| Json::obj([("heat", Json::from(1.0))]));
+        cube(&mut w, &format!("c{i}"), Vec3::new(i as f32, 0.4, 0.0), 0.8, &["crate"], lit);
+    }
+    cube(&mut w, "wrong", Vec3::new(0.0, 0.4, 5.0), 0.8, &[], Some(Json::from("unobtainium")));
+    let mut h = Host::default();
+    for t in 0..30 {
+        step(&mut h, &w, t);
+    }
+    h.queue(vec![Asked::check(ActKind::Wet, Target::Sphere { at: Vec3::new(6.0, 0.4, 0.0), radius: 1.0 }, 0.5).unwrap()]);
+    assert!(!h.waiting().is_empty() && !h.problems().is_empty() && !h.pending().is_empty(), "the state holds what each part of a section keeps");
+    let sections = [(2, older_section(&h, &w, 2)), (3, older_section(&h, &w, 3)), (4, h.save_section(&w, 0).unwrap())];
+    assert_eq!(&sections[0].1[4..], &sections[1].1[4..], "with no walk, versions 2 and 3 are one layout");
+    let run: Vec<Option<u64>> = (30..90).map(|t| {
+        step(&mut h, &w, t);
+        h.hash()
+    }).collect();
+    for (version, bytes) in sections {
+        let mut h2 = Host::default();
+        h2.restore(Some(Host::parse_section(&bytes).unwrap_or_else(|e| panic!("version {version}: {e:?}"))), &w, 0);
+        let again: Vec<Option<u64>> = (30..90).map(|t| {
+            step(&mut h2, &w, t);
+            h2.hash()
+        }).collect();
+        assert_eq!(again, run, "version {version} goes on as the saving run");
+    }
+}
+
+/// Item 7: the walk's feed mark (mark 2: its place and the ids changed besides), saved
+/// mid-walk, fuzzed: a few hundred damaged copies are each a structured refusal or a section
+/// that loads and steps on, never a panic or a hang; version 3's walk loads too.
+#[test]
+fn a_damaged_walk_mark_is_refused_and_never_panics() {
+    let mut w = World::default();
+    elements_file(&mut w, r#"{"elements": 1, "tags": {"tree": "wood"}}"#);
+    for i in 0..3 * WALK_PER_TICK {
+        cube(&mut w, &format!("t{i}"), Vec3::new((i % 60) as f32 * 1.5, 0.4, (i / 60) as f32 * 1.5), 0.8, &["tree"], None);
+    }
+    let mut h = Host::default();
+    step(&mut h, &w, 0);
+    assert!(matches!(h.walking(&w, 0), Some(Some(_))), "mid-walk");
+    let good = h.save_section(&w, 0).unwrap();
+    let parsed = Host::parse_section(&good).unwrap();
+    assert!(matches!(parsed.dirty, Dirty::Walk(Some(_), _)), "the walk's mark");
+    let v3 = Host::parse_section(&older_section(&h, &w, 3)).expect("version 3's walk loads");
+    assert_eq!(v3.dirty, parsed.dirty);
+    // The mark is the section's tail: its bytes and the few before them are where it is read.
+    let tail = good.len() - 32.min(good.len());
+    let try_it = |b: &[u8]| match Host::parse_section(b) {
+        Ok(r) => {
+            let mut h2 = Host::default();
+            h2.restore(Some(r), &w, 0);
+            for t in 1..5 {
+                step(&mut h2, &w, t);
+            }
+        }
+        Err(e) => {
+            assert_eq!(e.section.as_deref(), Some("elementa"), "{e:?}");
+            assert!(!e.message.is_empty());
+        }
+    };
+    for n in tail..good.len() {
+        try_it(&good[..n]);
+    }
+    for bit in tail * 8..good.len() * 8 {
+        let mut b = good.clone();
+        b[bit / 8] ^= 1 << (bit % 8);
+        try_it(&b);
+    }
+    let mut rng = specula_core::rng::Rng::named(11, "elementa/walk-mark");
+    for _ in 0..300 {
+        let mut b = good.clone();
+        for _ in 0..1 + rng.below(3) {
+            let at = tail + rng.below((good.len() - tail) as u32) as usize;
+            b[at] = match rng.below(3) {
+                0 => 0,
+                1 => 0xff,
+                _ => rng.below(256) as u8,
+            };
+        }
+        try_it(&b);
+    }
+}
+
 /// A prediction from the state now equals a run in which nothing moves and the same acts come
 /// at the next tick: the same counts and the same end hash.
 #[test]
@@ -771,9 +924,20 @@ fn a_fate_is_decided_from_the_subtree() {
 }
 
 /// What Elementa costs the engine thread at 100,000 tracked things (32,768 nodes, the rest
-/// waiting for room): a tick of the walk, a quiet tick (nothing changed: the hash is the kept
-/// sums, no walk of the state) and `elementa_info` after a load, each within the budget
-/// EFFECTUS.md states ("Elementa's budget on the engine thread").
+/// waiting for room): a tick of the walk, a tick with nothing burning (nothing changed: the hash
+/// is the kept sums, and the crate's step looks at no node), `elementa_info` after a load and a
+/// step of an `elements.json` write's claims check, each within the one budget EFFECTUS.md states
+/// ("Elementa's budget on the engine thread"), measured from outside each call.
+///
+/// Quiet measurements (the test build, this test alone, the development laptop, 2026-11-28): at a
+/// walk of 1,024 a tick, a walk tick at most 3.6 ms (32.8 ms before the crate's step stopped
+/// looking at every node and the merge of new nodes stopped moving the old), a tick with nothing
+/// burning 0.003 ms (5.5 ms before), `elementa_info` after a load 1.42 ms (2.9 before), a claims
+/// slice of 2,048 things 0.81 ms; the walk is 256 a tick since (see `WALK_PER_TICK`). Budgets: the
+/// walk tick 4 ms and the claims slice 4 ms (five times); a quiet tick 1 ms (more than five
+/// times: a millisecond is the least a busy laptop's scheduler can be held to); `elementa_info`
+/// 4 ms, under five times its 1.42 (its pass over the grid's pending work after a load, which
+/// the lead may want gone: the hand-back says so).
 #[test]
 fn a_walk_tick_a_quiet_tick_and_info_after_a_load_keep_their_budgets_at_100000_things() {
     use std::time::{Duration, Instant};
@@ -794,7 +958,7 @@ fn a_walk_tick_a_quiet_tick_and_info_after_a_load_keep_their_budgets_at_100000_t
         if h.walking(&w, 0).is_none() {
             break;
         }
-        assert!(walk_ticks < 128, "the walk ends");
+        assert!(walk_ticks <= N.div_ceil(WALK_PER_TICK), "the walk ends");
     }
     assert_eq!(walk_ticks, N.div_ceil(WALK_PER_TICK), "a slice a tick");
     assert_eq!((h.sim().unwrap().nodes().len(), h.waiting().len()), (32_768, N - 32_768));
@@ -812,11 +976,38 @@ fn a_walk_tick_a_quiet_tick_and_info_after_a_load_keep_their_budgets_at_100000_t
     let info = h2.info_json(&w, None);
     let info_ms = s.elapsed();
     assert_eq!(info.get("hash").and_then(Json::as_str).map(str::to_owned), h.hash().map(|x| format!("{x:016x}")), "info after a load says the state's hash");
+    // The claims check of a file that remaps the 100,000 things' tag, one step's slice at a time
+    // (M6): the most a slice holds the engine thread.
+    let mut claims = crate::claims::Claims::default();
+    let spec = crate::claims::ClaimSpec { scope: crate::claims::Scope::path("/t5").unwrap(), lease: crate::claims::DEFAULT_LEASE, note: String::new() };
+    let now = std::time::Instant::now();
+    claims.take(&w, "bob", "bob", spec, now).unwrap();
+    let mallory = crate::journal::Writer::new("mallory", Some("mallory"));
+    let mut check = ClaimsCheck::start(&h, &w, 0, &claims, mallory, now, r#"{"elements": 1, "tags": {"tree": "grass"}, "limits": {"nodes": 32768}}"#).expect("bob's claim stops mallory");
+    let (mut slice_most, mut slices) = (Duration::ZERO, 0);
+    loop {
+        let s = Instant::now();
+        let done = check.read(&h, &w, CLAIM_READS_PER_STEP);
+        slice_most = slice_most.max(s.elapsed());
+        slices += 1;
+        if done {
+            break;
+        }
+    }
+    assert!(slices >= N / CLAIM_READS_PER_STEP, "{slices} slices");
+    assert!(check.verdict(&w, &claims, now).is_ok(), "grass takes what wood took: nothing newly");
     let ms = |d: Duration| d.as_secs_f64() * 1000.0;
-    let said = format!("walk tick at most {:.3} ms over {walk_ticks}, quiet tick at most {:.3} ms, info after a load {:.3} ms", ms(walk_most), ms(quiet_most), ms(info_ms));
+    let said = format!(
+        "walk tick at most {:.3} ms over {walk_ticks}, quiet tick at most {:.3} ms, info after a load {:.3} ms, a claims slice at most {:.3} ms over {slices}",
+        ms(walk_most),
+        ms(quiet_most),
+        ms(info_ms),
+        ms(slice_most)
+    );
     assert!(walk_most < specula_core::speed_budget(Duration::from_millis(WALK_TICK_BUDGET_MS)), "{said}");
     assert!(quiet_most < specula_core::speed_budget(Duration::from_millis(QUIET_TICK_BUDGET_MS)), "{said}");
     assert!(info_ms < specula_core::speed_budget(Duration::from_millis(INFO_BUDGET_MS)), "{said}");
+    assert!(slice_most < specula_core::speed_budget(Duration::from_millis(CLAIM_STEP_BUDGET_MS)), "{said}");
 }
 
 /// A prediction's reading of fates (review 2 of stage 6, M4) reads each entity below burnable
@@ -881,4 +1072,133 @@ fn a_predictions_reading_reads_each_entity_below_burnable_things_once() {
     let (_, whole) = h.forecast(&w, 0).unwrap();
     assert_eq!(whole.fates, f.fates);
     assert_eq!(whole.children, f.children);
+}
+
+/// A thing named `name` below `parent` (a path), with `tags`.
+fn child(w: &mut World, name: &str, parent: &str, at: Vec3, tags: &[&str]) -> u64 {
+    let mut s = SpawnSpec::new(Shape::Cube);
+    s.name = Some(name.into());
+    s.parent = Some(EntityKey::Path(parent.into()));
+    s.position = at;
+    s.scale = Vec3::new(0.8, 0.8, 0.8);
+    s.tags = tags.iter().map(|t| (*t).to_owned()).collect();
+    w.spawn(s, "t").unwrap().id
+}
+
+/// A claim of bob's on `path`, as of `now`.
+fn bobs_claim(w: &World, claims: &mut crate::claims::Claims, path: &str, now: std::time::Instant) {
+    let spec = crate::claims::ClaimSpec { scope: crate::claims::Scope::path(path).unwrap(), lease: crate::claims::DEFAULT_LEASE, note: String::new() };
+    claims.take(w, "bob", "bob", spec, now).unwrap();
+}
+
+/// m1 of stage 6's second review: one rule ([`fire_newly_reaches`]) refuses every write of
+/// elements.json, by an agent that is neither the holder nor a lead, after which fire could
+/// newly take or alter a thing another agent holds: a material's `burnt` from kept to charred or
+/// gone, a material made burnable, a tag mapped to a more dangerous material, and a claimed
+/// thing below an unclaimed one fire would newly take. A write that reaches nothing claimed, or
+/// makes fire do less, is accepted; so is the holder's.
+#[test]
+fn a_write_that_turns_fire_on_another_agents_claimed_things_is_refused_by_one_rule() {
+    let mut w = World::default();
+    let running = r#"{"elements": 1, "tags": {"tree": "wood", "rock": "stone", "hedge": "wood"}, "materials": {"wood": {"burnt": "kept"}}}"#;
+    elements_file(&mut w, running);
+    cube(&mut w, "bobs", Vec3::ZERO, 0.1, &[], None);
+    child(&mut w, "oak", "/bobs", Vec3::new(1.0, 0.4, 0.0), &["tree"]);
+    child(&mut w, "boulder", "/bobs", Vec3::new(3.0, 0.4, 0.0), &["rock"]);
+    cube(&mut w, "pine", Vec3::new(9.0, 0.4, 0.0), 0.8, &["tree"], None);
+    // An unclaimed hedge with a part below it that bob holds.
+    cube(&mut w, "hedge", Vec3::new(-9.0, 0.4, 0.0), 0.8, &["hedge"], None);
+    child(&mut w, "nest", "/hedge", Vec3::new(-9.0, 1.4, 0.0), &[]);
+    let mut h = Host::default();
+    for t in 0..4 {
+        step(&mut h, &w, t);
+    }
+    assert_eq!(h.sim().unwrap().nodes().len(), 4, "oak, boulder, pine and hedge are tracked");
+    let now = std::time::Instant::now();
+    let mut claims = crate::claims::Claims::default();
+    bobs_claim(&w, &mut claims, "/bobs", now);
+    let mallory = crate::journal::Writer::new("mallory", Some("mallory"));
+    let bob = crate::journal::Writer::new("bob", Some("bob"));
+    let code = |claims: &crate::claims::Claims, who, text: &str| h.check_file_claims(&w, claims, who, now, text).err().map(|e| (e.code, e.detail("entity_path").and_then(Json::as_str).map(str::to_owned)));
+    let refused = |path: &str| Some(("claimed", Some(path.to_owned())));
+    let gone = r#"{"elements": 1, "tags": {"tree": "wood", "rock": "stone", "hedge": "wood"}, "materials": {"wood": {"burnt": "gone"}}}"#;
+    assert_eq!(code(&claims, mallory, gone), refused("/bobs/oak"), "kept to gone: fire would take the oak");
+    let charred = r#"{"elements": 1, "tags": {"tree": "wood", "rock": "stone", "hedge": "wood"}, "materials": {"wood": {"burnt": "charred"}}}"#;
+    assert_eq!(code(&claims, mallory, charred), refused("/bobs/oak"), "kept to charred: fire would alter it");
+    let lit_stone = r#"{"elements": 1, "tags": {"tree": "wood", "rock": "stone", "hedge": "wood"}, "materials": {"wood": {"burnt": "kept"}, "stone": {"ignite": 0.5, "burn_s": 5}}}"#;
+    assert_eq!(code(&claims, mallory, lit_stone), refused("/bobs/boulder"), "stone made burnable");
+    let remapped = r#"{"elements": 1, "tags": {"tree": "wood", "rock": "grass", "hedge": "wood"}, "materials": {"wood": {"burnt": "kept"}}}"#;
+    assert_eq!(code(&claims, mallory, remapped), refused("/bobs/boulder"), "rock mapped to a material fire takes");
+    let hedge_gone = r#"{"elements": 1, "tags": {"tree": "wood", "rock": "stone", "hedge": "grass"}, "materials": {"wood": {"burnt": "kept"}}}"#;
+    assert_eq!(code(&claims, mallory, hedge_gone), None, "the hedge is nobody's and nothing claimed is below it yet");
+    bobs_claim(&w, &mut claims, "/hedge/nest", now);
+    assert_eq!(code(&claims, mallory, hedge_gone), refused("/hedge"), "fire taking the hedge would take the nest bob holds");
+    // Accepted: nothing claimed is reached, fire does less, or the holder writes it.
+    let less = r#"{"elements": 1, "tags": {"tree": "wood", "rock": "stone"}, "materials": {"wood": {"burnt": "kept"}}}"#;
+    assert_eq!(code(&claims, mallory, less), None, "fire does less (the hedge untracked)");
+    let moss = r#"{"elements": 1, "tags": {"tree": "wood", "rock": "stone", "hedge": "wood", "moss": "grass"}, "materials": {"wood": {"burnt": "kept"}}}"#;
+    assert_eq!(code(&claims, mallory, moss), None, "a new tag nothing claimed carries");
+    assert_eq!(code(&claims, bob, gone), None, "the holder may");
+    assert_eq!(code(&claims, bob, hedge_gone), None, "the holder may");
+}
+
+/// M6 of stage 6's second review: the claims check reads in steps, and what changed between two
+/// steps is decided again as the step job decides it (each changed id), so the verdict is of the
+/// world as it is at the last step: a claimed thing untagged mid-read is let go, one tagged
+/// mid-read is refused. Each step reads its slice.
+#[test]
+fn a_claims_check_in_steps_decides_the_world_as_it_is_at_its_last_step() {
+    let mut w = World::default();
+    elements_file(&mut w, r#"{"elements": 1}"#);
+    cube(&mut w, "bobs", Vec3::ZERO, 0.1, &[], None);
+    let oak = child(&mut w, "oak", "/bobs", Vec3::new(1.0, 0.4, 0.0), &["tree"]);
+    let elm = child(&mut w, "elm", "/bobs", Vec3::new(2.0, 0.4, 0.0), &[]);
+    for i in 0..9_000 {
+        cube(&mut w, &format!("t{i}"), Vec3::new((i % 100) as f32 * 1.5, 0.4, 10.0 + (i / 100) as f32 * 1.5), 0.8, &["tree"], None);
+    }
+    let mut h = Host::default();
+    let mut t = 0;
+    while t < 4 || h.walking(&w, 0).is_some() {
+        step(&mut h, &w, t);
+        t += 1;
+    }
+    let now = std::time::Instant::now();
+    let mut claims = crate::claims::Claims::default();
+    bobs_claim(&w, &mut claims, "/bobs", now);
+    let mallory = crate::journal::Writer::new("mallory", Some("mallory"));
+    let file = r#"{"elements": 1, "tags": {"tree": "wood"}}"#;
+    for (untag, tag) in [(true, false), (false, true), (false, false)] {
+        let mut w = w.clone();
+        let mut check = ClaimsCheck::start(&h, &w, 0, &claims, mallory, now, file).expect("a claim stops mallory");
+        let epoch = w.draw_epoch();
+        assert!(!check.read(&h, &w, CLAIM_READS_PER_STEP), "9,001 tagged things are more than a step");
+        assert_eq!(check.reads, CLAIM_READS_PER_STEP);
+        let set = |w: &mut World, id: u64, tags: &[&str]| {
+            let u = UpdateSpec { tags: Some(tags.iter().map(|t| (*t).to_owned()).collect()), ..UpdateSpec::default() };
+            w.update(&EntityKey::Id(id), u, "bob").unwrap();
+        };
+        if untag {
+            set(&mut w, oak, &[]);
+        }
+        if tag {
+            set(&mut w, elm, &["tree"]);
+        }
+        let changed: Vec<u64> = w.draw_changes_since(epoch).expect("the record says").collect();
+        for id in changed {
+            check.decide(&w, id);
+        }
+        let mut steps = 1;
+        while !check.read(&h, &w, CLAIM_READS_PER_STEP) {
+            steps += 1;
+        }
+        assert!(steps >= 4, "{steps} steps");
+        let verdict = check.verdict(&w, &claims, now);
+        let said = |v: &Result<(), WorldError>| v.as_ref().err().map(|e| (e.code, e.detail("entity_path").and_then(Json::as_str).map(str::to_owned), e.detail("count").and_then(Json::as_u64)));
+        let want = match (untag, tag) {
+            (true, _) => None,
+            (false, true) => Some(("claimed", Some("/bobs/oak".to_owned()), Some(2))),
+            (false, false) => Some(("claimed", Some("/bobs/oak".to_owned()), Some(1))),
+        };
+        assert_eq!(said(&verdict), want, "untag {untag}, tag {tag}");
+    }
 }

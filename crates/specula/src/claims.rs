@@ -89,7 +89,7 @@ impl Scope {
         Ok(Scope::Region { min, max })
     }
 
-    fn contains_point(&self, p: Vec3) -> bool {
+    pub(crate) fn contains_point(&self, p: Vec3) -> bool {
         match self {
             Scope::Region { min, max } => {
                 p.x >= min.x && p.x < max.x && p.y >= min.y && p.y < max.y && p.z >= min.z && p.z < max.z
@@ -486,6 +486,32 @@ impl Claims {
     /// step-by-step check entirely).
     pub fn could_block(&self, w: Writer, now: Instant) -> bool {
         self.claims.values().any(|c| !c.lets(w, now))
+    }
+
+    /// The claims that stop `w` writing where they cover (live, neither held by nor shared with
+    /// `w`), in id order: what [`Claims::blocking_entity`] looks among.
+    pub fn stopping(&self, w: Writer, now: Instant) -> Vec<&Claim> {
+        self.claims.values().filter(|c| !c.lets(w, now)).collect()
+    }
+
+    /// A number that changes whenever a claim is taken, released, shared or moved, or lapses and
+    /// is swept (every claim's id, owner, session, scope and sharing hashed; not its expiry): a
+    /// step job reading the world under the claims as they were starts again when it moves.
+    pub fn fingerprint(&self) -> u64 {
+        let mut h = specula_core::hash::StableHasher::with_seed(0x636c_6169_6d73);
+        h.write_u64(self.claims.len() as u64);
+        for c in self.claims.values() {
+            h.write_u64(c.id);
+            h.write_str(&c.owner);
+            h.write_str(&c.session);
+            h.write_str(&c.scope.describe());
+            h.write_u64(c.shared.len() as u64);
+            for (name, session) in &c.shared {
+                h.write_str(name);
+                h.write_str(session);
+            }
+        }
+        h.finish()
     }
 
     /// Live claims held by anyone but `w`.
