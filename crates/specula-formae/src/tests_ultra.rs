@@ -889,3 +889,103 @@ fn parallel_sides_that_meet_at_once_are_named_and_the_advice_builds() {
     let r = pillow(&f, 0.05 * w, 0.05 * w, 0.1 * w).unwrap().build(30);
     assert_eq!(rule(&r), "inset_past_middle", "annulus: {r:?}");
 }
+
+/// The keys a refusal once lost: these builds were refused by an earlier round of the raise past
+/// its events (superformulas, spirals, an elliptical arc band, a keyhole whose stem's sides close
+/// as its end does) and are built now. Each is a figure with an optional argument, a profile, an
+/// inset as a share of the figure's width and a detail; the profile names are those of the
+/// review's dump.
+#[test]
+#[ignore = "67 builds, two minutes in release"]
+fn the_keys_a_refusal_once_lost_still_build() {
+    type Key = (&'static str, Option<(&'static str, f64)>, &'static str, f64, u32);
+    let keys: [Key; 67] = [
+    ("archimedean_spiral_band", Some(("start", 0.025)), "pillow", 0.03, 256),
+    ("archimedean_spiral_band", Some(("turns", 1.625)), "chamfer", 0.05, 64),
+    ("archimedean_spiral_band", Some(("turns", 1.625)), "chamferboth", 0.05, 64),
+    ("archimedean_spiral_band", Some(("turns", 1.625)), "pillow", 0.05, 64),
+    ("archimedean_spiral_band", Some(("turns", 1.625)), "rbevel", 0.05, 64),
+    ("archimedean_spiral_band", Some(("turns", 1.625)), "rbevelboth", 0.05, 64),
+    ("archimedean_spiral_band", Some(("turns", 4.5)), "chamfer", 0.02, 256),
+    ("archimedean_spiral_band", Some(("turns", 4.5)), "chamfer", 0.02, 64),
+    ("archimedean_spiral_band", Some(("turns", 4.5)), "chamferboth", 0.02, 256),
+    ("archimedean_spiral_band", Some(("turns", 4.5)), "chamferboth", 0.02, 64),
+    ("archimedean_spiral_band", Some(("turns", 4.5)), "rbevel", 0.02, 64),
+    ("archimedean_spiral_band", Some(("turns", 4.5)), "rbevelboth", 0.02, 64),
+    ("archimedean_spiral_band", Some(("turns", 4.5)), "stepped3", 0.01, 256),
+    ("archimedean_spiral_band", Some(("turns", 4.5)), "stepped3", 0.01, 64),
+    ("catenary_band", Some(("width", 1.5)), "pillow", 0.01, 30),
+    ("elliptical_arc_band", Some(("angle", 359.0)), "chamfer", 0.02, 256),
+    ("elliptical_arc_band", Some(("angle", 359.0)), "chamferboth", 0.02, 256),
+    ("elliptical_arc_band", Some(("angle", 359.0)), "rbevel", 0.02, 256),
+    ("elliptical_arc_band", Some(("angle", 359.0)), "rbevelboth", 0.02, 256),
+    ("elliptical_arc_band", Some(("angle", 359.0)), "stepped3", 0.01, 256),
+    ("gear", Some(("tip", 200.49)), "pillow", 0.002, 30),
+    ("keyhole", None, "chamfer", 0.15, 256),
+    ("keyhole", None, "chamferboth", 0.15, 256),
+    ("keyhole", Some(("radius", 0.375)), "pillow", 0.2, 64),
+    ("keyhole", Some(("radius", 0.375)), "pillow", 0.2, 8),
+    ("keyhole", Some(("radius", 0.375)), "pillow", 0.3, 64),
+    ("keyhole", Some(("radius", 0.375)), "pillow", 0.3, 8),
+    ("keyhole", Some(("radius", 0.375)), "rbevel", 0.15, 64),
+    ("keyhole", Some(("radius", 0.375)), "rbevel", 0.15, 8),
+    ("keyhole", Some(("radius", 0.375)), "rbevelboth", 0.15, 64),
+    ("keyhole", Some(("radius", 0.375)), "rbevelboth", 0.15, 8),
+    ("keyhole", Some(("radius", 0.375)), "stepped64", 0.003, 64),
+    ("keyhole", Some(("radius", 0.375)), "stepped64", 0.003, 8),
+    ("keyhole", Some(("radius", 0.375)), "stepped8", 0.02, 64),
+    ("keyhole", Some(("radius", 0.375)), "stepped8", 0.02, 8),
+    ("logarithmic_spiral_band", Some(("growth", 2.25)), "chamfer", 0.005, 256),
+    ("logarithmic_spiral_band", Some(("growth", 2.25)), "chamferboth", 0.005, 256),
+    ("logarithmic_spiral_band", Some(("growth", 2.25)), "rbevel", 0.005, 256),
+    ("logarithmic_spiral_band", Some(("growth", 3.4699999999999998)), "pillow", 0.01, 256),
+    ("logarithmic_spiral_band", Some(("growth", 3.4699999999999998)), "pillow", 0.03, 256),
+    ("logarithmic_spiral_band", Some(("growth", 3.4699999999999998)), "rbevel", 0.02, 256),
+    ("logarithmic_spiral_band", Some(("growth", 3.4699999999999998)), "rbevelboth", 0.02, 256),
+    ("ogee_arch", Some(("radius", 0.25)), "pillow", 0.2, 256),
+    ("superformula", Some(("a", 0.25)), "pillow", 0.01, 64),
+    ("superformula", Some(("a", 0.25)), "pillow", 0.03, 256),
+    ("superformula", Some(("a", 0.25)), "rbevel", 0.005, 64),
+    ("superformula", Some(("a", 0.25)), "rbevel", 0.02, 256),
+    ("superformula", Some(("a", 0.25)), "rbevelboth", 0.005, 64),
+    ("superformula", Some(("a", 0.25)), "rbevelboth", 0.02, 256),
+    ("superformula", Some(("a", 0.32499999999999996)), "pillow", 0.05, 256),
+    ("superformula", Some(("a", 0.32499999999999996)), "rbevel", 0.05, 256),
+    ("superformula", Some(("a", 0.32499999999999996)), "rbevelboth", 0.05, 256),
+    ("superformula", Some(("a", 0.625)), "pillow", 0.01, 256),
+    ("superformula", Some(("b", 0.25)), "pillow", 0.01, 256),
+    ("superformula", Some(("b", 0.25)), "rbevel", 0.005, 256),
+    ("superformula", Some(("b", 0.25)), "rbevelboth", 0.005, 256),
+    ("superformula", Some(("b", 0.32499999999999996)), "pillow", 0.01, 256),
+    ("superformula", Some(("b", 0.32499999999999996)), "rbevel", 0.005, 256),
+    ("superformula", Some(("b", 0.32499999999999996)), "rbevel", 0.02, 256),
+    ("superformula", Some(("b", 0.32499999999999996)), "rbevelboth", 0.005, 256),
+    ("superformula", Some(("b", 0.32499999999999996)), "rbevelboth", 0.02, 256),
+    ("superformula", Some(("b", 0.625)), "pillow", 0.01, 256),
+    ("superformula", Some(("b", 0.625)), "rbevel", 0.02, 256),
+    ("superformula", Some(("b", 0.625)), "rbevelboth", 0.02, 256),
+    ("superformula", Some(("b", 1.06)), "pillow", 0.05, 256),
+    ("superformula", Some(("b", 1.06)), "rbevel", 0.05, 256),
+    ("superformula", Some(("b", 1.06)), "rbevelboth", 0.05, 256),
+    ];
+    let mut lost: Vec<String> = Vec::new();
+    for (name, arg, profile, share, detail) in keys {
+        let args: Vec<(&str, f64)> = arg.into_iter().collect();
+        let f = given(name, &args);
+        let w = extent(&f);
+        let t = (2.2 * share * w).max(0.1 * w);
+        let solid = match profile {
+            "pillow" => pillow(&f, 0.05 * w, 0.05 * w, share * w),
+            "rbevel" => bevelled(&f, t, share * w, true, false),
+            "rbevelboth" => bevelled(&f, t, share * w, true, true),
+            "chamfer" => bevelled(&f, t, share * w, false, false),
+            "chamferboth" => bevelled(&f, t, share * w, false, true),
+            p => stepped(&f, p["stepped".len()..].parse().unwrap(), 0.02 * w, share * w),
+        };
+        let built = solid.map(|s| s.with_search(0)).and_then(|s| s.count(detail).and_then(|_| s.build(detail)));
+        if let Err(e) = built {
+            lost.push(format!("{name} {arg:?} {profile} {share} at {detail}: {e:?}"));
+        }
+    }
+    assert!(lost.is_empty(), "{} of 67 keys are refused again: {lost:#?}", lost.len());
+}
