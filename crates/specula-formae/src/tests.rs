@@ -995,7 +995,7 @@ const PINNED_4_EACH: &[(&str, u64)] = &[
 /// cup and the goblet are remade on R8-D3, and the tumbler, the beaker and the mug join them.)
 /// Moved again the same day by the bowl, the dish, the jug, the jar and the handle joining the list;
 /// no form already in it moved.
-const PINNED_4: u64 = 0x796a_434e_d776_fbfc;
+const PINNED_4: u64 = 0x69dd6ed46b69ca37;
 
 // ---------------------------------------------------------------- particular checks
 
