@@ -281,6 +281,23 @@ above, this one is what is built:
   `explosion`'s are `cloud` (its smoke) and `rubble` (its debris).
 - `explosion`'s ground ring is dust thrown out along the ground (`shockwave`) until E2 gives it a
   flat ring (stage 3).
+- **The explosion is one flash as a whole, under the measured check too** (2026-11-28, lane
+  `m6-fx`, the ninth builder). It failed the measured check at its defaults at all eight seeds
+  (8 flashes a second over 23% to 38% of the view, over white at about 1 s), though every part
+  but the dust and the debris passed alone. Measured frame by frame at the check's view (the eye
+  3 m from the centre, at ground height): its particles came to ten screens of fill, past the
+  frame's cap of four, so the cap's thinning by each particle's hash dropped and restored large
+  dark puffs from frame to frame; the dust skirt (reaching 3.1 to 4.4 m), sparks and debris
+  passed through the eye (one particle at the eye is a screen of fill); and the charring shell's
+  own puffs faded out while the smoke's faded in over the same pixels. Now: the shell is the
+  smoke's first second (no `char` emitter: the smoke is born at 0.03 s round the fireball with
+  the shell's heat ramp over its first 0.15 of life, then the cloud), the skirt is held back by a
+  drag of 8 (1.6 to 2.1 m) and thinner (alpha 0.45, at most 1 m across), the debris is thrown at
+  2.5 to 5.5 m/s within 50° of the vertical and is 0.04 to 0.12 m (it was 4 to 9 m/s, 65°, 0.09
+  to 0.29 m), the sparks are held back by a drag of 3.5. Peak fill at the check's view 10.3
+  screens to 3.1; it passes at every seed (at most 2.2% of the view; the grenade 0.4%). Where the
+  eye stands inside the blast (radius 3 m and more, or size 10) it still fails: not narrowed, an
+  ignored test names them.
 - `fire`'s `spread` and `explosion`'s `blast` name their Elementa behaviour in the composite;
   nothing runs it until Elementa is in the engine.
 - `size` scales an entry as Froude scaling does: lengths by `size`, times by its square root (so
@@ -411,8 +428,8 @@ crate's own `Cost` (the probe's `costs`):
 | steam | default | 17 | 0.01 | 0.00 (19) | 0.00 | 0.00 | 0.0 |
 | steam | max | 68 | 25.97 | 0.00 (580) | 0.00 | 0.00 | 0.0 |
 | explosion | min | 41 | 0.00 | 0.00 (8) | 0.00 | 0.30 | 0.0 |
-| explosion | default | 136 | 0.99 | 0.01 (111) | 40.00 | 16.00 | 1.0 |
-| explosion | max | 544 | 6997.28 | 0.03 (4074) | 1000.00 | 100.00 | 1.0 |
+| explosion | default | 124 | 0.72 | 0.00 (104) | 40.00 | 16.00 | 1.0 |
+| explosion | max | 508 | 2644.84 | 0.01 (4074) | 1000.00 | 100.00 | 1.0 |
 | sparks | min | 1 | 0.00 | 0.00 (8) | 0.00 | 0.00 | 0.0 |
 | sparks | default | 108 | 0.00 | 0.00 (36) | 0.00 | 0.00 | 0.0 |
 | sparks | max | 480 | 0.15 | 0.00 (706) | 0.00 | 0.00 | 0.0 |

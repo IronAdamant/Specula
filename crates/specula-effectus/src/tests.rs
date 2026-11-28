@@ -389,7 +389,12 @@ fn the_table_at_its_defaults_is_held_by_a_golden_hash() {
 // puffing rate and live as much longer, and its sheets', embers' and smoke's eddies change more
 // slowly as the sheets take over (none of this where there are no sheets); steam's curl field
 // changes at 0.3 where it was 1.0. The black-is-black commit before it left the hash as it was.
-const GOLDEN: u64 = 0x4bbd_e525_7cea_26ff;
+// Re-pinned on purpose (2026-11-28, the explosion one flash as a whole): only the explosion and
+// its aliases (blast, boom, grenade) moved, the one entry whose source changed. Its charring
+// shell is the smoke's first second (no `char` emitter; the smoke born at 0.03 s with the
+// shell's heat ramp over its first 0.15 of life), its dust skirt is held back by a drag of 8, its
+// debris is smaller and thrown slower, and its sparks are held back by a drag of 3.5.
+const GOLDEN: u64 = 0x6094_e9ee_73da_8590;
 
 #[test]
 fn words_are_found_and_typos_answered_with_the_nearest() {
@@ -745,39 +750,29 @@ fn a_decals_variant_is_the_instances_own_from_its_seed() {
 }
 
 /// Every entry, as named and as every alias, passes the measured flash check at its defaults
-/// (one instance, still, at the reference view: `specula_scintilla::pictura`). The engine measures
-/// an agent's own call only past them, so an entry at its defaults is held here; its corners are
-/// measured by the ignored test below (minutes).
-///
-/// **Known to fail, and so listed** (2026-11-27, the joining builder of m6-fx): the entries in
-/// `FLASHING_AT_DEFAULTS` (names or aliases) flash at the reference view at their defaults
-/// (`explosion`: 7 flashes a second over 2.8% of the view, 0.32 s in, over black). The alias
-/// `bonfire` of `fire` flashed red (6 over 2.9%) until the fire's own ember and flame were put
-/// inside the flash rule by their own colours (2026-11-28). The engine does not measure an entry at
-/// its defaults at an agent's spawn (it relies on this test), so until each is calmed it is
-/// accepted there; the test fails when one listed passes (take it off) or one not listed fails.
+/// (one instance, still, at the reference view: `specula_scintilla::pictura`), at each of eight
+/// seeds, **with no exception**. The engine measures an agent's own call only past the defaults,
+/// so an entry at its defaults is held here; its corners are measured by the ignored test below
+/// (minutes). There is no list of entries allowed to flash: one that fails fails this test.
 ///
 /// **At eight seeds, not one** (2026-11-28, the seventh builder): the check draws one seed of
-/// particles, and a game's instances each draw their own. When particles came to be seeded by
-/// their emitter's name, `steam` and `bonfire` began to fail at the check's own seed: measured at
-/// eight seeds (each emitter's stream keyed anew by a suffix to its name), steam failed at 5 of 8
-/// (8 flashes a second over 2.5% to 3.4% of the view) and the bonfire at 5 of 8 (6 to 8 over 1.4%
-/// to 4.5%), the explosion's alias `grenade` at 2. They had passed at the one seed by the luck of
-/// where their particles fell. An entry passes here only if it passes at every one of the eight.
+/// particles, and a game's instances each draw their own (each emitter's stream keyed anew by a
+/// suffix to its name). `steam`, `bonfire` and the explosion's alias `grenade` had passed at the
+/// one seed by the luck of where their particles fell.
 ///
-/// **Mended in their own formulas** (2026-11-28, the eighth builder), under the stricter watch
-/// (seven transitions fail; general and red weighed together): the bonfire failed at 7 of 8
-/// seeds (5 to 8 flashes over 2.6% to 5.5%) and passes at all eight (at most 2.2%) by its
-/// puffing law (sheets born as often as it puffs, each living as long again) and its large
-/// flame's eddies carried with it; steam failed at all eight (3.0% to 3.7%) and passes (at most
-/// 1.1%) with its curl field changing at 0.3 where it was 1.0. **The explosion still fails** at
-/// all eight (8 flashes over 23% to 38%, over white at about 1 s): every one of its emitters
-/// alone passes but the dust skirt (17%) and the debris (3.4%), and with both of those calmed
-/// alone the whole still fails (9% to 31%), so its mend is the composition's (the eighth
-/// builder's handoff note says what was tried).
+/// **The record:** the bonfire and steam were mended in their own formulas (2026-11-28, the
+/// eighth builder: the puffing law; a slower curl field). The explosion (and its aliases) failed
+/// at all eight seeds (8 flashes over 23% to 38% of the view, over white at about 1 s) and the
+/// grenade at five, and they were the last on a list of entries allowed to flash; the list was
+/// removed when they came to pass (2026-11-28, the ninth builder: at most 2.2% and 0.4%). Their
+/// flashes were the composition's: at the 3 m view its particles came to ten screens of fill,
+/// past the frame's cap of four, so the cap's thinning by each particle's hash dropped and
+/// restored large dark puffs from frame to frame; the dust skirt, sparks and debris passed
+/// through the eye; and the charring shell's own puffs faded out as the smoke's faded in. Now
+/// the shell is the smoke's first second, the skirt is held back within about the fireball's
+/// radius, and debris and sparks land short of the view (docs/design/EFFECTUS.md, the explosion).
 #[test]
 fn every_entry_passes_the_measured_check_at_its_defaults() {
-    const FLASHING_AT_DEFAULTS: &[&str] = &["explosion"];
     let words = entries().iter().map(|e| e.name).chain(aliases().iter().map(|a| a.name));
     let mut failing = Vec::new();
     for w in words {
@@ -789,17 +784,11 @@ fn every_entry_passes_the_measured_check_at_its_defaults() {
                 e.emitters.iter_mut().for_each(|m| m.name = format!("{}~{s}", m.name));
             }
             if let Err(err) = e.check_measured() {
-                failing.push((f.entry.name, w, format!("seed {s}: {err}")));
-                break;
+                failing.push((w, format!("seed {s}: {err}")));
             }
         }
     }
-    // A listed entry covers its aliases that compose the same; an alias of another listed by itself.
-    let unexpected: Vec<_> = failing.iter().filter(|(entry, word, _)| !FLASHING_AT_DEFAULTS.contains(word) && !FLASHING_AT_DEFAULTS.contains(entry)).collect();
-    assert!(unexpected.is_empty(), "{unexpected:#?}");
-    for known in FLASHING_AT_DEFAULTS {
-        assert!(failing.iter().any(|(_, word, _)| word == known), "'{known}' passes now: take it off FLASHING_AT_DEFAULTS");
-    }
+    assert!(failing.is_empty(), "{failing:#?}");
 }
 
 /// Every corner of every entry's arguments through the measured check; it fails naming every
@@ -1264,6 +1253,48 @@ fn an_explosion_flashes_at_most_once_at_every_radius_and_size() {
             once(&a, Some(&palette), "every role a step off by the palette");
         }
     }
+}
+
+/// The explosion at `radius` and `size` through the measured flash check at eight seeds (each
+/// emitter's stream keyed anew by a suffix to its name): the seeds it fails at, with the error.
+fn explosion_measured(radius: f64, size: f64) -> Vec<String> {
+    let f = find("explosion").unwrap();
+    let mut a = Args::defaults(&f);
+    a.set(&f, "radius", &Json::from(radius)).unwrap();
+    a.set(&f, "size", &Json::from(size)).unwrap();
+    let c = compose(&f, &a, None).unwrap();
+    (0..8u32)
+        .filter_map(|s| {
+            let mut e = c.effect.clone();
+            if s > 0 {
+                e.emitters.iter_mut().for_each(|m| m.name = format!("{}~{s}", m.name));
+            }
+            e.check_measured().err().map(|err| format!("radius {radius} size {size} seed {s}: {err}"))
+        })
+        .collect()
+}
+
+/// An explosion is one flash under the measured check too, at every one of eight seeds, from a
+/// small radius to its natural one (0.5 m and the default 2 m; its alias the grenade, 1.2 m, by
+/// the defaults test): one rise of light and one fall, its dark parts coming in under the fading
+/// fire and thinning slowly, its fill at the check's 3 m view under the frame's cap.
+#[test]
+fn an_explosion_passes_the_measured_check_up_to_its_natural_radius() {
+    let failing: Vec<String> = [0.5, 2.0].iter().flat_map(|&r| explosion_measured(r, 1.0)).collect();
+    assert!(failing.is_empty(), "{failing:#?}");
+}
+
+/// The measured check at radius 0.5, 2 (the default), 3 and 10 m at sizes 1 and 10, eight seeds
+/// each: it fails naming every radius, size and seed refused. **Known to fail** (2026-11-28, the
+/// ninth builder) where the check's eye, 3 m from the centre, stands inside the blast's reach
+/// (radius 3 and 10 at size 1; radius 0.5, 2 and 3 at size 10): the dust, debris and smoke pass
+/// through the view and the fill passes the frame's cap. Not narrowed: the ranges stand, and what
+/// is drawn there is the window's watch's (docs/design/VFX.md, "Photosensitivity").
+#[test]
+#[ignore = "known to fail where the check's eye stands inside the blast (the ninth builder's handoff)"]
+fn an_explosion_passes_the_measured_check_at_radii_and_sizes() {
+    let failing: Vec<String> = [0.5, 2.0, 3.0, 10.0].iter().flat_map(|&r| [1.0, 10.0].map(|s| (r, s))).flat_map(|(r, s)| explosion_measured(r, s)).collect();
+    assert!(failing.is_empty(), "{failing:#?}");
 }
 
 /// What one composition measures for the continuity and order checks.

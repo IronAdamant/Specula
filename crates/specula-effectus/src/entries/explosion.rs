@@ -8,16 +8,21 @@
 //!   edge), gone in a tenth of a second; and a light thrown on the ground and on what stands near
 //!   (40 at 1.2 m up, dimming over 0.6 s: the fireball's own glow after the flash). And the dust
 //!   it lifts off the ground, thrown
-//!   outward along it and held back by drag (a ring of dust racing out, until the particle
-//!   system has flat rings).
+//!   outward along it and held back by drag within about the fireball's radius (a ring of dust
+//!   racing out, until the particle system has flat rings).
 //! - **The fireball** (a few tenths of a second): hot gas thrown out radially and stopped by
 //!   drag within about its radius, buoyant, cooling by Newton's law ([`crate::heat`]) from
 //!   white-yellow through orange to red; around it a shell of burning gas that chars to soot
-//!   while the core still burns, so it darkens from the outside in.
+//!   while the core still burns, so it darkens from the outside in. **The shell is the smoke's
+//!   first second**: the smoke is born round the fireball as it swells, burning (the shell's heat
+//!   ramp over its first 0.15 of life), and is the soot that rises after; one dark layer that
+//!   comes in under the fading fire and only thins, where a shell of its own faded out as the
+//!   smoke faded in over the same pixels (a rise and a fall again).
 //! - **The smoke** (seconds): a cap of soot that rises buoyantly, spreads as it entrains air and
 //!   thins (its opacity falls as it grows).
 //! - **Ballistic bodies**: sparks (hot, cooling, streaked by their speed, sliding when they
-//!   land) and debris (hot when thrown, cooling to stone, landing and lying on the ground).
+//!   land, held back within about one and a half radii) and debris (hot when thrown, cooling to
+//!   stone, landing within about one and a half radii and lying on the ground).
 //!
 //! - **A larger blast is not a brighter one**: a fireball's surface is as hot at any size, and a
 //!   large one is optically thick, so above the natural radius the fireball is drawn more as
@@ -35,6 +40,12 @@
 //!   of the photosensitivity rule's saturated red (the composition's hold, on the library's own
 //!   colours only: a colour the caller gives is drawn as given), so the measure counts at most one
 //!   flash for a blast at every radius and size and leaves room for two more in the same second.
+//!   **And under the measured check** (`specula_scintilla::pictura`, the eye 3 m from the centre),
+//!   at every seed up to the natural radius: what is large stays out of the eye's reach and its
+//!   fill under the frame's cap there (four screens; past it the frame thins particles by their
+//!   hash, and a dark puff dropped and restored from frame to frame is a flash over the whole of
+//!   it), and what is dark comes in once and thins once. Larger blasts put the eye inside them,
+//!   and the window's watch is what sees those.
 //!
 //! Sudden and heavy: everything starts within 0.03 s, and the tail is seconds.
 
@@ -105,27 +116,22 @@ fn template(ctx: &Ctx) -> Json {
      "size": [[0, 0.6], [0.2, 1.3], [1, 1.1]], "size_random": [0.8, 1.2], "color": {fireball},
      "alpha": [[0, 1], [0.5, 0.9], [1, 0]], "emissive": 2.6, "rotation_deg": [0, 360], "spin_deg": [-60, 60], "texture": "billow",
      "flipbook": {{"cols": 4, "rows": 4, "fps": 0, "random_start": true}}, "blend": "additive", "soft": 0.4, "priority": 4}},
-    {{"name": "char", "bursts": [{{"time": 0.03, "count": 12}}], "lifetime": [0.8, 1.4], "shape": {{"kind": "sphere", "radius": 0.6}},
-     "direction": "radial", "speed": [2.5, 5.5], "drag": 4.5, "gravity": [0, 1.4, 0], "noise": {{"strength": 0.3, "frequency": 0.7, "speed": 0.6}},
-     "size": [[0, 0.7], [0.25, 1.2], [1, 1.5]], "size_random": [0.8, 1.2], "color": {shell},
-     "alpha": [[0, 0], [0.06, 0.95], [0.6, 0.8], [1, 0]], "emissive": 1.8, "rotation_deg": [0, 360], "spin_deg": [-40, 40], "texture": "billow",
-     "flipbook": {{"cols": 4, "rows": 4, "fps": 0, "random_start": true}}, "blend": "alpha", "soft": 0.4, "priority": 4}},
     {{"name": "sparks", "bursts": [{{"time": 0, "count": 50}}], "lifetime": [0.6, 1.4], "shape": {{"kind": "sphere", "radius": 0.3}},
-     "direction": "radial", "speed": [6, 12], "drag": 1.8, "gravity": [0, -9.8, 0], "size": [[0, 0.06], [1, 0.03]], "color": {sparks},
+     "direction": "radial", "speed": [6, 12], "drag": 3.5, "gravity": [0, -9.8, 0], "size": [[0, 0.06], [1, 0.03]], "color": {sparks},
      "alpha": [[0, 1], [0.8, 1], [1, 0]], "emissive": 6, "texture": "streak", "stretch": 0.035, "blend": "additive",
      "collide": {{"ground": true, "mode": "slide"}}, "priority": 3}},
     {{"name": "debris", "bursts": [{{"time": 0, "count": 24}}], "lifetime": [1.4, 2.2], "shape": {{"kind": "sphere", "radius": 0.4}},
-     "direction": [0, 1, 0], "spread_deg": 65, "speed": [4, 9], "gravity": [0, -9.8, 0], "drag": 0.2, "size": 0.18, "size_random": [0.5, 1.6],
-     "color": {debris}, "alpha": [[0, 1], [0.85, 1], [1, 0]], "emissive": 2.2, "rotation_deg": [0, 360], "spin_deg": [-540, 540],
+     "direction": [0, 1, 0], "spread_deg": 50, "speed": [2.5, 5.5], "gravity": [0, -9.8, 0], "drag": 0.2, "size": 0.1, "size_random": [0.4, 1.2],
+     "color": {debris}, "alpha": [[0, 1], [0.85, 1], [1, 0]], "emissive": 2.2, "rotation_deg": [0, 360], "spin_deg": [-270, 270],
      "texture": "shard", "flipbook": {{"cols": 4, "rows": 4, "fps": 0, "random_start": true}}, "blend": "alpha", "collide": {{"ground": true, "mode": "stick"}}, "priority": 2}},
     {{"name": "skirt", "bursts": [{{"time": 0.02, "count": 18}}], "lifetime": [0.9, 1.6], "shape": {{"kind": "disc", "radius": 0.6}},
-     "direction": "radial", "speed": [8, 12], "drag": 3.2, "gravity": [0, 0.3, 0], "size": [[0, 0.4], [1, 1.2]], "size_random": [0.8, 1.2],
-     "color": "{dust}", "alpha": [[0, 0], [0.05, 0.6], [1, 0]], "emissive": 1, "rotation_deg": [0, 360], "spin_deg": [-30, 30], "texture": "billow",
+     "direction": "radial", "speed": [8, 12], "drag": 8, "gravity": [0, 0.3, 0], "size": [[0, 0.4], [1, 1.0]], "size_random": [0.8, 1.2],
+     "color": "{dust}", "alpha": [[0, 0], [0.05, 0.45], [1, 0]], "emissive": 1, "rotation_deg": [0, 360], "spin_deg": [-30, 30], "texture": "billow",
      "flipbook": {{"cols": 4, "rows": 4, "fps": 0, "random_start": true}}, "blend": "alpha", "soft": 0.3, "lit": true, "priority": 2}},
-    {{"name": "smoke", "bursts": [{{"time": 0.15, "count": 12}}], "lifetime": [4.5, 7], "shape": {{"kind": "sphere", "radius": 1.0}},
+    {{"name": "smoke", "bursts": [{{"time": 0.03, "count": 12}}], "lifetime": [4.5, 7], "shape": {{"kind": "sphere", "radius": 1.0}},
      "direction": [0, 1, 0], "spread_deg": 70, "speed": [0.2, 0.9], "drag": 0.9, "gravity": [0, 1.1, 0],
      "noise": {{"strength": 0.25, "frequency": 0.4, "speed": 0.3}}, "size": [[0, 1.0], [0.5, 2.2], [1, 2.8]], "size_random": [0.7, 1.3],
-     "color": [[0, "{cloud}"], [1, "{haze}"]], "alpha": [[0, 0], [0.08, 0.75], [0.5, 0.35], [1, 0]], "emissive": 1, "rotation_deg": [0, 360],
+     "color": {smoke}, "alpha": [[0, 0], [0.02, 0.9], [0.15, 0.75], [0.5, 0.35], [1, 0]], "emissive": 1, "rotation_deg": [0, 360],
      "spin_deg": [-15, 15], "texture": "billow", "flipbook": {{"cols": 4, "rows": 4, "fps": 0, "random_start": true}}, "blend": "alpha", "soft": 0.6, "lit": true, "priority": 1}}
   ],
   "light": {{"color": "{flash}", "intensity": 40, "range": 16, "offset": [0, 1.2, 0], "duration": 0.6}}}}"##,
@@ -135,9 +141,34 @@ fn template(ctx: &Ctx) -> Json {
             [0.5 * (c[0] + f[0]), 0.5 * (c[1] + f[1]), 0.5 * (c[2] + f[2])]
         }),
         dust = ctx.role("dust"),
-        cloud = ctx.role("cloud"),
-        haze = hex_of(hex(ctx.role("cloud")).unwrap_or([0.29, 0.27, 0.26]).map(|x| (x * 1.25).min(1.0))),
+        smoke = smoke_colour(ctx, Some(&shell)),
     ))
+}
+
+/// The share of the smoke's life its burning shell takes (about its first second at the defaults).
+const SHELL: f64 = 0.15;
+
+/// The smoke's colour over its life. With `shell`, the burning shell's heat ramp (flame through
+/// ember and char to soot) over its first [`SHELL`] of it, then the cloud by twice that, thinning to
+/// its haze: the charring shell **is** the smoke's first second, one dark layer that comes in under
+/// the fading fireball and only thins after. Without (no fireball), the cloud from the start.
+fn smoke_colour(ctx: &Ctx, shell: Option<&Json>) -> Json {
+    let cloud = ctx.role("cloud");
+    let haze = hex_of(hex(cloud).unwrap_or([0.29, 0.27, 0.26]).map(|x| (x * 1.25).min(1.0)));
+    let mut keys: Vec<Json> = Vec::new();
+    let ramp = shell.map(|s| s.get("keys").unwrap_or(s)).and_then(Json::as_array);
+    if let Some(ramp) = ramp {
+        for k in ramp {
+            let Some([t, c]) = k.as_array().and_then(|p| <&[Json; 2]>::try_from(p).ok()) else { continue };
+            let Some(t) = t.as_f64() else { continue };
+            keys.push(Json::arr([Json::from(dmath::round_f64(t * SHELL * 1000.0) / 1000.0), c.clone()]));
+        }
+        keys.push(Json::arr([Json::from(2.0 * SHELL), Json::from(cloud)]));
+    } else {
+        keys.push(Json::arr([Json::from(0.0), Json::from(cloud)]));
+    }
+    keys.push(Json::arr([Json::from(1.0), Json::from(haze.as_str())]));
+    Json::arr(keys)
 }
 
 fn drop(j: &mut Json, name: &str) {
@@ -151,17 +182,18 @@ fn make(ctx: &Ctx) -> Made {
     if let Some(f) = a.changed("fireball") {
         if f <= 0.0 {
             drop(&mut j, "fireball");
-            drop(&mut j, "char");
             drop(&mut j, "flash");
+            // No fire, no burning shell: the smoke is the cloud from the start.
+            if let Some(e) = edit::emitter(&mut j, "smoke") {
+                e.set("color", smoke_colour(ctx, None));
+            }
             if let Some(l) = edit::field(&mut j, "light") {
                 edit::scale(l, "intensity", 0.25, 0.0, 1000.0, "light intensity", &mut notes);
             }
         } else {
-            edit::counts(&mut j, f, Some(&["fireball", "char"]), &mut notes);
-            for n in ["fireball", "char"] {
-                let e = edit::emitter(&mut j, n).expect("the fireball");
-                edit::scale(e, "size", f.sqrt(), 0.0, 50.0, "particle size m", &mut notes);
-            }
+            edit::counts(&mut j, f, Some(&["fireball"]), &mut notes);
+            let e = edit::emitter(&mut j, "fireball").expect("the fireball");
+            edit::scale(e, "size", f.sqrt(), 0.0, 50.0, "particle size m", &mut notes);
             if let Some(l) = edit::field(&mut j, "light") {
                 edit::scale(l, "intensity", 0.25 + 0.75 * f, 0.0, 1000.0, "light intensity", &mut notes);
             }
@@ -205,7 +237,7 @@ fn make(ctx: &Ctx) -> Made {
         edit::froude(&mut j, s, &mut notes);
         // A larger blast throws more fire, sparks and smoke, not only larger ones (debris is
         // counted by its own argument).
-        edit::counts(&mut j, s.sqrt().clamp(0.5, 3.0), Some(&["fireball", "char", "sparks", "smoke", "skirt"]), &mut notes);
+        edit::counts(&mut j, s.sqrt().clamp(0.5, 3.0), Some(&["fireball", "sparks", "smoke", "skirt"]), &mut notes);
         if s > 1.0 {
             // Optically thick: a larger fireball covers more than it adds (see the notes).
             if let Some(e) = edit::emitter(&mut j, "fireball") {
