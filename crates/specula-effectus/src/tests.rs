@@ -897,7 +897,7 @@ fn a_large_fire_puffs_by_its_diameter() {
         let sheets = c.effect.emitters.iter().find(|m| m.name == "sheets").map(|m| (m.rate, m.lifetime[1]));
         (c.effect.light.unwrap().flicker_hz, sheets)
     };
-    assert!((light("bonfire", &[]).0 - (puffing_hz(1.6) * 1000.0).round() as f32 / 1000.0).abs() < 1e-6);
+    assert!((light("bonfire", &[]).0 - specula_core::dmath::round_f64(puffing_hz(1.6) * 1000.0) as f32 / 1000.0).abs() < 1e-6);
     assert_eq!(light("fire", &[]).0, 2.6);
     assert_eq!(light("torch", &[]).0, 2.6);
     // All sheets from radius 1 m: rate x life is the stream's (14 (s/10)^0.5 a second x 0.8 tm)
