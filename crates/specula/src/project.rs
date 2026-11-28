@@ -811,7 +811,15 @@ pub struct Scanned {
     /// entries, by the label of what they hold (`notes`, `interface`, `strings`, `style folder`,
     /// `module files`): the rest of such a folder was not looked at.
     pub capped: Vec<&'static str>,
+    /// Looks by name at the mount's own places (`own_places`: a file asked of the disk, a folder
+    /// looked at before it is listed): one a place, at most [`MAX_OWN_PLACES`], whatever the
+    /// folders hold.
+    pub looks: usize,
 }
+
+/// The most own places a mount has (the assets': `style.json`, `style.toml`, `ui/`, `strings/`,
+/// `style/`): the bound on a mount's looks by name ([`Scanned::looks`]).
+pub const MAX_OWN_PLACES: usize = 5;
 
 /// Entries listed of each of a mount's own folders ([`own_places`]): their own count, apart
 /// from the walk's [`SCAN_ENTRIES`]. Why this many: a project's memory reads at most 1,024 notes
@@ -955,6 +963,7 @@ pub fn scan_within(mount: &Mount, budget: usize) -> Scanned {
     let mut skip: Vec<&str> = Vec::new();
     let mut later: Vec<Folder> = Vec::new();
     for place in own_places(mount.kind) {
+        out.looks += 1;
         match *place {
             Place::File(name) => {
                 skip.push(name);
@@ -1471,6 +1480,9 @@ pub struct Disk {
     /// Bytes the mounts asked of the disk, of text and of binary files (what a test holds against
     /// the store's limits: a mount stops reading when the room is used).
     pub bytes_read: [u64; 2],
+    /// Looks by name at the mounts' own places ([`Scanned::looks`]): what a test holds against
+    /// [`MAX_OWN_PLACES`] a mount.
+    pub own_looks: usize,
     /// A watcher run by hand ([`Disk::watch_by_hand`], [`Disk::watch_now`]): tests run its rounds
     /// one at a time, with no thread and no clock.
     by_hand: Option<(Sender<Event>, WatchState)>,
@@ -1551,6 +1563,7 @@ impl Disk {
         for (i, mount) in mounts.iter().enumerate() {
             let walked = scan(mount);
             found.extend(walked.files.iter().map(|(rel, kind, meta)| (rank(*kind), mount.path_of(rel), i, rel.clone(), *kind, *meta)));
+            self.own_looks += walked.looks;
             walks.push((walked.skipped, walked.truncated, walked.unlisted, walked.capped));
         }
         found.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
@@ -2896,6 +2909,55 @@ mod tests {
         assert_eq!(disk.bytes_read, [35, 0], "10 + 20 read and taken, 5 read and refused, none of the file too large");
         assert_eq!(disk.unlisted_tally().values().sum::<usize>(), 2, "{:?}", disk.unlisted_tally());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// **A mount looks at its own places a bounded number of times** (the look by name at the game
+    /// file and at each own folder runs with the rest of the mount's scan, on the engine thread):
+    /// one look a place, at most [`MAX_OWN_PLACES`] a mount, the same for an empty project and
+    /// for one whose own folders and root hold hundreds of entries.
+    #[test]
+    fn a_mount_looks_at_its_own_places_a_bounded_number_of_times() {
+        let looks = |name: &str, fill: bool| {
+            let (dir, mounts) = project_folder(name);
+            if fill {
+                put(&dir, "game.json", "{}");
+                for i in 0..200 {
+                    put(&dir, &format!("notes/n{i:03}.md"), "x");
+                    put(&dir, &format!("assets/ui/s{i:03}.json"), "{}");
+                    put(&dir, &format!("clutter/c{i:03}.txt"), "");
+                }
+            }
+            let module = dir.join("modules/m");
+            put(&module, "Cargo.toml", "x");
+            let mut disk = Disk::default();
+            disk.watch_by_hand();
+            disk.mount_all(mounts, &BTreeMap::new());
+            let at_start = disk.own_looks;
+            disk.mount(Mount { name: "modules/m".into(), root: module, kind: MountKind::Module }, &BTreeMap::new());
+            let _ = std::fs::remove_dir_all(&dir);
+            (at_start, disk.own_looks - at_start)
+        };
+        for fill in [false, true] {
+            let (start, module) = looks(&format!("own-looks-{fill}"), fill);
+            assert!(start <= 2 * MAX_OWN_PLACES && module <= MAX_OWN_PLACES, "{start} {module}");
+            assert_eq!((start, module), (7, 3), "one look a place: root 2, assets 5, module 3");
+        }
+    }
+
+    /// **On Windows a name is matched without regard to case** (PROJECT_DATA.md, "Case"):
+    /// `GAME.JSON` at a project's root is its game file, mirrored as `game.json`. (Elsewhere names
+    /// are matched as written: the test is compiled for Windows only.)
+    #[cfg(windows)]
+    #[test]
+    fn game_json_in_capitals_is_the_game_file_on_windows() {
+        let (dir, mounts) = project_folder("game-capitals");
+        put(&dir, "GAME.JSON", "{}");
+        let mut disk = Disk::default();
+        disk.watch_by_hand();
+        let found = disk.mount_all(mounts, &BTreeMap::new());
+        let games: Vec<(&str, FileKind)> = found.iter().map(|(p, k, ..)| (p.as_str(), *k)).filter(|(_, k)| *k == FileKind::Game).collect();
+        assert_eq!(games, [(GAME_FILE, FileKind::Game)]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// **Among a project's own files, the higher rank wins a full share** (the lead, after the

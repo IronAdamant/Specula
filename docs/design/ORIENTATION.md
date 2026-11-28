@@ -348,6 +348,8 @@ notes are never hidden by a walk cut short, since no walk finds them
 (`project::tests::an_own_folder_past_its_cap_is_said_never_none`,
 `orient::tests::each_line_of_what_is_left_out_says_its_reason`).
 
+**What a mount costs runs on the engine thread** (`project_mount_folders` -> `Disk::mount_all` -> `scan_within`): its looks by name at the game file and the own folders (at most `project::MAX_OWN_PLACES`, 5, a mount), its listing and its reads are owed a worker, a change of its own.
+
 **The store's real bound.** A mount reads files against the store **and the files of the same
 batch before them**, in one order across the mounts of a start: the project's own kinds first
 (`project::rank`: the game file, the modules' files, the style files, the theme, the strings,
