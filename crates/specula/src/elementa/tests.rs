@@ -936,8 +936,11 @@ fn a_fate_is_decided_from_the_subtree() {
 /// slice of 2,048 things 0.81 ms; the walk is 256 a tick since (see `WALK_PER_TICK`). Budgets: the
 /// walk tick 4 ms and the claims slice 4 ms (five times); a quiet tick 1 ms (more than five
 /// times: a millisecond is the least a busy laptop's scheduler can be held to); `elementa_info`
-/// 4 ms, under five times its 1.42 (its pass over the grid's pending work after a load, which
-/// the lead may want gone: the hand-back says so).
+/// 4 ms. Measured again by the sixth builder (this test alone, a quiet machine, two runs): a
+/// walk tick at most 0.50 and 0.59 ms (the tick reaching the node limit 0.19 ms: it was the
+/// crate's buffers doubling), a quiet tick 0.001 ms, `elementa_info` mid-walk 0.11 ms, after a
+/// load 0.03 ms (it passes over nothing held now), in a large fire 0.045 ms, a claims slice 0.52
+/// to 0.54 ms: every budget is more than five times its figure.
 #[test]
 fn a_walk_tick_a_quiet_tick_and_info_after_a_load_keep_their_budgets_at_100000_things() {
     use std::time::{Duration, Instant};
