@@ -1064,12 +1064,16 @@ fn eight_cases(details: &[u32], pillows: &[f64]) -> Vec<(String, Solid, u32)> {
 /// The failures of the fold test over `cases`: a case that does not build (where `must`), and any
 /// built model with a face that points into its solid ([`Mesh::turned_in`]); and how many models
 /// it looked at.
-fn folds_in(cases: Vec<(String, Solid, u32)>, must: bool) -> (Vec<String>, usize) {
-    let (mut failed, mut looked) = (Vec::new(), 0);
+fn folds_in(cases: Vec<(String, Solid, u32)>, must: bool) -> (Vec<String>, usize, [u64; 2]) {
+    let (mut failed, mut looked, mut cost) = (Vec::new(), 0, [0u64; 2]);
     for (key, s, d) in cases {
-        match s.with_search(0).build(d) {
+        let s = s.with_search(0);
+        match s.build(d) {
             Ok(m) => {
                 looked += 1;
+                if s.work_spent() > 0 {
+                    cost = [cost[0] + check_charge(&m), cost[1] + s.work_spent()];
+                }
                 if let Some(t) = m.turned_in() {
                     failed.push(format!("{key}: {t:?}"));
                 }
@@ -1078,7 +1082,7 @@ fn folds_in(cases: Vec<(String, Solid, u32)>, must: bool) -> (Vec<String>, usize
             Err(_) => {}
         }
     }
-    (failed, looked)
+    (failed, looked, cost)
 }
 
 /// **No built model has a face turned inward** (the lead's decision of 2026-11-28: a face whose
@@ -1090,9 +1094,9 @@ fn folds_in(cases: Vec<(String, Solid, u32)>, must: bool) -> (Vec<String>, usize
 /// [`no_built_model_has_a_face_turned_inward_anywhere`].
 #[test]
 fn no_built_model_has_a_face_turned_inward() {
-    let (failed, n) = folds_in(ordinary_cases(&[0.3], &[16, 64]), true);
+    let (failed, n, _) = folds_in(ordinary_cases(&[0.3], &[16, 64]), true);
     assert!(failed.is_empty(), "{} of {n} ordinary cases: {failed:#?}", failed.len());
-    let (failed, n) = folds_in(eight_cases(&[16], &[0.01, 0.1, 0.3]), false);
+    let (failed, n, _) = folds_in(eight_cases(&[16], &[0.01, 0.1, 0.3]), false);
     assert!(failed.is_empty(), "{} of {n} built models of the eight figures: {failed:#?}", failed.len());
     assert!(n >= 100, "only {n} of the eight figures' models built");
 }
@@ -1102,9 +1106,11 @@ fn no_built_model_has_a_face_turned_inward() {
 #[test]
 #[ignore = "minutes in release: every ordinary case and the eight figures at four details"]
 fn no_built_model_has_a_face_turned_inward_anywhere() {
-    let (failed, n) = folds_in(ordinary_cases(&[0.05, 0.3, 5.0], &[16, 64, 128, 256]), true);
+    let (failed, n, [check, spent]) = folds_in(ordinary_cases(&[0.05, 0.3, 5.0], &[16, 64, 128, 256]), true);
     assert!(failed.is_empty(), "{} of {n} ordinary cases: {failed:#?}", failed.len());
-    let (failed, n) = folds_in(eight_cases(&[8, 32, 64, 256], &[0.002, 0.01, 0.03, 0.05, 0.1, 0.2, 0.3, 0.45]), false);
+    let share = check as f64 / spent as f64;
+    assert!(share <= CHECK_SHARE, "over the table the check charged {check} of {spent} steps: {:.2}%", 100.0 * share);
+    let (failed, n, _) = folds_in(eight_cases(&[8, 32, 64, 256], &[0.002, 0.01, 0.03, 0.05, 0.1, 0.2, 0.3, 0.45]), false);
     assert!(failed.is_empty(), "{} of {n} built models of the eight figures: {failed:#?}", failed.len());
 }
 
@@ -1148,6 +1154,90 @@ fn a_fold_that_keeps_the_mesh_closed_is_found() {
     let v = m.faces[top].verts[m.faces[top].verts.len() / 2] as usize;
     m.points[v][1] = -0.3;
     assert!(m.turned_in().is_some(), "a corner pushed through the bottom: no face found turned in");
+}
+
+/// The steps the fold check charges for `m`, every part allowed.
+fn check_charge(m: &Mesh) -> u64 {
+    let mut n = 0u64;
+    assert!(m.turned_in_paced(&mut |k| {
+        n += k;
+        true
+    }).is_some());
+    n
+}
+
+/// Over `cases`: the steps the fold check charged, the steps their builds charged (the check's
+/// among them), and how many were built past their events (the raises the check is part of).
+fn check_share(cases: Vec<(String, Solid, u32)>) -> (u64, u64, usize) {
+    let (mut check, mut spent, mut n) = (0u64, 0u64, 0usize);
+    for (_, s, d) in cases {
+        let s = s.with_search(0);
+        if !s.past_its_events(d).unwrap_or(false) {
+            continue;
+        }
+        if let Ok(m) = s.build(d) {
+            check += check_charge(&m);
+            spent += s.work_spent();
+            n += 1;
+        }
+    }
+    (check, spent, n)
+}
+
+/// The most of a build's steps the fold check may charge, over the table's cases: 7% (measured
+/// 2026-11-28: 6.65% over the 262 builds past their events at 30 cm, details 16 and 64).
+const CHECK_SHARE: f64 = 0.07;
+
+/// **The fold check costs a few per cent of a build** (the lead's decision after slice 7: the
+/// check may not cost a build). Over the table's cases at 30 cm, details 16 and 64, with and
+/// without the modeller's floor, the steps the check charges are at most [`CHECK_SHARE`] of all the
+/// steps their builds charged. The whole table is in
+/// [`no_built_model_has_a_face_turned_inward_anywhere`].
+#[test]
+fn the_fold_check_costs_a_few_per_cent_of_a_build() {
+    let (check, spent, n) = check_share(ordinary_cases(&[0.3], &[16, 64]));
+    assert!(n >= 100, "only {n} built past their events");
+    let share = check as f64 / spent as f64;
+    assert!(share <= CHECK_SHARE, "the check charged {check} of {spent} steps over {n} builds: {:.2}%", 100.0 * share);
+}
+
+/// **The fold check is charged before its work** (as every other part of a raise is: [`Meter`]):
+/// on the pictured gear (pillow 10%, detail 64) it does no more operations than it charges, and
+/// under budgets that stop it in each of its parts (and in its faces, at a spread of them) it does
+/// none after its meter refused.
+#[test]
+fn the_fold_check_is_charged_before_its_work() {
+    use crate::ultra::{ops, Meter};
+    let gear = given("gear", &[("teeth", 12.0), ("root", 0.12025748049687596), ("tip", 0.15032185062109493)]);
+    let m = pillow(&gear, 0.015, 0.015, 0.03).unwrap().with_search(0).build(64).unwrap();
+    let mut asks: Vec<u64> = Vec::new();
+    ops::reset();
+    let on = ops::On::new();
+    let r = m.turned_in_paced(&mut |k| {
+        asks.push(k);
+        true
+    });
+    drop(on);
+    let (done, _, _) = ops::read();
+    let charged: u64 = asks.iter().sum();
+    assert_eq!(r, Some(None));
+    assert!(done > 0 && done <= charged, "{done} operations for {charged} steps");
+    let mut sums: Vec<u64> = asks.iter().scan(0u64, |s, &k| {
+        *s += k;
+        Some(*s)
+    }).collect();
+    let spread: Vec<u64> = (0..64).map(|i| sums[i * (sums.len() - 1) / 63]).collect();
+    sums.truncate(6);
+    for budget in sums.into_iter().chain(spread).map(|s| s - 1) {
+        let meter = Meter::new(budget, None);
+        ops::reset();
+        let on = ops::On::new();
+        let r = m.turned_in_paced(&mut |k| meter.spend(k).is_ok());
+        drop(on);
+        let (done, _, late) = ops::read();
+        assert!(r.is_none(), "a budget of {budget} let the check finish");
+        assert!(done <= budget && late == 0, "budget {budget}: {done} operations, {late} after the refusal");
+    }
 }
 
 /// **A round join's corners are welded as the join is made** (seeded fault F8 took the weld away

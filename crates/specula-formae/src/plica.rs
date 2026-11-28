@@ -4,8 +4,9 @@
 //! points into the solid where the surface passes through itself or folds over onto itself:
 //! every edge is still met once each way, and the volume is still positive. [`Mesh::turned_in`]
 //! finds such a face by the **winding number** of the mesh (how many times the surface wraps a
-//! point: 1 inside the solid, 0 outside) at two points a hair off the face, one in front of it
-//! (along its normal) and one behind. A face that points out has 0 in front and 1 behind.
+//! point: 1 inside the solid, 0 outside) at a point a hair in front of the face (along its
+//! normal). A face that points out has 0 there, and 1 just behind it: the two numbers differ by the
+//! face alone (the surface crossed once, against its normal), so only the one in front is counted.
 //!
 //! The winding number at a point is counted as the signed crossings of the upward vertical ray
 //! from it: each face crossed above the point adds the sign of its normal's height (+1 where the
@@ -16,10 +17,10 @@
 //! plane. f64 rounding in those two tests is about `1e-16` of the size (a sliver's plane, up to
 //! the inverse of its smallest angle times that): four decades under `tol`. A point that comes
 //! within `tol` of something is not trusted; the next of several points inside the face is
-//! tried. The two points stand `h` (a thousandth of a millionth of the size, a thousand `tol`s)
+//! tried. The point stands `h` (a thousandth of a millionth of the size, a thousand `tol`s)
 //! off the face: nearer than any two points of a raise are kept (the merge distance, five
-//! millionths of its plan's size), so no other face passes between a point and its face unless it
-//! touches it. A face for which no point gives a trusted answer is reported too (`sure: false`):
+//! millionths of its plan's size), so no other face passes between the point, its face and the point just behind unless it
+//! touches the face. A face for which no point gives a trusted answer is reported too (`sure: false`):
 //! its points all stand within `tol` of another face, which a well-made solid's do not.
 //!
 //! Each face is tested at one point (near its middle): a face that is only partly folded (a
@@ -33,7 +34,12 @@
 //! entered in the columns of the grid it spans: the ray crosses such a face as many times, with
 //! signs, as the face's outline winds round the point, counted along a line in the plan (cutting
 //! a cap into triangles would cost the square of its corners); each test point's cell and column
-//! looked at.
+//! looked at. Each face's points are made in three stages (the middles of its edges, which decide
+//! nearly every face, then points of its fan triangles, then of its ears), each charged and tried
+//! before the next is made. Its share of a build: 6.65% of the steps of the 262 builds of the
+//! table at 30 cm (details 16 and 64) past their events; 6.1% and 4.8% of the two dearest keys of
+//! the review's dump (a superformula of twelve lobes round-bevelled both ways and a spiral band
+//! pillowed, at 256), which it had pushed past their budget at 20% and 15% (2026-11-28).
 
 use crate::maths::*;
 use crate::mesh::Mesh;
@@ -45,7 +51,8 @@ pub struct TurnedIn {
     pub face: usize,
     /// The winding number just in front of it (0 for a face that points out).
     pub front: i32,
-    /// The winding number just behind it (1 for a face that points out).
+    /// The winding number just behind it (1 for a face that points out): the number in front
+    /// and one, the face crossed once.
     pub back: i32,
     /// Whether the two numbers were decided; `false` where every point tried stood within the
     /// tolerance of another face (the face lies on another), and the numbers are 0.
@@ -171,12 +178,12 @@ impl Rays<'_> {
 /// inside the middles of edges (a thousandth of the edge in from it), each kept only where the
 /// face's own outline wraps it once its way and no edge passes within `tol` of it (a face that does
 /// not turn one way round, a dart's cap, has fan triangles that stand outside it).
-fn inner_points(c: &[P3], nu: P3, tol: f64, pace: &mut dyn FnMut(u64) -> bool) -> Option<Vec<P3>> {
+fn inner_points(c: &[P3], nu: P3, tol: f64, stage: usize, pace: &mut dyn FnMut(u64) -> bool) -> Option<Vec<P3>> {
     let n = c.len();
     const W: [[f64; 3]; 6] = [[1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0], [0.5, 0.25, 0.25], [0.25, 0.5, 0.25], [0.25, 0.25, 0.5], [0.41, 0.35, 0.24], [0.6, 0.3, 0.1]];
     let mix = |a: P3, b: P3, d: P3, w: [f64; 3]| [0, 1, 2].map(|k| w[0] * a[k] + w[1] * b[k] + w[2] * d[k]);
     if n == 3 {
-        return Some(W.iter().map(|&w| mix(c[0], c[1], c[2], w)).collect());
+        return Some(if stage == 0 { W.iter().map(|&w| mix(c[0], c[1], c[2], w)).collect() } else { Vec::new() });
     }
     // The face seen along its normal's greatest axis, turned to wind counter-clockwise.
     let ax = (0..3).max_by(|&a, &b| nu[a].abs().total_cmp(&nu[b].abs())).unwrap_or(1);
@@ -189,17 +196,27 @@ fn inner_points(c: &[P3], nu: P3, tol: f64, pace: &mut dyn FnMut(u64) -> bool) -
     // of up to eight. Each ear looked for, and each point tried, costs a walk of the outline.)
     let mut spread: Vec<usize> = (0..8).map(|k| (k * n) / 8).collect();
     spread.dedup();
-    if !pace(128 * n as u64) {
-        return None;
+    // (Asked in three stages, each charged before its work and tried before the next is made:
+    // the edges' middles, which decide nearly every face; the fan triangles' points; the ears'.
+    // Until 2026-11-28 all three were made and charged at once, 128 steps a corner.)
+    let per = [1 + n as u64, 1 + 6 * n as u64, 1 + 7 * n as u64][stage.min(2)];
+    if stage > 2 || !pace(per * spread.len() as u64) {
+        return if stage > 2 { Some(Vec::new()) } else { None };
     }
     let mut tries: Vec<P3> = Vec::new();
     for &i in &spread {
-        crate::ultra::op(n as u64);
         let (a, b) = (c[i], c[(i + 1) % n]);
-        tries.push(add3(scale3(add3(a, b), 0.5), scale3(cross3(nu, sub3(b, a)), 1e-3)));
-        if (1..n - 1).contains(&i) {
-            tries.extend(W.iter().map(|&w| mix(c[0], c[i], c[i + 1], w)));
+        if stage == 0 {
+            tries.push(add3(scale3(add3(a, b), 0.5), scale3(cross3(nu, sub3(b, a)), 1e-3)));
+            continue;
         }
+        if stage == 1 {
+            if (1..n - 1).contains(&i) {
+                tries.extend(W.iter().map(|&w| mix(c[0], c[i], c[i + 1], w)));
+            }
+            continue;
+        }
+        crate::ultra::op(n as u64);
         // An ear at the corner: it turns the face's way and no other corner stands in it.
         let (p, x, nx) = ((i + n - 1) % n, i, (i + 1) % n);
         let ear = turn(q[p], q[x], q[nx]) > 0.0
@@ -252,10 +269,12 @@ impl Mesh {
     /// refused.
     pub(crate) fn turned_in_paced(&self, pace: &mut dyn FnMut(u64) -> bool) -> Option<Option<TurnedIn>> {
         let corners: u64 = self.faces.iter().map(|f| f.verts.len() as u64).sum();
-        if !pace(8 * corners + 4 * self.points.len() as u64) {
+        // (Each corner looked at twice, for the fans and for each face's normal; each point once,
+        // for the bounds.)
+        if !pace(2 * corners + self.points.len() as u64) {
             return None;
         }
-        crate::ultra::op(corners + self.points.len() as u64);
+        crate::ultra::op(2 * corners + self.points.len() as u64);
         if self.points.is_empty() {
             return Some(None);
         }
@@ -333,42 +352,50 @@ impl Mesh {
             let (a, b) = (r.pts[e[0] as usize][0], r.pts[e[1] as usize][0]);
             (r.column_of(a.min(b) - tol), r.column_of(a.max(b) + tol))
         };
-        // (Each triangle's columns, and each edge's, looked at three times: to count their cells
-        // and columns, to number them, to enter them; their cells, twice. Each charged first.)
-        let cols: u64 = rays.tris.iter().map(|t| {
+        // Each triangle's and edge's columns, from its box (one look each); then each triangle
+        // clipped to each of its columns once, the cells it meets there kept; then each cell entry
+        // counted and placed, each cell's start summed, each edge entered in its columns. Each
+        // part charged before it is done. (Until 2026-11-28 each triangle's columns were clipped
+        // three times and the charge was sixteen steps a column: the check cost a fifth of the
+        // dearest builds and refused two that had built.)
+        if !pace((rays.tris.len() + rays.edges.len()) as u64) {
+            return None;
+        }
+        crate::ultra::op((rays.tris.len() + rays.edges.len()) as u64);
+        let ranges: Vec<(usize, usize)> = rays.tris.iter().map(|t| {
             let (_, a, b) = columns(&rays, t);
-            (b - a + 1) as u64
-        }).sum::<u64>() + rays.edges.iter().map(|e| {
+            (a, b)
+        }).collect();
+        let cols: u64 = ranges.iter().map(|&(a, b)| (b - a + 1) as u64).sum();
+        let ecols: u64 = rays.edges.iter().map(|e| {
             let (a, b) = span(&rays, e);
             (b - a + 1) as u64
-        }).sum::<u64>();
-        if !pace(16 * cols) {
+        }).sum();
+        if !pace(cols) {
             return None;
         }
         crate::ultra::op(cols);
+        // (A triangle's run of cells in one column: its first cell and how many.)
+        let mut runs: Vec<(u32, u32, u32)> = Vec::with_capacity(cols as usize);
         let mut entries = 0u64;
-        for t in &rays.tris {
-            let (ps, a, b) = columns(&rays, t);
+        for (ti, (t, &(a, b))) in rays.tris.iter().zip(&ranges).enumerate() {
+            let ps = t.map(|v| rays.pts[v as usize]);
             for i in a..=b {
                 if let Some((j0, j1)) = column(&rays, &ps, i) {
+                    runs.push((ti as u32, (i * g + j0) as u32, (j1 - j0 + 1) as u32));
                     entries += (j1 - j0 + 1) as u64;
                 }
             }
         }
-        if !pace(4 * entries + 4 * (g * g) as u64) {
+        if !pace(2 * entries + (g * g) as u64 + 2 * ecols) {
             return None;
         }
-        crate::ultra::op(entries + (g * g) as u64);
+        crate::ultra::op(2 * entries + (g * g) as u64 + 2 * ecols);
         let mut count = vec![0u32; g * g + 1];
         let mut ecount = vec![0u32; g + 1];
-        for t in &rays.tris {
-            let (ps, a, b) = columns(&rays, t);
-            for i in a..=b {
-                if let Some((j0, j1)) = column(&rays, &ps, i) {
-                    for j in j0..=j1 {
-                        count[i * g + j + 1] += 1;
-                    }
-                }
+        for &(_, c0, n) in &runs {
+            for c in c0..c0 + n {
+                count[c as usize + 1] += 1;
             }
         }
         for e in &rays.edges {
@@ -388,18 +415,13 @@ impl Mesh {
         rays.estart = ecount.clone();
         rays.items = vec![0; count[g * g] as usize];
         rays.eitems = vec![0; ecount[g] as usize];
-        for (ti, t) in rays.tris.iter().enumerate() {
-            let (ps, a, b) = columns(&rays, t);
-            for i in a..=b {
-                if let Some((j0, j1)) = column(&rays, &ps, i) {
-                    for j in j0..=j1 {
-                        let c = i * g + j;
-                        rays.items[count[c] as usize] = ti as u32;
-                        count[c] += 1;
-                    }
-                }
+        for &(ti, c0, n) in &runs {
+            for c in c0 as usize..(c0 + n) as usize {
+                rays.items[count[c] as usize] = ti;
+                count[c] += 1;
             }
         }
+        drop(runs);
         for (ei, e) in rays.edges.iter().enumerate() {
             let (a, b) = span(&rays, e);
             for i in a..=b {
@@ -407,7 +429,11 @@ impl Mesh {
                 ecount[i] += 1;
             }
         }
-        // Each face: its points, each tried in front and behind until one is decided.
+        // Each face: its points, each tried just in front of it until one is decided. (The point
+        // just behind is not counted: the two stand `h` apart across the face and no other face
+        // passes between them, so the number behind is the number in front and one more. Until
+        // 2026-11-28 both were counted, which doubled the check's dearest part and told nothing
+        // more.)
         for (fi, f) in self.faces.iter().enumerate() {
             let c: Vec<P3> = f.verts.iter().map(|&v| self.points[v as usize]).collect();
             let av = self.area_vector(f);
@@ -416,21 +442,22 @@ impl Mesh {
                 continue;
             }
             let nu = scale3(av, 1.0 / al);
-            let pts = inner_points(&c, nu, tol, pace)?;
             let mut found = None;
-            for m in pts {
-                let (fr, bk) = (add3(m, scale3(nu, h)), sub3(m, scale3(nu, h)));
-                if !pace(rays.cost(fr) + rays.cost(bk)) {
-                    return None;
-                }
-                if let (Some(wf), Some(wb)) = (rays.wind(fr), rays.wind(bk)) {
-                    found = Some((wf, wb));
-                    break;
+            'stages: for stage in 0..3 {
+                for m in inner_points(&c, nu, tol, stage, pace)? {
+                    let fr = add3(m, scale3(nu, h));
+                    if !pace(rays.cost(fr)) {
+                        return None;
+                    }
+                    if let Some(wf) = rays.wind(fr) {
+                        found = Some(wf);
+                        break 'stages;
+                    }
                 }
             }
             match found {
-                Some((0, 1)) => {}
-                Some((front, back)) => return Some(Some(TurnedIn { face: fi, front, back, sure: true })),
+                Some(0) => {}
+                Some(front) => return Some(Some(TurnedIn { face: fi, front, back: front + 1, sure: true })),
                 None => return Some(Some(TurnedIn { face: fi, front: 0, back: 0, sure: false })),
             }
         }
