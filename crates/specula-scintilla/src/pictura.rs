@@ -104,6 +104,14 @@ pub const MAX_WORK: u64 = 55_000_000;
 /// flat: a flat quad's visible part is not known, so it is charged its frame's whole share of its
 /// whole quad, up to its box in the view);
 /// 19.01 greatest below that (motes laid flat at size 10).
+///
+/// Measured again on 2026-11-28, after a flat quad came to be charged its area on the screen in
+/// closed form and a large fire's sheets came to be born at its puffing rate (1,915 sets): least
+/// 1.22, median 2.29; where the work is a tenth of the ceiling or more (663 sets) 1.31 least, 2.15
+/// median, **8.77 greatest, over this factor** (a fire of radius 5, height 3, smoke 1, flicker
+/// 0.6, size 10, plane: its sheets now live up to the format's ten seconds, fewer drawn, while the
+/// estimate's draw part stays at the fill cap); 19.01 greatest below a tenth (the same motes). The
+/// factor is not raised here: that is the lead's decision.
 pub const ESTIMATE_FACTOR: f64 = 8.0;
 pub const ESTIMATE_FACTOR_SMALL: f64 = 20.0;
 /// The near plane (metres): nearer points are not drawn, as on the GPU.
@@ -424,21 +432,31 @@ impl Canvas {
     fn extent(&self, q: &Particle) -> Option<Extent> {
         let area = |r: [u32; 4]| f64::from((r[2] - r[0]) * (r[3] - r[1]));
         if q.facing != [0.0; 3] {
+            // The quad as `draw_flat` lays it (its own turn about its normal), corner by corner.
             let n = q.facing;
             let reference = if n[1].abs() > 0.9 { [0.0, 0.0, 1.0] } else { [0.0, 1.0, 0.0] };
             let a0 = normalize(cross(reference, n));
             let b0 = cross(n, a0);
-            // Turned any way about its normal: the corners lie within this square's.
-            let h = 0.5 * q.size * std::f32::consts::SQRT_2;
+            let (sn, cs) = dmath::sin_cos(q.rotation);
+            let a = [a0[0] * cs + b0[0] * sn, a0[1] * cs + b0[1] * sn, a0[2] * cs + b0[2] * sn];
+            let b = [b0[0] * cs - a0[0] * sn, b0[1] * cs - a0[1] * sn, b0[2] * cs - a0[2] * sn];
+            let h = 0.5 * q.size;
             let (mut lo, mut hi) = ([f32::MAX; 2], [f32::MIN; 2]);
-            for (i, j) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
-                let p = [q.position[0] + h * (i * a0[0] + j * b0[0]), q.position[1] + h * (i * a0[1] + j * b0[1]), q.position[2] + h * (i * a0[2] + j * b0[2])];
+            let mut corners = [[0.0f32; 2]; 4];
+            let mut near = f32::MAX;
+            let mut behind = false;
+            // In order round the square, so that the projected corners are the quadrilateral's.
+            for (k, (i, j)) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)].into_iter().enumerate() {
+                let p = [q.position[0] + h * (i * a[0] + j * b[0]), q.position[1] + h * (i * a[1] + j * b[1]), q.position[2] + h * (i * a[2] + j * b[2])];
                 match self.project(p) {
-                    Some((s, _)) => {
+                    Some((s, z)) => {
+                        corners[k] = s;
+                        near = near.min(z);
                         lo = [lo[0].min(s[0]), lo[1].min(s[1])];
                         hi = [hi[0].max(s[0]), hi[1].max(s[1])];
                     }
                     None => {
+                        behind = true;
                         lo = [0.0, 0.0];
                         hi = [WIDTH as f32, HEIGHT as f32];
                     }
@@ -446,8 +464,33 @@ impl Canvas {
             }
             let r = self.texels(lo, hi)?;
             let t = self.texel as f32;
-            let whole = f64::from(((hi[0] - lo[0]) / t + 1.0).max(0.0) * ((hi[1] - lo[1]) / t + 1.0).max(0.0));
-            return Some((r, area(r), whole.max(area(r)), None));
+            if behind {
+                // A corner behind the eye: the quad reaches past the view's edge; all of it.
+                return Some((r, area(r), area(r), None));
+            }
+            // **Its area on the screen in closed form** (the doubt of 2026-11-28: a flat quad was
+            // charged the box of every turn of it, about twice its area face on and far more
+            // slanted). A square seen in perspective is a convex quadrilateral whose corners are
+            // the projected ones: its area A (the shoelace formula) and perimeter P, in texels.
+            // Texel centres inside a convex region number at most A + P/2 + 1 (the lattice-point
+            // bound for convex sets), which is what is charged for the whole quad.
+            //
+            // Its texture is not spread evenly over that area: a plane element dS at depth z
+            // (along the view's axis) is drawn over f²·D·dS / z³ pixels, D the eye's distance from
+            // the quad's plane (the solid angle dS·cos θ / r², over cos³ α of the image plane off
+            // the axis, with r cos α = z and r cos θ = D). So a share s of the texture's texels
+            // covers at most s·size²·f²·D / z_near³ pixels, z_near its nearest corner's depth (z is
+            // linear over the plane), however the texture lies on it: the quad is charged A·κ
+            // with κ = (size²·f²·D / z_near³) / A ≥ 1, so that [`sample_extent`]'s share of it is
+            // that bound, and the A + P/2 + 1 of its outline on top.
+            let shoelace = (0..4).map(|k| corners[k][0] * corners[(k + 1) % 4][1] - corners[(k + 1) % 4][0] * corners[k][1]).sum::<f32>().abs() * 0.5;
+            let perimeter: f32 = (0..4).map(|k| dist2(corners[k], corners[(k + 1) % 4])).sum();
+            let eye = [0.0, 0.0, EYE_DISTANCE];
+            let d = dot([q.position[0] - eye[0], q.position[1] - eye[1], q.position[2] - eye[2]], n).abs();
+            let most = q.size * q.size * self.focal * self.focal * d / (near * near * near);
+            let px = f64::from(shoelace.max(most).max(0.0)) / f64::from(t * t);
+            let whole = px + f64::from(perimeter / t) * 0.5 + 1.0;
+            return Some((r, area(r), whole, None));
         }
         let (c, d) = self.project(q.position)?;
         let size = (q.size * self.focal / d).max(self.min_px);
@@ -653,6 +696,11 @@ fn band(k: f32, c: f32, h: f32) -> Option<(f32, f32)> {
 
 fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+/// The distance between two screen points.
+fn dist2(a: [f32; 2], b: [f32; 2]) -> f32 {
+    ((a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1])).sqrt()
 }
 
 fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {

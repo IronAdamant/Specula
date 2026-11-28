@@ -321,3 +321,24 @@ fn an_effect_over_the_ceiling_is_refused_with_its_estimate() {
     let u = m.unverified.clone().unwrap_or_default();
     assert!(m.estimate > MAX_WORK && u.contains(&m.estimate.to_string()) && u.contains(&MAX_WORK.to_string()) && m.work == 0, "{m:?}");
 }
+
+/// A flat quad is charged its area on the screen in closed form (2026-11-28): never under the
+/// texels it writes, and near them. It was charged the box of every turn of it about its normal,
+/// which over-estimated it most when it was slanted to the eye (26 more corners of the effects
+/// library became unverifiable for it).
+#[test]
+fn a_flat_quad_is_charged_its_own_area() {
+    let all = Options { stop_at_failure: false, max_work: u64::MAX, ..Options::default() };
+    // Falling below the eye, so that a quad facing up is seen slanted, not edge on.
+    for (facing, size) in [(r#""facing": "up""#, 0.8), (r#""facing": "up""#, 2.5), (r#""plane": true"#, 1.2)] {
+        let text = format!(r##"{{"emitters": [{{"rate": 6, "lifetime": 1.5, "size": {size}, "color": "#808080", "blend": "alpha", "alpha": [[0, 0.5], [1, 0.5]], "rotation_deg": [0, 360], "texture": "soft", "direction": [0, -1, 0], "speed": 1.2, {facing}}}]}}"##);
+        let e = effect(&text);
+        let m = measure_with(&e, &Params::default(), &all);
+        let est = estimate_parts(&e, &Params::default(), &all);
+        let drawn = m.work_parts[1] as f64;
+        assert!(drawn > 0.0 && est[1] >= drawn, "{facing} {size}: estimated {} texels drawn for {drawn}", est[1]);
+        // 6.3, 6.4 and 2.5 (the frame-to-frame margins of the estimate included); the box of
+        // every turn charged 7.5 and 8.9 for the two quads facing up.
+        assert!(est[1] / drawn <= 7.0, "{facing} {size}: drawn estimate over work {:.2}", est[1] / drawn);
+    }
+}
