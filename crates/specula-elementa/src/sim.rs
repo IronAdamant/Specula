@@ -35,6 +35,21 @@ pub const BURN_DRY: f32 = 0.1;
 pub const FLAME_RATE: f32 = 2.0;
 /// A frozen thing thaws this much above its freezing heat (so a thing at the line does not flicker).
 pub const THAW_MARGIN: f32 = 0.1;
+/// A thing that cools, given no heat at a step and neither burning nor waiting to catch, whose
+/// heat is within this of the ambient after the step's cooling is at the ambient (2^-14).
+///
+/// Why this size: the least rise above the ambient that can change anything is 0.01 at the
+/// ambient a world starts at (a material's `ignite` is at least 0.01 and its `freeze` at most
+/// −0.01, the config's own ranges; [`THAW_MARGIN`] is 0.1 and [`WET_BLOCK`] is a wetness, not a
+/// heat), so this is 164 times below it. The snap moves heat only toward the ambient, and never
+/// onto or across a threshold of the node's material (its `ignite`, its `freeze`, or `freeze` +
+/// [`THAW_MARGIN`]): a node whose ambient lies within 2^-14 of one of them is left to cool as
+/// before (an ambient set right at grass's `ignite` would otherwise set every blade alight). So
+/// it changes when a node reaches the ambient, and never what any comparison of its heat says. Its one other effect, on drying (`DRY_HOT` × heat), is at most 2^-14 × 0.05 a second,
+/// under a fifth of a percent of the slowest drying ([`DRY_BASE`]). Without it, cooling in f32
+/// near an ambient of 0 takes thousands of steps to settle to the bit, and every one is a step
+/// that looks at the node.
+pub const SETTLE_HEAT: f32 = 1.0 / 16_384.0;
 /// Heat an ember gives the thing it lands on.
 pub const EMBER_HEAT: f32 = 0.25;
 /// How far past the reach an ember can fly in a 4 m/s wind (further in more, up to 4 times).
@@ -509,6 +524,9 @@ pub struct Elementa {
     before: Vec<Node>,
     burnt_ids: Vec<u64>,
     pub(crate) report: StepReport,
+    /// (Tests only: steps as before settling was a rule, to show what it changes.)
+    #[cfg(test)]
+    unsettled: bool,
 }
 
 /// How much a neighbour's direction leans the heat it is given: downwind and upward more.
@@ -550,6 +568,23 @@ pub(crate) fn relax(n: &mut Node, m: &Material, ambient: f32, dt: f32) {
         n.heat += (ambient - n.heat) * (m.cool * dt).min(1.0);
         n.wet = (n.wet - dt * (DRY_BASE + DRY_HOT * n.heat.max(0.0))).max(m.quench).min(1.0);
     }
+}
+
+/// After a step's cooling, a node that cools, was given no heat and neither burns nor waits to
+/// catch comes to the ambient once within [`SETTLE_HEAT`] of it, unless a threshold of its material
+/// lies between (or on) its heat and the ambient.
+#[inline]
+pub(crate) fn settle(n: &mut Node, m: &Material, ambient: f32) {
+    if m.cool <= 0.0 || n.phase == Phase::Burning || n.ready_at != NOT_READY || (n.heat - ambient).abs() > SETTLE_HEAT {
+        return;
+    }
+    let (lo, hi) = if n.heat < ambient { (n.heat, ambient) } else { (ambient, n.heat) };
+    let between = |t: f32| lo <= t && t <= hi;
+    let thresholds = [m.ignite, m.freeze, m.freeze.map(|f| f + THAW_MARGIN)];
+    if thresholds.iter().flatten().any(|t| between(*t)) {
+        return;
+    }
+    n.heat = ambient;
 }
 
 /// One node's share of [`Elementa::hash`]: every field of it, by its exact bits, through the
@@ -677,7 +712,23 @@ impl Elementa {
             before: Vec::new(),
             burnt_ids: Vec::new(),
             report: StepReport::default(),
+            #[cfg(test)]
+            unsettled: false,
         })
+    }
+
+    /// Whether a step settles nodes near the ambient ([`SETTLE_HEAT`]): always, but in the
+    /// crate's own tests that show what the rule changes.
+    #[inline]
+    fn settling(&self) -> bool {
+        #[cfg(test)]
+        {
+            !self.unsettled
+        }
+        #[cfg(not(test))]
+        {
+            true
+        }
     }
 
     /// Room in the step's and the acts' buffers for every node, so that a step or an act never
@@ -1671,11 +1722,15 @@ impl Elementa {
         rep.waiting = queue.len().saturating_sub(room) as u32;
         let burning = burning + queue.len().min(room) as u32;
         self.queue = queue;
+        let settling = self.settling();
         for &j in &look {
             let node = &mut self.nodes[j as usize];
             let m = &self.config.materials[usize::from(node.material)];
             let old = *node;
             relax(node, m, self.ambient, dt);
+            if settling && self.gain[j as usize] <= 0.0 {
+                settle(node, m, self.ambient);
+            }
             sum = resum(sum, &old, node);
         }
         self.node_sum = sum;
@@ -1919,6 +1974,7 @@ mod rest {
     //! A spread step looks only at what burns, waits, settles or is reached (`stir`): the same
     //! states as a step that looks at every node, and nothing at all once everything is at rest.
     use super::*;
+    use std::collections::{BTreeMap, BTreeSet};
 
     fn forest(e: &Elementa, n: usize) -> Vec<NodeDesc> {
         let cols = (0..).find(|c| c * c >= n).unwrap_or(1);
@@ -1990,6 +2046,155 @@ mod rest {
         // given heat is looked at until its heat has settled to the bit, which in f32 near an
         // ambient of 0 takes thousands of steps: this forest came to rest 69,582 ticks later.)
         assert!(looked.0 < looked.1, "looking only at the stirred is the lesser work: {looked:?}");
+    }
+
+    fn lit(at: Vec3) -> Act {
+        Act { kind: ActKind::Ignite, target: Target::Sphere { at, radius: 4.0 }, amount: 1.0 }
+    }
+
+    /// A fire that has gone out comes to rest: every node is at rest within the spread steps the
+    /// slowest cooling here (wood's 0.1 a second, at the default 10 steps a second) takes to bring
+    /// the hottest heat (1) within [`SETTLE_HEAT`] of the ambient (966 steps), and a spread step
+    /// then looks at nothing. (Before settling, this forest was still stirred thousands of steps
+    /// later: a heat cooling by a factor each step reaches the ambient to the bit only when the
+    /// factor's product rounds to it.)
+    #[test]
+    fn a_fire_gone_out_comes_to_rest_and_a_step_then_looks_at_nothing() {
+        let mut e = sim(1_200);
+        let spread = |e: &mut Elementa| loop {
+            let r = *e.step();
+            if r.spread {
+                return r;
+            }
+        };
+        e.act(lit(Vec3::new(17.0, 0.5, 17.0))).unwrap();
+        let mut steps = 0u32;
+        loop {
+            let r = spread(&mut e);
+            steps += 1;
+            assert!(steps < 20_000, "the fire goes out");
+            if steps > 5 && r.burning == 0 && r.waiting == 0 {
+                break;
+            }
+        }
+        assert!(e.nodes().iter().filter(|n| n.phase == Phase::Burnt).count() > 100, "a fire burnt out");
+        let dt = 1.0 / e.config().spread_hz as f32;
+        let slowest = ["grass", "wood"].map(|m| e.config().materials[usize::from(e.config().material(m).unwrap())].cool).into_iter().fold(f32::MAX, f32::min);
+        let (mut h, mut bound) = (1.0f32, 0u32);
+        while h > SETTLE_HEAT {
+            h *= 1.0 - (slowest * dt).min(1.0);
+            bound += 1;
+        }
+        assert_eq!(bound, 966, "the stated bound");
+        let mut quiet = 0u32;
+        while e.stirred() > 0 {
+            spread(&mut e);
+            quiet += 1;
+            assert!(quiet <= bound, "still {} stirred {quiet} steps after the fire went out", e.stirred());
+        }
+        let r = spread(&mut e);
+        assert_eq!(r.node_updates, 0, "a step after the fire looks at nothing");
+        assert!(e.nodes().iter().all(|n| n.heat.to_bits() == e.ambient().to_bits()), "every node is at the ambient");
+    }
+
+    /// Settling changes when a node reaches the ambient, never what burns: in five scenarios
+    /// (a calm fire, a fire in wind with embers, one cut by a tight work limit, the history of
+    /// the test above with a winter, a thaw, wetting, removes, adds and a chill, and a winter with
+    /// ice and snow warmed again), a run that settles and one that does not ignite the same
+    /// things, burn out the same things, freeze and thaw the same things, and end with every node
+    /// in the same phase.
+    #[test]
+    fn settling_changes_no_fires_outcome() {
+        type Script = fn(u64, &mut Elementa);
+        let calm: Script = |t, e| {
+            if t == 5 {
+                e.act(lit(Vec3::new(17.0, 0.5, 17.0))).unwrap();
+            }
+        };
+        let windy: Script = |t, e| {
+            if t == 5 {
+                e.set_wind(Vec3::new(9.0, 0.0, 3.0)).unwrap();
+                e.act(lit(Vec3::new(8.0, 0.5, 17.0))).unwrap();
+            }
+        };
+        let history: Script = |t, e| match t {
+            5 => {
+                e.set_wind(Vec3::new(6.0, 0.0, 2.0)).unwrap();
+                e.act(lit(Vec3::new(17.0, 0.5, 17.0))).unwrap();
+            }
+            300 => e.set_ambient(-0.6).unwrap(),
+            500 => e.set_ambient(0.0).unwrap(),
+            600 => {
+                e.act(Act { kind: ActKind::Wet, target: Target::Sphere { at: Vec3::new(10.0, 0.5, 25.0), radius: 6.0 }, amount: 0.8 }).unwrap();
+                e.act(lit(Vec3::new(25.0, 0.5, 8.0))).unwrap();
+            }
+            700 => {
+                let ids: Vec<u64> = (1..400).step_by(3).collect();
+                e.remove_many(&ids);
+            }
+            800 => {
+                let wood = e.config().material("wood").unwrap();
+                e.add(NodeDesc::new(90_000, wood, Vec3::new(30.0, 1.5, 30.0), Vec3::new(0.35, 1.5, 0.35)).heat(0.9)).unwrap();
+                e.act(Act { kind: ActKind::Chill, target: Target::Sphere { at: Vec3::new(30.0, 0.5, 5.0), radius: 5.0 }, amount: 0.5 }).unwrap();
+            }
+            _ => {}
+        };
+        let winter: Script = |t, e| match t {
+            0 => {
+                let (ice, snow) = (e.config().material("ice").unwrap(), e.config().material("snow").unwrap());
+                let cold: Vec<NodeDesc> = (0..200u64).map(|i| NodeDesc::new(50_000 + i, if i % 2 == 0 { ice } else { snow }, Vec3::new((i % 20) as f32 + 40.0, 0.3, (i / 20) as f32), Vec3::new(0.3, 0.3, 0.3))).collect();
+                e.add_many(&cold).unwrap();
+                e.set_ambient(-0.3).unwrap();
+            }
+            900 => e.set_ambient(0.2).unwrap(),
+            1_000 => {
+                e.act(lit(Vec3::new(17.0, 0.5, 17.0))).unwrap();
+            }
+            _ => {}
+        };
+        let scenarios: [(&str, &str, Script); 5] = [
+            ("calm", r#"{"elements": 1}"#, calm),
+            ("windy", r#"{"elements": 1}"#, windy),
+            ("tight work", r#"{"elements": 1, "limits": {"burning": 24, "work": 1024}}"#, calm),
+            ("history", r#"{"elements": 1, "limits": {"nodes": 32768, "burning": 512, "work": 20000}}"#, history),
+            ("winter", r#"{"elements": 1}"#, winter),
+        ];
+        for (name, config, script) in scenarios {
+            let run = |unsettled: bool| {
+                let mut e = Elementa::new(Config::parse(config).unwrap(), 60, 9).unwrap();
+                e.unsettled = unsettled;
+                let nodes = forest(&e, 1_200);
+                e.add_many(&nodes).unwrap();
+                let (mut lit, mut burnt, mut frozen, mut thawed) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
+                let mut was: BTreeMap<u64, Phase> = BTreeMap::new();
+                for t in 0..6_000u64 {
+                    script(t, &mut e);
+                    e.step();
+                    burnt.extend(e.burnt_now());
+                    for n in e.nodes() {
+                        let before = was.insert(n.id, n.phase);
+                        match (before, n.phase) {
+                            (_, Phase::Burning) => {
+                                lit.insert(n.id);
+                            }
+                            (Some(Phase::Intact) | None, Phase::Frozen) => {
+                                frozen.insert(n.id);
+                            }
+                            (Some(Phase::Frozen), Phase::Intact) => {
+                                thawed.insert(n.id);
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                let phases: Vec<(u64, Phase)> = e.nodes().iter().map(|n| (n.id, n.phase)).collect();
+                (lit, burnt, frozen, thawed, phases, e.burning())
+            };
+            let (a, b) = (run(false), run(true));
+            assert!(!a.0.is_empty(), "{name}: something burns");
+            assert_eq!((&a.0, &a.1, &a.2, &a.3, a.5), (&b.0, &b.1, &b.2, &b.3, b.5), "{name}: what ignites, burns out, freezes and thaws");
+            assert_eq!(a.4, b.4, "{name}: every node's phase at the end");
+        }
     }
 
     /// A spread step with nothing burning, nothing waiting and nothing settling looks at no node:

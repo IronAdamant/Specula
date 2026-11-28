@@ -248,6 +248,9 @@ impl Elementa {
                 return Some(s);
             }
             relax(&mut n, mt, self.ambient, dt);
+            if q <= 0.0 {
+                crate::sim::settle(&mut n, mt, self.ambient);
+            }
         }
         None
     }

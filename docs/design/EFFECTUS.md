@@ -574,6 +574,7 @@ the wind; Rothermel's 1972 spread model is the usual reference), but no number i
 | `BURN_DRY` | 0.1 s⁻¹ | a fire dries itself; a douse under 0.5 is beaten in a few seconds |
 | `FLAME_RATE` | 2 s⁻¹ | a burning thing settles at its flame heat in about a second |
 | `THAW_MARGIN` | 0.1 | a thing at its freezing line does not freeze and thaw every step |
+| `SETTLE_HEAT` | 2^-14 (6.1e-5) | a thing that cools, is given no heat and neither burns nor waits comes to the ambient once within it, unless a threshold of its material (`ignite`, `freeze`, `freeze` + `THAW_MARGIN`) lies on or between its heat and the ambient; 164 times below the least rise that can change anything at the starting ambient (`ignite` is at least 0.01, `freeze` at most −0.01), so it changes when a node reaches the ambient and never what any comparison of its heat says; without it a fire that has gone out is looked at for thousands of steps |
 | ember heat, range, wind | 0.25, 3 m, 1 m/s | one ember warms; two close together light dry wood; calm air carries none |
 
 The built-in materials (a project overrides any field and adds its own; a new burning material
@@ -1343,9 +1344,18 @@ call), held by `a_walk_tick_a_quiet_tick_and_info_after_a_load_keep_their_budget
   agrees tick for tick through a fire, a winter, a thaw, acts, moves, removes and adds, and the
   crate's golden tests hold. The counted work moved: a step's `node_updates` is what it looked at,
   and its `grid_ops` come at the first step something burns (`limits.rs`, `costs.rs` and
-  `boundaries.rs` said so before and say this now). A node given heat stays stirred until its heat
-  has settled to the bit: in f32 near an ambient of 0 that takes thousands of steps (a burnt forest
-  of 3,000 came to rest 69,582 ticks after a winter, a thaw and a fire). An act between a change
+  `boundaries.rs` said so before and say this now). A node given heat stayed stirred until its heat
+  had settled to the bit: in f32 near an ambient of 0 that took thousands of steps (a burnt forest
+  of 3,000 came to rest 69,582 ticks after a winter, a thaw and a fire). **A node settles since the
+  sixth builder** (`SETTLE_HEAT`, in the table of numbers): within 2^-14 of the ambient, with no
+  threshold of its material between, it is at the ambient, so a fire that has gone out is at rest
+  within the steps its slowest cooling takes to come that close (966 spread steps for wood, a
+  test's bound), and a step then looks at nothing. This changed results once, on purpose: states
+  and hashes of a run that cools near the ambient differ from before; the crate holds no literal
+  hash (its golden tests are a run against its twin, a load, a prediction), and a test runs five
+  scenarios settling and not (a calm fire, wind and embers, a tight work limit, a winter, a thaw,
+  wetting, removes and adds, and an ambient set right at grass's `ignite`) and finds the same
+  things ignite, burn out, freeze and thaw, and every node in the same phase at the end. An act between a change
   and the next burning step looks at every node (its own fallback, the same result).
 - **What a walk tick cost was not the reading** (the 12 µs an entity of the fourth builder's
   figure was the whole tick in the test build): reading an entity's tag, box and material is about
