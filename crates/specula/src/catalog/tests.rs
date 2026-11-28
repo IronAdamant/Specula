@@ -70,7 +70,7 @@ fn the_ceilings_hold_for_the_whole_answer() {
             unlisted.insert((l, w), 99_999);
         }
     }
-    let s = Store { open: true, files: Files::of(files.iter().map(|(p, k, t)| (p.as_str(), *k, Arc::clone(t)))), unlisted, cut_short: true };
+    let s = Store { open: true, files: Files::of(files.iter().map(|(p, k, t)| (p.as_str(), *k, Arc::clone(t)))), unlisted, cut_short: true, capped: Default::default() };
     let j = index(&s);
     assert!(j.get("kinds").and_then(|k| k.get("recipes")).is_some() && j.get("kinds").and_then(|k| k.get("interface")).is_some());
     // The largest line that says what changed, written into each answer as the handler writes it.
@@ -253,6 +253,82 @@ fn a_cursor_survives_its_row_and_its_neighbours_changing() {
     for p in &always {
         assert!(given.contains(p), "{p} existed for the whole walk and was given");
     }
+}
+
+/// **A page fits its ceiling whatever the paths** (review 4, finding 3: a page of one row with a
+/// deep, long path was 9,442 bytes against 8,192): rows at the longest path the store admits
+/// (sixteen names of 128 characters of four bytes, eight folders deep below `models`) are paged
+/// at one, two and five a page; every page is under the ceiling with room for the change line,
+/// every cursor within [`CURSOR_LEN`], and every row is given once, in order, while the rows on
+/// either side of the cursor are deleted between pages; a page whose cursor's every row is gone
+/// begins a little before and says so; one row that cannot fit has a text cut, with a mark.
+#[test]
+fn a_page_fits_its_ceiling_at_the_longest_paths() {
+    let wide = |n: usize| "\u{20000}".repeat(n);
+    let folders: Vec<String> = (0..6).map(|i| format!("p{i}{}", wide(126))).chain(std::iter::once("models".to_owned())).chain((0..7).map(|i| format!("d{i}{}", wide(126)))).collect();
+    let deep = format!("assets/{}", folders.join("/"));
+    assert_eq!(deep.split('/').count(), 15);
+    let path = |i: usize| format!("{deep}/{i:03}{}.json", wide(120));
+    let room = format!(",{}:{}", Json::from(crate::orient::CHANGED_KEY), Json::from("x".repeat(crate::orient::MAX_CHANGE).as_str())).len();
+    for limit in [1, 2, 5] {
+        let mut s = Store { open: true, ..Store::default() };
+        for i in 0..24 {
+            add(&mut s, &path(i), FileKind::Recipe, r#"{"about": "a crate", "parts": []}"#);
+        }
+        let always: Vec<String> = (0..24).filter(|i| i % 4 == 1).map(path).collect();
+        let q = Query { kind: Some("recipes".into()), limit: Some(limit), ..Query::default() };
+        let (mut cursor, mut given): (Option<String>, Vec<String>) = (None, Vec::new());
+        for _ in 0..100 {
+            let page = answer(&s, &Query { cursor: cursor.clone(), ..q.clone() }).unwrap();
+            assert!(page.to_string().len() + room <= MAX_ROWS_BYTES, "{limit} a page: {} bytes", page.to_string().len());
+            let items = page.get("items").and_then(Json::as_array).unwrap();
+            assert!(!items.is_empty());
+            for r in items {
+                given.push(r.get("id").and_then(Json::as_str).unwrap().to_owned());
+            }
+            let Some(c) = page.get("next_cursor").and_then(Json::as_str) else { break };
+            assert!(c.len() <= CURSOR_LEN, "{}", c.len());
+            cursor = Some(c.to_owned());
+            // The last row given and the one after it, deleted unless they stay the whole walk.
+            let last = s.files.iter().position(|e| id_of(&e.path) == *given.last().unwrap());
+            let paths: Vec<String> = s.files.iter().map(|e| e.path.to_string()).collect();
+            if let Some(at) = last {
+                for p in [paths.get(at), paths.get(at + 1)].into_iter().flatten() {
+                    if !always.contains(p) {
+                        s.files.remove(p);
+                    }
+                }
+            }
+        }
+        let shown_always: Vec<String> = always.iter().map(|p| id_of(p)).collect();
+        let mut once = given.clone();
+        once.sort();
+        once.dedup();
+        assert_eq!(once.len(), given.len(), "{limit} a page: no row given twice");
+        for p in &shown_always {
+            assert_eq!(given.iter().filter(|g| *g == p).count(), 1, "{limit} a page: a row that stayed is given once");
+        }
+    }
+    // Every row a long cursor's place was found in, deleted: the page begins before it, says so,
+    // and passes over no row.
+    let mut s = Store { open: true, ..Store::default() };
+    for i in 0..6 {
+        add(&mut s, &path(i), FileKind::Recipe, "{}");
+    }
+    add(&mut s, "assets/zz.json", FileKind::Recipe, "{}");
+    let q = Query { kind: Some("recipes".into()), limit: Some(1), ..Query::default() };
+    let c = answer(&s, &q).unwrap().get("next_cursor").and_then(Json::as_str).unwrap().to_owned();
+    for i in 1..6 {
+        s.files.remove(&path(i));
+    }
+    let page = answer(&s, &Query { cursor: Some(c), ..q.clone() }).unwrap();
+    assert!(page.get("resumed").is_some(), "{page}");
+    // One row that cannot fit (no row the catalogue makes today is that large: its fields are
+    // bounded; this is the guard behind them): its longest text cut, with a mark.
+    let big = Json::obj([("path", Json::from("p")), ("about", Json::obj([("made", Json::from("\u{1}".repeat(3000)))]))]);
+    let over = big.to_string().len() - 4000;
+    let cut = cut_to_fit(&big, over);
+    assert!(cut.to_string().len() <= 4000 && cut.get("cut").is_some() && cut.get("path").and_then(Json::as_str) == Some("p"), "{} bytes", cut.to_string().len());
 }
 
 /// Every awkward character a file's name may hold on disk, in a folder of such names.

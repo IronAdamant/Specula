@@ -293,30 +293,36 @@ fn binary_kind(folders: &[&str], ext: Option<&str>) -> Option<FileKind> {
     }
 }
 
-/// The kinds a project cannot work without: its game file, its notes, its style files (the
-/// models' `style.json`, the studio's `style.toml`, the approved `style/` folder), its interface
-/// theme, its strings and its screens. They are **the project's own**: a full store never drops
-/// one of them for a recipe (docs/design/ORIENTATION.md, "A full store"). Everything else of the
-/// project's pool (recipes, sounds, images, module files) fills the room they leave.
+/// The kinds a project cannot work without: its game file, its modules' files (a game cannot
+/// run without its rules: a module's `Cargo.toml`, its data and its sources), its notes, its
+/// style files (the models' `style.json`, the studio's `style.toml`, the approved `style/`
+/// folder), its interface theme, its strings and its screens. They are **the project's own**: a
+/// full store never drops one of them for a recipe (docs/design/ORIENTATION.md, "A full
+/// store"). Everything else of the project's pool (recipes, sounds, images) fills the room they
+/// leave.
 pub fn is_own(kind: FileKind) -> bool {
-    matches!(kind, FileKind::Game | FileKind::Note | FileKind::Style | FileKind::StyleRules | FileKind::StyleData | FileKind::StyleNotes | FileKind::UiTheme | FileKind::Strings | FileKind::UiScreen)
+    matches!(
+        kind,
+        FileKind::Game | FileKind::Cargo | FileKind::Rust | FileKind::Json | FileKind::Note | FileKind::Style | FileKind::StyleRules | FileKind::StyleData | FileKind::StyleNotes | FileKind::UiTheme | FileKind::Strings | FileKind::UiScreen
+    )
 }
 
 /// The order a mount takes files in: the project's own kinds first ([`is_own`]: the game file,
-/// then the style, the theme, the strings, the screens, the style folder, and the notes last
-/// of them, as the most numerous), then everything else; by path within a rank. A mount of
-/// a folder past the store's limits keeps the same files whatever the disk's listing order or
-/// the paths sort like, at every start.
+/// then its modules' files, the style, the theme, the strings, the screens, the style folder,
+/// and the notes last of them, as the most numerous), then everything else; by path within a
+/// rank. A mount of a folder past the store's limits keeps the same files whatever the disk's
+/// listing order or the paths sort like, at every start.
 pub fn rank(kind: FileKind) -> u8 {
     match kind {
         FileKind::Game => 0,
-        FileKind::Style | FileKind::StyleRules => 1,
-        FileKind::UiTheme => 2,
-        FileKind::Strings => 3,
-        FileKind::UiScreen => 4,
-        FileKind::StyleData | FileKind::StyleNotes => 5,
-        FileKind::Note => 6,
-        _ => 7,
+        FileKind::Cargo | FileKind::Json | FileKind::Rust => 1,
+        FileKind::Style | FileKind::StyleRules => 2,
+        FileKind::UiTheme => 3,
+        FileKind::Strings => 4,
+        FileKind::UiScreen => 5,
+        FileKind::StyleData | FileKind::StyleNotes => 6,
+        FileKind::Note => 7,
+        _ => 8,
     }
 }
 
@@ -444,10 +450,10 @@ impl Room {
             let (_, ob_before) = others(self.files[0], self.bytes[0], self.own_files, self.own_bytes);
             let kept = |n: usize, k: usize| n.max(k);
             if old.is_none() && of + kept(own_files, l.kept_files) > l.files {
-                return Err(bad("store_full", format!("{what} keeps its last {} places for the project's own files (game file, notes, style, theme, strings, screens): delete some files first", l.kept_files), path).with("limit", l.files - l.kept_files));
+                return Err(bad("store_full", format!("{what} keeps its last {} places for the project's own files (game file, modules, notes, style, theme, strings, screens): delete some files first", l.kept_files), path).with("limit", l.files - l.kept_files));
             }
             if ob > ob_before && ob + kept(own_bytes, l.kept_bytes) > l.bytes {
-                return Err(bad("store_full", format!("{what} keeps {} MiB of text for the project's own files (game file, notes, style, theme, strings, screens): delete some files first", l.kept_bytes >> 20), path).with("limit", l.bytes - l.kept_bytes));
+                return Err(bad("store_full", format!("{what} keeps {} MiB of text for the project's own files (game file, modules, notes, style, theme, strings, screens): delete some files first", l.kept_bytes >> 20), path).with("limit", l.bytes - l.kept_bytes));
             }
         }
         let binary = self.binary - old.map_or(0, binary_bytes) + blob;
@@ -691,16 +697,18 @@ pub enum Unmirrored {
     /// It lies deeper than the store mirrors ([`RECIPE_DEPTH`] folders below a `models` or
     /// `recipes` folder, 16 names a path).
     TooDeep,
-    /// Its bytes cannot be mirrored (more than [`MAX_FILE_BYTES`] of text, not UTF-8, or a
-    /// binary file past [`crate::blobs::MAX_BLOB_BYTES`]).
+    /// Its bytes cannot be mirrored: not UTF-8 text, or the disk would not give them.
     Unreadable,
     /// A name on its path is longer than a name may be ([`crate::world::MAX_NAME_CHARS`]
     /// characters).
     NameTooLong,
+    /// It is larger than a file is mirrored: more than [`MAX_FILE_BYTES`] of text, or a binary
+    /// file past [`crate::blobs::MAX_BLOB_BYTES`].
+    TooLarge,
 }
 
 impl Unmirrored {
-    pub const ALL: [Unmirrored; 6] = [Unmirrored::PastLimit, Unmirrored::NameNotText, Unmirrored::NameNotAllowed, Unmirrored::TooDeep, Unmirrored::Unreadable, Unmirrored::NameTooLong];
+    pub const ALL: [Unmirrored; 7] = [Unmirrored::PastLimit, Unmirrored::NameNotText, Unmirrored::NameNotAllowed, Unmirrored::TooDeep, Unmirrored::Unreadable, Unmirrored::NameTooLong, Unmirrored::TooLarge];
 
     /// Its key in an answer.
     pub fn key(self) -> &'static str {
@@ -711,17 +719,19 @@ impl Unmirrored {
             Unmirrored::TooDeep => "too_deep",
             Unmirrored::Unreadable => "unreadable",
             Unmirrored::NameTooLong => "name_too_long",
+            Unmirrored::TooLarge => "too_large",
         }
     }
 
     /// What it means, in the engine's words.
     pub fn says(self) -> String {
         match self {
-            Unmirrored::PastLimit => format!("the store held its limit ({MAX_FILES} files, {} MiB of text) when the file was found ({KEPT_FILES} places and {} MiB kept for the project's own files: game file, notes, style, theme, strings, screens): it is mirrored when it next changes on disk with room; a start fills the store in the same order (the project's own files first, then by path), so it stays out until files are deleted", MAX_STORE_BYTES >> 20, KEPT_BYTES >> 20),
+            Unmirrored::PastLimit => format!("the store held its limit ({MAX_FILES} files, {} MiB of text) when the file was found ({KEPT_FILES} places and {} MiB kept for the project's own files: game file, modules, notes, style, theme, strings, screens): it is mirrored when it next changes on disk with room; a start fills the store in the same order (the project's own files first, then by path), so it stays out until files are deleted; a project_read of it takes it in when the store has room", MAX_STORE_BYTES >> 20, KEPT_BYTES >> 20),
             Unmirrored::NameNotText => "a name on its path is not Unicode text: rename it on disk".to_owned(),
             Unmirrored::NameNotAllowed => "a name on its path is one some system refuses (\\ : * ? \" < > |, a leading dot, a trailing dot or space, a device name): rename it on disk".to_owned(),
             Unmirrored::TooDeep => format!("deeper than the store mirrors ({RECIPE_DEPTH} folders below a models or recipes folder, that folder counted; 16 names a path)"),
-            Unmirrored::Unreadable => format!("its bytes cannot be mirrored (over {} MiB of text, or not UTF-8)", MAX_FILE_BYTES >> 20),
+            Unmirrored::Unreadable => "its bytes cannot be mirrored: they are not UTF-8 text, or the disk would not give them".to_owned(),
+            Unmirrored::TooLarge => format!("larger than a file is mirrored ({} MiB of text, {} MiB for an image, a model or a sound)", MAX_FILE_BYTES >> 20, crate::blobs::MAX_BLOB_BYTES >> 20),
             Unmirrored::NameTooLong => format!("a name on its path is longer than {} characters: rename it on disk", crate::world::MAX_NAME_CHARS),
         }
     }
@@ -747,6 +757,124 @@ pub struct Scanned {
     /// Files of a listed kind the walk found and the store cannot mirror, whatever reads them
     /// (a name that is not text or not allowed, a path too deep).
     pub unlisted: Tally,
+    /// The project's own folders ([`own_places`]) that held more than [`OWN_FOLDER_ENTRIES`]
+    /// entries, by the label of what they hold (`notes`, `interface`, `strings`, `style folder`,
+    /// `module files`): the rest of such a folder was not looked at.
+    pub capped: Vec<&'static str>,
+}
+
+/// Entries listed of each of a mount's own folders ([`own_places`]): their own count, apart
+/// from the walk's [`SCAN_ENTRIES`]. Why this many: a project's memory reads at most 1,024 notes
+/// (`specula_memoria::MAX_NOTES`), a new project has seven screens and one string table, and a
+/// module four files (the repository's example modules: two to four files, 10 to 54 KB); twice
+/// the notes a memory reads is room for a folder that also holds other files. Past it the
+/// folder is said to hold more than was looked at ([`Scanned::capped`]), never "none".
+pub const OWN_FOLDER_ENTRIES: usize = 2048;
+
+/// A place of a mount the project's own files live in, looked up by its name before any other
+/// folder is listed and outside the walk's budget.
+#[derive(Clone, Copy, Debug)]
+enum Place {
+    /// A file, asked of the disk by its name.
+    File(&'static str),
+    /// A folder's own entries (`""`: the mount's own folder), at most [`OWN_FOLDER_ENTRIES`] of
+    /// them; its subfolders are left to the walk (in the assets) or not mirrored.
+    Flat(&'static str, &'static str),
+    /// A folder and everything below it, at most [`OWN_FOLDER_ENTRIES`] entries in all.
+    Tree(&'static str, &'static str),
+}
+
+/// Where a mount's own files live: the game file and the notes of a project's folder; the
+/// style files, the interface, the strings and the approved style folder at the assets root;
+/// a module's manifest, its data and its sources. Every other file of a mount is found by the
+/// walk, with its budget. (A screen in a `ui` folder deeper down is the walk's to find.)
+fn own_places(kind: MountKind) -> &'static [Place] {
+    match kind {
+        MountKind::Root => &[Place::File(GAME_FILE), Place::Flat(NOTES, "notes")],
+        MountKind::Assets => &[Place::File("style.json"), Place::File("style.toml"), Place::Flat("ui", "interface"), Place::Flat("strings", "strings"), Place::Flat("style", "style folder")],
+        MountKind::Module => &[Place::File("Cargo.toml"), Place::Flat("", "module files"), Place::Tree("src", "module files")],
+    }
+}
+
+/// A folder to list: its path on disk, its path inside the mount, its depth, and whether a name
+/// on its path is not text.
+type Folder = (PathBuf, String, usize, bool);
+
+/// Lists one folder's entries, at most `*left` of them (each counts one): its files of a known
+/// kind go into `out` (what cannot be mirrored is counted there), its subfolders come back,
+/// last name first. `skip`: names at the mount's own folder already looked up by name. The
+/// `bool`: every entry was listed.
+fn list_folder(mount: &Mount, (dir, rel, depth, lossy_dir): &Folder, left: &mut usize, skip: &[&str], out: &mut Scanned) -> (Vec<Folder>, bool) {
+    let (depth, lossy_dir) = (*depth, *lossy_dir);
+    let mut sub = Vec::new();
+    let Ok(entries) = std::fs::read_dir(dir) else { return (sub, true) };
+    let mut whole = true;
+    let mut names: Vec<(String, bool, std::ffi::OsString, std::fs::FileType, Option<Meta>)> = Vec::new();
+    for entry in entries.flatten() {
+        if *left == 0 {
+            whole = false;
+            break;
+        }
+        *left -= 1;
+        let Ok(ft) = entry.file_type() else { continue };
+        let os = entry.file_name();
+        let (name, lossy) = match os.to_str() {
+            Some(n) => (n.to_owned(), false),
+            None => (os.to_string_lossy().into_owned(), true),
+        };
+        // (A regular file's size and time as its directory entry gives them: on Windows the
+        // listing carries them, so nothing more is asked of the disk.)
+        let meta = entry.metadata().ok().map(|m| (m.len(), m.modified().ok()));
+        names.push((name, lossy, os, ft, meta));
+    }
+    names.sort_by(|a, b| a.0.cmp(&b.0));
+    for (name, lossy, os, ft, meta) in names.into_iter().rev() {
+        if name.starts_with('.') || ft.is_symlink() || (depth == 0 && skip.contains(&name.as_str())) {
+            continue;
+        }
+        let lossy = lossy || lossy_dir;
+        let child_rel = if rel.is_empty() { name.clone() } else { format!("{rel}/{name}") };
+        if ft.is_dir() {
+            if depth + 1 < SCAN_DEPTH && !SKIP_DIRS.contains(&name.as_str()) {
+                sub.push((dir.join(&os), child_rel, depth + 1, lossy));
+            }
+        } else if ft.is_file() {
+            take_file(mount, child_rel, lossy, meta, out);
+        }
+    }
+    (sub, whole)
+}
+
+/// A file found at `rel`: listed in `out` when the store can mirror it, else counted by why.
+fn take_file(mount: &Mount, rel: String, lossy: bool, meta: Option<Meta>, out: &mut Scanned) {
+    if lossy {
+        if let Some(kind) = kind_at_any_depth(mount.kind, &rel) {
+            tally(&mut out.unlisted, mount, &rel, kind, Unmirrored::NameNotText);
+        }
+        return;
+    }
+    let Some(kind) = kind_for(mount.kind, &rel) else {
+        if let Some(kind) = kind_at_any_depth(mount.kind, &rel) {
+            tally(&mut out.unlisted, mount, &rel, kind, Unmirrored::TooDeep);
+        }
+        return;
+    };
+    let path = mount.path_of(&rel);
+    if let Err(e) = check_path(&path) {
+        let why = if path.split('/').count() > MAX_SEGMENTS {
+            Unmirrored::TooDeep
+        } else if path.split('/').any(|s| s.chars().count() > crate::world::MAX_NAME_CHARS) {
+            Unmirrored::NameTooLong
+        } else {
+            Unmirrored::NameNotAllowed
+        };
+        tally(&mut out.unlisted, mount, &rel, kind, why);
+        out.skipped.push((rel, e.message));
+        return;
+    }
+    // (A file gone between its listing and now has no size: it is listed with none, and read,
+    // or not, as it is then.)
+    out.files.push((rel, kind, meta.unwrap_or((0, None))));
 }
 
 fn tally(t: &mut Tally, mount: &Mount, rel: &str, kind: FileKind, why: Unmirrored) {
@@ -761,82 +889,73 @@ pub fn scan(mount: &Mount) -> Scanned {
     scan_within(mount, SCAN_ENTRIES)
 }
 
-/// [`scan`] within `budget` entries. Folders of recipes (`models`, `recipes`) are walked after
-/// every other folder, so a walk cut short by its budget in a project of tens of thousands of
-/// recipes has still seen the project's own files (its screens, strings and style folder).
+/// [`scan`] within `budget` entries.
+///
+/// **The project's own files are looked up where they live, never found by the walk**
+/// ([`own_places`]): the game file and the style files by their names, the notes, the
+/// interface, the strings, the style folder and a module's files by their own folders, each
+/// within [`OWN_FOLDER_ENTRIES`] entries of its own ([`Scanned::capped`] says which held more),
+/// before any other folder is listed. So no number of other files, at a project's root or in
+/// any folder of its assets, stands between the engine and its game file. Only then are the
+/// assets' other folders walked, within `budget` entries in all ([`Scanned::truncated`] when it
+/// ran out), folders of recipes (`models`, `recipes`) after every other folder. A project's own
+/// folder and a module's are never walked: nothing else in them is mirrored.
 pub fn scan_within(mount: &Mount, budget: usize) -> Scanned {
     let mut out = Scanned::default();
-    let mut budget = budget;
-    let mut deferred: Vec<(PathBuf, String, usize, bool)> = Vec::new();
-    // (A folder whose name is not text is walked by its name made text, to count what is in it:
-    // nothing below it can be named, so nothing below it is mirrored.)
-    let mut stack: Vec<(PathBuf, String, usize, bool)> = vec![(mount.root.clone(), String::new(), 0, false)];
-    while let Some((dir, rel, depth, lossy_dir)) = stack.pop().or_else(|| deferred.pop()) {
-        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
-        let mut names: Vec<(String, bool, std::ffi::OsString, std::fs::FileType, Option<Meta>)> = Vec::new();
-        for entry in entries.flatten() {
-            if budget == 0 {
-                out.truncated = true;
-                break;
+    let mut skip: Vec<&str> = Vec::new();
+    let mut later: Vec<Folder> = Vec::new();
+    for place in own_places(mount.kind) {
+        match *place {
+            Place::File(name) => {
+                skip.push(name);
+                let disk = mount.root.join(name);
+                if let Some(meta) = stat(&disk) {
+                    take_file(mount, name.to_owned(), false, Some(meta), &mut out);
+                }
             }
-            budget -= 1;
-            let Ok(ft) = entry.file_type() else { continue };
-            let os = entry.file_name();
-            let (name, lossy) = match os.to_str() {
-                Some(n) => (n.to_owned(), false),
-                None => (os.to_string_lossy().into_owned(), true),
-            };
-            // (A regular file's size and time as its directory entry gives them: on Windows the
-            // listing carries them, so nothing more is asked of the disk.)
-            let meta = entry.metadata().ok().map(|m| (m.len(), m.modified().ok()));
-            names.push((name, lossy, os, ft, meta));
+            Place::Flat(name, label) | Place::Tree(name, label) => {
+                skip.push(name);
+                let dir = if name.is_empty() { mount.root.clone() } else { mount.root.join(name) };
+                // (A linked folder is not followed, as the walk follows none.)
+                if !std::fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) {
+                    continue;
+                }
+                let tree = matches!(place, Place::Tree(..));
+                let mut left = OWN_FOLDER_ENTRIES;
+                let mut folders = vec![(dir, name.to_owned(), usize::from(!name.is_empty()), false)];
+                let mut whole = true;
+                while let Some(folder) = folders.pop() {
+                    let (sub, all) = list_folder(mount, &folder, &mut left, &skip, &mut out);
+                    whole &= all;
+                    if !all {
+                        break;
+                    }
+                    if tree {
+                        folders.extend(sub);
+                    } else if mount.kind == MountKind::Assets && !name.is_empty() {
+                        later.extend(sub);
+                    }
+                }
+                if !whole && !out.capped.contains(&label) {
+                    out.capped.push(label);
+                }
+            }
         }
-        names.sort_by(|a, b| a.0.cmp(&b.0));
-        for (name, lossy, os, ft, meta) in names.into_iter().rev() {
-            if name.starts_with('.') || ft.is_symlink() {
-                continue;
-            }
-            let lossy = lossy || lossy_dir;
-            let child_rel = if rel.is_empty() { name.clone() } else { format!("{rel}/{name}") };
-            if ft.is_dir() {
-                // The root mount looks at the project folder itself and its notes, never at the
-                // rest of the project (assets, modules, build folders).
-                if mount.kind == MountKind::Root && !(depth == 0 && name == NOTES) {
-                    continue;
-                }
-                if depth + 1 < SCAN_DEPTH && !SKIP_DIRS.contains(&name.as_str()) {
-                    let into = if matches!(name.as_str(), "models" | "recipes") { &mut deferred } else { &mut stack };
-                    into.push((dir.join(&os), child_rel, depth + 1, lossy));
-                }
-            } else if ft.is_file() {
-                if lossy {
-                    if let Some(kind) = kind_at_any_depth(mount.kind, &child_rel) {
-                        tally(&mut out.unlisted, mount, &child_rel, kind, Unmirrored::NameNotText);
-                    }
-                    continue;
-                }
-                let Some(kind) = kind_for(mount.kind, &child_rel) else {
-                    if let Some(kind) = kind_at_any_depth(mount.kind, &child_rel) {
-                        tally(&mut out.unlisted, mount, &child_rel, kind, Unmirrored::TooDeep);
-                    }
-                    continue;
-                };
-                let path = mount.path_of(&child_rel);
-                if let Err(e) = check_path(&path) {
-                    let why = if path.split('/').count() > MAX_SEGMENTS {
-                        Unmirrored::TooDeep
-                    } else if path.split('/').any(|s| s.chars().count() > crate::world::MAX_NAME_CHARS) {
-                        Unmirrored::NameTooLong
-                    } else {
-                        Unmirrored::NameNotAllowed
-                    };
-                    tally(&mut out.unlisted, mount, &child_rel, kind, why);
-                    out.skipped.push((child_rel, e.message));
-                    continue;
-                }
-                // (A file gone between its listing and now has no size: it is listed with none,
-                // and read, or not, as it is then.)
-                out.files.push((child_rel, kind, meta.unwrap_or((0, None))));
+    }
+    if mount.kind == MountKind::Assets {
+        let mut budget = budget;
+        let mut deferred: Vec<Folder> = Vec::new();
+        // (A folder whose name is not text is walked by its name made text, to count what is in
+        // it: nothing below it can be named, so nothing below it is mirrored. An own folder's
+        // subfolders are walked first, as they were listed.)
+        let mut stack: Vec<Folder> = vec![(mount.root.clone(), String::new(), 0, false)];
+        stack.extend(later.into_iter().rev());
+        while let Some(folder) = stack.pop().or_else(|| deferred.pop()) {
+            let (sub, all) = list_folder(mount, &folder, &mut budget, &skip, &mut out);
+            out.truncated |= !all;
+            for f in sub {
+                let name = f.1.rsplit('/').next().unwrap_or("");
+                if matches!(name, "models" | "recipes") { deferred.push(f) } else { stack.push(f) }
             }
         }
     }
@@ -868,60 +987,89 @@ fn stat(path: &Path) -> Option<(u64, Option<SystemTime>)> {
 /// Reads a mirrored file: at most [`MAX_FILE_BYTES`], UTF-8 (a byte-order mark is kept: it is
 /// the file's).
 pub fn read_text(path: &Path) -> Result<(Arc<str>, Stamp), String> {
-    let (len, mtime) = stat(path).ok_or("not a regular file")?;
-    if len as usize > MAX_FILE_BYTES {
-        return Err(format!("{len} bytes; at most {MAX_FILE_BYTES} are mirrored"));
+    read_text_counted(path).0
+}
+
+/// A regular file's bytes, at most `max` (one byte past it is read, to tell a file past the
+/// limit, whatever the file grew to since its size was asked), with the size and time asked
+/// before the read; and the bytes read, whatever came of it.
+fn read_bytes(path: &Path, max: u64, what: &str) -> (Result<(Vec<u8>, u64, Option<SystemTime>), String>, u64) {
+    let Some((len, mtime)) = stat(path) else { return (Err("not a regular file".to_owned()), 0) };
+    if len > max {
+        return (Err(format!("{len} bytes; {what} are mirrored up to {max}")), 0);
     }
-    // (At most one byte past the limit is read, whatever the file grew to since its size was
-    // asked.)
+    let file = match std::fs::File::open(path) {
+        Ok(f) => f,
+        Err(e) => return (Err(e.to_string()), 0),
+    };
     let mut bytes = Vec::with_capacity(len as usize);
-    std::io::Read::read_to_end(&mut std::io::Read::take(std::fs::File::open(path).map_err(|e| e.to_string())?, MAX_FILE_BYTES as u64 + 1), &mut bytes).map_err(|e| e.to_string())?;
-    if bytes.len() > MAX_FILE_BYTES {
-        return Err(format!("{} bytes; at most {MAX_FILE_BYTES} are mirrored", bytes.len()));
+    let r = std::io::Read::read_to_end(&mut std::io::Read::take(file, max + 1), &mut bytes);
+    let read = bytes.len() as u64;
+    if let Err(e) = r {
+        return (Err(e.to_string()), read);
     }
-    let text = String::from_utf8(bytes).map_err(|e| format!("not UTF-8 text (byte {})", e.utf8_error().valid_up_to()))?;
-    let hash = text_hash(&text);
-    // The time read after the content: a write landing in between shows as a changed stamp later.
-    let (len2, mtime2) = stat(path).unwrap_or((len, mtime));
-    let stamp = if (len2, mtime2) == (text.len() as u64, mtime) { Stamp { len: len2, mtime, hash } } else { Stamp { len: text.len() as u64, mtime: None, hash } };
-    Ok((Arc::from(text), stamp))
+    if read > max {
+        return (Err(format!("{read} bytes; {what} are mirrored up to {max}")), read);
+    }
+    (Ok((bytes, len, mtime)), read)
+}
+
+/// [`read_text`], and the bytes it read (what a mount counts: [`Disk::bytes_read`]).
+fn read_text_counted(path: &Path) -> (Result<(Arc<str>, Stamp), String>, u64) {
+    let (got, read) = read_bytes(path, MAX_FILE_BYTES as u64, "files of text");
+    let made = got.and_then(|(bytes, len, mtime)| {
+        let text = String::from_utf8(bytes).map_err(|e| format!("not UTF-8 text (byte {})", e.utf8_error().valid_up_to()))?;
+        let hash = text_hash(&text);
+        // The time read after the content: a write landing in between shows as a changed stamp
+        // later.
+        let (len2, mtime2) = stat(path).unwrap_or((len, mtime));
+        let stamp = if (len2, mtime2) == (text.len() as u64, mtime) { Stamp { len: len2, mtime, hash } } else { Stamp { len: text.len() as u64, mtime: None, hash } };
+        Ok((Arc::from(text), stamp))
+    });
+    (made, read)
 }
 
 /// Reads a binary file: at most [`crate::blobs::MAX_BLOB_BYTES`]; its bytes go into the content
 /// store (`store`; `None` only computes the pointer) and the pointer text comes back.
 pub fn read_blob(path: &Path, store: Option<&crate::blobs::ContentStore>) -> Result<(Arc<str>, Stamp), String> {
-    let (len, mtime) = stat(path).ok_or("not a regular file")?;
-    let max = crate::blobs::MAX_BLOB_BYTES;
-    if len > max {
-        return Err(format!("{len} bytes; binary files are mirrored up to {max}"));
-    }
-    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
-    if bytes.len() as u64 > max {
-        return Err(format!("{} bytes; binary files are mirrored up to {max}", bytes.len()));
-    }
-    let id = match store {
-        Some(s) => s.put(&bytes).map_err(|e| format!("not stored in the content store: {e}"))?,
-        None => crate::blobs::BlobId::of(&bytes),
-    };
-    let text = crate::blobs::pointer(id, bytes.len() as u64);
-    let hash = text_hash(&text);
-    let (len2, mtime2) = stat(path).unwrap_or((len, mtime));
-    let stamp = if (len2, mtime2) == (bytes.len() as u64, mtime) { Stamp { len: len2, mtime, hash } } else { Stamp { len: bytes.len() as u64, mtime: None, hash } };
-    Ok((Arc::from(text), stamp))
+    read_blob_counted(path, store).0
+}
+
+/// [`read_blob`], and the bytes it read.
+fn read_blob_counted(path: &Path, store: Option<&crate::blobs::ContentStore>) -> (Result<(Arc<str>, Stamp), String>, u64) {
+    let (got, read) = read_bytes(path, crate::blobs::MAX_BLOB_BYTES, "binary files");
+    let made = got.and_then(|(bytes, len, mtime)| {
+        let id = match store {
+            Some(s) => s.put(&bytes).map_err(|e| format!("not stored in the content store: {e}"))?,
+            None => crate::blobs::BlobId::of(&bytes),
+        };
+        let text = crate::blobs::pointer(id, bytes.len() as u64);
+        let hash = text_hash(&text);
+        let (len2, mtime2) = stat(path).unwrap_or((len, mtime));
+        let stamp = if (len2, mtime2) == (bytes.len() as u64, mtime) { Stamp { len: len2, mtime, hash } } else { Stamp { len: bytes.len() as u64, mtime: None, hash } };
+        Ok((Arc::from(text), stamp))
+    });
+    (made, read)
 }
 
 /// Reads a mirrored file of `kind`: text ([`read_text`]) or binary ([`read_blob`]).
 pub fn read_entry(path: &Path, kind: FileKind, store: Option<&crate::blobs::ContentStore>) -> Result<(Arc<str>, Stamp), String> {
+    read_entry_counted(path, kind, store).0
+}
+
+/// [`read_entry`], and the bytes it read from the disk, whatever came of it.
+fn read_entry_counted(path: &Path, kind: FileKind, store: Option<&crate::blobs::ContentStore>) -> (Result<(Arc<str>, Stamp), String>, u64) {
     if kind.is_binary() {
-        read_blob(path, store)
+        read_blob_counted(path, store)
     } else {
-        let read = read_text(path)?;
+        let (read, n) = read_text_counted(path);
+        let Ok(read) = read else { return (read, n) };
         // A timeline is parsed where it is read (the watcher's or the scan's thread), so the
         // engine thread never parses one to play or list it (docs/design/TIMELINE.md).
         if kind == FileKind::Timeline {
             crate::timeline::warm(&read.0, read.1.hash);
         }
-        Ok(read)
+        (Ok(read), n)
     }
 }
 
@@ -1011,7 +1159,7 @@ pub enum Event {
     Unreadable { path: String, len: u64, mtime: Option<SystemTime>, why: String },
     /// What a rescan of a mount (`mount`: its name) counted that the store cannot mirror
     /// ([`Scanned::unlisted`]), and whether it was cut short: kept by [`Disk::drain`].
-    Unlisted { mount: String, tally: Tally, truncated: bool },
+    Unlisted { mount: String, tally: Tally, truncated: bool, capped: Vec<&'static str> },
     /// A file new on disk, of a listed kind, whose bytes cannot be mirrored: counted by
     /// [`Disk::drain`] until it is removed or mirrored.
     Unmirrored { path: String, kind: FileKind, len: u64, mtime: Option<SystemTime> },
@@ -1256,6 +1404,8 @@ pub struct Disk {
     pub held: BTreeMap<String, (u64, Option<SystemTime>, String)>,
     /// Per mount: what its last walk counted that the store cannot mirror ([`Scanned::unlisted`]).
     pub unlisted: BTreeMap<String, Tally>,
+    /// Per mount: its own folders that held more entries than are looked at ([`Scanned::capped`]).
+    pub capped: BTreeMap<String, Vec<&'static str>>,
     /// Files found on disk and not taken into the store, one by one (at most [`MAX_REFUSED`]):
     /// path -> (label, why). A file leaves when it is mirrored or removed from the disk.
     pub refused: BTreeMap<String, (&'static str, Unmirrored)>,
@@ -1279,7 +1429,7 @@ struct WatchState {
     /// Path → what was reported of it last.
     sent: BTreeMap<String, Meta>,
     /// What was last told of each mount's files the store cannot mirror.
-    told: BTreeMap<String, (Tally, bool)>,
+    told: BTreeMap<String, (Tally, bool, Vec<&'static str>)>,
 }
 
 /// What [`Disk::import`] makes of what the disk holds, for the engine to commit (one journal
@@ -1341,7 +1491,7 @@ impl Disk {
         for (i, mount) in mounts.iter().enumerate() {
             let walked = scan(mount);
             found.extend(walked.files.iter().map(|(rel, kind, meta)| (rank(*kind), mount.path_of(rel), i, rel.clone(), *kind, *meta)));
-            walks.push((walked.skipped, walked.truncated, walked.unlisted));
+            walks.push((walked.skipped, walked.truncated, walked.unlisted, walked.capped));
         }
         found.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
         let mut room = Room::with(store, self.limits);
@@ -1350,29 +1500,50 @@ impl Disk {
         for (_, path, i, rel, kind, meta) in found {
             let disk = mounts[i].disk_path(&rel);
             let before = room;
-            let (text, blob) = if kind.is_binary() { (0, meta.0) } else { (meta.0 as usize, 0) };
-            if let Err(e) = room.take(store, &path, kind, text, blob) {
-                let why = if e.code == "too_large" { Unmirrored::Unreadable } else { Unmirrored::PastLimit };
-                if why == Unmirrored::Unreadable {
+            let (text_len_taken, blob) = if kind.is_binary() { (0, meta.0) } else { (meta.0 as usize, 0) };
+            if let Err(e) = room.take(store, &path, kind, text_len_taken, blob) {
+                let why = if e.code == "too_large" { Unmirrored::TooLarge } else { Unmirrored::PastLimit };
+                if why == Unmirrored::TooLarge {
                     walks[i].0.push((rel, e.message));
                 }
                 self.refuse(&path, kind, why, Some(meta));
                 continue;
             }
-            self.bytes_read[usize::from(kind.is_binary())] += meta.0;
-            match read_entry(&disk, kind, content.as_deref()) {
-                Ok((text, stamp)) => files.push((path, kind, text, stamp)),
+            // (What was read is counted, whatever came of it: a file that grew since it was
+            // listed is read up to one byte past a file's limit, and then takes the room of what
+            // it holds.)
+            let (got, n) = read_entry_counted(&disk, kind, content.as_deref());
+            self.bytes_read[usize::from(kind.is_binary())] += n;
+            match got {
+                Ok((text, stamp)) => {
+                    let (now_text, now_blob) = if kind.is_binary() { (0, stamp.len) } else { (text.len(), 0) };
+                    if (now_text, now_blob) != (text_len_taken, blob) {
+                        room = before;
+                        if let Err(e) = room.take(store, &path, kind, now_text, now_blob) {
+                            room = before;
+                            let why = if e.code == "too_large" { Unmirrored::TooLarge } else { Unmirrored::PastLimit };
+                            self.refuse(&path, kind, why, Some(meta));
+                            continue;
+                        }
+                    }
+                    files.push((path, kind, text, stamp));
+                }
                 Err(e) => {
                     // (Its room is given back; what was read of it stays counted as read.)
                     room = before;
-                    self.refuse(&path, kind, Unmirrored::Unreadable, Some(meta));
+                    let why = if e.contains("are mirrored up to") { Unmirrored::TooLarge } else { Unmirrored::Unreadable };
+                    self.refuse(&path, kind, why, Some(meta));
                     walks[i].0.push((rel, e));
                 }
             }
         }
-        for (mount, (mut skipped, truncated, unlisted)) in mounts.into_iter().zip(walks) {
+        for (mount, (mut skipped, truncated, unlisted, capped)) in mounts.into_iter().zip(walks) {
             skipped.sort();
             self.skipped.insert(mount.name.clone(), (skipped, truncated));
+            if self.capped.get(&mount.name).map_or(!capped.is_empty(), |c| *c != capped) {
+                self.capped.insert(mount.name.clone(), capped);
+                self.unlisted_rev += 1;
+            }
             if self.unlisted.get(&mount.name) != Some(&unlisted) {
                 self.unlisted.insert(mount.name.clone(), unlisted);
                 self.unlisted_rev += 1;
@@ -1426,7 +1597,7 @@ impl Disk {
                         if refused <= 8 {
                             self.note_conflict(&path, format!("changed on disk but not mirrored: {}", e.message));
                         }
-                        let why = if e.code == "too_large" { Unmirrored::Unreadable } else { Unmirrored::PastLimit };
+                        let why = if e.code == "too_large" { Unmirrored::TooLarge } else { Unmirrored::PastLimit };
                         self.refuse(&path, kind, why, Some((stamp.len, stamp.mtime)));
                         continue;
                     }
@@ -1531,16 +1702,27 @@ impl Disk {
         let mut out = Vec::with_capacity(events.len());
         for ev in events {
             match ev {
-                Event::Unlisted { mount, tally, truncated } => {
+                Event::Unlisted { mount, tally, truncated, capped } => {
                     if let Some(s) = self.skipped.get_mut(&mount) {
-                        s.1 = truncated;
+                        if s.1 != truncated {
+                            s.1 = truncated;
+                            self.unlisted_rev += 1;
+                        }
+                    }
+                    if self.capped.get(&mount).map_or(!capped.is_empty(), |c| *c != capped) {
+                        self.capped.insert(mount.clone(), capped);
+                        self.unlisted_rev += 1;
                     }
                     if self.unlisted.get(&mount) != Some(&tally) {
                         self.unlisted.insert(mount, tally);
                         self.unlisted_rev += 1;
                     }
                 }
-                Event::Unmirrored { path, kind, len, mtime } => self.refuse(&path, kind, Unmirrored::Unreadable, Some((len, mtime))),
+                Event::Unmirrored { path, kind, len, mtime } => {
+                    let max = if kind.is_binary() { crate::blobs::MAX_BLOB_BYTES } else { MAX_FILE_BYTES as u64 };
+                    let why = if len > max { Unmirrored::TooLarge } else { Unmirrored::Unreadable };
+                    self.refuse(&path, kind, why, Some((len, mtime)));
+                }
                 other => out.push(other),
             }
         }
@@ -1592,6 +1774,12 @@ impl Disk {
     /// Whether a walk of a mount was cut short by its entry budget (some folders not looked at).
     pub fn walk_cut_short(&self) -> bool {
         self.skipped.values().any(|(_, t)| *t)
+    }
+
+    /// The labels of the project's own folders that held more entries than are looked at
+    /// ([`OWN_FOLDER_ENTRIES`]), of every mount.
+    pub fn caps_reached(&self) -> BTreeSet<&'static str> {
+        self.capped.values().flatten().copied().collect()
     }
 
     /// What changed on disk at `path` since it was last synced, as the event to import (`None`:
@@ -1812,11 +2000,11 @@ fn watch_round(shared: &Shared, tx: &Sender<Event>, st: &mut WatchState, walk: b
             let mut whole = true;
             for m in &mounts {
                 let walked = scan(m);
-                whole &= !walked.truncated;
-                let tally = (walked.unlisted, walked.truncated);
+                whole &= !walked.truncated && walked.capped.is_empty();
+                let tally = (walked.unlisted, walked.truncated, walked.capped);
                 if told.get(&m.name) != Some(&tally) {
                     told.insert(m.name.clone(), tally.clone());
-                    if tx.send(Event::Unlisted { mount: m.name.clone(), tally: tally.0, truncated: tally.1 }).is_err() {
+                    if tx.send(Event::Unlisted { mount: m.name.clone(), tally: tally.0, truncated: tally.1, capped: tally.2 }).is_err() {
                         return false;
                     }
                 }
@@ -2390,7 +2578,7 @@ mod tests {
         assert_eq!(taken, (limits.bytes - limits.kept_bytes) / chunk.len());
         let mut want = Tally::new();
         want.insert(("recipes", Unmirrored::PastLimit), 40 - taken);
-        want.insert(("recipes", Unmirrored::Unreadable), 1);
+        want.insert(("recipes", Unmirrored::TooLarge), 1);
         assert_eq!(disk.unlisted_tally(), want);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -2501,5 +2689,115 @@ mod tests {
         }
         assert_eq!(s.files.iter().filter(|(_, k, _)| *k == FileKind::UiScreen).count(), 2);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// **A project's own files are looked up where they live** (review 4, finding 1: 20,001
+    /// files at a project's root and 20,001 in `assets/audio/` left the store one file and the
+    /// orientation said "Game file: none"): with a walk's budget smaller than the other files at
+    /// the project's root, in `assets/audio/` and in a folder that sorts before every own folder,
+    /// the game file, every note, the style files, every screen, the strings and the style
+    /// folder are found; only the assets' walk is cut short, and the project's own folder is
+    /// never walked.
+    #[test]
+    fn own_files_are_looked_up_whatever_else_the_folders_hold() {
+        let (dir, mounts) = project_folder("own-places");
+        for p in OWN {
+            put(&dir, p, "{}");
+        }
+        for p in ["notes/n1.md", "assets/ui/hud.json", "assets/style/look.md", "assets/ui/deeper/x.txt"] {
+            put(&dir, p, "{}");
+        }
+        for i in 0..40 {
+            for folder in ["", "assets/audio/", "assets/0junk/", "assets/", "notes/"] {
+                put(&dir, &format!("{folder}a{i:03}.txt"), "");
+            }
+        }
+        let (assets, root) = (scan_within(&mounts[0], 30), scan_within(&mounts[1], 30));
+        let mut seen: Vec<String> = assets.files.iter().map(|(p, ..)| format!("assets/{p}")).chain(root.files.iter().map(|(p, ..)| p.clone())).collect();
+        seen.sort();
+        for p in OWN.iter().chain(&["notes/n1.md", "assets/ui/hud.json", "assets/style/look.md"]) {
+            assert!(seen.iter().any(|s| s == p), "{p} found: {seen:?}");
+        }
+        assert!(assets.truncated && !root.truncated, "only the assets' walk is cut: {} {}", assets.truncated, root.truncated);
+        assert!(assets.capped.is_empty() && root.capped.is_empty());
+        // Through a start: every own file is in the store.
+        let mut disk = Disk::default();
+        disk.watch_by_hand();
+        let store = start(&mut disk, mounts);
+        for p in OWN.iter().chain(&["notes/n1.md", "assets/ui/hud.json", "assets/style/look.md"]) {
+            assert!(store.contains_key(*p), "{p} is in the store");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// **An own folder with more entries than its cap is counted and said, never "none"**: a
+    /// notes folder of more than [`OWN_FOLDER_ENTRIES`] entries is said to hold more than was
+    /// looked at, by the scan and by the orientation of the folder.
+    #[test]
+    fn an_own_folder_past_its_cap_is_said_never_none() {
+        let (dir, mounts) = project_folder("own-cap");
+        put(&dir, "game.json", "{}");
+        for i in 0..OWN_FOLDER_ENTRIES + 50 {
+            put(&dir, &format!("notes/a{i:05}.txt"), "");
+        }
+        put(&dir, "notes/zz.md", "x");
+        let root = scan(&mounts[1]);
+        assert_eq!(root.capped, vec!["notes"]);
+        assert!(root.files.iter().any(|(p, ..)| p == "game.json"));
+        let facts = crate::orient::Facts::of_folder(&dir);
+        assert!(facts.capped.contains("notes"), "{facts:?}");
+        let text = crate::orient::text(&facts, "");
+        let notes = text.lines().find(|l| l.starts_with("Notes:")).unwrap_or_default();
+        assert!(!notes.contains("none yet") && notes.contains("were not looked at"), "{notes}");
+        assert!(text.contains("notes/ held more than 2048 entries"), "{text}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// **A module's files are the project's own** (review 4, finding 2): a module mounted into a
+    /// store that holds all the recipes it may (every place but the share kept: 3,840) is read
+    /// whole, not refused.
+    #[test]
+    fn a_module_mounted_into_a_store_full_of_recipes_is_read() {
+        let mut store: BTreeMap<String, ProjectFile> = BTreeMap::new();
+        for i in 0..MAX_FILES - KEPT_FILES {
+            store.insert(format!("assets/models/r{i:05}.json"), ProjectFile::new(FileKind::Recipe, Arc::from("{}"), 1, Arc::from("t")));
+        }
+        assert!(Room::of(&store).take(&store, "assets/models/one_more.json", FileKind::Recipe, 2, 0).is_err(), "the recipes fill every place but the share kept");
+        let dir = scratch("module-own");
+        for p in ["Cargo.toml", "actions.json", "src/lib.rs", "src/rules/mod.rs"] {
+            put(&dir, p, "x");
+        }
+        let mut disk = Disk::default();
+        disk.watch_by_hand();
+        let found = disk.mount(Mount { name: "modules/ambulo".into(), root: dir.clone(), kind: MountKind::Module }, &store);
+        let mut paths: Vec<String> = found.iter().map(|(p, ..)| p.clone()).collect();
+        paths.sort();
+        assert_eq!(paths, ["modules/ambulo/Cargo.toml", "modules/ambulo/actions.json", "modules/ambulo/src/lib.rs", "modules/ambulo/src/rules/mod.rs"]);
+        assert!(disk.unlisted_tally().is_empty(), "nothing refused: {:?}", disk.unlisted_tally());
+        let imp = disk.import(&store, |_| 0, found.into_iter().map(|(path, kind, text, stamp)| Event::Changed { path, kind, text, stamp }).collect());
+        assert_eq!(imp.puts.len(), 4, "the import takes them too");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// **A rename at the limit keeps the new name** (review 4, finding 5 S3): in a store at its
+    /// limit, a note renamed on disk is one batch of a removal and a change; the removal gives
+    /// its room back first, so the new name is in the store and the old one is gone.
+    #[test]
+    fn a_rename_at_the_limit_keeps_the_new_name() {
+        let (dir, mounts) = project_folder("rename-limit");
+        put(&dir, "game.json", "{}");
+        for i in 0..7 {
+            put(&dir, &format!("notes/n{i}.md"), "x");
+        }
+        let mut disk = Disk::default();
+        disk.limits = Limits { files: 8, bytes: MAX_STORE_BYTES, kept_files: 4, kept_bytes: 1 << 20 };
+        disk.watch_by_hand();
+        let mut store = start(&mut disk, mounts);
+        assert_eq!(store.len(), 8, "at the limit");
+        std::fs::rename(dir.join("notes/n3.md"), dir.join("notes/renamed.md")).unwrap();
+        watch_and_import(&mut disk, &mut store);
+        assert!(store.contains_key("notes/renamed.md") && !store.contains_key("notes/n3.md"), "{:?}", store.keys().collect::<Vec<_>>());
+        assert!(disk.unlisted_tally().is_empty(), "{:?}", disk.unlisted_tally());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

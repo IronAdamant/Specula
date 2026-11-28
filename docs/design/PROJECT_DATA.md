@@ -99,11 +99,11 @@ what is there. Files larger than 1 MiB, or not UTF-8, are listed under `skipped`
 
 **What the store cannot mirror is counted, and said** (`project::Unmirrored`): a file of a listed kind found on disk
 and not taken in, by the kind it would be listed as and why: past the store's limits (a mount mirrors the project's own files
-first, the game file, notes, style, theme, strings and screens, then the rest by path, until the store is full, against the
+first, the game file, modules, notes, style, theme, strings and screens, looked up in their own places before any walk, then the rest by path, until the store is full, against the
 files of the same batch before it, with 256 places kept for the project's own files; one past them is mirrored when it
 next changes on disk with room, and a start fills the store in the same order, so it stays out until files are
 deleted: docs/design/ORIENTATION.md, "The store's real bound"), a name that is not Unicode text, a name some system
-refuses, a name longer than 128 characters, too deep, or bytes that cannot be mirrored. The orientation says the counts in one line, and
+refuses, a name longer than 128 characters, too deep, too large (over 1 MiB of text), or bytes that are not UTF-8 text. The orientation says the counts in one line, and
 `project_catalog` by kind and why (`not_in_store`), in the engine's own words with numbers only, never the files'
 names ([ORIENTATION.md](ORIENTATION.md)). The watcher's walk every five seconds counts them again; a file refused one
 by one is no longer counted once it is mirrored or gone from the disk.

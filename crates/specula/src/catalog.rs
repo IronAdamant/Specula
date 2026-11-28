@@ -85,9 +85,10 @@ pub const MAX_SEARCH_BYTES: usize = 8 << 20;
 /// The longest `name` and `folder` arguments, and a path shown (longer is not usable).
 pub const MAX_PATH_ARG: usize = 256;
 pub const MAX_WORD: usize = 64;
-/// A cursor's longest: 16 lowercase hexadecimal digits (the query, a check) and two a byte of
-/// the row's true path, which is at most 16 names of 128 characters of up to 4 bytes each.
-pub const CURSOR_LEN: usize = 16 + 2 * (crate::project::MAX_SEGMENTS * (crate::world::MAX_NAME_CHARS * 4 + 1));
+/// A cursor's longest: 16 lowercase hexadecimal digits (the query, a check), one of its form,
+/// and two a byte of the key it carries, which is at most [`CURSOR_KEY_BYTES`] whatever the
+/// paths (2,065 characters, where a path is up to 16 names of 128 characters of up to 4 bytes).
+pub const CURSOR_LEN: usize = 17 + 2 * CURSOR_KEY_BYTES;
 /// A row's `id`: twelve lowercase hexadecimal digits of its true path's hash.
 pub const ID_LEN: usize = 12;
 
@@ -110,6 +111,9 @@ pub struct Store {
     pub unlisted: Tally,
     /// A walk of the disk stopped at its entry budget.
     pub cut_short: bool,
+    /// The project's own folders that held more entries than are looked at, by label
+    /// (`project::Scanned::capped`).
+    pub capped: std::collections::BTreeSet<&'static str>,
 }
 
 /// A built model's facts: its finest level's triangles and its bounds.
@@ -253,7 +257,7 @@ fn not_in_store(store: &Store, only: Option<&str>) -> Option<Vec<(&'static str, 
             whys.push(*why);
         }
     }
-    if by.is_empty() && !store.cut_short {
+    if by.is_empty() && !store.cut_short && store.capped.is_empty() {
         return None;
     }
     whys.sort();
@@ -265,7 +269,14 @@ fn not_in_store(store: &Store, only: Option<&str>) -> Option<Vec<(&'static str, 
     if store.cut_short {
         means.push(("cut_short".to_owned(), Json::from(format!("a walk of the disk stopped at {} entries: there may be more files than these counts", crate::project::SCAN_ENTRIES))));
     }
-    means.push(("reach".to_owned(), Json::from("files not in the store are not listed here and project_read, project_write and project_patch do not reach them")));
+    if !store.capped.is_empty() {
+        let kinds: Vec<&str> = store.capped.iter().copied().collect();
+        means.push((
+            "capped".to_owned(),
+            Json::from(format!("the folders of the project's own {} held more than {} entries each, and the rest were not looked at: there may be more of them than these counts", kinds.join(", "), crate::project::OWN_FOLDER_ENTRIES)),
+        ));
+    }
+    means.push(("reach".to_owned(), Json::from("files not in the store are not listed here; a project_read of one left out for room takes it in once the store has room, and project_write and project_patch of it are refused while the store is full")));
     j.push(("not_in_store_means", Json::obj(means)));
     Some(j)
 }
@@ -627,36 +638,129 @@ fn cursor_check(path: u64, query: u32) -> u32 {
     h.finish() as u32
 }
 
-/// The cursor of a page whose last row is at `path`, for `q`: the query's key and a check (16
-/// hexadecimal digits), then the row's true path, its bytes as hexadecimal digits. It carries
-/// the path itself so that the next page begins at the first row after it in the store's order
-/// whether or not that row is still there.
-pub fn cursor_of(path: &str, q: &Query) -> String {
-    let k = query_key(q);
-    let mut c = format!("{k:08x}{:08x}", cursor_check(path_hash(path), k));
-    for b in path.bytes() {
-        c.push_str(&format!("{b:02x}"));
-    }
-    c
+/// The most bytes of a key a cursor carries whole ([`CURSOR_LEN`]); a longer one is carried as
+/// its first [`CURSOR_PREFIX_BYTES`] and the hash of the whole.
+pub const CURSOR_KEY_BYTES: usize = 1024;
+/// The bytes of a long key a cursor carries before its hash.
+pub const CURSOR_PREFIX_BYTES: usize = 256;
+
+/// Where a page begins, as a cursor names it. Keys are bytes of true paths (the store's order
+/// is their bytes' order).
+#[derive(Debug, PartialEq)]
+enum Resume {
+    /// At the first row whose path is after this one: a page's last row (it may be gone since).
+    After(Vec<u8>),
+    /// At the first row whose path is this or after it: a key between a page's last row and the
+    /// row after it, as that row's path began, when the last row's path is long.
+    From(Vec<u8>),
+    /// [`Resume::From`] a key too long to carry: its length, its hash and its first bytes. The
+    /// key is found again in any row it begins (the row after the page, or any row of the
+    /// folders it names).
+    FromLong { len: usize, hash: u64, prefix: Vec<u8> },
 }
 
-/// The true path a cursor names, if it is one this tool gave for `q`; else the error.
-fn read_cursor(c: &str, q: &Query) -> Result<String, Json> {
+fn hex(bytes: &[u8]) -> String {
+    let mut s = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        s.push_str(&format!("{b:02x}"));
+    }
+    s
+}
+
+fn unhex(s: &str) -> Option<Vec<u8>> {
+    if !s.len().is_multiple_of(2) {
+        return None;
+    }
+    (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).ok()).collect()
+}
+
+fn bytes_hash(b: &[u8]) -> u64 {
+    let mut h = specula_core::hash::StableHasher::with_seed(0x6361_7461_6c6f_6703);
+    h.write_bytes(b);
+    h.finish()
+}
+
+/// A cursor: the query's key and a check (16 hexadecimal digits), then one digit of its form and
+/// what it carries, as hexadecimal digits: at most [`CURSOR_LEN`] characters whatever the paths.
+fn encode(resume: &Resume, q: &Query) -> String {
+    let tail = match resume {
+        Resume::After(k) => format!("a{}", hex(k)),
+        Resume::From(k) => format!("f{}", hex(k)),
+        Resume::FromLong { len, hash, prefix } => format!("b{len:04x}{hash:016x}{}", hex(prefix)),
+    };
+    let k = query_key(q);
+    format!("{k:08x}{:08x}{tail}", cursor_check(path_hash(&tail), k))
+}
+
+/// The cursor that goes on after the row at `path`, for `q` (the cursor of a page whose last row
+/// it is, when its path is at most [`CURSOR_KEY_BYTES`]): the next page begins at the first row
+/// after it in the store's order whether or not that row is still there.
+pub fn cursor_of(path: &str, q: &Query) -> String {
+    encode(&Resume::After(path.as_bytes().to_vec()), q)
+}
+
+/// The cursor of a page whose last row is at `last`, the row after it being at `next`. A short
+/// last path is carried whole ([`cursor_of`]). A long one is not: the cursor carries the
+/// shortest key after `last` that `next` begins with (its bytes up to the first that differs
+/// from `last`'s), so every row that was after the page is at or after the key and every row
+/// of the page before it, whatever is deleted since. A key past [`CURSOR_KEY_BYTES`] (rows deep
+/// in folders of long names) is carried as its first bytes and the hash of the whole.
+fn cursor_after(last: &str, next: &str, q: &Query) -> String {
+    if last.len() <= CURSOR_KEY_BYTES {
+        return cursor_of(last, q);
+    }
+    let (a, b) = (last.as_bytes(), next.as_bytes());
+    let common = a.iter().zip(b).take_while(|(x, y)| x == y).count();
+    let key = &b[..(common + 1).min(b.len())];
+    if key.len() <= CURSOR_KEY_BYTES {
+        return encode(&Resume::From(key.to_vec()), q);
+    }
+    encode(&Resume::FromLong { len: key.len(), hash: bytes_hash(key), prefix: key[..CURSOR_PREFIX_BYTES].to_vec() }, q)
+}
+
+/// Where a cursor this tool gave for `q` begins; else the error.
+fn read_cursor(c: &str, q: &Query) -> Result<Resume, Json> {
     let err = |code: &str, message: &str| Json::obj([("error", Json::from(code)), ("message", Json::from(message)), ("retry", Json::from(false))]);
     let malformed = || err("cursor_malformed", "this is not a cursor this tool gave: a cursor is a page's next_cursor as given (lowercase hexadecimal digits); ask again without one");
-    if c.len() <= 16 || c.len() > CURSOR_LEN || !c.len().is_multiple_of(2) || !c.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+    if c.len() <= 17 || c.len() > CURSOR_LEN || !c.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
         return Err(malformed());
     }
     let (Ok(k), Ok(check)) = (u32::from_str_radix(&c[..8], 16), u32::from_str_radix(&c[8..16], 16)) else { return Err(malformed()) };
-    let bytes: Option<Vec<u8>> = (16..c.len()).step_by(2).map(|i| u8::from_str_radix(&c[i..i + 2], 16).ok()).collect();
-    let Some(path) = bytes.and_then(|b| String::from_utf8(b).ok()) else { return Err(malformed()) };
-    if cursor_check(path_hash(&path), k) != check {
+    let tail = &c[16..];
+    if cursor_check(path_hash(tail), k) != check {
         return Err(malformed());
     }
+    let resume = match (&tail[..1], &tail[1..]) {
+        ("a", p) => unhex(p).map(Resume::After),
+        ("f", p) => unhex(p).map(Resume::From),
+        ("b", p) if p.len() >= 20 => match (usize::from_str_radix(&p[..4], 16), u64::from_str_radix(&p[4..20], 16), unhex(&p[20..])) {
+            (Ok(len), Ok(hash), Some(prefix)) if prefix.len() < len => Some(Resume::FromLong { len, hash, prefix }),
+            _ => None,
+        },
+        _ => None,
+    };
+    let Some(resume) = resume else { return Err(malformed()) };
     if k != query_key(q) {
         return Err(err("cursor_not_for_this_query", "this cursor was given for another kind, folder or word: ask with the same kind, folder and word as the page that gave it, or without a cursor"));
     }
-    Ok(path)
+    Ok(resume)
+}
+
+/// Whether the row at `path` is at or after where `resume` begins.
+fn begun(resume: &Resume, path: &[u8]) -> bool {
+    match resume {
+        Resume::After(k) => path > k.as_slice(),
+        Resume::From(k) => path >= k.as_slice(),
+        // (Found again before the walk: `found_again`.)
+        Resume::FromLong { prefix, .. } => path >= prefix.as_slice(),
+    }
+}
+
+/// A long key found again in the rows that begin with it: [`Resume::From`] that key. `None` when
+/// no row begins with it any more (every row of the folders it names was deleted).
+fn found_again(resume: &Resume, files: &[(&'static str, &Entry)]) -> Option<Resume> {
+    let Resume::FromLong { len, hash, prefix } = resume else { return None };
+    files.iter().map(|(_, e)| e.path.as_bytes()).find(|p| p.len() >= *len && p.starts_with(prefix) && bytes_hash(&p[..*len]) == *hash).map(|p| Resume::From(p[..*len].to_vec()))
 }
 
 /// What `project_catalog` was asked.
@@ -726,7 +830,16 @@ pub fn answer_with(store: &Store, q: &Query, built: &dyn Built) -> Result<Json, 
     if let Some(name) = &q.name {
         return by_name(store, &files, &styles, name.strip_prefix("project/").unwrap_or(name), built);
     }
-    let after = q.cursor.as_deref().map(|c| read_cursor(c, q)).transpose()?;
+    let mut after = q.cursor.as_deref().map(|c| read_cursor(c, q)).transpose()?;
+    // (A long key is found again in a row it begins; when every such row is gone the page
+    // begins at the key's first bytes, and says that rows may be given again.)
+    let mut resumed_near = false;
+    if let Some(r @ Resume::FromLong { .. }) = &after {
+        match found_again(r, &files) {
+            Some(again) => after = Some(again),
+            None => resumed_near = true,
+        }
+    }
     let limit = q.limit.unwrap_or(LIMITS.0);
     let word = q.word.as_ref().map(|w| w.to_lowercase());
     let mut read = 0usize;
@@ -735,13 +848,14 @@ pub fn answer_with(store: &Store, q: &Query, built: &dyn Built) -> Result<Json, 
     // (`of` is the whole query's count, on every page: the rows before the cursor are counted
     // too, never shown.)
     let mut matched = 0usize;
-    // (Rows matched after the page's last: the page has a next.)
-    let mut beyond = false;
+    // (The first row matched after the page's last: the page has a next, and a long last path's
+    // cursor is made from it.)
+    let mut beyond: Option<&Entry> = None;
     for (label, e) in &files {
         let path = &*e.path;
-        // (The next page begins after the cursor's path in the store's order, whether its row is
+        // (The next page begins after the cursor's key in the store's order, whether its row is
         // still there, renamed or gone: no row that stays is given twice or passed over.)
-        let started = after.as_deref().is_none_or(|a| path > a);
+        let started = after.as_ref().is_none_or(|a| begun(a, path.as_bytes()));
         if q.kind.as_deref().is_some_and(|k| k != *label) {
             continue;
         }
@@ -766,8 +880,8 @@ pub fn answer_with(store: &Store, q: &Query, built: &dyn Built) -> Result<Json, 
             matched += 1;
             if started && rows.len() < limit {
                 rows.push((*label, *e));
-            } else if started {
-                beyond = true;
+            } else if started && beyond.is_none() {
+                beyond = Some(*e);
             }
         }
     }
@@ -777,13 +891,16 @@ pub fn answer_with(store: &Store, q: &Query, built: &dyn Built) -> Result<Json, 
     let missing = not_in_store(store, q.kind.as_deref()).filter(|_| q.kind.is_some());
     // The whole answer within its ceiling, with room for the line that says what changed: rows
     // are taken off the end until it fits (the next page begins after the last row given).
-    let make = |rows: &[(&Entry, Json)], more: bool| {
+    // (`next`: the row after the last shown, one cut for the ceiling or the first matched past
+    // the page.)
+    let make = |rows: &[(&Entry, Json)], next: Option<&Entry>| {
         let mut j = vec![("rows", Json::from(rows.len())), ("of", Json::from(matched))];
         j.push(("items", Json::arr(rows.iter().map(|(_, r)| r.clone()))));
-        if more {
-            if let Some((e, _)) = rows.last() {
-                j.push(("next_cursor", Json::from(cursor_of(&e.path, q))));
-            }
+        if let (Some((e, _)), Some(n)) = (rows.last(), next) {
+            j.push(("next_cursor", Json::from(cursor_after(&e.path, &n.path, q))));
+        }
+        if resumed_near {
+            j.push(("resumed", Json::from("every row this cursor's place was found in is gone: the page begins a little before it, so a row of the last page may be given again")));
         }
         if cut_short {
             j.push(("searched", Json::from(format!("the word was looked for in the first {} MB of the project's text: narrow by kind or folder to search the rest", MAX_SEARCH_BYTES >> 20))));
@@ -801,13 +918,68 @@ pub fn answer_with(store: &Store, q: &Query, built: &dyn Built) -> Result<Json, 
     let mut shown = shown;
     loop {
         // (Rows follow the last one shown: those cut for the ceiling, or matched past the page.)
-        let more = shown.len() < rows.len() || beyond;
-        let j = make(&shown, more);
-        if j.to_string().len() <= budget || shown.len() <= 1 {
+        let next = rows.get(shown.len()).map(|(_, e)| *e).or(beyond);
+        let j = make(&shown, next);
+        let len = j.to_string().len();
+        if len <= budget {
+            return Ok(j);
+        }
+        if shown.len() <= 1 {
+            // One row always fits: its longest texts are cut, with a mark that says so.
+            let (mut j, mut len) = (j, len);
+            for _ in 0..16 {
+                if len <= budget {
+                    break;
+                }
+                if let Some((_, r)) = shown.first_mut() {
+                    *r = cut_to_fit(r, len - budget);
+                }
+                j = make(&shown, next);
+                len = j.to_string().len();
+            }
             return Ok(j);
         }
         shown.pop();
     }
+}
+
+/// `row` with its longest string shortened by at least `over` bytes (at a character) and a mark
+/// that says a field was cut: what makes one row fit a page's ceiling, whatever its paths.
+fn cut_to_fit(row: &Json, over: usize) -> Json {
+    fn longest(j: &Json) -> usize {
+        match j {
+            Json::Str(s) => s.len(),
+            Json::Arr(a) => a.iter().map(longest).max().unwrap_or(0),
+            Json::Obj(o) => o.iter().map(|(_, v)| longest(v)).max().unwrap_or(0),
+            _ => 0,
+        }
+    }
+    fn cut(j: &Json, at: usize, keep: usize, done: &mut bool) -> Json {
+        match j {
+            Json::Str(s) if !*done && s.len() == at => {
+                *done = true;
+                let mut end = keep.min(s.len());
+                while !s.is_char_boundary(end) {
+                    end -= 1;
+                }
+                Json::Str(format!("{}...", &s[..end]))
+            }
+            Json::Arr(a) => Json::Arr(a.iter().map(|v| cut(v, at, keep, done)).collect()),
+            Json::Obj(o) => Json::Obj(o.iter().map(|(k, v)| (k.clone(), cut(v, at, keep, done))).collect()),
+            other => other.clone(),
+        }
+    }
+    // (An escaped character can be six bytes of the answer for one of the text: cut six times
+    // over, and the mark's own length.)
+    let at = longest(row);
+    let keep = at.saturating_sub(6 * over + 160);
+    let mut done = false;
+    let mut cut_row = cut(row, at, keep, &mut done);
+    if let Json::Obj(o) = &mut cut_row {
+        o.retain(|(k, _)| k != "cut");
+        o.push(("cut".to_owned(), Json::from("a text of this row was cut to fit the page's ceiling (it ends with ...): project_read reads the file whole")));
+    }
+    cut_row
 }
 
 /// `{id}`: the one row whose true path has that id.

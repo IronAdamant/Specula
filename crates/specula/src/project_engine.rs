@@ -268,7 +268,7 @@ impl Engine {
                 // (the project catalogue: docs/design/ORIENTATION.md, "Bounds").
                 self.orient_refresh();
                 let now = self.orient.now();
-                let store = crate::catalog::Store { open: now.facts.project, files: self.orient.files(), unlisted: now.facts.unlisted.clone(), cut_short: now.facts.cut_short };
+                let store = crate::catalog::Store { open: now.facts.project, files: self.orient.files(), unlisted: now.facts.unlisted.clone(), cut_short: now.facts.cut_short, capped: now.facts.capped.clone() };
                 let _ = reply.send((store, Arc::clone(&self.library)));
                 ToolOutput::text("{}")
             }
@@ -847,6 +847,7 @@ impl Engine {
         let mut facts = self.catalog_mirror.facts(open);
         facts.unlisted = self.orient_unlisted.as_ref().map(|(_, t)| t.clone()).unwrap_or_default();
         facts.cut_short = self.project.walk_cut_short();
+        facts.capped = self.project.caps_reached();
         self.orient.set_with(ticket, facts, self.catalog_mirror.files().clone());
     }
 

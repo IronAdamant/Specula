@@ -129,6 +129,9 @@ pub struct Facts {
     pub unlisted: crate::project::Tally,
     /// A walk of the disk stopped at its entry budget: there may be more than counted.
     pub cut_short: bool,
+    /// The project's own folders that held more entries than are looked at, by the label of what
+    /// they hold (`project::Scanned::capped`): there may be more of those than counted.
+    pub capped: std::collections::BTreeSet<&'static str>,
 }
 
 #[cfg(test)]
@@ -204,7 +207,7 @@ impl Facts {
         let mut files: Vec<(String, FileKind, crate::project::Meta)> = assets.files.into_iter().map(|(p, k, m)| (format!("{}/{p}", crate::project::ASSETS), k, m)).collect();
         files.extend(root.files);
         files.sort_by(|a, b| (rank(a.1), &a.0).cmp(&(rank(b.1), &b.0)));
-        let mut f = Facts { project: true, cut_short: assets.truncated || root.truncated, ..Facts::default() };
+        let mut f = Facts { project: true, cut_short: assets.truncated || root.truncated, capped: assets.capped.iter().chain(&root.capped).copied().collect(), ..Facts::default() };
         let none = std::collections::BTreeMap::new();
         let mut room = Room::of(&none);
         for (p, k, (len, _)) in &files {
@@ -213,7 +216,7 @@ impl Facts {
                 Ok(()) => f.count_file(p, *k, true),
                 Err(e) => {
                     if let Some(label) = left_out_label(p, *k) {
-                        let why = if e.code == "too_large" { Unmirrored::Unreadable } else { Unmirrored::PastLimit };
+                        let why = if e.code == "too_large" { Unmirrored::TooLarge } else { Unmirrored::PastLimit };
                         *f.unlisted.entry((label, why)).or_default() += 1;
                     }
                 }
@@ -287,7 +290,7 @@ fn assets_line(f: &Facts) -> Option<String> {
 /// engine's own words with numbers only.
 fn unlisted_line(f: &Facts) -> Option<String> {
     use crate::project::Unmirrored;
-    if f.unlisted.is_empty() && !f.cut_short {
+    if f.unlisted.is_empty() && !f.cut_short && f.capped.is_empty() {
         return None;
     }
     let mut by_label: BTreeMap<&str, usize> = BTreeMap::new();
@@ -305,18 +308,74 @@ fn unlisted_line(f: &Facts) -> Option<String> {
                 Unmirrored::NameNotText => "with a name that is not text",
                 Unmirrored::NameNotAllowed => "with a name some system refuses",
                 Unmirrored::TooDeep => "too deep",
-                Unmirrored::Unreadable => "unreadable",
+                Unmirrored::Unreadable => "not UTF-8 text",
                 Unmirrored::NameTooLong => "with a name too long",
+                Unmirrored::TooLarge => "too large",
             };
             format!("{n} {said}")
         })
         .collect();
-    let mut line = if kinds.is_empty() { "Not in the store: none counted".to_owned() } else { format!("Not in the store: {} ({})", kinds.join(", "), whys.join(", ")) };
+    // (What was not looked at is said, never "none": only what the engine saw is counted.)
+    let mut line = if kinds.is_empty() { "Not in the store: none of the files seen".to_owned() } else { format!("Not in the store: {} ({})", kinds.join(", "), whys.join(", ")) };
     if f.cut_short {
         line.push_str(&format!("; a walk of the disk stopped at {} entries, so there may be more", crate::project::SCAN_ENTRIES));
     }
-    line.push_str("; project_* tools do not reach them; project_catalog {} counts them by kind and why.");
+    if let Some(folders) = capped_folders(f) {
+        line.push_str(&format!("; {folders} held more than {} entries, of which the rest were not looked at", crate::project::OWN_FOLDER_ENTRIES));
+    }
+    line.push_str("; project_catalog {} counts them by kind and why; a project_read of one left out for room takes it in once the store has room.");
     Some(line)
+}
+
+/// The folders of the project's own files that held more entries than are looked at, by their
+/// fixed places (`notes/`, `assets/ui/`, ...): `None` when none did.
+fn capped_folders(f: &Facts) -> Option<String> {
+    let places: Vec<&str> = f
+        .capped
+        .iter()
+        .map(|l| match *l {
+            "notes" => "notes/",
+            "interface" => "assets/ui/",
+            "strings" => "assets/strings/",
+            "style folder" => "assets/style/",
+            _ => "a module's folder",
+        })
+        .collect();
+    (!places.is_empty()).then(|| places.join(", "))
+}
+
+/// Why the files of one label ([`left_out_label`]) are not in the store, in words, for the
+/// lines of the project's own kinds (the game file, the notes): each reason the tally holds,
+/// with its count when there are several. A file of the project's own kinds takes any place
+/// free, so one left out for room means the store is full.
+fn reasons(f: &Facts, label: &str) -> String {
+    use crate::project::Unmirrored;
+    let whys: Vec<(Unmirrored, usize)> = f.unlisted.iter().filter(|((l, _), _)| *l == label).map(|((_, w), n)| (*w, *n)).collect();
+    let several = whys.len() > 1;
+    whys.iter()
+        .map(|(w, n)| {
+            let said = match w {
+                Unmirrored::PastLimit => "the store is full",
+                Unmirrored::TooLarge => "too large: a file is mirrored up to 1 MiB of text",
+                Unmirrored::Unreadable => "not UTF-8 text",
+                Unmirrored::TooDeep => "too deep",
+                Unmirrored::NameNotText | Unmirrored::NameNotAllowed | Unmirrored::NameTooLong => "a name the store cannot hold",
+            };
+            if several { format!("{n} {said}") } else { said.to_owned() }
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+/// What brings a file of `label` left out into the store: room (a deletion), or a mend on disk.
+fn until(f: &Facts, label: &str) -> &'static str {
+    let for_room = f.unlisted.iter().any(|((l, w), _)| *l == label && *w == crate::project::Unmirrored::PastLimit);
+    let other = f.unlisted.iter().any(|((l, w), _)| *l == label && *w != crate::project::Unmirrored::PastLimit);
+    match (for_room, other) {
+        (true, false) => "until the store has room",
+        (false, _) => "until they are mended on disk",
+        (true, true) => "until the store has room or they are mended on disk",
+    }
 }
 
 /// The orientation of `f`, at most [`MAX_BYTES`] bytes, one fact a line. `said`: the project's
@@ -364,25 +423,31 @@ fn lines(f: &Facts, said: &str, kits: bool) -> String {
     if f.project {
         // (A kind on disk and left out of the store is said so, never "none": its count is in
         // the line of what is not in the store.)
+        // (The game file is asked of the disk by its name and the notes folder listed by itself,
+        // before any walk: a walk cut short never hides them. Only the notes folder's own cap
+        // can, and then the line says how much was looked at.)
         let (notes_out, game_out) = (f.left_out("notes"), f.left_out("game file"));
+        let notes_capped = f.capped.contains("notes");
+        let more_unseen = if notes_capped { format!("; notes/ holds more than {} entries and the rest were not looked at, so there may be more", crate::project::OWN_FOLDER_ENTRIES) } else { String::new() };
         out.push(match (f.notes, f.brief, f.how) {
-            (0, ..) if notes_out > 0 => format!("Notes: {notes_out} on disk are not in the store (the store is full); the memory_* tools do not reach them until there is room."),
+            (0, ..) if notes_out > 0 => format!("Notes: {notes_out} on disk are not in the store ({}); the memory_* tools do not reach them {}{more_unseen}.", reasons(f, "notes"), until(f, "notes")),
+            (0, ..) if notes_capped => format!("Notes: none among the first {} entries of notes/; it holds more, which were not looked at.", crate::project::OWN_FOLDER_ENTRIES),
             (0, ..) => "Notes: none yet (nothing is written into a project unasked); memory_note {kind: \"brief\", title, text} keeps what the game is, for every agent after you.".to_owned(),
             (n, brief, how) => {
                 let named: Vec<&str> = [(brief, "notes/brief.md"), (how, "notes/how.md")].into_iter().filter(|(h, _)| *h).map(|(_, p)| p).collect();
                 let rest = n - named.len();
                 let named = if named.is_empty() { format!("{n} notes") } else { format!("{}{}", named.join(" and "), if rest > 0 { format!(" and {rest} more") } else { String::new() }) };
                 if notes_out > 0 {
-                    format!("Notes: {named} in notes/; {notes_out} more on disk are not in the store (agent_hello gives the brief and the how-to; memory_list lists those it holds).")
+                    format!("Notes: {named} in notes/; {notes_out} more on disk are not in the store ({}){more_unseen} (agent_hello gives the brief and the how-to; memory_list lists those it holds).", reasons(f, "notes"))
                 } else {
-                    format!("Notes: {named} in notes/ (agent_hello gives the brief and the how-to; memory_list lists them all).")
+                    format!("Notes: {named} in notes/{more_unseen} (agent_hello gives the brief and the how-to; memory_list lists them all).")
                 }
             }
         });
         out.push(if f.game {
             "Game file: game.json; its rules are the modules it names (game_state shows how a run stands; specula run . plays it with no window).".to_owned()
         } else if game_out > 0 {
-            "Game file: game.json is on disk and not in the store (see what is not in the store): the engine does not run it until there is room.".to_owned()
+            format!("Game file: game.json is on disk and not in the store ({}): the engine does not run it {}.", reasons(f, "game file"), if until(f, "game file") == "until the store has room" { "until the store has room" } else { "until it is mended on disk" })
         } else {
             "Game file: none (game.json at the project's root makes it a game the engine runs: notes/how.md of a new project says how).".to_owned()
         });

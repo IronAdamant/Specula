@@ -169,6 +169,44 @@ fn new_project(dir: &Path, name: &str, recipes: usize) -> PathBuf {
     project
 }
 
+/// **No number of other files hides a project's own** (review 4, finding 1, its live case): a
+/// project made by `specula new` with 20,001 other files at its root and 20,001 in
+/// `assets/audio/` (which sorts before `strings/`, `style/` and `ui/`). Before any call reads a
+/// file (a `project_read` takes a left-out file in), the orientation names the game file as the
+/// store's, every note, every screen and the strings, and never says "none" of them.
+#[test]
+fn a_project_cluttered_with_other_files_keeps_its_own() {
+    let dir = std::env::temp_dir().join(format!("specula-store-clutter-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let project = new_project(&dir, "cluttered", 0);
+    let count = |folder: &str, ext: &str| std::fs::read_dir(project.join(folder)).map(|d| d.flatten().filter(|e| e.file_name().to_string_lossy().ends_with(ext)).count()).unwrap_or(0);
+    let (notes, screens, strings) = (count("notes", ".md"), count("assets/ui", ".json"), count("assets/strings", ".json"));
+    assert!(notes >= 2 && screens >= 2 && strings >= 1, "{notes} {screens} {strings}");
+    for folder in [project.clone(), project.join("assets").join("audio")] {
+        std::fs::create_dir_all(&folder).unwrap();
+        for i in 0..20_001 {
+            std::fs::write(folder.join(format!("a{i:05}.txt")), "").unwrap();
+        }
+    }
+    let Some(e) = start(&dir, &project) else {
+        let _ = std::fs::remove_dir_all(&dir);
+        return;
+    };
+    let (ok, hello) = e.call("agent_hello", r#"{"name": "mason"}"#);
+    assert!(ok, "{hello}");
+    let orientation = hello.get("orientation").and_then(Json::as_str).unwrap_or_default().to_owned();
+    assert!(orientation.contains("Game file: game.json;"), "the game file is the store's: {orientation}");
+    assert!(!orientation.contains("Notes: none") && !orientation.contains("Game file: none"), "{orientation}");
+    let notes_line = orientation.lines().find(|l| l.starts_with("Notes: ")).unwrap_or_default();
+    let more = if notes > 2 { format!(" and {} more", notes - 2) } else { String::new() };
+    assert!(notes_line.starts_with(&format!("Notes: notes/brief.md and notes/how.md{more} in notes/ (")), "every note: {orientation}");
+    let held = counts(&orientation, "Its assets: ");
+    assert_eq!((count_of(&held, "interface"), count_of(&held, "strings"), count_of(&held, "styles")), (screens, strings, 2), "{orientation}");
+    drop(e);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn a_new_project_past_the_store_limit_keeps_its_own_files() {
     let dir = std::env::temp_dir().join(format!("specula-store-limits-{}", std::process::id()));

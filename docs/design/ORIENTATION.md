@@ -174,8 +174,19 @@ lives in the world (`lex_*` tools), not in the project's files.
   `catalog::tests::the_ceilings_hold_for_the_whole_answer` checks the stated bound, not one
   with slack.
 - **Paging** is by an opaque cursor of hexadecimal digits: a hash of the query (its kind,
-  folder and word, not its limit), a check, and the last row's true path, its bytes as digits. A
-  page begins at the first row after that path in the store's order, whether the row is still
+  folder and word, not its limit), a check, and a key of at most 1,024 bytes (a cursor is at
+  most 2,065 characters, whatever the paths: review 4, finding 3, a page of one row at a deep,
+  long path was 9,442 bytes against its 8,192). A last row's path of at most 1,024 bytes is the
+  key; a longer one is not carried: the key is the row after it's path up to its first byte that
+  differs, so every row that was after the page is at or after the key and every row of the page
+  before it, whatever is deleted since; a key past 1,024 bytes is carried as its first 256 bytes
+  and its hash, and found again in any row it begins (when every such row is gone, the page
+  begins at those 256 bytes and says `resumed`: a row may be given again, none is passed over).
+  A page that would pass the ceiling gives fewer rows; one row that alone would pass it has its
+  longest text cut, with `cut` saying so (no row the catalogue makes is that large today:
+  its fields are bounded). `catalog::tests::a_page_fits_its_ceiling_at_the_longest_paths` pages
+  rows of sixteen names of 128 four-byte characters. A
+  page begins at the first row after the key in the store's order, whether the row is still
   there or was deleted or renamed meanwhile (review 3: the cursor of a deleted row was
   `cursor_stale` and the caller began again, given rows twice), so every row that exists for the
   whole walk is given exactly once whatever characters its path holds; a row added before the cursor between pages is not given
@@ -195,10 +206,13 @@ lives in the world (`lex_*` tools), not in the project's files.
   (`paths_shown_alike_are_asked_back_by_id`).
 - **What is not in the store is counted** (`not_in_store`, on the first answer and on a kind's
   rows): files of each kind found on disk and not taken in, by why (`past_the_store_limits`,
-  `name_not_text`, `name_not_allowed`, `too_deep`, `unreadable`), with what each means in
-  `not_in_store_means`, and that a walk of the disk stopped at 20,000 entries when it did:
-  numbers and the engine's own words only, never the files' names. Such files are not listed,
-  and the `project_*` tools do not reach them ([PROJECT_DATA.md](PROJECT_DATA.md)).
+  `name_not_text`, `name_not_allowed`, `too_deep`, `unreadable`, `name_too_long`, `too_large`),
+  with what each means in `not_in_store_means`, that a walk of the disk stopped at 20,000
+  entries when it did, and which of the project's own folders held more than 2,048 entries
+  (`capped`): numbers and the engine's own words only, never the files' names. Such files are
+  not listed; a `project_read` of one left out for room takes it in once the store has room, and
+  `project_write` and `project_patch` of it are refused while the store is full
+  ([PROJECT_DATA.md](PROJECT_DATA.md)).
 - **A wrong name** answers with the nearest names of the project and of the shape library.
 - **A word** is looked for in paths and in text files' text, at most 8 MB of text a search
   (said when it stopped there).
@@ -296,34 +310,67 @@ the filter and the paging; a recipe's text parsed only for a row shown; what is 
 the model library for the rows a page shows only (one pass over its live handles and one lookup
 a row, under its lock, on the caller's thread: `Library::built_facts`); a search reads at most
 8 MB; the first answer serialises a few times, not once a name. Every argument has a bound in
-the schema (kinds by name, paths 256 characters, a word 64, an id 12, a cursor 16 and two a byte of a
-path (16,432), `limit` 1 to 50).
+the schema (kinds by name, paths 256 characters, a word 64, an id 12, a cursor 2,065 characters,
+`limit` 1 to 50).
+
+**The project's own files are looked up where they live, never found by a walk** (review 4,
+finding 1: 20,001 other files at a project's root and 20,001 in `assets/audio/` left the store
+one file, and the orientation said "Game file: none" and "Notes: none yet"). The game file is
+asked of the disk by its name at the project's root, and `style.json` and `style.toml` at the
+assets root by theirs; the notes folder, `assets/ui/`, `assets/strings/`, `assets/style/`, a
+module's own folder and its `src/` are listed by themselves, each within 2,048 entries of its own
+(`project::OWN_FOLDER_ENTRIES`), before any other folder and outside the walk's count. Only then
+are the assets' other folders walked, within 20,000 entries in all, folders of recipes (`models`,
+`recipes`) after every other folder. A project's own folder and a module's are never walked:
+nothing else in them is mirrored. So no number of other files stands between the engine and a
+project's game file (`project::tests::own_files_are_looked_up_whatever_else_the_folders_hold`,
+and through the engine `tests/store_limits.rs::a_project_cluttered_with_other_files_keeps_its_own`,
+the review's own case). A screen in a `ui` folder deeper in the assets is the walk's to find.
+
+**What was not looked at is said, never "none".** The orientation counts only what the engine
+saw. A walk cut short says "a walk of the disk stopped at 20000 entries, so there may be more"; an
+own folder past its 2,048 entries says which (`notes/`, `assets/ui/`, ...) "held more than 2048
+entries, of which the rest were not looked at", and a notes folder past its cap is never "Notes:
+none yet" ("none among the first 2048 entries of notes/; it holds more"). The game file and the
+notes are never hidden by a walk cut short, since no walk finds them
+(`project::tests::an_own_folder_past_its_cap_is_said_never_none`,
+`orient::tests::each_line_of_what_is_left_out_says_its_reason`).
 
 **The store's real bound.** A mount reads files against the store **and the files of the same
 batch before them**, in one order across the mounts of a start: the project's own kinds first
-(`project::rank`: the game file, the style files, the theme, the strings, the screens, the
-`style/` folder, the notes), then the rest, by path within a rank, whatever the disk's listing
-order. A walk of the disk looks in folders of recipes (`models`, `recipes`) after every
-other folder, so a walk cut short at its 20,000 entries by tens of thousands of recipes has still
-seen the project's own files (measured at 19,990: before, two screens were neither mirrored nor
-counted). So the store holds at most `project::MAX_FILES` (4,096) files, binary files among them,
-and 32 MiB of text, and `project::MAX_TASTE_FILES` (1,024) of taste state apart: at most 5,120
-entries, whatever the disk holds. A file is read only when the store has room for its size as
-its directory entry gives it, so a mount reads at most the store's room in bytes as in files (a
-folder of 4,096 files of 1 MiB each was up to 4 GiB read to keep 32 MiB); a file past a mirrored
-file's limit is counted without being read.
+(`project::rank`: the game file, the modules' files, the style files, the theme, the strings,
+the screens, the `style/` folder, the notes), then the rest, by path within a rank, whatever the
+disk's listing order. So the store holds at most `project::MAX_FILES` (4,096) files, binary
+files among them, and 32 MiB of text, and `project::MAX_TASTE_FILES` (1,024) of taste state
+apart: at most 5,120 entries, whatever the disk holds. A file is read only when the store has
+room for its size as its directory entry gives it, so a mount reads the store's room in bytes as
+in files (a folder of 4,096 files of 1 MiB each was up to 4 GiB read to keep 32 MiB), plus what
+a file grew by between its listing and its read (each file is read to at most one byte past a
+file's limit); `bytes_read` counts what was read, and a file that grew takes the room of what it
+holds. A file past a mirrored file's limit is counted, as `too_large`, without being read.
 
 **A full store never drops what a project cannot work without** (review 3). The last 256 places
 and 4 MiB of text (`project::KEPT_FILES`, `KEPT_BYTES`) are kept for the project's own kinds:
 other files never take them, so a note, a game file or a screen made on disk or by a tool while
-recipes fill the store still comes in; the project's own kinds may take any place free. What a
-full store leaves out is counted by kind and why, the game file and the notes among them
-(`project::Unmirrored`; `game file`, `notes`, `style folder` and `module files` are labels of the
-counts alone), and the orientation never says "none" of a kind that is on disk and was left out:
-"Notes: N on disk are not in the store", "Game file: game.json is on disk and not in the store".
-A file past the limits is mirrored when it next changes on disk with room; a start fills the
-store in the same order, so the same files stay out until some are deleted (it is not mirrored
-"when the engine starts again", as this page said before). With more of the project's own files
+recipes fill the store still comes in; the project's own kinds may take any place free. **A
+module's files are the project's own** (review 4, finding 2): a game cannot run without its
+rules, so a module's `Cargo.toml`, its data and its sources are taken with the game file, before
+recipes, and a module mounted into a store that holds 3,840 recipes is read whole
+(`project::tests::a_module_mounted_into_a_store_full_of_recipes_is_read`). The share was not
+raised for them: the repository's example modules are two to four files of 10 to 54 KB each
+(Sepulcra's app, not a module, is 23 files and 0.5 MB), so sixteen such modules (the most mounted
+at once) and a new project's twenty files fit in 256 places and 4 MiB. What a full store leaves
+out is counted by kind and why, the game file and the notes among them (`project::Unmirrored`;
+`game file`, `notes`, `style folder` and `module files` are labels of the counts alone), and the
+orientation never says "none" of a kind that is on disk and was left out, and says why it was:
+"Notes: 1 on disk are not in the store (too large: a file is mirrored up to 1 MiB of text)",
+"Game file: game.json is on disk and not in the store (the store is full)" (review 4, finding 4:
+it said "the store is full" whatever the reason). A file of the project's own kinds left out for
+room means the store is full, since such a file takes any place free. A file past the limits is
+mirrored when it next changes on disk with room, or when a `project_read` asks for it while the
+store has room (it is read from the disk then and taken in); a start fills the store in the same
+order, so the same files stay out until some are deleted. A rename at the limit gives the old
+name's room back before the new name is taken (`a_rename_at_the_limit_keeps_the_new_name`). With more of the project's own files
 than the store holds (4,100 notes), the game file and the style are taken first and the notes
 left out are counted and said. Held by `project::tests::a_full_store_keeps_the_projects_own_files_first`,
 `the_projects_own_files_past_the_limit_are_counted`,

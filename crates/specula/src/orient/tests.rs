@@ -556,4 +556,85 @@ fn what_is_not_in_the_store_is_told() {
     }
     let t = text(&f, "");
     assert!(t.len() <= MAX_BYTES && t.contains("may be more"), "{} bytes:\n{t}", t.len());
+    // The longest it can be: every reason of every label, the notes and the game file left out
+    // for each reason, every own folder past its cap.
+    for l in LEFT_OUT_LABELS {
+        for w in crate::project::Unmirrored::ALL {
+            f.unlisted.insert((l, w), 99_999);
+        }
+    }
+    f.capped = ["notes", "interface", "strings", "style folder", "module files"].into_iter().collect();
+    for notes in [0, 3] {
+        f.notes = notes;
+        let t = text(&f, "");
+        assert!(t.len() <= MAX_BYTES && t.contains("may be more") && t.contains("Read first:"), "{} bytes:\n{t}", t.len());
+    }
+}
+
+/// **Each line of what is left out says its true reason, in each state** (review 4, findings 4
+/// and 5 S1): a note too large is never "the store is full"; zero notes held and some left out;
+/// some held and some left out; a notes folder past its cap is never "none"; the game file left
+/// out for room and for its size; a walk cut short and a folder past its cap with nothing
+/// counted.
+#[test]
+fn each_line_of_what_is_left_out_says_its_reason() {
+    use crate::project::Unmirrored::{PastLimit, TooLarge, Unreadable};
+    let line = |f: &Facts, head: &str| text(f, "").lines().find(|l| l.starts_with(head)).unwrap_or_default().to_owned();
+    let base = || {
+        let mut f = existing_project();
+        f.game = true;
+        f
+    };
+    // No note held, one left out for its size (review 4: a 1.1 MB note in a store of ten files).
+    let mut f = base();
+    f.unlisted.insert(("notes", TooLarge), 1);
+    let l = line(&f, "Notes:");
+    assert!(l.starts_with("Notes: 1 on disk are not in the store (too large") && l.contains("until they are mended on disk") && !l.contains("full") && !l.contains("room"), "{l}");
+    // No note held, two left out for room.
+    let mut f = base();
+    f.unlisted.insert(("notes", PastLimit), 2);
+    let l = line(&f, "Notes:");
+    assert!(l.starts_with("Notes: 2 on disk are not in the store (the store is full)") && l.contains("until the store has room"), "{l}");
+    // Both reasons, each counted.
+    f.unlisted.insert(("notes", Unreadable), 1);
+    let l = line(&f, "Notes:");
+    assert!(l.contains("(2 the store is full; 1 not UTF-8 text)") && l.contains("until the store has room or they are mended on disk"), "{l}");
+    // Some held, some left out.
+    let mut f = base();
+    f.notes = 2;
+    f.brief = true;
+    f.unlisted.insert(("notes", PastLimit), 5);
+    let l = line(&f, "Notes:");
+    assert!(l.starts_with("Notes: notes/brief.md and 1 more in notes/; 5 more on disk are not in the store (the store is full)"), "{l}");
+    // A notes folder past its cap: never "none", and said with what was held.
+    let mut f = base();
+    f.capped.insert("notes");
+    let l = line(&f, "Notes:");
+    assert!(l.starts_with("Notes: none among the first 2048 entries of notes/") && !l.contains("none yet"), "{l}");
+    f.notes = 3;
+    let l = line(&f, "Notes:");
+    assert!(l.starts_with("Notes: 3 notes in notes/; notes/ holds more than 2048 entries and the rest were not looked at"), "{l}");
+    // The game file left out for room, and for its size.
+    let mut f = base();
+    f.game = false;
+    f.unlisted.insert(("game file", PastLimit), 1);
+    assert_eq!(line(&f, "Game file:"), "Game file: game.json is on disk and not in the store (the store is full): the engine does not run it until the store has room.");
+    let mut f = base();
+    f.game = false;
+    f.unlisted.insert(("game file", TooLarge), 1);
+    let l = line(&f, "Game file:");
+    assert!(l.starts_with("Game file: game.json is on disk and not in the store (too large") && l.ends_with("until it is mended on disk."), "{l}");
+    // A walk cut short, or a folder past its cap, with nothing counted: what was seen, and that
+    // not everything was.
+    let mut f = base();
+    f.cut_short = true;
+    let l = line(&f, "Not in the store:");
+    assert!(l.starts_with("Not in the store: none of the files seen; a walk of the disk stopped at 20000 entries, so there may be more"), "{l}");
+    let mut f = base();
+    f.capped.insert("interface");
+    let l = line(&f, "Not in the store:");
+    assert!(l.starts_with("Not in the store: none of the files seen; assets/ui/ held more than 2048 entries"), "{l}");
+    // Nothing left out, nothing cut: no such line, and the notes are "none yet".
+    let f = base();
+    assert!(line(&f, "Not in the store:").is_empty() && line(&f, "Notes:").starts_with("Notes: none yet"), "{}", text(&f, ""));
 }
