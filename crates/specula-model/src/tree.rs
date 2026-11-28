@@ -539,7 +539,7 @@ impl TreeSpec {
 
     /// The branch's points, shortened (by halving) until every point past its start is inside
     /// the envelope; `None` if it was not shortened.
-    fn trim(&self, start: P, dir: P, length: f64, least: f64, order: usize, o: &Order, probes: &mut u64) -> (Vec<P>, f64, bool) {
+    fn trim(&self, (start, dir): (P, P), length: f64, least: f64, order: usize, o: &Order, probes: &mut u64) -> (Vec<P>, f64, bool) {
         let fits = |l: f64, probes: &mut u64| {
             let pts = self.path(start, dir, l, order, o);
             *probes += pts.len() as u64;
@@ -638,7 +638,7 @@ impl TreeSpec {
                         continue;
                     }
                     last = Some(y);
-                    let (pts, len, cut) = self.trim(start, dir, want, least, 1, o, &mut probes);
+                    let (pts, len, cut) = self.trim((start, dir), want, least, 1, o, &mut probes);
                     trimmed += u32::from(cut);
                     b.push(Branch { order: 1, parent: Some(0), at: y, length: len, points: pts, children: Vec::new(), radii: Vec::new(), weight: Vec::new() });
                     let id = b.len() - 1;
@@ -678,7 +678,7 @@ impl TreeSpec {
                         continue;
                     }
                     last = Some(s);
-                    let (pts, len, cut) = self.trim(at, dir, want, least, k, o, &mut probes);
+                    let (pts, len, cut) = self.trim((at, dir), want, least, k, o, &mut probes);
                     trimmed += u32::from(cut);
                     b.push(Branch { order: k, parent: Some(*pi), at: s, length: len, points: pts, children: Vec::new(), radii: Vec::new(), weight: Vec::new() });
                     let id = b.len() - 1;

@@ -734,7 +734,7 @@ after the others, its name at the end of the `use {...}` line, its arm in the di
 - **Not in S0**: the `footfalls` and `stride` checks (stage Q), and the checks of form and motion
   a copy's `taken` will carry (the stages that make them).
 
-**Stage T, the first slice (branch `m6-arbor`): what exists.**
+**Stage T, the first two slices (branch `m6-arbor`): what exists.** Whole: every kind the plan accepts builds with no open edge (the soundness search from seed 17 and ten more, 100 accepted kinds each, 40 built); not yet looked at in the engine, not yet reviewed.
 
 - **The generator** `generate: {"op": "tree", ...}` (`specula_model::tree`, its recipe glue in
   `recipe/procgen/arbor.rs`): height, `dbh` (the trunk's diameter at 1.3 m, or a third of the

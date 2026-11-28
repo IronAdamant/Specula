@@ -332,9 +332,10 @@ fn the_smallest_trunk_builds_and_one_under_it_is_refused() {
     assert!(t.stats.least_radius >= MIN_RADIUS);
     let er = TreeSpec { dbh: 1.99 * MIN_RADIUS, ..least.clone() }.build(u64::MAX).unwrap_err();
     assert_eq!((er.field, er.limit, er.max), ("dbh", false, Some(2.0 * MIN_RADIUS)), "{er:?}");
-    // The plan's least trunk (the recipe's) is well above it.
-    assert!(DBH[0] >= 2.0 * MIN_RADIUS);
 }
+
+// The recipe's least trunk is above the least the mesh holds.
+const _: () = assert!(DBH[0] >= 2.0 * MIN_RADIUS);
 
 fn random_524() -> TreeSpec {
     let f = |x: f64| f64::from(x as f32);

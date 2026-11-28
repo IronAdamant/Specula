@@ -3,7 +3,7 @@
 //! library, and the built rig measured against the drawn numbers.
 
 use specula_anim::{AnimSet, Skeleton};
-use specula_exemplaria::{expand, library, Plan, Roles};
+use specula_exemplaria::{expand, library, Roles};
 use specula_model::{build, BuildParams, Style};
 
 /// A project's style: its own presets, with `coat` and `claw` named through `roles`, and `eye`
