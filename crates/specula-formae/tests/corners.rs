@@ -309,6 +309,12 @@ fn solids(n_sets: usize, least: usize) {
                     Ok(c) if (c.points, c.parts) == (b.points.len() as u64, b.faces.len() as u64) => {}
                     other => gather(&mut faults, w.name(), format!("{what}: counted {other:?}, built {} points, {} faces", b.points.len(), b.faces.len())),
                 }
+                // No face turned in (each face asks the whole surface: at one detail a set).
+                if detail == 9 {
+                    if let Some(fi) = b.face_turned_in() {
+                        gather(&mut faults, w.name(), format!("{what}: face {fi} is turned in"));
+                    }
+                }
                 // The same again is the same.
                 if s.build(detail).ok() != Some(Built::Mesh(b.clone())) {
                     gather(&mut faults, w.name(), format!("{what}: built twice, not the same"));

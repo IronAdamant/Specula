@@ -181,6 +181,12 @@ fn run(sets: usize, solid_sets: usize, least_builds: usize, every_word_builds: b
                                 continue;
                             }
                         }
+                        if detail == 8 {
+                            if let Some(fi) = mesh.face_turned_in() {
+                                fault(w.name(), format!("{what} at detail {detail}: face {fi} is turned in"));
+                                continue;
+                            }
+                        }
                         for f in &mesh.faces {
                             if let Some(ns) = &f.normals {
                                 let a = mesh.area_vector(f);

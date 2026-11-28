@@ -47,6 +47,7 @@ fn check_body(what: &str, s: &Spec, wall: f64, floor: f64) {
     let m = mesh(s.build(DETAIL).unwrap());
     assert_eq!((c.points, c.parts), (m.points.len() as u64, m.faces.len() as u64), "{what}: the count before building");
     m.validate(0).unwrap_or_else(|f| panic!("{what}: {f:?}"));
+    assert_eq!(m.face_turned_in(), None, "{what}: a face turned in");
     if m.faces.len() <= 4000 {
         assert_eq!(m.self_crossing(), None, "{what}: two faces cross");
     }
@@ -148,6 +149,7 @@ fn vessels_build_across_their_ranges() {
                             let c = s.count(DETAIL).unwrap();
                             assert_eq!((c.points, c.parts), (m.points.len() as u64, m.faces.len() as u64), "{what}: the handle's count");
                             m.validate(0).unwrap_or_else(|f| panic!("{what}: the handle: {f:?}"));
+                            assert_eq!(m.face_turned_in(), None, "{what}: the handle: a face turned in");
                             assert_eq!(m.self_crossing(), None, "{what}: the handle crosses itself");
                         }
                     }

@@ -664,7 +664,68 @@ impl Mesh {
         }
         w / (4.0 * PI) > 0.5
     }
+
+    /// The first face turned in, if any: a point a hair off its centroid along its own outward
+    /// side (its area vector) found inside the solid by the winding number ([`Mesh::contains`]),
+    /// a triangle it is cut into turned against it, or a normal at one of its corners pointing
+    /// behind it. Unlike the signed volume
+    /// [`Mesh::validate`] reads, one folded face among many cannot hide here. It asks the whole
+    /// surface for each face, so a mesh of more than [`TURNED_IN_FACES`] faces is asked at that
+    /// many spread evenly through it; for tests and checks, not for every build.
+    pub fn face_turned_in(&self) -> Option<usize> {
+        let cut = self.triangles();
+        // A triangle of a face turned against its face (a fold in how the face is cut).
+        for (fi, t) in &cut {
+            let [a, b, c] = t.map(|v| self.p(v));
+            // (Past rounding: a sliver's cross product is all rounding.)
+            let (n, f) = (cross3(sub3(b, a), sub3(c, a)), self.area_vector(&self.faces[*fi as usize]));
+            if dot3(n, f) < -1e-9 * len3(n) * len3(f) {
+                return Some(*fi as usize);
+            }
+        }
+        let tris: Vec<[P3; 3]> = cut.iter().map(|(_, t)| t.map(|v| self.p(v))).collect();
+        let inside = |p: P3| {
+            let mut w = 0.0;
+            for t in &tris {
+                let [a, b, c] = t.map(|q| sub3(q, p));
+                let (la, lb, lc) = (len3(a), len3(b), len3(c));
+                let num = dot3(a, cross3(b, c));
+                let den = la * lb * lc + dot3(a, b) * lc + dot3(a, c) * lb + dot3(b, c) * la;
+                w += 2.0 * atan2(num, den);
+            }
+            w / (4.0 * PI) > 0.5
+        };
+        let step = self.faces.len().div_ceil(TURNED_IN_FACES).max(1);
+        for (fi, f) in self.faces.iter().enumerate().step_by(step) {
+            let a = self.area_vector(f);
+            let area = len3(a);
+            if area.is_nan() || area <= 0.0 {
+                continue;
+            }
+            let n = [a[0] / area, a[1] / area, a[2] / area];
+            if f.normals.as_ref().is_some_and(|ns| ns.iter().any(|q| dot3(*q, n) <= 0.0)) {
+                return Some(fi);
+            }
+            let k = f.verts.len() as f64;
+            let g = f.verts.iter().fold([0.0; 3], |g, &v| {
+                let p = self.p(v);
+                [g[0] + p[0] / k, g[1] + p[1] / k, g[2] + p[2] / k]
+            });
+            // A hair: a thousandth of the face's area over its perimeter (under its narrowest
+            // width, so under the gap to any face beside it: a sector's two cuts a degree apart,
+            // a long thin band), far over the rounding of the points.
+            let perimeter: f64 = (0..f.verts.len()).map(|i| len3(sub3(self.p(f.verts[(i + 1) % f.verts.len()]), self.p(f.verts[i])))).sum();
+            let hair = 1e-3 * area / perimeter;
+            if inside([g[0] + hair * n[0], g[1] + hair * n[1], g[2] + hair * n[2]]) {
+                return Some(fi);
+            }
+        }
+        None
+    }
 }
+
+/// The most faces [`Mesh::face_turned_in`] asks the winding number about.
+pub const TURNED_IN_FACES: usize = 2_000;
 
 /// `(b − a) · ((c − a) × (d − a))`: positive when `d` is on the side of the plane `a b c` its
 /// normal (counter-clockwise) points to.

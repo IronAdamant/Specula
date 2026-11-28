@@ -187,6 +187,11 @@ fn check_built(what: &str, s: &Spec, d: u32, b: &Built) {
     if m.faces.len() <= 10_000 {
         assert_eq!(m.self_crossing(), None, "{what}: two faces cross");
     }
+    // (Every face asks the whole surface: held where that stays cheap, at every detail a test
+    // builds most of its cases at.)
+    if m.faces.len() <= 20_000 {
+        assert_eq!(m.face_turned_in(), None, "{what}: a face turned in");
+    }
     for (fi, f) in m.faces.iter().enumerate() {
         if let Some(ns) = &f.normals {
             assert_eq!(ns.len(), f.verts.len(), "{what}: face {fi}");
@@ -938,4 +943,75 @@ fn the_bells_error_is_within_its_bound_across_its_range() {
         }
     }
     assert!(checked >= 250, "{checked}");
+}
+
+/// A build's bodies: its faces joined by the points they share (by position), each a mesh of
+/// its own over the same points.
+pub(crate) fn bodies(m: &Mesh) -> Vec<Mesh> {
+    let mut id: std::collections::BTreeMap<[u64; 3], usize> = std::collections::BTreeMap::new();
+    let pid: Vec<usize> = m
+        .points
+        .iter()
+        .map(|p| {
+            let n = id.len();
+            *id.entry([p[0].to_bits(), p[1].to_bits(), p[2].to_bits()]).or_insert(n)
+        })
+        .collect();
+    let mut up: Vec<usize> = (0..id.len()).collect();
+    fn root(up: &mut [usize], mut x: usize) -> usize {
+        while up[x] != x {
+            up[x] = up[up[x]];
+            x = up[x];
+        }
+        x
+    }
+    for f in &m.faces {
+        for &v in &f.verts[1..] {
+            let (a, b) = (root(&mut up, pid[f.verts[0] as usize]), root(&mut up, pid[v as usize]));
+            up[a] = b;
+        }
+    }
+    let mut of: std::collections::BTreeMap<usize, Vec<usize>> = std::collections::BTreeMap::new();
+    for (fi, f) in m.faces.iter().enumerate() {
+        let r = root(&mut up, pid[f.verts[0] as usize]);
+        of.entry(r).or_default().push(fi);
+    }
+    of.into_values().map(|fs| Mesh { faces: fs.iter().map(|&i| m.faces[i].clone()).collect(), ..m.clone() }).collect()
+}
+
+/// The gap from body `a` to body `b`: the least distance from a point of `a` to `b`'s surface,
+/// negative (its depth) where a point of `a` lies inside `b`.
+pub(crate) fn gap(a: &Mesh, b: &Mesh) -> f64 {
+    let pts: Vec<P3> = a.faces.iter().flat_map(|f| f.verts.iter().map(|&v| a.points[v as usize])).collect();
+    let d = pts.iter().map(|p| b.distance(*p)).fold(f64::INFINITY, f64::min);
+    if pts.iter().any(|p| b.contains(*p)) {
+        -d
+    } else {
+        d
+    }
+}
+
+/// A form made of more than one closed body is one thing: each body after the first overlaps or
+/// touches one before it (a gap of at most rounding), at its defaults and with each parameter at
+/// its extremes, so no part floats free of the rest.
+#[test]
+fn every_body_of_a_form_meets_the_rest() {
+    for w in solids() {
+        for (label, given) in cases(&w) {
+            let Ok(s) = Spec::of(w, &given) else { continue };
+            let Ok(b) = s.build(DETAIL_MIN) else { continue };
+            let m = mesh_of(&b);
+            let parts = bodies(m);
+            if parts.len() < 2 || m.faces.len() > 2_000 {
+                continue;
+            }
+            let reach = m.points.iter().map(|p| len3(*p)).fold(0.0, f64::max);
+            for i in 1..parts.len() {
+                let least = (0..i).map(|j| gap(&parts[i], &parts[j]).min(gap(&parts[j], &parts[i]))).fold(f64::INFINITY, f64::min);
+                assert!(least <= 1e-9 * reach, "{} {label}: body {i} of {} stands {least} off the others", w.name(), parts.len());
+            }
+        }
+    }
+    // (At this stage no form builds as more than one body: the goblet's stem, foot and bowl are
+    // one profile turned, the handles parts of their own. The test holds any form that comes.)
 }
