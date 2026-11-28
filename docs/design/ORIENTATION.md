@@ -348,7 +348,24 @@ notes are never hidden by a walk cut short, since no walk finds them
 (`project::tests::an_own_folder_past_its_cap_is_said_never_none`,
 `orient::tests::each_line_of_what_is_left_out_says_its_reason`).
 
-**What a mount costs runs on the engine thread** (`project_mount_folders` -> `Disk::mount_all` -> `scan_within`): its looks by name at the game file and the own folders (at most `project::MAX_OWN_PLACES`, 5, a mount), its listing and its reads are owed a worker, a change of its own.
+**What a mount costs runs on a worker** (`project_mount` and the mount at a start, on the
+project lane: `project_engine::mount_work` -> `project::read_mounts` -> `scan_within`, and the
+reads): a module's checks (its manifest, a build script, an overlap), the roots made canonical,
+its looks by name at the game file and the own folders (at most `project::MAX_OWN_PLACES`, 5, a
+mount), its listing, and its reads, as many as the store's limits have room for against an
+empty store. The worker is given the folders and the limits, never the world or the store, and
+gives back plain data (`project::MountRead`: the files found, their sizes and times, what each
+read held, the counts and reasons). The engine thread takes it in when it is back
+(`Disk::take_mounted`: the same order and the same room against the store as it is then, a file
+the worker had no room to read refused for room; then one `disk` entry through the write
+policy, imported as the reads returned it, nothing asked of the disk), and answers the call
+then. One mount runs at a time (`job_busy` names whose; the start's is the engine's); its owner
+alone cancels it (`project_mount {cancel: true}`), and a session's end does. While it runs, the
+project calls that read the store wait for it in order (`project_list`, `project_read`, the
+writes, the catalogue, the memory and string tools; `agent_hello`'s brief, which reads the notes
+through them), and no sync starts; the window and every other tool go on. A world replaced while
+it reads (a load) is never given what the disk held before: the disk is read again after the
+loaded world's files are written (`mount_tests` in `project_engine.rs`).
 
 **The store's real bound.** A mount reads files against the store **and the files of the same
 batch before them**, in one order across the mounts of a start: the project's own kinds first

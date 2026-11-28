@@ -823,16 +823,11 @@ fn run_with(mut game: Option<Box<dyn Game>>) -> Result<(), String> {
     eprintln!("specula: captures in {}", engine.capture_dir.display());
     eprintln!("specula: model recipes under {}", assets.display());
     // The assets root's text files become project files (versioned, claimed, journaled).
-    // Mounting them moves the world's revision, but nothing a world file holds has changed, so a
-    // world that was clean before the mount stays clean (no false "unsaved changes" at start).
-    let clean = !engine.dirty();
     // An engine opened on a project mirrors the project's own files too: its game file, which the
-    // shell follows while it runs, and its notes (the memory_* tools); both folders at once.
+    // shell follows while it runs, and its notes (the memory_* tools); both folders at once. Read
+    // on a worker and taken in, in the loop, when they are back (the project calls that read the
+    // store wait for it); a world clean before the mount stays clean (project_mount_start).
     engine.project_mount_start(assets.clone(), project.as_ref().map(|p| p.path.as_path()));
-    if clean {
-        engine.saved_revision = engine.world.revision();
-        engine.saved_seq = engine.swarm.journal().last_seq();
-    }
 
     if let Some(g) = &game {
         engine.clock = Clock::new(g.tick_hz());

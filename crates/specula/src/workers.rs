@@ -88,6 +88,9 @@ pub enum JobKind {
     /// The start screen's disk work: a folder checked or made, the project list read or
     /// written, the clipboard read for a pasted path (`launch_window`).
     Launch,
+    /// A project mount's disk work: its folders listed and its files read (`project_mount`, and
+    /// the mount at a start).
+    ProjectMount,
 }
 
 impl JobKind {
@@ -118,6 +121,7 @@ impl JobKind {
             JobKind::TimelineSound => "timeline_sound",
             JobKind::ModuleSound => "module_sound",
             JobKind::Launch => "launch",
+            JobKind::ProjectMount => "project_mount",
         }
     }
 }

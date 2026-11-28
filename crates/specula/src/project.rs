@@ -975,8 +975,10 @@ pub fn scan_within(mount: &Mount, budget: usize) -> Scanned {
             Place::Flat(name, label) | Place::Tree(name, label) => {
                 skip.push(name);
                 let dir = if name.is_empty() { mount.root.clone() } else { mount.root.join(name) };
-                // (A linked folder is not followed, as the walk follows none.)
-                if !std::fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) {
+                // (A linked folder is not followed, as the walk follows none. A folder that is
+                // not there, or a file in its place, is found by listing it: the listing's own
+                // answer, nothing asked first.)
+                if std::fs::symlink_metadata(&dir).is_ok_and(|m| m.file_type().is_symlink()) {
                     continue;
                 }
                 let tree = matches!(place, Place::Tree(..));
@@ -1133,6 +1135,86 @@ fn read_entry_counted(path: &Path, kind: FileKind, store: Option<&crate::blobs::
         }
         (Ok(read), n)
     }
+}
+
+/// A file a mount found: `(rank, project path, which mount, path inside it, kind, size and
+/// time)`, in the order a mount takes them ([`rank`], then the path).
+pub type Found = (u8, String, usize, String, FileKind, Meta);
+
+/// One mount's walk, as [`Disk::take_mounted`] keeps it: files of a known kind not mirrored,
+/// whether the walk was cut short, what it counted that the store cannot mirror, and its own
+/// folders past their caps ([`Scanned`]).
+#[derive(Debug, Default)]
+pub struct Walk {
+    pub skipped: Vec<(String, String)>,
+    pub truncated: bool,
+    pub unlisted: Tally,
+    pub capped: Vec<&'static str>,
+}
+
+/// What a mount's disk work found and read, as plain data ([`read_mounts`], on a worker): what
+/// [`Disk::take_mounted`] takes in on the engine thread. No world, no store.
+#[derive(Debug, Default)]
+pub struct MountRead {
+    /// Every file found, in the order a mount takes them.
+    pub found: Vec<Found>,
+    /// Each mount's walk, in the order of the mounts.
+    pub walks: Vec<Walk>,
+    /// What each file read held, or why it could not be mirrored, by project path.
+    pub reads: BTreeMap<String, Result<(Arc<str>, Stamp), String>>,
+    /// Bytes asked of the disk, of text and of binary files ([`Disk::bytes_read`]).
+    pub bytes_read: [u64; 2],
+    /// Looks by name at the mounts' own places ([`Scanned::looks`]).
+    pub looks: usize,
+    /// The work was told to stop before every file it had room for was read.
+    pub cancelled: bool,
+}
+
+/// A mount's disk work, which touches nothing of the engine's: each mount's folders listed
+/// ([`scan`]) and its files read in the order a mount takes them, **as many as the store's
+/// limits have room for** (`limits`, the share kept included, against an empty store: a store's
+/// other files only leave less room, so nothing the engine then takes is missing, and a folder
+/// of any size costs at most the limits read). A binary file's bytes go into the content store
+/// (`content`). `stop`: asked before each file; true ends the reading (`cancelled`). What the
+/// disk held while it was read is what the reads returned.
+pub fn read_mounts(mounts: &[Mount], limits: Limits, content: Option<&crate::blobs::ContentStore>, stop: &dyn Fn() -> bool) -> MountRead {
+    let mut out = MountRead::default();
+    for (i, mount) in mounts.iter().enumerate() {
+        let walked = scan(mount);
+        out.found.extend(walked.files.iter().map(|(rel, kind, meta)| (rank(*kind), mount.path_of(rel), i, rel.clone(), *kind, *meta)));
+        out.looks += walked.looks;
+        out.walks.push(Walk { skipped: walked.skipped, truncated: walked.truncated, unlisted: walked.unlisted, capped: walked.capped });
+    }
+    out.found.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
+    let none = BTreeMap::new();
+    let mut room = Room::with(&none, limits);
+    for (_, path, i, rel, kind, meta) in &out.found {
+        if stop() {
+            out.cancelled = true;
+            break;
+        }
+        let before = room;
+        let (text, blob) = if kind.is_binary() { (0, meta.0) } else { (meta.0 as usize, 0) };
+        if room.take(&none, path, *kind, text, blob).is_err() {
+            continue;
+        }
+        let (got, n) = read_entry_counted(&mounts[*i].disk_path(rel), *kind, content);
+        out.bytes_read[usize::from(kind.is_binary())] += n;
+        match &got {
+            Ok((t, stamp)) => {
+                let now = if kind.is_binary() { (0, stamp.len) } else { (t.len(), 0) };
+                if now != (text, blob) {
+                    room = before;
+                    if room.take(&none, path, *kind, now.0, now.1).is_err() {
+                        room = before;
+                    }
+                }
+            }
+            Err(_) => room = before,
+        }
+        out.reads.insert(path.clone(), got);
+    }
+    out
 }
 
 static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -1486,6 +1568,29 @@ pub struct Disk {
     /// A watcher run by hand ([`Disk::watch_by_hand`], [`Disk::watch_now`]): tests run its rounds
     /// one at a time, with no thread and no clock.
     by_hand: Option<(Sender<Event>, WatchState)>,
+    /// A mount in progress, whose disk work runs on a worker (`project_engine`): one at a time.
+    pub mounting: MountJob,
+}
+
+/// A mount in progress (`project_mount`, or a start's): its job, whose owner a second mount is
+/// told of (`job_busy`) and who alone may cancel it, and the reads still on a worker (a
+/// cancelled mount's may be): while any is, no sync starts. While the job runs, the project
+/// calls that read the store wait for it.
+pub struct MountJob {
+    pub slot: crate::jobs::Slot<Mounting>,
+    pub reads: usize,
+}
+
+impl Default for MountJob {
+    fn default() -> MountJob {
+        MountJob { slot: crate::jobs::Slot::new(crate::jobs::Kind::ProjectMount), reads: 0 }
+    }
+}
+
+/// A mount job's own state.
+pub struct Mounting {
+    /// Set by its owner's cancel: the worker stops reading, and what it read is dropped.
+    pub stop: Arc<AtomicBool>,
 }
 
 /// What the watcher remembers from one round to the next.
@@ -1558,24 +1663,29 @@ impl Disk {
     /// bytes: a folder of any size costs at most the store's limits read. A file too large to be
     /// mirrored is counted without being read; every file left out is counted by kind and why.
     pub fn mount_all(&mut self, mounts: Vec<Mount>, store: &BTreeMap<String, ProjectFile>) -> Vec<(String, FileKind, Arc<str>, Stamp)> {
-        let mut found: Vec<(u8, String, usize, String, FileKind, Meta)> = Vec::new();
-        let mut walks = Vec::with_capacity(mounts.len());
-        for (i, mount) in mounts.iter().enumerate() {
-            let walked = scan(mount);
-            found.extend(walked.files.iter().map(|(rel, kind, meta)| (rank(*kind), mount.path_of(rel), i, rel.clone(), *kind, *meta)));
-            self.own_looks += walked.looks;
-            walks.push((walked.skipped, walked.truncated, walked.unlisted, walked.capped));
-        }
-        found.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
+        let read = read_mounts(&mounts, self.limits, self.content().map(|c| &**c), &|| false);
+        self.take_mounted(mounts, read, store)
+    }
+
+    /// What [`read_mounts`] read (on a worker), taken in on the engine's side: the same order
+    /// and the same room as [`Disk::mount_all`], against the store as it is now. A file the
+    /// store has room for that the worker did not read (it had no room against the limits
+    /// alone, which a store's other files only make smaller) is refused for room; what was read
+    /// and is not taken is dropped. Nothing here touches the disk: what a file holds is what its
+    /// read returned. Registers the mounts and starts the watcher.
+    pub fn take_mounted(&mut self, mounts: Vec<Mount>, read: MountRead, store: &BTreeMap<String, ProjectFile>) -> Vec<(String, FileKind, Arc<str>, Stamp)> {
+        let MountRead { found, walks, mut reads, bytes_read, looks, .. } = read;
+        let mut walks: Vec<_> = walks.into_iter().map(|w| (w.skipped, w.truncated, w.unlisted, w.capped)).collect();
+        self.own_looks += looks;
+        self.bytes_read[0] += bytes_read[0];
+        self.bytes_read[1] += bytes_read[1];
         let mut room = Room::with(store, self.limits);
         // (An own file arriving into a full share takes the place of a lower-ranked one: the
         // import displaces the same ones, from the same store, in the same order.)
         let mut held = self.displaceable(store);
         let mut displaced: BTreeSet<String> = BTreeSet::new();
         let mut files = Vec::new();
-        let content = self.content().cloned();
         for (_, path, i, rel, kind, meta) in found {
-            let disk = mounts[i].disk_path(&rel);
             let before = room;
             let (text_len_taken, blob) = if kind.is_binary() { (0, meta.0) } else { (meta.0 as usize, 0) };
             if displaced.contains(&path) {
@@ -1601,11 +1711,16 @@ impl Disk {
                     continue;
                 }
             };
-            // (What was read is counted, whatever came of it: a file that grew since it was
-            // listed is read up to one byte past a file's limit, and then takes the room of what
-            // it holds.)
-            let (got, n) = read_entry_counted(&disk, kind, content.as_deref());
-            self.bytes_read[usize::from(kind.is_binary())] += n;
+            // (What was read was counted by the read, whatever came of it: a file that grew
+            // since it was listed is read up to one byte past a file's limit, and then takes the
+            // room of what it holds.)
+            let Some(got) = reads.remove(&path) else {
+                // (Not read: no room for it against the limits, so none in this store either,
+                // unless what came before it took less than it said.)
+                room = before;
+                self.refuse(&path, kind, Unmirrored::PastLimit, Some(meta));
+                continue;
+            };
             match got {
                 Ok((text, stamp)) => {
                     let (now_text, now_blob) = if kind.is_binary() { (0, stamp.len) } else { (text.len(), 0) };
@@ -1655,6 +1770,15 @@ impl Disk {
     /// mount's order ([`rank`], then the path), so a batch past the limits keeps the project's
     /// own files. `floor`: the version a path's next file takes after.
     pub fn import(&mut self, store: &BTreeMap<String, ProjectFile>, floor: impl Fn(&str) -> u64, events: Vec<Event>) -> Imported {
+        self.import_with(store, floor, events, true)
+    }
+
+    /// [`Disk::import`]; `ask_disk`: whether each event is first held against the disk as it is
+    /// now ([`Disk::still_current`], a look at each file). A mount's files were read on its
+    /// worker a moment before and are imported as those reads returned (`false`): the engine
+    /// thread asks nothing of the disk for them, and a later change on disk comes in through
+    /// the watcher, as any edit does.
+    pub fn import_with(&mut self, store: &BTreeMap<String, ProjectFile>, floor: impl Fn(&str) -> u64, events: Vec<Event>, ask_disk: bool) -> Imported {
         // The last word per path.
         let mut by_path: BTreeMap<String, Event> = BTreeMap::new();
         for ev in events {
@@ -1674,7 +1798,7 @@ impl Disk {
         let mut displaced: BTreeSet<String> = BTreeSet::new();
         let mut refused = 0usize;
         for (_, path, ev) in order {
-            if !self.still_current(&ev) {
+            if ask_disk && !self.still_current(&ev) {
                 continue;
             }
             let cur = store.get(&path);

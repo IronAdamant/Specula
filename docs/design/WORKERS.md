@@ -169,14 +169,20 @@ thread.
 | C6 `world_hash {verify}` | a full journal replay inline | a step job like the trace's replay spot-check: the replay a few entries per step, then the replayed world hashed in steps |
 | C7 project mirroring | `write_entry` (temporary file, `fsync`, rename, read-back) on the engine thread | the sync is planned on the engine thread (`Disk::sync_plan`: which paths, which texts), written on `Lane::Project` (`SyncPlan::execute`, which stamps each file as it writes it, so the watcher never mistakes the engine's write for an outside edit), and applied when it returns (`Disk::sync_apply`: pending writes, held files, races imported, hot reload); `project_write` and `project_patch` answer once their file is on disk, as before |
 
-### Ordering: project calls wait for a sync in progress
+### Ordering: project calls wait for a sync or a mount in progress
 
 When syncs ran on the engine thread, the engine's view of the disk (stamps, pending writes, held files) only
 changed between whole syncs. To keep that, the project calls that read or write the disk (`Snapshot`, `Commit`,
 `ModuleTexts`, `CommitFixes`) are held in order while a sync writes (`project_deferred`) and run when it ends;
-edits the watcher found wait in its channel the same way. A `project_mount`, which answers in its own call, waits
-for the sync (rare). Otherwise a commit's `refresh` could read a file the worker had just renamed into place but
+edits the watcher found wait in its channel the same way, and so does a `project_mount`. Otherwise a commit's `refresh` could read a file the worker had just renamed into place but
 not yet stamped, and import the engine's own older text as an outside edit.
+
+A mount (`project_mount`, and the start's) lists and reads its folders on a worker on `Lane::Project`
+(`project_engine::mount_work`, given the folders and the store's limits only) and is taken in when it is back
+(`Disk::take_mounted`, then one `disk` entry through the write policy). While it runs, the project calls that read
+the store are held the same way (`waits_for_mount`), no sync starts and the watcher's edits wait; a second mount is
+refused `job_busy` naming the owner, and the owner alone cancels it. A world replaced meanwhile is never given the
+read: the disk is read again after the replacing world's files are written.
 
 Autosaves and explicit saves share `Lane::World`; an explicit save asked for while one is writing waits in a
 short queue (4), and `world_load` writes the waiting saves first.

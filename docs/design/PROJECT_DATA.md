@@ -153,7 +153,7 @@ its fixes were planned from, and a fix that didn't reach the disk ends the round
 | `project_write` | The whole text. `expect_version` (0: must not exist yet) guards against overwriting someone's newer change. Creates the file (and its folders) when it is new. |
 | `project_patch` | Atomic ops on the text: `{set: "parts[1].shape.size", value}` and `{remove: "notes"}` for JSON files (only the value's bytes change, so the file's formatting survives), `{find, replace}` (the text must occur exactly once) and `{lines: [from, to], text}` for any file. `dry_run` validates and returns the diff. |
 | `project_delete` | Deletes a file (`expect_version` applies). |
-| `project_mount` | Mirrors a module crate's sources (`games/ambulo`): `Cargo.toml`, top-level `*.json`, `src/**/*.rs`. |
+| `project_mount` | Mirrors a module crate's sources (`games/ambulo`): `Cargo.toml`, top-level `*.json`, `src/**/*.rs`; read on a worker, answered when they are in the store; `cancel: true` stops your own. |
 
 Writes, patches and deletes are **claim-checked** (`claimed` names the owner, as for entities), **validated by kind**
 (an edit that leaves the file invalid is refused with every problem: path, code, message, offset), **journaled**
@@ -216,8 +216,11 @@ humans, editors, Git and the next engine see. They are kept equal like this:
   exactly the store's text is released.
 - **Links.** A write or delete whose folder is (or passes through) a link or junction is refused before anything is
   committed (`linked_folder`).
-- **At start**, the `assets` mount is scanned and its files enter the store as one `disk` entry at tick 0 (imports,
-  not undoable).
+- **At start**, the `assets` mount is scanned and its files enter the store as one `disk` entry (imports, not
+  undoable). Every mount's listing and reads run on a worker, and its files are taken in on the engine thread when
+  they are back (docs/design/ORIENTATION.md, "What a mount costs"): until a start's mount has landed, the project
+  calls that read the store wait for it, and `project_mount` answers once its module's files are in the store (one
+  mount at a time: `job_busy` names whose; `cancel: true` stops your own).
 - **World loads and save games** replace the world but keep the files: they are the project, not the world.
 - **Case.** On Windows two paths that differ only in case are one file: creating one is refused (`case_clash`),
   comparing with Unicode case folding (`Ä` and `ä` clash), and device names (`CON`, `COM1`-`COM9`, `COM¹`,

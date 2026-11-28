@@ -43,7 +43,7 @@ pub const LIST_LIMITS: (usize, usize) = (200, 500);
 /// What the main thread does for a project tool.
 pub enum ProjectCall {
     /// Files and mounts, paged.
-    List { prefix: Option<String>, kind: Option<FileKind>, after: Option<String>, limit: usize },
+    List { prefix: Option<String>, kind: Option<FileKind>, after: Option<String>, limit: usize, reply: crate::jobs::Reply },
     /// A file now (re-read from disk first if it changed there), the text it had at `version`
     /// and the changes since, and (`context`) the files validating it needs.
     Snapshot { path: String, version: Option<u64>, context: bool, reply: Sender<Snap> },
@@ -53,8 +53,11 @@ pub enum ProjectCall {
     /// `also`: an entity change committed with the file in the same journal entry (claims
     /// checked on both, one undo takes both back): terrain_edit's collider.
     Commit { path: String, base: (u64, u64), file: Option<(FileKind, Arc<str>)>, replace_unreadable: bool, also: Option<Also>, reply: Sender<Committed> },
-    /// Mirrors a module crate's folder as `modules/<name>`.
-    Mount { dir: PathBuf, name: String },
+    /// Mirrors a module crate's folder as `modules/<name>`: its folder listed and its files read
+    /// on a worker, taken into the store when they are back, and answered then (`reply`).
+    /// `cancel`: the caller's mount in progress stops (its owner only); nothing is mounted.
+    /// `session`: the caller's session, whose end cancels the mount.
+    Mount { dir: PathBuf, name: String, cancel: bool, session: String, reply: crate::jobs::Reply },
     /// Before `logic_build {fix: true}` writes fixes into a module: refused while another agent
     /// claims any of its files (when it is mounted).
     FixGate { dir: PathBuf },
@@ -207,7 +210,17 @@ fn list_tool(tools: &Tools, session: &SessionInfo, args: &Json) -> Result<ToolOu
     let limit = uint(args, "limit", 1, LIST_LIMITS.1 as u64)?.map_or(LIST_LIMITS.0, |l| l as usize);
     let prefix = string_arg(args, "prefix")?.map(|p| p.trim_start_matches('/').strip_prefix("project/").unwrap_or(p.trim_start_matches('/')).to_owned());
     let after = string_arg(args, "cursor")?.map(str::to_owned);
-    Ok(tools.send(session, Command::Project(ProjectCall::List { prefix, kind, after, limit })))
+    let (reply, answer) = crate::jobs::channel();
+    Ok(deferred(tools.send(session, Command::Project(ProjectCall::List { prefix, kind, after, limit, reply })), &answer, "project_list"))
+}
+
+/// A project call answered through its own reply (now, or once a mount in progress has landed):
+/// the engine's refusal of the request itself, or the answer, or `no_answer`.
+fn deferred(out: ToolOutput, answer: &std::sync::mpsc::Receiver<ToolOutput>, tool: &str) -> ToolOutput {
+    if out.is_error {
+        return out;
+    }
+    answer.recv_timeout(DEFERRED_WAIT).unwrap_or_else(|_| err("no_answer", format!("the engine didn't answer {tool} within {} s", DEFERRED_WAIT.as_secs())))
 }
 
 fn problems_json(problems: &[Problem]) -> Json {
@@ -717,8 +730,9 @@ fn edit_tool(tools: &Tools, session: &SessionInfo, args: &Json, tool: &'static s
 }
 
 fn mount_tool(tools: &Tools, session: &SessionInfo, args: &Json) -> Result<ToolOutput, String> {
-    check_keys(args, "project_mount", &[&["module"]])?;
+    check_keys(args, "project_mount", &[&["module", "cancel"]])?;
     let module = string_arg(args, "module")?.ok_or("'module' is required: a module crate's folder under the working directory, e.g. \"games/ambulo\"")?;
+    let cancel = crate::tools::bool_arg(args, "cancel")?.unwrap_or(false);
     let dir = crate::logic::tools::project_path(module, "module")?;
     let manifest = std::fs::read_to_string(dir.join("Cargo.toml")).map_err(|_| format!("'module': {module} has no Cargo.toml (it must be a module crate's folder)"))?;
     let doc = specula_core::toml::parse(&manifest).map_err(|e| format!("'module': {module}/Cargo.toml doesn't parse: {}", e.message))?;
@@ -727,7 +741,8 @@ fn mount_tool(tools: &Tools, session: &SessionInfo, args: &Json) -> Result<ToolO
     };
     let mount = format!("{}/{name}", crate::project::MODULES);
     check_path(&mount).map_err(|e| format!("'module': the crate name gives the mount {mount:?}: {}", e.message))?;
-    Ok(tools.send(session, Command::Project(ProjectCall::Mount { dir, name: mount })))
+    let (reply, answer) = crate::jobs::channel();
+    Ok(deferred(tools.send(session, Command::Project(ProjectCall::Mount { dir, name: mount, cancel, session: session.id.clone(), reply })), &answer, "project_mount"))
 }
 
 /// The tools' schemas (their documentation for agents).
@@ -806,8 +821,8 @@ pub fn definitions() -> Vec<ToolDef> {
         },
         ToolDef {
             name: "project_mount".into(),
-            description: "Mirrors a module crate's sources as project files under modules/<crate name>/: Cargo.toml, top-level *.json (actions.json) and src/**/*.rs. Only real modules mount (a cdylib depending on specula-sdk alone, by path; no build.rs): never the engine's crates or the project root (not_a_module). Every Cargo.toml edit is checked the same way. Then edit them with project_write / project_patch and build: true (runs logic_build).".into(),
-            input_schema: obj(vec![("module", t("string", "The crate's folder under the engine's working directory, e.g. \"games/ambulo\" (as for logic_build)."))], &["module"]),
+            description: "Mirrors a module crate's sources as project files under modules/<crate name>/: Cargo.toml, top-level *.json (actions.json) and src/**/*.rs. Only real modules mount (a cdylib depending on specula-sdk alone, by path; no build.rs): never the engine's crates or the project root (not_a_module). Every Cargo.toml edit is checked the same way. Then edit them with project_write / project_patch and build: true (runs logic_build). The folder is read on a worker and answered when its files are in the store; one mount runs at a time (job_busy names whose).".into(),
+            input_schema: obj(vec![("module", t("string", "The crate's folder under the engine's working directory, e.g. \"games/ambulo\" (as for logic_build).")), ("cancel", t("boolean", "Stop your mount in progress (only the agent that started it may); nothing is mounted."))], &["module"]),
         },
     ]
     .into_iter()
