@@ -924,7 +924,7 @@ Every form at its defaults and detail 64 (made from the crate; held by `crates/s
 | `superellipsoid` | solid | convex_build | exact | exact | samples (error a bound) | 10112 / 1 / 0 |
 | `rounded_box` | solid | rounded_box | exact | exact | the form | 0 / 1 / 0 |
 | `dome` | solid | turned | exact | exact | the form | 4 / 4 / 0 |
-| `bowl` | solid | turned | exact | exact | the form | 4 / 4 / 0 |
+| `bowl_shell` | solid | turned | exact | exact | the form | 4 / 4 / 0 |
 | `helix` | solid | refused | - | - | refused: `field_too_large` | - |
 | `torus_knot` | solid | refused | - | - | refused: `field_too_large` | - |
 | `mobius_band` | solid | mesh_build | exact | exact | samples (error estimated) | 1024 / 3073 / 1024 |
@@ -946,6 +946,11 @@ Every form at its defaults and detail 64 (made from the crate; held by `crates/s
 | `mug` | solid | turned | exact | exact | the form | 6 / 2 / 0 |
 | `cup` | solid | turned | exact | exact | the form | 6 / 2 / 0 |
 | `goblet` | solid | turned | exact | exact | the form | 11 / 6 / 0 |
+| `bowl` | solid | turned | exact | exact | the form | 8 / 6 / 0 |
+| `dish` | solid | turned | exact | exact | the form | 6 / 2 / 0 |
+| `jug` | solid | turned | exact | exact | the form | 12 / 10 / 0 |
+| `jar` | solid | turned | exact | exact | the form | 12 / 10 / 0 |
+| `handle` | solid | mesh_build | exact | exact | samples (error a bound) | 3580 / 10741 / 3580 |
 <!-- fields-table: end -->
 
 ## The table of every form

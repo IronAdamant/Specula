@@ -562,7 +562,16 @@ pub(super) fn body(v: &Wall, under: Vec<(El, &'static str)>, nums: &Nums) -> Res
     els.push((El::Line(pf, [0.0, yf]), "floor"));
     // The inside must not cross the axis or the outside (sampled; the build's own check proves
     // the profile simple at each detail).
-    let ring: Vec<Pt> = sample(&els.iter().map(|e| e.0).collect::<Vec<_>>(), 16);
+    // Each piece's samples end where the next one's start, the two computed apart: a joint
+    // kept twice, a rounding apart, could cross the next segment by its rounding (found at one
+    // jug seven times as large as one that built), so a point within 1e-9 of the height of the
+    // last is kept once.
+    let mut ring: Vec<Pt> = Vec::new();
+    for p in sample(&els.iter().map(|e| e.0).collect::<Vec<_>>(), 16) {
+        if ring.last().is_none_or(|q| dist(*q, p) > 1e-9 * v.h) {
+            ring.push(p);
+        }
+    }
     if sample(&inner, 16).iter().any(|p| !positive(p[0])) || super::supellex::self_crossing(&ring) {
         return Err(full());
     }
