@@ -366,7 +366,7 @@ reference stages and said as such.
 
 | Entry | Intensity | Why |
 |---|---|---|
-| `fire` (and its aliases) | 0.6 × A(S) × `height`, S = `radius` / 0.16 × `size`; A(S) = S^1.8 up to a brazier (S ≤ 1), S^1.2 above; at most 1,000 | The flame's projected area as drawn (radius × flame length, L ~ S^0.8 by Heskestad's law) up to a brazier; above it a compromise, said: the full law would let a bonfire outshine the sun on the ground around it. One law for `radius` and `size` (a fire of radius 1.6 m lights as a brazier at size 10, a test). 0.6 at a brazier is the most that leaves the ground under it orange, not cream, by day. The ceiling of 1,000 (the effect format's) is reached only past a drawn radius of about 31 m with the tallest flames. Its flicker is at most 3 changes a second. |
+| `fire` (and its aliases) | 0.6 × A(S) × `height`, S = `radius` / 0.16 × `size`; A(S) = S^1.8 up to a brazier (S ≤ 1), S^1.2 above; at most 1,000 | The flame's projected area as drawn (radius × flame length, L ~ S^0.8 by Heskestad's law) up to a brazier; above it a compromise, said: the full law would let a bonfire outshine the sun on the ground around it. One law for `radius` and `size` (a fire of radius 1.6 m lights as a brazier at size 10, a test). 0.6 at a brazier is the most that leaves the ground under it orange, not cream, by day. The ceiling of 1,000 (the effect format's) is reached only past a drawn radius of about 31 m with the tallest flames. It breathes at the flame's puffing frequency, 1.5/√D (D the base's diameter; a bonfire 3.2 m across: 0.84 a second), held at 2.6 a second where a small fire would puff faster. |
 | `explosion` (and its aliases) | 40 × S² up to the natural radius (S = `radius` / 2 × `size` ≤ 1), 40 × S above, × (0.25 + 0.75 `fireball`) below a full fireball; dims over 0.6 s; at most 1,000 (reached at S = 25: `radius` 30 at `size` 1.67 or more) | The fireball's glowing area up to the natural radius; above it linear, a compromise (a 30 m blast at the area law would white out a yard). One rise and one fall: at most one flash a second at every radius and size (a test). |
 | `welding` | 0.2 × `brightness` | An arc's light is hard and small-ranged; its waver (2.8 changes a second, at most a half) is under the rule. |
 | `impact` | 0.12 for a quarter of a second, reaching sqrt(0.12 / 0.05) = 1.55 m at every radius and size | The glow's, a few centimetres up: it lights what is beside the blow, not the yard; a larger hit is not a brighter one (its glow scales down as the burst grows), so its light reaches no further. |
@@ -378,7 +378,14 @@ by `size`, times by its square root); colour from temperature by Newton's coolin
 colours, brightness as θ^power and, on what the library draws, never below θ⁴ of the first key (radiance as T⁴; worked out on the library's own colours and kept as the curve's brightness, the same for a colour given); sparks,
 drops, debris and grit ballistic under gravity and drag (evaluated exactly by Scintilla);
 blood's spray as a sheet that breaks into drops (Rayleigh-Plateau) and its stain waiting for the
-drops' ballistic landing time from 1 m. The engine's own estimates, labelled where they are made:
+drops' ballistic landing time from 1 m; **a fire's puffing**, f = 1.5/√D (Cetegen and Ahmed, as quoted
+in research note R8-C3; Zukoski's 0.5 √(g/D) within 4%), which sets its light's breathing and the rate
+of a large fire's sheets (their rate falls as 1/√D from radius 0.4 m, each living as much longer, so
+that as many are alive), so that what varies over a large area varies as a real flame does and fast
+change is left to what is small on the screen. The engine's own estimates, labelled where they are made:
+how much slower the eddies are that swirl a large fire's sheets, embers and smoke and the steam's puffs
+(their curl field changes slowly where it is, as turbulence carried with a plume does: Taylor's frozen
+turbulence; the factors are held by the measured flash check, not measured);
 every light's intensity (above); a tongue's size as L^0.48 (fitted by eye: more tongues, each
 smaller); the blend from tongues to sheets between radius 0.4 m and 1 m; a lit cloud thinning as
 1/sqrt(`size`) past the natural size (its fill grows as size^1.5, not size², a compromise of look
@@ -517,10 +524,11 @@ largest particles first, so such a view costs the cap and looks thinner than the
   ceiling). It is an author's tool: **only the governor (stage 1c, not built yet) will be able to
   say that nothing that flashes is shown.** An entry or a built-in at its default params is held
   by the library's own tests over its arguments instead of being measured at each call
-  (`every_entry_passes_the_measured_check_at_its_defaults`; **one entry fails it today and is
-  listed there: `explosion`, 7 flashes a second over 2.8% of the view at its defaults, 0.32 s in,
-  over black, and `fire` as its alias `bonfire`, 6 over 2.9%: they must be calmed**, and until then an agent's spawn of one at its defaults is
-  accepted). Past the budget the rest are accepted
+  (`every_entry_passes_the_measured_check_at_its_defaults`, at the worst of eight seeds; **one
+  entry fails it today and is listed there: `explosion` and its aliases**, over white at about
+  1 s, 8 flashes a second over 9% to 38% of the view; the bonfire and steam were mended on
+  2026-11-28 by the puffing law and slower eddies; until the explosion is, an agent's spawn of it
+  at its defaults is accepted unmeasured). Past the budget the rest are accepted
   checked for names, units and ranges only and wait to be composed on a worker, as a module's
   writes do, and the answer's `effect_note` says how many were checked, how many by the analytic
   rule only and how many wait (`effects_checked`, `effects_unmeasured`, `effects_waiting`; always

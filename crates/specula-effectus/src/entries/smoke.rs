@@ -74,6 +74,16 @@ Entry {
 /// Steam (see the module's notes): fast at the source and slowed by drag, growing as it mixes;
 /// clear at birth (vapour is invisible until it condenses), brightest a little above the source,
 /// gone in about two seconds.
+///
+/// **Its eddies are carried, not shaken.** A plume's turbulence is advected with it (Taylor's
+/// frozen-turbulence hypothesis: an eddy changes over its own turnover time, which is longer than
+/// the time the flow takes to carry it past a point), so the curl field a puff swirls in changes
+/// slowly where it is: its temporal speed is 0.3, against a puff's rise of 1.4 to 2.2 m/s, and its
+/// strength (0.45 m/s, about a quarter of the rise, the order of a jet's turbulent fluctuation)
+/// is what it was. At a speed of 1.0 the field turned over under each puff about once a second,
+/// so puffs swung back and forth across the same place: the measured flash check counted 8
+/// flashes a second over 3.0% to 3.7% of the view at all eight seeds (the engine's own estimate
+/// of the speed, held by that check, not a measured constant).
 fn steam(ctx: &Ctx) -> Made {
     let a = ctx.args;
     let mut notes = Notes::default();
@@ -82,7 +92,7 @@ fn steam(ctx: &Ctx) -> Made {
         r##"{{"description": "Effectus steam: white vapour rising fast, brightening as it condenses, dissolving.",
   "emitters": [
     {{"name": "steam", "rate": 10, "lifetime": [0.9, 1.7], "shape": {{"kind": "disc", "radius": 0.1}}, "direction": [0, 1, 0], "spread_deg": 10,
-     "speed": [1.4, 2.2], "gravity": [0, 0.6, 0], "drag": 1.6, "noise": {{"strength": 0.45, "frequency": 1.6, "speed": 1.0}},
+     "speed": [1.4, 2.2], "gravity": [0, 0.6, 0], "drag": 1.6, "noise": {{"strength": 0.45, "frequency": 1.6, "speed": 0.3}},
      "size": [[0, 0.14], [0.4, 0.5], [1, 0.85]], "size_random": [0.7, 1.35], "color": "{v}",
      "alpha": [[0, 0], [0.15, 0.32], [0.4, 0.4], [0.7, 0.15], [1, 0]], "emissive": 1.15, "rotation_deg": [-25, 25], "spin_deg": [-20, 20],
      "texture": "wisp", "flipbook": {{"cols": 4, "rows": 4, "fps": 0, "random_start": true}}, "blend": "alpha", "soft": 0.2, "lit": true, "priority": 0.5}}

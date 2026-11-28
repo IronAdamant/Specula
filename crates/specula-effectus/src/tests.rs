@@ -382,7 +382,14 @@ fn the_table_at_its_defaults_is_held_by_a_golden_hash() {
 // welding cool #ff902a and their last stop #a05b08), so the hold no longer moves them; and the
 // impact's light reaches 1.549 m by its own law at every radius and size (it was 1.2 m, and 15 m
 // at radius 3). Particles seeded by an emitter's name move no composition.
-const GOLDEN: u64 = 0x2fde_592a_9ed9_e82a;
+// Re-pinned on purpose (2026-11-28, every entry under the measured check at eight seeds): only
+// the fire (and its aliases torch, campfire, bonfire, brazier) and steam moved. A fire's light
+// breathes at its puffing frequency (1.5/√D, held at 2.6: the campfire's and the bonfire's
+// changed, the fire's, torch's and brazier's stayed 2.6), a large fire's sheets are born at the
+// puffing rate and live as much longer, and its sheets', embers' and smoke's eddies change more
+// slowly as the sheets take over (none of this where there are no sheets); steam's curl field
+// changes at 0.3 where it was 1.0. The black-is-black commit before it left the hash as it was.
+const GOLDEN: u64 = 0x4bbd_e525_7cea_26ff;
 
 #[test]
 fn words_are_found_and_typos_answered_with_the_nearest() {
@@ -757,9 +764,20 @@ fn a_decals_variant_is_the_instances_own_from_its_seed() {
 /// (8 flashes a second over 2.5% to 3.4% of the view) and the bonfire at 5 of 8 (6 to 8 over 1.4%
 /// to 4.5%), the explosion's alias `grenade` at 2. They had passed at the one seed by the luck of
 /// where their particles fell. An entry passes here only if it passes at every one of the eight.
+///
+/// **Mended in their own formulas** (2026-11-28, the eighth builder), under the stricter watch
+/// (seven transitions fail; general and red weighed together): the bonfire failed at 7 of 8
+/// seeds (5 to 8 flashes over 2.6% to 5.5%) and passes at all eight (at most 2.2%) by its
+/// puffing law (sheets born as often as it puffs, each living as long again) and its large
+/// flame's eddies carried with it; steam failed at all eight (3.0% to 3.7%) and passes (at most
+/// 1.1%) with its curl field changing at 0.3 where it was 1.0. **The explosion still fails** at
+/// all eight (8 flashes over 23% to 38%, over white at about 1 s): every one of its emitters
+/// alone passes but the dust skirt (17%) and the debris (3.4%), and with both of those calmed
+/// alone the whole still fails (9% to 31%), so its mend is the composition's (the eighth
+/// builder's handoff note says what was tried).
 #[test]
 fn every_entry_passes_the_measured_check_at_its_defaults() {
-    const FLASHING_AT_DEFAULTS: &[&str] = &["explosion", "steam", "bonfire"];
+    const FLASHING_AT_DEFAULTS: &[&str] = &["explosion"];
     let words = entries().iter().map(|e| e.name).chain(aliases().iter().map(|a| a.name));
     let mut failing = Vec::new();
     for w in words {
@@ -859,6 +877,44 @@ fn a_callers_colour_is_drawn_bit_for_bit_black_and_white_included() {
 /// (a spark's white-hot start and its last stop), or is a constant colour (an impact's grey
 /// chips and dust, a blood hit's white flash), so a caller's black does not reach all of it.
 const CONSTANT_STOPS: &[(&str, &str)] = &[("explosion", "sparks"), ("sparks", "sparks"), ("welding", "spatter"), ("impact", "chips"), ("impact", "dust"), ("blood_hit", "flash")];
+
+/// The fire's puffing law (research note R8-C3): f = 1.5/√D, so 1.5 a second at a metre across
+/// and half that at four times the diameter; the light breathes at it for a large fire (the
+/// bonfire, 3.2 m across: 0.84 a second) and at 2.6 where a small one would puff faster; and a
+/// large fire's sheets are born as often as it puffs, each living as much longer, so that as many
+/// are alive at every radius where they are all sheets.
+#[test]
+fn a_large_fire_puffs_by_its_diameter() {
+    use crate::entries::fire::puffing_hz;
+    assert!((puffing_hz(0.5) - 1.5).abs() < 1e-12 && (puffing_hz(2.0) / puffing_hz(0.5) - 0.5).abs() < 1e-12);
+    let light = |w: &str, sets: &[(&str, f64)]| {
+        let f = find(w).unwrap();
+        let mut a = Args::defaults(&f);
+        for (k, v) in sets {
+            a.set(&f, k, &Json::from(*v)).unwrap();
+        }
+        let c = compose(&f, &a, None).unwrap();
+        let sheets = c.effect.emitters.iter().find(|m| m.name == "sheets").map(|m| (m.rate, m.lifetime[1]));
+        (c.effect.light.unwrap().flicker_hz, sheets)
+    };
+    assert!((light("bonfire", &[]).0 - (puffing_hz(1.6) * 1000.0).round() as f32 / 1000.0).abs() < 1e-6);
+    assert_eq!(light("fire", &[]).0, 2.6);
+    assert_eq!(light("torch", &[]).0, 2.6);
+    // All sheets from radius 1 m: rate x life is the stream's (14 (s/10)^0.5 a second x 0.8 tm)
+    // at every radius, the rate falling as the puffing frequency.
+    for r in [1.0f64, 1.6, 2.5, 4.0] {
+        let (_, sheets) = light("fire", &[("radius", r), ("smoke", 0.0)]);
+        let (rate, life) = sheets.unwrap();
+        let s = r / 0.16;
+        let h = specula_core::dmath::exp_f64(0.8 * specula_core::dmath::ln_f64(s));
+        let stream = 14.0 * (s / 10.0).sqrt() * 0.8 * h.sqrt();
+        let want_rate = 14.0 * (s / 10.0).sqrt() * puffing_hz(r) / puffing_hz(0.4);
+        assert!((f64::from(rate) - want_rate).abs() < 2e-3, "radius {r}: rate {rate} against {want_rate}");
+        if f64::from(life) < 9.99 {
+            assert!((f64::from(rate * life) / stream - 1.0).abs() < 2e-3, "radius {r}: {rate} x {life} alive against {stream}");
+        }
+    }
+}
 
 /// Every word an agent can name: the entries and their aliases.
 fn words() -> Vec<&'static str> {

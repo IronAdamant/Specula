@@ -6,7 +6,7 @@ use specula_core::Json;
 
 mod blood;
 mod explosion;
-mod fire;
+pub(crate) mod fire;
 mod legacy;
 mod smoke;
 mod sparks;

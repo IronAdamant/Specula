@@ -27,7 +27,17 @@
 //!   sun on the ground around it); 0.6 at a brazier (an engine estimate: the most that leaves the
 //!   ground under it orange, not washed to cream, by day); its reach where that falls to a
 //!   twentieth (r = sqrt(I / 0.05)), so a candle lights a hand's breadth and a bonfire a yard. It
-//!   breathes by `flicker` (never more than 3 changes a second, the photosensitivity rule).
+//!   breathes by `flicker` at the flame's **puffing frequency** (f = 1.5/√D, D the base's
+//!   diameter: [`puffing_hz`]; a bonfire 3.2 m across puffs 0.84 times a second), held at 2.6 a
+//!   second where a small fire would puff faster (the photosensitivity rule allows 3).
+//! - **What varies over a large area follows the puffing law; what is fast is small.** A large
+//!   flame's sheets are born as often as it puffs (their rate falls as 1/√D from radius 0.4 m,
+//!   each living as much longer: as many alive), and the eddies that swirl its sheets, embers and
+//!   smoke are carried with it, changing slowly where they are (Taylor's frozen turbulence: the
+//!   factor is the engine's own estimate). Fast change is left to what is small on the screen:
+//!   the tongues of a small fire, its licks, sparks and embers. The law's constant is measured
+//!   (Cetegen and Ahmed; Zukoski within 4%); the factor of the eddies, the sheets' count and every
+//!   size are the engine's own.
 //! - **A large fire is sheets, not many tongues**: from radius 0.4 m to 1 m the tongues give
 //!   way to broad, tall sheets of flame (the `blaze` texture: a wide body with a ragged ridge of
 //!   tongues, lifting off its base and tearing into dark holes as it ages) that merge where they
@@ -138,7 +148,7 @@ fn make(ctx: &Ctx) -> Made {
      "emissive": 3.0, "rotation_deg": [0, 360], "texture": "billow", "flipbook": {{"cols": 4, "rows": 4, "fps": 0, "random_start": true}},
      "blend": 0.8, "soft": {lsoft}, "priority": 2}}
   ],
-  "light": {{"color": "{lc}", "intensity": {li}, "range": {lr}, "offset": [0, {lo}, 0], "flicker": {flk}, "flicker_hz": 2.6}}}}"##,
+  "light": {{"color": "{lc}", "intensity": {li}, "range": {lr}, "offset": [0, {lo}, 0], "flicker": {flk}, "flicker_hz": {fhz}}}}}"##,
         bed_rate = r(30.0 * n),
         bl0 = r(0.25 * tm),
         bl1 = r(0.45 * tm),
@@ -188,6 +198,9 @@ fn make(ctx: &Ctx) -> Made {
         lr = r(light_range(a)),
         lo = r((0.6 * h).max(0.03)),
         flk = r(a.num("flicker")),
+        // The light breathes with the flame's puffing (one cycle a puff), held at 2.6 cycles a
+        // second, under the photosensitivity rule's 3, where a small fire would puff faster.
+        fhz = r(puffing_hz(radius).min(2.6)),
     );
     let k = a.num("embers");
     let sm = a.num("smoke");
@@ -217,7 +230,7 @@ fn make(ctx: &Ctx) -> Made {
         // spark's white), carried up and swirled.
         text = format!(
             r##"{{"name": "embers", "rate": {rate}, "lifetime": [{l0}, {l1}], "shape": {{"kind": "disc", "radius": {rb}}}, "direction": [0, 1, 0], "spread_deg": 20,
-              "speed": [{s0}, {s1}], "gravity": [0, 0.3, 0], "drag": {dr}, "noise": {{"strength": {ns}, "frequency": {nf}, "speed": 0.7}},
+              "speed": [{s0}, {s1}], "gravity": [0, 0.3, 0], "drag": {dr}, "noise": {{"strength": {ns}, "frequency": {nf}, "speed": {nv}}},
               "size": [[0, {z0}], [1, {z1}]], "size_random": [0.4, 1.8], "color": {embers_c}, "alpha": [[0, 0], [0.05, 1], [0.7, 0.8], [1, 0]], "emissive": 2.2,
               "texture": "spark", "stretch": 0.025, "blend": "additive", "priority": 2{space}}}"##,
             rate = r(9.0 * k * n),
@@ -229,6 +242,7 @@ fn make(ctx: &Ctx) -> Made {
             dr = r(0.8 / tm),
             ns = r(0.5 * v),
             nf = r(0.9 / h),
+            nv = r(0.7 * carried_eddies(b)),
             z0 = r(0.035 * hh),
             z1 = r(0.018 * hh),
         );
@@ -241,7 +255,7 @@ fn make(ctx: &Ctx) -> Made {
         // puff lit from a few centimetres glows orange) and full only above it.
         text = format!(
             r##"{{"name": "smoke", "rate": {rate}, "lifetime": [{l0}, {l1}], "shape": {{"kind": "disc", "radius": {rs}}}, "direction": [0, 1, 0], "spread_deg": 10,
-              "speed": [{s0}, {s1}], "drag": {dr}, "gravity": [0, 0.15, 0], "noise": {{"strength": {ns}, "frequency": {nf}, "speed": 0.25}},
+              "speed": [{s0}, {s1}], "drag": {dr}, "gravity": [0, 0.15, 0], "noise": {{"strength": {ns}, "frequency": {nf}, "speed": {nv}}},
               "size": [[0, {z0}], [0.4, {z1}], [1, {z2}]], "size_random": [0.7, 1.35], "color": [[0, "{soot}"], [1, "{tail}"]],
               "alpha": [[0, 0], [0.3, {a0}], [0.55, {a1}], [1, 0]], "emissive": 1, "rotation_deg": [0, 360], "spin_deg": [-12, 12], "texture": "billow",
               "flipbook": {{"cols": 4, "rows": 4, "fps": 0, "random_start": true}}, "blend": "alpha", "soft": {so}, "lit": true, "priority": 0.5{space}}}"##,
@@ -255,6 +269,7 @@ fn make(ctx: &Ctx) -> Made {
             dr = r(1.0 / tm),
             ns = r(0.2 * v),
             nf = r(0.5 / h),
+            nv = r(0.25 * carried_eddies(b)),
             z0 = r(0.3 * hs),
             z1 = r(0.9 * hs),
             z2 = r(1.8 * hs),
@@ -331,6 +346,13 @@ fn sheets_of(j: &mut Json, ctx: &Ctx, s: f64, h: f64, v: f64, tm: f64, fl: f64, 
     let hgt = ctx.args.num("height");
     // The flame length h already holds `height`; a sheet grows as its square root of it.
     let z = h / hgt.sqrt();
+    // **Sheets come as often as the flame puffs.** A sheet is a piece of one puff, so they are
+    // born as often as the puffing law has the flame puff: their rate falls as the puffing
+    // frequency, 1/√D, from where sheets begin (radius 0.4 m, `SHEETS_FROM`), and each lives as
+    // much longer, so that as many are alive (the same peak and fill). A point of a large flame is
+    // passed by fewer, longer-lived sheets: at a bonfire (radius 1.6 m) half as many a second,
+    // each living twice as long, where 14 a second each made the frame flicker at 8 a second.
+    let puffs = puffing_hz(radius) / puffing_hz(SHEETS_FROM * RADIUS);
     let sheet = format!(
         r##"{{"name": "sheets", "rate": {rate}, "lifetime": [{l0}, {l1}], "shape": {{"kind": "disc", "radius": {rd}}},
      "direction": [0, 1, 0], "spread_deg": 6, "speed": [{s0}, {s1}], "gravity": [0, {g}, 0], "drag": {dr},
@@ -340,9 +362,9 @@ fn sheets_of(j: &mut Json, ctx: &Ctx, s: f64, h: f64, v: f64, tm: f64, fl: f64, 
      "flipbook": {{"cols": 4, "rows": 4, "over_life": true}}, "blend": 0.6, "soft": {so}, "priority": 3{space}}}"##,
         // As many sheets alive at any `height` (their life grows as its square root): short-lived
         // low sheets that were few at once stepped the frame's darkness together at a large size.
-        rate = r(14.0 * pw(s / 10.0, 0.5) * b / hgt.sqrt()),
-        l0 = r(0.52 * tm),
-        l1 = r(0.8 * tm),
+        rate = r(14.0 * pw(s / 10.0, 0.5) * b / hgt.sqrt() * puffs),
+        l0 = r(0.52 * tm / puffs),
+        l1 = r(0.8 * tm / puffs),
         rd = r(0.56 * radius),
         s0 = r(0.64 * v),
         s1 = r(1.04 * v),
@@ -350,7 +372,7 @@ fn sheets_of(j: &mut Json, ctx: &Ctx, s: f64, h: f64, v: f64, tm: f64, fl: f64, 
         dr = r(5.0 / tm),
         ns = r(0.12 * pw(fl.max(1e-3), 1.5) * v),
         nf = r(1.2 / h),
-        nv = r(1.6 / tm),
+        nv = r(1.6 / tm * carried_eddies(b)),
         z0 = r(0.3 * z),
         z1 = r(0.5 * z),
         z2 = r(0.44 * z),
@@ -363,6 +385,31 @@ fn sheets_of(j: &mut Json, ctx: &Ctx, s: f64, h: f64, v: f64, tm: f64, fl: f64, 
         let e0 = bd.get("emissive").and_then(Json::as_f64).unwrap_or(2.2);
         bd.set("emissive", Json::from(r(e0 + (1.6 - e0) * b)));
     }
+}
+
+/// The puffing frequency of a fire whose base is `radius` across (Hz): f = 1.5 / √D, D = 2 ×
+/// `radius` in metres (Cetegen and Ahmed 1993, pool fires of several fuels, as quoted by Taha et
+/// al. 2024; research note R8-C3). Zukoski's form, f = 0.5 √(g / D), is the same within 4%
+/// (1.566 / √D), and a 1 m methane pool fire was measured at 1.65 Hz (Sandia, test 17), against
+/// 1.5 here. Derived again: the toroidal vortex that makes a puff forms within about one diameter
+/// of the base and is carried up at the buoyant speed there, √(g D) to a constant, so its period
+/// is D / √(g D) = √(D / g): f ∝ √(g / D) = 3.13 / √D, and the experiments' constant 0.48 of it
+/// gives 1.5. The sources read give no range of diameters the fit holds over; it is used over the
+/// entry's whole range (0.06 to 10 m across) and said so. The common `size` scales it as the
+/// law does: its Froude scaling multiplies times by √`size`, so the period follows √(D × `size`).
+pub(crate) fn puffing_hz(radius: f64) -> f64 {
+    1.5 / (2.0 * radius.max(1e-3)).sqrt()
+}
+
+/// How fast the curl field's eddies change in time where a large fire's sheets, embers and smoke
+/// are, against a small fire's: 1 for tongues, 0.3 for sheets, blended as the sheets take over.
+/// A large flame's eddies are carried up with it (Taylor's frozen-turbulence hypothesis: an eddy
+/// changes over its own turnover time, longer than the time the flow takes to carry it past a
+/// point), so the field a sheet or an ember swirls in changes slowly where it is; at the small
+/// fire's rate the field turned over under each large sheet and swung it back and forth across the
+/// same place (the engine's own estimate of the factor, held by the measured flash check).
+fn carried_eddies(b: f64) -> f64 {
+    1.0 - 0.7 * b
 }
 
 /// Every number held inside Scintilla's limits (a tiny or a huge fire reaches them), and said.
