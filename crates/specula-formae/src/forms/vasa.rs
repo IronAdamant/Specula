@@ -841,7 +841,10 @@ fn handle_form(a: &Args) -> Result<(Handle, f64), Refusal> {
     if s * s / g <= d {
         return Err(refuse("handle_cannot_sink", "this handle's arc comes round under itself before its ends are sunk: a wider span, a smaller finger_room or a smaller sink_ratio", &nums));
     }
-    let xe = (r * r - (d + cy) * (d + cy)).max(0.0).sqrt();
+    // Where the circle meets y = −d: x² = r² − (d + cy)², taken as its two factors, (r − cy − d)
+    // = s²/g − d and (r + cy + d) = g + d, so that a wide span over a small room (a circle whose
+    // centre is far under the surface) loses no digits and the handle scales as one shape.
+    let xe = ((s * s / g - d) * (g + d)).sqrt();
     let (e0, e1) = ([-xe, -d], [xe, -d]);
     // Each end's flat face lies under the surface, and the two do not meet.
     let n = unit(sub(e1, [0.0, cy]));

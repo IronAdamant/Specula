@@ -984,7 +984,7 @@ const PINNED_4_EACH: &[(&str, u64)] = &[
     ("dish", 0xe45e735498c0cb7a),
     ("jug", 0x8f5b6ec4d8770935),
     ("jar", 0xf2f506d3fa1beffa),
-    ("handle", 0xed1c136a9165cb40),
+    ("handle", 0x4bf2754e8b930bd6),
 ];
 /// (Moved in round 2 of stage 4: the grate and the truss have points on their borders, the cup its
 /// wall across, the bell, the bottle, the vase, the baluster and the leaf are remade, the gem has
