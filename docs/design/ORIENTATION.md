@@ -371,6 +371,20 @@ the git history of this page.
   the rest said ("Not in the store: 15894 recipes, 1 styles (15895 past the store's limits)"): the
   style was among what was left out, and at 4,200 the game file and the notes too, uncounted (review
   3, finding 1; mended since: "The store's real bound").
+- **What the store holds now** (2026-11-28, release build, `--strict-budget`, a `specula new`
+  project and its recipes in `assets/models/`, two starts each, the first just after the files
+  were written): with 4,200 recipes, 3,840 in the store and 360 said past its limits, 7 interface,
+  1 strings, 1 styles, the notes and the game file in it, and `project_read` of `game.json`, the
+  brief, `style.json`, the theme, the strings and a screen each answered (24 of 24 reads over
+  four starts). With 19,990, the same in the store and 16,148 recipes said past the limits, "a
+  walk of the disk stopped at 20000 entries" (two recipes the walk did not reach). The mount
+  (`project.mounted`): 465,534 bytes of text read at both sizes, 3,855 files; 10.7 s and 9.3 s
+  at the first start, 1.9 s and 2.2 s at the second. In the first ten calls the engine's own
+  incidents named two stalls past 4 ms at every start: `agent_hello` as the first call (4.3 to
+  4.8 ms, the first call's one-off seen before) and `project_read` of `assets/style.json`, 15 to
+  21 ms, every time: that read gathers every recipe the style governs on the engine thread to
+  check them (`project_kinds::context`, not this lane's); before this round a full store had no
+  style to read. Passed on.
 - The engine's start is not this page's: the GPU stage with the validation layer takes 20 to
   40 s with or without a project (the review measured it); a mount of a folder far past the
   store's limits reads only what the store has room for. The long wait of a first start on a
