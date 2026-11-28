@@ -313,9 +313,6 @@ impl Engine {
         Snap { kind, module_dir, current, at_version: at, later, context: ctx, error: None, held, claimed: None }
     }
 
-    /// One file's commit under `rule`: the project tools' (`Rule::Project`), or the taste tools'
-    /// for taste state (`Rule::Taste`, through [`Engine::project_put`]).
-    #[allow(clippy::too_many_arguments)]
     /// A project write made and answered on `reply`: at once, or once the file is on disk.
     #[allow(clippy::too_many_arguments, reason = "a commit's own fields, whose it is, and its answer")]
     fn project_commit_answer(&mut self, path: String, base: (u64, u64), file: Option<(FileKind, Arc<str>)>, replace_unreadable: bool, also: Option<crate::project_tools::Also>, w: Writer, by: &str, reply: std::sync::mpsc::Sender<Committed>) {
@@ -365,6 +362,9 @@ impl Engine {
         self.step_job(start, Box::new(job));
     }
 
+    /// One file's commit under `rule`: the project tools' (`Rule::Project`), or the taste tools'
+    /// for taste state (`Rule::Taste`, through [`Engine::project_put`]).
+    #[allow(clippy::too_many_arguments)]
     fn project_commit(&mut self, path: &str, base: (u64, u64), file: Option<(FileKind, Arc<str>)>, replace_unreadable: bool, also: Option<crate::project_tools::Also>, w: Writer, by: &str, rule: crate::write_policy::Rule) -> CommitStep {
         match self.project_commit_now(path, base, file, replace_unreadable, also, w, by, rule) {
             Ok((seq, backup)) => CommitStep::Synced { seq, backup },

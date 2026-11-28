@@ -1648,7 +1648,7 @@ impl Elementa {
                     node.ready_at = tick;
                     sum = resum(sum, &old, node);
                 }
-                queue.push((node.ready_at, node.heat, avalanche(node.id ^ tick.wrapping_mul(0x9e37_79b9_7f4a_7c15)), j as u32));
+                queue.push((node.ready_at, node.heat, avalanche(node.id ^ tick.wrapping_mul(0x9e37_79b9_7f4a_7c15)), j));
             } else if node.ready_at != NOT_READY {
                 let old = *node;
                 node.ready_at = NOT_READY;
