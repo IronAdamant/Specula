@@ -67,3 +67,132 @@ machine. Open before any design: which things it covers (rigid and branching thi
 creature's base through the `body`); how a join stays closed when it is declared and not coded; how
 the reach's check of bounds generalises to every derived number; where motion comes from. It is
 raised again when the third plan written by hand lands.
+
+## The base surface from the measured body
+
+Steps 1 to 3 for a person, first slice (2026-11-28, `crates/specula-model/src/homo.rs`): a mannequin
+whose measured lengths, breadths, depths and girths are its body's. No muscles, hands, feet, face or
+hair. A recipe asks for one by numbers, with the old figure's fields but its part:
+`{"op": "homo", "sex": "female", "stature": 1.62, "build": 0.5, "traits": {"legs": 1}}`. The engine
+makes it into a `body` shape (`Homo::recipe`), and the recipe reads that shape as it reads any
+other, so a person gets every check a body gets.
+
+**The skeleton is the body's frame.** It is posed as the old figure is (arms 35 degrees out from
+hanging, an A-pose; legs 7 degrees apart). Every bone of the old figure's rig is a bone here,
+between the same two joints and under the same name (`figure::BONES`; a test holds it). Two pairs
+of bones carry flesh and are not in that rig: `clavicle_*`, from the top of the breastbone to the
+shoulder joint, and `sole_*`, heel to toe on the ground. In the shape, an upper arm's parent is its
+collar bone.
+
+**Which dimension feeds which station.** Each station sits on its bone at the height where the
+survey measured its dimension:
+
+| Bone | Station | From |
+|---|---|---|
+| hips | low trunk | the engine's own: 0.85 of the hips across, 0.8 of the seat deep, its rounded end at the crotch height |
+| hips, spine | waist | waist breadth, depth and girth (the squareness solved from the girth), at the navel's height |
+| spine, chest | chest | chest breadth and depth, at the chest's height |
+| chest | armpit, shoulders, neck base | the engine's own, at the axilla's and the shoulder joints' heights and the cervicale |
+| thigh | hip joint, seat | the two thighs' tops are the hips at the seat: each reaches out to the hip breadth and is as deep as the seat; their squareness is solved so that a tape round both is the buttock girth |
+| thigh | thigh | thigh girth, 1 cm under the crotch (the furrow's height is the engine's own), as broad as the room from 1.5 cm off the middle line leaves |
+| thigh | lower thigh | lower thigh girth, 6 cm over the knee's middle |
+| shin | calf, ankle, malleoli | calf girth (at 0.30 of the shin: the engine's own), ankle girth (at 0.92), the breadth across the malleoli |
+| neck | neck | neck girth, a third of the way up |
+| head | widest | head breadth, length and girth (the squareness from the girth), a quarter of the way from the ear to the top |
+| clavicle | shoulder | acromial height (the shoulder's top, and 1 cm of skin) |
+| upper arm | shoulder | half of bideltoid breadth less biacromial breadth, out past the joint |
+| upper arm, forearm | upper arm, forearm, wrist | flexed biceps and forearm girths, wrist girth |
+| hand | knuckles, fingertips | hand breadth and girth at the knuckles; a mitten to the hand's length |
+| foot, sole | heel, ball, toes | heel breadth, foot breadth at the ball, the foot's length |
+
+**The engine's own estimates** (each a number in `homo.rs` beside a comment): every station of the
+table marked so; a section is round where the survey gives only a girth; the wrist is 1.16 to 0.84
+across to deep and the elbow 0.92 of the forearm (the old figure's); the knee 0.93 of the lower
+thigh; the chest is as square as the waist (research A13: no superellipse fits the survey's chest);
+the foot's heights at the heel, the ball and the toes.
+
+**What the field could not be asked for, and what it cost:**
+
+- *One squareness a bone.* So the hips are not a station of the trunk: the seat is the thighs' tops.
+- *A section is centred on its bone.* A woman's thighs' tops, centred on joints nearer the middle
+  than half her hips, overlap at the seat.
+- *A bone that steps in size or in proportion along itself has a weak field everywhere* (its `L` is
+  large, so its value off its surface is a small number), and the join of the parts reads a small
+  value as near: the first draft closed the trunk at the crotch with a small section 5 mm under
+  the seat, and every surface within half a metre swelled by 1.3 to 2.4 cm (an arm's girth 30%).
+  The field was not changed (another lane is in it); this slice has no such step. Measured, and
+  reported to the lead: a surface's join should not read a bound as a distance.
+
+The tolerances, each with its reason beside it in `homo.rs`: a length 1% and no less than 2.5 mm (the
+mesher's cell is 1.4 cm); a girth 2%. Looser, each for a reason that is the slice's, and none hidden
+by moving a station: the chest's girth from 17% short to none over (A13); the waist's and the chest's
+breadth and depth 2% (each is taken at a joint of two level ends, where the join's width rises from
+nothing); the shoulders' breadth (arms hanging, as the survey measured it) from 1% narrow to 4.5%
+wide (the frame puts each shoulder joint under its acromion, and the arm is as round as its flexed
+biceps from there); the ankle's girth from 2% short to 8% over (3 cm above its joint with the foot,
+whose join widens it, the more on a short shin); the wrist's girth from 2% short to 3% over (at its
+joint with the hand); where the legs part from 2.5% low to 1% high, and the seat's depth from 1%
+shallow to 5% deep (a woman's thighs' tops, centred on their joints, overlap); the arm to the
+fingertip from 1.5% short to 1% long (a station is at most twice its bone's length out).
+
+**Measured** (`crates/specula-model/tests/homo_bodies.rs`, which reads these two tables and fails when a row changes): each body built through its recipe at its own resolution (its stature in cells of 1.37 cm, at most 128), one closed surface, and measured with the old figure's own measuring (`figure::measure`: a level cut, or one square to a limb's bone at its station, its breadth, depth and tight girth; the hip breadth and the head's breadth and length are the greatest over their band, as the survey takes them; the shoulders on the same body with its arms hanging). The median man and woman are the survey's mean stature and weight, at which every dimension is its mean. Their meshes are pinned, the same bytes in debug and release: `0x58a0301c62d6f1f3` and `0xac74759e1547b6e0`.
+
+**The median man:**
+
+| Measure | Dimension | Body, cm | Mesh, cm | Off | Held to |
+|---|---|---|---|---|---|
+| stature (as posed) | stature | 175.0 | 175.5 | +0.3% | -1.0% to +1.0% |
+| shoulder breadth | bideltoid_breadth | 51.0 | 52.6 | +3.0% | -1.0% to +4.5% |
+| chest breadth | chest_breadth | 28.9 | 29.0 | +0.3% | -2.0% to +2.0% |
+| chest depth | chest_depth | 25.4 | 25.4 | +0.0% | -2.0% to +2.0% |
+| chest girth | chest_circumference | 105.9 | 90.5 | -14.6% | -17.0% to +0.0% |
+| waist breadth | waist_breadth | 32.6 | 32.7 | +0.3% | -2.0% to +2.0% |
+| waist depth | waist_depth | 23.8 | 23.9 | +0.6% | -2.0% to +2.0% |
+| waist girth | waist_circumference | 94.1 | 94.3 | +0.3% | -2.0% to +2.0% |
+| hip breadth | hip_breadth | 34.6 | 34.4 | -0.6% | -1.0% to +1.0% |
+| buttock depth | buttock_depth | 24.6 | 24.7 | +0.4% | -1.0% to +5.0% |
+| hip girth | buttock_circumference | 102.0 | 102.0 | +0.0% | -2.0% to +2.0% |
+| leg length (crotch height) | crotch_height | 84.0 | 83.9 | -0.1% | -2.5% to +1.0% |
+| thigh girth | thigh_circumference | 62.5 | 62.7 | +0.3% | -2.0% to +2.0% |
+| knee girth (lower thigh) | lower_thigh_circumference | 40.9 | 41.0 | +0.2% | -2.0% to +2.0% |
+| calf girth | calf_circumference | 39.2 | 39.3 | +0.3% | -2.0% to +2.0% |
+| ankle girth | ankle_circumference | 22.9 | 23.7 | +3.5% | -2.0% to +8.0% |
+| upper-arm girth | biceps_circumference_flexed | 35.8 | 35.9 | +0.3% | -2.0% to +2.0% |
+| forearm girth | forearm_circumference_flexed | 31.0 | 31.1 | +0.4% | -2.0% to +2.0% |
+| wrist girth | wrist_circumference | 17.6 | 17.9 | +1.7% | -2.0% to +3.0% |
+| neck girth | neck_circumference | 39.8 | 40.0 | +0.5% | -2.0% to +2.0% |
+| head breadth | head_breadth | 15.4 | 15.4 | -0.1% | -1.6% to +1.6% |
+| head length | head_length | 20.0 | 20.0 | +0.1% | -1.3% to +1.3% |
+| head girth | head_circumference | 57.4 | 57.1 | -0.6% | -2.0% to +2.0% |
+| arm, shoulder joint to fingertip | upper_arm + forearm + hand | 76.2 | 76.1 | -0.0% | -1.5% to +1.0% |
+
+**The median woman:**
+
+| Measure | Dimension | Body, cm | Mesh, cm | Off | Held to |
+|---|---|---|---|---|---|
+| stature (as posed) | stature | 162.3 | 162.8 | +0.3% | -1.0% to +1.0% |
+| shoulder breadth | bideltoid_breadth | 45.0 | 46.1 | +2.3% | -1.0% to +4.5% |
+| chest breadth | chest_breadth | 26.9 | 27.0 | +0.1% | -2.0% to +2.0% |
+| chest depth | chest_depth | 24.7 | 24.8 | +0.1% | -2.0% to +2.0% |
+| chest girth | chest_circumference | 94.7 | 86.4 | -8.7% | -17.0% to +0.0% |
+| waist breadth | waist_breadth | 30.0 | 30.1 | +0.2% | -2.0% to +2.0% |
+| waist depth | waist_depth | 21.3 | 21.4 | +0.4% | -2.0% to +2.0% |
+| waist girth | waist_circumference | 86.1 | 86.3 | +0.2% | -2.0% to +2.0% |
+| hip breadth | hip_breadth | 35.4 | 35.1 | -0.7% | -1.0% to +1.0% |
+| buttock depth | buttock_depth | 23.3 | 23.3 | +0.2% | -1.0% to +5.0% |
+| hip girth | buttock_circumference | 102.1 | 102.0 | -0.1% | -2.0% to +2.0% |
+| leg length (crotch height) | crotch_height | 77.6 | 77.1 | -0.6% | -2.5% to +1.0% |
+| thigh girth | thigh_circumference | 61.6 | 61.7 | +0.1% | -2.0% to +2.0% |
+| knee girth (lower thigh) | lower_thigh_circumference | 40.1 | 40.1 | +0.2% | -2.0% to +2.0% |
+| calf girth | calf_circumference | 37.3 | 37.4 | +0.3% | -2.0% to +2.0% |
+| ankle girth | ankle_circumference | 21.6 | 22.6 | +4.6% | -2.0% to +8.0% |
+| upper-arm girth | biceps_circumference_flexed | 30.6 | 30.7 | +0.4% | -2.0% to +2.0% |
+| forearm girth | forearm_circumference_flexed | 26.4 | 26.6 | +0.8% | -2.0% to +2.0% |
+| wrist girth | wrist_circumference | 15.5 | 15.8 | +2.2% | -2.0% to +3.0% |
+| neck girth | neck_circumference | 33.0 | 33.1 | +0.3% | -2.0% to +2.0% |
+| head breadth | head_breadth | 14.8 | 14.8 | +0.5% | -1.7% to +1.7% |
+| head length | head_length | 19.0 | 19.0 | +0.2% | -1.3% to +1.3% |
+| head girth | head_circumference | 56.1 | 56.1 | +0.0% | -2.0% to +2.0% |
+| arm, shoulder joint to fingertip | upper_arm + forearm + hand | 70.2 | 70.4 | +0.4% | -1.5% to +1.0% |
+
+The 5th-percentile woman (1.52 m) and the 95th-percentile man (1.87 m) hold every tolerance too (worst: the ankle +5.5%, the shoulders +3.5%), and so do forty bodies across the survey's range, both sexes, short to tall, light to heavy, eight with a trait three spreads out (the test prints each measure's span over them).

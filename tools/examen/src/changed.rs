@@ -73,6 +73,9 @@ pub const READ_BY_TESTS: &[&str] = &[
     // points at the shape library; crates/specula-model/src/sdf.rs's tests weigh a sculpt's
     // steps by its table of weights.
     "docs/design/PROCEDURAL_MODELLING.md",
+    // crates/specula-model/tests/homo_bodies.rs holds the median man's and woman's measures to
+    // the table of the base surface from the measured body.
+    "docs/design/FABRICA.md",
 ];
 
 /// Folders whose every file is read by tests, by the tooling or by the live checks, whatever

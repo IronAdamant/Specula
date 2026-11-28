@@ -52,6 +52,20 @@ pub(super) const FIGURE_FIELDS: &[Field] = &[
     o("smooth", Num),
     o("resolution", Int),
 ];
+/// A person from a measured body ([`crate::homo`]): the figure's fields but its part, grown as
+/// one `body` round the body's own skeleton.
+pub(super) const HOMO_FIELDS: &[Field] = &[
+    r("sex", Choice(&["female", "male"])),
+    o("stature", Num),
+    o("build", Num),
+    o("weight", Num),
+    o("age", Num),
+    o("traits", Ranges),
+    o("arms", Num),
+    o("legs", Num),
+    o("smooth", Num),
+    o("resolution", Int),
+];
 
 const REPEAT: &[Field] = &[r("count", Vec3), r("spacing", Vec3)];
 const DISPLACE: &[Field] = &[r("amount", Num), o("scale", Num), o("octaves", Int)];
@@ -680,6 +694,12 @@ impl Ctx<'_> {
 
     /// The body and the shaping a `figure`'s fields ask for (a shape's, or a rig's).
     pub(super) fn figure_body(&self, n: &Node) -> Result<(specula_corpus::Body, crate::figure::Shaping), RecipeError> {
+        self.figure_body_as(n, crate::figure::Shaping::default())
+    }
+
+    /// The body and the shaping a figure's or a person's fields ask for, `standard` the shaping
+    /// where they say nothing.
+    pub(super) fn figure_body_as(&self, n: &Node, standard: crate::figure::Shaping) -> Result<(specula_corpus::Body, crate::figure::Shaping), RecipeError> {
         use specula_corpus::{Body, Sex};
         // A refusal names the field it is about, with what was given and the limit it broke.
         let refused = |er: specula_corpus::BodyError| {
@@ -740,7 +760,6 @@ impl Ctx<'_> {
                 }
             })?;
         }
-        let standard = crate::figure::Shaping::default();
         let shaping = crate::figure::Shaping {
             // (Past 60 degrees a hand's cut is no longer its room's top: not built, and refused.)
             arms: self.ranged(n, "arms", standard.arms, 0.0, 60.0)? as f64,
@@ -753,10 +772,22 @@ impl Ctx<'_> {
     pub(super) fn sdf_shape(&self, n: &Node) -> Result<Shape, RecipeError> {
         let figure = n.op == "figure";
         let mut body = None;
+        let mut person_resolution = None;
         let tree = if figure {
             self.figure_tree(n)?
         } else if n.op == "body" {
             let (tree, plan) = self.body_tree(n)?;
+            body = Some(plan);
+            tree
+        } else if n.op == "homo" {
+            // A person: its body's numbers made into a `body` shape, read as a recipe reads one
+            // (so every check of a body's is made on it), its refusals at this shape's path.
+            let (person, shaping) = self.figure_body_as(n, crate::homo::SHAPING)?;
+            person_resolution = Some(i64::from(crate::homo::resolution_for(&person)));
+            let json = crate::homo::Homo::new(&person, &shaping).recipe(crate::homo::resolution_for(&person));
+            let parser = super::Parser { style: self.style, known: std::collections::BTreeSet::new() };
+            let grown = parser.node(&n.path, &json, "body", super::caro::BODY_FIELDS, true)?;
+            let (tree, plan) = self.body_tree(&grown)?;
             body = Some(plan);
             tree
         } else {
@@ -766,6 +797,7 @@ impl Ctx<'_> {
         // A figure's part is meshed as finely as it needs: a finger is a third of a trunk's cell.
         let usual = match crate::figure::Part::parse(self.str(n, "part", if figure { "whole" } else { "" })) {
             Some(part) if figure => part.resolution() as i64,
+            _ if person_resolution.is_some() => person_resolution.unwrap_or(super::caro::RESOLUTION),
             _ if body.is_some() => super::caro::RESOLUTION,
             _ => 48,
         };

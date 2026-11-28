@@ -1,0 +1,836 @@
+//! A person's base surface from a measured body (`homo`): the bridge from
+//! [`specula_corpus::Body`] to the shape `body` ([`crate::caro`]), in the order
+//! docs/design/FABRICA.md sets: numbers, then the skeleton, then one surface grown round it.
+//!
+//! - **The skeleton is the body's frame**, posed as the old figure poses it
+//!   ([`specula_corpus::Frame::spread`]: arms [`SHAPING`]`.arms` degrees out from hanging, legs
+//!   [`SHAPING`]`.legs`), and its bones carry the old figure's rig names
+//!   ([`crate::figure::BONES`], each between the same two joints), so a later slice binds skin
+//!   to the bones it was grown round. Two pairs of bones carry flesh and are not in that rig: a
+//!   collar bone (`clavicle_*`, from the top of the breastbone to the shoulder joint) and a sole
+//!   (`sole_*`, heel to toe on the ground).
+//! - **A station is put on its bone at the height the survey measured its dimension at**, and
+//!   its section is fitted there: a breadth and a depth where the survey has them, with the
+//!   squareness of a superellipse `|x/a|^p + |y/b|^p = 1` solved so that its perimeter is the
+//!   measured girth (research A13's fit); a girth alone is a circle, or an ellipse as broad as the
+//!   body leaves room for and as deep as its girth then needs. Every station says which
+//!   dimensions it answers, or that it is the engine's own estimate ([`Station::from`]).
+//! - [`Homo::recipe`] writes the shape as a recipe writes it (`{"op": "body", "bones": [...]}`);
+//!   the recipe's shape `homo` asks for it by numbers, with the old figure's fields.
+//! - [`Homo::marks`] says where its mesh is measured and against which dimension;
+//!   [`measure`] measures a mesh there with the old figure's own measuring
+//!   ([`crate::figure::measure`]).
+//!
+//! What the field cannot be asked for (one squareness per bone, sections centred on their
+//! bone) is said where it shapes a choice, and in FABRICA.md ("The base surface from the
+//! measured body").
+
+use specula_core::Json;
+use specula_corpus::{Body, Frame, Joint, Side};
+
+use crate::dmath;
+use crate::figure::{measure as tape, Shaping};
+
+/// How a person stands unless its recipe says: arms 35 degrees out from hanging (an A-pose),
+/// legs 7 degrees apart, joined with a width of 2 cm. The arms and legs are the old figure's
+/// (`figure::Shaping::default`); the width is the `body` shape's own default.
+pub const SHAPING: Shaping = Shaping { arms: 35.0, legs: 7.0, smooth: 0.02 };
+
+/// The finest grid a person is meshed on unless its recipe says (finer ones, 144 and up, need more
+/// work than a build may spend for some bodies).
+pub const RESOLUTION: u32 = 128;
+
+/// The cell a person is meshed with unless its recipe says, metres: about 1.4 cm, which is 128
+/// cells over the median man; a shorter body gets as fine a cell on fewer cells (and less work).
+pub const CELL: f64 = 0.0137;
+
+/// The grid a body is meshed on unless its recipe says: its stature in cells of [`CELL`], at
+/// most [`RESOLUTION`].
+pub fn resolution_for(body: &Body) -> u32 {
+    (dmath::ceil_f64(body.stature() / CELL) as u32).clamp(48, RESOLUTION)
+}
+
+/// The squareness a section may have (the field's own range, [`crate::caro::SQUARE`]).
+const SQUARE: (f64, f64) = (2.0, 12.0);
+
+/// The perimeter of the superellipse `|x/a|^p + |y/b|^p = 1` (half sizes `a`, `b`), from 2,000
+/// steps a quadrant of `x = a cos^(2/p) θ, y = b sin^(2/p) θ` (research A13 counted it the same
+/// way). Deterministic: [`dmath`] only.
+pub fn perimeter(a: f64, b: f64, p: f64) -> f64 {
+    const STEPS: usize = 2000;
+    let power = |c: f64| if c <= 0.0 { 0.0 } else { dmath::exp_f64(dmath::ln_f64(c) * 2.0 / p) };
+    let point = |i: usize| {
+        let (s, c) = dmath::sin_cos_f64(i as f64 / STEPS as f64 * dmath::PI / 2.0);
+        [a * power(c), b * power(s)]
+    };
+    let mut total = 0.0;
+    let mut last = point(0);
+    for i in 1..=STEPS {
+        let next = point(i);
+        let (dx, dy) = (next[0] - last[0], next[1] - last[1]);
+        total += (dx * dx + dy * dy).sqrt();
+        last = next;
+    }
+    4.0 * total
+}
+
+/// The squareness whose perimeter is `girth` round a section `a` and `b` across (half sizes),
+/// held to the field's range: 2 when even an ellipse is longer round (the girth then comes out
+/// over), 12 when no shape within the range is long enough (it comes out short). By halving.
+pub fn squareness(a: f64, b: f64, girth: f64) -> f64 {
+    let (mut lo, mut hi) = SQUARE;
+    if perimeter(a, b, lo) >= girth {
+        return lo;
+    }
+    if perimeter(a, b, hi) <= girth {
+        return hi;
+    }
+    for _ in 0..40 {
+        let mid = (lo + hi) / 2.0;
+        if perimeter(a, b, mid) < girth {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    (lo + hi) / 2.0
+}
+
+/// The other half size of an ellipse that is `girth` round and `a` across one way (by halving
+/// over [`perimeter`]): what a limb is deep when it cannot be as broad as a circle of its girth.
+pub fn other_half(a: f64, girth: f64) -> f64 {
+    other_half_of(a, girth, 2.0)
+}
+
+/// The other half size of a superellipse of squareness `p` that is `girth` round and `a` across.
+pub fn other_half_of(a: f64, girth: f64, p: f64) -> f64 {
+    let (mut lo, mut hi) = (a * 0.05, a * 8.0);
+    for _ in 0..50 {
+        let mid = (lo + hi) / 2.0;
+        if perimeter(a, mid, p) < girth {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    (lo + hi) / 2.0
+}
+
+/// Where a station's sizes come from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Source {
+    /// Fitted to these dimensions of the survey, at the height it measured them at.
+    Measured(&'static [&'static str]),
+    /// The engine's own estimate, with the rule that makes it.
+    Estimate(&'static str),
+}
+
+/// One section on a bone: `t` along it (0 its head, 1 its tail), its half breadth (toward the
+/// bone's side) and half depth (across), metres, and what they come from.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Station {
+    pub what: &'static str,
+    pub t: f64,
+    pub half: [f64; 2],
+    pub from: Source,
+}
+
+/// A named place a bone keeps through its meshing (an anchor for the detail of later slices).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Place {
+    pub name: &'static str,
+    pub at: f64,
+    /// The direction across the bone: `[toward its side, across]`.
+    pub side: [f64; 2],
+}
+
+/// One bone of a person, as the shape `body` takes it. A bone named `*_l` is mirrored to its
+/// `*_r` twin across the middle line.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Bone {
+    pub name: &'static str,
+    pub parent: Option<&'static str>,
+    pub head: [f64; 3],
+    pub tail: [f64; 3],
+    pub side: Option<[f64; 3]>,
+    /// The squareness of every section on it (the field takes one a bone).
+    pub square: f64,
+    /// Why that squareness.
+    pub square_from: Source,
+    pub stations: Vec<Station>,
+    pub places: Vec<Place>,
+}
+
+/// What a mesh is measured as at a mark.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Read {
+    Breadth,
+    Depth,
+    Girth,
+    /// A length (a height, a reach).
+    Length,
+}
+
+/// Where and how a mesh is measured.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Gauge {
+    /// The curve across the middle line of the level cut at this height.
+    Level(f32),
+    /// The curve round the point `at` of the cut square to `axis` (a limb's girth).
+    Across { at: [f32; 3], axis: [f32; 3], toward: [f32; 3] },
+    /// The mesh's height from its lowest to its highest point.
+    Stature,
+    /// Where the legs part: the highest level from this one down at which nothing of the mesh
+    /// crosses the middle line.
+    Parting(f32),
+    /// The farthest the mesh reaches from `from` along `dir`.
+    Reach { from: [f32; 3], dir: [f32; 3] },
+    /// The greatest of what is read off the curve across the middle line between two levels (the
+    /// survey's hip breadth, head breadth and head length are each the greatest there is).
+    Most { lo: f32, hi: f32 },
+    /// The greatest breadth of the curve across the middle line between two levels, on the same
+    /// body built with its arms hanging, as the survey measured it.
+    Hanging { lo: f32, hi: f32 },
+}
+
+/// One measure of a person's mesh: what, against which of the body's numbers (metres), how,
+/// and the tolerance (least and most share off) it is held to.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Mark {
+    pub what: &'static str,
+    pub dimension: &'static str,
+    pub want: f32,
+    pub read: Read,
+    pub gauge: Gauge,
+    pub tolerance: (f32, f32),
+}
+
+/// A length is held to 1%, a girth to 2% (the brief of 2026-11-28).
+pub const LENGTH_TOLERANCE: f32 = 0.01;
+/// A length is held to no less than this, metres: a sixth of the cell, which is how far inside a
+/// curved surface the mesher puts its vertices at most (seen: 2.3 mm on a head of 19 cm).
+pub const LENGTH_FLOOR: f32 = 0.0025;
+pub const GIRTH_TOLERANCE: f32 = 0.02;
+/// The chest's girth is held from 17% short to none over: research A13 found that no outline as
+/// broad and as deep as the survey's chest is as far round as its chest girth for most men (the
+/// tape bridges the shoulder blades and the muscles to the arms, and the calipers do not), and
+/// says not to fit one; the old figure holds the same.
+pub const CHEST_GIRTH_TOLERANCE: (f32, f32) = (-0.17, 0.0);
+/// The shoulders' breadth across the deltoids (arms hanging) is held from 1% narrow to 4% wide: the
+/// frame puts each shoulder joint straight under its acromion, and from there down the arm is as
+/// round as its flexed biceps, so its outer side, not the shoulder's muscle, is the widest (2 to
+/// 3.5% over on the four named bodies, 4.05% at most on forty).
+pub const SHOULDER_TOLERANCE: (f32, f32) = (-0.01, 0.045);
+/// The ankle's girth is held from 2% short to 6% over: it is taken 3 cm above the joint with the
+/// foot, which takes the body's whole join width (its bend is near a right angle), and the join
+/// swells it there by 2 to 5.5% on the four named bodies, and by up to 7.4% on short bodies
+/// of forty, whose shins are shorter while the join's width is not. The station is not moved to hide it.
+pub const ANKLE_TOLERANCE: (f32, f32) = (-0.02, 0.08);
+/// Where the legs part is held from 2.5% low to 1% high: a section is centred on its bone, and a
+/// woman's thighs' tops, centred on hip joints nearer the middle than half her hip breadth,
+/// overlap at the seat, so their join reaches a little under the trunk's end at the crotch.
+pub const CROTCH_TOLERANCE: (f32, f32) = (-0.025, 0.01);
+/// The waist's and the chest's breadth and depth are held to 2%: each is taken at a joint where two
+/// bones' ends are level, and the join's width rises from nothing there by 5 mm a centimetre, which
+/// swelled them by up to 1.7% on forty bodies.
+pub const JOINT_LENGTH_TOLERANCE: f32 = 0.02;
+/// The arm to the fingertip is held from 1.5% short to 1% long: a station is at most twice its
+/// bone's length out, so the mitten ends short of the fingertip on a hand long for its palm.
+pub const ARM_TOLERANCE: (f32, f32) = (-0.015, 0.01);
+/// The wrist's girth is held from 2% short to 3% over: it is taken at the joint with the hand, where
+/// the two bones run straight on and the join's width rises from nothing by 5 mm a centimetre
+/// (up to 2.7% over on forty bodies). The station is not moved to hide it.
+pub const WRIST_TOLERANCE: (f32, f32) = (-0.02, 0.03);
+/// The seat's depth is held from 1% shallow to 5% deep: where the two thighs' tops overlap (a
+/// woman's), the join of their backs bulges by up to 5 mm (4.6% on one of forty, a woman whose
+/// waist is three spreads small).
+pub const SEAT_DEPTH_TOLERANCE: (f32, f32) = (-0.01, 0.05);
+
+/// A person: its bones with their stations, how it is posed, and its smoothing width.
+#[derive(Clone, Debug)]
+pub struct Homo {
+    pub bones: Vec<Bone>,
+    pub smooth: f64,
+    /// The posed frame of joints, and how far the pose lowered it.
+    pub frame: Frame,
+    pub drop: f64,
+    pub shaping: Shaping,
+    body: Body,
+}
+
+/// A point of a frame.
+fn at(frame: &Frame, joint: Joint) -> [f64; 3] {
+    frame.at(joint)
+}
+
+fn lerp(a: [f64; 3], b: [f64; 3], t: f64) -> [f64; 3] {
+    [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]
+}
+
+fn f3(p: [f64; 3]) -> [f32; 3] {
+    p.map(|v| v as f32)
+}
+
+fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+fn length(a: [f64; 3]) -> f64 {
+    (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt()
+}
+
+/// Gaps a station keeps from its neighbours, as a share of its bone.
+const GAP: f64 = 0.02;
+
+impl Homo {
+    /// The person a body makes, posed as `shaping` says.
+    pub fn new(body: &Body, shaping: &Shaping) -> Homo {
+        let straight = body.frame();
+        let frame = straight.spread(shaping.arms, shaping.legs);
+        let drop = straight.at(Joint::Pelvis)[1] - frame.at(Joint::Pelvis)[1];
+        let m = |name: &str| body.dimension(name).unwrap_or(0.0) / 1000.0;
+        let round = |name: &str| m(name) / (2.0 * dmath::PI);
+        // A height the survey measured, on the posed figure.
+        let h = |name: &str| m(name) - drop;
+        let (l, s) = (Side::Left, &frame);
+        let mut bones = Vec::new();
+        // A share along a bone of the straight figure at a height the survey measured (a limb
+        // keeps its shares when it is turned out).
+        let share = |head: Joint, tail: Joint, y: f64| {
+            let (a, b) = (straight.at(head)[1], straight.at(tail)[1]);
+            (a - y) / (a - b)
+        };
+        // A share along a level bone of the posed figure.
+        let up = |head: Joint, tail: Joint, y: f64| (y - at(s, head)[1]) / (at(s, tail)[1] - at(s, head)[1]);
+
+        bones.push(Bone { name: "root", parent: None, head: [0.0; 3], tail: [0.0; 3], side: None, square: 2.0, square_from: Source::Estimate("no flesh"), stations: Vec::new(), places: Vec::new() });
+
+        // The trunk: three bones up the spine's line, the sections of the hips, the waist and
+        // the chest where the survey measured them.
+        let (hip_a, seat_b) = (m("hip_breadth") / 2.0, m("buttock_depth") / 2.0);
+        let (waist_a, waist_b) = (m("waist_breadth") / 2.0, m("waist_depth") / 2.0);
+        let (chest_a, chest_b) = (m("chest_breadth") / 2.0, m("chest_depth") / 2.0);
+        let p_waist = squareness(waist_a, waist_b, m("waist_circumference"));
+        let (pelvis, waist, chest, neck) = (at(s, Joint::Pelvis), at(s, Joint::Waist), at(s, Joint::Chest), at(s, Joint::Neck));
+        // Under the waist the trunk is a column as broad as the hips, whose rounded end (as long
+        // as its least half size) reaches down to the measured crotch; at the seat the two thighs'
+        // tops are the hips (below). (A section much smaller than its neighbour on a bone, or of
+        // other proportions, makes that bone's field a weak bound of its distance, `L` large, which
+        // the join of the parts reads as near: every surface round it swelled by up to the join's
+        // width. So no bone here steps in size or in proportion: the crotch is not a station.)
+        let low = [hip_a * 0.7, seat_b * 0.8];
+        let t_low = up(Joint::Pelvis, Joint::Waist, h("crotch_height") + low[0].min(low[1])).clamp(-1.0, 1.0 - 4.0 * GAP);
+        bones.push(Bone {
+            name: "hips",
+            parent: Some("root"),
+            head: pelvis,
+            tail: waist,
+            side: None,
+            square: p_waist,
+            square_from: Source::Estimate("the waist's"),
+            stations: vec![
+                Station { what: "low trunk", t: t_low, half: low, from: Source::Estimate("0.7 of the hips across and 0.8 of the seat deep (inside the thighs' tops, which are the hips at the seat), its rounded end at the measured crotch height") },
+                Station { what: "waist", t: 1.0, half: [waist_a, waist_b], from: Source::Measured(&["waist_height_omphalion", "waist_breadth", "waist_depth", "waist_circumference"]) },
+            ],
+            places: Vec::new(),
+        });
+        bones.push(Bone {
+            name: "spine",
+            parent: Some("hips"),
+            head: waist,
+            tail: chest,
+            side: None,
+            square: p_waist,
+            square_from: Source::Measured(&["waist_breadth", "waist_depth", "waist_circumference"]),
+            stations: vec![
+                Station { what: "waist", t: 0.0, half: [waist_a, waist_b], from: Source::Measured(&["waist_height_omphalion", "waist_breadth", "waist_depth", "waist_circumference"]) },
+                Station { what: "chest", t: 1.0, half: [chest_a, chest_b], from: Source::Measured(&["chest_height", "chest_breadth", "chest_depth"]) },
+            ],
+            places: Vec::new(),
+        });
+        let neck_base = round("neck_circumference_base");
+        let shoulder = at(s, Joint::Shoulder(l));
+        let mut upper = vec![Station { what: "chest", t: 0.0, half: [chest_a, chest_b], from: Source::Measured(&["chest_height", "chest_breadth", "chest_depth"]) }];
+        let t_axilla = up(Joint::Chest, Joint::Neck, h("axilla_height"));
+        let t_shoulder = up(Joint::Chest, Joint::Neck, shoulder[1]);
+        if t_axilla > GAP && t_axilla < t_shoulder - GAP {
+            upper.push(Station { what: "armpit", t: t_axilla, half: [chest_a, chest_b * 0.97], from: Source::Estimate("as broad as the chest and 0.97 as deep, at the measured axilla height") });
+        }
+        upper.push(Station { what: "shoulders", t: t_shoulder.clamp(2.0 * GAP, 1.0 - 2.0 * GAP), half: [chest_a * 0.88, chest_b * 0.85], from: Source::Estimate("0.88 of the chest's breadth and 0.85 of its depth at the shoulder joints' height") });
+        upper.push(Station { what: "neck base", t: 1.0, half: [neck_base * 1.04, neck_base * 0.96], from: Source::Estimate("the base of the neck's girth as a circle, 1.04 across and 0.96 deep (the old figure's)") });
+        bones.push(Bone { name: "chest", parent: Some("spine"), head: chest, tail: neck, side: None, square: p_waist, square_from: Source::Estimate("the waist's: research A13 says no superellipse fits the survey's chest"), stations: upper, places: Vec::new() });
+
+        // The neck and the head.
+        let (head, vertex) = (at(s, Joint::Head), at(s, Joint::Vertex));
+        let neck_r = round("neck_circumference");
+        let t_neck = 0.3;
+        bones.push(Bone {
+            name: "neck",
+            parent: Some("chest"),
+            head: neck,
+            tail: head,
+            side: None,
+            square: 2.0,
+            square_from: Source::Estimate("round"),
+            stations: vec![
+                Station { what: "neck base", t: 0.0, half: [neck_base * 1.04, neck_base * 0.96], from: Source::Estimate("as the chest's last") },
+                Station { what: "neck", t: t_neck, half: [neck_r, neck_r], from: Source::Measured(&["neck_circumference"]) },
+                Station { what: "under the skull", t: 1.0, half: [neck_r * 0.98, neck_r * 0.98], from: Source::Estimate("0.98 of the neck's girth (the old figure's)") },
+            ],
+            places: Vec::new(),
+        });
+        let (head_a, head_b) = (m("head_breadth") / 2.0, m("head_length") / 2.0);
+        let p_head = squareness(head_a, head_b, m("head_circumference"));
+        let head_length = vertex[1] - head[1];
+        // The skull's rounded top is its last station's cap, as long as that section's least
+        // half size: so the last station is that far under the vertex. Its widest is a quarter
+        // of the way from the ear to the top (the engine's own), and under it the skull narrows
+        // into the neck at the ear's height.
+        let t_dome = 1.0 - head_a.min(head_b) / head_length;
+        let t_widest = (0.25f64).min(t_dome - GAP);
+        bones.push(Bone {
+            name: "head",
+            parent: Some("neck"),
+            head,
+            tail: vertex,
+            side: None,
+            square: p_head,
+            square_from: Source::Measured(&["head_breadth", "head_length", "head_circumference"]),
+            stations: vec![
+                Station { what: "under the skull", t: 0.0, half: [neck_r * 0.9, neck_r * 0.9], from: Source::Estimate("0.9 of the neck's girth at the ear's height (the head's flesh, nearer the neck's measured girth, swelled it by the join)") },
+                Station { what: "head", t: t_widest, half: [head_a, head_b], from: Source::Measured(&["head_breadth", "head_length", "head_circumference"]) },
+                Station { what: "crown", t: t_dome, half: [head_a * 0.995, head_b * 0.995], from: Source::Estimate("the widest again, its rounded end reaching the vertex") },
+            ],
+            // The face, for the slice that sculpts one: forward of the ear's height.
+            places: vec![Place { name: "face", at: 0.0, side: [0.0, -1.0] }],
+        });
+
+        // The collar bone, from the top of the breastbone to the shoulder joint: the top of the
+        // shoulder over its joint is the measured acromion and a centimetre of skin.
+        let notch = [neck_base * 0.4, h("suprasternale_height"), 0.0];
+        let shoulder_top = (h("acromial_height") - shoulder[1] + 0.01).max(0.02);
+        let biceps_r = round("biceps_circumference_flexed");
+        let front_back = biceps_r * 1.12;
+        // How far the shoulder's muscle reaches out past its joint: half the breadth across the
+        // deltoids less half the breadth between the acromions, under which the frame puts the
+        // joints.
+        let deltoid = ((m("bideltoid_breadth") - m("biacromial_breadth")) / 2.0).clamp(0.6 * biceps_r, 1.3 * biceps_r);
+        bones.push(Bone {
+            name: "clavicle_l",
+            parent: Some("chest"),
+            head: notch,
+            tail: shoulder,
+            side: None,
+            square: 2.0,
+            square_from: Source::Estimate("round"),
+            stations: vec![
+                Station { what: "collar", t: 0.0, half: [front_back * 0.8, (h("cervicale_height") - 0.02 - notch[1]).max(0.02)], from: Source::Estimate("its top 2 cm under the cervicale, 0.9 of the arm's depth front to back") },
+                Station { what: "shoulder", t: 1.0, half: [front_back, shoulder_top.min(deltoid)], from: Source::Measured(&["acromial_height"]) },
+            ],
+            places: Vec::new(),
+        });
+
+        // The arm, the hand a mitten. Each limb's breadth is front to back (`side` +Z, the
+        // thumb forward), its depth in the plane it is turned out in.
+        let (elbow, wrist, knuckle) = (at(s, Joint::Elbow(l)), at(s, Joint::Wrist(l)), at(s, Joint::Knuckle(l)));
+        let fore_r = round("forearm_circumference_flexed");
+        let wrist_k = m("wrist_circumference") / perimeter(1.16, 0.84, 2.0);
+        let elbow_r = fore_r * 0.92;
+        let forward = Some([0.0, 0.0, 1.0]);
+        bones.push(Bone {
+            name: "upperarm_l",
+            parent: Some("clavicle_l"),
+            head: shoulder,
+            tail: elbow,
+            side: forward,
+            square: 2.0,
+            square_from: Source::Estimate("an ellipse"),
+            stations: vec![
+                Station { what: "shoulder", t: 0.0, half: [front_back, deltoid], from: Source::Measured(&["bideltoid_breadth", "biacromial_breadth"]) },
+                Station { what: "upper arm", t: 0.45, half: [biceps_r, biceps_r], from: Source::Measured(&["biceps_circumference_flexed"]) },
+                Station { what: "elbow", t: 1.0, half: [elbow_r, elbow_r], from: Source::Estimate("0.92 of the forearm's girth (the old figure's)") },
+            ],
+            places: Vec::new(),
+        });
+        bones.push(Bone {
+            name: "forearm_l",
+            parent: Some("upperarm_l"),
+            head: elbow,
+            tail: wrist,
+            side: forward,
+            square: 2.0,
+            square_from: Source::Estimate("an ellipse"),
+            stations: vec![
+                Station { what: "elbow", t: 0.0, half: [elbow_r, elbow_r], from: Source::Estimate("as the upper arm's last") },
+                Station { what: "forearm", t: 0.25, half: [fore_r, fore_r], from: Source::Measured(&["forearm_circumference_flexed"]) },
+                Station { what: "wrist, a little before", t: 0.85, half: [wrist_k * 1.16, wrist_k * 0.84], from: Source::Estimate("as the wrist: the wrist a short even neck, not a groove the mesher fills") },
+                Station { what: "wrist", t: 1.0, half: [wrist_k * 1.16, wrist_k * 0.84], from: Source::Measured(&["wrist_circumference"]) },
+            ],
+            places: Vec::new(),
+        });
+        let hand_long = length(sub(knuckle, wrist));
+        let (palm_a, hand_len) = (m("hand_breadth") / 2.0, m("hand_length"));
+        let palm_b = other_half(palm_a, m("hand_circumference"));
+        let (tip_a, tip_b) = (palm_a * 0.8, palm_b * 0.6);
+        let t_tip = ((hand_len - tip_a.min(tip_b)) / hand_long).clamp(1.0 + GAP, 2.0);
+        bones.push(Bone {
+            name: "hand_l",
+            parent: Some("forearm_l"),
+            head: wrist,
+            tail: knuckle,
+            side: forward,
+            square: 2.0,
+            square_from: Source::Estimate("an ellipse"),
+            stations: vec![
+                Station { what: "wrist", t: 0.0, half: [wrist_k * 1.16, wrist_k * 0.84], from: Source::Measured(&["wrist_circumference"]) },
+                Station { what: "wrist, a fifth on", t: 0.2, half: [wrist_k * 1.16, wrist_k * 0.84], from: Source::Estimate("as the wrist: a hand that widened from the wrist made a groove at the joint, which the mesher fills (2.5% over)") },
+                Station { what: "knuckles", t: 1.0, half: [palm_a, palm_b], from: Source::Measured(&["hand_breadth", "hand_circumference"]) },
+                Station { what: "fingertips", t: t_tip, half: [tip_a, tip_b], from: Source::Estimate("0.8 of the palm across and 0.6 as thick, its end at the measured hand length (at most twice the palm's length out)") },
+            ],
+            // (Across the hand is toward the body for an arm turned out, the palm's side.)
+            places: vec![Place { name: "palm", at: 0.5, side: [0.0, 1.0] }, Place { name: "fingertip", at: t_tip, side: [1.0, 0.0] }],
+        });
+
+        // The leg. Two thighs lie side by side within the hips' breadth: where the survey took
+        // the thigh's girth (the gluteal furrow, taken 1 cm under the crotch: the engine's own) each is as broad as the room from a finger's breadth off the middle line to
+        // the hips' side leaves, centred on its bone, and as deep as its girth then needs.
+        let (hip, knee, ankle) = (at(s, Joint::Hip(l)), at(s, Joint::Knee(l)), at(s, Joint::Ankle(l)));
+        // At the seat the two thighs' tops are the hips: each reaches from its joint out to the
+        // measured hip breadth and is as deep as the seat, and the tape round both (the hull of
+        // two equal shapes side by side is one's perimeter and twice the distance between them)
+        // is the measured buttock girth, which gives the thigh its squareness.
+        let thigh_r = round("thigh_circumference");
+        let hip_x = straight.at(Joint::Hip(l))[0];
+        // (The thigh leans out with the legs: at the seat its bone is out from the joint and its
+        // section, square to it, reaches out by its half breadth over the lean's cosine.)
+        let lean = dmath::cos_f64(shaping.legs * dmath::PI / 180.0);
+        let seat_x = hip_x + (straight.at(Joint::Hip(l))[1] - m("buttock_height")).max(0.0) * dmath::tan_f64(shaping.legs * dmath::PI / 180.0);
+        let top = [(hip_a - seat_x) * lean, seat_b];
+        let p_thigh = squareness(top[0], top[1], m("buttock_circumference") - 4.0 * seat_x);
+        // (At the furrow the leaning bone is out from its joint too; the room is measured from it.)
+        let furrow_x = hip_x + (straight.at(Joint::Hip(l))[1] - (m("crotch_height") - 0.01)).max(0.0) * dmath::tan_f64(shaping.legs * dmath::PI / 180.0);
+        let across = ((furrow_x - 0.015).min(hip_a * 0.985 - furrow_x) * lean).clamp(0.6 * thigh_r, thigh_r);
+        let deep = other_half_of(across, m("thigh_circumference"), p_thigh);
+        let ring = |girth: f64| girth / perimeter(1.0, 1.0, p_thigh);
+        let lower_r = ring(m("lower_thigh_circumference"));
+        let knee_r = lower_r * 0.93;
+        let t_seat = share(Joint::Hip(l), Joint::Knee(l), m("buttock_height"));
+        let t_furrow = share(Joint::Hip(l), Joint::Knee(l), m("crotch_height") - 0.01);
+        let t_lower = share(Joint::Hip(l), Joint::Knee(l), m("knee_height_midpatella") + 0.06).clamp(t_furrow + GAP, 1.0 - GAP);
+        bones.push(Bone {
+            name: "thigh_l",
+            parent: Some("hips"),
+            head: hip,
+            tail: knee,
+            side: None,
+            square: p_thigh,
+            square_from: Source::Measured(&["buttock_circumference", "hip_breadth", "buttock_depth", "hip_spacing"]),
+            stations: vec![
+                Station { what: "hip joint", t: 0.0, half: top, from: Source::Estimate("as at the seat") },
+                Station { what: "seat", t: t_seat.clamp(GAP, t_furrow - GAP), half: top, from: Source::Measured(&["buttock_height", "hip_breadth", "buttock_depth", "buttock_circumference"]) },
+                Station { what: "under the seat", t: (t_seat.clamp(GAP, t_furrow - GAP) + t_furrow) / 2.0, half: [(top[0] + across) / 2.0, (top[1] + deep) / 2.0], from: Source::Estimate("halfway between the seat and the furrow: the field eases breadth and proportion each on its own, and the depth between two stations as unlike as these rose 7% over both") },
+                Station { what: "thigh", t: t_furrow, half: [across, deep], from: Source::Measured(&["thigh_circumference", "crotch_height", "hip_breadth"]) },
+                Station { what: "knee (lower thigh)", t: t_lower, half: [lower_r, lower_r], from: Source::Measured(&["lower_thigh_circumference", "knee_height_midpatella"]) },
+                Station { what: "knee", t: 1.0, half: [knee_r, knee_r], from: Source::Estimate("0.93 of the lower thigh's girth (the old figure's)") },
+            ],
+            places: Vec::new(),
+        });
+        let (calf_r, ankle_r) = (round("calf_circumference"), round("ankle_circumference"));
+        let malleoli = m("bimalleolar_breadth") / 2.0;
+        bones.push(Bone {
+            name: "shin_l",
+            parent: Some("thigh_l"),
+            head: knee,
+            tail: ankle,
+            side: None,
+            square: 2.0,
+            square_from: Source::Estimate("an ellipse"),
+            stations: vec![
+                Station { what: "knee", t: 0.0, half: [knee_r, knee_r], from: Source::Estimate("as the thigh's last") },
+                Station { what: "calf", t: 0.30, half: [calf_r, calf_r], from: Source::Measured(&["calf_circumference"]) },
+                Station { what: "ankle", t: 0.92, half: [ankle_r, ankle_r], from: Source::Measured(&["ankle_circumference"]) },
+                Station { what: "malleoli", t: 1.0, half: [malleoli, ankle_r * 0.95], from: Source::Measured(&["bimalleolar_breadth"]) },
+            ],
+            places: Vec::new(),
+        });
+        // The foot: the instep on the foot's bone (ankle to ball), and a sole under it, heel
+        // to toe on the ground, as deep at each station as it stands high, so that it lies flat.
+        let (heel, ball, toe) = (at(s, Joint::Heel(l)), at(s, Joint::Ball(l)), at(s, Joint::Toe(l)));
+        let (heel_a, ball_a) = (m("heel_breadth") / 2.0, m("foot_breadth_horizontal") / 2.0);
+        let (heel_h, ball_h, toe_h) = (0.9 * heel_a, 0.018 * m("foot_length") / 0.27, 0.011 * m("foot_length") / 0.27);
+        let toe_a = ball_a * 0.8;
+        let sole_head = [heel[0], heel_h, heel[2] + heel_h.min(heel_a)];
+        let sole_tail = [toe[0], toe_h, toe[2] - toe_h.min(toe_a)];
+        let sole_long = sole_tail[2] - sole_head[2];
+        let t_ball = ((ball[2] - sole_head[2]) / sole_long).clamp(GAP, 1.0 - GAP);
+        let height_at = |t: f64| heel_h + (toe_h - heel_h) * t;
+        bones.push(Bone {
+            name: "foot_l",
+            parent: Some("shin_l"),
+            head: ankle,
+            tail: ball,
+            side: None,
+            square: 2.0,
+            square_from: Source::Estimate("an ellipse"),
+            stations: vec![
+                Station { what: "ankle", t: 0.0, half: [malleoli * 0.95, ankle_r * 0.9], from: Source::Estimate("0.95 of the malleoli across, 0.9 of the ankle deep") },
+                Station { what: "instep", t: 0.5, half: [ball_a * 0.7, ball_h.max(0.012)], from: Source::Estimate("0.7 of the ball's breadth") },
+            ],
+            places: Vec::new(),
+        });
+        bones.push(Bone {
+            name: "sole_l",
+            parent: Some("foot_l"),
+            head: sole_head,
+            tail: sole_tail,
+            side: None,
+            square: 2.0,
+            square_from: Source::Estimate("an ellipse"),
+            stations: vec![
+                Station { what: "heel", t: 0.0, half: [heel_a, height_at(0.0)], from: Source::Measured(&["heel_breadth"]) },
+                Station { what: "ball", t: t_ball, half: [ball_a, height_at(t_ball)], from: Source::Measured(&["foot_breadth_horizontal", "ball_of_foot_length"]) },
+                Station { what: "toes", t: 1.0, half: [toe_a, height_at(1.0)], from: Source::Estimate("0.8 of the ball's breadth, its end at the measured foot length") },
+            ],
+            places: vec![Place { name: "sole", at: t_ball, side: [0.0, -1.0] }],
+        });
+        Homo { bones, smooth: f64::from(shaping.smooth), frame, drop, shaping: *shaping, body: body.clone() }
+    }
+
+    /// The body it was made from.
+    pub fn body(&self) -> &Body {
+        &self.body
+    }
+
+    /// The shape as a recipe writes it: `{"op": "body", "bones": [...], "smooth", "resolution"}`.
+    pub fn recipe(&self, resolution: u32) -> Json {
+        let v3 = |p: [f64; 3]| Json::arr(p.iter().map(|&x| Json::from(round_to(x))));
+        let bones = self.bones.iter().map(|b| {
+            let mut fields = vec![("name", Json::from(b.name))];
+            if let Some(p) = b.parent {
+                fields.push(("parent", Json::from(p)));
+            }
+            fields.push(("head", v3(b.head)));
+            fields.push(("tail", v3(b.tail)));
+            if !b.stations.is_empty() {
+                fields.push(("sections", Json::arr(b.stations.iter().map(|s| Json::arr([s.t, s.half[0], s.half[1]].iter().map(|&x| Json::from(round_to(x))))))));
+                if b.square != 2.0 {
+                    fields.push(("square", Json::from(round_to(b.square))));
+                }
+            }
+            if let Some(side) = b.side {
+                fields.push(("side", v3(side)));
+            }
+            if b.name.ends_with("_l") {
+                fields.push(("mirror", Json::from(true)));
+            }
+            if !b.places.is_empty() {
+                fields.push(("places", Json::arr(b.places.iter().map(|p| Json::obj([("name", Json::from(p.name)), ("at", Json::from(round_to(p.at))), ("side", Json::arr(p.side.iter().map(|&x| Json::from(x))))])))));
+            }
+            Json::obj(fields)
+        });
+        Json::obj([("op", Json::from("body")), ("bones", Json::arr(bones)), ("smooth", Json::from(round_to(self.smooth))), ("resolution", Json::from(resolution))])
+    }
+
+    /// Where its mesh is measured, against which of its body's numbers, and how closely.
+    pub fn marks(&self) -> Vec<Mark> {
+        let body = &self.body;
+        let m = |name: &str| (body.dimension(name).unwrap_or(0.0) / 1000.0) as f32;
+        let h = |name: &str| (f64::from(m(name)) - self.drop) as f32;
+        let bone = |name: &str| self.bones.iter().find(|b| b.name == name).expect("a person's own bone");
+        let station = |b: &str, what: &str| bone(b).stations.iter().find(|s| s.what == what).map_or(0.0, |s| s.t);
+        // Square to a bone at one of its stations; the breadth is read toward X (across the body).
+        let across = |b: &str, what: &str| {
+            let bb = bone(b);
+            let t = station(b, what);
+            Gauge::Across { at: f3(lerp(bb.head, bb.tail, t)), axis: f3(sub(bb.tail, bb.head)), toward: [1.0, 0.0, 0.0] }
+        };
+        let l = |what, dimension, want: f32, read, gauge| {
+            let off = LENGTH_TOLERANCE.max(LENGTH_FLOOR / want);
+            Mark { what, dimension, want, read, gauge, tolerance: (-off, off) }
+        };
+        let g = |what, dimension, gauge| Mark { what, dimension, want: m(dimension), read: Read::Girth, gauge, tolerance: (-GIRTH_TOLERANCE, GIRTH_TOLERANCE) };
+        let (head_y, crown_y) = { let b = bone("head"); (b.head[1] as f32, (b.head[1] + station("head", "crown") * (b.tail[1] - b.head[1])) as f32) };
+        let shoulder = at(&self.frame, Joint::Shoulder(Side::Left));
+        let fingertip = at(&self.frame, Joint::Fingertip(Side::Left));
+        let arm = sub(fingertip, shoulder);
+        vec![
+            l("stature (as posed)", "stature", (f64::from(m("stature")) - self.drop) as f32, Read::Length, Gauge::Stature),
+            Mark { tolerance: SHOULDER_TOLERANCE, ..l("shoulder breadth", "bideltoid_breadth", m("bideltoid_breadth"), Read::Breadth, Gauge::Hanging { lo: h("axilla_height"), hi: h("acromial_height") + 0.03 }) },
+            Mark { tolerance: (-JOINT_LENGTH_TOLERANCE, JOINT_LENGTH_TOLERANCE), ..l("chest breadth", "chest_breadth", m("chest_breadth"), Read::Breadth, Gauge::Level(h("chest_height"))) },
+            Mark { tolerance: (-JOINT_LENGTH_TOLERANCE, JOINT_LENGTH_TOLERANCE), ..l("chest depth", "chest_depth", m("chest_depth"), Read::Depth, Gauge::Level(h("chest_height"))) },
+            Mark { tolerance: CHEST_GIRTH_TOLERANCE, ..g("chest girth", "chest_circumference", Gauge::Level(h("chest_height"))) },
+            Mark { tolerance: (-JOINT_LENGTH_TOLERANCE, JOINT_LENGTH_TOLERANCE), ..l("waist breadth", "waist_breadth", m("waist_breadth"), Read::Breadth, Gauge::Level(h("waist_height_omphalion"))) },
+            Mark { tolerance: (-JOINT_LENGTH_TOLERANCE, JOINT_LENGTH_TOLERANCE), ..l("waist depth", "waist_depth", m("waist_depth"), Read::Depth, Gauge::Level(h("waist_height_omphalion"))) },
+            g("waist girth", "waist_circumference", Gauge::Level(h("waist_height_omphalion"))),
+            l("hip breadth", "hip_breadth", m("hip_breadth"), Read::Breadth, Gauge::Most { lo: h("crotch_height"), hi: h("hip_height") }),
+            Mark { tolerance: SEAT_DEPTH_TOLERANCE, ..l("buttock depth", "buttock_depth", m("buttock_depth"), Read::Depth, Gauge::Level(h("buttock_height"))) },
+            g("hip girth", "buttock_circumference", Gauge::Level(h("buttock_height"))),
+            Mark { tolerance: CROTCH_TOLERANCE, ..l("leg length (crotch height)", "crotch_height", h("crotch_height"), Read::Length, Gauge::Parting(h("crotch_height") + 0.1)) },
+            g("thigh girth", "thigh_circumference", across("thigh_l", "thigh")),
+            g("knee girth (lower thigh)", "lower_thigh_circumference", across("thigh_l", "knee (lower thigh)")),
+            g("calf girth", "calf_circumference", across("shin_l", "calf")),
+            Mark { tolerance: ANKLE_TOLERANCE, ..g("ankle girth", "ankle_circumference", across("shin_l", "ankle")) },
+            g("upper-arm girth", "biceps_circumference_flexed", across("upperarm_l", "upper arm")),
+            g("forearm girth", "forearm_circumference_flexed", across("forearm_l", "forearm")),
+            Mark { tolerance: WRIST_TOLERANCE, ..g("wrist girth", "wrist_circumference", across("forearm_l", "wrist")) },
+            g("neck girth", "neck_circumference", across("neck", "neck")),
+            l("head breadth", "head_breadth", m("head_breadth"), Read::Breadth, Gauge::Most { lo: head_y, hi: crown_y }),
+            l("head length", "head_length", m("head_length"), Read::Depth, Gauge::Most { lo: head_y, hi: crown_y }),
+            g("head girth", "head_circumference", across("head", "head")),
+            Mark { tolerance: ARM_TOLERANCE, ..l("arm, shoulder joint to fingertip", "upper_arm + forearm + hand", length(arm) as f32, Read::Length, Gauge::Reach { from: f3(shoulder), dir: f3(arm) }) },
+        ]
+    }
+}
+
+/// A recipe's number: six decimals (a micrometre) are what it is written with.
+fn round_to(x: f64) -> f64 {
+    dmath::round_f64(x * 1e6) / 1e6
+}
+
+/// What a mark read on a mesh: the measure, its body's number, and the share off.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Measured {
+    pub mark: Mark,
+    pub got: f32,
+}
+
+impl Measured {
+    pub fn off(&self) -> f32 {
+        self.got / self.mark.want - 1.0
+    }
+    pub fn holds(&self) -> bool {
+        let off = self.off();
+        off >= self.mark.tolerance.0 && off <= self.mark.tolerance.1
+    }
+}
+
+/// A mesh's vertices and triangles (shared by place).
+pub struct Surface {
+    pub positions: Vec<[f32; 3]>,
+    pub tris: Vec<[u32; 3]>,
+}
+
+impl Surface {
+    /// A mesh's positions and its flat index list, its vertices shared by place.
+    pub fn new(positions: &[[f32; 3]], indices: &[u32]) -> Surface {
+        let (positions, tris) = tape::welded(positions, indices);
+        Surface { positions, tris }
+    }
+}
+
+/// Each mark measured on a person's mesh (`hanging`: the same body built with its arms hanging,
+/// for the marks that ask for it; without it they are left out).
+pub fn measure(marks: &[Mark], posed: &Surface, hanging: Option<&Surface>) -> Vec<Measured> {
+    let none = tape::Ring { lo: [0.0; 2], hi: [0.0; 2], girth: 0.0 };
+    let read = |r: tape::Ring, how: Read| match how {
+        Read::Breadth => r.breadth(),
+        Read::Depth => r.depth(),
+        Read::Girth | Read::Length => r.girth,
+    };
+    let middle = |s: &Surface, y: f32| tape::middle(&tape::cut(&s.positions, &s.tris, y));
+    let mut out = Vec::new();
+    for mark in marks {
+        let got = match mark.gauge {
+            Gauge::Level(y) => read(middle(posed, y).unwrap_or(none), mark.read),
+            Gauge::Across { at, axis, toward } => read(tape::cut_across(&posed.positions, &posed.tris, at, axis, toward).into_iter().find(|r| r.holds([0.0, 0.0])).unwrap_or(none), mark.read),
+            Gauge::Stature => {
+                let (lo, hi) = posed.positions.iter().fold((f32::MAX, f32::MIN), |(lo, hi), p| (lo.min(p[1]), hi.max(p[1])));
+                hi - lo
+            }
+            Gauge::Parting(from) => {
+                // Down a millimetre at a time from above the crotch until nothing crosses the
+                // middle line.
+                let mut y = from;
+                let floor = from - 0.4;
+                while y > floor && middle(posed, y).is_some() {
+                    y -= 0.001;
+                }
+                y
+            }
+            Gauge::Reach { from, dir } => {
+                // (Of the mesh near the arm's line only: not the leg below it.)
+                let d = crate::math3::normalize(dir);
+                let near = |p: [f32; 3]| {
+                    let v = crate::math3::sub(p, from);
+                    let along = crate::math3::dot(v, d);
+                    crate::math3::length(crate::math3::sub(v, crate::math3::scale(d, along))) < 0.12
+                };
+                posed.positions.iter().filter(|p| near(**p)).map(|p| crate::math3::dot(crate::math3::sub(*p, from), d)).fold(f32::MIN, f32::max)
+            }
+            Gauge::Most { lo, hi } => {
+                let steps = 60;
+                (0..=steps).map(|i| middle(posed, lo + (hi - lo) * i as f32 / steps as f32).map_or(0.0, |r| read(r, mark.read))).fold(0.0, f32::max)
+            }
+            Gauge::Hanging { lo, hi } => {
+                let Some(hanging) = hanging else { continue };
+                let steps = 60;
+                (0..=steps).map(|i| middle(hanging, lo + (hi - lo) * i as f32 / steps as f32).map_or(0.0, |r| r.breadth())).fold(0.0, f32::max)
+            }
+        };
+        out.push(Measured { mark: mark.clone(), got });
+    }
+    out
+}
+
+/// The same person with its arms hanging (for the shoulders' breadth, which the survey measured
+/// so).
+pub fn hanging(body: &Body, shaping: &Shaping) -> Homo {
+    Homo::new(body, &Shaping { arms: 0.0, ..*shaping })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The perimeter is a circle's and an ellipse's where those are known, grows with the
+    /// squareness toward the rectangle's, and the squareness solved from a perimeter gives it back.
+    #[test]
+    fn a_sections_squareness_gives_back_its_girth() {
+        let circle = perimeter(0.1, 0.1, 2.0);
+        assert!((circle - 2.0 * dmath::PI * 0.1).abs() < 1e-6, "{circle}");
+        // Ramanujan's second approximation for an ellipse 2:1 (exact to about 1e-9 of it).
+        let (a, b) = (0.2, 0.1);
+        let hh = ((a - b) / (a + b)) * ((a - b) / (a + b));
+        let ramanujan = dmath::PI * (a + b) * (1.0 + 3.0 * hh / (10.0 + (4.0 - 3.0 * hh).sqrt()));
+        assert!((perimeter(a, b, 2.0) / ramanujan - 1.0).abs() < 1e-6);
+        let mut last = 0.0;
+        for p in [2.0, 2.5, 3.0, 4.0, 8.0, 12.0] {
+            let here = perimeter(a, b, p);
+            assert!(here > last && here < 2.0 * (2.0 * a + 2.0 * b), "{p}: {here}");
+            last = here;
+        }
+        for p in [2.3, 2.8, 3.5, 6.0] {
+            let solved = squareness(a, b, perimeter(a, b, p));
+            assert!((solved - p).abs() < 1e-6, "{p}: {solved}");
+        }
+        assert_eq!(squareness(a, b, 0.5), 2.0);
+        assert_eq!(squareness(a, b, 1.2), 12.0);
+        let deep = other_half(0.08, 2.0 * dmath::PI * 0.1);
+        assert!((perimeter(0.08, deep, 2.0) - 2.0 * dmath::PI * 0.1).abs() < 1e-7 && deep > 0.115 && deep < 0.125, "{deep}");
+    }
+
+    /// The skeleton is the old figure's rig: each of its bones is a bone of the person, between
+    /// the same two joints, under the same name.
+    #[test]
+    fn the_skeleton_is_the_figures_rig() {
+        for sex in specula_corpus::Sex::BOTH {
+            let body = Body::typical(sex);
+            let homo = Homo::new(&body, &SHAPING);
+            let rig = crate::figure::bones(&body, &SHAPING);
+            for bone in &rig {
+                let name = bone.name.as_str();
+                // A `*_r` bone is its `*_l` twin's mirror.
+                let (stem, mirrored) = match name.strip_suffix("_r") {
+                    Some(stem) => (format!("{stem}_l"), true),
+                    None => (name.to_string(), false),
+                };
+                let mine = homo.bones.iter().find(|b| b.name == stem).unwrap_or_else(|| panic!("no bone {name}"));
+                let flip = |p: [f64; 3]| if mirrored { [-p[0], p[1], p[2]] } else { p };
+                for (theirs, ours) in [(bone.head, flip(mine.head)), (bone.tail, flip(mine.tail))] {
+                    let d = (0..3).map(|k| (f64::from(theirs[k]) - ours[k]).abs()).fold(0.0, f64::max);
+                    assert!(d < 1e-6, "{name}: {theirs:?} against {ours:?}");
+                }
+            }
+        }
+    }
+}
