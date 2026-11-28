@@ -686,7 +686,10 @@ impl Mesh {
     /// **Rule 4 is measured alike at any size and any proportion** (a cylinder 1e8 times longer
     /// than wide; a wire 1e-4 thick wound 1e4 wide; a stair 1e8 times taller than deep). Every
     /// test in it is a sign: of a point's offset from a triangle's nearest corner against the
-    /// triangle's normal (taken across its widest corner), or of the ray against an edge, each
+    /// triangle's normal (taken across its widest corner), of the ray against an edge, or, seen
+    /// along a triangle's normal, of each end of the ray against an edge's line or of a corner
+    /// against the ray's line (so that a ray near a triangle's plane and beside it is decided to
+    /// miss it), each
     /// a product of differences of nearby points, and each is decided only past a bound on its
     /// rounding (16 ε times the lengths it multiplies), so that a sliver's or a far triangle's
     /// test is as sure as a fat near one's. (The winding number as a sum of solid angles, by the
@@ -901,7 +904,43 @@ impl Sharp {
         if s.contains(&1) && s.contains(&-1) {
             return Some(0);
         }
-        (sq != 0 && sf == -sq && s[0] != 0 && s.iter().all(|x| *x == s[0])).then_some(sf)
+        let through = sq != 0 && sf == -sq && s[0] != 0 && s.iter().all(|x| *x == s[0]);
+        if through {
+            Some(sf)
+        } else if self.beside(q, f) {
+            Some(0)
+        } else {
+            None
+        }
+    }
+
+    /// Whether the segment from `q` to `f` is decided to pass beside the triangle, as seen along
+    /// the triangle's normal: both its ends outside one edge (each end's side of the plane
+    /// through that edge square to the triangle), or the three corners on one side of the
+    /// segment's line, each past rounding. Seen so, a triangle and a segment that meet overlap,
+    /// and two convex figures in a plane that do not overlap are parted by a line along an edge
+    /// of one of them, so then the segment meets no point of the triangle. This
+    /// decides a segment that runs near or in the triangle's plane, where the tests against the
+    /// segment's own line are all rounding: the ray along a stair side's normal, from a centroid
+    /// that rounding puts a hair off a tread's plane, beside that tread.
+    fn beside(&self, q: P3, f: P3) -> bool {
+        (0..3).any(|i| {
+            let (a, b) = (self.p[i], self.p[(i + 1) % 3]);
+            let e = sub3(b, a);
+            let out = |x: P3| {
+                let o = sub3(x, if dist3(a, x) <= dist3(b, x) { a } else { b });
+                sign_past(dot3(self.n, cross3(e, o)), 16.0 * f64::EPSILON * self.a2 * len3(e) * len3(o)) == -1
+            };
+            out(q) && out(f)
+        }) || {
+            // (Or all three corners on one side of the segment's line, as seen along the normal.)
+            let dir = sub3(f, q);
+            let s = self.p.map(|c| {
+                let o = sub3(c, q);
+                sign_past(dot3(self.n, cross3(dir, o)), 16.0 * f64::EPSILON * self.a2 * len3(dir) * len3(o))
+            });
+            s[0] != 0 && s.iter().all(|x| *x == s[0])
+        }
     }
 
     /// Where the ray from `o` along the unit `dir` (to `f`, past the mesh) may meet the
@@ -912,12 +951,13 @@ impl Sharp {
         }
         let (so, sf) = (self.side(o), self.side(f));
         // (A ray in the triangle's plane runs along it and never meets it: a stair's side, cut
-        // into triangles, has centroids on the planes of its treads.)
+        // into triangles, has centroids on the planes of its treads. One that rounding puts a
+        // hair off that plane, beside the tread, passes it too.)
         if so == sf {
             return None;
         }
         let s = self.edges(o, f);
-        if s.contains(&1) && s.contains(&-1) {
+        if (s.contains(&1) && s.contains(&-1)) || self.beside(o, f) {
             return None;
         }
         let along = dot3(self.n, dir);

@@ -1045,7 +1045,10 @@ fn prism(loops: &[Vec<[f64; 2]>], scale: [f64; 3]) -> Mesh {
 /// of 1e8, and passes the same mesh unfolded: a closed box with one face reversed (rule 1: the
 /// winding number cannot see it), and a bow-tie, a prism whose section crosses itself so that
 /// its second lobe is wound inside out (every edge run once each way and the volume positive,
-/// so only the winding number sees it: rule 4).
+/// so only the winding number sees it: rule 4). And a stair, a prism of a stepped section, whose
+/// sides are cut into triangles with centroids that lie, but for rounding, in the planes of its
+/// treads: the ray along a side's normal runs in a tread's plane, beside it (the stair forms left
+/// such a side unjudged until rule 4 decided a ray beside a triangle near its plane).
 #[test]
 fn the_fold_check_finds_a_fold_at_every_scale() {
     let square = vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
@@ -1054,8 +1057,27 @@ fn the_fold_check_finds_a_fold_at_every_scale() {
     let lower = vec![[0.0, 0.0], [2.0, 0.0], c];
     let inside_out = vec![c, [0.0, 1.0], [1.0, 1.0]];
     let upper = vec![c, [1.0, 1.0], [0.0, 1.0]];
-    let scales = [[1e-4; 3], [1.0; 3], [1e4; 3], [1.0, 1.0, 1e8], [1e-4, 1.0, 1e4], [1e4, 1e-4, 1.0]];
+    let scales: [[f64; 3]; 6] = [[1e-4; 3], [1.0; 3], [1e4; 3], [1.0, 1.0, 1e8], [1e-4, 1.0, 1e4], [1e4, 1e-4, 1.0]];
+    // (Five steps, as the library's staircase builds its side: a rise that is not a binary
+    // fraction, so that a centroid's height is a tread's only within rounding.)
+    let rise = 0.30297143651091984;
+    let mut stair = vec![[-2.5, 0.0], [2.5, 0.0]];
+    for k in (1..=5).rev() {
+        let x = k as f64 - 2.5;
+        stair.push([x, k as f64 * rise]);
+        stair.push([x - 1.0, k as f64 * rise]);
+    }
     for s in scales {
+        // (A rise of 3e-5 under runs of 1e4 is an edge under the floor, 1e-9 of the size.)
+        let t = [s[0], s[1].max(1e-3), s[2]];
+        let good = prism(std::slice::from_ref(&stair), t);
+        assert_eq!(good.validate(0), Ok(()), "the stair at {t:?}");
+        let f = good.face_turned_in();
+        assert!(f.holds() && f.asked == good.faces.len(), "the stair at {t:?}: {f:?}");
+        let mut bad = good.clone();
+        let cap = bad.faces.len() - 1;
+        bad.faces[cap].verts.reverse();
+        assert!(bad.face_turned_in().turned_in.is_some(), "the stair with its side reversed at {t:?}");
         let good_box = prism(std::slice::from_ref(&square), s);
         assert!(good_box.validate(0).is_ok());
         let f = good_box.face_turned_in();
@@ -1081,7 +1103,7 @@ fn the_fold_check_finds_a_fold_at_every_scale() {
 /// is turned in.
 #[test]
 fn the_fold_check_passes_the_long_solids() {
-    let cases: [(&str, &[(&str, f64)], u32); 14] = [
+    let cases: [(&str, &[(&str, f64)], u32); 19] = [
         ("cooling_tower", &[("radius", 1e4)], 16),
         ("cylinder_sector", &[("radius", 1e-4), ("height", 1e4)], 9),
         ("torus", &[("radius", 1e4), ("tube", 1e-4)], 16),
@@ -1098,6 +1120,13 @@ fn the_fold_check_passes_the_long_solids() {
         // (A stair's side has triangles whose centroids lie in its treads' planes.)
         ("stairs", &[], 8),
         ("staircase", &[("steps", 11.0), ("rise", 3.287374427588083), ("run", 5771.151220672912), ("width", 0.0005188398335627432)], 8),
+        // (A side or a riser whose largest triangle's centroid rounding puts a hair off a
+        // tread's plane: the ray along its normal runs beside the tread.)
+        ("staircase", &[("steps", 15.0), ("rise", 5.207264204799143), ("run", 0.28), ("width", 0.0001)], 9),
+        ("staircase", &[("steps", 5.0), ("rise", 0.30297143651091984), ("run", 0.0001001), ("width", 1.0)], 9),
+        ("stairs", &[("steps", 15.0), ("rise", 0.11887179422632081), ("run", 21.32067548610523), ("width", 0.0001)], 9),
+        ("stairs", &[("steps", 8.0), ("rise", 0.8426250597586123), ("run", 0.002859132697484143), ("width", 71.42824622193564)], 8),
+        ("steps", &[("steps", 6.0), ("rise", 0.18297263599105076), ("run", 184.59334635131125), ("width", 30.613088838667533)], 9),
     ];
     for (name, given, d) in cases {
         let w = words().into_iter().find(|w| w.name() == name).unwrap();
