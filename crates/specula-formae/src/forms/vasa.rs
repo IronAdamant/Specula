@@ -1210,10 +1210,10 @@ macro_rules! vessel_params {
         [
             len("diameter", "the greatest outside diameter (the engine's own size: the guide gives none)", $d),
             $height,
-            ratio("rim_ratio", "the rim's outside diameter over the greatest (not read where the profile makes the rim the greatest)", $rim, $rim_lo, 1.0),
+            ratio("rim_ratio", "the rim's outside diameter over the greatest", $rim, $rim_lo, 1.0),
             $base,
             len("wall", "the wall's thickness, measured across the wall", $wall),
-            len("floor", "the floor's thickness (a round base's at least the wall)", $floor),
+            len("floor", "the floor's thickness", $floor),
             count("profile", PROFILE_ABOUT, $profile, $plo, $phi),
         ]
     };
@@ -1223,9 +1223,9 @@ const fn height(about: &'static str, default: f64, lo: f64, hi: f64) -> Param {
     ratio("height_ratio", about, default, lo, hi)
 }
 /// Taller than the greatest diameter: a tumbler, a beaker, a mug (MPRG 6.1, 6.3).
-const TALL: &str = "the height over the greatest diameter, over 1 (MPRG 6.1, 6.3; lower, by the guide a cup, a bowl or a jar)";
+const TALL: &str = "the height over the greatest diameter (over 1)";
 const fn base(default: f64) -> Param {
-    ratio("base_ratio", "the base's outside diameter over the greatest (not read where the profile makes the base the greatest)", default, 0.05, 1.0)
+    ratio("base_ratio", "the base's outside diameter over the greatest", default, 0.05, 1.0)
 }
 
 const TURN: Param = ratio("turn_ratio", "where the wall turns, a share of the wall's height above its foot: the greatest diameter's height (rounded, carinated) or the waist's (waisted)", 0.5, 0.02, 0.98);
@@ -1280,7 +1280,7 @@ const P_CUP: [Param; 16] = cat::<11, 5, 16>(cat::<8, 3, 11>(cat::<7, 1, 8>(vesse
 
 /// A cup's height: under its rim's diameter (MPRG 6.2), so over the greatest at most 1 and under
 /// the rim_ratio; the rim_ratio's range is what that allows at the height's default.
-const CUP_HEIGHT: &str = "the height over the greatest diameter, under the rim_ratio (MPRG 6.2: a cup's rim is wider than its height; taller, a mug)";
+const CUP_HEIGHT: &str = "the height over the greatest diameter, under the rim_ratio (MPRG 6.2)";
 /// The open forms' numbers: the greatest diameter is the rim's unless a profile turns it in; the
 /// height and the base are shares of the rim's diameter, the height's range the form's band.
 macro_rules! open_params {
