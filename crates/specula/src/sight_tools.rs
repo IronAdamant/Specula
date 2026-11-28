@@ -97,7 +97,7 @@ impl Form {
                 "shows",
                 Json::from(match self.view {
                     specula_gpu::FormView::World => "the world as it is",
-                    specula_gpu::FormView::Clay => "every lit surface as the same matte clay under a studio light that comes with the camera (key from the upper left): no colour, texture or light of the world's; a surface stained red has its normal pointing away from the viewer (inside out, or the inside of an open shape)",
+                    specula_gpu::FormView::Clay => "every lit surface as the same matte clay under a studio light that comes with the camera (key from the upper left): no colour, texture or light of the world's; a surface stained red has its normal pointing away from the side of it that is seen (inside out, or the inside of an open shape); a smooth normal that only leans past an outline is not stained",
                     specula_gpu::FormView::Normals => "each surface's own normal as colour: world x, y, z as red, green, blue (128 is 0); flat-shaded faces and hard edges show as steps of colour",
                     specula_gpu::FormView::Curvature => "how fast each smooth-shaded surface's normal turns: mid grey flat, lighter turning away (a ridge), darker turning in (a groove); a ball of scale_m's radius is halfway to white (191). It shows smooth turning only: a hard edge or a flat-shaded facet reads flat here (see normals, and the asset's form facts)",
                     specula_gpu::FormView::Stripes => "the level bands a mirror of this shape would show: even on an even surface, kinked where the surface is",

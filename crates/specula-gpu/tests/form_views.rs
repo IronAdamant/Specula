@@ -179,6 +179,21 @@ fn on_adapter(adapter: AdapterPreference, label: &str) {
     assert!(r > 90 && r > g.saturating_add(50) && r > b.saturating_add(50), "{test}: an inside-out ball is stained red in clay: {r},{g},{b}");
     let [r, g, b, _] = pixel(&shoot(&mut gpu, &shot(FormView::Clay, 0.05, &ball)), SIZE, mid - 10, mid - 10);
     assert!(r < g.saturating_add(30), "{test}: and a right one is not: {r},{g},{b}");
+    // A right ball's smooth normals lean past its outline over the last faces before it (more
+    // the coarser the ball): those faces are seen from outside and are not stained, anywhere in
+    // the frame (clay stained a line down a smooth wall's outline and specks along a base where
+    // it read the normal against the eye, not against the face's seen side: lane f10).
+    for rings in [6, 12, 48] {
+        let round = self::ball(rings);
+        let rgba = shoot(&mut gpu, &Shot { form: FormView::Clay, scale: 0.05, color: [1.0; 4], environment: plain, mesh: &round });
+        let red = (0..SIZE * SIZE)
+            .filter(|i| {
+                let [r, g, b, _] = pixel(&rgba, SIZE, i % SIZE, i / SIZE);
+                r > g.saturating_add(40) && r > b.saturating_add(40)
+            })
+            .count();
+        assert_eq!(red, 0, "{test}: a right ball of {rings} rings shows {red} red pixels in clay");
+    }
     let right = shoot(&mut gpu, &shot(FormView::Normals, 0.05, &ball));
     let turned = shoot(&mut gpu, &shot(FormView::Normals, 0.05, &wrong));
     let (a, b) = (pixel(&right, SIZE, mid + 30, mid), pixel(&turned, SIZE, mid + 30, mid));

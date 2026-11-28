@@ -361,3 +361,104 @@ fn an_unknown_field_is_named_in_its_refusal() {
         assert!(er.message.contains(&format!("{stranger} is not")) && er.message.contains(takes), "{er}");
     }
 }
+
+/// A model's finest level as the shape library's mesh (points told apart by their bits, each
+/// triangle a face), so that the library's checks read it.
+fn as_library_mesh(l: &specula_model::MeshData) -> specula_formae::Mesh {
+    let mut id: BTreeMap<[u32; 3], u32> = BTreeMap::new();
+    let mut points = Vec::new();
+    let map: Vec<u32> = l
+        .positions
+        .iter()
+        .map(|p| {
+            let n = id.len() as u32;
+            *id.entry(p.map(f32::to_bits)).or_insert_with(|| {
+                points.push(p.map(f64::from));
+                n
+            })
+        })
+        .collect();
+    let faces = l.indices.chunks(3).map(|t| specula_formae::Face { verts: t.iter().map(|&i| map[i as usize]).collect(), surface: 0, normals: None }).collect();
+    specula_formae::Mesh { points, faces, surfaces: vec![specula_formae::Surface { name: "t".into(), smooth: false, radius: None }], chord_error: 0.0 }
+}
+
+/// Each body of a mesh (faces joined by shared points) as a mesh of its own.
+fn bodies_of(m: &specula_formae::Mesh) -> Vec<specula_formae::Mesh> {
+    let mut up: Vec<usize> = (0..m.points.len()).collect();
+    fn root(up: &mut [usize], mut x: usize) -> usize {
+        while up[x] != x {
+            up[x] = up[up[x]];
+            x = up[x];
+        }
+        x
+    }
+    for f in &m.faces {
+        for v in &f.verts[1..] {
+            let (a, b) = (root(&mut up, f.verts[0] as usize), root(&mut up, *v as usize));
+            up[a] = b;
+        }
+    }
+    let mut by: BTreeMap<usize, Vec<specula_formae::Face>> = BTreeMap::new();
+    for f in &m.faces {
+        by.entry(root(&mut up, f.verts[0] as usize)).or_default().push(f.clone());
+    }
+    by.into_values().map(|faces| specula_formae::Mesh { faces, ..m.clone() }).collect()
+}
+
+/// The cases the pictures of the shape library's vessels showed as a goblet whose stem missed
+/// its foot and as red specks (lane f8's picture check): built through a recipe, the finest
+/// level is one body per part, every body within the weld's 10 µm of another or in it, no face
+/// turned in (the library's fold check, each part alone), and every corner's normal on its
+/// triangle's outer side. (The stem met its foot in the frames too, where the camera put the
+/// foot's centre; the red was the clay view reading a normal that leans past an outline as
+/// one turned in: crates/specula-gpu/shaders/form.glsl.)
+#[test]
+fn the_pictured_vessels_build_whole_with_their_normals_outward() {
+    let one = |form: &str, args: &str| format!(r#"{{"op": "form", "form": "{form}", "args": {args}}}"#);
+    for (what, parts) in [
+        ("the goblet", vec![one("goblet", "{}")]),
+        ("the goblet with a long stem", vec![one("goblet", r#"{"stem_ratio": 0.5, "foot_ratio": 0.8}"#)]),
+        ("the bell at crown 1.2", vec![one("bell", r#"{"crown_ratio": 1.2}"#)]),
+        ("the cup at profile 4", vec![one("cup", r#"{"profile": 4, "rim_ratio": 0.8, "base_ratio": 0.6, "part": 0}"#), one("cup", r#"{"profile": 4, "rim_ratio": 0.8, "base_ratio": 0.6, "part": 1}"#)]),
+        ("the bowl on a foot-ring", vec![one("bowl", r#"{"stand": 2}"#)]),
+    ] {
+        // Each part alone: one body, nothing turned in.
+        for p in &parts {
+            let m = try_make(&recipe(p)).unwrap_or_else(|er| panic!("{what}: {er}"));
+            sound(&m, what);
+            let lib = as_library_mesh(&m.lods[0]);
+            assert_eq!(bodies_of(&lib).len(), 1, "{what}: a part in more than one body");
+            let folds = lib.face_turned_in();
+            assert!(folds.holds(), "{what}: the fold check: {folds:?}");
+        }
+        // The parts together: every body meets another, and every normal is outward.
+        let list: Vec<String> = parts.iter().enumerate().map(|(i, p)| format!(r#"{{ "name": "p{i}", "material": "stone", "shape": {p} }}"#)).collect();
+        let m = try_make(&format!(r#"{{ "name": "t", "parts": [ {} ] }}"#, list.join(", "))).unwrap_or_else(|er| panic!("{what}: {er}"));
+        let l = &m.lods[0];
+        let bodies = bodies_of(&as_library_mesh(l));
+        assert_eq!(bodies.len(), parts.len(), "{what}");
+        for (i, a) in bodies.iter().enumerate() {
+            let used: Vec<[f64; 3]> = a.faces.iter().flat_map(|f| f.verts.iter().map(|&v| a.points[v as usize])).collect();
+            for (j, b) in bodies.iter().enumerate().filter(|(j, _)| *j != i) {
+                let meets = used.iter().any(|p| b.contains(*p) || b.distance(*p) <= 1e-5);
+                assert!(meets, "{what}: body {i} stands apart from body {j}");
+            }
+        }
+        for t in l.indices.chunks(3) {
+            let [a, b, c] = [0, 1, 2].map(|k| l.positions[t[k] as usize]);
+            let (u, v) = ([b[0] - a[0], b[1] - a[1], b[2] - a[2]], [c[0] - a[0], c[1] - a[1], c[2] - a[2]]);
+            let f = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+            for &k in t {
+                let n = l.normals[k as usize];
+                assert!(n[0] * f[0] + n[1] * f[1] + n[2] * f[2] > 0.0, "{what}: a corner's normal {n:?} against its triangle");
+            }
+        }
+    }
+}
+
+/// A form refused by a rule between its lengths says the nearest value of the number that passes.
+#[test]
+fn a_refusal_between_lengths_says_the_nearest_that_passes() {
+    let er = refused(&recipe(r#"{"op": "form", "form": "tumbler", "args": {"wall": 0.05}}"#));
+    assert!(er.message.contains("wall_fills_the_vessel") && er.message.contains("The nearest that passes, each moved alone: wall "), "{er}");
+}

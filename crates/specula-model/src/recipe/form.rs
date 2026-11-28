@@ -133,6 +133,19 @@ fn refused(path: &str, er: formae::Error) -> RecipeError {
     }
 }
 
+/// A form's refusal, and for a refusal by a rule between its numbers the nearest value of each
+/// number the rule read that passes, moved alone ([`formae::Spec::nearest_passing`]): so that a
+/// set is mended in one step.
+fn refused_near(spec: &formae::Spec, path: &str, er: formae::Error) -> RecipeError {
+    let near = spec.nearest_passing(&er);
+    let mut r = refused(path, er);
+    if !near.is_empty() {
+        let list: Vec<String> = near.iter().map(|(k, v)| format!("{k} {v}")).collect();
+        r.message = format!("{}. The nearest that passes, each moved alone: {}", r.message, list.join(", "));
+    }
+    r
+}
+
 /// The word looked up as `want` (a plane figure or a solid), with words that say why not where
 /// it is another kind.
 fn look_up(path: &str, word: &str, want: FKind, shape: bool) -> Result<Found, RecipeError> {
@@ -588,7 +601,7 @@ impl Ctx<'_> {
         let solid = raise_node.map(|r| self.raised(&spec, r)).transpose()?;
         let (points, genus) = match &solid {
             Some(s) => (s.count(detail).map_err(|er| refused(&n.path, er))?.points, s.genus()),
-            None => (spec.count(detail).map_err(|er| refused(&n.path, er))?.points, spec.genus().unwrap_or(0)),
+            None => (spec.count(detail).map_err(|er| refused_near(&spec, &n.path, er))?.points, spec.genus().unwrap_or(0)),
         };
         // (A closed mesh of V points and genus g whose faces are cut into triangles has
         // 2V − 4 + 4g of them, whatever its faces' sizes.)
@@ -605,7 +618,7 @@ impl Ctx<'_> {
                 let room = u32::try_from(left / one.max(1)).unwrap_or(u32::MAX);
                 s.with_search(room.min(s.search_builds())).build(detail).map_err(|er| refused(&n.path, er))?
             }
-            None => match spec.build(detail).map_err(|er| refused(&n.path, er))? {
+            None => match spec.build(detail).map_err(|er| refused_near(&spec, &n.path, er))? {
                 Built::Mesh(m) => m,
                 _ => return Err(e(&n.path, ErrorCode::Geometry, format!("'{word}' does not build to a solid"))),
             },
