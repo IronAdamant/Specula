@@ -84,6 +84,18 @@ fn the_ceilings_hold_for_the_whole_answer() {
         assert!(page.to_string().len() + room <= MAX_ROWS_BYTES, "{limit}: {}", page.to_string().len());
         assert!(page.get("next_cursor").is_some());
     }
+    // (Over names of forty lengths, so that some page fills its budget to within the room the
+    // change line needs: a budget that forgot that room is caught whatever a row's size, and
+    // whatever a cursor's length.)
+    let about: Arc<str> = Arc::from(r#"{"about": "a line of words that goes on for a while and then some more, to fill a row up", "parts": []}"#);
+    for n in 30..70 {
+        let named: Vec<String> = (0..120).map(|i| format!("assets/recipes/{}{i:03}.json", "r".repeat(n))).collect();
+        let s = Store { open: true, files: Files::of(named.iter().map(|p| (p.as_str(), FileKind::Recipe, Arc::clone(&about)))), ..Store::default() };
+        for limit in [20, 50] {
+            let page = answer(&s, &Query { kind: Some("recipes".into()), limit: Some(limit), ..Query::default() }).unwrap();
+            assert!(page.to_string().len() + room <= MAX_ROWS_BYTES, "names of {n}, {limit} a page: {}", page.to_string().len());
+        }
+    }
 }
 
 /// A row of a recipe: its own line as the project's words, what it is built of, its build,
