@@ -1103,7 +1103,9 @@ fn the_fold_check_finds_a_fold_at_every_scale() {
 /// is turned in.
 #[test]
 fn the_fold_check_passes_the_long_solids() {
-    let cases: [(&str, &[(&str, f64)], u32); 19] = [
+    // (A form's name, the numbers given, the detail.)
+    type Case = (&'static str, &'static [(&'static str, f64)], u32);
+    let cases: [Case; 19] = [
         ("cooling_tower", &[("radius", 1e4)], 16),
         ("cylinder_sector", &[("radius", 1e-4), ("height", 1e4)], 9),
         ("torus", &[("radius", 1e4), ("tube", 1e-4)], 16),
