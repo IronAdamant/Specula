@@ -315,7 +315,7 @@ impl Engine {
 
     /// A project write made and answered on `reply`: at once, or once the file is on disk.
     #[allow(clippy::too_many_arguments, reason = "a commit's own fields, whose it is, and its answer")]
-    fn project_commit_answer(&mut self, path: String, base: (u64, u64), file: Option<(FileKind, Arc<str>)>, replace_unreadable: bool, also: Option<crate::project_tools::Also>, w: Writer, by: &str, reply: std::sync::mpsc::Sender<Committed>) {
+    fn project_commit_answer(&mut self, path: String, base: (u64, u64), file: Option<(FileKind, Arc<str>)>, replace_unreadable: bool, also: Option<crate::project_tools::Also>, w: Writer, by: &str, reply: crate::jobs::Reply<Committed>) {
         match self.project_commit(&path, base, file, replace_unreadable, also, w, by, crate::write_policy::Rule::Project) {
             CommitStep::Now(done) => {
                 let _ = reply.send(done);
@@ -342,6 +342,9 @@ impl Engine {
     /// Starts the step job of an `elements.json` write whose claims check must read
     /// ([`ElementsCommit`]): a small check answers in its call.
     fn start_elements_commit(&mut self, mut job: ElementsCommit, w: Writer) {
+        if !job.enter(self, w) {
+            return;
+        }
         let (reply, rx) = crate::jobs::channel();
         job.rx = Some(rx);
         // Dropped when the caller's protocol session closes; a write replayed after a sync (no
@@ -1302,7 +1305,11 @@ const MAX_CHECK_RESTARTS: u32 = 3;
 pub(crate) struct ElementsCommit {
     check: Option<crate::elementa::ClaimsCheck>,
     write: Option<ElementsWrite>,
-    reply: Option<std::sync::mpsc::Sender<Committed>>,
+    reply: Option<crate::jobs::Reply<Committed>>,
+    /// Its job in the engine's `elements_check` slot (the slot's job id), and the flag it sets
+    /// when it goes, so that the slot lets a gone check's place go.
+    token: u64,
+    gone: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// The step job's own answer channel: what the steps refuse with is read from it on drop.
     rx: Option<std::sync::mpsc::Receiver<ToolOutput>>,
     key: (u64, u64, Option<u64>, u64),
@@ -1312,11 +1319,13 @@ pub(crate) struct ElementsCommit {
 }
 
 impl ElementsCommit {
-    fn new(e: &Engine, check: crate::elementa::ClaimsCheck, write: ElementsWrite, reply: std::sync::mpsc::Sender<Committed>) -> ElementsCommit {
+    fn new(e: &Engine, check: crate::elementa::ClaimsCheck, write: ElementsWrite, reply: crate::jobs::Reply<Committed>) -> ElementsCommit {
         ElementsCommit {
             check: Some(check),
             write: Some(write),
             reply: Some(reply),
+            token: 0,
+            gone: std::sync::Arc::default(),
             rx: None,
             key: e.elementa.claims_key(e.world_generation, &e.swarm.claims),
             epoch: e.world.draw_epoch(),
@@ -1325,11 +1334,48 @@ impl ElementsCommit {
         }
     }
 
-    fn answer(&mut self, c: Committed) -> crate::steps::Step {
+    fn answer(&mut self, e: &mut Engine, c: Committed) -> crate::steps::Step {
+        self.leave(e);
         if let Some(r) = self.reply.take() {
             let _ = r.send(c);
         }
         crate::steps::Step::Done(ToolOutput::text("{}"))
+    }
+
+    /// Takes its place in the engine's slot, one at a time (AGENTS rule 14): another agent's
+    /// check running refuses this write `job_busy`, naming its owner (the slot answers the caller);
+    /// the owner's own newer write replaces its older one (answered `replaced`). `false`: refused.
+    fn enter(&mut self, e: &mut Engine, w: Writer) -> bool {
+        if e.elements_check.get().is_some_and(|j| j.state.load(std::sync::atomic::Ordering::Acquire)) {
+            // (Its step job has gone, and answered its caller.)
+            e.elements_check.take();
+        }
+        let Some(answer) = self.reply.clone() else { return false };
+        let gone = std::sync::Arc::clone(&self.gone);
+        let replaced = || Committed::Refused(WorldError::new("replaced", "a newer elements.json write of yours replaced this one while its claims check read; nothing was written").with("retry", false));
+        match e.elements_check.start(crate::jobs::JobOwner::of(w), answer, || Ok(()), || gone, replaced) {
+            Ok(slot) => {
+                self.token = slot.id;
+                true
+            }
+            Err(_) => {
+                self.reply = None;
+                false
+            }
+        }
+    }
+
+    /// Gives up its place in the engine's slot (answered by this job, never by the slot).
+    fn leave(&self, e: &mut Engine) {
+        if e.elements_check.get().is_some_and(|j| j.id == self.token) {
+            e.elements_check.take();
+        }
+    }
+
+    /// Whether it still holds the slot: a cancel by its owner (or a lead's forced one) or a newer
+    /// write of the owner's took it, and answered the caller.
+    fn holds(&self, e: &Engine) -> bool {
+        e.elements_check.get().is_some_and(|j| j.id == self.token)
     }
 }
 
@@ -1339,6 +1385,11 @@ impl crate::steps::StepJob for ElementsCommit {
     }
 
     fn step(&mut self, e: &mut Engine, _: &crate::jobs::Reply) -> crate::steps::Step {
+        if !self.holds(e) {
+            // Cancelled or replaced: whoever took its place answered the caller.
+            self.reply = None;
+            return crate::steps::Step::Done(ToolOutput::text("{}"));
+        }
         let key = e.elementa.claims_key(e.world_generation, &e.swarm.claims);
         let mut again = key != self.key;
         if !again {
@@ -1367,9 +1418,9 @@ impl crate::steps::StepJob for ElementsCommit {
                 )
                 .with("retry_after_s", 1)
                 .with("retry", true);
-                return self.answer(Committed::Refused(err));
+                return self.answer(e, Committed::Refused(err));
             }
-            let Some(w) = self.write.as_ref() else { return self.answer(Committed::Refused(WorldError::new("internal", "no write waits"))) };
+            let Some(w) = self.write.as_ref() else { return self.answer(e, Committed::Refused(WorldError::new("internal", "no write waits"))) };
             let text = w.file.as_ref().map_or_else(|| Arc::from(""), |(_, t)| Arc::clone(t));
             self.now = Instant::now();
             self.check = crate::elementa::ClaimsCheck::start(&e.elementa, &e.world, e.world_generation, &e.swarm.claims, Writer::new(&w.name, w.session.as_deref()), self.now, &text);
@@ -1381,9 +1432,10 @@ impl crate::steps::StepJob for ElementsCommit {
                 return crate::steps::Step::More;
             }
             if let Err(err) = c.verdict(&e.world, &e.swarm.claims, self.now) {
-                return self.answer(Committed::Refused(err));
+                return self.answer(e, Committed::Refused(err));
             }
         }
+        self.leave(e);
         let (Some(w), Some(reply)) = (self.write.take(), self.reply.take()) else { return crate::steps::Step::Done(ToolOutput::text("{}")) };
         e.project_commit_answer(w.path, w.base, w.file, w.replace_unreadable, w.also, Writer::new(&w.name, w.session.as_deref()), &w.by, reply);
         crate::steps::Step::Done(ToolOutput::text("{}"))
@@ -1392,6 +1444,7 @@ impl crate::steps::StepJob for ElementsCommit {
 
 impl Drop for ElementsCommit {
     fn drop(&mut self) {
+        self.gone.store(true, std::sync::atomic::Ordering::Release);
         let Some(reply) = self.reply.take() else { return };
         // Unanswered: the steps refused it or dropped it, and said why on the job's channel.
         let said = self.rx.as_ref().and_then(|rx| rx.try_recv().ok());
@@ -1784,13 +1837,19 @@ mod elements_commit_tests {
     const FILE_TEXT: &str = r#"{"elements": 1, "tags": {"tree": "wood"}}"#;
 
     /// Mallory's write as a job, stepped by hand: its answer channel.
-    fn job(e: &Engine) -> (ElementsCommit, std::sync::mpsc::Receiver<Committed>) {
-        let mallory = Writer::new("mallory", Some("mallory"));
+    fn job(e: &mut Engine) -> (ElementsCommit, std::sync::mpsc::Receiver<Committed>) {
+        job_of(e, Writer::new("mallory", Some("mallory")))
+    }
+
+    fn job_of(e: &mut Engine, mallory: Writer) -> (ElementsCommit, std::sync::mpsc::Receiver<Committed>) {
         let check = crate::elementa::ClaimsCheck::start(&e.elementa, &e.world, e.world_generation, &e.swarm.claims, mallory, Instant::now(), FILE_TEXT).expect("bob's claim stops mallory");
         let base = e.world.files().get(crate::elementa::FILE).map_or((0, 0), |f| (f.version, f.hash));
         let write = ElementsWrite { path: crate::elementa::FILE.into(), base, file: Some((FileKind::Elements, Arc::from(FILE_TEXT))), replace_unreadable: false, also: None, name: "mallory".into(), session: Some("mallory".into()), by: "mallory".into() };
-        let (tx, rx) = std::sync::mpsc::channel();
-        (ElementsCommit::new(e, check, write, tx), rx)
+        let write = ElementsWrite { name: mallory.name.into(), session: mallory.session.map(str::to_owned), by: mallory.name.into(), ..write };
+        let (tx, rx) = crate::jobs::channel();
+        let mut job = ElementsCommit::new(e, check, write, tx);
+        job.enter(e, mallory);
+        (job, rx)
     }
 
     fn run(e: &mut Engine, job: &mut ElementsCommit) -> usize {
@@ -1817,14 +1876,14 @@ mod elements_commit_tests {
         let Some(mut e) = world() else { return };
         let (reply, _rx) = crate::jobs::channel();
         // Refused, in several steps.
-        let (mut j, rx) = job(&e);
+        let (mut j, rx) = job(&mut e);
         assert!(matches!(j.step(&mut e, &reply), Step::More), "9,001 tagged things are more than a step");
         let steps = run(&mut e, &mut j);
         let c = rx.try_recv().expect("answered");
         assert_eq!(code(&c), Some("claimed"), "{steps} steps");
         assert!(steps >= 3, "{steps} steps");
         // Bob untags his oak between two steps: the write is checked against the world as it is.
-        let (mut j, rx) = job(&e);
+        let (mut j, rx) = job(&mut e);
         assert!(matches!(j.step(&mut e, &reply), Step::More));
         let oak = e.world.find_path("/bobs/oak").unwrap();
         let bob = Writer::new("bob", Some("bob"));
@@ -1834,7 +1893,7 @@ mod elements_commit_tests {
         assert_ne!(code(&c), Some("claimed"), "the oak carries no tree when the write is made");
         assert_eq!(j.restarts, 0, "a change of an entity is decided again, not started again");
         // The claims change between steps: it starts again, and past its restarts is stale.
-        let (mut j, rx) = job(&e);
+        let (mut j, rx) = job(&mut e);
         assert!(matches!(j.step(&mut e, &reply), Step::More));
         for i in 0..=MAX_CHECK_RESTARTS {
             claim(&mut e, &format!("/t{i}"));
@@ -1843,9 +1902,48 @@ mod elements_commit_tests {
         let c = rx.try_recv().expect("answered");
         assert_eq!(code(&c), Some("stale"));
         // Dropped unanswered (the step jobs full, the session closed): answered with why.
-        let (j, rx) = job(&e);
+        let (j, rx) = job(&mut e);
         drop(j);
         assert_eq!(code(&rx.try_recv().expect("answered")), Some("not_checked"));
+    }
+
+    /// AGENTS rule 14: the claims check of an elements.json write is a job with an owner. Another
+    /// agent's write while it runs is refused `job_busy`, naming the owner; only the owner may
+    /// cancel it (`elementa_check {"cancel": true}`): a third agent naming it is refused
+    /// `not_job_owner` and one cancelling its own touches it not; the owner's cancel answers the
+    /// write `cancelled`, and the job ends at its next step having written nothing.
+    #[test]
+    fn the_claims_check_of_an_elements_write_is_a_job_its_owner_alone_cancels() {
+        let Some(mut e) = world() else { return };
+        let (reply, _r) = crate::jobs::channel();
+        let (mut j, rx) = job(&mut e);
+        assert!(matches!(j.step(&mut e, &reply), Step::More));
+        let (_k, rx2) = job_of(&mut e, Writer::new("eve", Some("eve")));
+        match rx2.try_recv() {
+            Ok(Committed::Refused(err)) => assert_eq!((err.code, err.detail("owner").and_then(Json::as_str)), ("job_busy", Some("mallory")), "{}", err.message),
+            _ => panic!("eve's write is refused while mallory's check runs"),
+        }
+        let session = |id: &str| specula_protocol::SessionInfo { id: id.into(), client_name: "c".into(), client_version: "1".into(), protocol_version: "x".into() };
+        let said = |o: &ToolOutput| o.content.iter().find_map(|c| match c {
+            specula_protocol::Content::Text(t) => Some(t.clone()),
+            _ => None,
+        });
+        let cancel = |agent: Option<&str>| crate::elementa_tools::ElementaCall::Cancel { agent: agent.map(str::to_owned), force: false };
+        let out = e.elementa_call(cancel(Some("mallory")), Writer::new("bob", Some("bob")), &session("bob"));
+        assert!(out.is_error && said(&out).is_some_and(|t| t.contains("not_job_owner")), "{:?}", said(&out));
+        let out = e.elementa_call(cancel(None), Writer::new("bob", Some("bob")), &session("bob"));
+        assert!(said(&out).is_some_and(|t| t.contains("\"cancelled_writes\":0")), "{:?}", said(&out));
+        assert!(rx.try_recv().is_err(), "mallory's check runs on");
+        let out = e.elementa_call(cancel(None), Writer::new("mallory", Some("mallory")), &session("mallory"));
+        assert!(said(&out).is_some_and(|t| t.contains("\"cancelled_writes\":1")), "{:?}", said(&out));
+        assert_eq!(code(&rx.try_recv().expect("answered")), Some("cancelled"));
+        assert!(matches!(j.step(&mut e, &reply), Step::Done(_)), "it ends at its next step");
+        assert_eq!(e.world.files().get(crate::elementa::FILE).map(|f| f.text.to_string()), Some(r#"{"elements": 1}"#.to_owned()), "nothing was written");
+        // The slot is free again: eve's next write is checked.
+        let (mut k, rx3) = job_of(&mut e, Writer::new("eve", Some("eve")));
+        assert!(rx3.try_recv().is_err(), "eve's check runs");
+        run(&mut e, &mut k);
+        assert_eq!(code(&rx3.try_recv().expect("answered")), Some("claimed"));
     }
 
     /// Through the commit call: mallory's write is queued and refused, a lead's is never held
@@ -1858,7 +1956,7 @@ mod elements_commit_tests {
         spawn(&mut e, bob, vec![thing("elm", Some("/bobs"), Vec3::new(2.0, 0.4, 0.0), &["tree"], Shape::Cube)]);
         let commit = |e: &mut Engine, w: Writer| {
             let base = e.world.files().get(crate::elementa::FILE).map_or((0, 0), |f| (f.version, f.hash));
-            let (tx, rx) = std::sync::mpsc::channel();
+            let (tx, rx) = crate::jobs::channel();
             let call = ProjectCall::Commit { path: crate::elementa::FILE.into(), base, file: Some((FileKind::Elements, Arc::from(FILE_TEXT))), replace_unreadable: false, also: None, reply: tx };
             e.project_call(call, w, w.name);
             rx
@@ -1885,6 +1983,9 @@ mod elements_commit_tests {
             Committed::Refused(err) => assert_eq!((err.code, err.detail("count").and_then(Json::as_u64)), ("claimed", Some(2)), "{}", err.message),
             _ => panic!("mallory's write is refused"),
         }
+        // A region claim of bob's over his oak too: a lead's write is not checked against it either.
+        let spec = crate::claims::ClaimSpec { scope: crate::claims::Scope::region(Vec3::new(-5.0, -1.0, -5.0), Vec3::new(5.0, 5.0, 5.0)).unwrap(), lease: crate::claims::DEFAULT_LEASE, note: String::new() };
+        e.swarm.claims.take(&e.world, "bob", "bob", spec, Instant::now()).unwrap();
         e.swarm.grants.grant("lea", crate::authority::Authority::Lead).unwrap();
         let s = specula_protocol::SessionInfo { id: "lea001".into(), client_name: "c".into(), client_version: "1".into(), protocol_version: "x".into() };
         e.swarm.hello(&s, "lea".into(), crate::authority::ROLE_LEAD.into(), None, std::slice::from_ref(&s)).unwrap();

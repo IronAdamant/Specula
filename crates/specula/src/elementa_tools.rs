@@ -45,7 +45,8 @@ pub struct CheckSpec {
 pub enum ElementaCall {
     Info { id: Option<u64>, list: Option<(String, u64, usize)> },
     Check(CheckSpec),
-    /// Cancels the caller's own predictions (`agent` and `force`: a lead's of another agent).
+    /// Cancels the caller's own predictions and the claims check of its elements.json write
+    /// (`agent` and `force`: a lead's of another agent).
     Cancel { agent: Option<String>, force: bool },
 }
 
@@ -243,7 +244,7 @@ pub fn definitions() -> Vec<ToolDef> {
                 ("wind", point()),
                 ("ambient", num(-1.0, 1.0, "Ambient heat held (below 0 a winter)")),
                 ("max_ops", int(1, MAX_CHECK_OPS, "A lower ceiling on the ops spent")),
-                ("cancel", b("End your own predictions still running")),
+                ("cancel", b("End your own predictions still running, and the claims check of your elements.json write")),
                 ("agent", s(64, "With cancel and force: another agent's (a lead)")),
                 ("force", b("With cancel and agent: a lead's cancel of another agent's")),
             ]),
@@ -323,7 +324,23 @@ impl crate::Engine {
                         let _ = reply.refuse(&WorldError::new("cancelled", format!("this prediction was cancelled by {}", me.name)).with("by", me.name.as_str()));
                     }
                 }
-                ToolOutput::text(Json::obj([("cancelled", Json::from(ids.len())), ("forced", Json::from(other.is_some()))]).to_string())
+                // The claims check of an elements.json write, when it is theirs (AGENTS rule 14: its
+                // owner cancels it, a lead with force; the slot refuses anyone else).
+                if self.elements_check.get().is_some_and(|j| j.state.load(std::sync::atomic::Ordering::Acquire)) {
+                    self.elements_check.take();
+                }
+                let mut writes = 0;
+                if self.elements_check.get().is_some_and(|j| theirs(&j.owner)) {
+                    match self.elements_check.cancel(&me, authority, force) {
+                        Ok(Some(job)) => {
+                            job.answer(crate::project_tools::Committed::Refused(WorldError::new("cancelled", format!("this elements.json write was cancelled by {} while its claims check read; nothing was written", me.name)).with("by", me.name.as_str())));
+                            writes = 1;
+                        }
+                        Ok(None) => {}
+                        Err(e) => return world_error(&e),
+                    }
+                }
+                ToolOutput::text(Json::obj([("cancelled", Json::from(ids.len())), ("cancelled_writes", Json::from(writes)), ("forced", Json::from(other.is_some()))]).to_string())
             }
             ElementaCall::Check(_) => world_error(&WorldError::new("internal", "elementa_check is answered by its worker")),
         }

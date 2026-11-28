@@ -52,7 +52,7 @@ pub enum ProjectCall {
     /// because the disk holds something that can't be mirrored (its bytes are backed up first).
     /// `also`: an entity change committed with the file in the same journal entry (claims
     /// checked on both, one undo takes both back): terrain_edit's collider.
-    Commit { path: String, base: (u64, u64), file: Option<(FileKind, Arc<str>)>, replace_unreadable: bool, also: Option<Also>, reply: Sender<Committed> },
+    Commit { path: String, base: (u64, u64), file: Option<(FileKind, Arc<str>)>, replace_unreadable: bool, also: Option<Also>, reply: crate::jobs::Reply<Committed> },
     /// Mirrors a module crate's folder as `modules/<name>`.
     Mount { dir: PathBuf, name: String },
     /// Before `logic_build {fix: true}` writes fixes into a module: refused while another agent
@@ -139,6 +139,12 @@ pub enum Committed {
     /// The file isn't at the base any more (someone changed it, or the disk did).
     Changed,
     Refused(WorldError),
+}
+
+impl crate::jobs::Refusal for Committed {
+    fn refusal(e: &WorldError) -> Committed {
+        Committed::Refused(e.clone())
+    }
 }
 
 fn err(code: &'static str, message: impl Into<String>) -> ToolOutput {
@@ -664,7 +670,7 @@ fn edit_tool(tools: &Tools, session: &SessionInfo, args: &Json, tool: &'static s
             }
             return Ok(ToolOutput::text(Json::obj(j).to_string()));
         }
-        let (tx, rx) = mpsc::channel();
+        let (tx, rx) = crate::jobs::channel();
         let file = next.map(|n| (kind, Arc::<str>::from(n)));
         let out = tools.send(session, Command::Project(ProjectCall::Commit { path: path.clone(), base: (current_version, current_hash), file, replace_unreadable, also, reply: tx }));
         if out.is_error {

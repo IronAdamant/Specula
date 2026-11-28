@@ -1153,7 +1153,19 @@ unseen.
   thing (nothing, burn it, char it, take it) under the new file is more than under the running
   one: a tag newly tracked, a material made burnable, its `burnt` from kept to charred or gone or
   from charred to gone, a tag mapped to a more dangerous material; and a thing nobody holds that
-  fire would newly take, with a claimed path's root below it (fire takes what is below). The
+  fire would newly take, with a claimed path's root below it (fire takes what is below). **Region
+  claims are checked as path claims are** (since the sixth builder): a thing inside a region
+  another agent holds is decided by the same rule, and a thing nobody holds that fire would newly
+  take whole is walked below, once the other sources are read, a step's budget at a time (a parent
+  of very many children over several steps), and refused when something below it lies inside such
+  a region (`fire_newly_takes`); a thing decided again between steps is looked for below what is
+  taken by its parents. A lead's or the owner's write is not checked. **The check is a job with an
+  owner** (AGENTS rule 14): one runs at a time (`Kind::ElementsCheck` in the engine's slot);
+  another agent's write while it runs is refused `job_busy`, naming the owner, and the owner's own
+  newer write replaces its older one (answered `replaced`); `elementa_check {"cancel": true}`
+  cancels the caller's own (a lead's with `agent` and `force`), and anyone else naming it is refused
+  `not_job_owner`; the write is answered through a `jobs::Reply` (`cancelled`, and nothing is
+  written). The
   check (`ClaimsCheck`) reads only where such things can be: those whose `element` is wrong now,
   those carrying a tag the two files map differently (the world's tag index), the tracked and
   waiting things of a material made more dangerous, and, while Elementa is still reading the
@@ -1371,11 +1383,23 @@ call), held by `a_walk_tick_a_quiet_tick_and_info_after_a_load_keep_their_budget
 Measured on the release engine from outside (each call's own record in the engine's trace, the
 same world with a tag nothing maps as the control; the development laptop, 2026-11-28, other
 lanes building), 100,000 tagged things, 32,768 tracked: a walk tick 0.37 ms on average (about
-1.5 µs an entity), at most 4.6 ms, at the one tick the node limit is reached (not yet explained:
-the hand-back of the fifth builder says so); 120 ticks with nothing burning 1.0 ms in all (the
+1.5 µs an entity), at most 4.6 ms, at the one tick the node limit is reached. **That tick was
+the crate's buffers doubling** (the sixth builder; a probe timing `add_many` and `step` from
+outside them: 1.9 ms at 8,448 nodes, 3.8 ms at 16,640, every other add 0.1 ms): past 1,024 nodes the
+nodes and every buffer are now made for the node limit at once (at most 32,768: about 10 MB), and a
+test holds that adding to the limit grows nothing again. Again from outside, after it: the tick
+that reaches the limit 0.33 ms of Elementa's (0.62 the call), the worst walk tick 1.7 ms of
+Elementa's and 3.5 ms the call (mean 0.5 and 0.8, other lanes building); 120 ticks with nothing burning 1.0 ms in all (the
 review measured 1,100 ms before this stage's mends, 9 ms a tick); `elementa_info` 3.0 ms after
-the walk and 1.7 to 2.6 ms after a load (the pass over the grid's pending work, said before it
-runs, is most of it); the first tick after a load 0.013 ms of Elementa's (the call's 21 ms are the
+the walk and 1.7 to 2.6 ms after a load, which was its two passes over every node: the phases
+counted, and the grid's pending work counted exactly. Since the sixth builder the crate keeps its
+nodes by phase as they change, and the answer says the grid's pending work as a bound
+(`pending_grid_ops_at_most`, labelled so: the most cells a changed node covers times the changed,
+with the grid's own entries), never under the exact figure (a test holds the two through a run
+and its loads): from outside, `elementa_info` 0.39 ms mid-walk, 0.48 after it, 0.3 to 0.87 after
+a load, 0.37 in a fire of 512 burning and 32,768 alight; **not in budget, and not mended:** in that fire (every tracked thing at heat 1, so 32,256
+waiting for the burning limit) each spread step took 11 to 21 ms of Elementa's once the walk was
+over, and 150 ms at one walk tick (tick 299), the lead's to decide; the first tick after a load 0.013 ms of Elementa's (the call's 21 ms are the
 engine's own, as in the control). In the test build, this test alone: a walk tick at most 3.6 ms
 at 1,024 a tick (32.8 before), a tick with nothing burning 0.003 ms (5.5 before), `elementa_info`
 after a load 1.4 ms, a claims slice of 2,048 things 0.8 ms (the claims check of p6 below: no

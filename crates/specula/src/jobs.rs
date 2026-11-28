@@ -51,10 +51,21 @@ impl<T> Reply<T> {
     }
 }
 
-impl Reply {
-    /// Sends a refusal as the error answer.
+/// An answer a job can be refused with (a tool's answer, or a project commit's).
+pub trait Refusal {
+    fn refusal(e: &WorldError) -> Self;
+}
+
+impl Refusal for ToolOutput {
+    fn refusal(e: &WorldError) -> ToolOutput {
+        ToolOutput::error(e.to_json().to_string())
+    }
+}
+
+impl<T: Refusal> Reply<T> {
+    /// Sends a refusal as the answer.
     pub fn refuse(&self, e: &WorldError) -> bool {
-        self.send(ToolOutput::error(e.to_json().to_string()))
+        self.send(T::refusal(e))
     }
 }
 
@@ -68,6 +79,8 @@ pub enum Kind {
     VfxPreview,
     Playtest,
     SaveGame,
+    /// The claims check of an `elements.json` write (one at a time).
+    ElementsCheck,
 }
 
 impl Kind {
@@ -80,6 +93,7 @@ impl Kind {
             Kind::VfxPreview => "vfx_preview",
             Kind::Playtest => "playtest",
             Kind::SaveGame => "save_game",
+            Kind::ElementsCheck => "elements_claims_check",
         }
     }
 }
@@ -106,28 +120,28 @@ impl JobOwner {
     }
 }
 
-/// A job in progress: its owner, its answer, its own state.
-pub struct Job<S> {
+/// A job in progress: its owner, its answer (a tool's, unless said), its own state.
+pub struct Job<S, T = ToolOutput> {
     pub id: u64,
     pub kind: Kind,
     pub owner: JobOwner,
     pub started: Instant,
-    reply: Reply,
+    reply: Reply<T>,
     pub state: S,
 }
 
-impl<S> Job<S> {
-    pub fn new(id: u64, kind: Kind, owner: JobOwner, reply: Reply, state: S) -> Job<S> {
+impl<S, T> Job<S, T> {
+    pub fn new(id: u64, kind: Kind, owner: JobOwner, reply: Reply<T>, state: S) -> Job<S, T> {
         Job { id, kind, owner, started: Instant::now(), reply, state }
     }
 
     /// Answers the caller and ends the job.
-    pub fn answer(self, out: ToolOutput) -> S {
+    pub fn answer(self, out: T) -> S {
         let _ = self.reply.send(out);
         self.state
     }
 
-    pub fn reply(&self) -> &Reply {
+    pub fn reply(&self) -> &Reply<T> {
         &self.reply
     }
 
@@ -137,14 +151,14 @@ impl<S> Job<S> {
 }
 
 /// A job that runs one at a time.
-pub struct Slot<S> {
+pub struct Slot<S, T = ToolOutput> {
     kind: Kind,
-    job: Option<Job<S>>,
+    job: Option<Job<S, T>>,
     next_id: u64,
 }
 
-impl<S> Slot<S> {
-    pub fn new(kind: Kind) -> Slot<S> {
+impl<S, T: Refusal> Slot<S, T> {
+    pub fn new(kind: Kind) -> Slot<S, T> {
         Slot { kind, job: None, next_id: 0 }
     }
 
@@ -154,11 +168,11 @@ impl<S> Slot<S> {
     pub fn start(
         &mut self,
         owner: JobOwner,
-        reply: Reply,
+        reply: Reply<T>,
         check: impl FnOnce() -> Result<(), WorldError>,
         state: impl FnOnce() -> S,
-        replaced: impl FnOnce() -> ToolOutput,
-    ) -> Result<&mut Job<S>, WorldError> {
+        replaced: impl FnOnce() -> T,
+    ) -> Result<&mut Job<S, T>, WorldError> {
         if let Err(e) = check() {
             reply.refuse(&e);
             return Err(e);
@@ -196,7 +210,7 @@ impl<S> Slot<S> {
 
     /// Cancels the job: its owner may; a lead or the owner may with `force` (the caller logs
     /// that on the board). Returns the job, to be answered by the caller.
-    pub fn cancel(&mut self, by: &JobOwner, authority: Authority, force: bool) -> Result<Option<Job<S>>, WorldError> {
+    pub fn cancel(&mut self, by: &JobOwner, authority: Authority, force: bool) -> Result<Option<Job<S, T>>, WorldError> {
         let Some(j) = &self.job else { return Ok(None) };
         if !j.owner.is(by) && !(force && authority >= Authority::Lead) {
             let mut e = refusal(
@@ -213,16 +227,16 @@ impl<S> Slot<S> {
         Ok(self.job.take())
     }
 
-    pub fn get(&self) -> Option<&Job<S>> {
+    pub fn get(&self) -> Option<&Job<S, T>> {
         self.job.as_ref()
     }
 
-    pub fn get_mut(&mut self) -> Option<&mut Job<S>> {
+    pub fn get_mut(&mut self) -> Option<&mut Job<S, T>> {
         self.job.as_mut()
     }
 
     /// Ends the job (the engine finished it; the caller answers it).
-    pub fn take(&mut self) -> Option<Job<S>> {
+    pub fn take(&mut self) -> Option<Job<S, T>> {
         self.job.take()
     }
 

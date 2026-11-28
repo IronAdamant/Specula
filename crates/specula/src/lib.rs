@@ -1289,6 +1289,10 @@ struct Engine {
     terrain: terrain::Terrains,
     /// A stream_fly flight of the window camera in progress.
     fly: jobs::Slot<stream_tools::Fly>,
+    /// The claims check of an `elements.json` write by an agent below a lead: one at a time, its
+    /// owner named when busy, cancelled by its owner (`elementa_check {"cancel": true}`); the state
+    /// says when its step job has gone.
+    elements_check: jobs::Slot<std::sync::Arc<std::sync::atomic::AtomicBool>, crate::project_tools::Committed>,
     /// Who last paused, resumed, stepped or scaled the clock, and how (time_control is open to
     /// every agent on purpose; its answer says who moved it last: provenance, not a lock).
     clock_set_by: Option<(String, &'static str)>,
@@ -1556,6 +1560,7 @@ impl Engine {
             stream: streaming::Streamer::default(),
             terrain: terrain::Terrains::default(),
             fly: jobs::Slot::new(jobs::Kind::StreamFly),
+            elements_check: jobs::Slot::new(jobs::Kind::ElementsCheck),
             clock_set_by: None,
             game_module_events: Vec::new(),
             game_clock_told: None,

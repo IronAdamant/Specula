@@ -276,12 +276,12 @@ fn info_says_the_state_now_between_ticks() {
         let sim = h.sim().unwrap();
         let burning = sim.nodes().iter().filter(|n| n.phase == Phase::Burning).count();
         let burnt = sim.nodes().iter().filter(|n| n.phase == Phase::Burnt).count();
-        (format!("{:016x}", h.hash().unwrap()), burning as u64, burnt as u64, sim.pending_grid_ops())
+        (format!("{:016x}", h.hash().unwrap()), burning as u64, burnt as u64, sim.pending_grid_ops_bound())
     };
     let said = |h: &Host, w: &World| {
         let i = h.info_json(w, None);
         let n = |k: &str| i.get(k).and_then(Json::as_u64).unwrap_or(u64::MAX);
-        (i.get("hash").and_then(Json::as_str).unwrap_or("").to_owned(), n("burning"), n("burnt"), n("pending_grid_ops"))
+        (i.get("hash").and_then(Json::as_str).unwrap_or("").to_owned(), n("burning"), n("burnt"), n("pending_grid_ops_at_most"))
     };
     let mut w = World::default();
     crates(&mut w, 6);
@@ -949,10 +949,24 @@ fn a_walk_tick_a_quiet_tick_and_info_after_a_load_keep_their_budgets_at_100000_t
     }
     let mut h = Host::default();
     let (mut t, mut walk_most, mut walk_ticks) = (0u64, Duration::ZERO, 0);
+    let (mut limit_tick, mut info_mid, mut walk_at) = (None, Duration::ZERO, 0);
     loop {
         let s = Instant::now();
         step(&mut h, &w, t);
-        walk_most = walk_most.max(s.elapsed());
+        let took = s.elapsed();
+        if took > walk_most {
+            (walk_most, walk_at) = (took, walk_ticks);
+        }
+        if limit_tick.is_none() && h.sim().is_some_and(|x| x.nodes().len() == 32_768) {
+            // The tick at which the node limit is reached (the one tick over budget before the
+            // crate made its buffers for the limit at once).
+            limit_tick = Some((walk_ticks, took));
+        }
+        if walk_ticks == 200 {
+            let s = Instant::now();
+            let _ = h.info_json(&w, None);
+            info_mid = s.elapsed();
+        }
         t += 1;
         walk_ticks += 1;
         if h.walking(&w, 0).is_none() {
@@ -976,6 +990,16 @@ fn a_walk_tick_a_quiet_tick_and_info_after_a_load_keep_their_budgets_at_100000_t
     let info = h2.info_json(&w, None);
     let info_ms = s.elapsed();
     assert_eq!(info.get("hash").and_then(Json::as_str).map(str::to_owned), h.hash().map(|x| format!("{x:016x}")), "info after a load says the state's hash");
+    // A large fire: everything within the largest act's reach set alight, a few spread steps on.
+    h.queue(vec![fire_spread_act(Vec3::new(240.0, 0.4, 75.0), specula_elementa::sim::MAX_ACT_RADIUS, 1.0).unwrap()]);
+    for _ in 0..30 {
+        step(&mut h, &w, t);
+        t += 1;
+    }
+    assert!(h.sim().unwrap().burning() > 400, "a large fire burns: {}", h.sim().unwrap().burning());
+    let s = Instant::now();
+    let _ = h.info_json(&w, None);
+    let info_fire = s.elapsed();
     // The claims check of a file that remaps the 100,000 things' tag, one step's slice at a time
     // (M6): the most a slice holds the engine thread.
     let mut claims = crate::claims::Claims::default();
@@ -997,16 +1021,25 @@ fn a_walk_tick_a_quiet_tick_and_info_after_a_load_keep_their_budgets_at_100000_t
     assert!(slices >= N / CLAIM_READS_PER_STEP, "{slices} slices");
     assert!(check.verdict(&w, &claims, now).is_ok(), "grass takes what wood took: nothing newly");
     let ms = |d: Duration| d.as_secs_f64() * 1000.0;
+    let (at_limit, limit_ms) = limit_tick.expect("the walk reaches the node limit");
     let said = format!(
-        "walk tick at most {:.3} ms over {walk_ticks}, quiet tick at most {:.3} ms, info after a load {:.3} ms, a claims slice at most {:.3} ms over {slices}",
+        "walk tick at most {:.3} ms (tick {walk_at}) over {walk_ticks} (the tick reaching the node limit, {at_limit}: {:.3} ms), quiet tick at most {:.3} ms, info mid-walk {:.3} ms, after a load {:.3} ms, in a large fire {:.3} ms, a claims slice at most {:.3} ms over {slices}",
         ms(walk_most),
+        ms(limit_ms),
         ms(quiet_most),
+        ms(info_mid),
         ms(info_ms),
+        ms(info_fire),
         ms(slice_most)
     );
     assert!(walk_most < specula_core::speed_budget(Duration::from_millis(WALK_TICK_BUDGET_MS)), "{said}");
     assert!(quiet_most < specula_core::speed_budget(Duration::from_millis(QUIET_TICK_BUDGET_MS)), "{said}");
+    assert!(limit_ms < specula_core::speed_budget(Duration::from_millis(WALK_TICK_BUDGET_MS)), "{said}");
     assert!(info_ms < specula_core::speed_budget(Duration::from_millis(INFO_BUDGET_MS)), "{said}");
+    assert!(info_mid < specula_core::speed_budget(Duration::from_millis(INFO_BUDGET_MS)), "{said}");
+    assert!(info_fire < specula_core::speed_budget(Duration::from_millis(INFO_BUDGET_MS)), "{said}");
+    // (To read the figures of a passing run without a print: SPECULA_ELEMENTA_SAY=1 fails it with them.)
+    assert!(std::env::var_os("SPECULA_ELEMENTA_SAY").is_none(), "{said}");
     assert!(slice_most < specula_core::speed_budget(Duration::from_millis(CLAIM_STEP_BUDGET_MS)), "{said}");
 }
 
@@ -1140,6 +1173,53 @@ fn a_write_that_turns_fire_on_another_agents_claimed_things_is_refused_by_one_ru
     assert_eq!(code(&claims, mallory, moss), None, "a new tag nothing claimed carries");
     assert_eq!(code(&claims, bob, gone), None, "the holder may");
     assert_eq!(code(&claims, bob, hedge_gone), None, "the holder may");
+}
+
+/// Region claims are checked like path claims, by the one rule: a thing the new file lets fire
+/// newly take or alter inside a region another agent holds is refused `claimed`, and so is an
+/// unclaimed thing fire would newly take whole when something below it lies in such a region
+/// (fire takes it with everything below), read over several steps of a small budget. A write that
+/// reaches nothing in the region, and the holder's, are accepted.
+#[test]
+fn a_write_that_turns_fire_on_what_lies_in_another_agents_region_is_refused() {
+    let mut w = World::default();
+    let tags = |hedge: &str, bush: &str, burnt: &str| format!(r#"{{"elements": 1, "tags": {{"tree": "wood", "hedge": "{hedge}", "bush": "{bush}"}}, "materials": {{"wood": {{"burnt": "{burnt}"}}}}}}"#);
+    elements_file(&mut w, &tags("wood", "wood", "kept"));
+    cube(&mut w, "oak", Vec3::new(1.0, 0.4, 0.0), 0.8, &["tree"], None);
+    cube(&mut w, "hedge", Vec3::new(-30.0, 0.4, 0.0), 0.8, &["hedge"], None);
+    // Below the hedge, two levels down, a nest inside bob's region.
+    child(&mut w, "twig", "/hedge", Vec3::new(1.0, 0.0, 0.0), &[]);
+    // (Local to parents scaled 0.8: the nest stands at about (0, 1.4, 0.6) in the world.)
+    let nest = child(&mut w, "nest", "/hedge/twig", Vec3::new(45.6, 1.6, 1.0), &[]);
+    let at = w.get(nest).unwrap().world_position();
+    assert!(at.x.abs() < 1.0 && at.z.abs() < 1.0, "the nest is in bob's region: {at:?}");
+    cube(&mut w, "bush", Vec3::new(30.0, 0.4, 0.0), 0.8, &["bush"], None);
+    let mut h = Host::default();
+    for t in 0..4 {
+        step(&mut h, &w, t);
+    }
+    assert_eq!(h.sim().unwrap().nodes().len(), 3, "oak, hedge and bush are tracked");
+    let now = std::time::Instant::now();
+    let mut claims = crate::claims::Claims::default();
+    let spec = crate::claims::ClaimSpec { scope: crate::claims::Scope::region(Vec3::new(-5.0, -1.0, -5.0), Vec3::new(5.0, 5.0, 5.0)).unwrap(), lease: crate::claims::DEFAULT_LEASE, note: String::new() };
+    claims.take(&w, "bob", "bob", spec, now).unwrap();
+    let (mallory, bob) = (crate::journal::Writer::new("mallory", Some("mallory")), crate::journal::Writer::new("bob", Some("bob")));
+    // Read in steps of 1 thing, so that the walk below the hedge spans steps.
+    let verdict = |who, text: &str| {
+        let mut c = ClaimsCheck::start(&h, &w, 0, &claims, who, now, text)?;
+        let mut steps = 0;
+        while !c.read(&h, &w, 1) {
+            steps += 1;
+            assert!(steps < 1_000);
+        }
+        c.verdict(&w, &claims, now).err().map(|e| (e.code, e.detail("entity_path").and_then(Json::as_str).map(str::to_owned)))
+    };
+    let refused = |path: &str| Some(("claimed", Some(path.to_owned())));
+    assert_eq!(verdict(mallory, &tags("wood", "wood", "gone")), refused("/oak"), "fire would newly take the oak in bob's region");
+    assert_eq!(verdict(mallory, &tags("grass", "wood", "kept")), refused("/hedge/twig/nest"), "fire taking the hedge would take the nest in bob's region");
+    assert_eq!(verdict(mallory, &tags("wood", "grass", "kept")), None, "the bush is outside the region and has nothing below it");
+    assert_eq!(verdict(bob, &tags("grass", "wood", "gone")), None, "the holder may");
+    assert_eq!(h.check_file_claims(&w, &claims, mallory, now, &tags("grass", "wood", "kept")).err().map(|e| e.code), Some("claimed"), "the check made at once says the same");
 }
 
 /// M6 of stage 6's second review: the claims check reads in steps, and what changed between two

@@ -1048,11 +1048,6 @@ pub struct Host {
     /// the nodes into other cells costs (counted), so that `elementa_info` reads them for free.
     crowded: (u32, u32),
     moving_1pc: u64,
-    /// Nodes by phase (intact, burning, burnt, frozen) as of a load, and whether they may have
-    /// changed since (a step with events, a feed, fire's removals): then `elementa_info` counts
-    /// them at its call (one pass over at most 32,768 nodes), and no tick ever does.
-    phases: [usize; 4],
-    phases_stale: bool,
     /// Counters for `elementa_info` (not hashed: they say what was done, never decide it).
     acts_applied: u64,
     acts_failed: u64,
@@ -1542,7 +1537,7 @@ impl Host {
         if self.sim.is_none() && (self.file.is_some() || !self.fire.pending.is_empty()) {
             self.ensure_sim(hz);
         }
-        let fed = self.sync(world, generation, hz);
+        self.sync(world, generation, hz);
         let Some(sim) = self.sim.as_mut() else {
             // Nothing runs: acts reach nothing.
             self.acts_dropped += self.fire.pending.len() as u64;
@@ -1577,11 +1572,6 @@ impl Host {
             self.crowded = sim.crowded_cells();
             let n = sim.nodes().len() as u64;
             self.moving_1pc = sim.moving_grid_ops(n.div_ceil(100) * u64::from(sim.ticks_per_step()));
-        }
-        // Phases change only by a step's events, a feed, or fire's own removals: then they are
-        // counted at `elementa_info`'s call, never here (a walk feeds every tick).
-        if fed || (r.spread && r.events > 0) || sim.nodes().len() != self.phases.iter().sum::<usize>() {
-            self.phases_stale = true;
         }
         let limits = sim.config().limits;
         self.last = Some((tick, r));
@@ -2015,10 +2005,6 @@ impl Host {
             }
         }
         self.problem_ids = r.problem_ids;
-        if let Some(sim) = &r.sim {
-            self.phases = phases(sim);
-            self.phases_stale = false;
-        }
         self.sim = r.sim;
         self.fire = r.fire;
         match r.dirty {
@@ -2075,7 +2061,8 @@ impl Host {
             ]),
         ));
         if let Some(sim) = &self.sim {
-            let count = if self.phases_stale { phases(sim) } else { self.phases };
+            // (Kept by the crate as phases change: no pass over the nodes.)
+            let count = sim.phase_counts();
             out.push(("tick", Json::from(sim.tick())));
             out.push(("nodes", Json::from(sim.nodes().len())));
             out.push(("burning", Json::from(count[1])));
@@ -2087,8 +2074,10 @@ impl Host {
             out.push(("crowded_cells", Json::from(self.crowded.0)));
             out.push(("most_in_a_cell", Json::from(self.crowded.1)));
             out.push(("moving_grid_ops_1_percent", Json::from(self.moving_1pc)));
-            // (Counted at the call, never a tick: a sort of at most the 1,024 changes kept.)
-            out.push(("pending_grid_ops", Json::from(sim.pending_grid_ops())));
+            // A bound, counted without a pass (the exact count walks every node): the grid's own
+            // entries and the most cells a changed node covers.
+            out.push(("pending_grid_ops_at_most", Json::from(sim.pending_grid_ops_bound())));
+            out.push(("pending_grid_ops_note", Json::from("a bound, not a count: what bringing the grid up to date at the next spread step costs at most (the exact figure needs a pass over every node)")));
             // The hash recorded after the last tick's step and destruction is the state now,
             // unless an act was asked for since (a load or a restart forgets both).
             let hash = match (self.hashes.back(), &self.last) {
@@ -2254,6 +2243,12 @@ pub fn fire_newly_reaches(old: &Config, new: &Config, e: &Entity) -> bool {
     after >= 0 && after > effect_on(old, e)
 }
 
+/// Whether going from `old` to `new` lets fire newly take `e` whole, with everything below it (its
+/// fate rises to gone): the case of [`fire_newly_reaches`] that alters what lies below `e` too.
+pub fn fire_newly_takes(old: &Config, new: &Config, e: &Entity) -> bool {
+    fire_newly_reaches(old, new, e) && effect_on(new, e) == 3
+}
+
 /// Things a claims check reads in one step of its step job (each a lookup and a walk up its
 /// parents; one under another's claim also what it is under both files).
 pub const CLAIM_READS_PER_STEP: usize = 2_048;
@@ -2299,6 +2294,15 @@ pub struct ClaimsCheck {
     regions: Vec<(u64, crate::claims::Scope)>,
     /// Things refused so far → the claim that holds each (the lowest id is named).
     refused: BTreeMap<u64, u64>,
+    /// While a region claim stops the writer: the things the new file lets fire newly take whole
+    /// (with everything below them), each walked below once the sources are read
+    /// (`below_todo`, `below`), and the things found below one of them inside a region claim →
+    /// (the thing taken, the claim). Fire taking a thing alters what lies below it.
+    taken: BTreeSet<u64>,
+    below_todo: Vec<u64>,
+    below: Vec<(u64, u64, usize)>,
+    below_started: bool,
+    under: BTreeMap<u64, (u64, u64)>,
     pub reads: usize,
     pub ceiling: bool,
 }
@@ -2363,7 +2367,25 @@ impl ClaimsCheck {
                 depth += 1;
             }
         }
-        Some(ClaimsCheck { old, new, sources, at: 0, after: None, everywhere, roots, above, regions, refused: BTreeMap::new(), reads: 0, ceiling: false })
+        Some(ClaimsCheck {
+            old,
+            new,
+            sources,
+            at: 0,
+            after: None,
+            everywhere,
+            roots,
+            above,
+            regions,
+            refused: BTreeMap::new(),
+            taken: BTreeSet::new(),
+            below_todo: Vec::new(),
+            below: Vec::new(),
+            below_started: false,
+            under: BTreeMap::new(),
+            reads: 0,
+            ceiling: false,
+        })
     }
 
     /// Whether a changed entity is one this check rests on (a path claim's root): then it starts
@@ -2386,6 +2408,11 @@ impl ClaimsCheck {
             at = world.get(id).and_then(|x| x.parent);
             depth += 1;
         }
+        self.region_of(e)
+    }
+
+    /// The region claim holding `e`'s position, if any.
+    fn region_of(&self, e: &Entity) -> Option<u64> {
         if self.regions.is_empty() {
             return None;
         }
@@ -2403,7 +2430,7 @@ impl ClaimsCheck {
             Some(e) => match self.blocked(world, e) {
                 Some(c) => fire_newly_reaches(&self.old, &self.new, e).then_some(c),
                 None => match self.above.get(&id) {
-                    Some(c) => (effect_on(&self.new, e) == 3 && effect_on(&self.old, e) < 3).then_some(*c),
+                    Some(c) => fire_newly_takes(&self.old, &self.new, e).then_some(*c),
                     None => None,
                 },
             },
@@ -2412,6 +2439,35 @@ impl ClaimsCheck {
             Some(c) => self.refused.insert(id, c),
             None => self.refused.remove(&id),
         };
+        if self.regions.is_empty() {
+            return;
+        }
+        // What fire newly takes whole is walked below for region claims (once the sources are
+        // read; at once when it is newly taken after that); a thing decided again is looked for
+        // below what is taken by its parents.
+        let e = world.get(id).filter(|e| !e.transient);
+        let takes = e.is_some_and(|e| fire_newly_takes(&self.old, &self.new, e));
+        if takes {
+            if self.taken.insert(id) && self.below_started {
+                self.below_todo.push(id);
+            }
+        } else {
+            self.taken.remove(&id);
+        }
+        self.under.remove(&id);
+        if let Some(e) = e {
+            if let Some(c) = self.region_of(e) {
+                let (mut at, mut depth) = (e.parent, 0);
+                while let Some(p) = at.filter(|_| depth <= crate::world::MAX_DEPTH) {
+                    if self.taken.contains(&p) {
+                        self.under.insert(id, (p, c));
+                        break;
+                    }
+                    at = world.get(p).and_then(|x| x.parent);
+                    depth += 1;
+                }
+            }
+        }
     }
 
     /// Reads up to `budget` more things from the sources; `true` when every source is read, or
@@ -2474,13 +2530,69 @@ impl ClaimsCheck {
                 self.decide(world, id);
             }
         }
-        true
+        self.read_below(world, left)
+    }
+
+    /// After the sources: what lies below each thing the new file lets fire newly take whole, read
+    /// in id order, up to `left` entities (each counted), looking for things in a region claim.
+    fn read_below(&mut self, world: &World, mut left: usize) -> bool {
+        if self.regions.is_empty() {
+            return true;
+        }
+        if !self.below_started {
+            self.below_started = true;
+            self.below_todo = self.taken.iter().rev().copied().collect();
+        }
+        loop {
+            if self.reads >= MAX_CLAIM_READS {
+                self.ceiling = true;
+                return true;
+            }
+            if left == 0 {
+                return false;
+            }
+            let Some(&(t, id, next)) = self.below.last() else {
+                match self.below_todo.pop() {
+                    Some(t) if self.taken.contains(&t) => self.below.push((t, t, 0)),
+                    Some(_) => {}
+                    None => return true,
+                }
+                continue;
+            };
+            // The next of its children, at most what is left of the step (a parent of very many
+            // children is read over several steps).
+            let part: Vec<u64> = world.children_of(Some(id)).skip(next).take(left).collect();
+            if part.is_empty() {
+                self.below.pop();
+                continue;
+            }
+            if let Some(top) = self.below.last_mut() {
+                top.2 += part.len();
+            }
+            for c in part {
+                self.reads += 1;
+                left = left.saturating_sub(1);
+                let Some(e) = world.get(c).filter(|e| !e.transient) else { continue };
+                if let Some(claim) = self.region_of(e) {
+                    self.under.insert(c, (t, claim));
+                }
+                self.below.push((t, c, 0));
+            }
+        }
     }
 
     /// The answer, once read: refused (`claimed`, naming the lowest refused thing's claim, with
     /// `count`), or past the ceiling (`check_ceiling`, how far it read), else `Ok`.
     pub fn verdict(&self, world: &World, claims: &crate::claims::Claims, now: std::time::Instant) -> Result<(), WorldError> {
-        if let Some((&id, &cid)) = self.refused.iter().next() {
+        // Things refused, and things in a region claim below one fire would newly take whole.
+        let under = || self.under.iter().filter(|(_, (t, _))| self.taken.contains(t)).map(|(&id, &(_, c))| (id, c));
+        let first = self.refused.iter().next().map(|(&id, &c)| (id, c));
+        let pick = match (first, under().next()) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        let count = self.refused.len() + under().filter(|(id, _)| !self.refused.contains_key(id)).count();
+        if let Some((id, cid)) = pick {
             let path = world.path_of(id);
             let e = match claims.get(cid) {
                 Some(c) => crate::claims::Claims::refusal(
@@ -2493,7 +2605,7 @@ impl ClaimsCheck {
                 ),
                 None => WorldError::new("claimed", format!("this elements.json would let fire newly take or alter {path}, under claim {cid}")).with("claim", cid),
             };
-            return Err(e.with("entity_path", path.as_str()).with("file", FILE).with("count", self.refused.len() as u64));
+            return Err(e.with("entity_path", path.as_str()).with("file", FILE).with("count", count as u64));
         }
         if self.ceiling {
             return Err(WorldError::new(
@@ -2505,25 +2617,6 @@ impl ClaimsCheck {
             .with("file", FILE));
         }
         Ok(())
-    }
-}
-
-/// Nodes by phase (intact, burning, burnt, frozen): what `elementa_info` says, counted when
-/// they can have changed, never at each call.
-fn phases(sim: &Elementa) -> [usize; 4] {
-    let mut by = [0usize; 4];
-    for n in sim.nodes() {
-        by[phase_index(n.phase)] += 1;
-    }
-    by
-}
-
-fn phase_index(p: Phase) -> usize {
-    match p {
-        Phase::Intact => 0,
-        Phase::Burning => 1,
-        Phase::Burnt => 2,
-        Phase::Frozen => 3,
     }
 }
 
