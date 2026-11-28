@@ -11,6 +11,8 @@ use specula_scintilla::check::Limits;
 use specula_scintilla::eval::{self, EmitterPlan, EvalStats, Instance, Placement};
 use specula_scintilla::{library, Params};
 
+mod old_explosion;
+
 fn found(e: &'static Entry) -> Found {
     Found { entry: e, alias: None }
 }
@@ -791,25 +793,65 @@ fn every_entry_passes_the_measured_check_at_its_defaults() {
     assert!(failing.is_empty(), "{failing:#?}");
 }
 
-/// Every corner of every entry's arguments through the measured check; it fails naming every
-/// corner refused (photosensitive, or unverifiable past `pictura::MAX_WORK`), not the first.
+/// What the engine decides at a spawn of `e` (`specula::effectus_compose::caller_flash`, its memo
+/// and budget left out): the analytic flash rule, then the measured check at the instance's
+/// params (seed 0, the world's exposure taken as 1, no asset textures). `Err`: the code and the
+/// numbers that failed, as the refusal says them.
+fn spawn_decision(e: &specula_scintilla::Effect) -> Result<(), (String, String)> {
+    let p = Params { seed: 0, ..Params::default() };
+    let hz = specula_scintilla::flash::flash(e, &p).hz;
+    if hz > specula_scintilla::effect::MAX_FLASH_HZ {
+        return Err(("photosensitive".into(), format!("the analytic rule: {hz:.2} flashes a second")));
+    }
+    e.check_measured_with(&p).map_err(|err| (err.code.to_owned(), err.message.chars().take(160).collect()))
+}
+
+/// An instance of `e` as the `s`-th instance of a game draws it (each emitter's stream keyed
+/// anew by a suffix to its name), through the measured check.
+fn at_seed(e: &specula_scintilla::Effect, s: u32) -> Result<(), String> {
+    let mut e = e.clone();
+    e.emitters.iter_mut().for_each(|m| m.name = format!("{}~{s}", m.name));
+    e.check_measured().map_err(|err| err.message.chars().take(160).collect())
+}
+
+/// The seeds past the spawn's own that an accepted corner is held at.
+const CORNER_SEEDS: u32 = 3;
+
+/// **What a corner guarantees** (the lead, 2026-11-28): at every corner of every entry's arguments
+/// the entry **either passes the measured check or is refused at spawn with the number that
+/// failed**; never is it accepted and drawn flashing. Each corner is put to the engine's spawn
+/// decision ([`spawn_decision`]); one refused is counted by entry and code (not a failure); one
+/// accepted is measured again as [`CORNER_SEEDS`] more of a game's instances draw it, and fails
+/// the test, named with its figures, if any of them fails the check. The table of refusals is
+/// written beside the build (`target/effectus-corners.md`).
 #[test]
 #[ignore = "minutes: every entry's corners through the measured flash check"]
-fn every_entry_passes_the_measured_check_at_every_corner() {
-    let mut refused = Vec::new();
+fn every_entry_passes_the_measured_check_or_is_refused_at_every_corner() {
+    let (mut accepted_failing, mut table) = (Vec::new(), std::collections::BTreeMap::<(&str, String), usize>::new());
     let mut n = 0;
     for e in entries() {
         for a in corners(e) {
             n += 1;
             let c = compose(&found(e), &a, None).unwrap();
-            if let Err(err) = c.effect.check_measured() {
-                refused.push(format!("{} {} [{}]: {}", e.name, a.given_json(), err.code, err.to_string().chars().take(140).collect::<String>()));
+            match spawn_decision(&c.effect) {
+                Err((code, _)) => *table.entry((e.name, code)).or_default() += 1,
+                Ok(()) => {
+                    for s in 1..=CORNER_SEEDS {
+                        if let Err(why) = at_seed(&c.effect, s) {
+                            accepted_failing.push(format!("{} {} seed {s}: {why}", e.name, a.given_json()));
+                        }
+                    }
+                }
             }
         }
     }
-    assert!(refused.is_empty(), "{} of {n} corners refused:
-{}", refused.len(), refused.join("
-"));
+    let mut md = String::from("| entry | refused as | corners |\n|---|---|---|\n");
+    for ((name, code), k) in &table {
+        md.push_str(&format!("| {name} | {code} | {k} |\n"));
+    }
+    md.push_str(&format!("\n{} of {n} corners refused at spawn; {} accepted corners fail at another seed\n", table.values().sum::<usize>(), accepted_failing.len()));
+    let _ = std::fs::write(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/effectus-corners.md"), &md);
+    assert!(accepted_failing.is_empty(), "{} corners accepted at spawn fail the measured check:\n{}\n\n{md}", accepted_failing.len(), accepted_failing.join("\n"));
 }
 
 /// Black is black and white is white (the lead, 2026-11-28), on every emitter that takes a role,
@@ -1284,17 +1326,69 @@ fn an_explosion_passes_the_measured_check_up_to_its_natural_radius() {
     assert!(failing.is_empty(), "{failing:#?}");
 }
 
-/// The measured check at radius 0.5, 2 (the default), 3 and 10 m at sizes 1 and 10, eight seeds
-/// each: it fails naming every radius, size and seed refused. **Known to fail** (2026-11-28, the
-/// ninth builder) where the check's eye, 3 m from the centre, stands inside the blast's reach
-/// (radius 3 and 10 at size 1; radius 0.5, 2 and 3 at size 10): the dust, debris and smoke pass
-/// through the view and the fill passes the frame's cap. Not narrowed: the ranges stand, and what
-/// is drawn there is the window's watch's (docs/design/VFX.md, "Photosensitivity").
+/// The explosion at radius 0.5, 2 (the default), 3 and 10 m at sizes 1 and 10: at each, it
+/// **passes the measured check or is refused at spawn with the number that failed** (as every
+/// corner, [`every_entry_passes_the_measured_check_or_is_refused_at_every_corner`]): a size
+/// refused at spawn ([`spawn_decision`]) is not a failure; one accepted is measured again at seven
+/// more seeds (each emitter's stream keyed anew), and any of them failing is. Where the check's
+/// eye, 3 m from the centre, stands inside the blast's reach, a spawn is refused (the governor's
+/// case: docs/design/VFX.md, "Photosensitivity").
 #[test]
-#[ignore = "known to fail where the check's eye stands inside the blast (the ninth builder's handoff)"]
-fn an_explosion_passes_the_measured_check_at_radii_and_sizes() {
-    let failing: Vec<String> = [0.5, 2.0, 3.0, 10.0].iter().flat_map(|&r| [1.0, 10.0].map(|s| (r, s))).flat_map(|(r, s)| explosion_measured(r, s)).collect();
+#[ignore = "minutes: eight sizes of the explosion through the measured check"]
+fn an_explosion_passes_the_measured_check_or_is_refused_at_radii_and_sizes() {
+    let f = find("explosion").unwrap();
+    let mut failing = Vec::new();
+    for (r, s) in [0.5, 2.0, 3.0, 10.0].iter().flat_map(|&r| [1.0, 10.0].map(|s| (r, s))) {
+        let mut a = Args::defaults(&f);
+        a.set(&f, "radius", &Json::from(r)).unwrap();
+        a.set(&f, "size", &Json::from(s)).unwrap();
+        let c = compose(&f, &a, None).unwrap();
+        if spawn_decision(&c.effect).is_ok() {
+            failing.extend((1..8).filter_map(|k| at_seed(&c.effect, k).err().map(|why| format!("radius {r} size {s}: accepted at spawn, fails at seed {k}: {why}"))));
+        }
+    }
     assert!(failing.is_empty(), "{failing:#?}");
+}
+
+/// **The thinning that does not flicker, on the case that showed the flicker:** the explosion as it
+/// was before its fill was thinned (`tests/old_explosion.rs`, from 81a9d9e4: ten screens of fill
+/// at the check's 3 m view). The check thinned it by each particle's hash against that frame's
+/// fill, so its large dark puffs dropped out and came back from frame to frame. Now, over its first
+/// three seconds at 60 frames a second at the check's view (as the engine's frame thins it:
+/// `pictura::plans`), no particle is drawn in one frame, absent in the next and drawn in the one
+/// after, except where the cut of what was evaluated acts (`rarus::fill_cut`, per frame: counted,
+/// and the frames it acts in are excused). Measured (2026-11-28, whole runs, eight seeds): it still
+/// fails the check, 8 flashes over 11% to 30% of the view (it was 23% to 38%): what is left is the
+/// ninth builder's other causes (the skirt, debris and sparks through the eye; the char's puffs
+/// fading out as the smoke fades in), which it measured at 27% with the cap taken away.
+#[test]
+fn the_old_explosion_is_thinned_without_blinking() {
+    use specula_scintilla::{pictura, rarus};
+    let old = Found { entry: &old_explosion::ENTRIES[0], alias: None };
+    let c = compose(&old, &Args::defaults(&old), None).unwrap();
+    let inst = Instance::new(&c.effect, Params::default(), eval::seed_of(1, 0.0, 0), 0.0, Placement::at([0.0; 3]));
+    let (mut thin, mut ps, mut cut) = (pictura::Thin::default(), Vec::new(), Vec::new());
+    let sight = rarus::Sight::check();
+    let mut frames: Vec<(bool, std::collections::BTreeSet<(u16, u32)>)> = Vec::new();
+    for i in 0..180 {
+        let t = f64::from(i) / 60.0;
+        pictura::plans(&inst, t, &mut thin);
+        ps.clear();
+        let mut st = EvalStats::default();
+        eval::evaluate(&inst, t, &thin.plans, pictura::MAX_PARTICLES * 2, u64::MAX, &mut ps, &mut st);
+        cut.clear();
+        cut.extend(ps.iter().map(|q| (q.rank, rarus::quad_px(q, thin.ppm, thin.long, &sight))));
+        let k = rarus::fill_cut(&mut cut, pictura::MAX_FILL * sight.screen());
+        frames.push((k.is_finite(), ps.iter().filter(|q| q.rank < k && q.color[3] > 0.0).map(|q| (q.material, q.id)).collect()));
+    }
+    let mut blinks = Vec::new();
+    for n in 0..frames.len() - 2 {
+        if frames[n].0 || frames[n + 1].0 || frames[n + 2].0 {
+            continue;
+        }
+        blinks.extend(frames[n].1.iter().filter(|p| !frames[n + 1].1.contains(p) && frames[n + 2].1.contains(p)).map(|p| (n, *p)));
+    }
+    assert!(blinks.is_empty(), "{} blink, the first {:?}", blinks.len(), &blinks[..blinks.len().min(5)]);
 }
 
 /// What one composition measures for the continuity and order checks.

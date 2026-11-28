@@ -1508,8 +1508,8 @@ pub struct Thin {
     cut: Vec<(f32, f32)>,
     /// The instance's pixels a metre at its distance, and whether it has beams (how the fill cap
     /// counts a quad: [`rarus::quad_px`]).
-    ppm: f32,
-    long: bool,
+    pub ppm: f32,
+    pub long: bool,
 }
 
 /// The plans the engine's frame gives `inst` at `t` seconds (the effect's own clock: it starts at
