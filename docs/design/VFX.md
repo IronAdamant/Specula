@@ -283,13 +283,35 @@ Per frame, deterministically:
 2. **LOD**: past an effect's `lod.start` metres, a growing fraction of its particles is skipped (down to `lod.min`
    at `lod.end`); the survivors grow slightly so the effect keeps its weight.
 3. **Budget**: each emitter's expected live count is known analytically. If the total exceeds `max_particles`, emitters
-   keep a fraction, highest `priority` and nearest first. A particle is kept when `hash(seed, i) < fraction`, so
-   thinning is stable (the same particles stay) and needs no state. The same pass holds the CPU to `max_work`: a
-   particle's cost is known from its emitter (`eval::work_per_particle`), so dear effects thin first.
-4. **Fill cap**: each emitter's screen area (live × the mean over life of size² × alpha, so a spiking size curve counts
-   by its square) is estimated; past `fill_cap` screens, the biggest contributors are thinned first. After evaluation
-   the cap is checked again on the particles actually produced (a burst whose size spikes together escapes any mean):
-   past it, every effect keeps the same stable share (`fill_thinned`).
+   keep a fraction, highest `priority` and nearest first. A particle is kept when its **rank** is below the fraction
+   (`specula_scintilla::rarus`, 2026-11-28): a number in [0, 1) fixed for its life and the same on every machine, from
+   its index in its emitter's stream and its own hash, so thinning is stable (the same particles stay), needs no
+   state, and is **monotone**: a particle dropped at a lesser thinning stays dropped at a greater, so as the thinning
+   rises and falls the drawn set changes at its edge only (between two frames, by the particles whose rank lies
+   between the two fractions). The same pass holds the CPU to `max_work`: a particle's cost is known from its emitter
+   (`eval::work_per_particle`), so dear effects thin first.
+4. **Fill cap, held steady**: each emitter's screen area (live × the mean over life of size² × alpha, so a spiking
+   size curve counts by its square; never more than the view) is estimated, and past the cap the biggest contributors
+   are thinned first, by water-filling. **The share is not taken anew each frame** (it was, and at the measured
+   check's 3 m view a dense explosion's large dark puffs dropped out and came back from frame to frame, the cause of
+   most of its counted flashes): it is computed at moments 0.05 s apart from time zero (`rarus::STEP_S`), from each
+   instance's expected counts at those moments as the view is now; at each moment an emitter's share is the least
+   over the moments about it of what they need, held flat 0.1 s either side (`HOLD_S`) and allowed to change by at
+   most 1 a second beyond (`RATE`); between two moments it is interpolated. So it falls before a burst that needs it,
+   rises slowly after, and has no dip narrower than 0.2 s: while the view stands still, no particle is drawn in one
+   frame, dropped in the next and drawn in the one after. The share is taken against the cap divided by 1.25, and a
+   share `f` draws ranks below `1.25 f`, the top quarter of them **fading** (alpha scaled down to nothing at the
+   edge): a particle leaves and comes back over at least 0.2 s (twelve frames at 60 Hz), never at full opacity. A fade
+   is one change of light: one particle's thinning makes at most one flash (out and back) in 0.4 s, under the three a
+   second the rule allows. After evaluation the cap is checked again on the particles actually produced (a burst
+   whose size spikes together escapes any mean): past it, the particles of highest rank are dropped (`fill_cut`,
+   `fill_thinned`). That cut is per frame, the one place a particle's being drawn can still change from frame to
+   frame at its edge, and it acts only where the expected fill misses what is drawn.
+
+   **The measured check thins by the same functions** (`pictura::Thin`: `budget::allocate_steady`, the ranks, the fade
+   and `rarus::fill_cut`, at its own view with its own caps of 6,000 particles and 4 screens), so it measures what the
+   engine draws; `vfx::tests::the_frame_and_the_measured_check_thin_alike` holds the two to the same plans, bit for
+   bit, frame by frame.
 
 **Work units.** About 10-20 ns each on the reference laptop's CPU (`eval_cost_by_kind`, release): an index looked at
 (1), a position (2), the curl noise on top of a position (15), finishing a drawn particle (8). A plain particle costs
@@ -300,8 +322,9 @@ noise + stick effect (300 a second, 5 s lives) took 8-8.6 ms a frame before this
 `vfx_info` and `perf_frame` report particles drawn, thinned and culled, emitters culled, the fill estimate and the
 pass time. Every buffer is reused frame to frame (`frame_alloc` tests hold the line).
 
-**Bounded work.** The evaluation follows what is drawn, not what would live: a thinned emitter visits only every
-`⌊1/keep⌋`-th particle index (keeping each with probability `keep × stride`, still a stable subset), an emitter
+**Bounded work.** The evaluation follows what is drawn, not what would live: a thinned emitter visits only the
+indices that can rank below its keep (the multiples of a power of two, at most twice what it keeps; nested, so a
+greater thinning visits a subset), an emitter
 with nothing kept isn't visited, an emitter stops once the output is full (a dropped particle is never positioned), a
 frame stops evaluating at twice `max_work` (reported as a problem; checked inside an emitter, not only between
 instances), `vfx_preview` frames are thinned and capped like window frames (each frame reports its work), a repeating

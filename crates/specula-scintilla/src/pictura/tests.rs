@@ -342,3 +342,75 @@ fn a_flat_quad_is_charged_its_own_area() {
         assert!(est[1] / drawn <= 7.0, "{facing} {size}: drawn estimate over work {:.2}", est[1] / drawn);
     }
 }
+
+/// A dense effect past the fill cap: a stream of large grey puffs (about four times the cap at
+/// the check's view) and, at 1 s, a burst of larger dark ones on top. Every frame of its life at
+/// 60 a second, thinned as the check thins it (the engine's way: [`Thin`], then the cut of what was
+/// evaluated): each particle `(emitter, id)` drawn or not.
+fn thinned_life(fx: &Effect, seconds: f64) -> (Vec<std::collections::BTreeSet<(u16, u32)>>, f32, usize) {
+    let inst = Instance::new(fx, Params::default(), eval::seed_of(1, 0.0, 0), 0.0, Placement::at([0.0; 3]));
+    let (mut thin, mut ps) = (Thin::default(), Vec::new());
+    let sight = rarus::Sight::check();
+    let (mut frames, mut least, mut cut_frames) = (Vec::new(), 1.0f32, 0);
+    for i in 0..dmath::ceil_f64(seconds * FPS) as u32 {
+        frame_particles(&inst, f64::from(i) / FPS, &mut thin, &mut ps);
+        least = thin.plans.iter().map(|p| p.keep).fold(least, f32::min);
+        thin.cut.clear();
+        let (ppm, long) = (thin.ppm, thin.long);
+        thin.cut.extend(ps.iter().map(|q| (q.rank, rarus::quad_px(q, ppm, long, &sight))));
+        let cut = rarus::fill_cut(&mut thin.cut, MAX_FILL * sight.screen());
+        cut_frames += usize::from(cut.is_finite());
+        frames.push(ps.iter().filter(|q| q.rank < cut && q.color[3] > 0.0).map(|q| (q.material, q.id)).collect());
+    }
+    (frames, least, cut_frames)
+}
+
+const DENSE: &str = r##"{"emitters": [
+    {"name": "puffs", "rate": 200, "duration": 3, "lifetime": [2, 3], "shape": {"kind": "sphere", "radius": 1}, "speed": [0.1, 0.3], "size": 1.2, "color": "#808080", "alpha": [[0, 0.5], [1, 0.5]], "texture": "soft"},
+    {"name": "burst", "bursts": [{"time": 1, "count": 300}], "lifetime": [1, 1.5], "shape": {"kind": "sphere", "radius": 1}, "speed": [0.1, 0.3], "size": 1.5, "color": "#303030", "alpha": [[0, 0.6], [1, 0.6]], "texture": "soft"}
+]}"##;
+
+/// **Thinning does not flicker** (`crate::rarus`): over the dense effect's whole life, thinned far
+/// past the fill cap, no particle is drawn in one frame, absent in the next and drawn again in the
+/// one after; and the share falls before the burst that needs it, never at once as it comes.
+#[test]
+fn thinning_past_the_fill_cap_never_blinks() {
+    let fx = effect(DENSE);
+    let (frames, least, cut_frames) = thinned_life(&fx, 5.0);
+    assert!(least < 0.5, "the effect is thinned well past the cap (least keep {least})");
+    assert_eq!(cut_frames, 0, "the expected share keeps what was evaluated within the cap: the per-frame cut never acts here");
+    let mut blinks = Vec::new();
+    for n in 0..frames.len() - 2 {
+        for p in &frames[n] {
+            if !frames[n + 1].contains(p) && frames[n + 2].contains(p) {
+                blinks.push((n, *p));
+            }
+        }
+    }
+    assert!(blinks.is_empty(), "{} particles blink, the first {:?}", blinks.len(), &blinks[..blinks.len().min(5)]);
+    // The puffs' share at 0.95 s (before the burst) is already lower than at 0.5 s.
+    let inst = Instance::new(&fx, Params::default(), eval::seed_of(1, 0.0, 0), 0.0, Placement::at([0.0; 3]));
+    let mut thin = Thin::default();
+    let keep_at = |t: f64, thin: &mut Thin| {
+        plans(&inst, t, thin);
+        thin.plans[0].keep
+    };
+    let (early, before) = (keep_at(0.5, &mut thin), keep_at(0.95, &mut thin));
+    assert!(before < early - 0.05, "the share falls ahead of the burst: {early} at 0.5 s, {before} at 0.95 s");
+}
+
+/// The share is a function of the moment alone: the same plans at the same time whatever was
+/// drawn before (no state between frames; the same on every machine and at any frame rate).
+#[test]
+fn the_steady_share_depends_on_the_time_alone() {
+    let fx = effect(DENSE);
+    let inst = Instance::new(&fx, Params::default(), eval::seed_of(1, 0.0, 0), 0.0, Placement::at([0.0; 3]));
+    let mut a = Thin::default();
+    plans(&inst, 1.234, &mut a);
+    let mut b = Thin::default();
+    for i in 0..90 {
+        plans(&inst, f64::from(i) / 37.0, &mut b);
+    }
+    plans(&inst, 1.234, &mut b);
+    assert_eq!(a.plans, b.plans);
+}

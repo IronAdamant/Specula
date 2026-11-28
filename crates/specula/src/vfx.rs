@@ -15,7 +15,7 @@ use crate::world::{Entity, World};
 use specula_core::math::{Mat4, Vec3, Vec4};
 use specula_core::Json;
 use specula_gpu::{Gpu, PointLight, TextureFormat, TextureId, TextureSampler, TextureWrap, MAX_POINT_LIGHTS};
-use specula_scintilla::budget::{allocate, lod_keep, Candidate, Share};
+use specula_scintilla::budget::{allocate_steady, lod_keep, Candidate, Share};
 use specula_scintilla::effect::{Effect, TextureRef};
 use specula_scintilla::eval::{self, EmitterPlan, EvalStats, Instance, Placement, Track};
 use specula_scintilla::{library, textures as builtin_textures, DecalMode, DecalSpec, Params, VfxError, VfxSpec};
@@ -1727,15 +1727,16 @@ impl View {
         }
     }
 
-    /// Pixels per metre at `distance` metres.
+    /// Pixels per metre at `distance` metres (the fill cap's own measure, [`Self::sight`]).
     pub fn px_per_m(&self, distance: f32) -> f32 {
-        match self.ortho {
-            Some(h) => self.height as f32 / h.max(1e-3),
-            None => {
-                let half = (self.fov_y_deg.to_radians() * 0.5).tan().max(1e-3);
-                self.height as f32 * 0.5 / (half * distance.max(0.05))
-            }
-        }
+        self.sight().px_per_m(distance)
+    }
+
+    /// What the particle system's fill cap knows of this view (`specula_scintilla::rarus`): the
+    /// measured check thins by the same functions at its own view.
+    pub fn sight(&self) -> specula_scintilla::rarus::Sight {
+        let (e, f) = (self.eye, self.forward);
+        specula_scintilla::rarus::Sight { eye: [e.x, e.y, e.z], forward: [f.x, f.y, f.z], ortho: self.ortho, fov_y_deg: self.fov_y_deg, width: self.width, height: self.height }
     }
 
     /// The distance an effect's LOD is measured at. Under a perspective view it is the distance
@@ -1977,8 +1978,10 @@ struct Scratch {
     pending: Vec<Pending>,
     cands: Vec<Candidate>,
     shares: Vec<Share>,
-    order: Vec<u32>,
-    values: Vec<f32>,
+    /// The budget's own scratch, and whether each candidate is counted at all (a beam whose
+    /// target is lost, the gore keeper: not).
+    budget: specula_scintilla::budget::Scratch,
+    counted: Vec<bool>,
     plans: Vec<EmitterPlan>,
     expected: Vec<f32>,
     cpu: Vec<eval::Particle>,
@@ -1987,11 +1990,8 @@ struct Scratch {
     pending_distance: Vec<f32>,
     /// Each shown instance has beams (see [`quad_px`]).
     pending_long: Vec<bool>,
-    /// `(hash, pixels)` of every evaluated particle when the fill cap cuts after evaluation, the
-    /// order to consider them in, and which are kept.
-    fill_order: Vec<(u32, f32)>,
-    fill_rank: Vec<u32>,
-    fill_keep: Vec<bool>,
+    /// `(rank, pixels)` of every evaluated particle when the fill cap cuts after evaluation.
+    fill_cut: Vec<(f32, f32)>,
     keys: Vec<u64>,
     /// `(distance, order, entity, decal, box lo, box hi, screen area in screens)`.
     decals: Vec<(f32, i32, u64, specula_gpu::Decal, Vec3, Vec3, f32)>,
@@ -2275,6 +2275,7 @@ impl Vfx {
         let s = &mut self.scratch;
         s.pending.clear();
         s.cands.clear();
+        s.counted.clear();
         for e in world.fx_entities() {
             let Some(spec) = &e.vfx else { continue };
             if !in_frame(e, include_ui) {
@@ -2363,38 +2364,7 @@ impl Vfx {
                 continue;
             }
             let first = s.cands.len();
-            s.expected.resize(effect.emitters.len(), 0.0);
-            eval::expected(&inst, t, &mut s.expected);
-            for (k, m) in effect.emitters.iter().enumerate() {
-                // Pixels one particle covers: the mean of size² × alpha (a spiking size curve
-                // counts by its square), and what it costs to evaluate.
-                let px_m = spec.params.size * placement.scale * px;
-                // A beam's segments: as long as its path to the target, cut in its segments.
-                let area = match (&m.beam, target) {
-                    (Some(b), Some(_)) => {
-                        let (a, z) = eval::beam_ends(&inst, m, b);
-                        let len = ((z[0] - a[0]) * (z[0] - a[0]) + (z[1] - a[1]) * (z[1] - a[1]) + (z[2] - a[2]) * (z[2] - a[2])).sqrt();
-                        m.mean_area_at(len / (spec.params.size * placement.scale).max(1e-6))
-                    }
-                    _ => m.mean_area(),
-                };
-                // A beam whose target is lost is dropped (it neither swings to its free length nor
-                // takes a share of the budget).
-                let dropped = lost && m.beam.is_some();
-                s.cands.push(Candidate {
-                    priority: m.priority,
-                    distance,
-                    key: e.id << 3 | k as u64,
-                    // The emitter that only keeps an effect's time with its gore left out is
-                    // never evaluated (specula_effectus::GORE_KEEPER); a beam whose target is lost
-                    // is dropped.
-                    expected: if unseen(m) || dropped { 0.0 } else { s.expected[k] },
-                    // A flat particle covers its footprint, never more than the view.
-                    px_per_particle: if m.facing == specula_scintilla::effect::Facing::Camera { area * px_m * px_m } else { (area * px_m * px_m).min((view.width * view.height) as f32) },
-                    work: eval::work_per_particle(m),
-                    lod_keep: if dropped { 0.0 } else { lod_keep(view.lod_distance(distance), &m.lod) },
-                });
-            }
+            push_candidates(&inst, e.id, distance, view, lost, t, &mut s.expected, &mut s.cands, &mut s.counted);
             let long = effect.emitters.iter().any(|m| m.beam.is_some());
             s.pending.push(Pending { entity: e.id, effect: Arc::clone(effect), params: spec.params, start, seed: inst.seed, placement, distance, first, target, long });
         }
@@ -2417,7 +2387,11 @@ impl Vfx {
         let screen = (view.width * view.height) as f32;
         report.screen_px = screen;
         report.fill_cap_px = self.budget.fill_cap * screen;
-        let b = allocate(&s.cands, self.budget.max_particles as f32, self.budget.max_work, report.fill_cap_px, &mut s.order, &mut s.values, &mut s.shares);
+        // The fill cap's share held steady (specula_scintilla::rarus): what each instance is
+        // expected to have at the moments about now, seen as now.
+        let (pending, counted) = (&s.pending, &s.counted);
+        let mut expected_at = |at: f64, out: &mut [f32]| expected_of_pending(pending, counted, at, out);
+        let b = allocate_steady(&s.cands, self.budget.max_particles as f32, self.budget.max_work, report.fill_cap_px, t, &mut expected_at, &mut s.budget, &mut s.shares);
         report.work_expected = b.work;
         report.over_work = b.over_work;
         report.expected = b.expected;
@@ -2447,7 +2421,7 @@ impl Vfx {
             for (k, m) in p.effect.emitters.iter().enumerate() {
                 let share = s.shares[p.first + k];
                 if share.keep <= 0.0 || unseen(m) {
-                    s.plans.push(EmitterPlan { keep: 0.0, size_boost: 1.0, material: 0 });
+                    s.plans.push(EmitterPlan { keep: 0.0, ..EmitterPlan::default() });
                     continue;
                 }
                 let texture = match self.textures.get(gpu, &m.texture) {
@@ -2457,7 +2431,7 @@ impl Vfx {
                         report.problem(|msg| {
                             textures.write_problem(&m.texture, msg);
                         });
-                        s.plans.push(EmitterPlan { keep: 0.0, size_boost: 1.0, material: 0 });
+                        s.plans.push(EmitterPlan { keep: 0.0, ..EmitterPlan::default() });
                         continue;
                     }
                 };
@@ -2471,11 +2445,11 @@ impl Vfx {
                         s.material_keys.len() - 1
                     }
                     None => {
-                        s.plans.push(EmitterPlan { keep: 0.0, size_boost: 1.0, material: 0 });
+                        s.plans.push(EmitterPlan { keep: 0.0, ..EmitterPlan::default() });
                         continue;
                     }
                 };
-                s.plans.push(EmitterPlan { keep: share.keep, size_boost: share.size_boost, material: material as u16 });
+                s.plans.push(EmitterPlan { keep: share.keep, size_boost: share.size_boost, material: material as u16, fade_top: share.fade_top, fade_band: share.fade_band });
             }
             let track = if p.effect.world_space() { self.tracks.get(&p.entity).map(|t| &t.0) } else { None };
             let inst = Instance {
@@ -2515,49 +2489,33 @@ impl Vfx {
             s.pending_long.push(p.long);
         }
         // The fill cap again, on what was actually evaluated (an estimate can't see a size curve
-        // spiking in a burst): past it, particles are kept in the order of a stable hash of
-        // their own until the cap is reached (the same ones frame to frame; every effect alike).
+        // spiking in a burst, nor an eye inside an effect): past it, the particles of highest rank
+        // are dropped (every effect alike; `specula_scintilla::rarus::fill_cut`, which the
+        // measured check cuts its frames by too). Per frame: the edge can move frame to frame here
+        // (the governor's case), where the expected share above is held steady.
         let fill: f32 = report.shown.iter().map(|x| x.fill_px).sum();
         report.fill_px = fill;
         if fill > report.fill_cap_px && fill > 0.0 {
-            s.fill_order.clear();
+            s.fill_cut.clear();
             for (i, &(a, b)) in s.ranges.iter().enumerate() {
                 let ppm = view.px_per_m(s.pending_distance[i]);
                 let long = s.pending_long[i];
                 for j in a..b {
                     let q = &s.cpu[j];
-                    let px = quad_px(q, ppm, long, view);
-                    s.fill_order.push((specula_scintilla::noise::hash3(q.id, 0xF111, 0), px));
+                    s.fill_cut.push((q.rank, quad_px(q, ppm, long, view)));
                 }
             }
-            // In the stable hash's order, every particle that still fits is kept (one big near
-            // particle that doesn't is skipped, not the end of the list).
-            s.fill_keep.clear();
-            s.fill_keep.resize(s.fill_order.len(), false);
-            s.fill_rank.clear();
-            s.fill_rank.extend(0..s.fill_order.len() as u32);
-            let order = &s.fill_order;
-            s.fill_rank.sort_unstable_by(|&x, &y| order[x as usize].0.cmp(&order[y as usize].0).then(x.cmp(&y)));
-            let mut sum = 0.0f32;
-            for &k in &s.fill_rank {
-                let px = s.fill_order[k as usize].1;
-                if sum + px <= report.fill_cap_px {
-                    sum += px;
-                    s.fill_keep[k as usize] = true;
-                }
-            }
+            let cut = specula_scintilla::rarus::fill_cut(&mut s.fill_cut, report.fill_cap_px);
             let mut w = 0;
             let mut removed = 0u32;
-            let mut at = 0usize;
             for (i, &(a, b)) in s.ranges.iter().enumerate() {
                 let start = w;
                 for j in a..b {
                     let q = s.cpu[j];
-                    if s.fill_keep[at] {
+                    if q.rank < cut {
                         s.cpu[w] = q;
                         w += 1;
                     }
-                    at += 1;
                 }
                 let kept = (w - start) as u32;
                 let shown = &mut report.shown[i];
@@ -2718,12 +2676,12 @@ impl Vfx {
         s.material_keys.clear();
         for m in &inst.effect.emitters {
             if unseen(m) {
-                s.plans.push(EmitterPlan { keep: 0.0, size_boost: 1.0, material: 0 });
+                s.plans.push(EmitterPlan { keep: 0.0, ..EmitterPlan::default() });
                 continue;
             }
             let Some(texture) = self.textures.ensure(gpu, &m.texture) else {
                 facts.problems.push(self.textures.problem(&m.texture).unwrap_or_else(|| format!("texture {}: unavailable", m.texture.name())));
-                s.plans.push(EmitterPlan { keep: 0.0, size_boost: 1.0, material: 0 });
+                s.plans.push(EmitterPlan { keep: 0.0, ..EmitterPlan::default() });
                 continue;
             };
             let grid = m.flipbook.map_or_else(|| natural_grid(&m.texture), |f| [f.cols, f.rows]);
@@ -2733,7 +2691,7 @@ impl Vfx {
                 out.materials.push(specula_gpu::ParticleMaterial { texture: Some(texture), grid, soft: m.soft_edge(), lit: m.lit });
                 s.material_keys.len() - 1
             });
-            s.plans.push(EmitterPlan { keep, size_boost: 1.0, material: material as u16 });
+            s.plans.push(EmitterPlan { keep, material: material as u16, ..EmitterPlan::default() });
         }
         if keep < 1.0 {
             facts.problems.push(format!("thinned to the frame budget ([vfx] max_particles {}, max_work {}): {:.0}% of the particles drawn", self.budget.max_particles, self.budget.max_work, keep * 100.0));
@@ -2787,33 +2745,60 @@ pub fn composite_decal_model(model: &Mat4, size: [f32; 3]) -> Mat4 {
     Mat4::from_trs(p, specula_core::math::Quat::from_axis_angle(Vec3::new(0.0, 1.0, 0.0), yaw), Vec3::new(size[0] * k, size[1] * k, size[2] * k))
 }
 
+/// One instance's candidates for the frame's budget, one an emitter (`entity` its entity, seen
+/// `distance` metres away in `view`; `lost`: its beams' target is gone): as the frame shares its
+/// budget, and as the measured check builds its own at its view
+/// (`specula_scintilla::pictura::plans`). `expected` is scratch; `counted` says, for each, whether
+/// it takes part at all.
+#[allow(clippy::too_many_arguments)]
+fn push_candidates(inst: &Instance, entity: u64, distance: f32, view: &View, lost: bool, t: f64, expected: &mut Vec<f32>, cands: &mut Vec<Candidate>, counted: &mut Vec<bool>) {
+    let effect = inst.effect;
+    let px = view.px_per_m(distance);
+    expected.resize(effect.emitters.len(), 0.0);
+    eval::expected(inst, t, expected);
+    for (k, m) in effect.emitters.iter().enumerate() {
+        // A beam whose target is lost is dropped (it neither swings to its free length nor takes
+        // a share of the budget); the emitter that only keeps an effect's time with its gore left
+        // out is never evaluated (specula_effectus::GORE_KEEPER).
+        let dropped = lost && m.beam.is_some();
+        counted.push(!(unseen(m) || dropped));
+        cands.push(Candidate {
+            priority: m.priority,
+            distance,
+            key: entity << 3 | k as u64,
+            expected: if unseen(m) || dropped { 0.0 } else { expected[k] },
+            // Pixels one particle covers on the mean (the measured check's own measure).
+            px_per_particle: specula_scintilla::budget::px_per_particle(inst, m, px, (view.width * view.height) as f32),
+            work: eval::work_per_particle(m),
+            lod_keep: if dropped { 0.0 } else { lod_keep(view.lod_distance(distance), &m.lod) },
+        });
+    }
+}
+
+/// What each candidate of `pending` is expected to have at `at` seconds (its instance's analytic
+/// count; none for one not `counted`): the moments the fill cap's share is held steady over.
+fn expected_of_pending(pending: &[Pending], counted: &[bool], at: f64, out: &mut [f32]) {
+    for p in pending {
+        let n = p.effect.emitters.len();
+        eval::expected_of(&p.effect, &p.params, p.start, at, &mut out[p.first..p.first + n]);
+    }
+    for (x, &c) in out.iter_mut().zip(counted) {
+        if !c {
+            *x = 0.0;
+        }
+    }
+}
+
 /// The pixels × alpha a particle covers at `ppm` pixels a metre: its square, or for an instance
 /// with beams (`long`) its quad lengthened by its stretch (a beam's segment). Other effects keep
 /// the square, so their fill and thinning are what they were. A flat particle (facing up, or the
 /// plane variant's) covers its projected footprint: its square seen at its own distance and
 /// slant, at most the whole view (review 1, finding 6: a ring 30 m across on the ground was
-/// priced as a square facing the camera and dropped whole as the player reached it).
+/// priced as a square facing the camera and dropped whole as the player reached it). The particle
+/// system's own measure (`specula_scintilla::rarus::quad_px`), which the measured check counts its
+/// fill by too.
 fn quad_px(q: &eval::Particle, ppm: f32, long: bool, view: &View) -> f32 {
-    if q.facing != [0.0; 3] {
-        let p = Vec3::new(q.position[0], q.position[1], q.position[2]);
-        let n = Vec3::new(q.facing[0], q.facing[1], q.facing[2]);
-        let to_eye = match view.ortho {
-            Some(_) => -view.forward,
-            None => view.eye - p,
-        };
-        let d = to_eye.length().max(1e-3);
-        let slant = (n.dot(to_eye) / (d * n.length().max(1e-6))).abs();
-        let along = (p - view.eye).dot(view.forward).max(0.05);
-        let k = view.px_per_m(along);
-        return (q.size * k * q.size * k * slant).min((view.width * view.height) as f32) * q.color[3];
-    }
-    let side = q.size * ppm;
-    if long {
-        let l = (q.stretch[0] * q.stretch[0] + q.stretch[1] * q.stretch[1] + q.stretch[2] * q.stretch[2]).sqrt();
-        side * (q.size + l) * ppm * q.color[3]
-    } else {
-        side * side * q.color[3]
-    }
+    specula_scintilla::rarus::quad_px(q, ppm, long, &view.sight())
 }
 
 /// The box a particle's quad can cover: a rotated square (half diagonal) and its stretch.
@@ -2862,6 +2847,50 @@ fn box_bounds(m: &Mat4) -> (Vec3, Vec3) {
 mod tests {
     use super::*;
     use crate::world::{EntityKey, Shape, SpawnSpec, UpdateSpec};
+
+    /// **The frame and the measured check thin alike** (`specula_scintilla::rarus`): an instance
+    /// seen from the check's own view (3 m, 60°, 1280×720) gets, at every frame of a dense
+    /// effect's life past the fill cap, bit for bit the plans from the frame's own budget code
+    /// (`push_candidates`, `allocate_steady` over the instance's expected counts) that the check
+    /// draws by (`pictura::plans`), under the check's caps; and the frame's cut of what was
+    /// evaluated counts pixels in the same view by the same measure.
+    #[test]
+    fn the_frame_and_the_measured_check_thin_alike() {
+        use specula_scintilla::{budget, pictura, rarus};
+        let text = r##"{"emitters": [
+            {"name": "puffs", "rate": 200, "duration": 3, "lifetime": [2, 3], "shape": {"kind": "sphere", "radius": 1}, "speed": [0.1, 0.3], "size": 1.2, "color": "#808080", "alpha": [[0, 0.5], [1, 0.5]], "texture": "soft"},
+            {"name": "burst", "bursts": [{"time": 1, "count": 300}], "lifetime": [1, 1.5], "shape": {"kind": "sphere", "radius": 1}, "speed": [0.1, 0.3], "size": 1.5, "color": "#303030", "alpha": [[0, 0.6], [1, 0.6]], "texture": "soft"}
+        ]}"##;
+        let fx = Arc::new(Effect::parse_unchecked(&Json::parse(text).unwrap()).unwrap());
+        let seed = eval::seed_of(1, 0.0, 0);
+        let inst = Instance::new(&fx, specula_scintilla::Params::default(), seed, 0.0, Placement::at([0.0; 3]));
+        let view = View { view_proj: Mat4::IDENTITY, eye: Vec3::new(0.0, 0.0, pictura::EYE_DISTANCE), forward: Vec3::new(0.0, 0.0, -1.0), ortho: None, fov_y_deg: pictura::FOV_Y_DEG, width: pictura::WIDTH, height: pictura::HEIGHT };
+        assert_eq!(view.sight(), rarus::Sight::check());
+        let screen = (view.width * view.height) as f32;
+        let (mut cands, mut counted, mut expected, mut shares) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        let mut scratch = budget::Scratch::default();
+        let mut thin = pictura::Thin::default();
+        let mut thinned = 0;
+        for i in 0..300 {
+            let t = f64::from(i) / 60.0;
+            let (lo, hi) = eval::bounds(&inst, t);
+            let centre = (Vec3::new(lo[0], lo[1], lo[2]) + Vec3::new(hi[0], hi[1], hi[2])) * 0.5;
+            let distance = (centre - view.eye).length();
+            cands.clear();
+            counted.clear();
+            push_candidates(&inst, 1, distance, &view, false, t, &mut expected, &mut cands, &mut counted);
+            let pending = [Pending { entity: 1, effect: Arc::clone(&fx), params: inst.params, start: 0.0, seed, placement: inst.placement, distance, first: 0, target: None, long: false }];
+            let mut at = |s: f64, out: &mut [f32]| expected_of_pending(&pending, &counted, s, out);
+            budget::allocate_steady(&cands, pictura::MAX_PARTICLES as f32, f32::MAX, pictura::MAX_FILL * screen, t, &mut at, &mut scratch, &mut shares);
+            pictura::plans(&inst, t, &mut thin);
+            for (k, (s, p)) in shares.iter().zip(&thin.plans).enumerate() {
+                let same = (s.keep.to_bits(), s.size_boost.to_bits(), s.fade_top.to_bits(), s.fade_band.to_bits()) == (p.keep.to_bits(), p.size_boost.to_bits(), p.fade_top.to_bits(), p.fade_band.to_bits());
+                assert!(same, "frame {i}, emitter {k}: the frame shares {s:?}, the check plans {p:?}");
+                thinned += usize::from(s.keep < 1.0);
+            }
+        }
+        assert!(thinned > 100, "the effect is thinned in most frames ({thinned})");
+    }
 
     /// An effect's light dies down with its particles: over its last second it never rises, never
     /// falls by more than a tenth of its full level between two frames at 60 Hz (where the
@@ -3303,7 +3332,7 @@ mod tests {
             let track = vfx.track(ids[0]).expect("a track").clone();
             let e = w.get(ids[0]).unwrap();
             let inst = Instance { effect: &effect, params: spec.params, seed: eval::seed_of(e.id, 0.0, vfx.library.seed_of(e.id, &spec)), start: spec.start.unwrap_or(0.0), placement: Placement::from_model(&e.model().to_cols_array()), track: Some(&track), ground: None, target: None, wind: eval::Wind::NONE };
-            let plans: Vec<EmitterPlan> = effect.emitters.iter().map(|_| EmitterPlan { keep: 1.0, size_boost: 1.0, material: 0 }).collect();
+            let plans: Vec<EmitterPlan> = effect.emitters.iter().map(|_| EmitterPlan::default()).collect();
             let mut out = Vec::new();
             let mut st = EvalStats::default();
             eval::evaluate(&inst, 1.0, &plans, 100_000, u64::MAX, &mut out, &mut st);

@@ -36,9 +36,10 @@
 //! steady state once the longest life has passed; every frame of each is fed to a fresh watch.
 //!
 //! **Bounded:** at most [`MAX_SECONDS`] seconds of frames for each placement, seed and background,
-//! at most [`MAX_PARTICLES`] particles a frame (more are thinned as the engine's budget thins
-//! them, by each particle's own hash) and at most [`MAX_FILL`] screens of texels drawn a frame
-//! (more are thinned the same way). [`Measured::work`] counts particles evaluated, texels drawn
+//! at most [`MAX_PARTICLES`] particles a frame and at most [`MAX_FILL`] screens of fill a frame,
+//! past which they are thinned **as the engine's frame thins them, by the same functions**
+//! ([`Thin`]: each particle kept by its rank, the fill cap's share held steady and its edge faded,
+//! [`crate::rarus`]), so the check draws what the engine would draw. [`Measured::work`] counts particles evaluated, texels drawn
 //! and texels watched; an effect that would need more than [`MAX_WORK`] is refused as
 //! unverifiable before any is spent.
 //!
@@ -52,7 +53,9 @@
 
 use crate::component::Params;
 use crate::effect::{Effect, TextureRef};
+use crate::budget::{self, Candidate, Scratch, Share};
 use crate::eval::{self, EmitterPlan, EvalStats, Instance, Particle, Placement};
+use crate::rarus;
 use crate::textures;
 use crate::vigil::{self, Cells, History, Watch};
 use specula_core::dmath;
@@ -875,11 +878,7 @@ pub fn estimate_parts(effect: &Effect, params: &Params, opts: &Options) -> [f64;
     let per = (vigil::CELL / texel).max(1);
     let cells = f64::from(gw.div_ceil(per) * gh.div_ceil(per));
     let rate = params.rate.max(0.0);
-    let beams = effect.emitters.iter().any(|e| e.beam.is_some());
     let seeds = f64::from(seeds(effect, opts));
-    // Past the fill cap each particle is kept by its own hash; a small quad writes up to four
-    // times its footprint's texels.
-    let cap = f64::from(MAX_FILL) * texels * 4.0;
     let mut total = [0.0f64; 3];
     let mut alive: Vec<(f64, f64)> = vec![(0.0, 0.0); effect.emitters.len()];
     let mut before: Vec<bool> = vec![false; effect.emitters.len()];
@@ -911,7 +910,7 @@ pub fn estimate_parts(effect: &Effect, params: &Params, opts: &Options) -> [f64;
         })
         .collect();
     let mut particles = Vec::new();
-    let mut expected = vec![0.0f32; effect.emitters.len()];
+    let mut thin = Thin::default();
     let mut samples: Vec<(u32, Vec<Sampled>)> = Vec::new();
     for view in views(effect) {
         let inst0 = Instance { target: view.target, ..Instance::new(effect, *params, eval::seed_of(1, 0.0, 0), 0.0, Placement::at(view.at)) };
@@ -964,7 +963,7 @@ pub fn estimate_parts(effect: &Effect, params: &Params, opts: &Options) -> [f64;
                         if samples.last().is_some_and(|x| x.0 == i) {
                             continue;
                         }
-                        frame_particles(&inst, effect, a + f64::from(i) / opts.fps, &mut expected, &mut particles);
+                        frame_particles(&inst, a + f64::from(i) / opts.fps, &mut thin, &mut particles);
                         samples.push((i, sample_extent(&canvas, &particles, effect.emitters.len(), &alphas)));
                     }
                 }
@@ -1015,7 +1014,7 @@ pub fn estimate_parts(effect: &Effect, params: &Params, opts: &Options) -> [f64;
                         before[k] = now;
                     }
                     let region = region.map_or(0.0, |r| f64::from((r[2] - r[0]).max(0.0) * (r[3] - r[1]).max(0.0)));
-                    total[1] += writes.min(if beams { f64::MAX } else { cap });
+                    total[1] += writes;
                     total[2] += n_layers * (region.min(texels) + cells);
                 }
             }
@@ -1097,14 +1096,10 @@ fn frame_eval_bound(effect: &Effect, rate: f32, at: f64, alive: &mut [(f64, f64)
 }
 
 /// Where each emitter's particles of one frame are drawn (their texels' box) and how many texels
-/// they can write, past the fill cap thinned as the frame thins them (a fifth to spare for the
-/// hash that keeps each).
+/// they can write: the particles as the engine's frame thins what is expected ([`plans`]), before
+/// the cut of what was evaluated (which only drops more).
 fn sample_extent(canvas: &Canvas, particles: &[Particle], emitters: usize, alphas: &[Option<Vec<FrameAlphas>>]) -> Vec<Sampled> {
     let mut out: Vec<Sampled> = vec![None; emitters];
-    let screen = f64::from(canvas.gw * canvas.gh);
-    let fill: f64 = particles.iter().map(|q| footprint(canvas, q)).sum();
-    let cap = f64::from(MAX_FILL) * screen;
-    let keep = if fill > cap { (1.2 * cap / fill).min(1.0) } else { 1.0 };
     for q in particles {
         // A texel is written where the texture's alpha times the particle's is at least 1/512
         // (`Canvas::shade`): the share of its frame's texels that are, of the whole quad.
@@ -1127,8 +1122,8 @@ fn sample_extent(canvas: &Canvas, particles: &[Particle], emitters: usize, alpha
         let w = (whole * share + 1.0).min(w);
         let r = [r[0] as f32, r[1] as f32, r[2] as f32, r[3] as f32];
         out[k] = Some(match out[k] {
-            None => (r, w * keep),
-            Some((x, sum)) => ([x[0].min(r[0]), x[1].min(r[1]), x[2].max(r[2]), x[3].max(r[3])], sum + w * keep),
+            None => (r, w),
+            Some((x, sum)) => ([x[0].min(r[0]), x[1].min(r[1]), x[2].max(r[2]), x[3].max(r[3])], sum + w),
         });
     }
     out
@@ -1322,7 +1317,7 @@ fn run(effect: &Effect, params: &Params, opts: &Options, scene: &Scene, spans: &
     let looks = looks(effect, &assets);
     let layers = layers(effect);
     let mut particles = Vec::new();
-    let mut expected = vec![0.0f32; effect.emitters.len()];
+    let mut thin = Thin::default();
     let mut cells = Cells::default();
     for view in views(effect) {
         for s in 0..self::seeds(effect, opts) {
@@ -1337,11 +1332,11 @@ fn run(effect: &Effect, params: &Params, opts: &Options, scene: &Scene, spans: &
                 let n = dmath::ceil_f64((b - a) * opts.fps) as u32;
                 for i in 0..n {
                     let t = a + f64::from(i) / opts.fps;
-                    let evaluated = frame_particles(&inst, effect, t, &mut expected, &mut particles);
+                    let evaluated = frame_particles(&inst, t, &mut thin, &mut particles);
                     out.work += evaluated;
                     out.work_parts[0] += evaluated;
                     canvas.clear();
-                    draw_frame(&mut canvas, &particles, &looks, effect);
+                    draw_frame(&mut canvas, &particles, &looks, effect, &mut thin);
                     out.work += canvas.writes;
                     out.work_parts[1] += canvas.writes;
                     let region = union(canvas.drawn, canvas.before).unwrap_or([0, 0, 0, 0]);
@@ -1438,7 +1433,7 @@ pub fn coverage(effect: &Effect, params: &Params) -> Coverage {
     let mut out = Coverage { step_s: (1.0 / FPS) as f32, cover: vec![0.0; n], changed: vec![0.0; n], up: vec![0.0; n], down: vec![0.0; n], red: vec![0.0; n], onset: 0.0, work: 0 };
     let seed = eval::seed_of(1, 0.0, 0);
     let mut particles = Vec::new();
-    let mut expected = vec![0.0f32; effect.emitters.len()];
+    let mut thin = Thin::default();
     for view in views(effect) {
         let inst = Instance { target: view.target, ..Instance::new(effect, *params, seed, 0.0, Placement::at(view.at)) };
         let mut canvas = Canvas::new(TEXEL, &[(0.0, Curve::Aces), (1.0, Curve::Aces)], true);
@@ -1446,9 +1441,9 @@ pub fn coverage(effect: &Effect, params: &Params) -> Coverage {
         let mut last: Vec<(f32, f32)> = vec![(0.0, 0.0); (canvas.gw * canvas.gh) as usize];
         for i in 0..n {
             let t = i as f64 / FPS;
-            out.work += frame_particles(&inst, effect, t, &mut expected, &mut particles);
+            out.work += frame_particles(&inst, t, &mut thin, &mut particles);
             canvas.clear();
-            draw_frame(&mut canvas, &particles, &looks, effect);
+            draw_frame(&mut canvas, &particles, &looks, effect, &mut thin);
             out.work += 2 * canvas.writes + 2 * texels as u64;
             let (mut cover, mut changed, mut up, mut down, mut red) = (0u32, 0u32, 0.0f32, 0.0f32, 0u32);
             let (black, white) = (&canvas.layers[0], &canvas.layers[1]);
@@ -1498,47 +1493,86 @@ fn looks<'a>(effect: &Effect, assets: &'a [Option<Tex>]) -> Vec<Look<'a>> {
         .collect()
 }
 
-/// The particles of `inst` at `t` into `particles`, thinned as the engine's budget thins them
-/// past [`MAX_PARTICLES`]; the work done.
-fn frame_particles(inst: &Instance, effect: &Effect, t: f64, expected: &mut [f32], particles: &mut Vec<Particle>) -> u64 {
-    eval::expected(inst, t, expected);
-    let total: f32 = expected.iter().sum();
-    let keep = if total > MAX_PARTICLES as f32 { MAX_PARTICLES as f32 / total } else { 1.0 };
-    let plans: Vec<EmitterPlan> = (0..effect.emitters.len()).map(|k| EmitterPlan { keep, material: k as u16, ..EmitterPlan::default() }).collect();
+/// How the check thins a frame: **the engine's way, by the same functions**
+/// ([`crate::budget::allocate_steady`] for what is expected, held steady; [`rarus::fill_cut`] for
+/// what was evaluated), at the check's view ([`rarus::Sight::check`]) with the check's caps
+/// ([`MAX_PARTICLES`], [`MAX_FILL`] screens, no work budget). Scratch, reused.
+#[derive(Debug, Default)]
+pub struct Thin {
+    cands: Vec<Candidate>,
+    shares: Vec<Share>,
+    /// The plans of the last [`plans`].
+    pub plans: Vec<EmitterPlan>,
+    expected: Vec<f32>,
+    scratch: Scratch,
+    cut: Vec<(f32, f32)>,
+    /// The instance's pixels a metre at its distance, and whether it has beams (how the fill cap
+    /// counts a quad: [`rarus::quad_px`]).
+    ppm: f32,
+    long: bool,
+}
+
+/// The plans the engine's frame gives `inst` at `t` seconds (the effect's own clock: it starts at
+/// `inst.start`) seen from the check's eye, into `thin.plans`: one candidate an emitter at the
+/// instance's distance (the middle of its bounds), shared out by [`crate::budget::allocate_steady`]
+/// as the engine shares its frame (with this instance alone in view).
+pub fn plans(inst: &Instance, t: f64, thin: &mut Thin) {
+    let effect = inst.effect;
+    let sight = rarus::Sight::check();
+    let (lo, hi) = eval::bounds(inst, t);
+    let centre = [(lo[0] + hi[0]) * 0.5, (lo[1] + hi[1]) * 0.5, (lo[2] + hi[2]) * 0.5];
+    let distance = dist(centre, sight.eye);
+    let px = sight.px_per_m(distance);
+    let n = effect.emitters.len();
+    thin.expected.clear();
+    thin.expected.resize(n, 0.0);
+    eval::expected(inst, t, &mut thin.expected);
+    thin.cands.clear();
+    for (k, m) in effect.emitters.iter().enumerate() {
+        thin.cands.push(Candidate {
+            priority: m.priority,
+            distance,
+            key: 1 << 3 | k as u64,
+            expected: thin.expected[k],
+            px_per_particle: budget::px_per_particle(inst, m, px, sight.screen()),
+            work: eval::work_per_particle(m),
+            lod_keep: budget::lod_keep(distance, &m.lod),
+        });
+    }
+    let mut at = |s: f64, out: &mut [f32]| eval::expected(inst, s, out);
+    budget::allocate_steady(&thin.cands, MAX_PARTICLES as f32, f32::MAX, MAX_FILL * sight.screen(), t, &mut at, &mut thin.scratch, &mut thin.shares);
+    thin.plans.clear();
+    thin.plans.extend(thin.shares.iter().enumerate().map(|(k, s)| EmitterPlan { keep: s.keep, size_boost: s.size_boost, material: k as u16, fade_top: s.fade_top, fade_band: s.fade_band }));
+    thin.ppm = px;
+    thin.long = effect.emitters.iter().any(|e| e.beam.is_some());
+}
+
+/// The particles of `inst` at `t` into `particles`, thinned as the engine's frame thins them
+/// ([`plans`]); the work done.
+fn frame_particles(inst: &Instance, t: f64, thin: &mut Thin, particles: &mut Vec<Particle>) -> u64 {
+    plans(inst, t, thin);
     particles.clear();
     let mut st = EvalStats::default();
-    eval::evaluate(inst, t, &plans, MAX_PARTICLES * 2, u64::MAX, particles, &mut st);
+    eval::evaluate(inst, t, &thin.plans, MAX_PARTICLES * 2, u64::MAX, particles, &mut st);
     st.work
 }
 
-/// One frame: every particle, in order, with the fill thinned past [`MAX_FILL`] screens.
-fn draw_frame(canvas: &mut Canvas, particles: &[Particle], looks: &[Look], effect: &Effect) {
-    let screen = f64::from(canvas.gw * canvas.gh);
-    // The fill each would take (its quad's texels); past the cap, each is kept by its own hash.
-    let mut fill = 0.0f64;
+/// One frame: every particle, in order, past [`MAX_FILL`] screens of what was evaluated cut by
+/// rank as the engine cuts its frame ([`rarus::fill_cut`]).
+fn draw_frame(canvas: &mut Canvas, particles: &[Particle], looks: &[Look], effect: &Effect, thin: &mut Thin) {
+    let sight = rarus::Sight::check();
+    thin.cut.clear();
+    let (ppm, long) = (thin.ppm, thin.long);
+    thin.cut.extend(particles.iter().map(|q| (q.rank, rarus::quad_px(q, ppm, long, &sight))));
+    let cut = rarus::fill_cut(&mut thin.cut, MAX_FILL * sight.screen());
     for q in particles {
-        fill += footprint(canvas, q);
-    }
-    let cap = f64::from(MAX_FILL) * screen;
-    let keep = if fill > cap { (cap / fill) as f32 } else { 1.0 };
-    for q in particles {
-        if keep < 1.0 && (q.id >> 8) as f32 / 16_777_216.0 >= keep {
+        if q.rank >= cut {
             continue;
         }
         let k = usize::from(q.material).min(looks.len() - 1);
         let frames = effect.emitters[k].flipbook.map_or(looks[k].grid, |fb| [fb.cols, fb.rows]);
         canvas.draw(q, &looks[k], frames);
     }
-}
-
-/// Texels a particle's quad covers (an estimate for the fill cap).
-fn footprint(canvas: &Canvas, q: &Particle) -> f64 {
-    let Some((_, d)) = canvas.project(q.position) else { return 0.0 };
-    let size = (q.size * canvas.focal / d).max(canvas.min_px);
-    let s = q.stretch;
-    let sl = (s[0] * s[0] + s[1] * s[1] + s[2] * s[2]).sqrt() * canvas.focal / d;
-    let t = canvas.texel as f32;
-    f64::from((size * (size + sl)) / (t * t)).min(f64::from(canvas.gw * canvas.gh))
 }
 
 /// One frame as the check draws it, for comparing with the engine's own frames: the effect at
@@ -1550,10 +1584,10 @@ pub fn frame(effect: &Effect, params: &Params, seed: u32, at: [f32; 3], target: 
     let looks = looks(effect, &[]);
     let inst = Instance { target, ..Instance::new(effect, *params, seed, 0.0, Placement::at(at)) };
     let mut particles = Vec::new();
-    let mut expected = vec![0.0f32; effect.emitters.len()];
-    frame_particles(&inst, effect, t, &mut expected, &mut particles);
+    let mut thin = Thin::default();
+    frame_particles(&inst, t, &mut thin, &mut particles);
     let mut canvas = Canvas::new(texel, &[(background, if tone_mapped { Curve::Aces } else { Curve::Clamp })], false);
-    draw_frame(&mut canvas, &particles, &looks, effect);
+    draw_frame(&mut canvas, &particles, &looks, effect, &mut thin);
     canvas.layers.swap_remove(0).px
 }
 

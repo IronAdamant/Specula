@@ -33,6 +33,9 @@ pub struct Particle {
     pub frame: u16,
     /// The particle's own hash (stable for its life: a later thinning keeps the same ones).
     pub id: u32,
+    /// Its rank among its emitter's ([`crate::rarus::rank`]; a beam segment: its stroke's):
+    /// fixed for its life; every thinning drops the highest first.
+    pub rank: f32,
     /// The quad's normal when it lies flat (`facing` up or plane); zero: it faces the camera.
     pub facing: [f32; 3],
     /// A beam's segment: drawn as a capsule along its stretch, so segments join into one line
@@ -381,18 +384,23 @@ pub fn seed_of(entity: u64, start: f64, param_seed: u32) -> u32 {
 /// What the caller decided for one emitter this frame.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EmitterPlan {
-    /// Fraction of its particles drawn (budget and LOD thinning: a particle is kept when its own
-    /// hash is below it, so the same ones stay).
+    /// Fraction of its particles drawn (budget, LOD and fill thinning): a particle is drawn when
+    /// its rank is below it ([`crate::rarus::rank`]: fixed for its life, so the same ones stay,
+    /// and monotone: one dropped at a lesser keep stays dropped at a greater).
     pub keep: f32,
     /// Size multiplier for the survivors (keeps a thinned effect's weight).
     pub size_boost: f32,
     /// Written into every particle.
     pub material: u16,
+    /// The edge's fade ([`crate::rarus::weight`]): a drawn particle's alpha is scaled by
+    /// `(fade_top - rank) / fade_band`, at most one. Infinite (the default): no fade.
+    pub fade_top: f32,
+    pub fade_band: f32,
 }
 
 impl Default for EmitterPlan {
     fn default() -> Self {
-        EmitterPlan { keep: 1.0, size_boost: 1.0, material: 0 }
+        EmitterPlan { keep: 1.0, size_boost: 1.0, material: 0, fade_top: f32::INFINITY, fade_band: 0.0 }
     }
 }
 
@@ -646,14 +654,14 @@ fn emitter(inst: &Instance, k: usize, e: &Emitter, prep: &Prep, plan: &EmitterPl
     }
     let lmax = e.lifetime[1] as f64;
     let stream_seed = hash3(inst.seed, emitter_key(inst.effect, k), 0xE1A7_0000);
-    // Thinned emitters visit only every `stride`-th particle (keeping each of those with
-    // probability keep × stride): the work follows what is drawn, not what would live.
+    // Thinned emitters visit only the indices that can rank below their keep (multiples of a
+    // power of two: `rarus::stride`, at most twice what is kept), each kept by its rank: the work
+    // follows what is drawn, not what would live, and the set kept is nested as the keep falls.
     if plan.keep <= 0.0 {
         return;
     }
     // A beam's strokes are never skipped (a thinned one is drawn lighter: `stroke`).
-    let stride = if plan.keep >= 1.0 || e.beam.is_some() { 1u64 } else { (1.0 / plan.keep).min(1.0e6) as u64 }.max(1);
-    let plan = &EmitterPlan { keep: (plan.keep * stride as f32).min(1.0), ..*plan };
+    let stride = if plan.keep >= 1.0 || e.beam.is_some() { 1u64 } else { crate::rarus::stride(plan.keep) };
     // Indices the stride steps over are never looked at: each one visited stands for `stride`,
     // so the live it finds are counted `stride` times, the extra as thinned (review 1, finding 7:
     // an agent read "thinned 0" while three quarters were).
@@ -683,7 +691,7 @@ fn emitter(inst: &Instance, k: usize, e: &Emitter, prep: &Prep, plan: &EmitterPl
                     continue;
                 }
                 match &e.beam {
-                    None => particle(inst, e, prep, plan, id, em_start, birth, local, t, limit, out, stats),
+                    None => particle(inst, e, prep, plan, id, crate::rarus::rank(i, unit(id, F_KEEP, 0)), em_start, birth, local, t, limit, out, stats),
                     Some(b) => {
                         let path = hash3(hash3(inst.seed ^ PATH_RATE, prep.rate.to_bits(), e.delay.to_bits()), i as u32, (i >> 32) as u32);
                         stroke(inst, e, b, prep, plan, id, path, birth, local, limit, out, stats)
@@ -731,7 +739,7 @@ fn emitter(inst: &Instance, k: usize, e: &Emitter, prep: &Prep, plan: &EmitterPl
             }
             let id = hash3(cycle_seed, j, 0x0B57);
             match &e.beam {
-                None => particle(inst, e, prep, plan, id, em_start, fired, local, t, limit, out, stats),
+                None => particle(inst, e, prep, plan, id, crate::rarus::rank(idx, unit(id, F_KEEP, 0)), em_start, fired, local, t, limit, out, stats),
                 Some(beam) => {
                     let path = hash3(hash3(hash3(inst.seed ^ PATH_BURST, (b.time + e.delay).to_bits(), b.interval.to_bits()), bi as u32, c as u32), j, 0x0B57);
                     stroke(inst, e, beam, prep, plan, id, path, fired, local, limit, out, stats)
@@ -750,6 +758,7 @@ fn particle(
     prep: &Prep,
     plan: &EmitterPlan,
     id: u32,
+    rank: f32,
     em_start: f64,
     birth: f64,
     local: f64,
@@ -766,7 +775,7 @@ fn particle(
         return;
     }
     stats.live += 1;
-    if unit(id, F_KEEP, 0) >= plan.keep {
+    if rank >= plan.keep {
         stats.thinned += 1;
         return;
     }
@@ -914,7 +923,7 @@ fn particle(
     let size = e.size.eval(u) * (e.size_random[0] + (e.size_random[1] - e.size_random[0]) * unit(id, F_SIZE, 0)) * inst.params.size * scale * plan.size_boost;
     let c = e.color.eval(u);
     let glow = e.emissive * inst.params.intensity;
-    let alpha = (e.alpha.eval(u) * inst.params.alpha).clamp(0.0, 1.0);
+    let alpha = (e.alpha.eval(u) * inst.params.alpha).clamp(0.0, 1.0) * crate::rarus::weight(rank, plan.fade_top, plan.fade_band);
     let rot0 = e.rotation_deg[0] + (e.rotation_deg[1] - e.rotation_deg[0]) * unit(id, F_ROT, 0);
     let spin = e.spin_deg[0] + (e.spin_deg[1] - e.spin_deg[0]) * unit(id, F_SPIN, 0);
     let frame = match &e.flipbook {
@@ -941,6 +950,7 @@ fn particle(
         material: plan.material,
         frame,
         id,
+        rank,
         facing: match e.facing {
             Facing::Camera => [0.0; 3],
             Facing::Up => pl.rotate([0.0, 1.0, 0.0]),
@@ -1090,6 +1100,7 @@ fn stroke(inst: &Instance, e: &Emitter, b: &Beam, prep: &Prep, plan: &EmitterPla
                 material: plan.material,
                 frame: 0,
                 id: hash3(id, tag, i as u32),
+                rank: unit(id, F_KEEP, 0),
                 facing: [0.0; 3],
                 capsule: true,
             });
@@ -1197,10 +1208,15 @@ pub fn bounds(inst: &Instance, t: f64) -> ([f32; 3], [f32; 3]) {
 /// Particles an instance is expected to have alive at `t` (analytic, before thinning), per
 /// emitter.
 pub fn expected(inst: &Instance, t: f64, out: &mut [f32]) {
-    let age = (t - inst.start) as f32;
-    for (k, e) in inst.effect.emitters.iter().enumerate() {
+    expected_of(inst.effect, &inst.params, inst.start, t, out);
+}
+
+/// [`expected`] of an instance of `effect` with `params` started at `start`.
+pub fn expected_of(effect: &Effect, params: &Params, start: f64, t: f64, out: &mut [f32]) {
+    let age = (t - start) as f32;
+    for (k, e) in effect.emitters.iter().enumerate() {
         if let Some(slot) = out.get_mut(k) {
-            *slot = e.expected(age) * inst.params.rate;
+            *slot = e.expected(age) * params.rate;
         }
     }
 }
@@ -1766,7 +1782,9 @@ mod tests {
         evaluate(&inst, 20.0, &[EmitterPlan::default()], usize::MAX, u64::MAX, &mut all, &mut s);
         assert!((995..=1001).contains(&s.live), "{s:?}");
         evaluate(&inst, 20.0, &[EmitterPlan { keep: 0.01, ..Default::default() }], usize::MAX, u64::MAX, &mut few, &mut sf);
-        assert!(sf.visited <= 12, "the stride thins across cycles: {sf:?}");
+        // Indices visited: the multiples of a power of two (`rarus::stride`), at most twice what
+        // is kept (about 10 of 1,000).
+        assert!(sf.visited <= 22, "the stride thins across cycles: {sf:?}");
         assert!(few.iter().all(|p| all.contains(p)), "a subset");
         // The caller's work budget stops evaluation mid-emitter.
         let (mut capped, mut sc) = (Vec::new(), EvalStats::default());
