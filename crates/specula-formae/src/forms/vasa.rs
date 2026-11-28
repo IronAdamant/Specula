@@ -1169,7 +1169,10 @@ fn goblet_anchors(a: &Args) -> Vec<Anchor> {
 
 // ---------------------------------------------------------------- the tables
 
-const PROFILE_ABOUT: &str = "the wall's outline (MPRG 1998, section 4): 1 cylindrical (upright: rim and base the greatest), 2 conical (narrowing straight from the base, the greatest, to the rim), 3 flared (widening straight from the base to the rim, the greatest), 4 rounded (two arcs, upright at the greatest diameter), 5 barrel-shaped (one arc from base to rim, widest between; rim and base about equal), 6 carinated (two straight sides meeting at the greatest diameter in a sharp angle), 7 waisted (curving in from the base to a waist and out to the rim), 8 shouldered (a straight lower body, rounded where it turns in to a straight shoulder, a marked angle at the neck), 9 necked (the rounded wall under a neck), 10 globular (rounded all over: from the base level, with no basal angle, to the girth, and in to the neck), 11 hemispherical (one curve from the base level up to the rim, the greatest, with no basal angle); each form takes the ones its about names";
+const PROFILE_ABOUT: &str = "the wall's outline (MPRG 1998, section 4): 1 cylindrical (upright: rim and base the greatest), 2 conical (narrowing straight from the base, the greatest, to the rim), 3 flared (widening straight from the base to the rim, the greatest), 4 rounded (two arcs, upright at the greatest diameter), 5 barrel-shaped (one arc from base to rim, widest between; rim and base about equal), 6 carinated (two straight sides meeting at the greatest diameter in a sharp angle), 7 waisted (curving in from the base to a waist and out to the rim), 8 shouldered (a straight shoulder, a marked angle at the neck), 9 necked (rounded, under a neck), 10 globular (a round base, no basal angle), 11 hemispherical (one curve from a round base to the rim); each form takes the ones its about names";
+/// The closed forms' profiles, said shortly (an answer's ceiling): the jug takes 1, 2, 4, 5, 6, 8
+/// and 10, the jar 4, 6, 8 and 10.
+const CLOSED_ABOUT: &str = "the wall's outline (MPRG section 4), under a neck: 1 cylindrical, 2 conical, 4 rounded, 5 barrel-shaped, 6 carinated (biconical), 8 shouldered, 10 globular (a round base); each form takes the ones its about names";
 
 macro_rules! vessel_params {
     ($d:expr, $hr:expr, $hlo:expr, $rim:expr, $base:expr, $wall:expr, $floor:expr, $profile:expr) => {
@@ -1190,7 +1193,7 @@ const WAIST: Param = ratio("waist_ratio", "the waist's outside diameter over the
 const HANDLES: [Param; 5] = [
     count("handles", "how many loop handles (two stand opposed)", 1.0, 1.0, 2.0),
     count("part", "which part to build: 0 the body, 1 or 2 a handle (a closed part of its own in the body's frame, its ends sunk into the wall: build each and set them together unmoved)", 0.0, 0.0, 2.0),
-    len("finger_room", "the clear gap between the handle's inside and the wall at its grip (m): 25 mm, the middle finger's depth at its middle joint and a margin (research A9; a hand does not grow with the vessel)", ROOM_MUG),
+    len("finger_room", "the clear gap from the handle to the wall (m): a measured finger (research A9)", ROOM_MUG),
     len("handle_thickness", "the handle's thickness (a strap's width is 2.5 times it)", 0.007),
     count("handle_shape", "the handle's section: 1 a strap (an oval, wider than thick), 2 a rod (round)", 1.0, 1.0, 2.0),
 ];
@@ -1218,12 +1221,12 @@ const P_BEAKER: [Param; 10] = cat::<7, 3, 10>(vessel_params!(0.08, 1.27, 0.1, 1.
 /// A neck's numbers (the engine's own: the guide gives no neck's proportions, research 8).
 const fn neck(n: f64, nh: f64, angle: f64) -> [Param; 3] {
     [
-        ratio("neck_ratio", "the neck's least outside diameter over the greatest (necked profiles; the engine's own)", n, 0.05, 0.98),
-        ratio("neck_height_ratio", "the neck's height, from its narrowest point up to the rim, a share of the wall's height (the engine's own)", nh, 0.02, 0.6),
-        deg("rim_angle", "the rim's turn above the neck, from upright at the rim's height: over 0 everted (turned out), 0 upright, under 0 inturned (MPRG 11.7; the engine's own)", angle, -60.0, 60.0),
+        ratio("neck_ratio", "the neck's least diameter over the greatest", n, 0.05, 0.98),
+        ratio("neck_height_ratio", "the neck's height, narrowest point to rim, a share of the height", nh, 0.02, 0.6),
+        deg("rim_angle", "the rim's angle from upright: over 0 everted, under 0 inturned (MPRG 11.7)", angle, -60.0, 60.0),
     ]
 }
-const STAND: Param = count("stand", "what it stands on: 1 its base, a flat; 2 a foot-ring, a band one wall wide and one wall high round the base's edge (MPRG 11.1; the engine's own size)", 1.0, 1.0, 2.0);
+const STAND: Param = count("stand", "1 a flat base, 2 a foot-ring (MPRG 11.1)", 1.0, 1.0, 2.0);
 const THICK: Param = len("handle_thickness", "the handle's thickness (a strap's width is 2.5 times it)", 0.007);
 const SHAPE: Param = HANDLES[4];
 
@@ -1232,7 +1235,7 @@ const SHAPE: Param = HANDLES[4];
 const P_MUG: [Param; 16] = cat::<11, 5, 16>(cat::<8, 3, 11>(cat::<7, 1, 8>(vessel_params!(0.08, 1.25, 0.1, 1.0, 1.0, 0.004, 0.006, 1.0), [TURN]), neck(0.8, 0.3, 10.0)), HANDLES);
 /// The cup: the guide has its rule (rim over base and height) and the research no measure (the
 /// Met's search found none): flared, its height 0.6 of its rim, the engine's own.
-const P_CUP: [Param; 16] = cat::<11, 5, 16>(cat::<8, 3, 11>(cat::<7, 1, 8>(vessel_params!(0.1, 0.6, 0.1, 1.0, 0.5, 0.003, 0.005, 3.0), [TURN]), neck(0.85, 0.3, 15.0)), [HANDLES[0], HANDLES[1], len("finger_room", "the clear gap between the handle's inside and the wall at its grip (m): 19 mm, the index finger's depth at its end joint and a margin (research A9; a hand does not grow with the vessel)", ROOM_CUP), len("handle_thickness", "the handle's thickness (a strap's width is 2.5 times it)", 0.006), HANDLES[4]]);
+const P_CUP: [Param; 16] = cat::<11, 5, 16>(cat::<8, 3, 11>(cat::<7, 1, 8>(vessel_params!(0.1, 0.6, 0.1, 1.0, 0.5, 0.003, 0.005, 3.0), [TURN]), neck(0.85, 0.3, 15.0)), [HANDLES[0], HANDLES[1], len("finger_room", "the clear gap from the handle to the wall (m): a measured finger (research A9)", ROOM_CUP), len("handle_thickness", "the handle's thickness (a strap's width is 2.5 times it)", 0.006), HANDLES[4]]);
 
 /// The open forms' numbers: the greatest diameter is the rim's unless a profile turns it in.
 macro_rules! open_params {
@@ -1257,7 +1260,7 @@ macro_rules! closed_params {
             ratio("base_ratio", "the base's outside diameter over the greatest", $base, 0.05, 1.0),
             len("wall", "the wall's thickness, measured across the wall", $wall),
             len("floor", "the floor's thickness", $floor),
-            count("profile", PROFILE_ABOUT, $profile, 1.0, 11.0),
+            count("profile", CLOSED_ABOUT, $profile, 1.0, 11.0),
             ratio("turn_ratio", "where the girth is, a share of the height from the wall's foot up to the neck", $turn, 0.02, 0.98),
         ]
     };
@@ -1273,7 +1276,7 @@ const P_JUG: [Param; 15] = cat::<11, 4, 15>(
 /// guide's medium); no handle unless asked; its neck, its base and its size the engine's own.
 const P_JAR: [Param; 16] = cat::<11, 5, 16>(
     cat::<10, 1, 11>(cat::<7, 3, 10>(closed_params!(0.2, 1.0, 0.6, 0.006, 0.008, 4.0, 0.55), neck(0.75, 0.08, 30.0)), [STAND]),
-    [count("handles", "how many loop handles from the neck to the shoulder (two stand opposed; MPRG 4.2: the handled jar)", 0.0, 0.0, 2.0), HANDLES[1], HANDLES[2], THICK, SHAPE],
+    [count("handles", "loop handles, neck to shoulder (MPRG 4.2)", 0.0, 0.0, 2.0), HANDLES[1], HANDLES[2], THICK, SHAPE],
 );
 const P_GOBLET: &[Param] = &[
     len("diameter", "the bowl's greatest outside diameter (65 mm: the ISO tasting glass)", 0.065),
