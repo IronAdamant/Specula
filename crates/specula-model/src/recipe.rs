@@ -2111,6 +2111,8 @@ struct BuiltPart {
     blend: Option<f32>,
     /// Box-projected UVs at this many metres per repeat (textured parts).
     uv_scale: Option<f32>,
+    /// How its points are joined when it is meshed (a tree's wood asks for the exact weld only).
+    weld: crate::shape::Weld,
 }
 
 /// Meshes every part and merges them by material. With a rig, each part's vertices are bound
@@ -2125,7 +2127,7 @@ fn assemble_counted(parts: &[(&Shape, &BuiltPart)], skin: Option<(&Rig, &[Bindin
     let mut mesh = MeshData::default();
     let mut counts = Vec::with_capacity(parts.len());
     for (k, (shape, info)) in parts.iter().enumerate() {
-        let mut m = shape.finalize_with_uvs(info.smooth_angle, &info.material, info.uv_scale);
+        let mut m = shape.finalize_welded(info.smooth_angle, &info.material, info.uv_scale, info.weld);
         if let Some((rig, binds)) = skin {
             let (j, w) = if binds[k].radii.is_empty() {
                 rig.bind(&m.positions, &binds[k].bones, binds[k].blend)
@@ -2202,7 +2204,7 @@ fn build_parts(
                     Some(x) => smooth_of(x, &format!("{}.smooth_angle", part.path))?,
                     None => default_smooth,
                 };
-                vec![BuiltPart { shape, material, smooth_angle: smooth, lod_detail: 1.0, bones: Vec::new(), blend: None, uv_scale: None }]
+                vec![BuiltPart { shape, material, smooth_angle: smooth, lod_detail: 1.0, bones: Vec::new(), blend: None, uv_scale: None, weld: Default::default() }]
             }
             Source::Include { asset, params: inc_params } => {
                 let path = format!("{}.include", part.path);

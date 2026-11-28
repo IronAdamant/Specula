@@ -88,13 +88,16 @@ impl Gen<'_, '_> {
         let tree::Built { wood, leaves: cards, stats: st } = built;
         let wood_triangles = wood.triangle_count();
         let mut out = Vec::new();
+        // Every tube and every card is whole by its own construction and shares no point with
+        // another: meshed with the exact weld only (the 10 µm grid joined two tubes 16 µm apart).
+        let exact = |p: BuiltPart| BuiltPart { weld: crate::shape::Weld::Exact, ..p };
         let bark = mat_of("bark")?;
         let colour = Some(self.material_color(&bark));
-        out.push(self.piece(wood, &bark, colour));
+        out.push(exact(self.piece(wood, &bark, colour)));
         if cards.triangle_count() > 0 {
             let leaf = mat_of("leaf")?;
             let colour = Some(self.material_color(&leaf));
-            out.push(self.piece(cards, &leaf, colour));
+            out.push(exact(self.piece(cards, &leaf, colour)));
         }
         let round = |x: f64| Json::Num(dmath::round_f64(x * 1e5) / 1e5);
         c.stat(
@@ -102,7 +105,7 @@ impl Gen<'_, '_> {
             Json::obj([
                 ("op", Json::from("tree")),
                 ("branches", Json::arr(st.branches.map(Json::from))),
-                ("pruned", Json::obj([("short", Json::from(st.pruned[0])), ("crowded", Json::from(st.pruned[1])), ("thin", Json::from(st.pruned[2])), ("joined", Json::from(st.pruned[3]))])),
+                ("pruned", Json::obj([("short", Json::from(st.pruned[0])), ("crowded", Json::from(st.pruned[1])), ("thin", Json::from(st.pruned[2]))])),
                 ("trimmed", Json::from(st.trimmed)),
                 ("clamped", Json::from(st.clamped)),
                 ("floored", Json::from(st.floored)),

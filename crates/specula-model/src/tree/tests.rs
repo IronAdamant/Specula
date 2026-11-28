@@ -28,12 +28,62 @@ fn broadleaf(height: f64, dbh: f64, seed: u64) -> TreeSpec {
     }
 }
 
-/// Open edges as the model counts them: after the finalize's weld ([`WELD`]), which joins points
-/// that round to one cell of its grid (an exact weld alone missed random_370's).
+/// Open edges as the model counts them: the tree's parts are meshed with the exact weld only
+/// ([`crate::shape::Weld::Exact`]), and the model counts after an exact weld.
 fn open_edges(s: &Shape) -> usize {
-    let mut w = s.clone();
-    w.weld(WELD as f32);
-    w.open_edge_count()
+    s.open_edge_count()
+}
+
+/// How the tree is apart, from its own mesh (each wood triangle's branch in `owners`): the open
+/// edges of its tubes each taken by itself, the points (by their bits) two tubes share, the
+/// points two cards share, and the points a card shares with the wood.
+fn apart(spec: &TreeSpec) -> [usize; 4] {
+    let sk = spec.grow().unwrap();
+    let (wood, leaves) = spec.mesh(&sk);
+    assert_eq!(wood.owners.len(), wood.tris.len());
+    let key = |p: V3| p.map(f32::to_bits);
+    // Every directed edge with its tube, sorted: a closed tube has each edge once, and once back.
+    let mut edges: Vec<(u32, [u32; 3], [u32; 3])> = Vec::with_capacity(3 * wood.tris.len());
+    for (t, o) in wood.tris.iter().zip(&wood.owners) {
+        for k in 0..3 {
+            edges.push((*o, key(wood.positions[t[k] as usize]), key(wood.positions[t[(k + 1) % 3] as usize])));
+        }
+    }
+    edges.sort_unstable();
+    let uses = |e: &(u32, [u32; 3], [u32; 3])| edges.partition_point(|x| x <= e) - edges.partition_point(|x| x < e);
+    let open = edges.iter().filter(|e| uses(e) != 1 || uses(&(e.0, e.2, e.1)) != 1).count();
+    // Each point with its tube (or card), sorted and each pair once: a point of two is shared.
+    let points = |s: &Shape, owner: &dyn Fn(usize) -> u32| {
+        let mut v: Vec<([u32; 3], u32)> = s.tris.iter().enumerate().flat_map(|(i, t)| t.map(|x| (key(s.positions[x as usize]), owner(i)))).collect();
+        v.sort_unstable();
+        v.dedup();
+        v
+    };
+    let shared = |v: &[([u32; 3], u32)]| v.windows(2).filter(|w| w[0].0 == w[1].0).count();
+    let w = points(&wood, &|i| wood.owners[i]);
+    let c = points(&leaves, &|i| (i / 2) as u32);
+    let in_wood = c.iter().filter(|(p, _)| w.binary_search_by(|x| x.0.cmp(p)).is_ok()).count();
+    [open, shared(&w), shared(&c), in_wood]
+}
+
+/// Each tube is closed by itself, no two tubes share a point, and no card shares a point with
+/// another card or with the wood: what lets the model mesh the tree with the exact weld only.
+/// The library's three kinds (as the plan writes them at their means), the whorled spruce and
+/// the two the soundness search found open (random_370, random_524).
+#[test]
+fn every_tube_is_closed_by_itself_and_shares_no_point() {
+    let spruce = TreeSpec {
+        crown: Crown::Cone,
+        crown_depth: 11.0,
+        orders: vec![Order { angle_top: 60.0, ..order(45, 84.0, 1.0, 100.0, 0.2, 30.0, 5) }, order(225, 60.0, 0.45, 95.0, 0.1, 180.0, 1)],
+        leaves: Some(Leaves { cards: 900, size: 0.4 }),
+        ..broadleaf(18.0, 0.3, 3)
+    };
+    let leafy = TreeSpec { leaves: Some(Leaves { cards: 700, size: 1.0 }), ..broadleaf(15.0, 0.6, 1) };
+    let tiny = TreeSpec { orders: every_branch(64), pipe: PIPE[0], leaves: Some(Leaves { cards: MAX_CARDS, size: 0.01 }), ..broadleaf(HEIGHT[0], DBH[0], 2) };
+    for (name, spec) in [("spruce", spruce), ("leafy", leafy), ("tiny", tiny), ("random_370", random_370()), ("random_524", random_524())] {
+        assert_eq!(apart(&spec), [0, 0, 0, 0], "{name}: [open edges of tubes alone, points two tubes share, two cards, a card and the wood]");
+    }
 }
 
 /// Every branch the count placed is built or counted as pruned (each order had a branch to grow
@@ -214,6 +264,10 @@ fn a_recipe_builds_a_tree_and_says_what_it_built() {
     assert_eq!(m.hash, again.hash);
     // Open only where the cards are: each a quad.
     assert_eq!(m.open_edges, 4 * 300);
+    // Meshed with the exact weld only: no triangle of the tree's is dropped or joined.
+    let said = |k: &str| m.extras.stats.iter().find_map(|(_, j)| j.get(k)).and_then(|n| n.as_u64()).unwrap() as usize;
+    assert_eq!(m.lods[0].triangle_count(), said("wood_triangles") + said("card_triangles"));
+    assert!(m.extras.stats.iter().all(|(_, j)| j.get("pruned").is_some_and(|p| p.get("joined").is_none())));
     let bare = text.replace(r#""leaves": { "cards": 300, "size": 0.8 }, "#, "");
     let b = build(&bare, &BuildParams::new(&style)).unwrap();
     assert_eq!(b.open_edges, 0);
@@ -256,7 +310,7 @@ fn kept_by_the_rules(spec: &TreeSpec) {
 }
 
 /// A tiny tree asked for every branch keeps what the mesh can hold, says what it left off, and
-/// is closed after the finalize's weld.
+/// is closed.
 #[test]
 fn a_tiny_trunk_with_every_branch_prunes_what_the_mesh_cannot_hold_and_stays_closed() {
     let spec = TreeSpec { orders: every_branch(64), pipe: PIPE[0], ..broadleaf(HEIGHT[0], DBH[0], 2) };
@@ -292,7 +346,8 @@ fn random_370() -> TreeSpec {
 /// its 1 cm crown, every branch lifted to the least length (0.5 mm), its second order 13 to a
 /// branch. Two of them started 16 µm apart in one direction and the finalize's 10 µm weld joined
 /// their rings along an edge (4 open edges; each tube alone was closed). Now each branch its
-/// rule makes shorter than the least is pruned, and the tree is closed.
+/// rule makes shorter than the least is pruned, the wood is meshed with the exact weld only, and
+/// the tree is closed.
 #[test]
 fn random_370_is_pruned_closed() {
     let spec = random_370();
@@ -358,16 +413,16 @@ fn random_524() -> TreeSpec {
 /// mm thick, leaving one point of a 2.7 mm trunk nearly level. Each ring's first point is its
 /// direction's nearest to straight up, so the rings of two level branches from one point share
 /// their top and bottom points, and the finalize's weld made their caps share a diagonal (4
-/// open edges). Now the weld is run on the wood and the later of two branches it would join is
-/// left off.
+/// open edges). Now each branch of a whorl starts its rings [`PHASE`] of a side round from the
+/// one before it, the wood is meshed with the exact weld only, and every branch is kept.
 #[test]
-fn random_524_is_pruned_closed() {
+fn random_524_is_closed_with_every_branch() {
     let spec = random_524();
     let t = spec.build(u64::MAX).unwrap();
     assert_eq!(open_edges(&t.wood), 0, "{:?}", t.stats);
-    assert!(t.stats.pruned[3] > 0, "{:?}", t.stats);
+    assert_eq!(t.stats.branches, [1, 23, 0, 0], "{:?}", t.stats);
     accounted(&spec, &t);
-    assert!(t.wood.owners.is_empty(), "the owners used to check the weld are not handed over");
+    assert!(t.wood.owners.is_empty(), "each triangle's branch is not handed over");
     assert!(t.wood.bounds().min[1].abs() < 1e-6, "it stands on the ground: {:?}", t.wood.bounds());
 }
 

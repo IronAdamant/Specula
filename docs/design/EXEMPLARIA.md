@@ -749,17 +749,19 @@ after the others, its name at the end of the `use {...}` line, its arm in the di
   other radius follows. **Closed**: each branch a closed tube starting on its parent's axis, at
   most 0.85 of what its parent's polygon holds there (a child the rule makes thicker is thinned
   with everything it carries, `clamped`); the wood is closed shells that cross, never share a
-  face, and the model's `open_edges` is the cards' own (four a card). **Pruned, never opened**
-  (the soundness search's random_370: sub-millimetre branches 16 µm apart, joined along an edge
-  by the finalize's 10 µm weld): a branch is left off, with all it would carry, when its rule
-  makes it shorter than 0.5 mm or a thousandth of the height (`short`), when it starts within
-  0.1 mm of the branch before it on its parent (`crowded`), or when its radius where it leaves
-  is under 0.1 mm (`thin`, the mesh's least ring; a ring further along a kept branch is built at
-  it, `floored`), or when the finalize's weld, run on the wood before it is handed over, would
-  join its tube to another's (`joined`: the later goes, at most three passes; the search's
-  random_524, level branches of one whorl whose rings shared their top and bottom points); the
-  build's stat line says each (`pruned`), and the cards are all built on what is kept. The trunk
-  is never pruned: a `dbh` under 0.2 mm, or a trunk the weld would close, is refused by name. A
+  face, and the model's `open_edges` is the cards' own (four a card). **Not welded across its
+  tubes**: no two tubes and no two cards share a point, so the wood and the cards are meshed
+  with the exact weld only (`Weld::Exact`; the finalize's 10 µm grid joined two tubes of the
+  soundness search's random_370 16 µm apart along an edge and opened them), and the branches of
+  one whorl start their rings a golden share of a side round from each other (random_524: level
+  branches of one whorl shared their top and bottom points). **Pruned where the mesh is too
+  fine**: a branch is left off, with all it would carry, when its rule makes it shorter than
+  0.5 mm or a thousandth of the height (`short`), when it starts within 0.1 mm of the branch
+  before it on its parent (`crowded`: the two would lie in one another's surface), or when its
+  radius where it leaves is under 0.1 mm (`thin`, the mesh's least ring; a ring further along a
+  kept branch is built at it, `floored`); the build's stat line says each (`pruned`), and the
+  cards are all built on what is kept. The trunk is never pruned: a `dbh` under 0.2 mm is
+  refused by name. A
   leaning tree is raised by its wood's lowest point, so it stands on the ground. **Counted
   before it is built**, as ceilings (exact where nothing is pruned): at most 64, 512 and 1,024
   branches by order and 4,096 cards,
@@ -785,7 +787,7 @@ after the others, its name at the end of the `use {...}` line, its arm in the di
   needle sprays). Heights and crown radii from Pretzsch et al. 2015 (S6 Tables 2 and 4). S6's height is a 5%
   quantile, so a kind's height is the engine's own median from it (`own`: the curve times
   exp(1.645 x 0.2) = 1.39, 0.2 an assumed spread of ln h; E1 has no median for these species,
-  a gap for the researcher); its crown is still S6's 95% quantile, open-grown and wide, crown ratios from Westfall et al. 2019 (S24, northern US groups:
+  a gap for the researcher); its crown radius is the engine's own median from S6's 95% quantile in the same way (divided by 1.39, `own`), crown ratios from Westfall et al. 2019 (S24, northern US groups:
   white oaks, yellow birch, spruce and fir), the spruce's branch angle from Budeanu et al. 2012
   (S11), divergence angles from Okabe 2015 and ABOP (S13, S2), the pipe exponent from ABOP and
   Eloy 2011 (S2, S5), leaf and needle lengths from Flora of North America (E2 §3). Branch counts,
