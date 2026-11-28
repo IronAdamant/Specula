@@ -282,7 +282,8 @@ fn a_page_fits_its_ceiling_at_the_longest_paths() {
             let page = answer(&s, &Query { cursor: cursor.clone(), ..q.clone() }).unwrap();
             assert!(page.to_string().len() + room <= MAX_ROWS_BYTES, "{limit} a page: {} bytes", page.to_string().len());
             let items = page.get("items").and_then(Json::as_array).unwrap();
-            assert!(!items.is_empty());
+            // (Empty only at the end: the rows after the last cursor were deleted.)
+            assert!(!items.is_empty() || page.get("next_cursor").is_none(), "{page}");
             for r in items {
                 given.push(r.get("id").and_then(Json::as_str).unwrap().to_owned());
             }
@@ -309,8 +310,9 @@ fn a_page_fits_its_ceiling_at_the_longest_paths() {
             assert_eq!(given.iter().filter(|g| *g == p).count(), 1, "{limit} a page: a row that stayed is given once");
         }
     }
-    // Every row a long cursor's place was found in, deleted: the page begins before it, says so,
-    // and passes over no row.
+    // The page's last row and every row after it in its folder deleted, one row of the folder
+    // left: the next page begins exactly after the last row (a whole key, not a prefix), and
+    // says nothing of a resumption.
     let mut s = Store { open: true, ..Store::default() };
     for i in 0..6 {
         add(&mut s, &path(i), FileKind::Recipe, "{}");
@@ -318,11 +320,30 @@ fn a_page_fits_its_ceiling_at_the_longest_paths() {
     add(&mut s, "assets/zz.json", FileKind::Recipe, "{}");
     let q = Query { kind: Some("recipes".into()), limit: Some(1), ..Query::default() };
     let c = answer(&s, &q).unwrap().get("next_cursor").and_then(Json::as_str).unwrap().to_owned();
+    assert_eq!(&c[16..17], "d", "a key this deep is carried by its folders: {}", c.len());
     for i in 1..6 {
         s.files.remove(&path(i));
     }
-    let page = answer(&s, &Query { cursor: Some(c), ..q.clone() }).unwrap();
-    assert!(page.get("resumed").is_some(), "{page}");
+    let ids = |page: &Json| page.get("items").and_then(Json::as_array).unwrap().iter().map(|r| r.get("id").and_then(Json::as_str).unwrap().to_owned()).collect::<Vec<_>>();
+    let page = answer(&s, &Query { cursor: Some(c.clone()), ..q.clone() }).unwrap();
+    assert!(page.get("resumed").is_none() && ids(&page) == [id_of("assets/zz.json")], "{page}");
+    // A row added in the folder after the cursor's place is given; one before it is not.
+    add(&mut s, &format!("{deep}/001zz.json"), FileKind::Recipe, "{}");
+    add(&mut s, &format!("{deep}/000.json"), FileKind::Recipe, "{}");
+    let page = answer(&s, &Query { cursor: Some(c.clone()), ..q.clone() }).unwrap();
+    assert!(ids(&page) == [id_of(&format!("{deep}/001zz.json"))], "{page}");
+    // Every row of the folder deleted: the page begins before the cursor's place, says so, and
+    // passes over no row.
+    for p in [path(0), format!("{deep}/001zz.json"), format!("{deep}/000.json")] {
+        s.files.remove(&p);
+    }
+    let page = answer(&s, &Query { cursor: Some(c.clone()), ..q.clone() }).unwrap();
+    assert!(page.get("resumed").is_some() && ids(&page) == [id_of("assets/zz.json")], "{page}");
+    // A made-up cursor is refused: one digit changed, a cursor of no form, or digits alone.
+    for bad in [format!("{}{}", &c[..c.len() - 1], if c.ends_with('0') { '1' } else { '0' }), format!("{}x{}", &c[..16], &c[17..]), "0".repeat(40)] {
+        let e = answer(&s, &Query { cursor: Some(bad.clone()), ..q.clone() }).unwrap_err();
+        assert_eq!(e.get("error").and_then(Json::as_str), Some("cursor_malformed"), "{bad}");
+    }
     // One row that cannot fit (no row the catalogue makes today is that large: its fields are
     // bounded; this is the guard behind them): its longest text cut, with a mark.
     let big = Json::obj([("path", Json::from("p")), ("about", Json::obj([("made", Json::from("\u{1}".repeat(3000)))]))]);

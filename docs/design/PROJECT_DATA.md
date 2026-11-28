@@ -222,6 +222,9 @@ humans, editors, Git and the next engine see. They are kept equal like this:
 - **Case.** On Windows two paths that differ only in case are one file: creating one is refused (`case_clash`),
   comparing with Unicode case folding (`Ä` and `ä` clash), and device names (`CON`, `COM1`-`COM9`, `COM¹`,
   `CONIN$`, ...) are refused as names.
+  The engine finds a project's own files by name in the same way: on Windows a name is matched
+  without regard to case, so `GAME.JSON` at a project's root is its game file (mirrored as
+  `game.json`), and `Notes/` its notes folder; elsewhere the names are matched as written.
 - **Versions never repeat at a path.** A world remembers each deleted file's last version (the 16,384 most recently
   deleted paths; past that the oldest tombstone goes and its version raises a floor for every path), and a file made
   there again continues from it, so an `expect_version` read from the old file can never match the new one.

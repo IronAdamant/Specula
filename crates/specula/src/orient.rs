@@ -286,44 +286,38 @@ fn assets_line(f: &Facts) -> Option<String> {
     Some(format!("{whose}: {}; project_catalog lists them by folder and name, each with one line of what it is and the snippet that reuses it.", parts.join(", ")))
 }
 
-/// The files of a listed kind the store does not hold: how many of each kind, and why, in the
-/// engine's own words with numbers only.
+/// The files of a listed kind the store does not hold: how many of each kind, then why, all on
+/// one line (a few words a reason, each counted once), in the engine's own words with numbers
+/// only. The notes and the game file have lines of their own as well.
 fn unlisted_line(f: &Facts) -> Option<String> {
     use crate::project::Unmirrored;
     if f.unlisted.is_empty() && !f.cut_short && f.capped.is_empty() {
         return None;
     }
     let mut by_label: BTreeMap<&str, usize> = BTreeMap::new();
-    let mut by_why: BTreeMap<Unmirrored, usize> = BTreeMap::new();
+    let mut by_why: BTreeMap<&str, usize> = BTreeMap::new();
     for ((label, why), n) in &f.unlisted {
         *by_label.entry(label).or_default() += n;
-        *by_why.entry(*why).or_default() += n;
+        let said = match why {
+            Unmirrored::PastLimit => "past its limits",
+            Unmirrored::NameNotText | Unmirrored::NameNotAllowed | Unmirrored::NameTooLong => "a name it cannot hold",
+            Unmirrored::TooDeep => "too deep",
+            Unmirrored::Unreadable => "not UTF-8 text",
+            Unmirrored::TooLarge => "too large",
+        };
+        *by_why.entry(said).or_default() += n;
     }
     let kinds: Vec<String> = LEFT_OUT_LABELS.iter().filter_map(|l| by_label.get(l).map(|n| format!("{n} {l}"))).collect();
-    let whys: Vec<String> = by_why
-        .iter()
-        .map(|(w, n)| {
-            let said = match w {
-                Unmirrored::PastLimit => "past the store's limits",
-                Unmirrored::NameNotText => "with a name that is not text",
-                Unmirrored::NameNotAllowed => "with a name some system refuses",
-                Unmirrored::TooDeep => "too deep",
-                Unmirrored::Unreadable => "not UTF-8 text",
-                Unmirrored::NameTooLong => "with a name too long",
-                Unmirrored::TooLarge => "too large",
-            };
-            format!("{n} {said}")
-        })
-        .collect();
+    let whys: Vec<String> = by_why.iter().map(|(w, n)| format!("{n} {w}")).collect();
     // (What was not looked at is said, never "none": only what the engine saw is counted.)
     let mut line = if kinds.is_empty() { "Not in the store: none of the files seen".to_owned() } else { format!("Not in the store: {} ({})", kinds.join(", "), whys.join(", ")) };
     if f.cut_short {
         line.push_str(&format!("; a walk of the disk stopped at {} entries, so there may be more", crate::project::SCAN_ENTRIES));
     }
     if let Some(folders) = capped_folders(f) {
-        line.push_str(&format!("; {folders} held more than {} entries, of which the rest were not looked at", crate::project::OWN_FOLDER_ENTRIES));
+        line.push_str(&format!("; {folders} held more than {} entries, the rest not looked at", crate::project::OWN_FOLDER_ENTRIES));
     }
-    line.push_str("; project_catalog {} counts them by kind and why; a project_read of one left out for room takes it in once the store has room.");
+    line.push_str("; project_catalog {} says each kind and why.");
     Some(line)
 }
 
@@ -350,21 +344,23 @@ fn capped_folders(f: &Facts) -> Option<String> {
 /// free, so one left out for room means the store is full.
 fn reasons(f: &Facts, label: &str) -> String {
     use crate::project::Unmirrored;
-    let whys: Vec<(Unmirrored, usize)> = f.unlisted.iter().filter(|((l, _), _)| *l == label).map(|((_, w), n)| (*w, *n)).collect();
+    // (A few words a reason; reasons said alike are counted once, together.)
+    let mut whys: Vec<(&str, usize)> = Vec::new();
+    for ((_, w), n) in f.unlisted.iter().filter(|((l, _), _)| *l == label) {
+        let said = match w {
+            Unmirrored::PastLimit => "the store is full",
+            Unmirrored::TooLarge => "too large: over 1 MiB",
+            Unmirrored::Unreadable => "not UTF-8 text",
+            Unmirrored::TooDeep => "too deep",
+            Unmirrored::NameNotText | Unmirrored::NameNotAllowed | Unmirrored::NameTooLong => "a name it cannot hold",
+        };
+        match whys.iter_mut().find(|(s, _)| *s == said) {
+            Some((_, m)) => *m += n,
+            None => whys.push((said, *n)),
+        }
+    }
     let several = whys.len() > 1;
-    whys.iter()
-        .map(|(w, n)| {
-            let said = match w {
-                Unmirrored::PastLimit => "the store is full",
-                Unmirrored::TooLarge => "too large: a file is mirrored up to 1 MiB of text",
-                Unmirrored::Unreadable => "not UTF-8 text",
-                Unmirrored::TooDeep => "too deep",
-                Unmirrored::NameNotText | Unmirrored::NameNotAllowed | Unmirrored::NameTooLong => "a name the store cannot hold",
-            };
-            if several { format!("{n} {said}") } else { said.to_owned() }
-        })
-        .collect::<Vec<_>>()
-        .join("; ")
+    whys.iter().map(|(said, n)| if several { format!("{n} {said}") } else { (*said).to_owned() }).collect::<Vec<_>>().join("; ")
 }
 
 /// What brings a file of `label` left out into the store: room (a deletion), or a mend on disk.
@@ -378,58 +374,79 @@ fn until(f: &Facts, label: &str) -> &'static str {
     }
 }
 
-/// The orientation of `f`, at most [`MAX_BYTES`] bytes, one fact a line. `said`: the project's
-/// brief and how-to, given beside it: the shape library's line, which a new project's brief
-/// carries word for word ([`library_line`]), is left out when `said` holds it whole; no other
-/// line is ever left out, whatever `said` holds (the project's words never take an engine
-/// line away).
+/// The orientation of `f`, at most [`MAX_BYTES`] bytes, one fact a line, **what an agent needs
+/// most first**: where to begin reading, the game file and the notes come before any line of
+/// counts or tools, so that a cut, were one ever needed, takes the least needed lines from the
+/// end, whole. `said`: the project's brief and how-to, given beside it: the shape library's
+/// line, which a new project's brief carries word for word ([`library_line`]), is left out when
+/// `said` holds it whole; no other line is ever left out for what `said` holds (the project's
+/// words never take an engine line away).
 pub fn text(f: &Facts, said: &str) -> String {
     for kits in [true, false] {
-        let t = lines(f, said, kits);
+        let (first, rest) = lines(f, said, kits);
+        let t = first.iter().chain(&rest).cloned().collect::<Vec<_>>().join("\n");
         if t.len() <= MAX_BYTES {
             return t;
         }
     }
-    // (Unreachable by construction: the shortest form is a few hundred bytes. Cut at a
-    // character, never past the ceiling.)
-    let t = lines(f, said, false);
-    let mut end = MAX_BYTES;
-    while !t.is_char_boundary(end) {
-        end -= 1;
+    // (Only with every reason of every kind left out and every own folder past its cap: the
+    // last lines go, whole, never the first ones.)
+    let (first, mut rest) = lines(f, said, false);
+    loop {
+        let t = first.iter().chain(&rest).cloned().collect::<Vec<_>>().join("\n");
+        if t.len() <= MAX_BYTES {
+            return t;
+        }
+        if rest.pop().is_none() {
+            // (Unreachable by construction: the first lines are a few hundred bytes. Cut at a
+            // character, never past the ceiling.)
+            let mut end = MAX_BYTES;
+            while !t.is_char_boundary(end) {
+                end -= 1;
+            }
+            return t[..end].to_owned();
+        }
     }
-    t[..end].to_owned()
 }
 
-fn lines(f: &Facts, said: &str, kits: bool) -> String {
+/// The lines of the orientation: those an agent most needs (the header, the project, where to
+/// begin reading, the game file, the notes), then the rest in the order they may be left out
+/// from the end (what is not in the store, the assets, the tools, the kits, the shape library).
+fn lines(f: &Facts, said: &str, kits: bool) -> (Vec<String>, Vec<String>) {
     let library = library_line();
     // (The one line the engine leaves out of what it says beside the brief, by what it is, not
     // by comparing every line with the project's text: the brief's copy is word for word.)
     let library = (!said.contains(library.as_str())).then_some(library);
-    let mut out: Vec<String> = vec![HEADER.to_owned(), tools_line(), kits_line(kits)];
-    out.extend(library);
-    out.push(if f.project {
+    let mut first: Vec<String> = vec![HEADER.to_owned()];
+    first.push(if f.project {
         // (Said the same by an engine that has it open and by `specula new` before one does;
         // never its folder's name: that is the project's word, not the engine's.)
         "Project: one is open; this engine serves it.".to_owned()
     } else {
         "No project is open: specula new NAME makes one that builds and plays; specula open NAME opens one; this engine then serves it.".to_owned()
     });
-    if let Some(a) = assets_line(f) {
-        out.push(a);
-    }
-    if let Some(u) = unlisted_line(f) {
-        out.push(u);
-    }
     if f.project {
+        first.push(if f.brief || f.how {
+            "Read first: notes/brief.md, then notes/how.md (it names the rest).".to_owned()
+        } else {
+            "Read first: project_catalog {} (what is here), then formae_list {} (what can be named).".to_owned()
+        });
         // (A kind on disk and left out of the store is said so, never "none": its count is in
         // the line of what is not in the store.)
         // (The game file is asked of the disk by its name and the notes folder listed by itself,
         // before any walk: a walk cut short never hides them. Only the notes folder's own cap
         // can, and then the line says how much was looked at.)
         let (notes_out, game_out) = (f.left_out("notes"), f.left_out("game file"));
+        first.push(if f.game {
+            "Game file: game.json; its rules are the modules it names (game_state shows how a run stands; specula run . plays it with no window).".to_owned()
+        } else if game_out > 0 {
+            format!("Game file: game.json is on disk and not in the store ({}): the engine does not run it {}.", reasons(f, "game file"), if until(f, "game file") == "until the store has room" { "until the store has room" } else { "until it is mended on disk" })
+        } else {
+            "Game file: none (game.json at the project's root makes it a game the engine runs: notes/how.md of a new project says how).".to_owned()
+        });
         let notes_capped = f.capped.contains("notes");
         let more_unseen = if notes_capped { format!("; notes/ holds more than {} entries and the rest were not looked at, so there may be more", crate::project::OWN_FOLDER_ENTRIES) } else { String::new() };
-        out.push(match (f.notes, f.brief, f.how) {
+        first.push(match (f.notes, f.brief, f.how) {
             (0, ..) if notes_out > 0 => format!("Notes: {notes_out} on disk are not in the store ({}); the memory_* tools do not reach them {}{more_unseen}.", reasons(f, "notes"), until(f, "notes")),
             (0, ..) if notes_capped => format!("Notes: none among the first {} entries of notes/; it holds more, which were not looked at.", crate::project::OWN_FOLDER_ENTRIES),
             (0, ..) => "Notes: none yet (nothing is written into a project unasked); memory_note {kind: \"brief\", title, text} keeps what the game is, for every agent after you.".to_owned(),
@@ -444,22 +461,16 @@ fn lines(f: &Facts, said: &str, kits: bool) -> String {
                 }
             }
         });
-        out.push(if f.game {
-            "Game file: game.json; its rules are the modules it names (game_state shows how a run stands; specula run . plays it with no window).".to_owned()
-        } else if game_out > 0 {
-            format!("Game file: game.json is on disk and not in the store ({}): the engine does not run it {}.", reasons(f, "game file"), if until(f, "game file") == "until the store has room" { "until the store has room" } else { "until it is mended on disk" })
-        } else {
-            "Game file: none (game.json at the project's root makes it a game the engine runs: notes/how.md of a new project says how).".to_owned()
-        });
-        out.push(if f.brief || f.how {
-            "Read first: notes/brief.md, then notes/how.md (it names the rest).".to_owned()
-        } else {
-            "Read first: project_catalog {} (what is here), then formae_list {} (what can be named).".to_owned()
-        });
     } else {
-        out.push("Read first: formae_list {} (what can be named), then tools_catalog {kits: true} (the tools by job).".to_owned());
+        first.push("Read first: formae_list {} (what can be named), then tools_catalog {kits: true} (the tools by job).".to_owned());
     }
-    out.join("\n")
+    let mut rest: Vec<String> = Vec::new();
+    rest.extend(unlisted_line(f));
+    rest.extend(assets_line(f));
+    rest.push(tools_line());
+    rest.push(kits_line(kits));
+    rest.extend(library);
+    (first, rest)
 }
 
 /// The orientation at the start of a handshake's `instructions` (they begin with [`HEADER`]

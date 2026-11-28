@@ -547,7 +547,7 @@ fn what_is_not_in_the_store_is_told() {
     f.unlisted.insert(("recipes", crate::project::Unmirrored::NameNotText), 1);
     f.unlisted.insert(("images", crate::project::Unmirrored::PastLimit), 2);
     let t = text(&f, "");
-    assert!(t.contains("Not in the store: 4 recipes, 2 images (2 past the store's limits, 1 with a name that is not text, 3 too deep)"), "{t}");
+    assert!(t.contains("Not in the store: 4 recipes, 2 images (1 a name it cannot hold, 2 past its limits, 3 too deep)"), "{t}");
     f.cut_short = true;
     for l in LABELS {
         for w in crate::project::Unmirrored::ALL {
@@ -557,7 +557,9 @@ fn what_is_not_in_the_store_is_told() {
     let t = text(&f, "");
     assert!(t.len() <= MAX_BYTES && t.contains("may be more"), "{} bytes:\n{t}", t.len());
     // The longest it can be: every reason of every label, the notes and the game file left out
-    // for each reason, every own folder past its cap.
+    // for each reason, every own folder past its cap. The lines an agent needs most come first
+    // and stay whole (any cut takes whole lines from the end): where to begin reading, the game
+    // file, the notes.
     for l in LEFT_OUT_LABELS {
         for w in crate::project::Unmirrored::ALL {
             f.unlisted.insert((l, w), 99_999);
@@ -567,7 +569,14 @@ fn what_is_not_in_the_store_is_told() {
     for notes in [0, 3] {
         f.notes = notes;
         let t = text(&f, "");
-        assert!(t.len() <= MAX_BYTES && t.contains("may be more") && t.contains("Read first:"), "{} bytes:\n{t}", t.len());
+        let heads: Vec<&str> = t.lines().map(|l| l.split(':').next().unwrap_or("")).collect();
+        assert!(t.len() <= MAX_BYTES && t.contains("may be more"), "{} bytes:\n{t}", t.len());
+        assert_eq!(heads[..5], [HEADER.split(':').next().unwrap(), "Project", "Read first", "Game file", "Notes"], "{t}");
+        let (first, rest) = lines(&f, "", false);
+        for l in t.lines() {
+            assert!(first.iter().chain(&rest).any(|w| w == l), "a line cut: {l}");
+        }
+        assert!(t.lines().any(|l| l.starts_with("Read first: project_catalog")) && t.lines().any(|l| l.starts_with("Game file: game.json is on disk")), "{t}");
     }
 }
 

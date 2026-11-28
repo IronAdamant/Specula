@@ -18,25 +18,31 @@ exist".
 **One function**, `orient::text(facts, said)`, makes it from the engine's state (`Facts`:
 whether a project is open, how many files of each kind it holds, its notes, whether it has a
 game file). Every place that shows it calls that function. It is at most **1,536 bytes**
-(`MAX_BYTES`), one fact a line:
+(`MAX_BYTES`), one fact a line, **what an agent needs most first**, so that a cut, were one ever
+needed, takes whole lines from the end and never these (`orient::tests::what_is_not_in_the_store_is_told`
+holds the worst case: every reason of every kind left out and every own folder past its cap):
 
+- whether a project is open, or that none is and how one is made (`specula new NAME`) or
+  opened (`specula open NAME`);
+- what to read first: the brief and the how-to when there are any; otherwise
+  `project_catalog {}` then `formae_list {}`; with no project, `formae_list {}` then
+  `tools_catalog {kits: true}`;
+- its game file (`game.json`, whose modules are its rules), or none, or why it is left out;
+- its notes (`notes/brief.md`, `notes/how.md` and how many more; or none yet, and
+  `memory_note`, with the words "nothing is written into a project unasked");
+
+then, in the order they would be left out from the end:
+
+- what is not in the store, on one line: how many files of each kind were found on disk and
+  not taken in, then why in a few words each, every reason counted once (past its limits, a
+  name it cannot hold, too deep, not UTF-8 text, too large), counts only, and that a walk of
+  the disk was cut short or an own folder held more than is looked at, if so;
+- its assets: each kind's count, and `project_catalog`, which lists them by folder and name;
 - where the tools are: the core set by name, `tools_catalog`, `tools_activate`, and from a
   shell `specula tools`;
 - the tools by job: the kits by name (`tools_catalog {kit: NAME}`);
 - the shape library: its counts by kind (plane figures, curves, solids), the measured human
-  figure, `formae_list` and `formae_get` (from a shell, `specula call formae_list '{}'`);
-- whether a project is open, or that none is and how one is made (`specula new NAME`) or
-  opened (`specula open NAME`);
-- its assets: each kind's count, and `project_catalog`, which lists them by folder and name;
-- what is not in the store: how many files of each kind were found on disk and not taken in,
-  and why (past the store's limits, a name that is not text or that some system refuses, too
-  deep, unreadable), counts only, and that a walk of the disk was cut short if it was;
-- its notes (`notes/brief.md`, `notes/how.md` and how many more; or none yet, and
-  `memory_note`, with the words "nothing is written into a project unasked");
-- its game file (`game.json`, whose modules are its rules), or none;
-- what to read first: the brief and the how-to when there are any; otherwise
-  `project_catalog {}` then `formae_list {}`; with no project, `formae_list {}` then
-  `tools_catalog {kits: true}`.
+  figure, `formae_list` and `formae_get` (from a shell, `specula call formae_list '{}'`).
 
 ### The engine's words only
 
@@ -179,9 +185,15 @@ lives in the world (`lex_*` tools), not in the project's files.
   long path was 9,442 bytes against its 8,192). A last row's path of at most 1,024 bytes is the
   key; a longer one is not carried: the key is the row after it's path up to its first byte that
   differs, so every row that was after the page is at or after the key and every row of the page
-  before it, whatever is deleted since; a key past 1,024 bytes is carried as its first 256 bytes
-  and its hash, and found again in any row it begins (when every such row is gone, the page
-  begins at those 256 bytes and says `resumed`: a row may be given again, none is passed over).
+  before it, whatever is deleted or added since; keys are compared whole in the store's order,
+  never by a prefix. A key past 1,024 bytes (rows deep in folders of long names) is carried as
+  the length and hash of each folder it names and its bytes after the last of them (part of one
+  name and a byte); it is whole again from any row still in its deepest folder, so the page
+  begins exactly where the last one ended though the last row and the row after it were both
+  deleted. Only when that folder holds no row any more does the page begin at the deepest of its
+  folders that still does, and say `resumed`: a row may be given again, none is passed over.
+  (A cursor cannot carry such a key whole: two of its bytes a key's byte would pass the page's
+  ceiling at the longest paths.)
   A page that would pass the ceiling gives fewer rows; one row that alone would pass it has its
   longest text cut, with `cut` saying so (no row the catalogue makes is that large today:
   its fields are bounded). `catalog::tests::a_page_fits_its_ceiling_at_the_longest_paths` pages
@@ -363,14 +375,24 @@ at once) and a new project's twenty files fit in 256 places and 4 MiB. What a fu
 out is counted by kind and why, the game file and the notes among them (`project::Unmirrored`;
 `game file`, `notes`, `style folder` and `module files` are labels of the counts alone), and the
 orientation never says "none" of a kind that is on disk and was left out, and says why it was:
-"Notes: 1 on disk are not in the store (too large: a file is mirrored up to 1 MiB of text)",
+"Notes: 1 on disk are not in the store (too large: over 1 MiB)",
 "Game file: game.json is on disk and not in the store (the store is full)" (review 4, finding 4:
 it said "the store is full" whatever the reason). A file of the project's own kinds left out for
 room means the store is full, since such a file takes any place free. A file past the limits is
 mirrored when it next changes on disk with room, or when a `project_read` asks for it while the
 store has room (it is read from the disk then and taken in); a start fills the store in the same
 order, so the same files stay out until some are deleted. A rename at the limit gives the old
-name's room back before the new name is taken (`a_rename_at_the_limit_keeps_the_new_name`). With more of the project's own files
+name's room back before the new name is taken (`a_rename_at_the_limit_keeps_the_new_name`).
+**Among the project's own files the higher rank wins a full share** (the lead, after the fifth
+builder): modules are mounted when asked for, after a start, so a store whose share is already
+full of notes would refuse them. An own file arriving into a full store takes the place of the
+lowest-ranked own file it holds (the notes first, the last by path among them; then the screens,
+the strings, the theme, the style, a module's files; the game file never), but only of one whose
+text the disk holds as the store does, so nothing written and not yet synced is lost. What it
+displaced leaves the store, stays on disk, and is counted as left out for room like anything else
+(`project::Room::take_or_displace`;
+`project::tests::a_module_mounted_into_a_share_full_of_notes_displaces_the_last_notes`). The share
+is not raised for this. With more of the project's own files
 than the store holds (4,100 notes), the game file and the style are taken first and the notes
 left out are counted and said. Held by `project::tests::a_full_store_keeps_the_projects_own_files_first`,
 `the_projects_own_files_past_the_limit_are_counted`,

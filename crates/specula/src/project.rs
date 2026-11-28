@@ -484,6 +484,56 @@ impl Room {
             self.binary -= binary_bytes(f);
         }
     }
+
+    /// [`Room::take`], and when the store is full for a file of the project's own kinds new to
+    /// it, the places of the lowest-ranked own files `held` that rank below it ([`rank`]: the
+    /// notes first, the last by path among them; never the game file), one at a time until it
+    /// fits: **among the project's own files the higher rank wins a full share**. The paths it
+    /// displaced (none when it fits as it is), for the caller to take out of the store and count;
+    /// when it does not fit even so, nothing is displaced.
+    pub fn take_or_displace(&mut self, files: &BTreeMap<String, ProjectFile>, path: &str, kind: FileKind, text: usize, blob: u64, held: &mut Displace) -> Result<Vec<String>, WorldError> {
+        let e = match self.take(files, path, kind, text, blob) {
+            Ok(()) => return Ok(Vec::new()),
+            Err(e) => e,
+        };
+        if e.code != "store_full" || !is_own(kind) || files.contains_key(path) || is_taste_state(&journal_path(path)) {
+            return Err(e);
+        }
+        let (mut trial, mut gone) = (*self, Vec::new());
+        while let Some((r, victim)) = held.lowest.last().cloned() {
+            if r <= rank(kind) {
+                break;
+            }
+            held.lowest.pop();
+            trial.release(files, &victim);
+            gone.push((r, victim));
+            if trial.take(files, path, kind, text, blob).is_ok() {
+                *self = trial;
+                return Ok(gone.into_iter().map(|(_, p)| p).collect());
+            }
+        }
+        // (It does not fit even so: the files stay, and may be displaced by another.)
+        held.lowest.extend(gone.into_iter().rev());
+        Err(e)
+    }
+}
+
+/// The project's own files a store holds that a higher-ranked one arriving into a full share may
+/// displace ([`Room::take_or_displace`]): every own file but the game file whose text the disk
+/// holds as the store does (one whose write is pending is never displaced: its text would be
+/// lost), in the order a start takes them ([`rank`], then the path), so the last is displaced
+/// first.
+#[derive(Default)]
+pub struct Displace {
+    lowest: Vec<(u8, String)>,
+}
+
+impl Displace {
+    pub fn of(files: &BTreeMap<String, ProjectFile>, on_disk: impl Fn(&str, &ProjectFile) -> bool) -> Displace {
+        let mut lowest: Vec<(u8, String)> = files.iter().filter(|(p, f)| is_own(f.kind) && f.kind != FileKind::Game && !is_taste_state(&journal_path(p)) && on_disk(p, f)).map(|(p, f)| (rank(f.kind), p.clone())).collect();
+        lowest.sort();
+        Displace { lowest }
+    }
 }
 
 fn bad(code: &'static str, message: impl Into<String>, path: &str) -> WorldError {
@@ -1470,6 +1520,13 @@ impl Disk {
         mounts.iter().find_map(|m| m.rel_of(path).map(|r| (m.clone(), r.to_owned())))
     }
 
+    /// The own files of `store` a higher-ranked own file may displace ([`Displace`]): those the
+    /// disk holds as the store does (stamped with the same text, no write pending).
+    fn displaceable(&self, store: &BTreeMap<String, ProjectFile>) -> Displace {
+        let stamps = self.shared.stamps.lock().unwrap_or_else(|p| p.into_inner());
+        Displace::of(store, |p, f| stamps.get(p).is_some_and(|s| s.hash == f.hash) && !self.pending.contains_key(p))
+    }
+
     /// Adds a mount and reads its files: `(project path, kind, text, stamp)` for the caller to
     /// import (and then [`Disk::stamp`]). Starts the watcher with the first mount. `store`: what
     /// the store holds now; a mount reads only what it has room for ([`Disk::mount_all`]).
@@ -1495,20 +1552,39 @@ impl Disk {
         }
         found.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
         let mut room = Room::with(store, self.limits);
+        // (An own file arriving into a full share takes the place of a lower-ranked one: the
+        // import displaces the same ones, from the same store, in the same order.)
+        let mut held = self.displaceable(store);
+        let mut displaced: BTreeSet<String> = BTreeSet::new();
         let mut files = Vec::new();
         let content = self.content().cloned();
         for (_, path, i, rel, kind, meta) in found {
             let disk = mounts[i].disk_path(&rel);
             let before = room;
             let (text_len_taken, blob) = if kind.is_binary() { (0, meta.0) } else { (meta.0 as usize, 0) };
-            if let Err(e) = room.take(store, &path, kind, text_len_taken, blob) {
-                let why = if e.code == "too_large" { Unmirrored::TooLarge } else { Unmirrored::PastLimit };
-                if why == Unmirrored::TooLarge {
-                    walks[i].0.push((rel, e.message));
-                }
-                self.refuse(&path, kind, why, Some(meta));
+            if displaced.contains(&path) {
+                self.refuse(&path, kind, Unmirrored::PastLimit, Some(meta));
                 continue;
             }
+            // (`before`, from here: the room without this file, the places it displaced given up.)
+            let before = match room.take_or_displace(store, &path, kind, text_len_taken, blob, &mut held) {
+                Ok(gone) => {
+                    let mut base = before;
+                    for g in &gone {
+                        base.release(store, g);
+                    }
+                    displaced.extend(gone);
+                    base
+                }
+                Err(e) => {
+                    let why = if e.code == "too_large" { Unmirrored::TooLarge } else { Unmirrored::PastLimit };
+                    if why == Unmirrored::TooLarge {
+                        walks[i].0.push((rel, e.message));
+                    }
+                    self.refuse(&path, kind, why, Some(meta));
+                    continue;
+                }
+            };
             // (What was read is counted, whatever came of it: a file that grew since it was
             // listed is read up to one byte past a file's limit, and then takes the room of what
             // it holds.)
@@ -1575,6 +1651,11 @@ impl Disk {
         // of a folder past the store's limits mirrors what fits and counts the rest:
         // Unmirrored::PastLimit).
         let mut room = Room::with(store, self.limits);
+        // (An own file arriving into a full share takes the place of the lowest-ranked own file
+        // held: `Room::take_or_displace`. What it displaced leaves the store, stays on disk, and
+        // is counted as left out for room.)
+        let mut held = self.displaceable(store);
+        let mut displaced: BTreeSet<String> = BTreeSet::new();
         let mut refused = 0usize;
         for (_, path, ev) in order {
             if !self.still_current(&ev) {
@@ -1582,6 +1663,9 @@ impl Disk {
             }
             let cur = store.get(&path);
             match ev {
+                Event::Changed { kind, stamp, .. } if displaced.contains(&path) => {
+                    self.refuse(&path, kind, Unmirrored::PastLimit, Some((stamp.len, stamp.mtime)));
+                }
                 Event::Changed { kind, text, stamp, .. } => {
                     if cur.is_some_and(|f| f.hash == stamp.hash) {
                         // Readable again, and what the store holds: nothing is held any more.
@@ -1590,16 +1674,29 @@ impl Disk {
                         self.stamp(&path, stamp);
                         continue;
                     }
-                    if let Err(e) = room.admit(store, &path, kind, &text) {
-                        // (Said once a file, for the first few of a batch: a mount past the limits
-                        // refuses thousands, and they are counted where the orientation reads.)
-                        refused += 1;
-                        if refused <= 8 {
-                            self.note_conflict(&path, format!("changed on disk but not mirrored: {}", e.message));
+                    let blob = if kind.is_binary() { crate::blobs::parse_pointer(&text).map_or(0, |(_, b)| b) } else { 0 };
+                    match room.take_or_displace(store, &path, kind, text.len(), blob, &mut held) {
+                        Ok(gone) => {
+                            for g in gone {
+                                let (k, was) = (store.get(&g).map_or(FileKind::Note, |f| f.kind), self.stamp_of(&g));
+                                out.puts.push((g.clone(), None, false));
+                                out.stamps.push((g.clone(), None));
+                                self.refuse(&g, k, Unmirrored::PastLimit, was.map(|s| (s.len, s.mtime)));
+                                displaced.insert(g);
+                            }
                         }
-                        let why = if e.code == "too_large" { Unmirrored::TooLarge } else { Unmirrored::PastLimit };
-                        self.refuse(&path, kind, why, Some((stamp.len, stamp.mtime)));
-                        continue;
+                        Err(e) => {
+                            // (Said once a file, for the first few of a batch: a mount past the
+                            // limits refuses thousands, and they are counted where the orientation
+                            // reads.)
+                            refused += 1;
+                            if refused <= 8 {
+                                self.note_conflict(&path, format!("changed on disk but not mirrored: {}", e.message));
+                            }
+                            let why = if e.code == "too_large" { Unmirrored::TooLarge } else { Unmirrored::PastLimit };
+                            self.refuse(&path, kind, why, Some((stamp.len, stamp.mtime)));
+                            continue;
+                        }
                     }
                     self.admitted(&path);
                     if self.pending.contains_key(&path) {
@@ -2777,6 +2874,99 @@ mod tests {
         let imp = disk.import(&store, |_| 0, found.into_iter().map(|(path, kind, text, stamp)| Event::Changed { path, kind, text, stamp }).collect());
         assert_eq!(imp.puts.len(), 4, "the import takes them too");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// **A mount counts the bytes it read, whatever came of them** (`Disk::bytes_read`): two files
+    /// read whole, one read and then refused as not UTF-8 (its bytes were read all the same),
+    /// and one too large, refused by its listed size before it is opened (nothing read).
+    #[test]
+    fn a_mount_counts_the_bytes_it_read() {
+        let root = scratch("bytes-read");
+        put(&root, "models/a.json", &"a".repeat(10));
+        put(&root, "models/b.json", &"b".repeat(20));
+        std::fs::write(root.join("models/c.json"), [0xff, 0xfe, 0x00, 0x41, 0x42]).unwrap();
+        put(&root, "models/d.json", &"d".repeat(MAX_FILE_BYTES + 1));
+        let mut disk = Disk::default();
+        disk.watch_by_hand();
+        let found = disk.mount(Mount { name: ASSETS.into(), root: root.clone(), kind: MountKind::Assets }, &BTreeMap::new());
+        assert_eq!(found.len(), 2);
+        assert_eq!(disk.bytes_read, [35, 0], "10 + 20 read and taken, 5 read and refused, none of the file too large");
+        assert_eq!(disk.unlisted_tally().values().sum::<usize>(), 2, "{:?}", disk.unlisted_tally());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// **Among a project's own files, the higher rank wins a full share** (the lead, after the
+    /// fifth builder): 300 notes take the share and more, recipes fill the rest of the store,
+    /// and a module mounted afterwards (as `project_mount` does, after a start) is read whole:
+    /// each of its files takes the place of the last note by path, the notes it displaced leave
+    /// the store and stay on disk, and they are counted as left out for room, which the
+    /// orientation says. In a smaller store, a module with more files than there are notes
+    /// displaces every note and never the game file: the rest of it is refused.
+    #[test]
+    fn a_module_mounted_into_a_share_full_of_notes_displaces_the_last_notes() {
+        let module = |name: &str, n: usize| {
+            let dir = scratch(name);
+            put(&dir, "Cargo.toml", "x");
+            for i in 0..n - 1 {
+                put(&dir, &format!("src/m{i:02}.rs"), "x");
+            }
+            dir
+        };
+        let recipe = || ProjectFile::new(FileKind::Recipe, Arc::from("{}"), 1, Arc::from("t"));
+        let (dir, mounts) = project_folder("displace-notes");
+        put(&dir, "game.json", "{}");
+        for i in 0..300 {
+            put(&dir, &format!("notes/n{i:03}.md"), "x");
+        }
+        let mut disk = Disk::default();
+        disk.watch_by_hand();
+        let mut store = start(&mut disk, mounts);
+        assert_eq!(store.len(), 301);
+        for i in 0..MAX_FILES - 301 {
+            store.insert(format!("assets/models/r{i:05}.json"), recipe());
+        }
+        assert!(Room::of(&store).take(&store, "notes/one_more.md", FileKind::Note, 1, 0).is_err(), "the store is full");
+        let m = module("displace-module", 4);
+        let found = disk.mount(Mount { name: "modules/ambulo".into(), root: m.clone(), kind: MountKind::Module }, &store);
+        assert_eq!(found.len(), 4, "the module's files are read: {:?}", found.iter().map(|f| &f.0).collect::<Vec<_>>());
+        let imp = disk.import(&store, |_| 0, found.into_iter().map(|(path, kind, text, stamp)| Event::Changed { path, kind, text, stamp }).collect());
+        apply(&mut disk, &mut store, imp);
+        assert_eq!(store.len(), MAX_FILES);
+        assert!(store.keys().filter(|p| p.starts_with("modules/ambulo/")).count() == 4 && store.contains_key(GAME_FILE), "{:?}", store.keys().filter(|p| !p.starts_with("assets/")).collect::<Vec<_>>());
+        let gone: Vec<String> = (296..300).map(|i| format!("notes/n{i:03}.md")).collect();
+        assert!(gone.iter().all(|p| !store.contains_key(p) && dir.join(p).is_file() && disk.stamp_of(p).is_none()), "the last four notes leave the store and stay on disk");
+        assert_eq!(disk.unlisted_tally().get(&("notes", Unmirrored::PastLimit)).copied(), Some(4));
+        let mut f = crate::orient::Facts::of_files(true, store.iter().map(|(p, f)| (p.as_str(), f.kind)));
+        f.unlisted = disk.unlisted_tally();
+        let t = crate::orient::text(&f, "");
+        assert!(t.contains("Notes: 296 notes in notes/; 4 more on disk are not in the store (the store is full)"), "{t}");
+        // (The watcher does not bring them back: they are counted, not sent again.)
+        watch_and_import(&mut disk, &mut store);
+        assert!(gone.iter().all(|p| !store.contains_key(p)) && store.keys().filter(|p| p.starts_with("modules/ambulo/")).count() == 4);
+        // A module larger than the notes: every note displaced, the game file never.
+        let (small_dir, mounts) = project_folder("displace-game");
+        put(&small_dir, "game.json", "{}");
+        for i in 0..3 {
+            put(&small_dir, &format!("notes/n{i}.md"), "x");
+        }
+        let mut disk = Disk::default();
+        disk.limits = Limits { files: 12, bytes: MAX_STORE_BYTES, kept_files: 4, kept_bytes: 1 << 20 };
+        disk.watch_by_hand();
+        let mut store = start(&mut disk, mounts);
+        for i in 0..8 {
+            store.insert(format!("assets/models/r{i}.json"), recipe());
+        }
+        let big = module("displace-big", 5);
+        let found = disk.mount(Mount { name: "modules/big".into(), root: big.clone(), kind: MountKind::Module }, &store);
+        assert_eq!(found.len(), 3, "three places to take, from the three notes");
+        let imp = disk.import(&store, |_| 0, found.into_iter().map(|(path, kind, text, stamp)| Event::Changed { path, kind, text, stamp }).collect());
+        apply(&mut disk, &mut store, imp);
+        assert!(store.contains_key(GAME_FILE) && !store.keys().any(|p| p.starts_with("notes/")) && store.len() == 12, "{:?}", store.keys().collect::<Vec<_>>());
+        assert_eq!(disk.unlisted_tally().get(&("notes", Unmirrored::PastLimit)).copied(), Some(3));
+        assert_eq!(disk.unlisted_tally().get(&("module files", Unmirrored::PastLimit)).copied(), Some(2), "{:?}", disk.unlisted_tally());
+        for d in [dir, m, small_dir, big] {
+            let _ = std::fs::remove_dir_all(&d);
+        }
     }
 
     /// **A rename at the limit keeps the new name** (review 4, finding 5 S3): in a store at its

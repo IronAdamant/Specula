@@ -639,13 +639,12 @@ fn cursor_check(path: u64, query: u32) -> u32 {
 }
 
 /// The most bytes of a key a cursor carries whole ([`CURSOR_LEN`]); a longer one is carried as
-/// its first [`CURSOR_PREFIX_BYTES`] and the hash of the whole.
+/// the hashes of the folders it names and its bytes after them ([`Resume::Deep`]: at most 16 +
+/// 1 + 2 + 15 x 20 + 2 x 513 = 1,345 characters).
 pub const CURSOR_KEY_BYTES: usize = 1024;
-/// The bytes of a long key a cursor carries before its hash.
-pub const CURSOR_PREFIX_BYTES: usize = 256;
 
 /// Where a page begins, as a cursor names it. Keys are bytes of true paths (the store's order
-/// is their bytes' order).
+/// is their bytes' order), compared whole, never by a prefix.
 #[derive(Debug, PartialEq)]
 enum Resume {
     /// At the first row whose path is after this one: a page's last row (it may be gone since).
@@ -653,10 +652,11 @@ enum Resume {
     /// At the first row whose path is this or after it: a key between a page's last row and the
     /// row after it, as that row's path began, when the last row's path is long.
     From(Vec<u8>),
-    /// [`Resume::From`] a key too long to carry: its length, its hash and its first bytes. The
-    /// key is found again in any row it begins (the row after the page, or any row of the
-    /// folders it names).
-    FromLong { len: usize, hash: u64, prefix: Vec<u8> },
+    /// [`Resume::From`] a key too long to carry whole (rows deep in folders of long names): the
+    /// length and hash of the key up to each `/` it holds (the folders it names), and its bytes
+    /// after the last of them (part of one name and a byte: at most 513). The key is whole again
+    /// when any row of its deepest folder is in the store ([`resolve`]).
+    Deep { folders: Vec<(usize, u64)>, tail: Vec<u8> },
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -686,7 +686,14 @@ fn encode(resume: &Resume, q: &Query) -> String {
     let tail = match resume {
         Resume::After(k) => format!("a{}", hex(k)),
         Resume::From(k) => format!("f{}", hex(k)),
-        Resume::FromLong { len, hash, prefix } => format!("b{len:04x}{hash:016x}{}", hex(prefix)),
+        Resume::Deep { folders, tail } => {
+            let mut s = format!("d{:02x}", folders.len());
+            for (len, hash) in folders {
+                s.push_str(&format!("{len:04x}{hash:016x}"));
+            }
+            s.push_str(&hex(tail));
+            s
+        }
     };
     let k = query_key(q);
     format!("{k:08x}{:08x}{tail}", cursor_check(path_hash(&tail), k))
@@ -703,8 +710,8 @@ pub fn cursor_of(path: &str, q: &Query) -> String {
 /// last path is carried whole ([`cursor_of`]). A long one is not: the cursor carries the
 /// shortest key after `last` that `next` begins with (its bytes up to the first that differs
 /// from `last`'s), so every row that was after the page is at or after the key and every row
-/// of the page before it, whatever is deleted since. A key past [`CURSOR_KEY_BYTES`] (rows deep
-/// in folders of long names) is carried as its first bytes and the hash of the whole.
+/// of the page before it, whatever is deleted or added since. A key past [`CURSOR_KEY_BYTES`]
+/// is carried as the hashes of the folders it names and its bytes after them ([`Resume::Deep`]).
 fn cursor_after(last: &str, next: &str, q: &Query) -> String {
     if last.len() <= CURSOR_KEY_BYTES {
         return cursor_of(last, q);
@@ -715,7 +722,12 @@ fn cursor_after(last: &str, next: &str, q: &Query) -> String {
     if key.len() <= CURSOR_KEY_BYTES {
         return encode(&Resume::From(key.to_vec()), q);
     }
-    encode(&Resume::FromLong { len: key.len(), hash: bytes_hash(key), prefix: key[..CURSOR_PREFIX_BYTES].to_vec() }, q)
+    // (The folders: each `/` of the part both paths share. A path holds at most
+    // `project::MAX_SEGMENTS` names of at most 128 characters, so the bytes after the last `/`
+    // are part of one name and the byte that differs.)
+    let folders: Vec<(usize, u64)> = key[..common].iter().enumerate().filter(|(_, c)| **c == b'/').map(|(i, _)| (i + 1, bytes_hash(&key[..=i]))).collect();
+    let from = folders.last().map_or(0, |(len, _)| *len);
+    encode(&Resume::Deep { folders, tail: key[from..].to_vec() }, q)
 }
 
 /// Where a cursor this tool gave for `q` begins; else the error.
@@ -730,13 +742,27 @@ fn read_cursor(c: &str, q: &Query) -> Result<Resume, Json> {
     if cursor_check(path_hash(tail), k) != check {
         return Err(malformed());
     }
+    let deep = |p: &str| -> Option<Resume> {
+        let n = usize::from_str_radix(p.get(..2)?, 16).ok()?;
+        let end = 2 + 20 * n;
+        let mut folders = Vec::with_capacity(n);
+        for i in 0..n {
+            let at = 2 + 20 * i;
+            let len = usize::from_str_radix(p.get(at..at + 4)?, 16).ok()?;
+            let hash = u64::from_str_radix(p.get(at + 4..at + 20)?, 16).ok()?;
+            // (Folders deepen: each is longer than the one before it.)
+            if folders.last().is_some_and(|(l, _)| *l >= len) || len == 0 {
+                return None;
+            }
+            folders.push((len, hash));
+        }
+        let tail = unhex(p.get(end..)?)?;
+        (!tail.is_empty()).then_some(Resume::Deep { folders, tail })
+    };
     let resume = match (&tail[..1], &tail[1..]) {
         ("a", p) => unhex(p).map(Resume::After),
         ("f", p) => unhex(p).map(Resume::From),
-        ("b", p) if p.len() >= 20 => match (usize::from_str_radix(&p[..4], 16), u64::from_str_radix(&p[4..20], 16), unhex(&p[20..])) {
-            (Ok(len), Ok(hash), Some(prefix)) if prefix.len() < len => Some(Resume::FromLong { len, hash, prefix }),
-            _ => None,
-        },
+        ("d", p) => deep(p),
         _ => None,
     };
     let Some(resume) = resume else { return Err(malformed()) };
@@ -746,21 +772,40 @@ fn read_cursor(c: &str, q: &Query) -> Result<Resume, Json> {
     Ok(resume)
 }
 
-/// Whether the row at `path` is at or after where `resume` begins.
+/// Whether the row at `path` is at or after where `resume` begins: whole keys compared in the
+/// store's order (a [`Resume::Deep`] is made whole first: [`resolve`]).
 fn begun(resume: &Resume, path: &[u8]) -> bool {
     match resume {
         Resume::After(k) => path > k.as_slice(),
         Resume::From(k) => path >= k.as_slice(),
-        // (Found again before the walk: `found_again`.)
-        Resume::FromLong { prefix, .. } => path >= prefix.as_slice(),
+        // (Never asked: `resolve` makes it whole before the walk. Were it, every row: none passed
+        // over.)
+        Resume::Deep { .. } => true,
     }
 }
 
-/// A long key found again in the rows that begin with it: [`Resume::From`] that key. `None` when
-/// no row begins with it any more (every row of the folders it names was deleted).
-fn found_again(resume: &Resume, files: &[(&'static str, &Entry)]) -> Option<Resume> {
-    let Resume::FromLong { len, hash, prefix } = resume else { return None };
-    files.iter().map(|(_, e)| e.path.as_bytes()).find(|p| p.len() >= *len && p.starts_with(prefix) && bytes_hash(&p[..*len]) == *hash).map(|p| Resume::From(p[..*len].to_vec()))
+/// A [`Resume::Deep`] made whole from the store's rows: its deepest folder's bytes, from any row
+/// in that folder, and its tail: exactly where the page left off, whatever was deleted or added.
+/// When no row of that folder is left, the page begins at the deepest of its folders that still
+/// holds a row (or at the first row), which passes over no row and may give one of the last
+/// page again: `true`, said by the page as `resumed`.
+fn resolve(resume: Resume, files: &[(&'static str, &Entry)]) -> (Resume, bool) {
+    let Resume::Deep { folders, tail } = resume else { return (resume, false) };
+    if folders.is_empty() {
+        return (Resume::From(tail), false);
+    }
+    let holds = |len: usize, hash: u64| files.iter().map(|(_, e)| e.path.as_bytes()).find(|p| p.len() > len && p[len - 1] == b'/' && bytes_hash(&p[..len]) == hash);
+    for (j, (len, hash)) in folders.iter().enumerate().rev() {
+        if let Some(p) = holds(*len, *hash) {
+            let mut key = p[..*len].to_vec();
+            if j + 1 == folders.len() {
+                key.extend_from_slice(&tail);
+                return (Resume::From(key), false);
+            }
+            return (Resume::From(key), true);
+        }
+    }
+    (Resume::From(Vec::new()), true)
 }
 
 /// What `project_catalog` was asked.
@@ -830,16 +875,15 @@ pub fn answer_with(store: &Store, q: &Query, built: &dyn Built) -> Result<Json, 
     if let Some(name) = &q.name {
         return by_name(store, &files, &styles, name.strip_prefix("project/").unwrap_or(name), built);
     }
-    let mut after = q.cursor.as_deref().map(|c| read_cursor(c, q)).transpose()?;
-    // (A long key is found again in a row it begins; when every such row is gone the page
-    // begins at the key's first bytes, and says that rows may be given again.)
-    let mut resumed_near = false;
-    if let Some(r @ Resume::FromLong { .. }) = &after {
-        match found_again(r, &files) {
-            Some(again) => after = Some(again),
-            None => resumed_near = true,
+    // (A deep key is made whole from a row of its folder; when that folder holds no row any more
+    // the page begins before it, and says that rows may be given again.)
+    let (after, resumed_near) = match q.cursor.as_deref().map(|c| read_cursor(c, q)).transpose()? {
+        Some(r) => {
+            let (r, near) = resolve(r, &files);
+            (Some(r), near)
         }
-    }
+        None => (None, false),
+    };
     let limit = q.limit.unwrap_or(LIMITS.0);
     let word = q.word.as_ref().map(|w| w.to_lowercase());
     let mut read = 0usize;
