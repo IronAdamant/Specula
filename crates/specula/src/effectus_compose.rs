@@ -709,11 +709,15 @@ mod tests {
         // A caller's red that flashes: refused at a spawn and at a set, with the measured figure.
         let red = r##"{"radius": 0.35, "smoke": 0.3, "embers": 0.3, "flame": "#ff0000", "size": 10}"##;
         // Its figure is the analytic rule's (`flash_hz`) or the measured check's (`flashes` over
-        // `area_pct`), whichever refused it first.
+        // `area_pct`), whichever refused it first; or, since the check draws what the engine draws
+        // (its estimate no longer held to a fill the frame does not keep, 2026-11-28), the
+        // estimate over the check's ceiling that made it unmeasurable (57 M against 55 M here).
         let refused_with_figure = |e: &crate::world::WorldError| {
             let j = e.to_json();
             let n = |k: &str| j.get(k).and_then(Json::as_f64);
-            assert!(e.code == "photosensitive" && (n("flash_hz").is_some_and(|h| h > 3.0) || (n("flashes").is_some_and(|h| h > 3.0) && n("area_pct") >= n("limit_area_pct"))), "{j}");
+            let flashes = e.code == "photosensitive" && (n("flash_hz").is_some_and(|h| h > 3.0) || (n("flashes").is_some_and(|h| h > 3.0) && n("area_pct") >= n("limit_area_pct")));
+            let unmeasurable = e.code == "flash_unverified" && n("estimate") > n("max_work");
+            assert!(flashes || unmeasurable, "{j}");
         };
         refused_with_figure(&on_caller(&mut spawn("campfire", Some(red)), &published).unwrap_err());
         let f = fx::find("campfire").unwrap();

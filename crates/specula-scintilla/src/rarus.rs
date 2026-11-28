@@ -193,7 +193,7 @@ mod tests {
             // Every index ranked below keep is a multiple of its stride, and the stride visits
             // at most twice what it keeps.
             let s = stride(keep);
-            assert!(ranks.iter().enumerate().all(|(i, r)| *r >= keep || i as u64 % s == 0), "keep {keep}, stride {s}");
+            assert!(ranks.iter().enumerate().all(|(i, r)| *r >= keep || (i as u64).is_multiple_of(s)), "keep {keep}, stride {s}");
             assert!((n / s) as f64 <= 2.0 * f64::from(keep) * n as f64 + 2.0, "keep {keep}: stride {s} visits {} of {n}", n / s);
         }
     }

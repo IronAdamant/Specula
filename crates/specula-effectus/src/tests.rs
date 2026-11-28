@@ -823,7 +823,7 @@ const CORNER_SEEDS: u32 = 3;
 /// decision ([`spawn_decision`]); one refused is counted by entry and code (not a failure); one
 /// accepted is measured again as [`CORNER_SEEDS`] more of a game's instances draw it, and fails
 /// the test, named with its figures, if any of them fails the check. The table of refusals is
-/// written beside the build (`target/effectus-corners.md`).
+/// written beside the build (`target/effectus-corners.txt`).
 #[test]
 #[ignore = "minutes: every entry's corners through the measured flash check"]
 fn every_entry_passes_the_measured_check_or_is_refused_at_every_corner() {
@@ -850,7 +850,7 @@ fn every_entry_passes_the_measured_check_or_is_refused_at_every_corner() {
         md.push_str(&format!("| {name} | {code} | {k} |\n"));
     }
     md.push_str(&format!("\n{} of {n} corners refused at spawn; {} accepted corners fail at another seed\n", table.values().sum::<usize>(), accepted_failing.len()));
-    let _ = std::fs::write(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/effectus-corners.md"), &md);
+    let _ = std::fs::write(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/effectus-corners.txt"), &md);
     assert!(accepted_failing.is_empty(), "{} corners accepted at spawn fail the measured check:\n{}\n\n{md}", accepted_failing.len(), accepted_failing.join("\n"));
 }
 
