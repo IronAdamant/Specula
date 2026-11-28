@@ -334,6 +334,8 @@ fn the_same_seed_writes_and_builds_the_same_bytes() {
         let (a, ma) = built(&r, Some(3), &style).unwrap();
         let (b, mb) = built(&r, Some(3), &style).unwrap();
         assert_eq!(a.recipe, b.recipe);
+        let category = specula_core::Json::parse(&a.recipe).unwrap().get("category").and_then(|c| c.as_str().map(str::to_string));
+        assert_eq!(category.as_deref(), Some("tree"), "{}: a tree's recipe is listed under its plan's category", r.kind.name);
         assert_eq!(ma.hash, mb.hash);
     }
 }
