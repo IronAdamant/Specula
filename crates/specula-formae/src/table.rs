@@ -388,6 +388,12 @@ pub const RENAMED: &[Renamed] = &[
     rn("goblet", "length", Some("stem_ratio"), "the stem and the foot's height as a share of the whole height (0.35)"),
     rn("goblet", "foot", Some("foot_ratio"), "the foot's diameter as a share of the bowl's greatest (1)"),
     rn("goblet", "base", None, "the foot is a twentieth of its diameter thick (the engine's own)"),
+    // A finger's room is a size (the lead's decision of 2026-11-28).
+    rn("mug", "handle_ratio", Some("finger_room"), "the clear gap between the handle's inside and the wall at its grip, in metres (25 mm), not the grip's reach as a share of the body's height"),
+    rn("cup", "handle_ratio", Some("finger_room"), "the clear gap between the handle's inside and the wall at its grip, in metres (19 mm), not the grip's reach as a share of the body's height"),
+    // The pottery guide's bowl took the name (R8-D3, 2026-11-28); the hemispherical shell is `bowl_shell`.
+    rn("bowl", "radius", Some("diameter"), "the bowl is the pottery guide's vessel now, its rim's outside diameter in metres; the old hemispherical shell (radius, thickness) is `bowl_shell`"),
+    rn("bowl", "thickness", Some("wall"), "the wall's thickness; the old hemispherical shell (radius, thickness) is `bowl_shell`"),
     rn("gem", "table", Some("table_ratio"), "the table's circumradius as a share of the girdle's"),
     rn("leaf", "width", Some("width_ratio"), "the blade's width at its widest, as a share of its length"),
     rn("leaf", "widest", Some("widest_ratio"), "how far up the blade it is widest, as a share of its length"),

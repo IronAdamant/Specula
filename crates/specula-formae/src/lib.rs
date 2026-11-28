@@ -86,6 +86,7 @@ pub use error::{renamed_words, Error};
 pub use mesh::{Face, Mesh, Round, SolidFault, Surface};
 pub use outline::{Curve, Fault, Outline, EDGE_FLOOR};
 pub use spec::{params_of, Args, Spec};
+pub use forms::vasa::proportion;
 pub use table::{aliases, find, form, forms, nearest, renamed, Alias, Family, Form, Found, Kind, Param, Renamed, Set, Unit, FACETED_NAMES, RENAMED};
 
 /// The most points one build may have; a build over it is refused before any work.

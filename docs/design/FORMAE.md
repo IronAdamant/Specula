@@ -472,32 +472,90 @@ moved on purpose; stage 4's pin is now one a form (`PINNED_4_EACH`), and no othe
   `girth_not_widest`, `turns_past_level`, `barrel_rim_and_base_unequal`, `barrel_too_squat`,
   `carination_round_past_a_side`, `waisted_with_no_waist`, `waisted_not_widest_at_an_end`), as is
   a wall that fills the vessel (`wall_past_a_curve`, `wall_fills_the_vessel`,
-  `floor_over_the_rim`) and a profile the form does not take (`profile_not_of_this_form`). Left
-  out: shouldered and necked (a marked angle between a neck and a body, which these forms do not
-  have), globular and hemispherical (no basal angle: a round base the flat floor here cannot sit
-  on), concave-sided (the waisted's curve without its constriction's place), biconical (the
-  carinated's two cones, told apart by the guide only by size and period).
+  `floor_over_the_rim`) and a profile the form does not take (`profile_not_of_this_form`).
+- **The neck and the round base** (the last slice of R8-D3) give four more profiles, 8 to 11. A
+  **neck** is a constriction above the shoulder, narrowest and upright at `(n, yn)` (`neck_ratio`
+  of the girth, `neck_height_ratio` of the wall's height under the rim), with the rim above it:
+  one arc from the neck to the rim's height that ends turned out (everted), upright or in
+  (inturned) by `rim_angle` (MPRG 11.7). Along an arc turning from α₁ to α₂ from upright, the rise
+  is ρ |sin α₂ − sin α₁| and the step out ρ (cos α₁ − cos α₂): ρ follows from the rise, and the
+  mouth from ρ (a necked form has no `rim_ratio`). Under the neck the shoulder is an S of two
+  arcs of one radius, upright at the girth and at the neck (rounded, necked, globular, and a
+  cylindrical jug's upright body), or a straight shoulder meeting the upright neck in a marked
+  angle rounded by two walls (shouldered: its lower body straight and rounded into the shoulder,
+  the round's tangent 0.4 of the shorter side; carinated; conical, the lighthouse jug). A
+  barrel-shaped jug ("little or no neck") runs its one arc to the neck's point and the rim leaves
+  along it. Refused: `shoulder_turns_past_level` (the S must rise one to fifty times its step in),
+  `neck_round_past_a_side`, `rim_closes_the_mouth` (an inturned rim past the axis). A **round
+  base** leaves the base level, with no basal angle, on one curve: a biarc from the small flat
+  `(b, y0)` up to the girth (globular, then the shoulder) or to the rim (hemispherical: the rim
+  the greatest, else `hemispherical_not_widest_at_its_rim`); its floor is at least its wall
+  (`round_base_floor_under_its_wall`). Any new form stands on its base or on a **foot-ring**
+  (`stand` 2: a band one wall wide and one wall high round the base's edge, the underside
+  recessed above it; `foot_ring_past_the_axis` where the base is no wider than the band). Still
+  left out: concave-sided (the waisted's curve without its constriction's place), biconical (the
+  carinated's two cones, told apart by the guide only by size and period: a jar or a jug takes
+  the carinated with its neck for it), pear-shaped and baluster jugs (the guide says where the
+  widest is and no more), inturned (the dish's one exception to its rim over its base, and the
+  jar's: a wall sloping in from its base, which a rising outside with its rim narrower than its
+  base and no girth between does not make here), flared and concave-sided jars, cylindrical
+  jars (the machinery's cylinder is upright to its base, which the jar's rule refuses), a jug's
+  lip or spout (MPRG 11.8: a pulled or pinched rim, a tube or a bridge, none of them turned).
 - **The classes** are the guide's rules (MPRG section 3), refused by what the numbers have
   become: a tumbler or a beaker is taller than its greatest diameter (`lower_than_wide`: "a bowl
   or a jar by the guide"); a mug taller than every diameter (`is_a_cup` where its rim passes its
   height and its base: "use `cup`"; else `lower_than_wide`); a cup's rim wider than its height
   and its base (`is_a_mug` where it is taller than every diameter: "use `mug`";
-  `taller_than_its_rim`, `base_past_the_rim`). `the_classes_hold_at_their_boundaries` builds
-  just inside each and is refused just outside.
+  `taller_than_its_rim`, `base_past_the_rim`). A bowl is at least a third of its rim's diameter
+  tall and a dish from a seventh to a third (the guide's own tie at a third: both build there;
+  `is_a_dish`, `is_a_bowl`: "use `dish`", "use `bowl`"; `flatter_than_a_dish`), a deep bowl
+  up to 1.25 times its rim's diameter (the engine's reading of the depth sheet's "about equal";
+  over it `is_a_beaker`), each rim wider than its base (`base_past_the_rim`) but a straight-sided
+  one's, "roughly cylindrical". A jug is taller than its mouth is wide (`mouth_wider_than_tall`)
+  and **never refused for its proportion** (the lead's decision: the guide has a squat jug); a
+  jar's mouth and base are narrower than its girth (`is_a_bowl`: "use `bowl`";
+  `base_as_wide_as_the_girth`). A jug is told from a jar by its neck and handle, never by
+  proportion. `the_classes_hold_at_their_boundaries` builds just inside each and is refused just
+  outside. **The proportion classes** are reported, not refused: `formae::proportion(&spec)`
+  gives a jug's slender (at least twice its girth tall), medium or squat (under it; a height
+  equal to it, which the guide puts in no class, is medium), a jar's narrow, medium (within a
+  tenth, the engine's own: the guide gives no tolerance) or wide, a bowl's shallow (under two
+  thirds of its rim's diameter), medium or deep (at least its rim's diameter). **The bowl's
+  depth sheet is garbled as printed** (MPRG p. 58: "maximum diameter between one-third and
+  two-thirds of height"): the research's reading, the two quantities swapped, is taken, as an
+  inference.
 - **The handle** is a part of its own (the lead's decision): a closed strap (an oval section 2.5
   times as wide as thick) or rod (round), swept along two biarcs from an upper point on the wall
-  (its top 4% of the body's height under the rim) out to the grip (`handle_ratio` of the body's
-  height out from the wall) and back to a lower point (20% up), each end leaving the wall along
-  its normal and sunk into it by half the wall's thickness, its flat end inside the wall. A mug
-  or a cup builds its body as `part` 0 and each handle as `part` 1 or 2, in the body's frame:
-  placed together unmoved, they make the vessel, and no two share a face or a point. Refused:
-  `handle_without_a_fingers_room` (its opening, across or up, under 0.15 of the body's height,
-  the engine's own finger: 15 mm on a mug 0.1 m tall), `handle_through_the_body` (within half
+  (its top 4% of the body's height under the rim) out to the grip and back to a lower point (20%
+  up), each end leaving the wall along its normal and sunk into it by half the wall's thickness,
+  its flat end inside the wall. A jug's and a jar's run "from the rim or neck to the shoulder":
+  the top at the middle of the neck's rise, the foot at the girth. **A finger's room is a size**
+  (the lead's decision: a hand does not grow with the cup): `finger_room`, the clear gap in
+  metres between the handle's inside and the farthest of the wall at the grip and the two ends,
+  whose default is a measured finger (research A9, below). A mug, a cup, a jug or a jar builds
+  its body as `part` 0 and each handle as `part` 1 or 2, in the body's frame: placed together
+  unmoved, they make the vessel, and no two share a face or a point. Refused:
+  `handle_without_a_fingers_room` (its opening between its ends under the finger's room),
+  `handle_through_the_body` (within half
   its thickness of the body between its ends), `handle_bends_too_tight` (an arc of its line
   tighter than half its thickness), `handle_end_out_of_the_wall` (an end's section standing out
   of the wall or into the vessel), `no_such_part`. The body's anchors `handle_top` and
   `handle_foot` (`handle_1_…`, `handle_2_…` with two) are where the handle meets the wall, the
   same points as the handle's own, and the handle has its `grip`.
+- **`handle` is also a form of its own** (the lead's decision: a lid, a drawer or a door can use
+  it): a strap or a rod whose middle line is one arc between two points `span` apart on a
+  surface (the plane y = 0), its inside `finger_room` clear of the surface at the middle; the
+  arc runs on under the surface until its middle line is `sink_ratio` of the thickness deep,
+  where each end is closed flat. Through the two points and the top `(0, g)` (`g` the room and
+  half the thickness, `s` half the span) the circle's centre is `(g² − s²) / 2g` up the axis and
+  its radius `g` less that. Refused: `handle_bends_too_tight`, `handle_cannot_sink` (the arc
+  comes round under itself, its lowest point −s²/g, before its ends sink), `handle_ends_meet`
+  (the ends within its thickness of each other), `handle_end_out_of_the_surface`. Its ends sink
+  under y = 0, so it is the one form that does not stand on it. Anchors: `end_1`, `end_2` (where
+  the middle line meets the surface), `grip`, `surface`.
+- **The old `bowl` is `bowl_shell`.** The hemispherical shell (radius, thickness) that stage 3
+  called `bowl` gave its name to the pottery guide's vessel; its build is unchanged and
+  `RENAMED` answers its old parameters on `bowl`.
 - **The cup and the goblet moved** (their bytes and their parameters): the old cup was taller
   than its rim with no handle, which the guide calls a beaker or a tumbler; its aliases `bucket`,
   `pail` and `flowerpot` are the beaker's now, `tumbler` is a form. Every old name is in
@@ -556,8 +614,10 @@ engine's own" says how it was chosen.
 | mug | `diameter`, `wall`, `floor` | 0.08 m, 4 mm, 6 mm | the engine's own |
 | mug, cup | `handles` | 1 (1..2) | MPRG 6.3 and 6.2: one or more vertical loop handles, two opposed or together (p. 90) |
 | mug, cup | the handle's top 4% of the body's height under the rim, its foot 20% over the base | | "commonly set just below the rim" (MPRG p. 90); the shares the engine's own |
-| mug, cup | `handle_ratio`, `handle_thickness`, `handle_shape` | 0.3 and 7 mm (mug), 0.35 and 6 mm (cup); 1 strap | strap and rod: MPRG section 5.3 (p. 179); the sizes, the strap's 2.5 to 1 oval and the ends' sink of half the wall the engine's own |
-| mug, cup | a finger's room: 0.15 of the body's height | | the engine's own: 15 mm on a mug 0.1 m tall, about an adult's finger across |
+| mug, cup | `handle_thickness`, `handle_shape` | 7 mm (mug), 6 mm (cup); 1 strap | strap and rod: MPRG section 5.3 (p. 179); the sizes, the strap's 2.5 to 1 oval and the ends' sink of half the wall the engine's own |
+| mug, jug, jar, handle | `finger_room` | 25 mm | research A9 (Greiner 1991, men, n = 1,003): the middle finger at its middle joint (D3 PIP), breadth 22.5 mm (SD 1.6), circumference 69.6 mm. A9 has no finger's depth ("not measured"): read from the two as an ellipse's other axis (Ramanujan's perimeter), 21.8 mm, the engine's own reading; with a margin of twice the breadth's SD, 3.2 mm |
+| cup | `finger_room` | 19 mm | research A9: the index finger at its end joint (D2 DIP: a cup takes a finger to its last joint, the engine's reading), breadth 20.1 mm (SD 1.5), circumference 57.4 mm, read as 16.3 mm deep, the same way; with 3 mm |
+| mug, cup | `neck_ratio`, `neck_height_ratio`, `rim_angle` (profile 9, necked) | 0.8, 0.3, 10° (mug); 0.85, 0.3, 15° (cup) | the profile: "a rounded body under a deep neck" (MPRG 6.2, 6.3); the numbers the engine's own |
 | cup | `height_ratio` | 0.6 (0.1..10) | the engine's own: the research found no cup (the Met's search returned none, check 2); the class rule (rim over height and base) is MPRG 6.2, section 3 |
 | cup | `profile` | 3 flared (3, 4, 6) | MPRG section 4.5 (carinated, flared, rounded; necked left out); the default the engine's own |
 | cup | `diameter`, `base_ratio`, `wall`, `floor` | 0.1 m, 0.5, 3 mm, 5 mm | the engine's own |
@@ -569,6 +629,27 @@ engine's own" says how it was chosen.
 | goblet | `stem_diameter_ratio` | 0.14 (0.02..0.9) | R8-D3 D3-2, ISO's 9 mm over 65: **WEAK** (check 14: Wikipedia labels it the foot's diameter) |
 | goblet | `turn_ratio` | 0.35 | the engine's own: ISO's "elongated egg" (D3-2) is widest below its middle; no source measures where |
 | goblet | `wall`, the foot's thickness (a twentieth of its diameter), the bowl's floor (two walls) | 2.5 mm | the engine's own; 2.5 mm keeps the bowl's sides apart at the least detail |
+| bowl | the class: `height_ratio` at least ⅓ of the rim's diameter, the rim over the base | 0.5 (⅓..1.25) | MPRG 5.1 (p. 56), research section 3; the default the middle of the shallow band (⅓ to ⅔), the guide's first; the upper end 1.25 the engine's reading of the deep bowl's "about equal to the diameter" |
+| bowl | the depth classes: shallow under ⅔, medium under 1, deep from 1 | | MPRG p. 58 as the research reads it (the sheet is garbled as printed: "maximum diameter between one-third and two-thirds of height"; read with the two quantities swapped, an inference the drawings would settle) |
+| bowl | `profile` | 11 hemispherical (1, 3, 4, 6, 11) | MPRG section 4.3 (straight-sided, flared, rounded, carinated, hemispherical). Conical is not a bowl's here: the machinery's conical narrows to its rim, which r > b refuses; the guide's inverted cone is flared. Concave-sided, biconical left out (above) |
+| bowl | `diameter`, `base_ratio`, `wall`, `floor`, `turn_ratio`, `stand` | 0.16 m, 0.4, 5 mm, 5 mm, 0.5, 1 a flat | the engine's own (the guide gives no sizes) |
+| dish | the class: `height_ratio` from ⅐ to ⅓ of the rim's diameter, the rim over the base | 0.24 (⅐..⅓) | MPRG 5.3 (p. 73), research section 3; the default the band's middle |
+| dish | `profile` | 3 flared (1, 3, 4, 6, 11) | MPRG section 4.3 (dishes take the bowls' profiles; inturned, the dish's own, left out) |
+| dish | `diameter`, `base_ratio`, `wall`, `floor` | 0.24 m, 0.6, 6 mm, 6 mm | the engine's own |
+| plate (alias of dish) | `height_ratio` ⅙, `profile` 3 | | MPRG p. 78: a plate is under a fifth of its rim's diameter with its upper wall everted, a word the guide keeps for post-medieval vessels. Redirected, not refused: a sixth is the middle of the plate's band within the dish's (⅐ to ⅕); a flared wall, turned out from its base, is the everted wall the machinery builds |
+| jug | `height_ratio` | 1.5 (0.2..10) | MPRG 3.1 (p. 15): slender at least 2, medium 1 to 2, squat under 1 (the lead: no jug refused for it); the default the middle of medium |
+| jug | `profile` | 4 rounded (1, 2, 4, 5, 6, 8, 10) | MPRG section 4.1 (cylindrical, conical, rounded, barrel-shaped, biconical as carinated, shouldered, globular; baluster, pear-shaped and waisted left out); the default the engine's own |
+| jug | `neck_ratio`, `neck_height_ratio`, `rim_angle` | 0.5, 0.2, 20° | the engine's own: the guide gives no neck's proportions (research section 8) |
+| jug | `diameter`, `base_ratio`, `turn_ratio`, `wall`, `floor`, `handle_thickness` | 0.14 m, 0.7, 0.45, 5 mm, 6 mm, 10 mm | the engine's own |
+| jug, jar | the handle's top at the middle of the neck's rise, its foot at the girth | | "from the rim or neck to the shoulder" (MPRG 3.1); the places the engine's reading |
+| jar | `height_ratio` | 1 (0.2..10) | MPRG 4.1 (p. 35): narrow over 1, medium equal, wide under; medium within 0.1, the engine's own |
+| jar | `profile` | 4 rounded (4, 6, 8, 10) | MPRG section 4.2 (rounded, biconical as carinated, shouldered, globular; cylindrical, concave-sided, flared, inturned left out) |
+| jar | `neck_ratio`, `neck_height_ratio`, `rim_angle` | 0.75, 0.08, 30° | MPRG 4.1: "wide mouth, short neck with a marked constriction"; the numbers the engine's own |
+| jar | `handles` | 0 (0..2) | MPRG 4.2: the handled jar by its number of handles; two here at most (opposed) |
+| jar | `diameter`, `base_ratio`, `turn_ratio`, `wall`, `floor` | 0.2 m, 0.6, 0.55, 6 mm, 8 mm | the engine's own; the base under the girth is MPRG 4.1's rule |
+| handle | `span`, `thickness`, `shape`, `sink_ratio` | 96 mm, 10 mm, 2 rod, 1 | the engine's own; loop, rod and strap: MPRG 11.4 |
+| bowl, dish, jug, jar | `stand`: the foot-ring one wall wide and one wall high | 1 a flat | the foot-ring: MPRG 11.1 ("band of clay around the edge or underside"); its size the engine's own |
+| all vessels | the neck's marked angle rounded by two walls; a shouldered wall's round 0.4 of the shorter side | | the engine's own |
 | all vessels | the carination's round (two walls), a barrel's rim and base "about equal" (within 0.15 of the greatest) | | the engine's own: the guide gives no tolerance |
 
 **What the research marks WEAK, and where it is used:** the bell's figure label cb (5⅖ against
@@ -578,8 +659,8 @@ is "verified as reasoning", not WEAK, and is used. The goblet's stem (the ISO gl
 as the stem's) and S2's bowl height (read as the bowl's): both WEAK, both used, as the only
 measures given.
 
-**Not done in this round:** the bowl, the dish, the jug and the jar of R8-D3 and the MPRG
-guide, and the vessels' pictures: left for the next lanes, with a handoff note.
+**Not done in this round:** the vessels' pictures (a finisher's, with the handoff note), and
+the profiles still left out (above, under the neck and the round base).
 
 ## Adding a form
 
@@ -1231,7 +1312,7 @@ Made from the crate; held by `crates/specula-formae/tests/doc_table.rs`.
 | Form | What it is | Parameters |
 |---|---|---|
 | `dome` | a hemispherical shell, rim down | `radius` m 0.5 (0.0001..10000), `thickness` m 0.05 (0.0001..10000) |
-| `bowl` | a hemispherical shell, rim up | `radius` m 0.5 (0.0001..10000), `thickness` m 0.05 (0.0001..10000) |
+| `bowl_shell` | a hemispherical shell, rim up (the pottery guide's vessel is `bowl`) | `radius` m 0.5 (0.0001..10000), `thickness` m 0.05 (0.0001..10000) |
 
 #### solid forms, sweep
 
@@ -1298,11 +1379,21 @@ Made from the crate; held by `crates/specula-formae/tests/doc_table.rs`.
 
 | Form | What it is | Parameters |
 |---|---|---|
-| `tumbler` | a tumbler: a drinking vessel with no handle, taller than wide (the Met's median 1.21), cylindrical or a little flared, a flat floor; hollow, its wall one thickness | `diameter` m 0.075 (0.0001..10000), `height_ratio` ratio 1.21 (0.1..10), `rim_ratio` ratio 1 (0.05..1), `base_ratio` ratio 0.8 (0.05..1), `wall` m 0.003 (0.0001..10000), `floor` m 0.006 (0.0001..10000), `profile` count 3 (1..7) |
-| `beaker` | a beaker: a drinking vessel with no handle, taller than its greatest diameter (MPRG 6.1; the Met's median 1.27); any of the guide's seven profiles, waisted by profile, on a pedestal by pedestal_ratio; hollow, its wall one thickness | `diameter` m 0.08 (0.0001..10000), `height_ratio` ratio 1.27 (0.1..10), `rim_ratio` ratio 1 (0.05..1), `base_ratio` ratio 0.75 (0.05..1), `wall` m 0.003 (0.0001..10000), `floor` m 0.005 (0.0001..10000), `profile` count 3 (1..7), `turn_ratio` ratio 0.5 (0.02..0.98), `waist_ratio` ratio 0.7 (0.05..1), `pedestal_ratio` ratio 0 (0..0.6) |
-| `mug` | a mug: taller than its rim, base and greatest diameter (MPRG 6.3; the Met's median 1.25), one or two loop handles, the top just below the rim; the body and each handle are parts of their own (part) | `diameter` m 0.08 (0.0001..10000), `height_ratio` ratio 1.25 (0.1..10), `rim_ratio` ratio 1 (0.05..1), `base_ratio` ratio 1 (0.05..1), `wall` m 0.004 (0.0001..10000), `floor` m 0.006 (0.0001..10000), `profile` count 1 (1..7), `turn_ratio` ratio 0.5 (0.02..0.98), `handles` count 1 (1..2), `part` count 0 (0..2), `handle_ratio` ratio 0.3 (0.02..2), `handle_thickness` m 0.007 (0.0001..10000), `handle_shape` count 1 (1..2) |
-| `cup` | a cup: its rim wider than its base and its height (MPRG 6.2), flared, rounded or carinated, one or two loop handles; the body and each handle are parts of their own (part) | `diameter` m 0.1 (0.0001..10000), `height_ratio` ratio 0.6 (0.1..10), `rim_ratio` ratio 1 (0.05..1), `base_ratio` ratio 0.5 (0.05..1), `wall` m 0.003 (0.0001..10000), `floor` m 0.005 (0.0001..10000), `profile` count 3 (1..7), `turn_ratio` ratio 0.5 (0.02..0.98), `handles` count 1 (1..2), `part` count 0 (0..2), `handle_ratio` ratio 0.35 (0.02..2), `handle_thickness` m 0.006 (0.0001..10000), `handle_shape` count 1 (1..2) |
+| `tumbler` | a tumbler: a drinking vessel with no handle, taller than wide (the Met's median 1.21), cylindrical or a little flared, a flat floor; hollow, its wall one thickness | `diameter` m 0.075 (0.0001..10000), `height_ratio` ratio 1.21 (0.1..10), `rim_ratio` ratio 1 (0.05..1), `base_ratio` ratio 0.8 (0.05..1), `wall` m 0.003 (0.0001..10000), `floor` m 0.006 (0.0001..10000), `profile` count 3 (1..11) |
+| `beaker` | a beaker: a drinking vessel with no handle, taller than its greatest diameter (MPRG 6.1; the Met's median 1.27); any of the guide's seven profiles, waisted by profile, on a pedestal by pedestal_ratio; hollow, its wall one thickness | `diameter` m 0.08 (0.0001..10000), `height_ratio` ratio 1.27 (0.1..10), `rim_ratio` ratio 1 (0.05..1), `base_ratio` ratio 0.75 (0.05..1), `wall` m 0.003 (0.0001..10000), `floor` m 0.005 (0.0001..10000), `profile` count 3 (1..11), `turn_ratio` ratio 0.5 (0.02..0.98), `waist_ratio` ratio 0.7 (0.05..1), `pedestal_ratio` ratio 0 (0..0.6) |
+| `mug` | a mug: taller than its rim, base and greatest diameter (MPRG 6.3; the Met's median 1.25), one or two loop handles, the top just below the rim; the body and each handle are parts of their own (part) | `diameter` m 0.08 (0.0001..10000), `height_ratio` ratio 1.25 (0.1..10), `rim_ratio` ratio 1 (0.05..1), `base_ratio` ratio 1 (0.05..1), `wall` m 0.004 (0.0001..10000), `floor` m 0.006 (0.0001..10000), `profile` count 1 (1..11), `turn_ratio` ratio 0.5 (0.02..0.98), `neck_ratio` ratio 0.8 (0.05..0.98), `neck_height_ratio` ratio 0.3 (0.02..0.6), `rim_angle` deg 10 (-60..60), `handles` count 1 (1..2), `part` count 0 (0..2), `finger_room` m 0.025 (0.0001..10000), `handle_thickness` m 0.007 (0.0001..10000), `handle_shape` count 1 (1..2) |
+| `cup` | a cup: its rim wider than its base and its height (MPRG 6.2), flared, rounded or carinated, one or two loop handles; the body and each handle are parts of their own (part) | `diameter` m 0.1 (0.0001..10000), `height_ratio` ratio 0.6 (0.1..10), `rim_ratio` ratio 1 (0.05..1), `base_ratio` ratio 0.5 (0.05..1), `wall` m 0.003 (0.0001..10000), `floor` m 0.005 (0.0001..10000), `profile` count 3 (1..11), `turn_ratio` ratio 0.5 (0.02..0.98), `neck_ratio` ratio 0.85 (0.05..0.98), `neck_height_ratio` ratio 0.3 (0.02..0.6), `rim_angle` deg 15 (-60..60), `handles` count 1 (1..2), `part` count 0 (0..2), `finger_room` m 0.019 (0.0001..10000), `handle_thickness` m 0.006 (0.0001..10000), `handle_shape` count 1 (1..2) |
 | `goblet` | a goblet: a rounded bowl (an elongated egg, its rim narrower than its girth) on a straight stem and a flat round foot, on the ISO tasting glass's numbers (R8-D3) | `diameter` m 0.065 (0.0001..10000), `bowl_ratio` ratio 1.48 (0.3..4), `rim_ratio` ratio 0.71 (0.2..1), `turn_ratio` ratio 0.35 (0.05..0.95), `stem_ratio` ratio 0.35 (0.05..0.8), `stem_diameter_ratio` ratio 0.14 (0.02..0.9), `foot_ratio` ratio 1 (0.2..3), `wall` m 0.0025 (0.0001..10000) |
+| `bowl` | a bowl: open, its rim wider than its base and its height at least a third of its rim's diameter (MPRG 5.1); straight-sided (1), flared, rounded, carinated or hemispherical (a round base); shallow, medium or deep by its numbers; on a flat or a foot-ring (stand) | `diameter` m 0.16 (0.0001..10000), `height_ratio` ratio 0.5 (0.05..10), `rim_ratio` ratio 1 (0.05..1), `base_ratio` ratio 0.4 (0.05..1), `wall` m 0.005 (0.0001..10000), `floor` m 0.005 (0.0001..10000), `profile` count 11 (1..11), `turn_ratio` ratio 0.5 (0.02..0.98), `stand` count 1 (1..2) |
+| `dish` | a dish: open, its height between a seventh and a third of its rim's diameter, its rim wider than its base (MPRG 5.3); straight-sided (1), flared, rounded, carinated or hemispherical; on a flat or a foot-ring (stand) | `diameter` m 0.24 (0.0001..10000), `height_ratio` ratio 0.24 (0.05..10), `rim_ratio` ratio 1 (0.05..1), `base_ratio` ratio 0.6 (0.05..1), `wall` m 0.006 (0.0001..10000), `floor` m 0.006 (0.0001..10000), `profile` count 3 (1..11), `turn_ratio` ratio 0.5 (0.02..0.98), `stand` count 1 (1..2) |
+| `jug` | a jug: closed, taller than its mouth is wide, with a neck (its rim everted, upright or inturned by rim_angle) and one loop handle from the neck to the shoulder, a part of its own (MPRG 3.1); slender, medium or squat by its numbers, never refused for its proportion; no lip or spout | `diameter` m 0.14 (0.0001..10000), `height_ratio` ratio 1.5 (0.2..10), `base_ratio` ratio 0.7 (0.05..1), `wall` m 0.005 (0.0001..10000), `floor` m 0.006 (0.0001..10000), `profile` count 4 (1..11), `turn_ratio` ratio 0.45 (0.02..0.98), `neck_ratio` ratio 0.5 (0.05..0.98), `neck_height_ratio` ratio 0.2 (0.02..0.6), `rim_angle` deg 20 (-60..60), `stand` count 1 (1..2), `part` count 0 (0..1), `finger_room` m 0.025 (0.0001..10000), `handle_thickness` m 0.008 (0.0001..10000), `handle_shape` count 1 (1..2) |
+| `jar` | a jar: closed, a wide mouth over a short neck with a marked constriction, its base narrower than its girth (MPRG 4.1); rounded, carinated (biconical), shouldered or globular; narrow, medium or wide by its numbers; no handle unless asked (handles) | `diameter` m 0.2 (0.0001..10000), `height_ratio` ratio 1 (0.2..10), `base_ratio` ratio 0.6 (0.05..1), `wall` m 0.006 (0.0001..10000), `floor` m 0.008 (0.0001..10000), `profile` count 4 (1..11), `turn_ratio` ratio 0.55 (0.02..0.98), `neck_ratio` ratio 0.75 (0.05..0.98), `neck_height_ratio` ratio 0.08 (0.02..0.6), `rim_angle` deg 30 (-60..60), `stand` count 1 (1..2), `handles` count 0 (0..2), `part` count 0 (0..2), `finger_room` m 0.025 (0.0001..10000), `handle_thickness` m 0.007 (0.0001..10000), `handle_shape` count 1 (1..2) |
+
+#### solid forms, sweep
+
+| Form | What it is | Parameters |
+|---|---|---|
+| `handle` | a loop handle of its own: a strap or a rod along one arc between two points on a surface (the plane y = 0), its inside a finger's room clear of it, its ends sunk under it and closed flat (MPRG 11.4: a loop handle, fixed at both ends), for a lid, a drawer or a door | `span` m 0.096 (0.0001..10000), `finger_room` m 0.025 (0.0001..10000), `thickness` m 0.01 (0.0001..10000), `shape` count 2 (1..2), `sink_ratio` ratio 1 (0.1..5) |
 
 #### Aliases
 
@@ -1495,4 +1586,9 @@ Made from the crate; held by `crates/specula-formae/tests/doc_table.rs`.
 | `flowerpot` | solid | `beaker` | - |
 | `chalice` | solid | `goblet` | - |
 | `wine_glass` | solid | `goblet` | - |
+| `pitcher` | solid | `jug` | - |
+| `lighthouse_jug` | solid | `jug` | `profile` = 2, `base_ratio` = 1 |
+| `ginger_jar` | solid | `jar` | `profile` = 10, `rim_angle` = -15 |
+| `handled_jar` | solid | `jar` | `handles` = 2 |
+| `plate` | solid | `dish` | `height_ratio` = 0.16666666666666666, `profile` = 3 |
 <!-- formae-table: end -->

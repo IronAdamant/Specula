@@ -161,7 +161,7 @@ impl El {
 /// `Err` with the rise and the step across where the rise is less than the step (each arc would
 /// turn past a quarter, and the profile would fold back down) or more than fifty times it (the
 /// arcs' centres so far off that the measures' digits go).
-fn s_join(a: Pt, b: Pt) -> Result<[El; 2], (f64, f64)> {
+pub(super) fn s_join(a: Pt, b: Pt) -> Result<[El; 2], (f64, f64)> {
     let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
     if !(dy >= dx.abs() && dy <= 50.0 * dx.abs()) {
         return Err((dy, dx.abs()));

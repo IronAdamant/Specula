@@ -762,7 +762,7 @@ fn thin_sections_far_out_keep_their_digits() {
             }
             let et = Spec::new("elliptic_torus", Some(Kind::Solid), &[("radius", big), ("width", t), ("height", 2.0 * t)]).unwrap();
             near("elliptic_torus closed", et.closed().unwrap().size.unwrap(), TAU * big * PI * t * 2.0 * t);
-            for name in ["dome", "bowl"] {
+            for name in ["dome", "bowl_shell"] {
                 let s = Spec::new(name, Some(Kind::Solid), &[("radius", big), ("thickness", t)]).unwrap();
                 let i = big - t;
                 near(&format!("{name} closed"), s.closed().unwrap().size.unwrap(), TAU * t * (big * big + big * i + i * i) / 3.0);

@@ -380,7 +380,7 @@ fn solids(n_sets: usize, least: usize) {
                 }
                 // It stands on y = 0 (a vessel's handle excepted: a part of its own, built in the
                 // body's frame where it is set on the wall).
-                let handle = given.iter().any(|g| g.0 == "part" && g.1 > 0.0);
+                let handle = given.iter().any(|g| g.0 == "part" && g.1 > 0.0) || w.form.name == "handle";
                 if !handle && o.lo[1].abs() > 2.0 * h + hair {
                     gather(&mut faults, w.name(), format!("{what}: its lowest point is at y = {} (error {h})", o.lo[1]));
                 }

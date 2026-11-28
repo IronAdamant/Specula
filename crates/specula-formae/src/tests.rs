@@ -911,7 +911,7 @@ const PINNED: u64 = 0x5828_3630_0961_f0e0;
 fn t8_stage_4_builds_are_pinned() {
     let names = [
         "cavetto", "cyma_recta", "cyma_reversa", "bead", "arch_portal", "stair_profile", "grate", "truss", "banner", "leaf", "koch_snowflake", "sierpinski_carpet", "rounded_cylinder", "chamfered_box", "stairs", "tumbler", "beaker", "mug", "cup",
-        "bell", "goblet", "bottle", "vase", "baluster", "mushroom", "crystal", "gem", "chain_link",
+        "bell", "goblet", "bottle", "vase", "baluster", "mushroom", "crystal", "gem", "chain_link", "bowl", "dish", "jug", "jar", "handle",
     ];
     let bytes_of = |name: &str, d: u32| {
         let b = Spec::new(name, None, &[]).unwrap().build(d).unwrap();
@@ -980,6 +980,11 @@ const PINNED_4_EACH: &[(&str, u64)] = &[
     ("crystal", 0xfaccae7007c7be10),
     ("gem", 0xd12470b5edb987dd),
     ("chain_link", 0x951ce9e854454ad6),
+    ("bowl", 0x78c2836a81bb4036),
+    ("dish", 0xe45e735498c0cb7a),
+    ("jug", 0x8f5b6ec4d8770935),
+    ("jar", 0xf2f506d3fa1beffa),
+    ("handle", 0xed1c136a9165cb40),
 ];
 /// (Moved in round 2 of stage 4: the grate and the truss have points on their borders, the cup its
 /// wall across, the bell, the bottle, the vase, the baluster and the leaf are remade, the gem has
@@ -988,7 +993,9 @@ const PINNED_4_EACH: &[(&str, u64)] = &[
 /// leaf rounds into its stalk. Moved on 2026-11-28, the research's round: the bell is Grimthorpe's
 /// (R8-D2); then the baluster is Gibbs's or Ware's and the cavetto and the cymas Gibbs's (R8-D1); then the
 /// cup and the goblet are remade on R8-D3, and the tumbler, the beaker and the mug join them.)
-const PINNED_4: u64 = 0x7587_74fd_c622_14a3;
+/// Moved again the same day by the bowl, the dish, the jug, the jar and the handle joining the list;
+/// no form already in it moved.
+const PINNED_4: u64 = 0x796a_434e_d776_fbfc;
 
 // ---------------------------------------------------------------- particular checks
 

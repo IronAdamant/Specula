@@ -63,7 +63,53 @@ fn lcg(s: &mut u64) -> f64 {
 }
 
 /// The profiles each form takes, by number.
-const TAKES: &[(&str, &[u32])] = &[("tumbler", &[1, 3]), ("beaker", &[1, 2, 3, 4, 5, 6, 7]), ("mug", &[1, 2, 3, 4, 5]), ("cup", &[3, 4, 6])];
+const TAKES: &[(&str, &[u32])] = &[
+    ("tumbler", &[1, 3]),
+    ("beaker", &[1, 2, 3, 4, 5, 6, 7]),
+    ("mug", &[1, 2, 3, 4, 5, 9]),
+    ("cup", &[3, 4, 6, 9]),
+    ("bowl", &[1, 3, 4, 6, 11]),
+    ("dish", &[1, 3, 4, 6, 11]),
+    ("jug", &[1, 2, 4, 5, 6, 8, 10]),
+    ("jar", &[4, 6, 8, 10]),
+];
+
+/// A draw of a new form's arguments (the bowl, the dish, the jug and the jar) for a profile:
+/// each profile's own relations held where it has one, the class bands of its form kept to
+/// most of the time, and the rest drawn.
+fn draw_new(form: &str, pr: u32, r: &mut dyn FnMut() -> f64) -> Vec<(&'static str, f64)> {
+    let d = 0.06 + 0.2 * r();
+    let wall = d * (0.01 + 0.03 * r());
+    let round = pr == 10 || pr == 11;
+    let floor = if round { wall * (1.0 + r()) } else { wall * (0.5 + 2.0 * r()) };
+    let mut g = vec![("profile", pr as f64), ("diameter", d), ("wall", wall), ("floor", floor), ("turn_ratio", 0.25 + 0.5 * r()), ("stand", if r() < 0.3 { 2.0 } else { 1.0 })];
+    if form == "bowl" || form == "dish" {
+        let rim = if pr == 6 { 0.75 + 0.24 * r() } else { 1.0 };
+        let base = if pr == 1 { 1.0 } else { rim * (0.25 + 0.6 * r()) };
+        // The height over the rim's diameter: a bowl from a third to 1.25, a dish from a
+        // seventh to a third (a few draws past each, refused by the rule).
+        let q = if form == "bowl" { 0.3 + 0.95 * r() } else { 0.13 + 0.22 * r() };
+        g.extend([("rim_ratio", rim), ("base_ratio", base), ("height_ratio", q * rim)]);
+        return g;
+    }
+    let neck = if form == "jug" { 0.3 + 0.5 * r() } else { 0.55 + 0.35 * r() };
+    let base = match pr {
+        1 | 2 => 1.0,
+        5 => (neck + 0.2 * (r() - 0.5)).clamp(0.05, 1.0),
+        _ => 0.35 + 0.6 * r(),
+    };
+    let (hr, nh, angle) = if form == "jug" { (0.7 + 1.8 * r(), 0.1 + 0.25 * r(), -20.0 + 60.0 * r()) } else { (0.7 + 0.8 * r(), 0.04 + 0.1 * r(), -15.0 + 50.0 * r()) };
+    g.extend([("base_ratio", base), ("neck_ratio", neck), ("neck_height_ratio", nh), ("rim_angle", angle), ("height_ratio", hr)]);
+    let handles = if form == "jug" { 1.0 } else { crate::maths::floor(3.0 * r()).min(2.0) };
+    if form == "jar" {
+        g.push(("handles", handles));
+    }
+    g.push(("part", crate::maths::floor(r() * (handles + 1.0)).min(handles)));
+    g.push(("finger_room", 0.015 + 0.015 * r()));
+    g.push(("handle_thickness", d * (0.03 + 0.04 * r())));
+    g.push(("handle_shape", if r() < 0.5 { 1.0 } else { 2.0 }));
+    g
+}
 
 /// Every form, every profile it takes, at a few hundred draws inside its ranges (each profile's
 /// own relations held where it has one: a cylinder's rim and base 1, a cone's base 1, a flare's
@@ -81,39 +127,11 @@ fn vessels_build_across_their_ranges() {
             let mut ok = 0;
             for _ in 0..24 {
                 let mut r = || lcg(&mut seed);
-                let one = |x: f64| if x < 0.5 { 1.0 } else { 0.3 + 0.69 * x };
-                let (rim, base) = match pr {
-                    1 => (1.0, 1.0),
-                    2 => (0.4 + 0.59 * r(), 1.0),
-                    3 => (1.0, 0.3 + 0.69 * r()),
-                    7 => {
-                        let x = r();
-                        (one(x), if x < 0.5 { 0.4 + 0.59 * r() } else { 1.0 })
-                    }
-                    // (A cup's rim over its base, and both near the girth: a low cup's arcs turn
-                    // past level otherwise, which is refused, not built.)
-                    _ if form == "cup" => (0.7 + 0.29 * r(), 0.5 + 0.2 * r()),
-                    _ => (0.4 + 0.59 * r(), 0.4 + 0.59 * r()),
+                let given = if ["bowl", "dish", "jug", "jar"].contains(&form) {
+                    draw_new(form, pr, &mut r)
+                } else {
+                    draw_old(form, pr, &mut r)
                 };
-                let hr = if form == "cup" { 0.3 + 0.6 * r() * rim } else { 1.02 + 1.5 * r() };
-                let d = 0.04 + 0.1 * r();
-                let wall = d * (0.01 + 0.05 * r());
-                let mut given = vec![("profile", pr as f64), ("diameter", d), ("height_ratio", hr), ("rim_ratio", rim), ("base_ratio", base), ("wall", wall), ("floor", wall * (0.5 + 2.0 * r()))];
-                if form != "tumbler" {
-                    given.push(("turn_ratio", 0.2 + 0.6 * r()));
-                }
-                if form == "beaker" {
-                    given.push(("waist_ratio", 0.2 + 0.7 * rim.min(base) * r()));
-                    given.push(("pedestal_ratio", if r() < 0.3 { 0.3 * r() } else { 0.0 }));
-                }
-                if form == "mug" || form == "cup" {
-                    let h = if r() < 0.3 { 2.0 } else { 1.0 };
-                    given.push(("handles", h));
-                    given.push(("part", crate::maths::floor(r() * (h + 1.0)).min(h)));
-                    given.push(("handle_ratio", 0.15 + 0.5 * r()));
-                    given.push(("handle_thickness", d * (0.04 + 0.08 * r())));
-                    given.push(("handle_shape", if r() < 0.5 { 1.0 } else { 2.0 }));
-                }
                 let what = format!("{form} {given:?}");
                 let s = spec(form, &given);
                 match s.build(DETAIL) {
@@ -121,6 +139,7 @@ fn vessels_build_across_their_ranges() {
                         built += 1;
                         ok += 1;
                         let part = given.iter().find(|g| g.0 == "part").map_or(0.0, |g| g.1);
+                        let wall = given.iter().find(|g| g.0 == "wall").unwrap().1;
                         if part == 0.0 {
                             let fl = given.iter().find(|g| g.0 == "floor").unwrap().1;
                             check_body(&what, &s, wall, fl);
@@ -157,7 +176,53 @@ fn vessels_build_across_their_ranges() {
         }
     }
     assert!(ok >= 30, "goblet: only {ok} of 60 draws built");
-    assert!(built > 200, "{built} built, {refused} refused");
+    assert!(built > 400, "{built} built, {refused} refused");
+}
+
+/// A draw of a drinking vessel's arguments (the tumbler, the beaker, the mug and the cup).
+fn draw_old(form: &str, pr: u32, r: &mut dyn FnMut() -> f64) -> Vec<(&'static str, f64)> {
+    let one = |x: f64| if x < 0.5 { 1.0 } else { 0.3 + 0.69 * x };
+    let (rim, base) = match pr {
+        1 => (1.0, 1.0),
+        2 => (0.4 + 0.59 * r(), 1.0),
+        3 => (1.0, 0.3 + 0.69 * r()),
+        7 => {
+            let x = r();
+            (one(x), if x < 0.5 { 0.4 + 0.59 * r() } else { 1.0 })
+        }
+        // (A cup's rim over its base, and both near the girth: a low cup's arcs turn past level
+        // otherwise, which is refused, not built.)
+        _ if form == "cup" => (0.7 + 0.29 * r(), 0.5 + 0.2 * r()),
+        _ => (0.4 + 0.59 * r(), 0.4 + 0.59 * r()),
+    };
+    let hr = if form == "cup" { 0.3 + 0.6 * r() * rim } else { 1.02 + 1.5 * r() };
+    let d = 0.04 + 0.1 * r();
+    let wall = d * (0.01 + 0.05 * r());
+    let mut given = vec![("profile", pr as f64), ("diameter", d), ("height_ratio", hr), ("rim_ratio", rim), ("base_ratio", base), ("wall", wall), ("floor", wall * (0.5 + 2.0 * r()))];
+    if form != "tumbler" {
+        given.push(("turn_ratio", 0.2 + 0.6 * r()));
+    }
+    if form == "beaker" {
+        given.push(("waist_ratio", 0.2 + 0.7 * rim.min(base) * r()));
+        given.push(("pedestal_ratio", if r() < 0.3 { 0.3 * r() } else { 0.0 }));
+    }
+    if form == "mug" || form == "cup" {
+        let h = if r() < 0.3 { 2.0 } else { 1.0 };
+        given.push(("handles", h));
+        given.push(("part", crate::maths::floor(r() * (h + 1.0)).min(h)));
+        given.push(("finger_room", d * hr * (0.1 + 0.25 * r())));
+        given.push(("handle_thickness", d * (0.04 + 0.08 * r())));
+        given.push(("handle_shape", if r() < 0.5 { 1.0 } else { 2.0 }));
+    }
+    if pr == 9 {
+        given.extend([("neck_ratio", 0.75 + 0.2 * r()), ("neck_height_ratio", 0.15 + 0.2 * r()), ("rim_angle", 30.0 * r())]);
+        if form == "cup" {
+            // (A necked cup: its mouth, under its girth, still wider than its height and its base.)
+            given.retain(|g| !["base_ratio", "height_ratio", "turn_ratio", "neck_ratio"].contains(&g.0));
+            given.extend([("base_ratio", 0.5 + 0.25 * r()), ("height_ratio", 0.5 + 0.25 * r()), ("turn_ratio", 0.5 + 0.3 * r()), ("neck_ratio", 0.8 + 0.15 * r())]);
+        }
+    }
+    given
 }
 
 /// Each refusal of the vessels: the arguments that reach it, its rule, and the one change its
@@ -186,8 +251,41 @@ const REFUSALS: &[(&str, Given, &str, (&str, f64))] = &[
     ("cup", &[("profile", 4.0), ("rim_ratio", 0.6), ("turn_ratio", 0.6), ("height_ratio", 0.8)], "taller_than_its_rim", ("height_ratio", 0.55)),
     ("cup", &[("profile", 6.0), ("rim_ratio", 0.6), ("base_ratio", 0.7), ("height_ratio", 0.5)], "base_past_the_rim", ("base_ratio", 0.4)),
     ("mug", &[("part", 2.0)], "no_such_part", ("handles", 2.0)),
-    ("mug", &[("handle_ratio", 0.1)], "handle_without_a_fingers_room", ("handle_ratio", 0.3)),
-    ("mug", &[("handle_ratio", 0.03)], "handle_through_the_body", ("handle_ratio", 0.3)),
+    ("mug", &[("finger_room", 0.09)], "handle_without_a_fingers_room", ("finger_room", 0.025)),
+    ("mug", &[("profile", 4.0), ("turn_ratio", 0.35), ("finger_room", 0.0001), ("base_ratio", 0.7), ("rim_ratio", 0.8)], "handle_through_the_body", ("finger_room", 0.025)),
+    ("mug", &[("profile", 9.0), ("base_ratio", 0.8), ("neck_ratio", 0.98), ("neck_height_ratio", 0.02)], "shoulder_turns_past_level", ("neck_ratio", 0.8)),
+    // The bowl and the dish (MPRG 5.1, 5.3).
+    ("bowl", &[("profile", 2.0)], "profile_not_of_this_form", ("profile", 3.0)),
+    ("bowl", &[("height_ratio", 0.3)], "is_a_dish", ("height_ratio", 0.5)),
+    ("bowl", &[("height_ratio", 1.3)], "is_a_beaker", ("height_ratio", 0.8)),
+    ("bowl", &[("profile", 3.0), ("base_ratio", 1.0)], "base_past_the_rim", ("base_ratio", 0.5)),
+    ("bowl", &[("rim_ratio", 0.9)], "hemispherical_not_widest_at_its_rim", ("rim_ratio", 1.0)),
+    ("bowl", &[("floor", 0.002)], "round_base_floor_under_its_wall", ("floor", 0.005)),
+    ("bowl", &[("stand", 2.0), ("base_ratio", 0.05)], "foot_ring_past_the_axis", ("base_ratio", 0.4)),
+    ("bowl", &[("profile", 4.0), ("height_ratio", 0.34), ("base_ratio", 0.1)], "turns_past_level", ("height_ratio", 0.6)),
+    ("dish", &[("height_ratio", 0.4)], "is_a_bowl", ("height_ratio", 0.24)),
+    ("dish", &[("height_ratio", 0.1)], "flatter_than_a_dish", ("height_ratio", 0.2)),
+    ("dish", &[("profile", 6.0)], "girth_not_widest", ("rim_ratio", 0.9)),
+    // The jug and the jar (MPRG 3.1, 4.1).
+    ("jug", &[("profile", 8.0), ("rim_angle", 60.0), ("neck_height_ratio", 0.6), ("height_ratio", 0.5)], "mouth_wider_than_tall", ("height_ratio", 2.0)),
+    ("jug", &[("neck_ratio", 0.98)], "shoulder_turns_past_level", ("neck_ratio", 0.5)),
+    ("jug", &[("profile", 5.0)], "barrel_rim_and_base_unequal", ("base_ratio", 0.5)),
+    ("jug", &[("profile", 1.0)], "cylinder_not_upright", ("base_ratio", 1.0)),
+    ("jug", &[("profile", 2.0)], "conical_not_widest_at_its_base", ("base_ratio", 1.0)),
+    ("jug", &[("profile", 10.0), ("base_ratio", 1.0)], "girth_not_widest", ("base_ratio", 0.5)),
+    ("jug", &[("profile", 8.0), ("neck_height_ratio", 0.02), ("wall", 0.01)], "neck_round_past_a_side", ("neck_height_ratio", 0.2)),
+    ("jug", &[("profile", 8.0), ("rim_angle", -60.0), ("neck_height_ratio", 0.6)], "rim_closes_the_mouth", ("rim_angle", 20.0)),
+    ("jug", &[("part", 1.0), ("handle_thickness", 0.03)], "handle_end_out_of_the_wall", ("handle_thickness", 0.008)),
+    ("jar", &[("profile", 3.0)], "profile_not_of_this_form", ("profile", 4.0)),
+    ("jar", &[("neck_ratio", 0.98), ("rim_angle", 60.0)], "is_a_bowl", ("rim_angle", 0.0)),
+    ("jar", &[("profile", 8.0), ("base_ratio", 1.0)], "base_as_wide_as_the_girth", ("base_ratio", 0.6)),
+    ("jar", &[("part", 1.0)], "no_such_part", ("handles", 2.0)),
+    ("jar", &[("profile", 10.0), ("floor", 0.003)], "round_base_floor_under_its_wall", ("floor", 0.008)),
+    // The handle of its own.
+    ("handle", &[("thickness", 0.3)], "handle_bends_too_tight", ("thickness", 0.01)),
+    ("handle", &[("finger_room", 0.3)], "handle_cannot_sink", ("finger_room", 0.025)),
+    ("handle", &[("sink_ratio", 0.1)], "handle_end_out_of_the_surface", ("sink_ratio", 1.0)),
+    ("handle", &[("finger_room", 0.224)], "handle_ends_meet", ("finger_room", 0.025)),
     ("mug", &[("handle_thickness", 0.06), ("handle_shape", 2.0)], "handle_bends_too_tight", ("handle_thickness", 0.007)),
     ("mug", &[("handle_thickness", 0.016)], "handle_end_out_of_the_wall", ("handle_thickness", 0.007)),
     ("goblet", &[("stem_diameter_ratio", 0.5), ("foot_ratio", 0.4)], "stem_wider_than_cup_or_foot", ("foot_ratio", 1.0)),
@@ -249,6 +347,38 @@ fn the_classes_hold_at_their_boundaries() {
     // A flared mug whose rim passes its height is a cup.
     builds("mug", &[("profile", 3.0), ("base_ratio", 0.6), ("height_ratio", 1.001)]);
     assert_eq!(refused("mug", &[("profile", 3.0), ("base_ratio", 0.6), ("height_ratio", 0.999)]), "is_a_cup");
+    // The bowl and the dish share the guide's boundary at a third of the rim's diameter; the
+    // dish ends at a seventh, the deep bowl at 1.25 (the engine's reading of "about equal").
+    let third = 1.0 / 3.0;
+    builds("bowl", &[("height_ratio", third * 1.001)]);
+    assert_eq!(refused("bowl", &[("height_ratio", third * 0.999)]), "is_a_dish");
+    builds("dish", &[("height_ratio", third * 0.999)]);
+    assert_eq!(refused("dish", &[("height_ratio", third * 1.001)]), "is_a_bowl");
+    builds("dish", &[("height_ratio", 1.001 / 7.0)]);
+    assert_eq!(refused("dish", &[("height_ratio", 0.999 / 7.0)]), "flatter_than_a_dish");
+    builds("bowl", &[("height_ratio", 1.249)]);
+    assert_eq!(refused("bowl", &[("height_ratio", 1.251)]), "is_a_beaker");
+    builds("bowl", &[("profile", 3.0), ("base_ratio", 0.999)]);
+    assert_eq!(refused("bowl", &[("profile", 3.0), ("base_ratio", 1.0)]), "base_past_the_rim");
+    // A straight-sided bowl's rim is its base: the one the rule leaves out.
+    builds("bowl", &[("profile", 1.0), ("base_ratio", 1.0)]);
+    // The proportion classes at their boundaries (never a refusal for a jug or a jar).
+    let class = |form: &str, given: &[(&str, f64)]| {
+        let s = spec(form, given);
+        s.build(32).unwrap_or_else(|e| panic!("{form} {given:?}: {e}"));
+        crate::proportion(&s).unwrap_or_else(|| panic!("{form} {given:?}: no class"))
+    };
+    let jug = |k: f64| [("profile", 8.0), ("base_ratio", 0.9), ("height_ratio", k)];
+    for (k, want) in [(2.0, "slender"), (1.999, "medium"), (1.0, "medium"), (0.999, "squat"), (0.6, "squat")] {
+        assert_eq!(class("jug", &jug(k)), want, "jug at {k}");
+    }
+    for (k, want) in [(1.101, "narrow"), (1.099, "medium"), (1.0, "medium"), (0.901, "medium"), (0.899, "wide")] {
+        assert_eq!(class("jar", &[("height_ratio", k)]), want, "jar at {k}");
+    }
+    for (k, want) in [(0.4, "shallow"), (2.0 / 3.0 * 0.999, "shallow"), (2.0 / 3.0 * 1.001, "medium"), (0.999, "medium"), (1.0, "deep"), (1.2, "deep")] {
+        assert_eq!(class("bowl", &[("height_ratio", k)]), want, "bowl at {k}");
+    }
+    assert_eq!(crate::proportion(&spec("dish", &[])), None);
 }
 
 /// The defaults stand on the research's ratios, read from the build at the angle 0 (R8-D3): the
@@ -274,6 +404,62 @@ fn the_defaults_stand_on_the_research() {
     close("the goblet's stem and foot", y0 / h, 0.35);
     close("the goblet's foot", foot / m, 1.0);
     close("the goblet's stem", s / m, 0.14);
+    // The open forms: the height over the rim's diameter (the rim the highest and widest point),
+    // a bowl's at least a third (its class: shallow), a dish's from a seventh to a third; each
+    // rim wider than its base (the widest point on y = 0).
+    for (form, want) in [("bowl", 0.5), ("dish", 0.24)] {
+        let p = built_profile(form, &[], 256);
+        let (r, h) = extent(&p);
+        close(form, h / (2.0 * r), want);
+        let base = p.iter().filter(|q| q[1] == 0.0).map(|q| q[0]).fold(0.0, f64::max);
+        assert!(base < r, "{form}: its base {base} is not under its rim {r}");
+    }
+    assert_eq!(crate::proportion(&spec("bowl", &[])), Some("shallow"));
+    // The closed forms: a jug 1.5 times as tall as its girth (the guide's medium), its mouth
+    // narrower than its height; a jar as tall as wide (medium), its mouth and its base narrower
+    // than its girth; each with a neck narrower than its girth and the mouth, read from the
+    // outside of the build above the girth.
+    for (form, hr, class) in [("jug", 1.5, "medium"), ("jar", 1.0, "medium")] {
+        let p = built_profile(form, &[], 256);
+        let (outer, _) = sides(&p);
+        let (m, h) = extent(&outer);
+        close(form, h / (2.0 * m), hr);
+        let r = outer[outer.len() - 1][0];
+        let ym = outer.iter().find(|q| q[0] == m).unwrap()[1];
+        let neck = outer.iter().filter(|q| q[1] > ym).map(|q| q[0]).fold(f64::INFINITY, f64::min);
+        assert!(neck < r && neck < m && 2.0 * r < h, "{form}: neck {neck}, mouth {r}, girth {m}, height {h}");
+        assert_eq!(crate::proportion(&spec(form, &[])), Some(class), "{form}");
+    }
+    let p = built_profile("jar", &[], 256);
+    let base = p.iter().filter(|q| q[1] == 0.0).map(|q| q[0]).fold(0.0, f64::max);
+    assert!(base < extent(&p).0, "the jar's base is not under its girth");
+}
+
+/// The handle of its own: closed, its count exact, crossing nowhere; its two ends' flat faces
+/// wholly under the surface (y < 0); its top the finger's room and its thickness over the
+/// surface (the build within its error under it); its grip inside it.
+#[test]
+fn the_handle_of_its_own_stands_on_its_surface() {
+    let cases: &[Given] = &[&[], &[("shape", 1.0)], &[("span", 0.2), ("finger_room", 0.03)], &[("finger_room", 0.04), ("span", 0.06), ("thickness", 0.006)], &[("sink_ratio", 3.0)]];
+    for &given in cases {
+        let what = format!("handle {given:?}");
+        let s = spec("handle", given);
+        let h = mesh(s.build(64).unwrap());
+        let c = s.count(64).unwrap();
+        assert_eq!((c.points, c.parts), (h.points.len() as u64, h.faces.len() as u64), "{what}: count");
+        h.validate(0).unwrap_or_else(|f| panic!("{what}: {f:?}"));
+        assert_eq!(h.self_crossing(), None, "{what}");
+        for f in h.faces.iter().filter(|f| f.surface == 1) {
+            for &v in &f.verts {
+                assert!(h.points[v as usize][1] < 0.0, "{what}: an end stands out of the surface");
+            }
+        }
+        let top = s.args.f("finger_room") + s.args.f("thickness");
+        let high = h.points.iter().map(|q| q[1]).fold(f64::NEG_INFINITY, f64::max);
+        assert!(high <= top + 1e-12 && high >= top - 2.0 * h.chord_error - 1e-12, "{what}: its top {high}, the room and thickness {top}");
+        let grip = s.anchors().unwrap().into_iter().find(|a| a.name == "grip").unwrap();
+        assert!(h.contains(grip.at), "{what}: the grip is not in the handle");
+    }
 }
 
 /// A handle is a part of its own: a closed solid, its count exact, sharing no point (so no face)
@@ -290,6 +476,11 @@ fn a_handle_is_a_part_of_its_own_with_its_ends_in_the_wall() {
         ("cup", &[("profile", 4.0), ("rim_ratio", 0.8), ("base_ratio", 0.6), ("height_ratio", 0.6)], 1.0),
         ("tyg", &[], 2.0),
         ("tankard", &[], 1.0),
+        ("jug", &[], 1.0),
+        ("jug", &[("profile", 8.0), ("handle_shape", 2.0)], 1.0),
+        ("jug", &[("profile", 10.0)], 1.0),
+        ("jar", &[("handles", 2.0)], 2.0),
+        ("mug", &[("profile", 9.0), ("base_ratio", 0.8)], 1.0),
     ];
     for &(form, given, n) in cases {
         let body = mesh(spec(form, given).build(64).unwrap());
