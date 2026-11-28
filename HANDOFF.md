@@ -29,6 +29,20 @@ rounds.
     do"), and the lead may bring the guards' written reasons up to date, wording only; the
     order of making a person is FABRICA.md's; "maths, not pictures": a form is made right by a
     rule and a measured number, and a picture is the check that finds what nobody measured.
+  - **Decided with the owner at the pause (2026-11-29, 88% of the weekly usage; nothing was
+    running), and the order when work resumes:** (1) **the sculpt's mesher hands over two
+    triangles turned inside out** (the biped's armpits, the forked body near a prong): mended
+    first ("Fix the mesher first. Important for the long term"); it limits the outline pass,
+    shades dark, and trips the fold checks; (2) the outline pass's review, then its merge: it is
+    **on, on the full-detail level only, and how far away full detail is drawn is decided by
+    the machine** ("make it dynamic": far on a fast desktop, near on a laptop or a mid-range
+    card): measured on the machine as the light report measures, within bounds the game's maker
+    sets, never from a table of hardware names; (3) **the person's second slice**; (4) the three
+    fix rounds one step from landing (the catalogue, Elementa, the shapes' stage 5); (5)
+    effects (the governor), trees, soft edges, machines. **Builder slices are made much
+    smaller, and the hand-over order goes at 320k tokens**: the outline pass took five
+    builders. Before saying "nothing is running", list the machine's processes: five waiting
+    loops and six file followers left by subagents were found only when the owner asked.
   - **A blind test the owner asked for** (one sculpted head, twelve faults, four controls, each
     as an image, an ASCII grid and numbers; Opus and Sonnet judges): against a reference, text
     found 9 or 10 of 12 faults and images 5 to 7; only images found a dent; image and numbers
