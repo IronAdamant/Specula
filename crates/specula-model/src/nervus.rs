@@ -7,24 +7,24 @@
 //! stands for (a faceted sphere from the sphere) is the input's, and a calibration case states it
 //! as its allowance, derived for that case.
 //!
-//! **The registry** ([`REGISTRY`]) lists every instrument in the workspace with the function that
-//! makes its cases. `tests/calibratio.rs` runs every case of every entry and fails when a claimed
-//! bound does not hold, when a bound is looser than its case allows, when an entry has no case,
-//! and when an instrument is declared anywhere in the workspace (`Instrument::new`) and not
-//! listed here. It lives here because this is the highest crate that holds an instrument today:
-//! an instrument declared in a crate above this one (the studio, the engine) moves the registry
-//! to that crate.
+//! The instruments are private statics: only this module mints their readings. [`calibrated`]
+//! lists them with their cases; `crates/specula/tests/calibratio.rs` runs every crate's list (and
+//! this crate's own tests run this one): every case must hold, and each instrument must have a
+//! case that stresses its bound (the jagged meshes, whose truths are computed in integers and
+//! double-double, apart from the instrument).
+//!
+//! The measures read the mesh where it lies, one triangle at a time: nothing is collected but
+//! what [`volume`]'s test of closure needs (a map of the points and of the edges).
 
 use crate::mesh::MeshData;
-use specula_core::numerus::{not_measured, up, Calibrated, Case, Instrument, Measured, NotMeasured, Unit, U};
-use specula_corpus::nervus as corpus;
+use specula_core::numerus::{not_measured, up, Calibrated, Case, Dd, Instrument, Measured, NotMeasured, Unit, U};
 use std::collections::BTreeMap;
 
 /// A mesh of more triangles than this is not measured (the answer says so).
 pub const MAX_TRIANGLES: usize = 4_000_000;
 
 /// The volume a closed mesh encloses ([`volume`]).
-pub static VOLUME: Instrument = Instrument::new(
+static VOLUME: Instrument = Instrument::new(
     "mesh.volume",
     Unit::M3,
     "a closed mesh's positions and triangles",
@@ -32,7 +32,7 @@ pub static VOLUME: Instrument = Instrument::new(
 );
 
 /// The area of a mesh's triangles ([`area`]).
-pub static AREA: Instrument = Instrument::new(
+static AREA: Instrument = Instrument::new(
     "mesh.area",
     Unit::M2,
     "a mesh's positions and triangles",
@@ -40,15 +40,16 @@ pub static AREA: Instrument = Instrument::new(
 );
 
 /// The size of a mesh along an axis ([`extent`]).
-pub static EXTENT: Instrument = Instrument::new(
+static EXTENT: Instrument = Instrument::new(
     "mesh.extent",
     Unit::M,
     "the positions a mesh's triangles use",
     "the greatest coordinate less the least, both exact in f64; the difference's rounding is found exactly (TwoSum): exact when there is none",
 );
 
-/// The triangles' corners in f64 (exact from f32), or why they cannot be read.
-fn corners(m: &MeshData) -> Result<Vec<[[f64; 3]; 3]>, NotMeasured> {
+/// Whether the mesh can be read: whole triangles, at least one and at most [`MAX_TRIANGLES`],
+/// every index a position, every corner a finite point. Nothing is collected.
+fn readable(m: &MeshData) -> Result<usize, NotMeasured> {
     if !m.indices.len().is_multiple_of(3) {
         return Err(NotMeasured::new(format!("{} indices are not whole triangles", m.indices.len())));
     }
@@ -59,21 +60,20 @@ fn corners(m: &MeshData) -> Result<Vec<[[f64; 3]; 3]>, NotMeasured> {
     if n > MAX_TRIANGLES {
         return Err(NotMeasured::new(format!("{n} triangles: more than the {MAX_TRIANGLES} measured")));
     }
-    let mut out = Vec::with_capacity(n);
-    for t in m.indices.as_chunks::<3>().0 {
-        let mut tri = [[0.0; 3]; 3];
-        for (k, &i) in t.iter().enumerate() {
-            let Some(p) = m.positions.get(i as usize) else {
-                return Err(NotMeasured::new(format!("an index {i} past the {} positions", m.positions.len())));
-            };
-            if p.iter().any(|x| !x.is_finite()) {
-                return Err(NotMeasured::new("a corner is not a finite point"));
-            }
-            tri[k] = p.map(f64::from);
+    for &i in &m.indices {
+        let Some(p) = m.positions.get(i as usize) else {
+            return Err(NotMeasured::new(format!("an index {i} past the {} positions", m.positions.len())));
+        };
+        if p.iter().any(|x| !x.is_finite()) {
+            return Err(NotMeasured::new("a corner is not a finite point"));
         }
-        out.push(tri);
     }
-    Ok(out)
+    Ok(n)
+}
+
+/// The triangles' corners in f64 (exact from f32), one at a time, of a [`readable`] mesh.
+fn triangles(m: &MeshData) -> impl Iterator<Item = [[f64; 3]; 3]> + '_ {
+    m.indices.as_chunks::<3>().0.iter().map(|t| t.map(|i| m.positions[i as usize].map(f64::from)))
 }
 
 /// Whether every edge is met as often one way as the other, matched by place (so a mesh split at
@@ -110,13 +110,16 @@ fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
 }
 
 /// The volume a closed mesh encloses, cubic metres: positive when its triangles are wound
-/// counter-clockwise seen from outside, negative when inward. Not measured for an open mesh.
+/// counter-clockwise seen from outside, negative when inward. Not measured for an open mesh, and
+/// not for a closed one whose volume is zero within its bound: its faces cancel (a two-sided
+/// sheet, or a solid collapsed flat, as f32 collapses a small box far from the origin), and "0"
+/// would read as a measured solid of no size.
 pub fn volume(m: &MeshData) -> Measured {
-    let tris = corners(m)?;
+    let n = readable(m)?;
     closed(m)?;
-    let o = tris[0][0];
+    let o = m.positions[m.indices[0] as usize].map(f64::from);
     let (mut v6, mut sum_t, mut sum_perm) = (0.0f64, 0.0f64, 0.0f64);
-    for t in &tris {
+    for t in triangles(m) {
         let (a, b, c) = (sub(t[0], o), sub(t[1], o), sub(t[2], o));
         let det = a[0] * (b[1] * c[2] - b[2] * c[1]) + a[1] * (b[2] * c[0] - b[0] * c[2]) + a[2] * (b[0] * c[1] - b[1] * c[0]);
         let (x, y, z) = (a.map(f64::abs), b.map(f64::abs), c.map(f64::abs));
@@ -125,28 +128,31 @@ pub fn volume(m: &MeshData) -> Measured {
         sum_t += det.abs();
         sum_perm += perm;
     }
-    let n = tris.len() as f64;
+    let n = n as f64;
     let v = v6 / 6.0;
     // Each determinant: its inputs' three differences (u each, relative to each factor) and its
     // own five roundings: 8 u of the sum of its products' sizes, 9 with room. The sum: (n − 1) u
     // of the sum of the sizes of what is summed. Over 6, one rounding. Doubled for the rounding
     // of computing all this, which is at most (n + 10) u of it.
-    let e = 2.0 * ((9.0 * U * sum_perm + (n + 1.0) * U * sum_t) / 6.0 + U * v.abs());
-    VOLUME.within(v, up(e, 4), "a mesh")
+    let e = up(2.0 * ((9.0 * U * sum_perm + (n + 1.0) * U * sum_t) / 6.0 + U * v.abs()), 4);
+    if v.abs() <= e {
+        return not_measured(format!("the closed mesh encloses no volume within its bound (±{e:e} m3): its faces cancel, as a two-sided sheet's do or a solid's collapsed flat"));
+    }
+    VOLUME.within(v, e, "a mesh")
 }
 
 /// The area of a mesh's triangles, square metres.
 pub fn area(m: &MeshData) -> Measured {
-    let tris = corners(m)?;
+    let n = readable(m)?;
     let (mut total, mut sum_p) = (0.0f64, 0.0f64);
-    for t in &tris {
+    for t in triangles(m) {
         let (u, v) = (sub(t[1], t[0]), sub(t[2], t[0]));
         let c = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
         let p = [(u[1] * v[2]).abs() + (u[2] * v[1]).abs(), (u[2] * v[0]).abs() + (u[0] * v[2]).abs(), (u[0] * v[1]).abs() + (u[1] * v[0]).abs()];
         total += 0.5 * (c[0] * c[0] + c[1] * c[1] + c[2] * c[2]).sqrt();
         sum_p += (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt();
     }
-    let n = tris.len() as f64;
+    let n = n as f64;
     // Each cross product's components: two input differences, a product, a difference: 4 u of
     // their terms' sizes; its length: 4 u more. Halved. The sum: (n − 1) u of the area. Doubled
     // for the rounding of computing the bound.
@@ -156,30 +162,26 @@ pub fn area(m: &MeshData) -> Measured {
 
 /// The mesh's size along x, y and z, metres: of the positions its triangles use.
 pub fn extent(m: &MeshData) -> [Measured; 3] {
-    let tris = match corners(m) {
-        Ok(t) => t,
-        Err(why) => return [Err(why.clone()), Err(why.clone()), Err(why)],
-    };
+    if let Err(why) = readable(m) {
+        return [Err(why.clone()), Err(why.clone()), Err(why)];
+    }
     [0, 1, 2].map(|axis| {
         let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
-        for p in tris.iter().flatten() {
-            lo = lo.min(p[axis]);
-            hi = hi.max(p[axis]);
+        for &i in &m.indices {
+            let x = f64::from(m.positions[i as usize][axis]);
+            lo = lo.min(x);
+            hi = hi.max(x);
         }
         let (d, err) = specula_core::numerus::two_sum(hi, -lo);
         EXTENT.within(d, err.abs(), "a mesh")
     })
 }
 
-/// Every instrument the nerve has, with its calibration cases.
-pub static REGISTRY: [Calibrated; 6] = [
-    Calibrated { instrument: &VOLUME, cases: volume_cases },
-    Calibrated { instrument: &AREA, cases: area_cases },
-    Calibrated { instrument: &EXTENT, cases: extent_cases },
-    Calibrated { instrument: &corpus::DIMENSION, cases: corpus::dimension_cases },
-    Calibrated { instrument: &corpus::ROW, cases: corpus::row_cases },
-    Calibrated { instrument: &corpus::LENGTH, cases: corpus::length_cases },
-];
+/// The instruments of this module with their cases: what the gate calibrates.
+pub fn calibrated() -> &'static [Calibrated] {
+    static LIST: [Calibrated; 3] = [Calibrated::new(&VOLUME, volume_cases), Calibrated::new(&AREA, area_cases), Calibrated::new(&EXTENT, extent_cases)];
+    &LIST
+}
 
 // ── calibration inputs ───────────────────────────────────────────────────────────────────
 
@@ -322,7 +324,7 @@ const SPHERES: [(&str, f64, u32); 5] = [("sphere", 0.5, 12), ("sphere", 0.5, 32)
 const FLAT: [&str; 4] = ["cube", "tetrahedron", "icosahedron", "truncated_icosahedron"];
 
 fn failed(name: String, why: String) -> Case {
-    Case { name, reading: not_measured(why), truth: 0.0, allowance: 0.0, tight: 0.0, why: String::new() }
+    Case { name, reading: not_measured(why), truth: 0.0, truth_low: 0.0, allowance: 0.0, tight: 0.0, why: String::new() }
 }
 
 /// [`VOLUME`]'s cases. Boxes of f32-exact sides (no allowance); flat solids of the shape library
@@ -334,18 +336,19 @@ fn failed(name: String, why: String) -> Case {
 /// in f32 is the stretched box to the rounding of its side: that is the allowance) and a dent of
 /// 2 mm at the middle of a face of 8 × 8 (the six triangles round the point make a pyramid of
 /// base `3 h²` and height the depth: `h² d` taken out, exactly).
-pub fn volume_cases() -> Vec<Case> {
+fn volume_cases() -> Vec<Case> {
     let mut out = Vec::new();
     let (plain, _) = grid_box(8, [1.0, 1.0, 1.0], None);
-    out.push(Case { name: "box 1 × 1 × 1 of 8 × 8 a face".into(), reading: volume(&plain), truth: 1.0, allowance: 0.0, tight: 1.0e-12, why: "exact".into() });
+    out.push(Case { name: "box 1 × 1 × 1 of 8 × 8 a face".into(), reading: volume(&plain), truth: 1.0, truth_low: 0.0, allowance: 0.0, tight: 1.0e-12, why: "exact".into() });
     let (odd, _) = grid_box(4, [0.25, 3.0, 0.625], None);
-    out.push(Case { name: "box 0.25 × 3 × 0.625 of 4 × 4 a face".into(), reading: volume(&odd), truth: 0.46875, allowance: 0.0, tight: 1.0e-12, why: "exact".into() });
+    out.push(Case { name: "box 0.25 × 3 × 0.625 of 4 × 4 a face".into(), reading: volume(&odd), truth: 0.46875, truth_low: 0.0, allowance: 0.0, tight: 1.0e-12, why: "exact".into() });
     let far = far_box();
     let [a, b, c] = sides(&far);
     out.push(Case {
         name: "box 0.1 × 0.2 × 0.3 at (1000.1, −20.3, 7.7), as built in f32".into(),
         reading: volume(&far),
         truth: a * b * c,
+        truth_low: 0.0,
         allowance: up(2.0 * U * a * b * c, 1),
         tight: 1.0e-12,
         why: "the box between its rounded corners; the truth's two products rounded".into(),
@@ -356,6 +359,7 @@ pub fn volume_cases() -> Vec<Case> {
                 name: format!("{form} of the shape library"),
                 reading: volume(&s.mesh),
                 truth: s.volume,
+                truth_low: 0.0,
                 allowance: moved_volume(&s.exact, [0.0, 0.0, 0.0], s.moved) + 4.0 * U * s.volume,
                 tight: 1.0e-9 * s.volume.max(1.0),
                 why: "the closed form; the points rounded to f32".into(),
@@ -372,6 +376,7 @@ pub fn volume_cases() -> Vec<Case> {
                     name: format!("{form} r {r} detail {detail}"),
                     reading: volume(&s.mesh),
                     truth: s.volume,
+                    truth_low: 0.0,
                     allowance: shell * (1.0 + 1e-9) + moved_volume(&s.exact, [0.0, r, 0.0], s.moved),
                     tight: 1.0e-9 * s.volume.max(1.0),
                     why: format!("inscribed, holding the ball of r less the chord error {:e}: under the sphere by at most the shell; the points rounded to f32", s.sag),
@@ -386,6 +391,7 @@ pub fn volume_cases() -> Vec<Case> {
         name: "box stretched 4% along x, less the box".into(),
         reading: volume(&long).and_then(|a| a.sub(&volume(&plain)?)),
         truth: 0.04,
+        truth_low: 0.0,
         allowance: up((x32 - 1.04).abs(), 1),
         tight: 1.0e-12,
         why: "the stretched box as built is 1.04 rounded to f32 long".into(),
@@ -395,10 +401,12 @@ pub fn volume_cases() -> Vec<Case> {
         name: "dent of 2 mm in the top face, less the box".into(),
         reading: volume(&dented).and_then(|a| a.sub(&volume(&plain)?)),
         truth: -0.015625 * depth,
+        truth_low: 0.0,
         allowance: 2.0 * U,
         tight: 1.0e-12,
         why: format!("a pyramid of base 3 h² (h = 1/8) and height the dent as built, {depth:e}: h² d"),
     });
+    out.extend(jagged_cases(Measure::Volume));
     out
 }
 
@@ -406,10 +414,10 @@ pub fn volume_cases() -> Vec<Case> {
 /// spheres: a convex solid inside another has the less area, so an inscribed sphere's mesh is
 /// under the sphere's area and over that of the ball it holds (`4π (r − s)²`); and the stretched
 /// box, whose four long sides grow by 4% of 1 m² each.
-pub fn area_cases() -> Vec<Case> {
+fn area_cases() -> Vec<Case> {
     let mut out = Vec::new();
     let (plain, _) = grid_box(8, [1.0, 1.0, 1.0], None);
-    out.push(Case { name: "box 1 × 1 × 1 of 8 × 8 a face".into(), reading: area(&plain), truth: 6.0, allowance: 0.0, tight: 1.0e-9, why: "exact".into() });
+    out.push(Case { name: "box 1 × 1 × 1 of 8 × 8 a face".into(), reading: area(&plain), truth: 6.0, truth_low: 0.0, allowance: 0.0, tight: 1.0e-9, why: "exact".into() });
     let far = far_box();
     let [a, b, c] = sides(&far);
     let truth = 2.0 * (a * b + b * c + a * c);
@@ -417,6 +425,7 @@ pub fn area_cases() -> Vec<Case> {
         name: "box 0.1 × 0.2 × 0.3 at (1000.1, −20.3, 7.7), as built in f32".into(),
         reading: area(&far),
         truth,
+        truth_low: 0.0,
         allowance: up(4.0 * U * truth, 1),
         tight: 1.0e-12,
         why: "the box between its rounded corners; the truth's products and sums rounded".into(),
@@ -427,6 +436,7 @@ pub fn area_cases() -> Vec<Case> {
                 name: format!("{form} of the shape library"),
                 reading: area(&s.mesh),
                 truth: s.area,
+                truth_low: 0.0,
                 allowance: moved_area(&s.exact, s.moved) + 4.0 * U * s.area,
                 tight: 1.0e-9 * s.area.max(1.0),
                 why: "the closed form; the points rounded to f32".into(),
@@ -442,6 +452,7 @@ pub fn area_cases() -> Vec<Case> {
                     name: format!("{form} r {r} detail {detail}"),
                     reading: area(&s.mesh),
                     truth: s.area,
+                    truth_low: 0.0,
                     allowance: 4.0 * std::f64::consts::PI * (r * r - inner * inner) * (1.0 + 1e-9) + moved_area(&s.exact, s.moved),
                     tight: 1.0e-9 * s.area.max(1.0),
                     why: format!("convex, between the ball of r less the chord error {:e} and the sphere; the points rounded to f32", s.sag),
@@ -456,28 +467,30 @@ pub fn area_cases() -> Vec<Case> {
         name: "box stretched 4% along x, less the box".into(),
         reading: area(&long).and_then(|a| a.sub(&area(&plain)?)),
         truth: 0.16,
+        truth_low: 0.0,
         allowance: up(4.0 * (x32 - 1.04).abs(), 1),
         tight: 1.0e-9,
         why: "four sides 1.04 rounded to f32 long".into(),
     });
+    out.extend(jagged_cases(Measure::Area));
     out
 }
 
 /// [`EXTENT`]'s cases: the boxes on each axis (exact); spheres, whose extent is under the
 /// diameter by at most twice the chord error (and what f32 moves); and the stretched box, held
 /// as the difference of the two extents on x against 0.04, and on y against 0.
-pub fn extent_cases() -> Vec<Case> {
+fn extent_cases() -> Vec<Case> {
     let mut out = Vec::new();
     let (plain, _) = grid_box(8, [1.0, 1.0, 1.0], None);
     let (odd, _) = grid_box(4, [0.25, 3.0, 0.625], None);
     for (axis, (a, b)) in extent(&odd).into_iter().zip(extent(&plain)).enumerate() {
         let truth = [0.25, 3.0, 0.625][axis];
-        out.push(Case { name: format!("box 0.25 × 3 × 0.625, axis {axis}"), reading: a, truth, allowance: 0.0, tight: 0.0, why: "exact".into() });
-        out.push(Case { name: format!("box 1 × 1 × 1, axis {axis}"), reading: b, truth: 1.0, allowance: 0.0, tight: 0.0, why: "exact".into() });
+        out.push(Case { name: format!("box 0.25 × 3 × 0.625, axis {axis}"), reading: a, truth, truth_low: 0.0, allowance: 0.0, tight: 0.0, why: "exact".into() });
+        out.push(Case { name: format!("box 1 × 1 × 1, axis {axis}"), reading: b, truth: 1.0, truth_low: 0.0, allowance: 0.0, tight: 0.0, why: "exact".into() });
     }
     let far = far_box();
     for (axis, (reading, truth)) in extent(&far).into_iter().zip(sides(&far)).enumerate() {
-        out.push(Case { name: format!("box at (1000.1, −20.3, 7.7) as built, axis {axis}"), reading, truth, allowance: 0.0, tight: 1.0e-12, why: "its sides as built, exact".into() });
+        out.push(Case { name: format!("box at (1000.1, −20.3, 7.7) as built, axis {axis}"), reading, truth, truth_low: 0.0, allowance: 0.0, tight: 1.0e-12, why: "its sides as built, exact".into() });
     }
     for (form, r, detail) in SPHERES {
         match library_solid(form, &[("radius", r)], detail) {
@@ -487,6 +500,7 @@ pub fn extent_cases() -> Vec<Case> {
                         name: format!("{form} r {r} detail {detail}, axis {axis}"),
                         reading,
                         truth: 2.0 * r,
+                        truth_low: 0.0,
                         allowance: up(2.0 * s.sag + 2.0 * s.moved, 2),
                         tight: 1.0e-12,
                         why: format!("between the diameters of the ball held (chord error {:e}) and of the sphere", s.sag),
@@ -504,17 +518,231 @@ pub fn extent_cases() -> Vec<Case> {
         name: "box stretched 4% along x, less the box: x".into(),
         reading: lx.and_then(|a| a.sub(&px?)),
         truth: 0.04,
+        truth_low: 0.0,
         allowance: up((x32 - 1.04).abs(), 1),
         tight: 1.0e-12,
         why: "1.04 rounded to f32".into(),
     });
-    out.push(Case { name: "box stretched 4% along x, less the box: y".into(), reading: ly.and_then(|a| a.sub(&py?)), truth: 0.0, allowance: 0.0, tight: 0.0, why: "unchanged".into() });
+    out.push(Case { name: "box stretched 4% along x, less the box: y".into(), reading: ly.and_then(|a| a.sub(&py?)), truth: 0.0, truth_low: 0.0, allowance: 0.0, tight: 0.0, why: "unchanged".into() });
+    out.extend(jagged_cases(Measure::Extent));
+    out
+}
+
+// ── cases that exercise the bounds ───────────────────────────────────────────────────────
+
+/// A small fixed generator (Knuth's MMIX LCG with an xor of its high bits): the meshes below are
+/// the same on every machine and every run.
+struct Lcg(u64);
+
+impl Lcg {
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        self.0 ^ (self.0 >> 29)
+    }
+    /// A share in [0, 1).
+    fn unit(&mut self) -> f64 {
+        (self.next() >> 11) as f64 * U
+    }
+}
+
+/// 2^k, exactly.
+fn two_to(k: i64) -> f64 {
+    f64::from_bits(((k + 1023) as u64) << 52)
+}
+
+/// A closed mesh of `lat` rings of `lon` points (and two poles), each point at a radius drawn
+/// between `rmin` and `rmax` by the generator, about `centre`, put on a grid of 2⁻²⁰ m and then
+/// rounded to f32 (which keeps it on that grid): a jagged sphere whose every coordinate is a
+/// whole number of 2⁻³⁰ m, so its volume is exact in integers.
+fn jagged(lat: u32, lon: u32, centre: [f64; 3], r: &mut Lcg, rmin: f64, rmax: f64) -> MeshData {
+    use specula_core::dmath::{round_f64, sin_cos_f64};
+    let snap = |x: f64| (round_f64(x * two_to(20)) * two_to(-20)) as f32;
+    let point = |dir: [f64; 3], radius: f64| [0, 1, 2].map(|k| snap(centre[k] + dir[k] * radius));
+    let mut m = MeshData::default();
+    let radius = |r: &mut Lcg| rmin + (rmax - rmin) * r.unit();
+    m.positions.push(point([0.0, 1.0, 0.0], radius(r)));
+    for i in 1..lat {
+        let (st, ct) = sin_cos_f64(std::f64::consts::PI * f64::from(i) / f64::from(lat));
+        for j in 0..lon {
+            let (sp, cp) = sin_cos_f64(2.0 * std::f64::consts::PI * f64::from(j) / f64::from(lon));
+            m.positions.push(point([st * cp, ct, st * sp], radius(r)));
+        }
+    }
+    m.positions.push(point([0.0, -1.0, 0.0], radius(r)));
+    let south = (m.positions.len() - 1) as u32;
+    let at = |i: u32, j: u32| 1 + (i - 1) * lon + (j % lon);
+    for j in 0..lon {
+        m.indices.extend([0, at(1, j + 1), at(1, j)]);
+    }
+    for i in 1..lat - 1 {
+        for j in 0..lon {
+            m.indices.extend([at(i, j), at(i, j + 1), at(i + 1, j + 1), at(i, j), at(i + 1, j + 1), at(i + 1, j)]);
+        }
+    }
+    for j in 0..lon {
+        m.indices.extend([at(lat - 1, j), at(lat - 1, j + 1), south]);
+    }
+    m
+}
+
+/// The volume and area of a mesh on the grid of 2⁻³⁰ m, computed apart from the instruments:
+/// the volume from integers (the six-fold volume exactly, then one division in double-double),
+/// the area from each cross product's integers, its length's square and root in double-double.
+/// `None` when a coordinate is off the grid or the integers would overflow.
+fn exact_truth(m: &MeshData) -> Option<(Dd, Dd)> {
+    let scale = two_to(30);
+    let whole = |p: [f32; 3]| -> Option<[i128; 3]> {
+        let mut out = [0i128; 3];
+        for k in 0..3 {
+            let y = f64::from(p[k]) * scale;
+            let i = y as i128;
+            if i as f64 != y {
+                return None;
+            }
+            out[k] = i;
+        }
+        Some(out)
+    };
+    let o = whole(*m.positions.get(*m.indices.first()? as usize)?)?;
+    let (mut six, mut area) = (0i128, Dd::new(0.0));
+    for t in m.indices.as_chunks::<3>().0 {
+        let mut c = [[0i128; 3]; 3];
+        for k in 0..3 {
+            let p = whole(*m.positions.get(t[k] as usize)?)?;
+            c[k] = [p[0] - o[0], p[1] - o[1], p[2] - o[2]];
+        }
+        let [a, b, d] = c;
+        let det = a[0].checked_mul(b[1].checked_mul(d[2])?.checked_sub(b[2].checked_mul(d[1])?)?)?
+            .checked_add(a[1].checked_mul(b[2].checked_mul(d[0])?.checked_sub(b[0].checked_mul(d[2])?)?)?)?
+            .checked_add(a[2].checked_mul(b[0].checked_mul(d[1])?.checked_sub(b[1].checked_mul(d[0])?)?)?)?;
+        six = six.checked_add(det)?;
+        let (u, v) = ([b[0] - a[0], b[1] - a[1], b[2] - a[2]], [d[0] - a[0], d[1] - a[1], d[2] - a[2]]);
+        let cr = [
+            u[1].checked_mul(v[2])?.checked_sub(u[2].checked_mul(v[1])?)?,
+            u[2].checked_mul(v[0])?.checked_sub(u[0].checked_mul(v[2])?)?,
+            u[0].checked_mul(v[1])?.checked_sub(u[1].checked_mul(v[0])?)?,
+        ];
+        let square = cr.iter().fold(Dd::new(0.0), |acc, &x| {
+            let x = Dd::from_i128(x);
+            acc.add(x.mul(x))
+        });
+        area = area.add(square.sqrt());
+    }
+    let volume = Dd::from_i128(six).div(Dd::new(6.0)).mul(Dd::new(two_to(-90)));
+    Some((volume, area.mul(Dd::new(two_to(-61)))))
+}
+
+/// Which measure [`jagged_cases`] makes cases for.
+#[derive(Clone, Copy, PartialEq)]
+enum Measure {
+    Volume,
+    Area,
+    Extent,
+}
+
+/// Cases on jagged meshes at 0, 1e4 and 1e6 m (and a band of slivers, and a fine sphere of 32,000
+/// triangles), whose arithmetic rounds and whose truths are computed apart from the instruments
+/// ([`exact_truth`]; an extent's truth is its greatest and least coordinates, a pair of floats
+/// that is the difference exactly); and for the extent, a mesh from under a micrometre to past a
+/// kilometre... on every axis, where the difference itself rounds. These are the cases that
+/// exercise the bounds: their allowance is only the double-double's own error.
+fn jagged_cases(what: Measure) -> Vec<Case> {
+    let mut r = Lcg(0x6a61_6767_6564);
+    let shapes: [(u32, u32, [f64; 3], f64, f64); 6] = [
+        (6, 8, [0.0; 3], 0.5, 1.5),
+        (20, 40, [0.0; 3], 0.01, 2.0),
+        (12, 24, [1.0e4, -3.0e3, 7.0], 0.5, 1.5),
+        (12, 24, [1.0e6, 1.0e6, -1.0e6], 0.5, 40.0),
+        (3, 2000, [0.0; 3], 1.0, 1.0),
+        (40, 400, [0.3, 0.2, 0.1], 0.999, 1.001),
+    ];
+    let mut out = Vec::new();
+    for (lat, lon, centre, rmin, rmax) in shapes {
+        for copy in 0..2 {
+            let m = jagged(lat, lon, centre, &mut r, rmin, rmax);
+            let name = format!("jagged {lat} × {lon} at {centre:?}, radii {rmin} to {rmax}, copy {copy}");
+            if what == Measure::Extent {
+                for (axis, reading) in extent(&m).into_iter().enumerate() {
+                    let (lo, hi) = m.positions.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), p| (lo.min(f64::from(p[axis])), hi.max(f64::from(p[axis]))));
+                    out.push(Case { name: format!("{name}, axis {axis}"), reading, truth: hi, truth_low: -lo, allowance: 0.0, tight: 1.0e-12, why: "the greatest coordinate less the least, as a pair".into() });
+                }
+                continue;
+            }
+            let Some((volume_truth, area_truth)) = exact_truth(&m) else {
+                out.push(failed(name, "the truth could not be computed in integers".into()));
+                continue;
+            };
+            let (reading, truth) = if what == Measure::Volume { (volume(&m), volume_truth) } else { (area(&m), area_truth) };
+            let size = truth.hi.abs();
+            out.push(Case {
+                name,
+                reading,
+                truth: truth.hi,
+                truth_low: truth.lo,
+                allowance: size * two_to(-90),
+                tight: 1.0e-9 * size.max(1.0),
+                why: "the truth from integers and double-double, apart from the instrument".into(),
+            });
+        }
+    }
+    if what == Measure::Extent {
+        // Each axis from about −3e-7 to 1048576.125: 66 bits apart, so the difference rounds.
+        let (hi, lo) = (1_048_576.125f32, -3.0e-7f32);
+        let m = MeshData {
+            positions: vec![[hi, lo, 0.25], [lo, hi, 0.5], [0.25, 0.5, hi], [0.5, 0.25, lo]],
+            indices: vec![0, 1, 2, 0, 2, 3, 0, 3, 1, 1, 3, 2],
+            ..MeshData::default()
+        };
+        for (axis, reading) in extent(&m).into_iter().enumerate() {
+            out.push(Case {
+                name: format!("a tetrahedron from −3e-7 to 1048576.125, axis {axis}"),
+                reading,
+                truth: f64::from(hi),
+                truth_low: -f64::from(lo),
+                allowance: 0.0,
+                tight: 1.0e-9,
+                why: "the greatest coordinate less the least, as a pair: 66 bits, so the difference rounds".into(),
+            });
+        }
+    }
     out
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// This crate's own list, run as the gate runs every crate's
+    /// (`crates/specula/tests/calibratio.rs`): every case holds and every bound is stressed.
+    #[test]
+    fn every_instrument_here_holds_its_calibration() {
+        let mut failures = Vec::new();
+        let mut table = String::new();
+        for entry in calibrated() {
+            let run = entry.run();
+            table += &run.summary();
+            table.push('\n');
+            failures.extend(run.failures);
+        }
+        if let Ok(path) = std::env::var("SPECULA_CALIBRATION_TABLE") {
+            let _ = std::fs::write(format!("{path}.model"), &table);
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    #[test]
+    fn a_closed_mesh_that_encloses_nothing_is_not_measured() {
+        let sheet = MeshData {
+            positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]],
+            indices: vec![0, 1, 2, 0, 2, 3, 0, 2, 1, 0, 3, 2],
+            ..MeshData::default()
+        };
+        assert!(volume(&sheet).unwrap_err().why().contains("encloses no volume"));
+        assert!(area(&sheet).is_ok());
+        // A metre box 3e7 m from the origin: f32 collapses it to a point.
+        let (far, _) = grid_box_at(4, [3.0e7, 3.0e7, -3.0e7], [1.0, 1.0, 1.0], None);
+        assert!(volume(&far).unwrap_err().why().contains("encloses no volume"));
+    }
 
     #[test]
     fn an_open_or_broken_mesh_is_not_measured() {

@@ -311,7 +311,7 @@ impl Body {
     }
 
     /// One of the table's lengths on this body, metres, on the nerve's record, with the bound the
-    /// table's printing leaves it ([`crate::nervus::DIMENSION`]). Not measured for a name the
+    /// table's printing leaves it (the instrument `corpus.dimension`). Not measured for a name the
     /// table does not have, and for `weight` and `age` (they are what the body was made with).
     pub fn measure(&self, name: &str) -> specula_core::numerus::Measured {
         crate::nervus::dimension(self, name)

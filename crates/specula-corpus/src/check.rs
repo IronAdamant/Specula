@@ -78,16 +78,21 @@ fn compared() -> Vec<(&'static str, Option<Side>, usize, Path)> {
 }
 
 /// [`proportions`] on the nerve's record (docs/design/NERVUS.md): the frame's `stature`, then for
-/// each length (`thigh_left`, `trunk`) its `.measured` along the frame ([`nervus::LENGTH`]), its
+/// each length (`thigh_left`, `trunk`) its `.measured` along the frame (`frame.length`), its
 /// `.expected` on the row's line at the frame's stature, the stature's own bound carried
-/// ([`nervus::ROW`]), and its `.z`, how many of the row's spreads it is from that, with the bound
+/// (`corpus.row`), and its `.z`, how many of the row's spreads it is from that, with the bound
 /// the record's arithmetic gives it. The values are [`proportions`]' to the bit; what is new is
 /// that each says how far it may be off and what read it.
 pub fn proportions_read(sex: Sex, frame: &Frame) -> Readings {
     let names = ansur::names();
     let stature = nervus::stature(frame);
     let mut out = Readings::new();
-    out.push("stature", stature.clone());
+    // Every name is made once here: a refused push would be this function's own fault.
+    let mut put = |name: String, m| {
+        let pushed = out.push(name, m);
+        debug_assert!(pushed.is_ok(), "{pushed:?}");
+    };
+    put("stature".to_owned(), stature.clone());
     for (name, side, index, path) in compared() {
         let key = match side {
             Some(Side::Left) => format!("{name}_left"),
@@ -98,9 +103,9 @@ pub fn proportions_read(sex: Sex, frame: &Frame) -> Readings {
         let measured = nervus::length(frame, path);
         let expected = stature.clone().and_then(|s| nervus::line(sex, row, &s));
         let z = measured.clone().and_then(|m| m.sub(&expected.clone()?)?.ratio(&nervus::spread(sex, row)?));
-        out.push(format!("{key}.measured"), measured);
-        out.push(format!("{key}.expected"), expected);
-        out.push(format!("{key}.z"), z);
+        put(format!("{key}.measured"), measured);
+        put(format!("{key}.expected"), expected);
+        put(format!("{key}.z"), z);
     }
     out
 }

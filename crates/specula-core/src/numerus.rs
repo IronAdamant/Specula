@@ -4,37 +4,48 @@
 //! or the engine's own `estimate`). The other answer a measure gives is [`NotMeasured`], with
 //! why: a measure that cannot state a bound gives no number. A [`Measured`] is one or the other.
 //!
-//! **A bound comes only from an instrument.** [`Reading`]'s fields are private: the only ways to
-//! a reading with a bound are [`Instrument::exact`] and [`Instrument::within`], and the
-//! arithmetic here ([`Reading::add`], [`Reading::sub`], [`Reading::scale`], [`Reading::ratio`]),
-//! whose bounds are proved below and held by this module's tests. An instrument is a `static`
-//! listed in the calibration registry (`specula_model::nervus::REGISTRY`) with cases whose true
-//! value is known in closed form; a test fails when a claimed bound does not hold on a case, when
-//! a listed instrument has no case, and when an instrument is declared anywhere in the workspace
-//! but not listed. [`Reading::estimate`] is open to anyone: it claims nothing and says so.
+//! **A bound comes only from an instrument or from the arithmetic here.** [`Reading`]'s fields
+//! are private: the only ways to a reading with a bound are [`Instrument::exact`],
+//! [`Instrument::within`] and [`Instrument::decimal`], and the arithmetic ([`Reading::add`],
+//! [`Reading::sub`], [`Reading::scale`], [`Reading::mul`], [`Reading::ratio`]), whose bounds are
+//! proved below and held by this module's tests against exact truths. An instrument is a private
+//! `static` of a module named `nervus` in its crate, listed in that module's `calibrated()` with
+//! cases whose true value is known independently; `crates/specula/tests/calibratio.rs` runs every
+//! crate's list and scans the workspace so that no instrument is declared anywhere else, under a
+//! name used twice, or left out of a list. [`Reading::estimate`] is open to anyone: it claims
+//! nothing and says so. A reading made by arithmetic names no instrument (`by` is `None`): its
+//! bound is the arithmetic's, proved here.
 //!
 //! **Bounds are rounded outwards.** Every bound computed here is the sum of worst cases plus the
 //! rounding of the arithmetic that made it, rounded up by whole steps of the float
 //! ([`f64::next_up`]), so a bound is never smaller than the truth by a rounding.
 //!
-//! **Deterministic.** Only IEEE basic operations, comparisons and Rust's exact decimal
-//! formatting, so the same reading prints the same bytes on every machine, in debug and release.
+//! **Deterministic.** Only IEEE basic operations (`+ − × ÷`, square root), comparisons, and Rust's
+//! exact decimal formatting and parsing; no fused multiply-add (on this toolchain `f64::mul_add`
+//! is not correctly rounded on windows-gnu: docs/design/NERVUS.md), no platform maths, no hashed
+//! containers (`crates/specula/tests/calibratio.rs` holds it). The same reading prints the same
+//! bytes on every machine, in debug and release.
 //!
 //! **JSON** ([`Reading::to_json`], [`Readings::to_json`]): a reading is
-//! `{"value":0.4123,"within":0.00006,"unit":"m","from":"mesh","by":"mesh.extent"}`; an exact one
-//! has `"exact":true` in place of `within`, an estimate `"estimate":true`, and a number not
-//! measured is `{"not_measured":"why"}`. A value with a bound is printed to the decimals its
-//! bound makes meaningful (a tenth of the bound or finer), and the bound printed is widened by
-//! that rounding and rounded up, so what is printed is still true. A list ([`Readings`]) says its
-//! commonest unit, source and instrument once, and each item only where it differs.
+//! `{"value":0.4123,"within":0.000051,"unit":"m","from":"a mesh","by":"mesh.extent"}`; an exact
+//! one has `"exact":true` in place of `within`, an estimate `"estimate":true`, `"by"` is left out
+//! when no instrument read it, and a number not measured is `{"not_measured":"why"}`. A value
+//! with a bound is printed to at most [`SIGNIFICANT`] significant digits and no finer than a tenth
+//! of its bound, and the bound to two significant digits, widened by the value's rounding and
+//! rounded up, so what is printed is still true. A list ([`Readings`]) names its units, sources
+//! and instruments once (see [`Readings::to_json`]).
 
 use crate::json::Json;
+use std::collections::{BTreeMap, BTreeSet};
 
-/// The unit of a reading.
+/// The unit of a reading. The engine computes angles in radians ([`Unit::Rad`]); [`Unit::Deg`] is
+/// for what a table or a person states in degrees.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Unit {
     /// A ratio of two quantities of one unit (no unit).
     Ratio,
+    /// A number of things (faces, edges, pieces): no unit.
+    Count,
     /// Metres.
     M,
     /// Square metres.
@@ -45,8 +56,14 @@ pub enum Unit {
     Kg,
     /// Years.
     Year,
-    /// Degrees of angle.
+    /// Seconds.
+    Second,
+    /// Degrees of angle, as stated by a table or a person.
     Deg,
+    /// Radians: the engine's own angles.
+    Rad,
+    /// Pixels of a frame.
+    Pixel,
 }
 
 impl Unit {
@@ -54,12 +71,29 @@ impl Unit {
     pub fn name(self) -> &'static str {
         match self {
             Unit::Ratio => "ratio",
+            Unit::Count => "count",
             Unit::M => "m",
             Unit::M2 => "m2",
             Unit::M3 => "m3",
             Unit::Kg => "kg",
             Unit::Year => "yr",
+            Unit::Second => "s",
             Unit::Deg => "deg",
+            Unit::Rad => "rad",
+            Unit::Pixel => "px",
+        }
+    }
+
+    /// The unit of a product, where one is kept: m × m is m², m × m² (either order) m³, and
+    /// anything times a ratio or a count is itself (a count by a ratio is a count). `None` for
+    /// any other pair.
+    pub fn times(self, o: Unit) -> Option<Unit> {
+        match (self, o) {
+            (Unit::M, Unit::M) => Some(Unit::M2),
+            (Unit::M, Unit::M2) | (Unit::M2, Unit::M) => Some(Unit::M3),
+            (Unit::Count, Unit::Ratio) | (Unit::Ratio, Unit::Count) => Some(Unit::Count),
+            (u, Unit::Ratio | Unit::Count) | (Unit::Ratio | Unit::Count, u) => Some(u),
+            _ => None,
         }
     }
 }
@@ -67,7 +101,9 @@ impl Unit {
 /// How far a reading may be from the true value.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Bound {
-    /// The value is the source's own number (a table's entry), or arithmetic proved exact.
+    /// The value, the binary number the f64 holds, is the truth. A decimal source the f64 cannot
+    /// hold (a table's `0.1`) is not exact: it is read by [`Instrument::decimal`], within half a
+    /// step of the float and the print's own rounding.
     Exact,
     /// The true value is within this distance of the value, in the reading's unit (finite, > 0).
     Within(f64),
@@ -100,14 +136,23 @@ pub fn not_measured(why: impl Into<String>) -> Measured {
     Err(NotMeasured::new(why))
 }
 
-/// What reads a number: one measure, with the bound it claims. Declared as a `static` beside its
-/// measure, and listed with its calibration cases in the registry (the module's documentation).
+/// What reads a number: one measure, with the bound it claims. Declared only as a private
+/// `static` of a `nervus` module, with a string literal for its name, and listed with its cases
+/// in that module's `calibrated()` ([`Calibrated`]); the workspace's scan holds it
+/// (`crates/specula/tests/calibratio.rs`). Not `Clone`: an instrument is its one static.
 #[derive(Debug)]
 pub struct Instrument {
     name: &'static str,
     unit: Unit,
     reads: &'static str,
     claim: &'static str,
+}
+
+/// Half the step of the float at `x` (the larger step, at a power of two): how far the f64
+/// nearest a decimal number can be from it.
+pub fn half_step(x: f64) -> f64 {
+    let a = x.abs();
+    (a.next_up() - a) / 2.0
 }
 
 impl Instrument {
@@ -132,9 +177,10 @@ impl Instrument {
     pub fn claim(&self) -> &'static str {
         self.claim
     }
-    /// An exact reading. Not measured when the value is not a finite number.
+    /// An exact reading: `value`, the binary number, is the truth (see [`Bound::Exact`]). Not
+    /// measured when the value is not a finite number.
     pub fn exact(&'static self, value: f64, from: impl Into<String>) -> Measured {
-        Reading::make(value, Bound::Exact, self.unit, from.into(), Some(self.name))
+        Reading::make(value, Bound::Exact, self.unit, Sources::one(from.into()), Lineage::Read(self))
     }
     /// A reading within `e` of the truth. Not measured when either is not a finite number or
     /// `e` is negative; `e = 0` is [`Bound::Exact`].
@@ -143,7 +189,95 @@ impl Instrument {
             return not_measured(format!("{}: the bound {e} is not a distance", self.name));
         }
         let bound = if e == 0.0 { Bound::Exact } else { Bound::Within(e) };
-        Reading::make(value, bound, self.unit, from.into(), Some(self.name))
+        Reading::make(value, bound, self.unit, Sources::one(from.into()), Lineage::Read(self))
+    }
+    /// A decimal number as printed (a table's entry): `value` is the f64 nearest the printed
+    /// decimal, and `printed_to` how far the printed decimal may be from the truth (the print's
+    /// own rounding, half a unit of its last digit; 0 when the decimal is the truth). The bound is
+    /// their sum with half the float's step at `value`, rounded up: so `0.1 + 0.2` read this way
+    /// holds the decimal `0.3`.
+    pub fn decimal(&'static self, value: f64, printed_to: f64, from: impl Into<String>) -> Measured {
+        if !printed_to.is_finite() || printed_to < 0.0 {
+            return not_measured(format!("{}: the print's rounding {printed_to} is not a distance", self.name));
+        }
+        let e = if printed_to == 0.0 { half_step(value) } else { up(printed_to + half_step(value), 1) };
+        self.within(value, e, from)
+    }
+}
+
+/// Who read a reading: one instrument, arithmetic on one instrument's readings only (kept so a
+/// calibration case may be a difference of two readings), or anything else. Only the first is
+/// said as `by`.
+#[derive(Clone, Copy, Debug)]
+enum Lineage {
+    Read(&'static Instrument),
+    Combined(&'static Instrument),
+    Mixed,
+}
+
+impl Lineage {
+    fn instrument(self) -> Option<&'static Instrument> {
+        match self {
+            Lineage::Read(i) | Lineage::Combined(i) => Some(i),
+            Lineage::Mixed => None,
+        }
+    }
+    fn of(self) -> Lineage {
+        self.instrument().map_or(Lineage::Mixed, Lineage::Combined)
+    }
+    fn with(self, o: Lineage) -> Lineage {
+        match (self.instrument(), o.instrument()) {
+            (Some(a), Some(b)) if std::ptr::eq(a, b) => Lineage::Combined(a),
+            _ => Lineage::Mixed,
+        }
+    }
+}
+
+impl PartialEq for Lineage {
+    fn eq(&self, o: &Lineage) -> bool {
+        match (self, o) {
+            (Lineage::Read(a), Lineage::Read(b)) | (Lineage::Combined(a), Lineage::Combined(b)) => std::ptr::eq(*a, *b),
+            (Lineage::Mixed, Lineage::Mixed) => true,
+            _ => false,
+        }
+    }
+}
+
+/// At most this many sources are named in a reading's `from`; past them, a count.
+pub const MAX_SOURCES: usize = 4;
+
+/// What a reading was read or combined from: up to [`MAX_SOURCES`] names, each once, in the order
+/// first met, and how many more operands' sources were not named (counted with repeats).
+#[derive(Clone, Debug, PartialEq)]
+struct Sources {
+    names: Vec<String>,
+    more: usize,
+}
+
+impl Sources {
+    fn one(name: String) -> Sources {
+        Sources { names: vec![name], more: 0 }
+    }
+    fn join(&self, o: &Sources) -> Sources {
+        let mut out = self.clone();
+        for n in &o.names {
+            if !out.names.contains(n) {
+                if out.names.len() < MAX_SOURCES {
+                    out.names.push(n.clone());
+                } else {
+                    out.more += 1;
+                }
+            }
+        }
+        out.more += o.more;
+        out
+    }
+    fn text(&self) -> String {
+        let mut t = self.names.join(" and ");
+        if self.more > 0 {
+            t += &format!(" and {} more", self.more);
+        }
+        t
     }
 }
 
@@ -154,8 +288,8 @@ pub struct Reading {
     value: f64,
     bound: Bound,
     unit: Unit,
-    from: String,
-    by: Option<&'static str>,
+    from: Sources,
+    lineage: Lineage,
 }
 
 /// A band a reading is held against ([`Reading::against`]): `lo ≤ x ≤ hi`, in `unit`.
@@ -210,8 +344,9 @@ fn split(a: f64) -> (f64, f64) {
     (hi, a - hi)
 }
 
-/// `a × b` and its exact rounding error (Dekker's TwoProduct, without a fused multiply-add:
-/// `a × b = p + err` exactly when nothing overflows or underflows).
+/// `a × b` and its exact rounding error (Dekker's TwoProduct from Veltkamp's split, with plain
+/// products and sums only, never a fused multiply-add: `a × b = p + err` exactly when nothing
+/// overflows or underflows). Tested against products in integers.
 pub fn two_prod(a: f64, b: f64) -> (f64, f64) {
     let p = a * b;
     let (ah, al) = split(a);
@@ -227,25 +362,123 @@ fn prod_safe(a: f64, b: f64) -> bool {
     a.abs() < big && b.abs() < big && (a == 0.0 || a.abs() > small) && (b == 0.0 || b.abs() > small) && (a * b == 0.0 || (a * b).abs() > small)
 }
 
+/// The sign of the exact sum of `terms` (Shewchuk's growing expansion, with [`two_sum`]): −1, 0
+/// or 1; `None` when a term or a partial sum is not finite.
+pub fn exact_sign(terms: &[f64]) -> Option<i8> {
+    let mut h: Vec<f64> = Vec::with_capacity(terms.len());
+    for &b in terms {
+        let mut q = b;
+        for x in h.iter_mut() {
+            let (s, e) = two_sum(q, *x);
+            *x = e;
+            q = s;
+        }
+        h.push(q);
+    }
+    if h.iter().any(|x| !x.is_finite()) {
+        return None;
+    }
+    Some(match h.iter().rev().find(|x| **x != 0.0) {
+        None => 0,
+        Some(x) if *x > 0.0 => 1,
+        Some(_) => -1,
+    })
+}
+
+/// A double-double number `hi + lo`, for calibration truths computed independently of the
+/// instruments (exact for sums and products of a few floats; a quotient or a square root is
+/// within 2⁻¹⁰⁰ of itself, which a case adds to its allowance).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Dd {
+    /// The leading part.
+    pub hi: f64,
+    /// The rest, under half a step of `hi`.
+    pub lo: f64,
+}
+
+impl Dd {
+    /// `x` exactly.
+    pub fn new(x: f64) -> Dd {
+        Dd { hi: x, lo: 0.0 }
+    }
+    fn quick(a: f64, b: f64) -> Dd {
+        let s = a + b;
+        Dd { hi: s, lo: b - (s - a) }
+    }
+    /// An integer, exactly when its size is under 2¹⁰⁶.
+    pub fn from_i128(x: i128) -> Dd {
+        let hi = x as f64;
+        let lo = (x - hi as i128) as f64;
+        Dd::quick(hi, lo)
+    }
+    /// The sum.
+    pub fn add(self, y: Dd) -> Dd {
+        let (s, e) = two_sum(self.hi, y.hi);
+        let (t, f) = two_sum(self.lo, y.lo);
+        let r = Dd::quick(s, e + t);
+        Dd::quick(r.hi, r.lo + f)
+    }
+    /// The negative.
+    pub fn neg(self) -> Dd {
+        Dd { hi: -self.hi, lo: -self.lo }
+    }
+    /// The difference.
+    pub fn sub(self, y: Dd) -> Dd {
+        self.add(y.neg())
+    }
+    /// The product.
+    pub fn mul(self, y: Dd) -> Dd {
+        let (p, e) = two_prod(self.hi, y.hi);
+        Dd::quick(p, e + (self.hi * y.lo + self.lo * y.hi))
+    }
+    /// The quotient (three steps of long division).
+    pub fn div(self, y: Dd) -> Dd {
+        let q1 = self.hi / y.hi;
+        let r = self.sub(y.mul(Dd::new(q1)));
+        let q2 = r.hi / y.hi;
+        let r = r.sub(y.mul(Dd::new(q2)));
+        let q3 = r.hi / y.hi;
+        Dd::quick(q1, q2).add(Dd::new(q3))
+    }
+    /// The square root (one Newton step from the float's); 0 at or below 0.
+    pub fn sqrt(self) -> Dd {
+        if self.hi <= 0.0 {
+            return Dd::new(0.0);
+        }
+        let s = self.hi.sqrt();
+        let r = self.sub(Dd::new(s).mul(Dd::new(s)));
+        Dd::new(s).add(r.div(Dd::new(2.0 * s)))
+    }
+    /// The size.
+    pub fn abs(self) -> Dd {
+        if self.hi < 0.0 || (self.hi == 0.0 && self.lo < 0.0) {
+            self.neg()
+        } else {
+            self
+        }
+    }
+}
+
 impl Reading {
-    fn make(value: f64, bound: Bound, unit: Unit, from: String, by: Option<&'static str>) -> Measured {
+    fn make(value: f64, bound: Bound, unit: Unit, from: Sources, lineage: Lineage) -> Measured {
+        let who = || lineage.instrument().map_or("a reading", |i| i.name);
         if !value.is_finite() {
-            return not_measured(format!("{}: the value is not a finite number", by.unwrap_or("a reading")));
+            return not_measured(format!("{}: the value is not a finite number", who()));
         }
         if let Bound::Within(e) = bound {
             if !e.is_finite() {
-                return not_measured(format!("{}: the bound grew past every number", by.unwrap_or("a reading")));
+                return not_measured(format!("{}: the bound grew past every number", who()));
             }
         }
         // Canonical zero: -0.0 and 0.0 are one number here and print as one.
         let value = if value == 0.0 { 0.0 } else { value };
-        Ok(Reading { value, bound, unit, from, by })
+        Ok(Reading { value, bound, unit, from, lineage })
     }
 
     /// The engine's own estimate: no bound claimed, labelled so. Not measured when the value is
     /// not a finite number.
     pub fn estimate(value: f64, unit: Unit, from: impl Into<String>) -> Measured {
-        Reading::make(value, Bound::Estimate, unit, from.into(), None)
+        Reading::make(value, Bound::Estimate, unit, Sources::one(from.into()), Lineage::Mixed)
     }
 
     /// The value.
@@ -268,74 +501,65 @@ impl Reading {
     pub fn unit(&self) -> Unit {
         self.unit
     }
-    /// What it was read from.
-    pub fn from(&self) -> &str {
-        &self.from
+    /// What it was read or combined from (at most [`MAX_SOURCES`] named, then a count).
+    pub fn from(&self) -> String {
+        self.from.text()
     }
-    /// The instrument that read it (`None`: arithmetic on readings of different instruments, or
-    /// an estimate).
+    /// The instrument that read it: `None` for arithmetic's results and estimates.
     pub fn by(&self) -> Option<&'static str> {
-        self.by
+        match self.lineage {
+            Lineage::Read(i) => Some(i.name),
+            _ => None,
+        }
     }
 
     /// Whether the bound allows `truth`, with `allowance` more for what the input itself is off
     /// from the truth (a faceted sphere's volume from the sphere's): `|value − truth| ≤ e +
-    /// allowance`, every rounding of the comparison against the reading (the distance found
-    /// exactly by TwoSum and rounded up, the room rounded down). An estimate never holds.
+    /// allowance`, decided exactly. An estimate never holds. `truth` is the binary number: a
+    /// decimal truth the f64 cannot hold has [`half_step`] of it in the allowance.
     pub fn holds(&self, truth: f64, allowance: f64) -> bool {
+        self.holds_dd(Dd::new(truth), allowance)
+    }
+
+    /// [`Reading::holds`] with a truth of two parts (a [`Dd`]).
+    pub fn holds_dd(&self, truth: Dd, allowance: f64) -> bool {
         let Some(e) = self.error() else { return false };
-        if !truth.is_finite() || allowance.is_nan() || allowance < 0.0 {
+        if !truth.hi.is_finite() || !truth.lo.is_finite() || !allowance.is_finite() || allowance < 0.0 {
             return false;
         }
-        let (d, err) = two_sum(self.value, -truth);
-        let far = if err == 0.0 { d.abs() } else { (d.abs() + err.abs()).next_up() };
-        let room = if allowance == 0.0 {
-            e
-        } else if e == 0.0 {
-            allowance
-        } else {
-            (e + allowance).next_down()
-        };
-        far <= room
+        let over = exact_sign(&[self.value, -truth.hi, -truth.lo, -e, -allowance]);
+        let under = exact_sign(&[self.value, -truth.hi, -truth.lo, e, allowance]);
+        matches!(over, Some(-1 | 0)) && matches!(under, Some(0 | 1))
     }
 
-    fn joined(&self, o: &Reading) -> (String, Option<&'static str>) {
-        // Each source named once, in the order first met.
-        let mut parts: Vec<&str> = self.from.split(" and ").collect();
-        for p in o.from.split(" and ") {
-            if !parts.contains(&p) {
-                parts.push(p);
-            }
-        }
-        let from = parts.join(" and ");
-        let by = if self.by == o.by { self.by } else { None };
-        (from, by)
-    }
-
-    /// The sum. Its bound is the sum of the two bounds and the sum's own rounding (found exactly,
-    /// by TwoSum): exact when both are and the sum is. Not measured when the units differ.
-    pub fn add(&self, o: &Reading) -> Measured {
+    fn sum(&self, o: &Reading, negate: bool) -> Measured {
+        let (verb, ov) = if negate { ("a difference", -o.value) } else { ("a sum", o.value) };
         if self.unit != o.unit {
-            return not_measured(format!("a sum of {} and {}: the units differ", self.unit.name(), o.unit.name()));
+            return not_measured(format!("{verb} of {} and {}: the units differ", self.unit.name(), o.unit.name()));
         }
-        let (from, by) = self.joined(o);
-        let (s, err) = two_sum(self.value, o.value);
+        let (s, err) = two_sum(self.value, ov);
         let bound = match (self.error(), o.error()) {
             (Some(a), Some(b)) if a == 0.0 && b == 0.0 && err == 0.0 => Bound::Exact,
             (Some(a), Some(b)) => Bound::Within(up(a + b + err.abs(), 2)),
             _ => Bound::Estimate,
         };
-        Reading::make(s, bound, self.unit, from, if bound == Bound::Estimate { None } else { by })
+        let lineage = if bound == Bound::Estimate { Lineage::Mixed } else { self.lineage.with(o.lineage) };
+        Reading::make(s, bound, self.unit, self.from.join(&o.from), lineage)
     }
 
-    /// The difference, as [`Reading::add`] of its negative.
+    /// The sum. Its bound is the sum of the two bounds and the sum's own rounding (found exactly,
+    /// by TwoSum): exact when both are and the sum is. Not measured when the units differ.
+    pub fn add(&self, o: &Reading) -> Measured {
+        self.sum(o, false)
+    }
+
+    /// The difference, as [`Reading::add`] of its negative (negation is exact).
     pub fn sub(&self, o: &Reading) -> Measured {
-        let neg = Reading { value: -o.value, ..o.clone() };
-        self.add(&neg)
+        self.sum(o, true)
     }
 
     /// The reading times an exact number `k` (a constant, not a measured number). The bound is
-    /// `|k| e` and the product's rounding (found exactly, by TwoProduct).
+    /// `|k| e` and the product's rounding (found exactly, by TwoProduct). The unit is kept.
     pub fn scale(&self, k: f64) -> Measured {
         if !k.is_finite() {
             return not_measured("scaled by a number that is not finite");
@@ -349,7 +573,32 @@ impl Reading {
             Some(e) => Bound::Within(up(up(e * k.abs(), 1) + err.abs(), 1)),
             None => Bound::Estimate,
         };
-        Reading::make(p, bound, self.unit, self.from.clone(), self.by)
+        let lineage = if bound == Bound::Estimate { Lineage::Mixed } else { self.lineage.of() };
+        Reading::make(p, bound, self.unit, self.from.clone(), lineage)
+    }
+
+    /// The product of two readings, in the unit [`Unit::times`] gives (m × m is m², m × m² is
+    /// m³, anything by a ratio or a count is itself); not measured for any other pair. With
+    /// `|a − A| ≤ ea` and `|b − B| ≤ eb`, `|AB − ab| ≤ |a| eb + |b| ea + ea eb`, and the
+    /// product's rounding (found exactly, by TwoProduct).
+    pub fn mul(&self, o: &Reading) -> Measured {
+        let Some(unit) = self.unit.times(o.unit) else {
+            return not_measured(format!("a product of {} and {}: no unit is kept for it", self.unit.name(), o.unit.name()));
+        };
+        if !prod_safe(self.value, o.value) {
+            return not_measured("a product past the range where the rounding can be bounded");
+        }
+        let (p, err) = two_prod(self.value, o.value);
+        let bound = match (self.error(), o.error()) {
+            (Some(ea), Some(eb)) if ea == 0.0 && eb == 0.0 && err == 0.0 => Bound::Exact,
+            (Some(ea), Some(eb)) => {
+                let spread = up(up(self.value.abs() * eb, 1) + up(o.value.abs() * ea, 1) + up(ea * eb, 1), 2);
+                Bound::Within(up(spread + err.abs(), 1))
+            }
+            _ => Bound::Estimate,
+        };
+        let lineage = if bound == Bound::Estimate { Lineage::Mixed } else { self.lineage.with(o.lineage) };
+        Reading::make(p, bound, unit, self.from.join(&o.from), lineage)
     }
 
     /// The ratio of two readings of one unit (a share, a proportion, a number of spreads): a
@@ -360,12 +609,12 @@ impl Reading {
         if self.unit != o.unit {
             return not_measured(format!("a ratio of {} to {}: only a ratio of one unit is kept", self.unit.name(), o.unit.name()));
         }
-        let (from, by) = self.joined(o);
+        let from = self.from.join(&o.from);
         let (Some(ea), Some(eb)) = (self.error(), o.error()) else {
             if o.value == 0.0 {
                 return not_measured("a share of nothing: the divisor is zero");
             }
-            return Reading::make(self.value / o.value, Bound::Estimate, Unit::Ratio, from, None);
+            return Reading::make(self.value / o.value, Bound::Estimate, Unit::Ratio, from, Lineage::Mixed);
         };
         let b = o.value.abs();
         if b <= eb || o.value == 0.0 {
@@ -384,7 +633,7 @@ impl Reading {
             let den = (b - eb).next_down();
             Bound::Within(up(up(num / den, 1) + up(r.abs() * U, 1), 1))
         };
-        Reading::make(r, bound, Unit::Ratio, from, by)
+        Reading::make(r, bound, Unit::Ratio, from, self.lineage.with(o.lineage))
     }
 
     /// Where the reading stands against `band`, its bound counted (see [`Against`]).
@@ -409,75 +658,130 @@ impl Reading {
         } else {
             return Against::Straddles;
         };
-        let edge = Reading { value: edge, bound: Bound::Exact, unit: band.unit, from: "the band".into(), by: self.by };
+        let edge = Reading { value: edge, bound: Bound::Exact, unit: band.unit, from: Sources::one("the band".into()), lineage: Lineage::Mixed };
         match self.sub(&edge) {
             Ok(by) => Against::Outside(Reading { from: self.from.clone(), ..by }),
             Err(why) => Against::Unknown(why),
         }
     }
 
-    /// The reading as JSON, every field said.
+    /// The reading as JSON, every field said (`by` only where an instrument read it).
     pub fn to_json(&self) -> Json {
-        write_item(&Ok(self.clone()), None, None, None)
+        write_item(&Ok(self.clone()), None)
     }
 }
 
-/// Up to this many decimals are printed.
-const MAX_DECIMALS: usize = 17;
+// ── printing ─────────────────────────────────────────────────────────────────────────────
+
 /// Up to this many significant digits of a value with a bound are printed.
 pub const SIGNIFICANT: i64 = 7;
 
-/// The value and bound as printed: the value to the decimals that keep its rounding under a tenth
-/// of the bound, the bound widened by that rounding and rounded up at those decimals.
-/// `(value, bound)`.
+#[cfg(test)]
+thread_local! {
+    /// Decimal formatting and parsing calls made by this thread's printing (tests count them).
+    static FORMATS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Counts one decimal formatting or parsing call (in tests).
+fn counted() {
+    #[cfg(test)]
+    FORMATS.with(|c| c.set(c.get() + 1));
+}
+
+/// About `floor(log10 |x|)` for a finite `x ≠ 0`, from the float's exponent (off by one at
+/// most for normal numbers: it chooses how many digits are printed, never what is true).
+fn exp10(x: f64) -> i64 {
+    let e2 = ((x.abs().to_bits() >> 52) & 0x7ff) as i64 - 1023;
+    (e2 * 30_103).div_euclid(100_000)
+}
+
+/// `x` rounded up to two significant digits, read back: the least such decimal at or over `x`
+/// (`x` itself when that cannot be printed).
+fn up2(x: f64) -> f64 {
+    if x == 0.0 {
+        return 0.0;
+    }
+    counted();
+    let text = format!("{x:.1e}");
+    counted();
+    let Ok(b) = text.parse::<f64>() else { return x };
+    if b >= x && b.is_finite() {
+        return b;
+    }
+    // One unit more in the second digit: "4.3e-5" → "4.4e-5", "9.9e-5" → "1.0e-4".
+    let (mant, exp) = text.split_once('e').unwrap_or((&text, "0"));
+    let digits: i64 = mant.replace('.', "").parse().unwrap_or(0) + 1;
+    let exp: i64 = exp.parse().unwrap_or(0);
+    let (digits, exp) = if digits >= 100 { (digits / 10, exp + 1) } else { (digits, exp) };
+    counted();
+    let next = format!("{}.{}e{exp}", digits / 10, digits % 10);
+    counted();
+    match next.parse::<f64>() {
+        Ok(b) if b >= x && b.is_finite() => b,
+        _ => x,
+    }
+}
+
+/// The value and bound as printed: the value to at most [`SIGNIFICANT`] significant digits and
+/// no finer than about a tenth of the bound; the bound widened by how far the printed value is
+/// from the value (found exactly) and rounded up to two significant digits.
 fn printed(value: f64, e: f64) -> (Json, Json) {
-    // The fewest decimals d (0 to MAX_DECIMALS) with 10^-d at most a tenth of e, and never more
-    // than SIGNIFICANT significant digits of the value: past them the bound printed is the
-    // rounding's (an agent has no use for a length to the femtometre, and pays for each digit).
-    let ten = |d: usize| format!("1e-{d}").parse::<f64>().unwrap_or(0.0);
-    let d = (0..=MAX_DECIMALS).find(|&d| ten(d) <= e / 10.0).unwrap_or(MAX_DECIMALS);
-    let d = if value == 0.0 {
-        d
+    let shown = if value == 0.0 {
+        0.0
     } else {
-        let e10: i64 = format!("{:e}", value.abs()).split('e').nth(1).and_then(|x| x.parse().ok()).unwrap_or(0);
-        d.min((SIGNIFICANT - 1 - e10).clamp(0, MAX_DECIMALS as i64) as usize)
-    };
-    let shown: f64 = format!("{value:.d$}").parse().unwrap_or(value);
-    // A reader gets `shown` exactly (the writer prints the shortest decimal that reads back as
-    // it); the bound grows by how far it is from the value, the sum rounded up.
-    let moved = (shown - value).abs();
-    let wide = if moved == 0.0 { e } else { up(up(moved, 1) + e, 1) };
-    // The least decimal of d places that reads back at or over `wide`, from its digits.
-    let decimal = |k: u64| {
-        let digits = k.to_string();
-        if d == 0 {
-            digits
-        } else if digits.len() > d {
-            format!("{}.{}", &digits[..digits.len() - d], &digits[digits.len() - d..])
+        // Decimals d with 10^-d about a tenth of e; significant digits n to reach them.
+        let d = 1 - exp10(e);
+        let n = (exp10(value) + 1 + d).min(SIGNIFICANT);
+        if n >= 1 {
+            counted();
+            let text = format!("{:.*e}", (n - 1) as usize, value);
+            counted();
+            text.parse::<f64>().unwrap_or(value)
         } else {
-            format!("0.{}{}", "0".repeat(d - digits.len()), digits)
+            0.0
         }
     };
-    let scaled = wide * format!("1e{d}").parse::<f64>().unwrap_or(1.0);
-    let bound = if scaled < 1.0e15 {
-        let mut k = crate::dmath::ceil_f64(scaled) as u64;
-        while decimal(k).parse::<f64>().unwrap_or(f64::INFINITY) < wide {
-            k += 1;
-        }
-        decimal(k).parse::<f64>().unwrap_or(wide)
+    let shown = if shown == 0.0 { 0.0 } else { shown };
+    // How far the printed value is from the value, and the bound widened by it, each rounded up
+    // only where it rounded (TwoSum says).
+    let (d, err) = two_sum(shown, -value);
+    let moved = if err == 0.0 { d.abs() } else { up(d.abs() + err.abs(), 1) };
+    let wide = if moved == 0.0 {
+        e
     } else {
-        wide
+        let (s, r) = two_sum(moved, e);
+        if r == 0.0 {
+            s
+        } else {
+            up(s, 1)
+        }
     };
-    (Json::Num(shown), Json::Num(bound))
+    if !wide.is_finite() {
+        // Past every number: the value as it is, with its own bound.
+        return (Json::Num(value), Json::Num(e));
+    }
+    (Json::Num(shown), Json::Num(up2(wide)))
 }
 
 /// An estimate's value: six significant digits (it claims nothing finer).
 fn estimate_shown(value: f64) -> Json {
+    counted();
     let text = format!("{value:.5e}");
-    Json::Num(text.parse().unwrap_or(value))
+    counted();
+    let v = text.parse().unwrap_or(value);
+    Json::Num(if v == 0.0 { 0.0 } else { v })
 }
 
-fn write_item(m: &Measured, unit: Option<Unit>, from: Option<&str>, by: Option<Option<&'static str>>) -> Json {
+/// What a list says once, for its items to refer to ([`Readings::to_json`]).
+struct Shared<'a> {
+    unit: Option<Unit>,
+    from: &'a BTreeMap<String, usize>,
+    /// Every reading's instrument when they all have one and the same; else each says its index.
+    by_all: Option<&'static str>,
+    by: &'a BTreeMap<&'static str, usize>,
+}
+
+fn write_item(m: &Measured, shared: Option<&Shared>) -> Json {
     let r = match m {
         Ok(r) => r,
         Err(why) => return Json::obj([("not_measured", Json::from(why.why()))]),
@@ -498,44 +802,49 @@ fn write_item(m: &Measured, unit: Option<Unit>, from: Option<&str>, by: Option<O
             pairs.push(("estimate", Json::Bool(true)));
         }
     }
-    if unit != Some(r.unit) {
-        pairs.push(("unit", Json::from(r.unit.name())));
-    }
-    if from != Some(r.from.as_str()) {
-        pairs.push(("from", Json::from(r.from.as_str())));
-    }
-    match by {
-        // Every field said: the instrument where there is one.
+    let by = r.by();
+    match shared {
         None => {
-            if let Some(b) = r.by {
+            pairs.push(("unit", Json::from(r.unit.name())));
+            pairs.push(("from", Json::from(r.from.text())));
+            if let Some(b) = by {
                 pairs.push(("by", Json::from(b)));
             }
         }
-        Some(group) if group != r.by => pairs.push(("by", r.by.map_or(Json::Null, Json::from))),
-        Some(_) => {}
+        Some(s) => {
+            if s.unit != Some(r.unit) {
+                pairs.push(("unit", Json::from(r.unit.name())));
+            }
+            let k = s.from.get(&r.from.text()).copied().unwrap_or(0);
+            if k != 0 {
+                pairs.push(("from", Json::Num(k as f64)));
+            }
+            if s.by_all.is_none() {
+                if let Some(k) = by.and_then(|b| s.by.get(b)) {
+                    pairs.push(("by", Json::Num(*k as f64)));
+                }
+            }
+        }
     }
     Json::obj(pairs)
 }
 
-/// A named list of readings: what a measure of several numbers answers.
+/// A name a list already holds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DuplicateName(pub String);
+
+/// A named list of readings: what a measure of several numbers answers. Names are unique.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Readings {
     items: Vec<(String, Measured)>,
+    names: BTreeSet<String>,
 }
 
-/// The commonest of a list (the first of the commonest on a tie): deterministic.
-fn commonest<T: PartialEq + Clone>(list: &[T]) -> Option<T> {
-    let mut best: Option<(usize, &T)> = None;
-    for (i, x) in list.iter().enumerate() {
-        if list[..i].contains(x) {
-            continue;
-        }
-        let n = list.iter().filter(|y| *y == x).count();
-        if best.is_none_or(|(m, _)| n > m) {
-            best = Some((n, x));
-        }
-    }
-    best.map(|(_, x)| x.clone())
+/// The keys of `counts` (count, first met) ordered commonest first, the first met on a tie.
+fn ranked<K: Clone + Ord>(counts: &BTreeMap<K, (usize, usize)>) -> Vec<K> {
+    let mut all: Vec<(&K, &(usize, usize))> = counts.iter().collect();
+    all.sort_by(|a, b| b.1 .0.cmp(&a.1 .0).then(a.1 .1.cmp(&b.1 .1)));
+    all.into_iter().map(|(k, _)| k.clone()).collect()
 }
 
 impl Readings {
@@ -543,9 +852,14 @@ impl Readings {
     pub fn new() -> Readings {
         Readings::default()
     }
-    /// Adds a reading (or why there is none) under `name`.
-    pub fn push(&mut self, name: impl Into<String>, m: Measured) {
-        self.items.push((name.into(), m));
+    /// Adds a reading (or why there is none) under `name`; refused when the name is taken.
+    pub fn push(&mut self, name: impl Into<String>, m: Measured) -> Result<(), DuplicateName> {
+        let name = name.into();
+        if !self.names.insert(name.clone()) {
+            return Err(DuplicateName(name));
+        }
+        self.items.push((name, m));
+        Ok(())
     }
     /// The reading named `name`.
     pub fn get(&self, name: &str) -> Option<&Measured> {
@@ -564,46 +878,73 @@ impl Readings {
         self.items.is_empty()
     }
 
-    /// `{"unit":U,"from":F,"by":B,"read":{name:item,...}}`: the commonest unit, source and
-    /// instrument said once (each left out when no reading has one), and each item saying only
-    /// what differs (`"by":null` for a reading no single instrument read).
+    /// `{"unit":U,"from":F,"by":B,"read":{name:item,...}}`, in one pass over the readings and one
+    /// over their counts. `unit` is the commonest unit; an item in another says its own. `from`
+    /// is the one source every reading shares, or a table of sources, commonest first, which an
+    /// item refers to by index (`"from":2`; the first is said by nothing). `by` is the one
+    /// instrument every reading was read by, or a table of instruments which an item refers to by
+    /// index: an item with no `by` was read by no instrument (arithmetic). Each is left out when
+    /// no reading has one.
     pub fn to_json(&self) -> Json {
-        let read: Vec<&Reading> = self.items.iter().filter_map(|(_, m)| m.as_ref().ok()).collect();
-        let unit = commonest(&read.iter().map(|r| r.unit).collect::<Vec<_>>());
-        let from = commonest(&read.iter().map(|r| r.from.as_str()).collect::<Vec<_>>());
-        let by = commonest(&read.iter().map(|r| r.by).collect::<Vec<_>>());
+        let (mut units, mut froms, mut bys) = (BTreeMap::new(), BTreeMap::new(), BTreeMap::new());
+        let mut unread_by = false;
+        for (i, (_, m)) in self.items.iter().enumerate() {
+            let Ok(r) = m else { continue };
+            units.entry(r.unit).or_insert((0, i)).0 += 1;
+            froms.entry(r.from.text()).or_insert((0, i)).0 += 1;
+            match r.by() {
+                Some(b) => bys.entry(b).or_insert((0, i)).0 += 1,
+                None => unread_by = true,
+            }
+        }
+        let unit = ranked(&units).first().copied();
+        let from_order = ranked(&froms);
+        let from: BTreeMap<String, usize> = from_order.iter().enumerate().map(|(k, f)| (f.clone(), k)).collect();
+        let by_order = ranked(&bys);
+        let by_all = if by_order.len() == 1 && !unread_by { Some(by_order[0]) } else { None };
+        let by: BTreeMap<&'static str, usize> = by_order.iter().enumerate().map(|(k, b)| (*b, k)).collect();
         let mut out: Vec<(&str, Json)> = Vec::with_capacity(4);
         if let Some(u) = unit {
             out.push(("unit", Json::from(u.name())));
         }
-        if let Some(f) = from {
-            out.push(("from", Json::from(f)));
+        match from_order.len() {
+            0 => {}
+            1 => out.push(("from", Json::from(from_order[0].as_str()))),
+            _ => out.push(("from", Json::Arr(from_order.iter().map(|f| Json::from(f.as_str())).collect()))),
         }
-        if let Some(Some(b)) = by {
-            out.push(("by", Json::from(b)));
+        match (by_all, by_order.len()) {
+            (Some(b), _) => out.push(("by", Json::from(b))),
+            (None, 0) => {}
+            (None, _) => out.push(("by", Json::Arr(by_order.iter().map(|b| Json::from(*b)).collect()))),
         }
-        // An item whose `by` is the group's absent `by` (None) says nothing; null only where the
-        // group names one.
-        let by_default = match by {
-            Some(Some(b)) => Some(Some(b)),
-            _ => Some(None),
-        };
-        let items = self.items.iter().map(|(n, m)| (n.clone(), write_item(m, unit, from, by_default)));
+        let shared = Shared { unit, from: &from, by_all, by: &by };
+        let items = self.items.iter().map(|(n, m)| (n.clone(), write_item(m, Some(&shared))));
         out.push(("read", Json::obj(items)));
         Json::obj(out)
     }
 }
 
+// ── calibration ──────────────────────────────────────────────────────────────────────────
+
+/// A case stresses its instrument's bound when its allowance is at most this share of the
+/// bound...
+pub const STRESS_ALLOWANCE: f64 = 0.1;
+/// ...and its error at least this share of it. Every bounded instrument has such a case, or its
+/// bound is never exercised: a bound set to zero, or a thousandth of itself, would pass.
+pub const STRESS_USED: f64 = 1.0e-3;
+
 /// One calibration case: a reading of a listed instrument on an input whose true value is
-/// known in closed form.
+/// known independently (in closed form, in integers, or in double-double).
 #[derive(Clone, Debug)]
 pub struct Case {
     /// What the input is (`sphere r=0.5 detail 32`).
     pub name: String,
     /// What the instrument read.
     pub reading: Measured,
-    /// The true value, in closed form.
+    /// The true value (its leading part)...
     pub truth: f64,
+    /// ...and the rest of it, where a truth needs more than one float (0 otherwise).
+    pub truth_low: f64,
     /// How far the input itself may be from the truth, derived for this case (0 when the input
     /// is the true solid exactly): a faceted sphere's volume is under the sphere's by at most
     /// the shell between its radius and its radius less its chord error.
@@ -618,7 +959,7 @@ pub struct Case {
 /// What a case came to.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Checked {
-    /// `|value − truth|`.
+    /// `|value − truth|` (to a float's rounding).
     pub error: f64,
     /// The bound claimed.
     pub bound: f64,
@@ -639,19 +980,24 @@ impl Checked {
             f64::INFINITY
         }
     }
+    /// Whether the case stresses the bound ([`STRESS_ALLOWANCE`], [`STRESS_USED`]).
+    pub fn stresses(&self) -> bool {
+        self.bound > 0.0 && self.allowance <= STRESS_ALLOWANCE * self.bound && self.error >= STRESS_USED * self.bound
+    }
 }
 
 impl Case {
     /// Holds the case against `instrument`: the reading must be one, by it (or arithmetic on its
     /// readings alone), with a bound (no estimate), no looser than `tight`, that allows the
-    /// truth with the case's allowance. `Err` says which failed and the numbers.
+    /// truth with the case's allowance (decided exactly). `Err` says which failed and the numbers.
     pub fn check(&self, instrument: &Instrument) -> Result<Checked, String> {
         let r = match &self.reading {
             Ok(r) => r,
             Err(why) => return Err(format!("{} on {}: not measured ({})", instrument.name, self.name, why.why())),
         };
-        if r.by != Some(instrument.name) {
-            return Err(format!("{} on {}: read by {:?}, not by the instrument", instrument.name, self.name, r.by));
+        if !r.lineage.instrument().is_some_and(|i| std::ptr::eq(i, instrument)) {
+            let who = r.lineage.instrument().map_or("no instrument", |i| i.name);
+            return Err(format!("{} on {}: read by {who}, not by the instrument", instrument.name, self.name));
         }
         if r.unit != instrument.unit {
             return Err(format!("{} on {}: in {} where it reads {}", instrument.name, self.name, r.unit.name(), instrument.unit.name()));
@@ -662,202 +1008,141 @@ impl Case {
         if self.tight.is_nan() || e > self.tight {
             return Err(format!("{} on {}: claims ±{e:e}, looser than the case allows (±{:e})", instrument.name, self.name, self.tight));
         }
-        let checked = Checked { error: (r.value - self.truth).abs(), bound: e, allowance: self.allowance };
-        if !r.holds(self.truth, self.allowance) {
+        let (d, err) = two_sum(r.value, -self.truth);
+        let checked = Checked { error: (d + (err - self.truth_low)).abs(), bound: e, allowance: self.allowance };
+        if !r.holds_dd(Dd { hi: self.truth, lo: self.truth_low }, self.allowance) {
             return Err(format!(
-                "{} on {}: read {} ±{e:e} where the truth is {} with an allowance of {:e} (off by {:e}; {})",
-                instrument.name, self.name, r.value, self.truth, self.allowance, checked.error, self.why
+                "{} on {}: read {} ±{e:e} where the truth is {} (+{:e}) with an allowance of {:e} (off by {:e}; {})",
+                instrument.name, self.name, r.value, self.truth, self.truth_low, self.allowance, checked.error, self.why
             ));
         }
         Ok(checked)
     }
 }
 
-/// An instrument with its calibration cases: one entry of the registry.
+/// An instrument with its calibration cases: one entry of a `nervus` module's `calibrated()`.
+/// The instrument is kept private: a list hands out its name, unit and claim and runs its cases,
+/// never the instrument itself (which would let anyone mint its readings).
 pub struct Calibrated {
-    /// The instrument.
-    pub instrument: &'static Instrument,
-    /// Its cases (built when run: the cases build meshes and bodies).
-    pub cases: fn() -> Vec<Case>,
+    instrument: &'static Instrument,
+    cases: fn() -> Vec<Case>,
+    /// For an instrument exact on every input: the cases (by index) and what a naive computation
+    /// of each gives.
+    naive: Option<fn() -> Vec<(usize, f64)>>,
+}
+
+/// What a list's entry came to ([`Calibrated::run`]).
+#[derive(Clone, Debug)]
+pub struct Run {
+    /// The instrument's name.
+    pub name: &'static str,
+    /// Each case that held, with its numbers.
+    pub held: Vec<(String, Checked)>,
+    /// How many cases there were.
+    pub cases: usize,
+    /// Every failure, each naming the instrument.
+    pub failures: Vec<String>,
+    /// The case that stresses the bound most (error over bound highest), with its error over
+    /// bound and allowance over bound.
+    pub stress: Option<(String, f64, f64)>,
+}
+
+impl Run {
+    /// One line: the name, the cases, the case that stresses the bound most with its error and
+    /// allowance over the bound, and the most of bound and allowance any case used.
+    pub fn summary(&self) -> String {
+        let worst = self.held.iter().map(|(_, c)| c.used()).fold(0.0f64, f64::max);
+        let stress = match &self.stress {
+            Some((case, used, allowed)) => format!("{case} | {used:.3e} | {allowed:.3e}"),
+            None => "none | - | -".to_owned(),
+        };
+        format!("{} | {} | {stress} | {worst:.3e} | {} failed", self.name, self.cases, self.failures.len())
+    }
+}
+
+impl Calibrated {
+    /// An instrument whose bound is exercised by its cases: one of them must stress it.
+    pub const fn new(instrument: &'static Instrument, cases: fn() -> Vec<Case>) -> Calibrated {
+        Calibrated { instrument, cases, naive: None }
+    }
+    /// An instrument exact on every input: every case must read exact, and for at least one of
+    /// the cases `naive` names, a naive computation must be wrong where the instrument is right.
+    pub const fn exact_everywhere(instrument: &'static Instrument, cases: fn() -> Vec<Case>, naive: fn() -> Vec<(usize, f64)>) -> Calibrated {
+        Calibrated { instrument, cases, naive: Some(naive) }
+    }
+    /// The instrument's name.
+    pub fn name(&self) -> &'static str {
+        self.instrument.name
+    }
+    /// Its unit.
+    pub fn unit(&self) -> Unit {
+        self.instrument.unit
+    }
+    /// What it reads.
+    pub fn reads(&self) -> &'static str {
+        self.instrument.reads
+    }
+    /// Its claim.
+    pub fn claim(&self) -> &'static str {
+        self.instrument.claim
+    }
+    /// Whether it is declared exact on every input.
+    pub fn exact_on_every_input(&self) -> bool {
+        self.naive.is_some()
+    }
+    /// Its cases, built now.
+    pub fn cases(&self) -> Vec<Case> {
+        (self.cases)()
+    }
+    /// Holds one case against the instrument ([`Case::check`]).
+    pub fn check(&self, case: &Case) -> Result<Checked, String> {
+        case.check(self.instrument)
+    }
+    /// Runs every case: each must hold; there must be one; a bounded instrument must have a case
+    /// that stresses its bound ([`Checked::stresses`]); an exact one must read exact everywhere
+    /// and be right where a naive computation is wrong.
+    pub fn run(&self) -> Run {
+        let name = self.instrument.name;
+        let cases = self.cases();
+        let mut run = Run { name, held: Vec::new(), cases: cases.len(), failures: Vec::new(), stress: None };
+        if cases.is_empty() {
+            run.failures.push(format!("{name}: no calibration case"));
+            return run;
+        }
+        for case in &cases {
+            match case.check(self.instrument) {
+                Ok(c) => run.held.push((case.name.clone(), c)),
+                Err(why) => run.failures.push(why),
+            }
+        }
+        match self.naive {
+            None => {
+                for (case, c) in &run.held {
+                    if c.stresses() && run.stress.as_ref().is_none_or(|(_, u, _)| c.error / c.bound > *u) {
+                        run.stress = Some((case.clone(), c.error / c.bound, c.allowance / c.bound));
+                    }
+                }
+                if run.stress.is_none() {
+                    run.failures.push(format!(
+                        "{name}: no case stresses its bound (allowance at most {STRESS_ALLOWANCE} of the bound and error at least {STRESS_USED} of it): the bound is never exercised"
+                    ));
+                }
+            }
+            Some(naive) => {
+                for (case, c) in &run.held {
+                    if c.bound != 0.0 {
+                        run.failures.push(format!("{name} on {case}: declared exact on every input, read ±{:e}", c.bound));
+                    }
+                }
+                let wrong = naive().into_iter().any(|(i, v)| cases.get(i).is_some_and(|c| c.reading.is_ok() && v != c.truth));
+                if !wrong {
+                    run.failures.push(format!("{name}: declared exact on every input, and no case shows a naive computation wrong where it is right"));
+                }
+            }
+        }
+        run
+    }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    static T: Instrument = Instrument::new("test.length", Unit::M, "a test", "as given");
-    static T2: Instrument = Instrument::new("test.other", Unit::M, "a test", "as given");
-
-    fn w(v: f64, e: f64) -> Reading {
-        T.within(v, e, "here").unwrap()
-    }
-
-    /// Every value inside two intervals, combined, lands inside the result's interval.
-    fn corners(a: &Reading, b: &Reading, f: impl Fn(f64, f64) -> f64, r: &Reading) {
-        let ea = a.error().unwrap();
-        let eb = b.error().unwrap();
-        let e = r.error().unwrap();
-        for i in 0..=8 {
-            for j in 0..=8 {
-                let x = a.value - ea + 2.0 * ea * f64::from(i) / 8.0;
-                let y = b.value - eb + 2.0 * eb * f64::from(j) / 8.0;
-                let t = f(x, y);
-                // The corners are computed in floats: an ulp of slack for that alone.
-                assert!((t - r.value).abs() <= e + 4.0 * U * (t.abs() + ea + eb), "{x} {y}: {t} against {} ±{e}", r.value);
-            }
-        }
-    }
-
-    #[test]
-    fn a_bound_comes_from_an_instrument_and_a_number_is_finite() {
-        assert_eq!(T.within(1.0, 0.0, "x").unwrap().bound(), Bound::Exact);
-        assert!(T.within(1.0, -1.0, "x").is_err());
-        assert!(T.within(1.0, f64::NAN, "x").is_err());
-        assert!(T.exact(f64::INFINITY, "x").is_err());
-        assert!(Reading::estimate(f64::NAN, Unit::M, "x").is_err());
-        let r = T.exact(-0.0, "x").unwrap();
-        assert_eq!(r.value().to_bits(), 0.0f64.to_bits());
-        assert_eq!(r.by(), Some("test.length"));
-        assert_eq!(Reading::estimate(1.0, Unit::M, "x").unwrap().by(), None);
-    }
-
-    #[test]
-    fn sums_and_differences_bound_every_value_their_parts_allow() {
-        let a = w(0.1, 1e-3);
-        let b = w(0.2, 2e-4);
-        let s = a.add(&b).unwrap();
-        corners(&a, &b, |x, y| x + y, &s);
-        let d = a.sub(&b).unwrap();
-        corners(&a, &b, |x, y| x - y, &d);
-        assert_eq!(s.by(), Some("test.length"));
-        // Exact parts whose sum rounds are no longer exact; one that does not round stays exact.
-        let x = T.exact(0.1, "a").unwrap().add(&T.exact(0.2, "a").unwrap()).unwrap();
-        assert!(matches!(x.bound(), Bound::Within(e) if e > 0.0 && e < 1e-16));
-        let y = T.exact(0.5, "a").unwrap().add(&T.exact(0.25, "a").unwrap()).unwrap();
-        assert_eq!(y.bound(), Bound::Exact);
-        // Another unit, or an estimate.
-        let m3 = Reading::make(1.0, Bound::Exact, Unit::M3, "x".into(), None).unwrap();
-        assert!(a.add(&m3).is_err());
-        let est = Reading::estimate(1.0, Unit::M, "x").unwrap();
-        assert_eq!(a.add(&est).unwrap().bound(), Bound::Estimate);
-        // Two instruments: no single one read it.
-        assert_eq!(a.add(&T2.exact(1.0, "here").unwrap()).unwrap().by(), None);
-    }
-
-    #[test]
-    fn a_scale_bounds_every_value_and_keeps_exact_products_exact() {
-        let a = w(0.3, 1e-4);
-        let s = a.scale(-3.7).unwrap();
-        for i in 0..=8 {
-            let x = 0.3 - 1e-4 + 2e-4 * f64::from(i) / 8.0;
-            assert!((x * -3.7 - s.value()).abs() <= s.error().unwrap());
-        }
-        assert_eq!(T.exact(0.75, "x").unwrap().scale(4.0).unwrap().bound(), Bound::Exact);
-        let third = T.exact(1.0, "x").unwrap().scale(1.0 / 3.0).unwrap();
-        assert_eq!(third.bound(), Bound::Exact, "1 × fl(1/3) is exactly fl(1/3)");
-        let r = T.exact(0.1, "x").unwrap().scale(0.1).unwrap();
-        assert!(matches!(r.bound(), Bound::Within(_)));
-        assert!(a.scale(f64::NAN).is_err());
-        assert!(a.scale(1e300).is_err());
-    }
-
-    #[test]
-    fn a_ratio_bounds_every_value_and_a_share_of_nothing_is_no_number() {
-        let a = w(1.0, 0.01);
-        let b = w(4.0, 0.05);
-        let r = a.ratio(&b).unwrap();
-        assert_eq!(r.unit(), Unit::Ratio);
-        corners(&a, &b, |x, y| x / y, &r);
-        let a = w(-2.0, 0.3);
-        let b = w(-0.5, 0.2);
-        corners(&a, &b, |x, y| x / y, &a.ratio(&b).unwrap());
-        assert!(a.ratio(&w(0.1, 0.1)).is_err(), "a divisor whose bound reaches zero");
-        assert!(a.ratio(&T.exact(0.0, "x").unwrap()).is_err());
-        assert_eq!(T.exact(3.0, "x").unwrap().ratio(&T.exact(4.0, "x").unwrap()).unwrap().bound(), Bound::Exact);
-        assert!(matches!(T.exact(1.0, "x").unwrap().ratio(&T.exact(3.0, "x").unwrap()).unwrap().bound(), Bound::Within(_)));
-        let m3 = Reading::make(1.0, Bound::Exact, Unit::M3, "x".into(), None).unwrap();
-        assert!(a.ratio(&m3).is_err());
-    }
-
-    #[test]
-    fn a_band_is_passed_only_by_every_value_the_bound_allows() {
-        let band = Band { lo: 1.0, hi: 2.0, unit: Unit::M };
-        assert_eq!(w(1.5, 0.1).against(band), Against::Inside);
-        assert_eq!(w(1.05, 0.1).against(band), Against::Straddles);
-        match w(2.5, 0.1).against(band) {
-            Against::Outside(by) => assert!(by.holds(0.5, 0.0) && by.value() > 0.0),
-            other => panic!("{other:?}"),
-        }
-        match w(0.5, 0.1).against(band) {
-            Against::Outside(by) => assert!(by.value() < 0.0),
-            other => panic!("{other:?}"),
-        }
-        // Exactly on the edge is inside; an estimate and another unit are never a pass.
-        assert_eq!(T.exact(2.0, "x").unwrap().against(band), Against::Inside);
-        assert!(matches!(Reading::estimate(1.5, Unit::M, "x").unwrap().against(band), Against::Unknown(_)));
-        assert!(matches!(w(1.5, 0.1).against(Band { unit: Unit::M2, ..band }), Against::Unknown(_)));
-        assert!(matches!(w(1.5, 0.1).against(Band { lo: 3.0, hi: 1.0, unit: Unit::M }), Against::Unknown(_)));
-    }
-
-    #[test]
-    fn what_is_printed_is_still_true() {
-        for (v, e) in [(0.412_345_678_9, 5e-5), (1234.5678, 0.3), (12.0, 40.0), (-0.000_123_456, 1e-9), (1.0 / 3.0, 1e-17), (98_765.432_1, 1e-12)] {
-            let j = w(v, e).to_json();
-            let text = j.to_string();
-            let back = Json::parse(&text).unwrap();
-            let pv = back.get("value").unwrap().as_f64().unwrap();
-            let pe = back.get("within").unwrap().as_f64().unwrap();
-            assert!(pe >= e, "{text}: the bound printed is under the bound");
-            assert!((pv - v).abs() + e <= pe, "{text}: the value printed is not within the printed bound of the value");
-            assert!(pe <= 1.2 * e.max(5e-7 * v.abs()) + v.abs() * 8.0 * U, "{text}: the printed bound grew too far");
-        }
-        assert_eq!(w(0.412_345_678_9, 5e-5).to_json().to_string(), r#"{"value":0.412346,"within":0.000051,"unit":"m","from":"here","by":"test.length"}"#);
-        // Seven significant digits at most: the bound printed grows to the rounding's.
-        assert_eq!(w(0.232_805_931_182_580_08, 2.6e-16).to_json().to_string(), r#"{"value":0.2328059,"within":0.0000001,"unit":"m","from":"here","by":"test.length"}"#);
-        assert_eq!(T.exact(1.75, "table").unwrap().to_json().to_string(), r#"{"value":1.75,"exact":true,"unit":"m","from":"table","by":"test.length"}"#);
-        assert_eq!(Reading::estimate(0.123_456_789, Unit::Ratio, "x").unwrap().to_json().to_string(), r#"{"value":0.123457,"estimate":true,"unit":"ratio","from":"x"}"#);
-    }
-
-    #[test]
-    fn a_list_says_its_common_unit_source_and_instrument_once() {
-        let mut list = Readings::new();
-        list.push("a", T.within(1.0, 0.01, "mesh"));
-        list.push("b", T.within(2.0, 0.01, "mesh"));
-        list.push("c", w(1.0, 0.01).ratio(&w(2.0, 0.01)));
-        list.push("d", not_measured("nothing to measure"));
-        let text = list.to_json().to_string();
-        assert_eq!(
-            text,
-            r#"{"unit":"m","from":"mesh","by":"test.length","read":{"a":{"value":1,"within":0.01},"b":{"value":2,"within":0.01},"c":{"value":0.5,"within":0.0076,"unit":"ratio","from":"here"},"d":{"not_measured":"nothing to measure"}}}"#
-        );
-        // The same list prints the same bytes.
-        assert_eq!(text, list.clone().to_json().to_string());
-        assert_eq!(list.len(), 4);
-        assert!(list.get("d").unwrap().is_err());
-    }
-
-    #[test]
-    fn a_case_fails_on_a_loose_claim_a_wrong_reading_or_another_instrument() {
-        let case = |reading: Measured, truth: f64, allowance: f64, tight: f64| Case { name: "c".into(), reading, truth, allowance, tight, why: "test".into() };
-        assert!(case(T.within(1.0, 0.01, "here"), 1.005, 0.0, 0.1).check(&T).is_ok());
-        assert!(case(T.within(1.0, 0.01, "here"), 1.02, 0.0, 0.1).check(&T).is_err(), "outside the bound");
-        assert!(case(T.within(1.0, 0.01, "here"), 1.02, 0.015, 0.1).check(&T).is_ok(), "inside with the allowance");
-        assert!(case(T.within(1.0, 0.5, "here"), 1.0, 0.0, 0.1).check(&T).is_err(), "looser than the case allows");
-        assert!(case(T.within(1.0, 0.01, "here"), 1.0, 0.0, 0.1).check(&T2).is_err(), "another instrument's reading");
-        assert!(case(Reading::estimate(1.0, Unit::M, "x"), 1.0, 0.0, 0.1).check(&T).is_err());
-        assert!(case(not_measured("no"), 1.0, 0.0, 0.1).check(&T).is_err());
-        let c = case(T.within(1.0, 0.01, "here"), 1.005, 0.0, 0.1).check(&T).unwrap();
-        assert!((c.used() - 0.5).abs() < 1e-9);
-    }
-
-    #[test]
-    fn the_float_tools_are_exact() {
-        let (s, e) = two_sum(0.1, 0.2);
-        assert_eq!(s, 0.30000000000000004);
-        assert!(e != 0.0 && (s - 0.30000000000000004).abs() == 0.0);
-        let (p, e) = two_prod(0.1, 0.1);
-        assert!(e != 0.0 && p == 0.1 * 0.1);
-        assert_eq!(two_prod(0.5, 3.0), (1.5, 0.0));
-        assert_eq!(up(1.0, 1), 1.0f64.next_up());
-    }
-}
+mod tests;
