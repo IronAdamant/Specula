@@ -300,7 +300,14 @@ impl Reading {
     }
 
     fn joined(&self, o: &Reading) -> (String, Option<&'static str>) {
-        let from = if self.from == o.from { self.from.clone() } else { format!("{} and {}", self.from, o.from) };
+        // Each source named once, in the order first met.
+        let mut parts: Vec<&str> = self.from.split(" and ").collect();
+        for p in o.from.split(" and ") {
+            if !parts.contains(&p) {
+                parts.push(p);
+            }
+        }
+        let from = parts.join(" and ");
         let by = if self.by == o.by { self.by } else { None };
         (from, by)
     }
@@ -417,14 +424,24 @@ impl Reading {
 
 /// Up to this many decimals are printed.
 const MAX_DECIMALS: usize = 17;
+/// Up to this many significant digits of a value with a bound are printed.
+pub const SIGNIFICANT: i64 = 7;
 
 /// The value and bound as printed: the value to the decimals that keep its rounding under a tenth
 /// of the bound, the bound widened by that rounding and rounded up at those decimals.
 /// `(value, bound)`.
 fn printed(value: f64, e: f64) -> (Json, Json) {
-    // The fewest decimals d (0 to MAX_DECIMALS) with 10^-d at most a tenth of e.
+    // The fewest decimals d (0 to MAX_DECIMALS) with 10^-d at most a tenth of e, and never more
+    // than SIGNIFICANT significant digits of the value: past them the bound printed is the
+    // rounding's (an agent has no use for a length to the femtometre, and pays for each digit).
     let ten = |d: usize| format!("1e-{d}").parse::<f64>().unwrap_or(0.0);
     let d = (0..=MAX_DECIMALS).find(|&d| ten(d) <= e / 10.0).unwrap_or(MAX_DECIMALS);
+    let d = if value == 0.0 {
+        d
+    } else {
+        let e10: i64 = format!("{:e}", value.abs()).split('e').nth(1).and_then(|x| x.parse().ok()).unwrap_or(0);
+        d.min((SIGNIFICANT - 1 - e10).clamp(0, MAX_DECIMALS as i64) as usize)
+    };
     let shown: f64 = format!("{value:.d$}").parse().unwrap_or(value);
     // A reader gets `shown` exactly (the writer prints the shortest decimal that reads back as
     // it); the bound grows by how far it is from the value, the sum rounded up.
@@ -792,9 +809,11 @@ mod tests {
             let pe = back.get("within").unwrap().as_f64().unwrap();
             assert!(pe >= e, "{text}: the bound printed is under the bound");
             assert!((pv - v).abs() + e <= pe, "{text}: the value printed is not within the printed bound of the value");
-            assert!(pe <= 1.2 * e + v.abs() * 8.0 * U, "{text}: the printed bound grew too far");
+            assert!(pe <= 1.2 * e.max(5e-7 * v.abs()) + v.abs() * 8.0 * U, "{text}: the printed bound grew too far");
         }
         assert_eq!(w(0.412_345_678_9, 5e-5).to_json().to_string(), r#"{"value":0.412346,"within":0.000051,"unit":"m","from":"here","by":"test.length"}"#);
+        // Seven significant digits at most: the bound printed grows to the rounding's.
+        assert_eq!(w(0.232_805_931_182_580_08, 2.6e-16).to_json().to_string(), r#"{"value":0.2328059,"within":0.0000001,"unit":"m","from":"here","by":"test.length"}"#);
         assert_eq!(T.exact(1.75, "table").unwrap().to_json().to_string(), r#"{"value":1.75,"exact":true,"unit":"m","from":"table","by":"test.length"}"#);
         assert_eq!(Reading::estimate(0.123_456_789, Unit::Ratio, "x").unwrap().to_json().to_string(), r#"{"value":0.123457,"estimate":true,"unit":"ratio","from":"x"}"#);
     }

@@ -7,7 +7,9 @@
 
 use crate::ansur::{self, at, Sex};
 use crate::frame::{Frame, Joint, Side};
-use crate::inertia::{centre_of_mass, distance, P3};
+use crate::inertia::{centre_of_mass, P3};
+use crate::nervus::{self, Path};
+use specula_core::numerus::Readings;
 
 /// One length of a figure against the people measured.
 #[derive(Clone, Debug, PartialEq)]
@@ -43,25 +45,62 @@ pub struct Proportion {
 pub fn proportions(sex: Sex, frame: &Frame) -> Vec<Proportion> {
     let stature = frame.stature();
     let rows = ansur::rows(sex);
-    let mut out = Vec::new();
-    let mut hold = |name: &'static str, side: Option<Side>, index: usize, measured: f64| {
-        let row = &rows[index];
-        let (expected, spread) = (row.at_stature(stature * 1000.0) / 1000.0, row.see / 1000.0);
-        out.push(Proportion { name, side, measured, expected, spread, z: (measured - expected) / spread });
-    };
-    let between = |a: Joint, b: Joint| distance(frame.at(a), frame.at(b));
-    hold("head_and_neck", None, at("vertex_to_cervicale"), between(Joint::Neck, Joint::Vertex));
-    hold("trunk", None, at("trunk"), frame.trunk());
-    hold("shoulders", None, at("biacromial_breadth"), between(Joint::Shoulder(Side::Left), Joint::Shoulder(Side::Right)));
-    hold("hips", None, at("hip_spacing"), between(Joint::Hip(Side::Left), Joint::Hip(Side::Right)));
+    compared()
+        .into_iter()
+        .map(|(name, side, index, path)| {
+            let (row, measured) = (&rows[index], path.value(frame));
+            let (expected, spread) = (row.at_stature(stature * 1000.0) / 1000.0, row.see / 1000.0);
+            Proportion { name, side, measured, expected, spread, z: (measured - expected) / spread }
+        })
+        .collect()
+}
+
+/// What [`proportions`] compares, in its order: a name, a side, the row and the path measured.
+fn compared() -> Vec<(&'static str, Option<Side>, usize, Path)> {
+    let mut out = vec![
+        ("head_and_neck", None, at("vertex_to_cervicale"), Path::Between(Joint::Neck, Joint::Vertex)),
+        ("trunk", None, at("trunk"), Path::Trunk),
+        ("shoulders", None, at("biacromial_breadth"), Path::Between(Joint::Shoulder(Side::Left), Joint::Shoulder(Side::Right))),
+        ("hips", None, at("hip_spacing"), Path::Between(Joint::Hip(Side::Left), Joint::Hip(Side::Right))),
+    ];
     for side in Side::BOTH {
-        hold("upper_arm", Some(side), at("upper_arm"), between(Joint::Shoulder(side), Joint::Elbow(side)));
-        hold("forearm", Some(side), at("forearm"), between(Joint::Elbow(side), Joint::Wrist(side)));
-        hold("hand", Some(side), at("hand"), frame.hand(side));
-        hold("thigh", Some(side), at("thigh"), between(Joint::Hip(side), Joint::Knee(side)));
-        hold("shank", Some(side), at("shank"), between(Joint::Knee(side), Joint::Ankle(side)));
-        hold("ankle_height", Some(side), at("lateral_malleolus_height"), frame.ankle_height(side));
-        hold("foot", Some(side), at("foot_length"), frame.foot(side));
+        out.extend([
+            ("upper_arm", Some(side), at("upper_arm"), Path::Between(Joint::Shoulder(side), Joint::Elbow(side))),
+            ("forearm", Some(side), at("forearm"), Path::Between(Joint::Elbow(side), Joint::Wrist(side))),
+            ("hand", Some(side), at("hand"), Path::Hand(side)),
+            ("thigh", Some(side), at("thigh"), Path::Between(Joint::Hip(side), Joint::Knee(side))),
+            ("shank", Some(side), at("shank"), Path::Between(Joint::Knee(side), Joint::Ankle(side))),
+            ("ankle_height", Some(side), at("lateral_malleolus_height"), Path::AnkleHeight(side)),
+            ("foot", Some(side), at("foot_length"), Path::Foot(side)),
+        ]);
+    }
+    out
+}
+
+/// [`proportions`] on the nerve's record (docs/design/NERVUS.md): the frame's `stature`, then for
+/// each length (`thigh_left`, `trunk`) its `.measured` along the frame ([`nervus::LENGTH`]), its
+/// `.expected` on the row's line at the frame's stature, the stature's own bound carried
+/// ([`nervus::ROW`]), and its `.z`, how many of the row's spreads it is from that, with the bound
+/// the record's arithmetic gives it. The values are [`proportions`]' to the bit; what is new is
+/// that each says how far it may be off and what read it.
+pub fn proportions_read(sex: Sex, frame: &Frame) -> Readings {
+    let names = ansur::names();
+    let stature = nervus::stature(frame);
+    let mut out = Readings::new();
+    out.push("stature", stature.clone());
+    for (name, side, index, path) in compared() {
+        let key = match side {
+            Some(Side::Left) => format!("{name}_left"),
+            Some(Side::Right) => format!("{name}_right"),
+            None => name.to_owned(),
+        };
+        let row = names[index];
+        let measured = nervus::length(frame, path);
+        let expected = stature.clone().and_then(|s| nervus::line(sex, row, &s));
+        let z = measured.clone().and_then(|m| m.sub(&expected.clone()?)?.ratio(&nervus::spread(sex, row)?));
+        out.push(format!("{key}.measured"), measured);
+        out.push(format!("{key}.expected"), expected);
+        out.push(format!("{key}.z"), z);
     }
     out
 }
@@ -180,6 +219,37 @@ fn inside(area: &[[f64; 2]], p: [f64; 2]) -> f64 {
 mod tests {
     use super::*;
     use crate::body::Body;
+    use crate::inertia::distance;
+
+    /// The record's proportions are the plain ones to the bit, each with a bound and an
+    /// instrument; a z is bounded by the arithmetic, and its bound is small against a spread.
+    #[test]
+    fn proportions_on_the_record_are_the_proportions_with_their_bounds() {
+        for sex in Sex::BOTH {
+            let body = Body::with_build(sex, 1.74, 0.5).unwrap().with_trait("legs", 1.2).unwrap();
+            let frame = lean(&body.frame().spread(20.0, 8.0), 4.0);
+            let plain = proportions(sex, &frame);
+            let read = proportions_read(sex, &frame);
+            assert_eq!(read.len(), 1 + 3 * plain.len());
+            let stature = read.get("stature").unwrap().as_ref().unwrap();
+            assert_eq!(stature.value().to_bits(), frame.stature().to_bits());
+            for p in &plain {
+                let key = match p.side {
+                    Some(Side::Left) => format!("{}_left", p.name),
+                    Some(Side::Right) => format!("{}_right", p.name),
+                    None => p.name.to_owned(),
+                };
+                let get = |what: &str| read.get(&format!("{key}.{what}")).unwrap().as_ref().unwrap().clone();
+                let (m, e, z) = (get("measured"), get("expected"), get("z"));
+                assert_eq!((m.value().to_bits(), e.value().to_bits(), z.value().to_bits()), (p.measured.to_bits(), p.expected.to_bits(), p.z.to_bits()), "{key}");
+                assert_eq!((m.by(), e.by(), z.by()), (Some("frame.length"), Some("corpus.row"), None));
+                assert!(m.error().unwrap() < 1e-12 && e.error().unwrap() < 2e-5 && z.error().unwrap() < 0.01, "{key}: {:?} {:?} {:?}", m.bound(), e.bound(), z.bound());
+            }
+            let text = read.to_json().to_string();
+            assert!(text.starts_with(r#"{"unit":"m","from":"#), "{text}");
+            assert_eq!(text, proportions_read(sex, &frame).to_json().to_string());
+        }
+    }
 
     /// Turns every joint above the ankles about the line through the ankles (the X axis at
     /// their height): a figure leaning as one piece, feet flat.
