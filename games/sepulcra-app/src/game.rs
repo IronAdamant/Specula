@@ -87,6 +87,10 @@ pub struct SepulcraGame {
     /// closes. Cleared by any other pause or resume, a new run and a load (taste review 2: an
     /// agent's explicit pause was undone when the screen closed).
     pub(crate) modal_paused: bool,
+    /// Screens and the theme whose files changed (`assets_changed`), reloaded from the texts the
+    /// engine lends right after it (`asset_texts`): nothing is read from the disk on the engine
+    /// thread.
+    ui_changed: Vec<String>,
     pub(crate) speed: u32,
     events: Vec<Event>,
     /// Events from commands applied between ticks (flashes on the next sync).
@@ -193,6 +197,7 @@ impl SepulcraGame {
             confirm: None,
             paused: false,
             modal_paused: false,
+            ui_changed: Vec::new(),
             speed: 1,
             events: Vec::new(),
             pending: Vec::new(),
@@ -1248,26 +1253,35 @@ impl Game for SepulcraGame {
         // Screens, the theme and sounds come from the assets folder: reload what changed (the
         // engine reloads recipes itself).
         let stem = |p: &str, dir: &str| p.strip_prefix(dir).and_then(|r| r.strip_suffix(".json")).filter(|r| !r.contains('/')).map(str::to_owned);
-        let mut screens: Vec<String> = paths.iter().filter_map(|p| stem(p, "ui/")).collect();
+        // The screens and the theme are reloaded from the texts the engine lends right after
+        // this (`asset_texts`), never from the disk here: this is the engine thread. (The
+        // colour themes, `vision.json` at the assets' root, are no file the project store
+        // holds, so no change of them comes here: they are read once, at start.)
+        for name in paths.iter().filter_map(|p| stem(p, "ui/")) {
+            if !self.ui_changed.contains(&name) {
+                self.ui_changed.push(name);
+            }
+        }
         if paths.iter().any(|p| stem(p, "strings/").is_some()) {
             // A string table changed (on disk, or through l10n_set): read again on a thread; the
             // HUD takes the new words at its next fill (L10n::poll).
             self.l10n.reload();
         }
-        // The colour themes (beside ui/) build the theme too.
-        if paths.iter().any(|p| p == "vision.json") {
-            screens.push("vision".into());
-        }
         let sounds: Vec<String> = paths.iter().filter_map(|p| stem(p, "sounds/")).collect();
-        let assets = self.assets.clone().unwrap_or_else(SepulcraGame::default_assets);
-        if !screens.is_empty() {
-            for e in self.hud.reload(&screens) {
-                eprintln!("sepulcra: hot reload: {e}");
-            }
-        }
         let pieces: Vec<String> = paths.iter().filter_map(|p| stem(p, "music/")).collect();
         if !sounds.is_empty() || !pieces.is_empty() {
+            // (A stat where no assets folder was given: only when sounds changed.)
+            let assets = self.assets.clone().unwrap_or_else(SepulcraGame::default_assets);
             self.sfx.reload(assets, &sounds, &pieces);
+        }
+    }
+
+    fn asset_texts(&mut self, _ctx: &mut Ctx, texts: &[(String, std::sync::Arc<str>)]) {
+        let changed = std::mem::take(&mut self.ui_changed);
+        if !changed.is_empty() {
+            for e in self.hud.reload(&changed, texts) {
+                eprintln!("sepulcra: hot reload: {e}");
+            }
         }
     }
 

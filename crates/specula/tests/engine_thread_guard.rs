@@ -1,8 +1,9 @@
 //! The engine thread's guard (docs/design/WORKERS.md): engine-thread code never touches the disk,
 //! encodes an image, deletes a folder, reads back GPU pixels in a loop or starts a thread of its
 //! own; that work goes to the worker pool (`Engine::offload`) or runs in budgeted slices
-//! (`Engine::step_job`). This test counts those calls in the engine crate's non-test code, file by
-//! file, against an allow-list with each file's reason (a worker-side module, a caller-thread
+//! (`Engine::step_job`). This test counts those calls in the engine crate's non-test code, and in
+//! the hosted game Sepulcra's (`sepulcra-app:FILE`, whose `Game` hooks run on the engine thread),
+//! file by file, against an allow-list with each file's reason (a worker-side module, a caller-thread
 //! tool, start-up, a small bounded read). A call anywhere else fails, and so does a count that
 //! grew; a count that shrank asks for the lower number, so the list only ever shrinks.
 //!
@@ -129,6 +130,15 @@ const ALLOWED: &[Allowed] = &[
     Allowed { file: "vfx_tools.rs",counts: &[("book().write", 2), ("png::encode", 1), ("read_rgba8", 1)], why: "a preview's sheet is encoded and written on the worker pool (PreviewEncode::finish); one frame's readback per studio step" },
     Allowed { file: "workers.rs", counts: &[("remove_tree_inside", 1), ("thread::Builder", 1)], why: "the worker pool itself, and the trash emptied inside its trash-lane job" },
     Allowed { file: "world_load.rs", counts: &[("fs::", 2), ("persist::load", 1)], why: "the world, its board and review queue read inside world_load's world-lane worker job" },
+    // The hosted game Sepulcra (games/sepulcra-app), read since 2026-12-04. Its hot reload of
+    // screens and the theme reads nothing from the disk (the texts the engine lends:
+    // `Game::asset_texts`); what is left is listed here as found, the last entry owed.
+    Allowed { file: "sepulcra-app:audio.rs", counts: &[("fs::", 3), ("thread::Builder", 2)], why: "the sounds and music pieces (at start and after a hot reload) are read and rendered on a thread of the game's own, taken up by a later frame: a game has no way to the engine's worker pool" },
+    Allowed { file: "sepulcra-app:game.rs", counts: &[(".is_dir()", 1)], why: "where the assets are when no folder was given (`default_assets`): one stat, at start and before a hot reload of sounds" },
+    Allowed { file: "sepulcra-app:hud.rs", counts: &[(".is_file()", 1), ("fs::", 2)], why: "the interface's files (the theme, the colour themes, each screen, at most 512 KiB each) read once, at start (`read`); a hot reload and a capture's interface are built from texts kept or lent" },
+    Allowed { file: "sepulcra-app:l10n.rs", counts: &[("fs::", 2), ("thread::Builder", 2)], why: "the string tables and the system's CJK faces are read on a thread of the game's own, taken up by a later fill (`L10n::poll`): a game has no way to the engine's worker pool" },
+    Allowed { file: "sepulcra-app:shell.rs", counts: &[("fs::", 2)], why: "captions.json, read once at start, at most 64 KiB" },
+    Allowed { file: "sepulcra-app:tools.rs", counts: &[(".canonicalize()", 6), (".exists()", 3), ("book().make_dir", 1), ("book().write", 1), ("fs::", 2)], why: "OWED, not safe: the game's own tools (`Game::call_tool`, on the engine thread) check paths and read a content folder, a layout or a recording and write a recording there; a game has no caller-thread or offloaded tool call yet (review of 2026-12-04, listed for the lead)" },
     Allowed { file: "world_save.rs", counts: &[(".exists()", 2), ("peek_entity_count", 1), ("persist::execute", 1)], why: "the write, the world_exists check and its count run inside the world-lane job; one stat when a save under another name asks for the lead" },
 ];
 
@@ -364,11 +374,24 @@ fn squeezed(lines: &[(usize, String)]) -> (String, Vec<(usize, usize)>) {
 
 
 
-/// `(file, pattern) -> count` in the engine crate's non-test code.
+/// The code this guard reads, with the prefix its files are named by: the engine crate, and
+/// the hosted game the engine ships with, whose `Game` hooks run on the engine thread (a review,
+/// 2026-12-04: its HUD read changed screens from the disk there, unseen, because only the
+/// engine crate was read).
+fn roots() -> Vec<(&'static str, PathBuf)> {
+    let here = Path::new(env!("CARGO_MANIFEST_DIR"));
+    vec![("", here.join("src")), ("sepulcra-app:", here.join("../../games/sepulcra-app/src"))]
+}
+
+/// Every scanned file's non-test code, named with its root's prefix.
+fn all_code() -> Vec<(String, Vec<(usize, String)>)> {
+    roots().into_iter().flat_map(|(prefix, root)| engine_code(&root).into_iter().map(move |(file, lines)| (format!("{prefix}{file}"), lines))).collect()
+}
+
+/// `(file, pattern) -> count` in the scanned crates' non-test code.
 fn counts() -> BTreeMap<(String, &'static str), usize> {
-    let engine = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut out = BTreeMap::new();
-    for (file, lines) in engine_code(&engine) {
+    for (file, lines) in all_code() {
         let (text, _) = squeezed(&lines);
         let text = text.replace("::std::", "std::");
         for (p, _) in PATTERNS {
@@ -383,9 +406,8 @@ fn counts() -> BTreeMap<(String, &'static str), usize> {
 
 /// Imports hiding file-system calls: `(file, import)`.
 fn hidden() -> Vec<(String, &'static str)> {
-    let engine = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut out = Vec::new();
-    for (file, lines) in engine_code(&engine) {
+    for (file, lines) in all_code() {
         let (text, _) = squeezed(&lines);
         let text = text.replace("::std::", "std::").replace("use::std", "usestd");
         for (p, why) in HIDDEN {
