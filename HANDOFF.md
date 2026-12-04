@@ -31,9 +31,13 @@ rounds.
   crate passes `zero_dep`, `disk_guard`'s crate list, `authority_guard` stops at a one-line
   `#[cfg(test)] mod`). Lanes: `m6-ora`, `m6-homo`, `m6-formae5` and `m6-machina` merge without
   conflict; `m6-fx` has 10 conflicts, `m6-formae` 6, `m6-elementa-engine` 6, `m6-arbor` and
-  `m6-margo` 2; twelve branches are wholly in `m6-una` and can be retired with their worktrees
-  (the owner's to run). **The main checkout is 195 commits behind on `m6-first-hour`**: a session
-  opened there reads the HANDOFF of 2026-11-24.
+  `m6-margo` 2; the twelve branches wholly in `m6-una` were retired with their
+  worktrees at the owner's word the same day (`m6-sculpt`, `-bounds2`, `-mesher`, `-body2`,
+  `-turres`, `-exemplar`, `-sprite`, `-clock-tests`, `-formae4`, `-elementa`, `-fix-text`,
+  `-usus`; so `C:/sf-harness`, `C:/sr-k29` and `C:/sr-k30` named below are gone; the body's
+  review minors, queue item 28, are made in a new worktree). **The main checkout's branch
+  `m6-first-hour` is fast-forwarded to `m6-una`** (it was 195 commits behind and loaded the
+  HANDOFF of 2026-11-24): after a commit on `m6-una`, fast-forward it again.
   - **The owner, the same day, after asking how Claude sees:** the engine is to be the agent's
     optic nerve (low-order processing in the engine, a richer signal to the agent), with figures
     made stickman first and shapes put on in order, sculpting only for extreme detail; "make this
