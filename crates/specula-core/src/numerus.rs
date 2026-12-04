@@ -280,11 +280,23 @@ impl Reading {
 
     /// Whether the bound allows `truth`, with `allowance` more for what the input itself is off
     /// from the truth (a faceted sphere's volume from the sphere's): `|value − truth| ≤ e +
-    /// allowance`, rounded against the reading. An estimate never holds.
+    /// allowance`, every rounding of the comparison against the reading (the distance found
+    /// exactly by TwoSum and rounded up, the room rounded down). An estimate never holds.
     pub fn holds(&self, truth: f64, allowance: f64) -> bool {
         let Some(e) = self.error() else { return false };
-        let d = (self.value - truth).abs().next_up();
-        truth.is_finite() && allowance >= 0.0 && d <= e + allowance
+        if !truth.is_finite() || allowance.is_nan() || allowance < 0.0 {
+            return false;
+        }
+        let (d, err) = two_sum(self.value, -truth);
+        let far = if err == 0.0 { d.abs() } else { (d.abs() + err.abs()).next_up() };
+        let room = if allowance == 0.0 {
+            e
+        } else if e == 0.0 {
+            allowance
+        } else {
+            (e + allowance).next_down()
+        };
+        far <= room
     }
 
     fn joined(&self, o: &Reading) -> (String, Option<&'static str>) {
