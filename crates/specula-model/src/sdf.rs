@@ -2029,7 +2029,6 @@ pub fn turned_faces(tree: &SdfNode, seed: u64, positions: &[V3], indices: &[u32]
 }
 
 /// [`eval_cost`] of a prepared tree (a pruned one costs what is left of it).
-
 fn prepared_cost(n: &Prepared) -> u64 {
     match &n.kind {
         PKind::Prim(p) => prim_cost(p) + modifiers_cost(&n.m),
@@ -4706,7 +4705,7 @@ pub fn mesh(tree: &SdfNode, opt: &MeshOptions) -> Result<(Shape, SdfStats), SdfE
             let mut take02 = d02 <= d13;
             let normal = |a: usize, b: usize, c: usize| math3::normalize(math3::cross(math3::sub(p[b], p[a]), math3::sub(p[c], p[a])));
             let least = if take02 { math3::dot(normal(0, 1, 2), slope).min(math3::dot(normal(0, 2, 3), slope)) } else { math3::dot(normal(0, 1, 3), slope).min(math3::dot(normal(1, 2, 3), slope)) };
-            if !old_turns(2) && !(least >= SPLIT_ASKED_BELOW) {
+            if !old_turns(2) && (least.is_nan() || least < SPLIT_ASKED_BELOW) {
                 charge(&mut work, 8 * cost)?;
                 stats.splits_asked += 1;
                 let facing = |a: usize, b: usize, c: usize| {
@@ -9143,16 +9142,21 @@ mod tests {
 
     /// The meshes of the repository's recipes that had no cell with more than one sheet (and
     /// no face of four crossings), as the mesher made them before each sheet had a vertex of
-    /// its own: (recipe, which of its build's meshes, every byte's hash, [`mesh_hash`]).
+    /// its own: (recipe, which of its build's meshes, every byte's hash, [`mesh_hash`]). (Taken
+    /// again on 2026-12-05 for the mend of turned faces, DISTANCE_FIELDS.md 7.11: a vertex held
+    /// in its cell along the line from its crossings' mass point, and a quad split the other
+    /// way where only that split faces out. With both switched off ([`OLD_TURNS`] 3) every hash
+    /// here, the figures', the drawn trees' and the hands' are the ones before; no mesh's
+    /// triangle count changed and every one is still closed; 28 of the 30 moved.)
     const ONE_SHEET_RECIPES: [(&str, usize, &str); 30] = [
-        ("grave_rock", 1, "b3425e9306f46ef9"), ("ruined_wall", 0, "936dbc9feea1e333"), ("ruined_wall", 1, "5bcbb49f5122b839"), ("statue_angel", 1, "ae067237c67a5a9f"),
-        ("statue_mourner", 1, "8a5d975be0360bc2"), ("runestone_t3", 0, "5b13aaed48ed668d"), ("runestone_t3", 1, "c49e9c661bd58480"), ("runestone_t3", 2, "6472fc1385d5ae03"),
-        ("runestone_t3", 4, "55c11bbff83bdb1d"), ("runestone_t3", 6, "f70a1394252a25e2"), ("runestone_t3", 7, "248553abb9c1dcab"), ("skeleton_warrior_t3", 1, "ec550b6191c9989a"),
-        ("skeleton_warrior_t3", 2, "8f45668f4dfad2e6"), ("skeleton_warrior_t3", 4, "a68a6006a1e3de38"), ("skeleton_warrior_t3", 5, "7a9dc9c187b77b84"), ("skeleton_warrior_t3", 6, "d363b2fcf8d336be"),
-        ("skeleton_warrior_t3", 7, "f0ff0425eb7095ee"), ("skeleton_warrior_t3", 8, "762416c432bf99db"), ("skeleton_warrior_t3", 9, "fa1fd2d70aec8cff"), ("skeleton_warrior_t3", 10, "3991361069e4897d"),
-        ("skeleton_warrior_t3", 12, "a1a3921ddd32d4dc"), ("skeleton_warrior_t3", 13, "aa6233f6e9c363a0"), ("skeleton_warrior_t3", 15, "0a12156eadb1ab7d"), ("skeleton_warrior_t3", 16, "1d825141abf06d9b"),
-        ("skeleton_warrior_t3", 17, "7912d6fa9c3ea8c7"), ("skeleton_warrior_t3", 18, "373be0fedf113e1b"), ("skeleton_warrior_t3", 19, "75fe5519dd514cf9"), ("skeleton_warrior_t3", 20, "b804ee5e8dc2512a"),
-        ("skeleton_warrior_t3", 21, "d77f46649acda6e5"), ("tree_t3", 1, "395873a1a209c88d"),
+        ("grave_rock", 1, "bde1f2c6b308e27b"), ("ruined_wall", 0, "e9a94a0b08ccc089"), ("ruined_wall", 1, "7442c60883b6a265"), ("statue_angel", 1, "ea07aa734dbf5e45"),
+        ("statue_mourner", 1, "f5cc3898baa24d56"), ("runestone_t3", 0, "6c4ef0d878cfcf46"), ("runestone_t3", 1, "5fbe0237ac888805"), ("runestone_t3", 2, "7e4991f45cc7a42a"),
+        ("runestone_t3", 4, "55c11bbff83bdb1d"), ("runestone_t3", 6, "d713fd769a801d9d"), ("runestone_t3", 7, "a6b0ea7947e5a3be"), ("skeleton_warrior_t3", 1, "dde686a6de4a8ef3"),
+        ("skeleton_warrior_t3", 2, "0504b611ed82a09c"), ("skeleton_warrior_t3", 4, "f97e5b5db24c00ad"), ("skeleton_warrior_t3", 5, "30c383325bd14b5c"), ("skeleton_warrior_t3", 6, "d87ca71e7205c8a3"),
+        ("skeleton_warrior_t3", 7, "39e68ef9aa19fc8c"), ("skeleton_warrior_t3", 8, "6b1c16c4b9779621"), ("skeleton_warrior_t3", 9, "b0b459504f6d362a"), ("skeleton_warrior_t3", 10, "b1df6661574dcd98"),
+        ("skeleton_warrior_t3", 12, "25f737f3ab37ae22"), ("skeleton_warrior_t3", 13, "2d85ef129bc30ab2"), ("skeleton_warrior_t3", 15, "0a12156eadb1ab7d"), ("skeleton_warrior_t3", 16, "7b991e3806831bad"),
+        ("skeleton_warrior_t3", 17, "f6c11352d6699432"), ("skeleton_warrior_t3", 18, "208d9a16d7b21718"), ("skeleton_warrior_t3", 19, "29402c6153f4c444"), ("skeleton_warrior_t3", 20, "b55b38f92b592804"),
+        ("skeleton_warrior_t3", 21, "2c093e1133862022"), ("tree_t3", 1, "1ae99b7497001b2b"),
     ];
 
     /// The figure's parts for each body and shaping given, meshed at each part's resolution.
@@ -9207,7 +9211,10 @@ mod tests {
     /// triangles shared; the figure's parts and the drawn trees without one hash as they did
     /// (each hash was taken from the mesher before the change, mesh by mesh: the lead's notes
     /// for the mend). The full set of figures is
-    /// `the_figures_with_one_sheet_a_cell_are_as_they_were`.
+    /// `the_figures_with_one_sheet_a_cell_are_as_they_were`. Every hash here was taken again
+    /// for the mend of turned faces (2026-12-05, DISTANCE_FIELDS.md 7.11), which moves vertices
+    /// and splits of meshes with one sheet a cell too; with it switched off ([`OLD_TURNS`] 3)
+    /// the test passes on the hashes before it.
     #[test]
     fn a_mesh_with_one_sheet_a_cell_is_as_it_was() {
         let mut thin = Vec::new();
@@ -9233,7 +9240,7 @@ mod tests {
         assert_eq!(one_sheet(&drawn_meshes()), (ONE_SHEET_DRAWN.into(), 72));
         // Hands whose meshes close slivers (the closing tried in the order it always was,
         // shortest edge first), as they were.
-        for (sex, res, before) in [(Sex::Female, 44, "6af6fcd32dc319e1"), (Sex::Male, 108, "84faf7f67535aaac"), (Sex::Male, 152, "f03d6d2b54bd4fc0")] {
+        for (sex, res, before) in [(Sex::Female, 44, "1afb00738dad5d1a"), (Sex::Male, 108, "30f07b776d50a2c1"), (Sex::Male, 152, "e56b0904d61f4412")] {
             let [short, tall] = specula_corpus::ansur::statures(sex).map(|mm| mm / 1000.0);
             let body = specula_corpus::Body::with_build(sex, 0.5 * (short + tall), 0.0).unwrap();
             let tree = crate::figure::tree(&body, &crate::figure::Shaping { arms: 35.0, legs: 7.0, smooth: 0.025 }, crate::figure::Part::parse("hand_l").unwrap());
@@ -9245,14 +9252,15 @@ mod tests {
 
     // (Taken from the mesher before each sheet had a vertex of its own: the hashes of the
     // meshes with one sheet a cell, in this order.)
-    const ONE_SHEET_FIGURES: &str = "74bcb25b940c52b3";
+    const ONE_SHEET_FIGURES: &str = "7a1cef0c2183c889";
     // (The drawn set's, taken again twice since: on the merge with the sculpt box's second
     // round, eight of its trees took another box than the first round gave; and with the
     // box asking the field before a side moves, eight trees (stretched, twisted or bent among
     // them) keep a side of `bounds`'s box that the reach had moved. Mesh by mesh, each time,
-    // only meshes whose box moved changed.)
-    const ONE_SHEET_DRAWN: &str = "f76c5dfd7b39f488";
-    const ONE_SHEET_FIGURES_ALL: &str = "a7df68f7523d352a";
+    // only meshes whose box moved changed.) All three taken again on 2026-12-05 for the mend
+    // of turned faces (see the test above).
+    const ONE_SHEET_DRAWN: &str = "c5e4ef78be90752d";
+    const ONE_SHEET_FIGURES_ALL: &str = "6ffc63025f40cc56";
 
     /// The same for the figure at both sexes' shortest, middle and tallest statures and three
     /// shapings (default, none, the limbs at their limits): 126 parts, 61 with one sheet a cell.
@@ -9270,8 +9278,11 @@ mod tests {
     /// one place (an eighth a vertex, a unit a triangle when some are) and testing a sliver's
     /// edge before closing it (a unit a triangle): the build's work with them is the work
     /// without them and [`SdfStats::sheets_work`] exactly, and that is at least its parts;
-    /// on a crescent (sheets and faces), a cone's tip (slivers), and the wider run's tree that
-    /// has vertices at one place. The work a limit refuses is the same work.
+    /// on a crescent (sheets and faces), a cone's tip, an ellipsoid's shell 3 mm thick
+    /// (slivers), and the wider run's tree that has vertices at one place. The work a limit
+    /// refuses is the same work. (The cone's tip at 24 closed a sliver until the mend of turned
+    /// faces, 2026-12-05, DISTANCE_FIELDS.md 7.11, and closes none since; the shell at 48 closes
+    /// ten, and was taken for the slivers then.)
     #[test]
     fn what_keeping_sheets_apart_costs_is_charged() {
         let ball = |x: f32| {
@@ -9281,9 +9292,11 @@ mod tests {
         };
         let crescent = group(Combine::Difference, vec![ball(0.0), ball(0.05)], 0.0);
         let tip = prim(Prim::Cylinder { radius: 0.3, radius_top: 0.0, half_height: 0.5, round: 0.0 });
+        let mut shell = prim(Prim::Ellipsoid { radii: [0.5, 0.45, 0.4] });
+        shell.m.shell = 0.003;
         let mut d = Draw(0x1234_5678_9abc_def1);
         let shared = (0..999).map(|_| drawn_tree(&mut d, 0)).last().unwrap();
-        for (tree, res) in [(&crescent, 48), (&tip, 24), (&shared, 11)] {
+        for (tree, res) in [(&crescent, 48), (&tip, 24), (&shell, 48), (&shared, 11)] {
             let (s, st) = mesh(tree, &opts(res)).unwrap();
             FREE_SHEETS.with(|f| f.set(true));
             let free = mesh(tree, &opts(res));
@@ -9294,7 +9307,7 @@ mod tests {
             assert!(st.sheets_work >= least, "{} < {least}: {st:?}", st.sheets_work);
             assert!(mesh(tree, &MeshOptions { max_work: st.work - 1, ..opts(res) }).is_err_and(|e| e.limit));
         }
-        let ((_, a), (_, b)) = (mesh(&crescent, &opts(48)).unwrap(), mesh(&tip, &opts(24)).unwrap());
+        let ((_, a), (_, b)) = (mesh(&crescent, &opts(48)).unwrap(), mesh(&shell, &opts(48)).unwrap());
         assert!(a.sheet_cells > 100 && a.faces_asked > 100 && b.closings_tested > 0, "{a:?} {b:?}");
     }
 
@@ -9395,9 +9408,12 @@ mod tests {
         out
     }
 
+    /// A mesh, its stats, and the tree and seed it was made from.
+    type MeshedTree = (Shape, SdfStats, SdfNode, u64);
+
     /// Every pinned sculpt (Sepulcra's, the fidelity set's and the five test bodies), by name,
     /// with every mesh its build makes and the tree and seed it was made from.
-    fn pinned_sculpts_with_trees() -> Vec<(String, Vec<(Shape, SdfStats, SdfNode, u64)>)> {
+    fn pinned_sculpts_with_trees() -> Vec<(String, Vec<MeshedTree>)> {
         let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
         let mut out = Vec::new();
         let keep = |text: &str, lib: &std::collections::BTreeMap<String, String>, style: &crate::Style| {
@@ -9494,6 +9510,22 @@ mod tests {
         assert!(t.holds(), "after: {t:?}");
     }
 
+    /// **An open finding, pinned as it stands (2026-12-05): the same box less a ball at 16
+    /// still has three turned faces**, each about 95 degrees from the field's slope, on the
+    /// sharp rim where the ball's cut meets the box. The mend did not change their number
+    /// (three with either part of it switched off, or both); what makes them is not yet found.
+    /// A ceiling on their count and their worst angle, so that more or worse are seen: when
+    /// they are mended this test is tightened, not deleted.
+    #[test]
+    fn a_box_less_a_ball_at_16_keeps_three_turned_faces_on_its_rim() {
+        let tree = group(Combine::Difference, vec![prim(Prim::Box { half: [0.4, 0.4, 0.4], round: 0.0 }), placed(prim(Prim::Sphere { radius: 0.3 }), [0.3, 0.3, 0.3])], 0.0);
+        let (s, t, _, _) = turned_at(&tree, 16, 0);
+        assert_eq!(s.tris.len(), 3072);
+        assert!(t.count <= 3, "{t:?}");
+        let worst = t.faces.iter().map(|f| f.degrees).fold(0.0f64, f64::max);
+        assert!(worst < 95.5, "{t:?}");
+    }
+
     /// Whether the field changes sign twice or more along its slope through the centroid of a
     /// face, within two cells either way: two sheets of the surface nearer than the grid can
     /// tell apart.
@@ -9558,7 +9590,6 @@ mod tests {
                 }
             }
             let row = TURNED_LEFT.iter().find(|r| r.0 == name).unwrap_or_else(|| panic!("{name} is not in TURNED_LEFT"));
-            println!("{name}: {count} turned (before the mend {}; ceiling {})", row.1, row.2);
             assert!(count <= row.2, "{name}: {count} turned faces, more than the {} left on 2026-12-05", row.2);
             seen.push(name);
         }
@@ -9597,6 +9628,8 @@ mod tests {
     #[test]
     #[ignore = "prints where each turned face came from: run by hand with --nocapture"]
     fn classify_turned() {
+        use std::fmt::Write as _;
+        let mut out = String::new();
         QUADS.with(|m| *m.borrow_mut() = Some(Vec::new()));
         OLD_TURNS.with(|x| x.set(std::env::var("SPECULA_OLD_TURNS").ok().and_then(|v| v.parse().ok()).unwrap_or(0)));
         let names: Vec<(String, usize)> = pinned_sculpts_with_trees().into_iter().map(|(n, m)| (n, m.len())).collect();
@@ -9669,7 +9702,8 @@ mod tests {
                     *line.entry(kind.clone()).or_insert(0usize) += 1;
                     *kinds.entry(kind.clone()).or_insert(0) += 1;
                     if ["biped", "forked", "quadruped", "pelvis_legs"].contains(&name.as_str()) {
-                        println!(
+                        let _ = writeln!(
+                            out,
                             "  {name} {k} tri {} {:.1} deg {kind} axis {} n {:?} cross {:?} poly {:?}",
                             f.triangle,
                             f.degrees,
@@ -9680,10 +9714,11 @@ mod tests {
                         );
                     }
                 }
-                println!("{name} {k}: {} of {} turned before the weld (cell {}): {line:?}", t.count, r.tris.len(), r.cell);
+                let _ = writeln!(out, "{name} {k}: {} of {} turned before the weld (cell {}): {line:?}", t.count, r.tris.len(), r.cell);
             }
         }
-        println!("all: {kinds:?}");
+        let _ = writeln!(out, "all: {kinds:?}");
+        println!("{out}");
     }
 
     /// **What keeps a mesh from being a closed surface**, from its positions and indices
@@ -9863,8 +9898,9 @@ mod tests {
     /// **A block is skipped, and a union pruned, only where nothing of the surface is lost**
     /// (DISTANCE_FIELDS 2.7). A flat ellipsoid whose blocks have their middles on its middle
     /// plane, where its field reads its greatest half axis deep and its surface is its least
-    /// away: by the factors alone (as before 2026-11-24) four blocks were filled solid (9,010
-    /// triangles for 8,290); now the mesh is that of the tree sampled whole. So are flat and
+    /// away: by the factors alone (as before 2026-11-24) four blocks were filled solid (9,012
+    /// triangles for 8,292; 9,010 for 8,290 before the mend of turned faces of 2026-12-05,
+    /// DISTANCE_FIELDS.md 7.11, and again with it switched off); now the mesh is that of the tree sampled whole. So are flat and
     /// long ellipsoids turned every way, joined and cut with balls, and a repetition whose
     /// copies sit off their cells' middles.
     #[test]
@@ -9885,7 +9921,7 @@ mod tests {
         OLD_FACTORS.with(|f| f.set(true));
         let (old, _) = mesh(&flat, &o).unwrap();
         OLD_FACTORS.with(|f| f.set(false));
-        assert_eq!((old.tris.len(), all.0.tris.len()), (9010, 8290), "the case no longer shows what the factors alone lost");
+        assert_eq!((old.tris.len(), all.0.tris.len()), (9012, 8292), "the case no longer shows what the factors alone lost");
         let mut r = Review(0x1234_5678_9abc_def1);
         let mut old_wrong = 0;
         for case in 0..36 {

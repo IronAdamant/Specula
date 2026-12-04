@@ -156,7 +156,7 @@ fn face(positions: &[V3], t: [u32; 3]) -> Option<([D3; 3], D3, D3)> {
 }
 
 fn triangles(indices: &[u32]) -> impl Iterator<Item = (u32, [u32; 3])> + '_ {
-    indices.chunks_exact(3).enumerate().map(|(i, t)| (i as u32, [t[0], t[1], t[2]]))
+    indices.as_chunks::<3>().0.iter().enumerate().map(|(i, t)| (i as u32, *t))
 }
 
 /// The diagonal of the box round the positions the triangles use (0 for none).

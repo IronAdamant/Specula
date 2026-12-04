@@ -1153,8 +1153,11 @@ every pinned sculpt and the five test bodies, every mesh of each build, the mesh
    and the other split taken when only it faces out
    (`the_shorter_diagonal_turned_a_face_the_other_split_does_not`: a box less a ball, at 8).
    The two together clear the biped's two at its armpits and the forked body's two beside a
-   prong (each a quad whose other split faces out, three of the four with a corner held to its
-   cell coordinate by coordinate).
+   prong. Each of the four is a quad whose other split faces out, and three of them have a
+   corner whose QEF answer lay outside its cell; but **the other split alone clears all four**,
+   and the vertex held along the line alone clears none (with it alone the biped has three).
+   The forked body's two also lie where two sheets come within two cells (cause 3). Measured
+   with `classify_turned` and `OLD_TURNS` 1, 2 and 3, 2026-12-05.
 3. **Two sheets nearer than the grid tells apart** (left): a tube, a gap or a sharp wedge
    thinner than about two cells. One vertex a cell stands for both sheets there, the grid holds
    one sample between them or none, and no place for the vertex follows both. Every turned face
@@ -1164,7 +1167,9 @@ every pinned sculpt and the five test bodies, every mesh of each build, the mesh
 After the mend: no turned face at the full detail of any of the five bodies, and 436 in all
 (`every_body_at_full_detail_has_no_turned_face`, with a ceiling for each sculpt in
 `TURNED_LEFT`). The third cause is mended only by sampling finer where the sheets are close,
-which the mesher does not yet do.
+which the mesher does not yet do. **Open:** a box less a ball at 16 keeps three turned faces of
+about 95 degrees on its sharp rim with or without either mend, from a cause not yet found
+(`a_box_less_a_ball_at_16_keeps_three_turned_faces_on_its_rim` holds their count and angle).
 
 **What 7.3 to 7.6 do not say.**
 
