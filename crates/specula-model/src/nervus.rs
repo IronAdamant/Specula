@@ -28,7 +28,7 @@ static VOLUME: Instrument = Instrument::new(
     "mesh.volume",
     Unit::M3,
     "a closed mesh's positions and triangles",
-    "the divergence theorem in f64 about one corner; the bound is the rounding of each triangle's determinant (9 u of the sum of its six products' sizes) and of the sum (n+1 u of the sum of the determinants' sizes), over 6, doubled",
+    "the divergence theorem in f64 about one corner; the bound is the rounding of each triangle's determinant (9 u of the sum of its six products' sizes) and of the sum (n+1 u of the sum of the determinants' sizes), over 6, widened by 2(n+16) u for computing it",
 );
 
 /// The area of a mesh's triangles ([`area`]).
@@ -132,9 +132,12 @@ pub fn volume(m: &MeshData) -> Measured {
     let v = v6 / 6.0;
     // Each determinant: its inputs' three differences (u each, relative to each factor) and its
     // own five roundings: 8 u of the sum of its products' sizes, 9 with room. The sum: (n − 1) u
-    // of the sum of the sizes of what is summed. Over 6, one rounding. Doubled for the rounding
-    // of computing all this, which is at most (n + 10) u of it.
-    let e = up(2.0 * ((9.0 * U * sum_perm + (n + 1.0) * U * sum_t) / 6.0 + U * v.abs()), 4);
+    // of the sum of the sizes of what is summed. Over 6, one rounding. Computing all this rounds
+    // too: every term is positive, so the sums of sizes are under the truth by at most (n + 6) u
+    // of themselves and the few operations after them by a u each; the bound is widened by
+    // 2(n + 16) u of itself and four steps for that. (It was doubled before: a bound twice its
+    // derivation, which no calibration case could tell from a bound half too small.)
+    let e = up(((9.0 * U * sum_perm + (n + 1.0) * U * sum_t) / 6.0 + U * v.abs()) * (1.0 + 2.0 * (n + 16.0) * U), 4);
     if v.abs() <= e {
         return not_measured(format!("the closed mesh encloses no volume within its bound (±{e:e} m3): its faces cancel, as a two-sided sheet's do or a solid's collapsed flat"));
     }
@@ -407,6 +410,44 @@ fn volume_cases() -> Vec<Case> {
         why: format!("a pyramid of base 3 h² (h = 1/8) and height the dent as built, {depth:e}: h² d"),
     });
     out.extend(jagged_cases(Measure::Volume));
+    out.extend(thin_tetrahedra());
+    out
+}
+
+/// Two thousand thin tetrahedra drawn by the generator: three corners in the cube from −1 to 1, the
+/// fourth over a point of their triangle by up to an eighth of a metre (rounded to f32). Only the
+/// face away from the first corner has a determinant, and its products round where they cancel:
+/// the volume's error is the largest share of its bound of any mesh tried (0.13 at worst,
+/// against 0.002 for the jagged spheres, whose many determinants' roundings partly cancel). Each
+/// truth is computed in integers ([`exact_truth`]); a tetrahedron with a corner off the grid of
+/// 2⁻³⁰ m, or too flat to be measured, is left out.
+fn thin_tetrahedra() -> Vec<Case> {
+    let mut r = Lcg(0x7465_7472_61);
+    let mut out = Vec::new();
+    for k in 0..2000 {
+        let mut p = [[0f32; 3]; 4];
+        for corner in p.iter_mut().take(3) {
+            *corner = [0, 1, 2].map(|_| (2.0 * r.unit() - 1.0) as f32);
+        }
+        let (al, be) = (r.unit(), r.unit());
+        let t = 0.125 * (2.0 * r.unit() - 1.0);
+        for c in 0..3 {
+            let base = f64::from(p[0][c]) + al * (f64::from(p[1][c]) - f64::from(p[0][c])) + be * (f64::from(p[2][c]) - f64::from(p[0][c]));
+            p[3][c] = (base + t * [0.3, -0.5, 0.8][c]) as f32;
+        }
+        let m = MeshData { positions: p.to_vec(), indices: vec![0, 1, 2, 0, 2, 3, 0, 3, 1, 1, 3, 2], ..MeshData::default() };
+        let (Some((truth, _)), Ok(reading)) = (exact_truth(&m), volume(&m)) else { continue };
+        let size = truth.hi.abs();
+        out.push(Case {
+            name: format!("thin tetrahedron {k}"),
+            reading: Ok(reading),
+            truth: truth.hi,
+            truth_low: truth.lo,
+            allowance: size * two_to(-90),
+            tight: 1.0e-9 * size.max(1.0),
+            why: "the truth from integers and double-double, apart from the instrument".into(),
+        });
+    }
     out
 }
 

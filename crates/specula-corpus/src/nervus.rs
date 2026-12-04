@@ -316,6 +316,52 @@ fn dimension_cases() -> Vec<Case> {
                 why: "the plane passes through the means; the mean, the stature and the weight are printed to six digits".into(),
             });
         }
+        // (3) The farthest truth the table allows: each coefficient anywhere within half a unit of
+        // its last printed digit, all on one side. The half unit is found here apart from
+        // `printed` (the exponent by comparison with powers of ten, not by formatting), and the
+        // bound must hold this truth with no allowance: a print term in the bound smaller than
+        // the print's own worst case fails here (the identities of (2) use about a third of the
+        // bound, so they cannot tell a print term halved from a right one).
+        let half_unit = |x: f64| -> f64 {
+            let a = x.abs();
+            if a < 1.0e-9 {
+                return 1.0e-9;
+            }
+            let ten = |k: i64| -> f64 { format!("1e{k}").parse().unwrap_or(f64::NAN) };
+            let mut e10 = 0i64;
+            while e10 < 30 && ten(e10 + 1) <= a {
+                e10 += 1;
+            }
+            while e10 > -30 && ten(e10) > a {
+                e10 -= 1;
+            }
+            (0.5 * ten(-(5 - e10).clamp(0, 12))).max(1.0e-9)
+        };
+        let farthest = [("typical".to_owned(), typical.clone())].into_iter().chain(bodies(sex).into_iter().filter(|(what, _)| what == "1.82 m build 2 with traits"));
+        for (what, body) in farthest {
+            let (s, w, z) = body.inputs();
+            for name in lengths() {
+                let Some(row) = ansur::row(sex, name) else { continue };
+                let reading = body.measure(name);
+                let Ok(value) = reading.as_ref().map(|r| r.value()) else { continue };
+                let mut p_mm = half_unit(row.c[0]) + half_unit(row.c[1]) * s.abs() + half_unit(row.c[2]) * w.abs();
+                for k in 0..TRAIT_COUNT {
+                    p_mm += half_unit(row.t[k]) * z[k].abs();
+                }
+                for side in [1.0, -1.0] {
+                    let truth = Dd::new(value).add(Dd::new(side * p_mm).div(Dd::new(1000.0)));
+                    out.push(Case {
+                        name: format!("{} {what}: {name}, every coefficient's print {} its value", sex.name(), if side > 0.0 { "over" } else { "under" }),
+                        reading: reading.clone(),
+                        truth: truth.hi,
+                        truth_low: truth.lo,
+                        allowance: 0.0,
+                        tight: 2.0e-5,
+                        why: "the farthest value the printed table allows: each coefficient off by half a unit of its last digit, all one way".into(),
+                    });
+                }
+            }
+        }
         for (what, body) in bodies(sex) {
             out.push(Case {
                 name: format!("{} {what}: five parts give the stature", sex.name()),
