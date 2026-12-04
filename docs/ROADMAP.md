@@ -1391,6 +1391,32 @@ at once.
   - [ ] *The whole*: one tool answers N1 to N5 under a ceiling, worst fault first; an independent
     checker given its answer finds the seeded faults of the blind test of 2026-11-28 without a picture,
     and with the picture finds the dent too.
+- [ ] ➕ **Generators within generators: a body from numbers, no sculpting** (owner, 2026-12-04: "the
+  points, connected by lines, generating a shape around those lines, connected together are the
+  bodies ... you don't need these shapes to clash but merge together ... Those lines would, at same
+  time, act as an animation skeleton"; good enough to look real, restyled to anime by numbers, and
+  serving 2D and 2.5D; "This stays within Part 4 and shape libraries", the model library coupled with
+  the generators). [design/FABRICA.md](design/FABRICA.md), "Decided: generators within generators".
+  No new crate: the generators are `specula-exemplaria`'s plans written as data; their output is an
+  ordinary recipe that `specula-model` builds; the shape library is their vocabulary; the nerve checks
+  each against its own numbers. **After the person's second slice, before part 5.** About 10,000 to
+  15,000 lines for the format and its fit, apart from faces, skin, hair and clothing.
+  - [ ] *The format, designed from the plans in hand* (`tree`, `wheeled`, `box_creature`, the machines',
+    the person's): parts, joins, repeats, mirrors, tapers and sections along a bone, every number
+    bounded, validated and compiled as Lex is; the three Rust plans rewritten in it and building the
+    same meshes.
+  - [ ] *Sections along a bone*: width, front and back depth, squareness, offset and a muscle's swell at
+    every station, as bounded formulas; the person's second slice's words, generalised.
+  - [ ] *The fit, "until they all match"*: each section's numbers adjusted inside the engine until the
+    mesh's own girths, breadths, depths and outlines meet the body's targets, with what is left over
+    reported as a short table.
+  - [ ] *Details at anchors*: a nail, an ear, a knuckle as small bounded generators placed at the
+    anchors the body keeps (with the forms as sculpt nodes, FORMAE.md 5b).
+  - [ ] *Joints that keep their volume*: corrective shapes taken from the field at key poses.
+  - [ ] *A style is numbers*: the same person as realistic and as anime by a change of numbers only,
+    and drawn flat for 2D and layered for 2.5D from the same source.
+  - [ ] *Held by the nerve*: every generated body's outline against its generator's own numbers (N2), its
+    seeded faults among the calibration cases.
 - [ ] ➕ **A library of shapes, by name, in 2D, 2.5D and 3D** (owner, 2026-11-19: "it may be worth building
   a library of shapes in 2D and 3D in this phase and save them as skeleton library alongside the human
   figures. All in Rust. Must be scalable"; and 2026-11-20, on what it is for: "so you can easily get them

@@ -67,3 +67,74 @@ machine. Open before any design: which things it covers (rigid and branching thi
 creature's base through the `body`); how a join stays closed when it is declared and not coded; how
 the reach's check of bounds generalises to every derived number; where motion comes from. It is
 raised again when the third plan written by hand lands.
+
+## Decided: generators within generators (2026-12-04)
+
+The owner, 2026-12-04: "Generator within generator. Ones that, with mathematical formula, cheaply
+generates a models at each specific point of their body. In the first, you get the points,
+connected by lines, generating a shape around those lines, connected together are the bodies. By
+then, once connected, you don't need these shapes to clash but merge together. In and out. Those
+lines would, at same time, act as an animation skeleton." Good enough to look real (the owner named
+Skyrim, Fallout and Kingdom Come: Deliverance as the bar), by numbers and not by sculpting; the
+same source restyled to anime; and the same shape serving 2D and 2.5D. And on where it lives: "This
+stays within Part 4 and shape libraries", with the model library "merged or coupled with generator
+library". So the plan as data above is no longer only noted: it is part 4's, after the person's
+second slice, and before part 5, whose people, animals, creatures and machines are all plans.
+
+### Three levels
+
+| Level | What it generates | From | Exists |
+|---|---|---|---|
+| 1. The kind | the skeleton (points joined by lines; the lines are the rig) and the plan of what sits on each bone | a few numbers: sex, stature, weight, age, build, style; a kind's numbers for creatures | the corpus's frame for people; plans in Rust for three kinds |
+| 2. Along each bone | the cross-section at every station: width, front and back depth, squareness, its offset from the bone, a muscle's swell where the muscle lies; a formula of the station's place, bounded | the kind's numbers; research R9 and R10 (sections, muscle thickness, skinfolds) | **not built**: the person's second slice builds its words (QUEUE item 48 (b)) |
+| 3. At named places | details: a nail, an ear, a knuckle, a face; each a small bounded generator of its own, set at an anchor the body keeps | the shape library's forms as sculpt nodes (FORMAE.md, 5b); the atlas of small parts (QUEUE item 29) | anchors exist; the rest is not built |
+
+The parts merge and never clash: every level feeds the one distance field of the `body`
+(`caro`, DISTANCE_FIELDS.md section 7), which joins any number of parts smoothly; one mesh comes
+out, once, at build time. In the game it is an ordinary skinned mesh, cheap on the low-end
+reference machine.
+
+**"Until they all match"** (the owner, 2026-11-29): a fit inside the engine adjusts each
+section's numbers until the mesh's own measures (girths, breadths, depths, outlines) meet the
+body's targets, and reports what is left over. The agent gives a few dozen numbers and reads a
+short table; the engine handles the thousands of points.
+
+### Where it lives
+
+No new crate. The generators are `specula-exemplaria`'s plans, written as data (validated, compiled
+and the same on every machine, as Lex is); kinds stay its numbers and specimens its seeded draws. A
+generator's output is an ordinary recipe, built by `specula-model`, which stays the builder for
+every recipe of every project; so the catalogue, levels of detail, colliders, the 2D baker and the
+nerve take a generated body with no change. The shape library (`specula-formae`) is the vocabulary
+the generators place. The three plans written in Rust (`tree`, `wheeled`, `box_creature`), with the
+machines' and the person's, are the evidence for what the format must say.
+
+### The look
+
+- **Real enough, in this order of difficulty:** the body's outline and proportion (numbers, the
+  corpus); joints that keep their volume as they bend (the field evaluated at key poses gives the
+  corrective shapes those games make by hand); then the hard part, a face, as a generator with its
+  own small skeleton (FIGURE.md); skin's fine relief (pores, wrinkles) as noise and curvature by
+  formula, never a drawn image (the owner's "maths, not pictures"); hair and clothing as generators
+  of their own (clothing is another layer of field over the body).
+- **Anime is the same generator with other numbers:** the head's share of the body, the eyes' size,
+  how soft the merges are, how simple the sections are, flat shading with outlines. A character is
+  a change, not a rebuild.
+- **2D and 2.5D from the same shape:** the shape library already draws a solid flat in a named view
+  with its hidden faces removed, and the 2D baker is merged; one generated character gives a model,
+  a layered sprite and an outline from the same numbers and skeleton.
+
+### What the nerve does with it
+
+A generator knows the width it meant at every station, so the nerve's outline (NERVUS.md, N2)
+compares what was built with the generator's own numbers: an exact reference, and the difference
+is a number to trust. Every generated thing comes with its own answer key, and its seeded faults
+are the nerve's calibration cases.
+
+### Open before the format is designed
+
+Which joins a declared plan can promise to close; how the reach's bounds carry to every derived
+number; where motion comes from for a plan with no hand-written gait; how a section's formula is
+written so it stays bounded (a table of stations with smooth curves between, or a few named
+curves); what the person's second slice teaches about the words. Designed after that slice, from
+the plans in hand.

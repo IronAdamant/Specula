@@ -44,8 +44,15 @@ rounds.
     so easily enough, that you can measure and actually trust the numbers, not just have to test
     them". The plan is [docs/design/NERVUS.md](docs/design/NERVUS.md), an item of part 4 in the
     roadmap, done before part 5.
-  - **The order when work resumes, proposed with the nerve in it (the owner's order of 2026-11-29
-    kept, the nerve's slices beside it):** (0) the review's four majors, one small hardening lane;
+  - **Generators within generators, decided the same day** ("This stays within Part 4 and shape
+    libraries"): points joined by lines that are also the rig, a shape generated along each line,
+    all merged in the body's one field, a fit "until they all match", details at anchors; realistic
+    or anime by numbers; 2D and 2.5D from the same source. No new crate: `specula-exemplaria`'s
+    plans become data, `specula-model` builds what they emit. [docs/design/FABRICA.md](docs/design/FABRICA.md),
+    "Decided: generators within generators"; a part 4 item in the roadmap. **It comes in the order
+    as (3b), after the person's second slice**, whose section words it generalises.
+  - **The order when work resumes, approved by the owner on 2026-12-04 (their order of 2026-11-29
+    kept, the nerve's slices beside it, the generators at 3b):** (0) the review's four majors, one small hardening lane;
     (1) the mesher's turned triangles, with the nerve's turned-face measure as its test, and beside
     it the nerve's number record and its calibration in the gate; (2) the nerve's outline and
     skeleton as numbers (N2 with N1), then the outline pass's review judged with it, then its merge
