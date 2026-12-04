@@ -27,8 +27,15 @@ use std::time::{Duration, Instant};
 
 /// Largest accepted request body.
 pub(crate) const MAX_BODY: usize = 16 * 1024 * 1024;
-/// A connection with no request bytes for this long is closed (keeps threads from hanging).
-const READ_TIMEOUT: Duration = Duration::from_secs(60);
+/// A request's head (and the wait for its first byte) must be whole this long after the
+/// server began to wait for it, however its bytes come: a peer that sends a byte now and then
+/// cannot hold a connection past it (a deadline, not an idle limit that every byte restarts).
+const HEAD_DEADLINE: Duration = Duration::from_secs(60);
+/// A request's body must be whole this long after its head was. The largest body
+/// ([`MAX_BODY`], 16 MiB) arrives in it at 140 KB/s; the server is reached over loopback, where
+/// it arrives in well under a second. Answers are not read under a deadline: an event stream
+/// is an answer, so no stream is cut by it.
+const BODY_DEADLINE: Duration = Duration::from_secs(120);
 /// Granularity at which blocked reads re-check the shutdown flag.
 const POLL_STEP: Duration = Duration::from_millis(100);
 /// A client that stops reading its response for this long is dropped.
@@ -59,11 +66,21 @@ pub(crate) struct Shared {
     moved: Condvar,
     /// Socket handles of live connections, so shutdown can unblock their reads.
     conns: Mutex<HashMap<u64, TcpStream>>,
+    /// How long a request's head and its body may take ([`HEAD_DEADLINE`], [`BODY_DEADLINE`];
+    /// tests set them short).
+    deadlines: (Duration, Duration),
 }
 
 impl Shared {
     pub fn new(state: State) -> Shared {
-        Shared { state, stopping: AtomicBool::new(false), running: Mutex::new((0, 0)), moved: Condvar::new(), conns: Mutex::new(HashMap::new()) }
+        Shared {
+            state,
+            stopping: AtomicBool::new(false),
+            running: Mutex::new((0, 0)),
+            moved: Condvar::new(),
+            conns: Mutex::new(HashMap::new()),
+            deadlines: (HEAD_DEADLINE, BODY_DEADLINE),
+        }
     }
 
     fn running(&self) -> std::sync::MutexGuard<'_, (usize, usize)> {
@@ -262,26 +279,51 @@ impl Drop for ConnGuard<'_> {
     }
 }
 
+/// Which part of a request a deadline ran out on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Part {
+    Head,
+    Body,
+}
+
 /// The connection's read side. Reads poll in short steps so a blocked read notices shutdown
 /// (on Windows, `shutdown()` from another thread does not wake a blocked `recv`) and so a
-/// silent peer is dropped after [`READ_TIMEOUT`].
+/// request that is not whole by its deadline is dropped, however its bytes trickle in.
 struct ConnReader<'a> {
     stream: TcpStream,
     shared: &'a Shared,
+    /// The part being read, and by when it must be whole.
+    deadline: (Part, Instant),
+    /// Set when a read found the deadline passed.
+    expired: Option<Part>,
+    /// Bytes read since the part began (beyond what the buffer already held).
+    received: usize,
+}
+
+impl ConnReader<'_> {
+    fn expect(&mut self, part: Part, within: Duration) {
+        self.deadline = (part, Instant::now() + within);
+        self.received = 0;
+    }
 }
 
 impl Read for ConnReader<'_> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let start = Instant::now();
         loop {
             if self.shared.stopping.load(Ordering::SeqCst) {
                 return Err(io::Error::new(io::ErrorKind::ConnectionAborted, "server shutting down"));
             }
+            // Before every read, not only after a silent one: bytes that keep coming do not
+            // move the deadline.
+            if Instant::now() >= self.deadline.1 {
+                self.expired = Some(self.deadline.0);
+                return Err(io::Error::new(io::ErrorKind::TimedOut, "request deadline passed"));
+            }
             match self.stream.read(buf) {
-                Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut | io::ErrorKind::Interrupted) => {
-                    if start.elapsed() >= READ_TIMEOUT {
-                        return Err(io::Error::new(io::ErrorKind::TimedOut, "connection idle"));
-                    }
+                Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut | io::ErrorKind::Interrupted) => {}
+                Ok(n) => {
+                    self.received += n;
+                    return Ok(n);
                 }
                 other => return other,
             }
@@ -289,17 +331,38 @@ impl Read for ConnReader<'_> {
     }
 }
 
+/// What a peer whose request was not whole by its deadline is told (when it had sent part of
+/// one), before the connection closes.
+fn deadline_error(part: Part, within: Duration) -> http::HttpError {
+    let what = match part {
+        Part::Head => "head",
+        Part::Body => "body",
+    };
+    http::HttpError::new(408, format!("request deadline: the request's {what} was not whole within {} ms", within.as_millis()))
+}
+
 fn serve_connection(shared: &Shared, stream: TcpStream) {
     let _ = stream.set_read_timeout(Some(POLL_STEP));
     let _ = stream.set_write_timeout(Some(WRITE_TIMEOUT));
     let _ = stream.set_nodelay(true);
-    let mut reader = BufReader::new(ConnReader { stream, shared });
+    let (head_within, body_within) = shared.deadlines;
+    let deadline = (Part::Head, Instant::now() + head_within);
+    let mut reader = BufReader::new(ConnReader { stream, shared, deadline, expired: None, received: 0 });
     while !shared.stopping.load(Ordering::SeqCst) {
+        reader.get_mut().expect(Part::Head, head_within);
         let head = match http::read_head(&mut reader) {
             Ok(Some(head)) => head,
-            Ok(None) | Err(ReadError::Closed) => return,
+            // A peer that sent nothing of a next request is closed on without a word.
+            Ok(None) => return,
+            Err(ReadError::Closed) => {
+                if reader.get_ref().expired.is_some() && reader.get_ref().received > 0 {
+                    return send_http_error(&reader.get_ref().stream, deadline_error(Part::Head, head_within));
+                }
+                return;
+            }
             Err(ReadError::Http(e)) => return send_http_error(&reader.get_ref().stream, e),
         };
+        reader.get_mut().expect(Part::Body, body_within);
         let framing = match http::framing(&head, MAX_BODY) {
             Ok(f) => f,
             Err(e) => return send_http_error(&reader.get_ref().stream, e),
@@ -313,6 +376,9 @@ fn serve_connection(shared: &Shared, stream: TcpStream) {
         }
         let body = match http::read_body(&mut reader, framing, MAX_BODY) {
             Ok(body) => body,
+            Err(ReadError::Closed) if reader.get_ref().expired == Some(Part::Body) => {
+                return send_http_error(&reader.get_ref().stream, deadline_error(Part::Body, body_within));
+            }
             Err(ReadError::Closed) => return,
             Err(ReadError::Http(e)) => return send_http_error(&reader.get_ref().stream, e),
         };
@@ -429,5 +495,53 @@ mod tests {
         let late = stopping_response();
         assert_eq!(late.status, 503);
         assert!(String::from_utf8_lossy(&late.body).contains("not begun"), "{}", String::from_utf8_lossy(&late.body));
+    }
+
+    /// A request whose bytes trickle in (one every 20 ms, never whole) is closed by the
+    /// deadline of the part it is in, head or body, with a 408 that names the part: the bytes
+    /// do not move the deadline. (Before, every byte started the idle wait again, so a peer
+    /// sending a byte a minute held its connection for ever, and 256 of them every
+    /// connection.) The deadlines are set short here; what is asserted is the answer and its
+    /// reason, never how long it took: the request can never be whole, so only the deadline
+    /// can end it.
+    #[test]
+    fn a_trickled_request_is_closed_by_its_deadline() {
+        let cases: [(&str, &[u8]); 2] = [
+            ("head", b"POST /mcp HTTP/1.1\r\nHost: localhost\r\nX-Slow: "),
+            ("body", b"POST /mcp HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 1000000\r\n\r\n"),
+        ];
+        for (part, first) in cases {
+            let config = ServerConfig { bind: "127.0.0.1:0".into(), server_name: "t".into(), server_version: "0".into(), instructions: None };
+            let mut s = Shared::new(State::new(config, Arc::new(NoTools)));
+            s.deadlines = (Duration::from_millis(300), Duration::from_millis(300));
+            let s = Arc::new(s);
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+            let (conn, _) = listener.accept().unwrap();
+            let server = thread::spawn({
+                let s = Arc::clone(&s);
+                move || serve_connection(&s, conn)
+            });
+            client.write_all(first).unwrap();
+            // The trickle: one byte every 20 ms until the server closes (at most 60 s of it).
+            let mut writer = client.try_clone().unwrap();
+            let trickle = thread::spawn(move || {
+                for _ in 0..3000 {
+                    if writer.write_all(b"a").is_err() {
+                        return;
+                    }
+                    thread::sleep(Duration::from_millis(20));
+                }
+            });
+            client.set_read_timeout(Some(Duration::from_secs(90))).unwrap();
+            let mut answer = Vec::new();
+            let _ = client.read_to_end(&mut answer);
+            let answer = String::from_utf8_lossy(&answer);
+            assert!(answer.starts_with("HTTP/1.1 408"), "{part}: closed without the deadline's answer: {answer:?}");
+            assert!(answer.contains(&format!("request deadline: the request's {part} was not whole")), "{part}: {answer}");
+            server.join().unwrap();
+            drop(client);
+            trickle.join().unwrap();
+        }
     }
 }
