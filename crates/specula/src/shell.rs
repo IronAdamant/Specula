@@ -1546,9 +1546,12 @@ impl Game for Shell {
         // What the game kept for the player at this moment (the game file's `keep`; a name
         // with nothing kept yet is not in it). A player's load does not take it: the player's
         // file is newer. A run by a script does (`put_back`), so that a search's ways do not see
-        // what another way kept.
+        // what another way kept. A value larger than one the game may keep is left out: the
+        // game never kept it (a player's file changed by hand; `tell_kept` says so), and a save
+        // the engine writes must load, where `parse_state` refuses such a value.
         if !self.game.keep.is_empty() {
-            j.set("kept", Json::Obj(self.game.keep.iter().filter_map(|(name, _)| self.kept.kept(name).map(|v| (name.clone(), v.clone()))).collect()));
+            let fits = |v: &&Json| v.to_string().len() <= MAX_KEPT_BYTES;
+            j.set("kept", Json::Obj(self.game.keep.iter().filter_map(|(name, _)| self.kept.kept(name).filter(fits).map(|v| (name.clone(), v.clone()))).collect()));
         }
         Some(Ok(j.to_string().into_bytes()))
     }
@@ -1684,7 +1687,7 @@ impl Shell {
             // (A value larger than one the game may keep was not written by it: a file changed
             // by hand. It is not told.)
             if value.to_string().len() > MAX_KEPT_BYTES {
-                note(&mut self.problems, format!("\"keep\": '{name}' in the settings file is larger than a kept value ({MAX_KEPT_BYTES} bytes): not told to the rules"));
+                note(&mut self.problems, format!("\"keep\": '{name}' in the settings file is larger than a kept value ({MAX_KEPT_BYTES} bytes): not told to the rules, and left out of saves"));
                 continue;
             }
             let told = Value::map().with("name", name.as_str()).with("value", Value::from_json(value));
@@ -1771,7 +1774,8 @@ impl Shell {
             // game loaded has not taken (`specula find` loads one save after another, and a way
             // that saw the best score another way had kept could win where the script alone,
             // from the start, does not). It is not written to a player's file for that: the
-            // next value the rules keep is. A player's load keeps the player's file, which is
+            // next value the rules keep is (and in a search nothing is ever written:
+            // `UserSettings::searched`). A player's load keeps the player's file, which is
             // newer than any save.
             if let (true, Some(kept)) = (self.script_player, &saved.kept) {
                 for (name, _) in &self.game.keep {
@@ -1858,6 +1862,25 @@ mod tests {
         let big = format!(r#"{{"format": "specula.shell.save.v1", "phase": "running", "kept": {{"best": "{}"}}}}"#, "x".repeat(MAX_KEPT_BYTES));
         assert!(shell.parse_state(big.as_bytes()).is_err(), "a kept value larger than one the game may keep is refused");
         assert!(shell.parse_state(br#"{"format": "specula.shell.save.v1", "phase": "running", "kept": 3}"#).is_err());
+    }
+
+    /// A save the engine writes always loads: a kept value larger than the game may keep (a
+    /// player's file changed by hand) is left out of the save, with the problem said, where
+    /// before it was written and every save of the session was refused at load (review 1 of
+    /// the hardening lane, 2026-12-05).
+    #[test]
+    fn a_save_with_an_oversized_kept_value_in_the_players_file_still_loads() {
+        let game = GAME.replace("\"outcome\"", "\"keep\": { \"best\": \"gate.best\", \"run\": \"gate.saved\" }, \"outcome\"");
+        let mut shell = Shell::build("gate", ShellFiles::builtin(&game)).expect("a shell");
+        let file = format!("{{\"format\": \"specula.settings.v1\", \"values\": {{\"kept.best\": \"{}\", \"kept.run\": 7}}}}", "x".repeat(MAX_KEPT_BYTES));
+        shell.use_settings(Some(&file), &SettingsStore { kind: "per_user", agents_save: false, problem: None });
+        assert!(shell.kept.kept("best").is_some(), "the player's file is read as it is");
+        shell.tell_kept();
+        let save = shell.save_state().unwrap().unwrap();
+        let parsed = shell.parse_state(&save).expect("a save the engine wrote loads");
+        let saved = parsed.downcast::<Saved>().unwrap();
+        assert_eq!(saved.kept, Some(vec![("run".to_owned(), Json::from(7u64))]), "the value that fits is kept, the other left out");
+        assert!(shell.problems.iter().any(|p| p.contains("'best'") && p.contains("left out of saves")), "{:?}", shell.problems);
     }
 
     /// What the game keeps for the player is told to the rules before a run begins, once a
