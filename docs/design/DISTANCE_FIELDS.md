@@ -1133,6 +1133,39 @@ body, 2026-11-28). Held by `a_bodys_normals_are_its_fields_slope` and
 done (finding the parts near each vertex, then its six samples over them,
 `a_bodys_normals_are_charged_before_they_are_taken`).
 
+**7.11. The mesher's turned faces** (2026-12-05). A face is *turned* when its normal and the
+field's slope at its centroid point into opposite half-spaces (`specula_model::inversa`, which
+lists each with its place, area and angle; `sdf::turned_faces` asks it of a sculpt's mesh). Over
+every pinned sculpt and the five test bodies, every mesh of each build, the mesher made 542 of
+141,780 triangles turned, from three causes:
+
+1. **A vertex held to its cell coordinate by coordinate.** Where the planes of a cell's
+   crossings meet outside the cell (at a crease), the QEF's minimiser is outside it; holding
+   each coordinate to the cell apart put the vertex on the cell's side, off the line along which
+   the QEF falls, and the quads round it folded into the solid. Mended: the vertex is the
+   furthest point of the line from its crossings' mass point to the minimiser still in the cell
+   (`a_vertex_held_in_its_cell_coordinate_by_coordinate_turned_a_face`: two balls joined
+   sharply, at 8).
+2. **The shorter diagonal.** A quad folded across its shorter diagonal, split along it, has one
+   triangle facing into the solid where the other split faces out. Mended: where a triangle of
+   the shorter split is more than 60 degrees from the slope at the quad's crossing, the field is
+   asked (it must rise along each triangle's normal at its centroid; eight evaluations, charged)
+   and the other split taken when only it faces out
+   (`the_shorter_diagonal_turned_a_face_the_other_split_does_not`: a box less a ball, at 8).
+   The two together clear the biped's two at its armpits and the forked body's two beside a
+   prong (each a quad whose other split faces out, three of the four with a corner held to its
+   cell coordinate by coordinate).
+3. **Two sheets nearer than the grid tells apart** (left): a tube, a gap or a sharp wedge
+   thinner than about two cells. One vertex a cell stands for both sheets there, the grid holds
+   one sample between them or none, and no place for the vertex follows both. Every turned face
+   left on a body is of this kind, on its coarse level; most left on the props are too (the
+   fidelity skeleton's ribs, fingers and spine at their recipes' resolutions, the tree's twigs).
+
+After the mend: no turned face at the full detail of any of the five bodies, and 436 in all
+(`every_body_at_full_detail_has_no_turned_face`, with a ceiling for each sculpt in
+`TURNED_LEFT`). The third cause is mended only by sampling finer where the sheets are close,
+which the mesher does not yet do.
+
 **What 7.3 to 7.6 do not say.**
 
 - The field is no distance: it reads short by `L ρ` near a flat bone and by `R − m` far out,
