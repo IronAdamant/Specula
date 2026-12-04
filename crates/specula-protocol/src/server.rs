@@ -518,11 +518,15 @@ mod tests {
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
             let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
             let (conn, _) = listener.accept().unwrap();
+            // The first bytes are in the socket before the server starts its wait, so however
+            // late this thread runs the server has something of the request (a head that never
+            // began is closed on without a word, which is not what is tested). In the body
+            // case the 408 does not depend on any body byte arriving.
+            client.write_all(first).unwrap();
             let server = thread::spawn({
                 let s = Arc::clone(&s);
                 move || serve_connection(&s, conn)
             });
-            client.write_all(first).unwrap();
             // The trickle: one byte every 20 ms until the server has answered (at most 60 s of
             // it). It says whether it ran out first: then the answer came only once the bytes
             // stopped, which is the idle rule, not the deadline.
