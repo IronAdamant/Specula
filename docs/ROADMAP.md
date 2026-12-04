@@ -1031,7 +1031,7 @@ at once.
 | 1 | **Verifying faster**: Rust pinned; CI keeps its build and skips the full run for documents; the gate and the audit's runner in Rust, sized to what changed | 4,000 lines | |
 | 2 | **The tooling in Rust, the rest**: 81 checks and measurements, three test-data generators; no `.py`, `.sh` or `.ps1` stays tracked. Beside the other parts, each check when it is next touched, all of it before the Mac's live checks | 36,000 | 1 |
 | 3 | **The engine pays from the first hour**: a project gets its SDK from the engine; a module builds at any depth; a module-built game reaches screens, strings and saved settings; many ticks in a call and a tick other than 30 Hz; the memory helpers; conditions and scoring; then the comparison run again. **Built 2026-11-16; the comparison did not move** (the item "The first hour, measured again") | 12,000 | 1 |
-| 4 | **Form within an agent's reach** (started 2026-11-17 by the owner's word, with the research delivered: [research/library/](research/library/README.md); slice 1, the body's tables, frame and checks, is built: [design/CORPUS.md](design/CORPUS.md)): the five items, with the engine's own human figure taken to realistic (not photoreal) from proportion tables that are written first, in 2D and 3D; and the report of what light a machine can run | 15,000 | |
+| 4 | **Form within an agent's reach** (started 2026-11-17 by the owner's word, with the research delivered: [research/library/](research/library/README.md); slice 1, the body's tables, frame and checks, is built: [design/CORPUS.md](design/CORPUS.md)): the five items, with the engine's own human figure taken to realistic (not photoreal) from proportion tables that are written first, in 2D and 3D; the report of what light a machine can run; and (added 2026-12-04) the engine as the agent's optic nerve, so that a form is measured by numbers an agent can trust: [design/NERVUS.md](design/NERVUS.md) | 15,000, and 8,000 to 12,000 for the nerve | |
 | 5 | **The libraries, for any game** (added 2026-11-16, and widened the same day): people with faces, expressions and hair, and what is derived from them; animals; fantasy creatures; the undead; machines; trees, grass and plants; terrain; water. Each a generator with a seed, so nothing is a copy; rigged and animated where it moves; by code; shown in 2D and 3D; apart from Sepulcra. The research comes first | 40,000 to 60,000, and data | 4 |
 | 6 | **Game systems, the rest**: the storyline tree with captions, babble voices and the slot for voice packs; reputation; the RPG set-up; music sets | 12,000 | 3 |
 | 7 | **Sepulcra's maps 2 and 3** | 4,000, and data | 4, 5, 6 (they use all three) |
@@ -1362,6 +1362,35 @@ at once.
   the scope talk moves a rung. **The report is built** (2026-11-19, `perf_light`:
   [design/LIGHT.md](design/LIGHT.md)): a view is drawn with each light feature left out in turn, and what
   each costs on this adapter is answered against a budget, with what the engine's light has and has not.
+- [ ] ➕ **The engine as the agent's optic nerve: numbers an agent can trust** (owner, 2026-12-04, after
+  asking how Claude sees: "a digital version of a wire, similar to the veins and organic version of
+  cables between human eyeballs and to the brain, with low order processing, but greater visual"; and
+  "I need to make this so easily enough, that you can measure and actually trust the numbers, not just
+  have to test them"). A model takes one flat picture at a time, at one sharpness, with no ruler and no
+  motion; the engine knows its scene exactly and can send facts instead of pixels.
+  [design/NERVUS.md](design/NERVUS.md) has the plan. **Part of part 4, done before part 5 begins** (part
+  5's libraries all move, and are judged by it). In order, each a small slice reviewed by a model that
+  did not write it:
+  - [ ] *The number record*: every number the engine gives about a form has its unit, what it was read
+    from and its bound (`exact`, `within ±e`, `estimate`); no measure returns a bare float; one that
+    cannot state a bound says `not measured` and why. The form checks and the corpus's proportions move
+    onto it.
+  - [ ] *Calibration in the gate*: every measure is run on shapes whose answer is known in closed form
+    (the shape library's), on corpus bodies, and on seeded faults of known size and place; its stated
+    bound must hold on every case and every seeded fault must be found, or the gate fails. A new measure
+    comes with its calibration cases or not at all.
+  - [ ] *N3, the surface's missing pieces*: turned faces (with the mesher's mend, first in the order of
+    2026-11-29), left and right compared, the near-plane cut in a frame's record.
+  - [ ] *N2 with N1, the outline and the skeleton as numbers*: widths and depths at fixed stations in
+    named views against the corpus's band, bone lengths and the pose's balance, in one answer. The
+    outline pass's review and the person's second slice are judged by it.
+  - [ ] *N5, attention*: the places found wrong, worst first, each with the engine's own crop at full
+    resolution in the form view that shows it, its numbers beside it.
+  - [ ] *N4, change and motion*: what moved between two builds or frames, and over ticks the joints'
+    tracks, a planted foot that slides, contacts, the centre of mass over the feet.
+  - [ ] *The whole*: one tool answers N1 to N5 under a ceiling, worst fault first; an independent
+    checker given its answer finds the seeded faults of the blind test of 2026-11-28 without a picture,
+    and with the picture finds the dent too.
 - [ ] ➕ **A library of shapes, by name, in 2D, 2.5D and 3D** (owner, 2026-11-19: "it may be worth building
   a library of shapes in 2D and 3D in this phase and save them as skeleton library alongside the human
   figures. All in Rust. Must be scalable"; and 2026-11-20, on what it is for: "so you can easily get them

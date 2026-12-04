@@ -122,6 +122,7 @@ Read [HANDOFF.md](HANDOFF.md) first.
 | `specula-gltf` | glTF 2.0 / GLB import and export |
 | `specula-sdk` | the one crate game-logic modules depend on: deterministic `Cx` API, versioned C ABI |
 | `specula-logic` | module host internals: library loading, the build service, diagnostics as data |
+| `specula-elementa` | the elements as deterministic simulation: fire that spreads, cold that freezes, wet that resists, wind that leans the fire ([docs/design/EFFECTUS.md](docs/design/EFFECTUS.md)) |
 | `specula-lingua` | localisation as data: string tables, locale chains, CLDR plural rules, number formats, a pseudo-locale, checks |
 | `specula-tempus` | timelines, sequencer tracks and camera rails as data |
 | `games/sepulcra`, `games/sepulcra-app` | the first game: headless rules, and the app hosted by the engine |

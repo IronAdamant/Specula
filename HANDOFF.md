@@ -2,7 +2,7 @@
 
 Notes from Claude (Fable 5.2 since 2026-11-12) to whoever picks up Specula next, most likely a new
 Claude conversation with no memory of the earlier ones. This page is **current state and what's
-next** only. Last updated **2026-11-29**.
+next** only. Last updated **2026-12-04**.
 
 **The full record is [HANDOFF_HISTORY.md](HANDOFF_HISTORY.md)**: this page as it stood on
 2026-11-21 before it was cut down (the owner's words by date, every review round of M6 part 4,
@@ -11,9 +11,45 @@ need. Older history is in [CHANGELOG.md](CHANGELOG.md). The page was cut because
 full at the start of every session and had grown to 228 KB, most of it the history of review
 rounds.
 
-## Right now (2026-11-29)
+## Right now (2026-12-04)
 
-- **Where the lanes stand at the pause of 2026-11-28 (midnight). Read this first; it overtakes
+- **A whole-project review at `df415832`, and the optic nerve added to part 4 (2026-12-04). Read
+  this first; it overtakes the order in the bullet below.** Five reviewers who wrote none of the
+  code, read-only. The gate passes; the hard rules hold; determinism and the module host's
+  protections are sound. **Owed, four majors:** (1) `specula-protocol/src/http.rs:204` sets aside
+  a body's whole Content-Length (up to 16 MiB) before a byte of it arrives (64 connections took
+  1 GiB in a probe); (2) `server.rs:274-289`'s idle timeout starts again at every byte, so slow
+  clients can hold all 256 connections; (3) `specula find` can call a script a win that is not
+  one: a save's load tells the rules the kept values as they are now, not as they were
+  (`shell.rs`, `put_back`), and its replay check loads the same way; (4)
+  `games/sepulcra-app/src/hud.rs:298` reads changed screens from disk on the engine thread with no
+  size limit, and the guard scans only `crates/specula`. Minors: 1,024 `initialize` calls push out
+  every other session and cancel its jobs; `tune` does not stop when it has converged; an older
+  save can write a lower kept best over the player's; snapshot v4's `carried` changed meaning
+  without a version; platform rounding in ragdoll fitting and timeline ticks; guard gaps (a
+  lowered print allowance is not enforced, `dll_owners` misses `cfg_attr` forms, a vendored path
+  crate passes `zero_dep`, `disk_guard`'s crate list, `authority_guard` stops at a one-line
+  `#[cfg(test)] mod`). Lanes: `m6-ora`, `m6-homo`, `m6-formae5` and `m6-machina` merge without
+  conflict; `m6-fx` has 10 conflicts, `m6-formae` 6, `m6-elementa-engine` 6, `m6-arbor` and
+  `m6-margo` 2; twelve branches are wholly in `m6-una` and can be retired with their worktrees
+  (the owner's to run). **The main checkout is 195 commits behind on `m6-first-hour`**: a session
+  opened there reads the HANDOFF of 2026-11-24.
+  - **The owner, the same day, after asking how Claude sees:** the engine is to be the agent's
+    optic nerve (low-order processing in the engine, a richer signal to the agent), with figures
+    made stickman first and shapes put on in order, sculpting only for extreme detail; "make this
+    so easily enough, that you can measure and actually trust the numbers, not just have to test
+    them". The plan is [docs/design/NERVUS.md](docs/design/NERVUS.md), an item of part 4 in the
+    roadmap, done before part 5.
+  - **The order when work resumes, proposed with the nerve in it (the owner's order of 2026-11-29
+    kept, the nerve's slices beside it):** (0) the review's four majors, one small hardening lane;
+    (1) the mesher's turned triangles, with the nerve's turned-face measure as its test, and beside
+    it the nerve's number record and its calibration in the gate; (2) the nerve's outline and
+    skeleton as numbers (N2 with N1), then the outline pass's review judged with it, then its merge
+    (full detail only; the distance decided by the machine); (3) the person's second slice, judged
+    by N1 and N2; (4) the fix rounds (catalogue, Elementa, shapes stage 5); (5) effects, trees,
+    soft edges, machines; the nerve's attention (N5) and change and motion (N4) before part 5
+    begins. Weekly usage 11% on 2026-12-04; the owner says when work starts.
+- **Where the lanes stand at the pause of 2026-11-28 (midnight). It overtakes
   the bullet below it.** `origin/main` is `f0a322a6`. Landed on 2026-11-28, each reviewed by a
   model that did not write it and through the full gate: the fire simulation, the 2D baker,
   two rounds of test timing, the shape library's stage 4, the sample library's frame, the
