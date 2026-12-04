@@ -3,7 +3,7 @@
 A plan, set on 2026-12-04, for how the engine prepares what it shows an agent so that the agent
 can measure a form and trust the number, instead of judging a picture and testing the judgement
 afterwards. Part of M6 part 4 ([ROADMAP.md](../ROADMAP.md), the item "The engine as the agent's
-optic nerve"); done before part 5 begins. Nothing here is built yet.
+optic nerve"); done before part 5 begins. Built so far: the number record and its calibration (below).
 
 ## The owner's words
 
@@ -117,6 +117,100 @@ In part 4, in this order, each a small slice with a review by a model that did n
 One tool answers N1 to N5 (its name and family are set by the first slice's design, under rule 15:
 bounded arguments, a ceiling on the answer, off the engine thread). Its first answer is short and
 ranked, so that an agent reads the worst fault in the first few hundred tokens.
+
+## The number record (built 2026-12-05: items 1 and 2 above)
+
+**Where and what.** `specula_core::numerus`. Every crate that measures depends on `specula-core`
+already, so no new edge is needed; the studio was the other choice and is unreachable from
+`specula-corpus` and `specula-model`. (`mensura` is the gate's speed reference in `tools/examen`, so
+the record is *numerus*, the number.) A measure answers a `Measured`, which is
+`Result<Reading, NotMeasured>`: a number with its bound, or why there is none. A `Reading` holds a
+value, a `Unit` (`m`, `m2`, `m3`, `kg`, `yr`, `deg`, `ratio`), what it was read from, the instrument
+that read it, and a `Bound`: `Exact`, `Within(e)` or `Estimate`. Its fields are private: **a bound
+comes only from an `Instrument`** (`Instrument::exact`, `Instrument::within`) or from the record's
+own arithmetic; `Reading::estimate` is open to anyone and claims nothing. A value that is not a
+finite number is never a reading.
+
+**Arithmetic, only what the first measures need, each bound proved.** `add` and `sub` (the sum of
+the bounds and the sum's rounding, found exactly by TwoSum: exact stays exact where nothing
+rounded), `scale` by an exact constant (TwoProduct, without a fused multiply-add), `ratio` of one
+unit (`(ea + |a/b| eb) / (|b| − eb)` and the rounding; not measured when the divisor's bound
+reaches zero: a share of nothing is not a number). Any estimate in makes an estimate out; another
+unit is not measured. `against(Band)` says `Inside` only when every value the bound allows is
+inside, `Outside` with by how far (a reading), `Straddles`, or `Unknown` (an estimate, another
+unit): never a pass. Every bound is rounded outwards by whole float steps.
+
+**JSON.** `{"value":0.412346,"within":0.000051,"unit":"m","from":"a mesh","by":"mesh.extent"}`;
+`"exact":true` or `"estimate":true` in place of `within`; `{"not_measured":"why"}`. A value is
+printed to the decimals that keep its rounding under a tenth of its bound and to seven significant
+digits at most; the bound printed is widened by that rounding and rounded up, so what is printed is
+still true (a test reads the text back and holds it). A list (`Readings`) says its commonest unit,
+source and instrument once and each item only what differs. Floats are written by `specula-core`'s
+JSON (the shortest decimal that reads back to the same float: Rust's own, exact and the same on
+every platform); the record adds only exact decimal formatting, so the same reading prints the same
+bytes everywhere.
+
+**Determinism.** Only IEEE basic operations, square roots, comparisons and exact decimal formatting
+(no platform maths), so `specula-corpus` and `specula-model`, simulation crates, hold it. Debug and
+release give the same bits by the same rule (Rust does not reassociate floats); no test builds both
+yet: holding it would need the gate to run the calibration test in release too and compare the
+bytes of `the_same_input_gives_the_same_bytes`'s text.
+
+## The calibration set
+
+**The registry** is `specula_model::nervus::REGISTRY`: each instrument with the function that
+makes its cases. A `Case` is a reading, the true value in closed form, an *allowance* (how far the
+input itself is from the truth, derived for that case: a faceted sphere's shell, the rounding of
+points to f32) and a *tight* (the loosest bound the case accepts, so a loose constant fails for
+being loose). `crates/specula-model/tests/calibratio.rs`, which the gate runs with the workspace's
+tests, fails when a reading does not hold its truth, when a bound is looser than its case allows,
+when a reading was made by another instrument or is an estimate, when a listed instrument has no
+case, and when any `Instrument::new("…")` in the workspace's sources is not listed. It lives in
+`specula-model` because that is the highest crate holding an instrument; an instrument in the studio
+or the engine moves the registry there.
+
+| Instrument | Claims | Cases | Worst error |
+|---|---|---|---|
+| `mesh.volume` | the rounding of the divergence sum, per mesh from its own terms (≤ 6e-11 m³ on the cases) | 14: boxes exact and far from the origin, four flat solids, five spheres, a 4% stretch, a 2 mm dent | 0 on exact inputs; spheres within their shell (57% of it at its worst) |
+| `mesh.area` | the rounding of the cross products and the sum (≤ 7e-11 m²) | 12: as above but the dent | as above |
+| `mesh.extent` | exact, or the difference's rounding found by TwoSum | 26 | exact on every box; spheres within twice their chord error |
+| `corpus.dimension` | the table's six printed digits times each input, and the arithmetic (≤ 0.012 mm) | 238: every length of both typical bodies against the mean; five parts against the stature on fourteen bodies | 43% of bound and allowance |
+| `corpus.row` | a row's printed digits; the line adds the slope times the stature's own bound | 52: the survey's six identities on means and lines | 28% of the bound |
+| `frame.length` | the arithmetic's rounding along a path (≤ 4e-15 m) | 8: 3-4-5 paths, an ankle's height and a whole figure, level and turned | 2% |
+
+The seeded faults are found at their size: the 4% stretch reads 0.04 m on x (and 0 on y) and
+0.04 m³, off only by 1.04's own rounding to f32; the 2 mm dent reads `−h² d` in volume exactly. **No
+measure in this slice sees where a dent is**: volume sees how much was taken out, extent nothing.
+The dent's place belongs to N2 and N3.
+
+**Adding a measure.** Declare its `static Instrument` beside it with its claim, give it a cases
+function whose truths are closed forms, and list both in `REGISTRY`. A measure that returns a plain
+struct (as N3's turned faces will) becomes records by giving each number field its instrument
+(`TURNED.within(count, 0.0, "a mesh")` for a count that is exact; an area or angle with its derived
+bound) and a `to_readings() -> Readings` beside its old `to_json`, its old fields kept.
+
+## What still returns a bare number (the later slices' work)
+
+The proof moved onto the record is `specula_corpus::proportions_read` (the plain `proportions` is
+unchanged and gives the same values to the bit; no tool printed proportions). Still bare:
+
+- `specula-studio/src/form.rs`, `measure` → `FormFacts` (`edge_m`, `open_m`, `tangled_m`,
+  `crease_m`, `razor_m`, `seam_m`, `smeared_m`, `relief`, `razor_share`, each `Loose`'s `size_m`
+  and `gap_m`), printed rounded to 0.001 by `FormFacts::to_json` inside the asset facts
+  (`facts.rs`, `AssetFacts::to_json`) that the studio's checks and tools print: moving it changes
+  those answers; the old fields can stay beside a `read` object until readers move.
+- `specula-studio/src/facts.rs`, `greatest_width` and the asset facts' sizes; `colour.rs`,
+  `delta_e`, `saturation`, `chroma`; `built.rs`, the built model's record.
+- `specula-corpus/src/check.rs`, `balance` (`margin`, `centre`, `ground`); `inertia.rs`,
+  `centre_of_mass`, `parts`; `ansur.rs`, `Row::at`, `at_stature` (behind `corpus.row` now only
+  where `nervus` reads them).
+- `specula-formae`: `Spec::closed`, `Built::measures`, `Mesh::measures` (`Measures`), `Spec::error`,
+  `Spec::facets`, `Mesh::rounds` (`turn_deg`), `chord_error`.
+- `specula-model`: `facet.rs` (`sag_of`, the faceting record), `made.rs` (`area`,
+  `triangle_area`), `caro.rs` (`bend_share`, `step_share`), `poly.rs` (`signed_area`),
+  `scatter.rs` (`min_spacing`).
+- The engine's measures of a frame and of light (`sight_frame`'s coverage, `perf_light`): not
+  surveyed in this slice.
 
 ## What it is not
 
