@@ -87,10 +87,12 @@ pub struct Hud {
     /// How the player's settings change the theme (text size, colours, motion), applied to the
     /// window's UI and the capture UI alike.
     look: Look,
-    /// The theme and the colour themes as read and parsed, kept until a hot reload: a look
-    /// change (every settings change an agent or the player makes) composes from these instead
-    /// of reading both files on the engine thread each time (review R1 of m5-a11y).
-    theme_src: Option<(Json, Json)>,
+    /// The theme and the colour themes as read and parsed at start (each, or why it could not
+    /// be), kept until a hot reload of the theme: a look change (every settings change an agent
+    /// or the player makes) and a capture compose from these, and never read a file (review R1
+    /// of m5-a11y). A read that failed is remembered as failed, not tried again on the engine
+    /// thread (review 1 of the hardening lane, 2026-12-05).
+    theme_src: (Result<Json, String>, Result<Json, String>),
 }
 
 /// What the player's settings change in the theme ([`Hud::set_look`]).
@@ -207,7 +209,7 @@ impl Hud {
             display: Display::new([1280, 720]),
             strings: None,
             look: Look::default(),
-            theme_src: None,
+            theme_src: Hud::read_theme_sources(ui_dir),
         };
         match Hud::load(&hud.texts) {
             Ok(ui) => hud.ui = Some(ui),
@@ -216,8 +218,6 @@ impl Hud {
                 hud.problem = Some(e);
             }
         }
-        // The theme's sources, read here at start too: a look change composes from them.
-        let _ = hud.theme_sources();
         hud
     }
 
@@ -242,16 +242,18 @@ impl Hud {
         Ok(ui)
     }
 
-    /// The assets' theme and colour themes, parsed (read once, at start; a hot reload of the
-    /// theme replaces the theme's from the text it is lent).
-    fn theme_sources(&mut self) -> Result<(Json, Json), String> {
-        if self.theme_src.is_none() {
-            let dir = self.dir.as_deref();
-            let base = Json::parse(&read(dir, "theme", THEME)).map_err(|e| format!("ui/theme.json: {}", e.message))?;
-            let vision = Json::parse(&read(dir.and_then(Path::parent), "vision", VISION)).map_err(|e| format!("vision.json: {}", e.message))?;
-            self.theme_src = Some((base, vision));
-        }
-        Ok(self.theme_src.clone().expect("just filled"))
+    /// The assets' theme and colour themes, read from the disk and parsed: at start only
+    /// ([`Hud::new`]).
+    fn read_theme_sources(dir: Option<&Path>) -> (Result<Json, String>, Result<Json, String>) {
+        let base = Json::parse(&read(dir, "theme", THEME)).map_err(|e| format!("ui/theme.json: {}", e.message));
+        let vision = Json::parse(&read(dir.and_then(Path::parent), "vision", VISION)).map_err(|e| format!("vision.json: {}", e.message));
+        (base, vision)
+    }
+
+    /// The theme and colour themes a look composes from: as read at start, the theme's as a
+    /// hot reload last replaced it. Nothing is read here.
+    fn theme_sources(&self) -> Result<(Json, Json), String> {
+        Ok((self.theme_src.0.clone()?, self.theme_src.1.clone()?))
     }
 
     /// The theme with `look` applied, from the assets' theme and colour themes.
@@ -328,14 +330,14 @@ impl Hud {
             };
             theme_text = Some(base.clone());
             let base = Json::parse(&base).map_err(|e| e.message)?;
-            // (Read at start; where that failed, the built-in ones, as `theme_sources` would.)
-            let vision = match &self.theme_src {
-                Some((_, vision)) => vision.clone(),
-                None => Json::parse(VISION).map_err(|e| format!("vision.json: {}", e.message))?,
+            // (Read at start; where that failed, the built-in ones.)
+            let vision = match &self.theme_src.1 {
+                Ok(vision) => vision.clone(),
+                Err(_) => Json::parse(VISION).map_err(|e| format!("vision.json: {}", e.message))?,
             };
             let src = (base, vision);
             let theme = Hud::theme_for(&src, &self.look);
-            self.theme_src = Some(src);
+            self.theme_src = (Ok(src.0), Ok(src.1));
             theme
         });
         let uis = self.ui.iter_mut().chain(self.capture.as_mut().map(|(ui, _)| ui));
@@ -390,7 +392,7 @@ impl Hud {
             display: Display::new([1280, 720]),
             strings: None,
             look: Look::default(),
-            theme_src: None,
+            theme_src: (Err("no HUD".to_owned()), Err("no HUD".to_owned())),
         }
     }
 
@@ -900,6 +902,33 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A theme source that did not parse at start is remembered as failed: a look change (on
+    /// the engine thread) does not read it again, even once the file is mended on disk (before,
+    /// every look change and capture read both files again while the start's parse had
+    /// failed). A hot reload of the theme is how a mended theme comes in.
+    #[test]
+    fn a_failed_start_read_of_the_theme_is_not_read_again() {
+        let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../sepulcra/assets");
+        let dir = std::env::temp_dir().join(format!("sepulcra-hud-failed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("ui")).unwrap();
+        for e in std::fs::read_dir(assets.join("ui")).unwrap() {
+            let p = e.unwrap().path();
+            std::fs::copy(&p, dir.join("ui").join(p.file_name().unwrap())).unwrap();
+        }
+        std::fs::write(dir.join("vision.json"), "not json").unwrap();
+        let mut hud = Hud::new(Some(&dir.join("ui")), crate::controls::bindings().unwrap());
+        assert!(hud.enabled(), "the screens load without the colour themes: {:?}", hud.problem);
+        let look = |text_size: f32| Look { text_size, ..Look::default() };
+        let e = hud.set_look(&look(1.15)).expect_err("the colour themes did not parse at start");
+        assert!(e.contains("vision.json"), "{e}");
+        // Mended on disk: a look change still reads nothing.
+        std::fs::copy(assets.join("vision.json"), dir.join("vision.json")).unwrap();
+        let e = hud.set_look(&look(1.3)).expect_err("a look change read the colour themes again");
+        assert!(e.contains("vision.json"), "{e}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A hot reload reads nothing from the disk (it runs on the engine thread): the screens
     /// come from the texts the engine lends, no larger than an interface file is read; and a
     /// capture's interface, built later, is built from what was read at start and reloaded
@@ -918,17 +947,24 @@ mod tests {
         assert!(hud.enabled(), "{:?}", hud.problem);
         // The folder goes: nothing after the start reads it.
         std::fs::remove_dir_all(&dir).unwrap();
-        let hud_text = std::fs::read_to_string(assets.join("ui").join("hud.json")).unwrap();
+        // A screen that differs from the one read at start (a widget renamed), so that what a
+        // capture is built from can only be the reload's.
+        let at_start = std::fs::read_to_string(assets.join("ui").join("hud.json")).unwrap();
+        let hud_text = at_start.replacen("\"id\": \"next_wave\",", "\"id\": \"reloaded_mark\",", 1);
+        assert_ne!(hud_text, at_start, "the screen's text is changed");
+        assert!(hud.ui.as_ref().unwrap().widget("hud", "reloaded_mark").is_none());
         let errors = hud.reload(&["hud".to_owned()], &[("ui/hud.json".to_owned(), Arc::from(hud_text.as_str()))]);
         assert!(errors.is_empty(), "{errors:?}");
+        assert!(hud.ui.as_ref().unwrap().widget("hud", "reloaded_mark").is_some(), "the window's interface took the reload");
         // A screen not among the texts, and one too large, keep what was there and are said.
         let big = format!("{}{}", hud_text, " ".repeat(MAX_UI_FILE as usize));
         let errors = hud.reload(&["pause".to_owned(), "hud".to_owned()], &[("ui/hud.json".to_owned(), Arc::from(big.as_str()))]);
         assert!(errors.iter().any(|e| e.starts_with("ui/pause.json: not among")) && errors.iter().any(|e| e.starts_with("ui/hud.json:") && e.contains("larger")), "{errors:?}");
         // A capture's interface (`capture_overlay`) is built from the texts kept: the start's,
         // with the reload that loaded.
-        assert!(Hud::load(&hud.texts).is_ok(), "the capture's interface is built from the texts kept");
-        assert_eq!(hud.texts.iter().find(|(n, _)| n == "hud").map(|(_, t)| t.as_str()), Some(hud_text.as_str()));
+        assert!(hud.texts.iter().find(|(n, _)| n == "hud").is_some_and(|(_, t)| *t == hud_text), "the text kept for the hud is not the reload's");
+        let capture = Hud::load(&hud.texts).expect("the capture's interface is built from the texts kept");
+        assert!(capture.widget("hud", "reloaded_mark").is_some(), "a capture is built from the screen the reload loaded");
     }
     use sepulcra::Content;
 
