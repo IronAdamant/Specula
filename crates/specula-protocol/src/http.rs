@@ -199,7 +199,8 @@ pub(crate) fn framing(head: &Head, limit: usize) -> Result<Framing, HttpError> {
 
 /// The first step a body's memory grows by. A body's buffer is never set aside for its declared
 /// length before the bytes arrive: it grows as they do, at most doubling, so what a request
-/// holds is at most `max(2 × bytes received, BODY_STEP)` (and never more than it declared). A
+/// holds is at most `max(2 × bytes received, BODY_STEP)` (and never more than a declared
+/// Content-Length, or a chunked body's limit). A
 /// peer that declares the largest body and sends nothing holds nothing.
 pub(crate) const BODY_STEP: usize = 64 * 1024;
 
@@ -214,14 +215,24 @@ pub(crate) fn read_body<R: BufRead>(r: &mut R, framing: Framing, limit: usize) -
 /// test can see what a request held.
 fn read_body_into<R: BufRead>(r: &mut R, framing: Framing, limit: usize, body: &mut Vec<u8>) -> Result<(), ReadError> {
     match framing {
-        Framing::Length(n) => read_growing(r, body, n),
+        Framing::Length(n) => read_growing(r, body, n, n),
         Framing::Chunked => read_chunked(r, limit, body),
     }
 }
 
-/// Appends exactly `n` bytes from `r` to `body`, growing it only as bytes arrive.
-fn read_growing<R: BufRead>(r: &mut R, body: &mut Vec<u8>, n: usize) -> Result<(), ReadError> {
+#[cfg(test)]
+thread_local! {
+    /// How many times a body's buffer was grown on this thread (tests count it).
+    static GROWTHS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Appends exactly `n` bytes from `r` to `body`, growing it only as bytes arrive. `most` is the
+/// most the whole body may ever hold (the declared length, or the limit of a chunked body): the
+/// buffer grows by doubling from the body's length, never past `most`, and never by the size
+/// of one chunk alone, so a body of many small chunks is copied a logarithmic number of times.
+fn read_growing<R: BufRead>(r: &mut R, body: &mut Vec<u8>, n: usize, most: usize) -> Result<(), ReadError> {
     let end = body.len() + n;
+    let most = most.max(end);
     while body.len() < end {
         let buf = match r.fill_buf() {
             Ok(buf) => buf,
@@ -233,9 +244,11 @@ fn read_growing<R: BufRead>(r: &mut R, body: &mut Vec<u8>, n: usize) -> Result<(
         }
         let take = buf.len().min(end - body.len());
         if body.capacity() - body.len() < take {
-            // Doubling, from one step, never past what was declared.
-            let grow = body.len().max(BODY_STEP).max(take).min(end - body.len());
+            // Doubling, from one step, never past what may be held in all.
+            let grow = body.len().max(BODY_STEP).max(take).min(most - body.len());
             body.reserve_exact(grow);
+            #[cfg(test)]
+            GROWTHS.with(|g| g.set(g.get() + 1));
         }
         body.extend_from_slice(&buf[..take]);
         r.consume(take);
@@ -259,7 +272,7 @@ fn read_chunked<R: BufRead>(r: &mut R, limit: usize, body: &mut Vec<u8>) -> Resu
         if body.len() as u64 + size > limit as u64 {
             return Err(HttpError::new(413, format!("chunked request body exceeds the {limit}-byte limit")).into());
         }
-        read_growing(r, body, size as usize)?;
+        read_growing(r, body, size as usize, limit)?;
         match read_line(r, MAX_CHUNK_LINE, 400)? {
             Some(rest) if rest.is_empty() => {}
             Some(_) => return Err(HttpError::new(400, "missing CRLF after chunk data").into()),
@@ -508,6 +521,41 @@ mod tests {
         read_body_into(&mut r, Framing::Length(big.len()), LARGEST, &mut body).unwrap();
         assert_eq!(body, big);
         assert!(body.capacity() <= 2 * big.len(), "{} for {}", body.capacity(), big.len());
+    }
+
+    /// A chunked body of many small chunks grows its buffer a logarithmic number of times, not
+    /// once a chunk (which copied the whole body at every chunk: 16 MiB in 4 KiB chunks took
+    /// 8.6 s), and still holds at most `max(2 × received, BODY_STEP)`.
+    #[test]
+    fn a_body_of_small_chunks_grows_by_doubling() {
+        const LIMIT: usize = 16 * 1024 * 1024;
+        let chunk = [b'x'; 16];
+        let total = 4 * 1024 * 1024;
+        let mut raw = Vec::with_capacity(total * 2);
+        for _ in 0..total / chunk.len() {
+            raw.extend_from_slice(b"10\r\n");
+            raw.extend_from_slice(&chunk);
+            raw.extend_from_slice(b"\r\n");
+        }
+        raw.extend_from_slice(b"0\r\n\r\n");
+        GROWTHS.with(|g| g.set(0));
+        let mut body = Vec::new();
+        let mut r = io::BufReader::new(raw.as_slice());
+        read_body_into(&mut r, Framing::Chunked, LIMIT, &mut body).unwrap();
+        let growths = GROWTHS.with(|g| g.get());
+        assert_eq!(body.len(), total);
+        // 64 KiB doubled to 4 MiB is 7 growths; one more allowed for a step's rounding.
+        assert!(growths <= 8, "{growths} growths for {total} bytes in {}-byte chunks", chunk.len());
+        assert!(body.capacity() <= 2 * total, "{} for {total}", body.capacity());
+        // Length framing: the same count, never past the declared length.
+        GROWTHS.with(|g| g.set(0));
+        let plain = vec![7u8; total];
+        let mut body = Vec::new();
+        let mut r = io::BufReader::with_capacity(16, plain.as_slice());
+        read_body_into(&mut r, Framing::Length(total), LIMIT, &mut body).unwrap();
+        let growths = GROWTHS.with(|g| g.get());
+        assert!(growths <= 8, "{growths} growths for {total} bytes");
+        assert!(body.capacity() <= total, "{} past the declared {total}", body.capacity());
     }
 
     #[test]
