@@ -213,6 +213,13 @@ impl Kept {
         }
     }
 
+    /// The game keeps nothing under `name` any more. Whether anything changed.
+    pub fn forget(&mut self, name: &str) -> bool {
+        let before = self.values.len();
+        self.values.retain(|(k, _)| k.strip_prefix(KEPT) != Some(name));
+        self.values.len() != before
+    }
+
     /// What the game kept under `name` ([`Kept::keep`]).
     pub fn kept(&self, name: &str) -> Option<&Json> {
         self.values.iter().find(|(k, _)| k.strip_prefix(KEPT) == Some(name)).map(|(_, v)| v)
@@ -461,6 +468,9 @@ mod tests {
         assert!(!kept.keep(&"n".repeat(60), Json::Num(1.0)) && kept.keep(&"n".repeat(59), Json::Num(1.0)));
         assert_eq!(Kept::read_text(&kept.to_text()).kept(&"n".repeat(59)), Some(&Json::Num(1.0)));
         assert!(Kept::is_file(&kept.to_text()) && !Kept::is_file("{") && !Kept::is_file(r#"{"format": "other"}"#));
+        // Forgotten: the kept value goes, the setting of the same name stays.
+        assert!(kept.forget("volume") && !kept.forget("volume"));
+        assert_eq!((kept.kept("volume"), kept.get("volume"), kept.kept("best")), (None, Some(&Json::Num(3.0)), Some(&Json::Num(50.0))));
     }
 
 
