@@ -35,6 +35,8 @@ pub struct UserSettings {
     /// Writes done and the last failure, for engine_info.
     pub(crate) written: u64,
     pub(crate) failed: Option<String>,
+    /// The run is a search (`specula find`): nothing it changes reaches the player's file.
+    searching: bool,
 }
 
 /// A game name as a folder name: ASCII letters, digits, '-' and '_' (anything else becomes '_'),
@@ -90,6 +92,28 @@ impl UserSettings {
             store.problem = Some(format!("no per-user settings folder ({ROAMING}, HOME or XDG_CONFIG_HOME is unset)"));
         }
         UserSettings { dir, store, ..UserSettings::default() }
+    }
+
+    /// The run is a search (`specula find`): from now on the player's file is never written.
+    /// A search plays many ways from saves of one game; what any of them kept for the player
+    /// is that way's, and none is what the answer's own run would have left. Nothing is
+    /// written at its end either: the `specula run` that checks the answer then starts from
+    /// the file the search started from, and plays as the search's replay did.
+    pub(crate) fn searched(&mut self) {
+        self.searching = true;
+    }
+
+    /// The game's settings text, to be written (the newest wins) unless nothing is saved: no
+    /// folder, a file that was not read, or a search.
+    fn offer(&mut self, text: String) {
+        if self.searching {
+            specula_core::trace_event!(&crate::trace_sink::ENGINE, Debug, "settings.held", why = "a search never writes the player's file");
+            return;
+        }
+        // (Never over a file that was there and was not read: SettingsStore::saving.)
+        if self.dir.is_some() && self.store.saving() {
+            self.pending = Some(text);
+        }
     }
 
     /// The folder, for the disk book's roots.
@@ -191,10 +215,7 @@ impl Engine {
     pub(crate) fn serve_game_settings(&mut self) {
         let Some(game) = self.game.as_mut() else { return };
         if let Some(text) = game.take_settings() {
-            // (Never over a file that was there and was not read: SettingsStore::saving.)
-            if self.user_settings.dir.is_some() && self.user_settings.store.saving() {
-                self.user_settings.pending = Some(text);
-            }
+            self.user_settings.offer(text);
         }
         if self.user_settings.writing {
             return;
@@ -226,9 +247,7 @@ impl Engine {
     /// m5-a11y: two changes a frame apart, then Quit, and the second never reached the disk.)
     pub(crate) fn finish_settings(&mut self) {
         if let Some(text) = self.game.as_mut().and_then(|g| g.take_settings()) {
-            if self.user_settings.dir.is_some() && self.user_settings.store.saving() {
-                self.user_settings.pending = Some(text);
-            }
+            self.user_settings.offer(text);
         }
         let (Some(text), Some(dir)) = (self.user_settings.pending.take(), self.user_settings.dir.clone()) else { return };
         match write(&dir, &text) {
@@ -302,6 +321,20 @@ mod tests {
         if windowed.dir().is_some() {
             assert_eq!((windowed.store.kind, windowed.store.agents_save), ("per_user", false), "the player's own folder: agents' changes stay in the session");
         }
+    }
+
+    /// A search (`specula find --settings DIR`) never writes the player's file: before, each
+    /// way's kept values reached it, and the next search, or the run that checked the answer,
+    /// started from a file no way the search chose had made.
+    #[test]
+    fn a_search_never_writes_the_players_file() {
+        let mut s = UserSettings::resolve(Some("some/dir"), false, "g");
+        s.offer("{\"kept\": 1}".to_owned());
+        assert_eq!(s.pending.as_deref(), Some("{\"kept\": 1}"), "a run by a script writes it");
+        let mut s = UserSettings::resolve(Some("some/dir"), false, "g");
+        s.searched();
+        s.offer("{\"kept\": 1}".to_owned());
+        assert_eq!(s.pending, None, "a search's way wrote the player's file");
     }
 
     #[test]

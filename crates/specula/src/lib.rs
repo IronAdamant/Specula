@@ -590,6 +590,7 @@ fn run_with(mut game: Option<Box<dyn Game>>) -> Result<(), String> {
         }
     };
     let scripted = script.is_some();
+    let searching = script.as_ref().is_some_and(|s: &script_run::Spec| s.find.is_some());
     // (The numbers the run's rules may read: the host has them before a module loads.)
     let script_params = script.as_ref().map(|s: &script_run::Spec| s.set.clone()).unwrap_or_default();
     let mut startup = Startup::begin();
@@ -998,6 +999,9 @@ fn run_with(mut game: Option<Box<dyn Game>>) -> Result<(), String> {
         engine.clock.set_paused(true);
         engine.script_clock = Some(false);
         engine.logic.set_params(script_params);
+        if searching {
+            engine.user_settings.searched();
+        }
     }
     engine.game = game.take();
     if scripted {
