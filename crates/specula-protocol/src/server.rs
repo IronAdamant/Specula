@@ -523,25 +523,33 @@ mod tests {
                 move || serve_connection(&s, conn)
             });
             client.write_all(first).unwrap();
-            // The trickle: one byte every 20 ms until the server closes (at most 60 s of it).
+            // The trickle: one byte every 20 ms until the server has answered (at most 60 s of
+            // it). It says whether it ran out first: then the answer came only once the bytes
+            // stopped, which is the idle rule, not the deadline.
             let mut writer = client.try_clone().unwrap();
-            let trickle = thread::spawn(move || {
-                for _ in 0..3000 {
-                    if writer.write_all(b"a").is_err() {
-                        return;
+            let answered = Arc::new(AtomicBool::new(false));
+            let trickle = thread::spawn({
+                let answered = Arc::clone(&answered);
+                move || {
+                    for _ in 0..3000 {
+                        if answered.load(Ordering::SeqCst) || writer.write_all(b"a").is_err() {
+                            return false;
+                        }
+                        thread::sleep(Duration::from_millis(20));
                     }
-                    thread::sleep(Duration::from_millis(20));
+                    true
                 }
             });
             client.set_read_timeout(Some(Duration::from_secs(90))).unwrap();
             let mut answer = Vec::new();
             let _ = client.read_to_end(&mut answer);
+            answered.store(true, Ordering::SeqCst);
+            let ran_out = trickle.join().unwrap();
             let answer = String::from_utf8_lossy(&answer);
+            assert!(!ran_out, "{part}: the connection was closed only after the bytes stopped coming: {answer:?}");
             assert!(answer.starts_with("HTTP/1.1 408"), "{part}: closed without the deadline's answer: {answer:?}");
             assert!(answer.contains(&format!("request deadline: the request's {part} was not whole")), "{part}: {answer}");
             server.join().unwrap();
-            drop(client);
-            trickle.join().unwrap();
         }
     }
 }
