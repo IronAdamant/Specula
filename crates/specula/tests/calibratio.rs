@@ -56,7 +56,11 @@ use specula_core::numerus::Calibrated;
 /// Every crate's list. A crate that declares an instrument adds its list here (the scan fails
 /// until it does: its names are declared and not listed).
 fn lists() -> Vec<(&'static str, &'static [Calibrated])> {
-    vec![("specula-corpus", specula_corpus::nervus::calibrated()), ("specula-model", specula_model::nervus::calibrated())]
+    vec![
+        ("specula-corpus", specula_corpus::nervus::calibrated()),
+        ("specula-model", specula_model::nervus::calibrated()),
+        ("specula-model sectio", specula_model::nervus::sectio::calibrated()),
+    ]
 }
 
 fn root() -> PathBuf {

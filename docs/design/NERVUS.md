@@ -195,7 +195,9 @@ reassociate floats); no test builds both yet.
 `calibrated() -> &'static [Calibrated]` lists each with the function that makes its cases (only the
 module mints readings; the list hands out the name, unit and claim and runs the cases, never the
 instrument). Today: `specula_corpus::nervus` (`corpus.dimension`, `corpus.row`, `frame.length`)
-and `specula_model::nervus` (`mesh.volume`, `mesh.area`, `mesh.extent`). A `Case` is a reading,
+and `specula_model::nervus` (`mesh.volume`, `mesh.area`, `mesh.extent`; and in
+`nervus::sectio`, its own list, `skeleton.point`, `skeleton.length`, `skeleton.direction`,
+`outline.breadth`, `outline.depth`, `outline.girth`, `outline.area`). A `Case` is a reading,
 the true value (with a low part where one float is not enough), an *allowance* (how far the input
 itself is from the truth, derived for that case: a faceted sphere's shell, the rounding of points
 to f32) and a *tight* (the loosest bound the case accepts, so a loose constant fails for being
@@ -272,6 +274,13 @@ crate's list (each crate also runs its own in its own tests) and fails when:
 | `corpus.dimension` | each coefficient's print (half a unit of its last digit) times its input, the float's step, and the arithmetic | 1,182: every length of the typical bodies against the means; five parts against the stature on 37 bodies; every length of two bodies against the farthest value the printed table allows | the farthest value, 1.0 (the five-part identity alone reaches 0.32) |
 | `corpus.row` | a row's printed digits; the line adds the slope times the stature's own bound | 52: the survey's identities on means and lines | a mean from its parts, 0.83 |
 | `frame.length` | the arithmetic's rounding along a path | 728: 3-4-5 paths, an ankle above its sole, a whole figure, level and turned, and random frames with truths in double-double | a random frame's knee to hip, 0.16 |
+| `skeleton.point` | half the f32 step of the coordinate built on, `h(x̃)` | 612: every coordinate of the median man's skeleton as his recipe asks for it, a random skeleton of 40 bones within 2 m and one 1 km out | a coordinate 1 km out, 0.999 |
+| `skeleton.length` | the ends' rounding to f32 as vectors and `4u` of itself | 102: the same bones, the truth the asked ends' distance in double-double | the median man's head, 0.77 |
+| `skeleton.direction` | `2(η_a + η_b)/(L̂(1 − 4u)) + 6u|û_k|` | 303: the same bones' components (bones of no length left out) | a random bone's x, 0.27 |
+| `outline.breadth` | `2d + 2u B̂`, `d = δ_P + η` | 18: an inscribed capsule at its head, quarters and tail and in its cap; two capsules bent 60° (the bones meet at 120°), three stations each, four with two loops; a section with a front, a back, an offset and squareness 3, three stations; the mesher's capsule at resolution 48, three stations | the capsule's cap, 0.79 (the mesher's capsule uses 0.012: its `√3 h` is loose) |
+| `outline.depth` | `d + 2u |D̂|`, in front and behind | 36: the same stations, in front and behind | the capsule's cap behind, 0.79 (the mesher's 0.012; the shaped section's 0.06 to 0.10) |
+| `outline.girth` | `2πd + (n + 4)u Ĝ`, where the section is convex (Cauchy) | 18: the same stations; the shaped section's truth bracketed by polygons of 4,096 points | the capsule's cap, 0.76 (the mesher's 0.004) |
+| `outline.area` | `(Ĝ + 2πd)d + πd² + (m + 4)u Σ|a×b|/2`, convex and holding the bone (Steiner) | 18: the same stations | the capsule's cap, 0.80 (**the mesher's 0.0001: loose**, the area bound being first order in `δ = √3 h`) |
 
 **Why `mesh.volume`'s bound is no longer doubled.** Its derivation (9 u of each determinant's
 products' sizes, the sum's n + 1 u, over 6) was doubled "for computing it". That made the bound twice
@@ -400,7 +409,8 @@ how the mesh was made, derived for each kind of mesh:
   face is a chord inside the surface, so `δ_P` is the largest sag of those chords in the plane,
   in closed form for each shape (a ring of `N` points on a circle of radius `r`: `r(1 − cos π/N)`;
   a sphere's lat-long faces at height `z`: from each face's circumradius), plus what rounding the
-  vertices to `f32` moved (each vertex at most `m`, so every point of a face at most `m`; a face
+  vertices to `f32` moved (each mesh is made on its bone as built, its ends rounded to `f32`, so
+  the bone's own rounding is not in `δ_P`; each vertex at most `m`, so every point of a face at most `m`; a face
   square to the plane moves its cut by at most `2m`, a face of slope `g` to the plane by `(1 + g)m`).
 - *The engine's mesher* (dual contouring, `sdf.rs`): **it states no tolerance.** What it does
   guarantee: every vertex is kept in its own cell (clamped to the cell's box), and every face lies
@@ -430,10 +440,10 @@ how the mesh was made, derived for each kind of mesh:
 loop's edges' ends) covers the arithmetic of the frame, the heights and the points on the edges
 (each a few `u` of those sizes, through a slope of `(1 + g)/κ` up to `2¹⁶`):
 
-- **Breadth: `2d + u B̂`.** The breadth is the sum of the loop's support functions at `s` and
+- **Breadth: `2d + 2u B̂`** (the difference's rounding, `u B̂`, taken twice as the code does). The breadth is the sum of the loop's support functions at `s` and
   `−s`; two sets within Hausdorff distance `d` have support functions within `d` in every
   direction (no convexity needed).
-- **Depth in front, behind: `d + u |D̂|`**, the support function at `w` and at `−w`.
+- **Depth in front, behind: `d + 2u |D̂|`**, the support function at `w` and at `−w`.
 - **Girth: `2πd + (n + 4) u Ĝ`** (`n` the hull's corners), **where the surface's loop is convex**:
   then `Ĝ` is the perimeter of the hull of a set within `d` of it both ways, and by Cauchy's
   formula (the perimeter is the integral of the support function over the directions) the two
@@ -453,12 +463,21 @@ loop's edges' ends) covers the arithmetic of the frame, the heights and the poin
 
 **What the calibrations hold** (`sectio`'s cases, run by the gate with the other instruments):
 an inscribed capsule (circles of `2πr`, `πr²` at every station of its cylinder, and a station in
-its cap at height `z`, a circle of radius `√(r² − z²)`), two capsules at 60 degrees (stations
-away from the join, where each plane also cuts the other limb: two loops, the right one read), a
+its cap at height `z`, a circle of radius `√(r² − z²)`), two capsules bent 60 degrees (the bones
+meet at 120; stations away from the join, where four of the six planes also cut the other limb: two
+loops, the right one read), a
 section with a front and a back of different depths, an offset middle and a squareness of 3 (its
 perimeter and area held between the inscribed and the circumscribed polygons of 4,096 points on
 the exact curve: those brackets are the truth's own stated error), the engine's mesher's capsule
 (the `√3 h` bound), and the skeleton of the median man as his recipe asks for it.
+
+**On a person** (`crates/specula-model/tests/sectio_homo.rs`): the median man built from his
+recipe's `body` shape, cut at the stations of his thigh, calf, upper arm and forearm. The girths
+read 0.28 to 0.39% over his measured ones, but within bounds of 33 to 57% of the girth: the
+mesher's `δ = √3 h` (his cell, 1.59 cm, from the build's stats) is a third to a half of a limb's
+girth once multiplied by `2π`, so the readings are reported as too wide to say anything and are not
+held. Their `κ` is an estimate from the section the recipe asks for (sampled), not the meshed
+surface's. A tighter mesher bound (below) is what makes them say something.
 
 **Left of N1 and N2 after this slice:** joint angles and the corpus's bands (N1's table); the
 named views (front, side, top) and stations every 2% of stature with a reference band (N2's
