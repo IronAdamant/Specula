@@ -2940,9 +2940,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// **A mount is bounded in bytes read as well as in files** (review 3, finding 2): files whose
-    /// sizes sum far past the store's text are read only while the room lasts, and a file too
-    /// large to be mirrored is counted without being read.
+    /// **A take in slices admits what one pass admits** (review 6 of the catalogue lane, finding
+    /// 7, seed S2): each slice goes on from the room the slices before it left.
     #[test]
     fn a_take_in_slices_admits_what_one_pass_admits() {
         // Review 6 of the catalogue lane, finding 7, seed S2: each slice must go on from the room
@@ -2979,6 +2978,9 @@ mod tests {
         assert_eq!(sliced, whole, "the slices admit what one pass admits");
     }
 
+    /// **A mount is bounded in bytes read as well as in files** (review 3, finding 2): files whose
+    /// sizes sum far past the store's text are read only while the room lasts, and a file too
+    /// large to be mirrored is counted without being read.
     #[test]
     fn a_mount_reads_no_more_bytes_than_the_store_has_room_for() {
         let (dir, mounts) = project_folder("bytes");
