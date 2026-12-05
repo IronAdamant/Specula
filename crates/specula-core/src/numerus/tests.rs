@@ -48,7 +48,7 @@ fn operand(r: &mut Lcg, by: &'static Instrument) -> Reading {
     let v = r.value(-30, 30);
     let e = match r.below(6) {
         0 | 1 => 0.0,
-        2 => v.abs() * f64::from_bits(((1023 - r.below(50)) as u64) << 52),
+        2 => v.abs() * f64::from_bits((1023 - r.below(50)) << 52),
         3 => v.abs().next_up() - v.abs(),
         4 => v.abs() * (1.0 + 4.0 * r.unit()),
         _ => v.abs() * 1.0e-15 * r.unit(),

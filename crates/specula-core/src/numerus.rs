@@ -396,6 +396,7 @@ pub struct Dd {
     pub lo: f64,
 }
 
+#[allow(clippy::should_implement_trait, reason = "plain methods on a value type of the truths, called as methods without importing the operator traits")]
 impl Dd {
     /// `x` exactly.
     pub fn new(x: f64) -> Dd {
@@ -1028,8 +1029,12 @@ pub struct Calibrated {
     cases: fn() -> Vec<Case>,
     /// For an instrument exact on every input: the cases (by index) and what a naive computation
     /// of each gives.
-    naive: Option<fn() -> Vec<(usize, f64)>>,
+    naive: Option<Naive>,
 }
+
+/// For an instrument exact on every input: the cases (by index) and what a naive computation of
+/// each gives.
+pub type Naive = fn() -> Vec<(usize, f64)>;
 
 /// What a list's entry came to ([`Calibrated::run`]).
 #[derive(Clone, Debug)]
@@ -1067,7 +1072,7 @@ impl Calibrated {
     }
     /// An instrument exact on every input: every case must read exact, and for at least one of
     /// the cases `naive` names, a naive computation must be wrong where the instrument is right.
-    pub const fn exact_everywhere(instrument: &'static Instrument, cases: fn() -> Vec<Case>, naive: fn() -> Vec<(usize, f64)>) -> Calibrated {
+    pub const fn exact_everywhere(instrument: &'static Instrument, cases: fn() -> Vec<Case>, naive: Naive) -> Calibrated {
         Calibrated { instrument, cases, naive: Some(naive) }
     }
     /// The instrument's name.
