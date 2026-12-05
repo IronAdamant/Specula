@@ -422,7 +422,7 @@ fn volume_cases() -> Vec<Case> {
 /// truth is computed in integers ([`exact_truth`]); a tetrahedron with a corner off the grid of
 /// 2⁻³⁰ m, or too flat to be measured, is left out.
 fn thin_tetrahedra() -> Vec<Case> {
-    let mut r = Lcg(0x7465_7472_61);
+    let mut r = Lcg(0x0074_6574_7261);
     let mut out = Vec::new();
     for k in 0..2000 {
         let mut p = [[0f32; 3]; 4];
@@ -728,7 +728,7 @@ fn jagged_cases(what: Measure) -> Vec<Case> {
     }
     if what == Measure::Extent {
         // Each axis from about −3e-7 to 1048576.125: 66 bits apart, so the difference rounds.
-        let (hi, lo) = (1_048_576.125f32, -3.0e-7f32);
+        let (hi, lo) = (1_048_576.0f32 + 0.125, -3.0e-7f32); // 2^20 + 2^-3, exact in f32
         let m = MeshData {
             positions: vec![[hi, lo, 0.25], [lo, hi, 0.5], [0.25, 0.5, hi], [0.5, 0.25, lo]],
             indices: vec![0, 1, 2, 0, 2, 3, 0, 3, 1, 1, 3, 2],
