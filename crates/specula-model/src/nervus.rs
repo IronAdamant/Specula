@@ -1,5 +1,5 @@
-//! The nerve's measures of a mesh, and the registry of every instrument the nerve has with its
-//! calibration cases (docs/design/NERVUS.md, "The number record" and "The calibration set").
+//! The nerve's measures of a mesh, with their instruments and calibration cases
+//! (docs/design/NERVUS.md, "The number record" and "The calibration set").
 //!
 //! A mesh's [`volume`], [`area`] and [`extent`] are read from its positions and triangles alone,
 //! as [`Reading`]s whose bounds are the rounding of the arithmetic, derived for each mesh from its

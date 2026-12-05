@@ -125,69 +125,156 @@ already, so no new edge is needed; the studio was the other choice and is unreac
 `specula-corpus` and `specula-model`. (`mensura` is the gate's speed reference in `tools/examen`, so
 the record is *numerus*, the number.) A measure answers a `Measured`, which is
 `Result<Reading, NotMeasured>`: a number with its bound, or why there is none. A `Reading` holds a
-value, a `Unit` (`m`, `m2`, `m3`, `kg`, `yr`, `deg`, `ratio`), what it was read from, the instrument
-that read it, and a `Bound`: `Exact`, `Within(e)` or `Estimate`. Its fields are private: **a bound
-comes only from an `Instrument`** (`Instrument::exact`, `Instrument::within`) or from the record's
-own arithmetic; `Reading::estimate` is open to anyone and claims nothing. A value that is not a
-finite number is never a reading.
+value, a `Unit` (`ratio`, `count`, `m`, `m2`, `m3`, `kg`, `yr`, `s`, `deg`, `rad`, `px`; the
+engine's angles are radians, degrees are for what a table or a person states), what it was read
+from (at most four sources named, then "and N more"), the instrument that read it, and a `Bound`:
+`Exact`, `Within(e)` or `Estimate`. `Exact` means the binary number the f64 holds is the truth; a
+decimal the f64 cannot hold (a table's `0.1`) is read by `Instrument::decimal`, within the print's
+rounding and half the float's step. Its fields are private: **a bound comes only from an
+instrument** (`exact`, `within`, `decimal`) or from the record's own arithmetic;
+`Reading::estimate` is open to anyone and claims nothing. A value that is not a finite number is
+never a reading.
 
-**Arithmetic, only what the first measures need, each bound proved.** `add` and `sub` (the sum of
-the bounds and the sum's rounding, found exactly by TwoSum: exact stays exact where nothing
-rounded), `scale` by an exact constant (TwoProduct, without a fused multiply-add), `ratio` of one
-unit (`(ea + |a/b| eb) / (|b| − eb)` and the rounding; not measured when the divisor's bound
-reaches zero: a share of nothing is not a number). Any estimate in makes an estimate out; another
-unit is not measured. `against(Band)` says `Inside` only when every value the bound allows is
-inside, `Outside` with by how far (a reading), `Straddles`, or `Unknown` (an estimate, another
-unit): never a pass. Every bound is rounded outwards by whole float steps.
+**Arithmetic, each bound proved and held against exact truths.** `add` and `sub` (the sum of the
+bounds and the sum's rounding, found exactly by TwoSum: exact stays exact where nothing rounded),
+`scale` by an exact constant and `mul` of two readings (TwoProduct; the unit kept where one is: m ×
+m is m², m × m² is m³, anything by a ratio or a count is itself; any other pair is not measured),
+`ratio` of one unit (`(ea + |a/b| eb) / (|b| − eb)` and the quotient's rounding; not measured when
+the divisor's bound reaches zero: a share of nothing is not a number). Any estimate in makes an
+estimate out; another unit is not measured. **A reading made by arithmetic names no instrument**
+(`by` is absent): a sum of five dimensions is not "corpus.dimension", whose claim is for one read.
+`against(Band)` says `Inside` only when every value the bound allows is inside, `Outside` with by
+how far (a reading), `Straddles`, or `Unknown` (an estimate, another unit): never a pass. Whether a
+truth is within a bound (`holds`, `holds_dd`) is decided exactly (the sign of a sum of floats, as
+an expansion), never by floating comparison. Every bound is rounded outwards by whole float steps.
+The module's tests hold each operation against truths computed in double-double or integers on
+fixed random inputs, not only that a bound is positive.
 
 **JSON.** `{"value":0.412346,"within":0.000051,"unit":"m","from":"a mesh","by":"mesh.extent"}`;
-`"exact":true` or `"estimate":true` in place of `within`; `{"not_measured":"why"}`. A value is
-printed to the decimals that keep its rounding under a tenth of its bound and to seven significant
-digits at most; the bound printed is widened by that rounding and rounded up, so what is printed is
-still true (a test reads the text back and holds it). A list (`Readings`) says its commonest unit,
-source and instrument once and each item only what differs. Floats are written by `specula-core`'s
-JSON (the shortest decimal that reads back to the same float: Rust's own, exact and the same on
-every platform); the record adds only exact decimal formatting, so the same reading prints the same
-bytes everywhere.
+`"exact":true` or `"estimate":true` in place of `within`; `"by"` left out when no instrument read
+it; `{"not_measured":"why"}`. A value is printed to at most seven significant digits (values of
+1e7 and over too) and no finer than a tenth of its bound; the bound to two
+significant digits, widened by the value's rounding and rounded up, so what is printed is still
+true (a test reads the text back and holds it); `-0` is never printed. A list (`Readings`) is
+`{"unit":…,"from":…,"by":…,"read":{name:item,…}}` in one pass: its commonest unit once; one
+source, or a table of sources that items name by index (`"from":2`, the first by nothing); one
+instrument, or a table that items name by index (an item with no `by` was made by arithmetic).
+Names in a list are unique (`push` refuses a second). Floats are written by `specula-core`'s JSON
+(the shortest decimal that reads back to the same float: Rust's own, exact and the same on every
+platform); the record adds only exact decimal formatting, so the same reading prints the same bytes
+everywhere. `specula_corpus::proportions_read` of the typical female body (55 readings) prints
+4,267 bytes, against 5,082 before the sources and instruments were tabled.
 
-**Determinism.** Only IEEE basic operations, square roots, comparisons and exact decimal formatting
-(no platform maths), so `specula-corpus` and `specula-model`, simulation crates, hold it. Debug and
-release give the same bits by the same rule (Rust does not reassociate floats); no test builds both
-yet: holding it would need the gate to run the calibration test in release too and compare the
-bytes of `the_same_input_gives_the_same_bytes`'s text.
+**Determinism, and why no fused multiply-add.** Only IEEE basic operations, square roots (correctly
+rounded on every target), comparisons and exact decimal formatting: no platform maths, no hashed
+containers. `f64::mul_add` is not used, and may not be: on this toolchain (windows-gnu) it is not
+correctly rounded. The review's example: for a = 497171198.0026858 and b = fl(1/3), the residual
+`mul_add(a, b, −a·b)` came out 2^32 units off where Dekker's exact product gives 0, so a TwoProduct
+built on it would have reported a rounding that never happened (and its first fuzz run reported
+1,645 false violations from it). Dekker's splitting is used instead. `crates/specula/tests/calibratio.rs`
+holds this: `numerus.rs`, its folder and every `nervus` module call no `mul_add`, `powi`, `powf`,
+logarithm, exponential, trigonometry or rounding except through `dmath::`, and name no `HashMap`,
+`HashSet` or `RandomState` (the number record is in `specula-core`, which the simulation crates'
+clippy lists do not cover). Debug and release give the same bits by the same rule (Rust does not
+reassociate floats); no test builds both yet.
 
 ## The calibration set
 
-**The registry** is `specula_model::nervus::REGISTRY`: each instrument with the function that
-makes its cases. A `Case` is a reading, the true value in closed form, an *allowance* (how far the
-input itself is from the truth, derived for that case: a faceted sphere's shell, the rounding of
-points to f32) and a *tight* (the loosest bound the case accepts, so a loose constant fails for
-being loose). `crates/specula-model/tests/calibratio.rs`, which the gate runs with the workspace's
-tests, fails when a reading does not hold its truth, when a bound is looser than its case allows,
-when a reading was made by another instrument or is an estimate, when a listed instrument has no
-case, and when any `Instrument::new("…")` in the workspace's sources is not listed. It lives in
-`specula-model` because that is the highest crate holding an instrument; an instrument in the studio
-or the engine moves the registry there.
+**Each crate that measures has a module `nervus`** whose instruments are private `static`s and whose
+`calibrated() -> &'static [Calibrated]` lists each with the function that makes its cases (only the
+module mints readings; the list hands out the name, unit and claim and runs the cases, never the
+instrument). Today: `specula_corpus::nervus` (`corpus.dimension`, `corpus.row`, `frame.length`)
+and `specula_model::nervus` (`mesh.volume`, `mesh.area`, `mesh.extent`). A `Case` is a reading,
+the true value (with a low part where one float is not enough), an *allowance* (how far the input
+itself is from the truth, derived for that case: a faceted sphere's shell, the rounding of points
+to f32) and a *tight* (the loosest bound the case accepts, so a loose constant fails for being
+loose).
 
-| Instrument | Claims | Cases | Worst error |
+**`crates/specula/tests/calibratio.rs`**, which the gate runs with the workspace's tests, runs every
+crate's list (each crate also runs its own in its own tests) and fails when:
+
+- a reading does not hold its truth within its bound and the allowance (decided exactly), a bound is
+  looser than its case allows, a reading was made by another instrument or is an estimate, or an
+  instrument has no case;
+- **an instrument has no case that stresses its bound**: an allowance of at most a tenth of the bound
+  and an error of at least a thousandth of it. Without such a case a bound set to zero or to a
+  thousandth of itself passes (the first review seeded ten such faults and every one passed), since
+  a case with no allowance on exact input has no error, and a case with a large allowance hides the
+  bound in it. An instrument exact on every input is declared so (`Calibrated::exact_everywhere`),
+  must read exact on every case, and must name a case where a naive computation is wrong;
+- **the scan** of `crates/`, `games/` and `tools/` (by tokens: comments and string literals are
+  skipped, nested block comments and raw strings included) finds an instrument made any other way
+  than as the initialiser of a non-`pub` `static` in a `nervus` module (`nervus.rs` or a file under
+  `nervus/`), named by a string literal, through the constructor (any spacing, across lines); or an
+  alias (`as`) or a glob import of the number record; or the type imported outside a `nervus` module
+  or re-exported; or a name declared twice; or a name declared and listed by no crate's
+  `calibrated()`, or listed and not declared. The number record's own tests (`numerus/`) are the one
+  named exemption. The first review's five evasions (a public static minted from another crate, a
+  second static under a listed name, an alias, a spaced call, an instrument leaked at run time) and
+  a comment that looks like a declaration are fixtures of the test: the five are refused and the
+  comment is not read. **What the scan cannot see:** a procedural macro's output, `include!` of a
+  file outside the scanned folders, an instrument copied by `unsafe`, and a function of a `nervus`
+  module that mints readings for any number it is given (the statics are private; what the module
+  does with them is its review's to read). A file is held only if it names `numerus`, so the
+  musical `Instrument` of `specula-audio` is not read as this one.
+
+| Instrument | Claims | Cases | The case that stresses it (error / bound) |
 |---|---|---|---|
-| `mesh.volume` | the rounding of the divergence sum, per mesh from its own terms (≤ 6e-11 m³ on the cases) | 14: boxes exact and far from the origin, four flat solids, five spheres, a 4% stretch, a 2 mm dent | 0 on exact inputs; spheres within their shell (57% of it at its worst) |
-| `mesh.area` | the rounding of the cross products and the sum (≤ 7e-11 m²) | 12: as above but the dent | as above |
-| `mesh.extent` | exact, or the difference's rounding found by TwoSum | 26 | exact on every box; spheres within twice their chord error |
-| `corpus.dimension` | the table's six printed digits times each input, and the arithmetic (≤ 0.012 mm) | 238: every length of both typical bodies against the mean; five parts against the stature on fourteen bodies | 43% of bound and allowance |
-| `corpus.row` | a row's printed digits; the line adds the slope times the stature's own bound | 52: the survey's six identities on means and lines | 28% of the bound |
-| `frame.length` | the arithmetic's rounding along a path (≤ 4e-15 m) | 8: 3-4-5 paths, an ankle's height and a whole figure, level and turned | 2% |
+| `mesh.volume` | the rounding of each determinant and of the sum, per mesh from its own terms, widened by the rounding of computing it | 1,894: boxes, flat solids, spheres in their shells, the stretch and the dent, twelve jagged closed meshes at 0, 1e4 and 1e6 m (truths in integers), 2,000 thin tetrahedra drawn by a fixed generator (those on the grid and measurable) | a thin tetrahedron, 0.13 |
+| `mesh.area` | the rounding of the cross products and of the sum | 24 | a jagged mesh at 1e4 m, 0.013 |
+| `mesh.extent` | exact, or the difference's rounding found by TwoSum | 65 | a tetrahedron spanning 66 bits, 1.0 |
+| `corpus.dimension` | each coefficient's print (half a unit of its last digit) times its input, the float's step, and the arithmetic | 1,182: every length of the typical bodies against the means; five parts against the stature on 37 bodies; every length of two bodies against the farthest value the printed table allows | the farthest value, 1.0 (the five-part identity alone reaches 0.32) |
+| `corpus.row` | a row's printed digits; the line adds the slope times the stature's own bound | 52: the survey's identities on means and lines | a mean from its parts, 0.83 |
+| `frame.length` | the arithmetic's rounding along a path | 728: 3-4-5 paths, an ankle above its sole, a whole figure, level and turned, and random frames with truths in double-double | a random frame's knee to hip, 0.16 |
+
+**Why `mesh.volume`'s bound is no longer doubled.** Its derivation (9 u of each determinant's
+products' sizes, the sum's n + 1 u, over 6) was doubled "for computing it". That made the bound twice
+what the derivation proves, and the best case then used 0.002 of it: the jagged spheres' many
+roundings cancel. The rounding of computing a bound of positive terms is at most (n + 16) u of it,
+so it is widened by 2(n + 16) u (under 1e-9 at the four million triangles measured). A thin
+tetrahedron (one determinant, its products cancelling) is where the roundings are least cancelled:
+2,000 of them, and the worst uses 0.13 of the bound. More is not to be had honestly: 9 u is the
+worst case of five roundings and the inputs' differences, and a single determinant's error is
+seldom over 2 u.
+
+**What volume says of a sheet.** A mesh met on both sides (a two-sided sheet), or a solid that f32
+has collapsed flat (a small box far from the origin), is closed and its faces cancel: its volume is 0
+within its bound, which would read as a measured solid of no size. Such a mesh is **not measured**
+(`not_measured`: its faces cancel). An open mesh is not measured; an inward one reads negative.
 
 The seeded faults are found at their size: the 4% stretch reads 0.04 m on x (and 0 on y) and
 0.04 m³, off only by 1.04's own rounding to f32; the 2 mm dent reads `−h² d` in volume exactly. **No
 measure in this slice sees where a dent is**: volume sees how much was taken out, extent nothing.
-The dent's place belongs to N2 and N3.
+The dent's place belongs to N2 and N3. The first review's ten faults that passed before (each bound
+set to zero, halved or divided, a rounding left out of the arithmetic) are each failed now by a
+case: the record is in the lane's notes.
 
-**Adding a measure.** Declare its `static Instrument` beside it with its claim, give it a cases
-function whose truths are closed forms, and list both in `REGISTRY`. A measure that returns a plain
-struct (as N3's turned faces will) becomes records by giving each number field its instrument
-(`TURNED.within(count, 0.0, "a mesh")` for a count that is exact; an area or angle with its derived
-bound) and a `to_readings() -> Readings` beside its old `to_json`, its old fields kept.
+**How a new measure joins.**
+
+1. In the crate's `nervus` module (make one if there is none: `nervus.rs`), declare
+   `static NAME: Instrument = Instrument::new("family.measure", Unit::…, "what it reads", "how its
+   bound is derived");`. Not `pub`; the name a string literal, unique in the workspace.
+2. Write the measure there, returning `Measured`, its bound derived from its own terms (never a
+   constant), as `NAME.within(value, e, from)` or `NAME.exact(…)`; `not_measured(why)` where no
+   bound can be stated.
+3. Write a cases function whose truths are known apart from the measure (closed form, integers,
+   double-double), with **at least one case that stresses the bound** (an input where the
+   arithmetic rounds and the truth is exact: allowance at most a tenth of the bound, error at least a
+   thousandth of it); or declare it exact on every input with `Calibrated::exact_everywhere` and a
+   case where a naive computation is wrong.
+4. Add `Calibrated::new(&NAME, cases)` to the module's `calibrated()`. A crate whose list is new is
+   added to `lists()` in `crates/specula/tests/calibratio.rs` (the scan fails until it is).
+5. Seed a fault in the bound (zero, half) and see the calibration fail before you trust it.
+
+A measure that returns a plain struct (as N3's turned faces will) becomes records by giving each
+number field its instrument (`TURNED.exact(count, "a mesh")` for a count; an area or angle with its
+derived bound) and a `to_readings() -> Readings` beside its old `to_json`, its old fields kept.
+
+**Owed to the slice that makes the tool.** The measures are not a tool yet. When one is: `volume`'s
+test of closure keeps two ordered maps (the points and the edges) and takes about 1.5 s on 2 million
+triangles (area 60 to 90 ms; the triangles themselves are read in place, nothing collected), so the
+tool runs it off the engine thread (`Engine::offload`, AGENTS rule 15) with the triangle ceiling of
+`MAX_TRIANGLES` (4 million) as its argument's bound.
 
 ## What still returns a bare number (the later slices' work)
 
