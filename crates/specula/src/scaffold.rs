@@ -647,9 +647,9 @@ builds it and answers its triangles, its bounds, `closed` (true: watertight) and
 Nothing needs exporting, and no script of your own, to learn those. A recipe that is wrong is
 refused with the field and what is accepted there. `specula call model_build_all '{}'` builds
 every recipe in `assets/models/` and answers a line each (triangles, size, closed, or why it
-was refused). Recipes may sit in subfolders too, down to eight folders (`assets/models/props/`):
-each is the project's like any other, `model_build_all` builds one folder at a time (its
-`folder`, as `models/props`), and a recipe's includes are the recipes of its own folder.
+was refused). Recipes may sit in subfolders, to eight deep (`assets/models/props/`):
+`model_build_all` builds one folder at a time (its `folder`, as `models/props`), and a
+recipe's includes are the recipes of its own folder.
 
     specula call studio_sheet '{"recipe": "models/NAME.json"}'
 
@@ -676,8 +676,7 @@ large front view: `"views": ["front"], "tile": 512`. For several models in one i
 - **A budget**: `"budget": {"max_triangles": N}` in a recipe refuses a build over it, with the
   count.
 - **A body** (bones with flesh): a section may differ front and back, sit off its bone and
-  have its own squareness: `model_schema '{"of": "body"}'`, its `section`. The front is
-  toward head-to-tail × side (up +Y, side +X: front toward -Z).
+  have its own squareness: `model_schema '{"of": "body"}'`, its `section`.
 "##;
 
 const CHECKS_NOTE: &str = r##"---
