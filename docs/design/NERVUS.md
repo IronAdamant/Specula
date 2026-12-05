@@ -3,7 +3,8 @@
 A plan, set on 2026-12-04, for how the engine prepares what it shows an agent so that the agent
 can measure a form and trust the number, instead of judging a picture and testing the judgement
 afterwards. Part of M6 part 4 ([ROADMAP.md](../ROADMAP.md), the item "The engine as the agent's
-optic nerve"); done before part 5 begins. Built so far: the number record and its calibration (below).
+optic nerve"); done before part 5 begins. Built so far: the number record and its calibration, and
+the first slice of N1 and N2 (below).
 
 ## The owner's words
 
@@ -320,6 +321,150 @@ test of closure keeps two ordered maps (the points and the edges) and takes abou
 triangles (area 60 to 90 ms; the triangles themselves are read in place, nothing collected), so the
 tool runs it off the engine thread (`Engine::offload`, AGENTS rule 15) with the triangle ceiling of
 `MAX_TRIANGLES` (4 million) as its argument's bound.
+
+## The skeleton and the outline as numbers (N1 and N2, first slice: 2026-12-06)
+
+The first part of N1 and of N2, as instruments with derived bounds and calibrations; no tool yet
+(the tool is "What is built first"'s, with the boundary check owed there). The code is
+`specula_model::nervus::sectio`. What the note left open and this slice decided is marked
+*decided*, with the reason.
+
+**Words.** `u = 2⁻⁵³`, the unit roundoff of `f64`. A body's skeleton is a list of named bones,
+each with a parent earlier in the list (or none), a head `a` and a tail `b`, and a side direction
+(caro's: the bone's breadth is measured toward it). The recipe gives each coordinate as a number
+`x` (an `f64`), and the body is built on `x̃ = fl₃₂(x)`, the `f32` nearest it. For an `f32` value
+`y`, `h(y) = 2^(E(y) − 24)` with `E(y)` its binary exponent (`2⁻¹⁵⁰` for 0 and the subnormals):
+half its step, so `|x̃ − x| ≤ h(x̃)` whatever `x` rounded to `x̃` (at a power of two the step below
+is half the one above, and `h` takes the larger). A bone has at most `caro::MAX_PARTS` = 64 bones
+(twins of mirrored bones counted) and each at most `caro::MAX_STATIONS` = 8 stations: every
+answer is bounded by those.
+
+### N1: the skeleton
+
+For each bone: its name, its parent's name, its head and tail (six coordinates), its length and
+its direction (three components). *Decided:* the reading's value is the built body's (`x̃`: what
+the field and the mesh were made from), and its bound covers the number asked for (`x`), which is
+the truth a calibration holds it against.
+
+- **A coordinate** (`skeleton.point`, m): `x̃`, within `h(x̃)`.
+- **The length** (`skeleton.length`, m): `L̂ = fl(√(d₀² + d₁² + d₂²))`, `d_k = fl(b̃_k − ã_k)`. The
+  vectors asked and built differ at each end by at most `η_a = ‖h(ã)‖₂` and `η_b = ‖h(b̃)‖₂`
+  (`h` of each coordinate), so by the triangle inequality `|L̃ − L| ≤ η_a + η_b` (`L̃` the length
+  of the built bone, `L` of the one asked). Computing `L̃`: each difference rounds once (`u`
+  relative), each square once, two sums of positive terms, a root: the sum is within `5u` of
+  itself (to first order; `(1 + u)⁵ − 1`), the root halves that and rounds once more:
+  `|L̂ − L̃| ≤ 3.5u L̃ ≤ 4u L̂`. **Bound: `η_a + η_b + 4u L̂`**, rounded up by whole steps.
+- **The direction** (`skeleton.direction`, ratio): `û_k = fl(d_k / L̂)`. For two vectors `p`
+  (asked) and `q` (built), `|p/|p| − q/|q|| ≤ |p − q|/|q| + ||q| − |p||/|q| ≤ 2|p − q|/|q|`, and
+  `|p − q| ≤ η_a + η_b`; each component is at most the vector's length. Computing it: `d_k` one
+  rounding, `L̂` `3.5u`, the division one: `6u |û_k|`. **Bound: `2(η_a + η_b) / (L̂(1 − 4u)) +
+  6u |û_k|`**. A bone of length 0 has no direction: not measured.
+
+### N2: the outline at the skeleton's stations
+
+**Where.** A bone's stations are its own sections' places `t` (the body's own stations, where it
+has them), else `t ∈ {0, ¼, ½, ¾, 1}` (*decided:* the section stations are where the body was
+given its sizes, so the outline is read where it was asked for). The station's point is `c = ã +
+t (b̃ − ã)`; its plane `P` passes through `c` square to the bone, `e = (b̃ − ã)/L̃`; in it, `s` is
+the side (the bone's side made square to `e`, or caro's fallback: X, or Z for a bone along X) and
+`w = e × s` is the front. Coordinates in the plane are `(U, V) = ((p − c)·s, (p − c)·w)`.
+
+**The cut.** A vertex is above when `(p − c)·e ≥ 0`, else below (a vertex on the plane counts
+above: so every triangle has none or two edges that cross). A crossing edge gives the point where
+its straight line meets `P`. In a triangle wound counter-clockwise from outside, with its lone
+vertex `k` (the one on its own side), the segment runs from the point on edge `(k, k+1)` to the
+point on edge `(k+2, k)` when `k` is above, and back when it is below: then the solid's section
+lies to the left of every segment seen from `+e` (by the winding alone, with no arithmetic to go
+wrong). Points on one edge are one point; segments joined at points are a **loop**. A loop's
+**winding** about the bone's point (`U = V = 0`) and its **area** (`½ Σ a × b` over its segments)
+need no order of the segments.
+
+**Which loop.** *Decided:* the loop that winds round the bone's point (the least in area when
+several do: a hole's loop winds the other way); when none does, the one whose segments come
+nearest it, at what distance. The answer says how many loops the plane cut and which was read.
+
+**The readings of the loop** (each through its own instrument):
+`outline.breadth` = max U − min U; `outline.depth`, in front = max V and behind = −min V (from the
+bone, so a section off the bone reads its offset); `outline.girth` = the perimeter of the loop's
+convex hull, a tape drawn tight round it (*decided:* the hull's and not the loop's own length,
+because the loop's length has no bound against the surface: a mesh within any distance of a
+surface can zigzag to any length; and the survey's girths are tapes); `outline.area` = the area
+the loop encloses.
+
+**What the mesh is to the surface: `δ_P`.** Every bound below is in terms of one number given with
+the mesh, `δ_P`: *the read loop and the surface's loop in the same plane are each within `δ_P` of
+the other* (their Hausdorff distance in `P`). It is not the instrument's to know: it is a fact of
+how the mesh was made, derived for each kind of mesh:
+
+- *A polyhedron whose vertices lie on the surface* (the calibrations'): the plane's cut of each
+  face is a chord inside the surface, so `δ_P` is the largest sag of those chords in the plane,
+  in closed form for each shape (a ring of `N` points on a circle of radius `r`: `r(1 − cos π/N)`;
+  a sphere's lat-long faces at height `z`: from each face's circumradius), plus what rounding the
+  vertices to `f32` moved (each vertex at most `m`, so every point of a face at most `m`; a face
+  square to the plane moves its cut by at most `2m`, a face of slope `g` to the plane by `(1 + g)m`).
+- *The engine's mesher* (dual contouring, `sdf.rs`): **it states no tolerance.** What it does
+  guarantee: every vertex is kept in its own cell (clamped to the cell's box), and every face lies
+  in the four cells round an edge whose two samples differ in sign. Those four cells make a box
+  `2h × 2h × h` round the edge (`h` the cell), and the edge holds a zero of the sampled field, so
+  **every point of the mesh is within `√3 h` of the sampled field's surface** (the box's far
+  corner from the edge's farthest point). The other way: a surface point `x` whose surface has a
+  reach at least `√3 h / 2` has balls of that radius touching it inside and outside; each holds a
+  sample (no point is farther than `√3 h / 2` from one), the two samples differ in sign, and a
+  mesh that separates the inside samples from the outside ones crosses the segment between them,
+  within `√3 h` of `x`. The sampled field is the exact one within its rounding `σ` (caro's
+  `slack`), which moves the surface by `σ_d ≈ L σ` (`L` the field's divisor, the least slope of
+  the field at its surface taken as `1/L`). So **`δ = √3 h + σ_d`, the engine's own bound**,
+  under those assumptions (a reach of `√3 h / 2`, a mesh that separates its samples, a slope of
+  `1/L`): not proved for every body, and loose: the mesher's vertices lie much nearer than that
+  where the surface is smooth (the person's lengths are held to a sixth of a cell, seen, not
+  proved).
+- *From 3D to the plane.* `δ` is a distance in space; the cut is in a plane. Let `r̂` be the
+  direction in `P` from the bone's point, and `κ` the least of `n · r̂` over the surface near the
+  station (`n` its unit normal). A point of the plane `a` from the surface along `r̂` is at least
+  `κ a` from it, so in the plane, along `r̂`, each loop is within `δ_P = δ/κ` of the other (given
+  that the section is star-shaped round the bone's point and the mesh separates in the plane as in
+  space). For a section of half sizes `A ≥ B` (an ellipse) on a bone whose sizes change by at most
+  `g` a metre, `κ ≥ 2AB / ((A² + B²) √(1 + g²))`; a circle on a straight limb has `κ = 1`.
+
+**The bounds.** With `d = δ_P + η`, where `η = 2⁻²⁸ (R + |c|₁)` (`R` the most `|p − c|₁` of the
+loop's edges' ends) covers the arithmetic of the frame, the heights and the points on the edges
+(each a few `u` of those sizes, through a slope of `(1 + g)/κ` up to `2¹⁶`):
+
+- **Breadth: `2d + u B̂`.** The breadth is the sum of the loop's support functions at `s` and
+  `−s`; two sets within Hausdorff distance `d` have support functions within `d` in every
+  direction (no convexity needed).
+- **Depth in front, behind: `d + u |D̂|`**, the support function at `w` and at `−w`.
+- **Girth: `2πd + (n + 4) u Ĝ`** (`n` the hull's corners), **where the surface's loop is convex**:
+  then `Ĝ` is the perimeter of the hull of a set within `d` of it both ways, and by Cauchy's
+  formula (the perimeter is the integral of the support function over the directions) the two
+  perimeters differ by at most `2πd`. The chord polygon of the cut reads under the true perimeter
+  (an inscribed polygon is shorter than the convex curve it is inscribed in): that under-reading is
+  within this bound, since the chords are within `d`.
+- **Area: `(Ĝ + 2πd) d + πd² + (n + 4) u Σ|a × b|/2`**, where the surface's loop is convex and
+  the loop holds the bone's point: then the region the loop encloses lies between the inner
+  parallel set `C ⊖ d` (connected, holding the bone's point, crossed by no point of the loop) and
+  the outer one `C ⊕ d` (Steiner: `area(C ⊕ d) = A + P d + π d²`; `area(C ⊖ d) ≥ A − P d`), with
+  the true perimeter `P ≤ Ĝ + 2πd`. A loop that does not hold the bone's point: area not measured.
+- **Convexity is checked where it can be refuted.** If the surface's loop is convex, every point of
+  the read loop is within `2d` of the boundary of its hull (it is within `d` of a supporting line
+  of the convex loop, and the hull reaches at most `d` past that line). A point deeper than that
+  refutes it: the girth and the area are **not measured** (`the section is not convex within its
+  bound`); the breadth and depths hold regardless.
+
+**What the calibrations hold** (`sectio`'s cases, run by the gate with the other instruments):
+an inscribed capsule (circles of `2πr`, `πr²` at every station of its cylinder, and a station in
+its cap at height `z`, a circle of radius `√(r² − z²)`), two capsules at 60 degrees (stations
+away from the join, where each plane also cuts the other limb: two loops, the right one read), a
+section with a front and a back of different depths, an offset middle and a squareness of 3 (its
+perimeter and area held between the inscribed and the circumscribed polygons of 4,096 points on
+the exact curve: those brackets are the truth's own stated error), the engine's mesher's capsule
+(the `√3 h` bound), and the skeleton of the median man as his recipe asks for it.
+
+**Left of N1 and N2 after this slice:** joint angles and the corpus's bands (N1's table); the
+named views (front, side, top) and stations every 2% of stature with a reference band (N2's
+table); a tighter mesher bound (from the field at the cut's points and a proved slope, which the
+parked proof work has the pieces of); the tool that hands these to an agent (with the
+calibrated-instrument check at its boundary).
 
 ## What still returns a bare number (the later slices' work)
 
