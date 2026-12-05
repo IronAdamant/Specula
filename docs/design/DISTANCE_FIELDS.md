@@ -1133,6 +1133,101 @@ body, 2026-11-28). Held by `a_bodys_normals_are_its_fields_slope` and
 done (finding the parts near each vertex, then its six samples over them,
 `a_bodys_normals_are_charged_before_they_are_taken`).
 
+**7.11. The mesher's turned faces** (2026-12-05). A face is *turned* when its normal and the
+field's slope point into opposite half-spaces (`specula_model::inversa`, which lists each with
+its place, area and angle; `sdf::turned_faces` asks it of a sculpt's mesh). The slope is taken
+at the face's centroid, save at a crease: where the field a quarter of the face's longest edge
+in front of and behind the centroid is not what the centroid's slope says, the face is judged
+against the slope where the surface it lies against crosses its normal (the nearest sign change
+along that line, within its longest edge), and a face at a crease with no crossing in reach is
+not judged. Over every pinned sculpt and the five test bodies, every mesh of each build, the
+mesher made 504 of 141,780 triangles turned (542 by the slope at the centroid alone, as the
+measure first judged), from three causes:
+
+1. **A vertex held to its cell coordinate by coordinate.** Where the planes of a cell's
+   crossings meet outside the cell (at a crease), the QEF's minimiser is outside it; holding
+   each coordinate to the cell apart put the vertex on the cell's side, off the line along which
+   the QEF falls, and the quads round it folded into the solid. Mended: the vertex is the
+   furthest point of the line from its crossings' mass point to the minimiser still in the cell
+   (`a_vertex_held_in_its_cell_coordinate_by_coordinate_turned_a_face`: the lens two balls
+   have in common, at 8; the first example, the two balls joined sharply, showed a face 12 mm
+   out in the groove between them, past its middle, which the measure as it now judges a face
+   at a crease finds facing as its own ball does: misplaced, not turned).
+2. **The shorter diagonal.** A quad folded across its shorter diagonal, split along it, has one
+   triangle facing into the solid where the other split faces out. Mended: where a triangle of
+   the shorter split is more than 60 degrees from the slope at the quad's crossing, the field is
+   asked (it must rise along each triangle's normal at its centroid; eight evaluations, charged)
+   and the other split taken when only it faces out
+   (`the_shorter_diagonal_turned_a_face_the_other_split_does_not`: a box less a ball, at 8).
+   The two together clear the biped's two at its armpits and the forked body's two beside a
+   prong. Each of the four is a quad whose other split faces out, and three of them have a
+   corner whose QEF answer lay outside its cell; but **the other split alone clears all four**,
+   and the vertex held along the line alone clears none (with it alone the biped has three).
+   The forked body's two also lie where two sheets come close (cause 3). Measured by hand with
+   `OLD_TURNS` 1, 2 and 3 on 2026-12-05 (the sorting test that printed it is gone: no print is
+   allowed in it).
+3. **Two sheets nearer than the grid tells apart** (left): a tube, a slab or a gap thinner than
+   about a cell. One vertex a cell stands for both sheets there, the grid holds one sample
+   between them or none, and no place for the vertex follows both. Every turned face left on a
+   body is of this kind, on its coarse level (the two sheets within a cell of it along the
+   slope, facing each other or away, more than 120 degrees apart), save one: `pelvis_legs`'
+   in the notch where the legs part, on the middle line (115 degrees turned), where the legs'
+   sheets meet at an angle; it is pinned by name. **Its cause, found by the lane's second
+   review, is the mesher's:** it is one of the two triangles of a sliver quad (corners 964,
+   1197, 1196, 963) with two vertices 0.9 mm apart in a 25.9 mm cell; all four QEF answers lie
+   inside their cells, so the vertex held along the line does not touch it, and both splits
+   leave a sliver about 90 degrees from the slope (this one 90.7, the other split 89), so the
+   other split cannot clear it. With `OLD_TURNS` 2 it is as it is; with 1 or 3 it is 133.9
+   degrees and triangle 2771 joins it. The crease rule judges it at a crossing 0.16 of a cell in
+   front (115.4 degrees). A sliver: it has no visible effect. Most left on the
+   props are of this kind too (the fidelity skeleton's ribs, fingers and spine at their
+   recipes' resolutions, the tree's twigs).
+
+**Each mend apart**, turned faces over the 52 meshes (by the slope at the centroid alone, as
+measured by the lane's review; then as the measure judges now, measured by the lane's fix
+round): neither 542 and 504; the split alone 488 and 456; the vertex alone 482 and 451; both 436
+and 418. Both are kept. **Holding the vertex along the line costs something on sharp
+differences** (measured by the review: |field| over the cell at the vertices whose QEF answer
+lay outside their cell): a box less a ball at 48, mean 0.055 to 0.076 and most 0.085 to 0.112;
+an offset box less a ball at 48, most 0.157 to 0.184. Unions gain (two balls at 48, 0.072 to
+0.055), and over the 52 meshes the mean falls from 0.05853 to 0.05810.
+
+**What the change of the measure moved, apart from the mesher's** (2026-12-05, the lane's
+review): a box less a ball at 16 had three faces of the ball's cut on its sharp rim pinned as
+turned (about 95 degrees, with or without either mend) as an open finding of the mesher. They
+were the measure's: each centroid lies about 1.7 mm inside the box's face, where the field takes
+the box's slope, while each face is 14 degrees from the cut's. Judged at the cut they are right
+(`a_box_less_a_ball_at_16_has_no_turned_face_on_its_rim`; turned over, each is found:
+`inversa`'s `a_face_at_a_crease_is_judged_against_the_surface_it_lies_against`). Over the 52
+meshes the crease rule lowers the count by 38 before the mend and by 18 after it (436 to 418).
+**The 18 is a net** (measured by the lane's last fix round, 2026-12-05, after the second review,
+with the slope at the centroid alone taken at the whole mesh's step): 38 faces left the count
+and 20 joined it. Of the 38, 33 are judged right and 5 went to not judged; those 5 are folded
+against their neighbours (the fidelity skeleton's mesh 14, triangles 348, 351, 412 and 415, and
+the runestone's mesh 3, triangle 1041: each faces away from its 1-ring's normal), so they are
+still counted, as not judged, not passed. Of the 20 that joined, some are probably called turned
+wrongly by the crease rule (the skeleton's mesh 20, triangles 46, 47, 54 and 55: each agrees with
+its 1-ring, and the slope at each corner is on its front side); the second review found these.
+The crease rule leaves 16 faces not judged after the mend (15 before), all on the props. These
+are limits of the measure, not the mesher's: a fold the rule cannot place it does not judge, and
+at some creases it may call a right face turned.
+**By winding** a closed piece is judged by its depth (how many other closed pieces hold it), so
+a hollow's inner sheet is wound into the hollow and is right; before, all of it was called
+turned (an ellipsoid's shell at 32: 6,192 of 14,064). **That a piece held by another is a
+hollow is an assumption, and the caller states it** (`inversa::Nested`): it holds for a mesh
+of one field, where every sheet is a crossing of that field (`Nested::Hollow`, what the
+sculpt's callers pass), and not for a mesh of separate parts, one inside another, each wound
+outward (an eye in a head): read as a hollow, every face of the inner part is called turned (a
+ball of radius 0.1 inside one of 0.5: all of the inner ball's). Where it is not known
+(`Nested::Unknown`, for a mesh with no field behind it) a closed piece held by another is not
+judged, and its faces are counted as not judged
+(`a_part_inside_another_is_not_judged_unless_the_caller_says_it_is_a_hollow`).
+
+After the mend: no turned face at the full detail of any of the five bodies, and 418 in all, 16
+not judged (`every_body_at_full_detail_has_no_turned_face`, with a ceiling for each sculpt in
+`TURNED_LEFT`). The third cause is mended only by sampling finer where the sheets are close,
+which the mesher does not yet do.
+
 **What 7.3 to 7.6 do not say.**
 
 - The field is no distance: it reads short by `L ρ` near a flat bone and by `R − m` far out,

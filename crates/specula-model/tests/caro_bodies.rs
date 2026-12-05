@@ -101,8 +101,10 @@ fn each_test_body_meshes_closed_as_one_surface() {
 /// softened width, the widened reach and its hold at 4K, which moved three of the four again;
 /// then a tapering run's joint widened to the angle its bones' surfaces cross at, which moved
 /// all but pelvis_legs, whose runs do not taper at their joints; then every vertex normal taken
-/// from the field's slope, 7.10, which moved all five).
-const HASHES: [u64; 5] = [0x4876_14c0_ee4e_6c36, 0xcc38_ac46_fb41_81b4, 0x8a89_dddc_59c8_9f8d, 0xe309_b920_ba19_c03d, 0x243a_dcc8_c4a2_b0ec];
+/// from the field's slope, 7.10, which moved all five; then the mend of turned faces of
+/// 2026-12-05, 7.11, which moved all five again, the same in debug and release, keeping each
+/// mesh's triangle count and closed surface: with it switched off the hashes before it hold).
+const HASHES: [u64; 5] = [0x66ae_11c7_cbdb_d2d3, 0xa740_57a9_d1c1_5f32, 0xd297_e3b2_9634_345d, 0x3d06_5c90_291c_0d44, 0x93c0_4ee2_ed44_c51f];
 
 /// The same recipe makes the same bytes twice, and the same in a debug and a release build.
 #[test]

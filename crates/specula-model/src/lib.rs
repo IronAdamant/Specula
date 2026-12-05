@@ -98,6 +98,7 @@ pub mod csg;
 pub mod dmath;
 pub mod error;
 pub mod figure;
+pub mod inversa;
 pub mod exact;
 pub mod expr;
 pub mod facet;
