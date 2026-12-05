@@ -1,8 +1,13 @@
 //! A person made from a measured body (`homo`, docs/design/FABRICA.md, "The base surface from
 //! the measured body"): built through a recipe by its numbers, one closed surface, and measured
-//! as a tape and calipers measure a person (the old figure's own measuring) against every
-//! dimension it was asked for; across the survey's range; refused outside it; the same bytes in
-//! debug and release.
+//! as a tape and calipers measure a person (the old figure's own measuring) against the
+//! dimensions `Homo::marks` names: stature, bideltoid, chest, waist and hip breadths and depths,
+//! chest, waist, hip, thigh, lower thigh, calf, ankle, biceps, forearm, wrist, neck and head
+//! girths, head breadth and length, crotch height, and the arm to the fingertip. Measured inputs
+//! not measured on the mesh: hand breadth and girth, heel and foot breadth, ball of foot length,
+//! the malleoli's breadth, acromial height and knee height (they place or size stations, and no
+//! mark reads them yet). Across the survey's statures and at its limits; refused outside it; the
+//! same bytes in debug and release.
 
 #![allow(clippy::disallowed_methods, reason = "a test harness: the build times printed are measurements outside every result")]
 
