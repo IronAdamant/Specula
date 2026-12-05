@@ -225,6 +225,7 @@ over the forty, each measure's least and greatest share off:
 #[test]
 fn bodies_at_the_corpus_limits_measure_their_bodies() {
     let mut bad = Vec::new();
+    let mut matched = [0usize; homo::OUT_AT_THE_LIMITS.len()];
     let mut printed = String::new();
     for l in &homo::LIMIT_BODIES {
         let (name, stature) = (l.name, l.stature());
@@ -255,7 +256,11 @@ fn bodies_at_the_corpus_limits_measure_their_bodies() {
         printed += &format!("{name}: {} triangles, {:.2} s; worst (but the chest's girth) {worst}
 ", b.triangles, b.seconds);
         for r in &b.measures {
-            match homo::OUT_AT_THE_LIMITS.iter().find(|o| o.body == name && o.measure == r.mark.what) {
+            let listed = homo::OUT_AT_THE_LIMITS.iter().position(|o| o.body == name && o.measure == r.mark.what);
+            if let Some(k) = listed {
+                matched[k] += 1;
+            }
+            match listed.map(|k| &homo::OUT_AT_THE_LIMITS[k]) {
                 Some(o) if r.holds() => bad.push(format!("{name}: {} now holds ({:+.2}%; listed at {:+.2}%, {}): take it off the list", r.mark.what, r.off() * 100.0, o.off * 100.0, o.why)),
                 Some(o) if (r.off() - o.off).abs() > 0.001 => bad.push(format!("{name}: {} reads {:+.2}%, listed at {:+.2}%", r.mark.what, r.off() * 100.0, o.off * 100.0)),
                 Some(_) => {}
@@ -263,8 +268,12 @@ fn bodies_at_the_corpus_limits_measure_their_bodies() {
             }
         }
     }
-    for o in &homo::OUT_AT_THE_LIMITS {
+    // (Every listed measure was read off its body once: a mark renamed or dropped fails here.)
+    for (o, seen) in homo::OUT_AT_THE_LIMITS.iter().zip(matched) {
         assert!(homo::LIMIT_BODIES.iter().any(|l| l.name == o.body), "{} ({}) is no body of the test", o.body, o.measure);
+        if seen != 1 {
+            bad.push(format!("{}: {} is listed and was read {seen} times", o.body, o.measure));
+        }
     }
     println!("{printed}");
     assert!(bad.is_empty(), "{}
