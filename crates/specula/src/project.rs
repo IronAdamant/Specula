@@ -1187,6 +1187,28 @@ pub struct MountRead {
     pub cancelled: bool,
 }
 
+/// A mount's read being taken in on the engine thread, a slice of its files at a time
+/// ([`Disk::take_begin`], [`Disk::take_some`], [`Disk::take_end`]): a read of any size is taken in
+/// without holding the engine thread past a slice.
+pub struct Taking {
+    read: MountRead,
+    /// The next of `read.found` to look at.
+    next: usize,
+    room: Room,
+    held: Displace,
+    displaced: BTreeSet<String>,
+    files: Vec<(String, FileKind, Arc<str>, Stamp)>,
+    /// What the walks did not mirror, found while taking (the walk's index, the path, why).
+    skipped: Vec<(usize, String, String)>,
+}
+
+impl Taking {
+    /// How many of the files found have been looked at, and how many were found.
+    pub fn progress(&self) -> (usize, usize) {
+        (self.next, self.read.found.len())
+    }
+}
+
 /// A mount's disk work, which touches nothing of the engine's: each mount's folders listed
 /// ([`scan`]) and its files read in the order a mount takes them, **as many as the store's
 /// limits have room for** (`limits`, the share kept included, against an empty store: a store's
@@ -1706,51 +1728,69 @@ impl Disk {
     /// and is not taken is dropped. Nothing here touches the disk: what a file holds is what its
     /// read returned. Registers the mounts and starts the watcher.
     pub fn take_mounted(&mut self, mounts: Vec<Mount>, read: MountRead, store: &BTreeMap<String, ProjectFile>) -> Vec<(String, FileKind, Arc<str>, Stamp)> {
-        let MountRead { found, walks, mut reads, bytes_read, looks, .. } = read;
-        let mut walks: Vec<_> = walks.into_iter().map(|w| (w.skipped, w.truncated, w.unlisted, w.capped)).collect();
-        self.own_looks += looks;
-        self.bytes_read[0] += bytes_read[0];
-        self.bytes_read[1] += bytes_read[1];
-        let mut room = Room::with(store, self.limits);
+        let mut t = self.take_begin(read, store);
+        self.take_some(&mut t, store, usize::MAX);
+        self.take_end(mounts, t)
+    }
+
+    /// [`Disk::take_mounted`] in slices ([`Disk::take_some`], then [`Disk::take_end`]), begun
+    /// against the store as it is now.
+    pub fn take_begin(&mut self, read: MountRead, store: &BTreeMap<String, ProjectFile>) -> Taking {
         // (An own file arriving into a full share takes the place of a lower-ranked one: the
         // import displaces the same ones, from the same store, in the same order.)
-        let mut held = self.displaceable(store);
-        let mut displaced: BTreeSet<String> = BTreeSet::new();
-        let mut files = Vec::new();
-        for (_, path, i, rel, kind, meta) in found {
+        Taking { read, next: 0, room: Room::with(store, self.limits), held: self.displaceable(store), displaced: BTreeSet::new(), files: Vec::new(), skipped: Vec::new() }
+    }
+
+    /// Takes the read over again from its first file, against the store as it is now (the store
+    /// changed between two slices, so what was taken was taken against another store). A file
+    /// refused meanwhile is refused again, or admitted by the import, as any file is.
+    pub fn take_again(&mut self, t: &mut Taking, store: &BTreeMap<String, ProjectFile>) {
+        let read = std::mem::take(&mut t.read);
+        *t = self.take_begin(read, store);
+    }
+
+    /// Takes in up to `n` more of the files the read found, in its order; true once every one
+    /// has been looked at (then [`Disk::take_end`]).
+    pub fn take_some(&mut self, t: &mut Taking, store: &BTreeMap<String, ProjectFile>, n: usize) -> bool {
+        let end = t.read.found.len().min(t.next.saturating_add(n));
+        let mut room = t.room;
+        for k in t.next..end {
+            let (_, path, i, rel, kind, meta) = &t.read.found[k];
+            let (i, kind, meta) = (*i, *kind, *meta);
             let before = room;
             let (text_len_taken, blob) = if kind.is_binary() { (0, meta.0) } else { (meta.0 as usize, 0) };
-            if displaced.contains(&path) {
-                self.refuse(&path, kind, Unmirrored::PastLimit, Some(meta));
+            if t.displaced.contains(path) {
+                self.refuse(path, kind, Unmirrored::PastLimit, Some(meta));
                 continue;
             }
             // (`before`, from here: the room without this file, the places it displaced given up.)
-            let before = match room.take_or_displace(store, &path, kind, text_len_taken, blob, &mut held) {
+            let before = match room.take_or_displace(store, path, kind, text_len_taken, blob, &mut t.held) {
                 Ok(gone) => {
                     let mut base = before;
                     for g in &gone {
                         base.release(store, g);
                     }
-                    displaced.extend(gone);
+                    t.displaced.extend(gone);
                     base
                 }
                 Err(e) => {
                     let why = if e.code == "too_large" { Unmirrored::TooLarge } else { Unmirrored::PastLimit };
                     if why == Unmirrored::TooLarge {
-                        walks[i].0.push((rel, e.message));
+                        t.skipped.push((i, rel.clone(), e.message));
                     }
-                    self.refuse(&path, kind, why, Some(meta));
+                    self.refuse(path, kind, why, Some(meta));
                     continue;
                 }
             };
             // (What was read was counted by the read, whatever came of it: a file that grew
             // since it was listed is read up to one byte past a file's limit, and then takes the
-            // room of what it holds.)
-            let Some(got) = reads.remove(&path) else {
+            // room of what it holds. The read is kept whole until the end: a take made again
+            // reads it again.)
+            let Some(got) = t.read.reads.get(path) else {
                 // (Not read: no room for it against the limits, so none in this store either,
                 // unless what came before it took less than it said.)
                 room = before;
-                self.refuse(&path, kind, Unmirrored::PastLimit, Some(meta));
+                self.refuse(path, kind, Unmirrored::PastLimit, Some(meta));
                 continue;
             };
             match got {
@@ -1758,24 +1798,42 @@ impl Disk {
                     let (now_text, now_blob) = if kind.is_binary() { (0, stamp.len) } else { (text.len(), 0) };
                     if (now_text, now_blob) != (text_len_taken, blob) {
                         room = before;
-                        if let Err(e) = room.take(store, &path, kind, now_text, now_blob) {
+                        if let Err(e) = room.take(store, path, kind, now_text, now_blob) {
                             room = before;
                             let why = if e.code == "too_large" { Unmirrored::TooLarge } else { Unmirrored::PastLimit };
-                            self.refuse(&path, kind, why, Some(meta));
+                            self.refuse(path, kind, why, Some(meta));
                             continue;
                         }
                     }
-                    files.push((path, kind, text, stamp));
+                    t.files.push((path.clone(), kind, Arc::clone(text), stamp.clone()));
                 }
                 Err(e) => {
                     // (Its room is given back; what was read of it stays counted as read.)
                     room = before;
                     let why = if e.contains("are mirrored up to") { Unmirrored::TooLarge } else { Unmirrored::Unreadable };
-                    self.refuse(&path, kind, why, Some(meta));
-                    walks[i].0.push((rel, e));
+                    self.refuse(path, kind, why, Some(meta));
+                    t.skipped.push((i, rel.clone(), e.clone()));
                 }
             }
         }
+        t.room = room;
+        t.next = end;
+        end == t.read.found.len()
+    }
+
+    /// The end of a take ([`Disk::take_some`] has looked at every file): what was read is
+    /// counted, the mounts are registered, the watcher starts, and the files taken are given
+    /// back for the import.
+    pub fn take_end(&mut self, mounts: Vec<Mount>, t: Taking) -> Vec<(String, FileKind, Arc<str>, Stamp)> {
+        let Taking { read, files, skipped: more, .. } = t;
+        let MountRead { walks, bytes_read, looks, .. } = read;
+        let mut walks: Vec<_> = walks.into_iter().map(|w| (w.skipped, w.truncated, w.unlisted, w.capped)).collect();
+        for (i, rel, why) in more {
+            walks[i].0.push((rel, why));
+        }
+        self.own_looks += looks;
+        self.bytes_read[0] += bytes_read[0];
+        self.bytes_read[1] += bytes_read[1];
         for (mount, (mut skipped, truncated, unlisted, capped)) in mounts.into_iter().zip(walks) {
             skipped.sort();
             self.skipped.insert(mount.name.clone(), (skipped, truncated));

@@ -1409,6 +1409,10 @@ struct Engine {
     store_held: VecDeque<tools::Request>,
     /// Set while the held calls are handled again: they are not held behind themselves.
     store_releasing: bool,
+    /// A mount's read being taken in a slice a pass ([`project_engine::Landing`]).
+    project_landing: Option<project_engine::Landing>,
+    /// Files a landing looks at in one pass ([`project_engine::LANDING_SLICE`]; tests make it small).
+    landing_slice: usize,
     project_waiters: Vec<project_engine::SyncWaiter>,
     /// Work that needs the engine, in budgeted slices (see [`steps`]).
     steps: steps::Steps,
@@ -1619,6 +1623,8 @@ impl Engine {
             project_deferred: VecDeque::new(),
             store_held: VecDeque::new(),
             store_releasing: false,
+            project_landing: None,
+            landing_slice: project_engine::LANDING_SLICE,
             project_waiters: Vec::new(),
             steps: steps::Steps::default(),
         })
@@ -2979,6 +2985,7 @@ impl Engine {
             self.pump_builds(None);
             self.poll_saves();
             self.project_pump();
+            self.project_landing_pump();
             self.pump_store_held(server);
             self.taste_pump();
             self.disk_pump();
@@ -3241,6 +3248,7 @@ impl Engine {
             }
             self.poll_saves();
             self.project_pump();
+            self.project_landing_pump();
             self.pump_store_held(server);
             self.taste_pump();
             self.disk_pump();

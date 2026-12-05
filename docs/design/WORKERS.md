@@ -179,7 +179,7 @@ not yet stamped, and import the engine's own older text as an outside edit.
 
 A mount (`project_mount`, and the start's) lists and reads its folders on a worker on `Lane::Project`
 (`project_engine::mount_work`, given the folders and the store's limits only) and is taken in when it is back
-(`Disk::take_mounted`, then one `disk` entry through the write policy). While it runs, every agent's call that
+(`Disk::take_begin`, then `take_some` once a pass, at most `LANDING_SLICE` files looked at in a pass, then `take_end` and one `disk` entry through the write policy: a start of 19,990 recipes held the engine thread 126 ms in one piece; a store changed between two passes begins the take again, and the third time the rest goes in one pass). While it runs, every agent's call that
 reads or writes the store is held in arrival order (`Engine::store_hold`, `waits_for_store`: the project calls, the
 taste tools, the model calls, the timeline tools, `task_post` with a rail) and handled once it has landed
 (`pump_store_held`), so no answer depends on when the worker ran; a held call is answered as any call is: within

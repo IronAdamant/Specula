@@ -79,6 +79,27 @@ pub(crate) fn waits_for_store(command: &crate::tools::Command) -> bool {
     }
 }
 
+/// Files of a mount's read looked at in one pass of its landing ([`Engine::project_landing_pump`]).
+/// Measured on 2026-12-05 (release, this laptop): a start of 19,990 recipes looked at 20,005
+/// files in 42.5 ms, about 2.1 us a file, most of it the refusals of what the store has no room
+/// for; 4,096 a pass is about 9 ms, inside the disk class's 30 ms with the import and commit of
+/// the last pass (a store of at most 4,096 files: 15 ms measured with 3,855).
+pub(crate) const LANDING_SLICE: usize = 4096;
+
+/// A mount being taken in, a slice at a time, from its read's return to its landing.
+pub(crate) struct Landing {
+    id: u64,
+    generation: u64,
+    ask: MountAsk,
+    mounts: Vec<Mount>,
+    workspace: bool,
+    /// The store's files revision the take is against.
+    rev: u64,
+    taking: project::Taking,
+    /// How many times the store changed between two slices and the take began again.
+    again: u8,
+}
+
 /// What a mount is for, kept from its start to its landing (and to a second read, when the
 /// world was replaced meanwhile).
 #[derive(Clone)]
@@ -944,6 +965,10 @@ impl Engine {
     /// At shutdown: a mount in progress stops. Its worker is told to stop reading (the engine
     /// does not wait out a long read, and nothing of it lands), and its caller is answered.
     pub(crate) fn project_mount_stop(&mut self) {
+        // (A landing in slices lands nothing more.)
+        if self.project_landing.take().is_some() {
+            self.project.mounting.reads -= 1;
+        }
         if let Some(job) = self.project.mounting.slot.take() {
             job.state.stop.store(true, Ordering::Relaxed);
             job.answer(ToolOutput::error(Json::obj([("error", Json::from("shutting_down")), ("message", Json::from("the engine is shutting down; the mount was stopped and nothing was mounted"))]).to_string()));
@@ -1015,15 +1040,75 @@ impl Engine {
             Worked::Read { mounts, read, workspace } => (mounts, read, workspace),
         };
         if generation != self.world_generation {
-            specula_core::trace_event!(&crate::trace_sink::ENGINE, Info, "project.mount_again", why = "the world was replaced while the mount read the disk");
-            let stop = self.project.mounting.slot.get().map(|j| Arc::clone(&j.state.stop)).unwrap_or_default();
-            self.project_sync_then(None, move |e, _, _| {
-                if e.project.mounting.slot.get().is_some_and(|j| j.id == id) {
-                    e.project_mount_read(id, stop, ask);
-                }
-            });
+            self.project_mount_again(id, ask);
             return;
         }
+        // Taken in a slice at a time ([`LANDING_SLICE`] files looked at a pass): the first now,
+        // the rest in the passes after ([`Engine::project_landing_pump`]). Until it has landed
+        // the mount's job is running: calls to the store stay held, and no sync starts.
+        let taking = self.project.take_begin(read, self.world.files());
+        self.project.mounting.reads += 1;
+        self.project_landing = Some(Landing { id, generation, ask, mounts, workspace, rev: self.world.files_revision(), taking, again: 0 });
+        self.project_landing_pump();
+    }
+
+    /// The world was replaced while mount `id` read the disk: the disk is read again once the
+    /// replacing world's files are written.
+    fn project_mount_again(&mut self, id: u64, ask: MountAsk) {
+        specula_core::trace_event!(&crate::trace_sink::ENGINE, Info, "project.mount_again", why = "the world was replaced while the mount read the disk");
+        let stop = self.project.mounting.slot.get().map(|j| Arc::clone(&j.state.stop)).unwrap_or_default();
+        self.project_sync_then(None, move |e, _, _| {
+            if e.project.mounting.slot.get().is_some_and(|j| j.id == id) {
+                e.project_mount_read(id, stop, ask);
+            }
+        });
+    }
+
+    /// Takes in the next slice of a landing mount's read, once a pass (both loops call it), and
+    /// lands it when every file has been looked at. A slice looks at [`LANDING_SLICE`] files at
+    /// most, so a read of any size holds the engine thread a slice at a time. Between two
+    /// slices: a mount cancelled or stopped lands nothing; a world replaced is read again; a
+    /// store changed is taken again from its first file (twice; the third time the rest is taken
+    /// in one pass, so that a store that changes at every pass cannot keep a mount from landing).
+    pub(crate) fn project_landing_pump(&mut self) {
+        let Some(mut l) = self.project_landing.take() else { return };
+        let _z = specula_core::profile::zone("project.landing");
+        if self.project.mounting.slot.get().is_none_or(|j| j.id != l.id) {
+            self.project.mounting.reads -= 1;
+            self.project_mount_after();
+            return;
+        }
+        if l.generation != self.world_generation {
+            self.project.mounting.reads -= 1;
+            self.project_mount_again(l.id, l.ask);
+            return;
+        }
+        let mut slice = self.landing_slice;
+        if self.world.files_revision() != l.rev {
+            specula_core::trace_event!(&crate::trace_sink::ENGINE, Info, "project.landing_again", why = "the store changed between two slices of a mount's landing", again = u64::from(l.again));
+            self.project.take_again(&mut l.taking, self.world.files());
+            l.rev = self.world.files_revision();
+            l.again += 1;
+            if l.again > 2 {
+                slice = usize::MAX;
+            }
+        }
+        let done = {
+            let _z = specula_core::profile::zone("project.take_mounted");
+            self.project.take_some(&mut l.taking, self.world.files(), slice)
+        };
+        if !done {
+            self.project_landing = Some(l);
+            return;
+        }
+        self.project.mounting.reads -= 1;
+        self.project_mount_land(l);
+    }
+
+    /// A mount whose every file has been looked at lands: its files are imported as one `disk`
+    /// entry, and its caller is answered.
+    fn project_mount_land(&mut self, l: Landing) {
+        let Landing { ask, mounts, workspace, taking, .. } = l;
         // An agent's (re)mount writes its files over what is under its name, as `disk` (claims
         // exempt): another agent's claim taken there while the folder was read refuses it now,
         // when the files would be written, as at the call.
@@ -1039,10 +1124,7 @@ impl Engine {
         let clean = ask.start.and_then(|(_, rev)| rev).filter(|r| *r == self.world.revision());
         let names: Vec<String> = mounts.iter().map(|m| m.name.clone()).collect();
         self.project_tell_claimed();
-        let found = {
-            let _z = specula_core::profile::zone("project.take_mounted");
-            self.project.take_mounted(mounts, read, self.world.files())
-        };
+        let found = self.project.take_end(mounts, taking);
         let events = found.into_iter().map(|(path, kind, text, stamp)| Event::Changed { path, kind, text, stamp }).collect();
         let n = self.project_import_as(events, false).len();
         if clean.is_some() {
@@ -1302,6 +1384,7 @@ impl Engine {
     pub(crate) fn project_mount_landed_now(&mut self) {
         let until = Instant::now() + Duration::from_secs(60);
         while self.project.mounting.slot.is_busy() && Instant::now() < until {
+            self.project_landing_pump();
             self.workers_wait_one(Duration::from_millis(50));
         }
         assert!(!self.project.mounting.slot.is_busy(), "the mount landed within a minute");
@@ -2378,6 +2461,61 @@ mod mount_tests {
         let j = json(&out);
         assert!(out.is_error, "{j}");
         assert_eq!(j.get("error").and_then(Json::as_str), Some("claimed"), "{j}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// **A mount's read is taken in a slice a pass** (review 5 of the catalogue lane, finding 3:
+    /// a start of 19,990 recipes held the engine thread 126 ms in one piece): no pass looks at
+    /// more than the slice's files, nothing of the mount is in the store until its last slice,
+    /// the calls to the store stay held until then, and every file lands. A store changed
+    /// between two slices begins the take again (twice; then the rest goes in one pass).
+    #[test]
+    fn a_landing_takes_a_slice_a_pass_and_begins_again_when_the_store_changes() {
+        let Some((mut e, root)) = engine("slices") else { return };
+        for i in 0..9 {
+            put(&root, &format!("assets/ui/s{i}.json"), "{}");
+        }
+        e.landing_slice = 2;
+        e.project_mount_start(root.join("assets"), None);
+        let until = std::time::Instant::now() + Duration::from_secs(60);
+        while e.project_landing.is_none() && e.project.mounting.slot.is_busy() && std::time::Instant::now() < until {
+            e.workers_wait_one(Duration::from_millis(50));
+        }
+        let progress = |e: &Engine| e.project_landing.as_ref().map(|l| l.taking.progress());
+        assert_eq!(progress(&e), Some((2, 9)), "the read's return took its first slice only");
+        let found = |e: &Engine| e.world.files().keys().filter(|p| p.starts_with("assets/ui/s")).count();
+        let (reply, _rx) = crate::jobs::channel();
+        let session = specula_protocol::SessionInfo { id: "ann".into(), client_name: "c".into(), client_version: "1".into(), protocol_version: "x".into() };
+        let reload = crate::tools::Request { session, call: 0, command: crate::tools::Command::ModelReload, reply, deadline: std::time::Instant::now() + Duration::from_secs(60), trace: specula_core::trace::Ctx::current(), via: None };
+        assert!(e.store_hold(reload).is_none(), "a call to the store is held while the mount lands");
+        e.project_landing_pump();
+        assert_eq!(progress(&e), Some((4, 9)));
+        assert_eq!(found(&e), 0, "nothing of the mount is in the store before its last slice");
+        // The store changes between two slices: the take begins again from its first file.
+        let change = |e: &mut Engine, n: usize| {
+            let tick = e.clock.tick();
+            let f = crate::project::ProjectFile::new(crate::project::FileKind::Recipe, std::sync::Arc::from("{}"), 1, std::sync::Arc::from("t"));
+            e.world
+                .disk(&mut e.swarm, tick, |wd| {
+                    wd.put_file(&format!("assets/models/z{n}.json"), Some(f), true);
+                    Ok(())
+                })
+                .unwrap();
+        };
+        change(&mut e, 0);
+        e.project_landing_pump();
+        assert_eq!(progress(&e), Some((2, 9)), "taken again from the first file");
+        change(&mut e, 1);
+        e.project_landing_pump();
+        assert_eq!(progress(&e), Some((2, 9)));
+        assert!(e.store_release().is_none(), "nothing is handed back before the landing");
+        // The third time the rest is taken in one pass, and the mount lands.
+        change(&mut e, 2);
+        e.project_landing_pump();
+        assert!(e.project_landing.is_none() && !e.project.mounting.slot.is_busy(), "landed");
+        assert_eq!(found(&e), 9, "every file landed");
+        assert_eq!(e.project.mounting.reads, 0);
+        assert!(e.store_release().is_some(), "the held call is handed back after the landing");
         let _ = std::fs::remove_dir_all(&root);
     }
 
