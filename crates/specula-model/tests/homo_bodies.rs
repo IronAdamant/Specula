@@ -455,42 +455,60 @@ fn a_body_outside_the_survey_is_refused_by_its_number() {
     assert!(er.path.ends_with("traits.legs"), "{}", er.path);
 }
 
-/// The tallest heaviest woman's and the median man's with `smooth` 0.2 mesh, each built at a
-/// lowered grid, in debug and in release (review 3 of the person: their grids found from counted
-/// work).
-const LOWERED: [(f64, u64); 2] = [(112.0, 0x2b67_a563_66b0_86e3), (64.0, 0x906c_5af2_fc10_8cff)];
+/// The bodies whose grids are lowered, pinned in debug and in release (review 3 of the person:
+/// their grids found from counted work): the median man with `smooth` 0.2, whose estimate is the
+/// half grid itself (two meshings), and the tallest heaviest woman with `smooth` 0.1, whose
+/// estimate is confirmed on a grid between (three meshings). At the shape's defaults no body at
+/// the corpus's limits needs lowering since the pelvis slice (the tallest heaviest woman builds at
+/// 128 in one meshing); these keep the path held.
+const LOWERED: [(&str, f64, f64, u64); 2] = [("the median man with smooth 0.2", 64.0, 2.0, 0x7427_89c5_aa46_db43), ("the tallest heaviest woman with smooth 0.1", 88.0, 3.0, 0xd1f9_5be9_9cdd_15b2)];
 
-/// Every body the corpus accepts builds at the shape's own defaults (review 2 of the person:
-/// the tallest heaviest woman, and the median man with the widest join, needed more work at
-/// the stature's grid than a build may spend): the grid is found from counted work, in at most
-/// three meshings (review 3), every one charged, and the answer says the grid first tried. A
+/// Every body the corpus accepts builds at the shape's own defaults (review 2 of the person):
+/// each body at the corpus's limits is closed, on a grid between the least and the most; one
+/// meshed once is on its stature's grid with no search; one whose first grid needs more work than
+/// a build may spend is lowered from it, its grid found from counted work in at most three
+/// meshings (review 3), every one charged, and the answer says the grid first tried. A
 /// resolution the recipe gives is kept, and refused for work with what the count says fits,
 /// meshed no further than the count needs.
 #[test]
 fn every_body_builds_at_the_shapes_defaults() {
-    let wrap = |shape: String| format!(r#"{{ "name": "homo", "lods": [], "parts": [ {{ "name": "flesh", "material": "skin", "shape": {shape} }} ] }}"#);
     let stat = |m: &Model, key: &str| m.extras.stats.iter().find(|(p, _)| p == "parts[0].shape").and_then(|(_, s)| s.get(key)).and_then(|v| v.as_f64()).unwrap_or(-1.0);
-    let tall = ansur::statures(Sex::Female)[1] / 1000.0 - 0.0005;
-    let heaviest = Body::weights(Sex::Female, f64::from(tall as f32))[1] * 0.998;
-    let woman = wrap(format!(r#"{{ "op": "homo", "sex": "female", "stature": {tall}, "weight": {heaviest} }}"#));
-    let man = wrap(r#"{ "op": "homo", "sex": "male", "smooth": 0.2 }"#.to_string());
-    let mut fits = 0.0;
-    let mut got = [(0.0, 0u64); 2];
-    for (i, (name, text)) in [("the tallest heaviest woman", &woman), ("the median man with smooth 0.2", &man)].into_iter().enumerate() {
-        let m = make(text).unwrap_or_else(|er| panic!("{name}: {er}"));
-        let (res, meshings, from, search) = (stat(&m, "resolution"), stat(&m, "meshings"), stat(&m, "resolution_from"), stat(&m, "search_work"));
-        fits = res;
-        got[i] = (res, m.lods[0].content_hash());
-        println!("{name}: built at resolution {res} (from {from}) in {meshings} meshings, {search} work units of search besides the mesh's {}", stat(&m, "work"));
+    let lowered = |name: &str, m: &Model| {
+        let (res, meshings, from, search) = (stat(m, "resolution"), stat(m, "meshings"), stat(m, "resolution_from"), stat(m, "search_work"));
         assert!(res < f64::from(homo::RESOLUTION) && res >= f64::from(homo::LEAST_RESOLUTION), "{name}: resolution {res}");
         assert!((2.0..=3.0).contains(&meshings), "{name}: {meshings} meshings");
         assert_eq!(from, f64::from(homo::RESOLUTION), "{name}: the grid first tried");
         // (The first try alone needed more than the build may spend: charged to the search.)
         assert!(search > specula_model::MAX_BUILD_WORK as f64 && search <= specula_model::MAX_PERSON_SEARCH_WORK as f64, "{name}: search {search}");
-        assert_eq!(m.lods[0].open_edge_count(), 0, "{name}");
+        (res, meshings)
+    };
+    for l in &homo::LIMIT_BODIES {
+        let m = make(&recipe(l.sex, l.stature(), l.weight().map_or(Mass::Build(0.0), Mass::Weight), l.traits, None)).unwrap_or_else(|er| panic!("{}: {er}", l.name));
+        assert_eq!(m.lods[0].open_edge_count(), 0, "{}", l.name);
+        let res = stat(&m, "resolution");
+        assert!(res >= f64::from(homo::LEAST_RESOLUTION) && res <= f64::from(homo::RESOLUTION), "{}: resolution {res}", l.name);
+        if stat(&m, "resolution_from") < 0.0 {
+            // (Meshed once, on its stature's grid: no `resolution_from`, and nothing searched.)
+            assert_eq!(res, f64::from(homo::resolution_for(&l.body().unwrap())), "{}: its stature's grid", l.name);
+            assert_eq!((stat(&m, "meshings"), stat(&m, "search_work")), (1.0, 0.0), "{}", l.name);
+        } else {
+            lowered(l.name, &m);
+        }
     }
-    println!("lowered: {got:#x?}");
-    assert_eq!(got, LOWERED, "the lowered bodies' resolutions and bytes changed");
+    let wrap = |shape: String| format!(r#"{{ "name": "homo", "lods": [], "parts": [ {{ "name": "flesh", "material": "skin", "shape": {shape} }} ] }}"#);
+    let man = wrap(r#"{ "op": "homo", "sex": "male", "smooth": 0.2 }"#.to_string());
+    let tall = homo::LIMIT_BODIES[3];
+    assert_eq!(tall.name, "female tallest 1.829 m heaviest 136.1 kg");
+    let woman = wrap(format!(r#"{{ "op": "homo", "sex": "female", "stature": {}, "weight": {}, "smooth": 0.1 }}"#, tall.stature(), tall.weight().unwrap()));
+    let mut got = Vec::new();
+    for (name, text) in [(LOWERED[0].0, &man), (LOWERED[1].0, &woman)] {
+        let m = make(text).unwrap_or_else(|er| panic!("{name}: {er}"));
+        assert_eq!(m.lods[0].open_edge_count(), 0, "{name}");
+        let (res, meshings) = lowered(name, &m);
+        got.push((name, res, meshings, m.lods[0].content_hash()));
+    }
+    assert_eq!(got, LOWERED, "the lowered bodies' resolutions, meshings and bytes changed");
+    let fits = LOWERED[0].1;
     let given = wrap(r#"{ "op": "homo", "sex": "male", "smooth": 0.2, "resolution": 128 }"#.to_string());
     let er = make(&given).expect_err("a resolution the recipe gives is kept");
     assert_eq!(er.code, ErrorCode::Limit, "{er}");
