@@ -1072,7 +1072,6 @@ mod tests {
         }
         let short_heavy = LIMIT_BODIES.iter().find(|l| l.at == (At::Corner { tall: false, heavy: true }) && l.sex == Sex::Male).unwrap();
         let note = limits_note(&short_heavy.body().unwrap()).unwrap();
-        println!("{note}");
         assert!(note.contains("thigh girth +52.9% (the thighs fuse into one piece under the crotch)"), "{note}");
         for sex in Sex::BOTH {
             assert_eq!(limits_note(&Body::typical(sex)), None);
