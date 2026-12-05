@@ -68,6 +68,10 @@ pub fn resolution_for(body: &Body) -> u32 {
 /// has), and a section must be at least half a millimetre deep.
 pub const SHOULDER_OUTER_LEAST: f64 = 0.2;
 
+/// How far each thigh's inner side lies off the middle line at the measured crotch, metres
+/// (FABRICA.md, "The pelvis and the thighs, derived").
+pub const THIGH_PARTING: f64 = SHAPING.smooth as f64;
+
 /// The range of bodies over which a person's measures are held (FABRICA.md, "At the corpus's
 /// limits"): what the forty bodies of the test cover (`forty_bodies_across_the_range_measure_
 /// their_bodies`), each measure within its tolerance. Statures at least [`HELD_INSIDE`] inside the
@@ -170,13 +174,12 @@ pub struct OffAtLimit {
 /// Every measure off its tolerance at the corpus's limits, what it reads and why. The test holds
 /// each to what it reads (within a tenth of a point) and fails one that comes within its
 /// tolerance; a build outside the held range ([`HELD_INSIDE`]) names them in its answer.
-pub const OUT_AT_THE_LIMITS: [OffAtLimit; 18] = {
+pub const OUT_AT_THE_LIMITS: [OffAtLimit; 12] = {
     const fn o(body: &'static str, measure: &'static str, off: f32, seen: &'static str, why: &'static str) -> OffAtLimit {
         OffAtLimit { body, measure, off, seen, why }
     }
     const SHOULDER: &str = "the arm as round as its biceps hangs under the acromion; the survey's deltoids reach 1 cm past it";
     const CHEST: &str = "research A13: no outline of the survey's chest breadth and depth is as far round";
-    const JOIN_WAIST: &str = "swelled by the join at the trunk's level joint";
     const ARM: &str = "not traced: the thinnest biceps under the broadest shoulder, the shoulder's section swelling the arm by the join";
     const NECK: &str = "not traced: the broadest collar bones' join swells the neck's foot";
     [
@@ -184,14 +187,8 @@ pub const OUT_AT_THE_LIMITS: [OffAtLimit; 18] = {
         o("female tallest 1.829 m lightest 54.8 kg", "shoulder breadth", 0.0651, "broad", SHOULDER),
         o("female tallest 1.829 m lightest 54.8 kg", "upper-arm girth", 0.0269, "thick", "the shoulder's section only as deep outside as the deltoids reach: the arm's field is weaker"),
         o("male tallest 1.993 m lightest 61.1 kg", "shoulder breadth", 0.0602, "broad", SHOULDER),
-        o("male shortest 1.492 m heaviest 96.5 kg", "thigh girth", 0.5290, "the thighs fuse into one piece under the crotch", "the thighs are one piece 2.2 cm under the crotch, where the cut square to the thigh meets the middle line"),
-        o("male shortest 1.492 m heaviest 96.5 kg", "leg length (crotch height)", -0.0327, "the crotch is high", "the thighs' tops cross the middle line 4.5 cm over the crotch, and the join holds them together under it"),
-        o("male shortest 1.492 m heaviest 96.5 kg", "buttock depth", 0.0169, "deep", "swelled by the join"),
-        o("male shortest 1.492 m heaviest 96.5 kg", "waist depth", 0.0252, "deep", JOIN_WAIST),
         o("male shortest 1.492 m heaviest 96.5 kg", "chest girth", -0.1744, "too square", CHEST),
         o("male tallest 1.993 m heaviest 172.2 kg", "chest girth", -0.1740, "too square", CHEST),
-        o("median man, thighs +3 hips -3", "waist depth", 0.0215, "deep", JOIN_WAIST),
-        o("median man, legs -3 arms +3 hands +3", "hip breadth", -0.0106, "narrow", "the thighs' tops reach only 0.985 of the hips: on short legs the greatest is under the band"),
         o("female tallest lightest, shoulders +3 biceps -3", "shoulder breadth", 0.1017, "broad", "the corpus's deltoids are 0.9 cm narrower than its acromions (reach −0.43 cm); the shoulder's outer side is held to its floor and the arm hangs under the acromion"),
         o("female tallest lightest, shoulders +3 biceps -3", "upper-arm girth", 0.0819, "thick", ARM),
         o("female tallest lightest, shoulders +3 biceps -3", "neck girth", 0.0294, "thick", NECK),
@@ -563,7 +560,13 @@ impl Homo {
         // other proportions, makes that bone's field a weak bound of its distance, `L` large, which
         // the join of the parts reads as near: every surface round it swelled by up to the join's
         // width. So no bone here steps in size or in proportion: the crotch is not a station.)
-        let low = [hip_a * 0.7, seat_b * 0.8];
+        // (FABRICA.md, "The pelvis and the thighs, derived": the trunk under the waist is a
+        // column of the waist's own section, so its divisor is 1, and its rounded end, as long as
+        // the section's least half size, ends at the measured crotch on the middle line.)
+        let waist_m = waist_a.min(waist_b);
+        let room_down = (waist[1] - h("crotch_height")) - 4.0 * GAP * (waist[1] - pelvis[1]);
+        let shrink = (room_down / waist_m).min(1.0);
+        let low = [waist_a * shrink, waist_b * shrink];
         let t_low = up(Joint::Pelvis, Joint::Waist, h("crotch_height") + low[0].min(low[1])).clamp(-1.0, 1.0 - 4.0 * GAP);
         bones.push(Bone {
             name: "hips",
@@ -574,7 +577,7 @@ impl Homo {
             square: p_waist,
             square_from: Source::Estimate("the waist's"),
             stations: vec![
-                Station { what: "low trunk", t: t_low, half: low, from: Source::Estimate("0.7 of the hips across and 0.8 of the seat deep (inside the thighs' tops, which are the hips at the seat), its rounded end at the measured crotch height"), form: Form::PLAIN },
+                Station { what: "low trunk", t: t_low, half: low, from: Source::Measured(&["waist_breadth", "waist_depth", "crotch_height"]), form: Form::PLAIN },
                 Station { what: "waist", t: 1.0, half: [waist_a, waist_b], from: Source::Measured(&["waist_height_omphalion", "waist_breadth", "waist_depth", "waist_circumference"]), form: Form::PLAIN },
             ],
             places: Vec::new(),
@@ -760,17 +763,36 @@ impl Homo {
         // two equal shapes side by side is one's perimeter and twice the distance between them)
         // is the measured buttock girth, which gives the thigh its squareness.
         let thigh_r = round("thigh_circumference");
-        let hip_x = straight.at(Joint::Hip(l))[0];
-        // (The thigh leans out with the legs: at the seat its bone is out from the joint and its
-        // section, square to it, reaches out by its half breadth over the lean's cosine.)
+        let (hip_x, hip_y) = (straight.at(Joint::Hip(l))[0], straight.at(Joint::Hip(l))[1]);
+        // (The thigh leans out with the legs: at a height under its joint its bone is out from
+        // the joint, and a section square to it reaches across by its half breadth over the
+        // lean's cosine.)
         let lean = dmath::cos_f64(shaping.legs * dmath::PI / 180.0);
-        let seat_x = hip_x + (straight.at(Joint::Hip(l))[1] - m("buttock_height")).max(0.0) * dmath::tan_f64(shaping.legs * dmath::PI / 180.0);
-        let top = [(hip_a - seat_x) * lean, seat_b];
-        let p_thigh = squareness(top[0], top[1], m("buttock_circumference") - 4.0 * seat_x);
-        // (At the furrow the leaning bone is out from its joint too; the room is measured from it.)
-        let furrow_x = hip_x + (straight.at(Joint::Hip(l))[1] - (m("crotch_height") - 0.01)).max(0.0) * dmath::tan_f64(shaping.legs * dmath::PI / 180.0);
-        let across = ((furrow_x - 0.015).min(hip_a * 0.985 - furrow_x) * lean).clamp(0.6 * thigh_r, thigh_r);
+        let tan = dmath::tan_f64(shaping.legs * dmath::PI / 180.0);
+        let bone_x = |y: f64| hip_x + (hip_y - y).max(0.0) * tan;
+        // The thigh's inner side (FABRICA.md, "The pelvis and the thighs, derived"): a line
+        // parallel to its bone, `THIGH_PARTING` off the middle line at the measured crotch.
+        let inner = |y: f64| THIGH_PARTING + (m("crotch_height") - y) * tan;
+        // At the seat each thigh's top reaches from its inner side out to the hips' side and is
+        // as deep as the seat; the tape round both (the hull of two equal shapes side by side is
+        // one's perimeter and twice the distance between their middles) is the buttock girth,
+        // which gives the top its squareness.
+        let y_seat = m("buttock_height");
+        let (seat_in, seat_bone) = (inner(y_seat), bone_x(y_seat));
+        let seat_half = (hip_a - seat_in) / 2.0;
+        let seat_mid = (hip_a + seat_in) / 2.0;
+        let top = [seat_half * lean, seat_b];
+        let top_form = Form { back: None, offset: [(seat_mid - seat_bone) * lean, 0.0], square: None };
+        let p_thigh = squareness(seat_half, seat_b, m("buttock_circumference") - 4.0 * seat_mid);
+        // At the furrow each thigh lies in the room from its inner side to 0.985 of the hips'
+        // side, as broad as that room (at most as broad as a circle of its girth) and as deep as
+        // its girth then needs.
+        let y_furrow = m("crotch_height") - 0.01;
+        let furrow_in = inner(y_furrow);
+        let across = ((hip_a * 0.985 - furrow_in) / 2.0 * lean).clamp(0.6 * thigh_r, thigh_r);
         let deep = other_half_of(across, m("thigh_circumference"), p_thigh);
+        let furrow_form = Form { back: None, offset: [(furrow_in + across / lean - bone_x(y_furrow)) * lean, 0.0], square: None };
+        let under_form = Form { back: None, offset: [(top_form.offset[0] + furrow_form.offset[0]) / 2.0, 0.0], square: None };
         let ring = |girth: f64| girth / perimeter(1.0, 1.0, p_thigh);
         let lower_r = ring(m("lower_thigh_circumference"));
         let knee_r = lower_r * 0.93;
@@ -786,10 +808,10 @@ impl Homo {
             square: p_thigh,
             square_from: Source::Measured(&["buttock_circumference", "hip_breadth", "buttock_depth", "hip_spacing"]),
             stations: vec![
-                Station { what: "hip joint", t: 0.0, half: top, from: Source::Estimate("as at the seat"), form: Form::PLAIN },
-                Station { what: "seat", t: t_seat.clamp(GAP, t_furrow - GAP), half: top, from: Source::Measured(&["buttock_height", "hip_breadth", "buttock_depth", "buttock_circumference"]), form: Form::PLAIN },
-                Station { what: "under the seat", t: (t_seat.clamp(GAP, t_furrow - GAP) + t_furrow) / 2.0, half: [(top[0] + across) / 2.0, (top[1] + deep) / 2.0], from: Source::Estimate("halfway between the seat and the furrow: the field eases breadth and proportion each on its own, and the depth between two stations as unlike as these rose 7% over both"), form: Form::PLAIN },
-                Station { what: "thigh", t: t_furrow, half: [across, deep], from: Source::Measured(&["thigh_circumference", "crotch_height", "hip_breadth"]), form: Form::PLAIN },
+                Station { what: "hip joint", t: 0.0, half: top, from: Source::Estimate("as at the seat"), form: top_form },
+                Station { what: "seat", t: t_seat.clamp(GAP, t_furrow - GAP), half: top, from: Source::Measured(&["buttock_height", "hip_breadth", "buttock_depth", "buttock_circumference"]), form: top_form },
+                Station { what: "under the seat", t: (t_seat.clamp(GAP, t_furrow - GAP) + t_furrow) / 2.0, half: [(top[0] + across) / 2.0, (top[1] + deep) / 2.0], from: Source::Estimate("halfway between the seat and the furrow: the field eases breadth and proportion each on its own, and the depth between two stations as unlike as these rose 7% over both"), form: under_form },
+                Station { what: "thigh", t: t_furrow, half: [across, deep], from: Source::Measured(&["thigh_circumference", "crotch_height", "hip_breadth"]), form: furrow_form },
                 Station { what: "knee (lower thigh)", t: t_lower, half: [lower_r, lower_r], from: Source::Measured(&["lower_thigh_circumference", "knee_height_midpatella"]), form: Form::PLAIN },
                 Station { what: "knee", t: 1.0, half: [knee_r, knee_r], from: Source::Estimate("0.93 of the lower thigh's girth (the old figure's)"), form: Form::PLAIN },
             ],

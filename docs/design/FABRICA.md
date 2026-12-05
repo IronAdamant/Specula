@@ -263,6 +263,74 @@ heaviest person measured), two median men with three traits at their limits at o
   listed body nearest it, and this section. Every body here is outside; the four named bodies
   and the forty are inside and say nothing.
 
+**The pelvis and the thighs, derived** (2026-12-06, slice c1; its numbers from a scratch probe of
+the fields, not kept, and the person's tests). Words: `y_c` the crotch height, `y_b` the buttock
+height, `y_w` the waist's (each the survey's, on the posed figure); `H` half the hip breadth, `S`
+half the buttock depth, `G_b` the buttock girth, `G_t` the thigh girth, `r = G_t/2π`; `(a_w,
+b_w)` the waist's half breadth and depth; `θ` the legs' spread (7°), `x_b(y)` the thigh bone's
+distance off the middle line at height `y`; `k` the join's width (the shape's 0.02 m); `P(a, d,
+n)` the perimeter of the superellipse `|x/a|^n + |y/d|^n = 1`; `L` a part's divisor (DISTANCE_FIELDS.md
+7.3), `F` its field.
+
+1. *The girth of a section* is `P(a, d, n)`, computed as an inscribed polygon of 8,000 sides
+   (`homo::perimeter`): under the true length, by at most 2.6e-8 of it against 256,000 sides for
+   `n` from 2 to 12 and `d/a` from 0.3 to 3. With a back depth unlike the front's it is the mean
+   of the two halves' `P`. The hull of two equal convex sections side by side, middles `2c`
+   apart, is `P + 4c`.
+2. *The trunk cannot carry the seat.* A bone's end is a cap as long as its end section's least
+   half size. The seat lies `y_b − y_c` over the crotch, 0.5 to 8.3 cm on the twelve limit
+   bodies, while its least half size `S` is 8.8 to 19.2 cm: a trunk ending at the crotch would
+   step from about `S` to under `y_b − y_c` over `y_b − y_c`, a slope near 3 and a divisor near
+   5. The old low trunk (0.7 `H` by 0.8 `S`, a step to the waist) had `L` 4.3 on the shortest
+   heaviest man and 5.0 on the tallest heaviest: a weak field reads far points as near, and the
+   join held the thighs to it. So the seat stays the thighs' tops, and **the trunk under the
+   waist is a column of the waist's own section** (`L = 1`: no step), its rounded end at `y_c` on
+   the middle line: the station sits `min(a_w, b_w)` over the crotch. When `y_w − y_c` is less
+   than that (and a station's spacing) the section is scaled down to fit (a step: none of the
+   fifty-four bodies needs it).
+3. *Where the legs part.* On the middle line under the trunk's end, the trunk reads the distance
+   `δ` down (`L = 1`) and each thigh `f`, equal by symmetry. 7.9's join of `(δ, f, f)` is, for
+   `δ ≤ f` and `Δ = f − δ < k`, `J = δ + λ − k/2 − (λ² + 2(λ − Δ)²)/(2k)` with `λ = (k + 2Δ)/3`;
+   for `δ > f` and `Δ′ = δ − f < k/2`, `J = f + λ′ − k/2 − (2λ′² + (λ′ − Δ′)²)/(2k)` with `λ′ =
+   (k + Δ′)/3`; past that `J = f − k/4`. The legs part at the `δ*` where `J = 0`: `δ*/k` = 0.75,
+   0.34, 0.23, 0.13 and 0 for `f/k` = 0.25, 0.33, 0.4, 0.5 and 1. **No solution for `f ≤ k/4`**:
+   the two thighs' own join then fills the middle line, the trunk only lowers it further, and
+   the crotch is the thighs'. (The spine's cap, `b_w` under the waist, comes within 1.7 to 2.3 cm
+   of the crotch on the four heaviest bodies; its value is unlike the others', and it moves the
+   parting by under a millimetre.)
+4. *How far off the middle line the thighs stand.* Near a thigh's inner side its gauge gives `ψ`
+   equal to the distance `x_in` of the side off the middle line (the least half size is the
+   breadth there), so `f = x_in/L_t` at most. **Each thigh's inner side is a line parallel to its
+   bone, `x_in = k` off the middle line at `y_c`** (`homo::THIGH_PARTING`, one join width; the
+   engine's own choice of the bound below): then `f ≥ k/L_t`, and over the fifty-four bodies
+   `L_t` is 1.13 to 2.98 (`f/k` 0.37 to 0.88), so `δ* ≤ 0.3 k`, 6 mm. Measured on the field: the
+   legs part 0.05 to 0.55 cm under the crotch (at a half join width, `x_in = k/2`, 0.45 to 2.8 cm:
+   the thighs' `L_t` reaches 3 there and `f` falls under `k/4`). On the mesh the crotch reads
+   −0.83% to −0.11% over the forty. `L_t` comes from the thigh's proportion falling from deep at
+   its top to round at the knee (7.12's `4k` term) and, on short seats, from the seat's and the
+   furrow's sections lying 1.5 cm apart: not from the side's line, whose offset changes as the
+   breadth does.
+5. *Each thigh's sections.* At the seat and the hip joint: from its inner side `x_in(y_b)` out to
+   `H`, half breadth `(H − x_in)/2` (times `cos θ`, square to the bone), its middle off the bone by
+   what puts it there, `S` deep, and its squareness `n` from the hull: `P((H − x_in)/2, S, n) =
+   G_b − 2(H + x_in)`. **No solution** when even `n = 2` is longer round (the hip girth then
+   reads over) or `n = 12` shorter. At the furrow (1 cm under the crotch, the engine's own): from
+   its inner side to 0.985 `H`, as broad as that room and at most `r`, at least `0.6 r`, and as
+   deep as `P(a, d, n) = G_t` needs at the seat's `n` (a depth always exists). Where the room is
+   under `0.6 r` (least over the fifty-four: 0.62 `r`, the median man with `thighs` +3 and `hips`
+   −3) the thigh reaches past 0.985 `H` outward: its inner side, which keeps the crotch, never
+   gives. Under the seat: halfway, as before.
+
+What it gave (release, every body built and measured as the forty): the shortest heaviest man's
+thigh girth +0.21% (from +52.9%), crotch −1.04% (−3.27%), buttock depth −0.08% (+1.69%), waist
+depth +0.98% (+2.52%); the median man with `thighs` +3 and `hips` −3 waist depth +0.23% (+2.15%);
+with `legs` −3 hip breadth −0.87% (−1.06%): six rows leave `OUT_AT_THE_LIMITS`, none is added,
+no tolerance moved. The forty hold every measure (crotch −0.83% to −0.11%, hip girth −0.37% to
++0.77%, buttock depth +0.03% to +0.65%, thigh girth +0.04% to +0.28%). **Not yet re-taken** when
+this was written: the median man's and woman's tables above and their pins (their rows moved by
+at most 0.4 points, every one within its tolerance), the lowered bodies' pins, the note's worst
+known miss, and the direct test of two thigh outlines.
+
 ## Decided: generators within generators (2026-12-04)
 
 The owner, 2026-12-04: "Generator within generator. Ones that, with mathematical formula, cheaply
