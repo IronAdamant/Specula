@@ -2954,21 +2954,23 @@ mod mount_tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// A hosted game that asks for its intro the first time its requests are served, and says
-    /// what it was told of it.
+    /// A hosted game that asks for its timelines (its intro, by default) the first time its
+    /// requests are served, and says what it was told of each, by file name.
     struct AsksIntro {
-        asked: bool,
+        asks: Vec<crate::game::TimelineRequest>,
         told: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
     }
     const INTRO: &str = "assets/timelines/r6intro.json";
+    const OTHER: &str = "assets/timelines/r6other.json";
+    fn play(path: &str) -> crate::game::TimelineRequest {
+        crate::game::TimelineRequest::Play { path: path.into(), window: false, skippable: true, restore: true }
+    }
     impl crate::game::Game for AsksIntro {
         fn name(&self) -> &str {
             "asks"
         }
         fn timeline_requests(&mut self, out: &mut Vec<crate::game::TimelineRequest>) {
-            if !std::mem::replace(&mut self.asked, true) {
-                out.push(crate::game::TimelineRequest::Play { path: INTRO.into(), window: false, skippable: true, restore: true });
-            }
+            out.append(&mut self.asks);
         }
         fn timeline_event(&mut self, _: &mut crate::game::Ctx, e: &crate::game::TimelineEvent) {
             let what = match &e.what {
@@ -2976,17 +2978,21 @@ mod mount_tests {
                 crate::game::TimelineWhat::Ended { how, .. } => format!("ended {how}"),
                 _ => return,
             };
-            self.told.lock().unwrap().push(what);
+            let name = e.path.rsplit('/').next().unwrap_or(&e.path).trim_end_matches(".json");
+            self.told.lock().unwrap().push(format!("{name} {what}"));
         }
     }
 
-    /// What the game is told of its intro, asked for while the start's mount reads (`during`)
-    /// or after it has landed, and whether it plays.
-    fn intro_told(name: &str, during: bool) -> Option<(Vec<String>, bool)> {
+    /// What the game is told of the timelines it asks for (`asks`), asked for while the start's
+    /// mount reads (`during`) or after it has landed, and whether the intro plays. Asked during
+    /// the mount, nothing serves them but the landing itself: the test calls no serve after it.
+    fn timelines_told(name: &str, during: bool, asks: Vec<crate::game::TimelineRequest>) -> Option<(Vec<String>, bool)> {
         let (mut e, root) = engine(name)?;
-        put(&root, INTRO, r#"{"schema": "specula.timeline.v1", "duration": 5, "tracks": [{"kind": "events", "events": [{"t": 1, "name": "r6probe"}]}]}"#);
+        let timeline = r#"{"schema": "specula.timeline.v1", "duration": 5, "tracks": [{"kind": "events", "events": [{"t": 1, "name": "r6probe"}]}]}"#;
+        put(&root, INTRO, timeline);
+        put(&root, OTHER, timeline);
         let told = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-        e.game = Some(Box::new(AsksIntro { asked: false, told: std::sync::Arc::clone(&told) }));
+        e.game = Some(Box::new(AsksIntro { asks, told: std::sync::Arc::clone(&told) }));
         e.game_name = "asks".into();
         let (go, held) = hold(&mut e);
         began(&held);
@@ -2998,7 +3004,9 @@ mod mount_tests {
         }
         drop(go);
         e.project_mount_landed_now();
-        e.serve_game_timelines();
+        if !during {
+            e.serve_game_timelines();
+        }
         let playing = e.timeline.playing.iter().any(|p| p.path == INTRO);
         let out = told.lock().unwrap().clone();
         let _ = std::fs::remove_dir_all(&root);
@@ -3008,14 +3016,31 @@ mod mount_tests {
     /// **A hosted game's timeline asked for during the start's mount plays once it lands, as
     /// one asked for after** (review 6 of the catalogue lane, finding 2, the reviewer's probe
     /// through the game's own requests: before, it was refused `not_found`, "there are: none",
-    /// or played, by when the worker ran). The game is told the same either way.
+    /// or played, by when the worker ran). The game is told the same either way, and the
+    /// landing itself serves it, before the game's next tick (review 7, finding 1, seed S-A1).
     #[test]
     fn a_games_timeline_asked_during_the_starts_mount_plays_once_it_lands() {
-        let Some((during, playing)) = intro_told("r6-tl", true) else { return };
-        let Some((after, playing_after)) = intro_told("r6-tl-after", false) else { return };
-        assert!(playing && playing_after, "the intro plays either way");
-        assert!(!during.iter().any(|t| t == "ended refused"), "never refused: {during:?}");
+        let Some((during, playing)) = timelines_told("r6-tl", true, vec![play(INTRO)]) else { return };
+        let Some((after, playing_after)) = timelines_told("r6-tl-after", false, vec![play(INTRO)]) else { return };
+        assert!(playing, "the landing played the intro, with no serve after it: {during:?}");
+        assert!(playing_after, "the intro plays when asked for after the mount");
+        assert!(!during.iter().any(|t| t.contains("ended refused")), "never refused: {during:?}");
         assert_eq!(during, after, "the game is told the same whether its intro was asked for during the mount or after");
+    }
+
+    /// **The requests kept during a mount are served in the order the game made them** (review
+    /// 7, finding 1, seed S-A2): a Play then a Stop of one timeline is told `started` then
+    /// `ended stopped` (served the other way, the intro would play after the game was told it
+    /// stopped), and two Plays start in the order asked.
+    #[test]
+    fn a_games_timeline_requests_kept_during_a_mount_are_served_in_order() {
+        let stop = crate::game::TimelineRequest::Stop { path: INTRO.into() };
+        let Some((told, playing)) = timelines_told("r7-order", true, vec![play(INTRO), stop]) else { return };
+        assert_eq!(told, ["r6intro started", "r6intro ended stopped"], "a Play then a Stop, told in that order");
+        assert!(!playing, "the intro the game stopped does not play");
+        let Some((told, _)) = timelines_told("r7-order2", true, vec![play(INTRO), play(OTHER)]) else { return };
+        let started: Vec<&String> = told.iter().filter(|t| t.ends_with(" started")).collect();
+        assert_eq!(started, ["r6intro started", "r6other started"], "two Plays start in the order asked: {told:?}");
     }
 
     /// **A held call whose time ran out is answered `mount_landing`, retryable, unapplied**
