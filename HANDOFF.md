@@ -2,7 +2,7 @@
 
 Notes from Claude (Fable 5.2 since 2026-11-12) to whoever picks up Specula next, most likely a new
 Claude conversation with no memory of the earlier ones. This page is **current state and what's
-next** only. Last updated **2026-12-04**.
+next** only. Last updated **2026-12-05**.
 
 **The full record is [HANDOFF_HISTORY.md](HANDOFF_HISTORY.md)**: this page as it stood on
 2026-11-21 before it was cut down (the owner's words by date, every review round of M6 part 4,
@@ -11,7 +11,51 @@ need. Older history is in [CHANGELOG.md](CHANGELOG.md). The page was cut because
 full at the start of every session and had grown to 228 KB, most of it the history of review
 rounds.
 
-## Right now (2026-12-04)
+## Right now (2026-12-05)
+
+- **Three lanes landed on 2026-12-05, and the owner set a new direction. Read this first; it
+  overtakes the order of 2026-12-04 below from its step 2 on.** Not pushed.
+  - **Landed, each reviewed by models that wrote none of it and gated:** the hardening lane (the
+    review's four majors: a body is set aside as it arrives, a request has deadlines for its head
+    and its body, `specula find` never writes the player's kept values, Sepulcra's screens are read
+    off the engine thread); **the nerve's number record** (`specula-core` `numerus`: a reading with
+    unit, source and bound; instruments are private statics of each crate's `nervus` module,
+    calibrated in the gate by `crates/specula/tests/calibratio.rs`; NERVUS.md is current); **the
+    mesher's turned triangles and their measure** (`specula-model` `inversa`; no body at full
+    detail has a turned face; 418 of 141,780 left over the 52 pinned sculpts, 504 before, each
+    under a ceiling; DISTANCE_FIELDS.md 7.11). Reviews: `C:/lv/lanes/rev-dura`, `rev-nerv`,
+    `rev-mesh2`.
+  - **Owed from them:** a second hardening slice (the review's minors of 2026-12-04; Sepulcra's
+    `tools.rs` disk work on the engine thread; `specula tune --settings DIR` writes kept values as
+    `find` did; a broken `vision.json` at start should say to restart); pictures of the mesher's
+    mended places (not taken; the owner said merge); `mesh.area`'s bound is loose by about 77
+    times; the tool that exposes readings must emit only readings of calibrated instruments
+    (NERVUS.md); turned faces are not yet an instrument on the number record.
+  - **The owner's direction (2026-12-05): "We shouldn't be patch", and "At your discretion".** The
+    lane showed the cause under the mesher's faults and the measure's alike: both read the field at
+    single points and guess between them. The measure's crease rule is such a patch and is interim.
+    **One design replaces the patches:** a figure is generated from named points, lines between
+    them (the rig) and sections along each line, joined in one field (FABRICA.md's generators
+    within generators); and its surface is **proved, not sampled**, by range (interval) evaluation
+    of the field and of its slope over each cell: a cell is empty or solid, one smooth sheet, a
+    crease or two sheets of named parts, or not proved (split in eight; at the floor, listed by
+    place). The same machinery gives which part made a face, what the mesher did at a place, and
+    proved bounds for facing, distance and volume. The owner: Claude works better generating and
+    then adjusting numbers than shaping clay; "Maths is the key here".
+  - **Next: a proof on one limb before any rework** (two round links and one smooth join, then
+    the same limb as a body of two bones with sections), built beside the mesher, with numbers:
+    how much proves at once, what is left at the join, triangles and time against today's mesher,
+    measures that refer to the limb's own stations. The owner decides on those numbers whether the
+    whole body follows. What exists (surveyed): guaranteed value ranges over a ball for every node
+    (`field_range`, `Flesh::range_among`) and a kept active set from pruning; nothing bounds the
+    slope (central differences only); the mesher is one uniform grid; sections are symmetric; no
+    sample plan emits a body with sections. **The further mesher slice (two sheets within two
+    cells) waits for these tools**: "Then we can go back to fully finishing mesher after we're
+    done." The outline and skeleton as numbers, the person's second slice and step 3b are built on
+    the proof's outcome; the fix rounds and step 5 stand as they were.
+  - Weekly usage 19% on 2026-12-05 (13% at the start of the day).
+
+## The state of 2026-12-04
 
 - **A whole-project review at `df415832`, and the optic nerve added to part 4 (2026-12-04). Read
   this first; it overtakes the order in the bullet below.** Five reviewers who wrote none of the
