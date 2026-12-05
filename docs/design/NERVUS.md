@@ -147,8 +147,13 @@ estimate out; another unit is not measured. **A reading made by arithmetic names
 how far (a reading), `Straddles`, or `Unknown` (an estimate, another unit): never a pass. Whether a
 truth is within a bound (`holds`, `holds_dd`) is decided exactly (the sign of a sum of floats, as
 an expansion), never by floating comparison. Every bound is rounded outwards by whole float steps.
-The module's tests hold each operation against truths computed in double-double or integers on
-fixed random inputs, not only that a bound is positive.
+A product (`scale`, `mul`) is measured only inside the range where TwoProduct is exact: no factor
+or product near overflow, and a product of 0 only when a factor is 0 (one that underflowed to 0
+was read as an exact 0 until the second review: `exact(1e-200).scale(1e-200)`; it is not measured
+now). The module's tests hold each operation against truths computed in double-double or integers
+on fixed random inputs, and at the ends of the range (subnormals, the largest floats, products
+that underflow or overflow, bounds larger than the values) against exact binary numbers at every
+corner the operands' bounds allow, not only that a bound is positive.
 
 **JSON.** `{"value":0.412346,"within":0.000051,"unit":"m","from":"a mesh","by":"mesh.extent"}`;
 `"exact":true` or `"estimate":true` in place of `within`; `"by"` left out when no instrument read
@@ -201,9 +206,12 @@ crate's list (each crate also runs its own in its own tests) and fails when:
   thousandth of itself passes (the first review seeded ten such faults and every one passed), since
   a case with no allowance on exact input has no error, and a case with a large allowance hides the
   bound in it. An instrument exact on every input is declared so (`Calibrated::exact_everywhere`),
-  must read exact on every case, and must name a case where a naive computation is wrong;
-- **the scan** of `crates/`, `games/` and `tools/` (by tokens: comments and string literals are
-  skipped, nested block comments and raw strings included) finds an instrument made any other way
+  must read exact on every case, and must name a case where a naive computation is wrong: that case
+  allows nothing for its input (so, holding, the reading is the truth) and the naive value differs
+  from the reading;
+- **the scan** of `crates/`, `games/` and `tools/` (by tokens: comments and every literal form are
+  skipped, nested block comments, strings of any prefix raw or not (`b`, `c`, `r`, `br`, `cr`,
+  any number of `#`), and characters and bytes with their escapes included) finds an instrument made any other way
   than as the initialiser of a non-`pub` `static` in a `nervus` module (`nervus.rs` or a file under
   `nervus/`), named by a string literal, through the constructor (any spacing, across lines); or an
   alias (`as`) or a glob import of the number record; or the type imported outside a `nervus` module
@@ -212,16 +220,26 @@ crate's list (each crate also runs its own in its own tests) and fails when:
   named exemption. The first review's five evasions (a public static minted from another crate, a
   second static under a listed name, an alias, a spaced call, an instrument leaked at run time) and
   a comment that looks like a declaration are fixtures of the test: the five are refused and the
-  comment is not read. **What the scan cannot see:** a procedural macro's output, `include!` of a
-  file outside the scanned folders, an instrument copied by `unsafe`, and a function of a `nervus`
-  module that mints readings for any number it is given (the statics are private; what the module
-  does with them is its review's to read). A file is held only if it names `numerus`, so the
-  musical `Instrument` of `specula-audio` is not read as this one.
+  comment is not read. So are the second review's four: a child file of a nervus module that
+  reaches the type through `use super::*` without naming the record; a character's escape
+  (`'\''`) and a raw C string (`cr#"…"#`) that threw the tokens off and hid what followed (from
+  the determinism guard too); and an `include!` of a file the walk does not read. Every file of a
+  nervus path is held whether or not it names `numerus`; any other file is held when it names it,
+  so the musical `Instrument` of `specula-audio` is not read as this one. No held file uses
+  `include!`, no nervus module names a `#[path]`, and in any other file both may name only a `.rs`
+  file the walk reads, by one literal (so it is scanned under its own path).
+  **What the scan cannot see:** a procedural macro's output (and `include_str!` handed to one);
+  code outside `crates/`, `games/` and `tools/`, or in a folder the walk skips (`target`, a name
+  beginning with `.`), unless a file it reads compiles it (which is refused); a `#[path]` inside
+  an inline module, which the scan resolves from the file's own folder where rustc adds the
+  module's; an instrument copied by `unsafe`; and a function of a `nervus` module that mints
+  readings for any number it is given and is made public (the statics are private; what the
+  module does with them is its review's to read).
 
 | Instrument | Claims | Cases | The case that stresses it (error / bound) |
 |---|---|---|---|
 | `mesh.volume` | the rounding of each determinant and of the sum, per mesh from its own terms, widened by the rounding of computing it | 1,894: boxes, flat solids, spheres in their shells, the stretch and the dent, twelve jagged closed meshes at 0, 1e4 and 1e6 m (truths in integers), 2,000 thin tetrahedra drawn by a fixed generator (those on the grid and measurable) | a thin tetrahedron, 0.13 |
-| `mesh.area` | the rounding of the cross products and of the sum | 24 | a jagged mesh at 1e4 m, 0.013 |
+| `mesh.area` | the rounding of the cross products and of the sum, and then the whole doubled "for computing it" (the doubling `mesh.volume` no longer has): sound but loose, about 77 times its best case's error; a derivation without the doubling and the slack, and single slivers as an adversarial case reaching 0.1 of it, are owed to the next slice | 24 | a jagged mesh at 1e4 m, 0.013 |
 | `mesh.extent` | exact, or the difference's rounding found by TwoSum | 65 | a tetrahedron spanning 66 bits, 1.0 |
 | `corpus.dimension` | each coefficient's print (half a unit of its last digit) times its input, the float's step, and the arithmetic | 1,182: every length of the typical bodies against the means; five parts against the stature on 37 bodies; every length of two bodies against the farthest value the printed table allows | the farthest value, 1.0 (the five-part identity alone reaches 0.32) |
 | `corpus.row` | a row's printed digits; the line adds the slope times the stature's own bound | 52: the survey's identities on means and lines | a mean from its parts, 0.83 |
