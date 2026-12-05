@@ -635,7 +635,11 @@ mod tests {
         let t = std::time::Instant::now();
         let b = built_of(&record, 0.0).unwrap();
         let took = t.elapsed();
-        assert!(took < specula_core::speed_budget(std::time::Duration::from_millis(400)), "{took:?}");
+        // Measured on the development laptop: about 220 ms quiet (twelve runs, 2026-11-23); 368
+        // to 1,254 ms with other builds on it. The budget is five times the quiet time, and the
+        // gate's speed step scales it by the machine's load (`tools/examen/src/mensura.rs`).
+        // What bounds the work is the next assertion (32 outlines read, the rest not read).
+        assert!(took < specula_core::speed_budget(std::time::Duration::from_millis(1100)), "{took:?}");
         // (32 outlines are read, the largest shapes' first: eight shapes of four, of 64.)
         assert!((b.read - 8.0 / 64.0).abs() < 1e-6, "only what the budget read is read: {}", b.read);
     }

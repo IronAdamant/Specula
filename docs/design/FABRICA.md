@@ -1,0 +1,140 @@
+# Fabrica: a base model from numbers, its skeleton inside, detail sculpted on
+
+The order in which Specula makes a person or a creature, set by the owner on 2026-11-28. It is a
+plan and an order of work, not a new crate: every step is a piece that exists or is already on the
+roadmap. This page says how they join, what changes in their order, and what is noted for later.
+
+## The owner's words
+
+> "At some point, could we consider putting procedurally generated generator? It may make it
+> easier to set up models like these, as mathematcally, everything has their boundaries."
+>
+> "It may be the way to make 3D models much easier to generate, and you can then sculpt in
+> additional stuff like nails, faces and hand."
+>
+> "So we generate a base model, with animation rigs inside already as skeleton, male/female,
+> resize as needed. And adding sculp note. All of this in Rust, with numbers to help set up forms."
+
+And, earlier, the standing wish this serves: a skeleton with every figure, "so that a character is a
+change and not a rebuild".
+
+## The order
+
+**numbers, then the skeleton, then the base surface, then sculpted detail, then one mesh.**
+
+| Step | What it is | Where it lives | State (2026-11-28) |
+|---|---|---|---|
+| 1. Numbers set up the form | stature, weight, sex and a few traits in; every other dimension follows, each inside its measured range | `specula-corpus` ([CORPUS.md](CORPUS.md)); for other creatures a kind's numbers ([EXEMPLARIA.md](EXEMPLARIA.md)) | people: built and reviewed; creatures: the frame (S0) is merged |
+| 2. The skeleton comes from the numbers, and it is the rig | joint centres and bone lengths from the same numbers; nothing is fitted afterwards | the corpus's frame; a plan's bones | people: built; a plan declares its own |
+| 3. The base surface is grown round the skeleton | one distance field for the whole body, meshed once, then simplified; skin weights from the same skeleton | the `body` shape in `specula-model` (stage S1); research R8-B1 to B4 | **next**, after the sculpt branch merges. The older figure ([FIGURE.md](FIGURE.md)) is built from columns and does not look right: its mends are made here, as the body's first test, and not as a lane of their own |
+| 4. A resize is a change of numbers | the skeleton and the surface move together; a character is a change, never a rebuild | steps 1 to 3 | follows from 3 |
+| 5. Detail is sculpted on at named places | a face, a hand, nails: pieces that are themselves named and bounded, added at anchors the base keeps | the shape library's forms as sculpt nodes ([FORMAE.md](FORMAE.md), the stage called 5b); the base keeps its anchors through meshing | open; moved up in part 4's order by this page |
+| 6. One mesh, with its levels of detail and its rig | the detail is part of the one field, so a nail grows out of a finger and is not stuck on it | the sculpt mesher | its branch is in its last review round |
+
+## What the bounds are for
+
+Every number has a range, and a plan declares the relations its numbers must keep. So the engine can
+say **before it builds** how large a thing can be, how many parts and triangles it can have, and
+whether any draw of a kind could make a broken body: the sample library's reach does this today for
+a plan's relations (EXEMPLARIA.md, "For the plans' lanes"). The same holds a level up: a base that is
+bounded can promise the anchors a detail is attached to, and a detail that is bounded can promise it
+fits there.
+
+## What changes in the order of work
+
+- **Stage S1 (`body`) is built with a person as its first test**, from the corpus's numbers and frame:
+  the figure rebuilt as a `body` must measure as the figure does (its own test's table), and it is
+  looked at in clay and curvature against the faults FIGURE.md lists (a trunk like a column, tubes
+  for legs, a seam at the neck). "People last" in EXEMPLARIA.md's order becomes: **the base person
+  comes with S1; people's kinds, faces, hair and the walk come later**, as they did.
+- **The `body` keeps its anchors.** A body's named places (a fingertip, the face's region, a joint)
+  come out of the meshing as anchors, as the shape library's forms carry theirs, so step 5 has
+  something to attach to.
+- **The form as a sculpt node (5b) comes before faces and hands**, not after everything else in
+  part 4.
+- A quadruped, a bird or a dragon is the same order with another skeleton and other numbers: their
+  plans (EXEMPLARIA.md, section 3) do not change.
+
+## Noted, not designed: a plan as data
+
+Today a kind is data and a plan is Rust (`tree`, `wheeled`, `box_creature`). The owner's first
+sentence above asks for the plan to be data too: parts, how they attach, repeat, mirror and taper,
+every number bounded, so that a new sort of thing is set up without writing Rust. It is **not
+designed and not started.** It is to be drawn out of three or four plans written by hand (trees,
+machines, a quadruped), which are the evidence for what the format must say, and validated as Lex
+validates gameplay rules ([LEX.md](LEX.md)): typed text, checked, compiled, the same on every
+machine. Open before any design: which things it covers (rigid and branching things first; a skinned
+creature's base through the `body`); how a join stays closed when it is declared and not coded; how
+the reach's check of bounds generalises to every derived number; where motion comes from. It is
+raised again when the third plan written by hand lands.
+
+## Decided: generators within generators (2026-12-04)
+
+The owner, 2026-12-04: "Generator within generator. Ones that, with mathematical formula, cheaply
+generates a models at each specific point of their body. In the first, you get the points,
+connected by lines, generating a shape around those lines, connected together are the bodies. By
+then, once connected, you don't need these shapes to clash but merge together. In and out. Those
+lines would, at same time, act as an animation skeleton." Good enough to look real (the owner named
+Skyrim, Fallout and Kingdom Come: Deliverance as the bar), by numbers and not by sculpting; the
+same source restyled to anime; and the same shape serving 2D and 2.5D. And on where it lives: "This
+stays within Part 4 and shape libraries", with the model library "merged or coupled with generator
+library". So the plan as data above is no longer only noted: it is part 4's, after the person's
+second slice, and before part 5, whose people, animals, creatures and machines are all plans.
+
+### Three levels
+
+| Level | What it generates | From | Exists |
+|---|---|---|---|
+| 1. The kind | the skeleton (points joined by lines; the lines are the rig) and the plan of what sits on each bone | a few numbers: sex, stature, weight, age, build, style; a kind's numbers for creatures | the corpus's frame for people; plans in Rust for three kinds |
+| 2. Along each bone | the cross-section at every station: width, front and back depth, squareness, its offset from the bone, a muscle's swell where the muscle lies; a formula of the station's place, bounded | the kind's numbers; research R9 and R10 (sections, muscle thickness, skinfolds) | **not built**: the person's second slice builds its words (QUEUE item 48 (b)) |
+| 3. At named places | details: a nail, an ear, a knuckle, a face; each a small bounded generator of its own, set at an anchor the body keeps | the shape library's forms as sculpt nodes (FORMAE.md, 5b); the atlas of small parts (QUEUE item 29) | anchors exist; the rest is not built |
+
+The parts merge and never clash: every level feeds the one distance field of the `body`
+(`caro`, DISTANCE_FIELDS.md section 7), which joins any number of parts smoothly; one mesh comes
+out, once, at build time. In the game it is an ordinary skinned mesh, cheap on the low-end
+reference machine.
+
+**"Until they all match"** (the owner, 2026-11-29): a fit inside the engine adjusts each
+section's numbers until the mesh's own measures (girths, breadths, depths, outlines) meet the
+body's targets, and reports what is left over. The agent gives a few dozen numbers and reads a
+short table; the engine handles the thousands of points.
+
+### Where it lives
+
+No new crate. The generators are `specula-exemplaria`'s plans, written as data (validated, compiled
+and the same on every machine, as Lex is); kinds stay its numbers and specimens its seeded draws. A
+generator's output is an ordinary recipe, built by `specula-model`, which stays the builder for
+every recipe of every project; so the catalogue, levels of detail, colliders, the 2D baker and the
+nerve take a generated body with no change. The shape library (`specula-formae`) is the vocabulary
+the generators place. The three plans written in Rust (`tree`, `wheeled`, `box_creature`), with the
+machines' and the person's, are the evidence for what the format must say.
+
+### The look
+
+- **Real enough, in this order of difficulty:** the body's outline and proportion (numbers, the
+  corpus); joints that keep their volume as they bend (the field evaluated at key poses gives the
+  corrective shapes those games make by hand); then the hard part, a face, as a generator with its
+  own small skeleton (FIGURE.md); skin's fine relief (pores, wrinkles) as noise and curvature by
+  formula, never a drawn image (the owner's "maths, not pictures"); hair and clothing as generators
+  of their own (clothing is another layer of field over the body).
+- **Anime is the same generator with other numbers:** the head's share of the body, the eyes' size,
+  how soft the merges are, how simple the sections are, flat shading with outlines. A character is
+  a change, not a rebuild.
+- **2D and 2.5D from the same shape:** the shape library already draws a solid flat in a named view
+  with its hidden faces removed, and the 2D baker is merged; one generated character gives a model,
+  a layered sprite and an outline from the same numbers and skeleton.
+
+### What the nerve does with it
+
+A generator knows the width it meant at every station, so the nerve's outline (NERVUS.md, N2)
+compares what was built with the generator's own numbers: an exact reference, and the difference
+is a number to trust. Every generated thing comes with its own answer key, and its seeded faults
+are the nerve's calibration cases.
+
+### Open before the format is designed
+
+Which joins a declared plan can promise to close; how the reach's bounds carry to every derived
+number; where motion comes from for a plan with no hand-written gait; how a section's formula is
+written so it stays bounded (a table of stations with smooth curves between, or a few named
+curves); what the person's second slice teaches about the words. Designed after that slice, from
+the plans in hand.

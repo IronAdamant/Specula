@@ -66,6 +66,17 @@
 //!
 //! # glTF assets
 //!
+//! # Kinds of the library of sample assets
+//!
+//! A recipe path ending in `.kind.json` is a kind (`specula-exemplaria`, docs/design/EXEMPLARIA.md):
+//! read, hashed and hot-reloaded as a recipe is (its `base`, another `<name>.kind.json` of the
+//! folder, counts as an include), checked at spawn by writing its mean in the recipe's style
+//! (every role resolved), and on the build worker written at the spec's seed into the recipe and
+//! the anims text it builds from ([`crate::exemplar_tools::expand_for_build`]). So each seed is a
+//! specimen of its own, cached by its seed as any recipe's variant is.
+//!
+//! # glTF assets
+//!
 //! A model entity whose `recipe` ends in `.glb` or `.gltf` imports that asset (`specula-gltf`,
 //! textures kept, not baked into vertex colours) on a worker thread instead of building a recipe;
 //! it takes no `params` and no `seed`. Its key is the file's path, size and modification time
@@ -315,6 +326,8 @@ struct RecipeInfo {
     anims: Option<Arc<str>>,
     /// It or something it includes is procedural: built on the heavy worker.
     heavy: bool,
+    /// A kind (`*.kind.json`): its build writes the recipe at the spec's seed first.
+    kind: bool,
 }
 
 /// A spec's slot: what it draws now and what it waits for.
@@ -358,6 +371,8 @@ struct Job {
     gltf: Option<PathBuf>,
     /// A rigged recipe's anim-set file text.
     anims: Option<Arc<str>>,
+    /// `text` is a kind: written at `seed` into its recipe and anims first.
+    kind: bool,
     /// Set when nobody wants the build any more: a running build stops at its next budget check.
     cancel: Arc<AtomicBool>,
     /// The call that queued it: the worker builds inside it (docs/design/TRACE.md).
@@ -517,6 +532,11 @@ struct Workers {
     /// Tests deliver results by hand through this.
     #[cfg(test)]
     inject: mpsc::Sender<Done>,
+    /// Tests only: how many jobs a worker has begun to build (a cancelled job it skips is not
+    /// one), so that a test says by count, not by time, that a build did not wait behind
+    /// dropped ones.
+    #[cfg(test)]
+    ran: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl Drop for Workers {
@@ -534,9 +554,13 @@ impl Workers {
         let (tx, done) = mpsc::channel::<Done>();
         let queues = Arc::new((Mutex::new(Queues::default()), Condvar::new()));
         let cancelled = Arc::new(Mutex::new(BTreeSet::new()));
+        #[cfg(test)]
+        let ran = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let kinds = (0..n).map(|i| (format!("specula-model-{i}"), if i == 0 { Takes::Light } else { Takes::LightFirst })).chain((0..heavy).map(|i| (format!("specula-model-heavy-{i}"), Takes::HeavyFirst)));
         for (name, takes) in kinds {
             let (tx, cancelled, queues) = (tx.clone(), Arc::clone(&cancelled), Arc::clone(&queues));
+            #[cfg(test)]
+            let ran = Arc::clone(&ran);
             let spawned = std::thread::Builder::new().name(name.clone()).spawn(move || loop {
                 let job = {
                     let (q, cv) = &*queues;
@@ -561,6 +585,8 @@ impl Workers {
                 let outcome = if skip {
                     Outcome::Cancelled
                 } else {
+                    #[cfg(test)]
+                    ran.fetch_add(1, Ordering::SeqCst);
                     let _flag = specula_model::work::cancel_on(Arc::clone(&job.cancel));
                     let o = run(&job, build);
                     settled(o, job.cancel.load(Ordering::Relaxed))
@@ -590,6 +616,8 @@ impl Workers {
             flags: Arc::new(Mutex::new(BTreeMap::new())),
             #[cfg(test)]
             inject: tx,
+            #[cfg(test)]
+            ran,
         }
     }
 
@@ -629,9 +657,18 @@ type BuildFn = fn(&str, &BuildParams) -> Result<Model, RecipeError>;
 /// [`Outcome::Panicked`] instead of a dead worker.
 fn run(job: &Job, build: BuildFn) -> Outcome {
     let values: Vec<(&str, f64)> = job.params.iter().map(|(k, v)| (k.as_str(), *v)).collect();
-    let params = BuildParams { values: &values, seed: job.seed, library: Some(&job.library), ..BuildParams::new(&job.style) };
+    // (A scatter item may name a kind of the recipe's folder: each variant a specimen.)
+    let kinds = crate::exemplar_tools::FolderKinds { library: &job.library, from: &job.recipe };
+    let params = BuildParams { values: &values, seed: job.seed, library: Some(&job.library), specimens: Some(&kinds), ..BuildParams::new(&job.style) };
     let built = specula_core::trace::catch_unwind(std::panic::AssertUnwindSafe(|| match &job.gltf {
         Some(path) => import_gltf(path),
+        // A kind: its recipe and clips at this seed, written here on the worker.
+        None if job.kind => crate::exemplar_tools::expand_for_build(&job.text, &job.library, job.seed, &job.style, &job.recipe).and_then(|(recipe, anims)| {
+            build(&recipe, &params).map(|model| {
+                let extras = recipe_extras(&model, anims.as_deref());
+                (model, extras)
+            })
+        }),
         None => build(&job.text, &params).map(|model| {
             let extras = recipe_extras(&model, job.anims.as_deref());
             (model, extras)
@@ -1281,17 +1318,26 @@ impl Library {
         let info = self.recipes.get(&spec.recipe).filter(|i| i.content == key.0).ok_or("the recipe changed")?;
         let values: Vec<(&str, f64)> = spec.params.iter().map(|(k, v)| (k.as_str(), *v)).collect();
         let params = BuildParams { values: &values, seed: spec.seed, library: Some(&info.library), ..BuildParams::new(&info.style) };
-        let rig = specula_model::recipe::build_rig_only(&info.recipe, &params).map_err(|e| e.to_string())?.ok_or("the recipe has no rig")?;
+        // A kind's rig and clips are its specimen's at this seed (each seed its own bones), not
+        // its mean's; written as its build writes them (a few dozen bones: bounded by the format).
+        let (rig, anims) = if info.kind {
+            let (text, anims) = crate::exemplar_tools::expand_for_build(&info.text, &info.library, spec.seed, &info.style, &spec.recipe).map_err(|e| e.to_string())?;
+            let recipe = Recipe::parse(&text, &info.style).map_err(|e| e.to_string())?;
+            (specula_model::recipe::build_rig_only(&recipe, &params).map_err(|e| e.to_string())?, anims.map(Arc::<str>::from))
+        } else {
+            (specula_model::recipe::build_rig_only(&info.recipe, &params).map_err(|e| e.to_string())?, info.anims.clone())
+        };
+        let rig = rig.ok_or("the recipe has no rig")?;
         let mut h = StableHasher::with_seed(0x616e_696d_6261_7365);
         rig.hash_into(&mut h);
-        match &info.anims {
+        match &anims {
             Some(t) => {
                 h.write_u8(1);
                 h.write_str(t);
             }
             None => h.write_u8(0),
         }
-        Ok((h.finish(), BaseSource::Rig(rig, info.anims.clone())))
+        Ok((h.finish(), BaseSource::Rig(rig, anims)))
     }
 
     /// The named parts of a recipe the library has read (parsed already: no disk, no parse
@@ -1713,6 +1759,7 @@ impl Library {
                 seed: None,
                 gltf: Some(g.path.clone()),
                 anims: None,
+                kind: false,
                 cancel: Arc::clone(&cancel),
                 trace: specula_core::trace::Ctx::current(),
             },
@@ -1731,6 +1778,7 @@ impl Library {
                     seed: spec.seed,
                     gltf: None,
                     anims: info.anims.clone(),
+                    kind: info.kind,
                     cancel: Arc::clone(&cancel),
                     trace: specula_core::trace::Ctx::current(),
                 }
@@ -1859,18 +1907,40 @@ impl Library {
             .with("recipe", recipe)
         })?;
         let (style, style_hash) = self.style(&style_path, recipe)?;
-        let parsed = Recipe::parse(&text, &style).map_err(|e| recipe_error(recipe, &e))?;
+        // A kind is checked by writing its mean in this style (its base read from the folder),
+        // and parsed as the recipe that writes; its base is its one include.
+        let kind = crate::exemplar_tools::is_kind(stem);
+        let parsed = if kind {
+            let files = &self.folders[folder].files;
+            let base = |b: &str| files.get(&format!("{b}.kind")).and_then(|f| f.text.as_ref().ok()).map(|t| t.to_string());
+            let mean = crate::exemplar_tools::check_kind(&text, &base, &style, recipe).map_err(|e| recipe_error(recipe, &e))?;
+            Recipe::parse(&mean, &style).map_err(|e| recipe_error(recipe, &e))?
+        } else {
+            Recipe::parse(&text, &style).map_err(|e| recipe_error(recipe, &e))?
+        };
         // The files it includes, transitively; a missing one is left for the build to report.
         let files = &self.folders[folder].files;
         let mut library = BTreeMap::new();
         let mut includes = BTreeSet::new();
+        if kind {
+            if let Some(b) = specula_exemplaria::Kind::parse(&text).ok().and_then(|k| k.base) {
+                let stem = format!("{b}.kind");
+                if let Some(Ok(t)) = files.get(&stem).map(|f| &f.text) {
+                    library.insert(stem.clone(), t.to_string());
+                }
+                includes.insert(stem);
+            }
+        }
         let mut todo = parsed.includes();
         while let Some(name) = todo.pop() {
             if !includes.insert(name.clone()) || library.contains_key(&name) {
                 continue;
             }
             let Some(Ok(t)) = files.get(&name).map(|f| &f.text) else { continue };
-            if let Ok(inner) = Recipe::parse(t, &style) {
+            if crate::exemplar_tools::is_kind(&name) {
+                // A kind a scatter item names: its base comes with it.
+                todo.extend(specula_exemplaria::Kind::parse(t).ok().and_then(|k| k.base).map(|b| format!("{b}.kind")));
+            } else if let Ok(inner) = Recipe::parse(t, &style) {
                 todo.extend(inner.includes());
             }
             library.insert(name, t.to_string());
@@ -1886,7 +1956,8 @@ impl Library {
         // A rig's anim set is part of the build (generated clips depend on the skeleton).
         let anims_path = self.anims_path(folder, stem);
         let (_, anims_mtime) = stamp_of(&anims_path);
-        let anims = is_regular(&anims_path)
+        // (A kind writes its own clips: no anims file is read for it.)
+        let anims = (!kind && is_regular(&anims_path))
             .then(|| std::fs::read_to_string(&anims_path).ok())
             .flatten()
             .map(|t| (Arc::<str>::from(t), anims_path.clone()));
@@ -1896,6 +1967,9 @@ impl Library {
                 h.write_str(t);
             }
             None => h.write_u8(0),
+        }
+        if kind {
+            h.write_str("kind");
         }
         let heavy = procedural(&text) || library.values().any(|t| procedural(t));
         Ok(RecipeInfo {
@@ -1911,6 +1985,7 @@ impl Library {
             anims_path,
             anims_mtime,
             anims: anims.map(|(t, _)| t),
+            kind,
         })
     }
 
@@ -3613,9 +3688,23 @@ pub struct GpuModels {
     /// Builds kept uploaded though no entity wants them: the asset studio's calls in progress
     /// render them between frames (see [`GpuModels::set_pinned`]).
     pinned: BTreeSet<u64>,
+    /// Builds uploaded since start-up (by the sync and by offscreen renders): a test counts a
+    /// build uploaded twice, which it reads as no clock can.
+    uploads: u64,
 }
 
 impl GpuModels {
+    /// Builds uploaded since start-up ([`GpuModels::sync`] and [`GpuModels::posed_draws`]).
+    pub fn uploads(&self) -> u64 {
+        self.uploads
+    }
+
+    /// Tests: the next sync looks at every build again, as after a change to the world.
+    #[cfg(test)]
+    pub(crate) fn resync(&mut self) {
+        self.synced = None;
+    }
+
     /// Uploads the builds live model entities use and frees the rest, when the world's model
     /// entities or the library changed since the last call. Returns messages for failed uploads.
     pub fn sync(&mut self, gpu: &mut Gpu, library: &SharedLibrary, world: &World, world_generation: u64) -> Vec<String> {
@@ -3661,6 +3750,7 @@ impl GpuModels {
             }
             match upload(gpu, built) {
                 Ok(m) => {
+                    self.uploads += 1;
                     self.uploaded.insert(id, m);
                 }
                 Err(UploadError::Released) => {
@@ -3803,6 +3893,7 @@ impl GpuModels {
                 UploadError::Gpu(e) => format!("model upload failed: {e}"),
             })?;
             slot.insert(m);
+            self.uploads += 1;
             if !self.pinned.contains(&built.id) {
                 // The next sync drops it again unless an entity wants it.
                 self.synced = None;
@@ -4456,7 +4547,7 @@ mod tests {
 
     /// Takes finished builds until none is in flight (or 60 s pass).
     fn settle(lib: &mut Library) -> BTreeSet<u32> {
-        let deadline = Instant::now() + Duration::from_secs(60);
+        let deadline = Instant::now() + specula_core::HANG_BOUND;
         let mut changed = BTreeSet::new();
         // At least once: builds a graph write waited for are handed on by the next finish.
         loop {
@@ -4465,7 +4556,7 @@ mod tests {
                 break;
             }
         }
-        assert_eq!(lib.in_flight(), 0, "builds didn't finish");
+        assert_eq!(lib.in_flight(), 0, "builds have not finished in {:?}: hung?", specula_core::HANG_BOUND);
         changed
     }
 
@@ -5028,6 +5119,32 @@ mod tests {
         }
     }
 
+    /// A kind's write set is its specimen's at the entity's seed (rig and clips), the one its
+    /// build makes: not its mean's, and not a set without clips (a kind reads no anims file).
+    #[test]
+    fn a_kinds_write_set_is_its_specimens_at_the_seed() {
+        let kind = specula_exemplaria::library::entry("box_creature").unwrap().text;
+        let root = scratch("kindwrite", &[("box_creature.kind", kind)]);
+        std::fs::write(root.join(STYLE_FILE), r##"{"style":"t","materials":{"stone":{"color":"#808080"}},"roles":{"coat":"stone","claw":"stone","eye":"stone"}}"##).unwrap();
+        let mut lib = Library::new(&root, None);
+        let seeds = [7u64, 42];
+        let handles: Vec<u32> = seeds.iter().map(|s| lib.resolve(&ModelSpec::new("recipes/box_creature.kind.json").with_seed(*s)).unwrap().handle).collect();
+        settle(&mut lib);
+        let none = crate::anim::Assets::new();
+        let mut skeletons = Vec::new();
+        for (s, h) in seeds.iter().zip(handles) {
+            let quick = lib.write_set(h, &none).unwrap_or_else(|| panic!("seed {s}: no write set"));
+            let built = Arc::clone(lib.built(h).unwrap().anims.as_ref().unwrap());
+            assert_eq!(quick.skeleton, built.skeleton, "seed {s}");
+            assert!(quick.len() >= 3 && quick.len() == built.len(), "seed {s}: the kind's clips ({})", quick.len());
+            for ((_, a), (_, b)) in quick.clips().zip(built.clips()) {
+                assert_eq!(a, b, "seed {s}/{}", a.name);
+            }
+            skeletons.push(quick.skeleton.clone());
+        }
+        assert_ne!(skeletons[0], skeletons[1], "two seeds, two skeletons");
+    }
+
     /// Review round 1, finding 2: world assets reach a graph write at once (they used to wait
     /// for the engine's next frame, so a batch or undo then a write settled against a stale graph).
     #[test]
@@ -5391,9 +5508,9 @@ mod tests {
         assert!((height(&second) - 2.9).abs() < 1e-3, "built from the disk as it is now: {second}");
         assert_eq!(second.get("cached").and_then(Json::as_bool), Some(false));
         // The entity's handle follows at the engine's next passes.
-        let give_up = Instant::now() + Duration::from_secs(60);
+        let give_up = Instant::now() + specula_core::HANG_BOUND;
         while e.library.lock().built(entity.handle).is_none_or(|b| b.id == before) {
-            assert!(Instant::now() < give_up, "the entity kept its old build");
+            assert!(Instant::now() < give_up, "the entity kept its old build for {:?}: hung?", specula_core::HANG_BOUND);
             e.poll_assets_async(false);
             e.pump_workers(None);
             e.pump_builds(Some(Duration::from_millis(20)));
@@ -5801,13 +5918,19 @@ mod tests {
         // Their entities are deleted: every queued build is dropped at once (no spare threshold).
         lib.collect_garbage(&BTreeSet::new());
         assert_eq!(lib.in_flight(), 0, "nobody waits for them");
-        // A live entity's light build is not stuck behind them (at most the two already running).
+        // A live entity's light build is not stuck behind them: by count, not by time (a bound
+        // of 20 s on its landing stood for this, which a loaded machine could break and a build
+        // stuck behind six heavy ones on a fast one could pass). When it lands, the workers
+        // have begun at most the heavy builds they held when the entities went (one each) and
+        // the light one: every dropped build still queued was skipped.
         let started = Instant::now();
         let light = lib.resolve(&ModelSpec::new("recipes/block.json")).unwrap().handle;
-        while lib.built(light).is_none() && started.elapsed() < Duration::from_secs(20) {
+        while lib.built(light).is_none() {
+            assert!(started.elapsed() < specula_core::HANG_BOUND, "the live light build has not landed in {:?}: hung?", specula_core::HANG_BOUND);
             lib.finish(Some(Duration::from_millis(20)));
         }
-        assert!(lib.built(light).is_some(), "the live build landed");
+        let ran = lib.workers.ran.load(Ordering::SeqCst);
+        assert!(ran <= WORKERS + HEAVY_WORKERS + 1, "{ran} builds were begun before the live one landed: it waited behind dropped ones");
         // The last heavy spec is wanted again while its cancelled job is still queued or running:
         // whatever that old job reports, the entity ends up built, not failed.
         let again = lib.resolve(&heavies[5]).unwrap();
@@ -5817,7 +5940,8 @@ mod tests {
         assert_eq!(r.state, ModelState::Ready, "{:?}", lib.handle_error(r.handle));
         // A cancelled job may still be running on a worker: its id is pruned when it ends.
         let waited = Instant::now();
-        while !lib.workers.cancelled.lock().unwrap().is_empty() && waited.elapsed() < Duration::from_secs(20) {
+        while !lib.workers.cancelled.lock().unwrap().is_empty() {
+            assert!(waited.elapsed() < specula_core::HANG_BOUND, "a cancelled job has not ended in {:?}: hung?", specula_core::HANG_BOUND);
             lib.finish(Some(Duration::from_millis(20)));
         }
         assert!(lib.workers.cancelled.lock().unwrap().is_empty(), "cancelled ids are pruned as their jobs end");
@@ -5837,6 +5961,7 @@ mod tests {
             seed: None,
             gltf: None,
             anims: None,
+            kind: false,
             cancel: Arc::new(AtomicBool::new(false)),
             trace: specula_core::trace::Ctx::default(),
         }
@@ -5886,7 +6011,8 @@ mod tests {
         let light = lib.resolve(&ModelSpec::new("recipes/block.json")).unwrap().handle;
         assert!(lib.recipes["recipes/sculpt.json"].heavy && !lib.recipes["recipes/block.json"].heavy);
         let started = Instant::now();
-        while lib.built(light).is_none() && started.elapsed() < Duration::from_secs(20) {
+        while lib.built(light).is_none() {
+            assert!(started.elapsed() < specula_core::HANG_BOUND, "the live light build has not landed in {:?}: hung?", specula_core::HANG_BOUND);
             lib.finish(Some(Duration::from_millis(5)));
         }
         assert!(lib.built(light).is_some());
@@ -5896,7 +6022,8 @@ mod tests {
         lib.collect_garbage(&[light].into_iter().collect());
         let mut outcomes = Vec::new();
         let waited = Instant::now();
-        while outcomes.len() < 2 && waited.elapsed() < Duration::from_secs(30) {
+        while outcomes.len() < 2 {
+            assert!(waited.elapsed() < specula_core::HANG_BOUND, "the dropped sculpts have not both ended in {:?} ({outcomes:?}): hung?", specula_core::HANG_BOUND);
             for f in lib.finish(Some(Duration::from_millis(20))).0 {
                 if jobs.contains(&f.job) {
                     outcomes.push(f.result.err().map(|e| e.code.to_string()));
@@ -6037,6 +6164,7 @@ mod tests {
             seed: None,
             gltf: None,
             anims: None,
+            kind: false,
             cancel: Arc::new(AtomicBool::new(false)),
             trace: specula_core::trace::Ctx::default(),
         };
@@ -6327,6 +6455,7 @@ mod tests {
     /// never a deadline: a minute's ran out once on a loaded machine, 2026-11-24) and tells
     /// `models` what it made.
     fn built(models: &mut GpuModels, gpu: &mut Gpu) {
+        let _watchdog = specula_core::Watchdog::arm("the GPU's background pipeline build");
         gpu.wait_for_pipelines();
         models.refresh_ready(gpu);
     }

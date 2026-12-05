@@ -253,6 +253,8 @@ pub enum Command {
     /// model_export: as model_build, and the built model is lent to the caller's thread through
     /// the slot (the export and the file's check run there).
     ModelExport(world::ModelSpec, crate::models::BuiltSlot),
+    /// sprite_bake: a planned sheet's renders, a cell a step (see [`crate::sprite_bake::job`]).
+    SpriteBake(Box<crate::sprite_bake::job::Bake>),
     /// model_reload: re-read every recipe and style now.
     ModelReload,
     /// Cameras, orbits, compares and queries (see [`crate::sight_tools`]).
@@ -430,6 +432,8 @@ pub struct Tools {
     /// Binary project files' content store and the uploads in progress (see [`crate::blobs`]).
     pub(crate) content: Option<std::sync::Arc<crate::blobs::ContentStore>>,
     pub(crate) uploads: std::sync::Arc<crate::blobs::Uploads>,
+    /// `sprite_bake`s running, for their owners' cancels.
+    pub(crate) bakes: std::sync::Arc<crate::sprite_bake::Running>,
     /// The engine's audio service (the `audio_*` tools read it on this side).
     pub(crate) audio: Option<std::sync::Arc<crate::audio_service::AudioService>>,
     /// Closed while the engine starts: calls wait for it (see [`crate::startgate`]). `None`:
@@ -474,6 +478,7 @@ impl Tools {
             scopes,
             content: None,
             uploads: Default::default(),
+            bakes: Default::default(),
             audio: None,
             start: None,
             orient: Default::default(),
@@ -759,6 +764,9 @@ pub enum CallerThread {
     /// The `formae_*` tools: the shape library is read and its forms built here (pure: nothing
     /// of the world is read).
     Formae,
+    /// The `exemplar_*` tools: the library of sample assets is read here (pure); a take writes
+    /// through `project_write`.
+    Exemplar,
 }
 
 impl CallerThread {
@@ -769,7 +777,7 @@ impl CallerThread {
             "logic_reload" => CallerThread::LogicReload,
             "merge_suggest" => CallerThread::MergeSuggest,
             "style_check" => CallerThread::Studio,
-            "terrain_edit" | "model_paint" | "model_path" | "model_export" => CallerThread::Terrain,
+            "terrain_edit" | "model_paint" | "model_path" | "model_export" | "sprite_bake" => CallerThread::Terrain,
             "timeline_set" => CallerThread::Timeline,
             "text_edit" => CallerThread::Text,
             "security_incidents" => CallerThread::Security,
@@ -790,6 +798,7 @@ impl CallerThread {
             n if n.starts_with("tools_") => CallerThread::Scope,
             n if n.starts_with("disk_") => CallerThread::Disk,
             n if n.starts_with("audio_") => CallerThread::Audio,
+            n if n.starts_with("exemplar_") => CallerThread::Exemplar,
             _ => return None,
         })
     }
@@ -819,6 +828,7 @@ impl CallerThread {
             CallerThread::L10n => "l10n_* tools read and write string tables on your connection: translate and check before or after the playtest (ui_check {pseudo: true} works inside one)",
             CallerThread::Memory => "memory_* tools read and write the project's notes on your connection: read what the project remembers before the playtest, and note what it showed after",
             CallerThread::Formae => "formae_* tools read the shape library on your connection: look forms up before or after the playtest",
+            CallerThread::Exemplar => "exemplar_* tools read the library of sample assets and write a copy into the project on your connection: take kinds before the playtest",
         }
     }
 }
@@ -923,6 +933,8 @@ impl Tools {
                 Some(CallerThread::Memory) => return crate::memory_tools::call(self, session, name, arguments),
                 // The shape library is pure: its catalogue and its forms are answered on this thread.
                 Some(CallerThread::Formae) => return crate::formae_tools::call(session, name, arguments),
+                // The library of sample assets is pure; a take is a project_write on this thread.
+                Some(CallerThread::Exemplar) => return crate::exemplar_tools::call(self, session, name, arguments),
                 // (Answered above.)
                 // tools_* reach here only from a caller that skipped `ToolHandler::call` (tests).
                 Some(CallerThread::LogicBuild | CallerThread::LogicReload | CallerThread::MergeSuggest | CallerThread::Scope) | None => parse(name, arguments),
@@ -3125,9 +3137,11 @@ pub(crate) fn definitions() -> Vec<ToolDef> {
     .chain(crate::memory_tools::definitions())
     .chain(crate::formae_tools::definitions())
     .chain(crate::catalog::definitions())
+    .chain(crate::exemplar_tools::definitions())
     .chain(crate::trace_tools::definitions())
     .chain(crate::editor_tools::definitions())
     .chain(crate::inputguard_tools::definitions())
+    .chain(crate::sprite_bake::definitions())
     .collect()
 }
 

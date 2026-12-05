@@ -108,6 +108,10 @@ pub enum FileKind {
     /// `game.json` at a project's root: the game file (`specula_ludus::GameFile`), which the
     /// project shell follows while the engine runs.
     Game,
+    /// `*.sheet.json` directly in a folder named `sprites`: a baked sprite sheet's frame data
+    /// (`sprite_bake`; read and checked by [`crate::sprite_bake::sheet::SheetData::parse`]).
+    /// Any other JSON there (a hand-made sheet's own) is not mirrored, as before the kind.
+    SpriteSheet,
     /// Binary files (see [`FileKind::is_binary`]).
     Png,
     Glb,
@@ -118,7 +122,7 @@ pub enum FileKind {
 }
 
 impl FileKind {
-    pub const ALL: [FileKind; 23] = [
+    pub const ALL: [FileKind; 24] = [
         FileKind::Recipe,
         FileKind::Style,
         FileKind::StyleRules,
@@ -137,6 +141,7 @@ impl FileKind {
         FileKind::Strings,
         FileKind::Note,
         FileKind::Game,
+        FileKind::SpriteSheet,
         FileKind::Png,
         FileKind::Glb,
         FileKind::Gltf,
@@ -164,6 +169,7 @@ impl FileKind {
             FileKind::Strings => "strings",
             FileKind::Note => "note",
             FileKind::Game => "game",
+            FileKind::SpriteSheet => "sprite_sheet",
             FileKind::Png => "png",
             FileKind::Glb => "glb",
             FileKind::Gltf => "gltf",
@@ -277,7 +283,7 @@ pub fn room_for_binary(files: &BTreeMap<String, ProjectFile>, path: &str, bytes:
 /// Folders binary files of each kind are mirrored in (any folder on the way counts:
 /// `assets/textures/stone/wall.png`). Binary files elsewhere are left alone, so a working folder
 /// full of screenshots is never copied into the content store.
-pub const PNG_FOLDERS: [&str; 4] = ["textures", "images", "references", "icons"];
+pub const PNG_FOLDERS: [&str; 5] = ["textures", "images", "references", "icons", "sprites"];
 pub const MODEL_FOLDERS: [&str; 1] = ["models"];
 pub const WAV_FOLDERS: [&str; 3] = ["audio", "sounds", "music"];
 
@@ -675,6 +681,9 @@ fn kind_at(mount: MountKind, rel: &str, recipe_depth_max: usize) -> Option<FileK
                 "anims" => Some(FileKind::AnimSet),
                 "timelines" => Some(FileKind::Timeline),
                 "strings" => Some(FileKind::Strings),
+                // A baked sheet's frame data only (`sprite_bake`): any other JSON in a sprites
+                // folder (a hand-made sheet's own) is the project's to keep as it is, unread.
+                "sprites" if name.ends_with(crate::sprite_bake::FRAMES_SUFFIX) => Some(FileKind::SpriteSheet),
                 // A new project keeps its models in `models/` (scaffold.rs, notes/models.md) and
                 // Sepulcra in `recipes/`: the model library reads either, at any depth, so both
                 // are mirrored, in their subfolders too.
@@ -2279,6 +2288,12 @@ mod tests {
         let a = MountKind::Assets;
         assert_eq!(kind_for(a, "recipes/tombstone.json"), Some(FileKind::Recipe));
         assert_eq!(kind_for(a, "games/x/assets/recipes/t.json"), Some(FileKind::Recipe));
+        // A new project's models (scaffold.rs) are recipes too, kinds of the sample assets among
+        // them; a model file beside them is still a model, and their exports are not recipes.
+        assert_eq!(kind_for(a, "models/gear.json"), Some(FileKind::Recipe));
+        assert_eq!(kind_for(a, "models/box_creature.kind.json"), Some(FileKind::Recipe));
+        assert_eq!(kind_for(a, "models/wraith.glb"), Some(FileKind::Glb));
+        assert_eq!(kind_for(a, "models/exports/x.json"), None);
         assert_eq!(kind_for(a, "ui/hud.json"), Some(FileKind::UiScreen));
         assert_eq!(kind_for(a, "ui/theme.json"), Some(FileKind::UiTheme));
         assert_eq!(kind_for(a, "sounds/ui_click.json"), Some(FileKind::Sound));
@@ -2499,6 +2514,46 @@ mod tests {
         assert!(room.admit(&files, "assets/models/z.json", FileKind::Recipe, "{}").is_ok(), "a removed file's place is free");
         assert_eq!(room.admit(&files, "assets/models/zz.json", FileKind::Recipe, "{}").unwrap_err().code, "store_full");
         assert!(room.admit(&files, "assets/taste/g.json", FileKind::Taste, "{}").is_ok(), "taste state has its own room");
+    }
+
+    /// A new project keeps its models in `assets/models/` (scaffold.rs): they are mirrored as
+    /// recipes, kinds of the sample assets among them, as `recipes/` is; a model file there stays
+    /// a model; hundreds of them are read within the scan's bounds and the store's limits hold
+    /// what is imported (`room_for`, as for any folder); Sepulcra's assets mirror as before
+    /// (it has no `models` folder, so nothing of it moves).
+    #[test]
+    fn a_projects_models_folder_is_mirrored_as_recipes() {
+        let root = scratch("models");
+        std::fs::create_dir_all(root.join("models/exports")).unwrap();
+        std::fs::write(root.join("models/gear.json"), "{}").unwrap();
+        std::fs::write(root.join("models/box_creature.kind.json"), "{}").unwrap();
+        std::fs::write(root.join("models/exports/gear.json"), "{}").unwrap();
+        // (Run once with 2,000 and with 4,106 files, both held; 250 here, since each file written
+        // costs this machine tens of milliseconds.)
+        const MANY: usize = 250;
+        for i in 0..MANY {
+            std::fs::write(root.join(format!("models/m{i:05}.json")), "{}").unwrap();
+        }
+        let mut disk = Disk::default();
+        let files = disk.mount(Mount { name: ASSETS.into(), root: root.clone(), kind: MountKind::Assets }, &BTreeMap::new());
+        let get = |p: &str| files.iter().find(|f| f.0 == p).map(|f| f.1);
+        assert_eq!(get("assets/models/gear.json"), Some(FileKind::Recipe));
+        assert_eq!(get("assets/models/box_creature.kind.json"), Some(FileKind::Recipe));
+        assert_eq!(get("assets/models/exports/gear.json"), None, "exports are not recipes");
+        assert_eq!(files.len(), MANY + 2, "every model is read (the scan's bound is {SCAN_ENTRIES} entries)");
+        // What is imported is held to the store's limit, as any folder's files are (a store
+        // already near it here).
+        let mut store: BTreeMap<String, ProjectFile> = (0..MAX_FILES - 100).map(|i| (format!("assets/ui/s{i:05}.json"), ProjectFile::new(FileKind::UiScreen, Arc::from("{}"), 1, Arc::from("disk")))).collect();
+        for (p, k, t, _) in files {
+            if room_for(&store, &p, k, t.len()).is_ok() {
+                store.insert(p, ProjectFile::new(k, t, 1, Arc::from("disk")));
+            }
+        }
+        assert_eq!(store.len(), MAX_FILES);
+        let _ = std::fs::remove_dir_all(&root);
+        // Sepulcra's assets: no models folder, so the same files mirror as before this change.
+        let sepulcra = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../games/sepulcra/assets");
+        assert!(!sepulcra.join("models").exists(), "Sepulcra has no assets/models: this test's claim about it needs looking at again");
     }
 
     /// Review R2 of m5-gmods: an agent swapped a module's sources through project_write while

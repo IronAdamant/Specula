@@ -76,7 +76,15 @@ pub enum ProjectCall {
     /// what is not in the store, and the model library, which the caller's thread asks what is
     /// built of the rows it shows.
     Catalog { reply: Sender<(crate::catalog::Store, Arc<crate::models::SharedLibrary>)> },
+    /// Several files written in one journal entry (each still at its base, each checked as
+    /// [`ProjectCall::Commit`] checks one): all or none, one undo takes them all back
+    /// (`sprite_bake`'s atlas and its frame data).
+    CommitFiles { files: Vec<FileWrite>, reply: Sender<Committed> },
 }
+
+/// One file of a multi-file commit ([`ProjectCall::CommitFiles`]): its path, the base
+/// (version, hash) it must still be at, and its kind and text.
+pub type FileWrite = (String, (u64, u64), (FileKind, Arc<str>));
 
 /// An entity change committed with a project file ([`ProjectCall::Commit`]'s `also`).
 pub type Also = Box<(crate::world::EntityKey, crate::world::UpdateSpec)>;
@@ -113,7 +121,7 @@ impl ProjectCall {
         match self {
             ProjectCall::List { .. } | ProjectCall::Snapshot { .. } => Class::Read,
             ProjectCall::FixGate { .. } | ProjectCall::ModuleTexts { .. } | ProjectCall::Owner { .. } | ProjectCall::OfKind { .. } | ProjectCall::Catalog { .. } => Class::Read,
-            ProjectCall::Commit { .. } | ProjectCall::Mount { .. } | ProjectCall::CommitFixes { .. } => Class::Disk,
+            ProjectCall::Commit { .. } | ProjectCall::Mount { .. } | ProjectCall::CommitFixes { .. } | ProjectCall::CommitFiles { .. } => Class::Disk,
         }
     }
 }
@@ -577,7 +585,7 @@ fn edit_tool(tools: &Tools, session: &SessionInfo, args: &Json, tool: &'static s
             Err(out) => return Ok(out),
         };
         let Some(kind) = snap.kind else {
-            return Ok(err("not_mirrored", format!("{path} isn't a project file: project files are recipes, ui screens and themes, sounds, anim sets and style files under assets/, and module sources under modules/<name>/ (project_list shows the mounts)")));
+            return Ok(err("not_mirrored", format!("{path} isn't a project file: project files are recipes (a .json whose folder is recipes or models), ui screens and themes, sounds, anim sets and style files under assets/, and module sources under modules/<name>/ (project_list shows the mounts)")));
         };
         if kind.is_binary() && tool != "project_delete" {
             return Ok(err("binary_file", format!("{path} is a binary {} file: write it with project_upload (project_read shows it; project_delete removes it)", kind.name())));

@@ -30,6 +30,7 @@ pub mod body;
 pub mod check;
 pub mod frame;
 pub mod inertia;
+pub mod nervus;
 
 pub use ansur::{Row, Sex};
 pub use body::{Body, BodyError};

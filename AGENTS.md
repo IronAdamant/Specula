@@ -108,6 +108,7 @@ Read [HANDOFF.md](HANDOFF.md) first.
 | `specula-ludus` | the game file as data: phases, win and loss conditions, score, settings, a button's words, and the run's state machine the project shell follows |
 | `specula-corpus` | the human body as numbers: 114 dimensions by sex (93 measured on 6,068 people, their age, 20 links) and how each follows stature, weight and fourteen named traits; a frame of joints; what each part weighs; the checks of proportion and balance ([docs/design/CORPUS.md](docs/design/CORPUS.md)) |
 | `specula-formae` | the shape library: a table of named shapes an agent starts from by name and changes by numbers (plane figures, curves and solids; prisms, pyramids and solids of revolution of any one-ring figure), each with parameters, units and ranges, aliases, closed-form measures, anchors and an exact point count before building; in 2.5D, any figure raised (slab, bevel, pillow, terraces, relief, holes included), any solid drawn flat in a named view with its hidden faces removed, and cut into slices and layers; reached by recipes, by `shape2d` items and by the tools `formae_list` and `formae_get` ([docs/design/FORMAE.md](docs/design/FORMAE.md)) |
+| `specula-exemplaria` | the library of sample assets: plans (a skeleton, its numbers and motions, in Rust), kinds (`exemplaria/<plan>/<name>.kind.json`: the numbers, each with its source or the engine's reason, and how far each varies) and specimens (one seed of a kind, written as an ordinary recipe and anims file); reached by `exemplar_list`, `exemplar_get` and `exemplar_take` ([docs/design/EXEMPLARIA.md](docs/design/EXEMPLARIA.md)) |
 | `specula-memoria` | what a project remembers: notes with a kind and paths, superseding, finding, the brief an agent is given at its first call |
 | `specula-physics` | collision queries, triggers, character controller, rigid bodies (stages P1–P3) |
 | `specula-via` | navigation: tiled navmeshes, paths, off-mesh links, crowds |
@@ -121,6 +122,7 @@ Read [HANDOFF.md](HANDOFF.md) first.
 | `specula-gltf` | glTF 2.0 / GLB import and export |
 | `specula-sdk` | the one crate game-logic modules depend on: deterministic `Cx` API, versioned C ABI |
 | `specula-logic` | module host internals: library loading, the build service, diagnostics as data |
+| `specula-elementa` | the elements as deterministic simulation: fire that spreads, cold that freezes, wet that resists, wind that leans the fire ([docs/design/EFFECTUS.md](docs/design/EFFECTUS.md)) |
 | `specula-lingua` | localisation as data: string tables, locale chains, CLDR plural rules, number formats, a pseudo-locale, checks |
 | `specula-tempus` | timelines, sequencer tracks and camera rails as data |
 | `games/sepulcra`, `games/sepulcra-app` | the first game: headless rules, and the app hosted by the engine |
@@ -218,6 +220,14 @@ does not run everything again; fix on top if it fails.
   sixteen test threads share the machine. A bare bound under 5 s on a time fails
   `crates/specula/tests/clock_guard.rs` (its header lists the forms it reads, and the two it can't). GPU time is a
   time too: it is measured on a queue other processes use.
+- **The speed step scales the budgets by the machine's load** (`tools/examen/src/mensura.rs`). At the gate's
+  start and before each package it times a fixed reference workload 15 times. The median of those times is "now".
+  The best is the least single sample this checkout ever took, this run's included (kept in
+  `<target>/gate/speed-reference.txt`). `SPECULA_SPEED_TESTS` is set to now over best (at least 1). The factor is in
+  the step's lines and the summary. The line also says when the best is young (from this run, or under three
+  days old), because the factor may then be too low. Past 8 the step fails as too loaded to judge, and names no test.
+- **A budget is still written as five times the quiet measurement**, with the measurement in a comment beside it.
+  The factor covers load. It does not cover a budget written too tight.
 
 ## Live checks (GPU + desktop; CI can't run these)
 

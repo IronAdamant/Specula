@@ -140,6 +140,8 @@ mod timeline_tools;
 mod l10n_tools;
 mod memory_tools;
 mod formae_tools;
+mod exemplar_tools;
+mod catalog_names;
 pub mod launch_cli;
 pub mod launch_client;
 pub mod launch_engine;
@@ -156,6 +158,7 @@ mod light_noise;
 mod light_tools;
 pub mod terrain;
 mod model_export;
+mod sprite_bake;
 mod paint_tools;
 mod path_tools;
 mod terrain_tools;
@@ -589,6 +592,7 @@ fn run_with(mut game: Option<Box<dyn Game>>) -> Result<(), String> {
         }
     };
     let scripted = script.is_some();
+    let searching = script.as_ref().is_some_and(|s: &script_run::Spec| s.find.is_some());
     // (The numbers the run's rules may read: the host has them before a module loads.)
     let script_params = script.as_ref().map(|s: &script_run::Spec| s.set.clone()).unwrap_or_default();
     let mut startup = Startup::begin();
@@ -992,6 +996,9 @@ fn run_with(mut game: Option<Box<dyn Game>>) -> Result<(), String> {
         engine.clock.set_paused(true);
         engine.script_clock = Some(false);
         engine.logic.set_params(script_params);
+        if searching {
+            engine.user_settings.searched();
+        }
     }
     engine.game = game.take();
     if scripted {
@@ -2718,6 +2725,8 @@ impl Engine {
             stream_tools::Fly::abort(f);
         }
         self.studio_shutting_down();
+        // Step jobs give back what they hold (targets, pins) and are answered.
+        self.steps_shutting_down();
         // A perf_capture in progress answers with the frames it has.
         self.profiler.abort_capture();
     }
@@ -3331,6 +3340,11 @@ impl Engine {
             self.start_anim_job(request);
             return;
         }
+        if matches!(request.command, Command::SpriteBake(_)) {
+            // A job of its owner's: renders landed without waiting, the rest on workers (see `sprite_bake::job`).
+            self.start_sprite_bake(request);
+            return;
+        }
         if matches!(request.command, Command::PerfLight(_)) {
             // A measuring render per step (see `light_tools`).
             self.start_light_job(request);
@@ -3749,6 +3763,7 @@ impl Engine {
             Command::Ui(call) => self.ui_call(call, w, tick, &request.session),
             Command::SaveGame(call) => self.handle_save(call, w, &by, authority::authority(&self.swarm, &request.session.id)),
             Command::ModelBuild(_) | Command::ModelExport(..) | Command::ModelReload => unreachable!("answered by handle_model_call"),
+            Command::SpriteBake(_) => unreachable!("a step job (start_sprite_bake)"),
             // An agent's hold on an action the human is using takes their input over: judged by
             // the input monitor first (docs/design/SECURITY.md).
             Command::Logic(call) => match self.security_logic_input(&call, &request.session) {
@@ -4253,7 +4268,7 @@ fn call_class(command: &Command) -> Class {
         Command::StudioRender(_) | Command::StudioDone(_) => Class::Read,
         Command::Vfx(call) => vfx_tools::call_class(call),
         Command::Timeline(call) => timeline_tools::call_class(call),
-        Command::PerfLight(_) => Class::Render,
+        Command::PerfLight(_) | Command::SpriteBake(_) => Class::Render,
         Command::Gi(call) => gi_tools::call_class(call),
         Command::Save { .. } | Command::Load { .. } | Command::ModelBuild(_) | Command::ModelExport(..) | Command::ModelReload => Class::Disk,
         Command::Hash { verify: true, .. } => Class::Big,
