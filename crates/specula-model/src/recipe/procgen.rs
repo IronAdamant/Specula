@@ -816,9 +816,41 @@ impl Ctx<'_> {
             None => None,
         };
         let room = MAX_MODEL_TRIANGLES.saturating_sub(self.tally.triangles.get()).min(MAX_PART_TRIANGLES);
-        let opts = sdf::MeshOptions { resolution: res, bounds, seed: stream_seed(self.seed, &n.path), max_triangles: room, max_work: self.work_left(&n.path, sdf::MAX_WORK)?, color: self.paint.get() };
-        let (mut shape, st) = sdf::mesh(&tree, &opts).map_err(|er| {
-            let message = if body.is_some() { format!("the body: {}", er.message) } else { er.message };
+        let max_work = self.work_left(&n.path, sdf::MAX_WORK)?;
+        let opts_at = |resolution| sdf::MeshOptions { resolution, bounds, seed: stream_seed(self.seed, &n.path), max_triangles: room, max_work, color: self.paint.get() };
+        let mut meshed = sdf::mesh(&tree, &opts_at(res));
+        // A person's grid is chosen by what its body costs, not by its stature alone (review 2 of
+        // the person: the tallest heaviest woman, and the median man with the widest join, needed
+        // more work at the stature's grid than a build may spend). Refused for work, the grid is
+        // lowered a step at a time, at most to the least a person is meshed on, and the first that
+        // fits is the one: the default builds it; a resolution the recipe gave is still refused,
+        // with the largest of those steps that fits.
+        let mut fits_at = None;
+        if person_resolution.is_some() && !self.coarse {
+            let over_work = |r: &Result<_, sdf::SdfError>| matches!(r, Err(er) if er.limit && er.max == Some(max_work as f64));
+            let given = n.get("resolution").is_some();
+            let mut lower = res;
+            while over_work(&meshed) && lower > crate::homo::LEAST_RESOLUTION {
+                lower = lower.saturating_sub(crate::homo::RESOLUTION_STEP).max(crate::homo::LEAST_RESOLUTION);
+                let tried = sdf::mesh(&tree, &opts_at(lower));
+                if !over_work(&tried) {
+                    fits_at = Some(lower);
+                    if !given {
+                        res = lower;
+                        meshed = tried;
+                    }
+                    break;
+                }
+            }
+        }
+        let (mut shape, st) = meshed.map_err(|er| {
+            let mut message = if body.is_some() { format!("the body: {}", er.message) } else { er.message };
+            if person_resolution.is_some() && er.limit && er.max == Some(max_work as f64) {
+                message += &match fits_at {
+                    Some(r) => format!("; resolution {r} fits (the largest, in steps of {}, under this one)", crate::homo::RESOLUTION_STEP),
+                    None => format!("; no resolution down to {} fits", crate::homo::LEAST_RESOLUTION),
+                };
+            }
             let mut out = e(&n.path, if er.limit { ErrorCode::Limit } else { ErrorCode::Geometry }, message);
             out.measured = er.measured;
             out.limit = er.max;
@@ -862,7 +894,7 @@ impl Ctx<'_> {
         let mut asked = None;
         let cutting = self.tally.cutting.get() > 0;
         if !self.coarse && (!cutting || rounds.iter().any(Option::is_some)) {
-            let a = self.tally.ask_owners(&tree, opts.seed, &shape);
+            let a = self.tally.ask_owners(&tree, stream_seed(self.seed, &n.path), &shape);
             let views = if cutting { Vec::new() } else { crate::made::of_sculpt(&tree) };
             self.tally.made_sculpt(&n.path, what, views, rounds, &a.of, &mut shape);
             // (Its own meshing goes with its resolution: its round primitives are charged it.)

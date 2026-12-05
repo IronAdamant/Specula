@@ -221,7 +221,6 @@ const OUT_AT_THE_LIMITS: &[(&str, &str, f32, &str)] = &[
 /// at the shape's own defaults into one closed surface and measures its body as the forty do,
 /// but for the measures [`OUT_AT_THE_LIMITS`] names.
 #[test]
-#[ignore = "the tallest heaviest woman is refused for work at the shape's defaults until the next commit chooses a person's grid by its work"]
 fn bodies_at_the_corpus_limits_measure_their_bodies() {
     let narrow = |x: f64| f64::from(x as f32);
     let mut bodies: Vec<(String, Sex, f64, Mass, Vec<(&str, f64)>)> = Vec::new();
@@ -286,4 +285,31 @@ fn a_body_outside_the_survey_is_refused_by_its_number() {
     let er = make(&recipe(Sex::Male, 1.75, Mass::Build(0.0), &[("legs", 4.0)], None)).expect_err("a trait four spreads out is refused");
     assert_eq!(er.code, ErrorCode::OutOfRange, "{er}");
     assert!(er.path.ends_with("traits.legs"), "{}", er.path);
+}
+
+/// Every body the corpus accepts builds at the shape's own defaults (review 2 of the person:
+/// the tallest heaviest woman, and the median man with the widest join, needed more work at
+/// the stature's grid than a build may spend): the grid is lowered until the work fits. A
+/// resolution the recipe gives is kept, and refused for work with the largest that fits.
+#[test]
+fn every_body_builds_at_the_shapes_defaults() {
+    let wrap = |shape: String| format!(r#"{{ "name": "homo", "lods": [], "parts": [ {{ "name": "flesh", "material": "skin", "shape": {shape} }} ] }}"#);
+    let stat = |m: &Model, key: &str| m.extras.stats.iter().find(|(p, _)| p == "parts[0].shape").and_then(|(_, s)| s.get(key)).and_then(|v| v.as_f64()).unwrap();
+    let tall = ansur::statures(Sex::Female)[1] / 1000.0 - 0.0005;
+    let heaviest = Body::weights(Sex::Female, f64::from(tall as f32))[1] * 0.998;
+    let woman = wrap(format!(r#"{{ "op": "homo", "sex": "female", "stature": {tall}, "weight": {heaviest} }}"#));
+    let man = wrap(r#"{ "op": "homo", "sex": "male", "smooth": 0.2 }"#.to_string());
+    let mut fits = 0.0;
+    for (name, text) in [("the tallest heaviest woman", &woman), ("the median man with smooth 0.2", &man)] {
+        let m = make(text).unwrap_or_else(|er| panic!("{name}: {er}"));
+        let res = stat(&m, "resolution");
+        fits = res;
+        assert!(res < f64::from(homo::RESOLUTION) && res >= f64::from(homo::LEAST_RESOLUTION), "{name}: resolution {res}");
+        assert_eq!(m.lods[0].open_edge_count(), 0, "{name}");
+        println!("{name}: built at resolution {res}");
+    }
+    let given = wrap(r#"{ "op": "homo", "sex": "male", "smooth": 0.2, "resolution": 128 }"#.to_string());
+    let er = make(&given).expect_err("a resolution the recipe gives is kept");
+    assert_eq!(er.code, ErrorCode::Limit, "{er}");
+    assert!(er.message.contains(&format!("resolution {fits} fits")), "{er}");
 }

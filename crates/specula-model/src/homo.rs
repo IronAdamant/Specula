@@ -36,18 +36,26 @@ use crate::figure::{measure as tape, Shaping};
 /// (`figure::Shaping::default`); the width is the `body` shape's own default.
 pub const SHAPING: Shaping = Shaping { arms: 35.0, legs: 7.0, smooth: 0.02 };
 
-/// The finest grid a person is meshed on unless its recipe says (finer ones, 144 and up, need more
-/// work than a build may spend for some bodies).
+/// The finest grid a person is meshed on unless its recipe says. Some bodies need more work at it
+/// than a build may spend (the tallest heaviest woman; the median man joined with the widest
+/// width): the recipe then lowers the grid by [`RESOLUTION_STEP`] until one fits.
 pub const RESOLUTION: u32 = 128;
+
+/// The least grid a person is meshed on unless its recipe says.
+pub const LEAST_RESOLUTION: u32 = 48;
+
+/// How far the recipe lowers a person's grid at a time when the body needs more work than a
+/// build may spend.
+pub const RESOLUTION_STEP: u32 = 8;
 
 /// The cell a person is meshed with unless its recipe says, metres: about 1.4 cm, which is 128
 /// cells over the median man; a shorter body gets as fine a cell on fewer cells (and less work).
 pub const CELL: f64 = 0.0137;
 
-/// The grid a body is meshed on unless its recipe says: its stature in cells of [`CELL`], at
-/// most [`RESOLUTION`].
+/// The grid a body is first meshed on unless its recipe says: its stature in cells of [`CELL`],
+/// at most [`RESOLUTION`] (lowered by the recipe where the body's work needs it).
 pub fn resolution_for(body: &Body) -> u32 {
-    (dmath::ceil_f64(body.stature() / CELL) as u32).clamp(48, RESOLUTION)
+    (dmath::ceil_f64(body.stature() / CELL) as u32).clamp(LEAST_RESOLUTION, RESOLUTION)
 }
 
 /// The squareness a section may have (the field's own range, [`crate::caro::SQUARE`]).
