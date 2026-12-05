@@ -74,8 +74,16 @@ pub const MAX_SWELLS: usize = 24;
 pub const SQUARE: (f32, f32) = (2.0, 12.0);
 /// A half breadth, half depth or a swell's radius, metres.
 pub const SIZE: (f32, f32) = (0.0005, 5.0);
-/// Where along its bone a section may be (0 its head, 1 its tail).
-pub const ALONG: (f32, f32) = (-1.0, 2.0);
+/// Where along its bone a section may be (0 its head, 1 its tail): up to three of its lengths
+/// past either end, so that a mitten reaches the fingertip from a bone that ends at the
+/// knuckles (it was −1 to 2 until 2026-12-05, and a hand long for its palm ended short).
+pub const ALONG: (f32, f32) = (-3.0, 4.0);
+/// A bone takes a divisor local to its pieces (7.13) where the greatest of its pieces' own
+/// (and its caps') is more than this many times the least: one steep step in a bone no longer
+/// weakens its whole field. Below it the bone keeps one divisor, as before 7.13.
+pub const LOCAL_FROM: f64 = 1.25;
+/// Most knots of a bone's local divisor (7.13), over all its pieces.
+pub const MAX_KNOTS: usize = 48;
 /// How far a swell may sit off its bone's line, metres.
 pub const OFFSET: f32 = 5.0;
 /// The body's smoothing width, metres (0: a plain union).
@@ -123,8 +131,22 @@ pub struct Bone {
     /// Toward which the breadth is measured: X unless the bone runs nearly along X, then Z.
     pub side: Option<V3>,
     pub square: f32,
-    /// `[t, half breadth, half depth]`, `t` rising, at least [`LEAST_GAP`] apart.
+    /// `[t, half breadth, half depth]`, `t` rising, at least [`LEAST_GAP`] apart. The half
+    /// depth is toward the front (across, `e × side`); [`Bone::forms`] gives the back's.
     pub sections: Vec<[f32; 3]>,
+    /// Each section's own form (DISTANCE_FIELDS.md 7.12), one a section, or none: then every
+    /// section is as deep behind as in front, centred on the bone, of the bone's squareness.
+    pub forms: Vec<Form>,
+}
+
+/// What a station adds to its section `[t, half breadth, half depth]` (7.12): its half depth
+/// behind (toward `−(e × side)`), where its middle sits off the bone (`[toward the side,
+/// across]`, metres), and its own squareness.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Form {
+    pub back: f32,
+    pub offset: [f32; 2],
+    pub square: f32,
 }
 
 /// An ellipsoid on a bone: `at` is `[t along the bone, metres toward its side, metres
@@ -145,6 +167,8 @@ pub struct CaroError {
     pub swell: Option<usize>,
     /// The group (7.8: bones joined through seams) the refusal is about, by its first bone.
     pub group: Option<usize>,
+    /// The section of the bone the refusal is about, where it is one.
+    pub section: Option<usize>,
     pub measured: Option<f64>,
     pub limits: Option<(f64, f64)>,
 }
@@ -156,6 +180,9 @@ impl std::fmt::Display for CaroError {
             write!(f, " (the group of bone {g})")?;
         } else if let Some(b) = self.bone {
             write!(f, " (bone {b})")?;
+        }
+        if let Some(j) = self.section {
+            write!(f, " (section {j})")?;
         }
         if let Some(s) = self.swell {
             write!(f, " (swell {s})")?;
@@ -173,7 +200,7 @@ impl std::fmt::Display for CaroError {
 impl std::error::Error for CaroError {}
 
 fn fail(code: &'static str, bone: Option<usize>, swell: Option<usize>, measured: Option<f64>, limits: Option<(f32, f32)>) -> CaroError {
-    CaroError { code, bone, swell, group: None, measured, limits: limits.map(|(a, b)| (f64::from(a), f64::from(b))) }
+    CaroError { code, bone, swell, group: None, section: None, measured, limits: limits.map(|(a, b)| (f64::from(a), f64::from(b))) }
 }
 
 /// Which bone or swell a part of the body is.
@@ -191,6 +218,15 @@ struct Piece {
     q: [f32; 4],
     t0: f32,
     span: f32,
+    /// 7.12's own forms (read where the bone is not plain): the proportion behind `B⁻ / A`,
+    /// the offset toward the side and across (metres), and the squareness.
+    qb: [f32; 4],
+    ou: [f32; 4],
+    ov: [f32; 4],
+    p: [f32; 4],
+    /// 7.13's local divisor: the piece's segments, and its first knot.
+    sub: u8,
+    base: u8,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -223,6 +259,14 @@ struct Shaft {
     cap_one: [f32; 2],
     /// The least half size anywhere along the bone (at most every station's `m`).
     least: f32,
+    /// Every section as deep behind as in front, centred, of the bone's squareness: the field
+    /// is evaluated as before 7.12, bit for bit.
+    plain: bool,
+    /// One squareness all along (the gauge is `gauge`); else each point's own (7.12).
+    one_square: bool,
+    /// 7.13: the field is `ψ · r(τ)`, `r` linear between `knots`, in place of `ψ / L`.
+    local: bool,
+    knots: [f32; MAX_KNOTS],
 }
 
 #[derive(Clone, Debug)]
@@ -272,16 +316,31 @@ impl Part {
         match self {
             Part::Bone(b) => {
                 let tau = l[0].clamp(b.t0, b.t1);
-                let (a, bb) = b.sizes(tau);
-                let m = a.min(bb);
-                let e = (l[0] - tau) / m;
-                let ns = gauge(b.gauge, l[1].abs() / a, l[2].abs() / bb);
+                let (i, f) = b.locate(tau);
+                let (m, e, ns) = if b.plain {
+                    let (a, bb) = b.sizes_at(i, f);
+                    let m = a.min(bb);
+                    (m, (l[0] - tau) / m, gauge(b.gauge, l[1].abs() / a, l[2].abs() / bb))
+                } else {
+                    // 7.12: the section about its own middle, as deep behind as its back says,
+                    // of its own squareness; `m` the least of its three half sizes.
+                    let [a, front, back, ou, ov, sq] = b.forms_at(i, f);
+                    let m = a.min(front).min(back);
+                    let (u, v) = (l[1] - ou, l[2] - ov);
+                    let depth = if v >= 0.0 { front } else { back };
+                    let g = if b.one_square { b.gauge } else { Gauge::Power(sq, 1.0 / sq) };
+                    (m, (l[0] - tau) / m, gauge(g, u.abs() / a, v.abs() / depth))
+                };
                 // Past an end its cap, tilted by the end's `σ` (7.3; `e` is 0 between the ends,
                 // and a level end's numbers, 1 and 0, change no bit).
                 let end = usize::from(l[0] > b.t1);
                 let n = (b.cap_one[end] * e * e + ns * ns).sqrt() - b.cap[end] * e.abs();
                 let psi = m * (eased(n) - 1.0);
-                (psi / b.lip).max(c)
+                if b.local {
+                    (psi * b.ratio(i, f)).max(c)
+                } else {
+                    (psi / b.lip).max(c)
+                }
             }
             Part::Egg(e) => {
                 let (x, y, z) = (l[0] * e.inv[0], l[1] * e.inv[1], l[2] * e.inv[2]);
@@ -306,20 +365,55 @@ impl Part {
 }
 
 impl Shaft {
-    /// The half breadth and half depth at `tau` metres along the bone (in `[t0, t1]`).
+    /// The piece `tau` metres along the bone (in `[t0, t1]`) is on, and its share of that
+    /// piece (0 for a bone of one section).
     #[inline]
-    fn sizes(&self, tau: f32) -> (f32, f32) {
+    fn locate(&self, tau: f32) -> (usize, f32) {
         let mut i = 0;
         while i + 2 < self.count && tau > self.stations[i + 1] {
             i += 1;
         }
+        if self.count == 1 {
+            return (0, 0.0);
+        }
+        let p = &self.pieces[i];
+        (i, ((tau - p.t0) / p.span).clamp(0.0, 1.0))
+    }
+
+    /// The half breadth and half depth at the share `f` of piece `i`.
+    #[inline]
+    fn sizes_at(&self, i: usize, f: f32) -> (f32, f32) {
         let p = &self.pieces[i];
         if self.count == 1 {
             return (p.a[0], p.q[0] * p.a[0]);
         }
-        let f = ((tau - p.t0) / p.span).clamp(0.0, 1.0);
         let a = hermite(p.a, f);
         (a, hermite(p.q, f) * a)
+    }
+
+    /// 7.12's section at the share `f` of piece `i`: `[A, B⁺, B⁻, offset toward the side,
+    /// offset across, squareness]` (the squareness held to [`SQUARE`]).
+    #[inline]
+    fn forms_at(&self, i: usize, f: f32) -> [f32; 6] {
+        let p = &self.pieces[i];
+        if self.count == 1 {
+            return [p.a[0], p.q[0] * p.a[0], p.qb[0] * p.a[0], p.ou[0], p.ov[0], p.p[0]];
+        }
+        let a = hermite(p.a, f);
+        [a, hermite(p.q, f) * a, hermite(p.qb, f) * a, hermite(p.ou, f), hermite(p.ov, f), hermite(p.p, f).clamp(SQUARE.0, SQUARE.1)]
+    }
+
+    /// 7.13's `r` at the share `f` of piece `i`: linear between the piece's knots.
+    #[inline]
+    fn ratio(&self, i: usize, f: f32) -> f32 {
+        let p = &self.pieces[i];
+        let sub = usize::from(p.sub.max(1));
+        let s = f * sub as f32;
+        let k = (s as usize).min(sub - 1);
+        let w = s - k as f32;
+        let at = usize::from(p.base) + k;
+        let (r0, r1) = (self.knots[at], self.knots[at + 1]);
+        r0 + w * (r1 - r0)
     }
 }
 
@@ -552,8 +646,13 @@ fn in_extent(v: V3) -> bool {
     finite(v) && v.iter().all(|c| c.abs() <= EXTENT)
 }
 
+/// `1/e` rounded up: the most of `x^p |ln x|` on `[0, 1]` is `1/(e p)` (7.12, a changing
+/// squareness).
+const INV_E: f64 = 0.367_879_442;
+
 fn shaft(bone: &Bone, index: usize, ends: [f64; 2]) -> Result<Shaft, CaroError> {
     let err = |code, measured: Option<f64>, limits| fail(code, Some(index), None, measured, limits);
+    let at = |j: usize, code, measured: Option<f64>, limits| CaroError { section: Some(j), ..err(code, measured, limits) };
     if !(in_extent(bone.head) && in_extent(bone.tail)) {
         return Err(err("bone_extent", None, Some((-EXTENT, EXTENT))));
     }
@@ -567,20 +666,43 @@ fn shaft(bone: &Bone, index: usize, ends: [f64; 2]) -> Result<Shaft, CaroError> 
     let (frame, length) = frame_of(bone);
     for (j, s) in bone.sections.iter().enumerate() {
         if !(s[0] >= ALONG.0 && s[0] <= ALONG.1) {
-            return Err(err("section_along", Some(f64::from(s[0])), Some(ALONG)));
+            return Err(at(j, "section_along", Some(f64::from(s[0])), Some(ALONG)));
         }
         for &h in &s[1..] {
             if !(h >= SIZE.0 && h <= SIZE.1) {
-                return Err(err("section_size", Some(f64::from(h)), Some(SIZE)));
+                return Err(at(j, "section_size", Some(f64::from(h)), Some(SIZE)));
             }
         }
         if j > 0 && s[0] - bone.sections[j - 1][0] < LEAST_GAP {
-            return Err(err("section_order", Some(f64::from(s[0] - bone.sections[j - 1][0])), Some((LEAST_GAP, ALONG.1 - ALONG.0))));
+            return Err(at(j, "section_order", Some(f64::from(s[0] - bone.sections[j - 1][0])), Some((LEAST_GAP, ALONG.1 - ALONG.0))));
+        }
+    }
+    // 7.12's forms: none, or one a section, each word within its limits.
+    if !bone.forms.is_empty() && bone.forms.len() != n {
+        return Err(err("section_forms", Some(bone.forms.len() as f64), Some((n as f32, n as f32))));
+    }
+    for (j, f) in bone.forms.iter().enumerate() {
+        if !(f.back >= SIZE.0 && f.back <= SIZE.1) {
+            return Err(at(j, "section_back", Some(f64::from(f.back)), Some(SIZE)));
+        }
+        if let Some(&o) = f.offset.iter().find(|o| !(o.abs() <= OFFSET)) {
+            return Err(at(j, "section_offset", Some(f64::from(o)), Some((-OFFSET, OFFSET))));
+        }
+        if !(f.square >= SQUARE.0 && f.square <= SQUARE.1) {
+            return Err(at(j, "section_square", Some(f64::from(f.square)), Some(SQUARE)));
         }
     }
     if length == 0.0 && n > 1 {
         return Err(err("point_bone_sections", Some(n as f64), Some((1.0, 1.0))));
     }
+    let form = |j: usize| bone.forms.get(j).copied().unwrap_or(Form { back: bone.sections[j][2], offset: [0.0; 2], square: bone.square });
+    // Plain: as before 7.12, bit for bit.
+    let plain = (0..n).all(|j| {
+        let f = form(j);
+        f.back == bone.sections[j][2] && f.offset == [0.0, 0.0] && f.square == bone.square
+    });
+    let one_square = (0..n).all(|j| form(j).square == form(0).square);
+    let square = if n > 0 && one_square { form(0).square } else { bone.square };
     // The stations in metres, as stored: the profile is defined by these numbers.
     let stations: Vec<f32> = bone.sections.iter().map(|s| (f64::from(s[0]) * length) as f32).collect();
     if stations.windows(2).any(|w| w[1] <= w[0]) {
@@ -589,7 +711,12 @@ fn shaft(bone: &Bone, index: usize, ends: [f64; 2]) -> Result<Shaft, CaroError> 
     let ts: Vec<f64> = stations.iter().map(|&t| f64::from(t)).collect();
     let a: Vec<f64> = bone.sections.iter().map(|s| f64::from(s[1])).collect();
     let q: Vec<f64> = bone.sections.iter().map(|s| f64::from(s[2]) / f64::from(s[1])).collect();
+    let qb: Vec<f64> = (0..n).map(|j| f64::from(form(j).back) / f64::from(bone.sections[j][1])).collect();
+    let ou: Vec<f64> = (0..n).map(|j| f64::from(form(j).offset[0])).collect();
+    let ov: Vec<f64> = (0..n).map(|j| f64::from(form(j).offset[1])).collect();
+    let ps: Vec<f64> = (0..n).map(|j| f64::from(form(j).square)).collect();
     let (sa, sq) = (slopes(&ts, &a), slopes(&ts, &q));
+    let (sqb, sou, sov, sp) = (slopes(&ts, &qb), slopes(&ts, &ou), slopes(&ts, &ov), slopes(&ts, &ps));
     // 7.1: a station at a joint that runs on takes the slope it is given, held to `[0, 2δ]` of
     // its own piece's rise `δ`, so that the piece still runs one way.
     let mut sa = sa;
@@ -600,62 +727,135 @@ fn shaft(bone: &Bone, index: usize, ends: [f64; 2]) -> Result<Shaft, CaroError> 
             sa[j] = if given * d > 0.0 { given.signum() * given.abs().min(2.0 * d.abs()) } else { 0.0 };
         }
     }
+    let one = |v: &[f64]| [v[0] as f32, v[0] as f32, 0.0, 0.0];
     let mut pieces = [Piece::default(); MAX_STATIONS - 1];
     if n == 1 {
         let (a0, q0) = (a[0] as f32, q[0] as f32);
-        pieces[0] = Piece { a: [a0, a0, 0.0, 0.0], q: [q0, q0, 0.0, 0.0], t0: stations[0], span: 1.0 };
+        pieces[0] = Piece { a: [a0, a0, 0.0, 0.0], q: [q0, q0, 0.0, 0.0], t0: stations[0], span: 1.0, qb: one(&qb), ou: one(&ou), ov: one(&ov), p: one(&ps), sub: 1, base: 0 };
     }
     for j in 0..n.saturating_sub(1) {
         let span = ts[j + 1] - ts[j];
+        let cubic = |v: &[f64], s: &[f64]| [v[j] as f32, v[j + 1] as f32, (s[j] * span) as f32, (s[j + 1] * span) as f32];
         pieces[j] = Piece {
             a: [a[j] as f32, a[j + 1] as f32, (sa[j] * span) as f32, (sa[j + 1] * span) as f32],
             q: [q[j] as f32, q[j + 1] as f32, (sq[j] * span) as f32, (sq[j + 1] * span) as f32],
             t0: stations[j],
             span: (stations[j + 1] - stations[j]),
+            qb: cubic(&qb, &sqb),
+            ou: cubic(&ou, &sou),
+            ov: cubic(&ov, &sov),
+            p: cubic(&ps, &sp),
+            sub: 1,
+            base: j as u8,
         };
     }
-    // 7.1's g and k, and 7.3's R, from the stored numbers, piece by piece.
+    // 7.1's g and k, and 7.3's R, from the stored numbers, piece by piece; and each piece's own
+    // bound on how fast `ψ` changes along the bone (7.13's `D_j`) and on `|ψ|` (its `P_j`).
     let (mut g, mut k, mut radius, mut least) = (0.0f64, 0.0f64, 0.0f64, f64::INFINITY);
-    let square = bone.square;
-    for (j, p) in pieces[..n.saturating_sub(1).max(1)].iter().enumerate() {
+    let mut need = [0.0f64; MAX_STATIONS - 1];
+    let mut most_psi = [0.0f64; MAX_STATIONS - 1];
+    let pieces_n = n.saturating_sub(1).max(1);
+    for (j, p) in pieces[..pieces_n].iter().enumerate() {
         let (alo, ahi) = value_span(p.a);
         let (qlo, qhi) = value_span(p.q);
-        if !(alo > 0.0 && qlo > 0.0) {
-            return Err(err("profile_not_positive", Some(alo.min(qlo)), None));
+        let (blo, bhi) = if plain { (qlo, qhi) } else { value_span(p.qb) };
+        if !(alo > 0.0 && qlo > 0.0 && blo > 0.0) {
+            return Err(err("profile_not_positive", Some(alo.min(qlo).min(blo)), None));
         }
         let span = if n == 1 { 1.0 } else { ts[j + 1] - ts[j] };
         let (da, dq) = if n == 1 { (0.0, 0.0) } else { (slope_most(p.a) / span, slope_most(p.q) / span) };
         let db = dq * ahi + qhi * da;
-        let gj = if qlo >= 1.0 {
-            da
-        } else if qhi <= 1.0 {
-            db
+        let (gj, kj) = if plain {
+            let gj = if qlo >= 1.0 {
+                da
+            } else if qhi <= 1.0 {
+                db
+            } else {
+                da.max(db)
+            };
+            (gj, ahi * dq)
         } else {
-            da.max(db)
+            // 7.12: `m` is the least of three half sizes; its slope is at most the greatest of
+            // theirs, and `A |q′|` of either side bounds `k`.
+            let dqb = if n == 1 { 0.0 } else { slope_most(p.qb) / span };
+            (da.max(db).max(dqb * ahi + bhi * da), ahi * dq.max(dqb))
         };
         g = g.max(gj);
-        least = least.min(alo.min(alo * qlo));
-        k = k.max(ahi * dq);
-        let r = if square == 2.0 { ahi * qhi.max(1.0) } else { ahi * (1.0 + qhi * qhi).sqrt() };
+        least = least.min(alo.min(alo * qlo).min(alo * blo));
+        k = k.max(kj);
+        let r = if plain {
+            if square == 2.0 {
+                ahi * qhi.max(1.0)
+            } else {
+                ahi * (1.0 + qhi * qhi).sqrt()
+            }
+        } else {
+            let (ulo, uhi) = value_span(p.ou);
+            let (vlo, vhi) = value_span(p.ov);
+            let (u, v) = (ulo.abs().max(uhi.abs()), vlo.abs().max(vhi.abs()));
+            let deep = qhi.max(bhi);
+            let round = p.p == [2.0, 2.0, 0.0, 0.0];
+            let from_middle = if round { ahi * deep.max(1.0) } else { ahi * (1.0 + deep * deep).sqrt() };
+            from_middle + (u * u + v * v).sqrt()
+        };
         radius = radius.max(r);
+        need[j] = if plain {
+            1.5 * gj + 2.0 * kj
+        } else {
+            let (du, dv) = if n == 1 { (0.0, 0.0) } else { (slope_most(p.ou) / span, slope_most(p.ov) / span) };
+            let (plo, _) = value_span(p.p);
+            let plo = plo.max(f64::from(SQUARE.0));
+            let dp = if n == 1 { 0.0 } else { slope_most(p.p) / span };
+            1.5 * gj + 4.0 * kj + (du * du + dv * dv).sqrt() + 4.0 * ahi * dp * INV_E / (plo * plo)
+        };
+        most_psi[j] = 1.5 * ahi * qhi.min(bhi).min(1.0);
     }
     // 7.3's tilted caps: `σ = m A′ / A` outward at each end (`q`'s end slope is 0), and what
     // each asks of `L` and `R`, from the numbers stored.
-    // (7.3 with the eased clamp: `|∂ψ/∂t| ≤ 2k + (3/2) g`.)
-    let mut lip = (1.0 + (1.5 * g + 2.0 * k) * (1.5 * g + 2.0 * k)).sqrt() * (1.0 + 1e-6);
+    // (7.3 with the eased clamp: `|∂ψ/∂t| ≤ 2k + (3/2) g`; 7.12: `4k`, `|o′|` and the
+    // squareness's term, piece by piece.)
+    let most_need = need[..pieces_n].iter().copied().fold(0.0f64, f64::max);
+    let mut lip = if plain { (1.0 + (1.5 * g + 2.0 * k) * (1.5 * g + 2.0 * k)).sqrt() * (1.0 + 1e-6) } else { (1.0 + most_need * most_need).sqrt() * (1.0 + 1e-6) };
     let (mut cap, mut cap_one) = ([0.0f32; 2], [1.0f32; 2]);
+    let mut cap_need = [1.0f64; 2];
     if n >= 2 {
         for (s, (j, out)) in [(0, -sa[0]), (n - 1, sa[n - 1])].into_iter().enumerate() {
-            cap[s] = (out * q[j].min(1.0)) as f32;
+            let q_least = if plain { q[j] } else { q[j].min(qb[j]) };
+            cap[s] = (out * q_least.min(1.0)) as f32;
             let sigma = f64::from(cap[s]);
             cap_one[s] = (1.0 + sigma * sigma) as f32;
             let root = f64::from(cap_one[s]).sqrt();
-            lip = lip.max((root + (-sigma).max(0.0)) * (1.0 + 1e-6));
+            cap_need[s] = (root + (-sigma).max(0.0)) * (1.0 + 1e-6);
+            lip = lip.max(cap_need[s]);
             let plus = sigma.max(0.0);
             let kappa = plus + (1.0 + plus * plus).sqrt();
             let (aj, qj) = (f64::from(a[j] as f32), f64::from(q[j] as f32));
-            let reach = if square == 2.0 { aj * qj.max(1.0) } else { aj * (1.0 + qj * qj).sqrt() };
-            radius = radius.max(reach * kappa);
+            radius = radius.max(if plain {
+                let reach = if square == 2.0 { aj * qj.max(1.0) } else { aj * (1.0 + qj * qj).sqrt() };
+                reach * kappa
+            } else {
+                let deep = qj.max(f64::from(qb[j] as f32));
+                let reach = if ps[j] == 2.0 { aj * deep.max(1.0) } else { aj * (1.0 + deep * deep).sqrt() };
+                let (u, v) = (f64::from(ou[j] as f32), f64::from(ov[j] as f32));
+                reach * kappa + (u * u + v * v).sqrt()
+            });
+        }
+    }
+    // 7.13: where one piece (or a cap) asks far more than another, a divisor local to the
+    // pieces, so that one steep step does not weaken the whole bone's field.
+    let mut knots = [0.0f32; MAX_KNOTS];
+    let mut local = false;
+    if n >= 2 {
+        let req: Vec<f64> = need[..pieces_n].iter().map(|d| (1.0 + d * d).sqrt() * (1.0 + 1e-6)).collect();
+        let best = req.iter().copied().fold(f64::INFINITY, f64::min);
+        if lip > LOCAL_FROM * best {
+            if let Some((table, worst)) = local_table(&ts, &need[..pieces_n], &most_psi[..pieces_n], cap_need, &mut pieces) {
+                knots = table;
+                local = true;
+                // What reads the bone's `L` elsewhere (the reach's widening, 7.5's bounds) takes
+                // the greatest local divisor.
+                lip = f64::from(worst);
+            }
         }
     }
     let gauge = if square == 2.0 {
@@ -683,7 +883,90 @@ fn shaft(bone: &Bone, index: usize, ends: [f64; 2]) -> Result<Shaft, CaroError> 
         cap,
         cap_one,
         least: down(least),
+        plain,
+        one_square,
+        local,
+        knots,
     })
+}
+
+/// 7.13's largest `b` with `b² + (b D + P (b − a)/h)² ≤ T`, `a` the value at the other end of a
+/// segment `h` long (a rising segment's top, given its foot `a ≤ b`).
+fn rise_to(a: f64, d: f64, p: f64, h: f64, t: f64) -> f64 {
+    let alpha = d + p / h;
+    let gamma = p * a / h;
+    let one = 1.0 + alpha * alpha;
+    (alpha * gamma + (t * one - gamma * gamma).max(0.0).sqrt()) / one
+}
+
+/// 7.13's knots: each piece cut into segments of at most a quarter of its `P_j`, the greatest
+/// values with every segment holding `hi² + (hi D_j + P_j |Δ| / h)² ≤ 1` (its top `hi`, its rise
+/// `Δ` over its length `h`) and the end knots under their caps' `1 / L`, rounded down to `f32`
+/// and checked again in `f64`. Sets each piece's segments and first knot. `None` where the
+/// check fails (the bone then keeps one divisor), or the greatest divisor with the knots.
+fn local_table(ts: &[f64], need: &[f64], most_psi: &[f64], cap_need: [f64; 2], pieces: &mut [Piece; MAX_STATIONS - 1]) -> Option<([f32; MAX_KNOTS], f32)> {
+    let np = need.len();
+    let mut sub: Vec<usize> = (0..np)
+        .map(|j| {
+            let h = (most_psi[j] / 4.0).max(1e-9);
+            (((ts[j + 1] - ts[j]) / h).ceil().max(1.0) as usize).min(MAX_KNOTS - 1)
+        })
+        .collect();
+    while sub.iter().sum::<usize>() > MAX_KNOTS - 1 {
+        let j = (0..np).max_by_key(|&j| (sub[j], np - j))?;
+        sub[j] -= 1;
+    }
+    let total: usize = sub.iter().sum();
+    let target = (1.0 - 1e-6) * (1.0 - 1e-6);
+    let mut cap = vec![f64::INFINITY; total + 1];
+    let mut seg = vec![0usize; total];
+    let mut at = 0;
+    for j in 0..np {
+        let own = (1.0 - 1e-6) / (1.0 + need[j] * need[j]).sqrt();
+        for c in &mut cap[at..=at + sub[j]] {
+            *c = c.min(own);
+        }
+        seg[at..at + sub[j]].iter_mut().for_each(|s| *s = j);
+        at += sub[j];
+    }
+    cap[0] = cap[0].min((1.0 - 1e-6) / cap_need[0]);
+    cap[total] = cap[total].min((1.0 - 1e-6) / cap_need[1]);
+    let h = |s: usize| (ts[seg[s] + 1] - ts[seg[s]]) / sub[seg[s]] as f64;
+    let mut r = cap.clone();
+    for s in 0..total {
+        let j = seg[s];
+        r[s + 1] = r[s + 1].min(rise_to(r[s], need[j], most_psi[j], h(s), target));
+    }
+    for s in (0..total).rev() {
+        let j = seg[s];
+        r[s] = r[s].min(rise_to(r[s + 1], need[j], most_psi[j], h(s), target));
+    }
+    let mut knots = [0.0f32; MAX_KNOTS];
+    for (kn, &v) in knots.iter_mut().zip(&r) {
+        *kn = down(v);
+    }
+    // The check, on the numbers the field will read.
+    for s in 0..total {
+        let j = seg[s];
+        let (r0, r1) = (f64::from(knots[s]), f64::from(knots[s + 1]));
+        let hi = r0.max(r1);
+        let rise = (r1 - r0).abs() / h(s);
+        let lhs = hi * hi + (hi * need[j] + most_psi[j] * rise) * (hi * need[j] + most_psi[j] * rise);
+        if !(r0 > 0.0 && r1 > 0.0 && lhs <= 1.0 - 1e-9) {
+            return None;
+        }
+    }
+    if !(f64::from(knots[0]) * cap_need[0] <= 1.0 && f64::from(knots[total]) * cap_need[1] <= 1.0) {
+        return None;
+    }
+    let mut base = 0usize;
+    for (j, p) in pieces.iter_mut().take(np).enumerate() {
+        p.sub = sub[j] as u8;
+        p.base = base as u8;
+        base += sub[j];
+    }
+    let least = knots[..=total].iter().copied().fold(f32::INFINITY, f32::min);
+    Some((knots, up(1.0 / f64::from(least))))
 }
 
 fn egg(bones: &[Bone], swell: &Swell, index: usize) -> Result<Egg, CaroError> {
@@ -778,16 +1061,17 @@ fn angle_share(radians: f64) -> f64 {
 /// by `θ` moves its surface at the joint by `|A′| R θ`, and each end's cap rounds in at about
 /// `(1 + σ²) R / m²`, so the two surfaces, alike in slope at the joint, cross where the caps
 /// have turned. `θ` itself where neither end tapers.
-fn crossing(theta: f64, tilt: [(f32, [f32; 2]); 2]) -> f64 {
+fn crossing(theta: f64, tilt: [(f32, [f32; 3]); 2]) -> f64 {
     let most = tilt
         .iter()
-        .map(|&(sigma, [a, b])| {
-            let (sigma, a, b) = (f64::from(sigma), f64::from(a), f64::from(b));
-            if !(a > 0.0 && b > 0.0) {
+        .map(|&(sigma, [a, b, c])| {
+            let (sigma, a, b, c) = (f64::from(sigma), f64::from(a), f64::from(b), f64::from(c));
+            if !(a > 0.0 && b > 0.0 && c > 0.0) {
                 return 0.0;
             }
-            let (big, small) = (a.max(b), a.min(b));
-            let slope = sigma.abs() / (b / a).min(1.0);
+            // 7.12: the greatest and the least of the three half sizes, and the least depth.
+            let (big, small) = (a.max(b).max(c), a.min(b).min(c));
+            let slope = sigma.abs() / (b.min(c) / a).min(1.0);
             2.0 * (1.0 + sigma * sigma) * slope * (big / small) * (big / small)
         })
         .fold(0.0f64, f64::max);
@@ -804,9 +1088,33 @@ pub const FULL_STEP: f64 = 0.1;
 /// `[0, 1]`. Two bones of one size running straight on need no width (7.8: no ring); a step
 /// between them needs one, or the union leaves a crease round it.
 pub fn step_share(a: [f32; 2], b: [f32; 2]) -> f64 {
-    let step = (0..2).filter(|&i| a[i].max(b[i]) > 0.0).map(|i| (f64::from(a[i]) - f64::from(b[i])).abs() / f64::from(a[i].max(b[i]))).fold(0.0f64, f64::max);
-    let u = (step / FULL_STEP).clamp(0.0, 1.0);
+    step_of([a[0], a[1], a[1]], [b[0], b[1], b[1]], 0.0)
+}
+
+/// [`step_share`] of two sections as 7.12 has them (`[A, B⁺, B⁻]`), whose middles are `gap`
+/// metres apart: a step in place counts as one in size, over the greatest half size.
+fn step_of(a: [f32; 3], b: [f32; 3], gap: f64) -> f64 {
+    let step = (0..3).filter(|&i| a[i].max(b[i]) > 0.0).map(|i| (f64::from(a[i]) - f64::from(b[i])).abs() / f64::from(a[i].max(b[i]))).fold(0.0f64, f64::max);
+    let most = f64::from(a.iter().chain(&b).copied().fold(0.0f32, f32::max));
+    let shift = if most > 0.0 { gap / most } else { 0.0 };
+    let u = (step.max(shift) / FULL_STEP).clamp(0.0, 1.0);
     u * u * (3.0 - 2.0 * u)
+}
+
+/// A bone's section at an end, as 7.12 has it: `[A, B⁺, B⁻]`, and where its middle sits off
+/// the bone, in the world (nothing for a centred one).
+fn end_form(b: &Bone, e: End) -> Option<([f32; 3], D3)> {
+    let j = match e {
+        End::Head => 0,
+        End::Tail => b.sections.len().checked_sub(1)?,
+    };
+    let s = b.sections.get(j)?;
+    let f = b.forms.get(j);
+    let back = f.map_or(s[2], |f| f.back);
+    let off = f.map_or([0.0; 2], |f| f.offset);
+    let fr = frame_of(b).0;
+    let o = [0, 1, 2].map(|c| f64::from(off[0]) * fr[1][c] + f64::from(off[1]) * fr[2][c]);
+    Some(([s[1], s[2], back], o))
 }
 
 /// 7.1's slopes at the joints that run on: for each bone, the slope of its half breadth `A`
@@ -859,9 +1167,12 @@ fn end_slopes(bones: &[Bone], joints: &[Joint]) -> Vec<[f64; 2]> {
         if count[b0][side(e0)] != 1 || count[b1][side(e1)] != 1 {
             continue;
         }
-        let near = |b: &Bone, e: End| if e == End::Head { b.sections[0] } else { b.sections[b.sections.len() - 1] };
-        let (n0, n1) = (near(&bones[b0], e0), near(&bones[b1], e1));
-        if (1..3).any(|i| (n0[i] - n1[i]).abs() > 0.25 * n0[i].max(n1[i])) {
+        let (Some((n0, o0)), Some((n1, o1))) = (end_form(&bones[b0], e0), end_form(&bones[b1], e1)) else { continue };
+        if (0..3).any(|i| (n0[i] - n1[i]).abs() > 0.25 * n0[i].max(n1[i])) {
+            continue;
+        }
+        // 7.12: nor where their middles are a quarter of their size apart.
+        if dlen(dsub(o0, o1)) > 0.25 * f64::from(n0.iter().chain(&n1).copied().fold(0.0f32, f32::max)) {
             continue;
         }
         let (Some(r0), Some(r1)) = (rise(&bones[b0], e0), rise(&bones[b1], e1)) else { continue };
@@ -885,7 +1196,7 @@ fn end_slopes(bones: &[Bone], joints: &[Joint]) -> Vec<[f64; 2]> {
 /// heads are at one place; "at" is within a quarter of the smaller reach of the two. Bones
 /// without flesh, and bones shorter than [`LEAST_LENGTH`], meet nothing.
 pub fn joints_of(bones: &[Bone], parents: &[Option<usize>]) -> Vec<Joint> {
-    let reach = |b: &Bone| b.sections.iter().map(|s| s[1].max(s[2])).fold(0.0f32, f32::max);
+    let reach = |b: &Bone| b.sections.iter().enumerate().map(|(j, s)| s[1].max(s[2]).max(b.forms.get(j).map_or(0.0, |f| f.back))).fold(0.0f32, f32::max);
     let long = |b: &Bone| !b.sections.is_empty() && frame_of(b).1 > 0.0;
     let near = |p: V3, q: V3, tol: f32| {
         let d = [p[0] - q[0], p[1] - q[1], p[2] - q[2]];
@@ -979,8 +1290,9 @@ fn make_seams(bones: &[Bone], parts: &[Part], of: &[PartOf], joints: &[Joint], s
         let mut ends = [[0.0f64; 3]; 2];
         let mut outward = [[0.0f64; 3]; 2];
         let mut pair = [0u8; 2];
-        let mut size = [[0.0f32; 2]; 2];
-        let mut tilt = [(0.0f32, [0.0f32; 2]); 2];
+        let mut size = [[0.0f32; 3]; 2];
+        let mut middle = [[0.0f64; 3]; 2];
+        let mut tilt = [(0.0f32, [0.0f32; 3]); 2];
         for s in 0..2 {
             let b = j.bones[s];
             let Some(bone) = bones.get(b) else {
@@ -997,11 +1309,7 @@ fn make_seams(bones: &[Bone], parts: &[Part], of: &[PartOf], joints: &[Joint], s
             }
             reach = reach.max(f64::from(shaft.radius));
             // The section at the station nearest the joint.
-            let near = match j.ends[s] {
-                End::Head => bone.sections.first(),
-                End::Tail => bone.sections.last(),
-            };
-            size[s] = near.map_or([0.0; 2], |n| [n[1], n[2]]);
+            (size[s], middle[s]) = end_form(bone, j.ends[s]).unwrap_or(([0.0; 3], [0.0; 3]));
             tilt[s] = (shaft.cap[usize::from(j.ends[s] == End::Tail)], size[s]);
             (ends[s], outward[s]) = match j.ends[s] {
                 End::Head => (d3(bone.head), frame[0]),
@@ -1021,7 +1329,7 @@ fn make_seams(bones: &[Bone], parts: &[Part], of: &[PartOf], joints: &[Joint], s
             // and rises again with a step in size between them at the joint (7.8).
             None => {
                 let theta = dmath::acos_f64((-ddot(outward[0], outward[1])).clamp(-1.0, 1.0));
-                k * angle_share(crossing(theta, tilt)).max(step_share(size[0], size[1]))
+                k * angle_share(crossing(theta, tilt)).max(step_of(size[0], size[1], dlen(dsub(middle[0], middle[1]))))
             }
         };
         if own >= k {
@@ -1469,6 +1777,10 @@ impl Flesh {
                         for end in 0..2 {
                             let (a, bb) = (piece.a[end], piece.q[end] * piece.a[end]);
                             t = t.min(a.min(bb) * a.min(bb) / a.max(bb));
+                            if !b.plain {
+                                let back = piece.qb[end] * piece.a[end];
+                                t = t.min(a.min(back) * a.min(back) / a.max(back));
+                            }
                         }
                     }
                 }

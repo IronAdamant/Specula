@@ -783,8 +783,8 @@ fn a_thin_rim_is_said_in_the_sculpts_own_frame() {
 fn a_bodys_normals_are_charged_before_they_are_taken() {
     let ring = |t: f32, r: f32| [t, r, r];
     let bones = vec![
-        crate::caro::Bone { head: [0.0, 0.0, 0.0], tail: [0.0, 0.5, 0.0], side: None, square: 2.0, sections: vec![ring(0.0, 0.1), ring(1.0, 0.08)] },
-        crate::caro::Bone { head: [0.0, 0.5, 0.0], tail: [0.0, 1.0, 0.0], side: None, square: 3.0, sections: vec![ring(0.0, 0.08), ring(1.0, 0.06)] },
+        crate::caro::Bone { forms: Vec::new(), head: [0.0, 0.0, 0.0], tail: [0.0, 0.5, 0.0], side: None, square: 2.0, sections: vec![ring(0.0, 0.1), ring(1.0, 0.08)] },
+        crate::caro::Bone { forms: Vec::new(), head: [0.0, 0.5, 0.0], tail: [0.0, 1.0, 0.0], side: None, square: 3.0, sections: vec![ring(0.0, 0.08), ring(1.0, 0.06)] },
     ];
     let flesh = crate::caro::Flesh::jointed(&bones, &[], 0.02, 0.05, &crate::caro::joints_of(&bones, &[None, Some(0)])).unwrap();
     let field = FieldNormals { flesh: std::sync::Arc::new(flesh), to_part: Affine::IDENTITY };

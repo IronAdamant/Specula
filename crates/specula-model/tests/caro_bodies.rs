@@ -175,8 +175,8 @@ fn hostile_body_recipes_are_refused_with_a_reason() {
 fn a_body_over_its_work_limit_is_refused_by_name() {
     let ring = |t: f32, r: f32| [t, r, r];
     let bones = vec![
-        Bone { head: [0.0, 0.0, 0.0], tail: [0.0, 0.5, 0.0], side: None, square: 2.0, sections: vec![ring(0.0, 0.1), ring(1.0, 0.08)] },
-        Bone { head: [0.0, 0.5, 0.0], tail: [0.0, 1.0, 0.0], side: None, square: 3.0, sections: vec![ring(0.0, 0.08), ring(1.0, 0.06)] },
+        Bone { forms: Vec::new(), head: [0.0, 0.0, 0.0], tail: [0.0, 0.5, 0.0], side: None, square: 2.0, sections: vec![ring(0.0, 0.1), ring(1.0, 0.08)] },
+        Bone { forms: Vec::new(), head: [0.0, 0.5, 0.0], tail: [0.0, 1.0, 0.0], side: None, square: 3.0, sections: vec![ring(0.0, 0.08), ring(1.0, 0.06)] },
     ];
     let flesh = Flesh::jointed(&bones, &[], 0.02, 0.05, &joints_of(&bones, &[None, Some(0)])).unwrap();
     let tree = SdfNode { kind: Kind::Prim(Prim::Body(Carnis::new(flesh))), m: Modifiers::default() };
