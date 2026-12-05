@@ -962,6 +962,14 @@ impl Engine {
         Some(id)
     }
 
+    /// The shutdown's first steps (`run_with`): a mount in progress stops first, so that the
+    /// drain does not wait out a long read and a read that comes back during it lands nothing;
+    /// then the writes and answers the workers owe complete, for `limit` at most.
+    pub(crate) fn shutdown_workers(&mut self, limit: Duration) {
+        self.project_mount_stop();
+        self.workers_drain(limit);
+    }
+
     /// At shutdown: a mount in progress stops. Its worker is told to stop reading (the engine
     /// does not wait out a long read, and nothing of it lands), and its caller is answered.
     pub(crate) fn project_mount_stop(&mut self) {
@@ -2580,6 +2588,56 @@ mod mount_tests {
         }
         assert_eq!(e.project.mounting.reads, 0, "the read came back");
         assert!(e.world.files().keys().all(|p| !p.starts_with("modules/")), "nothing of the stopped mount landed");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// **A landing stopped partway counts no refusal** (the files its slices refused never
+    /// landed, and the mount was never registered: an agent reading what is left out of the
+    /// store would be told of files of no mount). The same read landed whole counts them.
+    #[test]
+    fn a_landing_stopped_partway_counts_no_refusal() {
+        let Some((mut e, root)) = engine("refused-dropped") else { return };
+        for i in 0..9 {
+            put(&root, &format!("assets/ui/s{i}.json"), "{}");
+        }
+        let before = e.project.unlisted_tally();
+        // Room for one more file: the first slice takes one and refuses the rest it looks at.
+        e.project.limits = crate::project::Limits { files: e.world.files().len() + 1, bytes: crate::project::Limits::STORE.bytes, kept_files: 0, kept_bytes: 0 };
+        e.landing_slice = 4;
+        e.project_mount_start(root.join("assets"), None);
+        let until = std::time::Instant::now() + Duration::from_secs(60);
+        while e.project_landing.is_none() && e.project.mounting.slot.is_busy() && std::time::Instant::now() < until {
+            e.workers_wait_one(Duration::from_millis(50));
+        }
+        assert_eq!(e.project_landing.as_ref().map(|l| l.taking.progress()), Some((4, 9)), "one slice looked at");
+        e.project_mount_stop();
+        assert!(e.project_landing.is_none() && !e.project.mounting.slot.is_busy());
+        assert_eq!(e.project.unlisted_tally(), before, "a stopped landing leaves nothing counted as refused");
+        // The control: the same read landed whole counts the files it refused.
+        e.landing_slice = crate::project::Limits::STORE.files;
+        e.project_mount_start(root.join("assets"), None);
+        e.project_mount_landed_now();
+        let refused: usize = e.project.unlisted_tally().values().sum::<usize>() - before.values().sum::<usize>();
+        assert_eq!(refused, 8, "a landed read counts the files it refused: {:?}", e.project.unlisted_tally());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// **The shutdown stops a mount before the workers drain** (what `run_with` calls): a mount
+    /// whose read is running or back is answered `shutting_down`, and the drain, which takes in
+    /// whatever the workers return, lands nothing of it. Drained first, the read would land
+    /// during the drain and its caller be answered as mounted. (Whenever the worker runs: a
+    /// read back before the stop is dropped by the stop as one still running is.)
+    #[test]
+    fn shutdown_stops_a_mount_before_the_workers_drain() {
+        let Some((mut e, root)) = engine("shutdown-order") else { return };
+        let dir = module(&root);
+        let rx = mount(&mut e, &dir, "ann", false);
+        e.shutdown_workers(Duration::from_secs(60));
+        assert!(!e.workers.busy(), "the drain ended with every job answered");
+        let out = rx.try_recv().expect("its caller is answered by the shutdown");
+        assert_eq!(json(&out).get("error").and_then(Json::as_str), Some("shutting_down"), "{out:?}");
+        assert_eq!(e.project.mounting.reads, 0, "the read came back during the drain");
+        assert!(e.world.files().keys().all(|p| !p.starts_with("modules/")), "nothing of the stopped mount landed during the drain");
         let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -1038,11 +1038,10 @@ fn run_with(mut game: Option<Box<dyn Game>>) -> Result<(), String> {
         }
     }
     // A mount in progress stops first: its worker stops reading, so the drain does not wait out
-    // a long read, and nothing of it lands.
-    engine.project_mount_stop();
-    // Writes the engine owes (world files, project files, deletes) and answers on the workers
-    // complete first.
-    engine.workers_drain(Duration::from_secs(10));
+    // a long read, and nothing of it lands. Then the writes the engine owes (world files,
+    // project files, deletes) and answers on the workers complete (the order is held by
+    // `shutdown_stops_a_mount_before_the_workers_drain`).
+    engine.shutdown_workers(Duration::from_secs(10));
     // The player's last settings change, if a write was in flight when they quit.
     engine.finish_settings();
     engine.finish_autosave(true);

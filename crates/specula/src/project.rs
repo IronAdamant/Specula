@@ -1200,6 +1200,10 @@ pub struct Taking {
     files: Vec<(String, FileKind, Arc<str>, Stamp)>,
     /// What the walks did not mirror, found while taking (the walk's index, the path, why).
     skipped: Vec<(usize, String, String)>,
+    /// Files refused while taking, in the order they were looked at: counted
+    /// ([`Disk::refuse`]) only by [`Disk::take_end`], so a take dropped partway (a mount stopped,
+    /// cancelled or read again) or begun again leaves no refusal of a file that never landed.
+    refused: Vec<(String, FileKind, Unmirrored, (u64, Option<SystemTime>))>,
 }
 
 impl Taking {
@@ -1738,7 +1742,7 @@ impl Disk {
     pub fn take_begin(&mut self, read: MountRead, store: &BTreeMap<String, ProjectFile>) -> Taking {
         // (An own file arriving into a full share takes the place of a lower-ranked one: the
         // import displaces the same ones, from the same store, in the same order.)
-        Taking { read, next: 0, room: Room::with(store, self.limits), held: self.displaceable(store), displaced: BTreeSet::new(), files: Vec::new(), skipped: Vec::new() }
+        Taking { read, next: 0, room: Room::with(store, self.limits), held: self.displaceable(store), displaced: BTreeSet::new(), files: Vec::new(), skipped: Vec::new(), refused: Vec::new() }
     }
 
     /// Takes the read over again from its first file, against the store as it is now (the store
@@ -1760,7 +1764,7 @@ impl Disk {
             let before = room;
             let (text_len_taken, blob) = if kind.is_binary() { (0, meta.0) } else { (meta.0 as usize, 0) };
             if t.displaced.contains(path) {
-                self.refuse(path, kind, Unmirrored::PastLimit, Some(meta));
+                t.refused.push((path.clone(), kind, Unmirrored::PastLimit, meta));
                 continue;
             }
             // (`before`, from here: the room without this file, the places it displaced given up.)
@@ -1778,7 +1782,7 @@ impl Disk {
                     if why == Unmirrored::TooLarge {
                         t.skipped.push((i, rel.clone(), e.message));
                     }
-                    self.refuse(path, kind, why, Some(meta));
+                    t.refused.push((path.clone(), kind, why, meta));
                     continue;
                 }
             };
@@ -1790,7 +1794,7 @@ impl Disk {
                 // (Not read: no room for it against the limits, so none in this store either,
                 // unless what came before it took less than it said.)
                 room = before;
-                self.refuse(path, kind, Unmirrored::PastLimit, Some(meta));
+                t.refused.push((path.clone(), kind, Unmirrored::PastLimit, meta));
                 continue;
             };
             match got {
@@ -1801,7 +1805,7 @@ impl Disk {
                         if let Err(e) = room.take(store, path, kind, now_text, now_blob) {
                             room = before;
                             let why = if e.code == "too_large" { Unmirrored::TooLarge } else { Unmirrored::PastLimit };
-                            self.refuse(path, kind, why, Some(meta));
+                            t.refused.push((path.clone(), kind, why, meta));
                             continue;
                         }
                     }
@@ -1811,7 +1815,7 @@ impl Disk {
                     // (Its room is given back; what was read of it stays counted as read.)
                     room = before;
                     let why = if e.contains("are mirrored up to") { Unmirrored::TooLarge } else { Unmirrored::Unreadable };
-                    self.refuse(path, kind, why, Some(meta));
+                    t.refused.push((path.clone(), kind, why, meta));
                     t.skipped.push((i, rel.clone(), e.clone()));
                 }
             }
@@ -1822,10 +1826,13 @@ impl Disk {
     }
 
     /// The end of a take ([`Disk::take_some`] has looked at every file): what was read is
-    /// counted, the mounts are registered, the watcher starts, and the files taken are given
-    /// back for the import.
+    /// counted, the files refused are counted as refused, the mounts are registered, the watcher
+    /// starts, and the files taken are given back for the import.
     pub fn take_end(&mut self, mounts: Vec<Mount>, t: Taking) -> Vec<(String, FileKind, Arc<str>, Stamp)> {
-        let Taking { read, files, skipped: more, .. } = t;
+        let Taking { read, files, skipped: more, refused, .. } = t;
+        for (path, kind, why, meta) in refused {
+            self.refuse(&path, kind, why, Some(meta));
+        }
         let MountRead { walks, bytes_read, looks, .. } = read;
         let mut walks: Vec<_> = walks.into_iter().map(|w| (w.skipped, w.truncated, w.unlisted, w.capped)).collect();
         for (i, rel, why) in more {
