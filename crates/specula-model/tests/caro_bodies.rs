@@ -299,7 +299,7 @@ fn a_bodys_places_are_kept_as_anchors_through_its_meshing() {
 /// DISTANCE_FIELDS.md 7.12 on a built mesh: a limb whose middle station has a front, a back, a
 /// middle off the bone and a squareness of its own (each at its greatest or least there, so the
 /// profile is level at it) reads them back from its mesh's vertices within a third of a cell of
-/// the grid; and what the mesher made of it (open edges, turned faces) is said.
+/// the grid; and the mesher leaves it closed, with no open edge and no turned face.
 #[test]
 fn a_formed_section_measures_its_numbers_on_its_mesh() {
     // [along, half breadth, front, back, offset toward the side, offset across, squareness]
@@ -337,9 +337,11 @@ fn a_formed_section_measures_its_numbers_on_its_mesh() {
     }
     let open = edges.values().filter(|&&n| n != 2).count();
     let turned = specula_model::sdf::turned_faces(&tree, 1, &s.positions, s.tris.as_flattened());
-    println!("cell {:.2} mm, {} triangles, {open} edges not shared by two, {} turned faces; at the station: {}", cell * 1000.0, s.tris.len(), turned.count, read.iter().map(|(w, got, want)| format!("{w} {:.2} mm for {:.2}", got * 1000.0, want * 1000.0)).collect::<Vec<_>>().join(", "));
+    let said = format!("cell {:.2} mm, {} triangles, {open} edges not shared by two, {} turned faces; at the station: {}", cell * 1000.0, s.tris.len(), turned.count, read.iter().map(|(w, got, want)| format!("{w} {:.2} mm for {:.2}", got * 1000.0, want * 1000.0)).collect::<Vec<_>>().join(", "));
+    assert_eq!(open, 0, "open edges: {said}");
+    assert_eq!(turned.count, 0, "turned faces: {said}");
     for (what, got, want) in read {
-        assert!((got - want).abs() <= cell / 3.0, "{what}: {got} for {want} (cell {cell})");
+        assert!((got - want).abs() <= cell / 3.0, "{what}: {got} for {want}: {said}");
     }
 }
 
@@ -362,6 +364,5 @@ fn a_mirrored_bone_mirrors_its_sections_forms() {
         let d = to_mesh(l, [-f64::from(p[0]), f64::from(p[1]), f64::from(p[2])]);
         worst = worst.max(d);
     }
-    println!("cell {:.2} mm; a vertex mirrored lies at most {:.3} mm off the mesh", cell * 1000.0, worst * 1000.0);
     assert!(worst <= 0.5 * cell, "a vertex mirrored lies {worst} m off the mesh (cell {cell})");
 }
