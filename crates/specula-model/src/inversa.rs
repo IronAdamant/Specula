@@ -45,7 +45,13 @@
 //!   the faces whose way makes the piece's signed volume negative are turned, at an odd depth
 //!   those that make it positive (the volume with every face as the piece's first face goes,
 //!   and its sign, decide which). A piece whose depth cannot be told (a winding number between
-//!   1/4 and 3/4: its point on or beside another piece) is not judged. In an open
+//!   1/4 and 3/4: its point on or beside another piece) is not judged. **That a held piece is
+//!   a hollow is an assumption the caller states** ([`Nested`]): it is true of a mesh from one
+//!   distance field (every sheet a crossing of one field: [`Nested::Hollow`], what the
+//!   sculpt's callers pass), and false of a mesh of separate parts, one inside another, each
+//!   wound outward (an eye in a head), whose inner part would be called turned in every face.
+//!   Where it is not known ([`Nested::Unknown`]) a closed piece held by another is not judged.
+//!   In an open
 //!   piece the way with less area is turned, and an equal split is not judged. A piece that
 //!   cannot be split so (a face that must go both ways: a Möbius band) is not judged. Each turned
 //!   face is turned by 180 degrees. **This finds faces wound against their neighbours or a whole
@@ -97,6 +103,21 @@ pub enum Truth {
     Field { step: f64 },
     /// By the agreement of the faces' windings across their shared edges.
     Winding,
+}
+
+/// What a closed piece held inside another closed piece is, for [`by_winding`]: the caller
+/// says, since a mesh with no field cannot tell a cavity from a separate part.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Nested {
+    /// A cavity of the same solid (the inner sheet of a shell), whose faces face into the
+    /// hollow: what a sculpt's field makes, where every sheet is a crossing of one field. A
+    /// separate part wound outward inside another (an eye in a head) is then read as a cavity
+    /// wound the wrong way, and every face of it is called turned.
+    Hollow,
+    /// Not known (an imported mesh, an asset with inner parts): a closed piece held by another
+    /// is not judged, its faces counted as such; only pieces nothing holds, and open pieces,
+    /// are judged.
+    Unknown,
 }
 
 /// One turned face.
@@ -231,8 +252,10 @@ fn along(c: D3, u: D3, t: f64) -> D3 {
 /// **Every triangle turned against a field** (`field` negative inside): see the module's
 /// documentation for the definition. `indices` are triangles, three a triangle, as
 /// [`crate::mesh::MeshData`] keeps them (a [`crate::shape::Shape`]'s `tris.as_flattened()`).
-/// Costs nine evaluations of the field a triangle, and at a crease at most
-/// `2 × WALK_STEPS + HALVINGS + 6` more.
+/// Costs nine evaluations of the field a triangle (six for the slope, three along the normal),
+/// and at a crease at most `2 × WALK_STEPS + 2 × HALVINGS + 6` more (118): two a step of the
+/// walk, one each way; the halving of both directions when both cross in the same step; and
+/// six for the slope at the crossing.
 pub fn against_field(positions: &[V3], indices: &[u32], field: impl Fn(V3) -> f32) -> Turned {
     let step = step_for(positions, indices);
     let mut out = Turned::new(Truth::Field { step });
@@ -369,8 +392,9 @@ fn winding(positions: &[V3], tris: &[(u32, [u32; 3])], way: &[u8], faces: &[u32]
 }
 
 /// **Every triangle wound against its piece of the mesh**: see the module's documentation for
-/// the definition. Costs a sort of the mesh's edges and a walk of its pieces.
-pub fn by_winding(positions: &[V3], indices: &[u32]) -> Turned {
+/// the definition. `nested` says what a closed piece inside another is ([`Nested`]). Costs a
+/// sort of the mesh's edges and a walk of its pieces.
+pub fn by_winding(positions: &[V3], indices: &[u32], nested: Nested) -> Turned {
     let mut out = Turned::new(Truth::Winding);
     // Corners joined where their positions are the same.
     let mut keyed: Vec<([u32; 3], u32)> = positions.iter().enumerate().map(|(i, p)| (p.map(|x| (x + 0.0).to_bits()), i as u32)).collect();
@@ -503,6 +527,7 @@ pub fn by_winding(positions: &[V3], indices: &[u32]) -> Turned {
     for (pc, depth) in pieces.into_iter().zip(depth) {
         let turned_way = match (pc.closed, depth) {
             (true, None) => 2,
+            (true, Some(d)) if d > 0 && nested == Nested::Unknown => 2,
             (true, Some(d)) => {
                 let v = if d % 2 == 1 { -pc.volume } else { pc.volume };
                 if v > 0.0 {

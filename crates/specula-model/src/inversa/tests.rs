@@ -62,7 +62,7 @@ fn closed_form_solids_and_plain_sculpts_have_no_turned_face() {
     let solids = solids();
     assert!(solids.len() >= 40, "only {} solids built", solids.len());
     for (name, m) in &solids {
-        let t = by_winding(&m.positions, &m.indices);
+        let t = by_winding(&m.positions, &m.indices, Nested::Hollow);
         assert!(t.holds(), "{name}: {t:?}");
         assert_eq!(t.judged, m.triangle_count(), "{name}");
     }
@@ -73,7 +73,7 @@ fn closed_form_solids_and_plain_sculpts_have_no_turned_face() {
             assert!(f.holds(), "{name} at {res}: {f:?}");
             assert_eq!(f.judged, s.tris.len(), "{name} at {res}");
             assert!(matches!(f.truth, Truth::Field { step } if step > 0.0));
-            let w = by_winding(&s.positions, s.tris.as_flattened());
+            let w = by_winding(&s.positions, s.tris.as_flattened(), Nested::Hollow);
             assert!(w.holds(), "{name} at {res}: {w:?}");
         }
     }
@@ -96,13 +96,13 @@ fn one_turned_triangle_is_found_at_its_index_and_k_at_theirs() {
         let c = [0, 1, 2].map(|k| (p[0][k] + p[1][k] + p[2][k]) / 3.0);
         assert_eq!(f.faces[0].centroid, c);
         assert!(f.faces[0].degrees > 170.0, "a triangle turned over is turned by nearly 180 degrees: {}", f.faces[0].degrees);
-        let w = by_winding(&s.positions, &idx);
+        let w = by_winding(&s.positions, &idx, Nested::Hollow);
         assert_eq!((w.count, w.listed(), w.unjudged), (1, vec![t as u32], 0), "winding, triangle {t}");
         assert!((w.area - f.area).abs() <= 1e-12 * f.area.max(1e-12));
         let mut j = torus.indices.clone();
         let t = t % torus.triangle_count();
         turn(&mut j, t);
-        let w = by_winding(&torus.positions, &j);
+        let w = by_winding(&torus.positions, &j, Nested::Hollow);
         assert_eq!((w.count, w.listed(), w.unjudged), (1, vec![t as u32], 0), "the torus, triangle {t}");
     }
     let mut idx = s.tris.as_flattened().to_vec();
@@ -112,14 +112,14 @@ fn one_turned_triangle_is_found_at_its_index_and_k_at_theirs() {
     }
     let f = sdf::turned_faces(&tree, 1, &s.positions, &idx);
     assert_eq!((f.count, f.listed()), (some.len(), some.clone()));
-    let w = by_winding(&s.positions, &idx);
+    let w = by_winding(&s.positions, &idx, Nested::Hollow);
     assert_eq!((w.count, w.listed()), (some.len(), some));
     let mut j = torus.indices.clone();
     let some = spread(torus.triangle_count());
     for &t in &some {
         turn(&mut j, t as usize);
     }
-    let w = by_winding(&torus.positions, &j);
+    let w = by_winding(&torus.positions, &j, Nested::Hollow);
     assert_eq!((w.count, w.listed()), (some.len(), some));
 }
 
@@ -131,7 +131,7 @@ fn a_mesh_turned_inside_out_is_turned_everywhere_and_the_list_is_bounded() {
     for t in 0..s.tris.len() {
         turn(&mut idx, t);
     }
-    for got in [sdf::turned_faces(&tree, 1, &s.positions, &idx), by_winding(&s.positions, &idx)] {
+    for got in [sdf::turned_faces(&tree, 1, &s.positions, &idx), by_winding(&s.positions, &idx, Nested::Hollow)] {
         assert_eq!(got.count, s.tris.len());
         assert_eq!(got.faces.len(), LISTED_MOST);
         assert!(got.faces.windows(2).all(|w| w[0].degrees >= w[1].degrees));
@@ -148,9 +148,9 @@ fn what_cannot_be_judged_is_counted_never_passed() {
     let f = against_field(&p2, &[0, 1, 2], |_| 1.0);
     assert_eq!((f.judged, f.unjudged, f.holds()), (0, 1, false));
     // A corner out of range, and nothing at all.
-    let w = by_winding(&p2, &[0, 1, 7]);
+    let w = by_winding(&p2, &[0, 1, 7], Nested::Hollow);
     assert_eq!((w.judged, w.unjudged, w.holds()), (0, 1, false));
-    assert!(!by_winding(&p2, &[]).holds());
+    assert!(!by_winding(&p2, &[], Nested::Hollow).holds());
 }
 
 /// Hollow meshes: an ellipsoid's shell (two closed pieces, the inner wound into the hollow),
@@ -166,7 +166,7 @@ fn a_hollow_is_wound_into_the_hollow_and_a_turned_face_in_it_is_found() {
     for (name, tree, pieces) in [("shell", &shell, 2), ("void", &void, 2), ("nested", &nested, 3)] {
         let s = meshed(tree, 32);
         let idx = s.tris.as_flattened();
-        let w = by_winding(&s.positions, idx);
+        let w = by_winding(&s.positions, idx, Nested::Hollow);
         assert!(w.holds(), "{name}: {w:?}");
         assert_eq!(w.judged, s.tris.len(), "{name}");
         let f = sdf::turned_faces(tree, 1, &s.positions, idx);
@@ -184,7 +184,7 @@ fn a_hollow_is_wound_into_the_hollow_and_a_turned_face_in_it_is_found() {
         for &t in &some {
             let mut j = idx.to_vec();
             turn(&mut j, t);
-            let w = by_winding(&s.positions, &j);
+            let w = by_winding(&s.positions, &j, Nested::Hollow);
             assert_eq!((w.count, w.listed(), w.unjudged), (1, vec![t as u32], 0), "{name}: winding, triangle {t} at {radii:?}");
             let f = sdf::turned_faces(tree, 1, &s.positions, &j);
             assert_eq!((f.count, f.listed(), f.unjudged), (1, vec![t as u32], 0), "{name}: field, triangle {t} at {radii:?}");
@@ -263,4 +263,35 @@ fn a_small_piece_far_from_the_origin_is_judged_rightly() {
 
 fn math_len(p: V3) -> f32 {
     crate::math3::length(p)
+}
+
+/// **Separate parts, one inside another** (review 2, defect 1): a ball of radius 0.1 inside a
+/// ball of radius 0.5, each meshed by itself and wound outward, joined into one mesh (an eye
+/// in a head). With no field the winding cannot tell this from a cavity, so the caller says:
+/// - [`Nested::Unknown`]: the inner ball's faces are all not judged, the outer's all judged
+///   and right;
+/// - [`Nested::Hollow`]: the inner ball is read as a cavity, whose faces should face into it,
+///   so every one of its faces is called turned. That is what the reading means, not a fault:
+///   a sculpt's mesh, the reading's use, cannot hold such a part.
+#[test]
+fn a_part_inside_another_is_not_judged_unless_the_caller_says_it_is_a_hollow() {
+    let outer = meshed(&prim(Prim::Sphere { radius: 0.5 }, [0.0; 3]), 32);
+    let inner = meshed(&prim(Prim::Sphere { radius: 0.1 }, [0.0; 3]), 32);
+    let mut positions = outer.positions.clone();
+    positions.extend_from_slice(&inner.positions);
+    let base = outer.positions.len() as u32;
+    let mut idx = outer.tris.as_flattened().to_vec();
+    idx.extend(inner.tris.as_flattened().iter().map(|v| v + base));
+    let (no, ni) = (outer.tris.len(), inner.tris.len());
+    let u = by_winding(&positions, &idx, Nested::Unknown);
+    assert_eq!((u.judged, u.count, u.unjudged, u.first_unjudged), (no, 0, ni, Some(no as u32)), "unknown: {u:?}");
+    let h = by_winding(&positions, &idx, Nested::Hollow);
+    assert_eq!((h.judged, h.count, h.unjudged), (no + ni, ni, 0), "hollow: {h:?}");
+    assert!(h.faces.iter().all(|f| f.triangle as usize >= no), "only the inner ball's faces are called turned");
+    // Each ball alone is right under both readings.
+    for s in [&outer, &inner] {
+        for nested in [Nested::Unknown, Nested::Hollow] {
+            assert!(by_winding(&s.positions, s.tris.as_flattened(), nested).holds());
+        }
+    }
 }

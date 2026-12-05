@@ -9509,10 +9509,11 @@ mod tests {
     }
 
     /// The faces of `s` that the field's slope at their centroids alone calls turned (the
-    /// measure before it judged a face at a crease against the surface it lies against).
+    /// measure before it judged a face at a crease against the surface it lies against), with
+    /// the step that measure took: the whole mesh's.
     fn turned_by_centroid_alone(tree: &SdfNode, seed: u64, s: &Shape) -> Vec<usize> {
         let p = prepare(tree, seed, &mut 0);
-        let crate::inversa::Truth::Field { step } = turned_faces(tree, seed, &s.positions, &s.tris.as_flattened()[..3]).truth else { unreachable!() };
+        let crate::inversa::Truth::Field { step } = turned_faces(tree, seed, &s.positions, s.tris.as_flattened()).truth else { unreachable!() };
         let h = step as f32;
         (0..s.tris.len())
             .filter(|&t| {
@@ -9584,7 +9585,8 @@ mod tests {
     const TWO_SHEETS_MOST: (usize, usize) = (1, 50);
 
     /// `two_sheets_near` can say both: yes on every broad face of a slab under a cell thick; no
-    /// on every face of a ball and of a box, and (above) on the box less a ball's rim; and on
+    /// on every face of a ball and of a box, and on the box less a ball's three rim faces (a
+    /// wedge of about 109 degrees: the angle condition's own case); and on
     /// each body's meshes it says yes on no more than [`TWO_SHEETS_MOST`] of the faces.
     #[test]
     fn two_sheets_near_tells_a_slab_from_a_single_sheet() {
@@ -9607,6 +9609,17 @@ mod tests {
             for t in 0..s.tris.len() {
                 assert!(!two_sheets_near(&tree, 1, centroid(&s, t), st.cell), "{name} triangle {t}");
             }
+        }
+        // A wedge: the box less a ball's sharp rim at 16, where the cut meets the box's face at
+        // about 109 degrees. Within a cell of each of its three rim faces the field changes sign
+        // twice (both sheets of the wedge), so only the angle between the crossings' slopes
+        // (over 120 degrees) says no: with any two crossings taken, or 90 degrees, it says yes.
+        let wedge = group(Combine::Difference, vec![prim(Prim::Box { half: [0.4, 0.4, 0.4], round: 0.0 }), placed(prim(Prim::Sphere { radius: 0.3 }), [0.3, 0.3, 0.3])], 0.0);
+        let (s, st) = mesh(&wedge, &opts(16)).unwrap();
+        let rim = turned_by_centroid_alone(&wedge, 1, &s);
+        assert_eq!(rim.len(), 3, "{rim:?}");
+        for &t in &rim {
+            assert!(!two_sheets_near(&wedge, 1, centroid(&s, t), st.cell), "wedge triangle {t}");
         }
         let bodies = ["biped", "quadruped", "serpent", "forked", "pelvis_legs"];
         for (name, meshes) in pinned_sculpts_with_trees().into_iter().filter(|(n, _)| bodies.contains(&n.as_str())) {
