@@ -349,7 +349,7 @@ fn dimension_cases() -> Vec<Case> {
                     p_mm += half_unit(row.t[k]) * z[k].abs();
                 }
                 for side in [1.0, -1.0] {
-                    let truth = Dd::new(value).add(Dd::new(side * p_mm).div(Dd::new(1000.0)));
+                    let truth = Dd::new(value) + Dd::new(side * p_mm) / Dd::new(1000.0);
                     out.push(Case {
                         name: format!("{} {what}: {name}, every coefficient's print {} its value", sex.name(), if side > 0.0 { "over" } else { "under" }),
                         reading: reading.clone(),
@@ -542,7 +542,7 @@ impl Lcg {
     fn value(&mut self, emin: i64, emax: i64) -> f64 {
         let e = emin + (self.next() % (emax - emin + 1) as u64) as i64;
         let v = f64::from_bits(((e + 1023) as u64) << 52 | (self.next() >> 12));
-        if self.next() % 2 == 0 {
+        if self.next().is_multiple_of(2) {
             -v
         } else {
             v
@@ -552,8 +552,8 @@ impl Lcg {
 
 fn dd_distance(a: P3, b: P3) -> Dd {
     (0..3).fold(Dd::new(0.0), |acc, k| {
-        let d = Dd::new(a[k]).sub(Dd::new(b[k]));
-        acc.add(d.mul(d))
+        let d = Dd::new(a[k]) - Dd::new(b[k]);
+        acc + d * d
     }).sqrt()
 }
 
@@ -561,15 +561,15 @@ fn dd_distance(a: P3, b: P3) -> Dd {
 /// nothing cancels against the frame's distance from the origin).
 fn dd_ankle(f: &Frame, side: Side) -> Dd {
     let (ankle, heel, ball) = (f.at(Joint::Ankle(side)), f.at(Joint::Heel(side)), f.at(Joint::Ball(side)));
-    let foot: Vec<Dd> = (0..3).map(|k| Dd::new(ball[k]).sub(Dd::new(heel[k]))).collect();
-    let to: Vec<Dd> = (0..3).map(|k| Dd::new(ankle[k]).sub(Dd::new(heel[k]))).collect();
-    let l2 = foot.iter().fold(Dd::new(0.0), |a, x| a.add(x.mul(*x)));
-    let dot = (0..3).fold(Dd::new(0.0), |a, k| a.add(to[k].mul(foot[k])));
-    let t = dot.div(l2);
+    let foot: Vec<Dd> = (0..3).map(|k| Dd::new(ball[k]) - Dd::new(heel[k])).collect();
+    let to: Vec<Dd> = (0..3).map(|k| Dd::new(ankle[k]) - Dd::new(heel[k])).collect();
+    let l2 = foot.iter().fold(Dd::new(0.0), |a, x| a + *x * *x);
+    let dot = (0..3).fold(Dd::new(0.0), |a, k| a + to[k] * foot[k]);
+    let t = dot / l2;
     (0..3)
         .fold(Dd::new(0.0), |acc, k| {
-            let d = to[k].sub(foot[k].mul(t));
-            acc.add(d.mul(d))
+            let d = to[k] - foot[k] * t;
+            acc + d * d
         })
         .sqrt()
 }
@@ -617,8 +617,8 @@ fn random_frame_cases() -> Vec<Case> {
             f.set(j, p);
         }
         let l = Side::Left;
-        let path_sum = |js: &[Joint]| js.windows(2).fold(Dd::new(0.0), |a, w| a.add(dd_distance(f.at(w[0]), f.at(w[1]))));
-        let leg = |s: Side| dd_ankle(&f, s).add(dd_distance(f.at(Joint::Ankle(s)), f.at(Joint::Knee(s)))).add(dd_distance(f.at(Joint::Knee(s)), f.at(Joint::Hip(s))));
+        let path_sum = |js: &[Joint]| js.windows(2).fold(Dd::new(0.0), |a, w| a + dd_distance(f.at(w[0]), f.at(w[1])));
+        let leg = |s: Side| dd_ankle(&f, s) + dd_distance(f.at(Joint::Ankle(s)), f.at(Joint::Knee(s))) + dd_distance(f.at(Joint::Knee(s)), f.at(Joint::Hip(s)));
         let trunk = [Joint::Pelvis, Joint::Waist, Joint::Ribs, Joint::Chest, Joint::Neck];
         let cases: [(&str, Measured, Dd); 6] = [
             ("knee to hip", length(&f, Path::Between(Joint::Knee(l), Joint::Hip(l))), dd_distance(f.at(Joint::Knee(l)), f.at(Joint::Hip(l)))),
@@ -629,7 +629,7 @@ fn random_frame_cases() -> Vec<Case> {
             (
                 "stature",
                 stature(&f),
-                leg(Side::Left).add(leg(Side::Right)).mul(Dd::new(0.5)).add(path_sum(&trunk)).add(dd_distance(f.at(Joint::Neck), f.at(Joint::Vertex))),
+                (leg(Side::Left) + leg(Side::Right)) * Dd::new(0.5) + path_sum(&trunk) + dd_distance(f.at(Joint::Neck), f.at(Joint::Vertex)),
             ),
         ];
         let reach = joints.iter().flat_map(|&j| f.at(j)).fold(0.0f64, |m, x| m.max(x.abs()));

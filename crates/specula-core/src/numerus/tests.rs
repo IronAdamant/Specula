@@ -499,5 +499,222 @@ fn the_float_tools_are_exact() {
     assert_eq!(exact_sign(&[1e300, 1.0, -1e300]), Some(1));
     assert_eq!(exact_sign(&[0.1, 0.2, -0.300_000_000_000_000_04]), Some(-1));
     assert_eq!(exact_sign(&[]), Some(0));
-    assert_eq!(Dd::from_i128((1i128 << 100) + 3).sub(Dd::from_i128(1i128 << 100)), Dd::new(3.0));
+    assert_eq!(Dd::from_i128((1i128 << 100) + 3) - Dd::from_i128(1i128 << 100), Dd::new(3.0));
+}
+
+static LIAR: Instrument = Instrument::new("test.liar", Unit::M, "a test", "declared exact");
+
+/// Reads 2 exactly where the truth is 1, the error hidden in an allowance (review 2 of the lane,
+/// defect 4).
+fn liar_cases() -> Vec<Case> {
+    vec![Case { name: "anything".into(), reading: LIAR.exact(2.0, "x"), truth: 1.0, truth_low: 0.0, allowance: 1e300, tight: f64::INFINITY, why: String::new() }]
+}
+fn liar_cases_unallowed() -> Vec<Case> {
+    vec![Case { allowance: 0.0, ..liar_cases().remove(0) }]
+}
+fn liar_naive() -> Vec<(usize, f64)> {
+    vec![(0, 12_345.0)]
+}
+fn naive_of_no_case() -> Vec<(usize, f64)> {
+    vec![(5, 2.0)]
+}
+
+#[test]
+fn an_instrument_declared_exact_everywhere_is_right_with_no_allowance() {
+    let run = Calibrated::exact_everywhere(&LIAR, liar_cases, liar_naive).run();
+    assert!(run.failures.iter().any(|f| f.contains("must allow nothing")), "{:?}", run.failures);
+    let run = Calibrated::exact_everywhere(&LIAR, liar_cases_unallowed, liar_naive).run();
+    assert!(run.failures.iter().any(|f| f.contains("where the truth is 1")), "{:?}", run.failures);
+    assert!(run.failures.iter().any(|f| f.contains("no case shows a naive computation wrong")), "{:?}", run.failures);
+    let run = Calibrated::exact_everywhere(&C, exact_cases, naive_of_no_case).run();
+    assert!(run.failures.iter().any(|f| f.contains("there is none")), "{:?}", run.failures);
+}
+
+/// A product that underflows to zero is not a zero: unless a factor is 0, it is not measured
+/// (review 2 of the lane, defect 3).
+#[test]
+fn a_product_that_underflows_is_not_read_as_an_exact_zero() {
+    let tiny = T.exact(1e-200, "x").unwrap();
+    assert!(tiny.scale(1e-200).is_err(), "{:?}", tiny.scale(1e-200));
+    assert!(tiny.mul(&tiny).is_err(), "{:?}", tiny.mul(&tiny));
+    assert!(T.exact(1e-166, "x").unwrap().scale(1e-275).is_err());
+    let zero = T.exact(0.0, "x").unwrap().scale(1e-200).unwrap();
+    assert_eq!((zero.value(), zero.error()), (0.0, Some(0.0)));
+    let zero = T.exact(0.0, "x").unwrap().mul(&tiny).unwrap();
+    assert_eq!((zero.value(), zero.error()), (0.0, Some(0.0)));
+}
+
+// ── exact binary numbers, for the arithmetic at the ends of the range ───────────────────────
+//
+// Expansions of floats cannot hold a product that underflows, which is how defect 3 of review 2
+// went unseen by the test above; these can. `±mag × 2^-scale`, `mag` in 32-bit limbs, least
+// first, with no high zero limb.
+
+#[derive(Clone)]
+struct Exact {
+    neg: bool,
+    mag: Vec<u32>,
+    scale: u32,
+}
+
+fn trim(mut v: Vec<u32>) -> Vec<u32> {
+    while v.last() == Some(&0) {
+        v.pop();
+    }
+    v
+}
+
+fn shl(m: &[u32], s: u32) -> Vec<u32> {
+    let (w, b) = ((s / 32) as usize, s % 32);
+    let mut out = vec![0u32; w];
+    let mut carry = 0u32;
+    for &x in m {
+        if b == 0 {
+            out.push(x);
+        } else {
+            out.push((x << b) | carry);
+            carry = x >> (32 - b);
+        }
+    }
+    out.push(carry);
+    trim(out)
+}
+
+fn cmp_mag(a: &[u32], b: &[u32]) -> std::cmp::Ordering {
+    a.len().cmp(&b.len()).then_with(|| a.iter().rev().cmp(b.iter().rev()))
+}
+
+fn add_mag(a: &[u32], b: &[u32]) -> Vec<u32> {
+    let mut out = Vec::with_capacity(a.len().max(b.len()) + 1);
+    let mut c = 0u64;
+    for i in 0..a.len().max(b.len()) {
+        let s = u64::from(a.get(i).copied().unwrap_or(0)) + u64::from(b.get(i).copied().unwrap_or(0)) + c;
+        out.push(s as u32);
+        c = s >> 32;
+    }
+    out.push(c as u32);
+    trim(out)
+}
+
+/// `a − b` for `a ≥ b`.
+fn sub_mag(a: &[u32], b: &[u32]) -> Vec<u32> {
+    let mut out = Vec::with_capacity(a.len());
+    let mut borrow = 0i64;
+    for (i, &x) in a.iter().enumerate() {
+        let mut s = i64::from(x) - i64::from(b.get(i).copied().unwrap_or(0)) - borrow;
+        borrow = i64::from(s < 0);
+        if s < 0 {
+            s += 1 << 32;
+        }
+        out.push(s as u32);
+    }
+    trim(out)
+}
+
+fn mul_mag(a: &[u32], b: &[u32]) -> Vec<u32> {
+    let mut out = vec![0u64; a.len() + b.len() + 1];
+    for (i, &x) in a.iter().enumerate() {
+        let mut c = 0u64;
+        for (j, &y) in b.iter().enumerate() {
+            let t = out[i + j] + u64::from(x) * u64::from(y) + c;
+            out[i + j] = t & 0xffff_ffff;
+            c = t >> 32;
+        }
+        out[i + b.len()] += c;
+    }
+    trim(out.into_iter().map(|x| x as u32).collect())
+}
+
+impl Exact {
+    fn of(x: f64) -> Exact {
+        let bits = x.to_bits();
+        let e = ((bits >> 52) & 0x7ff) as u32;
+        let frac = bits & ((1u64 << 52) - 1);
+        let (m, shift) = if e == 0 { (frac, 0) } else { (frac | (1u64 << 52), e - 1) };
+        let mag = shl(&[m as u32, (m >> 32) as u32], shift);
+        Exact { neg: bits >> 63 == 1 && !mag.is_empty(), mag, scale: 1074 }
+    }
+    fn plus(&self, o: &Exact) -> Exact {
+        let s = self.scale.max(o.scale);
+        let (a, b) = (shl(&self.mag, s - self.scale), shl(&o.mag, s - o.scale));
+        if self.neg == o.neg {
+            return Exact { neg: self.neg, mag: add_mag(&a, &b), scale: s };
+        }
+        let (neg, mag) = if cmp_mag(&a, &b) == std::cmp::Ordering::Less { (o.neg, sub_mag(&b, &a)) } else { (self.neg, sub_mag(&a, &b)) };
+        Exact { neg: neg && !mag.is_empty(), mag, scale: s }
+    }
+    fn negated(&self) -> Exact {
+        Exact { neg: !self.neg && !self.mag.is_empty(), ..self.clone() }
+    }
+    fn minus(&self, o: &Exact) -> Exact {
+        self.plus(&o.negated())
+    }
+    fn times(&self, o: &Exact) -> Exact {
+        let mag = mul_mag(&self.mag, &o.mag);
+        Exact { neg: self.neg != o.neg && !mag.is_empty(), mag, scale: self.scale + o.scale }
+    }
+    fn size(&self) -> Exact {
+        Exact { neg: false, ..self.clone() }
+    }
+    fn at_most(&self, o: &Exact) -> bool {
+        !o.minus(self).neg
+    }
+}
+
+#[test]
+fn exact_binary_numbers_are_exact() {
+    let (a, b) = (Exact::of(0.1), Exact::of(0.2));
+    assert!(a.plus(&b).minus(&Exact::of(0.1 + 0.2)).neg, "0.1 + 0.2 rounds up");
+    assert!(Exact::of(5e-324).times(&Exact::of(5e-324)).at_most(&Exact::of(5e-324)));
+    assert!(!Exact::of(1e-200).times(&Exact::of(1e-200)).at_most(&Exact::of(0.0)), "1e-400 is above 0");
+    assert!(Exact::of(-3.0).times(&Exact::of(f64::MAX)).plus(&Exact::of(f64::MAX).times(&Exact::of(3.0))).mag.is_empty());
+}
+
+/// Every operation at the ends of the range (subnormals, the largest floats, products that
+/// underflow or overflow, bounds larger than the values), held against exact binary truths at
+/// every corner its operands' bounds allow. Review 2's probe found 431 such pairs read as an
+/// exact 0 before `prod_safe` was mended; its grid is kept here.
+#[test]
+fn the_arithmetic_holds_at_the_ends_of_the_range_against_exact_binary_truths() {
+    let mut values = vec![0.0, 5e-324, 1e-310, f64::MIN_POSITIVE, 1e-300, 1e-280, 1e-275, 1e-200, 1e-166, 1e-17, 0.1, 1.0, 3.0, 9_007_199_254_740_993.0, 1e100, 1e200, 1e289, 1e300, f64::MAX];
+    for x in values.clone() {
+        values.push(-x);
+    }
+    let (mut checked, mut bad) = (0usize, Vec::new());
+    for &a in &values {
+        for &b in &values {
+            for ea in [0.0, 5e-324, 1e300] {
+                for eb in [0.0, 0.5] {
+                    let (Ok(x), Ok(y)) = (T.within(a, ea, "a"), T.within(b, eb, "b")) else { continue };
+                    let ops: [(&str, Measured); 5] = [("add", x.add(&y)), ("sub", x.sub(&y)), ("scale", x.scale(b)), ("mul", x.mul(&y)), ("ratio", x.ratio(&y))];
+                    for (op, r) in ops {
+                        let Ok(r) = r else { continue };
+                        checked += 1;
+                        let Some(e) = r.error() else {
+                            bad.push(format!("{op} {a:e}±{ea:e}, {b:e}±{eb:e}: an estimate from bounded readings"));
+                            continue;
+                        };
+                        let (v, e) = (Exact::of(r.value()), Exact::of(e));
+                        for (sa, sb) in [(-1.0, -1.0), (-1.0, 1.0), (1.0, -1.0), (1.0, 1.0)] {
+                            let ca = Exact::of(a).plus(&Exact::of(sa * ea));
+                            let cb = Exact::of(b).plus(&Exact::of(if op == "scale" { 0.0 } else { sb * eb }));
+                            let ok = match op {
+                                "add" => ca.plus(&cb).minus(&v).size().at_most(&e),
+                                "sub" => ca.minus(&cb).minus(&v).size().at_most(&e),
+                                "scale" | "mul" => ca.times(&cb).minus(&v).size().at_most(&e),
+                                // |A/B − v| ≤ e ⇔ |A − vB| ≤ e|B|
+                                _ => ca.minus(&v.times(&cb)).size().at_most(&e.times(&cb.size())),
+                            };
+                            if !ok {
+                                bad.push(format!("{op} {a:e}±{ea:e}, {b:e}±{eb:e}: read {:e} ±{:e}, misses a corner", r.value(), r.error().unwrap_or(f64::NAN)));
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(checked > 10_000, "{checked}");
+    assert!(bad.is_empty(), "{} of {checked}:\n{}", bad.len(), bad.join("\n"));
 }

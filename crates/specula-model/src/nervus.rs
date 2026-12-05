@@ -665,12 +665,12 @@ fn exact_truth(m: &MeshData) -> Option<(Dd, Dd)> {
         ];
         let square = cr.iter().fold(Dd::new(0.0), |acc, &x| {
             let x = Dd::from_i128(x);
-            acc.add(x.mul(x))
+            acc + x * x
         });
-        area = area.add(square.sqrt());
+        area = area + square.sqrt();
     }
-    let volume = Dd::from_i128(six).div(Dd::new(6.0)).mul(Dd::new(two_to(-90)));
-    Some((volume, area.mul(Dd::new(two_to(-61)))))
+    let volume = Dd::from_i128(six) / Dd::new(6.0) * Dd::new(two_to(-90));
+    Some((volume, area * Dd::new(two_to(-61))))
 }
 
 /// Which measure [`jagged_cases`] makes cases for.

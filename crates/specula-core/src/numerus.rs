@@ -355,11 +355,13 @@ pub fn two_prod(a: f64, b: f64) -> (f64, f64) {
     (p, err)
 }
 
-/// Inside this, [`two_prod`]'s split neither overflows nor loses bits to underflow.
+/// Inside this, [`two_prod`]'s split neither overflows nor loses bits to underflow. A product of
+/// 0 is safe only when a factor is 0: one that underflowed to 0 has lost all of itself (review 2
+/// of the lane, defect 3: `exact(1e-200).scale(1e-200)` read Exact 0 where the truth is 1e-400).
 fn prod_safe(a: f64, b: f64) -> bool {
     let big = 1.0e290;
     let small = 1.0e-280;
-    a.abs() < big && b.abs() < big && (a == 0.0 || a.abs() > small) && (b == 0.0 || b.abs() > small) && (a * b == 0.0 || (a * b).abs() > small)
+    a.abs() < big && b.abs() < big && (a == 0.0 || a.abs() > small) && (b == 0.0 || b.abs() > small) && (a == 0.0 || b == 0.0 || (a * b).abs() > small)
 }
 
 /// The sign of the exact sum of `terms` (Shewchuk's growing expansion, with [`two_sum`]): −1, 0
@@ -396,7 +398,6 @@ pub struct Dd {
     pub lo: f64,
 }
 
-#[allow(clippy::should_implement_trait, reason = "plain methods on a value type of the truths, called as methods without importing the operator traits")]
 impl Dd {
     /// `x` exactly.
     pub fn new(x: f64) -> Dd {
@@ -412,51 +413,71 @@ impl Dd {
         let lo = (x - hi as i128) as f64;
         Dd::quick(hi, lo)
     }
-    /// The sum.
-    pub fn add(self, y: Dd) -> Dd {
-        let (s, e) = two_sum(self.hi, y.hi);
-        let (t, f) = two_sum(self.lo, y.lo);
-        let r = Dd::quick(s, e + t);
-        Dd::quick(r.hi, r.lo + f)
-    }
-    /// The negative.
-    pub fn neg(self) -> Dd {
-        Dd { hi: -self.hi, lo: -self.lo }
-    }
-    /// The difference.
-    pub fn sub(self, y: Dd) -> Dd {
-        self.add(y.neg())
-    }
-    /// The product.
-    pub fn mul(self, y: Dd) -> Dd {
-        let (p, e) = two_prod(self.hi, y.hi);
-        Dd::quick(p, e + (self.hi * y.lo + self.lo * y.hi))
-    }
-    /// The quotient (three steps of long division).
-    pub fn div(self, y: Dd) -> Dd {
-        let q1 = self.hi / y.hi;
-        let r = self.sub(y.mul(Dd::new(q1)));
-        let q2 = r.hi / y.hi;
-        let r = r.sub(y.mul(Dd::new(q2)));
-        let q3 = r.hi / y.hi;
-        Dd::quick(q1, q2).add(Dd::new(q3))
-    }
     /// The square root (one Newton step from the float's); 0 at or below 0.
     pub fn sqrt(self) -> Dd {
         if self.hi <= 0.0 {
             return Dd::new(0.0);
         }
         let s = self.hi.sqrt();
-        let r = self.sub(Dd::new(s).mul(Dd::new(s)));
-        Dd::new(s).add(r.div(Dd::new(2.0 * s)))
+        let r = self - Dd::new(s) * Dd::new(s);
+        Dd::new(s) + r / Dd::new(2.0 * s)
     }
     /// The size.
     pub fn abs(self) -> Dd {
         if self.hi < 0.0 || (self.hi == 0.0 && self.lo < 0.0) {
-            self.neg()
+            -self
         } else {
             self
         }
+    }
+}
+
+/// The sum.
+impl std::ops::Add for Dd {
+    type Output = Dd;
+    fn add(self, y: Dd) -> Dd {
+        let (s, e) = two_sum(self.hi, y.hi);
+        let (t, f) = two_sum(self.lo, y.lo);
+        let r = Dd::quick(s, e + t);
+        Dd::quick(r.hi, r.lo + f)
+    }
+}
+
+/// The negative.
+impl std::ops::Neg for Dd {
+    type Output = Dd;
+    fn neg(self) -> Dd {
+        Dd { hi: -self.hi, lo: -self.lo }
+    }
+}
+
+/// The difference.
+impl std::ops::Sub for Dd {
+    type Output = Dd;
+    fn sub(self, y: Dd) -> Dd {
+        self + -y
+    }
+}
+
+/// The product.
+impl std::ops::Mul for Dd {
+    type Output = Dd;
+    fn mul(self, y: Dd) -> Dd {
+        let (p, e) = two_prod(self.hi, y.hi);
+        Dd::quick(p, e + (self.hi * y.lo + self.lo * y.hi))
+    }
+}
+
+/// The quotient (three steps of long division).
+impl std::ops::Div for Dd {
+    type Output = Dd;
+    fn div(self, y: Dd) -> Dd {
+        let q1 = self.hi / y.hi;
+        let r = self - y * Dd::new(q1);
+        let q2 = r.hi / y.hi;
+        let r = r - y * Dd::new(q2);
+        let q3 = r.hi / y.hi;
+        Dd::quick(q1, q2) + Dd::new(q3)
     }
 }
 
@@ -1105,7 +1126,7 @@ impl Calibrated {
     }
     /// Runs every case: each must hold; there must be one; a bounded instrument must have a case
     /// that stresses its bound ([`Checked::stresses`]); an exact one must read exact everywhere
-    /// and be right where a naive computation is wrong.
+    /// and be right, with no allowance, where a naive computation is wrong.
     pub fn run(&self) -> Run {
         let name = self.instrument.name;
         let cases = self.cases();
@@ -1139,7 +1160,24 @@ impl Calibrated {
                         run.failures.push(format!("{name} on {case}: declared exact on every input, read ±{:e}", c.bound));
                     }
                 }
-                let wrong = naive().into_iter().any(|(i, v)| cases.get(i).is_some_and(|c| c.reading.is_ok() && v != c.truth));
+                // A case that shows the naive computation wrong allows nothing for its input, holds
+                // (so, read exactly with no allowance, the reading is the truth), and the naive
+                // value differs from the reading (review 2 of the lane, defect 4: a reading of 2
+                // against a truth of 1 passed with an allowance of 1e300).
+                let mut wrong = false;
+                for (i, v) in naive() {
+                    let Some(c) = cases.get(i) else {
+                        run.failures.push(format!("{name}: a naive value names case {i}, and there is none"));
+                        continue;
+                    };
+                    if c.allowance != 0.0 {
+                        run.failures.push(format!("{name} on {}: shows a naive computation wrong with an allowance of {:e} (it must allow nothing)", c.name, c.allowance));
+                        continue;
+                    }
+                    if let (Ok(r), Ok(_)) = (&c.reading, c.check(self.instrument)) {
+                        wrong |= v != r.value;
+                    }
+                }
                 if !wrong {
                     run.failures.push(format!("{name}: declared exact on every input, and no case shows a naive computation wrong where it is right"));
                 }
