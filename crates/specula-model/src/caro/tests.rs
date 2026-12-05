@@ -501,7 +501,6 @@ fn every_part_changes_no_faster_than_its_bound() {
             pairs += 1;
         }
     }
-    println!("{formed} formed bones ({own} of their own squareness, {off} off the bone), {local} with a local divisor; a formed bone's psi reached {worst_formed} of its L");
     assert!(worst64 > 0.9, "the pairs reach steep places ({worst64})");
     assert!(worst_psi > 0.5 && worst32 > 0.5, "{worst_psi} {worst32}");
     assert!(formed > 500 && own > 200 && off > 300 && local > 100, "the case: {formed} formed, {own} own squareness, {off} off the bone, {local} local");
@@ -2356,14 +2355,14 @@ fn ranges_hold_every_value_of_formed_bodies() {
         v.sort_by(f64::total_cmp);
         v[((v.len() - 1) as f64 * q) as usize]
     };
-    println!(
-        "{balls} balls, {formed} formed bones, {local} local; the range over the samples' spread: median {:.2}, 90th {:.2}; over the ball's width: median {:.3}, 90th {:.3}",
+    assert!(
+        formed > 150 && local > 60,
+        "the case: {balls} balls, {formed} formed bones, {local} with a local divisor; the range over the samples' spread: median {:.2}, 90th {:.2}; over the ball's width: median {:.3}, 90th {:.3}",
         mid(&mut over_seen, 0.5),
         mid(&mut over_seen, 0.9),
         mid(&mut over_width, 0.5),
         mid(&mut over_width, 0.9)
     );
-    assert!(formed > 150 && local > 60, "the case: {formed} formed bones, {local} with a local divisor");
 }
 
 /// A girth about the line `x = z = 0` at height `y`: the perimeter of the field's zero, found by
@@ -2409,8 +2408,13 @@ fn a_step_at_a_bones_top_leaves_the_girth_at_its_far_joint() {
     };
     let (g0, g1) = (girth_at(&plain, 0.45), girth_at(&stepped, 0.45));
     let off = (g1 - g0).abs() / g0;
-    println!("knee girth {g0:.5} m without the step, {g1:.5} m with it ({:.3}%); the thigh's divisor {:?} and {:?}", 100.0 * off, thigh(&plain), thigh(&stepped));
-    assert!(off < 0.005, "the knee's girth moved {:.3}% for a step at the thigh's top", 100.0 * off);
+    assert!(
+        off < 0.005,
+        "the knee's girth moved {:.3}% for a step at the thigh's top ({g0:.5} m without the step, {g1:.5} m with it; the thigh's divisor {:?} and {:?})",
+        100.0 * off,
+        thigh(&plain),
+        thigh(&stepped)
+    );
     assert!(thigh(&stepped).0 && !thigh(&plain).0, "only the stepped thigh takes a local divisor");
 }
 
