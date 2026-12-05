@@ -52,7 +52,7 @@ fn skeletons() -> Vec<Asked> {
         }
         out.push(Asked { built, asked, name: "the median man" });
     }
-    for (name, at, spread, seed) in [("a random skeleton", 0.0, 2.0, 0x736b_656c_u64), ("a skeleton 1 km out", 1000.0, 3.0, 0x6661_72_u64)] {
+    for (name, at, spread, seed) in [("a random skeleton", 0.0, 2.0, 0x736b_656c_u64), ("a skeleton 1 km out", 1000.0, 3.0, 0x0066_6172_u64)] {
         let mut r = Lcg(seed);
         let mut bones = Vec::new();
         let mut asked = Vec::new();
