@@ -573,9 +573,13 @@ fn what_is_not_in_the_store_is_told() {
         assert!(t.len() <= MAX_BYTES && t.contains("may be more"), "{} bytes:\n{t}", t.len());
         assert_eq!(heads[..5], [HEADER.split(':').next().unwrap(), "Project", "Read first", "Game file", "Notes"], "{t}");
         let (first, rest) = lines(&f, "", false);
-        for l in t.lines() {
+        // (Every line whole, but the last, which says how many were left out.)
+        let kept = t.lines().count() - 1;
+        for l in t.lines().take(kept) {
             assert!(first.iter().chain(&rest).any(|w| w == l), "a line cut: {l}");
         }
+        let left_out = first.len() + rest.len() - kept;
+        assert_eq!(t.lines().last(), Some(cut_line(left_out).as_str()), "{t}");
         assert!(t.lines().any(|l| l.starts_with("Read first: project_catalog")) && t.lines().any(|l| l.starts_with("Game file: game.json is on disk")), "{t}");
     }
 }
