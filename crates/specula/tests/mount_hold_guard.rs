@@ -8,7 +8,16 @@
 //!   `waits_for_store` is that table's `Held`);
 //! - every place in the engine's non-test code that reaches the store's own accessors (the
 //!   patterns below) is listed here, file by file, with its count and its class. A new place, or
-//!   a count that grew, fails until it is classified; a count that shrank asks for the lower one.
+//!   a count that grew, fails until it is classified; a count that shrank asks for the lower one;
+//! - the store's field is private to `World`, and its uses in `world.rs` are counted
+//!   ([`STORE_FIELD_USES`]), so a new `World` method that reads `self.files` fails until it is
+//!   decided (review 7 of the catalogue lane, finding 5).
+//!
+//! **What it does not see.** It counts the text of call sites, file by file; it does not follow
+//! calls. A new function inside a file classified `Own` (or any listed file) that reaches the
+//! store through an existing reader there (`project_list`, say), and is called from a command
+//! `store_use` does not hold, raises no count. Such a path is caught only by reading:
+//! `store_use`'s table, and the class written beside each file below, are where to check it.
 //!
 //! The lexer is the engine thread guard's (comments and literals blanked, test items skipped).
 
@@ -350,6 +359,21 @@ fn every_command_is_classified_without_a_catch_all() {
     let waits = &code[code.find("pub(crate) fn waits_for_store(").expect("waits_for_store")..];
     let waits: String = waits[..waits.find("\n}\n").unwrap()].chars().filter(|c| !c.is_whitespace()).collect();
     assert!(waits.ends_with("store_use(command)==StoreUse::Held"), "waits_for_store is store_use's Held: {waits}");
+}
+
+/// The uses of the store's field (`self.files`) in `world.rs`'s non-test code, all in its
+/// accessors: `files` 1, `put_file_raw` 2, `file_version_floor` 1, `take_files` and
+/// `adopt_files` 2, `lend_files` and `return_files` 2, `files_snapshot` 1.
+const STORE_FIELD_USES: usize = 9;
+
+/// **No new `World` method reads the store unseen** (review 7, finding 5): a method that reads
+/// `self.files` is a new path to the store that the call-site counts above cannot see.
+#[test]
+fn the_store_field_is_read_only_by_its_accessors() {
+    let text = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/world.rs")).unwrap();
+    let (code, _) = squeezed(&non_test_code(&text));
+    let uses = code.match_indices("self.files").filter(|(at, m)| !code[at + m.len()..].starts_with(|c: char| c.is_alphanumeric() || c == '_')).count();
+    assert_eq!(uses, STORE_FIELD_USES, "world.rs uses `self.files` {uses} times, listed {STORE_FIELD_USES}: a new use is a new path to the store; decide how it meets a mount (held, refused, read again) and list it here and in PLACES, or lower the count");
 }
 
 #[test]

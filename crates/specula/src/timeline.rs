@@ -904,9 +904,12 @@ impl Engine {
     /// asked for then would be refused `not_found` or played from the store as it was, depending
     /// on when the mount's worker ran (review 6 of the catalogue lane, finding 2: Sepulcra asks
     /// for its intro as it starts, during the start's mount). The requests are kept, in order,
-    /// and served once it has landed: the game is told what it would be told had the mount
-    /// taken no time (its intro plays; a game that waits for its cutscene, as Sepulcra's run
-    /// does, sees the same ticks). Kept, not refused for a retry: a refusal would end the
+    /// and served once it has landed, by the landing itself, before the game's next
+    /// tick: its intro plays. The world ticks while the mount reads, so the game is told what it
+    /// would be told had the mount taken no time only if it holds its run from the request, as
+    /// Sepulcra's does (`Cutscenes::play`); a game that does not hold sees its cutscene begin,
+    /// and its events arrive, later by however long the mount took (review 7 of the catalogue
+    /// lane, finding 4). Kept, not refused for a retry: a refusal would end the
     /// game's cutscene (`Ended` `refused`) and leave the retry to every game's own code.
     pub(crate) fn serve_game_timelines(&mut self) {
         let Some(game) = self.game.as_mut() else { return };

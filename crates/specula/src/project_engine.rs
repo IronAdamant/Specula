@@ -78,7 +78,7 @@ pub(crate) fn waits_for_store(command: &crate::tools::Command) -> bool {
 /// What a command does to the project's store while a mount reads the disk and lands: the
 /// table in docs/design/WORKERS.md, "What a mount holds". Every command is named in
 /// [`store_use`] with no catch-all arm, so a new one does not compile until it is decided
-/// (`tests/mount_hold_guard.rs` holds the match and every other path to the store).
+/// (`tests/mount_hold_guard.rs` holds the match and counts the call sites of the store's accessors).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum StoreUse {
     /// Reads or writes the store: held until the mount has landed ([`Engine::store_hold`]).

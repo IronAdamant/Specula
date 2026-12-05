@@ -188,8 +188,11 @@ its deadline, or, when the deadline passes while the mount still reads, unapplie
 this happens only to a mount that lands more than 25 s after it).
 
 **What a mount holds** (review 6 of the catalogue lane; `project_engine::store_use` names every command with no
-catch-all, and `tests/mount_hold_guard.rs` lists every place in the engine's code that reaches the store's
-accessors, `world_undo` included, with its class: a new one fails until it is classified):
+catch-all, and `tests/mount_hold_guard.rs` counts, file by file, the call sites of the store's accessors in the
+engine's code, `world_undo` included, with each file's class: a new site fails until it is classified, and so does
+a new use of the store's field in `world.rs`. The guard counts text and does not follow calls: a new function in a
+listed file that reaches the store through an existing reader there, called from a command `store_use` does not
+hold, raises no count, and is caught only by reading the table below):
 
 | Path | Class |
 |---|---|
@@ -197,7 +200,7 @@ accessors, `world_undo` included, with its class: a new one fails until it is cl
 | The same project calls made on the engine thread (`sprite_bake`'s commit, through `project_call`) | held until it lands (`project_deferred`) |
 | Tools that need the store from their caller's thread (`logic_build`'s fixes, the memory and l10n tools, `model_export`'s commit, the catalogue) | send project calls, held as above |
 | The engine thread's own writes (`project_put`, `project_put_all`, `project_remove`: the taste tools' applies) | refused `mount_landing`, retryable |
-| A hosted game's timeline requests (`Game::timeline_requests`) | kept in order, served when it lands |
+| A hosted game's timeline requests (`Game::timeline_requests`) | kept in order, served when it lands; the world ticks meanwhile, so only a game that holds its run from the request (as Sepulcra's intro does) sees the ticks it would see had the mount taken no time; one that does not sees its cutscene begin later |
 | `world_load`, `save_read` | the store is handed to the next world; a mount spanning it reads the disk again |
 | The disk sync, the watcher's edits | wait: no sync starts, the watcher's events stay in its channel |
 | The landing itself, the write policy, the journal (undo and replay of file entries), the world's accessors | the store's own machinery |
