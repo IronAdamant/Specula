@@ -1745,6 +1745,9 @@ struct Tally {
     terrain_transform: std::cell::Cell<Option<Affine>>,
     /// Boolean and texture work spent so far (all budgets are per build).
     work: std::cell::Cell<u64>,
+    /// Work spent finding a person's grid on meshes not used, against its own limit
+    /// ([`procgen::MAX_PERSON_SEARCH_WORK`]).
+    search_work: std::cell::Cell<u64>,
     /// What the shape being built noted of how round it is, until it has a slot.
     round_notes: std::cell::RefCell<Vec<crate::facet::Note>>,
     /// The round shapes so far, each on its slot, with what has been done to them since
@@ -3239,7 +3242,7 @@ mod form;
 mod procgen;
 mod schema;
 pub use schema::{schema, SCHEMA_EXAMPLE, SCHEMA_FIRST_BYTES};
-pub use procgen::{generator_names, sdf_names, MAX_KIND_VARIANTS};
+pub use procgen::{generator_names, sdf_names, MAX_BUILD_WORK, MAX_KIND_VARIANTS, MAX_PERSON_SEARCH_WORK};
 
 #[cfg(test)]
 mod tests;

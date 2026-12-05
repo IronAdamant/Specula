@@ -38,7 +38,8 @@ pub const SHAPING: Shaping = Shaping { arms: 35.0, legs: 7.0, smooth: 0.02 };
 
 /// The finest grid a person is meshed on unless its recipe says. Some bodies need more work at it
 /// than a build may spend (the tallest heaviest woman; the median man joined with the widest
-/// width): the recipe then lowers the grid by [`RESOLUTION_STEP`] until one fits.
+/// width): the recipe then finds the finest grid on steps of [`RESOLUTION_STEP`] that fits, from
+/// the work counted on a coarser one (`MAX_PERSON_SEARCH_WORK`).
 pub const RESOLUTION: u32 = 128;
 
 /// The least grid a person is meshed on unless its recipe says.

@@ -28,6 +28,14 @@ const MAX_STATS: usize = 64;
 /// visits, scatter candidates, texture bakes) one model build may spend on all its booleans,
 /// sculpts, generators and textures together, includes too.
 pub const MAX_BUILD_WORK: u64 = crate::work::MAX_BUILD;
+/// Work units one build may spend, besides [`MAX_BUILD_WORK`], finding the grid of a person
+/// whose first grid needs more than the build may spend (`homo`; review 3 of the person): the
+/// first try, the mesh whose work is counted, and a try that confirms the estimate, when they are
+/// not the mesh used. Three times the build's, so that the first try (up to the build's work)
+/// and a confirming try (up to it again) both fit with the counted mesh: a build that lowers a
+/// person's grid spends at most four times a build's work in all, every unit counted and said
+/// (the shape's stat, `search_work`). The tallest heaviest woman spends about 1.3 times besides.
+pub const MAX_PERSON_SEARCH_WORK: u64 = 3 * MAX_BUILD_WORK;
 /// Ops that only colour a shape (a terrain stays where its heights say).
 pub(super) const COLOUR_OPS: &[&str] = &["color", "gradient", "bands", "noise_tint", "ao", "ground_shade", "bevel_tint"];
 
@@ -822,29 +830,93 @@ impl Ctx<'_> {
         };
         let room = MAX_MODEL_TRIANGLES.saturating_sub(self.tally.triangles.get()).min(MAX_PART_TRIANGLES);
         let max_work = self.work_left(&n.path, sdf::MAX_WORK)?;
-        let opts_at = |resolution| sdf::MeshOptions { resolution, bounds, seed: stream_seed(self.seed, &n.path), max_triangles: room, max_work, color: self.paint.get() };
-        let mut meshed = sdf::mesh(&tree, &opts_at(res));
+        let opts_at = |resolution, max_work| sdf::MeshOptions { resolution, bounds, seed: stream_seed(self.seed, &n.path), max_triangles: room, max_work, color: self.paint.get() };
+        let mut meshed = sdf::mesh(&tree, &opts_at(res, max_work));
         // A person's grid is chosen by what its body costs, not by its stature alone (review 2 of
-        // the person: the tallest heaviest woman, and the median man with the widest join, needed
+        // the person: the tallest heaviest woman, and the median man with the widest join, need
         // more work at the stature's grid than a build may spend). Refused for work, the grid is
-        // lowered a step at a time, at most to the least a person is meshed on, and the first that
-        // fits is the one: the default builds it; a resolution the recipe gave is still refused,
-        // with the largest of those steps that fits.
-        let mut fits_at = None;
-        if person_resolution.is_some() && !self.coarse {
-            let over_work = |r: &Result<_, sdf::SdfError>| matches!(r, Err(er) if er.limit && er.max == Some(max_work as f64));
-            let given = n.get("resolution").is_some();
-            let mut lower = res;
-            while over_work(&meshed) && lower > crate::homo::LEAST_RESOLUTION {
-                lower = lower.saturating_sub(crate::homo::RESOLUTION_STEP).max(crate::homo::LEAST_RESOLUTION);
-                let tried = sdf::mesh(&tree, &opts_at(lower));
-                if !over_work(&tried) {
-                    fits_at = Some(lower);
-                    if !given {
-                        res = lower;
-                        meshed = tried;
+        // found from counted work, never from time (review 3 of the person): one mesh on the grid
+        // about half as fine (on the steps of [`crate::homo::RESOLUTION_STEP`] down from the
+        // first, none under [`crate::homo::LEAST_RESOLUTION`]; the least step if that one too
+        // needs more), whose whole work is counted; from it the finest step whose work, grown as
+        // the square of the resolution, fits (a person's work is in the samples near its surface:
+        // measured, it grows as the 1.8th to 2.2nd power between 48 and 128, so the square is
+        // the estimate and one try confirms it); and that step meshed once. If it needs more
+        // after all, the half grid's mesh is the one. A resolution the recipe gave is refused
+        // from the count, with the step it says fits, meshed no more. Every try but the mesh used
+        // is charged to the build's search ([`MAX_PERSON_SEARCH_WORK`]); the mesh used is
+        // charged to the build's work as any.
+        let given = n.get("resolution").is_some();
+        let (first, mut tries, mut fits_at, mut estimated) = (res, 1u32, None, false);
+        let least = crate::homo::LEAST_RESOLUTION.min(res);
+        if person_resolution.is_some() && !self.coarse && res > least {
+            let over = |r: &Result<(Shape, sdf::SdfStats), sdf::SdfError>, cap: u64| matches!(r, Err(er) if er.limit && er.max == Some(cap as f64));
+            let spent = |r: &Result<(Shape, sdf::SdfStats), sdf::SdfError>, cap: u64| match r {
+                Ok((_, st)) => st.work,
+                Err(er) => er.measured.map_or(cap, |w| w as u64),
+            };
+            let search = &self.tally.search_work;
+            let charge = |w: u64| search.set(search.get().saturating_add(w));
+            let search_left = || MAX_PERSON_SEARCH_WORK.saturating_sub(search.get());
+            let step = crate::homo::RESOLUTION_STEP;
+            // (The step at or under `x` on the grid `res - k * step`, and never under the least.)
+            let lowest = res - (res - least) / step * step;
+            let down = |x: u32| if x >= res { res } else { res.saturating_sub((res - x).div_ceil(step) * step).max(lowest) };
+            if over(&meshed, max_work) {
+                charge(spent(&meshed, max_work));
+                let mut probe = down(res / 2);
+                let mut counted = None;
+                loop {
+                    let cap = max_work.min(search_left());
+                    if cap == 0 {
+                        break;
                     }
-                    break;
+                    let tried = sdf::mesh(&tree, &opts_at(probe, cap));
+                    tries += 1;
+                    if !over(&tried, cap) {
+                        counted = Some((probe, tried, cap));
+                        break;
+                    }
+                    charge(spent(&tried, cap));
+                    if probe == lowest {
+                        break;
+                    }
+                    probe = lowest;
+                }
+                match counted {
+                    // (Refused for something other than work there: that is the answer.)
+                    Some((_, tried @ Err(_), cap)) => {
+                        charge(spent(&tried, cap));
+                        if !given {
+                            meshed = tried;
+                        }
+                    }
+                    Some((probe, tried, cap)) => {
+                        let w0 = spent(&tried, cap).max(1);
+                        let grown = f64::from(probe) * (max_work as f64 / w0 as f64).sqrt();
+                        let est = down((grown as u32).min(res - 1)).max(probe);
+                        if given {
+                            charge(w0);
+                            fits_at = Some(est);
+                            estimated = est > probe;
+                        } else {
+                            let mut used = (probe, tried);
+                            let cap_confirm = max_work.min(search_left().saturating_sub(w0));
+                            if est > probe && cap_confirm > 0 {
+                                let confirm = sdf::mesh(&tree, &opts_at(est, cap_confirm));
+                                tries += 1;
+                                if confirm.is_ok() {
+                                    charge(w0);
+                                    used = (est, confirm);
+                                } else {
+                                    charge(spent(&confirm, cap_confirm));
+                                }
+                            }
+                            res = used.0;
+                            meshed = used.1;
+                        }
+                    }
+                    None => {}
                 }
             }
         }
@@ -852,7 +924,8 @@ impl Ctx<'_> {
             let mut message = if body.is_some() { format!("the body: {}", er.message) } else { er.message };
             if person_resolution.is_some() && er.limit && er.max == Some(max_work as f64) {
                 message += &match fits_at {
-                    Some(r) => format!("; resolution {r} fits (the largest, in steps of {}, under this one)", crate::homo::RESOLUTION_STEP),
+                    Some(r) if estimated => format!("; resolution {r} should fit (on steps of {} down from this one), estimated from the work counted on a coarser grid, which grows about as the square of the resolution", crate::homo::RESOLUTION_STEP),
+                    Some(r) => format!("; resolution {r} fits (on steps of {} down from this one)", crate::homo::RESOLUTION_STEP),
                     None => format!("; no resolution down to {} fits", crate::homo::LEAST_RESOLUTION),
                 };
             }
@@ -916,6 +989,15 @@ impl Ctx<'_> {
             ("work", Json::from(st.work)),
             ("triangles", Json::from(shape.triangle_count())),
         ];
+        // (A person: how many meshings found its grid, the grid first tried where it was
+        // lowered, and the work the build's search for grids has spent: review 3 of the person.)
+        if person_resolution.is_some() {
+            j.push(("meshings", Json::from(tries)));
+            if res != first {
+                j.push(("resolution_from", Json::from(first)));
+            }
+            j.push(("search_work", Json::from(self.tally.search_work.get())));
+        }
         // (Which primitive made its triangles: how many were asked, at what work of the
         // build's own limit for it, and how many were left unanswered, no record's.)
         if let Some((count, work, unanswered)) = asked {
