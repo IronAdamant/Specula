@@ -1081,20 +1081,24 @@ mod tests {
 
     /// Every body at the corpus's limits is outside the held range and its note says so, within
     /// its bound, naming the nearest listed body's measures; the median man and woman are inside
-    /// and say nothing. The shortest heaviest man is told his thighs fuse.
+    /// and say nothing. The worst known miss is the heaviest men's chest girth (research A13);
+    /// the shortest heaviest man's thighs, which fused until the pelvis slice (FABRICA.md, "The
+    /// pelvis and the thighs, derived"), are no longer named.
     #[test]
     fn a_body_outside_the_held_range_is_told_what_is_known_off() {
+        let worst = "the worst known: chest girth -17.4% (too square) on the male shortest 1.492 m heaviest 96.5 kg";
         for l in &LIMIT_BODIES {
             let body = l.body().unwrap();
             let note = limits_note(&body).unwrap_or_else(|| panic!("{}: no note", l.name));
-            assert!(note.len() <= MAX_LIMITS_NOTE && note.contains("FABRICA.md") && note.contains("the worst known: thigh girth +52.9%"), "{}: {note}", l.name);
+            assert!(note.len() <= MAX_LIMITS_NOTE && note.contains("FABRICA.md") && note.contains(worst), "{}: {note}", l.name);
             if OUT_AT_THE_LIMITS.iter().any(|o| o.body == l.name) {
                 assert!(note.contains(&format!("({})", l.name)), "{}: {note}", l.name);
             }
         }
         let short_heavy = LIMIT_BODIES.iter().find(|l| l.at == (At::Corner { tall: false, heavy: true }) && l.sex == Sex::Male).unwrap();
         let note = limits_note(&short_heavy.body().unwrap()).unwrap();
-        assert!(note.contains("thigh girth +52.9% (the thighs fuse into one piece under the crotch)"), "{note}");
+        assert!(!note.contains("thigh") && !note.contains("fuse"), "{note}");
+        assert!(note.contains(&format!("({}): chest girth -17.4% (too square)", short_heavy.name)), "{note}");
         for sex in Sex::BOTH {
             assert_eq!(limits_note(&Body::typical(sex)), None);
         }

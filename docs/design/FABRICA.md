@@ -195,7 +195,7 @@ fingertip from 1.5% short to 1% long (a station is at most twice its bone's leng
 | head girth | head_circumference | 56.1 | 56.1 | +0.0% | -2.0% to +2.0% |
 | arm, shoulder joint to fingertip | upper_arm + forearm + hand | 70.2 | 70.5 | +0.5% | -1.5% to +1.0% |
 
-The 5th-percentile woman (1.52 m) and the 95th-percentile man (1.87 m) hold every tolerance too (since the working line's merge of 2026-12-05 the ankle and where the legs part are held looser, each by what the forty then read: `homo.rs` says by how much; the waist's and chest's breadths and depths are back at 2% since DISTANCE_FIELDS.md 7.13; worst: the ankle +6.6%, the shoulders +3.5%), and so do forty bodies drawn over the survey's statures, both sexes, builds from −1.8 to +2.2 standard errors with one trait at a time (a body the corpus refuses is drawn half a spread heavier), eight with a trait three spreads out; the test prints each measure's span over them, from its least to its greatest. The corners of the range are the next paragraph's.
+The 5th-percentile woman (1.52 m) and the 95th-percentile man (1.87 m) hold every tolerance too (since the working line's merge of 2026-12-05 the ankle and where the legs part are held looser, each by what the forty then read: `homo.rs` says by how much; the waist's and chest's breadths and depths are back at 2% since DISTANCE_FIELDS.md 7.13; worst: the ankle +6.6%, the shoulders +3.3%), and so do forty bodies drawn over the survey's statures, both sexes, builds from −1.8 to +2.2 standard errors with one trait at a time (a body the corpus refuses is drawn half a spread heavier), eight with a trait three spreads out; the test prints each measure's span over them, from its least to its greatest. The corners of the range are the next paragraph's.
 
 **At the corpus's limits** (review 2 of the person, 2026-12-06; `bodies_at_the_corpus_limits_measure_their_bodies`).
 Twelve more bodies are built and measured as the forty are: each sex at its shortest and tallest
@@ -229,10 +229,11 @@ heaviest person measured), two median men with three traits at their limits at o
   (966 bodies), is given a section the field refuses. The tallest lightest man and woman with
   `shoulders` +3 and `biceps` −3 (`r` −0.17 and −0.43 cm) build and read wide at the shoulders
   (+8.4%, +10.2%), the upper arm (+5.1%, +8.2%) and the neck (+2.2%, +2.9%): named below.
-- *The thighs of the shortest heaviest man (traced, not mended).* His thighs are one piece 2.2 cm
-  under the crotch (the thigh girth read +52.9%: the cut square to the thigh meets the middle line
-  1.2 cm under the station, which is 1 cm under the crotch). The cause, by removing bones: the two
-  thighs alone part 3 mm under the crotch; with the trunk's bone they part 2.2 cm under it, and
+- *The thighs of the shortest heaviest man (traced; mended by the pelvis slice below).* Until the
+  pelvis slice his thighs were one piece 2.2 cm under the crotch (the thigh girth read +52.9%: the
+  cut square to the thigh met the middle line 1.2 cm under the station, which is 1 cm under the
+  crotch). The cause, by removing bones: the two thighs alone part 3 mm under the crotch; with
+  the trunk's bone they part 2.2 cm under it, and
   moving the trunk's end 3 cm up changes nothing. His seat is 4.5 cm over his crotch, and there
   each thigh's top, centred on its joint, crosses the middle line (his hip joints are 8.7 cm out,
   half his hips 18.2 cm), so the thighs come apart over 5.5 cm with the join holding them. Rules
@@ -247,21 +248,22 @@ heaviest person measured), two median men with three traits at their limits at o
   Not adopted: the mend wants the thighs' tops and the trunk's end reshaped together.
 - *Named, not mended:* the test lists every measure still off its tolerance at the limits, what it
   reads and why (`OUT_AT_THE_LIMITS`); a listed measure that grows worse, or comes back within its
-  tolerance, fails the test. Eighteen measures on nine bodies: the shoulder's floor's six above;
-  the two shoulders and the arm above,
-  the man's thigh, crotch (−3.3%), buttock depth (+1.7%), waist depth (+2.5%), the chest girth of
-  the two heaviest men (−17.4%, research A13), the shortest heaviest woman's ankle (+10.0%, the
-  forty's ankle on the shortest shin), and the two median men with traits at their limits (waist
-  depth +2.2%; hip breadth −1.1%). No tolerance was widened.
+  tolerance, fails the test. Twelve measures on seven bodies: the shoulder's floor's six above;
+  the two shoulders and the arm above, the chest girth of the two heaviest men (−17.4%, research
+  A13) and the shortest heaviest woman's ankle (+10.0%, the forty's ankle on the shortest shin).
+  Until the pelvis slice there were eighteen on nine: also the shortest heaviest man's thigh,
+  crotch (−3.3%), buttock depth (+1.7%) and waist depth (+2.5%), and the two median men with
+  traits at their limits (waist depth +2.2%; hip breadth −1.1%). No tolerance was widened.
 - *A caller is told (review 3 of the person).* The list is `homo::OUT_AT_THE_LIMITS`, with the
   bodies `homo::LIMIT_BODIES`, and the test reads them. The measures are held over the range the
   forty cover (`homo::held`): statures at least 5 mm inside the survey's least and greatest,
   builds from −1.8 to +2.2, at most one trait set (to its limit of ±3), at the shape's own pose
   and join. A body outside it still builds, and its answer carries a note (`Model::notes`, at
-  most 640 bytes, `homo::limits_note`): that it is outside, the worst known miss (the thigh girth
-  +52.9%: the thighs fuse into one piece under the crotch), the measures known to be off on the
-  listed body nearest it, and this section. Every body here is outside; the four named bodies
-  and the forty are inside and say nothing.
+  most 640 bytes, `homo::limits_note`): that it is outside, the worst known miss (the chest girth
+  −17.4% of the shortest heaviest man, too square, research A13; until the pelvis slice it was the
+  thigh girth +52.9%, his thighs fused into one piece under the crotch), the measures known to be
+  off on the listed body nearest it, and this section. Every body here is outside; the four named
+  bodies and the forty are inside and say nothing.
 
 **The pelvis and the thighs, derived** (2026-12-06, slice c1; its numbers from a scratch probe of
 the fields, not kept, and the person's tests). Words: `y_c` the crotch height, `y_b` the buttock
@@ -326,10 +328,12 @@ thigh girth +0.21% (from +52.9%), crotch −1.04% (−3.27%), buttock depth −0
 depth +0.98% (+2.52%); the median man with `thighs` +3 and `hips` −3 waist depth +0.23% (+2.15%);
 with `legs` −3 hip breadth −0.87% (−1.06%): six rows leave `OUT_AT_THE_LIMITS`, none is added,
 no tolerance moved. The forty hold every measure (crotch −0.83% to −0.11%, hip girth −0.37% to
-+0.77%, buttock depth +0.03% to +0.65%, thigh girth +0.04% to +0.28%). **Not yet re-taken** when
-this was written: the median man's and woman's tables above and their pins (their rows moved by
-at most 0.4 points, every one within its tolerance), the lowered bodies' pins, the note's worst
-known miss, and the direct test of two thigh outlines.
++0.77%, buttock depth +0.03% to +0.65%, thigh girth +0.04% to +0.28%). The median man's and
+woman's tables above and their pins were re-taken after it (their rows moved by at most half a
+point, every one within its tolerance; the same bytes in debug and release), and the note's worst
+known miss is now the heaviest men's chest girth. **Not re-taken:** the lowered bodies' pins: the
+tallest heaviest woman now builds at the full grid of 128 in one meshing (1.23e9 work units, under
+a build's 1.5e9), so she no longer needs the lowered grid that test holds her to.
 
 ## Decided: generators within generators (2026-12-04)
 
