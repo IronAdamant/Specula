@@ -2975,6 +2975,7 @@ mod mount_tests {
         fn timeline_event(&mut self, _: &mut crate::game::Ctx, e: &crate::game::TimelineEvent) {
             let what = match &e.what {
                 crate::game::TimelineWhat::Started => "started".to_owned(),
+                crate::game::TimelineWhat::Ended { how, error: Some(why) } => format!("ended {how}: {why}"),
                 crate::game::TimelineWhat::Ended { how, .. } => format!("ended {how}"),
                 _ => return,
             };
@@ -3041,6 +3042,24 @@ mod mount_tests {
         let Some((told, _)) = timelines_told("r7-order2", true, vec![play(INTRO), play(OTHER)]) else { return };
         let started: Vec<&String> = told.iter().filter(|t| t.ends_with(" started")).collect();
         assert_eq!(started, ["r6intro started", "r6other started"], "two Plays start in the order asked: {told:?}");
+    }
+
+    /// **With no mount running, a game's requests past the kept bound are refused for what is
+    /// true then** (review 7, finding 6: the refusal said they waited for the project's mount).
+    #[test]
+    fn a_game_past_the_kept_bound_with_no_mount_is_refused_for_what_is_true() {
+        let Some((mut e, root)) = engine("r7-many") else { return };
+        let told = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let asks = (0..70).map(|_| play("assets/timelines/r7none.json")).collect();
+        e.game = Some(Box::new(AsksIntro { asks, told: std::sync::Arc::clone(&told) }));
+        e.game_name = "asks".into();
+        assert!(!e.project.mounting.slot.is_busy(), "no mount runs");
+        e.serve_game_timelines();
+        let told = told.lock().unwrap().clone();
+        let _ = std::fs::remove_dir_all(&root);
+        let past: Vec<&String> = told.iter().filter(|t| t.contains("more than 64 timeline requests")).collect();
+        assert_eq!(past.len(), 6, "the six past the bound are refused at once: {told:?}");
+        assert!(past.iter().all(|t| t.contains("waiting to be served") && !t.contains("mount")), "{past:?}");
     }
 
     /// **A held call whose time ran out is answered `mount_landing`, retryable, unapplied**

@@ -923,9 +923,11 @@ impl Engine {
                 refused.push(r);
             }
         }
+        // Review 7, finding 6: the refusal says what is true when it is made, a mount running or not.
+        let why = if self.project.mounting.slot.is_busy() { "were waiting for the project's mount to land" } else { "were waiting to be served (the game asked for more than are served at a time)" };
         for r in refused {
             if let TimelineRequest::Play { path, .. } = r {
-                self.timeline.push(TimelineEvent { path, t: 0.0, what: TimelineWhat::Ended { how: "refused", error: Some(format!("more than {MAX_KEPT} timeline requests were waiting for the project's mount to land")) } });
+                self.timeline.push(TimelineEvent { path, t: 0.0, what: TimelineWhat::Ended { how: "refused", error: Some(format!("more than {MAX_KEPT} timeline requests {why}")) } });
             }
         }
         if self.project.mounting.slot.is_busy() {
