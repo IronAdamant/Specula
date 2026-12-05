@@ -85,6 +85,11 @@ pub const LOCAL_FROM: f64 = 1.25;
 pub const MAX_KNOTS: usize = 48;
 /// How far a swell may sit off its bone's line, metres.
 pub const OFFSET: f32 = 5.0;
+/// How fast a section's middle may move off its bone (7.12): metres sideways per metre along,
+/// between two neighbouring stations (20 is a lean of 87 degrees). The move is a term of `L`
+/// itself, and a middle that swings metres over millimetres makes a field of about 1e-9 m near
+/// its bone, below what `f32` holds: such a bone is refused, not built.
+pub const OFFSET_SLOPE: f32 = 20.0;
 /// The body's smoothing width, metres (0: a plain union).
 pub const SMOOTH: (f32, f32) = (0.0, 0.5);
 /// The level up to which the culled field is the whole field, metres (7.6's `T`).
@@ -706,6 +711,15 @@ fn shaft(bone: &Bone, index: usize, ends: [f64; 2]) -> Result<Shaft, CaroError> 
     let stations: Vec<f32> = bone.sections.iter().map(|s| (f64::from(s[0]) * length) as f32).collect();
     if stations.windows(2).any(|w| w[1] <= w[0]) {
         return Err(err("section_order", None, None));
+    }
+    // 7.12: a middle that moves faster than `OFFSET_SLOPE` between two stations is refused.
+    for j in 1..n {
+        let (o0, o1) = (form(j - 1).offset, form(j).offset);
+        let (du, dv) = (f64::from(o1[0]) - f64::from(o0[0]), f64::from(o1[1]) - f64::from(o0[1]));
+        let slope = (du * du + dv * dv).sqrt() / (f64::from(stations[j]) - f64::from(stations[j - 1]));
+        if slope > f64::from(OFFSET_SLOPE) {
+            return Err(at(j, "section_offset_slope", Some(slope), Some((0.0, OFFSET_SLOPE))));
+        }
     }
     let ts: Vec<f64> = stations.iter().map(|&t| f64::from(t)).collect();
     let a: Vec<f64> = bone.sections.iter().map(|s| f64::from(s[1])).collect();

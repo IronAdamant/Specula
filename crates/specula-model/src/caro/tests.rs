@@ -1908,6 +1908,21 @@ fn hostile_bodies_are_refused_with_a_reason() {
     assert_eq!(with(&|b| b.sections[1][0] = 3.0), Some("section_along"));
     assert_eq!(with(&|b| b.sections = vec![[0.0, 0.1, 0.1]; 9]), Some("bone_sections"));
     assert_eq!(with(&|b| b.tail = b.head), Some("point_bone_sections"));
+    // 7.12: a middle that moves faster than OFFSET_SLOPE along the bone; at the limit it builds.
+    // (On a bone 0.1 m long: a middle moved by `o` over it moves at `10 o` a metre.)
+    let off = |o: f32| move |b: &mut Bone| {
+        b.tail = [0.0, 0.1, 0.0];
+        b.forms = vec![Form { back: 0.1, offset: [0.0, 0.0], square: 2.0 }, Form { back: 0.05, offset: [0.0, o], square: 2.0 }];
+    };
+    assert_eq!(with(&off(0.101 * OFFSET_SLOPE)), Some("section_offset_slope"));
+    assert_eq!(with(&off(0.099 * OFFSET_SLOPE)), None);
+    let mut swing = good.clone();
+    off(0.0)(&mut swing);
+    swing.forms[0].offset = [5.0, 0.0];
+    swing.forms[1].offset = [-5.0, 0.0];
+    let e = Flesh::new(&[swing], &[], 0.02, 0.04).unwrap_err();
+    assert_eq!((e.code, e.section, e.limits), ("section_offset_slope", Some(1), Some((0.0, f64::from(OFFSET_SLOPE)))));
+    assert!(e.measured.is_some_and(|m| (m - 100.0).abs() < 1e-3), "{e:?}");
     assert_eq!(code(std::slice::from_ref(&good), &[], -0.1, 0.04), Some("smooth"));
     assert_eq!(code(std::slice::from_ref(&good), &[], 0.02, 0.0), Some("keep"));
     assert_eq!(code(&[], &[], 0.02, 0.04), Some("no_flesh"));

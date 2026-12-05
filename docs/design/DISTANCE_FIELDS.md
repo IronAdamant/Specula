@@ -1250,7 +1250,16 @@ held gauge, the tilted caps with `σ = m A′ / A`, `c`, `F = max(ψ / L, c)`). 
 `R` at least, on each piece, the greatest `|o| + A √(1 + max(q⁺, q⁻)²)` (`|o| + A max(1, q⁺, q⁻)`
 where `p = 2` all along), and at each end `κ` times the end's reach plus the end's `|o|`. **Then
 7.3 (1), (2) and (3) hold as stated**, for every allowed form: front and back of any sizes, any
-offset within `OFFSET` (5 m), any squareness at each station.
+offset within `OFFSET` (5 m), any squareness at each station. (A middle that moves faster than
+`OFFSET_SLOPE`, 20 m a metre, between two neighbouring stations is refused,
+`section_offset_slope`: the move is a term of `L` itself, and an offset swinging metres over
+millimetres gave `L` in the thousands and a field of about 1e-9 m near the bone, below what `f32`
+holds. The proof needs no such limit; the field it would give means nothing. **A known limit:**
+the other terms of `L` have no ceiling, as a plain bone's had none before 7.12. A size or a
+squareness that steps between two stations a thousandth of a short bone apart still gives `L`
+in the millions (6.7e6 among the hard bones of `a_formed_bones_sign_at_its_stations_is_its_recipes`).
+There the field near the bone is about 1e-10 m, and its sign at a station may read wrong by
+that much, which the test counts apart from real mismatches and does not fail on.)
 
 *Proof.* (7.2 about the middle.) For `V ≥ 0`, `w` is the norm `N_p` of a linear map of `y − o`
 whose least stretch is `min(A, B⁺)`, so it changes by at most `|y − y′| / min(A, B⁺)` there, and

@@ -224,7 +224,7 @@ pub fn schema(of: Option<&str>) -> Result<Json, String> {
                     "section",
                     Json::from(format!(
                         "a bone's section is a row of 3, 4, 6 or 7 numbers: [along (0 its head, 1 its tail; {} to {}), half breadth toward its side, half depth in front ({} to {} m)], \
-                         then the half depth behind (as the front unless given), then where its middle sits off the bone toward the side and across (metres, -{o} to {o}), then its own squareness ({} to {}); \
+                         then the half depth behind (as the front unless given), then where its middle sits off the bone toward the side and across (metres, -{o} to {o}; moving at most {s} m a metre along the bone from the station before), then its own squareness ({} to {}); \
                          the front and \"across\" are toward head-to-tail × side (a bone up +Y with its side +X has its front toward -Z)",
                         crate::caro::ALONG.0,
                         crate::caro::ALONG.1,
@@ -233,6 +233,7 @@ pub fn schema(of: Option<&str>) -> Result<Json, String> {
                         crate::caro::SQUARE.0,
                         crate::caro::SQUARE.1,
                         o = crate::caro::OFFSET,
+                        s = crate::caro::OFFSET_SLOPE,
                     )),
                 );
             }

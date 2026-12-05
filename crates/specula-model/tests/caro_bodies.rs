@@ -158,6 +158,10 @@ fn hostile_body_recipes_are_refused_with_a_reason() {
         let er = make(&bones(&bone(&format!(r#""sections": [[0, 0.05, 0.05], {row}]"#)))).expect_err(row);
         assert_eq!((er.code, er.path.as_str(), er.measured, er.limit), (ErrorCode::OutOfRange, "parts[0].shape.bones[1].sections[1]", Some(measured), Some(limit)), "{row}: {}", er.message);
     }
+    // A middle moving 5 m over 0.1 m of the bone (50 a metre, past caro::OFFSET_SLOPE's 20).
+    let er = make(&bones(&bone(r#""sections": [[0, 0.05, 0.05], [0.2, 0.05, 0.05, 0.05, 5, 0]]"#))).expect_err("a swinging middle");
+    assert_eq!((er.code, er.path.as_str(), er.limit), (ErrorCode::OutOfRange, "parts[0].shape.bones[1].sections[1]", Some(20.0)), "{}", er.message);
+    assert!(er.measured.is_some_and(|m| (m - 50.0).abs() < 1e-3), "{:?}", er.measured);
     for row in ["[0.5, 0.05, 0.05, 0.05, 0]", "[0.5, 0.05, 0.05, 0.05, 0, 0, 2, 1]"] {
         let er = make(&bones(&bone(&format!(r#""sections": [[0, 0.05, 0.05], {row}]"#)))).expect_err(row);
         assert!(er.path.starts_with("parts[0].shape.bones[1].sections"), "{row}: {}", er.path);
