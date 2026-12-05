@@ -1805,7 +1805,7 @@ impl Disk {
                             continue;
                         }
                     }
-                    t.files.push((path.clone(), kind, Arc::clone(text), stamp.clone()));
+                    t.files.push((path.clone(), kind, Arc::clone(text), *stamp));
                 }
                 Err(e) => {
                     // (Its room is given back; what was read of it stays counted as read.)

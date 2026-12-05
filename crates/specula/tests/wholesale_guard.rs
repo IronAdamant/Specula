@@ -181,6 +181,12 @@ const FIELDS: &[(&str, Class)] = &[
     ("timeline", Reset("self.timeline_world_replaced()")),
     ("project_deferred", NoIds("project calls, by path")),
     ("project_waiters", NoIds("project calls, by path")),
+    // Calls to the store held while a mount lands: tool calls not yet run, as their callers
+    // sent them; each resolves what it names when it runs, as any queued call does.
+    ("store_held", NoIds("tool calls not yet run")),
+    ("store_releasing", NoIds("a flag")),
+    ("project_landing", Keyed("a landing records world_generation; a pass after a load reads the disk again and lands nothing of the old read")),
+    ("landing_slice", NoIds("a count")),
     ("steps", Keyed("a job that holds an entity id records world_generation and stops (changed_during_job)")),
 ];
 
