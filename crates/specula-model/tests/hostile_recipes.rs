@@ -37,6 +37,19 @@ fn code(r: Result<Model, RecipeError>) -> ErrorCode {
     }
 }
 
+/// A recipe's `about` is one line of what it is (the project's catalogue shows it): a string,
+/// at most `MAX_ABOUT_CHARS`, built into nothing.
+#[test]
+fn about_is_one_line_and_changes_no_mesh() {
+    let shape = r#"{"op":"box","size":[1,1,1]}"#;
+    let plain = run(&one(shape, ""), None).unwrap();
+    let with = run(&one(shape, "").replacen('{', r#"{"about": "A box, one metre.","#, 1), None).unwrap();
+    assert_eq!(plain.lods[0].positions, with.lods[0].positions);
+    assert_eq!(code(run(&one(shape, "").replacen('{', r#"{"about": 3,"#, 1), None)), ErrorCode::WrongType);
+    let long = format!(r#"{{"about": "{}","#, "a".repeat(specula_model::MAX_ABOUT_CHARS + 1));
+    assert_eq!(code(run(&one(shape, "").replacen('{', &long, 1), None)), ErrorCode::OutOfRange);
+}
+
 #[test]
 fn chain() {
     // A 40 KB flat operator chain: stack overflow in eval/Drop before the fix.

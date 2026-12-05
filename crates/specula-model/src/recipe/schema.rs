@@ -65,6 +65,7 @@ pub const SCHEMA_SCULPT_EXAMPLE: &str = r#"{
 const TOP_ABOUT: &[(&str, &str)] = &[
     ("recipe", "the format's version, 1 (may be left out)"),
     ("name", "the model's name (required)"),
+    ("about", "one line of what it is, for whoever reuses it (project_catalog shows it, cut to 120 characters; at most 400; built into nothing)"),
     ("description", "a line of what it is"),
     ("category", "its kind in the project's style (budgets and checks go by it)"),
     ("seed", "whole number for its random parts (default 0)"),

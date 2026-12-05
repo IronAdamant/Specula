@@ -450,12 +450,18 @@ pub const MEMORY_SOURCE: &str = "the project's own notes (notes/*.md), written b
 /// brief (what the game is) and the how-to (how it is built and checked), each with its id,
 /// who wrote it last and its text (at most [`memoria::BRIEF_TEXT`] and [`memoria::HOW_TEXT`]
 /// characters), and the ids, kinds and titles of the rest as far as [`memoria::MAX_BRIEF`]
-/// characters go. `None`: nothing is remembered (or no project is open).
-pub fn brief(tools: &Tools, session: &SessionInfo) -> Option<Json> {
-    let memory = Memory::load(tools, session).ok()?;
+/// characters go. `Ok(None)`: nothing is remembered (or no project is open). `Err`: the notes
+/// could not be read because a mount of the project's folders had not landed in the call's
+/// time (`mount_landing`): the hello says so, never silently without them (review 6, finding 8).
+pub fn brief(tools: &Tools, session: &SessionInfo) -> Result<Option<Json>, ToolOutput> {
+    let memory = match Memory::load(tools, session) {
+        Ok(m) => m,
+        Err(e) if e.content.iter().any(|c| matches!(c, specula_protocol::Content::Text(t) if t.contains("mount_landing"))) => return Err(e),
+        Err(_) => return Ok(None),
+    };
     let parts = memory.notes.brief_parts();
     if parts.brief.is_none() && parts.how.is_none() && parts.rest.is_empty() {
-        return None;
+        return Ok(None);
     }
     let mut used = 0;
     let mut whole = |note: &Note, most: usize| {
@@ -505,7 +511,7 @@ pub fn brief(tools: &Tools, session: &SessionInfo) -> Option<Json> {
         out.push(("more", Json::from(more)));
     }
     out.push(("read", Json::from("memory_get ID reads a note whole; memory_list lists them; memory_why PATH says what was decided about a file")));
-    Some(Json::obj(out))
+    Ok(Some(Json::obj(out)))
 }
 
 /// The tools' schemas (their documentation for agents).

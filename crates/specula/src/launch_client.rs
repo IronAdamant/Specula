@@ -51,6 +51,9 @@ pub struct Client {
     session: Option<String>,
     next_id: u64,
     wait: Duration,
+    /// The `instructions` the engine's handshake gave (where everything is, first:
+    /// docs/design/ORIENTATION.md).
+    pub instructions: Option<String>,
 }
 
 /// One HTTP exchange's answer.
@@ -115,7 +118,7 @@ impl Client {
     /// A client for the engine on `port` of this machine. `wait`: how long one call may take.
     /// Nothing is sent until the first request ([`Client::connect`]).
     pub fn new(port: u16, all_tools: bool, wait: Duration) -> Client {
-        Client { port, all_tools, session: None, next_id: 1, wait }
+        Client { port, all_tools, session: None, next_id: 1, wait, instructions: None }
     }
 
     fn exchange(&mut self, method: &str, body: Option<&str>) -> Result<Http, ClientError> {
@@ -193,6 +196,7 @@ impl Client {
             ("clientInfo", Json::obj([("name", Json::from(client_name)), ("version", Json::from(env!("CARGO_PKG_VERSION")))])),
         ]);
         let result = self.request("initialize", params)?;
+        self.instructions = result.get("instructions").and_then(Json::as_str).map(str::to_owned);
         self.post(&Json::obj([("jsonrpc", Json::from("2.0")), ("method", Json::from("notifications/initialized"))]))?;
         Ok(result.get("serverInfo").cloned().unwrap_or(Json::Null))
     }

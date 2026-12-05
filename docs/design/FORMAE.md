@@ -119,6 +119,11 @@ In the three senses the word has in games, all built:
     most 16,384 points (a larger count is answered without the measures as built, with what to
     ask instead), draws at most 4,096 faces, and its answer has a ceiling of 64 KB.
 
+- **What a project has made already** is catalogued the same way (`project_catalog`: a first
+  answer under 3 KB, rows by kind, folder or word, the snippet that reuses each, the nearest
+  names of the project and of this library for a wrong one), and the library's counts and its
+  call are in the orientation every agent is given unasked: [ORIENTATION.md](ORIENTATION.md).
+
 ## Limits
 
 - Lengths from 0.1 mm to 10 km; counts and ratios within each form's own range.

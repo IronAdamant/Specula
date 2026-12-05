@@ -303,8 +303,8 @@ about: game.json, modules/{{module}}/
 What is here is the smallest game with every part, made by `specula new`: tap five times before
 the time runs out. It has a title screen, a pause menu, settings (volume, language, difficulty),
 won and lost screens, one module with the rules, and its own checks (`specula check .`).
-Shapes by name (a gear, a heart, an arch, a star, a gem...) are a library that recipes and
-`shape2d` items take: `specula call formae_list '{}'` names them all.
+{{library}}
+{{catalog}}
 A model (a prop, a pickup, scenery) is a recipe under `assets/models/`: `notes/models.md` is
 how one is written, built and looked at, in three calls.
 3D things, physics (a collider, a body that falls), a light and a sound are each a word on a
@@ -647,7 +647,9 @@ builds it and answers its triangles, its bounds, `closed` (true: watertight) and
 Nothing needs exporting, and no script of your own, to learn those. A recipe that is wrong is
 refused with the field and what is accepted there. `specula call model_build_all '{}'` builds
 every recipe in `assets/models/` and answers a line each (triangles, size, closed, or why it
-was refused).
+was refused). Recipes may sit in subfolders too, down to eight folders (`assets/models/props/`):
+each is the project's like any other, `model_build_all` builds one folder at a time (its
+`folder`, as `models/props`), and a recipe's includes are the recipes of its own folder.
 
     specula call studio_sheet '{"recipe": "models/NAME.json"}'
 
@@ -718,7 +720,8 @@ const GITIGNORE: &str = "# Build output and what the engine keeps beside a proje
 /// its text: everything but the marker and the SDK. `module`: its module's name.
 pub fn files(name: &str, module: &str) -> Vec<(String, String)> {
     // (The role's word is the authority table's own: no source but that one spells it.)
-    let fill = |text: &str| text.replace("{{lead}}", crate::authority::ROLE_LEAD).replace("{{module}}", module).replace("{{title}}", &quoted(name)).replace("{{title_toml}}", &quoted(name)).replace("{{title_note}}", &name.replace(['\n', '\r'], " "));
+    // (The notes' pointing lines are the orientation's own: docs/design/ORIENTATION.md.)
+    let fill = |text: &str| text.replace("{{library}}", &crate::orient::library_line()).replace("{{catalog}}", &crate::orient::catalog_line()).replace("{{lead}}", crate::authority::ROLE_LEAD).replace("{{module}}", module).replace("{{title}}", &quoted(name)).replace("{{title_toml}}", &quoted(name)).replace("{{title_note}}", &name.replace(['\n', '\r'], " "));
     let mut out: Vec<(String, String)> = Vec::new();
     out.push(("game.json".to_owned(), fill(GAME)));
     // The shell's own screens and words, with this game's HUD and its three lines.

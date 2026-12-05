@@ -25,6 +25,8 @@ use crate::style::{MaterialPreset, Style};
 
 /// The recipe format version this crate reads.
 pub const FORMAT_VERSION: u32 = 1;
+/// The longest `about` line a recipe may have, in characters.
+pub const MAX_ABOUT_CHARS: usize = 400;
 // Safety limits. Recipes are agent-written input: every size that drives allocation or time is
 // bounded, and counts are *predicted* before a shape or op is generated, so a hostile recipe
 // gets a structured `Limit` error instead of exhausting memory.
@@ -134,7 +136,7 @@ const JITTER: &[Field] = &[o("offset", Vec3), o("rotate", Vec3), o("scale", Num)
 
 /// A recipe's own fields (the parser refuses any other; [`schema`] says what each is).
 const TOP_FIELDS: &[&str] =
-    &["recipe", "name", "description", "category", "seed", "params", "let", "budget", "lods", "collider", "smooth_angle", "rig", "parts", "finish", "textures", "wind", "edits"];
+    &["recipe", "name", "about", "description", "category", "seed", "params", "let", "budget", "lods", "collider", "smooth_angle", "rig", "parts", "finish", "textures", "wind", "edits"];
 /// A part's fields (likewise).
 const PART_FIELDS: &[&str] =
     &["name", "material", "color", "when", "shape", "include", "generate", "params", "ops", "smooth_angle", "lod_detail", "bones", "blend", "texture", "uv_scale", "note"];
@@ -897,6 +899,16 @@ impl Recipe {
             }
         }
         let get = |k: &str| obj.iter().find(|(n, _)| n == k).map(|(_, v)| v);
+        // One line of what the model is, for whoever reuses it (the project's catalogue shows
+        // it, cut to 120 characters, as the project's words: docs/design/ORIENTATION.md). Built
+        // into nothing.
+        if let Some(v) = get("about") {
+            let line = v.as_str().ok_or_else(|| type_err("about", "a string: one line of what this model is"))?;
+            let n = line.chars().count();
+            if n > MAX_ABOUT_CHARS {
+                return Err(e("about", ErrorCode::OutOfRange, format!("'about' is one line of at most {MAX_ABOUT_CHARS} characters (this one has {n})")).with_numbers(n as f64, MAX_ABOUT_CHARS as f64));
+            }
+        }
         if let Some(v) = get("recipe") {
             if v.as_f64() != Some(FORMAT_VERSION as f64) {
                 return Err(e("recipe", ErrorCode::OutOfRange, format!("unsupported format version (this build reads {FORMAT_VERSION})")));

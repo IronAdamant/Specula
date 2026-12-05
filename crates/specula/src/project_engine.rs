@@ -9,8 +9,9 @@ use crate::world::{Change, WorldError};
 use crate::Engine;
 use specula_core::Json;
 use specula_protocol::ToolOutput;
-use std::collections::BTreeMap;
+use std::collections::VecDeque;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -51,6 +52,260 @@ enum CommitStep {
 /// Whether a project call reads or writes the disk (so waits for a sync in progress).
 fn waits_for_sync(call: &ProjectCall) -> bool {
     matches!(call, ProjectCall::Snapshot { .. } | ProjectCall::Commit { .. } | ProjectCall::ModuleTexts { .. } | ProjectCall::CommitFixes { .. } | ProjectCall::Mount { .. } | ProjectCall::CommitFiles { .. })
+}
+
+/// Whether a project call reads the store or its mounts (so waits for a mount in progress: at a
+/// start, the store is not the project's until its mount has landed). A second mount is refused
+/// instead (`job_busy`), and a cancel is answered at once.
+fn waits_for_mount(call: &ProjectCall) -> bool {
+    matches!(call, ProjectCall::List { .. } | ProjectCall::Snapshot { .. } | ProjectCall::Commit { .. } | ProjectCall::FixGate { .. } | ProjectCall::ModuleTexts { .. } | ProjectCall::CommitFixes { .. } | ProjectCall::OfKind { .. } | ProjectCall::Catalog { .. } | ProjectCall::CommitFiles { .. })
+}
+
+/// Whether a call reads or writes the project's store, with or without a [`ProjectCall`], so is
+/// held while a mount reads the disk and handled once it lands ([`Engine::store_hold`]): the
+/// project calls that wait for a mount, the taste tools (they write galleries, picks, boards and
+/// what they apply straight into the store), the model calls (they read recipes from the disk,
+/// not the store, and are held all the same: an agent's `model_build` after its held
+/// `project_write` must build what that write wrote, never the disk as it was before it; kept on
+/// purpose, review 5's fix round), the timeline tools (they read timelines from
+/// the store), `task_post` with a rail (it reads its timeline's length), `world_undo` (an undo
+/// of a file entry writes the store, and a remount's landing would write the disk's text over
+/// it: review 6, finding 1) and `review_decide` (a rejection with `revert` is an undo).
+pub(crate) fn waits_for_store(command: &crate::tools::Command) -> bool {
+    store_use(command) == StoreUse::Held
+}
+
+/// What a command does to the project's store while a mount reads the disk and lands: the
+/// table in docs/design/WORKERS.md, "What a mount holds". Every command is named in
+/// [`store_use`] with no catch-all arm, so a new one does not compile until it is decided
+/// (`tests/mount_hold_guard.rs` holds the match and counts the call sites of the store's accessors).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum StoreUse {
+    /// Reads or writes the store: held until the mount has landed ([`Engine::store_hold`]).
+    Held,
+    /// Replaces the live world. The store is not the world's: it is handed to the next world
+    /// (`World::take_files`, `adopt_files`), and a mount whose read or landing spans the
+    /// replacement reads the disk again (`world_generation`, [`Engine::project_landing_pump`]).
+    ReadAgain,
+    /// Reads and writes no project file. A tool of this kind that needs the store (the module
+    /// host's `logic_build`, the l10n and memory tools, `model_export`'s commit) sends a project
+    /// call of its own, which is held as one.
+    None,
+}
+
+/// How `command` meets the store (see [`StoreUse`]).
+pub(crate) fn store_use(command: &crate::tools::Command) -> StoreUse {
+    use crate::tools::Command as C;
+    use StoreUse::{Held, None, ReadAgain};
+    match command {
+        C::Project(call) => {
+            if waits_for_mount(call) {
+                Held
+            } else {
+                None
+            }
+        }
+        C::Taste(_) | C::ModelBuild(_) | C::ModelExport(..) | C::ModelReload | C::Timeline(_) | C::Undo(_) => Held,
+        C::Swarm(crate::swarm_tools::SwarmCall::TaskPost(spec, _)) if spec.parts.iter().any(|p| matches!(p.kind, crate::ask::PartKind::Rail { .. })) => Held,
+        C::Review(crate::review_tools::ReviewCall::Decide { .. }) => Held,
+        C::Load { .. } | C::SaveGame(crate::save_tools::SaveCall::Read { .. }) => ReadAgain,
+        C::Swarm(_)
+        | C::Review(_)
+        | C::SaveGame(_)
+        | C::Spawn(_)
+        | C::Set(..)
+        | C::Delete(..)
+        | C::Query(_)
+        | C::Batch(_)
+        | C::Save { .. }
+        | C::Hello { .. }
+        | C::Frame(_)
+        | C::Env(_)
+        | C::View(_)
+        | C::Info
+        | C::GameState
+        | C::GameAct { .. }
+        | C::Perf { .. }
+        | C::PerfZones(_)
+        | C::PerfMemory { .. }
+        | C::PerfCapture(_)
+        | C::PerfLight(_)
+        | C::Time(_)
+        | C::Game { .. }
+        | C::History(_)
+        | C::Changes(_)
+        | C::Hash { .. }
+        | C::ClaimTake(_)
+        | C::ClaimRenew { .. }
+        | C::ClaimRelease { .. }
+        | C::ClaimShare { .. }
+        | C::ClaimList { .. }
+        | C::SpriteBake(_)
+        | C::Sight(_)
+        | C::TileGet { .. }
+        | C::TextEdit(_)
+        | C::TextGet { .. }
+        | C::Logic(_)
+        | C::ScopeLookup { .. }
+        | C::Physics(_)
+        | C::Nav(_)
+        | C::Place(_)
+        | C::Stream(_)
+        | C::Terrain(_)
+        | C::Ui(_)
+        | C::Playtest(_)
+        | C::Lex(_)
+        | C::LexLive(_)
+        | C::Anim(_)
+        | C::StudioRender(_)
+        | C::StudioDone(_)
+        | C::Vfx(_)
+        | C::Gi(_)
+        | C::Editor(_)
+        | C::DiskGate
+        | C::ReviewRoots
+        | C::EvidenceRefused(_)
+        | C::Security(_) => None,
+    }
+}
+
+/// The answer to a call held for a mount whose time ran out before it landed (review 6,
+/// finding 4): `mount_landing`, retryable, with the mount's job while it still runs, as a write
+/// refused for the same reason is answered (rule 5: an agent decides from the code, not a text).
+pub(crate) fn mount_held_too_long(job: Option<u64>) -> ToolOutput {
+    let mut j = Json::obj([
+        ("error", Json::from("mount_landing")),
+        ("message", Json::from("the project's folders were still being mounted when this call's time ran out: it was not applied; try again once the mount has landed")),
+        ("retry", Json::Bool(true)),
+    ]);
+    if let Some(id) = job {
+        j.set("job", Json::from(id));
+    }
+    ToolOutput::error(j.to_string())
+}
+
+/// Files of a mount's read looked at in one pass of its landing ([`Engine::project_landing_pump`]).
+/// Measured on 2026-12-05 (release, this laptop): a start of 19,990 recipes looked at 20,005
+/// files in 42.5 ms, about 2.1 us a file, most of it the refusals of what the store has no room
+/// for; 4,096 a pass is about 9 ms, inside the disk class's 30 ms with the import and commit of
+/// the last pass (a store of at most 4,096 files: 15 ms measured with 3,855).
+pub(crate) const LANDING_SLICE: usize = 4096;
+
+/// A mount being taken in, a slice at a time, from its read's return to its landing.
+pub(crate) struct Landing {
+    id: u64,
+    generation: u64,
+    ask: MountAsk,
+    mounts: Vec<Mount>,
+    workspace: bool,
+    /// The store's files revision the take is against.
+    rev: u64,
+    taking: project::Taking,
+    /// How many times the store changed between two slices and the take began again.
+    again: u8,
+}
+
+/// What a mount is for, kept from its start to its landing (and to a second read, when the
+/// world was replaced meanwhile).
+#[derive(Clone)]
+struct MountAsk {
+    /// The folders, as asked (a start's roots are made canonical on the worker).
+    mounts: Vec<Mount>,
+    /// `project_mount`'s module: the checks its folder needs, made on the worker.
+    module: Option<ModuleAsk>,
+    /// The start's: when it began, and the world's revision then if it was clean (it stays so).
+    start: Option<(Instant, Option<u64>)>,
+    /// An agent's mount: its owner and session (whose end cancels it), and its tool call.
+    agent: Option<(crate::jobs::JobOwner, String, u64)>,
+}
+
+/// A module's folder checks, made where its disk is read (the worker).
+#[derive(Clone)]
+struct ModuleAsk {
+    dir: PathBuf,
+    /// The other mounts (not the project's root), which it may not lie inside or hold.
+    others: Vec<Mount>,
+    /// The module mounts were at their limit when it was asked (and its name was not one).
+    full: bool,
+    /// Its name is mounted already, from this other folder.
+    taken: Option<PathBuf>,
+}
+
+/// What a mount's worker gives back: plain data, nothing of the engine's.
+enum Worked {
+    /// A module's folder that is not a module, or overlaps another mount: the answer.
+    Refused(ToolOutput),
+    /// The mounts (roots as mounted), what was read, and whether the module belongs to the
+    /// engine's own Cargo workspace.
+    Read { mounts: Vec<Mount>, read: project::MountRead, workspace: bool },
+}
+
+/// The engine's own name for the start's mount, in a `job_busy` refusal.
+const START_MOUNT_OWNER: &str = "engine";
+
+/// A module's folder checked as `project_mount` asks (on the worker: each check reads the
+/// disk): not the engine's own folder, no build script, a module's manifest, no overlap with
+/// another mount. `Ok`: whether it belongs to the engine's own Cargo workspace.
+fn module_check(ask: &ModuleAsk, name: &str) -> Result<bool, ToolOutput> {
+    let dir = &ask.dir;
+    // Only real modules: a cdylib depending on specula-sdk alone, never the engine's own crates.
+    let refuse = |code: &str, message: String| ToolOutput::error(Json::obj([("error", Json::from(code)), ("message", Json::from(message))]).to_string());
+    let cwd = std::env::current_dir().map(|d| specula_logic::fix::canonical(&d)).unwrap_or_default();
+    if specula_logic::fix::canonical(dir) == cwd {
+        return Err(refuse("not_a_module", "the engine's working directory is the project itself, not a module crate".into()));
+    }
+    if dir.join("build.rs").exists() {
+        return Err(refuse("build_script", format!("{} has a build.rs: modules may not run code at build time", dir.display())));
+    }
+    let manifest = std::fs::read_to_string(dir.join("Cargo.toml")).unwrap_or_default();
+    let problems = crate::project_kinds::check_module_manifest_at(dir, "Cargo.toml", &manifest);
+    if !problems.is_empty() {
+        return Err(ToolOutput::error(
+            Json::obj([
+                ("error", Json::from("not_a_module")),
+                ("message", Json::from(format!("{} isn't a module crate (a cdylib depending only on specula-sdk); nothing was mounted", dir.display()))),
+                ("problems", Json::arr(problems.iter().take(20).map(crate::project_kinds::Problem::to_json))),
+            ])
+            .to_string(),
+        ));
+    }
+    // One disk file, one project path: a mount may not lie inside another, or hold one.
+    let canon = specula_logic::fix::canonical(dir);
+    if let Some(m) = ask.others.iter().find(|m| m.name != name && {
+        let r = specula_logic::fix::canonical(&m.root);
+        canon.starts_with(&r) || r.starts_with(&canon)
+    }) {
+        return Err(refuse("mount_overlap", format!("{} overlaps the mount {} ({}): one file would have two project paths (and two sets of claims)", dir.display(), m.name, m.root.display())));
+    }
+    // Then what the engine's own state says, in the order a mount always refused them: the
+    // limit, then a name another folder has (a copy of a mounted module inside another mount is
+    // an overlap first: scripts/project_check.py).
+    if ask.full {
+        return Err(refuse("mount_limit", format!("at most {} module crates are mounted at once", project::MAX_MODULE_MOUNTS)));
+    }
+    if let Some(other) = &ask.taken {
+        return Err(refuse("mount_taken", format!("{name} is already mounted from {}", other.display())));
+    }
+    // A module inside the engine's own Cargo workspace: its edits reach every workspace build.
+    Ok(specula_logic::build::workspace_root(dir) == cwd)
+}
+
+/// A mount's whole disk work, on its worker: the module's checks, the roots made canonical (a
+/// start's), the folders listed and the files read within the store's limits. It is given the
+/// folders and the limits, and sees neither the world nor the store.
+fn mount_work(ask: &MountAsk, limits: project::Limits, content: Option<&crate::blobs::ContentStore>, stop: &dyn Fn() -> bool) -> Worked {
+    let mut workspace = false;
+    if let Some(m) = &ask.module {
+        match module_check(m, &ask.mounts[0].name) {
+            Ok(w) => workspace = w,
+            Err(out) => return Worked::Refused(out),
+        }
+    }
+    let mounts: Vec<Mount> = if ask.start.is_some() { ask.mounts.iter().map(|m| Mount { root: specula_logic::fix::canonical(&m.root), ..m.clone() }).collect() } else { ask.mounts.clone() };
+    let read = project::read_mounts(&mounts, limits, content, stop);
+    // (Said with counts only, on the worker's thread: what the disk work listed and read.)
+    specula_core::trace_event!(&crate::trace_sink::ENGINE, Info, "project.mount_read", mounts = mounts.len() as u64, found = read.found.len() as u64, read = read.reads.len() as u64, text_bytes_read = read.bytes_read[0], binary_bytes_read = read.bytes_read[1], cancelled = read.cancelled);
+    Worked::Read { mounts, read, workspace }
 }
 
 /// The text `path` had at `version`, and the changes after it (newest first), from the journal
@@ -206,19 +461,92 @@ pub(crate) fn files_commit(wd: &mut dyn crate::write_policy::WorldWrite, files: 
 }
 
 impl Engine {
-    /// Answers a project call on the main thread.
-    pub(crate) fn project_call(&mut self, call: ProjectCall, w: Writer, by: &str) -> ToolOutput {
-        if self.project_syncing && waits_for_sync(&call) {
-            if matches!(call, ProjectCall::Mount { .. }) {
-                // A mount answers in the call itself (rare, and it scans a folder anyway).
-                self.project_wait_sync();
-            } else {
-                self.project_deferred.push_back(Deferred { call, name: w.name.to_owned(), key: w.session.map(str::to_owned), by: by.to_owned(), tool_call: self.dispatch_call });
-                return ToolOutput::text("{}");
+    /// Holds `request` while a mount reads the disk, when it reads or writes the store
+    /// ([`waits_for_store`]); also while calls held before it wait to be handled again, so they
+    /// keep their order. `Some`: handle it now.
+    pub(crate) fn store_hold(&mut self, request: crate::tools::Request) -> Option<crate::tools::Request> {
+        if !waits_for_store(&request.command) {
+            return Some(request);
+        }
+        if self.store_releasing {
+            // (Handled again: held once more, at the front, only if a mount began meanwhile.)
+            if self.project.mounting.slot.is_busy() {
+                self.store_held.push_front(request);
+                return None;
+            }
+            return Some(request);
+        }
+        if self.project.mounting.slot.is_busy() || !self.store_held.is_empty() {
+            self.store_held.push_back(request);
+            return None;
+        }
+        Some(request)
+    }
+
+    /// The next held call to handle, once no mount is reading.
+    pub(crate) fn store_release(&mut self) -> Option<crate::tools::Request> {
+        if self.project.mounting.slot.is_busy() {
+            return None;
+        }
+        self.store_held.pop_front()
+    }
+
+    /// Handles the calls held for a mount, in order, once it has landed (each inside its own
+    /// call's trace, timed against its class's budget as any request is).
+    pub(crate) fn pump_store_held(&mut self, server: &specula_protocol::Server) {
+        self.pump_store_held_with(|e, request| e.handle(request, server));
+    }
+
+    /// [`Engine::pump_store_held`], each call handed back to `run` (the engine's dispatch; a
+    /// test's own, to begin a mount as a call is handed back).
+    fn pump_store_held_with(&mut self, mut run: impl FnMut(&mut Engine, crate::tools::Request)) {
+        // A held call whose time ran out while the mount read is answered now, unapplied (its
+        // caller is about to give up), not when the mount lands.
+        let now = Instant::now();
+        if self.store_held.iter().any(|r| now > r.deadline) {
+            let (late, keep): (VecDeque<_>, VecDeque<_>) = std::mem::take(&mut self.store_held).into_iter().partition(|r| now > r.deadline);
+            self.store_held = keep;
+            let job = self.project.mounting.slot.get().map(|j| j.id);
+            for r in late {
+                let _ = r.reply.send(mount_held_too_long(job));
             }
         }
+        while let Some(request) = self.store_release() {
+            let ctx = request.trace;
+            let class = crate::call_class(&request.command);
+            let _c = ctx.enter();
+            let started = Instant::now();
+            self.store_releasing = true;
+            run(self, request);
+            self.store_releasing = false;
+            self.engine_work_done(ctx.call, Some(class), "request", started.elapsed());
+        }
+    }
+
+    /// Refuses a write to the store made on the engine thread while a mount reads the disk
+    /// (`mount_landing`, retryable): every agent's call is held instead ([`Engine::store_hold`]);
+    /// this is for a caller that is not an agent's call, which never sees a store that is not
+    /// yet the project's, nor a false "not mirrored".
+    fn store_mounting(&self, path: &str) -> Result<(), WorldError> {
+        match self.project.mounting.slot.get() {
+            Some(job) => Err(WorldError::new("mount_landing", format!("the project's folders are being mounted (job {}); {path} was not changed: try again once it has landed", job.id)).with("path", path).with("job", job.id).with("retry", true)),
+            None => Ok(()),
+        }
+    }
+
+    /// Answers a project call on the main thread.
+    pub(crate) fn project_call(&mut self, call: ProjectCall, w: Writer, by: &str) -> ToolOutput {
+        // (Held in order while a sync writes, or while a mount's worker reads the disk: run when
+        // it ends, each answered through its own reply.)
+        if (self.project_syncing && waits_for_sync(&call)) || (self.project.mounting.slot.is_busy() && waits_for_mount(&call)) {
+            self.project_deferred.push_back(Deferred { call, name: w.name.to_owned(), key: w.session.map(str::to_owned), by: by.to_owned(), tool_call: self.dispatch_call });
+            return ToolOutput::text("{}");
+        }
         match call {
-            ProjectCall::List { prefix, kind, after, limit } => ToolOutput::text(self.project_list(prefix.as_deref(), kind, after.as_deref(), limit).to_string()),
+            ProjectCall::List { prefix, kind, after, limit, reply } => {
+                let _ = reply.send(ToolOutput::text(self.project_list(prefix.as_deref(), kind, after.as_deref(), limit).to_string()));
+                ToolOutput::text("{}")
+            }
             ProjectCall::Snapshot { path, version, context, reply } => {
                 let mut snap = self.project_snapshot(&path, version, context);
                 snap.claimed = self.swarm.claims.check_path(&project::journal_path(&path), w, Instant::now(), "writing it").err();
@@ -249,14 +577,19 @@ impl Engine {
                 }
                 ToolOutput::text("{}")
             }
-            ProjectCall::Mount { dir, name } => {
-                // Its files are imported under /project/<name> as `disk` (claims exempt: a human's
-                // edit can't be refused), so the agent asking is checked there first: a (re)mount
-                // can't overwrite files another agent claimed.
-                if let Err(e) = self.swarm.claims.check_subtree(&project::journal_path(&name), w, Instant::now(), "project_mount") {
-                    return crate::world_error(&e);
+            ProjectCall::Mount { dir, name, cancel, session, reply } => {
+                if cancel {
+                    self.project_mount_cancel(w, &session, &reply);
+                } else if let Err(e) = self.swarm.claims.check_subtree(&project::journal_path(&name), w, Instant::now(), "project_mount") {
+                    // Its files are imported under /project/<name> as `disk` (claims exempt: a
+                    // human's edit can't be refused), so the agent asking is checked there first:
+                    // a (re)mount can't overwrite files another agent claimed.
+                    reply.refuse(&e);
+                } else if let Some(job) = self.project_mount(dir, name, w, session, reply) {
+                    // (The mount's job, for a caller whose wait ends before the mount does.)
+                    return ToolOutput::text(Json::obj([("job", Json::from(job))]).to_string());
                 }
-                self.project_mount(dir, name)
+                ToolOutput::text("{}")
             }
             ProjectCall::FixGate { dir } => self.project_fix_gate(&dir, w),
             ProjectCall::ModuleTexts { dir, reply } => {
@@ -269,6 +602,18 @@ impl Engine {
                 // a filter over at most MAX_FILES entries, sharing the texts.
                 let files: Vec<(String, u64, Arc<str>)> = self.world.files().iter().filter(|(_, f)| f.kind == kind).take(max).map(|(p, f)| (p.clone(), f.version, Arc::clone(&f.text))).collect();
                 let _ = reply.send(files);
+                ToolOutput::text("{}")
+            }
+            ProjectCall::Catalog { reply } => {
+                // The store's mirror brought up to date by the files changed since (this
+                // caller's own writes among them), then lent: a pointer to the shared entries,
+                // the counts, and the model library for the caller's thread to ask about the
+                // rows it shows. No walk of the store, no copy, no library lock and no disk here
+                // (the project catalogue: docs/design/ORIENTATION.md, "Bounds").
+                self.orient_refresh();
+                let now = self.orient.now();
+                let store = crate::catalog::Store { open: now.facts.project, files: self.orient.files(), unlisted: now.facts.unlisted.clone(), cut_short: now.facts.cut_short, capped: now.facts.capped.clone() };
+                let _ = reply.send((store, Arc::clone(&self.library)));
                 ToolOutput::text("{}")
             }
             ProjectCall::Owner { reply } => {
@@ -398,7 +743,7 @@ impl Engine {
             let mut view = self.world.files().clone();
             let mut disk_bytes = 0u64;
             for (p, f) in puts.iter().filter_map(|(p, f)| f.as_ref().map(|f| (p, f))) {
-                project::room_for(&view, p, f.text.len()).map_err(Committed::Refused)?;
+                project::room_for(&view, p, f.kind, f.text.len()).map_err(Committed::Refused)?;
                 let bytes = if f.kind.is_binary() { project::binary_bytes(f) } else { f.text.len() as u64 };
                 if f.kind.is_binary() {
                     project::room_for_binary(&view, p, bytes).map_err(Committed::Refused)?;
@@ -465,7 +810,7 @@ impl Engine {
         }
         let new = match file {
             Some((_, text)) => {
-                if let Err(e) = project::room_for(self.world.files(), path, text.len()) {
+                if let Err(e) = project::room_for(self.world.files(), path, kind, text.len()) {
                     return Err(Committed::Refused(e));
                 }
                 // Binary files: their bytes must be in the content store, within the store's bound.
@@ -517,6 +862,9 @@ impl Engine {
     /// suggestions.json, onboarding.json); any other taste-state path is refused `reserved` (the
     /// M4 final review: an apply target spelled `taſte/...` reached taste state).
     pub(crate) fn project_put_all(&mut self, puts: Vec<(String, PutEdit<'_>)>, w: Writer, by: &str, rule: crate::write_policy::Rule, records: &[&str]) -> Result<Vec<Json>, WorldError> {
+        if let Some((p, _)) = puts.first() {
+            self.store_mounting(p)?;
+        }
         check_batch(&puts.iter().map(|(p, _)| p.as_str()).collect::<Vec<_>>(), rule, records)?;
         let mut files: Vec<(String, Option<ProjectFile>)> = Vec::with_capacity(puts.len());
         let mut answers: Vec<Option<Json>> = Vec::with_capacity(puts.len());
@@ -576,6 +924,7 @@ impl Engine {
     /// files (galleries, picks, boards, onboarding) and what their approvals edit (style.toml, a
     /// theme) go through here (docs/design/GALLERIES.md).
     pub(crate) fn project_put(&mut self, path: &str, edit: impl FnOnce(Option<&str>) -> Result<String, WorldError>, w: Writer, by: &str, rule: crate::write_policy::Rule) -> Result<Json, WorldError> {
+        self.store_mounting(path)?;
         let snap = self.project_snapshot(path, None, true);
         if let Some(e) = snap.error {
             return Err(e);
@@ -603,6 +952,7 @@ impl Engine {
     /// Deletes project file `path` as `w` under the caller's `rule` (claims, journal and undo as
     /// any write; `gallery_delete` deletes taste state so).
     pub(crate) fn project_remove(&mut self, path: &str, w: Writer, by: &str, rule: crate::write_policy::Rule) -> Result<Json, WorldError> {
+        self.store_mounting(path)?;
         let snap = self.project_snapshot(path, None, true);
         if let Some(e) = snap.error {
             return Err(e);
@@ -693,59 +1043,304 @@ impl Engine {
         Json::obj(out)
     }
 
-    fn project_mount(&mut self, dir: PathBuf, name: String) -> ToolOutput {
-        // Only real modules: a cdylib depending on specula-sdk alone, never the engine's own crates.
-        let refuse = |code: &str, message: String| ToolOutput::error(Json::obj([("error", Json::from(code)), ("message", Json::from(message))]).to_string());
-        let cwd = std::env::current_dir().map(|d| specula_logic::fix::canonical(&d)).unwrap_or_default();
-        if specula_logic::fix::canonical(&dir) == cwd {
-            return refuse("not_a_module", "the engine's working directory is the project itself, not a module crate".into());
+    /// `project_mount`: a mount already running is refused here (`job_busy`, naming whose); the
+    /// module's folder is checked (its own checks, an overlap, then the mount limit and a name
+    /// taken by another folder, in that order), listed and read on a worker ([`mount_work`]), and taken into
+    /// the store when it is back ([`Engine::project_mount_landed`]), which answers `reply`.
+    fn project_mount(&mut self, dir: PathBuf, name: String, w: Writer, session: String, reply: crate::jobs::Reply) -> Option<u64> {
+        if self.project.mounting.slot.is_busy() {
+            reply.refuse(&self.project.mounting.slot.busy());
+            return None;
         }
-        if dir.join("build.rs").exists() {
-            return refuse("build_script", format!("{} has a build.rs: modules may not run code at build time", dir.display()));
-        }
-        let manifest = std::fs::read_to_string(dir.join("Cargo.toml")).unwrap_or_default();
-        let problems = crate::project_kinds::check_module_manifest_at(&dir, "Cargo.toml", &manifest);
-        if !problems.is_empty() {
-            return ToolOutput::error(
-                Json::obj([
-                    ("error", Json::from("not_a_module")),
-                    ("message", Json::from(format!("{} isn't a module crate (a cdylib depending only on specula-sdk); nothing was mounted", dir.display()))),
-                    ("problems", Json::arr(problems.iter().take(20).map(crate::project_kinds::Problem::to_json))),
-                ])
-                .to_string(),
-            );
-        }
-        // One disk file, one project path: a mount may not lie inside another, or hold one.
-        let canon = specula_logic::fix::canonical(&dir);
+        // (The limit and a name taken are facts of the engine's own state, taken here; they are
+        // refused on the worker, after the folder's own checks, in the order a mount has always
+        // refused them: `module_check`.)
+        let mounts = self.project.mounts();
+        let full = !mounts.iter().any(|m| m.name == name) && self.project.module_mounts() >= project::MAX_MODULE_MOUNTS;
+        let taken = mounts.iter().find(|m| m.name == name && m.root != dir).map(|m| m.root.clone());
         // (The project-root mount holds every module's folder and mirrors none of its files.)
-        if let Some(m) = self.project.mounts().iter().find(|m| m.name != name && m.kind != MountKind::Root && {
-            let r = specula_logic::fix::canonical(&m.root);
-            canon.starts_with(&r) || r.starts_with(&canon)
-        }) {
-            return refuse("mount_overlap", format!("{} overlaps the mount {} ({}): one file would have two project paths (and two sets of claims)", dir.display(), m.name, m.root.display()));
-        }
-        let mounted = self.project.mounts().iter().any(|m| m.name == name);
-        if !mounted && self.project.module_mounts() >= project::MAX_MODULE_MOUNTS {
-            return ToolOutput::error(Json::obj([("error", Json::from("mount_limit")), ("message", Json::from(format!("at most {} module crates are mounted at once", project::MAX_MODULE_MOUNTS)))]).to_string());
-        }
-        if let Some(other) = self.project.mounts().iter().find(|m| m.name == name && m.root != dir) {
-            return ToolOutput::error(Json::obj([("error", Json::from("mount_taken")), ("message", Json::from(format!("{name} is already mounted from {}", other.root.display())))]).to_string());
-        }
-        let n = self.project_mount_folder(Mount { name: name.clone(), root: dir.clone(), kind: MountKind::Module });
-        let files = self.world.files().range(format!("{name}/")..).take_while(|(p, _)| p.starts_with(&format!("{name}/"))).count();
-        let mut j = Json::obj([("mount", Json::from(name.as_str())), ("files", Json::from(files)), ("imported", Json::from(n))]);
-        // A module inside the engine's own Cargo workspace: its edits reach every workspace build.
-        if specula_logic::build::workspace_root(&dir) == cwd {
-            j.set("warning", Json::from("workspace_member: this module belongs to the engine's own Cargo workspace, so an edit that doesn't compile breaks the whole workspace's cargo build and cargo test, not just this module (manifests and paths are still checked on every commit)"));
-        }
-        ToolOutput::text(j.to_string())
+        let others = mounts.into_iter().filter(|m| m.kind != MountKind::Root).collect();
+        let owner = crate::jobs::JobOwner::of(w);
+        let ask = MountAsk { mounts: vec![Mount { name, root: dir.clone(), kind: MountKind::Module }], module: Some(ModuleAsk { dir, others, full, taken }), start: None, agent: Some((owner.clone(), session, self.dispatch_call)) };
+        self.project_mount_begin(owner, reply, ask)
     }
 
-    /// Mounts `mount` and imports its files (one journal entry by `disk`); returns how many changed.
-    fn project_mount_folder(&mut self, mount: Mount) -> usize {
-        let found = self.project.mount(mount);
+    /// Starts a mount's job (its owner, its one answer) and its read on the project lane.
+    fn project_mount_begin(&mut self, owner: crate::jobs::JobOwner, reply: crate::jobs::Reply, ask: MountAsk) -> Option<u64> {
+        let stop = Arc::new(AtomicBool::new(false));
+        let Ok(job) = self.project.mounting.slot.start(owner, reply, || Ok(()), || project::Mounting { stop: Arc::clone(&stop) }, || ToolOutput::text("{}")) else { return None };
+        let id = job.id;
+        self.project_mount_read(id, stop, ask);
+        Some(id)
+    }
+
+    /// The shutdown's first steps (`run_with`): a mount in progress stops first, so that the
+    /// drain does not wait out a long read and a read that comes back during it lands nothing;
+    /// then the writes and answers the workers owe complete, for `limit` at most.
+    pub(crate) fn shutdown_workers(&mut self, limit: Duration) {
+        self.project_mount_stop();
+        self.workers_drain(limit);
+    }
+
+    /// At shutdown: a mount in progress stops. Its worker is told to stop reading (the engine
+    /// does not wait out a long read, and nothing of it lands), and its caller is answered.
+    pub(crate) fn project_mount_stop(&mut self) {
+        // (A landing in slices lands nothing more.)
+        if self.project_landing.take().is_some() {
+            self.project.mounting.reads -= 1;
+        }
+        if let Some(job) = self.project.mounting.slot.take() {
+            job.state.stop.store(true, Ordering::Relaxed);
+            job.answer(ToolOutput::error(Json::obj([("error", Json::from("shutting_down")), ("message", Json::from("the engine is shutting down; the mount was stopped and nothing was mounted"))]).to_string()));
+        }
+    }
+
+    /// Offloads job `id`'s disk work ([`mount_work`]) on the project lane, after any sync's
+    /// writes and before the next (no sync starts while it reads). Its result is taken in by
+    /// [`Engine::project_mount_landed`]; a refusal of the worker pool answers the job now.
+    fn project_mount_read(&mut self, id: u64, stop: Arc<AtomicBool>, ask: MountAsk) {
+        let (limits, content) = (self.project.limits, self.project.content().cloned());
+        let generation = self.world_generation;
+        let job = match &ask.agent {
+            Some((owner, session, call)) => crate::workers::Offload::agent(crate::workers::JobKind::ProjectMount, owner.clone(), session, *call),
+            None => crate::workers::Offload::engine(crate::workers::JobKind::ProjectMount),
+        }
+        .lane(crate::workers::Lane::Project)
+        .class(crate::schedule::Class::Disk);
+        let kept = ask.clone();
+        self.project.mounting.reads += 1;
+        let work = move |cancel: &crate::workers::Cancel| mount_work(&ask, limits, content.as_deref(), &|| stop.load(Ordering::Relaxed) || cancel.is_set());
+        if let Err(e) = self.offload(job, work, move |e: &mut Engine, r| e.project_mount_landed(id, generation, kept, r)) {
+            self.project.mounting.reads -= 1;
+            if let Some(j) = self.project.mounting.slot.take() {
+                j.reply().refuse(&e);
+            }
+            self.project_mount_after();
+        }
+    }
+
+    /// A mount's worker is back. Job `id` no longer running (its owner cancelled it): dropped,
+    /// nothing written. The world replaced since the read began (`generation`: a load): the
+    /// disk is read again once the loaded world's files are on it, so that what the disk held
+    /// before the load never lands in the world that replaced it. Otherwise its files are
+    /// taken into the store as one `disk` entry, through the store's checks and the write
+    /// policy ([`Engine::project_import_as`]), and the job answered.
+    fn project_mount_landed(&mut self, id: u64, generation: u64, ask: MountAsk, r: Result<Worked, crate::workers::Failed>) {
+        let _z = specula_core::profile::zone("project.mount_landed");
+        self.project.mounting.reads -= 1;
+        if self.project.mounting.slot.get().is_none_or(|j| j.id != id) {
+            self.project_mount_after();
+            return;
+        }
+        let worked = match r {
+            Ok(w) => w,
+            Err(f) => {
+                if let Some(j) = self.project.mounting.slot.take() {
+                    j.answer(f.to_output(crate::workers::JobKind::ProjectMount));
+                }
+                self.project_mount_after();
+                return;
+            }
+        };
+        let (mounts, read, workspace) = match worked {
+            Worked::Refused(out) => {
+                if let Some(j) = self.project.mounting.slot.take() {
+                    j.answer(out);
+                }
+                self.project_mount_after();
+                return;
+            }
+            Worked::Read { read, .. } if read.cancelled => {
+                if let Some(j) = self.project.mounting.slot.take() {
+                    j.answer(crate::workers::Failed::Cancelled.to_output(crate::workers::JobKind::ProjectMount));
+                }
+                self.project_mount_after();
+                return;
+            }
+            Worked::Read { mounts, read, workspace } => (mounts, read, workspace),
+        };
+        if generation != self.world_generation {
+            self.project_mount_again(id, ask);
+            return;
+        }
+        // Taken in a slice at a time ([`LANDING_SLICE`] files looked at a pass): the first now,
+        // the rest in the passes after ([`Engine::project_landing_pump`]). Until it has landed
+        // the mount's job is running: calls to the store stay held, and no sync starts.
+        // (Against the claims as they are now: a claimed file is never planned to be displaced,
+        // so the take's refusals and the import's agree: review 6, finding 6.)
+        self.project_tell_claimed();
+        let taking = self.project.take_begin(read, self.world.files());
+        self.project.mounting.reads += 1;
+        self.project_landing = Some(Landing { id, generation, ask, mounts, workspace, rev: self.world.files_revision(), taking, again: 0 });
+        self.project_landing_pump();
+    }
+
+    /// The world was replaced while mount `id` read the disk: the disk is read again once the
+    /// replacing world's files are written.
+    fn project_mount_again(&mut self, id: u64, ask: MountAsk) {
+        specula_core::trace_event!(&crate::trace_sink::ENGINE, Info, "project.mount_again", why = "the world was replaced while the mount read the disk");
+        let stop = self.project.mounting.slot.get().map(|j| Arc::clone(&j.state.stop)).unwrap_or_default();
+        self.project_sync_then(None, move |e, _, _| {
+            if e.project.mounting.slot.get().is_some_and(|j| j.id == id) {
+                e.project_mount_read(id, stop, ask);
+            }
+        });
+    }
+
+    /// Takes in the next slice of a landing mount's read, once a pass (both loops call it), and
+    /// lands it when every file has been looked at. A slice looks at [`LANDING_SLICE`] files at
+    /// most, so a read of any size holds the engine thread a slice at a time. Between two
+    /// slices: a mount cancelled or stopped lands nothing; a world replaced is read again; a
+    /// store changed is taken again from its first file (twice; after that the take goes on a
+    /// slice a pass against the store as it is, so that a store that changed at every pass could
+    /// not keep a mount from landing). The store does not change while a mount lands: that branch
+    /// is a defence (`a_landing_cannot_see_the_store_change`).
+    pub(crate) fn project_landing_pump(&mut self) {
+        let Some(mut l) = self.project_landing.take() else { return };
+        let _z = specula_core::profile::zone("project.landing");
+        if self.project.mounting.slot.get().is_none_or(|j| j.id != l.id) {
+            self.project.mounting.reads -= 1;
+            self.project_mount_after();
+            return;
+        }
+        if l.generation != self.world_generation {
+            self.project.mounting.reads -= 1;
+            self.project_mount_again(l.id, l.ask);
+            return;
+        }
+        let slice = self.landing_slice;
+        // Claims are not held while a mount lands: one taken between two slices changes which
+        // files the take may displace, so it is taken again as for a store that changed, and the
+        // take's refusals and the import's agree (review 6, finding 6).
+        let claims_moved = self.project_tell_claimed();
+        let store_moved = self.world.files_revision() != l.rev;
+        if store_moved || claims_moved {
+            // Nothing that changes the store runs while a mount lands (every path is held,
+            // refused or reads again: docs/design/WORKERS.md, "What a mount holds"), so a store
+            // that moved is a defence, not a path. Twice the take begins again; after that it
+            // goes on, still a slice a pass, against the store and claims as they are, and the
+            // import's own checks of the store's limits decide what lands (review 6, finding 5:
+            // the rest in one pass held the engine thread about 57 ms on a start of 19,990
+            // recipes).
+            if l.again < 2 {
+                let why = if store_moved { "the store changed between two slices of a mount's landing" } else { "the claims changed between two slices of a mount's landing" };
+                specula_core::trace_event!(&crate::trace_sink::ENGINE, Info, "project.landing_again", why = why, again = u64::from(l.again));
+                self.project.take_again(&mut l.taking, self.world.files());
+                l.again += 1;
+            } else {
+                specula_core::trace_event!(&crate::trace_sink::ENGINE, Warn, "project.landing_on", why = "the store changed between two slices of a mount's landing again: taken on as it is", again = u64::from(l.again));
+            }
+            l.rev = self.world.files_revision();
+        }
+        let (from, found) = l.taking.progress();
+        if from < found {
+            let done = {
+                let _z = specula_core::profile::zone("project.take_mounted");
+                self.project.take_some(&mut l.taking, self.world.files(), slice)
+            };
+            // (The landing itself, the import and the commit of up to the store's 4,096 files,
+            // goes in a pass of its own after a pass that looked at half a slice or more: the
+            // two together are more than a pass may hold. Measured 2026-12-05, release: 26.3 ms
+            // for a last slice of 3,621 files and the landing of 3,855 together.)
+            let looked = l.taking.progress().0 - from;
+            if !done || looked >= self.landing_slice / 2 {
+                self.project_landing = Some(l);
+                return;
+            }
+        }
+        self.project.mounting.reads -= 1;
+        self.project_mount_land(l);
+    }
+
+    /// A mount whose every file has been looked at lands: its files are imported as one `disk`
+    /// entry, and its caller is answered.
+    fn project_mount_land(&mut self, l: Landing) {
+        let Landing { ask, mounts, workspace, taking, .. } = l;
+        // An agent's (re)mount writes its files over what is under its name, as `disk` (claims
+        // exempt): another agent's claim taken there while the folder was read refuses it now,
+        // when the files would be written, as at the call.
+        if let (Some((owner, _, _)), Some(m)) = (&ask.agent, mounts.first()) {
+            if let Err(e) = self.swarm.claims.check_subtree(&project::journal_path(&m.name), Writer::new(&owner.name, Some(&owner.key)), Instant::now(), "project_mount") {
+                if let Some(j) = self.project.mounting.slot.take() {
+                    j.reply().refuse(&e);
+                }
+                self.project_mount_after();
+                return;
+            }
+        }
+        let clean = ask.start.and_then(|(_, rev)| rev).filter(|r| *r == self.world.revision());
+        let names: Vec<String> = mounts.iter().map(|m| m.name.clone()).collect();
+        self.project_tell_claimed();
+        let found = self.project.take_end(mounts, taking);
         let events = found.into_iter().map(|(path, kind, text, stamp)| Event::Changed { path, kind, text, stamp }).collect();
-        self.project_import(events).len()
+        let n = self.project_import_as(events, false).len();
+        if clean.is_some() {
+            // Mounting moves the world's revision, but nothing a world file holds has changed: a
+            // world that was clean before the mount stays clean (no false "unsaved changes").
+            self.saved_revision = self.world.revision();
+            self.saved_seq = self.swarm.journal().last_seq();
+        }
+        let out = if let Some((began, _)) = ask.start {
+            // (Said with counts only: what the mounts read and how long they took, from the
+            // start to the landing, for whoever measures a large project's start.)
+            let left_out: usize = self.project.unlisted_tally().values().sum();
+            specula_core::trace_event!(&crate::trace_sink::ENGINE, Info, "project.mounted", files = self.world.files().len() as u64, left_out = left_out as u64, text_bytes_read = self.project.bytes_read[0], binary_bytes_read = self.project.bytes_read[1], ms = began.elapsed().as_secs_f64() * 1000.0);
+            if n > 0 {
+                eprintln!("specula: {n} project files mirrored (project_list)");
+            }
+            ToolOutput::text(Json::obj([("mounted", Json::from(n))]).to_string())
+        } else {
+            let name = &names[0];
+            let files = self.world.files().range(format!("{name}/")..).take_while(|(p, _)| p.starts_with(&format!("{name}/"))).count();
+            let mut j = Json::obj([("mount", Json::from(name.as_str())), ("files", Json::from(files)), ("imported", Json::from(n))]);
+            if workspace {
+                j.set("warning", Json::from("workspace_member: this module belongs to the engine's own Cargo workspace, so an edit that doesn't compile breaks the whole workspace's cargo build and cargo test, not just this module (manifests and paths are still checked on every commit)"));
+            }
+            ToolOutput::text(j.to_string())
+        };
+        if let Some(j) = self.project.mounting.slot.take() {
+            j.answer(out);
+        }
+        self.project_mount_after();
+    }
+
+    /// `project_mount {cancel: true}`: the caller's mount in progress stops (only its owner may
+    /// cancel it: `not_job_owner` names whose it is; the start's is the engine's). Its caller is
+    /// answered `cancelled` now; its worker stops reading, and what it read is dropped.
+    fn project_mount_cancel(&mut self, w: Writer, session: &str, reply: &crate::jobs::Reply) {
+        let authority = crate::authority::authority(&self.swarm, session);
+        match self.project.mounting.slot.cancel(&crate::jobs::JobOwner::of(w), authority, false) {
+            Err(e) => {
+                reply.refuse(&e);
+            }
+            Ok(None) => {
+                let _ = reply.send(ToolOutput::text(Json::obj([("cancelled", Json::Null), ("note", Json::from("no mount was running"))]).to_string()));
+            }
+            Ok(Some(job)) => {
+                job.state.stop.store(true, Ordering::Relaxed);
+                let id = job.id;
+                job.answer(ToolOutput::error(Json::obj([("error", Json::from("cancelled")), ("message", Json::from("the mount was cancelled by its owner; nothing was mounted"))]).to_string()));
+                let _ = reply.send(ToolOutput::text(Json::obj([("cancelled", Json::from(id))]).to_string()));
+                self.project_mount_after();
+            }
+        }
+    }
+
+    /// After a mount ends (landed, refused or cancelled): the orientation brought up to date,
+    /// the calls held for it run in order, and a sync asked for meanwhile starts.
+    fn project_mount_after(&mut self) {
+        self.orient.set_mounting(false);
+        self.orient_refresh();
+        self.project_run_deferred();
+        if !self.project_waiters.is_empty() {
+            self.project_sync_start();
+        }
+        self.project_after_request();
+        // The hosted game's timeline requests kept while the mount ran are served now, before
+        // its next tick (review 6, finding 2).
+        if !self.project.mounting.slot.is_busy() {
+            self.serve_game_timelines();
+        }
     }
 
     /// `case_clash` when the store has `path` under another spelling (Unicode case folding).
@@ -877,87 +1472,122 @@ impl Engine {
         (out, None)
     }
 
-    /// At start: the assets root becomes the `assets` mount, its files the store's first entry.
-    pub(crate) fn project_mount_assets(&mut self, root: PathBuf) {
-        self.swarm.reserve(DISK_AGENT);
-        let root = specula_logic::fix::canonical(&root);
-        let n = self.project_mount_folder(Mount { name: project::ASSETS.into(), root, kind: MountKind::Assets });
-        if n > 0 {
-            eprintln!("specula: {n} project files mirrored (project_list)");
+    /// The orientation's facts and the catalogue's entries (docs/design/ORIENTATION.md), brought
+    /// up to date when the store's files, its mounts or what is not in the store moved since:
+    /// the store's mirror looks at **the files that changed** (the journal names them; the whole
+    /// store is compared only when it cannot: `catalog::mirror`), keeping its counts as it goes,
+    /// and what is not in the store is summed again only when it moved (a few dozen counts and
+    /// the files refused one by one). Set as one shared snapshot, with the entries' one shared
+    /// copy ([`crate::orient::Shared::set_with`]). No text read and no disk.
+    pub(crate) fn orient_refresh(&mut self) {
+        let _zone = specula_core::profile::zone("orient_refresh");
+        let rev = self.world.files_revision();
+        let update = {
+            let _z = specula_core::profile::zone("orient.mirror");
+            self.catalog_mirror.update(self.world.files(), rev, self.swarm.journal())
+        };
+        if let crate::catalog::mirror::Update::Whole(entries) = update {
+            // (Said: the one case that looks at every entry of the store, after a change the
+            // journal does not hold, such as a world loaded, or the first look.)
+            specula_core::trace_event!(&crate::trace_sink::ENGINE, Info, "orient.mirror_whole", entries = entries as u64);
         }
+        let (mounts, open) = self.project.mount_shape();
+        let key = (rev, mounts, self.project.unlisted_rev, open);
+        if self.orient_seen == Some(key) {
+            return;
+        }
+        self.orient_seen = Some(key);
+        let ticket = self.orient.ticket();
+        if self.orient_unlisted.as_ref().is_none_or(|(r, _)| *r != self.project.unlisted_rev) {
+            self.orient_unlisted = Some((self.project.unlisted_rev, self.project.unlisted_tally()));
+        }
+        let mut facts = self.catalog_mirror.facts(open);
+        facts.unlisted = self.orient_unlisted.as_ref().map(|(_, t)| t.clone()).unwrap_or_default();
+        facts.cut_short = self.project.walk_cut_short();
+        facts.capped = self.project.caps_reached();
+        self.orient.set_with(ticket, facts, self.catalog_mirror.files().clone());
     }
 
-    /// At start, for an engine opened on a project: the project's own folder becomes the root
-    /// mount (docs/design/FIRST_HOUR.md, slices 3 and 6), which mirrors the game file
-    /// (`game.json`) and the notes (`notes/<id>.md`) and nothing else. Neither need exist yet:
-    /// the first write makes it. A project whose assets root is the project itself still has
-    /// one path a file: the assets mount mirrors neither of the two.
-    pub(crate) fn project_mount_root(&mut self, project: &std::path::Path) {
-        let root = specula_logic::fix::canonical(project);
-        self.project_mount_folder(Mount { name: project::ROOT_MOUNT.into(), root, kind: MountKind::Root });
+    /// At start: the assets root becomes the `assets` mount, and for an engine opened on a
+    /// project its own folder the root mount (docs/design/FIRST_HOUR.md, slices 3 and 6), which
+    /// mirrors the game file (`game.json`) and the notes (`notes/<id>.md`) and nothing else
+    /// (neither need exist yet: the first write makes it; a project whose assets root is the
+    /// project itself still has one path a file: the assets mount mirrors neither of the two).
+    /// Both are mounted at once, so a store past its limits keeps the project's own files of
+    /// either folder before any recipe; their files are the store's first entry.
+    pub(crate) fn project_mount_start(&mut self, assets: PathBuf, project: Option<&std::path::Path>) {
+        self.swarm.reserve(DISK_AGENT);
+        // (The roots are made canonical by the worker: that asks the disk.)
+        let mut mounts = vec![Mount { name: project::ASSETS.into(), root: assets, kind: MountKind::Assets }];
+        if let Some(p) = project {
+            mounts.push(Mount { name: project::ROOT_MOUNT.into(), root: p.to_path_buf(), kind: MountKind::Root });
+        }
+        // The start's mount is the engine's (nobody's to cancel); it has no caller to answer.
+        // Until it lands, the project calls that read the store wait for it (`waits_for_mount`):
+        // nothing is served from a store that is not yet the project's, and the window and
+        // every other tool go on meanwhile.
+        let clean = (!self.dirty()).then(|| self.world.revision());
+        let (reply, _nobody) = crate::jobs::channel();
+        let ask = MountAsk { mounts, module: None, start: Some((Instant::now(), clean)), agent: None };
+        let _ = self.project_mount_begin(crate::jobs::JobOwner::engine(START_MOUNT_OWNER), reply, ask);
+        // (Said to agent_hello, which does not wait for it: review 6, finding 8.)
+        self.orient.set_mounting(self.project.mounting.slot.is_busy());
+    }
+
+    /// Waits for the mount in progress to land (tests: they read the store a start mounted).
+    #[cfg(test)]
+    pub(crate) fn project_mount_landed_now(&mut self) {
+        let until = Instant::now() + Duration::from_secs(60);
+        while self.project.mounting.slot.is_busy() && Instant::now() < until {
+            self.project_landing_pump();
+            self.workers_wait_one(Duration::from_millis(50));
+        }
+        assert!(!self.project.mounting.slot.is_busy(), "the mount landed within a minute");
     }
 
     /// Imports what the disk holds (edits made outside the engine, mounts, races found while
     /// writing) as one journal entry by `disk`. Returns the paths whose text changed.
     fn project_import(&mut self, events: Vec<Event>) -> Vec<String> {
-        // The last word per path.
-        let mut by_path: BTreeMap<String, Event> = BTreeMap::new();
-        for ev in events {
-            by_path.insert(ev.path().to_owned(), ev);
-        }
-        let mut puts: Vec<(String, Option<ProjectFile>, bool)> = Vec::new();
-        let mut stamps = Vec::new();
-        for (path, ev) in by_path {
-            if !self.project.still_current(&ev) {
-                continue;
-            }
-            let cur = self.world.files().get(&path);
-            match ev {
-                Event::Changed { kind, text, stamp, .. } => {
-                    if cur.is_some_and(|f| f.hash == stamp.hash) {
-                        // Readable again, and what the store holds: nothing is held any more.
-                        self.project.held.remove(&path);
-                        self.project.pending.remove(&path);
-                        self.project.stamp(&path, stamp);
-                        continue;
-                    }
-                    let room = if kind.is_binary() {
-                        project::room_for_binary(self.world.files(), &path, crate::blobs::parse_pointer(&text).map_or(0, |(_, b)| b))
-                    } else {
-                        project::room_for(self.world.files(), &path, text.len())
-                    };
-                    if let Err(e) = room {
-                        self.project.note_conflict(&path, format!("changed on disk but not mirrored: {}", e.message));
-                        continue;
-                    }
-                    if self.project.pending.contains_key(&path) {
-                        let v = cur.map_or(0, |f| f.version);
-                        self.project.note_conflict(&path, format!("edited on disk while the engine's version {v} wasn't written yet: the disk's text was kept, and version {v} is in the journal (project_read with version, or world_undo)"));
-                    }
-                    self.project.held.remove(&path);
-                    let version = self.world.file_version_floor(&path) + 1;
-                    puts.push((path.clone(), Some(ProjectFile::new(kind, text, version, Arc::from(DISK_AGENT))), cur.is_none()));
-                    stamps.push((path, Some(stamp)));
-                }
-                Event::Removed { .. } => {
-                    self.project.held.remove(&path);
-                    if cur.is_some() {
-                        puts.push((path.clone(), None, false));
-                    }
-                    stamps.push((path, None));
-                }
-                Event::Unreadable { len, mtime, why, .. } => {
-                    let fresh = self.project.held.get(&path).is_none_or(|h| (h.0, h.1) != (len, mtime));
-                    if fresh {
-                        self.project.note_conflict(&path, format!("changed on disk into something that can't be mirrored ({why}): held, never overwritten; fix it on disk or replace it with replace_unreadable: true"));
-                    }
-                    self.project.held.insert(path, (len, mtime, why));
-                }
-            }
-        }
+        self.project_import_as(events, true)
+    }
+
+    /// Tells the disk which project paths agents' live claims cover, so that a file one of them
+    /// claimed is never displaced from the store to make room ([`project::Disk::claimed`]). The
+    /// claims are bounded; this looks at each once. Whether what it tells changed.
+    fn project_tell_claimed(&mut self) -> bool {
+        let now = Instant::now();
+        let root = project::journal_path("");
+        let claimed: Vec<String> = self
+            .swarm
+            .claims
+            .live(now)
+            .filter_map(|c| match &c.scope {
+                crate::claims::Scope::Path(p) if p == "/" || *p == root[..root.len() - 1] => Some(String::new()),
+                crate::claims::Scope::Path(p) => p.strip_prefix(root.as_str()).map(|r| r.trim_end_matches('/').to_owned()),
+                crate::claims::Scope::Region { .. } => None,
+            })
+            .collect();
+        let changed = self.project.claimed != claimed;
+        self.project.claimed = claimed;
+        changed
+    }
+
+    /// [`Engine::project_import`]; `ask_disk: false` for a mount's files, imported as its
+    /// worker's reads returned them ([`project::Disk::import_with`]: nothing asked of the disk
+    /// here).
+    fn project_import_as(&mut self, events: Vec<Event>, ask_disk: bool) -> Vec<String> {
+        self.project_tell_claimed();
+        // (What fits the store's room, the project's own files first; the rest refused and
+        // counted: project::Disk::import.)
+        let world = &self.world;
+        let project::Imported { puts, stamps } = {
+            let _z = specula_core::profile::zone("project.import");
+            self.project.import_with(world.files(), |p| world.file_version_floor(p), events, ask_disk)
+        };
         let tick = self.clock.tick();
         let changed: Vec<String> = puts.iter().map(|(p, _, _)| p.clone()).collect();
         if !puts.is_empty() {
+            let _z = specula_core::profile::zone("project.commit");
             let result = self.world.disk(&mut self.swarm, tick, |wd| {
                 for (p, f, import) in puts {
                     wd.put_file(&p, f, import);
@@ -969,6 +1599,7 @@ impl Engine {
                 return Vec::new();
             }
         }
+        let _z = specula_core::profile::zone("project.stamps");
         for (p, s) in stamps {
             self.project.pending.remove(&p);
             match s {
@@ -992,7 +1623,8 @@ impl Engine {
     /// before, class C), applied when it returns. One at a time: a sync asked for meanwhile
     /// starts when it ends.
     fn project_sync_start(&mut self) {
-        if self.project_syncing {
+        // (Not while a mount reads the disk: the sync starts when its read is back.)
+        if self.project_syncing || self.project.mounting.reads > 0 {
             return;
         }
         self.project_retry = Instant::now();
@@ -1035,18 +1667,11 @@ impl Engine {
         self.project_sync_then(None, move |e, _, _| then(e));
     }
 
-    /// Waits for the sync in progress (a mount, which answers in its own call).
-    fn project_wait_sync(&mut self) {
-        let until = Instant::now() + Duration::from_secs(20);
-        while self.project_syncing && Instant::now() < until {
-            self.workers_wait_one(Duration::from_millis(20));
-        }
-    }
-
-    /// Runs the calls held while a sync wrote, in order, until one starts another sync.
+    /// Runs the calls held while a sync wrote or a mount read, in order, until one starts
+    /// another sync or mount.
     fn project_run_deferred(&mut self) {
         let _z = specula_core::profile::zone("project.deferred");
-        while !self.project_syncing {
+        while !self.project_syncing && !self.project.mounting.slot.is_busy() {
             let Some(d) = self.project_deferred.pop_front() else { return };
             // Their answers go through their own reply channels; their commits count toward
             // their own calls.
@@ -1149,8 +1774,10 @@ impl Engine {
     /// Once per loop: edits the watcher found on disk come in, failed writes are retried, and a
     /// store changed by anything (undo, a load) reaches the disk.
     pub(crate) fn project_pump(&mut self) {
-        // While a sync writes, edits found on disk wait (they are compared with what it wrote).
-        if self.project_syncing {
+        self.orient_refresh();
+        // While a sync writes, edits found on disk wait (they are compared with what it wrote);
+        // so they do while a mount reads, and are compared with what it read.
+        if self.project_syncing || self.project.mounting.reads > 0 {
             return;
         }
         let events = self.project.drain();
@@ -1164,7 +1791,7 @@ impl Engine {
     /// After a command: if the store changed (undo, a world load), the disk follows. Failed
     /// writes wait [`RETRY_EVERY`] between tries.
     pub(crate) fn project_after_request(&mut self) {
-        if self.project_syncing || self.world.files_revision() == self.project.synced_revision {
+        if self.project_syncing || self.project.mounting.reads > 0 || self.world.files_revision() == self.project.synced_revision {
             return;
         }
         if !self.project.pending.is_empty() && self.project_retry.elapsed() < RETRY_EVERY {
@@ -1278,8 +1905,8 @@ mod notes_tests {
         std::fs::create_dir_all(root.join("target").join("notes")).unwrap();
         std::fs::write(root.join("target").join("notes").join("brief.md"), brief).unwrap();
         let Some(mut e) = crate::workers::charge_tests::engine_at(&root.join("assets")) else { return };
-        e.project_mount_assets(root.join("assets"));
-        e.project_mount_root(&root);
+        e.project_mount_start(root.join("assets"), Some(&root));
+        e.project_mount_landed_now();
         let own: Vec<(&str, FileKind)> = e.world.files().iter().map(|(p, f)| (p.as_str(), f.kind)).collect();
         assert_eq!(
             own,
@@ -1609,5 +2236,949 @@ mod tests {
         assert!(sw.claims.check_path("/project/modules/ambulo", ann, now, "fix").is_ok(), "nothing covers the folder itself");
         assert_eq!(sw.claims.check_subtree("/project/modules/ambulo", ann, now, "fix").unwrap_err().code, "claimed");
         assert!(sw.claims.check_subtree("/project/modules/other", ann, now, "fix").is_ok());
+    }
+}
+
+/// A mount's disk work runs on a worker and its result lands on the engine thread
+/// (docs/design/WORKERS.md, "What moved"): each test holds the project lane with jobs of its own,
+/// so it knows when the mount's work runs, and changes the folder between the steps to show
+/// which step read it. Every answer is waited for through the tool's own reply, while the
+/// engine thread takes what its workers finished (never a sleep). They skip without Vulkan.
+#[cfg(test)]
+mod mount_tests {
+    use crate::journal::Writer;
+    use crate::project_tools::ProjectCall;
+    use crate::workers::{JobKind, Lane, Offload};
+    use crate::Engine;
+    use specula_core::Json;
+    use specula_protocol::ToolOutput;
+    use std::path::{Path, PathBuf};
+    use std::sync::mpsc::{channel, Receiver, Sender};
+    use std::time::Duration;
+
+    const NAME: &str = "modules/probe";
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("specula-mount-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn put(root: &Path, rel: &str, text: &str) {
+        let f = root.join(rel);
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        std::fs::write(f, text).unwrap();
+    }
+
+    /// A module crate's folder (a cdylib depending on specula-sdk alone) with one source.
+    fn module(root: &Path) -> PathBuf {
+        let dir = root.join("probe");
+        let sdk = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../specula-sdk").display().to_string().replace('\\', "/");
+        put(&dir, "Cargo.toml", &format!("[package]\nname = \"probe\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[lib]\ncrate-type = [\"cdylib\"]\n\n[dependencies]\nspecula-sdk = {{ path = \"{sdk}\" }}\n"));
+        put(&dir, "src/lib.rs", "// A\n");
+        dir
+    }
+
+    fn engine(name: &str) -> Option<(Engine, PathBuf)> {
+        let root = scratch(name);
+        std::fs::create_dir_all(root.join("assets")).unwrap();
+        let e = crate::workers::charge_tests::engine_at(&root.join("assets"))?;
+        Some((e, root))
+    }
+
+    /// Holds the project lane until the returned sender is sent to (or dropped); the receiver
+    /// says when the hold began (everything offloaded on the lane before it has run).
+    fn hold(e: &mut Engine) -> (Sender<()>, Receiver<()>) {
+        let (go, wait) = channel::<()>();
+        let (began, began_rx) = channel::<()>();
+        e.offload(Offload::engine(JobKind::ProjectSync).lane(Lane::Project), move |_| {
+            let _ = began.send(());
+            let _ = wait.recv();
+        }, |_, _| {})
+        .expect("an engine job is never refused");
+        (go, began_rx)
+    }
+
+    fn began(rx: &Receiver<()>) {
+        rx.recv_timeout(Duration::from_secs(60)).expect("the lane's job began");
+    }
+
+    /// `project_mount` as agent `who` (its session and identity key are its name).
+    fn mount(e: &mut Engine, dir: &Path, who: &str, cancel: bool) -> Receiver<ToolOutput> {
+        let (reply, answer) = crate::jobs::channel();
+        let out = e.project_call(ProjectCall::Mount { dir: dir.to_path_buf(), name: NAME.into(), cancel, session: who.into(), reply }, Writer::new(who, Some(who)), who);
+        assert!(!out.is_error, "{out:?}");
+        answer
+    }
+
+    /// `project_mount` as `who`, and its answer.
+    fn asked(e: &mut Engine, dir: &Path, who: &str, cancel: bool) -> ToolOutput {
+        let rx = mount(e, dir, who, cancel);
+        answer(e, &rx)
+    }
+
+    /// The reply, once the engine thread has taken in what its workers finished.
+    fn answer<T>(e: &mut Engine, rx: &Receiver<T>) -> T {
+        for _ in 0..2400 {
+            if let Ok(o) = rx.try_recv() {
+                return o;
+            }
+            e.workers_wait_one(Duration::from_millis(50));
+        }
+        panic!("no answer within two minutes");
+    }
+
+    fn json(out: &ToolOutput) -> Json {
+        let text = out.content.iter().find_map(|c| match c {
+            specula_protocol::Content::Text(t) => Some(t.clone()),
+            _ => None,
+        });
+        Json::parse(&text.unwrap_or_default()).unwrap_or(Json::Null)
+    }
+
+    fn text_of(e: &Engine, path: &str) -> Option<String> {
+        e.world.files().get(path).map(|f| f.text.to_string())
+    }
+
+    /// **The engine thread does no disk work in a mount.** The folder holds its later files only
+    /// after the call's engine-thread part has returned, and is removed after the worker's read
+    /// and before the engine takes it in: the answer and the store hold what the folder held in
+    /// between, so the folder was read by the worker alone, and the landing read nothing.
+    #[test]
+    fn a_mounts_disk_work_is_its_workers_and_the_landing_reads_nothing() {
+        let Some((mut e, root)) = engine("worker") else { return };
+        let dir = module(&root);
+        let (go, held) = hold(&mut e);
+        began(&held);
+        let rx = mount(&mut e, &dir, "ann", false);
+        assert!(rx.try_recv().is_err(), "answered once its files are in the store");
+        put(&dir, "src/lib.rs", "// B\n");
+        put(&dir, "src/late.rs", "// late\n");
+        // (A second hold, behind the mount's work on the serial lane: when it begins, the read
+        // is over.)
+        let (go2, read) = hold(&mut e);
+        drop(go);
+        began(&read);
+        std::fs::remove_dir_all(&dir).unwrap();
+        drop(go2);
+        let out = answer(&mut e, &rx);
+        assert!(!out.is_error, "{out:?}");
+        let j = json(&out);
+        assert_eq!((j.get("files").and_then(Json::as_u64), j.get("imported").and_then(Json::as_u64)), (Some(3), Some(3)), "{j}");
+        assert_eq!(text_of(&e, "modules/probe/src/lib.rs").as_deref(), Some("// B\n"));
+        assert_eq!(text_of(&e, "modules/probe/src/late.rs").as_deref(), Some("// late\n"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// **One mount at a time:** a second mount while one runs is refused `job_busy` naming the
+    /// owner (its owner's own second one too); the first is answered as usual.
+    #[test]
+    fn a_second_mount_while_one_runs_is_busy_naming_its_owner() {
+        let Some((mut e, root)) = engine("busy") else { return };
+        let dir = module(&root);
+        let (go, held) = hold(&mut e);
+        began(&held);
+        let first = mount(&mut e, &dir, "ann", false);
+        for who in ["bob", "ann"] {
+            let out = asked(&mut e, &dir, who, false);
+            let j = json(&out);
+            assert!(out.is_error, "{who}: {j}");
+            assert_eq!((j.get("error").and_then(Json::as_str), j.get("owner").and_then(Json::as_str), j.get("kind").and_then(Json::as_str)), (Some("job_busy"), Some("ann"), Some("project_mount")), "{who}: {j}");
+        }
+        drop(go);
+        let out = answer(&mut e, &first);
+        assert!(!out.is_error, "{out:?}");
+        assert_eq!(json(&out).get("mount").and_then(Json::as_str), Some(NAME));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// **Only its owner cancels a mount:** another agent's cancel is refused naming the owner;
+    /// the owner's is answered, its mount is answered `cancelled`, and what its worker read is
+    /// dropped (nothing of the module reaches the store, and it is not mounted). A mount after
+    /// it runs as usual.
+    #[test]
+    fn only_its_owner_cancels_a_mount_and_nothing_of_it_lands() {
+        let Some((mut e, root)) = engine("cancel") else { return };
+        let dir = module(&root);
+        let (go, held) = hold(&mut e);
+        began(&held);
+        let first = mount(&mut e, &dir, "ann", false);
+        let refused = asked(&mut e, &dir, "bob", true);
+        let j = json(&refused);
+        assert!(refused.is_error && j.get("error").and_then(Json::as_str) == Some("not_job_owner") && j.get("owner").and_then(Json::as_str) == Some("ann"), "{j}");
+        let done = asked(&mut e, &dir, "ann", true);
+        assert!(!done.is_error && json(&done).get("cancelled").and_then(Json::as_u64).is_some(), "{done:?}");
+        let out = answer(&mut e, &first);
+        assert_eq!(json(&out).get("error").and_then(Json::as_str), Some("cancelled"), "{out:?}");
+        drop(go);
+        // (The cancelled read still ends, on its lane; its result is dropped when it lands.)
+        let (go2, after) = hold(&mut e);
+        began(&after);
+        drop(go2);
+        for _ in 0..1200 {
+            if e.project.mounting.reads == 0 {
+                break;
+            }
+            e.workers_wait_one(Duration::from_millis(50));
+        }
+        assert_eq!(e.project.mounting.reads, 0);
+        assert!(e.world.files().keys().all(|p| !p.starts_with("modules/")), "nothing of the cancelled mount: {:?}", e.world.files().keys().collect::<Vec<_>>());
+        assert!(e.project.mounts().iter().all(|m| m.name != NAME));
+        let again = asked(&mut e, &dir, "bob", false);
+        assert!(!again.is_error && json(&again).get("files").and_then(Json::as_u64) == Some(2), "{again:?}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// **A world replaced while a mount reads** (a load): what the disk held before is never
+    /// taken into the world that replaced it: the disk is read again, after the loaded world's
+    /// files are written, and that read lands. The folder is changed between the two reads, and
+    /// the store holds the second.
+    #[test]
+    fn a_world_replaced_while_a_mount_reads_is_read_again() {
+        let Some((mut e, root)) = engine("replaced") else { return };
+        let dir = module(&root);
+        let (go, held) = hold(&mut e);
+        began(&held);
+        let rx = mount(&mut e, &dir, "ann", false);
+        let may = crate::write_policy::may_replace(&e.swarm, Writer::from("startup"), &e.playtests).unwrap();
+        let _ = e.replace_world(may, crate::world::World::default(), "replaced");
+        let (go2, first_read) = hold(&mut e);
+        drop(go);
+        began(&first_read);
+        put(&dir, "src/lib.rs", "// after the load\n");
+        drop(go2);
+        let out = answer(&mut e, &rx);
+        assert!(!out.is_error, "{out:?}");
+        assert_eq!(text_of(&e, "modules/probe/src/lib.rs").as_deref(), Some("// after the load\n"), "the second read landed");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// **The store is read after a start's mount has landed:** a `project_read` and a
+    /// `project_list` sent while the start's mount reads are held, and answered with the
+    /// project's files once it lands; a module mount meanwhile is refused naming the engine.
+    #[test]
+    fn calls_that_read_the_store_wait_for_the_starts_mount() {
+        let Some((mut e, root)) = engine("start") else { return };
+        put(&root, "game.json", "{\"format\": \"specula.game.v1\", \"title\": \"Probe\"}");
+        put(&root, "assets/ui/hud.json", "{}");
+        let (go, held) = hold(&mut e);
+        began(&held);
+        e.project_mount_start(root.join("assets"), Some(&root));
+        let (snap_tx, snap) = channel();
+        let w = Writer::new("ann", Some("ann"));
+        let _ = e.project_call(ProjectCall::Snapshot { path: "game.json".into(), version: None, context: false, reply: snap_tx }, w, "ann");
+        let (list_tx, list) = crate::jobs::channel();
+        let _ = e.project_call(ProjectCall::List { prefix: None, kind: None, after: None, limit: 50, reply: list_tx }, w, "ann");
+        let busy = asked(&mut e, &module(&root.join("m")), "ann", false);
+        assert_eq!(json(&busy).get("owner").and_then(Json::as_str), Some(super::START_MOUNT_OWNER), "{busy:?}");
+        assert!(snap.try_recv().is_err() && list.try_recv().is_err(), "held while the start's mount reads");
+        drop(go);
+        let s = answer(&mut e, &snap);
+        assert!(s.current.as_ref().is_some_and(|f| f.text.contains("Probe")), "the game file, read after the mount landed");
+        let l = json(&answer(&mut e, &list));
+        assert_eq!(l.get("total").and_then(Json::as_u64), Some(2), "{l}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// **A mount inside another is refused as an overlap, before its name is said to be taken**
+    /// (review 5 of the catalogue lane, finding 2; `scripts/project_check.py`, part D): a copy of
+    /// a mounted module inside the assets root, mounted under the mounted module's name, answers
+    /// `mount_overlap`, as a mount always answered it, not `mount_taken`.
+    #[test]
+    fn a_mount_inside_another_is_an_overlap_before_its_name_is_taken() {
+        let Some((mut e, root)) = engine("overlap") else { return };
+        put(&root, "assets/ui/hud.json", "{}");
+        e.project_mount_start(root.join("assets"), None);
+        e.project_mount_landed_now();
+        let dir = module(&root);
+        let first = asked(&mut e, &dir, "ann", false);
+        assert!(!first.is_error, "{first:?}");
+        let inner = module(&root.join("assets"));
+        let out = asked(&mut e, &inner, "ann", false);
+        let j = json(&out);
+        assert!(out.is_error, "{j}");
+        assert_eq!(j.get("error").and_then(Json::as_str), Some("mount_overlap"), "{j}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The order of `module_check`'s refusals (no engine): a folder's own checks, then an
+    /// overlap, then the mount limit, then a name another folder has.
+    #[test]
+    fn module_checks_refuse_in_the_order_a_mount_always_did() {
+        let root = scratch("order");
+        let assets = root.join("assets");
+        let dir = module(&assets);
+        let code = |ask: &super::ModuleAsk| match super::module_check(ask, NAME) {
+            Ok(_) => "ok".to_owned(),
+            Err(out) => json(&out).get("error").and_then(Json::as_str).unwrap_or_default().to_owned(),
+        };
+        let others = vec![crate::project::Mount { name: crate::project::ASSETS.into(), root: assets.clone(), kind: crate::project::MountKind::Assets }];
+        let taken = Some(root.join("elsewhere"));
+        assert_eq!(code(&super::ModuleAsk { dir: dir.clone(), others: others.clone(), full: true, taken: taken.clone() }), "mount_overlap");
+        assert_eq!(code(&super::ModuleAsk { dir: dir.clone(), others: Vec::new(), full: true, taken: taken.clone() }), "mount_limit");
+        assert_eq!(code(&super::ModuleAsk { dir: dir.clone(), others: Vec::new(), full: false, taken }), "mount_taken");
+        assert_eq!(code(&super::ModuleAsk { dir: dir.clone(), others: Vec::new(), full: false, taken: None }), "ok");
+        put(&dir, "build.rs", "fn main() {}\n");
+        assert_eq!(code(&super::ModuleAsk { dir, others, full: true, taken: Some(root.join("elsewhere")) }), "build_script", "a folder's own checks come first");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// **A write to the store made on the engine thread while the start's mount reads is
+    /// refused as retryable, never as `not_mirrored`, and its edit is not given a store that is
+    /// not yet the project's** (review 5 of the catalogue lane, finding 1: before, the taste
+    /// tools' `project_put_all` answered `not_mirrored` and its edit was given no old text while
+    /// the disk held the file). After the landing the same write sees the disk's text.
+    #[test]
+    fn a_direct_store_write_during_the_starts_mount_is_refused_retryable() {
+        let Some((mut e, root)) = engine("direct") else { return };
+        let path = "assets/ui/hud.json";
+        put(&root, path, "{\"from\": \"disk\"}");
+        let (go, held) = hold(&mut e);
+        began(&held);
+        e.project_mount_start(root.join("assets"), Some(&root));
+        let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::<Option<String>>::new()));
+        let put_all = |e: &mut Engine, seen: &std::rc::Rc<std::cell::RefCell<Vec<Option<String>>>>| {
+            let s = std::rc::Rc::clone(seen);
+            let edit: super::PutEdit<'_> = Box::new(move |old: Option<&str>| {
+                s.borrow_mut().push(old.map(str::to_owned));
+                Ok("{\"from\": \"agent\"}".to_owned())
+            });
+            e.project_put_all(vec![(path.to_owned(), edit)], Writer::new("ann", Some("ann")), "ann", crate::write_policy::Rule::Project, &[])
+        };
+        let during = put_all(&mut e, &seen).map(|_| ()).map_err(|x| x.code);
+        assert_eq!(during, Err("mount_landing"));
+        assert!(seen.borrow().is_empty(), "the edit is not given a store that is not yet the project's");
+        let one = e.project_put(path, |_| Ok("{}".into()), Writer::new("ann", Some("ann")), "ann", crate::write_policy::Rule::Project).map_err(|x| x.code);
+        assert_eq!(one.map(|_| ()), Err("mount_landing"));
+        drop(go);
+        e.project_mount_landed_now();
+        assert!(put_all(&mut e, &seen).is_ok());
+        assert_eq!(seen.borrow().as_slice(), [Some("{\"from\": \"disk\"}".to_owned())], "after the landing the edit sees the disk's text");
+        assert_eq!(text_of(&e, path).as_deref(), Some("{\"from\": \"agent\"}"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// An agent's call to the store (a taste tool, `model_build`, a timeline, a project call)
+    /// made while the start's mount reads is held, not answered; once it lands the held calls
+    /// come back in the order they came, and a later call to the store waits behind them. A
+    /// world edit is never held.
+    #[test]
+    fn calls_to_the_store_are_held_in_order_until_the_mount_lands() {
+        let Some((mut e, root)) = engine("held") else { return };
+        put(&root, "assets/ui/hud.json", "{}");
+        let request = |command: crate::tools::Command| {
+            let (reply, rx) = crate::jobs::channel();
+            let session = specula_protocol::SessionInfo { id: "ann".into(), client_name: "c".into(), client_version: "1".into(), protocol_version: "x".into() };
+            let deadline = std::time::Instant::now() + Duration::from_secs(60);
+            (crate::tools::Request { session, call: 0, command, reply, deadline, trace: specula_core::trace::Ctx::current(), via: None }, rx)
+        };
+        let (go, held) = hold(&mut e);
+        began(&held);
+        e.project_mount_start(root.join("assets"), Some(&root));
+        let spec = crate::world::ModelSpec::new("recipes/a.json");
+        let (taste, taste_rx) = request(crate::tools::Command::Taste(crate::taste::TasteCall::BoardPut { board: "b".into(), text: "{}".into() }));
+        let (build, build_rx) = request(crate::tools::Command::ModelBuild(spec));
+        let (reload, _r) = request(crate::tools::Command::ModelReload);
+        assert!(e.store_hold(taste).is_none() && e.store_hold(build).is_none() && e.store_hold(reload).is_none());
+        let (gate, _g) = request(crate::tools::Command::DiskGate);
+        assert!(e.store_hold(gate).is_some(), "a call that does not touch the store goes on");
+        assert!(e.store_release().is_none(), "nothing is handed back while the mount reads");
+        assert!(taste_rx.try_recv().is_err() && build_rx.try_recv().is_err());
+        drop(go);
+        e.project_mount_landed_now();
+        // A call to the store after the landing still waits behind the ones held before it.
+        let (late, _l) = request(crate::tools::Command::ModelReload);
+        assert!(e.store_hold(late).is_none());
+        let order: Vec<&str> = std::iter::from_fn(|| e.store_release()).map(|r| match r.command {
+            crate::tools::Command::Taste(_) => "taste",
+            crate::tools::Command::ModelBuild(_) => "build",
+            crate::tools::Command::ModelReload => "reload",
+            _ => "other",
+        }).collect();
+        assert_eq!(order, ["taste", "build", "reload", "reload"]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// **A remount's claims are checked when its files would be written** (review 5 of the
+    /// catalogue lane, finding 6): a claim another agent takes under the module's name while the
+    /// folder is read refuses the landing with `claimed`.
+    #[test]
+    fn a_claim_taken_while_a_remount_reads_refuses_its_landing() {
+        let Some((mut e, root)) = engine("remount-claim") else { return };
+        let dir = module(&root);
+        assert!(!asked(&mut e, &dir, "ann", false).is_error);
+        let (go, held) = hold(&mut e);
+        began(&held);
+        let rx = mount(&mut e, &dir, "ann", false);
+        let spec = crate::claims::ClaimSpec { scope: crate::claims::Scope::path("/project/modules/probe/src/lib.rs").unwrap(), lease: Duration::from_secs(60), note: String::new() };
+        e.swarm.claims.take(&e.world, "bob", "bob", spec, std::time::Instant::now()).expect("bob's claim");
+        drop(go);
+        let out = answer(&mut e, &rx);
+        let j = json(&out);
+        assert!(out.is_error, "{j}");
+        assert_eq!(j.get("error").and_then(Json::as_str), Some("claimed"), "{j}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// **A mount's read is taken in a slice a pass** (review 5 of the catalogue lane, finding 3:
+    /// a start of 19,990 recipes held the engine thread 126 ms in one piece): no pass looks at
+    /// more than the slice's files, nothing of the mount is in the store until its last slice,
+    /// the calls to the store stay held until then, and every file lands. A store changed
+    /// between two slices begins the take again (twice; then the take goes on a slice a pass,
+    /// against the store as it is: review 6, finding 5).
+    #[test]
+    fn a_landing_takes_a_slice_a_pass_and_begins_again_when_the_store_changes() {
+        let Some((mut e, root)) = engine("slices") else { return };
+        for i in 0..9 {
+            put(&root, &format!("assets/ui/s{i}.json"), "{}");
+        }
+        e.landing_slice = 2;
+        e.project_mount_start(root.join("assets"), None);
+        let until = std::time::Instant::now() + Duration::from_secs(60);
+        while e.project_landing.is_none() && e.project.mounting.slot.is_busy() && std::time::Instant::now() < until {
+            e.workers_wait_one(Duration::from_millis(50));
+        }
+        let progress = |e: &Engine| e.project_landing.as_ref().map(|l| l.taking.progress());
+        assert_eq!(progress(&e), Some((2, 9)), "the read's return took its first slice only");
+        let found = |e: &Engine| e.world.files().keys().filter(|p| p.starts_with("assets/ui/s")).count();
+        let (reply, _rx) = crate::jobs::channel();
+        let session = specula_protocol::SessionInfo { id: "ann".into(), client_name: "c".into(), client_version: "1".into(), protocol_version: "x".into() };
+        let reload = crate::tools::Request { session, call: 0, command: crate::tools::Command::ModelReload, reply, deadline: std::time::Instant::now() + Duration::from_secs(60), trace: specula_core::trace::Ctx::current(), via: None };
+        assert!(e.store_hold(reload).is_none(), "a call to the store is held while the mount lands");
+        e.project_landing_pump();
+        assert_eq!(progress(&e), Some((4, 9)));
+        assert_eq!(found(&e), 0, "nothing of the mount is in the store before its last slice");
+        // The store changes between two slices: the take begins again from its first file.
+        let change = |e: &mut Engine, n: usize| {
+            let tick = e.clock.tick();
+            let f = crate::project::ProjectFile::new(crate::project::FileKind::Recipe, std::sync::Arc::from("{}"), 1, std::sync::Arc::from("t"));
+            e.world
+                .disk(&mut e.swarm, tick, |wd| {
+                    wd.put_file(&format!("assets/models/z{n}.json"), Some(f), true);
+                    Ok(())
+                })
+                .unwrap();
+        };
+        change(&mut e, 0);
+        e.project_landing_pump();
+        assert_eq!(progress(&e), Some((2, 9)), "taken again from the first file");
+        change(&mut e, 1);
+        e.project_landing_pump();
+        assert_eq!(progress(&e), Some((2, 9)));
+        assert!(e.store_release().is_none(), "nothing is handed back before the landing");
+        // The third time the take goes on from where it was, still a slice a pass, and lands.
+        change(&mut e, 2);
+        e.project_landing_pump();
+        assert_eq!(progress(&e), Some((4, 9)), "not taken again, and not the rest in one pass");
+        for _ in 0..8 {
+            if e.project_landing.is_none() {
+                break;
+            }
+            let before = progress(&e).map_or(0, |p| p.0);
+            e.project_landing_pump();
+            if let Some((now, _)) = progress(&e) {
+                assert!(now - before <= 2, "a slice a pass: {before} to {now}");
+            }
+        }
+        assert!(e.project_landing.is_none() && !e.project.mounting.slot.is_busy(), "landed");
+        assert_eq!(found(&e), 9, "every file landed");
+        assert_eq!(e.project.mounting.reads, 0);
+        assert!(e.store_release().is_some(), "the held call is handed back after the landing");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// **A landing is planned against the claims as they are** (review 6, finding 6): the disk
+    /// is told the live claims before the take begins, and a claim taken between two slices
+    /// begins the take again, as a store that changed does, so the take's refusals and the
+    /// import's are made against the same claims.
+    #[test]
+    fn a_claim_taken_between_two_slices_begins_the_take_again() {
+        let Some((mut e, root)) = engine("r6-claims") else { return };
+        for i in 0..9 {
+            put(&root, &format!("assets/ui/s{i}.json"), "{}");
+        }
+        e.landing_slice = 2;
+        let early = crate::claims::ClaimSpec { scope: crate::claims::Scope::path("/project/assets/ui/s1.json").unwrap(), lease: Duration::from_secs(60), note: String::new() };
+        e.swarm.claims.take(&e.world, "bob", "bob", early, std::time::Instant::now()).expect("bob's claim");
+        e.project_mount_start(root.join("assets"), None);
+        let until = std::time::Instant::now() + Duration::from_secs(60);
+        while e.project_landing.is_none() && e.project.mounting.slot.is_busy() && std::time::Instant::now() < until {
+            e.workers_wait_one(Duration::from_millis(50));
+        }
+        assert_eq!(e.project.claimed, ["assets/ui/s1.json"], "told before the take began");
+        let progress = |e: &Engine| e.project_landing.as_ref().map(|l| l.taking.progress());
+        e.project_landing_pump();
+        assert_eq!(progress(&e), Some((4, 9)), "nothing changed: the take goes on");
+        let later = crate::claims::ClaimSpec { scope: crate::claims::Scope::path("/project/assets/ui/s7.json").unwrap(), lease: Duration::from_secs(60), note: String::new() };
+        e.swarm.claims.take(&e.world, "cat", "cat", later, std::time::Instant::now()).expect("cat's claim");
+        e.project_landing_pump();
+        assert_eq!(progress(&e), Some((2, 9)), "a claim taken between two slices begins the take again");
+        e.project_mount_landed_now();
+        assert_eq!(e.world.files().keys().filter(|p| p.starts_with("assets/ui/s")).count(), 9, "every file landed");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The landing's import and commit go in a pass of their own after a pass that looked at
+    /// half a slice or more (the two together are more than a pass may hold).
+    #[test]
+    fn a_landing_after_a_large_last_slice_goes_in_a_pass_of_its_own() {
+        let Some((mut e, root)) = engine("last-slice") else { return };
+        for i in 0..6 {
+            put(&root, &format!("assets/ui/s{i}.json"), "{}");
+        }
+        e.landing_slice = 4;
+        e.project_mount_start(root.join("assets"), None);
+        let until = std::time::Instant::now() + Duration::from_secs(60);
+        while e.project_landing.is_none() && e.project.mounting.slot.is_busy() && std::time::Instant::now() < until {
+            e.workers_wait_one(Duration::from_millis(50));
+        }
+        let progress = |e: &Engine| e.project_landing.as_ref().map(|l| l.taking.progress());
+        assert_eq!(progress(&e), Some((4, 6)));
+        e.project_landing_pump();
+        assert_eq!(progress(&e), Some((6, 6)), "every file looked at, the landing waits for the next pass");
+        assert!(e.project.mounting.slot.is_busy());
+        e.project_landing_pump();
+        assert!(e.project_landing.is_none() && !e.project.mounting.slot.is_busy(), "landed in a pass of its own");
+        assert_eq!(e.world.files().keys().filter(|p| p.starts_with("assets/ui/s")).count(), 6);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// **A mount in progress is stopped at shutdown** (review 5 of the catalogue lane, finding
+    /// 7): its caller is answered `shutting_down` at once, its worker is told to stop reading,
+    /// and nothing of it lands when the read comes back. The call that starts a mount names its
+    /// job (what a caller whose wait ends first is told is still running).
+    #[test]
+    fn a_mount_in_progress_is_stopped_at_shutdown_and_nothing_of_it_lands() {
+        let Some((mut e, root)) = engine("shutdown") else { return };
+        let dir = module(&root);
+        let (go, held) = hold(&mut e);
+        began(&held);
+        let (reply, rx) = crate::jobs::channel();
+        let started = e.project_call(ProjectCall::Mount { dir: dir.clone(), name: NAME.into(), cancel: false, session: "ann".into(), reply }, Writer::new("ann", Some("ann")), "ann");
+        let job = json(&started).get("job").and_then(Json::as_u64);
+        assert!(job.is_some(), "the call names the mount's job: {started:?}");
+        let stop = std::sync::Arc::clone(&e.project.mounting.slot.get().expect("the mount runs").state.stop);
+        e.project_mount_stop();
+        assert!(stop.load(std::sync::atomic::Ordering::Relaxed), "the worker is told to stop reading");
+        assert!(!e.project.mounting.slot.is_busy());
+        let out = rx.try_recv().expect("its caller is answered at once");
+        assert_eq!(json(&out).get("error").and_then(Json::as_str), Some("shutting_down"), "{out:?}");
+        drop(go);
+        // (The read comes back to an engine that no longer waits for it.)
+        let until = std::time::Instant::now() + Duration::from_secs(60);
+        while e.project.mounting.reads > 0 && std::time::Instant::now() < until {
+            e.workers_wait_one(Duration::from_millis(50));
+        }
+        assert_eq!(e.project.mounting.reads, 0, "the read came back");
+        assert!(e.world.files().keys().all(|p| !p.starts_with("modules/")), "nothing of the stopped mount landed");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// **A landing stopped partway counts no refusal** (the files its slices refused never
+    /// landed, and the mount was never registered: an agent reading what is left out of the
+    /// store would be told of files of no mount). The same read landed whole counts them.
+    #[test]
+    fn a_landing_stopped_partway_counts_no_refusal() {
+        let Some((mut e, root)) = engine("refused-dropped") else { return };
+        for i in 0..9 {
+            put(&root, &format!("assets/ui/s{i}.json"), "{}");
+        }
+        let before = e.project.unlisted_tally();
+        // Room for one more file: the first slice takes one and refuses the rest it looks at.
+        e.project.limits = crate::project::Limits { files: e.world.files().len() + 1, bytes: crate::project::Limits::STORE.bytes, kept_files: 0, kept_bytes: 0 };
+        e.landing_slice = 4;
+        e.project_mount_start(root.join("assets"), None);
+        let until = std::time::Instant::now() + Duration::from_secs(60);
+        while e.project_landing.is_none() && e.project.mounting.slot.is_busy() && std::time::Instant::now() < until {
+            e.workers_wait_one(Duration::from_millis(50));
+        }
+        assert_eq!(e.project_landing.as_ref().map(|l| l.taking.progress()), Some((4, 9)), "one slice looked at");
+        e.project_mount_stop();
+        assert!(e.project_landing.is_none() && !e.project.mounting.slot.is_busy());
+        assert_eq!(e.project.unlisted_tally(), before, "a stopped landing leaves nothing counted as refused");
+        // The control: the same read landed whole counts the files it refused.
+        e.landing_slice = crate::project::Limits::STORE.files;
+        e.project_mount_start(root.join("assets"), None);
+        e.project_mount_landed_now();
+        let refused: usize = e.project.unlisted_tally().values().sum::<usize>() - before.values().sum::<usize>();
+        assert_eq!(refused, 8, "a landed read counts the files it refused: {:?}", e.project.unlisted_tally());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// **The shutdown stops a mount before the workers drain** (what `run_with` calls): a mount
+    /// whose read is running or back is answered `shutting_down`, and the drain, which takes in
+    /// whatever the workers return, lands nothing of it. Drained first, the read would land
+    /// during the drain and its caller be answered as mounted. (Whenever the worker runs: a
+    /// read back before the stop is dropped by the stop as one still running is.)
+    #[test]
+    fn shutdown_stops_a_mount_before_the_workers_drain() {
+        let Some((mut e, root)) = engine("shutdown-order") else { return };
+        let dir = module(&root);
+        let rx = mount(&mut e, &dir, "ann", false);
+        e.shutdown_workers(Duration::from_secs(60));
+        assert!(!e.workers.busy(), "the drain ended with every job answered");
+        let out = rx.try_recv().expect("its caller is answered by the shutdown");
+        assert_eq!(json(&out).get("error").and_then(Json::as_str), Some("shutting_down"), "{out:?}");
+        assert_eq!(e.project.mounting.reads, 0, "the read came back during the drain");
+        assert!(e.world.files().keys().all(|p| !p.starts_with("modules/")), "nothing of the stopped mount landed during the drain");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A loopback server with no tools, for [`Engine::handle`] and [`Engine::pump_store_held`]
+    /// (port 0: the system's choice; dropped at the test's end).
+    struct NoTools;
+    impl specula_protocol::ToolHandler for NoTools {
+        fn tools(&self) -> Vec<specula_protocol::ToolDef> {
+            Vec::new()
+        }
+        fn call(&self, _: &specula_protocol::SessionInfo, _: &str, _: &Json) -> ToolOutput {
+            ToolOutput::error("no tools")
+        }
+    }
+
+    fn server() -> specula_protocol::Server {
+        let config = specula_protocol::ServerConfig { bind: "127.0.0.1:0".into(), server_name: "mount-tests".into(), server_version: "0".into(), instructions: None };
+        specula_protocol::Server::start(config, std::sync::Arc::new(NoTools)).expect("a loopback server")
+    }
+
+    /// An agent's call as the engine receives it, from session `who`, and where its answer goes.
+    fn request(command: crate::tools::Command, who: &str, within: Duration) -> (crate::tools::Request, Receiver<ToolOutput>) {
+        let (reply, rx) = crate::jobs::channel();
+        let session = specula_protocol::SessionInfo { id: who.into(), client_name: "c".into(), client_version: "1".into(), protocol_version: "x".into() };
+        (crate::tools::Request { session, call: 0, command, reply, deadline: std::time::Instant::now() + within, trace: specula_core::trace::Ctx::current(), via: None }, rx)
+    }
+
+    /// Runs the engine thread's project work until the store is on disk.
+    fn synced(e: &mut Engine) {
+        for _ in 0..400 {
+            e.project_after_request();
+            if !e.project_syncing && e.world.files_revision() == e.project.synced_revision {
+                return;
+            }
+            e.workers_wait_one(Duration::from_millis(50));
+        }
+        panic!("the store reached the disk within twenty seconds");
+    }
+
+    fn undo(count: usize) -> crate::tools::Command {
+        crate::tools::Command::Undo(crate::journal::UndoRequest { ids: None, count, force: false })
+    }
+
+    /// **An agent's `world_undo` made while its remount reads the folder is held, and stands**
+    /// (review 6 of the catalogue lane, finding 1, the reviewer's probe through the engine's own
+    /// dispatch): before, the undo ran at once and the landing wrote the disk's text over it,
+    /// while the journal still held the undo. Now it is answered only after the landing, the
+    /// undo is applied to the store as landed, and both the store and the disk hold it.
+    #[test]
+    fn an_undo_during_a_remount_is_held_and_stands() {
+        let Some((mut e, root)) = engine("r6-undo") else { return };
+        let server = server();
+        let dir = module(&root);
+        assert!(!asked(&mut e, &dir, "ann", false).is_error);
+        let path = format!("{NAME}/src/lib.rs");
+        // ann, as her session names her and keys her (an undo is the caller's own).
+        let session = specula_protocol::SessionInfo { id: "ann".into(), client_name: "c".into(), client_version: "1".into(), protocol_version: "x".into() };
+        let (name, key) = (e.swarm.agent_name(&session), e.swarm.key(&session));
+        e.project_put(&path, |_| Ok("// B\n".into()), Writer::new(&name, Some(&key)), &name, crate::write_policy::Rule::Project).expect("ann's write");
+        synced(&mut e);
+        assert_eq!(std::fs::read_to_string(dir.join("src/lib.rs")).unwrap(), "// B\n", "the write reached the disk");
+        let (go, held) = hold(&mut e);
+        began(&held);
+        let rx = mount(&mut e, &dir, "ann", false);
+        let (u, undone) = request(undo(1), "ann", Duration::from_secs(60));
+        e.handle(u, &server);
+        assert!(undone.try_recv().is_err(), "the undo is held while the mount reads");
+        assert_eq!(text_of(&e, &path).as_deref(), Some("// B\n"), "and has not run");
+        drop(go);
+        let out = answer(&mut e, &rx);
+        assert!(!out.is_error, "{out:?}");
+        assert!(undone.try_recv().is_err(), "the mount is answered first");
+        e.pump_store_held(&server);
+        // (An undo of a file is answered once the disk has it.)
+        synced(&mut e);
+        let u = undone.try_recv().expect("the undo is answered once the mount has landed and the disk has it");
+        assert!(!u.is_error, "{u:?}");
+        let disk = std::fs::read_to_string(dir.join("src/lib.rs")).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(text_of(&e, &path).as_deref(), Some("// A\n"), "the undo stands in the store");
+        assert_eq!(disk, "// A\n", "and on disk");
+    }
+
+    /// **Nothing changes the store while a mount lands** (review 6, finding 5): between two
+    /// slices of a landing, every kind of writer of the store is held (an agent's project
+    /// write, an undo, a review decision, a taste tool) or refused retryable (the engine
+    /// thread's own writes), so the store's revision does not move from the first slice to the
+    /// last, and the take never begins again. A command that touches no project file goes on.
+    #[test]
+    fn a_landing_cannot_see_the_store_change() {
+        use crate::tools::Command;
+        let Some((mut e, root)) = engine("r6-still") else { return };
+        let server = server();
+        for i in 0..9 {
+            put(&root, &format!("assets/ui/s{i}.json"), "{}");
+        }
+        e.landing_slice = 2;
+        e.project_mount_start(root.join("assets"), None);
+        let until = std::time::Instant::now() + Duration::from_secs(60);
+        while e.project_landing.is_none() && e.project.mounting.slot.is_busy() && std::time::Instant::now() < until {
+            e.workers_wait_one(Duration::from_millis(50));
+        }
+        assert!(e.project_landing.is_some(), "the landing began");
+        let rev = e.world.files_revision();
+        let decide = Command::Review(crate::review_tools::ReviewCall::Decide { which: None, verdict: None, note: "no".into(), revert: true, decisions: Vec::new(), promote: false, force: false });
+        let file = ProjectCall::List { prefix: None, kind: None, after: None, limit: 10, reply: crate::jobs::channel().0 };
+        let taste = Command::Taste(crate::taste::TasteCall::BoardPut { board: "b".into(), text: "{}".into() });
+        let mut answers = Vec::new();
+        for command in [undo(3), decide, Command::Project(file), taste] {
+            let (r, rx) = request(command, "ann", Duration::from_secs(60));
+            e.handle(r, &server);
+            answers.push(rx);
+            e.project_landing_pump();
+        }
+        let refused = e.project_put("assets/ui/s0.json", |_| Ok("{\"x\": 1}".into()), Writer::new("ann", Some("ann")), "ann", crate::write_policy::Rule::Project).map(|_| ()).map_err(|x| x.code);
+        assert_eq!(refused, Err("mount_landing"));
+        assert_eq!(e.world.files_revision(), rev, "the store did not move under the landing");
+        assert!(answers.iter().all(|rx| rx.try_recv().is_err()), "every writer of the store is held");
+        let (info, info_rx) = request(Command::Info, "ann", Duration::from_secs(60));
+        e.handle(info, &server);
+        assert!(info_rx.try_recv().is_ok(), "a command that touches no project file goes on");
+        while e.project_landing.is_some() {
+            assert_eq!(e.world.files_revision(), rev, "nor at any later slice");
+            e.project_landing_pump();
+        }
+        assert_eq!(e.store_held.len(), 4, "the four still held");
+        e.pump_store_held(&server);
+        assert!(e.store_held.is_empty(), "every held call was handed back");
+        assert!(answers[..3].iter().all(|rx| rx.try_recv().is_ok()), "the undo, the decision and the project call are answered once it landed");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A hosted game that asks for its timelines (its intro, by default) the first time its
+    /// requests are served, and says what it was told of each, by file name.
+    struct AsksIntro {
+        asks: Vec<crate::game::TimelineRequest>,
+        told: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    }
+    const INTRO: &str = "assets/timelines/r6intro.json";
+    const OTHER: &str = "assets/timelines/r6other.json";
+    fn play(path: &str) -> crate::game::TimelineRequest {
+        crate::game::TimelineRequest::Play { path: path.into(), window: false, skippable: true, restore: true }
+    }
+    impl crate::game::Game for AsksIntro {
+        fn name(&self) -> &str {
+            "asks"
+        }
+        fn timeline_requests(&mut self, out: &mut Vec<crate::game::TimelineRequest>) {
+            out.append(&mut self.asks);
+        }
+        fn timeline_event(&mut self, _: &mut crate::game::Ctx, e: &crate::game::TimelineEvent) {
+            let what = match &e.what {
+                crate::game::TimelineWhat::Started => "started".to_owned(),
+                crate::game::TimelineWhat::Ended { how, error: Some(why) } => format!("ended {how}: {why}"),
+                crate::game::TimelineWhat::Ended { how, .. } => format!("ended {how}"),
+                _ => return,
+            };
+            let name = e.path.rsplit('/').next().unwrap_or(&e.path).trim_end_matches(".json");
+            self.told.lock().unwrap().push(format!("{name} {what}"));
+        }
+    }
+
+    /// What the game is told of the timelines it asks for (`asks`), asked for while the start's
+    /// mount reads (`during`) or after it has landed, and whether the intro plays. Asked during
+    /// the mount, nothing serves them but the landing itself: the test calls no serve after it.
+    fn timelines_told(name: &str, during: bool, asks: Vec<crate::game::TimelineRequest>) -> Option<(Vec<String>, bool)> {
+        let (mut e, root) = engine(name)?;
+        let timeline = r#"{"schema": "specula.timeline.v1", "duration": 5, "tracks": [{"kind": "events", "events": [{"t": 1, "name": "r6probe"}]}]}"#;
+        put(&root, INTRO, timeline);
+        put(&root, OTHER, timeline);
+        let told = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        e.game = Some(Box::new(AsksIntro { asks, told: std::sync::Arc::clone(&told) }));
+        e.game_name = "asks".into();
+        let (go, held) = hold(&mut e);
+        began(&held);
+        e.project_mount_start(root.join("assets"), Some(&root));
+        if during {
+            e.serve_game_timelines();
+            assert!(told.lock().unwrap().is_empty(), "nothing is said of it while the mount reads: {:?}", told.lock().unwrap());
+            assert!(e.timeline.playing.is_empty(), "and it does not play from a store that is not yet the project's");
+        }
+        drop(go);
+        e.project_mount_landed_now();
+        if !during {
+            e.serve_game_timelines();
+        }
+        let playing = e.timeline.playing.iter().any(|p| p.path == INTRO);
+        let out = told.lock().unwrap().clone();
+        let _ = std::fs::remove_dir_all(&root);
+        Some((out, playing))
+    }
+
+    /// **A hosted game's timeline asked for during the start's mount plays once it lands, as
+    /// one asked for after** (review 6 of the catalogue lane, finding 2, the reviewer's probe
+    /// through the game's own requests: before, it was refused `not_found`, "there are: none",
+    /// or played, by when the worker ran). The game is told the same either way, and the
+    /// landing itself serves it, before the game's next tick (review 7, finding 1, seed S-A1).
+    #[test]
+    fn a_games_timeline_asked_during_the_starts_mount_plays_once_it_lands() {
+        let Some((during, playing)) = timelines_told("r6-tl", true, vec![play(INTRO)]) else { return };
+        let Some((after, playing_after)) = timelines_told("r6-tl-after", false, vec![play(INTRO)]) else { return };
+        assert!(playing, "the landing played the intro, with no serve after it: {during:?}");
+        assert!(playing_after, "the intro plays when asked for after the mount");
+        assert!(!during.iter().any(|t| t.contains("ended refused")), "never refused: {during:?}");
+        assert_eq!(during, after, "the game is told the same whether its intro was asked for during the mount or after");
+    }
+
+    /// **The requests kept during a mount are served in the order the game made them** (review
+    /// 7, finding 1, seed S-A2): a Play then a Stop of one timeline is told `started` then
+    /// `ended stopped` (served the other way, the intro would play after the game was told it
+    /// stopped), and two Plays start in the order asked.
+    #[test]
+    fn a_games_timeline_requests_kept_during_a_mount_are_served_in_order() {
+        let stop = crate::game::TimelineRequest::Stop { path: INTRO.into() };
+        let Some((told, playing)) = timelines_told("r7-order", true, vec![play(INTRO), stop]) else { return };
+        assert_eq!(told, ["r6intro started", "r6intro ended stopped"], "a Play then a Stop, told in that order");
+        assert!(!playing, "the intro the game stopped does not play");
+        let Some((told, _)) = timelines_told("r7-order2", true, vec![play(INTRO), play(OTHER)]) else { return };
+        let started: Vec<&String> = told.iter().filter(|t| t.ends_with(" started")).collect();
+        assert_eq!(started, ["r6intro started", "r6other started"], "two Plays start in the order asked: {told:?}");
+    }
+
+    /// **With no mount running, a game's requests past the kept bound are refused for what is
+    /// true then** (review 7, finding 6: the refusal said they waited for the project's mount).
+    #[test]
+    fn a_game_past_the_kept_bound_with_no_mount_is_refused_for_what_is_true() {
+        let Some((mut e, root)) = engine("r7-many") else { return };
+        let told = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let asks = (0..70).map(|_| play("assets/timelines/r7none.json")).collect();
+        e.game = Some(Box::new(AsksIntro { asks, told: std::sync::Arc::clone(&told) }));
+        e.game_name = "asks".into();
+        assert!(!e.project.mounting.slot.is_busy(), "no mount runs");
+        e.serve_game_timelines();
+        let told = told.lock().unwrap().clone();
+        let _ = std::fs::remove_dir_all(&root);
+        let past: Vec<&String> = told.iter().filter(|t| t.contains("more than 64 timeline requests")).collect();
+        assert_eq!(past.len(), 6, "the six past the bound are refused at once: {told:?}");
+        assert!(past.iter().all(|t| t.contains("waiting to be served") && !t.contains("mount")), "{past:?}");
+    }
+
+    /// **A held call whose time ran out is answered `mount_landing`, retryable, unapplied**
+    /// (review 6, findings 3 and 4: the release's deadline branch had no test, and answered
+    /// plain text). The calls still in time run, in order, and the release ends unset.
+    #[test]
+    fn a_held_call_past_its_time_is_refused_retryable_and_the_rest_run_in_order() {
+        let Some((mut e, root)) = engine("r6-late") else { return };
+        let server = server();
+        let (go, held) = hold(&mut e);
+        began(&held);
+        e.project_mount_start(root.join("assets"), Some(&root));
+        let (first, first_rx) = request(crate::tools::Command::ModelReload, "ann", Duration::from_secs(60));
+        let (late, late_rx) = request(crate::tools::Command::ModelReload, "ann", Duration::from_secs(60));
+        let (last, last_rx) = request(crate::tools::Command::ModelReload, "ann", Duration::from_secs(60));
+        let late = crate::tools::Request { deadline: std::time::Instant::now() - Duration::from_millis(1), ..late };
+        for r in [first, late, last] {
+            assert!(e.store_hold(r).is_none());
+        }
+        let job = e.project.mounting.slot.get().map(|j| j.id).expect("the start's mount runs");
+        drop(go);
+        e.project_mount_landed_now();
+        e.pump_store_held(&server);
+        let out = late_rx.try_recv().expect("the late call is answered");
+        let j = json(&out);
+        assert!(out.is_error, "{j}");
+        assert_eq!(j.get("error").and_then(Json::as_str), Some("mount_landing"), "{j}");
+        assert_eq!(j.get("retry").and_then(Json::as_bool), Some(true), "{j}");
+        assert!(j.get("message").and_then(Json::as_str).is_some_and(|m| m.contains("not applied")), "{j}");
+        assert!(super::mount_held_too_long(Some(job)).content.iter().any(|c| matches!(c, specula_protocol::Content::Text(t) if t.contains(&format!("\"job\":{job}")))), "it names the mount's job while it runs");
+        assert!(first_rx.try_recv().is_ok() && last_rx.try_recv().is_ok(), "the calls in time ran");
+        assert!(!e.store_releasing && e.store_held.is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// **A call handed back as a mount begins is held again at the front** (review 6, findings
+    /// 3 and 7, seed S1): the order of the calls held for a mount is kept across a second
+    /// mount that begins while the first one's calls are handed back, and the release ends.
+    #[test]
+    fn a_call_handed_back_as_a_mount_begins_is_held_again_first() {
+        let Some((mut e, root)) = engine("r6-rehold") else { return };
+        let dir = module(&root);
+        let (go, held) = hold(&mut e);
+        began(&held);
+        e.project_mount_start(root.join("assets"), Some(&root));
+        let taste = crate::tools::Command::Taste(crate::taste::TasteCall::BoardPut { board: "b".into(), text: "{}".into() });
+        for c in [crate::tools::Command::ModelReload, crate::tools::Command::ModelBuild(crate::world::ModelSpec::new("recipes/b.json")), taste] {
+            let (r, _rx) = request(c, "ann", Duration::from_secs(60));
+            assert!(e.store_hold(r).is_none());
+        }
+        drop(go);
+        e.project_mount_landed_now();
+        // The first call handed back begins a mount (as a call's own dispatch might) before it
+        // is looked at: it is held again, first, and nothing else is handed back.
+        let (go, held) = hold(&mut e);
+        began(&held);
+        let mut ran = Vec::new();
+        let mut once = Some(dir.clone());
+        e.pump_store_held_with(|e, r| {
+            if let Some(d) = once.take() {
+                let _rx = mount(e, &d, "ann", false);
+            }
+            if let Some(r) = e.store_hold(r) {
+                ran.push(r);
+            }
+        });
+        assert!(ran.is_empty(), "nothing runs while the new mount reads");
+        assert!(!e.store_releasing, "the release ended");
+        let order: Vec<&str> = e.store_held.iter().map(|r| match r.command {
+            crate::tools::Command::ModelReload => "reload",
+            crate::tools::Command::ModelBuild(_) => "build",
+            crate::tools::Command::Taste(_) => "taste",
+            _ => "other",
+        }).collect();
+        assert_eq!(order, ["reload", "build", "taste"], "held again in the order they came");
+        drop(go);
+        e.project_mount_landed_now();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// **A module's folder that holds another mount is an overlap** (review 6, finding 7, seed
+    /// S3: only the other half, a folder inside another mount, was tested).
+    #[test]
+    fn a_module_folder_that_holds_another_mount_is_an_overlap() {
+        let root = scratch("holds");
+        let dir = module(&root);
+        let inner = crate::project::Mount { name: "modules/inner".into(), root: dir.join("src"), kind: crate::project::MountKind::Module };
+        let ask = super::ModuleAsk { dir, others: vec![inner], full: false, taken: None };
+        let out = super::module_check(&ask, NAME).expect_err("a folder holding another mount is refused");
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(json(&out).get("error").and_then(Json::as_str), Some("mount_overlap"));
+    }
+
+    /// Every command's place in the table (no catch-all: a new command fails to compile in
+    /// [`super::store_use`]); here, the ones review 6 found unheld, and the ones that are not.
+    #[test]
+    fn the_commands_that_touch_the_store_are_held() {
+        use super::{store_use, StoreUse};
+        use crate::tools::Command;
+        assert_eq!(store_use(&undo(1)), StoreUse::Held);
+        let decide = Command::Review(crate::review_tools::ReviewCall::Decide { which: None, verdict: None, note: String::new(), revert: false, decisions: Vec::new(), promote: false, force: false });
+        assert_eq!(store_use(&decide), StoreUse::Held);
+        assert_eq!(store_use(&Command::Load { name: "w".into(), force: false }), StoreUse::ReadAgain);
+        assert_eq!(store_use(&Command::Info), StoreUse::None);
+        assert_eq!(store_use(&Command::DiskGate), StoreUse::None);
+        // Review 7, finding 2, seed S-B: a task with a rail reads its timeline from the store.
+        let task = |parts: &str| {
+            let args = Json::parse(&format!(r#"{{"title": "t", "parts": [{parts}]}}"#)).unwrap();
+            let call = crate::swarm_tools::parse("task_post", &args).expect("a swarm tool").expect("a task");
+            Command::Swarm(call)
+        };
+        assert_eq!(store_use(&task(r#"{"kind": "rail", "timeline": "assets/timelines/intro.json", "from_s": 0, "to_s": 1}"#)), StoreUse::Held, "a task with a rail");
+        assert_eq!(store_use(&task(r#"{"kind": "area", "center": [0, 0, 0], "radius": 1}"#)), StoreUse::None, "a task without one");
+        assert_eq!(store_use(&task("")), StoreUse::None, "a task with no parts");
+        let timeline = Command::Timeline(crate::timeline_tools::TimelineCall::Stop { path: "assets/timelines/intro.json".into(), force: false });
+        assert_eq!(store_use(&timeline), StoreUse::Held, "a timeline command");
+        let taste = Command::Taste(crate::taste::TasteCall::BoardPut { board: "b".into(), text: "{}".into() });
+        assert_eq!(store_use(&taste), StoreUse::Held, "a taste command");
+        let read = Command::SaveGame(crate::save_tools::SaveCall::Read { name: "s".into(), force: false, inspect: false });
+        assert_eq!(store_use(&read), StoreUse::ReadAgain, "a save's read replaces the world");
     }
 }

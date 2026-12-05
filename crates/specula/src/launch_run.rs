@@ -149,7 +149,7 @@ fn pick_project<'a>(list: &'a ProjectList, which: &Which) -> Result<&'a Project,
 
 /// The running engine a command means, or why none.
 pub(crate) fn pick_engine(target: &Target, engines: &[Instance], list: &ProjectList) -> Result<Instance, (i32, Json)> {
-    let listed = || Json::arr(engines.iter().take(16).map(Instance::to_json));
+    let listed = || Json::arr(engines.iter().take(16).map(Instance::shown));
     match target {
         Target::Port(p) => Ok(engines.iter().find(|i| i.port == *p).cloned().unwrap_or(Instance { launcher: false, pid: 0, port: *p, project: None, world: None, window: false, started: 0, version: String::new(), game: None })),
         Target::Any => match engines {
@@ -197,11 +197,21 @@ pub fn run(cli: Cli, ctx: &Ctx) -> (i32, Json) {
             if let Some(p) = problem {
                 out.push(("problem", Json::from(p)));
             }
+            if !list.projects.is_empty() {
+                out.push(("source", Json::from(crate::catalog::NAMES_SOURCE)));
+            }
             (0, Json::obj(out))
         }
         Cli::List => {
             let engines = ctx.engines();
-            (0, Json::obj([("engines", Json::arr(engines.iter().map(Instance::to_json))), ("count", Json::from(engines.len()))]))
+            // Where everything is, first: the one engine's own; with none or several, the same
+            // function's text for no project (docs/design/ORIENTATION.md).
+            let orientation = match engines.as_slice() {
+                [one] => engine_orientation(one.port),
+                _ => None,
+            }
+            .unwrap_or_else(|| crate::orient::text(&crate::orient::Facts::default(), ""));
+            (0, Json::obj([("orientation", Json::from(orientation)), ("engines", Json::arr(engines.iter().map(Instance::shown))), ("count", Json::from(engines.len())), ("source", Json::from(crate::catalog::NAMES_SOURCE))]))
         }
         Cli::New { name, parent, bare } => {
             let Some(parent) = parent.or_else(|| ctx.home.as_ref().map(|h| h.join(PROJECTS_FOLDER))) else {
@@ -216,7 +226,10 @@ pub fn run(cli: Cli, ctx: &Ctx) -> (i32, Json) {
                 Ok((folder, made)) => {
                     let project = Project { path: folder, name, exe: None, last_world: None, last_opened: ctx.now, version: env!("CARGO_PKG_VERSION").to_owned() };
                     let listed = ctx.store.opened(project.clone());
-                    let mut j = Json::obj([("project", project.to_json()), ("next", Json::from(format!("specula open \"{}\"", project.path.display())))]);
+                    // Where everything is in it, first: made from its files as an engine would
+                    // mirror them (docs/design/ORIENTATION.md).
+                    let orientation = crate::orient::text(&crate::orient::Facts::of_folder(&project.path), "");
+                    let mut j = Json::obj([("orientation", Json::from(orientation)), ("project", project.to_json()), ("next", Json::from(format!("specula open \"{}\"", project.path.display())))]);
                     if let Some(made) = made {
                         j.set(
                             "made",
@@ -262,7 +275,18 @@ pub fn run(cli: Cli, ctx: &Ctx) -> (i32, Json) {
             };
             write_sdk(&std::path::absolute(&folder).unwrap_or(folder))
         }
-        Cli::Open { which, front, engine_args } => open(ctx, &which, front, &engine_args),
+        Cli::Open { which, front, engine_args } => {
+            let (code, j) = open(ctx, &which, front, &engine_args);
+            if code != 0 {
+                return (code, j);
+            }
+            // Where everything is, first: the engine's own, from its handshake; from the
+            // project's files when it does not answer yet (the same function either way).
+            let port = j.get("port").and_then(Json::as_u64).and_then(|p| u16::try_from(p).ok());
+            let folder = j.get("project").and_then(|p| p.get("path")).and_then(Json::as_str).map(PathBuf::from);
+            let orientation = port.and_then(engine_orientation).or_else(|| folder.map(|f| crate::orient::text(&crate::orient::Facts::of_folder(&f), "")));
+            (code, first(orientation, j))
+        }
         Cli::Run(args) => run_game(ctx, &args),
         Cli::Tune(args) => tune_game(ctx, &args),
         Cli::Find(args) => match game_folder(ctx, &args.which) {
@@ -306,7 +330,11 @@ pub fn run(cli: Cli, ctx: &Ctx) -> (i32, Json) {
             client.close();
             match listed {
                 Err(e) => unreachable_engine(&e),
-                Ok(tools) => (0, tools_answer(engine.port, &tools, filter.as_deref())),
+                // (Where everything is, first, when nothing in particular was asked.)
+                Ok(tools) => {
+                    let shown = filter.is_none().then(|| client.instructions.as_deref().and_then(orientation_of)).flatten();
+                    (0, first(shown, tools_answer(engine.port, &tools, filter.as_deref())))
+                }
             }
         }
         Cli::Call { target, tool, args, as_name, role } => {
@@ -326,6 +354,32 @@ pub fn run(cli: Cli, ctx: &Ctx) -> (i32, Json) {
             };
             call(ctx, &engine, &tool, args, as_name.as_deref(), role.as_deref())
         }
+    }
+}
+
+/// The orientation at the start of an engine's handshake `instructions`
+/// (docs/design/ORIENTATION.md): what a shell's command shows first.
+pub(crate) fn orientation_of(instructions: &str) -> Option<String> {
+    crate::orient::from_instructions(instructions).map(str::to_owned)
+}
+
+/// The orientation of the engine on `port`, from a handshake (`None`: it did not answer).
+fn engine_orientation(port: u16) -> Option<String> {
+    let mut client = Client::new(port, false, Duration::from_secs(10));
+    let ok = client.connect("specula-cli").is_ok();
+    client.close();
+    ok.then(|| client.instructions.as_deref().and_then(orientation_of)).flatten()
+}
+
+/// `j` with `orientation` as its first field (when there is one).
+fn first(orientation: Option<String>, j: Json) -> Json {
+    match (orientation, j) {
+        (Some(o), Json::Obj(fields)) => {
+            let mut all = vec![("orientation".to_owned(), Json::from(o))];
+            all.extend(fields);
+            Json::Obj(all)
+        }
+        (_, j) => j,
     }
 }
 
@@ -1617,6 +1671,9 @@ mod tests {
         assert_eq!(code, 0, "{j}");
         let crypt = dir.join("home").join(PROJECTS_FOLDER).join("crypt");
         assert!(crypt.join("assets").is_dir() && crypt.join(crate::launch_list::MARKER).is_file());
+        // Its answer says first where everything is in it, from its files.
+        assert_eq!(j.as_object().unwrap()[0], ("orientation".to_owned(), Json::from(crate::orient::text(&crate::orient::Facts::of_folder(&crypt), ""))), "{j}");
+        assert!(j.get("orientation").and_then(Json::as_str).is_some_and(|o| o.contains("Project: one is open") && !o.contains("crypt")), "{j}");
         let (_, j) = run(Cli::New { name: "frost".into(), parent: Some(dir.join("elsewhere")), bare: true }, &c);
         assert!(dir.join("elsewhere").join("frost").is_dir(), "{j}");
         let names = |j: &Json| j.get("projects").and_then(Json::as_array).unwrap().iter().map(|p| p.get("name").and_then(Json::as_str).unwrap().to_owned()).collect::<Vec<_>>();
@@ -1655,7 +1712,13 @@ mod tests {
         let (code, j) = run(Cli::Open { which: Which::Last, front: false, engine_args: vec![] }, &empty);
         assert!(code == 1 && j.get("error").and_then(Json::as_str) == Some("no_projects"), "{j}");
         let (code, j) = run(Cli::List, &empty);
-        assert_eq!((code, j.to_string()), (0, r#"{"engines":[],"count":0}"#.to_owned()));
+        assert_eq!((code, j.get("engines").map(Json::to_string), j.get("count").and_then(Json::as_u64)), (0, Some("[]".to_owned()), Some(0)), "{j}");
+        // Where everything is comes first, as an engine on no project would say it: never the
+        // person's list of projects (this machine lists crypt).
+        let (_, j) = run(Cli::List, &c);
+        let none = crate::orient::text(&crate::orient::Facts::default(), "");
+        assert_eq!(j.as_object().unwrap()[0], ("orientation".to_owned(), Json::from(none.as_str())));
+        assert!(!j.to_string().contains("crypt"), "{j}");
         // Nothing to stop, and an engine that is not listed here, are said.
         let (code, j) = run(Cli::Stop { target: Target::Any }, &empty);
         assert!(code == 2 && j.get("error").and_then(Json::as_str) == Some("no_engine"), "{j}");
