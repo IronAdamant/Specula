@@ -1093,13 +1093,21 @@ impl Engine {
                 slice = usize::MAX;
             }
         }
-        let done = {
-            let _z = specula_core::profile::zone("project.take_mounted");
-            self.project.take_some(&mut l.taking, self.world.files(), slice)
-        };
-        if !done {
-            self.project_landing = Some(l);
-            return;
+        let (from, found) = l.taking.progress();
+        if from < found {
+            let done = {
+                let _z = specula_core::profile::zone("project.take_mounted");
+                self.project.take_some(&mut l.taking, self.world.files(), slice)
+            };
+            // (The landing itself, the import and the commit of up to the store's 4,096 files,
+            // goes in a pass of its own after a pass that looked at half a slice or more: the
+            // two together are more than a pass may hold. Measured 2026-12-05, release: 26.3 ms
+            // for a last slice of 3,621 files and the landing of 3,855 together.)
+            let looked = l.taking.progress().0 - from;
+            if !done || (slice != usize::MAX && looked >= self.landing_slice / 2) {
+                self.project_landing = Some(l);
+                return;
+            }
         }
         self.project.mounting.reads -= 1;
         self.project_mount_land(l);
@@ -2516,6 +2524,31 @@ mod mount_tests {
         assert_eq!(found(&e), 9, "every file landed");
         assert_eq!(e.project.mounting.reads, 0);
         assert!(e.store_release().is_some(), "the held call is handed back after the landing");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The landing's import and commit go in a pass of their own after a pass that looked at
+    /// half a slice or more (the two together are more than a pass may hold).
+    #[test]
+    fn a_landing_after_a_large_last_slice_goes_in_a_pass_of_its_own() {
+        let Some((mut e, root)) = engine("last-slice") else { return };
+        for i in 0..6 {
+            put(&root, &format!("assets/ui/s{i}.json"), "{}");
+        }
+        e.landing_slice = 4;
+        e.project_mount_start(root.join("assets"), None);
+        let until = std::time::Instant::now() + Duration::from_secs(60);
+        while e.project_landing.is_none() && e.project.mounting.slot.is_busy() && std::time::Instant::now() < until {
+            e.workers_wait_one(Duration::from_millis(50));
+        }
+        let progress = |e: &Engine| e.project_landing.as_ref().map(|l| l.taking.progress());
+        assert_eq!(progress(&e), Some((4, 6)));
+        e.project_landing_pump();
+        assert_eq!(progress(&e), Some((6, 6)), "every file looked at, the landing waits for the next pass");
+        assert!(e.project.mounting.slot.is_busy());
+        e.project_landing_pump();
+        assert!(e.project_landing.is_none() && !e.project.mounting.slot.is_busy(), "landed in a pass of its own");
+        assert_eq!(e.world.files().keys().filter(|p| p.starts_with("assets/ui/s")).count(), 6);
         let _ = std::fs::remove_dir_all(&root);
     }
 
