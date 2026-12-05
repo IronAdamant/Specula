@@ -20,7 +20,7 @@ use crate::caro;
 use crate::dmath;
 use crate::math3;
 use crate::mesh::MeshData;
-use specula_core::numerus::{not_measured, up, Calibrated, Case, Dd, Instrument, Measured, NotMeasured, Readings, Unit, U};
+use specula_core::numerus::{not_measured, up, Calibrated, Instrument, Measured, NotMeasured, Readings, Unit, U};
 use specula_core::Json;
 use std::collections::BTreeMap;
 
@@ -665,7 +665,7 @@ fn hull(points: &[[f64; 2]]) -> Vec<[f64; 2]> {
 pub fn outline(mesh: &Welded, s: &Skeleton, bones: &[&str], delta: &dyn Fn(&SkeletonBone, f64) -> f64) -> Result<Vec<Section>, NotMeasured> {
     let mut out = Vec::new();
     for (i, b) in s.bones.iter().enumerate() {
-        if !bones.is_empty() && !bones.contains(&b.name.as_str()) || frame(b).is_none() {
+        if (!bones.is_empty() && !bones.contains(&b.name.as_str())) || frame(b).is_none() {
             continue;
         }
         for t in stations(b) {
@@ -739,7 +739,21 @@ mod tests {
             FAULTS.with(|c| c.set(f));
             let failures = run_all();
             FAULTS.with(|c| c.set(Faults::default()));
-            assert!(!failures.is_empty(), "{name}: the calibration did not fail");
+            assert!(failures.iter().any(|f| f.starts_with("outline.")), "{name}: the outline's calibration did not fail");
+        }
+    }
+
+    /// No station of the outline's calibration is dropped unseen (a mesh that failed to build
+    /// returns before its stations): six of the capsule, six of the bent limbs, three of the
+    /// shaped section, three of the mesher's capsule, each read.
+    #[test]
+    fn every_outline_station_is_built_and_read() {
+        let report = cases::report();
+        assert_eq!(report.lines().count(), 18, "{report}");
+        assert!(!report.contains("not measured"), "{report}");
+        for entry in calibrated().iter().filter(|e| e.name().starts_with("outline.")) {
+            let per = if entry.name() == "outline.depth" { 36 } else { 18 };
+            assert_eq!(entry.cases().len(), per, "{}", entry.name());
         }
     }
 
@@ -754,3 +768,4 @@ mod tests {
         }
     }
 }
+

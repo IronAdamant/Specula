@@ -269,36 +269,44 @@ fn circle(r: f64) -> [(f64, f64); 5] {
 /// radius), and in its top cap half a radius past the tail (a circle of `√(r² − z²)`).
 fn capsule(out: &mut Vec<Station>) {
     let (r, len, n, k) = (0.1, 0.6, 256usize, 32usize);
-    let head = [0.3, -0.2, 0.5];
-    let f = frame_of([0.2, 1.0, -0.3], [1.0, 0.0, 0.0]);
+    let asked_head = [0.3, -0.2, 0.5];
+    let asked_dir = frame_of([0.2, 1.0, -0.3], [1.0, 0.0, 0.0])[0];
+    let asked_tail = [0, 1, 2].map(|c| asked_head[c] + len * asked_dir[c]);
+    // The mesh is made on the bone as built (its ends rounded to f32), so δ_P holds no rounding
+    // of the bone.
+    let (bone_head, bone_tail, head, dir, built_len) = built(asked_head, asked_tail);
+    let f = frame_of(dir, [1.0, 0.0, 0.0]);
     let phase = 0.37 * 2.0 * PI / n as f64;
     let ring = |i: usize| {
         let (sn, cs) = dmath::sin_cos_f64(phase + 2.0 * PI * i as f64 / n as f64);
         [cs, sn]
     };
-    let (mesh, m) = revolve(head, f, &capsule_profile(r, len, k), n, &ring);
-    let tail = [0, 1, 2].map(|c| head[c] + len * f[0][c]);
-    let bone = SkeletonBone { name: "capsule".into(), parent: None, head: head.map(|x| x as f32), tail: tail.map(|x| x as f32), side: Some([1.0, 0.0, 0.0]), stations: Vec::new() };
-    let (Ok(s), Ok(welded)) = (Skeleton::new(vec![bone.clone()]), Welded::new(&mesh)) else { return };
-    // (The bone as built is the asked one to f32: its length differs by under a micrometre's
-    // millionth, which moves the station along it and turns it by as little; within η.)
+    let (mesh, m) = revolve(head, f, &capsule_profile(r, built_len, k), n, &ring);
+    let tail = [0, 1, 2].map(|c| head[c] + built_len * f[0][c]);
+    let bone = SkeletonBone { name: "capsule".into(), parent: None, head: bone_head, tail: bone_tail, side: Some([1.0, 0.0, 0.0]), stations: Vec::new() };
+    let (Ok(s), Ok(welded)) = (Skeleton::new(vec![bone]), Welded::new(&mesh)) else { return };
     let band = r * (1.0 - dmath::sin_cos_f64(PI / n as f64).1) + 4.0 * m;
     for t in [0.0, 0.25, 0.5, 0.75, 1.0] {
         out.push(Station { name: format!("capsule r 0.1, station {t}"), read: read(&welded, &s, 0, t, band), truth: circle(r), delta: band });
     }
     // In the top cap at z = r/2: the faces of the cap are inscribed in the sphere of the tail.
     let z = 0.5 * r;
-    let built_len = {
-        let d = [0, 1, 2].map(|c| f64::from(bone.tail[c]) - f64::from(bone.head[c]));
-        (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
-    };
     let t = 1.0 + z / built_len;
-    let centre = tail;
-    let in_cap = |q: [f64; 3]| ((q[0] - head[0]) * f[0][0] + (q[1] - head[1]) * f[0][1] + (q[2] - head[2]) * f[0][2]) >= len - 1e-6;
-    let r_in = inscribed_depth(&mesh, centre, r, &in_cap);
+    let in_cap = |q: [f64; 3]| ((q[0] - tail[0]) * f[0][0] + (q[1] - tail[1]) * f[0][1] + (q[2] - tail[2]) * f[0][2]) >= -1e-6;
+    let r_in = inscribed_depth(&mesh, r, &in_cap);
     let rho = (r * r - z * z).sqrt();
     let delta = rho - (r_in * r_in - z * z).sqrt() + 4.0 * m + 1e-9;
     out.push(Station { name: "capsule r 0.1, in its cap at z = r/2".into(), read: read(&welded, &s, 0, t, delta), truth: circle(rho), delta });
+}
+
+/// A bone asked for in `f64` as the body is built on it: its ends in `f32`, and in `f64` its
+/// head, unit direction and length (what a calibration mesh is made on).
+fn built(head: [f64; 3], tail: [f64; 3]) -> ([f32; 3], [f32; 3], [f64; 3], [f64; 3], f64) {
+    let (h, t) = (head.map(|x| x as f32), tail.map(|x| x as f32));
+    let (h64, t64) = (h.map(f64::from), t.map(f64::from));
+    let d = [0, 1, 2].map(|k| t64[k] - h64[k]);
+    let l = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+    (h, t, h64, d.map(|x| x / l), l)
 }
 
 /// Two capsules of radius 0.1, each a metre long, whose bones meet at 120 degrees (a bend of 60):
@@ -306,24 +314,24 @@ fn capsule(out: &mut Vec<Station>) {
 /// that holds the bone is the circle).
 fn bent(out: &mut Vec<Station>) {
     let (r, n, k) = (0.1, 256usize, 32usize);
-    let a = [0.0, 0.0, 0.0];
     let j = [0.0, 1.0, 0.0];
     let dir2 = [0.75f64.sqrt(), -0.5, 0.0];
-    let b = [0, 1, 2].map(|c| j[c] + dir2[c]);
+    // Each mesh on its bone as built (the ends rounded to f32).
+    let (ha, hj, a, d1, l1) = built([0.0, 0.0, 0.0], j);
+    let (_, hb, j2, d2, l2) = built(j, [0, 1, 2].map(|c| j[c] + dir2[c]));
     let ring = |i: usize| {
         let (sn, cs) = dmath::sin_cos_f64(0.21 + 2.0 * PI * i as f64 / n as f64);
         [cs, sn]
     };
-    let (m1, mv1) = revolve(a, frame_of([0.0, 1.0, 0.0], [1.0, 0.0, 0.0]), &capsule_profile(r, 1.0, k), n, &ring);
-    let (m2, mv2) = revolve(j, frame_of(dir2, [0.0, 0.0, 1.0]), &capsule_profile(r, 1.0, k), n, &ring);
+    let (m1, mv1) = revolve(a, frame_of(d1, [1.0, 0.0, 0.0]), &capsule_profile(r, l1, k), n, &ring);
+    let (m2, mv2) = revolve(j2, frame_of(d2, [0.0, 0.0, 1.0]), &capsule_profile(r, l2, k), n, &ring);
     let mut mesh = m1;
     let base = mesh.positions.len() as u32;
     mesh.positions.extend(m2.positions);
     mesh.indices.extend(m2.indices.iter().map(|i| i + base));
-    let f32v = |v: [f64; 3]| v.map(|x| x as f32);
     let bones = vec![
-        SkeletonBone { name: "upper".into(), parent: None, head: f32v(a), tail: f32v(j), side: None, stations: Vec::new() },
-        SkeletonBone { name: "lower".into(), parent: Some(0), head: f32v(j), tail: f32v(b), side: Some([0.0, 0.0, 1.0]), stations: Vec::new() },
+        SkeletonBone { name: "upper".into(), parent: None, head: ha, tail: hj, side: None, stations: Vec::new() },
+        SkeletonBone { name: "lower".into(), parent: Some(0), head: hj, tail: hb, side: Some([0.0, 0.0, 1.0]), stations: Vec::new() },
     ];
     let (Ok(s), Ok(welded)) = (Skeleton::new(bones), Welded::new(&mesh)) else { return };
     let delta = r * (1.0 - dmath::sin_cos_f64(PI / n as f64).1) + 4.0 * mv1.max(mv2);
@@ -403,9 +411,12 @@ fn most_sag(pts: &[[f64; 2]], normals: &[[f64; 2]]) -> f64 {
 fn shaped(out: &mut Vec<Station>) {
     let (a, front, back, p, o) = (0.06, 0.05, 0.035, 3.0, [0.01, -0.008]);
     let (len, n) = (0.4, 512usize);
-    let head = [0.2, 0.1, -0.3];
-    let side = [1.0, 0.0, 0.4];
-    let f = frame_of([0.3, 1.0, 0.2], side);
+    let asked_head = [0.2, 0.1, -0.3];
+    let asked_dir = frame_of([0.3, 1.0, 0.2], [1.0, 0.0, 0.0])[0];
+    // The bone and its side as built (f32): the mesh is made on them.
+    let (bone_head, bone_tail, head, dir, len) = built(asked_head, [0, 1, 2].map(|c| asked_head[c] + len * asked_dir[c]));
+    let side32 = [1.0f32, 0.0, 0.4];
+    let f = frame_of(dir, side32.map(f64::from));
     let phase = 0.29 * 2.0 * PI / n as f64;
     let at = |i: usize, count: usize, phase: f64| section_point(phase + 2.0 * PI * i as f64 / count as f64, a, front, back, p, o);
     // The mesh: two rings and two flat ends, the ends' middles at the offset.
@@ -416,8 +427,7 @@ fn shaped(out: &mut Vec<Station>) {
     for (k, y) in [(0usize, 0.0), (mesh.positions.len() - 1, len)] {
         mesh.positions[k] = [0, 1, 2].map(|c| (head[c] + f[0][c] * y + f[1][c] * o[0] + f[2][c] * o[1]) as f32);
     }
-    let tail = [0, 1, 2].map(|c| head[c] + len * f[0][c]);
-    let bone = SkeletonBone { name: "shaped".into(), parent: None, head: head.map(|x| x as f32), tail: tail.map(|x| x as f32), side: Some(side.map(|x| x as f32)), stations: Vec::new() };
+    let bone = SkeletonBone { name: "shaped".into(), parent: None, head: bone_head, tail: bone_tail, side: Some(side32), stations: Vec::new() };
     let (Ok(s), Ok(welded)) = (Skeleton::new(vec![bone]), Welded::new(&mesh)) else { return };
     let mesh_pts: Vec<[f64; 2]> = (0..n).map(ring).collect();
     let mesh_normals: Vec<[f64; 2]> = mesh_pts.iter().map(|q| section_normal(*q, a, front, back, p, o)).collect();
