@@ -2944,6 +2944,42 @@ mod tests {
     /// sizes sum far past the store's text are read only while the room lasts, and a file too
     /// large to be mirrored is counted without being read.
     #[test]
+    fn a_take_in_slices_admits_what_one_pass_admits() {
+        // Review 6 of the catalogue lane, finding 7, seed S2: each slice must go on from the room
+        // the slices before it left, not from the room at the take's start. The worker reads
+        // against the limits alone (four files); the store already holds two other files, so it
+        // has room for two of them, taken one a slice or all at once.
+        let (dir, mounts) = project_folder("slices-room");
+        for i in 0..4 {
+            put(&dir, &format!("assets/models/r{i}.json"), "{}");
+        }
+        let limits = Limits { files: 4, bytes: MAX_STORE_BYTES, kept_files: 0, kept_bytes: 0 };
+        let mut store = BTreeMap::new();
+        for p in ["assets/other/a.json", "assets/other/b.json"] {
+            store.insert(p.to_owned(), ProjectFile::new(FileKind::Recipe, Arc::from("{}"), 1, Arc::from("t")));
+        }
+        let taken = |n: usize| {
+            let mut disk = Disk::default();
+            disk.limits = limits;
+            disk.watch_by_hand();
+            let read = read_mounts(&mounts, limits, None, &|| false);
+            assert_eq!(read.reads.len(), 4, "the read is against the limits alone");
+            let mut t = disk.take_begin(read, &store);
+            let mut passes = 0;
+            while !disk.take_some(&mut t, &store, n) {
+                passes += 1;
+            }
+            (disk.take_end(mounts.clone(), t).len(), passes)
+        };
+        let (whole, _) = taken(usize::MAX);
+        let (sliced, passes) = taken(1);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(passes >= 3, "taken a file a slice ({passes} passes before the last)");
+        assert_eq!(whole, 2, "room for two");
+        assert_eq!(sliced, whole, "the slices admit what one pass admits");
+    }
+
+    #[test]
     fn a_mount_reads_no_more_bytes_than_the_store_has_room_for() {
         let (dir, mounts) = project_folder("bytes");
         let chunk = "x".repeat(100 << 10);

@@ -978,7 +978,12 @@ impl Tools {
             // brief and the how-to already carry.
             if !unchanged {
                 if let Some(mut reply) = reply {
-                    let memory = crate::memory_tools::brief(self, session);
+                    // While the start's mount reads the project's folders the notes are not in
+                    // the store yet: the hello does not wait for them, and says so (review 6 of
+                    // the catalogue lane, finding 8: it waited, and past its time came back
+                    // without them, saying nothing).
+                    let memory = if self.orient.mounting() { Err(()) } else { crate::memory_tools::brief(self, session).map_err(|_| ()) };
+                    let memory = memory.map_err(|()| reply.set("project_mounting", Json::from(PROJECT_MOUNTING))).ok().flatten();
                     reply.set("orientation", Json::from(hello_orientation(&self.orient, &session.id, memory.as_ref())));
                     if let Some(memory) = memory {
                         reply.set("project_memory", memory);
@@ -993,6 +998,10 @@ impl Tools {
         }
     }
 }
+
+/// What `agent_hello` says when the project's folders are still being mounted (the engine has
+/// just started on a project, or a remount had not landed in the hello's time).
+pub(crate) const PROJECT_MOUNTING: &str = "the project's folders are still being mounted: until the mount lands, this hello has no project_memory (the project's notes), and the orientation does not yet count the project's files; memory_list and memory_get give the notes once it has (a call that reads the project's files waits for the mount to land)";
 
 /// What `agent_hello` adds as `orientation` ([`crate::orient::hello`]).
 fn hello_orientation(shared: &crate::orient::Shared, session: &str, memory: Option<&Json>) -> String {

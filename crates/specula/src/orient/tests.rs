@@ -669,3 +669,34 @@ fn a_cut_at_the_ceiling_says_how_many_lines_were_left_out() {
     let short = fit(&first, rest[..2].to_vec());
     assert!(!short.contains("left out"), "{short}");
 }
+
+/// **`agent_hello` during a mount of the project's folders says so** (review 6 of the catalogue
+/// lane, finding 8): while the start's mount runs the hello does not wait for the notes and says
+/// the project is still being mounted; a hello whose notes call came back `mount_landing` (a
+/// remount that did not land in its time) says the same; neither drops `project_memory` without
+/// a word. With no mount the hello is as before.
+#[test]
+fn a_hello_during_a_mount_says_the_project_is_still_being_mounted() {
+    let hello = |tools: &Tools| text_of(&tools.call(&session("ann"), "agent_hello", &Json::parse(r#"{"name":"ann"}"#).unwrap()));
+    let tools = tools();
+    let quiet = hello(&tools);
+    assert!(quiet.get("project_mounting").is_none(), "{quiet}");
+    tools.orient.set_mounting(true);
+    let during = hello(&tools);
+    assert_eq!(during.get("project_mounting").and_then(Json::as_str), Some(crate::tools::PROJECT_MOUNTING), "{during}");
+    assert!(during.get("project_memory").is_none() && during.get("orientation").is_some(), "{during}");
+    // The notes' call held past its time, as the engine answers it.
+    let (tx, rx) = mpsc::channel::<Request>();
+    std::thread::spawn(move || {
+        for r in rx {
+            let out = match r.command {
+                Command::Hello { name, role, .. } => ToolOutput::text(Json::obj([("agent", Json::from(name)), ("role", Json::from(role)), ("resume_token", Json::from("1".repeat(32)))]).to_pretty()),
+                Command::Project(crate::project_tools::ProjectCall::OfKind { .. }) => crate::project_engine::mount_held_too_long(Some(7)),
+                _ => ToolOutput::text("{}"),
+            };
+            let _ = r.reply.send(out);
+        }
+    });
+    let late = hello(&Tools::new(tx, Vec::new()));
+    assert_eq!(late.get("project_mounting").and_then(Json::as_str), Some(crate::tools::PROJECT_MOUNTING), "{late}");
+}

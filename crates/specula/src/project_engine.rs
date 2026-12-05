@@ -68,15 +68,120 @@ fn waits_for_mount(call: &ProjectCall) -> bool {
 /// not the store, and are held all the same: an agent's `model_build` after its held
 /// `project_write` must build what that write wrote, never the disk as it was before it; kept on
 /// purpose, review 5's fix round), the timeline tools (they read timelines from
-/// the store) and `task_post` with a rail (it reads its timeline's length).
+/// the store), `task_post` with a rail (it reads its timeline's length), `world_undo` (an undo
+/// of a file entry writes the store, and a remount's landing would write the disk's text over
+/// it: review 6, finding 1) and `review_decide` (a rejection with `revert` is an undo).
 pub(crate) fn waits_for_store(command: &crate::tools::Command) -> bool {
-    use crate::tools::Command;
+    store_use(command) == StoreUse::Held
+}
+
+/// What a command does to the project's store while a mount reads the disk and lands: the
+/// table in docs/design/WORKERS.md, "What a mount holds". Every command is named in
+/// [`store_use`] with no catch-all arm, so a new one does not compile until it is decided
+/// (`tests/mount_hold_guard.rs` holds the match and every other path to the store).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum StoreUse {
+    /// Reads or writes the store: held until the mount has landed ([`Engine::store_hold`]).
+    Held,
+    /// Replaces the live world. The store is not the world's: it is handed to the next world
+    /// (`World::take_files`, `adopt_files`), and a mount whose read or landing spans the
+    /// replacement reads the disk again (`world_generation`, [`Engine::project_landing_pump`]).
+    ReadAgain,
+    /// Reads and writes no project file. A tool of this kind that needs the store (the module
+    /// host's `logic_build`, the l10n and memory tools, `model_export`'s commit) sends a project
+    /// call of its own, which is held as one.
+    None,
+}
+
+/// How `command` meets the store (see [`StoreUse`]).
+pub(crate) fn store_use(command: &crate::tools::Command) -> StoreUse {
+    use crate::tools::Command as C;
+    use StoreUse::{Held, None, ReadAgain};
     match command {
-        Command::Project(call) => waits_for_mount(call),
-        Command::Taste(_) | Command::ModelBuild(_) | Command::ModelExport(..) | Command::ModelReload | Command::Timeline(_) => true,
-        Command::Swarm(crate::swarm_tools::SwarmCall::TaskPost(spec, _)) => spec.parts.iter().any(|p| matches!(p.kind, crate::ask::PartKind::Rail { .. })),
-        _ => false,
+        C::Project(call) => {
+            if waits_for_mount(call) {
+                Held
+            } else {
+                None
+            }
+        }
+        C::Taste(_) | C::ModelBuild(_) | C::ModelExport(..) | C::ModelReload | C::Timeline(_) | C::Undo(_) => Held,
+        C::Swarm(crate::swarm_tools::SwarmCall::TaskPost(spec, _)) if spec.parts.iter().any(|p| matches!(p.kind, crate::ask::PartKind::Rail { .. })) => Held,
+        C::Review(crate::review_tools::ReviewCall::Decide { .. }) => Held,
+        C::Load { .. } | C::SaveGame(crate::save_tools::SaveCall::Read { .. }) => ReadAgain,
+        C::Swarm(_)
+        | C::Review(_)
+        | C::SaveGame(_)
+        | C::Spawn(_)
+        | C::Set(..)
+        | C::Delete(..)
+        | C::Query(_)
+        | C::Batch(_)
+        | C::Save { .. }
+        | C::Hello { .. }
+        | C::Frame(_)
+        | C::Env(_)
+        | C::View(_)
+        | C::Info
+        | C::GameState
+        | C::GameAct { .. }
+        | C::Perf { .. }
+        | C::PerfZones(_)
+        | C::PerfMemory { .. }
+        | C::PerfCapture(_)
+        | C::PerfLight(_)
+        | C::Time(_)
+        | C::Game { .. }
+        | C::History(_)
+        | C::Changes(_)
+        | C::Hash { .. }
+        | C::ClaimTake(_)
+        | C::ClaimRenew { .. }
+        | C::ClaimRelease { .. }
+        | C::ClaimShare { .. }
+        | C::ClaimList { .. }
+        | C::SpriteBake(_)
+        | C::Sight(_)
+        | C::TileGet { .. }
+        | C::TextEdit(_)
+        | C::TextGet { .. }
+        | C::Logic(_)
+        | C::ScopeLookup { .. }
+        | C::Physics(_)
+        | C::Nav(_)
+        | C::Place(_)
+        | C::Stream(_)
+        | C::Terrain(_)
+        | C::Ui(_)
+        | C::Playtest(_)
+        | C::Lex(_)
+        | C::LexLive(_)
+        | C::Anim(_)
+        | C::StudioRender(_)
+        | C::StudioDone(_)
+        | C::Vfx(_)
+        | C::Gi(_)
+        | C::Editor(_)
+        | C::DiskGate
+        | C::ReviewRoots
+        | C::EvidenceRefused(_)
+        | C::Security(_) => None,
     }
+}
+
+/// The answer to a call held for a mount whose time ran out before it landed (review 6,
+/// finding 4): `mount_landing`, retryable, with the mount's job while it still runs, as a write
+/// refused for the same reason is answered (rule 5: an agent decides from the code, not a text).
+pub(crate) fn mount_held_too_long(job: Option<u64>) -> ToolOutput {
+    let mut j = Json::obj([
+        ("error", Json::from("mount_landing")),
+        ("message", Json::from("the project's folders were still being mounted when this call's time ran out: it was not applied; try again once the mount has landed")),
+        ("retry", Json::Bool(true)),
+    ]);
+    if let Some(id) = job {
+        j.set("job", Json::from(id));
+    }
+    ToolOutput::error(j.to_string())
 }
 
 /// Files of a mount's read looked at in one pass of its landing ([`Engine::project_landing_pump`]).
@@ -389,14 +494,21 @@ impl Engine {
     /// Handles the calls held for a mount, in order, once it has landed (each inside its own
     /// call's trace, timed against its class's budget as any request is).
     pub(crate) fn pump_store_held(&mut self, server: &specula_protocol::Server) {
+        self.pump_store_held_with(|e, request| e.handle(request, server));
+    }
+
+    /// [`Engine::pump_store_held`], each call handed back to `run` (the engine's dispatch; a
+    /// test's own, to begin a mount as a call is handed back).
+    fn pump_store_held_with(&mut self, mut run: impl FnMut(&mut Engine, crate::tools::Request)) {
         // A held call whose time ran out while the mount read is answered now, unapplied (its
         // caller is about to give up), not when the mount lands.
         let now = Instant::now();
         if self.store_held.iter().any(|r| now > r.deadline) {
             let (late, keep): (VecDeque<_>, VecDeque<_>) = std::mem::take(&mut self.store_held).into_iter().partition(|r| now > r.deadline);
             self.store_held = keep;
+            let job = self.project.mounting.slot.get().map(|j| j.id);
             for r in late {
-                let _ = r.reply.send(ToolOutput::error("skipped: the project's folders were still being mounted when the call's time ran out; the command was not applied (try again)"));
+                let _ = r.reply.send(mount_held_too_long(job));
             }
         }
         while let Some(request) = self.store_release() {
@@ -405,7 +517,7 @@ impl Engine {
             let _c = ctx.enter();
             let started = Instant::now();
             self.store_releasing = true;
-            self.handle(request, server);
+            run(self, request);
             self.store_releasing = false;
             self.engine_work_done(ctx.call, Some(class), "request", started.elapsed());
         }
@@ -1054,6 +1166,9 @@ impl Engine {
         // Taken in a slice at a time ([`LANDING_SLICE`] files looked at a pass): the first now,
         // the rest in the passes after ([`Engine::project_landing_pump`]). Until it has landed
         // the mount's job is running: calls to the store stay held, and no sync starts.
+        // (Against the claims as they are now: a claimed file is never planned to be displaced,
+        // so the take's refusals and the import's agree: review 6, finding 6.)
+        self.project_tell_claimed();
         let taking = self.project.take_begin(read, self.world.files());
         self.project.mounting.reads += 1;
         self.project_landing = Some(Landing { id, generation, ask, mounts, workspace, rev: self.world.files_revision(), taking, again: 0 });
@@ -1076,8 +1191,10 @@ impl Engine {
     /// lands it when every file has been looked at. A slice looks at [`LANDING_SLICE`] files at
     /// most, so a read of any size holds the engine thread a slice at a time. Between two
     /// slices: a mount cancelled or stopped lands nothing; a world replaced is read again; a
-    /// store changed is taken again from its first file (twice; the third time the rest is taken
-    /// in one pass, so that a store that changes at every pass cannot keep a mount from landing).
+    /// store changed is taken again from its first file (twice; after that the take goes on a
+    /// slice a pass against the store as it is, so that a store that changed at every pass could
+    /// not keep a mount from landing). The store does not change while a mount lands: that branch
+    /// is a defence (`a_landing_cannot_see_the_store_change`).
     pub(crate) fn project_landing_pump(&mut self) {
         let Some(mut l) = self.project_landing.take() else { return };
         let _z = specula_core::profile::zone("project.landing");
@@ -1091,15 +1208,29 @@ impl Engine {
             self.project_mount_again(l.id, l.ask);
             return;
         }
-        let mut slice = self.landing_slice;
-        if self.world.files_revision() != l.rev {
-            specula_core::trace_event!(&crate::trace_sink::ENGINE, Info, "project.landing_again", why = "the store changed between two slices of a mount's landing", again = u64::from(l.again));
-            self.project.take_again(&mut l.taking, self.world.files());
-            l.rev = self.world.files_revision();
-            l.again += 1;
-            if l.again > 2 {
-                slice = usize::MAX;
+        let slice = self.landing_slice;
+        // Claims are not held while a mount lands: one taken between two slices changes which
+        // files the take may displace, so it is taken again as for a store that changed, and the
+        // take's refusals and the import's agree (review 6, finding 6).
+        let claims_moved = self.project_tell_claimed();
+        let store_moved = self.world.files_revision() != l.rev;
+        if store_moved || claims_moved {
+            // Nothing that changes the store runs while a mount lands (every path is held,
+            // refused or reads again: docs/design/WORKERS.md, "What a mount holds"), so a store
+            // that moved is a defence, not a path. Twice the take begins again; after that it
+            // goes on, still a slice a pass, against the store and claims as they are, and the
+            // import's own checks of the store's limits decide what lands (review 6, finding 5:
+            // the rest in one pass held the engine thread about 57 ms on a start of 19,990
+            // recipes).
+            if l.again < 2 {
+                let why = if store_moved { "the store changed between two slices of a mount's landing" } else { "the claims changed between two slices of a mount's landing" };
+                specula_core::trace_event!(&crate::trace_sink::ENGINE, Info, "project.landing_again", why = why, again = u64::from(l.again));
+                self.project.take_again(&mut l.taking, self.world.files());
+                l.again += 1;
+            } else {
+                specula_core::trace_event!(&crate::trace_sink::ENGINE, Warn, "project.landing_on", why = "the store changed between two slices of a mount's landing again: taken on as it is", again = u64::from(l.again));
             }
+            l.rev = self.world.files_revision();
         }
         let (from, found) = l.taking.progress();
         if from < found {
@@ -1112,7 +1243,7 @@ impl Engine {
             // two together are more than a pass may hold. Measured 2026-12-05, release: 26.3 ms
             // for a last slice of 3,621 files and the landing of 3,855 together.)
             let looked = l.taking.progress().0 - from;
-            if !done || (slice != usize::MAX && looked >= self.landing_slice / 2) {
+            if !done || looked >= self.landing_slice / 2 {
                 self.project_landing = Some(l);
                 return;
             }
@@ -1198,12 +1329,18 @@ impl Engine {
     /// After a mount ends (landed, refused or cancelled): the orientation brought up to date,
     /// the calls held for it run in order, and a sync asked for meanwhile starts.
     fn project_mount_after(&mut self) {
+        self.orient.set_mounting(false);
         self.orient_refresh();
         self.project_run_deferred();
         if !self.project_waiters.is_empty() {
             self.project_sync_start();
         }
         self.project_after_request();
+        // The hosted game's timeline requests kept while the mount ran are served now, before
+        // its next tick (review 6, finding 2).
+        if !self.project.mounting.slot.is_busy() {
+            self.serve_game_timelines();
+        }
     }
 
     /// `case_clash` when the store has `path` under another spelling (Unicode case folding).
@@ -1393,6 +1530,8 @@ impl Engine {
         let (reply, _nobody) = crate::jobs::channel();
         let ask = MountAsk { mounts, module: None, start: Some((Instant::now(), clean)), agent: None };
         let _ = self.project_mount_begin(crate::jobs::JobOwner::engine(START_MOUNT_OWNER), reply, ask);
+        // (Said to agent_hello, which does not wait for it: review 6, finding 8.)
+        self.orient.set_mounting(self.project.mounting.slot.is_busy());
     }
 
     /// Waits for the mount in progress to land (tests: they read the store a start mounted).
@@ -1414,8 +1553,8 @@ impl Engine {
 
     /// Tells the disk which project paths agents' live claims cover, so that a file one of them
     /// claimed is never displaced from the store to make room ([`project::Disk::claimed`]). The
-    /// claims are bounded; this looks at each once.
-    fn project_tell_claimed(&mut self) {
+    /// claims are bounded; this looks at each once. Whether what it tells changed.
+    fn project_tell_claimed(&mut self) -> bool {
         let now = Instant::now();
         let root = project::journal_path("");
         let claimed: Vec<String> = self
@@ -1428,7 +1567,9 @@ impl Engine {
                 crate::claims::Scope::Region { .. } => None,
             })
             .collect();
+        let changed = self.project.claimed != claimed;
         self.project.claimed = claimed;
+        changed
     }
 
     /// [`Engine::project_import`]; `ask_disk: false` for a mount's files, imported as its
@@ -2484,7 +2625,8 @@ mod mount_tests {
     /// a start of 19,990 recipes held the engine thread 126 ms in one piece): no pass looks at
     /// more than the slice's files, nothing of the mount is in the store until its last slice,
     /// the calls to the store stay held until then, and every file lands. A store changed
-    /// between two slices begins the take again (twice; then the rest goes in one pass).
+    /// between two slices begins the take again (twice; then the take goes on a slice a pass,
+    /// against the store as it is: review 6, finding 5).
     #[test]
     fn a_landing_takes_a_slice_a_pass_and_begins_again_when_the_store_changes() {
         let Some((mut e, root)) = engine("slices") else { return };
@@ -2525,13 +2667,55 @@ mod mount_tests {
         e.project_landing_pump();
         assert_eq!(progress(&e), Some((2, 9)));
         assert!(e.store_release().is_none(), "nothing is handed back before the landing");
-        // The third time the rest is taken in one pass, and the mount lands.
+        // The third time the take goes on from where it was, still a slice a pass, and lands.
         change(&mut e, 2);
         e.project_landing_pump();
+        assert_eq!(progress(&e), Some((4, 9)), "not taken again, and not the rest in one pass");
+        for _ in 0..8 {
+            if e.project_landing.is_none() {
+                break;
+            }
+            let before = progress(&e).map_or(0, |p| p.0);
+            e.project_landing_pump();
+            if let Some((now, _)) = progress(&e) {
+                assert!(now - before <= 2, "a slice a pass: {before} to {now}");
+            }
+        }
         assert!(e.project_landing.is_none() && !e.project.mounting.slot.is_busy(), "landed");
         assert_eq!(found(&e), 9, "every file landed");
         assert_eq!(e.project.mounting.reads, 0);
         assert!(e.store_release().is_some(), "the held call is handed back after the landing");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// **A landing is planned against the claims as they are** (review 6, finding 6): the disk
+    /// is told the live claims before the take begins, and a claim taken between two slices
+    /// begins the take again, as a store that changed does, so the take's refusals and the
+    /// import's are made against the same claims.
+    #[test]
+    fn a_claim_taken_between_two_slices_begins_the_take_again() {
+        let Some((mut e, root)) = engine("r6-claims") else { return };
+        for i in 0..9 {
+            put(&root, &format!("assets/ui/s{i}.json"), "{}");
+        }
+        e.landing_slice = 2;
+        let early = crate::claims::ClaimSpec { scope: crate::claims::Scope::path("/project/assets/ui/s1.json").unwrap(), lease: Duration::from_secs(60), note: String::new() };
+        e.swarm.claims.take(&e.world, "bob", "bob", early, std::time::Instant::now()).expect("bob's claim");
+        e.project_mount_start(root.join("assets"), None);
+        let until = std::time::Instant::now() + Duration::from_secs(60);
+        while e.project_landing.is_none() && e.project.mounting.slot.is_busy() && std::time::Instant::now() < until {
+            e.workers_wait_one(Duration::from_millis(50));
+        }
+        assert_eq!(e.project.claimed, ["assets/ui/s1.json"], "told before the take began");
+        let progress = |e: &Engine| e.project_landing.as_ref().map(|l| l.taking.progress());
+        e.project_landing_pump();
+        assert_eq!(progress(&e), Some((4, 9)), "nothing changed: the take goes on");
+        let later = crate::claims::ClaimSpec { scope: crate::claims::Scope::path("/project/assets/ui/s7.json").unwrap(), lease: Duration::from_secs(60), note: String::new() };
+        e.swarm.claims.take(&e.world, "cat", "cat", later, std::time::Instant::now()).expect("cat's claim");
+        e.project_landing_pump();
+        assert_eq!(progress(&e), Some((2, 9)), "a claim taken between two slices begins the take again");
+        e.project_mount_landed_now();
+        assert_eq!(e.world.files().keys().filter(|p| p.starts_with("assets/ui/s")).count(), 9, "every file landed");
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -2639,5 +2823,303 @@ mod mount_tests {
         assert_eq!(e.project.mounting.reads, 0, "the read came back during the drain");
         assert!(e.world.files().keys().all(|p| !p.starts_with("modules/")), "nothing of the stopped mount landed during the drain");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A loopback server with no tools, for [`Engine::handle`] and [`Engine::pump_store_held`]
+    /// (port 0: the system's choice; dropped at the test's end).
+    struct NoTools;
+    impl specula_protocol::ToolHandler for NoTools {
+        fn tools(&self) -> Vec<specula_protocol::ToolDef> {
+            Vec::new()
+        }
+        fn call(&self, _: &specula_protocol::SessionInfo, _: &str, _: &Json) -> ToolOutput {
+            ToolOutput::error("no tools")
+        }
+    }
+
+    fn server() -> specula_protocol::Server {
+        let config = specula_protocol::ServerConfig { bind: "127.0.0.1:0".into(), server_name: "mount-tests".into(), server_version: "0".into(), instructions: None };
+        specula_protocol::Server::start(config, std::sync::Arc::new(NoTools)).expect("a loopback server")
+    }
+
+    /// An agent's call as the engine receives it, from session `who`, and where its answer goes.
+    fn request(command: crate::tools::Command, who: &str, within: Duration) -> (crate::tools::Request, Receiver<ToolOutput>) {
+        let (reply, rx) = crate::jobs::channel();
+        let session = specula_protocol::SessionInfo { id: who.into(), client_name: "c".into(), client_version: "1".into(), protocol_version: "x".into() };
+        (crate::tools::Request { session, call: 0, command, reply, deadline: std::time::Instant::now() + within, trace: specula_core::trace::Ctx::current(), via: None }, rx)
+    }
+
+    /// Runs the engine thread's project work until the store is on disk.
+    fn synced(e: &mut Engine) {
+        for _ in 0..400 {
+            e.project_after_request();
+            if !e.project_syncing && e.world.files_revision() == e.project.synced_revision {
+                return;
+            }
+            e.workers_wait_one(Duration::from_millis(50));
+        }
+        panic!("the store reached the disk within twenty seconds");
+    }
+
+    fn undo(count: usize) -> crate::tools::Command {
+        crate::tools::Command::Undo(crate::journal::UndoRequest { ids: None, count, force: false })
+    }
+
+    /// **An agent's `world_undo` made while its remount reads the folder is held, and stands**
+    /// (review 6 of the catalogue lane, finding 1, the reviewer's probe through the engine's own
+    /// dispatch): before, the undo ran at once and the landing wrote the disk's text over it,
+    /// while the journal still held the undo. Now it is answered only after the landing, the
+    /// undo is applied to the store as landed, and both the store and the disk hold it.
+    #[test]
+    fn an_undo_during_a_remount_is_held_and_stands() {
+        let Some((mut e, root)) = engine("r6-undo") else { return };
+        let server = server();
+        let dir = module(&root);
+        assert!(!asked(&mut e, &dir, "ann", false).is_error);
+        let path = format!("{NAME}/src/lib.rs");
+        // ann, as her session names her and keys her (an undo is the caller's own).
+        let session = specula_protocol::SessionInfo { id: "ann".into(), client_name: "c".into(), client_version: "1".into(), protocol_version: "x".into() };
+        let (name, key) = (e.swarm.agent_name(&session), e.swarm.key(&session));
+        e.project_put(&path, |_| Ok("// B\n".into()), Writer::new(&name, Some(&key)), &name, crate::write_policy::Rule::Project).expect("ann's write");
+        synced(&mut e);
+        assert_eq!(std::fs::read_to_string(dir.join("src/lib.rs")).unwrap(), "// B\n", "the write reached the disk");
+        let (go, held) = hold(&mut e);
+        began(&held);
+        let rx = mount(&mut e, &dir, "ann", false);
+        let (u, undone) = request(undo(1), "ann", Duration::from_secs(60));
+        e.handle(u, &server);
+        assert!(undone.try_recv().is_err(), "the undo is held while the mount reads");
+        assert_eq!(text_of(&e, &path).as_deref(), Some("// B\n"), "and has not run");
+        drop(go);
+        let out = answer(&mut e, &rx);
+        assert!(!out.is_error, "{out:?}");
+        assert!(undone.try_recv().is_err(), "the mount is answered first");
+        e.pump_store_held(&server);
+        // (An undo of a file is answered once the disk has it.)
+        synced(&mut e);
+        let u = undone.try_recv().expect("the undo is answered once the mount has landed and the disk has it");
+        assert!(!u.is_error, "{u:?}");
+        let disk = std::fs::read_to_string(dir.join("src/lib.rs")).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(text_of(&e, &path).as_deref(), Some("// A\n"), "the undo stands in the store");
+        assert_eq!(disk, "// A\n", "and on disk");
+    }
+
+    /// **Nothing changes the store while a mount lands** (review 6, finding 5): between two
+    /// slices of a landing, every kind of writer of the store is held (an agent's project
+    /// write, an undo, a review decision, a taste tool) or refused retryable (the engine
+    /// thread's own writes), so the store's revision does not move from the first slice to the
+    /// last, and the take never begins again. A command that touches no project file goes on.
+    #[test]
+    fn a_landing_cannot_see_the_store_change() {
+        use crate::tools::Command;
+        let Some((mut e, root)) = engine("r6-still") else { return };
+        let server = server();
+        for i in 0..9 {
+            put(&root, &format!("assets/ui/s{i}.json"), "{}");
+        }
+        e.landing_slice = 2;
+        e.project_mount_start(root.join("assets"), None);
+        let until = std::time::Instant::now() + Duration::from_secs(60);
+        while e.project_landing.is_none() && e.project.mounting.slot.is_busy() && std::time::Instant::now() < until {
+            e.workers_wait_one(Duration::from_millis(50));
+        }
+        assert!(e.project_landing.is_some(), "the landing began");
+        let rev = e.world.files_revision();
+        let decide = Command::Review(crate::review_tools::ReviewCall::Decide { which: None, verdict: None, note: "no".into(), revert: true, decisions: Vec::new(), promote: false, force: false });
+        let file = ProjectCall::List { prefix: None, kind: None, after: None, limit: 10, reply: crate::jobs::channel().0 };
+        let taste = Command::Taste(crate::taste::TasteCall::BoardPut { board: "b".into(), text: "{}".into() });
+        let mut answers = Vec::new();
+        for command in [undo(3), decide, Command::Project(file), taste] {
+            let (r, rx) = request(command, "ann", Duration::from_secs(60));
+            e.handle(r, &server);
+            answers.push(rx);
+            e.project_landing_pump();
+        }
+        let refused = e.project_put("assets/ui/s0.json", |_| Ok("{\"x\": 1}".into()), Writer::new("ann", Some("ann")), "ann", crate::write_policy::Rule::Project).map(|_| ()).map_err(|x| x.code);
+        assert_eq!(refused, Err("mount_landing"));
+        assert_eq!(e.world.files_revision(), rev, "the store did not move under the landing");
+        assert!(answers.iter().all(|rx| rx.try_recv().is_err()), "every writer of the store is held");
+        let (info, info_rx) = request(Command::Info, "ann", Duration::from_secs(60));
+        e.handle(info, &server);
+        assert!(info_rx.try_recv().is_ok(), "a command that touches no project file goes on");
+        while e.project_landing.is_some() {
+            assert_eq!(e.world.files_revision(), rev, "nor at any later slice");
+            e.project_landing_pump();
+        }
+        assert_eq!(e.store_held.len(), 4, "the four still held");
+        e.pump_store_held(&server);
+        assert!(e.store_held.is_empty(), "every held call was handed back");
+        assert!(answers[..3].iter().all(|rx| rx.try_recv().is_ok()), "the undo, the decision and the project call are answered once it landed");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A hosted game that asks for its intro the first time its requests are served, and says
+    /// what it was told of it.
+    struct AsksIntro {
+        asked: bool,
+        told: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    }
+    const INTRO: &str = "assets/timelines/r6intro.json";
+    impl crate::game::Game for AsksIntro {
+        fn name(&self) -> &str {
+            "asks"
+        }
+        fn timeline_requests(&mut self, out: &mut Vec<crate::game::TimelineRequest>) {
+            if !std::mem::replace(&mut self.asked, true) {
+                out.push(crate::game::TimelineRequest::Play { path: INTRO.into(), window: false, skippable: true, restore: true });
+            }
+        }
+        fn timeline_event(&mut self, _: &mut crate::game::Ctx, e: &crate::game::TimelineEvent) {
+            let what = match &e.what {
+                crate::game::TimelineWhat::Started => "started".to_owned(),
+                crate::game::TimelineWhat::Ended { how, .. } => format!("ended {how}"),
+                _ => return,
+            };
+            self.told.lock().unwrap().push(what);
+        }
+    }
+
+    /// What the game is told of its intro, asked for while the start's mount reads (`during`)
+    /// or after it has landed, and whether it plays.
+    fn intro_told(name: &str, during: bool) -> Option<(Vec<String>, bool)> {
+        let (mut e, root) = engine(name)?;
+        put(&root, INTRO, r#"{"schema": "specula.timeline.v1", "duration": 5, "tracks": [{"kind": "events", "events": [{"t": 1, "name": "r6probe"}]}]}"#);
+        let told = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        e.game = Some(Box::new(AsksIntro { asked: false, told: std::sync::Arc::clone(&told) }));
+        e.game_name = "asks".into();
+        let (go, held) = hold(&mut e);
+        began(&held);
+        e.project_mount_start(root.join("assets"), Some(&root));
+        if during {
+            e.serve_game_timelines();
+            assert!(told.lock().unwrap().is_empty(), "nothing is said of it while the mount reads: {:?}", told.lock().unwrap());
+            assert!(e.timeline.playing.is_empty(), "and it does not play from a store that is not yet the project's");
+        }
+        drop(go);
+        e.project_mount_landed_now();
+        e.serve_game_timelines();
+        let playing = e.timeline.playing.iter().any(|p| p.path == INTRO);
+        let out = told.lock().unwrap().clone();
+        let _ = std::fs::remove_dir_all(&root);
+        Some((out, playing))
+    }
+
+    /// **A hosted game's timeline asked for during the start's mount plays once it lands, as
+    /// one asked for after** (review 6 of the catalogue lane, finding 2, the reviewer's probe
+    /// through the game's own requests: before, it was refused `not_found`, "there are: none",
+    /// or played, by when the worker ran). The game is told the same either way.
+    #[test]
+    fn a_games_timeline_asked_during_the_starts_mount_plays_once_it_lands() {
+        let Some((during, playing)) = intro_told("r6-tl", true) else { return };
+        let Some((after, playing_after)) = intro_told("r6-tl-after", false) else { return };
+        assert!(playing && playing_after, "the intro plays either way");
+        assert!(!during.iter().any(|t| t == "ended refused"), "never refused: {during:?}");
+        assert_eq!(during, after, "the game is told the same whether its intro was asked for during the mount or after");
+    }
+
+    /// **A held call whose time ran out is answered `mount_landing`, retryable, unapplied**
+    /// (review 6, findings 3 and 4: the release's deadline branch had no test, and answered
+    /// plain text). The calls still in time run, in order, and the release ends unset.
+    #[test]
+    fn a_held_call_past_its_time_is_refused_retryable_and_the_rest_run_in_order() {
+        let Some((mut e, root)) = engine("r6-late") else { return };
+        let server = server();
+        let (go, held) = hold(&mut e);
+        began(&held);
+        e.project_mount_start(root.join("assets"), Some(&root));
+        let (first, first_rx) = request(crate::tools::Command::ModelReload, "ann", Duration::from_secs(60));
+        let (late, late_rx) = request(crate::tools::Command::ModelReload, "ann", Duration::from_secs(60));
+        let (last, last_rx) = request(crate::tools::Command::ModelReload, "ann", Duration::from_secs(60));
+        let late = crate::tools::Request { deadline: std::time::Instant::now() - Duration::from_millis(1), ..late };
+        for r in [first, late, last] {
+            assert!(e.store_hold(r).is_none());
+        }
+        let job = e.project.mounting.slot.get().map(|j| j.id).expect("the start's mount runs");
+        drop(go);
+        e.project_mount_landed_now();
+        e.pump_store_held(&server);
+        let out = late_rx.try_recv().expect("the late call is answered");
+        let j = json(&out);
+        assert!(out.is_error, "{j}");
+        assert_eq!(j.get("error").and_then(Json::as_str), Some("mount_landing"), "{j}");
+        assert_eq!(j.get("retry").and_then(Json::as_bool), Some(true), "{j}");
+        assert!(j.get("message").and_then(Json::as_str).is_some_and(|m| m.contains("not applied")), "{j}");
+        assert!(super::mount_held_too_long(Some(job)).content.iter().any(|c| matches!(c, specula_protocol::Content::Text(t) if t.contains(&format!("\"job\":{job}")))), "it names the mount's job while it runs");
+        assert!(first_rx.try_recv().is_ok() && last_rx.try_recv().is_ok(), "the calls in time ran");
+        assert!(!e.store_releasing && e.store_held.is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// **A call handed back as a mount begins is held again at the front** (review 6, findings
+    /// 3 and 7, seed S1): the order of the calls held for a mount is kept across a second
+    /// mount that begins while the first one's calls are handed back, and the release ends.
+    #[test]
+    fn a_call_handed_back_as_a_mount_begins_is_held_again_first() {
+        let Some((mut e, root)) = engine("r6-rehold") else { return };
+        let dir = module(&root);
+        let (go, held) = hold(&mut e);
+        began(&held);
+        e.project_mount_start(root.join("assets"), Some(&root));
+        let taste = crate::tools::Command::Taste(crate::taste::TasteCall::BoardPut { board: "b".into(), text: "{}".into() });
+        for c in [crate::tools::Command::ModelReload, crate::tools::Command::ModelBuild(crate::world::ModelSpec::new("recipes/b.json")), taste] {
+            let (r, _rx) = request(c, "ann", Duration::from_secs(60));
+            assert!(e.store_hold(r).is_none());
+        }
+        drop(go);
+        e.project_mount_landed_now();
+        // The first call handed back begins a mount (as a call's own dispatch might) before it
+        // is looked at: it is held again, first, and nothing else is handed back.
+        let (go, held) = hold(&mut e);
+        began(&held);
+        let mut ran = Vec::new();
+        let mut once = Some(dir.clone());
+        e.pump_store_held_with(|e, r| {
+            if let Some(d) = once.take() {
+                let _rx = mount(e, &d, "ann", false);
+            }
+            if let Some(r) = e.store_hold(r) {
+                ran.push(r);
+            }
+        });
+        assert!(ran.is_empty(), "nothing runs while the new mount reads");
+        assert!(!e.store_releasing, "the release ended");
+        let order: Vec<&str> = e.store_held.iter().map(|r| match r.command {
+            crate::tools::Command::ModelReload => "reload",
+            crate::tools::Command::ModelBuild(_) => "build",
+            crate::tools::Command::Taste(_) => "taste",
+            _ => "other",
+        }).collect();
+        assert_eq!(order, ["reload", "build", "taste"], "held again in the order they came");
+        drop(go);
+        e.project_mount_landed_now();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// **A module's folder that holds another mount is an overlap** (review 6, finding 7, seed
+    /// S3: only the other half, a folder inside another mount, was tested).
+    #[test]
+    fn a_module_folder_that_holds_another_mount_is_an_overlap() {
+        let root = scratch("holds");
+        let dir = module(&root);
+        let inner = crate::project::Mount { name: "modules/inner".into(), root: dir.join("src"), kind: crate::project::MountKind::Module };
+        let ask = super::ModuleAsk { dir, others: vec![inner], full: false, taken: None };
+        let out = super::module_check(&ask, NAME).expect_err("a folder holding another mount is refused");
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(json(&out).get("error").and_then(Json::as_str), Some("mount_overlap"));
+    }
+
+    /// Every command's place in the table (no catch-all: a new command fails to compile in
+    /// [`super::store_use`]); here, the ones review 6 found unheld, and the ones that are not.
+    #[test]
+    fn the_commands_that_touch_the_store_are_held() {
+        use super::{store_use, StoreUse};
+        use crate::tools::Command;
+        assert_eq!(store_use(&undo(1)), StoreUse::Held);
+        let decide = Command::Review(crate::review_tools::ReviewCall::Decide { which: None, verdict: None, note: String::new(), revert: false, decisions: Vec::new(), promote: false, force: false });
+        assert_eq!(store_use(&decide), StoreUse::Held);
+        assert_eq!(store_use(&Command::Load { name: "w".into(), force: false }), StoreUse::ReadAgain);
+        assert_eq!(store_use(&Command::Info), StoreUse::None);
+        assert_eq!(store_use(&Command::DiskGate), StoreUse::None);
     }
 }

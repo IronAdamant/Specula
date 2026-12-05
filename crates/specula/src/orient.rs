@@ -26,7 +26,7 @@
 
 use crate::project::FileKind;
 use std::collections::{BTreeMap, VecDeque};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// The orientation's ceiling, in bytes.
@@ -585,6 +585,9 @@ pub struct Shared {
     told: Mutex<BTreeMap<String, u64>>,
     /// The store's entries as of the newest refresh (one shared copy: `catalog::mirror`).
     lent: Mutex<Lent>,
+    /// The start's mount of the project's folders is still reading or landing: until it has
+    /// landed the store is not yet the project's ([`Shared::mounting`]).
+    mounting: AtomicBool,
 }
 
 impl Default for Shared {
@@ -596,6 +599,7 @@ impl Default for Shared {
             snaps: Mutex::new(Snaps { order: 0, kept: VecDeque::from([first]) }),
             told: Mutex::new(BTreeMap::new()),
             lent: Mutex::new(Lent { order: 0, files: crate::catalog::mirror::Files::default() }),
+            mounting: AtomicBool::new(false),
         }
     }
 }
@@ -605,6 +609,16 @@ fn locked<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 impl Shared {
+    /// Whether the start's mount is still reading or landing (set on the engine thread, read by
+    /// `agent_hello` on its caller's: review 6 of the catalogue lane, finding 8).
+    pub fn mounting(&self) -> bool {
+        self.mounting.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn set_mounting(&self, on: bool) {
+        self.mounting.store(on, Ordering::Release);
+    }
+
     /// A refresh's place in line: taken (on the engine thread) before its facts are made, and
     /// given back with them to [`Shared::set`], so facts made later never lose to facts made
     /// earlier, wherever each was made.
