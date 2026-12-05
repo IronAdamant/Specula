@@ -1320,8 +1320,10 @@ line.
 **7.13. A divisor local to a bone's pieces** (2026-12-05). 7.3 divides the whole bone's `ψ` by
 one `L`, the greatest any piece or cap asks: one steep step (a short piece where the size jumps)
 weakens the field all along the bone, and where that bone is joined (7.5, 7.9) a weak field moves
-the joined surface (a knee whose thigh had a 5 mm step at its top lost a third of its girth's
-share of the join). So where the greatest `√(1 + D_j²)` or cap's need is more than
+the joined surface: a thigh whose size steps by 5 mm over its top 5 mm, jointed to a shin bent
+by 60 degrees, took the step's `L` of 2.44 for 1.01 and the knee's girth grew by 2.6%; with the
+divisor below, by 0.015% (`a_step_at_a_bones_top_leaves_the_girth_at_its_far_joint`; at a
+straight knee 7.8's width is nothing and the girth did not move either way). So where the greatest `√(1 + D_j²)` or cap's need is more than
 `caro::LOCAL_FROM` (1.25) times the least of the pieces', the bone takes
 
 `F = max(ψ · r(τ), c)`,
@@ -1349,6 +1351,17 @@ the inequality again in `f64` on the stored knots** with `10⁻⁹` to spare; wh
 the bone keeps one divisor. So the proof rests on the check, not on the sweeps. Not counted: the
 `f32` rounding of `r`'s interpolation (a few units in the last place of `ψ`, inside the slack of
 7.6's `σ`), held by the same tests as the rest.
+
+**Held by test.** `every_part_changes_no_faster_than_its_bound` gives half its bones forms (in a
+quarter of those only the middle, only the back or only the squareness changes along the bone,
+so that each term of `D` is the one that counts somewhere): over a million pairs a formed bone's
+`ψ` reached 0.99985 of its `L`, and with the offset's or the squareness's term left out of `D`
+the test fails. `ranges_hold_every_value_of_formed_bodies` samples 7.6's range over 12,000 balls
+of bodies whose bones mostly carry forms; with a section's `m` taken without its back it fails.
+Measured there, a range (its top under the held level) is a median 3.3 times the spread of
+forty-one values sampled in its ball, and 1.06 times the ball's width. Of the five test bodies,
+the three whose bones have a piece asking over 1.25 times another mesh differently with 7.13;
+with it off all five read the bytes they read before 7.12 (`the_same_bytes_every_time`).
 
 **What 7.3 to 7.6 do not say.**
 

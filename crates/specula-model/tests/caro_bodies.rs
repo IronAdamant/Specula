@@ -103,8 +103,13 @@ fn each_test_body_meshes_closed_as_one_surface() {
 /// all but pelvis_legs, whose runs do not taper at their joints; then every vertex normal taken
 /// from the field's slope, 7.10, which moved all five; then the mend of turned faces of
 /// 2026-12-05, 7.11, which moved all five again, the same in debug and release, keeping each
-/// mesh's triangle count and closed surface: with it switched off the hashes before it hold).
-const HASHES: [u64; 5] = [0x66ae_11c7_cbdb_d2d3, 0xa740_57a9_d1c1_5f32, 0xd297_e3b2_9634_345d, 0x3d06_5c90_291c_0d44, 0x93c0_4ee2_ed44_c51f];
+/// mesh's triangle count and closed surface: with it switched off the hashes before it hold;
+/// then, on 2026-12-05, DISTANCE_FIELDS.md 7.13's divisor local to a bone's pieces, which moved
+/// the biped, the quadruped and the forked body, whose bones have a piece that asks over 1.25
+/// times another: with `caro::LOCAL_FROM` infinite all five hashes before it hold, so 7.12's
+/// sections leave a recipe of symmetric sections bit for bit, and the serpent and pelvis_legs,
+/// which 7.13 does not reach, keep theirs).
+const HASHES: [u64; 5] = [0xeeaf_2046_3cac_1db5, 0x84cb_5a9d_c4ac_b984, 0xd297_e3b2_9634_345d, 0xfec1_2414_f74c_a748, 0x93c0_4ee2_ed44_c51f];
 
 /// The same recipe makes the same bytes twice, and the same in a debug and a release build.
 #[test]
