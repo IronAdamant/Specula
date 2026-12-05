@@ -1203,8 +1203,11 @@ pub struct Taking {
     /// Files refused while taking, in the order they were looked at: counted
     /// ([`Disk::refuse`]) only by [`Disk::take_end`], so a take dropped partway (a mount stopped,
     /// cancelled or read again) or begun again leaves no refusal of a file that never landed.
-    refused: Vec<(String, FileKind, Unmirrored, (u64, Option<SystemTime>))>,
+    refused: Vec<(String, FileKind, Unmirrored, FoundAs)>,
 }
+
+/// A file's size and time as a walk found it.
+type FoundAs = (u64, Option<SystemTime>);
 
 impl Taking {
     /// How many of the files found have been looked at, and how many were found.
