@@ -158,8 +158,10 @@ fn tokens(src: &str) -> Vec<(Tok, usize)> {
                 match at(j) {
                     'x' => j += 3,
                     'u' if at(j + 1) == '{' => {
+                        // Up to the closing brace, however long: underscores are legal
+                        // (`'\u{1_F_6_0_0}'`, review 3 of the lane, defect 1a).
                         j += 2;
-                        while j < n && c[j] != '}' && j < i + 12 {
+                        while j < n && c[j] != '}' {
                             j += 1;
                         }
                         j += 1;
@@ -268,7 +270,7 @@ fn tokens(src: &str) -> Vec<(Tok, usize)> {
 #[test]
 fn every_literal_form_is_one_token() {
     let literals = [
-        "'a'", "'\\''", "'\"'", "'\\\\'", "'\\n'", "'\\0'", "'\\x7f'", "'\\u{1F600}'", "'é'", "b'a'", "b'\\''", "b'\"'", "b'\\x7f'", "\"a\\\"b\"", "\"a\\\\\"", "b\"a\\\"b\"", "c\"a\\\"b\"", "r\"a\\\"",
+        "'a'", "'\\''", "'\"'", "'\\\\'", "'\\n'", "'\\0'", "'\\x7f'", "'\\u{1F600}'", "'\\u{1_F_6_0_0}'", "'\\u{0000_0000_0041}'", "'é'", "b'a'", "b'\\''", "b'\"'", "b'\\x7f'", "\"a\\\"b\"", "\"a\\\\\"", "b\"a\\\"b\"", "c\"a\\\"b\"", "r\"a\\\"",
         "r#\"a\"b\"#", "r##\"a\"#b\"##", "br\"a\"", "br#\"a\"b\"#", "cr\"a\\\"", "cr#\"a\"b\"#", "'a", "'static", "1.0e-5", "0x1e", "1_000u64",
     ];
     for lit in literals {
@@ -370,8 +372,28 @@ fn compiled_elsewhere(path: &str, toks: &[(Tok, usize)], scanned: bool, nervus: 
     let mut out = Vec::new();
     let dir = path.rsplit_once('/').map_or("", |(d, _)| d);
     let read = |lit: &str| lit.ends_with(".rs") && !lit.starts_with('/') && !lit.contains(':') && !lit.contains('\\') && known.contains(&normalise(&format!("{dir}/{lit}")));
+    // Whether each token lies inside an inline `mod NAME { … }`: a `#[path]` there is read by
+    // rustc from a folder named after the module, which the check of the literal does not follow.
+    let mut inline_mod = vec![false; toks.len()];
+    let mut braces: Vec<bool> = Vec::new();
+    for k in 0..toks.len() {
+        if is_punct(toks.get(k), '{') {
+            let opens_mod = k >= 2 && is_ident(toks.get(k - 2), "mod") && matches!(toks.get(k - 1), Some((Tok::Ident(_), _)));
+            braces.push(opens_mod);
+        } else if is_punct(toks.get(k), '}') {
+            braces.pop();
+        }
+        inline_mod[k] = braces.iter().any(|m| *m);
+    }
     for k in 0..toks.len() {
         let line = toks[k].1;
+        // A macro invoked through a fragment (`$m!(…)`) or an attribute built from one
+        // (`#[$a …]`): either can be `include!` or `#[path]` once the macro is expanded, which a
+        // scan of the text cannot follow (review 3 of the lane, defect 1b). The one use in the
+        // workspace is allowed by its file and form.
+        if is_punct(toks.get(k), '$') && matches!(toks.get(k + 1), Some((Tok::Ident(_), _))) && is_punct(toks.get(k + 2), '!') {
+            out.push(format!("{path}:{line}: a macro invoked through a fragment (`$x!`: it may be include!, which the scan cannot see)"));
+        }
         if is_ident(toks.get(k), "include") && is_punct(toks.get(k + 1), '!') {
             let lit = match (toks.get(k + 2), toks.get(k + 3), toks.get(k + 4)) {
                 (Some((Tok::Punct('(' | '[' | '{'), _)), Some((Tok::Str(s), _)), Some((Tok::Punct(')' | ']' | '}'), _))) => Some(s.as_str()),
@@ -403,6 +425,17 @@ fn compiled_elsewhere(path: &str, toks: &[(Tok, usize)], scanned: bool, nervus: 
             }
             end += 1;
         }
+        // Any fragment inside the attribute (`#[$a]`, `#[$k = …]`, `#[cfg_attr(x, $k = …)]`).
+        // Allowed: `#[$meta]` in vk.rs, whose every invocation is in the same file and scanned.
+        if (open..end).any(|m| is_punct(toks.get(m), '$')) {
+            // Exactly `#[$meta]` or `#[$meta:meta]`.
+            let e = open + 3;
+            let meta_only = e == end || (is_punct(toks.get(e), ':') && is_ident(toks.get(e + 1), "meta") && e + 2 == end);
+            let allowed = path == "crates/specula-gpu/src/vk.rs" && is_punct(toks.get(open + 1), '$') && is_ident(toks.get(open + 2), "meta") && meta_only;
+            if !allowed {
+                out.push(format!("{path}:{line}: an attribute built from a macro fragment (`#[$x`: it may be #[path], which the scan cannot see)"));
+            }
+        }
         for m in open..end {
             if is_ident(toks.get(m), "path") && is_punct(toks.get(m + 1), '=') {
                 let lit = match toks.get(m + 2) {
@@ -411,6 +444,8 @@ fn compiled_elsewhere(path: &str, toks: &[(Tok, usize)], scanned: bool, nervus: 
                 };
                 if nervus {
                     out.push(format!("{path}:{line}: #[path] in a nervus module (the file it names would lie outside the nervus path)"));
+                } else if inline_mod[k] {
+                    out.push(format!("{path}:{line}: #[path] inside an inline module (rustc reads it from the module's folder, not the file's)"));
                 } else if !lit.is_some_and(read) {
                     out.push(format!("{path}:{line}: #[path] to a file the scan does not read (only one literal naming a .rs file it reads)"));
                 }
@@ -540,7 +575,11 @@ fn walk(dir: &Path, root: &Path, out: &mut Vec<(String, String)>) {
     for p in entries {
         let name = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
         if p.is_dir() {
-            if name != "target" && !name.starts_with('.') {
+            // Only cargo's own target folders are skipped (the workspace root's, or one beside a
+            // `Cargo.toml`): a module may be named `target` (`src/target/mod.rs`), review 3 of the
+            // lane, defect 1c.
+            let cargo_target = name == "target" && (dir == root || dir.join("Cargo.toml").is_file());
+            if !cargo_target && !name.starts_with('.') {
                 walk(&p, root, out);
             }
         } else if name.ends_with(".rs") {
@@ -659,6 +698,17 @@ fn the_scan_refuses_each_evasion_and_ignores_comments() {
         ("#[path] out of the tree", other, "#[path = \"../../../../elsewhere/x.rs\"] mod x;", "#[path] to a file"),
         ("#[path] by an absolute name", other, "#[path = \"/elsewhere/x.rs\"] mod x;", "#[path] to a file"),
         ("#[path] in a nervus module", nervus, "#[path = \"lib.rs\"] mod again;", "#[path] in a nervus"),
+        // Review 3 of the lane, defect 1. (a) A unicode escape longer than eight characters
+        // (underscores are legal) threw the tokens off and hid what followed.
+        ("a unicode escape with underscores", nervus, &format!("macro_rules! two {{ ($a:literal $b:literal) => {{}}; }} two!('\\u{{1_F_6_0_0}}'\"'\");\n{OPENLY}\n// \""), "public static"),
+        // (b) `include!` and `#[path]` made from a macro's fragment, in any file.
+        ("include! through a fragment", other, "macro_rules! inc { ($m:ident) => { $m!(\"zz_r3.inc\"); }; } inc!(include);", "macro invoked through a fragment"),
+        ("include! through a fragment in a nervus module", nervus, "macro_rules! inc { ($m:ident) => { $m!(\"zz_r3.inc\"); }; } inc!(include);", "macro invoked through a fragment"),
+        ("#[path] through a fragment", other, "macro_rules! pth { ($k:ident) => { #[$k = \"zz_r3p.inc\"] pub mod viapath; }; } pth!(path);", "attribute built from a macro fragment"),
+        ("#[path] through a fragment in cfg_attr", other, "macro_rules! pth { ($k:ident) => { #[cfg_attr(all(), $k = \"zz_r3p.inc\")] pub mod viapath; }; } pth!(path);", "attribute built from a macro fragment"),
+        ("#[$meta] outside its one allowed file", other, "macro_rules! m { ($(#[$meta:meta])* $i:item) => { $(#[$meta])* $i }; }", "attribute built from a macro fragment"),
+        // (c) `#[path]` inside an inline module is read by rustc from the module's folder.
+        ("#[path] in an inline module", other, "pub mod target { #[path = \"lib.rs\"] pub mod rogue; }", "inside an inline module"),
     ];
     let mut wrong = Vec::new();
     for (what, path, src, says) in refused {
@@ -695,6 +745,27 @@ fn the_scan_refuses_each_evasion_and_ignores_comments() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// The walk skips only cargo's own target folders: a module named `target` is read (review 3 of
+/// the lane, defect 1c).
+#[test]
+fn the_walk_reads_a_module_named_target() {
+    let ws = Path::new(env!("CARGO_TARGET_TMPDIR")).join("calibratio-walk");
+    let _ = std::fs::remove_dir_all(&ws);
+    let write = |rel: &str| {
+        let p = ws.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, "").unwrap();
+    };
+    for rel in ["Cargo.toml", "target/root.rs", "crates/a/Cargo.toml", "crates/a/target/built.rs", "crates/a/src/lib.rs", "crates/a/src/target/mod.rs", "crates/a/src/target/deeper/target/x.rs"] {
+        write(rel);
+    }
+    let mut files = Vec::new();
+    walk(&ws, &ws, &mut files);
+    let read: Vec<&str> = files.iter().map(|(p, _)| p.as_str()).collect();
+    let _ = std::fs::remove_dir_all(&ws);
+    assert_eq!(read, ["crates/a/src/lib.rs", "crates/a/src/target/deeper/target/x.rs", "crates/a/src/target/mod.rs"]);
+}
+
 // ── 3. determinism ──────────────────────────────────────────────────────────────────────────
 
 /// Platform maths: each differs between targets (libm, compiler-rt, or fused on one target and a
@@ -719,7 +790,8 @@ fn determinism(path: &str, src: &str) -> Vec<String> {
         if UNORDERED.contains(&x.as_str()) {
             out.push(format!("{path}:{line}: {x} (iteration order differs between runs)"));
         }
-        if PLATFORM_MATHS.contains(&x.as_str()) && is_punct(toks.get(k + 1), '(') && k >= 1 {
+        // Called or not: `let g = f64::mul_add;` is the same maths (review 3 of the lane, 1d).
+        if PLATFORM_MATHS.contains(&x.as_str()) && k >= 1 {
             let method = is_punct(toks.get(k - 1), '.');
             let pathed = k >= 2 && path_sep(&toks, k - 2);
             let through_dmath = pathed && k >= 3 && is_ident(toks.get(k - 3), "dmath");
@@ -752,6 +824,8 @@ fn the_number_record_and_every_nervus_module_use_no_platform_maths() {
         // what followed it from this guard as well.
         ("fn q(c: char) -> bool { matches!(c, '\\''|'\"') }\nfn f(a: f64) -> f64 { a.mul_add(2.0, 1.0) }", true),
         ("const S: &core::ffi::CStr = cr#\"a\"b\"#;\nfn f(a: f64) -> f64 { a.mul_add(2.0, 1.0) }", true),
+        // Review 3 of the lane, defect 1d: the function taken as a value, not called.
+        ("pub fn fused2(a: f64) -> f64 { let g = f64::mul_add; g(a, 2.0, 1.0) }", true),
     ];
     for (src, fails) in seeded {
         assert_eq!(!determinism("crates/x/src/nervus.rs", src).is_empty(), fails, "{src}");
