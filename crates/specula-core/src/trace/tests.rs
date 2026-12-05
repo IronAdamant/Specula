@@ -217,8 +217,44 @@ fn a_thread_tick_overrides_the_engines() {
 fn the_nonblocking_read_sees_buffered_events() {
     static SUB: Subsystem = Subsystem::new("test.nonblocking");
     trace_event!(&SUB, Error, "test.last");
-    let last = last_nonblocking(RING_CAPACITY);
-    assert!(last.iter().any(|e| e.subsystem == "test.nonblocking"));
+    // The read skips any lock another test holds at that moment (and says so): the guarantee is
+    // that a read that skipped nothing has the event, wherever it is (buffer or ring).
+    loop {
+        let (last, skipped) = last_nonblocking_with(RING_CAPACITY);
+        if !skipped.any() {
+            assert!(last.iter().any(|e| e.subsystem == "test.nonblocking"));
+            break;
+        }
+        std::thread::yield_now();
+    }
+}
+
+#[test]
+fn the_nonblocking_read_says_what_it_skipped() {
+    static SUB: Subsystem = Subsystem::new("test.nonblocking.skip");
+    trace_event!(&SUB, Error, "test.skipped");
+    let mine = |v: &[Event]| v.iter().any(|e| e.subsystem == "test.nonblocking.skip");
+    // A held lock is WouldBlock for this thread too, so no second thread is needed. Nothing
+    // here records or flushes while a guard is held.
+    {
+        let _registry = lock(&THREADS);
+        let (_, skipped) = last_nonblocking_with(RING_CAPACITY);
+        assert!(skipped.registry && skipped.any());
+    }
+    {
+        let _ring = lock(&RING);
+        let (_, skipped) = last_nonblocking_with(RING_CAPACITY);
+        assert!(skipped.ring && !skipped.registry && skipped.any());
+    }
+    {
+        // With both held the event, in a buffer or in the ring, cannot be seen: an assertion
+        // that it is there (the old form of the test) fails, and the read says why.
+        let _registry = lock(&THREADS);
+        let _ring = lock(&RING);
+        let (last, skipped) = last_nonblocking_with(RING_CAPACITY);
+        assert!(!mine(&last), "the event is behind the held locks");
+        assert!(skipped.registry && skipped.ring);
+    }
 }
 
 #[test]
