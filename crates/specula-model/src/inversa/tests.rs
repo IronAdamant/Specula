@@ -247,7 +247,7 @@ fn a_small_piece_far_from_the_origin_is_judged_rightly() {
     let idx = s.tris.as_flattened();
     for at in [[1000.0f32; 3], [1000.0, 0.0, 0.0]] {
         let far: Vec<V3> = s.positions.iter().map(|p| [p[0] + at[0], p[1] + at[1], p[2] + at[2]]).collect();
-        let field = |q: V3| -> f32 { (0..3).map(|k| (f64::from(q[k]) - f64::from(at[k])).powi(2)).sum::<f64>().sqrt() as f32 - 0.01 };
+        let field = |q: V3| -> f32 { (0..3).map(|k| (f64::from(q[k]) - f64::from(at[k])) * (f64::from(q[k]) - f64::from(at[k]))).sum::<f64>().sqrt() as f32 - 0.01 };
         let f = against_field(&far, idx, field);
         assert!(f.holds(), "at {at:?}: {f:?}");
         let Truth::Field { step } = f.truth else { unreachable!() };
