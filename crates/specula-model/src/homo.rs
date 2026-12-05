@@ -26,7 +26,7 @@
 //! measured body").
 
 use specula_core::Json;
-use specula_corpus::{Body, Frame, Joint, Side};
+use specula_corpus::{Body, Frame, Joint, Sex, Side};
 
 use crate::dmath;
 use crate::figure::{measure as tape, Shaping};
@@ -66,6 +66,205 @@ pub fn resolution_for(body: &Body) -> u32 {
 /// accepts a reach down to −1.09 cm (deltoids narrower than the acromions, which no shoulder
 /// has), and a section must be at least half a millimetre deep.
 pub const SHOULDER_OUTER_LEAST: f64 = 0.2;
+
+/// The range of bodies over which a person's measures are held (FABRICA.md, "At the corpus's
+/// limits"): what the forty bodies of the test cover (`forty_bodies_across_the_range_measure_
+/// their_bodies`), each measure within its tolerance. Statures at least [`HELD_INSIDE`] inside the
+/// survey's least and greatest; builds (standard errors from the usual weight for the stature)
+/// from [`HELD_BUILDS`]`.0` to `.1`; at most one trait set (any trait, to its limit of ±3). The
+/// pose and the join are the shape's own in every one ([`SHAPING`]). Outside it a body still
+/// builds, and its answer says so ([`limits_note`]): the bodies at the corpus's limits read some
+/// measures off ([`OUT_AT_THE_LIMITS`]).
+pub const HELD_INSIDE: f64 = 0.005;
+/// See [`HELD_INSIDE`].
+pub const HELD_BUILDS: (f64, f64) = (-1.8, 2.2);
+
+/// How a body at the corpus's limits is asked for: at a corner of its sex's statures (half a
+/// millimetre inside) and of the weights for that stature (a fifth of a percent inside), or at
+/// the median stature and the usual weight for it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum At {
+    Corner { tall: bool, heavy: bool },
+    Median,
+}
+
+/// A body at the corpus's limits that the test builds and measures (`bodies_at_the_corpus_
+/// limits_measure_their_bodies`).
+#[derive(Clone, Copy, Debug)]
+pub struct LimitBody {
+    pub name: &'static str,
+    pub sex: Sex,
+    pub at: At,
+    pub traits: &'static [(&'static str, f64)],
+}
+
+impl LimitBody {
+    /// Its stature, metres, as asked.
+    pub fn stature(&self) -> f64 {
+        let [short, tall] = specula_corpus::ansur::statures(self.sex).map(|mm| mm / 1000.0);
+        match self.at {
+            At::Corner { tall: true, .. } => tall - 0.0005,
+            At::Corner { tall: false, .. } => short + 0.0005,
+            At::Median => Body::typical(self.sex).stature(),
+        }
+    }
+
+    /// Its weight, kilograms, as asked (`None`: the usual weight for its stature, a build of 0).
+    pub fn weight(&self) -> Option<f64> {
+        let [lo, hi] = Body::weights(self.sex, f64::from(self.stature() as f32));
+        match self.at {
+            At::Corner { heavy: true, .. } => Some(hi * 0.998),
+            At::Corner { heavy: false, .. } => Some(lo * 1.002),
+            At::Median => None,
+        }
+    }
+
+    /// The body, its numbers in single precision as a recipe reads them.
+    pub fn body(&self) -> Result<Body, specula_corpus::BodyError> {
+        let narrow = |x: f64| f64::from(x as f32);
+        let body = match self.weight() {
+            Some(w) => Body::new(self.sex, narrow(self.stature()), narrow(w)),
+            None => Body::with_build(self.sex, narrow(self.stature()), 0.0),
+        };
+        body?.with_traits(&self.traits.iter().map(|(n, v)| (*n, narrow(*v))).collect::<Vec<_>>())
+    }
+}
+
+/// The bodies at the corpus's limits (review 2 of the person; the last two from review 3):
+/// each sex at its shortest and tallest and its lightest and heaviest for that, two median men
+/// with traits at their limits, and the tallest lightest man and woman whose deltoids the corpus
+/// gives narrower than their acromions.
+pub const LIMIT_BODIES: [LimitBody; 12] = {
+    const fn c(name: &'static str, sex: Sex, tall: bool, heavy: bool) -> LimitBody {
+        LimitBody { name, sex, at: At::Corner { tall, heavy }, traits: &[] }
+    }
+    [
+        c("female shortest 1.409 m lightest 32.6 kg", Sex::Female, false, false),
+        c("female shortest 1.409 m heaviest 80.9 kg", Sex::Female, false, true),
+        c("female tallest 1.829 m lightest 54.8 kg", Sex::Female, true, false),
+        c("female tallest 1.829 m heaviest 136.1 kg", Sex::Female, true, true),
+        c("male shortest 1.492 m lightest 34.2 kg", Sex::Male, false, false),
+        c("male shortest 1.492 m heaviest 96.5 kg", Sex::Male, false, true),
+        c("male tallest 1.993 m lightest 61.1 kg", Sex::Male, true, false),
+        c("male tallest 1.993 m heaviest 172.2 kg", Sex::Male, true, true),
+        LimitBody { name: "median man, thighs +3 hips -3", sex: Sex::Male, at: At::Median, traits: &[("thighs", 3.0), ("hips", -3.0)] },
+        LimitBody { name: "median man, legs -3 arms +3 hands +3", sex: Sex::Male, at: At::Median, traits: &[("legs", -3.0), ("arms", 3.0), ("hands", 3.0)] },
+        LimitBody { name: "female tallest lightest, shoulders +3 biceps -3", sex: Sex::Female, at: At::Corner { tall: true, heavy: false }, traits: &[("shoulders", 3.0), ("biceps", -3.0)] },
+        LimitBody { name: "male tallest lightest, shoulders +3 biceps -3", sex: Sex::Male, at: At::Corner { tall: true, heavy: false }, traits: &[("shoulders", 3.0), ("biceps", -3.0)] },
+    ]
+};
+
+/// A measure a body at the corpus's limits reads off its tolerance, not mended (FABRICA.md, "At
+/// the corpus's limits"): the body (a [`LIMIT_BODIES`] name), the measure (a mark's `what`),
+/// the share off it reads, in a few words what is seen, and why.
+#[derive(Clone, Copy, Debug)]
+pub struct OffAtLimit {
+    pub body: &'static str,
+    pub measure: &'static str,
+    pub off: f32,
+    pub seen: &'static str,
+    pub why: &'static str,
+}
+
+/// Every measure off its tolerance at the corpus's limits, what it reads and why. The test holds
+/// each to what it reads (within a tenth of a point) and fails one that comes within its
+/// tolerance; a build outside the held range ([`HELD_INSIDE`]) names them in its answer.
+pub const OUT_AT_THE_LIMITS: [OffAtLimit; 18] = {
+    const fn o(body: &'static str, measure: &'static str, off: f32, seen: &'static str, why: &'static str) -> OffAtLimit {
+        OffAtLimit { body, measure, off, seen, why }
+    }
+    const SHOULDER: &str = "the arm as round as its biceps hangs under the acromion; the survey's deltoids reach 1 cm past it";
+    const CHEST: &str = "research A13: no outline of the survey's chest breadth and depth is as far round";
+    const JOIN_WAIST: &str = "swelled by the join at the trunk's level joint";
+    const ARM: &str = "not traced: the thinnest biceps under the broadest shoulder, the shoulder's section swelling the arm by the join";
+    const NECK: &str = "not traced: the broadest collar bones' join swells the neck's foot";
+    [
+        o("female shortest 1.409 m heaviest 80.9 kg", "ankle girth", 0.1002, "wide", "the forty's ankle (7.3's 3g/2 charge), on the shortest shin"),
+        o("female tallest 1.829 m lightest 54.8 kg", "shoulder breadth", 0.0651, "broad", SHOULDER),
+        o("female tallest 1.829 m lightest 54.8 kg", "upper-arm girth", 0.0269, "thick", "the shoulder's section only as deep outside as the deltoids reach: the arm's field is weaker"),
+        o("male tallest 1.993 m lightest 61.1 kg", "shoulder breadth", 0.0602, "broad", SHOULDER),
+        o("male shortest 1.492 m heaviest 96.5 kg", "thigh girth", 0.5290, "the thighs fuse into one piece under the crotch", "the thighs are one piece 2.2 cm under the crotch, where the cut square to the thigh meets the middle line"),
+        o("male shortest 1.492 m heaviest 96.5 kg", "leg length (crotch height)", -0.0327, "the crotch is high", "the thighs' tops cross the middle line 4.5 cm over the crotch, and the join holds them together under it"),
+        o("male shortest 1.492 m heaviest 96.5 kg", "buttock depth", 0.0169, "deep", "swelled by the join"),
+        o("male shortest 1.492 m heaviest 96.5 kg", "waist depth", 0.0252, "deep", JOIN_WAIST),
+        o("male shortest 1.492 m heaviest 96.5 kg", "chest girth", -0.1744, "too square", CHEST),
+        o("male tallest 1.993 m heaviest 172.2 kg", "chest girth", -0.1740, "too square", CHEST),
+        o("median man, thighs +3 hips -3", "waist depth", 0.0215, "deep", JOIN_WAIST),
+        o("median man, legs -3 arms +3 hands +3", "hip breadth", -0.0106, "narrow", "the thighs' tops reach only 0.985 of the hips: on short legs the greatest is under the band"),
+        o("female tallest lightest, shoulders +3 biceps -3", "shoulder breadth", 0.1017, "broad", "the corpus's deltoids are 0.9 cm narrower than its acromions (reach −0.43 cm); the shoulder's outer side is held to its floor and the arm hangs under the acromion"),
+        o("female tallest lightest, shoulders +3 biceps -3", "upper-arm girth", 0.0819, "thick", ARM),
+        o("female tallest lightest, shoulders +3 biceps -3", "neck girth", 0.0294, "thick", NECK),
+        o("male tallest lightest, shoulders +3 biceps -3", "shoulder breadth", 0.0836, "broad", "the corpus's deltoids are 0.3 cm narrower than its acromions (reach −0.17 cm); the shoulder's outer side is held to its floor and the arm hangs under the acromion"),
+        o("male tallest lightest, shoulders +3 biceps -3", "upper-arm girth", 0.0508, "thick", ARM),
+        o("male tallest lightest, shoulders +3 biceps -3", "neck girth", 0.0224, "thick", NECK),
+    ]
+};
+
+/// Whether a body lies in the range its measures are held over ([`HELD_INSIDE`]).
+pub fn held(body: &Body) -> bool {
+    // (A micrometre and a millionth of a spread of slack: a recipe's numbers are single
+    // precision, and the forty's statures and builds are asked at the range's very ends.)
+    let [short, tall] = specula_corpus::ansur::statures(body.sex()).map(|mm| mm / 1000.0);
+    let (s, b) = (body.stature(), body.build());
+    let set = specula_corpus::ansur::traits().iter().filter(|(name, _)| body.trait_value(name).is_some_and(|v| v != 0.0)).count();
+    s >= short + HELD_INSIDE - 1e-6 && s <= tall - HELD_INSIDE + 1e-6 && b >= HELD_BUILDS.0 - 1e-6 && b <= HELD_BUILDS.1 + 1e-6 && set <= 1
+}
+
+/// The most bytes [`limits_note`] says.
+pub const MAX_LIMITS_NOTE: usize = 640;
+
+/// What a build of a body outside the held range ([`held`]) says in its answer: that it is
+/// outside, the measures known to be off on the listed body at the corpus's limits nearest it
+/// (by stature as a share of its sex's span, build over four spreads, and each trait over six),
+/// the worst known miss, and where it is written. `None` for a body in the range. At most
+/// [`MAX_LIMITS_NOTE`] bytes.
+pub fn limits_note(body: &Body) -> Option<String> {
+    if held(body) {
+        return None;
+    }
+    let span = {
+        let [short, tall] = specula_corpus::ansur::statures(body.sex()).map(|mm| mm / 1000.0);
+        tall - short
+    };
+    let traits = specula_corpus::ansur::traits();
+    let apart = |other: &Body| {
+        let d = |x: f64| x * x;
+        d((body.stature() - other.stature()) / span) + d((body.build() - other.build()) / 4.0) + traits.iter().map(|(n, _)| d((body.trait_value(n).unwrap_or(0.0) - other.trait_value(n).unwrap_or(0.0)) / 6.0)).sum::<f64>()
+    };
+    let listed = |name: &str| OUT_AT_THE_LIMITS.iter().any(|o| o.body == name);
+    let nearest = LIMIT_BODIES
+        .iter()
+        .filter(|l| l.sex == body.sex() && listed(l.name))
+        .filter_map(|l| l.body().ok().map(|b| (apart(&b), l.name)))
+        .min_by(|x, y| x.0.total_cmp(&y.0))
+        .map(|(_, name)| name);
+    let worst = OUT_AT_THE_LIMITS.iter().max_by(|x, y| x.off.abs().total_cmp(&y.off.abs()));
+    // (Where it is written and the worst first, so that a cut at the bound takes only rows.)
+    let mut text = format!(
+        "this body (stature {:.3} m, build {:+.2}) is outside the range its measures are held over (statures {} mm inside the survey's, builds {} to {:+}, at most one trait set; FABRICA.md, \"At the corpus's limits\")",
+        body.stature(),
+        body.build(),
+        HELD_INSIDE * 1000.0,
+        HELD_BUILDS.0,
+        HELD_BUILDS.1
+    );
+    if let Some(w) = worst {
+        text += &format!("; the worst known: {} {:+.1}% ({}) on the {}", w.measure, w.off * 100.0, w.seen, w.body);
+    }
+    if let Some(name) = nearest {
+        let rows: Vec<String> = OUT_AT_THE_LIMITS.iter().filter(|o| o.body == name).map(|o| format!("{} {:+.1}% ({})", o.measure, o.off * 100.0, o.seen)).collect();
+        text += &format!("; known off on the nearest body measured there ({name}): {}", rows.join(", "));
+    }
+    if text.len() > MAX_LIMITS_NOTE {
+        let mut end = MAX_LIMITS_NOTE - 3;
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        text.truncate(end);
+        text += "...";
+    }
+    Some(text)
+}
 
 /// The squareness a section may have (the field's own range, [`crate::caro::SQUARE`]).
 const SQUARE: (f64, f64) = (2.0, 12.0);
@@ -856,6 +1055,30 @@ pub fn hanging(body: &Body, shaping: &Shaping) -> Homo {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every body at the corpus's limits is outside the held range and its note says so, within
+    /// its bound, naming the nearest listed body's measures; the median man and woman are inside
+    /// and say nothing. The shortest heaviest man is told his thighs fuse.
+    #[test]
+    fn a_body_outside_the_held_range_is_told_what_is_known_off() {
+        for l in &LIMIT_BODIES {
+            let body = l.body().unwrap();
+            let note = limits_note(&body).unwrap_or_else(|| panic!("{}: no note", l.name));
+            assert!(note.len() <= MAX_LIMITS_NOTE && note.contains("FABRICA.md") && note.contains("the worst known: thigh girth +52.9%"), "{}: {note}", l.name);
+            if OUT_AT_THE_LIMITS.iter().any(|o| o.body == l.name) {
+                assert!(note.contains(&format!("({})", l.name)), "{}: {note}", l.name);
+            }
+        }
+        let short_heavy = LIMIT_BODIES.iter().find(|l| l.at == (At::Corner { tall: false, heavy: true }) && l.sex == Sex::Male).unwrap();
+        let note = limits_note(&short_heavy.body().unwrap()).unwrap();
+        println!("{note}");
+        assert!(note.contains("thigh girth +52.9% (the thighs fuse into one piece under the crotch)"), "{note}");
+        for sex in Sex::BOTH {
+            assert_eq!(limits_note(&Body::typical(sex)), None);
+        }
+        // (What a row adds is short, and the whole is cut at the bound in any case.)
+        assert!(OUT_AT_THE_LIMITS.iter().all(|o| o.seen.len() <= 60 && o.measure.len() <= 40));
+    }
 
     /// The perimeter is a circle's and an ellipse's where those are known, grows with the
     /// squareness toward the rectangle's, and the squareness solved from a perimeter gives it back.

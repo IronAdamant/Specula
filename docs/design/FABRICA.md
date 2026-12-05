@@ -253,6 +253,15 @@ heaviest person measured), two median men with three traits at their limits at o
   the two heaviest men (−17.4%, research A13), the shortest heaviest woman's ankle (+10.0%, the
   forty's ankle on the shortest shin), and the two median men with traits at their limits (waist
   depth +2.2%; hip breadth −1.1%). No tolerance was widened.
+- *A caller is told (review 3 of the person).* The list is `homo::OUT_AT_THE_LIMITS`, with the
+  bodies `homo::LIMIT_BODIES`, and the test reads them. The measures are held over the range the
+  forty cover (`homo::held`): statures at least 5 mm inside the survey's least and greatest,
+  builds from −1.8 to +2.2, at most one trait set (to its limit of ±3), at the shape's own pose
+  and join. A body outside it still builds, and its answer carries a note (`Model::notes`, at
+  most 640 bytes, `homo::limits_note`): that it is outside, the worst known miss (the thigh girth
+  +52.9%: the thighs fuse into one piece under the crotch), the measures known to be off on the
+  listed body nearest it, and this section. Every body here is outside; the four named bodies
+  and the forty are inside and say nothing.
 
 ## Decided: generators within generators (2026-12-04)
 

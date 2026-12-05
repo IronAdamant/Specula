@@ -783,6 +783,11 @@ impl Ctx<'_> {
             // A person: its body's numbers made into a `body` shape, read as a recipe reads one
             // (so every check of a body's is made on it), its refusals at this shape's path.
             let (person, shaping) = self.figure_body_as(n, crate::homo::SHAPING)?;
+            // (Outside the range its measures are held over, the answer says so, and which are
+            // known to be off: review 3 of the person.)
+            if let Some(text) = crate::homo::limits_note(&person) {
+                self.tally.note(format!("{}: {text}", n.path));
+            }
             person_resolution = Some(i64::from(crate::homo::resolution_for(&person)));
             let json = crate::homo::Homo::new(&person, &shaping).recipe(crate::homo::resolution_for(&person));
             let parser = super::Parser { style: self.style, known: std::collections::BTreeSet::new() };

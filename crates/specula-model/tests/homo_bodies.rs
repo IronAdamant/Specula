@@ -67,6 +67,7 @@ struct Built {
     triangles: usize,
     open: usize,
     hash: u64,
+    notes: Vec<String>,
     seconds: f64,
 }
 
@@ -87,7 +88,7 @@ fn try_person(sex: Sex, stature: f64, mass: Mass, traits: &[(&str, f64)]) -> Res
     let posed = Surface::new(&l.positions, &l.indices);
     let down = Surface::new(&hanging.lods[0].positions, &hanging.lods[0].indices);
     let measures = homo::measure(&homo.marks(), &posed, Some(&down));
-    Ok(Built { measures, triangles: l.indices.len() / 3, open: l.open_edge_count(), hash: l.content_hash(), seconds })
+    Ok(Built { measures, triangles: l.indices.len() / 3, open: l.open_edge_count(), hash: l.content_hash(), notes: m.notes.clone(), seconds })
 }
 
 /// The table of one person's measures, as the design page has it.
@@ -116,6 +117,9 @@ fn named() -> Vec<(&'static str, Sex, f64, f64)> {
     ]
 }
 
+/// What a build outside the range its measures are held over says (`homo::limits_note`).
+const OUTSIDE: &str = "outside the range its measures are held over";
+
 /// The design page whose table of measures the median man and woman are held to.
 const PAGE: &str = include_str!("../../../docs/design/FABRICA.md");
 
@@ -134,6 +138,7 @@ fn the_named_bodies_measure_what_their_bodies_do() {
     for (i, (name, sex, stature, build)) in named().into_iter().enumerate() {
         let b = person(sex, stature, Mass::Build(build), &[]);
         assert_eq!(b.open, 0, "{name}: open edges");
+        assert!(homo::held(&body_of(sex, stature, Mass::Build(build), &[])) && !b.notes.iter().any(|n| n.contains(OUTSIDE)), "{name}: {:?}", b.notes);
         let rows = table(&b.measures);
         printed += &format!("{name}: {} triangles, built in {:.2} s\n{}\n", b.triangles, b.seconds, rows.join("\n"));
         bad.extend(failures(name, &b.measures));
@@ -183,6 +188,9 @@ fn forty_bodies_across_the_range_measure_their_bodies() {
         if b.open != 0 {
             bad.push(format!("{name}: {} open edges", b.open));
         }
+        if !homo::held(&body_of(sex, stature, Mass::Build(build), &set)) || b.notes.iter().any(|n| n.contains(OUTSIDE)) {
+            bad.push(format!("{name}: outside the held range, or said so: {:?}", b.notes));
+        }
         for r in &b.measures {
             if r.off().abs() > worst.0 && r.mark.what != "chest girth" {
                 worst = (r.off().abs(), format!("{name}: {}", r.mark.what));
@@ -204,70 +212,33 @@ over the forty, each measure's least and greatest share off:
     assert!(bad.is_empty(), "{}\n\n{printed}", bad.join("\n"));
 }
 
-/// What the bodies at the corpus's limits read off their tolerances, named, each with what it
-/// read (the share off) and why; not mended in this slice (FABRICA.md, "At the corpus's
-/// limits"). A named measure must read what it is listed at (within a tenth of a point), so it
-/// cannot grow worse unseen, and one that comes within its tolerance must leave the list.
-const OUT_AT_THE_LIMITS: &[(&str, &str, f32, &str)] = &[
-    ("female shortest 1.409 m heaviest 80.9 kg", "ankle girth", 0.1002, "the forty's ankle (7.3's 3g/2 charge), on the shortest shin"),
-    ("female tallest 1.829 m lightest 54.8 kg", "shoulder breadth", 0.0651, "the arm as round as its biceps hangs under the acromion; the survey's deltoids reach 1 cm past it"),
-    ("female tallest 1.829 m lightest 54.8 kg", "upper-arm girth", 0.0269, "the shoulder's section only as deep outside as the deltoids reach: the arm's field is weaker"),
-    ("male tallest 1.993 m lightest 61.1 kg", "shoulder breadth", 0.0602, "the arm as round as its biceps hangs under the acromion; the survey's deltoids reach 1 cm past it"),
-    ("male shortest 1.492 m heaviest 96.5 kg", "thigh girth", 0.5290, "the thighs are one piece 2.2 cm under the crotch, where the cut square to the thigh meets the middle line"),
-    ("male shortest 1.492 m heaviest 96.5 kg", "leg length (crotch height)", -0.0327, "the thighs' tops cross the middle line 4.5 cm over the crotch, and the join holds them together under it"),
-    ("male shortest 1.492 m heaviest 96.5 kg", "buttock depth", 0.0169, "swelled by the join"),
-    ("male shortest 1.492 m heaviest 96.5 kg", "waist depth", 0.0252, "swelled by the join at the trunk's level joint"),
-    ("male shortest 1.492 m heaviest 96.5 kg", "chest girth", -0.1744, "research A13: no outline of the survey's chest breadth and depth is as far round"),
-    ("male tallest 1.993 m heaviest 172.2 kg", "chest girth", -0.1740, "research A13: no outline of the survey's chest breadth and depth is as far round"),
-    ("median man, thighs +3 hips -3", "waist depth", 0.0215, "swelled by the join at the trunk's level joint"),
-    ("median man, legs -3 arms +3 hands +3", "hip breadth", -0.0106, "the thighs' tops reach only 0.985 of the hips: on short legs the greatest is under the band"),
-    ("female tallest lightest, shoulders +3 biceps -3", "shoulder breadth", 0.1017, "the corpus's deltoids are 0.9 cm narrower than its acromions (reach −0.43 cm); the shoulder's outer side is held to its floor and the arm hangs under the acromion"),
-    ("female tallest lightest, shoulders +3 biceps -3", "upper-arm girth", 0.0819, "not traced: the thinnest biceps under the broadest shoulder, the shoulder's section swelling the arm by the join"),
-    ("female tallest lightest, shoulders +3 biceps -3", "neck girth", 0.0294, "not traced: the broadest collar bones' join swells the neck's foot"),
-    ("male tallest lightest, shoulders +3 biceps -3", "shoulder breadth", 0.0836, "the corpus's deltoids are 0.3 cm narrower than its acromions (reach −0.17 cm); the shoulder's outer side is held to its floor and the arm hangs under the acromion"),
-    ("male tallest lightest, shoulders +3 biceps -3", "upper-arm girth", 0.0508, "not traced: the thinnest biceps under the broadest shoulder, the shoulder's section swelling the arm by the join"),
-    ("male tallest lightest, shoulders +3 biceps -3", "neck girth", 0.0224, "not traced: the broadest collar bones' join swells the neck's foot"),
-];
-
-/// A body asked for by name, sex, stature, mass and traits.
-type Asked = (String, Sex, f64, Mass, Vec<(&'static str, f64)>);
-
-/// The bodies at the corpus's limits (review 2 of the person): each sex at its shortest and
-/// tallest stature (half a millimetre inside) and its lightest and heaviest weight for that
-/// stature (a fifth of a percent inside: the body mass indices of the lightest and the heaviest
-/// person measured), and two median men with several traits at their limits at once. Each builds
-/// at the shape's own defaults into one closed surface and measures its body as the forty do,
-/// but for the measures [`OUT_AT_THE_LIMITS`] names.
+/// The bodies at the corpus's limits (`homo::LIMIT_BODIES`; review 2 of the person, the last two
+/// from review 3): each sex at its shortest and tallest stature (half a millimetre inside) and
+/// its lightest and heaviest weight for that stature (a fifth of a percent inside: the body mass
+/// indices of the lightest and the heaviest person measured), two median men with several traits
+/// at their limits at once, and the tallest lightest man and woman with `shoulders` +3 and
+/// `biceps` -3. Each builds at the shape's own defaults into one closed surface and measures its
+/// body as the forty do, but for the measures `homo::OUT_AT_THE_LIMITS` names: a named measure
+/// must read what it is listed at (within a tenth of a point), so it cannot grow worse unseen,
+/// and one that comes within its tolerance must leave the list. Each lies outside the range the
+/// measures are held over, and its answer says so.
 #[test]
 fn bodies_at_the_corpus_limits_measure_their_bodies() {
-    let narrow = |x: f64| f64::from(x as f32);
-    let mut bodies: Vec<Asked> = Vec::new();
-    for sex in Sex::BOTH {
-        let [short, tall] = ansur::statures(sex).map(|mm| mm / 1000.0);
-        for (sname, stature) in [("shortest", short + 0.0005), ("tallest", tall - 0.0005)] {
-            let [lo, hi] = Body::weights(sex, narrow(stature));
-            for (wname, weight) in [("lightest", lo * 1.002), ("heaviest", hi * 0.998)] {
-                bodies.push((format!("{} {sname} {stature:.3} m {wname} {weight:.1} kg", sex.name()), sex, stature, Mass::Weight(weight), Vec::new()));
-            }
-        }
-    }
-    let man = Body::typical(Sex::Male).stature();
-    bodies.push(("median man, thighs +3 hips -3".into(), Sex::Male, man, Mass::Build(0.0), vec![("thighs", 3.0), ("hips", -3.0)]));
-    bodies.push(("median man, legs -3 arms +3 hands +3".into(), Sex::Male, man, Mass::Build(0.0), vec![("legs", -3.0), ("arms", 3.0), ("hands", 3.0)]));
-    // (Review 3 of the person: the corpus accepts deltoids narrower than the acromions here, and
-    // the shoulder's outer depth is held to its floor, `homo::SHOULDER_OUTER_LEAST`.)
-    for sex in Sex::BOTH {
-        let tall = ansur::statures(sex)[1] / 1000.0 - 0.0005;
-        let weight = Body::weights(sex, narrow(tall))[0] * 1.002;
-        bodies.push((format!("{} tallest lightest, shoulders +3 biceps -3", sex.name()), sex, tall, Mass::Weight(weight), vec![("shoulders", 3.0), ("biceps", -3.0)]));
-    }
     let mut bad = Vec::new();
     let mut printed = String::new();
-    for (name, sex, stature, mass, set) in &bodies {
-        let b = match try_person(*sex, *stature, *mass, set) {
+    for l in &homo::LIMIT_BODIES {
+        let (name, stature) = (l.name, l.stature());
+        let mass = l.weight().map_or(Mass::Build(0.0), Mass::Weight);
+        if let homo::At::Corner { tall, heavy } = l.at {
+            let asked = format!("{} {} {stature:.3} m {} {:.1} kg", l.sex.name(), if tall { "tallest" } else { "shortest" }, if heavy { "heaviest" } else { "lightest" }, l.weight().unwrap_or(0.0));
+            assert!(l.traits.is_empty() == (asked == name), "{name}: asked as {asked}");
+        }
+        let body = l.body().unwrap_or_else(|er| panic!("{name}: {er}"));
+        let b = match try_person(l.sex, stature, mass, l.traits) {
             Ok(b) => b,
             Err(er) => {
-                printed += &format!("{name}: refused: {er}\n");
+                printed += &format!("{name}: refused: {er}
+");
                 bad.push(format!("{name}: refused at the shape's defaults: {er}"));
                 continue;
             }
@@ -275,23 +246,27 @@ fn bodies_at_the_corpus_limits_measure_their_bodies() {
         if b.open != 0 {
             bad.push(format!("{name}: {} open edges", b.open));
         }
+        // (Outside the held range, and its answer says so, bounded.)
+        let said: Vec<&String> = b.notes.iter().filter(|n| n.contains(OUTSIDE)).collect();
+        if homo::held(&body) || said.len() != 1 || said[0].len() > homo::MAX_LIMITS_NOTE + 32 || !said[0].contains("FABRICA.md") {
+            bad.push(format!("{name}: held {}, its answer's notes {:?}", homo::held(&body), b.notes));
+        }
         let worst = b.measures.iter().filter(|r| r.mark.what != "chest girth").max_by(|x, y| x.off().abs().total_cmp(&y.off().abs())).map_or(String::new(), |r| format!("{} {:+.2}%", r.mark.what, r.off() * 100.0));
         printed += &format!("{name}: {} triangles, {:.2} s; worst (but the chest's girth) {worst}
 ", b.triangles, b.seconds);
         for r in &b.measures {
-            match OUT_AT_THE_LIMITS.iter().find(|(body, what, _, _)| body == name && *what == r.mark.what) {
-                Some((_, _, listed, why)) if r.holds() => bad.push(format!("{name}: {} now holds ({:+.2}%; listed at {:+.2}%, {why}): take it off the list", r.mark.what, r.off() * 100.0, listed * 100.0)),
-                Some((_, _, listed, _)) if (r.off() - listed).abs() > 0.001 => bad.push(format!("{name}: {} reads {:+.2}%, listed at {:+.2}%", r.mark.what, r.off() * 100.0, listed * 100.0)),
+            match homo::OUT_AT_THE_LIMITS.iter().find(|o| o.body == name && o.measure == r.mark.what) {
+                Some(o) if r.holds() => bad.push(format!("{name}: {} now holds ({:+.2}%; listed at {:+.2}%, {}): take it off the list", r.mark.what, r.off() * 100.0, o.off * 100.0, o.why)),
+                Some(o) if (r.off() - o.off).abs() > 0.001 => bad.push(format!("{name}: {} reads {:+.2}%, listed at {:+.2}%", r.mark.what, r.off() * 100.0, o.off * 100.0)),
                 Some(_) => {}
                 None => bad.extend(failures(name, std::slice::from_ref(r))),
             }
         }
     }
-    for (body, what, _, _) in OUT_AT_THE_LIMITS {
-        assert!(bodies.iter().any(|(name, ..)| name == body), "{body} ({what}) is no body of the test");
+    for o in &homo::OUT_AT_THE_LIMITS {
+        assert!(homo::LIMIT_BODIES.iter().any(|l| l.name == o.body), "{} ({}) is no body of the test", o.body, o.measure);
     }
     println!("{printed}");
-    assert_eq!(bodies.len(), 12);
     assert!(bad.is_empty(), "{}
 
 {printed}", bad.join("
