@@ -198,9 +198,9 @@ fingertip from 1.5% short to 1% long (a station is at most twice its bone's leng
 The 5th-percentile woman (1.52 m) and the 95th-percentile man (1.87 m) hold every tolerance too (since the working line's merge of 2026-12-05 the ankle and where the legs part are held looser, each by what the forty then read: `homo.rs` says by how much; the waist's and chest's breadths and depths are back at 2% since DISTANCE_FIELDS.md 7.13; worst: the ankle +6.6%, the shoulders +3.5%), and so do forty bodies drawn over the survey's statures, both sexes, builds from −1.8 to +2.2 standard errors with one trait at a time (a body the corpus refuses is drawn half a spread heavier), eight with a trait three spreads out; the test prints each measure's span over them, from its least to its greatest. The corners of the range are the next paragraph's.
 
 **At the corpus's limits** (review 2 of the person, 2026-12-06; `bodies_at_the_corpus_limits_measure_their_bodies`).
-Ten more bodies are built and measured as the forty are: each sex at its shortest and tallest
+Twelve more bodies are built and measured as the forty are: each sex at its shortest and tallest
 stature and its lightest and heaviest weight for it (the body mass indices of the lightest and the
-heaviest person measured), and two median men with three traits at their limits at once.
+heaviest person measured), two median men with three traits at their limits at once, and the tallest lightest man and woman with `shoulders` +3 and `biceps` −3.
 
 - *The shoulders (a rule, applied).* The survey's deltoids reach `r = (bideltoid − biacromial)/2`
   past the acromion, under which the frame puts the shoulder joint: 1.0 cm on the tallest lightest
@@ -217,6 +217,18 @@ heaviest person measured), and two median men with three traits at their limits 
   stands 3.4 cm past the deltoids' line. Moving the upper arm's middle inward by that much (an
   offset) made it wider, not narrower (+6.7%): not adopted. The woman's upper-arm girth then reads
   +2.7% (+2.0% before): the outer depth weakens the arm's field.
+- *The shoulder's floor (review 3 of the person; the engine's own estimate).* With traits at their
+  limits the corpus accepts deltoids narrower than the acromions: over its accepted bodies `r` is
+  as low as −1.09 cm (the tallest lightest woman with `shoulders` +3, `biceps` −3, `chest` −3),
+  which no shoulder has, and a depth of nothing, which the field refuses (so the rule above
+  refused such bodies). The outer depth is now `max(r, 0.2 b)`, `b` the flexed biceps' radius
+  (`homo::SHOULDER_OUTER_LEAST`): over every stature and weight the corpus accepts with no trait
+  set, the least `r` is 0.233 `b` (the tallest lightest man; 0.26 for the woman), so the floor
+  moves no such body. Swept: no body the corpus accepts, at three statures and three weights a
+  sex with every trait alone at ±3 and `shoulders`, `biceps` and `chest` at −3, 0 and +3 together
+  (966 bodies), is given a section the field refuses. The tallest lightest man and woman with
+  `shoulders` +3 and `biceps` −3 (`r` −0.17 and −0.43 cm) build and read wide at the shoulders
+  (+8.4%, +10.2%), the upper arm (+5.1%, +8.2%) and the neck (+2.2%, +2.9%): named below.
 - *The thighs of the shortest heaviest man (traced, not mended).* His thighs are one piece 2.2 cm
   under the crotch (the thigh girth read +52.9%: the cut square to the thigh meets the middle line
   1.2 cm under the station, which is 1 cm under the crotch). The cause, by removing bones: the two
@@ -235,7 +247,8 @@ heaviest person measured), and two median men with three traits at their limits 
   Not adopted: the mend wants the thighs' tops and the trunk's end reshaped together.
 - *Named, not mended:* the test lists every measure still off its tolerance at the limits, what it
   reads and why (`OUT_AT_THE_LIMITS`); a listed measure that grows worse, or comes back within its
-  tolerance, fails the test. Twelve measures on seven bodies: the two shoulders and the arm above,
+  tolerance, fails the test. Eighteen measures on nine bodies: the shoulder's floor's six above;
+  the two shoulders and the arm above,
   the man's thigh, crotch (−3.3%), buttock depth (+1.7%), waist depth (+2.5%), the chest girth of
   the two heaviest men (−17.4%, research A13), the shortest heaviest woman's ankle (+10.0%, the
   forty's ankle on the shortest shin), and the two median men with traits at their limits (waist

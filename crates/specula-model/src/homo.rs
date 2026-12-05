@@ -58,6 +58,15 @@ pub fn resolution_for(body: &Body) -> u32 {
     (dmath::ceil_f64(body.stature() / CELL) as u32).clamp(LEAST_RESOLUTION, RESOLUTION)
 }
 
+/// The least depth of the shoulder's section on its outer side, as a share of the flexed biceps'
+/// radius (FABRICA.md, "At the corpus's limits"; the engine's own estimate). The least the
+/// survey's deltoids reach past the acromion, over every stature and weight it accepts with no
+/// trait set, is 0.233 of that radius (the tallest lightest man; 0.26 for the woman): the floor
+/// is under it, so no body without traits moves. With `shoulders` +3 and `biceps` −3 the corpus
+/// accepts a reach down to −1.09 cm (deltoids narrower than the acromions, which no shoulder
+/// has), and a section must be at least half a millimetre deep.
+pub const SHOULDER_OUTER_LEAST: f64 = 0.2;
+
 /// The squareness a section may have (the field's own range, [`crate::caro::SQUARE`]).
 const SQUARE: (f64, f64) = (2.0, 12.0);
 
@@ -461,7 +470,11 @@ impl Homo {
         let collar_end = [front_back, shoulder_top.min(deltoid)];
         let collar_long = length(sub(shoulder, notch));
         let t_collar = (1.0 + (reach - collar_end[0].min(collar_end[1])) / collar_long).min(1.0);
-        let outer = if reach < deltoid { Form { back: Some(reach), ..Form::PLAIN } } else { Form::PLAIN };
+        // (The outer side is never thinner than [`SHOULDER_OUTER_LEAST`] of the biceps' radius:
+        // with traits at their limits the corpus accepts deltoids narrower than the acromions,
+        // a reach of nothing or less, which no shoulder has and a section may not be.)
+        let outer_depth = reach.max(SHOULDER_OUTER_LEAST * biceps_r);
+        let outer = if outer_depth < deltoid { Form { back: Some(outer_depth), ..Form::PLAIN } } else { Form::PLAIN };
         bones.push(Bone {
             name: "clavicle_l",
             parent: Some("chest"),

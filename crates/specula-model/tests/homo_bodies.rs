@@ -15,7 +15,7 @@ use std::collections::BTreeMap;
 
 use specula_corpus::{ansur, Body, Sex};
 use specula_model::homo::{self, Homo, Measured, Surface};
-use specula_model::{build, BuildParams, ErrorCode, Model, RecipeError, Style};
+use specula_model::{build, caro, BuildParams, ErrorCode, Model, RecipeError, Style};
 
 fn style() -> Style {
     Style::parse(r##"{ "style": "t", "palette": { "dark": "#202020" }, "materials": { "skin": { "color": "#c8a08a", "roughness": 0.7 } } }"##).unwrap()
@@ -221,6 +221,12 @@ const OUT_AT_THE_LIMITS: &[(&str, &str, f32, &str)] = &[
     ("male tallest 1.993 m heaviest 172.2 kg", "chest girth", -0.1740, "research A13: no outline of the survey's chest breadth and depth is as far round"),
     ("median man, thighs +3 hips -3", "waist depth", 0.0215, "swelled by the join at the trunk's level joint"),
     ("median man, legs -3 arms +3 hands +3", "hip breadth", -0.0106, "the thighs' tops reach only 0.985 of the hips: on short legs the greatest is under the band"),
+    ("female tallest lightest, shoulders +3 biceps -3", "shoulder breadth", 0.1017, "the corpus's deltoids are 0.9 cm narrower than its acromions (reach −0.43 cm); the shoulder's outer side is held to its floor and the arm hangs under the acromion"),
+    ("female tallest lightest, shoulders +3 biceps -3", "upper-arm girth", 0.0819, "not traced: the thinnest biceps under the broadest shoulder, the shoulder's section swelling the arm by the join"),
+    ("female tallest lightest, shoulders +3 biceps -3", "neck girth", 0.0294, "not traced: the broadest collar bones' join swells the neck's foot"),
+    ("male tallest lightest, shoulders +3 biceps -3", "shoulder breadth", 0.0836, "the corpus's deltoids are 0.3 cm narrower than its acromions (reach −0.17 cm); the shoulder's outer side is held to its floor and the arm hangs under the acromion"),
+    ("male tallest lightest, shoulders +3 biceps -3", "upper-arm girth", 0.0508, "not traced: the thinnest biceps under the broadest shoulder, the shoulder's section swelling the arm by the join"),
+    ("male tallest lightest, shoulders +3 biceps -3", "neck girth", 0.0224, "not traced: the broadest collar bones' join swells the neck's foot"),
 ];
 
 /// A body asked for by name, sex, stature, mass and traits.
@@ -248,6 +254,13 @@ fn bodies_at_the_corpus_limits_measure_their_bodies() {
     let man = Body::typical(Sex::Male).stature();
     bodies.push(("median man, thighs +3 hips -3".into(), Sex::Male, man, Mass::Build(0.0), vec![("thighs", 3.0), ("hips", -3.0)]));
     bodies.push(("median man, legs -3 arms +3 hands +3".into(), Sex::Male, man, Mass::Build(0.0), vec![("legs", -3.0), ("arms", 3.0), ("hands", 3.0)]));
+    // (Review 3 of the person: the corpus accepts deltoids narrower than the acromions here, and
+    // the shoulder's outer depth is held to its floor, `homo::SHOULDER_OUTER_LEAST`.)
+    for sex in Sex::BOTH {
+        let tall = ansur::statures(sex)[1] / 1000.0 - 0.0005;
+        let weight = Body::weights(sex, narrow(tall))[0] * 1.002;
+        bodies.push((format!("{} tallest lightest, shoulders +3 biceps -3", sex.name()), sex, tall, Mass::Weight(weight), vec![("shoulders", 3.0), ("biceps", -3.0)]));
+    }
     let mut bad = Vec::new();
     let mut printed = String::new();
     for (name, sex, stature, mass, set) in &bodies {
@@ -278,11 +291,78 @@ fn bodies_at_the_corpus_limits_measure_their_bodies() {
         assert!(bodies.iter().any(|(name, ..)| name == body), "{body} ({what}) is no body of the test");
     }
     println!("{printed}");
-    assert_eq!(bodies.len(), 10);
+    assert_eq!(bodies.len(), 12);
     assert!(bad.is_empty(), "{}
 
 {printed}", bad.join("
 "));
+}
+
+/// The sections the shape gives a body the corpus accepts, each against what the field accepts
+/// (`caro::SIZE`, and stations in order along their bone): the bodies swept and what is wrong.
+/// `statures` and `weights` are how many of each, from limit to limit (half a millimetre and a
+/// fifth of a percent inside), and `sets` the traits each is asked with.
+fn sweep(statures: usize, weights: usize, sets: &[Vec<(&'static str, f64)>]) -> (usize, Vec<String>) {
+    let narrow = |x: f64| f64::from(x as f32);
+    let fits = |x: f64| x >= f64::from(caro::SIZE.0) && x <= f64::from(caro::SIZE.1);
+    let (mut swept, mut bad) = (0, Vec::new());
+    for sex in Sex::BOTH {
+        let [short, tall] = ansur::statures(sex).map(|mm| mm / 1000.0);
+        for i in 0..statures {
+            let stature = narrow(short + 0.0005 + (tall - short - 0.001) * i as f64 / (statures - 1) as f64);
+            let [lo, hi] = Body::weights(sex, stature);
+            for j in 0..weights {
+                let weight = narrow(lo * 1.002 + (hi * 0.998 - lo * 1.002) * j as f64 / (weights - 1) as f64);
+                for set in sets {
+                    let Ok(body) = Body::new(sex, stature, weight).and_then(|b| b.with_traits(set)) else { continue };
+                    swept += 1;
+                    for bone in &Homo::new(&body, &homo::SHAPING).bones {
+                        let mut last = f64::MIN;
+                        for s in &bone.stations {
+                            let back = s.form.back.unwrap_or(s.half[1]);
+                            if !(s.t > last && fits(s.half[0]) && fits(s.half[1]) && fits(back)) {
+                                bad.push(format!("{} {stature:.4} m {weight:.2} kg {set:?}: {} {} at {:.4}, half {:?}, back {back:.5}", sex.name(), bone.name, s.what, s.t, s.half));
+                            }
+                            last = s.t;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    (swept, bad)
+}
+
+/// `shoulders`, `biceps` and `chest` at −3, 0 and +3 each, every one of the 27 (review 3 of the
+/// person's probe: the least reach of the deltoids past the acromions is among them).
+fn shoulder_sets() -> Vec<Vec<(&'static str, f64)>> {
+    const AT: [f64; 3] = [-3.0, 0.0, 3.0];
+    AT.into_iter().flat_map(|sh| AT.into_iter().flat_map(move |bi| AT.into_iter().map(move |ch| vec![("shoulders", sh), ("biceps", bi), ("chest", ch)]))).collect()
+}
+
+/// No body the corpus accepts at its four corners of stature and weight, with the shoulders,
+/// biceps and chest at their limits alone and together, is given a section the field refuses
+/// (review 3 of the person: deltoids narrower than the acromions gave the shoulder a depth of
+/// nothing). About three seconds: each body's shape takes some 45 ms to make.
+#[test]
+fn the_shoulders_at_their_limits_give_sections_the_field_takes() {
+    let sets: Vec<_> = shoulder_sets().into_iter().filter(|s| s.iter().all(|(_, v)| *v != 0.0)).collect();
+    let (swept, bad) = sweep(2, 2, &sets);
+    assert!(swept >= 40, "{swept} bodies swept");
+    assert!(bad.is_empty(), "{} of {swept}:\n{}", bad.len(), bad.join("\n"));
+}
+
+/// The same over the corpus's range: three statures and three weights a sex, every trait alone
+/// at ±3 and the 27 of [`shoulder_sets`]: about 990 bodies, 45 s (run with the ignored tests).
+#[test]
+#[ignore = "about 45 s; run with --include-ignored"]
+fn every_trait_at_its_limits_gives_sections_the_field_takes() {
+    let mut sets: Vec<Vec<(&'static str, f64)>> = ansur::traits().iter().flat_map(|(name, _)| [vec![(*name, -3.0)], vec![(*name, 3.0)]]).collect();
+    sets.extend(shoulder_sets());
+    let (swept, bad) = sweep(3, 3, &sets);
+    println!("{swept} bodies swept, {} given a section the field refuses", bad.len());
+    assert!(swept >= 900, "{swept} bodies swept");
+    assert!(bad.is_empty(), "{} of {swept}:\n{}", bad.len(), bad.join("\n"));
 }
 
 /// A body outside the survey is refused by the corpus through the recipe, with the number and
