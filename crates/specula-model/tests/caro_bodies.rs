@@ -345,17 +345,36 @@ fn a_formed_section_measures_its_numbers_on_its_mesh() {
     }
 }
 
+/// A body of formed sections (7.12: front and back apart, middles off their bones, a
+/// squareness of a station's own) with a bone mirrored: [`a_mirrored_bone_mirrors_its_sections_forms`]
+/// and the pin [`a_formed_body_has_the_same_bytes_every_time`] read it.
+const MIRRORED: &str = r#"{ "name": "t", "parts": [ { "name": "p", "material": "skin", "shape": { "op": "body", "resolution": 96, "bones": [
+        { "name": "root", "head": [0, 0, 0], "tail": [0, 0.4, 0], "sections": [[0, 0.06, 0.05], [1, 0.06, 0.05]] },
+        { "name": "arm_l", "parent": "root", "mirror": true, "head": [0.05, 0.35, 0], "tail": [0.45, 0.3, 0.05],
+          "sections": [[0, 0.04, 0.05, 0.02, 0, 0.01], [1, 0.03, 0.035, 0.015, 0.005, -0.01, 3]] } ] } } ] }"#;
+
+/// What [`a_formed_body_has_the_same_bytes_every_time`] read, the same in debug and in release
+/// (2026-12-06): 7.12's path (each point's own squareness through `dmath::pow`, the offsets'
+/// pieces) and the mirror's, pinned nowhere before.
+const FORMED_HASH: u64 = 0xacb2_835a_d6ce_b110;
+
+/// A body of formed sections makes the same bytes twice, and the same in a debug and a release
+/// build.
+#[test]
+fn a_formed_body_has_the_same_bytes_every_time() {
+    let (a, b) = (make(MIRRORED).unwrap(), make(MIRRORED).unwrap());
+    assert_eq!(a.lods[0].content_hash(), b.lods[0].content_hash(), "two builds differ");
+    let got = a.lods[0].content_hash();
+    assert_eq!(got, FORMED_HASH, "the formed body's bytes changed: {got:#x}");
+}
+
 /// A `*_l` bone mirrored to its `*_r` twin carries its sections' forms mirrored (7.12: the front
 /// and the back swapped, the offset across negated), so that a body whose only other bone lies
 /// on X = 0 meshes as its own mirror image: every vertex mirrored across X = 0 lies on the mesh
 /// within half a cell.
 #[test]
 fn a_mirrored_bone_mirrors_its_sections_forms() {
-    let text = r#"{ "name": "t", "parts": [ { "name": "p", "material": "skin", "shape": { "op": "body", "resolution": 96, "bones": [
-        { "name": "root", "head": [0, 0, 0], "tail": [0, 0.4, 0], "sections": [[0, 0.06, 0.05], [1, 0.06, 0.05]] },
-        { "name": "arm_l", "parent": "root", "mirror": true, "head": [0.05, 0.35, 0], "tail": [0.45, 0.3, 0.05],
-          "sections": [[0, 0.04, 0.05, 0.02, 0, 0.01], [1, 0.03, 0.035, 0.015, 0.005, -0.01, 3]] } ] } } ] }"#;
-    let m = make(text).unwrap_or_else(|er| panic!("{er}"));
+    let m = make(MIRRORED).unwrap_or_else(|er| panic!("{er}"));
     let l = &m.lods[0];
     let cell = stat(&m).get("cell_m").and_then(|c| c.as_f64()).expect("the cell");
     let step = (l.positions.len() / 300).max(1);
