@@ -1134,18 +1134,25 @@ done (finding the parts near each vertex, then its six samples over them,
 `a_bodys_normals_are_charged_before_they_are_taken`).
 
 **7.11. The mesher's turned faces** (2026-12-05). A face is *turned* when its normal and the
-field's slope at its centroid point into opposite half-spaces (`specula_model::inversa`, which
-lists each with its place, area and angle; `sdf::turned_faces` asks it of a sculpt's mesh). Over
-every pinned sculpt and the five test bodies, every mesh of each build, the mesher made 542 of
-141,780 triangles turned, from three causes:
+field's slope point into opposite half-spaces (`specula_model::inversa`, which lists each with
+its place, area and angle; `sdf::turned_faces` asks it of a sculpt's mesh). The slope is taken
+at the face's centroid, save at a crease: where the field a quarter of the face's longest edge
+in front of and behind the centroid is not what the centroid's slope says, the face is judged
+against the slope where the surface it lies against crosses its normal (the nearest sign change
+along that line, within its longest edge), and a face at a crease with no crossing in reach is
+not judged. Over every pinned sculpt and the five test bodies, every mesh of each build, the
+mesher made 504 of 141,780 triangles turned (542 by the slope at the centroid alone, as the
+measure first judged), from three causes:
 
 1. **A vertex held to its cell coordinate by coordinate.** Where the planes of a cell's
    crossings meet outside the cell (at a crease), the QEF's minimiser is outside it; holding
    each coordinate to the cell apart put the vertex on the cell's side, off the line along which
    the QEF falls, and the quads round it folded into the solid. Mended: the vertex is the
    furthest point of the line from its crossings' mass point to the minimiser still in the cell
-   (`a_vertex_held_in_its_cell_coordinate_by_coordinate_turned_a_face`: two balls joined
-   sharply, at 8).
+   (`a_vertex_held_in_its_cell_coordinate_by_coordinate_turned_a_face`: the lens two balls
+   have in common, at 8; the first example, the two balls joined sharply, showed a face 12 mm
+   out in the groove between them, past its middle, which the measure as it now judges a face
+   at a crease finds facing as its own ball does: misplaced, not turned).
 2. **The shorter diagonal.** A quad folded across its shorter diagonal, split along it, has one
    triangle facing into the solid where the other split faces out. Mended: where a triangle of
    the shorter split is more than 60 degrees from the slope at the quad's crossing, the field is
@@ -1156,20 +1163,47 @@ every pinned sculpt and the five test bodies, every mesh of each build, the mesh
    prong. Each of the four is a quad whose other split faces out, and three of them have a
    corner whose QEF answer lay outside its cell; but **the other split alone clears all four**,
    and the vertex held along the line alone clears none (with it alone the biped has three).
-   The forked body's two also lie where two sheets come within two cells (cause 3). Measured
-   with `classify_turned` and `OLD_TURNS` 1, 2 and 3, 2026-12-05.
-3. **Two sheets nearer than the grid tells apart** (left): a tube, a gap or a sharp wedge
-   thinner than about two cells. One vertex a cell stands for both sheets there, the grid holds
-   one sample between them or none, and no place for the vertex follows both. Every turned face
-   left on a body is of this kind, on its coarse level; most left on the props are too (the
-   fidelity skeleton's ribs, fingers and spine at their recipes' resolutions, the tree's twigs).
+   The forked body's two also lie where two sheets come close (cause 3). Measured by hand with
+   `OLD_TURNS` 1, 2 and 3 on 2026-12-05 (the sorting test that printed it is gone: no print is
+   allowed in it).
+3. **Two sheets nearer than the grid tells apart** (left): a tube, a slab or a gap thinner than
+   about a cell. One vertex a cell stands for both sheets there, the grid holds one sample
+   between them or none, and no place for the vertex follows both. Every turned face left on a
+   body is of this kind, on its coarse level (the two sheets within a cell of it along the
+   slope, facing each other or away, more than 120 degrees apart), save one: `pelvis_legs`'
+   in the notch where the legs part, on the middle line (115 degrees turned), where the legs'
+   sheets meet at an angle; it is pinned by name and its cause is not found. Most left on the
+   props are of this kind too (the fidelity skeleton's ribs, fingers and spine at their
+   recipes' resolutions, the tree's twigs).
 
-After the mend: no turned face at the full detail of any of the five bodies, and 436 in all
-(`every_body_at_full_detail_has_no_turned_face`, with a ceiling for each sculpt in
+**Each mend apart**, turned faces over the 52 meshes (by the slope at the centroid alone, as
+measured by the lane's review; then as the measure judges now, measured by the lane's fix
+round): neither 542 and 504; the split alone 488 and 456; the vertex alone 482 and 451; both 436
+and 418. Both are kept. **Holding the vertex along the line costs something on sharp
+differences** (measured by the review: |field| over the cell at the vertices whose QEF answer
+lay outside their cell): a box less a ball at 48, mean 0.055 to 0.076 and most 0.085 to 0.112;
+an offset box less a ball at 48, most 0.157 to 0.184. Unions gain (two balls at 48, 0.072 to
+0.055), and over the 52 meshes the mean falls from 0.05853 to 0.05810.
+
+**What the change of the measure moved, apart from the mesher's** (2026-12-05, the lane's
+review): a box less a ball at 16 had three faces of the ball's cut on its sharp rim pinned as
+turned (about 95 degrees, with or without either mend) as an open finding of the mesher. They
+were the measure's: each centroid lies about 1.7 mm inside the box's face, where the field takes
+the box's slope, while each face is 14 degrees from the cut's. Judged at the cut they are right
+(`a_box_less_a_ball_at_16_has_no_turned_face_on_its_rim`; turned over, each is found:
+`inversa`'s `a_face_at_a_crease_is_judged_against_the_surface_it_lies_against`). Over the 52
+meshes the crease rule lowers the count by 38 before the mend and 18 after it (net: it also
+finds faces at creases that the centroid alone passed, six of them on one of the fidelity
+skeleton's bones), and leaves 16 faces not judged after it (15 before), all on the props: the
+measure's change, not the mesher's.
+**By winding** a closed piece is judged by its depth (how many other closed pieces hold it), so
+a hollow's inner sheet is wound into the hollow and is right; before, all of it was called
+turned (an ellipsoid's shell at 32: 6,192 of 14,064).
+
+After the mend: no turned face at the full detail of any of the five bodies, and 418 in all, 16
+not judged (`every_body_at_full_detail_has_no_turned_face`, with a ceiling for each sculpt in
 `TURNED_LEFT`). The third cause is mended only by sampling finer where the sheets are close,
-which the mesher does not yet do. **Open:** a box less a ball at 16 keeps three turned faces of
-about 95 degrees on its sharp rim with or without either mend, from a cause not yet found
-(`a_box_less_a_ball_at_16_keeps_three_turned_faces_on_its_rim` holds their count and angle).
+which the mesher does not yet do.
 
 **What 7.3 to 7.6 do not say.**
 

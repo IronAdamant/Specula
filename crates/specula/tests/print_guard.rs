@@ -84,9 +84,7 @@ const ALLOWED: [(&str, usize); 70] = [
     ("crates/specula-model/src/csg/tests.rs", 1),
     // An ignored test's table of a figure measured against its body, for a person to read.
     ("crates/specula-model/src/figure.rs", 1),
-    // And an ignored test's sorting of the mesher's turned faces by what made them, for a
-    // person to read (`classify_turned`, 2026-12-05).
-    ("crates/specula-model/src/sdf.rs", 2),
+    ("crates/specula-model/src/sdf.rs", 1),
     ("crates/specula-platform/src/gamepad.rs", 2),
     // The clipboard test saying why it skips (opt-in: it borrows the person's clipboard).
     ("crates/specula-platform/src/textinput.rs", 3),

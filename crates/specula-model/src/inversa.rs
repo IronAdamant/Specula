@@ -11,17 +11,41 @@
 //!   its centroid point into opposite half-spaces: `n · g < 0`, the angle between them over 90
 //!   degrees. The gradient is the field's central differences a step `h` either side of the
 //!   centroid along each axis, `h` a ten-thousandth of the diagonal of the mesh's box (so a
-//!   body 1.8 m tall is asked 0.18 mm either side). By how much it is turned is that angle
-//!   (90 to 180 degrees). A triangle with no area (its normal undefined), or whose gradient is
-//!   zero or not finite there, is **not judged**: counted and the first named, never passed in
+//!   body 1.8 m tall is asked 0.18 mm either side), and never less than [`STEP_ULPS`] spacings
+//!   of an `f32` at the mesh's largest coordinate (the field is asked at `f32` places, and a
+//!   step under one spacing moves no coordinate: a 2 cm piece 1 km from the origin). By how
+//!   much it is turned is that angle (90 to 180 degrees).
+//!
+//!   **At a crease the centroid's slope may be another surface's.** Where two surfaces meet at
+//!   a sharp edge (a box less a ball, where the ball's cut meets the box's face), a face of one
+//!   of them can have its centroid where the field is nearer the other and takes that one's
+//!   slope: a face of the cut a few millimetres inside the box's face is "turned" against the
+//!   box's slope while it faces as the cut does. So the field is also asked a quarter of the
+//!   face's longest edge in front of and behind its centroid along its normal, and where it is
+//!   not there what the centroid's slope says (off by more than [`CREASE_BEND`] of the change
+//!   that slope makes over that distance: the slope changes direction across the face), the
+//!   face is judged instead against **the slope where the surface it lies against crosses its
+//!   normal**: the nearest place along the line through its centroid, in front or behind
+//!   within its longest edge, where the field changes sign. Off a crease that place has the
+//!   centroid's slope, and the verdict is the same either way. A face at a crease with no
+//!   crossing within reach, or two equally near, is not judged.
+//!
+//!   A triangle with no area (its normal undefined), or whose gradient is zero or not finite
+//!   where it is judged, is **not judged**: counted and the first named, never passed in
 //!   silence.
 //! - **By its winding** ([`by_winding`]: a mesh with no field). The mesh's corners are first
 //!   joined where their positions are the same (as every reader of a mesh joins them). Two
 //!   triangles that share an edge agree when they go along it opposite ways. Across every edge
 //!   shared by exactly two triangles, agreement splits each connected piece into the faces that
-//!   go one way and the faces that go the other. In a **closed** piece (every edge shared by
-//!   two) the faces whose way makes the piece's signed volume negative are turned (the volume
-//!   with every face as the piece's first face goes, and its sign, decide which); in an open
+//!   go one way and the faces that go the other. A **closed** piece (every edge shared by two)
+//!   bounds a solid when no other closed piece holds it, and a hollow inside one (a cavity,
+//!   whose faces face into the hollow: the inner sheet of a shell) when one does; in general
+//!   its **depth** is how many other closed pieces hold it, told by the winding number of each
+//!   about a point of the piece (more than 3/4 round: held; under 1/4: not). At an even depth
+//!   the faces whose way makes the piece's signed volume negative are turned, at an odd depth
+//!   those that make it positive (the volume with every face as the piece's first face goes,
+//!   and its sign, decide which). A piece whose depth cannot be told (a winding number between
+//!   1/4 and 3/4: its point on or beside another piece) is not judged. In an open
 //!   piece the way with less area is turned, and an equal split is not judged. A piece that
 //!   cannot be split so (a face that must go both ways: a Möbius band) is not judged. Each turned
 //!   face is turned by 180 degrees. **This finds faces wound against their neighbours or a whole
@@ -34,9 +58,9 @@
 //! judge a face by the winding number at a point just in front of it, which on a mesh from a
 //! field asks every triangle about every other (about `faces × triangles` steps) to learn what
 //! the field says with six samples. Against the field the definition is the surface's own and
-//! costs six evaluations a triangle. With no field, the edge rule here is `face_turned_in`'s
-//! rule 1 (an edge gone along the same way twice), made to say which faces are the turned ones
-//! rather than that one is.
+//! costs nine evaluations a triangle (and a walk along its normal at a crease). With no field,
+//! the edge rule here is `face_turned_in`'s rule 1 (an edge gone along the same way twice),
+//! made to say which faces are the turned ones rather than that one is.
 
 use crate::dmath;
 use crate::math3::V3;
@@ -46,6 +70,25 @@ pub const LISTED_MOST: usize = 64;
 
 /// The step of the field's central differences, as a share of the diagonal of the mesh's box.
 pub const STEP_SHARE: f64 = 1e-4;
+
+/// The least step, in spacings of an `f32` at the mesh's largest coordinate (taken as that
+/// coordinate times `f32::EPSILON`, which is at least one spacing there).
+pub const STEP_ULPS: f64 = 8.0;
+
+/// How far in front of and behind a face its field is asked whether the centroid's slope holds
+/// across it, as a share of its longest edge.
+pub const CREASE_SHARE: f64 = 0.25;
+
+/// The share of the change the centroid's slope makes over [`CREASE_SHARE`] past which the
+/// field there is off that slope (summed over both sides): the slope changes direction across
+/// the face, and it is judged at the surface it lies against instead.
+pub const CREASE_BEND: f64 = 0.25;
+
+/// Steps of the walk, each way along a face's normal, to the nearest crossing of the surface.
+const WALK_STEPS: usize = 32;
+
+/// Halvings of the step in which the crossing was found.
+const HALVINGS: usize = 24;
 
 /// How a face was judged.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -159,8 +202,8 @@ fn triangles(indices: &[u32]) -> impl Iterator<Item = (u32, [u32; 3])> + '_ {
     indices.as_chunks::<3>().0.iter().enumerate().map(|(i, t)| (i as u32, *t))
 }
 
-/// The diagonal of the box round the positions the triangles use (0 for none).
-fn diagonal(positions: &[V3], indices: &[u32]) -> f64 {
+/// The box round the positions the triangles use (`None` for none).
+fn bounds(positions: &[V3], indices: &[u32]) -> Option<(D3, D3)> {
     let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
     for &v in indices {
         if let Some(p) = positions.get(v as usize) {
@@ -170,22 +213,42 @@ fn diagonal(positions: &[V3], indices: &[u32]) -> f64 {
             }
         }
     }
-    if lo[0] > hi[0] {
-        return 0.0;
-    }
-    len(sub(hi, lo))
+    (lo[0] <= hi[0]).then_some((lo, hi))
+}
+
+/// The step of the central differences for these triangles (see [`STEP_SHARE`] and
+/// [`STEP_ULPS`]; 0 for none).
+fn step_for(positions: &[V3], indices: &[u32]) -> f64 {
+    let Some((lo, hi)) = bounds(positions, indices) else { return 0.0 };
+    let most = (0..3).map(|k| lo[k].abs().max(hi[k].abs())).fold(0.0f64, f64::max);
+    (STEP_SHARE * len(sub(hi, lo))).max(STEP_ULPS * f64::from(f32::EPSILON) * most)
+}
+
+fn along(c: D3, u: D3, t: f64) -> D3 {
+    [c[0] + t * u[0], c[1] + t * u[1], c[2] + t * u[2]]
 }
 
 /// **Every triangle turned against a field** (`field` negative inside): see the module's
 /// documentation for the definition. `indices` are triangles, three a triangle, as
 /// [`crate::mesh::MeshData`] keeps them (a [`crate::shape::Shape`]'s `tris.as_flattened()`).
-/// Costs six evaluations of the field a triangle.
+/// Costs nine evaluations of the field a triangle, and at a crease at most
+/// `2 × WALK_STEPS + HALVINGS + 6` more.
 pub fn against_field(positions: &[V3], indices: &[u32], field: impl Fn(V3) -> f32) -> Turned {
-    let step = STEP_SHARE * diagonal(positions, indices);
+    let step = step_for(positions, indices);
     let mut out = Turned::new(Truth::Field { step });
     let mut all = Vec::new();
+    let fld = |q: D3| f64::from(field(q.map(|x| x as f32)));
+    // The slope at `q`, times twice the step.
+    let slope = |q: D3| -> D3 {
+        [0, 1, 2].map(|k| {
+            let (mut a, mut b) = (q, q);
+            a[k] += step;
+            b[k] -= step;
+            fld(a) - fld(b)
+        })
+    };
     for (i, t) in triangles(indices) {
-        let Some((_, n, c)) = face(positions, t) else {
+        let Some((p, n, c)) = face(positions, t) else {
             out.not_judged(i);
             continue;
         };
@@ -194,12 +257,27 @@ pub fn against_field(positions: &[V3], indices: &[u32], field: impl Fn(V3) -> f3
             out.not_judged(i);
             continue;
         }
-        let at = |k: usize, s: f64| -> f64 {
-            let mut q = c;
-            q[k] += s;
-            f64::from(field(q.map(|x| x as f32)))
-        };
-        let g = [0, 1, 2].map(|k| at(k, step) - at(k, -step));
+        let mut g = slope(c);
+        let ag = len(g);
+        if !(ag > 0.0 && ag.is_finite()) {
+            out.not_judged(i);
+            continue;
+        }
+        // Whether the centroid's slope holds a quarter of the face's longest edge in front and
+        // behind; where it does not, the slope where the surface crosses the normal.
+        let u = n.map(|x| x / an);
+        let long = (0..3).map(|k| len(sub(p[(k + 1) % 3], p[k]))).fold(0.0f64, f64::max);
+        let d = (CREASE_SHARE * long).max(4.0 * step);
+        let f0 = fld(c);
+        let rate = dot(u, g) / (2.0 * step);
+        let off = (fld(along(c, u, d)) - (f0 + d * rate)).abs() + (fld(along(c, u, -d)) - (f0 - d * rate)).abs();
+        if f0 != 0.0 && off > CREASE_BEND * d * ag / (2.0 * step) {
+            let Some(t) = nearest_crossing(&fld, c, u, f0, long) else {
+                out.not_judged(i);
+                continue;
+            };
+            g = slope(along(c, u, t));
+        }
         let ag = len(g);
         if !(ag > 0.0 && ag.is_finite()) {
             out.not_judged(i);
@@ -212,6 +290,82 @@ pub fn against_field(positions: &[V3], indices: &[u32], field: impl Fn(V3) -> f3
         }
     }
     out.finish(all)
+}
+
+/// The nearest `t` within `reach` either way where the field along `c + t u` has another sign
+/// than `f0` (its value at `c`): found by steps of `reach / WALK_STEPS`, then halved. `None`
+/// when there is none, or one each way equally near.
+fn nearest_crossing(fld: &impl Fn(D3) -> f64, c: D3, u: D3, f0: f64, reach: f64) -> Option<f64> {
+    let inside = f0 < 0.0;
+    let crosses = |t: f64| (fld(along(c, u, t)) < 0.0) != inside;
+    let s = reach / WALK_STEPS as f64;
+    if !(s > 0.0 && s.is_finite()) {
+        return None;
+    }
+    // The crossing between `a` (same sign as the centroid) and `b` (the other), halved.
+    let halve = |mut a: f64, mut b: f64| {
+        for _ in 0..HALVINGS {
+            let m = 0.5 * (a + b);
+            if crosses(m) {
+                b = m;
+            } else {
+                a = m;
+            }
+        }
+        0.5 * (a + b)
+    };
+    for k in 1..=WALK_STEPS {
+        let (fore, back) = (crosses(k as f64 * s), crosses(-(k as f64) * s));
+        let tf = fore.then(|| halve((k - 1) as f64 * s, k as f64 * s));
+        let tb = back.then(|| halve(-((k - 1) as f64) * s, -(k as f64) * s));
+        match (tf, tb) {
+            (Some(f), Some(b)) => {
+                return match f.total_cmp(&-b) {
+                    std::cmp::Ordering::Less => Some(f),
+                    std::cmp::Ordering::Greater => Some(b),
+                    std::cmp::Ordering::Equal => None,
+                };
+            }
+            (Some(f), None) => return Some(f),
+            (None, Some(b)) => return Some(b),
+            (None, None) => {}
+        }
+    }
+    None
+}
+
+/// One connected piece of a mesh whose faces split into two ways.
+struct Piece {
+    /// Its faces, in order.
+    faces: Vec<u32>,
+    /// Its faces with an area: index, centroid, area.
+    judged: Vec<(u32, D3, f64)>,
+    closed: bool,
+    /// Its signed volume with every face going as its first face goes.
+    volume: f64,
+    /// The area of the faces going each way.
+    area: [f64; 2],
+    lo: D3,
+    hi: D3,
+}
+
+/// The winding number of a piece's faces (each as the piece's first face goes) about `q`: the
+/// sum of their solid angles over 4π (Van Oosterom and Strackee's formula), ±1 inside a closed
+/// piece and 0 outside.
+fn winding(positions: &[V3], tris: &[(u32, [u32; 3])], way: &[u8], faces: &[u32], q: D3) -> f64 {
+    let mut sum = 0.0f64;
+    for &f in faces {
+        let mut t = tris[f as usize].1;
+        if way[f as usize] == 1 {
+            t.swap(1, 2);
+        }
+        let [a, b, c] = t.map(|v| sub(d3(positions[v as usize]), q));
+        let (la, lb, lc) = (len(a), len(b), len(c));
+        let num = dot(a, cross(b, c));
+        let den = la * lb * lc + dot(a, b) * lc + dot(a, c) * lb + dot(b, c) * la;
+        sum += 2.0 * dmath::atan2_f64(num, den);
+    }
+    sum / (4.0 * std::f64::consts::PI)
 }
 
 /// **Every triangle wound against its piece of the mesh**: see the module's documentation for
@@ -268,6 +422,7 @@ pub fn by_winding(positions: &[V3], indices: &[u32]) -> Turned {
     }
     let mut way = vec![u8::MAX; count];
     let mut all = Vec::new();
+    let mut pieces: Vec<Piece> = Vec::new();
     for seed in 0..count {
         if !usable[seed] || way[seed] != u8::MAX {
             continue;
@@ -299,6 +454,8 @@ pub fn by_winding(positions: &[V3], indices: &[u32]) -> Turned {
         }
         let mut volume = 0.0f64;
         let mut area = [0.0f64; 2];
+        let mut lo = [f64::INFINITY; 3];
+        let mut hi = [f64::NEG_INFINITY; 3];
         let faces: Vec<(u32, D3, f64)> = piece
             .iter()
             .filter_map(|&f| {
@@ -307,32 +464,67 @@ pub fn by_winding(positions: &[V3], indices: &[u32]) -> Turned {
                 let v = dot(p[0], cross(p[1], p[2]));
                 volume += if w == 0 { v } else { -v };
                 area[w] += 0.5 * len(n);
+                for q in p {
+                    for k in 0..3 {
+                        lo[k] = lo[k].min(q[k]);
+                        hi[k] = hi[k].max(q[k]);
+                    }
+                }
                 Some((f, c, 0.5 * len(n)))
             })
             .collect();
-        let turned_way = if closed {
-            if volume > 0.0 {
-                1
-            } else if volume < 0.0 {
-                0
-            } else {
-                2
+        pieces.push(Piece { faces: piece, judged: faces, closed, volume, area, lo, hi });
+    }
+    // How many other closed pieces hold each closed piece (`None`: not told).
+    let depth: Vec<Option<usize>> = pieces
+        .iter()
+        .enumerate()
+        .map(|(a, pa)| {
+            if !pa.closed {
+                return Some(0);
             }
-        } else if area[0] > area[1] {
-            1
-        } else if area[1] > area[0] {
-            0
-        } else {
-            2
+            // A point of the piece: the centroid of its widest face.
+            let at = pa.judged.iter().max_by(|x, y| x.2.total_cmp(&y.2).then(y.0.cmp(&x.0)))?.1;
+            let mut held = 0;
+            for (b, pb) in pieces.iter().enumerate() {
+                if b == a || !pb.closed || (0..3).any(|k| pa.lo[k] < pb.lo[k] || pa.hi[k] > pb.hi[k]) {
+                    continue;
+                }
+                let w = winding(positions, &tris, &way, &pb.faces, at).abs();
+                if w > 0.75 {
+                    held += 1;
+                } else if w >= 0.25 || !w.is_finite() {
+                    return None;
+                }
+            }
+            Some(held)
+        })
+        .collect();
+    for (pc, depth) in pieces.into_iter().zip(depth) {
+        let turned_way = match (pc.closed, depth) {
+            (true, None) => 2,
+            (true, Some(d)) => {
+                let v = if d % 2 == 1 { -pc.volume } else { pc.volume };
+                if v > 0.0 {
+                    1
+                } else if v < 0.0 {
+                    0
+                } else {
+                    2
+                }
+            }
+            (false, _) if pc.area[0] > pc.area[1] => 1,
+            (false, _) if pc.area[1] > pc.area[0] => 0,
+            (false, _) => 2,
         };
         if turned_way == 2 {
-            for &f in &piece {
+            for &f in &pc.faces {
                 out.not_judged(f);
             }
             continue;
         }
-        out.judged += piece.len();
-        for (f, c, a) in faces {
+        out.judged += pc.faces.len();
+        for (f, c, a) in pc.judged {
             if way[f as usize] == turned_way {
                 all.push(TurnedFace { triangle: f, centroid: c, area: a, degrees: 180.0 });
             }

@@ -153,6 +153,114 @@ fn what_cannot_be_judged_is_counted_never_passed() {
     assert!(!by_winding(&p2, &[]).holds());
 }
 
+/// Hollow meshes: an ellipsoid's shell (two closed pieces, the inner wound into the hollow),
+/// a box less a ball inside it, and the shell with a ball in its hollow (three pieces: depth 0,
+/// 1 and 2). Each is right by both measures, and one face turned in each piece is found at its
+/// index by both.
+#[test]
+fn a_hollow_is_wound_into_the_hollow_and_a_turned_face_in_it_is_found() {
+    let mut shell = prim(Prim::Ellipsoid { radii: [0.5, 0.45, 0.4] }, [0.0; 3]);
+    shell.m.shell = 0.05;
+    let void = group(Combine::Difference, vec![prim(Prim::Box { half: [0.4, 0.4, 0.4], round: 0.0 }, [0.0; 3]), prim(Prim::Sphere { radius: 0.2 }, [0.0; 3])], 0.0);
+    let nested = group(Combine::Union, vec![shell.clone(), prim(Prim::Sphere { radius: 0.15 }, [0.0; 3])], 0.0);
+    for (name, tree, pieces) in [("shell", &shell, 2), ("void", &void, 2), ("nested", &nested, 3)] {
+        let s = meshed(tree, 32);
+        let idx = s.tris.as_flattened();
+        let w = by_winding(&s.positions, idx);
+        assert!(w.holds(), "{name}: {w:?}");
+        assert_eq!(w.judged, s.tris.len(), "{name}");
+        let f = sdf::turned_faces(tree, 1, &s.positions, idx);
+        assert!(f.holds(), "{name}: {f:?}");
+        // One face of each piece (the pieces by the distance of a face from the middle: the
+        // outer sheet's faces are the farthest, the ball's the nearest).
+        let r = |t: usize| math_len(s.tris[t].map(|v| s.positions[v as usize])[0]);
+        let mut by_r: Vec<usize> = (0..s.tris.len()).collect();
+        by_r.sort_by(|&a, &b| r(a).total_cmp(&r(b)).then(a.cmp(&b)));
+        let some: Vec<usize> = match pieces {
+            2 => vec![by_r[0], by_r[by_r.len() - 1]],
+            _ => vec![by_r[0], by_r[by_r.len() / 2], by_r[by_r.len() - 1]],
+        };
+        let radii: Vec<f32> = some.iter().map(|&t| r(t)).collect();
+        for &t in &some {
+            let mut j = idx.to_vec();
+            turn(&mut j, t);
+            let w = by_winding(&s.positions, &j);
+            assert_eq!((w.count, w.listed(), w.unjudged), (1, vec![t as u32], 0), "{name}: winding, triangle {t} at {radii:?}");
+            let f = sdf::turned_faces(tree, 1, &s.positions, &j);
+            assert_eq!((f.count, f.listed(), f.unjudged), (1, vec![t as u32], 0), "{name}: field, triangle {t} at {radii:?}");
+        }
+    }
+}
+
+/// **At a crease the centroid's slope may be another surface's** (the module's documentation):
+/// a box less a ball at 16 has three faces of the ball's cut, on its sharp rim, whose centroids
+/// lie a few millimetres inside the box's face, where the field takes the box's slope (95
+/// degrees from each face) though each faces as the cut does (14 degrees from the cut's). They
+/// are judged at the cut and found right; turned over, each is found at its index.
+#[test]
+fn a_face_at_a_crease_is_judged_against_the_surface_it_lies_against() {
+    let tree = group(Combine::Difference, vec![prim(Prim::Box { half: [0.4, 0.4, 0.4], round: 0.0 }, [0.0; 3]), prim(Prim::Sphere { radius: 0.3 }, [0.3, 0.3, 0.3])], 0.0);
+    let s = meshed(&tree, 16);
+    let idx = s.tris.as_flattened();
+    let f = sdf::turned_faces(&tree, 1, &s.positions, idx);
+    assert!(f.holds(), "{f:?}");
+    // The faces the centroid's slope alone calls turned.
+    // The same field, written out: the box's distance, and the ball's turned inside out.
+    let at = |p: [f64; 3]| {
+        let q = p.map(|x| x.abs() - 0.4);
+        let o = q.map(|x| x.max(0.0));
+        let boxd = len(o) + q[0].max(q[1]).max(q[2]).min(0.0);
+        boxd.max(0.3 - len(sub(p, [0.3; 3])))
+    };
+    let Truth::Field { step } = f.truth else { unreachable!() };
+    let by_centroid: Vec<usize> = (0..s.tris.len())
+        .filter(|&t| {
+            let (_, n, c) = face(&s.positions, s.tris[t]).unwrap();
+            let g = [0, 1, 2].map(|k| {
+                let (mut a, mut b) = (c, c);
+                a[k] += step;
+                b[k] -= step;
+                at(a) - at(b)
+            });
+            dot(n, g) < 0.0
+        })
+        .collect();
+    assert_eq!(by_centroid.len(), 3, "{by_centroid:?}");
+    for t in by_centroid.into_iter().chain([0, s.tris.len() / 2]) {
+        let mut j = idx.to_vec();
+        turn(&mut j, t);
+        let f = sdf::turned_faces(&tree, 1, &s.positions, &j);
+        assert_eq!((f.count, f.listed(), f.unjudged), (1, vec![t as u32], 0), "triangle {t}");
+        assert!(f.faces[0].degrees > 150.0, "{f:?}");
+    }
+}
+
+/// A 2 cm ball 1 km from the origin (along x, as the review put it, and along all three
+/// axes): the step of the slope would be 3.5 µm, under the 61 µm between `f32`s there, so that
+/// a difference across it would be 0 or one spacing, whichever way the centroid rounds; it is
+/// held at [`STEP_ULPS`] spacings: every face judged and right, and one turned over found at
+/// its index.
+#[test]
+fn a_small_piece_far_from_the_origin_is_judged_rightly() {
+    let tree = prim(Prim::Sphere { radius: 0.01 }, [0.0; 3]);
+    let s = meshed(&tree, 16);
+    let idx = s.tris.as_flattened();
+    for at in [[1000.0f32; 3], [1000.0, 0.0, 0.0]] {
+        let far: Vec<V3> = s.positions.iter().map(|p| [p[0] + at[0], p[1] + at[1], p[2] + at[2]]).collect();
+        let field = |q: V3| -> f32 { (0..3).map(|k| (f64::from(q[k]) - f64::from(at[k])).powi(2)).sum::<f64>().sqrt() as f32 - 0.01 };
+        let f = against_field(&far, idx, field);
+        assert!(f.holds(), "at {at:?}: {f:?}");
+        let Truth::Field { step } = f.truth else { unreachable!() };
+        assert!(step >= 8.0 * 6.1e-5, "{step}");
+        for t in [0, s.tris.len() / 3, s.tris.len() - 1] {
+            let mut j = idx.to_vec();
+            turn(&mut j, t);
+            let f = against_field(&far, &j, field);
+            assert_eq!((f.count, f.listed(), f.unjudged), (1, vec![t as u32], 0), "at {at:?}, triangle {t}");
+        }
+    }
+}
+
 fn math_len(p: V3) -> f32 {
     crate::math3::length(p)
 }
