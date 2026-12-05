@@ -383,7 +383,8 @@ pub const ANCHOR_TOLERANCE: f32 = 1e-5;
 
 /// A body's anchors: each bone's head and tail (`BONE.head`, `BONE.tail`), each joint's middle
 /// (`A~B`), and each place a bone names (`BONE.PLACE`: on the surface, along the direction it
-/// gives from the bone's line at its share along, then its depth in along that direction).
+/// gives from its section's middle at its share along, which is on the bone's line unless the
+/// section sits off it (7.12), then its depth in along that direction).
 pub(super) fn body_anchors(plan: &BodyPlan) -> Vec<BodyAnchor> {
     let f = &plan.flesh;
     let lie = |x: V3| {
@@ -412,7 +413,11 @@ pub(super) fn body_anchors(plan: &BodyPlan) -> Vec<BodyAnchor> {
     for p in &plan.places {
         let b = &plan.bones[p.bone];
         let frame = caro::bone_frame(b);
-        let axis = math3::add(b.head, math3::scale(math3::sub(b.tail, b.head), p.at));
+        // From the section's middle (7.12: it may sit off the bone's line, even so far that the
+        // line is outside the flesh), not from the line.
+        let along = math3::sub(b.tail, b.head);
+        let o = f.middle_of_bone(p.bone, p.at * math3::length(along));
+        let axis = math3::add(math3::add(b.head, math3::scale(along, p.at)), math3::add(math3::scale(frame[1], o[0]), math3::scale(frame[2], o[1])));
         let l = (p.side[0] * p.side[0] + p.side[1] * p.side[1]).sqrt();
         let dir = math3::add(math3::scale(frame[1], p.side[0] / l), math3::scale(frame[2], p.side[1] / l));
         let name = format!("{}.{}", plan.defs[p.bone].name, p.name);

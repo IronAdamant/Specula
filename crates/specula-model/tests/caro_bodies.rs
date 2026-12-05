@@ -260,6 +260,26 @@ fn to_mesh(l: &MeshData, p: [f64; 3]) -> f64 {
     best
 }
 
+/// A place on a section that sits so far off its bone that the bone's line is outside the flesh
+/// is found from the section's middle (7.12): on the surface, in the direction its words give.
+#[test]
+fn a_place_on_a_section_off_its_bone_is_on_its_surface() {
+    let text = r#"{ "name": "t", "parts": [ { "name": "p", "material": "skin", "shape": { "op": "body", "resolution": 64, "bones": [
+        { "name": "b", "head": [0, 0, 0], "tail": [0, 0.4, 0], "side": [1, 0, 0],
+          "sections": [[0, 0.03, 0.03, 0.03, 0.1, 0], [1, 0.03, 0.03, 0.03, 0.1, 0]],
+          "places": [ { "name": "out", "at": 0.5, "side": [1, 0] }, { "name": "in", "at": 0.5, "side": [-1, 0] } ] } ] } } ] }"#;
+    let m = make(text).unwrap_or_else(|er| panic!("{er}"));
+    let a = anchors(&m);
+    let cell = stat(&m).get("cell_m").and_then(|c| c.as_f64()).unwrap();
+    for (name, x) in [("b.out", 0.13), ("b.in", 0.07)] {
+        let (at, on, _) = &a[name];
+        assert_eq!(on, "surface", "{name}: {at:?}");
+        assert!((at[0] - x).abs() < 1e-4 && (at[1] - 0.2).abs() < 1e-5 && at[2].abs() < 1e-5, "{name}: {at:?}");
+        let d = to_mesh(&m.lods[0], *at);
+        assert!(d <= cell / 3.0, "{name}: {d} from the mesh (cell {cell})");
+    }
+}
+
 /// A body's places come out of its build as anchors: each bone's two ends and each joint's
 /// middle inside it (at the depth the field says), each place it names on the surface within
 /// a third of a cell of the mesh, or under it at its depth to within a third of a cell; and

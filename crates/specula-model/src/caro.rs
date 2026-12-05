@@ -1794,6 +1794,20 @@ impl Flesh {
         self.of.iter().position(|o| *o == PartOf::Bone(bone)).map_or(0.0, |i| self.parts[i].reach_of())
     }
 
+    /// Where bone `bone`'s section has its middle `tau` metres along it from its head (7.12's
+    /// offset `[toward the side, across]`, as the field interpolates it; past the first or the
+    /// last station, that station's), or `[0, 0]` for a bone without flesh or a plain one.
+    pub fn middle_of_bone(&self, bone: usize, tau: f32) -> [f32; 2] {
+        match self.of.iter().position(|o| *o == PartOf::Bone(bone)).map(|i| &self.parts[i]) {
+            Some(Part::Bone(b)) if !b.plain => {
+                let (i, f) = b.locate(tau.clamp(b.t0, b.t1));
+                let s = b.forms_at(i, f);
+                [s[3], s[4]]
+            }
+            _ => [0.0, 0.0],
+        }
+    }
+
     /// How many seams (joints whose width is under the body's) the body has.
     pub fn seams(&self) -> usize {
         self.seams.len()
