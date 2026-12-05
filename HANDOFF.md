@@ -54,6 +54,32 @@ rounds.
     done." The outline and skeleton as numbers, the person's second slice and step 3b are built on
     the proof's outcome; the fix rounds and step 5 stand as they were.
   - Weekly usage 19% on 2026-12-05 (13% at the start of the day).
+  - **The proof lane as it stands (evening of 2026-12-05; `C:/sl-prob`, branch `m6-probatio`,
+    `b936c8f4`, merged nowhere; scratch and tables `C:/lv/lanes/prob/1` to `5`, reviews
+    `C:/lv/lanes/rev-prob/1` to `3`; the sources are
+    [research round eleven](docs/research/library/R11-certified-meshing-sources.md)).**
+    `specula-core` `intervallum` (f64 intervals rounded outward), `specula-model` `certa` (value and
+    slope of round links, smooth joins and placements at a point and over a box, about the exact
+    field of the stored f32 parameters; a box is empty, solid, skin, one sheet, a graph, two parts
+    or unproved) and `textura` (a mesh from the proved octree). **On three shapes where today's
+    mesher turns 267 faces, every one lies in a cell the proof could not prove.** A vertex inside
+    each leaf (the lead's first choice, `Rule::Dual`) has no theorem: 8 turned faces in proved
+    leaves. **Plantinga and Vegter's method as published (`Rule::Edges`: every two slopes in a leaf
+    under 90° apart, a balanced octree, tetrahedra, a vertex on each edge whose ends differ) gives,
+    on all eleven shapes, a closed manifold mesh with no turned face, no self-intersection, nothing
+    left unproved and every vertex on the surface, re-measured by a reviewer.** It costs 11 to 43
+    times the mesher's time and 4 to 15 times its triangles, with 5 to 9% slivers. **Slice 5 is
+    running** (the third review's two majors: a ball link never proved; the tetrahedra are a
+    variant of the paper's, so the paper's face table and a written argument; f32 welding; the
+    paper's rule at an exact zero; then a distance tolerance in place of a target cell and a faster
+    root finder). **After it:** thinning that keeps the guarantee (the reviewer's rule: inside a
+    region where one axis component of the slope keeps its sign, the mesh stays a graph along that
+    axis); a body's bone with sections (`caro.rs`: its creases and kinks will be listed leaves, and
+    every new part needs its degenerate cases enclosed tightly); then the generator's points, lines
+    and sections on top. What no source gives is worked out here and labelled the engine's own
+    (certified sharp creases, triangle quality, a distance bound). **After the proof work (the
+    owner, 2026-12-05):** reference pictures in the Specula Imagines library carry the generator's
+    numbers that reproduce them; a number read off a picture is an estimate.
 
 ## The state of 2026-12-04
 
