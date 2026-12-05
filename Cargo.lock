@@ -104,6 +104,7 @@ dependencies = [
  "specula-audio",
  "specula-balance",
  "specula-core",
+ "specula-corpus",
  "specula-exemplaria",
  "specula-formae",
  "specula-gltf",

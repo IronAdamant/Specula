@@ -16,6 +16,7 @@ pub mod hash;
 pub mod jpeg;
 pub mod json;
 pub mod math;
+pub mod numerus;
 pub mod png;
 pub mod profile;
 pub mod rng;
