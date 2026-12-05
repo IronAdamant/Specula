@@ -307,6 +307,8 @@ mod tests {
             ("crates/specula/src/project_engine.rs", "readme.md", "a path no mount holds, asked for in a test"),
             ("crates/specula-anim/examples/filmstrip.rs", "docs/fidelity/sepulcra_anim_filmstrip.png", "a picture the example writes"),
             ("crates/specula-model/examples/preview.rs", "docs/fidelity/sepulcra_t1_contact.png", "a picture the example writes"),
+            ("crates/specula-model/src/homo.rs", "FABRICA.md", "a word the note to a caller must carry, held by a test; no file is read by it"),
+            ("crates/specula-model/tests/homo_bodies.rs", "FABRICA.md", "the same"),
         ];
         // (source, quoted text, the listed path it is): a file named without its folder.
         const IS: &[(&str, &str, &str)] = &[
