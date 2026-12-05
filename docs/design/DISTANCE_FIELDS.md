@@ -1279,7 +1279,15 @@ at least 0 and add to one (Euler, as in 7.3). So
   are equal and either line applies; where they cross (finitely often on a piece: they are
   cubics) `ψ` may have no gradient, on planes `t = const` that fill no volume. With `h′ w ≤ 2`
   (7.3) the first term is at most `4k`: the old one-sided case gave `2k`, and this is the only
-  place the bound doubles.
+  place the bound doubles. **`4k` is safe and may be loose; whether `2k` suffices is not
+  settled** (2026-12-06). No test holds the doubling: with `4k` charged as `2k` every test of
+  the lane passes, the probes at the schema's limits among them, and so does a search aimed at
+  the doubled case (3,000 bones of one breadth or a shrinking one, front and back depths
+  crossing with opposite slopes, squareness 2 to 12, 400 pairs each, most of them along the bone
+  near the plane where front meets back): its worst `|Δψ| / (L d)` read 0.99973 with `2k` and
+  0.99964 with `4k`. Where the case bites (`m = B̄`, `q̄ ≈ q`, `q̄′ ≈ −q′`, `ω_v ≈ 1`), `g` is
+  also about `k` or more (`|B⁺′| + |B⁻′| ≥ |B⁺′ − B⁻′| ≈ 2A|q′|`), so `3g/2` already pays
+  for much of the second `2k`. That is an observation, not a proof, and the code keeps `4k`.
 - The second term is at most `3g/2`, as in 7.3.
 - The offset's term: `m ≤ A` and `m ≤ B`, `0 ≤ h′ ≤ 1`, so it is at most
   `|N_ũ| |o_u′| + |N_ṽ| |o_v′| ≤ |∇N|₂ |o′|`. The gradient of a norm has dual norm 1, and the
