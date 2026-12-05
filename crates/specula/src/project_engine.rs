@@ -64,8 +64,10 @@ fn waits_for_mount(call: &ProjectCall) -> bool {
 /// Whether a call reads or writes the project's store, with or without a [`ProjectCall`], so is
 /// held while a mount reads the disk and handled once it lands ([`Engine::store_hold`]): the
 /// project calls that wait for a mount, the taste tools (they write galleries, picks, boards and
-/// what they apply straight into the store), the model calls (`model_build` after a held
-/// `project_write` builds what that write wrote), the timeline tools (they read timelines from
+/// what they apply straight into the store), the model calls (they read recipes from the disk,
+/// not the store, and are held all the same: an agent's `model_build` after its held
+/// `project_write` must build what that write wrote, never the disk as it was before it; kept on
+/// purpose, review 5's fix round), the timeline tools (they read timelines from
 /// the store) and `task_post` with a rail (it reads its timeline's length).
 pub(crate) fn waits_for_store(command: &crate::tools::Command) -> bool {
     use crate::tools::Command;
@@ -1037,7 +1039,10 @@ impl Engine {
         let clean = ask.start.and_then(|(_, rev)| rev).filter(|r| *r == self.world.revision());
         let names: Vec<String> = mounts.iter().map(|m| m.name.clone()).collect();
         self.project_tell_claimed();
-        let found = self.project.take_mounted(mounts, read, self.world.files());
+        let found = {
+            let _z = specula_core::profile::zone("project.take_mounted");
+            self.project.take_mounted(mounts, read, self.world.files())
+        };
         let events = found.into_iter().map(|(path, kind, text, stamp)| Event::Changed { path, kind, text, stamp }).collect();
         let n = self.project_import_as(events, false).len();
         if clean.is_some() {
@@ -1242,7 +1247,11 @@ impl Engine {
     pub(crate) fn orient_refresh(&mut self) {
         let _zone = specula_core::profile::zone("orient_refresh");
         let rev = self.world.files_revision();
-        if let crate::catalog::mirror::Update::Whole(entries) = self.catalog_mirror.update(self.world.files(), rev, self.swarm.journal()) {
+        let update = {
+            let _z = specula_core::profile::zone("orient.mirror");
+            self.catalog_mirror.update(self.world.files(), rev, self.swarm.journal())
+        };
+        if let crate::catalog::mirror::Update::Whole(entries) = update {
             // (Said: the one case that looks at every entry of the store, after a change the
             // journal does not hold, such as a world loaded, or the first look.)
             specula_core::trace_event!(&crate::trace_sink::ENGINE, Info, "orient.mirror_whole", entries = entries as u64);
@@ -1331,10 +1340,14 @@ impl Engine {
         // (What fits the store's room, the project's own files first; the rest refused and
         // counted: project::Disk::import.)
         let world = &self.world;
-        let project::Imported { puts, stamps } = self.project.import_with(world.files(), |p| world.file_version_floor(p), events, ask_disk);
+        let project::Imported { puts, stamps } = {
+            let _z = specula_core::profile::zone("project.import");
+            self.project.import_with(world.files(), |p| world.file_version_floor(p), events, ask_disk)
+        };
         let tick = self.clock.tick();
         let changed: Vec<String> = puts.iter().map(|(p, _, _)| p.clone()).collect();
         if !puts.is_empty() {
+            let _z = specula_core::profile::zone("project.commit");
             let result = self.world.disk(&mut self.swarm, tick, |wd| {
                 for (p, f, import) in puts {
                     wd.put_file(&p, f, import);
@@ -1346,6 +1359,7 @@ impl Engine {
                 return Vec::new();
             }
         }
+        let _z = specula_core::profile::zone("project.stamps");
         for (p, s) in stamps {
             self.project.pending.remove(&p);
             match s {

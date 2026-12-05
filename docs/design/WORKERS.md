@@ -179,10 +179,17 @@ not yet stamped, and import the engine's own older text as an outside edit.
 
 A mount (`project_mount`, and the start's) lists and reads its folders on a worker on `Lane::Project`
 (`project_engine::mount_work`, given the folders and the store's limits only) and is taken in when it is back
-(`Disk::take_mounted`, then one `disk` entry through the write policy). While it runs, the project calls that read
-the store are held the same way (`waits_for_mount`), no sync starts and the watcher's edits wait; a second mount is
-refused `job_busy` naming the owner, and the owner alone cancels it. A world replaced meanwhile is never given the
-read: the disk is read again after the replacing world's files are written.
+(`Disk::take_mounted`, then one `disk` entry through the write policy). While it runs, every agent's call that
+reads or writes the store is held in arrival order (`Engine::store_hold`, `waits_for_store`: the project calls, the
+taste tools, the model calls, the timeline tools, `task_post` with a rail) and handled once it has landed
+(`pump_store_held`), so no answer depends on when the worker ran; a held call is answered as any call is: within
+its deadline, or unapplied when the deadline passes while the mount still reads (as a call to a busy engine
+thread is). `model_build` reads its recipe from the disk, not the store, and is held all the same: an agent's
+`project_write` then `model_build` must build what the write wrote. A write the engine makes for itself while a
+mount reads is refused `mount_landing` (retryable), never answered from a store that is not yet the project's. No
+sync starts and the watcher's edits wait; a second mount is refused `job_busy` naming the owner, and the owner
+alone cancels it; at shutdown a mount in progress is stopped and answered `shutting_down`. A world replaced
+meanwhile is never given the read: the disk is read again after the replacing world's files are written.
 
 Autosaves and explicit saves share `Lane::World`; an explicit save asked for while one is writing waits in a
 short queue (4), and `world_load` writes the waiting saves first.
