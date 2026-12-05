@@ -864,3 +864,39 @@ pub fn definitions() -> Vec<ToolDef> {
     .chain(crate::project_binary::definitions())
     .collect()
 }
+
+#[cfg(test)]
+mod mount_tool_tests {
+    use super::*;
+
+    /// **A cancel needs no module folder** (review 5 of the catalogue lane, finding 8): the tool
+    /// reads nothing of a folder (it is given none, and the working directory holds no module),
+    /// asks the engine to cancel the caller's mount, and answers what the engine said; the
+    /// schema requires no argument. A mount without a folder and without cancel is refused
+    /// before the engine is asked.
+    #[test]
+    fn a_cancel_needs_no_module_folder() {
+        let (to_engine, from_tools) = mpsc::channel::<crate::tools::Request>();
+        let tools = Tools::new(to_engine, Vec::new());
+        let session = SessionInfo { id: "ann".into(), client_name: "c".into(), client_version: "1".into(), protocol_version: "x".into() };
+        let engine = std::thread::spawn(move || {
+            let r = from_tools.recv().expect("the tool asks the engine");
+            let Command::Project(ProjectCall::Mount { dir, cancel, session, reply, .. }) = r.command else { panic!("not a mount") };
+            assert!(cancel && dir.as_os_str().is_empty() && session == "ann");
+            let _ = reply.send(ToolOutput::text("{\"cancelled\": 7}"));
+            let _ = r.reply.send(ToolOutput::text("{}"));
+        });
+        let out = mount_tool(&tools, &session, &Json::parse("{\"cancel\": true}").unwrap()).expect("answered");
+        engine.join().unwrap();
+        assert!(!out.is_error, "{out:?}");
+        let text = out.content.iter().find_map(|c| match c {
+            specula_protocol::Content::Text(t) => Some(t.clone()),
+            _ => None,
+        });
+        assert_eq!(text.as_deref(), Some("{\"cancelled\": 7}"));
+        let refused = mount_tool(&tools, &session, &Json::parse("{}").unwrap()).expect_err("a mount needs its folder");
+        assert!(refused.contains("'module' is required"), "{refused}");
+        let def = definitions().into_iter().find(|d| d.name == "project_mount").unwrap();
+        assert_eq!(def.input_schema.get("required").map(|r| r.to_string()).as_deref(), Some("[]"), "{}", def.input_schema);
+    }
+}

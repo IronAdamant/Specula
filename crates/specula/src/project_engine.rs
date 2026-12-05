@@ -2292,11 +2292,11 @@ mod mount_tests {
             });
             e.project_put_all(vec![(path.to_owned(), edit)], Writer::new("ann", Some("ann")), "ann", crate::write_policy::Rule::Project, &[])
         };
-        let during = put_all(&mut e, &seen).map(|_| ()).map_err(|x| x.code.clone());
-        assert_eq!(during, Err("mount_landing".to_owned()));
+        let during = put_all(&mut e, &seen).map(|_| ()).map_err(|x| x.code);
+        assert_eq!(during, Err("mount_landing"));
         assert!(seen.borrow().is_empty(), "the edit is not given a store that is not yet the project's");
-        let one = e.project_put(path, |_| Ok("{}".into()), Writer::new("ann", Some("ann")), "ann", crate::write_policy::Rule::Project).map_err(|x| x.code.clone());
-        assert_eq!(one.map(|_| ()), Err("mount_landing".to_owned()));
+        let one = e.project_put(path, |_| Ok("{}".into()), Writer::new("ann", Some("ann")), "ann", crate::write_policy::Rule::Project).map_err(|x| x.code);
+        assert_eq!(one.map(|_| ()), Err("mount_landing"));
         drop(go);
         e.project_mount_landed_now();
         assert!(put_all(&mut e, &seen).is_ok());
@@ -2358,12 +2358,43 @@ mod mount_tests {
         began(&held);
         let rx = mount(&mut e, &dir, "ann", false);
         let spec = crate::claims::ClaimSpec { scope: crate::claims::Scope::path("/project/modules/probe/src/lib.rs").unwrap(), lease: Duration::from_secs(60), note: String::new() };
-        e.swarm.claims.take(e.world.as_world(), "bob", "bob", spec, std::time::Instant::now()).expect("bob's claim");
+        e.swarm.claims.take(&e.world, "bob", "bob", spec, std::time::Instant::now()).expect("bob's claim");
         drop(go);
         let out = answer(&mut e, &rx);
         let j = json(&out);
         assert!(out.is_error, "{j}");
         assert_eq!(j.get("error").and_then(Json::as_str), Some("claimed"), "{j}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// **A mount in progress is stopped at shutdown** (review 5 of the catalogue lane, finding
+    /// 7): its caller is answered `shutting_down` at once, its worker is told to stop reading,
+    /// and nothing of it lands when the read comes back. The call that starts a mount names its
+    /// job (what a caller whose wait ends first is told is still running).
+    #[test]
+    fn a_mount_in_progress_is_stopped_at_shutdown_and_nothing_of_it_lands() {
+        let Some((mut e, root)) = engine("shutdown") else { return };
+        let dir = module(&root);
+        let (go, held) = hold(&mut e);
+        began(&held);
+        let (reply, rx) = crate::jobs::channel();
+        let started = e.project_call(ProjectCall::Mount { dir: dir.clone(), name: NAME.into(), cancel: false, session: "ann".into(), reply }, Writer::new("ann", Some("ann")), "ann");
+        let job = json(&started).get("job").and_then(Json::as_u64);
+        assert!(job.is_some(), "the call names the mount's job: {started:?}");
+        let stop = std::sync::Arc::clone(&e.project.mounting.slot.get().expect("the mount runs").state.stop);
+        e.project_mount_stop();
+        assert!(stop.load(std::sync::atomic::Ordering::Relaxed), "the worker is told to stop reading");
+        assert!(!e.project.mounting.slot.is_busy());
+        let out = rx.try_recv().expect("its caller is answered at once");
+        assert_eq!(json(&out).get("error").and_then(Json::as_str), Some("shutting_down"), "{out:?}");
+        drop(go);
+        // (The read comes back to an engine that no longer waits for it.)
+        let until = std::time::Instant::now() + Duration::from_secs(60);
+        while e.project.mounting.reads > 0 && std::time::Instant::now() < until {
+            e.workers_wait_one(Duration::from_millis(50));
+        }
+        assert_eq!(e.project.mounting.reads, 0, "the read came back");
+        assert!(e.world.files().keys().all(|p| !p.starts_with("modules/")), "nothing of the stopped mount landed");
         let _ = std::fs::remove_dir_all(&root);
     }
 }
