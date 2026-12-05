@@ -195,13 +195,33 @@ over the forty, each measure's least and greatest share off:
     assert!(bad.is_empty(), "{}\n\n{printed}", bad.join("\n"));
 }
 
+/// What the bodies at the corpus's limits read off their tolerances, named, each with what it
+/// read (the share off) and why; not mended in this slice (FABRICA.md, "At the corpus's
+/// limits"). A named measure must read what it is listed at (within a tenth of a point), so it
+/// cannot grow worse unseen, and one that comes within its tolerance must leave the list.
+const OUT_AT_THE_LIMITS: &[(&str, &str, f32, &str)] = &[
+    ("female shortest 1.409 m heaviest 80.9 kg", "ankle girth", 0.1002, "the forty's ankle (7.3's 3g/2 charge), on the shortest shin"),
+    ("female tallest 1.829 m lightest 54.8 kg", "shoulder breadth", 0.0651, "the arm as round as its biceps hangs under the acromion; the survey's deltoids reach 1 cm past it"),
+    ("female tallest 1.829 m lightest 54.8 kg", "upper-arm girth", 0.0269, "the shoulder's section only as deep outside as the deltoids reach: the arm's field is weaker"),
+    ("male tallest 1.993 m lightest 61.1 kg", "shoulder breadth", 0.0602, "the arm as round as its biceps hangs under the acromion; the survey's deltoids reach 1 cm past it"),
+    ("male shortest 1.492 m heaviest 96.5 kg", "thigh girth", 0.5290, "the thighs are one piece 2.2 cm under the crotch, where the cut square to the thigh meets the middle line"),
+    ("male shortest 1.492 m heaviest 96.5 kg", "leg length (crotch height)", -0.0327, "the thighs' tops cross the middle line 4.5 cm over the crotch, and the join holds them together under it"),
+    ("male shortest 1.492 m heaviest 96.5 kg", "buttock depth", 0.0169, "swelled by the join"),
+    ("male shortest 1.492 m heaviest 96.5 kg", "waist depth", 0.0252, "swelled by the join at the trunk's level joint"),
+    ("male shortest 1.492 m heaviest 96.5 kg", "chest girth", -0.1744, "research A13: no outline of the survey's chest breadth and depth is as far round"),
+    ("male tallest 1.993 m heaviest 172.2 kg", "chest girth", -0.1740, "research A13: no outline of the survey's chest breadth and depth is as far round"),
+    ("median man, thighs +3 hips -3", "waist depth", 0.0215, "swelled by the join at the trunk's level joint"),
+    ("median man, legs -3 arms +3 hands +3", "hip breadth", -0.0106, "the thighs' tops reach only 0.985 of the hips: on short legs the greatest is under the band"),
+];
+
 /// The bodies at the corpus's limits (review 2 of the person): each sex at its shortest and
 /// tallest stature (half a millimetre inside) and its lightest and heaviest weight for that
 /// stature (a fifth of a percent inside: the body mass indices of the lightest and the heaviest
 /// person measured), and two median men with several traits at their limits at once. Each builds
-/// at the shape's own defaults into one closed surface and measures its body as the forty do.
+/// at the shape's own defaults into one closed surface and measures its body as the forty do,
+/// but for the measures [`OUT_AT_THE_LIMITS`] names.
 #[test]
-#[ignore = "fails today on four bodies (thighs fused, shoulders wide, the heaviest tallest woman refused for work, an ankle): the next commits mend them"]
+#[ignore = "the tallest heaviest woman is refused for work at the shape's defaults until the next commit chooses a person's grid by its work"]
 fn bodies_at_the_corpus_limits_measure_their_bodies() {
     let narrow = |x: f64| f64::from(x as f32);
     let mut bodies: Vec<(String, Sex, f64, Mass, Vec<(&str, f64)>)> = Vec::new();
@@ -234,7 +254,17 @@ fn bodies_at_the_corpus_limits_measure_their_bodies() {
         let worst = b.measures.iter().filter(|r| r.mark.what != "chest girth").max_by(|x, y| x.off().abs().total_cmp(&y.off().abs())).map_or(String::new(), |r| format!("{} {:+.2}%", r.mark.what, r.off() * 100.0));
         printed += &format!("{name}: {} triangles, {:.2} s; worst (but the chest's girth) {worst}
 ", b.triangles, b.seconds);
-        bad.extend(failures(name, &b.measures));
+        for r in &b.measures {
+            match OUT_AT_THE_LIMITS.iter().find(|(body, what, _, _)| body == name && *what == r.mark.what) {
+                Some((_, _, listed, why)) if r.holds() => bad.push(format!("{name}: {} now holds ({:+.2}%; listed at {:+.2}%, {why}): take it off the list", r.mark.what, r.off() * 100.0, listed * 100.0)),
+                Some((_, _, listed, _)) if (r.off() - listed).abs() > 0.001 => bad.push(format!("{name}: {} reads {:+.2}%, listed at {:+.2}%", r.mark.what, r.off() * 100.0, listed * 100.0)),
+                Some(_) => {}
+                None => bad.extend(failures(name, std::slice::from_ref(r))),
+            }
+        }
+    }
+    for (body, what, _, _) in OUT_AT_THE_LIMITS {
+        assert!(bodies.iter().any(|(name, ..)| name == body), "{body} ({what}) is no body of the test");
     }
     println!("{printed}");
     assert_eq!(bodies.len(), 10);

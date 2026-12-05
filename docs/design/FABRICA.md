@@ -197,6 +197,50 @@ fingertip from 1.5% short to 1% long (a station is at most twice its bone's leng
 
 The 5th-percentile woman (1.52 m) and the 95th-percentile man (1.87 m) hold every tolerance too (since the working line's merge of 2026-12-05 the ankle, the waist's and chest's breadths and depths and where the legs part are held looser, each by what the forty then read: `homo.rs` says by how much; worst: the ankle +6.6%, the shoulders +3.5%), and so do forty bodies across the survey's range, both sexes, short to tall, light to heavy, eight with a trait three spreads out (the test prints each measure's span over them).
 
+**At the corpus's limits** (review 2 of the person, 2026-12-06; `bodies_at_the_corpus_limits_measure_their_bodies`).
+Ten more bodies are built and measured as the forty are: each sex at its shortest and tallest
+stature and its lightest and heaviest weight for it (the body mass indices of the lightest and the
+heaviest person measured), and two median men with three traits at their limits at once.
+
+- *The shoulders (a rule, applied).* The survey's deltoids reach `r = (bideltoid − biacromial)/2`
+  past the acromion, under which the frame puts the shoulder joint: 1.0 cm on the tallest lightest
+  man and woman, 4.7 cm on the median man. Two things reached further, and neither was the
+  deltoid's own section (moving it alone changed nothing): the collar bone's rounded end, as long
+  as its end section's least half size (there `0.6` of the biceps' radius, 2.6 cm), and that
+  section's outer side. The rule: nothing of the shoulder reaches past `r`. The collar bone's
+  last station moves toward its head by what its cap would overrun, `t = min(1, 1 + (r − m)/ℓ)`
+  (`m` the cap's length, `ℓ` the bone's), and the upper arm's shoulder section is `r` deep on its
+  outer side (its depth behind, DISTANCE_FIELDS.md 7.12) where `r` is under the depth it keeps
+  inside. Where `r` is at least those, nothing changes (the median man's and woman's bytes did
+  not move). The two thin tall bodies read +6.0% and +6.5% (from +11.4% and +10.9%). What is left
+  is the arm itself: as round as its flexed biceps (4.4 cm) round a bone under the acromion, it
+  stands 3.4 cm past the deltoids' line. Moving the upper arm's middle inward by that much (an
+  offset) made it wider, not narrower (+6.7%): not adopted. The woman's upper-arm girth then reads
+  +2.7% (+2.0% before): the outer depth weakens the arm's field.
+- *The thighs of the shortest heaviest man (traced, not mended).* His thighs are one piece 2.2 cm
+  under the crotch (the thigh girth read +52.9%: the cut square to the thigh meets the middle line
+  1.2 cm under the station, which is 1 cm under the crotch). The cause, by removing bones: the two
+  thighs alone part 3 mm under the crotch; with the trunk's bone they part 2.2 cm under it, and
+  moving the trunk's end 3 cm up changes nothing. His seat is 4.5 cm over his crotch, and there
+  each thigh's top, centred on its joint, crosses the middle line (his hip joints are 8.7 cm out,
+  half his hips 18.2 cm), so the thighs come apart over 5.5 cm with the join holding them. Rules
+  tried, each with numbers on every corner (scratch probes, not kept): the furrow's section
+  centred in the room from `g` off the middle line to 0.985 of the hips (an offset outward) with
+  `g` 1.5 to 3.5 cm, its depth held to 0.9 of the seat's and its own squareness solved from the
+  girth; the same with the thighs' tops also centred in their room. Only the last parts him
+  (thigh +1.6%, crotch −2.2% at `g` 2.5 cm), and it raises the hull round the tops over the hip
+  girth (+2.8%; +2.0% on the tallest heaviest man) and the buttock depth (+1.6%; +1.1%), and with
+  a cap of 0.85 the waist of the shortest heaviest woman swells (+2.9%): a section that changes
+  its offset or squareness along the thigh weakens its field, and the join swells what is near.
+  Not adopted: the mend wants the thighs' tops and the trunk's end reshaped together.
+- *Named, not mended:* the test lists every measure still off its tolerance at the limits, what it
+  reads and why (`OUT_AT_THE_LIMITS`); a listed measure that grows worse, or comes back within its
+  tolerance, fails the test. Twelve measures on seven bodies: the two shoulders and the arm above,
+  the man's thigh, crotch (−3.3%), buttock depth (+1.7%), waist depth (+2.5%), the chest girth of
+  the two heaviest men (−17.4%, research A13), the shortest heaviest woman's ankle (+10.0%, the
+  forty's ankle on the shortest shin), and the two median men with traits at their limits (waist
+  depth +2.2%; hip breadth −1.1%). No tolerance was widened.
+
 ## Decided: generators within generators (2026-12-04)
 
 The owner, 2026-12-04: "Generator within generator. Ones that, with mathematical formula, cheaply

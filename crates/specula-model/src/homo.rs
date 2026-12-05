@@ -133,6 +133,25 @@ pub struct Station {
     pub t: f64,
     pub half: [f64; 2],
     pub from: Source,
+    /// What else the section says (DISTANCE_FIELDS.md 7.12): a depth behind unlike the one in
+    /// front, a middle off the bone, a squareness of its own.
+    pub form: Form,
+}
+
+/// A section's words past its breadth and depth (DISTANCE_FIELDS.md 7.12), as a person uses them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Form {
+    /// The half depth behind, metres, when it is not the one in front.
+    pub back: Option<f64>,
+    /// Where the section's middle sits off the bone, metres: toward its side and across (front).
+    pub offset: [f64; 2],
+    /// Its own squareness, when it is not its bone's.
+    pub square: Option<f64>,
+}
+
+impl Form {
+    /// A section centred on its bone, as deep behind as in front, as square as its bone.
+    pub const PLAIN: Form = Form { back: None, offset: [0.0, 0.0], square: None };
 }
 
 /// A named place a bone keeps through its meshing (an anchor for the detail of later slices).
@@ -337,8 +356,8 @@ impl Homo {
             square: p_waist,
             square_from: Source::Estimate("the waist's"),
             stations: vec![
-                Station { what: "low trunk", t: t_low, half: low, from: Source::Estimate("0.7 of the hips across and 0.8 of the seat deep (inside the thighs' tops, which are the hips at the seat), its rounded end at the measured crotch height") },
-                Station { what: "waist", t: 1.0, half: [waist_a, waist_b], from: Source::Measured(&["waist_height_omphalion", "waist_breadth", "waist_depth", "waist_circumference"]) },
+                Station { what: "low trunk", t: t_low, half: low, from: Source::Estimate("0.7 of the hips across and 0.8 of the seat deep (inside the thighs' tops, which are the hips at the seat), its rounded end at the measured crotch height"), form: Form::PLAIN },
+                Station { what: "waist", t: 1.0, half: [waist_a, waist_b], from: Source::Measured(&["waist_height_omphalion", "waist_breadth", "waist_depth", "waist_circumference"]), form: Form::PLAIN },
             ],
             places: Vec::new(),
         });
@@ -351,21 +370,21 @@ impl Homo {
             square: p_waist,
             square_from: Source::Measured(&["waist_breadth", "waist_depth", "waist_circumference"]),
             stations: vec![
-                Station { what: "waist", t: 0.0, half: [waist_a, waist_b], from: Source::Measured(&["waist_height_omphalion", "waist_breadth", "waist_depth", "waist_circumference"]) },
-                Station { what: "chest", t: 1.0, half: [chest_a, chest_b], from: Source::Measured(&["chest_height", "chest_breadth", "chest_depth"]) },
+                Station { what: "waist", t: 0.0, half: [waist_a, waist_b], from: Source::Measured(&["waist_height_omphalion", "waist_breadth", "waist_depth", "waist_circumference"]), form: Form::PLAIN },
+                Station { what: "chest", t: 1.0, half: [chest_a, chest_b], from: Source::Measured(&["chest_height", "chest_breadth", "chest_depth"]), form: Form::PLAIN },
             ],
             places: Vec::new(),
         });
         let neck_base = round("neck_circumference_base");
         let shoulder = at(s, Joint::Shoulder(l));
-        let mut upper = vec![Station { what: "chest", t: 0.0, half: [chest_a, chest_b], from: Source::Measured(&["chest_height", "chest_breadth", "chest_depth"]) }];
+        let mut upper = vec![Station { what: "chest", t: 0.0, half: [chest_a, chest_b], from: Source::Measured(&["chest_height", "chest_breadth", "chest_depth"]), form: Form::PLAIN }];
         let t_axilla = up(Joint::Chest, Joint::Neck, h("axilla_height"));
         let t_shoulder = up(Joint::Chest, Joint::Neck, shoulder[1]);
         if t_axilla > GAP && t_axilla < t_shoulder - GAP {
-            upper.push(Station { what: "armpit", t: t_axilla, half: [chest_a, chest_b * 0.97], from: Source::Estimate("as broad as the chest and 0.97 as deep, at the measured axilla height") });
+            upper.push(Station { what: "armpit", t: t_axilla, half: [chest_a, chest_b * 0.97], from: Source::Estimate("as broad as the chest and 0.97 as deep, at the measured axilla height"), form: Form::PLAIN });
         }
-        upper.push(Station { what: "shoulders", t: t_shoulder.clamp(2.0 * GAP, 1.0 - 2.0 * GAP), half: [chest_a * 0.88, chest_b * 0.85], from: Source::Estimate("0.88 of the chest's breadth and 0.85 of its depth at the shoulder joints' height") });
-        upper.push(Station { what: "neck base", t: 1.0, half: [neck_base * 1.04, neck_base * 0.96], from: Source::Estimate("the base of the neck's girth as a circle, 1.04 across and 0.96 deep (the old figure's)") });
+        upper.push(Station { what: "shoulders", t: t_shoulder.clamp(2.0 * GAP, 1.0 - 2.0 * GAP), half: [chest_a * 0.88, chest_b * 0.85], from: Source::Estimate("0.88 of the chest's breadth and 0.85 of its depth at the shoulder joints' height"), form: Form::PLAIN });
+        upper.push(Station { what: "neck base", t: 1.0, half: [neck_base * 1.04, neck_base * 0.96], from: Source::Estimate("the base of the neck's girth as a circle, 1.04 across and 0.96 deep (the old figure's)"), form: Form::PLAIN });
         bones.push(Bone { name: "chest", parent: Some("spine"), head: chest, tail: neck, side: None, square: p_waist, square_from: Source::Estimate("the waist's: research A13 says no superellipse fits the survey's chest"), stations: upper, places: Vec::new() });
 
         // The neck and the head.
@@ -381,9 +400,9 @@ impl Homo {
             square: 2.0,
             square_from: Source::Estimate("round"),
             stations: vec![
-                Station { what: "neck base", t: 0.0, half: [neck_base * 1.04, neck_base * 0.96], from: Source::Estimate("as the chest's last") },
-                Station { what: "neck", t: t_neck, half: [neck_r, neck_r], from: Source::Measured(&["neck_circumference"]) },
-                Station { what: "under the skull", t: 1.0, half: [neck_r * 0.98, neck_r * 0.98], from: Source::Estimate("0.98 of the neck's girth (the old figure's)") },
+                Station { what: "neck base", t: 0.0, half: [neck_base * 1.04, neck_base * 0.96], from: Source::Estimate("as the chest's last"), form: Form::PLAIN },
+                Station { what: "neck", t: t_neck, half: [neck_r, neck_r], from: Source::Measured(&["neck_circumference"]), form: Form::PLAIN },
+                Station { what: "under the skull", t: 1.0, half: [neck_r * 0.98, neck_r * 0.98], from: Source::Estimate("0.98 of the neck's girth (the old figure's)"), form: Form::PLAIN },
             ],
             places: Vec::new(),
         });
@@ -405,9 +424,9 @@ impl Homo {
             square: p_head,
             square_from: Source::Measured(&["head_breadth", "head_length", "head_circumference"]),
             stations: vec![
-                Station { what: "under the skull", t: 0.0, half: [neck_r * 0.9, neck_r * 0.9], from: Source::Estimate("0.9 of the neck's girth at the ear's height (the head's flesh, nearer the neck's measured girth, swelled it by the join)") },
-                Station { what: "head", t: t_widest, half: [head_a, head_b], from: Source::Measured(&["head_breadth", "head_length", "head_circumference"]) },
-                Station { what: "crown", t: t_dome, half: [head_a * 0.995, head_b * 0.995], from: Source::Estimate("the widest again, its rounded end reaching the vertex") },
+                Station { what: "under the skull", t: 0.0, half: [neck_r * 0.9, neck_r * 0.9], from: Source::Estimate("0.9 of the neck's girth at the ear's height (the head's flesh, nearer the neck's measured girth, swelled it by the join)"), form: Form::PLAIN },
+                Station { what: "head", t: t_widest, half: [head_a, head_b], from: Source::Measured(&["head_breadth", "head_length", "head_circumference"]), form: Form::PLAIN },
+                Station { what: "crown", t: t_dome, half: [head_a * 0.995, head_b * 0.995], from: Source::Estimate("the widest again, its rounded end reaching the vertex"), form: Form::PLAIN },
             ],
             // The face, for the slice that sculpts one: forward of the ear's height.
             places: vec![Place { name: "face", at: 0.0, side: [0.0, -1.0] }],
@@ -422,7 +441,18 @@ impl Homo {
         // How far the shoulder's muscle reaches out past its joint: half the breadth across the
         // deltoids less half the breadth between the acromions, under which the frame puts the
         // joints.
-        let deltoid = ((m("bideltoid_breadth") - m("biacromial_breadth")) / 2.0).clamp(0.6 * biceps_r, 1.3 * biceps_r);
+        let reach = ((m("bideltoid_breadth") - m("biacromial_breadth")) / 2.0).max(0.0);
+        let deltoid = reach.clamp(0.6 * biceps_r, 1.3 * biceps_r);
+        // Nothing reaches out past the measured deltoids (review 2 of the person: on thin, tall
+        // bodies the survey's deltoids reach a centimetre past the acromion, under the 0.6 of the
+        // biceps the section above is held to, and the shoulders read 11% broad): the collar
+        // bone's rounded end, as long as its end section's least half size, ends at that reach
+        // (its last station moved in toward its head by what the cap would overrun), and the
+        // shoulder's section is only that deep on its outer side (its depth behind).
+        let collar_end = [front_back, shoulder_top.min(deltoid)];
+        let collar_long = length(sub(shoulder, notch));
+        let t_collar = (1.0 + (reach - collar_end[0].min(collar_end[1])) / collar_long).min(1.0);
+        let outer = if reach < deltoid { Form { back: Some(reach), ..Form::PLAIN } } else { Form::PLAIN };
         bones.push(Bone {
             name: "clavicle_l",
             parent: Some("chest"),
@@ -432,8 +462,8 @@ impl Homo {
             square: 2.0,
             square_from: Source::Estimate("round"),
             stations: vec![
-                Station { what: "collar", t: 0.0, half: [front_back * 0.8, (h("cervicale_height") - 0.02 - notch[1]).max(0.02)], from: Source::Estimate("its top 2 cm under the cervicale, 0.9 of the arm's depth front to back") },
-                Station { what: "shoulder", t: 1.0, half: [front_back, shoulder_top.min(deltoid)], from: Source::Measured(&["acromial_height"]) },
+                Station { what: "collar", t: 0.0, half: [front_back * 0.8, (h("cervicale_height") - 0.02 - notch[1]).max(0.02)], from: Source::Estimate("its top 2 cm under the cervicale, 0.9 of the arm's depth front to back"), form: Form::PLAIN },
+                Station { what: "shoulder", t: t_collar, half: collar_end, from: Source::Measured(&["acromial_height", "bideltoid_breadth", "biacromial_breadth"]), form: Form::PLAIN },
             ],
             places: Vec::new(),
         });
@@ -454,9 +484,9 @@ impl Homo {
             square: 2.0,
             square_from: Source::Estimate("an ellipse"),
             stations: vec![
-                Station { what: "shoulder", t: 0.0, half: [front_back, deltoid], from: Source::Measured(&["bideltoid_breadth", "biacromial_breadth"]) },
-                Station { what: "upper arm", t: 0.45, half: [biceps_r, biceps_r], from: Source::Measured(&["biceps_circumference_flexed"]) },
-                Station { what: "elbow", t: 1.0, half: [elbow_r, elbow_r], from: Source::Estimate("0.92 of the forearm's girth (the old figure's)") },
+                Station { what: "shoulder", t: 0.0, half: [front_back, deltoid], from: Source::Measured(&["bideltoid_breadth", "biacromial_breadth"]), form: outer },
+                Station { what: "upper arm", t: 0.45, half: [biceps_r, biceps_r], from: Source::Measured(&["biceps_circumference_flexed"]), form: Form::PLAIN },
+                Station { what: "elbow", t: 1.0, half: [elbow_r, elbow_r], from: Source::Estimate("0.92 of the forearm's girth (the old figure's)"), form: Form::PLAIN },
             ],
             places: Vec::new(),
         });
@@ -469,10 +499,10 @@ impl Homo {
             square: 2.0,
             square_from: Source::Estimate("an ellipse"),
             stations: vec![
-                Station { what: "elbow", t: 0.0, half: [elbow_r, elbow_r], from: Source::Estimate("as the upper arm's last") },
-                Station { what: "forearm", t: 0.25, half: [fore_r, fore_r], from: Source::Measured(&["forearm_circumference_flexed"]) },
-                Station { what: "wrist, a little before", t: 0.85, half: [wrist_k * 1.16, wrist_k * 0.84], from: Source::Estimate("as the wrist: the wrist a short even neck, not a groove the mesher fills") },
-                Station { what: "wrist", t: 1.0, half: [wrist_k * 1.16, wrist_k * 0.84], from: Source::Measured(&["wrist_circumference"]) },
+                Station { what: "elbow", t: 0.0, half: [elbow_r, elbow_r], from: Source::Estimate("as the upper arm's last"), form: Form::PLAIN },
+                Station { what: "forearm", t: 0.25, half: [fore_r, fore_r], from: Source::Measured(&["forearm_circumference_flexed"]), form: Form::PLAIN },
+                Station { what: "wrist, a little before", t: 0.85, half: [wrist_k * 1.16, wrist_k * 0.84], from: Source::Estimate("as the wrist: the wrist a short even neck, not a groove the mesher fills"), form: Form::PLAIN },
+                Station { what: "wrist", t: 1.0, half: [wrist_k * 1.16, wrist_k * 0.84], from: Source::Measured(&["wrist_circumference"]), form: Form::PLAIN },
             ],
             places: Vec::new(),
         });
@@ -490,10 +520,10 @@ impl Homo {
             square: 2.0,
             square_from: Source::Estimate("an ellipse"),
             stations: vec![
-                Station { what: "wrist", t: 0.0, half: [wrist_k * 1.16, wrist_k * 0.84], from: Source::Measured(&["wrist_circumference"]) },
-                Station { what: "wrist, a fifth on", t: 0.2, half: [wrist_k * 1.16, wrist_k * 0.84], from: Source::Estimate("as the wrist: a hand that widened from the wrist made a groove at the joint, which the mesher fills (2.5% over)") },
-                Station { what: "knuckles", t: 1.0, half: [palm_a, palm_b], from: Source::Measured(&["hand_breadth", "hand_circumference"]) },
-                Station { what: "fingertips", t: t_tip, half: [tip_a, tip_b], from: Source::Estimate("0.8 of the palm across and 0.6 as thick, its end at the measured hand length (at most twice the palm's length out)") },
+                Station { what: "wrist", t: 0.0, half: [wrist_k * 1.16, wrist_k * 0.84], from: Source::Measured(&["wrist_circumference"]), form: Form::PLAIN },
+                Station { what: "wrist, a fifth on", t: 0.2, half: [wrist_k * 1.16, wrist_k * 0.84], from: Source::Estimate("as the wrist: a hand that widened from the wrist made a groove at the joint, which the mesher fills (2.5% over)"), form: Form::PLAIN },
+                Station { what: "knuckles", t: 1.0, half: [palm_a, palm_b], from: Source::Measured(&["hand_breadth", "hand_circumference"]), form: Form::PLAIN },
+                Station { what: "fingertips", t: t_tip, half: [tip_a, tip_b], from: Source::Estimate("0.8 of the palm across and 0.6 as thick, its end at the measured hand length (at most twice the palm's length out)"), form: Form::PLAIN },
             ],
             // (Across the hand is toward the body for an arm turned out, the palm's side.)
             places: vec![Place { name: "palm", at: 0.5, side: [0.0, 1.0] }, Place { name: "fingertip", at: t_tip, side: [1.0, 0.0] }],
@@ -534,12 +564,12 @@ impl Homo {
             square: p_thigh,
             square_from: Source::Measured(&["buttock_circumference", "hip_breadth", "buttock_depth", "hip_spacing"]),
             stations: vec![
-                Station { what: "hip joint", t: 0.0, half: top, from: Source::Estimate("as at the seat") },
-                Station { what: "seat", t: t_seat.clamp(GAP, t_furrow - GAP), half: top, from: Source::Measured(&["buttock_height", "hip_breadth", "buttock_depth", "buttock_circumference"]) },
-                Station { what: "under the seat", t: (t_seat.clamp(GAP, t_furrow - GAP) + t_furrow) / 2.0, half: [(top[0] + across) / 2.0, (top[1] + deep) / 2.0], from: Source::Estimate("halfway between the seat and the furrow: the field eases breadth and proportion each on its own, and the depth between two stations as unlike as these rose 7% over both") },
-                Station { what: "thigh", t: t_furrow, half: [across, deep], from: Source::Measured(&["thigh_circumference", "crotch_height", "hip_breadth"]) },
-                Station { what: "knee (lower thigh)", t: t_lower, half: [lower_r, lower_r], from: Source::Measured(&["lower_thigh_circumference", "knee_height_midpatella"]) },
-                Station { what: "knee", t: 1.0, half: [knee_r, knee_r], from: Source::Estimate("0.93 of the lower thigh's girth (the old figure's)") },
+                Station { what: "hip joint", t: 0.0, half: top, from: Source::Estimate("as at the seat"), form: Form::PLAIN },
+                Station { what: "seat", t: t_seat.clamp(GAP, t_furrow - GAP), half: top, from: Source::Measured(&["buttock_height", "hip_breadth", "buttock_depth", "buttock_circumference"]), form: Form::PLAIN },
+                Station { what: "under the seat", t: (t_seat.clamp(GAP, t_furrow - GAP) + t_furrow) / 2.0, half: [(top[0] + across) / 2.0, (top[1] + deep) / 2.0], from: Source::Estimate("halfway between the seat and the furrow: the field eases breadth and proportion each on its own, and the depth between two stations as unlike as these rose 7% over both"), form: Form::PLAIN },
+                Station { what: "thigh", t: t_furrow, half: [across, deep], from: Source::Measured(&["thigh_circumference", "crotch_height", "hip_breadth"]), form: Form::PLAIN },
+                Station { what: "knee (lower thigh)", t: t_lower, half: [lower_r, lower_r], from: Source::Measured(&["lower_thigh_circumference", "knee_height_midpatella"]), form: Form::PLAIN },
+                Station { what: "knee", t: 1.0, half: [knee_r, knee_r], from: Source::Estimate("0.93 of the lower thigh's girth (the old figure's)"), form: Form::PLAIN },
             ],
             places: Vec::new(),
         });
@@ -554,10 +584,10 @@ impl Homo {
             square: 2.0,
             square_from: Source::Estimate("an ellipse"),
             stations: vec![
-                Station { what: "knee", t: 0.0, half: [knee_r, knee_r], from: Source::Estimate("as the thigh's last") },
-                Station { what: "calf", t: 0.30, half: [calf_r, calf_r], from: Source::Measured(&["calf_circumference"]) },
-                Station { what: "ankle", t: 0.92, half: [ankle_r, ankle_r], from: Source::Measured(&["ankle_circumference"]) },
-                Station { what: "malleoli", t: 1.0, half: [malleoli, ankle_r * 0.95], from: Source::Measured(&["bimalleolar_breadth"]) },
+                Station { what: "knee", t: 0.0, half: [knee_r, knee_r], from: Source::Estimate("as the thigh's last"), form: Form::PLAIN },
+                Station { what: "calf", t: 0.30, half: [calf_r, calf_r], from: Source::Measured(&["calf_circumference"]), form: Form::PLAIN },
+                Station { what: "ankle", t: 0.92, half: [ankle_r, ankle_r], from: Source::Measured(&["ankle_circumference"]), form: Form::PLAIN },
+                Station { what: "malleoli", t: 1.0, half: [malleoli, ankle_r * 0.95], from: Source::Measured(&["bimalleolar_breadth"]), form: Form::PLAIN },
             ],
             places: Vec::new(),
         });
@@ -581,8 +611,8 @@ impl Homo {
             square: 2.0,
             square_from: Source::Estimate("an ellipse"),
             stations: vec![
-                Station { what: "ankle", t: 0.0, half: [malleoli * 0.95, ankle_r * 0.9], from: Source::Estimate("0.95 of the malleoli across, 0.9 of the ankle deep") },
-                Station { what: "instep", t: 0.5, half: [ball_a * 0.7, ball_h.max(0.012)], from: Source::Estimate("0.7 of the ball's breadth") },
+                Station { what: "ankle", t: 0.0, half: [malleoli * 0.95, ankle_r * 0.9], from: Source::Estimate("0.95 of the malleoli across, 0.9 of the ankle deep"), form: Form::PLAIN },
+                Station { what: "instep", t: 0.5, half: [ball_a * 0.7, ball_h.max(0.012)], from: Source::Estimate("0.7 of the ball's breadth"), form: Form::PLAIN },
             ],
             places: Vec::new(),
         });
@@ -595,9 +625,9 @@ impl Homo {
             square: 2.0,
             square_from: Source::Estimate("an ellipse"),
             stations: vec![
-                Station { what: "heel", t: 0.0, half: [heel_a, height_at(0.0)], from: Source::Measured(&["heel_breadth"]) },
-                Station { what: "ball", t: t_ball, half: [ball_a, height_at(t_ball)], from: Source::Measured(&["foot_breadth_horizontal", "ball_of_foot_length"]) },
-                Station { what: "toes", t: 1.0, half: [toe_a, height_at(1.0)], from: Source::Estimate("0.8 of the ball's breadth, its end at the measured foot length") },
+                Station { what: "heel", t: 0.0, half: [heel_a, height_at(0.0)], from: Source::Measured(&["heel_breadth"]), form: Form::PLAIN },
+                Station { what: "ball", t: t_ball, half: [ball_a, height_at(t_ball)], from: Source::Measured(&["foot_breadth_horizontal", "ball_of_foot_length"]), form: Form::PLAIN },
+                Station { what: "toes", t: 1.0, half: [toe_a, height_at(1.0)], from: Source::Estimate("0.8 of the ball's breadth, its end at the measured foot length"), form: Form::PLAIN },
             ],
             places: vec![Place { name: "sole", at: t_ball, side: [0.0, -1.0] }],
         });
@@ -620,7 +650,22 @@ impl Homo {
             fields.push(("head", v3(b.head)));
             fields.push(("tail", v3(b.tail)));
             if !b.stations.is_empty() {
-                fields.push(("sections", Json::arr(b.stations.iter().map(|s| Json::arr([s.t, s.half[0], s.half[1]].iter().map(|&x| Json::from(round_to(x))))))));
+                // A section is written with the fewest of its words that say it (3, 4, 6 or 7).
+                let row = |s: &Station| {
+                    let f = s.form;
+                    let mut r = vec![s.t, s.half[0], s.half[1]];
+                    if f != Form::PLAIN {
+                        r.push(f.back.unwrap_or(s.half[1]));
+                    }
+                    if f.offset != [0.0, 0.0] || f.square.is_some() {
+                        r.extend(f.offset);
+                    }
+                    if let Some(p) = f.square {
+                        r.push(p);
+                    }
+                    Json::arr(r.iter().map(|&x| Json::from(round_to(x))))
+                };
+                fields.push(("sections", Json::arr(b.stations.iter().map(row))));
                 if b.square != 2.0 {
                     fields.push(("square", Json::from(round_to(b.square))));
                 }
