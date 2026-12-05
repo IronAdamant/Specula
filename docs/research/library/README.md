@@ -495,3 +495,25 @@ table and held by a test.
   animal. By the owner's rule these are filled by the engine's own estimates, labelled as its own.
 - **No source ties the body's angles to its shape:** the researcher leaves rest angles independent
   of body shape, and says that is an assumption.
+
+## Round eleven: meshing a field with a proof (2026-12-05)
+
+Asked for by the lead on 2026-12-05 for the proof lane (`m6-probatio`: a figure's surface proved
+over boxes by ranges of its field and slope, in place of sampling at points; HANDOFF.md of that
+day). Gathered by the second reader from lawful open copies only; the mathematics is used, no code
+is taken.
+
+| File | What it holds |
+|---|---|
+| [R11](R11-certified-meshing-sources.md) | Plantinga and Vegter's method (the subdivision test, the face table of the tetrahedral variant as transcribed from the figure, the rule at an exact zero, what is said of balance, distance and creases); Lin, Yap and Yu's successor (its tests, uneven splits, why local rules fall short in 3D, measured box counts); tighter ranges than plain intervals (the mean value form, affine arithmetic, Taylor models, with their orders and measured costs); thinning a mesh inside a stated distance (simplification envelopes, the merge test of manifold dual contouring); and a search for any certified method for surfaces with sharp creases |
+
+- **No second checker's file yet.** Until there is one, the face table (read from a figure's
+  image) and the garbled results table are checked against the paper before they are relied on;
+  a statement marked NOT FOUND is not filled from memory.
+- **Almost every source is link only** (the file states each licence): this library keeps the
+  links and its own notes, never a copy of a paper.
+- **What no source gives, by the file's own account:** a certified mesh of a surface with sharp
+  creases (called an open problem by its nearest authors); a lower bound on a triangle's angles
+  without losing the guarantee; a distance bound from the method itself. By the owner's rule
+  these are worked out in the engine and labelled its own (the owner, 2026-12-05: closed sources
+  are not to be relied on for this; the engine works the mathematics out itself and tests it).
