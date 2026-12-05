@@ -157,19 +157,22 @@ fn forty_bodies_across_the_range_measure_their_bodies() {
     let mut worst: (f32, String) = (0.0, String::new());
     let mut by_mark = BTreeMap::<&str, (f32, f32)>::new();
     let mut printed = String::new();
+    let mut built = 0;
     for k in 0..40 {
         let sex = Sex::BOTH[k % 2];
         let [short, tall] = ansur::statures(sex).map(|mm| mm / 1000.0);
         let i = k / 2;
         let stature = short + 0.005 + (tall - short - 0.01) * ((i * 7) % 20) as f64 / 19.0;
-        let build = -1.8 + 4.0 * ((i * 11) % 20) as f64 / 19.0;
+        let mut build = -1.8 + 4.0 * ((i * 11) % 20) as f64 / 19.0;
         let set: Vec<(&str, f64)> = if i % 5 == 4 { vec![(traits[(i / 5) % traits.len()], if i % 2 == 0 { 3.0 } else { -3.0 })] } else { Vec::new() };
-        // (A body the survey's rows fold is refused by the corpus before it is built: the draw
-        // keeps it out and says so.)
-        if Body::with_build(sex, stature, build).and_then(|b| b.with_traits(&set)).is_err() {
-            printed += &format!("{k}: {} {stature:.3} m build {build:+.2} {set:?}: refused by the corpus\n", sex.name());
-            continue;
+        // (A body the corpus refuses, lighter than anyone of its stature measured, is drawn again
+        // half a spread heavier until it is one, and the draw says so: forty are built.)
+        while Body::with_build(sex, stature, build).and_then(|b| b.with_traits(&set)).is_err() {
+            printed += &format!("{k}: {} {stature:.3} m build {build:+.2} {set:?}: refused by the corpus, drawn half a spread heavier\n", sex.name());
+            build += 0.5;
+            assert!(build < 3.0, "{k}: no build of {stature} m is a body");
         }
+        built += 1;
         let b = person(sex, stature, Mass::Build(build), &set);
         let name = format!("{k}: {} {stature:.3} m build {build:+.2} {set:?}", sex.name());
         if b.open != 0 {
@@ -181,7 +184,7 @@ fn forty_bodies_across_the_range_measure_their_bodies() {
             }
         }
         for r in &b.measures {
-            let span = by_mark.entry(r.mark.what).or_insert((0.0f32, 0.0f32));
+            let span = by_mark.entry(r.mark.what).or_insert((f32::MAX, f32::MIN));
             *span = (span.0.min(r.off()), span.1.max(r.off()));
         }
         printed += &format!("{name}: {} triangles, {:.2} s\n", b.triangles, b.seconds);
@@ -192,6 +195,7 @@ fn forty_bodies_across_the_range_measure_their_bodies() {
 over the forty, each measure's least and greatest share off:
 {}", worst.0 * 100.0, worst.1, spans.join("
 "));
+    assert_eq!(built, 40, "{printed}");
     assert!(bad.is_empty(), "{}\n\n{printed}", bad.join("\n"));
 }
 

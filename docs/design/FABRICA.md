@@ -195,7 +195,7 @@ fingertip from 1.5% short to 1% long (a station is at most twice its bone's leng
 | head girth | head_circumference | 56.1 | 56.1 | +0.0% | -2.0% to +2.0% |
 | arm, shoulder joint to fingertip | upper_arm + forearm + hand | 70.2 | 70.5 | +0.5% | -1.5% to +1.0% |
 
-The 5th-percentile woman (1.52 m) and the 95th-percentile man (1.87 m) hold every tolerance too (since the working line's merge of 2026-12-05 the ankle, the waist's and chest's breadths and depths and where the legs part are held looser, each by what the forty then read: `homo.rs` says by how much; worst: the ankle +6.6%, the shoulders +3.5%), and so do forty bodies across the survey's range, both sexes, short to tall, light to heavy, eight with a trait three spreads out (the test prints each measure's span over them).
+The 5th-percentile woman (1.52 m) and the 95th-percentile man (1.87 m) hold every tolerance too (since the working line's merge of 2026-12-05 the ankle and where the legs part are held looser, each by what the forty then read: `homo.rs` says by how much; the waist's and chest's breadths and depths are back at 2% since DISTANCE_FIELDS.md 7.13; worst: the ankle +6.6%, the shoulders +3.5%), and so do forty bodies drawn over the survey's statures, both sexes, builds from −1.8 to +2.2 standard errors with one trait at a time (a body the corpus refuses is drawn half a spread heavier), eight with a trait three spreads out; the test prints each measure's span over them, from its least to its greatest. The corners of the range are the next paragraph's.
 
 **At the corpus's limits** (review 2 of the person, 2026-12-06; `bodies_at_the_corpus_limits_measure_their_bodies`).
 Ten more bodies are built and measured as the forty are: each sex at its shortest and tallest

@@ -243,16 +243,17 @@ pub const GIRTH_TOLERANCE: f32 = 0.02;
 /// tape bridges the shoulder blades and the muscles to the arms, and the calipers do not), and
 /// says not to fit one; the old figure holds the same.
 pub const CHEST_GIRTH_TOLERANCE: (f32, f32) = (-0.17, 0.0);
-/// The shoulders' breadth across the deltoids (arms hanging) is held from 1% narrow to 4% wide: the
+/// The shoulders' breadth across the deltoids (arms hanging) is held from 1% narrow to 4.5% wide: the
 /// frame puts each shoulder joint straight under its acromion, and from there down the arm is as
 /// round as its flexed biceps, so its outer side, not the shoulder's muscle, is the widest (2 to
 /// 3.5% over on the four named bodies, 4.05% at most on forty).
 pub const SHOULDER_TOLERANCE: (f32, f32) = (-0.01, 0.045);
-/// The ankle's girth is held from 2% short to 6% over: it is taken 3 cm above the joint with the
+/// The ankle's girth is held from 2% short to 9.5% over (it was 6% before the merge below): it is taken 3 cm above the joint with the
 /// foot, which takes the body's whole join width (its bend is near a right angle), and the join
 /// swells it there by 2 to 5.5% on the four named bodies, and by up to 7.4% on short bodies
 /// of forty, whose shins are shorter while the join's width is not. The station is not moved to hide it.
-/// Since the working line was merged (2026-12-05) it reads up to 9.04% on the forty: held to 9.5%.
+/// Since the working line was merged (2026-12-05) it reads up to 9.04% on the forty: held to 9.5%
+/// (9.28% since the draw builds its body 0, the shortest woman drawn again at build -1.30).
 /// The cause, found by switching each merged change off alone (forty bodies each time): 7.3's
 /// eased hold of the gauge charges the bone's divisor `L` with `3g/2` for `g` (`05dad4a1`, which
 /// its proof needs), so a tapering shin's whole field is weaker and the foot's join reaches out
