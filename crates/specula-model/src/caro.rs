@@ -684,7 +684,7 @@ fn shaft(bone: &Bone, index: usize, ends: [f64; 2]) -> Result<Shaft, CaroError> 
         if !(f.back >= SIZE.0 && f.back <= SIZE.1) {
             return Err(at(j, "section_back", Some(f64::from(f.back)), Some(SIZE)));
         }
-        if let Some(&o) = f.offset.iter().find(|o| !(o.abs() <= OFFSET)) {
+        if let Some(&o) = f.offset.iter().find(|o| o.is_nan() || o.abs() > OFFSET) {
             return Err(at(j, "section_offset", Some(f64::from(o)), Some((-OFFSET, OFFSET))));
         }
         if !(f.square >= SQUARE.0 && f.square <= SQUARE.1) {
@@ -908,7 +908,7 @@ fn local_table(ts: &[f64], need: &[f64], most_psi: &[f64], cap_need: [f64; 2], p
     let mut sub: Vec<usize> = (0..np)
         .map(|j| {
             let h = (most_psi[j] / 4.0).max(1e-9);
-            (((ts[j + 1] - ts[j]) / h).ceil().max(1.0) as usize).min(MAX_KNOTS - 1)
+            (dmath::ceil_f64((ts[j + 1] - ts[j]) / h).max(1.0) as usize).min(MAX_KNOTS - 1)
         })
         .collect();
     while sub.iter().sum::<usize>() > MAX_KNOTS - 1 {
