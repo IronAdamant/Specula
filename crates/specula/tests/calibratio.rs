@@ -10,22 +10,32 @@
 //!    or a file under `nervus/`), named by a string literal; names are unique, and every declared
 //!    name is listed by some crate's `calibrated()` and every listed one declared. The number
 //!    record's own module (`numerus.rs` and its folder) is the one exemption: its tests declare
-//!    instruments of their own. Comments and string literals are skipped, so neither a comment nor
-//!    a fixture can pass for code.
+//!    instruments of their own. Comments and every literal form (strings with any prefix, raw
+//!    or not; characters and bytes with their escapes) are skipped, so neither a comment nor a
+//!    fixture can pass for code. No file that may hold instruments compiles code from another
+//!    file (`include!`), no nervus module names a `#[path]`, and anywhere else both may name only
+//!    a `.rs` file the walk reads, by one literal.
 //! 3. The determinism guard: the number record and every `nervus` module call no platform maths
 //!    (`mul_add`, `powi`, `powf`, logarithms, exponentials, trigonometry, rounding) except through
 //!    `dmath::`, and name no `HashMap`, `HashSet` or `RandomState`.
 //!
+//! Which files are held: every file of a nervus path (`nervus.rs`, or under `nervus/`), whether
+//! or not it names the number record, and every other file that names `numerus` (so the musical
+//! instrument of `specula-audio` is not read as this one). Outside a nervus path the type is
+//! reached by that name: an alias (`as`) and a glob import of the record are refused, and a
+//! nervus module may neither import the type publicly nor name it other than as a private
+//! static's type, so no glob of a module elsewhere carries it.
+//!
 //! What the scan cannot see: what a macro expands to when the macro is defined outside the
-//! scanned folders or is a procedural macro (`include!` of a file elsewhere, a derive), code
-//! outside `crates/`, `games/` and `tools/`, an instrument copied by `unsafe` (`ptr::read`,
-//! `transmute`), and a private function of a `nervus` module that mints readings for any number
-//! it is given and is made public (the statics are private; what a crate does with them inside
-//! is its review's to read). A file is held only if it names `numerus` (so the musical
-//! instrument of `specula-audio` is not read as this one); every route to the number record's
-//! type goes through that name, since an alias of it (`as`) and a glob import of it are refused.
+//! scanned folders or is a procedural macro (a derive; `include_str!` handed to one); code
+//! outside `crates/`, `games/` and `tools/`, or in a folder the walk skips (`target`, a name
+//! that begins with `.`), when no file it reads compiles it; a `#[path]` inside an inline
+//! module (read as if from the file's own folder, which may be another file than rustc's); an
+//! instrument copied by `unsafe` (`ptr::read`, `transmute`); and a function of a `nervus`
+//! module that mints readings for any number it is given and is made public (the statics are
+//! private; what a crate does with them inside is its review's to read).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use specula_core::numerus::Calibrated;
@@ -83,8 +93,9 @@ enum Tok {
     Other,
 }
 
-/// Rust source as tokens with their lines: comments (nested), whitespace, strings (plain, byte,
-/// C and raw, any number of `#`), characters and lifetimes told apart.
+/// Rust source as tokens with their lines: comments (nested), whitespace, every literal form
+/// (strings plain, byte, C and raw with any number of `#`; characters and bytes with their
+/// escapes), lifetimes and labels told apart from characters.
 fn tokens(src: &str) -> Vec<(Tok, usize)> {
     let c: Vec<char> = src.chars().collect();
     let n = c.len();
@@ -110,9 +121,10 @@ fn tokens(src: &str) -> Vec<(Tok, usize)> {
         }
         (c[start.min(n)..i.min(n)].iter().collect(), i + 1)
     };
-    // A raw string from the `r` at `i` (`r#*"…"#*`); None if it is not one.
-    let raw = |i: usize, line: &mut usize| -> Option<(String, usize)> {
-        let mut j = i + 1;
+    // A raw string whose `#`s or opening quote are at `j` (just after its `r`); None if it is
+    // not one.
+    let raw = |j: usize, line: &mut usize| -> Option<(String, usize)> {
+        let mut j = j;
         let mut hashes = 0;
         while at(j) == '#' {
             hashes += 1;
@@ -134,6 +146,31 @@ fn tokens(src: &str) -> Vec<(Tok, usize)> {
         let s: String = c[start..n].iter().collect();
         *line += s.matches('\n').count();
         Some((s, n))
+    };
+    // A character literal from its opening quote at `i`: the index after its closing quote, or
+    // None when the quote begins a lifetime or a label. After `\` comes one escape: `x` and two
+    // digits, `u{…}`, or one character; then the closing quote is required.
+    let character = |i: usize| -> Option<usize> {
+        let mut j = i + 1;
+        match at(j) {
+            '\\' => {
+                j += 1;
+                match at(j) {
+                    'x' => j += 3,
+                    'u' if at(j + 1) == '{' => {
+                        j += 2;
+                        while j < n && c[j] != '}' && j < i + 12 {
+                            j += 1;
+                        }
+                        j += 1;
+                    }
+                    _ => j += 1,
+                }
+            }
+            '\'' | '\n' | '\0' => return None,
+            _ => j += 1,
+        }
+        (at(j) == '\'').then_some(j + 1)
     };
     while i < n {
         let ch = c[i];
@@ -170,65 +207,50 @@ fn tokens(src: &str) -> Vec<(Tok, usize)> {
             let (s, j) = quoted(i, &mut line);
             out.push((Tok::Str(s), l));
             i = j;
-        } else if (ch == 'b' || ch == 'c') && at(i + 1) == '"' {
-            let l = line;
-            let (s, j) = quoted(i + 1, &mut line);
-            out.push((Tok::Str(s), l));
-            i = j;
-        } else if ch == 'b' && at(i + 1) == 'r' && (at(i + 2) == '"' || at(i + 2) == '#') && raw(i + 1, &mut 0).is_some() {
-            let l = line;
-            let (s, j) = raw(i + 1, &mut line).unwrap_or_default();
-            out.push((Tok::Str(s), l));
-            i = j;
-        } else if ch == 'r' && (at(i + 1) == '"' || (at(i + 1) == '#' && !ident_start(at(i + 2)))) && raw(i, &mut 0).is_some() {
-            let l = line;
-            let (s, j) = raw(i, &mut line).unwrap_or_default();
-            out.push((Tok::Str(s), l));
-            i = j;
-        } else if ch == 'b' && at(i + 1) == '\'' {
-            // A byte: b'x' or b'\n'.
-            i += 2;
-            if at(i) == '\\' {
-                i += 1;
-            }
-            i += 1;
-            while i < n && c[i] != '\'' {
-                i += 1;
-            }
-            out.push((Tok::Other, line));
-            i += 1;
         } else if ch == '\'' {
-            if at(i + 1) == '\\' {
-                // A character with an escape: up to the closing quote.
-                i += 2;
-                while i < n && c[i] != '\'' {
-                    i += 1;
-                }
-                i += 1;
-            } else if at(i + 2) == '\'' {
-                i += 3;
-            } else {
+            if let Some(j) = character(i) {
+                out.push((Tok::Other, line));
+                i = j;
+            } else if ident_start(at(i + 1)) {
                 // A lifetime or a label.
                 i += 1;
                 while i < n && ident_char(c[i]) {
                     i += 1;
                 }
-            }
-            out.push((Tok::Other, line));
-        } else if ch == 'r' && at(i + 1) == '#' && ident_start(at(i + 2)) {
-            // A raw identifier names the same item as the plain one.
-            let s = i + 2;
-            i = s;
-            while i < n && ident_char(c[i]) {
+                out.push((Tok::Other, line));
+            } else {
+                out.push((Tok::Punct(ch), line));
                 i += 1;
             }
-            out.push((Tok::Ident(c[s..i].iter().collect()), line));
         } else if ident_start(ch) {
             let s = i;
             while i < n && ident_char(c[i]) {
                 i += 1;
             }
-            out.push((Tok::Ident(c[s..i].iter().collect()), line));
+            let word: String = c[s..i].iter().collect();
+            let l = line;
+            // A literal's prefix: b"…", c"…", b'…', r"…", br"…", cr"…" (raw with any `#`s).
+            if matches!(word.as_str(), "b" | "c") && at(i) == '"' {
+                let (s, j) = quoted(i, &mut line);
+                out.push((Tok::Str(s), l));
+                i = j;
+            } else if word == "b" && at(i) == '\'' {
+                out.push((Tok::Other, l));
+                i = character(i).unwrap_or(i + 1);
+            } else if let Some((s, j)) = matches!(word.as_str(), "r" | "br" | "cr").then(|| raw(i, &mut line)).flatten() {
+                out.push((Tok::Str(s), l));
+                i = j;
+            } else if word == "r" && at(i) == '#' && ident_start(at(i + 1)) {
+                // A raw identifier names the same item as the plain one.
+                let s = i + 1;
+                i = s;
+                while i < n && ident_char(c[i]) {
+                    i += 1;
+                }
+                out.push((Tok::Ident(c[s..i].iter().collect()), l));
+            } else {
+                out.push((Tok::Ident(word), l));
+            }
         } else if ch.is_ascii_digit() {
             while i < n && (ident_char(c[i]) || (c[i] == '.' && at(i + 1).is_ascii_digit()) || ((c[i] == '+' || c[i] == '-') && matches!(c[i - 1], 'e' | 'E') && !c[..i].iter().rev().take_while(|x| ident_char(**x)).any(|x| *x == 'x'))) {
                 i += 1;
@@ -240,6 +262,21 @@ fn tokens(src: &str) -> Vec<(Tok, usize)> {
         }
     }
     out
+}
+
+/// Every literal form Rust has is one token, and what follows it is read as code.
+#[test]
+fn every_literal_form_is_one_token() {
+    let literals = [
+        "'a'", "'\\''", "'\"'", "'\\\\'", "'\\n'", "'\\0'", "'\\x7f'", "'\\u{1F600}'", "'é'", "b'a'", "b'\\''", "b'\"'", "b'\\x7f'", "\"a\\\"b\"", "\"a\\\\\"", "b\"a\\\"b\"", "c\"a\\\"b\"", "r\"a\\\"",
+        "r#\"a\"b\"#", "r##\"a\"#b\"##", "br\"a\"", "br#\"a\"b\"#", "cr\"a\\\"", "cr#\"a\"b\"#", "'a", "'static", "1.0e-5", "0x1e", "1_000u64",
+    ];
+    for lit in literals {
+        let toks = tokens(&format!("{lit} x"));
+        assert!(toks.len() == 2 && toks[1].0 == Tok::Ident("x".into()) && !matches!(toks[0].0, Tok::Ident(_) | Tok::Punct(_)), "{lit}: {toks:?}");
+    }
+    assert_eq!(tokens("r#type x")[0].0, Tok::Ident("type".into()));
+    assert_eq!(tokens("cr x").len(), 2, "a name that is a prefix is a name");
 }
 
 fn is_ident(t: Option<&(Tok, usize)>, s: &str) -> bool {
@@ -307,12 +344,92 @@ fn public_before(toks: &[(Tok, usize)], s: usize) -> bool {
     is_ident(toks.get(k), "pub")
 }
 
-fn scan_file(path: &str, src: &str, out: &mut Scan) {
+/// `p` with `.` and `..` taken out; empty when it climbs above the root.
+fn normalise(p: &str) -> String {
+    let mut parts: Vec<&str> = Vec::new();
+    for s in p.split('/') {
+        match s {
+            "" | "." => {}
+            ".." => {
+                if parts.pop().is_none() {
+                    return String::new();
+                }
+            }
+            s => parts.push(s),
+        }
+    }
+    parts.join("/")
+}
+
+/// Code compiled from another file: `include!(…)` and `#[path = …]` (also inside `cfg_attr`).
+/// A file that may hold instruments (`scanned`) includes nothing, and a nervus module names no
+/// `#[path]` (its child would lie outside the nervus path, review 2 of the lane, defect 2d).
+/// Anywhere else the argument must be one string literal naming a `.rs` file the walk reads,
+/// from the file's own folder, so that the file is scanned under its own path.
+fn compiled_elsewhere(path: &str, toks: &[(Tok, usize)], scanned: bool, nervus: bool, known: &BTreeSet<String>) -> Vec<String> {
+    let mut out = Vec::new();
+    let dir = path.rsplit_once('/').map_or("", |(d, _)| d);
+    let read = |lit: &str| lit.ends_with(".rs") && !lit.starts_with('/') && !lit.contains(':') && !lit.contains('\\') && known.contains(&normalise(&format!("{dir}/{lit}")));
+    for k in 0..toks.len() {
+        let line = toks[k].1;
+        if is_ident(toks.get(k), "include") && is_punct(toks.get(k + 1), '!') {
+            let lit = match (toks.get(k + 2), toks.get(k + 3), toks.get(k + 4)) {
+                (Some((Tok::Punct('(' | '[' | '{'), _)), Some((Tok::Str(s), _)), Some((Tok::Punct(')' | ']' | '}'), _))) => Some(s.as_str()),
+                _ => None,
+            };
+            if scanned {
+                out.push(format!("{path}:{line}: include! in a file that may hold instruments (what it includes is not scanned as this file)"));
+            } else if !lit.is_some_and(read) {
+                out.push(format!("{path}:{line}: include! of a file the scan does not read (only one literal naming a .rs file it reads)"));
+            }
+        }
+        if !is_punct(toks.get(k), '#') {
+            continue;
+        }
+        let open = if is_punct(toks.get(k + 1), '!') { k + 2 } else { k + 1 };
+        if !is_punct(toks.get(open), '[') {
+            continue;
+        }
+        let mut depth = 0;
+        let mut end = open;
+        while end < toks.len() {
+            if is_punct(toks.get(end), '[') {
+                depth += 1;
+            } else if is_punct(toks.get(end), ']') {
+                depth -= 1;
+                if depth == 0 {
+                    break;
+                }
+            }
+            end += 1;
+        }
+        for m in open..end {
+            if is_ident(toks.get(m), "path") && is_punct(toks.get(m + 1), '=') {
+                let lit = match toks.get(m + 2) {
+                    Some((Tok::Str(s), _)) => Some(s.as_str()),
+                    _ => None,
+                };
+                if nervus {
+                    out.push(format!("{path}:{line}: #[path] in a nervus module (the file it names would lie outside the nervus path)"));
+                } else if !lit.is_some_and(read) {
+                    out.push(format!("{path}:{line}: #[path] to a file the scan does not read (only one literal naming a .rs file it reads)"));
+                }
+            }
+        }
+    }
+    out
+}
+
+fn scan_file(path: &str, src: &str, known: &BTreeSet<String>, out: &mut Scan) {
     let toks = tokens(src);
-    if exempt(path) || !toks.iter().any(|(t, _)| matches!(t, Tok::Ident(x) if x == "numerus")) {
+    let nervus = in_nervus(path);
+    // A nervus module is read whether or not it names the number record: a child file reaches
+    // the type through its parent (`use super::*`) without naming it (review 2, defect 2a).
+    let scanned = exempt(path) || nervus || toks.iter().any(|(t, _)| matches!(t, Tok::Ident(x) if x == "numerus"));
+    out.refused.extend(compiled_elsewhere(path, &toks, scanned, nervus, known));
+    if exempt(path) || !scanned {
         return;
     }
-    let nervus = in_nervus(path);
     let mut consumed = vec![false; toks.len()];
     let mut i = 0;
     while i < toks.len() {
@@ -384,13 +501,20 @@ fn declaration(toks: &[(Tok, usize)], i: usize) -> Result<(String, usize), Strin
     }
 }
 
+/// Every file scanned, each knowing which files the walk read.
+fn scan_all(files: &[(String, String)]) -> Scan {
+    let known: BTreeSet<String> = files.iter().map(|(p, _)| p.clone()).collect();
+    let mut scan = Scan::default();
+    for (path, src) in files {
+        scan_file(path, src, &known, &mut scan);
+    }
+    scan
+}
+
 /// The scan's judgement over a set of files: refusals, duplicate names, and names declared and
 /// listed held together.
 fn judge(files: &[(String, String)], listed: &[&str]) -> Vec<String> {
-    let mut scan = Scan::default();
-    for (path, src) in files {
-        scan_file(path, src, &mut scan);
-    }
+    let scan = scan_all(files);
     let mut problems = scan.refused;
     let mut seen: BTreeMap<&str, &str> = BTreeMap::new();
     for (name, at) in &scan.declared {
@@ -449,10 +573,7 @@ fn instruments_are_made_only_as_private_statics_of_nervus_modules_and_all_listed
     let problems = judge(&files, &listed);
     assert!(problems.is_empty(), "{}", problems.join("\n"));
     // The scan reads the real declarations: every listed name was found where it is made.
-    let mut scan = Scan::default();
-    for (path, src) in &files {
-        scan_file(path, src, &mut scan);
-    }
+    let scan = scan_all(&files);
     assert_eq!(scan.declared.len(), listed.len(), "{:?}", scan.declared);
 }
 
@@ -470,6 +591,9 @@ fn the_scan_refuses_each_evasion_and_ignores_comments() {
         f.push((path.to_owned(), format!("{real}\n{src}")));
         judge(&f, &listed)
     };
+    let child = "crates/specula-model/src/nervus/zzchild.rs";
+    let other = "crates/specula-model/src/zz_other.rs";
+    const OPENLY: &str = "pub static OPENLY: Instrument = Instrument::new(\"rogue.public\", Unit::M, \"\", \"\");";
     let refused: &[(&str, &str, &str, &str)] = &[
         // 1. A public static: another crate mints its readings (`VOLUME.exact(42.0, ..)`).
         ("a public static", nervus, "pub static OPEN: Instrument = Instrument::new(\"mesh.open\", Unit::M3, \"\", \"\");", "public static"),
@@ -506,6 +630,35 @@ fn the_scan_refuses_each_evasion_and_ignores_comments() {
         ("a re-export", nervus, "pub use specula_core::numerus::Instrument;", "re-export"),
         ("a glob import", probe, "use specula_core::numerus::*;", "glob"),
         ("a raw identifier", nervus, "fn f() { let x = r#Instrument::new(\"rogue.raw\", Unit::M, \"\", \"\"); }", "used other than"),
+        // Review 2 of the lane, defect 2. (a) A child file of a nervus module reaches the type
+        // through its parent and never names the number record.
+        ("a child of a nervus module", child, "use super::*;\npub static ROGUE: Instrument = Instrument::new(\"rogue.child\", Unit::M, \"\", \"\");\npub fn mint(v: f64) -> Measured { ROGUE.exact(v, \"\") }", "public static"),
+        ("a private static in a child", child, "use super::*;\nstatic QUIET: Instrument = Instrument::new(\"rogue.quiet\", Unit::M, \"\", \"\");", "listed by no crate"),
+        // (b) Characters whose escapes threw the tokens off, hiding what followed in a string.
+        ("an escaped quote in a character", nervus, &format!("fn quote(c: char) -> bool {{ matches!(c, '\\''|'\"') }}\n{OPENLY}"), "public static"),
+        ("an escaped quote in a byte", nervus, &format!("const Q: u8 = b'\\''; const D: u8 = b'\"';\n{OPENLY}"), "public static"),
+        ("a unicode escape", nervus, &format!("const Q: char = '\\u{{27}}'; const D: char = '\"';\n{OPENLY}"), "public static"),
+        ("a byte escape", nervus, &format!("const Q: char = '\\x27'; const D: char = '\"';\n{OPENLY}"), "public static"),
+        ("an escaped backslash", nervus, &format!("const B: char = '\\\\'; const D: char = '\"';\n{OPENLY}"), "public static"),
+        // (c) Every prefix of a string.
+        ("a raw C string", nervus, &format!("const S: &core::ffi::CStr = cr#\"a\"b\"#;\n{OPENLY}"), "public static"),
+        ("a raw C string outside nervus", probe, &format!("use specula_core::numerus::Unit;\nconst S: &core::ffi::CStr = cr#\"a\"b\"#;\n{OPENLY}"), "public static"),
+        ("a C string", nervus, &format!("const S: &core::ffi::CStr = c\"a\\\"b\";\n{OPENLY}"), "public static"),
+        ("a raw C string without hashes", nervus, &format!("const S: &core::ffi::CStr = cr\"a\";\nconst T: &str = \"\\\"\";\n{OPENLY}"), "public static"),
+        ("a raw byte string", nervus, &format!("const S: &[u8] = br#\"a\"b\"#;\n{OPENLY}"), "public static"),
+        ("a raw string of two hashes", nervus, &format!("const S: &str = r##\"a\"#b\"##;\n{OPENLY}"), "public static"),
+        // (d) Code compiled from a file the walk does not read, or from outside the nervus path.
+        ("include! in a nervus module", nervus, "include!(\"zz_e4.inc\");", "include! in a file"),
+        ("include! of a .rs file in a nervus module", nervus, "include!(\"lib.rs\");", "include! in a file"),
+        ("include! in a file naming the record", probe, "use specula_core::numerus::Unit;\ninclude!(\"lib.rs\");", "include! in a file"),
+        ("include! of a file not read", other, "include!(\"zz_e4.inc\");", "include! of a file the scan does not read"),
+        ("include! by a built name", other, "include!(concat!(\"zz\", \".rs\"));", "include! of a file the scan does not read"),
+        ("include! through a macro", other, "macro_rules! inc { ($f:literal) => { std::include!($f) }; }", "include! of a file the scan does not read"),
+        ("#[path] to a file not read", other, "#[path = \"imp.txt\"] mod imp;", "#[path] to a file"),
+        ("#[path] in cfg_attr", other, "#[cfg_attr(test, path = \"imp.txt\")] mod imp;", "#[path] to a file"),
+        ("#[path] out of the tree", other, "#[path = \"../../../../elsewhere/x.rs\"] mod x;", "#[path] to a file"),
+        ("#[path] by an absolute name", other, "#[path = \"/elsewhere/x.rs\"] mod x;", "#[path] to a file"),
+        ("#[path] in a nervus module", nervus, "#[path = \"lib.rs\"] mod again;", "#[path] in a nervus"),
     ];
     let mut wrong = Vec::new();
     for (what, path, src, says) in refused {
@@ -522,11 +675,21 @@ fn the_scan_refuses_each_evasion_and_ignores_comments() {
         "const S: &str = \"static X: Instrument = Instrument::new(\\\"c.s\\\", ..)\";",
         "const R: &str = r#\"pub static Y: Instrument = Instrument::new(\"c.r\", ..)\"#;",
         "fn l<'a>(x: &'a str) -> char { let _ = b'\"'; '\"' }\nconst T: &str = \"Instrument::new(\";",
+        "const Q: char = '\\''; const S: &str = \"pub static Z: Instrument = Instrument::new(\\\"c.z\\\", ..)\";",
+        "fn f<'a>(x: &'a str) -> &'a str { 'outer: loop { break 'outer x; } }\nconst C: &core::ffi::CStr = cr#\"pub static Y: Instrument = Instrument::new(\"c.y\", ..)\"#;",
     ];
     for src in ignored {
         let problems = with(nervus, src);
         if !problems.is_empty() {
             wrong.push(format!("a comment or string read as code ({src}): {problems:?}"));
+        }
+    }
+    // Outside a file that may hold instruments, a `.rs` file the walk reads may be compiled in
+    // (it is scanned under its own path), and `include_str!` gives data, not code.
+    for src in ["#[path = \"lib.rs\"] mod again;", "include!(\"mesh.rs\");", "#[cfg_attr(test, path = \"./nervus.rs\")] mod n;", "const D: &str = include_str!(\"zz.txt\");"] {
+        let problems = with(other, src);
+        if !problems.is_empty() {
+            wrong.push(format!("an allowed form refused ({src}): {problems:?}"));
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
@@ -585,6 +748,10 @@ fn the_number_record_and_every_nervus_module_use_no_platform_maths() {
         ("use std::collections::HashMap;", true),
         ("fn f(a: f64) -> f64 { specula_core::dmath::sin_f64(a) + dmath::floor(a as f32) as f64 }", false),
         ("fn f(a: f64) -> f64 { a.sqrt() } // a.mul_add(b, c)\nconst S: &str = \"a.powi(2)\";", false),
+        // Review 2 of the lane, defect 2b and 2c: a character's escape or a raw C string hid
+        // what followed it from this guard as well.
+        ("fn q(c: char) -> bool { matches!(c, '\\''|'\"') }\nfn f(a: f64) -> f64 { a.mul_add(2.0, 1.0) }", true),
+        ("const S: &core::ffi::CStr = cr#\"a\"b\"#;\nfn f(a: f64) -> f64 { a.mul_add(2.0, 1.0) }", true),
     ];
     for (src, fails) in seeded {
         assert_eq!(!determinism("crates/x/src/nervus.rs", src).is_empty(), fails, "{src}");
