@@ -387,17 +387,18 @@ fn compiled_elsewhere(path: &str, toks: &[(Tok, usize)], scanned: bool, nervus: 
     let read = |lit: &str| lit.ends_with(".rs") && !lit.starts_with('/') && !lit.contains(':') && !lit.contains('\\') && known.contains(&normalise(&format!("{dir}/{lit}")));
     // Whether each token lies inside an inline `mod NAME { … }`: a `#[path]` there is read by
     // rustc from a folder named after the module, which the check of the literal does not follow.
-    let mut inline_mod = vec![false; toks.len()];
     let mut braces: Vec<bool> = Vec::new();
-    for k in 0..toks.len() {
-        if is_punct(toks.get(k), '{') {
-            let opens_mod = k >= 2 && is_ident(toks.get(k - 2), "mod") && matches!(toks.get(k - 1), Some((Tok::Ident(_), _)));
-            braces.push(opens_mod);
-        } else if is_punct(toks.get(k), '}') {
-            braces.pop();
-        }
-        inline_mod[k] = braces.iter().any(|m| *m);
-    }
+    let inline_mod: Vec<bool> = (0..toks.len())
+        .map(|k| {
+            if is_punct(toks.get(k), '{') {
+                let opens_mod = k >= 2 && is_ident(toks.get(k - 2), "mod") && matches!(toks.get(k - 1), Some((Tok::Ident(_), _)));
+                braces.push(opens_mod);
+            } else if is_punct(toks.get(k), '}') {
+                braces.pop();
+            }
+            braces.iter().any(|m| *m)
+        })
+        .collect();
     for k in 0..toks.len() {
         let line = toks[k].1;
         // A macro invoked through a fragment (`$m!(…)`) or an attribute built from one
