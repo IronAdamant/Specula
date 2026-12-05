@@ -74,10 +74,9 @@ pub const MAX_SWELLS: usize = 24;
 pub const SQUARE: (f32, f32) = (2.0, 12.0);
 /// A half breadth, half depth or a swell's radius, metres.
 pub const SIZE: (f32, f32) = (0.0005, 5.0);
-/// Where along its bone a section may be (0 its head, 1 its tail): up to three of its lengths
-/// past either end, so that a mitten reaches the fingertip from a bone that ends at the
-/// knuckles (it was −1 to 2 until 2026-12-05, and a hand long for its palm ended short).
-pub const ALONG: (f32, f32) = (-3.0, 4.0);
+/// Where along its bone a section may be (0 its head, 1 its tail; a station may sit exactly at
+/// either end, and up to one length past it).
+pub const ALONG: (f32, f32) = (-1.0, 2.0);
 /// A bone takes a divisor local to its pieces (7.13) where the greatest of its pieces' own
 /// (and its caps') is more than this many times the least: one steep step in a bone no longer
 /// weakens its whole field. Below it the bone keeps one divisor, as before 7.13.

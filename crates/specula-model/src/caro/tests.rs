@@ -1837,7 +1837,7 @@ fn hostile_bodies_are_refused_with_a_reason() {
     assert_eq!(with(&|b| b.sections[1][1] = 0.0), Some("section_size"));
     assert_eq!(with(&|b| b.sections[1][2] = f32::NAN), Some("section_size"));
     assert_eq!(with(&|b| b.sections[1][0] = 0.0), Some("section_order"));
-    assert_eq!(with(&|b| b.sections[1][0] = 4.5), Some("section_along"));
+    assert_eq!(with(&|b| b.sections[1][0] = 3.0), Some("section_along"));
     assert_eq!(with(&|b| b.sections = vec![[0.0, 0.1, 0.1]; 9]), Some("bone_sections"));
     assert_eq!(with(&|b| b.tail = b.head), Some("point_bone_sections"));
     assert_eq!(code(std::slice::from_ref(&good), &[], -0.1, 0.04), Some("smooth"));
