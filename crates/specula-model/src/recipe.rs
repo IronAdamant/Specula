@@ -609,9 +609,9 @@ impl Parser<'_> {
                 let mut rows = Vec::with_capacity(items.len());
                 for (i, row) in items.iter().enumerate() {
                     let p = format!("{path}[{i}]");
-                    let cells = self.list(&p, row, "a point [a, b] (2 to 4 numbers)")?;
-                    if !(2..=4).contains(&cells.len()) {
-                        return Err(type_err(&p, "a point with 2 to 4 numbers"));
+                    let cells = self.list(&p, row, "a point [a, b] (2 to 7 numbers)")?;
+                    if !(2..=7).contains(&cells.len()) {
+                        return Err(type_err(&p, "a point with 2 to 7 numbers"));
                     }
                     rows.push(Val::List(cells.iter().enumerate().map(|(k, x)| self.expr(&format!("{p}[{k}]"), x).map(Val::Num)).collect::<Result<_, _>>()?));
                 }

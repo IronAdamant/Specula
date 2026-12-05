@@ -618,7 +618,7 @@ fn a_bones_field_never_exceeds_the_distance_to_its_surface() {
     let (mut checked, mut inside, mut least_ratio, mut tight) = (0, 0, f64::INFINITY, 0.0f64);
     for i in 0..200 {
         let f = loop {
-            let f = one(&mut r);
+            let f = one_plain(&mut r);
             if i % 4 == 0 {
                 let mut bone = random_bone(&mut r);
                 let s = r.log(0.01, 0.1) as f32;
@@ -667,7 +667,7 @@ fn a_bones_surface_is_its_sections_and_caps() {
     let mut worst = 0.0f64;
     for _ in 0..400 {
         let f = loop {
-            let f = one(&mut r);
+            let f = one_plain(&mut r);
             if matches!(f.parts[0], Part::Bone(_)) {
                 break f;
             }
@@ -2412,4 +2412,15 @@ fn a_step_at_a_bones_top_leaves_the_girth_at_its_far_joint() {
     println!("knee girth {g0:.5} m without the step, {g1:.5} m with it ({:.3}%); the thigh's divisor {:?} and {:?}", 100.0 * off, thigh(&plain), thigh(&stepped));
     assert!(off < 0.005, "the knee's girth moved {:.3}% for a step at the thigh's top", 100.0 * off);
     assert!(thigh(&stepped).0 && !thigh(&plain).0, "only the stepped thigh takes a local divisor");
+}
+
+/// [`one`] whose bone has no forms (or a swell): for the tests whose reference reads a section
+/// as 7.3 has it, centred and of one depth (they do not yet cover 7.12's forms).
+fn one_plain(r: &mut Rng) -> Flesh {
+    loop {
+        let f = one(r);
+        if !matches!(&f.parts[0], Part::Bone(b) if !b.plain) {
+            return f;
+        }
+    }
 }

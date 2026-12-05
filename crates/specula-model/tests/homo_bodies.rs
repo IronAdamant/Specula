@@ -93,8 +93,9 @@ fn named() -> Vec<(&'static str, Sex, f64, f64)> {
 /// The design page whose table of measures the median man and woman are held to.
 const PAGE: &str = include_str!("../../../docs/design/FABRICA.md");
 
-/// The median man's and woman's mesh, in debug and in release.
-const HASHES: [u64; 2] = [0xc688_c18d_7062_502f, 0x9a2c_8393_491e_167f];
+/// The median man's and woman's mesh, in debug and in release (moved on 2026-12-05 by
+/// DISTANCE_FIELDS.md 7.13 alone: with `caro::LOCAL_FROM` infinite the pins before it held).
+const HASHES: [u64; 2] = [0x6d2f_9e1d_542a_0083, 0x9dba_fae7_0b4b_ea59];
 
 /// The four named bodies build into one closed surface each and measure what their bodies do,
 /// each measure within its tolerance; the median man's and woman's measures are the design

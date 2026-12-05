@@ -219,6 +219,22 @@ pub fn schema(of: Option<&str>) -> Result<Json, String> {
                 out.set("every_node_may_take", Json::from(shared.join(", ")));
                 out.set("example", Json::parse(SCHEMA_SCULPT_EXAMPLE).map_err(|e| format!("the sculpt example is not JSON: {e:?}"))?);
             }
+            if name == "body" {
+                out.set(
+                    "section",
+                    Json::from(format!(
+                        "a bone's section is a row of 3, 4, 6 or 7 numbers: [along (0 its head, 1 its tail; {} to {}), half breadth toward its side, half depth in front ({} to {} m)], \
+                         then the half depth behind (as the front unless given), then where its middle sits off the bone toward the side and across (metres, -{o} to {o}), then its own squareness ({} to {})",
+                        crate::caro::ALONG.0,
+                        crate::caro::ALONG.1,
+                        crate::caro::SIZE.0,
+                        crate::caro::SIZE.1,
+                        crate::caro::SQUARE.0,
+                        crate::caro::SQUARE.1,
+                        o = crate::caro::OFFSET,
+                    )),
+                );
+            }
             return Ok(out);
         }
     }
@@ -317,6 +333,8 @@ mod tests {
         assert!(extrude.contains("outline (required): outline") && extrude.contains("height (required): number") && extrude.contains("segments: whole number"), "{extrude}");
         let form = schema(Some("form")).unwrap().to_string();
         assert!(form.contains("form (required): name") && form.contains("raise: object with: as"), "{form}");
+        let body = schema(Some("body")).unwrap().to_string();
+        assert!(body.contains("half depth behind") && body.contains("squareness (2 to 12)"), "{body}");
         assert!(schema(Some("collider")).is_err());
         let wrong = schema(Some("extrud")).unwrap_err();
         assert!(wrong.contains("extrude") && wrong.contains("rotate") && wrong.contains("scatter"), "{wrong}");

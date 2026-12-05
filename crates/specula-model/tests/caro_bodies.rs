@@ -8,7 +8,7 @@
 use std::collections::BTreeMap;
 
 use specula_core::Json;
-use specula_model::caro::{joints_of, Bone, Carnis, Flesh};
+use specula_model::caro::{joints_of, Bone, Carnis, Flesh, Form};
 use specula_model::sdf::{mesh, Kind, MeshOptions, Modifiers, Prim, SdfNode};
 use specula_model::{build, BuildParams, ErrorCode, MeshData, Model, RecipeError, Style};
 
@@ -152,6 +152,16 @@ fn hostile_body_recipes_are_refused_with_a_reason() {
     assert_eq!(refused(bones(&format!(r#"{root}, {{ "name": "b", "parent": "root", "head": [0, 0.5, 0], "tail": [0, 0.5, 0.0001] }}"#))).0, ErrorCode::Geometry);
     let (code, path) = refused(bones(&bone(r#""sections": [[0, 0.05, 0.05], [0.5, 9, 0.05]]"#)));
     assert_eq!((code, path.starts_with("parts[0].shape.bones[1]")), (ErrorCode::OutOfRange, true), "{path}");
+    // 7.12's words: the half depth behind, the middle's offset and the squareness, each refused
+    // at its own section with the number and the limit it broke; a row of 5 or of 8 numbers.
+    for (row, measured, limit) in [("[0.5, 0.05, 0.05, 9]", 9.0, 5.0), ("[0.5, 0.05, 0.05, 0.05, 6, 0]", 6.0, 5.0), ("[0.5, 0.05, 0.05, 0.05, 0, 0, 1.5]", 1.5, 2.0)] {
+        let er = make(&bones(&bone(&format!(r#""sections": [[0, 0.05, 0.05], {row}]"#)))).expect_err(row);
+        assert_eq!((er.code, er.path.as_str(), er.measured, er.limit), (ErrorCode::OutOfRange, "parts[0].shape.bones[1].sections[1]", Some(measured), Some(limit)), "{row}: {}", er.message);
+    }
+    for row in ["[0.5, 0.05, 0.05, 0.05, 0]", "[0.5, 0.05, 0.05, 0.05, 0, 0, 2, 1]"] {
+        let er = make(&bones(&bone(&format!(r#""sections": [[0, 0.05, 0.05], {row}]"#)))).expect_err(row);
+        assert!(er.path.starts_with("parts[0].shape.bones[1].sections"), "{row}: {}", er.path);
+    }
     assert_eq!(refused(bones(&bone(r#""places": [{ "name": "x", "at": 0.5, "side": [0, 0] }]"#))).0, ErrorCode::OutOfRange);
     assert_eq!(refused(bones(&bone(r#""places": [{ "name": "x", "at": 0.5 }, { "name": "x", "at": 0.6 }]"#))).0, ErrorCode::Duplicate);
     assert_eq!(refused(bones(&bone(r#""mirror": true"#))).0, ErrorCode::InvalidRig);
@@ -284,4 +294,74 @@ fn a_bodys_places_are_kept_as_anchors_through_its_meshing() {
     assert_eq!(moved("shoulder.head"), [0.0; 3]);
     let tip = moved("hand.tip");
     assert!((tip[0] - 0.02).abs() < 0.002, "the tip moves with the hand's end: {tip:?}");
+}
+
+/// DISTANCE_FIELDS.md 7.12 on a built mesh: a limb whose middle station has a front, a back, a
+/// middle off the bone and a squareness of its own (each at its greatest or least there, so the
+/// profile is level at it) reads them back from its mesh's vertices within a third of a cell of
+/// the grid; and what the mesher made of it (open edges, turned faces) is said.
+#[test]
+fn a_formed_section_measures_its_numbers_on_its_mesh() {
+    // [along, half breadth, front, back, offset toward the side, offset across, squareness]
+    let rows: [[f32; 7]; 3] = [[0.0, 0.06, 0.05, 0.03, 0.01, 0.0, 2.0], [0.5, 0.07, 0.06, 0.045, 0.015, -0.005, 4.0], [1.0, 0.05, 0.04, 0.025, 0.0, 0.0, 2.0]];
+    let bone = Bone {
+        head: [0.0, 0.0, 0.0],
+        tail: [0.0, 0.6, 0.0],
+        side: Some([1.0, 0.0, 0.0]),
+        square: 2.0,
+        sections: rows.iter().map(|r| [r[0], r[1], r[2]]).collect(),
+        forms: rows.iter().map(|r| Form { back: r[3], offset: [r[4], r[5]], square: r[6] }).collect(),
+    };
+    let flesh = Flesh::new(&[bone], &[], 0.0, 0.05).unwrap();
+    let tree = SdfNode { kind: Kind::Prim(Prim::Body(Carnis::new(flesh))), m: Modifiers::default() };
+    let opts = MeshOptions { resolution: 160, bounds: None, seed: 1, max_triangles: 1 << 22, max_work: u64::MAX / 4, color: [0.8, 0.6, 0.55, 1.0] };
+    let (s, st) = mesh(&tree, &opts).unwrap();
+    let cell = f64::from(st.cell);
+    // The bone runs up +Y with its side +X, so across (`e × side`, the front) is −Z.
+    let (y, band) = (0.3f64, 0.5 * cell);
+    let (mut umin, mut umax, mut vmin, mut vmax) = (f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY);
+    for p in s.positions.iter().map(|p| p.map(f64::from)).filter(|p| (p[1] - y).abs() <= band) {
+        umin = umin.min(p[0]);
+        umax = umax.max(p[0]);
+        vmin = vmin.min(-p[2]);
+        vmax = vmax.max(-p[2]);
+    }
+    let ov = -0.005;
+    let read = [("half breadth", 0.5 * (umax - umin), 0.07), ("front", vmax - ov, 0.06), ("back", ov - vmin, 0.045), ("offset toward the side", 0.5 * (umax + umin), 0.015)];
+    let mut edges: BTreeMap<(u32, u32), i32> = BTreeMap::new();
+    for t in &s.tris {
+        for k in 0..3 {
+            let (a, b) = (t[k], t[(k + 1) % 3]);
+            *edges.entry((a.min(b), a.max(b))).or_insert(0) += 1;
+        }
+    }
+    let open = edges.values().filter(|&&n| n != 2).count();
+    let turned = specula_model::sdf::turned_faces(&tree, 1, &s.positions, s.tris.as_flattened());
+    println!("cell {:.2} mm, {} triangles, {open} edges not shared by two, {} turned faces; at the station: {}", cell * 1000.0, s.tris.len(), turned.count, read.iter().map(|(w, got, want)| format!("{w} {:.2} mm for {:.2}", got * 1000.0, want * 1000.0)).collect::<Vec<_>>().join(", "));
+    for (what, got, want) in read {
+        assert!((got - want).abs() <= cell / 3.0, "{what}: {got} for {want} (cell {cell})");
+    }
+}
+
+/// A `*_l` bone mirrored to its `*_r` twin carries its sections' forms mirrored (7.12: the front
+/// and the back swapped, the offset across negated), so that a body whose only other bone lies
+/// on X = 0 meshes as its own mirror image: every vertex mirrored across X = 0 lies on the mesh
+/// within half a cell.
+#[test]
+fn a_mirrored_bone_mirrors_its_sections_forms() {
+    let text = r#"{ "name": "t", "parts": [ { "name": "p", "material": "skin", "shape": { "op": "body", "resolution": 96, "bones": [
+        { "name": "root", "head": [0, 0, 0], "tail": [0, 0.4, 0], "sections": [[0, 0.06, 0.05], [1, 0.06, 0.05]] },
+        { "name": "arm_l", "parent": "root", "mirror": true, "head": [0.05, 0.35, 0], "tail": [0.45, 0.3, 0.05],
+          "sections": [[0, 0.04, 0.05, 0.02, 0, 0.01], [1, 0.03, 0.035, 0.015, 0.005, -0.01, 3]] } ] } } ] }"#;
+    let m = make(text).unwrap_or_else(|er| panic!("{er}"));
+    let l = &m.lods[0];
+    let cell = stat(&m).get("cell_m").and_then(|c| c.as_f64()).expect("the cell");
+    let step = (l.positions.len() / 300).max(1);
+    let mut worst = 0.0f64;
+    for p in l.positions.iter().step_by(step) {
+        let d = to_mesh(l, [-f64::from(p[0]), f64::from(p[1]), f64::from(p[2])]);
+        worst = worst.max(d);
+    }
+    println!("cell {:.2} mm; a vertex mirrored lies at most {:.3} mm off the mesh", cell * 1000.0, worst * 1000.0);
+    assert!(worst <= 0.5 * cell, "a vertex mirrored lies {worst} m off the mesh (cell {cell})");
 }

@@ -135,7 +135,7 @@ joint with the hand); where the legs part from 3% low to 1% high (a woman's thig
 centred on their joints, overlap); the arm to the
 fingertip from 1.5% short to 1% long (a station is at most twice its bone's length out).
 
-**Measured** (`crates/specula-model/tests/homo_bodies.rs`, which reads these two tables and fails when a row changes): each body built through its recipe at its own resolution (its stature in cells of 1.37 cm, at most 128), one closed surface, and measured with the old figure's own measuring (`figure::measure`: a level cut, or one square to a limb's bone at its station, its breadth, depth and tight girth; the hip breadth and the head's breadth and length are the greatest over their band, as the survey takes them; the shoulders on the same body with its arms hanging). The median man and woman are the survey's mean stature and weight, at which every dimension is its mean. Their meshes are pinned, the same bytes in debug and release: `0xc688c18d7062502f` and `0x9a2c8393491e167f`.
+**Measured** (`crates/specula-model/tests/homo_bodies.rs`, which reads these two tables and fails when a row changes): each body built through its recipe at its own resolution (its stature in cells of 1.37 cm, at most 128), one closed surface, and measured with the old figure's own measuring (`figure::measure`: a level cut, or one square to a limb's bone at its station, its breadth, depth and tight girth; the hip breadth and the head's breadth and length are the greatest over their band, as the survey takes them; the shoulders on the same body with its arms hanging). The median man and woman are the survey's mean stature and weight, at which every dimension is its mean. Their meshes are pinned, the same bytes in debug and release: `0x6d2f9e1d542a0083` and `0x9dbafae70b4bea59`.
 
 **The median man:**
 
@@ -143,11 +143,11 @@ fingertip from 1.5% short to 1% long (a station is at most twice its bone's leng
 |---|---|---|---|---|---|
 | stature (as posed) | stature | 175.0 | 175.4 | +0.2% | -1.0% to +1.0% |
 | shoulder breadth | bideltoid_breadth | 51.0 | 52.6 | +3.0% | -1.0% to +4.5% |
-| chest breadth | chest_breadth | 28.9 | 29.1 | +0.6% | -2.5% to +2.5% |
-| chest depth | chest_depth | 25.4 | 25.4 | +0.1% | -2.5% to +2.5% |
-| chest girth | chest_circumference | 105.9 | 90.6 | -14.4% | -17.0% to +0.0% |
-| waist breadth | waist_breadth | 32.6 | 32.8 | +0.4% | -2.5% to +2.5% |
-| waist depth | waist_depth | 23.8 | 24.0 | +0.9% | -2.5% to +2.5% |
+| chest breadth | chest_breadth | 28.9 | 29.0 | +0.1% | -2.0% to +2.0% |
+| chest depth | chest_depth | 25.4 | 25.4 | +0.0% | -2.0% to +2.0% |
+| chest girth | chest_circumference | 105.9 | 90.3 | -14.7% | -17.0% to +0.0% |
+| waist breadth | waist_breadth | 32.6 | 32.8 | +0.4% | -2.0% to +2.0% |
+| waist depth | waist_depth | 23.8 | 24.0 | +0.9% | -2.0% to +2.0% |
 | waist girth | waist_circumference | 94.1 | 94.5 | +0.5% | -2.0% to +2.0% |
 | hip breadth | hip_breadth | 34.6 | 34.4 | -0.6% | -1.0% to +1.0% |
 | buttock depth | buttock_depth | 24.6 | 24.7 | +0.4% | -1.0% to +1.0% |
@@ -159,7 +159,7 @@ fingertip from 1.5% short to 1% long (a station is at most twice its bone's leng
 | ankle girth | ankle_circumference | 22.9 | 23.9 | +4.3% | -2.0% to +9.5% |
 | upper-arm girth | biceps_circumference_flexed | 35.8 | 35.9 | +0.3% | -2.0% to +2.0% |
 | forearm girth | forearm_circumference_flexed | 31.0 | 31.1 | +0.4% | -2.0% to +2.0% |
-| wrist girth | wrist_circumference | 17.6 | 17.9 | +1.6% | -2.0% to +3.0% |
+| wrist girth | wrist_circumference | 17.6 | 17.9 | +1.7% | -2.0% to +3.0% |
 | neck girth | neck_circumference | 39.8 | 40.0 | +0.5% | -2.0% to +2.0% |
 | head breadth | head_breadth | 15.4 | 15.4 | -0.1% | -1.6% to +1.6% |
 | head length | head_length | 20.0 | 20.0 | +0.1% | -1.3% to +1.3% |
@@ -172,24 +172,24 @@ fingertip from 1.5% short to 1% long (a station is at most twice its bone's leng
 |---|---|---|---|---|---|
 | stature (as posed) | stature | 162.3 | 162.7 | +0.3% | -1.0% to +1.0% |
 | shoulder breadth | bideltoid_breadth | 45.0 | 46.2 | +2.6% | -1.0% to +4.5% |
-| chest breadth | chest_breadth | 26.9 | 27.0 | +0.2% | -2.5% to +2.5% |
-| chest depth | chest_depth | 24.7 | 24.8 | +0.2% | -2.5% to +2.5% |
-| chest girth | chest_circumference | 94.7 | 86.5 | -8.6% | -17.0% to +0.0% |
-| waist breadth | waist_breadth | 30.0 | 30.1 | +0.3% | -2.5% to +2.5% |
-| waist depth | waist_depth | 21.3 | 21.4 | +0.2% | -2.5% to +2.5% |
+| chest breadth | chest_breadth | 26.9 | 27.0 | +0.3% | -2.0% to +2.0% |
+| chest depth | chest_depth | 24.7 | 24.8 | +0.3% | -2.0% to +2.0% |
+| chest girth | chest_circumference | 94.7 | 86.6 | -8.6% | -17.0% to +0.0% |
+| waist breadth | waist_breadth | 30.0 | 30.1 | +0.3% | -2.0% to +2.0% |
+| waist depth | waist_depth | 21.3 | 21.4 | +0.2% | -2.0% to +2.0% |
 | waist girth | waist_circumference | 86.1 | 86.3 | +0.2% | -2.0% to +2.0% |
-| hip breadth | hip_breadth | 35.4 | 35.2 | -0.7% | -1.0% to +1.0% |
+| hip breadth | hip_breadth | 35.4 | 35.2 | -0.6% | -1.0% to +1.0% |
 | buttock depth | buttock_depth | 23.3 | 23.3 | +0.2% | -1.1% to +1.1% |
 | hip girth | buttock_circumference | 102.1 | 102.0 | -0.1% | -2.0% to +2.0% |
-| leg length (crotch height) | crotch_height | 77.6 | 76.8 | -1.0% | -3.0% to +1.0% |
+| leg length (crotch height) | crotch_height | 77.6 | 76.9 | -0.9% | -3.0% to +1.0% |
 | thigh girth | thigh_circumference | 61.6 | 61.7 | +0.1% | -2.0% to +2.0% |
 | knee girth (lower thigh) | lower_thigh_circumference | 40.1 | 40.2 | +0.3% | -2.0% to +2.0% |
 | calf girth | calf_circumference | 37.3 | 37.4 | +0.3% | -2.0% to +2.0% |
 | ankle girth | ankle_circumference | 21.6 | 22.7 | +5.2% | -2.0% to +9.5% |
 | upper-arm girth | biceps_circumference_flexed | 30.6 | 30.7 | +0.4% | -2.0% to +2.0% |
 | forearm girth | forearm_circumference_flexed | 26.4 | 26.5 | +0.3% | -2.0% to +2.0% |
-| wrist girth | wrist_circumference | 15.5 | 15.7 | +1.3% | -2.0% to +3.0% |
-| neck girth | neck_circumference | 33.0 | 33.1 | +0.4% | -2.0% to +2.0% |
+| wrist girth | wrist_circumference | 15.5 | 15.6 | +1.0% | -2.0% to +3.0% |
+| neck girth | neck_circumference | 33.0 | 33.1 | +0.5% | -2.0% to +2.0% |
 | head breadth | head_breadth | 14.8 | 14.9 | +0.5% | -1.7% to +1.7% |
 | head length | head_length | 19.0 | 19.0 | +0.2% | -1.3% to +1.3% |
 | head girth | head_circumference | 56.1 | 56.1 | +0.0% | -2.0% to +2.0% |
