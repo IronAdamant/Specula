@@ -1853,6 +1853,24 @@ fn a_far_ball_is_pruned_by_the_capsules() {
 // Bits, refusals.
 
 /// The same bits in debug and in release: a fixed set of samples, hashed.
+/// Two bodies that differ only in 7.12's forms (an offset mirrored: the same `|o|`, the same
+/// `L` and `R`) or in a station's squareness are two nodes; the same body twice is one.
+#[test]
+fn a_bodys_key_holds_its_forms() {
+    let bone = |o: f32, p: f32| Bone {
+        head: [0.0; 3],
+        tail: [0.0, 0.4, 0.0],
+        side: None,
+        square: 2.0,
+        sections: vec![[0.0, 0.05, 0.04], [1.0, 0.04, 0.03]],
+        forms: vec![Form { back: 0.03, offset: [0.0, o], square: 2.0 }, Form { back: 0.02, offset: [0.0, o], square: p }],
+    };
+    let node = |o: f32, p: f32| Carnis::new(Flesh::new(&[bone(o, p)], &[], 0.0, 0.05).unwrap());
+    assert!(node(0.01, 3.0) == node(0.01, 3.0));
+    assert!(node(0.01, 3.0) != node(-0.01, 3.0), "a mirrored offset");
+    assert!(node(0.01, 3.0) != node(0.01, 4.0), "a squareness");
+}
+
 #[test]
 fn the_same_bits_in_every_build() {
     let mut r = Rng(0xCA20_0008);

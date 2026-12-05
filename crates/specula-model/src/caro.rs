@@ -1981,6 +1981,21 @@ impl Carnis {
                         Gauge::Eight => 8.0,
                         Gauge::Power(p, _) => p,
                     });
+                    // 7.12's forms and 7.13's knots (a plain bone with one divisor keeps the key
+                    // it had before them), so that two bodies that differ only there differ.
+                    if !b.plain {
+                        eat(if b.one_square { 1.0 } else { 0.0 });
+                        for piece in &b.pieces[..b.count.saturating_sub(1).max(1)] {
+                            piece.qb.iter().chain(&piece.ou).chain(&piece.ov).chain(&piece.p).for_each(|&v| eat(v));
+                        }
+                    }
+                    if b.local {
+                        b.knots.iter().for_each(|&v| eat(v));
+                        for piece in &b.pieces[..b.count.saturating_sub(1).max(1)] {
+                            eat(f32::from(piece.sub));
+                            eat(f32::from(piece.base));
+                        }
+                    }
                 }
                 Part::Egg(e) => e.origin.iter().chain(e.frame.iter().flatten()).chain(&e.inv).chain(&[e.least, e.most]).for_each(|&v| eat(v)),
             }
