@@ -335,6 +335,15 @@ known miss is now the heaviest men's chest girth. **Not re-taken:** the lowered 
 tallest heaviest woman now builds at the full grid of 128 in one meshing (1.23e9 work units, under
 a build's 1.5e9), so she no longer needs the lowered grid that test holds her to.
 
+The property itself is tested (`the_thighs_are_two_outlines_under_the_crotch`): every body at
+the limits and each of the forty, cut level halfway between the measured crotch and the knee's
+middle and 3 cm under the measured crotch, has two closed outlines of legs, one each side of
+the middle line (an outline whose middle lies more than half the hip breadth out is a hand or
+an arm, counted apart: 95 over the 104 cuts), and its crotch within its tolerance. Seeded: with
+`THIGH_PARTING` halved it fails on three bodies, the shortest heaviest man among them, by the
+crotch alone (−4.16%: his legs part 2.8 cm under it, inside the cut); at zero every body's cut
+3 cm under the crotch is one outline.
+
 ## Decided: generators within generators (2026-12-04)
 
 The owner, 2026-12-04: "Generator within generator. Ones that, with mathematical formula, cheaply

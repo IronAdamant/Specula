@@ -156,18 +156,17 @@ fn the_named_bodies_measure_what_their_bodies_do() {
     assert_eq!(hashes, HASHES, "the median man's and woman's bytes changed");
 }
 
-/// Forty bodies across the survey's range, of both sexes, short to tall, light to heavy, some
-/// with a trait at three spreads either way: every one builds closed and measures its body.
-#[test]
-fn forty_bodies_across_the_range_measure_their_bodies() {
-    // A fixed draw (no randomness that could differ between runs): statures spread over each
-    // sex's range, builds from light to heavy, and a trait at an extreme on every fifth.
+/// A body a test draws: its name, sex, stature, mass and traits.
+type Drawn = (String, Sex, f64, Mass, Vec<(&'static str, f64)>);
+
+/// The forty bodies' draw (no randomness that could differ between runs): statures spread over
+/// each sex's range, builds from light to heavy, and a trait at an extreme on every fifth. A body
+/// the corpus refuses, lighter than anyone of its stature measured, is drawn again half a spread
+/// heavier until it is one, and the draw says so (the second value).
+fn forty() -> (Vec<Drawn>, String) {
     let traits = ["legs", "shoulders", "hips", "waist", "chest", "thighs", "arms", "neck"];
-    let mut bad = Vec::new();
-    let mut worst: (f32, String) = (0.0, String::new());
-    let mut by_mark = BTreeMap::<&str, (f32, f32)>::new();
     let mut printed = String::new();
-    let mut built = 0;
+    let mut out = Vec::new();
     for k in 0..40 {
         let sex = Sex::BOTH[k % 2];
         let [short, tall] = ansur::statures(sex).map(|mm| mm / 1000.0);
@@ -175,20 +174,32 @@ fn forty_bodies_across_the_range_measure_their_bodies() {
         let stature = short + 0.005 + (tall - short - 0.01) * ((i * 7) % 20) as f64 / 19.0;
         let mut build = -1.8 + 4.0 * ((i * 11) % 20) as f64 / 19.0;
         let set: Vec<(&str, f64)> = if i % 5 == 4 { vec![(traits[(i / 5) % traits.len()], if i % 2 == 0 { 3.0 } else { -3.0 })] } else { Vec::new() };
-        // (A body the corpus refuses, lighter than anyone of its stature measured, is drawn again
-        // half a spread heavier until it is one, and the draw says so: forty are built.)
         while Body::with_build(sex, stature, build).and_then(|b| b.with_traits(&set)).is_err() {
             printed += &format!("{k}: {} {stature:.3} m build {build:+.2} {set:?}: refused by the corpus, drawn half a spread heavier\n", sex.name());
             build += 0.5;
             assert!(build < 3.0, "{k}: no build of {stature} m is a body");
         }
+        out.push((format!("{k}: {} {stature:.3} m build {build:+.2} {set:?}", sex.name()), sex, stature, Mass::Build(build), set));
+    }
+    (out, printed)
+}
+
+/// Forty bodies across the survey's range, of both sexes, short to tall, light to heavy, some
+/// with a trait at three spreads either way: every one builds closed and measures its body.
+#[test]
+fn forty_bodies_across_the_range_measure_their_bodies() {
+    let mut bad = Vec::new();
+    let mut worst: (f32, String) = (0.0, String::new());
+    let mut by_mark = BTreeMap::<&str, (f32, f32)>::new();
+    let (drawn, mut printed) = forty();
+    let mut built = 0;
+    for (name, sex, stature, mass, set) in drawn {
         built += 1;
-        let b = person(sex, stature, Mass::Build(build), &set);
-        let name = format!("{k}: {} {stature:.3} m build {build:+.2} {set:?}", sex.name());
+        let b = person(sex, stature, mass, &set);
         if b.open != 0 {
             bad.push(format!("{name}: {} open edges", b.open));
         }
-        if !homo::held(&body_of(sex, stature, Mass::Build(build), &set)) || b.notes.iter().any(|n| n.contains(OUTSIDE)) {
+        if !homo::held(&body_of(sex, stature, mass, &set)) || b.notes.iter().any(|n| n.contains(OUTSIDE)) {
             bad.push(format!("{name}: outside the held range, or said so: {:?}", b.notes));
         }
         for r in &b.measures {
@@ -281,6 +292,87 @@ fn bodies_at_the_corpus_limits_measure_their_bodies() {
 {printed}", bad.join("
 "));
 }
+
+/// The closed outlines a level plane at `y` cuts from a closed mesh (its vertices shared by
+/// place): each crossing edge is a point, each crossing triangle joins two, and on a closed
+/// surface every point has two neighbours, so the points fall into loops. A vertex on the plane
+/// counts as above it. Each loop's middle across the body (X), or an error if a point does not
+/// have two neighbours.
+fn outlines_at(s: &Surface, y: f32) -> Result<Vec<f32>, String> {
+    let above = |v: u32| s.positions[v as usize][1] >= y;
+    let key = |a: u32, b: u32| (a.min(b), a.max(b));
+    let mut next = BTreeMap::<(u32, u32), Vec<(u32, u32)>>::new();
+    for t in &s.tris {
+        let crossing: Vec<(u32, u32)> = [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])].into_iter().filter(|&(a, b)| above(a) != above(b)).map(|(a, b)| key(a, b)).collect();
+        if let [p, q] = crossing[..] {
+            next.entry(p).or_default().push(q);
+            next.entry(q).or_default().push(p);
+        }
+    }
+    let x_at = |(a, b): (u32, u32)| {
+        let (pa, pb) = (s.positions[a as usize], s.positions[b as usize]);
+        pa[0] + (pb[0] - pa[0]) * (y - pa[1]) / (pb[1] - pa[1])
+    };
+    if let Some((p, n)) = next.iter().find(|(_, n)| n.len() != 2) {
+        return Err(format!("the cut at {y:.4} m is not closed: the edge {p:?} has {} neighbours", n.len()));
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    let mut middles = Vec::new();
+    for &start in next.keys() {
+        if !seen.insert(start) {
+            continue;
+        }
+        let (mut at, mut sum, mut count) = (start, x_at(start), 1.0f32);
+        while let Some(&n) = next[&at].iter().find(|n| !seen.contains(*n)) {
+            seen.insert(n);
+            sum += x_at(n);
+            count += 1.0;
+            at = n;
+        }
+        middles.push(sum / count);
+    }
+    Ok(middles)
+}
+
+/// Two thighs never one piece (FABRICA.md, "The pelvis and the thighs, derived"): every body at
+/// the corpus's limits and each of the forty, cut level halfway between the measured crotch and
+/// the knee's middle and 3 cm under the measured crotch, has exactly two closed outlines of legs,
+/// one each side of the middle line, and its crotch reads within its tolerance. An outline is a
+/// leg's when its middle lies within half the hip breadth of the middle line; one farther out is
+/// a hand or an arm, counted apart.
+#[test]
+fn the_thighs_are_two_outlines_under_the_crotch() {
+    let mut bodies: Vec<Drawn> = homo::LIMIT_BODIES.iter().map(|l| (l.name.to_string(), l.sex, l.stature(), l.weight().map_or(Mass::Build(0.0), Mass::Weight), l.traits.to_vec())).collect();
+    bodies.extend(forty().0);
+    let mut bad = Vec::new();
+    let mut hands = 0;
+    for (name, sex, stature, mass, set) in &bodies {
+        let m = make(&recipe(*sex, *stature, *mass, set, None)).unwrap_or_else(|er| panic!("{name}: {er}"));
+        let body = body_of(*sex, *stature, *mass, set);
+        let homo = Homo::new(&body, &homo::SHAPING);
+        let posed = Surface::new(&m.lods[0].positions, &m.lods[0].indices);
+        let h = |dim: &str| (body.dimension(dim).unwrap() / 1000.0 - homo.drop) as f32;
+        let (crotch, knee, half_hips) = (h("crotch_height"), h("knee_height_midpatella"), (body.dimension("hip_breadth").unwrap() / 2000.0) as f32);
+        for (at, y) in [("halfway to the knee", (crotch + knee) / 2.0), ("3 cm under the crotch", crotch - 0.03)] {
+            match outlines_at(&posed, y) {
+                Err(er) => bad.push(format!("{name}: {at}: {er}")),
+                Ok(middles) => {
+                    let legs: Vec<f32> = middles.iter().copied().filter(|x| x.abs() < half_hips).collect();
+                    hands += middles.len() - legs.len();
+                    if !(legs.len() == 2 && legs.iter().any(|x| *x < 0.0) && legs.iter().any(|x| *x > 0.0)) {
+                        bad.push(format!("{name}: {at} ({y:.4} m; crotch {crotch:.4} m): {} outlines of legs, their middles {legs:?} m off the middle line", legs.len()));
+                    }
+                }
+            }
+        }
+        let marks: Vec<_> = homo.marks().into_iter().filter(|k| k.dimension == "crotch_height").collect();
+        assert_eq!(marks.len(), 1, "{name}: the crotch's mark");
+        bad.extend(failures(name, &homo::measure(&marks, &posed, None)));
+    }
+    assert_eq!(bodies.len(), homo::LIMIT_BODIES.len() + 40);
+    assert!(bad.is_empty(), "{} findings over {} bodies' cuts and crotches ({hands} outlines of hands or arms left out):\n{}", bad.len(), bodies.len(), bad.join("\n"));
+}
+
 
 /// The sections the shape gives a body the corpus accepts, each against what the field accepts
 /// (`caro::SIZE`, and stations in order along their bone): the bodies swept and what is wrong.
