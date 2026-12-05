@@ -116,7 +116,11 @@ In part 4, in this order, each a small slice with a review by a model that did n
 
 One tool answers N1 to N5 (its name and family are set by the first slice's design, under rule 15:
 bounded arguments, a ceiling on the answer, off the engine thread). Its first answer is short and
-ranked, so that an agent reads the worst fault in the first few hundred tokens.
+ranked, so that an agent reads the worst fault in the first few hundred tokens. **Owed by that
+slice:** the tool is where calibration is enforced, not the source scan (which guards against
+ordinary forms only; "The calibration set"). It emits a reading only when its instrument's name is
+in the calibrated set the gate ran, and otherwise `not measured: uncalibrated instrument`; a reading
+made by arithmetic (no instrument) only when every reading it was computed from was emitted.
 
 ## The number record (built 2026-12-05: items 1 and 2 above)
 
@@ -177,7 +181,8 @@ correctly rounded. The review's example: for a = 497171198.0026858 and b = fl(1/
 `mul_add(a, b, −a·b)` came out 2^32 units off where Dekker's exact product gives 0, so a TwoProduct
 built on it would have reported a rounding that never happened (and its first fuzz run reported
 1,645 false violations from it). Dekker's splitting is used instead. `crates/specula/tests/calibratio.rs`
-holds this: `numerus.rs`, its folder and every `nervus` module call no `mul_add`, `powi`, `powf`,
+holds this: `numerus.rs`, its folder and every `nervus` module call (or take as a value, after `.`
+or `::`) no `mul_add`, `powi`, `powf`,
 logarithm, exponential, trigonometry or rounding except through `dmath::`, and name no `HashMap`,
 `HashSet` or `RandomState` (the number record is in `specula-core`, which the simulation crates'
 clippy lists do not cover). Debug and release give the same bits by the same rule (Rust does not
@@ -211,7 +216,8 @@ crate's list (each crate also runs its own in its own tests) and fails when:
   from the reading;
 - **the scan** of `crates/`, `games/` and `tools/` (by tokens: comments and every literal form are
   skipped, nested block comments, strings of any prefix raw or not (`b`, `c`, `r`, `br`, `cr`,
-  any number of `#`), and characters and bytes with their escapes included) finds an instrument made any other way
+  any number of `#`), and characters and bytes with their escapes, a `\u{…}` read to its closing
+  brace however long) finds an instrument made any other way
   than as the initialiser of a non-`pub` `static` in a `nervus` module (`nervus.rs` or a file under
   `nervus/`), named by a string literal, through the constructor (any spacing, across lines); or an
   alias (`as`) or a glob import of the number record; or the type imported outside a `nervus` module
@@ -223,18 +229,39 @@ crate's list (each crate also runs its own in its own tests) and fails when:
   comment is not read. So are the second review's four: a child file of a nervus module that
   reaches the type through `use super::*` without naming the record; a character's escape
   (`'\''`) and a raw C string (`cr#"…"#`) that threw the tokens off and hid what followed (from
-  the determinism guard too); and an `include!` of a file the walk does not read. Every file of a
+  the determinism guard too); and an `include!` of a file the walk does not read. And the third
+  review's: a `\u{…}` escape longer than eight characters (`'\u{1_F_6_0_0}'`) that hid what
+  followed; `include!` and `#[path]` built from a macro's fragment (`$m!(…)`, `#[$k = …]`, also
+  inside `cfg_attr`); a `#[path]` inside an inline module; a module named `target`; and
+  `f64::mul_add` taken as a value (the determinism guard flags a platform-maths name after `.` or
+  `::` whether or not a call follows). Every file of a
   nervus path is held whether or not it names `numerus`; any other file is held when it names it,
-  so the musical `Instrument` of `specula-audio` is not read as this one. No held file uses
-  `include!`, no nervus module names a `#[path]`, and in any other file both may name only a `.rs`
-  file the walk reads, by one literal (so it is scanned under its own path).
-  **What the scan cannot see:** a procedural macro's output (and `include_str!` handed to one);
-  code outside `crates/`, `games/` and `tools/`, or in a folder the walk skips (`target`, a name
-  beginning with `.`), unless a file it reads compiles it (which is refused); a `#[path]` inside
-  an inline module, which the scan resolves from the file's own folder where rustc adds the
-  module's; an instrument copied by `unsafe`; and a function of a `nervus` module that mints
-  readings for any number it is given and is made public (the statics are private; what the
-  module does with them is its review's to read).
+  so the musical `Instrument` of `specula-audio` is not read as this one. In the plain forms, no
+  held file uses `include!`, no nervus module names a `#[path]`, and in any other file both may
+  name only a `.rs` file the walk reads, by one literal (so it is scanned under its own path),
+  never from inside an inline `mod NAME { … }` (rustc reads that from the module's folder). In
+  every file read, a macro invoked through a fragment (`$x!`) and an attribute with a fragment in
+  it are refused, but for one use allowed by its file and form: `#[$meta]` (and its matcher
+  `#[$meta:meta]`) in `crates/specula-gpu/src/vk.rs`, whose every invocation is in that file and
+  read. The walk skips a name beginning with `.` and only cargo's own target folders (one
+  directly under the workspace root or directly beside a `Cargo.toml`); `src/target/mod.rs` is
+  read.
+  **What the scan cannot see:** a procedural macro's output (and `include_str!` handed to one); a
+  `macro_rules!` macro defined outside the folders it reads; code outside `crates/`, `games/` and
+  `tools/`; a `mod target;` in a file that sits beside a `Cargo.toml` (a build script, or a crate
+  root placed there), which reaches the cargo target folder the walk skips; an instrument copied
+  by `unsafe`; and a function of a `nervus` module that mints readings for any number it is given
+  and is made public (the statics are private; what the module does with them is its review's to
+  read).
+  **The bar, by the lead's decision (2026-12-05):** the scan is a guard against careless and
+  ordinary forms, not a proof against an author who sets out to deceive it. Each of three review
+  rounds found new evasions of a textual scan, and that will not end: a scan of text cannot be
+  made a complete reading of what rustc compiles. **The proof belongs at the boundary, and is
+  owed to the slice that builds the tool exposing readings to agents (N1 to N5's one tool, "What
+  is built first"):** the tool emits a reading only if its instrument's name is in the calibrated
+  set the gate ran, and answers `not measured: uncalibrated instrument` otherwise; a reading with
+  no instrument (made by the record's arithmetic) is emitted only when every reading it was
+  computed from was. Not built yet.
 
 | Instrument | Claims | Cases | The case that stresses it (error / bound) |
 |---|---|---|---|

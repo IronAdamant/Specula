@@ -11,13 +11,25 @@
 //!    name is listed by some crate's `calibrated()` and every listed one declared. The number
 //!    record's own module (`numerus.rs` and its folder) is the one exemption: its tests declare
 //!    instruments of their own. Comments and every literal form (strings with any prefix, raw
-//!    or not; characters and bytes with their escapes) are skipped, so neither a comment nor a
-//!    fixture can pass for code. No file that may hold instruments compiles code from another
-//!    file (`include!`), no nervus module names a `#[path]`, and anywhere else both may name only
-//!    a `.rs` file the walk reads, by one literal.
-//! 3. The determinism guard: the number record and every `nervus` module call no platform maths
-//!    (`mul_add`, `powi`, `powf`, logarithms, exponentials, trigonometry, rounding) except through
-//!    `dmath::`, and name no `HashMap`, `HashSet` or `RandomState`.
+//!    or not; characters and bytes with their escapes, `\u{…}` to its brace however long) are
+//!    skipped, so neither a comment nor a fixture can pass for code. In the plain forms, no file
+//!    that may hold instruments compiles code from another file (`include!`), no nervus module
+//!    names a `#[path]`, and anywhere else both may name only a `.rs` file the walk reads, by one
+//!    literal, and a `#[path]` never from inside an inline `mod NAME { … }`. In every file read, a
+//!    macro invoked through a fragment (`$x!`) and an attribute with a fragment in it are refused
+//!    (either can expand to `include!` or `#[path]`), but for `#[$meta]` in
+//!    `crates/specula-gpu/src/vk.rs`, allowed by file and form.
+//! 3. The determinism guard: the number record and every `nervus` module call, or name after `.`
+//!    or `::`, no platform maths (`mul_add`, `powi`, `powf`, logarithms, exponentials,
+//!    trigonometry, rounding) except through `dmath::`, and name no `HashMap`, `HashSet` or
+//!    `RandomState`.
+//!
+//! The bar (the lead's decision, 2026-12-05): the scan guards against careless and ordinary
+//! forms; it is not a proof against an author who sets out to deceive it (three review rounds
+//! each found new evasions of a textual scan). The proof is owed at the boundary, by the tool that
+//! exposes readings to agents: a reading only from an instrument in the calibrated set the gate
+//! ran (else `not measured: uncalibrated instrument`), and one made by arithmetic only when every
+//! reading it came from was (docs/design/NERVUS.md, "What is built first").
 //!
 //! Which files are held: every file of a nervus path (`nervus.rs`, or under `nervus/`), whether
 //! or not it names the number record, and every other file that names `numerus` (so the musical
@@ -28,10 +40,11 @@
 //!
 //! What the scan cannot see: what a macro expands to when the macro is defined outside the
 //! scanned folders or is a procedural macro (a derive; `include_str!` handed to one); code
-//! outside `crates/`, `games/` and `tools/`, or in a folder the walk skips (`target`, a name
-//! that begins with `.`), when no file it reads compiles it; a `#[path]` inside an inline
-//! module (read as if from the file's own folder, which may be another file than rustc's); an
-//! instrument copied by `unsafe` (`ptr::read`, `transmute`); and a function of a `nervus`
+//! outside `crates/`, `games/` and `tools/`; a `mod target;` in a file beside a `Cargo.toml` (a
+//! build script, or a crate root placed there), which reaches the cargo target folder the walk
+//! skips (it skips only those: a `target` folder directly under the root or beside a
+//! `Cargo.toml`, and a name that begins with `.`); an instrument copied by `unsafe`
+//! (`ptr::read`, `transmute`); and a function of a `nervus`
 //! module that mints readings for any number it is given and is made public (the statics are
 //! private; what a crate does with them inside is its review's to read).
 
