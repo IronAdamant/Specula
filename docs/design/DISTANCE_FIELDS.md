@@ -1228,6 +1228,128 @@ not judged (`every_body_at_full_detail_has_no_turned_face`, with a ceiling for e
 `TURNED_LEFT`). The third cause is mended only by sampling finer where the sheets are close,
 which the mesher does not yet do.
 
+**7.12. A section with a front, a back, a place and its own squareness** (2026-12-05). Each
+station may also give its half depth **behind** `B⁻_j` (the half depth of 7.1 is then the front's,
+`B⁺_j`, toward `w`), where its **middle** sits off the bone, `o_j = (o_u, o_v)` metres toward `s`
+and toward `w`, and its own squareness `p_j ∈ [2, 12]` (`caro::Form`). Each of `q⁺ = B⁺/A`,
+`q⁻ = B⁻/A`, `o_u`, `o_v` and `p` is a 7.1 profile of its own (Hermite pieces, harmonic-mean
+slopes, level at the ends), so each runs one way on a piece and stays between its end values; `p`
+is also held to `[2, 12]`, which changes nothing in exact arithmetic. A bone whose every station
+has `B⁻ = B⁺`, no offset and the bone's squareness is **plain** and takes 7.3's path bit for bit.
+Write `U = u − o_u(t)`, `V = v − o_v(t)`, `B = B⁺` where `V ≥ 0` and `B⁻` where `V < 0`, and
+
+`w_t(y) = N_p(t)(U / A, V / B)`, `m = min(A, B⁺, B⁻)`,
+
+and use `w` for 7.3's `n_τ`, this `m` for 7.3's, with everything else of 7.3 as it stands (the
+held gauge, the tilted caps with `σ = m A′ / A`, `c`, `F = max(ψ / L, c)`). Let, on each piece
+`j`, `g_j ≥ |m′|` (at most the greatest of `|A′|`, `|B⁺′|` and `|B⁻′|`), `k_j ≥ A max(|q⁺′|,
+|q⁻′|)`, `o′_j ≥ |o′|`, `π_j ≥ |p′|`, `p_lo ≥ 2` the least of `p` on it, and
+
+`D_j = 3g_j/2 + 4k_j + o′_j + 4 A_max π_j / (e p_lo²)`, `L = max_j √(1 + D_j²)` (and the caps' as in 7.3),
+
+`R` at least, on each piece, the greatest `|o| + A √(1 + max(q⁺, q⁻)²)` (`|o| + A max(1, q⁺, q⁻)`
+where `p = 2` all along), and at each end `κ` times the end's reach plus the end's `|o|`. **Then
+7.3 (1), (2) and (3) hold as stated**, for every allowed form: front and back of any sizes, any
+offset within `OFFSET` (5 m), any squareness at each station.
+
+*Proof.* (7.2 about the middle.) For `V ≥ 0`, `w` is the norm `N_p` of a linear map of `y − o`
+whose least stretch is `min(A, B⁺)`, so it changes by at most `|y − y′| / min(A, B⁺)` there, and
+likewise for `V < 0` with `B⁻`. At `V = 0` both halves read `|U| / A`: `w` is continuous, and a
+segment that crosses `V = 0` splits at the crossing into a piece in each closed half, so
+`|w(y) − w(y′)| ≤ |y − y′| / m` everywhere. `w` is of degree one in `y − o` (each half is, and a
+ray from the middle stays in one half), so the section `w ≤ 1` holds the disc of radius `m`
+about the middle and lies in the box `|U| ≤ A`, `−B⁻ ≤ V ≤ B⁺`, within `A √(1 + max(q⁺, q⁻)²)`
+of the middle (within `A max(1, q⁺, q⁻)` for `p = 2`: each half is half an ellipse).
+
+(Along the bone, `w < 3`.) Where `ψ` has a gradient and `n = w < 3`, with `ũ = U/A`, `ṽ = V/B`
+and `N = N_p`:
+
+`∂w/∂t = −w Λ − (N_ũ o_u′ / A + N_ṽ o_v′ / B) + (∂N/∂p) p′`, `Λ = ω_u α + ω_v β`,
+
+where `α = A′/A`, `β = B′/B` of the side `V` is on, and `ω_u = ũ N_ũ / N`, `ω_v = ṽ N_ṽ / N` are
+at least 0 and add to one (Euler, as in 7.3). So
+
+`∂ψ/∂t = h′ w (m′ − m Λ) + m′ (h − 1 − h′ w) − m h′ (N_ũ o_u′ / A + N_ṽ o_v′ / B) + m h′ (∂N/∂p) p′`.
+
+- `|m′ − m Λ| ≤ 2k`. Where `m = A` (so `A ≤ B` and `q ≥ 1` of `V`'s side): `ω_v A (α − β) =
+  −ω_v A q′ / q`, at most `k`. Where `m = B` of `V`'s side: `ω_u B (β − α) = ω_u A q′`, at most
+  `k`. Where `m` is the other side's half depth `B̄` (`B̄ ≤ B`, so `q̄ ≤ q`):
+  `m′ − m Λ = ω_u B̄ (β̄ − α) + ω_v B̄ (β̄ − β) = ω_u A q̄′ + ω_v (A q̄′ − A q̄ q′ / q)`, at most
+  `A |q̄′| + ω_v A |q′| ≤ 2k`. Where two of the three are equal over an interval their slopes
+  are equal and either line applies; where they cross (finitely often on a piece: they are
+  cubics) `ψ` may have no gradient, on planes `t = const` that fill no volume. With `h′ w ≤ 2`
+  (7.3) the first term is at most `4k`: the old one-sided case gave `2k`, and this is the only
+  place the bound doubles.
+- The second term is at most `3g/2`, as in 7.3.
+- The offset's term: `m ≤ A` and `m ≤ B`, `0 ≤ h′ ≤ 1`, so it is at most
+  `|N_ũ| |o_u′| + |N_ṽ| |o_v′| ≤ |∇N|₂ |o′|`. The gradient of a norm has dual norm 1, and the
+  dual of `N_p` is the `p/(p − 1)`-norm, which for `p ≥ 2` is at least the length; so
+  `|∇N|₂ ≤ 1` and the term is at most `|o′|`.
+- The squareness's term: with `x_i = |z_i| / N` (so `Σ x_i^p = 1`),
+  `∂ ln N / ∂p = (1/p) Σ x_i^p ln x_i`, and `x^p |ln x| ≤ 1/(e p)` on `[0, 1]`; so
+  `|∂N/∂p| ≤ 2 N / (e p²)` (the entropy bound gives `N ln 2 / p²`, a little less), and with
+  `h′ w ≤ 2` and `m ≤ A` the term is at most `4 A |p′| / (e p²)`. A clamp of `p` at 2 or 12 only
+  sets `p′` to 0.
+
+Across the bone `|∇_y ψ| = m h′ |∇_y w| ≤ 1`, square to the along part: `|∇ψ| ≤ √(1 + D_j²)`.
+(`w ≥ 3` along the bone: `ψ = 3m/2`, slope at most `3g/2`. Past an end: `A`, `B±`, `o` and `p`
+are the end's; 7.3's proof of the tilted cap used only `|∇_y n_τ| ≤ 1/m`, which holds about the
+middle.) `ψ` is continuous (at `V = 0`, at the stations, where `p` is held, at the ends) and
+Lipschitz near every point, so the lemma gives (1), and (2) follows as in 7.3. (3): a point of a
+section lies within the reach of its middle and so within `R` of the axis; a point of a cap
+within `κ` times the end's reach of the end's middle (7.3's argument about the middle), so
+within the end's `κ M + |o|` of the axis's end. `w` grows along every ray from the middle, so
+`n = 1` is `K`'s surface, and the rest of (3) is 7.3's. ∎
+
+**What changes in 7.3 (4).** Near the bone (`n ≤ 2`) as stated, with `M` measured from the
+middle. Far from it the disc of radius `m(P)` that `K` holds is about `P + o(P)`, not `P`: so
+`F ≥ s − (R + |o|_max − m_min)` outside. 7.5 (4) and 7.9's widening use only the near bound and
+`F ≥ m / L` beyond `n = 2`, which stand.
+
+**Front meets back.** At `V = 0`, `∂N/∂ṽ = |ṽ|^{p−1} N^{1−p} = 0` for `p > 1`, so `w` has a
+continuous slope across the plane where the front's half depth meets the back's (save on the
+middle's line, where `w` is 0): the two halves of a section meet with one tangent, and nothing
+is folded there. Where `m` passes from one of the three half sizes to another its slope breaks
+along the bone, as 7.3's did between two.
+
+**In `f32`.** The new path subtracts the offset (two roundings) and takes the gauge by powers at
+each point's own `p`, as a bone of uncommon squareness already did; `W` takes `R`, which now
+holds `|o|`. Held by test against the reference in `f64`, like the rest of 7: not counted line by
+line.
+
+**7.13. A divisor local to a bone's pieces** (2026-12-05). 7.3 divides the whole bone's `ψ` by
+one `L`, the greatest any piece or cap asks: one steep step (a short piece where the size jumps)
+weakens the field all along the bone, and where that bone is joined (7.5, 7.9) a weak field moves
+the joined surface (a knee whose thigh had a 5 mm step at its top lost a third of its girth's
+share of the join). So where the greatest `√(1 + D_j²)` or cap's need is more than
+`caro::LOCAL_FROM` (1.25) times the least of the pieces', the bone takes
+
+`F = max(ψ · r(τ), c)`,
+
+with `r` linear between **knots** along `[t₀, t_J]` (each piece cut into at most a few segments,
+`caro::MAX_KNOTS` in all) and level past the ends at its end knot. Let `P_j = (3/2) A_max
+min(1, q⁺_max, q⁻_max)`, at least `|ψ|` on piece `j` and past its end (`ψ ∈ [−m, 3m/2]`). **If
+every segment, of top `ρ` (the greater of its two knots), length `h` and rise `Δ`, has `ρ > 0`
+and `ρ² + (ρ D_j + P_j |Δ| / h)² ≤ 1`, and each end knot times its cap's need (7.3) is at most 1,
+then `F` is 1-Lipschitz**, has the sign of `ψ` and so 7.3 (3)'s properties, and 7.3 (4) and
+7.5 (4) hold with `L` read as one over the least knot.
+
+*Proof.* Between the ends, where `ψ` has a gradient, `∇(ψ r) = r ∇ψ + ψ r′ e`. Across, it is
+`r ∇_y ψ`, at most `r`; along, at most `r D_j + P_j |r′|` (7.3, 7.12: `|∂ψ/∂t| ≤ D_j`, also where
+`n ≥ 3`). So `|∇(ψ r)|² ≤ r² + (r D_j + P_j |r′|)²`, which grows with `r`; on a segment `r ≤ ρ`
+and `|r′| = |Δ| / h`, so it is at most 1. Past an end `r` is the end knot and `|∇ψ|` at most the
+cap's need. `ψ r` is continuous (`r` is, knots being shared between neighbouring segments and
+pieces) and Lipschitz near every point; the lemma of 7.3 gives 1-Lipschitz, and the greater
+with `c` keeps it. `r > 0`, so `ψ r` has `ψ`'s sign and zeros. Outside, `ψ ≥ 0` and
+`ψ r ≥ ψ · r_min`, which is what (4), 7.5 (4) and 7.9's widening read through `L = 1 / r_min`. ∎
+
+The code finds the knots by two sweeps of the closed-form greatest top a segment allows given
+its other end (`caro::rise_to`, toward `(1 − 10⁻⁶)²`), rounds them down to `f32`, and **checks
+the inequality again in `f64` on the stored knots** with `10⁻⁹` to spare; where the check fails
+the bone keeps one divisor. So the proof rests on the check, not on the sweeps. Not counted: the
+`f32` rounding of `r`'s interpolation (a few units in the last place of `ψ`, inside the slack of
+7.6's `σ`), held by the same tests as the rest.
+
 **What 7.3 to 7.6 do not say.**
 
 - The field is no distance: it reads short by `L ρ` near a flat bone and by `R − m` far out,

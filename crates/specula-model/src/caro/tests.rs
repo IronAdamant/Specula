@@ -1665,8 +1665,9 @@ fn many_parts_at_one_point_keep_the_cull_and_the_bound() {
 
 /// What [`many_parts_at_one_point_keep_the_cull_and_the_bound`] read, in debug and in release
 /// (moved on 2026-11-28, on purpose: a tapering run's joint takes the width of the angle at which
-/// its bones' surfaces cross, 7.8, not of its bend alone).
-const HUB_BITS: u64 = 0xafb9_c838_6ba7_d48e;
+/// its bones' surfaces cross, 7.8, not of its bend alone; and on 2026-12-05 by 7.13 alone: with
+/// [`LOCAL_FROM`] infinite the old bits were read).
+const HUB_BITS: u64 = 0x7bd4_d69b_c1cc_138e;
 
 /// 7.9, "Where the capsule takes over": outside a random bone or swell, within a value of `2K`
 /// of its surface (`4K / (ρ − 1)` where `ρ = L R / m_min` is over 3, and below the gauge's
@@ -1816,8 +1817,9 @@ fn the_same_bits_in_every_build() {
 
 /// What [`the_same_bits_in_every_build`] read in a debug build and in a release build (moved on
 /// 2026-11-28, on purpose: 7.9's join, the sloped ends of 7.1 and their caps, the step's share
-/// and the softened width of 7.8, the widened reach and its hold at `4K`).
-const BITS: u64 = 0x87e7_e62f_cd19_70b0;
+/// and the softened width of 7.8, the widened reach and its hold at `4K`; and on 2026-12-05 by
+/// 7.13's local divisor alone: with [`LOCAL_FROM`] infinite the old bits were read).
+const BITS: u64 = 0x59e6_9ddf_66e0_0237;
 
 /// Every refusal names what failed.
 #[test]
