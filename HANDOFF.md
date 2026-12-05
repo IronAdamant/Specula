@@ -115,9 +115,20 @@ rounds.
       shape: slivers thinner than an f32 step); `table_is_a_triangulation` does not hold the table
       against the paper's figure; "every other sign is F's own" is true only where `zero_signs`
       is 0.
-    - **The design question with the owner:** (a) the proof finds the hard places and the proved
-      method is spent only there; (b) on to a full replacement (a proved cut, then thinning); (c)
-      something else. The lead's numbers and recommendation went to the owner on 2026-12-05.
+    - **The owner's answer (2026-12-05, night): meshing is parked as an aside.** "We will return to
+      it eventually, but we need to get to work on building everything else. Meshing will benefit
+      on those." The lead had put a choice between three ways of meshing to them; they asked how
+      the work had come back to meshing at all. It had drifted: the agreed proof was the cells'
+      classification and the limb as a body with sections, and from slice 3 the lane built a mesher
+      instead (the lead's choice, not the owner's). **So: no mesher work of any kind** (no new
+      cut, no thinning, no cube algorithm, no hybrid, no further slice of today's mesher) until the
+      owner reopens it. `m6-probatio` stays at `f38a18d9`, merged nowhere, with review 4 as the
+      place to start from. **What goes on:** the proof as an instrument only (which cells are
+      proved, which part made a face, what the mesher did at a place); the same limb as a body of
+      two bones with sections under the proof, with measures at its stations and numbers for the
+      owner; then the generator's points, lines and sections; then the rest of part 4. A
+      comparison with today's mesher is a number to report, never a reason to build a replacement.
+      No builder is started until the owner says.
   - **A test that passed by timing, mended (`f8abfdc5`, by a Sonnet builder, not reviewed).**
     `trace::tests::the_nonblocking_read_sees_buffered_events` failed once: the panic hook's read
     skips any lock that is held, and other tests' reads hold the registry, a thread's buffer and
