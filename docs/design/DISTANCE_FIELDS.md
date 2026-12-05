@@ -1172,7 +1172,14 @@ measure first judged), from three causes:
    body is of this kind, on its coarse level (the two sheets within a cell of it along the
    slope, facing each other or away, more than 120 degrees apart), save one: `pelvis_legs`'
    in the notch where the legs part, on the middle line (115 degrees turned), where the legs'
-   sheets meet at an angle; it is pinned by name and its cause is not found. Most left on the
+   sheets meet at an angle; it is pinned by name. **Its cause, found by the lane's second
+   review, is the mesher's:** it is one of the two triangles of a sliver quad (corners 964,
+   1197, 1196, 963) with two vertices 0.9 mm apart in a 25.9 mm cell; all four QEF answers lie
+   inside their cells, so the vertex held along the line does not touch it, and both splits
+   leave a sliver about 90 degrees from the slope (this one 90.7, the other split 89), so the
+   other split cannot clear it. With `OLD_TURNS` 2 it is as it is; with 1 or 3 it is 133.9
+   degrees and triangle 2771 joins it. The crease rule judges it at a crossing 0.16 of a cell in
+   front (115.4 degrees). A sliver: it has no visible effect. Most left on the
    props are of this kind too (the fidelity skeleton's ribs, fingers and spine at their
    recipes' resolutions, the tree's twigs).
 
@@ -1192,13 +1199,29 @@ were the measure's: each centroid lies about 1.7 mm inside the box's face, where
 the box's slope, while each face is 14 degrees from the cut's. Judged at the cut they are right
 (`a_box_less_a_ball_at_16_has_no_turned_face_on_its_rim`; turned over, each is found:
 `inversa`'s `a_face_at_a_crease_is_judged_against_the_surface_it_lies_against`). Over the 52
-meshes the crease rule lowers the count by 38 before the mend and 18 after it (net: it also
-finds faces at creases that the centroid alone passed, six of them on one of the fidelity
-skeleton's bones), and leaves 16 faces not judged after it (15 before), all on the props: the
-measure's change, not the mesher's.
+meshes the crease rule lowers the count by 38 before the mend and by 18 after it (436 to 418).
+**The 18 is a net** (measured by the lane's last fix round, 2026-12-05, after the second review,
+with the slope at the centroid alone taken at the whole mesh's step): 38 faces left the count
+and 20 joined it. Of the 38, 33 are judged right and 5 went to not judged; those 5 are folded
+against their neighbours (the fidelity skeleton's mesh 14, triangles 348, 351, 412 and 415, and
+the runestone's mesh 3, triangle 1041: each faces away from its 1-ring's normal), so they are
+still counted, as not judged, not passed. Of the 20 that joined, some are probably called turned
+wrongly by the crease rule (the skeleton's mesh 20, triangles 46, 47, 54 and 55: each agrees with
+its 1-ring, and the slope at each corner is on its front side); the second review found these.
+The crease rule leaves 16 faces not judged after the mend (15 before), all on the props. These
+are limits of the measure, not the mesher's: a fold the rule cannot place it does not judge, and
+at some creases it may call a right face turned.
 **By winding** a closed piece is judged by its depth (how many other closed pieces hold it), so
 a hollow's inner sheet is wound into the hollow and is right; before, all of it was called
-turned (an ellipsoid's shell at 32: 6,192 of 14,064).
+turned (an ellipsoid's shell at 32: 6,192 of 14,064). **That a piece held by another is a
+hollow is an assumption, and the caller states it** (`inversa::Nested`): it holds for a mesh
+of one field, where every sheet is a crossing of that field (`Nested::Hollow`, what the
+sculpt's callers pass), and not for a mesh of separate parts, one inside another, each wound
+outward (an eye in a head): read as a hollow, every face of the inner part is called turned (a
+ball of radius 0.1 inside one of 0.5: all of the inner ball's). Where it is not known
+(`Nested::Unknown`, for a mesh with no field behind it) a closed piece held by another is not
+judged, and its faces are counted as not judged
+(`a_part_inside_another_is_not_judged_unless_the_caller_says_it_is_a_hollow`).
 
 After the mend: no turned face at the full detail of any of the five bodies, and 418 in all, 16
 not judged (`every_body_at_full_detail_has_no_turned_face`, with a ceiling for each sculpt in

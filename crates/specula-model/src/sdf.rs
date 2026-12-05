@@ -9661,7 +9661,11 @@ mod tests {
     /// where it is. `pelvis_legs`' one is in the notch where the legs part, on the middle line
     /// ((0.003, 0.781, 0.009), 115 degrees): the two legs' sheets meet there at an angle, not
     /// face to face, so the stricter check (2026-12-05, the lane's review) no longer calls it
-    /// two sheets; what makes it is not yet found.
+    /// two sheets. Its cause, found by the lane's second review, is the mesher's: one of the two
+    /// triangles of a sliver quad (corners 964, 1197, 1196, 963) with two vertices 0.9 mm apart
+    /// in a 25.9 mm cell, all four QEF answers inside their cells (the vertex mend does not touch
+    /// it), and both splits a sliver about 90 degrees from the slope (the split mend cannot clear
+    /// it). No visible effect (DISTANCE_FIELDS.md 7.11).
     const TURNED_NOT_TWO_SHEETS: [(&str, usize, u32); 1] = [("pelvis_legs", 1, 2217)];
 
     /// **No turned face at the full detail of any of the five test bodies** (before the mend,
@@ -9669,8 +9673,8 @@ mod tests {
     /// sculpt no more turned and not judged than [`TURNED_LEFT`] says. **Every turned face left
     /// on a body is on its coarse level, where two sheets of the surface lie within a cell of it
     /// face to face** (the forked body's prongs, the quadruped's where limbs part), save the one
-    /// [`TURNED_NOT_TWO_SHEETS`] names: there the grid holds one sample between the sheets or
-    /// none, and no place for a cell's vertex follows both.
+    /// [`TURNED_NOT_TWO_SHEETS`] names (a sliver quad). Where two sheets are near, the grid
+    /// holds one sample between them or none, and no place for a cell's vertex follows both.
     #[test]
     fn every_body_at_full_detail_has_no_turned_face() {
         let bodies = ["biped", "quadruped", "serpent", "forked", "pelvis_legs"];
