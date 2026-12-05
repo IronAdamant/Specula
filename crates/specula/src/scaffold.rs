@@ -674,7 +674,8 @@ large front view: `"views": ["front"], "tile": 512`. For several models in one i
 - **A budget**: `"budget": {"max_triangles": N}` in a recipe refuses a build over it, with the
   count.
 - **A body** (bones with flesh): a section may differ front and back, sit off its bone and
-  have its own squareness: `model_schema '{"of": "body"}'`, its `section`.
+  have its own squareness: `model_schema '{"of": "body"}'`, its `section`. The front is
+  toward head-to-tail × side (up +Y, side +X: front toward -Z).
 "##;
 
 const CHECKS_NOTE: &str = r##"---
