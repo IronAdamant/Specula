@@ -16,12 +16,24 @@ fn style() -> Style {
     Style::parse(r##"{ "style": "t", "palette": { "dark": "#202020" }, "materials": { "skin": { "color": "#c8a08a", "roughness": 0.7 } } }"##).unwrap()
 }
 
+/// How heavy a body is asked for: by its build (standard errors from the usual weight for its
+/// stature) or by its weight in kilograms.
+#[derive(Clone, Copy, Debug)]
+enum Mass {
+    Build(f64),
+    Weight(f64),
+}
+
 /// The recipe of a person by its numbers, with no levels of detail.
-fn recipe(sex: Sex, stature: f64, build: f64, traits: &[(&str, f64)], arms: Option<f64>) -> String {
+fn recipe(sex: Sex, stature: f64, mass: Mass, traits: &[(&str, f64)], arms: Option<f64>) -> String {
     let traits: Vec<String> = traits.iter().map(|(n, v)| format!("\"{n}\": {v}")).collect();
     let arms = arms.map_or(String::new(), |a| format!(", \"arms\": {a}"));
+    let mass = match mass {
+        Mass::Build(b) => format!("\"build\": {b}"),
+        Mass::Weight(w) => format!("\"weight\": {w}"),
+    };
     format!(
-        r#"{{ "name": "homo", "lods": [], "parts": [ {{ "name": "flesh", "material": "skin", "shape": {{ "op": "homo", "sex": "{}", "stature": {stature}, "build": {build}, "traits": {{ {} }}{arms} }} }} ] }}"#,
+        r#"{{ "name": "homo", "lods": [], "parts": [ {{ "name": "flesh", "material": "skin", "shape": {{ "op": "homo", "sex": "{}", "stature": {stature}, {mass}, "traits": {{ {} }}{arms} }} }} ] }}"#,
         sex.name(),
         traits.join(", ")
     )
@@ -34,9 +46,13 @@ fn make(text: &str) -> Result<Model, RecipeError> {
 }
 
 /// A body as the recipe reads it (its numbers in single precision, as a recipe's are).
-fn body_of(sex: Sex, stature: f64, build: f64, traits: &[(&str, f64)]) -> Body {
+fn body_of(sex: Sex, stature: f64, mass: Mass, traits: &[(&str, f64)]) -> Body {
     let narrow = |x: f64| f64::from(x as f32);
-    Body::with_build(sex, narrow(stature), narrow(build)).unwrap().with_traits(&traits.iter().map(|(n, v)| (*n, narrow(*v))).collect::<Vec<_>>()).unwrap()
+    let body = match mass {
+        Mass::Build(b) => Body::with_build(sex, narrow(stature), narrow(b)),
+        Mass::Weight(w) => Body::new(sex, narrow(stature), narrow(w)),
+    };
+    body.unwrap().with_traits(&traits.iter().map(|(n, v)| (*n, narrow(*v))).collect::<Vec<_>>()).unwrap()
 }
 
 /// One person built and measured: the measures, its triangles, its open edges, its pieces,
@@ -49,19 +65,24 @@ struct Built {
     seconds: f64,
 }
 
-fn person(sex: Sex, stature: f64, build: f64, traits: &[(&str, f64)]) -> Built {
+fn person(sex: Sex, stature: f64, mass: Mass, traits: &[(&str, f64)]) -> Built {
+    try_person(sex, stature, mass, traits).unwrap_or_else(|er| panic!("{} {stature} {mass:?} {traits:?}: {er}", sex.name()))
+}
+
+/// [`person`], or the recipe's refusal of it (posed or with its arms hanging).
+fn try_person(sex: Sex, stature: f64, mass: Mass, traits: &[(&str, f64)]) -> Result<Built, RecipeError> {
     let start = std::time::Instant::now();
-    let m = make(&recipe(sex, stature, build, traits, None)).unwrap_or_else(|er| panic!("{} {stature} {build} {traits:?}: {er}", sex.name()));
+    let m = make(&recipe(sex, stature, mass, traits, None))?;
     let seconds = start.elapsed().as_secs_f64();
-    let hanging = make(&recipe(sex, stature, build, traits, Some(0.0))).unwrap_or_else(|er| panic!("hanging {}: {er}", sex.name()));
+    let hanging = make(&recipe(sex, stature, mass, traits, Some(0.0)))?;
     let l = &m.lods[0];
     l.validate().unwrap();
-    let body = body_of(sex, stature, build, traits);
+    let body = body_of(sex, stature, mass, traits);
     let homo = Homo::new(&body, &homo::SHAPING);
     let posed = Surface::new(&l.positions, &l.indices);
     let down = Surface::new(&hanging.lods[0].positions, &hanging.lods[0].indices);
     let measures = homo::measure(&homo.marks(), &posed, Some(&down));
-    Built { measures, triangles: l.indices.len() / 3, open: l.open_edge_count(), hash: l.content_hash(), seconds }
+    Ok(Built { measures, triangles: l.indices.len() / 3, open: l.open_edge_count(), hash: l.content_hash(), seconds })
 }
 
 /// The table of one person's measures, as the design page has it.
@@ -106,7 +127,7 @@ fn the_named_bodies_measure_what_their_bodies_do() {
     let mut hashes = [0u64; 2];
     let mut printed = String::new();
     for (i, (name, sex, stature, build)) in named().into_iter().enumerate() {
-        let b = person(sex, stature, build, &[]);
+        let b = person(sex, stature, Mass::Build(build), &[]);
         assert_eq!(b.open, 0, "{name}: open edges");
         let rows = table(&b.measures);
         printed += &format!("{name}: {} triangles, built in {:.2} s\n{}\n", b.triangles, b.seconds, rows.join("\n"));
@@ -149,7 +170,7 @@ fn forty_bodies_across_the_range_measure_their_bodies() {
             printed += &format!("{k}: {} {stature:.3} m build {build:+.2} {set:?}: refused by the corpus\n", sex.name());
             continue;
         }
-        let b = person(sex, stature, build, &set);
+        let b = person(sex, stature, Mass::Build(build), &set);
         let name = format!("{k}: {} {stature:.3} m build {build:+.2} {set:?}", sex.name());
         if b.open != 0 {
             bad.push(format!("{name}: {} open edges", b.open));
@@ -174,16 +195,65 @@ over the forty, each measure's least and greatest share off:
     assert!(bad.is_empty(), "{}\n\n{printed}", bad.join("\n"));
 }
 
+/// The bodies at the corpus's limits (review 2 of the person): each sex at its shortest and
+/// tallest stature (half a millimetre inside) and its lightest and heaviest weight for that
+/// stature (a fifth of a percent inside: the body mass indices of the lightest and the heaviest
+/// person measured), and two median men with several traits at their limits at once. Each builds
+/// at the shape's own defaults into one closed surface and measures its body as the forty do.
+#[test]
+#[ignore = "fails today on four bodies (thighs fused, shoulders wide, the heaviest tallest woman refused for work, an ankle): the next commits mend them"]
+fn bodies_at_the_corpus_limits_measure_their_bodies() {
+    let narrow = |x: f64| f64::from(x as f32);
+    let mut bodies: Vec<(String, Sex, f64, Mass, Vec<(&str, f64)>)> = Vec::new();
+    for sex in Sex::BOTH {
+        let [short, tall] = ansur::statures(sex).map(|mm| mm / 1000.0);
+        for (sname, stature) in [("shortest", short + 0.0005), ("tallest", tall - 0.0005)] {
+            let [lo, hi] = Body::weights(sex, narrow(stature));
+            for (wname, weight) in [("lightest", lo * 1.002), ("heaviest", hi * 0.998)] {
+                bodies.push((format!("{} {sname} {stature:.3} m {wname} {weight:.1} kg", sex.name()), sex, stature, Mass::Weight(weight), Vec::new()));
+            }
+        }
+    }
+    let man = Body::typical(Sex::Male).stature();
+    bodies.push(("median man, thighs +3 hips -3".into(), Sex::Male, man, Mass::Build(0.0), vec![("thighs", 3.0), ("hips", -3.0)]));
+    bodies.push(("median man, legs -3 arms +3 hands +3".into(), Sex::Male, man, Mass::Build(0.0), vec![("legs", -3.0), ("arms", 3.0), ("hands", 3.0)]));
+    let mut bad = Vec::new();
+    let mut printed = String::new();
+    for (name, sex, stature, mass, set) in &bodies {
+        let b = match try_person(*sex, *stature, *mass, set) {
+            Ok(b) => b,
+            Err(er) => {
+                printed += &format!("{name}: refused: {er}\n");
+                bad.push(format!("{name}: refused at the shape's defaults: {er}"));
+                continue;
+            }
+        };
+        if b.open != 0 {
+            bad.push(format!("{name}: {} open edges", b.open));
+        }
+        let worst = b.measures.iter().filter(|r| r.mark.what != "chest girth").max_by(|x, y| x.off().abs().total_cmp(&y.off().abs())).map_or(String::new(), |r| format!("{} {:+.2}%", r.mark.what, r.off() * 100.0));
+        printed += &format!("{name}: {} triangles, {:.2} s; worst (but the chest's girth) {worst}
+", b.triangles, b.seconds);
+        bad.extend(failures(name, &b.measures));
+    }
+    println!("{printed}");
+    assert_eq!(bodies.len(), 10);
+    assert!(bad.is_empty(), "{}
+
+{printed}", bad.join("
+"));
+}
+
 /// A body outside the survey is refused by the corpus through the recipe, with the number and
 /// the limit it broke, at the field's path.
 #[test]
 fn a_body_outside_the_survey_is_refused_by_its_number() {
-    let er = make(&recipe(Sex::Female, 2.1, 0.0, &[], None)).expect_err("a woman of 2.1 m is refused");
+    let er = make(&recipe(Sex::Female, 2.1, Mass::Build(0.0), &[], None)).expect_err("a woman of 2.1 m is refused");
     assert_eq!(er.code, ErrorCode::OutOfRange, "{er}");
     assert!(er.path.ends_with("shape.stature"), "{}", er.path);
     let tallest = ansur::statures(Sex::Female)[1] / 1000.0;
     assert_eq!((er.measured, er.limit.map(|l| (l - tallest).abs() < 1e-9)), (Some(2.1f64 as f32 as f64), Some(true)), "{er}");
-    let er = make(&recipe(Sex::Male, 1.75, 0.0, &[("legs", 4.0)], None)).expect_err("a trait four spreads out is refused");
+    let er = make(&recipe(Sex::Male, 1.75, Mass::Build(0.0), &[("legs", 4.0)], None)).expect_err("a trait four spreads out is refused");
     assert_eq!(er.code, ErrorCode::OutOfRange, "{er}");
     assert!(er.path.ends_with("traits.legs"), "{}", er.path);
 }
