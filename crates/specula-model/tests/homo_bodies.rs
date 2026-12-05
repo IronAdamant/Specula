@@ -223,6 +223,9 @@ const OUT_AT_THE_LIMITS: &[(&str, &str, f32, &str)] = &[
     ("median man, legs -3 arms +3 hands +3", "hip breadth", -0.0106, "the thighs' tops reach only 0.985 of the hips: on short legs the greatest is under the band"),
 ];
 
+/// A body asked for by name, sex, stature, mass and traits.
+type Asked = (String, Sex, f64, Mass, Vec<(&'static str, f64)>);
+
 /// The bodies at the corpus's limits (review 2 of the person): each sex at its shortest and
 /// tallest stature (half a millimetre inside) and its lightest and heaviest weight for that
 /// stature (a fifth of a percent inside: the body mass indices of the lightest and the heaviest
@@ -232,7 +235,7 @@ const OUT_AT_THE_LIMITS: &[(&str, &str, f32, &str)] = &[
 #[test]
 fn bodies_at_the_corpus_limits_measure_their_bodies() {
     let narrow = |x: f64| f64::from(x as f32);
-    let mut bodies: Vec<(String, Sex, f64, Mass, Vec<(&str, f64)>)> = Vec::new();
+    let mut bodies: Vec<Asked> = Vec::new();
     for sex in Sex::BOTH {
         let [short, tall] = ansur::statures(sex).map(|mm| mm / 1000.0);
         for (sname, stature) in [("shortest", short + 0.0005), ("tallest", tall - 0.0005)] {
