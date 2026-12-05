@@ -9649,7 +9649,10 @@ mod tests {
         ("runestone_t3", 24, 13, 1),
         ("skeleton_warrior_t3", 380, 336, 12),
         ("tree_t3", 53, 42, 1),
-        ("biped", 5, 0, 0),
+        // 5 before the mend until DISTANCE_FIELDS.md 7.13's local divisor moved the biped's
+        // field (2026-12-06: with `caro::LOCAL_FROM` infinite the count is 5 again); the two at
+        // the armpits at full detail are still there.
+        ("biped", 4, 0, 0),
         ("quadruped", 3, 1, 0),
         ("serpent", 0, 0, 0),
         ("forked", 16, 8, 0),
