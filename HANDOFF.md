@@ -68,11 +68,9 @@ rounds.
     under 90° apart, a balanced octree, tetrahedra, a vertex on each edge whose ends differ) gives,
     on all eleven shapes, a closed manifold mesh with no turned face, no self-intersection, nothing
     left unproved and every vertex on the surface, re-measured by a reviewer.** It costs 11 to 43
-    times the mesher's time and 4 to 15 times its triangles, with 5 to 9% slivers. **Slice 5 is
-    running** (the third review's two majors: a ball link never proved; the tetrahedra are a
-    variant of the paper's, so the paper's face table and a written argument; f32 welding; the
-    paper's rule at an exact zero; then a distance tolerance in place of a target cell and a faster
-    root finder). **After it:** thinning that keeps the guarantee (the reviewer's rule: inside a
+    times the mesher's time and 4 to 15 times its triangles, with 5 to 9% slivers. Slices 5 and 6
+    and their review are the next bullet, which overtakes "after it" here. **After it (as planned
+    before that review):** thinning that keeps the guarantee (the reviewer's rule: inside a
     region where one axis component of the slope keeps its sign, the mesh stays a graph along that
     axis); a body's bone with sections (`caro.rs`: its creases and kinks will be listed leaves, and
     every new part needs its degenerate cases enclosed tightly); then the generator's points, lines
@@ -80,6 +78,52 @@ rounds.
     (certified sharp creases, triangle quality, a distance bound). **After the proof work (the
     owner, 2026-12-05):** reference pictures in the Specula Imagines library carry the generator's
     numbers that reproduce them; a number read off a picture is an estimate.
+  - **Slices 5 and 6 and the fourth review (night of 2026-12-05; `m6-probatio` at `f38a18d9`,
+    merged nowhere; tables `C:/lv/lanes/prob/6/run6.txt`, review
+    `C:/lv/lanes/rev-prob/4/review4.md` with its probe `probe_review4.rs`). No building is started
+    until the owner answers the design question below.**
+    - *Built:* a ball link is decided by an exact sign; a lattice point whose interval holds zero
+      is signed by the exact field at 320 bits; the paper's face table (`Tetra::Table`, a third
+      fewer triangles than the engine's centre fan, `Tetra::Fan`); the Illinois root finder (under
+      half the point evaluations); an f32 weld; a proved bound on the distance (`most_off`) and on
+      the volume. A distance tolerance in place of a target cell is built and does not pay: its
+      first-order bound asks 11 times the triangles.
+    - *Measured (table, at the target):* on the eleven shapes and three more, closed, manifold, no
+      turned face, nothing unproved; **5 to 10 times the mesher's triangles and 10 to 41 times its
+      time.** On plain bent limbs the mesher is as close to the surface (largest |F| 1.2e-4 to
+      6.3e-4 m against 1.4e-4 to 7.2e-4 m) and turns no face. The proved method wins only on the
+      three shapes where the mesher is wrong (55, 191 and 21 turned faces; two limbs joined into
+      one piece on two of them).
+    - *The review's verdict: merge after fixes; and no cutting has an isotopy proof.* **The paper's
+      tetrahedral cutting, as the dossier transcribes it, is refuted by a run in the engine**: a
+      shape of the engine's own nodes (four large balls joined with a small join width, a pit
+      narrower than a proved leaf) passes the 90° test with nothing listed and the table mesh grows
+      a closed 12-triangle bubble the surface has not. It also happens under the paper's own
+      subdivision (a leaf whose parent failed): two spheres where the surface is one. Any cutting
+      of the faces from corners alone gives it. At 60° the same pits are listed, not mis-meshed
+      (that 60° excludes every such bubble is not proved). **The fan: not settled**: about 70,000
+      configurations through the real code found no failure inside the root (the same search
+      found the table's 29 times); the cell's centre is never isolated (proved); an isolated corner
+      is not ruled out. The per-leaf proof (the surface in a proved leaf is one graph along an
+      axis), the exact signs, the enclosures and the distance and volume bounds were checked and
+      hold. So the honest guarantee today is "closed, manifold, exact signs, the surface a graph in
+      every proved leaf", not "isotopic".
+    - *Owed before a merge:* `Weave::edges` defaults to the refuted table (`textura.rs:207`): the
+      fan, or a guard (a closed component inside one proved leaf contradicts the per-leaf proof:
+      list it or split); the module doc of `acies.rs` says the paper's case is "not constructed"
+      and it now is; the f32 weld does not keep orientation (2 to 3 faces flipped at 60° on one
+      shape: slivers thinner than an f32 step); `table_is_a_triangulation` does not hold the table
+      against the paper's figure; "every other sign is F's own" is true only where `zero_signs`
+      is 0.
+    - **The design question with the owner:** (a) the proof finds the hard places and the proved
+      method is spent only there; (b) on to a full replacement (a proved cut, then thinning); (c)
+      something else. The lead's numbers and recommendation went to the owner on 2026-12-05.
+  - **A test that passed by timing, mended (`f8abfdc5`, by a Sonnet builder, not reviewed).**
+    `trace::tests::the_nonblocking_read_sees_buffered_events` failed once: the panic hook's read
+    skips any lock that is held, and other tests' reads hold the registry, a thread's buffer and
+    the ring for a moment each. The read now says what it skipped (`last_nonblocking_with`,
+    `Skipped`), the test asserts only on a read that skipped nothing, and a second test holds the
+    locks and shows the event missing with the reason given.
 
 ## The state of 2026-12-04
 
