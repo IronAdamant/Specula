@@ -135,35 +135,35 @@ joint with the hand); where the legs part from 3% low to 1% high (a woman's thig
 centred on their joints, overlap); the arm to the
 fingertip from 1.5% short to 1% long (a station is at most twice its bone's length out).
 
-**Measured** (`crates/specula-model/tests/homo_bodies.rs`, which reads these two tables and fails when a row changes): each body built through its recipe at its own resolution (its stature in cells of 1.37 cm, at most 128; where the body needs more work there than a build may spend, as the tallest heaviest woman and the median man joined 20 cm wide do, the recipe meshes it once on the grid about half as fine, counts that mesh's work, takes the finest step of 8 down from the first, 48 at least, whose work grown as the square of the resolution fits (measured, it grows as the 1.8th to the 2.2nd power), and meshes that once, keeping the half grid's mesh if it needs more after all: at most three meshings for the two named here, which build at 112 and 64, every try that is not the mesh used charged to the build's search (`MAX_PERSON_SEARCH_WORK`, three times a build's work) and the grid first tried said in the answer (`resolution_from`, `meshings`, `search_work`); a resolution the recipe gave is refused from the count, with the step it says fits), one closed surface, and measured with the old figure's own measuring (`figure::measure`: a level cut, or one square to a limb's bone at its station, its breadth, depth and tight girth; the hip breadth and the head's breadth and length are the greatest over their band, as the survey takes them; the shoulders on the same body with its arms hanging). The median man and woman are the survey's mean stature and weight, at which every dimension is its mean. Their meshes are pinned, the same bytes in debug and release: `0x6d2f9e1d542a0083` and `0x9dbafae70b4bea59`.
+**Measured** (`crates/specula-model/tests/homo_bodies.rs`, which reads these two tables and fails when a row changes): each body built through its recipe at its own resolution (its stature in cells of 1.37 cm, at most 128; where the body needs more work there than a build may spend, as the tallest heaviest woman and the median man joined 20 cm wide do, the recipe meshes it once on the grid about half as fine, counts that mesh's work, takes the finest step of 8 down from the first, 48 at least, whose work grown as the square of the resolution fits (measured, it grows as the 1.8th to the 2.2nd power), and meshes that once, keeping the half grid's mesh if it needs more after all: at most three meshings for the two named here, which build at 112 and 64, every try that is not the mesh used charged to the build's search (`MAX_PERSON_SEARCH_WORK`, three times a build's work) and the grid first tried said in the answer (`resolution_from`, `meshings`, `search_work`); a resolution the recipe gave is refused from the count, with the step it says fits), one closed surface, and measured with the old figure's own measuring (`figure::measure`: a level cut, or one square to a limb's bone at its station, its breadth, depth and tight girth; the hip breadth and the head's breadth and length are the greatest over their band, as the survey takes them; the shoulders on the same body with its arms hanging). The median man and woman are the survey's mean stature and weight, at which every dimension is its mean. Their meshes are pinned, the same bytes in debug and release: `0xe8de2d688aaebfc0` and `0xdbfcf097ba16f3c0`.
 
 **The median man:**
 
 | Measure | Dimension | Body, cm | Mesh, cm | Off | Held to |
 |---|---|---|---|---|---|
 | stature (as posed) | stature | 175.0 | 175.4 | +0.2% | -1.0% to +1.0% |
-| shoulder breadth | bideltoid_breadth | 51.0 | 52.6 | +3.0% | -1.0% to +4.5% |
+| shoulder breadth | bideltoid_breadth | 51.0 | 52.6 | +3.1% | -1.0% to +4.5% |
 | chest breadth | chest_breadth | 28.9 | 29.0 | +0.1% | -2.0% to +2.0% |
 | chest depth | chest_depth | 25.4 | 25.4 | +0.0% | -2.0% to +2.0% |
 | chest girth | chest_circumference | 105.9 | 90.3 | -14.7% | -17.0% to +0.0% |
-| waist breadth | waist_breadth | 32.6 | 32.8 | +0.4% | -2.0% to +2.0% |
-| waist depth | waist_depth | 23.8 | 24.0 | +0.9% | -2.0% to +2.0% |
-| waist girth | waist_circumference | 94.1 | 94.5 | +0.5% | -2.0% to +2.0% |
-| hip breadth | hip_breadth | 34.6 | 34.4 | -0.6% | -1.0% to +1.0% |
-| buttock depth | buttock_depth | 24.6 | 24.7 | +0.4% | -1.0% to +1.0% |
-| hip girth | buttock_circumference | 102.0 | 102.0 | +0.0% | -2.0% to +2.0% |
-| leg length (crotch height) | crotch_height | 84.0 | 83.9 | -0.1% | -3.0% to +1.0% |
-| thigh girth | thigh_circumference | 62.5 | 62.7 | +0.3% | -2.0% to +2.0% |
+| waist breadth | waist_breadth | 32.6 | 32.7 | +0.3% | -2.0% to +2.0% |
+| waist depth | waist_depth | 23.8 | 23.9 | +0.4% | -2.0% to +2.0% |
+| waist girth | waist_circumference | 94.1 | 94.3 | +0.3% | -2.0% to +2.0% |
+| hip breadth | hip_breadth | 34.6 | 34.4 | -0.5% | -1.0% to +1.0% |
+| buttock depth | buttock_depth | 24.6 | 24.7 | +0.5% | -1.0% to +1.0% |
+| hip girth | buttock_circumference | 102.0 | 101.8 | -0.1% | -2.0% to +2.0% |
+| leg length (crotch height) | crotch_height | 84.0 | 83.8 | -0.2% | -3.0% to +1.0% |
+| thigh girth | thigh_circumference | 62.5 | 62.6 | +0.2% | -2.0% to +2.0% |
 | knee girth (lower thigh) | lower_thigh_circumference | 40.9 | 41.0 | +0.2% | -2.0% to +2.0% |
 | calf girth | calf_circumference | 39.2 | 39.3 | +0.3% | -2.0% to +2.0% |
-| ankle girth | ankle_circumference | 22.9 | 23.9 | +4.3% | -2.0% to +9.5% |
+| ankle girth | ankle_circumference | 22.9 | 23.9 | +4.1% | -2.0% to +9.5% |
 | upper-arm girth | biceps_circumference_flexed | 35.8 | 35.9 | +0.3% | -2.0% to +2.0% |
 | forearm girth | forearm_circumference_flexed | 31.0 | 31.1 | +0.4% | -2.0% to +2.0% |
 | wrist girth | wrist_circumference | 17.6 | 17.9 | +1.7% | -2.0% to +3.0% |
-| neck girth | neck_circumference | 39.8 | 40.0 | +0.5% | -2.0% to +2.0% |
+| neck girth | neck_circumference | 39.8 | 39.9 | +0.4% | -2.0% to +2.0% |
 | head breadth | head_breadth | 15.4 | 15.4 | -0.1% | -1.6% to +1.6% |
 | head length | head_length | 20.0 | 20.0 | +0.1% | -1.3% to +1.3% |
-| head girth | head_circumference | 57.4 | 57.1 | -0.7% | -2.0% to +2.0% |
+| head girth | head_circumference | 57.4 | 57.0 | -0.7% | -2.0% to +2.0% |
 | arm, shoulder joint to fingertip | upper_arm + forearm + hand | 76.2 | 76.0 | -0.2% | -1.5% to +1.0% |
 
 **The median woman:**
@@ -175,13 +175,13 @@ fingertip from 1.5% short to 1% long (a station is at most twice its bone's leng
 | chest breadth | chest_breadth | 26.9 | 27.0 | +0.3% | -2.0% to +2.0% |
 | chest depth | chest_depth | 24.7 | 24.8 | +0.3% | -2.0% to +2.0% |
 | chest girth | chest_circumference | 94.7 | 86.6 | -8.6% | -17.0% to +0.0% |
-| waist breadth | waist_breadth | 30.0 | 30.1 | +0.3% | -2.0% to +2.0% |
-| waist depth | waist_depth | 21.3 | 21.4 | +0.2% | -2.0% to +2.0% |
-| waist girth | waist_circumference | 86.1 | 86.3 | +0.2% | -2.0% to +2.0% |
+| waist breadth | waist_breadth | 30.0 | 30.2 | +0.5% | -2.0% to +2.0% |
+| waist depth | waist_depth | 21.3 | 21.4 | +0.6% | -2.0% to +2.0% |
+| waist girth | waist_circumference | 86.1 | 86.5 | +0.5% | -2.0% to +2.0% |
 | hip breadth | hip_breadth | 35.4 | 35.2 | -0.6% | -1.0% to +1.0% |
-| buttock depth | buttock_depth | 23.3 | 23.3 | +0.2% | -1.1% to +1.1% |
-| hip girth | buttock_circumference | 102.1 | 102.0 | -0.1% | -2.0% to +2.0% |
-| leg length (crotch height) | crotch_height | 77.6 | 76.9 | -0.9% | -3.0% to +1.0% |
+| buttock depth | buttock_depth | 23.3 | 23.4 | +0.3% | -1.1% to +1.1% |
+| hip girth | buttock_circumference | 102.1 | 101.9 | -0.2% | -2.0% to +2.0% |
+| leg length (crotch height) | crotch_height | 77.6 | 77.3 | -0.4% | -3.0% to +1.0% |
 | thigh girth | thigh_circumference | 61.6 | 61.7 | +0.1% | -2.0% to +2.0% |
 | knee girth (lower thigh) | lower_thigh_circumference | 40.1 | 40.2 | +0.3% | -2.0% to +2.0% |
 | calf girth | calf_circumference | 37.3 | 37.4 | +0.3% | -2.0% to +2.0% |
