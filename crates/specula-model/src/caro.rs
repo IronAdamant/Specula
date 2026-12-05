@@ -88,8 +88,30 @@ pub const EXTENT: f32 = crate::recipe::MAX_EXTENT_M;
 pub const LEAST_LENGTH: f32 = 1e-6;
 /// The least gap between two stations, as a share of the bone.
 pub const LEAST_GAP: f32 = 1e-3;
-/// The gauge is held at this many sections out (7.3): past it the capsule carries the field.
+/// The gauge is held from this many sections out (7.3): eased over one more section to level,
+/// and past it the capsule carries the field.
 const CLAMP: f32 = 2.0;
+
+/// 7.3's gauge held, eased: `n` up to [`CLAMP`], then `n − (n − 2)²/2` to `2.5` at `3`, level
+/// beyond. Its slope falls from 1 to 0 without a step, so a part held where a join acts brings
+/// no break of slope into the joined surface (a hard hold at 2 broke the biped's neck base by
+/// 2.5 degrees where the head, held, took part in the neck's join; DISTANCE_FIELDS.md 7.3).
+#[inline]
+fn eased(n: f32) -> f32 {
+    if n <= CLAMP {
+        n
+    } else if n < CLAMP + 1.0 {
+        let o = n - CLAMP;
+        n - 0.5 * o * o
+    } else {
+        CLAMP + 0.5
+    }
+}
+/// The step (metres) of the central differences a body's vertex normals are taken by
+/// ([`Flesh::normal_at`]; DISTANCE_FIELDS.md 7.10): a tenth of a millimetre. Their error is
+/// about `h²/(6 r²)` of a radian round a curve of radius `r` (under 0.1 degree from `r` = 1 mm)
+/// and the field's `f32` rounding over `2h` (a few thousandths of a degree).
+pub const NORMAL_STEP: f32 = 1e-4;
 /// `2⁻¹⁴`: the slack's share of `|x|₁ + W` (see the module's doc).
 const SLACK: f32 = 1.0 / 16384.0;
 
@@ -114,13 +136,15 @@ pub struct Swell {
     pub radii: V3,
 }
 
-/// Why a body could not be made: a code, the bone or swell it is about, and the number that
-/// failed with its limits.
+/// Why a body could not be made: a code, the bone or swell it is about (or the group of 7.8,
+/// named by its first bone), and the number that failed with its limits.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CaroError {
     pub code: &'static str,
     pub bone: Option<usize>,
     pub swell: Option<usize>,
+    /// The group (7.8: bones joined through seams) the refusal is about, by its first bone.
+    pub group: Option<usize>,
     pub measured: Option<f64>,
     pub limits: Option<(f64, f64)>,
 }
@@ -128,7 +152,9 @@ pub struct CaroError {
 impl std::fmt::Display for CaroError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "caro: {}", self.code)?;
-        if let Some(b) = self.bone {
+        if let Some(g) = self.group {
+            write!(f, " (the group of bone {g})")?;
+        } else if let Some(b) = self.bone {
             write!(f, " (bone {b})")?;
         }
         if let Some(s) = self.swell {
@@ -147,7 +173,7 @@ impl std::fmt::Display for CaroError {
 impl std::error::Error for CaroError {}
 
 fn fail(code: &'static str, bone: Option<usize>, swell: Option<usize>, measured: Option<f64>, limits: Option<(f32, f32)>) -> CaroError {
-    CaroError { code, bone, swell, measured, limits: limits.map(|(a, b)| (f64::from(a), f64::from(b))) }
+    CaroError { code, bone, swell, group: None, measured, limits: limits.map(|(a, b)| (f64::from(a), f64::from(b))) }
 }
 
 /// Which bone or swell a part of the body is.
@@ -254,7 +280,7 @@ impl Part {
                 // and a level end's numbers, 1 and 0, change no bit).
                 let end = usize::from(l[0] > b.t1);
                 let n = (b.cap_one[end] * e * e + ns * ns).sqrt() - b.cap[end] * e.abs();
-                let psi = m * (n.min(CLAMP) - 1.0);
+                let psi = m * (eased(n) - 1.0);
                 (psi / b.lip).max(c)
             }
             Part::Egg(e) => {
@@ -615,7 +641,8 @@ fn shaft(bone: &Bone, index: usize, ends: [f64; 2]) -> Result<Shaft, CaroError> 
     }
     // 7.3's tilted caps: `σ = m A′ / A` outward at each end (`q`'s end slope is 0), and what
     // each asks of `L` and `R`, from the numbers stored.
-    let mut lip = (1.0 + (g + 2.0 * k) * (g + 2.0 * k)).sqrt() * (1.0 + 1e-6);
+    // (7.3 with the eased clamp: `|∂ψ/∂t| ≤ 2k + (3/2) g`.)
+    let mut lip = (1.0 + (1.5 * g + 2.0 * k) * (1.5 * g + 2.0 * k)).sqrt() * (1.0 + 1e-6);
     let (mut cap, mut cap_one) = ([0.0f32; 2], [1.0f32; 2]);
     if n >= 2 {
         for (s, (j, out)) in [(0, -sa[0]), (n - 1, sa[n - 1])].into_iter().enumerate() {
@@ -716,6 +743,12 @@ pub struct Joint {
 /// How fast the width may change a metre (7.8's `Λ`): the joined field is divided by `1 + Λ/2`
 /// wherever a joint's width is under the body's.
 pub const WIDTH_SLOPE: f32 = 0.5;
+/// The width at which the seams' widths and the body's are joined (7.8, softened), as a share
+/// of the body's: 7.9's join of them dips under the least by up to half this width, so where two
+/// seams of nearly one width overlap (the biped's spine and chest joints) the half of the body's
+/// width it was took a width of 4 mm to under 0.1 mm, and the bend there kept a break of about
+/// 4 degrees; an eighth leaves at least 3 mm of it.
+pub const WIDTH_SOFT: f32 = 0.125;
 /// The bend (degrees) from which a joint has the body's whole width; under it the width falls
 /// smoothly to nothing at a straight joint ([`bend_share`]).
 pub const FULL_BEND: f64 = 40.0;
@@ -729,8 +762,36 @@ const FULL_BEND_ONE_LESS_COS: f64 = 1.0 - 0.766_044_443_118_978;
 /// itself: a share that grew with `1 − cos θ` left a joint bent by a few degrees nearly no
 /// width, and the union's crease of that angle round it.)
 pub fn bend_share(cos_bend: f64) -> f64 {
-    let u = (dmath::acos_f64(cos_bend.clamp(-1.0, 1.0)) / (FULL_BEND * dmath::PI / 180.0)).clamp(0.0, 1.0);
+    angle_share(dmath::acos_f64(cos_bend.clamp(-1.0, 1.0)))
+}
+
+/// [`bend_share`] of an angle in radians.
+fn angle_share(radians: f64) -> f64 {
+    let u = (radians / (FULL_BEND * dmath::PI / 180.0)).clamp(0.0, 1.0);
     u * u * (3.0 - 2.0 * u)
+}
+
+/// The angle (radians) at which the two bones' own surfaces cross near a joint bent by
+/// `theta` (7.8, "Where a tapering run bends"): `√(θ² + 2 (1 + σ²) |A′| θ (R/m)²)` with the
+/// greater of the two ends' (`tilt[s]` an end's cap `σ` and its section `[A, B]`; `|A′| =
+/// |σ| / min(q, 1)`, `R` and `m` the greater and the lesser half size). A tapering bone tilted
+/// by `θ` moves its surface at the joint by `|A′| R θ`, and each end's cap rounds in at about
+/// `(1 + σ²) R / m²`, so the two surfaces, alike in slope at the joint, cross where the caps
+/// have turned. `θ` itself where neither end tapers.
+fn crossing(theta: f64, tilt: [(f32, [f32; 2]); 2]) -> f64 {
+    let most = tilt
+        .iter()
+        .map(|&(sigma, [a, b])| {
+            let (sigma, a, b) = (f64::from(sigma), f64::from(a), f64::from(b));
+            if !(a > 0.0 && b > 0.0) {
+                return 0.0;
+            }
+            let (big, small) = (a.max(b), a.min(b));
+            let slope = sigma.abs() / (b / a).min(1.0);
+            2.0 * (1.0 + sigma * sigma) * slope * (big / small) * (big / small)
+        })
+        .fold(0.0f64, f64::max);
+    (theta * theta + most * theta).sqrt()
 }
 
 /// How far apart in size two bones' end sections may be (the greater difference of their half
@@ -900,6 +961,10 @@ impl Seam {
 
 /// Most joints in one body.
 pub const MAX_SEAMS: usize = 128;
+/// Most seams in one group (7.8 (1)): a group's width joins the body's and every seam of the
+/// group whose ball holds the point, at most [`MAX_PARTS`] values; a body that would give a
+/// group more is refused (`group_seams`), so that no seam's width is ever left out.
+pub const MAX_GROUP_SEAMS: usize = MAX_PARTS - 1;
 
 /// The seams of `joints` (7.8): of each whose width is under the body's `smooth`, the disc
 /// about it and its ball, worked out in `f64` and rounded the safe way.
@@ -915,6 +980,7 @@ fn make_seams(bones: &[Bone], parts: &[Part], of: &[PartOf], joints: &[Joint], s
         let mut outward = [[0.0f64; 3]; 2];
         let mut pair = [0u8; 2];
         let mut size = [[0.0f32; 2]; 2];
+        let mut tilt = [(0.0f32, [0.0f32; 2]); 2];
         for s in 0..2 {
             let b = j.bones[s];
             let Some(bone) = bones.get(b) else {
@@ -936,6 +1002,7 @@ fn make_seams(bones: &[Bone], parts: &[Part], of: &[PartOf], joints: &[Joint], s
                 End::Tail => bone.sections.last(),
             };
             size[s] = near.map_or([0.0; 2], |n| [n[1], n[2]]);
+            tilt[s] = (shaft.cap[usize::from(j.ends[s] == End::Tail)], size[s]);
             (ends[s], outward[s]) = match j.ends[s] {
                 End::Head => (d3(bone.head), frame[0]),
                 End::Tail => (d3(bone.tail), dscale(frame[0], -1.0)),
@@ -950,8 +1017,12 @@ fn make_seams(bones: &[Bone], parts: &[Part], of: &[PartOf], joints: &[Joint], s
                 f64::from(w)
             }
             // It falls as the two run on from one another (their outward directions opposite),
+            // with the angle at which their surfaces cross (the bend's, more where a run tapers),
             // and rises again with a step in size between them at the joint (7.8).
-            None => k * bend_share(-ddot(outward[0], outward[1])).max(step_share(size[0], size[1])),
+            None => {
+                let theta = dmath::acos_f64((-ddot(outward[0], outward[1])).clamp(-1.0, 1.0));
+                k * angle_share(crossing(theta, tilt)).max(step_share(size[0], size[1]))
+            }
         };
         if own >= k {
             continue;
@@ -964,7 +1035,7 @@ fn make_seams(bones: &[Bone], parts: &[Part], of: &[PartOf], joints: &[Joint], s
         let half = f64::from(WIDTH_SLOPE) * reach + gap;
         // Past the ball every point's width is the body's: there the seam's is at least `K`
         // and a half again, out of its softened join with `K` (7.8: `φ` loses half the softening).
-        let ball = ((half * half + radius * radius).sqrt() + (1.5 * k - own) / f64::from(WIDTH_SLOPE) + 0.5 * k) * (1.0 + 1e-3) + 1e-6;
+        let ball = ((half * half + radius * radius).sqrt() + ((1.0 + f64::from(WIDTH_SOFT)) * k - own) / f64::from(WIDTH_SLOPE) + 0.5 * k) * (1.0 + 1e-3) + 1e-6;
         out.push(Seam { centre: f3(centre), normal: f3(normal), half: up(half), radius: up(radius), width: down(own), ball: up(ball), soft: smooth, pair, group: 0 });
     }
     Ok(out)
@@ -1091,6 +1162,19 @@ impl Flesh {
         let scale = up(widest + 9.0 * k + t);
         let mut seams = make_seams(bones, &parts, &of, joints, smooth)?;
         let group = make_groups(parts.len(), &mut seams);
+        // 7.8 (1) holds only where every seam of a group can be joined into its width.
+        let mut count = [0usize; MAX_PARTS];
+        for s in &seams {
+            count[usize::from(s.group)] += 1;
+        }
+        if let Some(g) = count.iter().position(|&c| c > MAX_GROUP_SEAMS) {
+            // A seam joins two bones, so a group with seams is named by a bone.
+            let first = match of[g] {
+                PartOf::Bone(b) => Some(b),
+                PartOf::Swell(_) => None,
+            };
+            return Err(CaroError { group: first, bone: first, ..fail("group_seams", None, None, Some(count[g] as f64), Some((0.0, MAX_GROUP_SEAMS as f32))) });
+        }
         let grouped = !seams.is_empty();
         let reach = cull_reach(t, k, grouped);
         let div = if grouped { 1.0 + 0.5 * WIDTH_SLOPE } else { 1.0 };
@@ -1100,8 +1184,9 @@ impl Flesh {
 
     /// 7.8's width at `x` of each group (indexed by group): the body's, or less within one of
     /// that group's seams' balls, the seams' widths and the body's joined softly (7.9's join
-    /// at half the body's width, and at least 0), so that the width has a continuous slope.
-    /// `seams` rising indices into the body's seams, or every seam.
+    /// at [`WIDTH_SOFT`] of the body's width, an eighth, and at least 0), so that the width has
+    /// a continuous slope. `seams` rising indices into the body's seams, or every seam. No
+    /// seam is left out: a group has at most [`MAX_GROUP_SEAMS`] (refused when made).
     #[inline]
     fn widths(&self, x: V3, seams: Option<&[u16]>, out: &mut [f32; MAX_PARTS]) {
         let mut seen = [(0u8, 0.0f32); MAX_SEAMS];
@@ -1133,7 +1218,7 @@ impl Flesh {
                     m += 1;
                 }
             }
-            out[usize::from(g)] = blend(&vals[..m], 0.5 * self.smooth).max(0.0);
+            out[usize::from(g)] = blend(&vals[..m], WIDTH_SOFT * self.smooth).max(0.0);
         }
     }
 
@@ -1409,6 +1494,39 @@ impl Flesh {
         let mut w = [self.smooth; MAX_PARTS];
         self.widths(x, None, &mut w);
         w.into_iter().fold(self.smooth, f32::min)
+    }
+
+    /// The field's slope at `x` made unit, by central differences [`NORMAL_STEP`] apart along
+    /// each axis (DISTANCE_FIELDS.md 7.10): the surface's normal where `x` is on it, what a
+    /// body's mesh takes for its vertex normals. Each difference is over the two points as
+    /// rounded to `f32`, so the step's rounding is not taken for slope. Asks only the parts and
+    /// seams near `x` (`near` is scratch), which gives [`Flesh::value`]'s bits. `None` where
+    /// the slope is under a millionth (held at `keep`, or a point where it has no direction).
+    pub fn normal_at(&self, x: D3, near: &mut Vec<u16>) -> Option<V3> {
+        self.normal_near(x, near);
+        self.normal_among(x, near)
+    }
+
+    /// The parts and seams [`Flesh::normal_at`] asks at `x` (into `near`): what its six samples
+    /// are charged by before they are taken.
+    pub fn normal_near(&self, x: D3, near: &mut Vec<u16>) {
+        self.meets(f3(x), 2.0 * NORMAL_STEP, near);
+    }
+
+    /// [`Flesh::normal_at`] asking the list [`Flesh::normal_near`] gave at `x`.
+    pub fn normal_among(&self, x: D3, near: &[u16]) -> Option<V3> {
+        let h = f64::from(NORMAL_STEP);
+        let mut g = [0.0f64; 3];
+        for (c, gc) in g.iter_mut().enumerate() {
+            let (mut a, mut b) = (x, x);
+            a[c] += h;
+            b[c] -= h;
+            let (a, b) = (f3(a), f3(b));
+            let run = f64::from(a[c]) - f64::from(b[c]);
+            *gc = (f64::from(self.value_among(a, near)) - f64::from(self.value_among(b, near))) / run;
+        }
+        let len = dlen(g);
+        (len > 1e-6).then(|| f3(dscale(g, 1.0 / len)))
     }
 
     /// What the joined value is divided by (7.9's `1 + Λ/2`, or 1 where no width changes).

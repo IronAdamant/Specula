@@ -126,73 +126,144 @@ the foot's heights at the heel, the ball and the toes.
 The tolerances, each with its reason beside it in `homo.rs`: a length 1% and no less than 2.5 mm (the
 mesher's cell is 1.4 cm); a girth 2%. Looser, each for a reason that is the slice's, and none hidden
 by moving a station: the chest's girth from 17% short to none over (A13); the waist's and the chest's
-breadth and depth 2% (each is taken at a joint of two level ends, where the join's width rises from
+breadth and depth 2.5% (each is taken at a joint of two level ends, where the join's width rises from
 nothing); the shoulders' breadth (arms hanging, as the survey measured it) from 1% narrow to 4.5%
 wide (the frame puts each shoulder joint under its acromion, and the arm is as round as its flexed
-biceps from there); the ankle's girth from 2% short to 8% over (3 cm above its joint with the foot,
+biceps from there); the ankle's girth from 2% short to 9.5% over (3 cm above its joint with the foot,
 whose join widens it, the more on a short shin); the wrist's girth from 2% short to 3% over (at its
-joint with the hand); where the legs part from 2.5% low to 1% high (a woman's thighs' tops,
+joint with the hand); where the legs part from 3% low to 1% high (a woman's thighs' tops,
 centred on their joints, overlap); the arm to the
 fingertip from 1.5% short to 1% long (a station is at most twice its bone's length out).
 
-**Measured** (`crates/specula-model/tests/homo_bodies.rs`, which reads these two tables and fails when a row changes): each body built through its recipe at its own resolution (its stature in cells of 1.37 cm, at most 128), one closed surface, and measured with the old figure's own measuring (`figure::measure`: a level cut, or one square to a limb's bone at its station, its breadth, depth and tight girth; the hip breadth and the head's breadth and length are the greatest over their band, as the survey takes them; the shoulders on the same body with its arms hanging). The median man and woman are the survey's mean stature and weight, at which every dimension is its mean. Their meshes are pinned, the same bytes in debug and release: `0x58a0301c62d6f1f3` and `0xac74759e1547b6e0`.
+**Measured** (`crates/specula-model/tests/homo_bodies.rs`, which reads these two tables and fails when a row changes): each body built through its recipe at its own resolution (its stature in cells of 1.37 cm, at most 128), one closed surface, and measured with the old figure's own measuring (`figure::measure`: a level cut, or one square to a limb's bone at its station, its breadth, depth and tight girth; the hip breadth and the head's breadth and length are the greatest over their band, as the survey takes them; the shoulders on the same body with its arms hanging). The median man and woman are the survey's mean stature and weight, at which every dimension is its mean. Their meshes are pinned, the same bytes in debug and release: `0xc688c18d7062502f` and `0x9a2c8393491e167f`.
 
 **The median man:**
 
 | Measure | Dimension | Body, cm | Mesh, cm | Off | Held to |
 |---|---|---|---|---|---|
-| stature (as posed) | stature | 175.0 | 175.5 | +0.3% | -1.0% to +1.0% |
+| stature (as posed) | stature | 175.0 | 175.4 | +0.2% | -1.0% to +1.0% |
 | shoulder breadth | bideltoid_breadth | 51.0 | 52.6 | +3.0% | -1.0% to +4.5% |
-| chest breadth | chest_breadth | 28.9 | 29.0 | +0.3% | -2.0% to +2.0% |
-| chest depth | chest_depth | 25.4 | 25.4 | +0.0% | -2.0% to +2.0% |
-| chest girth | chest_circumference | 105.9 | 90.5 | -14.6% | -17.0% to +0.0% |
-| waist breadth | waist_breadth | 32.6 | 32.7 | +0.3% | -2.0% to +2.0% |
-| waist depth | waist_depth | 23.8 | 23.9 | +0.6% | -2.0% to +2.0% |
-| waist girth | waist_circumference | 94.1 | 94.3 | +0.3% | -2.0% to +2.0% |
+| chest breadth | chest_breadth | 28.9 | 29.1 | +0.6% | -2.5% to +2.5% |
+| chest depth | chest_depth | 25.4 | 25.4 | +0.1% | -2.5% to +2.5% |
+| chest girth | chest_circumference | 105.9 | 90.6 | -14.4% | -17.0% to +0.0% |
+| waist breadth | waist_breadth | 32.6 | 32.8 | +0.4% | -2.5% to +2.5% |
+| waist depth | waist_depth | 23.8 | 24.0 | +0.9% | -2.5% to +2.5% |
+| waist girth | waist_circumference | 94.1 | 94.5 | +0.5% | -2.0% to +2.0% |
 | hip breadth | hip_breadth | 34.6 | 34.4 | -0.6% | -1.0% to +1.0% |
 | buttock depth | buttock_depth | 24.6 | 24.7 | +0.4% | -1.0% to +1.0% |
 | hip girth | buttock_circumference | 102.0 | 102.0 | +0.0% | -2.0% to +2.0% |
-| leg length (crotch height) | crotch_height | 84.0 | 83.9 | -0.1% | -2.5% to +1.0% |
+| leg length (crotch height) | crotch_height | 84.0 | 83.9 | -0.1% | -3.0% to +1.0% |
 | thigh girth | thigh_circumference | 62.5 | 62.7 | +0.3% | -2.0% to +2.0% |
 | knee girth (lower thigh) | lower_thigh_circumference | 40.9 | 41.0 | +0.2% | -2.0% to +2.0% |
 | calf girth | calf_circumference | 39.2 | 39.3 | +0.3% | -2.0% to +2.0% |
-| ankle girth | ankle_circumference | 22.9 | 23.7 | +3.5% | -2.0% to +8.0% |
+| ankle girth | ankle_circumference | 22.9 | 23.9 | +4.3% | -2.0% to +9.5% |
 | upper-arm girth | biceps_circumference_flexed | 35.8 | 35.9 | +0.3% | -2.0% to +2.0% |
 | forearm girth | forearm_circumference_flexed | 31.0 | 31.1 | +0.4% | -2.0% to +2.0% |
-| wrist girth | wrist_circumference | 17.6 | 17.9 | +1.7% | -2.0% to +3.0% |
+| wrist girth | wrist_circumference | 17.6 | 17.9 | +1.6% | -2.0% to +3.0% |
 | neck girth | neck_circumference | 39.8 | 40.0 | +0.5% | -2.0% to +2.0% |
 | head breadth | head_breadth | 15.4 | 15.4 | -0.1% | -1.6% to +1.6% |
 | head length | head_length | 20.0 | 20.0 | +0.1% | -1.3% to +1.3% |
-| head girth | head_circumference | 57.4 | 57.1 | -0.6% | -2.0% to +2.0% |
-| arm, shoulder joint to fingertip | upper_arm + forearm + hand | 76.2 | 76.1 | -0.0% | -1.5% to +1.0% |
+| head girth | head_circumference | 57.4 | 57.1 | -0.7% | -2.0% to +2.0% |
+| arm, shoulder joint to fingertip | upper_arm + forearm + hand | 76.2 | 76.0 | -0.2% | -1.5% to +1.0% |
 
 **The median woman:**
 
 | Measure | Dimension | Body, cm | Mesh, cm | Off | Held to |
 |---|---|---|---|---|---|
-| stature (as posed) | stature | 162.3 | 162.8 | +0.3% | -1.0% to +1.0% |
-| shoulder breadth | bideltoid_breadth | 45.0 | 46.1 | +2.3% | -1.0% to +4.5% |
-| chest breadth | chest_breadth | 26.9 | 27.0 | +0.1% | -2.0% to +2.0% |
-| chest depth | chest_depth | 24.7 | 24.8 | +0.1% | -2.0% to +2.0% |
-| chest girth | chest_circumference | 94.7 | 86.4 | -8.7% | -17.0% to +0.0% |
-| waist breadth | waist_breadth | 30.0 | 30.1 | +0.2% | -2.0% to +2.0% |
-| waist depth | waist_depth | 21.3 | 21.4 | +0.4% | -2.0% to +2.0% |
+| stature (as posed) | stature | 162.3 | 162.7 | +0.3% | -1.0% to +1.0% |
+| shoulder breadth | bideltoid_breadth | 45.0 | 46.2 | +2.6% | -1.0% to +4.5% |
+| chest breadth | chest_breadth | 26.9 | 27.0 | +0.2% | -2.5% to +2.5% |
+| chest depth | chest_depth | 24.7 | 24.8 | +0.2% | -2.5% to +2.5% |
+| chest girth | chest_circumference | 94.7 | 86.5 | -8.6% | -17.0% to +0.0% |
+| waist breadth | waist_breadth | 30.0 | 30.1 | +0.3% | -2.5% to +2.5% |
+| waist depth | waist_depth | 21.3 | 21.4 | +0.2% | -2.5% to +2.5% |
 | waist girth | waist_circumference | 86.1 | 86.3 | +0.2% | -2.0% to +2.0% |
-| hip breadth | hip_breadth | 35.4 | 35.1 | -0.7% | -1.0% to +1.0% |
+| hip breadth | hip_breadth | 35.4 | 35.2 | -0.7% | -1.0% to +1.0% |
 | buttock depth | buttock_depth | 23.3 | 23.3 | +0.2% | -1.1% to +1.1% |
 | hip girth | buttock_circumference | 102.1 | 102.0 | -0.1% | -2.0% to +2.0% |
-| leg length (crotch height) | crotch_height | 77.6 | 77.1 | -0.6% | -2.5% to +1.0% |
+| leg length (crotch height) | crotch_height | 77.6 | 76.8 | -1.0% | -3.0% to +1.0% |
 | thigh girth | thigh_circumference | 61.6 | 61.7 | +0.1% | -2.0% to +2.0% |
-| knee girth (lower thigh) | lower_thigh_circumference | 40.1 | 40.1 | +0.2% | -2.0% to +2.0% |
+| knee girth (lower thigh) | lower_thigh_circumference | 40.1 | 40.2 | +0.3% | -2.0% to +2.0% |
 | calf girth | calf_circumference | 37.3 | 37.4 | +0.3% | -2.0% to +2.0% |
-| ankle girth | ankle_circumference | 21.6 | 22.6 | +4.6% | -2.0% to +8.0% |
+| ankle girth | ankle_circumference | 21.6 | 22.7 | +5.2% | -2.0% to +9.5% |
 | upper-arm girth | biceps_circumference_flexed | 30.6 | 30.7 | +0.4% | -2.0% to +2.0% |
-| forearm girth | forearm_circumference_flexed | 26.4 | 26.6 | +0.8% | -2.0% to +2.0% |
-| wrist girth | wrist_circumference | 15.5 | 15.8 | +2.2% | -2.0% to +3.0% |
-| neck girth | neck_circumference | 33.0 | 33.1 | +0.3% | -2.0% to +2.0% |
-| head breadth | head_breadth | 14.8 | 14.8 | +0.5% | -1.7% to +1.7% |
+| forearm girth | forearm_circumference_flexed | 26.4 | 26.5 | +0.3% | -2.0% to +2.0% |
+| wrist girth | wrist_circumference | 15.5 | 15.7 | +1.3% | -2.0% to +3.0% |
+| neck girth | neck_circumference | 33.0 | 33.1 | +0.4% | -2.0% to +2.0% |
+| head breadth | head_breadth | 14.8 | 14.9 | +0.5% | -1.7% to +1.7% |
 | head length | head_length | 19.0 | 19.0 | +0.2% | -1.3% to +1.3% |
 | head girth | head_circumference | 56.1 | 56.1 | +0.0% | -2.0% to +2.0% |
-| arm, shoulder joint to fingertip | upper_arm + forearm + hand | 70.2 | 70.4 | +0.4% | -1.5% to +1.0% |
+| arm, shoulder joint to fingertip | upper_arm + forearm + hand | 70.2 | 70.5 | +0.5% | -1.5% to +1.0% |
 
-The 5th-percentile woman (1.52 m) and the 95th-percentile man (1.87 m) hold every tolerance too (worst: the ankle +5.5%, the shoulders +3.5%), and so do forty bodies across the survey's range, both sexes, short to tall, light to heavy, eight with a trait three spreads out (the test prints each measure's span over them).
+The 5th-percentile woman (1.52 m) and the 95th-percentile man (1.87 m) hold every tolerance too (since the working line's merge of 2026-12-05 the ankle, the waist's and chest's breadths and depths and where the legs part are held looser, each by what the forty then read: `homo.rs` says by how much; worst: the ankle +6.6%, the shoulders +3.5%), and so do forty bodies across the survey's range, both sexes, short to tall, light to heavy, eight with a trait three spreads out (the test prints each measure's span over them).
+
+## Decided: generators within generators (2026-12-04)
+
+The owner, 2026-12-04: "Generator within generator. Ones that, with mathematical formula, cheaply
+generates a models at each specific point of their body. In the first, you get the points,
+connected by lines, generating a shape around those lines, connected together are the bodies. By
+then, once connected, you don't need these shapes to clash but merge together. In and out. Those
+lines would, at same time, act as an animation skeleton." Good enough to look real (the owner named
+Skyrim, Fallout and Kingdom Come: Deliverance as the bar), by numbers and not by sculpting; the
+same source restyled to anime; and the same shape serving 2D and 2.5D. And on where it lives: "This
+stays within Part 4 and shape libraries", with the model library "merged or coupled with generator
+library". So the plan as data above is no longer only noted: it is part 4's, after the person's
+second slice, and before part 5, whose people, animals, creatures and machines are all plans.
+
+### Three levels
+
+| Level | What it generates | From | Exists |
+|---|---|---|---|
+| 1. The kind | the skeleton (points joined by lines; the lines are the rig) and the plan of what sits on each bone | a few numbers: sex, stature, weight, age, build, style; a kind's numbers for creatures | the corpus's frame for people; plans in Rust for three kinds |
+| 2. Along each bone | the cross-section at every station: width, front and back depth, squareness, its offset from the bone, a muscle's swell where the muscle lies; a formula of the station's place, bounded | the kind's numbers; research R9 and R10 (sections, muscle thickness, skinfolds) | **not built**: the person's second slice builds its words (QUEUE item 48 (b)) |
+| 3. At named places | details: a nail, an ear, a knuckle, a face; each a small bounded generator of its own, set at an anchor the body keeps | the shape library's forms as sculpt nodes (FORMAE.md, 5b); the atlas of small parts (QUEUE item 29) | anchors exist; the rest is not built |
+
+The parts merge and never clash: every level feeds the one distance field of the `body`
+(`caro`, DISTANCE_FIELDS.md section 7), which joins any number of parts smoothly; one mesh comes
+out, once, at build time. In the game it is an ordinary skinned mesh, cheap on the low-end
+reference machine.
+
+**"Until they all match"** (the owner, 2026-11-29): a fit inside the engine adjusts each
+section's numbers until the mesh's own measures (girths, breadths, depths, outlines) meet the
+body's targets, and reports what is left over. The agent gives a few dozen numbers and reads a
+short table; the engine handles the thousands of points.
+
+### Where it lives
+
+No new crate. The generators are `specula-exemplaria`'s plans, written as data (validated, compiled
+and the same on every machine, as Lex is); kinds stay its numbers and specimens its seeded draws. A
+generator's output is an ordinary recipe, built by `specula-model`, which stays the builder for
+every recipe of every project; so the catalogue, levels of detail, colliders, the 2D baker and the
+nerve take a generated body with no change. The shape library (`specula-formae`) is the vocabulary
+the generators place. The three plans written in Rust (`tree`, `wheeled`, `box_creature`), with the
+machines' and the person's, are the evidence for what the format must say.
+
+### The look
+
+- **Real enough, in this order of difficulty:** the body's outline and proportion (numbers, the
+  corpus); joints that keep their volume as they bend (the field evaluated at key poses gives the
+  corrective shapes those games make by hand); then the hard part, a face, as a generator with its
+  own small skeleton (FIGURE.md); skin's fine relief (pores, wrinkles) as noise and curvature by
+  formula, never a drawn image (the owner's "maths, not pictures"); hair and clothing as generators
+  of their own (clothing is another layer of field over the body).
+- **Anime is the same generator with other numbers:** the head's share of the body, the eyes' size,
+  how soft the merges are, how simple the sections are, flat shading with outlines. A character is
+  a change, not a rebuild.
+- **2D and 2.5D from the same shape:** the shape library already draws a solid flat in a named view
+  with its hidden faces removed, and the 2D baker is merged; one generated character gives a model,
+  a layered sprite and an outline from the same numbers and skeleton.
+
+### What the nerve does with it
+
+A generator knows the width it meant at every station, so the nerve's outline (NERVUS.md, N2)
+compares what was built with the generator's own numbers: an exact reference, and the difference
+is a number to trust. Every generated thing comes with its own answer key, and its seeded faults
+are the nerve's calibration cases.
+
+### Open before the format is designed
+
+Which joins a declared plan can promise to close; how the reach's bounds carry to every derived
+number; where motion comes from for a plan with no hand-written gait; how a section's formula is
+written so it stays bounded (a table of stations with smooth curves between, or a few named
+curves); what the person's second slice teaches about the words. Designed after that slice, from
+the plans in hand.

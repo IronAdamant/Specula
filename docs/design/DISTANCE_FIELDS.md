@@ -565,7 +565,9 @@ do.** Let `τ` be `t` held to `[t₀, t_J]`, `m = m(τ)`, `e = (t − τ) / m`, 
 it (a half ellipsoid for `p = 2`). Let `R` be at least the largest `M` along the bone, `c` the
 distance from `x` to the axis's segment from `t₀` to `t_J`, less `R`, and
 
-`ψ = m · (min(n, 2) − 1)`, `L = √(1 + (g + 2k)²)`, `F = max(ψ / L, c)`.
+`ψ = m · (h(n) − 1)`, `L = √(1 + (3g/2 + 2k)²)`, `F = max(ψ / L, c)`,
+
+with the gauge **held, eased**: `h(n) = n` up to 2, `n − (n − 2)²/2` from 2 to 3, and `5/2` beyond.
 
 Then (1) `ψ` changes by at most `L` for each metre moved; (2) `F` is 1-Lipschitz; (3) `F` has
 the sign of `K`'s signed distance and is zero exactly on `K`'s surface, so **`F` is a bound for
@@ -606,21 +608,23 @@ that segment the function is Lipschitz in one variable, the integral of its deri
 derivative is the gradient's component, at most `L |x − y|`. So it changes by at most
 `L |x − y|` between `x + z` and `y + z`, and by continuity between `x` and `y`. ∎
 
-*Proof of (1).* `ψ` is continuous (at the ends `e = 0` from both sides; at `n = 2` both
-branches agree) and Lipschitz near every point. Where it has a gradient:
+*Proof of (1).* `ψ` is continuous (at the ends `e = 0` from both sides; `h` is continuous) and Lipschitz near every point. Where it has a gradient:
 
-- *Along the bone, `n < 2`.* Across, `∇_y ψ = m ∇n_τ`, at most 1 long (7.2). Along, write
+- *Along the bone, `n < 3`.* Across, `∇_y ψ = m h′(n) ∇n_τ`, at most 1 long (7.2; `0 ≤ h′ ≤ 1`). Along, write
   `α = A′/A`, `β = B′/B`. Since `N_p` is of degree one, `ũ ∂N/∂ũ + ṽ ∂N/∂ṽ = N` with both terms
   `|z_i|^p N^{1−p} ≥ 0` (Euler); so `∂n/∂t = −n (ω_u α + ω_v β)` with shares `ω_u, ω_v ≥ 0`
   adding to one, and `∂ψ/∂t = n (m′ − m Λ) − m′`, `Λ = ω_u α + ω_v β`. Where `m = A`,
   `m′ − m Λ = ω_v A (α − β) = −ω_v A q′/q`, and `q ≥ 1` there; where `m = B = qA`,
   `m′ − m Λ = ω_u B (β − α) = ω_u A q′`. Where `A = B` and `m` has a slope, `A′ = B′`, `q′ = 0`
-  and the term is 0. So `|m′ − m Λ| ≤ A |q′| ≤ k`, and `|∂ψ/∂t| ≤ n k + g ≤ 2k + g`. Across
-  and along are square to each other: `|∇ψ|² ≤ 1 + (g + 2k)² = L²`.
-- *Along the bone, `n > 2`.* `ψ = m(τ)`, whose gradient is `m′ e`: at most `g ≤ L`.
+  and the term is 0. So `|m′ − m Λ| ≤ A |q′| ≤ k`. With the hold,
+  `∂ψ/∂t = m′ (h − 1) + m h′ ∂n/∂t = h′ n (m′ − m Λ) + m′ (h − 1 − h′ n)`; `h′ n` is `n ≤ 2` below 2
+  and `n (3 − n) ≤ 2` from 2 to 3, and `h − 1 − h′ n` is −1 below 2 and `n²/2 − 3`, from −1 to
+  3/2, from 2 to 3. So `|∂ψ/∂t| ≤ 2k + 3g/2`. Across and along are square to each other:
+  `|∇ψ|² ≤ 1 + (3g/2 + 2k)² = L²`.
+- *Along the bone, `n > 3`.* `ψ = 3m(τ)/2`, whose gradient is `3m′ e/2`: at most `3g/2 ≤ L`.
 - *Past an end.* `A`, `B` and `m` are the end's. `n` is the gauge of the cap's body, and
   `|∇n|² = (e² / m² + n_τ² |∇n_τ|²) / n² ≤ (e² + n_τ²) / (m² n²) = 1 / m²` (7.2), so
-  `|∇ψ| ≤ 1`.
+  `|∇ψ| = m h′ |∇n| ≤ 1`.
 
 The lemma gives (1). ∎ (2) `ψ / L` and `c` are 1-Lipschitz (2.1 for `c`), and so is their
 greater (3.1). (3) `K` lies in the capsule `c ≤ 0`: a point of a section is within `M ≤ R` of
@@ -636,8 +640,17 @@ point of the axis's segment nearest `x`: `K` holds the disc (or half ball, at an
 
 **Where the proportions change.** This is where 2.7 found no factor for the sculpt's column:
 far out to one side a field that follows one section's gauge changes along the bone by
-`n k` for `n` sections out, without limit. **The clamp at `n = 2` is what removes it**: it
-costs `L` nothing beyond `2k`, and beyond it the capsule `c` carries the field. Nothing is
+`n k` for `n` sections out, without limit. **The hold at `n = 2` is what removes it**: it
+costs `L` nothing beyond `2k` (and, eased, `g/2`), and beyond it the capsule `c` carries the field.
+**Why it is eased** (2026-11-28): held hard at 2, `ψ`'s slope stepped from its whole to nothing
+there, a break wherever a part so held takes part in a join. Where a joint takes the body's
+width for a step in size (7.8), a part's held value can lie within the width: the biped's head,
+held at its tip's `m / L` (2.45 cm), took part in the neck's join at the neck base, the chin and
+the collar bones, and the joined surface broke there by 2.5, 1.8 and 2.1 degrees (measured with
+the crease measure's slopes 20 µm apart; 0.17, 0.25 and 0.63, curvature, since). Eased, `h′` falls
+from 1 to 0 without a step, so a held part's field has a continuous slope and 7.9 (5) carries
+none into the join. It reads the same as before wherever `n ≤ 2`, so (4) and the surface are
+unchanged; it costs `L` the `g/2` (a bone tapering by a fifth of a metre a metre: 1.044 for 1.020). Nothing is
 asked of how the proportions change but that the profile is 7.1's: `k` is 0 when they do not,
 and `L = √(1 + g²)`, the sculpt column's own factor. For one section all along a bone and
 `p = 2`, `ψ` is the decisions' candidate itself: a capsule of radius `m` in the space stretched
@@ -678,11 +691,15 @@ and `H = G ∧ T`. Then:
    parts' `K/4` is reached wherever their fields are equal on the surface, and that includes a
    **straight joint**: two bones end to end bulge by `K/4` in a ring at their joint.
 
-*Proof.* (1) Where the order of the values is fixed, `G` is a chain of joins, each of which
-changes by at most the greater change of its two inputs (5.3). Where two values are equal, the
-two orders join the same numbers and give the same `G`, so `G` is continuous; along a straight
-path between two lists of values the order changes at finitely many places, and the bound holds
-on each piece between. So `|G(x) − G(y)| ≤ max_i |F_i(x) − F_i(y)| ≤ |x − y|`. `H` by 3.1.
+*Proof.* (1) `G` is the chain of the values sorted, and both steps change by no more than
+their inputs in the greatest of their changes: sorting, because the `k`-th least of two lists
+differ by at most the greatest difference of their entries (`|sort(a)_k − sort(b)_k| ≤
+maxᵢ |aᵢ − bᵢ|`: at most `k − 1` of the `bᵢ` lie below `sort(a)_k − maxᵢ |aᵢ − bᵢ|`, and as
+many above the other side), and the chain, because each join changes by at most the greater
+change of its two inputs (5.3). So `|G(x) − G(y)| ≤ max_i |F_i(x) − F_i(y)| ≤ |x − y|`, with no
+need to count where the order changes (along a path it can change infinitely often, or values
+agree on whole sets, the body's first review found; it measured over 83,716 pairs that straddle
+a change of rank, at most 0.999995 of the distance). `H` by 3.1.
 (2) 5.5's chain, with the first value the least. (3) as 3.1 and 2.3; `T > 0` keeps every zero.
 (4) Where `G ≤ 0`, (2) and 5.1 give `F_min ≤ K/4` for one join and `F_min ≤ K` for a chain.
 At such a point, if `F_i ≤ K < m_i / L_i` then `n < 2` for that part (beyond it `F_i ≥ m_i /
@@ -707,25 +724,6 @@ for its proof**, and the measurement agrees with 7.5 (4): two round bones of one
 reached along the outside, on the plane that halves the bend, where the two fields are equal;
 inside the bend the join fills the crease. `K = 0` gives the plain union: no bulge, the crease
 kept. What a proof can carry toward the third way is 7.7.
-
-**7.7. A width that changes from place to place.** For the quadratic join `q(a, b; K)`,
-`−1/4 ≤ ∂q/∂K ≤ 0`. So if the width is a function `K(x) > 0` that changes by at most `Λ` a
-metre, and `f`, `g` are 1-Lipschitz, then `q(f, g; K(x))` changes by at most `1 + Λ/4` a
-metre; a chain of `n` parts so joined, by at most `1 + (n − 1) Λ/4`.
-
-*Proof.* Where `|a − b| ≥ K`, `q` is the lesser and does not depend on `K`. Elsewhere, with
-`δ = |a − b|` and `h = 1 − δ/K`, `q = a ∧ b − K h²/4` and `∂h/∂K = δ/K² = (1 − h)/K`, so
-`∂q/∂K = −h²/4 − (K h/2)(1 − h)/K = −h (2 − h)/4`, which lies in `[−1/4, 0]` for `h` in
-`[0, 1]`; it is continuous across `δ = K`, where both sides are 0. Along a segment, the change
-of `q(f, g; K)` is at most the greater change of `f` and `g` (5.3) plus a quarter of the change
-of `K`. In a chain each join adds at most a quarter of the change of `K`, and each passes on the
-change of its inputs with shares that add to one. ∎
-
-So a width that falls toward nothing where two bones run on from one another, and rises where
-they bend, can be had with a stated factor (`Λ` from how fast the width is made to change):
-dividing by that factor keeps the field a bound. Held by test
-(`a_join_of_changing_width_changes_by_a_quarter_of_it`). Which width, and how it is made from
-the skeleton, is 7.8's, which also finds the chain's factor `1 + Λ` whatever its length.
 
 **7.6. The body's cull is exact.** Let `c_i` be each part's capsule term (7.3's `c`; a swell's
 `|x − o| − r_max`), so `F_i ≥ c_i`, and let `ε = T + 2K`. **`H(x)` is the same number when only
@@ -760,6 +758,25 @@ by line here):
   little above `T + 2K`, by `2⁻¹⁴ (ε + K)`, for the rounding of a chain of up to 64 joins;
 - a range over a ball and the parts it needs are widened by `2 σ` at the ball's farthest point.
 
+**7.7. A width that changes from place to place.** For the quadratic join `q(a, b; K)`,
+`−1/4 ≤ ∂q/∂K ≤ 0`. So if the width is a function `K(x) > 0` that changes by at most `Λ` a
+metre, and `f`, `g` are 1-Lipschitz, then `q(f, g; K(x))` changes by at most `1 + Λ/4` a
+metre; a chain of `n` parts so joined, by at most `1 + (n − 1) Λ/4`.
+
+*Proof.* Where `|a − b| ≥ K`, `q` is the lesser and does not depend on `K`. Elsewhere, with
+`δ = |a − b|` and `h = 1 − δ/K`, `q = a ∧ b − K h²/4` and `∂h/∂K = δ/K² = (1 − h)/K`, so
+`∂q/∂K = −h²/4 − (K h/2)(1 − h)/K = −h (2 − h)/4`, which lies in `[−1/4, 0]` for `h` in
+`[0, 1]`; it is continuous across `δ = K`, where both sides are 0. Along a segment, the change
+of `q(f, g; K)` is at most the greater change of `f` and `g` (5.3) plus a quarter of the change
+of `K`. In a chain each join adds at most a quarter of the change of `K`, and each passes on the
+change of its inputs with shares that add to one. ∎
+
+So a width that falls toward nothing where two bones run on from one another, and rises where
+they bend, can be had with a stated factor (`Λ` from how fast the width is made to change):
+dividing by that factor keeps the field a bound. Held by test
+(`a_join_of_changing_width_changes_by_a_quarter_of_it`). Which width, and how it is made from
+the skeleton, is 7.8's, which also finds the chain's factor `1 + Λ` whatever its length.
+
 **7.8. A width that falls where two bones run straight on.** A **joint** is two bones that
 meet end to end (a child's head at its parent's tail, or two children's heads at one place),
 each with its **outward direction** from the joint (`e` at a head, `−e` at a tail), and the
@@ -772,7 +789,18 @@ to `[0, 1]`; or its own where the body gives one (at most `K`): nothing straight
 bones of one size, all of `K` from 40 degrees or from a step of a tenth. (Without the step's
 share, a straight joint between bones of different sizes was the plain union round the step,
 with its crease: 11 degrees at the forked body's trunk joint and at the biped's chin, 5 at the
-quadruped's tail root, by the crease measure below. The tenth is the engine's own estimate.) Its
+quadruped's tail root, by the crease measure below. The tenth is the engine's own estimate.)
+**Where a tapering run bends** (2026-11-28) the angle in `s(u)` is not the bend but the angle
+`α` at which the two bones' own surfaces cross, `α = √(θ² + 2 (1 + σ²) |A′| θ (R/m)²)`, the
+greater of the two ends' (`σ` an end's cap, 7.3; `|A′| = |σ| / min(q, 1)` its slope; `R` and
+`m` the greater and the lesser half size of its section): `θ` where neither end tapers. A
+tapering bone tilted by `θ` moves its surface at the joint by `|A′| R θ`, and each end's cap
+rounds in at about `(1 + σ²) R / m²`, so two surfaces of one slope at the joint cross where the
+caps have turned, at `α` (to first order in `θ`). The crease goes as `√θ`, the share as `θ²`:
+the serpent's joints between seg15 and seg16 and between seg08 and seg07, bent by 0.043
+degrees, were given 0.03 µm, and their surfaces, 1.0 µm apart round the ring (as `cos φ`),
+crossed 0.2 mm from the joint at 0.47 degrees: a break of 0.3 at 37.5 µm that did not halve.
+Now 4 µm, filleted over half a millimetre. Untapered bones (the ring tests) are as before. Its
 **seam** `Z` is the solid disc about the joint square to `o₂ − o₁`, of radius `R + K` and half
 thickness `Λ R` (`R` the greater reach of the two bones, `Λ = 1/2`). The width at a point is
 
@@ -782,28 +810,39 @@ the body's everywhere but near a joint that runs on. Join the sorted values as i
 width `K(x)` at each point: that is `G`, and the body's field is `H = (G ∧ T) / (1 + Λ)` (and
 `G ∧ T` where no joint's width is under `K`). Then:
 
-1. `K(x)` changes by at most `Λ` a metre, and `0 ≤ K(x) ≤ K`.
+1. `K(x)` changes by at most `Λ` a metre, and `0 ≤ K(x) ≤ K`. **A group's width joins every seam
+   of the group:** the code joins `K` and at most 63 seams' widths (`caro::MAX_GROUP_SEAMS`, the
+   64 values of a join), so a body that would give one group more seams is refused when it is
+   made (`group_seams`, naming the group by its first bone, the count and the limit), never
+   built with some left out (before 2026-11-28 the rest were dropped, and a hub of twelve
+   children with widths of their own, 78 seams, changed its width by 4.49 a metre).
 2. For fixed values, `G` changes by at most the change of the width: `|∂G/∂K| ≤ 1`, **however
    many parts are joined** (7.7 alone gives `(n − 1)/4`).
 3. So `G` changes by at most `1 + Λ` a metre, and `H` by at most one: **`H` is 1-Lipschitz**
    and, as it has `G`'s sign and zeros, a bound for the joined body, both sides.
-4. 7.5 (2) and (4) and 7.6 hold as they stand with `K` the greatest width: the cull's `ε` is
-   still `T + 2K`, and it is still exact. (This is the form with one width a point; the body's
-   field joins groups first, "Where three or more bones meet" below, whose cull takes
-   `T + 5K`.)
+4. 7.5 (2) and (4) and 7.6 hold as they stand with `K` the greatest width, and the cull is still
+   exact. (This is the form with one width a point; the body's field joins groups first, "Where
+   three or more bones meet" below, by 7.9's join, whose cull takes `ε = T + 3K/2` at one level
+   and `T + 7K/2` with groups.)
 
 **The width as the body takes it, softened** (since 7.9). The least of the seams' widths and
 `K` has a corner where it takes over from one to another, and the distance to a disc a corner
 on the disc's face; where a join acts, the width's corner is a break of the joined surface's
 slope (2.6 degrees at the biped's chest joint, by the crease measure). So the body takes
 `φ(d) = d² / (2K)` up to `d = K` and `d − K/2` beyond (level at the seam, slope 1 past `K`),
-and of `K` and every `K_j + Λ φ(d(x, Z_j))` of the group not the least but 7.9's join at half
-the body's width, held at least 0. It is still `Λ`-Lipschitz (`φ` changes by at most one for
+and of `K` and every `K_j + Λ φ(d(x, Z_j))` of the group not the least but 7.9's join at an eighth
+of the body's width, held at least 0. It is still `Λ`-Lipschitz (`φ` changes by at most one for
 one, and 7.9 (3)), still between 0 and `K` (7.9 (4)), and `K` itself wherever every seam's is
-`K/2` above it (7.9 (6)), which a seam's ball holds with `K/2 + K/(2Λ)` more radius; and it
+`K/8` above it (7.9 (6)), which a seam's ball holds with `K/2 + K/(8Λ)` more radius; and it
 has a continuous slope (the distance to a convex solid has one outside it, `φ` is level where
 it starts, 7.9 (5)) except where it is held at 0, where no join acts but between tied values.
-So (1) to (4) hold as they stand for it.
+So (1) to (4) hold as they stand for it. **Why an eighth** (2026-11-28): 7.9's join dips
+under the least of what it joins by up to half its width (7.9 (4)), so where two seams of
+nearly one width overlap, the join at half the body's width took their width far under either:
+at the biped's spine joint on its chest, two seams of about 4 mm gave 0.09 mm, and the bend of
+10.5 degrees there kept a break of 3.9 degrees (constant from steps of 0.3 to 0.15 mm). At an
+eighth the width there is 0.9 mm and the turn 0.31 degrees at 75 µm, halving with the step.
+The dip is now at most `K/16`; the corner of the width is rounded over `K/(8Λ)`.
 
 *Proof.* (1) The distance to a solid disc is 1-Lipschitz (2.1; the disc is convex), so each
 `K_j + Λ d(x, Z_j)` changes by at most `Λ`, and so do their least and its least with `K` (3.1).
@@ -1015,8 +1054,8 @@ within `u (100 K + |value|)` of the exact join of the same inputs (`caro`'s coun
 **What 7.9 does not say.** Its second derivatives step where a value enters or leaves the
 shares (as the quadratic join's do at `|a − b| = k`): the joined surface's curvature can step
 there, its slope does not. It makes the join smooth, not the parts: 7.3's own breaks of slope
-(the gauge's clamp at 2, `m` changing from `A` to `B`, the capsule's takeover, which the widened `R`
-above keeps beyond where joins act) still pass into the joined surface where a join acts on them,
+(`m` changing from `A` to `B`, the capsule's takeover, which the widened `R` above keeps beyond
+where joins act; the gauge's hold at 2 did, and is eased since: 7.3) still pass into the joined surface where a join acts on them,
 and so would a width with corners (7.8's, softened since for that reason). Held by test:
 the join itself over a million lists of up to 64 values
 (`a_join_of_any_number_is_one_number_in_any_order`); the field's factor, the reference and the
@@ -1026,10 +1065,168 @@ seams of differing widths and groups, over a million points and two million pair
 bit, the field changes no faster than the distance and is at most the distance to the surface,
 the same bits in debug and release); the capsule's takeover beyond where joins act, and the
 widening held to `4K`, over a million points about random bones and swells
-(`the_capsule_takes_over_beyond_where_joins_act`); and the turn at every join of the four
-skeletons (`every_join_of_the_four_skeletons_turns_smoothly`). Unheld, the widening reached
-far: a drawn chain's flattest bone (`L R / m_min` far over 3) widened the box the mesher takes
-to 57 m, where no block could be skipped.
+(`the_capsule_takes_over_beyond_where_joins_act`); the turn at every join the picture checks
+named (`every_join_of_the_test_skeletons_turns_smoothly`); and along the whole valley where two
+limbs part (`the_parting_of_two_limbs_turns_smoothly_along_its_valley`). Unheld, the widening
+reached far: a drawn chain's flattest bone (`L R / m_min` far over 3) widened the box the
+mesher takes to 57 m, where no block could be skipped.
+
+**The measures, and what they missed** (2026-11-28). The crease measure (7.8) compares the
+field's slopes at neighbouring surface points; it took each slope by differences 0.1 mm apart,
+wider than its step of 75 µm, and so averaged a break over 0.2 mm: a break then read as
+curvature that halves with the step. With differences 20 µm apart (the least at which the
+`f32` field's rounding stays under a tenth of a degree: a straight run reads 0.11 to 0.14), two
+breaks showed that it had read as curvature, both mended (7.3's hold, eased; 7.8's width,
+softened at an eighth). The turns, at 75 µm, before (hard hold, width softened at half) and
+after, with the turn at 37.5 µm after in brackets: biped spine 0.14, 0.14 (0.14); chest 0.70,
+0.31 (0.21); neck base **2.47**, 0.17 (0.16); chin **1.81**, 0.25 (0.19); collar bone **2.11**,
+0.63 (0.39); arm root 0.65, 0.64 (0.37); hip 0.16, 0.16 (0.11); quadruped tail root 0.14, 0.14;
+thigh 0.35, 0.35 (0.20); foreleg 0.38, 0.36 (0.21); neck on chest 0.26, 0.26 (0.18); forked
+trunk above the fork 0.11, 0.11; crotch 0.12, 0.12 (0.07); neck base 0.11, 0.11; neck top
+0.18, 0.19 (0.11); serpent 0.36, 0.36 (0.34). The crease measure also looked at the forked
+crotch from one prong's root only, crossing the valley between the prongs at two points; the
+valley measure (`valley_turns`) follows it, along the plane between the limbs, from the front
+through the crotch to the back.
+
+**What the mesh shows.** The field along the forked body's crotch is smooth: across the valley
+the slope turns by 0.10 degrees at 75 µm on its front and back slopes and 0.51 at the crotch
+itself, halving with the step at all ten points measured; a fillet of about 16 mm radius at
+the crotch, turning by 46 degrees across 15 mm. The mesher's cell there is 14.8 mm, and dual
+contouring sets a vertex where a cell's crossings' planes meet: a fillet within one cell is
+made a crease, and as the valley lies in the plane `x = 0`, which is a plane of the grid, a
+straight one (the pictures' "straight vertical edge"). Its dihedral angles there are at most 73
+degrees at that cell, 42 at half the cell and 23 at a quarter, and the face normals' error 22,
+11.5 and 5.9 degrees: halving with the cell, the mesher's. The person's crotch
+(`pelvis_legs`, thighs 1 cm apart below the pelvis) is tighter: a fillet of about 7 mm, 1.24
+degrees at 75 µm and 0.66 at 37.5; normal errors 25, 19 and 13 degrees at its cell of 12.9 mm,
+a half and a quarter. The prongs' "serrated" facets are the same: a prong 5.6 cm deep in cells
+of 14.8 mm, normal errors 16 degrees, 7.7 at half the cell. And the biped's neck base, after
+its break is mended, is curvature under its cell (16.7 mm): normal error 6.0, 3.2 and 1.8
+degrees at one, a half and a quarter of the cell. The sculpt's grid is at most 160 cells a
+side, so a body of 1.8 m gets cells of 11 mm at best; a fillet of a few millimetres is made a
+crease by the mesher at any resolution it allows.
+
+**7.10. A body's normals are its field's slope** (2026-11-28). Each vertex of a body's mesh, at
+every level, takes for its normal the field's slope there made unit (central differences 0.1 mm
+apart, `Flesh::normal_at`; the field is set beside the part and follows its moves, turns, scales
+and mirrors, and a part with any other operation keeps its faces' normals). **Why it is right:**
+the field is smooth where the joins act (7.9 (5)) and along each part but at the few breaks
+listed below, so its slope is the surface's own normal, and a fillet narrower than a cell shades
+as the round it is (at a break, the differences give the mean of its two sides' slopes). Against its
+faces' normals before, the most angle from the field's slope was 129.5 degrees (biped), 126.4
+(quadruped), 98.4 (serpent), 109.5 (forked) and 131.2 (`pelvis_legs`) at some level; after,
+0.44 at one vertex of the biped and under 0.09 everywhere else. **What it costs:** six values a
+vertex; the five builds in release with their levels took 0.83, 0.73, 0.21, 0.28 and 0.33 s
+before and 0.84, 0.68, 0.21, 0.29 and 0.30 s after (one run each: no difference shows).
+**What it does not mend:** the outline keeps the mesh's facets (a crease the mesher makes of a
+fillet still shows in silhouette, and the vertices stay where dual contouring put them); and a
+vertex whose faces point more than 90 degrees from the field's slope is shaded by the field
+against its faces. On the biped's full level there are 4 of 11,002: the split corners of two
+triangles at the armpits, near (−0.176, 1.320, −0.036) and its mirror, which the mesher hands
+over turned (their faces turn 116 and 90 degrees from the field at their centroids); the
+renderer culls no back faces, so they now shade as the surface round them. On a coarse level
+(up to 22, the forked body's level 2) they are mostly vertices 2 to 4 mm inside the surface,
+whose faces are 30 to 55 degrees from the field but whose slope there points across a crease;
+these shade as facing away. Both are the mesher's, not the field's (the second review of the
+body, 2026-11-28). Held by `a_bodys_normals_are_its_fields_slope` and
+`shading_across_a_parting_turns_as_the_field_does`; the normals' work is charged before it is
+done (finding the parts near each vertex, then its six samples over them,
+`a_bodys_normals_are_charged_before_they_are_taken`).
+
+**7.11. The mesher's turned faces** (2026-12-05). A face is *turned* when its normal and the
+field's slope point into opposite half-spaces (`specula_model::inversa`, which lists each with
+its place, area and angle; `sdf::turned_faces` asks it of a sculpt's mesh). The slope is taken
+at the face's centroid, save at a crease: where the field a quarter of the face's longest edge
+in front of and behind the centroid is not what the centroid's slope says, the face is judged
+against the slope where the surface it lies against crosses its normal (the nearest sign change
+along that line, within its longest edge), and a face at a crease with no crossing in reach is
+not judged. Over every pinned sculpt and the five test bodies, every mesh of each build, the
+mesher made 504 of 141,780 triangles turned (542 by the slope at the centroid alone, as the
+measure first judged), from three causes:
+
+1. **A vertex held to its cell coordinate by coordinate.** Where the planes of a cell's
+   crossings meet outside the cell (at a crease), the QEF's minimiser is outside it; holding
+   each coordinate to the cell apart put the vertex on the cell's side, off the line along which
+   the QEF falls, and the quads round it folded into the solid. Mended: the vertex is the
+   furthest point of the line from its crossings' mass point to the minimiser still in the cell
+   (`a_vertex_held_in_its_cell_coordinate_by_coordinate_turned_a_face`: the lens two balls
+   have in common, at 8; the first example, the two balls joined sharply, showed a face 12 mm
+   out in the groove between them, past its middle, which the measure as it now judges a face
+   at a crease finds facing as its own ball does: misplaced, not turned).
+2. **The shorter diagonal.** A quad folded across its shorter diagonal, split along it, has one
+   triangle facing into the solid where the other split faces out. Mended: where a triangle of
+   the shorter split is more than 60 degrees from the slope at the quad's crossing, the field is
+   asked (it must rise along each triangle's normal at its centroid; eight evaluations, charged)
+   and the other split taken when only it faces out
+   (`the_shorter_diagonal_turned_a_face_the_other_split_does_not`: a box less a ball, at 8).
+   The two together clear the biped's two at its armpits and the forked body's two beside a
+   prong. Each of the four is a quad whose other split faces out, and three of them have a
+   corner whose QEF answer lay outside its cell; but **the other split alone clears all four**,
+   and the vertex held along the line alone clears none (with it alone the biped has three).
+   The forked body's two also lie where two sheets come close (cause 3). Measured by hand with
+   `OLD_TURNS` 1, 2 and 3 on 2026-12-05 (the sorting test that printed it is gone: no print is
+   allowed in it).
+3. **Two sheets nearer than the grid tells apart** (left): a tube, a slab or a gap thinner than
+   about a cell. One vertex a cell stands for both sheets there, the grid holds one sample
+   between them or none, and no place for the vertex follows both. Every turned face left on a
+   body is of this kind, on its coarse level (the two sheets within a cell of it along the
+   slope, facing each other or away, more than 120 degrees apart), save one: `pelvis_legs`'
+   in the notch where the legs part, on the middle line (115 degrees turned), where the legs'
+   sheets meet at an angle; it is pinned by name. **Its cause, found by the lane's second
+   review, is the mesher's:** it is one of the two triangles of a sliver quad (corners 964,
+   1197, 1196, 963) with two vertices 0.9 mm apart in a 25.9 mm cell; all four QEF answers lie
+   inside their cells, so the vertex held along the line does not touch it, and both splits
+   leave a sliver about 90 degrees from the slope (this one 90.7, the other split 89), so the
+   other split cannot clear it. With `OLD_TURNS` 2 it is as it is; with 1 or 3 it is 133.9
+   degrees and triangle 2771 joins it. The crease rule judges it at a crossing 0.16 of a cell in
+   front (115.4 degrees). A sliver: it has no visible effect. Most left on the
+   props are of this kind too (the fidelity skeleton's ribs, fingers and spine at their
+   recipes' resolutions, the tree's twigs).
+
+**Each mend apart**, turned faces over the 52 meshes (by the slope at the centroid alone, as
+measured by the lane's review; then as the measure judges now, measured by the lane's fix
+round): neither 542 and 504; the split alone 488 and 456; the vertex alone 482 and 451; both 436
+and 418. Both are kept. **Holding the vertex along the line costs something on sharp
+differences** (measured by the review: |field| over the cell at the vertices whose QEF answer
+lay outside their cell): a box less a ball at 48, mean 0.055 to 0.076 and most 0.085 to 0.112;
+an offset box less a ball at 48, most 0.157 to 0.184. Unions gain (two balls at 48, 0.072 to
+0.055), and over the 52 meshes the mean falls from 0.05853 to 0.05810.
+
+**What the change of the measure moved, apart from the mesher's** (2026-12-05, the lane's
+review): a box less a ball at 16 had three faces of the ball's cut on its sharp rim pinned as
+turned (about 95 degrees, with or without either mend) as an open finding of the mesher. They
+were the measure's: each centroid lies about 1.7 mm inside the box's face, where the field takes
+the box's slope, while each face is 14 degrees from the cut's. Judged at the cut they are right
+(`a_box_less_a_ball_at_16_has_no_turned_face_on_its_rim`; turned over, each is found:
+`inversa`'s `a_face_at_a_crease_is_judged_against_the_surface_it_lies_against`). Over the 52
+meshes the crease rule lowers the count by 38 before the mend and by 18 after it (436 to 418).
+**The 18 is a net** (measured by the lane's last fix round, 2026-12-05, after the second review,
+with the slope at the centroid alone taken at the whole mesh's step): 38 faces left the count
+and 20 joined it. Of the 38, 33 are judged right and 5 went to not judged; those 5 are folded
+against their neighbours (the fidelity skeleton's mesh 14, triangles 348, 351, 412 and 415, and
+the runestone's mesh 3, triangle 1041: each faces away from its 1-ring's normal), so they are
+still counted, as not judged, not passed. Of the 20 that joined, some are probably called turned
+wrongly by the crease rule (the skeleton's mesh 20, triangles 46, 47, 54 and 55: each agrees with
+its 1-ring, and the slope at each corner is on its front side); the second review found these.
+The crease rule leaves 16 faces not judged after the mend (15 before), all on the props. These
+are limits of the measure, not the mesher's: a fold the rule cannot place it does not judge, and
+at some creases it may call a right face turned.
+**By winding** a closed piece is judged by its depth (how many other closed pieces hold it), so
+a hollow's inner sheet is wound into the hollow and is right; before, all of it was called
+turned (an ellipsoid's shell at 32: 6,192 of 14,064). **That a piece held by another is a
+hollow is an assumption, and the caller states it** (`inversa::Nested`): it holds for a mesh
+of one field, where every sheet is a crossing of that field (`Nested::Hollow`, what the
+sculpt's callers pass), and not for a mesh of separate parts, one inside another, each wound
+outward (an eye in a head): read as a hollow, every face of the inner part is called turned (a
+ball of radius 0.1 inside one of 0.5: all of the inner ball's). Where it is not known
+(`Nested::Unknown`, for a mesh with no field behind it) a closed piece held by another is not
+judged, and its faces are counted as not judged
+(`a_part_inside_another_is_not_judged_unless_the_caller_says_it_is_a_hollow`).
+
+After the mend: no turned face at the full detail of any of the five bodies, and 418 in all, 16
+not judged (`every_body_at_full_detail_has_no_turned_face`, with a ceiling for each sculpt in
+`TURNED_LEFT`). The third cause is mended only by sampling finer where the sheets are close,
+which the mesher does not yet do.
 
 **What 7.3 to 7.6 do not say.**
 
@@ -1043,7 +1240,7 @@ to 57 m, where no block could be skipped.
 - The bulge is bounded, not removed, at a bend. With 7.5's one width a straight joint bulges as
   much as a bend (7.5 (4)); 7.8's width removes the ring at a straight joint (measured, not
   proved to be nothing) and keeps `K/4` at a bend.
-- The field is continuous, not smooth. Its slope breaks where the gauge is held at 2, where
+- The field is continuous, not smooth. Its slope breaks where
   `m` changes from `A` to `B`, and where the capsule takes over from `ψ / L`; the last can lie
   within `K` of a surface (just outside the widest station of a bone whose `L > 1`), so a join
   that acts there can carry a small break of slope into the joined surface. Skinning by

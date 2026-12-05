@@ -887,26 +887,64 @@ pub fn read<T>(f: impl FnOnce(&Ring) -> T) -> T {
     f(&lock(&RING))
 }
 
+/// What [`last_nonblocking_with`] could not look at because another thread held its lock.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Skipped {
+    /// The registry of thread buffers was held, so no buffer was read.
+    pub registry: bool,
+    /// Thread buffers that were held (not counting those behind a held registry).
+    pub buffers: u32,
+    /// The ring was held (or taken by a panicking thread without being poisoned).
+    pub ring: bool,
+}
+
+impl Skipped {
+    /// Whether anything was left unread.
+    pub fn any(&self) -> bool {
+        self.registry || self.buffers > 0 || self.ring
+    }
+}
+
 /// The newest `n` events without blocking (a panic hook's read: buffers or the ring held by a
-/// panicking thread are skipped), oldest first.
+/// panicking thread are skipped), oldest first. See [`last_nonblocking_with`].
 pub fn last_nonblocking(n: usize) -> Vec<Event> {
+    last_nonblocking_with(n).0
+}
+
+/// The newest `n` events without ever blocking, oldest first, and what was skipped.
+///
+/// The guarantee: when [`Skipped::any`] is false, every event recorded before the call that the
+/// ring still keeps (and, for a read of fewer than the ring holds, that is among the newest `n`)
+/// is in the answer. An event is always in its thread's buffer or in the ring for whoever holds
+/// that buffer ([`flush`] moves it while holding the buffer), so a lock that was held is the only
+/// way an event is missed, and it is reported. When something was skipped, events may be missing.
+pub fn last_nonblocking_with(n: usize) -> (Vec<Event>, Skipped) {
+    let mut skipped = Skipped::default();
     let mut out: Vec<Event> = Vec::new();
-    if let Ok(threads) = THREADS.try_lock() {
-        for t in threads.iter() {
-            if let Ok(g) = t.events.try_lock() {
-                out.extend(g.iter().cloned());
+    match THREADS.try_lock() {
+        Ok(threads) => {
+            for t in threads.iter() {
+                if let Ok(g) = t.events.try_lock() {
+                    out.extend(g.iter().cloned());
+                } else {
+                    skipped.buffers += 1;
+                }
             }
         }
+        Err(_) => skipped.registry = true,
     }
     match RING.try_lock() {
         Ok(ring) => out.extend(ring.events.iter().rev().take(n).cloned()),
         Err(TryLockError::Poisoned(p)) => out.extend(p.into_inner().events.iter().rev().take(n).cloned()),
-        Err(TryLockError::WouldBlock) => {}
+        Err(TryLockError::WouldBlock) => skipped.ring = true,
     }
+    // `seq` is unique per event (one fetch_add each); a buffer read and then a flush and the ring
+    // read can show the same event twice.
     out.sort_by_key(|e| e.seq);
+    out.dedup_by_key(|e| e.seq);
     let skip = out.len().saturating_sub(n);
     out.drain(..skip);
-    out
+    (out, skipped)
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {

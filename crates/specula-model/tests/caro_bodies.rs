@@ -12,11 +12,12 @@ use specula_model::caro::{joints_of, Bone, Carnis, Flesh};
 use specula_model::sdf::{mesh, Kind, MeshOptions, Modifiers, Prim, SdfNode};
 use specula_model::{build, BuildParams, ErrorCode, MeshData, Model, RecipeError, Style};
 
-const BODIES: [(&str, &str); 4] = [
+const BODIES: [(&str, &str); 5] = [
     ("biped", include_str!("bodies/biped.json")),
     ("quadruped", include_str!("bodies/quadruped.json")),
     ("serpent", include_str!("bodies/serpent.json")),
     ("forked", include_str!("bodies/forked.json")),
+    ("pelvis_legs", include_str!("bodies/pelvis_legs.json")),
 ];
 
 fn style() -> Style {
@@ -62,7 +63,7 @@ fn pieces(l: &MeshData) -> usize {
     (0..up.len()).filter(|&i| root(&mut up, i) == i).count()
 }
 
-/// Each of the four skeletons builds through a recipe into one closed surface: no open edge,
+/// Each of the five skeletons builds through a recipe into one closed surface: no open edge,
 /// one piece (no rim where parts were stitched: there are none), the modeller's checks passed.
 #[test]
 fn each_test_body_meshes_closed_as_one_surface() {
@@ -97,13 +98,18 @@ fn each_test_body_meshes_closed_as_one_surface() {
 
 /// What [`the_same_bytes_every_time`] read, in debug and in release (moved on 2026-11-28, on
 /// purpose: DISTANCE_FIELDS.md 7.9's join, 7.1's sloped ends and their caps, 7.8's step and
-/// softened width, the widened reach and its hold at 4K, which moved three of the four again).
-const HASHES: [u64; 4] = [0xa95c_028c_5c63_f6fd, 0xe526_b4e9_ad1e_4ba1, 0x153e_692a_72e3_61bd, 0xcbd8_d938_40ae_a60a];
+/// softened width, the widened reach and its hold at 4K, which moved three of the four again;
+/// then a tapering run's joint widened to the angle its bones' surfaces cross at, which moved
+/// all but pelvis_legs, whose runs do not taper at their joints; then every vertex normal taken
+/// from the field's slope, 7.10, which moved all five; then the mend of turned faces of
+/// 2026-12-05, 7.11, which moved all five again, the same in debug and release, keeping each
+/// mesh's triangle count and closed surface: with it switched off the hashes before it hold).
+const HASHES: [u64; 5] = [0x66ae_11c7_cbdb_d2d3, 0xa740_57a9_d1c1_5f32, 0xd297_e3b2_9634_345d, 0x3d06_5c90_291c_0d44, 0x93c0_4ee2_ed44_c51f];
 
 /// The same recipe makes the same bytes twice, and the same in a debug and a release build.
 #[test]
 fn the_same_bytes_every_time() {
-    let mut got = [0u64; 4];
+    let mut got = [0u64; 5];
     for (i, (name, text)) in BODIES.iter().enumerate() {
         let (a, b) = (make(text).unwrap(), make(text).unwrap());
         assert_eq!(a.lods[0].content_hash(), b.lods[0].content_hash(), "{name}: two builds differ");
@@ -146,6 +152,18 @@ fn hostile_body_recipes_are_refused_with_a_reason() {
     assert_eq!(refused(bones(&bone(r#""mirror": true"#))).0, ErrorCode::InvalidRig);
     let many: Vec<String> = (0..70).map(|i| format!(r#"{{ "name": "b{i}", "parent": "root", "head": [0, 0.5, 0], "tail": [0, 1, 0] }}"#)).collect();
     assert_eq!(refused(bones(&format!("{root}, {}", many.join(", ")))).0, ErrorCode::Limit);
+    // Twelve children whose heads meet, each with its own width: 78 seams in one group, past
+    // the 63 a group's width can join; refused at the group's first bone, with the count.
+    let round = [(1.0, 0.0), (0.866, 0.5), (0.5, 0.866), (0.0, 1.0), (-0.5, 0.866), (-0.866, 0.5), (-1.0, 0.0), (-0.866, -0.5), (-0.5, -0.866), (0.0, -1.0), (0.5, -0.866), (0.866, -0.5)];
+    let hub: Vec<String> = round
+        .iter()
+        .enumerate()
+        .map(|(i, (c, s))| format!(r#"{{ "name": "c{i}", "parent": "root", "head": [0, 0.5, 0], "tail": [{}, 0.7, {}], "smooth": 0.01, "sections": [[0, 0.03, 0.03], [1, 0.03, 0.03]] }}"#, 0.2 * c, 0.2 * s))
+        .collect();
+    let er = make(&bones(&format!("{root}, {}", hub.join(", ")))).expect_err("78 seams in one group");
+    assert_eq!((er.code, er.path.as_str(), er.measured, er.limit), (ErrorCode::Limit, "parts[0].shape.bones[0]", Some(78.0), Some(63.0)), "{}", er.message);
+    assert!(er.message.contains("group_seams") && er.message.contains("group of bone 0"), "{}", er.message);
+    assert!(make(&bones(&format!("{root}, {}", hub[..10].join(", ")))).is_ok(), "ten children: 55 seams build");
     assert_eq!(refused(arm(r#""smooth": 0.9,"#, "[0.72, 1.4, 0]")).0, ErrorCode::OutOfRange);
     assert_eq!(refused(arm(r#""fine": [{ "bone": "elbow" }],"#, "[0.72, 1.4, 0]")).0, ErrorCode::UnknownName);
 }

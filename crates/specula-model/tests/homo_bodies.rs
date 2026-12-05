@@ -94,7 +94,7 @@ fn named() -> Vec<(&'static str, Sex, f64, f64)> {
 const PAGE: &str = include_str!("../../../docs/design/FABRICA.md");
 
 /// The median man's and woman's mesh, in debug and in release.
-const HASHES: [u64; 2] = [0x58a0_301c_62d6_f1f3, 0xac74_759e_1547_b6e0];
+const HASHES: [u64; 2] = [0xc688_c18d_7062_502f, 0x9a2c_8393_491e_167f];
 
 /// The four named bodies build into one closed surface each and measure what their bodies do,
 /// each measure within its tolerance; the median man's and woman's measures are the design
