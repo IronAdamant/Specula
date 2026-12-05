@@ -232,6 +232,7 @@ fn every_shape_and_op_builds() {
         r#"{"op":"sdf","resolution":24,"tree":{"op":"union","smooth":0.1,"of":[{"op":"sphere","radius":0.4},{"op":"box","size":[0.5,0.5,0.5],"at":[0.3,0,0]}]}}"#,
         r#"{"op":"figure","part":"head","sex":"female","stature":1.7,"build":0.5,"age":40,"traits":{"legs":1.2,"shoulders":-0.8}}"#,
         r#"{"op":"figure","part":"foot_l","sex":"male"}"#,
+        r#"{"op":"homo","sex":"female","stature":1.62,"build":1,"resolution":64}"#,
         r#"{"op":"body","resolution":40,"bones":[{"name":"a","head":[0,0,0],"tail":[0,0.4,0],"sections":[[0,0.08,0.07],[1,0.06,0.05]]},{"name":"b","parent":"a","head":[0,0.4,0],"tail":[0.3,0.6,0],"sections":[[0,0.05,0.05],[1,0.04,0.04]]}]}"#,
         r#"{"op":"sdf","resolution":32,"tree":{"op":"sphere","radius":0.4,"stretch":[1.5,1,0.6],"at":[0,0.5,0]}}"#,
         r#"{"op":"sdf","resolution":40,"tree":{"op":"column","from":[0,0.1,0],"to":[0.1,0.9,0],"sections":[[0,0.2,0.12],[0.5,0.14,0.1],[1,0.08,0.08]]}}"#,
@@ -782,8 +783,8 @@ fn a_thin_rim_is_said_in_the_sculpts_own_frame() {
 fn a_bodys_normals_are_charged_before_they_are_taken() {
     let ring = |t: f32, r: f32| [t, r, r];
     let bones = vec![
-        crate::caro::Bone { head: [0.0, 0.0, 0.0], tail: [0.0, 0.5, 0.0], side: None, square: 2.0, sections: vec![ring(0.0, 0.1), ring(1.0, 0.08)] },
-        crate::caro::Bone { head: [0.0, 0.5, 0.0], tail: [0.0, 1.0, 0.0], side: None, square: 3.0, sections: vec![ring(0.0, 0.08), ring(1.0, 0.06)] },
+        crate::caro::Bone { forms: Vec::new(), head: [0.0, 0.0, 0.0], tail: [0.0, 0.5, 0.0], side: None, square: 2.0, sections: vec![ring(0.0, 0.1), ring(1.0, 0.08)] },
+        crate::caro::Bone { forms: Vec::new(), head: [0.0, 0.5, 0.0], tail: [0.0, 1.0, 0.0], side: None, square: 3.0, sections: vec![ring(0.0, 0.08), ring(1.0, 0.06)] },
     ];
     let flesh = crate::caro::Flesh::jointed(&bones, &[], 0.02, 0.05, &crate::caro::joints_of(&bones, &[None, Some(0)])).unwrap();
     let field = FieldNormals { flesh: std::sync::Arc::new(flesh), to_part: Affine::IDENTITY };

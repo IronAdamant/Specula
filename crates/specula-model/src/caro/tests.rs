@@ -70,7 +70,7 @@ fn random_bone(r: &mut Rng) -> Bone {
     let squares = [2.0, 2.0, 3.0, 4.0, 8.0, 2.5, 6.0, 12.0];
     let square = if r.unit() < 0.2 { r.range(2.0, 8.0) as f32 } else { squares[r.pick(squares.len())] };
     let side = (r.unit() < 0.5).then(|| f3(r.dir()));
-    Bone { head: f3(head), tail: f3(tail), side, square, sections }
+    Bone { forms: Vec::new(), head: f3(head), tail: f3(tail), side, square, sections }
 }
 
 fn random_swell(r: &mut Rng, bones: usize) -> Swell {
@@ -122,6 +122,7 @@ fn test_skeleton(name: &str) -> (Vec<Bone>, Vec<Option<usize>>, f32) {
         .map(|b| {
             let head = v3(b.get("head").unwrap());
             Bone {
+                forms: Vec::new(),
                 head,
                 tail: b.get("tail").map(v3).unwrap_or(head),
                 side: b.get("side").map(v3),
@@ -256,6 +257,43 @@ fn ref_sizes(b: &Shaft, tau: f64) -> (f64, f64) {
     (a, cubic(p[i].q) * a)
 }
 
+/// 7.12's section at `tau` in `f64`: `[A, B⁺, B⁻, offset toward the side, across, squareness]`,
+/// and the piece and the share along it (for 7.13's `r`).
+fn ref_forms(b: &Shaft, tau: f64) -> ([f64; 6], usize, f64) {
+    let n = b.count;
+    let p = &b.pieces;
+    if n == 1 {
+        let a = f64::from(p[0].a[0]);
+        let one = |c: [f32; 4]| f64::from(c[0]);
+        return ([a, one(p[0].q) * a, one(p[0].qb) * a, one(p[0].ou), one(p[0].ov), one(p[0].p)], 0, 0.0);
+    }
+    let st: Vec<f64> = b.stations[..n].iter().map(|&s| f64::from(s)).collect();
+    let mut i = 0;
+    while i + 2 < n && tau > st[i + 1] {
+        i += 1;
+    }
+    let f = ((tau - st[i]) / (st[i + 1] - st[i])).clamp(0.0, 1.0);
+    let cubic = |c: [f32; 4]| {
+        let [y0, y1, m0, m1] = c.map(f64::from);
+        let g = 1.0 - f;
+        (1.0 + 2.0 * f) * g * g * y0 + f * f * (3.0 - 2.0 * f) * y1 + f * g * g * m0 - f * f * g * m1
+    };
+    let a = cubic(p[i].a);
+    ([a, cubic(p[i].q) * a, cubic(p[i].qb) * a, cubic(p[i].ou), cubic(p[i].ov), cubic(p[i].p).clamp(2.0, 12.0)], i, f)
+}
+
+/// 7.13's `r` in `f64`: linear between the piece's knots.
+fn ref_ratio(b: &Shaft, i: usize, f: f64) -> f64 {
+    let p = &b.pieces[i];
+    let sub = usize::from(p.sub.max(1));
+    let s = f * sub as f64;
+    let k = (s as usize).min(sub - 1);
+    let w = s - k as f64;
+    let at = usize::from(p.base) + k;
+    let (r0, r1) = (f64::from(b.knots[at]), f64::from(b.knots[at + 1]));
+    r0 + w * (r1 - r0)
+}
+
 fn ref_gauge(p: f64, a: f64, b: f64) -> f64 {
     if p == 2.0 {
         return (a * a + b * b).sqrt();
@@ -279,16 +317,13 @@ fn ref_part(part: &Part, x: D3) -> Ref {
     match part {
         Part::Bone(b) => {
             let tau = l[0].clamp(f64::from(b.t0), f64::from(b.t1));
-            let (a, bb) = ref_sizes(b, tau);
-            let m = a.min(bb);
+            let ([a, front, back, ou, ov, own], i, share) = ref_forms(b, tau);
+            let (u, v) = if b.plain { (l[1], l[2]) } else { (l[1] - ou, l[2] - ov) };
+            let bb = if b.plain || v >= 0.0 { front } else { back };
+            let m = if b.plain { a.min(front) } else { a.min(front).min(back) };
             let e = (l[0] - tau) / m;
-            let p = match b.gauge {
-                Gauge::Two => 2.0,
-                Gauge::Four => 4.0,
-                Gauge::Eight => 8.0,
-                Gauge::Power(p, _) => f64::from(p),
-            };
-            let ns = ref_gauge(p, l[1].abs() / a, l[2].abs() / bb);
+            let p = if b.one_square { gauge_power(b) } else { own };
+            let ns = ref_gauge(p, u.abs() / a, v.abs() / bb);
             // Past an end, the tilted cap of 7.3 (`σ` and `1 + σ²` as the code stores them).
             let end = usize::from(l[0] > f64::from(b.t1));
             let n = (f64::from(b.cap_one[end]) * e * e + ns * ns).sqrt() - f64::from(b.cap[end]) * e.abs();
@@ -303,7 +338,8 @@ fn ref_part(part: &Part, x: D3) -> Ref {
             let psi = m * (held - 1.0);
             let along = l[0] - tau;
             let c = (along * along + l[1] * l[1] + l[2] * l[2]).sqrt() - f64::from(b.radius);
-            Ref { psi, field: (psi / f64::from(b.lip)).max(c) }
+            let weak = if b.local { psi * ref_ratio(b, i, share) } else { psi / f64::from(b.lip) };
+            Ref { psi, field: weak.max(c) }
         }
         Part::Egg(g) => {
             let k0 = dlen([l[0] * f64::from(g.inv[0]), l[1] * f64::from(g.inv[1]), l[2] * f64::from(g.inv[2])]);
@@ -349,14 +385,62 @@ fn ref_whole(f: &Flesh, x: D3) -> f64 {
     ref_blend(&v, f64::from(f.smooth)).min(f64::from(f.keep))
 }
 
+/// Gives each of a bone's sections a form of 7.12: a back from a third to three times its front,
+/// most often a middle off the bone by up to 0.8 of its reach either way, and in half the bones
+/// a squareness of each station's own. In a quarter of the bones only one of the three changes
+/// along the bone (its sizes made all alike), so that each term of 7.12's `D` is the one that
+/// counts somewhere.
+fn give_forms(r: &mut Rng, bone: &mut Bone) {
+    // 0: everything may change; 1: only the middle; 2: only the back; 3: only the squareness.
+    let lone = if r.unit() < 0.25 { 1 + r.pick(3) } else { 0 };
+    if lone > 0 {
+        let first = bone.sections[0];
+        for s in &mut bone.sections {
+            s[1] = first[1];
+            s[2] = first[2];
+        }
+    }
+    let own = lone == 3 || (lone == 0 && r.unit() < 0.5);
+    let square = bone.square;
+    let squares = [2.0f32, 2.0, 3.0, 4.0, 8.0, 12.0];
+    let (share, fixed) = (r.log(0.3, 3.0), [r.range(-0.8, 0.8) as f32, r.range(-0.8, 0.8) as f32]);
+    bone.forms = bone
+        .sections
+        .iter()
+        .map(|s| {
+            let share = if lone == 0 || lone == 2 { r.log(0.3, 3.0) } else { share };
+            let back = (f64::from(s[2]) * share).clamp(f64::from(SIZE.0), f64::from(SIZE.1)) as f32;
+            let reach = f64::from(s[1].max(s[2]));
+            let offset = if lone == 1 || (lone == 0 && r.unit() < 0.7) {
+                [(reach * r.range(-0.8, 0.8)) as f32, (reach * r.range(-0.8, 0.8)) as f32]
+            } else {
+                fixed.map(|o| o * reach as f32)
+            };
+            let square = if !own {
+                square
+            } else if r.unit() < 0.3 {
+                r.range(2.0, 12.0) as f32
+            } else {
+                squares[r.pick(squares.len())]
+            };
+            Form { back, offset, square }
+        })
+        .collect();
+}
+
 /// A Flesh of one part only, to ask that part's own field; half its bones with ends sloped as
 /// at a joint that runs on (7.1, 7.3's tilted caps), at random slopes up to twice the end
-/// piece's rise either way (the code holds them to what 7.1 allows).
+/// piece's rise either way (the code holds them to what 7.1 allows); half its bones with forms
+/// (7.12).
 fn one(r: &mut Rng) -> Flesh {
     loop {
-        let bones = vec![random_bone(r)];
+        let mut bone = random_bone(r);
+        if r.unit() < 0.5 {
+            give_forms(r, &mut bone);
+        }
+        let bones = vec![bone];
         let swells = if r.unit() < 0.15 { vec![random_swell(r, 1)] } else { vec![] };
-        let bones = if swells.is_empty() { bones } else { vec![Bone { sections: vec![], ..bones[0].clone() }] };
+        let bones = if swells.is_empty() { bones } else { vec![Bone { sections: vec![], forms: vec![], ..bones[0].clone() }] };
         if let Ok(mut f) = Flesh::new(&bones, &swells, 0.0, 0.05) {
             if swells.is_empty() && bones[0].sections.len() >= 2 && r.unit() < 0.5 {
                 let rise = 0.2 + r.log(0.01, 5.0);
@@ -381,9 +465,22 @@ fn one(r: &mut Rng) -> Flesh {
 fn every_part_changes_no_faster_than_its_bound() {
     let mut r = Rng(0xCA20_0001);
     let (mut pairs, mut worst32, mut worst64, mut worst_psi) = (0u32, 0.0f64, 0.0f64, 0.0f64);
+    // 7.12 and 7.13 in the case: bones with forms, with a squareness of each station's own, with
+    // offsets, and with a local divisor; and how near a formed bone's `ψ` comes to its `L`.
+    let (mut formed, mut own, mut off, mut local, mut worst_formed) = (0u32, 0u32, 0u32, 0u32, 0.0f64);
     while pairs < 1_000_000 {
         let f = one(&mut r);
         let lip = f64::from(f.part_lip(0));
+        let shape = match &f.parts[0] {
+            Part::Bone(b) => {
+                formed += u32::from(!b.plain);
+                own += u32::from(!b.one_square);
+                off += u32::from(!b.plain && b.pieces[..b.count.saturating_sub(1).max(1)].iter().any(|p| p.ou[0] != 0.0 || p.ov[0] != 0.0));
+                local += u32::from(b.local);
+                !b.plain
+            }
+            Part::Egg(_) => false,
+        };
         for _ in 0..500 {
             let x = near_part(&mut r, &f, 0);
             let y = f3(add(d3(x), dscale(r.dir(), r.log(1e-3, 0.3))));
@@ -398,11 +495,16 @@ fn every_part_changes_no_faster_than_its_bound() {
             worst32 = worst32.max(change / allowed);
             worst64 = worst64.max((rx.field - ry.field).abs() / d);
             worst_psi = worst_psi.max((rx.psi - ry.psi).abs() / d / lip);
+            if shape {
+                worst_formed = worst_formed.max((rx.psi - ry.psi).abs() / d / lip);
+            }
             pairs += 1;
         }
     }
     assert!(worst64 > 0.9, "the pairs reach steep places ({worst64})");
     assert!(worst_psi > 0.5 && worst32 > 0.5, "{worst_psi} {worst32}");
+    assert!(formed > 500 && own > 200 && off > 300 && local > 100, "the case: {formed} formed, {own} own squareness, {off} off the bone, {local} local");
+    assert!(worst_formed > 0.5, "the formed bones' pairs reach steep places ({worst_formed})");
 }
 
 fn gauge_power(b: &Shaft) -> f64 {
@@ -515,7 +617,7 @@ fn a_bones_field_never_exceeds_the_distance_to_its_surface() {
     let (mut checked, mut inside, mut least_ratio, mut tight) = (0, 0, f64::INFINITY, 0.0f64);
     for i in 0..200 {
         let f = loop {
-            let f = one(&mut r);
+            let f = one_plain(&mut r);
             if i % 4 == 0 {
                 let mut bone = random_bone(&mut r);
                 let s = r.log(0.01, 0.1) as f32;
@@ -564,7 +666,7 @@ fn a_bones_surface_is_its_sections_and_caps() {
     let mut worst = 0.0f64;
     for _ in 0..400 {
         let f = loop {
-            let f = one(&mut r);
+            let f = one_plain(&mut r);
             if matches!(f.parts[0], Part::Bone(_)) {
                 break f;
             }
@@ -680,8 +782,8 @@ fn a_joint_keeps_the_bound_and_bulges_by_a_quarter_of_the_width() {
                 let b = [s * 0.4, c * 0.4, 0.0];
                 let ring = |at: f32| vec![[at, radius as f32, radius as f32]];
                 let bones = vec![
-                    Bone { head: f3(a), tail: f3(j), side: None, square: 2.0, sections: ring(0.0).into_iter().chain(ring(1.0)).collect() },
-                    Bone { head: f3(j), tail: f3(b), side: None, square: 2.0, sections: ring(0.0).into_iter().chain(ring(1.0)).collect() },
+                    Bone { forms: Vec::new(), head: f3(a), tail: f3(j), side: None, square: 2.0, sections: ring(0.0).into_iter().chain(ring(1.0)).collect() },
+                    Bone { forms: Vec::new(), head: f3(j), tail: f3(b), side: None, square: 2.0, sections: ring(0.0).into_iter().chain(ring(1.0)).collect() },
                 ];
                 let f = Flesh::new(&bones, &[], width as f32, 0.05).unwrap();
                 // 1-Lipschitz.
@@ -893,8 +995,8 @@ fn the_width_falls_to_nothing_as_two_bones_come_into_line() {
     let line = |bend: f64| {
         let (s, c) = dmath::sin_cos_f64(bend * dmath::PI / 180.0);
         let bones = vec![
-            Bone { head: [0.0, -0.3, 0.0], tail: [0.0; 3], side: None, square: 2.0, sections: vec![round(0.0), round(1.0)] },
-            Bone { head: [0.0; 3], tail: [(0.3 * s) as f32, (0.3 * c) as f32, 0.0], side: None, square: 2.0, sections: vec![round(0.0), round(1.0)] },
+            Bone { forms: Vec::new(), head: [0.0, -0.3, 0.0], tail: [0.0; 3], side: None, square: 2.0, sections: vec![round(0.0), round(1.0)] },
+            Bone { forms: Vec::new(), head: [0.0; 3], tail: [(0.3 * s) as f32, (0.3 * c) as f32, 0.0], side: None, square: 2.0, sections: vec![round(0.0), round(1.0)] },
         ];
         Flesh::jointed(&bones, &[], 0.02, 0.05, &joints_of(&bones, &[None, Some(0)])).unwrap()
     };
@@ -916,8 +1018,8 @@ fn a_step_in_size_takes_its_share_of_the_width() {
     let seam = |step: f32| {
         let (a, b) = (0.05f32, 0.05 * (1.0 - step));
         let bones = vec![
-            Bone { head: [0.0, -0.3, 0.0], tail: [0.0; 3], side: None, square: 2.0, sections: vec![[0.0, a, a], [1.0, a, a]] },
-            Bone { head: [0.0; 3], tail: [0.0, 0.3, 0.0], side: None, square: 2.0, sections: vec![[0.0, b, b], [1.0, b, b]] },
+            Bone { forms: Vec::new(), head: [0.0, -0.3, 0.0], tail: [0.0; 3], side: None, square: 2.0, sections: vec![[0.0, a, a], [1.0, a, a]] },
+            Bone { forms: Vec::new(), head: [0.0; 3], tail: [0.0, 0.3, 0.0], side: None, square: 2.0, sections: vec![[0.0, b, b], [1.0, b, b]] },
         ];
         let f = Flesh::jointed(&bones, &[], k, 0.05, &joints_of(&bones, &[None, Some(0)])).unwrap();
         f.seams.first().map(|s| s.width)
@@ -938,13 +1040,13 @@ fn a_step_in_size_takes_its_share_of_the_width() {
 /// children, all one group; the first `take` of them.
 fn hub_of_seams(take: usize) -> Result<Flesh, CaroError> {
     let round = |r: f32| vec![[0.0, r, r], [1.0, r, r]];
-    let mut bones = vec![Bone { head: [0.0, -0.3, 0.0], tail: [0.0; 3], side: None, square: 2.0, sections: round(0.04) }];
+    let mut bones = vec![Bone { forms: Vec::new(), head: [0.0, -0.3, 0.0], tail: [0.0; 3], side: None, square: 2.0, sections: round(0.04) }];
     for i in 0..12 {
         // Twelve directions over the upper half (a spiral), none along the root.
         let z = 0.1 + 0.85 * (f64::from(i) + 0.5) / 12.0;
         let (s, c) = dmath::sin_cos_f64(2.399_963 * f64::from(i));
         let w = (1.0 - z * z).sqrt();
-        bones.push(Bone { head: [0.0; 3], tail: f3(dscale([w * c, z, w * s], 0.2)), side: None, square: 2.0, sections: round(0.03) });
+        bones.push(Bone { forms: Vec::new(), head: [0.0; 3], tail: f3(dscale([w * c, z, w * s], 0.2)), side: None, square: 2.0, sections: round(0.03) });
     }
     let parents: Vec<Option<usize>> = (0..13).map(|i| (i > 0).then_some(0)).collect();
     let mut joints = joints_of(&bones, &parents);
@@ -1000,7 +1102,7 @@ fn a_straight_joint_has_no_ring() {
                 let (s, c) = dmath::sin_cos_f64(bend * dmath::PI / 180.0);
                 let pts = [[0.0, -0.5, 0.0], [0.0, -0.15, 0.0], [0.0, 0.15, 0.0], [0.3 * s, 0.15 + 0.3 * c, 0.0]];
                 let ring = |at: f32| [at, radius as f32, radius as f32];
-                let bones: Vec<Bone> = (0..3).map(|i| Bone { head: f3(pts[i]), tail: f3(pts[i + 1]), side: None, square: 2.0, sections: vec![ring(0.0), ring(1.0)] }).collect();
+                let bones: Vec<Bone> = (0..3).map(|i| Bone { forms: Vec::new(), head: f3(pts[i]), tail: f3(pts[i + 1]), side: None, square: 2.0, sections: vec![ring(0.0), ring(1.0)] }).collect();
                 let f = Flesh::jointed(&bones, &[], width as f32, 0.05, &joints_of(&bones, &[None, Some(0), Some(1)])).unwrap();
                 let mut bulge = 0.0f64;
                 for _ in 0..1500 {
@@ -1034,8 +1136,8 @@ fn a_bent_joint_keeps_its_bulge_under_the_bound() {
                 let (a, j, b) = ([0.0, -0.4, 0.0], [0.0, 0.0, 0.0], [s * 0.4, c * 0.4, 0.0]);
                 let ring = |at: f32| [at, radius as f32, radius as f32];
                 let bones = vec![
-                    Bone { head: f3(a), tail: f3(j), side: None, square: 2.0, sections: vec![ring(0.0), ring(1.0)] },
-                    Bone { head: f3(j), tail: f3(b), side: None, square: 2.0, sections: vec![ring(0.0), ring(1.0)] },
+                    Bone { forms: Vec::new(), head: f3(a), tail: f3(j), side: None, square: 2.0, sections: vec![ring(0.0), ring(1.0)] },
+                    Bone { forms: Vec::new(), head: f3(j), tail: f3(b), side: None, square: 2.0, sections: vec![ring(0.0), ring(1.0)] },
                 ];
                 let f = Flesh::jointed(&bones, &[], width as f32, 0.05, &joints_of(&bones, &[None, Some(0)])).unwrap();
                 for _ in 0..2000 {
@@ -1062,7 +1164,7 @@ fn a_bent_joint_keeps_its_bulge_under_the_bound() {
 
 /// A round bone of constant radius from `a` to `b`.
 fn rod(a: D3, b: D3, radius: f32) -> Bone {
-    Bone { head: f3(a), tail: f3(b), side: None, square: 2.0, sections: vec![[0.0, radius, radius], [1.0, radius, radius]] }
+    Bone { forms: Vec::new(), head: f3(a), tail: f3(b), side: None, square: 2.0, sections: vec![[0.0, radius, radius], [1.0, radius, radius]] }
 }
 
 /// A trunk run straight through a joint at the origin along x (two bones of radius 5 cm), and
@@ -1210,7 +1312,7 @@ fn a_run_that_tapers_at_one_rate_is_straight() {
     let ys = [-0.3f32, -0.1, 0.1, 0.3];
     let a = |y: f32| 0.045 - 0.05 * y;
     let bones: Vec<Bone> = (0..3)
-        .map(|i| Bone { head: [0.0, ys[i], 0.0], tail: [0.0, ys[i + 1], 0.0], side: None, square: 2.0, sections: vec![at(0.0, a(ys[i])), at(1.0, a(ys[i + 1]))] })
+        .map(|i| Bone { forms: Vec::new(), head: [0.0, ys[i], 0.0], tail: [0.0, ys[i + 1], 0.0], side: None, square: 2.0, sections: vec![at(0.0, a(ys[i])), at(1.0, a(ys[i + 1]))] })
         .collect();
     let run = Flesh::jointed(&bones, &[], 0.02, 0.05, &joints_of(&bones, &[None, Some(0), Some(1)])).unwrap();
     assert_eq!(run.seams(), 2, "both joints run on");
@@ -1244,7 +1346,7 @@ fn a_run_that_tapers_at_one_rate_is_straight() {
         let t = turn(&run, [0.0, f64::from(y), 0.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]);
         assert!(t < 0.1, "the run turns by {t} degrees across its joint at {y}");
     }
-    let five = Bone { head: [0.0, -0.3, 0.0], tail: [0.0, 0.3, 0.0], side: None, square: 3.0, sections: vec![[0.0, 0.06, 0.05], [0.25, 0.055, 0.05], [0.5, 0.05, 0.03], [0.75, 0.04, 0.035], [1.0, 0.03, 0.03]] };
+    let five = Bone { forms: Vec::new(), head: [0.0, -0.3, 0.0], tail: [0.0, 0.3, 0.0], side: None, square: 3.0, sections: vec![[0.0, 0.06, 0.05], [0.25, 0.055, 0.05], [0.5, 0.05, 0.03], [0.75, 0.04, 0.035], [1.0, 0.03, 0.03]] };
     let one = Flesh::new(std::slice::from_ref(&five), &[], 0.0, 0.05).unwrap();
     for j in 1..4 {
         let y = -0.3 + 0.6 * f64::from(j) / 4.0;
@@ -1514,7 +1616,7 @@ fn hub(r: &mut Rng) -> (Flesh, D3) {
             // Straight on from the root, of its size to a few percent (a seam: 7.8).
             let s = |r: &mut Rng, v: f32| v * (1.0 + r.range(-0.03, 0.03)) as f32;
             let (a0, b0, a1, b1) = (s(r, ra), s(r, rb), s(r, ra), s(r, rb));
-            Bone { head: f3(head), tail: f3(add(head, dscale(dir, r.log(0.03, 0.3)))), side: None, square, sections: vec![[0.0, a0, b0], [1.0, a1, b1]] }
+            Bone { forms: Vec::new(), head: f3(head), tail: f3(add(head, dscale(dir, r.log(0.03, 0.3)))), side: None, square, sections: vec![[0.0, a0, b0], [1.0, a1, b1]] }
         };
         let mut bones = vec![run(r, add(centre, dscale(root, -0.3)), root)];
         bones[0].tail = f3(centre);
@@ -1629,8 +1731,9 @@ fn many_parts_at_one_point_keep_the_cull_and_the_bound() {
 
 /// What [`many_parts_at_one_point_keep_the_cull_and_the_bound`] read, in debug and in release
 /// (moved on 2026-11-28, on purpose: a tapering run's joint takes the width of the angle at which
-/// its bones' surfaces cross, 7.8, not of its bend alone).
-const HUB_BITS: u64 = 0xafb9_c838_6ba7_d48e;
+/// its bones' surfaces cross, 7.8, not of its bend alone; and on 2026-12-05 by 7.13 alone: with
+/// [`LOCAL_FROM`] infinite the old bits were read).
+const HUB_BITS: u64 = 0x7bd4_d69b_c1cc_138e;
 
 /// 7.9, "Where the capsule takes over": outside a random bone or swell, within a value of `2K`
 /// of its surface (`4K / (ρ − 1)` where `ρ = L R / m_min` is over 3, and below the gauge's
@@ -1750,6 +1853,24 @@ fn a_far_ball_is_pruned_by_the_capsules() {
 // Bits, refusals.
 
 /// The same bits in debug and in release: a fixed set of samples, hashed.
+/// Two bodies that differ only in 7.12's forms (an offset mirrored: the same `|o|`, the same
+/// `L` and `R`) or in a station's squareness are two nodes; the same body twice is one.
+#[test]
+fn a_bodys_key_holds_its_forms() {
+    let bone = |o: f32, p: f32| Bone {
+        head: [0.0; 3],
+        tail: [0.0, 0.4, 0.0],
+        side: None,
+        square: 2.0,
+        sections: vec![[0.0, 0.05, 0.04], [1.0, 0.04, 0.03]],
+        forms: vec![Form { back: 0.03, offset: [0.0, o], square: 2.0 }, Form { back: 0.02, offset: [0.0, o], square: p }],
+    };
+    let node = |o: f32, p: f32| Carnis::new(Flesh::new(&[bone(o, p)], &[], 0.0, 0.05).unwrap());
+    assert!(node(0.01, 3.0) == node(0.01, 3.0));
+    assert!(node(0.01, 3.0) != node(-0.01, 3.0), "a mirrored offset");
+    assert!(node(0.01, 3.0) != node(0.01, 4.0), "a squareness");
+}
+
 #[test]
 fn the_same_bits_in_every_build() {
     let mut r = Rng(0xCA20_0008);
@@ -1780,13 +1901,14 @@ fn the_same_bits_in_every_build() {
 
 /// What [`the_same_bits_in_every_build`] read in a debug build and in a release build (moved on
 /// 2026-11-28, on purpose: 7.9's join, the sloped ends of 7.1 and their caps, the step's share
-/// and the softened width of 7.8, the widened reach and its hold at `4K`).
-const BITS: u64 = 0x87e7_e62f_cd19_70b0;
+/// and the softened width of 7.8, the widened reach and its hold at `4K`; and on 2026-12-05 by
+/// 7.13's local divisor alone: with [`LOCAL_FROM`] infinite the old bits were read).
+const BITS: u64 = 0x59e6_9ddf_66e0_0237;
 
 /// Every refusal names what failed.
 #[test]
 fn hostile_bodies_are_refused_with_a_reason() {
-    let good = Bone { head: [0.0; 3], tail: [0.0, 1.0, 0.0], side: None, square: 2.0, sections: vec![[0.0, 0.1, 0.1], [1.0, 0.05, 0.05]] };
+    let good = Bone { forms: Vec::new(), head: [0.0; 3], tail: [0.0, 1.0, 0.0], side: None, square: 2.0, sections: vec![[0.0, 0.1, 0.1], [1.0, 0.05, 0.05]] };
     let code = |bones: &[Bone], swells: &[Swell], smooth: f32, keep: f32| Flesh::new(bones, swells, smooth, keep).err().map(|e| e.code);
     assert!(code(std::slice::from_ref(&good), &[], 0.02, 0.04).is_none());
     let with = |f: &dyn Fn(&mut Bone)| {
@@ -1804,6 +1926,21 @@ fn hostile_bodies_are_refused_with_a_reason() {
     assert_eq!(with(&|b| b.sections[1][0] = 3.0), Some("section_along"));
     assert_eq!(with(&|b| b.sections = vec![[0.0, 0.1, 0.1]; 9]), Some("bone_sections"));
     assert_eq!(with(&|b| b.tail = b.head), Some("point_bone_sections"));
+    // 7.12: a middle that moves faster than OFFSET_SLOPE along the bone; at the limit it builds.
+    // (On a bone 0.1 m long: a middle moved by `o` over it moves at `10 o` a metre.)
+    let off = |o: f32| move |b: &mut Bone| {
+        b.tail = [0.0, 0.1, 0.0];
+        b.forms = vec![Form { back: 0.1, offset: [0.0, 0.0], square: 2.0 }, Form { back: 0.05, offset: [0.0, o], square: 2.0 }];
+    };
+    assert_eq!(with(&off(0.101 * OFFSET_SLOPE)), Some("section_offset_slope"));
+    assert_eq!(with(&off(0.099 * OFFSET_SLOPE)), None);
+    let mut swing = good.clone();
+    off(0.0)(&mut swing);
+    swing.forms[0].offset = [5.0, 0.0];
+    swing.forms[1].offset = [-5.0, 0.0];
+    let e = Flesh::new(&[swing], &[], 0.02, 0.04).unwrap_err();
+    assert_eq!((e.code, e.section, e.limits), ("section_offset_slope", Some(1), Some((0.0, f64::from(OFFSET_SLOPE)))));
+    assert!(e.measured.is_some_and(|m| (m - 100.0).abs() < 1e-3), "{e:?}");
     assert_eq!(code(std::slice::from_ref(&good), &[], -0.1, 0.04), Some("smooth"));
     assert_eq!(code(std::slice::from_ref(&good), &[], 0.02, 0.0), Some("keep"));
     assert_eq!(code(&[], &[], 0.02, 0.04), Some("no_flesh"));
@@ -2181,4 +2318,372 @@ fn shading_across_a_parting_turns_as_the_field_does() {
         assert!(seen >= 8, "{name} level {k}: only {seen} edges across the valley");
         assert!(most <= VALLEY_SLACK, "{name} level {k}: the normals turn {most} degrees past the field across the valley");
     }
+}
+
+// ---------------------------------------------------------------------------------------
+// 7.12 and 7.13 in bodies.
+
+/// 7.6, "Over a ball", for bodies whose bones carry forms (7.12) and local divisors (7.13): on a
+/// grid of balls over each body, [`Flesh::range_among`] (the list [`Flesh::meets`] gave, and
+/// none) holds the value at the ball's middle and at forty points in it; and how loose the
+/// range is against the spread of those samples, measured.
+#[test]
+fn ranges_hold_every_value_of_formed_bodies() {
+    let mut r = Rng(0xCA20_7126);
+    let (mut balls, mut formed, mut local) = (0u32, 0u32, 0u32);
+    let (mut over_seen, mut over_width) = (Vec::new(), Vec::new());
+    let mut list = Vec::new();
+    while balls < 12_000 {
+        let mut bones: Vec<Bone> = (0..1 + r.pick(4)).map(|_| random_bone(&mut r)).collect();
+        for b in &mut bones {
+            if r.unit() < 0.8 {
+                give_forms(&mut r, b);
+            }
+        }
+        let smooth = r.range(0.001, 0.05) as f32;
+        let Ok(f) = Flesh::new(&bones, &[], smooth, r.range(0.005, 0.1) as f32) else { continue };
+        for p in &f.parts {
+            if let Part::Bone(b) = p {
+                formed += u32::from(!b.plain);
+                local += u32::from(b.local);
+            }
+        }
+        let (lo, hi) = bounds(&f, 0.02);
+        for cell in 0..125usize {
+            let at = [cell % 5, (cell / 5) % 5, cell / 25];
+            let o = f3([0, 1, 2].map(|c| lo[c] + (at[c] as f64 + r.range(0.2, 0.8)) / 5.0 * (hi[c] - lo[c])));
+            let rad = r.log(0.001, 0.08) as f32;
+            f.meets(o, rad, &mut list);
+            for among in [Some(&list[..]), None] {
+                let (a, b) = f.range_among(o, rad, among);
+                let (mut least, mut most) = (f32::INFINITY, f32::NEG_INFINITY);
+                for s in 0..41 {
+                    let x = if s == 0 {
+                        o
+                    } else {
+                        loop {
+                            let d = [r.range(-1.0, 1.0), r.range(-1.0, 1.0), r.range(-1.0, 1.0)];
+                            if dlen(d) <= 1.0 {
+                                break f3(add(d3(o), dscale(d, f64::from(rad))));
+                            }
+                        }
+                    };
+                    let v = f.value(x);
+                    assert!(a <= v && v <= b, "{v} outside [{a}, {b}] at {x:?}, a ball of {rad} about {o:?}");
+                    least = least.min(v);
+                    most = most.max(v);
+                }
+                // How loose, where the range's top is not the held level.
+                if among.is_some() && b > a && b < f.keep {
+                    over_width.push(f64::from(b - a) / (2.0 * f64::from(rad)));
+                    if most > least {
+                        over_seen.push(f64::from(b - a) / f64::from(most - least));
+                    }
+                }
+            }
+            balls += 1;
+        }
+    }
+    let mid = |v: &mut Vec<f64>, q: f64| {
+        v.sort_by(f64::total_cmp);
+        v[((v.len() - 1) as f64 * q) as usize]
+    };
+    assert!(
+        formed > 150 && local > 60,
+        "the case: {balls} balls, {formed} formed bones, {local} with a local divisor; the range over the samples' spread: median {:.2}, 90th {:.2}; over the ball's width: median {:.3}, 90th {:.3}",
+        mid(&mut over_seen, 0.5),
+        mid(&mut over_seen, 0.9),
+        mid(&mut over_width, 0.5),
+        mid(&mut over_width, 0.9)
+    );
+}
+
+/// A girth about the line `x = z = 0` at height `y`: the perimeter of the field's zero, found by
+/// halving along 64 rays.
+fn girth_at(f: &Flesh, y: f64) -> f64 {
+    let point = |th: f64| {
+        let (s, c) = dmath::sin_cos_f64(th);
+        let (mut a, mut b) = (0.0f64, 0.4f64);
+        for _ in 0..60 {
+            let mid = 0.5 * (a + b);
+            if f.value(f3([mid * c, y, mid * s])) <= 0.0 {
+                a = mid;
+            } else {
+                b = mid;
+            }
+        }
+        [a * c, a * s]
+    };
+    let ps: Vec<[f64; 2]> = (0..64).map(|i| point(2.0 * dmath::PI * f64::from(i) / 64.0)).collect();
+    (0..64).map(|i| {
+        let (p, q) = (ps[i], ps[(i + 1) % 64]);
+        ((p[0] - q[0]) * (p[0] - q[0]) + (p[1] - q[1]) * (p[1] - q[1])).sqrt()
+    })
+    .sum()
+}
+
+/// 7.13: a thigh whose size steps by 5 mm over its top 5 mm, jointed to a shin bent by 60
+/// degrees, keeps the knee's girth within 0.5% of the same thigh without the step (one divisor
+/// for the whole thigh, the step's, moved it far more).
+#[test]
+fn a_step_at_a_bones_top_leaves_the_girth_at_its_far_joint() {
+    let leg = |top: f32| {
+        let thigh = Bone { forms: Vec::new(), head: [0.0, 0.9, 0.0], tail: [0.0, 0.45, 0.0], side: None, square: 2.0, sections: vec![[0.0, top, top], [0.011, 0.08, 0.08], [1.0, 0.05, 0.05]] };
+        // The shin bent forward by 60 degrees, so that the join acts at the knee (7.8).
+        let shin = Bone { forms: Vec::new(), head: [0.0, 0.45, 0.0], tail: [0.0, 0.24, 0.363_731], side: None, square: 2.0, sections: vec![[0.0, 0.05, 0.05], [1.0, 0.035, 0.035]] };
+        let bones = vec![thigh, shin];
+        Flesh::jointed(&bones, &[], 0.02, 0.04, &joints_of(&bones, &[None, Some(0)])).expect("a leg")
+    };
+    let (plain, stepped) = (leg(0.08), leg(0.085));
+    let thigh = |f: &Flesh| match &f.parts[0] {
+        Part::Bone(b) => (b.local, b.lip),
+        Part::Egg(_) => unreachable!(),
+    };
+    let (g0, g1) = (girth_at(&plain, 0.45), girth_at(&stepped, 0.45));
+    let off = (g1 - g0).abs() / g0;
+    assert!(
+        off < 0.005,
+        "the knee's girth moved {:.3}% for a step at the thigh's top ({g0:.5} m without the step, {g1:.5} m with it; the thigh's divisor {:?} and {:?})",
+        100.0 * off,
+        thigh(&plain),
+        thigh(&stepped)
+    );
+    assert!(thigh(&stepped).0 && !thigh(&plain).0, "only the stepped thigh takes a local divisor");
+}
+
+/// [`one`] whose bone has no forms (or a swell): for the tests whose reference reads a section
+/// as 7.3 has it, centred and of one depth (they do not yet cover 7.12's forms).
+fn one_plain(r: &mut Rng) -> Flesh {
+    loop {
+        let f = one(r);
+        if !matches!(&f.parts[0], Part::Bone(b) if !b.plain) {
+            return f;
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// 7.12 at the schema's limits: formed bones made to be hard (sizes at the least the schema
+// takes, offsets of the schema's most, squareness alternating 2 and 12, stations a hair apart,
+// the back alone stepping), and points on the plane where front meets back.
+
+fn hard_size(r: &mut Rng) -> f32 {
+    (match r.pick(5) {
+        0 => f64::from(SIZE.0),
+        1 => r.log(0.0005, 0.005),
+        2 => r.log(0.005, 0.05),
+        3 => r.log(0.05, 0.5),
+        _ => r.log(0.5, 2.0),
+    }) as f32
+}
+
+fn hard_bone(r: &mut Rng) -> Bone {
+    let head = [r.range(-0.3, 0.3), r.range(-0.3, 0.3), r.range(-0.3, 0.3)];
+    let length = r.log(0.005, 1.0);
+    let tail = add(head, dscale(r.dir(), length));
+    let count = 2 + r.pick(MAX_STATIONS - 1);
+    let packed = r.unit() < 0.3;
+    let (sq_mode, off_mode, size_mode) = (r.pick(3), r.pick(6), r.pick(3));
+    let mut sections = Vec::new();
+    let mut forms = Vec::new();
+    let base = [hard_size(r), hard_size(r), hard_size(r)];
+    for j in 0..count {
+        let t = if packed { 0.2 + 0.0011 * j as f64 } else { -0.2 + 1.4 * j as f64 / (count - 1) as f64 };
+        // 0: every size its own; 1: the sizes alike (only the forms change); 2: the back alone steps.
+        let (a, front, back) = match size_mode {
+            0 => (hard_size(r), hard_size(r), hard_size(r)),
+            1 => (base[0], base[1], base[2]),
+            _ => (base[0], base[1], if j % 2 == 0 { SIZE.0 } else { base[2].max(0.1) }),
+        };
+        sections.push([t as f32, a, front]);
+        let reach = f64::from(a.max(front).max(back));
+        let offset = match off_mode {
+            0 => [0.0, 0.0],
+            1 => [if j % 2 == 0 { OFFSET } else { -OFFSET }, 0.0],
+            2 => [0.0, if j % 2 == 0 { OFFSET } else { -OFFSET }],
+            3 => [(reach * r.range(-3.0, 3.0)) as f32, (reach * r.range(-3.0, 3.0)) as f32],
+            4 => [OFFSET, -OFFSET],
+            _ => [r.range(-0.5, 0.5) as f32, r.range(-0.5, 0.5) as f32],
+        };
+        let square = match sq_mode {
+            0 => 2.0,
+            1 => {
+                if j % 2 == 0 {
+                    SQUARE.0
+                } else {
+                    SQUARE.1
+                }
+            }
+            _ => r.range(2.0, 12.0) as f32,
+        };
+        forms.push(Form { back, offset, square });
+    }
+    Bone { head: f3(head), tail: f3(tail), side: (r.unit() < 0.5).then(|| f3(r.dir())), square: if r.unit() < 0.5 { 2.0 } else { 12.0 }, sections, forms }
+}
+
+/// A point about a formed bone's section at a random place: on rays from its middle at gauges
+/// from a hundredth to four, a third of them on the plane where front meets back; some past
+/// the ends.
+fn hard_point(r: &mut Rng, b: &Shaft) -> D3 {
+    let (t0, t1) = (f64::from(b.t0), f64::from(b.t1));
+    let span = (t1 - t0).max(1e-3);
+    let t = if r.unit() < 0.2 { [t0, t1][r.pick(2)] + r.range(-0.3, 0.3) * span } else { r.range(t0, t1) };
+    let tau = t.clamp(t0, t1) as f32;
+    let (i, f) = b.locate(tau);
+    let [a, front, back, ou, ov, _] = b.forms_at(i, f).map(f64::from);
+    let s = if r.unit() < 0.5 { r.range(0.8, 1.2) } else { r.log(0.01, 4.0) };
+    let (sn, cs) = dmath::sin_cos_f64(r.range(0.0, 2.0 * dmath::PI));
+    let u = ou + s * a * cs;
+    let v = if r.unit() < 0.33 { ov + r.range(-1.0, 1.0) * r.log(1e-7, 1e-2) * front.min(back) } else { ov + s * if sn >= 0.0 { front } else { back } * sn };
+    let (o, fr) = (d3(b.origin), b.frame.map(d3));
+    add(add(add(o, dscale(fr[0], t)), dscale(fr[1], u)), dscale(fr[2], v))
+}
+
+/// 7.12 (1) and (2), 7.13: every hard formed (and local) bone's field changes no faster than
+/// the distance, f32 and f64, with pairs from a hair to far, crossing the front-back plane, at
+/// the caps.
+#[test]
+fn hard_formed_bones_change_no_faster_than_the_distance() {
+    let mut r = Rng(0x5EED_4E71);
+    let (mut bones, mut local, mut pairs) = (0u32, 0u32, 0u64);
+    let (mut worst32, mut worst64) = (0.0f64, 0.0f64);
+    let mut fails = Vec::new();
+    while bones < 4000 {
+        let bone = hard_bone(&mut r);
+        let Ok(f) = Flesh::new(std::slice::from_ref(&bone), &[], 0.0, 1.0) else { continue };
+        let Part::Bone(b) = &f.parts[0] else { continue };
+        bones += 1;
+        local += u32::from(b.local);
+        for _ in 0..400 {
+            let x = hard_point(&mut r, b);
+            let step = r.log(1e-6, 0.5) * if r.unit() < 0.5 { f64::from(b.least) } else { 1.0 };
+            let y = add(x, dscale(r.dir(), step));
+            let (xf, yf) = (f3(x), f3(y));
+            let d = dist(xf, yf);
+            if d == 0.0 {
+                continue;
+            }
+            pairs += 1;
+            let (rx, ry) = (ref_part(&f.parts[0], d3(xf)), ref_part(&f.parts[0], d3(yf)));
+            let r64 = (rx.field - ry.field).abs() / d;
+            worst64 = worst64.max(r64);
+            if (rx.field - ry.field).abs() > d * (1.0 + 1e-6) + 1e-12 && fails.len() < 10 {
+                fails.push(format!("f64 {r64} at {xf:?} {yf:?} bone {bone:?}"));
+            }
+            let (fx, fy) = (f.part_field(0, xf), f.part_field(0, yf));
+            let allowed = d * (1.0 + 1e-6) + f64::from(f.slack(xf) + f.slack(yf));
+            let change = f64::from((fx - fy).abs());
+            worst32 = worst32.max(change / allowed);
+            if change > allowed && fails.len() < 10 {
+                fails.push(format!("f32 {change} > {allowed} at {xf:?} {yf:?} bone {bone:?}"));
+            }
+        }
+    }
+    assert!(fails.is_empty(), "{} bones ({local} local), {pairs} pairs; worst f64 {worst64}, f32 {worst32}\n{}", bones, fails.join("\n"));
+    assert!(local > 100 && worst64 > 0.9, "the case: {bones} bones, {local} local, {pairs} pairs; worst f64 {worst64}, f32 {worst32}");
+}
+
+/// 7.12 (3) for formed bones: at a station the field's sign is the side of the section that
+/// the recipe's own numbers give (its middle, half width, front and back depths and
+/// squareness), independent of the code's interpolation, since at a station the profile is the
+/// station's own numbers. A mismatch counts only where |F| is above 1e-7 m: on bones whose `L`
+/// is in the thousands, the f32 place of a station moves the gauge by about that much.
+#[test]
+fn a_formed_bones_sign_at_its_stations_is_its_recipes() {
+    let mut r = Rng(0x5EED_5167);
+    let (mut checked, mut wrong) = (0u32, Vec::new());
+    let (mut tiny, mut tiny_most, mut tiny_lip) = (0u32, 0.0f64, f64::INFINITY);
+    let mut bones = 0;
+    while bones < 3000 {
+        let bone = hard_bone(&mut r);
+        let Ok(f) = Flesh::new(std::slice::from_ref(&bone), &[], 0.0, 1.0) else { continue };
+        let Part::Bone(b) = &f.parts[0] else { continue };
+        bones += 1;
+        let (fr, _) = frame_of(&bone);
+        for _ in 0..60 {
+            let j = r.pick(bone.sections.len());
+            let s = bone.sections[j];
+            let fm = bone.forms[j];
+            let (a, front, back) = (f64::from(s[1]), f64::from(s[2]), f64::from(fm.back));
+            let (ou, ov) = (f64::from(fm.offset[0]), f64::from(fm.offset[1]));
+            let t = f64::from(b.stations[j]);
+            let g = r.range(0.5, 1.5);
+            let (sn, cs) = dmath::sin_cos_f64(r.range(0.0, 2.0 * dmath::PI));
+            let (du, dv) = (g * a * cs, g * if sn >= 0.0 { front } else { back } * sn);
+            let p = f64::from(fm.square);
+            let n = ref_gauge(p, du.abs() / a, dv.abs() / if dv >= 0.0 { front } else { back });
+            if (n - 1.0).abs() < 2e-3 {
+                continue;
+            }
+            let x = add(add(add(d3(bone.head), dscale(fr[0], t)), dscale(fr[1], ou + du)), dscale(fr[2], ov + dv));
+            let v = ref_part(&f.parts[0], x).field;
+            checked += 1;
+            if (v < 0.0) != (n < 1.0) {
+                if v.abs() < 1e-7 {
+                    tiny += 1;
+                    tiny_most = tiny_most.max(v.abs());
+                    tiny_lip = tiny_lip.min(f64::from(b.lip));
+                } else if wrong.len() < 10 {
+                    wrong.push(format!("station {j}: gauge {n} but field {v}; bone {bone:?}"));
+                }
+            }
+        }
+    }
+    let report = format!("{checked} checked; {tiny} tiny mismatches (|field| at most {tiny_most}, least L among them {tiny_lip})");
+    assert!(wrong.is_empty(), "{report}\n{}", wrong.join("\n"));
+    assert!(checked > 100_000, "the case: {report}");
+}
+
+/// 7.5's ranges over balls of hard formed bodies (one to three bones, joined) hold every
+/// sampled value, a third of the samples on a section's surface or seam inside the ball.
+#[test]
+fn ranges_hold_every_value_of_hard_formed_bodies() {
+    let mut r = Rng(0x5EED_7A46);
+    let (mut balls, mut samples, mut list) = (0u32, 0u64, Vec::new());
+    let mut wrong = Vec::new();
+    let mut tight = f64::INFINITY;
+    while balls < 20_000 {
+        let n = 1 + r.pick(3);
+        let bones: Vec<Bone> = (0..n).map(|_| hard_bone(&mut r)).collect();
+        let Ok(f) = Flesh::new(&bones, &[], r.log(0.001, 0.05) as f32, r.log(0.005, 1.0) as f32) else { continue };
+        for _ in 0..40 {
+            let k = r.pick(f.parts.len());
+            let Part::Bone(b) = &f.parts[k] else { continue };
+            let o = f3(hard_point(&mut r, b));
+            let rad = r.log(1e-4, 0.3) as f32;
+            balls += 1;
+            f.meets(o, rad, &mut list);
+            for among in [Some(&list[..]), None] {
+                let (lo, hi) = f.range_among(o, rad, among);
+                for s in 0..60 {
+                    let x = if s == 0 {
+                        o
+                    } else if s % 3 == 0 {
+                        // a point of the same bone near its surface or seam, kept if within the ball
+                        let p = f3(hard_point(&mut r, b));
+                        if dist(p, o) > f64::from(rad) {
+                            continue;
+                        }
+                        p
+                    } else {
+                        loop {
+                            let d = [r.range(-1.0, 1.0), r.range(-1.0, 1.0), r.range(-1.0, 1.0)];
+                            if dlen(d) <= 1.0 {
+                                break f3(add(d3(o), dscale(d, f64::from(rad))));
+                            }
+                        }
+                    };
+                    samples += 1;
+                    let v = f.value(x);
+                    if hi < f.keep {
+                        tight = tight.min(f64::from(hi - v).min(f64::from(v - lo)));
+                    }
+                    if !(lo <= v && v <= hi) && wrong.len() < 10 {
+                        wrong.push(format!("{v} outside [{lo}, {hi}] at {x:?}, ball {rad} about {o:?}; bones {bones:?}"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{balls} balls, {samples} samples, least margin {tight}\n{}", wrong.join("\n"));
 }

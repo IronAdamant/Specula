@@ -180,6 +180,7 @@ const SHAPES: &[(&str, &[Field])] = &[
     ("intersection", procgen::CSG_FIELDS),
     ("sdf", procgen::SDF_FIELDS),
     ("figure", procgen::FIGURE_FIELDS),
+    ("homo", procgen::HOMO_FIELDS),
     ("body", caro::BODY_FIELDS),
     ("form", form::FORM_FIELDS),
 ];
@@ -608,9 +609,9 @@ impl Parser<'_> {
                 let mut rows = Vec::with_capacity(items.len());
                 for (i, row) in items.iter().enumerate() {
                     let p = format!("{path}[{i}]");
-                    let cells = self.list(&p, row, "a point [a, b] (2 to 4 numbers)")?;
-                    if !(2..=4).contains(&cells.len()) {
-                        return Err(type_err(&p, "a point with 2 to 4 numbers"));
+                    let cells = self.list(&p, row, "a point [a, b] (2 to 7 numbers)")?;
+                    if !(2..=7).contains(&cells.len()) {
+                        return Err(type_err(&p, "a point with 2 to 7 numbers"));
                     }
                     rows.push(Val::List(cells.iter().enumerate().map(|(k, x)| self.expr(&format!("{p}[{k}]"), x).map(Val::Num)).collect::<Result<_, _>>()?));
                 }
@@ -1473,7 +1474,7 @@ pub fn build_recipe(recipe: &Recipe, params: &BuildParams) -> Result<Model, Reci
     let mut coarse = CoarseOnce::default();
     let procedural = recipe.parts.iter().any(|p| match &p.source {
         Source::Generate(_) => true,
-        Source::Shape(n) => matches!(n.op.as_str(), "union" | "difference" | "intersection" | "sdf" | "figure" | "body"),
+        Source::Shape(n) => matches!(n.op.as_str(), "union" | "difference" | "intersection" | "sdf" | "figure" | "body" | "homo"),
         Source::Include { .. } => false,
     });
     for (i, &ratio) in recipe.lod_ratios.iter().enumerate() {
@@ -1744,6 +1745,9 @@ struct Tally {
     terrain_transform: std::cell::Cell<Option<Affine>>,
     /// Boolean and texture work spent so far (all budgets are per build).
     work: std::cell::Cell<u64>,
+    /// Work spent finding a person's grid on meshes not used, against its own limit
+    /// ([`procgen::MAX_PERSON_SEARCH_WORK`]).
+    search_work: std::cell::Cell<u64>,
     /// What the shape being built noted of how round it is, until it has a slot.
     round_notes: std::cell::RefCell<Vec<crate::facet::Note>>,
     /// The round shapes so far, each on its slot, with what has been done to them since
@@ -2916,7 +2920,7 @@ impl Ctx<'_> {
                 )
             }
             "union" | "difference" | "intersection" => return self.csg_shape(n),
-            "sdf" | "figure" | "body" => return self.sdf_shape(n),
+            "sdf" | "figure" | "body" | "homo" => return self.sdf_shape(n),
             "form" => return self.form_shape(n),
             other => return Err(e(&n.path, ErrorCode::UnknownOp, format!("unknown shape '{other}'"))),
         };
@@ -3238,7 +3242,7 @@ mod form;
 mod procgen;
 mod schema;
 pub use schema::{schema, SCHEMA_EXAMPLE, SCHEMA_FIRST_BYTES};
-pub use procgen::{generator_names, sdf_names, MAX_KIND_VARIANTS};
+pub use procgen::{generator_names, sdf_names, MAX_BUILD_WORK, MAX_KIND_VARIANTS, MAX_PERSON_SEARCH_WORK};
 
 #[cfg(test)]
 mod tests;

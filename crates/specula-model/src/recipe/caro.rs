@@ -179,7 +179,10 @@ fn caro_path(n: &Node, defs: &[BodyBone], swells: &[(usize, usize)], er: &caro::
     let bone_path = |b: usize| defs.get(b).map(|d| format!("{}.bones[{}]{}", n.path, d.src, if d.twin { ".mirror" } else { "" }));
     match (er.bone, er.swell) {
         (_, Some(s)) => swells.get(s).and_then(|&(b, k)| bone_path(b).map(|p| format!("{p}.swells[{k}]"))).unwrap_or_else(|| n.at("bones")),
-        (Some(b), None) => bone_path(b).unwrap_or_else(|| n.at("bones")),
+        (Some(b), None) => bone_path(b).map(|p| match er.section {
+            Some(j) => format!("{p}.sections[{j}]"),
+            None => p,
+        }).unwrap_or_else(|| n.at("bones")),
         (None, None) => match er.code {
             "smooth" => n.at("smooth"),
             _ => n.at("bones"),
@@ -190,7 +193,7 @@ fn caro_path(n: &Node, defs: &[BodyBone], swells: &[(usize, usize)], er: &caro::
 fn caro_error(n: &Node, defs: &[BodyBone], swells: &[(usize, usize)], er: caro::CaroError) -> RecipeError {
     let code = match er.code {
         "too_many_parts" | "too_many_swells" | "too_many_joints" | "group_seams" | "bone_sections" => ErrorCode::Limit,
-        "point_bone_sections" | "profile_not_positive" | "no_flesh" | "joint_flesh" | "joint_point" | "joint_bone" => ErrorCode::Geometry,
+        "section_forms" | "point_bone_sections" | "profile_not_positive" | "no_flesh" | "joint_flesh" | "joint_point" | "joint_bone" => ErrorCode::Geometry,
         _ => ErrorCode::OutOfRange,
     };
     let mut out = e(&caro_path(n, defs, swells, &er), code, er.to_string());
@@ -228,7 +231,15 @@ impl Ctx<'_> {
                 // its side the mirror of its own (so an offset across changes sign).
                 let original = bones[i - 1].clone();
                 let side = original.side.unwrap_or_else(|| default_side(original.head, original.tail));
-                bones.push(Bone { head: m(original.head), tail: m(original.tail), side: Some(m(side)), ..original });
+                let mut twin = Bone { head: m(original.head), tail: m(original.tail), side: Some(m(side)), ..original };
+                // Mirrored, across turns over (`e × side` of the twin is the mirror of the
+                // original's, reversed): its front is the original's back, and an offset across
+                // changes sign (DISTANCE_FIELDS.md 7.12).
+                for (s, f) in twin.sections.iter_mut().zip(twin.forms.iter_mut()) {
+                    std::mem::swap(&mut s[2], &mut f.back);
+                    f.offset[1] = -f.offset[1];
+                }
+                bones.push(twin);
                 let mine: Vec<Swell> = swells.iter().zip(&swell_at).filter(|(_, (bb, _))| *bb == i - 1).map(|(s, _)| Swell { bone: i, at: [s.at[0], s.at[1], -s.at[2]], radii: s.radii }).collect();
                 for (k, s) in mine.into_iter().enumerate() {
                     swells.push(s);
@@ -256,9 +267,21 @@ impl Ctx<'_> {
                 None => None,
             };
             let square = self.ranged(b, "square", 2.0, f64::from(caro::SQUARE.0), f64::from(caro::SQUARE.1))?;
-            let sections = match b.get("sections") {
-                Some(v) => self.rows(v, &b.at("sections"), (3, 3), caro::MAX_STATIONS)?.into_iter().map(|r| [r[0], r[1], r[2]]).collect(),
+            // A section is [along, half breadth, half depth (in front)], and may add the half
+            // depth behind, then its middle's offset (toward the side, across), then its own
+            // squareness (DISTANCE_FIELDS.md 7.12): 3, 4, 6 or 7 numbers.
+            let rows = match b.get("sections") {
+                Some(v) => self.rows(v, &b.at("sections"), (3, 7), caro::MAX_STATIONS)?,
                 None => Vec::new(),
+            };
+            if let Some(j) = rows.iter().position(|r| r.len() == 5) {
+                return Err(type_err(&format!("{}[{j}]", b.at("sections")), "a section of 3, 4, 6 or 7 numbers: [along, half breadth, half depth], then the half depth behind, then the offset toward the side and across, then the squareness (got 5)"));
+            }
+            let sections: Vec<[f32; 3]> = rows.iter().map(|r| [r[0], r[1], r[2]]).collect();
+            let forms: Vec<caro::Form> = if rows.iter().any(|r| r.len() > 3) {
+                rows.iter().map(|r| caro::Form { back: r.get(3).copied().unwrap_or(r[2]), offset: [r.get(4).copied().unwrap_or(0.0), r.get(5).copied().unwrap_or(0.0)], square: r.get(6).copied().unwrap_or(square) }).collect()
+            } else {
+                Vec::new()
             };
             let given = objs(b, "swells");
             if given.len() > MAX_BONE_SWELLS {
@@ -290,7 +313,7 @@ impl Ctx<'_> {
                 Some(_) => Some(self.ranged(b, "smooth", 0.0, 0.0, f64::from(caro::SMOOTH.1))?),
                 None => None,
             });
-            bones.push(Bone { head, tail, side, square, sections });
+            bones.push(Bone { head, tail, side, square, sections, forms });
         }
         if places.len() > MAX_PLACES {
             return Err(e(&n.at("bones"), ErrorCode::Limit, format!("{} places with their twins; a body names at most {MAX_PLACES}", places.len())).with_numbers(places.len() as f64, MAX_PLACES as f64));
@@ -360,7 +383,8 @@ pub const ANCHOR_TOLERANCE: f32 = 1e-5;
 
 /// A body's anchors: each bone's head and tail (`BONE.head`, `BONE.tail`), each joint's middle
 /// (`A~B`), and each place a bone names (`BONE.PLACE`: on the surface, along the direction it
-/// gives from the bone's line at its share along, then its depth in along that direction).
+/// gives from its section's middle at its share along, which is on the bone's line unless the
+/// section sits off it (7.12), then its depth in along that direction).
 pub(super) fn body_anchors(plan: &BodyPlan) -> Vec<BodyAnchor> {
     let f = &plan.flesh;
     let lie = |x: V3| {
@@ -389,7 +413,11 @@ pub(super) fn body_anchors(plan: &BodyPlan) -> Vec<BodyAnchor> {
     for p in &plan.places {
         let b = &plan.bones[p.bone];
         let frame = caro::bone_frame(b);
-        let axis = math3::add(b.head, math3::scale(math3::sub(b.tail, b.head), p.at));
+        // From the section's middle (7.12: it may sit off the bone's line, even so far that the
+        // line is outside the flesh), not from the line.
+        let along = math3::sub(b.tail, b.head);
+        let o = f.middle_of_bone(p.bone, p.at * math3::length(along));
+        let axis = math3::add(math3::add(b.head, math3::scale(along, p.at)), math3::add(math3::scale(frame[1], o[0]), math3::scale(frame[2], o[1])));
         let l = (p.side[0] * p.side[0] + p.side[1] * p.side[1]).sqrt();
         let dir = math3::add(math3::scale(frame[1], p.side[0] / l), math3::scale(frame[2], p.side[1] / l));
         let name = format!("{}.{}", plan.defs[p.bone].name, p.name);
