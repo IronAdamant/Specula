@@ -647,3 +647,21 @@ fn each_line_of_what_is_left_out_says_its_reason() {
     let f = base();
     assert!(line(&f, "Not in the store:").is_empty() && line(&f, "Notes:").starts_with("Notes: none yet"), "{}", text(&f, ""));
 }
+
+/// **An orientation cut at its ceiling says what it left out**, within the ceiling: the
+/// first lines whole, the last ones left out whole, and a last line counting them.
+#[test]
+fn a_cut_at_the_ceiling_says_how_many_lines_were_left_out() {
+    let first = vec!["Specula: the first line".to_owned()];
+    let rest: Vec<String> = (0..40).map(|i| format!("line {i:02} {}", "x".repeat(60))).collect();
+    let t = fit(&first, rest.clone());
+    assert!(t.len() <= MAX_BYTES, "{}", t.len());
+    let lines: Vec<&str> = t.lines().collect();
+    assert_eq!(lines[0], first[0]);
+    let kept = lines.len() - 2;
+    assert_eq!(lines[1..=kept], rest[..kept].iter().map(String::as_str).collect::<Vec<_>>()[..]);
+    assert_eq!(*lines.last().unwrap(), cut_line(40 - kept));
+    // Nothing to cut: nothing said.
+    let short = fit(&first, rest[..2].to_vec());
+    assert!(!short.contains("left out"), "{short}");
+}

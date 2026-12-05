@@ -215,6 +215,14 @@ impl ProjectFile {
     pub fn new(kind: FileKind, text: Arc<str>, version: u64, by: Arc<str>) -> ProjectFile {
         ProjectFile { kind, hash: text_hash(&text), text, version, modified_by: by }
     }
+
+    /// [`ProjectFile::new`] with the text's hash as its read worked it out ([`Stamp::hash`] is
+    /// [`text_hash`] of the very text read): a mount's landing hashes nothing again on the
+    /// engine thread.
+    fn read(kind: FileKind, text: Arc<str>, stamp: &Stamp, version: u64, by: Arc<str>) -> ProjectFile {
+        debug_assert_eq!(stamp.hash, text_hash(&text), "a read's stamp holds its text's hash");
+        ProjectFile { kind, hash: stamp.hash, text, version, modified_by: by }
+    }
 }
 
 /// The content hash files are compared by (store against disk, versions in conflict help).
@@ -1574,6 +1582,9 @@ pub struct Disk {
     /// Looks by name at the mounts' own places ([`Scanned::looks`]): what a test holds against
     /// [`MAX_OWN_PLACES`] a mount.
     pub own_looks: usize,
+    /// The project paths agents' claims cover, as the engine last told them (`""`: a claim on
+    /// the whole world): a file under one is never displaced from the store ([`Disk::displaceable`]).
+    pub claimed: Vec<String>,
     /// A watcher run by hand ([`Disk::watch_by_hand`], [`Disk::watch_now`]): tests run its rounds
     /// one at a time, with no thread and no clock.
     by_hand: Option<(Sender<Event>, WatchState)>,
@@ -1650,15 +1661,23 @@ impl Disk {
     }
 
     /// The own files of `store` a higher-ranked own file may displace ([`Displace`]): those the
-    /// disk holds as the store does (stamped with the same text, no write pending).
+    /// disk holds as the store does (stamped with the same text, no write pending) and no agent
+    /// has claimed ([`Disk::claimed`]).
     fn displaceable(&self, store: &BTreeMap<String, ProjectFile>) -> Displace {
         let stamps = self.shared.stamps.lock().unwrap_or_else(|p| p.into_inner());
-        Displace::of(store, |p, f| stamps.get(p).is_some_and(|s| s.hash == f.hash) && !self.pending.contains_key(p))
+        // (A file an agent has claimed stays: the next lowest is displaced instead, and what
+        // was refused for want of room is counted and said like anything left out.)
+        let claimed = |p: &str| self.claimed.iter().any(|c| c.is_empty() || p == c || p.strip_prefix(c.as_str()).is_some_and(|r| r.starts_with('/')));
+        Displace::of(store, |p, f| stamps.get(p).is_some_and(|s| s.hash == f.hash) && !self.pending.contains_key(p) && !claimed(p))
     }
 
     /// Adds a mount and reads its files: `(project path, kind, text, stamp)` for the caller to
     /// import (and then [`Disk::stamp`]). Starts the watcher with the first mount. `store`: what
     /// the store holds now; a mount reads only what it has room for ([`Disk::mount_all`]).
+    ///
+    /// Both halves on the calling thread: for tests only. The engine mounts on a worker
+    /// ([`read_mounts`] there, [`Disk::take_mounted`] on the engine thread).
+    #[cfg(test)]
     pub fn mount(&mut self, mount: Mount, store: &BTreeMap<String, ProjectFile>) -> Vec<(String, FileKind, Arc<str>, Stamp)> {
         self.mount_all(vec![mount], store)
     }
@@ -1671,6 +1690,10 @@ impl Disk {
     /// project's own kinds), so a mount stops reading when the room is used, in files and in
     /// bytes: a folder of any size costs at most the store's limits read. A file too large to be
     /// mirrored is counted without being read; every file left out is counted by kind and why.
+    ///
+    /// Both halves on the calling thread: for tests only. The engine mounts on a worker
+    /// ([`read_mounts`] there, [`Disk::take_mounted`] on the engine thread).
+    #[cfg(test)]
     pub fn mount_all(&mut self, mounts: Vec<Mount>, store: &BTreeMap<String, ProjectFile>) -> Vec<(String, FileKind, Arc<str>, Stamp)> {
         let read = read_mounts(&mounts, self.limits, self.content().map(|c| &**c), &|| false);
         self.take_mounted(mounts, read, store)
@@ -1854,7 +1877,9 @@ impl Disk {
                     }
                     self.held.remove(&path);
                     let version = floor(&path) + 1;
-                    out.puts.push((path.clone(), Some(ProjectFile::new(kind, text, version, Arc::from(DISK_AGENT))), cur.is_none()));
+                    // (A mount's files were hashed where they were read, on its worker.)
+                    let file = if ask_disk { ProjectFile::new(kind, text, version, Arc::from(DISK_AGENT)) } else { ProjectFile::read(kind, text, &stamp, version, Arc::from(DISK_AGENT)) };
+                    out.puts.push((path.clone(), Some(file), cur.is_none()));
                     out.stamps.push((path, Some(stamp)));
                 }
                 Event::Removed { .. } => {
@@ -3137,6 +3162,84 @@ mod tests {
         let games: Vec<(&str, FileKind)> = found.iter().map(|(p, k, ..)| (p.as_str(), *k)).filter(|(_, k)| *k == FileKind::Game).collect();
         assert_eq!(games, [(GAME_FILE, FileKind::Game)]);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// **A walk takes the recipe folders last** (review 5 of the catalogue lane, finding 4: with
+    /// the deferral taken out no test failed): with a budget the recipes alone would use up, the
+    /// animations and the sounds beside them, in folders sorting before and after, are found,
+    /// and the walk says it was cut short.
+    #[test]
+    fn a_walk_takes_the_recipe_folders_last() {
+        let root = scratch("walk-order");
+        for i in 0..50 {
+            put(&root, &format!("models/r{i:03}.json"), "{}");
+        }
+        put(&root, "anims/walk.json", "{}");
+        put(&root, "sounds/hit.json", "{}");
+        let s = scan_within(&Mount { name: ASSETS.into(), root: root.clone(), kind: MountKind::Assets }, 50);
+        let paths: Vec<&str> = s.files.iter().map(|(p, _, _)| p.as_str()).collect();
+        assert!(paths.contains(&"anims/walk.json") && paths.contains(&"sounds/hit.json"), "{paths:?}");
+        assert!(s.truncated, "the recipes were not all walked");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// **A mount counts the bytes it read, not the bytes it listed** (review 5, finding 4): a
+    /// file listed empty that grows before its read is counted at what was read.
+    #[test]
+    fn a_mount_counts_the_bytes_read_of_a_file_that_grew() {
+        let root = scratch("grew");
+        put(&root, "ui/hud.json", "");
+        let m = Mount { name: ASSETS.into(), root: root.clone(), kind: MountKind::Assets };
+        let grown = std::cell::Cell::new(false);
+        let hud = root.join("ui/hud.json");
+        // (Asked before each file is read: the file grows after its listing, before its read.)
+        let stop = || {
+            if !grown.replace(true) {
+                std::fs::write(&hud, "{\"grown\": true}").unwrap();
+            }
+            false
+        };
+        let read = read_mounts(&[m], Limits::STORE, None, &stop);
+        assert_eq!(read.bytes_read[0], "{\"grown\": true}".len() as u64);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// **Displacement never takes a file an agent has claimed** (review 5 of the catalogue lane,
+    /// finding 5): with the last note claimed (and a claim on a folder of two more), a module
+    /// mounted into a share full of notes displaces the next lowest notes instead; the claimed
+    /// ones stay in the store.
+    #[test]
+    fn displacement_never_takes_a_claimed_file() {
+        let m = scratch("displace-claimed-module");
+        put(&m, "Cargo.toml", "x");
+        for i in 0..3 {
+            put(&m, &format!("src/m{i:02}.rs"), "x");
+        }
+        let recipe = || ProjectFile::new(FileKind::Recipe, Arc::from("{}"), 1, Arc::from("t"));
+        let (dir, mounts) = project_folder("displace-claimed");
+        put(&dir, "game.json", "{}");
+        for i in 0..300 {
+            put(&dir, &format!("notes/n{i:03}.md"), "x");
+        }
+        let mut disk = Disk::default();
+        disk.watch_by_hand();
+        let mut store = start(&mut disk, mounts);
+        for i in 0..MAX_FILES - 301 {
+            store.insert(format!("assets/models/r{i:05}.json"), recipe());
+        }
+        disk.claimed = vec!["notes/n299.md".to_owned(), "notes/n297.md".to_owned()];
+        let found = disk.mount(Mount { name: "modules/ambulo".into(), root: m.clone(), kind: MountKind::Module }, &store);
+        assert_eq!(found.len(), 4);
+        let imp = disk.import(&store, |_| 0, found.into_iter().map(|(path, kind, text, stamp)| Event::Changed { path, kind, text, stamp }).collect());
+        apply(&mut disk, &mut store, imp);
+        assert_eq!(store.keys().filter(|p| p.starts_with("modules/ambulo/")).count(), 4);
+        for kept in ["notes/n299.md", "notes/n297.md"] {
+            assert!(store.contains_key(kept), "{kept} is claimed and stays");
+        }
+        let gone: Vec<&str> = ["notes/n298.md", "notes/n296.md", "notes/n295.md", "notes/n294.md"].into();
+        assert!(gone.iter().all(|p| !store.contains_key(*p)), "the next lowest notes go: {:?}", store.keys().filter(|p| p.starts_with("notes/n29")).collect::<Vec<_>>());
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&m);
     }
 
     /// **Among a project's own files, the higher rank wins a full share** (the lead, after the

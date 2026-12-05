@@ -739,8 +739,14 @@ fn edit_tool(tools: &Tools, session: &SessionInfo, args: &Json, tool: &'static s
 
 fn mount_tool(tools: &Tools, session: &SessionInfo, args: &Json) -> Result<ToolOutput, String> {
     check_keys(args, "project_mount", &[&["module", "cancel"]])?;
-    let module = string_arg(args, "module")?.ok_or("'module' is required: a module crate's folder under the working directory, e.g. \"games/ambulo\"")?;
     let cancel = crate::tools::bool_arg(args, "cancel")?.unwrap_or(false);
+    if cancel {
+        // A cancel needs no folder: it stops the caller's own mount in progress, whichever it is
+        // (only its owner's cancel is taken: the engine checks), and reads nothing.
+        let (reply, answer) = crate::jobs::channel();
+        return Ok(deferred(tools.send(session, Command::Project(ProjectCall::Mount { dir: std::path::PathBuf::new(), name: String::new(), cancel, session: session.id.clone(), reply })), &answer, "project_mount"));
+    }
+    let module = string_arg(args, "module")?.ok_or("'module' is required: a module crate's folder under the working directory, e.g. \"games/ambulo\" (or cancel: true alone, to stop your mount in progress)")?;
     let dir = crate::logic::tools::project_path(module, "module")?;
     let manifest = std::fs::read_to_string(dir.join("Cargo.toml")).map_err(|_| format!("'module': {module} has no Cargo.toml (it must be a module crate's folder)"))?;
     let doc = specula_core::toml::parse(&manifest).map_err(|e| format!("'module': {module}/Cargo.toml doesn't parse: {}", e.message))?;
@@ -750,7 +756,28 @@ fn mount_tool(tools: &Tools, session: &SessionInfo, args: &Json) -> Result<ToolO
     let mount = format!("{}/{name}", crate::project::MODULES);
     check_path(&mount).map_err(|e| format!("'module': the crate name gives the mount {mount:?}: {}", e.message))?;
     let (reply, answer) = crate::jobs::channel();
-    Ok(deferred(tools.send(session, Command::Project(ProjectCall::Mount { dir, name: mount, cancel, session: session.id.clone(), reply })), &answer, "project_mount"))
+    let out = tools.send(session, Command::Project(ProjectCall::Mount { dir, name: mount.clone(), cancel, session: session.id.clone(), reply }));
+    if out.is_error {
+        return Ok(out);
+    }
+    // (The engine names the mount's job when it starts one.)
+    let job = out.content.iter().find_map(|c| match c {
+        specula_protocol::Content::Text(t) => Json::parse(t).ok()?.get("job").and_then(Json::as_u64),
+        _ => None,
+    });
+    Ok(answer.recv_timeout(DEFERRED_WAIT).unwrap_or_else(|_| match job {
+        // A mount longer than this call's wait goes on, and says so: never "no answer" and then
+        // a mount.
+        Some(job) => ToolOutput::text(
+            Json::obj([
+                ("mount", Json::from(mount.as_str())),
+                ("running", Json::from(job)),
+                ("note", Json::from(format!("the mount is still reading the module's folder after {} s and goes on: its files are in the store when it lands (project_list shows them); project_mount {{cancel: true}} stops it", DEFERRED_WAIT.as_secs()))),
+            ])
+            .to_string(),
+        ),
+        None => err("no_answer", format!("the engine didn't answer project_mount within {} s", DEFERRED_WAIT.as_secs())),
+    }))
 }
 
 /// The tools' schemas (their documentation for agents).
@@ -830,7 +857,7 @@ pub fn definitions() -> Vec<ToolDef> {
         ToolDef {
             name: "project_mount".into(),
             description: "Mirrors a module crate's sources as project files under modules/<crate name>/: Cargo.toml, top-level *.json (actions.json) and src/**/*.rs. Only real modules mount (a cdylib depending on specula-sdk alone, by path; no build.rs): never the engine's crates or the project root (not_a_module). Every Cargo.toml edit is checked the same way. Then edit them with project_write / project_patch and build: true (runs logic_build). The folder is read on a worker and answered when its files are in the store; one mount runs at a time (job_busy names whose).".into(),
-            input_schema: obj(vec![("module", t("string", "The crate's folder under the engine's working directory, e.g. \"games/ambulo\" (as for logic_build).")), ("cancel", t("boolean", "Stop your mount in progress (only the agent that started it may); nothing is mounted."))], &["module"]),
+            input_schema: obj(vec![("module", t("string", "The crate's folder under the engine's working directory, e.g. \"games/ambulo\" (as for logic_build).")), ("cancel", t("boolean", "Stop your mount in progress (only the agent that started it may; module is not needed); nothing is mounted."))], &[]),
         },
     ]
     .into_iter()

@@ -360,10 +360,18 @@ read held, the counts and reasons). The engine thread takes it in when it is bac
 the worker had no room to read refused for room; then one `disk` entry through the write
 policy, imported as the reads returned it, nothing asked of the disk), and answers the call
 then. One mount runs at a time (`job_busy` names whose; the start's is the engine's); its owner
-alone cancels it (`project_mount {cancel: true}`), and a session's end does. While it runs, the
-project calls that read the store wait for it in order (`project_list`, `project_read`, the
-writes, the catalogue, the memory and string tools; `agent_hello`'s brief, which reads the notes
-through them), and no sync starts; the window and every other tool go on. A world replaced while
+alone cancels it (`project_mount {cancel: true}`, with no folder), a session's end does, and so
+does the engine's shutdown (its worker stops reading). A mount longer than the call's wait
+answers that it is still `running`, with its job. A module's own checks, an overlap with
+another mount, the mount limit and a name another folder has are refused in that order, on the
+worker; another agent's claim under the module's name is checked at the call and again when
+its files would be written. While it runs, every call that reads or writes the store waits for
+it in order (`project_engine::waits_for_store`: `project_list`, `project_read`, the writes, the
+catalogue, the memory and string tools, the taste tools, `model_build`, the timeline tools;
+`agent_hello`'s brief, which reads the notes through them); a call whose time runs out while it
+waits is answered unapplied; a write the engine itself makes meanwhile is refused
+`mount_landing` (retryable), never `not_mirrored`; and no sync starts. The window and every
+other tool go on. A file an agent has claimed is never displaced from the store to make room. A world replaced while
 it reads (a load) is never given what the disk held before: the disk is read again after the
 loaded world's files are written (`mount_tests` in `project_engine.rs`).
 

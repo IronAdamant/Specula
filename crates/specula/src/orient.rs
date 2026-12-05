@@ -391,9 +391,23 @@ pub fn text(f: &Facts, said: &str) -> String {
     }
     // (Only with every reason of every kind left out and every own folder past its cap: the
     // last lines go, whole, never the first ones.)
-    let (first, mut rest) = lines(f, said, false);
+    let (first, rest) = lines(f, said, false);
+    fit(&first, rest)
+}
+
+/// `first` and as many of `rest` as fit [`MAX_BYTES`], the last ones left out whole; whatever
+/// was left out is said in a last line kept within the ceiling (review 5 of the catalogue lane:
+/// a cut said nothing).
+fn fit(first: &[String], mut rest: Vec<String>) -> String {
+    let mut cut = 0usize;
     loop {
-        let t = first.iter().chain(&rest).cloned().collect::<Vec<_>>().join("\n");
+        let mut all: Vec<&str> = first.iter().chain(&rest).map(String::as_str).collect();
+        let said = cut_line(cut);
+        if cut > 0 {
+            all.push(&said);
+        }
+        let t = all.join("
+");
         if t.len() <= MAX_BYTES {
             return t;
         }
@@ -406,7 +420,13 @@ pub fn text(f: &Facts, said: &str) -> String {
             }
             return t[..end].to_owned();
         }
+        cut += 1;
     }
+}
+
+/// The orientation's last line when it was cut at its ceiling: how many lines were left out.
+fn cut_line(n: usize) -> String {
+    format!("({n} more line{} left out at the orientation's ceiling of {MAX_BYTES} bytes: project_catalog and project_list say the rest)", if n == 1 { "" } else { "s" })
 }
 
 /// The lines of the orientation: those an agent most needs (the header, the project, where to
@@ -736,3 +756,4 @@ pub fn hello(shared: &Shared, session: &str, memory: Option<&specula_core::Json>
 
 #[cfg(test)]
 mod tests;
+

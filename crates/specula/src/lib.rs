@@ -1037,6 +1037,9 @@ fn run_with(mut game: Option<Box<dyn Game>>) -> Result<(), String> {
             trace_sink::write_crash("engine_error", e, None, Json::Null);
         }
     }
+    // A mount in progress stops first: its worker stops reading, so the drain does not wait out
+    // a long read, and nothing of it lands.
+    engine.project_mount_stop();
     // Writes the engine owes (world files, project files, deletes) and answers on the workers
     // complete first.
     engine.workers_drain(Duration::from_secs(10));
@@ -1401,6 +1404,11 @@ struct Engine {
     /// The model library's disk scan on a worker ([`asset_scan`]).
     assets_scan: asset_scan::ScanState,
     project_deferred: VecDeque<project_engine::Deferred>,
+    /// Calls that read or write the project's store, held while a mount reads the disk and
+    /// handled in order once it has landed ([`project_engine::waits_for_store`]).
+    store_held: VecDeque<tools::Request>,
+    /// Set while the held calls are handled again: they are not held behind themselves.
+    store_releasing: bool,
     project_waiters: Vec<project_engine::SyncWaiter>,
     /// Work that needs the engine, in budgeted slices (see [`steps`]).
     steps: steps::Steps,
@@ -1609,6 +1617,8 @@ impl Engine {
             project_syncing: false,
             assets_scan: asset_scan::ScanState::default(),
             project_deferred: VecDeque::new(),
+            store_held: VecDeque::new(),
+            store_releasing: false,
             project_waiters: Vec::new(),
             steps: steps::Steps::default(),
         })
@@ -2721,6 +2731,9 @@ impl Engine {
         for w in self.build_waiters.drain(..) {
             let _ = w.reply.send(out());
         }
+        for r in self.store_held.drain(..) {
+            let _ = r.reply.send(out());
+        }
         if let Some(f) = self.fly.take() {
             stream_tools::Fly::abort(f);
         }
@@ -2966,6 +2979,7 @@ impl Engine {
             self.pump_builds(None);
             self.poll_saves();
             self.project_pump();
+            self.pump_store_held(server);
             self.taste_pump();
             self.disk_pump();
             self.serve_captures();
@@ -3227,6 +3241,7 @@ impl Engine {
             }
             self.poll_saves();
             self.project_pump();
+            self.pump_store_held(server);
             self.taste_pump();
             self.disk_pump();
             self.serve_captures();
@@ -3259,6 +3274,10 @@ impl Engine {
             let _ = request.reply.send(refused);
             return;
         }
+        // While a mount reads the disk, a call that reads or writes the project's store waits
+        // for it to land, in order: its answer is the one it gets after the landing, never one
+        // that depends on when the worker ran (review 5 of the catalogue lane, finding 1).
+        let Some(request) = self.store_hold(request) else { return };
         // Every command (world edits, model builds, sight, saves, playtests) runs in the default
         // floating-point environment, whatever the frame just drawn (the GPU driver) left behind
         // (rule 6).
