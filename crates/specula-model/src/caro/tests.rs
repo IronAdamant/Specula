@@ -2428,3 +2428,229 @@ fn one_plain(r: &mut Rng) -> Flesh {
         }
     }
 }
+
+// ---------------------------------------------------------------------------------------
+// 7.12 at the schema's limits: formed bones made to be hard (sizes at the least the schema
+// takes, offsets of the schema's most, squareness alternating 2 and 12, stations a hair apart,
+// the back alone stepping), and points on the plane where front meets back.
+
+fn hard_size(r: &mut Rng) -> f32 {
+    (match r.pick(5) {
+        0 => f64::from(SIZE.0),
+        1 => r.log(0.0005, 0.005),
+        2 => r.log(0.005, 0.05),
+        3 => r.log(0.05, 0.5),
+        _ => r.log(0.5, 2.0),
+    }) as f32
+}
+
+fn hard_bone(r: &mut Rng) -> Bone {
+    let head = [r.range(-0.3, 0.3), r.range(-0.3, 0.3), r.range(-0.3, 0.3)];
+    let length = r.log(0.005, 1.0);
+    let tail = add(head, dscale(r.dir(), length));
+    let count = 2 + r.pick(MAX_STATIONS - 1);
+    let packed = r.unit() < 0.3;
+    let (sq_mode, off_mode, size_mode) = (r.pick(3), r.pick(6), r.pick(3));
+    let mut sections = Vec::new();
+    let mut forms = Vec::new();
+    let base = [hard_size(r), hard_size(r), hard_size(r)];
+    for j in 0..count {
+        let t = if packed { 0.2 + 0.0011 * j as f64 } else { -0.2 + 1.4 * j as f64 / (count - 1) as f64 };
+        // 0: every size its own; 1: the sizes alike (only the forms change); 2: the back alone steps.
+        let (a, front, back) = match size_mode {
+            0 => (hard_size(r), hard_size(r), hard_size(r)),
+            1 => (base[0], base[1], base[2]),
+            _ => (base[0], base[1], if j % 2 == 0 { SIZE.0 } else { base[2].max(0.1) }),
+        };
+        sections.push([t as f32, a, front]);
+        let reach = f64::from(a.max(front).max(back));
+        let offset = match off_mode {
+            0 => [0.0, 0.0],
+            1 => [if j % 2 == 0 { OFFSET } else { -OFFSET }, 0.0],
+            2 => [0.0, if j % 2 == 0 { OFFSET } else { -OFFSET }],
+            3 => [(reach * r.range(-3.0, 3.0)) as f32, (reach * r.range(-3.0, 3.0)) as f32],
+            4 => [OFFSET, -OFFSET],
+            _ => [r.range(-0.5, 0.5) as f32, r.range(-0.5, 0.5) as f32],
+        };
+        let square = match sq_mode {
+            0 => 2.0,
+            1 => {
+                if j % 2 == 0 {
+                    SQUARE.0
+                } else {
+                    SQUARE.1
+                }
+            }
+            _ => r.range(2.0, 12.0) as f32,
+        };
+        forms.push(Form { back, offset, square });
+    }
+    Bone { head: f3(head), tail: f3(tail), side: (r.unit() < 0.5).then(|| f3(r.dir())), square: if r.unit() < 0.5 { 2.0 } else { 12.0 }, sections, forms }
+}
+
+/// A point about a formed bone's section at a random place: on rays from its middle at gauges
+/// from a hundredth to four, a third of them on the plane where front meets back; some past
+/// the ends.
+fn hard_point(r: &mut Rng, b: &Shaft) -> D3 {
+    let (t0, t1) = (f64::from(b.t0), f64::from(b.t1));
+    let span = (t1 - t0).max(1e-3);
+    let t = if r.unit() < 0.2 { [t0, t1][r.pick(2)] + r.range(-0.3, 0.3) * span } else { r.range(t0, t1) };
+    let tau = t.clamp(t0, t1) as f32;
+    let (i, f) = b.locate(tau);
+    let [a, front, back, ou, ov, _] = b.forms_at(i, f).map(f64::from);
+    let s = if r.unit() < 0.5 { r.range(0.8, 1.2) } else { r.log(0.01, 4.0) };
+    let (sn, cs) = dmath::sin_cos_f64(r.range(0.0, 2.0 * dmath::PI));
+    let u = ou + s * a * cs;
+    let v = if r.unit() < 0.33 { ov + r.range(-1.0, 1.0) * r.log(1e-7, 1e-2) * front.min(back) } else { ov + s * if sn >= 0.0 { front } else { back } * sn };
+    let (o, fr) = (d3(b.origin), b.frame.map(d3));
+    add(add(add(o, dscale(fr[0], t)), dscale(fr[1], u)), dscale(fr[2], v))
+}
+
+/// 7.12 (1) and (2), 7.13: every hard formed (and local) bone's field changes no faster than
+/// the distance, f32 and f64, with pairs from a hair to far, crossing the front-back plane, at
+/// the caps.
+#[test]
+fn hard_formed_bones_change_no_faster_than_the_distance() {
+    let mut r = Rng(0x5EED_4E71);
+    let (mut bones, mut local, mut pairs) = (0u32, 0u32, 0u64);
+    let (mut worst32, mut worst64) = (0.0f64, 0.0f64);
+    let mut fails = Vec::new();
+    while bones < 4000 {
+        let bone = hard_bone(&mut r);
+        let Ok(f) = Flesh::new(std::slice::from_ref(&bone), &[], 0.0, 1.0) else { continue };
+        let Part::Bone(b) = &f.parts[0] else { continue };
+        bones += 1;
+        local += u32::from(b.local);
+        for _ in 0..400 {
+            let x = hard_point(&mut r, b);
+            let step = r.log(1e-6, 0.5) * if r.unit() < 0.5 { f64::from(b.least) } else { 1.0 };
+            let y = add(x, dscale(r.dir(), step));
+            let (xf, yf) = (f3(x), f3(y));
+            let d = dist(xf, yf);
+            if d == 0.0 {
+                continue;
+            }
+            pairs += 1;
+            let (rx, ry) = (ref_part(&f.parts[0], d3(xf)), ref_part(&f.parts[0], d3(yf)));
+            let r64 = (rx.field - ry.field).abs() / d;
+            worst64 = worst64.max(r64);
+            if (rx.field - ry.field).abs() > d * (1.0 + 1e-6) + 1e-12 && fails.len() < 10 {
+                fails.push(format!("f64 {r64} at {xf:?} {yf:?} bone {bone:?}"));
+            }
+            let (fx, fy) = (f.part_field(0, xf), f.part_field(0, yf));
+            let allowed = d * (1.0 + 1e-6) + f64::from(f.slack(xf) + f.slack(yf));
+            let change = f64::from((fx - fy).abs());
+            worst32 = worst32.max(change / allowed);
+            if change > allowed && fails.len() < 10 {
+                fails.push(format!("f32 {change} > {allowed} at {xf:?} {yf:?} bone {bone:?}"));
+            }
+        }
+    }
+    assert!(fails.is_empty(), "{} bones ({local} local), {pairs} pairs; worst f64 {worst64}, f32 {worst32}\n{}", bones, fails.join("\n"));
+    assert!(local > 100 && worst64 > 0.9, "the case: {bones} bones, {local} local, {pairs} pairs; worst f64 {worst64}, f32 {worst32}");
+}
+
+/// 7.12 (3) for formed bones: at a station the field's sign is the side of the section that
+/// the recipe's own numbers give (its middle, half width, front and back depths and
+/// squareness), independent of the code's interpolation, since at a station the profile is the
+/// station's own numbers. A mismatch counts only where |F| is above 1e-7 m: on bones whose `L`
+/// is in the thousands, the f32 place of a station moves the gauge by about that much.
+#[test]
+fn a_formed_bones_sign_at_its_stations_is_its_recipes() {
+    let mut r = Rng(0x5EED_5167);
+    let (mut checked, mut wrong) = (0u32, Vec::new());
+    let (mut tiny, mut tiny_most, mut tiny_lip) = (0u32, 0.0f64, f64::INFINITY);
+    let mut bones = 0;
+    while bones < 3000 {
+        let bone = hard_bone(&mut r);
+        let Ok(f) = Flesh::new(std::slice::from_ref(&bone), &[], 0.0, 1.0) else { continue };
+        let Part::Bone(b) = &f.parts[0] else { continue };
+        bones += 1;
+        let (fr, _) = frame_of(&bone);
+        for _ in 0..60 {
+            let j = r.pick(bone.sections.len());
+            let s = bone.sections[j];
+            let fm = bone.forms[j];
+            let (a, front, back) = (f64::from(s[1]), f64::from(s[2]), f64::from(fm.back));
+            let (ou, ov) = (f64::from(fm.offset[0]), f64::from(fm.offset[1]));
+            let t = f64::from(b.stations[j]);
+            let g = r.range(0.5, 1.5);
+            let (sn, cs) = dmath::sin_cos_f64(r.range(0.0, 2.0 * dmath::PI));
+            let (du, dv) = (g * a * cs, g * if sn >= 0.0 { front } else { back } * sn);
+            let p = f64::from(fm.square);
+            let n = ref_gauge(p, du.abs() / a, dv.abs() / if dv >= 0.0 { front } else { back });
+            if (n - 1.0).abs() < 2e-3 {
+                continue;
+            }
+            let x = add(add(add(d3(bone.head), dscale(fr[0], t)), dscale(fr[1], ou + du)), dscale(fr[2], ov + dv));
+            let v = ref_part(&f.parts[0], x).field;
+            checked += 1;
+            if (v < 0.0) != (n < 1.0) {
+                if v.abs() < 1e-7 {
+                    tiny += 1;
+                    tiny_most = tiny_most.max(v.abs());
+                    tiny_lip = tiny_lip.min(f64::from(b.lip));
+                } else if wrong.len() < 10 {
+                    wrong.push(format!("station {j}: gauge {n} but field {v}; bone {bone:?}"));
+                }
+            }
+        }
+    }
+    let report = format!("{checked} checked; {tiny} tiny mismatches (|field| at most {tiny_most}, least L among them {tiny_lip})");
+    assert!(wrong.is_empty(), "{report}\n{}", wrong.join("\n"));
+    assert!(checked > 100_000, "the case: {report}");
+}
+
+/// 7.5's ranges over balls of hard formed bodies (one to three bones, joined) hold every
+/// sampled value, a third of the samples on a section's surface or seam inside the ball.
+#[test]
+fn ranges_hold_every_value_of_hard_formed_bodies() {
+    let mut r = Rng(0x5EED_7A46);
+    let (mut balls, mut samples, mut list) = (0u32, 0u64, Vec::new());
+    let mut wrong = Vec::new();
+    let mut tight = f64::INFINITY;
+    while balls < 20_000 {
+        let n = 1 + r.pick(3);
+        let bones: Vec<Bone> = (0..n).map(|_| hard_bone(&mut r)).collect();
+        let Ok(f) = Flesh::new(&bones, &[], r.log(0.001, 0.05) as f32, r.log(0.005, 1.0) as f32) else { continue };
+        for _ in 0..40 {
+            let k = r.pick(f.parts.len());
+            let Part::Bone(b) = &f.parts[k] else { continue };
+            let o = f3(hard_point(&mut r, b));
+            let rad = r.log(1e-4, 0.3) as f32;
+            balls += 1;
+            f.meets(o, rad, &mut list);
+            for among in [Some(&list[..]), None] {
+                let (lo, hi) = f.range_among(o, rad, among);
+                for s in 0..60 {
+                    let x = if s == 0 {
+                        o
+                    } else if s % 3 == 0 {
+                        // a point of the same bone near its surface or seam, kept if within the ball
+                        let p = f3(hard_point(&mut r, b));
+                        if dist(p, o) > f64::from(rad) {
+                            continue;
+                        }
+                        p
+                    } else {
+                        loop {
+                            let d = [r.range(-1.0, 1.0), r.range(-1.0, 1.0), r.range(-1.0, 1.0)];
+                            if dlen(d) <= 1.0 {
+                                break f3(add(d3(o), dscale(d, f64::from(rad))));
+                            }
+                        }
+                    };
+                    samples += 1;
+                    let v = f.value(x);
+                    if hi < f.keep {
+                        tight = tight.min(f64::from(hi - v).min(f64::from(v - lo)));
+                    }
+                    if !(lo <= v && v <= hi) && wrong.len() < 10 {
+                        wrong.push(format!("{v} outside [{lo}, {hi}] at {x:?}, ball {rad} about {o:?}; bones {bones:?}"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{balls} balls, {samples} samples, least margin {tight}\n{}", wrong.join("\n"));
+}
