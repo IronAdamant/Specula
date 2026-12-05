@@ -3146,5 +3146,20 @@ mod mount_tests {
         assert_eq!(store_use(&Command::Load { name: "w".into(), force: false }), StoreUse::ReadAgain);
         assert_eq!(store_use(&Command::Info), StoreUse::None);
         assert_eq!(store_use(&Command::DiskGate), StoreUse::None);
+        // Review 7, finding 2, seed S-B: a task with a rail reads its timeline from the store.
+        let task = |parts: &str| {
+            let args = Json::parse(&format!(r#"{{"title": "t", "parts": [{parts}]}}"#)).unwrap();
+            let call = crate::swarm_tools::parse("task_post", &args).expect("a swarm tool").expect("a task");
+            Command::Swarm(call)
+        };
+        assert_eq!(store_use(&task(r#"{"kind": "rail", "timeline": "assets/timelines/intro.json", "from_s": 0, "to_s": 1}"#)), StoreUse::Held, "a task with a rail");
+        assert_eq!(store_use(&task(r#"{"kind": "area", "center": [0, 0, 0], "radius": 1}"#)), StoreUse::None, "a task without one");
+        assert_eq!(store_use(&task("")), StoreUse::None, "a task with no parts");
+        let timeline = Command::Timeline(crate::timeline_tools::TimelineCall::Stop { path: "assets/timelines/intro.json".into(), force: false });
+        assert_eq!(store_use(&timeline), StoreUse::Held, "a timeline command");
+        let taste = Command::Taste(crate::taste::TasteCall::BoardPut { board: "b".into(), text: "{}".into() });
+        assert_eq!(store_use(&taste), StoreUse::Held, "a taste command");
+        let read = Command::SaveGame(crate::save_tools::SaveCall::Read { name: "s".into(), force: false, inspect: false });
+        assert_eq!(store_use(&read), StoreUse::ReadAgain, "a save's read replaces the world");
     }
 }
