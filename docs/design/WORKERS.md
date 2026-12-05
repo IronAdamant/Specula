@@ -179,12 +179,32 @@ not yet stamped, and import the engine's own older text as an outside edit.
 
 A mount (`project_mount`, and the start's) lists and reads its folders on a worker on `Lane::Project`
 (`project_engine::mount_work`, given the folders and the store's limits only) and is taken in when it is back
-(`Disk::take_begin`, then `take_some` once a pass, at most `LANDING_SLICE` files looked at in a pass, then `take_end` and one `disk` entry through the write policy: a start of 19,990 recipes held the engine thread 126 ms in one piece; a store changed between two passes begins the take again, and the third time the rest goes in one pass). While it runs, every agent's call that
+(`Disk::take_begin`, then `take_some` once a pass, at most `LANDING_SLICE` files looked at in a pass, then `take_end` and one `disk` entry through the write policy: a start of 19,990 recipes held the engine thread 126 ms in one piece; the store cannot change between two passes (the table below), and claims taken between two passes begin the take again, twice at most; after that the take goes on, a slice a pass, and the import's own checks decide). While it runs, every agent's call that
 reads or writes the store is held in arrival order (`Engine::store_hold`, `waits_for_store`: the project calls, the
-taste tools, the model calls, the timeline tools, `task_post` with a rail) and handled once it has landed
+taste tools, the model calls, the timeline tools, `task_post` with a rail, `world_undo`, `review_decide`) and handled once it has landed
 (`pump_store_held`), so no answer depends on when the worker ran; a held call is answered as any call is: within
-its deadline, or unapplied when the deadline passes while the mount still reads (as a call to a busy engine
-thread is). `model_build` reads its recipe from the disk, not the store, and is held all the same: an agent's
+its deadline, or, when the deadline passes while the mount still reads, unapplied with
+`{"error": "mount_landing", "retry": true, "job": ID}` (an early call's deadline starts when the loop starts, so
+this happens only to a mount that lands more than 25 s after it).
+
+**What a mount holds** (review 6 of the catalogue lane; `project_engine::store_use` names every command with no
+catch-all, and `tests/mount_hold_guard.rs` lists every place in the engine's code that reaches the store's
+accessors, `world_undo` included, with its class: a new one fails until it is classified):
+
+| Path | Class |
+|---|---|
+| Project calls that read the store (`waits_for_mount`: list, read, commit, fixes, of-kind, catalogue, commit-files), the taste tools, `model_build` / `model_export` / `model_reload`, the timeline tools, `task_post` with a rail, `world_undo`, `review_decide` | held in order until it lands (`store_held`) |
+| The same project calls made on the engine thread (`sprite_bake`'s commit, through `project_call`) | held until it lands (`project_deferred`) |
+| Tools that need the store from their caller's thread (`logic_build`'s fixes, the memory and l10n tools, `model_export`'s commit, the catalogue) | send project calls, held as above |
+| The engine thread's own writes (`project_put`, `project_put_all`, `project_remove`: the taste tools' applies) | refused `mount_landing`, retryable |
+| A hosted game's timeline requests (`Game::timeline_requests`) | kept in order, served when it lands |
+| `world_load`, `save_read` | the store is handed to the next world; a mount spanning it reads the disk again |
+| The disk sync, the watcher's edits | wait: no sync starts, the watcher's events stay in its channel |
+| The landing itself, the write policy, the journal (undo and replay of file entries), the world's accessors | the store's own machinery |
+| A replay (`world_hash` verify, desync), a test world | not the live store |
+| `disk_pump`'s store size | a figure for the disk budget; reaches no answer |
+| Every other command (world edits, sight, physics, claims, ...) | touches no project file |
+ `model_build` reads its recipe from the disk, not the store, and is held all the same: an agent's
 `project_write` then `model_build` must build what the write wrote. A write the engine makes for itself while a
 mount reads is refused `mount_landing` (retryable), never answered from a store that is not yet the project's. No
 sync starts and the watcher's edits wait; a second mount is refused `job_busy` naming the owner, and the owner

@@ -367,9 +367,13 @@ another mount, the mount limit and a name another folder has are refused in that
 worker; another agent's claim under the module's name is checked at the call and again when
 its files would be written. While it runs, every call that reads or writes the store waits for
 it in order (`project_engine::waits_for_store`: `project_list`, `project_read`, the writes, the
-catalogue, the memory and string tools, the taste tools, `model_build`, the timeline tools;
-`agent_hello`'s brief, which reads the notes through them); a call whose time runs out while it
-waits is answered unapplied; a write the engine itself makes meanwhile is refused
+catalogue, the memory and string tools, the taste tools, `model_build`, the timeline tools,
+`world_undo`, `review_decide`; docs/design/WORKERS.md, "What a mount holds", has every path); a
+hosted game's timeline requests are kept and served once it lands; `agent_hello` during the
+start's mount does not wait for the notes and says so (`project_mounting`, also when its notes'
+call ran out of time during a remount), never dropping `project_memory` without a word; a call
+whose time runs out while it waits is answered unapplied (`mount_landing`, `retry: true`); a
+write the engine itself makes meanwhile is refused
 `mount_landing` (retryable), never `not_mirrored`; and no sync starts. The window and every
 other tool go on. A file an agent has claimed is never displaced from the store to make room. A world replaced while
 it reads (a load) is never given what the disk held before: the disk is read again after the
