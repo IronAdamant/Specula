@@ -13,6 +13,7 @@ pub mod checksum;
 pub mod deflate;
 pub mod dmath;
 pub mod hash;
+pub mod intervallum;
 pub mod jpeg;
 pub mod json;
 pub mod math;
