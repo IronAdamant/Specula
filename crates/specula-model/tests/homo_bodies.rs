@@ -443,7 +443,12 @@ const PROOF_FLOOR: f64 = 0.00005;
 /// proved outside under the parting the closed form gives, less `ε`. `Err` if its field is
 /// refused or a part is missing.
 fn parting_of(body: &Body) -> Result<Parting, String> {
-    let homo = Homo::new(body, &homo::SHAPING);
+    parting_at(body, &homo::SHAPING)
+}
+
+/// [`parting_of`] at a shaping's join width (its `smooth`), the thighs' inner side as ever.
+fn parting_at(body: &Body, shaping: &specula_model::figure::Shaping) -> Result<Parting, String> {
+    let homo = Homo::new(body, shaping);
     let field = homo.field().map_err(|er| er.to_string())?;
     let flesh = field.flesh();
     let part = |name: &str| field.part(name).ok_or(format!("no part {name}"));
@@ -452,7 +457,7 @@ fn parting_of(body: &Body) -> Result<Parting, String> {
     let y_c = body.dimension("crotch_height").ok_or("no crotch")? / 1000.0 - homo.drop;
     let crotch = [0.0, y_c as f32, pelvis[2] as f32];
     let k = f64::from(flesh.smooth());
-    let cos = specula_model::dmath::cos_f64(homo::SHAPING.legs * specula_model::dmath::PI / 180.0);
+    let cos = specula_model::dmath::cos_f64(shaping.legs * specula_model::dmath::PI / 180.0);
     let mut f = f64::INFINITY;
     let mut f_over_bound = f64::INFINITY;
     for thigh in ["thigh_l", "thigh_r"] {
@@ -550,6 +555,68 @@ fn the_field_parts_the_legs_where_the_derivation_says() {
     assert_eq!(bodies.len(), 53);
     let summary = format!("over {} bodies: |L − 1| at most {lip:.2e}; |trunk at the crotch| at most {:.4} mm; f/k at least {fk:.4}, f over its bound at least {fb:.4}; δ*/k at most {dk:.4}; ε at most {:.3} mm; {proved} squares proved", bodies.len(), trunk * 1000.0, eps * 1000.0);
     assert!(bad.is_empty(), "{}\n{summary}", bad.join("\n"));
+}
+
+/// A person's recipe with its join width `smooth` given.
+fn with_smooth(text: &str, k: f64) -> String {
+    text.replacen(r#""op": "homo","#, &format!(r#""op": "homo", "smooth": {k},"#), 1)
+}
+
+/// The join's width against a body's widest (FABRICA.md, "The pelvis and the thighs, derived",
+/// point 4, the widest join), on the three bodies it was derived on: the median man and woman and
+/// the shortest heaviest man. The shape's own 0.02 builds; a width a tenth of a millimetre under
+/// the body's widest (`Homo::widest_join`, `k_max = f/φ`) builds and the field check's four checks
+/// hold on it; a tenth of a millimetre over, and each of 0.05, 0.1 and 0.2 m over it, is refused
+/// at `smooth` with the width asked and the body's widest as the error's numbers.
+#[test]
+fn a_join_wider_than_the_bodys_widest_is_refused() {
+    let male = Body::typical(Sex::Male);
+    let female = Body::typical(Sex::Female);
+    let heavy = homo::LIMIT_BODIES[5];
+    assert_eq!(heavy.name, "male shortest 1.492 m heaviest 96.5 kg");
+    let cases = [("the median man", Sex::Male, male.stature(), male.weight()), ("the median woman", Sex::Female, female.stature(), female.weight()), (heavy.name, Sex::Male, heavy.stature(), heavy.weight().unwrap())];
+    let mut bad = Vec::new();
+    let mut widests = Vec::new();
+    for (name, sex, stature, weight) in cases {
+        let body = body_of(sex, stature, Mass::Weight(weight), &[]);
+        let own = Homo::new(&body, &homo::SHAPING);
+        let widest = own.widest_join(&own.field().unwrap()).unwrap();
+        widests.push(widest);
+        let text = recipe(sex, stature, Mass::Weight(weight), &[], None);
+        let m = make(&with_smooth(&text, 0.02)).unwrap_or_else(|er| panic!("{name} at 0.02: {er}"));
+        assert_eq!(m.lods[0].open_edge_count(), 0, "{name} at 0.02");
+        let under = widest - 1e-4;
+        match make(&with_smooth(&text, under)) {
+            Err(er) => bad.push(format!("{name}: {under} m, under its widest {widest}, refused: {er}")),
+            Ok(m) => {
+                assert_eq!(m.lods[0].open_edge_count(), 0, "{name} at {under}");
+                match parting_at(&body, &specula_model::figure::Shaping { smooth: under as f32, ..homo::SHAPING }) {
+                    Err(er) => bad.push(format!("{name} at {under}: {er}")),
+                    Ok(p) => bad.extend(parting_findings(&format!("{name} at {under}"), &p)),
+                }
+            }
+        }
+        for k in [widest + 1e-4, 0.05, 0.1, 0.2] {
+            assert!(k > widest, "{name}: {k} is not over its widest {widest}");
+            match make(&with_smooth(&text, k)) {
+                Ok(_) => bad.push(format!("{name}: {k} m, over its widest {widest}, built")),
+                Err(er) => {
+                    let asked = f64::from(k as f32);
+                    // (The limit the build names is the field at the asked width's: the thighs'
+                    // inner side does not move with it, so it is the body's widest.)
+                    let at = Homo::new(&body, &specula_model::figure::Shaping { smooth: k as f32, ..homo::SHAPING });
+                    let limit = at.widest_join(&at.field().unwrap()).unwrap();
+                    if er.code != ErrorCode::OutOfRange || !er.path.ends_with("smooth") || er.measured != Some(asked) || er.limit != Some(limit) || (limit - widest).abs() > 1e-6 {
+                        bad.push(format!("{name} at {k}: {:?} at {} measured {:?} limit {:?} (asked {asked}, widest {limit} there, {widest} at 0.02)", er.code, er.path, er.measured, er.limit));
+                    }
+                }
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+    // (Measured 2026-12-06: 32.6, 34.9 and 22.1 mm.)
+    let mm: Vec<i64> = widests.iter().map(|w| (w * 1e4).round() as i64).collect();
+    assert_eq!(mm, [326, 349, 221], "the three bodies' widest joins, tenths of a millimetre: {widests:?}");
 }
 
 /// Review 4's grid: nine statures by nine weights a sex, from limit to limit (half a millimetre
