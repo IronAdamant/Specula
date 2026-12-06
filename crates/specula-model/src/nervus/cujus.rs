@@ -36,10 +36,27 @@ pub(crate) struct Faults {
     pub half_width: bool,
     /// The `2(δ + σ)` margin dropped.
     pub no_margin: bool,
+    /// (A3)'s width across groups taken as `K`, not `2K`.
+    pub a3_one_width: bool,
+    /// The own bound for a part in a group of `n ≥ 2` taken as `o + K`, not `o + K(1 + (1 − 1/n)/2)`.
+    pub group_bound_k: bool,
 }
 
+#[cfg(test)]
 thread_local! {
-    static FAULTS: std::cell::Cell<Faults> = const { std::cell::Cell::new(Faults { half_width: false, no_margin: false }) };
+    static FAULTS: std::cell::Cell<Faults> = const { std::cell::Cell::new(Faults { half_width: false, no_margin: false, a3_one_width: false, group_bound_k: false }) };
+}
+
+/// The rule's seeded faults: each `false` outside the seeds' tests.
+fn faults() -> Faults {
+    #[cfg(test)]
+    {
+        FAULTS.with(std::cell::Cell::get)
+    }
+    #[cfg(not(test))]
+    {
+        Faults::default()
+    }
 }
 
 /// Runs `f` with the rule's faults set to `faults` (the seeds' tests).
@@ -89,7 +106,7 @@ impl<'a> Rule<'a> {
 
     /// The label at `x`, a point within `delta` metres of the body's surface.
     pub fn label(&mut self, x: [f32; 3], delta: f64) -> Label {
-        let faults = FAULTS.with(std::cell::Cell::get);
+        let faults = faults();
         let f = self.flesh;
         let k = f64::from(f.smooth()) * if faults.half_width { 0.5 } else { 1.0 };
         let sigma = f64::from(f.slack(x));
@@ -126,7 +143,7 @@ impl<'a> Rule<'a> {
         // (ii) Another's: every part of the bone's own is left out of the join.
         let left_out = |i: usize| {
             (0..n).filter(|&j| read[j] && j != i).any(|j| {
-                let width = if (self.grouped && group(j) == group(i)) || alone(i) { k } else { 2.0 * k };
+                let width = if (self.grouped && group(j) == group(i)) || alone(i) || faults.a3_one_width { k } else { 2.0 * k };
                 value[j] <= value[i] - width - margin
             })
         };
@@ -143,7 +160,7 @@ impl<'a> Rule<'a> {
                 (reach, worst)
             } else if self.grouped && group(j) == group(self.bone) {
                 (value[j], ab + k)
-            } else if alone(j) {
+            } else if alone(j) || faults.group_bound_k {
                 (value[j], o + k)
             } else {
                 let size = f64::from(self.size[group(j)]);

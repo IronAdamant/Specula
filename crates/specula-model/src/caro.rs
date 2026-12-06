@@ -1922,6 +1922,18 @@ impl Flesh {
         p.field(l, p.capsule(l))
     }
 
+    /// The body's join at `x` with every part `drop` names set out of reach (tests only: the
+    /// whose-surface rule held against the join itself, NERVUS.md "Whose surface").
+    #[cfg(test)]
+    pub(crate) fn joined_without(&self, x: V3, drop: &dyn Fn(usize) -> bool) -> f32 {
+        let n = self.parts.len();
+        let mut v = [0.0f32; MAX_PARTS];
+        for (i, slot) in v.iter_mut().enumerate().take(n) {
+            *slot = if drop(i) { 1.0e3 } else { self.part_field(i, x) };
+        }
+        self.joined(&mut v[..n], &self.group, x, None)
+    }
+
     /// Part `i`'s capsule term at `x` (7.6's `c_i`): at most its field.
     pub fn part_capsule(&self, i: usize, x: V3) -> f32 {
         let p = &self.parts[i];

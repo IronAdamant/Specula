@@ -7,7 +7,11 @@
 //! fused by either instrument and have one status from both (own, or joined with the same parts:
 //! the mesh's points are labelled with a distance from the surface certified from the field,
 //! `cujus::within`, where its `δ_P`, about 2.8 cm here, would leave them uncertain); the four limb
-//! heads at `t = 0` stay refused by both. With `SPECULA_CUJUS_HOMO_REPORT` set, every station
+//! heads at `t = 0` stay refused by both. A seed it holds: `cujus::within` returning its cap
+//! always (the mesh's points labelled at `δ_P`) fails here at the thigh's girth station (`thigh_l`
+//! at 0.170, the two instruments disagree: by review 2 of the rule, the mesh instrument then
+//! joined with `hips` and `thigh_r` and the field outline with `hips`), not at the limb heads
+//! (seen, 2026-12-06). With `SPECULA_CUJUS_HOMO_REPORT` set, every station
 //! of every bone is labelled by both and the counts written there.
 
 use specula_corpus::{Body, Sex};

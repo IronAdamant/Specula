@@ -977,7 +977,18 @@ joint, the first reads 0 and the second `s − r` (checked within the slack), so
 from `s = r + K + 2(δ + σ)` up and another's from `r − K − 2(δ + σ)` down; with `δ` 1 mm, every
 point of a half-millimetre grid from 2 mm to 0.2 m has the predicted label and the labels flip
 within 10 µm of both boundaries. Seeded: the width halved and the `2(δ + σ)` margin dropped each
-fail that case (seen). A swell on the bone is the bone's own. *On the median man* (`cujus_homo`):
+fail that case (seen). A swell on the bone is the bone's own. *Grouped* (`cujus::tests`, review 2
+of the rule): a fork, a trunk (r 5 cm, 0.4 m up `Z`) with a limb alone along `+X` from its tail (r
+3 cm) and a second limb from the same point toward `(−0.3, 0, 0.2)` (r 4 to 3.5 cm) joined to the
+trunk with its own width `0.9 K`, so trunk and second limb are a group of two; `K` 2 and 4 cm. At
+points near its surface round the joint (each bone's stations within about 0.2 m of it, 48 rays
+each, `δ` 0.1 and 1 mm), every certain label is held against the join itself: at the surface point
+and 24 points of the label's `δ`-ball, the body's join with the parts the label says have no share
+set out of reach equals the full join bit for bit (6,468 own and 1,195 another's labels, none
+differs). Seeded: (A3)'s `2K` taken as `K` (708 points differ) and the group-of-`n` own bound taken
+as `o + K` (1,299 points, at `K` 4 cm) each fail it, and both pass the closed-form case and the
+median man's. A third seed, `cujus::within` returning its cap always, fails `cujus_homo` (below)
+at the thigh's girth station, not at the limb heads. *On the median man* (`cujus_homo`):
 `thigh_l` at 1 and at its girth station, `upperarm_l` at 1 and at its girth station, have one
 status from both instruments: joined with `shin_l`, joined with `hips`, joined with `forearm_l`, and
 own; the four limb heads at 0 are fused by the mesh instrument and refused by the field outline.
