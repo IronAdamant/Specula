@@ -942,8 +942,11 @@ fn read_nonblocking(threads: &Mutex<Vec<Arc<ThreadBuf>>>, ring: &Mutex<Ring>, n:
         Err(_) => skipped.registry = true,
     }
     match ring.try_lock() {
-        Ok(ring) => out.extend(ring.events.iter().rev().take(n).cloned()),
-        Err(TryLockError::Poisoned(p)) => out.extend(p.into_inner().events.iter().rev().take(n).cloned()),
+        // The whole ring, not its last `n`: the ring keeps events in the order they reached it,
+        // which is not the order of `seq` (a thread's older event can be flushed after another
+        // thread's newer one), so the newest `n` are chosen below, after sorting.
+        Ok(ring) => out.extend(ring.events.iter().cloned()),
+        Err(TryLockError::Poisoned(p)) => out.extend(p.into_inner().events.iter().cloned()),
         Err(TryLockError::WouldBlock) => skipped.ring = true,
     }
     // `seq` is unique per event (one fetch_add each); a buffer read and then a flush and the ring

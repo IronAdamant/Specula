@@ -307,6 +307,25 @@ fn the_nonblocking_read_skips_exactly_what_is_held() {
 }
 
 #[test]
+fn the_nonblocking_read_takes_the_newest_by_seq_not_by_arrival() {
+    // The ring keeps events in the order they reached it. A thread's older event flushed after
+    // another thread's newer one sits last in the ring, and is still not the newest.
+    static SUB: Subsystem = Subsystem::new("test.nonblocking.order");
+    trace_event!(&SUB, Error, "test.older");
+    trace_event!(&SUB, Error, "test.newer");
+    let ev = events_of("test.nonblocking.order");
+    let (older, newer) = (ev[0].clone(), ev[1].clone());
+    assert!(older.seq < newer.seq);
+    let threads = Mutex::new(Vec::new());
+    let ring = Mutex::new(Ring::new());
+    lock(&ring).push(newer);
+    lock(&ring).push(older);
+    let (last, skipped) = read_nonblocking(&threads, &ring, 1);
+    assert_eq!(skipped, Skipped::default());
+    assert_eq!(last.iter().map(|e| e.code).collect::<Vec<_>>(), ["test.newer"]);
+}
+
+#[test]
 fn caught_panics_are_marked_while_they_unwind() {
     assert!(!is_catching());
     let seen = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
