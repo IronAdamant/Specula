@@ -1080,7 +1080,7 @@ fn a_build_past_its_work_is_tried_again_on_a_lower_grid() {
 #[test]
 #[ignore = "about 45 s in release: 53 people built with their levels; run with --include-ignored"]
 fn every_body_builds_with_the_default_levels() {
-    let mut bodies: Vec<(String, Sex, f64, Mass, Vec<(&str, f64)>)> = homo::LIMIT_BODIES.iter().map(|l| (l.name.to_string(), l.sex, l.stature(), l.weight().map_or(Mass::Build(0.0), Mass::Weight), l.traits.to_vec())).collect();
+    let mut bodies: Vec<_> = homo::LIMIT_BODIES.iter().map(|l| (l.name.to_string(), l.sex, l.stature(), l.weight().map_or(Mass::Build(0.0), Mass::Weight), l.traits.to_vec())).collect();
     bodies.extend(forty().0);
     let mut bad = Vec::new();
     let (mut lowered, mut least) = ([0usize; 2], [f64::MAX; 2]);
