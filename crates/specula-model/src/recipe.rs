@@ -1414,6 +1414,8 @@ pub fn build_recipe(recipe: &Recipe, params: &BuildParams) -> Result<Model, Reci
     let seed = params.seed.unwrap_or(recipe.seed);
     let mut stack = vec![recipe.name.clone()];
     let tally = Tally::default();
+    let per_point = if recipe.collider == ColliderKind::ConvexHull { crate::work::HULL_POINT } else { crate::work::TIER1_POINT };
+    tally.vertex_after.set(crate::work::ASSEMBLE_VERTEX + per_point);
     let (mut built, vars) = build_parts(recipe, params.values, seed, params, &mut stack, &tally, false)?;
     // (What the parts took: a coarse rebuild of them takes no more, where nothing is procedural.)
     let parts_work = tally.work.get();
@@ -1536,7 +1538,6 @@ pub fn build_recipe(recipe: &Recipe, params: &BuildParams) -> Result<Model, Reci
         lods.push(mesh);
         ratios.push(ratio);
     }
-    let per_point = if recipe.collider == ColliderKind::ConvexHull { crate::work::HULL_POINT } else { crate::work::TIER1_POINT };
     charge(&tally, "collider", lods[0].positions.len() as u64 * per_point)?;
     let (collider, note) = collider::fit(recipe.collider, &lods[0].positions);
     // A cancel during the fit (it stops early) fails here.
@@ -1760,6 +1761,10 @@ struct Tally {
     /// Work spent finding a person's grid on meshes not used, against its own limit
     /// ([`procgen::MAX_PERSON_SEARCH_WORK`]).
     search_work: std::cell::Cell<u64>,
+    /// What the build charges for each vertex of its first level once its parts are made:
+    /// assembling it and its collider's point (0 where no recipe's collider is known; a
+    /// person's grid search reserves at least the assembling).
+    vertex_after: std::cell::Cell<u64>,
     /// What the shape being built noted of how round it is, until it has a slot.
     round_notes: std::cell::RefCell<Vec<crate::facet::Note>>,
     /// The round shapes so far, each on its slot, with what has been done to them since

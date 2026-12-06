@@ -797,10 +797,24 @@ impl Ctx<'_> {
                 self.tally.note(format!("{}: {text}", n.path));
             }
             person_resolution = Some(i64::from(crate::homo::resolution_for(&person)));
-            let json = crate::homo::Homo::new(&person, &shaping).recipe(crate::homo::resolution_for(&person));
+            let homo = crate::homo::Homo::new(&person, &shaping);
+            let json = homo.recipe(crate::homo::resolution_for(&person));
             let parser = super::Parser { style: self.style, known: std::collections::BTreeSet::new() };
             let grown = parser.node(&n.path, &json, "body", super::caro::BODY_FIELDS, true)?;
             let (tree, plan) = self.body_tree(&grown)?;
+            // A join wider than the shape's own and than this body's widest fuses its legs under
+            // the crotch (FABRICA.md, "The pelvis and the thighs, derived", point 4): refused,
+            // with that widest named.
+            let asked = f64::from(shaping.smooth);
+            if asked > f64::from(crate::homo::SHAPING.smooth) {
+                let names: Vec<String> = plan.defs.iter().map(|d| d.name.clone()).collect();
+                if let Some(widest) = homo.widest_join_on(&plan.flesh, &names) {
+                    let most = widest.max(f64::from(crate::homo::SHAPING.smooth));
+                    if asked > most {
+                        return Err(e(&n.at("smooth"), ErrorCode::OutOfRange, format!("a join {asked} m wide fuses this body's legs under the crotch: it takes at most {:.4} m (its thighs' field there over 1.3 - sqrt 0.9; FABRICA.md, \"The pelvis and the thighs, derived\")", dmath::floor_f64(most * 1e4) / 1e4)).with_numbers(asked, most));
+                    }
+                }
+            }
             body = Some(plan);
             tree
         } else {
@@ -862,8 +876,27 @@ impl Ctx<'_> {
             // (The step at or under `x` on the grid `res - k * step`, and never under the least.)
             let lowest = res - (res - least) / step * step;
             let down = |x: u32| if x >= res { res } else { res.saturating_sub((res - x).div_ceil(step) * step).max(lowest) };
-            if over(&meshed, max_work) {
-                charge(spent(&meshed, max_work));
+            // What the build charges for each of its vertices once it is made (assembling it,
+            // and the recipe's collider's point): a mesh is used only if its work and that fit
+            // what is left (review 4 of the person, its point 9: the tallest heaviest man joined
+            // 15 cm wide was meshed at 80 within the work and refused at assembling). Other
+            // parts' vertices and the levels of detail are not reserved here.
+            let reserve = self.tally.vertex_after.get().max(crate::work::ASSEMBLE_VERTEX);
+            let after = |r: &Result<(Shape, sdf::SdfStats), sdf::SdfError>| match r {
+                Ok((s, _)) => (s.positions.len() as u64).saturating_mul(reserve),
+                Err(_) => 0,
+            };
+            let short = |r: &Result<(Shape, sdf::SdfStats), sdf::SdfError>| matches!(r, Ok((_, st)) if st.work.saturating_add(after(r)) > max_work);
+            // (A first mesh refused for its triangles is lowered as one refused for its work:
+            // a coarser grid has fewer.)
+            let crowded = |r: &Result<(Shape, sdf::SdfStats), sdf::SdfError>| matches!(r, Err(er) if er.limit && er.max == Some(room as f64));
+            if over(&meshed, max_work) || short(&meshed) || crowded(&meshed) {
+                // (A mesh that fits its own work and not its vertices' charges is charged to the
+                // search when another is used, and to the build when it is.)
+                let first_kept = meshed.is_ok();
+                if !first_kept {
+                    charge(spent(&meshed, max_work));
+                }
                 let mut probe = down(res / 2);
                 let mut counted = None;
                 loop {
@@ -873,7 +906,7 @@ impl Ctx<'_> {
                     }
                     let tried = sdf::mesh(&tree, &opts_at(probe, cap));
                     tries += 1;
-                    if !over(&tried, cap) {
+                    if !over(&tried, cap) && !short(&tried) {
                         counted = Some((probe, tried, cap));
                         break;
                     }
@@ -888,29 +921,46 @@ impl Ctx<'_> {
                     Some((_, tried @ Err(_), cap)) => {
                         charge(spent(&tried, cap));
                         if !given {
+                            if first_kept {
+                                charge(spent(&meshed, max_work));
+                            }
                             meshed = tried;
                         }
                     }
                     Some((probe, tried, cap)) => {
                         let w0 = spent(&tried, cap).max(1);
-                        let grown = f64::from(probe) * (max_work as f64 / w0 as f64).sqrt();
+                        // (Its work and its vertices' charges both grow about as the square of
+                        // the resolution, and so do its triangles.)
+                        let total = w0.saturating_add(after(&tried));
+                        let tris = tried.as_ref().map_or(1, |(s, _)| s.triangle_count().max(1));
+                        let fits = (max_work as f64 / total as f64).min(room as f64 / tris as f64);
+                        let grown = f64::from(probe) * fits.sqrt();
                         let est = down((grown as u32).min(res - 1)).max(probe);
                         if given {
                             charge(w0);
                             fits_at = Some(est);
                             estimated = est > probe;
+                            // (A given grid whose mesh fits its work and not its vertices'
+                            // charges is refused here, with the grid that fits.)
+                            if first_kept {
+                                let total = spent(&meshed, max_work).saturating_add(after(&meshed));
+                                meshed = Err(sdf::SdfError { limit: true, message: format!("its mesh and its vertices' charges ({reserve} work units a vertex: assembling, and the collider's point) need more than the {max_work} work units left"), measured: Some(total as f64), max: Some(max_work as f64) });
+                            }
                         } else {
                             let mut used = (probe, tried);
                             let cap_confirm = max_work.min(search_left().saturating_sub(w0));
                             if est > probe && cap_confirm > 0 {
                                 let confirm = sdf::mesh(&tree, &opts_at(est, cap_confirm));
                                 tries += 1;
-                                if confirm.is_ok() {
+                                if confirm.is_ok() && !short(&confirm) {
                                     charge(w0);
                                     used = (est, confirm);
                                 } else {
                                     charge(spent(&confirm, cap_confirm));
                                 }
+                            }
+                            if first_kept {
+                                charge(spent(&meshed, max_work));
                             }
                             res = used.0;
                             meshed = used.1;

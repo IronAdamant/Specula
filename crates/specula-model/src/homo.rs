@@ -1119,7 +1119,32 @@ impl Field {
     /// The part (a [`crate::caro::Flesh`] part number) grown round the bone named `bone` (a
     /// mirrored bone's twin is `_r`), or `None` for a bone with no flesh or no such bone.
     pub fn part(&self, bone: &str) -> Option<usize> {
-        (0..self.flesh.parts()).find(|&i| matches!(self.flesh.part_of(i), crate::caro::PartOf::Bone(b) if self.names.get(b).is_some_and(|n| n == bone)))
+        part_named(&self.flesh, &self.names, bone)
+    }
+}
+
+fn part_named(flesh: &crate::caro::Flesh, names: &[String], bone: &str) -> Option<usize> {
+    (0..flesh.parts()).find(|&i| matches!(flesh.part_of(i), crate::caro::PartOf::Bone(b) if names.get(b).is_some_and(|n| n == bone)))
+}
+
+impl Homo {
+    /// The widest join its legs part under where the derivation says (FABRICA.md, "The pelvis
+    /// and the thighs, derived", point 4, the widest join): `f/φ`, with `f` the lesser of the two
+    /// thighs' own fields at the measured crotch on the middle line and `φ` the floor
+    /// [`THIGH_FIELD_FLOOR`]. The thighs' inner side is [`THIGH_PARTING`] whatever the join, so
+    /// `f` does not depend on its width `k`: for `k` up to this, `f/k` is at least the floor and
+    /// the legs part within `0.3 k` under the crotch; past it they part lower (not at all past
+    /// `4f`). `None` where a thigh or the trunk has no part.
+    pub fn widest_join(&self, field: &Field) -> Option<f64> {
+        self.widest_join_on(&field.flesh, &field.names)
+    }
+
+    /// [`Homo::widest_join`] on a flesh as a build makes it, its parts named by its bones.
+    pub(crate) fn widest_join_on(&self, flesh: &crate::caro::Flesh, names: &[String]) -> Option<f64> {
+        let pelvis = self.bones.iter().find(|b| b.name == "hips")?.head;
+        let crotch = [0.0, (self.body.dimension("crotch_height")? / 1000.0 - self.drop) as f32, pelvis[2] as f32];
+        let f = ["thigh_l", "thigh_r"].iter().map(|t| part_named(flesh, names, t).map(|i| f64::from(flesh.part_field(i, crotch)))).collect::<Option<Vec<f64>>>()?;
+        Some(f.into_iter().fold(f64::INFINITY, f64::min) / THIGH_FIELD_FLOOR)
     }
 }
 
