@@ -867,7 +867,7 @@ on the built pair, then the outline's ratios within each sex.
 **At the corpus's limits** (`the_limit_bodies_worst_unheld_measures`): the thirteen bodies of
 `homo::LIMIT_BODIES`, each built at the shape's own defaults; for each measure its span over them
 and the worst with whose it is (a reading: its span alone). The upper arm's +277.8% on the short
-room's worst is read as the gauge's, not the arm's: a tape about 1.4 m round is a trunk's, so on
+room's worst is read as the gauge's, not the arm's: a tape nearly four biceps' girths round is a trunk's, so on
 that body the cut a fifth down the arm meets the trunk (inferred from the length, not looked at).
 
 | Measure | Kind | Span | Worst |
