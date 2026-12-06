@@ -151,11 +151,15 @@ struct Faults {
     radius_v: bool,
     /// The inside taken as where the field is positive.
     wrong_sign: bool,
+    /// A disc's height off the plane not taken from its radius.
+    z_dropped: bool,
+    /// Two discs taken to overlap when their centres are under twice their radii's sum apart.
+    overlap_loose: bool,
 }
 
 #[cfg(test)]
 thread_local! {
-    static FAULTS: std::cell::Cell<Faults> = const { std::cell::Cell::new(Faults { slack_zero: false, radius_v: false, wrong_sign: false }) };
+    static FAULTS: std::cell::Cell<Faults> = const { std::cell::Cell::new(Faults { slack_zero: false, radius_v: false, wrong_sign: false, z_dropped: false, overlap_loose: false }) };
 }
 
 fn faults() -> Faults {
@@ -192,7 +196,8 @@ struct Disc {
 impl Disc {
     /// Whether two discs overlap, with room for the distance's rounding.
     fn meets(&self, o: &Disc) -> bool {
-        self.r > 0.0 && o.r > 0.0 && dist2(self.at, o.at) * (1.0 + 1.0e-12) < self.r + o.r
+        let room = if faults().overlap_loose { 2.0 } else { 1.0 };
+        self.r > 0.0 && o.r > 0.0 && dist2(self.at, o.at) * (1.0 + 1.0e-12) < room * (self.r + o.r)
     }
 }
 
@@ -268,7 +273,8 @@ impl Reader<'_> {
             Side::Unsure
         };
         let less = if f.radius_v { 0.0 } else { sigma };
-        let r = v.abs() - less - z.abs() - 3.0 * eta;
+        let off = if f.z_dropped { 0.0 } else { z.abs() };
+        let r = v.abs() - less - off - 3.0 * eta;
         self.most_slack = self.most_slack.max(sigma);
         self.most_eta = self.most_eta.max(eta);
         Point { v, sigma, side, disc: Disc { at, r }, eta }
@@ -422,6 +428,53 @@ fn find(rd: &mut Reader<'_>, theta: f64, guess: f64, band: f64, far: f64) -> Fou
         )),
         None => Found::Miss(format!("at {theta:.6} rad no pair was read")),
     }
+}
+
+/// The certificate of a station (NERVUS.md, "The chains"): the trace's first disc holds the
+/// bone's point (the plane's origin), each trace disc overlaps the one before and the last the
+/// first ray's inner disc; each ray's inner and outer discs overlap the last ray's; the last outer
+/// disc overlaps the first (the chain closes); and the polygon of the outer centres winds round
+/// the origin. Then the component of the section that holds the point contains every inner disc
+/// and lies inside the outer polygon. Any failure is said, with the place.
+fn certify(trace: &[Disc], rays: &[(Disc, Disc)]) -> Result<(), String> {
+    let first = trace.first().ok_or("no trace")?;
+    if !holds_origin(first) {
+        return Err("the trace's first disc does not hold the bone's point".into());
+    }
+    for (i, w) in trace.windows(2).enumerate() {
+        if !w[1].meets(&w[0]) {
+            return Err(format!("trace disc {} does not overlap the one before", i + 1));
+        }
+    }
+    let (Some(last), Some(ray0)) = (trace.last(), rays.first()) else { return Err("no rays".into()) };
+    if !last.meets(&ray0.0) {
+        return Err("the trace does not reach ray 0's inner disc".into());
+    }
+    for (i, w) in rays.windows(2).enumerate() {
+        if !w[1].0.meets(&w[0].0) || !w[1].1.meets(&w[0].1) {
+            return Err(format!("ray {}'s discs do not overlap ray {i}'s", i + 1));
+        }
+    }
+    let n = rays.len();
+    if n < 3 || !rays[n - 1].1.meets(&rays[0].1) {
+        return Err(format!("the outer chain of {n} rays does not close"));
+    }
+    let mut winding = 0i64;
+    for i in 0..n {
+        let (a, bb) = (rays[i].1.at, rays[(i + 1) % n].1.at);
+        let x = a[0] * bb[1] - a[1] * bb[0];
+        if a[1] <= 0.0 {
+            if bb[1] > 0.0 && x > 0.0 {
+                winding += 1;
+            }
+        } else if bb[1] <= 0.0 && x < 0.0 {
+            winding -= 1;
+        }
+    }
+    if winding == 0 {
+        return Err(format!("the outer chain of {n} rays does not wind round the bone's point"));
+    }
+    Ok(())
 }
 
 /// One kept ray.
@@ -589,21 +642,10 @@ fn read_by(field: &dyn Fn([f32; 3]) -> f32, flesh: &Flesh, s: &Skeleton, bone: u
         }
     }
 
-    // The outer polygon must wind round the bone's point (the origin of the plane).
-    let mut winding = 0i64;
-    for i in 0..rays.len() {
-        let (a, bb) = (rays[i].outer.at, rays[(i + 1) % rays.len()].outer.at);
-        let x = a[0] * bb[1] - a[1] * bb[0];
-        if a[1] <= 0.0 {
-            if bb[1] > 0.0 && x > 0.0 {
-                winding += 1;
-            }
-        } else if bb[1] <= 0.0 && x < 0.0 {
-            winding -= 1;
-        }
-    }
-    if winding == 0 {
-        return refuse(format!("the outer chain of {} rays does not wind round the bone's point", rays.len()), &rd);
+    // The certificate, whole, in one place (the loop above kept every ray by it already).
+    let pairs: Vec<(Disc, Disc)> = rays.iter().map(|r| (r.inner, r.outer)).collect();
+    if let Err(why) = certify(&trace, &pairs) {
+        return refuse(why, &rd);
     }
 
     // Which part each crossing is.
@@ -748,6 +790,79 @@ mod tests {
         calibrated().iter().flat_map(|e| e.run().failures).collect()
     }
 
+    /// Discs of radius `r` centred on a circle of radius `big` about `o`, at `n` angles from `from`
+    /// to `to` (radians), one a ray.
+    fn ring(o: [f64; 2], big: f64, r: f64, n: usize, from: f64, to: f64) -> Vec<Disc> {
+        (0..n)
+            .map(|i| {
+                let (sn, cs) = dmath::sin_cos_f64(from + (to - from) * i as f64 / n as f64);
+                Disc { at: [o[0] + big * cs, o[1] + big * sn], r }
+            })
+            .collect()
+    }
+
+    /// The certificate's direct checks (NERVUS.md, "The chains"), each failure named: discs by
+    /// hand that overlap round the point (certified), the same with the outer discs just apart
+    /// (a polygon edge between two of them then leaves their union: refused), a gap at the
+    /// closure, a chain that does not wind round the point; a disc read off the plane, which must
+    /// be no wider than the ball's cut; and review 1's hook, a section not star-shaped about the
+    /// bone's point, which must be refused at every band tried.
+    fn direct() -> Vec<String> {
+        let mut out = Vec::new();
+        let (n, tau) = (32usize, 2.0 * dmath::PI);
+        let chord = 2.0 * 0.055 * dmath::sin_f64(dmath::PI / n as f64);
+        let rays = |outer_r: f64, to: f64, o: [f64; 2]| -> Vec<(Disc, Disc)> { ring(o, 0.045, 0.006, n, 0.0, to).into_iter().zip(ring(o, 0.055, outer_r, n, 0.0, to)).collect() };
+        let trace = [Disc { at: [0.0, 0.0], r: 0.04 }];
+        if let Err(why) = certify(&trace, &rays(0.006, tau, [0.0, 0.0])) {
+            out.push(format!("direct: discs that overlap round the point were refused: {why}"));
+        }
+        // The outer discs 1 % short of touching: the polygon's edges leave their union.
+        if certify(&trace, &rays(chord / 2.0 / 1.01, tau, [0.0, 0.0])).is_ok() {
+            out.push("direct: outer discs just apart were taken to overlap".into());
+        }
+        // Rays over 300 degrees only: the last outer disc is far from the first.
+        if certify(&trace, &rays(0.006, tau * 300.0 / 360.0 * 32.0 / 31.0, [0.0, 0.0])).is_ok() {
+            out.push("direct: a chain with a gap at the closure was certified".into());
+        }
+        // A ring about (6 cm, 0) whose nearest inner disc the trace reaches: it does not wind
+        // round the point.
+        let away: Vec<(Disc, Disc)> = ring([0.06, 0.0], 0.045, 0.006, n, dmath::PI, dmath::PI + tau).into_iter().zip(ring([0.06, 0.0], 0.055, 0.006, n, dmath::PI, dmath::PI + tau)).collect();
+        match certify(&[Disc { at: [0.0, 0.0], r: 0.012 }], &away) {
+            Ok(()) => out.push("direct: a chain that does not wind round the point was certified".into()),
+            Err(why) if !why.contains("wind") => out.push(format!("direct: the chain away from the point was refused for another reason: {why}")),
+            Err(_) => {}
+        }
+        // A disc read 5 mm off the plane of the round bone's station: no wider than the cut of
+        // its free ball, sqrt((|v| - sigma)^2 - z^2).
+        let (flesh, s) = cases::far_capsule();
+        let b = &s.bones()[0];
+        let fr = frame(b).unwrap_or_else(|| panic!("a frame"));
+        let c = [10.0, 0.0, 0.2];
+        let plain = |q: [f32; 3]| flesh.value(q);
+        let mut rd = Reader { field: &plain, scale: f64::from(flesh.scale()), c, fr, c1: norm1(c), evals: 0, most_slack: 0.0, most_eta: 0.0 };
+        let z = 5.0e-3;
+        let p = rd.read([0, 1, 2].map(|k| c[k] + 0.03 * fr[1][k] + z * fr[0][k]));
+        let free = p.v.abs() - p.sigma;
+        let cut = (free * free - z * z).sqrt();
+        if p.disc.r.is_nan() || cut.is_nan() || p.disc.r > cut {
+            out.push(format!("direct: a disc read {z} m off the plane is {:e} m across, wider than its ball's cut {cut:e}", p.disc.r));
+        }
+        let (flesh, s) = cases::hook_body();
+        for band in [1.0e-4, 1.0e-3, 3.0e-3] {
+            if let Ok(o) = read(&flesh, &s, 0, 0.5, band, Parts::Whole) {
+                out.push(format!("direct: the hook, not star-shaped about the bone's point, was read at band {band}: tape {:?}", o.tape.map(|r| r.value())));
+            }
+        }
+        out
+    }
+
+    /// The certificate holds its direct checks.
+    #[test]
+    fn the_certificate_holds_its_direct_checks() {
+        let failures = direct();
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
     /// Every instrument here holds its calibration (the gate runs the same list).
     #[test]
     fn every_field_instrument_holds_its_calibration() {
@@ -755,9 +870,12 @@ mod tests {
         assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 
-    /// The seeded faults fail the calibration: the slack taken as 0, a disc's radius taken as
-    /// `|v|` (both caught by the capsule read through a field that errs by 0.99 of its slack away
-    /// from zero, the worst the slack allows), and the inside taken where the field is positive.
+    /// The seeded faults fail the calibration or the certificate's direct checks: the slack taken
+    /// as 0, a disc's radius taken as `|v|` (both caught by the capsule read through a field that
+    /// errs by 0.99 of its slack away from zero, the worst the slack allows), the inside taken
+    /// where the field is positive, a disc's height off the plane dropped (the disc read off the
+    /// plane), and the overlap loosened by 2 (the outer discs just apart; review 1's two seeds,
+    /// which passed every case before).
     #[test]
     fn every_seeded_fault_fails_the_calibration() {
         let none = Faults::default();
@@ -765,11 +883,14 @@ mod tests {
             ("slack taken as 0", Faults { slack_zero: true, ..none }, "worst slack"),
             ("radius |v|", Faults { radius_v: true, ..none }, "worst slack"),
             ("inside where positive", Faults { wrong_sign: true, ..none }, "capsule"),
+            ("height off the plane dropped", Faults { z_dropped: true, ..none }, "off the plane"),
+            ("overlap loosened by 2", Faults { overlap_loose: true, ..none }, "just apart"),
         ] {
             FAULTS.with(|c| c.set(f));
-            let failures = run_all();
+            let mut failures = run_all();
+            failures.extend(direct());
             FAULTS.with(|c| c.set(Faults::default()));
-            assert!(failures.iter().any(|x| x.starts_with("field.") && x.contains(caught_by)), "{name}: no case of '{caught_by}' failed: {failures:?}");
+            assert!(failures.iter().any(|x| (x.starts_with("field.") || x.starts_with("direct:")) && x.contains(caught_by)), "{name}: no case of '{caught_by}' failed: {failures:?}");
         }
     }
 

@@ -778,11 +778,19 @@ half-width; "share" is the half-width over the expected one. From the cases' rep
 | the same at 0.75 | 0.308, 0.428, 0.705, 0.306 | 0.35 to 0.49 | 925, 3,057 |
 | two round bones side by side, read whole | 0.897, 0.902, 0.904, 0.804 | 0.74 to 0.75 | 846, 6,313 |
 
-No bound is wider than the derivation expects (every share under 1). The three seeded faults each
-fail a case (the slack taken as 0 and a disc's radius taken as `|v|` the worst-slack capsule; the
-inside's sign the capsule). Refused, by the instrument's tests: the bent limbs' lower bone at its
-head, `fused with 'upper'` with the angles (read whole, it is measured); a band under the field's
-floor 10 m out, and bands out of range, with numbers.
+No bound is wider than the derivation expects (every share under 1). The certificate is also held
+directly (`certify`, the one function `read` and the checks call): discs placed by hand that overlap
+round the point are certified; the same with the outer discs 1 % short of touching (a polygon edge
+between two of them then leaves their union), a chain with a gap at its closure, and one that does
+not wind round the point are refused; a disc read 5 mm off the plane is no wider than its ball's
+cut; review 1's hook (a section of one piece that is not star-shaped about the bone's point) is
+refused at 0.1, 1 and 3 mm. Five seeded faults each fail a case or a direct check: the slack
+taken as 0 and a disc's radius taken as `|v|` the worst-slack capsule; the inside's sign the
+capsule; a disc's height off the plane dropped the disc read off the plane; the overlap loosened
+by 2 the discs just apart (review 1's two seeds, which had passed every case). Refused, by the
+instrument's tests: the bent limbs' lower bone at its head, `fused with 'upper'` with the angles
+(read whole, it is measured); a band under the field's floor 10 m out, and bands out of range, with
+numbers; a disc at the bone's point that does not hold the point.
 
 **The median man** (`crates/specula-model/tests/ambitus_homo.rs`; report in
 `SPECULA_AMBITUS_HOMO_REPORT`). Each station is tried at a band of 1 mm, else 2, else 3. The

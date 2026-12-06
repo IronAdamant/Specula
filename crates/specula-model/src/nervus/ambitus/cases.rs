@@ -281,6 +281,24 @@ pub(super) fn far_offset() -> (Flesh, Skeleton) {
     (flesh(std::slice::from_ref(&b), 0.0), s)
 }
 
+/// Review 1's hook: round bones along Z, the read one of radius 2 cm at the origin, a bridge of
+/// 1.2 cm at 3 cm, and seventeen of 1.2 cm on a 300 degree arc of radius 5 cm. Its section is one
+/// piece, not star-shaped about the bone's point (rays past the bridge cross the surface three
+/// times), and the instrument is to refuse it.
+#[cfg(test)]
+pub(super) fn hook_body() -> (Flesh, Skeleton) {
+    let mut discs = vec![([0.0f32, 0.0], 0.02f32), ([0.03, 0.0], 0.012)];
+    for i in 0..17 {
+        let (sn, cs) = dmath::sin_cos_f64(300.0 * PI / 180.0 * f64::from(i) / 16.0);
+        discs.push(([(0.05 * cs) as f32, (0.05 * sn) as f32], 0.012));
+    }
+    let bones: Vec<Bone> = discs.iter().map(|(p, r)| bone([p[0], p[1], 0.0], [p[0], p[1], 0.4], None, [*r, *r], None)).collect();
+    let names: Vec<String> = (0..bones.len()).map(|i| format!("b{i}")).collect();
+    let list: Vec<(&str, &Bone)> = names.iter().map(String::as_str).zip(&bones).collect();
+    let s = skeleton(&list);
+    (flesh(&bones, 0.0), s)
+}
+
 fn stations() -> Vec<Station> {
     let mut out = Vec::new();
     capsule(&mut out);
