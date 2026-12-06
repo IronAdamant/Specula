@@ -31,15 +31,28 @@ pub const MAX_BUILD_WORK: u64 = crate::work::MAX_BUILD;
 /// Work units one build may spend, besides [`MAX_BUILD_WORK`], finding the grid of a person
 /// whose first grid needs more than the build may spend (`homo`; review 3 of the person): the
 /// first try, the mesh whose work is counted, and a try that confirms the estimate, when they are
-/// not the mesh used. Three times the build's, so that the first try (up to the build's work)
-/// and a confirming try (up to it again) both fit with the counted mesh: a build that lowers a
-/// person's grid spends at most four times a build's work in all, every unit counted and said
-/// (the shape's stat, `search_work`). The tallest heaviest woman spends about 1.3 times besides.
+/// not the mesh used, and the whole work of a try of the build that ran past its work
+/// ([`super::build_recipe`]). Three times the build's, so that the first try (up to the build's
+/// work) and a confirming try (up to it again) both fit with the counted mesh. Every unit is
+/// counted and said (the shape's stat, `search_work`); it stops the search, and is not a bound on
+/// what one build spends (review 6 of the person, its fix 4). The probes are capped by what is
+/// left of it, but a person's first mesh, made on its first grid at up to the build's work `M`
+/// before the search, is charged in full where it is not the one used; the loop starts no try
+/// once this is passed, and a try's own work is at most `M`. So one `model_build` spends at most
+/// `(4 + P) · M` in all, `P` the people of its last try: **five times a build's work for one
+/// person**, six for two (with what a refused meshing counts past its cap, a few thousand units).
+/// Measured: the median man and the tallest heaviest woman with the default levels, refused after
+/// two tries, 3.58 times (5,370,191,758 work units, the last try's own included). The tallest heaviest
+/// woman alone spends about 1.3 times besides.
 pub const MAX_PERSON_SEARCH_WORK: u64 = 3 * MAX_BUILD_WORK;
 
 /// How a person's meshing work falls to its coarse rebuild's grid: as the grid's ratio to this
 /// power. The engine's own estimate (measured between 48 and 128: the 1.8th to the 2.2nd power;
-/// the least, which falls least, is taken), verified by the build ([`super::build_recipe`]).
+/// the least is taken). It is the safe side only where the grid is above the coarse rebuild's:
+/// where a person is lowered under it (a grid under half its first, as the tallest heaviest woman
+/// on 48 to 56 against a coarse grid of 59 to 64), `(r_c/r)^1.8` is under `(r_c/r)^2.2` and
+/// under-estimates; the build catches it ([`super::build_recipe`]) at the cost of a try (review 6
+/// of the person, its fix 5).
 const COARSE_WORK_POWER: f64 = 1.8;
 
 /// A mesh's counts: its work, positions and triangles.
@@ -67,9 +80,13 @@ pub(super) struct Counts {
 ///   one corner of a triangle at least; proved, the finalizing makes no other).
 ///
 /// The same for the parts built before it, from their positions and triangles, and the coarse
-/// rebuild the people among them were estimated to cost. Not reserved, and verified by the build:
-/// a part's or the recipe's operations after the mesh, later parts, other parts' coarse rebuild,
-/// textures.
+/// rebuild the people among them were estimated to cost. Not reserved: a part's or the recipe's
+/// operations after the mesh, later parts, other parts' coarse rebuild, textures. The build
+/// verifies them only where their charge is refused at the build's own work (a charge's limit) or
+/// a person is refused for its work: a procedural part after a person (a sculpt, a boolean, a
+/// scatter, terrain) is refused at the work the build had left, and that is not tried again
+/// with the person lowered, though a lower grid may fit (review 6 of the person, its fix 2:
+/// `a_procedural_part_after_a_person_is_refused_though_a_build_fits`).
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Owed {
     after: super::After,
@@ -911,9 +928,10 @@ impl Ctx<'_> {
             let (tree, plan) = self.body_tree(&grown)?;
             // One rule with one exemption (FABRICA.md, "The pelvis and the thighs, derived",
             // point 4): a join `k` is taken where the thighs' field `f` at the crotch is at least
-            // `φ k` (`φ = 1.3 − √0.9`), which promises the legs part within `0.3 k` under it; the
-            // shape's own 0.02 is never refused (exempt: it promises the measures, held on the
-            // field at the body's own parting), so the same `f/k` may be taken at 0.02 and
+            // `φ k` (`φ = 1.3 − √0.9`), which promises the legs part within `0.3 k` under it; no
+            // width at or under the shape's own 0.02 is refused (exempt: 0.02 promises the
+            // measures, held on the field at the body's own parting; a narrower width a recipe
+            // asks is not checked here either), so the same `f/k` may be taken at 0.02 and
             // refused at a wider width. Past the body's widest `f/φ` the legs part lower than
             // that promise, and past `4f` not at all: refused, saying which, with the widest.
             let asked = f64::from(shaping.smooth);
@@ -1015,6 +1033,8 @@ impl Ctx<'_> {
         // (Whether a lower grid was found to fit by the reserve: where none was, the mesh is used
         // as it is and the build's own charges say what it needs.)
         let mut none_fits = false;
+        // (Whether the search's own work ran out before a grid was found within the reserve.)
+        let mut search_out = false;
         if person {
             note_coarse(res, &meshed);
         }
@@ -1046,6 +1066,7 @@ impl Ctx<'_> {
                 loop {
                     let cap = max_work.min(search_left());
                     if cap == 0 {
+                        search_out = true;
                         break;
                     }
                     let tried = sdf::mesh(&tree, &opts_at(probe, cap));
@@ -1055,6 +1076,7 @@ impl Ctx<'_> {
                         counted = Some((probe, tried, cap));
                         break;
                     }
+                    search_out |= over(&tried, cap) && cap < max_work;
                     charge(spent(&tried, cap));
                     if probe == lowest {
                         break;
@@ -1137,27 +1159,53 @@ impl Ctx<'_> {
         // What the coarse rebuild of a person is estimated to cost, owed by it to the parts after
         // it; and a person whose grid was chosen here within the reserve is one the build may
         // lower if its own charges say the reserve was short.
+        // (Every person of the try, with its grid and why the build may not lower it, for the
+        // build's refusal: review 6 of the person, its fix 3.)
+        let mut why_kept = if given {
+            "its resolution given"
+        } else if none_fits && search_out {
+            "the search's work ran out before a grid fitted its reserve"
+        } else if none_fits {
+            "no grid down to the least fitted the search's reserve"
+        } else {
+            "its mesh not within the reserve"
+        };
         if let (true, Some(c)) = (person, counts(&meshed)) {
             self.tally.coarse_owed.set(self.tally.coarse_owed.get().saturating_add(owed.after(res, c, coarse_seen.get()).coarse));
             if !given && !none_fits && !short(res, &meshed) {
                 let step = crate::homo::RESOLUTION_STEP;
                 self.tally.chosen.borrow_mut().push(Chosen { path: n.path.clone(), resolution: res, lowest: res - (res - least) / step * step, meshings: tries_before + tries });
+                why_kept = "";
             }
+        }
+        if person {
+            self.tally.people.borrow_mut().push((n.path.clone(), res, why_kept));
         }
         let (mut shape, st) = meshed.map_err(|er| {
             let mut message = if body.is_some() { format!("the body: {}", er.message) } else { er.message };
+            let mut reasons = Vec::new();
             if person_resolution.is_some() && er.limit && er.max == Some(max_work as f64) {
                 self.tally.refused_for_work.set(true);
+                // (Where no grid fitted the reserve, that is the reserve's reading, an estimate of
+                // what the build charges after the mesh, and not a finding that no build fits:
+                // review 6 of the person, its fix 1.)
                 message += &match fits_at {
                     Some(r) if estimated => format!("; resolution {r} should fit (on steps of {} down from this one), estimated from the work counted on a coarser grid, which grows about as the square of the resolution", crate::homo::RESOLUTION_STEP),
                     Some(r) => format!("; resolution {r} fits (on steps of {} down from this one)", crate::homo::RESOLUTION_STEP),
-                    None => format!("; no resolution down to {} fits", crate::homo::LEAST_RESOLUTION),
+                    None if search_out => format!("; the people's search ran out of work before a resolution down to {} was found to fit its reserve", crate::homo::LEAST_RESOLUTION),
+                    None => format!("; no resolution down to {} fits the search's reserve (its estimate of what the build charges after the mesh, which can be more than the build charges: it does not show that no build fits)", crate::homo::LEAST_RESOLUTION),
                 };
+                reasons.push(match fits_at {
+                    Some(_) => "person_work",
+                    None if search_out => "person_search_spent",
+                    None => "person_reserve",
+                });
                 message += &format!("; it had {max_work} of the build's {MAX_BUILD_WORK} work units ({} spent by the parts before it, which owe about {} more after their meshes)", MAX_BUILD_WORK.saturating_sub(max_work), owed.before());
             }
             let mut out = e(&n.path, if er.limit { ErrorCode::Limit } else { ErrorCode::Geometry }, message);
             out.measured = er.measured;
             out.limit = er.max;
+            out.reasons = reasons;
             out
         })?;
         self.spend(st.work);

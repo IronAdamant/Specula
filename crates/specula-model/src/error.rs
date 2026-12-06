@@ -60,11 +60,18 @@ pub struct RecipeError {
     pub measured: Option<f64>,
     /// The bound that was broken.
     pub limit: Option<f64>,
+    /// Why a limit refused, where one cause reads like another, the cause first: for a person's
+    /// grid search ([`crate::recipe::build_recipe`]), `person_reserve` (no grid down to the least
+    /// fitted the search's reserve, an estimate of what the build charges after the mesh: it does
+    /// not show that no build fits), `person_search_spent` (the search's work ran out first),
+    /// `person_work` (refused for its work, with the grid that fits named), then
+    /// `people_not_lowerable` or `people_search_spent` where the build stopped trying.
+    pub reasons: Vec<&'static str>,
 }
 
 impl RecipeError {
     pub fn new(path: impl Into<String>, code: ErrorCode, message: impl Into<String>) -> RecipeError {
-        RecipeError { path: path.into(), code, message: message.into(), offset: None, measured: None, limit: None }
+        RecipeError { path: path.into(), code, message: message.into(), offset: None, measured: None, limit: None, reasons: Vec::new() }
     }
 
     pub fn with_numbers(mut self, measured: f64, limit: f64) -> RecipeError {
@@ -94,6 +101,9 @@ impl RecipeError {
         }
         if let Some(l) = self.limit {
             pairs.push(("limit", Json::Num(l)));
+        }
+        if !self.reasons.is_empty() {
+            pairs.push(("reasons", Json::arr(self.reasons.iter().map(|r| Json::from(*r)))));
         }
         Json::obj(pairs)
     }

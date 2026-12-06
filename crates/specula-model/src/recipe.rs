@@ -1416,6 +1416,16 @@ fn eval_vars(recipe: &Recipe, values: &[(&str, f64)]) -> Result<BTreeMap<String,
 /// was chosen lowered (by the square of the shortfall, at least a step), the work of the try that
 /// failed charged to the people's search ([`MAX_PERSON_SEARCH_WORK`]), until it builds, no person
 /// can be lowered, or the search's work is spent (FABRICA.md, "The search's charge").
+///
+/// Named faults, held by tests as they are (review 6 of the person): a greedy search with tries
+/// again, not a budget planned across the recipe's parts, it can refuse where a build fits. Only a
+/// charge refused at the build's own work, or a person refused for its work, is tried again: a
+/// procedural part after a person, refused at the work left, is not. A person for whom no grid
+/// fits the reserve is never lowered (two people with the default levels are refused though they
+/// build given (120, 48)). Lowering is not monotone ((112, 48) is refused at `lods[1]` where
+/// (120, 48) builds). A person lowered here has its first level and collider byte-equal to the
+/// same grid given, but not its lower levels, nor always their count: the coarse rebuild meshes
+/// on half its first grid.
 pub fn build_recipe(recipe: &Recipe, params: &BuildParams) -> Result<Model, RecipeError> {
     let mut caps: BTreeMap<String, (u32, u32)> = BTreeMap::new();
     let (mut search, mut attempt) = (0u64, 1u32);
@@ -1429,16 +1439,32 @@ pub fn build_recipe(recipe: &Recipe, params: &BuildParams) -> Result<Model, Reci
             done => return done,
         };
         let chosen = tally.chosen.take();
+        let people = tally.people.take();
         search = tally.search_work.get().saturating_add(tally.work.get());
         let lowerable: Vec<&Chosen> = chosen.iter().filter(|c| c.resolution > c.lowest).collect();
         if lowerable.is_empty() || search > procgen::MAX_PERSON_SEARCH_WORK {
             if chosen.is_empty() && attempt == 1 {
                 return Err(er);
             }
-            let people: Vec<String> = chosen.iter().map(|c| format!("{} at resolution {}", c.path, c.resolution)).collect();
-            let why = if lowerable.is_empty() { format!("no person's grid is lower than {}", crate::homo::LEAST_RESOLUTION) } else { format!("the people's search has spent {search} of its {} work units", procgen::MAX_PERSON_SEARCH_WORK) };
-            let message = format!("{}; tried {attempt} time(s) ({}) and {why}: fewer levels of detail (\"lods\", {} here: each costs {} work units a triangle, the first a coarse rebuild of the recipe) or a lower \"resolution\" given to a person costs less", er.message, people.join(", "), recipe.lod_ratios.len(), crate::work::SIMPLIFY_TRIANGLE);
-            return Err(RecipeError { message, ..er });
+            // (What was tried and why it stopped, each person named with its grid and why the
+            // search may not lower it: review 6 of the person, its fix 3.)
+            let said: Vec<String> = people
+                .iter()
+                .map(|(path, res, why)| match (why.is_empty(), chosen.iter().find(|c| &c.path == path)) {
+                    (true, Some(c)) if c.resolution <= c.lowest => format!("{path} at resolution {res}, its least"),
+                    (true, _) => format!("{path} at resolution {res}"),
+                    (false, _) => format!("{path} at resolution {res}, {why}"),
+                })
+                .collect();
+            let (why, reason) = if search > procgen::MAX_PERSON_SEARCH_WORK {
+                (format!("the people's search stops at {} work units and had spent {search} (the try in flight may pass it; no try is started past it)", procgen::MAX_PERSON_SEARCH_WORK), "people_search_spent")
+            } else {
+                ("none of them may be lowered by the search".to_string(), "people_not_lowerable")
+            };
+            let message = format!("{}; tried {attempt} time(s) ({}) and {why}: fewer levels of detail (\"lods\", {} here: each costs {} work units a triangle, the first a coarse rebuild of the recipe) or a lower \"resolution\" given to a person costs less", er.message, said.join("; "), recipe.lod_ratios.len(), crate::work::SIMPLIFY_TRIANGLE);
+            let mut reasons = er.reasons.clone();
+            reasons.push(reason);
+            return Err(RecipeError { message, reasons, ..er });
         }
         // (By the square of what the try fell short by, a step at least: work grows about as
         // the square of the grid.)
@@ -1825,6 +1851,9 @@ struct Tally {
     /// for its work.
     chosen: std::cell::RefCell<Vec<Chosen>>,
     refused_for_work: std::cell::Cell<bool>,
+    /// Every person this try meshed (or refused): its path, its grid, and why the build may not
+    /// lower it (empty where it is in `chosen`), for the build's refusal.
+    people: std::cell::RefCell<Vec<(String, u32, &'static str)>>,
     /// What the shape being built noted of how round it is, until it has a slot.
     round_notes: std::cell::RefCell<Vec<crate::facet::Note>>,
     /// The round shapes so far, each on its slot, with what has been done to them since
