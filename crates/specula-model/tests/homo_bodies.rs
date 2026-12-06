@@ -474,9 +474,13 @@ fn parting_at(body: &Body, shaping: &specula_model::figure::Shaping) -> Result<P
     let m_w = body.dimension("waist_breadth").ok_or("no waist")?.min(body.dimension("waist_depth").ok_or("no waist")?) / 2000.0;
     let spine_over = y_c - (hips_bone.tail[1] - m_w);
     let depth = delta;
-    // (A bound over a ball cannot tell a value within twice the field's slack of nothing, and
-    // under the parting the join rises at least a third as fast as the distance down: so the
-    // margin is three times that, and `PARTING_MARGIN`.)
+    // (A bound over a ball cannot tell a value within twice the field's slack of nothing: the
+    // margin is three times that, and `PARTING_MARGIN`. It is not held by a slope: the join
+    // rises at least a third as fast as the distance down only on its first piece (`δ ≤ f`); on
+    // the second (`f/k` under a third, the 54th body) its slope falls from a third to 0 and it
+    // levels off at `f − k/4` (review 5 of the person, its point 5). (d) proves square by square
+    // whatever the slope: the margin only sets where the proved region starts, and one too small
+    // would leave squares listed, never pass one inside.)
     let eps = PARTING_MARGIN + 6.0 * f64::from(flesh.slack(crotch));
     let (proved, listed) = if depth.is_finite() { unproved_on_the_middle_plane(flesh, (0.0, y_c - depth - eps), (pelvis[2] - 0.4, pelvis[2] + 0.4), PROOF_FLOOR) } else { (0, vec![[y_c, pelvis[2]]]) };
     Ok(Parting { hips_lip: f64::from(flesh.part_lip(hips)) - 1.0, trunk_at_crotch: f64::from(flesh.part_field(hips, crotch)), f_over_k: f / k, f_over_bound, delta_over_k: delta / k, eps, proved, listed, short, spine_over, depth })
@@ -712,6 +716,53 @@ fn the_short_room_holds_its_derivation() {
     assert!(bad.is_empty(), "{}\n{summary}", bad.join("\n"));
     assert!(grid.len() == 4476 && (short, held, over, holds_d, holds_d_over) == (48, 0, 35, 8, 0), "{summary}");
     assert!((most_over - 0.021492).abs() < 1e-6 && (most_depth - 0.004687).abs() < 1e-6, "{summary}");
+}
+
+/// The bodies of review 4's grid in the short room whose spine's cap does not pass the crotch
+/// (the room `R` between the waist's least half size `m_w` and `m_w` and the stations' spacing):
+/// the 13 of the 48 measured (release, 2026-12-06), the caps ending 0.01 to 1.12 cm over it.
+const SHORT_ROOM_CAP_OVER: [&str; 13] = [
+    "female 1.409 m 74.8 kg [(\"legs\", 3.0)]",
+    "female 1.462 m 74.0 kg [(\"waist\", 3.0)]",
+    "female 1.462 m 80.5 kg [(\"legs\", 3.0)]",
+    "female 1.514 m 79.4 kg [(\"waist\", 3.0)]",
+    "female 1.776 m 118.8 kg [(\"waist\", 3.0)]",
+    "female 1.829 m 125.9 kg [(\"waist\", 3.0)]",
+    "male 1.492 m 88.7 kg [(\"waist\", 3.0)]",
+    "male 1.492 m 96.5 kg [(\"legs\", 3.0)]",
+    "male 1.554 m 96.3 kg [(\"waist\", 3.0)]",
+    "male 1.867 m 151.2 kg [(\"legs\", 3.0)]",
+    "male 1.930 m 161.5 kg [(\"legs\", 3.0)]",
+    "male 1.993 m 172.2 kg [(\"legs\", 3.0)]",
+    "male 1.993 m 172.2 kg [(\"shoulders\", -3.0)]",
+];
+
+/// `homo::in_short_room` is the shaping's own test where it is closest to failing (review 5 of the
+/// person, its point 7, seed A: the predicate off by the stations' spacing, `R < m_w` for `R <
+/// m_w + g`, was caught only by the ignored sweep above): on each body of [`SHORT_ROOM_CAP_OVER`]
+/// the hips are shrunk, the predicate says so, and the cap ends over the crotch; over the whole
+/// grid the predicate names 48. `Homo::new` only, about a second and a half in debug.
+#[test]
+fn the_short_room_predicate_holds_where_the_cap_ends_over_the_crotch() {
+    let grid = review_grid();
+    assert_eq!(grid.iter().filter(|(_, b)| homo::in_short_room(b)).count(), 48, "the bodies homo::in_short_room names over review 4's grid");
+    let mut bad = Vec::new();
+    for name in SHORT_ROOM_CAP_OVER {
+        let Some((_, body)) = grid.iter().find(|(n, _)| n == name) else {
+            bad.push(format!("{name}: not in the grid"));
+            continue;
+        };
+        let homo = Homo::new(body, &homo::SHAPING);
+        let hips = homo.bones.iter().find(|b| b.name == "hips").unwrap();
+        let shrunk = hips.stations[1].half[0] < body.dimension("waist_breadth").unwrap() / 2000.0 - 1e-12;
+        let y_c = body.dimension("crotch_height").unwrap() / 1000.0 - homo.drop;
+        let m_w = body.dimension("waist_breadth").unwrap().min(body.dimension("waist_depth").unwrap()) / 2000.0;
+        let cap_over = (hips.tail[1] - m_w) - y_c;
+        if !(shrunk && homo::in_short_room(body) && cap_over > 0.0) {
+            bad.push(format!("{name}: the hips shrunk {shrunk}, homo::in_short_room {}, the cap {:.3} cm over the crotch", homo::in_short_room(body), cap_over * 100.0));
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
 }
 
 /// The seat's tape where even an ellipse's tops are longer round than the buttock girth
@@ -950,14 +1001,16 @@ fn a_person_crowded_for_triangles_is_searched() {
 }
 
 /// What the search does not reserve, a known fault (review 4 of the person, point 9; FABRICA.md,
-/// "The pelvis and the thighs, derived", the search's charge): the shape gains vertices after its
-/// mesh (14,825 on the tallest lightest man at `smooth` 0.0465, where the search's own count fit,
-/// so at most about 13,100 were counted: inferred from his work, not seen), and those are charged
-/// after it. At `smooth` 0.047, under his widest join (49.9 mm), his first mesh fits its work and
-/// its counted vertices' charges, and the build is refused at the collider by 861,135 work units.
-/// Held as it is: the test fails when he builds or the refusal moves (then take him off).
+/// "The pelvis and the thighs, derived", the search's charge; its cause seen by review 5 on an
+/// instrumented build): the shape gains nothing after its mesh. The tallest lightest man at
+/// `smooth` 0.047, under his widest join (49.9 mm), is meshed at 128 with 9,787 positions, and
+/// the search reserves 2,500 (assembling) and 600 (the hull's point) for each. Assembling splits a
+/// vertex where its faces turn past the part's 30° and at texture seams, to 14,676 vertices, and
+/// the collider is charged 600 for each assembled one: 1,467,588,035 + 24,467,500 + 8,805,600 =
+/// 1,500,861,135, refused at the collider by 861,135. Held as it is: the test fails when he builds
+/// or the refusal moves (then take him off).
 #[test]
-fn the_search_does_not_reserve_what_the_shape_gains_after_its_mesh() {
+fn the_search_does_not_reserve_the_vertices_assembling_splits() {
     let l = homo::LIMIT_BODIES[6];
     let text = format!(r#"{{ "name": "homo", "lods": [], "parts": [ {{ "name": "flesh", "material": "skin", "shape": {{ "op": "homo", "sex": "male", "stature": {}, "weight": {}, "smooth": 0.047 }} }} ] }}"#, l.stature(), l.weight().unwrap());
     let er = make(&text).expect_err("the known fault: refused at the collider");
