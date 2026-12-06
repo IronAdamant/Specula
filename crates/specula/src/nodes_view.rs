@@ -274,7 +274,7 @@ impl Ask {
     }
 }
 
-type Refusal = (&'static str, String, Vec<(&'static str, Json)>);
+pub(crate) type Refusal = (&'static str, String, Vec<(&'static str, Json)>);
 
 /// The person asked for among a recipe's, refused by name where it is none, several, moved or
 /// skinned; then its nodes placed and answered.
@@ -989,7 +989,7 @@ impl PartialEq for NodesOverlay {
 pub struct NodesDrawn {
     pub entity: String,
     /// `(code, words, fields)`: nothing was drawn.
-    pub refused: Option<(&'static str, String, Vec<(&'static str, Json)>)>,
+    pub refused: Option<Refusal>,
     /// The camera, image and the entity's world matrix the nodes were projected with.
     pub view: Option<View>,
     pub drawing: Drawing,
