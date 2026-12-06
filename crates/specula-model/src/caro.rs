@@ -1406,6 +1406,8 @@ fn cull_reach(t: f64, k: f64, grouped: bool) -> f32 {
 pub struct Flesh {
     parts: Vec<Part>,
     of: Vec<PartOf>,
+    /// Each part's bone: its own for a bone's, the bone it sits on for a swell's (`Swell::bone`).
+    on: Vec<usize>,
     smooth: f32,
     keep: f32,
     reach: f32,
@@ -1457,6 +1459,13 @@ impl Flesh {
             parts.push(Part::Egg(egg(bones, s, i)?));
             of.push(PartOf::Swell(i));
         }
+        let on: Vec<usize> = of
+            .iter()
+            .map(|o| match *o {
+                PartOf::Bone(b) => b,
+                PartOf::Swell(k) => swells[k].bone,
+            })
+            .collect();
         // Each part's reach widened so that within `2K` of its surface, outside, its field is
         // its own and not the capsule's (7.9, "Where the capsule takes over"): the capsule's
         // break of slope then lies beyond where any join acts; at most `4K` wider, so that a
@@ -1501,7 +1510,7 @@ impl Flesh {
         let reach = cull_reach(t, k, grouped);
         let div = if grouped { 1.0 + 0.5 * WIDTH_SLOPE } else { 1.0 };
         let fall = if grouped { smooth } else { 0.5 * smooth };
-        Ok(Flesh { parts, of, smooth, keep, reach, scale, seams, group, div, fall })
+        Ok(Flesh { parts, of, on, smooth, keep, reach, scale, seams, group, div, fall })
     }
 
     /// 7.8's width at `x` of each group (indexed by group): the body's, or less within one of
@@ -1892,6 +1901,18 @@ impl Flesh {
     /// Which bone or swell part `i` is.
     pub fn part_of(&self, i: usize) -> PartOf {
         self.of[i]
+    }
+
+    /// The bone part `i` belongs to: its own for a bone's part, the bone a swell sits on for a
+    /// swell's (NERVUS.md, "Whose surface": a swell is its bone's flesh).
+    pub(crate) fn part_bone(&self, i: usize) -> usize {
+        self.on[i]
+    }
+
+    /// Part `i`'s group (7.8): its own index where no seam joins it. The body joins at one level
+    /// where it has no seam ([`Flesh::seams`] 0), and every part is then a group of its own.
+    pub(crate) fn part_group(&self, i: usize) -> u8 {
+        self.group[i]
     }
 
     /// Part `i`'s own field at `x` (7.3, 7.4): 1-Lipschitz, a bound of its flesh.

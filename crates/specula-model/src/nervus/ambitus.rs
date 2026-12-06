@@ -23,6 +23,7 @@
 //! band that would fit. Deterministic (F2): basic operations and square roots in `f64`, `dmath`
 //! for angles, no hashed containers.
 
+use super::cujus::{self, Rule, Whose};
 use super::sectio::{frame, hull, Skeleton};
 use crate::caro::{Flesh, PartOf};
 use crate::dmath;
@@ -94,10 +95,11 @@ pub enum Parts {
 /// What a span of rays met.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Met {
-    /// Another part's surface: its own field reads less than the bone's there.
+    /// Another part's surface, certainly: none of the bone's own parts takes part in the join
+    /// there (NERVUS.md, "Whose surface").
     Another,
-    /// The bone's surface joined with another part's: that part reads within the join's width
-    /// of the bone's, so the join shapes the surface there.
+    /// The bone's surface joined with another part's (the join's fill), or not certainly the
+    /// bone's own nor another's: counted with joined, reported, not refused.
     Joined,
 }
 
@@ -479,41 +481,26 @@ fn certify(trace: &[Disc], rays: &[(Disc, Disc)]) -> Result<(), String> {
     Ok(())
 }
 
-/// Labels a kept ray's crossing by the part whose own field reads least there, counting the
-/// parts' readings.
+/// Labels a kept ray's crossing by the one rule of both outline instruments (`nervus::cujus`;
+/// NERVUS.md, "Whose surface"), counting the parts' readings. The crossing is half a band from a
+/// point certified inside and one certified outside, so the surface is within `band/2` of it (and
+/// its rounding to `f32`).
 struct Labeller<'a> {
-    flesh: &'a Flesh,
-    /// The bone's own part.
-    own: Option<usize>,
-    /// The join's width.
-    k: f64,
-    near: Vec<u16>,
+    rule: Option<Rule<'a>>,
+    half: f64,
     evals: usize,
 }
 
 impl Labeller<'_> {
-    fn label(&mut self, x: [f32; 3]) -> Option<(usize, Met)> {
-        self.flesh.meets(x, 0.0, &mut self.near);
-        let mut own_v = None;
-        let mut other: Option<(f64, usize)> = None;
-        for &j in &self.near {
-            let j = usize::from(j);
-            if j >= self.flesh.parts() {
-                continue;
-            }
-            self.evals += 1;
-            let v = f64::from(self.flesh.part_field(j, x));
-            if Some(j) == self.own {
-                own_v = Some(v);
-            } else if other.is_none_or(|(o, _)| v < o) {
-                other = Some((v, j));
-            }
-        }
-        match (own_v, other) {
-            (None, Some((_, j))) => Some((j, Met::Another)),
-            (Some(o), Some((v, j))) if v < o => Some((j, Met::Another)),
-            (Some(o), Some((v, j))) if v < o + self.k => Some((j, Met::Joined)),
-            _ => None,
+    fn label(&mut self, x: [f64; 3]) -> Option<(usize, Met)> {
+        let rule = self.rule.as_mut()?;
+        let before = rule.evals;
+        let l = rule.label(x.map(|v| v as f32), self.half + cujus::rounding(x));
+        self.evals += rule.evals - before;
+        match l.whose {
+            Whose::Own => None,
+            Whose::Joined => Some((l.part, Met::Joined)),
+            Whose::Another => Some((l.part, Met::Another)),
         }
     }
 }
@@ -630,8 +617,8 @@ fn read_within(field: &dyn Fn([f32; 3]) -> f32, flesh: &Flesh, s: &Skeleton, bon
 
     // The rays round the station, each labelled by part as it is kept (the labels' readings of
     // the parts count toward the ceiling with the body's).
-    let mut labeller = Labeller { flesh, own, k: f64::from(flesh.smooth()), near: Vec::new(), evals: 0 };
-    let label_of = |l: &mut Labeller<'_>, rd: &Reader<'_>, ray: &Ray| l.label(rd.at(dmath::sin_cos_f64(ray.theta), ray.tc).map(|v| v as f32));
+    let mut labeller = Labeller { rule: own.and_then(|_| Rule::of(flesh, bone)), half: band / 2.0, evals: 0 };
+    let label_of = |l: &mut Labeller<'_>, rd: &Reader<'_>, ray: &Ray| l.label(rd.at(dmath::sin_cos_f64(ray.theta), ray.tc));
     let next_step = |r: &Ray| (GROW * r.inner.r.min(r.outer.r) / (r.outer.at[0] * r.outer.at[0] + r.outer.at[1] * r.outer.at[1]).sqrt()).min(STEP_MOST);
     let mut step = next_step(&first);
     let mut labels = vec![label_of(&mut labeller, &rd, &first)];

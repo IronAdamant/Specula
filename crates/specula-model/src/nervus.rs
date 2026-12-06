@@ -23,6 +23,8 @@ use specula_core::numerus::{not_measured, up, Calibrated, Case, Dd, Instrument, 
 pub mod sectio;
 /// The outline of a caro body read from its field, with no mesh (N2's second instrument).
 pub mod ambitus;
+/// Whose surface a point near a built body is: one rule for both outline instruments.
+pub mod cujus;
 use std::collections::BTreeMap;
 
 /// A mesh of more triangles than this is not measured (the answer says so).
