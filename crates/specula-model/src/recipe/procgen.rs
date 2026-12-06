@@ -1183,7 +1183,7 @@ impl Ctx<'_> {
         }
         let (mut shape, st) = meshed.map_err(|er| {
             let mut message = if body.is_some() { format!("the body: {}", er.message) } else { er.message };
-            let mut reasons = Vec::new();
+            let mut reasons = crate::error::Reasons::NONE;
             if person_resolution.is_some() && er.limit && er.max == Some(max_work as f64) {
                 self.tally.refused_for_work.set(true);
                 // (Where no grid fitted the reserve, that is the reserve's reading, an estimate of
@@ -1195,10 +1195,10 @@ impl Ctx<'_> {
                     None if search_out => format!("; the people's search ran out of work before a resolution down to {} was found to fit its reserve", crate::homo::LEAST_RESOLUTION),
                     None => format!("; no resolution down to {} fits the search's reserve (its estimate of what the build charges after the mesh, which can be more than the build charges: it does not show that no build fits)", crate::homo::LEAST_RESOLUTION),
                 };
-                reasons.push(match fits_at {
-                    Some(_) => "person_work",
-                    None if search_out => "person_search_spent",
-                    None => "person_reserve",
+                reasons = reasons.with(match fits_at {
+                    Some(_) => crate::error::Reasons::PERSON_WORK,
+                    None if search_out => crate::error::Reasons::PERSON_SEARCH_SPENT,
+                    None => crate::error::Reasons::PERSON_RESERVE,
                 });
                 message += &format!("; it had {max_work} of the build's {MAX_BUILD_WORK} work units ({} spent by the parts before it, which owe about {} more after their meshes)", MAX_BUILD_WORK.saturating_sub(max_work), owed.before());
             }

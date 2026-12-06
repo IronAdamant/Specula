@@ -1105,7 +1105,7 @@ fn two_people_with_the_default_levels_are_refused_though_a_build_fits() {
     assert_eq!(l.name, "female tallest 1.829 m heaviest 136.1 kg");
     let two = |man: &str, woman: &str| format!(r#"{{ "name": "two", "parts": [ {{ "name": "a", "material": "skin", "shape": {{ "op": "homo", "sex": "male"{man} }} }}, {{ "name": "b", "material": "skin", "shape": {{ "op": "homo", "sex": "female", "stature": {}, "weight": {}{woman} }}, "ops": [ {{ "op": "move", "by": [1, 0, 0] }} ] }} ] }}"#, l.stature(), l.weight().unwrap());
     let er = make(&two("", "")).expect_err("the named fault: two people with the default levels are refused");
-    assert_eq!((er.code, er.path.as_str(), er.reasons.clone()), (ErrorCode::Limit, "parts[1].shape", vec!["person_search_spent", "people_search_spent"]), "{er}");
+    assert_eq!((er.code, er.path.as_str(), er.reasons.names().collect::<Vec<_>>()), (ErrorCode::Limit, "parts[1].shape", vec!["person_search_spent", "people_search_spent"]), "{er}");
     assert!(er.message.contains("tried 2 time(s) (parts[0].shape at resolution 112; parts[1].shape at resolution 128, the search's work ran out before a grid fitted its reserve)"), "{er}");
     let m = make(&two(r#", "resolution": 120"#, r#", "resolution": 48"#)).unwrap_or_else(|er| panic!("given (120, 48): {er}"));
     assert_eq!(m.lods[0].open_edge_count(), 0);

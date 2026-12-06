@@ -121,7 +121,7 @@ pub mod texgraph;
 pub mod work;
 
 pub use collider::{Collider, ColliderKind};
-pub use error::{ErrorCode, RecipeError};
+pub use error::{ErrorCode, Reasons, RecipeError};
 pub use mesh::{Bounds, MeshData, MeshError, MeshErrorCode, Part};
 pub use made::{Made, MAX_MADE};
 pub use recipe::{schema as recipe_schema, SCHEMA_EXAMPLE, SCHEMA_FIRST_BYTES};

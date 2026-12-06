@@ -1457,13 +1457,12 @@ pub fn build_recipe(recipe: &Recipe, params: &BuildParams) -> Result<Model, Reci
                 })
                 .collect();
             let (why, reason) = if search > procgen::MAX_PERSON_SEARCH_WORK {
-                (format!("the people's search stops at {} work units and had spent {search} (the try in flight may pass it; no try is started past it)", procgen::MAX_PERSON_SEARCH_WORK), "people_search_spent")
+                (format!("the people's search stops at {} work units and had spent {search} (the try in flight may pass it; no try is started past it)", procgen::MAX_PERSON_SEARCH_WORK), crate::error::Reasons::PEOPLE_SEARCH_SPENT)
             } else {
-                ("none of them may be lowered by the search".to_string(), "people_not_lowerable")
+                ("none of them may be lowered by the search".to_string(), crate::error::Reasons::PEOPLE_NOT_LOWERABLE)
             };
             let message = format!("{}; tried {attempt} time(s) ({}) and {why}: fewer levels of detail (\"lods\", {} here: each costs {} work units a triangle, the first a coarse rebuild of the recipe) or a lower \"resolution\" given to a person costs less", er.message, said.join("; "), recipe.lod_ratios.len(), crate::work::SIMPLIFY_TRIANGLE);
-            let mut reasons = er.reasons.clone();
-            reasons.push(reason);
+            let reasons = er.reasons.with(reason);
             return Err(RecipeError { message, reasons, ..er });
         }
         // (By the square of what the try fell short by, a step at least: work grows about as

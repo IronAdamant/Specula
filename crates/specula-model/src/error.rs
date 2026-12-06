@@ -66,12 +66,12 @@ pub struct RecipeError {
     /// not show that no build fits), `person_search_spent` (the search's work ran out first),
     /// `person_work` (refused for its work, with the grid that fits named), then
     /// `people_not_lowerable` or `people_search_spent` where the build stopped trying.
-    pub reasons: Vec<&'static str>,
+    pub reasons: Reasons,
 }
 
 impl RecipeError {
     pub fn new(path: impl Into<String>, code: ErrorCode, message: impl Into<String>) -> RecipeError {
-        RecipeError { path: path.into(), code, message: message.into(), offset: None, measured: None, limit: None, reasons: Vec::new() }
+        RecipeError { path: path.into(), code, message: message.into(), offset: None, measured: None, limit: None, reasons: Reasons::NONE }
     }
 
     pub fn with_numbers(mut self, measured: f64, limit: f64) -> RecipeError {
@@ -103,7 +103,7 @@ impl RecipeError {
             pairs.push(("limit", Json::Num(l)));
         }
         if !self.reasons.is_empty() {
-            pairs.push(("reasons", Json::arr(self.reasons.iter().map(|r| Json::from(*r)))));
+            pairs.push(("reasons", Json::arr(self.reasons.names().map(Json::from))));
         }
         Json::obj(pairs)
     }
@@ -139,5 +139,40 @@ pub(crate) fn check_duplicate_keys(j: &specula_core::Json, path: &str) -> Result
         }
         Json::Arr(items) => items.iter().enumerate().try_for_each(|(i, v)| check_duplicate_keys(v, &format!("{path}[{i}]"))),
         _ => Ok(()),
+    }
+}
+
+/// Why a limit refused ([`RecipeError::reasons`]): a set of named causes, said in a fixed order,
+/// a person's own cause before the build's (one byte, so that an error stays small).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Reasons(u8);
+
+impl Reasons {
+    pub const NONE: Reasons = Reasons(0);
+    /// No grid down to the least fitted a person's search's reserve (an estimate: it does not
+    /// show that no build fits).
+    pub const PERSON_RESERVE: Reasons = Reasons(1);
+    /// The people's search ran out of work before a grid fitted a person's reserve.
+    pub const PERSON_SEARCH_SPENT: Reasons = Reasons(2);
+    /// A person refused for its work, with the grid that fits named.
+    pub const PERSON_WORK: Reasons = Reasons(4);
+    /// The build stopped trying: no person of its last try may be lowered by the search.
+    pub const PEOPLE_NOT_LOWERABLE: Reasons = Reasons(8);
+    /// The build stopped trying: the people's search had spent its work.
+    pub const PEOPLE_SEARCH_SPENT: Reasons = Reasons(16);
+    const NAMES: [&'static str; 5] = ["person_reserve", "person_search_spent", "person_work", "people_not_lowerable", "people_search_spent"];
+
+    /// These and `other` together.
+    pub fn with(self, other: Reasons) -> Reasons {
+        Reasons(self.0 | other.0)
+    }
+
+    pub fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    /// The causes' names, in their fixed order.
+    pub fn names(self) -> impl Iterator<Item = &'static str> {
+        Reasons::NAMES.into_iter().enumerate().filter(move |(i, _)| self.0 & (1 << i) != 0).map(|(_, n)| n)
     }
 }
