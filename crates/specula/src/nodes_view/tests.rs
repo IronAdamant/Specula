@@ -784,5 +784,51 @@ fn a_plans_nodes_hold_the_ceiling_and_a_plans_refusal_is_a_code() {
     let (people, _) = median_man();
     let bad = Plan { features: vec![planum::Feature { parent: "no.such".into(), ..test_plan().features[0].clone() }], ..test_plan() };
     let (code, _, fields) = person_nodes_planned(&ask("{}"), &ps(people, false), &bad).unwrap_err();
-    assert_eq!((code, fields), ("nodes_refused", vec![("reason", Json::from("plan")), ("plan_refused", Json::from("no_parent"))]));
+    let plan = Json::obj([("of", Json::from("eye_l")), ("parent", Json::from("no.such"))]);
+    assert_eq!((code, fields), ("nodes_refused", vec![("reason", Json::from("plan")), ("plan_refused", Json::from("no_parent")), ("plan", plan)]));
+}
+
+/// FABRICA build item 3, the view's side (review 12): a plan with no mirror and six digits, through
+/// the same seam, is listed and drawn unchanged: every joint asked, hollow, in its place.
+#[test]
+fn a_plan_with_no_mirror_and_six_digits_is_listed_and_drawn() {
+    let (people, man) = median_man();
+    let digits = (0..6).map(|i| planum::Digit { name: format!("d{i}"), joints: vec![point("k0", 0.2, [0.005 * i as f64, 0.0]), point("k1", 0.2, [0.0, 0.0])] }).collect();
+    let hand = planum::Chain { name: "hand".into(), parent: "hand_l.tail".into(), target: vinculum::Target::Own, digits, numbers: Vec::new(), numbers_only: true, twinned: false };
+    let plan = Plan { symmetry: planum::Symmetry::None, features: Vec::new(), chains: vec![hand], orders: Vec::new() };
+    let nodes = person_nodes_planned(&ask("{}"), &ps(people, false), &plan).unwrap_or_else(|e| panic!("{} {}", e.0, e.1)).1;
+    assert_eq!(nodes.nodes.len(), man.nodes.len() + 12);
+    let a = ask(&format!(r#"{{{FRONT}, "prefix": "hand_l.d", "max_nodes": 256, "max_links": 512}}"#));
+    let j = answer(&nodes, &a, Fault::None);
+    let shown = list(&j, "nodes");
+    assert_eq!(shown.len(), 12, "{j}");
+    assert!(shown.iter().all(|v| v.get("drawn_as") == Some(&Json::from("hollow"))), "{j}");
+    let d = drawing(&nodes, &a, Fault::None);
+    check_drawing(&j, &d).unwrap();
+    assert_eq!(d.dots.iter().filter(|x| x.hollow).count(), 12);
+}
+
+/// A node asked only at exactly its parent's point (a feature's point at t = 0 with no offset on
+/// the hand's tail) is drawn on its parent's dot: the answer says which node it covers.
+#[test]
+fn a_node_asked_only_on_its_parents_dot_says_it_coincides() {
+    let (people, _) = median_man();
+    let mut plan = test_plan();
+    plan.features.push(planum::Feature { name: "knot".into(), parent: "hand_l.tail".into(), target: vinculum::Target::Own, points: vec![point("at", 0.0, [0.0, 0.0])], numbers: Vec::new(), numbers_only: true, twinned: false });
+    let nodes = person_nodes_planned(&ask("{}"), &ps(people, false), &plan).unwrap_or_else(|e| panic!("{} {}", e.0, e.1)).1;
+    let j = answer(&nodes, &ask(&format!(r#"{{{FRONT}, "bone": "hand_l", "max_nodes": 256}}"#)), Fault::None);
+    let of = |name: &str| list(&j, "nodes").iter().find(|v| v.get("name") == Some(&Json::from(name))).cloned().unwrap_or_else(|| panic!("{name}: {j}"));
+    assert_eq!(of("hand_l.knot.at").get("coincides_with"), Some(&Json::from(index(&nodes, "hand_l.tail"))));
+    assert_eq!(of("hand_l.d0.k0").get("coincides_with"), None);
+    assert_eq!(of("hand_l.tail").get("coincides_with"), None);
+}
+
+/// No tool description of this module has a run of three spaces (a line-end `\` lost).
+#[test]
+fn no_description_has_a_run_of_spaces() {
+    for t in definitions() {
+        assert!(!t.description.contains("   "), "{}: {}", t.name, t.description);
+        let schema = t.input_schema.to_string();
+        assert!(!schema.contains("   "), "{}: {schema}", t.name);
+    }
 }

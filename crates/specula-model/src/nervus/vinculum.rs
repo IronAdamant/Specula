@@ -947,7 +947,7 @@ struct Hang {
 }
 
 /// A node's numbers, served dimensions and target names, checked (no field read).
-fn table_ok(node: &Node) -> Result<(), Bad> {
+pub(crate) fn table_ok(node: &Node) -> Result<(), Bad> {
     if node.numbers.len() > MAX_NUMBERS {
         return Err(Bad::Numbers { index: MAX_NUMBERS });
     }

@@ -309,23 +309,35 @@ pub fn person_nodes<'p>(ask: &Ask, found: &'p Persons) -> Result<(&'p PersonPart
     person_nodes_planned(ask, found, &specula_model::homo::plan())
 }
 
-/// What a plan's refusal is, as a code.
-fn plan_code(r: &planum::Refused) -> &'static str {
+/// What a plan's refusal is, as a code, and its fields as the refusal carries them (names,
+/// counts, measured distances and bounds; a nested reason of the node type in words).
+fn plan_fields(r: &planum::Refused) -> (&'static str, Vec<(&'static str, Json)>) {
+    use planum::Refused as R;
+    let s = |v: &str| Json::from(v);
     match r {
-        planum::Refused::Count { .. } => "count",
-        planum::Refused::TooManyNodes { .. } => "too_many_nodes",
-        planum::Refused::Normal { .. } => "normal",
-        planum::Refused::Words => "words",
-        planum::Refused::Name { .. } => "name",
-        planum::Refused::Duplicate { .. } => "duplicate",
-        planum::Refused::NoParent { .. } => "no_parent",
-        planum::Refused::Kind { .. } => "kind",
-        planum::Refused::Unpaired { .. } => "unpaired",
-        planum::Refused::NoTwinBone { .. } => "no_twin_bone",
-        planum::Refused::Twin { .. } => "twin",
-        planum::Refused::Symmetry { .. } => "symmetry",
-        planum::Refused::NoNode { .. } => "no_node",
-        planum::Refused::Order { .. } => "order",
+        R::Count { what, index, count, least, most } => ("count", vec![("what", s(what)), ("index", index.map_or(Json::Null, Json::from)), ("count", Json::from(*count)), ("least", Json::from(*least)), ("most", Json::from(*most))]),
+        R::TooManyNodes { count, limit } => ("too_many_nodes", vec![("count", Json::from(*count)), ("limit", Json::from(*limit))]),
+        R::Normal { normal } => ("normal", vec![("normal", nums(normal))]),
+        R::Words => ("words", Vec::new()),
+        R::Name { name } => ("name", vec![("name", s(name))]),
+        R::Duplicate { name } => ("duplicate", vec![("name", s(name))]),
+        R::NoParent { of, parent } => ("no_parent", vec![("of", s(of)), ("parent", s(parent))]),
+        R::Kind { name, kind } => ("kind", vec![("name", s(name)), ("kind", s(kind_word(*kind)))]),
+        R::Unpaired { name } => ("unpaired", vec![("name", s(name))]),
+        R::NoTwinBone { node, bone } => ("no_twin_bone", vec![("node", s(node)), ("bone", s(bone))]),
+        R::Twin { node, why } => ("twin", vec![("node", s(node)), ("words", Json::from(format!("{why:?}")))]),
+        R::Symmetry { node, twin, point, direction, point_bound, direction_bound } => ("symmetry", vec![("node", s(node)), ("twin", s(twin)), ("point", Json::from(*point)), ("direction", Json::from(*direction)), ("point_bound", Json::from(*point_bound)), ("direction_bound", Json::from(*direction_bound))]),
+        R::NoNode { order, name } => ("no_node", vec![("order", Json::from(*order)), ("name", s(name))]),
+        R::Order { order, below, above, below_at, above_at } => ("order", vec![("order", Json::from(*order)), ("below", s(below)), ("above", s(above)), ("below_at", Json::from(*below_at)), ("above_at", Json::from(*above_at))]),
+        R::Frame { bone, twin_bone, why, ends, axes, bound } => {
+            let why = match why {
+                planum::FrameWhy::NoSide => "no_side",
+                planum::FrameWhy::NotImage => "not_image",
+            };
+            ("frame", vec![("bone", s(bone)), ("twin_bone", s(twin_bone)), ("why", s(why)), ("ends", Json::from(*ends)), ("axes", Json::from(*axes)), ("bound", Json::from(*bound))])
+        }
+        R::SecondSide { name, word } => ("second_side", vec![("name", s(name)), ("word", s(word))]),
+        R::Point { name, bad } => ("point", vec![("name", s(name)), ("words", Json::from(bad.to_string()))]),
     }
 }
 
@@ -370,7 +382,9 @@ pub fn person_nodes_planned<'p>(ask: &Ask, found: &'p Persons, plan: &Plan) -> R
             fields.extend([("node", Json::from(node.as_str())), ("index", Json::from(*index)), ("twin", Json::from(twin.as_str())), ("twin_miss", Json::from(why.code()))]);
         }
         if let vinculum::Refused::Plan(p) = &r {
-            fields.push(("plan_refused", Json::from(plan_code(p))));
+            let (code, plan) = plan_fields(p);
+            fields.push(("plan_refused", Json::from(code)));
+            fields.push(("plan", Json::obj(plan)));
         }
         ("nodes_refused", r.to_string(), fields)
     })?;
@@ -790,9 +804,25 @@ fn node_json(i: usize, p: &Placed, point: Option<Point>, nodes: &Nodes, ask: &As
         f.push(("pixel", px.map_or(Json::Null, |[x, y]| Json::arr([Json::from(x), Json::from(y)]))));
         f.push(("depth", Json::from(depth)));
         f.push(("in_image", Json::from(inside)));
+        // (A node asked only drawn on its parent's dot, within half a pixel: the ring and the dot
+        // are one place in the picture, so the answer says which node it covers.)
+        if asked.is_some() {
+            let parent = p.node.parent.as_ref().and_then(|name| nodes.nodes.iter().position(|q| &q.node.name == name));
+            let at_parent = parent.and_then(|k| spot(&nodes.nodes[k]).map(|w| (k, project(view, w).0)));
+            if let (Some([x, y]), Some((k, Some([a, b])))) = (px, at_parent) {
+                let (dx, dy) = (f64::from(x - a), f64::from(y - b));
+                if (dx * dx + dy * dy).sqrt() <= COINCIDE_PX {
+                    f.push(("coincides_with", Json::from(k)));
+                }
+            }
+        }
     }
     Json::obj(f)
 }
+
+/// How near, in pixels, a node asked only is drawn to its parent's dot to be said to coincide
+/// with it (`coincides_with`): half a pixel, where the two dots are one in the picture.
+pub const COINCIDE_PX: f64 = 0.5;
 
 /// A node's named number, its source as fields.
 fn number_json(n: &Number) -> Json {
@@ -1603,7 +1633,10 @@ pub fn definitions() -> Vec<ToolDef> {
         description: "A person recipe's named nodes as numbers (NERVUS.md, the nodes view): joints, landmarks, places and each \
                       station's ring of rays, placed on the body's true surface from its field (no mesh), each with its point \
                       (each coordinate a reading with its bound) or why it was not placed (a code with its numbers); links from \
-                      the skeleton and the rings (bone, parent, ring) and a plan's features (feature) with their lengths and                       bounds; buried rays apart. A node asked and not placed (in numbers only, or an extreme not read) is                       listed with its asked point, parent and numbers, and drawn as a hollow ring through the surface. At rest \
+                      the skeleton and the rings (bone, parent, ring) and a plan's features (feature) with their lengths and \
+                      bounds; buried rays apart. A node asked and not placed (in numbers only, or an extreme not read) is \
+                      listed with its asked point, parent and numbers, and drawn as a hollow ring through the surface (a ring \
+                      on its parent's dot says coincides_with). At rest \
                       only: a recipe with a rig, or a person part moved in the model, is refused by name. With eye and target \
                       (sight_frame's camera arguments: in the model's frame, or the world's with 'picture') each node gets its \
                       pixel and depth. At most 256 nodes and 512 links, the rest counted by bone; filter by kinds, bone or name \

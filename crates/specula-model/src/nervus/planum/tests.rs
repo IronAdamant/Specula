@@ -119,12 +119,18 @@ fn a_twinned_chain_on_a_sided_bone_is_reflected_onto_the_other_side() {
 
 /// Bone `arm_k` turned k thirds about +Y (right hand), and its turn word.
 fn three_fold() -> (Flesh, Skeleton, Vec<Node>, Symmetry) {
+    three_fold_at(0.1, true)
+}
+
+/// [`three_fold`] with the arms' heads `r` metres from the axis, and their sides declared (as the
+/// first's turned) or not.
+fn three_fold_at(r: f64, sided: bool) -> (Flesh, Skeleton, Vec<Node>, Symmetry) {
     let turn = |v: [f64; 3], k: usize| {
         let (sin, cos) = dmath::sin_cos_deg(120.0 * k as f64);
         [v[0] * cos + v[2] * sin, v[1], v[2] * cos - v[0] * sin].map(|x| x as f32)
     };
     let names = ["arm_a", "arm_b", "arm_c"];
-    let bones: Vec<_> = (0..3).map(|k| (names[k], turn([0.1, 0.0, 0.0], k), turn([0.5, 0.05, 0.0], k), Some(turn([0.0, 0.0, 1.0], k)))).collect();
+    let bones: Vec<_> = (0..3).map(|k| (names[k], turn([r, 0.0, 0.0], k), turn([r + 0.4, 0.05, 0.0], k), sided.then(|| turn([0.0, 0.0, 1.0], k)))).collect();
     let (f, s) = body(&bones);
     let nodes = names.iter().map(|b| tail(&s, b)).collect();
     (f, s, nodes, Symmetry::Turn { axis: [0.0, 1.0, 0.0], words: vec!["_a".into(), "_b".into(), "_c".into()] })
@@ -207,7 +213,30 @@ fn each_refusal_is_structured() {
     assert!(matches!(refused(&p), Some(Refused::Name { .. })));
     let mut p = plan.clone();
     p.orders[0].names.reverse();
-    assert!(matches!(refused(&p), Some(Refused::Order { order: 0, ref below, ref above, by }) if below == "head.eye_l.inner" && above == "head.nose.tip" && by > 0.0));
+    // Both heights measured: the eye's inner point at 1.5 + 0.5 · 0.2, the nose's tip at 1.5 + 0.3 · 0.2 (the tail stored in f32).
+    assert!(matches!(refused(&p), Some(Refused::Order { order: 0, ref below, ref above, below_at, above_at }) if below == "head.eye_l.inner" && above == "head.nose.tip" && (below_at - 1.6).abs() < 1e-6 && (above_at - 1.56).abs() < 1e-6), "{:?}", refused(&p));
+    // A tie is refused too.
+    let mut p = plan.clone();
+    p.orders[0].names = vec!["head.eye_l.inner".into(), "head.eye_r.inner".into()];
+    assert!(matches!(refused(&p), Some(Refused::Order { below_at, above_at, .. }) if below_at == above_at), "{:?}", refused(&p));
+    // A twinned feature declared on the second side is said so, not called unpaired.
+    let mut p = plan.clone();
+    p.features[0].name = "eye_r".into();
+    assert_eq!(refused(&p), Some(Refused::SecondSide { name: "head.eye_r.inner".into(), word: "_r".into() }));
+    // Every point's numbers are counted, not only the first's: a second point with 65 is refused.
+    let mut p = plan.clone();
+    p.features[0].points[1].numbers = (0..MAX_NUMBERS + 1).map(|i| placeholder(&format!("n{i}"), 0.0)).collect();
+    assert_eq!(refused(&p), Some(Refused::Count { what: "numbers", index: Some(0), count: MAX_NUMBERS + 1, least: 0, most: MAX_NUMBERS }));
+    let mut p = plan.clone();
+    p.chains[0].digits[3].joints[2].numbers = (0..MAX_NUMBERS + 1).map(|i| placeholder(&format!("n{i}"), 0.0)).collect();
+    assert_eq!(refused(&p), Some(Refused::Count { what: "numbers", index: Some(0), count: MAX_NUMBERS + 1, least: 0, most: MAX_NUMBERS }));
+    // The node type's other per-node limits: a number repeated, a point out of reach.
+    let mut p = plan.clone();
+    p.features[0].points[1].numbers.push(placeholder("test_placeholder", 0.0));
+    assert_eq!(refused(&p), Some(Refused::Point { name: "head.eye_l.outer".into(), bad: Bad::Numbers { index: 1 } }));
+    let mut p = plan.clone();
+    p.features[1].points[0].t = 100.0;
+    assert!(matches!(refused(&p), Some(Refused::Point { ref name, bad: Bad::OutOfReach { .. } }) if name == "head.nose.tip"), "{:?}", refused(&p));
     let mut p = plan.clone();
     p.orders[0].names[0] = "head.nowhere".into();
     assert_eq!(refused(&p), Some(Refused::NoNode { order: 0, name: "head.nowhere".into() }));
@@ -249,4 +278,87 @@ fn seed_a_turned_twin_with_the_wrong_partner_is_caught() {
     let (_, s, body, sym) = three_fold();
     let got = with(Faults { wrong_partner: true, ..Faults::default() }, || emit(&three_fold_plan(sym), &s, &body));
     assert!(matches!(&got, Err(Refused::Symmetry { .. })), "{got:?}");
+}
+
+/// The rule for symmetry (FABRICA, build item 3; review 12's probe P1): a turned twin's bone with
+/// no side declared is refused by name, whatever the distance from the axis; the same body with
+/// its sides declared as the first's turned holds at every distance from 0.1 m to 100 m (the f32
+/// bound grows with the magnitudes).
+#[test]
+fn a_turned_twin_needs_its_bone_frame_turned() {
+    for r in [0.1, 1.0, 10.0, 50.0, 100.0] {
+        let (_, s, body, sym) = three_fold_at(r, false);
+        let got = emit(&three_fold_plan(sym), &s, &body);
+        assert!(matches!(&got, Err(Refused::Frame { bone, twin_bone, why: FrameWhy::NoSide, .. }) if bone == "arm_a" && twin_bone == "arm_b"), "{r}: {got:?}");
+        let (_, s, body, sym) = three_fold_at(r, true);
+        let out = emit(&three_fold_plan(sym.clone()), &s, &body).unwrap_or_else(|e| panic!("{r}: {e}"));
+        assert_eq!(out.len(), 3 * (16 + 1), "{r}");
+    }
+}
+
+/// A twin bone moved off its partner's image by ten times the bound is refused with the
+/// measures; moved by a tenth of it, held.
+#[test]
+fn a_twin_bone_off_its_image_by_ten_bounds_is_refused() {
+    for r in [0.1, 50.0] {
+        let (_, s, body, sym) = three_fold_at(r, true);
+        let bound = twin_bound(2.0 * size(&s.bones()[0]).1);
+        // arm_b lifted along the axis by `by` metres.
+        let moved = |by: f64| {
+            let mut b = s.bones().to_vec();
+            let arm = &mut b[1];
+            for end in [&mut arm.head, &mut arm.tail] {
+                end[1] = (f64::from(end[1]) + by) as f32;
+            }
+            Skeleton::new(b).unwrap_or_else(|e| panic!("{}", e.why()))
+        };
+        let got = emit(&three_fold_plan(sym.clone()), &moved(10.0 * bound), &body);
+        assert!(matches!(&got, Err(Refused::Frame { twin_bone, why: FrameWhy::NotImage, ends, bound: b, .. }) if twin_bone == "arm_b" && *ends > 5.0 * b && (*b - bound).abs() < 1e-3 * bound), "{r}: {got:?}");
+        assert!(emit(&three_fold_plan(sym), &moved(0.1 * bound), &body).is_ok(), "{r}");
+    }
+}
+
+/// Side bones under a mirror are held the same way (review 12's probe P4): `hand_r`'s head a
+/// centimetre forward, its tail mirrored, is refused, not given a world mirror.
+#[test]
+fn a_side_bone_that_is_not_the_mirror_is_refused() {
+    let (_, s, body) = human();
+    let mut bones = s.bones().to_vec();
+    bones[2].head[2] += 0.01;
+    let moved = Skeleton::new(bones).unwrap_or_else(|e| panic!("{}", e.why()));
+    let got = emit(&human_plan(true), &moved, &body);
+    assert!(matches!(&got, Err(Refused::Frame { bone, twin_bone, why: FrameWhy::NotImage, ends, .. }) if bone == "hand_l" && twin_bone == "hand_r" && (*ends - 0.01).abs() < 1e-6), "{got:?}");
+}
+
+/// Every twin whose numbers differ from its partner's, by name.
+fn twin_numbers_differ(out: &[Node]) -> Vec<String> {
+    out.iter().filter_map(|n| match &n.twin {
+        Twin::Of(p) if find(out, p).numbers != n.numbers => Some(n.name.clone()),
+        _ => None,
+    }).collect()
+}
+
+/// A twin's numbers table is its partner's: a mirror twin on the same bone, one on the other
+/// side's bone and a turned twin.
+#[test]
+fn a_twins_numbers_are_its_partners() {
+    let (_, s, body) = human();
+    let out = emit(&human_plan(true), &s, &body).unwrap_or_else(|e| panic!("{e}"));
+    assert!(out.iter().any(|n| n.name == "head.eye_r.inner") && out.iter().any(|n| n.name == "hand_r.d0.k0"));
+    assert_eq!(find(&out, "head.eye_r.inner").numbers.len(), 2);
+    assert_eq!(find(&out, "hand_r.d0.k0").numbers.len(), 2);
+    assert_eq!(twin_numbers_differ(&out), Vec::<String>::new());
+    let (_, s, body, sym) = three_fold();
+    let out = emit(&three_fold_plan(sym), &s, &body).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(find(&out, "arm_c.d0.k0").numbers.len(), 2);
+    assert_eq!(twin_numbers_differ(&out), Vec::<String>::new());
+}
+
+/// Seed S2 (review 12): a mirror twin with its numbers cleared is seen by the check above.
+#[test]
+fn seed_a_mirror_twin_with_its_numbers_cleared_is_caught() {
+    let (_, s, body) = human();
+    let out = with(Faults { cleared_numbers: true, ..Faults::default() }, || emit(&human_plan(true), &s, &body)).unwrap_or_else(|e| panic!("{e}"));
+    let differ = twin_numbers_differ(&out);
+    assert!(differ.contains(&"head.eye_r.inner".to_owned()) && differ.contains(&"hand_r.d0.k0".to_owned()), "{differ:?}");
 }
