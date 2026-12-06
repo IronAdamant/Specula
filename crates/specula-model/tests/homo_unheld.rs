@@ -314,7 +314,8 @@ fn the_cells_thinner_than_a_cell_are_the_hands() {
 #[test]
 fn the_prongs_by_the_womans_knee_are_the_mans_toes() {
     let [man, woman] = people();
-    let (eye, tan) = ([5.894f32, 0.811, 0.0], (12.5f32).to_radians().tan());
+    // (tan 12.5°, half the camera's 25° height, as a number: no platform float maths here.)
+    let (eye, tan) = ([5.894f32, 0.811, 0.0], 0.221_694_67f32);
     let pixel = |p: [f32; 3], at_x: f32| {
         let d = [p[0] + at_x - eye[0], p[1] - eye[1], p[2] - eye[2]];
         let depth = -d[0];
