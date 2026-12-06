@@ -218,20 +218,20 @@ pub enum PartOf {
 /// One piece of a profile between two stations: `[A0, A1, Δ s0, Δ s1]` for the half breadth
 /// and the same for the proportion `q = B / A` (7.1), from `t0` over `span` metres.
 #[derive(Clone, Copy, Debug, Default)]
-struct Piece {
-    a: [f32; 4],
-    q: [f32; 4],
-    t0: f32,
-    span: f32,
+pub(crate) struct Piece {
+    pub(crate) a: [f32; 4],
+    pub(crate) q: [f32; 4],
+    pub(crate) t0: f32,
+    pub(crate) span: f32,
     /// 7.12's own forms (read where the bone is not plain): the proportion behind `B⁻ / A`,
     /// the offset toward the side and across (metres), and the squareness.
-    qb: [f32; 4],
-    ou: [f32; 4],
-    ov: [f32; 4],
-    p: [f32; 4],
+    pub(crate) qb: [f32; 4],
+    pub(crate) ou: [f32; 4],
+    pub(crate) ov: [f32; 4],
+    pub(crate) p: [f32; 4],
     /// 7.13's local divisor: the piece's segments, and its first knot.
-    sub: u8,
-    base: u8,
+    pub(crate) sub: u8,
+    pub(crate) base: u8,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -591,6 +591,55 @@ pub(crate) struct Facts {
     pub(crate) tail: V3,
     pub(crate) side: V3,
     pub(crate) point: bool,
+}
+
+/// A bone part's stored numbers, copied (DISTANCE_FIELDS.md 7.15, build item 4: what `E` takes
+/// exactly): [`Flesh::part_numbers`]. The field never reads these copies.
+#[derive(Clone, Debug)]
+pub(crate) struct ShaftNumbers {
+    /// The bone's head (the frame's origin).
+    pub(crate) origin: V3,
+    /// The first and the last station, metres along the bone.
+    pub(crate) t0: f32,
+    pub(crate) t1: f32,
+    pub(crate) stations: [f32; MAX_STATIONS],
+    /// How many stations (one: a bone of one station, whose piece is its constant values).
+    pub(crate) count: usize,
+    /// The Hermite pieces (`count − 1`, or one for a bone of one station).
+    pub(crate) pieces: [Piece; MAX_STATIONS - 1],
+    /// The bone's squareness as its gauge holds it, read where the bone is plain or of one
+    /// squareness (else each point has its own, `clamp(H_p(f), 2, 12)`).
+    pub(crate) square: f32,
+    /// 7.3's `L`, `R`, the caps' `σ` and `1 + σ²` as stored, and the least half size.
+    pub(crate) lip: f32,
+    pub(crate) radius: f32,
+    pub(crate) cap: [f32; 2],
+    pub(crate) cap_one: [f32; 2],
+    #[allow(dead_code, reason = "a stored bound of B (DISTANCE_FIELDS.md 7.15), for build item 7's check; E does not read it")]
+    pub(crate) least: f32,
+    /// Plain (7.3 bit for bit), one squareness, 7.13's local divisor.
+    pub(crate) plain: bool,
+    pub(crate) one_square: bool,
+    pub(crate) local: bool,
+    /// 7.13's knots.
+    pub(crate) knots: [f32; MAX_KNOTS],
+}
+
+/// A swell's stored numbers, copied: its origin, `inv` (its half axes are `1/inv`), `least`
+/// and `most` (7.4).
+#[derive(Clone, Debug)]
+pub(crate) struct EggNumbers {
+    pub(crate) origin: V3,
+    pub(crate) inv: V3,
+    pub(crate) least: f32,
+    pub(crate) most: f32,
+}
+
+/// A part's stored numbers: a bone's or a swell's.
+#[derive(Clone, Debug)]
+pub(crate) enum PartNumbers {
+    Bone(Box<ShaftNumbers>),
+    Swell(EggNumbers),
 }
 
 /// A bone's frame as its field takes it: its direction (+Y for a point), toward its side, and
@@ -2027,6 +2076,38 @@ impl Flesh {
     /// Seam `j`'s normal as stored (of length one within a few roundings; 7.8).
     pub(crate) fn seam_normal(&self, j: usize) -> V3 {
         self.seams[j].normal
+    }
+
+    /// Part `i`'s stored numbers, copied as its field reads them (DISTANCE_FIELDS.md 7.15,
+    /// build item 4: the parameters `E` takes exactly). Nothing the field computes reads these
+    /// copies.
+    pub(crate) fn part_numbers(&self, i: usize) -> PartNumbers {
+        match &self.parts[i] {
+            Part::Bone(b) => PartNumbers::Bone(Box::new(ShaftNumbers {
+                origin: b.origin,
+                t0: b.t0,
+                t1: b.t1,
+                stations: b.stations,
+                count: b.count,
+                pieces: b.pieces,
+                square: match b.gauge {
+                    Gauge::Two => 2.0,
+                    Gauge::Four => 4.0,
+                    Gauge::Eight => 8.0,
+                    Gauge::Power(p, _) => p,
+                },
+                lip: b.lip,
+                radius: b.radius,
+                cap: b.cap,
+                cap_one: b.cap_one,
+                least: b.least,
+                plain: b.plain,
+                one_square: b.one_square,
+                local: b.local,
+                knots: b.knots,
+            })),
+            Part::Egg(e) => PartNumbers::Swell(EggNumbers { origin: e.origin, inv: e.inv, least: e.least, most: e.most }),
+        }
     }
 
     /// The width a part's capsule is widened by for the cull (7.6's `ε`).

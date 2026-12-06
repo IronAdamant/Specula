@@ -472,3 +472,5 @@ fn every_seeded_fault_fails_the_join() {
         assert!(failed.is_some(), "{name}: not seen failing");
     }
 }
+
+mod pars;

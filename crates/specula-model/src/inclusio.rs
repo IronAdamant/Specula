@@ -10,6 +10,8 @@
 //!   that hold them.
 //! - **Item 3, I4: the join enclosed** ([`join`]): 7.9's `J_k` over intervals of values and of
 //!   the width, by its two programmes, both bounds at both ends always.
+//! - **Item 4, a part's enclosure** ([`Parts`], R1 to R13, in `pars`): written once, generic
+//!   over the number, so that its `f64` instance is the same expression.
 //!
 //! The powers, roots and the gauge (I5 to I7, item 2) are on `Iv` itself ([`Iv::pow`],
 //! [`Iv::root`], [`Iv::gauge`]).
@@ -252,6 +254,9 @@ pub fn join(values: &[Iv], k: Iv) -> Iv {
     }
     Iv::new(low, high).unwrap_or(Iv::ENTIRE)
 }
+
+mod pars;
+pub use pars::Parts;
 
 #[cfg(test)]
 mod tests;
