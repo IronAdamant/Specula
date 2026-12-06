@@ -733,7 +733,7 @@ fn a_node_asked_only_is_drawn_hollow_at_its_asked_point_and_recorded_so() {
         let want = front_pixel(asked(nodes, name));
         assert!(dot.hollow && (f64::from(dot.pixel[0]) - want[0]).abs() < 1.0e-2 && (f64::from(dot.pixel[1]) - want[1]).abs() < 1.0e-2, "{name}: {dot:?} against {want:?}");
         // Recorded hollow, at that pixel, read off the painted ring.
-        let t = list(&rec, "pixels").iter().find(|t| t.as_array().unwrap()[0].as_u64() == Some(i as u64)).unwrap().as_array().unwrap().clone();
+        let t = list(&rec, "pixels").iter().find(|t| t.as_array().unwrap()[0].as_u64() == Some(i as u64)).unwrap().as_array().unwrap();
         assert_eq!(t[3], Json::from("hollow"));
         assert!((t[1].as_f64().unwrap() - want[0]).abs() < 1.0e-2 && (t[2].as_f64().unwrap() - want[1]).abs() < 1.0e-2, "{t:?}");
         assert!(d.labels.iter().any(|(k, text, _)| *k == i && text.contains("(not got)")));

@@ -1097,12 +1097,6 @@ pub fn drawing(nodes: &Nodes, ask: &Ask, fault: Fault) -> Drawing {
     d
 }
 
-/// Paints a drawing: lines first, then dots over them, then the labels (placed with the
-/// capture's other text).
-pub fn paint(d: &Drawing, p: &mut Painter) {
-    paint_styled(d, p);
-}
-
 fn paint_dot(dot: &Dot, p: &mut Painter) {
     if dot.hollow {
         p.ring2d(dot.pixel, HOLLOW_RADIUS + RIM, RIM, RIM_COLOR);
@@ -1138,6 +1132,7 @@ pub fn paint_styled(d: &Drawing, p: &mut Painter) -> Vec<(usize, [f32; 2], bool)
 }
 
 /// [`paint_styled`]'s pixels alone.
+#[cfg(test)]
 pub fn paint_read(d: &Drawing, p: &mut Painter) -> Vec<(usize, [f32; 2])> {
     paint_styled(d, p).into_iter().map(|(i, at, _)| (i, at)).collect()
 }
@@ -1378,7 +1373,8 @@ fn mark_lines(j: &Json, rec: &Json, nodes: &Nodes) -> (usize, Vec<(usize, usize)
     let near = |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]).abs() <= PIXEL_TOLERANCE && (a[1] - b[1]).abs() <= PIXEL_TOLERANCE;
     let pixel: BTreeMap<usize, [f64; 2]> = j.get("nodes").and_then(Json::as_array).map(|a| a.iter().filter_map(|n| Some((ix(n.get("i"))?, pair(n.get("pixel"))?))).collect()).unwrap_or_default();
     // The answer's links: (a, b) -> (kind, length, bound, asked).
-    let links: BTreeMap<(usize, usize), (&str, f64, Option<f64>, bool)> = j
+    type LinkRead<'a> = (&'a str, f64, Option<f64>, bool);
+    let links: BTreeMap<(usize, usize), LinkRead<'_>> = j
         .get("links")
         .and_then(Json::as_array)
         .map(|a| a.iter().filter_map(|l| Some(((ix(l.get("a"))?, ix(l.get("b"))?), (l.get("kind")?.as_str()?, l.get("length")?.as_f64()?, l.get("bound").and_then(Json::as_f64), l.get("asked") == Some(&Json::Bool(true)))))).collect())
