@@ -1070,10 +1070,72 @@ fn a_build_past_its_work_is_tried_again_on_a_lower_grid() {
     assert!(search > specula_model::MAX_BUILD_WORK as f64 * 0.9 && search <= specula_model::MAX_PERSON_SEARCH_WORK as f64, "search {search}");
 }
 
+/// The two limit bodies review 5 of the person saw refused at `lods[1]` with the default levels
+/// build with them, closed, within the build's work and in one try, each lowered from 128 to 120:
+/// the gate's witness of `every_body_builds_with_the_default_levels`, which is ignored for its
+/// time (review 6, its named faults).
+#[test]
+fn the_two_limit_bodies_once_refused_build_with_the_default_levels() {
+    let mut got = Vec::new();
+    for l in homo::LIMIT_BODIES.iter().filter(|l| l.name.starts_with("median man, ")) {
+        let text = recipe(l.sex, l.stature(), l.weight().map_or(Mass::Build(0.0), Mass::Weight), l.traits, None).replacen(r#""lods": [], "#, "", 1);
+        let m = make(&text).unwrap_or_else(|er| panic!("{}: {er}", l.name));
+        let stat = |key: &str| m.extras.stats.iter().find(|(p, _)| p == "parts[0].shape").and_then(|(_, s)| s.get(key)).and_then(|v| v.as_f64()).unwrap_or(-1.0);
+        assert_eq!(m.lods[0].open_edge_count(), 0, "{}", l.name);
+        assert!(m.extras.work <= specula_model::MAX_BUILD_WORK, "{}: work {}", l.name, m.extras.work);
+        got.push((l.name, stat("resolution"), stat("resolution_from"), stat("builds"), m.lods.len()));
+    }
+    assert_eq!(got, [("median man, thighs +3 hips -3", 120.0, 128.0, -1.0, 2), ("median man, legs -3 arms +3 hands +3", 120.0, 128.0, -1.0, 3)]);
+}
+
+/// A named fault, held as it is (review 6 of the person, its fix 1; FABRICA.md, "The search's
+/// charge"): the median man and the tallest heaviest woman with the default levels are refused,
+/// though a build that fits exists. Review 6 (release, its caps given to one try): man and woman
+/// on (48, 48) 1,144,256,047 work units, (96, 48) 1,313,156,596, (120, 48) 1,364,035,824, under
+/// the build's 1.5e9. The loop does not find them: (a) the reserve over-counts and refuses where
+/// it should choose (at 48 her mesh reads short by the reserve, so no grid "fits" and her first
+/// mesh, over its work, is the error); (b) a person for whom no grid fits the reserve is never
+/// lowered by the loop, which lowers only the man, a step a try; (c) her own search spends the
+/// people's: try 1's search 2,506,156,849, try 2 ends at 5,370,191,758. The refusal says what was
+/// read (the reserve's, not a finding that no build fits); the same two given those grids build.
+/// A fix must change this test knowingly.
+#[test]
+fn two_people_with_the_default_levels_are_refused_though_a_build_fits() {
+    let l = homo::LIMIT_BODIES[3];
+    assert_eq!(l.name, "female tallest 1.829 m heaviest 136.1 kg");
+    let two = |man: &str, woman: &str| format!(r#"{{ "name": "two", "parts": [ {{ "name": "a", "material": "skin", "shape": {{ "op": "homo", "sex": "male"{man} }} }}, {{ "name": "b", "material": "skin", "shape": {{ "op": "homo", "sex": "female", "stature": {}, "weight": {}{woman} }}, "ops": [ {{ "op": "move", "by": [1, 0, 0] }} ] }} ] }}"#, l.stature(), l.weight().unwrap());
+    let er = make(&two("", "")).expect_err("the named fault: two people with the default levels are refused");
+    assert_eq!((er.code, er.path.as_str(), er.reasons.clone()), (ErrorCode::Limit, "parts[1].shape", vec!["person_search_spent", "people_search_spent"]), "{er}");
+    assert!(er.message.contains("tried 2 time(s) (parts[0].shape at resolution 112; parts[1].shape at resolution 128, the search's work ran out before a grid fitted its reserve)"), "{er}");
+    let m = make(&two(r#", "resolution": 120"#, r#", "resolution": 48"#)).unwrap_or_else(|er| panic!("given (120, 48): {er}"));
+    assert_eq!(m.lods[0].open_edge_count(), 0);
+    assert_eq!((m.extras.work, m.lods.len()), (1_364_035_824, 3), "given (120, 48)");
+}
+
+/// A named fault, held as it is (review 6 of the person, its fix 2; FABRICA.md, "The search's
+/// charge"): a procedural part after a person is not verified by the build. Its work is not
+/// reserved by the person's search, and refused at the work the build had left (not at the
+/// build's own limit) it is not tried again with the person lowered. The median man, then a
+/// union of four displaced spheres at resolution 72 (593,680,847 work units alone): refused at
+/// `parts[1].shape` in one try (review 6: 383,286,912 against the 383,278,891 left); with the man
+/// given 96 the recipe builds (1,277,495,536). A fix must change this test knowingly.
+#[test]
+fn a_procedural_part_after_a_person_is_refused_though_a_build_fits() {
+    let sculpt = r#"{ "name": "b", "material": "skin", "shape": { "op": "sdf", "resolution": 72, "tree": { "op": "union", "of": [ { "op": "sphere", "radius": 0.3, "displace": { "amount": 0.02, "scale": 0.1, "octaves": 6 } }, { "op": "sphere", "radius": 0.29, "at": [0.01, 0, 0], "displace": { "amount": 0.02, "scale": 0.11, "octaves": 6 } }, { "op": "sphere", "radius": 0.28, "at": [0, 0.01, 0], "displace": { "amount": 0.02, "scale": 0.12, "octaves": 6 } }, { "op": "sphere", "radius": 0.27, "at": [0, 0, 0.01], "displace": { "amount": 0.02, "scale": 0.13, "octaves": 6 } } ] } }, "ops": [ { "op": "move", "by": [1, 0, 0] } ] }"#;
+    let with = |man: &str| format!(r#"{{ "name": "two", "lods": [], "parts": [ {{ "name": "a", "material": "skin", "shape": {{ "op": "homo", "sex": "male"{man} }} }}, {sculpt} ] }}"#);
+    let er = make(&with("")).expect_err("the named fault: the sculpt after the man is refused");
+    assert_eq!((er.code, er.path.as_str(), er.measured, er.limit), (ErrorCode::Limit, "parts[1].shape", Some(383_286_912.0), Some(383_278_891.0)), "{er}");
+    assert!(!er.message.contains("tried"), "one try: {er}");
+    let m = make(&with(r#", "resolution": 96"#)).unwrap_or_else(|er| panic!("the man given 96: {er}"));
+    assert_eq!(m.extras.work, 1_277_495_536, "the man given 96");
+}
+
 /// Every body at the corpus's limits and each of the forty builds with the default levels of
 /// detail (review 5 of the person, its point 4: with them the median man and two limit bodies were
 /// refused), closed and within the build's work; and two people with the default levels are
-/// refused with the budget the second had and the tries made. Measured (release, 2026-12-06): of
+/// refused with the budget the second had and the tries made, though a build that fits exists: a
+/// named fault (`two_people_with_the_default_levels_are_refused_though_a_build_fits`, review 6),
+/// not the right answer. Measured (release, 2026-12-06): of
 /// the thirteen, 4 lowered (the tallest heaviest woman and man to 112, the median man with
 /// `thighs` +3 `hips` −3 and with `legs` −3 `arms` +3 `hands` +3 to 120); of the forty, 10
 /// lowered, the least to 105; no build tried twice.
