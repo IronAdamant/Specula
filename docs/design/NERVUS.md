@@ -278,9 +278,9 @@ crate's list (each crate also runs its own in its own tests) and fails when:
 | `skeleton.point` | half the f32 step of the coordinate built on, `h(x̃)` | 612: every coordinate of the median man's skeleton as his recipe asks for it, a random skeleton of 40 bones within 2 m and one 1 km out | a coordinate 1 km out, 0.999 |
 | `skeleton.length` | the ends' rounding to f32 as vectors and `4u` of itself | 102: the same bones, the truth the asked ends' distance in double-double | the median man's head, 0.77 |
 | `skeleton.direction` | `2(η_a + η_b)/(L̂(1 − 4u)) + 6u|û_k|` | 303: the same bones' components (bones of no length left out) | a random bone's x, 0.27 |
-| `outline.breadth` | `2d + 2u B̂`, `d = δ_P + η` | 18: an inscribed capsule at its head, quarters and tail and in its cap; two capsules bent 60° (the bones meet at 120°), three stations each, four with two loops; a section with a front, a back, an offset and squareness 3, three stations; the mesher's capsule at resolution 48, three stations | the capsule's cap, 0.79 (the mesher's capsule uses 0.012: its `√3 h` is loose) |
-| `outline.depth` | `d + 2u |D̂|`, in front and behind | 36: the same stations, in front and behind | the capsule's cap behind, 0.79 (the mesher's 0.012; the shaped section's 0.06 to 0.10) |
-| `outline.tape` | `2πd + (n + 4)u Ĝ`, the hull's perimeter, no convexity assumed (Cauchy) | 19: the same stations and a peanut (two discs, a neck 2 cm deep: not convex); the shaped section's truth bracketed by polygons of 4,096 points | the capsule's cap, 0.76 (the mesher's 0.004; the peanut 0.33) |
+| `outline.breadth` | `2d + 2u B̂`, `d = δ_P + η` | 20: an inscribed capsule at its head, quarters and tail and in its cap; two capsules bent 60° (the bones meet at 120°), three stations each, four with two loops; a section with a front, a back, an offset and squareness 3, three stations; the mesher's capsule at resolution 48, three stations; a peanut; a zigzag of ±4 mm about a circle | the zigzag, 0.997 (the capsule's cap 0.79; the mesher's capsule 0.012: its `√3 h` is loose) |
+| `outline.depth` | `d + 2u |D̂|`, in front and behind | 40: the same stations, in front and behind | the zigzag behind, 0.997 (the capsule's cap 0.79; the mesher's 0.012; the shaped section's 0.06 to 0.10) |
+| `outline.tape` | `2πd + (n + 4)u Ĝ`, the hull's perimeter, no convexity assumed (Cauchy) | 20: the same stations, with the peanut (not convex) and the zigzag (its loop 3.4 times the circle's length); the shaped section's truth bracketed by polygons of 4,096 points | the zigzag, 0.996 (the capsule's cap 0.76; the peanut 0.33; the mesher's 0.004) |
 
 **Why `mesh.volume`'s bound is no longer doubled.** Its derivation (9 u of each determinant's
 products' sizes, the sum's n + 1 u, over 6) was doubled "for computing it". That made the bound twice
@@ -504,7 +504,16 @@ section with a front and a back of different depths, an offset middle and a squa
 perimeter held between the inscribed and the circumscribed polygons of 4,096 points on
 the exact curve: those brackets are the truth's own stated error), the engine's mesher's capsule
 (the `√3 h` bound), a peanut (two discs and a neck: a section that is not convex, its tape the
-hull's `2πr + 4c`), and the skeleton of the median man as his recipe asks for it.
+hull's `2πr + 4c`), a zigzag (a ring alternating `r ± d` about a circle, `d` = 4 mm: every point
+within `δ_P = r − (r − d) cos(π/256)` of the circle both ways, its loop 3.4 times the circle's
+length), and the skeleton of the median man as his recipe asks for it.
+
+**The seeded faults the calibration fails on** (`every_seeded_fault_fails_the_calibration`, each
+held to fail at a named case): the plane tilted 5° (the capsule); the largest loop read in place of
+the one that holds the bone (the bent limbs); an edge's crossing taken at its midpoint, `λ = ½`
+(the capsule's cap; review 2 found it also fails the head and tail); and the tape taken as the
+loop's own length (the zigzag, which was added for it: before it no case failed, since every loop
+of the calibration lay near its hull; the peanut now catches it too).
 
 **On a person** (`crates/specula-model/tests/sectio_homo.rs`): the median man built from his
 recipe's `body` shape, cut at the stations of his thigh, calf, upper arm and forearm. The girths

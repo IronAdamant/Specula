@@ -491,6 +491,33 @@ fn peanut(out: &mut Vec<Station>) {
     out.push(Station { name: "a peanut (two discs, a neck 2 cm deep), its middle".into(), read: read(&welded, &s, 0, 0.5, delta), truth, delta });
 }
 
+/// A zigzag: a circle of radius 0.1 as the truth, and a prism 0.4 m long on a skewed bone whose
+/// ring alternates `r + d` and `r − d` (`d` = 4 mm) at 256 points, so the loop's own length is
+/// about 3.4 times the circle's while every point of it is within `δ_P` of the circle. Each chord
+/// spans `φ = 2π/256`; a point `X` of it is no farther from the middle than its farther end
+/// (`r + d`), and no nearer than `(r − d) cos(φ/2)` (its component along the chord's bisector is
+/// a mean of the ends' `|P| cos(φ/2)`), and each ray of the wedge meets the chord: so the two are
+/// within `δ_P = r − (r − d) cos(φ/2)` both ways, and the rounding. Read at its middle.
+fn zigzag(out: &mut Vec<Station>) {
+    let (r, d, n, len) = (0.1f64, 0.004f64, 256usize, 0.4);
+    let phase = 0.41 * 2.0 * PI / n as f64;
+    let ring = |i: usize| {
+        let (sn, cs) = dmath::sin_cos_f64(phase + 2.0 * PI * i as f64 / n as f64);
+        let rho = if i % 2 == 0 { r + d } else { r - d };
+        [rho * cs, rho * sn]
+    };
+    let asked_head = [0.05, -0.3, 0.2];
+    let asked_dir = frame_of([0.6, 0.2, 1.0], [1.0, 0.0, 0.0])[0];
+    let (bone_head, bone_tail, head, dir, len) = built(asked_head, [0, 1, 2].map(|k| asked_head[k] + len * asked_dir[k]));
+    let side32 = [0.0f32, 1.0, 0.0];
+    let f = frame_of(dir, side32.map(f64::from));
+    let (mesh, moved) = revolve(head, f, &[(0.0, 0.0), (0.0, 1.0), (len, 1.0), (len, 0.0)], n, &ring);
+    let bone = SkeletonBone { name: "zigzag".into(), parent: None, head: bone_head, tail: bone_tail, side: Some(side32), stations: Vec::new() };
+    let (Ok(s), Ok(welded)) = (Skeleton::new(vec![bone]), Welded::new(&mesh)) else { return };
+    let delta = r - (r - d) * dmath::sin_cos_f64(PI / n as f64).1 + 4.0 * moved + 1e-12;
+    out.push(Station { name: "a zigzag of 4 mm about a circle of radius 0.1, its middle".into(), read: read(&welded, &s, 0, 0.5, delta), truth: circle(r), delta });
+}
+
 fn stations() -> Vec<Station> {
     let mut out = Vec::new();
     capsule(&mut out);
@@ -498,6 +525,7 @@ fn stations() -> Vec<Station> {
     shaped(&mut out);
     meshed(&mut out);
     peanut(&mut out);
+    zigzag(&mut out);
     out
 }
 

@@ -430,11 +430,15 @@ struct Faults {
     tilt: bool,
     /// The largest loop read in place of the one that holds the bone.
     wrong_loop: bool,
+    /// An edge's crossing taken at its midpoint (λ = 0.5) in place of where it meets the plane.
+    mid: bool,
+    /// The tape taken as the loop's own length in place of its hull's perimeter.
+    loop_length: bool,
 }
 
 #[cfg(test)]
 thread_local! {
-    static FAULTS: std::cell::Cell<Faults> = const { std::cell::Cell::new(Faults { tilt: false, wrong_loop: false }) };
+    static FAULTS: std::cell::Cell<Faults> = const { std::cell::Cell::new(Faults { tilt: false, wrong_loop: false, mid: false, loop_length: false }) };
 }
 
 fn faults() -> Faults {
@@ -503,7 +507,8 @@ pub fn section(mesh: &Welded, s: &Skeleton, bone: usize, t: f64, delta_plane: f6
         *node_of.entry((lo, hi)).or_insert_with(|| {
             let (za, pa, ra) = local[lo as usize];
             let (zb, pb, rb) = local[hi as usize];
-            let lambda = za / (za - zb);
+            // (`mid`: a seeded fault, the crossing at the edge's midpoint.)
+            let lambda = if faults().mid { 0.5 } else { za / (za - zb) };
             nodes.push(Node { at: [pa[0] + lambda * (pb[0] - pa[0]), pa[1] + lambda * (pb[1] - pa[1])], reach: ra.max(rb) });
             parent.push(parent.len());
             nodes.len() - 1
@@ -627,7 +632,20 @@ pub fn section(mesh: &Welded, s: &Skeleton, bone: usize, t: f64, delta_plane: f6
                 ((bb[0] - a[0]) * (bb[0] - a[0]) + (bb[1] - a[1]) * (bb[1] - a[1])).sqrt()
             })
             .sum();
-        TAPE.within(g, up(2.0 * PI_UP * d + (n as f64 + 4.0) * U * g, 3), from.clone())
+        let value = if faults().loop_length {
+            // (A seeded fault: the loop's own length.)
+            segments
+                .iter()
+                .filter(|(p, _)| root(&mut parent, *p) == id)
+                .map(|&(p, q)| {
+                    let (a, bb) = (nodes[p].at, nodes[q].at);
+                    ((bb[0] - a[0]) * (bb[0] - a[0]) + (bb[1] - a[1]) * (bb[1] - a[1])).sqrt()
+                })
+                .sum()
+        } else {
+            g
+        };
+        TAPE.within(value, up(2.0 * PI_UP * d + (n as f64 + 4.0) * U * g, 3), from.clone())
     };
     Ok(Section { bone: b.name.clone(), t, loops: loops.len(), chosen, breadth, front, back, tape, area })
 }
@@ -712,7 +730,7 @@ mod tests {
     use super::*;
 
     /// How many stations the outline's calibration reads.
-    const STATIONS: usize = 19;
+    const STATIONS: usize = 20;
 
     fn run_all() -> Vec<String> {
         let mut failures = Vec::new();
@@ -729,21 +747,31 @@ mod tests {
         assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 
-    /// The seeded faults fail the calibration: the plane tilted 5 degrees, and the largest loop
-    /// read in place of the one that holds the bone.
+    /// The seeded faults fail the calibration: the plane tilted 5 degrees, the largest loop read
+    /// in place of the one that holds the bone, an edge's crossing taken at its midpoint, and the
+    /// tape taken as the loop's own length (which only the zigzag catches: every other loop of the
+    /// calibration is near its hull).
     #[test]
-    fn a_tilted_plane_or_the_wrong_loop_fails_the_calibration() {
-        for (name, f) in [("tilt", Faults { tilt: true, wrong_loop: false }), ("wrong loop", Faults { tilt: false, wrong_loop: true })] {
+    fn every_seeded_fault_fails_the_calibration() {
+        let none = Faults::default();
+        // Each fault, and a case that must catch it (the one built for it, or the one review 2
+        // found catches it).
+        for (name, f, caught_by) in [
+            ("tilt", Faults { tilt: true, ..none }, "capsule"),
+            ("wrong loop", Faults { wrong_loop: true, ..none }, "bent limbs"),
+            ("crossing at the midpoint", Faults { mid: true, ..none }, "capsule r 0.1, in its cap"),
+            ("tape as the loop's length", Faults { loop_length: true, ..none }, "zigzag"),
+        ] {
             FAULTS.with(|c| c.set(f));
             let failures = run_all();
             FAULTS.with(|c| c.set(Faults::default()));
-            assert!(failures.iter().any(|f| f.starts_with("outline.")), "{name}: the outline's calibration did not fail");
+            assert!(failures.iter().any(|f| f.starts_with("outline.") && f.contains(caught_by)), "{name}: no case of '{caught_by}' failed: {failures:?}");
         }
     }
 
     /// No station of the outline's calibration is dropped unseen (a mesh that failed to build
     /// returns before its stations): six of the capsule, six of the bent limbs, three of the
-    /// shaped section, three of the mesher's capsule, the peanut, each read.
+    /// shaped section, three of the mesher's capsule, the peanut and the zigzag, each read.
     #[test]
     fn every_outline_station_is_built_and_read() {
         let report = cases::report();
