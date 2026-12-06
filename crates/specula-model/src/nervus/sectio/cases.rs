@@ -135,7 +135,9 @@ pub(super) fn direction() -> Vec<Case> {
     for s in skeletons() {
         for ((b, r), (head, tail)) in s.built.bones().iter().zip(skeleton(&s.built)).zip(&s.asked) {
             let (d, l) = asked_vector(*head, *tail);
-            if l.hi == 0.0 {
+            // A bone shorter than caro's least length has no direction (as the instrument says).
+            let built = [0, 1, 2].map(|k| f64::from(b.tail[k]) - f64::from(b.head[k]));
+            if (built[0] * built[0] + built[1] * built[1] + built[2] * built[2]).sqrt() < f64::from(crate::caro::LEAST_LENGTH) {
                 continue;
             }
             for (k, axis) in ["x", "y", "z"].iter().enumerate() {
@@ -588,7 +590,7 @@ pub(super) fn report() -> String {
                     Chosen::Holds => "holds".to_string(),
                     Chosen::Nearest(d) => format!("nearest at {d}"),
                 };
-                text += &format!("{} | loops {} | {chosen} | delta {:e} | {}\n", st.name, sec.loops, st.delta, outline_readings(std::slice::from_ref(sec)).to_json());
+                text += &format!("{} | loops {} | {chosen} | delta {:e} | {}\n", st.name, sec.loops, st.delta, outline_readings(std::slice::from_ref(sec)).map_or_else(|e| format!("not measured: {}", e.why()), |r| r.to_json().to_string()));
             }
             Err(why) => text += &format!("{} | not measured: {why}\n", st.name),
         }

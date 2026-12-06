@@ -353,7 +353,12 @@ answer is bounded by those.
 For each bone: its name, its parent's name, its head and tail (six coordinates), its length and
 its direction (three components). *Decided:* the reading's value is the built body's (`x̃`: what
 the field and the mesh were made from), and its bound covers the number asked for (`x`), which is
-the truth a calibration holds it against.
+the truth a calibration holds it against. **The number asked for is the `f64` the recipe's JSON
+parsed to**, not the decimal written: the recipe reads a number as `f64` and rounds that to `f32`,
+so the body is built on `fl₃₂(x)` of that `f64` and no rounding of the decimal is in between to
+account for (and the person's recipe prints each `f64` so that it parses back to itself). A
+skeleton's stations must rise along each bone, no two the same (as caro asks of a bone's
+sections), and a list of readings with one name twice is an error, never a reading dropped.
 
 - **A coordinate** (`skeleton.point`, m): `x̃`, within `h(x̃)`.
 - **The length** (`skeleton.length`, m): `L̂ = fl(√(d₀² + d₁² + d₂²))`, `d_k = fl(b̃_k − ã_k)`. The
@@ -367,7 +372,8 @@ the truth a calibration holds it against.
   (asked) and `q` (built), `|p/|p| − q/|q|| ≤ |p − q|/|q| + ||q| − |p||/|q| ≤ 2|p − q|/|q|`, and
   `|p − q| ≤ η_a + η_b`; each component is at most the vector's length. Computing it: `d_k` one
   rounding, `L̂` `3.5u`, the division one: `6u |û_k|`. **Bound: `2(η_a + η_b) / (L̂(1 − 4u)) +
-  6u |û_k|`**. A bone of length 0 has no direction: not measured.
+  6u |û_k|`**. A bone shorter than caro's least length (`LEAST_LENGTH`, 1e-6 m) has no direction:
+  not measured (the same test as the frame the outline cuts by).
 
 ### N2: the outline at the skeleton's stations
 

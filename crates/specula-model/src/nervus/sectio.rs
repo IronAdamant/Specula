@@ -43,7 +43,7 @@ static POINT: Instrument = Instrument::new(
     "skeleton.point",
     Unit::M,
     "a skeleton's coordinate as the body is built on it (f32)",
-    "the f32 the body is built on; within half its step, h(x) = 2^(E(x) - 24), of the number asked for",
+    "the f32 the body is built on; within half its step, h(x) = 2^(E(x) - 24), of the number asked for (the f64 the recipe's JSON parsed to, which the recipe rounds to f32)",
 );
 
 /// A bone's length ([`skeleton`]).
@@ -108,7 +108,7 @@ pub struct SkeletonBone {
 
 /// A body's bones, checked: at most [`MAX_BONES`], names unique and at most [`MAX_NAME`] bytes,
 /// each parent before its child, every number finite, at most [`MAX_STATIONS`] stations a bone
-/// within caro's `ALONG`.
+/// within caro's `ALONG`, rising and distinct.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Skeleton {
     bones: Vec<SkeletonBone>,
@@ -133,6 +133,11 @@ impl Skeleton {
             }
             if b.stations.len() > MAX_STATIONS || b.stations.iter().any(|t| !(t.is_finite() && *t >= caro::ALONG.0 && *t <= caro::ALONG.1)) {
                 return Err(NotMeasured::new(format!("'{}': at most {MAX_STATIONS} stations, each from {} to {} along it", b.name, caro::ALONG.0, caro::ALONG.1)));
+            }
+            // As caro asks of a bone's sections: each station after the one before it, so no two
+            // are one place (and no two readings one name).
+            if b.stations.windows(2).any(|w| w[1] <= w[0]) {
+                return Err(NotMeasured::new(format!("'{}': its stations must rise along it, no two the same", b.name)));
             }
         }
         Ok(Skeleton { bones })
@@ -266,8 +271,8 @@ pub fn skeleton(s: &Skeleton) -> Vec<BoneRead> {
             let l = norm(d);
             let length = LENGTH.within(l, up(moved + 4.0 * U * l, 3), from.clone());
             let direction = [0, 1, 2].map(|k| {
-                if l == 0.0 {
-                    return not_measured(format!("'{}' has no length, so no direction", b.name));
+                if l < f64::from(caro::LEAST_LENGTH) {
+                    return not_measured(format!("'{}' is shorter than caro's least length {}: no direction (the body gives it none)", b.name, caro::LEAST_LENGTH));
                 }
                 let c = d[k] / l;
                 DIRECTION.within(c, up(2.0 * moved / (l * (1.0 - 4.0 * U)) + 6.0 * U * c.abs(), 3), from.clone())
@@ -278,18 +283,23 @@ pub fn skeleton(s: &Skeleton) -> Vec<BoneRead> {
 }
 
 /// [`skeleton`]'s answer as one list of readings: `NAME.head.x` … `NAME.length`,
-/// `NAME.direction.z` (at most [`MAX_BONES`] × 10).
-pub fn skeleton_readings(reads: &[BoneRead]) -> Readings {
+/// `NAME.direction.z` (at most [`MAX_BONES`] × 10). Not measured when two bones share a name.
+pub fn skeleton_readings(reads: &[BoneRead]) -> Result<Readings, NotMeasured> {
     let mut out = Readings::new();
     for b in reads {
         for (part, v) in [("head", &b.head), ("tail", &b.tail), ("direction", &b.direction)] {
             for (axis, m) in ["x", "y", "z"].iter().zip(v.iter()) {
-                let _ = out.push(format!("{}.{part}.{axis}", b.name), m.clone());
+                put(&mut out, format!("{}.{part}.{axis}", b.name), m)?;
             }
         }
-        let _ = out.push(format!("{}.length", b.name), b.length.clone());
+        put(&mut out, format!("{}.length", b.name), &b.length)?;
     }
-    out
+    Ok(out)
+}
+
+/// One reading into a list; a name already there is an error, never dropped.
+fn put(out: &mut Readings, name: String, m: &Measured) -> Result<(), NotMeasured> {
+    out.push(name, m.clone()).map_err(|d| NotMeasured::new(format!("two readings named '{}'", d.0)))
 }
 
 // ── the outline ─────────────────────────────────────────────────────────────────────────
@@ -699,15 +709,15 @@ pub fn outline(mesh: &Welded, s: &Skeleton, bones: &[&str], delta: &dyn Fn(&Skel
 }
 
 /// [`outline`]'s answer as one list of readings: `BONE@T.breadth`, `.front`, `.back`, `.tape`,
-/// `.area`.
-pub fn outline_readings(sections: &[Section]) -> Readings {
+/// `.area`. Not measured when two sections are of one bone at one station.
+pub fn outline_readings(sections: &[Section]) -> Result<Readings, NotMeasured> {
     let mut out = Readings::new();
     for sec in sections {
         for (what, m) in [("breadth", &sec.breadth), ("front", &sec.front), ("back", &sec.back), ("tape", &sec.tape), ("area", &sec.area)] {
-            let _ = out.push(format!("{}@{}.{what}", sec.bone, sec.t), m.clone());
+            put(&mut out, format!("{}@{}.{what}", sec.bone, sec.t), m)?;
         }
     }
-    out
+    Ok(out)
 }
 
 /// The instruments of this file with their cases: what the gate calibrates.
@@ -803,6 +813,29 @@ mod tests {
                 assert!(why.why().contains("not one closed cycle"), "{name}: {}", why.why());
             }
         }
+    }
+
+    /// Stations that do not rise are refused, and a name met twice in a list of readings is an
+    /// error, never dropped.
+    #[test]
+    fn stations_rise_and_no_reading_is_dropped() {
+        let bone = |stations: Vec<f32>| SkeletonBone { name: "b".into(), parent: None, head: [0.0; 3], tail: [0.0, 1.0, 0.0], side: None, stations };
+        assert!(Skeleton::new(vec![bone(vec![0.2, 0.5])]).is_ok());
+        for bad in [vec![0.5, 0.5], vec![0.5, 0.2]] {
+            let why = Skeleton::new(vec![bone(bad.clone())]).err().unwrap_or_else(|| panic!("{bad:?} accepted"));
+            assert!(why.why().contains("must rise"), "{}", why.why());
+        }
+        let s = Skeleton::new(vec![bone(vec![0.5])]).unwrap();
+        let reads = skeleton(&s);
+        assert_eq!(skeleton_readings(&reads).unwrap().len(), 10);
+        let twice = [reads.clone(), reads].concat();
+        let why = skeleton_readings(&twice).err().expect("a bone read twice");
+        assert!(why.why().contains("two readings named"), "{}", why.why());
+        let (sk, delta, meshes) = cases::damaged_cylinders();
+        let w = Welded::new(&meshes[0].1).unwrap();
+        let sec = section(&w, &sk, 0, 0.5, delta).unwrap();
+        assert_eq!(outline_readings(std::slice::from_ref(&sec)).unwrap().len(), 5);
+        assert!(outline_readings(&[sec.clone(), sec]).is_err());
     }
 
     #[test]
