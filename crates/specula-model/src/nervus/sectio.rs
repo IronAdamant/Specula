@@ -567,6 +567,27 @@ pub fn section(mesh: &Welded, s: &Skeleton, bone: usize, t: f64, delta_plane: f6
             chosen = Chosen::Holds;
         }
     }
+    // The loop guard: the loop read must be one closed cycle, every node with exactly one
+    // segment in and one out. A turned face (a node with two out), a missing one (one in, none
+    // out) or a seam that does not meet breaks that, and then nothing about the loop is bounded.
+    let mut degree: BTreeMap<usize, (u32, u32)> = BTreeMap::new();
+    for i in 0..nodes.len() {
+        if root(&mut parent, i) == id {
+            degree.insert(i, (0, 0));
+        }
+    }
+    for &(p, q) in &segments {
+        if root(&mut parent, p) == id {
+            degree.entry(p).or_default().1 += 1;
+            degree.entry(q).or_default().0 += 1;
+        }
+    }
+    if let Some((_, (din, dout))) = degree.iter().find(|(_, d)| **d != (1, 1)) {
+        return Err(NotMeasured::new(format!(
+            "the loop at '{}' {t} is not one closed cycle: a point of it has {din} segments in and {dout} out (a face turned, missing or not joined), so nothing about it is bounded",
+            b.name
+        )));
+    }
     let mut points: Vec<[f64; 2]> = Vec::new();
     let mut reach = 0.0f64;
     for (i, n) in nodes.iter().enumerate() {
@@ -741,6 +762,27 @@ mod tests {
         for entry in calibrated().iter().filter(|e| e.name().starts_with("outline.")) {
             let per = if entry.name() == "outline.depth" { 36 } else { 18 };
             assert_eq!(entry.cases().len(), per, "{}", entry.name());
+        }
+    }
+
+    /// A loop that is not one closed cycle (a node with other than one segment in and one out)
+    /// is not measured: a cylinder with one face of its side turned or removed, on the ray the
+    /// winding is counted along or across from it (review 2: unguarded, the area read 6.5 and 3.2
+    /// times outside its bound and the turned loop was taken as holding the bone).
+    #[test]
+    fn a_loop_with_a_turned_or_missing_face_is_not_measured() {
+        let (s, delta, meshes) = cases::damaged_cylinders();
+        assert_eq!(meshes.len(), 5);
+        for (name, mesh) in meshes {
+            let w = Welded::new(&mesh).unwrap();
+            let read = section(&w, &s, 0, 0.5, delta);
+            if name == "intact" {
+                let sec = read.unwrap_or_else(|e| panic!("intact: {}", e.why()));
+                assert!(sec.girth.is_ok() && sec.breadth.is_ok(), "intact: {sec:?}");
+            } else {
+                let why = read.err().unwrap_or_else(|| panic!("{name}: read, where it must not be measured"));
+                assert!(why.why().contains("not one closed cycle"), "{name}: {}", why.why());
+            }
         }
     }
 

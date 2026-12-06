@@ -18,7 +18,7 @@
 use specula_core::dmath;
 use specula_corpus::{Body, Sex};
 use specula_model::homo::{self, Homo};
-use specula_model::nervus::sectio::{section, Chosen, Skeleton, Welded};
+use specula_model::nervus::sectio::{outline, section, Chosen, Skeleton, Welded};
 use specula_model::{build, BuildParams, Style};
 use std::collections::BTreeMap;
 
@@ -63,6 +63,12 @@ fn the_median_mans_limb_girths_read_within_their_bounds() {
     // at least the cell the mesher used.
     let stat = model.extras.stats.iter().find(|(_, j)| j.get("cell_m").is_some()).map(|(_, j)| j.clone()).expect("the body's meshing stat");
     let h = stat.get("cell_m").and_then(|c| c.as_f64()).unwrap() + 0.5e-4;
+
+    // The loop guard refuses nothing on him: every station of every bone is one closed cycle.
+    let all = outline(&mesh, &skeleton, &[], &|_, _| 3.0f64.sqrt() * h).unwrap();
+    let broken: Vec<String> = all.iter().filter_map(|sec| sec.breadth.as_ref().err().filter(|e| e.why().contains("not one closed cycle")).map(|e| format!("{}@{}: {}", sec.bone, sec.t, e.why()))).collect();
+    assert!(broken.is_empty(), "{}", broken.join("\n"));
+    assert!(!all.is_empty(), "no station read");
 
     let mut lines = Vec::new();
     for (bone, what, dimension) in [

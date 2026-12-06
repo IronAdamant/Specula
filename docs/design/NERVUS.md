@@ -392,6 +392,18 @@ need no order of the segments.
 several do: a hole's loop winds the other way); when none does, the one whose segments come
 nearest it, at what distance. The answer says how many loops the plane cut and which was read.
 
+**The loop guard.** Before anything is read, the chosen loop must be one closed cycle: every
+point of it with exactly one segment in and one out. Else the station is **not measured**, with
+the reason (`not one closed cycle`, and how many segments in and out). A face wound inward gives a
+point two segments out; a missing face, one in and none out; and with either, the winding, the
+loop's choice and every bound below rest on nothing (review 2: a cylinder with one face turned was
+taken as holding the bone and its area read 6.5 times outside its bound). Held by a cylinder of
+64 points with one face of its side turned or removed, on the ray the winding is counted along and
+across from it: all four come back not measured, the intact one reads. The guard refuses nothing
+on the calibration (every station still read) and nothing on the median man (every station of
+every bone, held in `sectio_homo`). A fused section is closed and manifold, and passes it
+("Known fault" below).
+
 **The readings of the loop** (each through its own instrument):
 `outline.breadth` = max U − min U; `outline.depth`, in front = max V and behind = −min V (from the
 bone, so a section off the bone reads its offset); `outline.girth` = the perimeter of the loop's
@@ -461,7 +473,7 @@ loop's edges' ends) covers the arithmetic of the frame, the heights and the poin
   point lay `1.83 d₀` inside the hull, under `2d`, so the area was read: 0.0339119 ± 3.10e-3 m²
   against a true 0.0292342, **off 4.68e-3, 1.51 times its bound**, with nothing to say so (the
   girth and the breadth held on the same mesh). One turned face on a cylinder put the area 6.5
-  times outside its bound. So `outline.area` is off the calibration
+  times outside its bound (the loop guard now refuses such a loop). So `outline.area` is off the calibration
   list and the instrument is gone; a section's `area` says `not measured` with the reason. It
   returns with the instrument read from the field (review 2's design: balls free of surface on
   each ray, which bound the area from above with no convexity, and from below once the inside is

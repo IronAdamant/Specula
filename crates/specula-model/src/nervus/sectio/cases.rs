@@ -549,3 +549,33 @@ pub(super) fn unread() -> Vec<String> {
     }
     out
 }
+
+/// A cylinder of radius 0.1 with 64 points a ring on a bone 0.4 m long along Z, flat ends, as
+/// `revolve` makes it (wound outward), and how far its cut at mid-height is from the circle:
+/// intact, and with one face of its side turned (wound inward) or removed, on the ray toward the
+/// side (+U, where the winding is counted) or across from it (tests only).
+#[cfg(test)]
+pub(super) fn damaged_cylinders() -> (Skeleton, f64, Vec<(String, MeshData)>) {
+    let (r, n, len) = (0.1, 64usize, 0.4);
+    let ring = |i: usize| {
+        let (sn, cs) = dmath::sin_cos_f64(0.3 * 2.0 * PI / n as f64 + 2.0 * PI * i as f64 / n as f64);
+        [cs, sn]
+    };
+    let f = frame_of([0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let (base, m) = revolve([0.0; 3], f, &[(0.0, 0.0), (0.0, r), (len, r), (len, 0.0)], n, &ring);
+    let bone = SkeletonBone { name: "cylinder".into(), parent: None, head: [0.0; 3], tail: [0.0, 0.0, len as f32], side: Some([1.0, 0.0, 0.0]), stations: Vec::new() };
+    let s = Skeleton::new(vec![bone]).expect("one bone");
+    let delta = r * (1.0 - dmath::sin_cos_f64(PI / n as f64).1) + 4.0 * m;
+    // The bottom cap's n triangles come first; then each side quad i is two triangles.
+    let side = |i: usize| 3 * n + 6 * i;
+    let mut out = vec![("intact".to_string(), base.clone())];
+    for (place, i) in [("on the ray toward the side", n - 1), ("across from it", n / 2)] {
+        let mut turned = base.clone();
+        turned.indices.swap(side(i) + 1, side(i) + 2);
+        out.push((format!("one face turned, {place}"), turned));
+        let mut removed = base.clone();
+        removed.indices.drain(side(i)..side(i) + 3);
+        out.push((format!("one face removed, {place}"), removed));
+    }
+    (s, delta, out)
+}
