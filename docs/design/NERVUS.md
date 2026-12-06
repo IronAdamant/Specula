@@ -553,21 +553,26 @@ tapes read 0.28 to 0.39% over his measured girths, within estimated bounds of 35
 girth (his cell about 1.59 cm). Review 2's prototype of the field's instrument bracketed the same
 four tapes within the shape's 2% (resting on the tested slack), where this one says nothing.
 
-**Known fault: a station where the limb is fused with its neighbour** (review 2; named, not
-mended in this slice). Where a limb joins the trunk, the plane square to the limb at its head cuts
-the limb and the trunk as one closed, manifold loop: it winds round the bone's point, passes the
-loop guard, and is read and labelled as the limb. On the median man (`lods[0]`): `thigh_l` at
-`t = 0` (the recipe's own hip-joint station) reads 3 loops, the one chosen holding the bone,
-**breadth 0.3427 m against an asked 0.159** (2 × 0.0797) and a tape of 1.019 m against about 0.64
-for the asked section (an ellipse of 0.0797 by 0.1229); at `t = 0.05` the same (0.343, 1.023).
-`upperarm_l` at `t = 0` reads a breadth of 0.254 and a depth in front of 0.445 m, the trunk's.
-Wanted: **not measured**, "fused with PART", when a point of the chosen loop is nearer another part
-than this bone, by the least of caro's `Flesh::part_field`. That needs the body's flesh beside the
-mesh (a public way to get a `body` shape's flesh, which the person's lane is changing now), so it
-waits. Until then: `sectio_homo` reads no station at `t = 0` of a limb that joins the trunk (the
-thighs and the upper arms), and its ignored test
-`the_loop_at_a_limbs_join_with_the_trunk_is_not_measured` states the wanted behaviour and fails
-today.
+**Known fault: a station where the limb is fused with its neighbour** (review 2; mended
+2026-12-06 for a mesh with its field beside it). Where a limb joins the trunk, the plane square to
+the limb at its head cuts the limb and the trunk as one closed, manifold loop: it winds round the
+bone's point, passes the loop guard, and `section` reads and labels it as the limb. On the median
+man (`lods[0]`): `thigh_l` at `t = 0` (the recipe's own hip-joint station) reads 3 loops, the one
+chosen holding the bone, **breadth 0.3427 m against an asked 0.159** (2 × 0.0797) and a tape of
+1.019 m against about 0.64 for the asked section (an ellipse of 0.0797 by 0.1229); at `t = 0.05`
+the same (0.343, 1.023). `upperarm_l` at `t = 0` reads a breadth of 0.254 and a depth in front of
+0.445 m, the trunk's. **The mend:** `sectio::section_beside` takes the body's flesh beside the mesh
+and reads each point of the chosen loop by the parts' own fields (`Flesh::part_field`, the least,
+ties to the bone, the parts `Flesh::meets` names there, as the field outline labels its rays); a
+loop any point of which is nearer another part is **not measured**, every reading saying `fused
+with another part` and naming the parts with how many of the loop's points are theirs. `section`,
+with no field, is kept for meshes that have none, and still has the fault. On the median man, all
+his stations read through `section_beside` (`sectio_homo`), 40 are fused, among them both thighs
+and upper arms at `t = 0` (`thigh_l`: `hips` 20 and `thigh_r` 72 of 163 points; `upperarm_l`:
+`spine` 111, `chest` 47, `clavicle_l` 42 of 221), the thighs also at 0.041 and 0.105 (the other
+thigh nearest: the legs are not yet parted there), and almost every joint's end, some by one point
+(`thigh_l` at 1: one of 59 points nearer `shin_l`). The four girth stations are not fused and read
+as before. `the_loop_at_a_limbs_join_with_the_trunk_is_not_measured` now passes.
 
 **Left of N1 and N2 after this slice:** joint angles and the corpus's bands (N1's table); the
 named views (front, side, top) and stations every 2% of stature with a reference band (N2's

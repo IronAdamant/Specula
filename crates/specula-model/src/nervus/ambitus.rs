@@ -385,7 +385,7 @@ struct Ray {
 }
 
 /// The name of part `i` of `flesh`, its bone's in `s` where it is a bone's.
-fn part_name(flesh: &Flesh, s: &Skeleton, i: usize) -> String {
+pub(super) fn part_name(flesh: &Flesh, s: &Skeleton, i: usize) -> String {
     match flesh.part_of(i) {
         PartOf::Bone(b) => s.bones().get(b).map_or_else(|| format!("bone {b}"), |x| x.name.clone()),
         PartOf::Swell(k) => format!("swell {k}"),

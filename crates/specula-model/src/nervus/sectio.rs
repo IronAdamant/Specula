@@ -475,6 +475,21 @@ struct Node {
 /// as the caller knows it for its mesh: NERVUS.md). Not measured for a bone of no length, a
 /// `δ_P` that is not a distance, or a plane that cuts nothing.
 pub fn section(mesh: &Welded, s: &Skeleton, bone: usize, t: f64, delta_plane: f64) -> Result<Section, NotMeasured> {
+    cut(mesh, None, s, bone, t, delta_plane)
+}
+
+/// [`section`] of a mesh built from `flesh`, with the body's field beside it: the loop read is
+/// **not measured** where any of its points is nearer another part than this bone, by the parts'
+/// own fields (`Flesh::part_field`, the least; ties to the bone), each reading saying `fused with`
+/// the parts by name and how many of the loop's points are theirs (NERVUS.md, "Known fault: a
+/// station where the limb is fused with its neighbour": mended so). The skeleton numbers its bones
+/// as the flesh does (`Skeleton::of_body` of the shape the flesh was built from); a bone with no
+/// flesh of its own is not measured.
+pub fn section_beside(mesh: &Welded, flesh: &caro::Flesh, s: &Skeleton, bone: usize, t: f64, delta_plane: f64) -> Result<Section, NotMeasured> {
+    cut(mesh, Some(flesh), s, bone, t, delta_plane)
+}
+
+fn cut(mesh: &Welded, flesh: Option<&caro::Flesh>, s: &Skeleton, bone: usize, t: f64, delta_plane: f64) -> Result<Section, NotMeasured> {
     let b = s.bones.get(bone).ok_or_else(|| NotMeasured::new(format!("no bone {bone}")))?;
     if !(delta_plane.is_finite() && delta_plane >= 0.0) {
         return Err(NotMeasured::new(format!("delta_P {delta_plane} is not a distance")));
@@ -616,6 +631,30 @@ pub fn section(mesh: &Welded, s: &Skeleton, bone: usize, t: f64, delta_plane: f6
             reach = reach.max(n.reach);
         }
     }
+    // With the flesh beside the mesh: the parts nearest each point of the loop.
+    let fused = match flesh {
+        None => None,
+        Some(flesh) => {
+            let own = (0..flesh.parts()).find(|&i| flesh.part_of(i) == caro::PartOf::Bone(bone)).ok_or_else(|| NotMeasured::new(format!("'{}' has no flesh of its own to read", b.name)))?;
+            let mut theirs: BTreeMap<usize, usize> = BTreeMap::new();
+            let mut near = Vec::new();
+            for p in &points {
+                let x = [0, 1, 2].map(|k| (c[k] + p[0] * s_axis[k] + p[1] * w[k]) as f32);
+                flesh.meets(x, 0.0, &mut near);
+                let own_v = flesh.part_field(own, x);
+                let other = near.iter().map(|&j| usize::from(j)).filter(|&j| j < flesh.parts() && j != own).map(|j| (flesh.part_field(j, x), j)).min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+                if let Some((v, j)) = other {
+                    if v < own_v {
+                        *theirs.entry(j).or_default() += 1;
+                    }
+                }
+            }
+            (!theirs.is_empty()).then(|| {
+                let list: Vec<String> = theirs.iter().map(|(&j, &n)| format!("'{}' ({n} points)", super::ambitus::part_name(flesh, s, j))).collect();
+                format!("fused with another part at '{}' {t}: of the loop's {} points, nearer {} than '{}' by the parts' own fields", b.name, points.len(), list.join(", "), b.name)
+            })
+        }
+    };
     let eta = two_to(-28) * (reach + c[0].abs() + c[1].abs() + c[2].abs());
     let d = up(delta_plane + eta, 1);
     let from = format!("a mesh cut at '{}' {t}", b.name);
@@ -656,6 +695,11 @@ pub fn section(mesh: &Welded, s: &Skeleton, bone: usize, t: f64, delta_plane: f6
             g
         };
         TAPE.within(value, up(2.0 * PI_UP * d + (n as f64 + 4.0) * U * g, 3), from.clone())
+    };
+    // A loop fused with another part is not this bone's section: nothing of it is read.
+    let (breadth, front, back, tape) = match fused {
+        Some(why) => (not_measured(why.clone()), not_measured(why.clone()), not_measured(why.clone()), not_measured(why)),
+        None => (breadth, front, back, tape),
     };
     Ok(Section { bone: b.name.clone(), t, loops: loops.len(), chosen, breadth, front, back, tape, area })
 }
