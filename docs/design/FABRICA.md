@@ -1893,10 +1893,21 @@ change; that was false in four places:
    `node.surface` cannot read it.
 2. **Twins.** Today a twin is made per `_r` bone by replacing the bone's name and negating the
    across component (`vinculum.rs:929-938`). Twins that hang from a middle bone (`head.eye_l` and
-   `head.eye_r` on `head`; `jaw_l` on `face`) are a new case: the across component is negated on
-   the same bone. Twins come from the plan's pairing (below), never from a suffix, and are exact
-   mirrors only if every offset is written in a frame the mirror maps to itself (the root bone's
-   frame, `x` across): stated here, and tested to a depth of three (a twin's child's child).
+   `head.eye_r` on `head`; `jaw_l` on `face`) are a new case. **A twin is the reflection in the
+   plan's mirror plane: the components of the offset and of the direction along the mirror's
+   normal, expressed in the bone's frame, negated** (`vinculum::mirror_twin`, the one way a plan
+   makes one; review 11 found the first statement here, "the across component negated on the same
+   bone", wrong: a middle bone along +Y with no side has side X and across −Z, so negating across
+   mirrors front to back, and it is the side components that the human plan's mirror X = 0
+   negates). On a bone in the mirror plane whose side or across is the normal every step is a sign
+   change, and the twin is the exact mirror, bit for bit; on a bone out of the plane, within the
+   roundings of the dot products. A turn (n-fold) is not a mirror: its twins are the plan's own
+   numbers on the turned bones. Twins come from the plan's pairing (below), never from a suffix
+   (a twin naming no node of the list, or itself, refuses the list; whether a pair is a reflection
+   under the plan's symmetry is not checked yet: the list declares none), and are exact mirrors
+   only if every offset is written in a frame the mirror maps to itself (the chain's root bone's
+   frame: along, side, across): stated here, and tested to a depth of three (a twin's child's
+   child).
 3. **Targets.** `Target::Own` means the bone's own part and its swells. The nose, lips, ears, face
    and jaw are separate parts, so a ray from a `head.*` node meets "another's" and is refused. A
    new target, `Target::Parts(names)`, names the feature's own parts.
@@ -2661,7 +2672,7 @@ nodes to look at through the nodes view early.
 1. **The node type** (`nervus/vinculum.rs`, section 2, C4): parent by name (only a node that asks a
    point; a ray's origin as a ray-asked node's point), `numbers`, `Why::InNumbersOnly`, `serves` on
    a `Place`, kind `Extreme` (asked, not yet read), `Target::Parts`, twins from the plan's pairs
-   with a middle bone's twin negated on the same bone. Tests: section 5's and 6's names pass
+   with a middle bone's twin its reflection on the same bone (`mirror_twin`, section 2 (2)). Tests: section 5's and 6's names pass
    `name_ok`; mirrors to depth 3; each refusal; the median two's 329 nodes unchanged. **Now.**
 2. **The corpus's `interpupillary_breadth` row** (`specula-corpus`): stored in millimetres or read
    as tenths, the file's header and a test saying which (the mean read as 64.0; 61.7). **Now.**

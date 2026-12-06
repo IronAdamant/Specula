@@ -162,15 +162,24 @@ pub enum Target {
 pub enum Twin {
     /// Not a twin.
     None,
-    /// The plan's twin of the named node: by a mirror (the human plan's across X = 0: on an `_r`
-    /// bone the same `t` and numbers with the across components negated, since the twin bone's
-    /// frame is the mirror's with its front reversed, `(m e) × (m s) = −m (e × s)`; on a middle bone
-    /// the across components negated on the same bone) or by a turn about an axis (n-fold). Exact
-    /// only where every offset of the chain is written in a frame the map takes to itself.
+    /// The plan's twin of the named node (another node of the list, never itself: [`place_all`]
+    /// refuses either, [`Refused::Twin`]): by a mirror or by a turn about an axis (n-fold, the
+    /// twin's own numbers on the turned bone). A mirror twin is the reflection in the plan's mirror
+    /// plane: the components of the offset and of the direction along the mirror's normal,
+    /// expressed in the bone's frame, negated. On a middle bone (one in the mirror plane) that is
+    /// [`mirror_twin`], the one way a plan makes it (never a component negated by hand: a bone
+    /// along +Y with no side has side X and across −Z, so for the human plan's mirror X = 0 it is
+    /// the side components, `offset[0]` and `direction[1]`, not the across ones). On an `_r` bone
+    /// the twin bone's frame is the mirror's with its front reversed, `(m e) × (m s) = −m (e × s)`,
+    /// so the reflection of a node on the `_l` bone is, on the `_r` bone, the same `t` and numbers
+    /// with the across components negated ([`homo_nodes`]). Exact only where every offset of the
+    /// chain is written in a frame the map takes to itself.
     Of(String),
 }
 
-/// Where a node's number comes from (FABRICA, "Features at the nodes", section 3).
+/// Where a node's number comes from (FABRICA, "Features at the nodes", section 3). A corpus
+/// dimension's name and a filed id are each 1 to [`MAX_NAME`] bytes of ASCII letters, digits, `_`,
+/// `-` or `.` ([`Bad::Source`] otherwise).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Source {
     /// A corpus dimension, by its name (`specula-corpus`).
@@ -264,7 +273,7 @@ pub fn name_ok(name: &str) -> bool {
         Some((w, r)) => (w, Some(r)),
         None => (name, None),
     };
-    let index =|r: &str| !r.is_empty() && r.len() <= 4 && r.bytes().all(|b| b.is_ascii_digit()) && (r == "0" || !r.starts_with('0'));
+    let index = |r: &str| !r.is_empty() && r.len() <= 4 && r.bytes().all(|b| b.is_ascii_digit()) && (r == "0" || !r.starts_with('0'));
     words.split('.').count() >= 2 && words.split('.').all(word) && ray.is_none_or(index)
 }
 
@@ -344,6 +353,9 @@ pub enum Bad {
     /// Number `index` is not one (its name not a word or repeated in the node, its value not
     /// finite), or `index` is [`MAX_NUMBERS`]: too many.
     Numbers { index: usize },
+    /// Number `index`'s source names nothing in [`Source`]'s grammar (empty, too long, or a byte
+    /// outside it).
+    Source { index: usize },
     /// Served dimension `index` is not a word, or `index` is [`MAX_SERVES`]: too many; `None`: a
     /// kind other than a place serves.
     Serves { index: Option<usize> },
@@ -364,6 +376,19 @@ pub enum ParentMiss {
     NoPoint { code: &'static str },
     /// Placed by itself ([`place`]): no list holds its parent ([`place_all`] places children).
     Alone,
+}
+
+impl ParentMiss {
+    /// A word for the miss, to group by (its fields are the variant's).
+    pub fn code(&self) -> &'static str {
+        match self {
+            ParentMiss::NotBefore => "not_before",
+            ParentMiss::OtherBone { .. } => "other_bone",
+            ParentMiss::AsksADistance => "asks_a_distance",
+            ParentMiss::NoPoint { .. } => "no_point",
+            ParentMiss::Alone => "alone",
+        }
+    }
 }
 
 /// Why one band did not certify a crossing.
@@ -404,6 +429,9 @@ pub enum Why {
     NoFlesh { bone: usize },
     /// The ray first meets another part's surface (its index: [`part_name`]) at `lo` to `hi`.
     Another { part: usize, lo: f64, hi: f64 },
+    /// A [`Target::Parts`] ray first meets its bone's own part (its index), which the target does
+    /// not list, at `lo` to `hi`.
+    OwnNotListed { part: usize, lo: f64, hi: f64 },
     /// The crossing lies at `lo` to `hi`, past the cap ([`CAP`]).
     FartherThanCap { lo: f64, hi: f64, cap: f64 },
     /// No band certified a crossing: each band tried, in order.
@@ -427,6 +455,7 @@ impl Why {
             Why::NotBuilt { .. } => "not_built",
             Why::NoFlesh { .. } => "no_flesh",
             Why::Another { .. } => "another",
+            Why::OwnNotListed { .. } => "own_not_listed",
             Why::FartherThanCap { .. } => "farther_than_cap",
             Why::Uncertified(tries) => match tries.last().map(|t| &t.miss) {
                 Some(Miss::Origin { .. }) => "origin",
@@ -468,6 +497,7 @@ impl fmt::Display for Bad {
             Bad::OffBone { offset, direction } => write!(f, "a joint or landmark with offset {offset:?} and direction {direction:?}: it is a bone's end, and no point off it is built"),
             Bad::Child { kind } => write!(f, "a {kind:?} with a parent: only a place or an extreme that asks a ray hangs from a parent"),
             Bad::Numbers { index } => write!(f, "number {index}: at most {MAX_NUMBERS}, each named by one word unique in the node, with a finite value"),
+            Bad::Source { index } => write!(f, "number {index}'s source: a corpus dimension or a filed id of 1 to {MAX_NAME} bytes, ASCII letters, digits, '_', '-' or '.'"),
             Bad::Serves { index: Some(i) } => write!(f, "served dimension {i}: at most {MAX_SERVES}, each one word"),
             Bad::Serves { index: None } => write!(f, "only a place serves corpus dimensions"),
             Bad::NoPart { name } => write!(f, "the target names '{name}', no part of the body (1 to {MAX_SERVES} part names are needed)"),
@@ -495,6 +525,7 @@ impl fmt::Display for Why {
             Why::NotBuilt { t } => write!(f, "not built: a joint at t = {t} (the skeleton reads a bone's head and tail only)"),
             Why::NoFlesh { bone } => write!(f, "bone {bone} has no flesh of its own"),
             Why::Another { part, lo, hi } => write!(f, "another's surface: the ray first meets part {part} at {lo:.6} to {hi:.6} m"),
+            Why::OwnNotListed { part, lo, hi } => write!(f, "its bone's own surface, which the target does not list: the ray first meets part {part} at {lo:.6} to {hi:.6} m"),
             Why::FartherThanCap { lo, hi, cap } => write!(f, "farther than the cap: the crossing lies at {lo:.6} to {hi:.6} m, past {cap:.6} m"),
             Why::Uncertified(tries) => {
                 write!(f, "not certified:")?;
@@ -610,6 +641,27 @@ pub enum Refused {
     Duplicate { name: String, first: usize, second: usize },
     /// The body could not be read (its field or its skeleton).
     Body(NotMeasured),
+    /// Node `index`, named `node`, is the twin of `twin`, which is no other node of the list.
+    Twin { node: String, index: usize, twin: String, why: TwinMiss },
+}
+
+/// Why a [`Twin::Of`] names no twin.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TwinMiss {
+    /// No node of the list has the name.
+    NoSuchNode,
+    /// The node names itself.
+    Itself,
+}
+
+impl TwinMiss {
+    /// A word for the miss.
+    pub fn code(self) -> &'static str {
+        match self {
+            TwinMiss::NoSuchNode => "no_such_node",
+            TwinMiss::Itself => "itself",
+        }
+    }
 }
 
 impl fmt::Display for Refused {
@@ -617,6 +669,8 @@ impl fmt::Display for Refused {
         match self {
             Refused::Bands(b) => write!(f, "{b}"),
             Refused::Duplicate { name, first, second } => write!(f, "nodes {first} and {second} are both named '{name}': names are addresses and must be unique"),
+            Refused::Twin { node, index, twin, why: TwinMiss::NoSuchNode } => write!(f, "node {index} '{node}' is the twin of '{twin}', and no node of the list has that name"),
+            Refused::Twin { node, index, .. } => write!(f, "node {index} '{node}' names itself as its twin: a twin is another node"),
             Refused::Body(e) => write!(f, "{}", e.why()),
         }
     }
@@ -657,11 +711,14 @@ struct Faults {
     model_frame: bool,
     /// A node in numbers only placed on the field.
     numbers_placed: bool,
+    /// [`mirror_twin`] by the old rule (review 11's B1): the across components negated whatever
+    /// the mirror's normal.
+    twin_across: bool,
 }
 
 #[cfg(test)]
 thread_local! {
-    static FAULTS: std::cell::Cell<Faults> = const { std::cell::Cell::new(Faults { off_ray: false, no_cover: false, no_label: false, off_bone: false, no_cap: false, narrow: false, loose_join: false, long_step: false, label_no_half: false, cover_short: false, model_frame: false, numbers_placed: false }) };
+    static FAULTS: std::cell::Cell<Faults> = const { std::cell::Cell::new(Faults { off_ray: false, no_cover: false, no_label: false, off_bone: false, no_cap: false, narrow: false, loose_join: false, long_step: false, label_no_half: false, cover_short: false, model_frame: false, numbers_placed: false, twin_across: false }) };
 }
 
 fn faults() -> Faults {
@@ -894,6 +951,10 @@ fn table_ok(node: &Node) -> Result<(), Bad> {
         if !word(&n.name) || !n.value.is_finite() || node.numbers[..i].iter().any(|m| m.name == n.name) {
             return Err(Bad::Numbers { index: i });
         }
+        let id_ok = |id: &str| !id.is_empty() && id.len() <= MAX_NAME && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'));
+        if matches!(&n.source, Source::Corpus(id) | Source::Filed(id) if !id_ok(id)) {
+            return Err(Bad::Source { index: i });
+        }
     }
     if !node.serves.is_empty() && node.kind != Kind::Place {
         return Err(Bad::Serves { index: None });
@@ -936,6 +997,66 @@ fn asked_at(s: &Skeleton, node: &Node, base: Option<[f64; 3]>) -> Result<[f64; 3
         Asked::Ray => origin_of(s, node, base).map(|(_, c, _)| c),
         Asked::Distance(a) => ray_of(s, node, base).map(|(_, c, d)| along(c, d, a)),
     }
+}
+
+/// Why [`mirror_twin`] made no twin.
+#[derive(Clone, Debug, PartialEq)]
+pub enum NoTwin {
+    /// The node's bone gives no frame ([`Bad::NoBone`], [`Bad::NoLength`]).
+    Bad(Bad),
+    /// The mirror's normal is zero or not finite.
+    Normal { normal: [f64; 3] },
+    /// A child's twin needs its parent's twin named, and a node of the bone itself none.
+    Parent { child: bool },
+}
+
+/// A node's mirror twin on its own bone (FABRICA, "Features at the nodes", section 2 (2)): the
+/// reflection in the plane through the model's origin square to `normal` (the model's frame; the
+/// human plan's is `[1, 0, 0]`), named `name` and hanging from `parent` (the twin of the node's
+/// parent, `None` for a node of the bone itself), its [`Twin::Of`] the node. With `n_b` the normal
+/// in the bone's frame (along, side, across), the reflection of a vector `v` in that frame is
+/// `v − 2 n_b (n_b · v)`: the components along the normal negated. It is applied to the offset
+/// (with `t`'s length along) and to the direction; a node of the bone itself also carries its
+/// bone's head (`n · head` added to `n_b · v`), a child does not (its parent's twin is the parent
+/// reflected). An asked point is reflected in the model's frame. Where `n_b` is a unit axis (a
+/// bone in the mirror plane whose side or across is the normal: the human plan's middle bones)
+/// every step is a sign change or an exact zero, so the twin is the exact reflection, bit for bit;
+/// otherwise within the roundings of the dot products. A turn (n-fold) is not a mirror: its twins
+/// are the plan's own numbers on the turned bones.
+pub fn mirror_twin(s: &Skeleton, node: &Node, name: &str, parent: Option<&str>, normal: [f64; 3]) -> Result<Node, NoTwin> {
+    let size = norm(normal);
+    if !size.is_finite() || size == 0.0 {
+        return Err(NoTwin::Normal { normal });
+    }
+    if node.parent.is_some() != parent.is_some() {
+        return Err(NoTwin::Parent { child: node.parent.is_some() });
+    }
+    let n = normal.map(|x| x / size);
+    let i = s.find(&node.bone).ok_or(NoTwin::Bad(Bad::NoBone))?;
+    let b = &s.bones()[i];
+    let [e, side, w] = frame(b).ok_or(NoTwin::Bad(Bad::NoLength { bone: i }))?;
+    let head = b.head.map(f64::from);
+    let length = norm(sub(b.tail.map(f64::from), head));
+    let nb = [dot(n, e), dot(n, side), dot(n, w)];
+    let reflect = |p: [f64; 3]| {
+        let k = dot(n, p);
+        [0, 1, 2].map(|j| p[j] - 2.0 * n[j] * k)
+    };
+    let [u, v] = node.offset;
+    let h = if node.parent.is_none() { dot(n, head) } else { 0.0 };
+    let k = h + (nb[0] * (node.t * length) + nb[1] * u + nb[2] * v);
+    let [a, bs, bw] = node.direction;
+    let kd = nb[0] * a + nb[1] * bs + nb[2] * bw;
+    let (t, offset, direction) = if faults().twin_across {
+        (node.t, [u, -v], [a, bs, -bw])
+    } else {
+        (node.t - 2.0 * nb[0] * k / length, [u - 2.0 * nb[1] * k, v - 2.0 * nb[2] * k], [a - 2.0 * nb[0] * kd, bs - 2.0 * nb[1] * kd, bw - 2.0 * nb[2] * kd])
+    };
+    let asked = match node.asked {
+        Asked::Point(p) => Asked::Point(reflect(p)),
+        other => other,
+    };
+    Ok(Node { name: name.to_owned(), t, offset, direction, twin: Twin::Of(node.name.clone()), asked, parent: parent.map(str::to_owned), ..node.clone() })
 }
 
 /// [`place`] through `field`, within `budget` (private: it mints readings for whatever `field`
@@ -1024,7 +1145,7 @@ fn place_by(field: &dyn Fn([f32; 3]) -> f32, flesh: &Flesh, s: &Skeleton, node: 
             let l = rule.label(mid.map(|x| x as f32), half + 3.0 * tr.eta + cujus::rounding(mid));
             evals += rule.evals - before;
             match (l.whose, &node.target) {
-                (Whose::Own, Target::Parts(_)) if !wanted.contains(&rule.bone_part()) => return (Got::NotPlaced(Why::Another { part: rule.bone_part(), lo: tr.lo, hi: tr.hi }), evals),
+                (Whose::Own, Target::Parts(_)) if !wanted.contains(&rule.bone_part()) => return (Got::NotPlaced(Why::OwnNotListed { part: rule.bone_part(), lo: tr.lo, hi: tr.hi }), evals),
                 (Whose::Own, _) => {}
                 (Whose::Another, Target::Parts(_)) if wanted.contains(&l.part) => {}
                 (Whose::Another, Target::Own | Target::Parts(_)) => return (Got::NotPlaced(Why::Another { part: l.part, lo: tr.lo, hi: tr.hi }), evals),
@@ -1042,6 +1163,9 @@ fn place_by(field: &dyn Fn([f32; 3]) -> f32, flesh: &Flesh, s: &Skeleton, node: 
 /// took (at most [`MAX_NODE_EVALUATIONS`] a band). A child is not placed by itself
 /// ([`ParentMiss::Alone`]: [`place_all`] finds its parent).
 pub fn place(flesh: &Flesh, s: &Skeleton, node: &Node, bands: &[f64]) -> (Got, usize) {
+    if let (Some(_), Err(b)) = (&node.parent, table_ok(node)) {
+        return (Got::NotPlaced(Why::Bad(b)), 0);
+    }
     if let Some(parent) = &node.parent {
         return (Got::NotPlaced(Why::ParentNotPlaced { parent: parent.clone(), miss: ParentMiss::Alone }), 0);
     }
@@ -1090,7 +1214,10 @@ const LIMITS: Limits = Limits { nodes: MAX_NODES, band: MAX_NODE_EVALUATIONS, bo
 /// Places every node of a body (at most [`MAX_NODES`]; the rest are not placed and named as
 /// [`Nodes::left_out`]), under [`MAX_BODY_EVALUATIONS`] readings in all, a hard ceiling: a node
 /// that would pass it stops where it is and is not placed ([`Why::BodyCeiling`]), and so is every
-/// node after it. Names must be unique (a duplicate refuses the whole list). A station ray meant
+/// node after it that takes readings (one in numbers only takes none and is listed as such,
+/// [`Why::InNumbersOnly`]). Names must be unique (a duplicate refuses the whole list), and a twin
+/// must name another node of the list ([`Refused::Twin`]; whether a pair is a reflection or a turn
+/// under the plan's symmetry is not checked here: the list declares no symmetry). A station ray meant
 /// for its bone's own surface that is not placed (another's surface, past the cap, or not
 /// certified) and whose asked point lies inside another part by more than the first band is
 /// listed in [`Nodes::buried`], not as a node; a placed node is never moved there.
@@ -1108,6 +1235,16 @@ fn place_all_by(flesh: &Flesh, s: &Skeleton, nodes: &[Node], bands: &[f64], lim:
         }
         seen.insert(&n.name, i);
     }
+    for (i, n) in nodes.iter().enumerate() {
+        if let Twin::Of(of) = &n.twin {
+            let why = match seen.get(of.as_str()) {
+                None => TwinMiss::NoSuchNode,
+                Some(&j) if j == i => TwinMiss::Itself,
+                Some(_) => continue,
+            };
+            return Err(Refused::Twin { node: n.name.clone(), index: i, twin: of.clone(), why });
+        }
+    }
     let mut out = Vec::with_capacity(nodes.len().min(lim.nodes));
     let mut under = Vec::new();
     let mut total = 0usize;
@@ -1117,6 +1254,13 @@ fn place_all_by(flesh: &Flesh, s: &Skeleton, nodes: &[Node], bands: &[f64], lim:
     let mut gives: Vec<Result<[f64; 3], ParentMiss>> = Vec::with_capacity(out.capacity());
     let mut only: Vec<bool> = Vec::with_capacity(out.capacity());
     for (i, node) in nodes.iter().enumerate().take(lim.nodes) {
+        // A node that may not hang from a parent is refused as such before its parent is sought.
+        if let (Some(_), Err(b)) = (&node.parent, table_ok(node)) {
+            gives.push(Err(ParentMiss::NoPoint { code: "bad" }));
+            only.push(node.numbers_only);
+            out.push(Placed { node: node.clone(), bone: s.find(&node.bone), got: Got::NotPlaced(Why::Bad(b)), evaluations: 0, mesh: None });
+            continue;
+        }
         let hang = match &node.parent {
             None => Ok(Hang { base: None, numbers_only: node.numbers_only }),
             Some(name) => match seen.get(name.as_str()).copied().filter(|&j| j < i) {
@@ -1142,7 +1286,9 @@ fn place_all_by(flesh: &Flesh, s: &Skeleton, nodes: &[Node], bands: &[f64], lim:
             _ => asked_at(s, node, hang.base).map_err(|_| ParentMiss::NoPoint { code: "bad" }),
         };
         only.push(hang.numbers_only);
-        if left == 0 {
+        // A node in numbers only takes no reading, so the ceiling does not stop it: it is listed
+        // with its asked point whatever the body has left.
+        if left == 0 && !hang.numbers_only {
             gives.push(point());
             out.push(Placed { node: node.clone(), bone, got: ceiling.clone(), evaluations: 0, mesh: None });
             continue;
