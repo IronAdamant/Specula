@@ -148,6 +148,16 @@ fn jointed(name: &str) -> Flesh {
 /// A random chain of two to five bones, end to end, bending by up to `most` degrees at each
 /// joint (some straight on), with random sections, and swells now and then; jointed.
 fn random_chain(r: &mut Rng, most: f64) -> Flesh {
+    chain_of(r, most, false)
+}
+
+/// [`random_chain`] whose every bone has 7.12's forms, as a person's do: a back of its own, a
+/// middle off the bone by up to a third of its breadth, a squareness of its own at each station.
+fn formed_chain(r: &mut Rng, most: f64) -> Flesh {
+    chain_of(r, most, true)
+}
+
+fn chain_of(r: &mut Rng, most: f64, formed: bool) -> Flesh {
     loop {
         let n = 2 + r.pick(4);
         let mut head = [r.range(-0.3, 0.3), r.range(-0.3, 0.3), r.range(-0.3, 0.3)];
@@ -164,6 +174,17 @@ fn random_chain(r: &mut Rng, most: f64) -> Flesh {
                 // Sections from end to end, as a limb's are.
                 let s = r.log(0.01, 0.12);
                 b.sections = vec![[0.0, s as f32, (s * r.log(0.6, 1.6)) as f32], [1.0, (s * r.log(0.6, 1.6)) as f32, (s * r.log(0.6, 1.6)) as f32]];
+            }
+            if formed {
+                b.forms = b
+                    .sections
+                    .iter()
+                    .map(|s| {
+                        let a = f64::from(s[1]);
+                        let back = (f64::from(s[2]) * r.log(0.6, 1.6)).clamp(f64::from(SIZE.0), f64::from(SIZE.1)) as f32;
+                        Form { back, offset: [(a * r.range(-0.3, 0.3)) as f32, (a * r.range(-0.3, 0.3)) as f32], square: r.range(2.0, 6.0) as f32 }
+                    })
+                    .collect();
             }
             bones.push(b);
             parents.push(i.checked_sub(1));
@@ -927,6 +948,8 @@ fn interface_bodies(r: &mut Rng) -> Vec<Flesh> {
     let mut out: Vec<Flesh> = BODIES.iter().flat_map(|&b| [jointed(b), skeleton(b)]).collect();
     out.extend((0..40).map(|_| random_chain(r, 60.0)));
     out.extend((0..20).map(|_| random_flesh(r)));
+    // 7.12's formed bones, jointed with seams as a person's are (the person's own path).
+    out.extend((0..12).map(|_| formed_chain(r, 60.0)));
     out
 }
 
@@ -1251,7 +1274,7 @@ fn every_seeded_fault_of_the_one_interface_fails_its_case() {
 /// the readings compared.
 fn undivided_case() -> Result<usize, String> {
     let mut r = Rng(0xCA20_2001);
-    let mut seen = 0;
+    let (mut seen, mut formed) = (0, 0);
     for f in &interface_bodies(&mut r) {
         let n = f.parts();
         for _ in 0..2_500 {
@@ -1262,6 +1285,7 @@ fn undivided_case() -> Result<usize, String> {
                 return Err(format!("{} parts read of {n} at {x:?}", read.len()));
             }
             for (j, &(i, v, q, h)) in read.iter().enumerate() {
+                formed += usize::from(matches!(&f.parts[i], Part::Bone(b) if !b.plain));
                 let (pi, pv, ph) = plain[j];
                 if i != j || i != pi || v.to_bits() != pv.to_bits() || v.to_bits() != f.part_field(i, x).to_bits() || h.to_bits() != ph.to_bits() {
                     return Err(format!("reading {j}: ({i}, {v}, {h}) against ({pi}, {pv}, {ph}) at {x:?}"));
@@ -1278,6 +1302,9 @@ fn undivided_case() -> Result<usize, String> {
                 seen += 1;
             }
         }
+    }
+    if formed < 50_000 {
+        return Err(format!("only {formed} readings of 7.12's formed bones"));
     }
     Ok(seen)
 }
@@ -1313,17 +1340,45 @@ fn round_rod_case() -> Result<usize, String> {
 /// the greatest radius, is never more), within 1e-6 m. At the widest station `c` rules `F`, so
 /// `L F` over-reads; elsewhere `ψ / L` rules it, so `F` under-reads.
 fn swelling_rod_case() -> Result<usize, String> {
-    let mut r = Rng(0xCA20_2003);
     let section = |at: f32, a: f32| [at, a, a];
     let bone = Bone { forms: Vec::new(), head: [0.0; 3], tail: [0.0, 0.5, 0.0], side: None, square: 2.0, sections: vec![section(0.0, 0.03), section(0.5, 0.06), section(1.0, 0.03)] };
     let f = Flesh::new(&[bone], &[], 0.0, 0.05).map_err(|e| e.to_string())?;
-    let Part::Bone(s) = &f.parts[0] else { return Err("not a bone".into()) };
     if f.part_lip(0) < 1.02 {
         return Err(format!("the swelling rod's L is {}", f.part_lip(0)));
     }
-    let mut widest = 0;
+    let widest = straight_out_case(&f, Rng(0xCA20_2003), 0.5)?;
+    if widest < 4_000 {
+        return Err(format!("only {widest} points at the widest station"));
+    }
+    Ok(widest)
+}
+
+/// A round bone that takes 7.13's local divisor: 3 cm thick, then a step to 6 cm over 1 cm of
+/// its 50 (a slope of 3 beside pieces of none), so that the step's divisor is far over the
+/// others'. `ψ` is read before any divisor, so straight out from the axis `Q = ψ = d − a(τ)` holds
+/// here as on the swelling rod (the closed form; outside a part `Q − F = ψ (1 − r)`, `r` the
+/// local `1/L`, which is not 0 wherever `r < 1`), within 1e-6 m; a third of the points on the
+/// step itself, where the local divisor is greatest.
+fn local_rod_case() -> Result<usize, String> {
+    let section = |at: f32, a: f32| [at, a, a];
+    let bone = Bone { forms: Vec::new(), head: [0.0; 3], tail: [0.0, 0.5, 0.0], side: None, square: 2.0, sections: vec![section(0.0, 0.03), section(0.4, 0.03), section(0.42, 0.06), section(1.0, 0.06)] };
+    let f = Flesh::new(&[bone], &[], 0.0, 0.05).map_err(|e| e.to_string())?;
+    match &f.parts[0] {
+        Part::Bone(b) if b.local && f.part_lip(0) > 2.0 => {}
+        Part::Bone(b) => return Err(format!("the stepped rod takes no local divisor (local {}, L {})", b.local, f.part_lip(0))),
+        Part::Egg(_) => return Err("not a bone".into()),
+    }
+    straight_out_case(&f, Rng(0xCA20_2007), 0.41)
+}
+
+/// Points straight out from a round one-bone body's axis, within twice the section's radius
+/// `a(τ)`: `Q = d − a(τ)` within 1e-6 m. One point in four at `along` (a share of `[t0, t1]`);
+/// returns how many of those were read.
+fn straight_out_case(f: &Flesh, mut r: Rng, along_at: f64) -> Result<usize, String> {
+    let Part::Bone(s) = &f.parts[0] else { return Err("not a bone".into()) };
+    let mut at = 0;
     for t in 0..20_000 {
-        let along = if t % 4 == 0 { 0.5 } else { r.unit() };
+        let along = if t % 4 == 0 { along_at } else { r.unit() };
         let tau = s.t0 + along as f32 * (s.t1 - s.t0);
         let (i, share) = s.locate(tau);
         let (ra, rb) = s.sizes_at(i, share);
@@ -1356,13 +1411,10 @@ fn swelling_rod_case() -> Result<usize, String> {
             return Err(format!("point {t} at τ {}: Q {q} against d − a(τ) = {want}", back[0]));
         }
         if t % 4 == 0 {
-            widest += 1;
+            at += 1;
         }
     }
-    if widest < 4_000 {
-        return Err(format!("only {widest} points at the widest station"));
-    }
-    Ok(widest)
+    Ok(at)
 }
 
 #[test]
@@ -1375,6 +1427,8 @@ fn the_undivided_values_beside_the_field_bit_for_bit() {
 fn a_round_bones_undivided_value_is_its_distance() {
     round_rod_case().unwrap_or_else(|e| panic!("{e}"));
     swelling_rod_case().unwrap_or_else(|e| panic!("{e}"));
+    let on_the_step = local_rod_case().unwrap_or_else(|e| panic!("{e}"));
+    assert!(on_the_step > 4_000, "only {on_the_step} points on the step");
 }
 
 /// `Q` is 0 on the part's surface: on points bisected along a segment to where `F` changes
@@ -1463,6 +1517,17 @@ fn join_shares_of_is_the_fields_projection() {
     }
     assert_eq!(join_shares_of(&[], 0.02, &mut w), f64::INFINITY);
     assert_eq!(join_shares_of(&[0.3, 0.1], 0.02, &mut w[..1]), 0.3, "only as many values as shares are read");
+    // Refused: a width of +∞, a NaN or −∞ value: the join NaN, every share 0, none NaN.
+    for (v, k) in [(vec![0.1, 0.2], f64::INFINITY), (vec![0.1], f64::INFINITY), (vec![f64::NAN, 0.2], 0.02), (vec![0.1, f64::NAN], 0.02), (vec![0.1, f64::NEG_INFINITY], 0.02), (vec![f64::NAN], 0.0)] {
+        w.fill(0.5);
+        let j = join_shares_of(&v, k, &mut w[..v.len()]);
+        assert!(j.is_nan() && w[..v.len()].iter().all(|&s| s == 0.0), "{v:?} at {k}: join {j}, shares {:?}", &w[..v.len()]);
+    }
+    // Not refused: a value of +∞ takes share 0; a width of NaN is a step.
+    let j = join_shares_of(&[0.1, f64::INFINITY, 0.1], 0.02, &mut w[..3]);
+    assert!(j.is_finite() && w[1] == 0.0 && w[0] == 0.5 && w[2] == 0.5, "+∞ among values: join {j}, shares {:?}", &w[..3]);
+    let j = join_shares_of(&[0.2, 0.1], f64::NAN, &mut w[..2]);
+    assert!(j == 0.1 && w[..2] == [0.0, 1.0], "a NaN width: join {j}, shares {:?}", &w[..2]);
     let mut bodies = 0;
     for f in interface_bodies(&mut r).iter().filter(|f| f.seams.is_empty()) {
         bodies += 1;
@@ -1480,14 +1545,16 @@ fn join_shares_of_is_the_fields_projection() {
 
 /// The additions' seeded faults, each failing its case: `Q` as the divisor times `F` (the
 /// swelling rod's widest station, where `c` rules `F`); `Q` as `F` (the swelling rod where `ψ/L`
-/// rules); `F` formed in another order (`ψ · (1/L)`: the bit-for-bit case).
+/// rules); `Q` taken after the divisor on a bone with 7.13's local divisor (the stepped rod); `F`
+/// formed in another order (`ψ · (1/L)`: the bit-for-bit case).
 #[test]
 fn every_seeded_fault_of_the_undivided_values_fails_its_case() {
     let d = ShareFaults::default();
     type Seed = (&'static str, ShareFaults, fn() -> bool);
-    let fails: [Seed; 3] = [
+    let fails: [Seed; 4] = [
         ("Q as the divisor times F", ShareFaults { q_as_divisor_f: true, ..d }, || swelling_rod_case().is_err()),
         ("Q as F", ShareFaults { q_as_f: true, ..d }, || swelling_rod_case().is_err()),
+        ("Q as F on local-divisor bones", ShareFaults { q_local_as_f: true, ..d }, || local_rod_case().is_err()),
         ("F in another order", ShareFaults { f_reordered: true, ..d }, || undivided_case().is_err()),
     ];
     for (name, faults, failed) in fails {

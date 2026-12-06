@@ -343,7 +343,7 @@ impl Part {
                     } else {
                         f_value * b.lip
                     }
-                } else if faults.q_as_f {
+                } else if faults.q_as_f || (faults.q_local_as_f && b.local) {
                     f_value
                 } else {
                     psi.max(c)
@@ -2031,7 +2031,11 @@ impl Flesh {
 /// A part's static data (NERVUS.md, T13): what does not change from point to point.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PartData {
-    /// The bone the part belongs to: its own for a bone's flesh, the bone a swell sits on.
+    /// The bone the part belongs to, as an index among the bones given (not among the parts:
+    /// a bone without sections makes no part, so a bone's index and its part's may differ): its
+    /// own for a bone's flesh, the bone a swell sits on. A caller that wants that bone's part
+    /// (a swell's frame is its bone's) finds the part whose [`Flesh::part_of`] is
+    /// `PartOf::Bone(bone)`.
     pub bone: usize,
     /// What the part is: a bone's flesh or a swell, with its index among those given.
     pub kind: PartOf,
@@ -2059,7 +2063,10 @@ pub struct Shares {
     pub width: Vec<f32>,
     /// How far each group's width may be from the exact width of the stored numbers, by group:
     /// the module's count, `10 u (|x|₁ + W)`, where a seam's ball holds the point; 0 where the
-    /// width is the body's (NERVUS.md, S and T5: a `|Δk|` at the point).
+    /// width is the body's (NERVUS.md, S and T5: a `|Δk|` at the point). The count is counted,
+    /// not proved, and its factor is not measured: its test (a width within its count of an
+    /// `f64` reference) shows only that the rounding is not 0 (a count of 0 fails it); a factor
+    /// of 1 in place of 10 passes it too.
     pub width_rounding: Vec<f64>,
     /// The outer join's value in `f64` (7.9's `J`), before the field holds it at
     /// [`Flesh::keep`] and divides it by [`Flesh::divisor`].
@@ -2090,6 +2097,9 @@ pub(crate) struct ShareFaults {
     pub q_as_divisor_f: bool,
     /// [`Flesh::part_values_undivided`]'s `Q` taken as `F`.
     pub q_as_f: bool,
+    /// [`Flesh::part_values_undivided`]'s `Q` taken as `F` (after the divisor) on a bone with
+    /// 7.13's local divisor only.
+    pub q_local_as_f: bool,
     /// [`Flesh::part_values_undivided`]'s `F` formed in another order (`ψ · (1/L)`).
     pub f_reordered: bool,
 }
@@ -2097,7 +2107,7 @@ pub(crate) struct ShareFaults {
 #[cfg(test)]
 thread_local! {
     static SHARE_FAULTS: std::cell::Cell<ShareFaults> = const {
-        std::cell::Cell::new(ShareFaults { culled: false, one_level: false, no_chain: false, support_short: false, width_uncounted: false, no_step: false, q_as_divisor_f: false, q_as_f: false, f_reordered: false })
+        std::cell::Cell::new(ShareFaults { culled: false, one_level: false, no_chain: false, support_short: false, width_uncounted: false, no_step: false, q_as_divisor_f: false, q_as_f: false, q_local_as_f: false, f_reordered: false })
     };
 }
 
@@ -2197,8 +2207,19 @@ fn join_shares(values: &[f64], k: f64, out: &mut [f64], short: bool) -> (f64, bo
 /// and `s*` the largest `s` with `d₍ₛ₎ < λ_s`: `w_i = (λ − d_i) / k` for the first `s*`, 0
 /// beyond, and the join is `m + λ − k/2 − Σ (λ − d_i)² / (2k)`. Where `k` is 0, negative or NaN
 /// (or there is one value) the least's share is 1, ties to the first, and the join is the least:
-/// a step, with no bound on how the shares move (NERVUS.md, T6). No values: `+∞`, no share.
+/// a step, with no bound on how the shares move (NERVUS.md, T6). No values: `+∞`, no share. A
+/// value of `+∞` is past any finite width: its share is 0.
+///
+/// Refused, with the join NaN and every share written 0 (so that they add to 0, not one, and no
+/// share is NaN): a width of `+∞` (the join has no finite value there: it falls without bound as
+/// the width grows over two or more values), and any value read that is NaN or `−∞`. A caller
+/// tells a refusal by the join's `is_nan()`.
 pub fn join_shares_of(values: &[f64], k: f64, out: &mut [f64]) -> f64 {
+    let n = values.len().min(MAX_PARTS).min(out.len());
+    if k == f64::INFINITY || values[..n].iter().any(|v| v.is_nan() || *v == f64::NEG_INFINITY) {
+        out[..n].fill(0.0);
+        return f64::NAN;
+    }
     join_shares(values, k, out, false).0
 }
 
@@ -2265,7 +2286,9 @@ impl Flesh {
     /// `f64` from the parts' `f32` values ([`Flesh::part_values`]) and the widths, the widths'
     /// rounding counted ([`Shares::width_rounding`]; NERVUS.md, T5). Where a join's width is 0
     /// its shares are a step ([`Shares::step`]; T6). One reading of every part and of every
-    /// seam's width: a function of the point alone.
+    /// seam's width: a function of the point alone. Each call allocates the answer's six `Vec`s;
+    /// a caller per vertex should take a form that writes into its own buffers, to be added with
+    /// its first such caller.
     pub fn shares(&self, x: V3) -> Shares {
         let faults = share_faults();
         let n = self.parts.len().min(MAX_PARTS);
@@ -2287,7 +2310,8 @@ impl Flesh {
         if grouped {
             self.widths(x, None, &mut width);
             // The module's count of a width's rounding (its doc: `10 u (|x|₁ + W)`), where a
-            // seam's ball holds the point; the body's width is exact.
+            // seam's ball holds the point; the body's width is exact. Counted, not proved: its
+            // test shows only that the rounding is not 0 ([`Shares::width_rounding`]).
             let rounding = 10.0 * f64::from(f32::EPSILON) * 0.5 * (f64::from(x[0].abs()) + f64::from(x[1].abs()) + f64::from(x[2].abs()) + f64::from(self.scale));
             for s in &self.seams {
                 if s.at(x).is_some() && !faults.width_uncounted {
