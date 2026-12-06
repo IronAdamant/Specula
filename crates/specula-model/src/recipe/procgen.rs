@@ -829,6 +829,43 @@ impl Ctx<'_> {
         self.figure_body_as(n, crate::figure::Shaping::default())
     }
 
+    /// A person (`{"op": "homo", ...}`) as the build makes it, and its refusals at the shape's
+    /// path: its body's numbers, the person, and that person made into a `body` shape, read as a
+    /// recipe reads one (so every check of a body's is made on it). The one place a person is
+    /// resolved: the build and [`super::persons`] both call it.
+    pub(super) fn person(&self, n: &Node) -> Result<(specula_corpus::Body, crate::homo::Homo, sdf::SdfNode, super::caro::BodyPlan), RecipeError> {
+        let (person, shaping) = self.figure_body_as(n, crate::homo::SHAPING)?;
+        let homo = crate::homo::Homo::new(&person, &shaping);
+        let json = homo.recipe(crate::homo::resolution_for(&person));
+        let parser = super::Parser { style: self.style, known: std::collections::BTreeSet::new() };
+        let grown = parser.node(&n.path, &json, "body", super::caro::BODY_FIELDS, true)?;
+        let (tree, plan) = self.body_tree(&grown)?;
+        // One rule with one exemption (FABRICA.md, "The pelvis and the thighs, derived",
+        // point 4): a join `k` is taken where the thighs' field `f` at the crotch is at least
+        // `φ k` (`φ = 1.3 − √0.9`), which promises the legs part within `0.3 k` under it; no
+        // width at or under the shape's own 0.02 is refused (exempt: 0.02 promises the
+        // measures, held on the field at the body's own parting; a narrower width a recipe
+        // asks is not checked here either), so the same `f/k` may be taken at 0.02 and
+        // refused at a wider width. Past the body's widest `f/φ` the legs part lower than
+        // that promise, and past `4f` not at all: refused, saying which, with the widest.
+        let asked = f64::from(shaping.smooth);
+        if asked > f64::from(crate::homo::SHAPING.smooth) {
+            let names: Vec<String> = plan.defs.iter().map(|d| d.name.clone()).collect();
+            if let Some(widest) = homo.widest_join_on(&plan.flesh, &names) {
+                let most = widest.max(f64::from(crate::homo::SHAPING.smooth));
+                if asked > most {
+                    let f = widest * crate::homo::THIGH_FIELD_FLOOR;
+                    let what = match crate::homo::parting(f, asked) {
+                        Some(depth) => format!("parts this body's legs {:.1} mm under the crotch, more than the 0.3 of its width ({:.1} mm) the shape promises", depth * 1e3, 0.3 * asked * 1e3),
+                        None => "fuses this body's legs under the crotch (its thighs' field there is at most a quarter of the width)".to_string(),
+                    };
+                    return Err(e(&n.at("smooth"), ErrorCode::OutOfRange, format!("a join {asked} m wide {what}: it takes at most {:.4} m (its thighs' field there over 1.3 - sqrt 0.9; FABRICA.md, \"The pelvis and the thighs, derived\")", dmath::floor_f64(most * 1e4) / 1e4)).with_numbers(asked, most));
+                }
+            }
+        }
+        Ok((person, homo, tree, plan))
+    }
+
     /// The body and the shaping a figure's or a person's fields ask for, `standard` the shaping
     /// where they say nothing.
     pub(super) fn figure_body_as(&self, n: &Node, standard: crate::figure::Shaping) -> Result<(specula_corpus::Body, crate::figure::Shaping), RecipeError> {
@@ -912,43 +949,17 @@ impl Ctx<'_> {
             body = Some(plan);
             tree
         } else if n.op == "homo" {
-            // A person: its body's numbers made into a `body` shape, read as a recipe reads one
-            // (so every check of a body's is made on it), its refusals at this shape's path.
-            let (person, shaping) = self.figure_body_as(n, crate::homo::SHAPING)?;
+            let (person, homo, tree, plan) = self.person(n)?;
             // (Outside the range its measures are held over, the answer says so, and which are
             // known to be off: review 3 of the person.)
             if let Some(text) = crate::homo::limits_note(&person) {
                 self.tally.note(format!("{}: {text}", n.path));
             }
             person_resolution = Some(i64::from(crate::homo::resolution_for(&person)));
-            let homo = crate::homo::Homo::new(&person, &shaping);
-            let json = homo.recipe(crate::homo::resolution_for(&person));
-            let parser = super::Parser { style: self.style, known: std::collections::BTreeSet::new() };
-            let grown = parser.node(&n.path, &json, "body", super::caro::BODY_FIELDS, true)?;
-            let (tree, plan) = self.body_tree(&grown)?;
-            // One rule with one exemption (FABRICA.md, "The pelvis and the thighs, derived",
-            // point 4): a join `k` is taken where the thighs' field `f` at the crotch is at least
-            // `φ k` (`φ = 1.3 − √0.9`), which promises the legs part within `0.3 k` under it; no
-            // width at or under the shape's own 0.02 is refused (exempt: 0.02 promises the
-            // measures, held on the field at the body's own parting; a narrower width a recipe
-            // asks is not checked here either), so the same `f/k` may be taken at 0.02 and
-            // refused at a wider width. Past the body's widest `f/φ` the legs part lower than
-            // that promise, and past `4f` not at all: refused, saying which, with the widest.
-            let asked = f64::from(shaping.smooth);
-            if asked > f64::from(crate::homo::SHAPING.smooth) {
-                let names: Vec<String> = plan.defs.iter().map(|d| d.name.clone()).collect();
-                if let Some(widest) = homo.widest_join_on(&plan.flesh, &names) {
-                    let most = widest.max(f64::from(crate::homo::SHAPING.smooth));
-                    if asked > most {
-                        let f = widest * crate::homo::THIGH_FIELD_FLOOR;
-                        let what = match crate::homo::parting(f, asked) {
-                            Some(depth) => format!("parts this body's legs {:.1} mm under the crotch, more than the 0.3 of its width ({:.1} mm) the shape promises", depth * 1e3, 0.3 * asked * 1e3),
-                            None => "fuses this body's legs under the crotch (its thighs' field there is at most a quarter of the width)".to_string(),
-                        };
-                        return Err(e(&n.at("smooth"), ErrorCode::OutOfRange, format!("a join {asked} m wide {what}: it takes at most {:.4} m (its thighs' field there over 1.3 - sqrt 0.9; FABRICA.md, \"The pelvis and the thighs, derived\")", dmath::floor_f64(most * 1e4) / 1e4)).with_numbers(asked, most));
-                    }
-                }
-            }
+            #[cfg(test)]
+            self.tally.homos.borrow_mut().push((n.path.clone(), homo));
+            #[cfg(not(test))]
+            let _ = homo;
             body = Some(plan);
             tree
         } else {

@@ -813,3 +813,53 @@ fn a_bodys_normals_are_charged_before_they_are_taken() {
     just.work.set(procgen::MAX_BUILD_WORK - expected);
     field.shade(&mut m.clone(), &just, "parts").expect("exactly enough work pays for them");
 }
+
+/// Two people switched by `when` (review 5 of the nodes view, M2): what [`persons`] finds.
+const TWO_BY_WHEN: &str = r#"{ "name": "pair", "params": { "male": { "default": 1, "min": 0, "max": 1, "integer": true } }, "lods": [],
+  "parts": [
+    { "name": "man", "material": "stone", "when": "male", "shape": { "op": "homo", "sex": "male", "resolution": 48 } },
+    { "name": "woman", "material": "stone", "when": "1 - male", "shape": { "op": "homo", "sex": "female", "stature": 1.62, "build": 1, "resolution": 48 } } ] }"#;
+
+#[test]
+fn persons_finds_the_people_the_build_makes_by_its_when() {
+    let s = style();
+    let recipe = Recipe::parse(TWO_BY_WHEN, &s).unwrap();
+    for (male, built, off) in [(1.0, "man", "woman"), (0.0, "woman", "man")] {
+        let found = persons(&recipe, &[("male", male)], None, &s).unwrap();
+        let names: Vec<&str> = found.people.iter().map(|p| p.part.as_str()).collect();
+        assert_eq!(names, [built], "male = {male}: only the person built is answered");
+        let at = if off == "man" { "parts[0].when" } else { "parts[1].when" };
+        assert_eq!(found.not_built, [NotBuilt { part: off.into(), when: at.into() }], "male = {male}: the other is named with its when");
+    }
+}
+
+#[test]
+fn persons_refuses_a_join_the_build_refuses_with_the_builds_error() {
+    let s = style();
+    let text = r#"{ "name": "wide", "lods": [], "parts": [ { "name": "man", "material": "stone", "shape": { "op": "homo", "sex": "male", "smooth": 0.2, "resolution": 48 } } ] }"#;
+    let built = build_with(text, &[]).expect_err("the build refuses a join past the widest");
+    assert_eq!(built.code, ErrorCode::OutOfRange, "{built}");
+    assert!(built.path.ends_with("smooth"), "{built}");
+    let found = persons(&Recipe::parse(text, &s).unwrap(), &[], None, &s).expect_err("persons refuses what the build refuses");
+    assert_eq!(found, built, "the same error, word for word");
+}
+
+#[test]
+fn persons_body_is_the_one_the_build_makes() {
+    let s = style();
+    let recipe = Recipe::parse(TWO_BY_WHEN, &s).unwrap();
+    for (male, seed) in [(0.0, None), (1.0, Some(7))] {
+        let values = [("male", male)];
+        let tally = Tally::default();
+        build_once(&recipe, &BuildParams { values: &values, seed, ..BuildParams::new(&s) }, &tally).expect("the person builds");
+        let made = tally.homos.take();
+        let found = persons(&recipe, &values, seed, &s).unwrap();
+        assert_eq!(made.len(), 1, "one person built");
+        assert_eq!(found.people.len(), 1, "one person found");
+        assert_eq!(made[0].0, found.people[0].path, "the same shape");
+        // (Debug writes an f64 as its shortest round-trip text: equal text is equal bits.)
+        assert_eq!(format!("{:?}", made[0].1), format!("{:?}", found.people[0].homo), "male = {male}: the build's person, bit for bit");
+        let joints = |h: &crate::homo::Homo| specula_corpus::Joint::all().iter().map(|j| h.frame.at(*j).map(f64::to_bits)).collect::<Vec<_>>();
+        assert_eq!(joints(&made[0].1), joints(&found.people[0].homo), "the frame's joints, bit for bit");
+    }
+}

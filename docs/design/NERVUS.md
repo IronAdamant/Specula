@@ -1395,8 +1395,11 @@ disagree.
 - **Each node in the answer:** name, kind, bone and `t`, its point (3D, a reading), its pixel as drawn
   and hidden or not, the measures through it (section 2), and the mesher's error there.
 - **Bounds:** at most 256 nodes and 512 links an answer, the rest counted and named by bone; at most
-  64 labels drawn (the others a numbered dot, the number in the list); the answer's text under 16
-  KB.
+  64 labels drawn (the others a numbered dot, the number in the list); the concise answer at its
+  defaults under 16 KB, and any answer, detailed and with its picture included, at most 196,608
+  bytes (`nodes_view::ANSWER_BYTES`): past it, nodes and links are cut from the end before
+  anything is drawn and the answer's `cut` says so. Every bound is written rounded up to three
+  significant digits (at least 1e-9 m), so a bound only grows.
 - **3D and flat alike.** In a perspective camera the dots sit at the nodes' projections; in a named
   flat view (front, side, top: orthographic, N2's views) the same nodes and links are drawn in the
   plane and the list gives plane coordinates with depth for order. A 2D sprite of the body (the sprite
