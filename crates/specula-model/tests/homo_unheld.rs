@@ -13,6 +13,9 @@
 //! design page carries every row as this file writes it. None of it is a tolerance the person is
 //! held to: `Homo::marks` and `homo::held` are unchanged.
 //!
+//! The same measures over the bodies at the corpus's limits, the worst of each, are rows of the
+//! page too (`the_limit_bodies_worst_unheld_measures`).
+//!
 //! Also here, by number, what a picture check could not identify (FABRICA.md, the same section):
 //! which part holds the cells a build says are thinner than a cell, and what the pair of prongs
 //! in front of the median woman's shin in her left side view is.
@@ -328,4 +331,54 @@ fn the_prongs_by_the_womans_knee_are_the_mans_toes() {
     // Hers ends at her shin (about pixel 476); his reach 25 pixels further, and every one of his
     // there is a toe: within 4 cm of the ground, 12 cm or more in front of his middle.
     assert!(hers > 470.0 && his_px < 455.0 && !his.is_empty() && hi[1] < 0.04 && lo[2] > 0.12, "{said}");
+}
+
+/// The bodies at the corpus's limits (`homo::LIMIT_BODIES`), each built at the shape's own
+/// defaults as `homo_bodies.rs` builds them, read by `Homo::unheld`: for each corpus measure and
+/// reference the worst share off over the thirteen and whose it is, for each reading its least and
+/// greatest. The page carries every row as written here (to a tenth of a point and a millimetre),
+/// so none moves unseen.
+#[test]
+fn the_limit_bodies_worst_unheld_measures() {
+    let mut worst = BTreeMap::<&str, (Kind, f32, f32, f32, &str)>::new();
+    let mut order = Vec::new();
+    for l in &homo::LIMIT_BODIES {
+        let stature = f64::from(l.stature() as f32);
+        let mass = l.weight().map_or("\"build\": 0".to_string(), |w| format!("\"weight\": {}", f64::from(w as f32)));
+        let traits: Vec<String> = l.traits.iter().map(|(n, v)| format!("\"{n}\": {v}")).collect();
+        let shape = format!(r#"{{ "op": "homo", "sex": "{}", "stature": {stature}, {mass}, "traits": {{ {} }} }}"#, l.sex.name(), traits.join(", "));
+        let model = make(&recipe(&shape));
+        let down = make(&recipe(&shape.replace(" } }", r#" }, "arms": 0 }"#)));
+        let posed = Surface::new(&model.lods[0].positions, &model.lods[0].indices);
+        let hanging = Surface::new(&down.lods[0].positions, &down.lods[0].indices);
+        let h = Homo::new(&l.body().unwrap(), &homo::SHAPING);
+        let unheld = h.unheld();
+        let read = homo::measure(&unheld.iter().map(|u| u.mark.clone()).collect::<Vec<_>>(), &posed, Some(&hanging));
+        for (u, r) in unheld.iter().zip(&read) {
+            let now = if u.kind == Kind::Reading { r.got } else { r.off() };
+            let e = worst.entry(u.mark.what).or_insert_with(|| {
+                order.push(u.mark.what);
+                (u.kind, now, now, now, l.name)
+            });
+            e.2 = e.2.min(now);
+            e.3 = e.3.max(now);
+            if u.kind != Kind::Reading && now.abs() > e.1.abs() {
+                (e.1, e.4) = (now, l.name);
+            }
+        }
+    }
+    let mut bad = Vec::new();
+    let mut table = String::new();
+    for what in order {
+        let (kind, w, lo, hi, who) = worst[what];
+        let line = match kind {
+            Kind::Reading => format!("| {what} | reading | {:.1} to {:.1} cm | |", lo * 100.0, hi * 100.0),
+            _ => format!("| {what} | {} | {:+.1}% to {:+.1}% | {:+.1}%, {who} |", if kind == Kind::Corpus { "corpus" } else { "reference" }, lo * 100.0, hi * 100.0, w * 100.0),
+        };
+        table += &format!("{line}\n");
+        if !PAGE.contains(line.as_str()) {
+            bad.push(format!("the page has not the row {line}"));
+        }
+    }
+    assert!(bad.is_empty(), "{}\n\n{table}", bad.join("\n"));
 }

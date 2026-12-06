@@ -864,6 +864,36 @@ on the built pair, then the outline's ratios within each sex.
 | woman: chest depth over waist depth | 1.161 | 1.158 | -0.3% |
 | woman: shoulder girth (arms hanging) over hip girth | 1.007 | 1.085 | +7.8% |
 
+**At the corpus's limits** (`the_limit_bodies_worst_unheld_measures`): the thirteen bodies of
+`homo::LIMIT_BODIES`, each built at the shape's own defaults; for each measure its span over them
+and the worst with whose it is (a reading: its span alone). The upper arm's +277.8% on the short
+room's worst is read as the gauge's, not the arm's: a tape about 1.4 m round is a trunk's, so on
+that body the cut a fifth down the arm meets the trunk (inferred from the length, not looked at).
+
+| Measure | Kind | Span | Worst |
+|---|---|---|---|
+| head height, vertex to menton | corpus | -53.8% to -43.6% | -53.8%, male tallest 1.993 m heaviest 172.2 kg |
+| bizygomatic breadth (at the tragion's height) | corpus | -24.5% to +2.3% | -24.5%, female shortest 1.409 m lightest 32.6 kg |
+| neck girth at its base | corpus | +5.7% to +13.5% | +13.5%, female tallest lightest, shoulders +3 biceps -3 |
+| hand length (wrist centre to fingertip) | corpus | -4.6% to +1.5% | -4.6%, female tallest 1.829 m lightest 54.8 kg |
+| hand breadth (at the knuckles) | corpus | -1.9% to +2.4% | +2.4%, female tallest 1.829 m lightest 54.8 kg |
+| hand girth (at the knuckles) | corpus | -0.4% to +1.1% | +1.1%, median man, thighs +3 hips -3 |
+| fingers' breadth halfway from the knuckles to the tip | reference | -11.6% to -6.0% | -11.6%, female tallest 1.829 m lightest 54.8 kg |
+| fingers' thickness halfway from the knuckles to the tip | reference | -66.2% to -61.1% | -66.2%, female tallest 1.829 m lightest 54.8 kg |
+| shoulder girth (arms hanging) | corpus | +4.7% to +13.7% | +13.7%, female tallest 1.829 m heaviest 136.1 kg |
+| crotch length, front of the waist to the back | corpus | -20.4% to -2.6% | -20.4%, female shortest 1.409 m heaviest 80.9 kg |
+| crotch length, behind | corpus | -26.8% to -11.9% | -26.8%, female shortest 1.409 m lightest 32.6 kg |
+| buttocks behind the small of the back | reading | -1.5 to 2.1 cm | |
+| chest in front of the waist | reading | -1.1 to 2.6 cm | |
+| shoulder blades behind the small of the back | reading | -1.2 to 2.7 cm | |
+| upper arm girth under the shoulder (a fifth down the bone) | reference | -8.6% to +277.8% | +277.8%, female shortest heaviest, waist +3 |
+| knee girth at the knee joint | reference | -5.7% to +6.3% | +6.3%, female tallest 1.829 m heaviest 136.1 kg |
+| calf depth (front to back) at the calf station | reference | -0.0% to +1.3% | +1.3%, female shortest 1.409 m lightest 32.6 kg |
+| foot length | corpus | +0.0% to +3.8% | +3.8%, female shortest heaviest, waist +3 |
+| foot breadth | corpus | -0.0% to +20.9% | +20.9%, female shortest 1.409 m heaviest 80.9 kg |
+| ankle breadth (malleoli) | corpus | +13.6% to +27.6% | +27.6%, female shortest 1.409 m heaviest 80.9 kg |
+
+
 ### The faults ranked by number
 
 Worst first in each region, the man then the woman; "out" is against what the measure should meet.
