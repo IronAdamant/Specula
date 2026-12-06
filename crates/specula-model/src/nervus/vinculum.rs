@@ -782,7 +782,7 @@ fn origin_of(s: &Skeleton, node: &Node, base: Option<[f64; 3]>) -> Result<(usize
 
 /// The origin and unit direction of `node`'s ray in the body's frame, with its bone's index (a
 /// child's origin from `base`, its parent's asked point).
-fn ray_of(s: &Skeleton, node: &Node, base: Option<[f64; 3]>) -> Result<(usize, [f64; 3], [f64; 3]), Bad> {
+pub(crate) fn ray_of(s: &Skeleton, node: &Node, base: Option<[f64; 3]>) -> Result<(usize, [f64; 3], [f64; 3]), Bad> {
     let (i, c, [e, side, w]) = origin_of(s, node, base)?;
     let [a, bs, bw] = node.direction;
     let d = [0, 1, 2].map(|k| a * e[k] + bs * side[k] + bw * w[k]);
@@ -991,7 +991,7 @@ fn parts_of(flesh: &Flesh, s: &Skeleton, target: &Target) -> Result<Option<Vec<u
 
 /// A node's asked point in the body's frame: a point-asked node's point, a ray-asked node's
 /// origin, a distance-asked node's origin plus the distance along its ray.
-fn asked_at(s: &Skeleton, node: &Node, base: Option<[f64; 3]>) -> Result<[f64; 3], Bad> {
+pub(crate) fn asked_at(s: &Skeleton, node: &Node, base: Option<[f64; 3]>) -> Result<[f64; 3], Bad> {
     match node.asked {
         Asked::Point(p) => Ok(p),
         Asked::Ray => origin_of(s, node, base).map(|(_, c, _)| c),
