@@ -374,7 +374,28 @@ n)` the perimeter of the superellipse `|x/a|^n + |y/d|^n = 1`; `L` a part's divi
    closed form's parting 0.18 cm and the field's 0.18 cm; at 0.1 `f/k` 0.115 and the legs part
    15.9 cm under the crotch; at 0.2 `f/k` 0.057 and 84.0 cm, the whole leg (the median woman: 0.14
    and 0.14 cm, 15.8 cm, 77.7 cm). (a) and (b) hold at every width (`|L − 1|` 1.07e-6, the trunk
-   at the crotch under 0.001 mm). Not changed in this slice.
+   at the crotch under 0.001 mm). **So a join wider than the body's widest is refused** (lanes
+   16 and 17):
+   - *The widest join.* With the inner side held at 0.02 m, each thigh's own field `f` at the
+     crotch on the middle line does not depend on `k` (the join's width enters only where parts
+     meet; measured from 0.02 to 0.2: 11.46 mm on the median man, 12.25 on the median woman,
+     7.75 on the shortest heaviest man). Point 3 then puts the parting within 0.3 `k` for every
+     `k ≤ k_max = f/φ`, `φ = 1.3 − √0.9` (`Homo::widest_join`; by point 4's bound at least `x_in
+     cos θ/(φ L_t)`): 32.6, 34.9 and 22.1 mm on those three, 49.6 and 49.9 mm on the tallest
+     lightest woman and man.
+   - *Why not let the inner side follow `k`* (`x_in = k`, the rule's own form at any width).
+     Measured and not taken: `f/k` is then not monotone in `k` (the median woman 0.297 at 0.05,
+     0.413 at 0.08), the thigh's divisor `L_t` grows from 1.8 to 11.3 by 0.1, and past `k` near
+     `H` the seat has no section at all. caro has no width for the crotch's three-way join of
+     its own (a bone's `smooth` narrows only the seam at its head), so the width cannot be held
+     there alone.
+   - *The rule.* A person asked a join wider than `max(k_max, 0.02)` is refused at its
+     `smooth`, with the width asked and the body's widest as the error's numbers
+     (`a_join_wider_than_the_bodys_widest_is_refused`: on the three bodies, 0.02 and a tenth of
+     a millimetre under `k_max` build and hold the field check's four checks; a tenth over, 0.05,
+     0.1 and 0.2 are refused). The shape's own 0.02 is never refused; where `k_max` is under it
+     (the 16 held men of "Under the floor" below, and 37 bodies of the grid outside the held
+     range) the legs part lower than 0.3 `k`, as told there.
 5. *Each thigh's sections.* At the seat and the hip joint: from its inner side `x_in(y_b)` out to
    `H`, half breadth `(H − x_in)/2` (times `cos θ`, square to the bone), its middle off the bone by
    what puts it there, `S` deep, and its squareness `n` from the hull: `P((H − x_in)/2, S, n) =
@@ -429,9 +450,26 @@ no tolerance moved. The forty hold every measure (crotch −0.83% to −0.11%, h
 +0.77%, buttock depth +0.03% to +0.65%, thigh girth +0.04% to +0.28%). The median man's and
 woman's tables above and their pins were re-taken after it (their rows moved by at most half a
 point, every one within its tolerance; the same bytes in debug and release), and the note's worst
-known miss is now the heaviest men's chest girth. **Not re-taken:** the lowered bodies' pins: the
-tallest heaviest woman now builds at the full grid of 128 in one meshing (1.23e9 work units, under
-a build's 1.5e9), so she no longer needs the lowered grid that test holds her to.
+known miss is now the heaviest men's chest girth. The tallest heaviest woman now builds at the
+full grid of 128 in one meshing (1.23e9 work units, under a build's 1.5e9).
+
+*The search's charge* (review 4 of the person, point 9; lanes 16 and 17). A person's grid search
+kept a mesh whose own work fitted and whose vertices' charges after it (assembling, 2,500 work
+units a vertex, and the collider's point) did not, and the build was refused after the mesh.
+Now a mesh is used only if its work and its vertices times those charges fit what is left; a
+first mesh that fits its work and not its charges is searched as one over its work, and so is a
+first mesh refused for its triangles (it was not searched before). The lowered pins, whose
+widths 0.2 and 0.1 are refused now, are re-taken at widths a body may ask: the tallest lightest
+woman at 0.042 (her first mesh on 128 fits its work and not its charges; asked for 128 she is
+refused naming them) and the tallest lightest man at 0.049 (his first mesh is over the work),
+each lowered to 120 in three meshings; and a man crowded for triangles by six spheres is
+lowered to 72. No body that may be asked is lowered to the half grid itself (two meshings), so
+that path is not held. **A known fault, held as it is:** the shape gains vertices after its mesh
+(inferred from the work: 14,825 on the tallest lightest man at 0.0465 where the search counted
+at most about 13,100), and other parts' vertices and the levels of detail are not reserved: the
+tallest lightest man at 0.047, under his widest, is refused at the collider by 861,135 work units
+(`the_search_does_not_reserve_what_the_shape_gains_after_its_mesh`), and two people in one recipe
+can be refused there too (the median man and the tallest heaviest woman: 10,360,876 over).
 
 The property itself is tested (`the_thighs_are_two_outlines_under_the_crotch`): every body at
 the limits and each of the forty, cut level halfway between the measured crotch and the knee's

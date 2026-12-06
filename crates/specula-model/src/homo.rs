@@ -74,8 +74,10 @@ pub const SHOULDER_OUTER_LEAST: f64 = 0.2;
 /// width, so it holds only at the shape's own join: at a wider join the thighs' field at the
 /// crotch falls under a quarter of it and the legs do not part there (measured on the median man,
 /// release, 2026-12-06: at `smooth` 0.1 `f/k` is 0.115 and the legs part 15.9 cm under the
-/// crotch; at 0.2, 0.057 and 84.0 cm, the whole leg; the median woman 15.8 and 77.7 cm). The
-/// range the measures are held over is at the shape's own pose and join ([`HELD_INSIDE`]).
+/// crotch; at 0.2, 0.057 and 84.0 cm, the whole leg; the median woman 15.8 and 77.7 cm). So a
+/// join wider than the body's widest ([`Homo::widest_join`]) and than 0.02 is refused at its
+/// `smooth`. The range the measures are held over is at the shape's own pose and join
+/// ([`HELD_INSIDE`]).
 pub const THIGH_PARTING: f64 = SHAPING.smooth as f64;
 
 /// The range of bodies over which a person's measures are held (FABRICA.md, "At the corpus's
