@@ -586,7 +586,14 @@ The mesh instrument above needs `δ_P`, and on the engine's mesher that is an es
 by `caro` has a field, and the field says, at every point it is read, how far that point is at
 least from the surface. This instrument reads a station's section from the field alone, with **no
 mesh and no triangles**, and gives each reading as an interval that holds the truth whatever the
-section's shape: no convexity and no star shape is assumed. The code is
+section's shape: no convexity and no star shape is assumed **for soundness** (a reading never
+excludes the truth for the section's shape). **In practice** a section that is not star-shaped
+about `c` (a ray crossing the surface more than once, or a wall along a ray) is **not proved**: the
+chain cannot go round it. Review 1's hook (a round bone with a bridge to a 300 degree arc of
+discs) is refused at every band from 1e-5 to 1e-2 m (bar a 1 cm band on a hook scaled to 2.5 mm),
+and a fin 4 mm proud of a 5 cm circle is refused at every band under 1 cm; the hook is held as a
+refusal by the instrument's tests. The two bones side by side of the calibration are a section
+that is not convex, but star-shaped about the bone's point. The code is
 `specula_model::nervus::ambitus` (*ambitus*, the way round). Review 2 of the first slice designed
 it and ran a prototype (`C:/lv/lanes/rev-nerv2/2/`); this is that design, derived.
 
@@ -766,7 +773,10 @@ join shapes the surface: 7.9's join is the least where every other value is at l
 it). A station any of whose rays is another's is **not measured**, each reading saying `fused with
 NAME` and the angles: the component `C` there is the limb and its neighbour as one, which is
 exactly the mesh instrument's known fault. Joined spans are reported, not refused. This is a
-labelling by the parts' own fields, defined so, not a measured number.
+labelling by the parts' own fields, defined so, not a measured number. It is taken at the kept
+rays' crossings only: a neighbour's surface lying wholly between two rays lies within the annulus
+the discs leave (about a band wide), so it moves the readings by under their width, and the
+certificate holds whatever the label.
 
 ### The field outline run (2026-12-06)
 
@@ -788,10 +798,10 @@ half-width; "share" is the half-width over the expected one. From the cases' rep
 | bent limbs, upper at 0.25 | 0.816, 0.812, 0.814, 0.812 | 0.71 | 443, 890 |
 | bent limbs, lower at 0.5 | 0.716, 0.707, 0.707, 0.710 | 0.64 | 478, 960 |
 | bent limbs, lower at 0.75 | 0.691, 0.681, 0.681, 0.686 | 0.62 | 488, 980 |
-| 7.12's section (front, back, offset, squareness 3) at 0.25 | 0.315, 0.433, 0.716, 0.314 | 0.35 to 0.49 | 905, 3,011 |
-| the same at 0.5 | 0.317, 0.442, 0.726, 0.319 | 0.36 to 0.49 | 894, 2,983 |
-| the same at 0.75 | 0.308, 0.428, 0.705, 0.306 | 0.35 to 0.49 | 925, 3,057 |
-| two round bones side by side, read whole | 0.897, 0.902, 0.904, 0.804 | 0.74 to 0.75 | 846, 6,313 |
+| 7.12's section (front, back, offset, squareness 3) at 0.25 | 0.328, 0.496, 0.728, 0.321 | 0.37 to 0.49 | 934, 2,921 |
+| the same at 0.5 | 0.334, 0.499, 0.737, 0.323 | 0.37 to 0.50 | 923, 2,883 |
+| the same at 0.75 | 0.321, 0.486, 0.717, 0.313 | 0.37 to 0.49 | 950, 2,967 |
+| two round bones side by side (not convex), read whole | 0.906, 0.917, 0.918, 0.824 | 0.82 to 0.89 | 932, 6,460 |
 
 No bound is wider than the derivation expects (every share under 1). The certificate is also held
 directly (`certify`, the one function `read` and the checks call): discs placed by hand that overlap
@@ -808,27 +818,28 @@ instrument's tests: the bent limbs' lower bone at its head, `fused with 'upper'`
 numbers; a disc at the bone's point that does not hold the point.
 
 **The median man** (`crates/specula-model/tests/ambitus_homo.rs`; report in
-`SPECULA_AMBITUS_HOMO_REPORT`). Each station is tried at a band of 1 mm, else 2, else 3. The
+`SPECULA_AMBITUS_HOMO_REPORT`). Each station is tried at a band of 1 mm, else 1.25, 1.5, 2 or 3. The
 certified interval holds his section's tape (resting on caro's slack, above). The mesh's tape is
 the mesh instrument's on his built mesh at the same station, with `δ_P = (√3 h + σ_d)/κ` (an
 estimate, as `sectio_homo` takes it); its stated bound is ±0.175 m (±0.200 m at the thigh), about
 `2π δ_P`. "Mesh less middle" is the mesh's tape less the interval's middle: the mesher's error
 there is that number to within the interval's half-width. Readings and evaluations are the release
-run's; debug gave the same bits for every reading.
+run's after the search was mended (review 1's first fix); debug gave the same bits for every
+reading. The time is the station's, its refused bands included.
 
 | Station | Band | Certified tape (m) | Measured girth (m) | Within 2%? | Mesh tape (m) | Mesh less middle (mm) | Readings + of parts | Release time |
 |---|---|---|---|---|---|---|---|---|
-| thigh_l, middle (t 0.5) | 2 mm | [0.51705, 0.52828] | | | 0.52271 | +0.04 | 4,982 + 9,245 | 0.012 s |
-| thigh_l, thigh (t 0.17) | 2 mm | [0.62019, 0.63137] | 0.6251 | within (the whole interval) | 0.62632 | +0.53 | 13,556 + 13,992 | 0.027 s |
-| shin_l, middle (t 0.5) | 1 mm | [0.35049, 0.35548] | | | 0.35359 | +0.61 | 2,162 + 3,534 | 0.003 s |
-| shin_l, calf (t 0.3) | 1 mm | [0.39038, 0.39540] | 0.3923 | within | 0.39344 | +0.55 | 2,462 + 3,241 | 0.004 s |
-| upperarm_l, middle (t 0.5) | 1 mm | [0.34944, 0.35499] | | | 0.35269 | +0.47 | 3,853 + 10,265 | 0.007 s |
-| upperarm_l, upper arm (t 0.45) | 1 mm | [0.35557, 0.36128] | 0.3581 | within | 0.35918 | +0.76 | 4,971 + 13,227 | 0.009 s |
-| forearm_l, middle (t 0.5) | 1 mm | [0.25344, 0.25919] | | | 0.25781 | +1.49 | 4,653 + 6,168 | 0.004 s |
-| forearm_l, forearm (t 0.25) | 1 mm | [0.30765, 0.31320] | 0.3101 | within | 0.31144 | +1.02 | 3,373 + 6,032 | 0.004 s |
+| thigh_l, middle (t 0.5) | 1.25 mm | [0.51835, 0.52573] | | | 0.52271 | +0.67 | 22,253 + 36,130 | 0.051 s |
+| thigh_l, thigh (t 0.17) | 1.5 mm | [0.62102, 0.62962] | 0.6251 | within (the whole interval) | 0.62632 | +1.00 | 31,318 + 37,328 | 0.069 s |
+| shin_l, middle (t 0.5) | 1 mm | [0.35049, 0.35548] | | | 0.35359 | +0.61 | 2,162 + 3,534 | 0.001 s |
+| shin_l, calf (t 0.3) | 1 mm | [0.39038, 0.39540] | 0.3923 | within | 0.39344 | +0.55 | 2,462 + 3,241 | 0.002 s |
+| upperarm_l, middle (t 0.5) | 1 mm | [0.34944, 0.35499] | | | 0.35269 | +0.47 | 3,853 + 10,265 | 0.004 s |
+| upperarm_l, upper arm (t 0.45) | 1 mm | [0.35557, 0.36128] | 0.3581 | within | 0.35918 | +0.76 | 4,971 + 13,227 | 0.005 s |
+| forearm_l, middle (t 0.5) | 1 mm | [0.25342, 0.25913] | | | 0.25781 | +1.53 | 4,517 + 5,514 | 0.001 s |
+| forearm_l, forearm (t 0.25) | 1 mm | [0.30765, 0.31320] | 0.3101 | within | 0.31144 | +1.02 | 3,373 + 6,032 | 0.002 s |
 
 Every mesh tape lies inside its certified interval, so on these stations the mesher's error is not
-resolved below 2.5 to 5.6 mm (the half-widths); its stated bound is 30 to 70 times the interval's
+resolved below 2.5 to 4.3 mm (the half-widths); its stated bound is 45 to 70 times the interval's
 half-width. **Not proved at 1 mm: both thigh stations, at the field's floor.** Review 1 found the
 first account here wrong: the refusals at 1 mm ("the step fell under 1e-7 rad" near 0.058 and
 0.050 rad) were the search's, not the floor's (above, "The search keeps the chain"). With the
@@ -841,8 +852,13 @@ reads `±1.826e-4` against a slack of `1.825e-4` (and `1.898e-4` against `1.898e
 mm (read whole) is refused the same way: at 0.153 and 0.317 rad its ray meets the surface 33 and
 58 degrees off the normal, where the chest's field joins the parts beside it, the slope along the
 ray 0.458 and 0.228, a floor of about 1.0 and 2.0 mm. Nothing was refused at every band, and no ray
-met another part. The thigh's girth station is **joined with `hips`** over 0.24 rad (51 rays in
-three spans), reported, not refused.
+met another part. The mid-thigh reads at 1.25 mm and the girth station at 1.5 mm (refused at 1.25
+mm, at 1.142 rad, the same way), where both were read at 2 mm before. The thigh's girth station is
+**joined with `hips`** over 0.245 rad (86 rays in two spans), reported, not refused: there the
+hips' own field reads within the join's width of the thigh's, the join's fill shapes the surface,
+and **the certified tape is the body's surface there, the join's fill included**, not the thigh
+alone (`C` is the section of the whole body's field). Where that matters, the joined spans say
+over what angle.
 
 ## What still returns a bare number (the later slices' work)
 

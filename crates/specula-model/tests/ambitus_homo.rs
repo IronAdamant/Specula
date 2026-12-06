@@ -7,7 +7,7 @@
 //! **What is asserted, and only that:** where both the field's tape and the mesh's are measured,
 //! the mesh's tape lies inside the certified interval widened by the mesh instrument's own stated
 //! bound (an estimate on the engine's mesher: NERVUS.md, "What the mesh is to the surface"). The
-//! rest is reported, not held: each station is tried at a band of 1 mm, else 2 or 3 mm; a station
+//! rest is reported, not held: each station is tried at a band of 1 mm, else 1.25, 1.5, 2 or 3 mm; a station
 //! refused at every band, or read and not measured (a ray that meets another part first), is a
 //! line saying so with its reason; a girth station's tape is said to be within the shape's 2% of
 //! his measured girth only where the whole certified interval lies within it, outside only where
@@ -97,7 +97,7 @@ fn the_median_mans_limb_outlines_read_from_his_field() {
             let start = Instant::now();
             let mut tried = Vec::new();
             let mut got = None;
-            for band in [1.0e-3, 2.0e-3, 3.0e-3] {
+            for band in [1.0e-3, 1.25e-3, 1.5e-3, 2.0e-3, 3.0e-3] {
                 match ambitus::read(flesh, &skeleton, i, t, band, Parts::Own) {
                     Ok(o) => {
                         got = Some(o);

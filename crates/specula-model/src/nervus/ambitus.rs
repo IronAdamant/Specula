@@ -9,8 +9,9 @@
 //! radius `|v| − σ`). Consecutive rays' discs must overlap, and the outer chain must close round
 //! `c`: then the section's component that holds `c` contains the inner discs and lies inside the
 //! outer polygon, which gives an interval for its breadth, its depths in front and behind, and
-//! its tape (the hull's perimeter), with no convexity or star shape assumed. A chain that does
-//! not close is not proved, with the angle and the numbers. The intervals rest on one input that
+//! its tape (the hull's perimeter), with no convexity or star shape assumed for soundness. In
+//! practice a section not star-shaped about `c` is not proved (the chain cannot go round it): a
+//! chain that does not close is not proved, with the angle and the numbers. The intervals rest on one input that
 //! is counted and tested, not proved: caro's slack (DISTANCE_FIELDS.md 7.6, "In `f32`").
 //!
 //! Each ray's crossing is labelled by the part whose own field reads least there: a station of
