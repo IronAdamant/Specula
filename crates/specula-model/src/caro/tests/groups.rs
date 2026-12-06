@@ -87,7 +87,7 @@ fn two_balls_case() -> Result<(), String> {
         }
     }
     let n = grouped.named()[0];
-    if n.ratio > 1.0 + 1e-5 || f64::from(n.value_width) < f64::from(W) * (1.0 - 1e-5) || !grouped.two_levels() || grouped.divisor() != 1.0 {
+    if n.ratio > 1.0 + 1e-5 || n.value_width.is_none_or(|kg| f64::from(kg) < f64::from(W) * (1.0 - 1e-5)) || !grouped.two_levels() || grouped.divisor() != 1.0 {
         return Err(format!("a round pair's group: {n:?}, two levels {}, divisor {}", grouped.two_levels(), grouped.divisor()));
     }
     let e = web_error(&grouped, R, GAP, f64::from(W), t0);
@@ -346,10 +346,16 @@ fn whose_surface_takes_the_grouped_rule_for_a_named_group() {
 fn a_named_group_is_refused_by_name() {
     let at = [(0.3, 0.0), (0.42, 0.0)];
     let code = |groups: &[Group]| balls(&at, R as f32, K, groups).err().map(|e| e.code);
-    assert_eq!(code(&[group(&[0, 1], W), group(&[1], W)]), Some("group_part"), "a part in two groups");
-    assert_eq!(code(&[group(&[0, 5], W)]), Some("group_part"), "an unknown part");
-    assert_eq!(code(&[Group { members: vec![PartOf::Bone(0), PartOf::Swell(0)], width: W }]), Some("group_part"), "a bone with no flesh");
-    assert_eq!(code(&[group(&[], W)]), Some("group_part"), "a group of none");
+    // Each case of a bad member by its own code, the other group by `other`, nothing in `measured`.
+    let e = balls(&at, R as f32, K, &[group(&[0, 1], W), group(&[1], W)]).unwrap_err();
+    assert_eq!((e.code, e.swell, e.group, e.other, e.measured), ("group_part_in_two", Some(1), Some(1), Some(0), None), "a part in two groups");
+    let e = balls(&at, R as f32, K, &[group(&[0, 1, 0], W)]).unwrap_err();
+    assert_eq!((e.code, e.swell, e.group, e.other, e.measured), ("group_part_twice", Some(0), Some(0), None, None), "twice in one group");
+    assert_eq!(code(&[group(&[0, 5], W)]), Some("group_part_unknown"), "an unknown swell");
+    assert_eq!(code(&[Group { members: vec![PartOf::Bone(3), PartOf::Swell(0)], width: W }]), Some("group_part_unknown"), "an unknown bone");
+    assert_eq!(code(&[Group { members: vec![PartOf::Bone(0), PartOf::Swell(0)], width: W }]), Some("group_part_no_flesh"), "a bone with no flesh");
+    let e = balls(&at, R as f32, K, &[group(&[], W)]).unwrap_err();
+    assert_eq!((e.code, e.group, e.measured), ("group_empty", Some(0), None), "a group of none");
     for w in [-1e-4, K + 1e-4, f32::NAN, f32::INFINITY] {
         assert_eq!(code(&[group(&[0, 1], w)]), Some("group_width"), "width {w}");
     }
@@ -366,7 +372,7 @@ fn a_named_group_is_refused_by_name() {
     assert!(Flesh::jointed(&run, &[], K, 0.1, &joints).unwrap().seams() == 1);
     let g = Group { members: vec![PartOf::Bone(1), PartOf::Bone(2)], width: W };
     let e = Flesh::with_groups(&run, &[], K, 0.1, &joints, std::slice::from_ref(&g)).unwrap_err();
-    assert_eq!((e.code, e.bone, e.measured, e.group), ("group_seam_across", Some(0), Some(1.0), Some(0)));
+    assert_eq!((e.code, e.bone, e.other, e.measured, e.group), ("group_seam_across", Some(0), Some(1), None, Some(0)));
     // That joint given the body's width makes no seam, and the group builds.
     let at_k: Vec<Joint> = joints.iter().map(|j| Joint { smooth: Some(K), ..*j }).collect();
     let f = Flesh::with_groups(&run, &[], K, 0.1, &at_k, std::slice::from_ref(&g)).unwrap();
@@ -423,7 +429,7 @@ fn shares_case() -> Result<(), String> {
         let x = [r.range(-0.06, 0.06) as f32, r.range(0.35, 0.4) as f32, r.range(-0.06, 0.06) as f32];
         let s = f.shares(x);
         let v = f64::from(f.value(x));
-        if !s.grouped || s.width[0] != f.named()[0].value_width || (s.value.min(f64::from(f.keep())) - v).abs() > 1e-6 {
+        if !s.grouped || Some(s.width[0]) != f.named()[0].value_width || (s.value.min(f64::from(f.keep())) - v).abs() > 1e-6 {
             return Err(format!("shares at {x:?}: grouped {}, width {}, value {} against {v}", s.grouped, s.width[0], s.value));
         }
     }
@@ -462,7 +468,7 @@ fn softening_case() -> Result<(), String> {
     let chain = [rod([0.0, 0.0, 0.0], [0.0, 0.2, 0.0], r), rod([0.0, 0.2, 0.0], [0.0, 0.212, 0.0], r), rod([0.0, 0.212, 0.0], [0.0, 0.4, 0.0], r)];
     let g = Group { members: vec![PartOf::Bone(0), PartOf::Bone(1), PartOf::Bone(2)], width: 0.5 * K };
     let probe = Flesh::with_groups(&chain, &[], K, 0.1, &[], std::slice::from_ref(&g)).map_err(|e| e.to_string())?;
-    let kg = probe.named()[0].value_width;
+    let kg = probe.named()[0].value_width.ok_or("a group of three is not inert")?;
     let joints: Vec<Joint> = joints_of(&chain, &[None, Some(0), Some(1)]).iter().map(|j| Joint { smooth: Some(0.99 * kg), ..*j }).collect();
     let f = Flesh::with_groups(&chain, &[], K, 0.1, &joints, &[g]).map_err(|e| e.to_string())?;
     if f.seams() != 2 || f.group_width(0) != kg {
@@ -483,12 +489,181 @@ fn a_named_groups_seams_soften_at_an_eighth_of_its_width() {
     softening_case().unwrap();
 }
 
+/// A quotient worked in `f64` and rounded to `f32` by hand, apart from the code's `up` and
+/// `down`: the nearest `f32`, stepped once where it lies on the wrong side.
+fn rounded(q: f64, upward: bool) -> f32 {
+    let f = q as f32;
+    match (upward, f64::from(f).partial_cmp(&q)) {
+        (true, Some(std::cmp::Ordering::Less)) => f.next_up(),
+        (false, Some(std::cmp::Ordering::Greater)) => f.next_down(),
+        _ => f,
+    }
+}
+
+/// Review 7, fix 1: the safe ratio and `k_g` bit for bit against sums worked here in `f64` from
+/// the parts' stored numbers. A swell of radii 1:3 (`μ = r_max / r_min`, 3 to within its stored
+/// radii's outward rounding), and a flat bone (sections 30 by 10 mm: `μ = L R₀ / m_min` from its stored numbers before the
+/// widening, at least 3), each beside a round ball; `k_g = ↓(w / μ)`, which rounding up would not
+/// give.
+fn ratio_case() -> Result<(), String> {
+    let flat = Bone { forms: Vec::new(), head: [0.0, 0.0, 0.0], tail: [0.0, 0.4, 0.0], side: None, square: 2.0, sections: vec![[0.0, 0.03, 0.01], [1.0, 0.03, 0.01]] };
+    let carrier = Bone { forms: Vec::new(), head: [0.5, 0.0, 0.0], tail: [0.5, 1.0, 0.0], side: None, square: 2.0, sections: Vec::new() };
+    let swells = [
+        Swell { bone: 1, at: [0.3, 0.0, 0.0], radii: [0.01, 0.03, 0.02] },
+        Swell { bone: 1, at: [0.6, 0.0, 0.0], radii: [0.02; 3] },
+        Swell { bone: 1, at: [0.9, 0.0, 0.0], radii: [0.015; 3] },
+    ];
+    let w = 0.01f32;
+    let bones = [flat, carrier];
+    // Parts: the flat bone 0, then swells 0 to 2 as 1 to 3.
+    let groups = [Group { members: vec![PartOf::Bone(0), PartOf::Swell(2)], width: w }, group(&[0, 1], w)];
+    let f = Flesh::with_groups(&bones, &swells, K, 0.1, &[], &groups).map_err(|e| e.to_string())?;
+    let s = shaft(&bones[0], 0, end_slopes(&bones, &[])[0]).map_err(|e| e.to_string())?;
+    let mu_bone = rounded(f64::from(s.lip) * f64::from(s.radius) / f64::from(s.least), true).max(1.0);
+    // The swell's stored radii are rounded outward by `egg`, so its `μ` is a little over 3.
+    let e = egg(&bones, &swells[0], 0).map_err(|e| e.to_string())?;
+    let mu_egg = rounded(f64::from(e.most) / f64::from(e.least), true);
+    let want = [(mu_bone, 0usize), (mu_egg, 1usize)];
+    if !(3.0..=3.000_01).contains(&mu_egg) || mu_bone < 3.0 {
+        return Err(format!("the hand sums: swell {mu_egg}, flat bone {mu_bone}"));
+    }
+    for (i, &(mu, part)) in want.iter().enumerate() {
+        let n = f.named()[i];
+        let q = f64::from(w) / f64::from(mu);
+        let kg = rounded(q, false);
+        if kg == rounded(q, true) {
+            return Err(format!("group {i}: w / μ = {q} is an f32, so the rounding is not held"));
+        }
+        if n.ratio.to_bits() != mu.to_bits() || n.ratio_part != part || n.value_width.map(f32::to_bits) != Some(kg.to_bits()) {
+            return Err(format!("group {i}: {n:?}, by hand μ {mu} (part {part}), k_g {kg}"));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn the_safe_ratio_and_the_value_width_are_pinned_by_hand() {
+    ratio_case().unwrap();
+}
+
+/// Review 7, fix 2: a body naming a group of two balls, and elsewhere two rods run straight on (a
+/// seam) in no named group: that seam's group keeps the body's width as its base, and near it
+/// width and value are the same bits as the same body naming no group.
+fn unnamed_seam_case() -> Result<(), String> {
+    let carrier = Bone { forms: Vec::new(), head: [1.0, 0.0, 0.0], tail: [1.0, 1.0, 0.0], side: None, square: 2.0, sections: Vec::new() };
+    let run = [rod([0.0, 0.0, 0.0], [0.0, 0.2, 0.0], 0.03), rod([0.0, 0.2, 0.0], [0.0, 0.4, 0.0], 0.03), carrier];
+    let joints = joints_of(&run, &[None, Some(0), None]);
+    let swells = [Swell { bone: 2, at: [0.3, 0.0, 0.0], radii: [R as f32; 3] }, Swell { bone: 2, at: [(0.3 + 2.0 * R + GAP) as f32, 0.0, 0.0], radii: [R as f32; 3] }];
+    let plain = Flesh::jointed(&run, &swells, K, 0.1, &joints).map_err(|e| e.to_string())?;
+    let named = Flesh::with_groups(&run, &swells, K, 0.1, &joints, &[group(&[0, 1], W)]).map_err(|e| e.to_string())?;
+    let g = usize::from(named.part_group(0));
+    if plain.seams() != 1 || named.seams() != 1 || named.group_width(g) != K || named.named()[0].value_width.is_none_or(|kg| kg >= K) {
+        return Err(format!("seams {} and {}, the unnamed base {}, the named {:?}", plain.seams(), named.seams(), named.group_width(g), named.named()[0]));
+    }
+    let mut r = Rng(0x0716_0702);
+    for _ in 0..20_000 {
+        let x = [r.range(-0.08, 0.08) as f32, r.range(0.1, 0.3) as f32, r.range(-0.08, 0.08) as f32];
+        let (mut a, mut b) = (named.base, plain.base);
+        named.widths(x, None, &mut a);
+        plain.widths(x, None, &mut b);
+        if a[g].to_bits() != b[g].to_bits() || named.value(x).to_bits() != plain.value(x).to_bits() {
+            return Err(format!("at {x:?}: width {} against {}, value {} against {}", a[g], b[g], named.value(x), plain.value(x)));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn an_unnamed_seamed_group_keeps_the_bodys_width_beside_a_named_one() {
+    unnamed_seam_case().unwrap();
+}
+
+/// Review 7, fix 3: the node's key tells a named body from its plain twin and from the same group
+/// at another width; two bodies naming the same groups in another order (7.16 (c), "Order") are
+/// equal; a body naming only an inert group keeps the plain key (its field is the plain one).
+fn key_case() -> Result<(), String> {
+    let at = [(0.3, 0.0), (0.3 + 2.0 * R + GAP, 0.0), (0.6, 0.03), (0.8, 0.0)];
+    let key = |groups: &[Group]| balls(&at, R as f32, K, groups).map(Carnis::new).map_err(|e| e.to_string());
+    let plain = key(&[])?;
+    let named = key(&[group(&[0, 1], W)])?;
+    let narrower = key(&[group(&[0, 1], 0.5 * W)])?;
+    let two = key(&[group(&[0, 1], W), group(&[2, 3], 0.5 * W)])?;
+    let swapped = key(&[group(&[3, 2], 0.5 * W), group(&[1, 0], W)])?;
+    let inert = key(&[group(&[2], W)])?;
+    if named == plain || named == narrower || two != swapped || inert != plain {
+        return Err(format!("keys: plain {plain:?}, named {named:?}, narrower {narrower:?}, two {two:?}, swapped {swapped:?}, inert {inert:?}"));
+    }
+    Ok(())
+}
+
+#[test]
+fn the_key_tells_a_named_body_from_its_plain_twin() {
+    key_case().unwrap();
+}
+
+/// Review 7, fix 6 (7.16 (c)): a named group of one part is inert: no value width in its facts,
+/// the body's width as its base, the plain body's field (check 5), and the enclosure takes it.
+#[test]
+fn a_group_of_one_part_is_inert() {
+    let at = [(0.3, 0.0), (0.3 + 2.0 * R + GAP, 0.0), (0.6, 0.03)];
+    let one = balls(&at, R as f32, K, &[group(&[1], W)]).unwrap();
+    let n = one.named()[0];
+    assert_eq!((n.members, n.width, n.value_width), (1, W, None));
+    assert_eq!(one.group_width(1), K);
+    assert!(!one.two_levels());
+    assert!(crate::inclusio::Body::of(&one).is_ok(), "an inert group leaves the plain body");
+}
+
+/// Review 7's S4 kept: six balls about a point in one named group at the body's width and eight
+/// more about it, each alone, all 4 mm from it. The two levels fall there by about 0.57 K below
+/// the least part (more than one level's `K/2`), so a range whose fall is chosen by the seams alone
+/// leaves the point's own value out.
+fn fall_case() -> Result<(), String> {
+    let (r, d, c) = (0.02f64, 0.004f64, 0.5f64);
+    let a = r + d;
+    let s3 = a / 3.0f64.sqrt();
+    let mut dirs: Vec<D3> = vec![[a, 0.0, 0.0], [-a, 0.0, 0.0], [0.0, a, 0.0], [0.0, -a, 0.0], [0.0, 0.0, a], [0.0, 0.0, -a]];
+    for i in 0..8 {
+        let sign = |b: usize| if (i >> b) & 1 == 1 { -s3 } else { s3 };
+        dirs.push([sign(0), sign(1), sign(2)]);
+    }
+    let bone = Bone { forms: Vec::new(), head: [0.0, 0.0, 0.0], tail: [0.0, 1.0, 0.0], side: None, square: 2.0, sections: Vec::new() };
+    // A swell's `at` is (along, across, the third) in the bone's frame: (y, x, z) here.
+    let swells: Vec<Swell> = dirs.iter().map(|p| Swell { bone: 0, at: [(c + p[1]) as f32, p[0] as f32, p[2] as f32], radii: [r as f32; 3] }).collect();
+    let f = Flesh::with_groups(&[bone], &swells, K, 0.1, &[], &[group(&[0, 1, 2, 3, 4, 5], K)]).map_err(|e| e.to_string())?;
+    let o = [0.0, c as f32, 0.0];
+    let least = f.parts.iter().map(|p| p.capsule(p.local(o))).fold(f32::INFINITY, f32::min);
+    let v = f.value(o);
+    if f64::from(v) > f64::from(least) - 0.55 * f64::from(K) {
+        return Err(format!("the case does not fall past K/2: value {v}, least part {least}"));
+    }
+    let mut rng = Rng(0x0716_0704);
+    for _ in 0..200 {
+        let rb = rng.log(1e-5, 0.004) as f32;
+        let (lo, hi) = f.range(o, rb);
+        if v < lo || v > hi {
+            return Err(format!("the range ({lo}, {hi}) of the ball {rb} about {o:?} leaves out its value {v}"));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn the_range_of_a_seamless_named_body_takes_the_two_levels_fall() {
+    fall_case().unwrap();
+}
+
 /// Each seeded fault of 7.16's plumbing fails its check.
 #[test]
 fn every_seeded_fault_of_the_plumbing_fails_its_check() {
     let d = GroupFaults::default();
     type Case = (&'static str, GroupFaults, fn() -> bool);
-    let cases: [Case; 6] = [
+    let cases: [Case; 11] = [
+        ("review 7's S1: the ratio taken as 1", GroupFaults { ratio_one: true, ..d }, || ratio_case().is_err()),
+        ("review 7's S2: every seamed base the least named", GroupFaults { base_least: true, ..d }, || unnamed_seam_case().is_err()),
+        ("review 7's S3: the key without the groups", GroupFaults { key_plain: true, ..d }, || key_case().is_err()),
+        ("review 7's S4: the fall on the seams", GroupFaults { fall_on_seams: true, ..d }, || fall_case().is_err()),
+        ("review 7's S5: k_g rounded up", GroupFaults { kg_up: true, ..d }, || ratio_case().is_err()),
         ("the switch on the seams (check 7)", GroupFaults { on_seams: true, ..d }, || bound_and_cull_case(false).is_err()),
         ("the switch on the seams (check 8)", GroupFaults { on_seams: true, ..d }, || label_case().ok().map(|l| l.0) == Some(Whose::Another)),
         ("the softening at K/8", GroupFaults { soft_at_k: true, ..d }, || softening_case().is_err()),

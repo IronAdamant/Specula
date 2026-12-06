@@ -1905,10 +1905,31 @@ joins are not associative). Each statement is **PROVED** with its proof or **NOT
 what would settle it.
 
 *Words.* `F_i` is part `i`'s value (7.3, 7.4, 7.12, 7.13), `s_i` the signed distance to its flesh
-(positive outside). `J_k` is 7.9's join. A part's **ratio** is `μ_i = L_i ρ_i κ_i` for a bone
-(`L_i` 7.3's divisor, or one over the least knot under 7.13; `ρ_i` the greatest `M / m` of its
-sections, `M` measured from the middle, 7.12; `κ_i` the greatest of its tilted ends' `κ`, 1 for
-level ends) and `μ_i = r_max / r_min` for a swell (5.4 through 2.5). `β_i = m_min,i / L_i` (`m_min,i`
+(positive outside). `J_k` is 7.9's join. A part's **ratio** `μ_i` is the greatest ratio of
+metric distance to value **at a point**, over the points Lemma 2 reads (outside the part, where
+its gauge is under 2): for a bone `μ_i = L_i · max(max_j M_j / m_j, max_e κ_e M_e / m_e)` (`L_i`
+7.3's divisor, or one over the least knot under 7.13; `M_j / m_j` of each station, `M` measured
+from the middle, 7.12; past a tilted end `e` its `κ_e` times its section's `M_e / m_e`, `κ_e = 1`
+for a level end), and `μ_i = r_max / r_min` for a swell (5.4 through 2.5). Any number at least
+`μ_i` may stand for it (Lemma 2 asks `μ ≥ μ_i`), and the build uses an upper bound:
+- *What the ratio bounds, PROVED from 7.3 (4) as 7.12 restates it.* At a point `x` outside the
+  bone with gauge `n ≤ 2`, 7.3 (4) gives `F ≥ s / (L ρ(x))` with `ρ(x)` the `M / m` of the station
+  (or end) nearest along the axis; past a tilted end the section is the end's scaled by at most
+  `κ_e` (7.3, the tilted cap; 7.12 (3): a cap's point lies within `κ M + |o|` of the axis's end),
+  which the factor `κ_e` carries (the text's premise, as in the product it replaces; not
+  re-derived here). So `s / F ≤ μ_i` at every such point, and Lemma 2's step `F_i ≥ s_i / μ_i`
+  holds with this `μ_i`. ∎
+- *Two upper bounds, neither below the other in general.* The product `L ρ κ` (`ρ` the greatest
+  `M / m` of all sections, `κ` the greatest end's, taken apart) is at least `μ_i`, since each
+  term of the max is at most `ρ κ`: a looser bound. The **safe ratio** `L R₀ / m_min` ((i) (A))
+  is at least `μ_i`, since `M_j ≤ R₀ − |o_j| ≤ R₀` and `m_j ≥ m_min` at every station, and
+  `κ_e M_e ≤ R₀` past every end ((i) (A), from 7.12 (3)): **PROVED**. It is not a bound on the
+  product (review 7: a middle section of `M / m = 3`, an end of `κ = 2` and `M / m = 1`,
+  `R₀ = 3 m_min`: the safe ratio `3L`, the product `6L`, the ratio at a point at most `3L`), and
+  it need not be. Before review 7 this paragraph defined `μ_i` as the product; that was a bound,
+  not the quantity Lemma 2 uses.
+
+`β_i = m_min,i / L_i` (`m_min,i`
 times the least knot under 7.13) for a bone, unbounded for a swell. For values `F` and a width
 `k`, the **solid** is `S(F, k) = {x : J_k(F(x)) ≤ 0}`, and the **exact join** at a width `w` is
 `X(w) = {x : J_w(s(x)) ≤ 0}`, the same join made of true distances. `μ` here is not 7.8's `Λ`,
@@ -2046,8 +2067,11 @@ plane between them both distances are `√(r² + y²) − r`, so the exact join 
   body has any seam and 1 where it has none.
 - *Order.* Both levels are 7.9's join of a **set**: neither depends on the order of its values
   (7.9 (1)). The tree has two levels and its shape is the body's partition into groups; no join
-  is ever taken of a join pairwise, so no associativity is used, and none holds (5.5, I6). A
-  group of one part has `V = F`. Part `i`'s **share** is its group's outer share times its own
+  is ever taken of a join pairwise, so no associativity is used, and none holds (5.5, I6). The
+  order in which a body names its groups does not matter either (the node's key reads them by
+  their least part). A named group of one part is allowed and **inert**: `V = F` at any width;
+  it takes no `k_g` and no B7, the build reports it as inert (`GroupFacts::value_width` absent,
+  its given width unused), and a second member makes the width act. Part `i`'s **share** is its group's outer share times its own
   inner share: at least 0, adding to one over the body (7.9 (5) and the chain rule).
 - **The metric meaning (M1, M2), PROVED** under B7 below, by Lemma 2 at the point's own
   `K_g(x) ≤ k_g` (a narrower width fills less: 7.9 (3)'s slope in `k` is `−(1 − |w|²)/2 ≤ 0`):
@@ -2412,8 +2436,11 @@ recent coder held).
   `μ_i := L · R₀ / m_min`, with `R₀` the `R` before 7.9's `δ` widening and `L` read as one over
   the least knot under 7.13 (safe from the stored numbers with no new proof, since `R₀ ≥ |o| + M`
   and `R₀ ≥ κ M_end`; looser than P6's: 1.2 for a jaw tapering 12 to 10 mm where `ρ = 1`), and
-  `β_i`; refusals `group_part`, `group_width`, `group_seam_across` (with `joint_smooth`'s
-  condition, (c)'s seams), `group_regime`; `make_groups` seeded by the named groups; each group's base and
+  `β_i` (the safe ratio bounds `μ_i` as defined under *Words*, the ratio at a point; it does not
+  bound the product `L ρ κ`, and need not: review 7); refusals `group_empty`,
+  `group_part_unknown`, `group_part_no_flesh`, `group_part_twice`, `group_part_in_two` (the other
+  group in `CaroError::other`), `group_width`, `group_seam_across` (the second bone in
+  `CaroError::other`; with `joint_smooth`'s condition, (c)'s seams), `group_regime`; `make_groups` seeded by the named groups; each group's base and
   softening, the switch from "any seam or any named group of two or more" and the divisor from
   seams alone, **at all seven places of P4**; accessors for a group's width and ratio. In
   `nervus/cujus.rs`: the grouped rule from that switch. In `inclusio/totum.rs`: a body with a

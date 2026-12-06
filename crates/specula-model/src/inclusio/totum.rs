@@ -118,10 +118,12 @@ pub struct Refused {
 
 impl Body {
     /// `flesh`'s body, its derived numbers enclosed by [`Derived::of`]; refused (`named_group`)
-    /// where the body names a group (7.16 P6: until R17 and R18 take a named group's width).
+    /// where the body names a group that acts (7.16 P6: until R17 and R18 take a named group's
+    /// width; an inert group of one part leaves the plain body's field, 7.16 (c)).
     pub fn of(flesh: &Flesh) -> Result<Body, Refused> {
-        if !flesh.named().is_empty() {
-            return Err(Refused { code: "named_group", groups: flesh.named().len() });
+        let acting = flesh.named().iter().filter(|n| n.value_width.is_some()).count();
+        if acting > 0 {
+            return Err(Refused { code: "named_group", groups: acting });
         }
         let derived = Derived::of(flesh);
         let parts = Parts::of(flesh, &derived);
