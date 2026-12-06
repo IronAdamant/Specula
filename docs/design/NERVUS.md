@@ -562,17 +562,19 @@ chosen holding the bone, **breadth 0.3427 m against an asked 0.159** (2 × 0.079
 1.019 m against about 0.64 for the asked section (an ellipse of 0.0797 by 0.1229); at `t = 0.05`
 the same (0.343, 1.023). `upperarm_l` at `t = 0` reads a breadth of 0.254 and a depth in front of
 0.445 m, the trunk's. **The mend:** `sectio::section_beside` takes the body's flesh beside the mesh
-and reads each point of the chosen loop by the parts' own fields (`Flesh::part_field`, the least,
-ties to the bone, the parts `Flesh::meets` names there, as the field outline labels its rays); a
-loop any point of which is nearer another part is **not measured**, every reading saying `fused
-with another part` and naming the parts with how many of the loop's points are theirs. `section`,
-with no field, is kept for meshes that have none, and still has the fault. On the median man, all
-his stations read through `section_beside` (`sectio_homo`), 40 are fused, among them both thighs
-and upper arms at `t = 0` (`thigh_l`: `hips` 20 and `thigh_r` 72 of 163 points; `upperarm_l`:
-`spine` 111, `chest` 47, `clavicle_l` 42 of 221), the thighs also at 0.041 and 0.105 (the other
-thigh nearest: the legs are not yet parted there), and almost every joint's end, some by one point
-(`thigh_l` at 1: one of 59 points nearer `shin_l`). The four girth stations are not fused and read
-as before. `the_loop_at_a_limbs_join_with_the_trunk_is_not_measured` now passes.
+and labels each point of the chosen loop by the one rule of both outline instruments ("Whose
+surface: own, joined, another's" below); a loop any point of which is certainly another part's
+surface is **not measured**, every reading saying `fused with another part` and naming the parts
+with how many of the loop's points are theirs and the arc; points joined with another part (or not
+certainly either's) are reported in `Section::joined` by part and arc, and read. `section`, with
+no field, is kept for meshes that have none, and still has the fault. On the median man, of his 70
+stations read through `section_beside` (`cujus_homo`'s report), **15 are fused** (both thighs and
+upper arms at `t = 0`, the thighs also at 0.041 and 0.105, where the legs are not yet parted, both
+clavicles and feet and soles at 0, the chest at 0.508), 44 joined and 11 own. Before the rule was
+one, 40 were fused, almost every joint's end among them, some by one tied point (`thigh_l` at 1: one
+of 59 points nearer `shin_l`): those were ties in the join, and are now joined. The four girth
+stations are not fused and read as before (the readings' code is unchanged; only a fused station's
+are withheld). `the_loop_at_a_limbs_join_with_the_trunk_is_not_measured` still passes.
 
 **Left of N1 and N2 after this slice:** joint angles and the corpus's bands (N1's table); the
 named views (front, side, top) and stations every 2% of stature with a reference band (N2's
@@ -764,16 +766,12 @@ would fit, estimated from that share (the engine's estimate). Its answer is boun
 the counts, and at most 16 spans of rays named by part.
 
 **Which part a ray's surface is.** At each kept ray's crossing `x` (half way between its two
-points) every part whose capsule, widened by caro's reach, holds `x` is read by its own field
-(`Flesh::part_field`, 7.3: 1-Lipschitz, a bound of its own flesh); a part farther away reads more
-than that reach (`F_i ≥ c_i`) and is not the least. The ray is **the bone's own** where the bone's
-part reads least (ties to the bone), **another's**, by name, where another part reads less, and
-**joined with** another where that part reads within the join's width `K` of the bone's (there the
-join shapes the surface: 7.9's join is the least where every other value is at least `K` above
-it). A station any of whose rays is another's is **not measured**, each reading saying `fused with
-NAME` and the angles: the component `C` there is the limb and its neighbour as one, which is
-exactly the mesh instrument's known fault. Joined spans are reported, not refused. This is a
-labelling by the parts' own fields, defined so, not a measured number. It is taken at the kept
+points, so within `band/2` of the surface) the ray is labelled by the one rule of both outline
+instruments ("Whose surface: own, joined, another's" below): **the bone's own**, **joined with** a
+part (or not certainly either, counted with joined), or **another's**, by name. A station any of
+whose rays is certainly another's is **not measured**, each reading saying `fused with NAME` and
+the angles: the component `C` there is the limb and its neighbour as one, which is exactly the
+mesh instrument's known fault. Joined spans are reported, not refused. It is taken at the kept
 rays' crossings only: a neighbour's surface lying wholly between two rays lies within the annulus
 the discs leave (about a band wide), so it moves the readings by under their width, and the
 certificate holds whatever the label.
@@ -936,8 +934,15 @@ stands in for its value: it can only make a point not certainly own.
 **A point's uncertainty.** The rule is asked at a point read, not at the surface. The field outline
 asks at its ray's crossing, half way between a point certified inside and one certified outside,
 `band` apart: the surface crosses that segment within `δ = band/2` of it (and the point's rounding to
-`f32`, `2⁻²² |x|₁` counted). The mesh instrument asks at a point of its loop, within its own `δ_P`
-(and `η`, and the rounding) of the surface's cut. Each `a_i` is 1-Lipschitz, so at the surface point
+`f32`, `2⁻²² |x|₁` counted). The mesh instrument asks at a point of its loop. Its `δ_P` (the
+caller's estimate of how far the cut is from the surface's, about 2.8 cm on the median man) would
+leave nearly every point near a join uncertain, so each point's distance is **certified from the
+field where it can be** (`cujus::within`): the body's field is read at `x ∓ e·n` (`n` the field's
+slope at `x` laid in the plane and made unit, else the ray from the bone's point), `e` from a
+quarter of a millimetre doubling to 1.6 cm; where both read beyond caro's slack with opposite signs,
+the field, being continuous, is zero on that segment, so a surface point lies within `e` (and the
+points' rounding) of `x`. That rests on the slack as the field outline does; where no `e` under
+`δ_P` serves, `δ_P` is taken. At most 14 readings of the field and 6 for the slope a point. Each `a_i` is 1-Lipschitz, so at the surface point
 it differs from its value at the point read by at most `δ`, and each is read within caro's slack
 `σ(x)` (7.6, "In `f32`": counted and tested, not proved; the instruments' own footing). A
 difference of two values, or of a value and `S`'s least, moves by at most `2(δ + σ)`. **A label is
@@ -965,6 +970,31 @@ point refuses, by itself. The tied points at a joint (`thigh_l` at 1, one of 59 
 `shin_l`; the chest's two; the elbow's and the wrist's five to eleven) come out by the mathematics,
 not by a count: a point nearer another part by less than the width for the pair is the join's fill
 (iii), not another's surface.
+
+**Held by test.** *In closed form* (`cujus::tests`): two round bones of radius 5 cm end to end at a
+right angle, `K` 2 cm, one level; on the first bone's surface facing the second, `s` below the
+joint, the first reads 0 and the second `s − r` (checked within the slack), so (i) to (iii) put own
+from `s = r + K + 2(δ + σ)` up and another's from `r − K − 2(δ + σ)` down; with `δ` 1 mm, every
+point of a half-millimetre grid from 2 mm to 0.2 m has the predicted label and the labels flip
+within 10 µm of both boundaries. Seeded: the width halved and the `2(δ + σ)` margin dropped each
+fail that case (seen). A swell on the bone is the bone's own. *On the median man* (`cujus_homo`):
+`thigh_l` at 1 and at its girth station, `upperarm_l` at 1 and at its girth station, have one
+status from both instruments: joined with `shin_l`, joined with `hips`, joined with `forearm_l`, and
+own; the four limb heads at 0 are fused by the mesh instrument and refused by the field outline.
+Every station of every bone (70), by both (the report, release):
+
+| Instrument | Own | Joined (or uncertain) | Fused | Refused for another reason |
+|---|---|---|---|---|
+| Mesh beside its field (`section_beside`) | 11 | 44 | 15 | 0 |
+| Field outline (`ambitus::read`, `Parts::Own`, bands 1 to 3 mm) | 13 | 41 | 2 (the feet at 0) | 14 |
+
+The two never contradict: every station the mesh calls fused the field calls fused or does not
+measure (its chain or floor at every band: the thighs at 0, 0.041 and 0.105, the upper arms,
+clavicles and soles at 0, the chest at 0.508), and the head at 0.25 is refused by the field and
+joined by the mesh; the only other difference is the forearms at 0.85, own by the field and joined
+by the mesh, whose points there are less certain (a certified distance larger than the field's half
+band), never more. The field outline's eight readings above are unchanged in their bits and their
+counts of readings (the label decides only whether a station is withheld, and none of them is).
 
 ## What still returns a bare number (the later slices' work)
 

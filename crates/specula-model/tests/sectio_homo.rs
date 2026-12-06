@@ -168,7 +168,7 @@ fn the_median_mans_limb_tapes_are_read_and_reported() {
 /// plane cuts the limb fused with the trunk, one closed loop that passes the loop guard, and today
 /// it was read and labelled as the limb by `section` (review 2: `thigh_l` at 0, breadth 0.343 m
 /// against an asked 0.159, tape 1.019 m). With his flesh beside the mesh it is not measured, since
-/// points of the loop are nearer another part than this bone, by the parts' own fields.
+/// points of the loop are certainly another part's surface (NERVUS.md, "Whose surface").
 #[test]
 fn the_loop_at_a_limbs_join_with_the_trunk_is_not_measured() {
     let (_, man, shape, model) = median_man();
