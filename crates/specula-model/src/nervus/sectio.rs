@@ -649,12 +649,26 @@ fn cut(mesh: &Welded, flesh: Option<&caro::Flesh>, s: &Skeleton, bone: usize, t:
         None => None,
         Some(flesh) => {
             let mut rule = cujus::Rule::of(flesh, bone).ok_or_else(|| NotMeasured::new(format!("'{}' has no flesh of its own to read", b.name)))?;
+            let (mut near, mut field_evals) = (Vec::new(), 0usize);
             let mut theirs: BTreeMap<usize, Vec<f64>> = BTreeMap::new();
             let mut shared: BTreeMap<usize, Vec<f64>> = BTreeMap::new();
             for p in &points {
                 let xd = [0, 1, 2].map(|k| c[k] + p[0] * s_axis[k] + p[1] * w[k]);
                 let x = xd.map(|v| v as f32);
-                let l = rule.label(x, d + cujus::rounding(xd));
+                // How far the surface is: certified from the field where it can be (across the
+                // point along the field's slope in the plane, else along the ray from the bone's
+                // point: `cujus::within`), else the caller's `δ_P`.
+                let radial = norm(sub(xd, c));
+                let mut dir = if radial > 0.0 { scale(sub(xd, c), 1.0 / radial) } else { s_axis };
+                if let Some(n) = flesh.normal_at(xd, &mut near) {
+                    let n = n.map(f64::from);
+                    let flat = sub(n, scale(e, dot(n, e)));
+                    if norm(flat) > 0.5 {
+                        dir = scale(flat, 1.0 / norm(flat));
+                    }
+                }
+                let delta = cujus::within(flesh, xd, dir, d, &mut field_evals);
+                let l = rule.label(x, delta + cujus::rounding(xd));
                 let angle = dmath::atan2_f64(p[1], p[0]);
                 match l.whose {
                     cujus::Whose::Another => theirs.entry(l.part).or_default().push(angle),

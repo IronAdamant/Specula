@@ -155,6 +155,31 @@ impl<'a> Rule<'a> {
     }
 }
 
+/// The half-lengths [`within`] tries, metres: from a quarter of a millimetre, doubling to 1.6 cm.
+const STEPS: [f64; 7] = [2.5e-4, 5.0e-4, 1.0e-3, 2.0e-3, 4.0e-3, 8.0e-3, 1.6e-2];
+
+/// How near the body's surface `x` is, certified: the least of [`STEPS`] for which the body's
+/// field reads with opposite certified signs (each beyond caro's slack there) at `x ∓ e·dir`, so
+/// that the surface crosses that segment within `e` of `x` (the field is continuous), plus the
+/// rounding of those points; or `cap` where none does or `cap` is less. `dir` a unit direction.
+/// At most 14 readings of the body's field, counted into `evals`.
+pub fn within(flesh: &Flesh, x: [f64; 3], dir: [f64; 3], cap: f64, evals: &mut usize) -> f64 {
+    for e in STEPS {
+        if e >= cap {
+            break;
+        }
+        let ends = [-e, e].map(|s| [0, 1, 2].map(|k| (x[k] + s * dir[k]) as f32));
+        let read = ends.map(|q| (f64::from(flesh.value(q)), f64::from(flesh.slack(q))));
+        *evals += 2;
+        let certain = read.iter().all(|&(v, sg)| v.abs() > sg);
+        if certain && (read[0].0 < 0.0) != (read[1].0 < 0.0) {
+            let off = ends.iter().map(|q| rounding(q.map(f64::from))).fold(0.0, f64::max);
+            return (e + off + rounding(x)).min(cap);
+        }
+    }
+    cap
+}
+
 /// The rounding of a point read in `f32` from one worked in `f64`, as a distance: at most half a
 /// unit in the last place of each coordinate, counted generously as `2⁻²² |x|₁`.
 pub fn rounding(x: [f64; 3]) -> f64 {
