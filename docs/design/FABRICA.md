@@ -673,7 +673,7 @@ bridges what calipers do not); `waist_breadth`, `waist_depth` (2%), `waist_circu
 `lower_thigh_circumference`, `calf_circumference`, `biceps_circumference_flexed`,
 `forearm_circumference_flexed`, `neck_circumference`, `head_circumference` (2%);
 `ankle_circumference` (−2% to +9.5%); `wrist_circumference` (−2% to +3%); `head_breadth`,
-`head_length` (1%, the greatest over the head); and the links `upper_arm` + `forearm` + `hand`
+`head_length` (1%, no less than 2.5 mm: about ±1.6% and ±1.25% on the median man; the greatest over the head); and the links `upper_arm` + `forearm` + `hand`
 together (the arm, shoulder joint to fingertip, −1.5% to +1%).
 
 **Built from, not checked on the mesh.** The heights the frame's joints stand at (`Body::frame`),
@@ -886,7 +886,7 @@ that body the cut a fifth down the arm meets the trunk (inferred from the length
 | buttocks behind the small of the back | reading | -1.5 to 2.1 cm | |
 | chest in front of the waist | reading | -1.1 to 2.6 cm | |
 | shoulder blades behind the small of the back | reading | -1.2 to 2.7 cm | |
-| upper arm girth under the shoulder (a fifth down the bone) | reference | -8.6% to +277.8% | +277.8%, female shortest heaviest, waist +3 |
+| upper arm girth under the shoulder (a fifth down the bone) | reference | -8.6% to +277.8% | +277.8%, female shortest heaviest, waist +3 | gauge failure, not the arm's measure (the cut meets the trunk; inferred, not looked at) |
 | knee girth at the knee joint | reference | -5.7% to +6.3% | +6.3%, female tallest 1.829 m heaviest 136.1 kg |
 | calf depth (front to back) at the calf station | reference | -0.0% to +1.3% | +1.3%, female shortest 1.409 m lightest 32.6 kg |
 | foot length | corpus | +0.0% to +3.8% | +3.8%, female shortest heaviest, waist +3 |
@@ -924,8 +924,9 @@ Worst first in each region, the man then the woman; "out" is against what the me
 - **Feet.** The malleoli +16.8% (1.3 cm) and +18.2% (1.2 cm); the foot's breadth +7.6% (0.8 cm) and
   +14.6% (1.4 cm); its length within.
 - **The sexes.** Every held measure's man over woman is the corpus's within 1%, but the chest's
-  girth (1.043 built against 1.118) and the ankle's (−1.0%). Of the unheld, the cheek bones' ratio
-  is 1.236 against 1.066, the crotch length's 1.074 against 1.002 (behind: 1.091 against 1.041), the
+  girth (1.043 built against 1.118) and the ankle's (−1.0%). Of the unheld, the breadth at the
+  tragion's height (the cheek bones' measure in the corpus; until a face exists the cut reads the
+  neck-head join, not a cheek, so its ratio follows the neck's 1.205) is 1.236 against 1.066, the crotch length's 1.074 against 1.002 (behind: 1.091 against 1.041), the
   foot's breadth 1.031 against 1.099, the head's height 1.017 against 1.065. Within each sex the
   trunk's breadths and depths keep the corpus's ratios within 1.1%; the shoulders over the hips are
   1.530 and 1.314 against 1.476 and 1.273, both 3% to 4% wide (the shoulders' allowed +4.5%). So the
@@ -974,7 +975,9 @@ calf's depth against a round calf) until a source for fingers and knees is found
   the way up (3.3 cm higher), and the crown. Under the tragion there is only the neck's bone, at the
   neck's girth; the face is a reserved place (`Place` "face") for a later slice. So the head reads
   12.0 and 11.8 cm high where the corpus's vertex to menton is 23.6 and 22.2, and the ledge is the
-  step from 11.4 to 20.0 cm of depth in 3.3 cm of height (each side 4.3 cm out over 3.3 cm up). The
+  step between the stations asked for, from 11.4 to 20.0 cm of depth in 3.3 cm of height (each side
+  4.3 cm out over 3.3 cm up); the mesh itself is 13.1 cm deep at the tragion (the join's swelling)
+  and reaches 20.0 cm about 4 cm higher. The
   skull's three measures are within 0.7%: what is built is built as asked.
 
 ## Decided: generators within generators (2026-12-04)

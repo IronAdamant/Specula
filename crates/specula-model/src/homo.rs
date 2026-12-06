@@ -1280,10 +1280,15 @@ pub fn measure(marks: &[Mark], posed: &Surface, hanging: Option<&Surface>) -> Ve
                 while y > floor && middle(posed, y).is_none_or(|r| r.girth <= girth) {
                     y -= 0.001;
                 }
+                if y <= floor {
+                    // No head was found: say 0, not the floor's 0.6 m.
+                    0.0
+                } else {
                 while y > floor && middle(posed, y).is_some_and(|r| r.girth > girth) {
                     y -= 0.001;
                 }
                 top - y
+                }
             }
             Gauge::Sagittal { below, behind } => sagittal(posed, below, behind),
             Gauge::Extent { lo, hi, axis } => {
@@ -1394,7 +1399,7 @@ impl Homo {
             ),
             corpus(
                 length("bizygomatic breadth (at the tragion's height)", "bizygomatic_breadth", m("bizygomatic_breadth"), Read::Breadth, Gauge::Level(h("tragion_height"))),
-                "Mesh: the breadth of the level cut through the middle at the tragion's height (the frame's head joint). Corpus: the greatest breadth across the cheek bones (zygomatic arches), calipers, head in the Frankfort plane. Caveat: the zygia lie a little forward of the tragia and at about their height; a real cut there also holds the ears, which the calipers leave out (the mesh has none).",
+                "Mesh: the breadth of the level cut through the middle at the tragion's height (the frame's head joint). Corpus: the greatest breadth across the cheek bones (zygomatic arches), calipers, head in the Frankfort plane. Caveat: the zygia lie a little forward of the tragia and at about their height; a real cut there also holds the ears, which the calipers leave out (the mesh has none). Caveat: no face exists yet, so a cut at the tragion's height reads the neck-head join, not a cheek; its man-over-woman ratio follows the neck's.",
             ),
             corpus(
                 girth("neck girth at its base", "neck_circumference_base", m("neck_circumference_base"), at_t("neck", 0.0, x)),
