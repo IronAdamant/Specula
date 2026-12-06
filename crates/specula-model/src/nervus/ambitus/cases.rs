@@ -388,3 +388,15 @@ pub(super) fn unread() -> Vec<String> {
         })
         .collect()
 }
+
+/// Two round bones (r 5 cm) side by side 0.3 m apart, joined with a width of 1 mm and kept to
+/// 0.5 mm: at a band of 2 mm the other bone is not read at the first's crossings (it is past caro's
+/// reach), and its reach does not clear the own bound's margin, so every crossing is uncertain
+/// with no other part read (review 2 of the rule, its fix 5).
+pub(super) fn apart_body() -> (Flesh, Skeleton) {
+    let r32 = 0.05f32;
+    let a = bone([0.0; 3], [0.0, 0.0, 0.4], None, [r32, r32], None);
+    let b = bone([0.3, 0.0, 0.0], [0.3, 0.0, 0.4], None, [r32, r32], None);
+    let s = skeleton(&[("a", &a), ("b", &b)]);
+    (Flesh::new(&[a, b], &[], 0.001, 0.0005).unwrap_or_else(|e| panic!("a calibration body: {e}")), s)
+}

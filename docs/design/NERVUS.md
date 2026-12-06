@@ -954,7 +954,9 @@ it differs from its value at the point read by at most `δ`, and each is read wi
 difference of two values, or of a value and `S`'s least, moves by at most `2(δ + σ)`. **A label is
 certain only where its inequality holds with `2(δ + σ)` to spare**; else the point is
 **uncertain**, and is counted with joined: an uncertain point is never called the bone's own and
-never another's.
+never another's. Where no other part was read there, both instruments name its span `uncertain`
+(`ambitus::UNCERTAIN`), never after the bone itself (two round bones 0.3 m apart, width 1 mm, keep
+0.5 mm, band 2 mm: every crossing is so).
 
 **What a station is.** The readings are the body's section that holds the bone's point; the
 limb's own section only where the station is own. From the labels of its points (rays or loop

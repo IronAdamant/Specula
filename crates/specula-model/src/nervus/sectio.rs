@@ -702,7 +702,7 @@ fn cut(mesh: &Welded, flesh: Option<&caro::Flesh>, s: &Skeleton, bone: usize, t:
             joined_left = shared.len().saturating_sub(super::ambitus::MAX_SPANS);
             for (&j, angles) in shared.iter().take(super::ambitus::MAX_SPANS) {
                 let (from, to) = arc(angles);
-                let part = if j == rule.bone_part() { "uncertain".to_owned() } else { super::ambitus::part_name(flesh, s, j) };
+                let part = super::ambitus::span_part(flesh, s, j, rule.bone_part());
                 joined.push(super::ambitus::Span { part, met: super::ambitus::Met::Joined, from, to, rays: angles.len() });
             }
             (!theirs.is_empty()).then(|| {

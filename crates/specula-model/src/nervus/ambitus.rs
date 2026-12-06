@@ -543,6 +543,20 @@ pub(super) fn joined_note(spans: &[Span], left: usize, unit: &str) -> String {
     )
 }
 
+/// What both outline instruments call a point not certainly the bone's own nor another's where
+/// no other part was read (the rule names the bone's own part then): one word for both.
+pub const UNCERTAIN: &str = "uncertain";
+
+/// The name a span gives the part `j` a label named: [`UNCERTAIN`] where it is the bone's own
+/// part `own` (no other part read), else [`part_name`].
+pub(super) fn span_part(flesh: &Flesh, s: &Skeleton, j: usize, own: usize) -> String {
+    if j == own {
+        UNCERTAIN.to_owned()
+    } else {
+        part_name(flesh, s, j)
+    }
+}
+
 /// The name of part `i` of `flesh`, its bone's in `s` where it is a bone's.
 pub(super) fn part_name(flesh: &Flesh, s: &Skeleton, i: usize) -> String {
     match flesh.part_of(i) {
@@ -734,7 +748,7 @@ fn read_within(field: &dyn Fn([f32; 3]) -> f32, flesh: &Flesh, s: &Skeleton, bon
             }
             (Some((j, met)), _) => {
                 if spans.len() < MAX_SPANS {
-                    spans.push(Span { part: part_name(flesh, s, j), met, from: ray.theta, to: ray.theta, rays: 1 });
+                    spans.push(Span { part: own.map_or_else(|| part_name(flesh, s, j), |o| span_part(flesh, s, j, o)), met, from: ray.theta, to: ray.theta, rays: 1 });
                 } else {
                     spans_left += 1;
                 }
@@ -1062,5 +1076,16 @@ mod tests {
         assert!(fit > band, "{why}");
         let o = read_within(&plain, &flesh, &s, 0, 0.5, fit, Parts::Own, limit).unwrap_or_else(|e| panic!("the band named, {fit:e}: {}", e.why()));
         assert!(o.evaluations + o.part_evaluations <= limit && o.tape.is_ok(), "{o:?}");
+    }
+
+    /// A crossing not certainly own nor another's, with no other part read, is named `uncertain`
+    /// (as the mesh instrument names it), never after the bone itself.
+    #[test]
+    fn a_crossing_with_no_other_part_read_is_named_uncertain() {
+        let (flesh, s) = cases::apart_body();
+        let o = read(&flesh, &s, 0, 0.5, 2.0e-3, Parts::Own).unwrap_or_else(|e| panic!("{}", e.why()));
+        assert!(!o.spans.is_empty(), "the case met no uncertain crossing");
+        assert!(o.spans.iter().all(|sp| sp.part == UNCERTAIN && sp.met == Met::Joined), "{:?}", o.spans);
+        assert!(o.tape.as_ref().is_ok_and(|r| r.from().contains("joined with 'uncertain'")), "{:?}", o.tape);
     }
 }
