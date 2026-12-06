@@ -643,7 +643,8 @@ disc `D⁻_i` (centre `a_i`, radius `r⁻_i`) and an outer one `D⁺_i` (`b_i`, 
 `t_i ∓ W/2` along the ray, `t_i` the crossing as found (below). A ray is kept only if its inner
 disc overlaps the last kept ray's inner disc and its outer disc the last outer disc. The outer
 chain is **closed** when `D⁺_{n−1}` overlaps `D⁺_0`. A **trace** of inside discs runs from `c`
-(the first holds it) out along ray 0, each overlapping the next, the last overlapping `D⁻_0`.
+out along ray 0 (the first, read at `c` rounded to `f32`, must hold `c`: `|a| (1 + 10⁻¹²) < r`,
+checked, the station refused if not), each overlapping the next, the last overlapping `D⁻_0`.
 
 - *Inside.* The trace's and the inner chain's discs form a connected set in `{H < 0} ∩ P` that
   holds `c`, so it lies in `C`; so do their closures (in `S`, connected, meeting `C`). Hence

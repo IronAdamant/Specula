@@ -196,6 +196,12 @@ impl Disc {
     }
 }
 
+/// Whether a disc holds the plane's origin (the bone's point), with room for the distance's
+/// rounding.
+fn holds_origin(d: &Disc) -> bool {
+    d.r > 0.0 && dist2(d.at, [0.0, 0.0]) * (1.0 + 1.0e-12) < d.r
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Side {
     In,
@@ -475,6 +481,11 @@ fn read_by(field: &dyn Fn([f32; 3]) -> f32, flesh: &Flesh, s: &Skeleton, bone: u
     let start = rd.read(c);
     if start.side != Side::In || start.disc.r <= 0.0 {
         return refuse(format!("the bone's point is not certified inside (the field reads {:e} there, its slack {:e})", start.v, start.sigma), &rd);
+    }
+    // The field is read at `c` rounded to `f32`: the disc there must hold `c` itself (the
+    // origin of the plane), or the trace does not start from the bone's point.
+    if !holds_origin(&start.disc) {
+        return refuse(format!("the disc read at the bone's point ({:e} m across, its centre {:e} m off in the plane where the point was rounded) does not hold the point", start.disc.r, dist2(start.disc.at, [0.0, 0.0])), &rd);
     }
     let ray0 = (0.0, 1.0);
     let mut trace = vec![start.disc];
@@ -811,6 +822,46 @@ mod tests {
             let o = read(&flesh, &s, 0, 0.5, band, Parts::Own).unwrap_or_else(|e| panic!("band {band:e} ({over} of 2 sigma): {}", e.why()));
             assert!(o.tape.is_ok() && o.breadth.is_ok(), "band {band:e}: {o:?}");
         }
+    }
+
+    /// The trace starts from the bone's point: where the field read at `c` rounded to `f32` frees
+    /// a disc that does not reach back to `c` (a field crafted to read just past its slack
+    /// there, on a skewed bone whose point `f32` cannot hold), the station is refused. Without
+    /// the check it was read (seen).
+    #[test]
+    fn the_start_disc_must_hold_the_bones_point() {
+        let (flesh, s) = cases::skew_body();
+        let (bone, t) = (0usize, 1.0 / 3.0);
+        let b = &s.bones()[bone];
+        let fr = frame(b).unwrap();
+        let head = b.head.map(f64::from);
+        let c = [0, 1, 2].map(|k| head[k] + t * (f64::from(b.tail[k]) - head[k]));
+        let qc = c.map(|x| x as f32);
+        let plain = |q: [f32; 3]| flesh.value(q);
+        let mut probe = Reader { field: &plain, scale: f64::from(flesh.scale()), c, fr, c1: norm1(c), evals: 0, most_slack: 0.0, most_eta: 0.0 };
+        let p = probe.read(c);
+        let off = dist2(p.disc.at, [0.0, 0.0]);
+        assert!(off > 0.0, "the point must not be held by f32 exactly");
+        // A value whose disc is positive and shorter than the centre's offset.
+        let lose = p.v.abs() - p.sigma - p.disc.r;
+        let mut v = -((p.sigma + lose + off / 2.0) as f32);
+        let mut found = None;
+        for _ in 0..4096 {
+            let crafted = |q: [f32; 3]| if q == qc { v } else { flesh.value(q) };
+            let mut rd = Reader { field: &crafted, scale: f64::from(flesh.scale()), c, fr, c1: norm1(c), evals: 0, most_slack: 0.0, most_eta: 0.0 };
+            let q = rd.read(c);
+            if q.side == Side::In && q.disc.r > 0.0 && !holds_origin(&q.disc) {
+                found = Some(v);
+                break;
+            }
+            v = if q.disc.r <= 0.0 { f32::from_bits(v.to_bits() + 1) } else { f32::from_bits(v.to_bits() - 1) };
+        }
+        let v = found.expect("a value whose disc is positive and misses the point");
+        let crafted = |q: [f32; 3]| if q == qc { v } else { flesh.value(q) };
+        let why = read_by(&crafted, &flesh, &s, bone, t, 1.0e-3, Parts::Own).err().map(|e| e.why().to_owned()).unwrap_or_default();
+        assert!(why.contains("does not hold the point"), "{why}");
+        // With the field as it is, the station reads.
+        assert!(read(&flesh, &s, bone, t, 1.0e-3, Parts::Own).is_ok());
     }
 
     /// A band under the field's floor is not proved, with the place and a band that would serve;

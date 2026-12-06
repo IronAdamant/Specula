@@ -116,13 +116,26 @@ fn capsule(out: &mut Vec<Station>) {
 
 /// A round bone of radius 4 cm, 0.4 m long, turned off every axis and 1 m from the origin, with
 /// its own side: its middle with a band of 1 mm.
-fn skew(out: &mut Vec<Station>) {
+fn skew_bone() -> Bone {
     let r32 = 0.04f32;
     let head = [0.2f32, 0.9, -0.3];
     let d = [0.3f64, 1.0, 0.2];
     let l = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
     let tail = [0, 1, 2].map(|k| (f64::from(head[k]) + 0.4 * d[k] / l) as f32);
-    let b = bone(head, tail, Some([1.0, 0.0, 0.4]), [r32, r32], None);
+    bone(head, tail, Some([1.0, 0.0, 0.4]), [r32, r32], None)
+}
+
+/// The skewed round bone's body (the instrument's tests).
+#[cfg(test)]
+pub(super) fn skew_body() -> (Flesh, Skeleton) {
+    let b = skew_bone();
+    let s = skeleton(&[("skew", &b)]);
+    (flesh(std::slice::from_ref(&b), 0.0), s)
+}
+
+fn skew(out: &mut Vec<Station>) {
+    let b = skew_bone();
+    let r32 = b.sections[0][1];
     let f = flesh(std::slice::from_ref(&b), 0.0);
     let s = skeleton(&[("skew", &b)]);
     let (r, band) = (f64::from(r32), 1.0e-3);
