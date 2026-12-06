@@ -100,6 +100,7 @@ pub mod dmath;
 pub mod error;
 pub mod figure;
 pub mod homo;
+pub mod inclusio;
 pub mod inversa;
 pub mod exact;
 pub mod expr;
