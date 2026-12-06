@@ -158,6 +158,7 @@ fn kind_word(k: Kind) -> &'static str {
         Kind::Station => "station",
         Kind::Place => "place",
         Kind::Landmark => "landmark",
+        Kind::Extreme => "extreme",
     }
 }
 
@@ -471,6 +472,10 @@ fn bad_json(b: &Bad) -> Json {
         Bad::OutOfReach { t, offset } => Json::obj([("bad", Json::from("out_of_reach")), ("t", Json::from(*t)), ("offset", nums(offset))]),
         Bad::NoDirection => Json::obj([("bad", Json::from("no_direction"))]),
         Bad::OffBone { offset, direction } => Json::obj([("bad", Json::from("off_bone")), ("offset", nums(offset)), ("direction", nums(direction))]),
+        Bad::Child { kind } => Json::obj([("bad", Json::from("child")), ("kind", Json::from(kind_word(*kind)))]),
+        Bad::Numbers { index } => Json::obj([("bad", Json::from("numbers")), ("index", Json::from(*index))]),
+        Bad::Serves { index } => Json::obj([("bad", Json::from("serves")), ("index", index.map_or(Json::Null, Json::from))]),
+        Bad::NoPart { name } => Json::obj([("bad", Json::from("no_part")), ("name", Json::from(name.as_str()))]),
     }
 }
 
@@ -505,6 +510,9 @@ fn why_json(w: &Why, parts: &[String]) -> Json {
         Why::FartherThanCap { lo, hi, cap } => f.extend([("lo", Json::from(*lo)), ("hi", Json::from(*hi)), ("cap", Json::from(*cap))]),
         Why::Uncertified(tries) => f.push(("tries", Json::arr(tries.iter().map(|t| miss_json(t.band, &t.miss))))),
         Why::BodyCeiling { readings } => f.push(("readings", Json::from(*readings))),
+        Why::InNumbersOnly { at } => f.push(("at", nums(at))),
+        Why::ParentNotPlaced { parent, miss } => f.extend([("parent", Json::from(parent.as_str())), ("miss", Json::from(miss.to_string()))]),
+        Why::NotRead => {}
     }
     Json::obj(f)
 }
@@ -840,6 +848,7 @@ fn dot_color(k: Kind) -> [f32; 4] {
         Kind::Station => STATION,
         Kind::Place => PLACE,
         Kind::Landmark => LANDMARK,
+        Kind::Extreme => PLACE,
     }
 }
 

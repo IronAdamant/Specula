@@ -11,7 +11,7 @@
 //! `node.point` case's half the band times the direction's component and the rounding: a wider
 //! bound fails.
 
-use super::{place_by, ray_of, Asked, Budget, Got, Kind, Node, Target, Twin, MAX_NODE_EVALUATIONS};
+use super::{place_by, ray_of, Asked, Budget, Got, Hang, Kind, Node, Target, Twin, MAX_NODE_EVALUATIONS};
 use crate::caro::{Bone, Flesh};
 use crate::nervus::sectio::{Skeleton, SkeletonBone};
 use specula_core::numerus::{not_measured, Case, Measured};
@@ -39,7 +39,7 @@ pub(super) fn body(bones: &[(&str, Bone)], smooth: f32) -> (Flesh, Skeleton) {
 
 /// A ray node on `bone` at `t`, offset `offset`, direction `direction` (bone frame), the bone's own.
 pub(super) fn ray(bone: &str, t: f64, offset: [f64; 2], direction: [f64; 3]) -> Node {
-    Node { name: format!("{bone}.ray"), kind: Kind::Place, bone: bone.to_owned(), t, offset, direction, target: Target::Own, twin: Twin::None, station: None, asked: Asked::Ray }
+    Node { name: format!("{bone}.ray"), kind: Kind::Place, bone: bone.to_owned(), t, offset, direction, target: Target::Own, twin: Twin::None, station: None, asked: Asked::Ray, parent: None, numbers: Vec::new(), serves: Vec::new(), numbers_only: false }
 }
 
 /// The capsule of the cases: radius 5 cm along Z, 0.4 m long.
@@ -74,8 +74,8 @@ struct Ray {
 fn one(name: String, field: Option<&dyn Fn([f32; 3]) -> f32>, flesh: &Flesh, s: &Skeleton, node: &Node, band: f64, truth: f64, why: &str) -> Ray {
     let plain = |q: [f32; 3]| flesh.value(q);
     let f: &dyn Fn([f32; 3]) -> f32 = field.unwrap_or(&plain);
-    let got = place_by(f, flesh, s, node, &[band], Budget::alone(MAX_NODE_EVALUATIONS), None).0;
-    let (c, d) = ray_of(s, node).map_or(([f64::NAN; 3], [f64::NAN; 3]), |(_, c, d)| (c, d));
+    let got = place_by(f, flesh, s, node, &[band], Budget::alone(MAX_NODE_EVALUATIONS), None, Hang::default()).0;
+    let (c, d) = ray_of(s, node, None).map_or(([f64::NAN; 3], [f64::NAN; 3]), |(_, c, d)| (c, d));
     Ray { name, got, c, d, truth, band, why: why.to_owned() }
 }
 
