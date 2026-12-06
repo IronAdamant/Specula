@@ -802,16 +802,25 @@ impl Ctx<'_> {
             let parser = super::Parser { style: self.style, known: std::collections::BTreeSet::new() };
             let grown = parser.node(&n.path, &json, "body", super::caro::BODY_FIELDS, true)?;
             let (tree, plan) = self.body_tree(&grown)?;
-            // A join wider than the shape's own and than this body's widest fuses its legs under
-            // the crotch (FABRICA.md, "The pelvis and the thighs, derived", point 4): refused,
-            // with that widest named.
+            // One rule with one exemption (FABRICA.md, "The pelvis and the thighs, derived",
+            // point 4): a join `k` is taken where the thighs' field `f` at the crotch is at least
+            // `φ k` (`φ = 1.3 − √0.9`), which promises the legs part within `0.3 k` under it; the
+            // shape's own 0.02 is never refused (exempt: it promises the measures, held on the
+            // field at the body's own parting), so the same `f/k` may be taken at 0.02 and
+            // refused at a wider width. Past the body's widest `f/φ` the legs part lower than
+            // that promise, and past `4f` not at all: refused, saying which, with the widest.
             let asked = f64::from(shaping.smooth);
             if asked > f64::from(crate::homo::SHAPING.smooth) {
                 let names: Vec<String> = plan.defs.iter().map(|d| d.name.clone()).collect();
                 if let Some(widest) = homo.widest_join_on(&plan.flesh, &names) {
                     let most = widest.max(f64::from(crate::homo::SHAPING.smooth));
                     if asked > most {
-                        return Err(e(&n.at("smooth"), ErrorCode::OutOfRange, format!("a join {asked} m wide fuses this body's legs under the crotch: it takes at most {:.4} m (its thighs' field there over 1.3 - sqrt 0.9; FABRICA.md, \"The pelvis and the thighs, derived\")", dmath::floor_f64(most * 1e4) / 1e4)).with_numbers(asked, most));
+                        let f = widest * crate::homo::THIGH_FIELD_FLOOR;
+                        let what = match crate::homo::parting(f, asked) {
+                            Some(depth) => format!("parts this body's legs {:.1} mm under the crotch, more than the 0.3 of its width ({:.1} mm) the shape promises", depth * 1e3, 0.3 * asked * 1e3),
+                            None => "fuses this body's legs under the crotch (its thighs' field there is at most a quarter of the width)".to_string(),
+                        };
+                        return Err(e(&n.at("smooth"), ErrorCode::OutOfRange, format!("a join {asked} m wide {what}: it takes at most {:.4} m (its thighs' field there over 1.3 - sqrt 0.9; FABRICA.md, \"The pelvis and the thighs, derived\")", dmath::floor_f64(most * 1e4) / 1e4)).with_numbers(asked, most));
                     }
                 }
             }
@@ -879,8 +888,11 @@ impl Ctx<'_> {
             // What the build charges for each of its vertices once it is made (assembling it,
             // and the recipe's collider's point): a mesh is used only if its work and that fit
             // what is left (review 4 of the person, its point 9: the tallest heaviest man joined
-            // 15 cm wide was meshed at 80 within the work and refused at assembling). Other
-            // parts' vertices and the levels of detail are not reserved here.
+            // 15 cm wide was meshed at 80 within the work and refused at assembling). Known not
+            // reserved here (review 5 of the person, its point 1): assembling splits vertices
+            // where faces turn past the part's smooth angle and at texture seams, and the collider
+            // is charged for the assembled ones (9,787 positions to 14,676 on the tallest
+            // lightest man at `smooth` 0.047); what earlier parts still owe; the levels of detail.
             let reserve = self.tally.vertex_after.get().max(crate::work::ASSEMBLE_VERTEX);
             let after = |r: &Result<(Shape, sdf::SdfStats), sdf::SdfError>| match r {
                 Ok((s, _)) => (s.positions.len() as u64).saturating_mul(reserve),
