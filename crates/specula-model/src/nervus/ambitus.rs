@@ -84,8 +84,13 @@ pub const AREA_NOT_MEASURED: &str = "the area from the field has an upper bound 
 /// Which surface a station reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Parts {
-    /// The bone's own section: a station any of whose rays meets another part's surface is not
-    /// measured, "fused with" that part.
+    /// The bone's section: a station any of whose rays meets another part's surface certainly is
+    /// not measured, "fused with" that part. Where every crossing is the bone's own, the readings
+    /// are the limb's own section. Where some are joined with another part (or uncertain) the
+    /// readings are given and are **the body's section there, the join's fill included**: the
+    /// spans name the parts and arcs, each reading's source says so, and of the limb's own
+    /// breadth, depths and tape they are upper bounds only (the body's field is at most every
+    /// part's value, so its section holds the limb's own).
     Own,
     /// The component of the section that holds the bone's point, whatever parts make it (the
     /// spans are reported; nothing is refused for them).
@@ -513,6 +518,31 @@ struct Ray {
     outer: Disc,
 }
 
+/// What a reading of a station with spans is (NERVUS.md, "What a station is"): the parts and arcs
+/// met, and that the reading is the body's section there, the join's fill included, so of the
+/// limb's own section only an upper bound (the body's field is at most every part's value, so its
+/// section holds the limb's own). Empty where no span was met.
+pub(super) fn joined_note(spans: &[Span], left: usize, unit: &str) -> String {
+    if spans.is_empty() && left == 0 {
+        return String::new();
+    }
+    let list: Vec<String> = spans
+        .iter()
+        .map(|sp| {
+            let how = match sp.met {
+                Met::Joined => "joined with",
+                Met::Another => "the surface of",
+            };
+            format!("{how} '{}' over [{:.4}, {:.4}] rad ({} {unit})", sp.part, sp.from, sp.to, sp.rays)
+        })
+        .collect();
+    let more = if left > 0 { format!(" and {left} spans more") } else { String::new() };
+    format!(
+        "; {}{more}: the body's section there, the join's fill included, not the limb alone; of the limb's own breadth, depths and tape an upper bound only (the body's field is at most every part's value)",
+        list.join(", ")
+    )
+}
+
 /// The name of part `i` of `flesh`, its bone's in `s` where it is a bone's.
 pub(super) fn part_name(flesh: &Flesh, s: &Skeleton, i: usize) -> String {
     match flesh.part_of(i) {
@@ -753,7 +783,7 @@ fn read_within(field: &dyn Fn([f32; 3]) -> f32, flesh: &Flesh, s: &Skeleton, bon
     let (p_in, n_in) = perimeter(&rims);
     let (p_out, n_out) = perimeter(&outs);
     let tape_i = (p_in * (1.0 - (n_in + 4.0) * U) - 4.0 * eta, p_out * (1.0 + (n_out + 4.0) * U) + 2.0 * PI_UP * eta + 4.0 * eta);
-    let from = format!("the field of a caro body at {name}, band {band:e} m, {} rays; {RESTS_ON}", rays.len());
+    let from = format!("the field of a caro body at {name}, band {band:e} m, {} rays{}; {RESTS_ON}", rays.len(), joined_note(&spans, spans_left, "rays"));
     // Which instrument by number (0 breadth, 1 depth, 2 tape): the gate's scan allows the
     // instrument type only as a private static's.
     let reading = |which: u8, (lo, hi): (f64, f64)| -> Measured {

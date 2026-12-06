@@ -382,8 +382,10 @@ pub struct Section {
     pub area: Measured,
     /// With the field beside the mesh ([`section_beside`]): each part whose join with the bone
     /// (or a point not certainly either's, `uncertain`) shapes some of the loop's points, with
-    /// the arc they lie on and how many there are (at most [`super::ambitus::MAX_SPANS`]); the
-    /// readings there include the join's fill. Empty for [`section`].
+    /// the arc they lie on and how many there are (at most [`super::ambitus::MAX_SPANS`]). Where
+    /// any is given the readings are the body's section, the join's fill included, and each
+    /// reading's source says so: of the limb's own section they are upper bounds only. Empty for
+    /// [`section`].
     pub joined: Vec<super::ambitus::Span>,
 }
 
@@ -693,7 +695,7 @@ fn cut(mesh: &Welded, flesh: Option<&caro::Flesh>, s: &Skeleton, bone: usize, t:
             })
         }
     };
-    let from = format!("a mesh cut at '{}' {t}", b.name);
+    let from = format!("a mesh cut at '{}' {t}{}", b.name, super::ambitus::joined_note(&joined, 0, "points"));
     let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
     for p in &points {
         for k in 0..2 {

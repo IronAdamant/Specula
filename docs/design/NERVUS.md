@@ -950,13 +950,18 @@ certain only where its inequality holds with `2(δ + σ)` to spare**; else the p
 **uncertain**, and is counted with joined: an uncertain point is never called the bone's own and
 never another's.
 
-**What a station is.** The readings mean the limb's own section. From the labels of its points
-(rays or loop points):
+**What a station is.** The readings are the body's section that holds the bone's point; the
+limb's own section only where the station is own. From the labels of its points (rays or loop
+points):
 
 - **own** where every point is certainly own: the readings are the bone's section, as stated;
 - **joined over arcs** where some points are joined or uncertain and none is certainly another's:
-  the readings are given, each arc reported by part and angles, and the tape there includes the
-  join's fill (the surface the body has, not the bone alone);
+  the readings are given, each arc reported by part and angles, and each reading's source says
+  so: **the body's section there, the join's fill included**, not the limb alone. A caller may
+  conclude only that they are **upper bounds of the limb's own breadth, depths and tape**: the
+  body's field is at most every part's value (`J_k ≤` its least, at both levels), so the body's
+  section holds the limb's own, and breadth, depth and a hull's perimeter grow with a convex set
+  that holds another. Nothing below them follows;
 - **fused**, not measured, naming the part, where any point is certainly another's.
 
 **Why one point another's refuses (the strict choice).** The threshold the slice asked for, an arc
