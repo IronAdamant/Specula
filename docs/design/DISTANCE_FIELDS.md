@@ -1907,22 +1907,36 @@ what would settle it.
 *Words.* `F_i` is part `i`'s value (7.3, 7.4, 7.12, 7.13), `s_i` the signed distance to its flesh
 (positive outside). `J_k` is 7.9's join. A part's **ratio** `μ_i` is the greatest ratio of
 metric distance to value **at a point**, over the points Lemma 2 reads (outside the part, where
-its gauge is under 2): for a bone `μ_i = L_i · max(max_j M_j / m_j, max_e κ_e M_e / m_e)` (`L_i`
-7.3's divisor, or one over the least knot under 7.13; `M_j / m_j` of each station, `M` measured
-from the middle, 7.12; past a tilted end `e` its `κ_e` times its section's `M_e / m_e`, `κ_e = 1`
-for a level end), and `μ_i = r_max / r_min` for a swell (5.4 through 2.5). Any number at least
-`μ_i` may stand for it (Lemma 2 asks `μ ≥ μ_i`), and the build uses an upper bound:
+its gauge is under 2): for a bone `μ_i = L_i · max(sup_t M(t) / m(t), max_e κ_e M_e / m_e)`
+(`L_i` 7.3's divisor, or one over the least knot under 7.13; `M(t) / m(t)` of the section at
+`t`, the supremum over **every point** of `[t₀, t_J]`, not over the stored stations, `M`
+measured from the middle, 7.12; past a tilted end `e` its `κ_e` times its section's
+`M_e / m_e`, `κ_e = 1` for a level end), and `μ_i = r_max / r_min` for a swell (5.4 through
+2.5). The supremum is not the stations' greatest: with 7.12's separate `q₊` and `q₋`, each a
+7.1 profile with its own end slopes, one can rise early and the other late, and the ratio
+between two stations can exceed both (review 13: `q₊` 0.98, 1, 4 and `q₋` 0.30, 0.25, 1, the
+piece before the middle station 0.02 long; 4.0 at the stations, 4.586 inside the piece, at
+`f = 0.21`). Any number at least `μ_i` may stand for it (Lemma 2 asks `μ ≥ μ_i`), and the
+build uses an upper bound; both the build's bounds below (the safe ratio, and P6's per-piece
+bound in (i) (B)) are pointwise and bound this supremum, so the build is unaffected by the
+correction: it was a fault of this text, not of the build, provided `m_min` is the least half
+size anywhere along the bone, as `caro.rs`'s field comment says it is (to be read on the code;
+(i) (B) asks a check with a bone whose ratio peaks between stations):
 - *What the ratio bounds, PROVED from 7.3 (4) as 7.12 restates it.* At a point `x` outside the
-  bone with gauge `n ≤ 2`, 7.3 (4) gives `F ≥ s / (L ρ(x))` with `ρ(x)` the `M / m` of the station
-  (or end) nearest along the axis; past a tilted end the section is the end's scaled by at most
-  `κ_e` (7.3, the tilted cap; 7.12 (3): a cap's point lies within `κ M + |o|` of the axis's end),
-  which the factor `κ_e` carries (the text's premise, as in the product it replaces; not
-  re-derived here). So `s / F ≤ μ_i` at every such point, and Lemma 2's step `F_i ≥ s_i / μ_i`
-  holds with this `μ_i`. ∎
+  bone with gauge `n ≤ 2`, 7.3 (4) gives `F ≥ s / (L ρ(x))` with `ρ(x)` the `M / m` of the
+  section at the `τ` nearest along the axis (any point of the bone, not a stored station), so
+  `ρ(x) ≤ sup_t M(t) / m(t)`. Past a tilted end `e`, 7.3's proof of (4) puts the point
+  `b + (x − b) / n` on the cap, within `κ_e M_e` of the end's middle (7.3, the tilted cap;
+  7.12 (3) about the middle), so `s ≤ κ_e M_e (n − 1)`, while `F ≥ m_e (n − 1) / L` (with 7.13,
+  `F ≥ ψ r_end ≥ ψ / L`); hence `s / F ≤ L κ_e M_e / m_e` wherever `n ≤ 2`, which is the region
+  Lemma 2 reads (`F < β` implies `n < 2`), and for `σ ≤ 0` the cap is within `M_e`, `κ_e = 1`.
+  So `s / F ≤ μ_i` at every such point, and Lemma 2's step `F_i ≥ s_i / μ_i` holds with this
+  `μ_i`. ∎
 - *Two upper bounds, neither below the other in general.* The product `L ρ κ` (`ρ` the greatest
   `M / m` of all sections, `κ` the greatest end's, taken apart) is at least `μ_i`, since each
   term of the max is at most `ρ κ`: a looser bound. The **safe ratio** `L R₀ / m_min` ((i) (A))
-  is at least `μ_i`, since `M_j ≤ R₀ − |o_j| ≤ R₀` and `m_j ≥ m_min` at every station, and
+  is at least `μ_i`, since `M(t) ≤ R₀ − |o(t)| ≤ R₀` and `m(t) ≥ m_min` at every point of the
+  bone (R, 7.15 B3, bounds every section, and `m_min` is the pointwise least), and
   `κ_e M_e ≤ R₀` past every end ((i) (A), from 7.12 (3)): **PROVED**. It is not a bound on the
   product (review 7: a middle section of `M / m = 3`, an end of `κ = 2` and `M / m = 1`,
   `R₀ = 3 m_min`: the safe ratio `3L`, the product `6L`, the ratio at a point at most `3L`), and
@@ -1956,8 +1970,11 @@ the slope of a width (1/2).
 - *The two problems* (FABRICA.md on the person's lane, section 4 and gap G2; not measured here).
   (P1) The body's 20 mm width fills every crease under about 5 mm deep: a lid, the lip line, the
   alar groove, the fold beside the nose, between fingers and toes. (P2) The chin's landmark, the
-  menton, moves by about 2.8 mm with today's join against a tolerance of 1.2 mm (1% of
-  `menton_sellion_length`). (e) below proves a bound for (P2) from that text's construction.
+  menton, is buried by at least 3.99 mm (man) and 4.39 mm (woman) with today's join ((e) 1; the
+  "about 2.8 mm" this paragraph used to give is overtaken), against a tolerance of 1% of each
+  sex's own `menton_sellion_length`: 1.226 mm (man), **1.131 mm (woman)**; "1.2 mm" where it
+  stands below is the man's, rounded. (e) below proves a bound for (P2) from that text's
+  construction.
 
 **(b) The fill, settled.** For two values, `min(a, b) − q(a, b)` is at most `k/4`, reached exactly
 where `a = b` (5.1); for `n` values, `m − J_k ≤ (k/2)(1 − 1/n)`, reached where all `n` are equal
@@ -2058,9 +2075,18 @@ plane between them both distances are `√(r² + y²) − r`, so the exact join 
   width.) *How the person meets it:* under (c′)'s rule the head's group holds the skull, the
   face column, the jaws and the chin, so the face–head joint is inside the group and makes a seam
   as today; the joints across the border are the head's to the neck and, where homo's rig hangs a
-  jaw from the neck, that jaw's. Each must be given `Joint::smooth = K`, which needs a reach of
-  20 mm or more on one of its two bones (not read here: the head's item reads it on the built
-  body, and the build refuses by name where it fails).
+  jaw from the neck, that jaw's. **At its border the head's group meets the neck by the outer
+  join at the body's width `K`, with no seam** (`G = J_K` across groups, as the code builds a
+  border with no seam). This text does not ask for `Joint::smooth = K` at the head–neck joint as
+  a mending (review 13): a joint given `K` across a border makes no seam, and the head–neck joint
+  runs on nearly straight, where 7.8's seam exists to remove the ring a straight joint has at
+  width `K` (7.5 (4); 7.13, "What 7.3 to 7.6 do not say"); with no seam that ring is back, up to
+  `K/4` in values and `μ K/4` metric, at the ear's height. Today the code has no other way to
+  have no seam across a border (it refuses the seam, `group_seam_across`), so the ring is the
+  price of the head's group, and the head's item reads the neck's girth at and below `T` with
+  and without the group, against `neck_circumference` (held). Whether that ring is accepted, or
+  a border with neither seam nor ring is designed (not in this text), is decided on that
+  reading.
   Parts in no named group make today's groups, with `K` as their base.
 - *The field.* `V_g = J_{K_g(x)}(F_i : i ∈ g)` for every group (a named group with no seam has
   `K_g = k_g`), `G = J_K(V_g : every group)`, `H = (G ∧ T) / div`, with `div = 1 + Λ/2` where the
@@ -2071,7 +2097,9 @@ plane between them both distances are `√(r² + y²) − r`, so the exact join 
   order in which a body names its groups does not matter either (the node's key reads them by
   their least part). A named group of one part is allowed and **inert**: `V = F` at any width;
   it takes no `k_g` and no B7, the build reports it as inert (`GroupFacts::value_width` absent,
-  its given width unused), and a second member makes the width act. Part `i`'s **share** is its group's outer share times its own
+  its given width unused), and a second member makes the width act. (Today's code still refuses
+  a one-part group's seam to a neighbour as `group_seam_across`: a fault of the code, to fix,
+  "What stays open".) Part `i`'s **share** is its group's outer share times its own
   inner share: at least 0, adding to one over the body (7.9 (5) and the chain rule).
 - **The metric meaning (M1, M2), PROVED** under B7 below, by Lemma 2 at the point's own
   `K_g(x) ≤ k_g` (a narrower width fills less: 7.9 (3)'s slope in `k` is `−(1 − |w|²)/2 ≤ 0`):
@@ -2142,8 +2170,10 @@ below the jaw line there only if `μ_n < 18.8/20 = 0.94` (man), which no part ha
 and `μ_n < 25.0/20 = 1.25` (woman). So **for the man the band always reaches the jaw line at the
 front**, and the menton's own tolerance is (e) 3's, worked along its normal by Lemma 4, not by
 the band. A crease above the jaw line (the fold under the lower lip, the lip line) is kept if it
-lies farther than `20 μ_n` mm from the neck: 30.8 mm at the man's largest allowed `μ_n` = 1.54
-((e) 3), 40.0 mm at the woman's 2.00. Those distances are not in FABRICA's construction, and
+lies farther than `20 μ_n` mm from the neck: 28.4 mm at the man's largest allowed `μ_n` = 1.42,
+37.8 mm at the woman's 1.89 ((e) 5's limits, the woman's at her own 1%, 1.131 mm: (e) 3 and
+(e) 5); the 30.8 and 40.0 mm this sentence used to give, at (e) 3's 1.54 and 2.00, are larger and
+so still sufficient, but cite a superseded case. Those distances are not in FABRICA's construction, and
 where the jaw's angle and the ear meet the side of the neck they are likely inside the band at
 any ratio (not measured). **NOT PROVED:** the neck's `μ_n` and `β_n`, and that the neck alone
 shares in its group at the head; **the ratios are read on the built body**, by the head's item,
@@ -2262,32 +2292,48 @@ join is at least `J_k(t, (D − t)/μ_j)`, which with `a ≤ b` is above 0 just 
    axis end, 10 mm above the menton and 7.9; 6.4 to the side, so the jaw's flesh is
    `√(7.9² + 10²) − 10` = **2.744; 1.873 mm** from the menton, not 7.9; 6.4 (the text's "farther
    than `w_f`" is not so; the end ball is the chin's own end cap, buried in the chin, but its value
-   still joins). With those, `G ≤ −4.994; −5.489` and `H ≤ −4.00; −4.39`: **the menton is buried at
-   least 4.00; 4.39 mm today.** This is (e) 1's stronger bound; the 2.29; 2.69 above leave the
-   balls out.
+   still joins). With those, `G ≤ −4.9943; −5.4891` and `H ≤ −3.9954; −4.3913`: **the menton is
+   buried at least 3.99; 4.39 mm today** (rounded down, a depth stated as "at least"; review 13).
+   This is (e) 1's stronger bound; the 2.29; 2.69 above leave the balls out. The cause is `F ≤ s`
+   and the jaws' end balls, not values reading short.
 2. **With the face group at `w_f` = 3 mm** (the exact join at 3 mm, M1's side; the jaws' balls as
    above, the column at `7.2 − t`; `7.1 − t`, the worst way), the menton moves by at most
-   **0.0074 mm (man) and 0.1471 mm (woman)**: well inside 1.2. The widest group width that keeps it
-   within 1.2 mm is **7.80 mm (man) and 6.55 mm (woman)** (by the same join along the normal, in
-   steps of 0.05 mm; numbers, not a closed form; review 6 recomputed both). This is the group's own
-   solid ((c)); the body's is (e) 3's.
+   **0.0074 mm (man) and 0.1471 mm (woman)**: well inside the tolerances. **Tolerances here and
+   below are 1% of each sex's own `menton_sellion_length`: 1.226 mm (man), used as 1.2 (rounded
+   down, safe), and 1.131 mm (woman)** (review 13: this list used 1.2 for both before). The
+   widest group width that keeps the menton within its tolerance is **7.80 mm (man, at 1.2) and
+   6.35 mm (woman, at 1.131)** (by the same join along the normal, in steps of 0.05 mm; numbers,
+   not a closed form; reviews 6 and 13 recomputed them: 7.807, and 6.3507; at 1.2 the woman's was
+   6.559); `w_f` = 3 passes both. This is the group's own solid ((c)); the body's is (e) 3's.
 3. **The outer join with the neck at `K` = 20 mm (values), by Lemma 4 (b), the table at `δ` = 0:**
 
    | neck's `μ_n` | 1 | 1.25 | 1.5 | 2 |
    |---|---|---|---|---|
-   | menton moves (man), mm | 0.02 | 0.40 | 1.07 | 2.66 |
-   | menton moves (woman), mm | 0 | 0 | 0.16 | 1.02 |
+   | menton moves (man), mm | 0.02 | 0.41 | 1.07 | 2.67 |
+   | menton moves (woman), mm | 0 | 0 | 0.17 | 1.02 |
 
-   **With `δ` the face group's value dip along the menton's normal, the tolerance holds if
-   `μ_n ≤ (D − 1.2) / (√K − √(1.2 − δ))²`.** That is 1.54; 2.09 at `δ` = 0, and **1.54; 2.00**
-   with `δ` set to (e) 2's metric movement (0.0074; 0.1471 mm). "If", not "iff": it is exact only
+   (Upper bounds, rounded up: 0.0192, 0.4044, 1.0692, 2.6619; 0, 0, 0.1624, 1.0189, closed form
+   and brute force agreeing, review 13; the table gave 0.40, 2.66 and 0.16 before, rounded down.)
+
+   (The table's movements are against the tolerances of (e) 2: 1.2 mm for the man, 1.131 mm for
+   the woman.) **With `δ` the face group's value dip along the menton's normal and `ε` the
+   tolerance, the tolerance holds if `μ_n ≤ (D − ε) / (√K − √(ε − δ))²`.** Rounded down (an
+   upper limit): at `δ` = 0, 1.54 (man, 1.5436 at 1.2) and **2.05** (woman, 2.0543 at 1.131;
+   2.0873 at 1.2, which this text gave as 2.09, rounded the unsafe way); with `δ` set to (e) 2's
+   metric movement (0.0074; 0.1471 mm), **1.54 (man, 1.5405) and 1.97 (woman, 1.9707 at 1.131;
+   it was 2.00 at 1.2)**. "If", not "iff": it is exact only
    for the worst case Lemma 4 bounds (`s_j = D − t` and the neck's value at `s/μ_n`). **`δ` in
    values is NOT PROVED:** the column, 7.2 mm away, reads `7.2 / μ_col`, so (e) 2 and (e) 3 taken
    together are not proved. The value width that keeps it at a given `μ_n` (`δ` = 0) is
-   `K′ = (√1.2 + √((D − 1.2)/μ_n))²`: 27.99; 35.69 mm at `μ_n` = 1 (the body's 20 mm acting
-   metrically already meets it), 16.50; 20.66 mm at 2. **NOT PROVED here:** the neck's `μ_n` and
-   `β_n`, and every other part outside the face group within the band at the menton (with the
-   skull outside the group, the head's divisor 5.5 needs `D ≥ 11.40 μ_head + 1.2` mm; with (c′)'s
+   `K′ = (√ε + √((D − ε)/μ_n))²`, an upper limit, rounded down: 27.99 mm (man, 27.991) and
+   35.39 mm (woman at 1.131; 35.688 at 1.2) at `μ_n` = 1 (the body's 20 mm acting metrically
+   already meets it), 16.49 (man, 16.499) and 20.41 mm (woman at 1.131; 20.658 at 1.2) at 2.
+   (The woman's two at 1.131 are the corrector's arithmetic from this formula, not re-checked by
+   a reviewer; the text before gave 35.69, 16.50 and 20.66, rounded up.) **NOT PROVED here:**
+   the neck's `μ_n` and `β_n`, and every other part outside the face group within the band at the
+   menton (with the skull outside the group, the head's divisor 5.5 needs
+   `D ≥ (√K − √ε)² μ_head + ε`, that is `D ≥ 11.41 μ_head + 1.2` mm (man; 11.402 rounded up) and
+   `D ≥ 11.62 μ_head + 1.131` mm (woman); with (c′)'s
    rule the skull is inside and this condition goes, (e) 5): read on the built body by the head's
    build item, which refuses the head by name where they fail. G2's build item does not change the
    outer width.
@@ -2309,14 +2355,27 @@ join is at least `J_k(t, (D − t)/μ_j)`, which with `a ≤ b` is above 0 just 
    distance is not in FABRICA's construction (the head's bone stops at the ear, HANDOFF, so it is
    likely far; not measured). (e) 4 is the neck's join and does not change. *What changes:* in
    (e) 3 the head leaves the list of parts outside the group, so the condition
-   `D ≥ 11.40 μ_head + 1.2` goes and the neck is the only outside part to read (with the trunk, if
+   `D ≥ 11.41 μ_head + 1.2` goes and the neck is the only outside part to read (with the trunk, if
    it reads within `K` of the neck there). The group's ratio is now at least the skull's,
    `μ_g ≥ L_head = 5.5`, so `k_g ≤ ↓(3 / 5.5) = 0.545`. By 7.9 (4) the group's value is at most
-   `k_g / 2 ≤ 0.273` below its least member: **PROVED**, but it does not settle `δ`, since the least
-   member along the menton's normal can be a jaw's ball rather than the chin (the woman's balls,
-   1.873 mm away, may read under `t` past `t ≈ 0.94` at `μ_jaw` = 1): NOT PROVED. Were the chin the
-   least up to `t̄`, `δ ≤ 0.273` gives **`μ_n ≤ 1.43` (man), 1.93 (woman)** by (e) 3's formula. *The
-   price:* (c)'s least fill falls to `X(w_g / μ_g)`, at most 0.55 mm here, so joins inside the face
+   `k_g / 2 ≤ 0.273` below its least member: **PROVED**, but it does not settle `δ` unless the chin
+   is the least member along the menton's normal. *When the chin is the least* (review 13, by
+   `check13`; each member's value read as at least its metric distance over its ratio, Lemma 2's
+   step, below its `β`): the chin reads `t`; at `μ_jaw = 1` a jaw's value is its distance
+   `√(a² + (10 + t)²) − 10` (`a` = 7.9; 6.4), which exceeds `t` for every `t` (by at least 2.51;
+   1.70 mm on `[0, 1.2]`), so a jaw never reads under the chin there (this text said before that
+   the woman's jaw balls "may read under `t` past `t ≈ 0.94` at `μ_jaw` = 1": false; 0.94 was the
+   Lipschitz worst case `1.873 − t`, not the exact case). Over `t` up to 1.2 mm (which covers the
+   woman's 1.131), the chin is the least member **iff** the jaws' `μ_jaw ≤ jaw(1.2) / 1.2` =
+   **3.09 (man), 2.42 (woman)**; the column's `μ_col ≤ (7.2 − 1.2) / 1.2 = 5.00`,
+   `(7.1 − 1.2) / 1.2 = 4.92`; and the skull's `(D_s − 1.2) / μ_skull ≥ 1.2`, that is
+   **`D_s ≥ 1.2 (1 + μ_skull)`, 7.8 mm or more at `μ_skull` = 5.5**. That skull condition is the
+   one the head reads: it is stricter than, and implies, the 3.30 mm above, which is (e) 2's metric
+   condition only. When all of them hold, **`δ ≤ 0.273` gives `μ_n ≤ 1.42` (man, 1.4291 at 1.2) and
+   1.89 (woman, 1.8986 at her 1.131; 1.93 at 1.2)** by (e) 3's formula, rounded down: PROVED as
+   an implication; none of its premises is read on a built body. *The price:* (c)'s least fill
+   falls to `X(w_g / μ_g)`, at a value width `k_g` = 0.545 mm here (a width, not a fill: the fill
+   it guarantees is 0.136 mm between a flat pair and 0.193 mm at 90°), so joins inside the face
    that must stay soft are no longer soft by construction; that is look, read on the built head.
 
 *For the features text's author* (FABRICA.md on the person's lane, `m6-homo`; it is corrected
@@ -2453,16 +2512,50 @@ recent coder held).
   knots, in place of (A)'s safe ratio; B7 checked at build, and the build's report of `μ_g` and
   the member that sets it. *Changes:* a smaller `μ_g` where sections are not round, so a larger
   `k_g` and more least fill (never more than M1's `w_g / 4`). *Held by:* checks 2 and 3 (3
-  one-sided), and the seeded faults `k_g = w_g` and `ρ` dropped.
+  one-sided), and the seeded faults `k_g = w_g` and `ρ` dropped; and a check with a bone whose
+  ratio peaks between stations (review 13's: `q₊` 0.98, 1, 4, `q₋` 0.30, 0.25, 1, the piece
+  before the middle station 0.02 long; 4.0 at the stations, 4.586 inside), where the bound
+  must be at least the supremum, with the seeded fault "the ratio read at stations only"
+  seen failing. The same check holds (A)'s `m_min` as the least half size anywhere along the
+  bone.
 
 **Not in either item:** the recipe's word for a group and `model_schema`; homo's head, hand and
 foot groups ((c′)) and their bands read on the built body; the enclosure of named groups; the
 head's check of (e) 3 and (e) 5.
 
+**What the head's coder must read on the built body first** (review 13; the preconditions of
+every head build item, here and in FABRICA.md's "Features at the nodes"; none is read yet):
+
+1. Each face-group member's `μ_i` from the pointwise bound (*Words*; (i) (B)), not from station
+   values; `μ_g` and the member that sets it; B7 for every member, the skull included.
+2. The neck's `μ_n` and `β_n`, and the neck's and the trunk's distances and group shares at the
+   menton: `μ_n ≤ 1.42` (man), 1.89 (woman, at her 1.131 mm), `β_n ≥ 21.2` mm, the neck alone
+   sharing in its outer group there, and no other outside part within its band.
+3. The skull's metric distance from the menton (3.30 mm or more, (e) 2) and its value along the
+   normal (`D_s ≥ 1.2 (1 + μ_skull)`, (e) 5); the jaws' `μ ≤ 3.09; 2.42`; the column's
+   `μ ≤ 5.00; 4.92`.
+4. The jaws' real nearest distance to the menton (2.744; 1.873 mm is the engine's arithmetic from
+   FABRICA's construction, (e) 1).
+5. The node intervals' widths against the tolerances: a number is met only when its interval lies
+   within its tolerance. 1% of `menton_sellion_length` is 1.226; 1.131 mm, and the menton's
+   movement may use nearly all of it, while today's widest node interval is ±2.0 mm. **Node
+   intervals of up to ±2 mm cannot hold a 1.13 to 1.23 mm tolerance at the menton: the head's
+   landmarks need a narrower band there, or the tolerance is judged by the field instrument
+   (FABRICA's extremum instrument), not by a node.**
+6. The neck's girth at and below `T` with the head–neck joint as built (no seam across the
+   border, so 7.5 (4)'s ring, (c)), with and without the group, against `neck_circumference`.
+7. The tragion's built half breadth against `w_t` (FABRICA, O1, settled there as a build
+   requirement): the chin arc's half-ellipse check gives 331.4; 307.3 mm at `w_t`.
+8. Whether the tragion nodes are vertices of the chin arc's hull (FABRICA's arc instrument, which
+   refuses by name where they are not).
+9. `m_min` in the code taken anywhere along the bone, not at stations (*Words*).
+
 **What stays open.** NOT PROVED: the `f64` roundings in `μ_i` (P6); the neck's and the head's
 ratios and distances at the menton ((e) 3); the group's value dip `δ` at the menton in values,
 so (e) 2 and (e) 3 together ((e) 3, (e) 5); the skull's distance from the menton, 3.30 mm or more
-for (e) 2 to stand with the skull inside ((e) 5); the neck's `β_n` and ratio, so the head's band,
+metric for (e) 2 to stand with the skull inside, and `D_s ≥ 1.2 (1 + μ_skull)` (7.8 mm at 5.5) for
+the chin to be the least member, with the jaws' `μ ≤ 3.09; 2.42` and the column's
+`μ ≤ 5.00; 4.92` ((e) 5); the neck's `β_n` and ratio, so the head's band,
 and the wrist's and ankle's bands ((c′)); the jaw's distance from the menton is the engine's
 arithmetic from FABRICA's construction, not read on a built body ((e) 1). Not designed: **an outer
 width local to a group** (the root's width narrowed near a group, as 7.8's first form narrowed it
@@ -2473,6 +2566,13 @@ body: its field would change by at most
 its cull 7.9's with widths at most `K`, and which region it covers is not decided. A flat member
 lowers its group's least fill (c). 7.12's `4k`, if loose, makes `μ_i` larger than it need be, and
 so `k_g` smaller: safe.
+
+**A fault of the code, to fix (not of this text; review 13).** A named group of one part is
+inert in value ((c): `V = F` at any width), but `caro.rs:1833-1839` refuses `group_seam_across`
+for any named group, one part included: naming a lone part that has a seam to a neighbour
+refuses a body that built before. The code is to exempt one-part groups from that refusal
+(they have no inside to keep apart), with a check that such a body builds bit for bit as
+without the name.
 
 ## 8. Where the same facts are published
 
