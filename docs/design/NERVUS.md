@@ -1022,6 +1022,9 @@ joined by the mesh; the only other difference is the forearms at 0.85, own by th
 by the mesh, whose points there are less certain (a certified distance larger than the field's half
 band), never more. The field outline's eight readings above are unchanged in their bits and their
 counts of readings (the label decides only whether a station is withheld, and none of them is).
+Re-run after review 2's fixes (release and debug, the reports identical save the times): every
+count above unchanged; over the 70 stations the mesh instrument labelled 28 points at `δ_P` (no
+distance under it certified), with 90,462 readings of the body's field and 36,910 of parts.
 
 ## What still returns a bare number (the later slices' work)
 
