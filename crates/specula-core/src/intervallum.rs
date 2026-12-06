@@ -36,6 +36,9 @@
 //! default; Rust never changes the rounding mode), and that `f64::sqrt` is correctly rounded
 //! (IEEE 754 requires it; Rust documents it). Nothing transcendental is offered here: a bound of
 //! a `dmath` function would need that function's own error bound, which `dmath` does not state.
+//! **Powers, roots and the gauge** ([`Iv::pow`], [`Iv::root`], [`Iv::gauge`]; DISTANCE_FIELDS.md
+//! 7.15, I5 to I7) are built of the operations above alone, in `potentia`; a root's guess comes
+//! from `dmath` and is tested, never relied on.
 //!
 //! The tests hold every operation against exact truths (dyadic values compared exactly, sums
 //! by [`crate::numerus::exact_sign`]), on adversarial inputs (subnormals, huge values, mixed
