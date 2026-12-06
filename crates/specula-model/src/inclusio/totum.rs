@@ -106,16 +106,30 @@ pub struct Body {
     divisor: f64,
 }
 
+/// Why [`Body::of`] refused a body: a code and the number that decides it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Refused {
+    /// `named_group`: the body names a group of its own width (DISTANCE_FIELDS.md 7.16),
+    /// which R17 and R18 do not take yet, so `E` would not be the body's field.
+    pub code: &'static str,
+    /// How many groups the body names.
+    pub groups: usize,
+}
+
 impl Body {
-    /// `flesh`'s body, its derived numbers enclosed by [`Derived::of`].
-    pub fn of(flesh: &Flesh) -> Body {
+    /// `flesh`'s body, its derived numbers enclosed by [`Derived::of`]; refused (`named_group`)
+    /// where the body names a group (7.16 P6: until R17 and R18 take a named group's width).
+    pub fn of(flesh: &Flesh) -> Result<Body, Refused> {
+        if !flesh.named().is_empty() {
+            return Err(Refused { code: "named_group", groups: flesh.named().len() });
+        }
         let derived = Derived::of(flesh);
         let parts = Parts::of(flesh, &derived);
         let seams: Vec<SeamNumbers> = (0..flesh.seams()).map(|j| flesh.seam_numbers(j)).collect();
         let normals: Vec<[Iv; 3]> = derived.seam_normals.iter().map(|n| n.0).collect();
         let normals_mid = normals.iter().map(|n| n.map(Iv::mid)).collect();
         let group = (0..parts.len()).map(|i| flesh.part_group(i)).collect();
-        Body { parts, seams, normals, normals_mid, group, keep: f64::from(flesh.keep()), smooth: f64::from(flesh.smooth()), divisor: f64::from(flesh.divisor()) }
+        Ok(Body { parts, seams, normals, normals_mid, group, keep: f64::from(flesh.keep()), smooth: f64::from(flesh.smooth()), divisor: f64::from(flesh.divisor()) })
     }
 
     /// The parts (item 4).

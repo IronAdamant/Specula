@@ -27,7 +27,7 @@ struct Whole {
 }
 
 fn whole(flesh: Flesh) -> Whole {
-    Whole { body: Body::of(&flesh), pieces: body(flesh) }
+    Whole { body: Body::of(&flesh).expect("a body with no named group is enclosed"), pieces: body(flesh) }
 }
 
 fn flesh(w: &Whole) -> &Flesh {
