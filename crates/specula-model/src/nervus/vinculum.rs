@@ -30,8 +30,8 @@
 //! than [`CAP`] times the distance asked is not placed ([`Why::FartherThanCap`]), so a ray never
 //! runs through the trunk to the far side of the body. No certified pair, an origin not certified
 //! inside, a ray that cannot be covered to its inner point (it may cross the surface first): **not
-//! placed**, with the reason as data ([`Why`], [`Miss`]). A station whose own surface, as asked,
-//! lies inside another part is **buried** ([`Buried`]): listed apart, never placed far away.
+//! placed**, with the reason as data ([`Why`], [`Miss`]). A station whose asked point lies certainly
+//! inside another part is **buried** ([`Buried`]): listed apart, never placed far away.
 //!
 //! Bounded, each ceiling hard: at most [`MAX_NODES`] nodes a body (the rest named as left out),
 //! [`MAX_NODE_EVALUATIONS`] readings of the field a node at each band (the search's own readings
@@ -41,7 +41,7 @@
 //! operations and square roots in `f64`, no hashed containers. Only this file mints
 //! `node.surface` and `node.point`; [`calibrated`] lists them with their cases.
 
-use super::ambitus::{find, Found, Point, Reader, Side};
+use super::ambitus::{find, Found, Point, Reader, Side, FIND_MOST};
 use super::cujus::{self, Rule, Whose};
 use super::sectio::{self, frame, Skeleton};
 use crate::caro::Flesh;
@@ -74,18 +74,20 @@ pub const REACH: (f64, f64) = (8.0, 10.0);
 /// back. Off the limbs they are whatever the bone's frame (`sectio::frame`) makes them: on the
 /// clavicle ray 1 points down (about `[-0.18, -0.98, 0]` on the median man).
 pub const RING: [[f64; 2]; 4] = [[1.0, 0.0], [0.0, 1.0], [-1.0, 0.0], [0.0, -1.0]];
-/// The cap on a crossing, relative to the distance asked: a ray meant for its bone's own surface
-/// is not placed past `CAP.0 × asked + band`, one meant for the body's outline ([`Target::Any`])
-/// past `CAP.1 × asked + band` (the outline lies beyond the section's own half by what a
-/// neighbouring part adds: the median man's shoulders, 0.27 m over the deltoid against the
-/// chest's 0.127 m). The engine's own choice (review 3 of NERVUS item 2), not derived: it stops a
-/// ray that ran through the body (1.43 m from the collar to the opposite sole) from being answered
-/// as a crossing.
-pub const CAP: (f64, f64) = (2.0, 3.0);
+/// The cap on a crossing, relative to the distance asked: a capped ray is not placed past
+/// `CAP × asked + band`, whether it is meant for its bone's own surface or for the body's outline
+/// ([`Target::Any`], whose distance asked is the outline's own: [`OUTLINE`]). The engine's own
+/// choice (reviews 3 and 4 of NERVUS item 2), not derived: it stops a ray that ran through the
+/// body (1.43 m from the collar to the opposite sole) from being answered as a crossing.
+pub const CAP: f64 = 2.0;
 /// The stations whose named rays ask for the body's outline, not the bone's own surface (bone,
-/// station, rays): [`Target::Any`], flagged with the part met. The engine's choice (review 3): the
+/// station, rays): [`Target::Any`], flagged with the part met, asked half the body's bideltoid
+/// breadth from the bone's axis (the generator's outline measure at the shoulders, the number its
+/// shoulder station is built from and checked against). The engine's choice (review 3): the
 /// chest's shoulders station's side rays meet the upper arm, whose side is the body's outline there.
 pub const OUTLINE: [(&str, &str, [usize; 2]); 1] = [("chest", "shoulders", [0, 2])];
+/// The body's measure an [`OUTLINE`] ray asks half of (millimetres in the corpus).
+const OUTLINE_MEASURE: &str = "bideltoid_breadth";
 
 /// What every surface reading rests on.
 const RESTS_ON: &str = "rests on caro's slack (counted and tested, not proved) and on the field's bound B (7.15 E0)";
@@ -420,8 +422,12 @@ pub struct Placed {
 }
 
 /// A station ray left out: it was not placed (another part's surface met first, farther than the
-/// cap, or not certified), and its own surface, as asked, lies inside another part, so its ray
-/// meets that part or runs through it: it is no node of this body's surface.
+/// cap, or not certified), and the point the generator asked for (the origin plus the asked
+/// distance along the ray) lies certainly inside another part by more than the first band. That
+/// is all that is proved: the asked point is no point of the body's outline. Nothing is claimed
+/// about where the ray crosses its bone's own surface, which may lie centimetres from the asked
+/// point. The margin, the first band (1 mm at [`BANDS`]), is the band's size, the engine's
+/// choice, not a bound on anything derived.
 #[derive(Clone, Debug)]
 pub struct Buried {
     pub node: Node,
@@ -519,11 +525,16 @@ struct Faults {
     loose_join: bool,
     /// The walk's step read at `1.2 r`, past the ball: with `loose_join`, a cover with gaps.
     long_step: bool,
+    /// The label's distance without the pair's half width (review 4's seed, N1): a crossing that
+    /// is not certainly its bone's own is labelled its own.
+    label_no_half: bool,
+    /// The cover stopped one band short of the inner point's ball (review 4's seed, N6).
+    cover_short: bool,
 }
 
 #[cfg(test)]
 thread_local! {
-    static FAULTS: std::cell::Cell<Faults> = const { std::cell::Cell::new(Faults { off_ray: false, no_cover: false, no_label: false, off_bone: false, no_cap: false, narrow: false, loose_join: false, long_step: false }) };
+    static FAULTS: std::cell::Cell<Faults> = const { std::cell::Cell::new(Faults { off_ray: false, no_cover: false, no_label: false, off_bone: false, no_cap: false, narrow: false, loose_join: false, long_step: false, label_no_half: false, cover_short: false }) };
 }
 
 fn faults() -> Faults {
@@ -618,12 +629,6 @@ fn trace(field: &dyn Fn([f32; 3]) -> f32, flesh: &Flesh, c: [f64; 3], d: [f64; 3
     out
 }
 
-/// The most readings `ambitus::find` takes: three pairs about the guess (6), the bracket grown by
-/// at most 129 readings in all (the inner side stops past 64 steps, both past 128), at most 64 of
-/// false position, and three pairs about its crossing (6). The walk asks for this much room
-/// before it searches, so a band never passes its ceiling.
-const FIND_MOST: usize = 6 + 129 + 64 + 6;
-
 fn walk(rd: &mut Reader<'_>, band: f64, guess: Option<f64>, far: f64, limit: usize) -> Result<Traced, Miss> {
     let ray = (0.0, 1.0);
     if rd.evals >= limit {
@@ -649,6 +654,8 @@ fn walk(rd: &mut Reader<'_>, band: f64, guess: Option<f64>, far: f64, limit: usi
             None => break,
         }
     }
+    // The search's most ([`FIND_MOST`], built in `ambitus` from `find`'s own loop limits) is
+    // asked for before it starts, so a band never passes its ceiling.
     if rd.evals + FIND_MOST > limit {
         return Err(Miss::Ceiling { readings: limit, to: Some(at + r) });
     }
@@ -666,7 +673,8 @@ fn walk(rd: &mut Reader<'_>, band: f64, guess: Option<f64>, far: f64, limit: usi
     // stop the cover. A floor can only refuse (the ceiling per band stays the backstop).
     let target = a.disc.at[0] - ra;
     if !faults().no_cover {
-        while at + r <= target {
+        let short = if faults().cover_short { band } else { 0.0 };
+        while at + r <= target - short {
             if rd.evals >= limit {
                 return Err(Miss::Ceiling { readings: limit, to: Some(at + r) });
             }
@@ -765,9 +773,8 @@ fn place_by(field: &dyn Fn([f32; 3]) -> f32, flesh: &Flesh, s: &Skeleton, node: 
     if rule.is_none() && node.target == Target::Own {
         return no(Why::NoFlesh { bone });
     }
-    let factor = if node.target == Target::Own { CAP.0 } else { CAP.1 };
     let cap = match node.asked {
-        Asked::Distance(a) if !faults().no_cap => Some(factor * a.max(0.0)),
+        Asked::Distance(a) if !faults().no_cap => Some(CAP * a.max(0.0)),
         _ => None,
     };
     // The labeller reads each part at most once.
@@ -795,7 +802,8 @@ fn place_by(field: &dyn Fn([f32; 3]) -> f32, flesh: &Flesh, s: &Skeleton, node: 
         if let Some(rule) = rule.as_mut().filter(|_| !faults().no_label) {
             let mid = along(c, d, tr.lo + (tr.hi - tr.lo) / 2.0);
             let before = rule.evals;
-            let l = rule.label(mid.map(|x| x as f32), (tr.hi - tr.lo) / 2.0 + 3.0 * tr.eta + cujus::rounding(mid));
+            let half = if faults().label_no_half { 0.0 } else { (tr.hi - tr.lo) / 2.0 };
+            let l = rule.label(mid.map(|x| x as f32), half + 3.0 * tr.eta + cujus::rounding(mid));
             evals += rule.evals - before;
             match (l.whose, node.target) {
                 (Whose::Own, _) => {}
@@ -912,7 +920,7 @@ fn place_all_by(flesh: &Flesh, s: &Skeleton, nodes: &[Node], bands: &[f64], lim:
 /// included): each bone's head and tail (joints, `bone.head` and `bone.tail`); its stations' rings
 /// ([`RING`], `bone.station@k` with the station's description as one word, the distance asked
 /// from its half breadth and depths, its offset counted; [`OUTLINE`]'s rays meant for any part's
-/// surface); its places (homo's `Place`, `bone.place`); and the frame's joints the generator places
+/// surface and asked half the body's bideltoid breadth);its places (homo's `Place`, `bone.place`); and the frame's joints the generator places
 /// at a bone's end (landmarks, `landmark.joint`; the others are named in the second list). An `_r`
 /// bone's nodes are its `_l` twin's mirrored ([`Twin::Of`]).
 pub fn homo_nodes(man: &Homo, s: &Skeleton) -> (Vec<Node>, Vec<&'static str>) {
@@ -938,7 +946,8 @@ pub fn homo_nodes(man: &Homo, s: &Skeleton) -> (Vec<Node>, Vec<&'static str>) {
                 let outline = OUTLINE.iter().any(|(bone, what, rays)| *bone == h.name && *what == st.what && rays.contains(&k));
                 let target = if outline { Target::Any } else { Target::Own };
                 let station = Some(StationRay { index, ray: k, rays: RING.len() });
-                push(format!("{}.{}@{k}", b.name, word_of(st.what)), Kind::Station, st.t, [0.0, dir[0], dir[1]], target, station, Asked::Distance(reach[k]));
+                let asked = if outline { man.body().dimension(OUTLINE_MEASURE).map_or(f64::NAN, |mm| mm / 2000.0) } else { reach[k] };
+                push(format!("{}.{}@{k}", b.name, word_of(st.what)), Kind::Station, st.t, [0.0, dir[0], dir[1]], target, station, Asked::Distance(asked));
             }
         }
         for p in &h.places {

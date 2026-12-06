@@ -1026,7 +1026,7 @@ Re-run after review 2's fixes (release and debug, the reports identical save the
 count above unchanged; over the 70 stations the mesh instrument labelled 28 points at `δ_P` (no
 distance under it certified), with 90,462 readings of the body's field and 36,910 of parts.
 
-## The mesh tied to the field (designed 2026-12-06; nothing of it is built)
+## The mesh tied to the field (designed 2026-12-06; build items 1 and 2 built)
 
 **The owner's ask (2026-12-06):** "link the mesh with the numbers and make sure they're accurate
 and in one"; and, the same day, "a mesh skin linked to the nodes where numbers are". Today a
@@ -1316,6 +1316,54 @@ V6), each with the distance to the node's surface point, bounded by the node's b
 At most 1,024 nodes a body (`caro::MAX_PARTS` bones, each with two joints, `MAX_STATIONS` = 8
 stations and a handful of places); a station's ring at most 64 rays.
 
+#### Nodes, as built (build item 2, after reviews 2 to 4)
+
+`nervus::vinculum` places a body's named nodes from its field alone; no mesh is read.
+
+- **A node** has a name, a kind (`Joint`, `Station`, `Place`, `Landmark`), its bone, `t` along it,
+  an offset and a direction in the bone's frame, a target (`Own`: its bone's own surface; `Any`:
+  the body's outline), a twin (`Of` the `_l` node an `_r` node mirrors), for a station's ray its
+  station and ray index and ring size, and what the generator asked (a point, a distance along the
+  ray, or nothing). **Names** are addresses: two or more words of ASCII letters, digits, `_` or
+  `-` joined by `.`, then for a station's ray `@` and its index in plain decimal
+  (`chest.shoulders@0`, `landmark.knee_l`), at most 128 bytes, unique in a body (a duplicate refuses
+  the list).
+- **Reasons are enums with their numbers:** `Why` (not a node, `Bad`; a joint at `t` other than 0
+  or 1; no flesh; another part met first; past the cap; uncertified, each band's `Miss`; the body's
+  ceiling), `Miss` (origin not inside, no pair, off the ray, the cover's floor, a band's ceiling),
+  `Flag` (`Joined`, naming the part read least outside the bone's own; `Another`, for an outline
+  ray) and `Refused` (the bands, a duplicate name, the body not read).
+- **Two instruments.** `node.surface` is the distance along the ray to the first crossing, within
+  the certified pair's half width and the points' rounding. `node.point` is that crossing's three
+  coordinates, each within the half width times the direction's component plus the sum's rounding.
+  Both rest on caro's slack and the field's bound B, as every reading here does.
+- **The engine's own choices, not derived:** the cap (a ray is not placed past 2 times its asked
+  distance and the band, for its own surface and the outline alike); the outline stations (the
+  chest's shoulders' side rays, asked half the body's bideltoid breadth, the generator's outline
+  measure there); the four rays of a ring; the bands 1, 2 and 4 mm.
+- **Buried** means only this: the point the generator asked for lies certainly inside another part
+  by more than the first band. Nothing is claimed about where the ray crosses its bone's own
+  surface. The 1 mm margin is the band's size, a choice.
+- **Hard ceilings:** 1,024 nodes (the rest named as `LeftOut`), 20,000 readings a node at one band,
+  4,000,000 for the body. The search's most, 205 readings, is built in `ambitus` from `find`'s own
+  loop limits (6 + 129 + 64 + 6) and kept back before it starts, and the label's readings are kept
+  back from each band, so no count passes its ceiling.
+- **Calibration** reads a capsule from its axis, offset and tilted, through a field off by 0.99 of
+  caro's slack either way; two joined links away from the join; the capsule through its field held
+  flat a sixth of a band inside or outside the surface, which puts the truth near one end of the
+  pair (`max(F, −m)` and `min(F, m)` have F's surface and solid and shrink |F| only, so a ball free
+  on them is free on F); and a second surface hidden 1.5 mm past the first. The cover's soundness
+  rests on each step being read at 0.9 of the ball's reach, inside the ball.
+- **The median man and woman:** 329 nodes each, 24 buried; 9,316 and 8,522 readings; 177 and 185
+  placed nodes flagged. The station most off its asked distance is the clavicle's
+  (`clavicle_l.shoulder@1`, 28.1 mm and 23.3 mm). The outline's shoulders: asked 0.2552 m, got
+  0.2696 to 0.2706 m on the man; asked 0.2252 m, got 0.2376 to 0.2386 m on the woman.
+- **Owed:** `Miss::NoPair` as fields (it carries `ambitus`'s words); a cap for places (a place ray
+  may still run through the body); burial judged on the bone's own certified crossing on the ray,
+  its margin that crossing's half width; a station's breadth, depth and tape, and the corpus's
+  table; joints at any `t`; landmarks away from bone ends; rings of 64 rays; a grazing ray on a real
+  field as a calibration case; the head's two rays that need wider bands or the enclosure (7.15).
+
 ### 3. The nodes view: one picture and its numbers from one source
 
 The same call returns the nodes and their links **as numbers and as a picture**: `sight_frame` (or
@@ -1496,7 +1544,8 @@ view first, as the owner's purpose is served by them and they need none of the p
    7.9 (7) on random lists; **a share 0 ⇒ the same value from `joined_without` dropping that part**
    (not the converse: a tiny positive share can round away, T15); `k = 0` gives the least share 1.
    Not: `value`, `blend`, any number the field gives.
-2. **Nodes from the field** (the old item 9's first half). Node data as T9 gives it (section 2): the
+2. **Nodes from the field** (built: `f406d2ee` to the fixes of review 4, which follow `061afc43`;
+   section 2, "Nodes, as built"; the old item 9's first half). Node data as T9 gives it (section 2): the
    median man's joints, stations and `face` place, asked and got; **the one-ray certified crossing**
    (T8: `[c, inner]` covered by certified inside balls, then the pair; its own budget), labelled by
    `cujus` at `δ = W/2 +` rounding (another's: not placed, the part named; the third verdict: placed

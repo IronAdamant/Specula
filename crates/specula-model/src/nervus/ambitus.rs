@@ -342,6 +342,20 @@ fn floor_note(band: f64, a: &Point, b: &Point) -> String {
     }
 }
 
+/// The pairs [`find`] reads about the guess, and again about its crossing (two readings each).
+const FIND_PAIRS: usize = 3;
+/// The bracket's inner side grows while its count of steps is at most this.
+const FIND_GROW_INNER: usize = 64;
+/// The bracket's two sides grow, together, while their count of steps is at most this.
+const FIND_GROW: usize = 128;
+/// The most steps of false position.
+const FIND_NARROW: usize = 64;
+/// The most readings [`find`] takes, built from its loops' own limits: the pairs about the guess
+/// (`2 × FIND_PAIRS`), the bracket grown by at most `FIND_GROW + 1` readings in all (its inner side
+/// stops past `FIND_GROW_INNER` steps, both past `FIND_GROW`), at most `FIND_NARROW` of false
+/// position, and the pairs about its crossing (`2 × FIND_PAIRS`): 205.
+pub(super) const FIND_MOST: usize = 2 * FIND_PAIRS + (FIND_GROW + 1) + FIND_NARROW + 2 * FIND_PAIRS;
+
 /// The crossing on the ray at `θ` near `guess`, and a certified pair `W` apart about it
 /// (NERVUS.md, "The crossing on a ray").
 pub(super) fn find(rd: &mut Reader<'_>, theta: f64, guess: f64, band: f64, far: f64) -> Found {
@@ -354,7 +368,7 @@ pub(super) fn find(rd: &mut Reader<'_>, theta: f64, guess: f64, band: f64, far: 
     };
     // The pair about the guess, then about its own crossing, twice at most: kept once centred.
     let (mut tc, mut lo, mut flo, mut hi, mut fhi) = (guess, 0.0, 0.0, 0.0, 0.0);
-    for _ in 0..3 {
+    for _ in 0..FIND_PAIRS {
         let (a, b) = pair(rd, tc);
         if centred(tc, half, &a, &b) {
             return Found::Pair(tc, a, b);
@@ -369,7 +383,7 @@ pub(super) fn find(rd: &mut Reader<'_>, theta: f64, guess: f64, band: f64, far: 
     let mut step = band;
     let mut grown = 0;
     while flo >= 0.0 {
-        if lo <= 0.0 || grown > 64 {
+        if lo <= 0.0 || grown > FIND_GROW_INNER {
             return Found::Miss(format!("at {theta:.6} rad no point inside was found between the bone's point and {hi:e} m out"));
         }
         lo = (lo - step).max(0.0);
@@ -379,7 +393,7 @@ pub(super) fn find(rd: &mut Reader<'_>, theta: f64, guess: f64, band: f64, far: 
     }
     step = band;
     while fhi <= 0.0 {
-        if hi > far || grown > 128 {
+        if hi > far || grown > FIND_GROW {
             return Found::Miss(format!("at {theta:.6} rad no point outside was found within {far:e} m"));
         }
         hi += step;
@@ -388,7 +402,7 @@ pub(super) fn find(rd: &mut Reader<'_>, theta: f64, guess: f64, band: f64, far: 
         grown += 1;
     }
     let mut side = 0i8;
-    for _ in 0..64 {
+    for _ in 0..FIND_NARROW {
         if hi - lo < band / 16.0 {
             break;
         }
@@ -414,7 +428,7 @@ pub(super) fn find(rd: &mut Reader<'_>, theta: f64, guess: f64, band: f64, far: 
     let t = (lo * fhi - hi * flo) / (fhi - flo);
     let mut tc = if t >= lo && t <= hi { t } else { lo + (hi - lo) / 2.0 };
     let mut last = None;
-    for _ in 0..3 {
+    for _ in 0..FIND_PAIRS {
         let (a, b) = pair(rd, tc);
         if centred(tc, half, &a, &b) {
             return Found::Pair(tc, a, b);

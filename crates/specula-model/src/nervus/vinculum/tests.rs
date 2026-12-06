@@ -230,6 +230,42 @@ fn seed_a_crossing_before_the_inner_point_is_caught() {
     }
 }
 
+/// A 5 cm round bone, a 0.4 mm gap, then a rod 1 mm across (0.0504 to 0.0514 m on the ray; caro's
+/// least section, review 4 asked 0.8 mm): a
+/// pair sought past the rod has its inner point in the rod, whose ball reaches back to the rod's
+/// near side, so the gap lies within one band of the inner point's ball.
+fn rod() -> (Flesh, Skeleton) {
+    body(&[("a", round_bone([0.0; 3], [0.0, 0.0, 0.4], 0.05)), ("b", round_bone([0.0509, 0.0, 0.0], [0.0509, 0.0, 0.4], 0.0005))], 0.0)
+}
+
+fn past_the_rod() -> Got {
+    let (f, s) = rod();
+    let node = Node { target: Target::Any, ..ray("a", 0.5, [0.0; 2], [0.0, 1.0, 0.0]) };
+    place_by(&|q| f.value(q), &f, &s, &node, &[1.0e-3], Budget::alone(MAX_NODE_EVALUATIONS), Some(0.0514)).0
+}
+
+/// The cover is carried all the way to the inner point's ball (review 4, N6): across the gap it
+/// cannot be, so the ray is not placed (`CoverFloor`, stopped before the gap).
+#[test]
+fn a_gap_within_a_band_of_the_inner_ball_is_not_covered() {
+    match past_the_rod() {
+        Got::NotPlaced(Why::Uncertified(tries)) => {
+            assert!(matches!(tries.as_slice(), [Try { miss: Miss::CoverFloor { to, inner, .. }, .. }] if *to <= 0.0504 && *inner > 0.0504), "{tries:?}");
+        }
+        other => panic!("placed past a gap: {other:?}"),
+    }
+}
+
+/// Seed (review 4, N6): the cover stopped one band short of the inner point's ball, so the gap is
+/// never walked and the far side of the rod is placed (seen failing the test above).
+#[test]
+fn seed_a_cover_one_band_short_is_caught() {
+    match with(Faults { cover_short: true, ..Faults::default() }, past_the_rod) {
+        Got::Surface(x) => assert!(x.lo > 0.0504, "{x:?}"),
+        other => panic!("the seed did not place the node past the gap: {other:?}"),
+    }
+}
+
 /// Two round bones along Z overlapping: from `a`'s axis toward `b` the body's surface is first met
 /// at 0.13 m, on `b`.
 fn overlap() -> (Flesh, Skeleton) {
@@ -260,6 +296,91 @@ fn seed_another_part_s_surface_unlabelled_is_caught() {
     let (f, s) = overlap();
     let got = with(Faults { no_label: true, ..Faults::default() }, || place(&f, &s, &ray("a", 0.5, [0.0; 2], [0.0, 1.0, 0.0]), &[1.0e-3]).0);
     assert!(matches!(got, Got::Surface(_)), "{got:?}");
+}
+
+/// A round bone `a` (5 cm) along Z, and beside its side a thinner `b` (2 cm) whose surface passes
+/// 0.6 mm from where a ray from `a`'s axis along its side axis (world +X) leaves `a` at 0.05 m:
+/// `b`'s axis is at `(0.05, 0.0206)`, so the ray, never nearer than 20.6 mm to that axis, never
+/// enters `b`, and the first crossing is `a`'s own surface.
+fn near_another() -> (Flesh, Skeleton) {
+    body(&[("a", round_bone([0.0; 3], [0.0, 0.0, 0.4], 0.05)), ("b", round_bone([0.05, 0.0206, 0.0], [0.05, 0.0206, 0.4], 0.02))], 0.0)
+}
+
+fn by_another() -> Got {
+    let (f, s) = near_another();
+    place(&f, &s, &ray("a", 0.5, [0.0; 2], [0.0, 1.0, 0.0]), &[1.0e-3]).0
+}
+
+/// The label's distance is the pair's half width with its rounding (review 4, N1). The crossing
+/// at 0.05 m is known only to within the pair's half width (about half the 1 mm band) of its
+/// middle, so the label must hold for every point within that distance of the middle. With no
+/// join (`k = 0`) the rule calls a point its bone's own only where every other part reads at least
+/// `2 (δ + σ)` above the bone's own value; `b` reads at most its distance, 0.6 mm (caro's divided
+/// field is at most the distance), and `δ` is at least the half width, so `2 δ` is about 1 mm, and
+/// the crossing is not certainly `a`'s own: `Joined`, naming `b`.
+#[test]
+fn a_crossing_near_another_part_is_not_called_its_own() {
+    match by_another() {
+        Got::Surface(x) => {
+            assert!(x.lo <= 0.05 && 0.05 <= x.hi && x.hi - x.lo > 0.6e-3, "{x:?}");
+            let (f, s) = near_another();
+            assert!(matches!(x.flagged, Some(Flag::Joined { part: Some(p) }) if part_name(&f, &s, p) == "b"), "{:?}", x.flagged);
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Seed (review 4, N1): the label's distance without the half width, so `2 δ` is about twice
+/// caro's slack, far under `b`'s 0.6 mm: the crossing is called `a`'s own (seen failing the test
+/// above).
+#[test]
+fn seed_the_label_without_its_half_width_is_caught() {
+    match with(Faults { label_no_half: true, ..Faults::default() }, by_another) {
+        Got::Surface(x) => assert!(x.flagged.is_none(), "{x:?}"),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// `find`'s most readings, built from its loops' limits (review 4, N2: 6 + 129 + 64 + 6).
+#[test]
+fn the_search_s_most_is_its_loops() {
+    assert_eq!(FIND_MOST, 205);
+}
+
+/// A station ray of `a` toward the overlapping `b`, asked `a`'s own 5 cm: `b`'s surface is met
+/// first (at 0.13 m, past the cap of 2 × 0.05 m and the band), and the asked point `(0.05, 0)` lies
+/// 2 cm inside `b`: buried.
+fn buried_station() -> Node {
+    Node { name: "a.side@0".into(), kind: Kind::Station, station: Some(StationRay { index: 0, ray: 0, rays: RING.len() }), asked: Asked::Distance(0.05), ..ray("a", 0.5, [0.0; 2], [0.0, 1.0, 0.0]) }
+}
+
+/// The burial check under every body ceiling (review 4, N2): the count never passes the ceiling,
+/// and the station is buried as with no ceiling or not placed for the body's. (On this body the
+/// burial's own refusal is not reached: the search's most is kept back before it starts, which
+/// leaves room for the burial's one reading a part.)
+#[test]
+fn the_burial_stops_at_the_body_s_ceiling() {
+    let (f, s) = overlap();
+    let nodes = [buried_station()];
+    let all = place_all(&f, &s, &nodes, &[1.0e-3]).unwrap_or_else(|e| panic!("{e}"));
+    assert!(all.nodes.is_empty() && all.buried.len() == 1, "{all:?}");
+    let full = &all.buried[0];
+    assert!(matches!(full.why, Why::FartherThanCap { .. }) && part_name(&f, &s, full.part) == "b" && (full.depth - 0.02).abs() < 1.0e-3, "{full:?}");
+    assert_eq!(all.evaluations, place(&f, &s, &nodes[0], &[1.0e-3]).1 + f.parts(), "{all:?}");
+    let (mut stopped, mut buried) = (0, 0);
+    for body in 0..=all.evaluations + FIND_MOST {
+        let some = place_all_by(&f, &s, &nodes, &[1.0e-3], Limits { body, ..LIMITS }).unwrap_or_else(|e| panic!("{e}"));
+        assert!(some.evaluations <= body, "{body}: {some:?}");
+        match (some.buried.as_slice(), some.nodes.as_slice()) {
+            ([b], []) => {
+                assert!(b.depth == full.depth && b.part == full.part && some.evaluations == all.evaluations, "{body}: {b:?}");
+                buried += 1;
+            }
+            ([], [p]) if matches!(p.got, Got::NotPlaced(Why::BodyCeiling { readings }) if readings == body) => stopped += 1,
+            other => panic!("{body}: {other:?}"),
+        }
+    }
+    assert!(stopped > FIND_MOST && buried > 0, "{stopped} stopped, {buried} buried");
 }
 
 #[test]
@@ -431,8 +552,17 @@ fn the_median_man_s_and_woman_s_nodes() {
         let listed = || nodes.nodes.iter().map(|p| &p.node).chain(nodes.buried.iter().map(|b| &b.node));
         let count = |k: Kind| nodes.nodes.iter().filter(|p| p.node.kind == k).count();
         let buried: Vec<String> = nodes.buried.iter().map(|b| format!("{} in {} by {:.4} ({})", b.node.name, nodes.parts[b.part], b.depth, b.why.code())).collect();
+        let shoulders: Vec<String> = nodes
+            .nodes
+            .iter()
+            .filter(|p| p.node.name.starts_with("chest.shoulders@") && p.node.target == Target::Any)
+            .map(|p| match (&p.got, p.node.asked) {
+                (Got::Surface(x), Asked::Distance(a)) => format!("{} asked {a:.4} got [{:.4}, {:.4}] miss {:.4}", p.node.name, x.lo, x.hi, x.lo + (x.hi - x.lo) / 2.0 - a),
+                (got, _) => format!("{} {got:?}", p.node.name),
+            })
+            .collect();
         let line = format!(
-            "{sex:?}: {} nodes ({:?} left out, {} buried), {} readings; placed {:?} ({} flagged); not placed {:?}; buried {buried:?}; widest half width {:.3e} m at {}; station most off its asked distance {:.4} m at {}; twins apart {:?}; frame joints at no bone end {:?}\n",
+            "{sex:?}: {} nodes ({:?} left out, {} buried), {} readings; placed {:?} ({} flagged); not placed {:?}; buried {buried:?}; widest half width {:.3e} m at {}; station most off its asked distance {:.4} m at {}; the outline's shoulders {shoulders:?}; twins apart {:?}; frame joints at no bone end {:?}\n",
             nodes.nodes.len(),
             nodes.left_out,
             nodes.buried.len(),
@@ -450,8 +580,11 @@ fn the_median_man_s_and_woman_s_nodes() {
         report.push_str(&line);
         // The hard ceilings change nothing where none is reached (review 3, F7; the counts of
         // `073b7edf`).
-        let counts = if sex == Sex::Male { (329, 24, 9316) } else { (329, 24, 8522) };
-        assert_eq!((nodes.nodes.len(), nodes.buried.len(), nodes.evaluations), counts, "{line}");
+        // The flagged count too (review 4, N1: a label's distance without the half width drops
+        // the man's from 177 to 173).
+        let counts = if sex == Sex::Male { (329, 24, 9316, 177) } else { (329, 24, 8522, 185) };
+        assert_eq!((nodes.nodes.len(), nodes.buried.len(), nodes.evaluations, sm.flagged), counts, "{line}");
+        assert_eq!(shoulders.len(), 2, "{line}");
         assert_eq!(nodes.left_out, None, "{line}");
         assert!(listed().all(|n| name_ok(&n.name)), "{line}");
         assert_eq!(listed().map(|n| n.name.as_str()).collect::<BTreeSet<_>>().len(), listed().count(), "{line}");
@@ -468,8 +601,7 @@ fn the_median_man_s_and_woman_s_nodes() {
         // No crossing is answered past its cap.
         for p in &nodes.nodes {
             if let (Got::Surface(x), Asked::Distance(a)) = (&p.got, p.node.asked) {
-                let k = if p.node.target == Target::Own { CAP.0 } else { CAP.1 };
-                assert!(x.lo <= k * a.max(0.0) + x.band, "{}: [{}, {}] asked {a}", p.node.name, x.lo, x.hi);
+                assert!(x.lo <= CAP * a.max(0.0) + x.band,"{}: [{}, {}] asked {a}", p.node.name, x.lo, x.hi);
             }
         }
     }
