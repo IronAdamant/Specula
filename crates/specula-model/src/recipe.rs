@@ -1885,6 +1885,9 @@ struct Tally {
     simplified: std::cell::Cell<u64>,
     /// The coarse rebuild: 0 not made, 1 made whole, 2 stopped part way.
     coarse: std::cell::Cell<u8>,
+    /// Every person the build made, by its shape's path (tests: what pins [`persons`] to it).
+    #[cfg(test)]
+    homos: std::cell::RefCell<Vec<(String, crate::homo::Homo)>>,
 }
 
 /// What follows the parts' meshes in a build ([`Tally::after`]).
@@ -2359,10 +2362,8 @@ fn build_parts(
     // the ops of every part and `finish` it passes through on the way out.
     let had_before = tally.terrain.borrow().is_some();
     for part in &recipe.parts {
-        if let Some(w) = &part.when {
-            if ctx.eval(w, &format!("{}.when", part.path))? == 0.0 {
-                continue;
-            }
+        if !ctx.part_on(part)? {
+            continue;
         }
         let had = tally.terrain.borrow().is_some();
         let made_mark = tally.made.borrow().len();
@@ -2839,6 +2840,15 @@ impl Ctx<'_> {
             return Err(e(path, ErrorCode::Geometry, "the outline crosses or touches itself"));
         }
         Ok(pts)
+    }
+
+    /// Whether the build makes a part: not when its `when` is 0. The one place the rule is read:
+    /// the build and [`persons`] both call it.
+    fn part_on(&self, part: &PartDef) -> Result<bool, RecipeError> {
+        match &part.when {
+            Some(w) => Ok(self.eval(w, &format!("{}.when", part.path))? != 0.0),
+            None => Ok(true),
+        }
     }
 
     /// Builds a shape: its triangle count is predicted (an upper bound) and checked against the
@@ -3402,25 +3412,52 @@ pub struct PersonPart {
 /// but its colour): a person carrying one is not in its own frame.
 const PLACING: [&str; 12] = ["at", "rotate", "scale", "stretch", "mirror", "repeat", "elongate", "twist", "bend", "round", "shell", "displace"];
 
-/// The people a recipe's parts make as their own shape, each resolved from the recipe's numbers
-/// exactly as a build resolves it (its refusals at the shape's path), and whether the recipe binds
-/// a skin (`rig`). A person inside a boolean, a generator or an include is not looked for.
-pub fn persons(recipe: &Recipe, values: &[(&str, f64)], style: &Style) -> Result<(Vec<PersonPart>, bool), RecipeError> {
+/// A person part the build does not make: its `when` is 0 at the values asked.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NotBuilt {
+    /// The part's name.
+    pub part: String,
+    /// The path of the `when` that switched it off (`parts[1].when`).
+    pub when: String,
+}
+
+/// The people a recipe makes ([`persons`]).
+#[derive(Clone, Debug)]
+pub struct Persons {
+    /// The people the build makes, in the recipe's order.
+    pub people: Vec<PersonPart>,
+    /// The person parts it does not make, with the `when` that says so.
+    pub not_built: Vec<NotBuilt>,
+    /// Whether the recipe binds a skin (`rig`).
+    pub skinned: bool,
+}
+
+/// The people a recipe's parts make as their own shape, found by the build's own decisions: a part
+/// whose `when` is 0 is not built ([`Ctx::part_on`], listed in `not_built`), and each person is
+/// resolved by the build's own [`Ctx::person`] at the build's seed (`seed`, else the recipe's), so
+/// a recipe the build refuses for a person (a `smooth` past the widest join among them) is refused
+/// here with the build's error. A person inside a boolean, a generator or an include is not
+/// looked for.
+pub fn persons(recipe: &Recipe, values: &[(&str, f64)], seed: Option<u64>, style: &Style) -> Result<Persons, RecipeError> {
     let vars = eval_vars(recipe, values)?;
     let tally = Tally::default();
-    let ctx = Ctx { vars: &vars, style, seed: recipe.seed, tally: &tally, coarse: false, paint: std::cell::Cell::new([1.0; 4]) };
-    let mut out = Vec::new();
+    let ctx = Ctx { vars: &vars, style, seed: seed.unwrap_or(recipe.seed), tally: &tally, coarse: false, paint: std::cell::Cell::new([1.0; 4]) };
+    let (mut people, mut not_built) = (Vec::new(), Vec::new());
     for part in &recipe.parts {
         let Source::Shape(n) = &part.source else { continue };
         if n.op != "homo" {
             continue;
         }
-        let (body, shaping) = ctx.figure_body_as(n, crate::homo::SHAPING)?;
+        if !ctx.part_on(part)? {
+            not_built.push(NotBuilt { part: part.name.clone(), when: format!("{}.when", part.path) });
+            continue;
+        }
+        let (_, homo, _, _) = ctx.person(n)?;
         let mut moved_by: Vec<String> = part.ops.iter().map(|o| format!("ops.{}", o.op)).collect();
         moved_by.extend(PLACING.iter().filter(|f| n.get(f).is_some()).map(|f| (*f).to_string()));
-        out.push(PersonPart { part: part.name.clone(), path: n.path.clone(), homo: crate::homo::Homo::new(&body, &shaping), moved_by });
+        people.push(PersonPart { part: part.name.clone(), path: n.path.clone(), homo, moved_by });
     }
-    Ok((out, recipe.rig.is_some()))
+    Ok(Persons { people, not_built, skinned: recipe.rig.is_some() })
 }
 
 mod caro;

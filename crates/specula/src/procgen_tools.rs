@@ -273,16 +273,13 @@ fn sight_nodes(tools: &Tools, session: &SessionInfo, ctx: &Context, args: &Json)
         Ok(r) => r,
         Err(e) => return recipe_err(&e, &format!("{rel}: ")),
     };
-    let vals = match params_of(args, "params") {
-        Ok(v) => v,
-        Err(o) => return o,
-    };
-    let refs: Vec<(&str, f64)> = vals.iter().map(|(k, v)| (k.as_str(), *v)).collect();
-    match specula_model::recipe::persons(&recipe, &refs, &style) {
-        Ok((people, skinned)) if ask.picture.is_some() => crate::nodes_view::person_nodes(&ask, &people, skinned)
-            .and_then(|(person, nodes)| crate::nodes_view::picture(tools, session, &ask, person, nodes, &vals))
+    // (The params were checked as model_build's, with the other arguments, before the read.)
+    let refs: Vec<(&str, f64)> = ask.params.iter().map(|(k, v)| (k.as_str(), *v)).collect();
+    match specula_model::recipe::persons(&recipe, &refs, ask.seed, &style) {
+        Ok(found) if ask.picture.is_some() => crate::nodes_view::person_nodes(&ask, &found)
+            .and_then(|(person, nodes)| crate::nodes_view::picture(tools, session, &ask, person, nodes))
             .unwrap_or_else(|(code, message, extra)| err(code, message, extra)),
-        Ok((people, skinned)) => crate::nodes_view::answer_people(&ask, &people, skinned).unwrap_or_else(|(code, message, extra)| err(code, message, extra)),
+        Ok(found) => crate::nodes_view::answer_people(&ask, &found).unwrap_or_else(|(code, message, extra)| err(code, message, extra)),
         Err(e) => recipe_err(&e, &format!("{rel}: ")),
     }
 }

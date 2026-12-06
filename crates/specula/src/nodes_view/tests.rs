@@ -9,7 +9,8 @@ fn median_man() -> &'static (Vec<PersonPart>, Nodes) {
         let text = r#"{"name": "man", "parts": [{"name": "body", "material": "stone", "shape": {"op": "homo", "sex": "male"}}]}"#;
         let style = Style::parse(r##"{"materials":{"stone":{"color":"#808080"}}}"##).expect("the style parses");
         let recipe = specula_model::Recipe::parse(text, &style).expect("the recipe parses");
-        let (people, skinned) = specula_model::recipe::persons(&recipe, &[], &style).expect("the person resolves");
+        let found = specula_model::recipe::persons(&recipe, &[], None, &style).expect("the person resolves");
+        let (people, skinned) = (found.people, found.skinned);
         assert!(!skinned);
         let nodes = vinculum::of_homo(&people[0].homo, &vinculum::BANDS).expect("the nodes are placed");
         (people, nodes)
@@ -152,14 +153,14 @@ fn what_is_not_a_person_at_rest_is_refused_by_name() {
     let (people, _) = median_man();
     let a = ask("{}");
     let code = |r: Result<ToolOutput, Refusal>| r.err().map(|e| e.0);
-    assert_eq!(code(answer_people(&a, &[], false)), Some("not_a_person"));
-    assert_eq!(code(answer_people(&a, people, true)), Some("skinned"));
+    assert_eq!(code(answer_people(&a, &ps(&[], false))), Some("not_a_person"));
+    assert_eq!(code(answer_people(&a, &ps(people, true))), Some("skinned"));
     let mut moved = people[0].clone();
     moved.moved_by = vec!["ops.move".into()];
-    assert_eq!(code(answer_people(&a, &[moved], false)), Some("moved"));
+    assert_eq!(code(answer_people(&a, &ps(&[moved], false))), Some("moved"));
     let two = [people[0].clone(), PersonPart { part: "other".into(), ..people[0].clone() }];
-    assert_eq!(code(answer_people(&a, &two, false)), Some("several_people"));
-    assert_eq!(code(answer_people(&ask(r#"{"part": "nobody"}"#), &two, false)), Some("part_not_found"));
+    assert_eq!(code(answer_people(&a, &ps(&two, false))), Some("several_people"));
+    assert_eq!(code(answer_people(&ask(r#"{"part": "nobody"}"#), &ps(&two, false))), Some("part_not_found"));
 }
 
 /// What a drawing must be against its answer: every dot at its node's answer pixel, every line
@@ -421,6 +422,19 @@ fn the_engine_sides_refusals_are_each_by_name() {
     // The call's recipe as the assets root takes it on Windows (`\`) names the entity's.
     let o = NodesOverlay { recipe: r"recipes\man.json".into(), ..overlay("/man", Fault::None) };
     assert_eq!(refused(&o).map(|r| r.0), None);
+    // A call's `seed` (as model_build's) is the seed the entity must be built at: the seeded one
+    // is then taken, the unseeded one refused.
+    let seeded = ask(&format!(r#"{{{FRONT}, "kinds": ["joint"], "seed": 3}}"#));
+    assert_eq!(seeded.seed, Some(3));
+    assert_eq!(refused(&NodesOverlay { seed: seeded.seed, ..overlay("/seeded", Fault::None) }).map(|r| r.0), None);
+    assert_eq!(refused(&NodesOverlay { seed: seeded.seed, ..overlay("/man", Fault::None) }).map(|r| r.0), Some("other_seed"));
+    let mut bad = Json::parse(r#"{"recipe": "recipes/man.json", "seed": 1000001}"#).unwrap();
+    assert!(Ask::parse(&bad).is_err(), "a seed past model_build's is refused");
+    bad.set("seed", Json::Null);
+    bad.set("params", Json::parse(r#"{"bad name": 1}"#).unwrap());
+    assert!(Ask::parse(&bad).is_err(), "params are checked as model_build's");
+    bad.set("params", Json::parse(r#"{"height": 2e9}"#).unwrap());
+    assert!(Ask::parse(&bad).is_err(), "a param past model_build's range is refused");
     // Every engine-side code is one the answer gives back by name.
     for c in ["entity_not_found", "not_a_model", "other_recipe", "other_seed", "other_params", "posed"] {
         assert!(DRAW_REFUSALS.contains(&c), "{c}");
@@ -462,4 +476,98 @@ fn a_picture_is_asked_with_a_camera_and_a_form_view() {
     assert!(bad(&format!(r#"{{{FRONT}, "picture": {{"entity": "/man", "form": "wire"}}}}"#)).contains("form"));
     assert!(bad(&format!(r#"{{{FRONT}, "picture": {{}}}}"#)).contains("entity"));
     assert!(bad(&format!(r#"{{{FRONT}, "picture": {{"entity": "/man", "size": 3}}}}"#)).contains("size"));
+}
+
+fn ps(people: &[PersonPart], skinned: bool) -> Persons {
+    Persons { people: people.to_vec(), not_built: vec![], skinned }
+}
+
+#[test]
+fn a_person_the_build_does_not_make_is_refused_as_not_built() {
+    let (people, _) = median_man();
+    let woman = NotBuilt { part: "woman".into(), when: "parts[1].when".into() };
+    let both = Persons { people: vec![PersonPart { part: "man".into(), ..people[0].clone() }], not_built: vec![woman.clone()], skinned: false };
+    // One person built, one switched off: the built one is answered, not `several_people`.
+    let j = Json::parse(&answer_people(&ask("{}"), &both).unwrap().content.iter().find_map(|c| if let specula_protocol::Content::Text(t) = c { Some(t.clone()) } else { None }).unwrap()).unwrap();
+    assert_eq!(j.get("part"), Some(&Json::from("man")));
+    let (code, _, fields) = answer_people(&ask(r#"{"part": "woman"}"#), &both).unwrap_err();
+    assert_eq!(code, "not_built");
+    assert_eq!(fields, vec![("part", Json::from("woman")), ("when", Json::from("parts[1].when"))]);
+    let none = Persons { people: vec![], not_built: vec![woman], skinned: false };
+    assert_eq!(answer_people(&ask("{}"), &none).unwrap_err().0, "not_built");
+}
+
+/// The heaviest call the tests have: the median man, detailed, both ceilings at their most, a
+/// camera, and a picture.
+fn heaviest() -> Ask {
+    ask(&format!(r#"{{{FRONT}, "response_format": "detailed", "max_nodes": 256, "max_links": 512, "picture": {{"entity": "/man"}}}}"#))
+}
+
+fn held_bytes(nodes: &Nodes, a: &Ask) -> usize {
+    answer(nodes, a, Fault::None).to_string().len() + PICTURE_FIXED + a.max_nodes * PICTURE_PER_NODE + a.max_links * PICTURE_PER_LINK
+}
+
+#[test]
+fn the_answer_holds_its_ceiling_cut_from_the_end_before_drawing() {
+    let (_, nodes) = median_man();
+    let a = heaviest();
+    let fitted = fit(nodes, &a, ANSWER_BYTES);
+    assert!(held_bytes(nodes, &fitted) <= ANSWER_BYTES, "{} > {ANSWER_BYTES}", held_bytes(nodes, &fitted));
+    // A lower ceiling cuts from the end, before anything is drawn, and the cut says so.
+    let low = 48 * 1024;
+    let small = fit(nodes, &a, low);
+    assert!(small.max_nodes < a.max_nodes && held_bytes(nodes, &small) <= low);
+    let j = answer(nodes, &small, Fault::None);
+    let cut = j.get("cut").expect("a cut");
+    assert_eq!(cut.get("ceiling_bytes"), Some(&Json::from(low)));
+    assert_eq!(cut.get("asked").and_then(|x| x.get("max_nodes")), Some(&Json::from(256usize)));
+    let whole = answer(nodes, &Ask { picture: None, ..a.clone() }, Fault::None);
+    let first: Vec<&Json> = list(&whole, "nodes").iter().take(list(&j, "nodes").len()).map(|x| x.get("name").unwrap()).collect();
+    let kept: Vec<&Json> = list(&j, "nodes").iter().map(|x| x.get("name").unwrap()).collect();
+    assert_eq!(first, kept, "the first nodes are kept");
+    // What is drawn is what is answered: the drawing at the fitted ask shows no more.
+    let d = drawing(nodes, &small, Fault::None);
+    assert!(d.dots.len() <= small.max_nodes);
+}
+
+fn every_number(j: &Json, out: &mut Vec<String>) {
+    match j {
+        Json::Arr(a) => a.iter().for_each(|x| every_number(x, out)),
+        Json::Obj(o) => o.iter().for_each(|(_, x)| every_number(x, out)),
+        Json::Str(_) | Json::Null | Json::Bool(_) => {}
+        n => out.push(n.to_string()),
+    }
+}
+
+#[test]
+fn every_number_is_short_and_every_bound_rounded_up() {
+    let (_, nodes) = median_man();
+    let a = ask(&format!(r#"{{{FRONT}, "response_format": "detailed", "max_nodes": 256, "max_links": 512}}"#));
+    let j = answer(nodes, &a, Fault::None);
+    let mut nums = Vec::new();
+    every_number(&j, &mut nums);
+    let longest = nums.iter().max_by_key(|s| s.len()).unwrap();
+    assert!(longest.len() <= 24, "{longest}");
+    for n in list(&j, "nodes") {
+        let i = n.get("i").and_then(Json::as_u64).unwrap() as usize;
+        let (Some(b), Some((_, e))) = (n.get("bound").and_then(Json::as_array), point_of(&nodes.nodes[i])) else { continue };
+        for k in 0..3 {
+            if let (Some(w), Some(x)) = (b[k].as_f64(), e[k]) {
+                assert!(w >= x, "node {i} bound {k}: {w} < {x}");
+            }
+        }
+    }
+    for (x, w) in [(0.0, 0.0), (1.0e-300, LEAST_BOUND), (0.012341, 0.0124), (1234.0, 1240.0), (123.0, 123.0)] {
+        assert_eq!(bound_num(x).as_f64(), Some(w), "{x}");
+    }
+    assert_eq!(bound_num(2.0e9), Json::Null);
+}
+
+#[test]
+fn the_cameras_frame_is_said() {
+    let (_, nodes) = median_man();
+    let numbers = ask(&format!("{{{FRONT}}}"));
+    let frame = |a: &Ask| answer(nodes, a, Fault::None).get("view").and_then(|v| v.get("frame")).cloned();
+    assert_eq!(frame(&numbers), Some(Json::from("model")));
+    assert_eq!(frame(&heaviest()), Some(Json::from("world")));
 }

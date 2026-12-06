@@ -22,7 +22,8 @@
 //!   so the nodes' frame is the model's.
 //! - **A camera** (optional): `sight_frame`'s own arguments (`eye`, `target`, `fov_y_deg`,
 //!   `ortho {height_m}`, `width`, `height`), in the model's frame, as a model entity at the origin
-//!   unturned and unscaled sees it. Each shown node gets its pixel from
+//!   unturned and unscaled sees it; with a picture, in the world's (the entity's transform applies
+//!   to the nodes; the answer's `view.frame` says which). Each shown node gets its pixel from
 //!   [`crate::sight_overlay::Painter::project`] on [`Camera::view_proj`], the overlay's own
 //!   projection (no second one is written), and its depth along the view.
 //! - **Bounds** (AGENTS rule 15; section 3's ceilings): at most [`MAX_NODES`] nodes and
@@ -61,7 +62,7 @@ use std::sync::Arc;
 use specula_core::numerus::{up, Measured};
 use specula_core::Json;
 use specula_model::nervus::vinculum::{self, Asked, Bad, Flag, Got, Kind, Miss, Nodes, Placed, Twin, Why};
-use specula_model::recipe::PersonPart;
+use specula_model::recipe::{NotBuilt, PersonPart, Persons};
 use specula_protocol::{ToolDef, ToolOutput};
 use std::collections::BTreeMap;
 
@@ -76,6 +77,20 @@ pub const CONCISE_DEFAULT: (usize, usize) = (48, 72);
 /// What the concise answer at its defaults stays under, bytes (section 3: "under 16 KB"; held by a test).
 #[cfg(test)]
 pub const CONCISE_BYTES: usize = 16 * 1024;
+/// The stated ceiling of one answer's text, bytes (review 5's M3), under the engine's own
+/// (262,144: TOOLS.md) with a quarter to spare. An answer that would pass it is cut from the end
+/// (nodes and links alike, by the share over) before anything is drawn ([`fit`]), and its `cut`
+/// says so, with the ceiling and what was asked; a filter (kinds, bone, prefix) reaches the rest.
+pub const ANSWER_BYTES: usize = 192 * 1024;
+/// What a picture adds to the numbers' answer, held as at most: the whole (the record's summary
+/// and `one_source`), and each shown node (its marks, a pixel the drawn view may give where the
+/// model's frame had none) and link (a `lines_differ` pair, its `pixels`).
+const PICTURE_FIXED: usize = 16 * 1024;
+const PICTURE_PER_NODE: usize = 128;
+const PICTURE_PER_LINK: usize = 32;
+/// A bound is written at least this, metres (rounded up: sound), and null past [`MOST_BOUND`].
+pub const LEAST_BOUND: f64 = 1.0e-9;
+pub const MOST_BOUND: f64 = 1.0e9;
 /// The longest bone name or part name argument.
 pub const MAX_WORD: usize = 64;
 /// The longest recipe path.
@@ -85,6 +100,10 @@ pub const MAX_PATH: usize = 256;
 #[derive(Clone, Debug)]
 pub struct Ask {
     pub recipe: String,
+    /// The recipe's parameter values, sorted by name, checked as `model_build`'s are.
+    pub params: Vec<(String, f64)>,
+    /// The seed the person is resolved at, as `model_build`'s (`None`: the recipe's own).
+    pub seed: Option<u64>,
     pub part: Option<String>,
     pub kinds: Option<Vec<Kind>>,
     pub bone: Option<String>,
@@ -94,6 +113,9 @@ pub struct Ask {
     pub format: Format,
     pub view: Option<View>,
     pub picture: Option<Picture>,
+    /// Set by [`fit`] where the answer was cut to its ceiling: (the ceiling, bytes; the
+    /// `max_nodes` and `max_links` asked).
+    pub trimmed: Option<(usize, usize, usize)>,
 }
 
 /// The picture asked with the numbers: a model entity's path and the form view to draw it in.
@@ -117,7 +139,7 @@ pub struct View {
 }
 
 const KEYS: &[&str] = &[
-    "recipe", "params", "part", "kinds", "bone", "prefix", "max_nodes", "max_links", "response_format", "eye", "target", "fov_y_deg", "ortho", "width", "height", "picture",
+    "recipe", "params", "seed", "part", "kinds", "bone", "prefix", "max_nodes", "max_links", "response_format", "eye", "target", "fov_y_deg", "ortho", "width", "height", "picture",
 ];
 
 fn kind_of(word: &str) -> Option<Kind> {
@@ -173,6 +195,10 @@ impl Ask {
     pub fn parse(args: &Json) -> Result<Ask, String> {
         check_keys(args, "sight_nodes", &[KEYS])?;
         let recipe = word(args, "recipe", MAX_PATH)?.ok_or("'recipe' is required: a person recipe under the assets root (e.g. recipes/person.json)")?;
+        // (Checked as `model_build`'s are, before the recipe file is read.)
+        let params = crate::tools::params_arg(args)?.unwrap_or_default();
+        let seed = crate::tools::int_arg(args, "seed", 0, crate::world::MAX_MODEL_SEED)?;
+        crate::world::ModelSpec { recipe: recipe.clone(), params: params.clone(), seed }.check().map_err(|e| e.message)?;
         let part = word(args, "part", MAX_WORD)?;
         let kinds = match args.get("kinds") {
             None | Some(Json::Null) => None,
@@ -240,7 +266,7 @@ impl Ask {
                 Some(Picture { entity, form })
             }
         };
-        Ok(Ask { recipe, part, kinds, bone, prefix, max_nodes, max_links, format, view, picture })
+        Ok(Ask { recipe, params, seed, part, kinds, bone, prefix, max_nodes, max_links, format, view, picture, trimmed: None })
     }
 
     fn passes(&self, p: &Placed) -> bool {
@@ -252,8 +278,9 @@ type Refusal = (&'static str, String, Vec<(&'static str, Json)>);
 
 /// The person asked for among a recipe's, refused by name where it is none, several, moved or
 /// skinned; then its nodes placed and answered.
-pub fn answer_people(ask: &Ask, people: &[PersonPart], skinned: bool) -> Result<ToolOutput, Refusal> {
-    let (person, nodes) = person_nodes(ask, people, skinned)?;
+pub fn answer_people(ask: &Ask, found: &Persons) -> Result<ToolOutput, Refusal> {
+    let (person, nodes) = person_nodes(ask, found)?;
+    let ask = &fit(&nodes, ask, ANSWER_BYTES);
     let mut j = answer(&nodes, ask, Fault::None);
     j.set("recipe", Json::from(ask.recipe.as_str()));
     j.set("part", Json::from(person.part.as_str()));
@@ -262,10 +289,22 @@ pub fn answer_people(ask: &Ask, people: &[PersonPart], skinned: bool) -> Result<
 }
 
 /// The person asked for and its placed nodes (refusals as [`answer_people`] gives them).
-pub fn person_nodes<'p>(ask: &Ask, people: &'p [PersonPart], skinned: bool) -> Result<(&'p PersonPart, Nodes), Refusal> {
+pub fn person_nodes<'p>(ask: &Ask, found: &'p Persons) -> Result<(&'p PersonPart, Nodes), Refusal> {
+    let people = found.people.as_slice();
     let names = || Json::arr(people.iter().map(|p| Json::from(p.part.as_str())));
-    if skinned {
+    if found.skinned {
         return Err(("skinned", "the recipe binds a skin ('rig'): nodes are read at rest only, until a node can follow its bone's pose (NERVUS.md, section 3 (a))".into(), vec![]));
+    }
+    // A person part the build does not make (its `when` is 0 at these values), named or the only
+    // kind there is, is refused with the `when` that switched it off.
+    let unbuilt = |nb: &NotBuilt| -> Refusal {
+        ("not_built", format!("the build does not make the person part '{}': its '{}' is 0 at these params", nb.part, nb.when), vec![("part", Json::from(nb.part.as_str())), ("when", Json::from(nb.when.as_str()))])
+    };
+    if let Some(nb) = ask.part.as_ref().and_then(|name| found.not_built.iter().find(|nb| &nb.part == name)) {
+        return Err(unbuilt(nb));
+    }
+    if let (None, [], [nb, ..]) = (&ask.part, people, found.not_built.as_slice()) {
+        return Err(unbuilt(nb));
     }
     let person = match (&ask.part, people) {
         (_, []) => return Err(("not_a_person", "no part of the recipe is a person ({\"op\": \"homo\"} as the part's own shape): nodes are read from a person's field".into(), vec![])),
@@ -490,7 +529,57 @@ fn nums(v: &[f64]) -> Json {
 }
 
 fn bounds_json(e: &[Option<f64>; 3]) -> Json {
-    Json::arr(e.iter().map(|x| x.map_or(Json::Null, Json::from)))
+    Json::arr(e.iter().map(|x| x.map_or(Json::Null, bound_num)))
+}
+
+/// A bound as the answer writes it (review 5's m1): rounded **up** to three significant digits
+/// (a bound may only grow), at least [`LEAST_BOUND`] (0 stays 0), null past [`MOST_BOUND`] or
+/// not a number. The written value is the nearest f64 to a decimal of three digits, checked not
+/// under the exact bound.
+pub fn bound_num(x: f64) -> Json {
+    if x == 0.0 {
+        return Json::from(0.0);
+    }
+    if x.is_nan() || x < 0.0 || x > MOST_BOUND {
+        return Json::Null;
+    }
+    if x <= LEAST_BOUND {
+        return Json::from(LEAST_BOUND);
+    }
+    let (mut m, mut e) = (x, 0i32);
+    while m >= 1000.0 {
+        m /= 10.0;
+        e += 1;
+    }
+    while m < 100.0 {
+        m *= 10.0;
+        e -= 1;
+    }
+    let mut r = specula_core::dmath::ceil_f64(m) as u64;
+    loop {
+        match format!("{r}e{e}").parse::<f64>() {
+            Ok(v) if v >= x => return Json::from(v),
+            Ok(_) => r += 1,
+            Err(_) => return Json::Null,
+        }
+    }
+}
+
+/// The ask cut to the answer's ceiling (`ceiling` bytes, with a picture's share held as at most
+/// what it adds), nodes and links from the end, before anything is drawn (review 5's M3).
+pub fn fit(nodes: &Nodes, ask: &Ask, ceiling: usize) -> Ask {
+    let mut a = ask.clone();
+    let extra = |a: &Ask| if a.picture.is_some() { PICTURE_FIXED + a.max_nodes * PICTURE_PER_NODE + a.max_links * PICTURE_PER_LINK } else { 0 };
+    loop {
+        let bytes = answer(nodes, &a, Fault::None).to_string().len() + extra(&a);
+        if bytes <= ceiling || (a.max_nodes == 0 && a.max_links == 0) {
+            return a;
+        }
+        let keep = |n: usize| ((n as u128 * ceiling as u128 / bytes as u128) as usize).min(n.saturating_sub(1));
+        a.trimmed = Some((ceiling, ask.max_nodes, ask.max_links));
+        a.max_nodes = keep(a.max_nodes);
+        a.max_links = keep(a.max_links);
+    }
 }
 
 /// A node's pixel in a view: `(pixel, depth along the view, in the image)`, `None` behind the
@@ -536,7 +625,7 @@ fn node_json(i: usize, p: &Placed, point: Option<Point>, nodes: &Nodes, ask: &As
         } else {
             // (The largest coordinate's bound; null when any is an estimate.)
             let most = e.iter().try_fold(0.0f64, |m, x| x.map(|x| m.max(x)));
-            f.push(("e", most.map_or(Json::Null, Json::from)));
+            f.push(("e", most.map_or(Json::Null, bound_num)));
         }
     }
     match &p.got {
@@ -544,7 +633,7 @@ fn node_json(i: usize, p: &Placed, point: Option<Point>, nodes: &Nodes, ask: &As
             "surface",
             Json::obj([
                 ("along", c.along.as_ref().map_or(Json::Null, |r| Json::from(r.value()))),
-                ("bound", c.along.as_ref().ok().and_then(|r| r.error()).map_or(Json::Null, Json::from)),
+                ("bound", c.along.as_ref().ok().and_then(|r| r.error()).map_or(Json::Null, bound_num)),
                 ("lo", Json::from(c.lo)),
                 ("hi", Json::from(c.hi)),
                 ("band", Json::from(c.band)),
@@ -633,22 +722,25 @@ pub fn answer(nodes: &Nodes, ask: &Ask, fault: Fault) -> Json {
     }
     let links_cut_n: usize = links_cut.values().sum();
     if !nodes_cut.is_empty() || links_cut_n > 0 {
-        j.set(
-            "cut",
-            Json::obj([
-                ("nodes", Json::from(passing.len() - shown.len())),
-                ("links", Json::from(links_cut_n)),
-                ("nodes_by_bone", by_bone(&nodes_cut)),
-                ("links_by_bone", by_bone(&links_cut)),
-                ("why", Json::from(format!("past max_nodes {} or max_links {} (at most {MAX_NODES} and {MAX_LINKS}); a link is shown only with both its ends", ask.max_nodes, ask.max_links))),
-            ]),
-        );
+        let mut cut: Vec<(&str, Json)> = vec![
+            ("nodes", Json::from(passing.len() - shown.len())),
+            ("links", Json::from(links_cut_n)),
+            ("nodes_by_bone", by_bone(&nodes_cut)),
+            ("links_by_bone", by_bone(&links_cut)),
+            ("why", Json::from(format!("past max_nodes {} or max_links {} (at most {MAX_NODES} and {MAX_LINKS}); a link is shown only with both its ends", ask.max_nodes, ask.max_links))),
+        ];
+        if let Some((ceiling, asked_nodes, asked_links)) = ask.trimmed {
+            cut.push(("ceiling_bytes", Json::from(ceiling)));
+            cut.push(("asked", Json::obj([("max_nodes", Json::from(asked_nodes)), ("max_links", Json::from(asked_links))])));
+            cut.push(("rest", Json::from("the answer was cut from the end to its byte ceiling before anything was drawn: ask with 'kinds', 'bone' or 'prefix' (or concise) for the rest")));
+        }
+        j.set("cut", Json::obj(cut));
     }
     j.set("nodes", Json::arr(shown.iter().map(|&i| node_json(i, &nodes.nodes[i], points[i], nodes, ask))));
     j.set(
         "links",
         Json::arr(links_shown.iter().map(|l| {
-            let mut f: Vec<(&str, Json)> = vec![("a", Json::from(l.a)), ("b", Json::from(l.b)), ("kind", Json::from(l.kind)), ("length", Json::from(l.length)), ("bound", l.bound.map_or(Json::Null, Json::from))];
+            let mut f: Vec<(&str, Json)> = vec![("a", Json::from(l.a)), ("b", Json::from(l.b)), ("kind", Json::from(l.kind)), ("length", Json::from(l.length)), ("bound", l.bound.map_or(Json::Null, bound_num))];
             if detailed {
                 f.push(("from", Json::from(nodes.nodes[l.a].node.name.as_str())));
                 f.push(("to", Json::from(nodes.nodes[l.b].node.name.as_str())));
@@ -708,6 +800,8 @@ pub fn answer(nodes: &Nodes, ask: &Ask, fault: Fault) -> Json {
                 ("width", Json::from(v.width)),
                 ("height", Json::from(v.height)),
                 ("max_labels", Json::from(MAX_LABELS)),
+                // (Review 5's m2: which frame eye and target were read in.)
+                ("frame", Json::from(if ask.picture.is_some() { "world" } else { "model" })),
                 ("pixels", Json::from("origin top-left, the overlay's projection (sight_overlay::Painter::project); null behind the near plane; depth along the view, metres")),
             ]),
         );
@@ -1168,7 +1262,9 @@ fn mark_dots(j: &mut Json, rec: &Json) -> (usize, Vec<usize>) {
 
 /// The call with a picture: the frame is asked of the engine with the nodes overlay, and the
 /// answer made at the view the engine drew with, checked against what it drew.
-pub fn picture(tools: &crate::tools::Tools, session: &specula_protocol::SessionInfo, ask: &Ask, person: &PersonPart, nodes: Nodes, params: &[(String, f64)]) -> Result<ToolOutput, Refusal> {
+pub fn picture(tools: &crate::tools::Tools, session: &specula_protocol::SessionInfo, ask: &Ask, person: &PersonPart, nodes: Nodes) -> Result<ToolOutput, Refusal> {
+    // (Cut to the ceiling before the frame is asked: what is drawn is what is answered.)
+    let ask = &fit(&nodes, ask, ANSWER_BYTES);
     let (Some(pic), Some(view)) = (&ask.picture, &ask.view) else {
         return Err(("invalid_argument", "'picture' needs a camera: 'eye' and 'target'".into(), vec![]));
     };
@@ -1185,9 +1281,7 @@ pub fn picture(tools: &crate::tools::Tools, session: &specula_protocol::SessionI
         Projection::Perspective => args.set("fov_y_deg", Json::from(cam.fov_y_deg)),
     };
     let mut frame = crate::tools::parse_frame(&args).map_err(|m| ("invalid_argument", m, vec![]))?;
-    let mut params = params.to_vec();
-    params.sort_by(|a, b| a.0.cmp(&b.0));
-    let overlay = Arc::new(NodesOverlay { entity: pic.entity.clone(), recipe: ask.recipe.clone(), params, seed: None, nodes, ask: ask.clone(), fault: Fault::None });
+    let overlay = Arc::new(NodesOverlay { entity: pic.entity.clone(), recipe: ask.recipe.clone(), params: ask.params.clone(), seed: ask.seed, nodes, ask: ask.clone(), fault: Fault::None });
     frame.overlays.max_labels = MAX_LABELS;
     frame.overlays.nodes = Some(overlay.clone());
     let out = tools.send(session, crate::tools::Command::Frame(frame));
@@ -1242,11 +1336,22 @@ pub fn picture(tools: &crate::tools::Tools, session: &specula_protocol::SessionI
 
 /// The tool's schema.
 pub fn definitions() -> Vec<ToolDef> {
-    let t = |ty: &str, d: &str| Json::obj([("type", Json::from(ty)), ("description", Json::from(d))]);
     let s = |d: &str, max: usize| Json::obj([("type", Json::from("string")), ("maxLength", Json::from(max)), ("description", Json::from(d))]);
     let int = |d: &str, lo: usize, hi: usize| Json::obj([("type", Json::from("integer")), ("minimum", Json::from(lo)), ("maximum", Json::from(hi)), ("description", Json::from(d))]);
     let num = |d: &str, lo: f64, hi: f64| Json::obj([("type", Json::from("number")), ("minimum", Json::from(lo)), ("maximum", Json::from(hi)), ("description", Json::from(d))]);
-    let vec3 = |d: &str| Json::obj([("type", Json::from("array")), ("items", Json::obj([("type", Json::from("number"))])), ("minItems", Json::from(3)), ("maxItems", Json::from(3)), ("description", Json::from(d))]);
+    // (Each coordinate within ±MAX_COORD, as `check_point` holds every position argument.)
+    let most = f64::from(crate::world::MAX_COORD);
+    let vec3 = |d: &str| {
+        let item = Json::obj([("type", Json::from("number")), ("minimum", Json::from(-most)), ("maximum", Json::from(most))]);
+        Json::obj([("type", Json::from("array")), ("items", item), ("minItems", Json::from(3)), ("maxItems", Json::from(3)), ("description", Json::from(d))])
+    };
+    let params = Json::obj([
+        ("type", Json::from("object")),
+        ("maxProperties", Json::from(crate::world::MAX_MODEL_PARAMS)),
+        ("propertyNames", Json::obj([("type", Json::from("string")), ("pattern", Json::from("^[A-Za-z0-9_]{1,64}$"))])),
+        ("additionalProperties", Json::obj([("type", Json::from("number")), ("minimum", Json::from(-1.0e9)), ("maximum", Json::from(1.0e9))])),
+        ("description", Json::from("The recipe's parameter values, as model_build's (checked the same way, before the recipe is read)")),
+    ]);
     let kinds = Json::obj([
         ("type", Json::from("array")),
         ("items", Json::obj([("type", Json::from("string")), ("enum", Json::arr(["joint", "station", "place", "landmark"].map(Json::from)))])),
@@ -1262,7 +1367,8 @@ pub fn definitions() -> Vec<ToolDef> {
     ]);
     let props = vec![
         ("recipe", s("A recipe file under the assets root whose part is a person ({\"op\": \"homo\"})", MAX_PATH)),
-        ("params", t("object", "The recipe's parameter values")),
+        ("params", params),
+        ("seed", int("The seed, as model_build's (default: the recipe's own); a picture's entity must be built at the same", 0, crate::world::MAX_MODEL_SEED as usize)),
         ("part", s("The person part, when the recipe has several", MAX_WORD)),
         ("kinds", kinds),
         ("bone", s("Only nodes on this bone (its name)", MAX_WORD)),
@@ -1270,8 +1376,8 @@ pub fn definitions() -> Vec<ToolDef> {
         ("max_nodes", int("Nodes listed, 0..256 (default 48 concise, 256 detailed); the rest counted by bone", 0, MAX_NODES)),
         ("max_links", int("Links listed, 0..512 (default 72 concise, 512 detailed); the rest counted by bone", 0, MAX_LINKS)),
         ("response_format", Format::schema()),
-        ("eye", vec3("Camera position in the model's frame (with target): each node gets its pixel")),
-        ("target", vec3("Point the camera looks at (with eye; must differ from eye)")),
+        ("eye", vec3("Camera position (with target): in the model's frame without 'picture', in the world's with it (the entity's transform then applies to the nodes); the answer's view.frame says which. Each node gets its pixel")),
+        ("target", vec3("Point the camera looks at (with eye; must differ from eye), in the same frame as eye")),
         ("fov_y_deg", num("Vertical field of view, 10..120 (default 50)", 10.0, 120.0)),
         ("ortho", ortho),
         ("width", int("Image width 64..2048 (default 960)", 64, 2048)),
@@ -1299,8 +1405,10 @@ pub fn definitions() -> Vec<ToolDef> {
                       (each coordinate a reading with its bound) or why it was not placed (a code with its numbers); links from \
                       the skeleton and the rings (bone, parent, ring) with their lengths and bounds; buried rays apart. At rest \
                       only: a recipe with a rig, or a person part moved in the model, is refused by name. With eye and target \
-                      (sight_frame's camera arguments, in the model's frame) each node gets its pixel and depth. At most 256 \
-                      nodes and 512 links, the rest counted by bone; filter by kinds, bone or name prefix. Placed on your \
+                      (sight_frame's camera arguments: in the model's frame, or the world's with 'picture') each node gets its \
+                      pixel and depth. At most 256 nodes and 512 links, the rest counted by bone; filter by kinds, bone or name \
+                      prefix. The answer's text is at most 196,608 bytes: past it, nodes and links are cut from the end (the \
+                      'cut' says so). Every bound is written rounded up to three significant digits. Placed on your \
                       connection's thread (about 9,000 field readings). With 'picture': {entity} the same call takes a \
                       sight_frame of that model entity (clay by default) with the nodes drawn as dots, the links as lines and \
                       at most 64 labels, at the entity's world matrix; every node says whether it was drawn, from the frame \
