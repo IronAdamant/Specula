@@ -942,7 +942,9 @@ slope at `x` laid in the plane and made unit, else the ray from the bone's point
 quarter of a millimetre doubling to 1.6 cm; where both read beyond caro's slack with opposite signs,
 the field, being continuous, is zero on that segment, so a surface point lies within `e` (and the
 points' rounding) of `x`. That rests on the slack as the field outline does; where no `e` under
-`δ_P` serves, `δ_P` is taken. At most 14 readings of the field and 6 for the slope a point. Each `a_i` is 1-Lipschitz, so at the surface point
+`δ_P` serves, `δ_P` is taken, and the section says how many of its points were (`Section::at_delta_p`).
+At most 14 readings of the field and 6 for the slope a point, counted (`Section::field_evals`, and
+the parts' readings `part_evals`); joined parts past the 16 named are counted (`joined_left`). Each `a_i` is 1-Lipschitz, so at the surface point
 it differs from its value at the point read by at most `δ`, and each is read within caro's slack
 `σ(x)` (7.6, "In `f32`": counted and tested, not proved; the instruments' own footing). A
 difference of two values, or of a value and `S`'s least, moves by at most `2(δ + σ)`. **A label is

@@ -147,6 +147,8 @@ fn the_median_mans_limb_tapes_are_read_and_reported() {
         let delta = (3.0f64.sqrt() * h + SIGMA_D) / kap;
         let read = section_beside(&mesh, flesh, &skeleton, i, t, delta).unwrap_or_else(|e| panic!("{bone} {what}: not measured: {}", e.why()));
         assert!(matches!(read.chosen, Chosen::Holds), "{bone} {what}: the loop read does not hold the bone");
+        // What was read is counted: six for each point's slope, at least two for its distance.
+        assert!(read.field_evals >= 8 && read.part_evals > 0 && read.joined_left == 0, "{bone} {what}: field {} and part {} readings, {} joined parts past the cap", read.field_evals, read.part_evals, read.joined_left);
         let tape = read.tape.as_ref().unwrap_or_else(|e| panic!("{bone} {what}: tape not measured: {}", e.why()));
         let e = tape.error().unwrap();
         let want = body.dimension(dimension).unwrap() / 1000.0;

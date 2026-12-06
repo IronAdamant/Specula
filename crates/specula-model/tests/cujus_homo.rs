@@ -149,16 +149,21 @@ fn both_instruments_say_one_thing_of_the_median_mans_limbs() {
         // Every station of every bone, by both.
         let mut counts: BTreeMap<(&'static str, &'static str), usize> = BTreeMap::new();
         let mut rows = Vec::new();
+        let (mut at_delta_p, mut field_evals, mut part_evals) = (0usize, 0usize, 0usize);
         for (i, b) in m.skeleton.bones().iter().enumerate() {
             for &t in &b.stations {
                 let t = f64::from(t);
                 let (mesh, fld) = (by_mesh(&m, flesh, i, t, m.delta), by_field(&m, flesh, i, t));
+                if let Ok(sec) = section_beside(&m.mesh, flesh, &m.skeleton, i, t, m.delta) {
+                    (at_delta_p, field_evals, part_evals) = (at_delta_p + sec.at_delta_p, field_evals + sec.field_evals, part_evals + sec.part_evals);
+                }
                 *counts.entry(("mesh", mesh.word())).or_default() += 1;
                 *counts.entry(("field", fld.word())).or_default() += 1;
                 rows.push(format!("{} {t:.4}: mesh {}; field {}{}", b.name, mesh.word(), fld.word(), if mesh.word() == fld.word() { "" } else { "  (differ)" }));
             }
         }
-        let head: Vec<String> = counts.iter().map(|((who, w), n)| format!("{who} {w}: {n}")).collect();
+        let mut head: Vec<String> = counts.iter().map(|((who, w), n)| format!("{who} {w}: {n}")).collect();
+        head.push(format!("mesh points labelled at delta_P (no certified distance): {at_delta_p}; readings of the body's field {field_evals}, of parts {part_evals}"));
         let _ = std::fs::write(&path, lines.join("\n") + "\n\n" + &head.join("\n") + "\n\n" + &rows.join("\n") + "\n");
     }
 }
