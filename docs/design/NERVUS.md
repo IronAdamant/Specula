@@ -1026,6 +1026,570 @@ Re-run after review 2's fixes (release and debug, the reports identical save the
 count above unchanged; over the 70 stations the mesh instrument labelled 28 points at `δ_P` (no
 distance under it certified), with 90,462 readings of the body's field and 36,910 of parts.
 
+## The mesh tied to the field (designed 2026-12-06; nothing of it is built)
+
+**The owner's ask (2026-12-06):** "link the mesh with the numbers and make sure they're accurate
+and in one"; and, the same day, "a mesh skin linked to the nodes where numbers are". Today a
+body's numbers live in its field (`caro`; read by `ambitus` and `cujus`) and its mesh is a
+separate object that only approximates it (read by `sectio` and `inversa`). Nothing joins them: a
+vertex does not know which bone made it, how far it lies from the true surface, or whether its
+normal agrees with the field. This part designs **one record, the tie** (`vinculum`), that joins
+every vertex and face of a body's mesh to the field, and every named place of the generator to the
+mesh, each number with its bound. **It reads a mesh against the field it was made from; it changes
+nothing of how a mesh is made** (the mesher is parked). What a fault of the mesher is, it reports by
+address; it never mends one.
+
+**Said plainly first** (corrected after review 1, `C:/lv/lanes/rev-nerv4/1/review1.md`, 2026-12-06):
+
+- **Which body the mesh is tied to (T3).** The surface is `E`'s zero set (7.15's `E`, `H` below) for
+  **this flesh's stored numbers**, in the field's frame, mapped into the model by the part's
+  transform `A`; **given B** (7.15 E0: `|E| ≤ dist` and 1-Lipschitz rest on B, unchecked until 7.15's
+  item 7) **and** given the reading (caro's slack today, `[E]` later). D1, D2, S and V4 rest on B
+  today, not only the `[E]` path. The record's header and every instrument's source say so.
+- **What a node is, in data (T9),** so that a face's nodes are added later as data without changing
+  the record: a `name` (the generator's own address, the same name an agent writes to change it), a
+  `kind`, a `bone`, an origin in the bone's frame (`t` unrestricted, so below the head or past the
+  tail, plus an offset `(u, v)`), a **3D unit direction** in the bone's frame (or azimuth and
+  elevation), the part whose surface is meant (own or any), the twin rule for `_r`, and three
+  values: **asked** (the generator's number), **got** (on the field's surface, with its band) and
+  **mesh** (the nearest point and its distance). Section 2.
+- **A node is not placed, with its reason (T8),** where its crossing is another part's surface
+  (the part named), or where the crossing cannot be certified (no outside point within the cap; a
+  ray that cannot be traced). Section 2.
+- **Where the join width is 0 (T6)** (a standing person's knee, elbow and wrist, and straight trunk
+  joints, inside their seam discs: FABRICA `0cc51744`, section 1; `caro.rs:1049`) **the shares are a
+  step, with no bound**: the least's share is 1 (ties: the code's order). Section 1, S.
+
+**Decided by the lead on review 1's five questions (2026-12-06):**
+
+1. **Shading a person from its field** (`op: "homo"` given `FieldNormals`) **and skipping the
+   smooth-angle split are not this lane's:** they change built models (normals, vertex buffers,
+   `Model::hash`, and through a person's reserve possibly the grid). Put to the owner as changes to
+   built models (section 9). **Rule: the tie is never charged to a build's work and can never change
+   a grid or a mesh** (T12): a person's grid is chosen with the charges after its mesh reserved
+   (`procgen::Owed`, `recipe.rs:1414`), so a new charge there could lower the grid and change the
+   mesh; the tie runs on request, offloaded, under its own ceiling.
+2. **"Certainly joined" is not derived, so it is not claimed.** `cujus` keeps its three verdicts;
+   the record names the third honestly ("not certainly own nor another's"). Splitting uncertain from
+   joined is "derive it as text first", not in this build list (section 9).
+3. **The nodes view is for the rest pose only in this lane.** A posed or animated body is refused
+   with a named reason (a structured error) until the skin is bound and a node can follow its bone's
+   pose. That is the next step after binding, not a permanent limit.
+4. **One source.** The tie reads every part's value through caro's one interface (T13, section 1,
+   S), and the skin-binding rule (FABRICA.md, "The skin bound to the bones, derived", on another
+   branch) is to derive its weights from the same interface. Its cost: about 15 more readings a
+   vertex on a person.
+5. **The build list is reordered** as the review gives it (section 8): nodes from the field and the
+   nodes view first.
+
+**Decided: read after the fact, never carried through the build.** Between the mesher and the
+built model a vertex is welded (`Shape::finalize_with_uvs`, 10 µm), split where faces turn past the
+smooth angle, appended part after part (`MeshData::merge`), and at a coarser level moved to the
+mean of its cell (`lod::cluster`). Carrying an attribute through all of that would touch every one
+of those steps and still say nothing of where a moved vertex now is. So the tie is computed **on
+the finished mesh of each level**, from three things only: the level's `MeshData`, the body's
+`Flesh`, and the transform from the field's frame to the part's (`FieldNormals::to_part`, today
+dropped after assembly). This is 7.15's choice (a posteriori) made for the mesh: it asks nothing of
+what the build did, and stays true when the build changes.
+
+**Words.** `H` the exact field of caro's stored numbers (7.15's `E`; NERVUS's `H` above), 1-Lipschitz
+(DISTANCE_FIELDS 7.3 (2), 7.9 (3)), with `|H(x)| ≤ dist(x, Z)` (7.3 (3), 7.5 (3); 7.15's E0), where
+`Z = {H = 0}` is **the surface**: the body, not the mesh and not the zero set of caro's `f32` value
+(7.15: that set has no Lipschitz bound and is never what a certificate is about). `F̃(q)` and `σ(q)`
+as in "The outline read from the field". A mesh point `y` (model frame) is read at `q = fl₃₂(A⁻¹ y)`,
+`A` the part's transform. **A stored `f32` affine is almost never an exact similarity (T2)**, so no
+similarity is asked for: distances are bounded through `A`'s least and greatest singular values,
+`s_min` and `s_max`, computed from `AᵀA` in `f64` with their rounding counted (`s_min` rounded down,
+`s_max` up). A distance `δ` in the field's frame is at least `s_min δ` and at most `s_max δ` in the
+model. Only a singular or non-finite `A` is refused (`not measured: the part's transform cannot be
+inverted`), as `FieldNormals::shade` refuses it. **A mirror** (`det A < 0`): the field's slope maps
+to the model as `A⁻ᵀ ∇H`, whose outward sense holds for any invertible `A`; F1 reads a face's normal
+from its winding in the model and compares it with that mapped slope, so the test needs no flip, and
+a mirrored part whose winding the build did not reverse reads every face turned. **This body, given
+B** (T3): the surface tied to is `E`'s zero set for this flesh's stored numbers, in the field's
+frame, mapped by `A`; D1, D2, S and V4 rest on B (7.15 E0) and on the reading. `ρ(y)`: the rounding of `q` from the exact preimage, `2⁻²² |q|₁`
+(cujus's `rounding`) plus `8u` of `|A⁻¹| |y|` for the `f64` inverse, rounded up.
+
+**One reading function, so that 7.15 drops in.** Every place below that reads the field reads it
+through one function, `side(q) -> [lo, hi]`: today `[F̃(q) − σ(q), F̃(q) + σ(q)]` (resting on caro's
+slack, counted and tested, not proved); after 7.15's item 9, `[E_lo(q), E_hi(q)]` (proved, given B
+and 7.3 to 7.13). A point is **certified inside** where `hi < 0`, **outside** where `lo > 0`, else
+**unknown**; an unbounded or `ENTIRE` enclosure is unknown, never a side. A part's own value has the
+same function (`part_side(i, q)`). Each reading's source says which it rests on; nothing else in the
+record changes when the enclosure arrives, save that its floors fall by about ten orders (7.15, "What
+it buys").
+
+### 1. The record
+
+**Per vertex** (one entry per vertex of the level as stored; the welded and the split copies of one
+point read alike and are reported once, by the lowest index, with the count of copies):
+
+| Field | Unit | What | Bound and where it comes from |
+|---|---|---|---|
+| V1 place | m | the vertex's position as stored | exact (it is the mesh) |
+| V2 value | m | `side(q)` | the slack (counted), or `[E]` (proved) |
+| V3 off the surface | m | an interval `[d_lo, d_hi]` for `dist(y, Z)`, and the side (in, out, unknown) | **D1** and **D2** below: proved given the reading function |
+| V4 whose | | `cujus`'s verdict, its three as they are: own, another's (with the part), or not certainly own nor another's (cujus's `Joined`, named so); and the part read least (the owner) | cujus's derivation (7.8, 7.9) at `δ` = the field-frame `d_hi` (T1: before `A`'s scale; `label` takes a field-frame `δ`): proved given the reading and B |
+| V5 shares | ratio | 7.9's shares `w*_i` of **every** part (T13: from `Flesh::part_values`, uncull'd), at the vertex and at the surface; where the join width is 0, "a step: no bound" (T6) | **S** below: proved given the reading, B, 7.8 and 7.9 |
+| V6 station | m, rad | for each named part: its bone, `τ` along it (metres and share of its length), and the angle round it in the bone's frame `(s, w)` | `τ` is 1-Lipschitz in the point: within `d_hi` of the surface point's, plus the frame's rounding (as `skeleton.point`) |
+| V7 slope | rad | the field's slope made unit (`Flesh::normal_at`) and its angle to the vertex's normal and to each face round it | **estimate** (below) |
+| V8 thin | m | where a line through the vertex along V7 crosses `Z` twice within the mesher's cell: the span | proved given the reading (below); its absence proves nothing |
+
+- **D1 (how far at least).** If `side(q)` is certified, `dist(q, Z) ≥ |H(q)| ≥ min(|lo|, |hi|)`: the
+  open ball of that radius about `q` lies on one side of `Z` (2.3's free ball). So `d_lo = s_min ·
+  max(0, min(|lo|, |hi|) − ρ)` (T2), and 0 where the side is unknown. *Proof:* the free ball, and
+  `dist(·, Z)` is 1-Lipschitz, so the preimage's rounding moves it by at most `ρ`. ∎
+- **What `|H|` does not give: how far at most.** `|H|` is a bound of the distance from below only.
+  The body's value reads short of the distance by the divisor (1.25), by each part's `L` and by 7.3
+  (4)'s `ρ = M/m`; 7.3 (4) bounds the distance from above by `L ρ |F|` for one part, outside, where
+  `n ≤ 2`, and **no such bound is derived for the join of parts: NOT PROVED**. So an upper bound is
+  found another way:
+- **D2 (how far at most, by a bracket).** On the line `q + t u`, if `side` is certified with
+  opposite signs at `t_a < 0 < t_b` (or both on one side of 0), `H` is continuous and so is 0
+  between them: `dist(q, Z) ≤ max(|t_a|, |t_b|)`. So `d_hi = s_max · (max(|t_a|, |t_b|) + ρ +
+  ρ_ends)` (T2); the field-frame `d_hi` is the same without `s_max`. `u` may be any unit direction
+  (it decides how tight, not whether true); the record takes V7's. The search is `cujus::within`'s
+  (doubling from 0.25 mm to the cap), then **bisection** between the last certified point of the
+  vertex's own side and the first of the other, until a midpoint is unknown. No bracket under the
+  cap: `d_hi` is **not measured** (`far`), never the cap. **Three things this bracket is (T4):**
+  (a) where `side(q)` is unknown there is no own side to bisect from: the bracket is two-sided,
+  certified points of opposite sides at `t_a < 0 < t_b`, and `d_hi = max(|t_a|, |t_b|)` (scaled and
+  rounded as above); (b) the steps actually available are `within`'s `STEPS`, which end at 1.6 cm
+  whatever the cap, so `d_hi ≤ 1.6 cm` where a bracket is found (the probe's "under 3.2 cm" below
+  is the segment); (c) `d_hi` bounds the distance to **any** sheet of `Z` (the far side of a thin
+  limb, another part, a sheet the mesh does not have): it is the distance to the body, not to "the
+  vertex's own sheet". That is exactly why F2 and D say nothing of a fused or missing limb
+  (section 4).
+- **How tight.** A bracket cannot close below where `side` is unknown on both its ends: about `2σ /
+  g` across, `g` the field's slope along `u` (about 1 mm on a thigh today, as the field outline's
+  floor; about `1e-13` m on `[E]`). So today `d_hi − d_lo` is at least a few tenths of a millimetre
+  wherever the vertex is near the surface. **Measured** (a probe, release, 2026-12-06: the median man
+  built from his recipe, `lods[0]`, 12,297 vertices, 21,112 triangles, cell 1.59 cm; doubling only,
+  no bisection): 4,262 vertices are certified off the surface, `d_lo` at most **2.30 mm** (99th
+  percentile 0.80 mm); `d_hi` at the 50th, 99th percentile and most 1.0, 4.0 and 8.0 mm; every vertex
+  bracketed under 3.2 cm; 5.87 readings a vertex for the bracket. So the mesher's vertices are
+  certified at least 2.3 mm off the field's surface at the worst place (0.14 of a cell), where the
+  mesh instrument's estimate `√3 h` is 27.6 mm.
+- **V4.** The owner is the part read least at `q` (ties: the lower index), chosen among the same
+  parts `label` reads. `cujus::Rule::of(flesh, owner's bone).label(q, δ)`, `δ` the **field-frame**
+  `d_hi` (T1), gives the verdict. **`label` is unchanged (T7; decided 2026-12-06):** its third
+  verdict, `Joined`, means "not certainly own nor another's" and the record names it so; "certainly
+  joined" (some part outside the bone's own has a positive share at every point within `δ`) is not
+  derived anywhere and is not claimed (section 9). So no existing instrument or pinned count moves
+  (`ambitus` and `sectio` read only `Whose`). A vertex with `d_hi` not measured is uncertain
+  (a `δ` that is not a distance bounds nothing: cujus's own rule). *Another* cannot be the answer for
+  the owner's own bone (nothing reads under the least); it is the answer when the vertex is asked
+  against a bone named from outside (a skin binding, a seeded label: section 5).
+- **S (the shares, and how far they move).** At one level, `w* = P(−a/k)` (7.9 (5): the nearest
+  point of the shares' simplex), unchanged by adding one number to every value (the simplex lies in
+  `Σ w = 1`), so `w* = P(−d̄/k)` with `d̄_i = min(a_i − m, k)` (a value `k` or more above the least has
+  share 0 either way, 7.9 (6), and `λ` is unchanged). A nearest-point map onto a convex set moves no
+  farther than its argument, so for two readings `(a, k)` and `(a′, k′)`:
+  `|w* − w*′|₂ ≤ |d̄/k − d̄′/k′|₂ ≤ √n (2 max_i |a_i − a′_i| + |k − k′|) / min(k, k′)`,
+  `n` the values within the width of the least at either reading. *The step, corrected (T5):* with
+  separate caps `min(d_i, k)` and `min(d′_i, k′)` a component moves by `max(|Δd_i|, |Δk|)`, not
+  `|Δd_i|`, so cap both at `c = max(k, k′)` instead (the shares are unchanged: `λ ≤ k ≤ c`), and
+  first drop the parts at or beyond the width at both readings (7.9 (6): the projection on the
+  smaller simplex is the same). Then `|Δd̄_i| ≤ 2 max |Δa|` and `d̄′_i ≤ c`, each `|d̄_i/k − d̄′_i/k′|
+  ≤ |Δd̄_i|/k + d̄′_i |Δk|/(k k′)`, and the bound follows with `/min(k, k′)`. With groups a part's
+  share is its group's share in the outer join times its own in its group (7.9 (5), the chain rule),
+  and moves by at most the sum of the two moves (`|gh − g′h′| ≤ |Δg| + |Δh|` on `[0, 1]`), each by
+  the formula (the outer values `V_g` move by at most `max |Δa| + |ΔK_g|/2`, 7.9 (3)). *At the
+  vertex*, `Δa_i` is the part's reading half-width (the slack or `[E_i]`'s); the widths are exact
+  functions of the point for `E`, **not for the reading**: the `f32` width carries rounding (7.8,
+  "In f32"), counted as a `|Δk|` at the vertex, or the width computed in `f64` with its error
+  stated. *At the surface point* nearest, `Δa_i ≤ d_hi` (field frame; each part is 1-Lipschitz) and
+  `|ΔK_g| ≤ Λ d_hi`, `Λ = 1/2` (the softened width is still Λ-Lipschitz, 7.8: that is why 7.9
+  divides by `1 + Λ/2`); there `k′` is unknown, so the denominator is `k − Λ d_hi` and `n` counts
+  the parts within `k + 2 max |Δa| + |Δk|` of the least **at the vertex**. So the shares are given
+  twice, at the vertex within the reading's bound and at the surface within `d_hi`'s: **proved given
+  the reading, B, 7.8 and 7.9**. Where `n` is large and `k` small the bound is loose (`√n`); it is a
+  bound, not an estimate. **Where the width is 0 (T6)** the shares are a step: at `k = 0` the least's
+  share is 1 (ties: the code's order), recorded as "a step: no bound"; and S is "not bounded"
+  wherever `k − Λ d_hi ≤ 0`.
+- **One source with the skin rule (T13; decided 2026-12-06).** The tie does not derive skin weights
+  (FABRICA, "The skin bound to the bones, derived", on another branch), and it does not copy them
+  either: both read **one interface of caro's**, `Flesh::part_values(q) -> [(part, value,
+  half_width)]` for **all** parts, uncull'd (21 on a person; `meets` reads about 6), with each
+  part's static data (bone, kind: bone or swell, group) and `Flesh::part_local`, a pure function of
+  the field-frame point usable at build (FABRICA binds in `assemble_counted`) and after (the tie).
+  7.9's shares, the tie's labels and FABRICA's weights are each a function of that vector; neither
+  copies the other. The extra cost: about 15 readings a vertex on a person (section 5).
+- **V7 (an estimate).** The slope is central differences of `F̃` 0.1 mm apart. The counted slack
+  (about 2e-4 m on the median man) is larger than the step, so it bounds nothing of a difference;
+  the measured error of `F̃` (0.0002 of the slack, review 1 of the field outline) suggests a few
+  thousandths of a radian, which is **the engine's estimate**. `[E]` at the two points does not fix
+  this: it encloses a secant, and the secant's distance from the slope at the point needs a bound on
+  the field's bend, which nothing gives. **A proved angle needs 7.15's G2** (the slope over a box:
+  then every slope in a box round the vertex lies in a known box, and the angle to a face's normal is
+  an interval). On the probe the vertices' normals (the field's own, a `body` part) were within 0.02
+  degrees of V7, as they should be: the same differences.
+- **V8 (thin).** On the line of V7 within `± h` (the mesher's cell, from the build's `cell_m`), four
+  readings at `±h/2` and `±h`: certified signs `+ − +` or `− + −` mean `Z` crosses the line at least
+  twice within that span, so the solid (or the gap) there is at most that thick along the line:
+  where one cell's vertex stands for two sheets (7.11's third cause). **Proved given the reading.** No
+  such pattern proves nothing (four samples).
+
+**Per face** (each triangle of the level):
+
+| Field | Unit | What | Bound and where it comes from |
+|---|---|---|---|
+| F1 turned | deg | `inversa`'s verdict: right, turned (with its angle) or not judged (with why) | an exact count **of `inversa`'s rule**; whether the true surface faces so is an **estimate** (the rule's slope is central differences); proved with G2 (the slope box's sign against the face's normal) |
+| F2 off the surface | m | an upper bound of `dist(p, Z)` over **every point `p` of the triangle**, not only its corners | **T** below: proved given the reading |
+| F3 parts | | one part (all three own, one bone), not certainly own (any corner with cujus's third verdict, "not certainly own nor another's"), or a seam (all three own, of two or more bones), with the parts | V4's |
+| F4 crossing | | whether `Z` passes through the face: its corners certified on both sides | proved given the reading |
+
+- **T (a triangle's farthest point).** For a triangle with corners `v_i` and longest edge `ℓ`, every
+  point `p` of it has a corner within `ℓ/√3`. *Proof:* with `p = Σ λ_i v_i` (`λ_i ≥ 0`, `Σ λ_i = 1`),
+  `Σ λ_i |p − v_i|² = Σ_{i<j} λ_i λ_j |v_i − v_j|² ≤ ℓ² Σ_{i<j} λ_i λ_j = ℓ² (1 − Σ λ_i²)/2 ≤ ℓ²/3`,
+  and the least of the `|p − v_i|` is at most their mean. ∎ (Equal at the centroid of an equilateral
+  triangle.) As `dist(·, Z)` is 1-Lipschitz, **`sup_T dist(p, Z) ≤ max_i d_hi,i + ℓ/√3`**, rounded
+  up, with `d_hi` and `ℓ` both in the model's frame (T1: `ℓ` the model-frame edge, or `s_max` times
+  the field-frame edge; `d_hi` already carries its scale, so `ℓ` is not scaled twice). With a
+  corner's `d_hi` not measured, F2 is not measured.
+- **How loose.** First order in the face's size, where the truth between corners on the surface is
+  second order (a chord's sag, `ℓ²/(8r)`). On the probe `ℓ/√3` is 10.8 mm at the median face and 17.5
+  mm at the largest, against `d_hi` of about 1 mm: the bound is set by the triangle, not the mesher,
+  and is loose by about 20 to 50 times on smooth places (a face of 1.9 cm on a limb of radius 8 cm
+  sags about 0.6 mm). **Tightened on demand:** the face cut into `n²` small triangles, a bracket at
+  each of their `(n + 1)(n + 2)/2` corners, gives `max d_hi + ℓ/(n√3)` (T1) by the same lemma (at `n =
+  8`, 45 brackets, the term falls to about 1.35 mm at the median face). A bound of second order needs
+  the field's bend or its slope over a box (G2): **NOT PROVED**, not attempted.
+- **The calibration's stress case is exact:** an equilateral triangle inscribed in a great circle of
+  a sphere has its corners on `Z` and its centroid at the centre, `ℓ/√3` from every point of `Z`.
+
+### 2. Named nodes: the other side of the tie
+
+A **node** is a named place of the generator, in data (T9; `{bone, t, angle}` cannot hold the
+landmarks a face and the body's caps need: the vertex along the axis past the tail, the menton below
+the head bone's start at the tragion with `t < 0`, a fingertip, the heel, an eye's corner off the
+station plane):
+
+- `name`: the generator's own address, the same name an agent writes to change it;
+- `kind` (the table below) and `bone`;
+- an **origin** in the bone's frame: `t` unrestricted, plus an offset `(u, v)`;
+- a **3D unit direction** in the bone's frame (or azimuth and elevation);
+- the part whose surface is meant: the bone's own, or any;
+- the twin rule for an `_r` node;
+- three values: **asked** (the generator's number), **got** (on the field's surface, with its band)
+  and **mesh** (the mesh's nearest point and its distance).
+
+With that, a face generator, `feature` chains and styles as numbers are additions of data. Today's
+"angle" equals `Place.side` and is kept as a special case (a direction in the station's plane).
+
+| Kind | What | Where it comes from | On the surface? |
+|---|---|---|---|
+| joint | a bone's head or tail (`t` 0 or 1) | the skeleton (N1's `skeleton.point`) | no: inside |
+| station | a section's place along a bone, with a ring of rays round it | the body's own stations (`sectio::stations`) | its ring is |
+| place | a direction across a bone at `t`: homo's `Place {name, at, side}` (today one: `face`, on the head at 0); FABRICA's anchors for detail | the generator's numbers | yes |
+| landmark | a corpus landmark the frame defines (`specula_corpus::frame`'s joints: the head joint at the tragion's height, the vertex, the cervicale's neck joint and the rest), with the dimensions that pass through it | the corpus's tables, through the frame | as its kind |
+
+**Placed from the frame and the sections, never picked off a mesh.** A joint is its skeleton point
+(`x̃`, within `h(x̃)` of the number asked: `skeleton.point`). A place's or a ring's surface point is
+found on the ray from the node's origin `c` along its direction (for today's places and rings
+`d = cos θ s + sin θ w`, the frame `sectio::frame`'s, which both outline instruments read).
+**`ambitus` as it is does not give the first crossing (T8):** its trace runs from `c` to ray 0's
+inner disc only, and `find` brackets near a guess (`ambitus.rs:347`), so a ray may cross `Z` before
+its inner point (its soundness does not assume a star shape). So a node is placed by **a one-ray
+function of its own**, with its own budget (not a whole station's 400,000 readings): it covers `[c,
+inner]` with certified inside balls, then takes the certified pair at `t ∓ W/2`. Together they say:
+the segment from `c` to the inner point is inside, the outer point is outside, so **the first
+crossing of `Z` along the ray from `c` lies between them**, within `W/2` of the middle (proved given
+the reading and B; the band `W` at its floor, about 1 mm on a thigh today and about 0.01 mm on
+`[E]`: 7.15's estimate). **The crossing is labelled** by cujus at `δ = W/2 +` rounding: another's →
+**not placed**, the part named; cujus's third verdict ("not certainly own nor another's") → placed
+and flagged; no outside point within a cap → **not placed**, said. A node whose ray cannot be
+covered is not placed, with the reason. A landmark the frame does not define (sellion, menton,
+pronasale: no face exists) is **not placed**, never guessed.
+
+**What a node carries.** Its surface point (an interval of the ray's distance), the radius there
+(`|p* − c|` as that interval), its section's field readings when it is a station (breadth, depths,
+tape: `ambitus`), the corpus dimensions that pass through it (a table from node to dimension names,
+written with the generator: the thigh's girth station names the thigh's circumference), and **the
+mesh at it**: the face nearest the surface point with that distance (the closest point of each
+triangle, in `f64`, a reading of the mesh, exact but for rounding), the up to eight nearest vertices
+with their V3 and V4, and the face's F1 to F3. The node's surface point less the mesh's nearest point
+is **the mesher's error at that named place**, within the node's band. **From a vertex**: its nearest
+nodes (at most three, within a radius the caller gives, on the vertex's own or neighbouring bones by
+V6), each with the distance to the node's surface point, bounded by the node's band and `d_hi`.
+
+At most 1,024 nodes a body (`caro::MAX_PARTS` bones, each with two joints, `MAX_STATIONS` = 8
+stations and a handful of places); a station's ring at most 64 rays.
+
+### 3. The nodes view: one picture and its numbers from one source
+
+The same call returns the nodes and their links **as numbers and as a picture**: `sight_frame` (or
+`sight_orbit`) with `nodes` asked draws, over a form view (`clay` first: FORM.md's "the one to trust
+first") or alone on a plain ground, each node as a dot with its label and each link as a line; the
+answer lists what was drawn. **What was drawn is read from the frame record** (AGENTS rule 15): the
+renderer records each node's pixel and whether it was hidden (behind the surface, by the depth
+buffer, or off the frame), and the list says exactly those, so a picture and its list cannot
+disagree.
+
+- **A link** is `{from, to, kind}` and is **derived from the generator's structure, never drawn by
+  eye**: `bone` (a bone's head to its tail: the skeleton), `parent` (a bone's head to its parent's
+  tail where they differ), `ring` (consecutive rays of one station's ring, closing), `feature` (a
+  named chain of places in the order the generator lists them: a jawline, an eye's rim, once a face
+  generator writes them; none exists today). Its numbers: the length in space (a reading, from the
+  two nodes' bounds by the triangle inequality) and in pixels as drawn.
+- **Each node in the answer:** name, kind, bone and `t`, its point (3D, a reading), its pixel as drawn
+  and hidden or not, the measures through it (section 2), and the mesher's error there.
+- **Bounds:** at most 256 nodes and 512 links an answer, the rest counted and named by bone; at most
+  64 labels drawn (the others a numbered dot, the number in the list); the answer's text under 16
+  KB.
+- **3D and flat alike.** In a perspective camera the dots sit at the nodes' projections; in a named
+  flat view (front, side, top: orthographic, N2's views) the same nodes and links are drawn in the
+  plane and the list gives plane coordinates with depth for order. A 2D sprite of the body (the sprite
+  baker's cell) keeps the nodes' pixels the same way.
+- **Calibration:** a node is drawn at the pixel its numbers project to, within half a pixel plus the
+  dot's rasterisation (the check reads the frame record and the projection of the node's own point,
+  both from the engine, never from the picture); a hidden node is not drawn and is listed hidden.
+  Seeded: a node drawn one bone off; a link drawn to the wrong end; a hidden node drawn.
+
+**What the slice that builds it must hold (T10; (a) decided by the lead 2026-12-06):**
+
+- **(a) Rest pose only.** Nodes are computed at rest. A posed or skinned entity is refused with a
+  named reason (a structured error) until the skin is bound and a node can follow its bone's pose:
+  the next step after binding, not a permanent limit.
+- **(b) Hidden, for a point on the surface,** is judged against the depth buffer with a stated
+  depth tolerance: the node's band plus the mesh's local distance from the tie. Without it, surface
+  nodes read hidden at random.
+- **(c) A world entity reaches its model's `ties`** by its instance and its world transform; the
+  slice says which instance and how the transform is applied.
+- **(d) The depth read-back is GPU work, off the engine thread** (AGENTS rule 15).
+
+**Open, for the slice that builds it:** whether nodes are a new `form` (`nodes`) or an overlay any
+form takes (the lead's lean: an overlay, `clay` by default; the review found it sound); the label's
+font size against the frame's size; how a link hidden at one end is drawn.
+
+### 4. What makes the mesh and the numbers one: aggregates
+
+- **Per part and per level:** `d_lo` and `d_hi` at the 50th, 90th, 99th percentile and the most,
+  the worst vertex by address (index, place, part, `τ`, angle); F2 likewise by face; counts of
+  vertices by V4 and V8, of faces by F1 (right, turned, not judged), F3 and F4.
+- **Proved of the whole mesh (given the reading):** *every point of the mesh lies within `D` of the
+  surface*, `D` the most F2 over its faces (on the probe, with corners only, between 1.75 and 2.55
+  cm by its parts, not computed whole: true and loose, section 1). *Every vertex lies at least `d_lo` from it.* *These faces cross the surface*
+  (F4).
+- **The converse, every point of the surface within `D′` of the mesh, is NOT PROVED.** It needs the
+  surface covered: either a cover of `Z` by boxes each proved to hold one sheet that a face of the
+  mesh crosses (G2, and the proof lane's classification, parked as an instrument), or a grid of
+  certified inside and outside points whose every point of `Z` is near both and which the mesh
+  separates, which needs the surface's reach. Without it, a hole or a missing limb of the mesh
+  would pass the first statement; and as `d_hi` bounds the distance to **any** sheet of `Z` (T4 (c)),
+  a vertex of a fused limb near the other limb's surface passes too. The two together are the Hausdorff distance that `sectio`'s `δ`
+  estimates; until then `δ_P` stays an estimate.
+- **A station's two readings reconciled (T11).** `ambitus` reads the section of `Z` (an interval
+  `[a, b]`) and **`sectio::section`** (the mesh only) reads **the mesh's own loop** in the same plane,
+  exactly up to the arithmetic's `η` (`2⁻²⁸`-scale over `f64`): both are true readings of two
+  objects, so **their difference is the mesher's error in that measure at that station, as the
+  certified interval `[a − m − η, b − m + η]`** (`m` the mesh's reading, the same frame through `A`).
+  **Not `section_beside`:** with `δ_P = 0`, `cut` sets `d = η` (`sectio.rs:657`), `within` stops at
+  once (its first step 0.25 mm is past the cap) and returns `Cap(η)`, and every loop point is
+  labelled at `δ ≈ η`: unsound labels and a possible "fused" refusal. **The mesh's reading has an
+  instrument of its own** ("the mesh's own cut", `mesh.loop.*`): `outline.*` with `δ_P = 0` would
+  claim the **surface's** breadth within `2η`, which is false. The tie explains it by address: the loop's points with their faces' F2, sides and
+  parts, the farthest first. That the difference is bounded by the loop's F2 is not claimed (it
+  needs `κ`, an estimate: "From 3D to the plane").
+- **Volume and area of the body: NOT PROVED** from the tie. `mesh.volume` and `mesh.area` are
+  readings of the mesh, and say nothing of the body's beyond it without the converse above (a mesh
+  within `D` of `Z` one way can miss a limb). The area is not measured off a mesh at all (HANDOFF;
+  "The skeleton and the outline as numbers").
+
+### 5. Cost, where it runs, bounds
+
+- **Readings.** A vertex: one for V2, about 6 for the bracket's doubling (measured: 5.87) and about
+  5 more for its bisection (estimate), 6 for V7, 4 for V8, and its parts' own values for V4 and V5
+  (measured: 6.05 parts met a vertex; reading every part through `part_values`, T13, adds about 15 a
+  vertex on a person). A face: `inversa`'s 9, and at a crease up to 118 more. **On
+  the median man's `lods[0]`** the vertex readings the probe took (value, slope, bracket by doubling,
+  parts met) cost **0.136 s** in release on one thread; the whole record is about 30 readings a vertex
+  and 9 a face, about 560,000 readings, **an estimate of 0.3 to 0.6 s** for the level. A coarser
+  level has fewer vertices and faces than the full one; all levels together under twice the full
+  level (estimate). On `[E]` (5 to 20 µs a reading, 7.15's estimate) the full level costs about 3 to
+  11 s. The refined face bound at `n = 8` is about 45 brackets a face (about 6.6 million readings on
+  the full level): asked for the worst faces only, by count.
+- **Where (T12).** Never on the engine thread (AGENTS rule 15), and **never charged to a build's
+  work**: a person's grid is chosen with the charges after its mesh reserved (`procgen::Owed`,
+  `recipe.rs:1414`), so a new charge there could lower the grid and change the mesh. The tie runs
+  **on request**, through `Engine::offload`, under its own ceiling (below). It can never change a
+  grid or a mesh. A build keeps only the tie's inputs (below), not the record.
+- **Ceilings.** The mesh under `nervus::MAX_TRIANGLES` (4 million); the work under a ceiling of 50
+  million readings a call (refused past it with the share done); the answer: aggregates under 8 KB,
+  vertices and faces only by request, a page at most 256 entries, the worst first.
+- **Determinism.** Vertices and faces in index order; a level may be split by index range across
+  workers with each result written to its own slot, and every aggregate taken in index order after;
+  only IEEE operations, square roots and `dmath` (the determinism guard of `calibratio.rs` holds every
+  `nervus` module). The same build gives the same record to the bit, in debug and release.
+
+### 6. Where it lives and how each use takes it
+
+- **Module `specula_model::nervus::vinculum`** (*vinculum*, the tie). Instruments, private statics
+  as every `nervus` module's: `tie.near` (`d_lo`), `tie.far` (`d_hi`), `tie.face` (F2), `tie.share`
+  (V5), `tie.along` (V6's `τ`), `node.surface` (a node's point), `mesh.loop.*` (the mesh's own cut
+  at a station, T11). Each instrument's source says which body it is about (T3). Counts are exact readings; V7 and
+  F1's agreement with the true surface are estimates and never carry an instrument's claim.
+- **What the built model keeps:** `ModelExtras::ties`, one per body part: the `Arc<Flesh>`, the
+  transform `A`, and for each level the range of vertices the part made (vertices keep their order
+  through `merge`; `group_by_material` reorders indices only; `assemble_counted` already returns the
+  counts). **The levels of detail are assembled by `assemble` (`recipe.rs:1588`), which drops the
+  counts (T15):** they use `assemble_counted` there. No build charge, and no change to normals or
+  buffers (T12). The flesh is its stored numbers (kilobytes); `Model::hash` does not include it (it is a
+  function of the recipe, which the hash already covers), and equality compares the flesh's stored
+  numbers.
+- **(1) Measures reconciled:** `vinculum::station(tie, level, skeleton, bone, t, band)` (section 4),
+  through `sectio::section` (T11).
+- **(2) Skin weights:** not the tie's. FABRICA's binding (in `assemble_counted`, at build) and the
+  tie (after, on request) read the same `Flesh::part_values`, `part_local` and `shares` (T13); the
+  tie's V5 and V6 are a reading of them, never the source of the weights.
+- **(3) Shading: not this lane (decided 2026-12-06).** A person (`op: "homo"`) given the field's
+  normals as `body` is (today `FieldNormals` only for `node.op == "body"`, `recipe.rs:2389`; review
+  5 of `homo`: shade work 0 on every person), and the smooth-angle split skipped for a part shaded by
+  its field (its split copies get one normal: the person's vertices grow 16% to 63% at assembly),
+  change built models: normals, vertex buffers, `Model::hash`, and through a person's reserve
+  possibly the grid. **Put to the owner as changes to built models** (section 9). V7's test does
+  not need them.
+- **(4) The mesher's faults by address,** for when the owner reopens meshing: turned faces (F1),
+  thin places (V8), vertices certified farthest off (V3), faces with the largest F2, seams (F3),
+  each with part, bone, `τ` and place. Reported in N3, ranked for N5; nothing mended.
+- **The tool:** none of its own. The record is the nerve's one tool's (`What is built first`), asked
+  by name, with the calibrated-instrument check at its boundary; until then it is reached by tests.
+
+### 7. Calibration
+
+**Known answers.** A ball (a caro point bone of constant round section: the field is the distance
+less the radius, `L = 1`), a capsule, and two round bones end to end and bent, with a width `K`
+(cujus's closed-form case: the labels own, joined and another's flip at `r ± K ± 2(δ + σ)`; at a
+point where the two values are equal the shares are exactly one half, and the quadratic join's shares
+`(1 ± (b − a)/K)/2` elsewhere). Meshes: polyhedra with every vertex on the surface (a lat-long ball,
+a capsule's rings: the true `dist` of each vertex 0, of each face's farthest point its sag in closed
+form), the same with chosen vertices moved along the normal by `ε` (true distance `ε`), the
+great-circle triangle (F2's truth equals its bound), and the median man's nodes against his recipe's
+numbers. Each instrument's case that stresses it, as the calibration asks: a vertex `ε` = 2 mm off
+(D1 within its slack of `ε`), the great-circle triangle (F2 at about 1.0 of its bound), `n ≥ 5`
+equal values moved alternately by `±Δa` (S; T14).
+
+**Seeded faults the calibration must catch,** each failing a named case: a vertex moved off the
+surface by 2 mm (listed among the farthest, at its index, with `d_lo ≥ 2 mm − σ − ρ`); a face turned
+(two corners swapped: F1 lists it); a vertex labelled to the wrong part (asked against that part's
+bone, V4 says another's); a normal flipped (V7's angle over 90 at that vertex, listed); and in the
+bounds: `σ` left out of D1, **caught only with a perturbed reading** (T14: the reading's real error
+is about 5,000 times under `σ`, so on a ball, a capsule or a moved vertex `|F̃|` alone still lies
+under the truth; a reading pushed by `σ` toward the far side, as `ambitus::read_by` does, makes the
+dropped `σ` fail); `d_hi` taken as the last step and not the bracket's far end; `√3` taken as 3 in
+T; the `√n` dropped from S, **caught only on `n ≥ 5` equal values moved alternately `±Δ`** (T14: on
+two values the truth `Δ/(√2 k)` is under `2Δ/k` even without `√n`; on `n ≥ 5` the true move `√n Δ/k`
+is over `2Δ/k`); a node placed off its ray by one band; a crossing before the inner point (T8).
+
+### 8. The build list (one coder an item: one commit, its tests and seeded faults)
+
+Reordered after review 1 (confirmed by the lead, 2026-12-06): nodes from the field and the nodes
+view first, as the owner's purpose is served by them and they need none of the per-vertex record.
+
+1. **`caro`: the one interface** (T13; the old item 3, widened). `Flesh::part_values(q) ->
+   [(part, value, half_width)]` for **every** part, uncull'd; each part's static data (bone, kind,
+   group); `Flesh::part_local(i, x)`; `Flesh::shares(x)` (7.9 (7) at both levels, in `f64` from the
+   parts' `f32` values and the widths, the width's rounding counted (T5); at `k = 0` a step, T6). A
+   pure function of the field-frame point; it serves the tie and FABRICA's binding alike. Touches
+   `crates/specula-model/src/caro.rs` (beside `Flesh::value`, `meets`, `joined_without`) and
+   `caro/tests.rs`. Tests: shares add to one; two values against section 1's S; the dual form of
+   7.9 (7) on random lists; **a share 0 ⇒ the same value from `joined_without` dropping that part**
+   (not the converse: a tiny positive share can round away, T15); `k = 0` gives the least share 1.
+   Not: `value`, `blend`, any number the field gives.
+2. **Nodes from the field** (the old item 9's first half). Node data as T9 gives it (section 2): the
+   median man's joints, stations and `face` place, asked and got; **the one-ray certified crossing**
+   (T8: `[c, inner]` covered by certified inside balls, then the pair; its own budget), labelled by
+   `cujus` at `δ = W/2 +` rounding (another's: not placed, the part named; the third verdict: placed
+   and flagged; no outside point: not placed, said); instrument `node.surface`. Touches a new
+   `crates/specula-model/src/nervus/vinculum.rs` (declared and its instrument listed in
+   `nervus.rs`), reading `sectio::frame` and `sectio::stations`, `homo.rs`'s `Place`, and
+   `ambitus.rs`'s disc machinery (shared, not copied); no mesh. Seeds: a node off its ray by one
+   band; a crossing before the inner point. Needs nothing of items 3 to 9.
+3. **The nodes view** (the old item 10; section 3), **rest pose only**, a posed or skinned body
+   refused with a named reason (T10 (a)): the overlay on `clay`, the frame record's node pixels and
+   hidden flags with the stated depth tolerance (T10 (b)), the entity's instance and world transform
+   to its model's ties (T10 (c)), the depth read-back off the engine thread (T10 (d)), the answer
+   within section 3's bounds; its pixel calibration and three seeds (a node drawn one bone off; a
+   link to the wrong end; a hidden node drawn). Touches `crates/specula/src/sight_tools.rs`
+   (`sight_frame`'s and `sight_orbit`'s `nodes` argument and answer), `crates/specula/src/response.rs`
+   (`sight_frame`'s concise answer), `crates/specula/src/capture/flight.rs` (the frame record) and
+   `crates/specula-gpu/src/lib.rs` (the overlay and the depth read-back). After 2. The owner's
+   visible deliverable: a picture and its numbers.
+4. **`cujus`'s verdicts** (the old item 1): **nothing to build** (decided 2026-12-06): `label`
+   keeps its three verdicts and the record names the third "not certainly own nor another's" (T7);
+   splitting uncertain from joined waits for a derivation in text (section 9).
+5. **`inversa`: one face's verdict** (the old item 2). `inversa::judge` for one triangle;
+   `against_field` built on it, its results unchanged (the 52 meshes' counts and `TURNED_LEFT`
+   unmoved). Touches `inversa.rs`; not the mesher.
+6. **`vinculum`, distances (V1 to V3)** (the old item 4): the reading function, D1, D2 with
+   bisection and its two-sided case (T4), `A`'s singular values and `ρ` (T2); instruments
+   `tie.near` and `tie.far`; the ball, the capsule, the moved vertex; seeds `σ` dropped, **caught by
+   a perturbed reading** (T14), and the step for the far end.
+7. **`vinculum`, whose, shares and station (V4 to V6)** (the old item 5): after 1; `label` at the
+   field-frame `d_hi` (T1); S with T5's step and `k − Λ d_hi` at the surface, width 0 as a step
+   (T6); instruments `tie.share`, `tie.along`; the two bones' cases; seeds the wrong part and `√n`
+   dropped, **caught on `n ≥ 5` equal values moved alternately `±Δ`** (T14).
+8. **Faces (F1 to F4) and T** (the old item 7), with the refinement by `n` and `ℓ` in the model's
+   frame (T1); instrument `tie.face`; the great-circle triangle; seeds the turned face and `√3` as 3.
+   After 5 and 6.
+9. **The mesh at a node and a vertex's nearest nodes** (the old item 9's second half), after 6 to 8.
+10. **Aggregates and the station reconciled** (the old item 8; section 4), through
+    `sectio::section`, never `section_beside`, with the instrument `mesh.loop.*` (T11); the median
+    man's four girth stations as a report, not held.
+11. **Slope and thin (V7, V8)** (the old item 6): estimates labelled, the last of the record; the
+    flipped normal and a slab thinner than the cell (two crossings found) as cases.
+12. **The tie kept with the model** (`ModelExtras::ties`, half of the old item 11): **no build
+    charge, no change to normals or buffers** (T12); the levels of detail assembled by
+    `assemble_counted` (T15). Touches `recipe.rs` (`build_parts`, `assemble`'s and
+    `assemble_counted`'s callers); not the mesher, not `finalize`.
+13. **On `[E]`** (the old item 13): after 7.15's item 9, the reading function reads the enclosure;
+    the cases re-derived; seeds `ENTIRE` taken as a side and the half width dropped.
+14. **Measured and written** (the old item 14): the median man and woman, every level, into this
+    page beside the probe's numbers.
+
+**Not this lane: put to the owner as changes to built models** (decided 2026-12-06): a person shaded
+by its field (half of the old item 11) and the smooth-angle split skipped for a part shaded by its
+field (the old item 12). They change normals, vertex buffers and `Model::hash`, and through a
+person's reserve possibly the grid; the mesher is parked.
+
+### 9. What stays unproved, and what this does not do
+
+- **Unproved:** caro's slack until 7.15 lands (every "proved given the reading" rests on it today);
+  B and 7.3 to 7.13 as 7.15 says; any upper bound of distance from `|H|` alone for a join of parts;
+  the angle between the mesh and the true surface (V7, F1's agreement), until G2; a second-order bound
+  on a face; **that every point of the surface lies near the mesh** (section 4), and so any
+  Hausdorff bound, `δ_P`, and the body's volume and area from a mesh; the absence of a thin place
+  where V8 finds none; every cost above but the probe's 0.136 s; the shares where the join width is
+  0 or `k − Λ d_hi ≤ 0` (a step, or not bounded: T6).
+- **Certainly joined: derive it as text first (not in this build list; decided 2026-12-06).** Some
+  part outside the bone's own has a positive share at every point within `δ`: not derived anywhere
+  (cujus's `Joined` is "not certainly own nor another's"), so not claimed. The review's sketch for
+  the derivation: one level, the least is not own, or `d_j < λ_lo − margin` with `λ ≥ k/n_within`;
+  groups separately (T7).
+- **It does not mend a mesh,** move a vertex, choose a resolution or judge a fault; it reports. It
+  is never charged to a build and never changes a grid or a mesh (T12).
+- **It does not derive skin weights** (FABRICA's; both read caro's one interface, T13), nor make a
+  face.
+- **Not this lane, put to the owner as changes to built models (decided 2026-12-06):** a person
+  shaded by its field, and the smooth-angle split skipped (section 6 (3); section 8).
+- **A face in three styles, not yet.** Because a node is a named place with numbers (a bone, an origin, a
+  direction, a section: T9), a realistic face, an anime face and a pixel face can be the same nodes with other
+  numbers: an eye's rim, a jawline and a nose's line as `feature` chains of places, whose distances,
+  sections and sizes are the style (an anime eye a larger ring set higher, a smaller nose's section,
+  the same jaw's nodes on a softer curve), drawn in 3D through the body's field, or flat through the
+  nodes view's orthographic projection at a sprite's pixel size. **What is missing today:** the head
+  bone runs from the tragion's height (the frame's head joint, "the nearest landmark the survey
+  measured to where the skull sits on the spine. An assumption") to the vertex, with one station
+  (`crown`) and one place (`face`, at its head, across the bone); there is no skull, no face, and no
+  landmark of the face is placed (no sellion, menton, pronasale, eyes or mouth). The corpus has the
+  head's and face's dimensions to place them by: `head_length`, `head_breadth`,
+  `head_circumference`, `bizygomatic_breadth`, `interpupillary_breadth`, `menton_sellion_length`,
+  `tragion_top_of_head`, `tragion_height`, `bitragion_chin_arc`, `bitragion_submandibular_arc`,
+  `ear_length`, `ear_breadth`, `ear_protrusion`, `neck_circumference`, `neck_circumference_base`,
+  `vertex_to_cervicale` and `eye_height_sitting`. Missing besides: a face generator that writes
+  those places and `feature` chains from them, the styles as tables of numbers at the same nodes, and
+  a flat view of a body (the shape library draws its solids flat; a body has none).
+
 ## What still returns a bare number (the later slices' work)
 
 The proof moved onto the record is `specula_corpus::proportions_read` (the plain `proportions` is
