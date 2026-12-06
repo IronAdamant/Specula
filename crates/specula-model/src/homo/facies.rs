@@ -176,13 +176,10 @@ fn dim(man: &Homo, name: &'static str) -> Result<f64, Refused> {
     man.body().dimension(name).map(|mm| mm / 1000.0).ok_or(Refused::Dimension { name })
 }
 
-/// The corpus's `interpupillary_breadth`, metres. On this line the row is stored in tenths of a
-/// millimetre (FABRICA build item 2 stores it in millimetres on the main line): the two readings
-/// of any accepted body lie apart (40 to 110 mm against 400 to 1,100 tenths), so a value over 200 is
-/// read as tenths. To go when item 2's storage is merged here.
+/// The corpus's `interpupillary_breadth`, metres (the row is stored in millimetres: FABRICA build
+/// item 2, held by `specula-corpus`'s plausibility test).
 fn pupils(man: &Homo) -> Result<f64, Refused> {
-    let v = dim(man, "interpupillary_breadth")?;
-    Ok(if v > 0.2 { v / 10.0 } else { v })
+    dim(man, "interpupillary_breadth")
 }
 
 impl Face {
