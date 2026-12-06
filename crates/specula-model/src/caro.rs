@@ -1970,6 +1970,305 @@ impl Flesh {
     }
 }
 
+// ---------------------------------------------------------------------------------------
+// The one interface (NERVUS.md, "The mesh tied to the field", T13; its build list, item 1):
+// every part's reading at a point, uncull'd, with its half width; each part's static data;
+// the point in a part's frame; and 7.9's shares at both levels. The tie (`nervus::vinculum`)
+// and FABRICA's skin binding read the same functions, and neither copies the other. Nothing
+// the field computes goes through this block: `value`, `blend` and every number the field
+// gives are as they were (a test holds the field equal to the join of these readings).
+
+/// A part's static data (NERVUS.md, T13): what does not change from point to point.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PartData {
+    /// The bone the part belongs to: its own for a bone's flesh, the bone a swell sits on.
+    pub bone: usize,
+    /// What the part is: a bone's flesh or a swell, with its index among those given.
+    pub kind: PartOf,
+    /// Its group (7.8): its own index where no seam joins it.
+    pub group: u8,
+}
+
+/// 7.9's shares at a point, at both levels (DISTANCE_FIELDS.md 7.9 (5) and (7); 7.8, "Where
+/// three or more bones meet"), worked out in `f64` from the parts' `f32` values and the widths
+/// the field takes ([`Flesh::shares`]). Indexed by part where it says so, else by group (a
+/// group's index is its least part's, so every index is under [`Flesh::parts`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Shares {
+    /// Each part's share of the join, by part: its group's share times its own within the
+    /// group (7.9 (5), the chain rule). At least 0; they add to one, to `f64` rounding.
+    pub share: Vec<f64>,
+    /// Each part's share within its group, by part (1 for a part alone in its group).
+    pub inner: Vec<f64>,
+    /// Each group's share of the outer join, by group (0 for an index that is no group).
+    pub outer: Vec<f64>,
+    /// Each group's joined value `V_g` in `f64`, by group (`+∞` for an index that is no group).
+    pub group_value: Vec<f64>,
+    /// Each group's width as the field takes it (`f32`, 7.8), by group: the body's smoothing
+    /// where no seam's ball holds the point.
+    pub width: Vec<f32>,
+    /// How far each group's width may be from the exact width of the stored numbers, by group:
+    /// the module's count, `10 u (|x|₁ + W)`, where a seam's ball holds the point; 0 where the
+    /// width is the body's (NERVUS.md, S and T5: a `|Δk|` at the point).
+    pub width_rounding: Vec<f64>,
+    /// The outer join's value in `f64` (7.9's `J`), before the field holds it at
+    /// [`Flesh::keep`] and divides it by [`Flesh::divisor`].
+    pub value: f64,
+    /// Whether the parts were joined in groups first (the body has seams).
+    pub grouped: bool,
+    /// Whether some join of two or more values had width 0: its shares are then a step, with
+    /// no bound (NERVUS.md, T6): the least's share is 1, ties to the lowest index.
+    pub step: bool,
+}
+
+/// Seeded faults of the one interface, for the seeds' tests only.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct ShareFaults {
+    /// [`Flesh::part_values`] reads only the parts [`Flesh::value`]'s cull asks.
+    pub culled: bool,
+    /// The groups' level dropped: every part joined once, at the body's width.
+    pub one_level: bool,
+    /// A part's share taken as its share within its group, not times its group's.
+    pub no_chain: bool,
+    /// The shares' support cut one short of 7.9 (7)'s `s*`.
+    pub support_short: bool,
+    /// The width's rounding not counted (taken as 0).
+    pub width_uncounted: bool,
+    /// A join of width 0 not said to be a step.
+    pub no_step: bool,
+}
+
+#[cfg(test)]
+thread_local! {
+    static SHARE_FAULTS: std::cell::Cell<ShareFaults> = const {
+        std::cell::Cell::new(ShareFaults { culled: false, one_level: false, no_chain: false, support_short: false, width_uncounted: false, no_step: false })
+    };
+}
+
+fn share_faults() -> ShareFaults {
+    #[cfg(test)]
+    {
+        SHARE_FAULTS.with(std::cell::Cell::get)
+    }
+    #[cfg(not(test))]
+    {
+        ShareFaults::default()
+    }
+}
+
+/// Runs `f` with the one interface's faults set to `faults` (the seeds' tests).
+#[cfg(test)]
+pub(crate) fn with_share_faults<R>(faults: ShareFaults, f: impl FnOnce() -> R) -> R {
+    let old = SHARE_FAULTS.with(|c| c.replace(faults));
+    let r = f();
+    SHARE_FAULTS.with(|c| c.set(old));
+    r
+}
+
+/// 7.9 (7) in `f64`: the join of `values` (at most [`MAX_PARTS`]) at width `k`, and each
+/// value's share into `out` (same length; they add to one). With `m` the least, the
+/// differences `d_i = v_i − m` under `k` sorted (ties in the order given), `λ_s = (k + Σ_{i ≤ s}
+/// d₍ᵢ₎) / s` and `s*` the largest `s` with `d₍ₛ₎ < λ_s`: `w_i = (λ − d_i) / k` for the first
+/// `s*`, 0 beyond, and the join `m + λ − k/2 − Σ (λ − d_i)² / (2k)`. Where `k` is 0 (or there
+/// is one value) the least's share is 1, ties to the first. Returns the join and whether it
+/// was a step (width 0 over two or more values). `short` is the seed that cuts the support.
+fn join_shares(values: &[f64], k: f64, out: &mut [f64], short: bool) -> (f64, bool) {
+    let n = values.len().min(MAX_PARTS).min(out.len());
+    out[..n].fill(0.0);
+    if n == 0 {
+        return (f64::INFINITY, false);
+    }
+    let mut least = 0;
+    for (i, &v) in values[..n].iter().enumerate().skip(1) {
+        if v < values[least] {
+            least = i;
+        }
+    }
+    let m = values[least];
+    if k.is_nan() || k <= 0.0 || n == 1 {
+        out[least] = 1.0;
+        return (m, n > 1 && (k.is_nan() || k <= 0.0));
+    }
+    // The values within the width, by their difference to the least (stable: ties keep the
+    // order given, so the least itself comes first among the zeros).
+    let mut d = [0.0f64; MAX_PARTS];
+    let mut at = [0usize; MAX_PARTS];
+    let mut c = 0;
+    for (i, &v) in values[..n].iter().enumerate() {
+        let e = v - m;
+        if e < k {
+            let mut j = c;
+            while j > 0 && d[j - 1] > e {
+                d[j] = d[j - 1];
+                at[j] = at[j - 1];
+                j -= 1;
+            }
+            d[j] = e;
+            at[j] = i;
+            c += 1;
+        }
+    }
+    let (mut sum, mut lambda, mut s) = (0.0f64, k, 1usize);
+    for (i, &e) in d[..c].iter().enumerate().skip(1) {
+        let next = sum + e;
+        let l = (k + next) / (i + 1) as f64;
+        if e < l {
+            (sum, lambda, s) = (next, l, i + 1);
+        } else {
+            break;
+        }
+    }
+    if short && s > 1 {
+        s -= 1;
+        sum -= d[s];
+        lambda = (k + sum) / s as f64;
+    }
+    let mut sq = 0.0f64;
+    for (&e, &i) in d[..s].iter().zip(&at[..s]) {
+        let w = lambda - e;
+        out[i] = w / k;
+        sq += w * w;
+    }
+    (m + ((lambda - 0.5 * k) - sq / (2.0 * k)), false)
+}
+
+impl Flesh {
+    /// Every part's reading at `q` (field frame), **uncull'd** (NERVUS.md, T13): `(part, value,
+    /// half_width)` for each part in order, `value` its own field ([`Flesh::part_field`], the
+    /// bits the body's join reads) and `half_width` how far that reading may be from the exact
+    /// value of the stored numbers (today caro's slack, [`Flesh::slack`], counted and tested,
+    /// not proved). At most [`MAX_PARTS`] entries; one part's field a reading each.
+    pub fn part_values(&self, q: V3) -> Vec<(usize, f32, f32)> {
+        let faults = share_faults();
+        let half = self.slack(q);
+        let mut out = Vec::with_capacity(self.parts.len());
+        for (i, p) in self.parts.iter().enumerate() {
+            let l = p.local(q);
+            let c = p.capsule(l);
+            if faults.culled && c > self.reach {
+                continue;
+            }
+            out.push((i, p.field(l, c), half));
+        }
+        out
+    }
+
+    /// Part `i`'s static data: its bone, its kind and its group (NERVUS.md, T13).
+    pub fn part_data(&self, i: usize) -> PartData {
+        PartData { bone: self.on[i], kind: self.of[i], group: self.group[i] }
+    }
+
+    /// The point `x` (field frame) in part `i`'s frame, as its field reads it: for a bone's
+    /// flesh `[τ, toward the side, across]`, `τ` metres along the bone from its head and the two
+    /// others in its frame ([`bone_frame`]); for a swell the same axes about its middle. A pure
+    /// function of the point (NERVUS.md, T13), usable at a build and after it.
+    pub fn part_local(&self, i: usize, x: V3) -> V3 {
+        self.parts[i].local(x)
+    }
+
+    /// 7.9's shares at `x` (field frame), at both levels: each group's values joined at the
+    /// group's width as the field takes it, then the groups' values at the body's width; in
+    /// `f64` from the parts' `f32` values ([`Flesh::part_values`]) and the widths, the widths'
+    /// rounding counted ([`Shares::width_rounding`]; NERVUS.md, T5). Where a join's width is 0
+    /// its shares are a step ([`Shares::step`]; T6). One reading of every part and of every
+    /// seam's width: a function of the point alone.
+    pub fn shares(&self, x: V3) -> Shares {
+        let faults = share_faults();
+        let n = self.parts.len().min(MAX_PARTS);
+        let mut a = [0.0f64; MAX_PARTS];
+        for (v, p) in a.iter_mut().zip(&self.parts[..n]) {
+            let l = p.local(x);
+            *v = f64::from(p.field(l, p.capsule(l)));
+        }
+        let k = f64::from(self.smooth);
+        let mut width = [self.smooth; MAX_PARTS];
+        let mut counted = [0.0f64; MAX_PARTS];
+        let mut inner = vec![0.0f64; n];
+        let mut outer = vec![0.0f64; n];
+        let mut group_value = vec![f64::INFINITY; n];
+        let mut share = vec![0.0f64; n];
+        let grouped = !self.seams.is_empty() && !faults.one_level;
+        let mut step = false;
+        let value;
+        if grouped {
+            self.widths(x, None, &mut width);
+            // The module's count of a width's rounding (its doc: `10 u (|x|₁ + W)`), where a
+            // seam's ball holds the point; the body's width is exact.
+            let rounding = 10.0 * f64::from(f32::EPSILON) * 0.5 * (f64::from(x[0].abs()) + f64::from(x[1].abs()) + f64::from(x[2].abs()) + f64::from(self.scale));
+            for s in &self.seams {
+                if s.at(x).is_some() && !faults.width_uncounted {
+                    counted[usize::from(s.group)] = rounding;
+                }
+            }
+            // Each group's values, in the parts' order, joined at its width.
+            let mut members = [0usize; MAX_PARTS];
+            let mut vals = [0.0f64; MAX_PARTS];
+            let mut w = [0.0f64; MAX_PARTS];
+            // The groups present, rising (a group's index is its least part's).
+            let mut gs = [0usize; MAX_PARTS];
+            let mut groups = 0;
+            for (i, &h) in self.group[..n].iter().enumerate() {
+                if usize::from(h) == i {
+                    gs[groups] = i;
+                    groups += 1;
+                }
+            }
+            for &g in &gs[..groups] {
+                let mut c = 0;
+                for (i, &h) in self.group[..n].iter().enumerate() {
+                    if usize::from(h) == g {
+                        members[c] = i;
+                        vals[c] = a[i];
+                        c += 1;
+                    }
+                }
+                let (v, st) = join_shares(&vals[..c], f64::from(width[g]), &mut w[..c], faults.support_short);
+                step |= st;
+                group_value[g] = v;
+                for (&i, &wi) in members[..c].iter().zip(&w[..c]) {
+                    inner[i] = wi;
+                }
+            }
+            // The groups' values joined at the body's width.
+            for (slot, &g) in vals.iter_mut().zip(&gs[..groups]) {
+                *slot = group_value[g];
+            }
+            let (v, st) = join_shares(&vals[..groups], k, &mut w[..groups], faults.support_short);
+            step |= st;
+            value = v;
+            for (&g, &wg) in gs[..groups].iter().zip(&w[..groups]) {
+                outer[g] = wg;
+            }
+            for ((s, &wi), &h) in share.iter_mut().zip(&inner).zip(&self.group[..n]) {
+                *s = if faults.no_chain { wi } else { outer[usize::from(h)] * wi };
+            }
+        } else {
+            // One level: every part joined at the body's width (each its own group where the
+            // body has no seam).
+            let (v, st) = join_shares(&a[..n], k, &mut share, faults.support_short);
+            step |= st;
+            value = v;
+            for (i, &h) in self.group[..n].iter().enumerate() {
+                let g = usize::from(h);
+                inner[i] = 1.0;
+                outer[g] += share[i];
+                group_value[g] = group_value[g].min(a[i]);
+            }
+        }
+        Shares {
+            share,
+            inner,
+            outer,
+            group_value,
+            width: width[..n].to_vec(),
+            width_rounding: counted[..n].to_vec(),
+            value,
+            grouped,
+            step: step && !faults.no_step,
+        }
+    }
+}
+
 /// A body as one node of a sculpt ([`crate::sdf::Prim::Body`]): its flesh, shared, and the parts
 /// and seams the ball it was last pruned for can ask (`None`: all), so that a block's samples
 /// ask its list and nothing else. Two are equal when their flesh's numbers and their lists are.
