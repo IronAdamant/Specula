@@ -578,37 +578,53 @@ fn review_grid() -> Vec<(String, Body)> {
     out
 }
 
-/// The short room over review 4's grid (FABRICA.md, "The pelvis and the thighs, derived"): every
-/// body whose room under the waist is shorter than the waist's least half size holds the field
-/// check, the trunk a column of divisor 1 ending at the crotch; where the spine's level cap passes
-/// the crotch (a known fault, listed) the legs part no lower than that overreach and the spine's
-/// divisor times the closed form's parting. Measured (release, 2026-12-06): 4,476 bodies, 48 in
-/// the short room, 34 of them with the spine's cap past the crotch, by up to 2.15 cm.
+/// The short room over review 4's grid (FABRICA.md, "The pelvis and the thighs, derived"): the
+/// hips are shrunk exactly where `homo::in_short_room` says, and every body there holds the field
+/// check's (a) to (c), the trunk a column of divisor 1 ending at the crotch, and is outside the
+/// held range. (d), the parting where the closed form puts it, is a known fault there and is
+/// counted, not required: it holds on no body whose spine's level cap passes the crotch. Measured
+/// (release, 2026-12-06) and held exactly: 4,476 bodies, 48 in the short room, none held, 35 of
+/// them with the spine's cap past the crotch (by 2.1492 cm at most); (d) holds on 8 of the 48,
+/// none of the 35; the closed form's parting `δ*` at most 0.4687 cm.
 #[test]
 #[ignore = "about 3 minutes in release: each of 4,476 bodies is made; run with --include-ignored"]
 fn the_short_room_holds_its_derivation() {
     let grid = review_grid();
-    let (mut short, mut over, mut most_over, mut most_depth) = (0, 0, 0.0f64, 0.0f64);
+    let (mut short, mut over, mut held, mut holds_d, mut holds_d_over, mut most_over, mut most_depth) = (0, 0, 0, 0, 0, 0.0f64, 0.0f64);
     let mut bad = Vec::new();
     for (name, body) in &grid {
         let homo = Homo::new(body, &homo::SHAPING);
         let hips = homo.bones.iter().find(|b| b.name == "hips").unwrap();
-        if hips.stations[1].half[0] >= body.dimension("waist_breadth").unwrap() / 2000.0 - 1e-12 {
+        let shrunk = hips.stations[1].half[0] < body.dimension("waist_breadth").unwrap() / 2000.0 - 1e-12;
+        // (The public test is the shaping's own.)
+        if shrunk != homo::in_short_room(body) {
+            bad.push(format!("{name}: the hips shrunk {shrunk}, homo::in_short_room {}", homo::in_short_room(body)));
+        }
+        if !shrunk {
             continue;
         }
         match parting_of(body) {
             Err(er) => bad.push(format!("{name}: {er}")),
             Ok(p) => {
                 short += 1;
+                held += usize::from(homo::held(body));
                 over += usize::from(p.spine_over > 0.0);
+                holds_d += usize::from(p.listed.is_empty());
+                holds_d_over += usize::from(p.listed.is_empty() && p.spine_over > 0.0);
                 (most_over, most_depth) = (most_over.max(p.spine_over), most_depth.max(p.depth));
                 bad.extend(parting_findings(name, &p).into_iter().filter(|f| !f.contains(": (d) ")));
             }
         }
     }
-    let summary = format!("{} bodies, {short} in the short room, {over} with the spine's cap past the crotch (by {:.2} cm at most); proved under {:.2} cm at most", grid.len(), most_over * 100.0, most_depth * 100.0);
-    assert!(grid.len() == 4476 && short == 48, "{summary}");
+    let summary = format!(
+        "{} bodies, {short} in the short room ({held} held), {over} with the spine's cap past the crotch (by {:.4} cm at most); (d) holds on {holds_d} ({holds_d_over} of them with the cap past the crotch); the closed form's parting at most {:.4} cm",
+        grid.len(),
+        most_over * 100.0,
+        most_depth * 100.0
+    );
     assert!(bad.is_empty(), "{}\n{summary}", bad.join("\n"));
+    assert!(grid.len() == 4476 && (short, held, over, holds_d, holds_d_over) == (48, 0, 35, 8, 0), "{summary}");
+    assert!((most_over - 0.021492).abs() < 1e-6 && (most_depth - 0.004687).abs() < 1e-6, "{summary}");
 }
 
 /// The sections the shape gives a body the corpus accepts, each against what the field accepts

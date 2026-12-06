@@ -310,7 +310,9 @@ n)` the perimeter of the superellipse `|x/a|^n + |y/d|^n = 1`; `L` a part's divi
      spine's first station alone.
    - *The spine's head cap.* The waist's own section on the spine's first station has a level cap
      (measured: its end lies `m_w` under the waist, to 0.01 cm, on all 48), so when `R < m_w` it
-     passes the crotch by `m_w − R`: on 34 of the 48, by up to 2.15 cm. There the trunk's end is
+     passes the crotch by `m_w − R`: on 35 of the 48, by up to 2.15 cm (the sweep holds 35 and
+     2.1492 cm exactly; the field's parting (d) holds on 8 of the 48, none of the 35, and the
+     closed form's `δ*` is 0.47 cm at most). There the trunk's end is
      the spine's, under the crotch, whatever the hips are, and the legs part about `m_w − R` lower
      than the derivation below says. A cap is shortened only by tilting it (7.3: on the axis it
      reaches `m/(√(1 + σ²) + |σ|)`, and that end's divisor is the same `√(1 + σ²) + |σ|`, so a
