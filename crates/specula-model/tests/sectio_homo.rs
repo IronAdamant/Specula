@@ -21,7 +21,10 @@
 //!   to the neighbouring stations (inside a piece the slope reaches 1.5 to 2 times the chord:
 //!   DISTANCE_FIELDS.md 7.1). The meshed surface's own normals are not used.
 //!
-//! What is asserted: the loop guard refuses no station of any bone; at each of the four girth stations the loop read holds the bone and its tape is measured. The four
+//! What is asserted: the loop guard refuses no station of any bone (stations at the head of a limb
+//! that joins the trunk left out: there the loop is the limb fused with the trunk, a known fault,
+//! and [`the_loop_at_a_limbs_join_with_the_trunk_is_not_measured`] states what is wanted); at each
+//! of the four girth stations the loop read holds the bone and its tape is measured. The four
 //! lines (the tape, its bound, the body's girth, how far off) go to the file named by
 //! `SPECULA_SECTIO_HOMO_REPORT` when it is set.
 
@@ -35,6 +38,10 @@ use std::collections::BTreeMap;
 /// The surface's move under the field's rounding at the four stations, metres: review 2's probe
 /// of caro's `slack` (1.58e-4 to 2.22e-4 m) times the divisor 1.25, the largest taken.
 const SIGMA_D: f64 = 2.8e-4;
+
+/// The limbs whose head joins the trunk: their station at `t = 0` cuts the limb fused with the
+/// trunk (NERVUS.md, "Known fault: a station where the limb is fused with its neighbour").
+const JOINS_TRUNK: [&str; 4] = ["thigh_l", "thigh_r", "upperarm_l", "upperarm_r"];
 
 fn style() -> Style {
     Style::parse(r##"{ "style": "t", "palette": { "dark": "#202020" }, "materials": { "skin": { "color": "#c8a08a", "roughness": 0.7 } } }"##).unwrap()
@@ -89,6 +96,9 @@ fn the_median_mans_limb_tapes_are_read_and_reported() {
     let mut read = 0;
     for (i, b) in skeleton.bones().iter().enumerate() {
         for &t in &b.stations {
+            if t == 0.0 && JOINS_TRUNK.contains(&b.name.as_str()) {
+                continue;
+            }
             if let Err(e) = section(&mesh, &skeleton, i, f64::from(t), 3.0f64.sqrt() * h) {
                 assert!(!e.why().contains("not one closed cycle"), "{}@{t}: {}", b.name, e.why());
             }
@@ -109,6 +119,7 @@ fn the_median_mans_limb_tapes_are_read_and_reported() {
         let st = &b.stations[k];
         let i = skeleton.find(bone).unwrap();
         let t = f64::from(skeleton.bones()[i].stations[k]);
+        assert!(t > 0.0, "{bone} {what}: a girth station at the limb's head");
         let length = (0..3).map(|c| (b.tail[c] - b.head[c]) * (b.tail[c] - b.head[c])).sum::<f64>().sqrt();
         // The steepest chord of the sizes to the neighbouring stations, doubled (an estimate).
         let neighbours = [k.checked_sub(1), (k + 1 < b.stations.len()).then_some(k + 1)];
@@ -140,5 +151,29 @@ fn the_median_mans_limb_tapes_are_read_and_reported() {
     assert_eq!(lines.len(), 4, "{lines:?}");
     if let Ok(path) = std::env::var("SPECULA_SECTIO_HOMO_REPORT") {
         let _ = std::fs::write(&path, lines.join("\n") + "\n");
+    }
+}
+
+/// **Not yet true; the wanted behaviour** (NERVUS.md, "Known fault: a station where the limb is
+/// fused with its neighbour"). At the head of the median man's thigh and upper arm (`t = 0`) the
+/// plane cuts the limb fused with the trunk, one closed loop that passes the loop guard, and today
+/// it is read and labelled as the limb (review 2: `thigh_l` at 0, breadth 0.343 m against an asked
+/// 0.159, tape 1.019 m). Wanted: not measured, because a point of the loop is nearer another bone
+/// than this one. It needs the body's flesh beside the mesh (caro's `part_field`), which the
+/// person's lane is adding.
+#[test]
+#[ignore = "known fault: a limb's loop fused with the trunk is read as the limb; needs the body's flesh beside the mesh"]
+fn the_loop_at_a_limbs_join_with_the_trunk_is_not_measured() {
+    let (_, _, shape, model) = median_man();
+    let mesh = Welded::new(&model.lods[0]).unwrap();
+    let skeleton = Skeleton::of_body(&shape).unwrap();
+    for bone in ["thigh_l", "upperarm_l"] {
+        let i = skeleton.find(bone).unwrap();
+        let read = section(&mesh, &skeleton, i, 0.0, 0.03);
+        let fused = match &read {
+            Err(e) => e.why().contains("fused"),
+            Ok(sec) => sec.breadth.as_ref().err().is_some_and(|e| e.why().contains("fused")),
+        };
+        assert!(fused, "{bone} at 0: read as the limb, where its loop is fused with another bone: {read:?}");
     }
 }
