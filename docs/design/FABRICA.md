@@ -980,6 +980,372 @@ calf's depth against a round calf) until a source for fingers and knees is found
   and reaches 20.0 cm about 4 cm higher. The
   skull's three measures are within 0.7%: what is built is built as asked.
 
+## The skin bound to the bones, derived
+
+(2026-12-06, text only: nothing below is built. The derivations are the engine's own; the
+numbers of section 3 come from a throwaway probe, `C:/lv/lanes/homo/23/lbs_probe.rs`, which is
+not in the repository; the joints' ranges are research A5's, CDC table, adults 20 to 44.)
+
+### 1. The facts
+
+- **A person has no skin data.** A recipe whose part is `homo` and which has no `rig` section
+  builds with `rig: null` (`build_once`, `recipe.rs:1495`), and every motion tool answers
+  `not_rigged` (`anim_tools.rs:597`). `homo.rs:8` says a later slice binds skin to the bones.
+- **What a skinned model is here.** Each vertex carries up to four bone indices (`u8`) and four
+  `unorm8` weights that sum to exactly 255 (`mesh.rs:30`, checked by `MeshData::validate`,
+  `mesh.rs:195`). A rig has 1 to 255 bones, parents before children, bone 0 the only root
+  (`rig.rs:23`, `Rig::validate`). Rest frames are aligned with the model's axes: a bone's rest
+  local transform is the translation `head − parent.head`, and its inverse bind is the
+  translation `−head` (`Skeleton::from_rig`, `specula-anim/src/skeleton.rs:33`). Skinning is
+  linear blending, the same on the CPU (`skin.rs`, `skin_into`) and the GPU (`write_gpu_matrices`).
+  Binding is done at build time, part by part, as a pure function of each vertex's position
+  (`assemble_counted`, `recipe.rs:2304`), so split vertices at one place move together and every
+  level of detail, the coarse rebuild included, is bound by the same function.
+- **How the older figure binds** (FIGURE.md, "The skeleton"): `rig.figure` gives eighteen bones,
+  `figure::BONES` (`figure.rs:510`), placed by `figure::bones` (`figure.rs:536`) at the joints of
+  `body.frame().spread(arms, legs)`. A vertex goes to the bone it is fewest of that bone's own
+  radii from (`Rig::bind_fleshed`, `rig.rs:128`, radii from `figure::flesh`, `figure.rs:568`),
+  behind-the-joint planes decide between a bone and its neighbours, and a linear ramp of `blend`
+  metres shares at most two adjacent bones. It is a rule of distances to segments; it never
+  reads the surface's own field.
+- **The person's bones.** `Homo::new` (`homo.rs:647`) writes fourteen bones (`homo.rs:666` to
+  `1008`): `root`, `hips`, `spine`, `chest`, `neck`, `head`, and the left `clavicle`, `upperarm`,
+  `forearm`, `hand`, `thigh`, `shin`, `foot`, `sole`, each `_l` mirrored to its `_r` twin by the
+  shape `body`. So a build has 22 bones and 21 parts (the root has no flesh). The eighteen that
+  are the figure's run between the same joints of the same frame (`homo::SHAPING`, arms 35 and
+  legs 7 degrees, is the figure's default posing): `hips` pelvis to waist, `spine` waist to
+  chest, `chest` chest to neck, `neck` neck to head, `head` tragion to vertex, `upperarm`
+  shoulder to elbow, `forearm` elbow to wrist, `hand` wrist to knuckle, `thigh` hip to knee,
+  `shin` knee to ankle, `foot` ankle to ball. Two pairs are not in that rig: `clavicle_*`
+  (breastbone notch to the shoulder joint, parent `chest`; the person's `upperarm_*` hangs from
+  it) and `sole_*` (heel to toe on the ground, parent `foot_*`).
+- **The rig a person gets, decided here: the figure's eighteen bones**, with this map from the
+  person's parts to them: every part to the bone of its own name, except `clavicle_*` → `chest`
+  and `sole_*` → `foot_*`. Why not the person's 22: the motion checks take a foot's soles as
+  the skinned vertices the foot bone drives (`checks.rs`, module doc), so a sole bone of its
+  own would leave the checks reading the instep; and with `upperarm_*` under `chest`, every clip
+  and generator written for the figure (`"body": "auto"`, `gen/mod.rs:22`) drives the person
+  unchanged. The cost is named in section 6: the top of the shoulder rides the chest.
+- **What the field gives at a point** (DISTANCE_FIELDS.md 7.8, 7.9; `caro.rs`). Each part `i`
+  has a value `F_i(x)` (`Flesh::part_field`, `caro.rs:1919`), 1-Lipschitz. Parts joined through
+  seams form groups; `G = J_K(V_g)`, `V_g = J_{K_g(x)}(F_i : i ∈ g)`, with the body's width
+  `K = 0.02 m` for a person (`homo::SHAPING.smooth`). 7.9 (5) gives the join's shares
+  `w*(a; k) = P(−a/k)`, the nearest point of the simplex to `−a/k`: non-negative, summing to
+  one, continuous in `a` for `k > 0`, zero for a value `k` or more above the least (7.9 (6)).
+  `nervus::cujus` (`cujus.rs:110`) labels a point its bone's `Own` when every other part reads
+  at least the pair's width above the bone's own (with the margin `2(δ + σ)`).
+- **Where the field's width is nothing.** The person's knee, elbow and wrist are straight in its
+  rest pose (the frame turns each arm and each leg as one line, `Frame::spread`) and their two
+  bones end in one section (the knee's at `homo.rs:948` and `:963`, the elbow's at `:836` and
+  `:849`, the wrist's at `:852` and `:870`): bend 0, step 0, so the joint's own width is
+  `K·max(s(u), s(v)) = 0` (7.8), and inside its seam disc (half thickness `Λ R`, `R` the
+  greater reach of the two bones: several centimetres) `K_g(x) = 0`. There `V_g` is the plain
+  least, and **the field's shares are a step**: one at the thigh's side of the plane where
+  `F_thigh = F_shin`, the other beyond it.
+
+### 2. The weights, derived from the field (the engine's own)
+
+**Why not the field's own shares.** They are the shares of the rest shape's fill, not of how
+flesh moves. Where the field's width is nothing (the knee, the elbow, the wrist, the trunk's
+straight joints) they jump; section 3 proves a jump folds the inside of any bend. Where it is
+the body's 2 cm (the hip, the shoulder, the ankle) it is the width of a fillet, not of a joint's
+bending flesh. So the rule keeps the field's **values** and the **form** of its join (7.9's
+shares), and sets the **width** by bending.
+
+**The rule (a tree of joins).** Let `β(i)` be the rig bone of part `i` (the map above). For a
+rig bone `b` and a point `x` (a vertex, at rest):
+
+- its own value `U_b(x) = min over parts i with β(i) = b of F_i(x)`, `+∞` for the root;
+- its subtree value `S_b(x) = min(U_b, min over children c of S_c)`;
+- at `b`, its children's values joined at the sibling width `K` (the body's):
+  `V_b = J_K(S_c : c a child of b)`, with shares `γ_c = w*((S_c); K)`;
+- own against children at `b`'s skin width `κ_b`: `(α_b, 1 − α_b) = w*((U_b, V_b); κ_b)`
+  (`α_b = 1` for a bone with no children, `0` for the root);
+- masses down the tree: `M_root = 1`, `M_c = M_b (1 − α_b) γ_c`; and **the weight of bone `b`
+  is `ω_b = M_b α_b`.**
+
+Every part's field is read at every vertex (21 values, not the culled set): with the cull a part
+past the reach reads as absent, and the tree's sums of widths along a path can exceed the cull's
+margin (7.6), which would make a weight jump where a part leaves the culled set.
+
+**The skin widths.** `κ_b = max over the joints j at b of ρ(θ_j) r_j`, where `r_j` is the
+greatest half size of the child's head station (at a straight joint also the parent's tail
+station, which is the same section on the person) and `θ_j` the joint's **design bend**, an
+engine's estimate: 90 degrees for
+the knee, the elbow, the hip and the shoulder; 60 for the wrist and the ankle; 30 for the trunk's
+joints and the neck's. `ρ` is section 3's least width with no fold at the design bend:
+`ρ(90°) = 0.412`, `ρ(60°) = 0.189`, `ρ(30°) = 0.087` (from 90 degrees on,
+`ρ(θ) = sec(θ/2) − 1` within 0.5%, proved below; under it, from the probe). On the median man
+that is 25.0 mm at the knee (radius 60.6 mm), 18.7 mm at the elbow (45.4 mm) and 6.1 mm at the
+wrist (half breadth 32.3 mm); the woman 24.4, 15.9 and 5.4 mm. At the hip and the shoulder the
+child's head station is not round and its numbers were not read here: by the thigh's and the
+flexed biceps' girths as circles (99.5 and 57.0 mm on the man) it is about 41 and 23 mm, and
+the second build item prints the rule's own. The field's own width is 0 at the knee, the elbow
+and the wrist, and 20 mm at the hip (no seam: the hip joint is at no end of the `hips` bone)
+and the shoulder (the collar bone and the upper arm bend by 55 degrees, past 7.8's 40). A node with several joints (the hips: the lumbar joint and two
+hips; the chest: the neck and two shoulders) takes the greatest.
+
+**Four influences.** Where more than four `ω_b` are positive, let `τ` be the fifth greatest and
+`ω′_b = (ω_b − τ)⁺ / Σ_c (ω_c − τ)⁺`; where at most four are positive, `τ = 0` and `ω′ = ω`.
+Then **quantised** to `unorm8` by largest remainders (floor each `255 ω′_b`, give the remaining
+units to the greatest fractional parts, ties by rig bone order): the sum is 255 exactly.
+
+**What is proved, and what is not.**
+
+1. **`ω ≥ 0` and `Σ ω = 1`: PROVED** (in exact arithmetic). Each node's shares are 7.9's, so
+   non-negative and summing to one; by induction from the root the masses reaching a node's own
+   weight and its children add to the node's mass, and the root's is 1. `ω′` keeps both: each
+   term is non-negative and the sum is divided out (its denominator is section 2's (4)). The
+   quantised weights sum to 255 by construction.
+2. **Continuity: PROVED, with a bound**, for `κ_b > 0` and `K > 0`. Each `F_i` is 1-Lipschitz,
+   so `U_b`, `S_b` (least of such) and `V_b` (7.9 (3)) are. `P` does not move a point farther
+   than its argument moves (the nearest point of a convex set), so a node's `n` shares change in
+   the sum of their sizes by at most `n · |Δx| / k` (`√n` from the values' Euclidean norm, `√n`
+   from the shares' sum). Masses are products of factors in `[0, 1]`, and a change of a node's
+   shares changes its subtree's masses by at most its own change times its mass. So
+   **`‖ω(x) − ω(y)‖₁ ≤ L_ω |x − y|`, `L_ω = Σ_b (2/κ_b + m_b/K)`**, `m_b` the number of `b`'s
+   children (`2/κ_b` for the own-against-children pair). For the person, `L_ω` is a number of the
+   build, written in its answer. In `f32` each `F_i` is within caro's slack `σ(x)` of its exact
+   value: `|x − y|` becomes `|x − y| + 2 max σ`. **Where it fails:** a width of 0 (the seeded
+   fault `κ_sib = 0` gives a step where two siblings tie); the **reduction** is continuous
+   (the fifth greatest of continuous functions is continuous; the denominator is positive unless
+   the five greatest are equal, each then at most 1/5) but **not uniformly Lipschitz**: near five
+   equal weights its denominator is small. Five equal weights is four equations on a surface;
+   that no vertex comes near is **NOT PROVED**: the build counts the vertices the reduction
+   touches and the least denominator. Quantisation moves each weight by under 1/255; it is not
+   continuous, and is not meant to be.
+3. **Culls and the join's edge: PROVED harmless.** A value `k` or more above a node's least has
+   share 0 and leaves the others unchanged (7.9 (6)), and reaches it continuously (the
+   projection is continuous); no part is culled (all are read). Two parts on one rig bone
+   (`chest` and both clavicles; `foot` and `sole`) are joined by their least, which is continuous
+   and 1-Lipschitz; at their tie the weights have a kink, not a step.
+4. **A bone's own surface gets exactly that bone: PROVED under a condition, false in general,
+   by design.** *Exactly:* `ω_B = 1` if and only if at every node `a` on the path from the root
+   to `B` the option toward `B` is the least and every other option (own, the subtree toward
+   `B` among its siblings) reads at least `κ_a` (own against children) or `K` (between siblings)
+   above it, and at `B` every child subtree reads at least `κ_B` above `U_B` (7.9 (6) at each
+   node, and the shares' sum for the converse). *From `cujus`:* a point `Own` for a part of `B`
+   (every part not on `B` reading at least `K` above the least of `B`'s parts, with the margin)
+   has `ω_B = 1` **whenever every `κ` on the path and at `B` is at most `K`.** The knee's,
+   elbow's, hip's and shoulder's skin widths exceed `K` on purpose (section 3), so near those
+   joints a point the field calls a bone's own is shared with the next bone. The checks hold the
+   exact condition, not the field's label.
+5. **Left and right: PROVED for the function, NOT PROVED for the mesh.** The shape `body` makes
+   each `_r` bone the mirror of its `_l` (X negated) and the tree is mirror-symmetric (the hips
+   and the chest have twin children joined by one width), so in exact arithmetic
+   `ω_{b′}(Sx) = ω_b(x)`. In `f32` it holds bit for bit only if each twin's field is the bit
+   mirror of the other's (not checked), and on the mesh only as far as the mesh itself is
+   mirrored (the mesher's grid is not shown to be). Quantisation's tie-break by bone order can
+   give a vertex on the middle plane `1/255` more on one side.
+6. **How many influences, where.** On the person, the nodes with more than one child are the
+   hips (`spine`, `thigh_l`, `thigh_r`) and the chest (`neck`, `upperarm_l`, `upperarm_r`). The
+   most a point can have from one node is its own and its children; along the path, every node
+   the mass passes adds at most its own. Expected at rest: the crotch three (`hips` and both
+   thighs); under the arm three or four (`spine`, `chest`, `upperarm`, where the chest joint's
+   height is near the armpit's); the neck's root three (`chest`, `neck`, a little `spine`).
+   **NOT MEASURED**: the first build item counts, on the median man and woman and the forty,
+   the vertices with five or more before reduction and the greatest `τ`.
+
+### 3. What linear blending does at a bend
+
+The model: a round limb of radius `r` along `y`, its joint at `y = 0`, the child bent by `θ`
+about an axis through the joint square to the limb, the child's weight `w(y)` rising from 0 to 1
+through the joint. Linear blending moves a point `p` (from the joint) to
+`p′ = (1 − w) p + w R p`. In the bend plane, as complex numbers, that is multiplication by
+`z = 1 − w + w e^{iθ}`, a turn and a scaling by
+`c(w, θ) = |z| = √(1 − 2w(1 − w)(1 − cos θ))`.
+
+**(A) Where the weight is one half, the limb is squashed by `cos(θ/2)`: PROVED, exact, for any
+width.** Every point with `w = 1/2` keeps its component along the axis of the bend and has the
+rest scaled by `cos(θ/2)` and turned by `θ/2`. So the section through the points of weight one
+half, which lies in the plane that halves the bend (the mitre), is the rest section squashed by
+`cos(θ/2)` in the bend's direction, whatever the section's shape and whatever the transition's
+width. A rigid (mitred) bend makes that section stretched by `1/cos(θ/2)` instead. For a round
+limb the girth there is (Ramanujan's perimeter):
+
+| bend | `cos(θ/2)` (area kept) | girth / rest | girth / mitred bend |
+|---|---|---|---|
+| 45° | 0.924 | 0.962 | 0.924 |
+| 90° | 0.707 | **0.860** (−14.0%) | 0.707 |
+| 135° | 0.383 | 0.726 | 0.383 |
+| knee, man's range 137.7° | 0.361 | 0.719 | 0.361 |
+| knee, woman's 141.9° | 0.326 | 0.707 | 0.326 |
+| elbow, man's 144.6° | 0.304 | 0.699 | 0.304 |
+| elbow, woman's 150.0° | 0.259 | 0.685 | 0.259 |
+
+The median man's knee (radius 60.6 mm at the station, 0.93 of the lower thigh's girth): a girth
+of 380.8 mm at rest reads 327.4 mm at 90 degrees. His elbow (45.4 mm): 285.3 to 245.3 mm. **This
+is accepted for the first slice: linear blending loses 14% of girth at a right angle at the
+joint's middle, 28 to 32% at the end of a knee's or an elbow's range, whatever the weights.**
+No width of transition changes it; only a different deformer does (below).
+
+**(B) The volume lost: PROVED, closed form, for a weight that depends on `y` alone and no fold.**
+The map's Jacobian is `det J = c(w)² + w′(y) [x sin θ − (1 − 2w)(1 − cos θ) y]` (`x` across the
+limb in the bend plane, toward the outside of the bend; the matrix determinant lemma on
+`M(w) + (R − I) p ⊗ ∇w`). Over a round section the `x` term integrates to 0, and with
+`g = w(1 − w)`, `w′(1 − 2w) = g′` and `∫ y g′ = −∫ g`:
+
+**`ΔV = π r² (1 − cos θ) ∫ w(1 − w) dy`.**
+
+For a linear ramp of half-length `h` it is `π r² (1 − cos θ) h/3`, a share `(1 − cos θ)/6` of the
+ramp's own volume (16.7% at 90 degrees, 29.0% at 137.7). The wider the transition, the more is
+lost, at every bend: that is the price of (C).
+
+**(C) No fold on the inside, two conditions.** *(C1), local:* `det J > 0` on the inside line
+`x = −r`. The `y` term is never negative for a ramp with `w ≥ 1/2` exactly where `y ≥ 0`, so a
+sufficient condition is `w′(y) r sin θ < c(w(y))²`; at the joint's plane it is also necessary:
+`w′(0) < 1/(2 r tan(θ/2))`. *(C2), global:* the two rigid remainders' inside lines cross at the
+mitre, `r tan(θ/2)` from the joint along each; a transition shorter than that leaves them
+crossing, an overlap of the rigid parts themselves. For a linear ramp both are **`h ≥ r
+tan(θ/2)`** (PROVED for C2 and at the plane for C1; the probe's search found the same bound to
+four places from 30 to 150 degrees). **A step (`h = 0`, the field's own shares at a straight
+joint) folds at any bend: PROVED** (`w′` unbounded at the plane).
+
+**The rule's ramp at a straight joint.** Two capped round bones of radius `r` meeting straight
+on, as the knee and the elbow are: on the surface at `y` past the joint, the other bone reads
+`√(y² + r²) − r`, so the child's share is `w = 1/2 + sign(y)(√(y² + r²) − r)/(2κ)`, held to
+`[0, 1]`, reaching 1 at `y_s = √(2rκ + κ²)`. Its slope is 0 at the plane and greatest at its
+ends, where `c = 1`. (C2) asks `y_s ≥ r tan(θ/2)`, that is **`κ ≥ r (sec(θ/2) − 1)`** (PROVED for
+this model); (C1) was searched by the probe (both tests, a bisection on `κ/r`):
+
+| design bend | least `κ/r` | `sec(θ/2) − 1` | volume lost at that bend, `π r³` | ramp half-length `y_s/r` |
+|---|---|---|---|---|
+| 30° | 0.087 | 0.035 | 0.023 | 0.43 |
+| 60° | 0.189 | 0.155 | 0.127 | 0.64 |
+| 90° | 0.412 | 0.414 | 0.389 | 1.00 |
+| 120° | 0.998 | 1.000 | 0.986 | 1.73 |
+| 137.7° | 1.771 | 1.772 | 1.670 | 2.58 |
+| 150° | 2.862 | 2.864 | 2.532 | 3.73 |
+
+Under about 75 degrees the local condition rules (a narrow ramp is steep at its ends), above it
+the crossing at the mitre does. In millimetres at the 90-degree design, on the median man: the
+knee loses about 272 cm³ (of the 1.39 litres of limb in its 12 cm ramp, 19.5%), the elbow about
+114 cm³. Designing for the knee's whole range instead (137.7 degrees) asks `κ` of 107 mm, a ramp
+of 31 cm (most of a thigh), and loses 1.17 litres at that bend: so **the design bend is 90
+degrees, and past it the inside folds** (the calf meets the thigh as flesh does, but through it);
+the checks count those faces.
+
+**Why the skin's width is not the field's.** The field's join width says how far the rest shape's
+fill reaches: nothing at a straight joint, 2 cm where bones bend. The skin's width must reach
+`r (sec(θ/2) − 1)` for the bends the joint is asked to make: it scales with the limb's radius and
+the bend, not with the fillet. The values the rule reads are the field's; the width is the
+joint's.
+
+**What the model leaves out.** The hinge on the limb's axis (a real knee's axis is behind it);
+round sections (the wrist's is 1.16 by 0.84; the formulas use the half size in the bend's
+direction, the rule the greater); joints that bend at rest or branch (the hip, the shoulder, the
+ankle, the neck's root: there the widths are the same formula used as an estimate, not derived,
+and only the checks judge them); and twist. A rig of model-aligned frames bends an arm held 35
+degrees out by a turn about model X, an axis 55 degrees from the forearm, so part of the turn is
+a twist; at weight one half a twist by `φ` squashes the whole section by `cos(φ/2)` (the same
+algebra, every direction square to the axis).
+
+**Options, named and not designed.** (1) *The field in the posed frame:* evaluate each part's
+field in its bone's posed frame, join as at rest, and mesh again (or move each vertex along the
+field's slope onto the posed zero set): the join then fills the bend as it fills the rest pose,
+with no collapse; cost: a meshing or a projection per pose, so key poses baked as corrective
+shapes at build time, not per frame. (2) *Two-bone corrections:* a corrective shape per joint
+and design bend, the difference between (1) and linear blending, blended by the bend's angle at
+run time. (3) *Dual quaternions:* keep (A)'s area at the price of a bulge; the engine's skinning
+has none.
+
+### 4. Checks that judge it by number
+
+For the coder, each a test that fails on its seeded fault:
+
+- **Sum and sign:** every vertex of every level of detail of a rigged person: weights sum to
+  255, at most four, each index a bone of the rig, none on the root (`MeshData::validate` and
+  more).
+- **Continuity:** along 10,000 segments between nearby rest points on the median man,
+  `‖Δω‖₁ ≤ L_ω (|Δx| + 2σ)` before reduction and quantisation (section 2 (2)); seeded faults:
+  `κ_sib = 0`, the reduction by dropping the fifth weight without subtracting it, the culled set
+  read in place of every part.
+- **Exactly own:** at every vertex where section 2 (4)'s exact condition holds, the weight is
+  255 on that bone; the share of such vertices on each bone is written in the build's answer.
+- **The rest pose:** skinned with the rest pose, every vertex within 2 µm of its built place
+  (not bit for bit: the chain of translations `head − parent.head` and the weights over 255 are
+  rounded in `f32`).
+- **The half-weight theorem:** posing only the shin (then only the forearm) by `θ` about the axis
+  square to it in the bend plane, every vertex bound to the two bones alone moves to
+  `(1 − w) p + w R p` (within 1 µm), and its distance from the bend's axis is `c(w, θ)` times its
+  rest distance (within 1e-5).
+- **Girth at the bend:** the posed mesh cut by the mitre plane, at 45, 90 and 135 degrees: its
+  length against the rest cut squashed by `cos(θ/2)` (section 3 (A)), within 1% (the engine's
+  estimate of the mesh's own error there; a miss is a finding, not a tolerance to widen).
+- **No fold to the design bend:** for the knees, the elbows, the hips and the shoulders, 0 to 90
+  degrees in 15-degree steps: (i) no face turned, a face being turned when its posed normal and
+  its rest normal moved by its vertices' blended rotation point apart; (ii) the posed mesh cut by
+  the bend plane has no crossing of its own outline. Predicted 0 by (C1) and (C2) for the knee and
+  the elbow (in the model; **not proved** for the person's mesh); for the hip and the shoulder
+  measured. Past 90 degrees to the joint's range: both counted and pinned, as the person's
+  faults are (a count that moves fails until it is moved on purpose). Linear blending keeps a
+  closed mesh closed (the faces do not change), so "closed" is a property, not a check.
+- **The walk:** a gait made with `"body": "auto"` on the median man's person and on the figure of
+  the same body; `check_clip` with each mesh, at the default `[motion]` numbers: `foot_sliding`,
+  `floating`, `ground_penetration` (skinned vertices), `joint_limits`, `root_drift` and
+  `loop_seam` (`pops`, `hover` and `leap_apex` do not apply to a walk). The person passes every
+  check the figure passes; where it does not, the number is the finding. And `anim_get` on a
+  rigged person answers its clips, not `not_rigged`.
+
+### 5. The build list
+
+Each item one commit with its tests and the seeded faults named. No item touches a shaping rule
+(`Homo::new` and its stations), a tolerance, the mesher, `caro`'s field or the fourteen bones.
+
+1. **The rule, alone** (`crates/specula-model/src/cutis.rs`, new; `lib.rs` declares it). A
+   `Tree` (parents, each node's `κ_b`, the sibling width), the map part → rig bone, and
+   `weights(flesh, map, tree, x)` → up to four `(bone, u8)`, section 2 exactly, shares in `f64`
+   from the `f32` values (arithmetic and sorting only: the determinism lints hold). Reads
+   `Flesh::part_field` and `Flesh::part_bone` (`caro.rs:1919`, `:1908`; both readable in the
+   crate already), and nothing else of `caro`. Unit tests on small bodies made with `Flesh::jointed`: the checks "sum and sign",
+   "continuity" and "exactly own"; mirror symmetry on a mirrored body; two equal round bones
+   straight on have `w = 1/2` on the joint plane. Seeded faults: `κ_sib = 0`; the reduction
+   without `τ`; the culled set; a quantisation whose sum is not 255.
+2. **The widths and the map for a person** (`homo.rs`: a function giving the rig map and each
+   node's `κ_b` from the person's own stations and section 2's design bends; `ρ` as the table of
+   section 3 with `sec(θ/2) − 1` from 90 degrees). Tests: the median man's and woman's knee,
+   elbow and wrist widths are section 2's numbers within 0.5 mm, and the hip's and shoulder's
+   are printed and pinned; the influence count of section 2 (6) on the median two and the
+   forty, written to the test's output and pinned (vertices over four, the greatest `τ`).
+3. **`rig.homo` and the binding** (`recipe.rs`: `RigDef` gains `homo`, read with
+   `procgen::HOMO_FIELDS` as `figure` is; `build_rig` makes `figure::bones` of the person's body and
+   shaping; `Binding` takes the field's rule for a `homo` part from its `FieldNormals` flesh and
+   `to_part`; `assemble_counted` binds with it; `rig.homo` beside `rig.bones` or `rig.figure` is
+   refused by name; a `homo` part whose bones differ from the rig's, compared bit for bit, is
+   refused as `rig_mismatch`). The binding's work is charged per vertex (21 field values and the
+   tree), and **the charge goes into the list of charges after a person's mesh and into the
+   search's reserve** (`procgen.rs`, FABRICA "Every charge after a person's mesh"), so a rigged
+   person still builds with the default levels of detail; a test builds the median man and the
+   tallest heaviest woman rigged. The recipe comment at `recipe/caro.rs:325` says `blend` is not
+   read for a person's skin. Tests: "sum and sign" on every level; split vertices alike; the
+   build answers eighteen bones; the person's pinned mesh hashes, built without a rig, unchanged.
+4. **The bend checks** (`crates/specula-anim/tests/homo_skin.rs`, new): "the rest pose", "the
+   half-weight theorem", "girth at the bend", "no fold to the design bend", with the counts past
+   it pinned. Seeded faults: weights from the field's own shares at its own widths (the step:
+   folds at 15 degrees); a ramp half as wide (folds before 90).
+5. **The walk** (the same test file, and one engine test that `anim_get` on a rigged person is
+   not `not_rigged`): section 4's last check. Seeded fault: soles mapped to their own bone (the
+   checks then read the instep: `floating` fails).
+6. **Pictures, for the lead:** the median man and woman, rigged, knee and elbow at 0, 45, 90 and
+   135 degrees and mid-stride, in clay, each with its numbers (girth at the bend, turned faces),
+   checked by a model that did not take them.
+
+### 6. What stays unproved or unknown
+
+- Every statement of section 3 is about a round limb with its hinge on its axis; the person's
+  joints are measured by section 4, not proved. Nothing is derived for the hip, the shoulder,
+  the ankle or the neck's root (bent or branched at rest): their widths are an estimate.
+- (C1) under 90 degrees is a probe's number, not a closed form.
+- That no vertex lies near five equal weights; how many vertices the reduction touches.
+- Mirror symmetry of the mesh, and so of its weights.
+- That the design bend of 90 degrees is right: a judgement between volume lost at every bend and
+  folds past it. The checks give the numbers; the owner may choose another.
+- **Losses accepted for this slice:** 14% of girth at a right angle at the joint's middle, about
+  30% at the end of a knee's or an elbow's range (section 3 (A)), and folds past the design bend.
+  The top of the shoulder rides the chest (the clavicle has no bone): raising an arm pinches it.
+  The options that remove the collapse (the field in the posed frame, corrections) are named in
+  section 3 and not designed.
+
 ## Decided: generators within generators (2026-12-04)
 
 The owner, 2026-12-04: "Generator within generator. Ones that, with mathematical formula, cheaply
