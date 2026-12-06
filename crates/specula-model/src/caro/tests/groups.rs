@@ -1,5 +1,7 @@
-//! DISTANCE_FIELDS.md 7.16, build item (A): a group of parts with its own join width. Checks 1
-//! and 4 to 14 of 7.16 (h), and its seeded faults of the plumbing, each seen failing. Every
+//! DISTANCE_FIELDS.md 7.16, build items (A) and (B): a group of parts with its own join width,
+//! and its ratio from P6's per-piece bound. Checks 1, 2
+//! and 4 to 14 of 7.16 (h), and the seeded faults of the plumbing and of the ratio, each seen
+//! failing. Every
 //! test is seeded and deterministic.
 
 use super::*;
@@ -86,7 +88,7 @@ fn two_balls_case() -> Result<(), String> {
             return Err(format!("ball {i} reads {v} at its centre"));
         }
     }
-    let n = grouped.named()[0];
+    let n = grouped.named()[0].clone();
     if n.ratio > 1.0 + 1e-5 || n.value_width.is_none_or(|kg| f64::from(kg) < f64::from(W) * (1.0 - 1e-5)) || !grouped.two_levels() || grouped.divisor() != 1.0 {
         return Err(format!("a round pair's group: {n:?}, two levels {}, divisor {}", grouped.two_levels(), grouped.divisor()));
     }
@@ -502,9 +504,10 @@ fn rounded(q: f64, upward: bool) -> f32 {
 
 /// Review 7, fix 1: the safe ratio and `k_g` bit for bit against sums worked here in `f64` from
 /// the parts' stored numbers. A swell of radii 1:3 (`μ = r_max / r_min`, 3 to within its stored
-/// radii's outward rounding), and a flat bone (sections 30 by 10 mm: `μ = L R₀ / m_min` from its stored numbers before the
-/// widening, at least 3), each beside a round ball; `k_g = ↓(w / μ)`, which rounding up would not
-/// give.
+/// radii's outward rounding), and a flat bone (sections 30 by 10 mm: since (B) `μ = L / q`, P6's
+/// per-piece bound, under its safe `L R₀ / m_min`, which is reported beside it; at least 3), each
+/// beside a round ball; `k_g = ↓(w / μ)`, which rounding up would not give, and `μ` rounded up,
+/// which rounding down would not give.
 fn ratio_case() -> Result<(), String> {
     let flat = Bone { forms: Vec::new(), head: [0.0, 0.0, 0.0], tail: [0.0, 0.4, 0.0], side: None, square: 2.0, sections: vec![[0.0, 0.03, 0.01], [1.0, 0.03, 0.01]] };
     let carrier = Bone { forms: Vec::new(), head: [0.5, 0.0, 0.0], tail: [0.5, 1.0, 0.0], side: None, square: 2.0, sections: Vec::new() };
@@ -519,7 +522,15 @@ fn ratio_case() -> Result<(), String> {
     let groups = [Group { members: vec![PartOf::Bone(0), PartOf::Swell(2)], width: w }, group(&[0, 1], w)];
     let f = Flesh::with_groups(&bones, &swells, K, 0.1, &[], &groups).map_err(|e| e.to_string())?;
     let s = shaft(&bones[0], 0, end_slopes(&bones, &[])[0]).map_err(|e| e.to_string())?;
-    let mu_bone = rounded(f64::from(s.lip) * f64::from(s.radius) / f64::from(s.least), true).max(1.0);
+    let safe_bone = rounded(f64::from(s.lip) * f64::from(s.radius) / f64::from(s.least), true).max(1.0);
+    // (B): a round section of one size all along, no tilted end: `L / q` of its stored `q`
+    // (`max(1, q) / min(1, q)`), rounded up; below the safe ratio, so it is the one used.
+    let q = f64::from(s.pieces[0].q[0]);
+    let exact = f64::from(s.lip) / q;
+    let mu_bone = rounded(exact, true);
+    if mu_bone >= safe_bone || rounded(exact, false) == mu_bone || s.cap != [0.0, 0.0] {
+        return Err(format!("the case does not hold (B): per-piece {mu_bone}, safe {safe_bone}, exact {exact}, caps {:?}", s.cap));
+    }
     // The swell's stored radii are rounded outward by `egg`, so its `μ` is a little over 3.
     let e = egg(&bones, &swells[0], 0).map_err(|e| e.to_string())?;
     let mu_egg = rounded(f64::from(e.most) / f64::from(e.least), true);
@@ -527,8 +538,13 @@ fn ratio_case() -> Result<(), String> {
     if !(3.0..=3.000_01).contains(&mu_egg) || mu_bone < 3.0 {
         return Err(format!("the hand sums: swell {mu_egg}, flat bone {mu_bone}"));
     }
+    let g0 = &f.named()[0];
+    let bone_facts = g0.parts.iter().find(|r| r.part == 0).ok_or("no facts for the flat bone")?;
+    if g0.safe_ratio.to_bits() != safe_bone.to_bits() || bone_facts.safe.to_bits() != safe_bone.to_bits() || g0.parts.len() != 2 {
+        return Err(format!("the safe ratio reported: {g0:?}, by hand {safe_bone}"));
+    }
     for (i, &(mu, part)) in want.iter().enumerate() {
-        let n = f.named()[i];
+        let n = f.named()[i].clone();
         let q = f64::from(w) / f64::from(mu);
         let kg = rounded(q, false);
         if kg == rounded(q, true) {
@@ -607,7 +623,7 @@ fn the_key_tells_a_named_body_from_its_plain_twin() {
 fn a_group_of_one_part_is_inert() {
     let at = [(0.3, 0.0), (0.3 + 2.0 * R + GAP, 0.0), (0.6, 0.03)];
     let one = balls(&at, R as f32, K, &[group(&[1], W)]).unwrap();
-    let n = one.named()[0];
+    let n = one.named()[0].clone();
     assert_eq!((n.members, n.width, n.value_width), (1, W, None));
     assert_eq!(one.group_width(1), K);
     assert!(!one.two_levels());
@@ -683,4 +699,281 @@ fn the_enclosure_refuses_a_named_group() {
     let f = balls(&[(0.3, 0.0), (0.42, 0.0)], R as f32, K, &[group(&[0, 1], W)]).unwrap();
     let e = crate::inclusio::Body::of(&f).unwrap_err();
     assert_eq!((e.code, e.groups), ("named_group", 1));
+}
+
+// ---- 7.16 (i) (B): the ratio from P6's per-piece bound, and checks 2 of (h) ----
+
+/// A bone along +Y from the origin, `length` long, of the given sections and forms.
+fn ratio_bone(length: f32, square: f32, sections: &[[f32; 3]], forms: &[Form]) -> Bone {
+    Bone { head: [0.0, 0.0, 0.0], tail: [0.0, length, 0.0], side: None, square, sections: sections.to_vec(), forms: forms.to_vec() }
+}
+
+fn form(back: f32, offset: [f32; 2], square: f32) -> Form {
+    Form { back, offset, square }
+}
+
+/// The test bones of check 2: round; flat (sections of three numbers); a back of its own (four);
+/// a back and a middle off the bone (six); and its own squareness too (seven); a square column;
+/// a column whose step asks a divisor local to its pieces (7.13); and review 13's bone, whose
+/// ratio peaks between its stations.
+fn ratio_bones() -> Vec<(&'static str, Bone)> {
+    let three = [[0.0, 0.03, 0.03], [0.5, 0.04, 0.04], [1.0, 0.02, 0.02]];
+    let flat = [[0.0, 0.036, 0.012], [0.5, 0.03, 0.014], [1.0, 0.02, 0.015]];
+    vec![
+        ("round", ratio_bone(0.5, 2.0, &three, &[])),
+        ("flat, 3 numbers", ratio_bone(0.5, 2.0, &flat, &[])),
+        ("back, 4 numbers", ratio_bone(0.5, 2.0, &flat, &[form(0.006, [0.0; 2], 2.0), form(0.02, [0.0; 2], 2.0), form(0.01, [0.0; 2], 2.0)])),
+        ("offset, 6 numbers", ratio_bone(0.5, 2.0, &flat, &[form(0.006, [0.002, -0.003], 2.0), form(0.02, [0.0, 0.004], 2.0), form(0.01, [-0.001, 0.0], 2.0)])),
+        ("squareness, 7 numbers", ratio_bone(0.5, 2.0, &flat, &[form(0.006, [0.002, -0.003], 4.0), form(0.02, [0.0, 0.004], 8.0), form(0.01, [-0.001, 0.0], 3.0)])),
+        ("square column", ratio_bone(0.5, 4.0, &[[0.0, 0.03, 0.02], [1.0, 0.03, 0.02]], &[])),
+        ("column with a divisor", ratio_bone(0.5, 2.0, &[[0.0, 0.06, 0.04], [0.01, 0.07, 0.047], [1.0, 0.05, 0.035]], &[])),
+        ("between stations (review 13)", ratio_bone(1.0, 2.0, &[[0.0, 0.05, 0.049], [0.02, 0.05, 0.05], [1.0, 0.05, 0.2]], &[form(0.015, [0.0; 2], 2.0), form(0.0125, [0.0; 2], 2.0), form(0.05, [0.0; 2], 2.0)])),
+    ]
+}
+
+/// The farthest point of half a section from its middle, in its breadth `A = 1`: half an
+/// ellipse's `max(1, q)` at squareness 2, else by 1,024 directions of its quarter.
+fn half_reach(q: f64, p: f64) -> f64 {
+    if p == 2.0 {
+        return q.max(1.0);
+    }
+    (0..=1024)
+        .map(|k| {
+            let (s, c) = dmath::sin_cos_f64(0.5 * dmath::PI * k as f64 / 1024.0);
+            1.0 / ref_gauge(p, c, s / q)
+        })
+        .fold(0.0, f64::max)
+}
+
+/// 7.16's `μ_i` by brute force, apart from the code: `L` times the greatest `M / m` over 2,000
+/// places of every piece (the stored profiles in `f64`), `M` the farthest point of the section
+/// from its middle and `m = min(A, B⁺, B⁻)`, and past each end `κ` times its section's; and the
+/// same read at the stations and ends only.
+fn brute_ratio(s: &Shaft) -> (f64, f64) {
+    let pieces = s.count.saturating_sub(1).max(1);
+    let cubic = |c: [f32; 4], f: f64| {
+        let [y0, y1, m0, m1] = c.map(f64::from);
+        let g = 1.0 - f;
+        (1.0 + 2.0 * f) * g * g * y0 + f * f * (3.0 - 2.0 * f) * y1 + f * g * g * m0 - f * f * g * m1
+    };
+    let at = |p: &Piece, f: f64| {
+        let q1 = cubic(p.q, f);
+        let q2 = if s.plain { q1 } else { cubic(p.qb, f) };
+        let pw = if s.plain { gauge_power(s) } else { cubic(p.p, f).clamp(2.0, 12.0) };
+        half_reach(q1, pw).max(half_reach(q2, pw)) / q1.min(q2).min(1.0)
+    };
+    let (mut all, mut stations) = (0.0f64, 0.0f64);
+    for p in &s.pieces[..pieces] {
+        for i in 0..=2000 {
+            let r = at(p, f64::from(i) / 2000.0);
+            all = all.max(r);
+            if i == 0 || i == 2000 {
+                stations = stations.max(r);
+            }
+        }
+    }
+    for (side, (j, f)) in [(0usize, 0.0), (pieces - 1, 1.0)].into_iter().enumerate() {
+        let plus = f64::from(s.cap[side]).max(0.0);
+        let r = (plus + (1.0 + plus * plus).sqrt()) * at(&s.pieces[j], f);
+        all = all.max(r);
+        stations = stations.max(r);
+    }
+    let lip = f64::from(s.lip);
+    (lip * all, lip * stations)
+}
+
+/// The ratios a body reports for a lone bone, named as a group of one (inert: no `k_g`, no B7,
+/// its facts still read).
+fn reported(bone: &Bone) -> Result<(Shaft, MemberRatio), String> {
+    let f = Flesh::with_groups(std::slice::from_ref(bone), &[], K, 0.1, &[], &[Group { members: vec![PartOf::Bone(0)], width: W }]).map_err(|e| e.to_string())?;
+    let r = *f.named()[0].parts.first().ok_or("no member's facts")?;
+    let s = shaft(bone, 0, end_slopes(std::slice::from_ref(bone), &[])[0]).map_err(|e| e.to_string())?;
+    Ok((s, r))
+}
+
+/// The greatest of the reported ratio over the brute force's that the check allows: `√2`, the
+/// most a section's box (`√(1 + Q²)`) reads over its farthest point (at least `max(1, Q)`), times
+/// 1.06 for reading each piece in 64 cuts (measured, not derived: review 13's bone, the worst
+/// of the round ones, read 1.035; the square column, where the box counts, 1.149 in all).
+const RATIO_OVER: f64 = std::f64::consts::SQRT_2 * 1.06;
+
+/// Check 2 of (B): for every test bone the reported ratio is at least the brute force's supremum
+/// (also between stations), at most the safe ratio, and within [`RATIO_OVER`] of the supremum;
+/// review 13's bone peaks between its stations above both. The tightness of each is returned.
+fn ratio_brute_case() -> Result<Vec<(&'static str, f64)>, String> {
+    let mut out = Vec::new();
+    for (name, bone) in ratio_bones() {
+        let (s, r) = reported(&bone)?;
+        let (sup, stations) = brute_ratio(&s);
+        let used = f64::from(r.ratio);
+        if used < sup || r.ratio > r.safe || used > RATIO_OVER * sup {
+            return Err(format!("{name}: reported {used} (safe {}), brute force {sup} (at the stations {stations})", r.safe));
+        }
+        if name.starts_with("between") && sup < 1.1 * stations {
+            return Err(format!("{name}: the ratio does not peak between the stations: {sup} against {stations}"));
+        }
+        if name.starts_with("column with") && !s.local {
+            return Err(format!("{name}: no divisor local to its pieces"));
+        }
+        out.push((name, used / sup));
+    }
+    Ok(out)
+}
+
+#[test]
+fn a_bones_ratio_bounds_its_brute_force_supremum_also_between_stations() {
+    ratio_brute_case().unwrap();
+}
+
+/// A swell's ratio against `s / F` by brute force: 20,000 points outside it with gauge at most 2
+/// (where Lemma 2 reads), `s` its true distance (the root of the ellipsoid's nearest-point
+/// equation, by halving), `F` its field in `f64`.
+fn swell_brute_case() -> Result<f64, String> {
+    let carrier = Bone { forms: Vec::new(), head: [0.0, 0.0, 0.0], tail: [0.0, 1.0, 0.0], side: None, square: 2.0, sections: Vec::new() };
+    let swell = Swell { bone: 0, at: [0.4, 0.0, 0.0], radii: [0.01, 0.03, 0.02] };
+    let f = Flesh::with_groups(&[carrier], &[swell], K, 0.1, &[], &[group(&[0], W)]).map_err(|e| e.to_string())?;
+    let r = f.named()[0].parts[0];
+    let Part::Egg(e) = &f.parts[0] else { return Err("not a swell".into()) };
+    let axes = e.inv.map(|i| 1.0 / f64::from(i));
+    let (o, fr) = (d3(e.origin), e.frame.map(d3));
+    let mut rng = Rng(0x0716_0b02);
+    let mut most = 0.0f64;
+    for _ in 0..20_000 {
+        let u = [rng.range(-1.0, 1.0), rng.range(-1.0, 1.0), rng.range(-1.0, 1.0)];
+        let len = dlen(u);
+        if !(0.05..=1.0).contains(&len) {
+            continue;
+        }
+        let n = rng.range(1.001, 2.0);
+        let y: D3 = std::array::from_fn(|i| n * u[i] / len * axes[i]);
+        // The nearest point: `x_i = a_i² y_i / (t + a_i²)`, `t ≥ 0` where they lie on it.
+        let gap = |t: f64| (0..3).map(|i| { let c = axes[i] * y[i] / (t + axes[i] * axes[i]); c * c }).sum::<f64>() - 1.0;
+        let (mut lo, mut hi) = (0.0f64, dlen(y) * axes.iter().copied().fold(0.0, f64::max));
+        for _ in 0..200 {
+            let mid = 0.5 * (lo + hi);
+            if gap(mid) > 0.0 { lo = mid } else { hi = mid }
+        }
+        let t = 0.5 * (lo + hi);
+        let near: D3 = std::array::from_fn(|i| axes[i] * axes[i] * y[i] / (t + axes[i] * axes[i]));
+        let s = dlen(dsub(y, near));
+        let x = add(o, add(add(dscale(fr[0], y[0]), dscale(fr[1], y[1])), dscale(fr[2], y[2])));
+        let v = ref_part(&f.parts[0], x).field;
+        if v > 1e-6 {
+            most = most.max(s / v);
+        }
+    }
+    if f64::from(r.ratio) < most || r.ratio != r.safe {
+        return Err(format!("the swell's ratio {} (safe {}) under s / F by brute force {most}", r.ratio, r.safe));
+    }
+    Ok(f64::from(r.ratio) / most)
+}
+
+#[test]
+fn a_swells_ratio_bounds_its_distance_over_its_value() {
+    swell_brute_case().unwrap();
+}
+
+/// 7.16 (h) check 2, the metric meaning with (B)'s ratio: a ball beside the narrow edge of a flat,
+/// tapering bone (where the bone's field reads short by its ratio), in a group of width `w`. At
+/// every sampled point outside both that the body fills, the least distance is at most `w/4`
+/// (M1, one-sided) and the two distances differ by less than `w` (M2); each distance found apart
+/// from the code (the ball's exactly, the bone's by search). The group's ratio is (B)'s, under
+/// the safe ratio. Returns the greatest least distance over `w/4`.
+fn metric_case() -> Result<f64, String> {
+    let flat = ratio_bone(0.4, 2.0, &[[0.0, 0.036, 0.012], [1.0, 0.03, 0.01]], &[]);
+    let carrier = Bone { forms: Vec::new(), head: [0.0, 0.0, 0.0], tail: [0.0, 1.0, 0.0], side: None, square: 2.0, sections: Vec::new() };
+    let (r, gap, w) = (0.02f64, 0.0005f64, 0.006f32);
+    let swell = Swell { bone: 1, at: [0.2, (0.033 + gap + r) as f32, 0.0], radii: [r as f32; 3] };
+    let f = Flesh::with_groups(&[flat, carrier], &[swell], K, 0.1, &[], &[Group { members: vec![PartOf::Bone(0), PartOf::Swell(0)], width: w }]).map_err(|e| e.to_string())?;
+    let n = f.named()[0].clone();
+    if !(n.ratio < n.safe_ratio && n.ratio > 2.9) {
+        return Err(format!("the case does not exercise (B): {n:?}"));
+    }
+    let (Part::Bone(b), Part::Egg(e)) = (&f.parts[0], &f.parts[1]) else { return Err("parts".into()) };
+    let centre = d3(e.origin);
+    let pts = surface(b);
+    let mut rng = Rng(0x0716_0b03);
+    let (mut filled, mut worst) = (0usize, 0.0f64);
+    for _ in 0..6_000 {
+        let x = [rng.range(0.028, 0.04) as f32, rng.range(0.185, 0.215) as f32, rng.range(-0.006, 0.006) as f32];
+        let xd = d3(x);
+        let s_ball = dlen(dsub(xd, centre)) - r;
+        if s_ball <= 0.0 || ref_part(&f.parts[0], xd).field <= 0.0 || f.value(x) > 0.0 {
+            continue;
+        }
+        let s_bone = to_bone_surface(b, &pts, xd);
+        filled += 1;
+        let least = s_ball.min(s_bone);
+        worst = worst.max(least / (0.25 * f64::from(w)));
+        if least > 0.25 * f64::from(w) + 1e-6 || (s_ball - s_bone).abs() >= f64::from(w) + 1e-6 {
+            return Err(format!("at {x:?}: distances {s_ball} (ball) and {s_bone} (bone) at w = {w}, k_g {:?}, μ_g {}", n.value_width, n.ratio));
+        }
+    }
+    if filled < 50 {
+        return Err(format!("only {filled} filled points outside both"));
+    }
+    Ok(worst)
+}
+
+#[test]
+fn a_ball_beside_a_flat_bone_fills_within_a_quarter_of_the_groups_width() {
+    metric_case().unwrap();
+}
+
+/// A named group of one part is inert: naming a lone bone that has a seam to a neighbour outside
+/// it builds (no `group_seam_across`), bit for bit as the body without the name; a seam from it
+/// into a group of two is still refused.
+#[test]
+fn a_lone_named_part_with_a_seam_builds_as_without_the_name() {
+    let run = [rod([0.0, 0.0, 0.0], [0.0, 0.2, 0.0], 0.03), rod([0.0, 0.2, 0.0], [0.0, 0.4, 0.0], 0.03), rod([0.1, 0.2, 0.0], [0.1, 0.4, 0.0], 0.03)];
+    let joints = joints_of(&run, &[None, Some(0), None]);
+    let plain = Flesh::jointed(&run, &[], K, 0.1, &joints).unwrap();
+    let lone = |b: usize| Group { members: vec![PartOf::Bone(b)], width: W };
+    let named = Flesh::with_groups(&run, &[], K, 0.1, &joints, &[lone(0)]).unwrap();
+    let both = Flesh::with_groups(&run, &[], K, 0.1, &joints, &[lone(0), lone(1)]).unwrap();
+    assert_eq!((plain.seams(), named.seams(), both.seams()), (1, 1, 1));
+    let mut rng = Rng(0x0716_0b04);
+    for _ in 0..20_000 {
+        let x = [rng.range(-0.1, 0.2) as f32, rng.range(-0.05, 0.45) as f32, rng.range(-0.08, 0.08) as f32];
+        for f in [&named, &both] {
+            assert_eq!(f.value(x).to_bits(), plain.value(x).to_bits(), "at {x:?}");
+        }
+    }
+    assert_eq!(Carnis::new(named), Carnis::new(plain));
+    let into_two = Flesh::with_groups(&run, &[], K, 0.1, &joints, &[Group { members: vec![PartOf::Bone(1), PartOf::Bone(2)], width: W }, lone(0)]).unwrap_err();
+    assert_eq!(into_two.code, "group_seam_across");
+}
+
+/// (B)'s seeded faults, each seen failing its check: the ratio read at the stations only (check 2,
+/// review 13's bone); the ratio rounded inward (the pinned hand sum); a formed bone's back left
+/// out (check 2, the bone of four numbers); and the ratio taken as 1 (`ρ` dropped, so `k_g = w`
+/// beside a flat bone: the metric check).
+#[test]
+fn every_seeded_fault_of_the_ratio_fails_its_check() {
+    let d = GroupFaults::default();
+    type Case = (&'static str, GroupFaults, fn() -> bool);
+    let cases: [Case; 4] = [
+        ("the ratio at the stations only", GroupFaults { ratio_at_stations: true, ..d }, || ratio_brute_case().is_err()),
+        ("the ratio rounded inward", GroupFaults { ratio_inward: true, ..d }, || ratio_case().is_err()),
+        ("the back left out", GroupFaults { back_dropped: true, ..d }, || ratio_brute_case().is_err()),
+        ("the ratio taken as 1 (check 2's metric)", GroupFaults { ratio_one: true, ..d }, || metric_case().is_err()),
+    ];
+    for (name, faults, fails) in cases {
+        assert!(with_group_faults(faults, fails), "the seeded fault {name} passed its check");
+    }
+}
+
+/// Item 5 of (B): a group of round swells keeps (A)'s ratio and `k_g` bit for bit (a swell's ratio
+/// is unchanged: both are `r_max / r_min`); a round bone of one size takes `L` rounded up past
+/// its spare, at most its safe ratio (which carried `R₀`'s widening and `m_min`'s rounding), so its
+/// group's `k_g` is at least (A)'s and moves only by those roundings.
+#[test]
+fn a_group_of_round_parts_keeps_its_value_width() {
+    let f = balls(&[(0.3, 0.0), (0.3 + 2.0 * R + GAP, 0.0)], R as f32, K, &[group(&[0, 1], W)]).unwrap();
+    let n = &f.named()[0];
+    assert_eq!(n.ratio.to_bits(), n.safe_ratio.to_bits());
+    assert_eq!(n.value_width.map(f32::to_bits), Some(rounded(f64::from(W) / f64::from(n.safe_ratio), false).to_bits()));
+    let (s, r) = reported(&rod([0.0, 0.0, 0.0], [0.0, 0.3, 0.0], 0.03)).unwrap();
+    assert!(r.ratio <= r.safe && r.ratio == rounded(f64::from(s.lip) * (1.0 + 1e-12), true), "{r:?}, L {}", s.lip);
+    assert!(rounded(f64::from(W) / f64::from(r.ratio), false) >= rounded(f64::from(W) / f64::from(r.safe), false));
 }
