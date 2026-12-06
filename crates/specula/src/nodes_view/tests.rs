@@ -788,6 +788,27 @@ fn a_plans_nodes_hold_the_ceiling_and_a_plans_refusal_is_a_code() {
     assert_eq!((code, fields), ("nodes_refused", vec![("reason", Json::from("plan")), ("plan_refused", Json::from("no_parent")), ("plan", plan)]));
 }
 
+/// Review 14: the person's face refused is a code with the refusal's fields, through the engine's
+/// path (a person with no head bone) and for each of the face's refusals.
+#[test]
+fn a_refused_face_carries_its_fields() {
+    use specula_model::homo::facies::Refused as F;
+    let (people, _) = median_man();
+    let mut headless = people[0].clone();
+    headless.homo.bones.retain(|b| b.name != "head");
+    let (code, words, fields) = person_nodes(&ask("{}"), &ps(&[headless], false)).unwrap_err();
+    assert_eq!((code, fields), ("face_refused", vec![("reason", Json::from("no_head"))]), "{words}");
+    let (s, n) = (|v: &str| Json::from(v), |v: f64| Json::from(v));
+    let (_, words, fields) = face_refusal(&F::Menton { length: 0.12, lo: -0.1, hi: -0.09, h_lo: 1.01, h_hi: 1.0081, halvings: 0 });
+    assert!(words.contains("menton") && words.contains("1.0081"), "{words}");
+    assert_eq!(fields, vec![("reason", s("menton")), ("length", n(0.12)), ("lo", n(-0.1)), ("hi", n(-0.09)), ("h_lo", n(1.01)), ("h_hi", n(1.0081)), ("halvings", Json::from(0u32))]);
+    assert_eq!(face_refusal(&F::Dimension { name: "ear_length" }).2, vec![("reason", s("dimension")), ("name", s("ear_length"))]);
+    let range = F::Range { feature: "eye", number: "spacing", value: 0.2, least: 0.04, most: 0.11 };
+    assert_eq!(face_refusal(&range).2, vec![("reason", s("range")), ("feature", s("eye")), ("number", s("spacing")), ("value", n(0.2)), ("least", n(0.04)), ("most", n(0.11))]);
+    let relation = F::Relation { feature: "eye", relation: "height <= 2 radius", left: 0.03, right: 0.024 };
+    assert_eq!(face_refusal(&relation).2, vec![("reason", s("relation")), ("feature", s("eye")), ("relation", s("height <= 2 radius")), ("left", n(0.03)), ("right", n(0.024))]);
+}
+
 /// FABRICA build item 3, the view's side (review 12): a plan with no mirror and six digits, through
 /// the same seam, is listed and drawn unchanged: every joint asked, hollow, in its place.
 #[test]

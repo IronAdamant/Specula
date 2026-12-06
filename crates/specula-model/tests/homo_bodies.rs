@@ -796,6 +796,38 @@ fn the_seats_excess_over_review_4s_grid() {
     assert!((worst.0 - 0.02302).abs() < 5e-6 && (worst_held.0 - 0.01904).abs() < 5e-6, "{summary}");
 }
 
+/// The face over review 4's grid (FABRICA, "Features at the nodes", build item 5; review 14's
+/// sweep): every body the corpus accepts makes the face's numbers, and the human plan with them
+/// emits on its skeleton, the order of heights holding (no mesh is built: the nodes are asked
+/// points). A refusal is listed with its body and, for the order, the link and by how much; none
+/// is loosened.
+#[test]
+#[ignore = "about 4 minutes (234 s, test profile, 2026-12-07): each of 4,476 bodies is made and its plan emitted; run with --include-ignored"]
+fn the_face_emits_over_review_4s_grid() {
+    use specula_model::nervus::{planum, sectio::Skeleton, vinculum};
+    let grid = review_grid();
+    let mut refused = Vec::new();
+    for (name, body) in &grid {
+        let man = Homo::new(body, &homo::SHAPING);
+        let plan = match homo::facies::plan_for(&man) {
+            Ok(p) => p,
+            Err(e) => {
+                refused.push(format!("{name}: the face: {e}"));
+                continue;
+            }
+        };
+        let s = Skeleton::of_body(&man.recipe(homo::RESOLUTION)).expect("the skeleton");
+        let (nodes, _) = vinculum::homo_nodes(&man, &s);
+        match planum::emit(&plan, &s, &nodes) {
+            Ok(_) => {}
+            Err(planum::Refused::Order { below, above, below_at, above_at, .. }) => refused.push(format!("{name}: {below} at {below_at:.6} is not below {above} at {above_at:.6} (by {:.6} m)", below_at - above_at)),
+            Err(e) => refused.push(format!("{name}: {e}")),
+        }
+    }
+    assert!(refused.is_empty(), "{} of {} bodies refused:\n{}", refused.len(), grid.len(), refused.join("\n"));
+    assert_eq!(grid.len(), 4476);
+}
+
 /// The held bodies whose seat's tape reads furthest over the buttock girth (review 4's grid; the
 /// test above): the man of 1.554 m and 87.8 kg with `waist` +3 (1.904%, the worst held) and with
 /// `hips` +3 (1.644%, the worst of another trait). Each is held, builds closed, says nothing, and
