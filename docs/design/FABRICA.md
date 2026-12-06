@@ -456,6 +456,19 @@ there, 1.3 to 1.7 mm, since a bound over a ball cannot tell a value within twice
 nothing and under the parting `J` rises at least a third as fast as `δ`). Seeded with the low
 trunk 0.8 as deep as wide (a step, `L` up to 3.6): (a) fails on all 52 and (d) on 26.
 
+*Under the floor* (lane 17, release, 2026-12-06). The floor 0.3513 is what the 53 bodies above
+meet (0.372 at least); it bounds the promise that the legs part within 0.3 `k` (6 mm), not the
+parting. Point 3's third branch says the legs part for every `f/k` over a quarter, lower: `δ* = f
++ [k − √(12fk − 3k²)]/2`. Over review 4's grid at the shape's own join 16 held bodies read under
+the floor, all men with `thighs` +3 (statures 1.554 to 1.742 m). On the worst three: `f/k`
+0.3115, 0.3154 and 0.3198 (the man of 1.554 m at 87.8, 79.4 and 70.9 kg); the closed form's `δ*`
+7.64, 7.45 and 7.24 mm; the field check (d) at each body's own `δ*` proved, nothing listed (4,365,
+3,798 and 3,321 squares); on the mesh their crotch heights −1.12%, −1.39% and −1.38% and thigh
+girths +0.19%, +0.24% and +0.31%, every measure of the seat and thigh within its tolerance. So
+they are held: the parting is 7.6 mm at most where the 53 promise 6, and the field test holds
+the worst of them as a 54th body, (c) as `f/k` over a quarter and (d) at its own `δ*`. The other
+13 were checked on the field ((d) proved on all 16), not on the mesh.
+
 ## Decided: generators within generators (2026-12-04)
 
 The owner, 2026-12-04: "Generator within generator. Ones that, with mathematical formula, cheaply

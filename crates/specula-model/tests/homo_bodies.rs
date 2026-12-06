@@ -518,6 +518,10 @@ fn short_room_findings(name: &str, p: &Parting, known: bool) -> Vec<String> {
     bad
 }
 
+/// The held body of review 4's grid whose thighs read least at the crotch at the shape's own join
+/// (lane 17): its widest join is 17.73 mm, under the shape's 0.02.
+const UNDER_THE_FLOOR: &str = "male 1.554 m 87.8 kg [(\"thighs\", 3.0)]";
+
 /// The derivation's claim held on the field itself, not on a mesh (review 4 of the person: two
 /// outlines 3 cm under the crotch cannot see a parting within 6 mm). On every body at the
 /// corpus's limits and each of the forty: (a) the trunk under the waist has divisor 1 (within
@@ -535,15 +539,31 @@ fn short_room_findings(name: &str, p: &Parting, known: bool) -> Vec<String> {
 /// `δ*/k` at most 0.2668, 77,247 squares proved, none listed but hers. (Over the 52 before her,
 /// about 52,000 squares.) Seeded (the low trunk 0.8 as deep: a step, review 4's `seed_low_trunk.patch`): (a)
 /// fails on all 52 and (d) on 26.
+///
+/// A 54th body, under the floor (lane 17): the held body whose thighs read least at the crotch
+/// over review 4's grid (`UNDER_THE_FLOOR`, the man of 1.554 m and 87.8 kg with `thighs` +3; 16
+/// held bodies there are under the floor, all men with `thighs` +3). Its `f/k` is 0.3115, under
+/// the floor and over a quarter, so (c) is held as `1/4 < f/k`, and (d) with its own `δ*`
+/// (7.64 mm, 0.382 `k`): proved, nothing listed.
 #[test]
 fn the_field_parts_the_legs_where_the_derivation_says() {
     let mut bodies: Vec<(String, Body)> = homo::LIMIT_BODIES.iter().map(|l| (l.name.to_string(), l.body().unwrap())).collect();
     bodies.extend(forty().0.into_iter().map(|(name, sex, stature, mass, set)| (name, body_of(sex, stature, mass, &set))));
+    bodies.extend(review_grid().into_iter().filter(|(name, _)| name == UNDER_THE_FLOOR));
     let mut bad = Vec::new();
     let (mut lip, mut trunk, mut fk, mut fb, mut dk, mut eps, mut proved) = (0.0f64, 0.0f64, f64::MAX, f64::MAX, 0.0f64, 0.0f64, 0);
+    let mut under = None;
     for (name, body) in &bodies {
         match parting_of(body) {
             Err(er) => bad.push(format!("{name}: {er}")),
+            Ok(p) if name == UNDER_THE_FLOOR => {
+                // (Under the floor and over a quarter: the legs part, at its own δ*.)
+                bad.extend(parting_findings(name, &p).into_iter().filter(|f| !f.contains(": (c) ")));
+                if !(p.f_over_k > 0.25 && p.f_over_k < homo::THIGH_FIELD_FLOOR && homo::held(body)) {
+                    bad.push(format!("{name}: f/k {:.4}, held {}: not a held body under the floor and over a quarter", p.f_over_k, homo::held(body)));
+                }
+                under = Some((p.f_over_k, p.delta_over_k, p.proved));
+            }
             Ok(p) => {
                 let known = p.short && homo::OUT_AT_THE_LIMITS.iter().any(|o| o.body == name && o.measure == "leg length (crotch height)");
                 bad.extend(short_room_findings(name, &p, known));
@@ -552,8 +572,8 @@ fn the_field_parts_the_legs_where_the_derivation_says() {
             }
         }
     }
-    assert_eq!(bodies.len(), 53);
-    let summary = format!("over {} bodies: |L − 1| at most {lip:.2e}; |trunk at the crotch| at most {:.4} mm; f/k at least {fk:.4}, f over its bound at least {fb:.4}; δ*/k at most {dk:.4}; ε at most {:.3} mm; {proved} squares proved", bodies.len(), trunk * 1000.0, eps * 1000.0);
+    assert_eq!(bodies.len(), 54);
+    let summary = format!("over {} bodies: |L − 1| at most {lip:.2e}; |trunk at the crotch| at most {:.4} mm; f/k at least {fk:.4}, f over its bound at least {fb:.4}; δ*/k at most {dk:.4}; ε at most {:.3} mm; {proved} squares proved; under the floor (f/k, δ*/k, squares) {under:?}", bodies.len(), trunk * 1000.0, eps * 1000.0);
     assert!(bad.is_empty(), "{}\n{summary}", bad.join("\n"));
 }
 

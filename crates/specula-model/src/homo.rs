@@ -1151,6 +1151,10 @@ impl Homo {
 /// The least share of the join's width a thigh's field must read at the crotch for the legs to
 /// part within 0.3 of that width under it: `1.3 − √0.9` (FABRICA.md, "The pelvis and the
 /// thighs, derived", point 3, where [`parting`] is `0.3`).
+/// It bounds a promise (the parting within 0.3 `k`), not the parting itself: down to a quarter
+/// of the width the legs still part, lower (0.382 `k` at the least held `f/k` of review 4's
+/// grid, 0.3115: 16 held men with `thighs` +3 read under the floor at the shape's own join,
+/// their legs proved parted at their own depth, the worst three measured within tolerance).
 pub const THIGH_FIELD_FLOOR: f64 = 0.351_316_701_9;
 
 /// How far under the trunk's rounded end the legs part on the middle line (FABRICA.md, "The
