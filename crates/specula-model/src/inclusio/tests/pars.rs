@@ -423,7 +423,6 @@ fn made(flesh: &[Flesh]) -> Vec<Body> {
 fn a_parts_enclosure_holds_its_f64_instance_caro_and_the_oracle() {
     let all = made(&all_bodies());
     let m = points(&all, 100_000, 0x4E_C1_05);
-    println!("item 4 at points: {m:?}");
     assert!(m.first.is_none(), "{}", m.first.unwrap_or_default());
     assert!(m.worst_caro <= SAME_AS_CARO && SAME_AS_CARO <= 1.0 / 131_072.0, "|F − mid[E]| reached {:e} of |x|₁ + W (allowed {SAME_AS_CARO:e})", m.worst_caro);
     let k = &m.met;
