@@ -1241,6 +1241,261 @@ fn every_seeded_fault_of_the_one_interface_fails_its_case() {
 }
 
 // ---------------------------------------------------------------------------------------
+// The one interface's two additions (FABRICA.md, "The skin bound to the bones, derived", build
+// item 0): each part's undivided value `Q = max(ψ, c)` beside `F`, and 7.9 (7)'s projection
+// public as `join_shares_of`.
+
+/// `F` from `part_values_undivided` is `part_values`' (and `part_field`'s) bits, with the same
+/// half width; `Q` has `F`'s sign everywhere and lies between `F` and the divisor times `F`
+/// (T3 (1): inside `L F ≤ Q ≤ F`, outside `F ≤ Q ≤ L F`), the divisor's rounding allowed. Returns
+/// the readings compared.
+fn undivided_case() -> Result<usize, String> {
+    let mut r = Rng(0xCA20_2001);
+    let mut seen = 0;
+    for f in &interface_bodies(&mut r) {
+        let n = f.parts();
+        for _ in 0..2_500 {
+            let x = interface_point(&mut r, f);
+            let plain = f.part_values(x);
+            let read = f.part_values_undivided(x);
+            if read.len() != n {
+                return Err(format!("{} parts read of {n} at {x:?}", read.len()));
+            }
+            for (j, &(i, v, q, h)) in read.iter().enumerate() {
+                let (pi, pv, ph) = plain[j];
+                if i != j || i != pi || v.to_bits() != pv.to_bits() || v.to_bits() != f.part_field(i, x).to_bits() || h.to_bits() != ph.to_bits() {
+                    return Err(format!("reading {j}: ({i}, {v}, {h}) against ({pi}, {pv}, {ph}) at {x:?}"));
+                }
+                if (v > 0.0) != (q > 0.0) || (v < 0.0) != (q < 0.0) {
+                    return Err(format!("part {i} at {x:?}: F {v} and Q {q} differ in sign"));
+                }
+                let (fv, fq, l) = (f64::from(v), f64::from(q), f64::from(f.part_lip(i)));
+                let far = l * fv * (1.0 + 1e-5);
+                let between = if v >= 0.0 { fv <= fq && fq <= far + 1e-12 } else { far - 1e-12 <= fq && fq <= fv };
+                if !between {
+                    return Err(format!("part {i} at {x:?}: Q {q} not between F {v} and L F (L {l})"));
+                }
+                seen += 1;
+            }
+        }
+    }
+    Ok(seen)
+}
+
+/// A round bone of one radius with level caps: `Q` is the distance to its capsule, within
+/// 1e-6 m (`ψ` is that distance where the gauge is not held, and `c` is it everywhere).
+fn round_rod_case() -> Result<usize, String> {
+    let mut r = Rng(0xCA20_2002);
+    let (a, b, radius) = ([0.1, -0.2, 0.05], [0.3, 0.25, -0.1], 0.05);
+    let f = Flesh::new(&[rod(a, b, radius as f32)], &[], 0.0, 0.05).map_err(|e| e.to_string())?;
+    match &f.parts[0] {
+        Part::Bone(s) if s.cap == [0.0; 2] && s.cap_one == [1.0; 2] && !s.local => {}
+        _ => return Err("the rod's caps are not level".into()),
+    }
+    let ab = dsub(b, a);
+    let len2 = ddot(ab, ab);
+    for t in 0..20_000 {
+        let p = add(add(a, dscale(ab, r.range(-0.4, 1.4))), dscale(r.dir(), r.range(0.0, 0.3)));
+        let x = f3(p);
+        let px = d3(x);
+        let s = (ddot(dsub(px, a), ab) / len2).clamp(0.0, 1.0);
+        let d = dlen(dsub(px, add(a, dscale(ab, s)))) - radius;
+        let q = f64::from(f.part_values_undivided(x)[0].2);
+        if (q - d).abs() > 1e-6 {
+            return Err(format!("point {t} at {x:?}: Q {q} against the distance {d}"));
+        }
+    }
+    Ok(20_000)
+}
+
+/// A round bone whose radius swells from 3 to 6 cm and back: at a point straight out from its
+/// axis, within twice the section's radius `a(τ)`, `Q = ψ = d − a(τ)` (the capsule term, `d` less
+/// the greatest radius, is never more), within 1e-6 m. At the widest station `c` rules `F`, so
+/// `L F` over-reads; elsewhere `ψ / L` rules it, so `F` under-reads.
+fn swelling_rod_case() -> Result<usize, String> {
+    let mut r = Rng(0xCA20_2003);
+    let section = |at: f32, a: f32| [at, a, a];
+    let bone = Bone { forms: Vec::new(), head: [0.0; 3], tail: [0.0, 0.5, 0.0], side: None, square: 2.0, sections: vec![section(0.0, 0.03), section(0.5, 0.06), section(1.0, 0.03)] };
+    let f = Flesh::new(&[bone], &[], 0.0, 0.05).map_err(|e| e.to_string())?;
+    let Part::Bone(s) = &f.parts[0] else { return Err("not a bone".into()) };
+    if f.part_lip(0) < 1.02 {
+        return Err(format!("the swelling rod's L is {}", f.part_lip(0)));
+    }
+    let mut widest = 0;
+    for t in 0..20_000 {
+        let along = if t % 4 == 0 { 0.5 } else { r.unit() };
+        let tau = s.t0 + along as f32 * (s.t1 - s.t0);
+        let (i, share) = s.locate(tau);
+        let (ra, rb) = s.sizes_at(i, share);
+        if (ra - rb).abs() > 1e-6 * ra {
+            return Err(format!("the section at {tau} is not round: {ra}, {rb}"));
+        }
+        let (cu, cv) = loop {
+            let (u, v) = (r.range(-1.0, 1.0), r.range(-1.0, 1.0));
+            let len = (u * u + v * v).sqrt();
+            if len > 0.1 && len <= 1.0 {
+                break (u / len, v / len);
+            }
+        };
+        let d = r.range(0.0, 2.0) * f64::from(ra);
+        let l = [tau, (d * cu) as f32, (d * cv) as f32];
+        // The point in the field's frame whose local reading is `l`.
+        let fr = s.frame;
+        let x: V3 = std::array::from_fn(|k| s.origin[k] + l[0] * fr[0][k] + l[1] * fr[1][k] + l[2] * fr[2][k]);
+        let back = f.part_local(0, x);
+        let db = (f64::from(back[1]) * f64::from(back[1]) + f64::from(back[2]) * f64::from(back[2])).sqrt();
+        let (i, share) = s.locate(back[0].clamp(s.t0, s.t1));
+        let (sa, sb) = s.sizes_at(i, share);
+        let a = f64::from(sa.min(sb));
+        if !(s.t0..=s.t1).contains(&back[0]) || db > 2.0 * a {
+            continue;
+        }
+        let q = f64::from(f.part_values_undivided(x)[0].2);
+        let want = db - a;
+        if (q - want).abs() > 1e-6 {
+            return Err(format!("point {t} at τ {}: Q {q} against d − a(τ) = {want}", back[0]));
+        }
+        if t % 4 == 0 {
+            widest += 1;
+        }
+    }
+    if widest < 4_000 {
+        return Err(format!("only {widest} points at the widest station"));
+    }
+    Ok(widest)
+}
+
+#[test]
+fn the_undivided_values_beside_the_field_bit_for_bit() {
+    let seen = undivided_case().unwrap_or_else(|e| panic!("{e}"));
+    assert!(seen > 1_000_000, "{seen} readings");
+}
+
+#[test]
+fn a_round_bones_undivided_value_is_its_distance() {
+    round_rod_case().unwrap_or_else(|e| panic!("{e}"));
+    swelling_rod_case().unwrap_or_else(|e| panic!("{e}"));
+}
+
+/// `Q` is 0 on the part's surface: on points bisected along a segment to where `F` changes
+/// sign, `|Q| ≤ L |F|` at both ends, and the two ends' `Q` differ in sign as their `F` do.
+#[test]
+fn the_undivided_value_is_zero_on_the_parts_surface() {
+    let mut r = Rng(0xCA20_2004);
+    let mut seen = 0;
+    for f in &interface_bodies(&mut r) {
+        for _ in 0..80 {
+            let i = r.pick(f.parts());
+            let (mut a, mut b) = (near_part(&mut r, f, i), near_part(&mut r, f, i));
+            let (fa, fb) = (f.part_field(i, a), f.part_field(i, b));
+            if fa.signum() == fb.signum() || fa == 0.0 || fb == 0.0 {
+                continue;
+            }
+            if fa > 0.0 {
+                std::mem::swap(&mut a, &mut b);
+            }
+            for _ in 0..60 {
+                let m = f3(dscale(add(d3(a), d3(b)), 0.5));
+                if m == a || m == b {
+                    break;
+                }
+                if f.part_field(i, m) < 0.0 {
+                    a = m;
+                } else {
+                    b = m;
+                }
+            }
+            let l = f64::from(f.part_lip(i));
+            for (x, inside) in [(a, true), (b, false)] {
+                let (_, v, q, h) = f.part_values_undivided(x)[i];
+                assert!(inside == (q < 0.0) || q == 0.0 && v == 0.0, "part {i} at {x:?}: F {v}, Q {q}");
+                assert!(f64::from(q).abs() <= l * f64::from(v).abs() * (1.0 + 1e-5) + 1e-12, "part {i} at {x:?}: Q {q}, F {v}, L {l}");
+                assert!(f64::from(v).abs() <= 4.0 * f64::from(h), "part {i}: the bisection ended {v} off ({h})");
+            }
+            seen += 1;
+        }
+    }
+    assert!(seen > 1_000, "{seen} surfaces bisected");
+}
+
+/// `Q` is `L`-Lipschitz (T3 (2)): along pairs of points, `|ΔQ| ≤ L (|Δx| + σ(x) + σ(y))`, `σ`
+/// the slack (the estimate `L σ` of `Q`'s half width at each end).
+#[test]
+fn the_undivided_value_changes_at_most_l_a_metre() {
+    let mut r = Rng(0xCA20_2005);
+    let mut pairs = 0usize;
+    let mut worst = 0.0f64;
+    for f in &interface_bodies(&mut r) {
+        for _ in 0..2_500 {
+            let x = interface_point(&mut r, f);
+            let y = f3(add(d3(x), dscale(r.dir(), r.log(1e-6, 2e-2))));
+            let dx = dlen(dsub(d3(y), d3(x)));
+            let (qx, qy) = (f.part_values_undivided(x), f.part_values_undivided(y));
+            let room = f64::from(f.slack(x)) + f64::from(f.slack(y));
+            for (a, b) in qx.iter().zip(&qy) {
+                let l = f64::from(f.part_lip(a.0));
+                let dq = (f64::from(a.2) - f64::from(b.2)).abs();
+                assert!(dq <= l * (dx + room), "part {} from {x:?} to {y:?}: ΔQ {dq} over L {l} × ({dx} + {room})", a.0);
+                worst = worst.max(dq / (l * (dx + room)));
+                pairs += 1;
+            }
+        }
+    }
+    assert!(pairs > 1_000_000 && worst > 0.5, "{pairs} pairs, the bound approached to {worst}");
+}
+
+/// `join_shares_of` is the private projection without its seed: the same join and shares, bit
+/// for bit, on random lists (and empty, single, and width-0 ones); the shares add to one; and on
+/// bodies that join at one level, the shares `Flesh::shares` gives.
+#[test]
+fn join_shares_of_is_the_fields_projection() {
+    let mut r = Rng(0xCA20_2006);
+    let (mut w, mut w2) = ([0.0f64; MAX_PARTS], [0.0f64; MAX_PARTS]);
+    for t in 0..100_000 {
+        let n = 1 + r.pick(MAX_PARTS);
+        let k = if t % 50 == 0 { 0.0 } else { r.log(1e-4, 0.1) };
+        let v: Vec<f64> = (0..n).map(|_| r.range(-0.05, 0.2)).collect();
+        let j = join_shares_of(&v, k, &mut w[..n]);
+        let (j2, _) = join_shares(&v, k, &mut w2[..n], false);
+        assert!(j.to_bits() == j2.to_bits() && w[..n] == w2[..n], "list {t}: {j} against {j2}");
+        let sum: f64 = w[..n].iter().sum();
+        assert!((sum - 1.0).abs() < 1e-12 && w[..n].iter().all(|&s| s >= 0.0), "list {t}: shares add to {sum}");
+    }
+    assert_eq!(join_shares_of(&[], 0.02, &mut w), f64::INFINITY);
+    assert_eq!(join_shares_of(&[0.3, 0.1], 0.02, &mut w[..1]), 0.3, "only as many values as shares are read");
+    let mut bodies = 0;
+    for f in interface_bodies(&mut r).iter().filter(|f| f.seams.is_empty()) {
+        bodies += 1;
+        let n = f.parts();
+        for _ in 0..100 {
+            let x = near(&mut r, f);
+            let v: Vec<f64> = f.part_values(x).iter().map(|p| f64::from(p.1)).collect();
+            let s = f.shares(x);
+            let j = join_shares_of(&v, f64::from(f.smooth()), &mut w[..n]);
+            assert!(j.to_bits() == s.value.to_bits() && w[..n] == s.share[..n], "at {x:?}: {j} against {}", s.value);
+        }
+    }
+    assert!(bodies > 10, "only {bodies} bodies join at one level");
+}
+
+/// The additions' seeded faults, each failing its case: `Q` as the divisor times `F` (the
+/// swelling rod's widest station, where `c` rules `F`); `Q` as `F` (the swelling rod where `ψ/L`
+/// rules); `F` formed in another order (`ψ · (1/L)`: the bit-for-bit case).
+#[test]
+fn every_seeded_fault_of_the_undivided_values_fails_its_case() {
+    let d = ShareFaults::default();
+    type Seed = (&'static str, ShareFaults, fn() -> bool);
+    let fails: [Seed; 3] = [
+        ("Q as the divisor times F", ShareFaults { q_as_divisor_f: true, ..d }, || swelling_rod_case().is_err()),
+        ("Q as F", ShareFaults { q_as_f: true, ..d }, || swelling_rod_case().is_err()),
+        ("F in another order", ShareFaults { f_reordered: true, ..d }, || undivided_case().is_err()),
+    ];
+    for (name, faults, failed) in fails {
+        assert!(with_share_faults(faults, failed), "the seed '{name}' passed its case");
+    }
+}
+
+// ---------------------------------------------------------------------------------------
 // 7.8: the width that falls at a straight joint.
 
 /// 7.8's field in `f64`: each group's values joined at its own width (worked out apart from

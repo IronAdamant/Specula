@@ -320,36 +320,39 @@ impl Part {
     fn field(&self, l: V3, c: f32) -> f32 {
         match self {
             Part::Bone(b) => {
-                let tau = l[0].clamp(b.t0, b.t1);
-                let (i, f) = b.locate(tau);
-                let (m, e, ns) = if b.plain {
-                    let (a, bb) = b.sizes_at(i, f);
-                    let m = a.min(bb);
-                    (m, (l[0] - tau) / m, gauge(b.gauge, l[1].abs() / a, l[2].abs() / bb))
+                let (psi, i, f) = b.psi(l);
+                b.divided(psi, i, f).max(c)
+            }
+            Part::Egg(e) => e.field(l, c),
+        }
+    }
+
+    /// The part's field `F` and its undivided value `Q = max(ψ, c)` (FABRICA.md, "The skin
+    /// bound to the bones, derived", T3) from one evaluation of `ψ`: `F` by exactly
+    /// [`Part::field`]'s operations in its order, so its bits are the field's. A swell's `Q` is
+    /// its `F` (its value has no divisor, 7.4). `faults` are the seeds' (tests only).
+    #[inline]
+    fn field_undivided(&self, l: V3, c: f32, faults: ShareFaults) -> (f32, f32) {
+        match self {
+            Part::Bone(b) => {
+                let (psi, i, f) = b.psi(l);
+                let f_value = if faults.f_reordered && !b.local { (psi * (1.0 / b.lip)).max(c) } else { b.divided(psi, i, f).max(c) };
+                let q = if faults.q_as_divisor_f {
+                    if b.local {
+                        f_value / b.ratio(i, f)
+                    } else {
+                        f_value * b.lip
+                    }
+                } else if faults.q_as_f {
+                    f_value
                 } else {
-                    // 7.12: the section about its own middle, as deep behind as its back says,
-                    // of its own squareness; `m` the least of its three half sizes.
-                    let [a, front, back, ou, ov, sq] = b.forms_at(i, f);
-                    let m = a.min(front).min(back);
-                    let (u, v) = (l[1] - ou, l[2] - ov);
-                    let depth = if v >= 0.0 { front } else { back };
-                    let g = if b.one_square { b.gauge } else { Gauge::Power(sq, 1.0 / sq) };
-                    (m, (l[0] - tau) / m, gauge(g, u.abs() / a, v.abs() / depth))
+                    psi.max(c)
                 };
-                // Past an end its cap, tilted by the end's `σ` (7.3; `e` is 0 between the ends,
-                // and a level end's numbers, 1 and 0, change no bit).
-                let end = usize::from(l[0] > b.t1);
-                let n = (b.cap_one[end] * e * e + ns * ns).sqrt() - b.cap[end] * e.abs();
-                let psi = m * (eased(n) - 1.0);
-                if b.local {
-                    (psi * b.ratio(i, f)).max(c)
-                } else {
-                    (psi / b.lip).max(c)
-                }
+                (f_value, q)
             }
             Part::Egg(e) => {
-                let (x, y, z) = (l[0] * e.inv[0], l[1] * e.inv[1], l[2] * e.inv[2]);
-                (e.least * ((x * x + y * y + z * z).sqrt() - 1.0)).max(c)
+                let v = e.field(l, c);
+                (v, v)
             }
         }
     }
@@ -369,7 +372,54 @@ impl Part {
     }
 }
 
+impl Egg {
+    /// 7.4's field of a swell, given its capsule term `c`.
+    #[inline]
+    fn field(&self, l: V3, c: f32) -> f32 {
+        let (x, y, z) = (l[0] * self.inv[0], l[1] * self.inv[1], l[2] * self.inv[2]);
+        (self.least * ((x * x + y * y + z * z).sqrt() - 1.0)).max(c)
+    }
+}
+
 impl Shaft {
+    /// 7.3's `ψ = m (eased(n) − 1)` at the point `l` in the bone's frame (7.12's section where the
+    /// bone has forms), with the piece and share its divisor is read at.
+    #[inline]
+    fn psi(&self, l: V3) -> (f32, usize, f32) {
+        let b = self;
+        let tau = l[0].clamp(b.t0, b.t1);
+        let (i, f) = b.locate(tau);
+        let (m, e, ns) = if b.plain {
+            let (a, bb) = b.sizes_at(i, f);
+            let m = a.min(bb);
+            (m, (l[0] - tau) / m, gauge(b.gauge, l[1].abs() / a, l[2].abs() / bb))
+        } else {
+            // 7.12: the section about its own middle, as deep behind as its back says, of its
+            // own squareness; `m` the least of its three half sizes.
+            let [a, front, back, ou, ov, sq] = b.forms_at(i, f);
+            let m = a.min(front).min(back);
+            let (u, v) = (l[1] - ou, l[2] - ov);
+            let depth = if v >= 0.0 { front } else { back };
+            let g = if b.one_square { b.gauge } else { Gauge::Power(sq, 1.0 / sq) };
+            (m, (l[0] - tau) / m, gauge(g, u.abs() / a, v.abs() / depth))
+        };
+        // Past an end its cap, tilted by the end's `σ` (7.3; `e` is 0 between the ends, and a
+        // level end's numbers, 1 and 0, change no bit).
+        let end = usize::from(l[0] > b.t1);
+        let n = (b.cap_one[end] * e * e + ns * ns).sqrt() - b.cap[end] * e.abs();
+        (m * (eased(n) - 1.0), i, f)
+    }
+
+    /// `ψ` divided as 7.3 (or 7.13's local divisor) divides it, before the greater with `c`.
+    #[inline]
+    fn divided(&self, psi: f32, i: usize, f: f32) -> f32 {
+        if self.local {
+            psi * self.ratio(i, f)
+        } else {
+            psi / self.lip
+        }
+    }
+
     /// The piece `tau` metres along the bone (in `[t0, t1]`) is on, and its share of that
     /// piece (0 for a bone of one section).
     #[inline]
@@ -2036,12 +2086,18 @@ pub(crate) struct ShareFaults {
     pub width_uncounted: bool,
     /// A join of width 0 not said to be a step.
     pub no_step: bool,
+    /// [`Flesh::part_values_undivided`]'s `Q` taken as the divisor times `F` (`L F`).
+    pub q_as_divisor_f: bool,
+    /// [`Flesh::part_values_undivided`]'s `Q` taken as `F`.
+    pub q_as_f: bool,
+    /// [`Flesh::part_values_undivided`]'s `F` formed in another order (`ψ · (1/L)`).
+    pub f_reordered: bool,
 }
 
 #[cfg(test)]
 thread_local! {
     static SHARE_FAULTS: std::cell::Cell<ShareFaults> = const {
-        std::cell::Cell::new(ShareFaults { culled: false, one_level: false, no_chain: false, support_short: false, width_uncounted: false, no_step: false })
+        std::cell::Cell::new(ShareFaults { culled: false, one_level: false, no_chain: false, support_short: false, width_uncounted: false, no_step: false, q_as_divisor_f: false, q_as_f: false, f_reordered: false })
     };
 }
 
@@ -2132,6 +2188,20 @@ fn join_shares(values: &[f64], k: f64, out: &mut [f64], short: bool) -> (f64, bo
     (m + ((lambda - 0.5 * k) - sq / (2.0 * k)), false)
 }
 
+/// 7.9 (7)'s projection, public (FABRICA.md, "The skin bound to the bones, derived", build item
+/// 0), so that a caller joins at its own widths through caro's one implementation: the join of
+/// `values` at width `k` in `f64`, and each value's share into `out`. Only the first
+/// `min(values.len(), out.len(), MAX_PARTS)` values are read and as many shares written; they
+/// are at least 0 and add to one, to `f64` rounding. With `m` the least, the differences
+/// `d_i = v_i − m` under `k` sorted (ties in the order given), `λ_s = (k + Σ_{i ≤ s} d₍ᵢ₎) / s`
+/// and `s*` the largest `s` with `d₍ₛ₎ < λ_s`: `w_i = (λ − d_i) / k` for the first `s*`, 0
+/// beyond, and the join is `m + λ − k/2 − Σ (λ − d_i)² / (2k)`. Where `k` is 0, negative or NaN
+/// (or there is one value) the least's share is 1, ties to the first, and the join is the least:
+/// a step, with no bound on how the shares move (NERVUS.md, T6). No values: `+∞`, no share.
+pub fn join_shares_of(values: &[f64], k: f64, out: &mut [f64]) -> f64 {
+    join_shares(values, k, out, false).0
+}
+
 impl Flesh {
     /// Every part's reading at `q` (field frame), **uncull'd** (NERVUS.md, T13): `(part, value,
     /// half_width)` for each part in order, `value` its own field ([`Flesh::part_field`], the
@@ -2151,6 +2221,30 @@ impl Flesh {
             out.push((i, p.field(l, c), half));
         }
         out
+    }
+
+    /// Every part's reading at `q` (field frame), uncull'd, with its undivided value
+    /// (FABRICA.md, "The skin bound to the bones, derived", T3 and build item 0): `(part, F, Q,
+    /// half_width)` for each part in order. `F` is the bits [`Flesh::part_field`] gives (and
+    /// [`Flesh::part_values`]); `Q = max(ψ, c)`, 7.3's `ψ = m (eased(n) − 1)` before its
+    /// divisor (7.3's `L`, or 7.13's local one) and the capsule term `c`, from the same
+    /// evaluation of `ψ`; a swell's `Q` is its `F`. `Q` has `F`'s sign and zero set, lies between
+    /// `F` and the divisor times `F`, and is `L`-Lipschitz (FABRICA, T3 (1) and (2)).
+    /// `half_width` is caro's slack for `F` ([`Flesh::slack`]); `Q`'s is the engine's estimate
+    /// `L · slack` ([`Flesh::part_lip`]), an estimate, not proved. At most [`MAX_PARTS`]
+    /// entries.
+    pub fn part_values_undivided(&self, q: V3) -> Vec<(usize, f32, f32, f32)> {
+        let faults = share_faults();
+        let half = self.slack(q);
+        self.parts
+            .iter()
+            .enumerate()
+            .map(|(i, p)| {
+                let l = p.local(q);
+                let (f, u) = p.field_undivided(l, p.capsule(l), faults);
+                (i, f, u, half)
+            })
+            .collect()
     }
 
     /// Part `i`'s static data: its bone, its kind and its group (NERVUS.md, T13).
