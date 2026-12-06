@@ -943,6 +943,10 @@ quarter of a millimetre doubling to 1.6 cm; where both read beyond caro's slack 
 the field, being continuous, is zero on that segment, so a surface point lies within `e` (and the
 points' rounding) of `x`. That rests on the slack as the field outline does; where no `e` under
 `δ_P` serves, `δ_P` is taken, and the section says how many of its points were (`Section::at_delta_p`).
+`within` says which it gives (`Near::Certified` or `Near::Cap`, the caller's own cap); a certified
+distance is never cut to the cap (it may pass it by the points' rounding), and a cap that is not a
+distance is refused. A label asked with a `δ` that is not a distance (not finite, or negative) is
+uncertain.
 At most 14 readings of the field and 6 for the slope a point, counted (`Section::field_evals`, and
 the parts' readings `part_evals`); joined parts past the 16 named are counted (`joined_left`). Each `a_i` is 1-Lipschitz, so at the surface point
 it differs from its value at the point read by at most `δ`, and each is read within caro's slack

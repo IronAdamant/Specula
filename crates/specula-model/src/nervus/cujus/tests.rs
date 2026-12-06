@@ -281,3 +281,44 @@ fn a_swell_on_the_bone_is_the_bones_own() {
     let got = rule.label([0.07, 0.0, 0.2], DELTA);
     assert_eq!(got.whose, Whose::Own, "{got:?}");
 }
+
+/// A distance that is not one bounds nothing: the label is uncertain, whatever the point.
+#[test]
+fn a_delta_that_is_not_a_distance_labels_nothing_certainly() {
+    let f = body();
+    let mut rule = Rule::of(&f, 0).unwrap_or_else(|| panic!("no flesh for bone 0"));
+    // Far from the joint, own at any real distance; and deep in bone 1's surface, another's.
+    for x in [point(0.2), point(0.002)] {
+        assert_ne!(rule.label(x, DELTA).whose, Whose::Joined, "the case's own labels moved");
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -1.0e-3] {
+            let got = rule.label(x, bad);
+            assert_eq!(got.whose, Whose::Joined, "delta {bad} at {x:?}: {got:?}");
+        }
+    }
+}
+
+/// `within` refuses a cap that is not a distance, gives the cap as the cap where nothing under it
+/// is certified, and a certified distance uncut where it is a little over the cap.
+#[test]
+fn within_says_which_distance_it_gives() {
+    use super::{within, Near};
+    let f = body();
+    let (x, dir) = ([f64::from(R), 0.0, 0.2], [1.0, 0.0, 0.0]);
+    let mut evals = 0;
+    for bad in [f64::NAN, -1.0e-3] {
+        assert!(within(&f, x, dir, bad, &mut evals).is_err(), "cap {bad}");
+    }
+    assert_eq!(evals, 0, "a refused cap reads nothing");
+    // Under the first step nothing is tried: the cap, said to be the cap.
+    assert_eq!(within(&f, x, dir, 1.0e-4, &mut evals), Ok(Near::Cap(1.0e-4)));
+    // On the surface, the first step certifies: just over it as the cap, the certified distance
+    // (the step and the points' rounding) is given whole, over the cap.
+    let cap = 2.5e-4 + 1.0e-12;
+    match within(&f, x, dir, cap, &mut evals) {
+        Ok(Near::Certified(m)) => assert!(m > cap && m < 2.6e-4, "{m}"),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(evals, 2);
+    // Inside, far from the surface, nothing under 2 mm is certified.
+    assert_eq!(within(&f, [0.0, 0.0, 0.2], dir, 2.0e-3, &mut evals), Ok(Near::Cap(2.0e-3)));
+}

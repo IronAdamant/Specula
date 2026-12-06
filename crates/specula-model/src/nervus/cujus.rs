@@ -104,13 +104,18 @@ impl<'a> Rule<'a> {
         self.bone
     }
 
-    /// The label at `x`, a point within `delta` metres of the body's surface.
+    /// The label at `x`, a point within `delta` metres of the body's surface. A `delta` that is
+    /// not a distance (not finite, or negative) bounds nothing: the point is uncertain
+    /// ([`Whose::Joined`], naming the bone's own part), and no part is read.
     pub fn label(&mut self, x: [f32; 3], delta: f64) -> Label {
+        if !(delta.is_finite() && delta >= 0.0) {
+            return Label { whose: Whose::Joined, part: self.bone };
+        }
         let faults = faults();
         let f = self.flesh;
         let k = f64::from(f.smooth()) * if faults.half_width { 0.5 } else { 1.0 };
         let sigma = f64::from(f.slack(x));
-        let margin = if faults.no_margin { 0.0 } else { 2.0 * (delta.max(0.0) + sigma) };
+        let margin = if faults.no_margin { 0.0 } else { 2.0 * (delta + sigma) };
         let n = f.parts().min(MAX_PARTS);
         f.meets(x, 0.0, &mut self.near);
         // The values read: every part `meets` names, and every part of the bone's own.
@@ -175,12 +180,38 @@ impl<'a> Rule<'a> {
 /// The half-lengths [`within`] tries, metres: from a quarter of a millimetre, doubling to 1.6 cm.
 const STEPS: [f64; 7] = [2.5e-4, 5.0e-4, 1.0e-3, 2.0e-3, 4.0e-3, 8.0e-3, 1.6e-2];
 
-/// How near the body's surface `x` is, certified: the least of [`STEPS`] for which the body's
-/// field reads with opposite certified signs (each beyond caro's slack there) at `x ∓ e·dir`, so
-/// that the surface crosses that segment within `e` of `x` (the field is continuous), plus the
-/// rounding of those points; or `cap` where none does or `cap` is less. `dir` a unit direction.
-/// At most 14 readings of the body's field, counted into `evals`.
-pub fn within(flesh: &Flesh, x: [f64; 3], dir: [f64; 3], cap: f64, evals: &mut usize) -> f64 {
+/// How near the surface a point is, as [`within`] found it: certified from the field, or the
+/// caller's cap where nothing under it was.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Near {
+    /// Certified from the body's field: a surface point lies within this many metres (resting on
+    /// caro's slack, as every reading of the field does). It may exceed the cap by the points'
+    /// rounding, and is never cut to it.
+    Certified(f64),
+    /// No distance under the cap was certified: the cap as the caller gave it, which is the
+    /// caller's own (a mesh's `δ_P` is an estimate), not this function's.
+    Cap(f64),
+}
+
+impl Near {
+    /// The distance either way, metres.
+    pub fn metres(self) -> f64 {
+        match self {
+            Near::Certified(m) | Near::Cap(m) => m,
+        }
+    }
+}
+
+/// How near the body's surface `x` is: [`Near::Certified`] at the least of [`STEPS`] under `cap`
+/// for which the body's field reads with opposite certified signs (each beyond caro's slack
+/// there) at `x ∓ e·dir`, so that the surface crosses that segment within `e` of `x` (the field
+/// is continuous), plus the rounding of those points and of `x`; else [`Near::Cap`]. `dir` a
+/// unit direction. Refused for a `cap` that is not a distance (NaN or negative). At most 14
+/// readings of the body's field, counted into `evals`.
+pub fn within(flesh: &Flesh, x: [f64; 3], dir: [f64; 3], cap: f64, evals: &mut usize) -> Result<Near, String> {
+    if cap.is_nan() || cap < 0.0 {
+        return Err(format!("a cap of {cap} m is not a distance"));
+    }
     for e in STEPS {
         if e >= cap {
             break;
@@ -191,10 +222,10 @@ pub fn within(flesh: &Flesh, x: [f64; 3], dir: [f64; 3], cap: f64, evals: &mut u
         let certain = read.iter().all(|&(v, sg)| v.abs() > sg);
         if certain && (read[0].0 < 0.0) != (read[1].0 < 0.0) {
             let off = ends.iter().map(|q| rounding(q.map(f64::from))).fold(0.0, f64::max);
-            return (e + off + rounding(x)).min(cap);
+            return Ok(Near::Certified(e + off + rounding(x)));
         }
     }
-    cap
+    Ok(Near::Cap(cap))
 }
 
 /// The rounding of a point read in `f32` from one worked in `f64`, as a distance: at most half a

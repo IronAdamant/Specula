@@ -683,10 +683,13 @@ fn cut(mesh: &Welded, flesh: Option<&caro::Flesh>, s: &Skeleton, bone: usize, t:
                         dir = scale(flat, 1.0 / norm(flat));
                     }
                 }
-                let delta = cujus::within(flesh, xd, dir, d, &mut field_evals);
-                if delta >= d {
-                    at_delta_p += 1;
-                }
+                let delta = match cujus::within(flesh, xd, dir, d, &mut field_evals).map_err(NotMeasured::new)? {
+                    cujus::Near::Certified(m) => m,
+                    cujus::Near::Cap(m) => {
+                        at_delta_p += 1;
+                        m
+                    }
+                };
                 let l = rule.label(x, delta + cujus::rounding(xd));
                 let angle = dmath::atan2_f64(p[1], p[0]);
                 match l.whose {
