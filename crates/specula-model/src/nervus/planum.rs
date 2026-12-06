@@ -684,7 +684,7 @@ fn asked_points<'a>(s: &Skeleton, nodes: &'a [Node]) -> BTreeMap<&'a str, ([f64;
 /// Infinite for a bone of no length.
 fn lever(s: &Skeleton, nodes: &[Node], n: &Node) -> f64 {
     let length = s.find(&n.bone).map_or(0.0, |i| size(&s.bones()[i]).0);
-    if !(length > 0.0) {
+    if length.is_nan() || length <= 0.0 {
         return f64::INFINITY;
     }
     let mut lever = 1.0;
