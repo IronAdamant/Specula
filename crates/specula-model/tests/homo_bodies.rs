@@ -337,7 +337,9 @@ fn outlines_at(s: &Surface, y: f32) -> Result<Vec<f32>, String> {
 /// Two thighs never one piece (FABRICA.md, "The pelvis and the thighs, derived"): every body at
 /// the corpus's limits and each of the forty, cut level halfway between the measured crotch and
 /// the knee's middle and 3 cm under the measured crotch, has exactly two closed outlines of legs,
-/// one each side of the middle line, and its crotch reads within its tolerance. An outline is a
+/// one each side of the middle line, and its crotch reads within its tolerance (but where
+/// `homo::OUT_AT_THE_LIMITS` lists it: the short room's worst body, whose legs part 3 cm under
+/// it because the spine's cap passes her crotch). An outline is a
 /// leg's when its middle lies within half the hip breadth of the middle line; one farther out is
 /// a hand or an arm, counted apart.
 #[test]
@@ -367,7 +369,13 @@ fn the_thighs_are_two_outlines_under_the_crotch() {
         }
         let marks: Vec<_> = homo.marks().into_iter().filter(|k| k.dimension == "crotch_height").collect();
         assert_eq!(marks.len(), 1, "{name}: the crotch's mark");
-        bad.extend(failures(name, &homo::measure(&marks, &posed, None)));
+        // (A crotch listed off at the limits is known, with its cause: the short room's, where
+        // the spine's cap passes the crotch; `bodies_at_the_corpus_limits_measure_their_bodies`
+        // holds it to what it is listed at.)
+        let known = homo::OUT_AT_THE_LIMITS.iter().any(|o| o.body == name.as_str() && o.measure == marks[0].what);
+        if !known {
+            bad.extend(failures(name, &homo::measure(&marks, &posed, None)));
+        }
     }
     assert_eq!(bodies.len(), homo::LIMIT_BODIES.len() + 40);
     assert!(bad.is_empty(), "{} findings over {} bodies' cuts and crotches ({hands} outlines of hands or arms left out):\n{}", bad.len(), bodies.len(), bad.join("\n"));
@@ -497,6 +505,11 @@ fn short_room_findings(name: &str, p: &Parting, known: bool) -> Vec<String> {
     if known && p.listed.is_empty() {
         bad.push(format!("{name}: (d) now holds in the short room (the spine's cap {:+.2} cm past the crotch): take it off the list", p.spine_over * 100.0));
     }
+    // (The cause the list names is the spine's cap past the crotch: a body listed for it must
+    // have it.)
+    if known && p.spine_over <= 0.0 {
+        bad.push(format!("{name}: listed for the short room, but the spine's cap ends {:.2} cm over the crotch", -p.spine_over * 100.0));
+    }
     bad
 }
 
@@ -509,10 +522,13 @@ fn short_room_findings(name: &str, p: &Parting, known: bool) -> Vec<String> {
 /// within `0.3 k`); (d) no point of the middle plane, 40 cm before and behind the pelvis, from
 /// the ground up to `δ*(f/k)·k + ε` under the crotch is inside, proved by bounds over squares
 /// (`f` the lesser thigh's field at the crotch, `δ*` the closed form, `homo::parting`; `ε` is
-/// `PARTING_MARGIN` and six times the field's slack there, 1.3 to 1.7 mm). Measured over the
-/// 52 (release, 2026-12-06): `|L − 1|` at most 1.07e-6, the trunk at the crotch at most
-/// 0.0008 mm, `f/k` at least 0.372, `δ*/k` at most 0.267, about 52,000 squares proved, none
-/// listed. Seeded (the low trunk 0.8 as deep: a step, review 4's `seed_low_trunk.patch`): (a)
+/// `PARTING_MARGIN` and six times the field's slack there, 1.3 to 1.7 mm). The short room's
+/// worst body (`homo::SHORT_ROOM_WORST`) holds (a) to (c) and not (d), a known fault with its
+/// cause (the spine's cap past her crotch, which the check reads): it fails if (d) comes to
+/// hold or the cap no longer passes the crotch. Measured over the 53 (release, 2026-12-06):
+/// `|L − 1|` at most 1.07e-6, the trunk at the crotch at most 0.0008 mm, `f/k` at least 0.3722,
+/// `δ*/k` at most 0.2668, 77,247 squares proved, none listed but hers. (Over the 52 before her,
+/// about 52,000 squares.) Seeded (the low trunk 0.8 as deep: a step, review 4's `seed_low_trunk.patch`): (a)
 /// fails on all 52 and (d) on 26.
 #[test]
 fn the_field_parts_the_legs_where_the_derivation_says() {
@@ -531,7 +547,7 @@ fn the_field_parts_the_legs_where_the_derivation_says() {
             }
         }
     }
-    assert_eq!(bodies.len(), 52);
+    assert_eq!(bodies.len(), 53);
     let summary = format!("over {} bodies: |L − 1| at most {lip:.2e}; |trunk at the crotch| at most {:.4} mm; f/k at least {fk:.4}, f over its bound at least {fb:.4}; δ*/k at most {dk:.4}; ε at most {:.3} mm; {proved} squares proved", bodies.len(), trunk * 1000.0, eps * 1000.0);
     assert!(bad.is_empty(), "{}\n{summary}", bad.join("\n"));
 }

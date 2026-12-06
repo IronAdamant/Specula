@@ -249,9 +249,12 @@ heaviest person measured), two median men with three traits at their limits at o
   Not adopted: the mend wants the thighs' tops and the trunk's end reshaped together.
 - *Named, not mended:* the test lists every measure still off its tolerance at the limits, what it
   reads and why (`OUT_AT_THE_LIMITS`); a listed measure that grows worse, or comes back within its
-  tolerance, fails the test. Twelve measures on seven bodies: the shoulder's floor's six above;
+  tolerance, fails the test. Eighteen measures on eight bodies: the shoulder's floor's six above;
   the two shoulders and the arm above, the chest girth of the two heaviest men (−17.4%, research
-  A13) and the shortest heaviest woman's ankle (+10.0%, the forty's ankle on the shortest shin).
+  A13) and the shortest heaviest woman's ankle (+10.0%, the forty's ankle on the shortest shin);
+  and six on the short room's worst, the shortest heaviest woman with `waist` +3 (below, "The
+  short room"): thigh girth +58.3%, crotch −4.7%, buttock depth +7.4%, hip girth +6.1%, hip
+  breadth +4.0%, ankle +9.7%.
   Until the pelvis slice there were eighteen on nine: also the shortest heaviest man's thigh,
   crotch (−3.3%), buttock depth (+1.7%) and waist depth (+2.5%), and the two median men with
   traits at their limits (waist depth +2.2%; hip breadth −1.1%). No tolerance was widened.
@@ -312,8 +315,19 @@ n)` the perimeter of the superellipse `|x/a|^n + |y/d|^n = 1`; `L` a part's divi
      than the derivation below says. A cap is shortened only by tilting it (7.3: on the axis it
      reaches `m/(√(1 + σ²) + |σ|)`, and that end's divisor is the same `√(1 + σ²) + |σ|`, so a
      cap ending at the crotch costs `m_w/R`, at most 1.15 here); that needs the spine's profile
-     to grow from the waist, which this slice does not change. **These bodies are a known fault,
-     not yet listed** (owed: the shortest heaviest woman with `waist` +3 as a limit body; lane 14).
+     to grow from the waist, which this slice does not change.
+
+   **What is derived, what was tried, what is left.** Derived: the hips' column (above; `L = 1`
+   on all 48) and why no section that steps can do better. Tried and failed: a bound on where
+   the legs part, `(y_c − y_s) + L_s δ*` (the cap's overreach and the spine's divisor times the
+   closed form's parting), which the field does not hold. Left: the spine's cap, which passes the
+   crotch on the bodies counted by `the_short_room_holds_its_derivation`; deriving it (a tilted
+   cap, or a section of 7.12's form) is not done. **So the short room is a known fault, named and
+   told:** `homo::in_short_room` is the shaping's own test; such a body is never `homo::held`, and
+   its note says it is in the short room and names the short room's worst known miss. The worst
+   of the grid's corners measured on the mesh, the shortest heaviest woman with `waist` +3, is a
+   limit body (`homo::SHORT_ROOM_WORST`) with her six rows above; in the field check (d) is known
+   on her (the cap past her crotch, which the check reads), and in the outlines test her crotch.
 3. *Where the legs part.* On the middle line under the trunk's end, the trunk reads the distance
    `δ` down (`L = 1`) and each thigh `f`, equal by symmetry. 7.9's join of `(δ, f, f)` is, for
    `δ ≤ f` and `Δ = f − δ < k`, `J = δ + λ − k/2 − (λ² + 2(λ − Δ)²)/(2k)` with `λ = (k + 2Δ)/3`;
@@ -385,7 +399,8 @@ crotch alone (−4.16%: his legs part 2.8 cm under it, inside the cut); at zero 
 
 A cut 3 cm under the crotch cannot see a parting promised within 6 mm (review 4), so the claim
 is also held on the field itself, with no mesh (`the_field_parts_the_legs_where_the_derivation_
-says`, `Homo::field`): on the twelve limit bodies and the forty, (a) the trunk's divisor is 1
+says`, `Homo::field`): on the twelve limit bodies out of the short room and the forty ((a) to
+(c) also on the short room's worst, whose (d) is known), (a) the trunk's divisor is 1
 (1 + 1.07e-6 at most: the headroom its bound is stored with, rounded up to single precision);
 (b) its field at the crotch on the middle line is nothing (0.0008 mm at most); (c) each thigh's
 `f/k` there is at least the floor 0.3513 (0.372 at least); (d) the middle plane, 40 cm before

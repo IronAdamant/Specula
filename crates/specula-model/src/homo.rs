@@ -135,12 +135,18 @@ impl LimitBody {
     }
 }
 
+/// The short room's worst body of review 4's grid (FABRICA.md, "The pelvis and the thighs,
+/// derived"): of the six short-room bodies of the grid's corners measured on the mesh (the
+/// heaviest at each sex's shortest and tallest, with `waist`, `legs` or `shoulders` at a limit),
+/// the one that reads farthest off (thigh girth +58%: the spine's cap passes her crotch).
+pub const SHORT_ROOM_WORST: &str = "female shortest heaviest, waist +3";
+
 /// The bodies at the corpus's limits (review 2 of the person; two from review 3, one from review
-/// 4 to come): each sex at its shortest and tallest and its lightest and heaviest for that, two median
+/// 4): each sex at its shortest and tallest and its lightest and heaviest for that, two median
 /// men with traits at their limits, the tallest lightest man and woman whose deltoids the corpus
-/// gives narrower than their acromions. (The short room's worst, the shortest heaviest woman
-/// with `waist` +3, is owed: FABRICA.md, "The pelvis and the thighs, derived".)
-pub const LIMIT_BODIES: [LimitBody; 12] = {
+/// gives narrower than their acromions, and the short room's worst (FABRICA.md, "The pelvis and
+/// the thighs, derived"): the shortest heaviest woman with `waist` +3.
+pub const LIMIT_BODIES: [LimitBody; 13] = {
     const fn c(name: &'static str, sex: Sex, tall: bool, heavy: bool) -> LimitBody {
         LimitBody { name, sex, at: At::Corner { tall, heavy }, traits: &[] }
     }
@@ -157,6 +163,7 @@ pub const LIMIT_BODIES: [LimitBody; 12] = {
         LimitBody { name: "median man, legs -3 arms +3 hands +3", sex: Sex::Male, at: At::Median, traits: &[("legs", -3.0), ("arms", 3.0), ("hands", 3.0)] },
         LimitBody { name: "female tallest lightest, shoulders +3 biceps -3", sex: Sex::Female, at: At::Corner { tall: true, heavy: false }, traits: &[("shoulders", 3.0), ("biceps", -3.0)] },
         LimitBody { name: "male tallest lightest, shoulders +3 biceps -3", sex: Sex::Male, at: At::Corner { tall: true, heavy: false }, traits: &[("shoulders", 3.0), ("biceps", -3.0)] },
+        LimitBody { name: SHORT_ROOM_WORST, sex: Sex::Female, at: At::Corner { tall: false, heavy: true }, traits: &[("waist", 3.0)] },
     ]
 };
 
@@ -175,7 +182,7 @@ pub struct OffAtLimit {
 /// Every measure off its tolerance at the corpus's limits, what it reads and why. The test holds
 /// each to what it reads (within a tenth of a point) and fails one that comes within its
 /// tolerance; a build outside the held range ([`HELD_INSIDE`]) names them in its answer.
-pub const OUT_AT_THE_LIMITS: [OffAtLimit; 12] = {
+pub const OUT_AT_THE_LIMITS: [OffAtLimit; 18] = {
     const fn o(body: &'static str, measure: &'static str, off: f32, seen: &'static str, why: &'static str) -> OffAtLimit {
         OffAtLimit { body, measure, off, seen, why }
     }
@@ -183,6 +190,8 @@ pub const OUT_AT_THE_LIMITS: [OffAtLimit; 12] = {
     const CHEST: &str = "research A13: no outline of the survey's chest breadth and depth is as far round";
     const ARM: &str = "not traced: the thinnest biceps under the broadest shoulder, the shoulder's section swelling the arm by the join";
     const NECK: &str = "not traced: the broadest collar bones' join swells the neck's foot";
+    const ROOM: &str = "the short room (FABRICA.md, \"The pelvis and the thighs, derived\"): the spine's level cap passes the crotch, and the join holds the thighs to it, so the legs part under the crotch";
+    const ROOM_SEAT: &str = "not traced, beside the short room's thighs held together: the join of the spine's cap past the crotch and the thighs' tops swells the seat";
     [
         o("female shortest 1.409 m heaviest 80.9 kg", "ankle girth", 0.1002, "wide", "the forty's ankle (7.3's 3g/2 charge), on the shortest shin"),
         o("female tallest 1.829 m lightest 54.8 kg", "shoulder breadth", 0.0651, "broad", SHOULDER),
@@ -196,17 +205,24 @@ pub const OUT_AT_THE_LIMITS: [OffAtLimit; 12] = {
         o("male tallest lightest, shoulders +3 biceps -3", "shoulder breadth", 0.0836, "broad", "the corpus's deltoids are 0.3 cm narrower than its acromions (reach −0.17 cm); the shoulder's outer side is held to its floor and the arm hangs under the acromion"),
         o("male tallest lightest, shoulders +3 biceps -3", "upper-arm girth", 0.0508, "thick", ARM),
         o("male tallest lightest, shoulders +3 biceps -3", "neck girth", 0.0224, "thick", NECK),
+        o(SHORT_ROOM_WORST, "thigh girth", 0.5828, "thick: its tape crosses where the thighs are joined", ROOM),
+        o(SHORT_ROOM_WORST, "leg length (crotch height)", -0.0471, "short: the legs part low", ROOM),
+        o(SHORT_ROOM_WORST, "hip breadth", 0.0397, "wide", ROOM_SEAT),
+        o(SHORT_ROOM_WORST, "buttock depth", 0.0736, "deep", ROOM_SEAT),
+        o(SHORT_ROOM_WORST, "hip girth", 0.0614, "wide", ROOM_SEAT),
+        o(SHORT_ROOM_WORST, "ankle girth", 0.0966, "wide", "the forty's ankle (7.3's 3g/2 charge), on the shortest shin"),
     ]
 };
 
-/// Whether a body lies in the range its measures are held over ([`HELD_INSIDE`]).
+/// Whether a body lies in the range its measures are held over ([`HELD_INSIDE`]) and out of the
+/// short room ([`in_short_room`]; none of review 4's grid in that range is in it).
 pub fn held(body: &Body) -> bool {
     // (A micrometre and a millionth of a spread of slack: a recipe's numbers are single
     // precision, and the forty's statures and builds are asked at the range's very ends.)
     let [short, tall] = specula_corpus::ansur::statures(body.sex()).map(|mm| mm / 1000.0);
     let (s, b) = (body.stature(), body.build());
     let set = specula_corpus::ansur::traits().iter().filter(|(name, _)| body.trait_value(name).is_some_and(|v| v != 0.0)).count();
-    s >= short + HELD_INSIDE - 1e-6 && s <= tall - HELD_INSIDE + 1e-6 && b >= HELD_BUILDS.0 - 1e-6 && b <= HELD_BUILDS.1 + 1e-6 && set <= 1
+    s >= short + HELD_INSIDE - 1e-6 && s <= tall - HELD_INSIDE + 1e-6 && b >= HELD_BUILDS.0 - 1e-6 && b <= HELD_BUILDS.1 + 1e-6 && set <= 1 && !in_short_room(body)
 }
 
 /// The most bytes [`limits_note`] says.
@@ -218,7 +234,10 @@ pub const MAX_LIMITS_NOTE: usize = 640;
 /// the worst known miss on bodies like it (listed bodies of its sex on its side of its sex's
 /// median stature and of build 0; where none is listed there, of its sex; review 4 of the
 /// person: the worst over every row told a short heavy woman of a man's chest), and where it is
-/// written. `None` for a body in the range. At most
+/// written. A body in the short room ([`in_short_room`]) is told so, and its nearest body and
+/// worst miss are among the listed bodies of its sex in the short room (the shortest heaviest
+/// woman with `waist` +3: her thigh girth); a body out of it is told only of bodies out of it.
+/// Where none of its sex in the short room is listed, the rule above. `None` for a body in the range. At most
 /// [`MAX_LIMITS_NOTE`] bytes.
 pub fn limits_note(body: &Body) -> Option<String> {
     if held(body) {
@@ -234,20 +253,27 @@ pub fn limits_note(body: &Body) -> Option<String> {
         d((body.stature() - other.stature()) / span) + d((body.build() - other.build()) / 4.0) + traits.iter().map(|(n, _)| d((body.trait_value(n).unwrap_or(0.0) - other.trait_value(n).unwrap_or(0.0)) / 6.0)).sum::<f64>()
     };
     let listed = |name: &str| OUT_AT_THE_LIMITS.iter().any(|o| o.body == name);
+    // (A body in the short room is told of listed bodies in it, one out of it of those out of
+    // it, where any of its sex is listed so; a body's own fault is not another's.)
+    let room = in_short_room(body);
+    let of_room = |l: &LimitBody| l.body().is_ok_and(|b| in_short_room(&b) == room);
+    let room_listed = LIMIT_BODIES.iter().any(|l| l.sex == body.sex() && listed(l.name) && of_room(l));
+    let in_room = |l: &LimitBody| !room_listed || of_room(l);
     let nearest = LIMIT_BODIES
         .iter()
-        .filter(|l| l.sex == body.sex() && listed(l.name))
+        .filter(|l| l.sex == body.sex() && listed(l.name) && in_room(l))
         .filter_map(|l| l.body().ok().map(|b| (apart(&b), l.name)))
         .min_by(|x, y| x.0.total_cmp(&y.0))
         .map(|(_, name)| name);
-    // The worst known miss on bodies like it: listed bodies of its sex on its side of its sex's
-    // median stature and of the usual weight (build 0 counts as heavy); where none is listed
-    // there, of its sex.
+    // The worst known miss on bodies like it: in the short room, listed bodies of its sex in it;
+    // otherwise listed bodies of its sex out of it on its side of its sex's median stature and
+    // of the usual weight (build 0 counts as heavy); where none is listed there, of its sex.
     let typical = Body::typical(body.sex()).stature();
     let side = |b: &Body| (b.stature() >= typical, b.build() >= 0.0);
-    let like = |name: &str, same_side: bool| LIMIT_BODIES.iter().find(|l| l.name == name).and_then(|l| l.body().ok()).is_some_and(|b| b.sex() == body.sex() && (!same_side || side(&b) == side(body)));
+    let like = |name: &str, same_side: bool| LIMIT_BODIES.iter().find(|l| l.name == name).filter(|l| in_room(l)).and_then(|l| l.body().ok()).is_some_and(|b| b.sex() == body.sex() && (room || !same_side || side(&b) == side(body)));
     let worst_of = |same_side: bool| OUT_AT_THE_LIMITS.iter().filter(|o| like(o.body, same_side)).max_by(|x, y| x.off.abs().total_cmp(&y.off.abs()));
-    let worst = worst_of(true).map(|w| (w, "its sex, as short or tall and as light or heavy")).or_else(|| worst_of(false).map(|w| (w, "its sex")));
+    let rule = if room && room_listed { "its sex, in the short room" } else { "its sex, as short or tall and as light or heavy" };
+    let worst = worst_of(true).map(|w| (w, rule)).or_else(|| worst_of(false).map(|w| (w, "its sex")));
     // (Where it is written and the worst first, so that a cut at the bound takes only rows.)
     let mut text = format!(
         "this body (stature {:.3} m, build {:+.2}) is outside the range its measures are held over (statures {} mm inside the survey's, builds {} to {:+}, at most one trait set; FABRICA.md, \"At the corpus's limits\")",
@@ -257,6 +283,9 @@ pub fn limits_note(body: &Body) -> Option<String> {
         HELD_BUILDS.0,
         HELD_BUILDS.1
     );
+    if room {
+        text += "; it is in the short room (the room under its waist shorter than the waist's least half size), where the legs part lower than derived";
+    }
     if let Some((w, rule)) = worst {
         text += &format!("; the worst known on bodies like it ({rule}): {} {:+.1}% ({}) on the {}", w.measure, w.off * 100.0, w.seen, w.body);
     }
@@ -535,6 +564,30 @@ fn length(a: [f64; 3]) -> f64 {
 /// Gaps a station keeps from its neighbours, as a share of its bone.
 const GAP: f64 = 0.02;
 
+/// The share of the waist's section the trunk under the waist is given (FABRICA.md, "The pelvis
+/// and the thighs, derived", the short room): the room from the waist down to the measured
+/// crotch, less the stations' spacing, over the waist's least half size, at most 1. Under 1 the
+/// column of the waist's section does not fit and the hips are a column of this share of it.
+fn low_trunk_shrink(body: &Body, shaping: &Shaping) -> f64 {
+    let straight = body.frame();
+    let frame = straight.spread(shaping.arms, shaping.legs);
+    let drop = straight.at(Joint::Pelvis)[1] - frame.at(Joint::Pelvis)[1];
+    let m = |name: &str| body.dimension(name).unwrap_or(0.0) / 1000.0;
+    let (pelvis, waist) = (at(&frame, Joint::Pelvis), at(&frame, Joint::Waist));
+    let waist_m = (m("waist_breadth") / 2.0).min(m("waist_depth") / 2.0);
+    let room_down = (waist[1] - (m("crotch_height") - drop)) - 4.0 * GAP * (waist[1] - pelvis[1]);
+    (room_down / waist_m).min(1.0)
+}
+
+/// Whether a body is in the short room at the shape's own pose and join ([`SHAPING`]): the
+/// room under its waist is shorter than the waist's least half size and the stations' spacing,
+/// the same test the shaping makes (FABRICA.md, "The pelvis and the thighs, derived"). There the
+/// spine's level cap can pass the crotch and the legs part lower than derived: a known fault, so
+/// such a body is never [`held`], and its note names the short room's worst known miss.
+pub fn in_short_room(body: &Body) -> bool {
+    low_trunk_shrink(body, &SHAPING) < 1.0
+}
+
 impl Homo {
     /// The person a body makes, posed as `shaping` says.
     pub fn new(body: &Body, shaping: &Shaping) -> Homo {
@@ -574,9 +627,7 @@ impl Homo {
         // (FABRICA.md, "The pelvis and the thighs, derived": the trunk under the waist is a
         // column of the waist's own section, so its divisor is 1, and its rounded end, as long as
         // the section's least half size, ends at the measured crotch on the middle line.)
-        let waist_m = waist_a.min(waist_b);
-        let room_down = (waist[1] - h("crotch_height")) - 4.0 * GAP * (waist[1] - pelvis[1]);
-        let shrink = (room_down / waist_m).min(1.0);
+        let shrink = low_trunk_shrink(body, shaping);
         let low = [waist_a * shrink, waist_b * shrink];
         let t_low = up(Joint::Pelvis, Joint::Waist, h("crotch_height") + low[0].min(low[1])).clamp(-1.0, 1.0 - 4.0 * GAP);
         // (The short room, FABRICA.md: where the room under the waist is shorter than the waist's
@@ -1152,7 +1203,8 @@ mod tests {
     /// person: the worst over every row told the short heavy woman of a man's chest): a heavy
     /// man's is the chest girth (research A13), and no note names a body of the other sex; the
     /// shortest heaviest man's thighs, which fused until the pelvis slice (FABRICA.md, "The
-    /// pelvis and the thighs, derived"), are no longer named.
+    /// pelvis and the thighs, derived"), are no longer named. A body in the short room is told
+    /// so and of its own worst miss (the thigh girth); no other is told of the short room.
     #[test]
     fn a_body_outside_the_held_range_is_told_what_is_known_off() {
         let man_short_heavy = "the worst known on bodies like it (its sex, as short or tall and as light or heavy): chest girth -17.4% (too square) on the male shortest 1.492 m heaviest 96.5 kg";
@@ -1177,6 +1229,18 @@ mod tests {
         let note = limits_note(&short_heavy.body().unwrap()).unwrap();
         assert!(!note.contains("thigh") && !note.contains("fuse"), "{note}");
         assert!(note.contains(&format!("({}): chest girth -17.4% (too square)", short_heavy.name)), "{note}");
+        // The short room's worst is in it, the only listed body that is, and her note names her
+        // own worst miss, the thigh girth; a body out of the short room is never told of it.
+        for l in &LIMIT_BODIES {
+            assert_eq!(in_short_room(&l.body().unwrap()), l.name == SHORT_ROOM_WORST, "{}", l.name);
+        }
+        let room = LIMIT_BODIES.iter().find(|l| l.name == SHORT_ROOM_WORST).unwrap();
+        let note = limits_note(&room.body().unwrap()).unwrap();
+        assert!(note.contains("in the short room") && note.contains(&format!("the worst known on bodies like it (its sex, in the short room): thigh girth +58.3% (thick: its tape crosses where the thighs are joined) on the {SHORT_ROOM_WORST}")), "{note}");
+        for l in LIMIT_BODIES.iter().filter(|l| l.name != SHORT_ROOM_WORST) {
+            let note = limits_note(&l.body().unwrap()).unwrap();
+            assert!(!note.contains("short room") && !note.contains(SHORT_ROOM_WORST), "{}: {note}", l.name);
+        }
         for sex in Sex::BOTH {
             assert_eq!(limits_note(&Body::typical(sex)), None);
         }
