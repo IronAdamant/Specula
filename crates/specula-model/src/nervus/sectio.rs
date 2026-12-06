@@ -7,10 +7,12 @@
 //!   asked for (the body is built on that number rounded to `f32`).
 //! - [`section`] cuts a mesh by the plane through a station of a bone, square to it, and reads
 //!   the loop that holds the bone (or lies nearest it): its breadth toward the bone's side, its
-//!   depths in front of and behind the bone, its girth (the tape round its hull) and its area,
-//!   each within a bound derived from `δ_P`, how far the mesh's cut is from the surface's in that
-//!   plane, which the caller states for the mesh it gives (NERVUS.md says how it is had for the
-//!   calibrations' meshes and for the engine's mesher).
+//!   depths in front of and behind the bone and its girth (the tape round its hull), each within
+//!   a bound derived from `δ_P`, how far the mesh's cut is from the surface's in that plane, which
+//!   the caller states for the mesh it gives (NERVUS.md says how it is had for the calibrations'
+//!   meshes and for the engine's mesher). Its area is not measured from a mesh: nothing a mesh
+//!   gives proves the surface's section convex, and without that the area has no bound (a gear
+//!   read 1.5 times outside the bound it had); it waits for the field's instrument.
 //!
 //! Only this file mints these readings; [`calibrated`] lists the instruments with their cases.
 //! Deterministic (F2): basic operations and square roots in `f64`, `dmath` for powers and angles,
@@ -81,14 +83,6 @@ static GIRTH: Instrument = Instrument::new(
     Unit::M,
     "a mesh's cut by the plane square to a bone at a station, and how far that cut is from the surface's (delta_P)",
     "the perimeter of the loop's convex hull; within 2 pi d and (n + 4) u of itself where the surface's loop is convex (Cauchy's formula); not measured where a point of the loop lies deeper than 2 d inside its hull",
-);
-
-/// The area a loop encloses ([`section`]).
-static AREA: Instrument = Instrument::new(
-    "outline.area",
-    Unit::M2,
-    "a mesh's cut by the plane square to a bone at a station, and how far that cut is from the surface's (delta_P)",
-    "half the sum of the segments' cross products; within (G + 2 pi d) d + pi d^2 and its rounding where the surface's loop is convex and the loop holds the bone (Steiner's formula)",
 );
 
 /// π rounded up: the `f64` next above it.
@@ -368,8 +362,14 @@ pub struct Section {
     pub front: Measured,
     pub back: Measured,
     pub girth: Measured,
+    /// Not measured from a mesh, always, with the reason ([`AREA_NOT_MEASURED`]).
     pub area: Measured,
 }
+
+/// Why a section's area is not read from a mesh (NERVUS.md, "Why the area is not read from a
+/// mesh"): its bound needs the surface's section convex (or the loop known to wind round the
+/// inner parallel set), and nothing a mesh gives proves either.
+pub const AREA_NOT_MEASURED: &str = "the area needs the field: nothing a mesh gives proves the section convex, and without that the area has no bound";
 
 /// The stations a bone is read at: its own sections' places, or [`FRACTIONS`].
 pub fn stations(bone: &SkeletonBone) -> Vec<f64> {
@@ -524,24 +524,20 @@ pub fn section(mesh: &Welded, s: &Skeleton, bone: usize, t: f64, delta_plane: f6
     if segments.is_empty() {
         return Err(NotMeasured::new(format!("the plane at '{}' {t} cuts nothing of the mesh", b.name)));
     }
-    // Each loop: its winding round the bone's point, twice its area, the sum of its terms'
-    // sizes, how near it comes to the bone's point.
+    // Each loop: its winding round the bone's point, twice its area (to choose among the loops
+    // that wind round it), how near it comes to the bone's point.
     struct Loop {
         winding: i64,
         area2: f64,
-        terms: f64,
         near: f64,
-        segments: usize,
     }
     let mut loops: BTreeMap<usize, Loop> = BTreeMap::new();
     for &(p, q) in &segments {
         let r = root(&mut parent, p);
         let (a, bb) = (nodes[p].at, nodes[q].at);
-        let l = loops.entry(r).or_insert(Loop { winding: 0, area2: 0.0, terms: 0.0, near: f64::INFINITY, segments: 0 });
+        let l = loops.entry(r).or_insert(Loop { winding: 0, area2: 0.0, near: f64::INFINITY });
         let x = cross2(a, bb);
         l.area2 += x;
-        l.terms += x.abs();
-        l.segments += 1;
         if a[1] <= 0.0 {
             if bb[1] > 0.0 && x > 0.0 {
                 l.winding += 1;
@@ -571,7 +567,6 @@ pub fn section(mesh: &Welded, s: &Skeleton, bone: usize, t: f64, delta_plane: f6
             chosen = Chosen::Holds;
         }
     }
-    let l = &loops[&id];
     let mut points: Vec<[f64; 2]> = Vec::new();
     let mut reach = 0.0f64;
     for (i, n) in nodes.iter().enumerate() {
@@ -621,15 +616,7 @@ pub fn section(mesh: &Welded, s: &Skeleton, bone: usize, t: f64, delta_plane: f6
         } else {
             let n = hull.len() as f64;
             let girth = GIRTH.within(g, up(2.0 * PI_UP * d + (n + 4.0) * U * g, 3), from.clone());
-            let area = if !matches!(chosen, Chosen::Holds) {
-                not_measured(format!("the loop at '{}' {t} does not hold the bone: its area has no bound here", b.name))
-            } else if l.area2 <= 0.0 {
-                not_measured(format!("the loop at '{}' {t} is wound inward", b.name))
-            } else {
-                let a = l.area2 / 2.0;
-                let m = l.segments as f64;
-                AREA.within(a, up((g + 2.0 * PI_UP * d) * d + PI_UP * d * d + (m + 4.0) * U * l.terms / 2.0, 4), from.clone())
-            };
+            let area = not_measured(format!("{AREA_NOT_MEASURED} (at '{}' {t})", b.name));
             (girth, area)
         }
     };
@@ -698,14 +685,13 @@ pub fn outline_readings(sections: &[Section]) -> Readings {
 
 /// The instruments of this file with their cases: what the gate calibrates.
 pub fn calibrated() -> &'static [Calibrated] {
-    static LIST: [Calibrated; 7] = [
+    static LIST: [Calibrated; 6] = [
         Calibrated::new(&POINT, cases::point),
         Calibrated::new(&LENGTH, cases::length),
         Calibrated::new(&DIRECTION, cases::direction),
         Calibrated::new(&BREADTH, cases::breadth),
         Calibrated::new(&DEPTH, cases::depth),
         Calibrated::new(&GIRTH, cases::girth),
-        Calibrated::new(&AREA, cases::area),
     ];
     &LIST
 }
@@ -750,7 +736,8 @@ mod tests {
     fn every_outline_station_is_built_and_read() {
         let report = cases::report();
         assert_eq!(report.lines().count(), 18, "{report}");
-        assert!(!report.contains("not measured"), "{report}");
+        let unread = cases::unread();
+        assert!(unread.is_empty(), "{}", unread.join("\n"));
         for entry in calibrated().iter().filter(|e| e.name().starts_with("outline.")) {
             let per = if entry.name() == "outline.depth" { 36 } else { 18 };
             assert_eq!(entry.cases().len(), per, "{}", entry.name());

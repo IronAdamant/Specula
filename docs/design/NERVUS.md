@@ -197,7 +197,8 @@ module mints readings; the list hands out the name, unit and claim and runs the 
 instrument). Today: `specula_corpus::nervus` (`corpus.dimension`, `corpus.row`, `frame.length`)
 and `specula_model::nervus` (`mesh.volume`, `mesh.area`, `mesh.extent`; and in
 `nervus::sectio`, its own list, `skeleton.point`, `skeleton.length`, `skeleton.direction`,
-`outline.breadth`, `outline.depth`, `outline.girth`, `outline.area`). A `Case` is a reading,
+`outline.breadth`, `outline.depth`, `outline.girth`; a section's area is not read from a mesh:
+"The skeleton and the outline as numbers" says why). A `Case` is a reading,
 the true value (with a low part where one float is not enough), an *allowance* (how far the input
 itself is from the truth, derived for that case: a faceted sphere's shell, the rounding of points
 to f32) and a *tight* (the loosest bound the case accepts, so a loose constant fails for being
@@ -280,7 +281,6 @@ crate's list (each crate also runs its own in its own tests) and fails when:
 | `outline.breadth` | `2d + 2u B̂`, `d = δ_P + η` | 18: an inscribed capsule at its head, quarters and tail and in its cap; two capsules bent 60° (the bones meet at 120°), three stations each, four with two loops; a section with a front, a back, an offset and squareness 3, three stations; the mesher's capsule at resolution 48, three stations | the capsule's cap, 0.79 (the mesher's capsule uses 0.012: its `√3 h` is loose) |
 | `outline.depth` | `d + 2u |D̂|`, in front and behind | 36: the same stations, in front and behind | the capsule's cap behind, 0.79 (the mesher's 0.012; the shaped section's 0.06 to 0.10) |
 | `outline.girth` | `2πd + (n + 4)u Ĝ`, where the section is convex (Cauchy) | 18: the same stations; the shaped section's truth bracketed by polygons of 4,096 points | the capsule's cap, 0.76 (the mesher's 0.004) |
-| `outline.area` | `(Ĝ + 2πd)d + πd² + (m + 4)u Σ|a×b|/2`, convex and holding the bone (Steiner) | 18: the same stations | the capsule's cap, 0.80 (**the mesher's 0.0001: loose**, the area bound being first order in `δ = √3 h`) |
 
 **Why `mesh.volume`'s bound is no longer doubled.** Its derivation (9 u of each determinant's
 products' sizes, the sum's n + 1 u, over 6) was doubled "for computing it". That made the bound twice
@@ -397,8 +397,8 @@ nearest it, at what distance. The answer says how many loops the plane cut and w
 bone, so a section off the bone reads its offset); `outline.girth` = the perimeter of the loop's
 convex hull, a tape drawn tight round it (*decided:* the hull's and not the loop's own length,
 because the loop's length has no bound against the surface: a mesh within any distance of a
-surface can zigzag to any length; and the survey's girths are tapes); `outline.area` = the area
-the loop encloses.
+surface can zigzag to any length; and the survey's girths are tapes). The area the loop encloses
+is **not measured** from a mesh (below).
 
 **What the mesh is to the surface: `δ_P`.** Every bound below is in terms of one number given with
 the mesh, `δ_P`: *the read loop and the surface's loop in the same plane are each within `δ_P` of
@@ -450,15 +450,26 @@ loop's edges' ends) covers the arithmetic of the frame, the heights and the poin
   perimeters differ by at most `2πd`. The chord polygon of the cut reads under the true perimeter
   (an inscribed polygon is shorter than the convex curve it is inscribed in): that under-reading is
   within this bound, since the chords are within `d`.
-- **Area: `(Ĝ + 2πd) d + πd² + (n + 4) u Σ|a × b|/2`**, where the surface's loop is convex and
-  the loop holds the bone's point: then the region the loop encloses lies between the inner
-  parallel set `C ⊖ d` (connected, holding the bone's point, crossed by no point of the loop) and
-  the outer one `C ⊕ d` (Steiner: `area(C ⊕ d) = A + P d + π d²`; `area(C ⊖ d) ≥ A − P d`), with
-  the true perimeter `P ≤ Ĝ + 2πd`. A loop that does not hold the bone's point: area not measured.
+- **Area: not measured from a mesh** (*decided* after the second review, 2026-12-06). The
+  bound that was here, `(Ĝ + 2πd) d + πd² + …` by Steiner's formula, needs the surface's loop
+  convex, and the read loop simple, wound one way and winding round the inner parallel set
+  `C ⊖ d`. Nothing a mesh gives proves any of those. The test that was meant to refute
+  convexity (a point deeper than `2d` inside the hull) is only a necessary sign, and a
+  counter-example passes it: a gear of radius 0.1 m with 196 teeth, notches `1.8 d₀` deep
+  (`d₀` = 4 mm), cut from a mesh whose ring runs `0.98 d₀` outside it with spikes to `0.85 d₀`
+  inside at the notches (`δ_P` 4.46e-3 m, sampled and about 11% over the exact). Its deepest
+  point lay `1.83 d₀` inside the hull, under `2d`, so the area was read: 0.0339119 ± 3.10e-3 m²
+  against a true 0.0292342, **off 4.68e-3, 1.51 times its bound**, with nothing to say so (the
+  girth and the breadth held on the same mesh). One turned face on a cylinder put the area 6.5
+  times outside its bound. So `outline.area` is off the calibration
+  list and the instrument is gone; a section's `area` says `not measured` with the reason. It
+  returns with the instrument read from the field (review 2's design: balls free of surface on
+  each ray, which bound the area from above with no convexity, and from below once the inside is
+  covered).
 - **Convexity is checked where it can be refuted.** If the surface's loop is convex, every point of
   the read loop is within `2d` of the boundary of its hull (it is within `d` of a supporting line
   of the convex loop, and the hull reaches at most `d` past that line). A point deeper than that
-  refutes it: the girth and the area are **not measured** (`the section is not convex within its
+  refutes it: the girth is **not measured** (`the section is not convex within its
   bound`); the breadth and depths hold regardless.
 
 **What the calibrations hold** (`sectio`'s cases, run by the gate with the other instruments):
@@ -467,7 +478,7 @@ its cap at height `z`, a circle of radius `√(r² − z²)`), two capsules bent
 meet at 120; stations away from the join, where four of the six planes also cut the other limb: two
 loops, the right one read), a
 section with a front and a back of different depths, an offset middle and a squareness of 3 (its
-perimeter and area held between the inscribed and the circumscribed polygons of 4,096 points on
+perimeter held between the inscribed and the circumscribed polygons of 4,096 points on
 the exact curve: those brackets are the truth's own stated error), the engine's mesher's capsule
 (the `√3 h` bound), and the skeleton of the median man as his recipe asks for it.
 

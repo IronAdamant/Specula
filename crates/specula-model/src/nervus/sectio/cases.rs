@@ -250,8 +250,8 @@ fn inscribed_depth(m: &MeshData, r: f64, cap: &dyn Fn([f64; 3]) -> bool) -> f64 
 struct Station {
     name: String,
     read: Result<Section, String>,
-    /// Breadth, depth in front, depth behind, girth and area: each a truth and its own error.
-    truth: [(f64, f64); 5],
+    /// Breadth, depth in front, depth behind and girth: each a truth and its own error.
+    truth: [(f64, f64); 4],
     delta: f64,
 }
 
@@ -259,9 +259,9 @@ fn read(mesh: &Welded, s: &Skeleton, bone: usize, t: f64, delta: f64) -> Result<
     section(mesh, s, bone, t, delta).map_err(|e| e.why().to_string())
 }
 
-/// A circle of radius `r` as the truth: breadth, depths, girth, area (each rounded once or twice).
-fn circle(r: f64) -> [(f64, f64); 5] {
-    [(2.0 * r, 0.0), (r, 0.0), (r, 0.0), (2.0 * PI * r, 4.0 * U * 2.0 * PI * r), (PI * r * r, 4.0 * U * PI * r * r)]
+/// A circle of radius `r` as the truth: breadth, depths, girth (each rounded once or twice).
+fn circle(r: f64) -> [(f64, f64); 4] {
+    [(2.0 * r, 0.0), (r, 0.0), (r, 0.0), (2.0 * PI * r, 4.0 * U * 2.0 * PI * r)]
 }
 
 /// The capsule: radius 0.1 over a bone 0.6 long, skewed, 256 points a ring, 32 steps a cap,
@@ -359,17 +359,15 @@ fn section_normal(q: [f64; 2], a: f64, front: f64, back: f64, p: f64, o: [f64; 2
     [pw(u, a), pw(v, b)]
 }
 
-/// The perimeter and the area of the convex curve through `pts` (in order round it), each
-/// bracketed: the inscribed polygon's (under) and the circumscribed one's of the tangents at the
-/// same points (over). Returns (perimeter low, high), (area low, high).
-fn bracket(pts: &[[f64; 2]], normals: &[[f64; 2]]) -> ((f64, f64), (f64, f64)) {
+/// The perimeter of the convex curve through `pts` (in order round it), bracketed: the inscribed
+/// polygon's (under) and the circumscribed one's of the tangents at the same points (over).
+fn bracket(pts: &[[f64; 2]], normals: &[[f64; 2]]) -> (f64, f64) {
     let n = pts.len();
-    let (mut p_in, mut a_in, mut p_out, mut a_out) = (0.0, 0.0, 0.0, 0.0);
+    let (mut p_in, mut p_out) = (0.0, 0.0);
     let mut q: Vec<[f64; 2]> = Vec::with_capacity(n);
     for i in 0..n {
         let (a, b) = (pts[i], pts[(i + 1) % n]);
         p_in += ((b[0] - a[0]) * (b[0] - a[0]) + (b[1] - a[1]) * (b[1] - a[1])).sqrt();
-        a_in += a[0] * b[1] - a[1] * b[0];
         // Where the tangents at a and b meet: g_a · x = g_a · a and g_b · x = g_b · b.
         let (ga, gb) = (normals[i], normals[(i + 1) % n]);
         let (ca, cb) = (ga[0] * a[0] + ga[1] * a[1], gb[0] * b[0] + gb[1] * b[1]);
@@ -379,10 +377,9 @@ fn bracket(pts: &[[f64; 2]], normals: &[[f64; 2]]) -> ((f64, f64), (f64, f64)) {
     for i in 0..n {
         let (a, b) = (q[i], q[(i + 1) % n]);
         p_out += ((b[0] - a[0]) * (b[0] - a[0]) + (b[1] - a[1]) * (b[1] - a[1])).sqrt();
-        a_out += a[0] * b[1] - a[1] * b[0];
     }
     let slack = |x: f64| x.abs() * 1e-12;
-    ((p_in - slack(p_in), p_out + slack(p_out)), (a_in / 2.0 - slack(a_in), a_out / 2.0 + slack(a_out)))
+    (p_in - slack(p_in), p_out + slack(p_out))
 }
 
 /// The most a chord of consecutive `pts` lies inside the curve: at most the distance from the
@@ -406,7 +403,7 @@ fn most_sag(pts: &[[f64; 2]], normals: &[[f64; 2]]) -> f64 {
 /// A prism 0.4 m long on a skewed bone whose section has the words of DISTANCE_FIELDS.md 7.12:
 /// half breadth 6 cm, 5 cm deep in front and 3.5 behind, its middle 1 cm toward the side and
 /// 8 mm behind, squareness 3; 512 points of the exact curve a ring, flat ends. Read at its
-/// quarters: breadth `2A`, front `o_v + B⁺`, back `B⁻ − o_v`, perimeter and area bracketed by
+/// quarters: breadth `2A`, front `o_v + B⁺`, back `B⁻ − o_v`, perimeter bracketed by
 /// polygons of 4,096 points of the exact curve.
 fn shaped(out: &mut Vec<Station>) {
     let (a, front, back, p, o) = (0.06, 0.05, 0.035, 3.0, [0.01, -0.008]);
@@ -434,8 +431,8 @@ fn shaped(out: &mut Vec<Station>) {
     let delta = most_sag(&mesh_pts, &mesh_normals) + 4.0 * m + 1e-9;
     let fine: Vec<[f64; 2]> = (0..4096).map(|i| at(i, 4096, 0.0)).collect();
     let fine_normals: Vec<[f64; 2]> = fine.iter().map(|q| section_normal(*q, a, front, back, p, o)).collect();
-    let ((p_lo, p_hi), (a_lo, a_hi)) = bracket(&fine, &fine_normals);
-    let truth = [(2.0 * a, 0.0), (o[1] + front, 2.0 * U), (back - o[1], 2.0 * U), ((p_lo + p_hi) / 2.0, (p_hi - p_lo) / 2.0), ((a_lo + a_hi) / 2.0, (a_hi - a_lo) / 2.0)];
+    let (p_lo, p_hi) = bracket(&fine, &fine_normals);
+    let truth = [(2.0 * a, 0.0), (o[1] + front, 2.0 * U), (back - o[1], 2.0 * U), ((p_lo + p_hi) / 2.0, (p_hi - p_lo) / 2.0)];
     for t in [0.25, 0.5, 0.75] {
         out.push(Station { name: format!("a section with a front, a back, an offset and squareness 3, station {t}"), read: read(&welded, &s, 0, t, delta), truth, delta });
     }
@@ -513,18 +510,6 @@ pub(super) fn girth() -> Vec<Case> {
     outline_cases(|s| &s.girth, 3, |d, _| 1.05 * 2.0 * PI_UP * d + 1e-6)
 }
 
-/// [`super::AREA`]'s cases.
-pub(super) fn area() -> Vec<Case> {
-    let mut out = outline_cases(|s| &s.area, 4, |_, _| 0.0);
-    // The tight bound needs the girth: from the truth's own girth (the circle's or the bracket's).
-    for (c, st) in out.iter_mut().zip(stations()) {
-        let g = st.truth[3].0 + st.truth[3].1;
-        let d = st.delta;
-        c.tight = 1.05 * ((g + 2.0 * PI_UP * d) * d + PI_UP * d * d) + 1e-7;
-    }
-    out
-}
-
 /// A test's view of every station: name, loops, chosen, and the readings as JSON (for reports).
 #[cfg(test)]
 pub(super) fn report() -> String {
@@ -543,4 +528,24 @@ pub(super) fn report() -> String {
         }
     }
     text
+}
+
+/// Every station of the calibration that was not built, or not read on one of the readings it
+/// is a case of (tests only).
+#[cfg(test)]
+pub(super) fn unread() -> Vec<String> {
+    let mut out = Vec::new();
+    for st in stations() {
+        match &st.read {
+            Ok(sec) => {
+                for (what, m) in [("breadth", &sec.breadth), ("front", &sec.front), ("back", &sec.back), ("girth", &sec.girth)] {
+                    if let Err(why) = m {
+                        out.push(format!("{}: {what} not measured ({})", st.name, why.why()));
+                    }
+                }
+            }
+            Err(why) => out.push(format!("{}: not measured ({why})", st.name)),
+        }
+    }
+    out
 }
