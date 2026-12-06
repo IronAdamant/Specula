@@ -1,34 +1,43 @@
 //! Named nodes placed on a body's true surface from its field alone, with no mesh (*vinculum*, the
 //! tie: docs/design/NERVUS.md, "The mesh tied to the field", section 2 and build-list item 2).
 //!
-//! A [`Node`] is a named place of the generator, in data: its name (the generator's own address),
-//! its [`Kind`] and bone, an origin in the bone's frame (`t` unrestricted, plus an offset toward the
-//! bone's side and across it), a 3D unit direction in the bone's frame (along, toward the side,
-//! across), the part whose surface is meant ([`Target`]), the twin rule ([`Twin`]) and three
-//! values: **asked** (the generator's number), **got** (on the field's surface, with its band) and
-//! **mesh** (left empty here: a later item reads the mesh).
+//! A [`Node`] is a named place of the generator, in data: its name (the generator's own address,
+//! in a fixed grammar: [`name_ok`]), its [`Kind`] and bone, an origin in the bone's frame (`t`
+//! unrestricted, plus an offset toward the bone's side and across it), a 3D unit direction in the
+//! bone's frame (along, toward the side, across), the part whose surface is meant ([`Target`]), the
+//! twin rule ([`Twin`]), a station ray's identity as fields ([`StationRay`]) and three values:
+//! **asked** (the generator's number), **got** (on the field's surface, with its band) and **mesh**
+//! (left empty here: a later item reads the mesh).
 //!
 //! A joint (or a corpus landmark the generator places as a bone's end) is its skeleton point, as
-//! `skeleton.point` reads it. Every other node is placed by **one ray of its own** from its origin
-//! `c` along its direction `d`: the segment from `c` to an inner point is covered by balls the field
-//! certifies inside (the field is 1-Lipschitz, so a value `v` read within caro's slack `σ` frees a
-//! ball of radius `|v| − σ`), the inner point is certified inside and an outer point outside
-//! (`ambitus`'s pair, read by its own reader and search, shared, not copied). Together: the segment
-//! from `c` to the inner point holds no point of the surface and the outer point is outside, so
-//! **the first crossing of the surface along the ray lies between them**: the reading
-//! `node.surface` is their middle, within half their distance (and the points' rounding). It rests
-//! on caro's slack (counted and tested, not proved) and on the field's bound B (DISTANCE_FIELDS
-//! 7.15 E0), as every reading of the field does.
+//! `skeleton.point` reads it; one with an offset or a direction, or away from a bone's end, is
+//! refused by name, never answered with the bone's end. Every other node is placed by **one ray of
+//! its own** from its origin `c` along its direction `d`: the segment from `c` to an inner point is
+//! covered by balls the field certifies inside (the field is 1-Lipschitz, so a value `v` read
+//! within caro's slack `σ` frees a ball of radius `|v| − σ`), the inner point is certified inside
+//! and an outer point outside (`ambitus`'s pair, read by its own reader and search, shared, not
+//! copied). Together: the segment from `c` to the inner point holds no point of the surface and the
+//! outer point is outside, so **the first crossing of the surface along the ray lies between
+//! them**: the reading `node.surface` is their middle, within half their distance (and the points'
+//! rounding), and `node.point` its 3D point, each coordinate a reading. It rests on caro's slack
+//! (counted and tested, not proved) and on the field's bound B (DISTANCE_FIELDS 7.15 E0), as every
+//! reading of the field does.
 //!
 //! The crossing is then labelled by `cujus` at `δ` = the half width and the rounding: another
-//! part's surface certainly is **not placed**, the part named; "not certainly own nor another's" is
-//! placed and flagged. No certified pair, an origin not certified inside, a ray that cannot be
-//! covered to its inner point (it may cross the surface first): **not placed**, with the reason.
+//! part's surface certainly is **not placed** ([`Why::Another`], the part named) for a ray meant
+//! for its bone's own, and **flagged** ([`Flag::Another`]) for one meant for the body's outline;
+//! "not certainly own nor another's" is placed and flagged ([`Flag::Joined`]). A crossing farther
+//! than [`CAP`] times the distance asked is not placed ([`Why::FartherThanCap`]), so a ray never
+//! runs through the trunk to the far side of the body. No certified pair, an origin not certified
+//! inside, a ray that cannot be covered to its inner point (it may cross the surface first): **not
+//! placed**, with the reason as data ([`Why`], [`Miss`]). A station whose own surface, as asked,
+//! lies inside another part is **buried** ([`Buried`]): listed apart, never placed far away.
 //!
 //! Bounded: at most [`MAX_NODES`] nodes a body, [`MAX_NODE_EVALUATIONS`] readings of the field a
 //! node at each band and [`MAX_BODY_EVALUATIONS`] a body (past it, the rest are not placed, said),
 //! at most [`MAX_BANDS`] bands. Deterministic (F2): basic operations and square roots in `f64`, no
-//! hashed containers. Only this file mints `node.surface`; [`calibrated`] lists it with its cases.
+//! hashed containers. Only this file mints `node.surface` and `node.point`; [`calibrated`] lists
+//! them with their cases.
 
 use super::ambitus::{find, Found, Point, Reader, Side};
 use super::cujus::{self, Rule, Whose};
@@ -36,6 +45,8 @@ use super::sectio::{self, frame, Skeleton};
 use crate::caro::Flesh;
 use crate::homo::{self, Homo};
 use specula_core::numerus::{up, Calibrated, Instrument, Measured, NotMeasured, Unit};
+use std::collections::BTreeMap;
+use std::fmt;
 
 /// Most nodes one body lists (NERVUS.md, section 2: `MAX_PARTS` bones, each with two joints,
 /// `MAX_STATIONS` stations and a handful of places).
@@ -54,8 +65,25 @@ pub const BAND: (f64, f64) = super::ambitus::BAND;
 pub const MAX_NAME: usize = 128;
 /// The most `|t|` along a bone and the most offset off it, in bone lengths and metres.
 pub const REACH: (f64, f64) = (8.0, 10.0);
-/// Rays round a station: toward the side, the front, the other side and the back.
-pub const RING: [(&str, [f64; 2]); 4] = [("0", [1.0, 0.0]), ("90", [0.0, 1.0]), ("180", [-1.0, 0.0]), ("270", [0.0, -1.0])];
+/// The rays round a station, in the bone's frame `[side, across]`: ray `k` of `n` points at
+/// `360 k / n` degrees from the frame's side axis toward its across axis (here `n` = 4; a ring of
+/// 64 is named the same way, `@0` to `@63`). On a limb the side axis points away from the body
+/// and the across axis to the front, so the four are the side, the front, the other side and the
+/// back. Off the limbs they are whatever the bone's frame (`sectio::frame`) makes them: on the
+/// clavicle ray 1 points down (about `[-0.18, -0.98, 0]` on the median man).
+pub const RING: [[f64; 2]; 4] = [[1.0, 0.0], [0.0, 1.0], [-1.0, 0.0], [0.0, -1.0]];
+/// The cap on a crossing, relative to the distance asked: a ray meant for its bone's own surface
+/// is not placed past `CAP.0 × asked + band`, one meant for the body's outline ([`Target::Any`])
+/// past `CAP.1 × asked + band` (the outline lies beyond the section's own half by what a
+/// neighbouring part adds: the median man's shoulders, 0.27 m over the deltoid against the
+/// chest's 0.127 m). The engine's own choice (review 3 of NERVUS item 2), not derived: it stops a
+/// ray that ran through the body (1.43 m from the collar to the opposite sole) from being answered
+/// as a crossing.
+pub const CAP: (f64, f64) = (2.0, 3.0);
+/// The stations whose named rays ask for the body's outline, not the bone's own surface (bone,
+/// station, rays): [`Target::Any`], flagged with the part met. The engine's choice (review 3): the
+/// chest's shoulders station's side rays meet the upper arm, whose side is the body's outline there.
+pub const OUTLINE: [(&str, &str, [usize; 2]); 1] = [("chest", "shoulders", [0, 2])];
 
 /// What every surface reading rests on.
 const RESTS_ON: &str = "rests on caro's slack (counted and tested, not proved) and on the field's bound B (7.15 E0)";
@@ -66,6 +94,14 @@ static SURFACE: Instrument = Instrument::new(
     Unit::M,
     "a caro body's field read on one ray from a named node's origin along its direction (no mesh)",
     "the first crossing of the surface along the ray, as a distance from the origin: [origin, inner point] covered by balls the 1-Lipschitz field frees by |v| - slack - off-ray - 3 eta, the inner point certified inside and the outer outside; the middle of the two along the ray, within half their distance and 3 eta; rests on caro's slack (counted and tested, not proved) and on B",
+);
+
+/// One coordinate of that crossing's point in the body's frame ([`Crossing::point`]).
+static POINT: Instrument = Instrument::new(
+    "node.point",
+    Unit::M,
+    "a caro body's field read on one ray from a named node's origin along its unit direction d (no mesh)",
+    "coordinate k of origin + m d, m the node.surface reading: the crossing lies within node.surface's bound e of m along the ray, so within e of the point (a ball) and within e |d_k| and the sum's rounding on coordinate k; rests on caro's slack (counted and tested, not proved) and on B",
 );
 
 /// What a node is (NERVUS.md, section 2's table).
@@ -86,7 +122,8 @@ pub enum Kind {
 pub enum Target {
     /// The bone's own (its part and the swells on it): another's certainly is not placed.
     Own,
-    /// Any part's: the first crossing whatever made it (not labelled).
+    /// Any part's (the body's outline): the first crossing whatever made it, flagged with the part
+    /// met where that is not the bone's own.
     Any,
 }
 
@@ -109,28 +146,87 @@ pub enum Asked {
     /// A distance along the ray from the origin to the surface, metres (a station's half
     /// breadth or depth, its offset counted).
     Distance(f64),
-    /// The ray only: no distance is asked (a place).
+    /// The ray only: no distance is asked (a place; no cap applies).
     Ray,
+}
+
+/// A station ray's identity, as fields (a ring's links come from these, never from a name).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StationRay {
+    /// The station's index among its bone's stations, in the generator's order.
+    pub index: usize,
+    /// The ray's index in its ring ([`RING`]'s order).
+    pub ray: usize,
+    /// How many rays the ring has.
+    pub rays: usize,
 }
 
 /// A named place of the generator, in data (NERVUS.md, section 2).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Node {
-    /// The generator's own address (`thigh_l.thigh@90`).
+    /// The generator's own address, in [`name_ok`]'s grammar: `thigh_l.head` (a joint),
+    /// `thigh_l.seat@1` (a station's ray 1), `head.face` (a place), `landmark.knee_l`.
     pub name: String,
     pub kind: Kind,
     /// The bone's name in the skeleton.
     pub bone: String,
     /// Where along the bone (0 its head, 1 its tail; unrestricted, within [`REACH`]).
     pub t: f64,
-    /// Off the bone at `t`, metres: toward its side and across (front).
+    /// Off the bone at `t`, metres: toward its side and across (front). Zero for a joint and a
+    /// landmark (anything else is refused).
     pub offset: [f64; 2],
     /// The ray's direction in the bone's frame: along it, toward its side, across. Normalised
-    /// when placed; zero for a joint and a landmark (no ray).
+    /// when placed; zero for a joint and a landmark (no ray; anything else is refused).
     pub direction: [f64; 3],
     pub target: Target,
     pub twin: Twin,
+    /// A station ray's station and ray (`None` for every other kind).
+    pub station: Option<StationRay>,
     pub asked: Asked,
+}
+
+/// Whether `name` is in a node name's grammar: 1 to [`MAX_NAME`] bytes; two or more words joined
+/// by `.`, each one or more ASCII letters, digits, `_` or `-`; then, for a station's ray, `@` and
+/// the ray's index in its ring in plain decimal (no sign, no leading zero, at most four digits).
+/// No spaces, commas or other bytes: a name is an address, split on `.` and `@` alone.
+pub fn name_ok(name: &str) -> bool {
+    if name.is_empty() || name.len() > MAX_NAME {
+        return false;
+    }
+    let (words, ray) = match name.split_once('@') {
+        Some((w, r)) => (w, Some(r)),
+        None => (name, None),
+    };
+    let word = |w: &str| !w.is_empty() && w.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+    let index = |r: &str| !r.is_empty() && r.len() <= 4 && r.bytes().all(|b| b.is_ascii_digit()) && (r == "0" || !r.starts_with('0'));
+    words.split('.').count() >= 2 && words.split('.').all(word) && ray.is_none_or(index)
+}
+
+/// A station's description as one word of the grammar: lower-case ASCII letters and digits, every
+/// other run of bytes one `_` (`"wrist, a fifth on"` is `wrist_a_fifth_on`).
+fn word_of(what: &str) -> String {
+    let mut out = String::new();
+    for ch in what.chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_lowercase());
+        } else if !out.is_empty() && !out.ends_with('_') {
+            out.push('_');
+        }
+    }
+    while out.ends_with('_') {
+        out.pop();
+    }
+    out
+}
+
+/// What a placed node carries beside its point.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Flag {
+    /// `cujus` said "not certainly own nor another's": the part read least outside the bone's own,
+    /// or `None` where that is the bone's own part (uncertain).
+    Joined { part: Option<usize> },
+    /// A ray meant for the body's outline ([`Target::Any`]) met another part's surface: that part.
+    Another { part: usize },
 }
 
 /// A certified first crossing on a node's ray.
@@ -143,11 +239,149 @@ pub struct Crossing {
     pub hi: f64,
     /// The middle point in the body's frame, metres.
     pub at: [f64; 3],
+    /// The same point as readings (`node.point`): the crossing lies within `along`'s bound `e` of
+    /// `at` (a ball, the direction being a unit one), and on coordinate `k` within `e |d_k|` and
+    /// the sum's rounding, which is each reading's bound.
+    pub point: [Measured; 3],
     /// The band it was certified at, metres.
     pub band: f64,
-    /// Set where `cujus` said "not certainly own nor another's": the part read least outside the
-    /// bone's own (or `uncertain`). Placed and flagged.
-    pub flagged: Option<String>,
+    /// Set where the label was not plainly the bone's own.
+    pub flagged: Option<Flag>,
+}
+
+/// Why a node is not one (each reason with its numbers).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Bad {
+    /// The name is not in [`name_ok`]'s grammar (its length in bytes).
+    Name { bytes: usize },
+    /// The bands are not 1 to [`MAX_BANDS`], each within [`BAND`].
+    Bands { count: usize },
+    /// No bone has the node's bone's name.
+    NoBone,
+    /// The bone (its index) has no length, so no frame.
+    NoLength { bone: usize },
+    /// `t` or the offset outside [`REACH`], or not finite.
+    OutOfReach { t: f64, offset: [f64; 2] },
+    /// The direction is zero (or not finite).
+    NoDirection,
+    /// A joint or a landmark with an offset or a direction: it is a skeleton point and no such
+    /// point is built.
+    OffBone { offset: [f64; 2], direction: [f64; 3] },
+}
+
+/// Why one band did not certify a crossing.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Miss {
+    /// The origin is not certified inside: the field's value there and its slack.
+    Origin { v: f64, sigma: f64 },
+    /// `ambitus`'s search found no certified pair on the ray (its own words: its reasons are not
+    /// yet fields).
+    NoPair { why: String },
+    /// The pair's points were read too far off the ray for their balls to hold it: their reaches.
+    OffRay { inner: f64, outer: f64 },
+    /// The cover stopped before the inner point: the ray certified inside only to `to`, by balls
+    /// of `ball` there, the field reading `v`; the pair at `inner` to `outer`. The surface may be
+    /// met first. (A floor on the balls can only refuse, never place.)
+    CoverFloor { to: f64, ball: f64, v: f64, inner: f64, outer: f64 },
+    /// Past `readings` readings of the field, the ray certified inside to `to` where known.
+    Ceiling { readings: usize, to: Option<f64> },
+}
+
+/// One band tried and why it missed.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Try {
+    pub band: f64,
+    pub miss: Miss,
+}
+
+/// Why a node was not placed (rule 5: each reason a variant with its numbers; [`fmt::Display`]
+/// gives the words, [`Why::code`] a word to group by).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Why {
+    /// It is not a node.
+    Bad(Bad),
+    /// A joint or a landmark at `t` other than 0 or 1: the skeleton reads a bone's head and tail
+    /// only.
+    NotBuilt { t: f64 },
+    /// The bone (its skeleton index) has no flesh of its own, so no own surface.
+    NoFlesh { bone: usize },
+    /// The ray first meets another part's surface (its index: [`part_name`]) at `lo` to `hi`.
+    Another { part: usize, lo: f64, hi: f64 },
+    /// The crossing lies at `lo` to `hi`, past the cap ([`CAP`]).
+    FartherThanCap { lo: f64, hi: f64, cap: f64 },
+    /// No band certified a crossing: each band tried, in order.
+    Uncertified(Vec<Try>),
+    /// Past the body's readings ([`MAX_BODY_EVALUATIONS`]).
+    BodyCeiling { readings: usize },
+}
+
+impl Why {
+    /// A word for the reason, to group by (an uncertified node's is its last band's miss).
+    pub fn code(&self) -> &'static str {
+        match self {
+            Why::Bad(_) => "bad",
+            Why::NotBuilt { .. } => "not_built",
+            Why::NoFlesh { .. } => "no_flesh",
+            Why::Another { .. } => "another",
+            Why::FartherThanCap { .. } => "farther_than_cap",
+            Why::Uncertified(tries) => match tries.last().map(|t| &t.miss) {
+                Some(Miss::Origin { .. }) => "origin",
+                Some(Miss::NoPair { .. }) => "no_pair",
+                Some(Miss::OffRay { .. }) => "off_ray",
+                Some(Miss::CoverFloor { .. }) => "cover_floor",
+                Some(Miss::Ceiling { .. }) => "ceiling",
+                None => "uncertified",
+            },
+            Why::BodyCeiling { .. } => "body_ceiling",
+        }
+    }
+}
+
+impl fmt::Display for Bad {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Bad::Name { bytes } => write!(f, "a name of {bytes} bytes not in the grammar (1 to {MAX_NAME} bytes; words of letters, digits, '_' or '-' joined by '.', then '@' and a ray's index)"),
+            Bad::Bands { count } => write!(f, "{count} bands: 1 to {MAX_BANDS} bands, each from {} to {} m, are needed", BAND.0, BAND.1),
+            Bad::NoBone => write!(f, "no bone has the node's bone's name"),
+            Bad::NoLength { bone } => write!(f, "bone {bone} has no length: it has no frame"),
+            Bad::OutOfReach { t, offset } => write!(f, "t {t} and offset {offset:?}: t within {} and an offset within {} m, finite, are needed", REACH.0, REACH.1),
+            Bad::NoDirection => write!(f, "its direction is not a direction (zero)"),
+            Bad::OffBone { offset, direction } => write!(f, "a joint or landmark with offset {offset:?} and direction {direction:?}: it is a bone's end, and no point off it is built"),
+        }
+    }
+}
+
+impl fmt::Display for Miss {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Miss::Origin { v, sigma } => write!(f, "the node's origin is not certified inside (the field reads {v:e} there, its slack {sigma:e})"),
+            Miss::NoPair { why } => write!(f, "no certified pair on the ray: {why}"),
+            Miss::OffRay { inner, outer } => write!(f, "the pair's points were read too far off the ray for their balls to hold it ({inner:e} and {outer:e} m)"),
+            Miss::CoverFloor { to, ball, v, inner, outer } => write!(f, "a crossing before the inner point: the ray is certified inside only to {to:.6} m (balls of {ball:.2e} m there; the field reads {v:e}), and the pair is at {inner:.6} to {outer:.6} m, so the surface may be met first"),
+            Miss::Ceiling { readings, to: Some(to) } => write!(f, "past {readings} readings with the ray covered to {to:.6} m"),
+            Miss::Ceiling { readings, to: None } => write!(f, "past {readings} readings"),
+        }
+    }
+}
+
+impl fmt::Display for Why {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Why::Bad(b) => write!(f, "not a node: {b}"),
+            Why::NotBuilt { t } => write!(f, "not built: a joint at t = {t} (the skeleton reads a bone's head and tail only)"),
+            Why::NoFlesh { bone } => write!(f, "bone {bone} has no flesh of its own"),
+            Why::Another { part, lo, hi } => write!(f, "another's surface: the ray first meets part {part} at {lo:.6} to {hi:.6} m"),
+            Why::FartherThanCap { lo, hi, cap } => write!(f, "farther than the cap: the crossing lies at {lo:.6} to {hi:.6} m, past {cap:.6} m"),
+            Why::Uncertified(tries) => {
+                write!(f, "not certified:")?;
+                for t in tries {
+                    write!(f, " at {:e} m: {};", t.band, t.miss)?;
+                }
+                Ok(())
+            }
+            Why::BodyCeiling { readings } => write!(f, "past the body's {readings} readings"),
+        }
+    }
 }
 
 /// What a node came to.
@@ -158,7 +392,7 @@ pub enum Got {
     /// Its ray's first crossing of the surface.
     Surface(Crossing),
     /// Not placed, and why.
-    NotPlaced(String),
+    NotPlaced(Why),
 }
 
 /// The mesh at a node (a later item: always `None` here).
@@ -174,6 +408,8 @@ pub struct MeshAt {
 #[derive(Clone, Debug)]
 pub struct Placed {
     pub node: Node,
+    /// Its bone's index in the skeleton ([`Nodes::bones`]), where there is such a bone.
+    pub bone: Option<usize>,
     pub got: Got,
     /// Readings of the field it took (the body's and its parts').
     pub evaluations: usize,
@@ -181,16 +417,75 @@ pub struct Placed {
     pub mesh: Option<MeshAt>,
 }
 
+/// A station ray left out: it was not placed (another part's surface met first, farther than the
+/// cap, or not certified), and its own surface, as asked, lies inside another part, so its ray
+/// meets that part or runs through it: it is no node of this body's surface.
+#[derive(Clone, Debug)]
+pub struct Buried {
+    pub node: Node,
+    /// What placing its ray came to.
+    pub why: Why,
+    /// Its bone's index in the skeleton.
+    pub bone: usize,
+    /// The part it lies inside ([`part_name`]).
+    pub part: usize,
+    /// How far inside, metres: that part's value at the asked point, less its slack, negated (a
+    /// value of caro's divided field, at most the distance to that part's surface).
+    pub depth: f64,
+    /// The asked point (the origin plus the asked distance along the ray), body frame.
+    pub at: [f64; 3],
+}
+
+/// One bone of the skeleton the nodes are on, with its parent (links come from these).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BoneLink {
+    pub name: String,
+    pub parent: Option<usize>,
+}
+
 /// A body's nodes ([`of_homo`], [`place_all`]).
 #[derive(Clone, Debug)]
 pub struct Nodes {
     pub nodes: Vec<Placed>,
+    /// Station rays buried inside another part, not listed as nodes.
+    pub buried: Vec<Buried>,
+    /// The skeleton's bones in its order, each with its parent's index.
+    pub bones: Vec<BoneLink>,
+    /// The body's parts' names, by part index ([`part_name`]): the names of the parts in
+    /// [`Why::Another`], [`Flag`] and [`Buried`].
+    pub parts: Vec<String>,
     /// Nodes past [`MAX_NODES`], counted and not placed.
     pub left_out: usize,
     /// Readings of the field all took.
     pub evaluations: usize,
     /// The frame's joints the generator places at no bone's end, so listed as no node.
     pub unplaced_landmarks: Vec<&'static str>,
+}
+
+/// Why a body's nodes were not placed at all.
+#[derive(Clone, Debug)]
+pub enum Refused {
+    /// The bands asked for.
+    Bands(Bad),
+    /// Two nodes share a name: the name and the two indices.
+    Duplicate { name: String, first: usize, second: usize },
+    /// The body could not be read (its field or its skeleton).
+    Body(NotMeasured),
+}
+
+impl fmt::Display for Refused {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Refused::Bands(b) => write!(f, "{b}"),
+            Refused::Duplicate { name, first, second } => write!(f, "nodes {first} and {second} are both named '{name}': names are addresses and must be unique"),
+            Refused::Body(e) => write!(f, "{}", e.why()),
+        }
+    }
+}
+
+/// Part `part`'s name in `flesh` on `s`: its bone's name, or `swell k`.
+pub fn part_name(flesh: &Flesh, s: &Skeleton, part: usize) -> String {
+    super::ambitus::part_name(flesh, s, part)
 }
 
 /// The seeded faults the tests are shown to fail on: each `false` here.
@@ -202,11 +497,15 @@ struct Faults {
     no_cover: bool,
     /// The crossing not labelled: another's surface placed as the bone's own.
     no_label: bool,
+    /// A joint's or landmark's offset and direction ignored: the bone's end returned.
+    off_bone: bool,
+    /// The cap on a crossing dropped.
+    no_cap: bool,
 }
 
 #[cfg(test)]
 thread_local! {
-    static FAULTS: std::cell::Cell<Faults> = const { std::cell::Cell::new(Faults { off_ray: false, no_cover: false, no_label: false }) };
+    static FAULTS: std::cell::Cell<Faults> = const { std::cell::Cell::new(Faults { off_ray: false, no_cover: false, no_label: false, off_bone: false, no_cap: false }) };
 }
 
 fn faults() -> Faults {
@@ -247,13 +546,13 @@ fn reach(p: &Point) -> f64 {
 }
 
 /// The origin and unit direction of `node`'s ray in the body's frame, with its bone's index.
-fn ray_of(s: &Skeleton, node: &Node) -> Result<(usize, [f64; 3], [f64; 3]), String> {
-    let i = s.find(&node.bone).ok_or_else(|| format!("no bone named '{}'", node.bone))?;
+fn ray_of(s: &Skeleton, node: &Node) -> Result<(usize, [f64; 3], [f64; 3]), Bad> {
+    let i = s.find(&node.bone).ok_or(Bad::NoBone)?;
     let b = &s.bones()[i];
-    let [e, side, w] = frame(b).ok_or_else(|| format!("'{}' has no length: it has no frame", b.name))?;
-    let finite = node.t.is_finite() && node.offset.iter().chain(&node.direction).all(|x| x.is_finite());
+    let [e, side, w] = frame(b).ok_or(Bad::NoLength { bone: i })?;
+    let finite = node.t.is_finite() && node.offset.iter().all(|x| x.is_finite());
     if !finite || node.t.abs() > REACH.0 || node.offset.iter().any(|x| x.abs() > REACH.1) {
-        return Err(format!("t {} and offset {:?}: t within {} and an offset within {} m, finite, are needed", node.t, node.offset, REACH.0, REACH.1));
+        return Err(Bad::OutOfReach { t: node.t, offset: node.offset });
     }
     let head = b.head.map(f64::from);
     let length = sub(b.tail.map(f64::from), head);
@@ -262,8 +561,8 @@ fn ray_of(s: &Skeleton, node: &Node) -> Result<(usize, [f64; 3], [f64; 3]), Stri
     let [a, bs, bw] = node.direction;
     let d = [0, 1, 2].map(|k| a * e[k] + bs * side[k] + bw * w[k]);
     let n = norm(d);
-    if n.is_nan() || n <= 1.0e-9 {
-        return Err("its direction is not a direction (zero)".into());
+    if !n.is_finite() || n <= 1.0e-9 {
+        return Err(Bad::NoDirection);
     }
     Ok((i, c, d.map(|x| x / n)))
 }
@@ -290,7 +589,7 @@ struct Traced {
 /// apart near where it ends (or near `guess`, the tests'), then the cover from `c` carried to the
 /// inner point. At most `limit` readings of the body's field, counted into `evals`.
 #[allow(clippy::too_many_arguments, reason = "the ray, the band, the tests' guess, the ceiling and the count, private")]
-fn trace(field: &dyn Fn([f32; 3]) -> f32, flesh: &Flesh, c: [f64; 3], d: [f64; 3], band: f64, guess: Option<f64>, limit: usize, evals: &mut usize) -> Result<Traced, String> {
+fn trace(field: &dyn Fn([f32; 3]) -> f32, flesh: &Flesh, c: [f64; 3], d: [f64; 3], band: f64, guess: Option<f64>, limit: usize, evals: &mut usize) -> Result<Traced, Miss> {
     let far = match flesh.reach_box(0.0) {
         Some((lo, hi)) => (0..3).map(|k| (f64::from(lo[k]) - c[k]).abs().max((f64::from(hi[k]) - c[k]).abs())).map(|x| x * x).sum::<f64>().sqrt() * 1.01,
         None => 10.0,
@@ -301,12 +600,12 @@ fn trace(field: &dyn Fn([f32; 3]) -> f32, flesh: &Flesh, c: [f64; 3], d: [f64; 3
     out
 }
 
-fn walk(rd: &mut Reader<'_>, band: f64, guess: Option<f64>, far: f64, limit: usize) -> Result<Traced, String> {
+fn walk(rd: &mut Reader<'_>, band: f64, guess: Option<f64>, far: f64, limit: usize) -> Result<Traced, Miss> {
     let ray = (0.0, 1.0);
     let start = rd.read(rd.c);
     let r0 = reach(&start);
     if start.side != Side::In || r0 <= start.disc.at[0].abs() {
-        return Err(format!("the node's origin is not certified inside (the field reads {:e} there, its slack {:e})", start.v, start.sigma));
+        return Err(Miss::Origin { v: start.v, sigma: start.sigma });
     }
     // The walk out: each ball's reach on the ray overlaps the one before.
     let (mut at, mut r, mut v) = (start.disc.at[0], r0, start.v);
@@ -325,40 +624,35 @@ fn walk(rd: &mut Reader<'_>, band: f64, guess: Option<f64>, far: f64, limit: usi
     let g = guess.unwrap_or(at + v.abs());
     let (a, b) = match find(rd, 0.0, g, band, far) {
         Found::Pair(_, a, b) => (a, b),
-        Found::Miss(why) => return Err(format!("no certified pair on the ray: {why}")),
+        Found::Miss(why) => return Err(Miss::NoPair { why }),
     };
     let (ra, rb) = (reach(&a), reach(&b));
     if ra <= 0.0 || rb <= 0.0 {
-        return Err(format!("the pair's points were read too far off the ray for their balls to hold it ({ra:e} and {rb:e} m)"));
+        return Err(Miss::OffRay { inner: ra, outer: rb });
     }
-    // The cover carried from where the walk stopped to the inner point's ball.
+    // The cover carried from where the walk stopped to the inner point's ball. Its floor is
+    // relative to the inner point's own ball (review 3, F5): balls under a quarter of its reach
+    // stop the cover. A floor can only refuse (the ceiling per band stays the backstop).
     let target = a.disc.at[0] - ra;
     if !faults().no_cover {
         while at + r <= target {
             if rd.evals >= limit {
-                return Err(format!("past {limit} readings with the ray covered to {:.6} m of the inner point's {:.6} m", at + r, a.disc.at[0]));
+                return Err(Miss::Ceiling { readings: limit, to: Some(at + r) });
             }
-            let thin = r < band / 16.0;
+            let thin = r < ra / 4.0;
             match (!thin).then(|| step(rd, at, r)).flatten() {
                 Some(next) => (at, r, v) = next,
-                None => {
-                    return Err(format!(
-                        "a crossing before the inner point: the ray is certified inside only to {:.6} m (balls of {r:.2e} m there; the field reads {v:e}), and the pair is at {:.6} to {:.6} m, so the surface may be met first",
-                        at + r,
-                        a.disc.at[0],
-                        b.disc.at[0]
-                    ))
-                }
+                None => return Err(Miss::CoverFloor { to: at + r, ball: r, v, inner: a.disc.at[0], outer: b.disc.at[0] }),
             }
         }
     }
     if rd.evals > limit {
-        return Err(format!("past {limit} readings"));
+        return Err(Miss::Ceiling { readings: limit, to: None });
     }
     Ok(Traced { lo: a.disc.at[0], hi: b.disc.at[0], eta: a.eta.max(b.eta) })
 }
 
-/// The `node.surface` reading of a traced ray and its crossing.
+/// The `node.surface` and `node.point` readings of a traced ray and its crossing.
 fn crossing(c: [f64; 3], d: [f64; 3], tr: &Traced, band: f64, what: &str) -> Crossing {
     let mid = tr.lo + (tr.hi - tr.lo) / 2.0;
     let half = up((tr.hi - tr.lo) / 2.0 + 3.0 * tr.eta, 2);
@@ -368,13 +662,19 @@ fn crossing(c: [f64; 3], d: [f64; 3], tr: &Traced, band: f64, what: &str) -> Cro
         at = [0, 1, 2].map(|k| at[k] + band * w[k]);
     }
     let along = SURFACE.within(mid, half, format!("{what}: the first crossing on its ray, band {band:e} m; {RESTS_ON}"));
-    Crossing { along, lo: tr.lo, hi: tr.hi, at, band, flagged: None }
+    // Coordinate k: |t - mid| <= half along the unit d, so |x_k - at_k| <= half |d_k| plus the
+    // rounding of c_k + mid d_k (two roundings, each at most u of its result; 4 u is kept).
+    let point = [0, 1, 2].map(|k| {
+        let e = up(half * d[k].abs() + 4.0 * f64::EPSILON * (c[k].abs() + (mid * d[k]).abs()), 2);
+        POINT.within(at[k], e, format!("{what}: coordinate {k} of the first crossing on its ray, band {band:e} m; {RESTS_ON}"))
+    });
+    Crossing { along, lo: tr.lo, hi: tr.hi, at, point, band, flagged: None }
 }
 
 /// Checks the bands asked for.
-fn bands_ok(bands: &[f64]) -> Result<(), String> {
+fn bands_ok(bands: &[f64]) -> Result<(), Bad> {
     if bands.is_empty() || bands.len() > MAX_BANDS || bands.iter().any(|b| !(b.is_finite() && *b >= BAND.0 && *b <= BAND.1)) {
-        return Err(format!("1 to {MAX_BANDS} bands, each from {} to {} m, are needed", BAND.0, BAND.1));
+        return Err(Bad::Bands { count: bands.len() });
     }
     Ok(())
 }
@@ -383,59 +683,68 @@ fn bands_ok(bands: &[f64]) -> Result<(), String> {
 /// whatever `field` gives).
 fn place_by(field: &dyn Fn([f32; 3]) -> f32, flesh: &Flesh, s: &Skeleton, node: &Node, bands: &[f64], limit: usize, guess: Option<f64>) -> (Got, usize) {
     let mut evals = 0;
-    if node.name.is_empty() || node.name.len() > MAX_NAME {
-        return (Got::NotPlaced(format!("a name of 1 to {MAX_NAME} bytes is needed")), 0);
+    let no = |why: Why| (Got::NotPlaced(why), 0);
+    if !name_ok(&node.name) {
+        return no(Why::Bad(Bad::Name { bytes: node.name.len() }));
     }
-    if let Err(why) = bands_ok(bands) {
-        return (Got::NotPlaced(why), 0);
+    if let Err(b) = bands_ok(bands) {
+        return no(Why::Bad(b));
     }
     if matches!(node.kind, Kind::Joint | Kind::Landmark) {
-        let Some(i) = s.find(&node.bone) else { return (Got::NotPlaced(format!("no bone named '{}'", node.bone)), 0) };
+        let Some(i) = s.find(&node.bone) else { return no(Why::Bad(Bad::NoBone)) };
+        if !faults().off_bone && (node.offset != [0.0; 2] || node.direction != [0.0; 3]) {
+            return no(Why::Bad(Bad::OffBone { offset: node.offset, direction: node.direction }));
+        }
         let read = sectio::skeleton(s).swap_remove(i);
         return if node.t == 0.0 {
             (Got::Point(read.head), 0)
         } else if node.t == 1.0 {
             (Got::Point(read.tail), 0)
         } else {
-            (Got::NotPlaced(format!("not placed: not built (a joint at t = {}: the skeleton reads a bone's head and tail only)", node.t)), 0)
+            no(Why::NotBuilt { t: node.t })
         };
     }
     let (bone, c, d) = match ray_of(s, node) {
         Ok(r) => r,
-        Err(why) => return (Got::NotPlaced(why), 0),
+        Err(b) => return no(Why::Bad(b)),
     };
-    let mut rule = match node.target {
-        Target::Own => match Rule::of(flesh, bone) {
-            Some(r) => Some(r),
-            None => return (Got::NotPlaced(format!("'{}' has no flesh of its own", node.bone)), 0),
-        },
-        Target::Any => None,
+    let mut rule = Rule::of(flesh, bone);
+    if rule.is_none() && node.target == Target::Own {
+        return no(Why::NoFlesh { bone });
+    }
+    let factor = if node.target == Target::Own { CAP.0 } else { CAP.1 };
+    let cap = match node.asked {
+        Asked::Distance(a) if !faults().no_cap => Some(factor * a.max(0.0)),
+        _ => None,
     };
-    let mut why = Vec::new();
+    let mut tries = Vec::new();
     for &band in bands {
         let tr = match trace(field, flesh, c, d, band, guess, limit, &mut evals) {
             Ok(tr) => tr,
-            Err(w) => {
-                why.push(format!("at {band:e} m: {w}"));
+            Err(miss) => {
+                tries.push(Try { band, miss });
                 continue;
             }
         };
+        if let Some(cap) = cap.map(|k| k + band).filter(|&cap| tr.lo > cap) {
+            return (Got::NotPlaced(Why::FartherThanCap { lo: tr.lo, hi: tr.hi, cap }), evals);
+        }
         let mut found = crossing(c, d, &tr, band, &node.name);
         if let Some(rule) = rule.as_mut().filter(|_| !faults().no_label) {
             let mid = along(c, d, tr.lo + (tr.hi - tr.lo) / 2.0);
             let before = rule.evals;
             let l = rule.label(mid.map(|x| x as f32), (tr.hi - tr.lo) / 2.0 + 3.0 * tr.eta + cujus::rounding(mid));
             evals += rule.evals - before;
-            let name = super::ambitus::part_name(flesh, s, l.part);
-            match l.whose {
-                Whose::Own => {}
-                Whose::Another => return (Got::NotPlaced(format!("another's surface: the ray first meets '{name}' at {:.6} to {:.6} m", tr.lo, tr.hi)), evals),
-                Whose::Joined => found.flagged = Some(if l.part == rule.bone_part() { super::ambitus::UNCERTAIN.to_owned() } else { name }),
+            match (l.whose, node.target) {
+                (Whose::Own, _) => {}
+                (Whose::Another, Target::Own) => return (Got::NotPlaced(Why::Another { part: l.part, lo: tr.lo, hi: tr.hi }), evals),
+                (Whose::Another, Target::Any) => found.flagged = Some(Flag::Another { part: l.part }),
+                (Whose::Joined, _) => found.flagged = Some(Flag::Joined { part: (l.part != rule.bone_part()).then_some(l.part) }),
             }
         }
         return (Got::Surface(found), evals);
     }
-    (Got::NotPlaced(format!("not certified: {}", why.join("; "))), evals)
+    (Got::NotPlaced(Why::Uncertified(tries)), evals)
 }
 
 /// Places one node on `flesh` (its bones numbered as `s` numbers them), trying each of `bands` in
@@ -445,30 +754,77 @@ pub fn place(flesh: &Flesh, s: &Skeleton, node: &Node, bands: &[f64]) -> (Got, u
     place_by(&|q| flesh.value(q), flesh, s, node, bands, MAX_NODE_EVALUATIONS, None)
 }
 
+/// Whether a station ray meant for its bone's own surface is buried: the point at the distance
+/// asked lies inside another bone's part by more than `margin` (that part's value plus its slack
+/// under `−margin`). Returns the bone, the part, the depth and the point; the deepest part wins,
+/// the first in order on a tie. Its readings (one a part) go into `evals`.
+fn buried(flesh: &Flesh, s: &Skeleton, node: &Node, margin: f64, evals: &mut usize) -> Option<(usize, usize, f64, [f64; 3])> {
+    let Asked::Distance(a) = node.asked else { return None };
+    if node.kind != Kind::Station || node.target != Target::Own || !a.is_finite() {
+        return None;
+    }
+    let (bone, c, d) = ray_of(s, node).ok()?;
+    let p = along(c, d, a);
+    let values = flesh.part_values_undivided(p.map(|x| x as f32));
+    *evals += values.len();
+    let mut deepest: Option<(usize, f64)> = None;
+    for &(part, f, _, half) in &values {
+        let depth = -(f64::from(f) + f64::from(half));
+        if flesh.part_bone(part) != bone && depth > margin && deepest.is_none_or(|(_, most)| depth > most) {
+            deepest = Some((part, depth));
+        }
+    }
+    deepest.map(|(part, depth)| (bone, part, depth, p))
+}
+
 /// Places every node of a body (at most [`MAX_NODES`]; the rest counted as left out), under
-/// [`MAX_BODY_EVALUATIONS`] readings in all: past it, each node left is not placed, said.
-pub fn place_all(flesh: &Flesh, s: &Skeleton, nodes: &[Node], bands: &[f64]) -> Result<Nodes, NotMeasured> {
-    bands_ok(bands).map_err(NotMeasured::new)?;
+/// [`MAX_BODY_EVALUATIONS`] readings in all: past it, each node left is not placed, said. Names
+/// must be unique (a duplicate refuses the whole list). A station ray meant for its bone's own
+/// surface that is not placed (another's surface, past the cap, or not certified) and whose asked
+/// point lies inside another part by more than the first band is listed in [`Nodes::buried`],
+/// not as a node; a placed node is never moved there.
+pub fn place_all(flesh: &Flesh, s: &Skeleton, nodes: &[Node], bands: &[f64]) -> Result<Nodes, Refused> {
+    bands_ok(bands).map_err(Refused::Bands)?;
+    let mut seen: BTreeMap<&str, usize> = BTreeMap::new();
+    for (i, n) in nodes.iter().enumerate() {
+        if let Some(&first) = seen.get(n.name.as_str()) {
+            return Err(Refused::Duplicate { name: n.name.clone(), first, second: i });
+        }
+        seen.insert(&n.name, i);
+    }
     let mut out = Vec::with_capacity(nodes.len().min(MAX_NODES));
+    let mut under = Vec::new();
     let mut total = 0usize;
     for node in nodes.iter().take(MAX_NODES) {
         let left = MAX_BODY_EVALUATIONS.saturating_sub(total);
-        let (got, evals) = if left == 0 {
-            (Got::NotPlaced(format!("past the body's {MAX_BODY_EVALUATIONS} readings")), 0)
-        } else {
-            place_by(&|q| flesh.value(q), flesh, s, node, bands, left.min(MAX_NODE_EVALUATIONS), None)
-        };
+        let bone = s.find(&node.bone);
+        if left == 0 {
+            out.push(Placed { node: node.clone(), bone, got: Got::NotPlaced(Why::BodyCeiling { readings: MAX_BODY_EVALUATIONS }), evaluations: 0, mesh: None });
+            continue;
+        }
+        let (got, mut evals) = place_by(&|q| flesh.value(q), flesh, s, node, bands, left.min(MAX_NODE_EVALUATIONS), None);
+        if let Got::NotPlaced(why @ (Why::Another { .. } | Why::FartherThanCap { .. } | Why::Uncertified(_))) = &got {
+            if let Some((bone, part, depth, at)) = buried(flesh, s, node, bands[0], &mut evals) {
+                total += evals;
+                under.push(Buried { node: node.clone(), why: why.clone(), bone, part, depth, at });
+                continue;
+            }
+        }
         total += evals;
-        out.push(Placed { node: node.clone(), got, evaluations: evals, mesh: None });
+        out.push(Placed { node: node.clone(), bone, got, evaluations: evals, mesh: None });
     }
-    Ok(Nodes { nodes: out, left_out: nodes.len().saturating_sub(MAX_NODES), evaluations: total, unplaced_landmarks: Vec::new() })
+    let bones = s.bones().iter().map(|b| BoneLink { name: b.name.clone(), parent: b.parent }).collect();
+    let parts = (0..flesh.parts()).map(|i| part_name(flesh, s, i)).collect();
+    Ok(Nodes { nodes: out, buried: under, bones, parts, left_out: nodes.len().saturating_sub(MAX_NODES), evaluations: total, unplaced_landmarks: Vec::new() })
 }
 
 /// A person's nodes as data (NERVUS.md, section 2), on `s` (the skeleton of its recipe, twins
-/// included): each bone's head and tail (joints); its stations' rings ([`RING`], the distance
-/// asked from its half breadth and depths, its offset counted); its places (homo's `Place`); and
-/// the frame's joints the generator places at a bone's end (landmarks; the others are named in the
-/// second list). An `_r` bone's nodes are its `_l` twin's mirrored ([`Twin::Of`]).
+/// included): each bone's head and tail (joints, `bone.head` and `bone.tail`); its stations' rings
+/// ([`RING`], `bone.station@k` with the station's description as one word, the distance asked
+/// from its half breadth and depths, its offset counted; [`OUTLINE`]'s rays meant for any part's
+/// surface); its places (homo's `Place`, `bone.place`); and the frame's joints the generator places
+/// at a bone's end (landmarks, `landmark.joint`; the others are named in the second list). An `_r`
+/// bone's nodes are its `_l` twin's mirrored ([`Twin::Of`]).
 pub fn homo_nodes(man: &Homo, s: &Skeleton) -> (Vec<Node>, Vec<&'static str>) {
     let mut nodes = Vec::new();
     for b in s.bones() {
@@ -479,21 +835,24 @@ pub fn homo_nodes(man: &Homo, s: &Skeleton) -> (Vec<Node>, Vec<&'static str>) {
         let m = if mirror { -1.0 } else { 1.0 };
         let mp = |p: [f64; 3]| [m * p[0], p[1], p[2]];
         let twin = |name: &str| if mirror { Twin::Of(name.replacen(&b.name, h.name, 1)) } else { Twin::None };
-        let mut push = |name: String, kind, t, offset: [f64; 2], direction: [f64; 3], asked| {
+        let mut push = |name: String, kind, t, direction: [f64; 3], target, station, asked| {
             let tw = twin(&name);
-            nodes.push(Node { name, kind, bone: b.name.clone(), t, offset: [offset[0], m * offset[1]], direction: [direction[0], direction[1], m * direction[2]], target: Target::Own, twin: tw, asked });
+            nodes.push(Node { name, kind, bone: b.name.clone(), t, offset: [0.0; 2], direction: [direction[0], direction[1], m * direction[2]], target, twin: tw, station, asked });
         };
-        push(format!("{}.head", b.name), Kind::Joint, 0.0, [0.0; 2], [0.0; 3], Asked::Point(mp(h.head)));
-        push(format!("{}.tail", b.name), Kind::Joint, 1.0, [0.0; 2], [0.0; 3], Asked::Point(mp(h.tail)));
-        for st in &h.stations {
+        push(format!("{}.head", b.name), Kind::Joint, 0.0, [0.0; 3], Target::Own, None, Asked::Point(mp(h.head)));
+        push(format!("{}.tail", b.name), Kind::Joint, 1.0, [0.0; 3], Target::Own, None, Asked::Point(mp(h.tail)));
+        for (index, st) in h.stations.iter().enumerate() {
             let [off_s, off_w] = st.form.offset;
             let reach = [st.half[0] + off_s, st.half[1] + off_w, st.half[0] - off_s, st.form.back.unwrap_or(st.half[1]) - off_w];
-            for (k, (deg, dir)) in RING.iter().enumerate() {
-                push(format!("{}.{}@{deg}", b.name, st.what), Kind::Station, st.t, [0.0; 2], [0.0, dir[0], dir[1]], Asked::Distance(reach[k]));
+            for (k, dir) in RING.iter().enumerate() {
+                let outline = OUTLINE.iter().any(|(bone, what, rays)| *bone == h.name && *what == st.what && rays.contains(&k));
+                let target = if outline { Target::Any } else { Target::Own };
+                let station = Some(StationRay { index, ray: k, rays: RING.len() });
+                push(format!("{}.{}@{k}", b.name, word_of(st.what)), Kind::Station, st.t, [0.0, dir[0], dir[1]], target, station, Asked::Distance(reach[k]));
             }
         }
         for p in &h.places {
-            push(format!("{}.{}", b.name, p.name), Kind::Place, p.at, [0.0; 2], [0.0, p.side[0], p.side[1]], Asked::Ray);
+            push(format!("{}.{}", b.name, word_of(p.name)), Kind::Place, p.at, [0.0, p.side[0], p.side[1]], Target::Own, None, Asked::Ray);
         }
     }
     // The frame's joints the generator places at a bone's end (within 0.1 mm), as landmarks.
@@ -503,7 +862,7 @@ pub fn homo_nodes(man: &Homo, s: &Skeleton) -> (Vec<Node>, Vec<&'static str>) {
         let near = |q: [f32; 3]| norm(sub(q.map(f64::from), p)) <= 1.0e-4;
         let end = s.bones().iter().find_map(|b| if near(b.head) { Some((b, 0.0)) } else if near(b.tail) { Some((b, 1.0)) } else { None });
         match end {
-            Some((b, t)) => nodes.push(Node { name: format!("landmark.{}", j.name()), kind: Kind::Landmark, bone: b.name.clone(), t, offset: [0.0; 2], direction: [0.0; 3], target: Target::Any, twin: Twin::None, asked: Asked::Point(p) }),
+            Some((b, t)) => nodes.push(Node { name: format!("landmark.{}", j.name()), kind: Kind::Landmark, bone: b.name.clone(), t, offset: [0.0; 2], direction: [0.0; 3], target: Target::Any, twin: Twin::None, station: None, asked: Asked::Point(p) }),
             None => unplaced.push(j.name()),
         }
     }
@@ -511,10 +870,10 @@ pub fn homo_nodes(man: &Homo, s: &Skeleton) -> (Vec<Node>, Vec<&'static str>) {
 }
 
 /// A person's nodes placed on its field (its recipe at [`homo::RESOLUTION`]), at `bands`.
-pub fn of_homo(man: &Homo, bands: &[f64]) -> Result<Nodes, NotMeasured> {
+pub fn of_homo(man: &Homo, bands: &[f64]) -> Result<Nodes, Refused> {
     let recipe = man.recipe(homo::RESOLUTION);
-    let field = man.field().map_err(|e| NotMeasured::new(format!("the person's field: {e}")))?;
-    let s = Skeleton::of_body(&recipe)?;
+    let field = man.field().map_err(|e| Refused::Body(NotMeasured::new(format!("the person's field: {e}"))))?;
+    let s = Skeleton::of_body(&recipe).map_err(Refused::Body)?;
     let (nodes, unplaced) = homo_nodes(man, &s);
     let mut out = place_all(field.flesh(), &s, &nodes, bands)?;
     out.unplaced_landmarks = unplaced;
@@ -523,7 +882,7 @@ pub fn of_homo(man: &Homo, bands: &[f64]) -> Result<Nodes, NotMeasured> {
 
 /// The instruments of this module with their cases: what the gate calibrates.
 pub fn calibrated() -> &'static [Calibrated] {
-    static LIST: [Calibrated; 1] = [Calibrated::new(&SURFACE, cases::surface_cases)];
+    static LIST: [Calibrated; 2] = [Calibrated::new(&SURFACE, cases::surface_cases), Calibrated::new(&POINT, cases::point_cases)];
     &LIST
 }
 
