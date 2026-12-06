@@ -15,6 +15,7 @@ use specula_core::numerus::{Case, Measured, U};
 const PI: f64 = dmath::PI;
 
 /// How many stations the calibration reads.
+#[cfg(test)]
 pub(super) const STATIONS: usize = 14;
 
 /// `2⁻¹⁴`, caro's slack's share.
@@ -248,6 +249,7 @@ fn peanut(out: &mut Vec<Station>) {
 
 /// A round bone 10 m from the origin, where the slack is about 1.9 mm: what a band under the
 /// floor is refused on (the instrument's tests).
+#[cfg(test)]
 pub(super) fn far_capsule() -> (Flesh, Skeleton) {
     let r32 = 0.05f32;
     let b = bone([10.0, 0.0, 0.0], [10.0, 0.0, 0.4], None, [r32, r32], None);
@@ -302,6 +304,7 @@ pub(super) fn tape() -> Vec<Case> {
 }
 
 /// One line a station: the readings against the truths, the rays and readings taken.
+#[cfg(test)]
 pub(super) fn report() -> String {
     let show = |m: &Measured, truth: f64| match m {
         Ok(r) => format!("{:.6} +- {:.2e} (truth {truth:.6})", r.value(), r.error().unwrap_or(f64::NAN)),
@@ -330,6 +333,7 @@ pub(super) fn report() -> String {
 }
 
 /// The stations where any reading is not measured.
+#[cfg(test)]
 pub(super) fn unread() -> Vec<String> {
     stations()
         .into_iter()

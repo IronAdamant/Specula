@@ -481,8 +481,7 @@ fn read_by(field: &dyn Fn([f32; 3]) -> f32, flesh: &Flesh, s: &Skeleton, bone: u
     let mut rays = vec![first];
     let mut miss = String::new();
     let mut part_evals = 0usize;
-    loop {
-        let Some(last) = rays.last() else { break };
+    while let Some(last) = rays.last() {
         if rd.evals + part_evals >= MAX_EVALUATIONS {
             let share = last.theta / TAU;
             let total = if share > 0.0 { rd.evals as f64 / share } else { f64::INFINITY };
@@ -718,6 +717,10 @@ mod tests {
         assert!(unread.is_empty(), "{}", unread.join("\n"));
         let report = cases::report();
         assert_eq!(report.lines().count(), cases::STATIONS, "{report}");
+        // The lines go to the file this names (a report for NERVUS.md; tests print nothing).
+        if let Ok(path) = std::env::var("SPECULA_AMBITUS_CASES_REPORT") {
+            let _ = std::fs::write(&path, report.clone() + "\n");
+        }
         for entry in calibrated() {
             let per = if entry.name() == "field.depth" { 2 * cases::STATIONS } else { cases::STATIONS };
             assert_eq!(entry.cases().len(), per, "{}", entry.name());

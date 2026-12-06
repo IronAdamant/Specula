@@ -12,6 +12,7 @@
 //! surface"). The mesh's tape less the interval's middle is the mesher's error there, reported.
 //! The lines go to the file `SPECULA_AMBITUS_HOMO_REPORT` names when it is set.
 
+#![allow(clippy::disallowed_methods, reason = "a test harness: the times reported are measurements outside every result")]
 use specula_core::dmath;
 use specula_corpus::{Body, Sex};
 use specula_model::caro::PartOf;
