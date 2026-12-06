@@ -3,7 +3,8 @@
 A plan, set on 2026-12-04, for how the engine prepares what it shows an agent so that the agent
 can measure a form and trust the number, instead of judging a picture and testing the judgement
 afterwards. Part of M6 part 4 ([ROADMAP.md](../ROADMAP.md), the item "The engine as the agent's
-optic nerve"); done before part 5 begins. Built so far: the number record and its calibration (below).
+optic nerve"); done before part 5 begins. Built so far: the number record and its calibration, and
+the first slice of N1 and N2 (below).
 
 ## The owner's words
 
@@ -194,7 +195,10 @@ reassociate floats); no test builds both yet.
 `calibrated() -> &'static [Calibrated]` lists each with the function that makes its cases (only the
 module mints readings; the list hands out the name, unit and claim and runs the cases, never the
 instrument). Today: `specula_corpus::nervus` (`corpus.dimension`, `corpus.row`, `frame.length`)
-and `specula_model::nervus` (`mesh.volume`, `mesh.area`, `mesh.extent`). A `Case` is a reading,
+and `specula_model::nervus` (`mesh.volume`, `mesh.area`, `mesh.extent`; and in
+`nervus::sectio`, its own list, `skeleton.point`, `skeleton.length`, `skeleton.direction`,
+`outline.breadth`, `outline.depth`, `outline.tape`; a section's area is not read from a mesh:
+"The skeleton and the outline as numbers" says why). A `Case` is a reading,
 the true value (with a low part where one float is not enough), an *allowance* (how far the input
 itself is from the truth, derived for that case: a faceted sphere's shell, the rounding of points
 to f32) and a *tight* (the loosest bound the case accepts, so a loose constant fails for being
@@ -271,6 +275,12 @@ crate's list (each crate also runs its own in its own tests) and fails when:
 | `corpus.dimension` | each coefficient's print (half a unit of its last digit) times its input, the float's step, and the arithmetic | 1,182: every length of the typical bodies against the means; five parts against the stature on 37 bodies; every length of two bodies against the farthest value the printed table allows | the farthest value, 1.0 (the five-part identity alone reaches 0.32) |
 | `corpus.row` | a row's printed digits; the line adds the slope times the stature's own bound | 52: the survey's identities on means and lines | a mean from its parts, 0.83 |
 | `frame.length` | the arithmetic's rounding along a path | 728: 3-4-5 paths, an ankle above its sole, a whole figure, level and turned, and random frames with truths in double-double | a random frame's knee to hip, 0.16 |
+| `skeleton.point` | half the f32 step of the coordinate built on, `h(x̃)` | 612: every coordinate of the median man's skeleton as his recipe asks for it, a random skeleton of 40 bones within 2 m and one 1 km out | a coordinate 1 km out, 0.999 |
+| `skeleton.length` | the ends' rounding to f32 as vectors and `4u` of itself | 102: the same bones, the truth the asked ends' distance in double-double | the median man's head, 0.77 |
+| `skeleton.direction` | `2(η_a + η_b)/(L̂(1 − 4u)) + 6u|û_k|` | 303: the same bones' components (bones of no length left out) | a random bone's x, 0.27 |
+| `outline.breadth` | `2d + 2u B̂`, `d = δ_P + η` | 20: an inscribed capsule at its head, quarters and tail and in its cap; two capsules bent 60° (the bones meet at 120°), three stations each, four with two loops; a section with a front, a back, an offset and squareness 3, three stations; the mesher's capsule at resolution 48, three stations; a peanut; a zigzag of ±4 mm about a circle | the zigzag, 0.997 (the capsule's cap 0.79; the mesher's capsule 0.012: its `√3 h` is loose) |
+| `outline.depth` | `d + 2u |D̂|`, in front and behind | 40: the same stations, in front and behind | the zigzag behind, 0.997 (the capsule's cap 0.79; the mesher's 0.012; the shaped section's 0.06 to 0.10) |
+| `outline.tape` | `2πd + (n + 4)u Ĝ`, the hull's perimeter, no convexity assumed (Cauchy) | 20: the same stations, with the peanut (not convex) and the zigzag (its loop 3.4 times the circle's length); the shaped section's truth bracketed by polygons of 4,096 points | the zigzag, 0.996 (the capsule's cap 0.76; the peanut 0.33; the mesher's 0.004) |
 
 **Why `mesh.volume`'s bound is no longer doubled.** Its derivation (9 u of each determinant's
 products' sizes, the sum's n + 1 u, over 6) was doubled "for computing it". That made the bound twice
@@ -320,6 +330,247 @@ test of closure keeps two ordered maps (the points and the edges) and takes abou
 triangles (area 60 to 90 ms; the triangles themselves are read in place, nothing collected), so the
 tool runs it off the engine thread (`Engine::offload`, AGENTS rule 15) with the triangle ceiling of
 `MAX_TRIANGLES` (4 million) as its argument's bound.
+
+## The skeleton and the outline as numbers (N1 and N2, first slice: 2026-12-06)
+
+The first part of N1 and of N2, as instruments with derived bounds and calibrations; no tool yet
+(the tool is "What is built first"'s, with the boundary check owed there). The code is
+`specula_model::nervus::sectio`. What the note left open and this slice decided is marked
+*decided*, with the reason.
+
+**Words.** `u = 2⁻⁵³`, the unit roundoff of `f64`. A body's skeleton is a list of named bones,
+each with a parent earlier in the list (or none), a head `a` and a tail `b`, and a side direction
+(caro's: the bone's breadth is measured toward it). The recipe gives each coordinate as a number
+`x` (an `f64`), and the body is built on `x̃ = fl₃₂(x)`, the `f32` nearest it. For an `f32` value
+`y`, `h(y) = 2^(E(y) − 24)` with `E(y)` its binary exponent (`2⁻¹⁵⁰` for 0 and the subnormals):
+half its step, so `|x̃ − x| ≤ h(x̃)` whatever `x` rounded to `x̃` (at a power of two the step below
+is half the one above, and `h` takes the larger). A bone has at most `caro::MAX_PARTS` = 64 bones
+(twins of mirrored bones counted) and each at most `caro::MAX_STATIONS` = 8 stations: every
+answer is bounded by those.
+
+### N1: the skeleton
+
+For each bone: its name, its parent's name, its head and tail (six coordinates), its length and
+its direction (three components). *Decided:* the reading's value is the built body's (`x̃`: what
+the field and the mesh were made from), and its bound covers the number asked for (`x`), which is
+the truth a calibration holds it against. **The number asked for is the `f64` the recipe's JSON
+parsed to**, not the decimal written: the recipe reads a number as `f64` and rounds that to `f32`,
+so the body is built on `fl₃₂(x)` of that `f64` and no rounding of the decimal is in between to
+account for (and the person's recipe prints each `f64` so that it parses back to itself). A
+skeleton's stations must rise along each bone, no two the same (as caro asks of a bone's
+sections), and a list of readings with one name twice is an error, never a reading dropped.
+
+- **A coordinate** (`skeleton.point`, m): `x̃`, within `h(x̃)`.
+- **The length** (`skeleton.length`, m): `L̂ = fl(√(d₀² + d₁² + d₂²))`, `d_k = fl(b̃_k − ã_k)`. The
+  vectors asked and built differ at each end by at most `η_a = ‖h(ã)‖₂` and `η_b = ‖h(b̃)‖₂`
+  (`h` of each coordinate), so by the triangle inequality `|L̃ − L| ≤ η_a + η_b` (`L̃` the length
+  of the built bone, `L` of the one asked). Computing `L̃`: each difference rounds once (`u`
+  relative), each square once, two sums of positive terms, a root: the sum is within `5u` of
+  itself (to first order; `(1 + u)⁵ − 1`), the root halves that and rounds once more:
+  `|L̂ − L̃| ≤ 3.5u L̃ ≤ 4u L̂`. **Bound: `η_a + η_b + 4u L̂`**, rounded up by whole steps.
+- **The direction** (`skeleton.direction`, ratio): `û_k = fl(d_k / L̂)`. For two vectors `p`
+  (asked) and `q` (built), `|p/|p| − q/|q|| ≤ |p − q|/|q| + ||q| − |p||/|q| ≤ 2|p − q|/|q|`, and
+  `|p − q| ≤ η_a + η_b`; each component is at most the vector's length. Computing it: `d_k` one
+  rounding, `L̂` `3.5u`, the division one: `6u |û_k|`. **Bound: `2(η_a + η_b) / (L̂(1 − 4u)) +
+  6u |û_k|`**. A bone shorter than caro's least length (`LEAST_LENGTH`, 1e-6 m) has no direction:
+  not measured (the same test as the frame the outline cuts by).
+
+### N2: the outline at the skeleton's stations
+
+**Where.** A bone's stations are its own sections' places `t` (the body's own stations, where it
+has them), else `t ∈ {0, ¼, ½, ¾, 1}` (*decided:* the section stations are where the body was
+given its sizes, so the outline is read where it was asked for). The station's point is `c = ã +
+t (b̃ − ã)`; its plane `P` passes through `c` square to the bone, `e = (b̃ − ã)/L̃`; in it, `s` is
+the side (the bone's side made square to `e`, or caro's fallback: X, or Z for a bone along X) and
+`w = e × s` is the front. Coordinates in the plane are `(U, V) = ((p − c)·s, (p − c)·w)`.
+
+**The cut.** A vertex is above when `(p − c)·e ≥ 0`, else below (a vertex on the plane counts
+above: so every triangle has none or two edges that cross). A crossing edge gives the point where
+its straight line meets `P`. In a triangle wound counter-clockwise from outside, with its lone
+vertex `k` (the one on its own side), the segment runs from the point on edge `(k, k+1)` to the
+point on edge `(k+2, k)` when `k` is above, and back when it is below: then the solid's section
+lies to the left of every segment seen from `+e` (by the winding alone, with no arithmetic to go
+wrong). Points on one edge are one point; segments joined at points are a **loop**. A loop's
+**winding** about the bone's point (`U = V = 0`) and its **area** (`½ Σ a × b` over its segments)
+need no order of the segments.
+
+**Which loop.** *Decided:* the loop that winds round the bone's point (the least in area when
+several do: a hole's loop winds the other way); when none does, the one whose segments come
+nearest it, at what distance. The answer says how many loops the plane cut and which was read.
+
+**The loop guard.** Before anything is read, the chosen loop must be one closed cycle: every
+point of it with exactly one segment in and one out. Else the station is **not measured**, with
+the reason (`not one closed cycle`, and how many segments in and out). A face wound inward gives a
+point two segments out; a missing face, one in and none out; and with either, the winding, the
+loop's choice and every bound below rest on nothing (review 2: a cylinder with one face turned was
+taken as holding the bone and its area read 6.5 times outside its bound). Held by a cylinder of
+64 points with one face of its side turned or removed, on the ray the winding is counted along and
+across from it: all four come back not measured, the intact one reads. The guard refuses nothing
+on the calibration (every station still read) and nothing on the median man (every station of
+every bone, held in `sectio_homo`). A fused section is closed and manifold, and passes it
+("Known fault" below).
+
+**The readings of the loop** (each through its own instrument):
+`outline.breadth` = max U − min U; `outline.depth`, in front = max V and behind = −min V (from the
+bone, so a section off the bone reads its offset); `outline.tape` = the perimeter of the loop's
+convex hull, a tape drawn tight round it (*decided:* the hull's and not the loop's own length,
+because the loop's length has no bound against the surface: a mesh within any distance of a
+surface can zigzag to any length; and the survey's girths are tapes). **The tape is not the
+length of the section's curve**: the two are equal where the section is convex and differ
+wherever it has a concavity (on the peanut below by 0.0255 m, 5.4%: a tape of 0.4741593 m round a
+curve 0.4996183 m long). It was called the girth until review 2; it is named the tape so that no
+caller takes it for the curve's length. The area the loop encloses
+is **not measured** from a mesh (below).
+
+**What the mesh is to the surface: `δ_P`.** Every bound below is in terms of one number given with
+the mesh, `δ_P`: *the read loop and the surface's loop in the same plane are each within `δ_P` of
+the other* (their Hausdorff distance in `P`). It is not the instrument's to know: it is a fact of
+how the mesh was made, derived for each kind of mesh:
+
+- *A polyhedron whose vertices lie on the surface* (the calibrations'): the plane's cut of each
+  face is a chord inside the surface, so `δ_P` is the largest sag of those chords in the plane,
+  in closed form for each shape (a ring of `N` points on a circle of radius `r`: `r(1 − cos π/N)`;
+  a sphere's lat-long faces at height `z`: from each face's circumradius), plus what rounding the
+  vertices to `f32` moved (each mesh is made on its bone as built, its ends rounded to `f32`, so
+  the bone's own rounding is not in `δ_P`; each vertex at most `m`, so every point of a face at most `m`; a face
+  square to the plane moves its cut by at most `2m`, a face of slope `g` to the plane by `(1 + g)m`).
+- *The engine's mesher* (dual contouring, `sdf.rs`): **it states no tolerance.** What it does
+  guarantee: every vertex is kept in its own cell (clamped to the cell's box), and every face lies
+  in the four cells round an edge whose two samples differ in sign. Those four cells make a box
+  `2h × 2h × h` round the edge (`h` the cell), and the edge holds a zero of the sampled field, so
+  **every vertex of the mesh is within `√3 h` of the sampled field's surface** (the box's far
+  corner from the edge's farthest point). **That is shown for the vertices only** (review 2): not
+  for the points of the faces between them, nor for the sheet polygons and their weld; on the
+  median man's `lods[0]` a certified probe of every vertex (12,454) found the farthest at 0.199
+  `√3 h` and none past it, which is evidence, not a proof for the faces. The other way: a surface
+  point `x` whose surface has a reach at least `√3 h / 2` has balls of that radius touching it
+  inside and outside; each holds a sample (no point is farther than `√3 h / 2` from one), the two
+  samples differ in sign, and a mesh that separates the inside samples from the outside ones
+  crosses the segment between them, within `√3 h` of `x` (not shown: that the mesh separates
+  them). The sampled field is the exact one within its rounding `σ` (caro's `slack`,
+  `2⁻¹⁴(|x|₁ + W)`, counted and tested, not proved line by line: DISTANCE_FIELDS.md 7.6), which
+  moves the surface by `σ_d ≈ L σ` (`L` the field's divisor, the least slope of the field at its
+  surface taken as `1/L`). **On the median man `σ_d` is about 2.0e-4 to 2.8e-4 m** (review 2's
+  probe: the slack at the four girth stations' bone points is 1.58e-4 to 2.22e-4 m, the divisor
+  1.25), about 1% of his `√3 h` (2.76e-2 m); the first slice took it as 1e-6, 200 to 280 times too
+  small. So **`δ = √3 h + σ_d` is the engine's own estimate** on a real mesh, under those
+  assumptions (a reach of `√3 h / 2`, a mesh that separates its samples, a slope of `1/L`, the
+  faces as near as their vertices): not a proof, and loose: the mesher's vertices lie much nearer
+  than that where the surface is smooth.
+- *From 3D to the plane.* `δ` is a distance in space; the cut is in a plane. Let `r̂` be the
+  direction in `P` from the bone's point, and `κ` the least of `n · r̂` over the surface near the
+  station (`n` its unit normal). A point of the plane `a` from the surface along `r̂` is at least
+  `κ a` from it, so in the plane, along `r̂`, each loop is within `δ_P = δ/κ` of the other (given
+  that the section is star-shaped round the bone's point and the mesh separates in the plane as in
+  space). **`κ` is an estimate, not a bound** (review 2, 200,000 samples of the plane's own `κ`):
+  the formula `2AB / (A² + B²)` is the in-plane `κ` of a centred ellipse (`p = 2`) and nothing
+  more. Squareness lowers it (a square section `A = B` reads 0.943 at `p = 4` and **0.825 at
+  `p = 12`, where the formula gives 1**; 2:1 at `p = 12` reads 0.566 against 0.800); a middle off
+  the bone lowers it (a circle with its middle `0.5 r` off reads 0.866, **`0.9 r` off reads 0.436,
+  where the formula gives 1**); and a back of its own changes it (the calibration's shaped section,
+  0.818, where a sampler that ignores the back and the offset gave 0.944). The slope `g` it is
+  divided by is a chord's in the test that uses it, where the bound needs the surface's own: at a
+  station caro's slope is the harmonic mean of the neighbouring chords (DISTANCE_FIELDS.md 7.1),
+  and inside a piece it reaches 1.5 to 2 times the chord. So a `δ_P` from `κ` is an estimate; on a
+  body with offsets or square sections it can understate `δ_P` by up to 2.3 times. A proved `κ`
+  needs the field's own normals with a proved slope, or the field's instrument, which needs no
+  `δ_P` at all (review 2's design).
+
+**The bounds.** With `d = δ_P + η`, where `η = 2⁻²⁸ (R + |c|₁)` (`R` the most `|p − c|₁` of the
+loop's edges' ends) covers the arithmetic of the frame, the heights and the points on the edges
+(each a few `u` of those sizes, through a slope of `(1 + g)/κ` up to `2¹⁶`):
+
+- **Breadth: `2d + 2u B̂`** (the difference's rounding, `u B̂`, taken twice as the code does). The breadth is the sum of the loop's support functions at `s` and
+  `−s`; two sets within Hausdorff distance `d` have support functions within `d` in every
+  direction (no convexity needed).
+- **Depth in front, behind: `d + 2u |D̂|`**, the support function at `w` and at `−w`.
+- **Tape: `2πd + (n + 4) u Ĝ`** (`n` the hull's corners), **with no convexity assumed** (review
+  2's derivation, re-derived and checked by a probe there). For compact sets `X` (the read loop)
+  and `K` (the surface's section) at Hausdorff distance at most `d`:
+  1. each point of `X` is within `d` of `K`, so their support functions satisfy `h_X ≤ h_K + d`,
+     and in the same way `h_K ≤ h_X + d`;
+  2. a set's support function is its hull's, so `|h_conv X − h_conv K| ≤ d` in every direction;
+  3. by Cauchy's formula a convex `C` has perimeter `per(C) = ∫₀^{2π} h_C(θ) dθ`;
+  4. so `|per conv X − per conv K| ≤ 2πd`.
+
+  No convexity of `K` is used, and the constant is sharp (concentric circles of radius `r` and
+  `r + d`). The reading is the tape round the section, the hull's perimeter; the chord polygon of
+  the cut reads under it, within the bound. What still needs the section's shape is `δ_P` itself:
+  carrying the mesher's distance in space into the plane ("From 3D to the plane") needs the
+  section **star-shaped about the bone's point**, which is weaker than convex. Probed on a peanut
+  (two discs of 5 cm, middles 4 cm either side, 256 points of the exact curve), with the
+  convexity test that stood here removed: inscribed, `δ_P` 9.6e-6 m, the tape read within 0.33
+  of its bound; with 1 mm and 3 mm of radial noise, 0.68 and 0.78. The convexity test refused all
+  three, and is gone. The calibration holds the inscribed peanut (0.33 of its bound).
+- **Area: not measured from a mesh** (*decided* after the second review, 2026-12-06). The
+  bound that was here, `(Ĝ + 2πd) d + πd² + …` by Steiner's formula, needs the surface's loop
+  convex, and the read loop simple, wound one way and winding round the inner parallel set
+  `C ⊖ d`. Nothing a mesh gives proves any of those. The test that was meant to refute
+  convexity (a point deeper than `2d` inside the hull) is only a necessary sign, and a
+  counter-example passes it: a gear of radius 0.1 m with 196 teeth, notches `1.8 d₀` deep
+  (`d₀` = 4 mm), cut from a mesh whose ring runs `0.98 d₀` outside it with spikes to `0.85 d₀`
+  inside at the notches (`δ_P` 4.46e-3 m, sampled and about 11% over the exact). Its deepest
+  point lay `1.83 d₀` inside the hull, under `2d`, so the area was read: 0.0339119 ± 3.10e-3 m²
+  against a true 0.0292342, **off 4.68e-3, 1.51 times its bound**, with nothing to say so (the
+  tape and the breadth held on the same mesh). One turned face on a cylinder put the area 6.5
+  times outside its bound (the loop guard now refuses such a loop). So `outline.area` is off the calibration
+  list and the instrument is gone; a section's `area` says `not measured` with the reason. It
+  returns with the instrument read from the field (review 2's design: balls free of surface on
+  each ray, which bound the area from above with no convexity, and from below once the inside is
+  covered).
+
+**What the calibrations hold** (`sectio`'s cases, run by the gate with the other instruments):
+an inscribed capsule (circles of `2πr` at every station of its cylinder, and a station in
+its cap at height `z`, a circle of radius `√(r² − z²)`), two capsules bent 60 degrees (the bones
+meet at 120; stations away from the join, where four of the six planes also cut the other limb: two
+loops, the right one read), a
+section with a front and a back of different depths, an offset middle and a squareness of 3 (its
+perimeter held between the inscribed and the circumscribed polygons of 4,096 points on
+the exact curve: those brackets are the truth's own stated error), the engine's mesher's capsule
+(the `√3 h` bound), a peanut (two discs and a neck: a section that is not convex, its tape the
+hull's `2πr + 4c`), a zigzag (a ring alternating `r ± d` about a circle, `d` = 4 mm: every point
+within `δ_P = r − (r − d) cos(π/256)` of the circle both ways, its loop 3.4 times the circle's
+length), and the skeleton of the median man as his recipe asks for it.
+
+**The seeded faults the calibration fails on** (`every_seeded_fault_fails_the_calibration`, each
+held to fail at a named case): the plane tilted 5° (the capsule); the largest loop read in place of
+the one that holds the bone (the bent limbs); an edge's crossing taken at its midpoint, `λ = ½`
+(the capsule's cap; review 2 found it also fails the head and tail); and the tape taken as the
+loop's own length (the zigzag, which was added for it: before it no case failed, since every loop
+of the calibration lay near its hull; the peanut now catches it too).
+
+**On a person** (`crates/specula-model/tests/sectio_homo.rs`): the median man built from his
+recipe's `body` shape, cut at the stations of his thigh, calf, upper arm and forearm. **The test
+reports and does not hold**, since on his mesh the bound rests on estimates (`√3 h` for the faces,
+`σ_d`, `κ` and `g`, above): it asserts that the loop guard refuses none of his stations and that at
+each of the four the loop read holds the bone and its tape is measured, and writes the four lines
+to the file `SPECULA_SECTIO_HOMO_REPORT` names. On 2026-12-06 (with `σ_d` = 2.8e-4 m, `κ` from the
+section asked with its back, offset and squareness, `g` twice the steepest neighbouring chord): the
+tapes read 0.28 to 0.39% over his measured girths, within estimated bounds of 35 to 59% of the
+girth (his cell about 1.59 cm). Review 2's prototype of the field's instrument bracketed the same
+four tapes within the shape's 2% (resting on the tested slack), where this one says nothing.
+
+**Known fault: a station where the limb is fused with its neighbour** (review 2; named, not
+mended in this slice). Where a limb joins the trunk, the plane square to the limb at its head cuts
+the limb and the trunk as one closed, manifold loop: it winds round the bone's point, passes the
+loop guard, and is read and labelled as the limb. On the median man (`lods[0]`): `thigh_l` at
+`t = 0` (the recipe's own hip-joint station) reads 3 loops, the one chosen holding the bone,
+**breadth 0.3427 m against an asked 0.159** (2 × 0.0797) and a tape of 1.019 m against about 0.64
+for the asked section (an ellipse of 0.0797 by 0.1229); at `t = 0.05` the same (0.343, 1.023).
+`upperarm_l` at `t = 0` reads a breadth of 0.254 and a depth in front of 0.445 m, the trunk's.
+Wanted: **not measured**, "fused with PART", when a point of the chosen loop is nearer another part
+than this bone, by the least of caro's `Flesh::part_field`. That needs the body's flesh beside the
+mesh (a public way to get a `body` shape's flesh, which the person's lane is changing now), so it
+waits. Until then: `sectio_homo` reads no station at `t = 0` of a limb that joins the trunk (the
+thighs and the upper arms), and its ignored test
+`the_loop_at_a_limbs_join_with_the_trunk_is_not_measured` states the wanted behaviour and fails
+today.
+
+**Left of N1 and N2 after this slice:** joint angles and the corpus's bands (N1's table); the
+named views (front, side, top) and stations every 2% of stature with a reference band (N2's
+table); a tighter mesher bound (from the field at the cut's points and a proved slope, which the
+parked proof work has the pieces of); the tool that hands these to an agent (with the
+calibrated-instrument check at its boundary).
 
 ## What still returns a bare number (the later slices' work)
 

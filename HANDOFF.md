@@ -2,7 +2,7 @@
 
 Notes from Claude (Fable 5.2 since 2026-11-12) to whoever picks up Specula next, most likely a new
 Claude conversation with no memory of the earlier ones. This page is **current state and what's
-next** only. Last updated **2026-12-05**.
+next** only. Last updated **2026-12-06**.
 
 **The full record is [HANDOFF_HISTORY.md](HANDOFF_HISTORY.md)**: this page as it stood on
 2026-11-21 before it was cut down (the owner's words by date, every review round of M6 part 4,
@@ -11,7 +11,59 @@ need. Older history is in [CHANGELOG.md](CHANGELOG.md). The page was cut because
 full at the start of every session and had grown to 228 KB, most of it the history of review
 rounds.
 
-## Right now (2026-12-05)
+## Right now (2026-12-06)
+
+- **Two lanes landed on 2026-12-06, and the owner said to go on: "maths as focus for all of this.
+  Generator on generator, libraries and all that." Read this first; the mesher stays parked (the
+  bullet "The owner's answer" below).** The full gate passed on `e46338ce` (4,151 tests). Not
+  pushed. Weekly usage 33% (the owner's reading; part of it is another project of theirs).
+  - **Section words and the first person (`m6-homo`, merged as `e631f2a4`).** A bone's section
+    may differ front and back, sit off its bone and have its own squareness (`caro`: `Form`,
+    rows of 3, 4, 6 or 7 numbers; DISTANCE_FIELDS.md 7.12 and 7.13, both proofs re-derived by a
+    reviewer; the 4k term of 7.12's slope bound is safe and maybe loose, not settled).
+    `homo` builds a person from a measured body on the old figure's rig; every body the corpus
+    accepts builds; the forty hold their tolerances. **At the corpus's limits of stature and
+    weight it does not hold**: the measures known to be out are a public table
+    (`homo::OUT_AT_THE_LIMITS`, held by a test that fails when a row moves or comes back), and a
+    body outside the held range gets a note in the build's answer naming them. No tolerance was
+    widened. Reviews: `C:/lv/lanes/rev-homo/1` to `3`. The last round of small fixes (the
+    shoulder's floor, the note, the resolution search by a square law, charged) was checked by
+    the lead from exit codes, not by another reviewer.
+  - **A project's catalogue and the orientation (`m6-formae`, merged as `89111e63`, seven
+    reviews).** A mount holds every call that touches the store (`store_use` names every
+    command, no catch-all; `tests/mount_hold_guard.rs` counts every place that reaches the
+    store) and lands in slices; a hosted game's timeline requests are kept until the mount
+    lands (only a game that holds its run from the request, as Sepulcra does, sees the ticks it
+    would without the mount). Live checks passed, Sepulcra's intro among them. Reviews:
+    `C:/lv/lanes/rev-cat/6` and `7`. Review 7's small fixes were checked by the lead, not by
+    another reviewer. Seen and not this lane's: `project_list` took 4.46 ms against 4 ms on a
+    4,096-file store; `asset_streams` 16.8 s at a 19,990-recipe start.
+  - **A merge of two lanes can cross a ceiling neither crossed alone** (the recipe format's
+    first answer, a new project's models page: `e46338ce` tightened the wording). After a merge,
+    run the touched crates' tests before the gate.
+  - **In hand (`C:/sl-homo`, `m6-homo`, not merged): the pelvis and the thighs, derived**
+    (FABRICA.md, "The pelvis and the thighs, derived"; `5f5504a0`). The fused thighs' cause was
+    the trunk: a step at its low end gave its field a divisor of 4.3 to 5.0, and that weak field
+    held the thighs together. The trunk under the waist is now a column with divisor 1; where the
+    legs part is in closed form from the join; a thigh's section is solved from its girth and its
+    room. The heavy short man's thigh girth: +52.9% to +0.21%; six of the eighteen named rows
+    gone, none added. A finisher is re-taking pins and adding the test that counts two thigh
+    outlines (`C:/lv/lanes/homo/11/HANDOFF.md`). **Owed before its merge: a reviewer who
+    re-derives the mathematics** (the numbers behind one step came from a probe the builder
+    deleted).
+  - **The order from here (the owner's of 2026-12-04, the mesher's steps out):** (1) the person
+    in small slices, each derived and written into FABRICA.md before it is coded: after the
+    pelvis, the upper arm under the acromion and the ankle (the forty's worst, +9.28%), then the
+    skull, sex in the outline, the fit to the measured body; (2) plans as data (generators
+    within generators: FABRICA.md); (3) beside them, the nerve's outline and skeleton as numbers
+    (N2 with N1); (4) the fix rounds (the shape library's stage 5, Elementa in the engine,
+    effects and the flash governor); (5) trees, soft edges, machines. The outline pass
+    (`m6-ora`) is treated as parked with the mesher (the lead's reading, said to the owner).
+  - **Kept from the day:** every builder given a slice with both a derivation and its pins ran
+    past its context; a derivation slice ends at the shape and its numbers, and a finisher with
+    an exact list does pins, texts and the batch (each finished under 200k tokens).
+
+## The state of 2026-12-05
 
 - **Three lanes landed on 2026-12-05, and the owner set a new direction. Read this first; it
   overtakes the order of 2026-12-04 below from its step 2 on.** Not pushed.
