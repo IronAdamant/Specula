@@ -69,7 +69,13 @@ pub fn resolution_for(body: &Body) -> u32 {
 pub const SHOULDER_OUTER_LEAST: f64 = 0.2;
 
 /// How far each thigh's inner side lies off the middle line at the measured crotch, metres
-/// (FABRICA.md, "The pelvis and the thighs, derived").
+/// (FABRICA.md, "The pelvis and the thighs, derived"): the shape's own join width, 0.02 m,
+/// whatever `smooth` a recipe gives (review 4 of the person). The derivation's rule is one join
+/// width, so it holds only at the shape's own join: at a wider join the thighs' field at the
+/// crotch falls under a quarter of it and the legs do not part there (measured on the median man,
+/// release, 2026-12-06: at `smooth` 0.1 `f/k` is 0.115 and the legs part 15.9 cm under the
+/// crotch; at 0.2, 0.057 and 84.0 cm, the whole leg; the median woman 15.8 and 77.7 cm). The
+/// range the measures are held over is at the shape's own pose and join ([`HELD_INSIDE`]).
 pub const THIGH_PARTING: f64 = SHAPING.smooth as f64;
 
 /// The range of bodies over which a person's measures are held (FABRICA.md, "At the corpus's
@@ -853,8 +859,12 @@ impl Homo {
         let top_form = Form { back: None, offset: [(seat_mid - seat_bone) * lean, 0.0], square: None };
         let p_thigh = squareness(seat_half, seat_b, m("buttock_circumference") - 4.0 * seat_mid);
         // At the furrow each thigh lies in the room from its inner side to 0.985 of the hips'
-        // side, as broad as that room (at most as broad as a circle of its girth) and as deep as
-        // its girth then needs.
+        // side, as broad as that room (at most as broad as a circle of its girth, at least 0.6 of
+        // it) and as deep as its girth then needs. (0.985 and 0.6 are not derived: the engine's
+        // own estimates, carried over from the old figure's thighs, `figure.rs` of 2026-11-17,
+        // set while its level cuts were brought within 3% in breadth and depth and 5% in girth;
+        // what either was chosen against beyond that is not recorded. FABRICA.md, "The pelvis
+        // and the thighs, derived", point 5.)
         let y_furrow = m("crotch_height") - 0.01;
         let furrow_in = inner(y_furrow);
         let across = ((hip_a * 0.985 - furrow_in) / 2.0 * lean).clamp(0.6 * thigh_r, thigh_r);

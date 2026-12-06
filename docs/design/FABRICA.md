@@ -366,7 +366,15 @@ n)` the perimeter of the superellipse `|x/a|^n + |y/d|^n = 1`; `L` a part's divi
    −0.83% to −0.11% over the forty. `L_t` comes from the thigh's proportion falling from deep at
    its top to round at the knee (7.12's `4k` term) and, on short seats, from the seat's and the
    furrow's sections lying 1.5 cm apart: not from the side's line, whose offset changes as the
-   breadth does.
+   breadth does. **`x_in` is the shape's own join width, 0.02 m, whatever `smooth` a recipe
+   gives** (review 4): the rule `x_in = k` holds only at the shape's own join, which is where the
+   measures are held. At a wider join `f/k` falls under ¼ and, as point 3 says, the legs do not
+   part at the crotch: measured on the median man (release, 2026-12-06, the field test's own
+   checks and the middle line read down in 0.1 mm steps), at `smooth` 0.02 `f/k` 0.573, the
+   closed form's parting 0.18 cm and the field's 0.18 cm; at 0.1 `f/k` 0.115 and the legs part
+   15.9 cm under the crotch; at 0.2 `f/k` 0.057 and 84.0 cm, the whole leg (the median woman: 0.14
+   and 0.14 cm, 15.8 cm, 77.7 cm). (a) and (b) hold at every width (`|L − 1|` 1.07e-6, the trunk
+   at the crotch under 0.001 mm). Not changed in this slice.
 5. *Each thigh's sections.* At the seat and the hip joint: from its inner side `x_in(y_b)` out to
    `H`, half breadth `(H − x_in)/2` (times `cos θ`, square to the bone), its middle off the bone by
    what puts it there, `S` deep, and its squareness `n` from the hull: `P((H − x_in)/2, S, n) =
@@ -376,7 +384,11 @@ n)` the perimeter of the superellipse `|x/a|^n + |y/d|^n = 1`; `L` a part's divi
    deep as `P(a, d, n) = G_t` needs at the seat's `n` (a depth always exists). Where the room is
    under `0.6 r` (least over the fifty-four: 0.62 `r`, the median man with `thighs` +3 and `hips`
    −3) the thigh reaches past 0.985 `H` outward: its inner side, which keeps the crotch, never
-   gives. Under the seat: halfway, as before.
+   gives. Under the seat: halfway, as before. **0.985 and 0.6 are not derived: the engine's own
+   estimates** (review 4), carried over from the old figure's thighs (`figure.rs`, 2026-11-17,
+   "thighs that fit the hips", where they were set while every breadth and depth of its level
+   cuts was brought within 3% and its girths within 5%) through the first person; what either was
+   chosen against beyond that is not recorded.
 
 What it gave (release, every body built and measured as the forty): the shortest heaviest man's
 thigh girth +0.21% (from +52.9%), crotch −1.04% (−3.27%), buttock depth −0.08% (+1.69%), waist
