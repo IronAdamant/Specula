@@ -444,7 +444,10 @@ fn find(rd: &mut Reader<'_>, theta: f64, guess: f64, band: f64, far: f64) -> Fou
 /// first ray's inner disc; each ray's inner and outer discs overlap the last ray's; the last outer
 /// disc overlaps the first (the chain closes); and the polygon of the outer centres winds round
 /// the origin. Then the component of the section that holds the point contains every inner disc
-/// and lies inside the outer polygon. Any failure is said, with the place.
+/// and lies inside the outer polygon. Any failure is said, with the place. It certifies the
+/// discs' places only, not their sides: that each disc is certified inside or outside is checked
+/// where it is read (`certified()` in the search for a ray's pair, `side == In` for the trace and
+/// the bone's point), before it can be offered here.
 fn certify(trace: &[Disc], rays: &[(Disc, Disc)]) -> Result<(), String> {
     let first = trace.first().ok_or("no trace")?;
     if !holds_origin(first) {

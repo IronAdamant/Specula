@@ -802,7 +802,10 @@ half-width; "share" is the half-width over the expected one. From the cases' rep
 | two round bones side by side (not convex), read whole | 0.906, 0.917, 0.918, 0.824 | 0.82 to 0.89 | 932, 6,460 |
 
 No bound is wider than the derivation expects (every share under 1). The certificate is also held
-directly (`certify`, the one function `read` and the checks call): discs placed by hand that overlap
+directly (`certify`, the one function `read` and the checks call; it checks the discs' places, not
+their sides: that each disc is certified inside or outside is checked where it is read, a ray's pair
+in the search and the trace's discs as they are laid, and no disc reaches `certify` without it):
+discs placed by hand that overlap
 round the point are certified; the same with the outer discs 1 % short of touching (a polygon edge
 between two of them then leaves their union), a chain with a gap at its closure, and one that does
 not wind round the point are refused; a disc read 5 mm off the plane is no wider than its ball's
