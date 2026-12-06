@@ -123,9 +123,9 @@ const OUTSIDE: &str = "outside the range its measures are held over";
 /// The design page whose table of measures the median man and woman are held to.
 const PAGE: &str = include_str!("../../../docs/design/FABRICA.md");
 
-/// The median man's and woman's mesh, in debug and in release (moved on 2026-12-05 by
-/// DISTANCE_FIELDS.md 7.13 alone: with `caro::LOCAL_FROM` infinite the pins before it held).
-const HASHES: [u64; 2] = [0x6d2f_9e1d_542a_0083, 0x9dba_fae7_0b4b_ea59];
+/// The median man's and woman's mesh, in debug and in release (moved on 2026-12-06 by the
+/// pelvis and the thighs, derived: FABRICA.md, the trunk under the waist and the thighs' sections).
+const HASHES: [u64; 2] = [0xe8de_2d68_8aae_bfc0, 0xdbfc_f097_ba16_f3c0];
 
 /// The four named bodies build into one closed surface each and measure what their bodies do,
 /// each measure within its tolerance; the median man's and woman's measures are the design
@@ -156,18 +156,17 @@ fn the_named_bodies_measure_what_their_bodies_do() {
     assert_eq!(hashes, HASHES, "the median man's and woman's bytes changed");
 }
 
-/// Forty bodies across the survey's range, of both sexes, short to tall, light to heavy, some
-/// with a trait at three spreads either way: every one builds closed and measures its body.
-#[test]
-fn forty_bodies_across_the_range_measure_their_bodies() {
-    // A fixed draw (no randomness that could differ between runs): statures spread over each
-    // sex's range, builds from light to heavy, and a trait at an extreme on every fifth.
+/// A body a test draws: its name, sex, stature, mass and traits.
+type Drawn = (String, Sex, f64, Mass, Vec<(&'static str, f64)>);
+
+/// The forty bodies' draw (no randomness that could differ between runs): statures spread over
+/// each sex's range, builds from light to heavy, and a trait at an extreme on every fifth. A body
+/// the corpus refuses, lighter than anyone of its stature measured, is drawn again half a spread
+/// heavier until it is one, and the draw says so (the second value).
+fn forty() -> (Vec<Drawn>, String) {
     let traits = ["legs", "shoulders", "hips", "waist", "chest", "thighs", "arms", "neck"];
-    let mut bad = Vec::new();
-    let mut worst: (f32, String) = (0.0, String::new());
-    let mut by_mark = BTreeMap::<&str, (f32, f32)>::new();
     let mut printed = String::new();
-    let mut built = 0;
+    let mut out = Vec::new();
     for k in 0..40 {
         let sex = Sex::BOTH[k % 2];
         let [short, tall] = ansur::statures(sex).map(|mm| mm / 1000.0);
@@ -175,20 +174,32 @@ fn forty_bodies_across_the_range_measure_their_bodies() {
         let stature = short + 0.005 + (tall - short - 0.01) * ((i * 7) % 20) as f64 / 19.0;
         let mut build = -1.8 + 4.0 * ((i * 11) % 20) as f64 / 19.0;
         let set: Vec<(&str, f64)> = if i % 5 == 4 { vec![(traits[(i / 5) % traits.len()], if i % 2 == 0 { 3.0 } else { -3.0 })] } else { Vec::new() };
-        // (A body the corpus refuses, lighter than anyone of its stature measured, is drawn again
-        // half a spread heavier until it is one, and the draw says so: forty are built.)
         while Body::with_build(sex, stature, build).and_then(|b| b.with_traits(&set)).is_err() {
             printed += &format!("{k}: {} {stature:.3} m build {build:+.2} {set:?}: refused by the corpus, drawn half a spread heavier\n", sex.name());
             build += 0.5;
             assert!(build < 3.0, "{k}: no build of {stature} m is a body");
         }
+        out.push((format!("{k}: {} {stature:.3} m build {build:+.2} {set:?}", sex.name()), sex, stature, Mass::Build(build), set));
+    }
+    (out, printed)
+}
+
+/// Forty bodies across the survey's range, of both sexes, short to tall, light to heavy, some
+/// with a trait at three spreads either way: every one builds closed and measures its body.
+#[test]
+fn forty_bodies_across_the_range_measure_their_bodies() {
+    let mut bad = Vec::new();
+    let mut worst: (f32, String) = (0.0, String::new());
+    let mut by_mark = BTreeMap::<&str, (f32, f32)>::new();
+    let (drawn, mut printed) = forty();
+    let mut built = 0;
+    for (name, sex, stature, mass, set) in drawn {
         built += 1;
-        let b = person(sex, stature, Mass::Build(build), &set);
-        let name = format!("{k}: {} {stature:.3} m build {build:+.2} {set:?}", sex.name());
+        let b = person(sex, stature, mass, &set);
         if b.open != 0 {
             bad.push(format!("{name}: {} open edges", b.open));
         }
-        if !homo::held(&body_of(sex, stature, Mass::Build(build), &set)) || b.notes.iter().any(|n| n.contains(OUTSIDE)) {
+        if !homo::held(&body_of(sex, stature, mass, &set)) || b.notes.iter().any(|n| n.contains(OUTSIDE)) {
             bad.push(format!("{name}: outside the held range, or said so: {:?}", b.notes));
         }
         for r in &b.measures {
@@ -282,6 +293,542 @@ fn bodies_at_the_corpus_limits_measure_their_bodies() {
 "));
 }
 
+/// The closed outlines a level plane at `y` cuts from a closed mesh (its vertices shared by
+/// place): each crossing edge is a point, each crossing triangle joins two, and on a closed
+/// surface every point has two neighbours, so the points fall into loops. A vertex on the plane
+/// counts as above it. Each loop's middle across the body (X), or an error if a point does not
+/// have two neighbours.
+fn outlines_at(s: &Surface, y: f32) -> Result<Vec<f32>, String> {
+    let above = |v: u32| s.positions[v as usize][1] >= y;
+    let key = |a: u32, b: u32| (a.min(b), a.max(b));
+    let mut next = BTreeMap::<(u32, u32), Vec<(u32, u32)>>::new();
+    for t in &s.tris {
+        let crossing: Vec<(u32, u32)> = [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])].into_iter().filter(|&(a, b)| above(a) != above(b)).map(|(a, b)| key(a, b)).collect();
+        if let [p, q] = crossing[..] {
+            next.entry(p).or_default().push(q);
+            next.entry(q).or_default().push(p);
+        }
+    }
+    let x_at = |(a, b): (u32, u32)| {
+        let (pa, pb) = (s.positions[a as usize], s.positions[b as usize]);
+        pa[0] + (pb[0] - pa[0]) * (y - pa[1]) / (pb[1] - pa[1])
+    };
+    if let Some((p, n)) = next.iter().find(|(_, n)| n.len() != 2) {
+        return Err(format!("the cut at {y:.4} m is not closed: the edge {p:?} has {} neighbours", n.len()));
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    let mut middles = Vec::new();
+    for &start in next.keys() {
+        if !seen.insert(start) {
+            continue;
+        }
+        let (mut at, mut sum, mut count) = (start, x_at(start), 1.0f32);
+        while let Some(&n) = next[&at].iter().find(|n| !seen.contains(*n)) {
+            seen.insert(n);
+            sum += x_at(n);
+            count += 1.0;
+            at = n;
+        }
+        middles.push(sum / count);
+    }
+    Ok(middles)
+}
+
+/// Two thighs never one piece (FABRICA.md, "The pelvis and the thighs, derived"): every body at
+/// the corpus's limits and each of the forty, cut level halfway between the measured crotch and
+/// the knee's middle and 3 cm under the measured crotch, has exactly two closed outlines of legs,
+/// one each side of the middle line, and its crotch reads within its tolerance (but where
+/// `homo::OUT_AT_THE_LIMITS` lists it: the short room's worst body, whose legs part 3 cm under
+/// it because the spine's cap passes her crotch). An outline is a
+/// leg's when its middle lies within half the hip breadth of the middle line; one farther out is
+/// a hand or an arm, counted apart.
+#[test]
+fn the_thighs_are_two_outlines_under_the_crotch() {
+    let mut bodies: Vec<Drawn> = homo::LIMIT_BODIES.iter().map(|l| (l.name.to_string(), l.sex, l.stature(), l.weight().map_or(Mass::Build(0.0), Mass::Weight), l.traits.to_vec())).collect();
+    bodies.extend(forty().0);
+    let mut bad = Vec::new();
+    let mut hands = 0;
+    for (name, sex, stature, mass, set) in &bodies {
+        let m = make(&recipe(*sex, *stature, *mass, set, None)).unwrap_or_else(|er| panic!("{name}: {er}"));
+        let body = body_of(*sex, *stature, *mass, set);
+        let homo = Homo::new(&body, &homo::SHAPING);
+        let posed = Surface::new(&m.lods[0].positions, &m.lods[0].indices);
+        let h = |dim: &str| (body.dimension(dim).unwrap() / 1000.0 - homo.drop) as f32;
+        let (crotch, knee, half_hips) = (h("crotch_height"), h("knee_height_midpatella"), (body.dimension("hip_breadth").unwrap() / 2000.0) as f32);
+        for (at, y) in [("halfway to the knee", (crotch + knee) / 2.0), ("3 cm under the crotch", crotch - 0.03)] {
+            match outlines_at(&posed, y) {
+                Err(er) => bad.push(format!("{name}: {at}: {er}")),
+                Ok(middles) => {
+                    let legs: Vec<f32> = middles.iter().copied().filter(|x| x.abs() < half_hips).collect();
+                    hands += middles.len() - legs.len();
+                    if !(legs.len() == 2 && legs.iter().any(|x| *x < 0.0) && legs.iter().any(|x| *x > 0.0)) {
+                        bad.push(format!("{name}: {at} ({y:.4} m; crotch {crotch:.4} m): {} outlines of legs, their middles {legs:?} m off the middle line", legs.len()));
+                    }
+                }
+            }
+        }
+        let marks: Vec<_> = homo.marks().into_iter().filter(|k| k.dimension == "crotch_height").collect();
+        assert_eq!(marks.len(), 1, "{name}: the crotch's mark");
+        // (A crotch listed off at the limits is known, with its cause: the short room's, where
+        // the spine's cap passes the crotch; `bodies_at_the_corpus_limits_measure_their_bodies`
+        // holds it to what it is listed at.)
+        let known = homo::OUT_AT_THE_LIMITS.iter().any(|o| o.body == name.as_str() && o.measure == marks[0].what);
+        if !known {
+            bad.extend(failures(name, &homo::measure(&marks, &posed, None)));
+        }
+    }
+    assert_eq!(bodies.len(), homo::LIMIT_BODIES.len() + 40);
+    assert!(bad.is_empty(), "{} findings over {} bodies' cuts and crotches ({hands} outlines of hands or arms left out):\n{}", bad.len(), bodies.len(), bad.join("\n"));
+}
+/// The squares of the middle plane (X = 0) in `y × z` that are not proved outside the flesh, and
+/// how many were proved: a square is proved when the field's bound over the ball holding it
+/// (`Flesh::range`, a bound of every value the field takes there, rounding included) is over
+/// nothing; otherwise it is split in four, down to `floor` metres a side, where it is listed.
+fn unproved_on_the_middle_plane(flesh: &caro::Flesh, y: (f64, f64), z: (f64, f64), floor: f64) -> (usize, Vec<[f64; 2]>) {
+    let (ny, nz) = (((y.1 - y.0) / 0.05).ceil().max(1.0), ((z.1 - z.0) / 0.05).ceil().max(1.0));
+    let (sy, sz) = ((y.1 - y.0) / ny, (z.1 - z.0) / nz);
+    let mut cells: Vec<[f64; 4]> = Vec::new();
+    for i in 0..ny as usize {
+        for j in 0..nz as usize {
+            cells.push([y.0 + sy * i as f64, y.0 + sy * (i + 1) as f64, z.0 + sz * j as f64, z.0 + sz * (j + 1) as f64]);
+        }
+    }
+    let (mut proved, mut listed) = (0, Vec::new());
+    while let Some([y0, y1, z0, z1]) = cells.pop() {
+        let (my, mz) = ((y0 + y1) / 2.0, (z0 + z1) / 2.0);
+        // (The ball's radius is the half diagonal and a micrometre, for the centre's rounding
+        // to single precision.)
+        let r = (((y1 - y0) * (y1 - y0) + (z1 - z0) * (z1 - z0)).sqrt() / 2.0 + 1e-6) as f32;
+        if flesh.range([0.0, my as f32, mz as f32], r).0 > 0.0 {
+            proved += 1;
+        } else if (y1 - y0).max(z1 - z0) <= floor {
+            listed.push([my, mz]);
+        } else {
+            cells.extend([[y0, my, z0, mz], [y0, my, mz, z1], [my, y1, z0, mz], [my, y1, mz, z1]]);
+        }
+    }
+    (proved, listed)
+}
+
+/// What the field check reads on one body (FABRICA.md, "The pelvis and the thighs, derived").
+struct Parting {
+    /// The trunk's (`hips`) divisor less 1.
+    hips_lip: f64,
+    /// The trunk's field at the crotch on the middle line, metres.
+    trunk_at_crotch: f64,
+    /// The lesser thigh's field at the crotch over the join's width, and over the bound
+    /// `k cos θ / L_t` (at least 1).
+    f_over_k: f64,
+    f_over_bound: f64,
+    /// The parting `δ*` the closed form gives from it, over the join's width; the margin `ε`,
+    /// metres; how many squares were proved, and those that were not.
+    delta_over_k: f64,
+    eps: f64,
+    proved: usize,
+    listed: Vec<[f64; 2]>,
+    /// In the short room (the hips shrunk); how far the spine's cap passes the crotch, metres
+    /// (`m_w − R`); and the depth proved under, metres.
+    short: bool,
+    spine_over: f64,
+    depth: f64,
+}
+
+/// A margin under the parting the check leaves beside the field's own rounding, metres.
+const PARTING_MARGIN: f64 = 0.0005;
+/// The least square the middle plane's proof splits to, metres a side.
+const PROOF_FLOOR: f64 = 0.00005;
+
+/// The field check of one body: (a) the trunk's divisor, (b) the trunk's field at the crotch,
+/// (c) each thigh's field there against the derivation's bound and floor, (d) the middle plane
+/// proved outside under the parting the closed form gives, less `ε`. `Err` if its field is
+/// refused or a part is missing.
+fn parting_of(body: &Body) -> Result<Parting, String> {
+    parting_at(body, &homo::SHAPING)
+}
+
+/// [`parting_of`] at a shaping's join width (its `smooth`), the thighs' inner side as ever.
+fn parting_at(body: &Body, shaping: &specula_model::figure::Shaping) -> Result<Parting, String> {
+    let homo = Homo::new(body, shaping);
+    let field = homo.field().map_err(|er| er.to_string())?;
+    let flesh = field.flesh();
+    let part = |name: &str| field.part(name).ok_or(format!("no part {name}"));
+    let hips = part("hips")?;
+    let pelvis = homo.bones.iter().find(|b| b.name == "hips").ok_or("no hips")?.head;
+    let y_c = body.dimension("crotch_height").ok_or("no crotch")? / 1000.0 - homo.drop;
+    let crotch = [0.0, y_c as f32, pelvis[2] as f32];
+    let k = f64::from(flesh.smooth());
+    let cos = specula_model::dmath::cos_f64(shaping.legs * specula_model::dmath::PI / 180.0);
+    let mut f = f64::INFINITY;
+    let mut f_over_bound = f64::INFINITY;
+    for thigh in ["thigh_l", "thigh_r"] {
+        let t = part(thigh)?;
+        let here = f64::from(flesh.part_field(t, crotch));
+        f = f.min(here);
+        f_over_bound = f_over_bound.min(here / (k * cos / f64::from(flesh.part_lip(t))));
+    }
+    let delta = homo::parting(f, k).unwrap_or(f64::INFINITY);
+    // (The short room, FABRICA.md: where the hips are shrunk, the spine's level cap ends `m_w`
+    // under the waist, `spine_over` under the crotch; read, not used in the bound.)
+    let hips_bone = homo.bones.iter().find(|b| b.name == "hips").ok_or("no hips")?;
+    let short = hips_bone.stations[1].half[0] < body.dimension("waist_breadth").ok_or("no waist")? / 2000.0 - 1e-12;
+    let m_w = body.dimension("waist_breadth").ok_or("no waist")?.min(body.dimension("waist_depth").ok_or("no waist")?) / 2000.0;
+    let spine_over = y_c - (hips_bone.tail[1] - m_w);
+    let depth = delta;
+    // (A bound over a ball cannot tell a value within twice the field's slack of nothing: the
+    // margin is three times that, and `PARTING_MARGIN`. It is not held by a slope: the join
+    // rises at least a third as fast as the distance down only on its first piece (`δ ≤ f`); on
+    // the second (`f/k` under a third, the 54th body) its slope falls from a third to 0 and it
+    // levels off at `f − k/4` (review 5 of the person, its point 5). (d) proves square by square
+    // whatever the slope: the margin only sets where the proved region starts, and one too small
+    // would leave squares listed, never pass one inside.)
+    let eps = PARTING_MARGIN + 6.0 * f64::from(flesh.slack(crotch));
+    let (proved, listed) = if depth.is_finite() { unproved_on_the_middle_plane(flesh, (0.0, y_c - depth - eps), (pelvis[2] - 0.4, pelvis[2] + 0.4), PROOF_FLOOR) } else { (0, vec![[y_c, pelvis[2]]]) };
+    Ok(Parting { hips_lip: f64::from(flesh.part_lip(hips)) - 1.0, trunk_at_crotch: f64::from(flesh.part_field(hips, crotch)), f_over_k: f / k, f_over_bound, delta_over_k: delta / k, eps, proved, listed, short, spine_over, depth })
+}
+
+/// What [`parting_of`] must read: the four checks, each a finding.
+fn parting_findings(name: &str, p: &Parting) -> Vec<String> {
+    let mut bad = Vec::new();
+    if p.hips_lip.abs() > 2e-6 {
+        bad.push(format!("{name}: (a) the trunk's divisor is 1{:+.2e}", p.hips_lip));
+    }
+    if p.trunk_at_crotch.abs() > 1e-4 {
+        bad.push(format!("{name}: (b) the trunk's field at the crotch is {:.3} mm", p.trunk_at_crotch * 1000.0));
+    }
+    // (Point 4's bound `k cos θ / L_t` is read, not held: the inner side is its line only at
+    // the stations, and the field between them reads it to within 0.13% on these bodies.)
+    if p.f_over_k < homo::THIGH_FIELD_FLOOR {
+        bad.push(format!("{name}: (c) a thigh's field at the crotch is {:.4} of the join's width (floor {:.4}), {:.4} of its bound", p.f_over_k, homo::THIGH_FIELD_FLOOR, p.f_over_bound));
+    }
+    if !p.listed.is_empty() {
+        bad.push(format!("{name}: (d) {} squares of the middle plane under the parting ({:.2} mm, ε {:.2} mm) not proved outside, the first at {:?}", p.listed.len(), p.depth * 1000.0, p.eps * 1000.0, &p.listed[..p.listed.len().min(3)]));
+    }
+    bad
+}
+
+/// The short room's known fault (FABRICA.md, "The pelvis and the thighs, derived"): where the
+/// hips are shrunk, (a) to (c) hold and (d) does not on every body the fault is listed for; a
+/// body here that comes to hold (d) must leave the list.
+fn short_room_findings(name: &str, p: &Parting, known: bool) -> Vec<String> {
+    let mut bad: Vec<String> = parting_findings(name, p).into_iter().filter(|f| !(known && f.contains(": (d) "))).collect();
+    if known && p.listed.is_empty() {
+        bad.push(format!("{name}: (d) now holds in the short room (the spine's cap {:+.2} cm past the crotch): take it off the list", p.spine_over * 100.0));
+    }
+    // (The cause the list names is the spine's cap past the crotch: a body listed for it must
+    // have it.)
+    if known && p.spine_over <= 0.0 {
+        bad.push(format!("{name}: listed for the short room, but the spine's cap ends {:.2} cm over the crotch", -p.spine_over * 100.0));
+    }
+    bad
+}
+
+/// The held body of review 4's grid whose thighs read least at the crotch at the shape's own join
+/// (lane 17): its widest join is 17.73 mm, under the shape's 0.02.
+const UNDER_THE_FLOOR: &str = "male 1.554 m 87.8 kg [(\"thighs\", 3.0)]";
+
+/// The derivation's claim held on the field itself, not on a mesh (review 4 of the person: two
+/// outlines 3 cm under the crotch cannot see a parting within 6 mm). On every body at the
+/// corpus's limits and each of the forty: (a) the trunk under the waist has divisor 1 (within
+/// the 1e-6 of headroom its bound is stored with, rounded up to single precision); (b) its
+/// field at the measured crotch on the middle line is nothing, within 0.1 mm; (c) each thigh's
+/// field there is at least `homo::THIGH_FIELD_FLOOR` of the join's width `k` (so the legs part
+/// within `0.3 k`); (d) no point of the middle plane, 40 cm before and behind the pelvis, from
+/// the ground up to `δ*(f/k)·k + ε` under the crotch is inside, proved by bounds over squares
+/// (`f` the lesser thigh's field at the crotch, `δ*` the closed form, `homo::parting`; `ε` is
+/// `PARTING_MARGIN` and six times the field's slack there, 1.3 to 1.7 mm). The short room's
+/// worst body (`homo::SHORT_ROOM_WORST`) holds (a) to (c) and not (d), a known fault with its
+/// cause (the spine's cap past her crotch, which the check reads): it fails if (d) comes to
+/// hold or the cap no longer passes the crotch. Measured over the 53 (release, 2026-12-06):
+/// `|L − 1|` at most 1.07e-6, the trunk at the crotch at most 0.0008 mm, `f/k` at least 0.3722,
+/// `δ*/k` at most 0.2668, 77,247 squares proved, none listed but hers. (Over the 52 before her,
+/// about 52,000 squares.) Seeded (the low trunk 0.8 as deep: a step, review 4's `seed_low_trunk.patch`): (a)
+/// fails on all 52 and (d) on 26.
+///
+/// A 54th body, under the floor (lane 17): the held body whose thighs read least at the crotch
+/// over review 4's grid (`UNDER_THE_FLOOR`, the man of 1.554 m and 87.8 kg with `thighs` +3; 16
+/// held bodies there are under the floor, all men with `thighs` +3). Its `f/k` is 0.3115, under
+/// the floor and over a quarter, so (c) is held as `1/4 < f/k`, and (d) with its own `δ*`
+/// (7.64 mm, 0.382 `k`): proved, nothing listed.
+#[test]
+fn the_field_parts_the_legs_where_the_derivation_says() {
+    let mut bodies: Vec<(String, Body)> = homo::LIMIT_BODIES.iter().map(|l| (l.name.to_string(), l.body().unwrap())).collect();
+    bodies.extend(forty().0.into_iter().map(|(name, sex, stature, mass, set)| (name, body_of(sex, stature, mass, &set))));
+    bodies.extend(review_grid().into_iter().filter(|(name, _)| name == UNDER_THE_FLOOR));
+    let mut bad = Vec::new();
+    let (mut lip, mut trunk, mut fk, mut fb, mut dk, mut eps, mut proved) = (0.0f64, 0.0f64, f64::MAX, f64::MAX, 0.0f64, 0.0f64, 0);
+    let mut under = None;
+    for (name, body) in &bodies {
+        match parting_of(body) {
+            Err(er) => bad.push(format!("{name}: {er}")),
+            Ok(p) if name == UNDER_THE_FLOOR => {
+                // (Under the floor and over a quarter: the legs part, at its own δ*.)
+                bad.extend(parting_findings(name, &p).into_iter().filter(|f| !f.contains(": (c) ")));
+                if !(p.f_over_k > 0.25 && p.f_over_k < homo::THIGH_FIELD_FLOOR && homo::held(body)) {
+                    bad.push(format!("{name}: f/k {:.4}, held {}: not a held body under the floor and over a quarter", p.f_over_k, homo::held(body)));
+                }
+                under = Some((p.f_over_k, p.delta_over_k, p.proved));
+            }
+            Ok(p) => {
+                let known = p.short && homo::OUT_AT_THE_LIMITS.iter().any(|o| o.body == name && o.measure == "leg length (crotch height)");
+                bad.extend(short_room_findings(name, &p, known));
+                (lip, trunk, fk, fb, dk, eps) = (lip.max(p.hips_lip.abs()), trunk.max(p.trunk_at_crotch.abs()), fk.min(p.f_over_k), fb.min(p.f_over_bound), dk.max(p.delta_over_k), eps.max(p.eps));
+                proved += p.proved;
+            }
+        }
+    }
+    assert_eq!(bodies.len(), 54);
+    let summary = format!("over {} bodies: |L − 1| at most {lip:.2e}; |trunk at the crotch| at most {:.4} mm; f/k at least {fk:.4}, f over its bound at least {fb:.4}; δ*/k at most {dk:.4}; ε at most {:.3} mm; {proved} squares proved; under the floor (f/k, δ*/k, squares) {under:?}", bodies.len(), trunk * 1000.0, eps * 1000.0);
+    assert!(bad.is_empty(), "{}\n{summary}", bad.join("\n"));
+}
+
+/// A person's recipe with its join width `smooth` given.
+fn with_smooth(text: &str, k: f64) -> String {
+    text.replacen(r#""op": "homo","#, &format!(r#""op": "homo", "smooth": {k},"#), 1)
+}
+
+/// The join's width against a body's widest (FABRICA.md, "The pelvis and the thighs, derived",
+/// point 4, the widest join), on the three bodies it was derived on: the median man and woman and
+/// the shortest heaviest man. The shape's own 0.02 builds; a width a tenth of a millimetre under
+/// the body's widest (`Homo::widest_join`, `k_max = f/φ`) builds and the field check's four checks
+/// hold on it; a tenth of a millimetre over, and each of 0.05, 0.1 and 0.2 m over it, is refused
+/// at `smooth` with the width asked and the body's widest as the error's numbers.
+#[test]
+fn a_join_wider_than_the_bodys_widest_is_refused() {
+    let male = Body::typical(Sex::Male);
+    let female = Body::typical(Sex::Female);
+    let heavy = homo::LIMIT_BODIES[5];
+    assert_eq!(heavy.name, "male shortest 1.492 m heaviest 96.5 kg");
+    let cases = [("the median man", Sex::Male, male.stature(), male.weight()), ("the median woman", Sex::Female, female.stature(), female.weight()), (heavy.name, Sex::Male, heavy.stature(), heavy.weight().unwrap())];
+    let mut bad = Vec::new();
+    let mut widests = Vec::new();
+    for (name, sex, stature, weight) in cases {
+        let body = body_of(sex, stature, Mass::Weight(weight), &[]);
+        let own = Homo::new(&body, &homo::SHAPING);
+        let widest = own.widest_join(&own.field().unwrap()).unwrap();
+        widests.push(widest);
+        let text = recipe(sex, stature, Mass::Weight(weight), &[], None);
+        let m = make(&with_smooth(&text, 0.02)).unwrap_or_else(|er| panic!("{name} at 0.02: {er}"));
+        assert_eq!(m.lods[0].open_edge_count(), 0, "{name} at 0.02");
+        let under = widest - 1e-4;
+        match make(&with_smooth(&text, under)) {
+            Err(er) => bad.push(format!("{name}: {under} m, under its widest {widest}, refused: {er}")),
+            Ok(m) => {
+                assert_eq!(m.lods[0].open_edge_count(), 0, "{name} at {under}");
+                match parting_at(&body, &specula_model::figure::Shaping { smooth: under as f32, ..homo::SHAPING }) {
+                    Err(er) => bad.push(format!("{name} at {under}: {er}")),
+                    Ok(p) => bad.extend(parting_findings(&format!("{name} at {under}"), &p)),
+                }
+            }
+        }
+        for k in [widest + 1e-4, 0.05, 0.1, 0.2] {
+            assert!(k > widest, "{name}: {k} is not over its widest {widest}");
+            match make(&with_smooth(&text, k)) {
+                Ok(_) => bad.push(format!("{name}: {k} m, over its widest {widest}, built")),
+                Err(er) => {
+                    let asked = f64::from(k as f32);
+                    // (The limit the build names is the field at the asked width's: the thighs'
+                    // inner side does not move with it, so it is the body's widest.)
+                    let at = Homo::new(&body, &specula_model::figure::Shaping { smooth: k as f32, ..homo::SHAPING });
+                    let limit = at.widest_join(&at.field().unwrap()).unwrap();
+                    if er.code != ErrorCode::OutOfRange || !er.path.ends_with("smooth") || er.measured != Some(asked) || er.limit != Some(limit) || (limit - widest).abs() > 1e-6 {
+                        bad.push(format!("{name} at {k}: {:?} at {} measured {:?} limit {:?} (asked {asked}, widest {limit} there, {widest} at 0.02)", er.code, er.path, er.measured, er.limit));
+                    }
+                }
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+    // (Measured 2026-12-06: 32.6, 34.9 and 22.1 mm.)
+    let mm: Vec<i64> = widests.iter().map(|w| (w * 1e4).round() as i64).collect();
+    assert_eq!(mm, [326, 349, 221], "the three bodies' widest joins, tenths of a millimetre: {widests:?}");
+}
+
+/// Review 4's grid: nine statures by nine weights a sex, from limit to limit (half a millimetre
+/// and a fifth of a percent inside), each with no trait and with every trait alone at ±3, the
+/// bodies the corpus accepts (4,476).
+fn review_grid() -> Vec<(String, Body)> {
+    let narrow = |x: f64| f64::from(x as f32);
+    let mut sets: Vec<Vec<(&str, f64)>> = vec![vec![]];
+    sets.extend(ansur::traits().iter().flat_map(|(n, _)| [vec![(*n, 3.0)], vec![(*n, -3.0)]]));
+    let mut out = Vec::new();
+    for sex in Sex::BOTH {
+        let [short, tall] = ansur::statures(sex).map(|mm| mm / 1000.0);
+        for si in 0..9 {
+            let stature = short + 0.0005 + (tall - short - 0.001) * si as f64 / 8.0;
+            let [lo, hi] = Body::weights(sex, stature);
+            for wi in 0..9 {
+                let w = lo * 1.002 + (hi * 0.998 - lo * 1.002) * wi as f64 / 8.0;
+                for set in &sets {
+                    if let Ok(body) = Body::new(sex, narrow(stature), narrow(w)).and_then(|b| b.with_traits(set)) {
+                        out.push((format!("{} {stature:.3} m {w:.1} kg {set:?}", sex.name()), body));
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The short room over review 4's grid (FABRICA.md, "The pelvis and the thighs, derived"): the
+/// hips are shrunk exactly where `homo::in_short_room` says, and every body there holds the field
+/// check's (a) to (c), the trunk a column of divisor 1 ending at the crotch, and is outside the
+/// held range. (d), the parting where the closed form puts it, is a known fault there and is
+/// counted, not required: it holds on no body whose spine's level cap passes the crotch. Measured
+/// (release, 2026-12-06) and held exactly: 4,476 bodies, 48 in the short room, none held, 35 of
+/// them with the spine's cap past the crotch (by 2.1492 cm at most); (d) holds on 8 of the 48,
+/// none of the 35; the closed form's parting `δ*` at most 0.4687 cm.
+#[test]
+#[ignore = "about 3 minutes in release: each of 4,476 bodies is made; run with --include-ignored"]
+fn the_short_room_holds_its_derivation() {
+    let grid = review_grid();
+    let (mut short, mut over, mut held, mut holds_d, mut holds_d_over, mut most_over, mut most_depth) = (0, 0, 0, 0, 0, 0.0f64, 0.0f64);
+    let mut bad = Vec::new();
+    for (name, body) in &grid {
+        let homo = Homo::new(body, &homo::SHAPING);
+        let hips = homo.bones.iter().find(|b| b.name == "hips").unwrap();
+        let shrunk = hips.stations[1].half[0] < body.dimension("waist_breadth").unwrap() / 2000.0 - 1e-12;
+        // (The public test is the shaping's own.)
+        if shrunk != homo::in_short_room(body) {
+            bad.push(format!("{name}: the hips shrunk {shrunk}, homo::in_short_room {}", homo::in_short_room(body)));
+        }
+        if !shrunk {
+            continue;
+        }
+        match parting_of(body) {
+            Err(er) => bad.push(format!("{name}: {er}")),
+            Ok(p) => {
+                short += 1;
+                held += usize::from(homo::held(body));
+                over += usize::from(p.spine_over > 0.0);
+                holds_d += usize::from(p.listed.is_empty());
+                holds_d_over += usize::from(p.listed.is_empty() && p.spine_over > 0.0);
+                (most_over, most_depth) = (most_over.max(p.spine_over), most_depth.max(p.depth));
+                bad.extend(parting_findings(name, &p).into_iter().filter(|f| !f.contains(": (d) ")));
+            }
+        }
+    }
+    let summary = format!(
+        "{} bodies, {short} in the short room ({held} held), {over} with the spine's cap past the crotch (by {:.4} cm at most); (d) holds on {holds_d} ({holds_d_over} of them with the cap past the crotch); the closed form's parting at most {:.4} cm",
+        grid.len(),
+        most_over * 100.0,
+        most_depth * 100.0
+    );
+    assert!(bad.is_empty(), "{}\n{summary}", bad.join("\n"));
+    assert!(grid.len() == 4476 && (short, held, over, holds_d, holds_d_over) == (48, 0, 35, 8, 0), "{summary}");
+    assert!((most_over - 0.021492).abs() < 1e-6 && (most_depth - 0.004687).abs() < 1e-6, "{summary}");
+}
+
+/// The bodies of review 4's grid in the short room whose spine's cap does not pass the crotch
+/// (the room `R` between the waist's least half size `m_w` and `m_w` and the stations' spacing):
+/// the 13 of the 48 measured (release, 2026-12-06), the caps ending 0.01 to 1.12 cm over it.
+const SHORT_ROOM_CAP_OVER: [&str; 13] = [
+    "female 1.409 m 74.8 kg [(\"legs\", 3.0)]",
+    "female 1.462 m 74.0 kg [(\"waist\", 3.0)]",
+    "female 1.462 m 80.5 kg [(\"legs\", 3.0)]",
+    "female 1.514 m 79.4 kg [(\"waist\", 3.0)]",
+    "female 1.776 m 118.8 kg [(\"waist\", 3.0)]",
+    "female 1.829 m 125.9 kg [(\"waist\", 3.0)]",
+    "male 1.492 m 88.7 kg [(\"waist\", 3.0)]",
+    "male 1.492 m 96.5 kg [(\"legs\", 3.0)]",
+    "male 1.554 m 96.3 kg [(\"waist\", 3.0)]",
+    "male 1.867 m 151.2 kg [(\"legs\", 3.0)]",
+    "male 1.930 m 161.5 kg [(\"legs\", 3.0)]",
+    "male 1.993 m 172.2 kg [(\"legs\", 3.0)]",
+    "male 1.993 m 172.2 kg [(\"shoulders\", -3.0)]",
+];
+
+/// `homo::in_short_room` is the shaping's own test where it is closest to failing (review 5 of the
+/// person, its point 7, seed A: the predicate off by the stations' spacing, `R < m_w` for `R <
+/// m_w + g`, was caught only by the ignored sweep above): on each body of [`SHORT_ROOM_CAP_OVER`]
+/// the hips are shrunk, the predicate says so, and the cap ends over the crotch; over the whole
+/// grid the predicate names 48. `Homo::new` only, about a second and a half in debug.
+#[test]
+fn the_short_room_predicate_holds_where_the_cap_ends_over_the_crotch() {
+    let grid = review_grid();
+    assert_eq!(grid.iter().filter(|(_, b)| homo::in_short_room(b)).count(), 48, "the bodies homo::in_short_room names over review 4's grid");
+    let mut bad = Vec::new();
+    for name in SHORT_ROOM_CAP_OVER {
+        let Some((_, body)) = grid.iter().find(|(n, _)| n == name) else {
+            bad.push(format!("{name}: not in the grid"));
+            continue;
+        };
+        let homo = Homo::new(body, &homo::SHAPING);
+        let hips = homo.bones.iter().find(|b| b.name == "hips").unwrap();
+        let shrunk = hips.stations[1].half[0] < body.dimension("waist_breadth").unwrap() / 2000.0 - 1e-12;
+        let y_c = body.dimension("crotch_height").unwrap() / 1000.0 - homo.drop;
+        let m_w = body.dimension("waist_breadth").unwrap().min(body.dimension("waist_depth").unwrap()) / 2000.0;
+        let cap_over = (hips.tail[1] - m_w) - y_c;
+        if !(shrunk && homo::in_short_room(body) && cap_over > 0.0) {
+            bad.push(format!("{name}: the hips shrunk {shrunk}, homo::in_short_room {}, the cap {:.3} cm over the crotch", homo::in_short_room(body), cap_over * 100.0));
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+/// The seat's tape where even an ellipse's tops are longer round than the buttock girth
+/// (FABRICA.md, "The pelvis and the thighs, derived", point 5; review 4 of the person, its point
+/// 4): the girth gives, by `homo::seat_excess`. Over review 4's grid, held exactly: 1,693 of 4,476
+/// bodies have no squareness that makes the hull the girth, 462 of them held; the excess is at most
+/// 1.904% over the held ones (the man of 1.554 m and 87.8 kg with `waist` +3) and 2.302% over all
+/// (the shortest heaviest man with `waist` +3 there, 1.492 m and 96.5 kg).
+#[test]
+#[ignore = "about 30 s in release: the seat's hull of each of 4,476 bodies; run with --include-ignored"]
+fn the_seats_excess_over_review_4s_grid() {
+    let grid = review_grid();
+    let (mut over, mut over_held, mut worst, mut worst_held) = (0, 0, (0.0f64, String::new()), (0.0f64, String::new()));
+    for (name, body) in &grid {
+        let e = homo::seat_excess(body);
+        if e > 0.0 {
+            over += 1;
+            if e > worst.0 {
+                worst = (e, name.clone());
+            }
+            if homo::held(body) {
+                over_held += 1;
+                if e > worst_held.0 {
+                    worst_held = (e, name.clone());
+                }
+            }
+        }
+    }
+    let summary = format!("{} bodies, {over} with no root ({over_held} held); the excess at most {:.4}% ({}), held {:.4}% ({})", grid.len(), worst.0 * 100.0, worst.1, worst_held.0 * 100.0, worst_held.1);
+    assert!(grid.len() == 4476 && (over, over_held) == (1693, 462), "{summary}");
+    assert!((worst.0 - 0.02302).abs() < 5e-6 && (worst_held.0 - 0.01904).abs() < 5e-6, "{summary}");
+}
+
+/// The held bodies whose seat's tape reads furthest over the buttock girth (review 4's grid; the
+/// test above): the man of 1.554 m and 87.8 kg with `waist` +3 (1.904%, the worst held) and with
+/// `hips` +3 (1.644%, the worst of another trait). Each is held, builds closed, says nothing, and
+/// holds every measure as the forty do, its hip girth among them (review 4 read +1.64% on the
+/// first: inside its 2%, and held by no test until this one).
+#[test]
+fn the_held_seats_furthest_over_measure_their_bodies() {
+    let narrow = |x: f64| f64::from(x as f32);
+    let [short, tall] = ansur::statures(Sex::Male).map(|mm| mm / 1000.0);
+    let stature = short + 0.0005 + (tall - short - 0.001) / 8.0;
+    let [lo, hi] = Body::weights(Sex::Male, stature);
+    let weight = (0..9).map(|wi| lo * 1.002 + (hi * 0.998 - lo * 1.002) * wi as f64 / 8.0).find(|w| format!("{w:.1}") == "87.8").expect("the grid's 87.8 kg");
+    assert_eq!(format!("{stature:.3}"), "1.554");
+    let mut bad = Vec::new();
+    let mut printed = String::new();
+    for (set, e_want) in [([("waist", 3.0)], 0.01904), ([("hips", 3.0)], 0.01644)] {
+        let name = format!("male {stature:.3} m {weight:.1} kg {set:?}");
+        let body = Body::new(Sex::Male, narrow(stature), narrow(weight)).and_then(|b| b.with_traits(&set)).unwrap();
+        let e = homo::seat_excess(&body);
+        if !homo::held(&body) || (e - e_want).abs() > 5e-6 {
+            bad.push(format!("{name}: held {}, the seat's excess {:.4}%", homo::held(&body), e * 100.0));
+        }
+        let b = person(Sex::Male, narrow(stature), Mass::Weight(narrow(weight)), &set);
+        if b.open != 0 || b.notes.iter().any(|n| n.contains(OUTSIDE)) {
+            bad.push(format!("{name}: {} open edges, notes {:?}", b.open, b.notes));
+        }
+        let girth = b.measures.iter().find(|r| r.mark.dimension == "buttock_circumference").map_or(f32::NAN, Measured::off);
+        printed += &format!("{name}: the seat's excess {:.3}%, the hip girth on the mesh {:+.2}%\n", e * 100.0, girth * 100.0);
+        bad.extend(failures(&name, &b.measures));
+    }
+    assert!(bad.is_empty(), "{}\n\n{printed}", bad.join("\n"));
+}
+
 /// The sections the shape gives a body the corpus accepts, each against what the field accepts
 /// (`caro::SIZE`, and stations in order along their bone): the bodies swept and what is wrong.
 /// `statures` and `weights` are how many of each, from limit to limit (half a millimetre and a
@@ -363,44 +910,263 @@ fn a_body_outside_the_survey_is_refused_by_its_number() {
     assert!(er.path.ends_with("traits.legs"), "{}", er.path);
 }
 
-/// The tallest heaviest woman's and the median man's with `smooth` 0.2 mesh, each built at a
-/// lowered grid, in debug and in release (review 3 of the person: their grids found from counted
-/// work).
-const LOWERED: [(f64, u64); 2] = [(112.0, 0x2b67_a563_66b0_86e3), (64.0, 0x906c_5af2_fc10_8cff)];
+/// The bodies whose grids are lowered, pinned in debug and in release (review 3 of the person:
+/// their grids found from counted work; review 4, point 9: a mesh is used only if its work and
+/// the charges that follow it fit). A join wider than a body's widest is refused (point 4 of
+/// FABRICA.md's pelvis), so the widths that lowered a body before (0.2 and 0.1) are refused now;
+/// the lightest bodies part their legs at the widest joins (49.6 and 49.9 mm), and there:
+/// the tallest lightest woman with `smooth` 0.042, whose first mesh on 128 fits its own work and
+/// not its vertices' charges (asked for 128 she is refused naming them), and the tallest
+/// lightest man with `smooth` 0.049, whose first mesh needs more work than the build may spend;
+/// each estimate confirmed on a grid between (three meshings). No reachable body is lowered to
+/// the half grid itself (two meshings): not held.
+const LOWERED: [(&str, f64, f64, u64); 2] = [("the tallest lightest woman with smooth 0.042", 120.0, 3.0, 0xabb7_2c65_1642_4bde), ("the tallest lightest man with smooth 0.049", 120.0, 3.0, 0xd2ef_31fb_671e_1e69)];
 
-/// Every body the corpus accepts builds at the shape's own defaults (review 2 of the person:
-/// the tallest heaviest woman, and the median man with the widest join, needed more work at
-/// the stature's grid than a build may spend): the grid is found from counted work, in at most
-/// three meshings (review 3), every one charged, and the answer says the grid first tried. A
+/// Every body the corpus accepts builds at the shape's own defaults (review 2 of the person):
+/// each body at the corpus's limits is closed, on a grid between the least and the most; one
+/// meshed once is on its stature's grid with no search; one whose first grid needs more work than
+/// a build may spend is lowered from it, its grid found from counted work in at most three
+/// meshings (review 3), every one charged, and the answer says the grid first tried. A
 /// resolution the recipe gives is kept, and refused for work with what the count says fits,
 /// meshed no further than the count needs.
 #[test]
 fn every_body_builds_at_the_shapes_defaults() {
-    let wrap = |shape: String| format!(r#"{{ "name": "homo", "lods": [], "parts": [ {{ "name": "flesh", "material": "skin", "shape": {shape} }} ] }}"#);
     let stat = |m: &Model, key: &str| m.extras.stats.iter().find(|(p, _)| p == "parts[0].shape").and_then(|(_, s)| s.get(key)).and_then(|v| v.as_f64()).unwrap_or(-1.0);
-    let tall = ansur::statures(Sex::Female)[1] / 1000.0 - 0.0005;
-    let heaviest = Body::weights(Sex::Female, f64::from(tall as f32))[1] * 0.998;
-    let woman = wrap(format!(r#"{{ "op": "homo", "sex": "female", "stature": {tall}, "weight": {heaviest} }}"#));
-    let man = wrap(r#"{ "op": "homo", "sex": "male", "smooth": 0.2 }"#.to_string());
-    let mut fits = 0.0;
-    let mut got = [(0.0, 0u64); 2];
-    for (i, (name, text)) in [("the tallest heaviest woman", &woman), ("the median man with smooth 0.2", &man)].into_iter().enumerate() {
-        let m = make(text).unwrap_or_else(|er| panic!("{name}: {er}"));
-        let (res, meshings, from, search) = (stat(&m, "resolution"), stat(&m, "meshings"), stat(&m, "resolution_from"), stat(&m, "search_work"));
-        fits = res;
-        got[i] = (res, m.lods[0].content_hash());
-        println!("{name}: built at resolution {res} (from {from}) in {meshings} meshings, {search} work units of search besides the mesh's {}", stat(&m, "work"));
+    let lowered = |name: &str, m: &Model| {
+        let (res, meshings, from, search) = (stat(m, "resolution"), stat(m, "meshings"), stat(m, "resolution_from"), stat(m, "search_work"));
         assert!(res < f64::from(homo::RESOLUTION) && res >= f64::from(homo::LEAST_RESOLUTION), "{name}: resolution {res}");
         assert!((2.0..=3.0).contains(&meshings), "{name}: {meshings} meshings");
         assert_eq!(from, f64::from(homo::RESOLUTION), "{name}: the grid first tried");
         // (The first try alone needed more than the build may spend: charged to the search.)
         assert!(search > specula_model::MAX_BUILD_WORK as f64 && search <= specula_model::MAX_PERSON_SEARCH_WORK as f64, "{name}: search {search}");
-        assert_eq!(m.lods[0].open_edge_count(), 0, "{name}");
+        (res, meshings)
+    };
+    for l in &homo::LIMIT_BODIES {
+        let m = make(&recipe(l.sex, l.stature(), l.weight().map_or(Mass::Build(0.0), Mass::Weight), l.traits, None)).unwrap_or_else(|er| panic!("{}: {er}", l.name));
+        assert_eq!(m.lods[0].open_edge_count(), 0, "{}", l.name);
+        let res = stat(&m, "resolution");
+        assert!(res >= f64::from(homo::LEAST_RESOLUTION) && res <= f64::from(homo::RESOLUTION), "{}: resolution {res}", l.name);
+        if stat(&m, "resolution_from") < 0.0 {
+            // (Meshed once, on its stature's grid: no `resolution_from`, and nothing searched.)
+            assert_eq!(res, f64::from(homo::resolution_for(&l.body().unwrap())), "{}: its stature's grid", l.name);
+            assert_eq!((stat(&m, "meshings"), stat(&m, "search_work")), (1.0, 0.0), "{}", l.name);
+        } else {
+            lowered(l.name, &m);
+        }
     }
-    println!("lowered: {got:#x?}");
-    assert_eq!(got, LOWERED, "the lowered bodies' resolutions and bytes changed");
-    let given = wrap(r#"{ "op": "homo", "sex": "male", "smooth": 0.2, "resolution": 128 }"#.to_string());
+    let wrap = |shape: String| format!(r#"{{ "name": "homo", "lods": [], "parts": [ {{ "name": "flesh", "material": "skin", "shape": {shape} }} ] }}"#);
+    let at = |i: usize, extra: &str| {
+        let l = homo::LIMIT_BODIES[i];
+        wrap(format!(r#"{{ "op": "homo", "sex": "{}", "stature": {}, "weight": {}{extra} }}"#, l.sex.name(), l.stature(), l.weight().unwrap()))
+    };
+    assert_eq!((homo::LIMIT_BODIES[2].name, homo::LIMIT_BODIES[6].name), ("female tallest 1.829 m lightest 54.8 kg", "male tallest 1.993 m lightest 61.1 kg"));
+    let mut got = Vec::new();
+    for (name, text) in [(LOWERED[0].0, at(2, r#", "smooth": 0.042"#)), (LOWERED[1].0, at(6, r#", "smooth": 0.049"#))] {
+        let m = make(&text).unwrap_or_else(|er| panic!("{name}: {er}"));
+        assert_eq!(m.lods[0].open_edge_count(), 0, "{name}");
+        let (res, meshings) = lowered(name, &m);
+        got.push((name, res, meshings, m.lods[0].content_hash()));
+    }
+    assert_eq!(got, LOWERED, "the lowered bodies' resolutions, meshings and bytes changed");
+    // (Asked for 128, the woman's mesh fits its work and not the charges after it: refused with
+    // its work and theirs together, over the build's.)
+    let er = make(&at(2, r#", "smooth": 0.042, "resolution": 128"#)).expect_err("her mesh at 128 and its charges do not fit");
+    assert_eq!(er.code, ErrorCode::Limit, "{er}");
+    assert!(er.message.contains("the charges after it") && er.measured.is_some_and(|w| w > specula_model::MAX_BUILD_WORK as f64) && er.limit == Some(specula_model::MAX_BUILD_WORK as f64), "{er}");
+    // (A resolution the recipe gives is kept, and refused for work with what the count says.)
+    let given = wrap(r#"{ "op": "homo", "sex": "male", "resolution": 160 }"#.to_string());
     let er = make(&given).expect_err("a resolution the recipe gives is kept");
     assert_eq!(er.code, ErrorCode::Limit, "{er}");
-    assert!(er.message.contains(&format!("resolution {fits} fits")), "{er}");
+    assert!(er.message.contains("resolution 136 should fit"), "{er}");
+}
+
+/// A person whose first mesh is refused for its triangles, not its work, is searched too (review
+/// 4 of the person, point 9, suspected there and seen here): six spheres of 20,480 triangles leave
+/// the median man 8,192 of the model's 131,072, under his first grid's; his grid is lowered from
+/// 128, the search charged, and the person is closed and the model within the model's triangles. Pinned in
+/// debug and in release.
+#[test]
+fn a_person_crowded_for_triangles_is_searched() {
+    let balls: Vec<String> = (0..6).map(|i| format!(r#"{{ "name": "ball{i}", "material": "skin", "shape": {{ "op": "sphere", "radius": 0.1, "subdivisions": 5 }}, "ops": [ {{ "op": "move", "by": [{}, 0, 2] }} ] }}"#, f64::from(i) * 0.5)).collect();
+    let text = format!(r#"{{ "name": "crowd", "lods": [], "parts": [ {}, {{ "name": "flesh", "material": "skin", "shape": {{ "op": "homo", "sex": "male" }} }} ] }}"#, balls.join(", "));
+    let m = make(&text).unwrap_or_else(|er| panic!("{er}"));
+    let stat = |key: &str| m.extras.stats.iter().find(|(p, _)| p == "parts[6].shape").and_then(|(_, s)| s.get(key)).and_then(|v| v.as_f64()).unwrap_or(-1.0);
+    // (Each sphere alone is as closed as the model.)
+    let one = make(&format!(r#"{{ "name": "one", "lods": [], "parts": [ {} ] }}"#, balls[0])).unwrap().lods[0].open_edge_count();
+    assert_eq!(m.lods[0].open_edge_count(), 6 * one);
+    assert!(m.lods[0].triangle_count() <= specula_model::recipe::MAX_MODEL_TRIANGLES);
+    let search = stat("search_work");
+    assert!(search > 0.0 && search <= specula_model::MAX_PERSON_SEARCH_WORK as f64, "search {search}");
+    assert_eq!((stat("resolution"), stat("resolution_from"), stat("meshings"), m.lods[0].content_hash()), (72.0, 128.0, 3.0, 0xd914_da30_7bbe_5429));
+}
+
+/// What the search reserves (FABRICA.md, "The pelvis and the thighs, derived", the search's
+/// charge; review 5 of the person, its points 1 and 4): every charge after a person's mesh, with
+/// the collider's assembled vertices bounded by three times the triangles. The tallest lightest
+/// man at `smooth` 0.047, refused at the collider before (his 9,787 positions assembled into
+/// 14,676 vertices, 1,500,861,135 work units), is lowered to 120 in three meshings and builds
+/// closed (pinned in debug and in release).
+#[test]
+fn the_search_reserves_the_vertices_assembling_splits() {
+    let l = homo::LIMIT_BODIES[6];
+    let text = format!(r#"{{ "name": "homo", "lods": [], "parts": [ {{ "name": "flesh", "material": "skin", "shape": {{ "op": "homo", "sex": "male", "stature": {}, "weight": {}, "smooth": 0.047 }} }} ] }}"#, l.stature(), l.weight().unwrap());
+    let m = make(&text).unwrap_or_else(|er| panic!("{er}"));
+    let stat = |key: &str| m.extras.stats.iter().find(|(p, _)| p == "parts[0].shape").and_then(|(_, s)| s.get(key)).and_then(|v| v.as_f64()).unwrap_or(-1.0);
+    assert_eq!(m.lods[0].open_edge_count(), 0);
+    assert!(m.extras.work <= specula_model::MAX_BUILD_WORK, "{}", m.extras.work);
+    assert_eq!((stat("resolution"), stat("resolution_from"), stat("meshings"), stat("builds"), m.lods[0].content_hash()), (120.0, 128.0, 3.0, -1.0, 0x67dd_d1dc_e5da_7ff7));
+}
+
+/// A recipe without `"lods"` gets the levels `[0.5, 0.25]`, and a person's search reserves them
+/// (review 5 of the person, its point 4: the median man was refused at `lods[1]`, 1,535,234,827
+/// work units): the coarse rebuild on half the first grid and each level's simplification. The
+/// median man is lowered from 128 to 120 in three meshings and builds with three levels; the
+/// median woman is meshed once on her stature's grid, 119, with two (the second level saves too
+/// little over the coarse rebuild and is skipped). Pinned in debug and in release.
+#[test]
+fn the_median_people_build_with_the_default_levels() {
+    let mut got = Vec::new();
+    for sex in Sex::BOTH {
+        let b = Body::typical(sex);
+        let text = recipe(sex, b.stature(), Mass::Weight(b.weight()), &[], None).replacen(r#""lods": [], "#, "", 1);
+        let m = make(&text).unwrap_or_else(|er| panic!("the median {}: {er}", sex.name()));
+        let stat = |key: &str| m.extras.stats.iter().find(|(p, _)| p == "parts[0].shape").and_then(|(_, s)| s.get(key)).and_then(|v| v.as_f64()).unwrap_or(-1.0);
+        assert_eq!(m.lods[0].open_edge_count(), 0, "the median {}", sex.name());
+        got.push((sex.name(), stat("resolution"), stat("resolution_from"), stat("meshings"), m.lods.len(), m.lods[0].content_hash()));
+    }
+    assert_eq!(got, [("female", 119.0, -1.0, 1.0, 2, 0x75d6_dd63_379c_17a4), ("male", 120.0, 128.0, 3.0, 3, 0xa7de_4788_d278_2fb8)]);
+}
+
+/// Two people in one recipe (review 5 of the person, its point 5): the second person's search
+/// takes off what the first still owes after its mesh (its positions at assembling, its
+/// collider's points, its levels). With `"lods": []` the median man is meshed on 128 and the
+/// tallest heaviest woman lowered to 56, and the model builds (before, refused at the collider,
+/// 10,360,876 over).
+#[test]
+fn two_people_reserve_what_the_first_owes() {
+    let l = homo::LIMIT_BODIES[3];
+    assert_eq!(l.name, "female tallest 1.829 m heaviest 136.1 kg");
+    let text = format!(r#"{{ "name": "two", "lods": [], "parts": [ {{ "name": "a", "material": "skin", "shape": {{ "op": "homo", "sex": "male" }} }}, {{ "name": "b", "material": "skin", "shape": {{ "op": "homo", "sex": "female", "stature": {}, "weight": {} }}, "ops": [ {{ "op": "move", "by": [1, 0, 0] }} ] }} ] }}"#, l.stature(), l.weight().unwrap());
+    let m = make(&text).unwrap_or_else(|er| panic!("{er}"));
+    let stat = |path: &str, key: &str| m.extras.stats.iter().find(|(p, _)| p == path).and_then(|(_, s)| s.get(key)).and_then(|v| v.as_f64()).unwrap_or(-1.0);
+    assert_eq!(m.lods[0].open_edge_count(), 0);
+    assert_eq!((stat("parts[0].shape", "resolution"), stat("parts[1].shape", "resolution"), stat("parts[1].shape", "builds")), (128.0, 56.0, -1.0));
+}
+
+/// The build verifies the reserve (FABRICA.md, the search's charge): a later part's operations
+/// are not reserved by a person's search, and where the build's own charges then run past its
+/// work it is tried again with the person lowered, the try that failed charged to the search. The
+/// median man and a sphere displaced 32 times: refused in the first try, built in the second with
+/// the man on 120 (`builds` 2), the first try's work in the search's.
+#[test]
+fn a_build_past_its_work_is_tried_again_on_a_lower_grid() {
+    let ops: Vec<String> = (0..32).map(|i| format!(r#"{{ "op": "displace", "amount": 0.001, "scale": {}, "octaves": 6 }}"#, 1 + i)).collect();
+    let text = format!(r#"{{ "name": "two", "lods": [], "parts": [ {{ "name": "a", "material": "skin", "shape": {{ "op": "homo", "sex": "male" }} }}, {{ "name": "b", "material": "skin", "shape": {{ "op": "sphere", "radius": 0.2, "subdivisions": 5 }}, "ops": [ {} ] }} ] }}"#, ops.join(", "));
+    let m = make(&text).unwrap_or_else(|er| panic!("{er}"));
+    let stat = |key: &str| m.extras.stats.iter().find(|(p, _)| p == "parts[0].shape").and_then(|(_, s)| s.get(key)).and_then(|v| v.as_f64()).unwrap_or(-1.0);
+    assert!(m.extras.work <= specula_model::MAX_BUILD_WORK, "{}", m.extras.work);
+    assert_eq!((stat("resolution"), stat("resolution_from"), stat("builds")), (120.0, 128.0, 2.0));
+    let search = stat("search_work");
+    assert!(search > specula_model::MAX_BUILD_WORK as f64 * 0.9 && search <= specula_model::MAX_PERSON_SEARCH_WORK as f64, "search {search}");
+}
+
+/// The two limit bodies review 5 of the person saw refused at `lods[1]` with the default levels
+/// build with them, closed, within the build's work and in one try, each lowered from 128 to 120:
+/// the gate's witness of `every_body_builds_with_the_default_levels`, which is ignored for its
+/// time (review 6, its named faults).
+#[test]
+fn the_two_limit_bodies_once_refused_build_with_the_default_levels() {
+    let mut got = Vec::new();
+    for l in homo::LIMIT_BODIES.iter().filter(|l| l.name.starts_with("median man, ")) {
+        let text = recipe(l.sex, l.stature(), l.weight().map_or(Mass::Build(0.0), Mass::Weight), l.traits, None).replacen(r#""lods": [], "#, "", 1);
+        let m = make(&text).unwrap_or_else(|er| panic!("{}: {er}", l.name));
+        let stat = |key: &str| m.extras.stats.iter().find(|(p, _)| p == "parts[0].shape").and_then(|(_, s)| s.get(key)).and_then(|v| v.as_f64()).unwrap_or(-1.0);
+        assert_eq!(m.lods[0].open_edge_count(), 0, "{}", l.name);
+        assert!(m.extras.work <= specula_model::MAX_BUILD_WORK, "{}: work {}", l.name, m.extras.work);
+        got.push((l.name, stat("resolution"), stat("resolution_from"), stat("builds"), m.lods.len()));
+    }
+    assert_eq!(got, [("median man, thighs +3 hips -3", 120.0, 128.0, -1.0, 2), ("median man, legs -3 arms +3 hands +3", 120.0, 128.0, -1.0, 3)]);
+}
+
+/// A named fault, held as it is (review 6 of the person, its fix 1; FABRICA.md, "The search's
+/// charge"): the median man and the tallest heaviest woman with the default levels are refused,
+/// though a build that fits exists. Review 6 (release, its caps given to one try): man and woman
+/// on (48, 48) 1,144,256,047 work units, (96, 48) 1,313,156,596, (120, 48) 1,364,035,824, under
+/// the build's 1.5e9. The loop does not find them: (a) the reserve over-counts and refuses where
+/// it should choose (at 48 her mesh reads short by the reserve, so no grid "fits" and her first
+/// mesh, over its work, is the error); (b) a person for whom no grid fits the reserve is never
+/// lowered by the loop, which lowers only the man, a step a try; (c) her own search spends the
+/// people's: try 1's search 2,506,156,849, try 2 ends at 5,370,191,758. The refusal says what was
+/// read (the reserve's, not a finding that no build fits); the same two given those grids build.
+/// A fix must change this test knowingly.
+#[test]
+fn two_people_with_the_default_levels_are_refused_though_a_build_fits() {
+    let l = homo::LIMIT_BODIES[3];
+    assert_eq!(l.name, "female tallest 1.829 m heaviest 136.1 kg");
+    let two = |man: &str, woman: &str| format!(r#"{{ "name": "two", "parts": [ {{ "name": "a", "material": "skin", "shape": {{ "op": "homo", "sex": "male"{man} }} }}, {{ "name": "b", "material": "skin", "shape": {{ "op": "homo", "sex": "female", "stature": {}, "weight": {}{woman} }}, "ops": [ {{ "op": "move", "by": [1, 0, 0] }} ] }} ] }}"#, l.stature(), l.weight().unwrap());
+    let er = make(&two("", "")).expect_err("the named fault: two people with the default levels are refused");
+    assert_eq!((er.code, er.path.as_str(), er.reasons.names().collect::<Vec<_>>()), (ErrorCode::Limit, "parts[1].shape", vec!["person_search_spent", "people_search_spent"]), "{er}");
+    assert!(er.message.contains("tried 2 time(s) (parts[0].shape at resolution 112; parts[1].shape at resolution 128, the search's work ran out before a grid fitted its reserve)"), "{er}");
+    let m = make(&two(r#", "resolution": 120"#, r#", "resolution": 48"#)).unwrap_or_else(|er| panic!("given (120, 48): {er}"));
+    assert_eq!(m.lods[0].open_edge_count(), 0);
+    assert_eq!((m.extras.work, m.lods.len()), (1_364_035_824, 3), "given (120, 48)");
+}
+
+/// A named fault, held as it is (review 6 of the person, its fix 2; FABRICA.md, "The search's
+/// charge"): a procedural part after a person is not verified by the build. Its work is not
+/// reserved by the person's search, and refused at the work the build had left (not at the
+/// build's own limit) it is not tried again with the person lowered. The median man, then a
+/// union of four displaced spheres at resolution 72 (593,680,847 work units alone): refused at
+/// `parts[1].shape` in one try (review 6: 383,286,912 against the 383,278,891 left); with the man
+/// given 96 the recipe builds (1,277,495,536). A fix must change this test knowingly.
+#[test]
+fn a_procedural_part_after_a_person_is_refused_though_a_build_fits() {
+    let sculpt = r#"{ "name": "b", "material": "skin", "shape": { "op": "sdf", "resolution": 72, "tree": { "op": "union", "of": [ { "op": "sphere", "radius": 0.3, "displace": { "amount": 0.02, "scale": 0.1, "octaves": 6 } }, { "op": "sphere", "radius": 0.29, "at": [0.01, 0, 0], "displace": { "amount": 0.02, "scale": 0.11, "octaves": 6 } }, { "op": "sphere", "radius": 0.28, "at": [0, 0.01, 0], "displace": { "amount": 0.02, "scale": 0.12, "octaves": 6 } }, { "op": "sphere", "radius": 0.27, "at": [0, 0, 0.01], "displace": { "amount": 0.02, "scale": 0.13, "octaves": 6 } } ] } }, "ops": [ { "op": "move", "by": [1, 0, 0] } ] }"#;
+    let with = |man: &str| format!(r#"{{ "name": "two", "lods": [], "parts": [ {{ "name": "a", "material": "skin", "shape": {{ "op": "homo", "sex": "male"{man} }} }}, {sculpt} ] }}"#);
+    let er = make(&with("")).expect_err("the named fault: the sculpt after the man is refused");
+    assert_eq!((er.code, er.path.as_str(), er.measured, er.limit), (ErrorCode::Limit, "parts[1].shape", Some(383_286_912.0), Some(383_278_891.0)), "{er}");
+    assert!(!er.message.contains("tried"), "one try: {er}");
+    let m = make(&with(r#", "resolution": 96"#)).unwrap_or_else(|er| panic!("the man given 96: {er}"));
+    assert_eq!(m.extras.work, 1_277_495_536, "the man given 96");
+}
+
+/// Every body at the corpus's limits and each of the forty builds with the default levels of
+/// detail (review 5 of the person, its point 4: with them the median man and two limit bodies were
+/// refused), closed and within the build's work; and two people with the default levels are
+/// refused with the budget the second had and the tries made, though a build that fits exists: a
+/// named fault (`two_people_with_the_default_levels_are_refused_though_a_build_fits`, review 6),
+/// not the right answer. Measured (release, 2026-12-06): of
+/// the thirteen, 4 lowered (the tallest heaviest woman and man to 112, the median man with
+/// `thighs` +3 `hips` −3 and with `legs` −3 `arms` +3 `hands` +3 to 120); of the forty, 10
+/// lowered, the least to 105; no build tried twice.
+#[test]
+#[ignore = "about 45 s in release: 53 people built with their levels; run with --include-ignored"]
+fn every_body_builds_with_the_default_levels() {
+    let mut bodies: Vec<_> = homo::LIMIT_BODIES.iter().map(|l| (l.name.to_string(), l.sex, l.stature(), l.weight().map_or(Mass::Build(0.0), Mass::Weight), l.traits.to_vec())).collect();
+    bodies.extend(forty().0);
+    let mut bad = Vec::new();
+    let (mut lowered, mut least) = ([0usize; 2], [f64::MAX; 2]);
+    for (k, (name, sex, stature, mass, set)) in bodies.iter().enumerate() {
+        let text = recipe(*sex, *stature, *mass, set, None).replacen(r#""lods": [], "#, "", 1);
+        match make(&text) {
+            Err(er) => bad.push(format!("{name}: {er}")),
+            Ok(m) => {
+                let stat = |key: &str| m.extras.stats.iter().find(|(p, _)| p == "parts[0].shape").and_then(|(_, s)| s.get(key)).and_then(|v| v.as_f64()).unwrap_or(-1.0);
+                if m.lods[0].open_edge_count() != 0 || m.extras.work > specula_model::MAX_BUILD_WORK || stat("builds") > 0.0 {
+                    bad.push(format!("{name}: {} open edges, work {}, builds {}", m.lods[0].open_edge_count(), m.extras.work, stat("builds")));
+                }
+                let set_of = usize::from(k >= homo::LIMIT_BODIES.len());
+                if stat("resolution_from") > 0.0 {
+                    lowered[set_of] += 1;
+                    least[set_of] = least[set_of].min(stat("resolution"));
+                }
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+    assert_eq!((lowered, least), ([4, 10], [112.0, 105.0]), "lowered (the thirteen, the forty) and the least grid of each");
+    let l = homo::LIMIT_BODIES[3];
+    let two = format!(r#"{{ "name": "two", "parts": [ {{ "name": "a", "material": "skin", "shape": {{ "op": "homo", "sex": "male" }} }}, {{ "name": "b", "material": "skin", "shape": {{ "op": "homo", "sex": "female", "stature": {}, "weight": {} }}, "ops": [ {{ "op": "move", "by": [1, 0, 0] }} ] }} ] }}"#, l.stature(), l.weight().unwrap());
+    let er = make(&two).expect_err("two people with the default levels need more than a build");
+    assert!(er.code == ErrorCode::Limit && er.path == "parts[1].shape" && er.message.contains("it had") && er.message.contains("tried 2 time(s)"), "{er}");
 }

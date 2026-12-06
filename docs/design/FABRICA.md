@@ -135,35 +135,35 @@ joint with the hand); where the legs part from 3% low to 1% high (a woman's thig
 centred on their joints, overlap); the arm to the
 fingertip from 1.5% short to 1% long (a station is at most twice its bone's length out).
 
-**Measured** (`crates/specula-model/tests/homo_bodies.rs`, which reads these two tables and fails when a row changes): each body built through its recipe at its own resolution (its stature in cells of 1.37 cm, at most 128; where the body needs more work there than a build may spend, as the tallest heaviest woman and the median man joined 20 cm wide do, the recipe meshes it once on the grid about half as fine, counts that mesh's work, takes the finest step of 8 down from the first, 48 at least, whose work grown as the square of the resolution fits (measured, it grows as the 1.8th to the 2.2nd power), and meshes that once, keeping the half grid's mesh if it needs more after all: at most three meshings for the two named here, which build at 112 and 64, every try that is not the mesh used charged to the build's search (`MAX_PERSON_SEARCH_WORK`, three times a build's work) and the grid first tried said in the answer (`resolution_from`, `meshings`, `search_work`); a resolution the recipe gave is refused from the count, with the step it says fits), one closed surface, and measured with the old figure's own measuring (`figure::measure`: a level cut, or one square to a limb's bone at its station, its breadth, depth and tight girth; the hip breadth and the head's breadth and length are the greatest over their band, as the survey takes them; the shoulders on the same body with its arms hanging). The median man and woman are the survey's mean stature and weight, at which every dimension is its mean. Their meshes are pinned, the same bytes in debug and release: `0x6d2f9e1d542a0083` and `0x9dbafae70b4bea59`.
+**Measured** (`crates/specula-model/tests/homo_bodies.rs`, which reads these two tables and fails when a row changes): each body built through its recipe at its own resolution (its stature in cells of 1.37 cm, at most 128; where the body needs more work there than a build may spend, as the median man joined 20 cm wide does and the tallest heaviest woman joined 10 cm wide (none of the bodies at the corpus's limits at the shape's defaults since the pelvis slice: the tallest heaviest woman builds at 128 in one meshing), the recipe meshes it once on the grid about half as fine, counts that mesh's work, takes the finest step of 8 down from the first, 48 at least, whose work grown as the square of the resolution fits (measured, it grows as the 1.8th to the 2.2nd power), and meshes that once, keeping the half grid's mesh if it needs more after all: at most three meshings (two for the man, who builds at 64, the half grid itself; three for the woman, who builds at 88), every try that is not the mesh used charged to the build's search (`MAX_PERSON_SEARCH_WORK`, three times a build's work) and the grid first tried said in the answer (`resolution_from`, `meshings`, `search_work`); a resolution the recipe gave is refused from the count, with the step it says fits), one closed surface, and measured with the old figure's own measuring (`figure::measure`: a level cut, or one square to a limb's bone at its station, its breadth, depth and tight girth; the hip breadth and the head's breadth and length are the greatest over their band, as the survey takes them; the shoulders on the same body with its arms hanging). The median man and woman are the survey's mean stature and weight, at which every dimension is its mean. Their meshes are pinned, the same bytes in debug and release: `0xe8de2d688aaebfc0` and `0xdbfcf097ba16f3c0`.
 
 **The median man:**
 
 | Measure | Dimension | Body, cm | Mesh, cm | Off | Held to |
 |---|---|---|---|---|---|
 | stature (as posed) | stature | 175.0 | 175.4 | +0.2% | -1.0% to +1.0% |
-| shoulder breadth | bideltoid_breadth | 51.0 | 52.6 | +3.0% | -1.0% to +4.5% |
+| shoulder breadth | bideltoid_breadth | 51.0 | 52.6 | +3.1% | -1.0% to +4.5% |
 | chest breadth | chest_breadth | 28.9 | 29.0 | +0.1% | -2.0% to +2.0% |
 | chest depth | chest_depth | 25.4 | 25.4 | +0.0% | -2.0% to +2.0% |
 | chest girth | chest_circumference | 105.9 | 90.3 | -14.7% | -17.0% to +0.0% |
-| waist breadth | waist_breadth | 32.6 | 32.8 | +0.4% | -2.0% to +2.0% |
-| waist depth | waist_depth | 23.8 | 24.0 | +0.9% | -2.0% to +2.0% |
-| waist girth | waist_circumference | 94.1 | 94.5 | +0.5% | -2.0% to +2.0% |
-| hip breadth | hip_breadth | 34.6 | 34.4 | -0.6% | -1.0% to +1.0% |
-| buttock depth | buttock_depth | 24.6 | 24.7 | +0.4% | -1.0% to +1.0% |
-| hip girth | buttock_circumference | 102.0 | 102.0 | +0.0% | -2.0% to +2.0% |
-| leg length (crotch height) | crotch_height | 84.0 | 83.9 | -0.1% | -3.0% to +1.0% |
-| thigh girth | thigh_circumference | 62.5 | 62.7 | +0.3% | -2.0% to +2.0% |
+| waist breadth | waist_breadth | 32.6 | 32.7 | +0.3% | -2.0% to +2.0% |
+| waist depth | waist_depth | 23.8 | 23.9 | +0.4% | -2.0% to +2.0% |
+| waist girth | waist_circumference | 94.1 | 94.3 | +0.3% | -2.0% to +2.0% |
+| hip breadth | hip_breadth | 34.6 | 34.4 | -0.5% | -1.0% to +1.0% |
+| buttock depth | buttock_depth | 24.6 | 24.7 | +0.5% | -1.0% to +1.0% |
+| hip girth | buttock_circumference | 102.0 | 101.8 | -0.1% | -2.0% to +2.0% |
+| leg length (crotch height) | crotch_height | 84.0 | 83.8 | -0.2% | -3.0% to +1.0% |
+| thigh girth | thigh_circumference | 62.5 | 62.6 | +0.2% | -2.0% to +2.0% |
 | knee girth (lower thigh) | lower_thigh_circumference | 40.9 | 41.0 | +0.2% | -2.0% to +2.0% |
 | calf girth | calf_circumference | 39.2 | 39.3 | +0.3% | -2.0% to +2.0% |
-| ankle girth | ankle_circumference | 22.9 | 23.9 | +4.3% | -2.0% to +9.5% |
+| ankle girth | ankle_circumference | 22.9 | 23.9 | +4.1% | -2.0% to +9.5% |
 | upper-arm girth | biceps_circumference_flexed | 35.8 | 35.9 | +0.3% | -2.0% to +2.0% |
 | forearm girth | forearm_circumference_flexed | 31.0 | 31.1 | +0.4% | -2.0% to +2.0% |
 | wrist girth | wrist_circumference | 17.6 | 17.9 | +1.7% | -2.0% to +3.0% |
-| neck girth | neck_circumference | 39.8 | 40.0 | +0.5% | -2.0% to +2.0% |
+| neck girth | neck_circumference | 39.8 | 39.9 | +0.4% | -2.0% to +2.0% |
 | head breadth | head_breadth | 15.4 | 15.4 | -0.1% | -1.6% to +1.6% |
 | head length | head_length | 20.0 | 20.0 | +0.1% | -1.3% to +1.3% |
-| head girth | head_circumference | 57.4 | 57.1 | -0.7% | -2.0% to +2.0% |
+| head girth | head_circumference | 57.4 | 57.0 | -0.7% | -2.0% to +2.0% |
 | arm, shoulder joint to fingertip | upper_arm + forearm + hand | 76.2 | 76.0 | -0.2% | -1.5% to +1.0% |
 
 **The median woman:**
@@ -175,13 +175,13 @@ fingertip from 1.5% short to 1% long (a station is at most twice its bone's leng
 | chest breadth | chest_breadth | 26.9 | 27.0 | +0.3% | -2.0% to +2.0% |
 | chest depth | chest_depth | 24.7 | 24.8 | +0.3% | -2.0% to +2.0% |
 | chest girth | chest_circumference | 94.7 | 86.6 | -8.6% | -17.0% to +0.0% |
-| waist breadth | waist_breadth | 30.0 | 30.1 | +0.3% | -2.0% to +2.0% |
-| waist depth | waist_depth | 21.3 | 21.4 | +0.2% | -2.0% to +2.0% |
-| waist girth | waist_circumference | 86.1 | 86.3 | +0.2% | -2.0% to +2.0% |
+| waist breadth | waist_breadth | 30.0 | 30.2 | +0.5% | -2.0% to +2.0% |
+| waist depth | waist_depth | 21.3 | 21.4 | +0.6% | -2.0% to +2.0% |
+| waist girth | waist_circumference | 86.1 | 86.5 | +0.5% | -2.0% to +2.0% |
 | hip breadth | hip_breadth | 35.4 | 35.2 | -0.6% | -1.0% to +1.0% |
-| buttock depth | buttock_depth | 23.3 | 23.3 | +0.2% | -1.1% to +1.1% |
-| hip girth | buttock_circumference | 102.1 | 102.0 | -0.1% | -2.0% to +2.0% |
-| leg length (crotch height) | crotch_height | 77.6 | 76.9 | -0.9% | -3.0% to +1.0% |
+| buttock depth | buttock_depth | 23.3 | 23.4 | +0.3% | -1.1% to +1.1% |
+| hip girth | buttock_circumference | 102.1 | 101.9 | -0.2% | -2.0% to +2.0% |
+| leg length (crotch height) | crotch_height | 77.6 | 77.3 | -0.4% | -3.0% to +1.0% |
 | thigh girth | thigh_circumference | 61.6 | 61.7 | +0.1% | -2.0% to +2.0% |
 | knee girth (lower thigh) | lower_thigh_circumference | 40.1 | 40.2 | +0.3% | -2.0% to +2.0% |
 | calf girth | calf_circumference | 37.3 | 37.4 | +0.3% | -2.0% to +2.0% |
@@ -195,7 +195,7 @@ fingertip from 1.5% short to 1% long (a station is at most twice its bone's leng
 | head girth | head_circumference | 56.1 | 56.1 | +0.0% | -2.0% to +2.0% |
 | arm, shoulder joint to fingertip | upper_arm + forearm + hand | 70.2 | 70.5 | +0.5% | -1.5% to +1.0% |
 
-The 5th-percentile woman (1.52 m) and the 95th-percentile man (1.87 m) hold every tolerance too (since the working line's merge of 2026-12-05 the ankle and where the legs part are held looser, each by what the forty then read: `homo.rs` says by how much; the waist's and chest's breadths and depths are back at 2% since DISTANCE_FIELDS.md 7.13; worst: the ankle +6.6%, the shoulders +3.5%), and so do forty bodies drawn over the survey's statures, both sexes, builds from −1.8 to +2.2 standard errors with one trait at a time (a body the corpus refuses is drawn half a spread heavier), eight with a trait three spreads out; the test prints each measure's span over them, from its least to its greatest. The corners of the range are the next paragraph's.
+The 5th-percentile woman (1.52 m) and the 95th-percentile man (1.87 m) hold every tolerance too (since the working line's merge of 2026-12-05 the ankle and where the legs part are held looser, each by what the forty then read: `homo.rs` says by how much; the waist's and chest's breadths and depths are back at 2% since DISTANCE_FIELDS.md 7.13; worst: the ankle +6.6%, the shoulders +3.3%), and so do forty bodies drawn over the survey's statures, both sexes, builds from −1.8 to +2.2 standard errors with one trait at a time (a body the corpus refuses is drawn half a spread heavier), eight with a trait three spreads out; the test prints each measure's span over them, from its least to its greatest. The corners of the range are the next paragraph's.
 
 **At the corpus's limits** (review 2 of the person, 2026-12-06; `bodies_at_the_corpus_limits_measure_their_bodies`).
 Twelve more bodies are built and measured as the forty are: each sex at its shortest and tallest
@@ -229,11 +229,13 @@ heaviest person measured), two median men with three traits at their limits at o
   (966 bodies), is given a section the field refuses. The tallest lightest man and woman with
   `shoulders` +3 and `biceps` −3 (`r` −0.17 and −0.43 cm) build and read wide at the shoulders
   (+8.4%, +10.2%), the upper arm (+5.1%, +8.2%) and the neck (+2.2%, +2.9%): named below.
-- *The thighs of the shortest heaviest man (traced, not mended).* His thighs are one piece 2.2 cm
-  under the crotch (the thigh girth read +52.9%: the cut square to the thigh meets the middle line
-  1.2 cm under the station, which is 1 cm under the crotch). The cause, by removing bones: the two
-  thighs alone part 3 mm under the crotch; with the trunk's bone they part 2.2 cm under it, and
-  moving the trunk's end 3 cm up changes nothing. His seat is 4.5 cm over his crotch, and there
+- *The thighs of the shortest heaviest man (traced; mended by the pelvis slice below).* Until the
+  pelvis slice his thighs were one piece 2.2 cm under the crotch (the thigh girth read +52.9%: the
+  cut square to the thigh met the middle line 1.2 cm under the station, which is 1 cm under the
+  crotch). The cause, by removing bones: the two thighs alone part 3 mm under the crotch; with
+  the trunk's bone they part 2.2 cm under it, and
+  moving the trunk's end 3 cm up moved that only to 1.6 cm (review 4: 2.03 to 1.59 cm, its
+  divisor rising to 8.6). His seat is 4.5 cm over his crotch, and there
   each thigh's top, centred on its joint, crosses the middle line (his hip joints are 8.7 cm out,
   half his hips 18.2 cm), so the thighs come apart over 5.5 cm with the join holding them. Rules
   tried, each with numbers on every corner (scratch probes, not kept): the furrow's section
@@ -247,21 +249,391 @@ heaviest person measured), two median men with three traits at their limits at o
   Not adopted: the mend wants the thighs' tops and the trunk's end reshaped together.
 - *Named, not mended:* the test lists every measure still off its tolerance at the limits, what it
   reads and why (`OUT_AT_THE_LIMITS`); a listed measure that grows worse, or comes back within its
-  tolerance, fails the test. Eighteen measures on nine bodies: the shoulder's floor's six above;
-  the two shoulders and the arm above,
-  the man's thigh, crotch (−3.3%), buttock depth (+1.7%), waist depth (+2.5%), the chest girth of
-  the two heaviest men (−17.4%, research A13), the shortest heaviest woman's ankle (+10.0%, the
-  forty's ankle on the shortest shin), and the two median men with traits at their limits (waist
-  depth +2.2%; hip breadth −1.1%). No tolerance was widened.
+  tolerance, fails the test. Eighteen measures on eight bodies: the shoulder's floor's six above;
+  the two shoulders and the arm above, the chest girth of the two heaviest men (−17.4%, research
+  A13) and the shortest heaviest woman's ankle (+10.0%, the forty's ankle on the shortest shin);
+  and six on the short room's worst, the shortest heaviest woman with `waist` +3 (below, "The
+  short room"): thigh girth +58.3%, crotch −4.7%, buttock depth +7.4%, hip girth +6.1%, hip
+  breadth +4.0%, ankle +9.7%.
+  Until the pelvis slice there were eighteen on nine: also the shortest heaviest man's thigh,
+  crotch (−3.3%), buttock depth (+1.7%) and waist depth (+2.5%), and the two median men with
+  traits at their limits (waist depth +2.2%; hip breadth −1.1%). No tolerance was widened.
 - *A caller is told (review 3 of the person).* The list is `homo::OUT_AT_THE_LIMITS`, with the
   bodies `homo::LIMIT_BODIES`, and the test reads them. The measures are held over the range the
   forty cover (`homo::held`): statures at least 5 mm inside the survey's least and greatest,
   builds from −1.8 to +2.2, at most one trait set (to its limit of ±3), at the shape's own pose
   and join. A body outside it still builds, and its answer carries a note (`Model::notes`, at
-  most 640 bytes, `homo::limits_note`): that it is outside, the worst known miss (the thigh girth
-  +52.9%: the thighs fuse into one piece under the crotch), the measures known to be off on the
-  listed body nearest it, and this section. Every body here is outside; the four named bodies
-  and the forty are inside and say nothing.
+  most 640 bytes, `homo::limits_note`): that it is outside, the worst known miss (the chest girth
+  −17.4% of the shortest heaviest man, too square, research A13; until the pelvis slice it was the
+  thigh girth +52.9%, his thighs fused into one piece under the crotch), the measures known to be
+  off on the listed body nearest it, and this section. Every body here is outside; the four named
+  bodies and the forty are inside and say nothing.
+
+**The pelvis and the thighs, derived** (2026-12-06, slice c1; its numbers from a scratch probe of
+the fields, not kept, and the person's tests). Words: `y_c` the crotch height, `y_b` the buttock
+height, `y_w` the waist's (each the survey's, on the posed figure); `H` half the hip breadth, `S`
+half the buttock depth, `G_b` the buttock girth, `G_t` the thigh girth, `r = G_t/2π`; `(a_w,
+b_w)` the waist's half breadth and depth; `θ` the legs' spread (7°), `x_b(y)` the thigh bone's
+distance off the middle line at height `y`; `k` the join's width (the shape's 0.02 m); `P(a, d,
+n)` the perimeter of the superellipse `|x/a|^n + |y/d|^n = 1`; `L` a part's divisor (DISTANCE_FIELDS.md
+7.3), `F` its field.
+
+1. *The girth of a section* is `P(a, d, n)`, computed as an inscribed polygon of 8,000 sides
+   (`homo::perimeter`): under the true length, by at most 2.6e-8 of it against 256,000 sides for
+   `n` from 2 to 12 and `d/a` from 0.3 to 3. With a back depth unlike the front's it is the mean
+   of the two halves' `P`. The hull of two equal convex sections side by side, middles `2c`
+   apart, is `P + 4c`.
+2. *The trunk cannot carry the seat.* A bone's end is a cap as long as its end section's least
+   half size. The seat lies `y_b − y_c` over the crotch, 0.5 to 8.3 cm on the twelve limit
+   bodies, while its least half size `S` is 8.8 to 19.2 cm: a trunk ending at the crotch would
+   step from about `S` to under `y_b − y_c` over `y_b − y_c`, a slope near 3 and a divisor near
+   5. The old low trunk (0.7 `H` by 0.8 `S`, a step to the waist) had `L` 4.3 on the shortest
+   heaviest man and 5.0 on the tallest heaviest: a weak field reads far points as near, and the
+   join held the thighs to it. So the seat stays the thighs' tops, and **the trunk under the
+   waist is a column of the waist's own section** (`L = 1`: no step), its rounded end at `y_c` on
+   the middle line: the station sits `min(a_w, b_w)` over the crotch.
+
+   *The short room.* With `R = y_w − y_c`, `m_w = min(a_w, b_w)` and `g` the stations' spacing
+   (`4 · 0.02` of the bone), the column fits when `R ≥ m_w + g`. Over a grid of 4,476 bodies the
+   corpus accepts (nine statures by nine weights a sex, no trait or one trait at ±3; review 4's)
+   48 do not, none in the held range: heavy bodies with `waist` +3 or `legs` +3, and one with
+   `shoulders` −3; `R/m_w` 0.87 to 1.05. Two parts of the trunk reach down there:
+   - *The hips.* A section that is the waist's at the waist and ends at the crotch shrinks by
+     its whole size over less than `R`. Ending at a station of `s` times the waist's, `s m_w`
+     over the crotch, a scaled copy of the waist's section has the slope `(a_w/m_w)(1 − s)/(ρ −
+     s)` with `ρ = R/m_w < 1`, which rises with `s`: so at least `a_w/R > 1`, and `L ≥ √(1 + (1.5
+     a_w/R)²)` (7.3's plain bone); that form holds for the scaled copy only. **For any plain
+     section that steps there, `L > 1.8`** (review 5 of the person): an end section `(a_e, b_e)`
+     whose least half size `m_e` is under `R` (its cap ends at the crotch, its station `m_e` over
+     it) gives the axis least at the end the slope `(x_w − m_e)/(R − m_e) > 1`, `x_w` that axis's
+     half size at the waist, since `a_w, b_w ≥ m_w > R`; with more stations the steepest segment
+     is at least their mean; so `g > 1` and `L ≥ √(1 + (1.5 g)²) > 1.8`. (A sloped cap divides
+     by `√(1 + σ²) + |σ|` instead, more than 2.4 there by review 5's count; not built.) Before
+     this the room's shortfall was taken by such a step (the low
+     station `s` times the waist's, the top the waist's): `L` 1.0 to 11.9 over the 48, the legs
+     parting 0.3 to 4.0 cm under the crotch. **So in the short room the hips carry none of the
+     waist's section: they are a column of one section, `s (a_w, b_w)` on both stations with
+     `s = (R − g)/m_w`** (`L = 1`), its rounded end at `y_c`, and the waist's section is the
+     spine's first station alone.
+   - *The spine's head cap.* The waist's own section on the spine's first station has a level cap
+     (measured: its end lies `m_w` under the waist, to 0.01 cm, on all 48), so when `R < m_w` it
+     passes the crotch by `m_w − R`: on 35 of the 48, by up to 2.15 cm (the sweep holds 35 and
+     2.1492 cm exactly; the field's parting (d) holds on 8 of the 48, none of the 35, and the
+     closed form's `δ*` is 0.47 cm at most). There the trunk's end is
+     the spine's, under the crotch, whatever the hips are, and the legs part about `m_w − R` lower
+     than the derivation below says. **(d) also fails on 5 of the other 13** (review 5, its point
+     6: 48 − 35 = 13 whose cap does not pass the crotch, (d) holding on 8 of them), whose caps end
+     0.01 to 0.39 cm over the crotch (measured, release, 2026-12-06; on the 8 that hold, 0.41 to
+     1.12 cm), within the join's width of it; **the cause on those 5 is not traced.** A cap is shortened only by tilting it (7.3: on the axis it
+     reaches `m/(√(1 + σ²) + |σ|)`, and that end's divisor is the same `√(1 + σ²) + |σ|`, so a
+     cap ending at the crotch costs `m_w/R`, at most 1.15 here); that needs the spine's profile
+     to grow from the waist, which this slice does not change.
+
+   **What is derived, what was tried, what is left.** Derived: the hips' column (above; `L = 1`
+   on all 48) and why no section that steps can do better. Tried and failed: a bound on where
+   the legs part, `(y_c − y_s) + L_s δ*` (the cap's overreach and the spine's divisor times the
+   closed form's parting), which the field does not hold. Left: the spine's cap, which passes the
+   crotch on the bodies counted by `the_short_room_holds_its_derivation`; deriving it (a tilted
+   cap, or a section of 7.12's form) is not done. **So the short room is a known fault, named and
+   told:** `homo::in_short_room` is the shaping's own test; such a body is never `homo::held`, and
+   its note says it is in the short room and names the short room's worst known miss. The worst
+   of the grid's corners measured on the mesh, the shortest heaviest woman with `waist` +3, is a
+   limit body (`homo::SHORT_ROOM_WORST`) with her six rows above; in the field check (d) is known
+   on her (the cap past her crotch, which the check reads), and in the outlines test her crotch.
+3. *Where the legs part.* On the middle line under the trunk's end, the trunk reads the distance
+   `δ` down (`L = 1`) and each thigh `f`, equal by symmetry. 7.9's join of `(δ, f, f)` is, for
+   `δ ≤ f` and `Δ = f − δ < k`, `J = δ + λ − k/2 − (λ² + 2(λ − Δ)²)/(2k)` with `λ = (k + 2Δ)/3`;
+   for `δ > f` and `Δ′ = δ − f < k/2`, `J = f + λ′ − k/2 − (2λ′² + (λ′ − Δ′)²)/(2k)` with `λ′ =
+   (k + Δ′)/3`; past that `J = f − k/4`. Written out, the first piece is `J = δ − (k − Δ)²/(3k)`
+   and the second `J = f − (k² − kΔ′ + Δ′²)/(3k)`; each rises with `δ`. The legs part at the
+   `δ*` where `J = 0` (`homo::parting`), with `u = k − f`:
+   - `δ* = 0` for `f ≥ k`;
+   - `δ* = [(3k − 2u) − √(9k² − 12ku)]/2` for `k/3 ≤ f < k` (the first piece's smaller root:
+     `3kδ = (u + δ)²`);
+   - `δ* = f + [k − √(12fk − 3k²)]/2` for `k/4 < f < k/3` (the second's: `Δ′² − kΔ′ + k² − 3kf =
+     0`).
+
+   So `δ*/k` is 0.340, 0.229, 0.134 and 0 for `f/k` = 0.33, 0.4, 0.5 and 1, and `δ* = 0.3k` at
+   `f = (1.3 − √0.9)k = 0.3513k` (`homo::THIGH_FIELD_FLOOR`). **No parting for `f ≤ k/4`**: the
+   two thighs' own join then fills the middle line (`J = f − k/4 < 0` far down), the trunk only
+   lowers it further, and the crotch is the thighs'. At `f = k/4` exactly `J` is 0 on the whole
+   half-line from `0.75k` down: a limit, not a parting. (Derived by the lane and re-derived by
+   review 4, which found the pieces equal to the coded join to 2.2e-16 on a grid.) (The spine's cap, `b_w` under the waist, comes within 1.7 to 2.3 cm
+   of the crotch on the four heaviest bodies; its value is unlike the others', and it moves the
+   parting by under a millimetre.)
+4. *How far off the middle line the thighs stand.* Near a thigh's inner side its gauge gives `ψ`
+   at least the distance of the side off the middle line square to it, `x_in cos θ` (the least
+   half size is the breadth there), so `f ≥ x_in cos θ/L_t`: at least, not at most. **Each
+   thigh's inner side is a line parallel to its bone, `x_in = k` off the middle line at `y_c`**
+   (`homo::THIGH_PARTING`, one join width; the engine's own choice of the bound below): then
+   `f ≥ k cos θ/L_t`. Over the fifty-four bodies `L_t` is 1.13 to 2.98, which alone gives only
+   `f/k ≥ 0.33` and `δ* ≤ 0.34k`; what holds `δ* ≤ 0.3k` (6 mm) is the measured `f/k`, 0.372 at
+   least (the median man with `thighs` +3 and `hips` −3), over the floor 0.3513. (The bound is
+   met to within 0.13% on the field, not exactly: the inner side is its line only at the
+   stations, and the field between them interpolates.) Measured on the field: the
+   legs part 0.05 to 0.55 cm under the crotch (at a half join width, `x_in = k/2`, 0.45 to 2.8 cm:
+   the thighs' `L_t` reaches 3 there and `f` falls under `k/4`). On the mesh the crotch reads
+   −0.83% to −0.11% over the forty. `L_t` comes from the thigh's proportion falling from deep at
+   its top to round at the knee (7.12's `4k` term) and, on short seats, from the seat's and the
+   furrow's sections lying 1.5 cm apart: not from the side's line, whose offset changes as the
+   breadth does. **`x_in` is the shape's own join width, 0.02 m, whatever `smooth` a recipe
+   gives** (review 4): the rule `x_in = k` holds only at the shape's own join, which is where the
+   measures are held. At a wider join `f/k` falls under ¼ and, as point 3 says, the legs do not
+   part at the crotch: measured on the median man (release, 2026-12-06, the field test's own
+   checks and the middle line read down in 0.1 mm steps), at `smooth` 0.02 `f/k` 0.573, the
+   closed form's parting 0.18 cm and the field's 0.18 cm; at 0.1 `f/k` 0.115 and the legs part
+   15.9 cm under the crotch; at 0.2 `f/k` 0.057 and 84.0 cm, the whole leg (the median woman: 0.14
+   and 0.14 cm, 15.8 cm, 77.7 cm). (a) and (b) hold at every width (`|L − 1|` 1.07e-6, the trunk
+   at the crotch under 0.001 mm). **So a join wider than the body's widest is refused** (lanes
+   16 and 17):
+   - *The widest join.* With the inner side held at 0.02 m, each thigh's own field `f` at the
+     crotch on the middle line does not depend on `k` (the join's width enters only where parts
+     meet; measured from 0.02 to 0.2: 11.46 mm on the median man, 12.25 on the median woman,
+     7.75 on the shortest heaviest man). Point 3 then puts the parting within 0.3 `k` for every
+     `k ≤ k_max = f/φ`, `φ = 1.3 − √0.9` (`Homo::widest_join`; by point 4's bound at least `x_in
+     cos θ/(φ L_t)`): 32.6, 34.9 and 22.1 mm on those three, 49.6 and 49.9 mm on the tallest
+     lightest woman and man.
+   - *Why not let the inner side follow `k`* (`x_in = k`, the rule's own form at any width).
+     Measured and not taken: `f/k` is then not monotone in `k` (the median woman 0.297 at 0.05,
+     0.413 at 0.08), the thigh's divisor `L_t` grows from 1.8 to 11.3 by 0.1, and past `k` near
+     `H` the seat has no section at all. caro has no width for the crotch's three-way join of
+     its own (a bone's `smooth` narrows only the seam at its head), so the width cannot be held
+     there alone.
+   - *The rule, one rule with one named exemption* (review 5 of the person, its point 4). **A
+     width `k` is taken where `f/k ≥ φ`** (so `k ≤ k_max`, and the legs part within 0.3 `k`);
+     **exempt: no width at or under the shape's own 0.02 is refused** (a narrower width a recipe
+     asks is not checked; review 6 of the person), and where `f/0.02 < φ` the parting is
+     lower than 0.3 `k`, as "Under the floor" below says (the 16 held men there, and 37 bodies of
+     the grid outside the held range, whose `f/k` at 0.02 is 0.290 to 0.351). The 16 held men do
+     not satisfy the rule; they satisfy the exemption. So the same `f/k`, about 0.31, is taken at
+     0.02 and refused at a wider width. Read in `f/k` alone that is inconsistent; read in what
+     each width promises it is not: a width a recipe chooses promises the parting within 0.3 `k`
+     and nothing more, while the shape's own width promises the measures, which are held at it
+     alone (`HELD_INSIDE`) and were checked on the field at each body's own `δ*` (16 of 16) and on
+     the mesh (3 of 16). A join wider than `max(k_max, 0.02)` is refused at its `smooth`, with
+     the width asked and the body's widest as the error's numbers; the error says the legs part
+     lower than 0.3 of the width (with the closed form's depth) where `f > k/4`, and that they
+     fuse only where `f ≤ k/4` (`a_join_wider_than_the_bodys_widest_is_refused`: on the three
+     bodies, 0.02 and a tenth of a millimetre under `k_max` build and hold the field check's four
+     checks; a tenth over, 0.05, 0.1 and 0.2 are refused).
+5. *Each thigh's sections.* At the seat and the hip joint: from its inner side `x_in(y_b)` out to
+   `H`, half breadth `(H − x_in)/2` (times `cos θ`, square to the bone), its middle off the bone by
+   what puts it there, `S` deep, and its squareness `n` from the hull: `P((H − x_in)/2, S, n) =
+   G_b − 2(H + x_in)`. `n = 12` is never too short over review 4's grid; **`n = 2` is too long
+   round on 1,693 of its 4,476 bodies, 462 of them held** (review 4, point 4), and there the girth
+   gives (lane 16, 2026-12-06):
+   - *What is over-determined.* At the seat the body gives three numbers, `2H`, `2S` and `G_b`.
+     With the inner side held at `x_in` (point 4: it keeps the crotch) and every squareness at least
+     2 (the field's range), the hull `P((H − x_in)/2, S, n) + 2(H + x_in)` is least at `n = 2` for a
+     given `H` and `S`, so where that is over `G_b` one of the three must give. Moving the inner side
+     in at the seat (the tops crossing the middle line: as one shape, `P(H, S, 2)`, the hull is
+     under `G_b` on every body of the grid) moves it at the crotch too, 0.5 to 8.3 cm under, where
+     `f/k` is 0.372 against the floor 0.3513: not taken.
+   - *The breadth is not carried elsewhere.* The survey's hip breadth is the greatest over a band
+     (the mark's `Most`, from the crotch up to the hip height), and the frame's hip joint is the hip
+     height on every body of the grid (to 0.01 cm): the top of that band. So a seat narrower than
+     `H`, with `H` at the hip joint's station, keeps every number in closed form. Built and
+     measured (the worst held body below): the girth −0.05%, but the breadth −1.42%, past its 1%:
+     the seat lies 0 to 2.9 cm under the joint (on 37 bodies over it), the joint's section is square
+     to the leaning bone, and the level cut at the joint's height meets the outer side about a
+     third of the way to the seat's narrower section. Not taken.
+   - *So one gives, and the cheapest is the girth.* Making the hull `G_b` by `S` alone (solved at
+     `n = 2`) costs 4.15% of the depth, by `H` alone 3.47% of the breadth, on the worst held body:
+     2.2 and 1.8 times the girth's 1.904%, in measures whose tolerance (1%) is half the girth's.
+     **So `n = 2`, `H` and `S` as measured, and the girth reads over by `E = (P((H − x_in)/2, S, 2)
+     + 2(H + x_in) − G_b)/G_b`** (`homo::seat_excess`; the thigh's squareness is then said to be
+     the engine's own, an ellipse). Over the grid (`the_seats_excess_over_review_4s_grid`, held
+     exactly): `E` at most **1.904%** held (the man of 1.554 m and 87.8 kg with `waist` +3), 2.302%
+     outside; over 1% on 56 held bodies, over 1.5% on 11. On the mesh the two worst held of two
+     traits (`the_held_seats_furthest_over_measure_their_bodies`) read hip girth +1.64% (`E`
+     1.904%), hip breadth −0.36%, buttock depth +0.30%; and +1.22% (`E` 1.644%, `hips` +3),
+     −0.47%, +0.09%: each measure within its tolerance. The mesh reads the girth 0.26 to 0.42 of a
+     point under `E` there (its vertices lie inside a curved surface); that margin is measured, not
+     derived, and only these two of the 462 are built.
+
+   At the furrow (1 cm under the crotch, the engine's own): from
+   its inner side to 0.985 `H`, as broad as that room and at most `r`, at least `0.6 r`, and as
+   deep as `P(a, d, n) = G_t` needs at the seat's `n` (a depth always exists). Where the room is
+   under `0.6 r` (least over the fifty-four: 0.62 `r`, the median man with `thighs` +3 and `hips`
+   −3) the thigh reaches past 0.985 `H` outward: its inner side, which keeps the crotch, never
+   gives. Under the seat: halfway, as before. **0.985 and 0.6 are not derived: the engine's own
+   estimates** (review 4), carried over from the old figure's thighs (`figure.rs`, 2026-11-17,
+   "thighs that fit the hips", where they were set while every breadth and depth of its level
+   cuts was brought within 3% and its girths within 5%) through the first person; what either was
+   chosen against beyond that is not recorded.
+
+What it gave (release, every body built and measured as the forty): the shortest heaviest man's
+thigh girth +0.21% (from +52.9%), crotch −1.04% (−3.27%), buttock depth −0.08% (+1.69%), waist
+depth +0.98% (+2.52%); the median man with `thighs` +3 and `hips` −3 waist depth +0.23% (+2.15%);
+with `legs` −3 hip breadth −0.87% (−1.06%): six rows leave `OUT_AT_THE_LIMITS`, none is added,
+no tolerance moved. The forty hold every measure (crotch −0.83% to −0.11%, hip girth −0.37% to
++0.77%, buttock depth +0.03% to +0.65%, thigh girth +0.04% to +0.28%). The median man's and
+woman's tables above and their pins were re-taken after it (their rows moved by at most half a
+point, every one within its tolerance; the same bytes in debug and release), and the note's worst
+known miss is now the heaviest men's chest girth. The tallest heaviest woman now builds at the
+full grid of 128 in one meshing (1.23e9 work units, under a build's 1.5e9).
+
+*The search's charge* (review 4 of the person, point 9; lanes 16 to 18; review 5, its points 1
+and 4). A person's grid search kept a mesh whose own work fitted and whose charges after it did
+not, and the build was refused after the mesh. **What review 5 saw** (an instrumented build): the
+shape gains nothing after its mesh. The tallest lightest man at `smooth` 0.047 was meshed at 128
+with 9,787 positions; assembling (`Shape::finalize_with_uvs`) splits a vertex where its faces turn
+past the part's smooth angle (30°) and at texture seams, to 14,676 vertices, and the collider is
+charged 600 for each assembled one: 1,467,588,035 + 24,467,500 + 8,805,600 = 1,500,861,135, over
+by 861,135. Two people were refused at the collider (10,360,876 over: the second's search did not
+take off what the first still owed), and with the default levels `[0.5, 0.25]` (a recipe without
+`"lods"`) the median man at `lods[1]` (1,535,234,827), as were two of the thirteen limit bodies:
+"every body builds" held only with `"lods": []`.
+
+**Every charge after a person's mesh, in the order the build makes it** (`recipe.rs`,
+`build_once`; `procgen::Owed`), with `V` the mesh's positions, `T` its triangles, `n` the
+recipe's levels, `e` its paint edits, `p` the collider's charge a point (600 a hull, 30
+otherwise):
+1. the paint edits, `V · e · 12` (known);
+2. `parts`, `V · 2,500` (known);
+3. a body's field normals (`FieldNormals::shade`): none for a person, whose part has no field;
+4. with `n > 0`, the coarse rebuild: the whole recipe again, this shape meshed whole on half its
+   first grid (`(r_0/2)`, whatever grid is used), then that mesh's positions `V_c · 2,500`.
+   **Counted** where a try of the search was that mesh (its probe at the half grid is, for every
+   body first meshed on 128); **else the engine's estimate**: `W_c = W (r_c/r)^1.8` (the least of
+   the measured powers 1.8 to 2.2), `V_c` and `T_c` by the square. The safe side only where the
+   grid used is above the coarse grid: where a person is lowered under it (`r < r_c`, the
+   tallest heaviest woman on 48 to 56 against a coarse grid of 59 to 64), `(r_c/r)^1.8` is under
+   `(r_c/r)^2.2` and under-estimates; the build catches it, at the cost of a try (review 6);
+5. each level simplified, `T · 3,000` (known), on every level less the first where the coarse
+   rebuild is predicted to save (its triangles at most 0.8 of the mesh's; the build keeps it
+   under 0.9): an estimate where `T_c` is;
+6. the collider, `p` for each vertex of the first level **as assembled**: not known when the grid
+   is chosen; **bounded by `3T`, proved**: the finalizing makes each vertex at one corner of a
+   triangle and no other (on the bodies measured the assembled count is 1.16 to 1.63 `V`,
+   about 0.6 to 0.8 `T`, so with a hull the bound reserves 1.3e3 to 1.4e3 work units a triangle
+   more than is charged: about 30 million on the median man at 128, 2% of a build).
+
+The same charges for the parts built before it, from their positions and triangles, and the
+coarse rebuild the people among them were estimated to cost, are taken off what is left for it:
+a second person reserves what the first owes. **Not reserved** (not known when the grid is
+chosen): a part's or the recipe's operations after the mesh, later parts, other parts' coarse
+rebuild, textures. A mesh is used only if its work and all of that fit what is left; a first mesh
+that fits its work and not that is searched as one over its work, and so is one refused for its
+triangles. The step searched for is the finest under the first whose work, positions and
+triangles, grown from the counted mesh (by the power the first and the counted mesh give between
+them where both were counted whole, else by the square), fit with their charges; one meshing
+confirms it, else the counted mesh is used.
+
+**The build verifies it, in part** (`build_recipe`): where a try runs past the build's work (a
+charge refused at the build's own limit, or a person refused for its work), every person whose
+grid that try chose within the reserve (not one given its `resolution`, not one for which no grid
+was found to fit) is lowered by the square root of what the try fell short by, a step at least,
+and the build is tried again; the whole work of the try that failed is charged to the people's
+search (`MAX_PERSON_SEARCH_WORK`, three builds' work), and when that is spent, or no person can be
+lowered, the refusal says how many tries were made, every person of the last try with its grid
+and why the search may not lower it, and that fewer levels or a lower `resolution` costs less.
+The person's stat `builds` says a build that was tried again. A person refused for its work names
+the work it had, what the parts before it spent and what they owe; where no grid down to 48 fitted
+the reserve it says so as the reserve's reading (an estimate of what follows the mesh, which does
+not show that no build fits), and where the search's work ran out first it says that. The error's
+`reasons` tell them apart: `person_reserve`, `person_search_spent` or `person_work`, then
+`people_not_lowerable` or `people_search_spent` where the build stopped trying.
+
+**What the search spends** (review 6, its fix 4). `MAX_PERSON_SEARCH_WORK` stops the search; it is
+not a bound on what one build spends. The probes are capped by what is left of it, but each
+person's first mesh, made on its first grid at up to the build's work `M` before the search, is
+charged in full where it is not the one used, and a try's own work is up to `M`. So one build
+spends at most `(4 + P) · M`, `P` the people of its last try: five builds' work for one person,
+six for two (and what a refused meshing counts past its cap, a few thousand units). Measured: the
+two people below with the default levels, refused after two tries, 5,370,191,758 work units in
+all, 3.58 times a build's.
+
+What it gives (release, 2026-12-06): every body at the limits and each of the forty builds with
+the default levels, none tried twice (`every_body_builds_with_the_default_levels`, ignored, about
+45 s): of the thirteen, 4 lowered (the tallest heaviest woman and man to 112, the median man with
+`thighs` +3 `hips` −3 and with `legs` −3 `arms` +3 `hands` +3 to 120); of the forty, 10, the least
+to 105. The median man with the default levels is lowered from 128 to 120 in three meshings
+(1.40e9 work units) and the median woman meshed once on 119 (`the_median_people_build_with_the_
+default_levels`); with `"lods": []` every one of the thirteen is meshed once on its stature's grid,
+as before. The tallest lightest man at 0.047 now builds on 120
+(`the_search_reserves_the_vertices_assembling_splits`). The lowered pins did not move (the
+tallest lightest woman at 0.042 and man at 0.049, each lowered to 120 in three meshings, the same
+bytes), nor the crowded man's (72). Two people: with `"lods": []` the median man on 128 and the
+tallest heaviest woman lowered to 56 build (`two_people_reserve_what_the_first_owes`). A later
+part's operations that are not reserved are found by the build where they are refused at the
+build's own work: the median man and a sphere displaced 32 times are refused in the first try and
+built in the second with the man on 120 (`a_build_past_its_work_is_tried_again_on_a_lower_grid`).
+No body that may be asked is lowered to the half grid itself (two meshings), so that path is not
+held. The two limit bodies review 5 saw refused with the default levels build with them in one
+try, each lowered to 120 (`the_two_limit_bodies_once_refused_build_with_the_default_levels`, run
+by the gate).
+
+**Named faults, held by tests as they are** (review 6; a fix must change the tests knowingly):
+- *Two people with the default levels are refused though a build fits*
+  (`two_people_with_the_default_levels_are_refused_though_a_build_fits`). The median man and the
+  tallest heaviest woman: given the grids (120, 48) the recipe builds at 1,364,035,824 work units
+  (review 6, its caps given to one try: (48, 48) 1,144,256,047, (96, 48) 1,313,156,596). The loop
+  refuses after two tries, the woman's search spent, for three causes: (a) the reserve
+  over-counts and refuses where it should choose (at 48 her mesh reads short by the reserve, so no
+  grid fits and her first mesh, over its work, is the error); (b) a person for whom no grid fits
+  the reserve is never lowered by the loop, which lowers only the man, a step a try; (c) her own
+  search spends the people's (try 1's search 2,506,156,849; at the end 5,370,191,758).
+- *A procedural part after a person is not tried again*
+  (`a_procedural_part_after_a_person_is_refused_though_a_build_fits`). It is refused at the work
+  the build had left, not at the build's own limit. The median man, then a union of four displaced
+  spheres at resolution 72 (593,680,847 alone): refused at `parts[1].shape` in one try
+  (383,286,912 against 383,278,891 left); with the man given 96 it builds (1,277,495,536). At
+  resolutions 88 and 96 it is refused the same way and builds with the man given 48 (review 6).
+- *Lowering is not monotone.* Given the caps (112, 48), the two people above are refused at
+  `lods[1]` (1,542,293,876), while (120, 48) builds: the loop can lower a person into a failing
+  state and must go lower again (review 6, not held by a test of its own).
+- *A loop-lowered person's lower levels are not those of the same grid given.* The coarse rebuild
+  meshes on half the *first* grid: the median man with the default levels, lowered to 120, has
+  three levels, and given 120 two, the first level and the collider byte-equal, the lower levels
+  not (review 6). Deterministic; a person's model depends on its first grid, not only the one
+  used.
+
+**Owed:** a budget planned across a recipe's parts (each part's work and the charges after it
+apportioned before any is meshed) in place of a greedy search per person with tries again; with
+it, a person for whom no grid fits the reserve meshed at its floor where that fits its own work
+and verified by the build, and a procedural part's refusal at the work left tried again.
+
+The property itself is tested (`the_thighs_are_two_outlines_under_the_crotch`): every body at
+the limits and each of the forty, cut level halfway between the measured crotch and the knee's
+middle and 3 cm under the measured crotch, has two closed outlines of legs, one each side of
+the middle line (an outline whose middle lies more than half the hip breadth out is a hand or
+an arm, counted apart: 95 over the 104 cuts), and its crotch within its tolerance. Seeded: with
+`THIGH_PARTING` halved it fails on three bodies, the shortest heaviest man among them, by the
+crotch alone (−4.16%: his legs part 2.8 cm under it, inside the cut); at zero every body's cut
+3 cm under the crotch is one outline.
+
+A cut 3 cm under the crotch cannot see a parting promised within 6 mm (review 4), so the claim
+is also held on the field itself, with no mesh (`the_field_parts_the_legs_where_the_derivation_
+says`, `Homo::field`): on the twelve limit bodies out of the short room and the forty ((a) to
+(c) also on the short room's worst, whose (d) is known), (a) the trunk's divisor is 1
+(1 + 1.07e-6 at most: the headroom its bound is stored with, rounded up to single precision);
+(b) its field at the crotch on the middle line is nothing (0.0008 mm at most); (c) each thigh's
+`f/k` there is at least the floor 0.3513 (0.372 at least); (d) the middle plane, 40 cm before
+and behind the pelvis, from the ground up to `δ*(f/k)·k + ε` under the crotch is proved outside
+square by square by the field's bound over each square's ball (`Flesh::range`), split down to
+0.05 mm, nothing left (`δ*/k` 0.267 at most; `ε` is 0.5 mm and six times the field's own slack
+there, 1.3 to 1.7 mm, since a bound over a ball cannot tell a value within twice that slack of
+nothing). Why that margin is enough is not a slope of `J` (review 5, its point 5): on point 3's
+first piece (`δ ≤ f`) `dJ/dδ = 1 − 2(k − Δ)/(3k) ≥ 1/3`, but on the second (`δ > f`: every body
+under `f/k = 1/3`, the 54th below among them) `dJ/dδ = (k − 2Δ′)/(3k)` falls from 1/3 to 0 and
+`J` levels off at `f − k/4` (1.2 mm on the 54th). (d) is a proof square by square whatever the
+slope: `ε` only sets how deep under the closed form's parting the proved region starts, and a
+margin too small would leave squares listed, never pass one that is inside. Seeded with the low
+trunk 0.8 as deep as wide (a step, `L` up to 3.6): (a) fails on all 52 and (d) on 26.
+
+*Under the floor* (lane 17, release, 2026-12-06). The floor 0.3513 is what the 53 bodies above
+meet (0.372 at least); it bounds the promise that the legs part within 0.3 `k` (6 mm), not the
+parting. Point 3's third branch says the legs part for every `f/k` over a quarter, lower: `δ* = f
++ [k − √(12fk − 3k²)]/2`. Over review 4's grid at the shape's own join 16 held bodies read under
+the floor, all men with `thighs` +3 (statures 1.554 to 1.742 m). On the worst three: `f/k`
+0.3115, 0.3154 and 0.3198 (the man of 1.554 m at 87.8, 79.4 and 70.9 kg); the closed form's `δ*`
+7.64, 7.45 and 7.24 mm; the field check (d) at each body's own `δ*` proved, nothing listed (4,365,
+3,798 and 3,321 squares); on the mesh their crotch heights −1.12%, −1.39% and −1.38% and thigh
+girths +0.19%, +0.24% and +0.31%, every measure of the seat and thigh within its tolerance. So
+they are held: the parting is 7.6 mm at most where the 53 promise 6, and the field test holds
+the worst of them as a 54th body, (c) as `f/k` over a quarter and (d) at its own `δ*`. The other
+13 were checked on the field ((d) proved on all 16), not on the mesh.
 
 ## Decided: generators within generators (2026-12-04)
 
