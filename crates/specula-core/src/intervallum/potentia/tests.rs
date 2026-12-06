@@ -202,3 +202,114 @@ fn every_seeded_fault_fails_its_case() {
     }
     exact_cases().unwrap_or_else(|e| panic!("with no fault: {e}"));
 }
+
+/// **What a gauge call costs** (DISTANCE_FIELDS.md 7.15, build item 9), at `p = 4.5` (one root
+/// in I5's chain) and at `p = 2.718551`, a squareness homo solves (52 roots): 2,000 draws of
+/// `α, β ∈ [0, 1]` each. The budgets are five times the quiet measurement (named beside each);
+/// the figures are in the message, which shows only on a failure.
+#[test]
+fn a_gauge_call_is_within_its_budget() {
+    use std::time::{Duration, Instant};
+    let mut r = Seq(0x6a09_e667);
+    let draws: Vec<(f64, f64)> = (0..2_000).map(|_| (r.unit(), r.unit())).collect();
+    let time = |p: f64| {
+        let start = Instant::now();
+        let mut held = 0.0;
+        for &(a, b) in &draws {
+            held += std::hint::black_box(Iv::gauge(Iv::point(a), Iv::point(b), Iv::point(p))).hi();
+        }
+        (start.elapsed(), held)
+    };
+    let (dyadic, h1) = time(4.5);
+    let (solved, h2) = time(2.718_551);
+    assert!(h1.is_finite() && h2.is_finite());
+    let per = |d: Duration| d.as_secs_f64() * 1e6 / draws.len() as f64;
+    let said = format!("a gauge call: {:.2} us at p = 4.5, {:.2} us at p = 2.718551", per(dyadic), per(solved));
+    // Measured quiet (2026-12-06, this machine, the test profile): 0.79 to 0.83 us a call at
+    // p = 4.5 (1.15 us before the cost slice), 5.33 to 5.47 us at p = 2.718551 (20.45 us
+    // before): 2,000 calls 1.6 ms and 10.9 ms; the budgets five times those.
+    assert!(dyadic < crate::speed_budget(Duration::from_millis(8)), "{said}");
+    assert!(solved < crate::speed_budget(Duration::from_millis(55)), "{said}");
+}
+
+/// Each end of I5's chain computed alone is bit for bit that end of the whole chain: at 0, at
+/// subnormals, below and above 1 and near overflow, at dyadic and non-dyadic `p`, with the
+/// fraction cut at 63 and at 20 bits.
+#[test]
+fn one_end_of_the_chain_is_the_whole_chains_end() {
+    let mut r = Seq(0x3c6e_f372);
+    let mut xs = vec![0.0, f64::from_bits(1), f64::MIN_POSITIVE, 1e-300, 1e-12, 0.5, 1.0, 1.0f64.next_up(), 2.0, 1e10, 1e300];
+    xs.extend((0..2_000).map(|_| 10f64.powf(r.range(-320.0, 300.0))));
+    xs.extend((0..2_000).map(|_| r.range(1.0, 2.0)));
+    let mut ps = vec![1.0, 2.0, 2.5, 4.5, 2.718_551, 2.341_748, 2.038_227, 1023.999, MOST_POWER];
+    ps.extend((0..40).map(|_| r.range(1.0, 12.0)));
+    for &x in &xs {
+        for &p in &ps {
+            for cut in [63, 20] {
+                let whole = at_point(x, p, cut);
+                let (lo, hi) = (end_at_point(x, p, cut, End::Low), end_at_point(x, p, cut, End::High));
+                assert!(lo.to_bits() == whole.lo.to_bits() && hi.to_bits() == whole.hi.to_bits(), "x {x:e}, p {p}, cut {cut}: [{lo:e}, {hi:e}] against {whole:?}");
+            }
+            if (1.0..1e10).contains(&x) && p >= 2.0 {
+                let y = [x, x * r.range(1.0, 1.0 + 1e-12)];
+                for end in [End::Low, End::High] {
+                    let two = pair_at_point(y, p, end);
+                    assert!((0..2).all(|i| two[i].to_bits() == end_at_point(y[i], p, 63, end).to_bits()), "pair at {y:?}, p {p}, {end:?}: {two:?}");
+                }
+            }
+        }
+    }
+}
+
+/// 40,000 draws of `s` (a point, or 4 ulps wide; in `[1, 2]` as the gauge asks, and up to
+/// `10⁶`) and `p` (non-dyadic in `[2, 12]` and up to [`MOST_POWER`], and dyadic): every end
+/// I6 gives passes its own I5 test (or is one of the two facts), and lies at or inside the end
+/// the plain walk ([`Iv::root_walk`]) gives.
+fn the_search_holds() -> Result<(), String> {
+    let mut r = Seq(0xa54f_f53a);
+    for n in 0..40_000 {
+        let s_lo = match n % 4 {
+            0 | 1 => r.range(1.0, 2.0),
+            2 => 1.0 + r.unit() * 1e-6,
+            _ => 10f64.powf(r.range(0.0, 6.0)),
+        };
+        let mut s_hi = s_lo;
+        if n % 2 == 1 {
+            for _ in 0..4 {
+                s_hi = s_hi.next_up();
+            }
+        }
+        let p = match n % 5 {
+            0 => [2.0, 2.5, 3.0, 4.5, 8.0][(r.next() % 5) as usize],
+            1 => r.range(2.0, MOST_POWER),
+            _ => r.range(2.0, 12.0),
+        };
+        let s = Iv { lo: s_lo, hi: s_hi };
+        let (new, old) = (s.root(p), s.root_walk(p));
+        let lo_ok = new.lo == 1.0 || at_point(new.lo, p, 63).hi <= s_lo;
+        let hi_ok = new.hi == f64::INFINITY || (s_hi <= 2.0 && new.hi == 2f64.sqrt().next_up()) || (new.hi >= 1.0 && at_point(new.hi, p, 63).lo >= s_hi);
+        if !(lo_ok && hi_ok) {
+            return Err(format!("unverified end: s [{s_lo:e}, {s_hi:e}], p {p}: {new:?}"));
+        }
+        if !(new.lo >= old.lo && new.hi <= old.hi) {
+            return Err(format!("outside the walk's ends: s [{s_lo:e}, {s_hi:e}], p {p}: {new:?} against {old:?}"));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn the_searchs_ends_pass_their_tests_and_lie_inside_the_walks() {
+    the_search_holds().unwrap_or_else(|e| panic!("{e}"));
+}
+
+/// The seeded fault of the cost slice: an end taken from the search's Newton estimate without
+/// its test is seen failing.
+#[test]
+fn an_end_accepted_without_its_test_fails() {
+    FAULTS.with(|c| c.set(Faults { end_unverified: true, ..Faults::default() }));
+    let got = the_search_holds();
+    FAULTS.with(|c| c.set(Faults::default()));
+    let e = got.err().unwrap_or_default();
+    assert!(e.contains("unverified end") || e.contains("outside the walk"), "the fault was not seen: {e}");
+}
