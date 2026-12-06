@@ -860,6 +860,112 @@ and **the certified tape is the body's surface there, the join's fill included**
 alone (`C` is the section of the whole body's field). Where that matters, the joined spans say
 over what angle.
 
+## Whose surface: own, joined, another's (2026-12-06)
+
+Both outline instruments ask, at a point near the body's surface, which parts make the surface
+there: the field outline at each kept ray's crossing, the mesh instrument at each point of the
+loop it cut. Before this they asked it two ways (the field outline: another's where another part
+reads less than the bone by any amount, joined where it reads up to `K` more; the mesh instrument:
+fused where one point reads less by any amount) and disagreed on one station: `thigh_l` at 1 was
+measured by the first, joined with `shin_l` on every ray, and refused by the second, one of 59
+points nearer `shin_l` (review 1 of the field outline, its fix 2). One rule now answers for both
+(`nervus::cujus`), derived here from DISTANCE_FIELDS.md 7.8 and 7.9.
+
+**Words.** `a_i` is part `i`'s own value (`Flesh::part_field`: 7.3, 7.4, 7.13; 1-Lipschitz), `K`
+the body's width (`Flesh::smooth`). A body with no seam (`Flesh::seams` 0) joins at one level,
+`G = J_K(a)`. A body with seams puts its parts in groups (7.8, "Where three or more bones meet"):
+`V_g = J_{K_g(x)}` of group `g`'s values, `G = J_K` of the `V_g`, with `0 ≤ K_g(x) ≤ K`; a part no
+seam joins is a group of its own, and then `V_g` is its value (7.9 (4) with one value). The body's
+field is `(G ∧ T)/div`; near the surface `G` is far under `T` and the division keeps zeros, so the
+surface is `G = 0`. A part's **share** at `x` is `∂G/∂a_i` = its group's share in the outer join
+times its own in its group's (7.9 (5) and the chain rule); where it is 0, 7.9 (6) says more: the
+part is left out and the number is the same. **Which parts make the surface at a point is which
+parts have a share there.**
+
+**The bone's parts.** caro numbers the parts `PartOf::Bone(i)` (skeleton bone `i`'s flesh) and
+`PartOf::Swell(k)`; a swell is an ellipsoid set on a bone (`Swell::bone`) and is that bone's flesh
+(7.4: a calf, a forearm's belly). So `S`, the bone's own parts, is its bone part and every swell on
+it (`Flesh::part_bone`, made crate-visible for this rule; nothing caro computes changed). Let `o`
+be the least value in `S` and `m′` the least value outside it, `a_b` the bone part's own value.
+
+**Lemma (a member that takes part holds its join above its value less the width).** If `a_i` has a
+share in `J_k(a)`, then `J_k(a) > a_i − k`. *Proof.* By 7.9 (7), `J_k = m + λ − k/2 − Σ (λ − d_j)²
+/ (2k)` over the values that take part, whose `λ − d_j` are positive and add to `k`; a sum of
+squares of positive numbers is at most the square of their sum, `k²`, so `J_k ≥ m + λ − k`. A
+share means `d_i < λ`, so `J_k > m + d_i − k = a_i − k`. ∎ (Sharp: one value near share 1, `a_i`
+just under `k` above it.)
+
+**(ii) Another's.** A part `i` of `S` has no share where any of these holds:
+
+- **(A1)** a part `p` of `i`'s group reads `a_p ≤ a_i − K` (its group's join leaves `i` out: 7.9
+  (6) at `K_g ≤ K`);
+- **(A2)** the body has no seam, or `i` is alone in its group, and some part reads `a_j ≤ a_i − K`
+  (`V` of `i`'s group is `a_i`, `j`'s is at most `a_j` by 7.9 (4), and the outer join leaves `i`'s
+  out);
+- **(A3)** a part `j` of another group reads `a_j ≤ a_i − 2K`. *Proof.* If `i` has no share in its
+  group, done. Else by the lemma `V_{g(i)} > a_i − K_g ≥ a_i − K ≥ a_j + K ≥ V_{g(j)} + K`, and the
+  outer join leaves `g(i)` out (7.9 (6)). ∎
+
+The surface is **another's** where every part of `S` has no share: then `G` is a join of the
+other parts alone. The least part of `S` can only be left out by a part outside `S` (nothing in `S`
+reads below it), so the part named is the least outside `S`. **So the width for a pair is `K`
+within one group, or where either is alone in its group, or in a body with no seam; and `2K` for
+parts of two groups of which the bone's has more than one part.** That `2K` is the least that can
+be said from the two values: a group of two whose values differ by just under `K` gives the upper
+a share near 0 and holds `V` near the lower, and a part of another group just under `K` below that
+reads just under `2K` below the upper, which still has a share. (The previous builder's guess, `K +
+3/2 max K_g`, is replaced by this proof.)
+
+**(i) The bone's own.** The surface is `S`'s alone (the join adds nothing from outside `S`) where
+no part outside `S` has a share. That holds where every part `j` outside `S` reads
+
+- `a_j ≥ a_b + K` where `j` is in the bone part's group (its group's join leaves it out);
+- `a_j ≥ o + K` where `j` is alone in its group, or the body has no seam;
+- `a_j ≥ o + K (1 + (1 − 1/n)/2)` where `j`'s group has `n ≥ 2` parts: `V_g ≥` its least `− (K_g/2)
+  (1 − 1/n)` (7.9 (4)) `≥ o + K`, and the group holding `S`'s least has `V ≤ o`, so the outer join
+  leaves `g` out.
+
+So "every other part at least `K` above" is exact for parts alone in their group and not otherwise:
+a group of `n` tied values dips under its least by `(K/2)(1 − 1/n)` (7.9 (4)'s equality) and then
+takes part, up to `3K/2` as `n` grows. A part the instrument does not read (no part of its capsule
+within caro's reach of the point, `Flesh::meets`) reads at least that reach (`F_i ≥ c_i`), which
+stands in for its value: it can only make a point not certainly own.
+
+**(iii) Joined.** Neither: the join's fill shapes the surface there.
+
+**A point's uncertainty.** The rule is asked at a point read, not at the surface. The field outline
+asks at its ray's crossing, half way between a point certified inside and one certified outside,
+`band` apart: the surface crosses that segment within `δ = band/2` of it (and the point's rounding to
+`f32`, `2⁻²² |x|₁` counted). The mesh instrument asks at a point of its loop, within its own `δ_P`
+(and `η`, and the rounding) of the surface's cut. Each `a_i` is 1-Lipschitz, so at the surface point
+it differs from its value at the point read by at most `δ`, and each is read within caro's slack
+`σ(x)` (7.6, "In `f32`": counted and tested, not proved; the instruments' own footing). A
+difference of two values, or of a value and `S`'s least, moves by at most `2(δ + σ)`. **A label is
+certain only where its inequality holds with `2(δ + σ)` to spare**; else the point is
+**uncertain**, and is counted with joined: an uncertain point is never called the bone's own and
+never another's.
+
+**What a station is.** The readings mean the limb's own section. From the labels of its points
+(rays or loop points):
+
+- **own** where every point is certainly own: the readings are the bone's section, as stated;
+- **joined over arcs** where some points are joined or uncertain and none is certainly another's:
+  the readings are given, each arc reported by part and angles, and the tape there includes the
+  join's fill (the surface the body has, not the bone alone);
+- **fused**, not measured, naming the part, where any point is certainly another's.
+
+**Why one point another's refuses (the strict choice).** The threshold the slice asked for, an arc
+of another part's surface short enough that the readings' own bounds already cover it, has no bound
+that can be proved from the labels. At a point certainly another's, `S`'s least reads at least `K`
+above zero, so the body's surface lies at least `K` outside the bone's own flesh there; but how far
+the other part's surface runs past the arc is not bounded by anything the instrument holds (at a
+hip it runs on into the other thigh), and whether the point lies on the section's hull or in a
+notch, so whether breadth, depth or tape move at all, is not known either. So a certain another's
+point refuses, by itself. The tied points at a joint (`thigh_l` at 1, one of 59 points nearer
+`shin_l`; the chest's two; the elbow's and the wrist's five to eleven) come out by the mathematics,
+not by a count: a point nearer another part by less than the width for the pair is the join's fill
+(iii), not another's surface.
+
 ## What still returns a bare number (the later slices' work)
 
 The proof moved onto the record is `specula_corpus::proportions_read` (the plain `proportions` is
