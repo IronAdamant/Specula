@@ -43,7 +43,7 @@ pub const STEP_LEAST: f64 = 1.0e-7;
 const GROW: f64 = 1.6;
 /// `2⁻¹⁴`: caro's slack's share of `|x|₁ + W`, caro's own constant (`caro::Flesh::slack`), a
 /// power of two and so exact in `f64`.
-const SLACK: f64 = crate::caro::SLACK as f64;
+pub(super) const SLACK: f64 = crate::caro::SLACK as f64;
 /// `2⁻⁴⁶`: η's share of the sizes (NERVUS.md: 128 `u`).
 const ETA: f64 = 1.0 / 70_368_744_177_664.0;
 /// π rounded up.
@@ -197,9 +197,9 @@ fn dist2(a: [f64; 2], b: [f64; 2]) -> f64 {
 
 /// A disc of the plane: its centre `(U, V)` and radius.
 #[derive(Clone, Copy, Debug)]
-struct Disc {
-    at: [f64; 2],
-    r: f64,
+pub(super) struct Disc {
+    pub(super) at: [f64; 2],
+    pub(super) r: f64,
 }
 
 impl Disc {
@@ -217,7 +217,7 @@ fn holds_origin(d: &Disc) -> bool {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Side {
+pub(super) enum Side {
     In,
     Out,
     Unsure,
@@ -225,36 +225,36 @@ enum Side {
 
 /// One reading of the field: its value, slack, side and disc.
 #[derive(Clone, Copy, Debug)]
-struct Point {
-    v: f64,
-    sigma: f64,
-    side: Side,
-    disc: Disc,
-    eta: f64,
+pub(super) struct Point {
+    pub(super) v: f64,
+    pub(super) sigma: f64,
+    pub(super) side: Side,
+    pub(super) disc: Disc,
+    pub(super) eta: f64,
 }
 
 /// Reads the field at points of the station's plane, counting.
-struct Reader<'a> {
-    field: &'a dyn Fn([f32; 3]) -> f32,
-    scale: f64,
-    c: [f64; 3],
-    fr: [[f64; 3]; 3],
-    c1: f64,
-    evals: usize,
-    most_slack: f64,
-    most_eta: f64,
+pub(super) struct Reader<'a> {
+    pub(super) field: &'a dyn Fn([f32; 3]) -> f32,
+    pub(super) scale: f64,
+    pub(super) c: [f64; 3],
+    pub(super) fr: [[f64; 3]; 3],
+    pub(super) c1: f64,
+    pub(super) evals: usize,
+    pub(super) most_slack: f64,
+    pub(super) most_eta: f64,
 }
 
 impl Reader<'_> {
     /// The point `t` out along the ray at angle `θ` (its sine and cosine).
-    fn at(&self, sc: (f64, f64), t: f64) -> [f64; 3] {
+    pub(super) fn at(&self, sc: (f64, f64), t: f64) -> [f64; 3] {
         let [_, s, w] = self.fr;
         [0, 1, 2].map(|k| self.c[k] + t * (sc.1 * s[k] + sc.0 * w[k]))
     }
 
     /// The field at `p` rounded to `f32`, with its certified disc (NERVUS.md, "A disc certified
     /// free").
-    fn read(&mut self, p: [f64; 3]) -> Point {
+    pub(super) fn read(&mut self, p: [f64; 3]) -> Point {
         self.evals += 1;
         let q = p.map(|x| x as f32);
         let v = f64::from((self.field)(q));
@@ -291,7 +291,7 @@ impl Reader<'_> {
 }
 
 /// What the search on one ray came to.
-enum Found {
+pub(super) enum Found {
     /// The crossing as found, and the inner and outer points, both certified.
     Pair(f64, Point, Point),
     /// No certified pair, and why (with the numbers).
@@ -342,9 +342,23 @@ fn floor_note(band: f64, a: &Point, b: &Point) -> String {
     }
 }
 
+/// The pairs [`find`] reads about the guess, and again about its crossing (two readings each).
+const FIND_PAIRS: usize = 3;
+/// The bracket's inner side grows while its count of steps is at most this.
+const FIND_GROW_INNER: usize = 64;
+/// The bracket's two sides grow, together, while their count of steps is at most this.
+const FIND_GROW: usize = 128;
+/// The most steps of false position.
+const FIND_NARROW: usize = 64;
+/// The most readings [`find`] takes, built from its loops' own limits: the pairs about the guess
+/// (`2 × FIND_PAIRS`), the bracket grown by at most `FIND_GROW + 1` readings in all (its inner side
+/// stops past `FIND_GROW_INNER` steps, both past `FIND_GROW`), at most `FIND_NARROW` of false
+/// position, and the pairs about its crossing (`2 × FIND_PAIRS`): 205.
+pub(super) const FIND_MOST: usize = 2 * FIND_PAIRS + (FIND_GROW + 1) + FIND_NARROW + 2 * FIND_PAIRS;
+
 /// The crossing on the ray at `θ` near `guess`, and a certified pair `W` apart about it
 /// (NERVUS.md, "The crossing on a ray").
-fn find(rd: &mut Reader<'_>, theta: f64, guess: f64, band: f64, far: f64) -> Found {
+pub(super) fn find(rd: &mut Reader<'_>, theta: f64, guess: f64, band: f64, far: f64) -> Found {
     let sc = dmath::sin_cos_f64(theta);
     let half = band / 2.0;
     let pair = |rd: &mut Reader<'_>, tc: f64| {
@@ -354,7 +368,7 @@ fn find(rd: &mut Reader<'_>, theta: f64, guess: f64, band: f64, far: f64) -> Fou
     };
     // The pair about the guess, then about its own crossing, twice at most: kept once centred.
     let (mut tc, mut lo, mut flo, mut hi, mut fhi) = (guess, 0.0, 0.0, 0.0, 0.0);
-    for _ in 0..3 {
+    for _ in 0..FIND_PAIRS {
         let (a, b) = pair(rd, tc);
         if centred(tc, half, &a, &b) {
             return Found::Pair(tc, a, b);
@@ -369,7 +383,7 @@ fn find(rd: &mut Reader<'_>, theta: f64, guess: f64, band: f64, far: f64) -> Fou
     let mut step = band;
     let mut grown = 0;
     while flo >= 0.0 {
-        if lo <= 0.0 || grown > 64 {
+        if lo <= 0.0 || grown > FIND_GROW_INNER {
             return Found::Miss(format!("at {theta:.6} rad no point inside was found between the bone's point and {hi:e} m out"));
         }
         lo = (lo - step).max(0.0);
@@ -379,7 +393,7 @@ fn find(rd: &mut Reader<'_>, theta: f64, guess: f64, band: f64, far: f64) -> Fou
     }
     step = band;
     while fhi <= 0.0 {
-        if hi > far || grown > 128 {
+        if hi > far || grown > FIND_GROW {
             return Found::Miss(format!("at {theta:.6} rad no point outside was found within {far:e} m"));
         }
         hi += step;
@@ -388,7 +402,7 @@ fn find(rd: &mut Reader<'_>, theta: f64, guess: f64, band: f64, far: f64) -> Fou
         grown += 1;
     }
     let mut side = 0i8;
-    for _ in 0..64 {
+    for _ in 0..FIND_NARROW {
         if hi - lo < band / 16.0 {
             break;
         }
@@ -414,7 +428,7 @@ fn find(rd: &mut Reader<'_>, theta: f64, guess: f64, band: f64, far: f64) -> Fou
     let t = (lo * fhi - hi * flo) / (fhi - flo);
     let mut tc = if t >= lo && t <= hi { t } else { lo + (hi - lo) / 2.0 };
     let mut last = None;
-    for _ in 0..3 {
+    for _ in 0..FIND_PAIRS {
         let (a, b) = pair(rd, tc);
         if centred(tc, half, &a, &b) {
             return Found::Pair(tc, a, b);
