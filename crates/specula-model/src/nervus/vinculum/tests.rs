@@ -1,4 +1,5 @@
 use super::cases::{body, capsule, dip, ray, round_bone};
+use crate::caro::Bone;
 use super::*;
 use specula_corpus::{Body, Sex};
 use std::collections::BTreeSet;
@@ -83,7 +84,7 @@ fn seed_a_cover_with_gaps_is_caught() {
 fn a_band_stops_at_its_ceiling() {
     let (f, s) = capsule();
     let node = ray("capsule", 0.5, [0.0; 2], [0.0, 1.0, 0.0]);
-    let (got, evals) = place_by(&|q| f.value(q), &f, &s, &node, &[1.0e-3, 2.0e-3, 4.0e-3, 8.0e-3], Budget::alone(3), None);
+    let (got, evals) = place_by(&|q| f.value(q), &f, &s, &node, &[1.0e-3, 2.0e-3, 4.0e-3, 8.0e-3], Budget::alone(3), None, Hang::default());
     assert!(evals <= 12, "{evals}");
     match got {
         Got::NotPlaced(Why::Uncertified(tries)) => assert!(tries.len() == 4 && tries.iter().all(|t| matches!(t.miss, Miss::Ceiling { readings: 3, .. })), "{tries:?}"),
@@ -96,7 +97,7 @@ fn a_band_stops_at_its_ceiling() {
     let Got::Surface(full) = full else { panic!("{full:?}") };
     let mut stopped = 0;
     for ceiling in 0..=n + FIND_MOST {
-        let (got, k) = place_by(&|q| f.value(q), &f, &s, &node, &[1.0e-3], Budget::alone(ceiling), None);
+        let (got, k) = place_by(&|q| f.value(q), &f, &s, &node, &[1.0e-3], Budget::alone(ceiling), None, Hang::default());
         assert!(k <= ceiling, "{ceiling}: {k} readings");
         match &got {
             Got::Surface(x) => assert!(x.lo == full.lo && x.hi == full.hi && k == n, "{ceiling}: {x:?}"),
@@ -159,7 +160,7 @@ fn off_their_rays() -> Vec<String> {
     let (f, s) = capsule();
     let mut bad = Vec::new();
     for node in [ray("capsule", 0.5, [0.0; 2], [0.0, 1.0, 0.0]), ray("capsule", 0.5, [0.01, 0.02], [0.3, 0.6, 0.5]), ray("capsule", 0.3, [0.0; 2], [0.0, -0.6, 0.8])] {
-        let (_, c, d) = ray_of(&s, &node).unwrap();
+        let (_, c, d) = ray_of(&s, &node, None).unwrap();
         match place(&f, &s, &node, &[1.0e-3]).0 {
             Got::Surface(x) => {
                 let rel = sub(x.at, c);
@@ -203,7 +204,7 @@ fn gap() -> (Flesh, Skeleton) {
 fn past_the_gap() -> Got {
     let (f, s) = gap();
     let node = Node { target: Target::Any, ..ray("a", 0.5, [0.0; 2], [0.0, 1.0, 0.0]) };
-    place_by(&|q| f.value(q), &f, &s, &node, &[1.0e-3], Budget::alone(MAX_NODE_EVALUATIONS), Some(0.1504)).0
+    place_by(&|q| f.value(q), &f, &s, &node, &[1.0e-3], Budget::alone(MAX_NODE_EVALUATIONS), Some(0.1504), Hang::default()).0
 }
 
 #[test]
@@ -241,7 +242,7 @@ fn rod() -> (Flesh, Skeleton) {
 fn past_the_rod() -> Got {
     let (f, s) = rod();
     let node = Node { target: Target::Any, ..ray("a", 0.5, [0.0; 2], [0.0, 1.0, 0.0]) };
-    place_by(&|q| f.value(q), &f, &s, &node, &[1.0e-3], Budget::alone(MAX_NODE_EVALUATIONS), Some(0.0514)).0
+    place_by(&|q| f.value(q), &f, &s, &node, &[1.0e-3], Budget::alone(MAX_NODE_EVALUATIONS), Some(0.0514), Hang::default()).0
 }
 
 /// The cover is carried all the way to the inner point's ball (review 4, N6): across the gap it
@@ -487,6 +488,7 @@ fn kind_word(k: Kind) -> &'static str {
         Kind::Station => "station",
         Kind::Place => "place",
         Kind::Landmark => "landmark",
+        Kind::Extreme => "extreme",
     }
 }
 
@@ -608,4 +610,386 @@ fn the_median_man_s_and_woman_s_nodes() {
     if let Some(path) = std::env::var_os("SPECULA_VINCULUM_REPORT") {
         std::fs::write(path, &report).unwrap();
     }
+}
+
+// Feature nodes (FABRICA, "Features at the nodes", section 2; build item 1).
+
+/// A ray node named `name` on `bone`, hanging from `parent` where one is given.
+fn on(bone: &str, name: &str, parent: Option<&str>, t: f64, offset: [f64; 2], direction: [f64; 3]) -> Node {
+    Node { name: name.to_owned(), parent: parent.map(str::to_owned), ..ray(bone, t, offset, direction) }
+}
+
+/// Places `nodes` on `(f, s)` at one band, refusing nothing.
+fn all(f: &Flesh, s: &Skeleton, nodes: &[Node]) -> Nodes {
+    place_all(f, s, nodes, &[1.0e-3]).unwrap_or_else(|e| panic!("{e}"))
+}
+
+/// The placed crossing of the node named `name`.
+fn crossing_of<'a>(n: &'a Nodes, name: &str) -> &'a Crossing {
+    match n.nodes.iter().find(|p| p.node.name == name).map(|p| &p.got) {
+        Some(Got::Surface(x)) => x,
+        other => panic!("{name}: {other:?}"),
+    }
+}
+
+/// What a node named `name` came to.
+fn got_of<'a>(n: &'a Nodes, name: &str) -> &'a Got {
+    &n.nodes.iter().find(|p| p.node.name == name).unwrap_or_else(|| panic!("{name} not listed")).got
+}
+
+/// A parent on the capsule at `t` (a ray-asked place 1 cm toward the side) and its child 1 cm
+/// across from that origin, read toward the side: what is wrong with the child's crossing. The
+/// child's origin is the parent's asked point plus its offset in the bone's frame, (0.01, 0.01,
+/// 0.4 t); its ray meets the round side at x = √(r² − 0.01²).
+fn child_misses(t: f64) -> Vec<String> {
+    let (f, s) = capsule();
+    let parent = on("capsule", "capsule.eye", None, t, [0.01, 0.0], [0.0, 1.0, 0.0]);
+    let child = on("capsule", "capsule.eye.corner", Some("capsule.eye"), 0.0, [0.0, 0.01], [0.0, 1.0, 0.0]);
+    let n = all(&f, &s, &[parent, child]);
+    let x = crossing_of(&n, "capsule.eye.corner");
+    let r = f64::from(0.05f32);
+    let truth = (r * r - 1.0e-4).sqrt() - 0.01;
+    let mut bad = Vec::new();
+    if !(x.lo <= truth && truth <= x.hi) {
+        bad.push(format!("the crossing at [{}, {}] misses {truth}", x.lo, x.hi));
+    }
+    if (x.at[1] - 0.01).abs() > 1.0e-12 || (x.at[2] - 0.4 * t).abs() > 1.0e-7 {
+        bad.push(format!("the point {:?} is not at y 0.01, z {}", x.at, 0.4 * t));
+    }
+    bad
+}
+
+/// A child's origin is its parent's asked point plus its offset in the bone's frame, and it moves
+/// with its parent's numbers.
+#[test]
+fn a_child_is_placed_in_its_parent_s_frame_and_moves_with_it() {
+    for t in [0.5, 0.25] {
+        assert_eq!(child_misses(t), Vec::<String>::new(), "t {t}");
+    }
+}
+
+/// Seed: a child's offset read from the model's origin (seen failing the test above).
+#[test]
+fn seed_a_child_in_the_model_s_frame_is_caught() {
+    let misses = with(Faults { model_frame: true, ..Faults::default() }, || child_misses(0.5));
+    assert!(misses.iter().any(|m| m.contains("is not at")), "{misses:?}");
+}
+
+/// Each way a parent gives no asked point, named with the parent; a joint with a parent and a
+/// child placed by itself are refused.
+#[test]
+fn a_child_with_no_parent_point_is_refused_with_its_parent_named() {
+    let (f, s) = dip();
+    let station = Node { name: "a.ring@0".into(), kind: Kind::Station, asked: Asked::Distance(0.05), station: Some(StationRay { index: 0, ray: 0, rays: 4 }), ..ray("a", 0.5, [0.0; 2], [0.0, 1.0, 0.0]) };
+    let nodes = vec![
+        on("a", "a.early", Some("a.late"), 0.0, [0.0; 2], [0.0, 1.0, 0.0]),
+        on("a", "a.late", None, 0.5, [0.0; 2], [0.0, 1.0, 0.0]),
+        on("a", "a.lost", Some("a.nothing"), 0.0, [0.0; 2], [0.0, 1.0, 0.0]),
+        station,
+        on("a", "a.ring_child", Some("a.ring@0"), 0.0, [0.0; 2], [0.0, 1.0, 0.0]),
+        on("b", "b.other", Some("a.late"), 0.0, [0.0; 2], [0.0, 1.0, 0.0]),
+        on("nobone", "nobone.root", None, 0.5, [0.0; 2], [0.0, 1.0, 0.0]),
+        on("nobone", "nobone.root.child", Some("nobone.root"), 0.0, [0.0; 2], [0.0, 1.0, 0.0]),
+        on("a", "a.early.grand", Some("a.early"), 0.0, [0.0; 2], [0.0, 1.0, 0.0]),
+        Node { kind: Kind::Joint, direction: [0.0; 3], ..on("a", "a.joint_child", Some("a.late"), 0.0, [0.0; 2], [0.0; 3]) },
+    ];
+    let n = all(&f, &s, &nodes);
+    let miss = |name: &str| match got_of(&n, name) {
+        Got::NotPlaced(Why::ParentNotPlaced { parent, miss }) => (parent.clone(), miss.clone()),
+        other => panic!("{name}: {other:?}"),
+    };
+    assert_eq!(miss("a.early"), ("a.late".into(), ParentMiss::NotBefore));
+    assert_eq!(miss("a.lost"), ("a.nothing".into(), ParentMiss::NotBefore));
+    assert_eq!(miss("a.ring_child"), ("a.ring@0".into(), ParentMiss::AsksADistance));
+    assert_eq!(miss("b.other"), ("a.late".into(), ParentMiss::OtherBone { bone: "a".into() }));
+    assert_eq!(miss("nobone.root.child"), ("nobone.root".into(), ParentMiss::NoPoint { code: "bad" }));
+    assert_eq!(miss("a.early.grand"), ("a.early".into(), ParentMiss::NoPoint { code: "parent_not_placed" }));
+    assert!(matches!(got_of(&n, "a.joint_child"), Got::NotPlaced(Why::Bad(Bad::Child { kind: Kind::Joint }))), "{:?}", got_of(&n, "a.joint_child"));
+    assert!(n.nodes.iter().filter(|p| matches!(p.got, Got::NotPlaced(Why::ParentNotPlaced { .. }))).all(|p| p.evaluations == 0));
+    let alone = place(&f, &s, &nodes[0], &[1.0e-3]).0;
+    assert!(matches!(&alone, Got::NotPlaced(Why::ParentNotPlaced { miss: ParentMiss::Alone, .. })), "{alone:?}");
+}
+
+/// A landmark read by a ray is a place that serves its dimensions: placed and certified, with its
+/// dimensions and numbers returned; a table out of form is refused by index.
+#[test]
+fn a_ray_landmark_is_a_place_that_serves_and_its_table_is_checked() {
+    let (f, s) = capsule();
+    let numbers = vec![Number { name: "depth".into(), value: 0.012, unit: Unit::M, source: Source::Engine }, Number { name: "spacing".into(), value: 0.064, unit: Unit::M, source: Source::Corpus("interpupillary_breadth".into()) }];
+    let sellion = Node { serves: vec!["menton_sellion_length".into()], numbers: numbers.clone(), ..on("capsule", "capsule.sellion", None, 0.5, [0.0; 2], [0.0, 0.0, 1.0]) };
+    let n = all(&f, &s, std::slice::from_ref(&sellion));
+    let x = crossing_of(&n, "capsule.sellion");
+    let half = x.along.as_ref().ok().and_then(|r| r.error()).unwrap_or(f64::INFINITY);
+    let r = f64::from(0.05f32);
+    assert!(x.lo <= r && r <= x.hi && half <= 5.0e-4 + 1.0e-6, "{x:?}");
+    assert_eq!((&n.nodes[0].node.serves, &n.nodes[0].node.numbers), (&sellion.serves, &numbers));
+    let bad = |node: Node| place(&f, &s, &node, &[1.0e-3]).0;
+    let station = Node { kind: Kind::Station, ..sellion.clone() };
+    assert!(matches!(bad(station), Got::NotPlaced(Why::Bad(Bad::Serves { index: None }))));
+    assert!(matches!(bad(Node { serves: vec!["ok".into(), "not a word".into()], ..sellion.clone() }), Got::NotPlaced(Why::Bad(Bad::Serves { index: Some(1) }))));
+    let mut twice = numbers.clone();
+    twice[1].name = "depth".into();
+    assert!(matches!(bad(Node { numbers: twice, ..sellion.clone() }), Got::NotPlaced(Why::Bad(Bad::Numbers { index: 1 }))));
+    let mut nan = numbers;
+    nan[0].value = f64::NAN;
+    assert!(matches!(bad(Node { numbers: nan, ..sellion.clone() }), Got::NotPlaced(Why::Bad(Bad::Numbers { index: 0 }))));
+}
+
+/// One link of a twin chain on the bone `head`: its name, its parent's, `t`, offset, direction.
+type Link = (&'static str, Option<&'static str>, f64, [f64; 2], [f64; 3]);
+
+/// The chain's nodes, each followed by its mirror twin across X = 0 made by [`mirror_twin`] (an
+/// `eye_l` name's `eye_r` twin, hanging from its parent's twin).
+fn mirrored(s: &Skeleton, chain: &[Link]) -> Vec<Node> {
+    let r = |name: &str| name.replacen("eye_l", "eye_r", 1);
+    let mut nodes = Vec::new();
+    for &(name, parent, t, offset, direction) in chain {
+        let node = on("head", name, parent, t, offset, direction);
+        let twin = mirror_twin(s, &node, &r(name), parent.map(r).as_deref(), [1.0, 0.0, 0.0]).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        nodes.push(node);
+        nodes.push(twin);
+    }
+    nodes
+}
+
+/// Twins on a middle bone `head` (in the mirror plane X = 0), made by [`mirror_twin`]: what is not
+/// the exact X mirror, bit for bit, of each pair's crossing.
+fn middle_twin_misses(head: Bone, chain: &[Link]) -> Vec<String> {
+    let (f, s) = body(&[("head", head)], 0.0);
+    let n = all(&f, &s, &mirrored(&s, chain));
+    let mut bad = Vec::new();
+    for &(name, ..) in chain {
+        let (l, r) = (crossing_of(&n, name), crossing_of(&n, &name.replacen("eye_l", "eye_r", 1)));
+        if !(r.at == [-l.at[0], l.at[1], l.at[2]] && r.lo == l.lo && r.hi == l.hi && l.at[0].abs() > 1.0e-3) {
+            bad.push(format!("{name}: {:?} against {:?}", l.at, r.at));
+        }
+    }
+    bad
+}
+
+/// A chain three deep (a twin's child's child) for a bone whose side is X: off the plane by its
+/// side offsets.
+const SIDE_X: [Link; 3] = [
+    ("head.eye_l", None, 0.5, [0.02, 0.02], [0.2, 0.5, 0.8]),
+    ("head.eye_l.lid", Some("head.eye_l"), 0.05, [0.005, 0.01], [0.0, 0.3, 1.0]),
+    ("head.eye_l.lid.edge", Some("head.eye_l.lid"), 0.0, [-0.005, -0.045], [0.1, 0.2, 1.0]),
+];
+
+/// The human plan's middle bones: along +Y with no side given, so side X and across −Z (review
+/// 11's B1). The twins [`mirror_twin`] makes are the exact X mirrors, bit for bit, to depth three
+/// (its side components negated, since the normal is the bone's side).
+#[test]
+fn twins_on_a_middle_bone_along_y_with_the_default_side_are_exact_mirrors() {
+    let head = Bone { side: None, ..round_bone([0.0; 3], [0.0, 0.4, 0.0], 0.05) };
+    assert_eq!(middle_twin_misses(head, &SIDE_X), Vec::<String>::new());
+}
+
+/// Seed: the old rule (the across components negated on the same bone, whatever the normal) on
+/// the bone along +Y mirrors front to back: seen failing the test above.
+#[test]
+fn seed_the_twin_by_the_across_components_is_caught() {
+    let head = Bone { side: None, ..round_bone([0.0; 3], [0.0, 0.4, 0.0], 0.05) };
+    let misses = with(Faults { twin_across: true, ..Faults::default() }, || middle_twin_misses(head, &SIDE_X));
+    assert_eq!(misses.len(), SIDE_X.len(), "{misses:?}");
+}
+
+/// A bone along +Z whose side is Y (across −X: the normal is the across axis) and a bone leaning
+/// 30° forward in the mirror plane (no side given: side X exactly, since its along has no X): the
+/// twins are exact X mirrors, bit for bit.
+#[test]
+fn twins_on_a_middle_bone_whose_normal_is_its_across_or_leaning_in_the_plane_are_exact() {
+    let across: [Link; 3] = [
+        ("head.eye_l", None, 0.5, [0.0, 0.02], [0.2, 0.5, 0.8]),
+        ("head.eye_l.lid", Some("head.eye_l"), 0.05, [0.005, 0.01], [0.0, 0.3, 1.0]),
+        ("head.eye_l.lid.edge", Some("head.eye_l.lid"), 0.0, [-0.005, 0.005], [0.1, 0.0, 1.0]),
+    ];
+    let side_y = Bone { side: Some([0.0, 1.0, 0.0]), ..round_bone([0.0; 3], [0.0, 0.0, 0.4], 0.05) };
+    assert_eq!(middle_twin_misses(side_y, &across), Vec::<String>::new());
+    let h = (3.0f64).sqrt() / 2.0;
+    let leaning = Bone { side: None, ..round_bone([0.0; 3], [0.0, (0.4 * h) as f32, 0.2], 0.05) };
+    assert_eq!(middle_twin_misses(leaning, &SIDE_X), Vec::<String>::new());
+}
+
+/// A bone tilted 30° in the frontal plane (head at the origin, on the mirror plane; tail at X =
+/// 0.2): its normal in the bone's frame is no unit axis, so the twin is the reflection within the
+/// roundings of the dot products, not bit for bit. Its crossings are not compared (one tilted bone
+/// is no symmetric body): the asked rays are, each twin's origin and direction against the
+/// node's reflected in the model's frame, within 1e-14 (some twenty roundings of numbers under
+/// 0.5 m, each at most 2^-53 of its size, are under 2e-15).
+#[test]
+fn a_twin_on_a_bone_tilted_out_of_the_plane_is_its_reflection_within_the_roundings() {
+    let h = (3.0f64).sqrt() / 2.0;
+    let tilted = Bone { side: None, ..round_bone([0.0; 3], [0.2, (0.4 * h) as f32, 0.0], 0.05) };
+    let (_, s) = body(&[("head", tilted)], 0.0);
+    let nodes = mirrored(&s, &SIDE_X[..2]);
+    let reflect = |p: [f64; 3]| [-p[0], p[1], p[2]];
+    let base = |node: &Node| node.parent.as_ref().map(|p| nodes.iter().find(|m| &m.name == p).and_then(|m| asked_at(&s, m, None).ok()).unwrap_or_else(|| panic!("{p}")));
+    for pair in nodes.chunks(2) {
+        let (l, r) = (&pair[0], &pair[1]);
+        let ((_, lc, ld), (_, rc, rd)) = (ray_of(&s, l, base(l)).unwrap_or_else(|e| panic!("{e}")), ray_of(&s, r, base(r)).unwrap_or_else(|e| panic!("{e}")));
+        let off = norm(sub(rc, reflect(lc))).max(norm(sub(rd, reflect(ld))));
+        assert!(lc[0].abs() > 1.0e-3 && off <= 1.0e-14, "{}: {lc:?} {ld:?} against {rc:?} {rd:?}, {off:e} apart", l.name);
+    }
+}
+
+/// A twin that names no node of the list, or itself, refuses the list with both names.
+#[test]
+fn a_twin_of_no_node_or_of_itself_is_refused() {
+    let (f, s) = capsule();
+    let a = on("capsule", "capsule.a", None, 0.5, [0.0; 2], [0.0, 1.0, 0.0]);
+    for (of, want) in [("capsule.none", TwinMiss::NoSuchNode), ("capsule.b", TwinMiss::Itself)] {
+        let b = Node { twin: Twin::Of(of.into()), ..on("capsule", "capsule.b", None, 0.5, [0.0; 2], [0.0, -1.0, 0.0]) };
+        match place_all(&f, &s, &[a.clone(), b], &[1.0e-3]) {
+            Err(Refused::Twin { node, index: 1, twin, why }) => assert!(node == "capsule.b" && twin == of && why == want, "{node} {twin} {why:?}"),
+            other => panic!("{of}: {other:?}"),
+        }
+    }
+    let b = Node { twin: Twin::Of("capsule.a".into()), ..on("capsule", "capsule.b", None, 0.5, [0.0; 2], [0.0, -1.0, 0.0]) };
+    assert!(place_all(&f, &s, &[a, b], &[1.0e-3]).is_ok());
+}
+
+/// A node in numbers only past the body's ceiling takes no reading, so it is listed as in numbers
+/// only (with its asked point), not as stopped by the ceiling; the node beside it that reads is.
+#[test]
+fn a_node_in_numbers_only_past_the_ceiling_is_listed_as_numbers_only() {
+    let (f, s) = capsule();
+    let feature = Node { numbers_only: true, ..on("capsule", "capsule.horn", None, 0.5, [0.01, 0.0], [0.0, 1.0, 0.0]) };
+    let read = on("capsule", "capsule.eye", None, 0.5, [0.0; 2], [0.0, 1.0, 0.0]);
+    let n = place_all_by(&f, &s, &[read, feature], &[1.0e-3], Limits { body: 0, ..LIMITS }).unwrap_or_else(|e| panic!("{e}"));
+    assert!(matches!(got_of(&n, "capsule.eye"), Got::NotPlaced(Why::BodyCeiling { readings: 0 })), "{n:?}");
+    assert!(matches!(got_of(&n, "capsule.horn"), Got::NotPlaced(Why::InNumbersOnly { .. })), "{n:?}");
+    assert_eq!(n.evaluations, 0);
+}
+
+/// A joint with a missing parent is refused as a joint that may not hang (`Bad::Child`), in a list
+/// and by itself; a number's source out of its grammar is refused by index.
+#[test]
+fn a_joint_with_a_missing_parent_is_a_bad_child_and_sources_are_checked() {
+    let (f, s) = capsule();
+    let joint = Node { kind: Kind::Joint, direction: [0.0; 3], ..on("capsule", "capsule.joint", Some("capsule.nothing"), 0.0, [0.0; 2], [0.0; 3]) };
+    let n = all(&f, &s, std::slice::from_ref(&joint));
+    assert!(matches!(got_of(&n, "capsule.joint"), Got::NotPlaced(Why::Bad(Bad::Child { kind: Kind::Joint }))), "{n:?}");
+    assert!(matches!(place(&f, &s, &joint, &[1.0e-3]).0, Got::NotPlaced(Why::Bad(Bad::Child { kind: Kind::Joint }))));
+    let place_ = on("capsule", "capsule.p", None, 0.5, [0.0; 2], [0.0, 1.0, 0.0]);
+    let number = |source| Number { name: "depth".into(), value: 0.01, unit: Unit::M, source };
+    let long = "e".repeat(MAX_NAME + 1);
+    for bad in [Source::Corpus(String::new()), Source::Filed("R11 sources".into()), Source::Corpus(long), Source::Filed("a/b".into())] {
+        let mut second = number(bad);
+        second.name = "width".into();
+        let got = place(&f, &s, &Node { numbers: vec![number(Source::Engine), second], ..place_.clone() }, &[1.0e-3]).0;
+        assert!(matches!(got, Got::NotPlaced(Why::Bad(Bad::Source { index: 1 }))), "{got:?}");
+    }
+    for good in [Source::Corpus("stature".into()), Source::Filed("R11-certified-meshing-sources".into()), Source::Filed("R8-A.3".into())] {
+        let got = place(&f, &s, &Node { numbers: vec![number(good)], ..place_.clone() }, &[1.0e-3]).0;
+        assert!(matches!(got, Got::Surface(_)), "{got:?}");
+    }
+}
+
+/// A target that lists a feature's parts but not the bone's own, on a ray that meets the bone's
+/// own surface first, is not placed for its own reason, naming the bone's own part.
+#[test]
+fn the_bone_s_own_surface_left_out_of_a_target_has_its_own_reason() {
+    let (f, s) = body(&[("head", round_bone([0.0; 3], [0.0, 0.0, 0.4], 0.05)), ("nose", round_bone([0.0, 0.0, 0.2], [0.1, 0.0, 0.2], 0.02))], 0.0);
+    let back = Node { target: Target::Parts(vec!["nose".into()]), ..on("head", "head.back", None, 0.5, [0.0; 2], [0.0, -1.0, 0.0]) };
+    let (head, r) = (s.find("head").unwrap_or(usize::MAX), f64::from(0.05f32));
+    match place(&f, &s, &back, &[1.0e-3]).0 {
+        Got::NotPlaced(Why::OwnNotListed { part, lo, hi }) => assert!(f.part_bone(part) == head && lo <= r && r <= hi, "{part} [{lo}, {hi}]"),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// A node in numbers only is listed with its asked point (its parent's and its own numbers) and
+/// never placed, its child too, with no reading taken.
+#[test]
+fn a_node_in_numbers_only_is_listed_and_not_placed() {
+    assert_eq!(numbers_only_misses(), Vec::<String>::new());
+}
+
+fn numbers_only_misses() -> Vec<String> {
+    let (f, s) = capsule();
+    let feature = Node { numbers_only: true, ..on("capsule", "capsule.horn", None, 0.5, [0.01, 0.0], [0.0, 1.0, 0.0]) };
+    let tip = on("capsule", "capsule.horn.tip", Some("capsule.horn"), 0.25, [0.0, 0.02], [0.0, 1.0, 0.0]);
+    let n = all(&f, &s, &[feature, tip]);
+    let mut bad = Vec::new();
+    for (name, want) in [("capsule.horn", [0.01, 0.0, 0.2]), ("capsule.horn.tip", [0.01, 0.02, 0.3])] {
+        match got_of(&n, name) {
+            Got::NotPlaced(Why::InNumbersOnly { at }) if (0..3).all(|k| (at[k] - want[k]).abs() < 1.0e-7) => {}
+            other => bad.push(format!("{name}: {other:?}, its asked point {want:?}")),
+        }
+    }
+    if n.evaluations != 0 {
+        bad.push(format!("{} readings taken", n.evaluations));
+    }
+    bad
+}
+
+/// Seed: a node in numbers only placed on the field (seen failing the test above).
+#[test]
+fn seed_a_node_in_numbers_only_placed_is_caught() {
+    let misses = with(Faults { numbers_placed: true, ..Faults::default() }, numbers_only_misses);
+    assert!(misses.iter().any(|m| m.contains("Surface")), "{misses:?}");
+}
+
+/// Three-fold symmetry about Z: three arms at 120°, each with a node the plan pairs with the
+/// first's (no left or right in any name). Each twin's crossing is the first's turned, within the
+/// two readings' bounds.
+#[test]
+fn three_fold_twins_need_no_left_or_right() {
+    let h = (3.0f64).sqrt() / 2.0;
+    let tails = [[0.2f32, 0.0, 0.0], [-0.1, (0.2 * h) as f32, 0.0], [-0.1, -(0.2 * h) as f32, 0.0]];
+    let arms: Vec<(String, Bone)> = tails.iter().enumerate().map(|(k, &tail)| (format!("arm{k}"), Bone { side: Some([0.0, 0.0, 1.0]), ..round_bone([0.0; 3], tail, 0.03) })).collect();
+    let named: Vec<(&str, Bone)> = arms.iter().map(|(n, b)| (n.as_str(), b.clone())).collect();
+    let (f, s) = body(&named, 0.0);
+    let nodes: Vec<Node> = (0..3).map(|k| Node { twin: if k == 0 { Twin::None } else { Twin::Of("arm0.mark".into()) }, ..on(&format!("arm{k}"), &format!("arm{k}.mark"), None, 0.5, [0.0; 2], [0.0, 0.3, 1.0]) }).collect();
+    let n = all(&f, &s, &nodes);
+    let first = crossing_of(&n, "arm0.mark");
+    let bound = |x: &Crossing| x.along.as_ref().ok().and_then(|r| r.error()).unwrap_or(f64::INFINITY);
+    for (k, sin) in [(1, h), (2, -h)] {
+        let x = crossing_of(&n, &format!("arm{k}.mark"));
+        let p = first.at;
+        let turned = [-0.5 * p[0] - sin * p[1], sin * p[0] - 0.5 * p[1], p[2]];
+        let off = norm(sub(turned, x.at));
+        assert!(off <= bound(first) + bound(x) + 1.0e-6, "arm{k}: {:?} against the turn {turned:?}, {off:e} m apart", x.at);
+        assert_eq!(n.nodes[k].node.twin, Twin::Of("arm0.mark".into()));
+    }
+}
+
+/// Names a level deeper pass the grammar; ill-formed ones do not; a repeated deep name refuses
+/// the list.
+#[test]
+fn deep_names_pass_and_ill_formed_or_repeated_ones_do_not() {
+    for good in ["head.eye_l.inner_corner", "hand_l.index.tip", "foot_r.hallux.nail", "head.eye_l.inner", "torso.fin-2.ray.tip", "hand_l.index.mcp@3"] {
+        assert!(name_ok(good), "{good}");
+    }
+    let long = format!("head.{}", "e".repeat(MAX_NAME - 4));
+    for bad in ["head", "head..eye", "head.eye_l.", ".head.eye", "head.eye l.inner", "head.eye_l.inner@01", "head.eye.inner,x", long.as_str()] {
+        assert!(!name_ok(bad), "{bad}");
+    }
+    let (f, s) = capsule();
+    let nodes = [on("capsule", "capsule.eye_l.inner", None, 0.5, [0.0; 2], [0.0, 1.0, 0.0]), on("capsule", "capsule.eye_l.outer", None, 0.5, [0.0; 2], [0.0, 0.0, 1.0]), on("capsule", "capsule.eye_l.inner", None, 0.3, [0.0; 2], [0.0, 1.0, 0.0])];
+    assert!(matches!(place_all(&f, &s, &nodes, &[1.0e-3]), Err(Refused::Duplicate { first: 0, second: 2, .. })));
+}
+
+/// An extreme is asked and not read (no instrument yet); a target naming a feature's own parts
+/// takes a crossing of those parts that the bone's own target refuses, and names a part that is
+/// not there.
+#[test]
+fn an_extreme_is_not_read_and_a_feature_s_parts_are_its_target() {
+    let (f, s) = body(&[("head", round_bone([0.0; 3], [0.0, 0.0, 0.4], 0.05)), ("nose", round_bone([0.0, 0.0, 0.2], [0.1, 0.0, 0.2], 0.02))], 0.0);
+    let tip = on("head", "head.nose.tip", None, 0.5, [0.0; 2], [0.0, 1.0, 0.0]);
+    let extreme = place(&f, &s, &Node { kind: Kind::Extreme, ..tip.clone() }, &[1.0e-3]);
+    assert!(matches!(extreme, (Got::NotPlaced(Why::NotRead), 0)), "{extreme:?}");
+    let nose = s.find("nose").unwrap_or(usize::MAX);
+    match place(&f, &s, &tip, &[1.0e-3]).0 {
+        Got::NotPlaced(Why::Another { part, lo, hi }) => assert!(f.part_bone(part) == nose && lo <= 0.12 && 0.12 <= hi, "{part} [{lo}, {hi}]"),
+        other => panic!("{other:?}"),
+    }
+    match place(&f, &s, &Node { target: Target::Parts(vec!["nose".into()]), ..tip.clone() }, &[1.0e-3]).0 {
+        Got::Surface(x) => assert!(x.lo <= 0.12 && 0.12 <= x.hi && x.flagged.is_none(), "{x:?}"),
+        other => panic!("{other:?}"),
+    }
+    let head_only = place(&f, &s, &Node { target: Target::Parts(vec!["head".into()]), ..tip.clone() }, &[1.0e-3]).0;
+    assert!(matches!(head_only, Got::NotPlaced(Why::Another { .. })), "{head_only:?}");
+    let chin = place(&f, &s, &Node { target: Target::Parts(vec!["chin".into()]), ..tip }, &[1.0e-3]).0;
+    assert!(matches!(&chin, Got::NotPlaced(Why::Bad(Bad::NoPart { name })) if name == "chin"), "{chin:?}");
 }

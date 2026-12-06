@@ -571,3 +571,30 @@ fn the_cameras_frame_is_said() {
     assert_eq!(frame(&numbers), Some(Json::from("model")));
     assert_eq!(frame(&heaviest()), Some(Json::from("world")));
 }
+
+/// Every kind's word is read back as its kind ("extreme" among them), the schema's enum lists
+/// every word, and a filter asks for extremes.
+#[test]
+fn every_kind_word_round_trips_and_the_schema_lists_it() {
+    for k in KINDS {
+        assert_eq!(kind_of(kind_word(k)), Some(k));
+    }
+    let props = definitions()[0].input_schema.get("properties").expect("properties").to_string();
+    assert!(props.contains("\"extreme\"") && props.contains("\"maxItems\":5"), "{props}");
+    let a = Ask::parse(&Json::parse(r#"{"recipe": "r.json", "kinds": ["extreme", "joint"]}"#).unwrap()).expect("extreme is a kind");
+    assert_eq!(a.kinds, Some(vec![Kind::Extreme, Kind::Joint]));
+}
+
+/// A parent's miss reaches the answer as fields: its code, and the bone or the parent's code
+/// where the miss has one (hard rule 5), never its words.
+#[test]
+fn a_parent_s_miss_is_answered_as_fields() {
+    let why = |miss| why_json(&Why::ParentNotPlaced { parent: "head.eye".into(), miss }, &[]);
+    let other = why(ParentMiss::OtherBone { bone: "jaw".into() });
+    assert_eq!((other.get("code"), other.get("parent"), other.get("miss"), other.get("bone")), (Some(&Json::from("parent_not_placed")), Some(&Json::from("head.eye")), Some(&Json::from("other_bone")), Some(&Json::from("jaw"))));
+    let no_point = why(ParentMiss::NoPoint { code: "bad" });
+    assert_eq!((no_point.get("miss"), no_point.get("parent_code")), (Some(&Json::from("no_point")), Some(&Json::from("bad"))));
+    for (miss, code) in [(ParentMiss::NotBefore, "not_before"), (ParentMiss::AsksADistance, "asks_a_distance"), (ParentMiss::Alone, "alone")] {
+        assert_eq!(why(miss).get("miss"), Some(&Json::from(code)));
+    }
+}

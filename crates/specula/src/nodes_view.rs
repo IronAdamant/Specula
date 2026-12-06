@@ -61,7 +61,7 @@ use specula_core::math::{Mat4, Vec3};
 use std::sync::Arc;
 use specula_core::numerus::{up, Measured};
 use specula_core::Json;
-use specula_model::nervus::vinculum::{self, Asked, Bad, Flag, Got, Kind, Miss, Nodes, Placed, Twin, Why};
+use specula_model::nervus::vinculum::{self, Asked, Bad, Flag, Got, Kind, Miss, Nodes, ParentMiss, Placed, Twin, Why};
 use specula_model::recipe::{NotBuilt, PersonPart, Persons};
 use specula_protocol::{ToolDef, ToolOutput};
 use std::collections::BTreeMap;
@@ -142,14 +142,11 @@ const KEYS: &[&str] = &[
     "recipe", "params", "seed", "part", "kinds", "bone", "prefix", "max_nodes", "max_links", "response_format", "eye", "target", "fov_y_deg", "ortho", "width", "height", "picture",
 ];
 
+/// Every kind of node, in the words [`kind_word`] gives and [`kind_of`] reads.
+const KINDS: [Kind; 5] = [Kind::Joint, Kind::Station, Kind::Place, Kind::Landmark, Kind::Extreme];
+
 fn kind_of(word: &str) -> Option<Kind> {
-    Some(match word {
-        "joint" => Kind::Joint,
-        "station" => Kind::Station,
-        "place" => Kind::Place,
-        "landmark" => Kind::Landmark,
-        _ => return None,
-    })
+    KINDS.into_iter().find(|&k| kind_word(k) == word)
 }
 
 fn kind_word(k: Kind) -> &'static str {
@@ -158,6 +155,7 @@ fn kind_word(k: Kind) -> &'static str {
         Kind::Station => "station",
         Kind::Place => "place",
         Kind::Landmark => "landmark",
+        Kind::Extreme => "extreme",
     }
 }
 
@@ -203,13 +201,13 @@ impl Ask {
         let kinds = match args.get("kinds") {
             None | Some(Json::Null) => None,
             Some(v) => {
-                let list = v.as_array().ok_or("'kinds' must be a list of joint, station, place, landmark")?;
-                if list.is_empty() || list.len() > 4 {
-                    return Err("'kinds' lists 1 to 4 of joint, station, place, landmark".into());
+                let list = v.as_array().ok_or("'kinds' must be a list of joint, station, place, landmark, extreme")?;
+                if list.is_empty() || list.len() > KINDS.len() {
+                    return Err("'kinds' lists 1 to 5 of joint, station, place, landmark, extreme".into());
                 }
                 let mut out = Vec::new();
                 for k in list {
-                    let k = k.as_str().and_then(kind_of).ok_or("'kinds' takes joint, station, place or landmark")?;
+                    let k = k.as_str().and_then(kind_of).ok_or("'kinds' takes joint, station, place, landmark or extreme")?;
                     if !out.contains(&k) {
                         out.push(k);
                     }
@@ -321,8 +319,13 @@ pub fn person_nodes<'p>(ask: &Ask, found: &'p Persons) -> Result<(&'p PersonPart
             vinculum::Refused::Bands(_) => "bands",
             vinculum::Refused::Duplicate { .. } => "duplicate",
             vinculum::Refused::Body(_) => "body",
+            vinculum::Refused::Twin { .. } => "twin",
         };
-        ("nodes_refused", r.to_string(), vec![("reason", Json::from(code))])
+        let mut fields = vec![("reason", Json::from(code))];
+        if let vinculum::Refused::Twin { node, index, twin, why } = &r {
+            fields.extend([("node", Json::from(node.as_str())), ("index", Json::from(*index)), ("twin", Json::from(twin.as_str())), ("twin_miss", Json::from(why.code()))]);
+        }
+        ("nodes_refused", r.to_string(), fields)
     })?;
     Ok((person, nodes))
 }
@@ -471,6 +474,11 @@ fn bad_json(b: &Bad) -> Json {
         Bad::OutOfReach { t, offset } => Json::obj([("bad", Json::from("out_of_reach")), ("t", Json::from(*t)), ("offset", nums(offset))]),
         Bad::NoDirection => Json::obj([("bad", Json::from("no_direction"))]),
         Bad::OffBone { offset, direction } => Json::obj([("bad", Json::from("off_bone")), ("offset", nums(offset)), ("direction", nums(direction))]),
+        Bad::Child { kind } => Json::obj([("bad", Json::from("child")), ("kind", Json::from(kind_word(*kind)))]),
+        Bad::Numbers { index } => Json::obj([("bad", Json::from("numbers")), ("index", Json::from(*index))]),
+        Bad::Source { index } => Json::obj([("bad", Json::from("source")), ("index", Json::from(*index))]),
+        Bad::Serves { index } => Json::obj([("bad", Json::from("serves")), ("index", index.map_or(Json::Null, Json::from))]),
+        Bad::NoPart { name } => Json::obj([("bad", Json::from("no_part")), ("name", Json::from(name.as_str()))]),
     }
 }
 
@@ -501,10 +509,20 @@ fn why_json(w: &Why, parts: &[String]) -> Json {
         Why::Bad(b) => f.push(("detail", bad_json(b))),
         Why::NotBuilt { t } => f.push(("t", Json::from(*t))),
         Why::NoFlesh { bone } => f.push(("bone", Json::from(*bone))),
-        Why::Another { part: k, lo, hi } => f.extend([("part", Json::from(*k)), ("part_name", part(*k)), ("lo", Json::from(*lo)), ("hi", Json::from(*hi))]),
+        Why::Another { part: k, lo, hi } | Why::OwnNotListed { part: k, lo, hi } => f.extend([("part", Json::from(*k)), ("part_name", part(*k)), ("lo", Json::from(*lo)), ("hi", Json::from(*hi))]),
         Why::FartherThanCap { lo, hi, cap } => f.extend([("lo", Json::from(*lo)), ("hi", Json::from(*hi)), ("cap", Json::from(*cap))]),
         Why::Uncertified(tries) => f.push(("tries", Json::arr(tries.iter().map(|t| miss_json(t.band, &t.miss))))),
         Why::BodyCeiling { readings } => f.push(("readings", Json::from(*readings))),
+        Why::InNumbersOnly { at } => f.push(("at", nums(at))),
+        Why::ParentNotPlaced { parent, miss } => {
+            f.extend([("parent", Json::from(parent.as_str())), ("miss", Json::from(miss.code()))]);
+            match miss {
+                ParentMiss::OtherBone { bone } => f.push(("bone", Json::from(bone.as_str()))),
+                ParentMiss::NoPoint { code } => f.push(("parent_code", Json::from(*code))),
+                ParentMiss::NotBefore | ParentMiss::AsksADistance | ParentMiss::Alone => {}
+            }
+        }
+        Why::NotRead => {}
     }
     Json::obj(f)
 }
@@ -840,6 +858,7 @@ fn dot_color(k: Kind) -> [f32; 4] {
         Kind::Station => STATION,
         Kind::Place => PLACE,
         Kind::Landmark => LANDMARK,
+        Kind::Extreme => PLACE,
     }
 }
 
@@ -1354,9 +1373,9 @@ pub fn definitions() -> Vec<ToolDef> {
     ]);
     let kinds = Json::obj([
         ("type", Json::from("array")),
-        ("items", Json::obj([("type", Json::from("string")), ("enum", Json::arr(["joint", "station", "place", "landmark"].map(Json::from)))])),
+        ("items", Json::obj([("type", Json::from("string")), ("enum", Json::arr(KINDS.map(|k| Json::from(kind_word(k)))))])),
         ("minItems", Json::from(1)),
-        ("maxItems", Json::from(4)),
+        ("maxItems", Json::from(KINDS.len())),
         ("uniqueItems", Json::from(true)),
         ("description", Json::from("Only nodes of these kinds")),
     ]);
