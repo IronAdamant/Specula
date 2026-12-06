@@ -1487,7 +1487,18 @@ one-square bone of homo's people has a solved `p`, such as 2.718551) costs **28 
 call** (1.7 to 2.0 µs at `p = 4.5`), because `root` starts its bracket at the `dmath` guess and
 steps 1, 2, 4 … ulps, each step a full chain of I5, about six steps an end; and the cull computes
 every part's capsule term (46 to 86 µs a reading over 21 parts) before the four or so it keeps
-are read again. The cost slice (build item 9 below) comes before the instruments switch.
+are read again. **After the cost slice's first part (item 9, the root's search; 2026-12-06, this
+machine, the test profile, 2,000 points near the parts by the test
+`a_reading_of_the_median_bodies_is_within_its_budget`):** a gauge call 5.3 to 5.5 µs at
+`p = 2.718551` (20.5 µs before, by the same test) and 0.8 µs at `p = 4.5` (1.15 µs before);
+`value` **41 to 48 µs a reading** (71 to 78 before), `whole` **93 to 100 µs** (213 to 216
+before); a station of 400,000 readings about **16 to 19 s culled** (29 to 31 s before, on the
+same test's numbers; review 2's probe read higher) and 37 to 40 s whole. **The 20 µs target is not
+met.** Where a culled reading's time goes now (a probe, not committed): the cull's 21 capsule
+terms about 20 µs (about 1 µs each, R14's expression in the part's frame, unchanged), the 3.5 to
+3.8 parts it keeps about 15 µs, the seams' widths and the join the rest. The cull is left as R14
+states it: no bound cheaper than `c_i` itself is derived in this text (a bound from a part's
+stored box needs its own row first), so cutting it is not this slice's to do.
 
 *Two goals.* **(G1)** At a point `x` an instrument reads: a proved enclosure `[E(x)]` of the exact
 field, hence a proved bound on `|F(x) − E(x)|`, `F` caro's `f32` value. Proved at the points read,
@@ -1745,7 +1756,11 @@ where to read).
   100 s a station of 400,000 readings culled, 130 to 180 s whole.** (Review 1's estimate, 5 to
   20 µs a reading and 2 to 8 s a station, with 2.2 µs for I7 at a point `p`, was wrong: I7 at a
   non-dyadic `p` costs 28 to 34 µs, from its root's bracket; the reasons are at the top of this
-  section.) The cost slice (build item 9) aims under 20 µs a culled reading.
+  section.) The cost slice (build item 9) aims under 20 µs a culled reading. **After its root
+  search: 41 to 48 µs a culled reading and 93 to 100 µs a whole one (the same machine and test
+  read 71 to 78 and 213 to 216 before), about 16 to 19 s a station culled; the target is not
+  met, and the cull's 21 capsule terms (about 20 µs) are the largest part left** (the top of this
+  section).
 
 **How the instruments take it.** caro (or `certa` beside it) answers `[E(x)]` and every part's
 `[E_i(x)]` from one pass. `ambitus`'s reader takes the enclosure: in where `E_hi < 0`, out where
@@ -1865,10 +1880,24 @@ caro's field into `psi` and `divided`.
      Newton correction of the guess, in place of steps of 1, 2, 4 … ulps from the `dmath` guess.
      Soundness is unchanged: the bracket's two ends are still verified by I5's outward
      enclosures, so only where the search starts moves.
+     **Built (2026-12-06), by the Newton correction:** the steps are kept as a fixed ladder from
+     the guess and the answer is still its first rung whose I5 test passes; the test at the guess
+     gives `↑(L₀^p)`, one Newton step from it names the rung to try next, and that rung and the
+     one inward of it are tested in one interleaved pass (a chain is a run of dependent square
+     roots, so two cost about one). Each test reads only the end of I5's chain it needs, bit for
+     bit that end of the whole chain (tested), and each corner of I7 asks I6 for its one end.
+     *Proved:* every end returned passed its own I5 test, or is one of I6's two facts.
+     *Heuristic, speed only:* where on the ladder the search starts. Tested on 40,000 draws of
+     `s` (points and 4-ulp intervals) and `p` (non-dyadic, dyadic, up to 1024): every end passes
+     its test and lies at or inside the plain walk's; the seeded fault "the Newton estimate taken
+     as the end, untested" fails it. Measured: the figures at the top of this section.
    - The cull before the frame transform: a part dropped by a bound from its stored box, before
-     its capsule term is computed in its frame.
+     its capsule term is computed in its frame. **Not built:** R14 gives no bound but `c_i`
+     itself, so a cheaper one needs its own row (stated, with its proof that it is at most
+     `c_i`) before it is coded. It is now the largest part of a culled reading (about 20 µs).
    - Target: under 20 µs a culled reading on homo's bodies, measured and written here and in
-     NERVUS.md. **The switch of `ambitus` and `cujus` to `[E]` (item 10) waits for it.**
+     NERVUS.md. **The switch of `ambitus` and `cujus` to `[E]` (item 10) waits for it.** Not met
+     after the root's search (41 to 48 µs).
 10. *`ambitus` and `cujus` on `[E]`*.
    - An `ENTIRE` or unbounded enclosure gives "not proved".
    - Their `RESTS_ON` names `E` (the exact field of the stored numbers), the proofs of 7.3 to
