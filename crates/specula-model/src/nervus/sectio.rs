@@ -661,7 +661,7 @@ pub fn section(mesh: &Welded, s: &Skeleton, bone: usize, t: f64, delta_plane: f6
 }
 
 /// The convex hull of points, counter-clockwise (Andrew's chain), with no point on an edge.
-fn hull(points: &[[f64; 2]]) -> Vec<[f64; 2]> {
+pub(super) fn hull(points: &[[f64; 2]]) -> Vec<[f64; 2]> {
     let mut at = points.to_vec();
     at.sort_by(|a, b| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])));
     at.dedup();

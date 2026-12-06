@@ -1,0 +1,754 @@
+//! The outline of a `caro` body read from its field, with no mesh (*ambitus*, the way round):
+//! N2's second instrument (docs/design/NERVUS.md, "The outline read from the field", where every
+//! step below is derived and every symbol defined).
+//!
+//! At a station of a bone (its point `c`, the plane square to it, as [`super::sectio`] takes
+//! them), rays leave `c` in the plane. On each, two points `W` apart (the band) are read: one the
+//! field certifies inside and one it certifies outside, each with a disc of the plane free of the
+//! surface (the field is 1-Lipschitz, so a value `v` read within caro's slack `σ` frees a ball of
+//! radius `|v| − σ`). Consecutive rays' discs must overlap, and the outer chain must close round
+//! `c`: then the section's component that holds `c` contains the inner discs and lies inside the
+//! outer polygon, which gives an interval for its breadth, its depths in front and behind, and
+//! its tape (the hull's perimeter), with no convexity or star shape assumed. A chain that does
+//! not close is not proved, with the angle and the numbers. The intervals rest on one input that
+//! is counted and tested, not proved: caro's slack (DISTANCE_FIELDS.md 7.6, "In `f32`").
+//!
+//! Each ray's crossing is labelled by the part whose own field reads least there: a station of
+//! a limb any of whose rays meets another part's surface is not measured, "fused with" that part
+//! ([`Parts::Own`]), unless the whole component is asked for ([`Parts::Whole`]).
+//!
+//! Only this file mints these readings; [`calibrated`] lists the instruments with their cases.
+//! Bounded: at most [`MAX_EVALUATIONS`] readings of the field a station, refused past it with the
+//! band that would fit. Deterministic (F2): basic operations and square roots in `f64`, `dmath`
+//! for angles, no hashed containers.
+
+use super::sectio::{frame, hull, Skeleton};
+use crate::caro::{Flesh, PartOf};
+use crate::dmath;
+use specula_core::numerus::{not_measured, up, Calibrated, Instrument, Measured, NotMeasured, Unit, U};
+
+/// Most readings of the field (the body's and its parts') one station may take.
+pub const MAX_EVALUATIONS: usize = 400_000;
+/// The band's least and greatest, metres.
+pub const BAND: (f64, f64) = (1.0e-5, 0.1);
+/// Most spans of rays named by part in an answer (the rest are counted).
+pub const MAX_SPANS: usize = 16;
+/// The greatest step between two rays, radians.
+pub const STEP_MOST: f64 = 0.25;
+/// Under this step between two rays a chain that does not close is not proved, radians.
+pub const STEP_LEAST: f64 = 1.0e-7;
+/// The step to the next ray is this many times the least disc over the distance out.
+const GROW: f64 = 1.6;
+/// `2⁻¹⁴`: caro's slack's share of `|x|₁ + W` (`caro::Flesh::slack`).
+const SLACK: f64 = 1.0 / 16_384.0;
+/// `2⁻⁴⁶`: η's share of the sizes (NERVUS.md: 128 `u`).
+const ETA: f64 = 1.0 / 70_368_744_177_664.0;
+/// π rounded up.
+const PI_UP: f64 = 3.141_592_653_589_793_6;
+/// 2π, the `f64` nearest.
+const TAU: f64 = 2.0 * dmath::PI;
+
+/// The source every reading names: what it rests on.
+const RESTS_ON: &str = "rests on caro's slack, counted and tested, not proved";
+
+/// A section's breadth toward the bone's side, from the field ([`read`]).
+static BREADTH: Instrument = Instrument::new(
+    "field.breadth",
+    Unit::M,
+    "a caro body's field read on rays in the plane square to a bone at a station (no mesh)",
+    "the middle of [sum of the inner discs' reaches toward +s and -s, sum of the outer polygon's]: discs the 1-Lipschitz field frees by |v| - slack - |z| - 3 eta, chained round the station; within half that width; rests on caro's slack (counted and tested, not proved)",
+);
+
+/// A section's depth in front of or behind the bone, from the field ([`read`]).
+static DEPTH: Instrument = Instrument::new(
+    "field.depth",
+    Unit::M,
+    "a caro body's field read on rays in the plane square to a bone at a station (no mesh)",
+    "the middle of [the inner discs' reach toward the front (or the back), the outer polygon's]: free discs chained round the station; within half that width; rests on caro's slack (counted and tested, not proved)",
+);
+
+/// The tape round a section, from the field ([`read`]): its hull's perimeter.
+static TAPE: Instrument = Instrument::new(
+    "field.tape",
+    Unit::M,
+    "a caro body's field read on rays in the plane square to a bone at a station (no mesh)",
+    "the middle of [perimeter of the hull of the inner discs' outermost points, perimeter of the outer polygon's hull]: the section's hull lies between (Cauchy); within half that width and (n + 4) u of each perimeter; rests on caro's slack (counted and tested, not proved)",
+);
+
+/// Why the area is not given (NERVUS.md, "Why the area is not given").
+pub const AREA_NOT_MEASURED: &str = "the area from the field has an upper bound only (the outer polygon); its lower bound needs a cover of the inside by certified discs, which is not built";
+
+/// Which surface a station reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Parts {
+    /// The bone's own section: a station any of whose rays meets another part's surface is not
+    /// measured, "fused with" that part.
+    Own,
+    /// The component of the section that holds the bone's point, whatever parts make it (the
+    /// spans are reported; nothing is refused for them).
+    Whole,
+}
+
+/// What a span of rays met.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Met {
+    /// Another part's surface: its own field reads less than the bone's there.
+    Another,
+    /// The bone's surface joined with another part's: that part reads within the join's width
+    /// of the bone's, so the join shapes the surface there.
+    Joined,
+}
+
+/// A run of consecutive rays whose crossings met one other part the same way.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Span {
+    /// The other part: its bone's name, or `swell N`.
+    pub part: String,
+    pub met: Met,
+    /// The first and the last ray's angle, radians from the side toward the front.
+    pub from: f64,
+    pub to: f64,
+    pub rays: usize,
+}
+
+/// One station read from the field ([`read`]).
+#[derive(Clone, Debug)]
+pub struct Outline {
+    pub bone: String,
+    /// Where along the bone (0 its head, 1 its tail).
+    pub t: f64,
+    /// The band asked for, metres.
+    pub band: f64,
+    pub breadth: Measured,
+    pub front: Measured,
+    pub back: Measured,
+    /// The tape round the section: its hull's perimeter.
+    pub tape: Measured,
+    /// Not measured, always ([`AREA_NOT_MEASURED`]).
+    pub area: Measured,
+    /// Rays kept round the station.
+    pub rays: usize,
+    /// Readings of the body's field.
+    pub evaluations: usize,
+    /// Readings of single parts' fields (which part each crossing is).
+    pub part_evaluations: usize,
+    /// The largest slack met, metres.
+    pub most_slack: f64,
+    /// The least disc kept, metres.
+    pub least_disc: f64,
+    /// Spans of rays whose crossing met another part (at most [`MAX_SPANS`]).
+    pub spans: Vec<Span>,
+    /// Spans past [`MAX_SPANS`], counted.
+    pub spans_left: usize,
+}
+
+/// The seeded faults the calibration is shown to fail on (tests only): each `false` here.
+#[derive(Clone, Copy, Debug, Default)]
+struct Faults {
+    /// The slack taken as 0 (in the certificates and the radii).
+    slack_zero: bool,
+    /// A disc's radius taken as `|v|`, not `|v| − σ` (the certificates keep the slack).
+    radius_v: bool,
+    /// The inside taken as where the field is positive.
+    wrong_sign: bool,
+}
+
+#[cfg(test)]
+thread_local! {
+    static FAULTS: std::cell::Cell<Faults> = const { std::cell::Cell::new(Faults { slack_zero: false, radius_v: false, wrong_sign: false }) };
+}
+
+fn faults() -> Faults {
+    #[cfg(test)]
+    {
+        FAULTS.with(std::cell::Cell::get)
+    }
+    #[cfg(not(test))]
+    {
+        Faults::default()
+    }
+}
+
+fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+fn norm1(a: [f64; 3]) -> f64 {
+    a[0].abs() + a[1].abs() + a[2].abs()
+}
+fn dist2(a: [f64; 2], b: [f64; 2]) -> f64 {
+    ((a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1])).sqrt()
+}
+
+/// A disc of the plane: its centre `(U, V)` and radius.
+#[derive(Clone, Copy, Debug)]
+struct Disc {
+    at: [f64; 2],
+    r: f64,
+}
+
+impl Disc {
+    /// Whether two discs overlap, with room for the distance's rounding.
+    fn meets(&self, o: &Disc) -> bool {
+        self.r > 0.0 && o.r > 0.0 && dist2(self.at, o.at) * (1.0 + 1.0e-12) < self.r + o.r
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Side {
+    In,
+    Out,
+    Unsure,
+}
+
+/// One reading of the field: its value, slack, side and disc.
+#[derive(Clone, Copy, Debug)]
+struct Point {
+    v: f64,
+    sigma: f64,
+    side: Side,
+    disc: Disc,
+    eta: f64,
+}
+
+/// Reads the field at points of the station's plane, counting.
+struct Reader<'a> {
+    field: &'a dyn Fn([f32; 3]) -> f32,
+    scale: f64,
+    c: [f64; 3],
+    fr: [[f64; 3]; 3],
+    c1: f64,
+    evals: usize,
+    most_slack: f64,
+    most_eta: f64,
+}
+
+impl Reader<'_> {
+    /// The point `t` out along the ray at angle `θ` (its sine and cosine).
+    fn at(&self, sc: (f64, f64), t: f64) -> [f64; 3] {
+        let [_, s, w] = self.fr;
+        [0, 1, 2].map(|k| self.c[k] + t * (sc.1 * s[k] + sc.0 * w[k]))
+    }
+
+    /// The field at `p` rounded to `f32`, with its certified disc (NERVUS.md, "A disc certified
+    /// free").
+    fn read(&mut self, p: [f64; 3]) -> Point {
+        self.evals += 1;
+        let q = p.map(|x| x as f32);
+        let v = f64::from((self.field)(q));
+        let qd = q.map(f64::from);
+        let f = faults();
+        let sigma = if f.slack_zero { 0.0 } else { up(norm1(qd) + self.scale, 2) * SLACK };
+        let [e, s, w] = self.fr;
+        let d = sub(qd, self.c);
+        let z = dot(d, e);
+        let at = [dot(d, s), dot(d, w)];
+        let eta = ETA * (self.c1 + norm1(d) + v.abs());
+        let side = if f.wrong_sign {
+            if v - sigma > 0.0 {
+                Side::In
+            } else if v + sigma < 0.0 {
+                Side::Out
+            } else {
+                Side::Unsure
+            }
+        } else if v + sigma < 0.0 {
+            Side::In
+        } else if v - sigma > 0.0 {
+            Side::Out
+        } else {
+            Side::Unsure
+        };
+        let less = if f.radius_v { 0.0 } else { sigma };
+        let r = v.abs() - less - z.abs() - 3.0 * eta;
+        self.most_slack = self.most_slack.max(sigma);
+        self.most_eta = self.most_eta.max(eta);
+        Point { v, sigma, side, disc: Disc { at, r }, eta }
+    }
+}
+
+/// What the search on one ray came to.
+enum Found {
+    /// The crossing as found, and the inner and outer points, both certified.
+    Pair(f64, Point, Point),
+    /// No certified pair, and why (with the numbers).
+    Miss(String),
+}
+
+fn certified(a: &Point, b: &Point) -> bool {
+    a.side == Side::In && b.side == Side::Out && a.disc.r > 0.0 && b.disc.r > 0.0
+}
+
+/// Why a pair is not certified, with a band that would serve where the inner or outer point read
+/// under its slack (estimated from the field's slope on the ray: NERVUS.md).
+fn why_not(theta: f64, band: f64, a: &Point, b: &Point) -> String {
+    let weak = if a.v.abs() <= b.v.abs() { a } else { b };
+    let wanted = if weak.v.abs() > 0.0 { band * (weak.sigma + weak.eta) / weak.v.abs() * 2.0 } else { f64::INFINITY };
+    format!(
+        "at {theta:.6} rad ({:.3} deg) the points {band:e} m apart read {:e} and {:e} against a slack of {:e}: not both certified (a band of about {wanted:.2e} m would serve there, the engine's estimate from the field's slope on the ray)",
+        theta * 180.0 / dmath::PI,
+        a.v,
+        b.v,
+        weak.sigma
+    )
+}
+
+/// The crossing on the ray at `θ` near `guess`, and a certified pair `W` apart about it
+/// (NERVUS.md, "The crossing on a ray").
+fn find(rd: &mut Reader<'_>, theta: f64, guess: f64, band: f64, far: f64) -> Found {
+    let sc = dmath::sin_cos_f64(theta);
+    let half = band / 2.0;
+    let pair = |rd: &mut Reader<'_>, tc: f64| {
+        let a = rd.read(rd.at(sc, (tc - half).max(0.0)));
+        let b = rd.read(rd.at(sc, tc + half));
+        (a, b)
+    };
+    let (a, b) = pair(rd, guess);
+    let (mut lo, mut flo, mut hi, mut fhi) = ((guess - half).max(0.0), a.v, guess + half, b.v);
+    if a.v < 0.0 && b.v > 0.0 {
+        let star = lo + (hi - lo) * (-a.v) / (b.v - a.v);
+        if (star - guess).abs() <= band / 16.0 && certified(&a, &b) {
+            return Found::Pair(guess, a, b);
+        }
+        let (a2, b2) = pair(rd, star);
+        if a2.v < 0.0 && b2.v > 0.0 {
+            if certified(&a2, &b2) {
+                return Found::Pair(star, a2, b2);
+            }
+            (lo, flo, hi, fhi) = ((star - half).max(0.0), a2.v, star + half, b2.v);
+        }
+    }
+    // Grow a bracket by doubling, then narrow it by false position (Illinois) to a sixteenth.
+    let mut step = band;
+    let mut grown = 0;
+    while flo >= 0.0 {
+        if lo <= 0.0 || grown > 64 {
+            return Found::Miss(format!("at {theta:.6} rad no point inside was found between the bone's point and {hi:e} m out"));
+        }
+        lo = (lo - step).max(0.0);
+        flo = rd.read(rd.at(sc, lo)).v;
+        step *= 2.0;
+        grown += 1;
+    }
+    step = band;
+    while fhi <= 0.0 {
+        if hi > far || grown > 128 {
+            return Found::Miss(format!("at {theta:.6} rad no point outside was found within {far:e} m"));
+        }
+        hi += step;
+        fhi = rd.read(rd.at(sc, hi)).v;
+        step *= 2.0;
+        grown += 1;
+    }
+    let mut side = 0i8;
+    for _ in 0..64 {
+        if hi - lo < band / 16.0 {
+            break;
+        }
+        let m = (lo * fhi - hi * flo) / (fhi - flo);
+        let m = if m > lo && m < hi { m } else { lo + (hi - lo) / 2.0 };
+        let fm = rd.read(rd.at(sc, m)).v;
+        if fm < 0.0 {
+            lo = m;
+            flo = fm;
+            if side == -1 {
+                fhi /= 2.0;
+            }
+            side = -1;
+        } else {
+            hi = m;
+            fhi = fm;
+            if side == 1 {
+                flo /= 2.0;
+            }
+            side = 1;
+        }
+    }
+    let tc = (lo * fhi - hi * flo) / (fhi - flo);
+    let tc = if tc >= lo && tc <= hi { tc } else { lo + (hi - lo) / 2.0 };
+    let (a, b) = pair(rd, tc);
+    if certified(&a, &b) {
+        Found::Pair(tc, a, b)
+    } else {
+        Found::Miss(why_not(theta, band, &a, &b))
+    }
+}
+
+/// One kept ray.
+struct Ray {
+    theta: f64,
+    tc: f64,
+    inner: Disc,
+    outer: Disc,
+}
+
+/// The name of part `i` of `flesh`, its bone's in `s` where it is a bone's.
+fn part_name(flesh: &Flesh, s: &Skeleton, i: usize) -> String {
+    match flesh.part_of(i) {
+        PartOf::Bone(b) => s.bones().get(b).map_or_else(|| format!("bone {b}"), |x| x.name.clone()),
+        PartOf::Swell(k) => format!("swell {k}"),
+    }
+}
+
+/// The station of bone `bone` (numbered as the flesh numbers its bones, `PartOf::Bone(i)` the
+/// skeleton's bone `i`, as [`Skeleton::of_body`] and the recipe's body both number them) at `t`
+/// along it, read from the field of `flesh` with points `band` metres apart on each ray
+/// (NERVUS.md, "The outline read from the field"). Not measured, with the place and the reason,
+/// where any certificate fails: the bone's point not certified inside, a chain that does not
+/// close, a trace that does not reach the first ray, the ceiling of readings; and with
+/// [`Parts::Own`], a station any of whose rays meets another part's surface.
+pub fn read(flesh: &Flesh, s: &Skeleton, bone: usize, t: f64, band: f64, parts: Parts) -> Result<Outline, NotMeasured> {
+    read_by(&|q| flesh.value(q), flesh, s, bone, t, band, parts)
+}
+
+/// [`read`] with the body's field read through `field` (the calibration's worst slack: a field
+/// that errs by up to the slack). Private: it mints readings for whatever `field` gives.
+fn read_by(field: &dyn Fn([f32; 3]) -> f32, flesh: &Flesh, s: &Skeleton, bone: usize, t: f64, band: f64, parts: Parts) -> Result<Outline, NotMeasured> {
+    let b = s.bones().get(bone).ok_or_else(|| NotMeasured::new(format!("no bone {bone}")))?;
+    if !(band.is_finite() && band >= BAND.0 && band <= BAND.1) {
+        return Err(NotMeasured::new(format!("a band of {band} m: from {} to {} m", BAND.0, BAND.1)));
+    }
+    if !(t.is_finite() && t >= f64::from(crate::caro::ALONG.0) && t <= f64::from(crate::caro::ALONG.1)) {
+        return Err(NotMeasured::new(format!("station {t} is not along the bone")));
+    }
+    let fr = frame(b).ok_or_else(|| NotMeasured::new(format!("'{}' has no length: no plane is square to it", b.name)))?;
+    let own = (0..flesh.parts()).find(|&i| flesh.part_of(i) == PartOf::Bone(bone));
+    if parts == Parts::Own && own.is_none() {
+        return Err(NotMeasured::new(format!("'{}' has no flesh of its own to read", b.name)));
+    }
+    let head = b.head.map(f64::from);
+    let along = sub(b.tail.map(f64::from), head);
+    let c = [0, 1, 2].map(|k| head[k] + t * along[k]);
+    let far = match flesh.reach_box(0.0) {
+        Some((lo, hi)) => (0..3).map(|k| (f64::from(lo[k]) - c[k]).abs().max((f64::from(hi[k]) - c[k]).abs())).map(|x| x * x).sum::<f64>().sqrt() * 1.01,
+        None => 10.0,
+    };
+    let name = format!("'{}' at {t}", b.name);
+    let mut rd = Reader { field, scale: f64::from(flesh.scale()), c, fr, c1: norm1(c), evals: 0, most_slack: 0.0, most_eta: 0.0 };
+    let refuse = |why: String, rd: &Reader<'_>| Err(NotMeasured::new(format!("not proved at {name}: {why} ({} readings)", rd.evals)));
+
+    // The bone's point, and the trace out along ray 0 by free discs.
+    let start = rd.read(c);
+    if start.side != Side::In || start.disc.r <= 0.0 {
+        return refuse(format!("the bone's point is not certified inside (the field reads {:e} there, its slack {:e})", start.v, start.sigma), &rd);
+    }
+    let ray0 = (0.0, 1.0);
+    let mut trace = vec![start.disc];
+    let mut t0 = 0.0;
+    let mut last = start;
+    while rd.evals < MAX_EVALUATIONS {
+        if last.disc.r < band / 4.0 {
+            break;
+        }
+        let next = t0 + 0.9 * last.disc.r;
+        let p = rd.read(rd.at(ray0, next));
+        if p.side != Side::In || p.disc.r <= 0.0 || !p.disc.meets(trace.last().unwrap_or(&p.disc)) {
+            break;
+        }
+        trace.push(p.disc);
+        t0 = next;
+        last = p;
+    }
+    let first = match find(&mut rd, 0.0, t0 + last.v.abs(), band, far) {
+        Found::Pair(tc, a, b) => Ray { theta: 0.0, tc, inner: a.disc, outer: b.disc },
+        Found::Miss(why) => return refuse(format!("ray 0 finds no certified pair: {why}"), &rd),
+    };
+    // The trace must reach the first ray's inner disc.
+    let mut joined = trace.last().is_some_and(|d| d.meets(&first.inner));
+    while !joined && rd.evals < MAX_EVALUATIONS && last.disc.r > 0.0 {
+        let next = t0 + 0.9 * last.disc.r;
+        if next >= first.tc {
+            break;
+        }
+        let p = rd.read(rd.at(ray0, next));
+        if p.side != Side::In || p.disc.r <= 0.0 || !trace.last().is_some_and(|d| p.disc.meets(d)) {
+            break;
+        }
+        trace.push(p.disc);
+        t0 = next;
+        last = p;
+        joined = p.disc.meets(&first.inner);
+    }
+    if !joined {
+        return refuse(format!("the trace of free discs from the bone's point does not reach ray 0's inner disc ({} discs, last {:e} m out)", trace.len(), t0), &rd);
+    }
+
+    // The rays round the station.
+    let next_step = |r: &Ray| (GROW * r.inner.r.min(r.outer.r) / (r.outer.at[0] * r.outer.at[0] + r.outer.at[1] * r.outer.at[1]).sqrt()).min(STEP_MOST);
+    let mut step = next_step(&first);
+    let mut rays = vec![first];
+    let mut miss = String::new();
+    let mut part_evals = 0usize;
+    loop {
+        let Some(last) = rays.last() else { break };
+        if rd.evals + part_evals >= MAX_EVALUATIONS {
+            let share = last.theta / TAU;
+            let total = if share > 0.0 { rd.evals as f64 / share } else { f64::INFINITY };
+            return refuse(
+                format!(
+                    "past {MAX_EVALUATIONS} readings with {:.1}% of the way round closed (about {total:.0} would be needed; a band of about {:.2e} m would fit, the engine's estimate from that share)",
+                    share * 100.0,
+                    band * total / MAX_EVALUATIONS as f64
+                ),
+                &rd,
+            );
+        }
+        if step < STEP_LEAST {
+            return refuse(
+                format!(
+                    "the chain does not close near {:.6} rad ({:.3} deg): the step fell under {STEP_LEAST:e} rad; the last discs kept {:e} m inside and {:e} m outside, the slack {:e} m; {miss}",
+                    last.theta,
+                    last.theta * 180.0 / dmath::PI,
+                    last.inner.r,
+                    last.outer.r,
+                    rd.most_slack
+                ),
+                &rd,
+            );
+        }
+        if last.theta + step >= TAU {
+            if last.outer.meets(&rays[0].outer) {
+                break;
+            }
+            step = (TAU - last.theta) / 2.0;
+            continue;
+        }
+        let (theta, guess, inner, outer) = (last.theta + step, last.tc, last.inner, last.outer);
+        match find(&mut rd, theta, guess, band, far) {
+            Found::Pair(tc, a, b) if a.disc.meets(&inner) && b.disc.meets(&outer) => {
+                let ray = Ray { theta, tc, inner: a.disc, outer: b.disc };
+                step = next_step(&ray);
+                rays.push(ray);
+            }
+            Found::Pair(..) => {
+                miss = format!("at {theta:.6} rad the pair found does not meet the last ray's discs");
+                step /= 2.0;
+            }
+            Found::Miss(why) => {
+                miss = why;
+                step /= 2.0;
+            }
+        }
+    }
+
+    // The outer polygon must wind round the bone's point (the origin of the plane).
+    let mut winding = 0i64;
+    for i in 0..rays.len() {
+        let (a, bb) = (rays[i].outer.at, rays[(i + 1) % rays.len()].outer.at);
+        let x = a[0] * bb[1] - a[1] * bb[0];
+        if a[1] <= 0.0 {
+            if bb[1] > 0.0 && x > 0.0 {
+                winding += 1;
+            }
+        } else if bb[1] <= 0.0 && x < 0.0 {
+            winding -= 1;
+        }
+    }
+    if winding == 0 {
+        return refuse(format!("the outer chain of {} rays does not wind round the bone's point", rays.len()), &rd);
+    }
+
+    // Which part each crossing is.
+    let mut spans: Vec<Span> = Vec::new();
+    let mut spans_left = 0usize;
+    let mut current: Option<(usize, Met)> = None;
+    let mut near = Vec::new();
+    let k = f64::from(flesh.smooth());
+    for ray in &rays {
+        let x = rd.at(dmath::sin_cos_f64(ray.theta), ray.tc).map(|v| v as f32);
+        flesh.meets(x, 0.0, &mut near);
+        let mut own_v = None;
+        let mut other: Option<(f64, usize)> = None;
+        for &j in &near {
+            let j = usize::from(j);
+            if j >= flesh.parts() {
+                continue;
+            }
+            part_evals += 1;
+            let v = f64::from(flesh.part_field(j, x));
+            if Some(j) == own {
+                own_v = Some(v);
+            } else if other.is_none_or(|(o, _)| v < o) {
+                other = Some((v, j));
+            }
+        }
+        let label = match (own_v, other) {
+            (None, Some((_, j))) => Some((j, Met::Another)),
+            (Some(o), Some((v, j))) if v < o => Some((j, Met::Another)),
+            (Some(o), Some((v, j))) if v < o + k => Some((j, Met::Joined)),
+            _ => None,
+        };
+        match (label, current) {
+            (Some(l), Some(cur)) if l == cur => {
+                if let Some(sp) = spans.last_mut().filter(|_| spans_left == 0) {
+                    sp.to = ray.theta;
+                    sp.rays += 1;
+                }
+            }
+            (Some((j, met)), _) => {
+                if spans.len() < MAX_SPANS {
+                    spans.push(Span { part: part_name(flesh, s, j), met, from: ray.theta, to: ray.theta, rays: 1 });
+                } else {
+                    spans_left += 1;
+                }
+            }
+            (None, _) => {}
+        }
+        current = label;
+    }
+    let fused: Vec<&Span> = spans.iter().filter(|sp| sp.met == Met::Another).collect();
+    let refused = (parts == Parts::Own && (!fused.is_empty() || spans_left > 0)).then(|| {
+        let list: Vec<String> = fused.iter().map(|sp| format!("'{}' from {:.4} to {:.4} rad ({} rays)", sp.part, sp.from, sp.to, sp.rays)).collect();
+        format!("fused with another part at {name}: its surface there is {}{}, not '{}''s own", list.join(", "), if spans_left > 0 { format!(" and {spans_left} spans more") } else { String::new() }, b.name)
+    });
+
+    // The intervals (NERVUS.md, "The readings").
+    let eta = rd.most_eta;
+    let widen = |lo: f64, hi: f64| {
+        let pad = eta + 4.0 * U * (lo.abs() + hi.abs());
+        (lo - pad, hi + pad)
+    };
+    let support = |pick: &dyn Fn([f64; 2]) -> f64| {
+        let lo = rays.iter().map(|r| pick(r.inner.at) + r.inner.r).fold(f64::NEG_INFINITY, f64::max);
+        let hi = rays.iter().map(|r| pick(r.outer.at)).fold(f64::NEG_INFINITY, f64::max);
+        widen(lo, hi)
+    };
+    let side_pos = support(&|p| p[0]);
+    let side_neg = support(&|p| -p[0]);
+    let front_i = support(&|p| p[1]);
+    let back_i = support(&|p| -p[1]);
+    let breadth_i = widen(side_pos.0 + side_neg.0, side_pos.1 + side_neg.1);
+    let perimeter = |pts: &[[f64; 2]]| {
+        let h = hull(pts);
+        let n = h.len();
+        let p: f64 = (0..n).map(|i| dist2(h[i], h[(i + 1) % n])).sum();
+        (p, n as f64)
+    };
+    let rims: Vec<[f64; 2]> = rays
+        .iter()
+        .map(|r| {
+            let (sn, cs) = dmath::sin_cos_f64(r.theta);
+            let reach = r.inner.r * (1.0 - 1.0e-12);
+            [r.inner.at[0] + reach * cs, r.inner.at[1] + reach * sn]
+        })
+        .collect();
+    let outs: Vec<[f64; 2]> = rays.iter().map(|r| r.outer.at).collect();
+    let (p_in, n_in) = perimeter(&rims);
+    let (p_out, n_out) = perimeter(&outs);
+    let tape_i = (p_in * (1.0 - (n_in + 4.0) * U) - 4.0 * eta, p_out * (1.0 + (n_out + 4.0) * U) + 2.0 * PI_UP * eta + 4.0 * eta);
+    let from = format!("the field of a caro body at {name}, band {band:e} m, {} rays; {RESTS_ON}", rays.len());
+    let reading = |inst: &'static Instrument, (lo, hi): (f64, f64)| -> Measured {
+        if let Some(why) = &refused {
+            return not_measured(why.clone());
+        }
+        if !(lo.is_finite() && hi.is_finite() && lo <= hi) {
+            return not_measured(format!("the interval [{lo:e}, {hi:e}] at {name} is empty"));
+        }
+        let mid = lo + (hi - lo) / 2.0;
+        inst.within(mid, up((hi - mid).max(mid - lo), 2), from.clone())
+    };
+    let least_disc = rays.iter().map(|r| r.inner.r.min(r.outer.r)).fold(f64::INFINITY, f64::min);
+    Ok(Outline {
+        bone: b.name.clone(),
+        t,
+        band,
+        breadth: reading(&BREADTH, breadth_i),
+        front: reading(&DEPTH, front_i),
+        back: reading(&DEPTH, back_i),
+        tape: reading(&TAPE, tape_i),
+        area: not_measured(format!("{AREA_NOT_MEASURED} (at {name})")),
+        rays: rays.len(),
+        evaluations: rd.evals,
+        part_evaluations: part_evals,
+        most_slack: rd.most_slack,
+        least_disc,
+        spans,
+        spans_left,
+    })
+}
+
+/// The instruments of this file with their cases: what the gate calibrates.
+pub fn calibrated() -> &'static [Calibrated] {
+    static LIST: [Calibrated; 3] = [Calibrated::new(&BREADTH, cases::breadth), Calibrated::new(&DEPTH, cases::depth), Calibrated::new(&TAPE, cases::tape)];
+    &LIST
+}
+
+mod cases;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn run_all() -> Vec<String> {
+        calibrated().iter().flat_map(|e| e.run().failures).collect()
+    }
+
+    /// Every instrument here holds its calibration (the gate runs the same list).
+    #[test]
+    fn every_field_instrument_holds_its_calibration() {
+        let failures = run_all();
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    /// The seeded faults fail the calibration: the slack taken as 0, a disc's radius taken as
+    /// `|v|` (both caught by the capsule read through a field that errs by 0.99 of its slack away
+    /// from zero, the worst the slack allows), and the inside taken where the field is positive.
+    #[test]
+    fn every_seeded_fault_fails_the_calibration() {
+        let none = Faults::default();
+        for (name, f, caught_by) in [
+            ("slack taken as 0", Faults { slack_zero: true, ..none }, "worst slack"),
+            ("radius |v|", Faults { radius_v: true, ..none }, "worst slack"),
+            ("inside where positive", Faults { wrong_sign: true, ..none }, "capsule"),
+        ] {
+            FAULTS.with(|c| c.set(f));
+            let failures = run_all();
+            FAULTS.with(|c| c.set(Faults::default()));
+            assert!(failures.iter().any(|x| x.starts_with("field.") && x.contains(caught_by)), "{name}: no case of '{caught_by}' failed: {failures:?}");
+        }
+    }
+
+    /// Every station of the calibration is read (none dropped unseen), and the report has one
+    /// line a station.
+    #[test]
+    fn every_field_station_is_read() {
+        let unread = cases::unread();
+        assert!(unread.is_empty(), "{}", unread.join("\n"));
+        let report = cases::report();
+        assert_eq!(report.lines().count(), cases::STATIONS, "{report}");
+        for entry in calibrated() {
+            let per = if entry.name() == "field.depth" { 2 * cases::STATIONS } else { cases::STATIONS };
+            assert_eq!(entry.cases().len(), per, "{}", entry.name());
+        }
+    }
+
+    /// The fused station is refused by name: the bent limbs at the lower bone's head, where its
+    /// plane cuts the upper bone's flesh too; read whole, it is measured.
+    #[test]
+    fn a_station_fused_with_another_part_is_not_measured_by_name() {
+        let (flesh, s) = cases::bent_body();
+        let own = read(&flesh, &s, 1, 0.0, 2.0e-3, Parts::Own).unwrap_or_else(|e| panic!("{}", e.why()));
+        let why = own.breadth.as_ref().err().map(|e| e.why().to_owned()).unwrap_or_default();
+        assert!(why.contains("fused with") && why.contains("'upper'"), "{own:?}");
+        assert!(own.spans.iter().any(|sp| sp.met == Met::Another && sp.part == "upper"), "{:?}", own.spans);
+        let whole = read(&flesh, &s, 1, 0.0, 2.0e-3, Parts::Whole).unwrap_or_else(|e| panic!("{}", e.why()));
+        assert!(whole.breadth.is_ok() && whole.tape.is_ok(), "{whole:?}");
+        // Away from the join every ray is the lower bone's own.
+        let mid = read(&flesh, &s, 1, 0.5, 2.0e-3, Parts::Own).unwrap_or_else(|e| panic!("{}", e.why()));
+        assert!(mid.spans.is_empty() && mid.tape.is_ok(), "{:?}", mid.spans);
+    }
+
+    /// A band under the field's floor is not proved, with the place and a band that would serve;
+    /// the ceiling of readings is refused with the band that would fit.
+    #[test]
+    fn a_band_under_the_floor_or_past_the_ceiling_is_refused_with_numbers() {
+        let (flesh, s) = cases::far_capsule();
+        let why = read(&flesh, &s, 0, 0.5, 2.0e-5, Parts::Own).err().map(|e| e.why().to_owned()).unwrap_or_default();
+        assert!(why.starts_with("not proved") && why.contains("would serve"), "{why}");
+        for bad in [0.0, -1.0, f64::NAN, 1.0] {
+            assert!(read(&flesh, &s, 0, 0.5, bad, Parts::Own).is_err(), "band {bad}");
+        }
+    }
+}
