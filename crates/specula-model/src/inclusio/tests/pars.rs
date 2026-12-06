@@ -1,13 +1,15 @@
 //! Build item 4 (DISTANCE_FIELDS.md 7.15): a part's enclosure held as the text prescribes:
 //! (a) the `f64` instance inside the `Iv` instance at points, (b) box tests straddling each
 //! selector, (c) agreement with caro's `f32` field as a tolerance, (d) an independent `f64`
-//! oracle with the exact derived numbers; and each of the seven seeded faults seen failing.
+//! oracle with the exact derived numbers; and each of the seven seeded faults seen failing;
+//! (b) again over boxes long along each selector's argument and thin across, with one seeded
+//! fault for each branch a selector can drop, each seen failing there.
 //! No test asks an enclosure to hold caro's `f32` value.
 
 use super::super::pars::{Faults, Num, FAULTS};
 use super::{bodies, Rng};
 use crate::caro::{Bone, Facts, Flesh, PartNumbers};
-use crate::inclusio::{Derived, Parts};
+use crate::inclusio::{proved, Derived, Parts};
 use specula_core::dmath;
 use specula_core::intervallum::{Iv, Iv3};
 
@@ -521,4 +523,137 @@ fn every_seeded_fault_of_item_4_fails() {
     }
 }
 
+/// The bodies of the long boxes: the first ten of item 1's set, the median man and woman, the
+/// legs (7.13's local divisor) and the aligned bones (a box in the world a box in the frame).
+fn long_box_bodies() -> Vec<Body> {
+    let all = all_bodies();
+    made(&all[..10].iter().chain(&all[all.len() - MADE_HERE - 2..]).cloned().collect::<Vec<_>>())
+}
+
+/// **(b), long and thin**: at each selector of every bone part, a box long along the
+/// selector's argument (the hull of a segment 2 mm and 2 cm long across it) and thin across
+/// (a point on the aligned bones; the hull of the segment elsewhere), so that a branch the box
+/// allows and the enclosure dropped leaves the `f64` instance outside (1 mm cubes hide it:
+/// the spread across is wider than the dropped branch's difference). Along `t` across every
+/// station (the piece, R3), each end (the cap, R9) and each knot (the segment, R11); along `v`
+/// across `o_v` (front or back, R7). Where the enclosure is proved it holds the instance at 21
+/// points of the segment. Returns the kinds met; `Err` names the first point outside.
+fn long_boxes(bodies: &[Body], seed: u64) -> Result<std::collections::BTreeMap<&'static str, usize>, String> {
+    let mut r = Rng(seed);
+    let mut met = std::collections::BTreeMap::new();
+    for b in bodies {
+        for i in 0..b.numbers.len() {
+            let PartNumbers::Bone(s) = &b.numbers[i] else { continue };
+            let (o, fr, t0, t1, reach) = site(b, i);
+            // (kind, the point's [t, u, v], the axis the segment runs along)
+            let mut sites: Vec<(&'static str, D3, usize)> = Vec::new();
+            let across = |r: &mut Rng| [r.range(-1.0, 1.0) * reach, r.range(-1.0, 1.0) * reach];
+            for &(u, v) in &[(0.0, 0.6), (0.6, -0.3), (0.0, 0.0)] {
+                let (u, v) = (u * reach, v * reach);
+                for &t in &s.stations[1..s.count.saturating_sub(1).max(1)] {
+                    sites.push(("station", [f64::from(t), u, v], 0));
+                }
+                for t in [t0, t1] {
+                    sites.push(("end", [t, u, v], 0));
+                }
+            }
+            if s.local {
+                for (j, p) in s.pieces[..s.count.saturating_sub(1)].iter().enumerate() {
+                    let (a, z) = (f64::from(s.stations[j]), f64::from(s.stations[j + 1]));
+                    for k in 1..usize::from(p.sub.max(1)) {
+                        // (On the axis too, where `ψ` is largest and the divisor's slope shows.)
+                        let t = a + (z - a) * k as f64 / f64::from(p.sub.max(1));
+                        let [u, v] = across(&mut r);
+                        sites.push(("knot", [t, u, v], 0));
+                        sites.push(("knot", [t, 0.0, 0.0], 0));
+                    }
+                }
+            }
+            if !s.plain {
+                for _ in 0..3 {
+                    let tau = r.range(t0, t1);
+                    let mut j = 0;
+                    while j + 2 < s.count && tau > f64::from(s.stations[j + 1]) {
+                        j += 1;
+                    }
+                    let f = if s.count == 1 { 0.0 } else { ((tau - f64::from(s.stations[j])) / f64::from(s.stations[j + 1] - s.stations[j])).clamp(0.0, 1.0) };
+                    let p = &s.pieces[j];
+                    let u = cubic(p.ou, f) + r.range(-1.0, 1.0) * reach;
+                    sites.push(("middle", [tau, u, cubic(p.ov, f)], 2));
+                }
+            }
+            for (kind, l, axis) in sites {
+                // Both ways, and (across a knot) one way past it: the segment's own spread.
+                let reaches: &[(f64, f64)] = if kind == "knot" { &[(0.001, 0.001), (0.01, 0.01), (1e-6, 0.01), (0.01, 1e-6)] } else { &[(0.001, 0.001), (0.01, 0.01)] };
+                for &(below, above) in reaches {
+                    let half = below.max(above);
+                    let (mut a, mut z) = (l, l);
+                    a[axis] -= below;
+                    z[axis] += above;
+                    let (a, z) = (at(o, fr, a), at(o, fr, z));
+                    let (lo, hi) = ([0, 1, 2].map(|c| a[c].min(z[c])), [0, 1, 2].map(|c| a[c].max(z[c])));
+                    let bx = Iv3::new(lo, hi).expect("a box");
+                    let e = b.parts.part(i, bx);
+                    // (Over a box this long on a tilted bone an enclosure may be unbounded, a
+                    // division by an interval that holds 0: "not proved", which holds anything,
+                    // so it tests nothing and is not counted.)
+                    if !proved(e) {
+                        *met.entry("not proved").or_insert(0) += 1;
+                        continue;
+                    }
+                    *met.entry(kind).or_insert(0) += 1;
+                    for q in 0..=20 {
+                        let y = [0, 1, 2].map(|c| (a[c] + (z[c] - a[c]) * f64::from(q) / 20.0).clamp(lo[c], hi[c]));
+                        let v = b.parts.part_f64(i, y);
+                        if !e.contains(v) {
+                            return Err(format!("(b) f64 instance {v} at {y:?} outside the long box's {e:?} (part {i}, across a {kind}, {half} m each way)"));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(met)
+}
+
+/// (b) over long thin boxes across every selector: the stations, the ends, the knots and
+/// `v = o_v`.
+#[test]
+fn a_long_thin_box_across_each_selector_holds_the_f64_instance() {
+    let met = long_boxes(&long_box_bodies(), 0x10_96).unwrap_or_else(|e| panic!("{e}"));
+    for kind in ["station", "end", "knot", "middle"] {
+        assert!(met.get(kind).copied().unwrap_or(0) > 0, "no long box across a {kind}: {met:?}");
+    }
+}
+
+/// One seeded fault for each branch a selector can drop (R3's first and last piece, R7's front
+/// and back, R9's tail cap), each seen failing the long boxes; with none, they pass on the same
+/// bodies. **R11's segments are not held here:** a first or last segment dropped was not seen
+/// failing at 17,712 knot boxes of these bodies (both ways and one way past the knot, 1 mm to
+/// 3 cm, on the axis and off it; 2026-12-06): the dropped branch differs from the kept one's
+/// extension by the divisor's kink times the distance, which stayed under the enclosure's own
+/// spread over the box. Only the midpoint fault and [`the_tie`] hold that selector. (R9's head side is not among them: where a box
+/// straddles `t_J` and the tail's branch is taken, that branch at a point of the shaft reads `t`
+/// held to `t_J`, `ε = 0`, `n = n_s`: the head side's own value. Dropping it changes no
+/// enclosure, so no test can hold it and it is not a fault.)
+#[test]
+fn every_dropped_branch_fails_a_long_box() {
+    let none = Faults::default();
+    let failed = |f: Faults| -> bool {
+        FAULTS.with(|c| c.set(f));
+        let seen = long_boxes(&long_box_bodies(), 0x10_96).is_err();
+        FAULTS.with(|c| c.set(Faults::default()));
+        seen
+    };
+    for (name, f) in [
+        ("R3's first piece dropped", Faults { first_piece_dropped: true, ..none }),
+        ("R3's last piece dropped", Faults { last_piece_dropped: true, ..none }),
+        ("R7's front dropped", Faults { front_dropped: true, ..none }),
+        ("R7's back dropped", Faults { back_dropped: true, ..none }),
+        ("R9's tail cap dropped", Faults { tail_cap_dropped: true, ..none }),
+    ] {
+        assert!(failed(f), "{name}: not seen failing a long box");
+    }
+    assert!(!failed(none), "the long boxes fail with no fault");
+}
 

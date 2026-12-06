@@ -250,11 +250,21 @@ pub(crate) struct Faults {
     pub(crate) segment_nearest: bool,
     /// Every selector read at its argument's middle: one branch, no hull (fails (b)).
     pub(crate) midpoint_branch: bool,
+    /// R3: the first piece a box allows dropped (only `τ_hi`'s piece read).
+    pub(crate) first_piece_dropped: bool,
+    /// R3: the last piece a box allows dropped (only `τ_lo`'s piece read).
+    pub(crate) last_piece_dropped: bool,
+    /// R7: the front's branch taken only where all of `v − o_v` is at or above 0.
+    pub(crate) front_dropped: bool,
+    /// R7: the back's branch taken only where all of `v − o_v` is below 0.
+    pub(crate) back_dropped: bool,
+    /// R9: the tail cap taken only where all of `t` is past `t_J` (the review's seed).
+    pub(crate) tail_cap_dropped: bool,
 }
 
 #[cfg(test)]
 thread_local! {
-    pub(crate) static FAULTS: std::cell::Cell<Faults> = const { std::cell::Cell::new(Faults { span_f32: false, cap_one_f32: false, inv_f32: false, front_back_swapped: false, side_across_swapped: false, segment_nearest: false, midpoint_branch: false }) };
+    pub(crate) static FAULTS: std::cell::Cell<Faults> = const { std::cell::Cell::new(Faults { span_f32: false, cap_one_f32: false, inv_f32: false, front_back_swapped: false, side_across_swapped: false, segment_nearest: false, midpoint_branch: false, first_piece_dropped: false, last_piece_dropped: false, front_dropped: false, back_dropped: false, tail_cap_dropped: false }) };
 }
 
 fn faults() -> Faults {
@@ -455,6 +465,8 @@ fn bone<N: Num>(s: &ShaftNumbers, inp: &Inputs<N>, l: [N; 3]) -> N {
     let tau = t.clamp(t0, tj);
     let (lo, hi) = tau.ends();
     let (first, last) = if s.count <= 1 { (0, 0) } else { (piece_of(s, lo), piece_of(s, hi)) };
+    let fl = faults();
+    let (first, last) = if fl.first_piece_dropped { (last, last) } else if fl.last_piece_dropped { (first, first) } else { (first, last) };
     let mut acc = None;
     for i in first..=last {
         let f = if s.count <= 1 { N::of(0.0) } else { ((tau - N::of(f64::from(s.pieces[i].t0))) / inp.spans[i]).clamp(0.0, 1.0) };
@@ -532,11 +544,13 @@ fn weak<N: Num>(s: &ShaftNumbers, inp: &Inputs<N>, l: [N; 3], i: usize, f: N) ->
     let alpha = (u.abs() / a).clamp(0.0, f64::INFINITY);
     let (front, back) = if faults().front_back_swapped { (back, front) } else { (front, back) };
     let (vlo, vhi) = v.ends();
+    let fl = faults();
+    let (front_from, back_from) = (if fl.front_dropped { vlo } else { vhi }, if fl.back_dropped { vhi } else { vlo });
     let mut ns = None;
-    if vhi >= 0.0 {
+    if front_from >= 0.0 {
         ns = hull(ns, gauge(one, alpha, (v.clamp(0.0, f64::INFINITY).abs() / front).clamp(0.0, f64::INFINITY), square));
     }
-    if vlo < 0.0 {
+    if back_from < 0.0 {
         ns = hull(ns, gauge(one, alpha, (v.clamp(f64::NEG_INFINITY, 0.0).abs() / back).clamp(0.0, f64::INFINITY), square));
     }
     let ns = ns.unwrap_or(zero);
@@ -546,7 +560,8 @@ fn weak<N: Num>(s: &ShaftNumbers, inp: &Inputs<N>, l: [N; 3], i: usize, f: N) ->
     let t = l[0];
     let (tlo, thi) = t.ends();
     let mut n = None;
-    for (end, take, part) in [(0, tlo <= tj, t.clamp(f64::NEG_INFINITY, tj)), (1, thi > tj, t.clamp(tj, f64::INFINITY))] {
+    let tail_from = if fl.tail_cap_dropped { tlo } else { thi };
+    for (end, take, part) in [(0, tlo <= tj, t.clamp(f64::NEG_INFINITY, tj)), (1, tail_from > tj, t.clamp(tj, f64::INFINITY))] {
         if take {
             let eps = part.rising(past) / m;
             let sigma = N::of(f64::from(s.cap[end]));

@@ -33,11 +33,14 @@ pub(crate) struct Faults {
     pub(crate) divisor_dropped: bool,
     /// Seam 0's group's width exchanged with the next group's present at the point.
     pub(crate) widths_exchanged: bool,
+    /// R14's cull read at the capsule term's high end: a part dropped where any point of the
+    /// box is past `ε` (the kept branch dropped).
+    pub(crate) cull_at_high_end: bool,
 }
 
 #[cfg(test)]
 thread_local! {
-    pub(crate) static FAULTS: std::cell::Cell<Faults> = const { std::cell::Cell::new(Faults { cull_at_keep: false, seam_left_out: false, divisor_dropped: false, widths_exchanged: false }) };
+    pub(crate) static FAULTS: std::cell::Cell<Faults> = const { std::cell::Cell::new(Faults { cull_at_keep: false, seam_left_out: false, divisor_dropped: false, widths_exchanged: false, cull_at_high_end: false }) };
 }
 
 fn faults() -> Faults {
@@ -159,7 +162,11 @@ impl Body {
         for i in 0..self.parts.len() {
             // R14: dropped only where every point of the box is past `ε` (an unbounded `c`
             // keeps its part), before its value is asked.
-            if cull && self.parts.capsule(i, x).lo() > eps {
+            if cull && {
+                let c = self.parts.capsule(i, x);
+                if f.cull_at_high_end { c.hi() } else { c.lo() }
+            } > eps
+            {
                 continue;
             }
             values.push((self.parts.part(i, x), self.group[i]));

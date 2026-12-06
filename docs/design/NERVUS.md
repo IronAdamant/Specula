@@ -117,7 +117,13 @@ In part 4, in this order, each a small slice with a review by a model that did n
 7. **The proof as an instrument** (`intervallum` and `certa`, on the main line since 2026-12-06,
    DISTANCE_FIELDS.md 7.14; no mesher uses them). Next: an enclosure of `caro`'s evaluation, to
    replace the counted slack by a proved bound: derived in DISTANCE_FIELDS.md 7.15 with its build
-   list, not built.
+   list. **Built: items 1 to 5** (the derived numbers enclosed, `inclusio::Derived`; I5 to I7,
+   `intervallum::potentia`; I4, `inclusio::join`; a part's enclosure, `inclusio::Parts`; the
+   body's, `inclusio::Body`), used by nothing but their tests. **Not built: items 6 to 11**
+   (calibration against `certa`, B checked at build, G1 against the old constant, the cost slice,
+   `ambitus` and `cujus` on the enclosure, measured and written). Measured: 87 to 249 µs a culled
+   reading against 1.3 µs in `f32`, so 35 to 100 s a station of 400,000 readings; the instruments
+   switch only after the cost slice brings it under 20 µs.
 
 One tool answers N1 to N5 (its name and family are set by the first slice's design, under rule 15:
 bounded arguments, a ceiling on the answer, off the engine thread). Its first answer is short and
@@ -641,7 +647,8 @@ it and ran a prototype (`C:/lv/lanes/rev-nerv2/2/`); this is that design, derive
    reference: the worst `|F̃ − H|` was **0.0002 of `σ`**. So the slack is about 5,000 times the
    error it covers, and it, not the field, sets the instrument's floor (on the thigh a 1 mm band
    reads `|v|` = 2.2e-4 against `σ` = 1.8e-4). It stays counted and tested, not proved. **The way to
-   remove it** (a pointer, not this slice; derived in DISTANCE_FIELDS.md 7.15, not built): evaluate
+   remove it** (a pointer, not this slice; derived in DISTANCE_FIELDS.md 7.15, its enclosure built,
+   the instruments not yet switched to it): evaluate
    the exact field of caro's stored numbers (`E` there) at each point read in interval arithmetic
    rounded outward (`intervallum`), and read that enclosure in place of `F̃` with `σ`; it would
    lower the floor by orders. A reading is then about `E`'s body, given the build's bounds B

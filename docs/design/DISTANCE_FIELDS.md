@@ -1432,7 +1432,12 @@ and the code that made triangles from it is not on this line. Sources: research 
   of the sculpt's field but its value; anything of `caro`'s bones. `certa::descend` walks an
   octree in a fixed order and counts its evaluations, each charged before it runs, under a cap.
 
-**7.15. The body's field enclosed** (derived 2026-12-06; **nothing of it is built**). The outline
+**7.15. The body's field enclosed** (derived 2026-12-06; **build items 1 to 5 are built**, items 6 to 11 are not: the
+derived numbers enclosed (`specula-model` `inclusio`, `Derived`), I5 to I7 on `Iv`
+(`specula-core` `intervallum::potentia`), I4 (`inclusio::join`), a part's enclosure (R1 to R13,
+`inclusio/pars.rs`, `Parts`) and the body's (R14 to R19, `inclusio/totum.rs`, `Body`); nothing
+outside their tests calls them, and the instruments still read caro's `f32` field with its
+counted slack). The outline
 instruments (`crates/specula-model/src/nervus/ambitus.rs` and `nervus/cujus.rs`; NERVUS.md, "The
 outline read from the field") rest on one input that is counted, not proved: caro's slack
 `σ(x) = 2⁻¹⁴ (|x|₁ + W)` (7.6, "In `f32`"), which a reviewer measured at about 5,000 times the error
@@ -1472,9 +1477,17 @@ step: `F` departs from `E` *continuously* near a station's end, by at most about
 order 1. Nothing that reads `F` relies on its continuity.
 
 *An `ENTIRE` or unbounded enclosure* (a division by an interval holding 0, an infinite end) reads
-as **"not proved"** at that point, never as a side. *Cost* (an estimate, review 1's): 5 to 20 µs a
-reading on a person's bodies, so 2 to 8 s a station at the ceiling, until build item 10 measures
-it.
+as **"not proved"** at that point, never as a side. *Cost* (measured by review 2 on items 4 and 5,
+the median man and woman, 2,000 points near the parts, test profile at opt-level 2): `Body::value`
+(culled) **87 to 249 µs a reading**, `Body::whole` **330 to 457 µs**, against **1.3 µs** for
+caro's `f32` value (70 to 350 times); **a station of 400,000 readings takes 35 to 100 s culled**
+(130 to 180 s whole). This replaces review 1's estimate (5 to 20 µs a reading, 2 to 8 s a
+station), which was wrong by an order. The causes: I7 at a non-dyadic squareness (every
+one-square bone of homo's people has a solved `p`, such as 2.718551) costs **28 to 34 µs a gauge
+call** (1.7 to 2.0 µs at `p = 4.5`), because `root` starts its bracket at the `dmath` guess and
+steps 1, 2, 4 … ulps, each step a full chain of I5, about six steps an end; and the cull computes
+every part's capsule term (46 to 86 µs a reading over 21 parts) before the four or so it keeps
+are read again. The cost slice (build item 9 below) comes before the instruments switch.
 
 *Two goals.* **(G1)** At a point `x` an instrument reads: a proved enclosure `[E(x)]` of the exact
 field, hence a proved bound on `|F(x) − E(x)|`, `F` caro's `f32` value. Proved at the points read,
@@ -1713,7 +1726,7 @@ exponent, lie inside `|F − E|` as read. Nothing else of `dmath` is on the valu
 gives a joint's width when the body is built: a parameter; the instruments' angles only choose
 where to read).
 
-**What it buys** (estimates, labelled; build item 10 measures them).
+**What it buys** (estimates, labelled; build item 11 measures them).
 - *`[E]`'s width at a thigh point near 1 m*: of order `1e-14` m. The local coordinates carry a few
   last places of `|x − a|` (about `1e-15` m), the gauge `1.3e-14` of `N` (probe) times `m` (about
   `0.07` m), each join its widest input, each branch hull the field's change over its selector's
@@ -1727,14 +1740,12 @@ where to read).
   `κ ≈ 0.93`) about `3.7/W`: the ceiling near `W = 1e-5` m, near `2e-5` m with the parts' labels
   counted. **So the thigh's floor would fall from about 1 mm to about 0.01 to 0.02 mm.**
 - *Cost*: one interval reading of `E` a point, in place of the `f32` one where the instrument reads
-  `[E]`. An `f32` reading costs about 0.2 µs (NERVUS.md's table: about 9,400 readings in 2 ms); an
-  interval reading perhaps 5 to 20 times that for sections of squareness 2, 4 or 8, and about
-  2.2 µs more for each part with another squareness at a point `p` (probe). An interval `p` (any
-  part that is not plain) needs both of I7's corners, so its per-part cost doubles (review 1:
-  about 3.5 µs a part); a thigh point near the pelvis joins several parts, and homo's are of
-  general `p`. **Estimate for homo's bodies (review 1): 5 to 20 µs a reading, so 2 to 8 s a
-  station at the ceiling**, until build item 10 measures it, with the count of parts read a
-  reading.
+  `[E]`. **Measured (review 2, items 4 and 5 as built): 87 to 249 µs a culled reading and 330 to
+  457 µs a whole one on the median man and woman, against 1.3 µs for caro's `f32` value; 35 to
+  100 s a station of 400,000 readings culled, 130 to 180 s whole.** (Review 1's estimate, 5 to
+  20 µs a reading and 2 to 8 s a station, with 2.2 µs for I7 at a point `p`, was wrong: I7 at a
+  non-dyadic `p` costs 28 to 34 µs, from its root's bracket; the reasons are at the top of this
+  section.) The cost slice (build item 9) aims under 20 µs a culled reading.
 
 **How the instruments take it.** caro (or `certa` beside it) answers `[E(x)]` and every part's
 `[E_i(x)]` from one pass. `ambitus`'s reader takes the enclosure: in where `E_hi < 0`, out where
@@ -1763,8 +1774,12 @@ round a derived number (the `f32` span, the stored `cap_one`, `fl(1/p)`) move th
 *toward* caro, so they fail only against an oracle that uses the exact derived numbers. E is
 continuous at every selector, so a branch left out of a hull is wrong only by `E`'s change over
 the selector's width (about `1e-16` m): no point test catches that, only a box test (4 (b)).
-**B is checked at build (item 7) before the instruments switch (item 9)**, so that their source
-can say "B checked at build".
+**B is checked at build (item 7) before the instruments switch (item 10)**, so that their source
+can say "B checked at build"; **and the cost slice (item 9) comes before the switch too.**
+
+*The rows' line references* (`caro.rs:NNN` in R1 to R19 and in the stored and derived numbers
+above) are as of `da2659a2`; they are refreshed at the merge with the main line, which moved
+caro's field into `psi` and `divided`.
 
 1. *Derived numbers enclosed, once a body* (a module beside `certa`).
    - caro keeps, per part: the chosen side (one `V3`) and the point-bone flag.
@@ -1810,10 +1825,21 @@ can say "B checked at build".
      asymmetric section (fails (c)); `s` and `w` swapped (fails (c)); `⌊f_lo s⌋` rounded to
      nearest (fails (a) at a constructed tie); the hull dropped to the midpoint's branch (fails
      (b)).
+   - (b′) (review 2) **Long thin boxes**: long along each selector's argument (2 mm and 2 cm
+     across a station, an end, a knot, or `v = o_v`) and thin across, where a dropped branch
+     leaves the instance outside (1 mm cubes hide it). One seeded fault for each branch a
+     selector can drop, each seen failing there: R3's first piece, its last piece; R7's front,
+     its back; R9's tail cap. Not held: R9's head side (dropping it changes no enclosure: the
+     tail's branch at a point of the shaft reads `n_s`, the same value) and R11's first and last
+     segment (not seen failing at 17,712 knot boxes: the divisor's kink times the distance stays
+     under the enclosure's spread).
 5. *The body's enclosure (R14 to R19)*, generic where it can be (R15, R16, R19), I4 for the
    joins.
-   - Tests as 4 (a) to (d) on `value` and `whole` at 200,000 points near the median man and
-     woman and on seamed bodies with groups.
+   - Tests as 4 (a) to (d) on `value` and `whole` at 100,000 points near the median man and
+     woman and on seamed bodies with groups (200,000 when first built; halved for the gate's
+     time), every instance proved and no join's ends crossed (`inclusio::crossed_joins`).
+   - (b′) A box long along the capsule term (radially from half a part's reach to past the cull's
+     edge) and thin across; seeded fault: the cull read at the term's high end (fails it).
    - Tests: the culled and unculled enclosures both hold the `f64` instance.
    - Seeded faults: the cull at `T`; a seam left out whose ball holds the point; the divisor
      dropped; two groups' widths exchanged.
@@ -1834,13 +1860,22 @@ can say "B checked at build".
      constructed body with a piece dipping to 0 accepted).
 8. *G1 against the old constant*: at every point items 4 to 7 read, `σ*(x) ≤ caro's slack(x)`.
    A point where not is a finding (the slack was unsound there), recorded, never loosened.
-9. *`ambitus` and `cujus` on `[E]`*.
+9. *The cost slice* (review 2), before the instruments switch.
+   - The root's bracket started at the I5 chain's known width (about 64 ulps of `p`), or by one
+     Newton correction of the guess, in place of steps of 1, 2, 4 … ulps from the `dmath` guess.
+     Soundness is unchanged: the bracket's two ends are still verified by I5's outward
+     enclosures, so only where the search starts moves.
+   - The cull before the frame transform: a part dropped by a bound from its stored box, before
+     its capsule term is computed in its frame.
+   - Target: under 20 µs a culled reading on homo's bodies, measured and written here and in
+     NERVUS.md. **The switch of `ambitus` and `cujus` to `[E]` (item 10) waits for it.**
+10. *`ambitus` and `cujus` on `[E]`*.
    - An `ENTIRE` or unbounded enclosure gives "not proved".
    - Their `RESTS_ON` names `E` (the exact field of the stored numbers), the proofs of 7.3 to
      7.13, and B checked at build. NERVUS.md likewise.
    - The calibration cases re-derived. If `σ*` is reported, `F` is read at the same point.
    - Seeded faults: `F` read as exact; the half width dropped; `ENTIRE` taken as a side.
-10. *Measured and written*: `[E]`'s widths and `σ*` at the median man's and woman's limb stations
+11. *Measured and written*: `[E]`'s widths and `σ*` at the median man's and woman's limb stations
     and at homo's limits; readings, parts read per reading, and time per station at bands of 1,
     0.1 and 0.03 mm. Into NERVUS.md beside the old.
 
@@ -1853,7 +1888,7 @@ can say "B checked at build".
   sculpt node's uses keep the counted slack, and 7.6's "bit for bit" cull in `f32` stays counted.
 - G2: the value and slope over a box (tight enclosures there need centred forms: research round
   eleven, section 3).
-- Every estimate above (widths, floor, cost) until item 10.
+- Every estimate above (widths, floor, cost) until item 11.
 
 ## 8. Where the same facts are published
 

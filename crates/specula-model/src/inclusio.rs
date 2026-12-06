@@ -136,6 +136,22 @@ fn faults() -> Faults {
     }
 }
 
+thread_local! {
+    /// How many joins on this thread found their two ends crossed ([`crossed_joins`]).
+    static CROSSED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// **How many [`join`]s on this thread found their low end above their high end** (or either
+/// NaN) and so
+/// answered [`Iv::ENTIRE`] ("not proved" rather than wrong). The two ends bound the same exact
+/// join from below and above, so on sound input they never cross: a count that moves is a
+/// fault (a value that went NaN, an enclosure that does not hold its number), made visible here
+/// instead of hidden in "not proved". Tests read it before and after their points and assert
+/// it did not move; it changes no answer.
+pub fn crossed_joins() -> u64 {
+    CROSSED.with(std::cell::Cell::get)
+}
+
 /// 7.9 (7)'s level `λ` in `f64` for `values` at a width `k > 0`, as a level of the values (the
 /// least plus the support's `λ`): the `λ̃` I4 takes, whose error costs only width. `None` where
 /// the least is not finite, `k` is not positive or the level is not finite.
@@ -255,7 +271,14 @@ pub fn join(values: &[Iv], k: Iv) -> Iv {
     if !f.no_fallbacks {
         high = high.min(least_hi);
     }
-    Iv::new(low, high).unwrap_or(Iv::ENTIRE)
+    // Crossed ends (or a NaN end) are a fault, never sound input: "not proved", and counted
+    // (`crossed_joins`).
+    Iv::new(low, high).unwrap_or_else(|| {
+        if low > high || low.is_nan() || high.is_nan() {
+            CROSSED.with(|c| c.set(c.get() + 1));
+        }
+        Iv::ENTIRE
+    })
 }
 
 mod pars;

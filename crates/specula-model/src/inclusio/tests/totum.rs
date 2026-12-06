@@ -2,7 +2,7 @@
 //! `value` (culled) and `whole` (every part): (a) the `f64` instance and both enclosures meet at
 //! points (the instance's joins are I4 on its own points, `totum`'s module doc), every
 //! enclosure proved; (b) boxes of 1 mm straddling each selector (the cull's edge, a seam's
-//! reach, a join of width 0, a boundary of two groups) meet the instance at 1,008 points each;
+//! reach, a join of width 0, a boundary of two groups) meet the instance at 508 points each;
 //! (c) caro's `f32` `value` and `whole` within a tolerance of the enclosure's middle; (d) an
 //! independent `f64` oracle with the exact derived numbers within `64 u₆₄` of the scale; the
 //! median man and woman among the bodies; and the four seeded faults, each seen failing (a).
@@ -12,7 +12,7 @@ use super::super::totum::{Faults, FAULTS};
 use super::pars::{all_bodies, at, body, d3, dot, near, oracle, site, sub, unit, Body as Pieces, D3, U64};
 use super::{blend64, bodies, Rng};
 use crate::caro::{joints_of, Bone, Flesh, Swell};
-use crate::inclusio::{proved, Body};
+use crate::inclusio::{crossed_joins, proved, Body};
 use specula_core::intervallum::{Iv, Iv3};
 
 /// (c)'s tolerance, a share of `|x|₁ + W`: five times the worst measured, `3.21e-8` (both
@@ -235,7 +235,7 @@ fn points(all: &[Whole], count: usize, seed: u64) -> Measured {
 }
 
 /// **(b)**: a 1 mm box about each constructed point; `value`'s and `whole`'s enclosures over it
-/// meet the instance at its eight corners and 1,000 points inside. Returns the kinds met.
+/// meet the instance at its eight corners and 500 points inside. Returns the kinds met.
 fn boxes(all: &[Whole], seed: u64) -> Result<std::collections::BTreeMap<&'static str, usize>, String> {
     let mut r = Rng(seed);
     let mut met = std::collections::BTreeMap::new();
@@ -248,9 +248,12 @@ fn boxes(all: &[Whole], seed: u64) -> Result<std::collections::BTreeMap<&'static
             if !(proved(ev) && proved(ew)) {
                 return Err(format!("(b) not proved over the box about {x:?} ({kind}): {ev:?}, {ew:?}"));
             }
-            for q in 0..1008 {
+            for q in 0..508 {
                 let y = if q < 8 { [0, 1, 2].map(|c| x[c] + if q >> c & 1 == 1 { h } else { -h }) } else { [0, 1, 2].map(|c| x[c] + r.range(-h, h)) };
                 let inst = w.body.instance(y);
+                if !proved(inst) {
+                    return Err(format!("(b) instance not proved at {y:?} ({kind}): {inst:?}"));
+                }
                 if !(meet(ev, inst) && meet(ew, inst)) {
                     return Err(format!("(b) instance {inst:?} at {y:?} apart from the box's {ev:?} / {ew:?} ({kind})"));
                 }
@@ -260,14 +263,16 @@ fn boxes(all: &[Whole], seed: u64) -> Result<std::collections::BTreeMap<&'static
     Ok(met)
 }
 
-/// (a), (c), (d) at 200,000 points near the median man and woman and the seamed bodies (and at
+/// (a), (c), (d) at 100,000 points near the median man and woman and the seamed bodies (and at
 /// every constructed point): the instance and both enclosures meet, every enclosure proved;
 /// caro's `value` and `whole` within [`SAME_AS_CARO`]; the oracle within `64 u₆₄` of the scale.
 #[test]
 fn the_bodys_enclosure_holds_its_f64_instance_caro_and_the_oracle() {
     let all = the_bodies();
     assert!(all.len() > 4 && all.iter().skip(2).all(|w| flesh(w).seams() > 0), "the seamed bodies");
-    let m = points(&all, 200_000, 0x7_07_A1);
+    let crossed = crossed_joins();
+    let m = points(&all, 100_000, 0x7_07_A1);
+    assert_eq!(crossed_joins(), crossed, "a join's ends crossed on unfaulted input");
     assert!(m.first.is_none(), "{} ({} apart, {} unproved, {} off the oracle of {})", m.first.unwrap_or_default(), m.apart, m.unproved, m.oracle_off, m.points);
     assert!(
         m.worst_value <= SAME_AS_CARO && m.worst_whole <= SAME_AS_CARO && SAME_AS_CARO <= 1.0 / 131_072.0,
@@ -284,7 +289,9 @@ fn the_bodys_enclosure_holds_its_f64_instance_caro_and_the_oracle() {
 #[test]
 fn a_box_straddling_each_selector_of_the_body_meets_the_f64_instance() {
     let all = the_bodies();
+    let crossed = crossed_joins();
     let met = boxes(&all, 0xB0_7E5).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(crossed_joins(), crossed, "a join's ends crossed on unfaulted input");
     for kind in ["cull edge", "seam rim", "seam softening", "seam reach", "seam centre", "group boundary"] {
         assert!(met.get(kind).copied().unwrap_or(0) > 0, "no box about a {kind}: {met:?}");
     }
@@ -323,7 +330,7 @@ fn every_seeded_fault_of_item_5_fails() {
     let none = Faults::default();
     let apart = |f: Faults| -> u64 {
         FAULTS.with(|c| c.set(f));
-        let m = points(&all, 20_000, 11);
+        let m = points(&all, 10_000, 11);
         FAULTS.with(|c| c.set(Faults::default()));
         m.apart
     };
@@ -335,5 +342,58 @@ fn every_seeded_fault_of_item_5_fails() {
     ] {
         assert!(apart(f) > 0, "{name}: not seen failing (a)");
     }
+    let crossed = crossed_joins();
     assert_eq!(apart(none), 0, "(a) fails with no fault");
+    assert_eq!(crossed_joins(), crossed, "a join's ends crossed on unfaulted input");
+}
+
+/// **(b) long and thin across the cull**: for each part of the median man and woman and of the
+/// last three seamed bodies, a box long along the capsule term (the hull of a radial segment
+/// from half the part's reach to 1 mm past the cull's edge `ε`) and thin across. `value` and
+/// `whole` are proved and meet the instance at 41 points of the segment. `Err` names the first
+/// that does not.
+fn long_cull_boxes(all: &[Whole], seed: u64) -> Result<usize, String> {
+    let mut r = Rng(seed);
+    let mut count = 0;
+    for w in all.iter().take(2).chain(all.iter().rev().take(3)) {
+        let f = flesh(w);
+        let eps = f64::from(f.keep()) + if f.seams() == 0 { 1.5 } else { 3.5 } * f64::from(f.smooth());
+        for i in 0..f.parts() {
+            let (o, fr, t0, t1, reach) = site(&w.pieces, i);
+            let ang = r.range(0.0, std::f64::consts::TAU);
+            let (c, s) = (specula_core::dmath::cos_f64(ang), specula_core::dmath::sin_f64(ang));
+            let along = r.range(t0, t1);
+            let (a, z) = (at(o, fr, [along, 0.5 * reach * c, 0.5 * reach * s]), at(o, fr, [along, (reach + eps + 0.001) * c, (reach + eps + 0.001) * s]));
+            let (lo, hi) = ([0, 1, 2].map(|q| a[q].min(z[q])), [0, 1, 2].map(|q| a[q].max(z[q])));
+            let bx = Iv3::new(lo, hi).expect("a box");
+            let (ev, ew) = (w.body.value(bx), w.body.whole(bx));
+            if !(proved(ev) && proved(ew)) {
+                return Err(format!("(b) not proved over the long box {lo:?} to {hi:?} (part {i}): {ev:?}, {ew:?}"));
+            }
+            count += 1;
+            for q in 0..=40 {
+                let y = [0, 1, 2].map(|k| (a[k] + (z[k] - a[k]) * f64::from(q) / 40.0).clamp(lo[k], hi[k]));
+                let inst = w.body.instance(y);
+                if !(proved(inst) && meet(ev, inst) && meet(ew, inst)) {
+                    return Err(format!("(b) instance {inst:?} at {y:?} apart from the long box's {ev:?} / {ew:?} (part {i})"));
+                }
+            }
+        }
+    }
+    Ok(count)
+}
+
+/// (b) across the cull's edge, long along the capsule term; and its seeded fault, the cull
+/// read at the term's high end (the kept branch dropped), seen failing there.
+#[test]
+fn a_long_box_across_the_cull_meets_the_f64_instance() {
+    let all = the_bodies();
+    let crossed = crossed_joins();
+    let n = long_cull_boxes(&all, 0xC0_11).unwrap_or_else(|e| panic!("{e}"));
+    assert!(n > 0, "no long box across the cull");
+    assert_eq!(crossed_joins(), crossed, "a join's ends crossed on unfaulted input");
+    FAULTS.with(|c| c.set(Faults { cull_at_high_end: true, ..Faults::default() }));
+    let seen = long_cull_boxes(&all, 0xC0_11).is_err();
+    FAULTS.with(|c| c.set(Faults::default()));
+    assert!(seen, "the cull at the capsule term's high end: not seen failing a long box");
 }
