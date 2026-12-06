@@ -2,7 +2,7 @@
 
 Notes from Claude (Fable 5.2 since 2026-11-12) to whoever picks up Specula next, most likely a new
 Claude conversation with no memory of the earlier ones. This page is **current state and what's
-next** only. Last updated **2026-12-06**.
+next** only. Last updated **2026-12-07**.
 
 **The full record is [HANDOFF_HISTORY.md](HANDOFF_HISTORY.md)**: this page as it stood on
 2026-11-21 before it was cut down (the owner's words by date, every review round of M6 part 4,
@@ -158,6 +158,45 @@ rounds.
       paper), and a slice of three build items overran as the paired slices did: **one build
       item for one coder**. `taskkill /PID` did not end a headless engine; `specula stop
       --settings DIR` did.
+  - **2026-12-07, early: what the night's four lanes came to. It overtakes the four lane
+    paragraphs above where they differ.** The gate passed on `662160fa`. Not pushed.
+    - *Merged and gated:* `caro`'s one interface and the two reviewed design texts (`f07c838c`);
+      interval arithmetic and the body's field enclosed, items 1 to 5, as instruments nothing
+      but their tests use yet (`87f419bf`; review `C:/lv/lanes/rev-certa/2/review2.md`); **named
+      nodes placed on the true surface from the field alone** (`662160fa`;
+      `specula-model` `nervus::vinculum`; NERVUS.md, "Nodes, as built"; reviews
+      `C:/lv/lanes/rev-nerv4/3` and `4`: no placed node found wrong; the interval's width, the
+      cover and the labelling are each held by a seeded fault; the last fix round was checked by
+      the lead from exit codes). The median man: 329 nodes (44 joints, 22 landmarks, 7 places,
+      254 of 256 station rays placed, 177 flagged), 24 rays buried in a neighbouring part and
+      listed apart, two head rays not certified (the field's floor there asks a band of about
+      8 mm), widest interval ±2.0 mm, about 9,300 field readings.
+    - *The nodes view, on `m6-nervus3` (`C:/sl-nerv3`, `b2d88e2a`), not merged, in review
+      (`C:/lv/lanes/rev-nerv4/5/`):* the tool `sight_nodes` returns a person recipe's nodes and
+      links as numbers (bone, parent and ring links with a length and a bound; a pixel for a
+      camera), and with `"picture": {"entity": "/man"}` draws them over a form view of that
+      entity; the frame record says what was drawn. It ran on a live engine: 254 dots, each at
+      the pixel its numbers give (`C:/lv/pics/2/`). **The picture check did not pass it:** no
+      placement was contradicted, but labels cover dots, two nodes at one pixel hide each other,
+      the three-quarter view cannot be read, and a ring seen from the front reads as a bar.
+      Nodes behind the body are not hidden (every node says `hidden: unknown`). Next slice:
+      leader lines and labels off the dots, coincident nodes, a ring's depth, the depth test.
+    - *The enclosure's cost* (`m6-certa`, `C:/sl-certa`, `54e1502c`, not merged, not reviewed):
+      a culled reading fell from 71 to 78 µs to 41 to 48 (the root's search starts where one
+      Newton step says; each end is still accepted only by its own test); the target was under
+      20. The cull is unchanged: the text gives no cheaper bound, and one needs its own proved
+      row first. The instruments' switch to the enclosure waits; this second round is queued
+      behind the nodes view. One selector (7.13's segment) has no seeded fault of its own.
+    - *The skin's weight rule* (`m6-homo`, `C:/sl-homo`, `4e7a9b49`, `cutis.rs`, not merged, not
+      reviewed): built from the reviewed text. **The text's "farther than the skin width from
+      every other part gives a weight of 255" is false where siblings join** (the join dips up
+      to half its width below its least value): FABRICA.md is to be corrected before the widths
+      and the binding are coded. The check after the reduction to four uses the coder's own
+      bound.
+    - **Kept:** every coder and finisher still overran (200k to 245k against 130k to 140k), on
+      one item each with excerpts named; engine items most of all, where each build is slow. A
+      new engine tool must be put in a kit (`toolkits.rs`): the lead's batch found it, the
+      coder's narrow run could not.
   - **The order from here (the owner's of 2026-12-04, the mesher's steps out):** (1) the person
     in small slices, each derived and written into FABRICA.md before it is coded: the upper arm
     under the acromion and the ankle (the forty's worst, +9.28%), then the skull, sex in the

@@ -218,20 +218,20 @@ pub enum PartOf {
 /// One piece of a profile between two stations: `[A0, A1, Δ s0, Δ s1]` for the half breadth
 /// and the same for the proportion `q = B / A` (7.1), from `t0` over `span` metres.
 #[derive(Clone, Copy, Debug, Default)]
-struct Piece {
-    a: [f32; 4],
-    q: [f32; 4],
-    t0: f32,
-    span: f32,
+pub(crate) struct Piece {
+    pub(crate) a: [f32; 4],
+    pub(crate) q: [f32; 4],
+    pub(crate) t0: f32,
+    pub(crate) span: f32,
     /// 7.12's own forms (read where the bone is not plain): the proportion behind `B⁻ / A`,
     /// the offset toward the side and across (metres), and the squareness.
-    qb: [f32; 4],
-    ou: [f32; 4],
-    ov: [f32; 4],
-    p: [f32; 4],
+    pub(crate) qb: [f32; 4],
+    pub(crate) ou: [f32; 4],
+    pub(crate) ov: [f32; 4],
+    pub(crate) p: [f32; 4],
     /// 7.13's local divisor: the piece's segments, and its first knot.
-    sub: u8,
-    base: u8,
+    pub(crate) sub: u8,
+    pub(crate) base: u8,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -605,8 +605,18 @@ fn f3(v: D3) -> V3 {
 
 /// A bone's frame in `f64`: its direction (+Y for a point), toward its side, and across.
 fn frame_of(bone: &Bone) -> ([D3; 3], f64) {
+    let (frame, length, _) = frame_and_facts(bone);
+    (frame, length)
+}
+
+/// [`frame_of`], with the decisions it took kept as facts (DISTANCE_FIELDS.md 7.15, build item
+/// 1): the side it chose (the bone's own, or the fallback where that runs along the bone) and
+/// whether the bone is a point (its `f64` length under [`LEAST_LENGTH`]). The frame and the
+/// length are computed exactly as before.
+fn frame_and_facts(bone: &Bone) -> ([D3; 3], f64, Facts) {
     let along = dsub(d3(bone.tail), d3(bone.head));
     let length = dlen(along);
+    let point = length < f64::from(LEAST_LENGTH);
     let e = if length >= f64::from(LEAST_LENGTH) { dscale(along, 1.0 / length) } else { [0.0, 1.0, 0.0] };
     let fallback = if e[0].abs() > 0.9 { [0.0, 0.0, 1.0] } else { [1.0, 0.0, 0.0] };
     let pick = |side: D3| {
@@ -614,9 +624,85 @@ fn frame_of(bone: &Bone) -> ([D3; 3], f64) {
         let l = dlen(s);
         (l > 1e-6 * dlen(side).max(1e-30)).then(|| dscale(s, 1.0 / l))
     };
-    let s = bone.side.map(d3).and_then(pick).or_else(|| pick(fallback)).unwrap_or([1.0, 0.0, 0.0]);
+    let own = bone.side.and_then(|v| pick(d3(v)).map(|s| (s, v)));
+    let (s, side) = own.or_else(|| pick(fallback).map(|s| (s, f3(fallback)))).unwrap_or(([1.0, 0.0, 0.0], [1.0, 0.0, 0.0]));
     let w = dcross(e, s);
-    ([e, s, w], if length >= f64::from(LEAST_LENGTH) { length } else { 0.0 })
+    ([e, s, w], if length >= f64::from(LEAST_LENGTH) { length } else { 0.0 }, Facts { head: bone.head, tail: bone.tail, side, point })
+}
+
+/// What a part's frame is made from, kept as stored facts (DISTANCE_FIELDS.md 7.15, "What is
+/// enclosed", and build item 1): its bone's head and tail as given, the side [`frame_of`]
+/// chose, and whether the bone is a point (then its direction is +Y). The exact frame of the
+/// stored numbers (`crate::inclusio`) is made from these; the frame the field reads is
+/// [`frame_of`]'s, rounded to `f32`, and does not change.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Facts {
+    pub(crate) head: V3,
+    pub(crate) tail: V3,
+    pub(crate) side: V3,
+    pub(crate) point: bool,
+}
+
+/// A bone part's stored numbers, copied (DISTANCE_FIELDS.md 7.15, build item 4: what `E` takes
+/// exactly): [`Flesh::part_numbers`]. The field never reads these copies.
+#[derive(Clone, Debug)]
+pub(crate) struct ShaftNumbers {
+    /// The bone's head (the frame's origin).
+    pub(crate) origin: V3,
+    /// The first and the last station, metres along the bone.
+    pub(crate) t0: f32,
+    pub(crate) t1: f32,
+    pub(crate) stations: [f32; MAX_STATIONS],
+    /// How many stations (one: a bone of one station, whose piece is its constant values).
+    pub(crate) count: usize,
+    /// The Hermite pieces (`count − 1`, or one for a bone of one station).
+    pub(crate) pieces: [Piece; MAX_STATIONS - 1],
+    /// The bone's squareness as its gauge holds it, read where the bone is plain or of one
+    /// squareness (else each point has its own, `clamp(H_p(f), 2, 12)`).
+    pub(crate) square: f32,
+    /// 7.3's `L`, `R`, the caps' `σ` and `1 + σ²` as stored, and the least half size.
+    pub(crate) lip: f32,
+    pub(crate) radius: f32,
+    pub(crate) cap: [f32; 2],
+    pub(crate) cap_one: [f32; 2],
+    #[allow(dead_code, reason = "a stored bound of B (DISTANCE_FIELDS.md 7.15), for build item 7's check; E does not read it")]
+    pub(crate) least: f32,
+    /// Plain (7.3 bit for bit), one squareness, 7.13's local divisor.
+    pub(crate) plain: bool,
+    pub(crate) one_square: bool,
+    pub(crate) local: bool,
+    /// 7.13's knots.
+    pub(crate) knots: [f32; MAX_KNOTS],
+}
+
+/// A swell's stored numbers, copied: its origin, `inv` (its half axes are `1/inv`), `least`
+/// and `most` (7.4).
+#[derive(Clone, Debug)]
+pub(crate) struct EggNumbers {
+    pub(crate) origin: V3,
+    pub(crate) inv: V3,
+    pub(crate) least: f32,
+    pub(crate) most: f32,
+}
+
+/// A part's stored numbers: a bone's or a swell's.
+#[derive(Clone, Debug)]
+pub(crate) enum PartNumbers {
+    Bone(Box<ShaftNumbers>),
+    Swell(EggNumbers),
+}
+
+/// A seam's stored numbers as its width reads them (7.8; DISTANCE_FIELDS.md 7.15, R15 to R17):
+/// its centre, half thickness, radius, own width, softening and group. A copy: read only by the
+/// enclosure of the exact field (`crate::inclusio`).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct SeamNumbers {
+    pub(crate) centre: V3,
+    pub(crate) half: f32,
+    pub(crate) radius: f32,
+    pub(crate) width: f32,
+    pub(crate) soft: f32,
+    pub(crate) group: u8,
 }
 
 /// A bone's frame as its field takes it: its direction (+Y for a point), toward its side, and
@@ -1471,6 +1557,9 @@ pub struct Flesh {
     /// How far the join can fall below the least value: `K/2` at one level, `K` where groups
     /// are joined first (7.9).
     fall: f32,
+    /// Each part's frame facts (its bone's, for a swell): read only by the enclosure of the
+    /// exact field (`crate::inclusio`), never by the field.
+    facts: Vec<Facts>,
 }
 
 impl Flesh {
@@ -1516,6 +1605,8 @@ impl Flesh {
                 PartOf::Swell(k) => swells[k].bone,
             })
             .collect();
+        // (Every part's bone exists: `egg` refused a swell on a bone that does not.)
+        let facts: Vec<Facts> = on.iter().map(|&b| frame_and_facts(&bones[b]).2).collect();
         // Each part's reach widened so that within `2K` of its surface, outside, its field is
         // its own and not the capsule's (7.9, "Where the capsule takes over"): the capsule's
         // break of slope then lies beyond where any join acts; at most `4K` wider, so that a
@@ -1560,7 +1651,7 @@ impl Flesh {
         let reach = cull_reach(t, k, grouped);
         let div = if grouped { 1.0 + 0.5 * WIDTH_SLOPE } else { 1.0 };
         let fall = if grouped { smooth } else { 0.5 * smooth };
-        Ok(Flesh { parts, of, on, smooth, keep, reach, scale, seams, group, div, fall })
+        Ok(Flesh { parts, of, on, smooth, keep, reach, scale, seams, group, div, fall, facts })
     }
 
     /// 7.8's width at `x` of each group (indexed by group): the body's, or less within one of
@@ -1996,6 +2087,96 @@ impl Flesh {
         match &self.parts[i] {
             Part::Bone(b) => b.lip,
             Part::Egg(_) => 1.0,
+        }
+    }
+
+    /// Part `i`'s frame facts (DISTANCE_FIELDS.md 7.15, build item 1): its bone's head and tail,
+    /// the side its frame was made from and whether that bone is a point.
+    pub(crate) fn part_facts(&self, i: usize) -> Facts {
+        self.facts[i]
+    }
+
+    /// Part `i`'s frame as the field reads it (made in `f64`, rounded to `f32`; tests only).
+    #[cfg(test)]
+    pub(crate) fn part_frame(&self, i: usize) -> [V3; 3] {
+        match &self.parts[i] {
+            Part::Bone(b) => b.frame,
+            Part::Egg(e) => e.frame,
+        }
+    }
+
+    /// Part `i`'s stations, metres along its bone, as stored (none for a swell).
+    pub(crate) fn part_stations(&self, i: usize) -> &[f32] {
+        match &self.parts[i] {
+            Part::Bone(b) => &b.stations[..b.count],
+            Part::Egg(_) => &[],
+        }
+    }
+
+    /// Part `i`'s caps' `σ` at its head and its tail, and `1 + σ²` as stored (`None` for a
+    /// swell).
+    pub(crate) fn part_caps(&self, i: usize) -> Option<([f32; 2], [f32; 2])> {
+        match &self.parts[i] {
+            Part::Bone(b) => Some((b.cap, b.cap_one)),
+            Part::Egg(_) => None,
+        }
+    }
+
+    /// Part `i`'s one squareness, where its sections share one (`None` for a swell, or where
+    /// each point has its own, 7.12).
+    pub(crate) fn part_square(&self, i: usize) -> Option<f32> {
+        match &self.parts[i] {
+            Part::Bone(b) if b.plain || b.one_square => Some(match b.gauge {
+                Gauge::Two => 2.0,
+                Gauge::Four => 4.0,
+                Gauge::Eight => 8.0,
+                Gauge::Power(p, _) => p,
+            }),
+            _ => None,
+        }
+    }
+
+    /// Seam `j`'s normal as stored (of length one within a few roundings; 7.8).
+    pub(crate) fn seam_normal(&self, j: usize) -> V3 {
+        self.seams[j].normal
+    }
+
+    /// Seam `j`'s stored numbers, copied as its width reads them (DISTANCE_FIELDS.md 7.15, R15
+    /// to R17: the parameters `E` takes exactly). Nothing the field computes reads this copy.
+    pub(crate) fn seam_numbers(&self, j: usize) -> SeamNumbers {
+        let s = &self.seams[j];
+        SeamNumbers { centre: s.centre, half: s.half, radius: s.radius, width: s.width, soft: s.soft, group: s.group }
+    }
+
+    /// Part `i`'s stored numbers, copied as its field reads them (DISTANCE_FIELDS.md 7.15,
+    /// build item 4: the parameters `E` takes exactly). Nothing the field computes reads these
+    /// copies.
+    pub(crate) fn part_numbers(&self, i: usize) -> PartNumbers {
+        match &self.parts[i] {
+            Part::Bone(b) => PartNumbers::Bone(Box::new(ShaftNumbers {
+                origin: b.origin,
+                t0: b.t0,
+                t1: b.t1,
+                stations: b.stations,
+                count: b.count,
+                pieces: b.pieces,
+                square: match b.gauge {
+                    Gauge::Two => 2.0,
+                    Gauge::Four => 4.0,
+                    Gauge::Eight => 8.0,
+                    Gauge::Power(p, _) => p,
+                },
+                lip: b.lip,
+                radius: b.radius,
+                cap: b.cap,
+                cap_one: b.cap_one,
+                least: b.least,
+                plain: b.plain,
+                one_square: b.one_square,
+                local: b.local,
+                knots: b.knots,
+            })),
+            Part::Egg(e) => PartNumbers::Swell(EggNumbers { origin: e.origin, inv: e.inv, least: e.least, most: e.most }),
         }
     }
 

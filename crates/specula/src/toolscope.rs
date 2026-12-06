@@ -177,6 +177,7 @@ pub(crate) const BRIEFS: &[(&str, &str)] = &[
     ("sight_orbit", "turntable contact sheet of one entity"),
     ("sight_compare", "before/after diff of the world"),
     ("sight_query", "one entity's screen facts, no image"),
+    ("sight_nodes", "a person recipe's named nodes and links as numbers"),
     ("camera_set", "make a named camera (fixed or following)"),
     ("camera_list", "named cameras"),
     ("camera_delete", "delete named cameras"),

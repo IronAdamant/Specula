@@ -81,6 +81,7 @@ mod locus;
 pub mod playtest;
 mod playtest_engine;
 mod procgen_tools;
+mod nodes_view;
 pub mod project;
 mod project_engine;
 pub mod orient;
