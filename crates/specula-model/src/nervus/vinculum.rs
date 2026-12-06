@@ -33,11 +33,13 @@
 //! placed**, with the reason as data ([`Why`], [`Miss`]). A station whose own surface, as asked,
 //! lies inside another part is **buried** ([`Buried`]): listed apart, never placed far away.
 //!
-//! Bounded: at most [`MAX_NODES`] nodes a body, [`MAX_NODE_EVALUATIONS`] readings of the field a
-//! node at each band and [`MAX_BODY_EVALUATIONS`] a body (past it, the rest are not placed, said),
-//! at most [`MAX_BANDS`] bands. Deterministic (F2): basic operations and square roots in `f64`, no
-//! hashed containers. Only this file mints `node.surface` and `node.point`; [`calibrated`] lists
-//! them with their cases.
+//! Bounded, each ceiling hard: at most [`MAX_NODES`] nodes a body (the rest named as left out),
+//! [`MAX_NODE_EVALUATIONS`] readings of the field a node at each band (the search's own readings
+//! counted before it starts: a band stops at its ceiling, [`Miss::Ceiling`]) and
+//! [`MAX_BODY_EVALUATIONS`] a body, labels and burial checks included (a node that would pass it
+//! is not placed, [`Why::BodyCeiling`]), at most [`MAX_BANDS`] bands. Deterministic (F2): basic
+//! operations and square roots in `f64`, no hashed containers. Only this file mints
+//! `node.surface` and `node.point`; [`calibrated`] lists them with their cases.
 
 use super::ambitus::{find, Found, Point, Reader, Side};
 use super::cujus::{self, Rule, Whose};
@@ -443,6 +445,14 @@ pub struct BoneLink {
     pub parent: Option<usize>,
 }
 
+/// The nodes of a list past [`MAX_NODES`], not placed: the list's nodes `first` to
+/// `first + count - 1`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LeftOut {
+    pub first: usize,
+    pub count: usize,
+}
+
 /// A body's nodes ([`of_homo`], [`place_all`]).
 #[derive(Clone, Debug)]
 pub struct Nodes {
@@ -454,8 +464,8 @@ pub struct Nodes {
     /// The body's parts' names, by part index ([`part_name`]): the names of the parts in
     /// [`Why::Another`], [`Flag`] and [`Buried`].
     pub parts: Vec<String>,
-    /// Nodes past [`MAX_NODES`], counted and not placed.
-    pub left_out: usize,
+    /// Nodes past [`MAX_NODES`], not placed: which of the list.
+    pub left_out: Option<LeftOut>,
     /// Readings of the field all took.
     pub evaluations: usize,
     /// The frame's joints the generator places at no bone's end, so listed as no node.
@@ -501,11 +511,19 @@ struct Faults {
     off_bone: bool,
     /// The cap on a crossing dropped.
     no_cap: bool,
+    /// The half width reported a quarter as wide (review 3's seed, F1).
+    narrow: bool,
+    /// A ball's reach without its off-ray term and the walk's join loosened to `at + 2r` (review
+    /// 3's seed, F1). Alone it changes no answer: the step reads at `0.9 r`, inside the ball, so
+    /// the join holds whatever its slack, and the off-ray term is the rounding's size.
+    loose_join: bool,
+    /// The walk's step read at `1.2 r`, past the ball: with `loose_join`, a cover with gaps.
+    long_step: bool,
 }
 
 #[cfg(test)]
 thread_local! {
-    static FAULTS: std::cell::Cell<Faults> = const { std::cell::Cell::new(Faults { off_ray: false, no_cover: false, no_label: false, off_bone: false, no_cap: false }) };
+    static FAULTS: std::cell::Cell<Faults> = const { std::cell::Cell::new(Faults { off_ray: false, no_cover: false, no_label: false, off_bone: false, no_cap: false, narrow: false, loose_join: false, long_step: false }) };
 }
 
 fn faults() -> Faults {
@@ -542,7 +560,7 @@ fn along(c: [f64; 3], d: [f64; 3], t: f64) -> [f64; 3] {
 /// radius less its centre's distance off the ray in the plane, so every ray point within this of
 /// the centre's place along the ray lies in the ball.
 fn reach(p: &Point) -> f64 {
-    p.disc.r - p.disc.at[1].abs()
+    p.disc.r - if faults().loose_join { 0.0 } else { p.disc.at[1].abs() }
 }
 
 /// The origin and unit direction of `node`'s ray in the body's frame, with its bone's index.
@@ -600,8 +618,17 @@ fn trace(field: &dyn Fn([f32; 3]) -> f32, flesh: &Flesh, c: [f64; 3], d: [f64; 3
     out
 }
 
+/// The most readings `ambitus::find` takes: three pairs about the guess (6), the bracket grown by
+/// at most 129 readings in all (the inner side stops past 64 steps, both past 128), at most 64 of
+/// false position, and three pairs about its crossing (6). The walk asks for this much room
+/// before it searches, so a band never passes its ceiling.
+const FIND_MOST: usize = 6 + 129 + 64 + 6;
+
 fn walk(rd: &mut Reader<'_>, band: f64, guess: Option<f64>, far: f64, limit: usize) -> Result<Traced, Miss> {
     let ray = (0.0, 1.0);
+    if rd.evals >= limit {
+        return Err(Miss::Ceiling { readings: limit, to: None });
+    }
     let start = rd.read(rd.c);
     let r0 = reach(&start);
     if start.side != Side::In || r0 <= start.disc.at[0].abs() {
@@ -610,9 +637,10 @@ fn walk(rd: &mut Reader<'_>, band: f64, guess: Option<f64>, far: f64, limit: usi
     // The walk out: each ball's reach on the ray overlaps the one before.
     let (mut at, mut r, mut v) = (start.disc.at[0], r0, start.v);
     let step = |rd: &mut Reader<'_>, at: f64, r: f64| {
-        let p = rd.read(rd.at(ray, at + 0.9 * r));
+        let f = faults();
+        let p = rd.read(rd.at(ray, at + if f.long_step { 1.2 } else { 0.9 } * r));
         let rp = reach(&p);
-        let joined = p.side == Side::In && rp > 0.0 && p.disc.at[0] - rp + 1.0e-12 * p.disc.at[0].abs() < at + r;
+        let joined = p.side == Side::In && rp > 0.0 && p.disc.at[0] - rp + 1.0e-12 * p.disc.at[0].abs() < at + if f.loose_join { 2.0 * r } else { r };
         joined.then_some((p.disc.at[0], rp, p.v))
     };
     while rd.evals < limit && r >= band / 4.0 {
@@ -620,6 +648,9 @@ fn walk(rd: &mut Reader<'_>, band: f64, guess: Option<f64>, far: f64, limit: usi
             Some(next) => (at, r, v) = next,
             None => break,
         }
+    }
+    if rd.evals + FIND_MOST > limit {
+        return Err(Miss::Ceiling { readings: limit, to: Some(at + r) });
     }
     let g = guess.unwrap_or(at + v.abs());
     let (a, b) = match find(rd, 0.0, g, band, far) {
@@ -656,6 +687,7 @@ fn walk(rd: &mut Reader<'_>, band: f64, guess: Option<f64>, far: f64, limit: usi
 fn crossing(c: [f64; 3], d: [f64; 3], tr: &Traced, band: f64, what: &str) -> Crossing {
     let mid = tr.lo + (tr.hi - tr.lo) / 2.0;
     let half = up((tr.hi - tr.lo) / 2.0 + 3.0 * tr.eta, 2);
+    let half = if faults().narrow { half / 4.0 } else { half };
     let mut at = along(c, d, mid);
     if faults().off_ray {
         let w = ray_frame(d)[2];
@@ -679,9 +711,30 @@ fn bands_ok(bands: &[f64]) -> Result<(), Bad> {
     Ok(())
 }
 
-/// [`place`] through `field`, at most `limit` readings a band (private: it mints readings for
-/// whatever `field` gives).
-fn place_by(field: &dyn Fn([f32; 3]) -> f32, flesh: &Flesh, s: &Skeleton, node: &Node, bands: &[f64], limit: usize, guess: Option<f64>) -> (Got, usize) {
+/// The readings one placement may take.
+#[derive(Clone, Copy, Debug)]
+struct Budget {
+    /// At one band ([`MAX_NODE_EVALUATIONS`]).
+    band: usize,
+    /// For the whole node, bands and labels together: what the body has left.
+    left: usize,
+    /// The body's ceiling, named in [`Why::BodyCeiling`].
+    body: usize,
+}
+
+impl Budget {
+    /// One node by itself: its bands' ceiling only.
+    fn alone(band: usize) -> Budget {
+        Budget { band, left: usize::MAX, body: usize::MAX }
+    }
+}
+
+/// [`place`] through `field`, within `budget` (private: it mints readings for whatever `field`
+/// gives). A band stops at its ceiling ([`Miss::Ceiling`]); a node whose band was cut short by
+/// what the body has left stops there ([`Why::BodyCeiling`]). Room for the label's readings is
+/// kept back from each band, so a band's readings never pass `budget.band` nor the node's
+/// `budget.left`.
+fn place_by(field: &dyn Fn([f32; 3]) -> f32, flesh: &Flesh, s: &Skeleton, node: &Node, bands: &[f64], budget: Budget, guess: Option<f64>) -> (Got, usize) {
     let mut evals = 0;
     let no = |why: Why| (Got::NotPlaced(why), 0);
     if !name_ok(&node.name) {
@@ -717,10 +770,19 @@ fn place_by(field: &dyn Fn([f32; 3]) -> f32, flesh: &Flesh, s: &Skeleton, node: 
         Asked::Distance(a) if !faults().no_cap => Some(factor * a.max(0.0)),
         _ => None,
     };
+    // The labeller reads each part at most once.
+    let label_most = if rule.is_some() { flesh.parts() } else { 0 };
     let mut tries = Vec::new();
     for &band in bands {
+        let own = budget.band.saturating_sub(label_most);
+        let limit = own.min(budget.left.saturating_sub(evals).saturating_sub(label_most));
         let tr = match trace(field, flesh, c, d, band, guess, limit, &mut evals) {
             Ok(tr) => tr,
+            Err(Miss::Ceiling { .. }) if limit < own => return (Got::NotPlaced(Why::BodyCeiling { readings: budget.body }), evals),
+            Err(Miss::Ceiling { to, .. }) => {
+                tries.push(Try { band, miss: Miss::Ceiling { readings: budget.band, to } });
+                continue;
+            }
             Err(miss) => {
                 tries.push(Try { band, miss });
                 continue;
@@ -751,19 +813,24 @@ fn place_by(field: &dyn Fn([f32; 3]) -> f32, flesh: &Flesh, s: &Skeleton, node: 
 /// order until one certifies (NERVUS.md, section 2). Returns what it came to and the readings it
 /// took (at most [`MAX_NODE_EVALUATIONS`] a band).
 pub fn place(flesh: &Flesh, s: &Skeleton, node: &Node, bands: &[f64]) -> (Got, usize) {
-    place_by(&|q| flesh.value(q), flesh, s, node, bands, MAX_NODE_EVALUATIONS, None)
+    place_by(&|q| flesh.value(q), flesh, s, node, bands, Budget::alone(MAX_NODE_EVALUATIONS), None)
 }
 
 /// Whether a station ray meant for its bone's own surface is buried: the point at the distance
 /// asked lies inside another bone's part by more than `margin` (that part's value plus its slack
 /// under `−margin`). Returns the bone, the part, the depth and the point; the deepest part wins,
-/// the first in order on a tie. Its readings (one a part) go into `evals`.
-fn buried(flesh: &Flesh, s: &Skeleton, node: &Node, margin: f64, evals: &mut usize) -> Option<(usize, usize, f64, [f64; 3])> {
-    let Asked::Distance(a) = node.asked else { return None };
+/// the first in order on a tie. Its readings (one a part) go into `evals`; where they would pass
+/// `room`, none is taken (`Err`).
+#[allow(clippy::type_complexity, reason = "private: the bone, the part, the depth and the point, or no room")]
+fn buried(flesh: &Flesh, s: &Skeleton, node: &Node, margin: f64, room: usize, evals: &mut usize) -> Result<Option<(usize, usize, f64, [f64; 3])>, ()> {
+    let Asked::Distance(a) = node.asked else { return Ok(None) };
     if node.kind != Kind::Station || node.target != Target::Own || !a.is_finite() {
-        return None;
+        return Ok(None);
     }
-    let (bone, c, d) = ray_of(s, node).ok()?;
+    let Ok((bone, c, d)) = ray_of(s, node) else { return Ok(None) };
+    if flesh.parts() > room {
+        return Err(());
+    }
     let p = along(c, d, a);
     let values = flesh.part_values_undivided(p.map(|x| x as f32));
     *evals += values.len();
@@ -774,16 +841,33 @@ fn buried(flesh: &Flesh, s: &Skeleton, node: &Node, margin: f64, evals: &mut usi
             deepest = Some((part, depth));
         }
     }
-    deepest.map(|(part, depth)| (bone, part, depth, p))
+    Ok(deepest.map(|(part, depth)| (bone, part, depth, p)))
 }
 
-/// Places every node of a body (at most [`MAX_NODES`]; the rest counted as left out), under
-/// [`MAX_BODY_EVALUATIONS`] readings in all: past it, each node left is not placed, said. Names
-/// must be unique (a duplicate refuses the whole list). A station ray meant for its bone's own
-/// surface that is not placed (another's surface, past the cap, or not certified) and whose asked
-/// point lies inside another part by more than the first band is listed in [`Nodes::buried`],
-/// not as a node; a placed node is never moved there.
+/// A body's ceilings: nodes, readings a node takes at one band, readings in all.
+#[derive(Clone, Copy, Debug)]
+struct Limits {
+    nodes: usize,
+    band: usize,
+    body: usize,
+}
+
+/// The ceilings [`place_all`] keeps.
+const LIMITS: Limits = Limits { nodes: MAX_NODES, band: MAX_NODE_EVALUATIONS, body: MAX_BODY_EVALUATIONS };
+
+/// Places every node of a body (at most [`MAX_NODES`]; the rest are not placed and named as
+/// [`Nodes::left_out`]), under [`MAX_BODY_EVALUATIONS`] readings in all, a hard ceiling: a node
+/// that would pass it stops where it is and is not placed ([`Why::BodyCeiling`]), and so is every
+/// node after it. Names must be unique (a duplicate refuses the whole list). A station ray meant
+/// for its bone's own surface that is not placed (another's surface, past the cap, or not
+/// certified) and whose asked point lies inside another part by more than the first band is
+/// listed in [`Nodes::buried`], not as a node; a placed node is never moved there.
 pub fn place_all(flesh: &Flesh, s: &Skeleton, nodes: &[Node], bands: &[f64]) -> Result<Nodes, Refused> {
+    place_all_by(flesh, s, nodes, bands, LIMITS)
+}
+
+/// [`place_all`] within `lim` (the tests' small ceilings).
+fn place_all_by(flesh: &Flesh, s: &Skeleton, nodes: &[Node], bands: &[f64], lim: Limits) -> Result<Nodes, Refused> {
     bands_ok(bands).map_err(Refused::Bands)?;
     let mut seen: BTreeMap<&str, usize> = BTreeMap::new();
     for (i, n) in nodes.iter().enumerate() {
@@ -792,30 +876,36 @@ pub fn place_all(flesh: &Flesh, s: &Skeleton, nodes: &[Node], bands: &[f64]) -> 
         }
         seen.insert(&n.name, i);
     }
-    let mut out = Vec::with_capacity(nodes.len().min(MAX_NODES));
+    let mut out = Vec::with_capacity(nodes.len().min(lim.nodes));
     let mut under = Vec::new();
     let mut total = 0usize;
-    for node in nodes.iter().take(MAX_NODES) {
-        let left = MAX_BODY_EVALUATIONS.saturating_sub(total);
+    let ceiling = Got::NotPlaced(Why::BodyCeiling { readings: lim.body });
+    for node in nodes.iter().take(lim.nodes) {
+        let left = lim.body.saturating_sub(total);
         let bone = s.find(&node.bone);
         if left == 0 {
-            out.push(Placed { node: node.clone(), bone, got: Got::NotPlaced(Why::BodyCeiling { readings: MAX_BODY_EVALUATIONS }), evaluations: 0, mesh: None });
+            out.push(Placed { node: node.clone(), bone, got: ceiling.clone(), evaluations: 0, mesh: None });
             continue;
         }
-        let (got, mut evals) = place_by(&|q| flesh.value(q), flesh, s, node, bands, left.min(MAX_NODE_EVALUATIONS), None);
+        let (mut got, mut evals) = place_by(&|q| flesh.value(q), flesh, s, node, bands, Budget { band: lim.band, left, body: lim.body }, None);
         if let Got::NotPlaced(why @ (Why::Another { .. } | Why::FartherThanCap { .. } | Why::Uncertified(_))) = &got {
-            if let Some((bone, part, depth, at)) = buried(flesh, s, node, bands[0], &mut evals) {
-                total += evals;
-                under.push(Buried { node: node.clone(), why: why.clone(), bone, part, depth, at });
-                continue;
+            match buried(flesh, s, node, bands[0], left.saturating_sub(evals), &mut evals) {
+                Ok(Some((bone, part, depth, at))) => {
+                    total += evals;
+                    under.push(Buried { node: node.clone(), why: why.clone(), bone, part, depth, at });
+                    continue;
+                }
+                Ok(None) => {}
+                Err(()) => got = ceiling.clone(),
             }
         }
         total += evals;
         out.push(Placed { node: node.clone(), bone, got, evaluations: evals, mesh: None });
     }
+    let left_out = (nodes.len() > lim.nodes).then(|| LeftOut { first: lim.nodes, count: nodes.len() - lim.nodes });
     let bones = s.bones().iter().map(|b| BoneLink { name: b.name.clone(), parent: b.parent }).collect();
     let parts = (0..flesh.parts()).map(|i| part_name(flesh, s, i)).collect();
-    Ok(Nodes { nodes: out, buried: under, bones, parts, left_out: nodes.len().saturating_sub(MAX_NODES), evaluations: total, unplaced_landmarks: Vec::new() })
+    Ok(Nodes { nodes: out, buried: under, bones, parts, left_out, evaluations: total, unplaced_landmarks: Vec::new() })
 }
 
 /// A person's nodes as data (NERVUS.md, section 2), on `s` (the skeleton of its recipe, twins

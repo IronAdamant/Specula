@@ -3,12 +3,15 @@
 //! A round bone (a capsule) read from its axis toward its side, from an offset origin along a
 //! direction tilted out of the section's plane, and through a field that errs by 0.99 of caro's
 //! slack either way (the case that stresses the bound); two round bones joined at an angle with a
-//! smooth join, read on each away from the join, where the join leaves each bone's own surface.
+//! smooth join, read on each away from the join, where the join leaves each bone's own surface;
+//! the capsule through its field held flat on one side of the surface, so that the truth sits near
+//! one end of the pair, at two bands (a half width narrower than certified fails); and two links
+//! 1.5 mm apart, whose first crossing a cover with gaps walks past.
 //! Each `node.surface` case's `tight` is half the band and the points' rounding, each
 //! `node.point` case's half the band times the direction's component and the rounding: a wider
 //! bound fails.
 
-use super::{place_by, ray_of, Asked, Got, Kind, Node, Target, Twin, MAX_NODE_EVALUATIONS};
+use super::{place_by, ray_of, Asked, Budget, Got, Kind, Node, Target, Twin, MAX_NODE_EVALUATIONS};
 use crate::caro::{Bone, Flesh};
 use crate::nervus::sectio::{Skeleton, SkeletonBone};
 use specula_core::numerus::{not_measured, Case, Measured};
@@ -63,15 +66,17 @@ struct Ray {
     c: [f64; 3],
     d: [f64; 3],
     truth: f64,
+    band: f64,
     why: String,
 }
 
-fn one(name: String, field: Option<&dyn Fn([f32; 3]) -> f32>, flesh: &Flesh, s: &Skeleton, node: &Node, truth: f64, why: &str) -> Ray {
+#[allow(clippy::too_many_arguments, reason = "a case's parts, private")]
+fn one(name: String, field: Option<&dyn Fn([f32; 3]) -> f32>, flesh: &Flesh, s: &Skeleton, node: &Node, band: f64, truth: f64, why: &str) -> Ray {
     let plain = |q: [f32; 3]| flesh.value(q);
     let f: &dyn Fn([f32; 3]) -> f32 = field.unwrap_or(&plain);
-    let got = place_by(f, flesh, s, node, &[BAND], MAX_NODE_EVALUATIONS, None).0;
+    let got = place_by(f, flesh, s, node, &[band], Budget::alone(MAX_NODE_EVALUATIONS), None).0;
     let (c, d) = ray_of(s, node).map_or(([f64::NAN; 3], [f64::NAN; 3]), |(_, c, d)| (c, d));
-    Ray { name, got, c, d, truth, why: why.to_owned() }
+    Ray { name, got, c, d, truth, band, why: why.to_owned() }
 }
 
 /// The cases' rays.
@@ -80,11 +85,11 @@ fn rays() -> Vec<Ray> {
     let (f, s) = capsule();
     let r = f64::from(0.05f32);
     let side = ray("capsule", 0.5, [0.0; 2], [0.0, 1.0, 0.0]);
-    out.push(one("capsule r 0.05 from its axis toward its side".into(), None, &f, &s, &side, r, "the radius, exact in f64 from the f32 0.05"));
+    out.push(one("capsule r 0.05 from its axis toward its side".into(), None, &f, &s, &side, BAND, r, "the radius, exact in f64 from the f32 0.05"));
     for (t, offset, dir) in [(0.5, [0.01, 0.02], [0.3, 0.6, 0.5]), (0.25, [-0.02, 0.0], [-0.2, 0.3, -0.7])] {
         let node = ray("capsule", t, offset, dir);
         let truth = cylinder_crossing(offset, dir, r);
-        out.push(one(format!("capsule r 0.05 at {t} from {offset:?} along {dir:?}"), None, &f, &s, &node, truth, "the larger root of the circle's quadratic in f64 (a few u)"));
+        out.push(one(format!("capsule r 0.05 at {t} from {offset:?} along {dir:?}"), None, &f, &s, &node, BAND, truth, "the larger root of the circle's quadratic in f64 (a few u)"));
     }
     // The worst slack: a field that errs by 0.99 of caro's slack away from zero and toward it.
     let w = f64::from(f.scale());
@@ -98,13 +103,54 @@ fn rays() -> Vec<Ray> {
         (v - 0.99 * slack(q) * if v < 0.0 { -1.0 } else { 1.0 }) as f32
     };
     for (name, field) in [("away from zero", &away as &dyn Fn([f32; 3]) -> f32), ("toward zero", &toward)] {
-        out.push(one(format!("capsule r 0.05 toward its side, read at the worst slack {name}"), Some(field), &f, &s, &side, r, "the radius; the field errs by 0.99 of the slack, which the certificates allow"));
+        out.push(one(format!("capsule r 0.05 toward its side, read at the worst slack {name}"), Some(field), &f, &s, &side, BAND, r, "the radius; the field errs by 0.99 of the slack, which the certificates allow"));
     }
     // Two links joined at an angle, each read away from the join.
     let (f, s) = body(&[("a", round_bone([0.0; 3], [0.0, 0.0, 0.4], 0.05)), ("b", round_bone([0.0, 0.0, 0.4], [0.3, 0.0, 0.5], 0.04))], 0.02);
-    out.push(one("two joined links: a at 0.25 toward its side".into(), None, &f, &s, &ray("a", 0.25, [0.0; 2], [0.0, 1.0, 0.0]), f64::from(0.05f32), "a's radius: b's field is over 0.25 m there, past the 0.02 m join"));
-    out.push(one("two joined links: b at 0.5 toward its front".into(), None, &f, &s, &ray("b", 0.5, [0.0; 2], [0.0, 0.0, 1.0]), f64::from(0.04f32), "b's radius: a's field is over 0.1 m there, past the 0.02 m join"));
+    out.push(one("two joined links: a at 0.25 toward its side".into(), None, &f, &s, &ray("a", 0.25, [0.0; 2], [0.0, 1.0, 0.0]), BAND, f64::from(0.05f32), "a's radius: b's field is over 0.25 m there, past the 0.02 m join"));
+    out.push(one("two joined links: b at 0.5 toward its front".into(), None, &f, &s, &ray("b", 0.5, [0.0; 2], [0.0, 0.0, 1.0]), BAND, f64::from(0.04f32), "b's radius: a's field is over 0.1 m there, past the 0.02 m join"));
+    out.extend(off_centre());
+    out.push(hidden_dip());
     out
+}
+
+/// Rays whose truth sits near one end of the certified pair (review 3, F1): the capsule read
+/// through its own field held at `m` = a sixth of the band on one side of the surface (`max(F,
+/// −m)` inside, `min(F, m)` outside). Each is 1-Lipschitz with the capsule's zero set, so the
+/// same solid with the same crossing; along the ray its value is far from linear about the
+/// crossing, so the search's pair, centred on the line through its two values, lies off the truth
+/// by most of its half width: toward the outer end where the inside is held, the inner end where
+/// the outside is. A half width reported narrower than certified excludes the truth.
+fn off_centre() -> Vec<Ray> {
+    let (f, s) = capsule();
+    let r = f64::from(0.05f32);
+    let side = ray("capsule", 0.5, [0.0; 2], [0.0, 1.0, 0.0]);
+    let mut out = Vec::new();
+    for band in [BAND, 16.0e-3] {
+        let m = (band / 6.0) as f32;
+        let inside = |q: [f32; 3]| f.value(q).max(-m);
+        let outside = |q: [f32; 3]| f.value(q).min(m);
+        for (name, field) in [("inside", &inside as &dyn Fn([f32; 3]) -> f32), ("outside", &outside)] {
+            let why = "the radius: the held field has the capsule's zero set, so the same crossing";
+            out.push(one(format!("capsule r 0.05 toward its side, band {band:e} m, its field held at a sixth of the band {name}"), Some(field), &f, &s, &side, band, r, why));
+        }
+    }
+    out
+}
+
+/// Two round links along Z, radius 5 cm, 1.5 mm apart (`a` on the axis, `b` at X = 0.1015 m).
+pub(super) fn dip() -> (Flesh, Skeleton) {
+    body(&[("a", round_bone([0.0; 3], [0.0, 0.0, 0.4], 0.05)), ("b", round_bone([0.1015, 0.0, 0.0], [0.1015, 0.0, 0.4], 0.05))], 0.0)
+}
+
+/// A second surface hidden past the first (review 3, F1): two round links 1.5 mm apart, read from
+/// `a`'s axis toward `b`. The ray leaves `a` at 0.05 m and enters `b` at 0.0515 m; a walk whose
+/// balls do not overlap steps over the gap and answers `b`'s far side (0.1515 m, another's).
+/// The first crossing is `a`'s radius.
+fn hidden_dip() -> Ray {
+    let (f, s) = dip();
+    let node = ray("a", 0.5, [0.0; 2], [0.0, 1.0, 0.0]);
+    one("two links 1.5 mm apart: a at 0.5 toward b, its own side met first".into(), None, &f, &s, &node, BAND, f64::from(0.05f32), "a's radius: the first crossing, b's near side 1.5 mm past it")
 }
 
 fn case(name: String, reading: Measured, truth: f64, tight: f64, why: &str) -> Case {
@@ -121,7 +167,7 @@ pub(super) fn surface_cases() -> Vec<Case> {
                 Got::NotPlaced(why) => not_measured(why.to_string()),
                 Got::Point(_) => not_measured("a point, not a crossing"),
             };
-            case(r.name, reading, r.truth, BAND / 2.0 + ROUNDING, &r.why)
+            case(r.name, reading, r.truth, r.band / 2.0 + ROUNDING, &r.why)
         })
         .collect()
 }
@@ -138,7 +184,7 @@ pub(super) fn point_cases() -> Vec<Case> {
                 Got::Point(_) => not_measured("a point, not a crossing"),
             };
             let truth = r.c[k] + r.truth * r.d[k];
-            out.push(case(format!("{}, coordinate {k}", r.name), reading, truth, BAND / 2.0 * r.d[k].abs() + ROUNDING, &format!("{}; the point on its ray", r.why)));
+            out.push(case(format!("{}, coordinate {k}", r.name), reading, truth, r.band / 2.0 * r.d[k].abs() + ROUNDING, &format!("{}; the point on its ray", r.why)));
         }
     }
     out

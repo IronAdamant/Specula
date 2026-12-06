@@ -1,4 +1,4 @@
-use super::cases::{body, capsule, ray, round_bone};
+use super::cases::{body, capsule, dip, ray, round_bone};
 use super::*;
 use specula_corpus::{Body, Sex};
 use std::collections::BTreeSet;
@@ -17,6 +17,140 @@ fn the_calibration_holds_and_is_stressed() {
         let run = entry.run();
         assert!(run.failures.is_empty(), "{:?}", run.failures);
     }
+}
+
+/// The calibration's failures with the faults set to `f`, every instrument's.
+fn calibration_failures(f: Faults) -> Vec<String> {
+    with(f, || calibrated().iter().flat_map(|e| e.run().failures).collect())
+}
+
+/// The cases whose truth sits near one end of the pair do: on each, `node.surface`'s error is
+/// over half its bound, so a bound a quarter as wide excludes the truth.
+#[test]
+fn the_off_centre_cases_put_the_truth_near_an_end() {
+    let run = calibrated()[0].run();
+    let held: Vec<(String, f64)> = run.held.iter().filter(|(name, _)| name.contains("held at a sixth")).map(|(name, c)| (name.clone(), c.error / c.bound)).collect();
+    assert_eq!(held.len(), 4, "{held:?}");
+    assert!(held.iter().all(|(_, used)| *used > 0.5), "{held:?}");
+}
+
+/// Seed (review 3, F1, a): the half width reported a quarter as wide: the four off-centre cases
+/// fail (and their `node.point` coordinates along the ray), nothing else need.
+#[test]
+fn seed_a_half_width_reported_narrow_is_caught() {
+    let fails = calibration_failures(Faults { narrow: true, ..Faults::default() });
+    let surface: Vec<&String> = fails.iter().filter(|f| f.starts_with("node.surface") && f.contains("held at a sixth")).collect();
+    assert_eq!(surface.len(), 4, "{fails:?}");
+}
+
+/// The ray across the hidden dip, meant for any part's surface (so that no label refuses the far
+/// side: the cover alone must).
+fn across_the_dip() -> Got {
+    let (f, s) = dip();
+    place(&f, &s, &Node { target: Target::Any, ..ray("a", 0.5, [0.0; 2], [0.0, 1.0, 0.0]) }, &[1.0e-3]).0
+}
+
+/// Seed (review 3, F1, b): balls' reach without the off-ray term and the join loosened to `at +
+/// 2r`, with the step read past the ball (`long_step`, at `1.2 r`): the walk steps over the 1.5 mm gap and
+/// answers b's far side, and the calibration's hidden-dip case fails. The review's two changes
+/// alone answer as the sound code does, bit for bit: the step at `0.9 r` lies inside its ball, so
+/// the join holds whatever its slack, and the off-ray term is the rounding's size.
+#[test]
+fn seed_a_cover_with_gaps_is_caught() {
+    let sound = match across_the_dip() {
+        Got::Surface(x) => {
+            assert!(x.lo <= 0.05 && 0.05 <= x.hi, "{x:?}");
+            x
+        }
+        other => panic!("{other:?}"),
+    };
+    let gaps = Faults { loose_join: true, long_step: true, ..Faults::default() };
+    match with(gaps, across_the_dip) {
+        Got::Surface(x) => assert!(x.lo <= 0.1515 && 0.1515 <= x.hi, "{x:?}"),
+        other => panic!("the seed did not walk past the dip: {other:?}"),
+    }
+    let fails = calibration_failures(gaps);
+    assert!(fails.iter().any(|f| f.starts_with("node.surface") && f.contains("1.5 mm apart")), "{fails:?}");
+    match with(Faults { loose_join: true, ..Faults::default() }, across_the_dip) {
+        Got::Surface(x) => assert!(x.lo == sound.lo && x.hi == sound.hi, "{x:?} against {sound:?}"),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// A band stops at its ceiling: 3 readings a band over 4 bands take at most 12, each band
+/// answering the ceiling (review 3, F7: it took 20).
+#[test]
+fn a_band_stops_at_its_ceiling() {
+    let (f, s) = capsule();
+    let node = ray("capsule", 0.5, [0.0; 2], [0.0, 1.0, 0.0]);
+    let (got, evals) = place_by(&|q| f.value(q), &f, &s, &node, &[1.0e-3, 2.0e-3, 4.0e-3, 8.0e-3], Budget::alone(3), None);
+    assert!(evals <= 12, "{evals}");
+    match got {
+        Got::NotPlaced(Why::Uncertified(tries)) => assert!(tries.len() == 4 && tries.iter().all(|t| matches!(t.miss, Miss::Ceiling { readings: 3, .. })), "{tries:?}"),
+        other => panic!("{other:?}"),
+    }
+    // At every ceiling up to what the node takes and the search's most (counted before it
+    // starts), the node takes no more than its ceiling, and is placed as by `place` or stops at
+    // the ceiling; at the most, it is placed.
+    let (full, n) = place(&f, &s, &node, &[1.0e-3]);
+    let Got::Surface(full) = full else { panic!("{full:?}") };
+    let mut stopped = 0;
+    for ceiling in 0..=n + FIND_MOST {
+        let (got, k) = place_by(&|q| f.value(q), &f, &s, &node, &[1.0e-3], Budget::alone(ceiling), None);
+        assert!(k <= ceiling, "{ceiling}: {k} readings");
+        match &got {
+            Got::Surface(x) => assert!(x.lo == full.lo && x.hi == full.hi && k == n, "{ceiling}: {x:?}"),
+            Got::NotPlaced(Why::Uncertified(t)) if matches!(t.as_slice(), [Try { miss: Miss::Ceiling { readings, .. }, .. }] if *readings == ceiling) => stopped += 1,
+            other => panic!("{ceiling}: {other:?}"),
+        }
+        if ceiling == n + FIND_MOST {
+            assert!(matches!(got, Got::Surface(_)), "{got:?}");
+        }
+    }
+    assert!(stopped > FIND_MOST, "{stopped}");
+}
+
+/// Three rays on the capsule, named apart.
+fn three_rays() -> Vec<Node> {
+    [[0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [0.0, -1.0, 0.0]].iter().enumerate().map(|(i, &d)| Node { name: format!("capsule.r{i}"), ..ray("capsule", 0.5, [0.0; 2], d) }).collect()
+}
+
+/// The body's readings never pass its ceiling: at every ceiling up to all three nodes' readings
+/// and the search's most, the count is within it and each node is placed as with no ceiling or
+/// not placed for the body's; with room for the first node and the search's most, only the first
+/// is placed.
+#[test]
+fn the_body_stops_at_its_ceiling() {
+    let (f, s) = capsule();
+    let nodes = three_rays();
+    let all = place_all(&f, &s, &nodes, &[1.0e-3]).unwrap_or_else(|e| panic!("{e}"));
+    assert!(all.nodes.iter().all(|p| matches!(p.got, Got::Surface(_))), "{all:?}");
+    for body in 0..=all.evaluations + FIND_MOST {
+        let some = place_all_by(&f, &s, &nodes, &[1.0e-3], Limits { body, ..LIMITS }).unwrap_or_else(|e| panic!("{e}"));
+        assert!(some.evaluations <= body && some.evaluations == some.nodes.iter().map(|p| p.evaluations).sum::<usize>(), "{body}: {some:?}");
+        for (p, q) in some.nodes.iter().zip(&all.nodes) {
+            match (&p.got, &q.got) {
+                (Got::Surface(x), Got::Surface(y)) => assert!(x.lo == y.lo && x.hi == y.hi, "{body}: {x:?} against {y:?}"),
+                (Got::NotPlaced(Why::BodyCeiling { readings }), _) => assert_eq!(*readings, body),
+                (other, _) => panic!("{body}: {other:?}"),
+            }
+        }
+    }
+    let body = all.nodes[0].evaluations + FIND_MOST;
+    let some = place_all_by(&f, &s, &nodes, &[1.0e-3], Limits { body, ..LIMITS }).unwrap_or_else(|e| panic!("{e}"));
+    assert!(matches!(some.nodes[0].got, Got::Surface(_)), "{some:?}");
+    assert!(some.nodes[1..].iter().all(|p| matches!(p.got, Got::NotPlaced(Why::BodyCeiling { .. }))), "{some:?}");
+}
+
+/// More nodes than the ceiling: the rest are named as left out, not placed.
+#[test]
+fn nodes_past_the_ceiling_are_left_out() {
+    let (f, s) = capsule();
+    let nodes = three_rays();
+    let some = place_all_by(&f, &s, &nodes, &[1.0e-3], Limits { nodes: 2, ..LIMITS }).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(some.nodes.len(), 2);
+    assert_eq!(some.left_out, Some(LeftOut { first: 2, count: 1 }));
+    assert_eq!(place_all(&f, &s, &nodes, &[1.0e-3]).map(|n| n.left_out).ok(), Some(None));
 }
 
 /// Places three rays on the capsule and lists every placed point off its ray, or outside its own
@@ -69,7 +203,7 @@ fn gap() -> (Flesh, Skeleton) {
 fn past_the_gap() -> Got {
     let (f, s) = gap();
     let node = Node { target: Target::Any, ..ray("a", 0.5, [0.0; 2], [0.0, 1.0, 0.0]) };
-    place_by(&|q| f.value(q), &f, &s, &node, &[1.0e-3], MAX_NODE_EVALUATIONS, Some(0.1504)).0
+    place_by(&|q| f.value(q), &f, &s, &node, &[1.0e-3], Budget::alone(MAX_NODE_EVALUATIONS), Some(0.1504)).0
 }
 
 #[test]
@@ -298,7 +432,7 @@ fn the_median_man_s_and_woman_s_nodes() {
         let count = |k: Kind| nodes.nodes.iter().filter(|p| p.node.kind == k).count();
         let buried: Vec<String> = nodes.buried.iter().map(|b| format!("{} in {} by {:.4} ({})", b.node.name, nodes.parts[b.part], b.depth, b.why.code())).collect();
         let line = format!(
-            "{sex:?}: {} nodes ({} left out, {} buried), {} readings; placed {:?} ({} flagged); not placed {:?}; buried {buried:?}; widest half width {:.3e} m at {}; station most off its asked distance {:.4} m at {}; twins apart {:?}; frame joints at no bone end {:?}\n",
+            "{sex:?}: {} nodes ({:?} left out, {} buried), {} readings; placed {:?} ({} flagged); not placed {:?}; buried {buried:?}; widest half width {:.3e} m at {}; station most off its asked distance {:.4} m at {}; twins apart {:?}; frame joints at no bone end {:?}\n",
             nodes.nodes.len(),
             nodes.left_out,
             nodes.buried.len(),
@@ -314,6 +448,11 @@ fn the_median_man_s_and_woman_s_nodes() {
             nodes.unplaced_landmarks,
         );
         report.push_str(&line);
+        // The hard ceilings change nothing where none is reached (review 3, F7; the counts of
+        // `073b7edf`).
+        let counts = if sex == Sex::Male { (329, 24, 9316) } else { (329, 24, 8522) };
+        assert_eq!((nodes.nodes.len(), nodes.buried.len(), nodes.evaluations), counts, "{line}");
+        assert_eq!(nodes.left_out, None, "{line}");
         assert!(listed().all(|n| name_ok(&n.name)), "{line}");
         assert_eq!(listed().map(|n| n.name.as_str()).collect::<BTreeSet<_>>().len(), listed().count(), "{line}");
         assert!(listed().all(|n| (n.kind == Kind::Station) == n.station.is_some_and(|st| st.rays == RING.len() && st.ray < st.rays)), "{line}");
