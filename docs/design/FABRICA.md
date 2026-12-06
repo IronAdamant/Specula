@@ -401,7 +401,8 @@ n)` the perimeter of the superellipse `|x/a|^n + |y/d|^n = 1`; `L` a part's divi
      there alone.
    - *The rule, one rule with one named exemption* (review 5 of the person, its point 4). **A
      width `k` is taken where `f/k ≥ φ`** (so `k ≤ k_max`, and the legs part within 0.3 `k`);
-     **exempt: the shape's own 0.02 is never refused**, and where `f/0.02 < φ` the parting is
+     **exempt: no width at or under the shape's own 0.02 is refused** (a narrower width a recipe
+     asks is not checked; review 6 of the person), and where `f/0.02 < φ` the parting is
      lower than 0.3 `k`, as "Under the floor" below says (the 16 held men there, and 37 bodies of
      the grid outside the held range, whose `f/k` at 0.02 is 0.290 to 0.351). The 16 held men do
      not satisfy the rule; they satisfy the exemption. So the same `f/k`, about 0.31, is taken at
@@ -495,7 +496,10 @@ otherwise):
    first grid (`(r_0/2)`, whatever grid is used), then that mesh's positions `V_c · 2,500`.
    **Counted** where a try of the search was that mesh (its probe at the half grid is, for every
    body first meshed on 128); **else the engine's estimate**: `W_c = W (r_c/r)^1.8` (the least of
-   the measured powers 1.8 to 2.2, which falls least), `V_c` and `T_c` by the square;
+   the measured powers 1.8 to 2.2), `V_c` and `T_c` by the square. The safe side only where the
+   grid used is above the coarse grid: where a person is lowered under it (`r < r_c`, the
+   tallest heaviest woman on 48 to 56 against a coarse grid of 59 to 64), `(r_c/r)^1.8` is under
+   `(r_c/r)^2.2` and under-estimates; the build catches it, at the cost of a try (review 6);
 5. each level simplified, `T · 3,000` (known), on every level less the first where the coarse
    rebuild is predicted to save (its triangles at most 0.8 of the mesh's; the build keeps it
    under 0.9): an estimate where `T_c` is;
@@ -516,15 +520,29 @@ triangles, grown from the counted mesh (by the power the first and the counted m
 them where both were counted whole, else by the square), fit with their charges; one meshing
 confirms it, else the counted mesh is used.
 
-**The build verifies it** (`build_recipe`): where a try runs past the build's work (a charge's
-limit, or a person refused for its work), every person whose grid that try chose within the
-reserve (not one given its `resolution`, not one for which no grid was found to fit) is lowered by
-the square root of what the try fell short by, a step at least, and the build is tried again; the
-whole work of the try that failed is charged to the people's search (`MAX_PERSON_SEARCH_WORK`,
-three builds' work), and when that is spent, or no person can be lowered, the refusal says how
-many tries were made, at which grids, and that fewer levels or a lower `resolution` costs less.
+**The build verifies it, in part** (`build_recipe`): where a try runs past the build's work (a
+charge refused at the build's own limit, or a person refused for its work), every person whose
+grid that try chose within the reserve (not one given its `resolution`, not one for which no grid
+was found to fit) is lowered by the square root of what the try fell short by, a step at least,
+and the build is tried again; the whole work of the try that failed is charged to the people's
+search (`MAX_PERSON_SEARCH_WORK`, three builds' work), and when that is spent, or no person can be
+lowered, the refusal says how many tries were made, every person of the last try with its grid
+and why the search may not lower it, and that fewer levels or a lower `resolution` costs less.
 The person's stat `builds` says a build that was tried again. A person refused for its work names
-the work it had, what the parts before it spent and what they owe.
+the work it had, what the parts before it spent and what they owe; where no grid down to 48 fitted
+the reserve it says so as the reserve's reading (an estimate of what follows the mesh, which does
+not show that no build fits), and where the search's work ran out first it says that. The error's
+`reasons` tell them apart: `person_reserve`, `person_search_spent` or `person_work`, then
+`people_not_lowerable` or `people_search_spent` where the build stopped trying.
+
+**What the search spends** (review 6, its fix 4). `MAX_PERSON_SEARCH_WORK` stops the search; it is
+not a bound on what one build spends. The probes are capped by what is left of it, but each
+person's first mesh, made on its first grid at up to the build's work `M` before the search, is
+charged in full where it is not the one used, and a try's own work is up to `M`. So one build
+spends at most `(4 + P) · M`, `P` the people of its last try: five builds' work for one person,
+six for two (and what a refused meshing counts past its cap, a few thousand units). Measured: the
+two people below with the default levels, refused after two tries, 5,370,191,758 work units in
+all, 3.58 times a build's.
 
 What it gives (release, 2026-12-06): every body at the limits and each of the forty builds with
 the default levels, none tried twice (`every_body_builds_with_the_default_levels`, ignored, about
@@ -537,13 +555,44 @@ as before. The tallest lightest man at 0.047 now builds on 120
 (`the_search_reserves_the_vertices_assembling_splits`). The lowered pins did not move (the
 tallest lightest woman at 0.042 and man at 0.049, each lowered to 120 in three meshings, the same
 bytes), nor the crowded man's (72). Two people: with `"lods": []` the median man on 128 and the
-tallest heaviest woman lowered to 56 build (`two_people_reserve_what_the_first_owes`); with the
-default levels the two coarse rebuilds alone are about 0.65e9 work units and they are refused
-after two tries, the second person's budget named. A later part's operations that are not
-reserved are found by the build: the median man and a sphere displaced 32 times are refused in
-the first try and built in the second with the man on 120
-(`a_build_past_its_work_is_tried_again_on_a_lower_grid`). No body that may be asked is lowered to
-the half grid itself (two meshings), so that path is not held.
+tallest heaviest woman lowered to 56 build (`two_people_reserve_what_the_first_owes`). A later
+part's operations that are not reserved are found by the build where they are refused at the
+build's own work: the median man and a sphere displaced 32 times are refused in the first try and
+built in the second with the man on 120 (`a_build_past_its_work_is_tried_again_on_a_lower_grid`).
+No body that may be asked is lowered to the half grid itself (two meshings), so that path is not
+held. The two limit bodies review 5 saw refused with the default levels build with them in one
+try, each lowered to 120 (`the_two_limit_bodies_once_refused_build_with_the_default_levels`, run
+by the gate).
+
+**Named faults, held by tests as they are** (review 6; a fix must change the tests knowingly):
+- *Two people with the default levels are refused though a build fits*
+  (`two_people_with_the_default_levels_are_refused_though_a_build_fits`). The median man and the
+  tallest heaviest woman: given the grids (120, 48) the recipe builds at 1,364,035,824 work units
+  (review 6, its caps given to one try: (48, 48) 1,144,256,047, (96, 48) 1,313,156,596). The loop
+  refuses after two tries, the woman's search spent, for three causes: (a) the reserve
+  over-counts and refuses where it should choose (at 48 her mesh reads short by the reserve, so no
+  grid fits and her first mesh, over its work, is the error); (b) a person for whom no grid fits
+  the reserve is never lowered by the loop, which lowers only the man, a step a try; (c) her own
+  search spends the people's (try 1's search 2,506,156,849; at the end 5,370,191,758).
+- *A procedural part after a person is not tried again*
+  (`a_procedural_part_after_a_person_is_refused_though_a_build_fits`). It is refused at the work
+  the build had left, not at the build's own limit. The median man, then a union of four displaced
+  spheres at resolution 72 (593,680,847 alone): refused at `parts[1].shape` in one try
+  (383,286,912 against 383,278,891 left); with the man given 96 it builds (1,277,495,536). At
+  resolutions 88 and 96 it is refused the same way and builds with the man given 48 (review 6).
+- *Lowering is not monotone.* Given the caps (112, 48), the two people above are refused at
+  `lods[1]` (1,542,293,876), while (120, 48) builds: the loop can lower a person into a failing
+  state and must go lower again (review 6, not held by a test of its own).
+- *A loop-lowered person's lower levels are not those of the same grid given.* The coarse rebuild
+  meshes on half the *first* grid: the median man with the default levels, lowered to 120, has
+  three levels, and given 120 two, the first level and the collider byte-equal, the lower levels
+  not (review 6). Deterministic; a person's model depends on its first grid, not only the one
+  used.
+
+**Owed:** a budget planned across a recipe's parts (each part's work and the charges after it
+apportioned before any is meshed) in place of a greedy search per person with tries again; with
+it, a person for whom no grid fits the reserve meshed at its floor where that fits its own work
+and verified by the build, and a procedural part's refusal at the work left tried again.
 
 The property itself is tested (`the_thighs_are_two_outlines_under_the_crotch`): every body at
 the limits and each of the forty, cut level halfway between the measured crotch and the knee's
