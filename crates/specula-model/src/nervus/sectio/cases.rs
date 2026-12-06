@@ -505,7 +505,7 @@ fn zigzag(out: &mut Vec<Station>) {
     let phase = 0.41 * 2.0 * PI / n as f64;
     let ring = |i: usize| {
         let (sn, cs) = dmath::sin_cos_f64(phase + 2.0 * PI * i as f64 / n as f64);
-        let rho = if i % 2 == 0 { r + d } else { r - d };
+        let rho = if i.is_multiple_of(2) { r + d } else { r - d };
         [rho * cs, rho * sn]
     };
     let asked_head = [0.05, -0.3, 0.2];

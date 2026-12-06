@@ -829,7 +829,7 @@ mod tests {
         let reads = skeleton(&s);
         assert_eq!(skeleton_readings(&reads).unwrap().len(), 10);
         let twice = [reads.clone(), reads].concat();
-        let why = skeleton_readings(&twice).err().expect("a bone read twice");
+        let why = skeleton_readings(&twice).expect_err("a bone read twice");
         assert!(why.why().contains("two readings named"), "{}", why.why());
         let (sk, delta, meshes) = cases::damaged_cylinders();
         let w = Welded::new(&meshes[0].1).unwrap();
