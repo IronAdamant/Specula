@@ -74,8 +74,10 @@ pub const SHOULDER_OUTER_LEAST: f64 = 0.2;
 /// width, so it holds only at the shape's own join: at a wider join the thighs' field at the
 /// crotch falls under a quarter of it and the legs do not part there (measured on the median man,
 /// release, 2026-12-06: at `smooth` 0.1 `f/k` is 0.115 and the legs part 15.9 cm under the
-/// crotch; at 0.2, 0.057 and 84.0 cm, the whole leg; the median woman 15.8 and 77.7 cm). The
-/// range the measures are held over is at the shape's own pose and join ([`HELD_INSIDE`]).
+/// crotch; at 0.2, 0.057 and 84.0 cm, the whole leg; the median woman 15.8 and 77.7 cm). So a
+/// join wider than the body's widest ([`Homo::widest_join`]) and than 0.02 is refused at its
+/// `smooth`. The range the measures are held over is at the shape's own pose and join
+/// ([`HELD_INSIDE`]).
 pub const THIGH_PARTING: f64 = SHAPING.smooth as f64;
 
 /// The range of bodies over which a person's measures are held (FABRICA.md, "At the corpus's
@@ -354,6 +356,38 @@ pub fn squareness(a: f64, b: f64, girth: f64) -> f64 {
         }
     }
     (lo + hi) / 2.0
+}
+
+/// The tape round the seat's two thighs' tops (FABRICA.md, "The pelvis and the thighs, derived",
+/// point 5): each reaches from `inner` off the middle line out to `out`, is `deep` deep (half
+/// sizes) and of squareness `p`. The hull of two equal convex shapes side by side is one's
+/// perimeter and twice the distance between their middles: `P((out − inner)/2, deep, p) + 2(out +
+/// inner)`.
+pub fn seat_hull(out: f64, inner: f64, deep: f64, p: f64) -> f64 {
+    perimeter((out - inner) / 2.0, deep, p) + 2.0 * (out + inner)
+}
+
+/// By how much of the buttock girth the seat's tape reads over it (FABRICA.md, "The pelvis and the
+/// thighs, derived", point 5): 0 where a squareness of the field's range makes the tops' hull the
+/// girth, and where even an ellipse's is longer round, `(seat_hull(H, x, S, 2) − G_b)/G_b` (`H` half
+/// the hip breadth, `x` the tops' inner side at the seat, `S` half the buttock depth). There the
+/// girth gives, not the breadth or the depth: the hull is least at squareness 2 for a given
+/// breadth and depth, and making it the girth by the breadth or the depth costs about 1.8 or 2.2
+/// times the share in that measure, whose tolerance is half the girth's. Over review 4's grid it
+/// is above 0 on 1,693 of 4,476 bodies, 462 of them held, and at most 1.904% held (a short heavy
+/// man with `waist` +3), 2.302% outside.
+pub fn seat_excess(body: &Body) -> f64 {
+    let m = |name: &str| body.dimension(name).unwrap_or(0.0) / 1000.0;
+    let inner = seat_inner(m("crotch_height"), m("buttock_height"), &SHAPING);
+    let girth = m("buttock_circumference");
+    ((seat_hull(m("hip_breadth") / 2.0, inner, m("buttock_depth") / 2.0, SQUARE.0) - girth) / girth).max(0.0)
+}
+
+/// The thighs' inner side at the seat, off the middle line (FABRICA.md, "The pelvis and the
+/// thighs, derived", point 4): a line parallel to the thigh's bone, [`THIGH_PARTING`] off the
+/// middle line at the measured crotch.
+fn seat_inner(crotch: f64, seat: f64, shaping: &Shaping) -> f64 {
+    THIGH_PARTING + (crotch - seat) * dmath::tan_f64(shaping.legs * dmath::PI / 180.0)
 }
 
 /// The other half size of an ellipse that is `girth` round and `a` across one way (by halving
@@ -884,7 +918,13 @@ impl Homo {
             tail: knee,
             side: None,
             square: p_thigh,
-            square_from: Source::Measured(&["buttock_circumference", "hip_breadth", "buttock_depth", "hip_spacing"]),
+            // (Where even an ellipse's tops are longer round than the buttock girth, the girth
+            // gives: it reads over by `seat_excess`, FABRICA.md, point 5.)
+            square_from: if seat_hull(hip_a, seat_in, seat_b, SQUARE.0) > m("buttock_circumference") {
+                Source::Estimate("an ellipse: even an ellipse's tops are longer round than the buttock girth, which reads over by homo::seat_excess")
+            } else {
+                Source::Measured(&["buttock_circumference", "hip_breadth", "buttock_depth", "hip_spacing"])
+            },
             stations: vec![
                 Station { what: "hip joint", t: 0.0, half: top, from: Source::Estimate("as at the seat"), form: top_form },
                 Station { what: "seat", t: t_seat.clamp(GAP, t_furrow - GAP), half: top, from: Source::Measured(&["buttock_height", "hip_breadth", "buttock_depth", "buttock_circumference"]), form: top_form },
@@ -1081,13 +1121,42 @@ impl Field {
     /// The part (a [`crate::caro::Flesh`] part number) grown round the bone named `bone` (a
     /// mirrored bone's twin is `_r`), or `None` for a bone with no flesh or no such bone.
     pub fn part(&self, bone: &str) -> Option<usize> {
-        (0..self.flesh.parts()).find(|&i| matches!(self.flesh.part_of(i), crate::caro::PartOf::Bone(b) if self.names.get(b).is_some_and(|n| n == bone)))
+        part_named(&self.flesh, &self.names, bone)
+    }
+}
+
+fn part_named(flesh: &crate::caro::Flesh, names: &[String], bone: &str) -> Option<usize> {
+    (0..flesh.parts()).find(|&i| matches!(flesh.part_of(i), crate::caro::PartOf::Bone(b) if names.get(b).is_some_and(|n| n == bone)))
+}
+
+impl Homo {
+    /// The widest join its legs part under where the derivation says (FABRICA.md, "The pelvis
+    /// and the thighs, derived", point 4, the widest join): `f/φ`, with `f` the lesser of the two
+    /// thighs' own fields at the measured crotch on the middle line and `φ` the floor
+    /// [`THIGH_FIELD_FLOOR`]. The thighs' inner side is [`THIGH_PARTING`] whatever the join, so
+    /// `f` does not depend on its width `k`: for `k` up to this, `f/k` is at least the floor and
+    /// the legs part within `0.3 k` under the crotch; past it they part lower (not at all past
+    /// `4f`). `None` where a thigh or the trunk has no part.
+    pub fn widest_join(&self, field: &Field) -> Option<f64> {
+        self.widest_join_on(&field.flesh, &field.names)
+    }
+
+    /// [`Homo::widest_join`] on a flesh as a build makes it, its parts named by its bones.
+    pub(crate) fn widest_join_on(&self, flesh: &crate::caro::Flesh, names: &[String]) -> Option<f64> {
+        let pelvis = self.bones.iter().find(|b| b.name == "hips")?.head;
+        let crotch = [0.0, (self.body.dimension("crotch_height")? / 1000.0 - self.drop) as f32, pelvis[2] as f32];
+        let f = ["thigh_l", "thigh_r"].iter().map(|t| part_named(flesh, names, t).map(|i| f64::from(flesh.part_field(i, crotch)))).collect::<Option<Vec<f64>>>()?;
+        Some(f.into_iter().fold(f64::INFINITY, f64::min) / THIGH_FIELD_FLOOR)
     }
 }
 
 /// The least share of the join's width a thigh's field must read at the crotch for the legs to
 /// part within 0.3 of that width under it: `1.3 − √0.9` (FABRICA.md, "The pelvis and the
 /// thighs, derived", point 3, where [`parting`] is `0.3`).
+/// It bounds a promise (the parting within 0.3 `k`), not the parting itself: down to a quarter
+/// of the width the legs still part, lower (0.382 `k` at the least held `f/k` of review 4's
+/// grid, 0.3115: 16 held men with `thighs` +3 read under the floor at the shape's own join,
+/// their legs proved parted at their own depth, the worst three measured within tolerance).
 pub const THIGH_FIELD_FLOOR: f64 = 0.351_316_701_9;
 
 /// How far under the trunk's rounded end the legs part on the middle line (FABRICA.md, "The
@@ -1283,6 +1352,29 @@ mod tests {
         assert_eq!(squareness(a, b, 1.2), 12.0);
         let deep = other_half(0.08, 2.0 * dmath::PI * 0.1);
         assert!((perimeter(0.08, deep, 2.0) - 2.0 * dmath::PI * 0.1).abs() < 1e-7 && deep > 0.115 && deep < 0.125, "{deep}");
+    }
+
+    /// The seat's tape (FABRICA.md, "The pelvis and the thighs, derived", point 5): on the median
+    /// man the thighs' squareness makes the tops' hull the buttock girth and nothing is over; where
+    /// even an ellipse's is longer round the squareness is 2, said to be the engine's own, and the
+    /// excess is the hull's over the girth.
+    #[test]
+    fn the_seats_hull_is_the_girth_or_its_excess_is_said() {
+        let m = |body: &Body, name: &str| body.dimension(name).unwrap() / 1000.0;
+        let seat = |body: &Body| {
+            let homo = Homo::new(body, &SHAPING);
+            let thigh = homo.bones.iter().find(|b| b.name == "thigh_l").unwrap().clone();
+            let inner = seat_inner(m(body, "crotch_height"), m(body, "buttock_height"), &SHAPING);
+            (seat_hull(m(body, "hip_breadth") / 2.0, inner, m(body, "buttock_depth") / 2.0, thigh.square), thigh)
+        };
+        let man = Body::typical(Sex::Male);
+        let (hull, thigh) = seat(&man);
+        assert!(seat_excess(&man) == 0.0 && (hull - m(&man, "buttock_circumference")).abs() < 1e-6 && thigh.square > 2.0 && matches!(thigh.square_from, Source::Measured(_)), "{hull} {:?}", thigh.square_from);
+        let short = Body::new(Sex::Male, f64::from(1.554_f32), f64::from(87.8_f32)).unwrap().with_traits(&[("waist", 3.0)]).unwrap();
+        let (hull, thigh) = seat(&short);
+        let girth = m(&short, "buttock_circumference");
+        assert!(thigh.square == 2.0 && matches!(thigh.square_from, Source::Estimate(_)), "{:?}", thigh.square_from);
+        assert!(((hull - girth) / girth - seat_excess(&short)).abs() < 1e-12 && seat_excess(&short) > 0.018, "{}", seat_excess(&short));
     }
 
     /// The skeleton is the old figure's rig: each of its bones is a bone of the person, between

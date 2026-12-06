@@ -41,27 +41,76 @@ rounds.
   - **A merge of two lanes can cross a ceiling neither crossed alone** (the recipe format's
     first answer, a new project's models page: `e46338ce` tightened the wording). After a merge,
     run the touched crates' tests before the gate.
-  - **In hand (`C:/sl-homo`, `m6-homo`, not merged): the pelvis and the thighs, derived**
-    (FABRICA.md, "The pelvis and the thighs, derived"; `5f5504a0`). The fused thighs' cause was
-    the trunk: a step at its low end gave its field a divisor of 4.3 to 5.0, and that weak field
-    held the thighs together. The trunk under the waist is now a column with divisor 1; where the
-    legs part is in closed form from the join; a thigh's section is solved from its girth and its
-    room. The heavy short man's thigh girth: +52.9% to +0.21%; six of the eighteen named rows
-    gone, none added. A finisher is re-taking pins and adding the test that counts two thigh
-    outlines (`C:/lv/lanes/homo/11/HANDOFF.md`). **Owed before its merge: a reviewer who
-    re-derives the mathematics** (the numbers behind one step came from a probe the builder
-    deleted).
+  - **Landed later the same day, each gated (not pushed; weekly usage 44% at the owner's last
+    reading):**
+    - *The skeleton and the outline as numbers* (`m6-nervus2`, merged as `45be2a3e`; NERVUS.md,
+      "The skeleton and the outline as numbers"): a bone's place, length and direction, and at a
+      station the breadth, the depths and the tape round the section's hull, calibrated in the
+      gate. **Area is not measured off a mesh** (a gear-shaped section read 1.51 times outside
+      its bound). The mesh instrument's bound on a real mesh is the engine's estimate, not a
+      proof. Reviews: `C:/lv/lanes/rev-nerv2/1` and `2`; the fix round was checked by the lead.
+    - *A trace test that passed by timing, and two faults behind it* (`m6-trace-fix`, merged as
+      `dce9e504`, reviewed): the test asserted a lock was free that a sibling test could hold
+      (4 of 50 whole-crate runs at 32 threads); a thread's end left its events for a moment in
+      neither its buffer nor the ring; the panic hook's read took the ring's last events by
+      arrival, not by sequence (mended by the lead, `78e640a6`).
+    - *The pelvis and the thighs, derived* (`m6-homo`, merged as `b53b9909`; FABRICA.md, "The
+      pelvis and the thighs, derived"; reviews `C:/lv/lanes/rev-homo/4` to `6`, the mathematics
+      re-derived twice by reviewers' own code). The fused thighs' cause was the trunk's weak
+      field (divisor 4.3 to 5.0); the trunk under the waist is a column with divisor 1; where
+      the legs part is a closed form, **proved on the field** for 54 bodies
+      (`the_field_parts_the_legs_where_the_derivation_says`: `Flesh::range` on a quadtree, no
+      sampling). The heavy short man's thigh girth: +52.9% to +0.21%. **The seat:** where its
+      equation has no root (462 held bodies) the girth gives by a stated excess
+      (`homo::seat_excess`, at most 1.904% held; ten held bodies built: hip girth +1.20% to
+      +1.65%). **The widest join a body takes** is derived (k_max = f/φ; the median man 32.6 mm):
+      a person's `smooth` above it is refused (0.1 and 0.2 used to build with fused legs).
+      **A person now builds with the default levels of detail** (it built only with
+      `"lods": []`): the grid search reserves what follows its mesh and a build past its work
+      is tried again on a lower grid.
+    - **Named faults of that lane, each held by a test as it is** (FABRICA, "The short room"
+      and "The search's charge"): 48 of 4,476 accepted bodies, none held, have the waist too
+      close to the crotch (the worst reads thigh girth +58.3%; the spine's cap passes the
+      crotch on 35: not derived); two people in one recipe with default levels are refused
+      though a build fits at grids (120, 48); a sculpted part after a person is refused and
+      not retried; lowering is not monotone. **Owed: a budget planned across a recipe's parts**
+      (the search grew by three rounds of patches; the lead stopped there and named the rest).
+      Also seen: a person is shaded by its faces, not its field (vertices grow 16% to 63% at
+      assembly).
+  - **In hand (`C:/sl-nerv3`, `m6-nervus3`, not merged; merges next): the outline read from
+    the field, and whose surface a point is on** (NERVUS.md, "The outline read from the field"
+    and "Whose surface: own, joined, another's"; reviews `C:/lv/lanes/rev-nerv3/1` and `2`,
+    both "merge after named fixes", the last fixes with a finisher:
+    `C:/lv/lanes/nerv3/5/HANDOFF.md`). `nervus::ambitus` reads breadth, depths and tape at a
+    station from the body's field with no mesh, as certified intervals: chains of discs free
+    of surface, no shape assumed for soundness. Two reviewers could not make an interval
+    exclude the truth (240 readings). **All four of the median man's girth stations are
+    certified within the 2% tolerance**; the mesh's tapes lie inside the intervals (0.04 to
+    1.49 mm from their middles). `nervus::cujus` says whose surface a point is on (the bone's
+    own, the join's fill, another part's), derived from DISTANCE_FIELDS 7.9 and checked on
+    6.85 million points; a station with any point certainly another's is refused by both
+    instruments. **"Certified" means given `caro`'s slack**, which is counted and tested, not
+    proved, and is about 5,000 times the real error: it sets the floor (about 1 mm on the
+    thigh, 2 mm on the chest). **Put to the owner, not answered:** bring `intervallum` and
+    `certa` from the parked proof branch onto the main line as instruments (no `textura`), to
+    prove and tighten that slack.
+  - **Promised to the owner after the pelvis merge:** pictures of the median man and woman,
+    standing and mid-stride, in clay, checked by a model that did not take them. No picture
+    was taken in any of these slices and no motion was run on the new body.
   - **The order from here (the owner's of 2026-12-04, the mesher's steps out):** (1) the person
-    in small slices, each derived and written into FABRICA.md before it is coded: after the
-    pelvis, the upper arm under the acromion and the ankle (the forty's worst, +9.28%), then the
-    skull, sex in the outline, the fit to the measured body; (2) plans as data (generators
-    within generators: FABRICA.md); (3) beside them, the nerve's outline and skeleton as numbers
-    (N2 with N1); (4) the fix rounds (the shape library's stage 5, Elementa in the engine,
-    effects and the flash governor); (5) trees, soft edges, machines. The outline pass
-    (`m6-ora`) is treated as parked with the mesher (the lead's reading, said to the owner).
-  - **Kept from the day:** every builder given a slice with both a derivation and its pins ran
-    past its context; a derivation slice ends at the shape and its numbers, and a finisher with
-    an exact list does pins, texts and the batch (each finished under 200k tokens).
+    in small slices, each derived and written into FABRICA.md before it is coded: the upper arm
+    under the acromion and the ankle (the forty's worst, +9.28%), then the skull, sex in the
+    outline, the fit to the measured body (judged by the field instrument); (2) plans as data
+    (generators within generators: FABRICA.md); (3) the fix rounds (the shape library's stage
+    5, Elementa in the engine, effects and the flash governor); (4) trees, soft edges,
+    machines. The outline pass (`m6-ora`) is treated as parked with the mesher (the lead's
+    reading, said to the owner).
+  - **Kept from the day:** nine builders ran past their context, every one on a slice that
+    paired a derivation with code or pins. A derivation is written and reviewed as text first;
+    a coder works from it; a finisher with an exact list does pins, texts and the batch (those
+    finished under 210k tokens). The lead reruns a batch a builder did not, and reads exit
+    codes. **The owner (2026-12-06): say at the time when a path is stalling and propose the
+    change; do not grind on it.**
 
 ## The state of 2026-12-05
 
