@@ -840,12 +840,16 @@ fn a_body_outside_the_survey_is_refused_by_its_number() {
 }
 
 /// The bodies whose grids are lowered, pinned in debug and in release (review 3 of the person:
-/// their grids found from counted work): the median man with `smooth` 0.2, whose estimate is the
-/// half grid itself (two meshings), and the tallest heaviest woman with `smooth` 0.1, whose
-/// estimate is confirmed on a grid between (three meshings). At the shape's defaults no body at
-/// the corpus's limits needs lowering since the pelvis slice (the tallest heaviest woman builds at
-/// 128 in one meshing); these keep the path held.
-const LOWERED: [(&str, f64, f64, u64); 2] = [("the median man with smooth 0.2", 64.0, 2.0, 0x7427_89c5_aa46_db43), ("the tallest heaviest woman with smooth 0.1", 88.0, 3.0, 0xd1f9_5be9_9cdd_15b2)];
+/// their grids found from counted work; review 4, point 9: a mesh is used only if its work and
+/// the charges that follow it fit). A join wider than a body's widest is refused (point 4 of
+/// FABRICA.md's pelvis), so the widths that lowered a body before (0.2 and 0.1) are refused now;
+/// the lightest bodies part their legs at the widest joins (49.6 and 49.9 mm), and there:
+/// the tallest lightest woman with `smooth` 0.042, whose first mesh on 128 fits its own work and
+/// not its vertices' charges (asked for 128 she is refused naming them), and the tallest
+/// lightest man with `smooth` 0.049, whose first mesh needs more work than the build may spend;
+/// each estimate confirmed on a grid between (three meshings). No reachable body is lowered to
+/// the half grid itself (two meshings): not held.
+const LOWERED: [(&str, f64, f64, u64); 2] = [("the tallest lightest woman with smooth 0.042", 120.0, 3.0, 0xabb7_2c65_1642_4bde), ("the tallest lightest man with smooth 0.049", 120.0, 3.0, 0xd2ef_31fb_671e_1e69)];
 
 /// Every body the corpus accepts builds at the shape's own defaults (review 2 of the person):
 /// each body at the corpus's limits is closed, on a grid between the least and the most; one
@@ -880,21 +884,61 @@ fn every_body_builds_at_the_shapes_defaults() {
         }
     }
     let wrap = |shape: String| format!(r#"{{ "name": "homo", "lods": [], "parts": [ {{ "name": "flesh", "material": "skin", "shape": {shape} }} ] }}"#);
-    let man = wrap(r#"{ "op": "homo", "sex": "male", "smooth": 0.2 }"#.to_string());
-    let tall = homo::LIMIT_BODIES[3];
-    assert_eq!(tall.name, "female tallest 1.829 m heaviest 136.1 kg");
-    let woman = wrap(format!(r#"{{ "op": "homo", "sex": "female", "stature": {}, "weight": {}, "smooth": 0.1 }}"#, tall.stature(), tall.weight().unwrap()));
+    let at = |i: usize, extra: &str| {
+        let l = homo::LIMIT_BODIES[i];
+        wrap(format!(r#"{{ "op": "homo", "sex": "{}", "stature": {}, "weight": {}{extra} }}"#, l.sex.name(), l.stature(), l.weight().unwrap()))
+    };
+    assert_eq!((homo::LIMIT_BODIES[2].name, homo::LIMIT_BODIES[6].name), ("female tallest 1.829 m lightest 54.8 kg", "male tallest 1.993 m lightest 61.1 kg"));
     let mut got = Vec::new();
-    for (name, text) in [(LOWERED[0].0, &man), (LOWERED[1].0, &woman)] {
-        let m = make(text).unwrap_or_else(|er| panic!("{name}: {er}"));
+    for (name, text) in [(LOWERED[0].0, at(2, r#", "smooth": 0.042"#)), (LOWERED[1].0, at(6, r#", "smooth": 0.049"#))] {
+        let m = make(&text).unwrap_or_else(|er| panic!("{name}: {er}"));
         assert_eq!(m.lods[0].open_edge_count(), 0, "{name}");
         let (res, meshings) = lowered(name, &m);
         got.push((name, res, meshings, m.lods[0].content_hash()));
     }
     assert_eq!(got, LOWERED, "the lowered bodies' resolutions, meshings and bytes changed");
-    let fits = LOWERED[0].1;
-    let given = wrap(r#"{ "op": "homo", "sex": "male", "smooth": 0.2, "resolution": 128 }"#.to_string());
+    // (Asked for 128, the woman's mesh fits its work and not the charges after it: refused with
+    // its work and theirs together, over the build's.)
+    let er = make(&at(2, r#", "smooth": 0.042, "resolution": 128"#)).expect_err("her mesh at 128 and its charges do not fit");
+    assert_eq!(er.code, ErrorCode::Limit, "{er}");
+    assert!(er.message.contains("vertices' charges") && er.measured.is_some_and(|w| w > specula_model::MAX_BUILD_WORK as f64) && er.limit == Some(specula_model::MAX_BUILD_WORK as f64), "{er}");
+    // (A resolution the recipe gives is kept, and refused for work with what the count says.)
+    let given = wrap(r#"{ "op": "homo", "sex": "male", "resolution": 160 }"#.to_string());
     let er = make(&given).expect_err("a resolution the recipe gives is kept");
     assert_eq!(er.code, ErrorCode::Limit, "{er}");
-    assert!(er.message.contains(&format!("resolution {fits} fits")), "{er}");
+    assert!(er.message.contains("resolution 136 should fit"), "{er}");
+}
+
+/// A person whose first mesh is refused for its triangles, not its work, is searched too (review
+/// 4 of the person, point 9, suspected there and seen here): six spheres of 20,480 triangles leave
+/// the median man 8,192 of the model's 131,072, under his first grid's; his grid is lowered from
+/// 128, the search charged, and the person is closed and the model within the model's triangles. Pinned in
+/// debug and in release.
+#[test]
+fn a_person_crowded_for_triangles_is_searched() {
+    let balls: Vec<String> = (0..6).map(|i| format!(r#"{{ "name": "ball{i}", "material": "skin", "shape": {{ "op": "sphere", "radius": 0.1, "subdivisions": 5 }}, "ops": [ {{ "op": "move", "by": [{}, 0, 2] }} ] }}"#, f64::from(i) * 0.5)).collect();
+    let text = format!(r#"{{ "name": "crowd", "lods": [], "parts": [ {}, {{ "name": "flesh", "material": "skin", "shape": {{ "op": "homo", "sex": "male" }} }} ] }}"#, balls.join(", "));
+    let m = make(&text).unwrap_or_else(|er| panic!("{er}"));
+    let stat = |key: &str| m.extras.stats.iter().find(|(p, _)| p == "parts[6].shape").and_then(|(_, s)| s.get(key)).and_then(|v| v.as_f64()).unwrap_or(-1.0);
+    // (Each sphere alone is as closed as the model.)
+    let one = make(&format!(r#"{{ "name": "one", "lods": [], "parts": [ {} ] }}"#, balls[0])).unwrap().lods[0].open_edge_count();
+    assert_eq!(m.lods[0].open_edge_count(), 6 * one);
+    assert!(m.lods[0].triangle_count() <= specula_model::recipe::MAX_MODEL_TRIANGLES);
+    let search = stat("search_work");
+    assert!(search > 0.0 && search <= specula_model::MAX_PERSON_SEARCH_WORK as f64, "search {search}");
+    assert_eq!((stat("resolution"), stat("resolution_from"), stat("meshings"), m.lods[0].content_hash()), (72.0, 128.0, 3.0, 0xd914_da30_7bbe_5429));
+}
+
+/// What the search does not reserve (review 4 of the person, point 9; lane 17): the shape gains
+/// vertices after its mesh (14,825 on the tallest lightest man at `smooth` 0.0465 where the
+/// search's own count fits, so at most about 13,100 were counted: inferred from his work, not
+/// seen), and those are charged after it. At `smooth` 0.047, under his widest join (49.9 mm), his
+/// first mesh fits its work and its counted vertices' charges and the build is refused at the
+/// collider by 861,135 work units. The wanted outcome, stated: he builds. Fails today.
+#[test]
+#[ignore = "a known fault: fails today (FABRICA.md, the pelvis, the search's charge)"]
+fn the_search_reserves_every_vertex_the_build_charges() {
+    let l = homo::LIMIT_BODIES[6];
+    let text = format!(r#"{{ "name": "homo", "lods": [], "parts": [ {{ "name": "flesh", "material": "skin", "shape": {{ "op": "homo", "sex": "male", "stature": {}, "weight": {}, "smooth": 0.047 }} }} ] }}"#, l.stature(), l.weight().unwrap());
+    make(&text).unwrap_or_else(|er| panic!("{}: {er}", l.name));
 }
