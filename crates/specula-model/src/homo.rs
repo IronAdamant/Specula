@@ -356,6 +356,38 @@ pub fn squareness(a: f64, b: f64, girth: f64) -> f64 {
     (lo + hi) / 2.0
 }
 
+/// The tape round the seat's two thighs' tops (FABRICA.md, "The pelvis and the thighs, derived",
+/// point 5): each reaches from `inner` off the middle line out to `out`, is `deep` deep (half
+/// sizes) and of squareness `p`. The hull of two equal convex shapes side by side is one's
+/// perimeter and twice the distance between their middles: `P((out − inner)/2, deep, p) + 2(out +
+/// inner)`.
+pub fn seat_hull(out: f64, inner: f64, deep: f64, p: f64) -> f64 {
+    perimeter((out - inner) / 2.0, deep, p) + 2.0 * (out + inner)
+}
+
+/// By how much of the buttock girth the seat's tape reads over it (FABRICA.md, "The pelvis and the
+/// thighs, derived", point 5): 0 where a squareness of the field's range makes the tops' hull the
+/// girth, and where even an ellipse's is longer round, `(seat_hull(H, x, S, 2) − G_b)/G_b` (`H` half
+/// the hip breadth, `x` the tops' inner side at the seat, `S` half the buttock depth). There the
+/// girth gives, not the breadth or the depth: the hull is least at squareness 2 for a given
+/// breadth and depth, and making it the girth by the breadth or the depth costs about 1.8 or 2.2
+/// times the share in that measure, whose tolerance is half the girth's. Over review 4's grid it
+/// is above 0 on 1,693 of 4,476 bodies, 462 of them held, and at most 1.904% held (a short heavy
+/// man with `waist` +3), 2.302% outside.
+pub fn seat_excess(body: &Body) -> f64 {
+    let m = |name: &str| body.dimension(name).unwrap_or(0.0) / 1000.0;
+    let inner = seat_inner(m("crotch_height"), m("buttock_height"), &SHAPING);
+    let girth = m("buttock_circumference");
+    ((seat_hull(m("hip_breadth") / 2.0, inner, m("buttock_depth") / 2.0, SQUARE.0) - girth) / girth).max(0.0)
+}
+
+/// The thighs' inner side at the seat, off the middle line (FABRICA.md, "The pelvis and the
+/// thighs, derived", point 4): a line parallel to the thigh's bone, [`THIGH_PARTING`] off the
+/// middle line at the measured crotch.
+fn seat_inner(crotch: f64, seat: f64, shaping: &Shaping) -> f64 {
+    THIGH_PARTING + (crotch - seat) * dmath::tan_f64(shaping.legs * dmath::PI / 180.0)
+}
+
 /// The other half size of an ellipse that is `girth` round and `a` across one way (by halving
 /// over [`perimeter`]): what a limb is deep when it cannot be as broad as a circle of its girth.
 pub fn other_half(a: f64, girth: f64) -> f64 {
@@ -884,7 +916,13 @@ impl Homo {
             tail: knee,
             side: None,
             square: p_thigh,
-            square_from: Source::Measured(&["buttock_circumference", "hip_breadth", "buttock_depth", "hip_spacing"]),
+            // (Where even an ellipse's tops are longer round than the buttock girth, the girth
+            // gives: it reads over by `seat_excess`, FABRICA.md, point 5.)
+            square_from: if seat_hull(hip_a, seat_in, seat_b, SQUARE.0) > m("buttock_circumference") {
+                Source::Estimate("an ellipse: even an ellipse's tops are longer round than the buttock girth, which reads over by homo::seat_excess")
+            } else {
+                Source::Measured(&["buttock_circumference", "hip_breadth", "buttock_depth", "hip_spacing"])
+            },
             stations: vec![
                 Station { what: "hip joint", t: 0.0, half: top, from: Source::Estimate("as at the seat"), form: top_form },
                 Station { what: "seat", t: t_seat.clamp(GAP, t_furrow - GAP), half: top, from: Source::Measured(&["buttock_height", "hip_breadth", "buttock_depth", "buttock_circumference"]), form: top_form },
@@ -1283,6 +1321,29 @@ mod tests {
         assert_eq!(squareness(a, b, 1.2), 12.0);
         let deep = other_half(0.08, 2.0 * dmath::PI * 0.1);
         assert!((perimeter(0.08, deep, 2.0) - 2.0 * dmath::PI * 0.1).abs() < 1e-7 && deep > 0.115 && deep < 0.125, "{deep}");
+    }
+
+    /// The seat's tape (FABRICA.md, "The pelvis and the thighs, derived", point 5): on the median
+    /// man the thighs' squareness makes the tops' hull the buttock girth and nothing is over; where
+    /// even an ellipse's is longer round the squareness is 2, said to be the engine's own, and the
+    /// excess is the hull's over the girth.
+    #[test]
+    fn the_seats_hull_is_the_girth_or_its_excess_is_said() {
+        let m = |body: &Body, name: &str| body.dimension(name).unwrap() / 1000.0;
+        let seat = |body: &Body| {
+            let homo = Homo::new(body, &SHAPING);
+            let thigh = homo.bones.iter().find(|b| b.name == "thigh_l").unwrap().clone();
+            let inner = seat_inner(m(body, "crotch_height"), m(body, "buttock_height"), &SHAPING);
+            (seat_hull(m(body, "hip_breadth") / 2.0, inner, m(body, "buttock_depth") / 2.0, thigh.square), thigh)
+        };
+        let man = Body::typical(Sex::Male);
+        let (hull, thigh) = seat(&man);
+        assert!(seat_excess(&man) == 0.0 && (hull - m(&man, "buttock_circumference")).abs() < 1e-6 && thigh.square > 2.0 && matches!(thigh.square_from, Source::Measured(_)), "{hull} {:?}", thigh.square_from);
+        let short = Body::new(Sex::Male, f64::from(1.554_f32), f64::from(87.8_f32)).unwrap().with_traits(&[("waist", 3.0)]).unwrap();
+        let (hull, thigh) = seat(&short);
+        let girth = m(&short, "buttock_circumference");
+        assert!(thigh.square == 2.0 && matches!(thigh.square_from, Source::Estimate(_)), "{:?}", thigh.square_from);
+        assert!(((hull - girth) / girth - seat_excess(&short)).abs() < 1e-12 && seat_excess(&short) > 0.018, "{}", seat_excess(&short));
     }
 
     /// The skeleton is the old figure's rig: each of its bones is a bone of the person, between

@@ -627,6 +627,70 @@ fn the_short_room_holds_its_derivation() {
     assert!((most_over - 0.021492).abs() < 1e-6 && (most_depth - 0.004687).abs() < 1e-6, "{summary}");
 }
 
+/// The seat's tape where even an ellipse's tops are longer round than the buttock girth
+/// (FABRICA.md, "The pelvis and the thighs, derived", point 5; review 4 of the person, its point
+/// 4): the girth gives, by `homo::seat_excess`. Over review 4's grid, held exactly: 1,693 of 4,476
+/// bodies have no squareness that makes the hull the girth, 462 of them held; the excess is at most
+/// 1.904% over the held ones (the man of 1.554 m and 87.8 kg with `waist` +3) and 2.302% over all
+/// (the shortest heaviest man with `waist` +3 there, 1.492 m and 96.5 kg).
+#[test]
+#[ignore = "about 30 s in release: the seat's hull of each of 4,476 bodies; run with --include-ignored"]
+fn the_seats_excess_over_review_4s_grid() {
+    let grid = review_grid();
+    let (mut over, mut over_held, mut worst, mut worst_held) = (0, 0, (0.0f64, String::new()), (0.0f64, String::new()));
+    for (name, body) in &grid {
+        let e = homo::seat_excess(body);
+        if e > 0.0 {
+            over += 1;
+            if e > worst.0 {
+                worst = (e, name.clone());
+            }
+            if homo::held(body) {
+                over_held += 1;
+                if e > worst_held.0 {
+                    worst_held = (e, name.clone());
+                }
+            }
+        }
+    }
+    let summary = format!("{} bodies, {over} with no root ({over_held} held); the excess at most {:.4}% ({}), held {:.4}% ({})", grid.len(), worst.0 * 100.0, worst.1, worst_held.0 * 100.0, worst_held.1);
+    assert!(grid.len() == 4476 && (over, over_held) == (1693, 462), "{summary}");
+    assert!((worst.0 - 0.02302).abs() < 5e-6 && (worst_held.0 - 0.01904).abs() < 5e-6, "{summary}");
+}
+
+/// The held bodies whose seat's tape reads furthest over the buttock girth (review 4's grid; the
+/// test above): the man of 1.554 m and 87.8 kg with `waist` +3 (1.904%, the worst held) and with
+/// `hips` +3 (1.644%, the worst of another trait). Each is held, builds closed, says nothing, and
+/// holds every measure as the forty do, its hip girth among them (review 4 read +1.64% on the
+/// first: inside its 2%, and held by no test until this one).
+#[test]
+fn the_held_seats_furthest_over_measure_their_bodies() {
+    let narrow = |x: f64| f64::from(x as f32);
+    let [short, tall] = ansur::statures(Sex::Male).map(|mm| mm / 1000.0);
+    let stature = short + 0.0005 + (tall - short - 0.001) / 8.0;
+    let [lo, hi] = Body::weights(Sex::Male, stature);
+    let weight = (0..9).map(|wi| lo * 1.002 + (hi * 0.998 - lo * 1.002) * wi as f64 / 8.0).find(|w| format!("{w:.1}") == "87.8").expect("the grid's 87.8 kg");
+    assert_eq!(format!("{stature:.3}"), "1.554");
+    let mut bad = Vec::new();
+    let mut printed = String::new();
+    for (set, e_want) in [([("waist", 3.0)], 0.01904), ([("hips", 3.0)], 0.01644)] {
+        let name = format!("male {stature:.3} m {weight:.1} kg {set:?}");
+        let body = Body::new(Sex::Male, narrow(stature), narrow(weight)).and_then(|b| b.with_traits(&set)).unwrap();
+        let e = homo::seat_excess(&body);
+        if !homo::held(&body) || (e - e_want).abs() > 5e-6 {
+            bad.push(format!("{name}: held {}, the seat's excess {:.4}%", homo::held(&body), e * 100.0));
+        }
+        let b = person(Sex::Male, narrow(stature), Mass::Weight(narrow(weight)), &set);
+        if b.open != 0 || b.notes.iter().any(|n| n.contains(OUTSIDE)) {
+            bad.push(format!("{name}: {} open edges, notes {:?}", b.open, b.notes));
+        }
+        let girth = b.measures.iter().find(|r| r.mark.dimension == "buttock_circumference").map_or(f32::NAN, Measured::off);
+        printed += &format!("{name}: the seat's excess {:.3}%, the hip girth on the mesh {:+.2}%\n", e * 100.0, girth * 100.0);
+        bad.extend(failures(&name, &b.measures));
+    }
+    assert!(bad.is_empty(), "{}\n\n{printed}", bad.join("\n"));
+}
+
 /// The sections the shape gives a body the corpus accepts, each against what the field accepts
 /// (`caro::SIZE`, and stations in order along their bone): the bodies swept and what is wrong.
 /// `statures` and `weights` are how many of each, from limit to limit (half a millimetre and a

@@ -378,8 +378,39 @@ n)` the perimeter of the superellipse `|x/a|^n + |y/d|^n = 1`; `L` a part's divi
 5. *Each thigh's sections.* At the seat and the hip joint: from its inner side `x_in(y_b)` out to
    `H`, half breadth `(H − x_in)/2` (times `cos θ`, square to the bone), its middle off the bone by
    what puts it there, `S` deep, and its squareness `n` from the hull: `P((H − x_in)/2, S, n) =
-   G_b − 2(H + x_in)`. **No solution** when even `n = 2` is longer round (the hip girth then
-   reads over) or `n = 12` shorter. At the furrow (1 cm under the crotch, the engine's own): from
+   G_b − 2(H + x_in)`. `n = 12` is never too short over review 4's grid; **`n = 2` is too long
+   round on 1,693 of its 4,476 bodies, 462 of them held** (review 4, point 4), and there the girth
+   gives (lane 16, 2026-12-06):
+   - *What is over-determined.* At the seat the body gives three numbers, `2H`, `2S` and `G_b`.
+     With the inner side held at `x_in` (point 4: it keeps the crotch) and every squareness at least
+     2 (the field's range), the hull `P((H − x_in)/2, S, n) + 2(H + x_in)` is least at `n = 2` for a
+     given `H` and `S`, so where that is over `G_b` one of the three must give. Moving the inner side
+     in at the seat (the tops crossing the middle line: as one shape, `P(H, S, 2)`, the hull is
+     under `G_b` on every body of the grid) moves it at the crotch too, 0.5 to 8.3 cm under, where
+     `f/k` is 0.372 against the floor 0.3513: not taken.
+   - *The breadth is not carried elsewhere.* The survey's hip breadth is the greatest over a band
+     (the mark's `Most`, from the crotch up to the hip height), and the frame's hip joint is the hip
+     height on every body of the grid (to 0.01 cm): the top of that band. So a seat narrower than
+     `H`, with `H` at the hip joint's station, keeps every number in closed form. Built and
+     measured (the worst held body below): the girth −0.05%, but the breadth −1.42%, past its 1%:
+     the seat lies 0 to 2.9 cm under the joint (on 37 bodies over it), the joint's section is square
+     to the leaning bone, and the level cut at the joint's height meets the outer side about a
+     third of the way to the seat's narrower section. Not taken.
+   - *So one gives, and the cheapest is the girth.* Making the hull `G_b` by `S` alone (solved at
+     `n = 2`) costs 4.15% of the depth, by `H` alone 3.47% of the breadth, on the worst held body:
+     2.2 and 1.8 times the girth's 1.904%, in measures whose tolerance (1%) is half the girth's.
+     **So `n = 2`, `H` and `S` as measured, and the girth reads over by `E = (P((H − x_in)/2, S, 2)
+     + 2(H + x_in) − G_b)/G_b`** (`homo::seat_excess`; the thigh's squareness is then said to be
+     the engine's own, an ellipse). Over the grid (`the_seats_excess_over_review_4s_grid`, held
+     exactly): `E` at most **1.904%** held (the man of 1.554 m and 87.8 kg with `waist` +3), 2.302%
+     outside; over 1% on 56 held bodies, over 1.5% on 11. On the mesh the two worst held of two
+     traits (`the_held_seats_furthest_over_measure_their_bodies`) read hip girth +1.64% (`E`
+     1.904%), hip breadth −0.36%, buttock depth +0.30%; and +1.22% (`E` 1.644%, `hips` +3),
+     −0.47%, +0.09%: each measure within its tolerance. The mesh reads the girth 0.26 to 0.42 of a
+     point under `E` there (its vertices lie inside a curved surface); that margin is measured, not
+     derived, and only these two of the 462 are built.
+
+   At the furrow (1 cm under the crotch, the engine's own): from
    its inner side to 0.985 `H`, as broad as that room and at most `r`, at least `0.6 r`, and as
    deep as `P(a, d, n) = G_t` needs at the seat's `n` (a depth always exists). Where the room is
    under `0.6 r` (least over the fifty-four: 0.62 `r`, the median man with `thighs` +3 and `hips`
