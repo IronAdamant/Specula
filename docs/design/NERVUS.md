@@ -685,11 +685,37 @@ area stays `not measured`, as from a mesh.
 
 **The crossing on a ray.** The first ray's crossing is found by stepping out from `c` by the free
 balls (`t += 0.9 (−v − σ)`, which is also the trace), then a bracket. Each next ray starts from the
-last crossing `t_g`: the two points `t_g ∓ W/2` are read and the crossing interpolated between
-them; if it is within `W/16` of `t_g` the pair is kept, else the pair is read again about the
-interpolated crossing, and failing that a bracket is grown (doubling) and narrowed (Illinois' false
-position) to `W/16`. Where the crossing is found does not enter any certificate (the discs certify
-themselves); it decides only how tight the intervals are.
+last crossing `t_g`: the two points `t_g ∓ W/2` are read and the crossing `t̂` interpolated between
+them (the line through their values); the pair is kept if it is *centred* (below), else it is read
+again about `t̂`, twice at most, and failing that a bracket is grown (doubling) and narrowed
+(Illinois' false position) to `W/16` and the pair about it read and re-centred the same way. Where
+the crossing is found does not enter any certificate (the discs certify themselves); it decides
+how tight the intervals are, and whether the chain can go on.
+
+**The search keeps the chain** (review 1 of this slice found it did not). Two consecutive kept
+rays, `Δθ` apart, read their pairs at `t ∓ W/2` and `t′ ∓ W/2`; their inner centres lie at `ρ =
+t − W/2` and `ρ′ = t′ − W/2` along the rays (the outer at `+W/2`), so
+
+`|p − p′|² = (ρ − ρ′)² + 4ρρ′ sin²(Δθ/2)`,  and the discs overlap if `|t − t′| + ρ̄ Δθ < r + r′`
+
+(`ρ̄` the larger distance; the point's rounding to `f32` and its height off `P` add a few `u`). The
+two terms are the gap **along** the rays and the gap **across** them. Halving the step drives the
+second to 0, never the first: `|t − t′|` tends to the distance between where the two pairs sit
+relative to their crossings. The first search kept a pair up to `W/16` off its crossing; the next
+pair, re-centred, sat that far from it along the ray, and where the band is near its floor the
+discs are smaller than `W/16` (on the median man's mid-thigh at 1 mm: a pair 63 µm off, discs of
+7.0e-5 and 1.4e-5 m against a centred 4.2e-5), so no step closed it. Hence the rule: **a pair is
+kept only when its own crossing `t̂` lies within half its least disc `m = min(r⁻, r⁺)` of its
+middle.** Then, with `t*` the crossing on each ray, `|t − t′| ≤ |t* − t*′| + (m + m′)/2 + |e −
+e′|`, where `e` is the interpolation's error (the field's bend over the band, the same on two
+near rays), and `(m + m′)/2 ≤ (r + r′)/2`; so the overlap holds once `|t* − t*′| + |e − e′| + ρ̄
+Δθ < (r + r′)/2`, and each of those terms goes to 0 with `Δθ` where the ray crosses the surface
+once and the field read moves with the point as `H` does (its rounding error, about 0.0002 of `σ`
+where review 1 measured it, is far under the discs: the engine's estimate, not proved). Halving
+the step reaches it. Near the floor `m` is small, the pair is read again, and where the band is at
+the field's floor on a ray (`|v| ≈ σ` with the pair centred) no pair is centred: the station is
+refused there, with the field's slope along the ray and a band that would serve. Nothing of the
+certificates changed: every kept ray still overlaps the last, and the chain still closes.
 
 **How wide, on a round bone.** On a section that is a circle of radius `R` about `c`, with a field
 that is the distance (a caro bone of constant round sections, `L = 1`), the crossing is found
@@ -779,11 +805,20 @@ run's; debug gave the same bits for every reading.
 
 Every mesh tape lies inside its certified interval, so on these stations the mesher's error is not
 resolved below 2.5 to 5.6 mm (the half-widths); its stated bound is 30 to 70 times the interval's
-half-width. **Not proved, and so read at 2 mm:** both thigh stations at 1 mm (the chain does not
-close near 0.058 rad at the middle and 0.050 rad at the girth: the step fell under 1e-7 rad, the
-last discs 7.0e-5 and 6.3e-5 m inside, 1.4e-5 and 7.0e-6 m outside, the slack 1.8e-4 and 1.9e-4
-m). Nothing was refused at every band, and no ray met another part. The thigh's girth station is
-**joined with `hips`** over 0.24 rad (51 rays in three spans), reported, not refused.
+half-width. **Not proved at 1 mm: both thigh stations, at the field's floor.** Review 1 found the
+first account here wrong: the refusals at 1 mm ("the step fell under 1e-7 rad" near 0.058 and
+0.050 rad) were the search's, not the floor's (above, "The search keeps the chain"). With the
+search mended, the chain at the mid-thigh closes 1 mm up to 0.979 rad and at the girth station up
+to 0.702 rad, and stops there because the band is at the field's floor on those rays: the field's
+slope along the ray falls to 0.365 and 0.380 (its gradient 0.387 and 0.416, the divisor 1.25 and
+the bone's own `L`; the ray 19 to 24 degrees off the normal), so the pair centred on the crossing
+reads `±1.826e-4` against a slack of `1.825e-4` (and `1.898e-4` against `1.898e-4`): a floor of
+`2σ/slope` ≈ 1.0 mm. The refusal now says so, with a band that would serve. The chest at 1 and 2
+mm (read whole) is refused the same way: at 0.153 and 0.317 rad its ray meets the surface 33 and
+58 degrees off the normal, where the chest's field joins the parts beside it, the slope along the
+ray 0.458 and 0.228, a floor of about 1.0 and 2.0 mm. Nothing was refused at every band, and no ray
+met another part. The thigh's girth station is **joined with `hips`** over 0.24 rad (51 rays in
+three spans), reported, not refused.
 
 ## What still returns a bare number (the later slices' work)
 

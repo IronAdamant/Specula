@@ -281,6 +281,19 @@ fn certified(a: &Point, b: &Point) -> bool {
     a.side == Side::In && b.side == Side::Out && a.disc.r > 0.0 && b.disc.r > 0.0
 }
 
+/// Where the field crosses zero between a pair's two points, by the line through their values.
+fn crossing_of(lo: f64, hi: f64, a: &Point, b: &Point) -> f64 {
+    lo + (hi - lo) * (-a.v) / (b.v - a.v)
+}
+
+/// Whether a certified pair about `tc` is centred enough to keep: its own crossing within half
+/// its least disc of `tc` (NERVUS.md, "The search keeps the chain"). Every kept pair so centred,
+/// two consecutive kept pairs lie at most `|Δt*| + (m + m′)/2` apart along their rays, under
+/// `r + r′` by at least half of it, so halving the step makes them overlap.
+fn centred(tc: f64, half: f64, a: &Point, b: &Point) -> bool {
+    certified(a, b) && (crossing_of((tc - half).max(0.0), tc + half, a, b) - tc).abs() <= a.disc.r.min(b.disc.r) / 2.0
+}
+
 /// Why a pair is not certified, with a band that would serve where the inner or outer point read
 /// under its slack (estimated from the field's slope on the ray: NERVUS.md).
 fn why_not(theta: f64, band: f64, a: &Point, b: &Point) -> String {
@@ -295,6 +308,19 @@ fn why_not(theta: f64, band: f64, a: &Point, b: &Point) -> String {
     )
 }
 
+/// What a pair that read near its slack says of the band: the band at the field's floor on that
+/// ray, and one that would serve (the engine's estimate from the field's slope on the ray: half
+/// the pair's difference over the band), or the discs too thin for the step.
+fn floor_note(band: f64, a: &Point, b: &Point) -> String {
+    let slope = (b.v - a.v) / band;
+    let floor = if slope > 0.0 { 2.0 * (a.sigma.max(b.sigma) + a.eta.max(b.eta)) / slope } else { f64::INFINITY };
+    if floor >= band * 0.9 {
+        format!("the band is at the field's floor on this ray (the field's slope along it about {slope:.3}, its floor about {floor:.2e} m; a band of about {:.2e} m would serve, the engine's estimate)", 1.25 * floor)
+    } else {
+        format!("the field's slope along the ray about {slope:.3} puts its floor near {floor:.2e} m, under the band")
+    }
+}
+
 /// The crossing on the ray at `θ` near `guess`, and a certified pair `W` apart about it
 /// (NERVUS.md, "The crossing on a ray").
 fn find(rd: &mut Reader<'_>, theta: f64, guess: f64, band: f64, far: f64) -> Found {
@@ -305,20 +331,18 @@ fn find(rd: &mut Reader<'_>, theta: f64, guess: f64, band: f64, far: f64) -> Fou
         let b = rd.read(rd.at(sc, tc + half));
         (a, b)
     };
-    let (a, b) = pair(rd, guess);
-    let (mut lo, mut flo, mut hi, mut fhi) = ((guess - half).max(0.0), a.v, guess + half, b.v);
-    if a.v < 0.0 && b.v > 0.0 {
-        let star = lo + (hi - lo) * (-a.v) / (b.v - a.v);
-        if (star - guess).abs() <= band / 16.0 && certified(&a, &b) {
-            return Found::Pair(guess, a, b);
+    // The pair about the guess, then about its own crossing, twice at most: kept once centred.
+    let (mut tc, mut lo, mut flo, mut hi, mut fhi) = (guess, 0.0, 0.0, 0.0, 0.0);
+    for _ in 0..3 {
+        let (a, b) = pair(rd, tc);
+        if centred(tc, half, &a, &b) {
+            return Found::Pair(tc, a, b);
         }
-        let (a2, b2) = pair(rd, star);
-        if a2.v < 0.0 && b2.v > 0.0 {
-            if certified(&a2, &b2) {
-                return Found::Pair(star, a2, b2);
-            }
-            (lo, flo, hi, fhi) = ((star - half).max(0.0), a2.v, star + half, b2.v);
+        (lo, flo, hi, fhi) = ((tc - half).max(0.0), a.v, tc + half, b.v);
+        if !(a.v < 0.0 && b.v > 0.0) {
+            break;
         }
+        tc = crossing_of(lo, hi, &a, &b);
     }
     // Grow a bracket by doubling, then narrow it by false position (Illinois) to a sixteenth.
     let mut step = band;
@@ -366,13 +390,31 @@ fn find(rd: &mut Reader<'_>, theta: f64, guess: f64, band: f64, far: f64) -> Fou
             side = 1;
         }
     }
-    let tc = (lo * fhi - hi * flo) / (fhi - flo);
-    let tc = if tc >= lo && tc <= hi { tc } else { lo + (hi - lo) / 2.0 };
-    let (a, b) = pair(rd, tc);
-    if certified(&a, &b) {
-        Found::Pair(tc, a, b)
-    } else {
-        Found::Miss(why_not(theta, band, &a, &b))
+    let t = (lo * fhi - hi * flo) / (fhi - flo);
+    let mut tc = if t >= lo && t <= hi { t } else { lo + (hi - lo) / 2.0 };
+    let mut last = None;
+    for _ in 0..3 {
+        let (a, b) = pair(rd, tc);
+        if centred(tc, half, &a, &b) {
+            return Found::Pair(tc, a, b);
+        }
+        if !certified(&a, &b) {
+            return Found::Miss(why_not(theta, band, &a, &b));
+        }
+        tc = crossing_of((tc - half).max(0.0), tc + half, &a, &b);
+        last = Some((a, b));
+    }
+    match last {
+        Some((a, b)) => Found::Miss(format!(
+            "at {theta:.6} rad no pair is centred within half its least disc of its crossing (the last read {:e} and {:e} against a slack of {:e}, discs of {:e} and {:e} m): {}",
+            a.v,
+            b.v,
+            a.sigma.max(b.sigma),
+            a.disc.r,
+            b.disc.r,
+            floor_note(band, &a, &b)
+        )),
+        None => Found::Miss(format!("at {theta:.6} rad no pair was read")),
     }
 }
 
@@ -480,6 +522,8 @@ fn read_by(field: &dyn Fn([f32; 3]) -> f32, flesh: &Flesh, s: &Skeleton, bone: u
     let mut step = next_step(&first);
     let mut rays = vec![first];
     let mut miss = String::new();
+    // The last kept ray's pair, for what a refusal says of the floor.
+    let mut kept: Option<(Point, Point)> = None;
     let mut part_evals = 0usize;
     while let Some(last) = rays.last() {
         if rd.evals + part_evals >= MAX_EVALUATIONS {
@@ -495,9 +539,10 @@ fn read_by(field: &dyn Fn([f32; 3]) -> f32, flesh: &Flesh, s: &Skeleton, bone: u
             );
         }
         if step < STEP_LEAST {
+            let floor = kept.as_ref().map_or_else(String::new, |(a, b)| format!("; at the last ray kept {}", floor_note(band, a, b)));
             return refuse(
                 format!(
-                    "the chain does not close near {:.6} rad ({:.3} deg): the step fell under {STEP_LEAST:e} rad; the last discs kept {:e} m inside and {:e} m outside, the slack {:e} m; {miss}",
+                    "the chain does not close near {:.6} rad ({:.3} deg): the step fell under {STEP_LEAST:e} rad; the last discs kept {:e} m inside and {:e} m outside, the slack {:e} m; {miss}{floor}",
                     last.theta,
                     last.theta * 180.0 / dmath::PI,
                     last.inner.r,
@@ -520,6 +565,7 @@ fn read_by(field: &dyn Fn([f32; 3]) -> f32, flesh: &Flesh, s: &Skeleton, bone: u
                 let ray = Ray { theta, tc, inner: a.disc, outer: b.disc };
                 step = next_step(&ray);
                 rays.push(ray);
+                kept = Some((a, b));
             }
             Found::Pair(..) => {
                 miss = format!("at {theta:.6} rad the pair found does not meet the last ray's discs");
@@ -748,6 +794,23 @@ mod tests {
         // Away from the join every ray is the lower bone's own.
         let mid = read(&flesh, &s, 1, 0.5, 2.0e-3, Parts::Own).unwrap_or_else(|e| panic!("{}", e.why()));
         assert!(mid.spans.is_empty() && mid.tape.is_ok(), "{:?}", mid.spans);
+    }
+
+    /// The search keeps the chain near the floor (NERVUS.md, "The search keeps the chain"): the
+    /// round bone 10 m out whose round section lies 2 cm off its point, so that the crossing moves
+    /// along the rays as they turn, reads at bands from 1.1 to 1.2 times `2σ`. Before every kept
+    /// pair was centred within half its least disc, a pair kept up to `W/16` off its crossing left
+    /// a disc the next, centred, could not reach, and halving the step never helped: all three
+    /// were refused (seen).
+    #[test]
+    fn the_chain_closes_near_the_floor() {
+        let (flesh, s) = cases::far_offset();
+        let sigma = f64::from(flesh.slack([10.08, 0.08, 0.28]));
+        for over in [1.1, 1.15, 1.2] {
+            let band = 2.0 * sigma * over;
+            let o = read(&flesh, &s, 0, 0.5, band, Parts::Own).unwrap_or_else(|e| panic!("band {band:e} ({over} of 2 sigma): {}", e.why()));
+            assert!(o.tape.is_ok() && o.breadth.is_ok(), "band {band:e}: {o:?}");
+        }
     }
 
     /// A band under the field's floor is not proved, with the place and a band that would serve;

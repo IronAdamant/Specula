@@ -257,6 +257,17 @@ pub(super) fn far_capsule() -> (Flesh, Skeleton) {
     (flesh(std::slice::from_ref(&b), 0.0), s)
 }
 
+/// The round bone 10 m out with its round section 2 cm off its point: the crossing moves along
+/// the rays as they turn (up to 24 degrees aslant), so a kept pair off its crossing shows.
+#[cfg(test)]
+pub(super) fn far_offset() -> (Flesh, Skeleton) {
+    let r32 = 0.05f32;
+    let form = Form { back: r32, offset: [0.02, 0.0], square: 2.0 };
+    let b = bone([10.0, 0.0, 0.0], [10.0, 0.0, 0.4], None, [r32, r32], Some(form));
+    let s = skeleton(&[("far", &b)]);
+    (flesh(std::slice::from_ref(&b), 0.0), s)
+}
+
 fn stations() -> Vec<Station> {
     let mut out = Vec::new();
     capsule(&mut out);
