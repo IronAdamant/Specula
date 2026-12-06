@@ -241,7 +241,7 @@ pub fn call(tools: &Tools, session: &SessionInfo, name: &str, args: &Json) -> To
         "procgen_texture" => texture(ctx, args),
         "procgen_terrain" => terrain(tools, session, ctx, args),
         "procgen_scatter" => scatter_tool(tools, session, ctx, args),
-        "sight_nodes" => sight_nodes(ctx, args),
+        "sight_nodes" => sight_nodes(tools, session, ctx, args),
         other => err("unknown_tool", format!("unknown procgen tool '{other}'"), vec![]),
     }
 }
@@ -251,7 +251,7 @@ pub fn call(tools: &Tools, session: &SessionInfo, name: &str, args: &Json) -> To
 
 /// A person recipe's named nodes ([`crate::nodes_view`]): the arguments are checked before the
 /// recipe is read, and the nodes are placed on this (the caller's) thread.
-fn sight_nodes(ctx: &Context, args: &Json) -> ToolOutput {
+fn sight_nodes(tools: &Tools, session: &SessionInfo, ctx: &Context, args: &Json) -> ToolOutput {
     let ask = match crate::nodes_view::Ask::parse(args) {
         Ok(a) => a,
         Err(m) => return err("invalid_argument", m, vec![]),
@@ -279,6 +279,9 @@ fn sight_nodes(ctx: &Context, args: &Json) -> ToolOutput {
     };
     let refs: Vec<(&str, f64)> = vals.iter().map(|(k, v)| (k.as_str(), *v)).collect();
     match specula_model::recipe::persons(&recipe, &refs, &style) {
+        Ok((people, skinned)) if ask.picture.is_some() => crate::nodes_view::person_nodes(&ask, &people, skinned)
+            .and_then(|(person, nodes)| crate::nodes_view::picture(tools, session, &ask, person, nodes, &vals))
+            .unwrap_or_else(|(code, message, extra)| err(code, message, extra)),
         Ok((people, skinned)) => crate::nodes_view::answer_people(&ask, &people, skinned).unwrap_or_else(|(code, message, extra)| err(code, message, extra)),
         Err(e) => recipe_err(&e, &format!("{rel}: ")),
     }

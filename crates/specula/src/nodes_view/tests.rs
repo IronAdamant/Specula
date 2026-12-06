@@ -188,3 +188,132 @@ fn what_is_not_a_person_at_rest_is_refused_by_name() {
     assert_eq!(code(answer_people(&a, &two, false)), Some("several_people"));
     assert_eq!(code(answer_people(&ask(r#"{"part": "nobody"}"#), &two, false)), Some("part_not_found"));
 }
+
+/// What a drawing must be against its answer: every dot at its node's answer pixel, every line
+/// between two drawn nodes of the answer and at their dots, at most [`MAX_LABELS`] labels, and
+/// every shown node drawn or listed as not drawn.
+fn check_drawing(j: &Json, d: &Drawing) -> Result<(), String> {
+    let pixel: BTreeMap<usize, Option<(f64, f64)>> = list(j, "nodes")
+        .iter()
+        .map(|v| (v.get("i").unwrap().as_u64().unwrap() as usize, v.get("pixel").and_then(Json::as_array).map(|p| (p[0].as_f64().unwrap(), p[1].as_f64().unwrap()))))
+        .collect();
+    for dot in &d.dots {
+        match pixel.get(&dot.i) {
+            // (The answer writes an f32 as its shortest decimal: compared as the f32 it reads back to.)
+            Some(Some(p)) if [p.0 as f32, p.1 as f32] == dot.pixel => {}
+            other => return Err(format!("dot {} drawn at {:?}, the answer says {other:?}", dot.i, dot.pixel)),
+        }
+    }
+    let at = |i: usize| d.dots.iter().find(|x| x.i == i).map(|x| x.pixel);
+    for l in &d.lines {
+        if at(l.a) != Some(l.from) || at(l.b) != Some(l.to) {
+            return Err(format!("link {}-{} is not drawn between two drawn nodes' dots", l.a, l.b));
+        }
+    }
+    if d.labels.len() > MAX_LABELS {
+        return Err(format!("{} labels", d.labels.len()));
+    }
+    if d.dots.len() + d.not_drawn.len() != pixel.len() {
+        return Err(format!("{} dots and {} not drawn for {} shown", d.dots.len(), d.not_drawn.len(), pixel.len()));
+    }
+    Ok(())
+}
+
+const FRONT: &str = r#""eye": [0, 0.9, 5], "target": [0, 0.9, 0], "ortho": {"height_m": 2}, "width": 400, "height": 600"#;
+
+#[test]
+fn the_drawing_is_the_answers_own() {
+    let (_, nodes) = median_man();
+    let a = ask(&format!(r#"{{{FRONT}, "max_nodes": 256, "max_links": 512}}"#));
+    let j = answer(nodes, &a, Fault::None);
+    let d = drawing(nodes, &a, Fault::None);
+    check_drawing(&j, &d).unwrap();
+    assert_eq!(d.dots.len() + d.not_drawn.len(), n(&j, &["shown", "nodes"]) as usize);
+    assert_eq!(d.lines.len() + d.links_not_drawn, n(&j, &["shown", "links"]) as usize);
+    assert!(d.dots.len() > 64 && !d.lines.is_empty(), "the median man fills a front view: {} dots, {} lines", d.dots.len(), d.lines.len());
+    // Labels: the first 64 dots in the answer's order, each anchored above its dot.
+    assert_eq!(d.labels.len(), MAX_LABELS);
+    for (dot, (i, text, anchor)) in d.dots.iter().zip(&d.labels) {
+        assert_eq!((dot.i, *anchor), (*i, [dot.pixel[0], dot.pixel[1] - LABEL_LIFT]));
+        assert!(text.starts_with(&format!("{i} ")), "{text}");
+    }
+    // What was cut is said: 329 listed past 256 shown.
+    assert_eq!(d.cut_nodes, n(&j, &["cut", "nodes"]) as usize);
+    assert!(d.cut_nodes > 0);
+    let not_placed = list(&j, "nodes").iter().filter(|v| v.get("placed") == Some(&Json::Bool(false))).count();
+    assert_eq!(d.not_drawn.iter().filter(|(_, w)| *w == "not_placed").count(), not_placed);
+    // Painted: a rim and a dot per node, a label request per label.
+    let view = a.view.unwrap();
+    let mut p = Painter::new(view.camera.view_proj(view.width, view.height), view.width, view.height);
+    paint(&d, &mut p);
+    assert_eq!(p.labels.len(), d.labels.len());
+    assert!(p.quads.len() >= 2 * d.dots.len() + d.lines.len());
+    // The frame record's words for it give the answer back at the same pixels, every node marked.
+    let mut drawn = NodesDrawn { entity: "/man".into(), view: Some(view), drawing: d.clone(), ..NodesDrawn::default() };
+    drawn.placed(d.labels.iter().take(10).map(|(_, t, _)| t.as_str()), true);
+    let rec = Json::parse(&drawn.to_json().to_string()).unwrap();
+    assert!(rec.to_string().len() < 32 * 1024, "{} bytes", rec.to_string().len());
+    let back = view_from(rec.get("view").unwrap()).expect("the view reads back");
+    let mut j2 = answer(nodes, &Ask { view: Some(back), ..a.clone() }, Fault::None);
+    let (dots, differ) = mark(&mut j2, &rec);
+    assert_eq!((dots, differ), (d.dots.len(), vec![]));
+    assert_eq!(n(&rec, &["labels", "placed"]), 10);
+    for v in list(&j2, "nodes") {
+        match v.get("drawn") {
+            Some(Json::Bool(true)) => assert_eq!(v.get("hidden").and_then(Json::as_str), Some("unknown")),
+            Some(Json::Bool(false)) => assert!(v.get("not_drawn").and_then(Json::as_str).is_some(), "{v}"),
+            _ => panic!("not marked: {v}"),
+        }
+    }
+}
+
+#[test]
+fn a_dot_one_pixel_off_its_answer_is_seen() {
+    let (_, nodes) = median_man();
+    let a = ask(&format!(r#"{{{FRONT}}}"#));
+    let j = answer(nodes, &a, Fault::None);
+    let d = drawing(nodes, &a, Fault::DotOff);
+    let e = check_drawing(&j, &d).expect_err("the seeded fault is seen");
+    assert!(e.contains("drawn at"), "{e}");
+    let drawn = NodesDrawn { view: a.view, drawing: d, ..NodesDrawn::default() };
+    let mut j2 = j.clone();
+    let (dots, differ) = mark(&mut j2, &drawn.to_json());
+    assert!(dots > 0 && differ.len() == dots, "{dots} dots, {} differ", differ.len());
+}
+
+#[test]
+fn a_moved_entity_moves_its_dots_by_its_world_matrix() {
+    let (_, nodes) = median_man();
+    let a = ask(&format!(r#"{{{FRONT}, "kinds": ["joint"]}}"#));
+    let base = drawing(nodes, &a, Fault::None);
+    // 0.25 m along +x: the front ortho view is 2 m over 600 pixels, so 75 pixels right.
+    let mut view = a.view.unwrap();
+    view.model.cols[3][0] = 0.25;
+    let moved_ask = Ask { view: Some(view), ..a.clone() };
+    let moved = drawing(nodes, &moved_ask, Fault::None);
+    check_drawing(&answer(nodes, &moved_ask, Fault::None), &moved).unwrap();
+    // (A hand near the frame's edge leaves it when moved: it is listed off_frame, not drawn.)
+    let mut both = 0;
+    for m in &moved.dots {
+        let Some(b) = base.dots.iter().find(|b| b.i == m.i) else { continue };
+        assert!((m.pixel[0] - b.pixel[0] - 75.0).abs() < 1.0e-2 && (m.pixel[1] - b.pixel[1]).abs() < 1.0e-3, "{b:?} {m:?}");
+        both += 1;
+    }
+    assert!(both >= 30, "{both} joints drawn in both");
+    assert_eq!(moved.dots.len() + moved.not_drawn.len(), base.dots.len() + base.not_drawn.len());
+}
+
+#[test]
+fn a_picture_is_asked_with_a_camera_and_a_form_view() {
+    let ok = ask(&format!(r#"{{{FRONT}, "picture": {{"entity": "/man"}}}}"#));
+    assert_eq!(ok.picture, Some(Picture { entity: "/man".into(), form: "clay".into() }));
+    let bad = |args: &str| {
+        let mut j = Json::parse(args).unwrap();
+        j.set("recipe", Json::from("recipes/man.json"));
+        Ask::parse(&j).expect_err(args)
+    };
+    assert!(bad(r#"{"picture": {"entity": "/man"}}"#).contains("camera"));
+    assert!(bad(&format!(r#"{{{FRONT}, "picture": {{"entity": "/man", "form": "wire"}}}}"#)).contains("form"));
+    assert!(bad(&format!(r#"{{{FRONT}, "picture": {{}}}}"#)).contains("entity"));
+    assert!(bad(&format!(r#"{{{FRONT}, "picture": {{"entity": "/man", "size": 3}}}}"#)).contains("size"));
+}

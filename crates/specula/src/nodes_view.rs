@@ -31,10 +31,33 @@
 //!   [`CONCISE_BYTES`], held by a test). The placement (about 9,000 field readings) runs on the
 //!   caller's thread, with the procgen tools' recipe folder and their slots, never the engine's.
 
+//!
+//! **The picture** (section 3; `picture: {entity, form}` with a camera): the same call takes a
+//! `sight_frame` of a model entity built from the recipe, in a form view (`clay` by default), with
+//! the nodes overlay on top. The nodes are placed here, on the caller's thread; the engine thread
+//! only projects at most [`MAX_NODES`] points and paints them ([`paint_on`]), with the entity's own
+//! world matrix (`Entity::model`) applied to the nodes. What it drew goes into the frame record
+//! ([`crate::sight::FrameRecord::nodes`]) and the packet's `overlays.nodes`; the answer is then
+//! [`answer`]'s own at the very view the engine drew with, each node marked drawn or why not, and
+//! a check that every dot sits at its node's answer pixel (`one_source`).
+//! - **Drawn:** each shown, placed node in the frame a dot ([`DOT_RADIUS`] px over a dark rim
+//!   [`RIM`] px wider; colour by kind: [`JOINT`], [`STATION`], [`PLACE`], [`LANDMARK`]); each shown
+//!   link whose two ends are drawn a line ([`BONE`] 2.5 px, [`PARENT`] 1.5 px, [`RING`] 1.5 px);
+//!   the first [`MAX_LABELS`] dots in the answer's order labelled `"i name"` (the others are dots
+//!   whose number `i` is in the list). Not drawn, and listed with why: a node not placed, behind
+//!   the camera, or off the frame; a link with an end not drawn.
+//! - **Hidden is owed:** section 3 (b) asks for a depth-buffer test with a stated tolerance, read
+//!   back off the engine thread (d). Not built: the overlay is drawn on top of everything (an
+//!   x-ray, as every overlay) and every drawn node says `hidden: "unknown"`.
+//! - **At rest only:** an entity playing an animation is refused (`posed`), as is one whose model
+//!   is another recipe or other parameters than the call's.
+
 use crate::response::Format;
 use crate::sight::{Camera, Projection};
+use crate::sight_overlay::Painter;
 use crate::tools::check_keys;
-use specula_core::math::Vec3;
+use specula_core::math::{Mat4, Vec3};
+use std::sync::Arc;
 use specula_core::numerus::{up, Measured};
 use specula_core::Json;
 use specula_model::nervus::vinculum::{self, Asked, Bad, Flag, Got, Kind, Miss, Nodes, Placed, Twin, Why};
@@ -70,18 +93,31 @@ pub struct Ask {
     pub max_links: usize,
     pub format: Format,
     pub view: Option<View>,
+    pub picture: Option<Picture>,
 }
 
-/// A camera in the model's frame and the image it is for.
+/// The picture asked with the numbers: a model entity's path and the form view to draw it in.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Picture {
+    pub entity: String,
+    pub form: String,
+}
+
+/// The form views a picture may be drawn in (`sight_frame`'s `form`).
+pub const FORMS: [&str; 4] = ["clay", "normals", "curvature", "stripes"];
+
+/// A camera and the image it is for. `model` takes the nodes' frame (the model's) to the world:
+/// the identity for numbers alone, the entity's world matrix for a picture.
 #[derive(Clone, Copy, Debug)]
 pub struct View {
     pub camera: Camera,
     pub width: u32,
     pub height: u32,
+    pub model: Mat4,
 }
 
 const KEYS: &[&str] = &[
-    "recipe", "params", "part", "kinds", "bone", "prefix", "max_nodes", "max_links", "response_format", "eye", "target", "fov_y_deg", "ortho", "width", "height",
+    "recipe", "params", "part", "kinds", "bone", "prefix", "max_nodes", "max_links", "response_format", "eye", "target", "fov_y_deg", "ortho", "width", "height", "picture",
 ];
 
 fn kind_of(word: &str) -> Option<Kind> {
@@ -184,12 +220,27 @@ impl Ask {
                 if let Some(height_m) = ortho {
                     camera.projection = Projection::Ortho { height_m };
                 }
-                Some(View { camera, width, height })
+                Some(View { camera, width, height, model: Mat4::IDENTITY })
             }
             (None, None) if fov.is_none() && ortho.is_none() && args.get("width").is_none() && args.get("height").is_none() => None,
             _ => return Err("a camera needs both 'eye' and 'target' (with 'fov_y_deg' or 'ortho', 'width' and 'height' optional)".into()),
         };
-        Ok(Ask { recipe, part, kinds, bone, prefix, max_nodes, max_links, format, view })
+        let picture = match args.get("picture").filter(|v| !v.is_null()) {
+            None => None,
+            Some(p) => {
+                check_keys(p, "'picture'", &[&["entity", "form"]])?;
+                let entity = word(p, "entity", MAX_PATH)?.ok_or("'picture' needs 'entity': the path of a model entity built from this recipe (e.g. /man)")?;
+                let form = word(p, "form", 16)?.unwrap_or_else(|| "clay".into());
+                if !FORMS.contains(&form.as_str()) {
+                    return Err(format!("'picture.form' is one of {}", FORMS.join(", ")));
+                }
+                if view.is_none() {
+                    return Err("'picture' needs a camera: 'eye' and 'target' (with 'fov_y_deg' or 'ortho')".into());
+                }
+                Some(Picture { entity, form })
+            }
+        };
+        Ok(Ask { recipe, part, kinds, bone, prefix, max_nodes, max_links, format, view, picture })
     }
 
     fn passes(&self, p: &Placed) -> bool {
@@ -202,6 +253,16 @@ type Refusal = (&'static str, String, Vec<(&'static str, Json)>);
 /// The person asked for among a recipe's, refused by name where it is none, several, moved or
 /// skinned; then its nodes placed and answered.
 pub fn answer_people(ask: &Ask, people: &[PersonPart], skinned: bool) -> Result<ToolOutput, Refusal> {
+    let (person, nodes) = person_nodes(ask, people, skinned)?;
+    let mut j = answer(&nodes, ask, Fault::None);
+    j.set("recipe", Json::from(ask.recipe.as_str()));
+    j.set("part", Json::from(person.part.as_str()));
+    j.set("path", Json::from(person.path.as_str()));
+    Ok(ToolOutput::text(j.to_string()))
+}
+
+/// The person asked for and its placed nodes (refusals as [`answer_people`] gives them).
+pub fn person_nodes<'p>(ask: &Ask, people: &'p [PersonPart], skinned: bool) -> Result<(&'p PersonPart, Nodes), Refusal> {
     let names = || Json::arr(people.iter().map(|p| Json::from(p.part.as_str())));
     if skinned {
         return Err(("skinned", "the recipe binds a skin ('rig'): nodes are read at rest only, until a node can follow its bone's pose (NERVUS.md, section 3 (a))".into(), vec![]));
@@ -224,11 +285,7 @@ pub fn answer_people(ask: &Ask, people: &[PersonPart], skinned: bool) -> Result<
         };
         ("nodes_refused", r.to_string(), vec![("reason", Json::from(code))])
     })?;
-    let mut j = answer(&nodes, ask, Fault::None);
-    j.set("recipe", Json::from(ask.recipe.as_str()));
-    j.set("part", Json::from(person.part.as_str()));
-    j.set("path", Json::from(person.path.as_str()));
-    Ok(ToolOutput::text(j.to_string()))
+    Ok((person, nodes))
 }
 
 /// A seeded fault the tests are shown to fail on (only `None` outside them).
@@ -237,6 +294,8 @@ pub enum Fault {
     None,
     /// Ring links drawn whether or not their ends are placed.
     LinkUnplaced,
+    /// Every dot drawn one pixel right of its node's pixel.
+    DotOff,
 }
 
 /// A node's point: coordinates and each one's bound (`None`: an estimate).
@@ -397,8 +456,8 @@ fn bounds_json(e: &[Option<f64>; 3]) -> Json {
 /// A node's pixel in a view: `(pixel, depth along the view, in the image)`, `None` behind the
 /// near plane.
 pub fn project(view: &View, p: [f64; 3]) -> (Option<[f32; 2]>, f32) {
-    let painter = crate::sight_overlay::Painter::new(view.camera.view_proj(view.width, view.height), view.width, view.height);
-    let at = Vec3::new(p[0] as f32, p[1] as f32, p[2] as f32);
+    let painter = Painter::new(view.camera.view_proj(view.width, view.height), view.width, view.height);
+    let at = view.model.transform_point(Vec3::new(p[0] as f32, p[1] as f32, p[2] as f32));
     let forward = (view.camera.target - view.camera.eye).normalize();
     (painter.project(at), (at - view.camera.eye).dot(forward))
 }
@@ -476,21 +535,34 @@ fn by_bone(counts: &BTreeMap<String, usize>) -> Json {
     Json::obj(counts.iter().map(|(k, v)| (k.clone(), Json::from(*v))))
 }
 
+/// What one call shows: the nodes passing its filters, the first `max_nodes` of them, and the
+/// links between two shown nodes, the first `max_links` (the answer and the drawing alike).
+struct Chosen<'l> {
+    passing: Vec<usize>,
+    shown: Vec<usize>,
+    links_shown: Vec<&'l Link>,
+    link_filtered: usize,
+}
+
+fn choose<'l>(nodes: &Nodes, ask: &Ask, all_links: &'l [Link]) -> Chosen<'l> {
+    let passing: Vec<usize> = (0..nodes.nodes.len()).filter(|&i| ask.passes(&nodes.nodes[i])).collect();
+    let shown: Vec<usize> = passing.iter().copied().take(ask.max_nodes).collect();
+    let is_shown = |i: usize| shown.binary_search(&i).is_ok();
+    let links_shown: Vec<&Link> = all_links.iter().filter(|l| is_shown(l.a) && is_shown(l.b)).take(ask.max_links).collect();
+    let link_filtered = all_links.iter().filter(|l| ask.passes(&nodes.nodes[l.a]) && ask.passes(&nodes.nodes[l.b])).count();
+    Chosen { passing, shown, links_shown, link_filtered }
+}
+
 /// The answer for placed nodes (the tool's, past the recipe; tests call it on `of_homo`'s).
 pub fn answer(nodes: &Nodes, ask: &Ask, fault: Fault) -> Json {
     let detailed = ask.format == Format::Detailed;
     let points: Vec<Option<Point>> = nodes.nodes.iter().map(point_of).collect();
     let all_links = links(nodes, fault);
-    let passing: Vec<usize> = (0..nodes.nodes.len()).filter(|&i| ask.passes(&nodes.nodes[i])).collect();
-    let shown: Vec<usize> = passing.iter().copied().take(ask.max_nodes).collect();
+    let Chosen { passing, shown, links_shown, link_filtered } = choose(nodes, ask, &all_links);
     let mut nodes_cut: BTreeMap<String, usize> = BTreeMap::new();
     for &i in &passing[shown.len()..] {
         *nodes_cut.entry(nodes.nodes[i].node.bone.clone()).or_default() += 1;
     }
-    let is_shown = |i: usize| shown.binary_search(&i).is_ok();
-    let link_passing: Vec<&Link> = all_links.iter().filter(|l| is_shown(l.a) && is_shown(l.b)).collect();
-    let link_filtered = all_links.iter().filter(|l| ask.passes(&nodes.nodes[l.a]) && ask.passes(&nodes.nodes[l.b])).count();
-    let links_shown: Vec<&Link> = link_passing.iter().copied().take(ask.max_links).collect();
     let mut links_cut: BTreeMap<String, usize> = BTreeMap::new();
     for l in all_links.iter().filter(|l| ask.passes(&nodes.nodes[l.a]) && ask.passes(&nodes.nodes[l.b])).filter(|l| !links_shown.iter().any(|s| s == l)) {
         *links_cut.entry(nodes.nodes[l.a].node.bone.clone()).or_default() += 1;
@@ -603,6 +675,403 @@ pub fn answer(nodes: &Nodes, ask: &Ask, fault: Fault) -> Json {
     j
 }
 
+// ---------------------------------------------------------------------------------------------
+// The picture: the drawing (from the answer's own selection and projection), its paint, and what
+// the frame record says of it.
+
+/// A dot's radius, pixels.
+pub const DOT_RADIUS: f32 = 3.0;
+/// The dark rim round each dot, pixels past its radius (so a dot reads over light and dark clay).
+pub const RIM: f32 = 1.5;
+/// The rim's colour: near black.
+pub const RIM_COLOR: [f32; 4] = [0.04, 0.04, 0.06, 0.95];
+/// Dot colours by kind, told apart by lightness as well as hue: yellow (lightest), sky blue,
+/// orange, magenta (darkest).
+pub const JOINT: [f32; 4] = [1.0, 0.88, 0.15, 1.0];
+pub const STATION: [f32; 4] = [0.2, 0.8, 1.0, 1.0];
+pub const LANDMARK: [f32; 4] = [1.0, 0.5, 0.05, 1.0];
+pub const PLACE: [f32; 4] = [0.85, 0.15, 0.6, 1.0];
+/// Link colours and widths (pixels): the skeleton dark and widest, parent joins violet, rings blue.
+pub const BONE: ([f32; 4], f32) = ([0.06, 0.06, 0.1, 0.95], 2.5);
+pub const PARENT: ([f32; 4], f32) = ([0.55, 0.3, 0.85, 0.95], 1.5);
+pub const RING: ([f32; 4], f32) = ([0.1, 0.5, 0.85, 0.9], 1.5);
+/// A label's anchor, pixels above its dot (so the text does not cover it).
+pub const LABEL_LIFT: f32 = 12.0;
+/// Node labels are placed before any other overlay's, in the answer's order.
+const LABEL_PRIORITY: u64 = u64::MAX / 8;
+
+fn dot_color(k: Kind) -> [f32; 4] {
+    match k {
+        Kind::Joint => JOINT,
+        Kind::Station => STATION,
+        Kind::Place => PLACE,
+        Kind::Landmark => LANDMARK,
+    }
+}
+
+fn line_style(kind: &str) -> ([f32; 4], f32) {
+    match kind {
+        "bone" => BONE,
+        "parent" => PARENT,
+        _ => RING,
+    }
+}
+
+/// A node drawn as a dot.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Dot {
+    pub i: usize,
+    pub pixel: [f32; 2],
+    pub kind: Kind,
+}
+
+/// A link drawn as a line between its two ends' dots.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Line {
+    pub a: usize,
+    pub b: usize,
+    pub kind: &'static str,
+    pub from: [f32; 2],
+    pub to: [f32; 2],
+}
+
+/// What the nodes overlay draws for one view, made from [`choose`] and [`project`] as the answer is.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Drawing {
+    pub dots: Vec<Dot>,
+    pub lines: Vec<Line>,
+    /// `(node, text, anchor)` for the first [`MAX_LABELS`] dots, in the answer's order.
+    pub labels: Vec<(usize, String, [f32; 2])>,
+    /// Shown nodes not drawn: `not_placed`, `behind_camera` or `off_frame`.
+    pub not_drawn: Vec<(usize, &'static str)>,
+    /// Shown links with an end not drawn (not drawn themselves).
+    pub links_not_drawn: usize,
+    /// Nodes and links past `max_nodes` and `max_links` (the answer's `cut`).
+    pub cut_nodes: usize,
+    pub cut_links: usize,
+}
+
+fn label_text(i: usize, name: &str) -> String {
+    format!("{i} {name}").chars().take(crate::sight_overlay::MAX_LABEL_CHARS).collect()
+}
+
+/// The drawing for `ask`'s view (empty without one).
+pub fn drawing(nodes: &Nodes, ask: &Ask, fault: Fault) -> Drawing {
+    let Some(view) = &ask.view else { return Drawing::default() };
+    let points: Vec<Option<Point>> = nodes.nodes.iter().map(point_of).collect();
+    let all_links = links(nodes, fault);
+    let c = choose(nodes, ask, &all_links);
+    let mut d = Drawing { cut_nodes: c.passing.len() - c.shown.len(), cut_links: c.link_filtered.saturating_sub(c.links_shown.len()), ..Drawing::default() };
+    let mut at: BTreeMap<usize, [f32; 2]> = BTreeMap::new();
+    for &i in &c.shown {
+        let Some((p, _)) = points[i] else {
+            d.not_drawn.push((i, "not_placed"));
+            continue;
+        };
+        match project(view, p).0 {
+            None => d.not_drawn.push((i, "behind_camera")),
+            Some([x, y]) if !(x >= 0.0 && y >= 0.0 && x < view.width as f32 && y < view.height as f32) => d.not_drawn.push((i, "off_frame")),
+            Some(px) => {
+                let pixel = if fault == Fault::DotOff { [px[0] + 1.0, px[1]] } else { px };
+                at.insert(i, pixel);
+                if d.labels.len() < MAX_LABELS {
+                    d.labels.push((i, label_text(i, &nodes.nodes[i].node.name), [pixel[0], pixel[1] - LABEL_LIFT]));
+                }
+                d.dots.push(Dot { i, pixel, kind: nodes.nodes[i].node.kind });
+            }
+        }
+    }
+    for l in &c.links_shown {
+        match (at.get(&l.a), at.get(&l.b)) {
+            (Some(&from), Some(&to)) => d.lines.push(Line { a: l.a, b: l.b, kind: l.kind, from, to }),
+            _ => d.links_not_drawn += 1,
+        }
+    }
+    d
+}
+
+/// Paints a drawing: lines first, then dots over them, then the labels (placed with the
+/// capture's other text).
+pub fn paint(d: &Drawing, p: &mut Painter) {
+    for l in &d.lines {
+        let (color, width) = line_style(l.kind);
+        p.line2d(l.from, l.to, color, width);
+    }
+    for dot in &d.dots {
+        p.dot2d(dot.pixel, DOT_RADIUS + RIM, RIM_COLOR);
+        p.dot2d(dot.pixel, DOT_RADIUS, dot_color(dot.kind));
+    }
+    for (k, (_, text, anchor)) in d.labels.iter().enumerate() {
+        p.label(text, *anchor, crate::sight_overlay::WHITE, LABEL_PRIORITY - k as u64);
+    }
+}
+
+/// What a frame is asked to draw: the nodes (placed on the caller's thread) and the entity
+/// whose model they are.
+pub struct NodesOverlay {
+    pub entity: String,
+    pub recipe: String,
+    /// Sorted by name, as a model entity keeps them.
+    pub params: Vec<(String, f64)>,
+    pub nodes: Nodes,
+    pub ask: Ask,
+    pub fault: Fault,
+}
+
+impl std::fmt::Debug for NodesOverlay {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NodesOverlay").field("entity", &self.entity).field("recipe", &self.recipe).field("nodes", &self.nodes.nodes.len()).finish()
+    }
+}
+
+impl PartialEq for NodesOverlay {
+    fn eq(&self, other: &Self) -> bool {
+        std::ptr::eq(self, other)
+    }
+}
+
+/// What the nodes overlay drew in one frame (the frame record's: [`crate::sight::FrameRecord::nodes`]).
+#[derive(Clone, Debug, Default)]
+pub struct NodesDrawn {
+    pub entity: String,
+    /// `(code, words)`: nothing was drawn.
+    pub refused: Option<(&'static str, String)>,
+    /// The camera, image and the entity's world matrix the nodes were projected with.
+    pub view: Option<View>,
+    pub drawing: Drawing,
+    /// The nodes whose label the text pass placed (none without a font).
+    pub labels_placed: Vec<usize>,
+    pub text_drawn: bool,
+}
+
+/// Refusal codes the engine side may give (a picture's answer names them).
+const DRAW_REFUSALS: [&str; 5] = ["entity_not_found", "not_a_model", "other_recipe", "other_params", "posed"];
+
+impl NodesDrawn {
+    /// Which node labels the text pass placed, by their text.
+    pub fn placed<'a>(&mut self, texts: impl Iterator<Item = &'a str>, drawn: bool) {
+        let texts: Vec<&str> = texts.collect();
+        self.text_drawn = drawn;
+        self.labels_placed = if drawn { self.drawing.labels.iter().filter(|(_, t, _)| texts.contains(&t.as_str())).map(|(i, _, _)| *i).collect() } else { Vec::new() };
+    }
+
+    /// As the packet's `overlays.nodes` says it (bounded: at most [`MAX_NODES`] dots and
+    /// [`MAX_LINKS`] lines, each a few numbers).
+    pub fn to_json(&self) -> Json {
+        let mut j = Json::obj([("entity", Json::from(self.entity.as_str()))]);
+        if let Some((code, words)) = &self.refused {
+            j.set("refused", Json::obj([("code", Json::from(*code)), ("message", Json::from(words.as_str()))]));
+            return j;
+        }
+        let d = &self.drawing;
+        let px = |v: f32| Json::from(v);
+        j.set("dots", Json::from(d.dots.len()));
+        j.set("links", Json::from(d.lines.len()));
+        j.set(
+            "labels",
+            Json::obj([
+                ("asked", Json::from(d.labels.len())),
+                ("placed", Json::from(self.labels_placed.len())),
+                ("nodes_placed", Json::arr(self.labels_placed.iter().map(|i| Json::from(*i)))),
+                ("text_drawn", Json::from(self.text_drawn)),
+            ]),
+        );
+        j.set("not_drawn", Json::arr(d.not_drawn.iter().map(|(i, why)| Json::arr([Json::from(*i), Json::from(*why)]))));
+        j.set("links_not_drawn", Json::from(d.links_not_drawn));
+        j.set("cut", Json::obj([("nodes", Json::from(d.cut_nodes)), ("links", Json::from(d.cut_links)), ("labels_past_most", Json::from(d.dots.len().saturating_sub(d.labels.len())))]));
+        j.set("hidden", Json::from("unknown: the depth test (NERVUS.md section 3 (b), (d)) is not built; the overlay is drawn over everything"));
+        j.set("pixels", Json::arr(d.dots.iter().map(|x| Json::arr([Json::from(x.i), px(x.pixel[0]), px(x.pixel[1])]))));
+        j.set("lines", Json::arr(d.lines.iter().map(|l| Json::arr([Json::from(l.a), Json::from(l.b)]))));
+        if let Some(v) = &self.view {
+            j.set("view", view_json(v));
+        }
+        let hex = crate::sight_overlay::hex;
+        j.set(
+            "legend",
+            Json::obj([
+                ("joint", Json::from(hex(JOINT))),
+                ("station", Json::from(hex(STATION))),
+                ("landmark", Json::from(hex(LANDMARK))),
+                ("place", Json::from(hex(PLACE))),
+                ("bone", Json::from(hex(BONE.0))),
+                ("parent", Json::from(hex(PARENT.0))),
+                ("ring", Json::from(hex(RING.0))),
+            ]),
+        );
+        j
+    }
+}
+
+fn view_json(v: &View) -> Json {
+    let c = &v.camera;
+    let mut j = Json::obj([
+        ("eye", nums(&[c.eye.x, c.eye.y, c.eye.z].map(f64::from))),
+        ("target", nums(&[c.target.x, c.target.y, c.target.z].map(f64::from))),
+        ("fov_y_deg", Json::from(c.fov_y_deg)),
+        ("roll_deg", Json::from(c.roll_deg)),
+        ("width", Json::from(v.width)),
+        ("height", Json::from(v.height)),
+        ("model", Json::arr(v.model.cols.iter().flatten().map(|x| Json::from(*x)))),
+    ]);
+    if let Projection::Ortho { height_m } = c.projection {
+        j.set("ortho_height_m", Json::from(height_m));
+    }
+    j
+}
+
+/// A view as [`view_json`] wrote it (every number an f32 written as an f64: read back exactly).
+fn view_from(j: &Json) -> Option<View> {
+    let f = |v: &Json| v.as_f64().map(|x| x as f32);
+    let v3 = |k: &str| -> Option<Vec3> {
+        let a = j.get(k)?.as_array()?;
+        Some(Vec3::new(f(a.first()?)?, f(a.get(1)?)?, f(a.get(2)?)?))
+    };
+    let mut camera = Camera::new(v3("eye")?, v3("target")?, f(j.get("fov_y_deg")?)?).rolled(f(j.get("roll_deg")?)?);
+    if let Some(h) = j.get("ortho_height_m").and_then(f) {
+        camera.projection = Projection::Ortho { height_m: h as _ };
+    }
+    let m = j.get("model")?.as_array()?;
+    if m.len() != 16 {
+        return None;
+    }
+    let mut model = Mat4::IDENTITY;
+    for (k, x) in m.iter().enumerate() {
+        model.cols[k / 4][k % 4] = f(x)?;
+    }
+    Some(View { camera, width: j.get("width")?.as_u64()? as u32, height: j.get("height")?.as_u64()? as u32, model })
+}
+
+/// The engine thread's part: the entity checked (a model of this recipe and parameters, at
+/// rest), its world matrix taken, at most [`MAX_NODES`] points projected and painted.
+pub fn paint_on(world: &crate::world::World, o: &NodesOverlay, camera: Camera, width: u32, height: u32, p: &mut Painter) -> NodesDrawn {
+    let mut d = NodesDrawn { entity: o.entity.clone(), ..NodesDrawn::default() };
+    let echo = crate::bounds::echo;
+    let refused = match world.find_path(&o.entity).ok().and_then(|id| world.get(id)) {
+        None => Some(("entity_not_found", format!("no entity at '{}'", echo(&o.entity)))),
+        Some(e) => match &e.model {
+            None => Some(("not_a_model", format!("'{}' is not a model entity", echo(&o.entity)))),
+            Some(m) if m.recipe != o.recipe => Some(("other_recipe", format!("'{}' is built from '{}', not '{}'", echo(&o.entity), echo(&m.recipe), echo(&o.recipe)))),
+            Some(m) if m.params != o.params => Some(("other_params", format!("'{}' is built with other parameter values than the call's 'params'", echo(&o.entity)))),
+            Some(_) if e.anim.is_some() => Some(("posed", "the entity plays an animation: nodes are drawn at rest only, until a node can follow its bone's pose (NERVUS.md, section 3 (a))".to_owned())),
+            Some(_) => {
+                let view = View { camera, width, height, model: e.model() };
+                d.drawing = drawing(&o.nodes, &Ask { view: Some(view), ..o.ask.clone() }, o.fault);
+                paint(&d.drawing, p);
+                d.view = Some(view);
+                None
+            }
+        },
+    };
+    d.refused = refused;
+    d
+}
+
+/// Marks each node of an answer drawn (`hidden: "unknown"`, `labelled`) or not (and why), from
+/// the frame record's `overlays.nodes`; returns the dots checked and those not at their node's
+/// answer pixel (or at no node of the answer).
+fn mark(j: &mut Json, rec: &Json) -> (usize, Vec<usize>) {
+    let ix = |v: &Json| v.as_u64().map(|i| i as usize);
+    let at = |t: &Json, k: usize| t.as_array().and_then(|a| a.get(k)).cloned();
+    let dots: BTreeMap<usize, (f64, f64)> = rec
+        .get("pixels")
+        .and_then(Json::as_array)
+        .map(|a| a.iter().filter_map(|t| Some((ix(&at(t, 0)?)?, (at(t, 1)?.as_f64()?, at(t, 2)?.as_f64()?)))).collect())
+        .unwrap_or_default();
+    let not: BTreeMap<usize, String> = rec
+        .get("not_drawn")
+        .and_then(Json::as_array)
+        .map(|a| a.iter().filter_map(|t| Some((ix(&at(t, 0)?)?, at(t, 1)?.as_str()?.to_owned()))).collect())
+        .unwrap_or_default();
+    let labelled: Vec<usize> = rec.get("labels").and_then(|l| l.get("nodes_placed")).and_then(Json::as_array).map(|a| a.iter().filter_map(ix).collect()).unwrap_or_default();
+    let mut seen = Vec::new();
+    let mut differ = Vec::new();
+    if let Json::Obj(fields) = j {
+        for (k, v) in fields.iter_mut() {
+            let (true, Json::Arr(list)) = (k == "nodes", v) else { continue };
+            for n in list {
+                let Some(i) = n.get("i").and_then(ix) else { continue };
+                if let Some(&(x, y)) = dots.get(&i) {
+                    let got = n.get("pixel").and_then(Json::as_array).and_then(|p| Some((p.first()?.as_f64()?, p.get(1)?.as_f64()?)));
+                    // (Both written from an f32 the same way; compared as the f32s they read back to.)
+                    if got.map(|(a, b)| [a as f32, b as f32]) != Some([x as f32, y as f32]) {
+                        differ.push(i);
+                    }
+                    seen.push(i);
+                    n.set("drawn", Json::from(true));
+                    n.set("hidden", Json::from("unknown"));
+                    n.set("labelled", Json::from(labelled.contains(&i)));
+                } else {
+                    n.set("drawn", Json::from(false));
+                    n.set("not_drawn", not.get(&i).map_or(Json::from("not_shown"), |w| Json::from(w.as_str())));
+                }
+            }
+        }
+    }
+    differ.extend(dots.keys().filter(|i| !seen.contains(i)));
+    (dots.len(), differ)
+}
+
+/// The call with a picture: the frame is asked of the engine with the nodes overlay, and the
+/// answer made at the view the engine drew with, checked against what it drew.
+pub fn picture(tools: &crate::tools::Tools, session: &specula_protocol::SessionInfo, ask: &Ask, person: &PersonPart, nodes: Nodes, params: &[(String, f64)]) -> Result<ToolOutput, Refusal> {
+    let (Some(pic), Some(view)) = (&ask.picture, &ask.view) else {
+        return Err(("invalid_argument", "'picture' needs a camera: 'eye' and 'target'".into(), vec![]));
+    };
+    let cam = view.camera;
+    let mut args = Json::obj([
+        ("eye", nums(&[cam.eye.x, cam.eye.y, cam.eye.z].map(f64::from))),
+        ("target", nums(&[cam.target.x, cam.target.y, cam.target.z].map(f64::from))),
+        ("width", Json::from(view.width)),
+        ("height", Json::from(view.height)),
+        ("form", Json::from(pic.form.as_str())),
+    ]);
+    match cam.projection {
+        Projection::Ortho { height_m } => args.set("ortho", Json::obj([("height_m", Json::from(height_m))])),
+        Projection::Perspective => args.set("fov_y_deg", Json::from(cam.fov_y_deg)),
+    };
+    let mut frame = crate::tools::parse_frame(&args).map_err(|m| ("invalid_argument", m, vec![]))?;
+    let mut params = params.to_vec();
+    params.sort_by(|a, b| a.0.cmp(&b.0));
+    let overlay = Arc::new(NodesOverlay { entity: pic.entity.clone(), recipe: ask.recipe.clone(), params, nodes, ask: ask.clone(), fault: Fault::None });
+    frame.overlays.max_labels = MAX_LABELS;
+    frame.overlays.nodes = Some(overlay.clone());
+    let out = tools.send(session, crate::tools::Command::Frame(frame));
+    if out.is_error {
+        return Ok(out);
+    }
+    let failed = |w: &str| ("picture_failed", format!("the frame came back without {w}"), vec![]);
+    let packet = out.content.iter().find_map(|c| if let specula_protocol::Content::Text(t) = c { Json::parse(t).ok() } else { None }).ok_or_else(|| failed("a packet"))?;
+    let rec = packet.get("overlays").and_then(|o| o.get("nodes")).ok_or_else(|| failed("its nodes overlay"))?;
+    if let Some(r) = rec.get("refused") {
+        let code = r.get("code").and_then(Json::as_str).and_then(|c| DRAW_REFUSALS.into_iter().find(|k| *k == c)).unwrap_or("picture_failed");
+        return Err((code, r.get("message").and_then(Json::as_str).unwrap_or("").to_owned(), vec![("entity", Json::from(pic.entity.as_str()))]));
+    }
+    let drawn_view = rec.get("view").and_then(view_from).ok_or_else(|| failed("the view it drew with"))?;
+    let mut j = answer(&overlay.nodes, &Ask { view: Some(drawn_view), ..ask.clone() }, Fault::None);
+    let (dots, differ) = mark(&mut j, rec);
+    j.set("recipe", Json::from(ask.recipe.as_str()));
+    j.set("part", Json::from(person.part.as_str()));
+    j.set("path", Json::from(person.path.as_str()));
+    j.set("one_source", Json::obj([("dots", Json::from(dots)), ("at_their_answer_pixel", Json::from(dots - differ.len().min(dots))), ("differ", Json::arr(differ.iter().map(|i| Json::from(*i))))]));
+    let mut pic_json = rec.clone();
+    for k in ["pixels", "lines", "not_drawn", "view"] {
+        if let Json::Obj(f) = &mut pic_json {
+            f.retain(|(n, _)| n != k);
+        }
+    }
+    pic_json.set("form", Json::from(pic.form.as_str()));
+    pic_json.set("drawn_by", Json::from("the frame record (the packet's overlays.nodes); each node's drawn, hidden and labelled are its"));
+    for k in ["image", "packet"] {
+        if let Some(v) = packet.get(k) {
+            pic_json.set(k, v.clone());
+        }
+    }
+    j.set("picture", pic_json);
+    let mut content = vec![specula_protocol::Content::Text(j.to_string())];
+    content.extend(out.content.into_iter().filter(|c| matches!(c, specula_protocol::Content::Image { .. })));
+    Ok(ToolOutput { content, is_error: false })
+}
+
 /// The tool's schema.
 pub fn definitions() -> Vec<ToolDef> {
     let t = |ty: &str, d: &str| Json::obj([("type", Json::from(ty)), ("description", Json::from(d))]);
@@ -639,6 +1108,21 @@ pub fn definitions() -> Vec<ToolDef> {
         ("ortho", ortho),
         ("width", int("Image width 64..2048 (default 960)", 64, 2048)),
         ("height", int("Image height 64..2048 (default 540)", 64, 2048)),
+        (
+            "picture",
+            Json::obj([
+                ("type", Json::from("object")),
+                (
+                    "properties",
+                    Json::obj([
+                        ("entity", s("Path of a model entity built from this recipe and params, at rest (e.g. /man)", MAX_PATH)),
+                        ("form", Json::obj([("type", Json::from("string")), ("enum", Json::arr(FORMS.map(Json::from))), ("description", Json::from("The form view under the nodes (default clay)"))])),
+                    ]),
+                ),
+                ("required", Json::arr([Json::from("entity")])),
+                ("description", Json::from("With eye and target: also takes a sight_frame of the entity with the nodes drawn on it (dots, links, at most 64 labels); each node is then marked drawn or why not, from the frame record")),
+            ]),
+        ),
     ];
     vec![ToolDef {
         name: "sight_nodes".into(),
@@ -649,7 +1133,10 @@ pub fn definitions() -> Vec<ToolDef> {
                       only: a recipe with a rig, or a person part moved in the model, is refused by name. With eye and target \
                       (sight_frame's camera arguments, in the model's frame) each node gets its pixel and depth. At most 256 \
                       nodes and 512 links, the rest counted by bone; filter by kinds, bone or name prefix. Placed on your \
-                      connection's thread (about 9,000 field readings)."
+                      connection's thread (about 9,000 field readings). With 'picture': {entity} the same call takes a \
+                      sight_frame of that model entity (clay by default) with the nodes drawn as dots, the links as lines and \
+                      at most 64 labels, at the entity's world matrix; every node says whether it was drawn, from the frame \
+                      record (hidden by the surface: not yet known)."
             .into(),
         input_schema: Json::obj([("type", Json::from("object")), ("properties", Json::obj(props)), ("required", Json::arr([Json::from("recipe")]))]),
     }]

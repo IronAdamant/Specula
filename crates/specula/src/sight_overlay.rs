@@ -106,7 +106,7 @@ pub const LABEL_QUADS: usize = (LABELS.1 + GRID_LABELS + 1) * MAX_LABEL_CHARS;
 /// Label text size in pixels.
 const TEXT_PX: f32 = 13.0;
 /// Most characters of a label.
-const MAX_LABEL_CHARS: usize = 48;
+pub(crate) const MAX_LABEL_CHARS: usize = 48;
 
 /// What `sight_frame {overlays, overlay_entities, max_labels}` asked for.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -120,11 +120,14 @@ pub struct Spec {
     /// The display a capture's interface lays out for (`ui_frame`: the caller's, or the one it
     /// passed for this capture alone); `None`: the default one (the window's; headless the Deck's).
     pub ui_display: Option<Box<specula_ui::Display>>,
+    /// A person's named nodes to draw (`sight_nodes` with a picture; never from `sight_frame`'s
+    /// own arguments): see [`crate::nodes_view::paint_on`].
+    pub nodes: Option<std::sync::Arc<crate::nodes_view::NodesOverlay>>,
 }
 
 impl Spec {
     pub fn is_empty(&self) -> bool {
-        self.kinds.is_empty()
+        self.kinds.is_empty() && self.nodes.is_none()
     }
 
     pub fn has(&self, k: Kind) -> bool {
@@ -360,6 +363,12 @@ impl Painter {
             let d = radius * 2.0;
             self.push(OverlayQuad { radius, ..OverlayQuad::solid([s[0] - radius, s[1] - radius, d, d], color) });
         }
+    }
+
+    /// A round dot of `radius` pixels at a pixel.
+    pub fn dot2d(&mut self, at: [f32; 2], radius: f32, color: [f32; 4]) {
+        let d = radius * 2.0;
+        self.push(OverlayQuad { radius, ..OverlayQuad::solid([at[0] - radius, at[1] - radius, d, d], color) });
     }
 
     /// The 12 edges of a box given as 8 corners indexed by bits (x = 1, y = 2, z = 4).
@@ -802,7 +811,7 @@ mod tests {
 
     #[test]
     fn spec_selects_subtrees() {
-        let s = Spec { kinds: vec![Kind::Bounds], entities: vec!["/district".into()], max_labels: 8, ui_display: None };
+        let s = Spec { kinds: vec![Kind::Bounds], entities: vec!["/district".into()], max_labels: 8, ui_display: None, nodes: None };
         assert!(s.selects("/district") && s.selects("/district/house") && !s.selects("/district_2") && !s.selects("/other"));
         assert!(Spec::default().selects("/anything"));
         assert_eq!(Kind::parse("skeletons"), Some(Kind::Skeletons));
