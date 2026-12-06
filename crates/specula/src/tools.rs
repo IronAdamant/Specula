@@ -792,6 +792,8 @@ impl CallerThread {
             n if n.starts_with("studio_") => CallerThread::Studio,
             n if n.starts_with("project_") => CallerThread::Project,
             n if n.starts_with("procgen_") => CallerThread::Procgen,
+            // (A person recipe's nodes: read and placed on the field with the procgen tools' recipe folder and slots.)
+            "sight_nodes" => CallerThread::Procgen,
             n if n.starts_with("balance_") => CallerThread::Balance,
             n if crate::taste_tools::is_taste_tool(n) => CallerThread::Taste,
             n if n.starts_with("trace_") => CallerThread::Trace,
@@ -812,7 +814,7 @@ impl CallerThread {
             CallerThread::Lex => "lex_* tools validate and simulate outside the engine thread: edit rule sets before the playtest (lex_simulate checks a set headless on its own)",
             CallerThread::Studio => "studio_* and style_check wait for builds and renders outside the engine thread: stage, sheet and check assets before or after the playtest",
             CallerThread::Project => "project_* tools patch and validate files outside the engine thread: edit project files before the playtest",
-            CallerThread::Procgen => "procgen_* tools bake textures, terrains and scatters outside the engine thread: generate before the playtest (a playtest can world_batch what they make)",
+            CallerThread::Procgen => "procgen_* tools bake textures, terrains and scatters, and sight_nodes places a person's nodes, outside the engine thread: generate and read nodes before the playtest (a playtest can world_batch what they make)",
             CallerThread::Terrain => "terrain_edit, model_paint and model_path patch a recipe and wait for its rebuild outside the engine thread: sculpt and paint before the playtest (terrain_info works inside one)",
             CallerThread::Balance => "balance_* tools simulate outside the engine thread: sweep and tune before or after the playtest",
             CallerThread::Taste => "gallery_*, taste_*, board_* and style_onboard wait for renders and the owner's picks outside the engine thread: run galleries before or after the playtest",
@@ -3130,6 +3132,7 @@ pub(crate) fn definitions() -> Vec<ToolDef> {
     .chain(crate::save_tools::definitions())
     .chain(crate::balance_tools::definitions())
     .chain(crate::procgen_tools::definitions())
+    .chain(crate::nodes_view::definitions())
     .chain(crate::anim_tools::definitions())
     .chain(crate::studio_tools::definitions())
     .chain(crate::vfx_tools::definitions())

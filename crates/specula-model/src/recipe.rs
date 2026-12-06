@@ -3383,6 +3383,46 @@ pub(crate) fn body_flesh(shape: &Json) -> Result<(crate::caro::Flesh, Vec<String
     Ok((plan.flesh, plan.defs.into_iter().map(|d| d.name).collect()))
 }
 
+/// A person a recipe's part makes (`{"op": "homo", ...}` as the part's own shape), resolved as a
+/// build resolves it ([`persons`]).
+#[derive(Clone, Debug)]
+pub struct PersonPart {
+    /// The part's name.
+    pub part: String,
+    /// The shape's path in the recipe (`parts[0].shape`).
+    pub path: String,
+    /// The person, at rest: its numbers as the build reads them.
+    pub homo: crate::homo::Homo,
+    /// What moves the person away from its own frame in the model (the part's `ops` and the
+    /// shape's own placing fields, by name): empty when the body's frame is the model's.
+    pub moved_by: Vec<String>,
+}
+
+/// The shape fields that place or reshape an SDF node in the model (`sdf_node!`'s shared fields
+/// but its colour): a person carrying one is not in its own frame.
+const PLACING: [&str; 12] = ["at", "rotate", "scale", "stretch", "mirror", "repeat", "elongate", "twist", "bend", "round", "shell", "displace"];
+
+/// The people a recipe's parts make as their own shape, each resolved from the recipe's numbers
+/// exactly as a build resolves it (its refusals at the shape's path), and whether the recipe binds
+/// a skin (`rig`). A person inside a boolean, a generator or an include is not looked for.
+pub fn persons(recipe: &Recipe, values: &[(&str, f64)], style: &Style) -> Result<(Vec<PersonPart>, bool), RecipeError> {
+    let vars = eval_vars(recipe, values)?;
+    let tally = Tally::default();
+    let ctx = Ctx { vars: &vars, style, seed: recipe.seed, tally: &tally, coarse: false, paint: std::cell::Cell::new([1.0; 4]) };
+    let mut out = Vec::new();
+    for part in &recipe.parts {
+        let Source::Shape(n) = &part.source else { continue };
+        if n.op != "homo" {
+            continue;
+        }
+        let (body, shaping) = ctx.figure_body_as(n, crate::homo::SHAPING)?;
+        let mut moved_by: Vec<String> = part.ops.iter().map(|o| format!("ops.{}", o.op)).collect();
+        moved_by.extend(PLACING.iter().filter(|f| n.get(f).is_some()).map(|f| (*f).to_string()));
+        out.push(PersonPart { part: part.name.clone(), path: n.path.clone(), homo: crate::homo::Homo::new(&body, &shaping), moved_by });
+    }
+    Ok((out, recipe.rig.is_some()))
+}
+
 mod caro;
 mod form;
 mod procgen;
