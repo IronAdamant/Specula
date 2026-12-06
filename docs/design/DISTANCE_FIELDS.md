@@ -1670,8 +1670,11 @@ nothing to `F`'s zero set. The old instruments rested on B too, unstated.
 - **R12. The part's value.** `max(ψ/L, c)`. Code: `:345-347`. I1. **PROVED.**
 - **R13. A swell.** Code: `:350-353`. I1. **PROVED.**
 - **R14. Which parts are joined.** `E` joins all. Code: `value` `:1612-1626` (`c ≤ reach`);
-  `whole` `:1658-1666`. Enclosure: part `i` may be dropped where `↓c_i > ↑ε`, `ε = T + 3K/2` with
-  no seam and `T + 7K/2` with seams, by I1 from the stored `T` and `K`: 7.6's cull with 7.9's
+  `whole` `:1658-1666`. Enclosure: part `i` may be dropped where `↓c_i > ↑ε`, `ε = T + 3K/2` where
+  the body has no group of two or more parts and `T + 7K/2` where it has (today a seam is the only
+  thing that makes such a group, so the code keys on seams; 7.16's named groups are such groups
+  with or without a seam, and keyed on seams this rule would give the unsound `T + 3K/2` for a
+  seamless named group), by I1 from the stored `T` and `K`: 7.6's cull with 7.9's
   `ε`, exact in reals (not `reach`, whose margin is the slack's). **PROVED** by 7.6 and 7.9.
   (An option, not taken: review 1's own derivation gives `T + 3K` as enough with groups; it is
   not written here, so `7K/2` stays, to match 7.9.)
@@ -1890,7 +1893,8 @@ caro's field into `psi` and `divided`.
   eleven, section 3).
 - Every estimate above (widths, floor, cost) until item 11.
 
-**7.16. A group of parts with its own join width** (derived 2026-12-07 as text; nothing built).
+**7.16. A group of parts with its own join width** (derived 2026-12-07 as text, corrected the
+same day after its sixth review; nothing built).
 FABRICA.md's gap G2 on the person's lane (not 7.15's goal G2, which is about boxes): the face,
 the fingers and the toes need creases that the body's width fills. This section says what the
 join does in metres, defines a group with a width of its own, and says what of 7.3 to 7.15 still
@@ -1987,7 +1991,9 @@ joined surface in the wedge is the parabola
 `y = w / (4 sin α) + x² cos² α / (w sin α)`, for `|x| ≤ w / (2 cos α)`,
 
 and the faces beyond. Its bottom lies `r* = w / (4 sin α)` from the crease line along the bisector,
-`w/4` from the union; its radius there is `R_f = w sin α / (2 cos² α)`; it leaves each face
+`w/4` from the union; its radius of curvature at the bottom is `R_f = w sin α / (2 cos² α)` (the
+fillet is a parabola, not a circular arc, and its radius grows to `2w / sin² θ` where it meets the
+faces: 8, 2.67, 2.00 and 2.67 `w` at 30°, 60°, 90° and 120°, review 6's probe); it leaves each face
 `w / sin θ` from the crease line. **PROVED.** The half-spaces' distances are exact and linear:
 `s₁ = y sin α − x cos α`, `s₂ = y sin α + x cos α`. Where `|s₁ − s₂| < w`, with `u = y sin α` and
 `v = x cos α`, the join is `u − w/4 − v²/w` (7.9 (2)); its zero is the parabola. It meets a face
@@ -2006,8 +2012,8 @@ face) the bottom moves by between `k / (4 sin α)` and `μ k / (4 sin α)`; for 
 inside the half-spaces of their faces (convex near the crease), by at most `μ k / (4 sin α)`
 (a part's distance is then at least its half-space's, and Lemma 1). **A flat pair** (two surfaces
 in one plane, as two bones of one size end to end) swells all along by between `k/4` and `μ k/4`:
-7.5 (4)'s ring. **A right angle** moves its bottom `0.354 k` to `0.354 μ k`, with a fillet of radius
-`0.707 k` at least. **A sharp crease** fills to `k / (4 sin(θ/2))`, about `k / (2θ)`: the whole
+7.5 (4)'s ring. **A right angle** moves its bottom `0.354 k` to `0.354 μ k`, with a fillet whose
+radius of curvature at the bottom is `0.707 k` at least. **A sharp crease** fills to `k / (4 sin(θ/2))`, about `k / (2θ)`: the whole
 groove when that passes its depth. **A cusp** (two round parts of radius `r` touching): on the
 plane between them both distances are `√(r² + y²) − r`, so the exact join webs them to
 `y* = √(w r / 2 + w² / 16)` from the contact line; two round parts a gap `g` apart are bridged iff
@@ -2025,7 +2031,16 @@ plane between them both distances are `√(r² + y²) − r`, so the exact join 
   `K/8` could take a small group's width to 0 near two seams, 7.8 "Why an eighth"). A seam
   between a named group's part and a part outside the group is **refused** at build
   (`group_seam_across`, naming both bones); giving that joint `Joint::smooth = K` makes no seam
-  there. Parts in no named group make today's groups, with `K` as their base.
+  there, where `K` is at most the larger of the two bones' reaches (`joint_smooth`,
+  `caro.rs:1469-1473`, `most = K.min(reach)`). Otherwise the group cannot be built. (An
+  alternative, not chosen here: a joint across a group's border makes no seam whatever its
+  width.) *How the person meets it:* under (c′)'s rule the head's group holds the skull, the
+  face column, the jaws and the chin, so the face–head joint is inside the group and makes a seam
+  as today; the joints across the border are the head's to the neck and, where homo's rig hangs a
+  jaw from the neck, that jaw's. Each must be given `Joint::smooth = K`, which needs a reach of
+  20 mm or more on one of its two bones (not read here: the head's item reads it on the built
+  body, and the build refuses by name where it fails).
+  Parts in no named group make today's groups, with `K` as their base.
 - *The field.* `V_g = J_{K_g(x)}(F_i : i ∈ g)` for every group (a named group with no seam has
   `K_g = k_g`), `G = J_K(V_g : every group)`, `H = (G ∧ T) / div`, with `div = 1 + Λ/2` where the
   body has any seam and 1 where it has none.
@@ -2044,6 +2059,72 @@ plane between them both distances are `√(r² + y²) − r`, so the exact join 
   from Lemma 2's right side, for the solid. What does not follow is where the *values* change: a
   share can reach a part whose distance is up to `μ` times the band, which is about labels
   ((d) P5), not about where the surface lies.
+- **M1, M2 and (f) are statements about the group's own solid `{V_g ≤ 0}`, not the body's.** The
+  body's solid `{J_K(V_g, V_h …) ≤ 0}` holds it. The two agree at a point where every other
+  group's value is at least `V_g + K` (7.9 (6)). Elsewhere the outer join fills further, by up to
+  `K/4` in value (two groups; `(K/2)(1 − 1/m)` for `m`). A part `h` outside the group is certain
+  to add nothing only where `F_h ≥ V_g + K`, which on the group's surface (`V_g = 0`)
+  `s_h ≥ μ_h K` guarantees (with `β_h ≥ K`, (c′)): 110 mm for a head of
+  ratio 5.5. So (f)'s widths are kept on the body only where no part outside the group reads
+  within `K`. Measured (review 6's probe, f64, the join against a brute minimisation): a 60°
+  crease in a group at `w_g` = 3 mm, with a part outside the group whose value there is 10 mm,
+  joined at `K` = 20 mm: the crease's bottom moves **4.93 mm** against 1.50 for the group alone;
+  at 15 mm it moves 2.22; from 20 mm on, 1.50. (c′) says where this happens and what follows.
+
+**(c′) The body's solid against the group's, and what a group must hold.**
+
+*Lemma 5 (where the outer join leaves a group alone).* Let `g` be a group and `U` the set where
+every other group's value exceeds `V_g + K`. (a) `U` is open, and on it `G = V_g`, so the body's
+solid and surface are the group's inside `U`. (b) A point outside the group's solid where every
+other group reads at least `3K/2` is outside the body's solid. **PROVED.** (a) The values are
+continuous, so `U` is open; on `U`, `V_g` is the least and every other value is `K` or more above
+it, so by 7.9 (6) `G = J_K(V_g) = V_g`. (b) Let `V_g(x) > 0`. If `V_g(x) ≥ K/2`, every value is at
+least `K/2`, and 7.9 (4) gives `G > K/2 − K/2 = 0`. If `V_g(x) < K/2`, every other value is at
+least `3K/2 > V_g + K`, so `G = V_g > 0` by (a)'s argument. ∎
+
+*In metres.* For a group `g′` of one part `h`, `V_{g′} = F_h ≥ min(β_h, s_h / μ_h)` (below `β_h`
+7.3 (4) and 7.12 with 7.13's `L` give `F_h ≥ s_h / μ_h`; at or above `β_h` the value is itself at
+least `β_h`). For a part `h` in a group `g′` of several at width `k′ ≤ K`, `V_{g′} ≥ min F −
+(k′/2)(1 − 1/n′)` over its members with a share (7.9 (4)); where `h` is the only member within `k′`
+of the least, `V_{g′} = F_h` (7.9 (6)). **PROVED**, each a case split on the bounds named.
+
+*The band.* On the group's surface `V_g = 0`. By Lemma 5 (a) and the bounds above, the body's
+surface is the group's on a neighbourhood of every piece of the group's surface where, for each
+part `h` outside the group,
+
+`s_h > b_h = μ_h (K + (k′/2)(1 − 1/n′))` and `β_h > K + (k′/2)(1 − 1/n′)`,
+
+which is `b_h = μ_h K` (and `β_h > K`) where `h` alone shares in its own group there, and at most
+`3 μ_h K / 2`. **PROVED**: on such a piece `V_{g′} > K = V_g + K` for every other group, the
+strict inequality holds on an open set holding the piece, and Lemma 5 (a) applies there. So
+**the band next to the group's border inside which a crease is not kept is the set of the
+group's surface within `b_h` of a part outside it**: not kept means not guaranteed (the probe's
+4.93 against 1.50 shows it can be lost), not that it is always lost. Where `β_h ≤ K` no metric
+band follows from these bounds: the value may stay at `β_h`, and the region is read on the built
+body.
+
+*The consequence the lead takes (2026-12-07): **a group is a whole region, not a layer on
+another part.*** A group that sits on a part of large ratio inherits that part's band: a face
+group on the skull (FABRICA: the face joined to the head at `K`) with the head's divisor 5.5 has
+`b = 5.5 × 20 = 110 mm`, the whole face. So **the head's group holds every part of the head**:
+the skull, the face column, the jaws, the chin, and later the nose, the lips and the ears, so that
+the only part outside it near it is the neck. **A hand's group holds the palm and every finger; a
+foot's, the foot and every toe.** The bands are then the border's alone: the neck at the head,
+the forearm at the wrist, the shin at the ankle, each `b = μ K` wide with that part's ratio.
+
+*For the head, with review 6's numbers.* The band is `20 μ_n` mm from the neck's flesh. At the
+front of the jaw line the menton is 18.8; 25.0 mm from the neck's front ((e)), so the band stays
+below the jaw line there only if `μ_n < 18.8/20 = 0.94` (man), which no part has (every `μ ≥ 1`),
+and `μ_n < 25.0/20 = 1.25` (woman). So **for the man the band always reaches the jaw line at the
+front**, and the menton's own tolerance is (e) 3's, worked along its normal by Lemma 4, not by
+the band. A crease above the jaw line (the fold under the lower lip, the lip line) is kept if it
+lies farther than `20 μ_n` mm from the neck: 30.8 mm at the man's largest allowed `μ_n` = 1.54
+((e) 3), 40.0 mm at the woman's 2.00. Those distances are not in FABRICA's construction, and
+where the jaw's angle and the ear meet the side of the neck they are likely inside the band at
+any ratio (not measured). **NOT PROVED:** the neck's `μ_n` and `β_n`, and that the neck alone
+shares in its group at the head; **the ratios are read on the built body**, by the head's item,
+which refuses by name where a crease that must survive lies in the band. If the band is too wide
+on the built body, the alternative is an outer width local to a group ("What stays open").
 - *Why `w_g / μ_g` and not another quantity.* A raw value width has no metric meaning (Lemma 2: it
   acts between `k` and `μ k`). Joining the scaled values `μ_i F_i` and dividing by `μ_g` would fill
   round parts exactly at `w_g`; it is **not chosen**: the group's value would then read `μ_g` times
@@ -2069,10 +2150,27 @@ plane between them both distances are `√(r² + y²) − r`, so the exact join 
   so `F_min − K < G`, as 7.9 has it with groups (needs `k_g ≤ K`).
 - **P4. The cull: PROVED, `ε = T + 7K/2` unchanged.** 7.9's proof with groups uses only
   `K_g ≤ K`. In `f32` as there: a dropped value at least `K ≥ k_g` above the least rounds to at
-  least `k_g` above it. 7.15's R14 stands. **But the code's switch must change:** `cull_reach`,
-  `fall` and the grouped path are chosen today by `seams.is_empty()`; a body with a named group of
-  two or more parts and no seam must take the grouped reach (`T + 7K/2`, not `T + 3K/2`) and the
-  grouped path, and keep `div = 1`.
+  least `k_g` above it. R14's `ε` stands, with its "no seam / with seams" read as "no group of
+  two or more parts / with groups" (7.15's R14 is so worded now; read literally on seams it gave
+  `T + 3K/2` for a seamless named group, which is unsound). **But the code's switch must change,
+  at all seven places that key on seams or start a group's width at `K`:**
+  1. `caro.rs:1650-1653` (the build's `grouped`: `reach` by `cull_reach`, `div`, `fall`);
+  2. `caro.rs:1742` (`joined`: the grouped path chosen by `!self.seams.is_empty()`);
+  3. `nervus/cujus.rs:99` (`grouped: flesh.seams() > 0`; `:142` and `:151`, `alone` and the
+     width `k` or `2k`, follow from it);
+  4. `caro.rs:1875` (`Flesh::with_keep`, `cull_reach(…, !self.seams.is_empty())`: the mesher's
+     path);
+  5. `caro.rs:2488` (`Flesh::shares`, `grouped = !self.seams.is_empty()`: the one interface the
+     record and the skin weights read);
+  6. `caro.rs:1701` (`grouped`'s `[self.smooth; MAX_PARTS]`: each group's base width);
+  7. `caro.rs:2483` (`shares`' `[self.smooth; MAX_PARTS]`, the same).
+
+  `widths` (`caro.rs:1663-1695`) writes only groups with a seam whose ball holds `x`, so a base
+  set in `widths` alone leaves a seamless named group at `K`: the base is set at 6 and 7. A body
+  with a named group of two or more parts and no seam takes the grouped reach (`T + 7K/2`, not
+  `T + 3K/2`) and the grouped path at 1 to 5, and keeps `div = 1`. `inclusio/totum.rs:154` and
+  `:195` also key on seams; P6's refusal covers them. The ranges (`caro.rs:1838`, `:1917`) and
+  `reach_box` (`:1886`) read `self.fall` and follow from 1.
 - **P5. Whose surface (NERVUS.md, derived from 7.8 and 7.9): PROVED sound unchanged.** Its lemma
   and (A1) to (A3) and (i) use only `K_g(x) ≤ K`, which holds. Inside a named group with no seam
   the sharper threshold `k_g` may replace `K` in (A1) and in (i)'s first bullet (7.9 (6) at
@@ -2118,7 +2216,10 @@ from `p`, so `s_j ≥ D − t` at `p + t n`. (a) The exact join at `w ≤ D` fil
 normal between `p` and `j`. (b) At a value width `k` with `j`'s ratio `μ_j`, the first point of the
 normal outside the solid is within
 `t̄ = (√k − √(k − c e₀))² / c²`, `c = 1 + 1/μ_j`, `e₀ = k − D/μ_j`
-(0 where `e₀ ≤ 0`), when `c e₀ ≤ k` and `t̄ ≤ D / (1 + μ_j)`. **PROVED.** (a) By Lemma 1 the worst
+(0 where `e₀ ≤ 0`), when `c e₀ ≤ k` and `t̄ ≤ D / (1 + μ_j)`, with `j`'s value read as
+`min(β_j, (D − t) / μ_j)`: the bound `F_j ≥ s_j / μ_j` holds only below `β_j` (7.3 (4)). The `t̄`
+above is the second term's; it stands as stated where `β_j ≥ k + t̄`, since a value at `β_j` is
+then `k` or more above `t` and has no share (7.9 (6)). **PROVED.** (a) By Lemma 1 the worst
 case is `s_j = D − t`. On the half nearer `p`, `g(t) = w h²/4 − t` with
 `h = (1 − (D − 2t)/w) ∨ 0` is `−t` where `h = 0`, convex where `h > 0`, `−(D − w)/2 ≤ 0` where `h`
 reaches 0 and `w/4 − D/2 < 0` at `t = D/2`; so `g < 0` on `(0, D/2]` and the join's value
@@ -2127,54 +2228,96 @@ join is at least `J_k(t, (D − t)/μ_j)`, which with `a ≤ b` is above 0 just 
 `4k t = (k − D/μ_j + c t)²`, which is `t̄`. ∎ Where `c`'s own group dips its value by `δ` there,
 `t̄` becomes `δ + t̄(D − δ)` (put `t − δ` for `t`).
 
-1. **Today (no group; every face part joined at the body's width): fails, PROVED.** By (H1) of
-   Lemma 2 and Lemma 1, at the menton `G ≤ J_20(0, 7.2, 7.9, 7.9) = −2.86` mm (man) and
-   `J_20(0, 7.1, 6.4, 6.4) = −3.36` (woman), given that no seam's width acts there. As `H` is
+1. **Today (no group; every face part joined at the body's width): fails, PROVED.** By Lemma 2's
+   left side (`F ≤ s`) and Lemma 1, at the menton `G ≤ J_20(0, 7.2, 7.9, 7.9) = −2.860` mm (man)
+   and `J_20(0, 7.1, 6.4, 6.4) = −3.358` (woman), given that no seam's width acts there. As `H` is
    1-Lipschitz, the surface is at least `|H|` away: **at least 2.29; 2.69 mm** with the person's
    divisor 1.25 (2.86; 3.36 where `G` itself is 1-Lipschitz). The person's text said about 2.8.
    *A finding on that text's numbers (the engine's arithmetic from its construction, not checked on
    a built body):* each jaw ends in a level cap, a ball of radius 10 about its end at the chin's
    axis end, 10 mm above the menton and 7.9; 6.4 to the side, so the jaw's flesh is
-   `√(7.9² + 10²) − 10` = **2.7; 1.9 mm** from the menton, not 7.9; 6.4 (the text's "farther than
-   `w_f`" is not so). With those, `G ≤ −5.0; −5.5` mm.
+   `√(7.9² + 10²) − 10` = **2.744; 1.873 mm** from the menton, not 7.9; 6.4 (the text's "farther
+   than `w_f`" is not so; the end ball is the chin's own end cap, buried in the chin, but its value
+   still joins). With those, `G ≤ −4.994; −5.489` and `H ≤ −4.00; −4.39`: **the menton is buried at
+   least 4.00; 4.39 mm today.** This is (e) 1's stronger bound; the 2.29; 2.69 above leave the
+   balls out.
 2. **With the face group at `w_f` = 3 mm** (the exact join at 3 mm, M1's side; the jaws' balls as
    above, the column at `7.2 − t`; `7.1 − t`, the worst way), the menton moves by at most
-   **0.008 mm (man) and 0.15 mm (woman)**: well inside 1.2. The widest group width that keeps it
-   within 1.2 mm is about **7.8 mm (man) and 6.5 mm (woman)** (by the same join along the normal,
-   in steps of 0.25 mm; numbers, not a closed form).
-3. **The outer join with the neck at `K` = 20 mm (values), by Lemma 4 (b), `δ` = 0:**
+   **0.0074 mm (man) and 0.1471 mm (woman)**: well inside 1.2. The widest group width that keeps it
+   within 1.2 mm is **7.80 mm (man) and 6.55 mm (woman)** (by the same join along the normal, in
+   steps of 0.05 mm; numbers, not a closed form; review 6 recomputed both). This is the group's own
+   solid ((c)); the body's is (e) 3's.
+3. **The outer join with the neck at `K` = 20 mm (values), by Lemma 4 (b), the table at `δ` = 0:**
 
    | neck's `μ_n` | 1 | 1.25 | 1.5 | 2 |
    |---|---|---|---|---|
    | menton moves (man), mm | 0.02 | 0.40 | 1.07 | 2.66 |
    | menton moves (woman), mm | 0 | 0 | 0.16 | 1.02 |
 
-   **The tolerance holds iff `μ_n ≤ (D − 1.2) / (√K − √1.2)²` = 1.54 (man), 2.09 (woman).** The
-   value width that keeps it at a given `μ_n` is `K′ = (√1.2 + √((D − 1.2)/μ_n))²`: 28.0; 35.7 mm
-   at `μ_n` = 1 (the body's 20 mm acting metrically already meets it), 16.5; 20.7 mm at 2. **NOT
-   PROVED here:** the neck's `μ_n`, and every other part outside the face group within the band at
-   the menton (the head's divisor is 5.5, so it needs `D_head ≥ 1.2 + μ_head (√K − √1.2)²`, about
-   `11.4 μ_head + 1.2` mm): read on the built body by the head's build item, which refuses the head
-   by name where they fail. G2's build item does not change the outer width.
+   **With `δ` the face group's value dip along the menton's normal, the tolerance holds if
+   `μ_n ≤ (D − 1.2) / (√K − √(1.2 − δ))²`.** That is 1.54; 2.09 at `δ` = 0, and **1.54; 2.00**
+   with `δ` set to (e) 2's metric movement (0.0074; 0.1471 mm). "If", not "iff": it is exact only
+   for the worst case Lemma 4 bounds (`s_j = D − t` and the neck's value at `s/μ_n`). **`δ` in
+   values is NOT PROVED:** the column, 7.2 mm away, reads `7.2 / μ_col`, so (e) 2 and (e) 3 taken
+   together are not proved. The value width that keeps it at a given `μ_n` (`δ` = 0) is
+   `K′ = (√1.2 + √((D − 1.2)/μ_n))²`: 27.99; 35.69 mm at `μ_n` = 1 (the body's 20 mm acting
+   metrically already meets it), 16.50; 20.66 mm at 2. **NOT PROVED here:** the neck's `μ_n` and
+   `β_n`, and every other part outside the face group within the band at the menton (with the
+   skull outside the group, the head's divisor 5.5 needs `D ≥ 11.40 μ_head + 1.2` mm; with (c′)'s
+   rule the skull is inside and this condition goes, (e) 5): read on the built body by the head's
+   build item, which refuses the head by name where they fail. G2's build item does not change the
+   outer width.
 4. **The neck and jaw join beside it,** if the outer width there were narrowed from 20 mm to
    `K′`: by Lemma 3, for the jaw's underside meeting the neck's front at 90° and at 120° (the
    engine's assumption for that angle), with exact fields (the least, Lemma 2's left side; with
-   values up to `μ` times more): at 20 mm the fill's bottom is 7.1; 5.8 mm out with a fillet of
-   radius 14.1; 34.6 mm; at `K′` = 16.5 mm, 5.8; 4.8 and 11.7; 28.6 mm: still a soft fillet, no
-   crease seen. At the face's own 3 mm it would be 1.06; 0.87 mm with a fillet of 2.1; 5.2 mm: a
-   crease under the jaw. **So the face group joins the neck at the body's width, not at its own.**
+   values up to `μ` times more): at 20 mm the fill's bottom is 7.07; 5.77 mm out with a fillet
+   whose bottom radius is 14.14; 34.64 mm; at `K′` = 16.5 mm, 5.83; 4.76 and 11.67; 28.58 mm: still
+   a soft fillet, no crease seen. At the face's own 3 mm it would be 1.06; 0.87 mm with a bottom
+   radius of 2.12; 5.20 mm: a crease under the jaw. **So the face group joins the neck at the
+   body's width, not at its own.**
+5. **With the skull inside the group** ((c′)'s rule; the engine's own working, unreviewed). *What
+   stays:* (e) 1 is today's body and does not change. (e) 2 is M1's side, the exact join at the
+   metric 3 mm, which holds whatever the members' ratios (Lemma 2's right side, through
+   `k_g = w_g / μ_g`), so its 0.0074; 0.1471 mm stand **if the skull's flesh is at least
+   3 + 2 × 0.1471 = 3.30 mm from the menton**: along the normal up to `t̄` the chin reads at most
+   `t̄` and the skull at least `D_s − t̄`, so a skull with `D_s ≥ 3 + 2 t̄` is 3 mm or more above the
+   least and has no share (7.9 (6) at the metric width). **PROVED as an implication**; the skull's
+   distance is not in FABRICA's construction (the head's bone stops at the ear, HANDOFF, so it is
+   likely far; not measured). (e) 4 is the neck's join and does not change. *What changes:* in
+   (e) 3 the head leaves the list of parts outside the group, so the condition
+   `D ≥ 11.40 μ_head + 1.2` goes and the neck is the only outside part to read (with the trunk, if
+   it reads within `K` of the neck there). The group's ratio is now at least the skull's,
+   `μ_g ≥ L_head = 5.5`, so `k_g ≤ ↓(3 / 5.5) = 0.545`. By 7.9 (4) the group's value is at most
+   `k_g / 2 ≤ 0.273` below its least member: **PROVED**, but it does not settle `δ`, since the least
+   member along the menton's normal can be a jaw's ball rather than the chin (the woman's balls,
+   1.873 mm away, may read under `t` past `t ≈ 0.94` at `μ_jaw` = 1): NOT PROVED. Were the chin the
+   least up to `t̄`, `δ ≤ 0.273` gives **`μ_n ≤ 1.43` (man), 1.93 (woman)** by (e) 3's formula. *The
+   price:* (c)'s least fill falls to `X(w_g / μ_g)`, at most 0.55 mm here, so joins inside the face
+   that must stay soft are no longer soft by construction; that is look, read on the built head.
+
+*For the features text's author* (FABRICA.md on the person's lane, `m6-homo`; it is corrected
+there, not here): **FABRICA's "nothing is added at the menton by the jaws" (the "menton is the
+chin's" bullet) is false: its 7.9 and 6.4 mm are distances to the jaws' lowest points, not their
+nearest; the nearest are 2.744 and 1.873 mm** (the jaws' end balls, (e) 1), under `w_f` = 3 mm,
+so the jaws do act at the menton, by the 0.0074; 0.1471 mm of (e) 2.
 
 **(f) Creases that must survive.** For a groove of depth `d` (along its bisector, from its crease
 line to the surface it is cut into) and opening `θ`, whose faces are planes over the fill and
 whose parts lie inside their faces' half-spaces, a group of metric width `w` keeps at least a
-fraction `f` of the depth iff (sufficient; exact for planar parts)
+fraction `f` of the depth if (and only if for planar parts with `μ_g = 1`)
 
 `w ≤ 4 (1 − f) d sin(θ/2)`,
 
-and for a cusp (two round parts touching, `d = r`) iff `w ≤ 4 d (√(1 + (1 − f)²) − 1)`. **PROVED**:
-Lemma 3's `r*` and `y*` at the metric width (Lemma 2's right side holds them whatever the members'
-ratios). For `f ≥ 1/2` the fillet stays on the groove's faces (`w / sin θ ≤ d / cos(θ/2)` is
-`w ≤ 2 d sin(θ/2)`). Largest `w` in mm:
+and for a cusp (two round parts touching, `d = r`) if `w ≤ 4 d (√(1 + (1 − f)²) − 1)` (from
+`y* ≤ (1 − f) r` solved). **PROVED**: Lemma 3's `r*` and `y*` at the metric width (Lemma 2's right
+side holds them whatever the members' ratios). For `f ≥ 1/2` the fillet stays on the groove's
+faces (`w / sin θ ≤ d / cos(θ/2)` is `w ≤ 2 d sin(θ/2)`). **For the group's own solid only
+((c)):** on the body these widths are kept where (c′)'s band does not reach, that is where every
+part outside the group is farther than `b_h` (`μ_h K` where it alone shares in its group). A part
+outside reading within `K` can undo it: review 6's probe, a 60° crease at `w_g` = 3 mm with an
+outside part reading 10 mm at `K` = 20 mm, moved the bottom 4.93 mm against the group's 1.50 (2.22
+at 15 mm, 1.50 from 20 mm on). Whether the face's creases meet that is read on the built head, by
+the head's item. Largest `w` in mm:
 
 | `d` | keep `f` | 30° | 60° | 90° | 120° | cusp |
 |---|---|---|---|---|---|---|
@@ -2185,8 +2328,11 @@ ratios). For `f ≥ 1/2` the fillet stays on the groove's faces (`w / sin θ ≤
 | 2 mm | 0.9 | 0.21 | 0.40 | 0.57 | 0.69 | 0.040 |
 | 5 mm | 0.9 | 0.52 | 1.00 | 1.41 | 1.73 | 0.10 |
 
-So the person's `w_f` = 3 mm keeps 79% of a 5 mm fold at 90°, fills a 1 mm lid crease at 60° and
-three quarters of a 2 mm lip line at 60° (its bottom moves 1.5 mm); those need a narrower group of their own or
+So the person's `w_f` = 3 mm keeps 79% of a 5 mm fold at 90°, may fill a 1 mm lid crease at 60°
+(it surely does when `μ_g ≤ 1.5`: the least fill's `r*` at `w_g / μ_g` is `1.5 / μ_g` mm at 60°,
+Lemma 3) and fills
+at most three quarters of a 2 mm lip line at 60° (its bottom moves at most 1.5 mm; each "fills"
+here is the upper bound of M1's side, the least being `X(w_g / μ_g)`); those need a narrower group of their own or
 carving (FABRICA's G1). Fingers of radius 8 mm touching keep half their cleft for `w ≤ 3.8` mm,
 and two fingers less than `w/2` apart are webbed across.
 
@@ -2199,9 +2345,11 @@ and two fingers less than `w/2` apart are webbed across.
 - *The part limit:* unchanged. A join takes at most `MAX_PARTS` (64) values; groups are named by
   their least part (`u8`, under 64) and counted in `u64` masks. Fingers in the field (FABRICA's
   C12, 128 parts) need wider masks and joins: not this section's.
-- *The cull and the enclosure:* `ε = T + 7K/2` (P4); R14 stands; R17 and R18 take `k_g`.
+- *The cull and the enclosure:* `ε = T + 7K/2` (P4); R14's `ε` stands, with its "no seam / with
+  seams" read as "no group of two or more parts / with groups"; R17 and R18 take `k_g`.
 - *What would make it not an extension of today's groups and seams:* nothing found. `widths`
-  takes the group's base and softening from the group in place of `K`; `make_groups` starts from
+  takes the group's softening from the group in place of `K`, and the base is set where each
+  group's width starts (P4's 6 and 7); `make_groups` starts from
   the named groups before it joins through seams (a seam across a named group's border being
   refused first); `grouped` is unchanged. New at build: each part's `μ_i`, from the same stored
   numbers as `L` and `R`. The mesher reads the field only: no mesher work.
@@ -2217,8 +2365,10 @@ as its control:
    `caro::tests` does): every filled point has its least distance `≤ w/4` and its two distances
    within `w` (M1, M2), and every point of `X(k_g)` is filled.
 3. *A wedge:* two balls of radius 1 m (swells, `μ = 1`) whose surfaces cross at 60°, 90° and
-   120°: the surface on the bisector of the crease within `w² / R` and the field's counted slack
-   of Lemma 3's `r*`, at `w` = 3 mm.
+   120°: the surface on the bisector of the crease **no more than** Lemma 3's `r*` (at the metric
+   `w` = 3 mm) from the crease line plus the field's counted slack: one-sided, which M1 proves for
+   convex parts. (A two-sided `w² / R` was written here first; it is asserted, not derived, and is
+   not checked.)
 4. *Two round bones crossing* in a group at `w` and the same pair, one inside the group and one
    outside: the second joins at `K` (Lemma 3 with `K`).
 5. *Nothing else moves:* every existing test body and homo's median man and woman, with no named
@@ -2232,29 +2382,66 @@ as its control:
    reads between `K` and `2K` below a member that keeps a share: `cujus` does not call it another's.
 9. *Refusals by name:* a part in two groups, an unknown part, `w_g` outside `[0, K]`, a seam across
    a group's border, B7 failing.
+10. *The body against the group's solid* (pins (c)'s last bullet and (c′)): a group crease (two
+    planar-faced parts at 60°, `w_g` = 3 mm) with a part outside the group whose value there is within `K`:
+    the body's crease bottom moves past the group's alone (the probe's 4.93 against 1.50 at a
+    10 mm value, `K` = 20 mm), and with the outside part farther than its band (`b_h`) the two
+    agree.
+11. *Check 7 through `with_keep`* (the mesher's path, P4's 4), with a seeded fault that leaves
+    `with_keep` keyed on seams.
+12. *`Flesh::shares` on a seamless named group* (P4's 5 and 7): its value is `value`'s bits and its
+    `grouped` flag is true, with a seeded fault that leaves `shares`' base at `K`. Check 1 does not
+    reach `shares`.
+13. *A group of width 0:* the union of its members, with the shares stepping where two members tie
+    (P7).
+14. *`joint_smooth` refused* where a joint across a group's border is given `Joint::smooth = K`
+    and `K` is over both bones' reaches ((c), its seams).
 
 *Seeded faults, each seen failing:* `k_g = w_g` (no division by `μ_g`): check 2. `μ_i` from `L`
 alone (`ρ` dropped): check 2 with a flat part of `L = 1`. The grouped switch left on the seams:
 checks 7 and 8. The outer join at the group's width: check 4. The softening of a named group's
 width at `K/8`: a named group with two seams of nearly `k_g`, whose width must stay at least
-`k_g (1 − 1/16)` where both act.
+`k_g (1 − 1/16)` where both act. `with_keep` left on the seams: check 11. `shares`' base left at
+`K`: check 12.
 
-**(i) The build item (one coder).** In `caro.rs`: a `Group` (members as `PartOf`, a metric width)
-and `Flesh::with_groups` (`jointed` calls it with none); each part's `μ_i` and `β_i` worked out in
-`f64` and rounded the safe way; `k_g`; refusals `group_part`, `group_width`, `group_seam_across`,
-`group_regime`; `make_groups` seeded by the named groups; `widths` with each group's base and
-softening; the grouped switch for the reach, the fall and the path from "any seam or any named
-group of two or more", the divisor from seams alone; accessors for a group's width and ratio. In
-`nervus/cujus.rs`: the grouped rule from that switch. In `inclusio/totum.rs`: a body with a named
-group refused by name until R17 and R18 take it. Tests: (h), and each seeded fault seen failing.
-**Not in the item:** the recipe's word for a group and `model_schema`; homo's face group; the
-enclosure of named groups; the head's check of (e) 3.
+**(i) The build items: two, one coder each** (review 6 split the one item: it overran what every
+recent coder held).
+
+- **(A) The plumbing.** In `caro.rs`: a `Group` (members as `PartOf`, a metric width) and
+  `Flesh::with_groups` (`jointed` calls it with none); `k_g` from the **safe ratio**
+  `μ_i := L · R₀ / m_min`, with `R₀` the `R` before 7.9's `δ` widening and `L` read as one over
+  the least knot under 7.13 (safe from the stored numbers with no new proof, since `R₀ ≥ |o| + M`
+  and `R₀ ≥ κ M_end`; looser than P6's: 1.2 for a jaw tapering 12 to 10 mm where `ρ = 1`), and
+  `β_i`; refusals `group_part`, `group_width`, `group_seam_across` (with `joint_smooth`'s
+  condition, (c)'s seams), `group_regime`; `make_groups` seeded by the named groups; each group's base and
+  softening, the switch from "any seam or any named group of two or more" and the divisor from
+  seams alone, **at all seven places of P4**; accessors for a group's width and ratio. In
+  `nervus/cujus.rs`: the grouped rule from that switch. In `inclusio/totum.rs`: a body with a
+  named group refused by name until R17 and R18 take it. *Changes:* a body may name groups, and
+  every reading of one (value, cull, mesher's path, shares, whose surface) takes the group's width;
+  a body with none is unchanged. *Held by:* checks 1 and 4 to 14, check 5 (existing bodies bit for
+  bit) above all, and the seeded faults of the switch on seams, the softening at `K/8`, the outer
+  join at the group's width, `with_keep` and `shares`' base.
+- **(B) The ratio.** P6's per-piece bound in `f64`, rounded the safe way, with `κ` and local
+  knots, in place of (A)'s safe ratio; B7 checked at build, and the build's report of `μ_g` and
+  the member that sets it. *Changes:* a smaller `μ_g` where sections are not round, so a larger
+  `k_g` and more least fill (never more than M1's `w_g / 4`). *Held by:* checks 2 and 3 (3
+  one-sided), and the seeded faults `k_g = w_g` and `ρ` dropped.
+
+**Not in either item:** the recipe's word for a group and `model_schema`; homo's head, hand and
+foot groups ((c′)) and their bands read on the built body; the enclosure of named groups; the
+head's check of (e) 3 and (e) 5.
 
 **What stays open.** NOT PROVED: the `f64` roundings in `μ_i` (P6); the neck's and the head's
-ratios and distances at the menton ((e) 3); the jaw's distance from the menton is the engine's
+ratios and distances at the menton ((e) 3); the group's value dip `δ` at the menton in values,
+so (e) 2 and (e) 3 together ((e) 3, (e) 5); the skull's distance from the menton, 3.30 mm or more
+for (e) 2 to stand with the skull inside ((e) 5); the neck's `β_n` and ratio, so the head's band,
+and the wrist's and ankle's bands ((c′)); the jaw's distance from the menton is the engine's
 arithmetic from FABRICA's construction, not read on a built body ((e) 1). Not designed: **an outer
 width local to a group** (the root's width narrowed near a group, as 7.8's first form narrowed it
-near a joint), needed only if (e) 3 fails on the built head: its field would change by at most
+near a joint), needed if (e) 3 fails, or if a part outside the group reads within `K` at a crease
+that must survive ((c), the group's own solid), that is if (c′)'s band is too wide on the built
+body: its field would change by at most
 `1 + Λ/2` inside and `Λ/2` more at the root, so its divisor would be `1 + Λ` (7.7 and 7.9 (3)),
 its cull 7.9's with widths at most `K`, and which region it covers is not decided. A flat member
 lowers its group's least fill (c). 7.12's `4k`, if loose, makes `μ_i` larger than it need be, and
