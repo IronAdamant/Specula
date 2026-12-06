@@ -114,6 +114,9 @@ In part 4, in this order, each a small slice with a review by a model that did n
    review and the person's second slice are judged by.
 5. **N5, attention**: the ranked list and the engine's crops.
 6. **N4, change and motion**: before part 5, whose people, animals and machines all move.
+7. **The proof as an instrument** (`intervallum` and `certa`, on the main line since 2026-12-06,
+   DISTANCE_FIELDS.md 7.14; no mesher uses them). Next: an enclosure of `caro`'s evaluation, to
+   replace the counted slack by a proved bound.
 
 One tool answers N1 to N5 (its name and family are set by the first slice's design, under rule 15:
 bounded arguments, a ceiling on the answer, off the engine thread). Its first answer is short and

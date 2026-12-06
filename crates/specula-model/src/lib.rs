@@ -93,6 +93,7 @@
 
 pub mod building;
 pub mod caro;
+pub mod certa;
 pub mod collider;
 pub mod csg;
 pub mod dmath;

@@ -1400,6 +1400,38 @@ with it off all five read the bytes they read before 7.12 (`the_same_bytes_every
 - The cull asks every part's capsule at every sample; it is exact, not cheap. A block that asks
   `c_i(o) ≤ ε + r` once and passes its list to its samples is.
 
+**7.14. The field proved over a box, as an instrument** (built 2026-12-05 on the proof lane,
+brought to the main line 2026-12-06). Two modules: `specula-core`'s `intervallum` and
+`specula-model`'s `certa`. **No mesher uses them**: meshing from the proof is parked by the owner,
+and the code that made triangles from it is not on this line. Sources: research round eleven
+(`docs/research/library/R11-certified-meshing-sources.md`).
+
+- *Intervals* (`intervallum`). Each operation computes its two ends in plain `f64`, rounded to
+  nearest, then steps the low end one float down (`next_down`) and the high end one float up
+  (`next_up`). One step covers one rounding, so the result holds the exact real result over
+  every real its operands hold. No rounding mode is changed, nothing is fused, nothing
+  transcendental is offered; `sqrt` is IEEE's correctly rounded root. An undefined end or a
+  division by an interval holding zero gives the whole line, never a wrong answer.
+- *What is proved* (`certa`). For a round cone, a smooth join of two children (5.1) and a rigid
+  placement, about **the exact field of the stored `f32` parameters**, and a closed box `X`:
+  every value of the field in `X` lies in the value interval; every gradient, where the field
+  is differentiable, lies in the gradient box; and the sculpt's own `f32` value at every `f32`
+  point of `X` lies in a third interval. From the gradient box, by 2.4, 5.3 and Rademacher's
+  theorem, `f(y) − f(x)` lies in `G · (y − x)` for any two points of `X`. A `Limb` is one to
+  four cones joined in order.
+- *A box's classes* (`certa::Class`). **Empty** and **Solid**: the exact and the sculpt's values
+  both above, or both below, zero all over the box; no surface. **Skin**: the exact field has no
+  surface there, the sculpt's `f32` field may. **OneSheet**: any two gradients in the box are
+  within a stated angle; the surface there is one sheet. **Graph**: one fixed direction along
+  which the field rises strictly; the surface is a graph along it, perhaps in several pieces,
+  with no bound on how its normals spread. **Web**: every link is far from zero and the join's
+  own surface between them is a graph, as Graph. **TwoParts**: the whole fails but each link
+  alone is absent or one sheet; if a join may blend there, nothing is proved of the blend.
+  **Unproved**: none of these.
+- *What is not claimed*: that the intervals are tight (measured, `certa::tightness`); anything
+  of the sculpt's field but its value; anything of `caro`'s bones. `certa::descend` walks an
+  octree in a fixed order and counts its evaluations, each charged before it runs, under a cap.
+
 ## 8. Where the same facts are published
 
 For credit, and for a reader who wants more. Details of each (links, licences, what each
