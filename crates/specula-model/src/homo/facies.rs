@@ -12,12 +12,27 @@
 //! each feature hangs from the matching `head.face.<landmark>`.
 //!
 //! **Placement the text does not give** (the engine's own, for the asked points only, which in
-//! numbers only are never read): the fissure's corners at the eyeball's centre depth; the nose's
-//! tip 0.15 of the nose's length above the subnasale; the alae at the subnasale's height and
-//! depth; the mouth's corners 10 mm behind the stomion; the ear's centre half its breadth behind
-//! the tragion; the brow's ends at the peak's height and depth; the cheek's apex under the eye's
-//! outer corner, 20 mm behind the sellion's depth plus its prominence; the glabella 4 mm in front
-//! of half the head's length (section 4's `g_skull`).
+//! numbers only are never read), each carried as a number with [`Source::Engine`] on the nodes it
+//! places, so that a node's table names every estimate behind its asked point: the fissure's
+//! corners at the eyeball's centre depth (`back`, 1 radius behind the pupil); the nose's tip 0.15
+//! of the nose's length above the subnasale (`rise`); the alae at the subnasale's height and depth
+//! (`rise`, `back`, 0); the mouth's corners 10 mm behind the stomion and at its height (`back`,
+//! `rise`); the ear's centre half its breadth behind the tragion and at the tragion's height
+//! (`centre_back`, `centre_rise`); the brow's ends at the peak's height and depth (`end_drop`,
+//! `end_back`, 0); the cheek's apex under the eye's outer corner (`out`, half the opening beyond
+//! the pupil), 20 mm behind the sellion's depth plus its prominence (`back`); the glabella 4 mm in
+//! front of half the head's length (section 4's `g_skull`: `skull_forward`). Section 4's own
+//! estimates are labelled likewise: the zygion's depth 0.4 of the menton's (`f_c`: `depth`) at the
+//! tragion's height (A3: `rise`); the tragion at the head joint's depth (A5: `depth`); the gonion
+//! 10 mm in front of the tragion's depth (`f_go`: `depth`; a picture check found the jaw's corner
+//! in front of the ear's plane, where a real one is under or behind the earlobe: the value is
+//! kept and named) and midway between the chin station and the stomion (`rise`); the chin's end
+//! radius (`r_ch`: `end_radius`), from which the chin's `forward` follows (it recedes about 10 mm
+//! behind the lips).
+//!
+//! **Scaled filed numbers** carry beside them the file's own value (`<name>_filed`, the file's id)
+//! and the scale (`<name>_scale`, the ratio of the person's corpus dimension to the same table's
+//! mean), so that a default can be traced to the file's number.
 
 use super::Homo;
 use crate::nervus::planum::{Feature, Order, Plan, Point};
@@ -33,6 +48,29 @@ const R_CHIN: f64 = 0.010;
 const F_GONION: f64 = 0.010;
 /// How far the glabella's depth is in front of half the head's length (section 4's `g_skull`).
 const G_SKULL: f64 = 0.004;
+/// The face column's line depth `f_c`, a share of the menton's (section 4, the engine's own);
+/// the zygion is placed at it.
+const F_C: f64 = 0.4;
+/// The gonion's height as a share of the way from the chin station up to the stomion (section 4:
+/// midway, the engine's own).
+const GONION_RISE: f64 = 0.5;
+/// The nose's tip above the subnasale, a share of the nose's length (the engine's own).
+const TIP_RISE: f64 = 0.15;
+/// The mouth's corners behind the stomion's depth (the engine's own).
+const CORNER_BACK: f64 = 0.010;
+/// The cheek's apex behind the sellion's depth, before its prominence (the engine's own).
+const CHEEK_BACK: f64 = 0.020;
+/// The cheek's apex beyond the pupil, a share of the eye's opening (under its outer corner).
+const CHEEK_OUT: f64 = 0.5;
+/// The fissure's corners behind the pupil, in eyeball radii (at the ball's centre depth).
+const EYE_CORNER_BACK: f64 = 1.0;
+/// The ear's centre behind the tragion, a share of the ear's breadth (the engine's own).
+const EAR_CENTRE_BACK: f64 = 0.5;
+
+/// An engine's own placement number, as a node carries it.
+fn own(name: &str, value: f64, unit: Unit) -> Number {
+    Number { name: name.to_owned(), value, unit, source: Source::Engine }
+}
 
 /// Why the face's numbers made no plan.
 #[derive(Clone, Debug, PartialEq)]
@@ -43,11 +81,17 @@ pub enum Refused {
     Range { feature: &'static str, number: &'static str, value: f64, least: f64, most: f64 },
     /// A validity relation fails: which, and its two sides.
     Relation { feature: &'static str, relation: &'static str, left: f64, right: f64 },
-    /// The menton's equation has no root on its interval (section 4).
-    Menton,
+    /// The menton's equation has no root on its interval (section 4): `h(y) = (y_S − y)² +
+    /// (f_S − f_M(y))² − L²` on `[lo, hi]` (metres) must fall from above 0 (`h_lo`) to below 0
+    /// (`h_hi`), `length` being `L`; `halvings` is how many the bisection made (0: the bracket
+    /// failed; [`MENTON_HALVINGS`]: it did not narrow to 1e-9 m).
+    Menton { length: f64, lo: f64, hi: f64, h_lo: f64, h_hi: f64, halvings: u32 },
     /// The person has no head bone.
     NoHead,
 }
+
+/// The most halvings of the menton's bisection (section 4: to 1e-9 m, at most 64).
+pub const MENTON_HALVINGS: u32 = 64;
 
 impl fmt::Display for Refused {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -55,7 +99,7 @@ impl fmt::Display for Refused {
             Refused::Dimension { name } => write!(f, "the body has no corpus dimension '{name}', which the face reads"),
             Refused::Range { feature, number, value, least, most } => write!(f, "the {feature}'s '{number}' is {value}, outside {least} to {most}"),
             Refused::Relation { feature, relation, left, right } => write!(f, "the {feature}'s relation '{relation}' fails: {left} against {right}"),
-            Refused::Menton => write!(f, "the menton's equation has no root on its interval (FABRICA section 4)"),
+            Refused::Menton { length, lo, hi, h_lo, h_hi, halvings } => write!(f, "the menton's equation has no root found on [{lo}, {hi}] m (L {length} m; h {h_lo} at the low end and {h_hi} at the high, a fall from above 0 to below needed; {halvings} halvings; FABRICA section 4)"),
             Refused::NoHead => write!(f, "the person has no head bone"),
         }
     }
@@ -66,11 +110,13 @@ impl fmt::Display for Refused {
 struct Faults {
     /// The mouth's breadth taken as the filed mean, unscaled.
     unscaled: bool,
+    /// A hand-mirrored pair's right point (the nose's `ala_r`) with its `x` sign flipped.
+    twin_sign: bool,
 }
 
 #[cfg(test)]
 thread_local! {
-    static FAULTS: std::cell::Cell<Faults> = const { std::cell::Cell::new(Faults { unscaled: false }) };
+    static FAULTS: std::cell::Cell<Faults> = const { std::cell::Cell::new(Faults { unscaled: false, twin_sign: false }) };
 }
 
 fn faults() -> Faults {
@@ -167,9 +213,11 @@ const NORMS_DEPTH_GN: (f64, f64) = (150.80, 138.66);
 /// B9 section 3: the eye's axial length (adults 40 to 80).
 const B9_AXIAL: (f64, f64) = (24.02, 23.44);
 
-const B1_T2: &str = "B1.table2";
-const B1_T3: &str = "B1.table3";
-const B9_S3: &str = "B9.section3";
+// A filed source's id: the file's stem in `docs/research/library/`, then its table or section
+// (the node type's id grammar has no '#': a '.' joins them).
+const B1_T2: &str = "B1-face-measurements.table2";
+const B1_T3: &str = "B1-face-measurements.table3";
+const B9_S3: &str = "B9-face-teeth-eye-ear-dimensions.section3";
 
 /// A corpus dimension of the body, metres.
 fn dim(man: &Homo, name: &'static str) -> Result<f64, Refused> {
@@ -285,6 +333,17 @@ impl Face {
         if self.eye_height > 2.0 * self.eye_radius {
             return Err(Refused::Relation { feature: "eye", relation: "height <= 2 radius", left: self.eye_height, right: 2.0 * self.eye_radius });
         }
+        // Each fissure on its own side (section 3's relation, section 5's rule): the inner
+        // corner's `x` (half the spacing less half the opening across, at the tilt) is nearer the
+        // middle than the outer's and above 0 (every number is finite here: the ranges hold).
+        let (_, cos_e) = dmath::sin_cos_f64(self.eye_tilt.to_radians());
+        let (inner, outer) = (self.eye_spacing / 2.0 - self.eye_opening / 2.0 * cos_e, self.eye_spacing / 2.0 + self.eye_opening / 2.0 * cos_e);
+        if inner >= outer {
+            return Err(Refused::Relation { feature: "eye", relation: "inner corner nearer the middle than the outer", left: inner, right: outer });
+        }
+        if inner <= 0.0 {
+            return Err(Refused::Relation { feature: "eye", relation: "inner corner on its own side: spacing/2 - opening/2 cos(tilt) > 0", left: inner, right: 0.0 });
+        }
         Ok(())
     }
 
@@ -310,6 +369,28 @@ fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
 fn unit(a: [f64; 3]) -> [f64; 3] {
     let n = dot(a, a).sqrt();
     a.map(|x| x / n)
+}
+
+/// The menton's height (section 4): the root of `h` on `[lo, hi]`, where `h` must fall from above
+/// 0 to below it, by bisection to 1e-9 m in at most [`MENTON_HALVINGS`] halvings; `length` is the
+/// equation's `L`, carried by the refusal.
+fn menton_root(h: impl Fn(f64) -> f64, length: f64, lo: f64, hi: f64) -> Result<f64, Refused> {
+    let refused = |halvings| Refused::Menton { length, lo, hi, h_lo: h(lo), h_hi: h(hi), halvings };
+    if !(h(lo) > 0.0 && h(hi) < 0.0) {
+        return Err(refused(0));
+    }
+    let (mut a, mut b) = (lo, hi);
+    for halvings in 0..=MENTON_HALVINGS {
+        if b - a <= 1.0e-9 {
+            return Ok(0.5 * (a + b));
+        }
+        if halvings == MENTON_HALVINGS {
+            break;
+        }
+        let mid = 0.5 * (a + b);
+        if h(mid) > 0.0 { a = mid } else { b = mid }
+    }
+    Err(refused(MENTON_HALVINGS))
 }
 
 /// The human plan with `face`'s numbers on `man`, after [`Face::check`]: the face's landmarks
@@ -343,27 +424,16 @@ pub fn plan_with(man: &Homo, face: &Face) -> Result<Plan, Refused> {
     let d_m = depth(NORMS_DEPTH_GN);
     let l = dim(man, "menton_sellion_length")?;
     let h = |y: f64| (y_s - y) * (y_s - y) + (f_s - fp(d_m, y)) * (f_s - fp(d_m, y)) - l * l;
-    let (mut lo, mut hi) = (y_s - l, y_s - 0.9 * l);
-    if !(h(lo) > 0.0 && h(hi) < 0.0) {
-        return Err(Refused::Menton);
-    }
-    for _ in 0..64 {
-        let mid = 0.5 * (lo + hi);
-        if hi - lo <= 1.0e-9 {
-            break;
-        }
-        if h(mid) > 0.0 { lo = mid } else { hi = mid }
-    }
-    let y_m = 0.5 * (lo + hi);
+    let y_m = menton_root(h, l, y_s - l, y_s - 0.9 * l)?;
     let f_m = fp(d_m, y_m);
     let y_1 = y_m + R_CHIN;
-    let (bizyg, f_c) = (dim(man, "bizygomatic_breadth")?, 0.4 * f_m);
+    let (bizyg, f_c) = (dim(man, "bizygomatic_breadth")?, F_C * f_m);
     let f_sto = f_sn + face.mouth_forward;
     let (x_p, y_p, f_p) = (face.eye_spacing / 2.0, y_s - face.eye_drop, f_s - face.eye_set);
     let (sin_e, cos_e) = dmath::sin_cos_f64(face.eye_tilt.to_radians());
     let (sin_a, cos_a) = dmath::sin_cos_f64(face.ear_tilt.to_radians());
     let half_open = face.eye_opening / 2.0;
-    let ear_c = [w_t, 0.0, -face.ear_breadth / 2.0];
+    let ear_c = [w_t, 0.0, -EAR_CENTRE_BACK * face.ear_breadth];
     let ear_up = [0.0, face.ear_length / 2.0 * cos_a, -face.ear_length / 2.0 * sin_a];
 
     // A point (x, y, f) above T in the body's frame, the head's scale about T.
@@ -388,70 +458,96 @@ pub fn plan_with(man: &Homo, face: &Face) -> Result<Plan, Refused> {
     let stomion = [0.0, y_sto, f_sto];
     let peak = [x_p, y_p + face.brow_height, f_p + face.brow_ridge];
     let x_go = face.jaw_breadth / 2.0;
-    let gonion = [x_go, (y_sto + y_1) / 2.0, F_GONION];
+    let gonion = [x_go, (1.0 - GONION_RISE) * y_1 + GONION_RISE * y_sto, F_GONION];
     let b_chin = face.chin_breadth / 2.0;
     let pogonion = [0.0, y_m + R_CHIN, f_m + R_CHIN];
-    let corner = [face.mouth_breadth / 2.0, y_sto, f_sto - 0.010];
+    let corner = [face.mouth_breadth / 2.0, y_sto, f_sto - CORNER_BACK];
+    let ala_x = if faults().twin_sign { face.nose_breadth / 2.0 } else { -face.nose_breadth / 2.0 };
 
     let feature = |name: &str, parent: &str, points: Vec<Point>, numbers: Vec<Number>, twinned: bool| Feature { name: name.to_owned(), parent: parent.to_owned(), target: Target::Own, points, numbers, numbers_only: true, twinned };
+    let with = |p: Point, numbers: Vec<Number>| Point { numbers, ..p };
+    let (m, r) = (Unit::M, Unit::Ratio);
+    // Section 4's estimates and the placements the text does not give (the module's doc).
+    let zygion_own = || vec![own("depth", F_C, r), own("rise", 0.0, m)];
+    let tragion_own = || vec![own("depth", 0.0, m)];
+    let eye_corner_own = || vec![own("back", EYE_CORNER_BACK, r)];
+    let ala_own = || vec![own("rise", 0.0, m), own("back", 0.0, m)];
+    let corner_own = || vec![own("back", CORNER_BACK, m), own("rise", 0.0, m)];
+    let ear_own = || vec![own("centre_back", EAR_CENTRE_BACK, r), own("centre_rise", 0.0, m)];
+    let gonion_own = || vec![own("depth", F_GONION, m), own("rise", GONION_RISE, r)];
+    let brow_own = || vec![own("end_drop", 0.0, m), own("end_back", 0.0, m)];
+    let chin_own = || vec![own("end_radius", R_CHIN, m)];
+    // A scaled filed number's file value and scale (section 3's rule), beside the number.
+    let (zyg_scale, face_scale) = (bizyg / filed(NIOSH_BIZYGOMATIC), l / filed(NORMS_FACE_HEIGHT));
+    let scaled = |name: &str, mean: (f64, f64), id: &str, scale: f64, by: &str| {
+        [Number { name: format!("{name}_filed"), value: filed(mean), unit: m, source: Source::Filed(id.to_owned()) }, Number { name: format!("{name}_scale"), value: scale, unit: r, source: Source::Corpus(by.to_owned()) }]
+    };
+    let mut nose_numbers = face.numbers("nose");
+    nose_numbers.extend(scaled("breadth", NIOSH_NOSE_BREADTH, B1_T2, zyg_scale, "bizygomatic_breadth"));
+    let mut mouth_numbers = face.numbers("mouth");
+    mouth_numbers.extend(scaled("breadth", NIOSH_LIP_LENGTH, B1_T2, zyg_scale, "bizygomatic_breadth"));
+    mouth_numbers.extend(scaled("upper", NORMS_UPPER_LIP, B1_T3, face_scale, "menton_sellion_length"));
+    mouth_numbers.extend(scaled("lower", NORMS_LOWER_LIP, B1_T3, face_scale, "menton_sellion_length"));
+    let mut jaw_numbers = face.numbers("jaw");
+    jaw_numbers.extend(scaled("breadth", NIOSH_BIGONIAL, B1_T2, zyg_scale, "bizygomatic_breadth"));
     let mut chin_numbers = face.numbers("chin");
-    chin_numbers.push(Number { name: "forward".into(), value: pogonion[2] - f_sto, unit: Unit::M, source: Source::Engine });
+    chin_numbers.push(own("forward", pogonion[2] - f_sto, m));
     let features = vec![
         feature("face", "head.face", vec![
-            point("glabella", pl, glabella, origin, fwd),
+            with(point("glabella", pl, glabella, origin, fwd), vec![own("skull_forward", G_SKULL, m)]),
             point("sellion", pl, sellion, origin, fwd),
             point("subnasale", pl, subnasale, origin, fwd),
             point("menton", pl, menton, origin, down),
-            point("zygion_l", pl, zygion, origin, side),
-            point("zygion_r", pl, mirror(zygion), origin, left),
-            point("tragion_l", pl, tragion, origin, side),
-            point("tragion_r", pl, mirror(tragion), origin, left),
+            with(point("zygion_l", pl, zygion, origin, side), zygion_own()),
+            with(point("zygion_r", pl, mirror(zygion), origin, left), zygion_own()),
+            with(point("tragion_l", pl, tragion, origin, side), tragion_own()),
+            with(point("tragion_r", pl, mirror(tragion), origin, left), tragion_own()),
         ], face.numbers("face"), false),
         feature("eye_l", "head.face.sellion", vec![
             point("pupil", ex, pupil, sellion, fwd),
-            point("inner", ex, [x_p - half_open * cos_e, y_p - half_open * sin_e, f_p - face.eye_radius], sellion, left),
-            point("outer", ex, [x_p + half_open * cos_e, y_p + half_open * sin_e, f_p - face.eye_radius], sellion, side),
+            with(point("inner", ex, [x_p - half_open * cos_e, y_p - half_open * sin_e, f_p - EYE_CORNER_BACK * face.eye_radius], sellion, left), eye_corner_own()),
+            with(point("outer", ex, [x_p + half_open * cos_e, y_p + half_open * sin_e, f_p - EYE_CORNER_BACK * face.eye_radius], sellion, side), eye_corner_own()),
             point("upper", pl, [x_p, y_p + face.eye_height / 2.0, f_p], sellion, fwd),
             point("lower", pl, [x_p, y_p - face.eye_height / 2.0, f_p], sellion, fwd),
         ], face.numbers("eye"), true),
         feature("nose", "head.face.sellion", vec![
             point("root", pl, sellion, sellion, fwd),
-            point("tip", pl, [0.0, y_sn + 0.15 * face.nose_length, f_sn + face.nose_projection], sellion, fwd),
+            with(point("tip", pl, [0.0, y_sn + TIP_RISE * face.nose_length, f_sn + face.nose_projection], sellion, fwd), vec![own("rise", TIP_RISE, r)]),
             point("base", pl, subnasale, sellion, fwd),
-            point("ala_l", ex, [face.nose_breadth / 2.0, y_sn, f_sn], sellion, side),
-            point("ala_r", ex, [-face.nose_breadth / 2.0, y_sn, f_sn], sellion, left),
-        ], face.numbers("nose"), false),
+            with(point("ala_l", ex, [face.nose_breadth / 2.0, y_sn, f_sn], sellion, side), ala_own()),
+            with(point("ala_r", ex, [ala_x, y_sn, f_sn], sellion, left), ala_own()),
+        ], nose_numbers, false),
         feature("mouth", "head.face.subnasale", vec![
             point("stomion", pl, stomion, subnasale, fwd),
-            point("corner_l", ex, corner, subnasale, side),
-            point("corner_r", ex, mirror(corner), subnasale, left),
+            with(point("corner_l", ex, corner, subnasale, side), corner_own()),
+            with(point("corner_r", ex, mirror(corner), subnasale, left), corner_own()),
             point("upper_mid", pl, [0.0, y_sto + face.mouth_red_upper, f_sto], subnasale, fwd),
             point("lower_mid", pl, [0.0, y_sto - face.mouth_red_lower, f_sto], subnasale, fwd),
             point("sublabiale", pl, [0.0, y_sto - face.mouth_lower, f_sto], subnasale, fwd),
-        ], face.numbers("mouth"), false),
+        ], mouth_numbers, false),
         feature("ear_l", "head.face.tragion_l", vec![
-            point("top", ex, [ear_c[0], ear_c[1] + ear_up[1], ear_c[2] + ear_up[2]], tragion, up),
-            point("bottom", ex, [ear_c[0], ear_c[1] - ear_up[1], ear_c[2] - ear_up[2]], tragion, down),
+            with(point("top", ex, [ear_c[0], ear_c[1] + ear_up[1], ear_c[2] + ear_up[2]], tragion, up), ear_own()),
+            with(point("bottom", ex, [ear_c[0], ear_c[1] - ear_up[1], ear_c[2] - ear_up[2]], tragion, down), ear_own()),
             point("front", ex, [ear_c[0], 0.0, 0.0], tragion, fwd),
-            point("back", ex, [ear_c[0], 0.0, -face.ear_breadth], tragion, back),
-            point("rim", ex, [w_t + face.ear_protrusion, 0.0, ear_c[2]], tragion, side),
+            with(point("back", ex, [ear_c[0], 0.0, -face.ear_breadth], tragion, back), ear_own()),
+            with(point("rim", ex, [w_t + face.ear_protrusion, 0.0, ear_c[2]], tragion, side), ear_own()),
         ], face.numbers("ear"), true),
         feature("jaw", "head.face.menton", vec![
-            point("gonion_l", ex, gonion, menton, [1.0, -1.0, 0.0]),
-            point("gonion_r", ex, mirror(gonion), menton, [-1.0, -1.0, 0.0]),
-        ], face.numbers("jaw"), false),
+            with(point("gonion_l", ex, gonion, menton, [1.0, -1.0, 0.0]), gonion_own()),
+            with(point("gonion_r", ex, mirror(gonion), menton, [-1.0, -1.0, 0.0]), gonion_own()),
+        ], jaw_numbers, false),
         feature("brow_l", "head.face.glabella", vec![
-            point("inner", ex, [x_p - face.brow_length / 2.0, peak[1], peak[2]], glabella, left),
+            with(point("inner", ex, [x_p - face.brow_length / 2.0, peak[1], peak[2]], glabella, left), brow_own()),
             point("peak", ex, peak, glabella, fwd),
-            point("outer", ex, [x_p + face.brow_length / 2.0, peak[1], peak[2]], glabella, side),
+            with(point("outer", ex, [x_p + face.brow_length / 2.0, peak[1], peak[2]], glabella, side), brow_own()),
         ], face.numbers("brow"), true),
         feature("cheek_l", "head.face.zygion_l", vec![
-            point("apex", ex, [x_p + half_open, y_p - face.cheek_drop, f_s - 0.020 + face.cheek_prominence], zygion, fwd),
+            with(point("apex", ex, [x_p + CHEEK_OUT * face.eye_opening, y_p - face.cheek_drop, f_s - CHEEK_BACK + face.cheek_prominence], zygion, fwd), vec![own("out", CHEEK_OUT, r), own("back", CHEEK_BACK, m)]),
         ], face.numbers("cheek"), true),
         feature("chin", "head.face.menton", vec![
-            point("pogonion", ex, pogonion, menton, fwd),
-            point("side_l", ex, [b_chin, y_1, f_m], menton, side),
-            point("side_r", ex, [-b_chin, y_1, f_m], menton, left),
+            with(point("pogonion", ex, pogonion, menton, fwd), chin_own()),
+            with(point("side_l", ex, [b_chin, y_1, f_m], menton, side), chin_own()),
+            with(point("side_r", ex, [-b_chin, y_1, f_m], menton, left), chin_own()),
         ], chin_numbers, false),
     ];
     let order = ["head.face.menton", "head.chin.side_l", "head.jaw.gonion_l", "head.mouth.stomion", "head.face.subnasale", "head.face.zygion_l", "head.face.sellion", "head.face.glabella", "head.tail"];

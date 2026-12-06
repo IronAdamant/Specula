@@ -1857,7 +1857,7 @@ from `ansur_data.rs`).
 | head | `sitting_height` − `eye_height_sitting` | 113.8 | 108.9 | the vertex above the eye's outer corner |
 | face | `menton_sellion_length` | 122.6 | 113.1 | the face's length, nasal root to chin, **a straight distance** (sliding caliper) |
 | face | `bizygomatic_breadth` | 142.6 | 133.8 | the face's breadth at the cheek bones |
-| face | `interpupillary_breadth` | 64.0 | 61.7 | the eyes' spacing (**the row is stored in tenths of a millimetre**: 640.2 and 617.1, the survey's own unit for it, against the file's "lengths in millimetres"; used nowhere yet; build item 2 puts it right) |
+| face | `interpupillary_breadth` | 64.0 | 61.7 | the eyes' spacing (stored in millimetres since build item 2, which put right a row stored in tenths, the survey's own unit for it: 640.2 and 617.1; held by `specula-corpus`'s plausibility test) |
 | face | `bitragion_chin_arc` | 331.7 | 311.0 | a tape from ear to ear over the chin |
 | face | `bitragion_submandibular_arc` | 315.7 | 288.0 | a tape from ear to ear under the jaw |
 | ear | `ear_length` | 64.2 | 59.4 | the ear's length |
@@ -1967,9 +1967,10 @@ symmetry or an eyeless body uses them unchanged):
   names (the human plan's: five a hand, `thumb`, `index`, `middle`, `ring`, `little`, three bones
   each with `mcp`, `pip`, `dip`; five a foot as field parts and one toes bone a foot in the rig).
 - **Features**: the list, their parents, their points in order, their numbers, and their validity
-  relations (the human plan's: section 5's face, and the order of heights menton < gonion <
-  stomion < subnasale < zygion < sellion < glabella; an eyeless or one-eyed plan lists other
-  features and other relations).
+  relations (the human plan's: section 5's face, and the order of heights `head.face.menton` <
+  `head.chin.side_l` < `head.jaw.gonion_l` < `head.mouth.stomion` < `head.face.subnasale` <
+  `head.face.zygion_l` < `head.face.sellion` < `head.face.glabella` < `head.tail`; an eyeless or
+  one-eyed plan lists other features and other relations).
 - **Sources of defaults**: the human plan's are the corpus by sex and the filed sources (section
   3); a creature's plan names its own (R10-F, animals, is filed for that).
 - **The name convention** for features: the human plan's is "the first word the bone the chain
@@ -2027,7 +2028,8 @@ Two kinds of default:
 
 The tables of each feature are in sections 4 to 6. **Validity** is checked before building, by the
 plan's relations (section 2): for the human plan the heights' order of section 4, an eye's inner
-corner nearer the middle than its outer, the fissure on the eyeball (section 5), a finger's links
+corner nearer the middle than its outer and on its own side of the midline (`spacing`/2 −
+(`opening`/2) cos `tilt` > 0), the fissure on the eyeball (section 5), a finger's links
 positive and its tip beyond its last joint. A violation is refused naming the numbers, never
 clamped.
 
@@ -2051,7 +2053,7 @@ f64 and pins its own values.
   48.2, **not scaled**, section 3): −34.6; −30.7.
 - stomion: `y_Sto = y_Sn − U`, `U` the mouth's `upper` (3D Facial Norms sn to sto, B1 Table 3,
   22.03; 20.47, scaled by `menton_sellion_length` over that source's n to gn, 126.58; 118.35):
-  −55.9; −50.3.
+  −56.0; −50.2.
 - glabella: at the skull's widest station (t 0.25 today, `y_G` = 32.8; 31.6 above `T`), since
   `head_length` is taken at the glabella. **Check, not a target:** it lies 15.4 and 14.1 above the
   sellion; a glabella from 10 to 25 mm above it is the engine's estimate of a plausible range.
@@ -2070,8 +2072,18 @@ table, scaled by `head_breadth` over its cranial width: 74.7; 70.2) and at the h
 | Point | `D_P`, man | `f_P`, man | `D_P`, woman | `f_P`, woman |
 |---|---|---|---|---|
 | sellion (soft nasion, A2) | 126.8 | 101.0 | 120.0 | 95.7 |
-| subnasale | 132.6 | 103.9 | 125.0 | 98.8 |
-| menton (gnathion, A2) | 151.9 | 82.1 | 140.7 | 77.5 |
+| subnasale | 132.6 | 104.0 | 125.0 | 98.8 |
+| menton (gnathion, A2) | 151.9 | 82.0 | 140.7 | 77.6 |
+
+The item's own values, in f64 (millimetres; pinned to 1e-6 m by `homo::facies`'s test, to which
+the figures here are rounded), man; woman: sellion (17.370364, 100.975401); (17.536045,
+95.724498); subnasale (−34.629825, 104.004875); (−30.664091, 98.788117); stomion (−55.974921,
+102.004875); (−50.225181, 96.788117); menton (−103.796760, 81.995333); (−94.101524, 77.626597);
+glabella height 32.786250; 31.618387; tragion half breadth `w_t` 74.692760; 70.213374; zygion half
+breadth 71.311282; 66.882470 at depth `f_c` 32.798133; 31.050639; gonion (59.831905, −74.885823,
+10); (54.505995, −67.163339, 10); chin station `y_1` −93.796724; −84.101496 with `b_chin`
+17.949572; 16.351799; pogonion depth 91.995333; 87.626597; the chin's `forward` −10.009542;
+−9.161521.
 
 **A2, assumed:** the survey's sellion is the source's soft nasion, and its menton the source's
 gnathion (they differ by a few millimetres on a real chin; the item reads both).
@@ -2084,7 +2096,7 @@ straight distance, and the menton lies 18 to 19 mm behind the sellion, so its he
 it is 94.1 against 101.0 on the man, 88.1 against 95.7 on the woman), so both squares fall as `y`
 rises and `h` is strictly monotone; `h(y_S − L) > 0` and `h(y_S − 0.9 L) < 0` (on the man
 12,223 against 15,031); so one root, found by bisection to 1e-9 m (at most 64 halvings):
-`y_M` = −103.7; −94.1, `f_M` = 82.1; 77.5 (the table's). The head's height `y_V − y_M` is then
+`y_M` = −103.8; −94.1, `f_M` = 82.0; 77.6 (the table's). The head's height `y_V − y_M` is then
 234.8; 220.6. **The head-height target in `homo_unheld` adds the straight face length as if it were
 vertical** (236.4; 222.0): it reads 0.7% and 0.6% long against this construction, inside its 1%
 but most of it; build item 10 sets the target to `y_V − y_M`.
@@ -2125,7 +2137,7 @@ exists, is unique or is well conditioned, the arcs depend on the gonion only wea
 through estimates (the chin's breadth, the jaw's thickness, the line's depth, the squareness), and
 its start sat on the stomion's station. **Replaced by a direct construction** (the engine's own):
 
-- `y_go` = midway between the stomion and the chin station (below): (`y_Sto` + `y_1`)/2 = −74.8;
+- `y_go` = midway between the stomion and the chin station (below): (`y_Sto` + `y_1`)/2 = −74.9;
   −67.2, so strictly inside its domain `y_1 < y_go < y_Sto` by construction;
 - `f_go` = 10 (the engine's own estimate: a little in front of the tragion's depth).
 
@@ -2146,18 +2158,18 @@ joined to the head and neck at the body's width:
   `+(b_chin − r_ch)` at height `y_1 = y_M + r_ch` and depth `f_M`; `b_chin` the chin feature's
   `breadth` over two (default 0.30 of the bigonial breadth, the engine's own: 17.9; 16.4). Its
   lowest point in the middle plane is `(y_M, f_M)`, the menton; its front there,
-  `(y_M + r_ch, f_M + r_ch)`, is the pogonion (92.1; 87.5 deep, 9.8 and 9.3 behind the stomion's
+  `(y_M + r_ch, f_M + r_ch)`, is the pogonion (92.0; 87.6 deep, 10.0 and 9.2 behind the stomion's
   depth: the chin's `forward`, derived, not set). Under A2 its 45° point is the built gnathion,
   about 2 mm farther from the tragion than `D_M` (a reference that shows A2 wrong if it is).
 - **`face`** (a bone on the middle plane, parent `head` for the field and for the rig, flesh
-  only): its line at depth `f_c` = 0.4 `f_M` = 32.8; 31.0 (the engine's own), seven stations
+  only): its line at depth `f_c` = 0.4 `f_M` = 32.8; 31.1 (the engine's own), seven stations
   (`caro::MAX_STATIONS` is 8), each `[t, half breadth, front depth]` with a `Form` (back depth,
   offset, squareness: DISTANCE_FIELDS 7.12), listed from the bottom:
 
   | # | Station | Height, man; woman | Half breadth | Front (from the line) | Back | Source |
   |---|---|---|---|---|---|---|
-  | 1 | chin (bottom end) | `y_1` = −93.7; −84.1 | `b_chin` | `f_M − f_c` | 10 | the engine's own (end sizes) |
-  | 2 | gonion | `y_go` = −74.8; −67.2 | `x_go − r_go` (47.8; 42.5) | the profile, linear between stations 1 and 3 | `f_c` | NIOSH; the engine's own |
+  | 1 | chin (bottom end) | `y_1` = −93.8; −84.1 | `b_chin` | `f_M − f_c` | 10 | the engine's own (end sizes) |
+  | 2 | gonion | `y_go` = −74.9; −67.2 | `x_go − r_go` (47.8; 42.5) | the profile, linear between stations 1 and 3 | `f_c` | NIOSH; the engine's own |
   | 3 | stomion | `y_Sto` | linear between 2 and 5 | `f_Sn + forward − f_c` (`forward` the mouth's, −2) | `f_c` | filed; derived |
   | 4 | subnasale | `y_Sn` | linear between 2 and 5 | `f_Sn − f_c` | `f_c` | derived |
   | 5 | zygion | 0 | `bizygomatic_breadth`/2 (71.3; 66.9) | linear between 4 and 6 | `f_c` | corpus |
@@ -2177,20 +2189,21 @@ joined to the head and neck at the body's width:
 
 **It closes. The arithmetic, man; woman:**
 
-- **The order.** Menton −103.7; −94.1 < chin station −93.7; −84.1 < gonion −74.8; −67.2 <
-  stomion −55.9; −50.3 < subnasale −34.6; −30.7 < zygion 0 < sellion 17.4; 17.5 < glabella 32.8;
+- **The order.** Menton −103.8; −94.1 < chin station −93.8; −84.1 < gonion −74.9; −67.2 <
+  stomion −56.0; −50.2 < subnasale −34.6; −30.7 < zygion 0 < sellion 17.4; 17.5 < glabella 32.8;
   31.6 < vertex 131.1; 126.5. The build checks this order (the plan's relation, section 2) and
   refuses a body that breaks it by name, never clamps.
 - **The bottom cap.** A free end's cap is level (7.3; no bone runs on from either end of `face`;
   a tilted cap there fails the item's containment test by name) and reaches past the end
   `m √(1 − n²)` at a point of section gauge `n`, `m` the end's least half size (`homo.rs:860`
   places the fingertip by the same rule). At station 1, `m` = min(17.9, 49.3, 10) = 10; min(16.4,
-  46.5, 10) = 10. So the column reaches `y_M` only on its line, at depth 32.8; 31.0, inside the
+  46.5, 10) = 10. So the column reaches `y_M` only on its line, at depth 32.8; 31.1, inside the
   neck (radius `neck_circumference`/2π = 63.3; 52.5: the corpus's girth read as a circle about a
   neck through `T`, the engine's reading of today's neck, which the item reads). In front of the
-  neck the gauge is at least (63.3 − 32.8)/49.3 = 0.62; (52.5 − 31.0)/46.5 = 0.46, so the column's
-  lowest visible point is at least 2.14; 1.13 mm above the menton (`10 − 10 √(1 − n²)` at
-  `n` = 0.6187; 0.4624; rounded down; review 13: this said 2.2 for the man). Its nearest point to the menton
+  neck the gauge is at least (63.3 − 32.8)/49.3 = 0.62; (52.5 − 31.05)/46.5 = 0.46, so the column's
+  lowest visible point is at least 2.14; 1.12 mm above the menton (`10 − 10 √(1 − n²)` at
+  `n` = 0.6187; 0.4612, with `f_c` at the item's 32.798; 31.051; rounded down; review 13: this
+  said 2.2 for the man; review 14: 1.13 for the woman, from `f_c` rounded to 31.0). Its nearest point to the menton
   in the middle plane is about 7.2; 7.1 mm away.
 - **The menton is the chin's: NOT today (corrected 2026-12-07, from a review of the nodes
   branch).** The chin's lowest point is `(y_M, f_M)`. The join adds flesh only where parts' values
@@ -2246,13 +2259,16 @@ or carving (G1); it is written and reviewed before the eyes are built anywhere.
 the ledge, is set from the neck's measured girth at the ear's height and checked against
 `neck_circumference` (held) and `neck_circumference_base` (out by +5.9% today).
 
-**Landmarks as nodes** (each with the dimensions it serves, `serves`): `head.glabella` (a `Place`,
-forward ray at `y_G`: `head_length`), `head.sellion` (forward ray at `y_S`:
-`menton_sellion_length`), `head.subnasale`, `head.stomion` (forward rays), `head.menton` (a
-downward ray at `x` = 0, `f = f_M`: `menton_sellion_length`, the chin arc), `head.tragion_l` (side
-ray at `T`: the chin arc; O1), `head.zygion_l` (side ray at `y_Zy`, target the face group's parts:
-`bizygomatic_breadth`), `head.gonion_l` and `head.pogonion` (`Extreme`: the jaw part's extreme out
-and down; the chin's extreme forward). `head.pronasale` comes with the nose (section 5).
+**Landmarks as nodes** (each with the dimensions it serves, `serves`; the names are those build
+item 5 emits, the lead's decision on review 14): `head.face.glabella` (a `Place`, forward ray at
+`y_G`: `head_length`), `head.face.sellion` (forward ray at `y_S`: `menton_sellion_length`),
+`head.face.subnasale`, `head.mouth.stomion` (forward rays), `head.face.menton` (a downward ray at
+`x` = 0, `f = f_M`: `menton_sellion_length`, the chin arc), `head.face.tragion_l` (side ray at
+`T`: the chin arc; O1), `head.face.zygion_l` (side ray at `y_Zy`, target the face group's parts:
+`bizygomatic_breadth`), `head.jaw.gonion_l` and `head.chin.pogonion` (`Extreme`: the jaw part's
+extreme out and down; the chin's extreme forward); each `_l` with its `_r`. The pronasale is the
+nose's `head.nose.tip` (section 5). When the head is built these nodes keep their names and
+change from numbers only to placed; no landmark is made twice.
 
 **What judges it** (read on the field by nodes, `ambitus`, the arc instrument and the extremum
 instrument, and on the mesh by `homo::measure`, as the body's marks are): **held** at the brief's
@@ -2281,15 +2297,20 @@ Each feature: its parent node, its numbers (unit metres unless said; every range
 the part kinds that build it in the one field, and the nodes that measure it. "Scaled" names the
 corpus dimension of section 3's rule. Defaults are the man's then the woman's. What a feature's
 points are read by: `surface` is `node.surface` along the point's ray, `extreme` the extremum
-instrument (section 8), `ambitus` the field instrument at a station.
+instrument (section 8), `ambitus` the field instrument at a station. A filed source's id on a
+number is its file's stem and table (`B1-face-measurements.table2`; the node type's id grammar has
+no `#`); a scaled number carries beside it the file's own value (`<name>_filed`) and the scale
+(`<name>_scale`); and every placement these tables do not give (the nose's tip at 0.15 of its
+length, the mouth's corners 10 mm back, the gonion's depth and the rest: `homo::facies`'s module
+doc lists them) is a number of the engine's own on the node it places.
 
-**Eyes** (`head.eye_l`, twin `eye_r`; parent `head.sellion`). Points: `pupil` (the cornea's apex,
+**Eyes** (`head.eye_l`, twin `eye_r`; parent `head.face.sellion`). Points: `pupil` (the cornea's apex,
 `extreme` of the eyeball forward), `inner`, `outer` (the fissure's corners, `extreme` along the
 crease between the lids), `upper`, `lower` (the lids' edges at the pupil's `x`, `surface`).
 
 | Number | Range | Default | Source | Measured as |
 |---|---|---|---|---|
-| `spacing` | 0.040 to 0.110 | 0.0640; 0.0617 | corpus `interpupillary_breadth` (stored in tenths of mm: item 2) | the two `pupil` nodes' distance |
+| `spacing` | 0.040 to 0.110 | 0.0640; 0.0617 | corpus `interpupillary_breadth` (stored in millimetres since item 2) | the two `pupil` nodes' distance |
 | `drop` (pupil below the sellion) | −0.020 to 0.060 | 0 | A1 | the `pupil` node's height less the sellion node's |
 | `radius` (the eyeball) | 0.008 to 0.030 | 0.0120; 0.0117 | B9 section 3 (axial length 24.02; 23.44, adults 40 to 80), not scaled | the part's own radius (a check of the part) |
 | `set` (pupil behind the sellion's depth) | −0.005 to 0.030 | 0.012 | the engine's own estimate | the `pupil` node's depth less the sellion node's |
@@ -2302,7 +2323,11 @@ own rule). Then the intercanthal breadth is `spacing − opening` = 35.4; 34.0, 
 Norms' 33.0; 31.25 (B1 Table 3): pinned as a reference; the two sources' populations differ, and
 the corpus's spacing and the source's fissure are kept. **The fissure lies on the eyeball** (a
 validity relation of the human plan, the engine's own): `opening` ≤ 1.3 × 2 `radius` (the realistic
-fissure is 1.19 times the ball's diameter: 28.6 against 24.0) and `height` ≤ 2 `radius`.
+fissure is 1.19 times the ball's diameter: 28.6 against 24.0) and `height` ≤ 2 `radius`. **Each
+fissure on its own side** (a validity relation, the engine's own): the inner corner is nearer the
+middle than the outer and on its own side of the midline,
+`spacing`/2 − (`opening`/2) cos `tilt` > 0 (spacing 0.040 with opening 0.060 would put the inner
+corner 9.9 mm across the middle).
 
 Built of: the eyeball, a `Swell` (a sphere) on the head bone; the lids, two flattened swells (upper
 and lower) wrapping it, meeting at the corners. **Not built on the body or on a study part until
@@ -2310,7 +2335,7 @@ text item O (the orbit) is reviewed** (section 4: the face covers the fissure's 
 4.4 to 4.6 mm). Check on the filed numbers: intercanthal 33.0 plus two fissures 57.2 is 90.2
 against the outercanthal 88.9 (B1 Table 3): the source is consistent within 1.5%.
 
-**Nose** (`head.nose`; parent `head.sellion`). Points: `root` (the sellion), `tip` (pronasale, a
+**Nose** (`head.nose`; parent `head.face.sellion`). Points: `root` (the sellion), `tip` (pronasale, a
 `Place` serving the nose's projection, `surface` forward at its height), `base` (subnasale),
 `ala_l`, `ala_r` (`extreme` across).
 
@@ -2327,14 +2352,14 @@ Table 3, n to prn, 49.8; 47.3). Built of: a bone `nose` from inside the face at 
 tip, sections root, mid-bridge and tip; two swells for the alae. Nostrils need carving (G1) and
 are left out.
 
-**Mouth** (`head.mouth`; parent `head.subnasale`). Points: `stomion` (the landmark of section 4),
+**Mouth** (`head.mouth`; parent `head.face.subnasale`). Points: `stomion` (the landmark of section 4),
 `corner_l`, `corner_r` (`extreme` along the lips' crease), `upper_mid` (labrale superius),
 `lower_mid` (labrale inferius), `sublabiale` (`surface` forward at their heights).
 
 | Number | Range | Default | Source | Measured as |
 |---|---|---|---|---|
 | `breadth` (corner to corner) | 0.020 to 0.080 | 0.0508; 0.0475 | B1 Table 2, scaled by `bizygomatic_breadth` (mean r 0.33) | `corner_l` to `corner_r` |
-| `upper` (subnasale to stomion; drives U) | 0.008 to 0.035 | 0.0213; 0.0196 | B1 Table 3, scaled (section 4) | heights of `head.subnasale` and `stomion` |
+| `upper` (subnasale to stomion; drives U) | 0.008 to 0.035 | 0.0213; 0.0196 | B1 Table 3, scaled (section 4) | heights of `head.face.subnasale` and `stomion` |
 | `lower` (stomion to sublabiale) | 0.008 to 0.035 | 0.0185; 0.0169 | B1 Table 3, scaled likewise | `stomion` to `sublabiale` |
 | `red_upper`, `red_lower` (vermilion) | 0 to 0.020 | 0.0076, 0.0090; 0.0076, 0.0089 | B1 Table 3 (no sex difference, d 0.05), not scaled | `upper_mid` and `lower_mid` to `stomion` |
 | `forward` (stomion forward of subnasale; drives the stomion's depth) | −0.015 to 0.015 | −0.002 | the engine's own estimate | depths of `stomion` and `base` |
@@ -2343,7 +2368,7 @@ are left out.
 Built of: each lip a short bone from corner to corner (its ends inside the face, sections thicker
 at the middle); the line between them is where the two lips' values meet.
 
-**Ears** (`head.ear_l`, twin; parent `head.tragion_l`). Points: `top` (superaurale), `bottom`
+**Ears** (`head.ear_l`, twin; parent `head.face.tragion_l`). Points: `top` (superaurale), `bottom`
 (subaurale), `front`, `back` (each `extreme` of the ear part), `rim` (the helix's farthest point off
 the head, `extreme` along the side ray).
 
@@ -2359,22 +2384,22 @@ Built of: a bone `ear_l` from lobe to top, flat sections (breadth by thickness),
 by `protrusion` with a `Form` offset; joined at the tragion; a plate (the lead's choice). Its folds
 (helix, concha) need carving and a fine grid: left out.
 
-**Jaw** (`head.jaw`; parent `head.menton`): `breadth` (bigonial, 0.080 to 0.160, default 0.1196;
-0.1101, NIOSH scaled, section 4; measured as `gonion_l` to `gonion_r`, both `extreme`).
-**Brow** (`head.brow_l`, twin; parent `head.glabella`; points `inner`, `peak`, `outer`, each
+**Jaw** (`head.jaw`; parent `head.face.menton`): `breadth` (bigonial, 0.080 to 0.160, default 0.1197;
+0.1090, NIOSH scaled by section 3's rule as section 4 says, 54.5 × 2; measured as `gonion_l` to `gonion_r`, both `extreme`).
+**Brow** (`head.brow_l`, twin; parent `head.face.glabella`; points `inner`, `peak`, `outer`, each
 `extreme` of the brow part): `ridge` (how far it stands over the eye, 0 to 0.025, default 0.012;
 measured as `peak`'s depth less the pupil node's), `height` (above the pupil, 0.010 to 0.050,
 default 0.025; `peak`'s height less the pupil's), `length` (0.020 to 0.070, default 1.6 `opening`;
 `inner` to `outer`): **all the engine's own estimates**; NIOSH's minimum frontal breadth (B1 Table
 2) bounds the temples. Built of: a swell.
-**Cheek** (`head.cheek_l`, twin; parent `head.zygion_l`; point `apex`, `extreme` of the cheek part
+**Cheek** (`head.cheek_l`, twin; parent `head.face.zygion_l`; point `apex`, `extreme` of the cheek part
 forward): `prominence` (0 to 0.020, default 0.008; `apex`'s depth less the face column's front at
 the same point, read by `node.surface` on the column alone) and `drop` (below the pupil, 0.010 to
 0.050, default 0.025; heights of `apex` and the pupil): estimates. A swell.
-**Chin** (`head.chin`; parent `head.menton`; points `pogonion` (`extreme` forward), `side_l`,
+**Chin** (`head.chin`; parent `head.face.menton`; points `pogonion` (`extreme` forward), `side_l`,
 `side_r` (`extreme` across)): `breadth` (0.010 to 0.060, default 2 `b_chin` = 0.30 of the jaw's
 `breadth`, the engine's own; drives `b_chin`; measured `side_l` to `side_r`), `forward` (pogonion
-forward of the stomion's depth, −0.020 to 0.025, **derived** from section 4: −0.0098; −0.0093;
+forward of the stomion's depth, −0.020 to 0.025, **derived** from section 4: −0.0100; −0.0092 (the item's −0.010010; −0.009162);
 measured as the depths of `pogonion` and `stomion`). The chin part is section 4's.
 
 **The join width (gap G2).** A person joins every part at the body's width, `smooth` = 0.02 m
@@ -2443,7 +2468,7 @@ style, 0.080 apart with radius 0.020, leave 0.040 between them.)
 **2D pixel** is the same numbers read at a sprite's pixel size. The sprite baker keeps each node's
 pixel (NERVUS 3, "3D and flat alike"); for a pixel face what is read is **the nodes' projected
 pixels in the baker's cell**, and the check is that each feature's defining nodes fall on distinct
-pixels: `eye_l.pupil` and `eye_r.pupil` at least two pixels apart, `head.stomion` at least one
+pixels: `eye_l.pupil` and `eye_r.pupil` at least two pixels apart, `head.mouth.stomion` at least one
 pixel under the eyes, and so on. Two nodes of a feature in one pixel are listed as **collapsed**.
 At a 64-pixel stature a realistic man's pixel is about 27.4 mm (1,756 mm over 64): his head is 8.6
 pixels high and his pupils 2.3 apart, so the realistic numbers collapse the nose and mouth into
@@ -2837,6 +2862,12 @@ yet, and a number below is trusted only once its precondition is read):
    source and "measured as"; the validity relations; the nodes listed with asked points and drawn
    by item 4 on today's body. Tests: each default against its source's value (the spacing read
    through item 2; the unscaled three as the source's); each refusal; twins. Depends on 1 to 4.
+   **Built** (`homo::facies`, reviews 13 and 14) as numbers and nodes, with every refusal's
+   fields in the nodes view's answer and the engine's own placement estimates labelled on the
+   nodes they place. **Owed from it:** the recipe fields for the face's numbers
+   (`procgen::HOMO_FIELDS`: no recipe word sets a face number yet); a "measured as" reading for
+   each number (the instruments of items 11 to 13 read them; until then each is "no defined
+   measure yet"); the style tables of section 5 as data (item 26).
 6. **G2 as text**: DISTANCE_FIELDS 7.16, a group of a stated metric width, its two metric bounds
    (section 5), its Lipschitz bound, its cull and its slack; and the fill's direction under 7.3 (4)
    settled; reviewed. **Now.**

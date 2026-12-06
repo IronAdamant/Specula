@@ -341,6 +341,22 @@ fn plan_fields(r: &planum::Refused) -> (&'static str, Vec<(&'static str, Json)>)
     }
 }
 
+/// The person's face refused (`homo::facies::Refused`): the code `face_refused`, and its reason
+/// with the refusal's own fields (the dimension's name; the number, its value and range; the
+/// relation and its two sides; the menton's bracket, residuals and halvings).
+fn face_refusal(r: &specula_model::homo::facies::Refused) -> Refusal {
+    use specula_model::homo::facies::Refused as F;
+    let (s, n) = (|v: &str| Json::from(v), |v: f64| Json::from(v));
+    let fields = match r {
+        F::Dimension { name } => vec![("reason", s("dimension")), ("name", s(name))],
+        F::Range { feature, number, value, least, most } => vec![("reason", s("range")), ("feature", s(feature)), ("number", s(number)), ("value", n(*value)), ("least", n(*least)), ("most", n(*most))],
+        F::Relation { feature, relation, left, right } => vec![("reason", s("relation")), ("feature", s(feature)), ("relation", s(relation)), ("left", n(*left)), ("right", n(*right))],
+        F::Menton { length, lo, hi, h_lo, h_hi, halvings } => vec![("reason", s("menton")), ("length", n(*length)), ("lo", n(*lo)), ("hi", n(*hi)), ("h_lo", n(*h_lo)), ("h_hi", n(*h_hi)), ("halvings", Json::from(*halvings))],
+        F::NoHead => vec![("reason", s("no_head"))],
+    };
+    ("face_refused", format!("the person's face: {r}"), fields)
+}
+
 /// [`person_nodes`] with the plan given (the tests' seam: no agent passes a plan).
 #[cfg(test)]
 pub fn person_nodes_planned<'p>(ask: &Ask, found: &'p Persons, plan: &Plan) -> Result<(&'p PersonPart, Nodes), Refusal> {
@@ -379,7 +395,7 @@ fn person_nodes_of<'p>(ask: &Ask, found: &'p Persons, given: Option<&Plan>) -> R
     let plan = match given {
         Some(p) => p,
         None => {
-            human = specula_model::homo::plan_for(&person.homo).map_err(|r| ("face_refused", format!("the person's face: {r}"), vec![]))?;
+            human = specula_model::homo::plan_for(&person.homo).map_err(|r| face_refusal(&r))?;
             &human
         }
     };
