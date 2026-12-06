@@ -156,7 +156,7 @@ fn section4_holds(man: &Homo, at: &BTreeMap<String, [f64; 3]>, out: &[Node]) -> 
         } * 1000.0;
         let want = if male { a } else { b };
         all.push_str(&format!("{name}[{k}] {got:.6}\n"));
-        if !((got - want).abs() < 1e-3) {
+        if (got - want).abs().is_nan() || (got - want).abs() >= 1e-3 {
             off.push(format!("{name}[{k}] {got:.6} against {want}"));
         }
     }
