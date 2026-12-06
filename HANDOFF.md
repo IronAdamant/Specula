@@ -197,6 +197,61 @@ rounds.
       one item each with excerpts named; engine items most of all, where each build is slow. A
       new engine tool must be put in a kit (`toolkits.rs`): the lead's batch found it, the
       coder's narrow run could not.
+  - **2026-12-07, later: features at the nodes. It overtakes the bullet above where they
+    differ, and the order below.** The gate passed on `e6468d62` (4,374 tests). Not pushed.
+    - **The owner (2026-12-07), after the first nodes pictures:** "Nodes do make sense for the
+      body. I think you can do more, adjusting nodes alongside facial features like eyes, nose
+      and mouth as well as fingers and feet, toes. Etc. All linked to original nodes and
+      numbers"; the same system later for "creatures and fantasy/alien types". Decided: a
+      feature with no measurement in the body data uses the filed measured sources, scaled and
+      labelled; one rig bone per finger joint and one toes bone per foot ("Accuracy matters
+      here"); what the whole body's grid cannot hold stays nodes and numbers, and **the mesher
+      is reopened only after the nodes, numbers, features and skin work** ("once all of this is
+      done before hand").
+    - *Merged and gated:* the nodes view (`sight_nodes`, `87af8e42`); the skin's weight rule
+      (`cutis.rs`; FABRICA's "exactly own" corrected where a bone has two or more children: the
+      join dips by K(m-1)/(2m)); the design text FABRICA.md, "Features at the nodes: a face,
+      fingers and toes" (reviewed, corrected; **the corrector's own parts are not re-reviewed**:
+      the menton's re-derivation, the chin part, the breadth at sellion, the two new
+      instruments' definitions); the node type's extension (`nervus::vinculum`: a parent by
+      name, a numbers table with a source, numbers-only nodes, `Kind::Extreme`, twins by
+      `mirror_twin`: the first rule mirrored front to back on the human's middle bones and a
+      review caught it); the body data's pupil distance in millimetres (it was stored in
+      tenths; rows scaled by hand, **no regeneration: the raw files are not on this machine**);
+      **a group of parts with its own join width** (DISTANCE_FIELDS.md 7.16, text reviewed and
+      corrected; `caro::Group`, `Flesh::with_groups`: the plumbing, with the safe ratio; a
+      reviewer's reference, cull probe and five seeded faults run by a fixer who wrote none of
+      it: all five had passed every test and are now caught). A body with no named group is
+      bit for bit as it was. The enclosure refuses a body with a group that acts.
+    - **What 7.16 says of the head, not yet built:** a group is a whole region (the whole head,
+      skull included; a hand; a foot). Its narrow join holds for the group's own solid only:
+      next to the border the body's join fills again, in a band of 20 mm times the neck's
+      slope ratio. For the man that band always reaches the chin; a crease is kept only farther
+      than about 31 mm (man) or 40 mm (woman) from the neck, at ratios of 1.54 and 2.00
+      **that are not proved and must be read on the built body**. A 3 mm face join still fills
+      a 1 mm lid crease: lids and lip lines need a narrower group or carving. The menton is
+      buried at least 4.00 and 4.39 mm today (FABRICA's first figures were to the jaws' lowest
+      points, not their nearest). Unreviewed in 7.16: Lemma 5, the band formula, (e) 5, the
+      restated ratio and its proof.
+    - *On `m6-homo` (`C:/sl-homo`, `a95c6c10`), in review (`C:/lv/lanes/rev-homo/12/`), not
+      merged:* a plan's data (`nervus/planum.rs`: symmetry none, mirror or n-fold turn; digit
+      chains; a feature list; order relations; `emit` makes the nodes and `twins_hold` holds
+      every twin pair to the declared symmetry; tested on a three-fold body with seven digits)
+      and the nodes view listing numbers-only nodes with their numbers and drawing them as
+      hollow rings with `feature` links (**the ring has not been seen on the GPU**: no agent can
+      pass a plan, and the human plan has no features yet).
+    - **Next, in order:** the review's fixes and that merge; the face's numbers and nodes as
+      plan data (build item 5: then a live picture of hollow dots through the picture check);
+      7.16's item (B), the tighter ratio; a narrow review of the unreviewed parts of both texts
+      **before the head is coded**; the extremum instrument and carving as text; study parts
+      (a head, a hand, a foot alone at their own grid); the head. Beside it: the nodes view's
+      readability slice (depth test, labels off the dots, coincident nodes, a ring's depth);
+      the skin's widths on the field, the rig and the binding; the enclosure's second cost
+      round. Reviews: `C:/lv/lanes/rev-homo/10` to `12`, `rev-nerv4/6` and `7`.
+    - **Kept:** every coder, fixer and reviewer still overran (190k to 280k); a reviewer that
+      builds in a worktree where the lead's batch is running loses its budget to the wait:
+      one builder per worktree at a time. A reviewer's seeds are worth running even when it
+      found nothing by reading: five of five survived.
   - **The order from here (the owner's of 2026-12-04, the mesher's steps out):** (1) the person
     in small slices, each derived and written into FABRICA.md before it is coded: the upper arm
     under the acromion and the ankle (the forty's worst, +9.28%), then the skull, sex in the
