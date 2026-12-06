@@ -303,10 +303,10 @@ pub fn answer_people(ask: &Ask, found: &Persons) -> Result<ToolOutput, Refusal> 
 }
 
 /// The person asked for and its placed nodes (refusals as [`answer_people`] gives them): the
-/// body's nodes followed by those the human plan emits (`homo::plan`; FABRICA, "Features at the
-/// nodes", build item 4).
+/// body's nodes followed by those the human plan emits with the person's own face (`homo::plan_for`;
+/// FABRICA, "Features at the nodes", build items 4 and 5).
 pub fn person_nodes<'p>(ask: &Ask, found: &'p Persons) -> Result<(&'p PersonPart, Nodes), Refusal> {
-    person_nodes_planned(ask, found, &specula_model::homo::plan())
+    person_nodes_of(ask, found, None)
 }
 
 /// What a plan's refusal is, as a code, and its fields as the refusal carries them (names,
@@ -342,7 +342,13 @@ fn plan_fields(r: &planum::Refused) -> (&'static str, Vec<(&'static str, Json)>)
 }
 
 /// [`person_nodes`] with the plan given (the tests' seam: no agent passes a plan).
+#[cfg(test)]
 pub fn person_nodes_planned<'p>(ask: &Ask, found: &'p Persons, plan: &Plan) -> Result<(&'p PersonPart, Nodes), Refusal> {
+    person_nodes_of(ask, found, Some(plan))
+}
+
+/// The person asked for and its nodes under `given`, or under the human plan with that person's face.
+fn person_nodes_of<'p>(ask: &Ask, found: &'p Persons, given: Option<&Plan>) -> Result<(&'p PersonPart, Nodes), Refusal> {
     let people = found.people.as_slice();
     let names = || Json::arr(people.iter().map(|p| Json::from(p.part.as_str())));
     if found.skinned {
@@ -369,6 +375,14 @@ pub fn person_nodes_planned<'p>(ask: &Ask, found: &'p Persons, plan: &Plan) -> R
         let by = Json::arr(person.moved_by.iter().map(|m| Json::from(m.as_str())));
         return Err(("moved", "the person part is moved or reshaped in the model, so its body's frame is not the model's: its nodes are not answered in it".into(), vec![("moved_by", by)]));
     }
+    let human;
+    let plan = match given {
+        Some(p) => p,
+        None => {
+            human = specula_model::homo::plan_for(&person.homo).map_err(|r| ("face_refused", format!("the person's face: {r}"), vec![]))?;
+            &human
+        }
+    };
     let nodes = vinculum::of_homo_planned(&person.homo, plan, &vinculum::BANDS).map_err(|r| {
         let code = match &r {
             vinculum::Refused::Bands(_) => "bands",
