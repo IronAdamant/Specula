@@ -288,9 +288,32 @@ n)` the perimeter of the superellipse `|x/a|^n + |y/d|^n = 1`; `L` a part's divi
    heaviest man and 5.0 on the tallest heaviest: a weak field reads far points as near, and the
    join held the thighs to it. So the seat stays the thighs' tops, and **the trunk under the
    waist is a column of the waist's own section** (`L = 1`: no step), its rounded end at `y_c` on
-   the middle line: the station sits `min(a_w, b_w)` over the crotch. When `y_w − y_c` is less
-   than that (and a station's spacing) the section is scaled down to fit (a step: none of the
-   fifty-four bodies needs it).
+   the middle line: the station sits `min(a_w, b_w)` over the crotch.
+
+   *The short room.* With `R = y_w − y_c`, `m_w = min(a_w, b_w)` and `g` the stations' spacing
+   (`4 · 0.02` of the bone), the column fits when `R ≥ m_w + g`. Over a grid of 4,476 bodies the
+   corpus accepts (nine statures by nine weights a sex, no trait or one trait at ±3; review 4's)
+   48 do not, none in the held range: heavy bodies with `waist` +3 or `legs` +3, and one with
+   `shoulders` −3; `R/m_w` 0.87 to 1.05. Two parts of the trunk reach down there:
+   - *The hips.* A section that is the waist's at the waist and ends at the crotch shrinks by
+     its whole size over less than `R`. Ending at a station of `s` times the waist's, `s m_w`
+     over the crotch, its slope is `(a_w/m_w)(1 − s)/(ρ − s)` with `ρ = R/m_w < 1`, which rises
+     with `s`: so at least `a_w/R > 1`, and `L ≥ √(1 + (1.5 a_w/R)²) > 1.8` (7.3's plain bone),
+     whatever the section. Before this the room's shortfall was taken by such a step (the low
+     station `s` times the waist's, the top the waist's): `L` 1.0 to 11.9 over the 48, the legs
+     parting 0.3 to 4.0 cm under the crotch. **So in the short room the hips carry none of the
+     waist's section: they are a column of one section, `s (a_w, b_w)` on both stations with
+     `s = (R − g)/m_w`** (`L = 1`), its rounded end at `y_c`, and the waist's section is the
+     spine's first station alone.
+   - *The spine's head cap.* The waist's own section on the spine's first station has a level cap
+     (measured: its end lies `m_w` under the waist, to 0.01 cm, on all 48), so when `R < m_w` it
+     passes the crotch by `m_w − R`: on 34 of the 48, by up to 2.15 cm. There the trunk's end is
+     the spine's, under the crotch, whatever the hips are, and the legs part about `m_w − R` lower
+     than the derivation below says. A cap is shortened only by tilting it (7.3: on the axis it
+     reaches `m/(√(1 + σ²) + |σ|)`, and that end's divisor is the same `√(1 + σ²) + |σ|`, so a
+     cap ending at the crotch costs `m_w/R`, at most 1.15 here); that needs the spine's profile
+     to grow from the waist, which this slice does not change. **These bodies are a known fault,
+     not yet listed** (owed: the shortest heaviest woman with `waist` +3 as a limit body; lane 14).
 3. *Where the legs part.* On the middle line under the trunk's end, the trunk reads the distance
    `δ` down (`L = 1`) and each thigh `f`, equal by symmetry. 7.9's join of `(δ, f, f)` is, for
    `δ ≤ f` and `Δ = f − δ < k`, `J = δ + λ − k/2 − (λ² + 2(λ − Δ)²)/(2k)` with `λ = (k + 2Δ)/3`;

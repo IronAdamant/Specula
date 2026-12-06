@@ -135,10 +135,11 @@ impl LimitBody {
     }
 }
 
-/// The bodies at the corpus's limits (review 2 of the person; the last two from review 3):
-/// each sex at its shortest and tallest and its lightest and heaviest for that, two median men
-/// with traits at their limits, and the tallest lightest man and woman whose deltoids the corpus
-/// gives narrower than their acromions.
+/// The bodies at the corpus's limits (review 2 of the person; two from review 3, one from review
+/// 4 to come): each sex at its shortest and tallest and its lightest and heaviest for that, two median
+/// men with traits at their limits, the tallest lightest man and woman whose deltoids the corpus
+/// gives narrower than their acromions. (The short room's worst, the shortest heaviest woman
+/// with `waist` +3, is owed: FABRICA.md, "The pelvis and the thighs, derived".)
 pub const LIMIT_BODIES: [LimitBody; 12] = {
     const fn c(name: &'static str, sex: Sex, tall: bool, heavy: bool) -> LimitBody {
         LimitBody { name, sex, at: At::Corner { tall, heavy }, traits: &[] }
@@ -214,7 +215,10 @@ pub const MAX_LIMITS_NOTE: usize = 640;
 /// What a build of a body outside the held range ([`held`]) says in its answer: that it is
 /// outside, the measures known to be off on the listed body at the corpus's limits nearest it
 /// (by stature as a share of its sex's span, build over four spreads, and each trait over six),
-/// the worst known miss, and where it is written. `None` for a body in the range. At most
+/// the worst known miss on bodies like it (listed bodies of its sex on its side of its sex's
+/// median stature and of build 0; where none is listed there, of its sex; review 4 of the
+/// person: the worst over every row told a short heavy woman of a man's chest), and where it is
+/// written. `None` for a body in the range. At most
 /// [`MAX_LIMITS_NOTE`] bytes.
 pub fn limits_note(body: &Body) -> Option<String> {
     if held(body) {
@@ -236,7 +240,14 @@ pub fn limits_note(body: &Body) -> Option<String> {
         .filter_map(|l| l.body().ok().map(|b| (apart(&b), l.name)))
         .min_by(|x, y| x.0.total_cmp(&y.0))
         .map(|(_, name)| name);
-    let worst = OUT_AT_THE_LIMITS.iter().max_by(|x, y| x.off.abs().total_cmp(&y.off.abs()));
+    // The worst known miss on bodies like it: listed bodies of its sex on its side of its sex's
+    // median stature and of the usual weight (build 0 counts as heavy); where none is listed
+    // there, of its sex.
+    let typical = Body::typical(body.sex()).stature();
+    let side = |b: &Body| (b.stature() >= typical, b.build() >= 0.0);
+    let like = |name: &str, same_side: bool| LIMIT_BODIES.iter().find(|l| l.name == name).and_then(|l| l.body().ok()).is_some_and(|b| b.sex() == body.sex() && (!same_side || side(&b) == side(body)));
+    let worst_of = |same_side: bool| OUT_AT_THE_LIMITS.iter().filter(|o| like(o.body, same_side)).max_by(|x, y| x.off.abs().total_cmp(&y.off.abs()));
+    let worst = worst_of(true).map(|w| (w, "its sex, as short or tall and as light or heavy")).or_else(|| worst_of(false).map(|w| (w, "its sex")));
     // (Where it is written and the worst first, so that a cut at the bound takes only rows.)
     let mut text = format!(
         "this body (stature {:.3} m, build {:+.2}) is outside the range its measures are held over (statures {} mm inside the survey's, builds {} to {:+}, at most one trait set; FABRICA.md, \"At the corpus's limits\")",
@@ -246,8 +257,8 @@ pub fn limits_note(body: &Body) -> Option<String> {
         HELD_BUILDS.0,
         HELD_BUILDS.1
     );
-    if let Some(w) = worst {
-        text += &format!("; the worst known: {} {:+.1}% ({}) on the {}", w.measure, w.off * 100.0, w.seen, w.body);
+    if let Some((w, rule)) = worst {
+        text += &format!("; the worst known on bodies like it ({rule}): {} {:+.1}% ({}) on the {}", w.measure, w.off * 100.0, w.seen, w.body);
     }
     if let Some(name) = nearest {
         let rows: Vec<String> = OUT_AT_THE_LIMITS.iter().filter(|o| o.body == name).map(|o| format!("{} {:+.1}% ({})", o.measure, o.off * 100.0, o.seen)).collect();
@@ -568,6 +579,15 @@ impl Homo {
         let shrink = (room_down / waist_m).min(1.0);
         let low = [waist_a * shrink, waist_b * shrink];
         let t_low = up(Joint::Pelvis, Joint::Waist, h("crotch_height") + low[0].min(low[1])).clamp(-1.0, 1.0 - 4.0 * GAP);
+        // (The short room, FABRICA.md: where the room under the waist is shorter than the waist's
+        // least half size, any section that is the waist's at the waist and ends at the crotch
+        // steps, `L` over 1.8; so the hips are then a column of the smaller section all along,
+        // and the waist's section is the spine's first station alone.)
+        let top = if shrink < 1.0 {
+            Station { what: "waist", t: 1.0, half: low, from: Source::Estimate("the low trunk's section: the room under the waist is shorter than its least half size"), form: Form::PLAIN }
+        } else {
+            Station { what: "waist", t: 1.0, half: [waist_a, waist_b], from: Source::Measured(&["waist_height_omphalion", "waist_breadth", "waist_depth", "waist_circumference"]), form: Form::PLAIN }
+        };
         bones.push(Bone {
             name: "hips",
             parent: Some("root"),
@@ -576,10 +596,7 @@ impl Homo {
             side: None,
             square: p_waist,
             square_from: Source::Estimate("the waist's"),
-            stations: vec![
-                Station { what: "low trunk", t: t_low, half: low, from: Source::Measured(&["waist_breadth", "waist_depth", "crotch_height"]), form: Form::PLAIN },
-                Station { what: "waist", t: 1.0, half: [waist_a, waist_b], from: Source::Measured(&["waist_height_omphalion", "waist_breadth", "waist_depth", "waist_circumference"]), form: Form::PLAIN },
-            ],
+            stations: vec![Station { what: "low trunk", t: t_low, half: low, from: Source::Measured(&["waist_breadth", "waist_depth", "crotch_height"]), form: Form::PLAIN }, top],
             places: Vec::new(),
         });
         bones.push(Bone {
@@ -1131,16 +1148,27 @@ mod tests {
 
     /// Every body at the corpus's limits is outside the held range and its note says so, within
     /// its bound, naming the nearest listed body's measures; the median man and woman are inside
-    /// and say nothing. The worst known miss is the heaviest men's chest girth (research A13);
-    /// the shortest heaviest man's thighs, which fused until the pelvis slice (FABRICA.md, "The
+    /// and say nothing. The worst known miss it is told is among bodies like it (review 4 of the
+    /// person: the worst over every row told the short heavy woman of a man's chest): a heavy
+    /// man's is the chest girth (research A13), and no note names a body of the other sex; the
+    /// shortest heaviest man's thighs, which fused until the pelvis slice (FABRICA.md, "The
     /// pelvis and the thighs, derived"), are no longer named.
     #[test]
     fn a_body_outside_the_held_range_is_told_what_is_known_off() {
-        let worst = "the worst known: chest girth -17.4% (too square) on the male shortest 1.492 m heaviest 96.5 kg";
+        let man_short_heavy = "the worst known on bodies like it (its sex, as short or tall and as light or heavy): chest girth -17.4% (too square) on the male shortest 1.492 m heaviest 96.5 kg";
+        let woman_tall_light = "the worst known on bodies like it (its sex, as short or tall and as light or heavy): shoulder breadth +10.2% (broad) on the female tallest lightest, shoulders +3 biceps -3";
         for l in &LIMIT_BODIES {
             let body = l.body().unwrap();
             let note = limits_note(&body).unwrap_or_else(|| panic!("{}: no note", l.name));
-            assert!(note.len() <= MAX_LIMITS_NOTE && note.contains("FABRICA.md") && note.contains(worst), "{}: {note}", l.name);
+            assert!(note.len() <= MAX_LIMITS_NOTE && note.contains("FABRICA.md") && note.contains("the worst known on bodies like it"), "{}: {note}", l.name);
+            let other = if l.sex == Sex::Male { "on the female" } else { "on the male" };
+            assert!(!note.contains(other), "{}: {note}", l.name);
+            if l.sex == Sex::Male && l.at == (At::Corner { tall: false, heavy: true }) {
+                assert!(note.contains(man_short_heavy), "{}: {note}", l.name);
+            }
+            if l.sex == Sex::Female && matches!(l.at, At::Corner { tall: true, heavy: false }) {
+                assert!(note.contains(woman_tall_light), "{}: {note}", l.name);
+            }
             if OUT_AT_THE_LIMITS.iter().any(|o| o.body == l.name) {
                 assert!(note.contains(&format!("({})", l.name)), "{}: {note}", l.name);
             }
