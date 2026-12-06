@@ -197,7 +197,7 @@ module mints readings; the list hands out the name, unit and claim and runs the 
 instrument). Today: `specula_corpus::nervus` (`corpus.dimension`, `corpus.row`, `frame.length`)
 and `specula_model::nervus` (`mesh.volume`, `mesh.area`, `mesh.extent`; and in
 `nervus::sectio`, its own list, `skeleton.point`, `skeleton.length`, `skeleton.direction`,
-`outline.breadth`, `outline.depth`, `outline.girth`; a section's area is not read from a mesh:
+`outline.breadth`, `outline.depth`, `outline.tape`; a section's area is not read from a mesh:
 "The skeleton and the outline as numbers" says why). A `Case` is a reading,
 the true value (with a low part where one float is not enough), an *allowance* (how far the input
 itself is from the truth, derived for that case: a faceted sphere's shell, the rounding of points
@@ -280,7 +280,7 @@ crate's list (each crate also runs its own in its own tests) and fails when:
 | `skeleton.direction` | `2(η_a + η_b)/(L̂(1 − 4u)) + 6u|û_k|` | 303: the same bones' components (bones of no length left out) | a random bone's x, 0.27 |
 | `outline.breadth` | `2d + 2u B̂`, `d = δ_P + η` | 18: an inscribed capsule at its head, quarters and tail and in its cap; two capsules bent 60° (the bones meet at 120°), three stations each, four with two loops; a section with a front, a back, an offset and squareness 3, three stations; the mesher's capsule at resolution 48, three stations | the capsule's cap, 0.79 (the mesher's capsule uses 0.012: its `√3 h` is loose) |
 | `outline.depth` | `d + 2u |D̂|`, in front and behind | 36: the same stations, in front and behind | the capsule's cap behind, 0.79 (the mesher's 0.012; the shaped section's 0.06 to 0.10) |
-| `outline.girth` | `2πd + (n + 4)u Ĝ`, where the section is convex (Cauchy) | 18: the same stations; the shaped section's truth bracketed by polygons of 4,096 points | the capsule's cap, 0.76 (the mesher's 0.004) |
+| `outline.tape` | `2πd + (n + 4)u Ĝ`, the hull's perimeter, no convexity assumed (Cauchy) | 19: the same stations and a peanut (two discs, a neck 2 cm deep: not convex); the shaped section's truth bracketed by polygons of 4,096 points | the capsule's cap, 0.76 (the mesher's 0.004; the peanut 0.33) |
 
 **Why `mesh.volume`'s bound is no longer doubled.** Its derivation (9 u of each determinant's
 products' sizes, the sum's n + 1 u, over 6) was doubled "for computing it". That made the bound twice
@@ -406,10 +406,14 @@ every bone, held in `sectio_homo`). A fused section is closed and manifold, and 
 
 **The readings of the loop** (each through its own instrument):
 `outline.breadth` = max U − min U; `outline.depth`, in front = max V and behind = −min V (from the
-bone, so a section off the bone reads its offset); `outline.girth` = the perimeter of the loop's
+bone, so a section off the bone reads its offset); `outline.tape` = the perimeter of the loop's
 convex hull, a tape drawn tight round it (*decided:* the hull's and not the loop's own length,
 because the loop's length has no bound against the surface: a mesh within any distance of a
-surface can zigzag to any length; and the survey's girths are tapes). The area the loop encloses
+surface can zigzag to any length; and the survey's girths are tapes). **The tape is not the
+length of the section's curve**: the two are equal where the section is convex and differ
+wherever it has a concavity (on the peanut below by 0.0255 m, 5.4%: a tape of 0.4741593 m round a
+curve 0.4996183 m long). It was called the girth until review 2; it is named the tape so that no
+caller takes it for the curve's length. The area the loop encloses
 is **not measured** from a mesh (below).
 
 **What the mesh is to the surface: `δ_P`.** Every bound below is in terms of one number given with
@@ -456,12 +460,24 @@ loop's edges' ends) covers the arithmetic of the frame, the heights and the poin
   `−s`; two sets within Hausdorff distance `d` have support functions within `d` in every
   direction (no convexity needed).
 - **Depth in front, behind: `d + 2u |D̂|`**, the support function at `w` and at `−w`.
-- **Girth: `2πd + (n + 4) u Ĝ`** (`n` the hull's corners), **where the surface's loop is convex**:
-  then `Ĝ` is the perimeter of the hull of a set within `d` of it both ways, and by Cauchy's
-  formula (the perimeter is the integral of the support function over the directions) the two
-  perimeters differ by at most `2πd`. The chord polygon of the cut reads under the true perimeter
-  (an inscribed polygon is shorter than the convex curve it is inscribed in): that under-reading is
-  within this bound, since the chords are within `d`.
+- **Tape: `2πd + (n + 4) u Ĝ`** (`n` the hull's corners), **with no convexity assumed** (review
+  2's derivation, re-derived and checked by a probe there). For compact sets `X` (the read loop)
+  and `K` (the surface's section) at Hausdorff distance at most `d`:
+  1. each point of `X` is within `d` of `K`, so their support functions satisfy `h_X ≤ h_K + d`,
+     and in the same way `h_K ≤ h_X + d`;
+  2. a set's support function is its hull's, so `|h_conv X − h_conv K| ≤ d` in every direction;
+  3. by Cauchy's formula a convex `C` has perimeter `per(C) = ∫₀^{2π} h_C(θ) dθ`;
+  4. so `|per conv X − per conv K| ≤ 2πd`.
+
+  No convexity of `K` is used, and the constant is sharp (concentric circles of radius `r` and
+  `r + d`). The reading is the tape round the section, the hull's perimeter; the chord polygon of
+  the cut reads under it, within the bound. What still needs the section's shape is `δ_P` itself:
+  carrying the mesher's distance in space into the plane ("From 3D to the plane") needs the
+  section **star-shaped about the bone's point**, which is weaker than convex. Probed on a peanut
+  (two discs of 5 cm, middles 4 cm either side, 256 points of the exact curve), with the
+  convexity test that stood here removed: inscribed, `δ_P` 9.6e-6 m, the tape read within 0.33
+  of its bound; with 1 mm and 3 mm of radial noise, 0.68 and 0.78. The convexity test refused all
+  three, and is gone. The calibration holds the inscribed peanut (0.33 of its bound).
 - **Area: not measured from a mesh** (*decided* after the second review, 2026-12-06). The
   bound that was here, `(Ĝ + 2πd) d + πd² + …` by Steiner's formula, needs the surface's loop
   convex, and the read loop simple, wound one way and winding round the inner parallel set
@@ -472,27 +488,23 @@ loop's edges' ends) covers the arithmetic of the frame, the heights and the poin
   inside at the notches (`δ_P` 4.46e-3 m, sampled and about 11% over the exact). Its deepest
   point lay `1.83 d₀` inside the hull, under `2d`, so the area was read: 0.0339119 ± 3.10e-3 m²
   against a true 0.0292342, **off 4.68e-3, 1.51 times its bound**, with nothing to say so (the
-  girth and the breadth held on the same mesh). One turned face on a cylinder put the area 6.5
+  tape and the breadth held on the same mesh). One turned face on a cylinder put the area 6.5
   times outside its bound (the loop guard now refuses such a loop). So `outline.area` is off the calibration
   list and the instrument is gone; a section's `area` says `not measured` with the reason. It
   returns with the instrument read from the field (review 2's design: balls free of surface on
   each ray, which bound the area from above with no convexity, and from below once the inside is
   covered).
-- **Convexity is checked where it can be refuted.** If the surface's loop is convex, every point of
-  the read loop is within `2d` of the boundary of its hull (it is within `d` of a supporting line
-  of the convex loop, and the hull reaches at most `d` past that line). A point deeper than that
-  refutes it: the girth is **not measured** (`the section is not convex within its
-  bound`); the breadth and depths hold regardless.
 
 **What the calibrations hold** (`sectio`'s cases, run by the gate with the other instruments):
-an inscribed capsule (circles of `2πr`, `πr²` at every station of its cylinder, and a station in
+an inscribed capsule (circles of `2πr` at every station of its cylinder, and a station in
 its cap at height `z`, a circle of radius `√(r² − z²)`), two capsules bent 60 degrees (the bones
 meet at 120; stations away from the join, where four of the six planes also cut the other limb: two
 loops, the right one read), a
 section with a front and a back of different depths, an offset middle and a squareness of 3 (its
 perimeter held between the inscribed and the circumscribed polygons of 4,096 points on
 the exact curve: those brackets are the truth's own stated error), the engine's mesher's capsule
-(the `√3 h` bound), and the skeleton of the median man as his recipe asks for it.
+(the `√3 h` bound), a peanut (two discs and a neck: a section that is not convex, its tape the
+hull's `2πr + 4c`), and the skeleton of the median man as his recipe asks for it.
 
 **On a person** (`crates/specula-model/tests/sectio_homo.rs`): the median man built from his
 recipe's `body` shape, cut at the stations of his thigh, calf, upper arm and forearm. The girths

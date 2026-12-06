@@ -90,7 +90,7 @@ fn the_median_mans_limb_girths_read_within_their_bounds() {
         let read = section(&mesh, &skeleton, i, t, delta).unwrap();
         let want = body.dimension(dimension).unwrap() / 1000.0;
         let tol = f64::from(homo::GIRTH_TOLERANCE) * want;
-        let girth = read.girth.as_ref().unwrap_or_else(|e| panic!("{bone} {what}: girth not measured: {}", e.why()));
+        let girth = read.tape.as_ref().unwrap_or_else(|e| panic!("{bone} {what}: tape not measured: {}", e.why()));
         let e = girth.error().unwrap();
         let line = format!(
             "{bone} at {what} (t {t:.4}): girth {:.4} m within {e:.4}, body {want:.4} m, off {:+.2}%; bound {:.1}% of the girth, kappa {kap:.3}, h {h:.5}, loops {}",

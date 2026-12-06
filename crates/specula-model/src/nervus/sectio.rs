@@ -7,7 +7,8 @@
 //!   asked for (the body is built on that number rounded to `f32`).
 //! - [`section`] cuts a mesh by the plane through a station of a bone, square to it, and reads
 //!   the loop that holds the bone (or lies nearest it): its breadth toward the bone's side, its
-//!   depths in front of and behind the bone and its girth (the tape round its hull), each within
+//!   depths in front of and behind the bone and its tape (a girth as a tape measures it: the
+//!   perimeter of its hull, not the length of its curve where that has a concavity), each within
 //!   a bound derived from `δ_P`, how far the mesh's cut is from the surface's in that plane, which
 //!   the caller states for the mesh it gives (NERVUS.md says how it is had for the calibrations'
 //!   meshes and for the engine's mesher). Its area is not measured from a mesh: nothing a mesh
@@ -77,12 +78,14 @@ static DEPTH: Instrument = Instrument::new(
     "the greatest coordinate toward the front, or the least toward the back, from the bone; within d and its rounding: one support function",
 );
 
-/// The tape round a loop ([`section`]).
-static GIRTH: Instrument = Instrument::new(
-    "outline.girth",
+/// The tape round a loop ([`section`]): what a tape measure drawn tight round the section reads,
+/// the perimeter of its convex hull, which is not the length of the section's own curve wherever
+/// that curve has a concavity.
+static TAPE: Instrument = Instrument::new(
+    "outline.tape",
     Unit::M,
     "a mesh's cut by the plane square to a bone at a station, and how far that cut is from the surface's (delta_P)",
-    "the perimeter of the loop's convex hull; within 2 pi d and (n + 4) u of itself where the surface's loop is convex (Cauchy's formula); not measured where a point of the loop lies deeper than 2 d inside its hull",
+    "the perimeter of the loop's convex hull (the tape round it, not the curve's length); within 2 pi d and (n + 4) u of itself: the hulls of two sets within Hausdorff distance d have support functions within d, and the perimeter is their integral (Cauchy); no convexity assumed",
 );
 
 /// π rounded up: the `f64` next above it.
@@ -361,7 +364,9 @@ pub struct Section {
     pub breadth: Measured,
     pub front: Measured,
     pub back: Measured,
-    pub girth: Measured,
+    /// The tape round the loop: its hull's perimeter, a girth as a tape measure reads it; not the
+    /// length of the section's curve, which is longer wherever the section has a concavity.
+    pub tape: Measured,
     /// Not measured from a mesh, always, with the reason ([`AREA_NOT_MEASURED`]).
     pub area: Measured,
 }
@@ -611,37 +616,20 @@ pub fn section(mesh: &Welded, s: &Skeleton, bone: usize, t: f64, delta_plane: f6
     let front = DEPTH.within(hi[1], up(d + 2.0 * U * hi[1].abs(), 2), from.clone());
     let back = DEPTH.within(-lo[1], up(d + 2.0 * U * lo[1].abs(), 2), from.clone());
     let hull = hull(&points);
-    let (girth, area) = if hull.len() < 3 {
-        let why = format!("the loop at '{}' {t} is a line", b.name);
-        (not_measured(why.clone()), not_measured(why))
+    let area = not_measured(format!("{AREA_NOT_MEASURED} (at '{}' {t})", b.name));
+    let tape = if hull.len() < 3 {
+        not_measured(format!("the loop at '{}' {t} is a line", b.name))
     } else {
-        let edges: Vec<([f64; 2], [f64; 2])> = (0..hull.len()).map(|i| (hull[i], hull[(i + 1) % hull.len()])).collect();
-        let g: f64 = edges.iter().map(|(a, bb)| ((bb[0] - a[0]) * (bb[0] - a[0]) + (bb[1] - a[1]) * (bb[1] - a[1])).sqrt()).sum();
-        // How deep a point of the loop lies inside its hull: past 2 d, the surface's loop
-        // cannot be convex.
-        let deepest = points
-            .iter()
-            .map(|p| {
-                edges
-                    .iter()
-                    .map(|(a, bb)| {
-                        let v = [bb[0] - a[0], bb[1] - a[1]];
-                        cross2(v, [p[0] - a[0], p[1] - a[1]]) / (v[0] * v[0] + v[1] * v[1]).sqrt()
-                    })
-                    .fold(f64::INFINITY, f64::min)
+        let n = hull.len();
+        let g: f64 = (0..n)
+            .map(|i| {
+                let (a, bb) = (hull[i], hull[(i + 1) % n]);
+                ((bb[0] - a[0]) * (bb[0] - a[0]) + (bb[1] - a[1]) * (bb[1] - a[1])).sqrt()
             })
-            .fold(0.0f64, f64::max);
-        if deepest > 2.0 * d * (1.0 + 1e-9) + eta {
-            let why = format!("the section at '{}' {t} is not convex within its bound: a point of it lies {deepest:e} m inside its hull, past 2 d = {:e} m", b.name, 2.0 * d);
-            (not_measured(why.clone()), not_measured(why))
-        } else {
-            let n = hull.len() as f64;
-            let girth = GIRTH.within(g, up(2.0 * PI_UP * d + (n + 4.0) * U * g, 3), from.clone());
-            let area = not_measured(format!("{AREA_NOT_MEASURED} (at '{}' {t})", b.name));
-            (girth, area)
-        }
+            .sum();
+        TAPE.within(g, up(2.0 * PI_UP * d + (n as f64 + 4.0) * U * g, 3), from.clone())
     };
-    Ok(Section { bone: b.name.clone(), t, loops: loops.len(), chosen, breadth, front, back, girth, area })
+    Ok(Section { bone: b.name.clone(), t, loops: loops.len(), chosen, breadth, front, back, tape, area })
 }
 
 /// The convex hull of points, counter-clockwise (Andrew's chain), with no point on an edge.
@@ -681,7 +669,7 @@ pub fn outline(mesh: &Welded, s: &Skeleton, bones: &[&str], delta: &dyn Fn(&Skel
                 Ok(sec) => out.push(sec),
                 Err(why) => {
                     let m: Measured = Err(why);
-                    out.push(Section { bone: b.name.clone(), t, loops: 0, chosen: Chosen::Nearest(f64::INFINITY), breadth: m.clone(), front: m.clone(), back: m.clone(), girth: m.clone(), area: m });
+                    out.push(Section { bone: b.name.clone(), t, loops: 0, chosen: Chosen::Nearest(f64::INFINITY), breadth: m.clone(), front: m.clone(), back: m.clone(), tape: m.clone(), area: m });
                 }
             }
         }
@@ -692,12 +680,12 @@ pub fn outline(mesh: &Welded, s: &Skeleton, bones: &[&str], delta: &dyn Fn(&Skel
     Ok(out)
 }
 
-/// [`outline`]'s answer as one list of readings: `BONE@T.breadth`, `.front`, `.back`, `.girth`,
+/// [`outline`]'s answer as one list of readings: `BONE@T.breadth`, `.front`, `.back`, `.tape`,
 /// `.area`.
 pub fn outline_readings(sections: &[Section]) -> Readings {
     let mut out = Readings::new();
     for sec in sections {
-        for (what, m) in [("breadth", &sec.breadth), ("front", &sec.front), ("back", &sec.back), ("girth", &sec.girth), ("area", &sec.area)] {
+        for (what, m) in [("breadth", &sec.breadth), ("front", &sec.front), ("back", &sec.back), ("tape", &sec.tape), ("area", &sec.area)] {
             let _ = out.push(format!("{}@{}.{what}", sec.bone, sec.t), m.clone());
         }
     }
@@ -712,7 +700,7 @@ pub fn calibrated() -> &'static [Calibrated] {
         Calibrated::new(&DIRECTION, cases::direction),
         Calibrated::new(&BREADTH, cases::breadth),
         Calibrated::new(&DEPTH, cases::depth),
-        Calibrated::new(&GIRTH, cases::girth),
+        Calibrated::new(&TAPE, cases::tape),
     ];
     &LIST
 }
@@ -722,6 +710,9 @@ mod cases;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// How many stations the outline's calibration reads.
+    const STATIONS: usize = 19;
 
     fn run_all() -> Vec<String> {
         let mut failures = Vec::new();
@@ -752,15 +743,15 @@ mod tests {
 
     /// No station of the outline's calibration is dropped unseen (a mesh that failed to build
     /// returns before its stations): six of the capsule, six of the bent limbs, three of the
-    /// shaped section, three of the mesher's capsule, each read.
+    /// shaped section, three of the mesher's capsule, the peanut, each read.
     #[test]
     fn every_outline_station_is_built_and_read() {
         let report = cases::report();
-        assert_eq!(report.lines().count(), 18, "{report}");
+        assert_eq!(report.lines().count(), STATIONS, "{report}");
         let unread = cases::unread();
         assert!(unread.is_empty(), "{}", unread.join("\n"));
         for entry in calibrated().iter().filter(|e| e.name().starts_with("outline.")) {
-            let per = if entry.name() == "outline.depth" { 36 } else { 18 };
+            let per = if entry.name() == "outline.depth" { 2 * STATIONS } else { STATIONS };
             assert_eq!(entry.cases().len(), per, "{}", entry.name());
         }
     }
@@ -778,7 +769,7 @@ mod tests {
             let read = section(&w, &s, 0, 0.5, delta);
             if name == "intact" {
                 let sec = read.unwrap_or_else(|e| panic!("intact: {}", e.why()));
-                assert!(sec.girth.is_ok() && sec.breadth.is_ok(), "intact: {sec:?}");
+                assert!(sec.tape.is_ok() && sec.breadth.is_ok(), "intact: {sec:?}");
             } else {
                 let why = read.err().unwrap_or_else(|| panic!("{name}: read, where it must not be measured"));
                 assert!(why.why().contains("not one closed cycle"), "{name}: {}", why.why());
@@ -797,4 +788,3 @@ mod tests {
         }
     }
 }
-

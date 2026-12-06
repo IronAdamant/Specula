@@ -250,7 +250,7 @@ fn inscribed_depth(m: &MeshData, r: f64, cap: &dyn Fn([f64; 3]) -> bool) -> f64 
 struct Station {
     name: String,
     read: Result<Section, String>,
-    /// Breadth, depth in front, depth behind and girth: each a truth and its own error.
+    /// Breadth, depth in front, depth behind and tape: each a truth and its own error.
     truth: [(f64, f64); 4],
     delta: f64,
 }
@@ -259,7 +259,7 @@ fn read(mesh: &Welded, s: &Skeleton, bone: usize, t: f64, delta: f64) -> Result<
     section(mesh, s, bone, t, delta).map_err(|e| e.why().to_string())
 }
 
-/// A circle of radius `r` as the truth: breadth, depths, girth (each rounded once or twice).
+/// A circle of radius `r` as the truth: breadth, depths, tape (each rounded once or twice).
 fn circle(r: f64) -> [(f64, f64); 4] {
     [(2.0 * r, 0.0), (r, 0.0), (r, 0.0), (2.0 * PI * r, 4.0 * U * 2.0 * PI * r)]
 }
@@ -454,12 +454,50 @@ fn meshed(out: &mut Vec<Station>) {
     }
 }
 
+/// A peanut: the union of two discs of radius 5 cm whose middles are 4 cm either side of the
+/// bone (a neck 2 cm deep at each side), extruded 0.3 m along a skewed bone, flat ends; 128
+/// points of each disc's outer arc, from one cusp of the neck to the point a step short of the
+/// other, so every chord is a chord of one circle at one step. The section is not convex (it is
+/// star-shaped about the bone): its tape is the hull's perimeter, `2πr + 4c`, and not its curve's
+/// length (longer by 0.0255 m); breadth `2(c + r)`, depths `r`. Read at its middle.
+fn peanut(out: &mut Vec<Station>) {
+    let (r, c, m, len) = (0.05f64, 0.04f64, 128usize, 0.3);
+    // The cusps lie where the circles meet: at x = 0, y = ±√(r² − c²) = ±0.03; seen from a disc's
+    // middle, β off its far axis.
+    let beta = dmath::atan2_f64(0.03, c);
+    let span = 2.0 * PI - 2.0 * beta;
+    let step = span / m as f64;
+    let ring = |i: usize| {
+        if i < m {
+            let (sn, cs) = dmath::sin_cos_f64(-(PI - beta) + step * i as f64);
+            [c + r * cs, r * sn]
+        } else {
+            let (sn, cs) = dmath::sin_cos_f64(beta + step * (i - m) as f64);
+            [-c + r * cs, r * sn]
+        }
+    };
+    let asked_head = [-0.1, 0.25, 0.15];
+    let asked_dir = frame_of([-0.4, 1.0, 0.3], [1.0, 0.0, 0.0])[0];
+    let (bone_head, bone_tail, head, dir, len) = built(asked_head, [0, 1, 2].map(|k| asked_head[k] + len * asked_dir[k]));
+    let side32 = [1.0f32, 0.2, 0.0];
+    let f = frame_of(dir, side32.map(f64::from));
+    let (mesh, moved) = revolve(head, f, &[(0.0, 0.0), (0.0, 1.0), (len, 1.0), (len, 0.0)], 2 * m, &ring);
+    let bone = SkeletonBone { name: "peanut".into(), parent: None, head: bone_head, tail: bone_tail, side: Some(side32), stations: Vec::new() };
+    let (Ok(s), Ok(welded)) = (Skeleton::new(vec![bone]), Welded::new(&mesh)) else { return };
+    // Every chord is of a circle of radius r at an angle `step`: its sag, and the points' rounding.
+    let delta = r * (1.0 - dmath::sin_cos_f64(step / 2.0).1) + 4.0 * moved + 1e-12;
+    let tape = 2.0 * PI * r + 4.0 * c;
+    let truth = [(2.0 * (c + r), 2.0 * U), (r, 0.0), (r, 0.0), (tape, 4.0 * U * tape)];
+    out.push(Station { name: "a peanut (two discs, a neck 2 cm deep), its middle".into(), read: read(&welded, &s, 0, 0.5, delta), truth, delta });
+}
+
 fn stations() -> Vec<Station> {
     let mut out = Vec::new();
     capsule(&mut out);
     bent(&mut out);
     shaped(&mut out);
     meshed(&mut out);
+    peanut(&mut out);
     out
 }
 
@@ -505,9 +543,9 @@ pub(super) fn depth() -> Vec<Case> {
     out
 }
 
-/// [`super::GIRTH`]'s cases.
-pub(super) fn girth() -> Vec<Case> {
-    outline_cases(|s| &s.girth, 3, |d, _| 1.05 * 2.0 * PI_UP * d + 1e-6)
+/// [`super::TAPE`]'s cases.
+pub(super) fn tape() -> Vec<Case> {
+    outline_cases(|s| &s.tape, 3, |d, _| 1.05 * 2.0 * PI_UP * d + 1e-6)
 }
 
 /// A test's view of every station: name, loops, chosen, and the readings as JSON (for reports).
@@ -538,7 +576,7 @@ pub(super) fn unread() -> Vec<String> {
     for st in stations() {
         match &st.read {
             Ok(sec) => {
-                for (what, m) in [("breadth", &sec.breadth), ("front", &sec.front), ("back", &sec.back), ("girth", &sec.girth)] {
+                for (what, m) in [("breadth", &sec.breadth), ("front", &sec.front), ("back", &sec.back), ("tape", &sec.tape)] {
                     if let Err(why) = m {
                         out.push(format!("{}: {what} not measured ({})", st.name, why.why()));
                     }
