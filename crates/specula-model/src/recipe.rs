@@ -1410,16 +1410,62 @@ fn eval_vars(recipe: &Recipe, values: &[(&str, f64)]) -> Result<BTreeMap<String,
 }
 
 /// Builds an already parsed recipe.
+///
+/// A person's grid is chosen with the charges after its mesh reserved ([`procgen::Owed`]); where
+/// the build's own charges then run past its work, it is tried again with every person whose grid
+/// was chosen lowered (by the square of the shortfall, at least a step), the work of the try that
+/// failed charged to the people's search ([`MAX_PERSON_SEARCH_WORK`]), until it builds, no person
+/// can be lowered, or the search's work is spent (FABRICA.md, "The search's charge").
 pub fn build_recipe(recipe: &Recipe, params: &BuildParams) -> Result<Model, RecipeError> {
+    let mut caps: BTreeMap<String, (u32, u32)> = BTreeMap::new();
+    let (mut search, mut attempt) = (0u64, 1u32);
+    loop {
+        let tally = Tally::default();
+        tally.search_work.set(search);
+        tally.attempt.set(attempt);
+        *tally.caps.borrow_mut() = caps.clone();
+        let er = match build_once(recipe, params, &tally) {
+            Err(er) if er.code == ErrorCode::Limit && (er.limit == Some(procgen::MAX_BUILD_WORK as f64) || tally.refused_for_work.get()) => er,
+            done => return done,
+        };
+        let chosen = tally.chosen.take();
+        search = tally.search_work.get().saturating_add(tally.work.get());
+        let lowerable: Vec<&Chosen> = chosen.iter().filter(|c| c.resolution > c.lowest).collect();
+        if lowerable.is_empty() || search > procgen::MAX_PERSON_SEARCH_WORK {
+            if chosen.is_empty() && attempt == 1 {
+                return Err(er);
+            }
+            let people: Vec<String> = chosen.iter().map(|c| format!("{} at resolution {}", c.path, c.resolution)).collect();
+            let why = if lowerable.is_empty() { format!("no person's grid is lower than {}", crate::homo::LEAST_RESOLUTION) } else { format!("the people's search has spent {search} of its {} work units", procgen::MAX_PERSON_SEARCH_WORK) };
+            let message = format!("{}; tried {attempt} time(s) ({}) and {why}: fewer levels of detail (\"lods\", {} here: each costs {} work units a triangle, the first a coarse rebuild of the recipe) or a lower \"resolution\" given to a person costs less", er.message, people.join(", "), recipe.lod_ratios.len(), crate::work::SIMPLIFY_TRIANGLE);
+            return Err(RecipeError { message, ..er });
+        }
+        // (By the square of what the try fell short by, a step at least: work grows about as
+        // the square of the grid.)
+        let ratio = match (er.measured, er.limit) {
+            (Some(m), Some(l)) if m > l && l > 0.0 => l / m,
+            _ => 1.0,
+        };
+        let step = crate::homo::RESOLUTION_STEP;
+        for c in lowerable {
+            let target = (f64::from(c.resolution) * ratio.sqrt()) as u32;
+            let by = c.resolution.saturating_sub(target).div_ceil(step).max(1) * step;
+            caps.insert(c.path.clone(), (c.resolution.saturating_sub(by).max(c.lowest), c.meshings));
+        }
+        attempt += 1;
+    }
+}
+
+/// One try of [`build_recipe`], its work counted in `tally`.
+fn build_once(recipe: &Recipe, params: &BuildParams, tally: &Tally) -> Result<Model, RecipeError> {
     let seed = params.seed.unwrap_or(recipe.seed);
     let mut stack = vec![recipe.name.clone()];
-    let tally = Tally::default();
     let per_point = if recipe.collider == ColliderKind::ConvexHull { crate::work::HULL_POINT } else { crate::work::TIER1_POINT };
-    tally.vertex_after.set(crate::work::ASSEMBLE_VERTEX + per_point);
-    let (mut built, vars) = build_parts(recipe, params.values, seed, params, &mut stack, &tally, false)?;
+    tally.after.set(After { per_point, levels: recipe.lod_ratios.len() as u64, edits: recipe.edits.len() as u64 });
+    let (mut built, vars) = build_parts(recipe, params.values, seed, params, &mut stack, tally, false)?;
     // (What the parts took: a coarse rebuild of them takes no more, where nothing is procedural.)
     let parts_work = tally.work.get();
-    apply_paint(&recipe.edits, &mut built, params.style, &tally)?;
+    apply_paint(&recipe.edits, &mut built, params.style, tally)?;
     let mut notes = Vec::new();
     let rig = match &recipe.rig {
         Some(def) => Some(build_rig(recipe, def, &Ctx { vars: &vars, style: params.style, seed, tally: &Tally::default(), coarse: false, paint: std::cell::Cell::new([1.0; 4]) })?),
@@ -1441,8 +1487,8 @@ pub fn build_recipe(recipe: &Recipe, params: &BuildParams) -> Result<Model, Reci
         None => Vec::new(),
     };
     let skin = rig.as_ref().map(|(r, _)| (r, &bindings[..]));
-    charge(&tally, "parts", built.iter().map(|b| b.shape.positions.len() as u64).sum::<u64>() * crate::work::ASSEMBLE_VERTEX)?;
-    let (lod0, assembled) = assemble_counted(&built.iter().map(|b| (&b.shape, b)).collect::<Vec<_>>(), skin, &tally, "parts")?;
+    charge(tally, "parts", built.iter().map(|b| b.shape.positions.len() as u64).sum::<u64>() * crate::work::ASSEMBLE_VERTEX)?;
+    let (lod0, assembled) = assemble_counted(&built.iter().map(|b| (&b.shape, b)).collect::<Vec<_>>(), skin, tally, "parts")?;
     lod0.validate().map_err(|er| e("parts", ErrorCode::InvalidMesh, er.to_string()))?;
     if lod0.triangle_count() == 0 {
         return Err(e("parts", ErrorCode::Geometry, "the model has no triangles (every part switched off?)"));
@@ -1498,7 +1544,7 @@ pub fn build_recipe(recipe: &Recipe, params: &BuildParams) -> Result<Model, Reci
         // a switch for nothing (parts kept with lod_detail 0 can make a model irreducible).
         let saves = |m: &MeshData| m.triangle_count() > 0 && m.triangle_count() as f32 <= 0.9 * prev as f32;
         if i == 0 && procedural {
-            if let Some(mesh) = coarse.get_or_init(recipe, params, seed, &built, skin, &lods[0], &tally)? {
+            if let Some(mesh) = coarse.get_or_init(recipe, params, seed, &built, skin, &lods[0], tally)? {
                 if saves(&mesh) {
                     coarse_used = true;
                     notes.push(format!("lods[{i}] ({ratio}): {COARSE_NOTE}, {} triangles (procedural parts)", mesh.triangle_count()));
@@ -1508,13 +1554,13 @@ pub fn build_recipe(recipe: &Recipe, params: &BuildParams) -> Result<Model, Reci
                 }
             }
         }
-        charge(&tally, &format!("lods[{i}]"), inputs.iter().map(|p| p.shape.triangle_count() as u64).sum::<u64>() * crate::work::SIMPLIFY_TRIANGLE)?;
+        charge(tally, &format!("lods[{i}]"), inputs.iter().map(|p| p.shape.triangle_count() as u64).sum::<u64>() * crate::work::SIMPLIFY_TRIANGLE)?;
         tally.simplified.set(tally.simplified.get() + 1);
         let simplified = match lod::simplify(&inputs, ratio, bounds.min, extent) {
             None => Err("no simplification keeps every part within tolerance"),
             Some((shapes, _cell)) => {
                 let pairs: Vec<(&Shape, &BuiltPart)> = shapes.iter().zip(&built).collect();
-                let mesh = assemble(&pairs, skin, &tally, &format!("lods[{i}]"))?;
+                let mesh = assemble(&pairs, skin, tally, &format!("lods[{i}]"))?;
                 mesh.validate().map_err(|er| e(&format!("lods[{i}]"), ErrorCode::InvalidMesh, er.to_string()))?;
                 if saves(&mesh) { Ok(mesh) } else { Err("saves under 10% over the previous LOD") }
             }
@@ -1523,7 +1569,7 @@ pub fn build_recipe(recipe: &Recipe, params: &BuildParams) -> Result<Model, Reci
             Ok(mesh) => mesh,
             // Clustering can't reduce small bevelled parts (each part's cell is capped by its
             // size): try the recipe rebuilt coarse instead, once, as the far level.
-            Err(why) => match if coarse_used { None } else { coarse.get_or_init(recipe, params, seed, &built, skin, &lods[0], &tally)? } {
+            Err(why) => match if coarse_used { None } else { coarse.get_or_init(recipe, params, seed, &built, skin, &lods[0], tally)? } {
                 Some(mesh) if saves(&mesh) => {
                     coarse_used = true;
                     notes.push(format!("lods[{i}] ({ratio}): {COARSE_NOTE}, {} triangles (clustering: {why})", mesh.triangle_count()));
@@ -1538,10 +1584,10 @@ pub fn build_recipe(recipe: &Recipe, params: &BuildParams) -> Result<Model, Reci
         lods.push(mesh);
         ratios.push(ratio);
     }
-    charge(&tally, "collider", lods[0].positions.len() as u64 * per_point)?;
+    charge(tally, "collider", lods[0].positions.len() as u64 * per_point)?;
     let (collider, note) = collider::fit(recipe.collider, &lods[0].positions);
     // A cancel during the fit (it stops early) fails here.
-    charge(&tally, "collider", 0)?;
+    charge(tally, "collider", 0)?;
     notes.extend(note);
     notes.extend(tally.notes.take());
     let mut materials = Vec::new();
@@ -1761,10 +1807,24 @@ struct Tally {
     /// Work spent finding a person's grid on meshes not used, against its own limit
     /// ([`procgen::MAX_PERSON_SEARCH_WORK`]).
     search_work: std::cell::Cell<u64>,
-    /// What the build charges for each vertex of its first level once its parts are made:
-    /// assembling it and its collider's point (0 where no recipe's collider is known; a
-    /// person's grid search reserves at least the assembling).
-    vertex_after: std::cell::Cell<u64>,
+    /// What follows the parts' meshes in this build, for a person's grid search to reserve
+    /// ([`procgen::Owed`]): the collider's charge a point, the levels of detail, the paint edits
+    /// (all 0 where no recipe is known).
+    after: std::cell::Cell<After>,
+    /// The positions and triangles of the pieces the parts made so far (an include's by its own
+    /// parts), and the coarse rebuild the people among them are estimated to cost: what the parts
+    /// before a person still owe after their meshes.
+    made_vertices: std::cell::Cell<u64>,
+    made_triangles: std::cell::Cell<u64>,
+    coarse_owed: std::cell::Cell<u64>,
+    /// Which try of the build this is, and the grids an earlier try lowered people to (a path:
+    /// the grid, and the meshings made for it so far) ([`build_recipe`]).
+    attempt: std::cell::Cell<u32>,
+    caps: std::cell::RefCell<BTreeMap<String, (u32, u32)>>,
+    /// The people whose grid this try chose within the reserve, and whether a person was refused
+    /// for its work.
+    chosen: std::cell::RefCell<Vec<Chosen>>,
+    refused_for_work: std::cell::Cell<bool>,
     /// What the shape being built noted of how round it is, until it has a slot.
     round_notes: std::cell::RefCell<Vec<crate::facet::Note>>,
     /// The round shapes so far, each on its slot, with what has been done to them since
@@ -1797,6 +1857,26 @@ struct Tally {
     simplified: std::cell::Cell<u64>,
     /// The coarse rebuild: 0 not made, 1 made whole, 2 stopped part way.
     coarse: std::cell::Cell<u8>,
+}
+
+/// What follows the parts' meshes in a build ([`Tally::after`]).
+#[derive(Clone, Copy, Debug, Default)]
+struct After {
+    /// The collider's charge for each vertex of the first level as assembled.
+    per_point: u64,
+    /// The recipe's levels of detail, and its paint edits.
+    levels: u64,
+    edits: u64,
+}
+
+/// A person whose grid a try of the build chose ([`Tally::chosen`]).
+#[derive(Clone, Debug)]
+struct Chosen {
+    path: String,
+    resolution: u32,
+    /// The least grid it may be lowered to, and the meshings made for it so far.
+    lowest: u32,
+    meshings: u32,
 }
 
 /// Most notes the parts of one build add to its model's ([`Tally::note`]).
@@ -2403,6 +2483,11 @@ fn build_parts(
             if tally.terrain.borrow().is_some() {
                 tally.terrain_transform.set(ctx.terrain_transform(&part.ops, tally.terrain_transform.get()));
             }
+        }
+        // (What the parts before a person owe after their meshes: [`procgen::Owed`].)
+        if !matches!(part.source, Source::Include { .. }) {
+            tally.made_vertices.set(tally.made_vertices.get().saturating_add(pieces.iter().map(|p| p.shape.positions.len() as u64).sum()));
+            tally.made_triangles.set(tally.made_triangles.get().saturating_add(pieces.iter().map(|p| p.shape.triangle_count() as u64).sum()));
         }
         out.extend(pieces);
     }

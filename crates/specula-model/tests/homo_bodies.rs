@@ -972,7 +972,7 @@ fn every_body_builds_at_the_shapes_defaults() {
     // its work and theirs together, over the build's.)
     let er = make(&at(2, r#", "smooth": 0.042, "resolution": 128"#)).expect_err("her mesh at 128 and its charges do not fit");
     assert_eq!(er.code, ErrorCode::Limit, "{er}");
-    assert!(er.message.contains("vertices' charges") && er.measured.is_some_and(|w| w > specula_model::MAX_BUILD_WORK as f64) && er.limit == Some(specula_model::MAX_BUILD_WORK as f64), "{er}");
+    assert!(er.message.contains("the charges after it") && er.measured.is_some_and(|w| w > specula_model::MAX_BUILD_WORK as f64) && er.limit == Some(specula_model::MAX_BUILD_WORK as f64), "{er}");
     // (A resolution the recipe gives is kept, and refused for work with what the count says.)
     let given = wrap(r#"{ "op": "homo", "sex": "male", "resolution": 160 }"#.to_string());
     let er = make(&given).expect_err("a resolution the recipe gives is kept");
@@ -1000,19 +1000,111 @@ fn a_person_crowded_for_triangles_is_searched() {
     assert_eq!((stat("resolution"), stat("resolution_from"), stat("meshings"), m.lods[0].content_hash()), (72.0, 128.0, 3.0, 0xd914_da30_7bbe_5429));
 }
 
-/// What the search does not reserve, a known fault (review 4 of the person, point 9; FABRICA.md,
-/// "The pelvis and the thighs, derived", the search's charge; its cause seen by review 5 on an
-/// instrumented build): the shape gains nothing after its mesh. The tallest lightest man at
-/// `smooth` 0.047, under his widest join (49.9 mm), is meshed at 128 with 9,787 positions, and
-/// the search reserves 2,500 (assembling) and 600 (the hull's point) for each. Assembling splits a
-/// vertex where its faces turn past the part's 30° and at texture seams, to 14,676 vertices, and
-/// the collider is charged 600 for each assembled one: 1,467,588,035 + 24,467,500 + 8,805,600 =
-/// 1,500,861,135, refused at the collider by 861,135. Held as it is: the test fails when he builds
-/// or the refusal moves (then take him off).
+/// What the search reserves (FABRICA.md, "The pelvis and the thighs, derived", the search's
+/// charge; review 5 of the person, its points 1 and 4): every charge after a person's mesh, with
+/// the collider's assembled vertices bounded by three times the triangles. The tallest lightest
+/// man at `smooth` 0.047, refused at the collider before (his 9,787 positions assembled into
+/// 14,676 vertices, 1,500,861,135 work units), is lowered to 120 in three meshings and builds
+/// closed (pinned in debug and in release).
 #[test]
-fn the_search_does_not_reserve_the_vertices_assembling_splits() {
+fn the_search_reserves_the_vertices_assembling_splits() {
     let l = homo::LIMIT_BODIES[6];
     let text = format!(r#"{{ "name": "homo", "lods": [], "parts": [ {{ "name": "flesh", "material": "skin", "shape": {{ "op": "homo", "sex": "male", "stature": {}, "weight": {}, "smooth": 0.047 }} }} ] }}"#, l.stature(), l.weight().unwrap());
-    let er = make(&text).expect_err("the known fault: refused at the collider");
-    assert_eq!((er.code, er.path.as_str(), er.measured, er.limit), (ErrorCode::Limit, "collider", Some(1_500_861_135.0), Some(specula_model::MAX_BUILD_WORK as f64)), "{er}");
+    let m = make(&text).unwrap_or_else(|er| panic!("{er}"));
+    let stat = |key: &str| m.extras.stats.iter().find(|(p, _)| p == "parts[0].shape").and_then(|(_, s)| s.get(key)).and_then(|v| v.as_f64()).unwrap_or(-1.0);
+    assert_eq!(m.lods[0].open_edge_count(), 0);
+    assert!(m.extras.work <= specula_model::MAX_BUILD_WORK, "{}", m.extras.work);
+    assert_eq!((stat("resolution"), stat("resolution_from"), stat("meshings"), stat("builds"), m.lods[0].content_hash()), (120.0, 128.0, 3.0, -1.0, 0x67dd_d1dc_e5da_7ff7));
+}
+
+/// A recipe without `"lods"` gets the levels `[0.5, 0.25]`, and a person's search reserves them
+/// (review 5 of the person, its point 4: the median man was refused at `lods[1]`, 1,535,234,827
+/// work units): the coarse rebuild on half the first grid and each level's simplification. The
+/// median man is lowered from 128 to 120 in three meshings and builds with three levels; the
+/// median woman is meshed once on her stature's grid, 119, with two (the second level saves too
+/// little over the coarse rebuild and is skipped). Pinned in debug and in release.
+#[test]
+fn the_median_people_build_with_the_default_levels() {
+    let mut got = Vec::new();
+    for sex in Sex::BOTH {
+        let b = Body::typical(sex);
+        let text = recipe(sex, b.stature(), Mass::Weight(b.weight()), &[], None).replacen(r#""lods": [], "#, "", 1);
+        let m = make(&text).unwrap_or_else(|er| panic!("the median {}: {er}", sex.name()));
+        let stat = |key: &str| m.extras.stats.iter().find(|(p, _)| p == "parts[0].shape").and_then(|(_, s)| s.get(key)).and_then(|v| v.as_f64()).unwrap_or(-1.0);
+        assert_eq!(m.lods[0].open_edge_count(), 0, "the median {}", sex.name());
+        got.push((sex.name(), stat("resolution"), stat("resolution_from"), stat("meshings"), m.lods.len(), m.lods[0].content_hash()));
+    }
+    assert_eq!(got, [("female", 119.0, -1.0, 1.0, 2, 0x75d6_dd63_379c_17a4), ("male", 120.0, 128.0, 3.0, 3, 0xa7de_4788_d278_2fb8)]);
+}
+
+/// Two people in one recipe (review 5 of the person, its point 5): the second person's search
+/// takes off what the first still owes after its mesh (its positions at assembling, its
+/// collider's points, its levels). With `"lods": []` the median man is meshed on 128 and the
+/// tallest heaviest woman lowered to 56, and the model builds (before, refused at the collider,
+/// 10,360,876 over).
+#[test]
+fn two_people_reserve_what_the_first_owes() {
+    let l = homo::LIMIT_BODIES[3];
+    assert_eq!(l.name, "female tallest 1.829 m heaviest 136.1 kg");
+    let text = format!(r#"{{ "name": "two", "lods": [], "parts": [ {{ "name": "a", "material": "skin", "shape": {{ "op": "homo", "sex": "male" }} }}, {{ "name": "b", "material": "skin", "shape": {{ "op": "homo", "sex": "female", "stature": {}, "weight": {} }}, "ops": [ {{ "op": "move", "by": [1, 0, 0] }} ] }} ] }}"#, l.stature(), l.weight().unwrap());
+    let m = make(&text).unwrap_or_else(|er| panic!("{er}"));
+    let stat = |path: &str, key: &str| m.extras.stats.iter().find(|(p, _)| p == path).and_then(|(_, s)| s.get(key)).and_then(|v| v.as_f64()).unwrap_or(-1.0);
+    assert_eq!(m.lods[0].open_edge_count(), 0);
+    assert_eq!((stat("parts[0].shape", "resolution"), stat("parts[1].shape", "resolution"), stat("parts[1].shape", "builds")), (128.0, 56.0, -1.0));
+}
+
+/// The build verifies the reserve (FABRICA.md, the search's charge): a later part's operations
+/// are not reserved by a person's search, and where the build's own charges then run past its
+/// work it is tried again with the person lowered, the try that failed charged to the search. The
+/// median man and a sphere displaced 32 times: refused in the first try, built in the second with
+/// the man on 120 (`builds` 2), the first try's work in the search's.
+#[test]
+fn a_build_past_its_work_is_tried_again_on_a_lower_grid() {
+    let ops: Vec<String> = (0..32).map(|i| format!(r#"{{ "op": "displace", "amount": 0.001, "scale": {}, "octaves": 6 }}"#, 1 + i)).collect();
+    let text = format!(r#"{{ "name": "two", "lods": [], "parts": [ {{ "name": "a", "material": "skin", "shape": {{ "op": "homo", "sex": "male" }} }}, {{ "name": "b", "material": "skin", "shape": {{ "op": "sphere", "radius": 0.2, "subdivisions": 5 }}, "ops": [ {} ] }} ] }}"#, ops.join(", "));
+    let m = make(&text).unwrap_or_else(|er| panic!("{er}"));
+    let stat = |key: &str| m.extras.stats.iter().find(|(p, _)| p == "parts[0].shape").and_then(|(_, s)| s.get(key)).and_then(|v| v.as_f64()).unwrap_or(-1.0);
+    assert!(m.extras.work <= specula_model::MAX_BUILD_WORK, "{}", m.extras.work);
+    assert_eq!((stat("resolution"), stat("resolution_from"), stat("builds")), (120.0, 128.0, 2.0));
+    let search = stat("search_work");
+    assert!(search > specula_model::MAX_BUILD_WORK as f64 * 0.9 && search <= specula_model::MAX_PERSON_SEARCH_WORK as f64, "search {search}");
+}
+
+/// Every body at the corpus's limits and each of the forty builds with the default levels of
+/// detail (review 5 of the person, its point 4: with them the median man and two limit bodies were
+/// refused), closed and within the build's work; and two people with the default levels are
+/// refused with the budget the second had and the tries made. Measured (release, 2026-12-06): of
+/// the thirteen, 4 lowered (the tallest heaviest woman and man to 112, the median man with
+/// `thighs` +3 `hips` −3 and with `legs` −3 `arms` +3 `hands` +3 to 120); of the forty, 10
+/// lowered, the least to 105; no build tried twice.
+#[test]
+#[ignore = "about 45 s in release: 53 people built with their levels; run with --include-ignored"]
+fn every_body_builds_with_the_default_levels() {
+    let mut bodies: Vec<(String, Sex, f64, Mass, Vec<(&str, f64)>)> = homo::LIMIT_BODIES.iter().map(|l| (l.name.to_string(), l.sex, l.stature(), l.weight().map_or(Mass::Build(0.0), Mass::Weight), l.traits.to_vec())).collect();
+    bodies.extend(forty().0);
+    let mut bad = Vec::new();
+    let (mut lowered, mut least) = ([0usize; 2], [f64::MAX; 2]);
+    for (k, (name, sex, stature, mass, set)) in bodies.iter().enumerate() {
+        let text = recipe(*sex, *stature, *mass, set, None).replacen(r#""lods": [], "#, "", 1);
+        match make(&text) {
+            Err(er) => bad.push(format!("{name}: {er}")),
+            Ok(m) => {
+                let stat = |key: &str| m.extras.stats.iter().find(|(p, _)| p == "parts[0].shape").and_then(|(_, s)| s.get(key)).and_then(|v| v.as_f64()).unwrap_or(-1.0);
+                if m.lods[0].open_edge_count() != 0 || m.extras.work > specula_model::MAX_BUILD_WORK || stat("builds") > 0.0 {
+                    bad.push(format!("{name}: {} open edges, work {}, builds {}", m.lods[0].open_edge_count(), m.extras.work, stat("builds")));
+                }
+                let set_of = usize::from(k >= homo::LIMIT_BODIES.len());
+                if stat("resolution_from") > 0.0 {
+                    lowered[set_of] += 1;
+                    least[set_of] = least[set_of].min(stat("resolution"));
+                }
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+    assert_eq!((lowered, least), ([4, 10], [112.0, 105.0]), "lowered (the thirteen, the forty) and the least grid of each");
+    let l = homo::LIMIT_BODIES[3];
+    let two = format!(r#"{{ "name": "two", "parts": [ {{ "name": "a", "material": "skin", "shape": {{ "op": "homo", "sex": "male" }} }}, {{ "name": "b", "material": "skin", "shape": {{ "op": "homo", "sex": "female", "stature": {}, "weight": {} }}, "ops": [ {{ "op": "move", "by": [1, 0, 0] }} ] }} ] }}"#, l.stature(), l.weight().unwrap());
+    let er = make(&two).expect_err("two people with the default levels need more than a build");
+    assert!(er.code == ErrorCode::Limit && er.path == "parts[1].shape" && er.message.contains("it had") && er.message.contains("tried 2 time(s)"), "{er}");
 }

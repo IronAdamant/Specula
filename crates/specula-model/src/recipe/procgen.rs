@@ -36,6 +36,113 @@ pub const MAX_BUILD_WORK: u64 = crate::work::MAX_BUILD;
 /// person's grid spends at most four times a build's work in all, every unit counted and said
 /// (the shape's stat, `search_work`). The tallest heaviest woman spends about 1.3 times besides.
 pub const MAX_PERSON_SEARCH_WORK: u64 = 3 * MAX_BUILD_WORK;
+
+/// How a person's meshing work falls to its coarse rebuild's grid: as the grid's ratio to this
+/// power. The engine's own estimate (measured between 48 and 128: the 1.8th to the 2.2nd power;
+/// the least, which falls least, is taken), verified by the build ([`super::build_recipe`]).
+const COARSE_WORK_POWER: f64 = 1.8;
+
+/// A mesh's counts: its work, positions and triangles.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Counts {
+    pub work: u64,
+    pub vertices: u64,
+    pub triangles: u64,
+}
+
+/// What the build charges after a person's mesh, as its grid search knows it (FABRICA.md, "The
+/// search's charge"; review 5 of the person, its points 1 and 4), in the order charged:
+/// - the paint edits, [`crate::work::PAINT_VERTEX`] a position for each (known);
+/// - `parts`, [`crate::work::ASSEMBLE_VERTEX`] a position (known);
+/// - with levels of detail, the coarse rebuild: the recipe again with this shape whole on half
+///   its first grid, then that mesh's positions at `ASSEMBLE_VERTEX` (counted, where a try of the
+///   search was that mesh; else the engine's estimate, the work by [`COARSE_WORK_POWER`] and the
+///   positions and triangles by the square of the grids' ratio);
+/// - each level simplified, [`crate::work::SIMPLIFY_TRIANGLE`] a triangle of the first level
+///   (known): every level, less the first where the coarse rebuild is predicted to save (its
+///   triangles at most 0.8 of the mesh's: the build takes it under 0.9);
+/// - the collider, its charge for each vertex of the first level as assembled, which splits a
+///   position where its faces turn past the part's smooth angle and at texture seams: not known
+///   when the grid is chosen, and bounded by three times the triangles (each assembled vertex is
+///   one corner of a triangle at least; proved, the finalizing makes no other).
+///
+/// The same for the parts built before it, from their positions and triangles, and the coarse
+/// rebuild the people among them were estimated to cost. Not reserved, and verified by the build:
+/// a part's or the recipe's operations after the mesh, later parts, other parts' coarse rebuild,
+/// textures.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Owed {
+    after: super::After,
+    vertices: u64,
+    triangles: u64,
+    coarse: u64,
+    coarse_res: u32,
+}
+
+/// [`Owed::after`] for one mesh: what grows with its grid, what does not, its coarse rebuild,
+/// and how many levels are simplified.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Following {
+    pub grows: u64,
+    pub fixed: u64,
+    pub coarse: u64,
+    pub simplified: u64,
+}
+
+impl Following {
+    pub(super) fn total(&self) -> u64 {
+        self.grows.saturating_add(self.fixed)
+    }
+
+    /// What it is, in words, for a refusal.
+    pub(super) fn said(&self, owed: Owed) -> String {
+        format!("{} work units: assembling and the collider's points, {} level(s) of detail simplified, a coarse rebuild of about {}, and about {} owed by the parts before it", self.total(), self.simplified, self.coarse, owed.before())
+    }
+}
+
+impl Owed {
+    pub(super) fn of(tally: &super::Tally, coarse_res: u32) -> Owed {
+        Owed { after: tally.after.get(), vertices: tally.made_vertices.get(), triangles: tally.made_triangles.get(), coarse: tally.coarse_owed.get(), coarse_res }
+    }
+
+    /// What each position is charged after its mesh, and each triangle (the collider's bound).
+    fn per_vertex(&self) -> u64 {
+        crate::work::ASSEMBLE_VERTEX.saturating_add(self.after.edits.saturating_mul(crate::work::PAINT_VERTEX))
+    }
+
+    fn per_triangle(&self, simplified: u64) -> u64 {
+        (3 * self.after.per_point).saturating_add(simplified.saturating_mul(crate::work::SIMPLIFY_TRIANGLE))
+    }
+
+    /// What the parts before it owe after their meshes (every level simplified).
+    pub(super) fn before(&self) -> u64 {
+        let charged = self.vertices.saturating_mul(self.per_vertex()).saturating_add(self.triangles.saturating_mul(self.per_triangle(self.after.levels)));
+        charged.saturating_add(if self.after.levels > 0 { self.coarse } else { 0 })
+    }
+
+    /// The charges after a mesh of counts `c` on the grid `at`, `seen` the coarse rebuild's own
+    /// mesh where a try counted it.
+    pub(super) fn after(&self, at: u32, c: Counts, seen: Option<Counts>) -> Following {
+        let levels = self.after.levels;
+        let coarse_mesh = (levels > 0).then(|| {
+            seen.unwrap_or_else(|| {
+                let q = f64::from(self.coarse_res) / f64::from(at.max(1));
+                let by = |x: u64, p: f64| (x as f64 * dmath::exp_f64(p * dmath::ln_f64(q))) as u64;
+                Counts { work: by(c.work, COARSE_WORK_POWER), vertices: by(c.vertices, 2.0), triangles: by(c.triangles, 2.0) }
+            })
+        });
+        let coarse = coarse_mesh.map_or(0, |k| k.work.saturating_add(k.vertices.saturating_mul(crate::work::ASSEMBLE_VERTEX)));
+        let simplified = match coarse_mesh {
+            None => 0,
+            Some(k) if k.triangles.saturating_mul(5) <= c.triangles.saturating_mul(4) => levels - 1,
+            Some(_) => levels,
+        };
+        let grows = c.vertices.saturating_mul(self.per_vertex()).saturating_add(c.triangles.saturating_mul(self.per_triangle(simplified)));
+        let before = self.vertices.saturating_mul(self.per_vertex()).saturating_add(self.triangles.saturating_mul(self.per_triangle(simplified)));
+        let fixed = before.saturating_add(coarse).saturating_add(if levels > 0 { self.coarse } else { 0 });
+        Following { grows, fixed, coarse, simplified }
+    }
+}
 /// Ops that only colour a shape (a terrain stays where its heights say).
 pub(super) const COLOUR_OPS: &[&str] = &["color", "gradient", "bands", "noise_tint", "ao", "ground_shade", "bevel_tint"];
 
@@ -838,8 +945,10 @@ impl Ctx<'_> {
             _ => 48,
         };
         let mut res = self.int(n, "resolution", usual, SDF_LEAST_RESOLUTION, sdf::MAX_RESOLUTION as i64)?;
+        // (The grid the build's coarse rebuild meshes this shape on, whatever grid is used here.)
+        let coarse_res = (res / 2).max(4);
         if self.coarse {
-            res = (res / 2).max(4);
+            res = coarse_res;
         }
         let bounds = match n.get("bounds") {
             Some(v) => {
@@ -854,7 +963,6 @@ impl Ctx<'_> {
         let room = MAX_MODEL_TRIANGLES.saturating_sub(self.tally.triangles.get()).min(MAX_PART_TRIANGLES);
         let max_work = self.work_left(&n.path, sdf::MAX_WORK)?;
         let opts_at = |resolution, max_work| sdf::MeshOptions { resolution, bounds, seed: stream_seed(self.seed, &n.path), max_triangles: room, max_work, color: self.paint.get() };
-        let mut meshed = sdf::mesh(&tree, &opts_at(res, max_work));
         // A person's grid is chosen by what its body costs, not by its stature alone (review 2 of
         // the person: the tallest heaviest woman, and the median man with the widest join, need
         // more work at the stature's grid than a build may spend). Refused for work, the grid is
@@ -869,10 +977,48 @@ impl Ctx<'_> {
         // from the count, with the step it says fits, meshed no more. Every try but the mesh used
         // is charged to the build's search ([`MAX_PERSON_SEARCH_WORK`]); the mesh used is
         // charged to the build's work as any.
+        // The charges after the mesh are reserved with it (FABRICA.md, "The search's charge"):
+        // what is known when the grid is chosen, a proved bound where only that is known, the
+        // engine's estimate for the coarse rebuild; the build verifies them and, where they were
+        // more, tries again on a lower grid ([`super::build_recipe`]).
         let given = n.get("resolution").is_some();
-        let (first, mut tries, mut fits_at, mut estimated) = (res, 1u32, None, false);
+        let person = person_resolution.is_some() && !self.coarse;
+        let first = res;
+        // (An earlier try of this build that ran past its work lowered this person's grid: it
+        // starts there, its meshings counted on.)
+        let mut tries_before = 0u32;
+        if person && !given {
+            if let Some(&(cap, made)) = self.tally.caps.borrow().get(&n.path) {
+                res = res.min(cap);
+                tries_before = made;
+            }
+        }
+        let (mut tries, mut fits_at, mut estimated) = (1u32, None, false);
         let least = crate::homo::LEAST_RESOLUTION.min(res);
-        if person_resolution.is_some() && !self.coarse && res > least {
+        let owed = Owed::of(self.tally, coarse_res);
+        let mut meshed = sdf::mesh(&tree, &opts_at(res, max_work));
+        // What the build charges after a mesh (review 4 of the person, its point 9; review 5,
+        // its points 1, 4 and 5): a mesh is used only if its work and those charges fit what is
+        // left ([`Owed`]). The coarse rebuild meshes this shape whole on `coarse_res`: where a try
+        // here was that mesh, its counts are the rebuild's own.
+        let coarse_seen: std::cell::Cell<Option<Counts>> = std::cell::Cell::new(None);
+        let counts = |r: &Result<(Shape, sdf::SdfStats), sdf::SdfError>| r.as_ref().ok().map(|(s, st)| Counts { work: st.work, vertices: s.positions.len() as u64, triangles: s.triangle_count() as u64 });
+        let note_coarse = |at: u32, r: &Result<(Shape, sdf::SdfStats), sdf::SdfError>| {
+            if at == coarse_res {
+                if let Some(c) = counts(r) {
+                    coarse_seen.set(Some(c));
+                }
+            }
+        };
+        let after = |at: u32, r: &Result<(Shape, sdf::SdfStats), sdf::SdfError>| counts(r).map(|c| owed.after(at, c, coarse_seen.get()));
+        let short = |at: u32, r: &Result<(Shape, sdf::SdfStats), sdf::SdfError>| matches!((r, after(at, r)), (Ok((_, st)), Some(a)) if st.work.saturating_add(a.total()) > max_work);
+        // (Whether a lower grid was found to fit by the reserve: where none was, the mesh is used
+        // as it is and the build's own charges say what it needs.)
+        let mut none_fits = false;
+        if person {
+            note_coarse(res, &meshed);
+        }
+        if person && res > least {
             let over = |r: &Result<(Shape, sdf::SdfStats), sdf::SdfError>, cap: u64| matches!(r, Err(er) if er.limit && er.max == Some(cap as f64));
             let spent = |r: &Result<(Shape, sdf::SdfStats), sdf::SdfError>, cap: u64| match r {
                 Ok((_, st)) => st.work,
@@ -885,25 +1031,11 @@ impl Ctx<'_> {
             // (The step at or under `x` on the grid `res - k * step`, and never under the least.)
             let lowest = res - (res - least) / step * step;
             let down = |x: u32| if x >= res { res } else { res.saturating_sub((res - x).div_ceil(step) * step).max(lowest) };
-            // What the build charges for each of its vertices once it is made (assembling it,
-            // and the recipe's collider's point): a mesh is used only if its work and that fit
-            // what is left (review 4 of the person, its point 9: the tallest heaviest man joined
-            // 15 cm wide was meshed at 80 within the work and refused at assembling). Known not
-            // reserved here (review 5 of the person, its point 1): assembling splits vertices
-            // where faces turn past the part's smooth angle and at texture seams, and the collider
-            // is charged for the assembled ones (9,787 positions to 14,676 on the tallest
-            // lightest man at `smooth` 0.047); what earlier parts still owe; the levels of detail.
-            let reserve = self.tally.vertex_after.get().max(crate::work::ASSEMBLE_VERTEX);
-            let after = |r: &Result<(Shape, sdf::SdfStats), sdf::SdfError>| match r {
-                Ok((s, _)) => (s.positions.len() as u64).saturating_mul(reserve),
-                Err(_) => 0,
-            };
-            let short = |r: &Result<(Shape, sdf::SdfStats), sdf::SdfError>| matches!(r, Ok((_, st)) if st.work.saturating_add(after(r)) > max_work);
             // (A first mesh refused for its triangles is lowered as one refused for its work:
             // a coarser grid has fewer.)
             let crowded = |r: &Result<(Shape, sdf::SdfStats), sdf::SdfError>| matches!(r, Err(er) if er.limit && er.max == Some(room as f64));
-            if over(&meshed, max_work) || short(&meshed) || crowded(&meshed) {
-                // (A mesh that fits its own work and not its vertices' charges is charged to the
+            if over(&meshed, max_work) || short(res, &meshed) || crowded(&meshed) {
+                // (A mesh that fits its own work and not the charges after it is charged to the
                 // search when another is used, and to the build when it is.)
                 let first_kept = meshed.is_ok();
                 if !first_kept {
@@ -918,7 +1050,8 @@ impl Ctx<'_> {
                     }
                     let tried = sdf::mesh(&tree, &opts_at(probe, cap));
                     tries += 1;
-                    if !over(&tried, cap) && !short(&tried) {
+                    note_coarse(probe, &tried);
+                    if !over(&tried, cap) && !short(probe, &tried) {
                         counted = Some((probe, tried, cap));
                         break;
                     }
@@ -941,22 +1074,40 @@ impl Ctx<'_> {
                     }
                     Some((probe, tried, cap)) => {
                         let w0 = spent(&tried, cap).max(1);
-                        // (Its work and its vertices' charges both grow about as the square of
-                        // the resolution, and so do its triangles.)
-                        let total = w0.saturating_add(after(&tried));
-                        let tris = tried.as_ref().map_or(1, |(s, _)| s.triangle_count().max(1));
-                        let fits = (max_work as f64 / total as f64).min(room as f64 / tris as f64);
-                        let grown = f64::from(probe) * fits.sqrt();
-                        let est = down((grown as u32).min(res - 1)).max(probe);
+                        // (The finest step under the first whose work, triangles and the charges
+                        // after it fit: its work, positions and triangles grown from the counted
+                        // mesh as the square of the grid, or, where the first mesh was counted
+                        // whole too, as the power the two counts give between them; the coarse
+                        // rebuild and what the parts before it owe do not move with it. One try
+                        // confirms it.)
+                        let c0 = counts(&tried).unwrap_or_default();
+                        let c1 = if first_kept { counts(&meshed) } else { None };
+                        let span = dmath::ln_f64(f64::from(res) / f64::from(probe));
+                        let power = |a: u64, b: u64| if a > 0 && b > a && span > 0.0 { dmath::ln_f64(b as f64 / a as f64) / span } else { 2.0 };
+                        let grow = |x: u64, y: Option<u64>, at: u32| {
+                            let p = y.map_or(2.0, |y| power(x, y));
+                            (x as f64 * dmath::exp_f64(p * dmath::ln_f64(f64::from(at) / f64::from(probe)))) as u64
+                        };
+                        let mut est = probe;
+                        let mut at = down(res - 1);
+                        while at > probe {
+                            let c = Counts { work: grow(c0.work, c1.map(|c| c.work), at), vertices: grow(c0.vertices, c1.map(|c| c.vertices), at), triangles: grow(c0.triangles, c1.map(|c| c.triangles), at) };
+                            if c.work.saturating_add(owed.after(at, c, coarse_seen.get()).total()) <= max_work && c.triangles <= room as u64 {
+                                est = at;
+                                break;
+                            }
+                            at = down(at - 1);
+                        }
                         if given {
                             charge(w0);
                             fits_at = Some(est);
                             estimated = est > probe;
-                            // (A given grid whose mesh fits its work and not its vertices'
-                            // charges is refused here, with the grid that fits.)
+                            // (A given grid whose mesh fits its work and not the charges after it
+                            // is refused here, with the grid that fits.)
                             if first_kept {
-                                let total = spent(&meshed, max_work).saturating_add(after(&meshed));
-                                meshed = Err(sdf::SdfError { limit: true, message: format!("its mesh and its vertices' charges ({reserve} work units a vertex: assembling, and the collider's point) need more than the {max_work} work units left"), measured: Some(total as f64), max: Some(max_work as f64) });
+                                let following = after(res, &meshed).unwrap_or_default();
+                                let total = spent(&meshed, max_work).saturating_add(following.total());
+                                meshed = Err(sdf::SdfError { limit: true, message: format!("its mesh and the charges after it ({}) need more than the {max_work} work units left", following.said(owed)), measured: Some(total as f64), max: Some(max_work as f64) });
                             }
                         } else {
                             let mut used = (probe, tried);
@@ -964,7 +1115,8 @@ impl Ctx<'_> {
                             if est > probe && cap_confirm > 0 {
                                 let confirm = sdf::mesh(&tree, &opts_at(est, cap_confirm));
                                 tries += 1;
-                                if confirm.is_ok() && !short(&confirm) {
+                                note_coarse(est, &confirm);
+                                if confirm.is_ok() && !short(est, &confirm) {
                                     charge(w0);
                                     used = (est, confirm);
                                 } else {
@@ -978,18 +1130,30 @@ impl Ctx<'_> {
                             meshed = used.1;
                         }
                     }
-                    None => {}
+                    None => none_fits = true,
                 }
+            }
+        }
+        // What the coarse rebuild of a person is estimated to cost, owed by it to the parts after
+        // it; and a person whose grid was chosen here within the reserve is one the build may
+        // lower if its own charges say the reserve was short.
+        if let (true, Some(c)) = (person, counts(&meshed)) {
+            self.tally.coarse_owed.set(self.tally.coarse_owed.get().saturating_add(owed.after(res, c, coarse_seen.get()).coarse));
+            if !given && !none_fits && !short(res, &meshed) {
+                let step = crate::homo::RESOLUTION_STEP;
+                self.tally.chosen.borrow_mut().push(Chosen { path: n.path.clone(), resolution: res, lowest: res - (res - least) / step * step, meshings: tries_before + tries });
             }
         }
         let (mut shape, st) = meshed.map_err(|er| {
             let mut message = if body.is_some() { format!("the body: {}", er.message) } else { er.message };
             if person_resolution.is_some() && er.limit && er.max == Some(max_work as f64) {
+                self.tally.refused_for_work.set(true);
                 message += &match fits_at {
                     Some(r) if estimated => format!("; resolution {r} should fit (on steps of {} down from this one), estimated from the work counted on a coarser grid, which grows about as the square of the resolution", crate::homo::RESOLUTION_STEP),
                     Some(r) => format!("; resolution {r} fits (on steps of {} down from this one)", crate::homo::RESOLUTION_STEP),
                     None => format!("; no resolution down to {} fits", crate::homo::LEAST_RESOLUTION),
                 };
+                message += &format!("; it had {max_work} of the build's {MAX_BUILD_WORK} work units ({} spent by the parts before it, which owe about {} more after their meshes)", MAX_BUILD_WORK.saturating_sub(max_work), owed.before());
             }
             let mut out = e(&n.path, if er.limit { ErrorCode::Limit } else { ErrorCode::Geometry }, message);
             out.measured = er.measured;
@@ -1054,11 +1218,15 @@ impl Ctx<'_> {
         // (A person: how many meshings found its grid, the grid first tried where it was
         // lowered, and the work the build's search for grids has spent: review 3 of the person.)
         if person_resolution.is_some() {
-            j.push(("meshings", Json::from(tries)));
+            j.push(("meshings", Json::from(tries_before + tries)));
             if res != first {
                 j.push(("resolution_from", Json::from(first)));
             }
             j.push(("search_work", Json::from(self.tally.search_work.get())));
+            // (The build was tried again on a lower grid after its own charges ran past its work.)
+            if self.tally.attempt.get() > 1 {
+                j.push(("builds", Json::from(self.tally.attempt.get())));
+            }
         }
         // (Which primitive made its triangles: how many were asked, at what work of the
         // build's own limit for it, and how many were left unanswered, no record's.)

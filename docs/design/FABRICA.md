@@ -472,32 +472,78 @@ point, every one within its tolerance; the same bytes in debug and release), and
 known miss is now the heaviest men's chest girth. The tallest heaviest woman now builds at the
 full grid of 128 in one meshing (1.23e9 work units, under a build's 1.5e9).
 
-*The search's charge* (review 4 of the person, point 9; lanes 16 and 17). A person's grid search
-kept a mesh whose own work fitted and whose vertices' charges after it (assembling, 2,500 work
-units a vertex, and the collider's point) did not, and the build was refused after the mesh.
-Now a mesh is used only if its work and its vertices times those charges fit what is left; a
-first mesh that fits its work and not its charges is searched as one over its work, and so is a
-first mesh refused for its triangles (it was not searched before). The lowered pins, whose
-widths 0.2 and 0.1 are refused now, are re-taken at widths a body may ask: the tallest lightest
-woman at 0.042 (her first mesh on 128 fits its work and not its charges; asked for 128 she is
-refused naming them) and the tallest lightest man at 0.049 (his first mesh is over the work),
-each lowered to 120 in three meshings; and a man crowded for triangles by six spheres is
-lowered to 72. No body that may be asked is lowered to the half grid itself (two meshings), so
-that path is not held. **A known fault, held as it is** (its cause seen by review 5 of the
-person, its point 1, on an instrumented build): the shape gains nothing after its mesh. The
-tallest lightest man at `smooth` 0.047 is meshed at 128 with 9,787 positions (9,872 at 0.0465),
-and `parts` charges 9,787 × 2,500 as reserved; then assembling (`Shape::finalize_with_uvs`)
-splits a vertex where its faces turn past the part's smooth angle (30°) and at texture seams,
-to 14,676 vertices (14,825 at 0.0465), and the collider is charged 600 for each **assembled**
-vertex: 8,805,600 against the 5,872,200 the search reserved. 1,467,588,035 (the mesh and
-assembling) + 24,467,500 + 8,805,600 = 1,500,861,135, over the build's 1,500,000,000 by 861,135
-(`the_search_does_not_reserve_the_vertices_assembling_splits`). In a recipe of two people the
-second's search does not subtract what the first still owes after its mesh (its 2,500 a vertex
-at `parts` and its collider's points): the median man and the tallest heaviest woman are refused
-at the collider, 10,360,876 over. Nor are the levels of detail reserved: a recipe without
-`"lods"` gets `[0.5, 0.25]`, and with them the median man is refused at `lods[1]`
-(1,535,234,827), as are two of the thirteen limit bodies (review 5, its point 4; the same on
-the base before this lane), so "every body builds" held only with `"lods": []`.
+*The search's charge* (review 4 of the person, point 9; lanes 16 to 18; review 5, its points 1
+and 4). A person's grid search kept a mesh whose own work fitted and whose charges after it did
+not, and the build was refused after the mesh. **What review 5 saw** (an instrumented build): the
+shape gains nothing after its mesh. The tallest lightest man at `smooth` 0.047 was meshed at 128
+with 9,787 positions; assembling (`Shape::finalize_with_uvs`) splits a vertex where its faces turn
+past the part's smooth angle (30°) and at texture seams, to 14,676 vertices, and the collider is
+charged 600 for each assembled one: 1,467,588,035 + 24,467,500 + 8,805,600 = 1,500,861,135, over
+by 861,135. Two people were refused at the collider (10,360,876 over: the second's search did not
+take off what the first still owed), and with the default levels `[0.5, 0.25]` (a recipe without
+`"lods"`) the median man at `lods[1]` (1,535,234,827), as were two of the thirteen limit bodies:
+"every body builds" held only with `"lods": []`.
+
+**Every charge after a person's mesh, in the order the build makes it** (`recipe.rs`,
+`build_once`; `procgen::Owed`), with `V` the mesh's positions, `T` its triangles, `n` the
+recipe's levels, `e` its paint edits, `p` the collider's charge a point (600 a hull, 30
+otherwise):
+1. the paint edits, `V · e · 12` (known);
+2. `parts`, `V · 2,500` (known);
+3. a body's field normals (`FieldNormals::shade`): none for a person, whose part has no field;
+4. with `n > 0`, the coarse rebuild: the whole recipe again, this shape meshed whole on half its
+   first grid (`(r_0/2)`, whatever grid is used), then that mesh's positions `V_c · 2,500`.
+   **Counted** where a try of the search was that mesh (its probe at the half grid is, for every
+   body first meshed on 128); **else the engine's estimate**: `W_c = W (r_c/r)^1.8` (the least of
+   the measured powers 1.8 to 2.2, which falls least), `V_c` and `T_c` by the square;
+5. each level simplified, `T · 3,000` (known), on every level less the first where the coarse
+   rebuild is predicted to save (its triangles at most 0.8 of the mesh's; the build keeps it
+   under 0.9): an estimate where `T_c` is;
+6. the collider, `p` for each vertex of the first level **as assembled**: not known when the grid
+   is chosen; **bounded by `3T`, proved**: the finalizing makes each vertex at one corner of a
+   triangle and no other (on the bodies measured the assembled count is 1.16 to 1.63 `V`,
+   about 0.6 to 0.8 `T`, so with a hull the bound reserves 1.3e3 to 1.4e3 work units a triangle
+   more than is charged: about 30 million on the median man at 128, 2% of a build).
+
+The same charges for the parts built before it, from their positions and triangles, and the
+coarse rebuild the people among them were estimated to cost, are taken off what is left for it:
+a second person reserves what the first owes. **Not reserved** (not known when the grid is
+chosen): a part's or the recipe's operations after the mesh, later parts, other parts' coarse
+rebuild, textures. A mesh is used only if its work and all of that fit what is left; a first mesh
+that fits its work and not that is searched as one over its work, and so is one refused for its
+triangles. The step searched for is the finest under the first whose work, positions and
+triangles, grown from the counted mesh (by the power the first and the counted mesh give between
+them where both were counted whole, else by the square), fit with their charges; one meshing
+confirms it, else the counted mesh is used.
+
+**The build verifies it** (`build_recipe`): where a try runs past the build's work (a charge's
+limit, or a person refused for its work), every person whose grid that try chose within the
+reserve (not one given its `resolution`, not one for which no grid was found to fit) is lowered by
+the square root of what the try fell short by, a step at least, and the build is tried again; the
+whole work of the try that failed is charged to the people's search (`MAX_PERSON_SEARCH_WORK`,
+three builds' work), and when that is spent, or no person can be lowered, the refusal says how
+many tries were made, at which grids, and that fewer levels or a lower `resolution` costs less.
+The person's stat `builds` says a build that was tried again. A person refused for its work names
+the work it had, what the parts before it spent and what they owe.
+
+What it gives (release, 2026-12-06): every body at the limits and each of the forty builds with
+the default levels, none tried twice (`every_body_builds_with_the_default_levels`, ignored, about
+45 s): of the thirteen, 4 lowered (the tallest heaviest woman and man to 112, the median man with
+`thighs` +3 `hips` −3 and with `legs` −3 `arms` +3 `hands` +3 to 120); of the forty, 10, the least
+to 105. The median man with the default levels is lowered from 128 to 120 in three meshings
+(1.40e9 work units) and the median woman meshed once on 119 (`the_median_people_build_with_the_
+default_levels`); with `"lods": []` every one of the thirteen is meshed once on its stature's grid,
+as before. The tallest lightest man at 0.047 now builds on 120
+(`the_search_reserves_the_vertices_assembling_splits`). The lowered pins did not move (the
+tallest lightest woman at 0.042 and man at 0.049, each lowered to 120 in three meshings, the same
+bytes), nor the crowded man's (72). Two people: with `"lods": []` the median man on 128 and the
+tallest heaviest woman lowered to 56 build (`two_people_reserve_what_the_first_owes`); with the
+default levels the two coarse rebuilds alone are about 0.65e9 work units and they are refused
+after two tries, the second person's budget named. A later part's operations that are not
+reserved are found by the build: the median man and a sphere displaced 32 times are refused in
+the first try and built in the second with the man on 120
+(`a_build_past_its_work_is_tried_again_on_a_lower_grid`). No body that may be asked is lowered to
+the half grid itself (two meshings), so that path is not held.
 
 The property itself is tested (`the_thighs_are_two_outlines_under_the_crotch`): every body at
 the limits and each of the forty, cut level halfway between the measured crotch and the knee's
