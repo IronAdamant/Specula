@@ -12,6 +12,9 @@
 //!   the width, by its two programmes, both bounds at both ends always.
 //! - **Item 4, a part's enclosure** ([`Parts`], R1 to R13, in `pars`): written once, generic
 //!   over the number, so that its `f64` instance is the same expression.
+//! - **Item 5, the body's enclosure** ([`Body`], R14 to R19, in `totum`): `[E]` of the whole
+//!   field over a box or at a point, culled ([`Body::value`]) or every part joined
+//!   ([`Body::whole`]), both of the same `E`; [`proved`] says whether a reading proves anything.
 //!
 //! The powers, roots and the gauge (I5 to I7, item 2) are on `Iv` itself ([`Iv::pow`],
 //! [`Iv::root`], [`Iv::gauge`]).
@@ -257,6 +260,9 @@ pub fn join(values: &[Iv], k: Iv) -> Iv {
 
 mod pars;
 pub use pars::Parts;
+
+mod totum;
+pub use totum::{proved, Body};
 
 #[cfg(test)]
 mod tests;

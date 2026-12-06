@@ -384,18 +384,51 @@ impl Parts {
     pub fn part_f64(&self, i: usize, x: [f64; 3]) -> f64 {
         part(&self.numbers[i], &self.middles[i], x)
     }
+
+    /// Part `i`'s capsule term over the box, enclosed (R14's cull reads it).
+    pub(crate) fn capsule(&self, i: usize, x: Iv3) -> Iv {
+        capsule(&self.numbers[i], &self.enclosed[i], x.0)
+    }
 }
 
 /// R1: the point in the part's exact frame; then the bone's rows or the swell's.
 pub(crate) fn part<N: Num>(numbers: &PartNumbers, inp: &Inputs<N>, x: [N; 3]) -> N {
-    let o = inp.origin;
-    let d = [x[0] - N::of(o[0]), x[1] - N::of(o[1]), x[2] - N::of(o[2])];
-    let row = |r: [N; 3]| d[0] * r[0] + d[1] * r[1] + d[2] * r[2];
-    let l = [row(inp.frame[0]), row(inp.frame[1]), row(inp.frame[2])];
+    let l = local(inp, x);
     match numbers {
         PartNumbers::Bone(s) => bone(s, inp, l),
         PartNumbers::Swell(e) => swell(e, l),
     }
+}
+
+/// The part's capsule term alone, the same expression as [`part_and_capsule`]'s (R14's cull
+/// reads it before the part's value is asked).
+pub(crate) fn capsule<N: Num>(numbers: &PartNumbers, inp: &Inputs<N>, x: [N; 3]) -> N {
+    let l = local(inp, x);
+    match numbers {
+        PartNumbers::Bone(s) => bone_capsule(s, l),
+        PartNumbers::Swell(e) => swell_capsule(e, l),
+    }
+}
+
+/// R1: the point in the part's exact frame.
+fn local<N: Num>(inp: &Inputs<N>, x: [N; 3]) -> [N; 3] {
+    let o = inp.origin;
+    let d = [x[0] - N::of(o[0]), x[1] - N::of(o[1]), x[2] - N::of(o[2])];
+    let row = |r: [N; 3]| d[0] * r[0] + d[1] * r[1] + d[2] * r[2];
+    [row(inp.frame[0]), row(inp.frame[1]), row(inp.frame[2])]
+}
+
+/// R2's capsule term `√(g² + v² + w²) − R`, `g(t) = t − clamp(t, t₀, t_J)` non-decreasing (I3).
+fn bone_capsule<N: Num>(s: &ShaftNumbers, l: [N; 3]) -> N {
+    let (t0, tj) = (f64::from(s.t0), f64::from(s.t1));
+    let past = move |x: N| x - x.clamp(t0, tj);
+    let g = l[0].rising(past);
+    (g.sqr() + l[1].sqr() + l[2].sqr()).sqrt() - N::of(f64::from(s.radius))
+}
+
+/// A swell's capsule term `|l| − most`.
+fn swell_capsule<N: Num>(e: &EggNumbers, l: [N; 3]) -> N {
+    (l[0].sqr() + l[1].sqr() + l[2].sqr()).sqrt() - N::of(f64::from(e.most))
 }
 
 fn hull<N: Num>(acc: Option<N>, v: N) -> Option<N> {
@@ -416,10 +449,8 @@ fn piece_of(s: &ShaftNumbers, tau: f64) -> usize {
 fn bone<N: Num>(s: &ShaftNumbers, inp: &Inputs<N>, l: [N; 3]) -> N {
     let (t0, tj) = (f64::from(s.t0), f64::from(s.t1));
     let t = l[0];
-    // R2: g(t) = t − clamp(t, t₀, t_J), non-decreasing (I3).
-    let past = move |x: N| x - x.clamp(t0, tj);
-    let g = t.rising(past);
-    let c = (g.sqr() + l[1].sqr() + l[2].sqr()).sqrt() - N::of(f64::from(s.radius));
+    // R2: the capsule term.
+    let c = bone_capsule(s, l);
     // R3: τ, every piece its interval allows (I2), `f` with the exact span.
     let tau = t.clamp(t0, tj);
     let (lo, hi) = tau.ends();
@@ -545,6 +576,6 @@ fn weak<N: Num>(s: &ShaftNumbers, inp: &Inputs<N>, l: [N; 3], i: usize, f: N) ->
 fn swell<N: Num>(e: &EggNumbers, l: [N; 3]) -> N {
     let inv = e.inv.map(|v| N::of(f64::from(v)));
     let k = ((l[0] * inv[0]).sqr() + (l[1] * inv[1]).sqr() + (l[2] * inv[2]).sqr()).sqrt();
-    let c = (l[0].sqr() + l[1].sqr() + l[2].sqr()).sqrt() - N::of(f64::from(e.most));
+    let c = swell_capsule(e, l);
     (N::of(f64::from(e.least)) * (k - N::of(1.0))).max(c)
 }

@@ -642,6 +642,19 @@ pub(crate) enum PartNumbers {
     Swell(EggNumbers),
 }
 
+/// A seam's stored numbers as its width reads them (7.8; DISTANCE_FIELDS.md 7.15, R15 to R17):
+/// its centre, half thickness, radius, own width, softening and group. A copy: read only by the
+/// enclosure of the exact field (`crate::inclusio`).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct SeamNumbers {
+    pub(crate) centre: V3,
+    pub(crate) half: f32,
+    pub(crate) radius: f32,
+    pub(crate) width: f32,
+    pub(crate) soft: f32,
+    pub(crate) group: u8,
+}
+
 /// A bone's frame as its field takes it: its direction (+Y for a point), toward its side, and
 /// across.
 pub fn bone_frame(bone: &Bone) -> [V3; 3] {
@@ -2076,6 +2089,13 @@ impl Flesh {
     /// Seam `j`'s normal as stored (of length one within a few roundings; 7.8).
     pub(crate) fn seam_normal(&self, j: usize) -> V3 {
         self.seams[j].normal
+    }
+
+    /// Seam `j`'s stored numbers, copied as its width reads them (DISTANCE_FIELDS.md 7.15, R15
+    /// to R17: the parameters `E` takes exactly). Nothing the field computes reads this copy.
+    pub(crate) fn seam_numbers(&self, j: usize) -> SeamNumbers {
+        let s = &self.seams[j];
+        SeamNumbers { centre: s.centre, half: s.half, radius: s.radius, width: s.width, soft: s.soft, group: s.group }
     }
 
     /// Part `i`'s stored numbers, copied as its field reads them (DISTANCE_FIELDS.md 7.15,

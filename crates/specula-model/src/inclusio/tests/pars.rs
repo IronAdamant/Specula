@@ -12,25 +12,25 @@ use specula_core::dmath;
 use specula_core::intervallum::{Iv, Iv3};
 
 /// `2⁻⁵³`, the unit roundoff of `f64`.
-const U64: f64 = 1.0 / 9_007_199_254_740_992.0;
+pub(super) const U64: f64 = 1.0 / 9_007_199_254_740_992.0;
 
 /// (c)'s tolerance, a share of `|x|₁ + W`: five times the worst measured, `6.24e-8` over the
 /// 117,836 points of (a) (2026-12-06; 2⁻¹⁷, the text's bound, is `7.6e-6`).
 const SAME_AS_CARO: f64 = 5.0 * 6.24e-8;
 
-type D3 = [f64; 3];
+pub(super) type D3 = [f64; 3];
 
-fn sub(a: D3, b: D3) -> D3 {
+pub(super) fn sub(a: D3, b: D3) -> D3 {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
-fn dot(a: D3, b: D3) -> f64 {
+pub(super) fn dot(a: D3, b: D3) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
-fn unit(a: D3) -> D3 {
+pub(super) fn unit(a: D3) -> D3 {
     let l = dot(a, a).sqrt();
     [a[0] / l, a[1] / l, a[2] / l]
 }
-fn d3(v: [f32; 3]) -> D3 {
+pub(super) fn d3(v: [f32; 3]) -> D3 {
     v.map(f64::from)
 }
 
@@ -67,7 +67,7 @@ fn gauge64(p: f64, a: f64, b: f64) -> f64 {
 /// **(d)'s oracle**: `E_i` in `f64` with the exact derived numbers (the frame from the facts,
 /// the span as the `f64` difference of the stations, `1 + σ²` in `f64`, `1/p` in `f64`), written
 /// apart from the generic code.
-fn oracle(n: &PartNumbers, facts: Facts, x: D3) -> f64 {
+pub(super) fn oracle(n: &PartNumbers, facts: Facts, x: D3) -> f64 {
     let [e, s, w] = frame64(facts);
     match n {
         PartNumbers::Bone(b) => {
@@ -167,14 +167,14 @@ struct Measured {
 }
 
 /// One body's parts and what each needs, made under the faults set now.
-struct Body {
-    flesh: Flesh,
+pub(super) struct Body {
+    pub(super) flesh: Flesh,
     parts: Parts,
-    numbers: Vec<PartNumbers>,
-    facts: Vec<Facts>,
+    pub(super) numbers: Vec<PartNumbers>,
+    pub(super) facts: Vec<Facts>,
 }
 
-fn body(flesh: Flesh) -> Body {
+pub(super) fn body(flesh: Flesh) -> Body {
     let derived = Derived::of(&flesh);
     let parts = Parts::of(&flesh, &derived);
     let numbers = (0..flesh.parts()).map(|i| flesh.part_numbers(i)).collect();
@@ -184,7 +184,7 @@ fn body(flesh: Flesh) -> Body {
 
 /// The bodies of (a): the item-1 set (200 random chains, the median man and woman) and a thigh
 /// whose size steps at its top, so that it takes 7.13's local divisor.
-fn all_bodies() -> Vec<Flesh> {
+pub(super) fn all_bodies() -> Vec<Flesh> {
     let mut out = bodies();
     for top in [0.085f32, 0.12] {
         let thigh = Bone { forms: Vec::new(), head: [0.0, 0.9, 0.0], tail: [0.0, 0.45, 0.0], side: None, square: 2.0, sections: vec![[0.0, top, top], [0.011, 0.08, 0.08], [1.0, 0.05, 0.05]] };
@@ -217,7 +217,7 @@ fn aligned() -> Vec<Flesh> {
 }
 
 /// Where a part sits: its origin, exact frame, first and last station and reach (the oracle's).
-fn site(b: &Body, i: usize) -> (D3, [D3; 3], f64, f64, f64) {
+pub(super) fn site(b: &Body, i: usize) -> (D3, [D3; 3], f64, f64, f64) {
     let fr = frame64(b.facts[i]);
     match &b.numbers[i] {
         PartNumbers::Bone(s) => (d3(s.origin), fr, f64::from(s.t0), f64::from(s.t1), f64::from(s.radius)),
@@ -225,7 +225,7 @@ fn site(b: &Body, i: usize) -> (D3, [D3; 3], f64, f64, f64) {
     }
 }
 
-fn at(o: D3, fr: [D3; 3], l: D3) -> D3 {
+pub(super) fn at(o: D3, fr: [D3; 3], l: D3) -> D3 {
     [0, 1, 2].map(|c| o[c] + l[0] * fr[0][c] + l[1] * fr[1][c] + l[2] * fr[2][c])
 }
 
@@ -234,7 +234,7 @@ fn log_range(r: &mut Rng, a: f64, b: f64) -> f64 {
 }
 
 /// A point near part `i`, from on its axis to several reaches away.
-fn near(r: &mut Rng, b: &Body, i: usize) -> D3 {
+pub(super) fn near(r: &mut Rng, b: &Body, i: usize) -> D3 {
     let (o, fr, t0, t1, reach) = site(b, i);
     let t = r.range(t0 - reach, t1 + reach);
     let off = if r.unit() < 0.1 { log_range(r, reach, 10.0 * reach) } else { log_range(r, 1e-4 * reach, 2.5 * reach) };

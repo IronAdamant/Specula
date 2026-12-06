@@ -474,3 +474,4 @@ fn every_seeded_fault_fails_the_join() {
 }
 
 mod pars;
+mod totum;
