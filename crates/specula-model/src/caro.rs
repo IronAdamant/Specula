@@ -124,8 +124,9 @@ fn eased(n: f32) -> f32 {
 /// about `h²/(6 r²)` of a radian round a curve of radius `r` (under 0.1 degree from `r` = 1 mm)
 /// and the field's `f32` rounding over `2h` (a few thousandths of a degree).
 pub const NORMAL_STEP: f32 = 1e-4;
-/// `2⁻¹⁴`: the slack's share of `|x|₁ + W` (see the module's doc).
-const SLACK: f32 = 1.0 / 16384.0;
+/// `2⁻¹⁴`: the slack's share of `|x|₁ + W` (see the module's doc). The field outline
+/// (`nervus::ambitus`) and its calibration take it from here, so that a change of it moves them.
+pub(crate) const SLACK: f32 = 1.0 / 16384.0;
 
 /// One bone and its flesh. A bone with no sections has none (it may still carry swells).
 #[derive(Clone, Debug, PartialEq)]
@@ -1405,6 +1406,8 @@ fn cull_reach(t: f64, k: f64, grouped: bool) -> f32 {
 pub struct Flesh {
     parts: Vec<Part>,
     of: Vec<PartOf>,
+    /// Each part's bone: its own for a bone's, the bone it sits on for a swell's (`Swell::bone`).
+    on: Vec<usize>,
     smooth: f32,
     keep: f32,
     reach: f32,
@@ -1456,6 +1459,13 @@ impl Flesh {
             parts.push(Part::Egg(egg(bones, s, i)?));
             of.push(PartOf::Swell(i));
         }
+        let on: Vec<usize> = of
+            .iter()
+            .map(|o| match *o {
+                PartOf::Bone(b) => b,
+                PartOf::Swell(k) => swells[k].bone,
+            })
+            .collect();
         // Each part's reach widened so that within `2K` of its surface, outside, its field is
         // its own and not the capsule's (7.9, "Where the capsule takes over"): the capsule's
         // break of slope then lies beyond where any join acts; at most `4K` wider, so that a
@@ -1500,7 +1510,7 @@ impl Flesh {
         let reach = cull_reach(t, k, grouped);
         let div = if grouped { 1.0 + 0.5 * WIDTH_SLOPE } else { 1.0 };
         let fall = if grouped { smooth } else { 0.5 * smooth };
-        Ok(Flesh { parts, of, smooth, keep, reach, scale, seams, group, div, fall })
+        Ok(Flesh { parts, of, on, smooth, keep, reach, scale, seams, group, div, fall })
     }
 
     /// 7.8's width at `x` of each group (indexed by group): the body's, or less within one of
@@ -1893,11 +1903,35 @@ impl Flesh {
         self.of[i]
     }
 
+    /// The bone part `i` belongs to: its own for a bone's part, the bone a swell sits on for a
+    /// swell's (NERVUS.md, "Whose surface": a swell is its bone's flesh).
+    pub(crate) fn part_bone(&self, i: usize) -> usize {
+        self.on[i]
+    }
+
+    /// Part `i`'s group (7.8): its own index where no seam joins it. The body joins at one level
+    /// where it has no seam ([`Flesh::seams`] 0), and every part is then a group of its own.
+    pub(crate) fn part_group(&self, i: usize) -> u8 {
+        self.group[i]
+    }
+
     /// Part `i`'s own field at `x` (7.3, 7.4): 1-Lipschitz, a bound of its flesh.
     pub fn part_field(&self, i: usize, x: V3) -> f32 {
         let p = &self.parts[i];
         let l = p.local(x);
         p.field(l, p.capsule(l))
+    }
+
+    /// The body's join at `x` with every part `drop` names set out of reach (tests only: the
+    /// whose-surface rule held against the join itself, NERVUS.md "Whose surface").
+    #[cfg(test)]
+    pub(crate) fn joined_without(&self, x: V3, drop: &dyn Fn(usize) -> bool) -> f32 {
+        let n = self.parts.len();
+        let mut v = [0.0f32; MAX_PARTS];
+        for (i, slot) in v.iter_mut().enumerate().take(n) {
+            *slot = if drop(i) { 1.0e3 } else { self.part_field(i, x) };
+        }
+        self.joined(&mut v[..n], &self.group, x, None)
     }
 
     /// Part `i`'s capsule term at `x` (7.6's `c_i`): at most its field.

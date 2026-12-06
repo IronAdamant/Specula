@@ -19,6 +19,7 @@
 //! Deterministic (F2): basic operations and square roots in `f64`, `dmath` for powers and angles,
 //! ordered maps only.
 
+use super::cujus;
 use crate::caro;
 use crate::dmath;
 use crate::math3;
@@ -379,6 +380,25 @@ pub struct Section {
     pub tape: Measured,
     /// Not measured from a mesh, always, with the reason ([`AREA_NOT_MEASURED`]).
     pub area: Measured,
+    /// With the field beside the mesh ([`section_beside`]): each part whose join with the bone
+    /// (or a point not certainly either's, `uncertain`) shapes some of the loop's points, with
+    /// the arc they lie on and how many there are (at most [`super::ambitus::MAX_SPANS`]). Where
+    /// any is given the readings are the body's section, the join's fill included, and each
+    /// reading's source says so: of the limb's own section they are upper bounds only. Empty for
+    /// [`section`].
+    pub joined: Vec<super::ambitus::Span>,
+    /// Joined parts past [`super::ambitus::MAX_SPANS`], counted (their points are read as the
+    /// others'; the readings' source says how many).
+    pub joined_left: usize,
+    /// With the field beside the mesh: readings of the body's field taken (each point's slope,
+    /// six, and its certified distance, at most fourteen).
+    pub field_evals: usize,
+    /// With the field beside the mesh: readings of single parts' fields (the labels).
+    pub part_evals: usize,
+    /// With the field beside the mesh: the loop's points labelled at the caller's `δ_P` (an
+    /// estimate) because no distance under it could be certified from the field; the rest were
+    /// labelled at a certified distance.
+    pub at_delta_p: usize,
 }
 
 /// Why a section's area is not read from a mesh (NERVUS.md, "Why the area is not read from a
@@ -475,6 +495,23 @@ struct Node {
 /// as the caller knows it for its mesh: NERVUS.md). Not measured for a bone of no length, a
 /// `δ_P` that is not a distance, or a plane that cuts nothing.
 pub fn section(mesh: &Welded, s: &Skeleton, bone: usize, t: f64, delta_plane: f64) -> Result<Section, NotMeasured> {
+    cut(mesh, None, s, bone, t, delta_plane)
+}
+
+/// [`section`] of a mesh built from `flesh`, with the body's field beside it: the loop read is
+/// **not measured** where any of its points is certainly another part's surface by the one rule of
+/// both outline instruments (`nervus::cujus`, each point within `δ_P` of the surface; NERVUS.md,
+/// "Whose surface"), each reading saying `fused with` the parts by name, how many of the loop's
+/// points are theirs and the arc; points joined with another part, or not certainly either's, are
+/// reported in [`Section::joined`] and read (NERVUS.md, "Known fault: a station where the limb is
+/// fused with its neighbour": mended so). The skeleton numbers its bones
+/// as the flesh does (`Skeleton::of_body` of the shape the flesh was built from); a bone with no
+/// flesh of its own is not measured.
+pub fn section_beside(mesh: &Welded, flesh: &caro::Flesh, s: &Skeleton, bone: usize, t: f64, delta_plane: f64) -> Result<Section, NotMeasured> {
+    cut(mesh, Some(flesh), s, bone, t, delta_plane)
+}
+
+fn cut(mesh: &Welded, flesh: Option<&caro::Flesh>, s: &Skeleton, bone: usize, t: f64, delta_plane: f64) -> Result<Section, NotMeasured> {
     let b = s.bones.get(bone).ok_or_else(|| NotMeasured::new(format!("no bone {bone}")))?;
     if !(delta_plane.is_finite() && delta_plane >= 0.0) {
         return Err(NotMeasured::new(format!("delta_P {delta_plane} is not a distance")));
@@ -618,7 +655,69 @@ pub fn section(mesh: &Welded, s: &Skeleton, bone: usize, t: f64, delta_plane: f6
     }
     let eta = two_to(-28) * (reach + c[0].abs() + c[1].abs() + c[2].abs());
     let d = up(delta_plane + eta, 1);
-    let from = format!("a mesh cut at '{}' {t}", b.name);
+    // With the flesh beside the mesh: whose surface each point of the loop is, by the one rule
+    // of both outline instruments (NERVUS.md, "Whose surface"); each point is within `d` of the
+    // surface's cut (and its rounding to `f32`).
+    let mut joined = Vec::new();
+    let (mut joined_left, mut field_evals, mut part_evals, mut at_delta_p) = (0usize, 0usize, 0usize, 0usize);
+    let fused = match flesh {
+        None => None,
+        Some(flesh) => {
+            let mut rule = cujus::Rule::of(flesh, bone).ok_or_else(|| NotMeasured::new(format!("'{}' has no flesh of its own to read", b.name)))?;
+            let mut near = Vec::new();
+            let mut theirs: BTreeMap<usize, Vec<f64>> = BTreeMap::new();
+            let mut shared: BTreeMap<usize, Vec<f64>> = BTreeMap::new();
+            for p in &points {
+                let xd = [0, 1, 2].map(|k| c[k] + p[0] * s_axis[k] + p[1] * w[k]);
+                let x = xd.map(|v| v as f32);
+                // How far the surface is: certified from the field where it can be (across the
+                // point along the field's slope in the plane, else along the ray from the bone's
+                // point: `cujus::within`), else the caller's `δ_P`.
+                let radial = norm(sub(xd, c));
+                let mut dir = if radial > 0.0 { scale(sub(xd, c), 1.0 / radial) } else { s_axis };
+                field_evals += 6;
+                if let Some(n) = flesh.normal_at(xd, &mut near) {
+                    let n = n.map(f64::from);
+                    let flat = sub(n, scale(e, dot(n, e)));
+                    if norm(flat) > 0.5 {
+                        dir = scale(flat, 1.0 / norm(flat));
+                    }
+                }
+                let delta = match cujus::within(flesh, xd, dir, d, &mut field_evals).map_err(NotMeasured::new)? {
+                    cujus::Near::Certified(m) => m,
+                    cujus::Near::Cap(m) => {
+                        at_delta_p += 1;
+                        m
+                    }
+                };
+                let l = rule.label(x, delta + cujus::rounding(xd));
+                let angle = dmath::atan2_f64(p[1], p[0]);
+                match l.whose {
+                    cujus::Whose::Another => theirs.entry(l.part).or_default().push(angle),
+                    cujus::Whose::Joined => shared.entry(l.part).or_default().push(angle),
+                    cujus::Whose::Own => {}
+                }
+            }
+            part_evals = rule.evals;
+            joined_left = shared.len().saturating_sub(super::ambitus::MAX_SPANS);
+            for (&j, angles) in shared.iter().take(super::ambitus::MAX_SPANS) {
+                let (from, to) = arc(angles);
+                let part = super::ambitus::span_part(flesh, s, j, rule.bone_part());
+                joined.push(super::ambitus::Span { part, met: super::ambitus::Met::Joined, from, to, rays: angles.len() });
+            }
+            (!theirs.is_empty()).then(|| {
+                let list: Vec<String> = theirs
+                    .iter()
+                    .map(|(&j, a)| {
+                        let (from, to) = arc(a);
+                        format!("'{}' ({} points, from {from:.4} to {to:.4} rad)", super::ambitus::part_name(flesh, s, j), a.len())
+                    })
+                    .collect();
+                format!("fused with another part at '{}' {t}: of the loop's {} points, certainly another's surface: {}; not '{}''s own", b.name, points.len(), list.join(", "), b.name)
+            })
+        }
+    };
+    let from = format!("a mesh cut at '{}' {t}{}", b.name, super::ambitus::joined_note(&joined, joined_left, "points"));
     let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
     for p in &points {
         for k in 0..2 {
@@ -657,11 +756,35 @@ pub fn section(mesh: &Welded, s: &Skeleton, bone: usize, t: f64, delta_plane: f6
         };
         TAPE.within(value, up(2.0 * PI_UP * d + (n as f64 + 4.0) * U * g, 3), from.clone())
     };
-    Ok(Section { bone: b.name.clone(), t, loops: loops.len(), chosen, breadth, front, back, tape, area })
+    // A loop fused with another part is not this bone's section: nothing of it is read.
+    let (breadth, front, back, tape) = match fused {
+        Some(why) => (not_measured(why.clone()), not_measured(why.clone()), not_measured(why.clone()), not_measured(why)),
+        None => (breadth, front, back, tape),
+    };
+    Ok(Section { bone: b.name.clone(), t, loops: loops.len(), chosen, breadth, front, back, tape, area, joined, joined_left, field_evals, part_evals, at_delta_p })
+}
+
+/// The arc a part's points lie on, as the angles about the bone's point (radians, from the side
+/// toward the front): from the end of the widest gap between them round to its start.
+fn arc(angles: &[f64]) -> (f64, f64) {
+    let mut a = angles.to_vec();
+    a.sort_by(f64::total_cmp);
+    let n = a.len();
+    if n == 0 {
+        return (0.0, 0.0);
+    }
+    let mut widest = (a[0] + 2.0 * dmath::PI - a[n - 1], n - 1);
+    for i in 0..n - 1 {
+        if a[i + 1] - a[i] > widest.0 {
+            widest = (a[i + 1] - a[i], i);
+        }
+    }
+    let (from, to) = (a[(widest.1 + 1) % n], a[widest.1]);
+    (from, to)
 }
 
 /// The convex hull of points, counter-clockwise (Andrew's chain), with no point on an edge.
-fn hull(points: &[[f64; 2]]) -> Vec<[f64; 2]> {
+pub(super) fn hull(points: &[[f64; 2]]) -> Vec<[f64; 2]> {
     let mut at = points.to_vec();
     at.sort_by(|a, b| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])));
     at.dedup();
@@ -697,7 +820,7 @@ pub fn outline(mesh: &Welded, s: &Skeleton, bones: &[&str], delta: &dyn Fn(&Skel
                 Ok(sec) => out.push(sec),
                 Err(why) => {
                     let m: Measured = Err(why);
-                    out.push(Section { bone: b.name.clone(), t, loops: 0, chosen: Chosen::Nearest(f64::INFINITY), breadth: m.clone(), front: m.clone(), back: m.clone(), tape: m.clone(), area: m });
+                    out.push(Section { bone: b.name.clone(), t, loops: 0, chosen: Chosen::Nearest(f64::INFINITY), breadth: m.clone(), front: m.clone(), back: m.clone(), tape: m.clone(), area: m, joined: Vec::new(), joined_left: 0, field_evals: 0, part_evals: 0, at_delta_p: 0 });
                 }
             }
         }
