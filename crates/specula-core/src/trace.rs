@@ -680,11 +680,13 @@ struct Local {
 
 impl Drop for Local {
     fn drop(&mut self) {
-        // The thread is ending: what it buffered goes to the ring now.
+        // The thread is ending: what it buffered goes to the ring now, moved while the buffer is
+        // held (as `flush` does), so a non-blocking read never finds the buffer free and empty
+        // while the events have not reached the ring yet.
         let mut g = lock(&self.buf.events);
         let events = std::mem::take(&mut *g);
-        drop(g);
         push_ring(events);
+        drop(g);
     }
 }
 
@@ -919,9 +921,15 @@ pub fn last_nonblocking(n: usize) -> Vec<Event> {
 /// that buffer ([`flush`] moves it while holding the buffer), so a lock that was held is the only
 /// way an event is missed, and it is reported. When something was skipped, events may be missing.
 pub fn last_nonblocking_with(n: usize) -> (Vec<Event>, Skipped) {
+    read_nonblocking(&THREADS, &RING, n)
+}
+
+/// [`last_nonblocking_with`] over a given registry and ring: the process's own in use, private
+/// ones in tests, where no other thread can hold them and what is skipped is exact.
+fn read_nonblocking(threads: &Mutex<Vec<Arc<ThreadBuf>>>, ring: &Mutex<Ring>, n: usize) -> (Vec<Event>, Skipped) {
     let mut skipped = Skipped::default();
     let mut out: Vec<Event> = Vec::new();
-    match THREADS.try_lock() {
+    match threads.try_lock() {
         Ok(threads) => {
             for t in threads.iter() {
                 if let Ok(g) = t.events.try_lock() {
@@ -933,9 +941,12 @@ pub fn last_nonblocking_with(n: usize) -> (Vec<Event>, Skipped) {
         }
         Err(_) => skipped.registry = true,
     }
-    match RING.try_lock() {
-        Ok(ring) => out.extend(ring.events.iter().rev().take(n).cloned()),
-        Err(TryLockError::Poisoned(p)) => out.extend(p.into_inner().events.iter().rev().take(n).cloned()),
+    match ring.try_lock() {
+        // The whole ring, not its last `n`: the ring keeps events in the order they reached it,
+        // which is not the order of `seq` (a thread's older event can be flushed after another
+        // thread's newer one), so the newest `n` are chosen below, after sorting.
+        Ok(ring) => out.extend(ring.events.iter().cloned()),
+        Err(TryLockError::Poisoned(p)) => out.extend(p.into_inner().events.iter().cloned()),
         Err(TryLockError::WouldBlock) => skipped.ring = true,
     }
     // `seq` is unique per event (one fetch_add each); a buffer read and then a flush and the ring
