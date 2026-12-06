@@ -93,12 +93,71 @@ rounds.
     6.85 million points; a station with any point certainly another's is refused by both
     instruments. **"Certified" means given `caro`'s slack**, which is counted and tested, not
     proved, and is about 5,000 times the real error: it sets the floor (about 1 mm on the
-    thigh, 2 mm on the chest). **Put to the owner, not answered:** bring `intervallum` and
-    `certa` from the parked proof branch onto the main line as instruments (no `textura`), to
-    prove and tighten that slack.
-  - **Promised to the owner after the pelvis merge:** pictures of the median man and woman,
-    standing and mid-stride, in clay, checked by a model that did not take them. No picture
-    was taken in any of these slices and no motion was run on the new body.
+    thigh, 2 mm on the chest). The owner said yes to bringing `intervallum` and `certa` from
+    the parked proof branch onto the main line as instruments (no `textura`), to prove and
+    tighten that slack: the next bullet.
+  - **The night of 2026-12-06: the pictures, the owner's vision, and four lanes in hand. Read
+    this before the order below, which it overtakes.** The gate passed on `dfd298a9`.
+    - *The pictures were taken and the body is not showable as a human figure* (24 clay
+      captures of the median man and woman in `C:/lv/pics/1/`, checked by a model that did
+      not take them: it reads as a person "barely"). The legs part with no web and the
+      proportions are in human ranges; the head is half a head, the trunk a slab, the hands
+      mittens that end in spikes. **No walk was taken: a person has no rig** (`model_build`
+      answers `"rig": null`). The lead had told the owner the existing motions still fit;
+      the frame exists, the skin is not bound.
+    - *The look faults as numbers* (`m6-homo`, merged as `dfd298a9`, reviewed to "merge";
+      FABRICA.md, "What the person is held to, and what it is not"; `Homo::unheld`,
+      `tests/homo_unheld.rs` pins each row and fails when one gets worse or comes within
+      tolerance). Median man; woman: head height -49.2%; -46.9%; the rear crotch length
+      -20.2%; -23.9%; across the malleoli +16.8%; +18.2%; chest girth -14.7%; -8.6%; foot
+      breadth +7.6%; +14.6%. **The half head and the tube trunk are what the generator asks
+      for, not faults of the mesh**: the head bone stops at the ear, and every trunk section
+      is centred on one straight line. The row named for the cheek bones reads the join of
+      neck and head (no face exists). The order the numbers give: the head below the ear, the
+      trunk's profile, the ankle and foot.
+    - **The owner's vision (2026-12-06):** "link the mesh with the numbers and make sure
+      they're accurate and in one"; "a mesh skin linked to the nodes where numbers are that
+      you can see them", so that a realistic face, an anime face of varying styles or a 2D
+      pixel face is a change of numbers at the same named nodes, and the generator then makes
+      models easily; picture and numbers both in the sight wiring. The rule every agent
+      follows is the Relatum note `m6/part4/mesh-tied-to-field-2`. **It is an instrument: it
+      reads a mesh and changes nothing about how one is made.** The owner: the mesher stays
+      paused "until we get numbers and accuracy and your sight sorted out".
+    - *The mesh tied to the field* (`C:/sl-nerv3`, `m6-nervus3`, `57376b18`; NERVUS.md, "The
+      mesh tied to the field"; written, reviewed and corrected as text:
+      `C:/lv/lanes/rev-nerv4/1/review1.md`). A record per vertex and face (`nervus::vinculum`),
+      named nodes placed on the true surface and never picked off a mesh, and a nodes view
+      (labelled nodes and links drawn, the same nodes returned as numbers). Proved: every
+      point of the mesh is within a stated distance of the surface. Not proved: the converse,
+      so volume and area are still not read off a mesh. The lead's decisions are in the text:
+      the record is never charged to a build's work; shading a person from its field is out
+      of the lane (it changes built models: the owner's to decide); the nodes view is for the
+      rest pose until the skin is bound; the record and the skin weights read one interface
+      on `caro`. Fourteen build items, one coder each, nodes and the view first; item 1 (the
+      interface) is being coded. One sentence of the text, on what a mirror does to the
+      turned-face test, is the corrector's own and unreviewed.
+    - *The skin bound to the bones* (`C:/sl-homo`, `m6-homo`, `0cc51744` and a correction in
+      hand; FABRICA.md, "The skin bound to the bones, derived"; review
+      `C:/lv/lanes/rev-homo/8/review8.md`). Weights from every part's field value, joined over
+      a skin width per joint; the rig is the old figure's 18 bones. A 90° bend loses 14.0% of
+      girth at the joint's middle under linear blending (accepted for the slice, stated).
+      The review's blocking findings, being written into the text: widths are read on the
+      field per joint (the cylinder's fail the no-crossing condition on the real body);
+      weights are defined on metric quantities (parts scale their fields by 1 to 6); the
+      binding changes no normal, vertex buffer or mesh hash. A narrow re-review of those two
+      comes before the widths are coded.
+    - *The body's field enclosed* (`C:/sl-certa`, `m6-certa`, `9279bbae`; DISTANCE_FIELDS.md
+      7.15, written, reviewed and corrected as text: `C:/lv/lanes/rev-certa/1/review1.md`).
+      Each point read is evaluated once more in outward-rounded f64 intervals. A reading is
+      then about the exact field's body, given the bounds a build computes (five named items,
+      checked at build in item 7); the drawn mesh and whatever reads the f32 field are a
+      different object. Items 1 to 3 of ten are built (`inclusio`, `intervallum::potentia`),
+      not reviewed; the port itself (`97247d98`, `6041c56b`) has had no review on this line.
+      Item 4 (a part's enclosure) is next.
+    - **Kept from the night:** text first works (three derivations had their errors found on
+      paper), and a slice of three build items overran as the paired slices did: **one build
+      item for one coder**. `taskkill /PID` did not end a headless engine; `specula stop
+      --settings DIR` did.
   - **The order from here (the owner's of 2026-12-04, the mesher's steps out):** (1) the person
     in small slices, each derived and written into FABRICA.md before it is coded: the upper arm
     under the acromion and the ankle (the forty's worst, +9.28%), then the skull, sex in the
