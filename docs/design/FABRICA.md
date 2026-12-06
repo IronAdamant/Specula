@@ -300,9 +300,16 @@ n)` the perimeter of the superellipse `|x/a|^n + |y/d|^n = 1`; `L` a part's divi
    `shoulders` −3; `R/m_w` 0.87 to 1.05. Two parts of the trunk reach down there:
    - *The hips.* A section that is the waist's at the waist and ends at the crotch shrinks by
      its whole size over less than `R`. Ending at a station of `s` times the waist's, `s m_w`
-     over the crotch, its slope is `(a_w/m_w)(1 − s)/(ρ − s)` with `ρ = R/m_w < 1`, which rises
-     with `s`: so at least `a_w/R > 1`, and `L ≥ √(1 + (1.5 a_w/R)²) > 1.8` (7.3's plain bone),
-     whatever the section. Before this the room's shortfall was taken by such a step (the low
+     over the crotch, a scaled copy of the waist's section has the slope `(a_w/m_w)(1 − s)/(ρ −
+     s)` with `ρ = R/m_w < 1`, which rises with `s`: so at least `a_w/R > 1`, and `L ≥ √(1 + (1.5
+     a_w/R)²)` (7.3's plain bone); that form holds for the scaled copy only. **For any plain
+     section that steps there, `L > 1.8`** (review 5 of the person): an end section `(a_e, b_e)`
+     whose least half size `m_e` is under `R` (its cap ends at the crotch, its station `m_e` over
+     it) gives the axis least at the end the slope `(x_w − m_e)/(R − m_e) > 1`, `x_w` that axis's
+     half size at the waist, since `a_w, b_w ≥ m_w > R`; with more stations the steepest segment
+     is at least their mean; so `g > 1` and `L ≥ √(1 + (1.5 g)²) > 1.8`. (A sloped cap divides
+     by `√(1 + σ²) + |σ|` instead, more than 2.4 there by review 5's count; not built.) Before
+     this the room's shortfall was taken by such a step (the low
      station `s` times the waist's, the top the waist's): `L` 1.0 to 11.9 over the 48, the legs
      parting 0.3 to 4.0 cm under the crotch. **So in the short room the hips carry none of the
      waist's section: they are a column of one section, `s (a_w, b_w)` on both stations with
@@ -314,7 +321,10 @@ n)` the perimeter of the superellipse `|x/a|^n + |y/d|^n = 1`; `L` a part's divi
      2.1492 cm exactly; the field's parting (d) holds on 8 of the 48, none of the 35, and the
      closed form's `δ*` is 0.47 cm at most). There the trunk's end is
      the spine's, under the crotch, whatever the hips are, and the legs part about `m_w − R` lower
-     than the derivation below says. A cap is shortened only by tilting it (7.3: on the axis it
+     than the derivation below says. **(d) also fails on 5 of the other 13** (review 5, its point
+     6: 48 − 35 = 13 whose cap does not pass the crotch, (d) holding on 8 of them), whose caps end
+     0.01 to 0.39 cm over the crotch (measured, release, 2026-12-06; on the 8 that hold, 0.41 to
+     1.12 cm), within the join's width of it; **the cause on those 5 is not traced.** A cap is shortened only by tilting it (7.3: on the axis it
      reaches `m/(√(1 + σ²) + |σ|)`, and that end's divisor is the same `√(1 + σ²) + |σ|`, so a
      cap ending at the crotch costs `m_w/R`, at most 1.15 here); that needs the spine's profile
      to grow from the waist, which this slice does not change.
@@ -389,13 +399,22 @@ n)` the perimeter of the superellipse `|x/a|^n + |y/d|^n = 1`; `L` a part's divi
      `H` the seat has no section at all. caro has no width for the crotch's three-way join of
      its own (a bone's `smooth` narrows only the seam at its head), so the width cannot be held
      there alone.
-   - *The rule.* A person asked a join wider than `max(k_max, 0.02)` is refused at its
-     `smooth`, with the width asked and the body's widest as the error's numbers
-     (`a_join_wider_than_the_bodys_widest_is_refused`: on the three bodies, 0.02 and a tenth of
-     a millimetre under `k_max` build and hold the field check's four checks; a tenth over, 0.05,
-     0.1 and 0.2 are refused). The shape's own 0.02 is never refused; where `k_max` is under it
-     (the 16 held men of "Under the floor" below, and 37 bodies of the grid outside the held
-     range) the legs part lower than 0.3 `k`, as told there.
+   - *The rule, one rule with one named exemption* (review 5 of the person, its point 4). **A
+     width `k` is taken where `f/k ≥ φ`** (so `k ≤ k_max`, and the legs part within 0.3 `k`);
+     **exempt: the shape's own 0.02 is never refused**, and where `f/0.02 < φ` the parting is
+     lower than 0.3 `k`, as "Under the floor" below says (the 16 held men there, and 37 bodies of
+     the grid outside the held range, whose `f/k` at 0.02 is 0.290 to 0.351). The 16 held men do
+     not satisfy the rule; they satisfy the exemption. So the same `f/k`, about 0.31, is taken at
+     0.02 and refused at a wider width. Read in `f/k` alone that is inconsistent; read in what
+     each width promises it is not: a width a recipe chooses promises the parting within 0.3 `k`
+     and nothing more, while the shape's own width promises the measures, which are held at it
+     alone (`HELD_INSIDE`) and were checked on the field at each body's own `δ*` (16 of 16) and on
+     the mesh (3 of 16). A join wider than `max(k_max, 0.02)` is refused at its `smooth`, with
+     the width asked and the body's widest as the error's numbers; the error says the legs part
+     lower than 0.3 of the width (with the closed form's depth) where `f > k/4`, and that they
+     fuse only where `f ≤ k/4` (`a_join_wider_than_the_bodys_widest_is_refused`: on the three
+     bodies, 0.02 and a tenth of a millimetre under `k_max` build and hold the field check's four
+     checks; a tenth over, 0.05, 0.1 and 0.2 are refused).
 5. *Each thigh's sections.* At the seat and the hip joint: from its inner side `x_in(y_b)` out to
    `H`, half breadth `(H − x_in)/2` (times `cos θ`, square to the bone), its middle off the bone by
    what puts it there, `S` deep, and its squareness `n` from the hull: `P((H − x_in)/2, S, n) =
@@ -464,12 +483,21 @@ woman at 0.042 (her first mesh on 128 fits its work and not its charges; asked f
 refused naming them) and the tallest lightest man at 0.049 (his first mesh is over the work),
 each lowered to 120 in three meshings; and a man crowded for triangles by six spheres is
 lowered to 72. No body that may be asked is lowered to the half grid itself (two meshings), so
-that path is not held. **A known fault, held as it is:** the shape gains vertices after its mesh
-(inferred from the work: 14,825 on the tallest lightest man at 0.0465 where the search counted
-at most about 13,100), and other parts' vertices and the levels of detail are not reserved: the
-tallest lightest man at 0.047, under his widest, is refused at the collider by 861,135 work units
-(`the_search_does_not_reserve_what_the_shape_gains_after_its_mesh`), and two people in one recipe
-can be refused there too (the median man and the tallest heaviest woman: 10,360,876 over).
+that path is not held. **A known fault, held as it is** (its cause seen by review 5 of the
+person, its point 1, on an instrumented build): the shape gains nothing after its mesh. The
+tallest lightest man at `smooth` 0.047 is meshed at 128 with 9,787 positions (9,872 at 0.0465),
+and `parts` charges 9,787 × 2,500 as reserved; then assembling (`Shape::finalize_with_uvs`)
+splits a vertex where its faces turn past the part's smooth angle (30°) and at texture seams,
+to 14,676 vertices (14,825 at 0.0465), and the collider is charged 600 for each **assembled**
+vertex: 8,805,600 against the 5,872,200 the search reserved. 1,467,588,035 (the mesh and
+assembling) + 24,467,500 + 8,805,600 = 1,500,861,135, over the build's 1,500,000,000 by 861,135
+(`the_search_does_not_reserve_the_vertices_assembling_splits`). In a recipe of two people the
+second's search does not subtract what the first still owes after its mesh (its 2,500 a vertex
+at `parts` and its collider's points): the median man and the tallest heaviest woman are refused
+at the collider, 10,360,876 over. Nor are the levels of detail reserved: a recipe without
+`"lods"` gets `[0.5, 0.25]`, and with them the median man is refused at `lods[1]`
+(1,535,234,827), as are two of the thirteen limit bodies (review 5, its point 4; the same on
+the base before this lane), so "every body builds" held only with `"lods": []`.
 
 The property itself is tested (`the_thighs_are_two_outlines_under_the_crotch`): every body at
 the limits and each of the forty, cut level halfway between the measured crotch and the knee's
@@ -491,7 +519,12 @@ and behind the pelvis, from the ground up to `δ*(f/k)·k + ε` under the crotch
 square by square by the field's bound over each square's ball (`Flesh::range`), split down to
 0.05 mm, nothing left (`δ*/k` 0.267 at most; `ε` is 0.5 mm and six times the field's own slack
 there, 1.3 to 1.7 mm, since a bound over a ball cannot tell a value within twice that slack of
-nothing and under the parting `J` rises at least a third as fast as `δ`). Seeded with the low
+nothing). Why that margin is enough is not a slope of `J` (review 5, its point 5): on point 3's
+first piece (`δ ≤ f`) `dJ/dδ = 1 − 2(k − Δ)/(3k) ≥ 1/3`, but on the second (`δ > f`: every body
+under `f/k = 1/3`, the 54th below among them) `dJ/dδ = (k − 2Δ′)/(3k)` falls from 1/3 to 0 and
+`J` levels off at `f − k/4` (1.2 mm on the 54th). (d) is a proof square by square whatever the
+slope: `ε` only sets how deep under the closed form's parting the proved region starts, and a
+margin too small would leave squares listed, never pass one that is inside. Seeded with the low
 trunk 0.8 as deep as wide (a step, `L` up to 3.6): (a) fails on all 52 and (d) on 26.
 
 *Under the floor* (lane 17, release, 2026-12-06). The floor 0.3513 is what the 53 bodies above
