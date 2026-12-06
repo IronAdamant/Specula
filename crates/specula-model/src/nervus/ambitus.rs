@@ -477,6 +477,45 @@ fn certify(trace: &[Disc], rays: &[(Disc, Disc)]) -> Result<(), String> {
     Ok(())
 }
 
+/// Labels a kept ray's crossing by the part whose own field reads least there, counting the
+/// parts' readings.
+struct Labeller<'a> {
+    flesh: &'a Flesh,
+    /// The bone's own part.
+    own: Option<usize>,
+    /// The join's width.
+    k: f64,
+    near: Vec<u16>,
+    evals: usize,
+}
+
+impl Labeller<'_> {
+    fn label(&mut self, x: [f32; 3]) -> Option<(usize, Met)> {
+        self.flesh.meets(x, 0.0, &mut self.near);
+        let mut own_v = None;
+        let mut other: Option<(f64, usize)> = None;
+        for &j in &self.near {
+            let j = usize::from(j);
+            if j >= self.flesh.parts() {
+                continue;
+            }
+            self.evals += 1;
+            let v = f64::from(self.flesh.part_field(j, x));
+            if Some(j) == self.own {
+                own_v = Some(v);
+            } else if other.is_none_or(|(o, _)| v < o) {
+                other = Some((v, j));
+            }
+        }
+        match (own_v, other) {
+            (None, Some((_, j))) => Some((j, Met::Another)),
+            (Some(o), Some((v, j))) if v < o => Some((j, Met::Another)),
+            (Some(o), Some((v, j))) if v < o + self.k => Some((j, Met::Joined)),
+            _ => None,
+        }
+    }
+}
+
 /// One kept ray.
 struct Ray {
     theta: f64,
@@ -507,6 +546,12 @@ pub fn read(flesh: &Flesh, s: &Skeleton, bone: usize, t: f64, band: f64, parts: 
 /// [`read`] with the body's field read through `field` (the calibration's worst slack: a field
 /// that errs by up to the slack). Private: it mints readings for whatever `field` gives.
 fn read_by(field: &dyn Fn([f32; 3]) -> f32, flesh: &Flesh, s: &Skeleton, bone: usize, t: f64, band: f64, parts: Parts) -> Result<Outline, NotMeasured> {
+    read_within(field, flesh, s, bone, t, band, parts, MAX_EVALUATIONS)
+}
+
+/// [`read_by`] with the ceiling `limit` in place of [`MAX_EVALUATIONS`] (the ceiling's test).
+#[allow(clippy::too_many_arguments, reason = "read_by's arguments and the ceiling, private")]
+fn read_within(field: &dyn Fn([f32; 3]) -> f32, flesh: &Flesh, s: &Skeleton, bone: usize, t: f64, band: f64, parts: Parts, limit: usize) -> Result<Outline, NotMeasured> {
     let b = s.bones().get(bone).ok_or_else(|| NotMeasured::new(format!("no bone {bone}")))?;
     if !(band.is_finite() && band >= BAND.0 && band <= BAND.1) {
         return Err(NotMeasured::new(format!("a band of {band} m: from {} to {} m", BAND.0, BAND.1)));
@@ -544,7 +589,7 @@ fn read_by(field: &dyn Fn([f32; 3]) -> f32, flesh: &Flesh, s: &Skeleton, bone: u
     let mut trace = vec![start.disc];
     let mut t0 = 0.0;
     let mut last = start;
-    while rd.evals < MAX_EVALUATIONS {
+    while rd.evals < limit {
         if last.disc.r < band / 4.0 {
             break;
         }
@@ -563,7 +608,7 @@ fn read_by(field: &dyn Fn([f32; 3]) -> f32, flesh: &Flesh, s: &Skeleton, bone: u
     };
     // The trace must reach the first ray's inner disc.
     let mut joined = trace.last().is_some_and(|d| d.meets(&first.inner));
-    while !joined && rd.evals < MAX_EVALUATIONS && last.disc.r > 0.0 {
+    while !joined && rd.evals < limit && last.disc.r > 0.0 {
         let next = t0 + 0.9 * last.disc.r;
         if next >= first.tc {
             break;
@@ -581,23 +626,29 @@ fn read_by(field: &dyn Fn([f32; 3]) -> f32, flesh: &Flesh, s: &Skeleton, bone: u
         return refuse(format!("the trace of free discs from the bone's point does not reach ray 0's inner disc ({} discs, last {:e} m out)", trace.len(), t0), &rd);
     }
 
-    // The rays round the station.
+    // The rays round the station, each labelled by part as it is kept (the labels' readings of
+    // the parts count toward the ceiling with the body's).
+    let mut labeller = Labeller { flesh, own, k: f64::from(flesh.smooth()), near: Vec::new(), evals: 0 };
+    let label_of = |l: &mut Labeller<'_>, rd: &Reader<'_>, ray: &Ray| l.label(rd.at(dmath::sin_cos_f64(ray.theta), ray.tc).map(|v| v as f32));
     let next_step = |r: &Ray| (GROW * r.inner.r.min(r.outer.r) / (r.outer.at[0] * r.outer.at[0] + r.outer.at[1] * r.outer.at[1]).sqrt()).min(STEP_MOST);
     let mut step = next_step(&first);
+    let mut labels = vec![label_of(&mut labeller, &rd, &first)];
     let mut rays = vec![first];
     let mut miss = String::new();
     // The last kept ray's pair, for what a refusal says of the floor.
     let mut kept: Option<(Point, Point)> = None;
-    let mut part_evals = 0usize;
     while let Some(last) = rays.last() {
-        if rd.evals + part_evals >= MAX_EVALUATIONS {
+        let used = rd.evals + labeller.evals;
+        if used >= limit {
             let share = last.theta / TAU;
-            let total = if share > 0.0 { rd.evals as f64 / share } else { f64::INFINITY };
+            let total = if share > 0.0 { used as f64 / share } else { f64::INFINITY };
             return refuse(
                 format!(
-                    "past {MAX_EVALUATIONS} readings with {:.1}% of the way round closed (about {total:.0} would be needed; a band of about {:.2e} m would fit, the engine's estimate from that share)",
+                    "past {limit} readings of the body and its parts ({} and {}) with {:.1}% of the way round closed (about {total:.0} would be needed; a band of about {:.2e} m would fit, the engine's estimate from that share)",
+                    rd.evals,
+                    labeller.evals,
                     share * 100.0,
-                    band * total / MAX_EVALUATIONS as f64
+                    band * total / limit as f64
                 ),
                 &rd,
             );
@@ -628,6 +679,7 @@ fn read_by(field: &dyn Fn([f32; 3]) -> f32, flesh: &Flesh, s: &Skeleton, bone: u
             Found::Pair(tc, a, b) if a.disc.meets(&inner) && b.disc.meets(&outer) => {
                 let ray = Ray { theta, tc, inner: a.disc, outer: b.disc };
                 step = next_step(&ray);
+                labels.push(label_of(&mut labeller, &rd, &ray));
                 rays.push(ray);
                 kept = Some((a, b));
             }
@@ -641,6 +693,7 @@ fn read_by(field: &dyn Fn([f32; 3]) -> f32, flesh: &Flesh, s: &Skeleton, bone: u
             }
         }
     }
+    let part_evals = labeller.evals;
 
     // The certificate, whole, in one place (the loop above kept every ray by it already).
     let pairs: Vec<(Disc, Disc)> = rays.iter().map(|r| (r.inner, r.outer)).collect();
@@ -648,36 +701,11 @@ fn read_by(field: &dyn Fn([f32; 3]) -> f32, flesh: &Flesh, s: &Skeleton, bone: u
         return refuse(why, &rd);
     }
 
-    // Which part each crossing is.
+    // Spans of rays by which part each crossing is.
     let mut spans: Vec<Span> = Vec::new();
     let mut spans_left = 0usize;
     let mut current: Option<(usize, Met)> = None;
-    let mut near = Vec::new();
-    let k = f64::from(flesh.smooth());
-    for ray in &rays {
-        let x = rd.at(dmath::sin_cos_f64(ray.theta), ray.tc).map(|v| v as f32);
-        flesh.meets(x, 0.0, &mut near);
-        let mut own_v = None;
-        let mut other: Option<(f64, usize)> = None;
-        for &j in &near {
-            let j = usize::from(j);
-            if j >= flesh.parts() {
-                continue;
-            }
-            part_evals += 1;
-            let v = f64::from(flesh.part_field(j, x));
-            if Some(j) == own {
-                own_v = Some(v);
-            } else if other.is_none_or(|(o, _)| v < o) {
-                other = Some((v, j));
-            }
-        }
-        let label = match (own_v, other) {
-            (None, Some((_, j))) => Some((j, Met::Another)),
-            (Some(o), Some((v, j))) if v < o => Some((j, Met::Another)),
-            (Some(o), Some((v, j))) if v < o + k => Some((j, Met::Joined)),
-            _ => None,
-        };
+    for (ray, &label) in rays.iter().zip(&labels) {
         match (label, current) {
             (Some(l), Some(cur)) if l == cur => {
                 if let Some(sp) = spans.last_mut().filter(|_| spans_left == 0) {
@@ -985,15 +1013,35 @@ mod tests {
         assert!(read(&flesh, &s, bone, t, 1.0e-3, Parts::Own).is_ok());
     }
 
-    /// A band under the field's floor is not proved, with the place and a band that would serve;
-    /// the ceiling of readings is refused with the band that would fit.
+    /// A band under the field's floor is not proved, with the place and a band that would serve.
     #[test]
-    fn a_band_under_the_floor_or_past_the_ceiling_is_refused_with_numbers() {
+    fn a_band_under_the_floor_is_refused_with_numbers() {
         let (flesh, s) = cases::far_capsule();
         let why = read(&flesh, &s, 0, 0.5, 2.0e-5, Parts::Own).err().map(|e| e.why().to_owned()).unwrap_or_default();
         assert!(why.starts_with("not proved") && why.contains("would serve"), "{why}");
         for bad in [0.0, -1.0, f64::NAN, 1.0] {
             assert!(read(&flesh, &s, 0, 0.5, bad, Parts::Own).is_err(), "band {bad}");
         }
+    }
+
+    /// The ceiling holds every reading, the parts' included (the labels are read as each ray is
+    /// kept): the round bone at 1 mm read under a ceiling between its body's readings and its
+    /// body's and parts' together is refused past the ceiling, naming the band that would fit,
+    /// and that band reads under the same ceiling. Before the parts were counted it was read
+    /// (seen).
+    #[test]
+    fn past_the_ceiling_is_refused_with_the_band_that_would_fit() {
+        let (flesh, s) = cases::skew_body();
+        let plain = |q: [f32; 3]| flesh.value(q);
+        let band = 1.0e-3;
+        let whole = read(&flesh, &s, 0, 0.5, band, Parts::Own).unwrap_or_else(|e| panic!("{}", e.why()));
+        assert!(whole.part_evaluations > 0, "{whole:?}");
+        let limit = whole.evaluations + whole.part_evaluations / 2;
+        let why = read_within(&plain, &flesh, &s, 0, 0.5, band, Parts::Own, limit).err().map(|e| e.why().to_owned()).unwrap_or_default();
+        assert!(why.contains(&format!("past {limit} readings of the body and its parts")) && why.contains("would fit"), "{why}");
+        let fit: f64 = why.split("a band of about ").nth(1).and_then(|x| x.split(' ').next()).and_then(|x| x.parse().ok()).unwrap_or_else(|| panic!("no band named: {why}"));
+        assert!(fit > band, "{why}");
+        let o = read_within(&plain, &flesh, &s, 0, 0.5, fit, Parts::Own, limit).unwrap_or_else(|e| panic!("the band named, {fit:e}: {}", e.why()));
+        assert!(o.evaluations + o.part_evaluations <= limit && o.tape.is_ok(), "{o:?}");
     }
 }

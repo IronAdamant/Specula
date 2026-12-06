@@ -736,7 +736,8 @@ again, about ten where a bracket is grown. The rays number about `∮ |b| dθ / 
 / (κ W/2 − Lσ)` for a section of tape `P`: **inversely as the band less its floor `2Lσ/κ`**, and
 without bound as the band comes down to it (the prototype: 1,513 readings at 3 mm on the median
 man's mid-thigh, 22,168 at 1 mm, none closing at 0.6 mm). Which part each crossing belongs to costs
-one reading of each part near it (below), counted with the rest. **A station is refused past
+one reading of each part near it (below), taken as each ray is kept and counted with the rest
+against the ceiling (review 1 found them read after the loop, outside it). **A station is refused past
 400,000 readings** (the ceiling), with the share of the circle closed so far and the band that
 would fit, estimated from that share (the engine's estimate). Its answer is bounded: four readings,
 the counts, and at most 16 spans of rays named by part.
