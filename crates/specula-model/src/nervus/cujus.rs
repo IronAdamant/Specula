@@ -96,7 +96,7 @@ impl<'a> Rule<'a> {
             let g = usize::from(flesh.part_group(i));
             size[g] = size[g].saturating_add(1);
         }
-        Some(Rule { flesh, bone: part, own, size, grouped: flesh.seams() > 0, near: Vec::new(), evals: 0 })
+        Some(Rule { flesh, bone: part, own, size, grouped: flesh.two_levels(), near: Vec::new(), evals: 0 })
     }
 
     /// The bone's own part.
