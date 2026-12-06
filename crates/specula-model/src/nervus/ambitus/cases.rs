@@ -393,6 +393,7 @@ pub(super) fn unread() -> Vec<String> {
 /// 0.5 mm: at a band of 2 mm the other bone is not read at the first's crossings (it is past caro's
 /// reach), and its reach does not clear the own bound's margin, so every crossing is uncertain
 /// with no other part read (review 2 of the rule, its fix 5).
+#[cfg(test)]
 pub(super) fn apart_body() -> (Flesh, Skeleton) {
     let r32 = 0.05f32;
     let a = bone([0.0; 3], [0.0, 0.0, 0.4], None, [r32, r32], None);
