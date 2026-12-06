@@ -306,8 +306,11 @@ pub(super) fn tape() -> Vec<Case> {
 /// One line a station: the readings against the truths, the rays and readings taken.
 #[cfg(test)]
 pub(super) fn report() -> String {
-    let show = |m: &Measured, truth: f64| match m {
-        Ok(r) => format!("{:.6} +- {:.2e} (truth {truth:.6})", r.value(), r.error().unwrap_or(f64::NAN)),
+    let show = |m: &Measured, truth: f64, tight: f64| match m {
+        Ok(r) => {
+            let e = r.error().unwrap_or(f64::NAN);
+            format!("{:.6} +- {e:.2e} (truth {truth:.6}; error {:.3} of the bound; the bound {:.3} of the expected width)", r.value(), (r.value() - truth).abs() / e, e / tight)
+        }
         Err(e) => format!("not measured: {}", e.why()),
     };
     stations()
@@ -316,10 +319,10 @@ pub(super) fn report() -> String {
             Ok(o) => format!(
                 "{}: breadth {}; front {}; back {}; tape {}; {} rays, {} readings, {} of parts; slack {:.2e}, least disc {:.2e}",
                 st.name,
-                show(&o.breadth, st.truth[0].0),
-                show(&o.front, st.truth[1].0),
-                show(&o.back, st.truth[2].0),
-                show(&o.tape, st.truth[3].0),
+                show(&o.breadth, st.truth[0].0, st.tight[0]),
+                show(&o.front, st.truth[1].0, st.tight[1]),
+                show(&o.back, st.truth[2].0, st.tight[2]),
+                show(&o.tape, st.truth[3].0, st.tight[3]),
                 o.rays,
                 o.evaluations,
                 o.part_evaluations,

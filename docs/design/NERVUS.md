@@ -281,6 +281,9 @@ crate's list (each crate also runs its own in its own tests) and fails when:
 | `outline.breadth` | `2d + 2u B̂`, `d = δ_P + η` | 20: an inscribed capsule at its head, quarters and tail and in its cap; two capsules bent 60° (the bones meet at 120°), three stations each, four with two loops; a section with a front, a back, an offset and squareness 3, three stations; the mesher's capsule at resolution 48, three stations; a peanut; a zigzag of ±4 mm about a circle | the zigzag, 0.997 (the capsule's cap 0.79; the mesher's capsule 0.012: its `√3 h` is loose) |
 | `outline.depth` | `d + 2u |D̂|`, in front and behind | 40: the same stations, in front and behind | the zigzag behind, 0.997 (the capsule's cap 0.79; the mesher's 0.012; the shaped section's 0.06 to 0.10) |
 | `outline.tape` | `2πd + (n + 4)u Ĝ`, the hull's perimeter, no convexity assumed (Cauchy) | 20: the same stations, with the peanut (not convex) and the zigzag (its loop 3.4 times the circle's length); the shaped section's truth bracketed by polygons of 4,096 points | the zigzag, 0.996 (the capsule's cap 0.76; the peanut 0.33; the mesher's 0.004) |
+| `field.breadth` | the sum of the `+U` and `−U` support intervals of certified discs (inner chain and outer chain), padded by `η` and `4u` of the ends; rests on caro's slack | 14: a round capsule at 0.25, 0.5 and 0.75 (1 mm) and at 0.5 (3 mm), the same read through a field off by 0.99 of its slack each way, a skewed capsule, bent limbs at three stations, 7.12's section at three, two bones read whole ("The field outline run") | the capsule at the worst slack away from zero, 0.998 (the bound 0.79 of the expected width) |
+| `field.depth` | `[max (V(a_i) + r⁻_i), max V(b_i)]`, in front and behind, padded as above | 28: the same stations, in front and behind | the same capsule behind, 0.999 (7.12's section behind 0.71 to 0.73) |
+| `field.tape` | `[per conv{p_i}, per conv{b_i}]`, `(n + 4)u` and `2πη + 4η`; no convexity assumed | 14: the same stations | the same capsule, 0.997 (the two bones, not convex, 0.80) |
 
 **Why `mesh.volume`'s bound is no longer doubled.** Its derivation (9 u of each determinant's
 products' sizes, the sum's n + 1 u, over 6) was doubled "for computing it". That made the bound twice
@@ -717,6 +720,65 @@ it). A station any of whose rays is another's is **not measured**, each reading 
 NAME` and the angles: the component `C` there is the limb and its neighbour as one, which is
 exactly the mesh instrument's known fault. Joined spans are reported, not refused. This is a
 labelling by the parts' own fields, defined so, not a measured number.
+
+### The field outline run (2026-12-06)
+
+**The calibration** (`ambitus::calibrated()`, listed in `crates/specula/tests/calibratio.rs`): 14
+stations, each read at its truth in closed form, with each case's `tight` set to the width the
+derivation above expects. "Error" is the truth's distance from the middle over the reading's
+half-width; "share" is the half-width over the expected one. From the cases' report
+(`SPECULA_AMBITUS_CASES_REPORT`):
+
+| Station | Error of the bound (breadth, front, back, tape) | Share of the expected width | Rays, readings |
+|---|---|---|---|
+| capsule r 0.05 at 0.25, band 1 mm | 0.941, 0.936, 0.937, 0.936 | 0.81 | 410, 824 |
+| capsule at 0.5, band 1 mm | 0.916, 0.917, 0.916, 0.913 | 0.79 | 416, 836 |
+| capsule at 0.75, band 1 mm | 0.895, 0.896, 0.893, 0.891 | 0.77 | 421, 846 |
+| capsule at 0.5, band 3 mm | 0.966, 0.969, 0.964, 0.965 | 0.84 | 137, 277 |
+| capsule at 0.5, read at the worst slack away from zero | **0.998, 0.996, 0.999, 0.997** | 0.79 | 415, 834 |
+| capsule at 0.5, read at the worst slack toward zero | 0.837, 0.837, 0.837, 0.830 | 0.79 | 457, 918 |
+| a skewed capsule r 0.04 | 0.450, 0.444, 0.457, 0.451 | 0.51 | 512, 1,028 |
+| bent limbs, upper at 0.25 | 0.816, 0.812, 0.814, 0.812 | 0.71 | 443, 890 |
+| bent limbs, lower at 0.5 | 0.716, 0.707, 0.707, 0.710 | 0.64 | 478, 960 |
+| bent limbs, lower at 0.75 | 0.691, 0.681, 0.681, 0.686 | 0.62 | 488, 980 |
+| 7.12's section (front, back, offset, squareness 3) at 0.25 | 0.315, 0.433, 0.716, 0.314 | 0.35 to 0.49 | 905, 3,011 |
+| the same at 0.5 | 0.317, 0.442, 0.726, 0.319 | 0.36 to 0.49 | 894, 2,983 |
+| the same at 0.75 | 0.308, 0.428, 0.705, 0.306 | 0.35 to 0.49 | 925, 3,057 |
+| two round bones side by side, read whole | 0.897, 0.902, 0.904, 0.804 | 0.74 to 0.75 | 846, 6,313 |
+
+No bound is wider than the derivation expects (every share under 1). The three seeded faults each
+fail a case (the slack taken as 0 and a disc's radius taken as `|v|` the worst-slack capsule; the
+inside's sign the capsule). Refused, by the instrument's tests: the bent limbs' lower bone at its
+head, `fused with 'upper'` with the angles (read whole, it is measured); a band under the field's
+floor 10 m out, and bands out of range, with numbers.
+
+**The median man** (`crates/specula-model/tests/ambitus_homo.rs`; report in
+`SPECULA_AMBITUS_HOMO_REPORT`). Each station is tried at a band of 1 mm, else 2, else 3. The
+certified interval holds his section's tape (resting on caro's slack, above). The mesh's tape is
+the mesh instrument's on his built mesh at the same station, with `δ_P = (√3 h + σ_d)/κ` (an
+estimate, as `sectio_homo` takes it); its stated bound is ±0.175 m (±0.200 m at the thigh), about
+`2π δ_P`. "Mesh less middle" is the mesh's tape less the interval's middle: the mesher's error
+there is that number to within the interval's half-width. Readings and evaluations are the release
+run's; debug gave the same bits for every reading.
+
+| Station | Band | Certified tape (m) | Measured girth (m) | Within 2%? | Mesh tape (m) | Mesh less middle (mm) | Readings + of parts | Release time |
+|---|---|---|---|---|---|---|---|---|
+| thigh_l, middle (t 0.5) | 2 mm | [0.51705, 0.52828] | | | 0.52271 | +0.04 | 4,982 + 9,245 | 0.012 s |
+| thigh_l, thigh (t 0.17) | 2 mm | [0.62019, 0.63137] | 0.6251 | within (the whole interval) | 0.62632 | +0.53 | 13,556 + 13,992 | 0.027 s |
+| shin_l, middle (t 0.5) | 1 mm | [0.35049, 0.35548] | | | 0.35359 | +0.61 | 2,162 + 3,534 | 0.003 s |
+| shin_l, calf (t 0.3) | 1 mm | [0.39038, 0.39540] | 0.3923 | within | 0.39344 | +0.55 | 2,462 + 3,241 | 0.004 s |
+| upperarm_l, middle (t 0.5) | 1 mm | [0.34944, 0.35499] | | | 0.35269 | +0.47 | 3,853 + 10,265 | 0.007 s |
+| upperarm_l, upper arm (t 0.45) | 1 mm | [0.35557, 0.36128] | 0.3581 | within | 0.35918 | +0.76 | 4,971 + 13,227 | 0.009 s |
+| forearm_l, middle (t 0.5) | 1 mm | [0.25344, 0.25919] | | | 0.25781 | +1.49 | 4,653 + 6,168 | 0.004 s |
+| forearm_l, forearm (t 0.25) | 1 mm | [0.30765, 0.31320] | 0.3101 | within | 0.31144 | +1.02 | 3,373 + 6,032 | 0.004 s |
+
+Every mesh tape lies inside its certified interval, so on these stations the mesher's error is not
+resolved below 2.5 to 5.6 mm (the half-widths); its stated bound is 30 to 70 times the interval's
+half-width. **Not proved, and so read at 2 mm:** both thigh stations at 1 mm (the chain does not
+close near 0.058 rad at the middle and 0.050 rad at the girth: the step fell under 1e-7 rad, the
+last discs 7.0e-5 and 6.3e-5 m inside, 1.4e-5 and 7.0e-6 m outside, the slack 1.8e-4 and 1.9e-4
+m). Nothing was refused at every band, and no ray met another part. The thigh's girth station is
+**joined with `hips`** over 0.24 rad (51 rays in three spans), reported, not refused.
 
 ## What still returns a bare number (the later slices' work)
 

@@ -638,7 +638,14 @@ fn read_by(field: &dyn Fn([f32; 3]) -> f32, flesh: &Flesh, s: &Skeleton, bone: u
     let (p_out, n_out) = perimeter(&outs);
     let tape_i = (p_in * (1.0 - (n_in + 4.0) * U) - 4.0 * eta, p_out * (1.0 + (n_out + 4.0) * U) + 2.0 * PI_UP * eta + 4.0 * eta);
     let from = format!("the field of a caro body at {name}, band {band:e} m, {} rays; {RESTS_ON}", rays.len());
-    let reading = |inst: &'static Instrument, (lo, hi): (f64, f64)| -> Measured {
+    // Which instrument by number (0 breadth, 1 depth, 2 tape): the gate's scan allows the
+    // instrument type only as a private static's.
+    let reading = |which: u8, (lo, hi): (f64, f64)| -> Measured {
+        let inst = match which {
+            0 => &BREADTH,
+            1 => &DEPTH,
+            _ => &TAPE,
+        };
         if let Some(why) = &refused {
             return not_measured(why.clone());
         }
@@ -653,10 +660,10 @@ fn read_by(field: &dyn Fn([f32; 3]) -> f32, flesh: &Flesh, s: &Skeleton, bone: u
         bone: b.name.clone(),
         t,
         band,
-        breadth: reading(&BREADTH, breadth_i),
-        front: reading(&DEPTH, front_i),
-        back: reading(&DEPTH, back_i),
-        tape: reading(&TAPE, tape_i),
+        breadth: reading(0, breadth_i),
+        front: reading(1, front_i),
+        back: reading(1, back_i),
+        tape: reading(2, tape_i),
         area: not_measured(format!("{AREA_NOT_MEASURED} (at {name})")),
         rays: rays.len(),
         evaluations: rd.evals,
