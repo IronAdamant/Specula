@@ -2680,8 +2680,11 @@ So, **before the mesher is reopened**:
 
 - **Asked against got, every number** (section 3's "measured as"), on the field, by the feature's
   nodes and the instrument named (certified intervals): a number is met when its interval lies
-  within its tolerance of the asked value. Tolerance: 1% for a length (no less than the node's band
-  and 0.5 mm, the engine's own floor for features), 2% for a tape. A feature in numbers only has no
+  within its tolerance of the asked value. Tolerance: 1% for a length (no less than 0.5 mm, the
+  engine's own floor for features), 2% for a tape. **A node's band never widens a tolerance** (the
+  lead's decision, 2026-12-07): where the band is wider than the tolerance the number is not judged
+  by that node; it is read with a narrower band or by the field instrument, and until then it is
+  reported as not judged, never as met. A feature in numbers only has no
   got, and says so; on a study part, a node near the cut says so.
 - **The extremum instrument** (`nervus`, new; build items 11 and 12, text first). Given a direction
   `u`, a region (a box, and the surface points of named parts as `cujus` sorts them: a part's own,
