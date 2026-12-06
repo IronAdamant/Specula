@@ -34,33 +34,6 @@ fn n(j: &Json, path: &[&str]) -> u64 {
     v.as_u64().unwrap_or_else(|| panic!("{path:?} is not a count"))
 }
 
-/// What a link must be (module doc): both ends placed, a ring's ends rays of one station, a
-/// bone's the head and tail of one bone, a parent's a tail and a head of different bones.
-fn check_links(nodes: &Nodes, links: &[Link]) -> Result<(), String> {
-    for l in links {
-        let (a, b) = (&nodes.nodes[l.a], &nodes.nodes[l.b]);
-        if point_of(a).is_none() || point_of(b).is_none() {
-            return Err(format!("a {} link to an unplaced node: {} - {}", l.kind, a.node.name, b.node.name));
-        }
-        let ok = match l.kind {
-            "ring" => match (a.node.station, b.node.station) {
-                (Some(x), Some(y)) => a.bone == b.bone && x.index == y.index && (x.ray + 1) % x.rays == y.ray,
-                _ => false,
-            },
-            "bone" => a.node.kind == Kind::Joint && b.node.kind == Kind::Joint && a.bone == b.bone && a.node.t == 0.0 && b.node.t == 1.0,
-            "parent" => a.node.kind == Kind::Joint && b.node.kind == Kind::Joint && a.node.t == 1.0 && b.node.t == 0.0 && b.bone.is_some_and(|c| nodes.bones[c].parent == a.bone),
-            _ => false,
-        };
-        if !ok {
-            return Err(format!("a {} link not from the data: {} - {}", l.kind, a.node.name, b.node.name));
-        }
-        if !(l.length.is_finite() && l.bound.is_none_or(|e| e >= 0.0)) {
-            return Err(format!("a link's length {} or bound {:?}", l.length, l.bound));
-        }
-    }
-    Ok(())
-}
-
 #[test]
 fn the_tool_is_declared_routed_and_bounded() {
     let defs = definitions();
@@ -245,18 +218,19 @@ fn the_drawing_is_the_answers_own() {
     // Painted: a rim and a dot per node, a label request per label.
     let view = a.view.unwrap();
     let mut p = Painter::new(view.camera.view_proj(view.width, view.height), view.width, view.height);
-    paint(&d, &mut p);
+    let painted = paint_read(&d, &mut p);
     assert_eq!(p.labels.len(), d.labels.len());
     assert!(p.quads.len() >= 2 * d.dots.len() + d.lines.len());
+    assert_eq!(painted.len(), d.dots.len(), "every dot's quad read back");
     // The frame record's words for it give the answer back at the same pixels, every node marked.
-    let mut drawn = NodesDrawn { entity: "/man".into(), view: Some(view), drawing: d.clone(), ..NodesDrawn::default() };
+    let mut drawn = NodesDrawn { entity: "/man".into(), view: Some(view), drawing: d.clone(), painted, ..NodesDrawn::default() };
     drawn.placed(d.labels.iter().take(10).map(|(_, t, _)| t.as_str()), true);
     let rec = Json::parse(&drawn.to_json().to_string()).unwrap();
     assert!(rec.to_string().len() < 32 * 1024, "{} bytes", rec.to_string().len());
     let back = view_from(rec.get("view").unwrap()).expect("the view reads back");
     let mut j2 = answer(nodes, &Ask { view: Some(back), ..a.clone() }, Fault::None);
-    let (dots, differ) = mark(&mut j2, &rec);
-    assert_eq!((dots, differ), (d.dots.len(), vec![]));
+    let m = mark(&mut j2, &rec, nodes);
+    assert_eq!(m, Marked { dots: d.dots.len(), differ: vec![], lines: d.lines.len(), lines_differ: vec![] });
     assert_eq!(n(&rec, &["labels", "placed"]), 10);
     for v in list(&j2, "nodes") {
         match v.get("drawn") {
@@ -275,10 +249,182 @@ fn a_dot_one_pixel_off_its_answer_is_seen() {
     let d = drawing(nodes, &a, Fault::DotOff);
     let e = check_drawing(&j, &d).expect_err("the seeded fault is seen");
     assert!(e.contains("drawn at"), "{e}");
-    let drawn = NodesDrawn { view: a.view, drawing: d, ..NodesDrawn::default() };
+    let view = a.view.unwrap();
+    let mut p = Painter::new(view.camera.view_proj(view.width, view.height), view.width, view.height);
+    let painted = paint_read(&d, &mut p);
+    let drawn = NodesDrawn { view: a.view, drawing: d, painted, ..NodesDrawn::default() };
     let mut j2 = j.clone();
-    let (dots, differ) = mark(&mut j2, &drawn.to_json());
-    assert!(dots > 0 && differ.len() == dots, "{dots} dots, {} differ", differ.len());
+    let m = mark(&mut j2, &drawn.to_json(), nodes);
+    assert!(m.dots > 0 && m.differ.len() == m.dots, "{} dots, {} differ", m.dots, m.differ.len());
+}
+
+#[test]
+fn a_line_drawn_to_the_wrong_end_is_seen() {
+    // Review 5's seed B: every drawn line's far end another drawn node's, its pixel that node's.
+    let (_, nodes) = median_man();
+    let a = ask(&format!(r#"{{{FRONT}, "max_nodes": 256, "max_links": 512}}"#));
+    let view = a.view.unwrap();
+    let marked = |fault: Fault| {
+        let d = drawing(nodes, &a, fault);
+        let mut p = Painter::new(view.camera.view_proj(view.width, view.height), view.width, view.height);
+        let painted = paint_read(&d, &mut p);
+        let rec = Json::parse(&NodesDrawn { view: Some(view), drawing: d, painted, ..NodesDrawn::default() }.to_json().to_string()).unwrap();
+        let mut j = answer(nodes, &a, Fault::None);
+        mark(&mut j, &rec, nodes)
+    };
+    let good = marked(Fault::None);
+    assert!(good.lines > 0 && good.lines_differ.is_empty(), "{good:?}");
+    let bad = marked(Fault::LineEnd);
+    assert!(bad.differ.is_empty(), "the dots are where they were: {:?}", bad.differ);
+    // Every line is off its link, and every link left undrawn is said.
+    assert!(bad.lines > 0 && bad.lines_differ.len() >= bad.lines, "{} lines, {} differ", bad.lines, bad.lines_differ.len());
+}
+
+// ---------------------------------------------------------------------------------------------
+// The engine side: `paint_on` on a world of its own (no GPU), each expected pixel worked out here.
+
+const RECIPE: &str = "recipes/man.json";
+
+/// Three named nodes the front view shows wherever the tests below put the entity.
+const NAMED: [&str; 3] = ["thigh_l.head", "shin_r.tail", "neck.head"];
+
+/// The front view's pixel of a world point, written out: orthographic down -Z from (0, 0.9, 5),
+/// 2 m tall over 600 pixels (300 a metre), 400 wide; x to the right, y down the image.
+fn front_pixel(w: [f64; 3]) -> [f64; 2] {
+    [200.0 + 300.0 * w[0], 300.0 - 300.0 * (w[1] - 0.9)]
+}
+
+fn overlay(entity: &str, fault: Fault) -> NodesOverlay {
+    let (_, nodes) = median_man();
+    let ask = ask(&format!(r#"{{{FRONT}, "kinds": ["joint"], "max_nodes": 256, "max_links": 512}}"#));
+    NodesOverlay { entity: entity.into(), recipe: RECIPE.into(), params: vec![], seed: None, nodes: nodes.clone(), ask, fault }
+}
+
+fn paint_front(w: &crate::world::World, o: &NodesOverlay) -> (NodesDrawn, Painter) {
+    let v = o.ask.view.unwrap();
+    let mut p = Painter::new(v.camera.view_proj(v.width, v.height), v.width, v.height);
+    let d = paint_on(w, o, v.camera, v.width, v.height, &mut p);
+    (d, p)
+}
+
+fn spawn(w: &mut crate::world::World, spec: crate::world::ModelSpec, name: &str, parent: Option<u64>, at: [f32; 3], turn_y_deg: f32, scale: f32) -> u64 {
+    let mut s = crate::world::SpawnSpec::model(spec);
+    s.name = Some(name.into());
+    s.parent = parent.map(crate::world::EntityKey::Id);
+    s.position = Vec3::new(at[0], at[1], at[2]);
+    s.rotation_deg = Vec3::new(0.0, turn_y_deg, 0.0);
+    s.scale = Vec3::new(scale, scale, scale);
+    w.spawn(s, "t").unwrap().id
+}
+
+/// Each named node painted (a joint's dot quad, as the painter was given it) and recorded at the
+/// pixel that `world_of` its model point and the written-out camera give; then the record, read
+/// back, holds against the answer at the view it says, every dot and line.
+fn painted_where_worked_out(w: &crate::world::World, entity: &str, fault: Fault, world_of: impl Fn([f64; 3]) -> [f64; 3]) -> Result<(), String> {
+    let (_, nodes) = median_man();
+    let o = overlay(entity, fault);
+    let (d, p) = paint_front(w, &o);
+    if let Some(r) = &d.refused {
+        return Err(format!("refused: {} {}", r.0, r.1));
+    }
+    for name in NAMED {
+        let i = nodes.nodes.iter().position(|q| q.node.name == name).unwrap_or_else(|| panic!("no node {name}"));
+        let (pt, _) = point_of(&nodes.nodes[i]).unwrap_or_else(|| panic!("{name} not placed"));
+        let want = front_pixel(world_of(pt));
+        assert!(want[0] > 10.0 && want[0] < 390.0 && want[1] > 10.0 && want[1] < 590.0, "{name} at {want:?}: the test's place leaves the frame");
+        let at = |c: [f32; 2]| (f64::from(c[0]) - want[0]).abs() < 1.0e-2 && (f64::from(c[1]) - want[1]).abs() < 1.0e-2;
+        let quad = p.quads.iter().any(|q| q.triangle.is_none() && q.radius == DOT_RADIUS && q.color == JOINT && at([q.rect[0] + q.rect[2] * 0.5, q.rect[1] + q.rect[3] * 0.5]));
+        if !quad {
+            return Err(format!("no joint's dot painted at {name}'s worked-out pixel {want:?}"));
+        }
+        match d.painted.iter().find(|(k, _)| *k == i) {
+            Some((_, c)) if at(*c) => {}
+            other => return Err(format!("{name} recorded at {other:?}, worked out at {want:?}")),
+        }
+    }
+    let rec = Json::parse(&d.to_json().to_string()).unwrap();
+    let view = view_from(rec.get("view").unwrap()).unwrap();
+    let mut j = answer(nodes, &Ask { view: Some(view), ..o.ask.clone() }, Fault::None);
+    let m = mark(&mut j, &rec, nodes);
+    if m.dots == 0 || m.lines == 0 || !m.differ.is_empty() || !m.lines_differ.is_empty() {
+        return Err(format!("the record against its answer: {m:?}"));
+    }
+    Ok(())
+}
+
+#[test]
+fn a_moved_turned_scaled_or_parented_model_is_painted_where_worked_out() {
+    let mut w = crate::world::World::default();
+    let man = || crate::world::ModelSpec::new(RECIPE);
+    spawn(&mut w, man(), "moved", None, [0.3, 0.1, -0.4], 0.0, 1.0);
+    // Turned 90 degrees about +Y (x goes to -z, z to x) and scaled by 0.8.
+    spawn(&mut w, man(), "turned", None, [-0.1, 0.05, 0.2], 90.0, 0.8);
+    let mut s = crate::world::SpawnSpec::new(crate::world::Shape::Cube);
+    s.name = Some("stand".into());
+    s.position = Vec3::new(0.2, 0.05, 0.0);
+    let stand = w.spawn(s, "t").unwrap().id;
+    spawn(&mut w, man(), "child", Some(stand), [-0.1, 0.05, 0.3], 0.0, 1.0);
+    painted_where_worked_out(&w, "/moved", Fault::None, |p| [p[0] + 0.3, p[1] + 0.1, p[2] - 0.4]).unwrap();
+    painted_where_worked_out(&w, "/turned", Fault::None, |p| [0.8 * p[2] - 0.1, 0.8 * p[1] + 0.05, -0.8 * p[0] + 0.2]).unwrap();
+    painted_where_worked_out(&w, "/stand/child", Fault::None, |p| [p[0] + 0.2 - 0.1, p[1] + 0.05 + 0.05, p[2] + 0.3]).unwrap();
+}
+
+#[test]
+fn a_model_drawn_without_its_world_matrix_is_seen() {
+    // Review 5's seed A: the nodes projected as if the model sat at the origin. The record still
+    // agrees with its own answer (that check alone cannot see it); the worked-out pixels do.
+    let mut w = crate::world::World::default();
+    spawn(&mut w, crate::world::ModelSpec::new(RECIPE), "moved", None, [0.3, 0.1, -0.4], 0.0, 1.0);
+    let e = painted_where_worked_out(&w, "/moved", Fault::ModelIdentity, |p| [p[0] + 0.3, p[1] + 0.1, p[2] - 0.4]).expect_err("the seeded fault is seen");
+    assert!(e.contains("worked-out pixel"), "{e}");
+}
+
+#[test]
+fn the_engine_sides_refusals_are_each_by_name() {
+    use crate::world::{AnimSpec, ModelSpec, Shape, SpawnSpec, World};
+    let mut w = World::default();
+    let mut s = SpawnSpec::new(Shape::Cube);
+    s.name = Some("box".into());
+    w.spawn(s, "t").unwrap();
+    spawn(&mut w, ModelSpec::new(RECIPE), "man", None, [0.0; 3], 0.0, 1.0);
+    spawn(&mut w, ModelSpec::new("recipes/woman.json"), "woman", None, [0.0; 3], 0.0, 1.0);
+    spawn(&mut w, ModelSpec::new(RECIPE).with_seed(3), "seeded", None, [0.0; 3], 0.0, 1.0);
+    spawn(&mut w, ModelSpec::new(RECIPE).with_param("height", 1.9), "tall", None, [0.0; 3], 0.0, 1.0);
+    let mut s = SpawnSpec::model(ModelSpec::new(RECIPE));
+    s.name = Some("walking".into());
+    s.anim = Some(AnimSpec::new("walk"));
+    w.spawn(s, "t").unwrap();
+    let refused = |o: &NodesOverlay| {
+        let (d, p) = paint_front(&w, o);
+        if d.refused.is_some() {
+            assert!(p.quads.is_empty() && d.painted.is_empty(), "nothing is painted when refused");
+        }
+        d.refused
+    };
+    let code = |entity: &str| refused(&overlay(entity, Fault::None)).map(|r| r.0);
+    assert_eq!(code("/nobody"), Some("entity_not_found"));
+    assert_eq!(code("/box"), Some("not_a_model"));
+    assert_eq!(code("/woman"), Some("other_recipe"));
+    assert_eq!(code("/seeded"), Some("other_seed"));
+    assert_eq!(code("/tall"), Some("other_params"));
+    assert_eq!(code("/walking"), Some("posed"));
+    assert_eq!(code("/man"), None);
+    // Fields, not only words: the two recipes, the two seeds; and the record says them.
+    let (_, _, f) = refused(&overlay("/woman", Fault::None)).unwrap();
+    assert_eq!(f, vec![("entity_recipe", Json::from("recipes/woman.json")), ("asked_recipe", Json::from(RECIPE))]);
+    let (_, _, f) = refused(&overlay("/seeded", Fault::None)).unwrap();
+    assert_eq!(f, vec![("entity_seed", Json::from(3u64)), ("asked_seed", Json::Null)]);
+    let (d, _) = paint_front(&w, &overlay("/woman", Fault::None));
+    let r = d.to_json();
+    let r = r.get("refused").unwrap();
+    assert_eq!((r.get("code"), r.get("entity_recipe")), (Some(&Json::from("other_recipe")), Some(&Json::from("recipes/woman.json"))));
+    // The call's recipe as the assets root takes it on Windows (`\`) names the entity's.
+    let o = NodesOverlay { recipe: r"recipes\man.json".into(), ..overlay("/man", Fault::None) };
+    assert_eq!(refused(&o).map(|r| r.0), None);
+    // Every engine-side code is one the answer gives back by name.
+    for c in ["entity_not_found", "not_a_model", "other_recipe", "other_seed", "other_params", "posed"] {
+        assert!(DRAW_REFUSALS.contains(&c), "{c}");
+    }
 }
 
 #[test]

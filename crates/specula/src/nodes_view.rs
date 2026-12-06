@@ -296,6 +296,12 @@ pub enum Fault {
     LinkUnplaced,
     /// Every dot drawn one pixel right of its node's pixel.
     DotOff,
+    /// The entity's world matrix left out: the nodes projected as if the model sat at the
+    /// origin (review 5's seed A).
+    ModelIdentity,
+    /// A drawn line's far end another drawn node's (review 5's seed B; NERVUS.md section 3's "a
+    /// link drawn to the wrong end").
+    LineEnd,
 }
 
 /// A node's point: coordinates and each one's bound (`None`: an estimate).
@@ -381,6 +387,40 @@ pub fn links(nodes: &Nodes, fault: Fault) -> Vec<Link> {
         }
     }
     out
+}
+
+/// What a link must be (module doc): both ends placed, a ring's ends rays of one station, a
+/// bone's the head and tail of one bone, a parent's a tail and a head of different bones; its
+/// length finite and its bound not negative.
+fn check_links(nodes: &Nodes, links: &[Link]) -> Result<(), String> {
+    for l in links {
+        let (Some(a), Some(b)) = (nodes.nodes.get(l.a), nodes.nodes.get(l.b)) else {
+            return Err(format!("a {} link {}-{} past the {} nodes", l.kind, l.a, l.b, nodes.nodes.len()));
+        };
+        if point_of(a).is_none() || point_of(b).is_none() {
+            return Err(format!("a {} link to an unplaced node: {} - {}", l.kind, a.node.name, b.node.name));
+        }
+        let ok = match l.kind {
+            "ring" => match (a.node.station, b.node.station) {
+                (Some(x), Some(y)) => a.bone == b.bone && x.index == y.index && (x.ray + 1) % x.rays == y.ray,
+                _ => false,
+            },
+            "bone" => a.node.kind == Kind::Joint && b.node.kind == Kind::Joint && a.bone == b.bone && a.node.t == 0.0 && b.node.t == 1.0,
+            "parent" => a.node.kind == Kind::Joint && b.node.kind == Kind::Joint && a.node.t == 1.0 && b.node.t == 0.0 && b.bone.is_some_and(|c| nodes.bones[c].parent == a.bone),
+            _ => false,
+        };
+        if !ok {
+            return Err(format!("a {} link not from the data: {} - {}", l.kind, a.node.name, b.node.name));
+        }
+        if !(l.length.is_finite() && l.bound.is_none_or(|e| e >= 0.0)) {
+            return Err(format!("a link's length {} or bound {:?}", l.length, l.bound));
+        }
+    }
+    Ok(())
+}
+
+fn link_kind(word: &str) -> Option<&'static str> {
+    ["bone", "parent", "ring"].into_iter().find(|k| *k == word)
 }
 
 fn bad_json(b: &Bad) -> Json {
@@ -783,6 +823,10 @@ pub fn drawing(nodes: &Nodes, ask: &Ask, fault: Fault) -> Drawing {
     }
     for l in &c.links_shown {
         match (at.get(&l.a), at.get(&l.b)) {
+            (Some(&from), Some(&to)) if fault == Fault::LineEnd => {
+                let b = at.keys().copied().find(|&k| k != l.a && k != l.b).unwrap_or(l.b);
+                d.lines.push(Line { a: l.a, b, kind: l.kind, from, to: at.get(&b).copied().unwrap_or(to) });
+            }
             (Some(&from), Some(&to)) => d.lines.push(Line { a: l.a, b: l.b, kind: l.kind, from, to }),
             _ => d.links_not_drawn += 1,
         }
@@ -806,6 +850,20 @@ pub fn paint(d: &Drawing, p: &mut Painter) {
     }
 }
 
+/// Paints a drawing and reads back what the painter was given: each dot's quad (its own, not
+/// the rim's) by its centre, in the drawing's order. A dot whose quad the painter dropped at its
+/// limit is not in the list.
+pub fn paint_read(d: &Drawing, p: &mut Painter) -> Vec<(usize, [f32; 2])> {
+    let start = p.quads.len();
+    paint(d, p);
+    let quads = p.quads[start..].iter().filter(|q| q.triangle.is_none() && q.texture.is_none() && q.radius == DOT_RADIUS);
+    d.dots.iter().zip(quads).map(|(dot, q)| (dot.i, [q.rect[0] + q.rect[2] * 0.5, q.rect[1] + q.rect[3] * 0.5])).collect()
+}
+
+/// How far a pixel read back may lie from the one compared with it: a quad's centre is its
+/// corner plus half its size, in f32 (a few ulps); a seeded fault of one pixel is far past it.
+pub const PIXEL_TOLERANCE: f64 = 1.0 / 64.0;
+
 /// What a frame is asked to draw: the nodes (placed on the caller's thread) and the entity
 /// whose model they are.
 pub struct NodesOverlay {
@@ -813,6 +871,8 @@ pub struct NodesOverlay {
     pub recipe: String,
     /// Sorted by name, as a model entity keeps them.
     pub params: Vec<(String, f64)>,
+    /// The seed the nodes were placed at (`None`: the recipe's own, as `sight_nodes` names none).
+    pub seed: Option<u64>,
     pub nodes: Nodes,
     pub ask: Ask,
     pub fault: Fault,
@@ -834,18 +894,32 @@ impl PartialEq for NodesOverlay {
 #[derive(Clone, Debug, Default)]
 pub struct NodesDrawn {
     pub entity: String,
-    /// `(code, words)`: nothing was drawn.
-    pub refused: Option<(&'static str, String)>,
+    /// `(code, words, fields)`: nothing was drawn.
+    pub refused: Option<(&'static str, String, Vec<(&'static str, Json)>)>,
     /// The camera, image and the entity's world matrix the nodes were projected with.
     pub view: Option<View>,
     pub drawing: Drawing,
+    /// Each dot as the painter was given it ([`paint_read`]): the record's `pixels`.
+    pub painted: Vec<(usize, [f32; 2])>,
     /// The nodes whose label the text pass placed (none without a font).
     pub labels_placed: Vec<usize>,
     pub text_drawn: bool,
 }
 
 /// Refusal codes the engine side may give (a picture's answer names them).
-const DRAW_REFUSALS: [&str; 5] = ["entity_not_found", "not_a_model", "other_recipe", "other_params", "posed"];
+const DRAW_REFUSALS: [&str; 6] = ["entity_not_found", "not_a_model", "other_recipe", "other_seed", "other_params", "posed"];
+
+/// The fields a refusal of the engine side may carry (the record's, given back by the answer).
+const REFUSAL_FIELDS: [&str; 4] = ["entity_recipe", "asked_recipe", "entity_seed", "asked_seed"];
+
+/// One recipe path by the engine's rules: a model entity's is checked by
+/// [`crate::world::validate_recipe_path`] (forward slashes, compared exactly, as `model_build`
+/// keys its models); the call's passed the assets root's own check, which on Windows takes `\`.
+/// So `\` is read as `/`. Case is compared exactly: a recipe named in another case on Windows
+/// names the same file and is still refused (owed: the engine keys models by the exact string).
+fn same_recipe(entity: &str, asked: &str) -> bool {
+    entity.len() == asked.len() && entity.bytes().zip(asked.bytes()).all(|(a, b)| a == b || (a == b'/' && b == b'\\'))
+}
 
 impl NodesDrawn {
     /// Which node labels the text pass placed, by their text.
@@ -859,13 +933,17 @@ impl NodesDrawn {
     /// [`MAX_LINKS`] lines, each a few numbers).
     pub fn to_json(&self) -> Json {
         let mut j = Json::obj([("entity", Json::from(self.entity.as_str()))]);
-        if let Some((code, words)) = &self.refused {
-            j.set("refused", Json::obj([("code", Json::from(*code)), ("message", Json::from(words.as_str()))]));
+        if let Some((code, words, fields)) = &self.refused {
+            let mut r = Json::obj([("code", Json::from(*code)), ("message", Json::from(words.as_str()))]);
+            for (k, v) in fields {
+                r.set(*k, v.clone());
+            }
+            j.set("refused", r);
             return j;
         }
         let d = &self.drawing;
         let px = |v: f32| Json::from(v);
-        j.set("dots", Json::from(d.dots.len()));
+        j.set("dots", Json::from(self.painted.len()));
         j.set("links", Json::from(d.lines.len()));
         j.set(
             "labels",
@@ -876,12 +954,15 @@ impl NodesDrawn {
                 ("text_drawn", Json::from(self.text_drawn)),
             ]),
         );
-        j.set("not_drawn", Json::arr(d.not_drawn.iter().map(|(i, why)| Json::arr([Json::from(*i), Json::from(*why)]))));
+        // (A dot the painter dropped at its quad limit is not drawn: said so.)
+        let dropped = d.dots.iter().filter(|x| !self.painted.iter().any(|(i, _)| *i == x.i)).map(|x| (x.i, "dropped_at_quad_limit"));
+        j.set("not_drawn", Json::arr(d.not_drawn.iter().copied().chain(dropped).map(|(i, why)| Json::arr([Json::from(i), Json::from(why)]))));
         j.set("links_not_drawn", Json::from(d.links_not_drawn));
         j.set("cut", Json::obj([("nodes", Json::from(d.cut_nodes)), ("links", Json::from(d.cut_links)), ("labels_past_most", Json::from(d.dots.len().saturating_sub(d.labels.len())))]));
         j.set("hidden", Json::from("unknown: the depth test (NERVUS.md section 3 (b), (d)) is not built; the overlay is drawn over everything"));
-        j.set("pixels", Json::arr(d.dots.iter().map(|x| Json::arr([Json::from(x.i), px(x.pixel[0]), px(x.pixel[1])]))));
-        j.set("lines", Json::arr(d.lines.iter().map(|l| Json::arr([Json::from(l.a), Json::from(l.b)]))));
+        // Each dot where its quad was painted; each line by its pair, kind and two end pixels.
+        j.set("pixels", Json::arr(self.painted.iter().map(|(i, at)| Json::arr([Json::from(*i), px(at[0]), px(at[1])]))));
+        j.set("lines", Json::arr(d.lines.iter().map(|l| Json::arr([Json::from(l.a), Json::from(l.b), Json::from(l.kind), px(l.from[0]), px(l.from[1]), px(l.to[0]), px(l.to[1])]))));
         if let Some(v) = &self.view {
             j.set("view", view_json(v));
         }
@@ -946,17 +1027,28 @@ fn view_from(j: &Json) -> Option<View> {
 pub fn paint_on(world: &crate::world::World, o: &NodesOverlay, camera: Camera, width: u32, height: u32, p: &mut Painter) -> NodesDrawn {
     let mut d = NodesDrawn { entity: o.entity.clone(), ..NodesDrawn::default() };
     let echo = crate::bounds::echo;
-    let refused = match world.find_path(&o.entity).ok().and_then(|id| world.get(id)) {
-        None => Some(("entity_not_found", format!("no entity at '{}'", echo(&o.entity)))),
+    let seed = |s: Option<u64>| s.map_or(Json::Null, Json::from);
+    let refused: Option<Refusal> = match world.find_path(&o.entity).ok().and_then(|id| world.get(id)) {
+        None => Some(("entity_not_found", format!("no entity at '{}'", echo(&o.entity)), vec![])),
         Some(e) => match &e.model {
-            None => Some(("not_a_model", format!("'{}' is not a model entity", echo(&o.entity)))),
-            Some(m) if m.recipe != o.recipe => Some(("other_recipe", format!("'{}' is built from '{}', not '{}'", echo(&o.entity), echo(&m.recipe), echo(&o.recipe)))),
-            Some(m) if m.params != o.params => Some(("other_params", format!("'{}' is built with other parameter values than the call's 'params'", echo(&o.entity)))),
-            Some(_) if e.anim.is_some() => Some(("posed", "the entity plays an animation: nodes are drawn at rest only, until a node can follow its bone's pose (NERVUS.md, section 3 (a))".to_owned())),
+            None => Some(("not_a_model", format!("'{}' is not a model entity", echo(&o.entity)), vec![])),
+            Some(m) if !same_recipe(&m.recipe, &o.recipe) => Some((
+                "other_recipe",
+                format!("'{}' is built from '{}', not '{}'", echo(&o.entity), echo(&m.recipe), echo(&o.recipe)),
+                vec![("entity_recipe", Json::from(m.recipe.as_str())), ("asked_recipe", Json::from(o.recipe.as_str()))],
+            )),
+            Some(m) if m.seed != o.seed => Some((
+                "other_seed",
+                format!("'{}' is built with another seed than the nodes were placed at (null: the recipe's own)", echo(&o.entity)),
+                vec![("entity_seed", seed(m.seed)), ("asked_seed", seed(o.seed))],
+            )),
+            Some(m) if m.params != o.params => Some(("other_params", format!("'{}' is built with other parameter values than the call's 'params'", echo(&o.entity)), vec![])),
+            Some(_) if e.anim.is_some() => Some(("posed", "the entity plays an animation: nodes are drawn at rest only, until a node can follow its bone's pose (NERVUS.md, section 3 (a))".to_owned(), vec![])),
             Some(_) => {
-                let view = View { camera, width, height, model: e.model() };
+                let model = if o.fault == Fault::ModelIdentity { Mat4::IDENTITY } else { e.model() };
+                let view = View { camera, width, height, model };
                 d.drawing = drawing(&o.nodes, &Ask { view: Some(view), ..o.ask.clone() }, o.fault);
-                paint(&d.drawing, p);
+                d.painted = paint_read(&d.drawing, p);
                 d.view = Some(view);
                 None
             }
@@ -966,10 +1058,73 @@ pub fn paint_on(world: &crate::world::World, o: &NodesOverlay, camera: Camera, w
     d
 }
 
+/// What [`mark`] compared: the record's dots and lines against the answer.
+#[derive(Debug, Default, PartialEq)]
+struct Marked {
+    dots: usize,
+    /// Dots not at their node's answer pixel, or at no node of the answer.
+    differ: Vec<usize>,
+    lines: usize,
+    /// Lines not of an answer's link (pair and kind), not from the data ([`check_links`]), or
+    /// not ending at their two nodes' answer pixels; and links whose two ends were drawn with no
+    /// line drawn for them.
+    lines_differ: Vec<(usize, usize)>,
+}
+
 /// Marks each node of an answer drawn (`hidden: "unknown"`, `labelled`) or not (and why), from
-/// the frame record's `overlays.nodes`; returns the dots checked and those not at their node's
-/// answer pixel (or at no node of the answer).
-fn mark(j: &mut Json, rec: &Json) -> (usize, Vec<usize>) {
+/// the frame record's `overlays.nodes`, and holds the record's dots and lines against the answer
+/// ([`Marked`]).
+fn mark(j: &mut Json, rec: &Json, nodes: &Nodes) -> Marked {
+    let m = mark_dots(j, rec);
+    let (lines, lines_differ) = mark_lines(j, rec, nodes);
+    Marked { dots: m.0, differ: m.1, lines, lines_differ }
+}
+
+fn mark_lines(j: &Json, rec: &Json, nodes: &Nodes) -> (usize, Vec<(usize, usize)>) {
+    let ix = |v: Option<&Json>| v.and_then(Json::as_u64).map(|i| i as usize);
+    let pair = |v: Option<&Json>| v.and_then(Json::as_array).and_then(|p| Some([p.first()?.as_f64()?, p.get(1)?.as_f64()?]));
+    let near = |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]).abs() <= PIXEL_TOLERANCE && (a[1] - b[1]).abs() <= PIXEL_TOLERANCE;
+    let pixel: BTreeMap<usize, [f64; 2]> = j.get("nodes").and_then(Json::as_array).map(|a| a.iter().filter_map(|n| Some((ix(n.get("i"))?, pair(n.get("pixel"))?))).collect()).unwrap_or_default();
+    // The answer's links: (a, b) -> (kind, length, bound).
+    let links: BTreeMap<(usize, usize), (&str, f64, Option<f64>)> = j
+        .get("links")
+        .and_then(Json::as_array)
+        .map(|a| a.iter().filter_map(|l| Some(((ix(l.get("a"))?, ix(l.get("b"))?), (l.get("kind")?.as_str()?, l.get("length")?.as_f64()?, l.get("bound").and_then(Json::as_f64))))).collect())
+        .unwrap_or_default();
+    let drawn: Vec<usize> = rec.get("pixels").and_then(Json::as_array).map(|a| a.iter().filter_map(|t| ix(t.as_array()?.first())).collect()).unwrap_or_default();
+    let mut seen = Vec::new();
+    let mut differ = Vec::new();
+    let recorded = rec.get("lines").and_then(Json::as_array).unwrap_or(&[]);
+    for t in recorded {
+        let t = t.as_array().unwrap_or(&[]);
+        let num = |k: usize| t.get(k).and_then(Json::as_f64);
+        let (Some(a), Some(b)) = (ix(t.first()), ix(t.get(1))) else {
+            differ.push((usize::MAX, usize::MAX));
+            continue;
+        };
+        let ends = match (num(3), num(4), num(5), num(6)) {
+            (Some(fx), Some(fy), Some(tx), Some(ty)) => Some(([fx, fy], [tx, ty])),
+            _ => None,
+        };
+        let kind = t.get(2).and_then(Json::as_str).and_then(link_kind);
+        let ok = match (links.get(&(a, b)), kind, ends, pixel.get(&a), pixel.get(&b)) {
+            (Some(&(want, length, bound)), Some(kind), Some((from, to)), Some(&pa), Some(&pb)) => {
+                want == kind && near(from, pa) && near(to, pb) && check_links(nodes, &[Link { a, b, kind, length, bound }]).is_ok()
+            }
+            _ => false,
+        };
+        if ok {
+            seen.push((a, b));
+        } else {
+            differ.push((a, b));
+        }
+    }
+    // A link of the answer with both ends drawn is drawn.
+    differ.extend(links.keys().copied().filter(|(a, b)| drawn.contains(a) && drawn.contains(b) && !seen.contains(&(*a, *b))));
+    (recorded.len(), differ)
+}
+
+fn mark_dots(j: &mut Json, rec: &Json) -> (usize, Vec<usize>) {
     let ix = |v: &Json| v.as_u64().map(|i| i as usize);
     let at = |t: &Json, k: usize| t.as_array().and_then(|a| a.get(k)).cloned();
     let dots: BTreeMap<usize, (f64, f64)> = rec
@@ -992,8 +1147,8 @@ fn mark(j: &mut Json, rec: &Json) -> (usize, Vec<usize>) {
                 let Some(i) = n.get("i").and_then(ix) else { continue };
                 if let Some(&(x, y)) = dots.get(&i) {
                     let got = n.get("pixel").and_then(Json::as_array).and_then(|p| Some((p.first()?.as_f64()?, p.get(1)?.as_f64()?)));
-                    // (Both written from an f32 the same way; compared as the f32s they read back to.)
-                    if got.map(|(a, b)| [a as f32, b as f32]) != Some([x as f32, y as f32]) {
+                    // (The record's is a painted quad's centre: within [`PIXEL_TOLERANCE`].)
+                    if !got.is_some_and(|(a, b)| (a - x).abs() <= PIXEL_TOLERANCE && (b - y).abs() <= PIXEL_TOLERANCE) {
                         differ.push(i);
                     }
                     seen.push(i);
@@ -1032,7 +1187,7 @@ pub fn picture(tools: &crate::tools::Tools, session: &specula_protocol::SessionI
     let mut frame = crate::tools::parse_frame(&args).map_err(|m| ("invalid_argument", m, vec![]))?;
     let mut params = params.to_vec();
     params.sort_by(|a, b| a.0.cmp(&b.0));
-    let overlay = Arc::new(NodesOverlay { entity: pic.entity.clone(), recipe: ask.recipe.clone(), params, nodes, ask: ask.clone(), fault: Fault::None });
+    let overlay = Arc::new(NodesOverlay { entity: pic.entity.clone(), recipe: ask.recipe.clone(), params, seed: None, nodes, ask: ask.clone(), fault: Fault::None });
     frame.overlays.max_labels = MAX_LABELS;
     frame.overlays.nodes = Some(overlay.clone());
     let out = tools.send(session, crate::tools::Command::Frame(frame));
@@ -1044,15 +1199,28 @@ pub fn picture(tools: &crate::tools::Tools, session: &specula_protocol::SessionI
     let rec = packet.get("overlays").and_then(|o| o.get("nodes")).ok_or_else(|| failed("its nodes overlay"))?;
     if let Some(r) = rec.get("refused") {
         let code = r.get("code").and_then(Json::as_str).and_then(|c| DRAW_REFUSALS.into_iter().find(|k| *k == c)).unwrap_or("picture_failed");
-        return Err((code, r.get("message").and_then(Json::as_str).unwrap_or("").to_owned(), vec![("entity", Json::from(pic.entity.as_str()))]));
+        let mut fields = vec![("entity", Json::from(pic.entity.as_str()))];
+        fields.extend(REFUSAL_FIELDS.into_iter().filter_map(|k| Some((k, r.get(k)?.clone()))));
+        return Err((code, r.get("message").and_then(Json::as_str).unwrap_or("").to_owned(), fields));
     }
     let drawn_view = rec.get("view").and_then(view_from).ok_or_else(|| failed("the view it drew with"))?;
     let mut j = answer(&overlay.nodes, &Ask { view: Some(drawn_view), ..ask.clone() }, Fault::None);
-    let (dots, differ) = mark(&mut j, rec);
+    let m = mark(&mut j, rec, &overlay.nodes);
     j.set("recipe", Json::from(ask.recipe.as_str()));
     j.set("part", Json::from(person.part.as_str()));
     j.set("path", Json::from(person.path.as_str()));
-    j.set("one_source", Json::obj([("dots", Json::from(dots)), ("at_their_answer_pixel", Json::from(dots - differ.len().min(dots))), ("differ", Json::arr(differ.iter().map(|i| Json::from(*i))))]));
+    j.set(
+        "one_source",
+        Json::obj([
+            ("dots", Json::from(m.dots)),
+            ("at_their_answer_pixel", Json::from(m.dots - m.differ.len().min(m.dots))),
+            ("differ", Json::arr(m.differ.iter().map(|i| Json::from(*i)))),
+            ("lines", Json::from(m.lines)),
+            ("lines_differ", Json::arr(m.lines_differ.iter().take(MAX_LINKS).map(|(a, b)| Json::arr([Json::from(*a), Json::from(*b)])))),
+            ("dots_from", Json::from("each dot's painted quad, at its node's answer pixel")),
+            ("lines_from", Json::from("each drawn line a shown link of the answer (pair and kind, from the data), its ends at its two nodes' answer pixels; each shown link with both ends drawn, drawn")),
+        ]),
+    );
     let mut pic_json = rec.clone();
     for k in ["pixels", "lines", "not_drawn", "view"] {
         if let Json::Obj(f) = &mut pic_json {
