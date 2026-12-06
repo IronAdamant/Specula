@@ -572,6 +572,152 @@ table); a tighter mesher bound (from the field at the cut's points and a proved 
 parked proof work has the pieces of); the tool that hands these to an agent (with the
 calibrated-instrument check at its boundary).
 
+## The outline read from the field (N2's second instrument: 2026-12-06)
+
+The mesh instrument above needs `δ_P`, and on the engine's mesher that is an estimate. A body made
+by `caro` has a field, and the field says, at every point it is read, how far that point is at
+least from the surface. This instrument reads a station's section from the field alone, with **no
+mesh and no triangles**, and gives each reading as an interval that holds the truth whatever the
+section's shape: no convexity and no star shape is assumed. The code is
+`specula_model::nervus::ambitus` (*ambitus*, the way round). Review 2 of the first slice designed
+it and ran a prototype (`C:/lv/lanes/rev-nerv2/2/`); this is that design, derived.
+
+**Words.**
+
+- `H`: the body's exact field, of the numbers `caro` stores (7.5 and 7.9's `H`, held at `T` and
+  divided by 7.9's `1 + Λ/2`). The solid is `S = {H ≤ 0}`, the surface `Z = {H = 0}`.
+- `F̃(q)`: what `caro::Flesh::value` returns at a point `q` of `f32` coordinates (the field is only
+  ever read at such points). `σ(q) = 2⁻¹⁴ (|q|₁ + W)`: caro's slack, `W` = `Flesh::scale`, worked
+  out here in `f64` and rounded up.
+- The station: the bone, `t` along it, its point `c`, its frame `(e, s, w)` and its plane `P`,
+  exactly as the mesh instrument takes them (`sectio::frame`): the two instruments read one plane.
+  In `P`, `(U, V) = ((x − c)·s, (x − c)·w)`, and `d_θ = s cos θ + w sin θ` is the ray at angle
+  `θ` from the side toward the front.
+- `C`: **the component of `S ∩ P` that holds `c`**: the section of the limb at its station. Its
+  readings are those of the mesh instrument: the breadth `h_C(s) + h_C(−s)`, the depth in front
+  `h_C(w)` and behind `h_C(−w)` (`h_X(u) = sup_{x∈X} x·u`, the support function, measured from
+  `c`), and the tape `per(conv C)`, the perimeter of its hull.
+- `W`: the band, the distance between the two points read on each ray (the caller's).
+
+**What is used of `F`, and where each is proved.**
+
+1. **`H` is 1-Lipschitz**: 7.3 (2) for a bone, 7.5 (1) for the join of bones, 7.8 for widths that
+   fall at joints, 7.9 (5) for the join of any number of parts with groups; holding at `T` (a
+   least with a constant) and the division by `1 + Λ/2 ≥ 1` keep it so.
+2. **Free balls** (2.3's argument): if `H(q) > 0`, no point `y` with `|y − q| < H(q)` has `H(y) ≤
+   0`, since `H(y) ≥ H(q) − |y − q| > 0`; the open ball `B(q, H(q))` lies in `{H > 0}`, outside
+   the solid. If `H(q) < 0`, `B(q, −H(q))` lies in `{H < 0}`, inside it. Nothing else of the
+   field is used: not that it is a distance, not its slope, not the section's shape.
+3. **The slack**: `|F̃(q) − H(q)| ≤ σ(q)`. **This is the instrument's one unproved input.** It is
+   counted in caro (7.6, "In `f32`": about 350 rounding units of the 1,024 the factor `2⁻¹⁴`
+   allows) and held by caro's tests against a reference in `f64`; it is not proved line by line.
+   On the median man's limbs `σ` is 1.6e-4 to 2.3e-4 m. Every interval below rests on it, and the
+   answer says so in its source.
+
+**A disc certified free.** At a point `q` read: `v = F̃(q)`; `q` is certified *inside* when `v + σ
+< 0` and *outside* when `v − σ > 0` (else it is not certified). Its ball has radius at least `|v| −
+σ` (3). Its height off `P` is `z = (q − c)·e`, and a ball of radius `ρ` cut by a plane `|z|` from
+its centre leaves a disc of radius `√(ρ² − z²) ≥ ρ − |z|`. So the disc of centre `(U(q), V(q))`
+and radius
+
+`r = |v| − σ − |z| − 3η`,  `η = 2⁻⁴⁶ (|c|₁ + |q − c|₁ + |v|)`,
+
+when positive, lies in `P ∩ {H < 0}` (inside) or `P ∩ {H > 0}` (outside). `η` is 128 `u` of the
+sizes: it covers the `f64` rounding of `q − c`, the three dot products, the frame's departure from
+a turn (a few `u` a component) and the subtractions that make `r`, each a few `u` of those sizes.
+
+**Two discs overlap** when `|p − p′| (1 + 10⁻¹²) < r + r′` (the factor covers the distance's
+rounding). The segment between overlapping discs' centres lies in their union (the part of it
+within `r` of `p` is in the first, and the rest is shorter than `r′`).
+
+**The chains.** On rays `θ₀ = 0 < θ₁ < … < θ_{n−1} < 2π`, each ray `i` has an inner certified
+disc `D⁻_i` (centre `a_i`, radius `r⁻_i`) and an outer one `D⁺_i` (`b_i`, `r⁺_i`), read at
+`t_i ∓ W/2` along the ray, `t_i` the crossing as found (below). A ray is kept only if its inner
+disc overlaps the last kept ray's inner disc and its outer disc the last outer disc. The outer
+chain is **closed** when `D⁺_{n−1}` overlaps `D⁺_0`. A **trace** of inside discs runs from `c`
+(the first holds it) out along ray 0, each overlapping the next, the last overlapping `D⁻_0`.
+
+- *Inside.* The trace's and the inner chain's discs form a connected set in `{H < 0} ∩ P` that
+  holds `c`, so it lies in `C`; so do their closures (in `S`, connected, meeting `C`). Hence
+  `h_C(u) ≥ max_i (a_i·u + r⁻_i)` for every unit `u`, and `conv C` holds the points `p_i = a_i +
+  r⁻_i d_{θ_i}` (each on its disc's rim), so `per(conv C) ≥ per(conv{p_i})` (perimeter grows with a
+  convex set: Cauchy's `∫ h`).
+- *Outside.* By overlap the closed polygon `B = b₀ b₁ … b_{n−1} b₀` lies in the outer discs, so in
+  `{H > 0}`, and does not meet `C`. If `B` winds round `c` (winding number not 0; counted from the
+  points, and `c` is at least `−(v_c + σ_c) > 0` from `B` by (1), far beyond the count's
+  rounding), `c` lies in a bounded component of `P ∖ B`; `C` is connected, holds `c` and misses
+  `B`, so it lies in that component, and every bounded component of `P ∖ B` lies in `conv{b_i}`
+  (a point outside the hull leaves to infinity along a line that misses the hull). Hence `h_C(u) ≤
+  max_i b_i·u` and `per(conv C) ≤ per(conv{b_i})`.
+
+**The readings**, each an interval `[lo, hi]` given as its middle within half its width, rounded
+outward (every sum one `u`, a hull's perimeter `(n + 4) u` of itself as in the mesh instrument; a
+point a hull drops within a few `u` of an edge changes its perimeter by at most twice that, inside
+`2πη`):
+
+- **depth in front** (`field.depth`): `[max_i (V(a_i) + r⁻_i), max_i V(b_i)]`; **behind**: the
+  same with `−V`;
+- **breadth** (`field.breadth`): the sum of the intervals for `+U` and `−U`;
+- **tape** (`field.tape`): `[per conv{p_i}, per conv{b_i}]`.
+
+**Where a chain does not close, nothing is said.** The step to the next ray is `Δθ = 1.6 min(r⁻,
+r⁺)/|b|` (two discs of radius `r` overlap across a chord under `2r`; 1.6 leaves room), at most
+0.25 rad. A ray that finds no certified pair, or whose discs do not meet the last ray's, halves the
+step; under `10⁻⁷` rad the station is **not proved**, with the angle (radians and degrees), the
+discs' radii and `σ` there. A trace that does not reach `D⁻_0`, a bone's point that is not
+certified inside, and an outer chain that does not wind round `c` are not proved, each with its
+numbers. A pair whose inner point reads under its slack (`|v| ≤ σ`: the band under the field's
+floor there) is refused with the band that would serve, estimated from the field's slope on that
+ray (`W σ / |v|`, the engine's estimate).
+
+**Why the area is not given.** `C` lies inside `B`, so its area is at most what `B` encloses: an
+upper bound. The number record's bound is two-sided, and the lower bound needs a cover of the
+inside of the inner chain by certified discs (a filling, not a ring); that is not built. So the
+area stays `not measured`, as from a mesh.
+
+**The crossing on a ray.** The first ray's crossing is found by stepping out from `c` by the free
+balls (`t += 0.9 (−v − σ)`, which is also the trace), then a bracket. Each next ray starts from the
+last crossing `t_g`: the two points `t_g ∓ W/2` are read and the crossing interpolated between
+them; if it is within `W/16` of `t_g` the pair is kept, else the pair is read again about the
+interpolated crossing, and failing that a bracket is grown (doubling) and narrowed (Illinois' false
+position) to `W/16`. Where the crossing is found does not enter any certificate (the discs certify
+themselves); it decides only how tight the intervals are.
+
+**How wide, on a round bone.** On a section that is a circle of radius `R` about `c`, with a field
+that is the distance (a caro bone of constant round sections, `L = 1`), the crossing is found
+within `ε = W/16 + 2σ`, every inner disc reaches out to at least `R − 2σ − |z| − 3η`, and every
+outer point is within `R + W/2 + ε`; the rays nearest a direction miss it by at most half a step,
+which loses `R Δθ²/8 ≤ 0.32 (W/2 + ε + σ)² / R`. So **each support interval is at most `ω = W/2 +
+ε + 2σ + 0.32 (W/2 + ε + σ)²/R` wide** (and a little for `z` and `η`, under 1e-7 m), the breadth's
+`2ω` and the tape's `2πω` (the hull of points at least `R′` out with gaps `Δθ` holds the circle of
+radius `R′ cos(Δθ/2)`). The calibration asserts these widths. On a section that is not round, or a
+field steeper or shallower than the distance (the body's divisor 1.25, 7.13's local `L`, a ray
+that meets the surface aslant), the discs shrink by the field's slope along the normal and by the
+cosine of the ray to the normal, and the widths grow by the same factors.
+
+**What it costs.** Two readings a ray where the last crossing serves, four where it must be read
+again, about ten where a bracket is grown. The rays number about `∮ |b| dθ / (1.6 r̄)` with `r̄ ≈
+κ W/(2L) − σ` (`κ` the cosine of ray to normal, `1/L` the field's slope there), so about `1.25 P L
+/ (κ W/2 − Lσ)` for a section of tape `P`: **inversely as the band less its floor `2Lσ/κ`**, and
+without bound as the band comes down to it (the prototype: 1,513 readings at 3 mm on the median
+man's mid-thigh, 22,168 at 1 mm, none closing at 0.6 mm). Which part each crossing belongs to costs
+one reading of each part near it (below), counted with the rest. **A station is refused past
+400,000 readings** (the ceiling), with the share of the circle closed so far and the band that
+would fit, estimated from that share (the engine's estimate). Its answer is bounded: four readings,
+the counts, and at most 16 spans of rays named by part.
+
+**Which part a ray's surface is.** At each kept ray's crossing `x` (half way between its two
+points) every part whose capsule, widened by caro's reach, holds `x` is read by its own field
+(`Flesh::part_field`, 7.3: 1-Lipschitz, a bound of its own flesh); a part farther away reads more
+than that reach (`F_i ≥ c_i`) and is not the least. The ray is **the bone's own** where the bone's
+part reads least (ties to the bone), **another's**, by name, where another part reads less, and
+**joined with** another where that part reads within the join's width `K` of the bone's (there the
+join shapes the surface: 7.9's join is the least where every other value is at least `K` above
+it). A station any of whose rays is another's is **not measured**, each reading saying `fused with
+NAME` and the angles: the component `C` there is the limb and its neighbour as one, which is
+exactly the mesh instrument's known fault. Joined spans are reported, not refused. This is a
+labelling by the parts' own fields, defined so, not a measured number.
+
 ## What still returns a bare number (the later slices' work)
 
 The proof moved onto the record is `specula_corpus::proportions_read` (the plain `proportions` is
