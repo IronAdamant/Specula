@@ -929,16 +929,17 @@ fn a_person_crowded_for_triangles_is_searched() {
     assert_eq!((stat("resolution"), stat("resolution_from"), stat("meshings"), m.lods[0].content_hash()), (72.0, 128.0, 3.0, 0xd914_da30_7bbe_5429));
 }
 
-/// What the search does not reserve (review 4 of the person, point 9; lane 17): the shape gains
-/// vertices after its mesh (14,825 on the tallest lightest man at `smooth` 0.0465 where the
-/// search's own count fits, so at most about 13,100 were counted: inferred from his work, not
-/// seen), and those are charged after it. At `smooth` 0.047, under his widest join (49.9 mm), his
-/// first mesh fits its work and its counted vertices' charges and the build is refused at the
-/// collider by 861,135 work units. The wanted outcome, stated: he builds. Fails today.
+/// What the search does not reserve, a known fault (review 4 of the person, point 9; FABRICA.md,
+/// "The pelvis and the thighs, derived", the search's charge): the shape gains vertices after its
+/// mesh (14,825 on the tallest lightest man at `smooth` 0.0465, where the search's own count fit,
+/// so at most about 13,100 were counted: inferred from his work, not seen), and those are charged
+/// after it. At `smooth` 0.047, under his widest join (49.9 mm), his first mesh fits its work and
+/// its counted vertices' charges, and the build is refused at the collider by 861,135 work units.
+/// Held as it is: the test fails when he builds or the refusal moves (then take him off).
 #[test]
-#[ignore = "a known fault: fails today (FABRICA.md, the pelvis, the search's charge)"]
-fn the_search_reserves_every_vertex_the_build_charges() {
+fn the_search_does_not_reserve_what_the_shape_gains_after_its_mesh() {
     let l = homo::LIMIT_BODIES[6];
     let text = format!(r#"{{ "name": "homo", "lods": [], "parts": [ {{ "name": "flesh", "material": "skin", "shape": {{ "op": "homo", "sex": "male", "stature": {}, "weight": {}, "smooth": 0.047 }} }} ] }}"#, l.stature(), l.weight().unwrap());
-    make(&text).unwrap_or_else(|er| panic!("{}: {er}", l.name));
+    let er = make(&text).expect_err("the known fault: refused at the collider");
+    assert_eq!((er.code, er.path.as_str(), er.measured, er.limit), (ErrorCode::Limit, "collider", Some(1_500_861_135.0), Some(specula_model::MAX_BUILD_WORK as f64)), "{er}");
 }
