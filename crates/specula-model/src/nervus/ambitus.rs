@@ -43,7 +43,7 @@ pub const STEP_LEAST: f64 = 1.0e-7;
 const GROW: f64 = 1.6;
 /// `2⁻¹⁴`: caro's slack's share of `|x|₁ + W`, caro's own constant (`caro::Flesh::slack`), a
 /// power of two and so exact in `f64`.
-const SLACK: f64 = crate::caro::SLACK as f64;
+pub(super) const SLACK: f64 = crate::caro::SLACK as f64;
 /// `2⁻⁴⁶`: η's share of the sizes (NERVUS.md: 128 `u`).
 const ETA: f64 = 1.0 / 70_368_744_177_664.0;
 /// π rounded up.
@@ -197,9 +197,9 @@ fn dist2(a: [f64; 2], b: [f64; 2]) -> f64 {
 
 /// A disc of the plane: its centre `(U, V)` and radius.
 #[derive(Clone, Copy, Debug)]
-struct Disc {
-    at: [f64; 2],
-    r: f64,
+pub(super) struct Disc {
+    pub(super) at: [f64; 2],
+    pub(super) r: f64,
 }
 
 impl Disc {
@@ -217,7 +217,7 @@ fn holds_origin(d: &Disc) -> bool {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Side {
+pub(super) enum Side {
     In,
     Out,
     Unsure,
@@ -225,36 +225,36 @@ enum Side {
 
 /// One reading of the field: its value, slack, side and disc.
 #[derive(Clone, Copy, Debug)]
-struct Point {
-    v: f64,
-    sigma: f64,
-    side: Side,
-    disc: Disc,
-    eta: f64,
+pub(super) struct Point {
+    pub(super) v: f64,
+    pub(super) sigma: f64,
+    pub(super) side: Side,
+    pub(super) disc: Disc,
+    pub(super) eta: f64,
 }
 
 /// Reads the field at points of the station's plane, counting.
-struct Reader<'a> {
-    field: &'a dyn Fn([f32; 3]) -> f32,
-    scale: f64,
-    c: [f64; 3],
-    fr: [[f64; 3]; 3],
-    c1: f64,
-    evals: usize,
-    most_slack: f64,
-    most_eta: f64,
+pub(super) struct Reader<'a> {
+    pub(super) field: &'a dyn Fn([f32; 3]) -> f32,
+    pub(super) scale: f64,
+    pub(super) c: [f64; 3],
+    pub(super) fr: [[f64; 3]; 3],
+    pub(super) c1: f64,
+    pub(super) evals: usize,
+    pub(super) most_slack: f64,
+    pub(super) most_eta: f64,
 }
 
 impl Reader<'_> {
     /// The point `t` out along the ray at angle `θ` (its sine and cosine).
-    fn at(&self, sc: (f64, f64), t: f64) -> [f64; 3] {
+    pub(super) fn at(&self, sc: (f64, f64), t: f64) -> [f64; 3] {
         let [_, s, w] = self.fr;
         [0, 1, 2].map(|k| self.c[k] + t * (sc.1 * s[k] + sc.0 * w[k]))
     }
 
     /// The field at `p` rounded to `f32`, with its certified disc (NERVUS.md, "A disc certified
     /// free").
-    fn read(&mut self, p: [f64; 3]) -> Point {
+    pub(super) fn read(&mut self, p: [f64; 3]) -> Point {
         self.evals += 1;
         let q = p.map(|x| x as f32);
         let v = f64::from((self.field)(q));
@@ -291,7 +291,7 @@ impl Reader<'_> {
 }
 
 /// What the search on one ray came to.
-enum Found {
+pub(super) enum Found {
     /// The crossing as found, and the inner and outer points, both certified.
     Pair(f64, Point, Point),
     /// No certified pair, and why (with the numbers).
@@ -344,7 +344,7 @@ fn floor_note(band: f64, a: &Point, b: &Point) -> String {
 
 /// The crossing on the ray at `θ` near `guess`, and a certified pair `W` apart about it
 /// (NERVUS.md, "The crossing on a ray").
-fn find(rd: &mut Reader<'_>, theta: f64, guess: f64, band: f64, far: f64) -> Found {
+pub(super) fn find(rd: &mut Reader<'_>, theta: f64, guess: f64, band: f64, far: f64) -> Found {
     let sc = dmath::sin_cos_f64(theta);
     let half = band / 2.0;
     let pair = |rd: &mut Reader<'_>, tc: f64| {
