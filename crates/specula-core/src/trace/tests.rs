@@ -235,7 +235,10 @@ fn the_nonblocking_read_says_what_it_skipped() {
     trace_event!(&SUB, Error, "test.skipped");
     let mine = |v: &[Event]| v.iter().any(|e| e.subsystem == "test.nonblocking.skip");
     // A held lock is WouldBlock for this thread too, so no second thread is needed. Nothing
-    // here records or flushes while a guard is held.
+    // here records or flushes while a guard is held. Other tests share the registry, the ring
+    // and the buffers and may hold any of them at the moment of a read, so on the process's own
+    // locks only what this thread holds is certain: a lock it holds is reported. A lock it does
+    // not hold may be reported too (exactness is held below, on private locks).
     {
         let _registry = lock(&THREADS);
         let (_, skipped) = last_nonblocking_with(RING_CAPACITY);
@@ -244,7 +247,7 @@ fn the_nonblocking_read_says_what_it_skipped() {
     {
         let _ring = lock(&RING);
         let (_, skipped) = last_nonblocking_with(RING_CAPACITY);
-        assert!(skipped.ring && !skipped.registry && skipped.any());
+        assert!(skipped.ring && skipped.any());
     }
     {
         // With both held the event, in a buffer or in the ring, cannot be seen: an assertion
@@ -254,6 +257,52 @@ fn the_nonblocking_read_says_what_it_skipped() {
         let (last, skipped) = last_nonblocking_with(RING_CAPACITY);
         assert!(!mine(&last), "the event is behind the held locks");
         assert!(skipped.registry && skipped.ring);
+    }
+}
+
+#[test]
+fn the_nonblocking_read_skips_exactly_what_is_held() {
+    // A registry and a ring of this test's own: no other thread can hold them, so the report is
+    // exact. One event waits in a thread's buffer, one is in the ring.
+    static SUB: Subsystem = Subsystem::new("test.nonblocking.exact");
+    trace_event!(&SUB, Error, "test.buffered");
+    trace_event!(&SUB, Error, "test.ringed");
+    let ev = events_of("test.nonblocking.exact");
+    let (buffered, ringed) = (ev[0].clone(), ev[1].clone());
+    let buf = Arc::new(ThreadBuf { tid: 1, events: Mutex::new(vec![buffered]) });
+    let threads = Mutex::new(vec![Arc::clone(&buf)]);
+    let ring = Mutex::new(Ring::new());
+    lock(&ring).push(ringed);
+    let codes = |v: &[Event]| v.iter().map(|e| e.code).collect::<Vec<_>>();
+    let read = || read_nonblocking(&threads, &ring, RING_CAPACITY);
+
+    let (last, skipped) = read();
+    assert_eq!(skipped, Skipped::default());
+    assert_eq!(codes(&last), ["test.buffered", "test.ringed"]);
+    {
+        let _registry = lock(&threads);
+        let (last, skipped) = read();
+        assert_eq!(skipped, Skipped { registry: true, buffers: 0, ring: false });
+        assert_eq!(codes(&last), ["test.ringed"]);
+    }
+    {
+        let _buffer = lock(&buf.events);
+        let (last, skipped) = read();
+        assert_eq!(skipped, Skipped { registry: false, buffers: 1, ring: false });
+        assert_eq!(codes(&last), ["test.ringed"]);
+    }
+    {
+        let _ring = lock(&ring);
+        let (last, skipped) = read();
+        assert_eq!(skipped, Skipped { registry: false, buffers: 0, ring: true });
+        assert_eq!(codes(&last), ["test.buffered"]);
+    }
+    {
+        let _registry = lock(&threads);
+        let _ring = lock(&ring);
+        let (last, skipped) = read();
+        assert_eq!(skipped, Skipped { registry: true, buffers: 0, ring: true });
+        assert!(last.is_empty());
     }
 }
 
