@@ -74,7 +74,9 @@ pub const READ_BY_TESTS: &[&str] = &[
     // steps by its table of weights.
     "docs/design/PROCEDURAL_MODELLING.md",
     // crates/specula-model/tests/homo_bodies.rs holds the median man's and woman's measures to
-    // the table of the base surface from the measured body.
+    // the table of the base surface from the measured body; crates/specula-model/tests/
+    // homo_unheld.rs holds its unheld measures and the sexes' ratios to the tables of what the
+    // person is held to and what it is not.
     "docs/design/FABRICA.md",
 ];
 
