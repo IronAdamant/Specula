@@ -620,7 +620,21 @@ it and ran a prototype (`C:/lv/lanes/rev-nerv2/2/`); this is that design, derive
    counted in caro (7.6, "In `f32`": about 350 rounding units of the 1,024 the factor `2⁻¹⁴`
    allows) and held by caro's tests against a reference in `f64`; it is not proved line by line.
    On the median man's limbs `σ` is 1.6e-4 to 2.3e-4 m. Every interval below rests on it, and the
-   answer says so in its source.
+   answer says so in its source. The factor `2⁻¹⁴` is caro's own constant (`caro::SLACK`), which
+   the instrument and its calibration both read, so a change of it moves them with it. **What
+   review 1 measured:** about 1.1 million points on the typical man and woman (every limb bone's
+   station planes at seven places along it, 90 rays each, from 3 mm inside to 3 mm outside the
+   surface and 1 mm off the plane, and 200,000 points near each body) against the `f64`
+   reference: the worst `|F̃ − H|` was **0.0002 of `σ`**. So the slack is about 5,000 times the
+   error it covers, and it, not the field, sets the instrument's floor (on the thigh a 1 mm band
+   reads `|v|` = 2.2e-4 against `σ` = 1.8e-4). It stays counted and tested, not proved. **The way to
+   prove it** (a pointer, not this slice): enclose caro's own `f32` evaluation by interval
+   arithmetic rounded outward about the stored parameters, as `specula-core` `intervallum` and
+   `specula-model` `certa` already do on the parked branch `m6-probatio` for round links, smooth
+   joins and placements; extended to caro's gauge, its forms (7.12, 7.13), its widths (7.8) and
+   its divisor, it gives a proved bound at each point read, and would lower the floor by orders.
+   Until then the instrument is **certified given caro's slack** (review 1's words): every interval
+   holds for the exact field of caro's stored numbers provided `|F̃ − H| ≤ σ` at the points read.
 
 **A disc certified free.** At a point `q` read: `v = F̃(q)`; `q` is certified *inside* when `v + σ
 < 0` and *outside* when `v − σ > 0` (else it is not certified). Its ball has radius at least `|v| −

@@ -39,8 +39,9 @@ pub const STEP_MOST: f64 = 0.25;
 pub const STEP_LEAST: f64 = 1.0e-7;
 /// The step to the next ray is this many times the least disc over the distance out.
 const GROW: f64 = 1.6;
-/// `2⁻¹⁴`: caro's slack's share of `|x|₁ + W` (`caro::Flesh::slack`).
-const SLACK: f64 = 1.0 / 16_384.0;
+/// `2⁻¹⁴`: caro's slack's share of `|x|₁ + W`, caro's own constant (`caro::Flesh::slack`), a
+/// power of two and so exact in `f64`.
+const SLACK: f64 = crate::caro::SLACK as f64;
 /// `2⁻⁴⁶`: η's share of the sizes (NERVUS.md: 128 `u`).
 const ETA: f64 = 1.0 / 70_368_744_177_664.0;
 /// π rounded up.

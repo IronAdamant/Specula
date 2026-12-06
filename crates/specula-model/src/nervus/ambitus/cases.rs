@@ -18,8 +18,8 @@ const PI: f64 = dmath::PI;
 #[cfg(test)]
 pub(super) const STATIONS: usize = 14;
 
-/// `2⁻¹⁴`, caro's slack's share.
-const SLACK: f64 = 1.0 / 16_384.0;
+/// `2⁻¹⁴`, caro's slack's share, caro's own constant.
+const SLACK: f64 = crate::caro::SLACK as f64;
 
 /// A station: its name, what was read, and for breadth, front, back and tape the truth, its
 /// allowance and the widest bound allowed.

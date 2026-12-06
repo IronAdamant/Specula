@@ -124,8 +124,9 @@ fn eased(n: f32) -> f32 {
 /// about `h²/(6 r²)` of a radian round a curve of radius `r` (under 0.1 degree from `r` = 1 mm)
 /// and the field's `f32` rounding over `2h` (a few thousandths of a degree).
 pub const NORMAL_STEP: f32 = 1e-4;
-/// `2⁻¹⁴`: the slack's share of `|x|₁ + W` (see the module's doc).
-const SLACK: f32 = 1.0 / 16384.0;
+/// `2⁻¹⁴`: the slack's share of `|x|₁ + W` (see the module's doc). The field outline
+/// (`nervus::ambitus`) and its calibration take it from here, so that a change of it moves them.
+pub(crate) const SLACK: f32 = 1.0 / 16384.0;
 
 /// One bone and its flesh. A bone with no sections has none (it may still carry swells).
 #[derive(Clone, Debug, PartialEq)]
