@@ -93,6 +93,9 @@ fn most4(a: f64, b: f64, c: f64, d: f64) -> f64 {
     a.max(b).max(c.max(d))
 }
 
+mod potentia;
+pub use potentia::{MOST_POWER, MOST_STEPS};
+
 impl Iv {
     /// Every real.
     pub const ENTIRE: Iv = Iv { lo: f64::NEG_INFINITY, hi: f64::INFINITY };
