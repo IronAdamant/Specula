@@ -1356,6 +1356,16 @@ units to the greatest fractional parts, ties by rig bone order): the sum is 255 
    at or near one is **NOT PROVED**: the build counts the vertices the reduction touches, the least
    denominator, and those at `0/0`. Quantisation moves each weight by under 1/255; it is not
    continuous, and is not meant to be.
+   **After reduction: PROVED, with a bound that grows as `D` falls** (the engine's own; review
+   11, which checked the build's test bound against it). With `n = (ω − τ)⁺`, `D = Σ n` (`D = 1`,
+   `n = ω` where nothing is reduced), between two points neither at `0/0`:
+   `n/D − n′/D′ = Δn/D + n′(D′ − D)/(DD′)` and `‖n′‖₁ = D′`, so
+   `‖Δω′‖₁ ≤ (‖Δn‖₁ + |ΔD|)/D ≤ 2‖Δn‖₁/D`, for either end's `D`; at most four `n` are positive at
+   each end, so `‖Δn‖₁ ≤ ‖Δω‖₁ + 8|Δτ|`; the fifth greatest is 1-Lipschitz in the sup norm and
+   both ends sum to one, so `|Δτ| ≤ ‖Δω‖_∞ ≤ ‖Δω‖₁/2`. Hence
+   **`‖Δω′‖₁ ≤ 10 ‖Δω‖₁ / min(D, D′) ≤ 10 C ‖ΔQ‖_∞ / min(D, D′)`**; unbounded as `D → 0` (T9's
+   point). `cutis`'s tests hold the reduced weights against the proof's first step
+   `(‖Δn‖₁ + |ΔD|)/max(D, D′)`, the tightest of the chain, which implies the others.
 3. **Culls and the join's edge: PROVED harmless.** A value `k` or more above a node's least has
    share 0 and leaves the others unchanged (7.9 (6)), and reaches it continuously (the
    projection is continuous); no part is culled (all are read). Two parts on one rig bone
@@ -1365,17 +1375,33 @@ units to the greatest fractional parts, ties by rig bone order): the sum is 255 
    by design.** *Exactly:* `ω_B = 1` if and only if at every node `a` on the path from the root
    to `B` the option toward `B` is the least and every other option (own, the subtree toward
    `B` among its siblings) reads at least `κ_a` (own against children) or `K` (between siblings)
-   above it, and at `B` every child subtree reads at least `κ_B` above `U_B` (7.9 (6) at each
-   node, and the shares' sum for the converse). *From `cujus`:* a point `Own` for a part of `B`
-   (every part not on `B` reading at least `K` above the least of `B`'s parts, with the margin)
-   has `ω_B = 1` **whenever every `κ` on the path and at `B` is at most `K`.** (`cujus` reads `F`,
+   above it, and at `B` its children's join `V_B = J_K(S_c)` reads at least `κ_B` above `U_B`
+   (7.9 (6) at each node, and the shares' sum for the converse). `V_B` is the least `S_c` only
+   where the next reads `K` or more above it; otherwise it lies below the least by up to
+   `K(m_B − 1)/(2m_B)` (`m_B` the count of `B`'s children; two children tied: `K/4`; three:
+   `K/3`). So a point of `B`'s surface gets 255 on `B` when every other part reads at least `g_B`
+   above `U_B`, `g_B` the greatest of: `κ_a` at each node `a` with an own part on the path from
+   the root to `B` (not `B`); `K` where a node on that path has two or more children; and, where
+   `B` has an own part and children, `κ_B + K(m_B − 1)/(2m_B)`. For a chain `g_B` is the greatest
+   `κ` on the path and at `B`; a smaller uniform gap does not give 255. *Worked (review 11, held
+   by `cutis`'s test of a fork's closed form):* root → `a` → {`b`, `c`}, `κ_a` = 23.4375 mm,
+   `K` = 15.625 mm, `Q` = (0, `κ_a` + 0.1 mm, `κ_a` + 0.1 mm) gives `ω_a = 1/2 + (g − K/4)/(2κ_a)`
+   = 0.919 (units 234, 11, 10); `ω_a = 1` is reached at exactly `g = κ_a + K/4` (27.344 mm), and
+   with three tied children at exactly `κ_a + K/3`. Above `B` the dip never enters (`V_a` is the
+   value toward `B` when the other children read `K` or more above it). (Before review 11 this
+   clause read "every child subtree reads at least `κ_B` above `U_B`", which is false at a fork.)
+   *From `cujus`:* a point `Own` for a part of `B` (every part not on `B` reading at least `K`
+   above the least of `B`'s parts, with the margin) has `ω_B = 1` **whenever every `κ` on the
+   path is at most `K` and, where `B` has `m_B ≥ 2` children, `κ_B + K(m_B − 1)/(2m_B) ≤ K`**
+   (for `m_B = 1`, `κ_B ≤ K`). (`cujus` reads `F`,
    the rule `Q`: on `B`'s own surface `Q_B = F_B = 0` and every other part's `Q ≥ F` outside its
    flesh, so the statement carries to `Q` there. At a vertex off that surface by `e`, `Q_B` may
    exceed `F_B` by up to `(L_B − 1) e`, which `cujus`'s margin `2(δ + σ)` is not shown to cover:
    **NOT PROVED** off the surface; build item 1 holds it on hand-made bodies, T10.)
    *The honest gate (C11), which is not the rule's own condition:* inside a part's flesh `ψ < 0`
    gives `Q ≤ F`; outside `Q − F = ψ (1 − 1/L) ≥ 0`. So **at a vertex where `cujus` says `Own(B)`
-   (with its margin `2(δ + σ)`), every `κ` on the path and at `B` is at most `K`, and
+   (with its margin `2(δ + σ)`), every `κ` on the path is at most `K` and, where `B` has
+   `m_B ≥ 2` children, `κ_B + K(m_B − 1)/(2m_B) ≤ K` (`κ_B ≤ K` for one child), and
    `Q_i − F_i ≤ 2(δ + σ)` for the part `i` of `B` that reads least by `F`, the rule gives 255 on
    `B`** (the competitors' `Q_j ≥ F_j ≥ F_i + K + 2(δ + σ) ≥ Q_i + K`, and review 8's argument
    for the joins). The gate reads only `B`'s own part, never a competitor, so it is no tautology.
@@ -1545,13 +1571,15 @@ For the coder, each a test that fails on its seeded fault:
   fourth exchange, which the post-reduction check along segments through such places fails.
 - **Exactly own, judged independently** (T10): the rule's own condition is not the judge (that
   would be a tautology). (a) **the gate of section 2 (4) (C11)**, tested at every gated vertex:
-  `cujus` `Own(B)` with its margin, every `κ` on the path and at `B` at most `K`, and
+  `cujus` `Own(B)` with its margin, every `κ` on the path at most `K` and, where `B` has
+  `m_B ≥ 2` children, `κ_B + K(m_B − 1)/(2m_B) ≤ K` (`κ_B ≤ K` for one child), and
   `Q_i − F_i ≤ 2(δ + σ)` for the part `i` of `B` that reads least by `F`, gives 255 on `B`; the
   count of `Own` vertices the gate excludes is reported; and points exactly on `B`'s own surface
   (bisected on `F_B`), where `Q_B = F_B = 0` and the gate holds by construction, are added; (b) a
   small hand-made body (two capsules straight on, and a three-bone chain, built with
   `Flesh::jointed`, widths given) where the answer is known in closed form: points on one bone's
-  surface farther than `κ` (by `Q`) from every other give that bone 255, and points at known
+  surface at least `g_B` (section 2 (4)) above `U_B` (by `Q`) from every other give that bone
+  255, and points at known
   places in the ramp give `w` within `1e-6` of its closed form. The share of vertices with 255 on
   each bone is written in the build's answer.
 - **The rest pose:** skinned with the rest pose, every vertex within 2 µm of its built place
@@ -1651,7 +1679,10 @@ plumbing, but its tests pin weights, so it lands after 2).
    of section 2 (6) on the median two and the forty, pinned (vertices with five or more before
    reduction, the greatest `τ`, the least denominator, any `0/0`). Seeded faults: the crossing taken
    at `r tan(θ/2)` in place of the read polylines (moves the knee's width); one side of C2 only
-   (the knee's width falls below the probe's).
+   (the knee's width falls below the probe's). **It also carries what item 1 left (review 11,
+   A5):** the tests on bodies made with `Flesh::jointed` (two round bones, `w` = 1/2, on the
+   plane; T10's hand-made bodies) and C11's gate (section 2 (4), as corrected), which item 1
+   holds only on plain values.
 3. **`rig.homo` and the binding** (`recipe.rs`): `RigDef` gains `homo`, read with
    `procgen::HOMO_FIELDS` as `figure` is; `rig.homo` beside `rig.bones` or `rig.figure` is refused
    by name.
@@ -2149,13 +2180,18 @@ joined to the head and neck at the body's width:
   neck the gauge is at least (63.3 − 32.8)/49.3 = 0.62; (52.5 − 31.0)/46.5 = 0.46, so the column's
   lowest visible point is at least 2.2; 1.1 mm above the menton. Its nearest point to the menton
   in the middle plane is about 7.2; 7.1 mm away.
-- **The menton is the chin's.** The chin's lowest point is `(y_M, f_M)`. The join adds flesh only
-  where parts' values are close: within the face group, the column (7.1 mm or more) and the jaws
-  (7.9; 6.4) are farther from the menton than `w_f` = 3, so nothing is added there; across the
-  groups, the neck's front is 18.8; 25.0 mm from the menton, so at the body's width (20 mm) the
-  fill there is at most (20 − 18.8)²/80 = 0.02 mm on the man and nothing on the woman. **This holds
-  given G2's two metric bounds** (a fill of at most `w/4` and none where the parts' metric distances
-  differ by `w` or more, section 5). With today's join on values, which read short by up to the
+- **The menton is the chin's: NOT today (corrected 2026-12-07, from a review of the nodes
+  branch).** The chin's lowest point is `(y_M, f_M)`. The join adds flesh only where parts' values
+  are close: within the face group the column is 7.1 mm or more from the menton, but the jaws'
+  7.9; 6.4 mm, which this bullet first read as their distance, are the distances to the jaws'
+  lowest points, not their nearest: the jaws' flesh is 2.744 mm (man) and 1.873 mm (woman) from
+  the menton, under `w_f` = 3, and the menton is buried at least 4.00; 4.39 mm today. So the
+  claim that nothing is added at the menton within the face group is false; the worked chin is
+  DISTANCE_FIELDS.md 7.16 (e), on the nodes branch. Across the groups, the neck's front is 18.8;
+  25.0 mm from the menton, so at the body's width (20 mm) the fill there is at most
+  (20 − 18.8)²/80 = 0.02 mm on the man and nothing on the woman, **given G2's two metric bounds**
+  (a fill of at most `w/4` and none where the parts' metric distances differ by `w` or more,
+  section 5); G2 does not mend the jaws, which are within `w_f`. With today's join on values, which read short by up to the
   parts' ratios, the same place can fill by up to about 2.8 mm, beyond `menton_sellion_length`'s
   1% (1.2 mm): **so G2 comes before the head** (build list).
 - **The top cap is buried.** At station 7, `m` = min(20, 71.0; 67.9, 10) = 10, so the cap reaches

@@ -267,12 +267,25 @@ pub(crate) struct Faults {
     pub unfixed: bool,
     /// `F` read in place of `Q`.
     pub f_for_q: bool,
+    /// Own against children read on the least child's subtree value in place of the children's
+    /// join `V_b` (review 11's seed S1).
+    pub least_child: bool,
+    /// `τ` taken as the fourth greatest in place of the fifth (review 11's seed S2).
+    pub tau_fourth: bool,
 }
 
 #[cfg(test)]
 thread_local! {
     static FAULTS: std::cell::Cell<Faults> = const {
-        std::cell::Cell::new(Faults { sibling_zero: false, no_tau: false, culled: None, unfixed: false, f_for_q: false })
+        std::cell::Cell::new(Faults {
+            sibling_zero: false,
+            no_tau: false,
+            culled: None,
+            unfixed: false,
+            f_for_q: false,
+            least_child: false,
+            tau_fourth: false,
+        })
     };
 }
 
@@ -367,7 +380,8 @@ pub fn weights(values: &[(usize, f32, f32, f32)], map: &[usize], tree: &Tree) ->
             0.0
         } else {
             let mut pair = [0.0f64; 2];
-            caro::join_shares_of(&[own[b], joined], tree.width[b], &mut pair);
+            let children = if faults.least_child { kid[..k].iter().copied().fold(f64::INFINITY, f64::min) } else { joined };
+            caro::join_shares_of(&[own[b], children], tree.width[b], &mut pair);
             pair[0]
         };
         raw[b] = m * alpha;
@@ -392,7 +406,7 @@ pub fn weights(values: &[(usize, f32, f32, f32)], map: &[usize], tree: &Tree) ->
         }
         denominator = Some(sum);
     } else {
-        tau = raw[order[MAX_INFLUENCES]];
+        tau = raw[order[if faults.tau_fourth { MAX_INFLUENCES - 1 } else { MAX_INFLUENCES }]];
         let sum: f64 = order.iter().map(|&b| (raw[b] - tau).max(0.0)).sum();
         denominator = Some(sum);
         if sum > 0.0 {
@@ -727,15 +741,22 @@ mod tests {
         assert!(seeded > 1.0, "the seed passed: {seeded}");
     }
 
-    /// The reduction's own bound between two points: with `n = (ω − τ)⁺` and `D = Σ n`
-    /// (`D = 1` where nothing was reduced, as `τ = 0` and `Σ ω = 1` there),
-    /// `‖n/D − n′/D′‖₁ ≤ ‖Δn‖₁/D + |ΔD|/D ≤ 2‖Δn‖₁/D`, and `‖Δn‖₁ ≤ ‖Δω‖₁ + 8 |Δτ|` (at most
-    /// four positive at each end; the positive part and the fifth greatest are 1-Lipschitz),
-    /// `|Δτ| ≤ ‖Δω‖_∞`; taking the lesser `D`. The test's own bound: FABRICA section 4 asks the
-    /// reduced weights to change "by no more than the bound" and states no bound after reduction.
+    /// `n = (ω − τ)⁺` and `D = Σ n` at one point (`n = ω`, `D = 1` where nothing was reduced).
+    fn kept(w: &Weights) -> (Vec<f64>, f64) {
+        match w.denominator {
+            Some(d) => (w.raw.iter().map(|&x| (x - w.tau).max(0.0)).collect(), d),
+            None => (w.raw.clone(), 1.0),
+        }
+    }
+
+    /// The reduction's bound between two points (FABRICA section 2 (2), "After reduction", the
+    /// engine's own, review 11): `‖Δω′‖₁ ≤ (‖Δn‖₁ + |ΔD|)/D` for either end's `D`, so with the
+    /// greater; the chain goes on `≤ 2‖Δn‖₁/min(D, D′) ≤ 10 ‖Δω‖₁ / min(D, D′)` (`‖Δn‖₁ ≤
+    /// ‖Δω‖₁ + 8|Δτ|`, `|Δτ| ≤ ‖Δω‖_∞ ≤ ‖Δω‖₁/2`). The ratio is taken against the chain's first
+    /// step, the tightest, which implies the text's `10 ‖Δω‖₁ / min(D, D′)`.
     fn reduction_ratio(a: &Weights, b: &Weights) -> f64 {
-        let d = a.denominator.unwrap_or(1.0).min(b.denominator.unwrap_or(1.0));
-        let bound = 2.0 * (l1(&a.raw, &b.raw) + 8.0 * sup(&a.raw, &b.raw)) / d;
+        let ((na, da), (nb, db)) = (kept(a), kept(b));
+        let bound = (l1(&na, &nb) + (da - db).abs()) / da.max(db);
         let moved = l1(&a.reduced, &b.reduced);
         if moved <= 1e-12 {
             return 0.0;
@@ -783,17 +804,22 @@ mod tests {
         let at = |t: f64| vals(&dir.iter().map(|d| 0.003 + t * d).collect::<Vec<_>>());
         let (below, above) = (weights(&at(-1e-7), &map, &tree).unwrap(), weights(&at(1e-7), &map, &tree).unwrap());
         assert!(l1(&below.reduced, &above.reduced) > 1.0, "no jump at the 0/0 point");
+        let mut steps = 0.0f64;
         for i in 1..20 {
             for s in [-1.0, 1.0] {
                 let a = weights(&at(s * f64::from(i) * 1e-6), &map, &tree).unwrap();
                 let b = weights(&at(s * f64::from(i + 1) * 1e-6), &map, &tree).unwrap();
                 sum_and_sign(&a, &tree);
                 assert!(!a.five_way);
-                assert!(reduction_ratio(&a, &b) <= 1.0 + 1e-9);
+                steps = steps.max(reduction_ratio(&a, &b));
             }
         }
         // Where the fourth and fifth exchange the reduction is continuous.
         let worst = worst_exchange_ratio();
+        // Measured against the chain's first step: 2.2e-5 on the steps near the 0/0 point, and
+        // 1 at the exchange, where the first step holds with equality (the text's
+        // 10 ‖Δω‖₁ / min(D, D′) is looser by the chain's factors).
+        assert!(steps <= 1.0 + 1e-9, "{steps}");
         assert!(worst <= 1.0 + 1e-9, "{worst}");
     }
 
@@ -801,6 +827,154 @@ mod tests {
     fn seed_the_reduction_without_tau_fails_after_it() {
         let worst = with_faults(Faults { no_tau: true, ..Faults::default() }, worst_exchange_ratio);
         assert!(worst > 1.0, "the seed passed: {worst}");
+    }
+
+    /// Leaves under the root at `Q = i h` (`h` = 1/256 m, exact in `f32`), one part each, the
+    /// children joined at `K = k h`. By 7.9 (7), worked by hand: with every share positive,
+    /// `λ = (K + Σ d)/n` and `γ_i = (λ − d_i)/K`, so `ω_i = (λ/h − i)/k`. Each case: the `i`,
+    /// `k`, `ω` as numerators over `k`, the fifth greatest's numerator, and `ω′` as numerators
+    /// over their sum, with the units by largest remainders.
+    /// - five, `i` = (0, 1, 2, 3, 5), `k` = 19: `λ = 6h`, `ω` = (6, 5, 4, 3, 1)/19, `τ` = 1/19,
+    ///   `n` = (5, 4, 3, 2)/19, `D` = 14/19, `ω′` = (5, 4, 3, 2)/14; `255 ω′` = 91.07, 72.86,
+    ///   54.64, 36.43: floors 253, the two units left to the greatest remainders (0.86, 0.64):
+    ///   (91, 73, 55, 36).
+    /// - six, `i` = (0, 1, 3, 4, 6, 9), `k` = 37: `λ = 10h`, `ω` = (10, 9, 7, 6, 4, 1)/37,
+    ///   `τ` = 4/37, `n` = (6, 5, 3, 2)/37, `D` = 16/37, `ω′` = (6, 5, 3, 2)/16; `255 ω′` =
+    ///   95.625, 79.6875, 47.8125, 31.875: floors 252, three left to 0.875, 0.8125, 0.6875:
+    ///   (95, 80, 48, 32).
+    type ReductionCase = (&'static [f64], f64, &'static [f64], f64, &'static [f64], [u8; 4]);
+    const REDUCTION_CASES: [ReductionCase; 2] = [
+        (&[0.0, 1.0, 2.0, 3.0, 5.0], 19.0, &[6.0, 5.0, 4.0, 3.0, 1.0], 1.0, &[5.0, 4.0, 3.0, 2.0, 0.0], [91, 73, 55, 36]),
+        (&[0.0, 1.0, 3.0, 4.0, 6.0, 9.0], 37.0, &[10.0, 9.0, 7.0, 6.0, 4.0, 1.0], 4.0, &[6.0, 5.0, 3.0, 2.0, 0.0, 0.0], [95, 80, 48, 32]),
+    ];
+
+    /// The worst difference between the rule's values and the hand-worked ones over
+    /// [`REDUCTION_CASES`] (before reduction, `τ`, `D` and after it); the units are asserted
+    /// by the test, not here, so that a seed is judged by the values alone.
+    fn reduction_values_miss() -> f64 {
+        let h = 1.0 / 256.0;
+        let mut worst = 0.0f64;
+        for &(at, k, omega, tau, reduced, _) in &REDUCTION_CASES {
+            let n = at.len();
+            let mut parents = vec![Some(0); n + 1];
+            parents[0] = None;
+            let tree = Tree::new(&parents, &vec![0.0; n + 1], k * h).unwrap();
+            let map: Vec<usize> = (1..=n).collect();
+            let w = weights(&vals(&at.iter().map(|i| i * h).collect::<Vec<_>>()), &map, &tree).unwrap();
+            let kept: f64 = reduced.iter().sum();
+            worst = worst.max((w.tau - tau / k).abs());
+            worst = worst.max((w.denominator.unwrap_or(f64::NAN) - kept / k).abs());
+            for (i, (&o, &r)) in omega.iter().zip(reduced).enumerate() {
+                worst = worst.max((w.raw[1 + i] - o / k).abs());
+                worst = worst.max((w.reduced[1 + i] - r / kept).abs());
+            }
+        }
+        worst
+    }
+
+    #[test]
+    fn the_reductions_values_are_the_hand_worked_ones() {
+        let miss = reduction_values_miss();
+        assert!(miss < 1e-12, "{miss}");
+        let h = 1.0 / 256.0;
+        for &(at, k, _, _, _, units) in &REDUCTION_CASES {
+            let n = at.len();
+            let mut parents = vec![Some(0); n + 1];
+            parents[0] = None;
+            let tree = Tree::new(&parents, &vec![0.0; n + 1], k * h).unwrap();
+            let map: Vec<usize> = (1..=n).collect();
+            let w = weights(&vals(&at.iter().map(|i| i * h).collect::<Vec<_>>()), &map, &tree).unwrap();
+            assert_eq!((w.influences, w.five_way), (n, false));
+            assert_eq!((w.bones, w.units), ([1, 2, 3, 4], units));
+        }
+    }
+
+    #[test]
+    fn seed_tau_the_fourth_greatest_misses_the_reductions_values() {
+        let miss = with_faults(Faults { tau_fourth: true, ..Faults::default() }, reduction_values_miss);
+        assert!(miss > 1e-3, "the seed passed: {miss}");
+    }
+
+    /// A fork: root → `a` → `m` leaves; `a` (bone 1) and each leaf have one part, `κ_a` = 3/128 m
+    /// (exact in `f32`), the sibling width `k`.
+    fn fork(m: usize, k: f64) -> (Tree, Vec<usize>) {
+        let mut parents = vec![Some(1); m + 2];
+        (parents[0], parents[1]) = (None, Some(0));
+        let mut widths = vec![0.0; m + 2];
+        widths[1] = FORK_KAPPA;
+        (Tree::new(&parents, &widths, k).unwrap(), (1..m + 2).collect())
+    }
+    const FORK_KAPPA: f64 = 0.0234375;
+
+    /// `Q` = (0, g, …, g) on a fork of `m`.
+    fn fork_values(m: usize, g: f64) -> Vec<(usize, f32, f32, f32)> {
+        let mut q = vec![g; m + 1];
+        q[0] = 0.0;
+        vals(&q)
+    }
+
+    /// The worst difference between the rule's weights at a fork and section 2's formulas worked
+    /// by hand (not by the code under test): `m` children tied at `g` join at
+    /// `V = g − K(m − 1)/(2m)` (7.9 (7): `λ = K/m`, the join `λ − K/2 − m(λ²)/(2K)`), each with
+    /// share `1/m`; two at `s` and `s + δ` (`δ < K`) join at `s − (K − δ)²/(4K)`, with shares
+    /// `1/2 ± δ/(2K)`; own against children `α_a = clamp(1/2 + (V − U_a)/(2κ_a))`, `U_a` = 0;
+    /// `ω_a = α_a`, `ω_c = (1 − α_a) γ_c`.
+    fn fork_worst_miss() -> f64 {
+        let kappa = FORK_KAPPA;
+        let mut worst = 0.0f64;
+        for (m, k) in [(2usize, 0.015625f64), (3, 0.0234375)] {
+            let (tree, map) = fork(m, k);
+            let dip = k * (m as f64 - 1.0) / (2.0 * m as f64);
+            for at in [0.0, 0.01, 0.02, kappa + 1e-4, kappa + dip - 1e-5, kappa + dip, 0.04] {
+                let v = fork_values(m, at);
+                let g = f64::from(v[1].2);
+                let alpha = (0.5 + (g - dip) / (2.0 * kappa)).clamp(0.0, 1.0);
+                let w = weights(&v, &map, &tree).unwrap();
+                worst = worst.max((w.raw[1] - alpha).abs());
+                for &x in &w.raw[2..2 + m] {
+                    worst = worst.max((x - (1.0 - alpha) / m as f64).abs());
+                }
+            }
+        }
+        // Two children apart by K/2.
+        let k = 0.015625;
+        let (tree, map) = fork(2, k);
+        let v = vals(&[0.0, 0.01, 0.01 + k / 2.0]);
+        let (s, d) = (f64::from(v[1].2), f64::from(v[2].2) - f64::from(v[1].2));
+        let joined = s - (k - d) * (k - d) / (4.0 * k);
+        let alpha = (0.5 + joined / (2.0 * kappa)).clamp(0.0, 1.0);
+        let gamma = 0.5 + d / (2.0 * k);
+        let w = weights(&v, &map, &tree).unwrap();
+        worst = worst.max((w.raw[1] - alpha).abs());
+        worst = worst.max((w.raw[2] - (1.0 - alpha) * gamma).abs());
+        worst.max((w.raw[3] - (1.0 - alpha) * (1.0 - gamma)).abs())
+    }
+
+    #[test]
+    fn a_forks_own_against_its_children_has_its_closed_form() {
+        let miss = fork_worst_miss();
+        assert!(miss < 1e-12, "{miss}");
+        // Review 11's example: κ_a = 23.4375 mm, K = 15.625 mm, two children tied at κ_a + 0.1 mm:
+        // ω_a = 1/2 + (κ_a + 0.1 mm − K/4)/(2κ_a) = 0.9188; 255 × 0.9188 = 234.29 and
+        // 255 × 0.0406 = 10.35 twice: floors 254, the unit left to the lesser bone of the tie.
+        let (tree, map) = fork(2, 0.015625);
+        let w = weights(&fork_values(2, FORK_KAPPA + 1e-4), &map, &tree).unwrap();
+        assert!((w.raw[1] - 0.9188).abs() < 1e-6, "{}", w.raw[1]);
+        assert_eq!((w.bones, w.units), ([1, 2, 3, 0], [234, 11, 10, 0]));
+        // ω_a = 1 at exactly κ_a + K/4 (7/256 m) and not 10 µm under; with three children at
+        // exactly κ_a + K/3 (K = 3/128 m: 1/32 m).
+        for (m, k, at) in [(2, 0.015625, 0.02734375), (3, 0.0234375, 0.03125)] {
+            let (tree, map) = fork(m, k);
+            let w = weights(&fork_values(m, at), &map, &tree).unwrap();
+            assert_eq!((w.raw[1], w.bones[0], w.units[0]), (1.0, 1, 255), "{m} children");
+            assert!(weights(&fork_values(m, at - 1e-5), &map, &tree).unwrap().raw[1] < 1.0, "{m} children");
+        }
+    }
+
+    #[test]
+    fn seed_own_against_the_least_child_misses_the_forks_closed_form() {
+        let miss = with_faults(Faults { least_child: true, ..Faults::default() }, fork_worst_miss);
+        assert!(miss > 1e-3, "the seed passed: {miss}");
     }
 
     #[test]
