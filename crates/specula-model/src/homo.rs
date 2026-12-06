@@ -501,9 +501,23 @@ pub enum Gauge {
     /// The greatest of what is read off the curve across the middle line between two levels (the
     /// survey's hip breadth, head breadth and head length are each the greatest there is).
     Most { lo: f32, hi: f32 },
-    /// The greatest breadth of the curve across the middle line between two levels, on the same
-    /// body built with its arms hanging, as the survey measured it.
+    /// The greatest of what is read off the curve across the middle line between two levels (its
+    /// breadth for the shoulders' breadth, its girth for the shoulders' girth), on the same body
+    /// built with its arms hanging, as the survey measured it.
     Hanging { lo: f32, hi: f32 },
+    /// From `top` down a millimetre at a time: first to where the curve across the middle line is
+    /// longer round than `girth`, then on to where it is again no longer round than that; read is
+    /// `top` less that level (the head's height down to where the cut is only the neck again).
+    Until { top: f32, girth: f32 },
+    /// The length of the cut of the middle plane (x = 0) under the level `below`; `behind`, only
+    /// of its part behind (−Z of) the cut's lowest point (the survey's crotch lengths are tapes
+    /// in that plane from the front or the back of the waist down through the crotch).
+    Sagittal { below: f32, behind: bool },
+    /// The extent along `axis` (0 x, 1 y, 2 z) of the vertices inside the box `lo` to `hi`.
+    Extent { lo: [f32; 3], hi: [f32; 3], axis: usize },
+    /// How far the curve across the middle line at the level `at` reaches past the one at `from`:
+    /// behind (−Z) when `back`, else in front (+Z). Negative when it reaches less far.
+    Proud { at: f32, from: f32, back: bool },
 }
 
 /// One measure of a person's mesh: what, against which of the body's numbers (metres), how,
@@ -1258,12 +1272,213 @@ pub fn measure(marks: &[Mark], posed: &Surface, hanging: Option<&Surface>) -> Ve
             Gauge::Hanging { lo, hi } => {
                 let Some(hanging) = hanging else { continue };
                 let steps = 60;
-                (0..=steps).map(|i| middle(hanging, lo + (hi - lo) * i as f32 / steps as f32).map_or(0.0, |r| r.breadth())).fold(0.0, f32::max)
+                (0..=steps).map(|i| middle(hanging, lo + (hi - lo) * i as f32 / steps as f32).map_or(0.0, |r| read(r, mark.read))).fold(0.0, f32::max)
             }
+            Gauge::Until { top, girth } => {
+                let floor = top - 0.6;
+                let mut y = top - 0.001;
+                while y > floor && middle(posed, y).is_none_or(|r| r.girth <= girth) {
+                    y -= 0.001;
+                }
+                if y <= floor {
+                    // No head was found: say 0, not the floor's 0.6 m.
+                    0.0
+                } else {
+                while y > floor && middle(posed, y).is_some_and(|r| r.girth > girth) {
+                    y -= 0.001;
+                }
+                top - y
+                }
+            }
+            Gauge::Sagittal { below, behind } => sagittal(posed, below, behind),
+            Gauge::Extent { lo, hi, axis } => {
+                let inside = |p: &&[f32; 3]| (0..3).all(|k| p[k] >= lo[k] && p[k] <= hi[k]);
+                let (a, b) = posed.positions.iter().filter(inside).fold((f32::MAX, f32::MIN), |(a, b), p| (a.min(p[axis]), b.max(p[axis])));
+                if a <= b { b - a } else { 0.0 }
+            }
+            Gauge::Proud { at, from, back } => match (middle(posed, at), middle(posed, from)) {
+                (Some(a), Some(b)) => if back { b.lo[1] - a.lo[1] } else { a.hi[1] - b.hi[1] },
+                _ => 0.0,
+            },
         };
         out.push(Measured { mark: mark.clone(), got });
     }
     out
+}
+
+/// The length of the cut of the middle plane (x = 0) under `below`, all of it or (`behind`) only
+/// its segments whose middles lie behind (−Z of) the cut's lowest point ([`Gauge::Sagittal`]).
+fn sagittal(s: &Surface, below: f32, behind: bool) -> f32 {
+    let mut segments = Vec::new();
+    for t in &s.tris {
+        let mut met = Vec::with_capacity(2);
+        for k in 0..3 {
+            let (a, b) = (s.positions[t[k] as usize], s.positions[t[(k + 1) % 3] as usize]);
+            if (a[0] < 0.0) != (b[0] < 0.0) {
+                let along = -a[0] / (b[0] - a[0]);
+                met.push([a[1] + along * (b[1] - a[1]), a[2] + along * (b[2] - a[2])]);
+            }
+        }
+        if let [a, b] = met[..] {
+            segments.push((a, b));
+        }
+    }
+    let low = segments.iter().flat_map(|(a, b)| [*a, *b]).filter(|p| p[0] < below).fold([f32::MAX, 0.0], |m, p| if p[0] < m[0] { p } else { m });
+    segments
+        .iter()
+        .filter(|(a, b)| !behind || (a[1] + b[1]) / 2.0 < low[1])
+        .map(|(a, b)| {
+            let (a, b) = if a[0] <= b[0] { (*a, *b) } else { (*b, *a) };
+            if a[0] >= below {
+                return 0.0;
+            }
+            let b = if b[0] > below { let u = (below - a[0]) / (b[0] - a[0]); [below, a[1] + u * (b[1] - a[1])] } else { b };
+            ((b[0] - a[0]) * (b[0] - a[0]) + (b[1] - a[1]) * (b[1] - a[1])).sqrt()
+        })
+        .sum()
+}
+
+/// What an unheld measure is compared with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// A dimension of the corpus (or one made of its dimensions, said in the mark's
+    /// `dimension`): the mark's tolerance is what the person should meet and does not yet.
+    Corpus,
+    /// No dimension of the corpus is taken there: the mark's `want` is the nearest corpus
+    /// dimension, a reference to read the number against, never a target.
+    Reference,
+    /// No corpus number at all: the reading alone, metres (its `want` is 0).
+    Reading,
+}
+
+/// A measure of a person that no test holds it to (FABRICA.md, "What the person is held to,
+/// and what it is not"): what it reads, how that matches the corpus's definition, and where it
+/// cannot. Never part of [`Homo::marks`] nor of anything that says a body is held.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Unheld {
+    pub mark: Mark,
+    pub kind: Kind,
+    /// How it is taken, and where it cannot match the survey's definition.
+    pub how: &'static str,
+}
+
+impl Homo {
+    /// The measures a person is not held to, read as [`measure`] reads the marks (the shoulders'
+    /// girth on the same body with its arms hanging).
+    pub fn unheld(&self) -> Vec<Unheld> {
+        let body = &self.body;
+        let m = |name: &str| (body.dimension(name).unwrap_or(0.0) / 1000.0) as f32;
+        let h = |name: &str| (f64::from(m(name)) - self.drop) as f32;
+        let bone = |name: &str| self.bones.iter().find(|b| b.name == name).expect("a person's own bone");
+        let station = |b: &str, what: &str| bone(b).stations.iter().find(|s| s.what == what).map_or(0.0, |s| s.t);
+        let at_t = |b: &str, t: f64, toward: [f32; 3]| {
+            let bb = bone(b);
+            Gauge::Across { at: f3(lerp(bb.head, bb.tail, t)), axis: f3(sub(bb.tail, bb.head)), toward }
+        };
+        let across = |b: &str, what: &str, toward: [f32; 3]| at_t(b, station(b, what), toward);
+        let (x, z) = ([1.0, 0.0, 0.0], [0.0, 0.0, 1.0]);
+        let length = |what, dimension, want: f32, read, gauge| {
+            let off = LENGTH_TOLERANCE.max(LENGTH_FLOOR / want);
+            Mark { what, dimension, want, read, gauge, tolerance: (-off, off) }
+        };
+        let girth = |what, dimension, want: f32, gauge| Mark { what, dimension, want, read: Read::Girth, gauge, tolerance: (-GIRTH_TOLERANCE, GIRTH_TOLERANCE) };
+        let corpus = |mark: Mark, how: &'static str| Unheld { mark, kind: Kind::Corpus, how };
+        let reference = |mark: Mark, how: &'static str| Unheld { mark, kind: Kind::Reference, how };
+        let reading = |what, read, gauge, how: &'static str| Unheld { mark: Mark { what, dimension: "none", want: 0.0, read, gauge, tolerance: (0.0, 0.0) }, kind: Kind::Reading, how };
+        let vertex = bone("head").tail[1] as f32;
+        let (wrist, knuckle) = (at(&self.frame, Joint::Wrist(Side::Left)), at(&self.frame, Joint::Knuckle(Side::Left)));
+        let ankle = at(&self.frame, Joint::Ankle(Side::Left));
+        let foot_box = |axis| Gauge::Extent { lo: [ankle[0] as f32 - 0.15, -0.01, -0.5], hi: [ankle[0] as f32 + 0.15, 0.05, 0.5], axis };
+        let t_tip = station("hand_l", "fingertips");
+        let waist_y = h("waist_height_omphalion");
+        vec![
+            // The head and the neck.
+            corpus(
+                length("head height, vertex to menton", "sitting_height - eye_height_sitting + menton_sellion_length", m("sitting_height") - m("eye_height_sitting") + m("menton_sellion_length"), Read::Length, Gauge::Until { top: vertex, girth: 1.1 * m("neck_circumference") }),
+                "Mesh: from the vertex down to where the level cut through the middle, once longer round than 1.1 neck girths (the skull), is again no longer round than that (only the neck). Corpus: no dimension is the head's height; it is made of three: the vertex to the eye sitting (sitting height less eye height sitting) and the sellion to the menton. Caveats: the ectocanthus (the eye's outer corner, which eye height sitting is taken to) lies a little under the sellion, so the sum is a few millimetres long; sitting and standing hold the head alike (both in the Frankfort plane); under the chin a real cut also holds the soft tissue down to the neck, so a real person read so reads a little over the menton.",
+            ),
+            corpus(
+                length("bizygomatic breadth (at the tragion's height)", "bizygomatic_breadth", m("bizygomatic_breadth"), Read::Breadth, Gauge::Level(h("tragion_height"))),
+                "Mesh: the breadth of the level cut through the middle at the tragion's height (the frame's head joint). Corpus: the greatest breadth across the cheek bones (zygomatic arches), calipers, head in the Frankfort plane. Caveat: the zygia lie a little forward of the tragia and at about their height; a real cut there also holds the ears, which the calipers leave out (the mesh has none). Caveat: no face exists yet, so a cut at the tragion's height reads the neck-head join, not a cheek; its man-over-woman ratio follows the neck's.",
+            ),
+            corpus(
+                girth("neck girth at its base", "neck_circumference_base", m("neck_circumference_base"), at_t("neck", 0.0, x)),
+                "Mesh: the tight tape round the cut square to the neck's bone at its head (the cervicale's height). Corpus: a tape round the neck's base, over the cervicale behind and the top of the breastbone (suprasternale) in front. Caveat: the survey's tape falls forward (the suprasternale is 6 to 8 cm under the cervicale), the cut is near level.",
+            ),
+            // The hands.
+            corpus(
+                length("hand length (wrist centre to fingertip)", "hand", m("hand"), Read::Length, Gauge::Reach { from: f3(wrist), dir: f3(sub(knuckle, wrist)) }),
+                "Mesh: the farthest the mesh reaches from the wrist's centre along the hand's bone (of the mesh within 12 cm of that line). Corpus: the link `hand`, the hand length (wrist crease to the middle finger's tip, hand flat and straight) less the wrist's 1.85 or 1.95 mm.",
+            ),
+            corpus(
+                length("hand breadth (at the knuckles)", "hand_breadth", m("hand_breadth"), Read::Breadth, across("hand_l", "knuckles", z)),
+                "Mesh: the breadth, thumb to little finger (Z, the hand's side), of the cut square to the hand's bone at its knuckles station. Corpus: the breadth across the metacarpal heads II to V, hand flat, calipers. Caveat: none in definition; the station is the frame's knuckle joint.",
+            ),
+            corpus(
+                girth("hand girth (at the knuckles)", "hand_circumference", m("hand_circumference"), across("hand_l", "knuckles", z)),
+                "Mesh: the tight tape round the same cut. Corpus: a tape round the metacarpal heads II to V, hand flat. Caveat: none in definition.",
+            ),
+            reference(
+                length("fingers' breadth halfway from the knuckles to the tip", "hand_breadth", m("hand_breadth"), Read::Breadth, at_t("hand_l", (1.0 + t_tip) / 2.0, z)),
+                "Mesh: the breadth (Z) of the cut square to the hand's bone halfway from its knuckles station to its fingertips station. No corpus dimension is the fingers' breadth: the hand's breadth is the reference (four fingers held together are a little narrower than the knuckles).",
+            ),
+            reference(
+                length("fingers' thickness halfway from the knuckles to the tip", "hand_breadth", m("hand_breadth"), Read::Depth, at_t("hand_l", (1.0 + t_tip) / 2.0, z)),
+                "Mesh: the depth (palm to back) of the same cut. No corpus dimension: the hand's breadth is the reference only to say what share of it the fingers are thick.",
+            ),
+            // The trunk.
+            corpus(
+                Mark { tolerance: (-GIRTH_TOLERANCE, GIRTH_TOLERANCE), ..length("shoulder girth (arms hanging)", "shoulder_circumference", m("shoulder_circumference"), Read::Girth, Gauge::Hanging { lo: h("axilla_height"), hi: h("acromial_height") + 0.03 }) },
+                "Mesh: the greatest tight tape round the level cut through the middle between the axilla's height and 3 cm over the acromion's, on the body built with its arms hanging. Corpus: a level tape round the shoulders over the deltoids' greatest protrusion, arms hanging. Caveat: the greatest over the band stands for the survey's level at the deltoids.",
+            ),
+            corpus(
+                length("crotch length, front of the waist to the back", "crotch_length_omphalion", m("crotch_length_omphalion"), Read::Length, Gauge::Sagittal { below: waist_y, behind: false }),
+                "Mesh: the length of the middle plane's cut under the omphalion's height, front to back through the crotch. Corpus: a tape from the omphalion (navel) down through the crotch and up the back to the level of the omphalion. Caveat: the tape bridges the cleft between the buttocks, and the cut follows any groove in the middle plane; on the mesh the middle plane between the thighs' tops may lie in such a groove.",
+            ),
+            corpus(
+                length("crotch length, behind", "crotch_length_posterior_omphalion", m("crotch_length_posterior_omphalion"), Read::Length, Gauge::Sagittal { below: waist_y, behind: true }),
+                "Mesh: the same cut's part behind its lowest point. Corpus: the tape's part from the crotch to the back at the omphalion's level. Caveats: as the whole crotch length's; and the crotch point the survey takes is the tape's lowest point, as here.",
+            ),
+            reading("buttocks behind the small of the back", Read::Length, Gauge::Proud { at: h("buttock_height"), from: waist_y, back: true }, "Mesh: how far the level cut through the middle at the buttock's height reaches behind (−Z) the one at the omphalion's. No corpus dimension (the survey takes depths, not where front and back lie); nearest: the share of the crotch length behind."),
+            reading("chest in front of the waist", Read::Length, Gauge::Proud { at: h("chest_height"), from: waist_y, back: false }, "Mesh: how far the level cut at the chest's height reaches in front (+Z) of the one at the omphalion's. No corpus dimension."),
+            reading("shoulder blades behind the small of the back", Read::Length, Gauge::Proud { at: h("chest_height"), from: waist_y, back: true }, "Mesh: how far the level cut at the chest's height reaches behind the one at the omphalion's (the lumbar hollow, read from above). No corpus dimension."),
+            // The limbs.
+            reference(
+                girth("upper arm girth under the shoulder (a fifth down the bone)", "biceps_circumference_flexed", m("biceps_circumference_flexed"), at_t("upperarm_l", 0.2, x)),
+                "Mesh: the tight tape round the cut square to the upper arm's bone a fifth of the way from the shoulder's centre to the elbow's. No corpus dimension is taken there (the survey has no girth at the axilla); the flexed biceps' girth is the reference.",
+            ),
+            reference(
+                girth("knee girth at the knee joint", "calf_circumference", m("calf_circumference"), at_t("thigh_l", 1.0, x)),
+                "Mesh: the tight tape round the cut square to the thigh's bone at the knee's centre. No corpus dimension is the knee's girth (the survey's nearest are the lower thigh's, just over the kneecap, held, and the calf's); the calf's girth is the reference.",
+            ),
+            reference(
+                length("calf depth (front to back) at the calf station", "calf_circumference", m("calf_circumference") / dmath::PI as f32, Read::Depth, across("shin_l", "calf", x)),
+                "Mesh: the depth (front to back) of the cut square to the shin's bone at its calf station. No corpus dimension is a depth of the calf: the reference is the calf's girth over π (a round calf's diameter).",
+            ),
+            // The feet.
+            corpus(
+                length("foot length", "foot_length", m("foot_length"), Read::Length, foot_box(2)),
+                "Mesh: the extent front to back (Z) of the left foot's vertices within 5 cm of the ground. Corpus: heel to the tip of the longest toe, standing, weight on both feet.",
+            ),
+            corpus(
+                length("foot breadth", "foot_breadth_horizontal", m("foot_breadth_horizontal"), Read::Breadth, foot_box(0)),
+                "Mesh: the extent across (X) of the same vertices. Corpus: the greatest breadth across the ball of the foot, square to its long axis, standing. Caveat: the frame's foot points straight ahead, so X is square to it.",
+            ),
+            corpus(
+                length("ankle breadth (malleoli)", "bimalleolar_breadth", m("bimalleolar_breadth"), Read::Breadth, across("shin_l", "malleoli", x)),
+                "Mesh: the breadth (X) of the cut square to the shin's bone at the ankle's centre. Corpus: the breadth across the two malleoli, calipers, standing.",
+            ),
+        ]
+        .into_iter()
+        .map(|mut u| {
+            // A reference is no target: it has no tolerance.
+            if u.kind == Kind::Reference {
+                u.mark.tolerance = (0.0, 0.0);
+            }
+            u
+        })
+        .collect()
+    }
 }
 
 /// The same person with its arms hanging (for the shoulders' breadth, which the survey measured

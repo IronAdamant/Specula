@@ -635,6 +635,351 @@ they are held: the parting is 7.6 mm at most where the 53 promise 6, and the fie
 the worst of them as a 54th body, (c) as `f/k` over a quarter and (d) at its own `δ*`. The other
 13 were checked on the field ((d) proved on all 16), not on the mesh.
 
+## What the person is held to, and what it is not
+
+*(2026-12-06, lane 22.)* The person passes every check it has, and a picture check of the median
+man and woman (24 clay captures) says it is not yet showable as a human figure: no hands (the arms
+taper to points), half a head (a dome, no jaw, a ledge where it meets the neck) on a long neck, a
+trunk like a slab (no waist, chest or buttocks in outline, a straight side profile), a flat knee and
+no calf, a thin upper arm under the shoulder, the sexes alike in outline. So the checks measure too
+little. This section turns each fault into numbers, so that the next slices are judged by them. It
+changes no shaping rule and no tolerance. `Homo::unheld` (`homo.rs`) names the new measures, each
+with how it is taken and where that cannot match the survey; `tests/homo_unheld.rs` pins every one
+(`the_person_is_not_yet_held_to_these`, `the_sexes_differ_by_these_ratios`) and holds the tables
+below as written. None of them is part of `Homo::marks` or of what `homo::held` says.
+
+### The corpus's dimensions, sorted
+
+The corpus (`specula-corpus`, `ansur::names()`) has 114 dimensions a sex: 93 the survey measured,
+the age, and 20 links made of them. **For the 93 the corpus states no definition of its own**: it
+keeps the survey's names and refers to the survey's definitions (Gordon et al. 2014, NATICK/TR-15/007;
+`ansur.rs`, its header). The landmark, posture and instrument of each are in that report, not in the
+repository; where a measure below needs them, its `how` in `homo.rs` says what was taken from the
+survey's definition, as the lead's reading of it. For the 20 links the corpus states how each is
+made (`ansur::link`), and they are given here as it states them. The corpus carries no measurer's
+error for any dimension, so the tolerances below are the brief's (1% for a length, breadth or depth,
+no less than 2.5 mm; 2% for a girth), never one the corpus's error suggests.
+
+**Held by tests of the person** (`Homo::marks`, read on the mesh by `homo::measure`; held on the
+median man and woman, the 5th-percentile woman and the 95th-percentile man in
+`the_named_bodies_measure_what_their_bodies_do`, on forty drawn bodies in
+`forty_bodies_across_the_range_measure_their_bodies`, at the corpus's limits in
+`bodies_at_the_corpus_limits_measure_their_bodies` but for `homo::OUT_AT_THE_LIMITS`; all in
+`tests/homo_bodies.rs`): `stature` (1%); `bideltoid_breadth`, arms hanging (−1% to +4.5%);
+`chest_breadth`, `chest_depth` (2%); `chest_circumference` (−17% to 0: research A13, the tape
+bridges what calipers do not); `waist_breadth`, `waist_depth` (2%), `waist_circumference` (2%);
+`hip_breadth` (1%, the greatest over the band); `buttock_depth` (1%); `buttock_circumference` (2%);
+`crotch_height` (−3% to +1%, where the legs part); `thigh_circumference`,
+`lower_thigh_circumference`, `calf_circumference`, `biceps_circumference_flexed`,
+`forearm_circumference_flexed`, `neck_circumference`, `head_circumference` (2%);
+`ankle_circumference` (−2% to +9.5%); `wrist_circumference` (−2% to +3%); `head_breadth`,
+`head_length` (1%, no less than 2.5 mm: about ±1.6% and ±1.25% on the median man; the greatest over the head); and the links `upper_arm` + `forearm` + `hand`
+together (the arm, shoulder joint to fingertip, −1.5% to +1%).
+
+**Built from, not checked on the mesh.** The heights the frame's joints stand at (`Body::frame`),
+true of the skeleton by construction and never read off the surface: `waist_height_omphalion`,
+`tenth_rib_height`, `chest_height`, `cervicale_height`, `lateral_malleolus_height`, and through
+links `trochanterion_height` (`hip_height`: "the hip joint's centre: trochanterion height and 2.8
+or 3.2 mm"), `tibial_height` (`knee_height`: "the knee's centre: tibial height and 32.2 or 34.25
+mm"), `tragion_top_of_head` (`tragion_height`: "stature less tragion to the top of the head"),
+`acromial_height` (`shoulder_height`: "acromial height less 33.7 mm (women) or 34.5 mm (men) of de
+Leva's"), `bicristal_breadth` (`hip_spacing`: "0.72 of the breadth between the front points of the
+hip bones ... following each person's bicristal breadth"), `biacromial_breadth` (the shoulders'
+spacing), `acromion_radiale_length` and `radiale_stylion_length` (`upper_arm`, `forearm`),
+`foot_length`, `ball_of_foot_length`, `heel_breadth` (the foot's joints); and the sizes and places of
+stations (`Homo::new`): `axilla_height` (the armpit's station), `neck_circumference_base` (the neck's
+base), `suprasternale_height` (the collar bone's head), `bideltoid_breadth` less
+`biacromial_breadth` (the deltoid's reach), `hand_breadth`, `hand_circumference`, `hand_length`
+(the hand), `buttock_height` (the seat), `knee_height_midpatella` (the lower thigh's station),
+`bimalleolar_breadth` (the malleoli), `foot_breadth_horizontal` (the ball). `weight` and `age`
+choose the body. **Measured since this section** (`Homo::unheld`, below): `neck_circumference_base`,
+`hand_breadth`, `hand_circumference`, the link `hand`, `foot_length`, `foot_breadth_horizontal`,
+`bimalleolar_breadth`, and four not used before: `shoulder_circumference`,
+`crotch_length_omphalion`, `crotch_length_posterior_omphalion`, `bizygomatic_breadth`, and the
+head's height made of `sitting_height`, `eye_height_sitting` and `menton_sellion_length`.
+
+**Not used at all** (neither built from nor measured): `abdominal_extension_depth_sitting`,
+`ball_of_foot_circumference`, `bitragion_chin_arc`, `bitragion_submandibular_arc`,
+`buttock_knee_length`, `buttock_popliteal_length`, `ear_breadth`, `ear_length`, `ear_protrusion`,
+`elbow_rest_height`, `forearm_center_of_grip_length`, `forearm_forearm_breadth`,
+`forearm_hand_length`, `functional_leg_length`, `heel_ankle_circumference`, `hip_breadth_sitting`,
+`iliocristale_height`, `interpupillary_breadth`, `interscye_i`, `interscye_ii`, `knee_height_sitting`,
+`lateral_femoral_epicondyle_height`, `overhead_fingertip_reach_sitting`, `palm_length`,
+`popliteal_height`, `shoulder_elbow_length`, `shoulder_length`, `sleeve_length_spine_wrist`,
+`sleeve_outseam`, `span`, `thigh_clearance`, `thumbtip_reach`, `vertical_trunk_circumference_usa`,
+`waist_back_length`, `waist_front_length_sitting`, `wrist_height`; the links `thigh_link`
+("trochanterion height less lateral femoral epicondyle height"), `calf_link` ("lateral femoral
+epicondyle height less lateral malleolus height"), `neck_link` ("tragion height less cervicale
+height"), `thorax_link` ("cervicale height less tenth rib height"), `abdominal_link` ("tenth rib
+height less iliocristale height"), `pelvic_link` ("iliocristale height less trochanterion height"),
+`vertex_to_cervicale` ("stature less cervicale height: the head and the neck"), `subischial_leg`
+("stature less sitting height"), `arm` ("the upper arm and the forearm"), `thigh` ("hip centre to
+knee centre"), `shank` ("knee centre to the lateral malleolus"), `trunk` ("cervicale height less the
+hip centres' height"). (The last three and `vertex_to_cervicale` and `neck_link` hold of the frame
+by construction: their ends are joints the frame places.) Many of the unused are sitting postures,
+reaches and clothing tapes (sleeves) a standing figure does not take.
+
+**Which dimensions would catch each fault:**
+
+- (a) *No hands.* `hand_length` (as the link `hand`), `hand_breadth`, `hand_circumference`,
+  `palm_length` (not yet measured: where the fingers begin), `wrist_circumference` (held). **No
+  corpus dimension** for the fingers (their lengths, breadths, thickness or parting), the thumb, or
+  the hand's thickness: ANSUR II's 93 take none.
+- (b) *Half a head, a ledge, a long neck.* `head_length`, `head_breadth`, `head_circumference`
+  (held, and met: the skull is right where it is), the head's height (no dimension; made of
+  `sitting_height` − `eye_height_sitting` + `menton_sellion_length`), `tragion_top_of_head`,
+  `menton_sellion_length`, `bizygomatic_breadth`, `bitragion_chin_arc`,
+  `bitragion_submandibular_arc` (the jaw's arcs: not yet measured), `neck_circumference` (held),
+  `neck_circumference_base`, `neck_link`, `vertex_to_cervicale`. **No corpus dimension** for the
+  jaw's breadth (bigonial), the chin's projection, or the face's depth.
+- (c) *A slab of a trunk.* `chest_breadth`, `chest_depth`, `chest_circumference`, `waist_breadth`,
+  `waist_depth`, `waist_circumference`, `hip_breadth`, `buttock_depth`, `buttock_circumference`
+  (all held), `shoulder_circumference`, `crotch_length_omphalion`,
+  `crotch_length_posterior_omphalion`, `vertical_trunk_circumference_usa`, `waist_back_length`,
+  `waist_front_length_sitting`, `interscye_i`, `interscye_ii`, `abdominal_extension_depth_sitting`.
+  **No corpus dimension** for the lumbar curve or where the buttocks or the chest lie front and back
+  of the spine: the survey takes depths, not their place. Nearest: the share of the crotch length
+  behind the crotch, and `waist_back_length` against the straight height from the cervicale to the
+  waist.
+- (d) *A flat knee, no calf.* `lower_thigh_circumference` and `calf_circumference` (held),
+  `knee_height_midpatella`, `lateral_femoral_epicondyle_height`, `heel_ankle_circumference`. **No
+  corpus dimension** for the knee's girth or breadth or the calf's depth or the place of its bulge.
+- (e) *A thin upper arm under the shoulder.* `biceps_circumference_flexed` (held, at its station),
+  `shoulder_circumference`, `bideltoid_breadth` (held). **No corpus dimension** at the axilla.
+- (f) *The sexes alike.* Every dimension by sex: the man's over the woman's on the corpus against
+  the built pair, and the outline's ratios within each sex (the table of the sexes below).
+
+### The median man and woman, measured
+
+Read as `homo::measure` reads the marks, on the median man and woman built as
+`tests/homo_bodies.rs` builds them (the meshes pinned there). "Should meet" is the tolerance the
+measure would be held to; "out" or "within" is where it stands now. A reference is the nearest corpus
+dimension where the corpus takes nothing at that place: a number to read against, never a target. A
+reading has no corpus number at all.
+
+**The median man:**
+
+| Measure | Dimension | Body, cm | Mesh, cm | Off | Should meet | Now |
+|---|---|---|---|---|---|---|
+| head height, vertex to menton | sitting_height - eye_height_sitting + menton_sellion_length | 23.6 | 12.0 | -49.2% | -1.1% to +1.1% | out |
+| bizygomatic breadth (at the tragion's height) | bizygomatic_breadth | 14.3 | 13.4 | -6.0% | -1.8% to +1.8% | out |
+| neck girth at its base | neck_circumference_base | 43.5 | 46.0 | +5.9% | -2.0% to +2.0% | out |
+| hand length (wrist centre to fingertip) | hand | 19.1 | 19.0 | -0.9% | -1.3% to +1.3% | within |
+| hand breadth (at the knuckles) | hand_breadth | 8.8 | 8.9 | +1.2% | -2.8% to +2.8% | within |
+| hand girth (at the knuckles) | hand_circumference | 21.2 | 21.4 | +0.9% | -2.0% to +2.0% | within |
+| fingers' breadth halfway from the knuckles to the tip | hand_breadth (a reference) | 8.8 | 8.1 | -8.6% | none | reference |
+| fingers' thickness halfway from the knuckles to the tip | hand_breadth (a reference) | 8.8 | 3.2 | -63.4% | none | reference |
+| shoulder girth (arms hanging) | shoulder_circumference | 117.9 | 124.4 | +5.6% | -2.0% to +2.0% | out |
+| crotch length, front of the waist to the back | crotch_length_omphalion | 62.2 | 55.9 | -10.2% | -1.0% to +1.0% | out |
+| crotch length, behind | crotch_length_posterior_omphalion | 35.6 | 28.4 | -20.2% | -1.0% to +1.0% | out |
+| buttocks behind the small of the back | none | | 0.4 | | none | reading |
+| chest in front of the waist | none | | 0.8 | | none | reading |
+| shoulder blades behind the small of the back | none | | 0.8 | | none | reading |
+| upper arm girth under the shoulder (a fifth down the bone) | biceps_circumference_flexed (a reference) | 35.8 | 36.1 | +0.9% | none | reference |
+| knee girth at the knee joint | calf_circumference (a reference) | 39.2 | 38.2 | -2.5% | none | reference |
+| calf depth (front to back) at the calf station | calf_circumference (a reference) | 12.5 | 12.5 | +0.4% | none | reference |
+| foot length | foot_length | 27.1 | 27.2 | +0.2% | -1.0% to +1.0% | within |
+| foot breadth | foot_breadth_horizontal | 10.2 | 11.0 | +7.6% | -2.5% to +2.5% | out |
+| ankle breadth (malleoli) | bimalleolar_breadth | 7.5 | 8.7 | +16.8% | -3.3% to +3.3% | out |
+
+**The median woman:**
+
+| Measure | Dimension | Body, cm | Mesh, cm | Off | Should meet | Now |
+|---|---|---|---|---|---|---|
+| head height, vertex to menton | sitting_height - eye_height_sitting + menton_sellion_length | 22.2 | 11.8 | -46.9% | -1.1% to +1.1% | out |
+| bizygomatic breadth (at the tragion's height) | bizygomatic_breadth | 13.4 | 10.8 | -18.9% | -1.9% to +1.9% | out |
+| neck girth at its base | neck_circumference_base | 37.1 | 39.5 | +6.4% | -2.0% to +2.0% | out |
+| hand length (wrist centre to fingertip) | hand | 17.9 | 18.3 | +1.8% | -1.4% to +1.4% | out |
+| hand breadth (at the knuckles) | hand_breadth | 7.8 | 7.9 | +1.5% | -3.2% to +3.2% | within |
+| hand girth (at the knuckles) | hand_circumference | 18.7 | 19.0 | +1.7% | -2.0% to +2.0% | within |
+| fingers' breadth halfway from the knuckles to the tip | hand_breadth (a reference) | 7.8 | 7.3 | -6.7% | none | reference |
+| fingers' thickness halfway from the knuckles to the tip | hand_breadth (a reference) | 7.8 | 2.8 | -64.2% | none | reference |
+| shoulder girth (arms hanging) | shoulder_circumference | 102.8 | 110.6 | +7.5% | -2.0% to +2.0% | out |
+| crotch length, front of the waist to the back | crotch_length_omphalion | 62.1 | 52.0 | -16.2% | -1.0% to +1.0% | out |
+| crotch length, behind | crotch_length_posterior_omphalion | 34.2 | 26.0 | -23.9% | -1.0% to +1.0% | out |
+| buttocks behind the small of the back | none | | 1.0 | | none | reading |
+| chest in front of the waist | none | | 1.7 | | none | reading |
+| shoulder blades behind the small of the back | none | | 1.7 | | none | reading |
+| upper arm girth under the shoulder (a fifth down the bone) | biceps_circumference_flexed (a reference) | 30.6 | 31.2 | +2.3% | none | reference |
+| knee girth at the knee joint | calf_circumference (a reference) | 37.3 | 37.4 | +0.2% | none | reference |
+| calf depth (front to back) at the calf station | calf_circumference (a reference) | 11.9 | 12.0 | +0.7% | none | reference |
+| foot length | foot_length | 24.6 | 24.6 | -0.2% | -1.0% to +1.0% | within |
+| foot breadth | foot_breadth_horizontal | 9.3 | 10.6 | +14.6% | -2.7% to +2.7% | out |
+| ankle breadth (malleoli) | bimalleolar_breadth | 6.7 | 7.9 | +18.2% | -3.7% to +3.7% | out |
+
+The held chest girth reads −14.7% (man) and −8.6% (woman) under its waiver; it is counted with the
+unheld below.
+
+**The sexes** (`the_sexes_differ_by_these_ratios`): each measure's man over woman on the corpus and
+on the built pair, then the outline's ratios within each sex.
+
+| Ratio | Corpus | Built | Off |
+|---|---|---|---|
+| stature (as posed) (stature), man over woman | 1.079 | 1.078 | -0.1% |
+| shoulder breadth (bideltoid_breadth), man over woman | 1.133 | 1.139 | +0.5% |
+| chest breadth (chest_breadth), man over woman | 1.075 | 1.072 | -0.3% |
+| chest depth (chest_depth), man over woman | 1.026 | 1.023 | -0.3% |
+| chest girth (chest_circumference), man over woman | 1.118 | 1.043 | -6.7% |
+| waist breadth (waist_breadth), man over woman | 1.089 | 1.086 | -0.2% |
+| waist depth (waist_depth), man over woman | 1.116 | 1.114 | -0.2% |
+| waist girth (waist_circumference), man over woman | 1.093 | 1.091 | -0.2% |
+| hip breadth (hip_breadth), man over woman | 0.977 | 0.978 | +0.1% |
+| buttock depth (buttock_depth), man over woman | 1.055 | 1.058 | +0.2% |
+| hip girth (buttock_circumference), man over woman | 0.998 | 1.000 | +0.1% |
+| leg length (crotch height) (crotch_height), man over woman | 1.081 | 1.083 | +0.1% |
+| thigh girth (thigh_circumference), man over woman | 1.015 | 1.015 | +0.1% |
+| knee girth (lower thigh) (lower_thigh_circumference), man over woman | 1.021 | 1.020 | -0.1% |
+| calf girth (calf_circumference), man over woman | 1.051 | 1.051 | -0.0% |
+| ankle girth (ankle_circumference), man over woman | 1.063 | 1.052 | -1.0% |
+| upper-arm girth (biceps_circumference_flexed), man over woman | 1.172 | 1.171 | -0.1% |
+| forearm girth (forearm_circumference_flexed), man over woman | 1.174 | 1.176 | +0.1% |
+| wrist girth (wrist_circumference), man over woman | 1.136 | 1.144 | +0.7% |
+| neck girth (neck_circumference), man over woman | 1.206 | 1.205 | -0.1% |
+| head breadth (head_breadth), man over woman | 1.044 | 1.039 | -0.6% |
+| head length (head_length), man over woman | 1.051 | 1.050 | -0.1% |
+| head girth (head_circumference), man over woman | 1.024 | 1.016 | -0.7% |
+| arm, shoulder joint to fingertip (upper_arm + forearm + hand), man over woman | 1.085 | 1.078 | -0.7% |
+| head height, vertex to menton (sitting_height - eye_height_sitting + menton_sellion_length), man over woman | 1.065 | 1.017 | -4.5% |
+| bizygomatic breadth (at the tragion's height) (bizygomatic_breadth), man over woman | 1.066 | 1.236 | +15.9% |
+| neck girth at its base (neck_circumference_base), man over woman | 1.171 | 1.165 | -0.5% |
+| hand length (wrist centre to fingertip) (hand), man over woman | 1.067 | 1.038 | -2.7% |
+| hand breadth (at the knuckles) (hand_breadth), man over woman | 1.129 | 1.126 | -0.3% |
+| hand girth (at the knuckles) (hand_circumference), man over woman | 1.138 | 1.130 | -0.7% |
+| shoulder girth (arms hanging) (shoulder_circumference), man over woman | 1.146 | 1.125 | -1.8% |
+| crotch length, front of the waist to the back (crotch_length_omphalion), man over woman | 1.002 | 1.074 | +7.2% |
+| crotch length, behind (crotch_length_posterior_omphalion), man over woman | 1.041 | 1.091 | +4.8% |
+| foot length (foot_length), man over woman | 1.101 | 1.106 | +0.4% |
+| foot breadth (foot_breadth_horizontal), man over woman | 1.099 | 1.031 | -6.1% |
+| ankle breadth (malleoli) (bimalleolar_breadth), man over woman | 1.115 | 1.103 | -1.1% |
+| man: shoulder breadth over hip breadth | 1.476 | 1.530 | +3.6% |
+| man: chest breadth over waist breadth | 0.887 | 0.884 | -0.3% |
+| man: hip breadth over waist breadth | 1.059 | 1.050 | -0.8% |
+| man: buttock depth over waist depth | 1.034 | 1.035 | +0.1% |
+| man: chest depth over waist depth | 1.068 | 1.064 | -0.4% |
+| man: shoulder girth (arms hanging) over hip girth | 1.156 | 1.221 | +5.7% |
+| woman: shoulder breadth over hip breadth | 1.273 | 1.314 | +3.2% |
+| woman: chest breadth over waist breadth | 0.898 | 0.896 | -0.2% |
+| woman: hip breadth over waist breadth | 1.180 | 1.167 | -1.1% |
+| woman: buttock depth over waist depth | 1.093 | 1.090 | -0.3% |
+| woman: chest depth over waist depth | 1.161 | 1.158 | -0.3% |
+| woman: shoulder girth (arms hanging) over hip girth | 1.007 | 1.085 | +7.8% |
+
+**At the corpus's limits** (`the_limit_bodies_worst_unheld_measures`): the thirteen bodies of
+`homo::LIMIT_BODIES`, each built at the shape's own defaults; for each measure its span over them
+and the worst with whose it is (a reading: its span alone). The upper arm's +277.8% on the short
+room's worst is read as the gauge's, not the arm's: a tape nearly four biceps' girths round is a trunk's, so on
+that body the cut a fifth down the arm meets the trunk (inferred from the length, not looked at).
+
+| Measure | Kind | Span | Worst |
+|---|---|---|---|
+| head height, vertex to menton | corpus | -53.8% to -43.6% | -53.8%, male tallest 1.993 m heaviest 172.2 kg |
+| bizygomatic breadth (at the tragion's height) | corpus | -24.5% to +2.3% | -24.5%, female shortest 1.409 m lightest 32.6 kg |
+| neck girth at its base | corpus | +5.7% to +13.5% | +13.5%, female tallest lightest, shoulders +3 biceps -3 |
+| hand length (wrist centre to fingertip) | corpus | -4.6% to +1.5% | -4.6%, female tallest 1.829 m lightest 54.8 kg |
+| hand breadth (at the knuckles) | corpus | -1.9% to +2.4% | +2.4%, female tallest 1.829 m lightest 54.8 kg |
+| hand girth (at the knuckles) | corpus | -0.4% to +1.1% | +1.1%, median man, thighs +3 hips -3 |
+| fingers' breadth halfway from the knuckles to the tip | reference | -11.6% to -6.0% | -11.6%, female tallest 1.829 m lightest 54.8 kg |
+| fingers' thickness halfway from the knuckles to the tip | reference | -66.2% to -61.1% | -66.2%, female tallest 1.829 m lightest 54.8 kg |
+| shoulder girth (arms hanging) | corpus | +4.7% to +13.7% | +13.7%, female tallest 1.829 m heaviest 136.1 kg |
+| crotch length, front of the waist to the back | corpus | -20.4% to -2.6% | -20.4%, female shortest 1.409 m heaviest 80.9 kg |
+| crotch length, behind | corpus | -26.8% to -11.9% | -26.8%, female shortest 1.409 m lightest 32.6 kg |
+| buttocks behind the small of the back | reading | -1.5 to 2.1 cm | |
+| chest in front of the waist | reading | -1.1 to 2.6 cm | |
+| shoulder blades behind the small of the back | reading | -1.2 to 2.7 cm | |
+| upper arm girth under the shoulder (a fifth down the bone) | reference | -8.6% to +277.8% | +277.8%, female shortest heaviest, waist +3 | gauge failure, not the arm's measure (the cut meets the trunk; inferred, not looked at) |
+| knee girth at the knee joint | reference | -5.7% to +6.3% | +6.3%, female tallest 1.829 m heaviest 136.1 kg |
+| calf depth (front to back) at the calf station | reference | -0.0% to +1.3% | +1.3%, female shortest 1.409 m lightest 32.6 kg |
+| foot length | corpus | +0.0% to +3.8% | +3.8%, female shortest heaviest, waist +3 |
+| foot breadth | corpus | -0.0% to +20.9% | +20.9%, female shortest 1.409 m heaviest 80.9 kg |
+| ankle breadth (malleoli) | corpus | +13.6% to +27.6% | +27.6%, female shortest 1.409 m heaviest 80.9 kg |
+
+
+### The faults ranked by number
+
+Worst first in each region, the man then the woman; "out" is against what the measure should meet.
+
+- **Head and neck.** The head's height, vertex to menton: −49.2% (11.6 cm short) and −46.9% (10.4
+  cm). The breadth at the tragion's height against the cheek bones: −6.0% (0.9 cm) and −18.9% (2.6
+  cm). The neck's base: +5.9% (2.5 cm) and +6.4% (2.4 cm). The skull itself (breadth, length,
+  girth) is held and met within 0.7%.
+- **Hands.** Nothing the corpus takes is far out: the hand's length −0.9% and +1.8% (0.3 cm, the
+  woman's out), its breadth and girth at the knuckles within (+0.9% to +1.7%). The fingers, which the
+  corpus does not take, read halfway to the tip 92% and 93% of the hand's breadth across and 3.2 and
+  2.8 cm thick (36% of it). So by number the hand is a mitten of the right size; what the picture
+  calls a spike is its rounded end, which no corpus dimension reaches.
+- **Trunk in breadth.** Held and met (within 0.6%). The shoulders' girth, arms hanging: +5.6% (6.5
+  cm) and +7.5% (7.8 cm).
+- **Trunk in depth and profile.** The crotch length from the front of the waist to the back: −10.2%
+  (6.3 cm) and −16.2% (10.1 cm); its part behind: −20.2% (7.2 cm) and −23.9% (8.2 cm), so the share
+  behind is 51% and 50% where the corpus has 57% and 55%. The chest's girth, held under its waiver:
+  −14.7% (15.6 cm) and −8.6% (8.1 cm). The readings with no corpus number: the buttocks reach 0.4
+  and 1.0 cm behind the small of the back, the chest 0.8 and 1.7 cm in front of the waist, the
+  shoulder blades 0.8 and 1.7 cm behind it: each exactly half the difference of the two depths,
+  because every section of the trunk is centred on the spine's one straight line (`Form::PLAIN`,
+  no offset). The side profile is a tube by construction, not by a fault of the field.
+- **Limbs' bulges.** The knee at its joint is 97.5% and 100.2% of the calf's girth (no corpus
+  knee); the calf's depth is its girth over π within 0.4% and 0.7% (a round calf: nothing behind).
+  The upper arm a fifth down from the shoulder is +0.9% and +2.3% over the flexed biceps' girth: the
+  thin place the picture saw is not there; between the shoulder and a fifth down it is not measured.
+- **Feet.** The malleoli +16.8% (1.3 cm) and +18.2% (1.2 cm); the foot's breadth +7.6% (0.8 cm) and
+  +14.6% (1.4 cm); its length within.
+- **The sexes.** Every held measure's man over woman is the corpus's within 1%, but the chest's
+  girth (1.043 built against 1.118) and the ankle's (−1.0%). Of the unheld, the breadth at the
+  tragion's height (the cheek bones' measure in the corpus; until a face exists the cut reads the
+  neck-head join, not a cheek, so its ratio follows the neck's 1.205) is 1.236 against 1.066, the crotch length's 1.074 against 1.002 (behind: 1.091 against 1.041), the
+  foot's breadth 1.031 against 1.099, the head's height 1.017 against 1.065. Within each sex the
+  trunk's breadths and depths keep the corpus's ratios within 1.1%; the shoulders over the hips are
+  1.530 and 1.314 against 1.476 and 1.273, both 3% to 4% wide (the shoulders' allowed +4.5%). So the
+  eye's 1.45 against 1.29 is the corpus's own difference, built: the sexes differ in breadth and
+  depth as much as the survey says. What else tells them apart (the bust in front, the seat behind,
+  the waist's curve between stations) is where the trunk lies front and back and its shape between
+  levels, which the corpus takes only through the chest's girth (waived) and the crotch length
+  behind (out).
+
+**What the numbers say to mend first.** (1) *The head under the ear* (a jaw, a chin, a face, and
+the join to the neck without a ledge): the largest error by far, 10 to 12 cm; judged by the head's
+height, vertex to menton, the breadth at the cheek bones, the neck's base girth, and the jaw's two
+arcs (`bitragion_chin_arc`, `bitragion_submandibular_arc`) and `menton_sellion_length`, to be
+measured when the jaw exists. (2) *The trunk's profile* (sections off the spine's line: the seat
+behind, the chest in front, a lumbar hollow): judged by the two crotch lengths and the share behind,
+the chest's girth brought to 2% (its waiver retired or argued again), the shoulders' girth, and the
+three profile readings, pinned as readings until a source gives them a number. (3) *The ankle and
+the foot*: judged by the malleoli's breadth, the foot's breadth and the ankle's girth at 2%. The
+hands, the knee and the calf have nothing the corpus takes out of tolerance: their mends are judged
+by the references here (the fingers against the hand's breadth, the knee against the calf, the
+calf's depth against a round calf) until a source for fingers and knees is found.
+
+### Three things the picture check could not name
+
+- *(i) "10 cells hold something thinner than a cell", between y 0.74 and 1.06 m.* The mesher keeps
+  only the box round such cells, so it is told by building the same body at the same resolution
+  again with a part left out (`the_cells_thinner_than_a_cell_are_the_hands`; leaving one out can
+  move the grid, since the bounds move). As the test builds them (no levels of detail; cells of about 1.6
+  cm) the man has 6 (resolution 128, in a box from a foot at y 0.043 to a hand at 0.840) and the
+  woman 10 (resolution 119, the box the picture check's build named: x −0.580 to 0.477, y 0.736 to
+  1.057). Without the soles every cell starts at the hands' height: the man's 6 lie between y 0.802 and
+  0.864 (fingertip 0.776, knuckle 0.861), the woman's 10 between 0.755 and 0.818 (fingertip 0.723,
+  knuckle 0.802). Without the hands the woman has none (the man 2, at his left elbow, x 0.36 to
+  0.38, y 1.16 to 1.17, on a grid moved with the bounds). So: **the hands**, the mitten between its
+  knuckles and its rounded end, and the man's foot when the grid falls so. Not proved cell by cell.
+- *(ii) The pair of prongs near the woman's knee in her left side view.* **The man's toes**
+  (`the_prongs_by_the_womans_knee_are_the_mans_toes`, from the camera in the picture check's index):
+  he stands at x = −2, 7.9 m from the camera against her 3.9 m, so his ground projects to about 0.4
+  m up her shin. In rows 730 to 760 nothing of hers reaches left of pixel 475.8 (her shin); his
+  reach pixel 450.6, and the 172 of his vertices left of hers there are all within 3.5 cm of the
+  ground and 12.7 to 20.5 cm in front of his middle, on both feet. No geometry of hers.
+- *(iii) The half head.* **What `homo` asks for, not a fault in building it.** The head's bone runs
+  from the tragion (the frame's head joint, at `tragion_height`) to the vertex:
+  `tragion_top_of_head`, 13.1 cm on the man and 12.6 on the woman. Its stations: at the tragion 0.9
+  of the neck's radius (11.4 cm across on the man), the skull's widest (15.4 by 20.0 cm) a quarter of
+  the way up (3.3 cm higher), and the crown. Under the tragion there is only the neck's bone, at the
+  neck's girth; the face is a reserved place (`Place` "face") for a later slice. So the head reads
+  12.0 and 11.8 cm high where the corpus's vertex to menton is 23.6 and 22.2, and the ledge is the
+  step between the stations asked for, from 11.4 to 20.0 cm of depth in 3.3 cm of height (each side
+  4.3 cm out over 3.3 cm up); the mesh itself is 13.1 cm deep at the tragion (the join's swelling)
+  and reaches 20.0 cm about 4 cm higher. The
+  skull's three measures are within 0.7%: what is built is built as asked.
+
 ## Decided: generators within generators (2026-12-04)
 
 The owner, 2026-12-04: "Generator within generator. Ones that, with mathematical formula, cheaply
