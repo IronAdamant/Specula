@@ -372,7 +372,145 @@ fn the_thighs_are_two_outlines_under_the_crotch() {
     assert_eq!(bodies.len(), homo::LIMIT_BODIES.len() + 40);
     assert!(bad.is_empty(), "{} findings over {} bodies' cuts and crotches ({hands} outlines of hands or arms left out):\n{}", bad.len(), bodies.len(), bad.join("\n"));
 }
+/// The squares of the middle plane (X = 0) in `y × z` that are not proved outside the flesh, and
+/// how many were proved: a square is proved when the field's bound over the ball holding it
+/// (`Flesh::range`, a bound of every value the field takes there, rounding included) is over
+/// nothing; otherwise it is split in four, down to `floor` metres a side, where it is listed.
+fn unproved_on_the_middle_plane(flesh: &caro::Flesh, y: (f64, f64), z: (f64, f64), floor: f64) -> (usize, Vec<[f64; 2]>) {
+    let (ny, nz) = (((y.1 - y.0) / 0.05).ceil().max(1.0), ((z.1 - z.0) / 0.05).ceil().max(1.0));
+    let (sy, sz) = ((y.1 - y.0) / ny, (z.1 - z.0) / nz);
+    let mut cells: Vec<[f64; 4]> = Vec::new();
+    for i in 0..ny as usize {
+        for j in 0..nz as usize {
+            cells.push([y.0 + sy * i as f64, y.0 + sy * (i + 1) as f64, z.0 + sz * j as f64, z.0 + sz * (j + 1) as f64]);
+        }
+    }
+    let (mut proved, mut listed) = (0, Vec::new());
+    while let Some([y0, y1, z0, z1]) = cells.pop() {
+        let (my, mz) = ((y0 + y1) / 2.0, (z0 + z1) / 2.0);
+        // (The ball's radius is the half diagonal and a micrometre, for the centre's rounding
+        // to single precision.)
+        let r = (((y1 - y0) * (y1 - y0) + (z1 - z0) * (z1 - z0)).sqrt() / 2.0 + 1e-6) as f32;
+        if flesh.range([0.0, my as f32, mz as f32], r).0 > 0.0 {
+            proved += 1;
+        } else if (y1 - y0).max(z1 - z0) <= floor {
+            listed.push([my, mz]);
+        } else {
+            cells.extend([[y0, my, z0, mz], [y0, my, mz, z1], [my, y1, z0, mz], [my, y1, mz, z1]]);
+        }
+    }
+    (proved, listed)
+}
 
+/// What the field check reads on one body (FABRICA.md, "The pelvis and the thighs, derived").
+struct Parting {
+    /// The trunk's (`hips`) divisor less 1.
+    hips_lip: f64,
+    /// The trunk's field at the crotch on the middle line, metres.
+    trunk_at_crotch: f64,
+    /// The lesser thigh's field at the crotch over the join's width, and over the bound
+    /// `k cos θ / L_t` (at least 1).
+    f_over_k: f64,
+    f_over_bound: f64,
+    /// The parting `δ*` the closed form gives from it, over the join's width; the margin `ε`,
+    /// metres; how many squares were proved, and those that were not.
+    delta_over_k: f64,
+    eps: f64,
+    proved: usize,
+    listed: Vec<[f64; 2]>,
+}
+
+/// A margin under the parting the check leaves beside the field's own rounding, metres.
+const PARTING_MARGIN: f64 = 0.0005;
+/// The least square the middle plane's proof splits to, metres a side.
+const PROOF_FLOOR: f64 = 0.00005;
+
+/// The field check of one body: (a) the trunk's divisor, (b) the trunk's field at the crotch,
+/// (c) each thigh's field there against the derivation's bound and floor, (d) the middle plane
+/// proved outside under the parting the closed form gives, less `ε`. `Err` if its field is
+/// refused or a part is missing.
+fn parting_of(body: &Body) -> Result<Parting, String> {
+    let homo = Homo::new(body, &homo::SHAPING);
+    let field = homo.field().map_err(|er| er.to_string())?;
+    let flesh = field.flesh();
+    let part = |name: &str| field.part(name).ok_or(format!("no part {name}"));
+    let hips = part("hips")?;
+    let pelvis = homo.bones.iter().find(|b| b.name == "hips").ok_or("no hips")?.head;
+    let y_c = body.dimension("crotch_height").ok_or("no crotch")? / 1000.0 - homo.drop;
+    let crotch = [0.0, y_c as f32, pelvis[2] as f32];
+    let k = f64::from(flesh.smooth());
+    let cos = specula_model::dmath::cos_f64(homo::SHAPING.legs * specula_model::dmath::PI / 180.0);
+    let mut f = f64::INFINITY;
+    let mut f_over_bound = f64::INFINITY;
+    for thigh in ["thigh_l", "thigh_r"] {
+        let t = part(thigh)?;
+        let here = f64::from(flesh.part_field(t, crotch));
+        f = f.min(here);
+        f_over_bound = f_over_bound.min(here / (k * cos / f64::from(flesh.part_lip(t))));
+    }
+    let delta = homo::parting(f, k).unwrap_or(f64::INFINITY);
+    // (A bound over a ball cannot tell a value within twice the field's slack of nothing, and
+    // under the parting the join rises at least a third as fast as the distance down: so the
+    // margin is three times that, and `PARTING_MARGIN`.)
+    let eps = PARTING_MARGIN + 6.0 * f64::from(flesh.slack(crotch));
+    let (proved, listed) = if delta.is_finite() { unproved_on_the_middle_plane(flesh, (0.0, y_c - delta - eps), (pelvis[2] - 0.4, pelvis[2] + 0.4), PROOF_FLOOR) } else { (0, vec![[y_c, pelvis[2]]]) };
+    Ok(Parting { hips_lip: f64::from(flesh.part_lip(hips)) - 1.0, trunk_at_crotch: f64::from(flesh.part_field(hips, crotch)), f_over_k: f / k, f_over_bound, delta_over_k: delta / k, eps, proved, listed })
+}
+
+/// What [`parting_of`] must read: the four checks, each a finding.
+fn parting_findings(name: &str, p: &Parting) -> Vec<String> {
+    let mut bad = Vec::new();
+    if p.hips_lip.abs() > 2e-6 {
+        bad.push(format!("{name}: (a) the trunk's divisor is 1{:+.2e}", p.hips_lip));
+    }
+    if p.trunk_at_crotch.abs() > 1e-4 {
+        bad.push(format!("{name}: (b) the trunk's field at the crotch is {:.3} mm", p.trunk_at_crotch * 1000.0));
+    }
+    // (Point 4's bound `k cos θ / L_t` is read, not held: the inner side is its line only at
+    // the stations, and the field between them reads it to within 0.13% on these bodies.)
+    if p.f_over_k < homo::THIGH_FIELD_FLOOR {
+        bad.push(format!("{name}: (c) a thigh's field at the crotch is {:.4} of the join's width (floor {:.4}), {:.4} of its bound", p.f_over_k, homo::THIGH_FIELD_FLOOR, p.f_over_bound));
+    }
+    if !p.listed.is_empty() {
+        bad.push(format!("{name}: (d) {} squares of the middle plane under the parting ({:.2} mm, ε {:.2} mm) not proved outside, the first at {:?}", p.listed.len(), p.delta_over_k * 20.0, p.eps * 1000.0, &p.listed[..p.listed.len().min(3)]));
+    }
+    bad
+}
+
+/// The derivation's claim held on the field itself, not on a mesh (review 4 of the person: two
+/// outlines 3 cm under the crotch cannot see a parting within 6 mm). On every body at the
+/// corpus's limits and each of the forty: (a) the trunk under the waist has divisor 1 (within
+/// the 1e-6 of headroom its bound is stored with, rounded up to single precision); (b) its
+/// field at the measured crotch on the middle line is nothing, within 0.1 mm; (c) each thigh's
+/// field there is at least `homo::THIGH_FIELD_FLOOR` of the join's width `k` (so the legs part
+/// within `0.3 k`); (d) no point of the middle plane, 40 cm before and behind the pelvis, from
+/// the ground up to `δ*(f/k)·k + ε` under the crotch is inside, proved by bounds over squares
+/// (`f` the lesser thigh's field at the crotch, `δ*` the closed form, `homo::parting`; `ε` is
+/// `PARTING_MARGIN` and six times the field's slack there, 1.3 to 1.7 mm). Measured over the
+/// 52 (release, 2026-12-06): `|L − 1|` at most 1.07e-6, the trunk at the crotch at most
+/// 0.0008 mm, `f/k` at least 0.372, `δ*/k` at most 0.267, about 52,000 squares proved, none
+/// listed. Seeded (the low trunk 0.8 as deep: a step, review 4's `seed_low_trunk.patch`): (a)
+/// fails on all 52 and (d) on 26.
+#[test]
+fn the_field_parts_the_legs_where_the_derivation_says() {
+    let mut bodies: Vec<(String, Body)> = homo::LIMIT_BODIES.iter().map(|l| (l.name.to_string(), l.body().unwrap())).collect();
+    bodies.extend(forty().0.into_iter().map(|(name, sex, stature, mass, set)| (name, body_of(sex, stature, mass, &set))));
+    let mut bad = Vec::new();
+    let (mut lip, mut trunk, mut fk, mut fb, mut dk, mut eps, mut proved) = (0.0f64, 0.0f64, f64::MAX, f64::MAX, 0.0f64, 0.0f64, 0);
+    for (name, body) in &bodies {
+        match parting_of(body) {
+            Err(er) => bad.push(format!("{name}: {er}")),
+            Ok(p) => {
+                bad.extend(parting_findings(name, &p));
+                (lip, trunk, fk, fb, dk, eps) = (lip.max(p.hips_lip.abs()), trunk.max(p.trunk_at_crotch.abs()), fk.min(p.f_over_k), fb.min(p.f_over_bound), dk.max(p.delta_over_k), eps.max(p.eps));
+                proved += p.proved;
+            }
+        }
+    }
+    assert_eq!(bodies.len(), 52);
+    let summary = format!("over {} bodies: |L − 1| at most {lip:.2e}; |trunk at the crotch| at most {:.4} mm; f/k at least {fk:.4}, f over its bound at least {fb:.4}; δ*/k at most {dk:.4}; ε at most {:.3} mm; {proved} squares proved", bodies.len(), trunk * 1000.0, eps * 1000.0);
+    assert!(bad.is_empty(), "{}\n{summary}", bad.join("\n"));
+}
 
 /// The sections the shape gives a body the corpus accepts, each against what the field accepts
 /// (`caro::SIZE`, and stations in order along their bone): the bodies swept and what is wrong.

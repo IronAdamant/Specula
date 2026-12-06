@@ -3249,6 +3249,22 @@ fn smooth_path(path: &[V3], scales: &[f32], smooth: u32, closed: bool) -> (Vec<V
     (out, sc)
 }
 
+/// The flesh a `body` shape (`{"op": "body", ...}`, as [`crate::homo::Homo::recipe`] writes it)
+/// builds, as a build makes it, and its bones' names in the numbering
+/// [`crate::caro::PartOf::Bone`] uses (a mirrored bone's twin after it, named `_r`): what a
+/// check of the field reads, with no mesh. The shape is checked as a recipe's is; it may name
+/// no variables.
+pub(crate) fn body_flesh(shape: &Json) -> Result<(crate::caro::Flesh, Vec<String>), RecipeError> {
+    let style = Style::default();
+    let vars = BTreeMap::new();
+    let tally = Tally::default();
+    let ctx = Ctx { vars: &vars, style: &style, seed: 0, tally: &tally, coarse: false, paint: std::cell::Cell::new([1.0; 4]) };
+    let parser = Parser { style: &style, known: BTreeSet::new() };
+    let node = parser.node("shape", shape, "body", caro::BODY_FIELDS, true)?;
+    let plan = ctx.body_plan(&node)?;
+    Ok((plan.flesh, plan.defs.into_iter().map(|d| d.name).collect()))
+}
+
 mod caro;
 mod form;
 mod procgen;

@@ -234,7 +234,8 @@ heaviest person measured), two median men with three traits at their limits at o
   cut square to the thigh met the middle line 1.2 cm under the station, which is 1 cm under the
   crotch). The cause, by removing bones: the two thighs alone part 3 mm under the crotch; with
   the trunk's bone they part 2.2 cm under it, and
-  moving the trunk's end 3 cm up changes nothing. His seat is 4.5 cm over his crotch, and there
+  moving the trunk's end 3 cm up moved that only to 1.6 cm (review 4: 2.03 to 1.59 cm, its
+  divisor rising to 8.6). His seat is 4.5 cm over his crotch, and there
   each thigh's top, centred on its joint, crosses the middle line (his hip joints are 8.7 cm out,
   half his hips 18.2 cm), so the thighs come apart over 5.5 cm with the join holding them. Rules
   tried, each with numbers on every corner (scratch probes, not kept): the furrow's section
@@ -294,18 +295,33 @@ n)` the perimeter of the superellipse `|x/a|^n + |y/d|^n = 1`; `L` a part's divi
    `δ` down (`L = 1`) and each thigh `f`, equal by symmetry. 7.9's join of `(δ, f, f)` is, for
    `δ ≤ f` and `Δ = f − δ < k`, `J = δ + λ − k/2 − (λ² + 2(λ − Δ)²)/(2k)` with `λ = (k + 2Δ)/3`;
    for `δ > f` and `Δ′ = δ − f < k/2`, `J = f + λ′ − k/2 − (2λ′² + (λ′ − Δ′)²)/(2k)` with `λ′ =
-   (k + Δ′)/3`; past that `J = f − k/4`. The legs part at the `δ*` where `J = 0`: `δ*/k` = 0.75,
-   0.34, 0.23, 0.13 and 0 for `f/k` = 0.25, 0.33, 0.4, 0.5 and 1. **No solution for `f ≤ k/4`**:
-   the two thighs' own join then fills the middle line, the trunk only lowers it further, and
-   the crotch is the thighs'. (The spine's cap, `b_w` under the waist, comes within 1.7 to 2.3 cm
+   (k + Δ′)/3`; past that `J = f − k/4`. Written out, the first piece is `J = δ − (k − Δ)²/(3k)`
+   and the second `J = f − (k² − kΔ′ + Δ′²)/(3k)`; each rises with `δ`. The legs part at the
+   `δ*` where `J = 0` (`homo::parting`), with `u = k − f`:
+   - `δ* = 0` for `f ≥ k`;
+   - `δ* = [(3k − 2u) − √(9k² − 12ku)]/2` for `k/3 ≤ f < k` (the first piece's smaller root:
+     `3kδ = (u + δ)²`);
+   - `δ* = f + [k − √(12fk − 3k²)]/2` for `k/4 < f < k/3` (the second's: `Δ′² − kΔ′ + k² − 3kf =
+     0`).
+
+   So `δ*/k` is 0.340, 0.229, 0.134 and 0 for `f/k` = 0.33, 0.4, 0.5 and 1, and `δ* = 0.3k` at
+   `f = (1.3 − √0.9)k = 0.3513k` (`homo::THIGH_FIELD_FLOOR`). **No parting for `f ≤ k/4`**: the
+   two thighs' own join then fills the middle line (`J = f − k/4 < 0` far down), the trunk only
+   lowers it further, and the crotch is the thighs'. At `f = k/4` exactly `J` is 0 on the whole
+   half-line from `0.75k` down: a limit, not a parting. (Derived by the lane and re-derived by
+   review 4, which found the pieces equal to the coded join to 2.2e-16 on a grid.) (The spine's cap, `b_w` under the waist, comes within 1.7 to 2.3 cm
    of the crotch on the four heaviest bodies; its value is unlike the others', and it moves the
    parting by under a millimetre.)
 4. *How far off the middle line the thighs stand.* Near a thigh's inner side its gauge gives `ψ`
-   equal to the distance `x_in` of the side off the middle line (the least half size is the
-   breadth there), so `f = x_in/L_t` at most. **Each thigh's inner side is a line parallel to its
-   bone, `x_in = k` off the middle line at `y_c`** (`homo::THIGH_PARTING`, one join width; the
-   engine's own choice of the bound below): then `f ≥ k/L_t`, and over the fifty-four bodies
-   `L_t` is 1.13 to 2.98 (`f/k` 0.37 to 0.88), so `δ* ≤ 0.3 k`, 6 mm. Measured on the field: the
+   at least the distance of the side off the middle line square to it, `x_in cos θ` (the least
+   half size is the breadth there), so `f ≥ x_in cos θ/L_t`: at least, not at most. **Each
+   thigh's inner side is a line parallel to its bone, `x_in = k` off the middle line at `y_c`**
+   (`homo::THIGH_PARTING`, one join width; the engine's own choice of the bound below): then
+   `f ≥ k cos θ/L_t`. Over the fifty-four bodies `L_t` is 1.13 to 2.98, which alone gives only
+   `f/k ≥ 0.33` and `δ* ≤ 0.34k`; what holds `δ* ≤ 0.3k` (6 mm) is the measured `f/k`, 0.372 at
+   least (the median man with `thighs` +3 and `hips` −3), over the floor 0.3513. (The bound is
+   met to within 0.13% on the field, not exactly: the inner side is its line only at the
+   stations, and the field between them interpolates.) Measured on the field: the
    legs part 0.05 to 0.55 cm under the crotch (at a half join width, `x_in = k/2`, 0.45 to 2.8 cm:
    the thighs' `L_t` reaches 3 there and `f` falls under `k/4`). On the mesh the crotch reads
    −0.83% to −0.11% over the forty. `L_t` comes from the thigh's proportion falling from deep at
@@ -343,6 +359,19 @@ an arm, counted apart: 95 over the 104 cuts), and its crotch within its toleranc
 `THIGH_PARTING` halved it fails on three bodies, the shortest heaviest man among them, by the
 crotch alone (−4.16%: his legs part 2.8 cm under it, inside the cut); at zero every body's cut
 3 cm under the crotch is one outline.
+
+A cut 3 cm under the crotch cannot see a parting promised within 6 mm (review 4), so the claim
+is also held on the field itself, with no mesh (`the_field_parts_the_legs_where_the_derivation_
+says`, `Homo::field`): on the twelve limit bodies and the forty, (a) the trunk's divisor is 1
+(1 + 1.07e-6 at most: the headroom its bound is stored with, rounded up to single precision);
+(b) its field at the crotch on the middle line is nothing (0.0008 mm at most); (c) each thigh's
+`f/k` there is at least the floor 0.3513 (0.372 at least); (d) the middle plane, 40 cm before
+and behind the pelvis, from the ground up to `δ*(f/k)·k + ε` under the crotch is proved outside
+square by square by the field's bound over each square's ball (`Flesh::range`), split down to
+0.05 mm, nothing left (`δ*/k` 0.267 at most; `ε` is 0.5 mm and six times the field's own slack
+there, 1.3 to 1.7 mm, since a bound over a ball cannot tell a value within twice that slack of
+nothing and under the parting `J` rises at least a third as fast as `δ`). Seeded with the low
+trunk 0.8 as deep as wide (a step, `L` up to 3.6): (a) fails on all 52 and (d) on 26.
 
 ## Decided: generators within generators (2026-12-04)
 

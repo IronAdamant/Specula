@@ -979,6 +979,56 @@ impl Homo {
     }
 }
 
+impl Homo {
+    /// Its field as its recipe builds it (no mesh): what a check of the derivation reads
+    /// (FABRICA.md, "The pelvis and the thighs, derived"). Refused as the recipe would refuse it.
+    pub fn field(&self) -> Result<Field, crate::error::RecipeError> {
+        let (flesh, names) = crate::recipe::body_flesh(&self.recipe(RESOLUTION))?;
+        Ok(Field { flesh, names })
+    }
+}
+
+/// A person's field ([`Homo::field`]): its flesh, and which of its parts is which bone.
+pub struct Field {
+    flesh: crate::caro::Flesh,
+    names: Vec<String>,
+}
+
+impl Field {
+    /// The flesh, as a build meshes it.
+    pub fn flesh(&self) -> &crate::caro::Flesh {
+        &self.flesh
+    }
+
+    /// The part (a [`crate::caro::Flesh`] part number) grown round the bone named `bone` (a
+    /// mirrored bone's twin is `_r`), or `None` for a bone with no flesh or no such bone.
+    pub fn part(&self, bone: &str) -> Option<usize> {
+        (0..self.flesh.parts()).find(|&i| matches!(self.flesh.part_of(i), crate::caro::PartOf::Bone(b) if self.names.get(b).is_some_and(|n| n == bone)))
+    }
+}
+
+/// The least share of the join's width a thigh's field must read at the crotch for the legs to
+/// part within 0.3 of that width under it: `1.3 − √0.9` (FABRICA.md, "The pelvis and the
+/// thighs, derived", point 3, where [`parting`] is `0.3`).
+pub const THIGH_FIELD_FLOOR: f64 = 0.351_316_701_9;
+
+/// How far under the trunk's rounded end the legs part on the middle line (FABRICA.md, "The
+/// pelvis and the thighs, derived", point 3): the root `δ*` of the join (7.9) of the trunk's
+/// distance `δ` and the two thighs' equal field `f`, with the join's width `k`. With `u = k − f`:
+/// 0 for `f ≥ k`; `[(3k − 2u) − √(9k² − 12ku)]/2` for `k/3 ≤ f < k`; `f + [k − √(12fk − 3k²)]/2`
+/// for `k/4 < f < k/3`. `None` for `f ≤ k/4`: the thighs' own join then fills the middle line
+/// (at `f = k/4` exactly it is 0 on a whole half-line: a limit, not a parting).
+pub fn parting(f: f64, k: f64) -> Option<f64> {
+    if f <= k / 4.0 {
+        return None;
+    }
+    if f >= k {
+        return Some(0.0);
+    }
+    let u = k - f;
+    Some(if 3.0 * f >= k { ((3.0 * k - 2.0 * u) - (9.0 * k * k - 12.0 * k * u).sqrt()) / 2.0 } else { f + (k - (12.0 * f * k - 3.0 * k * k).sqrt()) / 2.0 })
+}
+
 /// A recipe's number: six decimals (a micrometre) are what it is written with.
 fn round_to(x: f64) -> f64 {
     dmath::round_f64(x * 1e6) / 1e6
@@ -1156,5 +1206,40 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// [`parting`] is the root of FABRICA.md's join of `(δ, f, f)` (point 3's pieces, written
+    /// out here as the page has them), gives the page's table, and 0.3 of the width at
+    /// [`THIGH_FIELD_FLOOR`]; under a quarter of the width there is none.
+    #[test]
+    fn the_parting_is_the_joins_root() {
+        let join = |d: f64, f: f64, k: f64| {
+            if d <= f {
+                let dd = f - d;
+                if dd >= k {
+                    return d;
+                }
+                let l = (k + 2.0 * dd) / 3.0;
+                d + l - k / 2.0 - (l * l + 2.0 * (l - dd) * (l - dd)) / (2.0 * k)
+            } else {
+                let dd = d - f;
+                if dd >= k / 2.0 {
+                    return f - k / 4.0;
+                }
+                let l = (k + dd) / 3.0;
+                f + l - k / 2.0 - (2.0 * l * l + (l - dd) * (l - dd)) / (2.0 * k)
+            }
+        };
+        let k = 0.02;
+        for i in 0..=300 {
+            let f = k * (0.2501 + 0.9 * f64::from(i) / 300.0);
+            let d = parting(f, k).unwrap();
+            assert!(join(d, f, k).abs() < 1e-12 && join(d + 1e-6, f, k) > 0.0 && (d == 0.0 || join(d - 1e-6, f, k) < 0.0), "f/k {}: δ* {d}", f / k);
+        }
+        for (fk, want) in [(0.33, 0.340), (0.4, 0.229), (0.5, 0.134), (1.0, 0.0), (1.5, 0.0)] {
+            assert!((parting(fk * k, k).unwrap() / k - want).abs() < 5e-4, "{fk}");
+        }
+        assert!((parting(THIGH_FIELD_FLOOR * k, k).unwrap() / k - 0.3).abs() < 1e-9);
+        assert_eq!((parting(0.25 * k, k), parting(0.2 * k, k)), (None, None));
     }
 }
