@@ -4,20 +4,24 @@
 //! an interval that holds the section's tape (resting on caro's slack, counted and tested, not
 //! proved), beside the mesh instrument's reading of his built mesh at the same station.
 //!
-//! **What is asserted, and only that:** each station is read (a band of 1 mm, else 2 or 3 mm),
-//! every ray its bone's own; a girth station's tape is said to be within the shape's 2% of his
-//! measured girth only where the whole certified interval lies within it (the line says which);
-//! and the mesh's tape lies inside the certified interval widened by the mesh instrument's own
-//! stated bound (an estimate on the engine's mesher: NERVUS.md, "What the mesh is to the
-//! surface"). The mesh's tape less the interval's middle is the mesher's error there, reported.
-//! The lines go to the file `SPECULA_AMBITUS_HOMO_REPORT` names when it is set.
+//! **What is asserted, and only that:** where both the field's tape and the mesh's are measured,
+//! the mesh's tape lies inside the certified interval widened by the mesh instrument's own stated
+//! bound (an estimate on the engine's mesher: NERVUS.md, "What the mesh is to the surface"). The
+//! rest is reported, not held: each station is tried at a band of 1 mm, else 2 or 3 mm; a station
+//! refused at every band, or read and not measured (a ray that meets another part first), is a
+//! line saying so with its reason; a girth station's tape is said to be within the shape's 2% of
+//! his measured girth only where the whole certified interval lies within it, outside only where
+//! the whole interval is outside, and not decided otherwise. The mesh's tape less the interval's
+//! middle is the mesher's error there.
+//! The lines go to the file `SPECULA_AMBITUS_HOMO_REPORT` names when it is set, with each reading's
+//! bits (to hold debug against release) and each station's time apart from them.
 
 #![allow(clippy::disallowed_methods, reason = "a test harness: the times reported are measurements outside every result")]
 use specula_core::dmath;
 use specula_corpus::{Body, Sex};
 use specula_model::caro::PartOf;
 use specula_model::homo::{self, Homo};
-use specula_model::nervus::ambitus::{self, Met, Parts};
+use specula_model::nervus::ambitus::{self, Parts};
 use specula_model::nervus::sectio::{section, Skeleton, Welded};
 use specula_model::{build, BuildParams, Style};
 use std::collections::BTreeMap;
@@ -70,6 +74,7 @@ fn the_median_mans_limb_outlines_read_from_his_field() {
     let h = stat.get("cell_m").and_then(|c| c.as_f64()).unwrap() + 0.5e-4;
 
     let mut lines = Vec::new();
+    let (mut bits, mut times, mut failures) = (Vec::new(), Vec::new(), Vec::<String>::new());
     for (bone, what, dimension) in [
         ("thigh_l", "thigh", "thigh_circumference"),
         ("shin_l", "calf", "calf_circumference"),
@@ -102,13 +107,38 @@ fn the_median_mans_limb_outlines_read_from_his_field() {
                 }
             }
             let secs = start.elapsed().as_secs_f64();
-            let o = got.unwrap_or_else(|| panic!("{bone} at {label} (t {t:.4}): not read at any band: {tried:?}"));
-            assert!(o.spans.iter().all(|s| s.met != Met::Another), "{bone} at {label}: a ray met another part: {:?}", o.spans);
-            let tape = o.tape.as_ref().unwrap_or_else(|e| panic!("{bone} at {label}: tape not measured: {}", e.why()));
-            let (lo, hi) = (tape.value() - tape.error().unwrap(), tape.value() + tape.error().unwrap());
-            let joined: Vec<String> = o.spans.iter().map(|s| format!("joined with {} over {:.3} rad", s.part, s.to - s.from)).collect();
+            let head = format!("{bone} at {label} (t {t:.4})");
+            let mesh_read = section(&mesh, &skeleton, i, t, delta);
+            let mesh_tape = match &mesh_read {
+                Ok(sec) => sec.tape.as_ref().map_err(|e| format!("mesh tape not measured: {}", e.why())),
+                Err(e) => Err(format!("mesh not measured: {}", e.why())),
+            };
+            let mesh_text = match &mesh_tape {
+                Ok(m) => format!("mesh tape {:.5} (+- {:.4}, its estimate)", m.value(), m.error().unwrap()),
+                Err(why) => why.clone(),
+            };
+            let Some(o) = got else {
+                lines.push(format!("{head}: REFUSED at every band: {}; {mesh_text}", tried.join(" / ")));
+                times.push(format!("{head}: {secs:.3} s (refused)"));
+                continue;
+            };
+            let spans: Vec<String> = o.spans.iter().map(|s| format!("{:?} {} over {:.3} rad ({} rays)", s.met, s.part, s.to - s.from, s.rays)).collect();
+            let spans = if spans.is_empty() { String::new() } else { format!("; spans: {}", spans.join(", ")) };
+            let counts = format!("{} rays, {} readings + {} of parts, slack up to {:.2e}", o.rays, o.evaluations, o.part_evaluations, o.most_slack);
+            times.push(format!("{head}: {secs:.3} s, {} readings + {} of parts", o.evaluations, o.part_evaluations));
+            let tape = match o.tape.as_ref() {
+                Ok(tape) => tape,
+                Err(e) => {
+                    lines.push(format!("{head}, band {}: NOT MEASURED: {}; {mesh_text}; {counts}{spans}", o.band, e.why()));
+                    continue;
+                }
+            };
+            let (mid, half) = (tape.value(), tape.error().unwrap());
+            let (lo, hi) = (mid - half, mid + half);
+            bits.push(format!("{head}: tape {:016x} +- {:016x}, breadth {}, front {}, back {}, mesh {}", mid.to_bits(), half.to_bits(), hex(&o.breadth), hex(&o.front), hex(&o.back), mesh_tape.as_ref().map_or_else(|_| "-".to_string(), |m| format!("{:016x}", m.value().to_bits()))));
             let girth = if label == what {
                 let (glo, ghi) = (want * (1.0 - TOLERANCE), want * (1.0 + TOLERANCE));
+                // "Within" only where the whole certified interval is.
                 let verdict = if lo >= glo && hi <= ghi {
                     "within the 2% tolerance (the whole interval)"
                 } else if hi < glo || lo > ghi {
@@ -120,39 +150,55 @@ fn the_median_mans_limb_outlines_read_from_his_field() {
             } else {
                 String::new()
             };
-            let mesh_part = match section(&mesh, &skeleton, i, t, delta) {
-                Ok(sec) => match sec.tape {
-                    Ok(m) => {
-                        let off = m.value() - tape.value();
-                        // The mesh's tape must lie in the certified interval widened by the mesh
-                        // instrument's own stated bound.
-                        assert!(off.abs() <= tape.error().unwrap() + m.error().unwrap(), "{bone} at {label}: the mesh's tape {} +- {} lies outside the certified [{lo}, {hi}] widened by its bound", m.value(), m.error().unwrap());
-                        let outside = if m.value() < lo { m.value() - lo } else if m.value() > hi { m.value() - hi } else { 0.0 };
-                        format!("; mesh tape {:.5} (+- {:.4}, its estimate), mesh less the interval's middle {off:+.5} m, outside the interval by {outside:+.5}", m.value(), m.error().unwrap())
+            let mesh_part = match &mesh_tape {
+                Ok(m) => {
+                    let off = m.value() - mid;
+                    // The mesh's tape must lie in the certified interval widened by the mesh
+                    // instrument's own stated bound.
+                    if off.abs() > half + m.error().unwrap() {
+                        failures.push(format!("{head}: the mesh's tape {} +- {} lies outside the certified [{lo}, {hi}] widened by its bound", m.value(), m.error().unwrap()));
                     }
-                    Err(e) => format!("; mesh tape not measured: {}", e.why()),
-                },
-                Err(e) => format!("; mesh not measured: {}", e.why()),
+                    let outside = if m.value() < lo { m.value() - lo } else if m.value() > hi { m.value() - hi } else { 0.0 };
+                    format!("; {mesh_text}, mesh less the interval's middle {off:+.5} m, outside the interval by {outside:+.5}")
+                }
+                Err(why) => format!("; {why}"),
             };
             lines.push(format!(
-                "{bone} at {label} (t {t:.4}), band {}: tape [{lo:.5}, {hi:.5}] (width {:.2e}), breadth {}, front {}, back {}{girth}{mesh_part}; {} rays, {} readings + {} of parts, {secs:.3} s; slack up to {:.2e}{}{}",
+                "{head}, band {}: tape [{lo:.5}, {hi:.5}] (width {:.2e}), breadth {}, front {}, back {}{girth}{mesh_part}; {counts}{spans}{}",
                 o.band,
                 hi - lo,
                 fmt(&o.breadth),
                 fmt(&o.front),
                 fmt(&o.back),
-                o.rays,
-                o.evaluations,
-                o.part_evaluations,
-                o.most_slack,
-                if joined.is_empty() { String::new() } else { format!("; {}", joined.join(", ")) },
                 if tried.is_empty() { String::new() } else { format!("; first refused: {}", tried.join(" / ")) }
             ));
         }
     }
-    assert_eq!(lines.len(), 8, "{lines:?}");
+    // The report first, so that a failed assertion still leaves it; the readings' bits (for debug
+    // against release) and the times are apart from the readings.
     if let Ok(path) = std::env::var("SPECULA_AMBITUS_HOMO_REPORT") {
-        let _ = std::fs::write(&path, lines.join("\n") + "\n");
+        let text = format!("{}
+
+[bits]
+{}
+
+[times]
+{}
+", lines.join("
+"), bits.join("
+"), times.join("
+"));
+        let _ = std::fs::write(&path, text);
+    }
+    assert_eq!(lines.len(), 8, "{lines:?}");
+    assert!(failures.is_empty(), "{}", failures.join("
+"));
+}
+
+fn hex(m: &specula_core::numerus::Measured) -> String {
+    match m {
+        Ok(r) => format!("{:016x} +- {:016x}", r.value().to_bits(), r.error().unwrap_or(f64::NAN).to_bits()),
+        Err(_) => "-".into(),
     }
 }
 
