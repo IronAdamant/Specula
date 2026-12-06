@@ -77,11 +77,13 @@ rounds.
       (the search grew by three rounds of patches; the lead stopped there and named the rest).
       Also seen: a person is shaded by its faces, not its field (vertices grow 16% to 63% at
       assembly).
-  - **In hand (`C:/sl-nerv3`, `m6-nervus3`, not merged; merges next): the outline read from
-    the field, and whose surface a point is on** (NERVUS.md, "The outline read from the field"
-    and "Whose surface: own, joined, another's"; reviews `C:/lv/lanes/rev-nerv3/1` and `2`,
-    both "merge after named fixes", the last fixes with a finisher:
-    `C:/lv/lanes/nerv3/5/HANDOFF.md`). `nervus::ambitus` reads breadth, depths and tape at a
+  - **Landed last (`m6-nervus3`, merged as `383ecfe1`; the gate of the pelvis merge passed on
+    `49d120c5`, 4,175 tests): the outline read from the field, and whose surface a point is
+    on** (NERVUS.md, "The outline read from the field" and "Whose surface: own, joined,
+    another's"; reviews `C:/lv/lanes/rev-nerv3/1` and `2`, both "merge after named fixes"; the
+    last fix round, `C:/lv/lanes/nerv3/5/HANDOFF.md`, was checked by the lead from exit codes,
+    not by another reviewer; one seeded fault, `within` returning its cap, is documented and
+    not automated). `nervus::ambitus` reads breadth, depths and tape at a
     station from the body's field with no mesh, as certified intervals: chains of discs free
     of surface, no shape assumed for soundness. Two reviewers could not make an interval
     exclude the truth (240 readings). **All four of the median man's girth stations are
