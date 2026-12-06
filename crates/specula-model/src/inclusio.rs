@@ -285,7 +285,7 @@ mod pars;
 pub use pars::Parts;
 
 mod totum;
-pub use totum::{proved, Body};
+pub use totum::{proved, Body, Refused};
 
 #[cfg(test)]
 mod tests;

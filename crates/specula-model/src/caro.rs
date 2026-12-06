@@ -163,6 +163,32 @@ pub struct Swell {
     pub radii: V3,
 }
 
+/// A group of a body's parts with a metric join width of its own (DISTANCE_FIELDS.md 7.16):
+/// its parts are joined among themselves at the value width `k_g = ↓(width / μ_g)` (`μ_g` at
+/// least each member's ratio, here the safe `L R₀ / m_min` of a bone and `r_max / r_min` of a
+/// swell), and the group is then joined to the rest of the body at the body's width. `width`
+/// is in metres, from 0 to the body's width; a part is in at most one group.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Group {
+    pub members: Vec<PartOf>,
+    pub width: f32,
+}
+
+/// What a body made of a group it was given ([`Flesh::named`]): the group's index (its least
+/// part), its metric width, its ratio `μ_g` (rounded up) and the part that sets it, and its
+/// value width `k_g` (rounded down). A group of one part is **inert** (7.16 (c): `V = F` at any
+/// width): its `value_width` is `None`, it takes no `k_g` and no B7, and its given width is not
+/// used; a second member makes the width act.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GroupFacts {
+    pub group: u8,
+    pub members: usize,
+    pub width: f32,
+    pub ratio: f32,
+    pub ratio_part: usize,
+    pub value_width: Option<f32>,
+}
+
 /// Why a body could not be made: a code, the bone or swell it is about (or the group of 7.8,
 /// named by its first bone), and the number that failed with its limits.
 #[derive(Clone, Debug, PartialEq)]
@@ -170,10 +196,15 @@ pub struct CaroError {
     pub code: &'static str,
     pub bone: Option<usize>,
     pub swell: Option<usize>,
-    /// The group (7.8: bones joined through seams) the refusal is about, by its first bone.
+    /// The group (7.8: bones joined through seams) the refusal is about, by its first bone; for
+    /// a refusal of a named group (7.16, [`Group`]), its index in the list the body was given.
     pub group: Option<usize>,
     /// The section of the bone the refusal is about, where it is one.
-    pub section: Option<usize>,
+    pub section: Option<u32>,
+    /// The second thing a refusal names, by index: `group_seam_across`'s second bone (the first
+    /// is `bone`), `group_part_in_two`'s other named group (the first is `group`). Never a
+    /// measurement.
+    pub other: Option<u32>,
     pub measured: Option<f64>,
     pub limits: Option<(f64, f64)>,
 }
@@ -205,7 +236,7 @@ impl std::fmt::Display for CaroError {
 impl std::error::Error for CaroError {}
 
 fn fail(code: &'static str, bone: Option<usize>, swell: Option<usize>, measured: Option<f64>, limits: Option<(f32, f32)>) -> CaroError {
-    CaroError { code, bone, swell, group: None, section: None, measured, limits: limits.map(|(a, b)| (f64::from(a), f64::from(b))) }
+    CaroError { code, bone, swell, group: None, section: None, other: None, measured, limits: limits.map(|(a, b)| (f64::from(a), f64::from(b))) }
 }
 
 /// Which bone or swell a part of the body is.
@@ -793,7 +824,7 @@ const INV_E: f64 = 0.367_879_442;
 
 fn shaft(bone: &Bone, index: usize, ends: [f64; 2]) -> Result<Shaft, CaroError> {
     let err = |code, measured: Option<f64>, limits| fail(code, Some(index), None, measured, limits);
-    let at = |j: usize, code, measured: Option<f64>, limits| CaroError { section: Some(j), ..err(code, measured, limits) };
+    let at = |j: usize, code, measured: Option<f64>, limits| CaroError { section: Some(j as u32), ..err(code, measured, limits) };
     if !(in_extent(bone.head) && in_extent(bone.tail)) {
         return Err(err("bone_extent", None, Some((-EXTENT, EXTENT))));
     }
@@ -1499,10 +1530,150 @@ fn make_seams(bones: &[Bone], parts: &[Part], of: &[PartOf], joints: &[Joint], s
     Ok(out)
 }
 
-/// 7.8's groups: the parts joined through seams; each part in the group of the least part it
-/// is joined to so (a part in no seam, its own), and each seam told its group.
-fn make_groups(parts: usize, seams: &mut [Seam]) -> Vec<u8> {
-    let mut group: Vec<u8> = (0..parts).map(|i| i as u8).collect();
+/// A part's ratio `μ_i` and `β_i` for 7.16, from its stored numbers before the reach is
+/// widened (the safe ratio of 7.16 (i) (A)): a bone's `L R₀ / m_min` (rounded up; `L` its
+/// divisor, one over its least knot under 7.13) and `m_min / L` (rounded down); a swell's
+/// `r_max / r_min` and no `β`. At least 1.
+fn part_ratio(p: &Part) -> (f32, f32) {
+    match p {
+        Part::Bone(b) => (up(f64::from(b.lip) * f64::from(b.radius) / f64::from(b.least)).max(1.0), down(f64::from(b.least) / f64::from(b.lip))),
+        Part::Egg(e) => (up(f64::from(e.most) / f64::from(e.least)).max(1.0), f32::INFINITY),
+    }
+}
+
+/// Each part's named group, and each named group's facts.
+type Named = (Vec<Option<usize>>, Vec<GroupFacts>);
+
+/// 7.16's named groups checked and measured: each part's named group (an index into `groups`),
+/// and each group's facts (its index the least of its parts). Refusals: `group_width`,
+/// `group_empty`, `group_part_unknown` (no bone or swell of that index), `group_part_no_flesh`
+/// (a bone with no sections), `group_part_twice` (twice in one group), `group_part_in_two`
+/// (`other` the group it is already in), `group_regime` (B7); `group_seam_across` is the
+/// build's, once seams are made.
+fn name_groups(parts: &[Part], of: &[PartOf], bones: usize, groups: &[Group], smooth: f32) -> Result<Named, CaroError> {
+    let mut named_of: Vec<Option<usize>> = vec![None; parts.len()];
+    let mut facts = Vec::with_capacity(groups.len());
+    let who = |m: PartOf| match m {
+        PartOf::Bone(b) => (Some(b), None),
+        PartOf::Swell(s) => (None, Some(s)),
+    };
+    for (gi, g) in groups.iter().enumerate() {
+        if !(g.width >= 0.0 && g.width <= smooth) {
+            return Err(CaroError { group: Some(gi), ..fail("group_width", None, None, Some(f64::from(g.width)), Some((0.0, smooth))) });
+        }
+        if g.members.is_empty() {
+            return Err(CaroError { group: Some(gi), ..fail("group_empty", None, None, None, None) });
+        }
+        // The greatest ratio, and the least part that has it (so that the order given does not
+        // matter).
+        let (mut least, mut ratio, mut ratio_part) = (usize::MAX, 1.0f32, usize::MAX);
+        for &m in &g.members {
+            let (bone, swell) = who(m);
+            let Some(p) = of.iter().position(|o| *o == m) else {
+                let code = if matches!(m, PartOf::Bone(b) if b < bones) { "group_part_no_flesh" } else { "group_part_unknown" };
+                return Err(CaroError { group: Some(gi), ..fail(code, bone, swell, None, None) });
+            };
+            match named_of[p] {
+                Some(other) if other == gi => return Err(CaroError { group: Some(gi), ..fail("group_part_twice", bone, swell, None, None) }),
+                Some(other) => return Err(CaroError { group: Some(gi), other: Some(other as u32), ..fail("group_part_in_two", bone, swell, None, None) }),
+                None => {}
+            }
+            named_of[p] = Some(gi);
+            least = least.min(p);
+            let (mu, _) = part_ratio(&parts[p]);
+            let mu = if group_faults().ratio_one { 1.0 } else { mu };
+            if mu > ratio || (mu == ratio && p < ratio_part) {
+                (ratio, ratio_part) = (mu, p);
+            }
+        }
+        let value_width = if group_faults().kg_up { up(f64::from(g.width) / f64::from(ratio)) } else { down(f64::from(g.width) / f64::from(ratio)) };
+        let active = g.members.len() >= 2;
+        if active {
+            // B7: `3 k_g / 2` at most each member's `β_i`, so that Lemma 2 holds (M1, M2).
+            for &m in &g.members {
+                let p = of.iter().position(|o| *o == m).unwrap_or(0);
+                let (_, beta) = part_ratio(&parts[p]);
+                if f64::from(value_width) * 1.5 > f64::from(beta) {
+                    let (bone, swell) = who(m);
+                    return Err(CaroError { group: Some(gi), ..fail("group_regime", bone, swell, Some(1.5 * f64::from(value_width)), Some((0.0, beta))) });
+                }
+            }
+        }
+        // A group of one is inert (7.16 (c)): no `k_g`.
+        facts.push(GroupFacts { group: least as u8, members: g.members.len(), width: g.width, ratio, ratio_part, value_width: active.then_some(value_width) });
+    }
+    Ok((named_of, facts))
+}
+
+/// Seeded faults of 7.16's plumbing, for the seeds' tests only.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct GroupFaults {
+    /// The two levels chosen by the seams alone, as before 7.16.
+    pub on_seams: bool,
+    /// A named group's seams softened at an eighth of the body's width, not of its own.
+    pub soft_at_k: bool,
+    /// The outer join at the least group's width, not the body's.
+    pub outer_at_group: bool,
+    /// [`Flesh::with_keep`]'s reach chosen by the seams alone.
+    pub keep_on_seams: bool,
+    /// [`Flesh::shares`]' base widths left at the body's.
+    pub shares_base_k: bool,
+    /// Review 7's S1: every part's ratio taken as 1.
+    pub ratio_one: bool,
+    /// Review 7's S2: every seamed group's base the least named base.
+    pub base_least: bool,
+    /// Review 7's S3: [`Carnis`]' key without the named groups.
+    pub key_plain: bool,
+    /// Review 7's S4: the range's fall chosen by the seams alone.
+    pub fall_on_seams: bool,
+    /// Review 7's S5: `k_g` rounded up.
+    pub kg_up: bool,
+}
+
+#[cfg(test)]
+thread_local! {
+    static GROUP_FAULTS: std::cell::Cell<GroupFaults> = const {
+        std::cell::Cell::new(GroupFaults {
+            on_seams: false,
+            soft_at_k: false,
+            outer_at_group: false,
+            keep_on_seams: false,
+            shares_base_k: false,
+            ratio_one: false,
+            base_least: false,
+            key_plain: false,
+            fall_on_seams: false,
+            kg_up: false,
+        })
+    };
+}
+
+#[inline]
+fn group_faults() -> GroupFaults {
+    #[cfg(test)]
+    {
+        GROUP_FAULTS.with(std::cell::Cell::get)
+    }
+    #[cfg(not(test))]
+    {
+        GroupFaults::default()
+    }
+}
+
+/// Runs `f` with 7.16's faults set to `faults` (the seeds' tests).
+#[cfg(test)]
+pub(crate) fn with_group_faults<R>(faults: GroupFaults, f: impl FnOnce() -> R) -> R {
+    let old = GROUP_FAULTS.with(|c| c.replace(faults));
+    let r = f();
+    GROUP_FAULTS.with(|c| c.set(old));
+    r
+}
+
+/// 7.8's groups: the parts joined through seams, starting from `seed` (7.16: each part of a
+/// named group in its least part's group, every other part its own); each part in the group of
+/// the least part it is joined to so, and each seam told its group.
+fn make_groups(seed: Vec<u8>, seams: &mut [Seam]) -> Vec<u8> {
+    let mut group = seed;
     loop {
         let mut moved = false;
         for s in seams.iter() {
@@ -1557,6 +1728,14 @@ pub struct Flesh {
     /// How far the join can fall below the least value: `K/2` at one level, `K` where groups
     /// are joined first (7.9).
     fall: f32,
+    /// Whether groups are joined first (7.9, 7.16): the body has a seam or a named group of two
+    /// or more parts.
+    two_levels: bool,
+    /// Each group's base width (indexed by group): the body's `K`, or a named group's `k_g`
+    /// (7.16).
+    base: [f32; MAX_PARTS],
+    /// The groups the body was given (7.16), in the order given.
+    named: Vec<GroupFacts>,
     /// Each part's frame facts (its bone's, for a swell): read only by the enclosure of the
     /// exact field (`crate::inclusio`), never by the field.
     facts: Vec<Facts>,
@@ -1572,6 +1751,19 @@ impl Flesh {
     /// [`Flesh::new`], with the width at each of `joints` falling as its two bones come into
     /// line (7.8; [`joints_of`] finds a skeleton's).
     pub fn jointed(bones: &[Bone], swells: &[Swell], smooth: f32, keep: f32, joints: &[Joint]) -> Result<Flesh, CaroError> {
+        Flesh::with_groups(bones, swells, smooth, keep, joints, &[])
+    }
+
+    /// [`Flesh::jointed`], with `groups` each joined at a metric width of its own
+    /// (DISTANCE_FIELDS.md 7.16): refused `group_width` (a width not in `[0, K]`), `group_empty`
+    /// (a group of none), `group_part_unknown`, `group_part_no_flesh`, `group_part_twice` and
+    /// `group_part_in_two` (a member that is no part, a bone with no flesh, a part twice in one
+    /// group, a part in two groups, the other as `other`), `group_seam_across` (a seam between a
+    /// named group's part and a part outside it, naming both bones, the second as `other`: give
+    /// that joint `Joint::smooth = K`) and
+    /// `group_regime` (7.16's B7: `3 k_g / 2` over a member's `m_min / L`). With no group, the body is [`Flesh::jointed`]'s
+    /// bit for bit.
+    pub fn with_groups(bones: &[Bone], swells: &[Swell], smooth: f32, keep: f32, joints: &[Joint], groups: &[Group]) -> Result<Flesh, CaroError> {
         if !(smooth >= SMOOTH.0 && smooth <= SMOOTH.1) {
             return Err(fail("smooth", None, None, Some(f64::from(smooth)), Some(SMOOTH)));
         }
@@ -1607,6 +1799,9 @@ impl Flesh {
             .collect();
         // (Every part's bone exists: `egg` refused a swell on a bone that does not.)
         let facts: Vec<Facts> = on.iter().map(|&b| frame_and_facts(&bones[b]).2).collect();
+        // 7.16: each named group's members, width and ratio, from the parts' stored numbers
+        // before the reach is widened (`R₀`).
+        let (named_of, named) = name_groups(&parts, &of, bones.len(), groups, smooth)?;
         // Each part's reach widened so that within `2K` of its surface, outside, its field is
         // its own and not the capsule's (7.9, "Where the capsule takes over"): the capsule's
         // break of slope then lies beyond where any join acts; at most `4K` wider, so that a
@@ -1633,7 +1828,23 @@ impl Flesh {
         let widest = parts.iter().map(|p| f64::from(size(p.origin())) + f64::from(p.reach_of())).fold(0.0f64, f64::max);
         let scale = up(widest + 9.0 * k + t);
         let mut seams = make_seams(bones, &parts, &of, joints, smooth)?;
-        let group = make_groups(parts.len(), &mut seams);
+        // 7.16: a seam across a named group's border is refused (its joint is to be given the
+        // body's width, so that it makes no seam).
+        for s in &seams {
+            let [a, b] = s.pair.map(usize::from);
+            if named_of[a] != named_of[b] {
+                let g = named_of[a].or(named_of[b]);
+                // Both bones named: `bone` the one, `other` the other.
+                return Err(CaroError { group: g, other: Some(on[b] as u32), ..fail("group_seam_across", Some(on[a]), None, None, None) });
+            }
+        }
+        let mut seed: Vec<u8> = (0..parts.len()).map(|i| i as u8).collect();
+        for (i, slot) in seed.iter_mut().enumerate() {
+            if let Some(g) = named_of[i] {
+                *slot = named[g].group;
+            }
+        }
+        let group = make_groups(seed, &mut seams);
         // 7.8 (1) holds only where every seam of a group can be joined into its width.
         let mut count = [0usize; MAX_PARTS];
         for s in &seams {
@@ -1647,11 +1858,21 @@ impl Flesh {
             };
             return Err(CaroError { group: first, bone: first, ..fail("group_seams", None, None, Some(count[g] as f64), Some((0.0, MAX_GROUP_SEAMS as f32))) });
         }
-        let grouped = !seams.is_empty();
-        let reach = cull_reach(t, k, grouped);
-        let div = if grouped { 1.0 + 0.5 * WIDTH_SLOPE } else { 1.0 };
-        let fall = if grouped { smooth } else { 0.5 * smooth };
-        Ok(Flesh { parts, of, on, smooth, keep, reach, scale, seams, group, div, fall, facts })
+        let mut base = [smooth; MAX_PARTS];
+        // A group of one is inert (its part's value at any width, 7.16 (c)): its base stays `K`.
+        for n in &named {
+            if let Some(kg) = n.value_width {
+                base[usize::from(n.group)] = kg;
+            }
+        }
+        let faults = group_faults();
+        // 7.16 P4: the two levels for any seam or any named group of two or more parts; the
+        // divisor from the seams alone.
+        let two_levels = !seams.is_empty() || (!faults.on_seams && named.iter().any(|n| n.members >= 2));
+        let reach = cull_reach(t, k, two_levels);
+        let div = if seams.is_empty() { 1.0 } else { 1.0 + 0.5 * WIDTH_SLOPE };
+        let fall = if two_levels && !(faults.fall_on_seams && seams.is_empty()) { smooth } else { 0.5 * smooth };
+        Ok(Flesh { parts, of, on, smooth, keep, reach, scale, seams, group, div, fall, two_levels, base, named, facts })
     }
 
     /// 7.8's width at `x` of each group (indexed by group): the body's, or less within one of
@@ -1682,7 +1903,11 @@ impl Flesh {
                 continue;
             }
             done |= 1 << g;
-            let mut vals = [self.smooth; MAX_PARTS];
+            // The group's base (the body's `K`, or a named group's `k_g`) and its softening at an
+            // eighth of it (7.16 (c), its seams).
+            let base = if group_faults().base_least { self.base.iter().copied().fold(self.smooth, f32::min) } else { self.base[usize::from(g)] };
+            let soft = if group_faults().soft_at_k { self.smooth } else { base };
+            let mut vals = [base; MAX_PARTS];
             let mut m = 1;
             for &(h, w) in &seen[i..n] {
                 if h == g && m < MAX_PARTS {
@@ -1690,7 +1915,7 @@ impl Flesh {
                     m += 1;
                 }
             }
-            out[usize::from(g)] = blend(&vals[..m], WIDTH_SOFT * self.smooth).max(0.0);
+            out[usize::from(g)] = blend(&vals[..m], WIDTH_SOFT * soft).max(0.0);
         }
     }
 
@@ -1698,7 +1923,7 @@ impl Flesh {
     /// width, then the groups' values joined at the body's width (`tags[i]` the group of
     /// `values[i]`).
     fn grouped(&self, values: &[f32], tags: &[u8], x: V3, seams: Option<&[u16]>) -> f32 {
-        let mut width = [self.smooth; MAX_PARTS];
+        let mut width = self.base;
         self.widths(x, seams, &mut width);
         let n = values.len().min(MAX_PARTS);
         // The values put in their groups' order (a count of each group, then each in place).
@@ -1732,14 +1957,15 @@ impl Flesh {
             m += 1;
             seen &= seen - 1;
         }
-        blend(&outer[..m], self.smooth)
+        let k = if group_faults().outer_at_group { self.base.iter().copied().fold(self.smooth, f32::min) } else { self.smooth };
+        blend(&outer[..m], k)
     }
 
     /// The joined value of `n` part values at `x` (`tags` their groups), held at `keep` and
     /// divided by 7.8's factor.
     #[inline]
     fn joined(&self, values: &mut [f32], tags: &[u8], x: V3, seams: Option<&[u16]>) -> f32 {
-        let g = if values.len() > 1 && !self.seams.is_empty() { self.grouped(values, tags, x, seams) } else { blend(values, self.smooth) };
+        let g = if values.len() > 1 && self.two_levels { self.grouped(values, tags, x, seams) } else { blend(values, self.smooth) };
         let h = g.min(self.keep);
         if self.div == 1.0 {
             h
@@ -1872,7 +2098,8 @@ impl Flesh {
         let (t, k) = (f64::from(keep), f64::from(self.smooth));
         let size = |v: V3| v[0].abs() + v[1].abs() + v[2].abs();
         let widest = self.parts.iter().map(|p| f64::from(size(p.origin())) + f64::from(p.reach_of())).fold(0.0f64, f64::max);
-        Ok(Flesh { keep, reach: cull_reach(t, k, !self.seams.is_empty()), scale: up(widest + 9.0 * k + t), ..self.clone() })
+        let two_levels = if group_faults().keep_on_seams { !self.seams.is_empty() } else { self.two_levels };
+        Ok(Flesh { keep, reach: cull_reach(t, k, two_levels), scale: up(widest + 9.0 * k + t), ..self.clone() })
     }
 
     /// A box holding every point where [`Flesh::value`] is at most `level` (7.5 (2): there some
@@ -1978,10 +2205,29 @@ impl Flesh {
         self.seams.len()
     }
 
+    /// Whether the parts are joined in groups first (7.9, 7.16 P4): the body has a seam or a
+    /// named group of two or more parts. What reads the join's two levels keys on this, never
+    /// on the seams.
+    pub fn two_levels(&self) -> bool {
+        self.two_levels
+    }
+
+    /// The groups the body was given (7.16), in the order given: each one's index, metric
+    /// width, ratio and the part that sets it, and value width.
+    pub fn named(&self) -> &[GroupFacts] {
+        &self.named
+    }
+
+    /// Group `g`'s base value width (indexed by group, its least part): the body's `K`, or a
+    /// named group's `k_g` (7.16); a seam narrows it near its joint ([`Flesh::width_at`]).
+    pub fn group_width(&self, g: usize) -> f32 {
+        self.base.get(g).copied().unwrap_or(self.smooth)
+    }
+
     /// 7.8's least width at `x` of any group (the body's smoothing, or less near a straight
     /// joint).
     pub fn width_at(&self, x: V3) -> f32 {
-        let mut w = [self.smooth; MAX_PARTS];
+        let mut w = self.base;
         self.widths(x, None, &mut w);
         w.into_iter().fold(self.smooth, f32::min)
     }
@@ -2479,13 +2725,13 @@ impl Flesh {
             *v = f64::from(p.field(l, p.capsule(l)));
         }
         let k = f64::from(self.smooth);
-        let mut width = [self.smooth; MAX_PARTS];
+        let mut width = if group_faults().shares_base_k { [self.smooth; MAX_PARTS] } else { self.base };
         let mut counted = [0.0f64; MAX_PARTS];
         let mut inner = vec![0.0f64; n];
         let mut outer = vec![0.0f64; n];
         let mut group_value = vec![f64::INFINITY; n];
         let mut share = vec![0.0f64; n];
-        let grouped = !self.seams.is_empty() && !faults.one_level;
+        let grouped = self.two_levels && !faults.one_level;
         let mut step = false;
         let value;
         if grouped {
@@ -2635,7 +2881,18 @@ impl Carnis {
         for s in &flesh.seams {
             s.centre.iter().chain(&s.normal).chain(&[s.half, s.radius, s.width, s.ball, s.soft, f32::from(s.group)]).for_each(|&v| eat(v));
         }
-        [flesh.smooth, flesh.keep].into_iter().for_each(eat);
+        [flesh.smooth, flesh.keep].into_iter().for_each(&mut eat);
+        // 7.16's named groups that act (a body with none, or only inert ones, keeps the key it
+        // had before them: its field is the plain body's), by their least part, so that the
+        // order the groups were named in does not matter (7.16 (c), "Order").
+        let mut acting: Vec<(u8, f32)> = flesh.named.iter().filter_map(|n| n.value_width.map(|kg| (n.group, kg))).collect();
+        if !acting.is_empty() && !group_faults().key_plain {
+            acting.sort_by_key(|&(g, _)| g);
+            flesh.group.iter().for_each(|&g| eat(f32::from(g)));
+            for (g, kg) in acting {
+                [f32::from(g), kg].into_iter().for_each(&mut eat);
+            }
+        }
         Carnis { flesh: std::sync::Arc::new(flesh), among: None, key: h }
     }
 

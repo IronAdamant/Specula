@@ -5,6 +5,8 @@
 use super::*;
 use specula_core::json::Json;
 
+mod groups;
+
 // ---------------------------------------------------------------------------------------
 // Seeded numbers.
 
