@@ -432,25 +432,43 @@ how the mesh was made, derived for each kind of mesh:
   guarantee: every vertex is kept in its own cell (clamped to the cell's box), and every face lies
   in the four cells round an edge whose two samples differ in sign. Those four cells make a box
   `2h × 2h × h` round the edge (`h` the cell), and the edge holds a zero of the sampled field, so
-  **every point of the mesh is within `√3 h` of the sampled field's surface** (the box's far
-  corner from the edge's farthest point). The other way: a surface point `x` whose surface has a
-  reach at least `√3 h / 2` has balls of that radius touching it inside and outside; each holds a
-  sample (no point is farther than `√3 h / 2` from one), the two samples differ in sign, and a
-  mesh that separates the inside samples from the outside ones crosses the segment between them,
-  within `√3 h` of `x`. The sampled field is the exact one within its rounding `σ` (caro's
-  `slack`), which moves the surface by `σ_d ≈ L σ` (`L` the field's divisor, the least slope of
-  the field at its surface taken as `1/L`). So **`δ = √3 h + σ_d`, the engine's own bound**,
-  under those assumptions (a reach of `√3 h / 2`, a mesh that separates its samples, a slope of
-  `1/L`): not proved for every body, and loose: the mesher's vertices lie much nearer than that
-  where the surface is smooth (the person's lengths are held to a sixth of a cell, seen, not
-  proved).
+  **every vertex of the mesh is within `√3 h` of the sampled field's surface** (the box's far
+  corner from the edge's farthest point). **That is shown for the vertices only** (review 2): not
+  for the points of the faces between them, nor for the sheet polygons and their weld; on the
+  median man's `lods[0]` a certified probe of every vertex (12,454) found the farthest at 0.199
+  `√3 h` and none past it, which is evidence, not a proof for the faces. The other way: a surface
+  point `x` whose surface has a reach at least `√3 h / 2` has balls of that radius touching it
+  inside and outside; each holds a sample (no point is farther than `√3 h / 2` from one), the two
+  samples differ in sign, and a mesh that separates the inside samples from the outside ones
+  crosses the segment between them, within `√3 h` of `x` (not shown: that the mesh separates
+  them). The sampled field is the exact one within its rounding `σ` (caro's `slack`,
+  `2⁻¹⁴(|x|₁ + W)`, counted and tested, not proved line by line: DISTANCE_FIELDS.md 7.6), which
+  moves the surface by `σ_d ≈ L σ` (`L` the field's divisor, the least slope of the field at its
+  surface taken as `1/L`). **On the median man `σ_d` is about 2.0e-4 to 2.8e-4 m** (review 2's
+  probe: the slack at the four girth stations' bone points is 1.58e-4 to 2.22e-4 m, the divisor
+  1.25), about 1% of his `√3 h` (2.76e-2 m); the first slice took it as 1e-6, 200 to 280 times too
+  small. So **`δ = √3 h + σ_d` is the engine's own estimate** on a real mesh, under those
+  assumptions (a reach of `√3 h / 2`, a mesh that separates its samples, a slope of `1/L`, the
+  faces as near as their vertices): not a proof, and loose: the mesher's vertices lie much nearer
+  than that where the surface is smooth.
 - *From 3D to the plane.* `δ` is a distance in space; the cut is in a plane. Let `r̂` be the
   direction in `P` from the bone's point, and `κ` the least of `n · r̂` over the surface near the
   station (`n` its unit normal). A point of the plane `a` from the surface along `r̂` is at least
   `κ a` from it, so in the plane, along `r̂`, each loop is within `δ_P = δ/κ` of the other (given
   that the section is star-shaped round the bone's point and the mesh separates in the plane as in
-  space). For a section of half sizes `A ≥ B` (an ellipse) on a bone whose sizes change by at most
-  `g` a metre, `κ ≥ 2AB / ((A² + B²) √(1 + g²))`; a circle on a straight limb has `κ = 1`.
+  space). **`κ` is an estimate, not a bound** (review 2, 200,000 samples of the plane's own `κ`):
+  the formula `2AB / (A² + B²)` is the in-plane `κ` of a centred ellipse (`p = 2`) and nothing
+  more. Squareness lowers it (a square section `A = B` reads 0.943 at `p = 4` and **0.825 at
+  `p = 12`, where the formula gives 1**; 2:1 at `p = 12` reads 0.566 against 0.800); a middle off
+  the bone lowers it (a circle with its middle `0.5 r` off reads 0.866, **`0.9 r` off reads 0.436,
+  where the formula gives 1**); and a back of its own changes it (the calibration's shaped section,
+  0.818, where a sampler that ignores the back and the offset gave 0.944). The slope `g` it is
+  divided by is a chord's in the test that uses it, where the bound needs the surface's own: at a
+  station caro's slope is the harmonic mean of the neighbouring chords (DISTANCE_FIELDS.md 7.1),
+  and inside a piece it reaches 1.5 to 2 times the chord. So a `δ_P` from `κ` is an estimate; on a
+  body with offsets or square sections it can understate `δ_P` by up to 2.3 times. A proved `κ`
+  needs the field's own normals with a proved slope, or the field's instrument, which needs no
+  `δ_P` at all (review 2's design).
 
 **The bounds.** With `d = δ_P + η`, where `η = 2⁻²⁸ (R + |c|₁)` (`R` the most `|p − c|₁` of the
 loop's edges' ends) covers the arithmetic of the frame, the heights and the points on the edges
@@ -516,12 +534,15 @@ loop's own length (the zigzag, which was added for it: before it no case failed,
 of the calibration lay near its hull; the peanut now catches it too).
 
 **On a person** (`crates/specula-model/tests/sectio_homo.rs`): the median man built from his
-recipe's `body` shape, cut at the stations of his thigh, calf, upper arm and forearm. The girths
-read 0.28 to 0.39% over his measured ones, but within bounds of 33 to 57% of the girth: the
-mesher's `δ = √3 h` (his cell, 1.59 cm, from the build's stats) is a third to a half of a limb's
-girth once multiplied by `2π`, so the readings are reported as too wide to say anything and are not
-held. Their `κ` is an estimate from the section the recipe asks for (sampled), not the meshed
-surface's. A tighter mesher bound (below) is what makes them say something.
+recipe's `body` shape, cut at the stations of his thigh, calf, upper arm and forearm. **The test
+reports and does not hold**, since on his mesh the bound rests on estimates (`√3 h` for the faces,
+`σ_d`, `κ` and `g`, above): it asserts that the loop guard refuses none of his stations and that at
+each of the four the loop read holds the bone and its tape is measured, and writes the four lines
+to the file `SPECULA_SECTIO_HOMO_REPORT` names. On 2026-12-06 (with `σ_d` = 2.8e-4 m, `κ` from the
+section asked with its back, offset and squareness, `g` twice the steepest neighbouring chord): the
+tapes read 0.28 to 0.39% over his measured girths, within estimated bounds of 35 to 59% of the
+girth (his cell about 1.59 cm). Review 2's prototype of the field's instrument bracketed the same
+four tapes within the shape's 2% (resting on the tested slack), where this one says nothing.
 
 **Left of N1 and N2 after this slice:** joint angles and the corpus's bands (N1's table); the
 named views (front, side, top) and stations every 2% of stature with a reference band (N2's

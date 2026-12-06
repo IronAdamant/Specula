@@ -1,55 +1,47 @@
 //! The skeleton and the outline read on a person (docs/design/NERVUS.md, "The skeleton and the
 //! outline as numbers"): the median man built from his recipe's `body` shape, cut at the stations
-//! of his thigh, shin, upper arm and forearm where his girths were asked for. A girth is held
-//! against his measured body's within the reading's bound and the shape's own tolerance for a
-//! girth (`homo::GIRTH_TOLERANCE`) only where that bound is no wider than the tolerance; else it is
-//! too wide to say anything and is not held (today all four: the readings were 0.28 to 0.39% off
-//! his measures, within bounds of 33 to 57% of the girth).
+//! of his thigh, shin, upper arm and forearm where his girths were asked for.
 //!
-//! `δ_P` is the engine's own mesher bound, `(√3 h + σ_d) / κ`. The cell `h` is the one the build's
-//! stats report for the body's meshing (`cell_m`, rounded to 1e-4 m, so half a step is added; the
-//! model itself does not carry it). **Two parts are estimates, and the readings rest on them:**
-//! `κ` is the least `n · r̂` of the station's own section as the recipe asks for it (its half sizes
-//! and squareness, sampled at 3,600 angles), over `√(1 + g²)` with `g` its sizes' change a metre
-//! to the nearest other station on the bone (not the meshed surface's own slope); and `σ_d` is
-//! taken as 1e-6 m, the field's rounding. The bound's assumptions (a reach of `√3 h / 2`, a mesh
-//! that separates its samples) are NERVUS.md's and are not checked here.
+//! **This test reports; it does not hold the tapes against his body.** The bound each tape carries
+//! comes from `δ_P = (√3 h + σ_d) / κ`, and on a mesh the engine's mesher made that is the engine's
+//! own estimate, not a proof (NERVUS.md, "What the mesh is to the surface"):
+//!
+//! - `√3 h` is shown for the mesh's vertices only (each is kept in its cell); for the faces between
+//!   them, the weld of the sheet polygons, and the other direction (a surface point near the mesh,
+//!   which needs the mesh to separate its samples) it is not shown. The cell `h` is the build's
+//!   stat `cell_m`, rounded to 1e-4 m, so half a step is added.
+//! - `σ_d`, the surface's move under the field's rounding, is caro's `slack` times its divisor.
+//!   The body's flesh is not reachable from here (only the recipe's internals build it), so the
+//!   number is review 2's probe of it at these four stations: slack 1.58e-4 to 2.22e-4 m, divisor
+//!   1.25, so 2.0e-4 to 2.8e-4 m; [`SIGMA_D`] takes the largest. The slack itself is counted and
+//!   tested, not proved line by line (DISTANCE_FIELDS.md 7.6).
+//! - `κ` is an estimate, not a bound: the least `n · r̂` of the section the recipe asks for (its
+//!   half breadth, its depths in front and behind, its offset and squareness), sampled at 3,600
+//!   angles from the bone's point, over `√(1 + g²)` with `g` twice the steepest chord of its sizes
+//!   to the neighbouring stations (inside a piece the slope reaches 1.5 to 2 times the chord:
+//!   DISTANCE_FIELDS.md 7.1). The meshed surface's own normals are not used.
+//!
+//! What is asserted: the loop guard refuses no station of any bone; at each of the four girth stations the loop read holds the bone and its tape is measured. The four
+//! lines (the tape, its bound, the body's girth, how far off) go to the file named by
+//! `SPECULA_SECTIO_HOMO_REPORT` when it is set.
 
 use specula_core::dmath;
 use specula_corpus::{Body, Sex};
 use specula_model::homo::{self, Homo};
-use specula_model::nervus::sectio::{outline, section, Chosen, Skeleton, Welded};
-use specula_model::{build, BuildParams, Style};
+use specula_model::nervus::sectio::{section, Chosen, Skeleton, Welded};
+use specula_model::{build, BuildParams, Model, Style};
 use std::collections::BTreeMap;
+
+/// The surface's move under the field's rounding at the four stations, metres: review 2's probe
+/// of caro's `slack` (1.58e-4 to 2.22e-4 m) times the divisor 1.25, the largest taken.
+const SIGMA_D: f64 = 2.8e-4;
 
 fn style() -> Style {
     Style::parse(r##"{ "style": "t", "palette": { "dark": "#202020" }, "materials": { "skin": { "color": "#c8a08a", "roughness": 0.7 } } }"##).unwrap()
 }
 
-/// The least `n · r̂` round a section of half sizes `a`, `b` and squareness `p`
-/// (`|u/a|^p + |v/b|^p = 1`), sampled at 3,600 angles: how far a distance in space may stretch
-/// along the plane's rays (NERVUS.md, "From 3D to the plane"). An estimate.
-fn kappa(a: f64, b: f64, p: f64) -> f64 {
-    // |x|^e with its sign (deterministic maths, as the crate's lints ask).
-    let pw = |x: f64, e: f64| if x == 0.0 { 0.0 } else { dmath::exp_f64(dmath::ln_f64(x.abs()) * e) * x.signum() };
-    let mut least = 1.0f64;
-    for i in 0..3600 {
-        let (s, c) = dmath::sin_cos_f64(2.0 * std::f64::consts::PI * f64::from(i) / 3600.0);
-        let (u, v) = (a * pw(c, 2.0 / p), b * pw(s, 2.0 / p));
-        let g = [pw(u, p - 1.0) / pw(a, p), pw(v, p - 1.0) / pw(b, p)];
-        let (gn, rn) = ((g[0] * g[0] + g[1] * g[1]).sqrt(), (u * u + v * v).sqrt());
-        if gn > 0.0 && rn > 0.0 {
-            least = least.min((g[0] * u + g[1] * v) / (gn * rn));
-        }
-    }
-    least
-}
-
-/// The median man's thigh, calf, upper-arm and forearm girths read at their stations, each from the
-/// loop that holds its bone: held against his body within its bound and the shape's own 2% where
-/// the bound is no wider than that 2%, and otherwise reported as too wide to say anything.
-#[test]
-fn the_median_mans_limb_girths_read_within_their_bounds() {
+/// The median man, his recipe's body shape and his build.
+fn median_man() -> (Body, Homo, specula_core::Json, Model) {
     let body = Body::typical(Sex::Male);
     let man = Homo::new(&body, &homo::SHAPING);
     let shape = man.recipe(homo::resolution_for(&body));
@@ -57,18 +49,53 @@ fn the_median_mans_limb_girths_read_within_their_bounds() {
     let s = style();
     let lib = BTreeMap::new();
     let model = build(&text, &BuildParams { library: Some(&lib), ..BuildParams::new(&s) }).unwrap();
+    (body, man, shape, model)
+}
+
+/// The least `n · r̂` round the section of DISTANCE_FIELDS.md 7.12 seen from the bone's point:
+/// half breadth `a`, depth `front` where `V ≥ 0` and `back` below, middle at `offset`, squareness
+/// `p`; sampled at 3,600 angles. An estimate (sampled, and of the section asked for).
+fn kappa(a: f64, front: f64, back: f64, p: f64, offset: [f64; 2]) -> f64 {
+    // |x|^e with its sign (deterministic maths, as the crate's lints ask).
+    let pw = |x: f64, e: f64| if x == 0.0 { 0.0 } else { dmath::exp_f64(dmath::ln_f64(x.abs()) * e) * x.signum() };
+    let mut least = 1.0f64;
+    for i in 0..3600 {
+        let (s, c) = dmath::sin_cos_f64(2.0 * std::f64::consts::PI * f64::from(i) / 3600.0);
+        let v = pw(s, 2.0 / p);
+        let b = if v >= 0.0 { front } else { back };
+        let (u, vv) = (a * pw(c, 2.0 / p), b * v);
+        let g = [pw(u, p - 1.0) / pw(a, p), pw(vv, p - 1.0) / pw(b, p)];
+        let q = [offset[0] + u, offset[1] + vv];
+        let (gn, rn) = ((g[0] * g[0] + g[1] * g[1]).sqrt(), (q[0] * q[0] + q[1] * q[1]).sqrt());
+        if gn > 0.0 && rn > 0.0 {
+            least = least.min((g[0] * q[0] + g[1] * q[1]) / (gn * rn));
+        }
+    }
+    least
+}
+
+/// The median man's thigh, calf, upper-arm and forearm tapes read at their girth stations, each
+/// from the loop that holds its bone, and reported beside his measured girths (not held: the
+/// bound is an estimate on this mesh, above). The loop guard refuses no station.
+#[test]
+fn the_median_mans_limb_tapes_are_read_and_reported() {
+    let (body, man, shape, model) = median_man();
     let mesh = Welded::new(&model.lods[0]).unwrap();
     let skeleton = Skeleton::of_body(&shape).unwrap();
-    // The cell as the build's stats report it (`cell_m`, rounded to 1e-4 m): half a step more is
-    // at least the cell the mesher used.
     let stat = model.extras.stats.iter().find(|(_, j)| j.get("cell_m").is_some()).map(|(_, j)| j.clone()).expect("the body's meshing stat");
     let h = stat.get("cell_m").and_then(|c| c.as_f64()).unwrap() + 0.5e-4;
 
     // The loop guard refuses nothing on him: every station of every bone is one closed cycle.
-    let all = outline(&mesh, &skeleton, &[], &|_, _| 3.0f64.sqrt() * h).unwrap();
-    let broken: Vec<String> = all.iter().filter_map(|sec| sec.breadth.as_ref().err().filter(|e| e.why().contains("not one closed cycle")).map(|e| format!("{}@{}: {}", sec.bone, sec.t, e.why()))).collect();
-    assert!(broken.is_empty(), "{}", broken.join("\n"));
-    assert!(!all.is_empty(), "no station read");
+    let mut read = 0;
+    for (i, b) in skeleton.bones().iter().enumerate() {
+        for &t in &b.stations {
+            if let Err(e) = section(&mesh, &skeleton, i, f64::from(t), 3.0f64.sqrt() * h) {
+                assert!(!e.why().contains("not one closed cycle"), "{}@{t}: {}", b.name, e.why());
+            }
+            read += 1;
+        }
+    }
+    assert!(read > 0, "no station read");
 
     let mut lines = Vec::new();
     for (bone, what, dimension) in [
@@ -83,33 +110,35 @@ fn the_median_mans_limb_girths_read_within_their_bounds() {
         let i = skeleton.find(bone).unwrap();
         let t = f64::from(skeleton.bones()[i].stations[k]);
         let length = (0..3).map(|c| (b.tail[c] - b.head[c]) * (b.tail[c] - b.head[c])).sum::<f64>().sqrt();
-        let g = b.stations.iter().filter(|o| o.t != st.t).map(|o| (0..2).map(|c| (o.half[c] - st.half[c]).abs()).fold(0.0, f64::max) / ((o.t - st.t).abs() * length)).fold(0.0, f64::max);
+        // The steepest chord of the sizes to the neighbouring stations, doubled (an estimate).
+        let neighbours = [k.checked_sub(1), (k + 1 < b.stations.len()).then_some(k + 1)];
+        let chord = neighbours
+            .iter()
+            .flatten()
+            .map(|&j| {
+                let o = &b.stations[j];
+                (0..2).map(|c| (o.half[c] - st.half[c]).abs()).fold(0.0, f64::max) / ((o.t - st.t).abs() * length)
+            })
+            .fold(0.0, f64::max);
+        let g = 2.0 * chord;
         let p = st.form.square.unwrap_or(b.square);
-        let kap = kappa(st.half[0], st.half[1], p) / (1.0 + g * g).sqrt();
-        let delta = (3.0f64.sqrt() * h + 1e-6) / kap;
-        let read = section(&mesh, &skeleton, i, t, delta).unwrap();
+        let kap = kappa(st.half[0], st.half[1], st.form.back.unwrap_or(st.half[1]), p, st.form.offset) / (1.0 + g * g).sqrt();
+        let delta = (3.0f64.sqrt() * h + SIGMA_D) / kap;
+        let read = section(&mesh, &skeleton, i, t, delta).unwrap_or_else(|e| panic!("{bone} {what}: not measured: {}", e.why()));
+        assert!(matches!(read.chosen, Chosen::Holds), "{bone} {what}: the loop read does not hold the bone");
+        let tape = read.tape.as_ref().unwrap_or_else(|e| panic!("{bone} {what}: tape not measured: {}", e.why()));
+        let e = tape.error().unwrap();
         let want = body.dimension(dimension).unwrap() / 1000.0;
-        let tol = f64::from(homo::GIRTH_TOLERANCE) * want;
-        let girth = read.tape.as_ref().unwrap_or_else(|e| panic!("{bone} {what}: tape not measured: {}", e.why()));
-        let e = girth.error().unwrap();
-        let line = format!(
-            "{bone} at {what} (t {t:.4}): girth {:.4} m within {e:.4}, body {want:.4} m, off {:+.2}%; bound {:.1}% of the girth, kappa {kap:.3}, h {h:.5}, loops {}",
-            girth.value(),
-            (girth.value() - want) / want * 100.0,
+        lines.push(format!(
+            "{bone} at {what} (t {t:.4}): tape {:.4} m within an estimated {e:.4} ({:.1}% of it), body {want:.4} m, off {:+.2}%; kappa (estimate) {kap:.3}, g {g:.3}, h {h:.5}, sigma_d {SIGMA_D:e}, loops {}",
+            tape.value(),
             e / want * 100.0,
+            (tape.value() - want) / want * 100.0,
             read.loops
-        );
-        assert!(matches!(read.chosen, Chosen::Holds), "{line}: the loop read does not hold the bone");
-        if e <= tol {
-            // The bound says something about the girth: hold it.
-            assert!((girth.value() - want).abs() <= e + tol, "{line}");
-            lines.push(format!("held: {line}"));
-        } else {
-            // The bound is wider than the shape's own tolerance: the reading says nothing the
-            // shape's 2% does not, so it is reported, not held (on 2026-12-06 every one of the four:
-            // the mesher's √3 h is a third to a half of a limb's girth).
-            lines.push(format!("too wide to say anything: {line}"));
-        }
+        ));
     }
     assert_eq!(lines.len(), 4, "{lines:?}");
+    if let Ok(path) = std::env::var("SPECULA_SECTIO_HOMO_REPORT") {
+        let _ = std::fs::write(&path, lines.join("\n") + "\n");
+    }
 }
