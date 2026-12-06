@@ -27,6 +27,8 @@ pub mod ambitus;
 pub mod cujus;
 /// Named nodes placed on a body's true surface from its field (the tie's first item; no mesh).
 pub mod vinculum;
+/// A plan's data (symmetry, digit chains, features, orders) and the feature nodes it emits.
+pub mod planum;
 use std::collections::BTreeMap;
 
 /// A mesh of more triangles than this is not measured (the answer says so).

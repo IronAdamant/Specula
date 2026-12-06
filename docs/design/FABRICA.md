@@ -2715,6 +2715,14 @@ nodes to look at through the nodes view early.
 3. **The plan's data** (`homo.rs`): the human plan's symmetry, digit chains, feature list, validity
    relations and sources as data (section 2); a test that the node type and the nodes view take a
    plan with no mirror, six digits or no eyes unchanged (a made-up plan in the test). Depends on 1.
+   **The rule for symmetry (the lead's decision, 2026-12-07):** a twin's numbers are the plan's
+   numbers read in the twin bone's own frame, which is what stays right when the body is posed; so
+   a twin bone's frame (head, direction, side and across) must be the symmetry's image of its
+   partner's, within the stated f32 bound, or the plan is refused by name (`planum::Refused::Frame`,
+   saying when a bone has no side). A bone with no side declared cannot carry a turned twin: its
+   frame falls back to a world axis, which no turn carries. Side bones under a mirror are held the
+   same way (a hand that is not the other's mirror is refused, never given a world mirror). The
+   view-side test of a plan with no mirror and six digits is `nodes_view`'s (review 12, item 4).
 4. **The nodes view draws nodes in numbers only** (and other asked-only nodes) distinctly: a hollow
    dot drawn through the surface, its asked point, labelled as not got. Depends on 1 and on the
    nodes view (`sight_nodes`) on this line.

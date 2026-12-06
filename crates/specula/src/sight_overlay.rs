@@ -371,6 +371,13 @@ impl Painter {
         self.push(OverlayQuad { radius, ..OverlayQuad::solid([at[0] - radius, at[1] - radius, d, d], color) });
     }
 
+    /// A round ring of outer `radius` pixels at a pixel: a clear fill with a `width`-pixel border
+    /// inside its edge (a hollow dot: what lies under its middle shows through).
+    pub fn ring2d(&mut self, at: [f32; 2], radius: f32, width: f32, color: [f32; 4]) {
+        let d = radius * 2.0;
+        self.push(OverlayQuad { radius, border: width, border_color: [color, color], ..OverlayQuad::solid([at[0] - radius, at[1] - radius, d, d], with_alpha(color, 0.0)) });
+    }
+
     /// The 12 edges of a box given as 8 corners indexed by bits (x = 1, y = 2, z = 4).
     pub fn box_edges(&mut self, c: &[Vec3; 8], color: [f32; 4], width: f32) {
         for i in 0..8 {

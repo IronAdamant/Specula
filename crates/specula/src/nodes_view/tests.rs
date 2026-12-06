@@ -231,7 +231,7 @@ fn the_drawing_is_the_answers_own() {
     let back = view_from(rec.get("view").unwrap()).expect("the view reads back");
     let mut j2 = answer(nodes, &Ask { view: Some(back), ..a.clone() }, Fault::None);
     let m = mark(&mut j2, &rec, nodes);
-    assert_eq!(m, Marked { dots: d.dots.len(), differ: vec![], lines: d.lines.len(), lines_differ: vec![] });
+    assert_eq!(m, Marked { dots: d.dots.len(), hollow: 0, differ: vec![], lines: d.lines.len(), lines_differ: vec![] });
     assert_eq!(n(&rec, &["labels", "placed"]), 10);
     for v in list(&j2, "nodes") {
         match v.get("drawn") {
@@ -596,5 +596,239 @@ fn a_parent_s_miss_is_answered_as_fields() {
     assert_eq!((no_point.get("miss"), no_point.get("parent_code")), (Some(&Json::from("no_point")), Some(&Json::from("bad"))));
     for (miss, code) in [(ParentMiss::NotBefore, "not_before"), (ParentMiss::AsksADistance, "asks_a_distance"), (ParentMiss::Alone, "alone")] {
         assert_eq!(why(miss).get("miss"), Some(&Json::from(code)));
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Build item 4 (FABRICA, "Features at the nodes"): nodes asked and not placed, listed and drawn
+// hollow; a plan's nodes in the view.
+
+fn number(name: &str, value: f64, source: Source) -> Number {
+    Number { name: name.into(), value, unit: specula_core::numerus::Unit::M, source }
+}
+
+fn point(name: &str, t: f64, offset: [f64; 2]) -> planum::Point {
+    planum::Point { name: name.into(), kind: Kind::Place, t, offset, direction: [0.0, 0.0, 1.0], numbers: vec![number("depth_test", 0.01, Source::Filed("R8-test".into()))] }
+}
+
+/// A test plan on the median man (the human plan's mirror): two eyes twinned by it on the head,
+/// and one digit chain of three joints on the left hand, all in numbers only.
+fn test_plan() -> Plan {
+    let eye = planum::Feature { name: "eye_l".into(), parent: "head.head".into(), target: vinculum::Target::Own, points: vec![point("inner", 0.5, [0.015, 0.08]), point("outer", 0.5, [0.045, 0.07])], numbers: vec![number("spacing_test", 0.064, Source::Corpus("interpupillary_breadth".into()))], numbers_only: true, twinned: true };
+    let digit = planum::Digit { name: "d0".into(), joints: vec![point("k0", 0.2, [0.0, 0.0]), point("k1", 0.2, [0.0, 0.0]), point("k2", 0.2, [0.0, 0.0])] };
+    let hand = planum::Chain { name: "hand".into(), parent: "hand_l.tail".into(), target: vinculum::Target::Own, digits: vec![digit], numbers: vec![number("chain_test", 0.02, Source::Engine)], numbers_only: true, twinned: false };
+    Plan { features: vec![eye], chains: vec![hand], ..specula_model::homo::plan() }
+}
+
+const EYES: [&str; 4] = ["head.eye_l.inner", "head.eye_r.inner", "head.eye_l.outer", "head.eye_r.outer"];
+const DIGIT: [&str; 3] = ["hand_l.d0.k0", "hand_l.d0.k1", "hand_l.d0.k2"];
+
+/// The median man's nodes with the test plan's, through the view's own seam.
+fn planned() -> &'static Nodes {
+    static PLANNED: OnceLock<Nodes> = OnceLock::new();
+    PLANNED.get_or_init(|| {
+        let (people, _) = median_man();
+        person_nodes_planned(&ask("{}"), &ps(people, false), &test_plan()).unwrap_or_else(|e| panic!("{} {}", e.0, e.1)).1
+    })
+}
+
+fn index(nodes: &Nodes, name: &str) -> usize {
+    nodes.nodes.iter().position(|p| p.node.name == name).unwrap_or_else(|| panic!("no node {name}"))
+}
+
+fn asked(nodes: &Nodes, name: &str) -> [f64; 3] {
+    match &nodes.nodes[index(nodes, name)].got {
+        Got::NotPlaced(Why::InNumbersOnly { at }) => *at,
+        other => panic!("{name}: {other:?}"),
+    }
+}
+
+fn pixel(v: &Json) -> [f64; 2] {
+    let p = v.get("pixel").and_then(Json::as_array).unwrap_or_else(|| panic!("no pixel: {v}"));
+    [p[0].as_f64().unwrap(), p[1].as_f64().unwrap()]
+}
+
+#[test]
+fn a_plans_nodes_are_listed_asked_with_numbers_and_parents_and_the_body_unchanged() {
+    let (_, man) = median_man();
+    let nodes = planned();
+    assert_eq!(nodes.nodes.len(), man.nodes.len() + EYES.len() + DIGIT.len());
+    // The body's nodes and links are as without the plan.
+    let a = ask(&format!(r#"{{{FRONT}, "response_format": "detailed", "max_nodes": 256, "max_links": 512}}"#));
+    let (with, without) = (answer(nodes, &a, Fault::None), answer(man, &a, Fault::None));
+    assert_eq!(list(&with, "nodes"), list(&without, "nodes"));
+    let body_links: Vec<&Json> = list(&with, "links").iter().filter(|l| l.get("kind") != Some(&Json::from("feature"))).collect();
+    assert_eq!(body_links, list(&without, "links").iter().collect::<Vec<_>>());
+    assert_eq!((n(&without, &["counts", "numbers_only"]), n(&without, &["counts", "not_read"]), n(&without, &["counts", "links", "feature"])), (0, 0, 0));
+    assert_eq!((n(&with, &["counts", "numbers_only"]), n(&with, &["counts", "not_read"]), n(&with, &["counts", "links", "feature"])), (7, 0, 7));
+    assert_eq!(n(&with, &["counts", "placed"]), n(&without, &["counts", "placed"]));
+    // The eyes, by a deep prefix, detailed: asked, never placed, numbers and parent as fields, the
+    // pixel the asked point's by the front view's hand-written mapping.
+    let j = answer(nodes, &ask(&format!(r#"{{{FRONT}, "response_format": "detailed", "prefix": "head.eye"}}"#)), Fault::None);
+    let shown = list(&j, "nodes");
+    assert_eq!(shown.iter().map(|v| v.get("name").unwrap().as_str().unwrap()).collect::<Vec<_>>(), EYES);
+    for v in shown {
+        let name = v.get("name").unwrap().as_str().unwrap();
+        let at = asked(nodes, name);
+        assert_eq!((v.get("placed"), v.get("drawn_as"), v.get("parent")), (Some(&Json::Bool(false)), Some(&Json::from("hollow")), Some(&Json::from("head.head"))), "{v}");
+        assert_eq!(v.get("why").and_then(|w| w.get("code")), Some(&Json::from("in_numbers_only")));
+        assert_eq!(v.get("asked_at"), Some(&nums(&at)));
+        assert!(v.get("point").is_none() && v.get("e").is_none() && v.get("bound").is_none(), "an asked node shows no reading: {v}");
+        let (got, want) = (pixel(v), front_pixel(at));
+        assert!((got[0] - want[0]).abs() < 1.0e-3 && (got[1] - want[1]).abs() < 1.0e-3, "{name}: {got:?} against {want:?}");
+    }
+    // The twin is the left eye's mirror image across X = 0.
+    let (l, r) = (asked(nodes, EYES[0]), asked(nodes, EYES[1]));
+    assert!((l[0] + r[0]).abs() < 1.0e-9 && (l[1] - r[1]).abs() < 1.0e-9 && (l[2] - r[2]).abs() < 1.0e-9 && l[0] != 0.0, "{l:?} {r:?}");
+    let numbers = list(&shown[0], "numbers");
+    assert_eq!(numbers.len(), 2);
+    assert_eq!(numbers[0], Json::obj([("name", Json::from("spacing_test")), ("value", Json::from(0.064)), ("unit", Json::from("m")), ("source", Json::obj([("kind", Json::from("corpus")), ("name", Json::from("interpupillary_breadth"))]))]));
+    assert_eq!(numbers[1].get("source"), Some(&Json::obj([("kind", Json::from("filed")), ("id", Json::from("R8-test"))])));
+    // A feature's points in plan order: the outer to the inner, the plan's length, no bound.
+    let eye_links = list(&j, "links");
+    assert_eq!(eye_links.len(), 2, "{j}");
+    for l in eye_links {
+        let (a, b) = (l.get("a").unwrap().as_u64().unwrap() as usize, l.get("b").unwrap().as_u64().unwrap() as usize);
+        let (p, q) = (asked(nodes, &nodes.nodes[a].node.name), asked(nodes, &nodes.nodes[b].node.name));
+        assert!(nodes.nodes[b].node.name.ends_with(".outer") && nodes.nodes[a].node.name.ends_with(".inner"));
+        let d = ((p[0] - q[0]).powi(2) + (p[1] - q[1]).powi(2) + (p[2] - q[2]).powi(2)).sqrt();
+        assert_eq!((l.get("kind"), l.get("asked"), l.get("bound")), (Some(&Json::from("feature")), Some(&Json::Bool(true)), Some(&Json::Null)));
+        assert!((l.get("length").unwrap().as_f64().unwrap() - d).abs() < 1.0e-12);
+    }
+    // The digit hangs in order from the hand's tail: each joint linked to the one before it.
+    let all = links(nodes, Fault::None);
+    check_links(nodes, &all).unwrap();
+    let from = |name: &str| all.iter().find(|l| l.kind == "feature" && l.b == index(nodes, name)).map(|l| nodes.nodes[l.a].node.name.as_str());
+    assert_eq!(DIGIT.map(from), [Some("hand_l.tail"), Some("hand_l.d0.k0"), Some("hand_l.d0.k1")]);
+    assert_eq!(EYES.map(from), [Some("head.head"), Some("head.head"), Some("head.eye_l.inner"), Some("head.eye_r.inner")]);
+    // Filters on deep names: a bone, kinds, a prefix.
+    let names = |args: &str| list(&answer(nodes, &ask(args), Fault::None), "nodes").iter().map(|v| v.get("name").unwrap().as_str().unwrap().to_owned()).collect::<Vec<_>>();
+    assert_eq!(names(r#"{"kinds": ["place"], "bone": "hand_l", "max_nodes": 256}"#).iter().filter(|x| x.contains(".d0.")).count(), 3);
+    assert_eq!(names(r#"{"prefix": "hand_l.d0", "max_nodes": 256}"#), DIGIT);
+    assert!(names(r#"{"kinds": ["joint"], "prefix": "head.eye", "max_nodes": 256}"#).is_empty());
+    assert!(names(r#"{"bone": "head", "max_nodes": 256}"#).iter().filter(|x| x.starts_with("head.eye")).count() == 4);
+}
+
+/// The eyes and the head's own nodes drawn in the front view, painted and recorded.
+fn eyes_drawn(fault: Fault) -> (Ask, Json, Drawing, Json) {
+    let nodes = planned();
+    let a = ask(&format!(r#"{{{FRONT}, "bone": "head", "max_nodes": 256, "max_links": 512}}"#));
+    let j = answer(nodes, &a, Fault::None);
+    let d = drawing(nodes, &a, fault);
+    let view = a.view.unwrap();
+    let mut p = Painter::new(view.camera.view_proj(view.width, view.height), view.width, view.height);
+    let styled = paint_styled(&d, &mut p);
+    let drawn = NodesDrawn { entity: "/man".into(), view: Some(view), drawing: d.clone(), hollow: styled.iter().filter(|s| s.2).map(|s| s.0).collect(), painted: styled.iter().map(|s| (s.0, s.1)).collect(), ..NodesDrawn::default() };
+    (a, j, d, Json::parse(&drawn.to_json().to_string()).unwrap())
+}
+
+#[test]
+fn a_node_asked_only_is_drawn_hollow_at_its_asked_point_and_recorded_so() {
+    let nodes = planned();
+    let (a, j, d, rec) = eyes_drawn(Fault::None);
+    check_drawing(&j, &d).unwrap();
+    for name in EYES {
+        let i = index(nodes, name);
+        let dot = d.dots.iter().find(|x| x.i == i).unwrap_or_else(|| panic!("{name} not drawn: {:?}", d.not_drawn));
+        let want = front_pixel(asked(nodes, name));
+        assert!(dot.hollow && (f64::from(dot.pixel[0]) - want[0]).abs() < 1.0e-2 && (f64::from(dot.pixel[1]) - want[1]).abs() < 1.0e-2, "{name}: {dot:?} against {want:?}");
+        // Recorded hollow, at that pixel, read off the painted ring.
+        let t = list(&rec, "pixels").iter().find(|t| t.as_array().unwrap()[0].as_u64() == Some(i as u64)).unwrap().as_array().unwrap();
+        assert_eq!(t[3], Json::from("hollow"));
+        assert!((t[1].as_f64().unwrap() - want[0]).abs() < 1.0e-2 && (t[2].as_f64().unwrap() - want[1]).abs() < 1.0e-2, "{t:?}");
+        assert!(d.labels.iter().any(|(k, text, _)| *k == i && text.contains("(not got)")));
+    }
+    // Every placed node of the head solid, and the record holds against the answer.
+    assert!(d.dots.iter().filter(|x| !x.hollow).all(|x| point_of(&nodes.nodes[x.i]).is_some()));
+    let solid = list(&rec, "pixels").iter().filter(|t| t.as_array().unwrap()[3] == Json::from("solid")).count();
+    assert_eq!(solid + 4, d.dots.len());
+    let back = view_from(rec.get("view").unwrap()).unwrap();
+    let mut j2 = answer(nodes, &Ask { view: Some(back), ..a.clone() }, Fault::None);
+    let m = mark(&mut j2, &rec, nodes);
+    assert!(m.differ.is_empty() && m.lines_differ.is_empty() && m.hollow == 4 && m.dots == d.dots.len(), "{m:?}");
+    // Feature links drawn between the drawn dots (the eye's two points, each eye's first to the head).
+    assert_eq!(d.lines.iter().filter(|l| l.kind == "feature").count(), 4);
+    for v in list(&j2, "nodes").iter().filter(|v| v.get("drawn_as").is_some()) {
+        assert_eq!((v.get("dot"), v.get("hidden")), (Some(&Json::from("hollow")), Some(&Json::from("drawn_through"))), "{v}");
+    }
+}
+
+#[test]
+fn a_hollow_dot_recorded_solid_or_drawn_at_its_parent_is_seen() {
+    let nodes = planned();
+    for fault in [Fault::HollowSolid, Fault::HollowAtParent] {
+        let (a, j, d, rec) = eyes_drawn(fault);
+        let back = view_from(rec.get("view").unwrap()).unwrap();
+        let mut j2 = answer(nodes, &Ask { view: Some(back), ..a.clone() }, Fault::None);
+        let m = mark(&mut j2, &rec, nodes);
+        let eyes: Vec<usize> = EYES.map(|e| index(nodes, e)).to_vec();
+        assert!(eyes.iter().all(|i| m.differ.contains(i)), "{fault:?}: {m:?}");
+        if fault == Fault::HollowAtParent {
+            assert!(check_drawing(&j, &d).expect_err("the seeded fault is seen").contains("drawn at"));
+        } else {
+            assert_eq!(m.hollow, 0);
+        }
+    }
+}
+
+#[test]
+fn a_plans_nodes_hold_the_ceiling_and_a_plans_refusal_is_a_code() {
+    let nodes = planned();
+    let a = heaviest();
+    let fitted = fit(nodes, &a, ANSWER_BYTES);
+    assert!(held_bytes(nodes, &fitted) <= ANSWER_BYTES);
+    // Cut from the end like any other: the plan's nodes come last, so a low ceiling drops them first.
+    let small = fit(nodes, &a, 48 * 1024);
+    let j = answer(nodes, &small, Fault::None);
+    assert!(held_bytes(nodes, &small) <= 48 * 1024 && n(&j, &["cut", "nodes"]) > 0);
+    let (people, _) = median_man();
+    let bad = Plan { features: vec![planum::Feature { parent: "no.such".into(), ..test_plan().features[0].clone() }], ..test_plan() };
+    let (code, _, fields) = person_nodes_planned(&ask("{}"), &ps(people, false), &bad).unwrap_err();
+    let plan = Json::obj([("of", Json::from("eye_l")), ("parent", Json::from("no.such"))]);
+    assert_eq!((code, fields), ("nodes_refused", vec![("reason", Json::from("plan")), ("plan_refused", Json::from("no_parent")), ("plan", plan)]));
+}
+
+/// FABRICA build item 3, the view's side (review 12): a plan with no mirror and six digits, through
+/// the same seam, is listed and drawn unchanged: every joint asked, hollow, in its place.
+#[test]
+fn a_plan_with_no_mirror_and_six_digits_is_listed_and_drawn() {
+    let (people, man) = median_man();
+    let digits = (0..6).map(|i| planum::Digit { name: format!("d{i}"), joints: vec![point("k0", 0.2, [0.005 * i as f64, 0.0]), point("k1", 0.2, [0.0, 0.0])] }).collect();
+    let hand = planum::Chain { name: "hand".into(), parent: "hand_l.tail".into(), target: vinculum::Target::Own, digits, numbers: Vec::new(), numbers_only: true, twinned: false };
+    let plan = Plan { symmetry: planum::Symmetry::None, features: Vec::new(), chains: vec![hand], orders: Vec::new() };
+    let nodes = person_nodes_planned(&ask("{}"), &ps(people, false), &plan).unwrap_or_else(|e| panic!("{} {}", e.0, e.1)).1;
+    assert_eq!(nodes.nodes.len(), man.nodes.len() + 12);
+    let a = ask(&format!(r#"{{{FRONT}, "prefix": "hand_l.d", "max_nodes": 256, "max_links": 512}}"#));
+    let j = answer(&nodes, &a, Fault::None);
+    let shown = list(&j, "nodes");
+    assert_eq!(shown.len(), 12, "{j}");
+    assert!(shown.iter().all(|v| v.get("drawn_as") == Some(&Json::from("hollow"))), "{j}");
+    let d = drawing(&nodes, &a, Fault::None);
+    check_drawing(&j, &d).unwrap();
+    assert_eq!(d.dots.iter().filter(|x| x.hollow).count(), 12);
+}
+
+/// A node asked only at exactly its parent's point (a feature's point at t = 0 with no offset on
+/// the hand's tail) is drawn on its parent's dot: the answer says which node it covers.
+#[test]
+fn a_node_asked_only_on_its_parents_dot_says_it_coincides() {
+    let (people, _) = median_man();
+    let mut plan = test_plan();
+    plan.features.push(planum::Feature { name: "knot".into(), parent: "hand_l.tail".into(), target: vinculum::Target::Own, points: vec![point("at", 0.0, [0.0, 0.0])], numbers: Vec::new(), numbers_only: true, twinned: false });
+    let nodes = person_nodes_planned(&ask("{}"), &ps(people, false), &plan).unwrap_or_else(|e| panic!("{} {}", e.0, e.1)).1;
+    let j = answer(&nodes, &ask(&format!(r#"{{{FRONT}, "bone": "hand_l", "max_nodes": 256}}"#)), Fault::None);
+    let of = |name: &str| list(&j, "nodes").iter().find(|v| v.get("name") == Some(&Json::from(name))).cloned().unwrap_or_else(|| panic!("{name}: {j}"));
+    assert_eq!(of("hand_l.knot.at").get("coincides_with"), Some(&Json::from(index(&nodes, "hand_l.tail"))));
+    assert_eq!(of("hand_l.d0.k0").get("coincides_with"), None);
+    assert_eq!(of("hand_l.tail").get("coincides_with"), None);
+}
+
+/// No tool description of this module has a run of three spaces (a line-end `\` lost).
+#[test]
+fn no_description_has_a_run_of_spaces() {
+    for t in definitions() {
+        assert!(!t.description.contains("   "), "{}: {}", t.name, t.description);
+        let schema = t.input_schema.to_string();
+        assert!(!schema.contains("   "), "{}: {schema}", t.name);
     }
 }

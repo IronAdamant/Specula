@@ -443,8 +443,9 @@ pub enum Why {
     InNumbersOnly { at: [f64; 3] },
     /// Its parent (named) gives it no asked point, so it is not placed.
     ParentNotPlaced { parent: String, miss: ParentMiss },
-    /// An extreme: asked, and read by an instrument not yet built (the extremum instrument).
-    NotRead,
+    /// An extreme: asked, and read by an instrument not yet built (the extremum instrument): its
+    /// asked point (the ray's origin, or the asked distance along it), body frame.
+    NotRead { at: [f64; 3] },
 }
 
 impl Why {
@@ -468,7 +469,7 @@ impl Why {
             Why::BodyCeiling { .. } => "body_ceiling",
             Why::InNumbersOnly { .. } => "in_numbers_only",
             Why::ParentNotPlaced { .. } => "parent_not_placed",
-            Why::NotRead => "not_read",
+            Why::NotRead { .. } => "not_read",
         }
     }
 }
@@ -537,7 +538,7 @@ impl fmt::Display for Why {
             Why::BodyCeiling { readings } => write!(f, "past the body's {readings} readings"),
             Why::InNumbersOnly { at } => write!(f, "in numbers only: its feature is not in the field; asked at {at:?}"),
             Why::ParentNotPlaced { parent, miss } => write!(f, "its parent '{parent}' gives it no asked point: {miss}"),
-            Why::NotRead => write!(f, "an extreme: read by the extremum instrument, not yet built"),
+            Why::NotRead { at } => write!(f, "an extreme: read by the extremum instrument, not yet built; asked at {at:?}"),
         }
     }
 }
@@ -643,6 +644,8 @@ pub enum Refused {
     Body(NotMeasured),
     /// Node `index`, named `node`, is the twin of `twin`, which is no other node of the list.
     Twin { node: String, index: usize, twin: String, why: TwinMiss },
+    /// The body's plan made no nodes ([`super::planum::emit`]).
+    Plan(super::planum::Refused),
 }
 
 /// Why a [`Twin::Of`] names no twin.
@@ -672,6 +675,7 @@ impl fmt::Display for Refused {
             Refused::Twin { node, index, twin, why: TwinMiss::NoSuchNode } => write!(f, "node {index} '{node}' is the twin of '{twin}', and no node of the list has that name"),
             Refused::Twin { node, index, .. } => write!(f, "node {index} '{node}' names itself as its twin: a twin is another node"),
             Refused::Body(e) => write!(f, "{}", e.why()),
+            Refused::Plan(e) => write!(f, "the body's plan: {e}"),
         }
     }
 }
@@ -782,7 +786,7 @@ fn origin_of(s: &Skeleton, node: &Node, base: Option<[f64; 3]>) -> Result<(usize
 
 /// The origin and unit direction of `node`'s ray in the body's frame, with its bone's index (a
 /// child's origin from `base`, its parent's asked point).
-fn ray_of(s: &Skeleton, node: &Node, base: Option<[f64; 3]>) -> Result<(usize, [f64; 3], [f64; 3]), Bad> {
+pub(crate) fn ray_of(s: &Skeleton, node: &Node, base: Option<[f64; 3]>) -> Result<(usize, [f64; 3], [f64; 3]), Bad> {
     let (i, c, [e, side, w]) = origin_of(s, node, base)?;
     let [a, bs, bw] = node.direction;
     let d = [0, 1, 2].map(|k| a * e[k] + bs * side[k] + bw * w[k]);
@@ -943,7 +947,7 @@ struct Hang {
 }
 
 /// A node's numbers, served dimensions and target names, checked (no field read).
-fn table_ok(node: &Node) -> Result<(), Bad> {
+pub(crate) fn table_ok(node: &Node) -> Result<(), Bad> {
     if node.numbers.len() > MAX_NUMBERS {
         return Err(Bad::Numbers { index: MAX_NUMBERS });
     }
@@ -991,7 +995,7 @@ fn parts_of(flesh: &Flesh, s: &Skeleton, target: &Target) -> Result<Option<Vec<u
 
 /// A node's asked point in the body's frame: a point-asked node's point, a ray-asked node's
 /// origin, a distance-asked node's origin plus the distance along its ray.
-fn asked_at(s: &Skeleton, node: &Node, base: Option<[f64; 3]>) -> Result<[f64; 3], Bad> {
+pub(crate) fn asked_at(s: &Skeleton, node: &Node, base: Option<[f64; 3]>) -> Result<[f64; 3], Bad> {
     match node.asked {
         Asked::Point(p) => Ok(p),
         Asked::Ray => origin_of(s, node, base).map(|(_, c, _)| c),
@@ -1106,7 +1110,12 @@ fn place_by(field: &dyn Fn([f32; 3]) -> f32, flesh: &Flesh, s: &Skeleton, node: 
         Err(b) => return no(Why::Bad(b)),
     };
     if node.kind == Kind::Extreme {
-        return no(Why::NotRead);
+        let at = match node.asked {
+            Asked::Point(p) => p,
+            Asked::Distance(a) => along(c, d, a),
+            Asked::Ray => c,
+        };
+        return no(Why::NotRead { at });
     }
     let mut rule = Rule::of(flesh, bone);
     if rule.is_none() && node.target != Target::Any {
@@ -1376,6 +1385,20 @@ pub fn of_homo(man: &Homo, bands: &[f64]) -> Result<Nodes, Refused> {
     let field = man.field().map_err(|e| Refused::Body(NotMeasured::new(format!("the person's field: {e}"))))?;
     let s = Skeleton::of_body(&recipe).map_err(Refused::Body)?;
     let (nodes, unplaced) = homo_nodes(man, &s);
+    let mut out = place_all(field.flesh(), &s, &nodes, bands)?;
+    out.unplaced_landmarks = unplaced;
+    Ok(out)
+}
+
+/// A person's nodes as [`of_homo`] places them, followed by those `plan` emits on them
+/// ([`super::planum::emit`]; the nodes view's list: FABRICA, "Features at the nodes", build item 4).
+pub fn of_homo_planned(man: &Homo, plan: &super::planum::Plan, bands: &[f64]) -> Result<Nodes, Refused> {
+    let recipe = man.recipe(homo::RESOLUTION);
+    let field = man.field().map_err(|e| Refused::Body(NotMeasured::new(format!("the person's field: {e}"))))?;
+    let s = Skeleton::of_body(&recipe).map_err(Refused::Body)?;
+    let (mut nodes, unplaced) = homo_nodes(man, &s);
+    let emitted = super::planum::emit(plan, &s, &nodes).map_err(Refused::Plan)?;
+    nodes.extend(emitted);
     let mut out = place_all(field.flesh(), &s, &nodes, bands)?;
     out.unplaced_landmarks = unplaced;
     Ok(out)

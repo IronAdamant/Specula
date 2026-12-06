@@ -978,7 +978,7 @@ fn an_extreme_is_not_read_and_a_feature_s_parts_are_its_target() {
     let (f, s) = body(&[("head", round_bone([0.0; 3], [0.0, 0.0, 0.4], 0.05)), ("nose", round_bone([0.0, 0.0, 0.2], [0.1, 0.0, 0.2], 0.02))], 0.0);
     let tip = on("head", "head.nose.tip", None, 0.5, [0.0; 2], [0.0, 1.0, 0.0]);
     let extreme = place(&f, &s, &Node { kind: Kind::Extreme, ..tip.clone() }, &[1.0e-3]);
-    assert!(matches!(extreme, (Got::NotPlaced(Why::NotRead), 0)), "{extreme:?}");
+    assert!(matches!(extreme, (Got::NotPlaced(Why::NotRead { at }), 0) if at[0].abs() + at[1].abs() + (at[2] - 0.2).abs() < 1.0e-6), "{extreme:?}");
     let nose = s.find("nose").unwrap_or(usize::MAX);
     match place(&f, &s, &tip, &[1.0e-3]).0 {
         Got::NotPlaced(Why::Another { part, lo, hi }) => assert!(f.part_bone(part) == nose && lo <= 0.12 && 0.12 <= hi, "{part} [{lo}, {hi}]"),

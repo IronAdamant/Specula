@@ -9,9 +9,15 @@
 //!   station and ray, what was asked, its twin, and either its point (each coordinate a reading
 //!   with its bound) or why it was not placed, as a code with its numbers (never words to parse).
 //! - **Links come from data, never by eye:** `bone` (a bone's head joint to its tail joint),
-//!   `parent` (a bone's head joint to its parent's tail joint, where the two points differ) and
+//!   `parent` (a bone's head joint to its parent's tail joint, where the two points differ),
 //!   `ring` (rays `k` and `k + 1` of one station, both placed; the ring is closed only when every
-//!   ray of the station is placed). Only placed nodes are linked. A link's length is read from its
+//!   ray of the station is placed), and `feature` (FABRICA, "Features at the nodes"; NERVUS
+//!   section 3: a child of a plan, to the last earlier node of its own feature, the same parent and
+//!   its name the same but for its last word, else to its parent: a feature's points in plan
+//!   order, a digit's joints in order). Only placed nodes are linked, but for a `feature` link,
+//!   which may end at a node asked only: its length is then between the drawn places (an asked
+//!   point for such an end), `asked: true`, with no bound (the plan's length, never a reading).
+//!   A placed link's length is read from its
 //!   ends' points and is within `bound` of the length between the true points: each true point
 //!   lies within its coordinates' bounds `e_p`, `e_q`, so the true difference is the read one
 //!   moved by at most `e_p + e_q` per coordinate, and by the triangle inequality the length moves
@@ -47,6 +53,15 @@
 //!   the first [`MAX_LABELS`] dots in the answer's order labelled `"i name"` (the others are dots
 //!   whose number `i` is in the list). Not drawn, and listed with why: a node not placed, behind
 //!   the camera, or off the frame; a link with an end not drawn.
+//! - **Asked only** (FABRICA, "Features at the nodes", build item 4): a node in numbers only
+//!   (`Why::InNumbersOnly`) or an extreme not read (`Why::NotRead`) is listed with its asked point
+//!   (`asked_at`), `drawn_as: "hollow"`, its parent and numbers (each with its unit and source as
+//!   fields), its pixel and depth the asked point's; drawn as a ring ([`HOLLOW_RADIUS`],
+//!   [`HOLLOW_WIDTH`]) at its asked point, through the surface (`hidden: "drawn_through"`), its
+//!   label `"i (not got) name"`. The frame record says of each dot `solid` or `hollow`, read off
+//!   the painted quad, and `one_source` holds it against the answer. The answer's counts say how
+//!   many are `numbers_only` and `not_read`. The view's nodes are the body's followed by those
+//!   `homo::plan` emits ([`person_nodes`]).
 //! - **Hidden is owed:** section 3 (b) asks for a depth-buffer test with a stated tolerance, read
 //!   back off the engine thread (d). Not built: the overlay is drawn on top of everything (an
 //!   x-ray, as every overlay) and every drawn node says `hidden: "unknown"`.
@@ -61,7 +76,8 @@ use specula_core::math::{Mat4, Vec3};
 use std::sync::Arc;
 use specula_core::numerus::{up, Measured};
 use specula_core::Json;
-use specula_model::nervus::vinculum::{self, Asked, Bad, Flag, Got, Kind, Miss, Nodes, ParentMiss, Placed, Twin, Why};
+use specula_model::nervus::planum::{self, Plan};
+use specula_model::nervus::vinculum::{self, Asked, Bad, Flag, Got, Kind, Miss, Nodes, Number, ParentMiss, Placed, Source, Twin, Why};
 use specula_model::recipe::{NotBuilt, PersonPart, Persons};
 use specula_protocol::{ToolDef, ToolOutput};
 use std::collections::BTreeMap;
@@ -286,8 +302,47 @@ pub fn answer_people(ask: &Ask, found: &Persons) -> Result<ToolOutput, Refusal> 
     Ok(ToolOutput::text(j.to_string()))
 }
 
-/// The person asked for and its placed nodes (refusals as [`answer_people`] gives them).
+/// The person asked for and its placed nodes (refusals as [`answer_people`] gives them): the
+/// body's nodes followed by those the human plan emits (`homo::plan`; FABRICA, "Features at the
+/// nodes", build item 4).
 pub fn person_nodes<'p>(ask: &Ask, found: &'p Persons) -> Result<(&'p PersonPart, Nodes), Refusal> {
+    person_nodes_planned(ask, found, &specula_model::homo::plan())
+}
+
+/// What a plan's refusal is, as a code, and its fields as the refusal carries them (names,
+/// counts, measured distances and bounds; a nested reason of the node type in words).
+fn plan_fields(r: &planum::Refused) -> (&'static str, Vec<(&'static str, Json)>) {
+    use planum::Refused as R;
+    let s = |v: &str| Json::from(v);
+    match r {
+        R::Count { what, index, count, least, most } => ("count", vec![("what", s(what)), ("index", index.map_or(Json::Null, Json::from)), ("count", Json::from(*count)), ("least", Json::from(*least)), ("most", Json::from(*most))]),
+        R::TooManyNodes { count, limit } => ("too_many_nodes", vec![("count", Json::from(*count)), ("limit", Json::from(*limit))]),
+        R::Normal { normal } => ("normal", vec![("normal", nums(normal))]),
+        R::Words => ("words", Vec::new()),
+        R::Name { name } => ("name", vec![("name", s(name))]),
+        R::Duplicate { name } => ("duplicate", vec![("name", s(name))]),
+        R::NoParent { of, parent } => ("no_parent", vec![("of", s(of)), ("parent", s(parent))]),
+        R::Kind { name, kind } => ("kind", vec![("name", s(name)), ("kind", s(kind_word(*kind)))]),
+        R::Unpaired { name } => ("unpaired", vec![("name", s(name))]),
+        R::NoTwinBone { node, bone } => ("no_twin_bone", vec![("node", s(node)), ("bone", s(bone))]),
+        R::Twin { node, why } => ("twin", vec![("node", s(node)), ("words", Json::from(format!("{why:?}")))]),
+        R::Symmetry { node, twin, point, direction, point_bound, direction_bound } => ("symmetry", vec![("node", s(node)), ("twin", s(twin)), ("point", Json::from(*point)), ("direction", Json::from(*direction)), ("point_bound", Json::from(*point_bound)), ("direction_bound", Json::from(*direction_bound))]),
+        R::NoNode { order, name } => ("no_node", vec![("order", Json::from(*order)), ("name", s(name))]),
+        R::Order { order, below, above, below_at, above_at } => ("order", vec![("order", Json::from(*order)), ("below", s(below)), ("above", s(above)), ("below_at", Json::from(*below_at)), ("above_at", Json::from(*above_at))]),
+        R::Frame { bone, twin_bone, why, ends, axes, bound } => {
+            let why = match why {
+                planum::FrameWhy::NoSide => "no_side",
+                planum::FrameWhy::NotImage => "not_image",
+            };
+            ("frame", vec![("bone", s(bone)), ("twin_bone", s(twin_bone)), ("why", s(why)), ("ends", Json::from(*ends)), ("axes", Json::from(*axes)), ("bound", Json::from(*bound))])
+        }
+        R::SecondSide { name, word } => ("second_side", vec![("name", s(name)), ("word", s(word))]),
+        R::Point { name, bad } => ("point", vec![("name", s(name)), ("words", Json::from(bad.to_string()))]),
+    }
+}
+
+/// [`person_nodes`] with the plan given (the tests' seam: no agent passes a plan).
+pub fn person_nodes_planned<'p>(ask: &Ask, found: &'p Persons, plan: &Plan) -> Result<(&'p PersonPart, Nodes), Refusal> {
     let people = found.people.as_slice();
     let names = || Json::arr(people.iter().map(|p| Json::from(p.part.as_str())));
     if found.skinned {
@@ -314,16 +369,22 @@ pub fn person_nodes<'p>(ask: &Ask, found: &'p Persons) -> Result<(&'p PersonPart
         let by = Json::arr(person.moved_by.iter().map(|m| Json::from(m.as_str())));
         return Err(("moved", "the person part is moved or reshaped in the model, so its body's frame is not the model's: its nodes are not answered in it".into(), vec![("moved_by", by)]));
     }
-    let nodes = vinculum::of_homo(&person.homo, &vinculum::BANDS).map_err(|r| {
+    let nodes = vinculum::of_homo_planned(&person.homo, plan, &vinculum::BANDS).map_err(|r| {
         let code = match &r {
             vinculum::Refused::Bands(_) => "bands",
             vinculum::Refused::Duplicate { .. } => "duplicate",
             vinculum::Refused::Body(_) => "body",
             vinculum::Refused::Twin { .. } => "twin",
+            vinculum::Refused::Plan(_) => "plan",
         };
         let mut fields = vec![("reason", Json::from(code))];
         if let vinculum::Refused::Twin { node, index, twin, why } = &r {
             fields.extend([("node", Json::from(node.as_str())), ("index", Json::from(*index)), ("twin", Json::from(twin.as_str())), ("twin_miss", Json::from(why.code()))]);
+        }
+        if let vinculum::Refused::Plan(p) = &r {
+            let (code, plan) = plan_fields(p);
+            fields.push(("plan_refused", Json::from(code)));
+            fields.push(("plan", Json::obj(plan)));
         }
         ("nodes_refused", r.to_string(), fields)
     })?;
@@ -344,6 +405,10 @@ pub enum Fault {
     /// A drawn line's far end another drawn node's (review 5's seed B; NERVUS.md section 3's "a
     /// link drawn to the wrong end").
     LineEnd,
+    /// A node asked and not placed drawn as a solid dot (build item 4's seed).
+    HollowSolid,
+    /// A node asked and not placed drawn at its parent's pixel (build item 4's seed).
+    HollowAtParent,
 }
 
 /// A node's point: coordinates and each one's bound (`None`: an estimate).
@@ -367,6 +432,36 @@ fn point_of(p: &Placed) -> Option<Point> {
     }
 }
 
+/// A node asked and not placed (in numbers only, or an extreme not read): its asked point, body
+/// frame. Drawn hollow at it; never a reading.
+pub fn asked_only(p: &Placed) -> Option<[f64; 3]> {
+    match &p.got {
+        Got::NotPlaced(Why::InNumbersOnly { at } | Why::NotRead { at }) => Some(*at),
+        _ => None,
+    }
+}
+
+/// Where a node is drawn: its point where placed, else its asked point where it is asked only.
+fn spot(p: &Placed) -> Option<[f64; 3]> {
+    point_of(p).map(|(v, _)| v).or_else(|| asked_only(p))
+}
+
+/// The node a child is linked to by a `feature` link (module doc): the last earlier node of its
+/// own feature (the same parent, and its name the same but for its last word), else its parent.
+fn feature_from(nodes: &Nodes, i: usize) -> Option<usize> {
+    let n = &nodes.nodes[i].node;
+    let parent = n.parent.as_deref()?;
+    let group = |name: &str| name.rsplit_once('.').map(|(g, _)| g.to_owned());
+    let own = group(&n.name);
+    (0..i)
+        .rev()
+        .find(|&j| {
+            let m = &nodes.nodes[j].node;
+            m.parent.as_deref() == Some(parent) && group(&m.name) == own
+        })
+        .or_else(|| (0..i).rev().find(|&j| nodes.nodes[j].node.name == parent))
+}
+
 /// One link, from data.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Link {
@@ -375,17 +470,31 @@ pub struct Link {
     pub kind: &'static str,
     pub length: f64,
     pub bound: Option<f64>,
+    /// An end is an asked point, not a reading (a `feature` link to a node asked only): the
+    /// length is the plan's, between asked points, and has no bound.
+    pub asked: bool,
 }
 
 fn link(points: &[Option<Point>], a: usize, b: usize, kind: &'static str) -> Link {
     let (Some((p, ep)), Some((q, eq))) = (points[a], points[b]) else {
         // (Only a seeded fault links an unplaced end: no length is read.)
-        return Link { a, b, kind, length: f64::NAN, bound: None };
+        return Link { a, b, kind, length: f64::NAN, bound: None, asked: false };
     };
     let d = [p[0] - q[0], p[1] - q[1], p[2] - q[2]];
     let length = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
     let bound = (0..3).map(|k| Some(ep[k]? + eq[k]?)).collect::<Option<Vec<f64>>>().map(|s| up((s[0] * s[0] + s[1] * s[1] + s[2] * s[2]).sqrt() + 8.0 * f64::EPSILON * length, 2));
-    Link { a, b, kind, length, bound }
+    Link { a, b, kind, length, bound, asked: false }
+}
+
+/// A `feature` link: as [`link`] where both ends are placed; else between the two ends' drawn
+/// places (an asked point for an end asked only), with no bound and `asked` said.
+fn feature_link(nodes: &Nodes, points: &[Option<Point>], a: usize, b: usize) -> Option<Link> {
+    if points[a].is_some() && points[b].is_some() {
+        return Some(link(points, a, b, "feature"));
+    }
+    let (p, q) = (spot(&nodes.nodes[a])?, spot(&nodes.nodes[b])?);
+    let d = [p[0] - q[0], p[1] - q[1], p[2] - q[2]];
+    Some(Link { a, b, kind: "feature", length: (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt(), bound: None, asked: true })
 }
 
 /// Every link of the nodes, from the skeleton's bones and the stations' rings (module doc).
@@ -428,6 +537,12 @@ pub fn links(nodes: &Nodes, fault: Fault) -> Vec<Link> {
             }
         }
     }
+    // A child to the node before it in its feature, or to its parent (module doc).
+    for i in 0..nodes.nodes.len() {
+        if let Some(l) = feature_from(nodes, i).and_then(|a| feature_link(nodes, &points, a, i)) {
+            out.push(l);
+        }
+    }
     out
 }
 
@@ -439,7 +554,9 @@ fn check_links(nodes: &Nodes, links: &[Link]) -> Result<(), String> {
         let (Some(a), Some(b)) = (nodes.nodes.get(l.a), nodes.nodes.get(l.b)) else {
             return Err(format!("a {} link {}-{} past the {} nodes", l.kind, l.a, l.b, nodes.nodes.len()));
         };
-        if point_of(a).is_none() || point_of(b).is_none() {
+        let placed = point_of(a).is_some() && point_of(b).is_some();
+        let feature = l.kind == "feature" && spot(a).is_some() && spot(b).is_some() && l.asked == !placed && (placed || l.bound.is_none());
+        if !placed && !feature {
             return Err(format!("a {} link to an unplaced node: {} - {}", l.kind, a.node.name, b.node.name));
         }
         let ok = match l.kind {
@@ -449,6 +566,7 @@ fn check_links(nodes: &Nodes, links: &[Link]) -> Result<(), String> {
             },
             "bone" => a.node.kind == Kind::Joint && b.node.kind == Kind::Joint && a.bone == b.bone && a.node.t == 0.0 && b.node.t == 1.0,
             "parent" => a.node.kind == Kind::Joint && b.node.kind == Kind::Joint && a.node.t == 1.0 && b.node.t == 0.0 && b.bone.is_some_and(|c| nodes.bones[c].parent == a.bone),
+            "feature" => feature_from(nodes, l.b) == Some(l.a),
             _ => false,
         };
         if !ok {
@@ -462,7 +580,7 @@ fn check_links(nodes: &Nodes, links: &[Link]) -> Result<(), String> {
 }
 
 fn link_kind(word: &str) -> Option<&'static str> {
-    ["bone", "parent", "ring"].into_iter().find(|k| *k == word)
+    ["bone", "parent", "ring", "feature"].into_iter().find(|k| *k == word)
 }
 
 fn bad_json(b: &Bad) -> Json {
@@ -522,7 +640,7 @@ fn why_json(w: &Why, parts: &[String]) -> Json {
                 ParentMiss::NotBefore | ParentMiss::AsksADistance | ParentMiss::Alone => {}
             }
         }
-        Why::NotRead => {}
+        Why::NotRead { at } => f.push(("at", nums(at))),
     }
     Json::obj(f)
 }
@@ -668,14 +786,52 @@ fn node_json(i: usize, p: &Placed, point: Option<Point>, nodes: &Nodes, ask: &As
     if let Some(fl) = flag {
         f.push(("flag", if detailed { flag_json(fl, &nodes.parts) } else { Json::from(flag_code(fl)) }));
     }
-    if let (Some(view), Some((v, _))) = (&ask.view, point) {
+    if let Some(parent) = &p.node.parent {
+        f.push(("parent", Json::from(parent.as_str())));
+    }
+    if !p.node.numbers.is_empty() {
+        f.push(("numbers", Json::arr(p.node.numbers.iter().map(number_json))));
+    }
+    let asked = asked_only(p);
+    if let Some(at) = asked {
+        // (Asked, not got: its pixel and depth below are its asked point's, never a reading.)
+        f.push(("asked_at", nums(&at)));
+        f.push(("drawn_as", Json::from("hollow")));
+    }
+    if let (Some(view), Some(v)) = (&ask.view, point.map(|(v, _)| v).or(asked)) {
         let (px, depth) = project(view, v);
         let inside = px.is_some_and(|[x, y]| x >= 0.0 && y >= 0.0 && x < view.width as f32 && y < view.height as f32);
         f.push(("pixel", px.map_or(Json::Null, |[x, y]| Json::arr([Json::from(x), Json::from(y)]))));
         f.push(("depth", Json::from(depth)));
         f.push(("in_image", Json::from(inside)));
+        // (A node asked only drawn on its parent's dot, within half a pixel: the ring and the dot
+        // are one place in the picture, so the answer says which node it covers.)
+        if asked.is_some() {
+            let parent = p.node.parent.as_ref().and_then(|name| nodes.nodes.iter().position(|q| &q.node.name == name));
+            let at_parent = parent.and_then(|k| spot(&nodes.nodes[k]).map(|w| (k, project(view, w).0)));
+            if let (Some([x, y]), Some((k, Some([a, b])))) = (px, at_parent) {
+                let (dx, dy) = (f64::from(x - a), f64::from(y - b));
+                if (dx * dx + dy * dy).sqrt() <= COINCIDE_PX {
+                    f.push(("coincides_with", Json::from(k)));
+                }
+            }
+        }
     }
     Json::obj(f)
+}
+
+/// How near, in pixels, a node asked only is drawn to its parent's dot to be said to coincide
+/// with it (`coincides_with`): half a pixel, where the two dots are one in the picture.
+pub const COINCIDE_PX: f64 = 0.5;
+
+/// A node's named number, its source as fields.
+fn number_json(n: &Number) -> Json {
+    let source = match &n.source {
+        Source::Corpus(name) => Json::obj([("kind", Json::from("corpus")), ("name", Json::from(name.as_str()))]),
+        Source::Filed(id) => Json::obj([("kind", Json::from("filed")), ("id", Json::from(id.as_str()))]),
+        Source::Engine => Json::obj([("kind", Json::from("engine"))]),
+    };
+    Json::obj([("name", Json::from(n.name.as_str())), ("value", Json::from(n.value)), ("unit", Json::from(n.unit.name())), ("source", source)])
 }
 
 fn by_bone(counts: &BTreeMap<String, usize>) -> Json {
@@ -717,6 +873,7 @@ pub fn answer(nodes: &Nodes, ask: &Ask, fault: Fault) -> Json {
     let kind_count = |k: &str| all_links.iter().filter(|l| l.kind == k).count();
     let flagged = nodes.nodes.iter().filter(|p| matches!(&p.got, Got::Surface(c) if c.flagged.is_some())).count();
     let placed = points.iter().filter(|p| p.is_some()).count();
+    let why_count = |code: &str| nodes.nodes.iter().filter(|p| matches!(&p.got, Got::NotPlaced(w) if w.code() == code)).count();
     let mut j = Json::obj([
         ("pose", Json::from("rest")),
         ("frame", Json::from("the model's (the person part is not moved): metres, +Y up")),
@@ -726,10 +883,12 @@ pub fn answer(nodes: &Nodes, ask: &Ask, fault: Fault) -> Json {
                 ("listed", Json::from(nodes.nodes.len())),
                 ("placed", Json::from(placed)),
                 ("not_placed", Json::from(nodes.nodes.len() - placed)),
+                ("numbers_only", Json::from(why_count("in_numbers_only"))),
+                ("not_read", Json::from(why_count("not_read"))),
                 ("flagged", Json::from(flagged)),
                 ("buried", Json::from(nodes.buried.len())),
                 ("left_out", Json::from(nodes.left_out.map_or(0, |l| l.count))),
-                ("links", Json::obj([("bone", Json::from(kind_count("bone"))), ("parent", Json::from(kind_count("parent"))), ("ring", Json::from(kind_count("ring")))])),
+                ("links", Json::obj([("bone", Json::from(kind_count("bone"))), ("parent", Json::from(kind_count("parent"))), ("ring", Json::from(kind_count("ring"))), ("feature", Json::from(kind_count("feature")))])),
             ]),
         ),
         ("evaluations", Json::from(nodes.evaluations)),
@@ -759,11 +918,15 @@ pub fn answer(nodes: &Nodes, ask: &Ask, fault: Fault) -> Json {
         "links",
         Json::arr(links_shown.iter().map(|l| {
             let mut f: Vec<(&str, Json)> = vec![("a", Json::from(l.a)), ("b", Json::from(l.b)), ("kind", Json::from(l.kind)), ("length", Json::from(l.length)), ("bound", l.bound.map_or(Json::Null, bound_num))];
+            if l.asked {
+                // (Between asked points: the plan's length, not a reading, so no bound.)
+                f.push(("asked", Json::from(true)));
+            }
             if detailed {
                 f.push(("from", Json::from(nodes.nodes[l.a].node.name.as_str())));
                 f.push(("to", Json::from(nodes.nodes[l.b].node.name.as_str())));
             }
-            if let (Some(view), Some((p, _)), Some((q, _))) = (&ask.view, points[l.a], points[l.b]) {
+            if let (Some(view), Some(p), Some(q)) = (&ask.view, spot(&nodes.nodes[l.a]), spot(&nodes.nodes[l.b])) {
                 if let ((Some(x), _), (Some(y), _)) = (project(view, p), project(view, q)) {
                     f.push(("pixels", Json::from(f64::from(x[0] - y[0]).hypot(f64::from(x[1] - y[1])))));
                 }
@@ -799,7 +962,8 @@ pub fn answer(nodes: &Nodes, ask: &Ask, fault: Fault) -> Json {
             "bounds",
             Json::from(
                 "a point's coordinate k is within bound[k] of the true one (node.point and skeleton.point readings, on caro's slack and the field's bound B); \
-                 a link's length is within its bound of the length between its ends' true points (|e_a + e_b| by the triangle inequality, plus 8 eps of the length, rounded up); null: an estimate",
+                 a link's length is within its bound of the length between its ends' true points (|e_a + e_b| by the triangle inequality, plus 8 eps of the length, rounded up); null: an estimate; \
+                 a node asked only (asked_at, drawn_as hollow) is no reading: its pixel is its asked point's, and a link with 'asked' is the plan's length between asked points, with no bound",
             ),
         );
     }
@@ -847,6 +1011,13 @@ pub const PLACE: [f32; 4] = [0.85, 0.15, 0.6, 1.0];
 pub const BONE: ([f32; 4], f32) = ([0.06, 0.06, 0.1, 0.95], 2.5);
 pub const PARENT: ([f32; 4], f32) = ([0.55, 0.3, 0.85, 0.95], 1.5);
 pub const RING: ([f32; 4], f32) = ([0.1, 0.5, 0.85, 0.9], 1.5);
+/// A feature's links (a child to the node before it, or its parent): near white, thin.
+pub const FEATURE: ([f32; 4], f32) = ([0.92, 0.92, 0.95, 0.9], 1.0);
+/// A node asked and not placed (in numbers only, or not read) is a hollow dot: a ring of this
+/// outer radius and width, pixels, in its kind's colour, over a dark ring [`RIM`] px wider, drawn
+/// through the surface at its asked point.
+pub const HOLLOW_RADIUS: f32 = 4.5;
+pub const HOLLOW_WIDTH: f32 = 1.5;
 /// A label's anchor, pixels above its dot (so the text does not cover it).
 pub const LABEL_LIFT: f32 = 12.0;
 /// Node labels are placed before any other overlay's, in the answer's order.
@@ -866,6 +1037,7 @@ fn line_style(kind: &str) -> ([f32; 4], f32) {
     match kind {
         "bone" => BONE,
         "parent" => PARENT,
+        "feature" => FEATURE,
         _ => RING,
     }
 }
@@ -876,6 +1048,8 @@ pub struct Dot {
     pub i: usize,
     pub pixel: [f32; 2],
     pub kind: Kind,
+    /// Asked and not placed: drawn as a ring at its asked point.
+    pub hollow: bool,
 }
 
 /// A link drawn as a line between its two ends' dots.
@@ -904,8 +1078,9 @@ pub struct Drawing {
     pub cut_links: usize,
 }
 
-fn label_text(i: usize, name: &str) -> String {
-    format!("{i} {name}").chars().take(crate::sight_overlay::MAX_LABEL_CHARS).collect()
+fn label_text(i: usize, name: &str, hollow: bool) -> String {
+    let text = if hollow { format!("{i} (not got) {name}") } else { format!("{i} {name}") };
+    text.chars().take(crate::sight_overlay::MAX_LABEL_CHARS).collect()
 }
 
 /// The drawing for `ask`'s view (empty without one).
@@ -917,10 +1092,15 @@ pub fn drawing(nodes: &Nodes, ask: &Ask, fault: Fault) -> Drawing {
     let mut d = Drawing { cut_nodes: c.passing.len() - c.shown.len(), cut_links: c.link_filtered.saturating_sub(c.links_shown.len()), ..Drawing::default() };
     let mut at: BTreeMap<usize, [f32; 2]> = BTreeMap::new();
     for &i in &c.shown {
-        let Some((p, _)) = points[i] else {
+        let asked = points[i].is_none().then(|| asked_only(&nodes.nodes[i])).flatten();
+        let Some(p) = points[i].map(|(p, _)| p).or(asked) else {
             d.not_drawn.push((i, "not_placed"));
             continue;
         };
+        let hollow = asked.is_some();
+        // (Seeded: an asked node drawn at its parent's place.)
+        let parent = || nodes.nodes[i].node.parent.as_ref().and_then(|n| nodes.nodes.iter().find(|q| &q.node.name == n)).and_then(spot);
+        let p = if hollow && fault == Fault::HollowAtParent { parent().unwrap_or(p) } else { p };
         match project(view, p).0 {
             None => d.not_drawn.push((i, "behind_camera")),
             Some([x, y]) if !(x >= 0.0 && y >= 0.0 && x < view.width as f32 && y < view.height as f32) => d.not_drawn.push((i, "off_frame")),
@@ -928,9 +1108,9 @@ pub fn drawing(nodes: &Nodes, ask: &Ask, fault: Fault) -> Drawing {
                 let pixel = if fault == Fault::DotOff { [px[0] + 1.0, px[1]] } else { px };
                 at.insert(i, pixel);
                 if d.labels.len() < MAX_LABELS {
-                    d.labels.push((i, label_text(i, &nodes.nodes[i].node.name), [pixel[0], pixel[1] - LABEL_LIFT]));
+                    d.labels.push((i, label_text(i, &nodes.nodes[i].node.name, hollow), [pixel[0], pixel[1] - LABEL_LIFT]));
                 }
-                d.dots.push(Dot { i, pixel, kind: nodes.nodes[i].node.kind });
+                d.dots.push(Dot { i, pixel, kind: nodes.nodes[i].node.kind, hollow: hollow && fault != Fault::HollowSolid });
             }
         }
     }
@@ -947,30 +1127,44 @@ pub fn drawing(nodes: &Nodes, ask: &Ask, fault: Fault) -> Drawing {
     d
 }
 
-/// Paints a drawing: lines first, then dots over them, then the labels (placed with the
-/// capture's other text).
-pub fn paint(d: &Drawing, p: &mut Painter) {
+fn paint_dot(dot: &Dot, p: &mut Painter) {
+    if dot.hollow {
+        p.ring2d(dot.pixel, HOLLOW_RADIUS + RIM, RIM, RIM_COLOR);
+        p.ring2d(dot.pixel, HOLLOW_RADIUS, HOLLOW_WIDTH, dot_color(dot.kind));
+    } else {
+        p.dot2d(dot.pixel, DOT_RADIUS + RIM, RIM_COLOR);
+        p.dot2d(dot.pixel, DOT_RADIUS, dot_color(dot.kind));
+    }
+}
+
+/// Paints a drawing (as [`paint`]) and reads back what the painter was given for each dot: its
+/// own quad (not the rim's) by its centre, and whether that quad is a ring (hollow) or a filled
+/// dot, read off the quad itself, in the drawing's order. A dot whose quad the painter dropped at
+/// its limit is not in the list.
+pub fn paint_styled(d: &Drawing, p: &mut Painter) -> Vec<(usize, [f32; 2], bool)> {
     for l in &d.lines {
         let (color, width) = line_style(l.kind);
         p.line2d(l.from, l.to, color, width);
     }
+    let mut out = Vec::with_capacity(d.dots.len());
     for dot in &d.dots {
-        p.dot2d(dot.pixel, DOT_RADIUS + RIM, RIM_COLOR);
-        p.dot2d(dot.pixel, DOT_RADIUS, dot_color(dot.kind));
+        let start = p.quads.len();
+        paint_dot(dot, p);
+        let own = p.quads[start..].iter().find(|q| q.triangle.is_none() && q.texture.is_none() && ((q.radius == DOT_RADIUS && q.border == 0.0) || (q.radius == HOLLOW_RADIUS && q.border == HOLLOW_WIDTH)));
+        if let Some(q) = own {
+            out.push((dot.i, [q.rect[0] + q.rect[2] * 0.5, q.rect[1] + q.rect[3] * 0.5], q.border > 0.0));
+        }
     }
     for (k, (_, text, anchor)) in d.labels.iter().enumerate() {
         p.label(text, *anchor, crate::sight_overlay::WHITE, LABEL_PRIORITY - k as u64);
     }
+    out
 }
 
-/// Paints a drawing and reads back what the painter was given: each dot's quad (its own, not
-/// the rim's) by its centre, in the drawing's order. A dot whose quad the painter dropped at its
-/// limit is not in the list.
+/// [`paint_styled`]'s pixels alone.
+#[cfg(test)]
 pub fn paint_read(d: &Drawing, p: &mut Painter) -> Vec<(usize, [f32; 2])> {
-    let start = p.quads.len();
-    paint(d, p);
-    let quads = p.quads[start..].iter().filter(|q| q.triangle.is_none() && q.texture.is_none() && q.radius == DOT_RADIUS);
-    d.dots.iter().zip(quads).map(|(dot, q)| (dot.i, [q.rect[0] + q.rect[2] * 0.5, q.rect[1] + q.rect[3] * 0.5])).collect()
+    paint_styled(d, p).into_iter().map(|(i, at, _)| (i, at)).collect()
 }
 
 /// How far a pixel read back may lie from the one compared with it: a quad's centre is its
@@ -1014,6 +1208,8 @@ pub struct NodesDrawn {
     pub drawing: Drawing,
     /// Each dot as the painter was given it ([`paint_read`]): the record's `pixels`.
     pub painted: Vec<(usize, [f32; 2])>,
+    /// The painted dots whose quad was a ring ([`paint_styled`]): the record's `hollow` per dot.
+    pub hollow: Vec<usize>,
     /// The nodes whose label the text pass placed (none without a font).
     pub labels_placed: Vec<usize>,
     pub text_drawn: bool,
@@ -1074,7 +1270,8 @@ impl NodesDrawn {
         j.set("cut", Json::obj([("nodes", Json::from(d.cut_nodes)), ("links", Json::from(d.cut_links)), ("labels_past_most", Json::from(d.dots.len().saturating_sub(d.labels.len())))]));
         j.set("hidden", Json::from("unknown: the depth test (NERVUS.md section 3 (b), (d)) is not built; the overlay is drawn over everything"));
         // Each dot where its quad was painted; each line by its pair, kind and two end pixels.
-        j.set("pixels", Json::arr(self.painted.iter().map(|(i, at)| Json::arr([Json::from(*i), px(at[0]), px(at[1])]))));
+        let style = |i: &usize| Json::from(if self.hollow.contains(i) { "hollow" } else { "solid" });
+        j.set("pixels", Json::arr(self.painted.iter().map(|(i, at)| Json::arr([Json::from(*i), px(at[0]), px(at[1]), style(i)]))));
         j.set("lines", Json::arr(d.lines.iter().map(|l| Json::arr([Json::from(l.a), Json::from(l.b), Json::from(l.kind), px(l.from[0]), px(l.from[1]), px(l.to[0]), px(l.to[1])]))));
         if let Some(v) = &self.view {
             j.set("view", view_json(v));
@@ -1090,6 +1287,8 @@ impl NodesDrawn {
                 ("bone", Json::from(hex(BONE.0))),
                 ("parent", Json::from(hex(PARENT.0))),
                 ("ring", Json::from(hex(RING.0))),
+                ("feature", Json::from(hex(FEATURE.0))),
+                ("hollow", Json::from("a ring: a node asked and not placed (in numbers only, or not read), at its asked point, through the surface")),
             ]),
         );
         j
@@ -1161,7 +1360,9 @@ pub fn paint_on(world: &crate::world::World, o: &NodesOverlay, camera: Camera, w
                 let model = if o.fault == Fault::ModelIdentity { Mat4::IDENTITY } else { e.model() };
                 let view = View { camera, width, height, model };
                 d.drawing = drawing(&o.nodes, &Ask { view: Some(view), ..o.ask.clone() }, o.fault);
-                d.painted = paint_read(&d.drawing, p);
+                let styled = paint_styled(&d.drawing, p);
+                d.hollow = styled.iter().filter(|s| s.2).map(|s| s.0).collect();
+                d.painted = styled.into_iter().map(|(i, at, _)| (i, at)).collect();
                 d.view = Some(view);
                 None
             }
@@ -1175,7 +1376,10 @@ pub fn paint_on(world: &crate::world::World, o: &NodesOverlay, camera: Camera, w
 #[derive(Debug, Default, PartialEq)]
 struct Marked {
     dots: usize,
-    /// Dots not at their node's answer pixel, or at no node of the answer.
+    /// Of them, recorded hollow.
+    hollow: usize,
+    /// Dots not at their node's answer pixel, at no node of the answer, or recorded solid for a
+    /// node asked only or hollow for a placed one.
     differ: Vec<usize>,
     lines: usize,
     /// Lines not of an answer's link (pair and kind), not from the data ([`check_links`]), or
@@ -1190,7 +1394,7 @@ struct Marked {
 fn mark(j: &mut Json, rec: &Json, nodes: &Nodes) -> Marked {
     let m = mark_dots(j, rec);
     let (lines, lines_differ) = mark_lines(j, rec, nodes);
-    Marked { dots: m.0, differ: m.1, lines, lines_differ }
+    Marked { dots: m.0, hollow: m.2, differ: m.1, lines, lines_differ }
 }
 
 fn mark_lines(j: &Json, rec: &Json, nodes: &Nodes) -> (usize, Vec<(usize, usize)>) {
@@ -1198,11 +1402,12 @@ fn mark_lines(j: &Json, rec: &Json, nodes: &Nodes) -> (usize, Vec<(usize, usize)
     let pair = |v: Option<&Json>| v.and_then(Json::as_array).and_then(|p| Some([p.first()?.as_f64()?, p.get(1)?.as_f64()?]));
     let near = |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]).abs() <= PIXEL_TOLERANCE && (a[1] - b[1]).abs() <= PIXEL_TOLERANCE;
     let pixel: BTreeMap<usize, [f64; 2]> = j.get("nodes").and_then(Json::as_array).map(|a| a.iter().filter_map(|n| Some((ix(n.get("i"))?, pair(n.get("pixel"))?))).collect()).unwrap_or_default();
-    // The answer's links: (a, b) -> (kind, length, bound).
-    let links: BTreeMap<(usize, usize), (&str, f64, Option<f64>)> = j
+    // The answer's links: (a, b) -> (kind, length, bound, asked).
+    type LinkRead<'a> = (&'a str, f64, Option<f64>, bool);
+    let links: BTreeMap<(usize, usize), LinkRead<'_>> = j
         .get("links")
         .and_then(Json::as_array)
-        .map(|a| a.iter().filter_map(|l| Some(((ix(l.get("a"))?, ix(l.get("b"))?), (l.get("kind")?.as_str()?, l.get("length")?.as_f64()?, l.get("bound").and_then(Json::as_f64))))).collect())
+        .map(|a| a.iter().filter_map(|l| Some(((ix(l.get("a"))?, ix(l.get("b"))?), (l.get("kind")?.as_str()?, l.get("length")?.as_f64()?, l.get("bound").and_then(Json::as_f64), l.get("asked") == Some(&Json::Bool(true)))))).collect())
         .unwrap_or_default();
     let drawn: Vec<usize> = rec.get("pixels").and_then(Json::as_array).map(|a| a.iter().filter_map(|t| ix(t.as_array()?.first())).collect()).unwrap_or_default();
     let mut seen = Vec::new();
@@ -1221,8 +1426,8 @@ fn mark_lines(j: &Json, rec: &Json, nodes: &Nodes) -> (usize, Vec<(usize, usize)
         };
         let kind = t.get(2).and_then(Json::as_str).and_then(link_kind);
         let ok = match (links.get(&(a, b)), kind, ends, pixel.get(&a), pixel.get(&b)) {
-            (Some(&(want, length, bound)), Some(kind), Some((from, to)), Some(&pa), Some(&pb)) => {
-                want == kind && near(from, pa) && near(to, pb) && check_links(nodes, &[Link { a, b, kind, length, bound }]).is_ok()
+            (Some(&(want, length, bound, asked)), Some(kind), Some((from, to)), Some(&pa), Some(&pb)) => {
+                want == kind && near(from, pa) && near(to, pb) && check_links(nodes, &[Link { a, b, kind, length, bound, asked }]).is_ok()
             }
             _ => false,
         };
@@ -1237,13 +1442,14 @@ fn mark_lines(j: &Json, rec: &Json, nodes: &Nodes) -> (usize, Vec<(usize, usize)
     (recorded.len(), differ)
 }
 
-fn mark_dots(j: &mut Json, rec: &Json) -> (usize, Vec<usize>) {
+fn mark_dots(j: &mut Json, rec: &Json) -> (usize, Vec<usize>, usize) {
     let ix = |v: &Json| v.as_u64().map(|i| i as usize);
     let at = |t: &Json, k: usize| t.as_array().and_then(|a| a.get(k)).cloned();
-    let dots: BTreeMap<usize, (f64, f64)> = rec
+    // Each dot: (x, y, recorded hollow).
+    let dots: BTreeMap<usize, (f64, f64, bool)> = rec
         .get("pixels")
         .and_then(Json::as_array)
-        .map(|a| a.iter().filter_map(|t| Some((ix(&at(t, 0)?)?, (at(t, 1)?.as_f64()?, at(t, 2)?.as_f64()?)))).collect())
+        .map(|a| a.iter().filter_map(|t| Some((ix(&at(t, 0)?)?, (at(t, 1)?.as_f64()?, at(t, 2)?.as_f64()?, at(t, 3)?.as_str()? == "hollow")))).collect())
         .unwrap_or_default();
     let not: BTreeMap<usize, String> = rec
         .get("not_drawn")
@@ -1258,15 +1464,19 @@ fn mark_dots(j: &mut Json, rec: &Json) -> (usize, Vec<usize>) {
             let (true, Json::Arr(list)) = (k == "nodes", v) else { continue };
             for n in list {
                 let Some(i) = n.get("i").and_then(ix) else { continue };
-                if let Some(&(x, y)) = dots.get(&i) {
+                if let Some(&(x, y, hollow)) = dots.get(&i) {
                     let got = n.get("pixel").and_then(Json::as_array).and_then(|p| Some((p.first()?.as_f64()?, p.get(1)?.as_f64()?)));
-                    // (The record's is a painted quad's centre: within [`PIXEL_TOLERANCE`].)
-                    if !got.is_some_and(|(a, b)| (a - x).abs() <= PIXEL_TOLERANCE && (b - y).abs() <= PIXEL_TOLERANCE) {
+                    // (The record's is a painted quad's centre: within [`PIXEL_TOLERANCE`]; a node
+                    // asked only is hollow, a placed one solid.)
+                    let asked = n.get("drawn_as").and_then(Json::as_str) == Some("hollow");
+                    if !got.is_some_and(|(a, b)| (a - x).abs() <= PIXEL_TOLERANCE && (b - y).abs() <= PIXEL_TOLERANCE) || hollow != asked {
                         differ.push(i);
                     }
                     seen.push(i);
                     n.set("drawn", Json::from(true));
-                    n.set("hidden", Json::from("unknown"));
+                    n.set("dot", Json::from(if hollow { "hollow" } else { "solid" }));
+                    // (A hollow dot is drawn through the surface: its asked point is no point of it.)
+                    n.set("hidden", Json::from(if hollow { "drawn_through" } else { "unknown" }));
                     n.set("labelled", Json::from(labelled.contains(&i)));
                 } else {
                     n.set("drawn", Json::from(false));
@@ -1276,7 +1486,7 @@ fn mark_dots(j: &mut Json, rec: &Json) -> (usize, Vec<usize>) {
         }
     }
     differ.extend(dots.keys().filter(|i| !seen.contains(i)));
-    (dots.len(), differ)
+    (dots.len(), differ, dots.values().filter(|d| d.2).count())
 }
 
 /// The call with a picture: the frame is asked of the engine with the nodes overlay, and the
@@ -1326,11 +1536,12 @@ pub fn picture(tools: &crate::tools::Tools, session: &specula_protocol::SessionI
         "one_source",
         Json::obj([
             ("dots", Json::from(m.dots)),
+            ("hollow", Json::from(m.hollow)),
             ("at_their_answer_pixel", Json::from(m.dots - m.differ.len().min(m.dots))),
             ("differ", Json::arr(m.differ.iter().map(|i| Json::from(*i)))),
             ("lines", Json::from(m.lines)),
             ("lines_differ", Json::arr(m.lines_differ.iter().take(MAX_LINKS).map(|(a, b)| Json::arr([Json::from(*a), Json::from(*b)])))),
-            ("dots_from", Json::from("each dot's painted quad, at its node's answer pixel")),
+            ("dots_from", Json::from("each dot's painted quad, at its node's answer pixel; a ring (hollow) for a node asked only, a filled dot for a placed one")),
             ("lines_from", Json::from("each drawn line a shown link of the answer (pair and kind, from the data), its ends at its two nodes' answer pixels; each shown link with both ends drawn, drawn")),
         ]),
     );
@@ -1422,7 +1633,10 @@ pub fn definitions() -> Vec<ToolDef> {
         description: "A person recipe's named nodes as numbers (NERVUS.md, the nodes view): joints, landmarks, places and each \
                       station's ring of rays, placed on the body's true surface from its field (no mesh), each with its point \
                       (each coordinate a reading with its bound) or why it was not placed (a code with its numbers); links from \
-                      the skeleton and the rings (bone, parent, ring) with their lengths and bounds; buried rays apart. At rest \
+                      the skeleton and the rings (bone, parent, ring) and a plan's features (feature) with their lengths and \
+                      bounds; buried rays apart. A node asked and not placed (in numbers only, or an extreme not read) is \
+                      listed with its asked point, parent and numbers, and drawn as a hollow ring through the surface (a ring \
+                      on its parent's dot says coincides_with). At rest \
                       only: a recipe with a rig, or a person part moved in the model, is refused by name. With eye and target \
                       (sight_frame's camera arguments: in the model's frame, or the world's with 'picture') each node gets its \
                       pixel and depth. At most 256 nodes and 512 links, the rest counted by bone; filter by kinds, bone or name \
