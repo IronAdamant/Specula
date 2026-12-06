@@ -114,6 +114,16 @@ In part 4, in this order, each a small slice with a review by a model that did n
    review and the person's second slice are judged by.
 5. **N5, attention**: the ranked list and the engine's crops.
 6. **N4, change and motion**: before part 5, whose people, animals and machines all move.
+7. **The proof as an instrument** (`intervallum` and `certa`, on the main line since 2026-12-06,
+   DISTANCE_FIELDS.md 7.14; no mesher uses them). Next: an enclosure of `caro`'s evaluation, to
+   replace the counted slack by a proved bound: derived in DISTANCE_FIELDS.md 7.15 with its build
+   list. **Built: items 1 to 5** (the derived numbers enclosed, `inclusio::Derived`; I5 to I7,
+   `intervallum::potentia`; I4, `inclusio::join`; a part's enclosure, `inclusio::Parts`; the
+   body's, `inclusio::Body`), used by nothing but their tests. **Not built: items 6 to 11**
+   (calibration against `certa`, B checked at build, G1 against the old constant, the cost slice,
+   `ambitus` and `cujus` on the enclosure, measured and written). Measured: 87 to 249 µs a culled
+   reading against 1.3 µs in `f32`, so 35 to 100 s a station of 400,000 readings; the instruments
+   switch only after the cost slice brings it under 20 µs.
 
 One tool answers N1 to N5 (its name and family are set by the first slice's design, under rule 15:
 bounded arguments, a ceiling on the answer, off the engine thread). Its first answer is short and
@@ -637,13 +647,15 @@ it and ran a prototype (`C:/lv/lanes/rev-nerv2/2/`); this is that design, derive
    reference: the worst `|F̃ − H|` was **0.0002 of `σ`**. So the slack is about 5,000 times the
    error it covers, and it, not the field, sets the instrument's floor (on the thigh a 1 mm band
    reads `|v|` = 2.2e-4 against `σ` = 1.8e-4). It stays counted and tested, not proved. **The way to
-   prove it** (a pointer, not this slice): enclose caro's own `f32` evaluation by interval
-   arithmetic rounded outward about the stored parameters, as `specula-core` `intervallum` and
-   `specula-model` `certa` already do on the parked branch `m6-probatio` for round links, smooth
-   joins and placements; extended to caro's gauge, its forms (7.12, 7.13), its widths (7.8) and
-   its divisor, it gives a proved bound at each point read, and would lower the floor by orders.
-   Until then the instrument is **certified given caro's slack** (review 1's words): every interval
-   holds for the exact field of caro's stored numbers provided `|F̃ − H| ≤ σ` at the points read.
+   remove it** (a pointer, not this slice; derived in DISTANCE_FIELDS.md 7.15, its enclosure built,
+   the instruments not yet switched to it): evaluate
+   the exact field of caro's stored numbers (`E` there) at each point read in interval arithmetic
+   rounded outward (`intervallum`), and read that enclosure in place of `F̃` with `σ`; it would
+   lower the floor by orders. A reading is then about `E`'s body, given the build's bounds B
+   (B1 to B5 there, checked at build by its item 7) and the proofs of 7.3 to 7.13; it says nothing
+   proved about `F̃`'s zero set or the mesh. Until then the instrument is **certified given caro's
+   slack** (review 1's words): every interval holds for the exact field of caro's stored numbers
+   provided `|F̃ − H| ≤ σ` at the points read; it rests on B as well, unstated until 7.15.
 
 **A disc certified free.** At a point `q` read: `v = F̃(q)`; `q` is certified *inside* when `v + σ
 < 0` and *outside* when `v − σ > 0` (else it is not certified). Its ball has radius at least `|v| −

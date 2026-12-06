@@ -1400,6 +1400,496 @@ with it off all five read the bytes they read before 7.12 (`the_same_bytes_every
 - The cull asks every part's capsule at every sample; it is exact, not cheap. A block that asks
   `c_i(o) ≤ ε + r` once and passes its list to its samples is.
 
+**7.14. The field proved over a box, as an instrument** (built 2026-12-05 on the proof lane,
+brought to the main line 2026-12-06). Two modules: `specula-core`'s `intervallum` and
+`specula-model`'s `certa`. **No mesher uses them**: meshing from the proof is parked by the owner,
+and the code that made triangles from it is not on this line. Sources: research round eleven
+(`docs/research/library/R11-certified-meshing-sources.md`).
+
+- *Intervals* (`intervallum`). Each operation computes its two ends in plain `f64`, rounded to
+  nearest, then steps the low end one float down (`next_down`) and the high end one float up
+  (`next_up`). One step covers one rounding, so the result holds the exact real result over
+  every real its operands hold. No rounding mode is changed, nothing is fused, nothing
+  transcendental is offered; `sqrt` is IEEE's correctly rounded root. An undefined end or a
+  division by an interval holding zero gives the whole line, never a wrong answer.
+- *What is proved* (`certa`). For a round cone, a smooth join of two children (5.1) and a rigid
+  placement, about **the exact field of the stored `f32` parameters**, and a closed box `X`:
+  every value of the field in `X` lies in the value interval; every gradient, where the field
+  is differentiable, lies in the gradient box; and the sculpt's own `f32` value at every `f32`
+  point of `X` lies in a third interval. From the gradient box, by 2.4, 5.3 and Rademacher's
+  theorem, `f(y) − f(x)` lies in `G · (y − x)` for any two points of `X`. A `Limb` is one to
+  four cones joined in order.
+- *A box's classes* (`certa::Class`). **Empty** and **Solid**: the exact and the sculpt's values
+  both above, or both below, zero all over the box; no surface. **Skin**: the exact field has no
+  surface there, the sculpt's `f32` field may. **OneSheet**: any two gradients in the box are
+  within a stated angle; the surface there is one sheet. **Graph**: one fixed direction along
+  which the field rises strictly; the surface is a graph along it, perhaps in several pieces,
+  with no bound on how its normals spread. **Web**: every link is far from zero and the join's
+  own surface between them is a graph, as Graph. **TwoParts**: the whole fails but each link
+  alone is absent or one sheet; if a join may blend there, nothing is proved of the blend.
+  **Unproved**: none of these.
+- *What is not claimed*: that the intervals are tight (measured, `certa::tightness`); anything
+  of the sculpt's field but its value; anything of `caro`'s bones. `certa::descend` walks an
+  octree in a fixed order and counts its evaluations, each charged before it runs, under a cap.
+
+**7.15. The body's field enclosed** (derived 2026-12-06; **build items 1 to 5 are built**, items 6 to 11 are not: the
+derived numbers enclosed (`specula-model` `inclusio`, `Derived`), I5 to I7 on `Iv`
+(`specula-core` `intervallum::potentia`), I4 (`inclusio::join`), a part's enclosure (R1 to R13,
+`inclusio/pars.rs`, `Parts`) and the body's (R14 to R19, `inclusio/totum.rs`, `Body`); nothing
+outside their tests calls them, and the instruments still read caro's `f32` field with its
+counted slack). The outline
+instruments (`crates/specula-model/src/nervus/ambitus.rs` and `nervus/cujus.rs`; NERVUS.md, "The
+outline read from the field") rest on one input that is counted, not proved: caro's slack
+`σ(x) = 2⁻¹⁴ (|x|₁ + W)` (7.6, "In `f32`"), which a reviewer measured at about 5,000 times the error
+it covers, and which sets their floor (about 1 mm on a thigh). This section derives a proved
+replacement. It is the engine's own; it relies on IEEE 754 (`+ − × ÷ √` rounded to nearest) and on
+`intervallum`'s one-step-outward lemma (7.14), nothing else. A step marked **NOT PROVED** is not.
+Corrected after its first review (corrections T1 to T14), which found the lemmas and rows right
+as mathematics and the text's claims and tests in need of the changes below.
+
+*What a reading certifies after this work.* A certified reading means, exactly: **the body whose
+field is `E` (the real-number value of caro's formulas on its stored numbers, defined below) has
+this breadth, depth or tape within these bounds at this station, given B and the proofs of 7.3 to
+7.13 (reviewed, not machine-checked), on IEEE hardware.** It says nothing proved about `F`'s zero
+set or the drawn mesh, which agree with it to the mesher's tolerance, uncertified. The drawn mesh,
+and everything that reads `F`, are a different object: `F` has no Lipschitz bound and no
+continuity, so between two points read it may cross zero any number of times, and a per-point
+`|F − E|` (`σ*` below) does not carry a statement to `F`'s zero set; only a uniform bound (the old
+slack, counted) could, and the mesh has the mesher's own error besides (`|F|` at vertices of order
+`1e-4` m today). The old instruments were already about the exact field (`F` read as its proxy),
+so the meaning does not change; this work removes the counted slack (G1 becomes proved at the
+points read).
+
+*B was always assumed and is now explicit.* B (the build's bounds, B1 to B5 below, each with its
+place in `caro.rs`) is what makes `E` a 1-Lipschitz bound. The old instruments rested on it too,
+unstated (`ambitus.rs:8-15` names only the slack). This work does not trade the slack for B: it
+leaves B as it always was and makes it explicit; build item 7 checks it at build, before the
+instruments switch, after which a reading carries the statement above without "given B". B is far
+smaller and more checkable than the slack: a finite set of inequalities per body, checked once at
+build, against a for-all-`x` rounding claim.
+
+*Withdrawn.* An earlier draft said that where a span's `f32` difference is inexact, `F` steps at
+that station. The review refuted it: `locate` (`caro.rs:385`) computes `fl(τ − t_i)` with the same
+operation that made the span (`:757`), so at `τ = t_{i+1}` it gets `f = span/span = 1` exactly, and
+`hermite(c, 1) = c[1] = hermite(c′, 0)`; rounding is monotone, so `f ≤ 1` on the piece. There is no
+step: `F` departs from `E` *continuously* near a station's end, by at most about
+`|dA/dt| · ulp(span)/2`, about `1.5e-8` m for `|A′| ≈ 1` and a span of 0.3 m, entering `ψ` at
+order 1. Nothing that reads `F` relies on its continuity.
+
+*An `ENTIRE` or unbounded enclosure* (a division by an interval holding 0, an infinite end) reads
+as **"not proved"** at that point, never as a side. *Cost* (measured by review 2 on items 4 and 5,
+the median man and woman, 2,000 points near the parts, test profile at opt-level 2): `Body::value`
+(culled) **87 to 249 µs a reading**, `Body::whole` **330 to 457 µs**, against **1.3 µs** for
+caro's `f32` value (70 to 350 times); **a station of 400,000 readings takes 35 to 100 s culled**
+(130 to 180 s whole). This replaces review 1's estimate (5 to 20 µs a reading, 2 to 8 s a
+station), which was wrong by an order. The causes: I7 at a non-dyadic squareness (every
+one-square bone of homo's people has a solved `p`, such as 2.718551) costs **28 to 34 µs a gauge
+call** (1.7 to 2.0 µs at `p = 4.5`), because `root` starts its bracket at the `dmath` guess and
+steps 1, 2, 4 … ulps, each step a full chain of I5, about six steps an end; and the cull computes
+every part's capsule term (46 to 86 µs a reading over 21 parts) before the four or so it keeps
+are read again. The cost slice (build item 9 below) comes before the instruments switch.
+
+*Two goals.* **(G1)** At a point `x` an instrument reads: a proved enclosure `[E(x)]` of the exact
+field, hence a proved bound on `|F(x) − E(x)|`, `F` caro's `f32` value. Proved at the points read,
+not for every `x`. **(G2)** Over a box: the value and the slope of `E` (what `certa` does for
+cones), for cells. The instruments need G1 only; G2 is a later step and is not derived here.
+
+**What is enclosed.** caro stores two kinds of number. *Parameters* are the given numbers and the
+build's safe bounds, which 7.3 to 7.13 take as they are: a bone's head `a`, tail and the side
+vector `frame_of` chose (`caro.rs:557-570`); its stations `t_j` (metres, `f32`); each Hermite
+piece's four coefficients of `A`, `q`, `q⁻`, the offsets and `p` (`caro.rs:750-765`); a bone's one
+squareness `p`; `L` (`lip`), `R` (`radius`), the caps' `σ`, 7.13's knots; a swell's origin, `inv`
+(its half axes are `1/inv`, as `caro.rs:1014` says), `least`, `most`; a seam's centre, `half`,
+`radius`, `width`, `soft`; `K` (`smooth`), `T` (`keep`). The chosen side and the point-bone
+decision (`length ≥ LEAST_LENGTH`, tested on the `f64` length, `caro.rs:560`, `:569`) are stored
+parameters too (build item 1 keeps both). *Derived numbers* are those the proofs
+define as exact functions of parameters, which the code rounds:
+
+- the frame: `e = (b − a)/|b − a|` (+Y for a point bone), `s` the chosen side less its part
+  along `e`, over its length, `w = e × s`: exactly orthonormal (the code: `f64`, rounded to
+  `f32`, `caro.rs:888`, `:1019`);
+- a piece's span `t_{j+1} − t_j` (the code: its `f32` difference, `caro.rs:757`);
+- the gauge's exponent `1/p` (the code: `1.0 / p` in `f32`, `caro.rs:336`, `:882`);
+- a cap's `1 + σ²` (the code: `cap_one`, rounded, `caro.rs:840`);
+- a seam's normal `ν/|ν|` of the stored `ν` (stored of length `1 ± a few u`, `caro.rs:1361`);
+- the culls: `E` joins **every** part and **every** seam of a group (the code: parts with
+  `c ≤ reach`, `caro.rs:1619`; seams whose ball holds `x`, `caro.rs:1273`).
+
+**`E` is the real-number value of these formulas, every parameter exact, every derived number
+exact.** For a bone part, `l = (t, u, v)` the point in the exact frame about `a`; `g(t) = t −
+clamp(t, t₀, t_J)`; `c = √(g(t)² + u² + v²) − R`; `τ = clamp(t, t₀, t_J)`; the piece `i` the count
+of stations `t₁ … t_{J−1}` strictly below `τ`; `f = clamp((τ − t_i)/(t_{i+1} − t_i), 0, 1)`, and
+on a bone of one station (no `t_1`) `f = 0` with the piece's constant values (as the code,
+`caro.rs:381-383`, `:392-393`, `:404-405`); `A`,
+`B⁺`, `B⁻`, `o_u`, `o_v` the Hermite pieces at `f` (`B⁺ = B⁻ = qA`, `o = 0` on a plain bone) and
+`p` the bone's or `clamp(H_p(f), 2, 12)`; `m` the least half size; `N = N_p(|u − o_u|/A,
+|v − o_v|/B^±)`, `B⁺` where `v ≥ o_v`, with `N_p(α, β) = (α^p + β^p)^{1/p}`; `ε_e = g(t)/m`;
+`n = √((1 + σ²) ε_e² + N²) − σ |ε_e|`, `σ` the tail's cap where `t > t_J`, else the head's;
+`ψ = m (h(n) − 1)`, `h` 7.3's eased hold; the part's value `max(ψ/L, c)`, or `max(ψ r(τ), c)` with
+7.13's `r` (segment `k = min(⌊f s⌋, s − 1)` of the piece's `s`, `w = f s − k`, `r_k + w (r_{k+1} −
+r_k)`). A swell: `max(least (|l ⊙ inv| − 1), |l| − most)`. The body: with no seam,
+`E = J_K(F₁ … F_n) ∧ T`; with seams, each group's width `W_g = K` where it has no seam, else
+`J_{K/8}(K, (K_j + Λ φ(d_j))_{j ∈ g}) ∨ 0` (7.8: `d_j` the distance to seam `j`'s disc, `φ` the
+softening, `Λ = 1/2`), `G = J_K((J_{W_g}(F_i : i ∈ g))_g)` and `E = (G ∧ T)/(1 + Λ/2)`; `J` is
+7.9's join.
+
+**E0. `E` is the field 7.3 to 7.13 describe for these parameters, so it is 1-Lipschitz, and
+`|E(x)|` is at most the distance from `x` to `E`'s zero set, which is "the body", provided the
+build's bounds hold (B below).**
+*Proof.* Each derived number in `E` is the exact quantity the proofs assume (an orthonormal frame,
+the span the pieces run over, the exponent `1/p` of 7.2's norm, the cap's `1 + σ²`, a unit
+normal for 7.8's disc), and the culls are not taken (7.6 and 7.9 (6) say they change nothing). What
+the proofs ask beyond that are inequalities of the stored bounds (`L` at least each piece's and
+cap's need, 7.13's knots under theirs, `R` at least every reach, `least` and `most` round the
+swell's axes, the profile positive): B. ∎ **PROVED given B; B is NOT PROVED** (below) until
+build item 7 checks it.
+
+`F` departs from `E` by every `f32` rounding, by the derived numbers' roundings (the frame moves a
+point by a few `u` of `|x − a|`; near a station's end `F` departs from `E` continuously, by at most
+about `|dA/dt| · ulp(span)/2`, since the same rounding in `τ − t_i` and in the span gives `f = 1`
+exactly at the station; `fl(1/p)` moves `N` by
+at most `u ln 2 / p` of itself), by `dmath::pow`'s error, and by the culls, were 7.6's `f32` claim
+false. All of it lies in `|F − E|`; none of it needs counting when that is read a posteriori.
+
+**A priori or a posteriori: a posteriori.** A bound proved in advance for every `x` would have to
+(1) prove `dmath::pow`'s error (below: it is measured, not proved); (2) handle errors that are not
+linear in `u`: the seam's `ρ = √(|x − c|² − z²)` loses about `√u |x − c|` in `f32` near the
+seam's axis, and the cap's `√((1 + σ²) ε² + N²) − σ |ε|` cancels; (3) follow every place the `f32`
+code may take a different branch than the exact formula (the piece, front or back, the end, 7.13's
+segment, 7.9's support `s*`, the seam's ball, the part cull), each with a
+modulus of continuity; (4) hold at the worst point, so be loose everywhere else (the slack is that
+bound, counted, and 5,000 times the error); (5) be redone at every change of the code. Read a
+posteriori, the proof is the inclusion property of each operation and the seven lemmas below; it
+asks nothing of what the `f32` code did, adapts to each point, and costs one more evaluation a
+point. **Decided: at each point read, `E` is evaluated in outward-rounded `f64` intervals, giving
+`[E(x)] = [E_lo, E_hi] ∋ E(x)`.** G1 is then `σ*(x) = max(F − E_lo, E_hi − F)`, rounded up. **The
+instruments should read `[E]` itself, not `F` with `σ*`**: certified inside where `E_hi < 0`,
+outside where `E_lo > 0`, a free ball of radius the distance from 0 to `[E]` (E0); `F` is needed
+only by what uses `F`'s value. The interval path takes an `f64` point as well as an `f32` one.
+**What such a reading means** is the statement at the top of this section: about `E`'s body,
+given B and the proofs of 7.3 to 7.13; not about `F` or the mesh, since a per-point `σ*` carries
+nothing to `F`'s zero set. The old instruments rested on B too, unstated.
+
+**The lemmas of the enclosure.**
+
+- **I1 (the operations).** `intervallum`: each operation's interval holds its exact result over
+  its operands, and the `f64` evaluation of the same expression at any point of them (7.14).
+  **PROVED** there.
+- **I2 (branches).** If `E(x) = B_j(x)` for `j = sel(x)`, `S` holds every `j` the selector's
+  enclosed argument allows, and `[B_j] ∋ B_j(x)` for each `j` in `S`, then `E(x)` lies in the hull
+  of the `[B_j]`. *Proof:* `sel(x) ∈ S`. ∎ No continuity is used, and nothing of which branch the
+  `f32` code took; continuity only keeps the hull thin. **PROVED.**
+- **I3 (monotone pieces).** A function non-decreasing (or non-increasing) in each argument takes
+  its range over a box at two corners; enclosing its value at those two points by I1 encloses the
+  range. Used for `g(t) = (t − t₀) ∧ 0 + (t − t_J) ∨ 0` (non-decreasing; it avoids the interval
+  of `t` meeting itself), `clamp`, `h` (slopes 1, `3 − n` ∈ [0, 1], 0), `φ`, `N_p` (I7) and `J`
+  (I4). **PROVED.**
+- **I4 (the join, by its two programmes).** For shares `w` (`w_i ≥ 0`, `Σ w_i = 1`) let
+  `P(w) = Σ w_i a_i − (k/2)(1 − Σ w_i²)`, so `J_k(a) = min_w P(w)` (7.9), and for a real `λ` let
+  `D(λ) = λ − k/2 − Σ ((λ − a_i)⁺)² / (2k)`. Then **`D(λ) ≤ J_k(a) ≤ P(w)` for every `λ` and every
+  `w`**, with equality at 7.9 (7)'s `λ*` and `w*`; and **`J_k` is non-decreasing in each `a_i` and
+  non-increasing in `k ≥ 0`** (`J₀ = min a`). *Proof.* With `Σ w_i = 1`,
+  `P(w) − D(λ) = Σ_i [w_i (a_i − λ) + (k/2) w_i² + ((λ − a_i)⁺)²/(2k)]`. For `λ ≤ a_i` each of
+  the three terms is at least 0; for `λ > a_i` the term is `(k/2)(w_i − (λ − a_i)/k)² ≥ 0`. At
+  `λ*`, `w*_i = (λ* − a_i)⁺/k` makes every term 0. Each `P(w)` is non-decreasing in `a_i`
+  (`w_i ≥ 0`) and non-increasing in `k` (`Σ w_i² ≤ 1`); a least keeps both. ∎ *The enclosure*,
+  for intervals `[a_i]` and `[k]` with `k_lo ≥ 0`, **always the better of both bounds at each
+  end, with no case analysis**: high `= min(↑P(w̃), min a_hi)`, low
+  `= max(↓D(λ̃), ↓(min a_lo − (k_hi/2)(1 − 1/n)))`, `n` the number joined after the cull (both
+  bounds at each end are always valid: `min a_hi` is the least's share alone, and the second low
+  end is 7.9 (4)). `D` is taken at `a_lo` and `k_hi`, `P` at `a_hi` and `k_lo`. `λ̃` is any finite
+  `f64` (7.9 (7) computed in `f64` serves; its error costs only about `s*(λ̃ − λ*)²/(2k)`); if it is
+  not finite (an `a_lo = −∞` from an `ENTIRE` part can make 7.9 (7) give NaN), the fallbacks alone
+  are used. Two `λ̃` are recommended, one from `(a_lo, k_hi)` for `D` and one from `(a_hi, k_lo)`
+  for the shares; one serves, at the cost of the second-order gap at the other end.
+  `w̃_i = t_i / Σ t_j` with `t_i = (λ̃ − a_hi,i)⁺`: exact shares, whatever rounding `λ̃` had; the
+  `t_i` may be plain non-negative `f64` numbers (any non-negative values give exact shares once
+  divided by their exact sum), and `P(w̃)` is enclosed by I1. Where `k = [0, 0]` the low end is
+  `min a_lo`; where `Σ t_j` may be 0 (`Iv::div` gives `ENTIRE`), the high end is `min a_hi`. So it
+  never fails. Its width is at most the widest `[a_i]` plus `(1 − 1/n)` half the width
+  of `[k]` (7.9 (3)), plus the two programmes' gaps at `λ̃` and `w̃` and the roundings.
+  **PROVED**; the width, as stated.
+- **I5 (powers).** For `x ≥ 0` (with `0^p = 0`; `ρ_lo = 0` is common: on the axis, and wherever
+  `[u − o_u]` holds 0) and an `f64` `p ≥ 1` (its fraction has at most 52 bits): `p = ⌊p⌋ + Σ_{i ≤ 52} b_i 2⁻ⁱ` exactly, so
+  `x^p = x^⌊p⌋ · Π_{b_i = 1} x^{2⁻ⁱ}`, each root by `i` square roots; every factor is at least 0
+  (`intervallum`'s `sqrt(0) = 0`), so I1 encloses it, and an interval `x` by I3. **PROVED.**
+- **I6 (roots by a bracket).** For `s ≥ 1` and `p ≥ 2`, `y = s^{1/p}`: an `f64` `y_lo` with
+  `↑(y_lo^p) ≤ s_lo` and a `y_hi` with `↓(y_hi^p) ≥ s_hi` (by I5) hold it between them, as
+  `y ↦ y^p` rises strictly on `y > 0`. The guess may come from anything (`dmath`'s `f64` exp and
+  ln; their accuracy is never relied on), stepped outward until both tests pass; for `s ≤ 2`,
+  `[1, ↑√2]` always holds. **PROVED.**
+- **I7 (the gauge).** `N_p(α, β)` is non-decreasing in `α, β ≥ 0` and non-increasing in `p ≥ 1`.
+  *Proof.* With `μ = α ∨ β > 0` and `ρ = (α ∧ β)/μ ≤ 1`, `N_p = μ (1 + ρ^p)^{1/p}` (and 0 where
+  `μ = 0`); `ln(1 + ρ^p)` is at least 0 and non-increasing in `p`, so is its quotient by `p`; and
+  each `z^p` rises with `z ≥ 0`. ∎ So over a box `N` lies in `[N_{p_hi}(α_lo, β_lo), N_{p_lo}(α_hi, β_hi)]`, each a point
+  value `μ · I6(1 + I5(ρ))` with `ρ` by I1. For `p = 2, 4, 8` the code's root chains are the exact
+  formula: I1 alone. **PROVED.** *Measured* (a throwaway probe, not committed: 20,000 draws of
+  `r ∈ (0, 1]`, `p ∈ [2, 12]` in `f32`): the enclosure of `(1 + r^p)^{1/p}` at most `1.3e-14`
+  wide relative (mean `5.1e-15`); `dmath`'s `f32` gauge within `8.1e-8` relative of it (about
+  `1.4 u`); at most 8 bracket tests; 2.2 µs an enclosure against 0.13 µs for the `f32` gauge
+  (release build, this machine).
+
+**The operations, one by one** (`caro.rs` lines at `6041c56b`):
+
+- **R1. The point in the part's frame.** `l = M (x − a)`, `M` exact. Code: `Part::local`,
+  `:296-304`, the stored rounded frame. Enclosure: `M` once a part, from the stored head, tail and
+  chosen side by I1; `x − a` and the dot products by I1. **PROVED.**
+- **R2. The capsule.** `c = √(g(t)² + u² + v²) − R`. Code: `:308-313`. Enclosure: `g` by I3 at
+  `t_lo` and `t_hi`; the rest by I1. **PROVED.**
+- **R3. Where along: `τ`, the piece, `f`.** Code: `:323-324`, `Shaft::locate` `:376-386` (span
+  stored, `:757`). Enclosure: `τ` by I3; every piece whose `[t_i, t_{i+1}]` meets `[τ]` by I2;
+  `f` with the exact span by I1, then clamped; each candidate piece is carried through R4 to R12
+  and the results hulled (I2 then applies once, at the part's value). **PROVED.**
+- **R4. The profile.** Hermite pieces at `f`. Code: `hermite` `:427-434`, `sizes_at`
+  `:390-397`, `forms_at` `:402-409`. Enclosure: the code's own expression by I1 (`f` is thin;
+  its meeting itself costs about `|H′|` times its width). **PROVED.**
+- **R5. The squareness at a point.** `clamp(H_p(f), 2, 12)`. Code: `:408`, `:336`. I1 and
+  `clamp`. **PROVED.**
+- **R6. The least half size.** `m = min(A, B)` or `min(A, B⁺, B⁻)`. Code: `:327`, `:333`. I1.
+  **PROVED.**
+- **R7. The offset, front or back.** `u − o_u`, `v − o_v`; `B⁺` or `B⁻` by the sign of
+  `v − o_v`. Code: `:334-335`. Enclosure: I1; I2 over both depths where `[v − o_v]` holds 0. (The
+  offset's slope enters only `L`: B.) **PROVED.**
+- **R8. The gauge.** `N_p(|u′|/A, |v′|/B^±)`, exponent exactly `1/p`. Code: `gauge` `:438-460`:
+  `p = 2` as `√(a² + b²)`; 4 and 8 as `w (1 + r⁴)^{1/4}` and `w (1 + r⁸)^{1/8}` by products and two
+  or three `√` (`r` the lesser over the greater); any other `p` by `dmath::pow` twice (`:456`, with
+  `fl(1/p)`). Enclosure: `p = 2` by I1 on `√(α² + β²)`; `p = 4` and `8` by their root chains **at
+  I7's two corners** (point `α, β`), or with `r` narrowed to `[0, 1]`, never on intervals as
+  written (there `r = min/max` divides by a `[w]` that holds 0 near the axis and gives `ENTIRE`);
+  else I7. **PROVED.**
+- **R9. Past an end, the cap.** `ε_e = g(t)/m`, `n = √((1 + σ²) ε_e² + N²) − σ |ε_e|`. Code:
+  `:341-342` (`cap_one` stored, `:840`). Enclosure: `g` by I3; `1 + σ²` from the stored `σ` by
+  I1; I2 over both ends where `[t]` holds `t_J` (there `ε_e` is about 0 and both give `N`).
+  **PROVED.**
+- **R10. The hold.** `h(n)`. Code: `eased` `:112-121`. I3 at `n_lo`, `n_hi` (each branch decided
+  at a number), I1. **PROVED.**
+- **R11. `ψ` and the divisor.** `m (h − 1)`, over `L` or times `r(τ)`. Code: `:343-348`,
+  `Shaft::ratio` `:413-422`. Enclosure: I1; `r` by I2 over every segment `k` from `⌊↓(f_lo·s)⌋`
+  to `min(⌊↑(f_hi·s)⌋, s − 1)`, each product rounded outward (rounded to nearest, an exact tie
+  can miss a segment). **PROVED.**
+- **R12. The part's value.** `max(ψ/L, c)`. Code: `:345-347`. I1. **PROVED.**
+- **R13. A swell.** Code: `:350-353`. I1. **PROVED.**
+- **R14. Which parts are joined.** `E` joins all. Code: `value` `:1612-1626` (`c ≤ reach`);
+  `whole` `:1658-1666`. Enclosure: part `i` may be dropped where `↓c_i > ↑ε`, `ε = T + 3K/2` with
+  no seam and `T + 7K/2` with seams, by I1 from the stored `T` and `K`: 7.6's cull with 7.9's
+  `ε`, exact in reals (not `reach`, whose margin is the slack's). **PROVED** by 7.6 and 7.9.
+  (An option, not taken: review 1's own derivation gives `T + 3K` as enough with groups; it is
+  not written here, so `7K/2` stays, to match 7.9.)
+- **R15. A seam's distance.** `ν̂ = ν/|ν|`, `z = (x − c)·ν̂`, `ρ = √((|x − c|² − z²) ∨ 0)`,
+  `d = √(((|z| − half)⁺)² + ((ρ − radius)⁺)²)`. Code: `Seam::at` `:1270-1279`. Enclosure: `ν̂`
+  once a seam; I1, with `∨ 0` a clamp (exact `|x − c|² − z²` is at least 0 for a unit `ν̂`).
+  Near the axis `ρ` is about `1e-8 |x − c|` wide, where `ρ < radius` and it is then cut.
+  **PROVED.**
+- **R16. The softening.** `K_j + Λ φ(d)`. Code: `:1282-1283`. I3. **PROVED.**
+- **R17. A group's width.** `J_{K/8}(K, …) ∨ 0` over **every** seam of the group. Code:
+  `widths` `:1522-1554` (only seams whose ball holds `x`, `:1273`). Enclosure: I4; no ball is
+  asked, so its bound is not relied on (a group has at most 63 seams). **PROVED.**
+- **R18. The joins.** `J_{W_g}` in each group, `J_K` across. Code: `blend` `:467-510`, `grouped`
+  `:1559-1595`. Enclosure: I4, with `[W_g]` as `[k]`. **PROVED.**
+- **R19. The hold and the divisor.** `(G ∧ T)/(1 + Λ/2)`, by 1 with no seam. Code: `joined`
+  `:1600-1608`. I1 (1.25 is exact). **PROVED.**
+- **B. The build's bounds** (lines at `6041c56b`). The inequalities 7.3 to 7.13 ask of the
+  stored bounds, which the build computes in `f64` from the stored numbers and rounds the safe
+  way. Not part of G1: B is what makes `E` a 1-Lipschitz bound (E0), on which the instruments'
+  free balls rest, and B4 is needed for `E` to be defined at all. **B is checked against `E`'s
+  numbers** (the exact span `[t_{j+1} − t_j]`, the exact `1 + σ²`), not `F`'s (`:841` uses the
+  rounded `cap_one` today).
+  - **B1.** `L` (`lip`) at least every piece's need (`need[j]`, `:816-824`) and every cap's need
+    (`cap_need`, `:842-843`). The need is built from `g`, `k`, `|o′|` and the squareness term
+    `4A p′ (1/e)/p²` (`:782-799`, `:819-823`, `INV_E` `:656`); `lip` at `:832`, with the
+    `(1 + 1e-6)` margin and `up` at `:895`.
+  - **B2.** 7.13's knots: each segment `hi² + (hi D + P rise)² ≤ 1`, and the end knots against
+    `cap_need` (`local_table` `:921-984`, checked in `f64` with no rounding bound at `:963-975`).
+  - **B3.** `R` (`radius`) at least every section's farthest point, every cap's `κM`, and the
+    offsets (`:800-815`, `:847-855`, the `(1 + 1e-6)` margin, `up` at `:896`).
+  - **B4.** The profile positive: `A`, `q`, `q⁻` > 0 on every piece (`:776`, through
+    `value_span`'s `1e-12` margin, `:623`). `E` divides by `A`, `B±` and `m`.
+  - **B5.** The swell's `least` at most its least half axis and `most` at least its greatest
+    (`:1016-1018`); `1/inv` is taken in `f64` before `down` and `up`.
+  - Nothing for seams: 7.8 needs `0 ≤ K(x) ≤ K` and a slope of at most `Λ`, which hold by
+    construction (`J ≤ min`, `∨ 0`, `φ` 1-Lipschitz).
+
+  **NOT PROVED**, what is unproved: every bound computed from a polynomial's extremes over
+  `[0, 1]` takes the extremes from roots found in `f64` (`:585-589`, `:612-621`), and their
+  roundings are not bounded; the `f64` divisions taken before `up` and `down` (B5's `1/inv`) are
+  not bounded; B2's check has no rounding bound. What closes it: build item 7, at build, before
+  the instruments switch.
+
+**`dmath` on the path.** On the value path only `dmath::pow`, at `caro.rs:456`, for a squareness
+other than 2, 4 and 8 and for every squareness read at a point. Its `f32` result is documented as
+correctly rounded; for the two-argument `pow` that rests on 20,000 random samples against an
+oracle and on a tolerance (`MIDPOINT_TOL + 4|t|` ulps, `crates/specula-core/src/dmath.rs:1229`)
+whose `ln_f64` and `exp_f64` errors are measured, not proved (DETERMINISM.md, "Accuracy"). A bound
+in advance would need it proved. **The interval path never calls `pow`** (I5 to I7 use `×` and
+`√`; I6's guess may come from `dmath`, unrelied on), so `pow`'s error, and `fl(1/p)` as its
+exponent, lie inside `|F − E|` as read. Nothing else of `dmath` is on the value path (`acos_f64`
+gives a joint's width when the body is built: a parameter; the instruments' angles only choose
+where to read).
+
+**What it buys** (estimates, labelled; build item 11 measures them).
+- *`[E]`'s width at a thigh point near 1 m*: of order `1e-14` m. The local coordinates carry a few
+  last places of `|x − a|` (about `1e-15` m), the gauge `1.3e-14` of `N` (probe) times `m` (about
+  `0.07` m), each join its widest input, each branch hull the field's change over its selector's
+  width. Caro's slack there is `1.8e-4` m.
+- *G1 at that point, for a reader of `F`*: `σ*` about `|F − E|`, `4e-8` m (review 1's `0.0002 σ`).
+- *The floor* `2σ/slope` (NERVUS.md): about `1e-13` m read on `[E]`. (A floor read on `F` with
+  `σ*` is not one any instrument can use: `σ*` is per point, and carries nothing between points.)
+  It is under the band's least (`ambitus::BAND`, `1e-5` m). The floor is then the band's
+  least and the ceiling of 400,000 readings: two readings a ray and NERVUS.md's count of rays with
+  `σ = 0` give about `5 P L / (κ W)` readings, for the mid-thigh (`P ≈ 0.55` m, `L ≈ 1.25`,
+  `κ ≈ 0.93`) about `3.7/W`: the ceiling near `W = 1e-5` m, near `2e-5` m with the parts' labels
+  counted. **So the thigh's floor would fall from about 1 mm to about 0.01 to 0.02 mm.**
+- *Cost*: one interval reading of `E` a point, in place of the `f32` one where the instrument reads
+  `[E]`. **Measured (review 2, items 4 and 5 as built): 87 to 249 µs a culled reading and 330 to
+  457 µs a whole one on the median man and woman, against 1.3 µs for caro's `f32` value; 35 to
+  100 s a station of 400,000 readings culled, 130 to 180 s whole.** (Review 1's estimate, 5 to
+  20 µs a reading and 2 to 8 s a station, with 2.2 µs for I7 at a point `p`, was wrong: I7 at a
+  non-dyadic `p` costs 28 to 34 µs, from its root's bracket; the reasons are at the top of this
+  section.) The cost slice (build item 9) aims under 20 µs a culled reading.
+
+**How the instruments take it.** caro (or `certa` beside it) answers `[E(x)]` and every part's
+`[E_i(x)]` from one pass. `ambitus`'s reader takes the enclosure: in where `E_hi < 0`, out where
+`E_lo > 0`, `r = dist(0, [E]) − |z| − 3η`; `most_slack` becomes the widest enclosure read, beside
+the greatest `σ*`. `cujus` puts each part's and the body's enclosure ends where it now puts
+`v ∓ σ`, so its margin `2(δ + σ)` takes the enclosures' half widths. **An unbounded or `ENTIRE`
+enclosure** (a division by an interval holding 0, an infinite end) **gives "not proved" at that
+point, never a side.** A certified reading means what the top of this section says: about `E`'s
+body, given B and the proofs of 7.3 to 7.13; not about `F` or the mesh. The old instruments
+rested on B too, unstated. Their source (`RESTS_ON`) names `E` (the exact field of the stored
+numbers), the proofs of 7.3 to 7.13, and B checked at build. If an instrument reports `σ*`, it
+reads `F` at the same point (`ambitus` reads at the `f32` point `q`, `ambitus.rs:259`).
+`caro::SLACK` and `Flesh::slack` stay for what reads `F` over balls (`range`, `meets`,
+`reach_box`, `cull_reach`: the mesher's and the sculpt node's, G2's ground).
+
+**The build list**, in order (review 1's). Each item is one small commit with its tests. A
+"seeded fault" is a test-only switch that must make the named test fail.
+
+*Why the tests are shaped so.* The enclosure is about `1e-14` m wide and `|F − E|` about
+`4e-8` m, so **no enclosure can be tested to hold caro's `f32` value**, and even caro's `blend` in
+`f64` is not guaranteed inside (`↓D(λ̃)` and `↑P(w̃)` at a good `λ̃` are about one ulp apart, an
+`f64` blend errs by a few: a flaky test, which the gate forbids). Containment is tested only
+against (i) **the same expression** evaluated in `f64` (I1's second half) or (ii) an exact or
+exact-derived-number oracle; **agreement with caro is a tolerance test.** The seeded faults that
+round a derived number (the `f32` span, the stored `cap_one`, `fl(1/p)`) move the interval path
+*toward* caro, so they fail only against an oracle that uses the exact derived numbers. E is
+continuous at every selector, so a branch left out of a hull is wrong only by `E`'s change over
+the selector's width (about `1e-16` m): no point test catches that, only a box test (4 (b)).
+**B is checked at build (item 7) before the instruments switch (item 10)**, so that their source
+can say "B checked at build"; **and the cost slice (item 9) comes before the switch too.**
+
+*The rows' line references* (`caro.rs:NNN` in R1 to R19 and in the stored and derived numbers
+above) are as of `da2659a2`; they are refreshed at the merge with the main line, which moved
+caro's field into `psi` and `divided`.
+
+1. *Derived numbers enclosed, once a body* (a module beside `certa`).
+   - caro keeps, per part: the chosen side (one `V3`) and the point-bone flag.
+   - Enclosed: each part's exact frame from head, tail and side; each seam's `ν/|ν|`; `1/p`;
+     `1 + σ²`; each piece's exact span `[t_{i+1} − t_i]`.
+   - Tests: rows orthonormal within their widths, and within `4u` of caro's stored frame. The
+     span's enclosure holds the `f64` difference of the stored stations.
+2. *I5, I6, I7 on `Iv`*, `x ≥ 0`, interval `x` and corner `p`.
+   - Tests: exact cases: `(1/4)^{5/2} = 1/32`; `16^{1/4} = 2`; `N_2` against `√`; `N_4` and `N_8`
+     against their chains; `ρ = 0`; `ρ = 1`.
+   - Tests: monotone in `p` and `r` on a grid. Width under `1e-13` relative over 20,000 draws,
+     with interval `p` as well as point `p`.
+   - Seeded faults: fraction bits cut at 20 (`p = 2 + 2⁻²²`); the exponent `fl(1/p)` (`r = 1`,
+     `p = 3`); the bracket's test skipped with a guess one ulp off (`16^{1/4}`); the fallback
+     tested instead of taken (I6's fallback `[1, ↑√2]` is a fact for `s ∈ [1, 2]`, `p ≥ 2`, and
+     must not be tested: at `y = 1` with `s_lo = 1` the test can fail by outward rounding).
+3. *I4 on `Iv`*, both bounds at both ends always.
+   - Tests on dyadic random sets of up to 64 values and widths, with exact rational evaluation
+     where feasible: `D(λ) ≤ J ≤ P(w)` for random `λ` and `w`; the enclosure holds the exact `J`.
+   - Tests: caro's `blend` in `f64` lies within the enclosure widened by `8 u_64` of its scale (a
+     tolerance, not containment); for two values, section 5's join.
+   - Edge tests: `k = [0, 0]`; `k = [0, x]`; all equal; one value; an `ENTIRE` value
+     (finite-or-not-proved, never NaN); `Σt` holding 0.
+   - Seeded faults: `[k]`'s ends swapped (`[0.01, 0.02]`); `D` taken at `a_hi`; shares not divided
+     by their sum; the fallbacks removed (an input that needs them).
+4. *A part's enclosure (R1 to R13), written once, generic over the number (`f64` and `Iv`)*, so
+   that the `f64` instance is the same expression. Includes the one-station and point bones, the
+   segment rounding (R11), and `p = 4` or `8` at the corners (R8).
+   - (a) The `f64` instance lies inside the `Iv` instance at 100,000 points of random bodies
+     (plain; forms with back, offset and own squareness; local divisor; caps tilted both ways;
+     point bones; one-station bones; swells), and at constructed points: on stations,
+     `v = o_v`, `t = t_J`, knots, `f·s` an integer, on the axis.
+   - (b) **Box tests**: the `Iv` enclosure over a 1 mm box straddling each selector holds the
+     `f64` instance at 1,000 points of the box.
+   - (c) **Same formula as caro**: `|F − mid[E]| ≤ 2⁻¹⁷ (|x|₁ + W)` at every point of (a)
+     (measure first; the tolerance written as five times the worst measured, with the
+     measurement beside it).
+   - (d) An exact-derived-number oracle: an independent `f64` reference using the exact span,
+     `1 + σ²`, frame and `1/p` (rounded only once, in `f64`) lies within the enclosure widened by
+     `64 u_64` of its scale.
+   - Seeded faults: the `f32` span (fails (d)); the stored `cap_one` (fails (d) at a cap whose
+     `1 + σ²` is inexact in `f32`); `fl(1/p)` (fails (d)); front and back swapped on an
+     asymmetric section (fails (c)); `s` and `w` swapped (fails (c)); `⌊f_lo s⌋` rounded to
+     nearest (fails (a) at a constructed tie); the hull dropped to the midpoint's branch (fails
+     (b)).
+   - (b′) (review 2) **Long thin boxes**: long along each selector's argument (2 mm and 2 cm
+     across a station, an end, a knot, or `v = o_v`) and thin across, where a dropped branch
+     leaves the instance outside (1 mm cubes hide it). One seeded fault for each branch a
+     selector can drop, each seen failing there: R3's first piece, its last piece; R7's front,
+     its back; R9's tail cap. Not held: R9's head side (dropping it changes no enclosure: the
+     tail's branch at a point of the shaft reads `n_s`, the same value) and R11's first and last
+     segment (not seen failing at 17,712 knot boxes: the divisor's kink times the distance stays
+     under the enclosure's spread).
+5. *The body's enclosure (R14 to R19)*, generic where it can be (R15, R16, R19), I4 for the
+   joins.
+   - Tests as 4 (a) to (d) on `value` and `whole` at 100,000 points near the median man and
+     woman and on seamed bodies with groups (200,000 when first built; halved for the gate's
+     time), every instance proved and no join's ends crossed (`inclusio::crossed_joins`).
+   - (b′) A box long along the capsule term (radially from half a part's reach to past the cull's
+     edge) and thin across; seeded fault: the cull read at the term's high end (fails it).
+   - Tests: the culled and unculled enclosures both hold the `f64` instance.
+   - Seeded faults: the cull at `T`; a seam left out whose ball holds the point; the divisor
+     dropped; two groups' widths exchanged.
+6. *Calibration against `certa`*. A round bone along X (its frame exact in `f32` as well) and the
+   same bone slanted, against `certa::Cone` of equal radii `A`: at every point read within `2A` of
+   the axis's segment (where `h(n) = n`, so caro's `ψ` is the distance less `A`) `[E_caro]` meets
+   `max([E_cone]/L, [E_cone] + A − R)` (`L`, `R` caro's stored ones: both exact fields of the
+   same numbers), each under `1e-12` m wide. Seeded fault: caro's stored frame taken as exact
+   (fails on the slanted bone, by about `1e-7` m).
+7. *B checked at build* (before the instruments).
+   - B1 to B5 held in intervals against `E`'s numbers: exact spans and exact `1 + σ²`.
+   - Every polynomial extreme over `[0, 1]` bounded by Bernstein coefficients or interval
+     subdivision, never `f64` roots. `INV_E ≥ 1/e` asserted by an exact comparison.
+   - A body that fails is refused by name.
+   - Tests: the forty corpus bodies, homo's limits and every recipe body in the repository still
+     build (a newly refused one is a finding, recorded, not loosened).
+   - Seeded faults: the checker's inequality reversed (good bodies refused); B4 skipped (a
+     constructed body with a piece dipping to 0 accepted).
+8. *G1 against the old constant*: at every point items 4 to 7 read, `σ*(x) ≤ caro's slack(x)`.
+   A point where not is a finding (the slack was unsound there), recorded, never loosened.
+9. *The cost slice* (review 2), before the instruments switch.
+   - The root's bracket started at the I5 chain's known width (about 64 ulps of `p`), or by one
+     Newton correction of the guess, in place of steps of 1, 2, 4 … ulps from the `dmath` guess.
+     Soundness is unchanged: the bracket's two ends are still verified by I5's outward
+     enclosures, so only where the search starts moves.
+   - The cull before the frame transform: a part dropped by a bound from its stored box, before
+     its capsule term is computed in its frame.
+   - Target: under 20 µs a culled reading on homo's bodies, measured and written here and in
+     NERVUS.md. **The switch of `ambitus` and `cujus` to `[E]` (item 10) waits for it.**
+10. *`ambitus` and `cujus` on `[E]`*.
+   - An `ENTIRE` or unbounded enclosure gives "not proved".
+   - Their `RESTS_ON` names `E` (the exact field of the stored numbers), the proofs of 7.3 to
+     7.13, and B checked at build. NERVUS.md likewise.
+   - The calibration cases re-derived. If `σ*` is reported, `F` is read at the same point.
+   - Seeded faults: `F` read as exact; the half width dropped; `ENTIRE` taken as a side.
+11. *Measured and written*: `[E]`'s widths and `σ*` at the median man's and woman's limb stations
+    and at homo's limits; readings, parts read per reading, and time per station at bands of 1,
+    0.1 and 0.03 mm. Into NERVUS.md beside the old.
+
+**What stays unproved after this:**
+- B, until item 7.
+- 7.3 to 7.13 themselves: proved on this page and reviewed, not checked by machine.
+- The hardware: IEEE 754 rounding to nearest and a correctly rounded `√` (`intervallum`'s
+  assumption).
+- `F` anywhere it is not read beside `[E]`: no bound in advance exists; the mesher's and the
+  sculpt node's uses keep the counted slack, and 7.6's "bit for bit" cull in `f32` stays counted.
+- G2: the value and slope over a box (tight enclosures there need centred forms: research round
+  eleven, section 3).
+- Every estimate above (widths, floor, cost) until item 11.
+
 ## 8. Where the same facts are published
 
 For credit, and for a reader who wants more. Details of each (links, licences, what each
