@@ -934,23 +934,27 @@ fn a_refused_hand_carries_its_fields() {
     assert_eq!(fields, vec![("reason", s("relation")), ("digit", s("little")), ("relation", s("tip beyond the knuckle, the knuckle beyond the wrist")), ("left", Json::from(-0.08)), ("right", Json::from(0.14))]);
 }
 
-/// Review 19, finding 2: a person's answer lists, on each hand, the thumb and web 1 and the
-/// thickness as owed, with their text items (on the index MCP's numbers), within the default
-/// ceilings.
+/// Review 19, finding 2, after the thumb was placed: a person's answer lists, on each hand, the
+/// thickness as owed with its text item (on the chain's numbers, which ride on the thumb's `cmc`),
+/// the thumb's own mark gone from the index MCP's `across`, and the finger's turn unresolved,
+/// within the default ceilings.
 #[test]
 fn a_persons_answer_lists_the_hands_owed_items() {
     let (people, _) = median_man();
     let nodes = person_nodes(&ask("{}"), &ps(people, false)).unwrap_or_else(|e| panic!("{} {}", e.0, e.1)).1;
     for hand in ["hand_l", "hand_r"] {
-        let j = answer(&nodes, &ask(&format!(r#"{{"response_format": "detailed", "prefix": "{hand}.index.mcp"}}"#)), Fault::None);
-        let shown = list(&j, "nodes");
-        assert_eq!(shown.len(), 1, "{j}");
-        let numbers = list(&shown[0], "numbers");
-        let range = |name: &str| numbers.iter().find(|v| v.get("name") == Some(&Json::from(name))).and_then(|v| v.get("range")).unwrap_or_else(|| panic!("{hand}: no number {name} in {}", shown[0]));
+        let shown_at = |node: &str| {
+            let j = answer(&nodes, &ask(&format!(r#"{{"response_format": "detailed", "prefix": "{hand}.{node}"}}"#)), Fault::None);
+            let shown = list(&j, "nodes");
+            assert_eq!(shown.len(), 1, "{j}");
+            list(&shown[0], "numbers").to_vec()
+        };
+        let range = |numbers: &[Json], name: &str| numbers.iter().find(|v| v.get("name") == Some(&Json::from(name))).and_then(|v| v.get("range")).cloned().unwrap_or_else(|| panic!("{hand}: no number {name}"));
         let owed = |item: &str| Json::obj([("kind", Json::from("owed")), ("item", Json::from(item))]);
-        assert_eq!(range("across"), &owed("fabrica.6.thumb"), "{hand}");
-        assert_eq!(range("breadth_scale"), &owed("fabrica.12.thickness"), "{hand}");
-        assert_eq!(range("turn"), &Json::obj([("kind", Json::from("unresolved")), ("item", Json::from("fabrica.12.pose"))]), "{hand}");
+        let (index, thumb) = (shown_at("index.mcp"), shown_at("thumb.cmc"));
+        assert_ne!(range(&index, "across"), owed("fabrica.6.thumb"), "{hand}");
+        assert_eq!(range(&thumb, "breadth_scale"), owed("fabrica.12.thickness"), "{hand}");
+        assert_eq!(range(&index, "turn"), Json::obj([("kind", Json::from("unresolved")), ("item", Json::from("fabrica.12.pose"))]), "{hand}");
     }
 }
 
