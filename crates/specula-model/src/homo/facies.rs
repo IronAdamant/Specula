@@ -37,14 +37,15 @@
 //! **Source ranges** (FABRICA section 11, build item (a)): a number carries, beside the
 //! generator's range ([`Face::check`], unchanged), the range its source gives, with its kind (a
 //! human range of a named sample, or a spread of design points) and the source's id, rounding
-//! applied (each printed value widened by half its last printed digit): P12 and P13 on the
-//! gonion, F5 and F6 on the eye. P1, F3 and P18 (the glabella's `skull_forward`, the eye's
-//! `drop`, the chin's `forward`) carry none, unresolved, naming the text item that resolves them.
-//! P6 and P11 (the nose tip's `rise`, the ear's `centre_rise`) carry their range's debt to item
-//! (c): today's defaults lie outside the text's ranges until that item re-sources them. P5's
-//! range on the sum `set + back` ([`corner_range`]; F4's is the same sum) is owed too
-//! ([`ITEM_P5`]): the default lies outside it on small heads. Every other number is "not
-//! sourced". The person's defaults outside a source range refuse the plan by name
+//! applied (each printed value widened by half its last printed digit), and attached only where
+//! today's default lies inside it on every body the corpus accepts: P13 on the gonion, F5 and F6
+//! on the eye. P1, F3 and P18 (the glabella's `skull_forward`, the eye's `drop`, the chin's
+//! `forward`) carry none, unresolved, naming the text item that resolves them. P6, P11 and P12
+//! (the nose tip's `rise`, the ear's `centre_rise`, the gonion's `depth`) carry their range's
+//! debt to item (c): today's defaults lie outside the text's ranges (P12's on small heads) until
+//! that item re-sources them. P5's range on the sum `set + back` ([`corner_range`]; F4's is the
+//! same sum) is owed with item (c) too ([`ITEM_P5`]): the default lies outside it on small
+//! heads. Every other number is "not sourced". The person's defaults outside a source range refuse the plan by name
 //! ([`Refused::Source`]); any other face's number outside is reported ([`outside_sources`]).
 
 use super::Homo;
@@ -100,11 +101,12 @@ pub const ITEM_CHIN: &str = "fabrica.11.g";
 /// The build item that re-sources the six defaults: a range today's default lies outside is
 /// owed with it.
 pub const ITEM_DEFAULTS: &str = "fabrica.11.c";
-/// P5's range (and F4's, the same sum), owed to a decision the text has not made: the default
-/// sum (12 mm and one eyeball radius, neither scaled to the head) lies inside the range on the
-/// median two, where the text checked it, and outside on small heads of the forty, since the
-/// range scales with head length ([`corner_range`]).
-pub const ITEM_P5: &str = "fabrica.11.a.p5";
+/// P5's range (and F4's, the same sum), owed with item (c): the default sum (12 mm and one
+/// eyeball radius, neither scaled to the head) lies inside the range on the median two, where the
+/// text checked it, and outside on small heads of the forty, since the range scales with head
+/// length ([`corner_range`]). Item (c) makes the eye's `set` a ratio of the head's length (the
+/// lead's decision, 2026-12-07).
+pub const ITEM_P5: &str = ITEM_DEFAULTS;
 
 /// Young's ectocanthus behind his sellion (#112 − #47) at his small and large sizes, mm (P5),
 /// and his head length (#59), by which it is scaled to the person's. Each a difference of two
@@ -112,10 +114,16 @@ pub const ITEM_P5: &str = "fabrica.11.a.p5";
 /// text's printed range).
 const YOUNG_CORNER: (f64, f64) = (23.0, 25.0);
 const YOUNG_HEAD_LENGTH: f64 = 204.0;
-/// Robbins's Table A minus his tragion (B10 section 1.1, the derived table), mm, for the mid
-/// male, the small female and the large male: the gonion in front and below, the gnathion in front
-/// and below, and the soft-tissue Frankfurt line's rise over its run (tragion to infraorbitale).
-const ROBBINS: [[f64; 6]; 3] = [[12.0, 70.0, 84.0, 103.0, 6.0, 89.0], [13.0, 61.0, 89.0, 80.0, 5.0, 77.0], [17.0, 70.0, 104.0, 91.0, 4.0, 84.0]];
+/// Robbins's Table A (B10 section 1.1), mm, each printed to 1 mm, for the mid male, the small
+/// female and the large male: the tragion, the gonion, the gnathion and the soft-tissue
+/// infraorbitale, each (x forward, z up) in his H-point frame. Less the tragion they are the
+/// derived table: the gonion in front and below, the gnathion in front and below, and the
+/// Frankfurt line's run and rise.
+const ROBBINS_TABLE_A: [[f64; 8]; 3] = [
+    [-185.0, 614.0, -173.0, 544.0, -101.0, 511.0, -96.0, 620.0],
+    [-180.0, 545.0, -167.0, 484.0, -91.0, 465.0, -103.0, 550.0],
+    [-212.0, 646.0, -195.0, 576.0, -108.0, 555.0, -128.0, 650.0],
+];
 /// Vasanthakumar's fissure (B10 section 1.3), mm, man; woman: the height over the pupil, its
 /// SD, the width (n 100 by sex, South Indian, 18 to 26).
 const VASANTHAKUMAR_FISSURE: [(f64, f64, f64); 2] = [(11.30, 1.66, 31.08), (11.58, 1.65, 29.90)];
@@ -144,19 +152,35 @@ pub fn human(mean: f64, sd: f64, half: f64) -> (f64, f64) {
 /// mm: the gonion's depth, the gnathion's depth, the gonion above the gnathion, the gnathion
 /// below the tragion.
 pub fn robbins_levelled() -> [[f64; 4]; 3] {
-    ROBBINS.map(|[gd, gb, nd, nb, rise, run]| {
-        let r = (rise * rise + run * run).sqrt();
-        let (c, s) = (run / r, rise / r);
-        let level = |d: f64, below: f64| (d * c - below * s, -d * s - below * c);
-        let ((go_d, go_h), (gn_d, gn_h)) = (level(gd, gb), level(nd, nb));
-        [go_d, gn_d, go_h - gn_h, -gn_h]
-    })
+    ROBBINS_TABLE_A.map(|t| level(&t))
 }
 
-/// The spread of a ratio over Robbins's three levelled specifications, each numerator and
-/// denominator widened by 1 mm (a coordinate a difference of two printed to 1 mm; the text's P13).
+/// One specification of Table A levelled (the order of [`robbins_levelled`]).
+fn level(t: &[f64; 8]) -> [f64; 4] {
+    // Less the tragion: in front, and below (the infraorbitale's below is minus its rise).
+    let less = |k: usize| (t[k] - t[0], t[1] - t[k + 1]);
+    let ((gd, gb), (nd, nb), (run, drop)) = (less(2), less(4), less(6));
+    let rise = -drop;
+    let r = (rise * rise + run * run).sqrt();
+    let (c, s) = (run / r, rise / r);
+    let turn = |d: f64, below: f64| (d * c - below * s, -d * s - below * c);
+    let ((go_d, go_h), (gn_d, gn_h)) = (turn(gd, gb), turn(nd, nb));
+    [go_d, gn_d, go_h - gn_h, -gn_h]
+}
+
+/// The spread of a ratio of levelled values over Robbins's three specifications, the rounding
+/// rule by its letter: every printed Table A coordinate ±0.5 mm, the ratio taken at each of the
+/// 2⁸ corners of that box (the rotation's angle included), least and most over all three.
 fn robbins_spread(ratio: impl Fn(&[f64; 4]) -> (f64, f64)) -> (f64, f64) {
-    robbins_levelled().iter().map(ratio).fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), (a, b)| (lo.min((a - 1.0) / (b + 1.0)), hi.max((a + 1.0) / (b - 1.0))))
+    let mut out = (f64::INFINITY, f64::NEG_INFINITY);
+    for t in ROBBINS_TABLE_A {
+        for corner in 0u32..256 {
+            let at: [f64; 8] = std::array::from_fn(|k| t[k] + if corner >> k & 1 == 1 { 0.5 } else { -0.5 });
+            let (a, b) = ratio(&level(&at));
+            out = (out.0.min(a / b), out.1.max(a / b));
+        }
+    }
+    out
 }
 
 /// P5's source range as the text gives it, on the sum `set + back` (metres): Young's three sizes,
@@ -199,7 +223,7 @@ pub enum Refused {
     /// `.point` where a point carries the number), the number,
     /// what was read (its value, or its sum's), the range, its kind and its source's id. Only the
     /// person's defaults are refused so; any other face's number outside is reported on it
-    /// ([`outside_sources`]), never refused.
+    /// ([`outside_sources`], which also gives the unit and the sum's name), never refused.
     Source { feature: String, number: String, value: f64, least: f64, most: f64, kind: RangeKind, source: String },
 }
 
@@ -214,7 +238,9 @@ impl fmt::Display for Refused {
             Refused::Relation { feature, relation, left, right } => write!(f, "the {feature}'s relation '{relation}' fails: {left} against {right}"),
             Refused::Menton { length, lo, hi, h_lo, h_hi, halvings } => write!(f, "the menton's equation has no root found on [{lo}, {hi}] m (L {length} m; h {h_lo} at the low end and {h_hi} at the high, a fall from above 0 to below needed; {halvings} halvings; FABRICA section 4)"),
             Refused::NoHead => write!(f, "the person has no head bone"),
-            Refused::Source { feature, number, value, least, most, kind, source } => write!(f, "the {feature}'s default '{number}' reads {value}, outside its source range {least} to {most} ({} of {source}; FABRICA section 11)", kind.code()),
+            Refused::Source { feature, number, value, least, most, kind, source } => {
+                write!(f, "the {feature}'s default '{number}' reads {value}, outside its source range {least} to {most} ({} of {source}; FABRICA section 11)", kind.code())
+            }
         }
     }
 }
@@ -228,11 +254,19 @@ struct Faults {
     twin_sign: bool,
     /// The default eye `tilt` 13° (inside the generator's range, outside the man's human range).
     tilt_outside: bool,
+    /// The woman's F6 widened inward by the rounding rule (review 11's seed 2).
+    f6_inward: bool,
+    /// The woman's F5 from the men's row, still named the women's sample (seed 4).
+    f5_mens_row: bool,
+    /// The ear's `centre_rise` −0.05 of its length (inside P11's text range), owed left on (seed 5).
+    ear_rise_inside: bool,
 }
 
 #[cfg(test)]
 thread_local! {
-    static FAULTS: std::cell::Cell<Faults> = const { std::cell::Cell::new(Faults { unscaled: false, twin_sign: false, tilt_outside: false }) };
+    static FAULTS: std::cell::Cell<Faults> = const { std::cell::Cell::new(Faults { unscaled: false, twin_sign: false, tilt_outside: false, f6_inward: false, f5_mens_row: false, ear_rise_inside: false }) };
+    /// The last plan's `f_M` (metres), which P12's owed pin reads its range by.
+    static F_M: std::cell::Cell<f64> = const { std::cell::Cell::new(0.0) };
 }
 
 fn faults() -> Faults {
@@ -585,7 +619,8 @@ pub fn plan_with(man: &Homo, face: &Face) -> Result<Plan, Refused> {
     let (m, r) = (Unit::M, Unit::Ratio);
     // The source ranges (FABRICA section 11, "Ranges"; build item (a)), in each number's unit or
     // its sum's, rounding applied. Attached only where today's default lies inside the text's
-    // range: P6's and P11's are owed with item (c), which re-sources those defaults.
+    // range on every body the corpus accepts: P6's, P11's and P12's are owed with item (c), which
+    // re-sources those defaults.
     let range = |kind: RangeKind, (least, most): (f64, f64), source: &str, sum: Option<Sum>| SourceRange::Range(Ranged { kind, least, most, source: source.to_owned(), sum });
     let spread = || RangeKind::Spread { points: 3 };
     let (unresolved, owed) = (|item: &str| SourceRange::Unresolved { item: item.to_owned() }, || SourceRange::Owed { item: ITEM_DEFAULTS.to_owned() });
@@ -593,8 +628,11 @@ pub fn plan_with(man: &Homo, face: &Face) -> Result<Plan, Refused> {
     // P5 (and F4, "the sum's"): owed, not attached ([`corner_range`]: the default sum does not
     // scale with the head while the range does, and lies outside it on small heads).
     let p5 = SourceRange::Owed { item: ITEM_P5.to_owned() };
-    // P12: the gonion's depth, a share of `f_M` (the levelled specifications' spread).
-    let p12 = { let (a, b) = gonion_depth_spread(); range(spread(), (a * f_m, b * f_m), B10_TABLE_A, None) };
+    // P12: the gonion's depth, a share of `f_M` ([`gonion_depth_spread`]), owed with item (c): the
+    // default is a fixed 10 mm while the range scales with `f_M`, and lies above it on small heads
+    // the corpus accepts (`head` −3).
+    #[cfg(test)]
+    F_M.with(|c| c.set(f_m));
     // P13: the gonion's `rise` from the spread of `p` (y_go = y_M (1 − p); rise from y_1 to y_Sto).
     let rise_of = |p: f64| (y_m * (1.0 - p) - y_1) / (y_sto - y_1);
     // (Its ends in order: a face whose stomion is under the chin station turns them, and is
@@ -602,8 +640,11 @@ pub fn plan_with(man: &Homo, face: &Face) -> Result<Plan, Refused> {
     let p13 = { let (a, b) = gonion_share_spread(); let (a, b) = (rise_of(a), rise_of(b)); range(spread(), (a.min(b), a.max(b)), B10_TABLE_A, None) };
     // F5 and F6: one South Indian sample by sex (a human range).
     let sample = || RangeKind::Human { sample: VASANTHAKUMAR_SAMPLE[sex_row].to_owned() };
-    let f5 = { let (h, sd, w) = VASANTHAKUMAR_FISSURE[sex_row]; let (a, b) = human_ratio(h, sd, w, HALF_CENTI); range(sample(), (a * face.eye_opening, b * face.eye_opening), B10_EYE, None) };
-    let f6 = { let (t, sd) = VASANTHAKUMAR_TILT[sex_row]; range(sample(), human(t, sd, HALF_CENTI), B10_EYE, None) };
+    let fault = faults();
+    let f5_row = if fault.f5_mens_row { 0 } else { sex_row };
+    let f6_half = if fault.f6_inward && sex_row == 1 { -HALF_CENTI } else { HALF_CENTI };
+    let f5 = { let (h, sd, w) = VASANTHAKUMAR_FISSURE[f5_row]; let (a, b) = human_ratio(h, sd, w, HALF_CENTI); range(sample(), (a * face.eye_opening, b * face.eye_opening), B10_EYE, None) };
+    let f6 = { let (t, sd) = VASANTHAKUMAR_TILT[sex_row]; range(sample(), human(t, sd, f6_half), B10_EYE, None) };
     let attach = |numbers: &mut Vec<Number>, name: &str, range: SourceRange| {
         for n in numbers.iter_mut().filter(|n| n.name == name) {
             n.range = range.clone();
@@ -615,8 +656,8 @@ pub fn plan_with(man: &Homo, face: &Face) -> Result<Plan, Refused> {
     let eye_corner_own = || vec![own("back", EYE_CORNER_BACK, r).with_range(p5.clone())];
     let ala_own = || vec![own("rise", 0.0, m), own("back", 0.0, m)];
     let corner_own = || vec![own("back", CORNER_BACK, m), own("rise", 0.0, m)];
-    let ear_own = || vec![own("centre_back", EAR_CENTRE_BACK, r), own("centre_rise", 0.0, m).with_range(owed())];
-    let gonion_own = || vec![own("depth", F_GONION, m).with_range(p12.clone()), own("rise", GONION_RISE, r).with_range(p13.clone())];
+    let ear_own = || vec![own("centre_back", EAR_CENTRE_BACK, r), own("centre_rise", if fault.ear_rise_inside { -0.05 * face.ear_length } else { 0.0 }, m).with_range(owed())];
+    let gonion_own = || vec![own("depth", F_GONION, m).with_range(owed()), own("rise", GONION_RISE, r).with_range(p13.clone())];
     let brow_own = || vec![own("end_drop", 0.0, m), own("end_back", 0.0, m)];
     let chin_own = || vec![own("end_radius", R_CHIN, m)];
     // A scaled filed number's file value and scale (section 3's rule), beside the number.
@@ -718,24 +759,33 @@ pub struct Outside {
     pub feature: String,
     pub point: Option<String>,
     pub number: String,
-    /// What the range is read against: the number's value, or its sum's.
+    /// What the range is read against: the number's value, or its sum's; and its unit.
     pub read: f64,
+    pub unit: Unit,
     pub range: Ranged,
 }
 
-/// Every number of a plan's features outside its source range, in the plan's order (the
-/// feature's own numbers first, then each point's). Read on any face: the person's defaults are
-/// refused for one ([`plan_with`]); any other face's are reported here and on the number.
+/// Every number of a plan's features and chains outside its source range, in the plan's order
+/// (a feature's own numbers first, then each point's; then each chain's own, then each joint's,
+/// the point named `digit.joint`). Read on any face: the person's defaults are refused for one
+/// ([`plan_with`]); any other face's are reported here and on the number.
 pub fn outside_sources(plan: &Plan) -> Vec<Outside> {
     let mut out = Vec::new();
-    for f in &plan.features {
-        let own = f.numbers.iter().map(|n| (None, n));
-        let points = f.points.iter().flat_map(|p| p.numbers.iter().map(move |n| (Some(p.name.clone()), n)));
-        for (point, n) in own.chain(points) {
+    let mut walk = |name: &str, numbers: Vec<(Option<String>, &Number)>| {
+        for (point, n) in numbers {
             if let Some((read, range)) = n.outside() {
-                out.push(Outside { feature: f.name.clone(), point, number: n.name.clone(), read, range: range.clone() });
+                let unit = range.sum.as_ref().map_or(n.unit, |s| s.unit);
+                out.push(Outside { feature: name.to_owned(), point, number: n.name.clone(), read, unit, range: range.clone() });
             }
         }
+    };
+    for f in &plan.features {
+        let points = f.points.iter().flat_map(|p| p.numbers.iter().map(move |n| (Some(p.name.clone()), n)));
+        walk(&f.name, f.numbers.iter().map(|n| (None, n)).chain(points).collect());
+    }
+    for c in &plan.chains {
+        let joints = c.digits.iter().flat_map(|d| d.joints.iter().flat_map(move |j| j.numbers.iter().map(move |n| (Some(format!("{}.{}", d.name, j.name)), n))));
+        walk(&c.name, c.numbers.iter().map(|n| (None, n)).chain(joints).collect());
     }
     out
 }
