@@ -802,7 +802,7 @@ fn the_seats_excess_over_review_4s_grid() {
 /// points). A refusal is listed with its body and, for the order, the link and by how much; none
 /// is loosened.
 #[test]
-#[ignore = "about 4 minutes (234 s, test profile, 2026-12-07): each of 4,476 bodies is made and its plan emitted; run with --include-ignored"]
+#[ignore = "about 4 minutes (241 s, test profile, 2026-12-07, with P11's range attached): each of 4,476 bodies is made and its plan emitted; run with --include-ignored"]
 fn the_face_emits_over_review_4s_grid() {
     use specula_model::nervus::{planum, sectio::Skeleton, vinculum};
     let grid = review_grid();

@@ -16,8 +16,8 @@
 //! places, so that a node's table names every estimate behind its asked point: the fissure's
 //! corners at the eyeball's centre depth (`back`, 1 radius behind the pupil); the alae at the subnasale's height and depth
 //! (`rise`, `back`, 0); the mouth's corners 10 mm behind the stomion and at its height (`back`,
-//! `rise`); the ear's centre half its breadth behind the tragion and at the tragion's height
-//! (`centre_back`, `centre_rise`); the brow's ends at the peak's height and depth (`end_drop`,
+//! `rise`); the ear's centre half its breadth behind the tragion (`centre_back`; its height is
+//! P11's `centre_rise`, filed); the brow's ends at the peak's height and depth (`end_drop`,
 //! `end_back`, 0); the cheek's apex under the eye's outer corner (`out`, half the opening beyond
 //! the pupil), 20 mm behind the sellion's depth plus its prominence (`back`); the glabella 4 mm in
 //! front of half the head's length (section 4's `g_skull`: `skull_forward`). Section 4's own
@@ -37,11 +37,11 @@
 //! applied (each printed value widened by half its last printed digit), and attached only where
 //! today's default lies inside it on every body the corpus accepts: P13 on the gonion, F5 and F6
 //! on the eye, and P5 on the sum `set + back` ([`corner_range`]; F4's is the same sum), on `set`
-//! and on both corners' `back`; P6 on the nose tip's `rise` and P12 on the gonion's `depth`
-//! (build item (c)). P1, F3 and P18 (the glabella's `skull_forward`, the eye's `drop`,
-//! the chin's `forward`) carry none, unresolved, naming the text item that resolves them. P11
-//! (the ear's `centre_rise`) carries its range's debt to item (c): today's default lies outside
-//! the text's range until that item re-sources it. Every other number is "not sourced". The person's defaults outside a source range refuse the plan by name
+//! and on both corners' `back`; P6 on the nose tip's `rise`, P11 on the ear's `centre_rise` and
+//! P12 on the gonion's `depth` (build item (c)). P1, F3 and P18 (the glabella's `skull_forward`,
+//! the eye's `drop`, the chin's `forward`) carry none, unresolved, naming the text item that
+//! resolves them. Every other number is "not sourced" (F9, the ear's `tilt`, among them: the text
+//! reads Acharya's printed 0.77° as a standard error). The person's defaults outside a source range refuse the plan by name
 //! ([`Refused::Source`]); any other face's number outside is reported ([`outside_sources`]).
 //!
 //! **Item (c), the eye** (FABRICA section 11, build item (c) and "Item (c)'s text"): F5's
@@ -60,9 +60,17 @@
 //! specification ([`gonion_depth_ratio`], filed under [`B10_TABLE_A`]), with the specification's
 //! tabulated and levelled depths and its pitch beside it on the jaw.
 //!
+//! **Item (c), the ear** (P11, F9): the ear's centre is Young's mid size, (#44 − #43/2)/#43 =
+//! −4/66 of the ear's length below the tragion ([`ear_centre_rise`], filed under [`B10_YOUNG`];
+//! the woman's is the man's ratio on her ear, labelled [`MANS_RATIO`]), with his printed rows
+//! beside it (`length_filed`, `above_tragion_filed` on the ear; the woman's labelled
+//! [`MANS_ROW`]); every one of the ear's five nodes hangs from that centre. Its `tilt` is
+//! Acharya's, sides averaged and sexes pooled ([`ear_tilt`], filed under [`B10_ACHARYA`]), with
+//! the two sides' printed means beside it (`tilt_right_filed`, `tilt_left_filed`).
+//!
 //! **Samples and comparisons** (FABRICA section 11, build item (b)): every source range carries
 //! its sample (population, n by sex, age, statistic, licence: [`young_sample`],
-//! [`robbins_table_a_sample`], [`vasanthakumar_sample`]); a design value or a dummy specification
+//! [`robbins_table_a_sample`], [`vasanthakumar_sample`], [`acharya_sample`]); a design value or a dummy specification
 //! is labelled as that, never as a measured mean. Gao 2025 (non-commercial) is on the eye's
 //! `height` and `tilt` as "compared against" records only ([`gao_compared`]), read by nothing that
 //! makes a value; a non-commercial study taken as a source refuses the plan by name
@@ -105,6 +113,11 @@ const CHEEK_OUT: f64 = 0.5;
 const EYE_CORNER_BACK: f64 = 1.0;
 /// The ear's centre behind the tragion, a share of the ear's breadth (the engine's own).
 const EAR_CENTRE_BACK: f64 = 0.5;
+/// The ear's centre's rise above the tragion before build item (c) of FABRICA section 11 (the
+/// engine's own: at the tragion's height), now [`ear_centre_rise`] of the ear's length. Kept for
+/// the pictures test's "before" only (`Faults::before_c`; the old 15° tilt is a number of the
+/// test's face).
+const EAR_RISE_BEFORE: f64 = 0.0;
 /// The brow's depth behind the sellion's, before its ridge (metres): the fixed 12 mm the eye's
 /// `set` was before build item (c) of FABRICA section 11, so that every body's brow is where it
 /// was when `set` became a share of the head's length (the engine's own; the lead's decision of
@@ -128,10 +141,8 @@ pub const B10_EYE: &str = "B10-measured-landmarks-hands-feet-trunk.section1_3";
 pub const ITEM_HEIGHTS: &str = "fabrica.11.f";
 /// The text item that resolves P18 (the chin against Celebi).
 pub const ITEM_CHIN: &str = "fabrica.11.g";
-/// The build item that re-sources the six defaults: a range today's default lies outside is
-/// owed with it (P11 only now: P5's was paid by the eye's half of the item, [`corner_ratio`], and
-/// P6's and P12's by the nose tip's and the gonion's, [`tip_rise`] and [`gonion_depth_ratio`]).
-pub const ITEM_DEFAULTS: &str = "fabrica.11.c";
+/// Acharya 2025's ear inclination, Table 2 (B10 section 1.7).
+pub const B10_ACHARYA: &str = "B10-measured-landmarks-hands-feet-trunk.section1_7";
 
 /// The rule a number made from the man's rows and given to the woman carries (FABRICA section 11,
 /// "How a value is scaled to the person": Young has no women), as the text words it.
@@ -196,6 +207,49 @@ pub fn tip_rise() -> f64 {
 /// of three design points).
 pub fn tip_rise_spread() -> (f64, f64) {
     (0..3).map(young_tip).fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), (rise, height)| (lo.min((rise - 1.0) / (height + 1.0)), hi.max((rise + 1.0) / (height - 1.0))))
+}
+
+/// Young's ear (B10 section 1.2, design values printed in cm to 0.1, here mm), small, mid and
+/// large: the ear's length (#43) and its length above the tragion (#44) (P11).
+const YOUNG_EAR: [[f64; 2]; 3] = [[64.0, 29.0], [66.0, 29.0], [69.0, 30.0]];
+
+/// Young's ear centre above the tragion (#44 less half #43; negative: below) and the ear's
+/// length (#43) at one size (mm).
+fn young_ear(size: usize) -> (f64, f64) {
+    let [length, above] = YOUNG_EAR[size];
+    (above - length / 2.0, length)
+}
+
+/// P11: the ear's `centre_rise` above the tragion, a share of the ear's length: Young's mid size,
+/// (29 − 66/2)/66 = −4/66 = −0.060606 (FABRICA section 11, build item (c)).
+pub fn ear_centre_rise() -> f64 {
+    let (centre, length) = young_ear(YOUNG_MID);
+    centre / length
+}
+
+/// P11's source range, a share of the ear's length: Young's three sizes, the centre widened by
+/// ±0.75 (#44 ±0.5 and half of #43 ±0.25, each printed to 1 mm) and the length by ±0.5, the
+/// ratio's least and most over the four corners of each: −5.25/68.5 to −2.25/64.5 (a spread of
+/// three design points).
+pub fn ear_centre_rise_spread() -> (f64, f64) {
+    let mut out = (f64::INFINITY, f64::NEG_INFINITY);
+    for (centre, length) in (0..3).map(young_ear) {
+        for (dc, dl) in [(-0.75, -0.5), (-0.75, 0.5), (0.75, -0.5), (0.75, 0.5)] {
+            let r = (centre + dc) / (length + dl);
+            out = (out.0.min(r), out.1.max(r));
+        }
+    }
+    out
+}
+
+/// Acharya 2025's ear inclination to the vertical (B10 section 1.7, Table 2, degrees as
+/// printed): right and left, sexes pooled (F9).
+const ACHARYA_INCLINATION: [f64; 2] = [15.1, 14.6];
+
+/// F9: the ear's `tilt`, Acharya's two sides averaged, (15.1 + 14.6)/2 = 14.85°, both sexes (FABRICA
+/// section 11, build item (c)).
+pub fn ear_tilt() -> f64 {
+    (ACHARYA_INCLINATION[0] + ACHARYA_INCLINATION[1]) / 2.0
 }
 
 /// Robbins's specification for the sex (Table A's row: the mid male for the man, the small female
@@ -275,6 +329,20 @@ pub fn vasanthakumar_sample(row: usize) -> Sample {
         age: Age::Years { least: 18, most: 26 },
         statistic: Statistic::MeasuredMean,
         licence: Licence::UnclearUsed,
+    }
+}
+
+/// Acharya 2025's measured means (B10 section 1.7, Table 2): South Indian, sexes pooled, n 40,
+/// young adults; CC BY 4.0.
+pub fn acharya_sample() -> Sample {
+    Sample {
+        study: "acharya-2025".into(),
+        population: "South Indian".into(),
+        sex: Sexes::Both,
+        size: Size::Pooled { n: 40 },
+        age: Age::Said("young adults".into()),
+        statistic: Statistic::MeasuredMean,
+        licence: Licence::CcBy,
     }
 }
 
@@ -432,8 +500,6 @@ struct Faults {
     f6_inward: bool,
     /// The woman's F5 from the men's row, still named the women's sample (seed 4).
     f5_mens_row: bool,
-    /// The ear's `centre_rise` −0.05 of its length (inside P11's text range), owed left on (seed 5).
-    ear_rise_inside: bool,
     /// Robbins's Table A labelled clay points, not dummy specifications (item (b)'s seed).
     table_a_as_clay: bool,
     /// The default eye `tilt` read from Gao's comparison, which must never feed a value (item
@@ -441,14 +507,15 @@ struct Faults {
     gao_feeds: bool,
     /// Every Gao reading moved by 1 (not a fault: the variation the "never feeds" test makes).
     gao_moved: bool,
-    /// P6's and P12's defaults as they were before build item (c) (the tip 0.15 of the nose's
-    /// length, the gonion 10 mm in front of the tragion): the pictures test's "before".
+    /// P6's, P11's and P12's defaults as they were before build item (c) (the tip 0.15 of the
+    /// nose's length, the ear's centre at the tragion's height, the gonion 10 mm in front of the
+    /// tragion): the pictures test's "before".
     before_c: bool,
 }
 
 #[cfg(test)]
 thread_local! {
-    static FAULTS: std::cell::Cell<Faults> = const { std::cell::Cell::new(Faults { unscaled: false, twin_sign: false, tilt_outside: false, f6_inward: false, f5_mens_row: false, ear_rise_inside: false, table_a_as_clay: false, gao_feeds: false, gao_moved: false, before_c: false }) };
+    static FAULTS: std::cell::Cell<Faults> = const { std::cell::Cell::new(Faults { unscaled: false, twin_sign: false, tilt_outside: false, f6_inward: false, f5_mens_row: false, table_a_as_clay: false, gao_feeds: false, gao_moved: false, before_c: false }) };
     /// The last plan's `f_M` (metres), which P12's owed pin reads its range by.
     static F_M: std::cell::Cell<f64> = const { std::cell::Cell::new(0.0) };
 }
@@ -612,7 +679,7 @@ impl Face {
             ear_length: dim(man, "ear_length")?,
             ear_breadth: dim(man, "ear_breadth")?,
             ear_protrusion: dim(man, "ear_protrusion")?,
-            ear_tilt: 15.0,
+            ear_tilt: ear_tilt(),
             ear_thickness: 0.006,
             jaw_breadth: jaw,
             brow_ridge: 0.012,
@@ -658,7 +725,9 @@ impl Face {
             ("ear", "length", self.ear_length, Unit::M, c("ear_length"), 0.030, 0.090),
             ("ear", "breadth", self.ear_breadth, Unit::M, c("ear_breadth"), 0.015, 0.050),
             ("ear", "protrusion", self.ear_protrusion, Unit::M, c("ear_protrusion"), 0.005, 0.040),
-            ("ear", "tilt", self.ear_tilt, Unit::Deg, e(), -10.0, 35.0),
+            // F9 (section 11, build item (c)): Acharya's, sexes pooled; its sample is given in
+            // [`plan_with`].
+            ("ear", "tilt", self.ear_tilt, Unit::Deg, fl(B10_ACHARYA), -10.0, 35.0),
             ("ear", "thickness", self.ear_thickness, Unit::M, e(), 0.002, 0.015),
             ("jaw", "breadth", self.jaw_breadth, Unit::M, fl(B1_T2), 0.080, 0.160),
             ("brow", "ridge", self.brow_ridge, Unit::M, e(), 0.0, 0.025),
@@ -783,7 +852,11 @@ pub fn plan_with(man: &Homo, face: &Face) -> Result<Plan, Refused> {
     let (sin_e, cos_e) = dmath::sin_cos_f64(face.eye_tilt.to_radians());
     let (sin_a, cos_a) = dmath::sin_cos_f64(face.ear_tilt.to_radians());
     let half_open = face.eye_opening / 2.0;
-    let ear_c = [w_t, 0.0, -EAR_CENTRE_BACK * face.ear_breadth];
+    // P11 (build item (c)): the ear's centre a share of its length above the tragion
+    // ([`ear_centre_rise`]); every one of its five nodes hangs from it.
+    let before = faults().before_c;
+    let ear_rise = if before { EAR_RISE_BEFORE } else { ear_centre_rise() };
+    let ear_c = [w_t, ear_rise * face.ear_length, -EAR_CENTRE_BACK * face.ear_breadth];
     let ear_up = [0.0, face.ear_length / 2.0 * cos_a, -face.ear_length / 2.0 * sin_a];
 
     // A point (x, y, f) above T in the body's frame, the head's scale about T.
@@ -812,7 +885,6 @@ pub fn plan_with(man: &Homo, face: &Face) -> Result<Plan, Refused> {
     let x_go = face.jaw_breadth / 2.0;
     // P6 and P12 (build item (c)): the tip's rise a share of the nose's length ([`tip_rise`]), the
     // gonion's depth a share of `f_M` by sex ([`gonion_depth_ratio`]).
-    let before = faults().before_c;
     let tip = if before { TIP_RISE_BEFORE } else { tip_rise() };
     let go_ratio = if before { F_GONION_BEFORE / f_m } else { gonion_depth_ratio(sex) };
     let f_go = go_ratio * f_m;
@@ -827,11 +899,11 @@ pub fn plan_with(man: &Homo, face: &Face) -> Result<Plan, Refused> {
     let (m, r) = (Unit::M, Unit::Ratio);
     // The source ranges (FABRICA section 11, "Ranges"; build item (a)), in each number's unit or
     // its sum's, rounding applied. Attached only where today's default lies inside the text's
-    // range on every body the corpus accepts: P11's is owed with item (c), which re-sources its
-    // default (P5's, P6's and P12's are attached with it).
+    // range on every body the corpus accepts (P5's, P6's, P11's and P12's since item (c)
+    // re-sourced their defaults).
     let range = |kind: RangeKind, (least, most): (f64, f64), source: &str, sample: Sample, sum: Option<Sum>| SourceRange::Range(Ranged { kind, least, most, source: source.to_owned(), sample, sum });
     let spread = || RangeKind::Spread { points: 3 };
-    let (unresolved, owed) = (|item: &str| SourceRange::Unresolved { item: item.to_owned() }, || SourceRange::Owed { item: ITEM_DEFAULTS.to_owned() });
+    let unresolved = |item: &str| SourceRange::Unresolved { item: item.to_owned() };
     let sex_row = usize::from(sex == Sex::Female);
     // P5 (and F4, "the sum's"), attached with build item (c): the default sum is [`corner_ratio`]
     // of the head's length, and the range a share of it ("Item (c)'s text", (1)).
@@ -839,6 +911,9 @@ pub fn plan_with(man: &Homo, face: &Face) -> Result<Plan, Refused> {
     // P6, attached with build item (c): a share of the nose's length ([`tip_rise_spread`]), Young's
     // three sizes (the woman: the man's ratio on her nose's length, labelled).
     let p6 = range(spread(), tip_rise_spread(), B10_YOUNG, young_sample(), None);
+    // P11, attached with build item (c): a share of the ear's length ([`ear_centre_rise_spread`]),
+    // Young's three sizes (the woman: the man's ratio on her ear's length, labelled).
+    let p11 = range(spread(), ear_centre_rise_spread(), B10_YOUNG, young_sample(), None);
     // P12, attached with build item (c): the gonion's depth, a share of `f_M`
     // ([`gonion_depth_spread`]), as its default now is ([`gonion_depth_ratio`]).
     let p12 = range(spread(), gonion_depth_spread(), B10_TABLE_A, robbins_table_a_sample(), None);
@@ -869,13 +944,16 @@ pub fn plan_with(man: &Homo, face: &Face) -> Result<Plan, Refused> {
     let eye_corner_own = || vec![hers(own("back", EYE_CORNER_BACK, r).with_range(p5.clone()))];
     let ala_own = || vec![own("rise", 0.0, m), own("back", 0.0, m)];
     let corner_own = || vec![own("back", CORNER_BACK, m), own("rise", 0.0, m)];
-    let ear_own = || vec![own("centre_back", EAR_CENTRE_BACK, r), own("centre_rise", if fault.ear_rise_inside { -0.05 * face.ear_length } else { 0.0 }, m).with_range(owed())];
     // P12's default (the person's own sex's specification: no extension) and P13's estimate.
     let table_a = |name: &str, value: f64, unit: Unit| Number::new(name, value, unit, Source::Filed(B10_TABLE_A.to_owned())).with_sample(robbins_table_a_sample());
     let gonion_own = || vec![table_a("depth", go_ratio, r).with_range(p12.clone()), own("rise", GONION_RISE, r).with_range(p13.clone())];
     // P6's default, Young's (the man's ratio on the woman's nose: her extension).
     let young = |name: &str, value: f64, unit: Unit| Number::new(name, value, unit, Source::Filed(B10_YOUNG.to_owned())).with_sample(young_sample());
     let tip_own = || vec![hers(young("rise", tip, r).with_range(p6.clone()))];
+    // P11's default, Young's likewise (the man's ratio on the woman's ear), on every ear node; the
+    // centre's depth, the engine's own, on those it places (not the front's, at the tragion's).
+    let ear_rise_own = || hers(young("centre_rise", ear_rise, r).with_range(p11.clone()));
+    let ear_own = || vec![own("centre_back", EAR_CENTRE_BACK, r), ear_rise_own()];
     let brow_own = || vec![own("end_drop", 0.0, m), own("end_back", 0.0, m), own("behind_sellion", BROW_BEHIND_SELLION, m)];
     let chin_own = || vec![own("end_radius", R_CHIN, m)];
     // A scaled filed number's file value and scale (section 3's rule), beside the number.
@@ -896,6 +974,16 @@ pub fn plan_with(man: &Homo, face: &Face) -> Result<Plan, Refused> {
     let [y_sellion, y_pronasale, y_subnasale] = YOUNG_NOSE[YOUNG_MID];
     let mans_row = |n: Number| Number { extension: mans_rows(sex, MANS_ROW), ..n };
     nose_numbers.extend([("sellion_filed", y_sellion), ("pronasale_filed", y_pronasale), ("subnasale_filed", y_subnasale)].map(|(name, mm)| mans_row(young(name, mm / 1000.0, m))));
+    // P11's and F9's (build item (c)): Young's mid ear as printed (#43, #44: the man's rows,
+    // labelled on the woman), and F9's sample with Acharya's two sides as printed beside it.
+    let mut ear_numbers = face.numbers("ear");
+    let [y_ear, y_above] = YOUNG_EAR[YOUNG_MID];
+    ear_numbers.extend([("length_filed", y_ear), ("above_tragion_filed", y_above)].map(|(name, mm)| mans_row(young(name, mm / 1000.0, m))));
+    for n in ear_numbers.iter_mut().filter(|n| n.name == "tilt") {
+        n.sample = Some(acharya_sample());
+    }
+    let acharya = |name: &str, value: f64| Number::new(name, value, Unit::Deg, Source::Filed(B10_ACHARYA.to_owned())).with_sample(acharya_sample());
+    ear_numbers.extend([acharya("tilt_right_filed", ACHARYA_INCLINATION[0]), acharya("tilt_left_filed", ACHARYA_INCLINATION[1])]);
     // P12's file values beside it: the person's specification's gonion and gnathion in front of
     // the tragion, tabulated (pitched) and levelled, and the pitch.
     let (row, levelled) = (robbins_row(sex), robbins_levelled()[robbins_row(sex)]);
@@ -970,10 +1058,10 @@ pub fn plan_with(man: &Homo, face: &Face) -> Result<Plan, Refused> {
         feature("ear_l", "head.face.tragion_l", vec![
             with(point("top", ex, [ear_c[0], ear_c[1] + ear_up[1], ear_c[2] + ear_up[2]], tragion, up), ear_own()),
             with(point("bottom", ex, [ear_c[0], ear_c[1] - ear_up[1], ear_c[2] - ear_up[2]], tragion, down), ear_own()),
-            point("front", ex, [ear_c[0], 0.0, 0.0], tragion, fwd),
-            with(point("back", ex, [ear_c[0], 0.0, -face.ear_breadth], tragion, back), ear_own()),
-            with(point("rim", ex, [w_t + face.ear_protrusion, 0.0, ear_c[2]], tragion, side), ear_own()),
-        ], face.numbers("ear"), true),
+            with(point("front", ex, [ear_c[0], ear_c[1], 0.0], tragion, fwd), vec![ear_rise_own()]),
+            with(point("back", ex, [ear_c[0], ear_c[1], -face.ear_breadth], tragion, back), ear_own()),
+            with(point("rim", ex, [w_t + face.ear_protrusion, ear_c[1], ear_c[2]], tragion, side), ear_own()),
+        ], ear_numbers, true),
         feature("jaw", "head.face.menton", vec![
             with(point("gonion_l", ex, gonion, menton, [1.0, -1.0, 0.0]), gonion_own()),
             with(point("gonion_r", ex, mirror(gonion), menton, [-1.0, -1.0, 0.0]), gonion_own()),

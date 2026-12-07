@@ -3188,6 +3188,9 @@ millimetres):
 2. Side view: the ear's five nodes (`top`, `bottom`, `front`, `back`, `rim`) are 3.89; 3.60 lower,
    at the same depth; the tragion does not move. Today `front`, `back` and `rim` sit at the
    tragion's height (`y` = 0 in `facies.rs`), not the centre's: item (c) moves them with the centre.
+   `top` and `bottom` also turn with F9 (15° to 14.85°) about the centre, so they are not at quite
+   the same depth: `top` is 0.022; 0.020 higher and 0.081; 0.075 farther forward than the centre's
+   drop alone puts it, `bottom` as much lower and farther back.
 3. Front view: on each side the outer corner rises against the inner by 28.56 × (sin 5.05° −
    sin 4°) = 0.52; 27.70 × (sin 6.10° − sin 4°) = 1.01 more than before; `upper` and `lower` are
    0.39; 1.03 farther apart.
