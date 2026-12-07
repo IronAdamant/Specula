@@ -26,6 +26,22 @@
 //! **Owed by name:** each toe's `breadth` range ([`TOE_SECTIONS`]); each tip's `free` range and the
 //! interphalangeal joints and nails ([`TOE_JOINTS`], decision (h)). The arch ([`ARCH`]) is named
 //! by part 9 and carried by no number: the text attaches it to none (listed, not guessed).
+//!
+//! **The height relations** ("the hallux under the greatest toe height", "the toes below the
+//! ball") cannot fail on any body today: every height is a fixed share of `FL` (Parham's rows over
+//! his row 25), so their order is the rows' order. They are kept, each with a seeded fault, for the
+//! day a population's numbers set the heights.
+//!
+//! **Labels of numbers made of both** (the lead's decisions of 2026-12-08, as the hand's finger
+//! lengths are labelled): a filed share or slope times a corpus dimension stays filed, with the
+//! filed sample. `drop` is the corpus's `foot_breadth_horizontal` `B` times Parham's slope
+//! (24 − 27)/26; the lateral point's `along` is the corpus's `ball_of_foot_length` `BL` less that
+//! `drop`; `toe_breadth_13` is `B` times Parham's 33/26; each `height` is `foot_length` `FL` times
+//! Parham's row over his 25; each `tip_from_heel` of toes 2 to 5 is `FL` times Seal's share. `scale`
+//! (`FL` over Parham's 25) is labelled by the corpus dimension it scales, as the hand's `scale` is
+//! (`Corpus("hand")`, the hand link over Greiner's), the filed row beside it. `ankle_along` is the
+//! engine's own, as the hand's own constants are: `specula_corpus::body::ANKLE_ALONG_FOOT` is the
+//! engine's choice from one survey, not a corpus dimension.
 
 use super::Homo;
 use crate::nervus::planum::{Chain, Digit, Feature, Point};
@@ -184,13 +200,15 @@ struct Faults {
     lateral_forward: bool,
     /// The greatest toe height typed as the ball's (row 8 for 10).
     toe_height_of_ball: bool,
+    /// The hallux's height typed as the greatest toe height (row 10 for 9).
+    hallux_height_of_greatest: bool,
     /// The feet left out of the person's plan (the plan before the toes were placed).
     omitted: bool,
 }
 
 #[cfg(test)]
 thread_local! {
-    static FAULTS: std::cell::Cell<Faults> = const { std::cell::Cell::new(Faults { drop_negative: false, drop_tenfold: false, shares_overfill: false, hallux_at_seal: false, medial_at_parham: false, hallux_short: false, tips_swapped: false, tip_of_ball: false, lateral_forward: false, toe_height_of_ball: false, omitted: false }) };
+    static FAULTS: std::cell::Cell<Faults> = const { std::cell::Cell::new(Faults { drop_negative: false, drop_tenfold: false, shares_overfill: false, hallux_at_seal: false, medial_at_parham: false, hallux_short: false, tips_swapped: false, tip_of_ball: false, lateral_forward: false, toe_height_of_ball: false, hallux_height_of_greatest: false, omitted: false }) };
 }
 
 fn faults() -> Faults {
@@ -338,7 +356,8 @@ impl Foot {
             Toe { share: shares[k], c, base, tip, tip_share, free: tip - base[0] }
         });
         let greatest = if fault.toe_height_of_ball { P8[row].0 } else { P10[row].0 };
-        let heights = [P9[row].0, greatest, P8[row].0, P11[row].0].map(|h| length * h / P25[row].0);
+        let first = if fault.hallux_height_of_greatest { P10[row].0 } else { P9[row].0 };
+        let heights = [first, greatest, P8[row].0, P11[row].0].map(|h| length * h / P25[row].0);
         let foot = Foot { row, length, ball, breadth, scale, drop: ball_drop, w, medial, lateral, heights, toes, frame, bone_length };
         foot.check()?;
         Ok(foot)
@@ -382,10 +401,10 @@ impl Foot {
             return fail(DIGITS[4], "the fifth's tip ahead of the lateral ball point", self.toes[4].tip, self.lateral);
         }
         // 22.0 < 25.5 < 39.1 (man; Parham's units): the hallux under the greatest toe height,
-        // that under the ball's.
+        // that under the ball's (part 7's chain, two relations by name).
         let [hallux, greatest, ball, _] = self.heights;
         if !above(greatest, hallux) {
-            return fail(DIGITS[0], "the toes below the ball", hallux, greatest);
+            return fail(DIGITS[0], "the hallux under the greatest toe height", hallux, greatest);
         }
         if !above(ball, greatest) {
             return fail(DIGITS[1], "the toes below the ball", greatest, ball);
@@ -438,7 +457,7 @@ impl Foot {
         let height = |k: usize, mean_sd: (f64, f64)| parham("height", self.heights[k], m).with_range(self.human(mean_sd, P25[row].0, fl, None, false));
         let ball_u = self.ball;
         // The features (part 2), from the ball (`u` = `BL`, `v` = 0).
-        let pternion = point(HEEL.1[0], Kind::Extreme, self.local([-ball_u, 0.0, 0.0]), self.ray([-1.0, 0.0, 0.0]), vec![corpus("ankle_along", specula_corpus::body::ANKLE_ALONG_FOOT, r, "ANKLE_ALONG_FOOT")]);
+        let pternion = point(HEEL.1[0], Kind::Extreme, self.local([-ball_u, 0.0, 0.0]), self.ray([-1.0, 0.0, 0.0]), vec![own("ankle_along", specula_corpus::body::ANKLE_ALONG_FOOT, r)]);
         let medial = point(
             BALL.1[0],
             Kind::Extreme,
@@ -452,6 +471,8 @@ impl Foot {
             self.local([self.lateral - ball_u, -self.breadth / 2.0, 0.0]),
             self.ray([0.0, -1.0, 0.0]),
             vec![
+                // `BL` (corpus) less `drop`; `drop` is `B` (corpus `foot_breadth_horizontal`)
+                // times Parham's slope (24 − 27)/26: filed, with Parham's sample (module doc).
                 parham("along", self.lateral, m),
                 parham("drop", self.drop, m),
                 parham("outside_ball_filed", cm(P27[row].0), m),
@@ -518,6 +539,7 @@ impl Foot {
             corpus("foot_length", fl, m, "foot_length"),
             corpus("ball_length", self.ball, m, "ball_of_foot_length"),
             corpus("ball_breadth", self.breadth, m, "foot_breadth_horizontal"),
+            // `FL` over Parham's 25 (beside it): labelled by the dimension it scales, as the hand's.
             corpus("scale", self.scale, r, "foot_length"),
             parham("foot_length_filed", cm(P25[row].0), m),
             parham("ball_breadth_filed", cm(P26[row].0), m),

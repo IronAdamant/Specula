@@ -123,30 +123,9 @@ fn the_toes_are_the_rows_on_the_median_two() {
 #[test]
 fn the_median_two_are_the_texts_table() {
     let mm = 1.0e-3;
-    let table: [Printed; 2] = [
-        (
-            [196.60, 189.03, 182.53, 176.95, 172.59],
-            [36.41, 11.01, -10.77, -29.46, -44.10],
-            [29.03, 21.77, 21.77, 15.61, 13.66],
-            [271.18, 266.61, 257.11, 241.52, 222.64],
-            [0.285035, 0.213776, 0.213776, 0.153287, 0.134126],
-            [0.983139, 0.948119, 0.890618, 0.821012],
-            [22.13, 25.65, 39.33, 29.47],
-            [30.39, 170.55],
-        ),
-        (
-            [178.01, 170.93, 164.86, 159.56, 155.32],
-            [33.29, 10.43, -9.17, -26.27, -39.97],
-            [26.13, 19.60, 19.60, 14.61, 12.78],
-            [246.29, 241.09, 233.34, 219.93, 202.70],
-            [0.281838, 0.211379, 0.211379, 0.157549, 0.137856],
-            [0.978873, 0.947418, 0.892958, 0.823005],
-            [19.60, 23.24, 36.27, 27.28],
-            [28.71, 153.34],
-        ),
-    ];
+    let table = PRINTED;
     let cs = [[0.142518, 0.391923, 0.605699, 0.789231, 0.932937], [0.140919, 0.387528, 0.598906, 0.783370, 0.931073]];
-    let (frees, ahead) = ([[74.57, 77.58], [68.29, 70.16]], [[50.05, 52.09], [47.38, 49.35]]);
+    let (frees, ahead) = (FREES, AHEAD);
     for sex in [Sex::Male, Sex::Female] {
         let row = usize::from(sex == Sex::Female);
         let f = Foot::of(&person(sex)).unwrap();
@@ -171,13 +150,210 @@ fn the_median_two_are_the_texts_table() {
         near(&format!("{sex:?} d"), f.drop, d * mm, within);
         near(&format!("{sex:?} lateral"), f.lateral, lateral * mm, within);
         near(&format!("{sex:?} d share"), f.drop / f.breadth, [0.298315, 0.309628][row], 5.0e-7);
-        near(&format!("{sex:?} scale"), f.scale, [1.005851, 1.010221][row], 5.0e-7);
+        near(&format!("{sex:?} scale"), f.scale, SCALE[row], 5.0e-7);
         near(&format!("{sex:?} hallux free"), f.toes[0].free, frees[row][0] * mm, within);
         near(&format!("{sex:?} toe 2 free"), f.toes[1].free, frees[row][1] * mm, within);
         near(&format!("{sex:?} toe 5 free"), f.toes[4].free, ahead[row][0] * mm, within);
         near(&format!("{sex:?} fifth ahead of lateral"), f.toes[4].tip - f.lateral, ahead[row][1] * mm, within);
         // Toe 2 longer from its base than the hallux (part 3: listed, not refused).
         assert!(f.toes[1].free > f.toes[0].free, "{sex:?}");
+    }
+}
+
+/// Parts 2 to 5 and 7's printed tables, [man, woman] (mm or shares; `Printed`'s order).
+const PRINTED: [Printed; 2] = [
+        (
+            [196.60, 189.03, 182.53, 176.95, 172.59],
+            [36.41, 11.01, -10.77, -29.46, -44.10],
+            [29.03, 21.77, 21.77, 15.61, 13.66],
+            [271.18, 266.61, 257.11, 241.52, 222.64],
+            [0.285035, 0.213776, 0.213776, 0.153287, 0.134126],
+            [0.983139, 0.948119, 0.890618, 0.821012],
+            [22.13, 25.65, 39.33, 29.47],
+            [30.39, 170.55],
+        ),
+        (
+            [178.01, 170.93, 164.86, 159.56, 155.32],
+            [33.29, 10.43, -9.17, -26.27, -39.97],
+            [26.13, 19.60, 19.60, 14.61, 12.78],
+            [246.29, 241.09, 233.34, 219.93, 202.70],
+            [0.281838, 0.211379, 0.211379, 0.157549, 0.137856],
+            [0.978873, 0.947418, 0.892958, 0.823005],
+            [19.60, 23.24, 36.27, 27.28],
+            [28.71, 153.34],
+        ),
+    ];
+/// Part 3's free lengths of the hallux and toe 2, and part 7's toe 5 free length and the fifth tip
+/// ahead of the lateral ball point (mm; [man, woman]).
+const FREES: [[f64; 2]; 2] = [[74.57, 77.58], [68.29, 70.16]];
+const AHEAD: [[f64; 2]; 2] = [[50.05, 52.09], [47.38, 49.35]];
+/// Part 5's `s_f`, and part 2's ball points (along, across; mm), [man, woman].
+const SCALE: [f64; 2] = [1.005851, 1.010221];
+const BALLS: [[[f64; 2]; 2]; 2] = [[[200.93, 50.93], [170.55, -50.93]], [[182.05, 46.36], [153.34, -46.36]]];
+
+/// The 13 parts of a foot, in part 6's order.
+fn foot_parts() -> Vec<String> {
+    let toes = DIGITS.iter().flat_map(|d| JOINTS.map(|j| format!("{d}.{j}")));
+    ["heel.pternion", "ball.medial", "ball.lateral"].map(str::to_owned).into_iter().chain(toes).collect()
+}
+
+/// Review 22, point 1: where every node of the foot lands. The world place of all 13 left-foot
+/// nodes read from the pternion in part 2's frame (`u` = z − z_pternion forward, `v` = x_pternion −
+/// x toward the medial side, `w` = y − y_heel up) against the `Foot`'s own fields (within 1 µm: the
+/// offsets are f32) and the text's printed tables (parts 2 to 4: the ball's points, every base's
+/// along and across, every tip; within half a printed digit and the f32 step, 0.006 mm); every
+/// node on the heel's ground; the right foot's 13 the mirrors across X = 0.
+#[test]
+fn every_foot_node_lands_where_the_foot_and_the_text_put_it() {
+    let mm = 1.0e-3;
+    for sex in [Sex::Male, Sex::Female] {
+        let row = usize::from(sex == Sex::Female);
+        let man = person(sex);
+        let f = Foot::of(&man).unwrap();
+        let (s, body, out) = emitted(&man);
+        let all: Vec<Node> = body.iter().chain(&out).cloned().collect();
+        let at = points(&s, &all);
+        let heel = man.frame.at(Joint::Heel(Side::Left));
+        let p0 = at["foot_l.heel.pternion"];
+        let uvw = |p: [f64; 3]| [p[2] - p0[2], p0[0] - p[0], p[1] - heel[1]];
+        let (along, across, _, tips, ..) = PRINTED[row];
+        // (part, the Foot's [u, v], the text's printed [u, v] in mm).
+        let mut want: Vec<(String, [f64; 2], [f64; 2])> = vec![
+            ("heel.pternion".into(), [0.0, 0.0], [0.0, 0.0]),
+            ("ball.medial".into(), [f.medial, f.breadth / 2.0], BALLS[row][0]),
+            ("ball.lateral".into(), [f.lateral, -f.breadth / 2.0], BALLS[row][1]),
+        ];
+        for (k, d) in DIGITS.iter().enumerate() {
+            let t = &f.toes[k];
+            want.push((format!("{d}.mtp"), t.base, [along[k], across[k]]));
+            want.push((format!("{d}.tip"), [t.tip, t.base[1]], [tips[k], across[k]]));
+        }
+        assert_eq!(want.iter().map(|w| w.0.clone()).collect::<Vec<_>>(), foot_parts());
+        assert_eq!(out.iter().filter(|n| n.name.starts_with("foot_l.")).count(), want.len(), "{sex:?}");
+        for (part, fields, printed) in &want {
+            let name = format!("foot_l.{part}");
+            let [u, v, w] = uvw(*at.get(&name).unwrap_or_else(|| panic!("{name} not placed")));
+            near(&format!("{sex:?} {name} u, the Foot's"), u, fields[0], 1.0e-6);
+            near(&format!("{sex:?} {name} v, the Foot's"), v, fields[1], 1.0e-6);
+            near(&format!("{sex:?} {name} u, printed"), u, printed[0] * mm, 0.006 * mm);
+            near(&format!("{sex:?} {name} v, printed"), v, printed[1] * mm, 0.006 * mm);
+            near(&format!("{sex:?} {name} w"), w, 0.0, 1.0e-6);
+            let r = at[&format!("foot_r.{part}")];
+            let l = at[&name];
+            assert!((l[0] + r[0]).abs() <= 1.0e-9 && (l[1] - r[1]).abs() <= 1.0e-9 && (l[2] - r[2]).abs() <= 1.0e-9, "{sex:?} {part}: {l:?} against the right's {r:?}");
+        }
+    }
+}
+
+/// One node's numbers: name, the `Foot`'s value, and the printed figure with how near.
+type Want = Vec<(&'static str, f64, Option<(f64, f64)>)>;
+
+/// Review 22, point 2: every number each left-foot node carries, by value, against the `Foot` field
+/// or filed row it is made from (to 1e-12) and, where the text prints it, the median two's printed
+/// figure; and each node's ray, read back into the model through `foot_l`'s frame, as parts 2 and
+/// 6 give it (backward, toward `+v`, toward `−v`, up at each `mtp`, along the toe at each tip).
+#[test]
+fn each_foot_number_and_ray_is_the_foots_and_the_texts() {
+    let mm = 1.0e-3;
+    let cm = |v: f64| v / 100.0;
+    let p_mm = |v: f64| Some((v * mm, 0.006 * mm));
+    let p_share = |v: f64| Some((v, 5.0e-7));
+    for sex in [Sex::Male, Sex::Female] {
+        let row = usize::from(sex == Sex::Female);
+        let man = person(sex);
+        let f = Foot::of(&man).unwrap();
+        let (_, _, out) = emitted(&man);
+        let (along, across, breadths, tips, shares, tip_shares, heights, [d, lateral]) = PRINTED[row];
+        let b = f.breadth;
+        // (part, its numbers, its ray in the model: (u, v, w) is (−v, w, u) on the left foot).
+        let mut table: Vec<(String, Want, [f64; 3])> = vec![
+            ("heel.pternion".into(), vec![("ankle_along", 0.245, None)], [0.0, 0.0, -1.0]),
+            (
+                "ball.medial".into(),
+                vec![("along", f.ball, p_mm(BALLS[row][0][0])), ("across", b / 2.0, p_mm(BALLS[row][0][1])), ("height", f.heights[2], p_mm(heights[2])), ("height_filed", cm(T_P8[row]), None)],
+                [-1.0, 0.0, 0.0],
+            ),
+            (
+                "ball.lateral".into(),
+                vec![
+                    ("along", f.lateral, p_mm(lateral)),
+                    ("drop", f.drop, p_mm(d)),
+                    ("outside_ball_filed", cm(T_P27[row]), None),
+                    ("ball_length_filed", cm(T_P24[row]), None),
+                    ("across", -b / 2.0, p_mm(BALLS[row][1][1])),
+                    ("height", f.heights[3], p_mm(heights[3])),
+                    ("height_filed", cm(T_P11[row]), None),
+                ],
+                [1.0, 0.0, 0.0],
+            ),
+        ];
+        for (k, name) in DIGITS.iter().enumerate() {
+            let t = &f.toes[k];
+            let mut mtp: Want = Vec::new();
+            if k == 0 {
+                mtp.extend([
+                    ("foot_length", f.length, p_mm(tips[0])),
+                    ("ball_length", f.ball, p_mm(BALLS[row][0][0])),
+                    ("ball_breadth", b, None),
+                    ("scale", f.scale, p_share(SCALE[row])),
+                    ("foot_length_filed", cm(T_P25[row]), None),
+                    ("ball_breadth_filed", cm(T_P26[row]), None),
+                    ("toe_breadth_13", f.w * b, None),
+                    ("toe_breadth_13_filed", cm(T_P33[row]), None),
+                ]);
+            }
+            mtp.extend([("along", t.base[0], p_mm(along[k])), ("across", t.base[1], p_mm(across[k])), ("share", t.share, p_share(shares[k])), ("breadth", t.share * b, p_mm(breadths[k])), ("turn", 0.0, None)]);
+            match k {
+                0 => mtp.extend([("height", f.heights[0], p_mm(heights[0])), ("height_filed", cm(T_P9[row]), None)]),
+                1 => mtp.extend([("height", f.heights[1], p_mm(heights[1])), ("height_filed", cm(T_P10[row]), None)]),
+                _ => {}
+            }
+            let free = match k {
+                0 | 1 => p_mm(FREES[row][k]),
+                4 => p_mm(AHEAD[row][0]),
+                _ => None,
+            };
+            let tip: Want = if k == 0 {
+                vec![("tip_from_heel", f.length, p_mm(tips[0])), ("free", t.free, free)]
+            } else {
+                vec![
+                    ("tip_from_heel", t.tip, p_mm(tips[k])),
+                    ("share", t.tip_share, p_share(tip_shares[k - 1])),
+                    ("tip_filed", cm(T_SEAL[row][k]), None),
+                    ("hallux_filed", cm(T_SEAL[row][0]), None),
+                    ("free", t.free, free),
+                ]
+            };
+            table.push((format!("{name}.mtp"), mtp, [0.0, 1.0, 0.0]));
+            table.push((format!("{name}.tip"), tip, [0.0, 0.0, 1.0]));
+        }
+        let mut parts: Vec<String> = table.iter().map(|w| w.0.clone()).collect();
+        parts.sort();
+        let mut all = foot_parts();
+        all.sort();
+        assert_eq!(parts, all);
+        for (part, want, model) in &table {
+            let name = format!("foot_l.{part}");
+            let n = out.iter().find(|n| n.name == name).unwrap_or_else(|| panic!("{name}"));
+            let got: Vec<&str> = n.numbers.iter().map(|x| x.name.as_str()).collect();
+            let names: Vec<&str> = want.iter().map(|w| w.0).collect();
+            assert_eq!(got, names, "{sex:?} {name}");
+            for (x, (number, value, printed)) in n.numbers.iter().zip(want) {
+                near(&format!("{sex:?} {name} {number}, the Foot's"), x.value, *value, 1.0e-12);
+                if let Some((p, within)) = printed {
+                    near(&format!("{sex:?} {name} {number}, printed"), x.value, *p, *within);
+                }
+            }
+            // `toe_breadth_13` as a share of `B`: part 8's `W`.
+            if let Some(x) = n.numbers.iter().find(|x| x.name == "toe_breadth_13") {
+                near(&format!("{sex:?} toe_breadth_13 share"), x.value / b, [0.712587, 0.704595][row], 5.0e-7);
+            }
+            // The ray in the model: its components on `foot_l`'s axes summed back.
+            let back = [0, 1, 2].map(|j| (0..3).map(|k| n.direction[k] * f.frame[k][j]).sum::<f64>());
+            for j in 0..3 {
+                near(&format!("{sex:?} {name} ray {j}"), back[j], model[j], 1.0e-6);
+            }
+        }
     }
 }
 
@@ -320,7 +496,7 @@ fn each_number_carries_the_texts_label() {
     ];
     hallux_mtp.extend(mtp(&[("height", "A10", "range"), ("height_filed", "A10", "-")]));
     let table: Vec<(&str, Labels)> = vec![
-        ("heel.pternion", vec![("ankle_along", "corpus ANKLE_ALONG_FOOT", "-")]),
+        ("heel.pternion", vec![("ankle_along", "own", "-")]),
         ("ball.medial", vec![("along", "corpus ball_of_foot_length", "-"), ("across", "own", "-"), ("height", "A10", "range"), ("height_filed", "A10", "-")]),
         (
             "ball.lateral",
@@ -452,6 +628,7 @@ fn each_relation_refuses_by_name() {
         (Faults { tip_of_ball: true, ..d() }, "toe_5", "each tip ahead of its base"),
         (Faults { lateral_forward: true, ..d() }, "toe_5", "the fifth's tip ahead of the lateral ball point"),
         (Faults { toe_height_of_ball: true, ..d() }, "toe_2", "the toes below the ball"),
+        (Faults { hallux_height_of_greatest: true, ..d() }, "hallux", "the hallux under the greatest toe height"),
     ] {
         match with_faults(fault, || crate::homo::plan_for(&man)) {
             Err(PlanRefused::Foot(Refused::Relation { digit: g, relation: r, .. })) => assert_eq!((g, r), (digit, relation)),
