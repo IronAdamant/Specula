@@ -828,6 +828,41 @@ fn the_face_emits_over_review_4s_grid() {
     assert_eq!(grid.len(), 4476);
 }
 
+/// The fingers over review 4's grid (FABRICA, "Features at the nodes", build item 23): every body
+/// the corpus accepts makes the fingers' numbers, no relation refused, and the person's whole plan
+/// (face and fingers) emits on its skeleton, the right hand the left's twins, 46 finger nodes on
+/// each (no mesh is built: the nodes are asked points). A refusal is listed with its body.
+#[test]
+#[ignore = "about 4 minutes, as the face's sweep above: each of 4,476 bodies is made and its plan emitted; run with --include-ignored"]
+fn the_fingers_emit_over_review_4s_grid() {
+    use specula_model::nervus::{planum, sectio::Skeleton, vinculum};
+    let grid = review_grid();
+    let mut refused = Vec::new();
+    for (name, body) in &grid {
+        let man = Homo::new(body, &homo::SHAPING);
+        let plan = match homo::plan_for(&man) {
+            Ok(p) => p,
+            Err(e) => {
+                refused.push(format!("{name}: {e}"));
+                continue;
+            }
+        };
+        let s = Skeleton::of_body(&man.recipe(homo::RESOLUTION)).expect("the skeleton");
+        let (nodes, _) = vinculum::homo_nodes(&man, &s);
+        match planum::emit(&plan, &s, &nodes) {
+            Ok(out) => {
+                let hands = out.iter().filter(|n| n.name.starts_with("hand_")).count();
+                if hands != 2 * homo::manus::HAND_NODES {
+                    refused.push(format!("{name}: {hands} finger nodes"));
+                }
+            }
+            Err(e) => refused.push(format!("{name}: {e}")),
+        }
+    }
+    assert!(refused.is_empty(), "{} of {} bodies refused:\n{}", refused.len(), grid.len(), refused.join("\n"));
+    assert_eq!(grid.len(), 4476);
+}
+
 /// The held bodies whose seat's tape reads furthest over the buttock girth (review 4's grid; the
 /// test above): the man of 1.554 m and 87.8 kg with `waist` +3 (1.904%, the worst held) and with
 /// `hips` +3 (1.644%, the worst of another trait). Each is held, builds closed, says nothing, and
