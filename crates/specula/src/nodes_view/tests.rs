@@ -323,6 +323,22 @@ fn paint_front(w: &crate::world::World, o: &NodesOverlay) -> (NodesDrawn, Painte
     (d, p)
 }
 
+/// A model source whose every model is built (`ready`), or still `building`.
+struct Built(crate::world::ModelState);
+
+impl crate::world::ModelSource for Built {
+    fn resolve(&self, _: &crate::world::ModelSpec) -> Result<crate::world::ResolvedModel, crate::world::WorldError> {
+        Ok(crate::world::ResolvedModel { handle: 1, state: self.0, bounds: Some((Vec3::ZERO, Vec3::ONE)) })
+    }
+}
+
+/// A world whose models are built.
+fn built_world() -> crate::world::World {
+    let mut w = crate::world::World::default();
+    w.set_model_source(Some(Arc::new(Built(crate::world::ModelState::Ready))));
+    w
+}
+
 fn spawn(w: &mut crate::world::World, spec: crate::world::ModelSpec, name: &str, parent: Option<u64>, at: [f32; 3], turn_y_deg: f32, scale: f32) -> u64 {
     let mut s = crate::world::SpawnSpec::model(spec);
     s.name = Some(name.into());
@@ -370,7 +386,7 @@ fn painted_where_worked_out(w: &crate::world::World, entity: &str, fault: Fault,
 
 #[test]
 fn a_moved_turned_scaled_or_parented_model_is_painted_where_worked_out() {
-    let mut w = crate::world::World::default();
+    let mut w = built_world();
     let man = || crate::world::ModelSpec::new(RECIPE);
     spawn(&mut w, man(), "moved", None, [0.3, 0.1, -0.4], 0.0, 1.0);
     // Turned 90 degrees about +Y (x goes to -z, z to x) and scaled by 0.8.
@@ -389,7 +405,7 @@ fn a_moved_turned_scaled_or_parented_model_is_painted_where_worked_out() {
 fn a_model_drawn_without_its_world_matrix_is_seen() {
     // Review 5's seed A: the nodes projected as if the model sat at the origin. The record still
     // agrees with its own answer (that check alone cannot see it); the worked-out pixels do.
-    let mut w = crate::world::World::default();
+    let mut w = built_world();
     spawn(&mut w, crate::world::ModelSpec::new(RECIPE), "moved", None, [0.3, 0.1, -0.4], 0.0, 1.0);
     let e = painted_where_worked_out(&w, "/moved", Fault::ModelIdentity, |p| [p[0] + 0.3, p[1] + 0.1, p[2] - 0.4]).expect_err("the seeded fault is seen");
     assert!(e.contains("worked-out pixel"), "{e}");
@@ -397,8 +413,8 @@ fn a_model_drawn_without_its_world_matrix_is_seen() {
 
 #[test]
 fn the_engine_sides_refusals_are_each_by_name() {
-    use crate::world::{AnimSpec, ModelSpec, Shape, SpawnSpec, World};
-    let mut w = World::default();
+    use crate::world::{AnimSpec, ModelSpec, Shape, SpawnSpec};
+    let mut w = built_world();
     let mut s = SpawnSpec::new(Shape::Cube);
     s.name = Some("box".into());
     w.spawn(s, "t").unwrap();
@@ -451,9 +467,30 @@ fn the_engine_sides_refusals_are_each_by_name() {
     bad.set("params", Json::parse(r#"{"height": 2e9}"#).unwrap());
     assert!(Ask::parse(&bad).is_err(), "a param past model_build's range is refused");
     // Every engine-side code is one the answer gives back by name.
-    for c in ["entity_not_found", "not_a_model", "other_recipe", "other_seed", "other_params", "posed"] {
+    for c in ["entity_not_found", "not_a_model", "other_recipe", "other_seed", "other_params", "posed", "entity_not_built"] {
         assert!(DRAW_REFUSALS.contains(&c), "{c}");
     }
+    // A model not built yet (still building, or with no model source to build it) is refused by
+    // name, with its state and what to try, and nothing is painted over its empty view.
+    let mut building = crate::world::World::default();
+    building.set_model_source(Some(Arc::new(Built(crate::world::ModelState::Building))));
+    spawn(&mut building, ModelSpec::new(RECIPE), "man", None, [0.0; 3], 0.0, 1.0);
+    let mut unresolved = crate::world::World::default();
+    spawn(&mut unresolved, ModelSpec::new(RECIPE), "man", None, [0.0; 3], 0.0, 1.0);
+    for (w, state) in [(&building, "building"), (&unresolved, "unresolved")] {
+        let (d, p) = paint_front(w, &overlay("/man", Fault::None));
+        assert!(p.quads.is_empty() && d.painted.is_empty(), "nothing is painted when not built");
+        let (code, _, f) = d.refused.clone().unwrap_or_else(|| panic!("{state}: drawn"));
+        assert_eq!(code, "entity_not_built");
+        assert_eq!(f, vec![("model_state", Json::from(state)), ("try", Json::from(NOT_BUILT_TRY))]);
+        // The answer gives it back by name, with the entity, its state and what to try.
+        let a = ask(&format!(r#"{{{FRONT}, "kinds": ["joint"], "picture": {{"entity": "/man"}}}}"#));
+        let packet = Json::obj([("overlays", Json::obj([("nodes", d.to_json())]))]);
+        let (code, _, f) = picture_answer(&median_man().1, &a, &median_man().0[0], &packet).expect_err("refused");
+        assert_eq!(code, "entity_not_built");
+        assert_eq!(f, vec![("entity", Json::from("/man")), ("model_state", Json::from(state)), ("try", Json::from(NOT_BUILT_TRY))]);
+    }
+    assert!(definitions()[0].description.contains("entity_not_built"));
 }
 
 #[test]
@@ -996,5 +1033,245 @@ fn a_crowded_two_column_layout_holds_and_says_what_it_could_not_label() {
         assert!(unlabelled > 0, "{words:?}: the columns cannot all be labelled");
         assert_eq!(why("no_room") + why("max_labels") + why("not_placed"), unlabelled, "{words:?}: every unlabelled node says why");
         assert_eq!(why("not_placed"), 0, "{words:?}: the text pass placed every laid-out box");
+    }
+}
+
+// ---- Review 15's fixes: the layout's grid, every dot's disc, grouping, the record's facts ----
+
+/// The layout as it was before its grid: every box tried against every disc and every placed
+/// box, the reference the grid's layout is held to box for box; `(spots, tried, tests)`.
+fn place_all_pairs(wants: &[layout::Want], obstacles: &[layout::Disc], picture: [f32; 2], max: usize) -> (Vec<layout::Spot>, usize, usize) {
+    let mut placed: Vec<[f32; 4]> = Vec::new();
+    let mut spots = Vec::new();
+    let (mut tried, mut tests) = (0usize, 0usize);
+    for w in wants {
+        if placed.len() >= max {
+            spots.push(layout::Spot::None("max_labels"));
+            continue;
+        }
+        let mut free = |size: [f32; 2]| -> Option<[f32; 4]> {
+            if !(size[0] > 0.0 && size[1] > 0.0) {
+                return None;
+            }
+            (0..layout::CANDIDATES).map(|k| layout::candidate(w.disc, size, k)).find(|b| {
+                tried += 1;
+                b[0] >= 0.0
+                    && b[1] >= 0.0
+                    && b[0] + b[2] <= picture[0]
+                    && b[1] + b[3] <= picture[1]
+                    && !obstacles.iter().any(|d| {
+                        tests += 1;
+                        layout::covers(*b, *d)
+                    })
+                    && !placed.iter().any(|p| {
+                        tests += 1;
+                        layout::boxes_overlap(*p, *b)
+                    })
+            })
+        };
+        let spot = match free(w.size) {
+            Some(b) => layout::Spot::Label(b),
+            None => match free(w.index_size) {
+                Some(b) => layout::Spot::Index(b),
+                None => layout::Spot::None("no_room"),
+            },
+        };
+        if let Some(b) = spot.rect() {
+            placed.push(b);
+        }
+        spots.push(spot);
+    }
+    (spots, tried, tests)
+}
+
+/// The grouping as it was before (within [`DOT_RADIUS`] of a group's first member, in the dots'
+/// order): the members of each group.
+fn group_by_first(dots: &[Dot]) -> Vec<Vec<usize>> {
+    let mut groups: Vec<([f32; 2], Vec<usize>)> = Vec::new();
+    for d in dots {
+        let near = |g: &[f32; 2]| {
+            let (dx, dy) = (d.pixel[0] - g[0], d.pixel[1] - g[1]);
+            dx * dx + dy * dy <= DOT_RADIUS * DOT_RADIUS
+        };
+        match groups.iter_mut().find(|g| near(&g.0)) {
+            Some(g) => g.1.push(d.i),
+            None => groups.push((d.pixel, vec![d.i])),
+        }
+    }
+    groups.into_iter().map(|g| g.1).collect()
+}
+
+/// A drawing's wants, as [`lay_out`] makes them with the tests' text pass.
+fn wants_of(d: &Drawing) -> Vec<layout::Want> {
+    let pad = crate::sight_overlay::PAD;
+    let boxed = |t: &str| {
+        let m = measure(t);
+        [m[0] + pad[0] * 2.0, m[1] + pad[1] * 2.0]
+    };
+    d.groups
+        .iter()
+        .map(|g| layout::Want { disc: layout::Disc { at: g.at, r: g.r }, size: boxed(&g.text), index_size: if g.index_text == g.text { [0.0, 0.0] } else { boxed(&g.index_text) } })
+        .collect()
+}
+
+/// The two fixtures lay out box for box as before the grid (each group's disc the obstacles, as
+/// then; and every dot's, as now: the same on them), grouped as before.
+#[test]
+fn the_grid_lays_the_fixtures_out_bit_for_bit_as_before() {
+    let head: Vec<(usize, f32, f32, String, bool)> = FACE_FRONT.iter().map(|&(i, x, y, n)| (i, x, y, n.to_owned(), i >= 329)).collect();
+    let columns: Vec<(usize, f32, f32, String, bool)> = (0..120).map(|k| (k, if k % 2 == 0 { 200.0 } else { 210.0 }, 20.0 + (k / 2) as f32 * 8.0, format!("body.part_{k}"), k % 3 == 0)).collect();
+    let cases = [(&head, [900.0, 900.0], LabelWords::Short), (&columns, [400.0, 600.0], LabelWords::Short), (&columns, [400.0, 600.0], LabelWords::Full), (&columns, [400.0, 600.0], LabelWords::Index)];
+    for (dots, size, words) in cases {
+        let (d, _) = laid_out(dots, size, words);
+        assert_eq!(d.groups.iter().map(|g| g.members.clone()).collect::<Vec<_>>(), group_by_first(&d.dots), "{words:?}: grouped as before");
+        let wants = wants_of(&d);
+        let group_discs: Vec<layout::Disc> = wants.iter().map(|w| w.disc).collect();
+        let dot_discs: Vec<layout::Disc> = d.dots.iter().map(|x| layout::Disc { at: x.pixel, r: disc_radius(x.hollow) }).collect();
+        for obstacles in [&group_discs, &dot_discs] {
+            let (spots, tried, _) = place_all_pairs(&wants, obstacles, size, MAX_LABELS);
+            let bits = |s: &[layout::Spot]| s.iter().map(|s| s.rect().map(|r| r.map(f32::to_bits))).collect::<Vec<_>>();
+            assert_eq!((bits(&d.spots), &d.spots, d.tried), (bits(&spots), &spots, tried), "{words:?}: the same boxes, bit for bit");
+        }
+    }
+}
+
+/// The worst layout counted: 256 dots packed on a 3.5 px grid (no two grouped), the longest
+/// labels, 64 placed; a crowded column; in a few places and orders. The grid's rectangle tests
+/// stay under [`layout::WORST_TESTS`], at least ten times under the old all-pairs bound, and its
+/// boxes are the all-pairs routine's.
+#[test]
+fn the_layouts_worst_case_is_counted_under_its_bound() {
+    assert!(layout::WORST_TESTS * 10 <= 256 * 96 * 320, "ten times under the old bound");
+    let pad = crate::sight_overlay::PAD;
+    let r = disc_radius(true).max(disc_radius(false));
+    let long = [crate::sight_overlay::MAX_LABEL_CHARS as f32 * 7.0 + pad[0] * 2.0, 15.0 + pad[1] * 2.0];
+    let short = [7.0 * 7.0 + pad[0] * 2.0, 15.0 + pad[1] * 2.0];
+    let want = |x: f32, y: f32| layout::Want { disc: layout::Disc { at: [x, y], r }, size: long, index_size: short };
+    let size = [2048.0, 2048.0];
+    let packed = |x0: f32, y0: f32| (0..256).map(|k| want(x0 + (k % 16) as f32 * 3.5, y0 + (k / 16) as f32 * 3.5)).collect::<Vec<_>>();
+    let mut cases: Vec<(&str, Vec<layout::Want>)> = vec![
+        ("packed, middle", packed(1000.0, 1000.0)),
+        ("packed, corner", packed(8.0, 8.0)),
+        ("packed, edge", packed(1000.0, 2000.0)),
+        ("column 3.1 px", (0..256).map(|k| want(1024.0, 600.0 + k as f32 * 3.1)).collect()),
+        ("column 5 px", (0..256).map(|k| want(1024.0, 300.0 + k as f32 * 5.0)).collect()),
+    ];
+    let reversed: Vec<layout::Want> = cases[0].1.iter().rev().copied().collect();
+    cases.push(("packed, reversed", reversed));
+    let mut worst = (0usize, 0usize);
+    for (name, wants) in &cases {
+        let discs: Vec<layout::Disc> = wants.iter().map(|w| w.disc).collect();
+        let laid = layout::place(wants, &discs, size, MAX_LABELS);
+        let (spots, tried, tests) = place_all_pairs(wants, &discs, size, MAX_LABELS);
+        assert_eq!((&laid.spots, laid.tried), (&spots, tried), "{name}: the all-pairs routine's boxes");
+        assert!(laid.spots.iter().filter(|s| s.rect().is_some()).count() <= MAX_LABELS);
+        assert!(laid.tests <= layout::WORST_TESTS, "{name}: {} rectangle tests (all pairs: {tests})", laid.tests);
+        println!("{name}: tried {tried}, tests {} (all pairs {tests})", laid.tests);
+        worst = (worst.0.max(laid.tests), worst.1.max(tests));
+    }
+    println!("worst: grid {} tests, all pairs {}", worst.0, worst.1);
+}
+
+/// Review 15's probe: two dots 2.9 px apart are one group, and the label covers neither (the
+/// second dot's disc is an obstacle too).
+#[test]
+fn every_dots_disc_is_kept_clear() {
+    let dots: Vec<(usize, f32, f32, String, bool)> = vec![(0, 200.0, 200.0, "a.b".into(), false), (1, 202.9, 200.0, "a.c".into(), false)];
+    let (d, rec) = laid_out(&dots, [400.0, 400.0], LabelWords::Short);
+    assert_eq!(d.groups.len(), 1);
+    check_layout(&d, &rec, [400.0, 400.0]);
+    assert_eq!(label_facts(&rec).cover_dots, 0);
+}
+
+/// Review 15's probes: grouping is the connected sets, whatever the order (x = 100, 102.5, 105
+/// is one group both ways), and dots 0.4 px apart are never in two groups.
+#[test]
+fn grouping_is_transitive_and_order_free() {
+    let a = [(0usize, 100.0f32), (1, 102.5), (2, 105.0)];
+    for order in [[0usize, 1, 2], [2, 1, 0], [1, 2, 0]] {
+        let dots: Vec<(usize, f32, f32, String, bool)> = order.iter().map(|&o| (a[o].0, a[o].1, 100.0, format!("n.{o}"), false)).collect();
+        let (d, rec) = laid_out(&dots, [400.0, 400.0], LabelWords::Short);
+        assert_eq!(d.groups.iter().map(|g| g.members.clone()).collect::<Vec<_>>(), vec![vec![0, 1, 2]], "{order:?}");
+        assert_eq!(d.groups[0].at, [100.0, 100.0], "a group's place is its lowest node's");
+        check_layout(&d, &rec, [400.0, 400.0]);
+    }
+    // A at 0, B at 2.9, C at 3.3: B is within reach of both, so one group (before: B joined A, C
+    // started its own, 0.4 px from B).
+    let dots: Vec<(usize, f32, f32, String, bool)> = [(0usize, 100.0f32), (1, 102.9), (2, 103.3)].iter().map(|&(i, x)| (i, x, 100.0, format!("n.{i}"), false)).collect();
+    let (d, rec) = laid_out(&dots, [400.0, 400.0], LabelWords::Short);
+    assert_eq!(d.groups.len(), 1);
+    check_layout(&d, &rec, [400.0, 400.0]);
+    // Far apart, three groups in node order.
+    let dots: Vec<(usize, f32, f32, String, bool)> = [(5usize, 300.0f32), (2, 100.0), (9, 200.0)].iter().map(|&(i, x)| (i, x, 100.0, format!("n.{i}"), false)).collect();
+    let (d, _) = laid_out(&dots, [400.0, 400.0], LabelWords::Short);
+    assert_eq!(d.groups.iter().map(|g| g.members.clone()).collect::<Vec<_>>(), vec![vec![2], vec![5], vec![9]]);
+}
+
+/// The record's facts count what they say: a label over a dot, two boxes over each other, and a
+/// label away from its dot with no leader, each once; a leader drawn to it takes the last away.
+/// Review 15's seeds c and d (never counting a cover; never counting a missing leader) are seen.
+#[test]
+fn the_records_label_facts_count_covers_overlaps_and_missing_leaders() {
+    let rec = |leaders: &str| {
+        Json::parse(&format!(
+            r#"{{"pixels": [[0, 100, 100, "solid"], [1, 300, 100, "hollow"]],
+                 "labels": {{"boxes": [[0, 96, 90, 40, 19, "label"], [1, 120, 85, 40, 19, "label"]], "leaders": [{leaders}], "together": []}}}}"#
+        ))
+        .unwrap()
+    };
+    let facts = |f: LabelFacts| (f.boxes, f.cover_dots, f.overlap, f.leaders_missing);
+    assert_eq!(facts(label_facts(&rec(""))), (2, 1, 1, 1));
+    assert_eq!(facts(label_facts(&rec("[1, 160, 94, 300, 100]"))), (2, 1, 1, 0), "a leader to the far label");
+    for seed in [Fault::NeverCover, Fault::NeverMissingLeader] {
+        assert_ne!(facts(label_facts_with(&rec(""), seed)), (2, 1, 1, 1), "{seed:?} is seen");
+    }
+}
+
+/// A ring and a solid dot at one pixel: the ring is painted after (on top), whatever the
+/// drawing's order; the dots read back keep the drawing's order; the record says the order.
+#[test]
+fn a_ring_is_painted_over_a_solid_dot_and_the_record_says_so() {
+    let d = Drawing { dots: vec![Dot { i: 0, pixel: [50.0, 50.0], kind: Kind::Joint, hollow: true }, Dot { i: 1, pixel: [50.0, 50.0], kind: Kind::Joint, hollow: false }], ..Drawing::default() };
+    let mut p = Painter::new(Mat4::IDENTITY, 100, 100);
+    let (dots, _) = paint_all(&d, &mut p);
+    assert_eq!(dots.iter().map(|x| (x.0, x.2)).collect::<Vec<_>>(), vec![(0, true), (1, false)]);
+    let at = |hollow: bool| p.quads.iter().position(|q| if hollow { q.radius == HOLLOW_RADIUS && q.border == HOLLOW_WIDTH } else { q.radius == DOT_RADIUS && q.border == 0.0 }).unwrap();
+    assert!(at(false) < at(true), "the solid dot first, the ring over it");
+    let rec = NodesDrawn { entity: "/man".into(), ..NodesDrawn::default() }.to_json();
+    assert_eq!(rec.get("legend").and_then(|l| l.get("order")), Some(&Json::from(PAINT_ORDER)));
+}
+
+/// The real worst answer: the median man at 256 nodes and 512 links, detailed, full labels, so
+/// far off that every drawn node is at one pixel (one group). Its text is under the ceiling with
+/// the documented cuts, and under what the fit held for it; each node lists at most four others.
+#[test]
+fn the_worst_picture_answer_holds_its_ceiling() {
+    let (people, nodes) = median_man();
+    let a = ask(r#"{"eye": [0, 0.9, 5], "target": [0, 0.9, 0], "ortho": {"height_m": 2000}, "width": 400, "height": 600, "response_format": "detailed", "max_nodes": 256, "max_links": 512, "picture": {"entity": "/man", "labels": "full"}}"#);
+    let a = fit(nodes, &a, ANSWER_BYTES);
+    let mut w = built_world();
+    spawn(&mut w, crate::world::ModelSpec::new(RECIPE), "man", None, [0.0; 3], 0.0, 1.0);
+    let v = a.view.unwrap();
+    let o = NodesOverlay { entity: "/man".into(), recipe: RECIPE.into(), params: vec![], seed: None, nodes: nodes.clone(), ask: a.clone(), fault: Fault::None };
+    let mut p = Painter::new(v.camera.view_proj(v.width, v.height), v.width, v.height);
+    let mut d = paint_on(&w, &o, v.camera, v.width, v.height, &mut p, &mut measure);
+    assert!(d.refused.is_none(), "{:?}", d.refused);
+    let (placed, _) = crate::sight_overlay::place_labels(std::mem::take(&mut p.labels), [v.width as f32, v.height as f32], MAX_LABELS, &mut measure);
+    d.placed(placed.iter().map(|l| (l.text.as_str(), l.rect)), true);
+    let rec = Json::parse(&d.to_json().to_string()).unwrap();
+    let packet = Json::obj([("overlays", Json::obj([("nodes", rec)])), ("image", Json::from("captures/frame_0001.png")), ("packet", Json::from("captures/frame_0001.json"))]);
+    let j = picture_answer(nodes, &a, &people[0], &packet).unwrap_or_else(|e| panic!("{} {}", e.0, e.1));
+    let bytes = j.to_string().len();
+    let drawn: Vec<&Json> = list(&j, "nodes").iter().filter(|n| n.get("drawn") == Some(&Json::Bool(true))).collect();
+    let together = list(j.get("picture").and_then(|p| p.get("labels")).unwrap(), "together");
+    println!("worst picture answer: {bytes} bytes, {} nodes drawn, {} in one group, held {}", drawn.len(), together.first().and_then(Json::as_array).map_or(0, |g| g.len()), held_bytes(nodes, &a));
+    // (The fit cuts 256 to 175 shown at this ceiling: the documented cut.)
+    assert!(drawn.len() >= 150 && together.len() == 1, "every drawn node at one place: one group");
+    assert!(drawn.iter().all(|n| n.get("group") == Some(&Json::from(0usize)) && n.get("coincides_with").and_then(Json::as_array).is_some_and(|c| c.len() <= COINCIDES_LISTS)));
+    assert!(drawn.iter().any(|n| n.get("coincides_more").is_some()));
+    assert!(bytes <= ANSWER_BYTES, "{bytes} > {ANSWER_BYTES}");
+    assert!(bytes <= held_bytes(nodes, &a), "{bytes}: past what the fit held for it ({})", held_bytes(nodes, &a));
+    if a.trimmed.is_some() {
+        assert_eq!(j.get("cut").and_then(|c| c.get("ceiling_bytes")), Some(&Json::from(ANSWER_BYTES)), "the cut says so");
     }
 }

@@ -50,8 +50,9 @@
 //! - **Drawn:** each shown, placed node in the frame a dot ([`DOT_RADIUS`] px over a dark rim
 //!   [`RIM`] px wider; colour by kind: [`JOINT`], [`STATION`], [`PLACE`], [`LANDMARK`]); each shown
 //!   link whose two ends are drawn a line ([`BONE`] 2.5 px, [`PARENT`] 1.5 px, [`RING`] 1.5 px);
-//!   dots within [`DOT_RADIUS`] of each other one group with one label of their indices
-//!   (`"343+344"`; each node says `coincides_with`), every other dot labelled `"i last_segment"`
+//!   dots joined by a chain within [`DOT_RADIUS`] of each other one group with one label of their
+//!   indices (`"343+344"`; each node names its `group`, listed once in the record's `together`,
+//!   and at most [`COINCIDES_LISTS`] others in `coincides_with`), every other dot labelled `"i last_segment"`
 //!   (`picture.labels`: `short`, `full` or `index`), at most [`MAX_LABELS`] labels laid out by
 //!   [`layout`] so that none covers a dot or another label, with a leader line where a label is
 //!   not beside its dot; where no box is free, the index alone, else nothing, and the node says
@@ -71,7 +72,8 @@
 //!   back off the engine thread (d). Not built: the overlay is drawn on top of everything (an
 //!   x-ray, as every overlay) and every drawn node says `hidden: "unknown"`.
 //! - **At rest only:** an entity playing an animation is refused (`posed`), as is one whose model
-//!   is another recipe or other parameters than the call's.
+//!   is another recipe or other parameters than the call's, and one whose model is not built yet
+//!   (`entity_not_built`, with its `model_state` and what to try).
 
 use crate::response::Format;
 use crate::sight::{Camera, Projection};
@@ -104,10 +106,12 @@ pub const CONCISE_BYTES: usize = 16 * 1024;
 /// says so, with the ceiling and what was asked; a filter (kinds, bone, prefix) reaches the rest.
 pub const ANSWER_BYTES: usize = 192 * 1024;
 /// What a picture adds to the numbers' answer, held as at most: the whole (the record's summary
-/// and `one_source`), and each shown node (its marks, a pixel the drawn view may give where the
-/// model's frame had none) and link (a `lines_differ` pair, its `pixels`).
+/// and `one_source`), and each shown node (its marks, `group` and at most [`COINCIDES_LISTS`]
+/// others with `coincides_more`, its rows in the record's `together`, `nodes_placed` and
+/// `unlabelled`, a pixel the drawn view may give where the model's frame had none) and link (a
+/// `lines_differ` pair, its `pixels`).
 const PICTURE_FIXED: usize = 16 * 1024;
-const PICTURE_PER_NODE: usize = 128;
+const PICTURE_PER_NODE: usize = 256;
 const PICTURE_PER_LINK: usize = 32;
 /// A bound is written at least this, metres (rounded up: sound), and null past [`MOST_BOUND`].
 pub const LEAST_BOUND: f64 = 1.0e-9;
@@ -466,6 +470,11 @@ pub enum Fault {
     HollowSolid,
     /// A node asked and not placed drawn at its parent's pixel (build item 4's seed).
     HollowAtParent,
+    /// The record's facts never count a label covering a dot (review 15's seed c).
+    NeverCover,
+    /// The record's facts never count a label away from its dot with no leader (review 15's
+    /// seed d).
+    NeverMissingLeader,
 }
 
 /// A node's point: coordinates and each one's bound (`None`: an estimate).
@@ -1122,8 +1131,8 @@ pub struct Line {
 pub struct Drawing {
     pub dots: Vec<Dot>,
     pub lines: Vec<Line>,
-    /// The dots by place: nodes whose pixels lie within [`DOT_RADIUS`] of a group's first
-    /// member's join it, in the dots' order; each group gets one label.
+    /// The dots by place ([`group`]): nodes joined by a chain of pixels within [`DOT_RADIUS`]
+    /// of each other, in the order of their lowest nodes; each group gets one label.
     pub groups: Vec<Group>,
     /// Where each group's label went ([`lay_out`]; empty until laid out), by group.
     pub spots: Vec<layout::Spot>,
@@ -1187,23 +1196,56 @@ fn index_text(members: &[usize]) -> String {
     }
 }
 
-/// The dots by place ([`Drawing::groups`]).
+/// The dots by place ([`Drawing::groups`]): the connected sets of "within [`DOT_RADIUS`] of
+/// each other" (so the same whatever the dots' order), found through a [`layout::Grid`] of the
+/// dots (each looks only at the dots in the buckets its reach touches). A group's members are in
+/// node order, its place its lowest node's pixel; the groups are in the order of their lowest
+/// nodes.
 pub fn group(dots: &[Dot], name: &dyn Fn(usize) -> String, words: LabelWords) -> Vec<Group> {
-    let mut groups: Vec<Group> = Vec::new();
     let near = DOT_RADIUS * DOT_RADIUS;
-    for dot in dots {
-        let r = disc_radius(dot.hollow);
-        match groups.iter_mut().find(|g| {
-            let (dx, dy) = (dot.pixel[0] - g.at[0], dot.pixel[1] - g.at[1]);
-            dx * dx + dy * dy <= near
-        }) {
-            Some(g) => {
-                g.members.push(dot.i);
-                g.r = g.r.max(r);
+    let lo = dots.iter().fold([f32::MAX; 2], |m, d| [m[0].min(d.pixel[0]), m[1].min(d.pixel[1])]);
+    let hi = dots.iter().fold([f32::MIN; 2], |m, d| [m[0].max(d.pixel[0]), m[1].max(d.pixel[1])]);
+    let mut grid = layout::Grid::new(lo, [hi[0] - lo[0], hi[1] - lo[1]]);
+    for d in dots {
+        grid.insert([d.pixel[0], d.pixel[1], 0.0, 0.0]);
+    }
+    fn root(up: &mut [usize], mut k: usize) -> usize {
+        while up[k] != k {
+            up[k] = up[up[k]];
+            k = up[k];
+        }
+        k
+    }
+    let mut up: Vec<usize> = (0..dots.len()).collect();
+    for (a, d) in dots.iter().enumerate() {
+        let mut mates = Vec::new();
+        grid.any([d.pixel[0] - DOT_RADIUS, d.pixel[1] - DOT_RADIUS, DOT_RADIUS * 2.0, DOT_RADIUS * 2.0], |b| {
+            let (dx, dy) = (d.pixel[0] - dots[b].pixel[0], d.pixel[1] - dots[b].pixel[1]);
+            if b > a && dx * dx + dy * dy <= near {
+                mates.push(b);
             }
-            None => groups.push(Group { members: vec![dot.i], at: dot.pixel, r, text: String::new(), index_text: String::new() }),
+            false
+        });
+        for b in mates {
+            let (ra, rb) = (root(&mut up, a), root(&mut up, b));
+            up[ra.max(rb)] = ra.min(rb);
         }
     }
+    // Each set's dots (by position in `dots`), then in node order.
+    let mut sets: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for k in 0..dots.len() {
+        let r = root(&mut up, k);
+        sets.entry(r).or_default().push(k);
+    }
+    let mut groups: Vec<Group> = sets
+        .into_values()
+        .map(|mut s| {
+            s.sort_by_key(|&k| dots[k].i);
+            let r = s.iter().fold(0.0f32, |m, &k| m.max(disc_radius(dots[k].hollow)));
+            Group { members: s.iter().map(|&k| dots[k].i).collect(), at: dots[s[0]].pixel, r, text: String::new(), index_text: String::new() }
+        })
+        .collect();
+    groups.sort_by_key(|g| g.members[0]);
     for g in &mut groups {
         g.text = label_text(&g.members, &name(g.members[0]), words);
         g.index_text = index_text(&g.members);
@@ -1228,9 +1270,11 @@ pub fn lay_out(d: &mut Drawing, size: [f32; 2], measure: &mut dyn FnMut(&str) ->
             index_size: if g.index_text == g.text { [0.0, 0.0] } else { boxed(&g.index_text) },
         })
         .collect();
-    let (spots, tried) = layout::place(&wants, size, MAX_LABELS);
-    d.spots = spots;
-    d.tried = tried;
+    // (Every dot's disc is kept clear, not only each group's place.)
+    let discs: Vec<layout::Disc> = d.dots.iter().map(|x| layout::Disc { at: x.pixel, r: disc_radius(x.hollow) }).collect();
+    let laid = layout::place(&wants, &discs, size, MAX_LABELS);
+    d.spots = laid.spots;
+    d.tried = laid.tried;
 }
 
 /// A label's leader line (from the box's nearest point to its dot), where the box does not touch
@@ -1310,8 +1354,13 @@ pub type Leader = (usize, [f32; 2], [f32; 2]);
 /// A dot as painted: its node, its pixel, and whether it is hollow.
 pub type PaintedDot = (usize, [f32; 2], bool);
 
-/// [`paint_styled`], and the leader lines it gave the painter. The order: links, then leaders,
-/// then dots, then the labels (requests at their laid-out boxes, placed by the text pass).
+/// The order things are painted in, each over the ones before ([`paint_all`]; the record's
+/// legend says it): a ring is on top of a solid dot at its pixel.
+pub const PAINT_ORDER: &str = "links, leaders, dots (solid then hollow), labels";
+
+/// [`paint_styled`], and the leader lines it gave the painter. The order is [`PAINT_ORDER`]: links,
+/// then leaders, then the solid dots, then the hollow ones, then the labels (requests at their
+/// laid-out boxes, placed by the text pass). The dots read back are in the drawing's order.
 pub fn paint_all(d: &Drawing, p: &mut Painter) -> (Vec<PaintedDot>, Vec<Leader>) {
     for l in &d.lines {
         let (color, width) = line_style(l.kind);
@@ -1324,15 +1373,16 @@ pub fn paint_all(d: &Drawing, p: &mut Painter) -> (Vec<PaintedDot>, Vec<Leader>)
             leaders.push((g.members[0], from, to));
         }
     }
-    let mut out = Vec::with_capacity(d.dots.len());
-    for dot in &d.dots {
-        let start = p.quads.len();
-        paint_dot(dot, p);
-        let own = p.quads[start..].iter().find(|q| q.triangle.is_none() && q.texture.is_none() && ((q.radius == DOT_RADIUS && q.border == 0.0) || (q.radius == HOLLOW_RADIUS && q.border == HOLLOW_WIDTH)));
-        if let Some(q) = own {
-            out.push((dot.i, [q.rect[0] + q.rect[2] * 0.5, q.rect[1] + q.rect[3] * 0.5], q.border > 0.0));
+    let mut out: Vec<Option<PaintedDot>> = vec![None; d.dots.len()];
+    for hollow in [false, true] {
+        for (k, dot) in d.dots.iter().enumerate().filter(|(_, x)| x.hollow == hollow) {
+            let start = p.quads.len();
+            paint_dot(dot, p);
+            let own = p.quads[start..].iter().find(|q| q.triangle.is_none() && q.texture.is_none() && ((q.radius == DOT_RADIUS && q.border == 0.0) || (q.radius == HOLLOW_RADIUS && q.border == HOLLOW_WIDTH)));
+            out[k] = own.map(|q| (dot.i, [q.rect[0] + q.rect[2] * 0.5, q.rect[1] + q.rect[3] * 0.5], q.border > 0.0));
         }
     }
+    let out: Vec<PaintedDot> = out.into_iter().flatten().collect();
     for (k, (g, spot)) in d.groups.iter().zip(&d.spots).enumerate() {
         let text = if matches!(spot, layout::Spot::Index(_)) { &g.index_text } else { &g.text };
         if let Some(rect) = spot.rect() {
@@ -1403,10 +1453,13 @@ pub struct NodesDrawn {
 }
 
 /// Refusal codes the engine side may give (a picture's answer names them).
-const DRAW_REFUSALS: [&str; 6] = ["entity_not_found", "not_a_model", "other_recipe", "other_seed", "other_params", "posed"];
+const DRAW_REFUSALS: [&str; 7] = ["entity_not_found", "not_a_model", "other_recipe", "other_seed", "other_params", "posed", "entity_not_built"];
 
 /// The fields a refusal of the engine side may carry (the record's, given back by the answer).
-const REFUSAL_FIELDS: [&str; 4] = ["entity_recipe", "asked_recipe", "entity_seed", "asked_seed"];
+const REFUSAL_FIELDS: [&str; 6] = ["entity_recipe", "asked_recipe", "entity_seed", "asked_seed", "model_state", "try"];
+
+/// What an entity whose model is not built yet is told to do.
+pub const NOT_BUILT_TRY: &str = "model_build the recipe, or call again when the model is built";
 
 /// One recipe path by the engine's rules: a model entity's is checked by
 /// [`crate::world::validate_recipe_path`] (forward slashes, compared exactly, as `model_build`
@@ -1518,6 +1571,7 @@ impl NodesDrawn {
                 ("ring", Json::from(hex(RING.0))),
                 ("feature", Json::from(hex(FEATURE.0))),
                 ("hollow", Json::from("a ring: a node asked and not placed (in numbers only, or not read), at its asked point, through the surface")),
+                ("order", Json::from(PAINT_ORDER)),
             ]),
         );
         j
@@ -1585,6 +1639,12 @@ pub fn paint_on(world: &crate::world::World, o: &NodesOverlay, camera: Camera, w
             )),
             Some(m) if m.params != o.params => Some(("other_params", format!("'{}' is built with other parameter values than the call's 'params'", echo(&o.entity)), vec![])),
             Some(_) if e.anim.is_some() => Some(("posed", "the entity plays an animation: nodes are drawn at rest only, until a node can follow its bone's pose (NERVUS.md, section 3 (a))".to_owned(), vec![])),
+            // (Nodes over a model not built would sit on an empty view.)
+            Some(_) if e.model_state() != "ready" => Some((
+                "entity_not_built",
+                format!("'{}' has no built model yet ({})", echo(&o.entity), e.model_state()),
+                vec![("model_state", Json::from(e.model_state())), ("try", Json::from(NOT_BUILT_TRY))],
+            )),
             Some(_) => {
                 let model = if o.fault == Fault::ModelIdentity { Mat4::IDENTITY } else { e.model() };
                 let view = View { camera, width, height, model };
@@ -1689,6 +1749,10 @@ pub struct LabelFacts {
 }
 
 pub fn label_facts(rec: &Json) -> LabelFacts {
+    label_facts_with(rec, Fault::None)
+}
+
+fn label_facts_with(rec: &Json, fault: Fault) -> LabelFacts {
     let rows = |o: Option<&Json>, k: &str| o.and_then(|l| l.get(k)).and_then(Json::as_array).map(|a| a.to_vec()).unwrap_or_default();
     let num = |t: &Json, k: usize| t.as_array().and_then(|a| a.get(k)).and_then(Json::as_f64).map(|v| v as f32);
     let ix = |t: &Json| t.as_array().and_then(|a| a.first()).and_then(Json::as_u64).map(|i| i as usize);
@@ -1711,10 +1775,12 @@ pub fn label_facts(rec: &Json) -> LabelFacts {
     let leaders: Vec<usize> = rows(labels, "leaders").iter().filter_map(ix).collect();
     let mut f = LabelFacts { boxes: boxes.len(), leaders: leaders.len(), ..LabelFacts::default() };
     for (k, &(i, b)) in boxes.iter().enumerate() {
-        f.cover_dots += discs.values().filter(|d| layout::covers(b, **d)).count();
+        if fault != Fault::NeverCover {
+            f.cover_dots += discs.values().filter(|d| layout::covers(b, **d)).count();
+        }
         f.overlap += boxes[k + 1..].iter().filter(|o| layout::boxes_overlap(o.1, b)).count();
         let touches = i.and_then(disc_of).is_some_and(|d| layout::touches(b, d));
-        if !touches && !i.is_some_and(|i| leaders.contains(&i)) {
+        if !touches && !i.is_some_and(|i| leaders.contains(&i)) && fault != Fault::NeverMissingLeader {
             f.leaders_missing += 1;
         }
     }
@@ -1741,6 +1807,9 @@ fn count_labels(j: &mut Json) {
         }
     }
 }
+
+/// Most other nodes a node's `coincides_with` lists (the rest: `coincides_more`).
+pub const COINCIDES_LISTS: usize = 4;
 
 fn mark_dots(j: &mut Json, rec: &Json) -> (usize, Vec<usize>, usize) {
     let ix = |v: &Json| v.as_u64().map(|i| i as usize);
@@ -1791,8 +1860,13 @@ fn mark_dots(j: &mut Json, rec: &Json) -> (usize, Vec<usize>, usize) {
                     if index_shown.contains(&i) {
                         n.set("index_shown", Json::from(true));
                     }
-                    // (Nodes at one place in the picture share one dot and one label: each says
-                    // which others, beside a ring on its parent's dot from the numbers.)
+                    // (Nodes at one place in the picture share one dot and one label: each names
+                    // its group, listed whole once in the record's `together`, and at most
+                    // [`COINCIDES_LISTS`] of the others, beside a ring on its parent's dot from
+                    // the numbers; the rest counted, so a node's marks stay bounded.)
+                    if let Some(g) = together.iter().position(|g| g.contains(&i)) {
+                        n.set("group", Json::from(g));
+                    }
                     let mut with: Vec<usize> = mates(i);
                     if let Some(k) = n.get("coincides_with").and_then(Json::as_array).map(|a| a.iter().filter_map(ix).collect::<Vec<_>>()) {
                         with.extend(k);
@@ -1800,7 +1874,10 @@ fn mark_dots(j: &mut Json, rec: &Json) -> (usize, Vec<usize>, usize) {
                     with.sort_unstable();
                     with.dedup();
                     if !with.is_empty() {
-                        n.set("coincides_with", Json::arr(with.iter().map(|k| Json::from(*k))));
+                        n.set("coincides_with", Json::arr(with.iter().take(COINCIDES_LISTS).map(|k| Json::from(*k))));
+                    }
+                    if with.len() > COINCIDES_LISTS {
+                        n.set("coincides_more", Json::from(with.len() - COINCIDES_LISTS));
                     }
                 } else {
                     n.set("drawn", Json::from(false));
@@ -1841,8 +1918,24 @@ pub fn picture(tools: &crate::tools::Tools, session: &specula_protocol::SessionI
     if out.is_error {
         return Ok(out);
     }
-    let failed = |w: &str| ("picture_failed", format!("the frame came back without {w}"), vec![]);
-    let packet = out.content.iter().find_map(|c| if let specula_protocol::Content::Text(t) = c { Json::parse(t).ok() } else { None }).ok_or_else(|| failed("a packet"))?;
+    let packet = out.content.iter().find_map(|c| if let specula_protocol::Content::Text(t) = c { Json::parse(t).ok() } else { None }).ok_or_else(|| picture_failed("a packet"))?;
+    let j = picture_answer(&overlay.nodes, ask, person, &packet)?;
+    let mut content = vec![specula_protocol::Content::Text(j.to_string())];
+    content.extend(out.content.into_iter().filter(|c| matches!(c, specula_protocol::Content::Image { .. })));
+    Ok(ToolOutput { content, is_error: false })
+}
+
+fn picture_failed(w: &str) -> Refusal {
+    ("picture_failed", format!("the frame came back without {w}"), vec![])
+}
+
+/// The picture's answer from the frame's packet (its `overlays.nodes` record): the answer at the
+/// view the engine drew with, each node marked from the record, and the record's facts.
+fn picture_answer(nodes: &Nodes, ask: &Ask, person: &PersonPart, packet: &Json) -> Result<Json, Refusal> {
+    let failed = picture_failed;
+    let Some(pic) = &ask.picture else {
+        return Err(("invalid_argument", "no 'picture' asked".into(), vec![]));
+    };
     let rec = packet.get("overlays").and_then(|o| o.get("nodes")).ok_or_else(|| failed("its nodes overlay"))?;
     if let Some(r) = rec.get("refused") {
         let code = r.get("code").and_then(Json::as_str).and_then(|c| DRAW_REFUSALS.into_iter().find(|k| *k == c)).unwrap_or("picture_failed");
@@ -1851,8 +1944,8 @@ pub fn picture(tools: &crate::tools::Tools, session: &specula_protocol::SessionI
         return Err((code, r.get("message").and_then(Json::as_str).unwrap_or("").to_owned(), fields));
     }
     let drawn_view = rec.get("view").and_then(view_from).ok_or_else(|| failed("the view it drew with"))?;
-    let mut j = answer(&overlay.nodes, &Ask { view: Some(drawn_view), ..ask.clone() }, Fault::None);
-    let m = mark(&mut j, rec, &overlay.nodes);
+    let mut j = answer(nodes, &Ask { view: Some(drawn_view), ..ask.clone() }, Fault::None);
+    let m = mark(&mut j, rec, nodes);
     let lf = label_facts(rec);
     count_labels(&mut j);
     j.set("recipe", Json::from(ask.recipe.as_str()));
@@ -1891,9 +1984,7 @@ pub fn picture(tools: &crate::tools::Tools, session: &specula_protocol::SessionI
         }
     }
     j.set("picture", pic_json);
-    let mut content = vec![specula_protocol::Content::Text(j.to_string())];
-    content.extend(out.content.into_iter().filter(|c| matches!(c, specula_protocol::Content::Image { .. })));
-    Ok(ToolOutput { content, is_error: false })
+    Ok(j)
 }
 
 /// The tool's schema.
@@ -1986,8 +2077,10 @@ pub fn definitions() -> Vec<ToolDef> {
                       connection's thread (about 9,000 field readings). With 'picture': {entity} the same call takes a \
                       sight_frame of that model entity (clay by default) with the nodes drawn as dots, the links as lines and \
                       at most 64 labels (placed so that none covers a dot or another label; nodes at one place share one \
-                      label and say coincides_with), at the entity's world matrix; every node says whether it was drawn and \
-                      labelled (or label_why), from the frame record (hidden by the surface: not yet known)."
+                      label, and each names its group in the record's together and at most 4 others in coincides_with), at \
+                      the entity's world matrix; every node says whether it was drawn and labelled (or label_why), from the \
+                      frame record (hidden by the surface: not yet known). An entity whose model is not built yet is refused \
+                      (entity_not_built, with its model_state)."
             .into(),
         input_schema: Json::obj([("type", Json::from("object")), ("properties", Json::obj(props)), ("required", Json::arr([Json::from("recipe")]))]),
     }]

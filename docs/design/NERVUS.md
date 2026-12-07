@@ -1394,8 +1394,23 @@ disagree.
   two nodes' bounds by the triangle inequality) and in pixels as drawn.
 - **Each node in the answer:** name, kind, bone and `t`, its point (3D, a reading), its pixel as drawn
   and hidden or not, the measures through it (section 2), and the mesher's error there.
+- **Labels, as built** (`nodes_view::layout`; review 15): `picture.labels` says a label's words:
+  `short` (`"332 menton"`, the default), `full` (`"332 head.face.menton"`) or `index` (`"332"`).
+  Dots joined by a chain within 3 px of each other are one group, whatever their order, at its
+  lowest node's pixel, with one label of its indices (`"54+57+59+68"`); each node names its
+  `group` (listed whole once in the record's `together`) and at most four others in
+  `coincides_with`, the rest counted in `coincides_more`. At most 64 labels, each tried at 48
+  places round its dot (six rings of eight) and taken at the first wholly inside the picture that
+  covers no dot's disc and no other label; past them the index alone, else none. A label away
+  from its dot gets a leader line. A node not labelled says `label_why`: `no_room` (its index may
+  show: `index_shown`), `max_labels`, or `not_placed` (the text pass did not place it). The
+  dots' discs and placed labels are kept in 32 px buckets, so the work on the engine thread is
+  counted and bounded. The answer's `one_source` reads the record as painted: label boxes,
+  labels covering dots, labels over each other, leaders and leaders missing. The paint order is
+  in the legend (links, leaders, solid dots then rings, labels: a ring is on top). An entity
+  whose model is not built yet is refused (`entity_not_built`, its `model_state`, what to try).
 - **Bounds:** at most 256 nodes and 512 links an answer, the rest counted and named by bone; at most
-  64 labels drawn (the others a numbered dot, the number in the list); the concise answer at its
+  64 labels drawn (above); the concise answer at its
   defaults under 16 KB, and any answer, detailed and with its picture included, at most 196,608
   bytes (`nodes_view::ANSWER_BYTES`): past it, nodes and links are cut from the end before
   anything is drawn and the answer's `cut` says so. Every bound is written rounded up to three
