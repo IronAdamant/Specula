@@ -3196,8 +3196,10 @@ millimetres):
    0.39; 1.03 farther apart.
 4. Side view: the gonion is 2.25; 1.63 nearer the tragion in depth (`f_go` 7.75; 8.37 from 10), at
    the height it had (P13 is kept).
-5. Every other face node is at the pixel it had (the pogonion, menton, sellion, the eyes' corners'
-   depth): a pin of the asked points, not a reading by eye.
+5. Every other face node is at the place it had (the pogonion, menton, sellion, the brows): a pin
+   of the asked points, not a reading by eye. The eyes' depth is the exception, on the woman only:
+   her `set` goes from 12 to 11.1245, so her five eye nodes on each side come 0.8755 forward; the
+   man's do not move (review 14).
 
 **The build list of this section** (one coder an item):
 
@@ -3240,8 +3242,8 @@ millimetres):
   figures are redone as text first** at F5's new lid edge (12.18; 12.17 above `T`, from 12.37;
   12.69): done below ("Item (c)'s text"). Tests: each default against the B10 values as typed; the
   relations above on the median two and the forty; P5 attached and no body refused by it over the
-  grid (`the_face_emits_over_review_4s_grid`, ignored by default, run by hand); the burial by 7.1's
-  reading pinned on the median two. Depends on (a), (b).
+  grid (`the_face_emits_over_review_4s_grid`, ignored by default, run by hand). Owed: the burial by 7.1's
+  reading is not pinned by any test (no instrument reads it; review 14). Depends on (a), (b).
 - (d) **The comparisons as readings**, pinned and never targets: glabella over sellion (P1), the
   corner behind the sellion (P5), the face's depth from the tragion at the sellion, the outer corner
   and the glabella (P1, P5, item (f)), the gonion's depth against the other two levelled
@@ -3285,8 +3287,8 @@ millimetres):
 ratio** (2026-12-07, text only; nothing is built. Corrected after review 13 of the nodes lane, and
 recomputed under the lead's new decision of the same day, below.) It redoes section 4's "The eyes
 against the column (C3), derived" with F5's new `height` and the new rule for the eye's depth.
-Millimetres, man; woman. The arithmetic was done in f64 and is rounded here; the item pins its
-own values.
+Millimetres, man; woman. The arithmetic was done in f64 and is rounded here; the item's tests pin
+the defaults, the sums and the grid's extremes of `set`, and no test pins the burial figures (below).
 
 *The decision (the lead's, 2026-12-07; the engine's own estimate).* The first draft of this part
 made `set` a ratio of the head's length, with `back` the fixed eyeball radius. Under that rule
@@ -3361,8 +3363,8 @@ recedes faster below its apex, which only adds burial.
 *Two readings of the column.* (i) **7.1's** (DISTANCE_FIELDS 7.1 and 7.12, `caro`'s `slopes`): the
 half breadth `A` and `q⁺ = B⁺/A` are Hermite pieces through the stations, slopes the harmonic mean
 of the neighbouring rises and level where they differ in sign. Between stations 5 and 6 `A`'s
-slope is level at station 5 (4 to 5 rises, 5 to 6 falls). **This is the field's own reading; the
-item pins it.** (ii) **The linear reading**, the old paragraph's (breadth and front linear in
+slope is level at station 5 (4 to 5 rises, 5 to 6 falls). **This is the field's own reading, as the text's arithmetic: no test
+pins it, because no instrument reads a burial yet (owed).** (ii) **The linear reading**, the old paragraph's (breadth and front linear in
 height between stations 5 and 6, station 5's front linear between stations 4 and 6, `d_5` =
 69.189246; 65.788457): kept only to compare with the old figures. In both, the section is an
 ellipse (squareness 2), its front at `x_e` is `f_c + B √(1 − (x_e/A)²)`, and the burial is that
@@ -3388,8 +3390,8 @@ At the pupil the column is still exactly `c_lid` behind the cornea, by construct
 |---|---|---|
 | the cornea at the lid edge, `f_P − r + √(r² − (h/2)²)` | 88.9754 − 12.01 + 10.8298 = 87.7952 | 84.6000 − 11.72 + 10.4205 = 83.3005 |
 | less `c_lid` | **84.7952** | **80.3005** |
-| the column's front at `x_e`, 7.1 (pinned) | **90.7220** | **85.9570** |
-| **burial, 7.1 (pinned)** | **5.93** | **5.66** |
+| the column's front at `x_e`, 7.1 (the text's arithmetic, not pinned) | **90.7220** | **85.9570** |
+| **burial, 7.1 (the text's arithmetic, not pinned)** | **5.93** | **5.66** |
 | the column's front at `x_e`, linear (comparison) | 89.5409 | 84.7775 |
 | burial, linear (comparison) | 4.75 | 4.48 |
 
