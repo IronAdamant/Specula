@@ -122,6 +122,7 @@ const THUMB_METACARPAL: [(f64, f64); 2] = [(8.23, 0.71), (7.57, 0.70)];
 const THUMB_PROXIMAL: [(f64, f64); 2] = [(2.11, 0.30), (1.92, 0.29)];
 const THUMB_DISTAL: [(f64, f64); 2] = [(3.45, 0.26), (3.08, 0.24)];
 /// Dimension 69: crotch 1 (thumb to index), its height above the baseline.
+#[allow(clippy::approx_constant, reason = "6.28 cm is Greiner's measured crotch 1 for women, not an approximation of tau")]
 const CROTCH_1: [(f64, f64); 2] = [(6.91, 0.47), (6.28, 0.46)];
 /// The landmarks the thumb's `cmc` and `mcp` stand for (Greiner's numbering).
 const LANDMARK_CMC: f64 = 41.0;
