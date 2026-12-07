@@ -508,19 +508,44 @@ pub struct Compared {
 }
 
 /// The non-commercial studies (FABRICA section 11, the owner's decisions of 2026-12-07): never a
-/// number's source, compared against only. Each: its name and licence, and the keys an id that
-/// names it holds once lower-cased with every byte but ASCII letters and digits dropped (the
-/// author and year, the author "et al." and year, the article's own id).
-pub const NON_COMMERCIAL: [(&str, &[&str]); 2] = [
-    ("Gao 2025 (CC BY-NC-ND 4.0)", &["gao2025", "gaoetal2025", "qims241113"]),
-    ("Alabi 2016 (CC BY-NC-SA 3.0)", &["alabi2016", "alabietal2016", "pmc4995814"]),
+/// number's source, compared against only. Each: its name and licence, its first author, its year,
+/// and the article's own keys (its DOI, its PMC id).
+///
+/// **This list catches the two known studies by name, and nothing else.** An id names one when,
+/// split into tokens on every byte but ASCII letters and digits and compared without case, it holds
+/// the author as a whole token and the year as a whole token (`gao-y-2025`, `alabi-et-al-2016`), or
+/// the token author-and-year (`Gao2025_qims_webfetch`), or, with every byte but ASCII letters and
+/// digits dropped, one of the article's keys (`10.4103_0300-1652.188351`). A name that merely holds
+/// the author is not one (`zhigao-2025`). A two-digit year is not caught (`gao-25.table2`).
+///
+/// The structural rule is the other one: a number filed in a research file that records samples
+/// carries its sample ([`SAMPLED_FILES`], [`Bad::Unsampled`]), and a sample licensed
+/// [`Licence::NonCommercial`] is refused as a source. A new non-commercial study must be added here
+/// and carry `Licence::NonCommercial` on its sample.
+pub const NON_COMMERCIAL: [(&str, &str, &str, &[&str]); 2] = [
+    ("Gao 2025 (CC BY-NC-ND 4.0)", "gao", "2025", &["qims241113"]),
+    ("Alabi 2016 (CC BY-NC-SA 3.0)", "alabi", "2016", &["pmc4995814", "03001652188351"]),
 ];
 
 /// The non-commercial study an id names ([`NON_COMMERCIAL`]), if any.
 pub fn non_commercial(id: &str) -> Option<&'static str> {
-    let keyed: String = id.bytes().filter(u8::is_ascii_alphanumeric).map(|b| char::from(b.to_ascii_lowercase())).collect();
-    NON_COMMERCIAL.iter().find(|(_, keys)| keys.iter().any(|k| keyed.contains(k))).map(|(name, _)| *name)
+    let lower = id.to_ascii_lowercase();
+    let keyed: String = lower.bytes().filter(u8::is_ascii_alphanumeric).map(char::from).collect();
+    let tokens = || lower.split(|c: char| !c.is_ascii_alphanumeric()).filter(|t| !t.is_empty());
+    NON_COMMERCIAL
+        .iter()
+        .find(|(_, author, year, keys)| {
+            let by_name = tokens().any(|t| t == *author) && tokens().any(|t| t == *year);
+            let joined = tokens().any(|t| t.strip_prefix(author).is_some_and(|rest| rest == *year));
+            by_name || joined || keys.iter().any(|k| keyed.contains(k))
+        })
+        .map(|(name, ..)| *name)
 }
+
+/// The research files whose filed numbers carry the sample their source measured or specified
+/// ([`Bad::Unsampled`]), by the id's prefix: B10's only today (FABRICA section 11 gives samples for
+/// B10's sources only). B1's and B9's filed numbers carry no sample yet: their samples are owed.
+pub const SAMPLED_FILES: [&str; 1] = ["B10-measured-landmarks-hands-feet-trunk"];
 
 /// Free text of a sample (a population, an age as worded, a note): 1 to [`MAX_NAME`] bytes of
 /// printable ASCII.
@@ -553,8 +578,21 @@ fn sample_ok(s: &Sample) -> bool {
 
 /// Whether a number's samples are ones ([`Bad::Sample`]): its own only on a filed number; its
 /// range's a measured mean's for a human range and not for a spread; at most [`MAX_COMPARED`]
-/// records, each with a filed id, a sample, a finite reading and its note empty or text.
-fn samples_ok(n: &Number) -> bool {
+/// records, each with a filed id, a sample, a finite reading and its note empty or text
+/// ([`Bad::Sample`]); and a number filed in one of [`SAMPLED_FILES`] carries its sample
+/// ([`Bad::Unsampled`]). `index` is the number's.
+fn samples_ok(index: usize, n: &Number) -> Result<(), Bad> {
+    if !samples_whole(n) {
+        return Err(Bad::Sample { index });
+    }
+    match &n.source {
+        Source::Filed(id) if n.sample.is_none() && SAMPLED_FILES.iter().any(|p| id.starts_with(p)) => Err(Bad::Unsampled { index, id: id.clone() }),
+        _ => Ok(()),
+    }
+}
+
+/// [`samples_ok`]'s first half: whether every sample the number has is whole.
+fn samples_whole(n: &Number) -> bool {
     let own = n.sample.as_ref().is_none_or(|s| matches!(n.source, Source::Filed(_)) && sample_ok(s));
     let range = match &n.range {
         SourceRange::Range(r) => sample_ok(&r.sample) && (matches!(r.kind, RangeKind::Human { .. }) == (r.sample.statistic == Statistic::MeasuredMean)),
@@ -752,6 +790,9 @@ pub enum Bad {
     /// (a human range is a measured mean's; a spread is not), more than [`MAX_COMPARED`]
     /// records, or a field outside its grammar.
     Sample { index: usize },
+    /// Number `index` is filed under `id`, in a research file that records samples
+    /// ([`SAMPLED_FILES`]), and carries no sample (FABRICA section 11, build item (b)).
+    Unsampled { index: usize, id: String },
     /// Number `index` takes a non-commercial study as a source ([`NON_COMMERCIAL`]): `id` is the
     /// id that names it, or the study of a sample licensed non-commercial. Such a study is only
     /// ever compared against ([`Compared`]).
@@ -901,6 +942,7 @@ impl fmt::Display for Bad {
             Bad::Source { index } => write!(f, "number {index}'s source: a corpus dimension or a filed id of 1 to {MAX_NAME} bytes, ASCII letters, digits, '_', '-' or '.'"),
             Bad::Range { index } => write!(f, "number {index}'s source range: ids and words in their grammars, finite ends in order, a sum of 2 to {MAX_SUM_TERMS} distinct terms with a finite value, a spread of 2 points or more"),
             Bad::Sample { index } => write!(f, "number {index}'s samples: a sample only on a filed number, a human range's sample a measured mean's and a spread's not, at most {MAX_COMPARED} compared records, every field in its grammar"),
+            Bad::Unsampled { index, id } => write!(f, "number {index} is filed under '{id}', whose research file records samples, and carries no sample (FABRICA section 11)"),
             Bad::NonCommercial { index, id } => write!(f, "number {index} takes '{id}' as a source, a non-commercial study: it is only ever compared against (FABRICA section 11)"),
             Bad::Serves { index: Some(i) } => write!(f, "served dimension {i}: at most {MAX_SERVES}, each one word"),
             Bad::Serves { index: None } => write!(f, "only a place serves corpus dimensions"),
@@ -1364,9 +1406,7 @@ pub(crate) fn table_ok(node: &Node) -> Result<(), Bad> {
         if !range_ok(&n.range) {
             return Err(Bad::Range { index: i });
         }
-        if !samples_ok(n) {
-            return Err(Bad::Sample { index: i });
-        }
+        samples_ok(i, n)?;
         if let Some(id) = n.non_commercial_source() {
             return Err(Bad::NonCommercial { index: i, id: id.to_owned() });
         }

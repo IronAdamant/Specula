@@ -673,6 +673,7 @@ fn bad_json(b: &Bad) -> Json {
         Bad::Source { index } => Json::obj([("bad", Json::from("source")), ("index", Json::from(*index))]),
         Bad::Range { index } => Json::obj([("bad", Json::from("range")), ("index", Json::from(*index))]),
         Bad::Sample { index } => Json::obj([("bad", Json::from("sample")), ("index", Json::from(*index))]),
+        Bad::Unsampled { index, id } => Json::obj([("bad", Json::from("unsampled")), ("index", Json::from(*index)), ("id", Json::from(id.as_str()))]),
         Bad::NonCommercial { index, id } => Json::obj([("bad", Json::from("non_commercial")), ("index", Json::from(*index)), ("id", Json::from(id.as_str()))]),
         Bad::Serves { index } => Json::obj([("bad", Json::from("serves")), ("index", index.map_or(Json::Null, Json::from))]),
         Bad::NoPart { name } => Json::obj([("bad", Json::from("no_part")), ("name", Json::from(name.as_str()))]),

@@ -796,14 +796,76 @@ fn a_source_naming_gao_or_alabi_refuses_the_plan() {
     }
 }
 
+/// The four samples as typed, pinned field by field against FABRICA section 11's "What each source
+/// is" and B10 (§1.2, §1.1's Table A, §1.3): n by sex, ages, statistic and licence (review 17,
+/// finding 5).
+#[test]
+fn the_samples_are_pinned_as_the_sources_give_them() {
+    let pin = |s: &Sample, study: &str, sex: Sexes, size: Size, age: Age, statistic: Statistic, licence: Licence| {
+        assert_eq!((s.study.as_str(), s.sex, s.size, &s.age, s.statistic, s.licence), (study, sex, size, &age, statistic, licence), "{s:?}");
+    };
+    // Young 1988: US male aviators, no women, n not given; design values; public domain.
+    pin(&young_sample(), "young-1988", Sexes::Men, Size::BySex { men: Count::NotGiven, women: Count::Absent }, Age::NotGiven, Statistic::DesignValue, Licence::PublicDomain);
+    assert!(young_sample().population.starts_with("US male aviators"));
+    // Robbins 1983, Table A: specifications, no people; unclear, used.
+    pin(&robbins_table_a_sample(), "robbins-1983", Sexes::Both, Size::NoPeople, Age::NotGiven, Statistic::DummySpecification, Licence::UnclearUsed);
+    // Vasanthakumar 2013: South Indian; 100 men, 100 women; 18 to 26; measured means; unclear, used.
+    for (row, sex) in [(0, Sexes::Men), (1, Sexes::Women)] {
+        let s = vasanthakumar_sample(row);
+        pin(&s, "vasanthakumar-2013", sex, Size::BySex { men: Count::Of(100), women: Count::Of(100) }, Age::Years { least: 18, most: 26 }, Statistic::MeasuredMean, Licence::UnclearUsed);
+        assert_eq!(s.population, "South Indian");
+    }
+    // Gao 2025: Caucasian men 42, women 59; Chinese men 19, women 27; 18 to 30; measured means;
+    // non-commercial.
+    for (population, name, men, women) in [(0, "Caucasian", 42, 59), (1, "Chinese", 19, 27)] {
+        for (row, sex) in [(0, Sexes::Men), (1, Sexes::Women)] {
+            let s = gao_sample(population, row);
+            pin(&s, "gao-2025", sex, Size::BySex { men: Count::Of(men), women: Count::Of(women) }, Age::Years { least: 18, most: 30 }, Statistic::MeasuredMean, Licence::NonCommercial);
+            assert_eq!(s.population, name);
+        }
+    }
+}
+
+/// A number filed in B10 with no sample refuses the plan through `planum::emit`
+/// (`Bad::Unsampled`, with its id); the same with its sample emits; a number filed in B9 with no
+/// sample still emits (its samples are owed); the person's plan as made emits.
+#[test]
+fn a_number_filed_in_b10_carries_its_sample() {
+    let man = person(Sex::Male);
+    let s = Skeleton::of_body(&man.recipe(crate::homo::RESOLUTION)).expect("the skeleton");
+    let (body, _) = vinculum::homo_nodes(&man, &s);
+    let plan = plan_for(&man).expect("the plan");
+    planum::emit(&plan, &s, &body).expect("the plan as made");
+    let edit = |change: &dyn Fn(&mut Number)| {
+        let mut p = plan.clone();
+        let f = p.features.iter_mut().find(|f| f.name == "nose").expect("the nose");
+        let mut hit = 0;
+        for n in f.numbers.iter_mut().chain(f.points.iter_mut().flat_map(|q| q.numbers.iter_mut())).filter(|n| n.name == "length") {
+            change(n);
+            hit += 1;
+        }
+        assert!(hit > 0, "the nose's length");
+        p
+    };
+    match planum::emit(&edit(&|n| n.source = Source::Filed(B10_EYE.into())), &s, &body) {
+        Err(PlanRefused::Point { bad: vinculum::Bad::Unsampled { id, .. }, .. }) if id == B10_EYE => {}
+        other => panic!("B10 with no sample: {:?}", other.map(|n| n.len())),
+    }
+    let sampled = edit(&|n| {
+        n.source = Source::Filed(B10_EYE.into());
+        n.sample = Some(vasanthakumar_sample(0));
+    });
+    planum::emit(&sampled, &s, &body).expect("B10 with its sample");
+    planum::emit(&edit(&|n| n.source = Source::Filed("B9-face-teeth-eye-ear-dimensions.section3".into())), &s, &body).expect("B9 with no sample");
+}
+
 /// Gao 2025 on the eye, compared against only, on the eye and its twin: `height`'s PFH/PFW (Caucasian) and `tilt`'s two
 /// readings (Caucasian, Chinese: 180° less the 2D canthal angle), the person's rows, licensed
 /// non-commercial, filed in B10's eye section, as B10's Table 2 prints them; every reading moved by
 /// 1 moves no asked point, no number's value and no range. `Err` with what moved.
-fn compared_feed_nothing(sex: Sex) -> Result<(), String> {
-    let man = person(sex);
-    let row = usize::from(sex == Sex::Female);
-    let run = || emitted(&man, &Face::of(&man).expect("the face")).map_err(|e| format!("{e:?}"));
+fn compared_feed_nothing(man: &Homo) -> Result<(), String> {
+    let row = usize::from(man.body().sex() == Sex::Female);
+    let run = || emitted(man, &Face::of(man).expect("the face")).map_err(|e| format!("{e:?}"));
     let (s, body, out) = run()?;
     let now = FAULTS.with(std::cell::Cell::get);
     FAULTS.with(|c| c.set(Faults { gao_moved: true, ..now }));
@@ -835,15 +897,18 @@ fn compared_feed_nothing(sex: Sex) -> Result<(), String> {
     Ok(())
 }
 
-/// The comparisons feed no value, on the median two; the seed (the default eye tilt read from
-/// Gao's comparison) fails it.
+/// The comparisons feed no value, on the median two and the forty; the seed (the default eye tilt
+/// read from Gao's comparison) fails it.
 #[test]
 fn the_compared_records_feed_no_value() {
     for sex in [Sex::Male, Sex::Female] {
-        compared_feed_nothing(sex).unwrap_or_else(|e| panic!("{sex:?}: {e}"));
+        compared_feed_nothing(&person(sex)).unwrap_or_else(|e| panic!("{sex:?}: {e}"));
+    }
+    for (name, man) in forty() {
+        compared_feed_nothing(&man).unwrap_or_else(|e| panic!("{name}: {e}"));
     }
     FAULTS.with(|c| c.set(Faults { gao_feeds: true, ..Faults::default() }));
-    let seeded = compared_feed_nothing(Sex::Male);
+    let seeded = compared_feed_nothing(&person(Sex::Male));
     FAULTS.with(|c| c.set(Faults::default()));
     assert!(seeded.as_ref().is_err_and(|e| e.ends_with("moved with Gao's readings")), "the seed: {seeded:?}");
 }

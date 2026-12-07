@@ -3212,7 +3212,9 @@ millimetres):
 - (b) **The sample on a filed number:** population, n by sex, age, statistic (measured mean, design
   value, dummy specification, clay point), licence (public domain, CC BY, unclear and used), and
   "compared against" records that never feed a value. Tests: a source id naming Gao 2025 or Alabi
-  2016 as a source refuses the plan; every Young and Robbins number says its statistic.
+  2016 as a source refuses the plan; every Young and Robbins number says its statistic. As built,
+  a number filed in B10 must carry its sample (`vinculum::SAMPLED_FILES`); B1's and B9's filed
+  numbers carry none yet, and their samples are owed.
 - (c) **The six re-sourced defaults** (P6; P11 as a ratio of the ear's length; P12 as a ratio of
   `f_M` by sex; F5, F6, F9), each with its source id as "Source ids" gives it
   (`B10-measured-landmarks-hands-feet-trunk.section1_2`, `.section1_3`, `.section1_7`, and for P12
@@ -3231,7 +3233,8 @@ millimetres):
   and the glabella (P1, P5, item (f)), the gonion's depth against the other two levelled
   specifications (P12), its `p` against the three levelled specifications with their rounding
   bands (P13), Young's heights against section 4's (F3), the pogonion against Celebi
-  (P18). A reading that moves fails. Depends on (b).
+  (P18). A reading that moves fails. Gao's comparisons for P14, F12 and F13, the Robbins clay
+  comparison on P6 and Wu's on F4 are attached with this item, not with (b). Depends on (b).
 - (e) **Population sets as data:** a set's name and overrides with samples, applied by section 3's
   rule; the worked example as a test; a set without a female row leaves her baseline and says so;
   the refusals named above. Depends on (a), (b).
