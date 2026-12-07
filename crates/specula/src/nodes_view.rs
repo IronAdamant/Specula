@@ -1193,21 +1193,35 @@ fn label_text(members: &[usize], name: &str, words: LabelWords, number: usize) -
     text.chars().take(crate::sight_overlay::MAX_LABEL_CHARS).collect()
 }
 
-/// A short label's words ([`SHORT_RULE`]): the name's last segment; where the segment before it
-/// ends in `_l` or `_r` (a sided feature: `head.brow_l.inner`) and the last does not carry a side
-/// itself, the side's letter first (`L inner`); `head.mouth.corner_l` stays `corner_l`.
+/// A short label's words ([`SHORT_RULE`]): the name's last segment; where the last does not carry
+/// a side itself, the side's letter first from the nearest segment before it that ends in `_l` or
+/// `_r`, an `@N` after it allowed (`head.brow_l.inner`, `head.eye_l.lid.edge`, `head.ear_l@1.rim`:
+/// `L inner`, `L edge`, `L rim`); `head.mouth.corner_l` stays `corner_l`. Any segment so ending is
+/// read as a side (`body.tail_l.tip`: `L tip`).
 pub fn short_name(name: &str) -> String {
     let mut parts = name.rsplit('.');
     let last = parts.next().unwrap_or(name);
-    let sided = |s: &str| if s.ends_with("_l") { Some('L') } else if s.ends_with("_r") { Some('R') } else { None };
-    match (sided(last), parts.next().and_then(sided)) {
+    let sided = |s: &str| {
+        let s = match s.rsplit_once('@') {
+            Some((head, n)) if !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) => head,
+            _ => s,
+        };
+        if s.ends_with("_l") {
+            Some('L')
+        } else if s.ends_with("_r") {
+            Some('R')
+        } else {
+            None
+        }
+    };
+    match (sided(last), parts.find_map(sided)) {
         (None, Some(side)) => format!("{side} {last}"),
         _ => last.to_owned(),
     }
 }
 
 /// The rule of [`short_name`], as the `labels` argument's description says it.
-pub const SHORT_RULE: &str = "the index and the name's last segment, its side's letter first where the segment before it ends in _l or _r (head.brow_l.inner: '371 L inner'; head.mouth.corner_l: '353 corner_l')";
+pub const SHORT_RULE: &str = "the index and the name's last segment, its side's letter first from the nearest segment before it that ends in _l or _r (an @N after it allowed; any segment so ending is read as a side) (head.brow_l.inner: '371 L inner'; head.ear_l@1.rim: 'L rim'; head.mouth.corner_l: '353 corner_l')";
 
 /// The order groups are laid out in ([`layout::place_in`]): numbers-only (hollow) groups before
 /// placed ones (a group is hollow when its first node is), within each a group of one node
@@ -1335,8 +1349,9 @@ const MARK_HALF: f32 = 1.6;
 
 /// A mark's diamond for a group, as the segment it is painted as: on the first diagonal (upper
 /// right, upper left, lower right, lower left) where the diamond (its corners) covers no
-/// dot's disc; the upper right when none is free. At most four tries against every dot.
-fn mark_diamond(g: &Group, dots: &[Dot]) -> ([f32; 2], [f32; 2]) {
+/// dot's disc; the upper right when none is free (then the third value is false: it is on a dot).
+/// At most four tries against every dot.
+fn mark_diamond(g: &Group, dots: &[Dot]) -> ([f32; 2], [f32; 2], bool) {
     let k = layout::DIAG;
     // Its nearest corner 1.9 px off the disc; its corners 3 px round its centre.
     let off = g.r + 1.0 + 3.0;
@@ -1348,9 +1363,24 @@ fn mark_diamond(g: &Group, dots: &[Dot]) -> ([f32; 2], [f32; 2]) {
             dx * dx + dy * dy >= reach * reach
         })
     };
-    let u = dirs.into_iter().find(|&u| free(at(u))).unwrap_or(dirs[0]);
+    let found = dirs.into_iter().find(|&u| free(at(u)));
+    let u = found.unwrap_or(dirs[0]);
     let c = at(u);
-    ([c[0] - u[0] * MARK_HALF, c[1] - u[1] * MARK_HALF], [c[0] + u[0] * MARK_HALF, c[1] + u[1] * MARK_HALF])
+    ([c[0] - u[0] * MARK_HALF, c[1] - u[1] * MARK_HALF], [c[0] + u[0] * MARK_HALF, c[1] + u[1] * MARK_HALF], found.is_some())
+}
+
+/// Whether a group's mark can be seen in the picture: placed clear of every dot (not the
+/// fallback) and under no placed label box (the diamond, corners 3 px round its centre, is the
+/// set within 3 px of its centre in the sum of the axes' distances; labels are painted over it).
+fn mark_seen(g: &Group, dots: &[Dot], boxes: &[[f32; 4]]) -> bool {
+    let (a, b, free) = mark_diamond(g, dots);
+    let c = [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5];
+    let off = |b: &[f32; 4]| {
+        let dx = (b[0] - c[0]).max(0.0).max(c[0] - (b[0] + b[2]));
+        let dy = (b[1] - c[1]).max(0.0).max(c[1] - (b[1] + b[3]));
+        dx + dy >= 3.0
+    };
+    free && boxes.iter().all(off)
 }
 
 /// Whether a group's spot leaves it with no label near it (it gets a mark).
@@ -1459,7 +1489,7 @@ pub fn paint_all(d: &Drawing, p: &mut Painter) -> (Vec<PaintedDot>, Vec<Leader>,
     let mut marks = Vec::new();
     for (g, spot) in d.groups.iter().zip(&d.spots) {
         if unplaced(spot) {
-            let (a, b) = mark_diamond(g, &d.dots);
+            let (a, b, _) = mark_diamond(g, &d.dots);
             let start = p.quads.len();
             p.line2d(a, b, MARK.0, MARK.1);
             if p.quads.len() > start {
@@ -1538,13 +1568,15 @@ pub struct NodesDrawn {
     pub text_drawn: bool,
     /// How the entity's model was drawn under the nodes, as the capture's draw list recorded it
     /// where the level was chosen ([`crate::models::Watched`]): `None`, not recorded; `Some(None)`,
-    /// its draw never reached; else the level drawn or why it was not drawn on its own.
+    /// its draw never reached; else the level drawn or why it was not drawn on its own. Drawn
+    /// means in the capture's draw list (submitted); its triangles are the submitted level's
+    /// parts, before the GPU's own culling of parts.
     pub surface: Option<Option<Result<crate::models::LevelDrawn, &'static str>>>,
 }
 
 /// The picture's `surface`: the level of detail drawn under the nodes, from the frame's draw list.
 pub fn surface_json(s: Option<Option<Result<crate::models::LevelDrawn, &'static str>>>) -> Json {
-    let from = ("from", Json::from("the capture's draw list, where it chose the entity's level of detail"));
+    let from = ("from", Json::from("the capture's draw list, where it chose the entity's level of detail: drawn true means in that list; triangles are those submitted, before the GPU's own culling"));
     match s {
         None => Json::obj([("drawn", Json::Null), ("why", Json::from("not_recorded")), from]),
         Some(None) => Json::obj([("drawn", Json::from(false)), ("why", Json::from("not_in_draw_list")), from]),
@@ -1641,6 +1673,7 @@ impl NodesDrawn {
         j.set("surface", surface_json(self.surface));
         let first = |k: usize| Json::from(d.groups[k].members[0]);
         let unlabelled = self.unlabelled();
+        let placed: Vec<[f32; 4]> = self.boxes.iter().map(|&(_, b, _)| b).collect();
         j.set(
             "labels",
             Json::obj([
@@ -1655,8 +1688,9 @@ impl NodesDrawn {
                 ("leaders", Json::arr(self.leaders.iter().map(|&(i, a, b)| Json::arr([Json::from(i), px(a[0]), px(a[1]), px(b[0]), px(b[1])])))),
                 ("together", Json::arr(d.groups.iter().filter(|g| g.members.len() > 1).map(|g| Json::arr(g.members.iter().map(|i| Json::from(*i)))))),
                 // Every node whose dot the painter marked (its group had no room for a label or
-                // an index near it).
-                ("marked", Json::arr(d.groups.iter().filter(|g| self.marks.contains(&g.members[0])).flat_map(|g| g.members.iter().map(|i| Json::from(*i))))),
+                // an index near it) where the mark can be seen: off every dot and under no
+                // placed label box (else the node counts as unmarked).
+                ("marked", Json::arr(d.groups.iter().filter(|g| self.marks.contains(&g.members[0]) && mark_seen(g, &d.dots, &placed)).flat_map(|g| g.members.iter().map(|i| Json::from(*i))))),
                 ("unlabelled", Json::arr(unlabelled.iter().map(|&(i, why)| Json::arr([Json::from(i), Json::from(why)])))),
                 ("text_drawn", Json::from(self.text_drawn)),
             ]),
@@ -1688,7 +1722,7 @@ impl NodesDrawn {
                 ("feature", Json::from(hex(FEATURE.0))),
                 ("hollow", Json::from("a ring: a node asked and not placed (in numbers only, or not read), at its asked point, through the surface")),
                 ("leader", Json::from(format!("{}: a thin line from a label to its dot, where the label is not beside it; it crosses no other dot, label or leader", hex(LEADER.0)))),
-                ("marked", Json::from(format!("{}: a small filled diamond (about 6 px) just off a dot on a diagonal: the dot is not labelled (no room for its label or its index near it, or past the most labels); its nodes are in labels.marked", hex(MARK.0)))),
+                ("marked", Json::from(format!("{}: a small filled diamond (about 6 px) just off a dot on a diagonal: the dot is not labelled (no room for its label or its index near it, or past the most labels); its nodes are in labels.marked when it is clear of every dot and under no label box", hex(MARK.0)))),
                 ("order", Json::from(PAINT_ORDER)),
                 ("label_order", Json::from(LABEL_ORDER)),
             ]),
@@ -2129,7 +2163,7 @@ fn picture_answer(nodes: &Nodes, ask: &Ask, person: &PersonPart, packet: &Json) 
             ("labels_min_gap_px", lf.min_gap.map_or(Json::Null, Json::from)),
             ("unlabelled_marked", Json::from(lf.marked)),
             ("unlabelled_unmarked", Json::from(lf.unmarked)),
-            ("labels_from", Json::from("each label box the text pass placed, against every painted dot's disc (rim included) and every other placed box; a box not within 3 px of its dot's disc has a leader line painted to it; each leader painted, against every other dot's disc, every other box and every other leader; each node left with no room, against the index boxes and the marks painted")),
+            ("labels_from", Json::from("each label box the text pass placed, against every painted dot's disc (rim included) and every other placed box; a box not within 3 px of its dot's disc has a leader line painted to it; each leader painted, against every other dot's disc, every other box and every other leader; each node left unlabelled for no room or past the most labels (max_labels), against the index boxes and the marks painted that can be seen (off every dot, under no placed label box)")),
         ]),
     );
     let mut pic_json = rec.clone();
@@ -2241,7 +2275,9 @@ pub fn definitions() -> Vec<ToolDef> {
                       at most 64 labels (placed so that none covers a dot or another label; nodes at one place share one \
                       label, and each names its group in the record's together and at most 4 others in coincides_with), at \
                       the entity's world matrix; every node says whether it was drawn and labelled (or label_why), from the \
-                      frame record (hidden by the surface: not yet known). An entity whose model is not built yet is refused \
+                      frame record (hidden by the surface: not yet known). The picture's surface says the level of detail \
+                      under the nodes: drawn true means in the capture's draw list, and its triangles are those submitted, \
+                      before the GPU's own culling. An entity whose model is not built yet is refused \
                       (entity_not_built, with its model_state)."
             .into(),
         input_schema: Json::obj([("type", Json::from("object")), ("properties", Json::obj(props)), ("required", Json::arr([Json::from("recipe")]))]),

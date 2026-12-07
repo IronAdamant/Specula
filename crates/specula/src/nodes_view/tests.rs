@@ -1026,7 +1026,8 @@ fn check_layout(d: &Drawing, rec: &Json, size: [f32; 2]) {
     }
     // Read off the record: the same, and every node with no room marked.
     let no_room: usize = d.spots.iter().zip(&d.groups).filter(|(s, _)| matches!(s, layout::Spot::None("no_room" | "max_labels"))).map(|(_, g)| g.members.len()).sum();
-    assert_eq!((f.leaders_through_dots, f.leaders_under_boxes, f.leaders_crossing, f.unmarked, f.marked), (0, 0, 0, 0, no_room), "{f:?}");
+    // (A mark on a dot or under a label box is not seen: its nodes count as unmarked.)
+    assert_eq!((f.leaders_through_dots, f.leaders_under_boxes, f.leaders_crossing, f.unmarked + f.marked), (0, 0, 0, no_room), "{f:?}");
     assert!(f.min_gap.is_none_or(|g| g >= layout::BOX_GAP - 1e-3), "{f:?}");
 }
 
@@ -1049,6 +1050,9 @@ fn the_heads_labels_cover_no_dot_and_no_label() {
     let text = |i: usize| d.groups.iter().find(|g| g.members == [i]).map(|g| g.text.clone()).unwrap();
     assert_eq!([text(370), text(371), text(343), text(353), text(368), text(377)], ["370 L inner", "371 R inner", "343 L upper", "353 corner_l", "368 gonion_l", "377 R apex"]);
     assert_eq!([short_name("head.eye_l.upper"), short_name("head.ear_r.rim"), short_name("head.nose.tip"), short_name("head.chin.side_r"), short_name("tail")], ["L upper", "R rim", "tip", "side_r", "tail"]);
+    // The nearest sided segment, past unsided ones and an `@N`; any `_l` segment reads as a side.
+    let more = ["head.eye_l.lid.edge", "head.ear_l@1.rim", "head.under_the_skull@0", "tail_l", "body.tail_l.tip", "head.eye_r@12.lid.edge"];
+    assert_eq!(more.map(short_name), ["L edge", "L rim", "under_the_skull@0", "tail_l", "L tip", "R edge"]);
     // The features first: the eyes' and brows' nodes labelled in full.
     let named: Vec<usize> = d.groups.iter().zip(&d.spots).filter(|(g, s)| g.members.len() == 1 && matches!(g.members[0], 337..=346 | 370..=375) && matches!(s, layout::Spot::Label(_))).map(|(g, _)| g.members[0]).collect();
     let discs: Vec<layout::Disc> = d.dots.iter().map(|x| layout::Disc { at: x.pixel, r: disc_radius(x.hollow) }).collect();
@@ -1064,9 +1068,10 @@ fn the_heads_labels_cover_no_dot_and_no_label() {
     let (label, index, none) = (count(&|s| matches!(s, layout::Spot::Label(_))), count(&|s| matches!(s, layout::Spot::Index(_))), count(&|s| matches!(s, layout::Spot::None(_))));
     // (Before leaders were kept clear of dots, boxes and each other: 54 labelled, 1 index only,
     // 0 unlabelled, 684 tried; in the answer's order, before the features went first: 45, 5, 5,
-    // 7 marked, 932 tried.)
+    // 7 marked, 932 tried. 13 nodes have a mark painted; 5 of those marks can be seen: the rest lie on a dot
+    // or under a label box.)
     let marked = label_facts(&rec).marked;
-    assert_eq!((d.groups.len(), together.len(), label, index, none, marked, d.tried), (55, 6, 41, 6, 8, 13, 1126), "groups, together, labelled, index only, none, marked nodes, tried");
+    assert_eq!((d.groups.len(), together.len(), label, index, none, marked, d.tried), (55, 6, 41, 6, 8, 5, 1126), "groups, together, labelled, index only, none, marked nodes, tried");
 }
 
 #[test]
@@ -1372,12 +1377,15 @@ fn a_node_past_the_most_labels_gets_the_diamond_clear_of_every_dot() {
     let cut: Vec<usize> = d.groups.iter().zip(&d.spots).filter(|(_, s)| **s == layout::Spot::None("max_labels")).flat_map(|(g, _)| g.members.clone()).collect();
     assert!(!cut.is_empty());
     let f = label_facts(&rec);
-    assert_eq!(f.unmarked, 0, "{f:?}");
     let marked: Vec<usize> = rec.get("labels").and_then(|l| l.get("marked")).and_then(Json::as_array).unwrap().iter().filter_map(|v| v.as_u64().map(|i| i as usize)).collect();
-    assert!(cut.iter().all(|i| marked.contains(i)), "every node past the most labels marked: {cut:?} {marked:?}");
+    // Every node past the most labels is marked; one whose mark cannot be seen (on a dot, under a
+    // label box) counts as unmarked instead.
+    assert!(cut.iter().any(|i| marked.contains(i)), "{cut:?} {marked:?}");
+    assert_eq!(cut.iter().filter(|i| !marked.contains(i)).count(), f.unmarked, "{f:?}");
     // The diamond's segment: about 6 px corner to corner, off its disc, clear of every dot.
     let g = d.groups.iter().find(|g| g.members == [80]).unwrap();
-    let (a, b) = mark_diamond(g, &d.dots);
+    let (a, b, free) = mark_diamond(g, &d.dots);
+    assert!(free);
     let c = [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5];
     assert_eq!((c[0] < g.at[0], c[1] > g.at[1]), (true, true), "the lower left, the one diagonal free: {c:?}");
     let len = ((b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2)).sqrt() + 1.0;
@@ -1401,4 +1409,37 @@ fn the_surface_is_said_from_the_draw_lists_record() {
     // The record's nodes part carries it into the picture.
     let drawn = NodesDrawn { entity: "/man".into(), surface: Some(Some(Ok(l))), ..NodesDrawn::default() };
     assert_eq!(drawn.to_json().get("surface").and_then(|s| s.get("triangles")), Some(&Json::from(1234)));
+}
+
+/// A mark that can only sit on a dot (no diagonal free), or that a placed label box covers, is
+/// not seen: its node counts in `unlabelled_unmarked`, not `unlabelled_marked`.
+#[test]
+fn a_mark_on_a_dot_or_under_a_label_counts_as_unmarked() {
+    let dot = |i: usize, x: f32, y: f32| Dot { i, pixel: [x, y], kind: Kind::Landmark, hollow: false };
+    // `(marked, unmarked)` read off the record, with node 1's group marked.
+    let facts = |dots: Vec<Dot>, boxes: Vec<[f32; 4]>| {
+        let mut d = Drawing { dots, ..Drawing::default() };
+        d.groups = group(&d.dots, &|i| format!("n{i}"), LabelWords::Short);
+        d.spots = vec![layout::Spot::None("no_room"); d.groups.len()];
+        let drawn = NodesDrawn { entity: "/man".into(), drawing: d, marks: vec![1], boxes: boxes.into_iter().map(|b| (0, b, false)).collect(), ..NodesDrawn::default() };
+        let f = label_facts(&Json::parse(&drawn.to_json().to_string()).unwrap());
+        (f.marked, f.unmarked)
+    };
+    let alone = vec![dot(1, 100.0, 100.0)];
+    assert_eq!(facts(alone.clone(), vec![]), (1, 0), "clear of every dot and every box: seen");
+    let g = &group(&alone, &|i| format!("n{i}"), LabelWords::Short)[0];
+    let (a, b, free) = mark_diamond(g, &alone);
+    assert!(free);
+    let c = [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5];
+    assert_eq!(facts(alone.clone(), vec![[c[0] - 2.0, c[1] - 2.0, 4.0, 4.0]]), (0, 1), "a label box over the mark");
+    assert_eq!(facts(alone, vec![[c[0] + 8.0, c[1] - 2.0, 4.0, 4.0]]), (1, 0), "a box beside it");
+    // A dot on each of the four diagonals where the mark would go: the fallback is on a dot.
+    let off = g.r + 4.0;
+    let k = layout::DIAG;
+    let mut crowded = vec![dot(1, 100.0, 100.0)];
+    for (n, (sx, sy)) in [(1.0, -1.0), (-1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)].into_iter().enumerate() {
+        crowded.push(dot(2 + n, 100.0 + sx * k * off, 100.0 + sy * k * off));
+    }
+    assert!(!mark_diamond(g, &crowded).2);
+    assert_eq!(facts(crowded, vec![]), (0, 5), "on a dot: unmarked (the four others are unmarked too)");
 }

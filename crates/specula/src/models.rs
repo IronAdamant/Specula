@@ -3387,7 +3387,8 @@ pub struct LevelDrawn {
     pub levels: u8,
     /// The finest level uploaded (0: every level resident).
     pub resident_from: u8,
-    /// Triangles of the drawn level's parts.
+    /// Triangles of the drawn level's parts as submitted in the capture's draw list, before the
+    /// GPU's own culling of parts.
     pub triangles: u64,
 }
 
@@ -6325,6 +6326,29 @@ mod tests {
     }
 
     #[test]
+    fn the_watch_says_why_a_model_was_not_drawn_with_no_device() {
+        let mut m = GpuModels::default();
+        let draw = |m: &GpuModels, id: u64, handle: Option<u32>| {
+            let d = ModelDraw { id, handle, world: Mat4::IDENTITY, cols: Mat4::IDENTITY.to_cols_array(), stretch: 1.0, scale: 1.0, color: [1.0; 3] };
+            m.watch_entity(id);
+            m.draw_model(&d, None, Vec3::ZERO, 50.0, 1080, &mut LodChoice::Fresh, &mut LodStats::default(), &mut Vec::new());
+            m.unwatch().drawn
+        };
+        assert_eq!(draw(&m, 3, None), Some(Err("missing")), "no build");
+        // A handle whose build is known and not uploaded: streaming; failed: missing.
+        m.by_handle = vec![Some(77), Some(78)];
+        m.failed.insert(78, "x".into());
+        assert_eq!(draw(&m, 3, Some(0)), Some(Err("not_resident")));
+        assert_eq!(draw(&m, 3, Some(1)), Some(Err("missing")), "a failed upload");
+        m.cover = vec![1 << 3];
+        assert_eq!(draw(&m, 3, Some(0)), Some(Err("hlod")), "under a proxy");
+        m.cover.clear();
+        m.terrain_cover = vec![1 << 3];
+        assert_eq!(draw(&m, 3, Some(0)), Some(Err("terrain")), "drawn as terrain");
+        assert_eq!(draw(&m, 4, Some(0)), Some(Err("not_resident")), "another id, not covered");
+    }
+
+    #[test]
     fn screen_size_shrinks_with_distance() {
         let near = screen_px(1.0, 10.0, 40.0, 1080);
         let far = screen_px(1.0, 20.0, 40.0, 1080);
@@ -6387,6 +6411,19 @@ mod tests {
         assert_eq!((l.level, l.chosen, l.resident_from, l.levels as usize), (1, 1, 0, built.model.lods.len()));
         assert_eq!(l.triangles, s.triangles, "the drawn level's triangles");
         assert!(l.triangles > 0);
+        // Level 0 still streaming in: near chooses 0 and draws 1, and the record says the drawn one.
+        let (build, up) = models.model_of_handle(ModelDraw::of(e).handle).unwrap();
+        let sums: Vec<u64> = up.lods.iter().map(|l| l.iter().map(|p| u64::from(p.triangles)).sum()).collect();
+        let lod_sum = |i: usize| sums[i];
+        models.uploaded.get_mut(&build).unwrap().resident_from = 1;
+        models.watch_entity(e.id);
+        models.draw(e, Vec3::new(0.0, 1.0, 4.0), 50.0, 1080, &mut LodChoice::Fresh, &mut LodStats::default(), &mut Vec::new());
+        let w = models.unwatch();
+        models.uploaded.get_mut(&build).unwrap().resident_from = 0;
+        let Some(Ok(l)) = w.drawn else { panic!("{w:?}") };
+        assert_eq!((l.level, l.chosen, l.resident_from), (1, 0, 1), "the drawn level, not the chosen one");
+        assert_eq!(l.triangles, lod_sum(1), "level 1's triangles");
+        assert_ne!(l.triangles, lod_sum(0), "not level 0's");
         // Deleting every user of a build frees its meshes.
         for id in ids {
             world.delete(&EntityKey::Id(id), None).unwrap();
