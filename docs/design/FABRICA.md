@@ -2975,10 +2975,12 @@ of 2026-12-07 are at the top of this section and replace the first text's three 
 
 ### 11. The face's numbers re-sourced (B10)
 
-(2026-12-07, text only: nothing below is built.) Research file B10
+(2026-12-07, text only: nothing below is built. Corrected the same day after its review, review 9
+of the nodes lane; where the review left a choice, the lead's decision is marked.) Research file B10
 (`docs/research/library/B10-measured-landmarks-hands-feet-trunk.md`) answers the request of the
 same day. This section takes every number of the face that was **the engine's own** (34 rows: 18
-placement numbers and 16 feature numbers, as `homo::facies` labels them after review 14) and says
+placement rows, holding 20 numbers since P7 and P14 hold two each, and 16 feature numbers, as
+`homo::facies` labels them after review 14) and says
 what B10 gives for it, the new default, its range and a verdict. **Nothing here is built**; the
 defaults change only by the build list below.
 
@@ -3012,11 +3014,17 @@ heights from the vertex: a depth from the tragion is (that point to wall) − (t
 and a height above the tragion is (tragion to top, #129) − (that point to top). Robbins's coordinates
 are taken minus his tragion; his head is **pitched**: the line from tragion to infraorbitale (the
 soft-tissue Frankfurt line) rises 6 in 89 mm (mid male, 3.86°), 5 in 77 (small female, 3.72°), 4 in
-84 (large male, 2.73°). A Robbins number below is given **as tabulated** and **levelled** (turned
-about the tragion so that line is level: `d' = d cos θ + h sin θ`, `h' = −d sin θ + h cos θ`), since a
-point 70 mm below the tragion moves 4.7 mm in depth under 3.9°. **Assumed (A6, new):** our head bone's
-up is the Frankfurt plane's normal. Not checked; a tilt `φ` between the two moves a depth difference
-over a height `Δy` by about `Δy sin φ` (59 mm and 3° give 3.1 mm).
+84 (large male, 2.73°). **Every Robbins number used below is levelled first** (turned about the
+tragion so that line is level: `d' = d cos θ + h sin θ`, `h' = −d sin θ + h cos θ`); a tabulated value
+is quoted only beside its levelled one and is never used (the lead's decision, 2026-12-07). The
+pitch alone moves the gonion's depth by 3.35 (large male) to 4.74 mm (mid male). **Assumed (A6,
+new):** our head bone's up is the Frankfurt plane's normal. Not checked. A tilt `φ` between the two
+moves a depth difference over a height `Δy` by about `Δy sin φ`, and a height difference over a
+depth `Δf` by about `Δf sin φ`. Per 3° (an example tilt, the engine's own: no source gives one):
+P6's tip rise (24 mm of depth from the base) 1.26 mm, a tenth of it; F3 (the corner 24 behind the
+sellion) 1.26 mm; P1's frame-free 2.0 (over 15 mm of height) 0.8 mm, 40% of it; P12's gonion depth
+(70.6 below the tragion) 3.70 mm; P13's `p` (the gonion 69.6 behind the gnathion) 0.034, 3.5 mm on
+the man; P18 3.1; 2.8 mm; F9 by the whole angle.
 
 **How a value is scaled to the person** (section 3's rule, kept): a ratio of two numbers from the
 **same table and sex**, times the person's own dimension. Young's head length is his glabella to
@@ -3025,42 +3033,47 @@ woman is the man's ratio on her own dimension, labelled **"the man's ratio, her 
 engine's own extension"**; Young has no women.
 
 **Ranges.** A number keeps the range it has (what the generator accepts, the styles included,
-section 5) and gains a **human range**: its boundaries in people. The rule, in order: (1) a measured
-mean ± 3 SD, where the source prints the SD (for a ratio whose SD is not printed: the numerator's
-mean ± 3 SD over the denominator's mean, said); (2) otherwise the spread of the specifications or
-populations, said; (3) otherwise **"not sourced"**. A human range's end that breaks a validity
-relation is cut where the relation holds, and the cut is said. None below needed a cut.
+section 5) and gains a **source range**, whose kind is named on the number. The rule, in order: (1) a
+**human range**: a measured mean ± 3 SD of one named sample, where the source prints the SD (for a
+ratio whose SD is not printed: the numerator's mean ± 3 SD over the denominator's mean, said); it is
+that sample's, and another population may lie outside it (F6); (2) otherwise a **spread of design
+points**: the spread of the specifications or design values, with their count; it is not a range of
+people; (3) otherwise **"not sourced"**. **A number whose default a source contradicts, not yet
+resolved, carries no source range** (P1, F3, P18: "unresolved", with the text item that resolves
+it; the lead's decision, 2026-12-07). A range's end that breaks a validity relation is cut where the
+relation holds, and the cut is said. No end below breaks one, so no cut is made; the first draft's
+cut of P1's range at the sellion-deepest relation went with that range.
 
 **The table.** Millimetres unless said; man; woman. `T`-frame values are section 4's (the item's f64,
 rounded): `f_S` 100.98; 95.72, `f_Sn` 104.00; 98.79, `f_M` 82.00; 77.63, `y_M` −103.80; −94.10,
 `y_1` −93.80; −84.10, `y_Sto` −55.97; −50.23, the pupil at `f` 88.98; 83.72.
 
-| # | Number (node) | Today | What B10 gives | New default, arithmetic | Human range | Verdict |
+| # | Number (node) | Today | What B10 gives | New default, arithmetic | Source range (its kind) | Verdict |
 |---|---|---|---|---|---|---|
-| P1 | `skull_forward` (`head.face.glabella`) | 4; 4 | Young #59, #112, #130 (design values, male): glabella 204, sellion 202, tragion 104 from the wall. Robbins Table A (dummy specs): glabella 105; 90 in front of the tragion (mid male; small female, tabulated) | **4; 4, kept.** Frame-free check, glabella in front of the sellion: Young 204 − 202 = 2.0 (the woman 2 × 189.8/204 = 1.9); ours (`head_length`/2 + 4) − `f_S` = 103.75 − 100.98 = 2.8; 98.90 − 95.72 = 3.2. Glabella in front of the tragion: ours 103.8; 98.9; Young 100 × 199.5/204 = 97.8; 100 × 189.8/204 = 93.0; Robbins 105; 90 | [1.2, 6]; [0.8, 6]: the sellion-deepest relation's floor (section 4) to the lead's 6 (the engine's own) | **confirmed** (glabella over sellion). **Contradicted in the tragion's place:** Young's tragion is 104 − 204/2 = 2 in front of mid-head, ours 4 behind it (`−g_skull`): 6 mm. Young's own value, 97.8 − 99.75 = −1.96; 93.0 − 94.9 = −1.86, breaks the sellion-deepest relation: listed, not taken |
+| P1 | `skull_forward` (`head.face.glabella`) | 4; 4 | Young #59, #112, #130 (design values, male): glabella 204, sellion 202, tragion 104 from the wall. Robbins Table A (dummy specs): glabella 105; 90 in front of the tragion (mid male; small female), levelled 107.25; 91.95 | **4; 4, kept, unresolved.** Frame-free, the glabella in front of the sellion: Young 204 − 202 = 2.0, scaled 1.96; 1.86 (the woman: the man's ratio, her dimension); ours (`head_length`/2 + 4) − `f_S` = 103.75 − 100.98 = 2.8; 98.90 − 95.72 = 3.2. From the tragion: ours 103.8; 98.9; Young 100 × 199.5/204 = 97.8; 100 × 189.8/204 = 93.0; Robbins levelled 107.25; 91.95 (unscaled dummies). Young's `skull_forward` in our frame: 97.8 − 99.75 = −1.96; 93.0 − 94.9 = −1.86 | unresolved, see item (f) | **contradicted, unresolved (listed).** The face's own shape agrees: the glabella over the sellion is 0.8; 1.3 more than Young's (A6 moves it 0.8 per 3°). Its depth from the tragion does not: ours lies 5.96; 5.86 in front of Young's scaled. That is the whole face's depth from the tragion (P5, item (f)), not `skull_forward` alone. The first draft's "Young's value breaks the sellion-deepest relation" is withdrawn: it mixed Young's glabella with section 4's sellion, and Young's own glabella lies 1.96 in front of his own sellion |
 | P2 | zygion `depth` | 0.4 `f_M` (32.80; 31.05) | not found (§1.6) | kept | not sourced | stays own |
 | P3 | zygion `rise` (A3) | 0; 0 | not found (§1.6) | kept | not sourced | stays own |
 | P4 | tragion `depth` (A5) | 0; 0 | Young places the tragion against the back of the head (P1); no source places the rig's head joint | kept | not sourced | stays own |
-| P5 | eye corners `back` | 1 radius (12.01; 11.72) | Young #112 − #47: the ectocanthus 202 − 178 = 24 behind the sellion (design value, male; small 23, large 25) | **kept.** Ours, `set` + `back` = 12 + 12.01 = 24.0; 12 + 11.72 = 23.7, against Young 24; 24 × 189.8/204 = 22.3 (the man's ratio, her dimension) | the sum: [23, 25] (Young's three sizes; ±1 for his rounding: [22, 26]) | **confirmed** as the sum with `set`; the split between them stays own. The corner lies at `f` = 88.98 − 12.01 = 77.0; 72.0 from the tragion (89.0; 83.7 is the pupil). Young's 74 from the tragion scaled is 74 × 199.5/204 = 72.4; it differs from ours by the tragion's 6 mm of P1, not by the eye |
-| P6 | nose `tip` `rise` | 0.15 of `length` (7.80; 7.23) | Young #106, #120, #100 (design values, male): pronasale 148, subnasale 161 below the vertex, nose length 51. Robbins clay midline: tip 13 above the nose base (small female), 10 (large male) | **0.254902 of `length`** (13/51, Young's mid size, one table): 0.254902 × 52.0 = **13.25**; × 48.2 = **12.29** (the man's ratio, her dimension). Robbins's small female reads 13: within 0.7 (today's 7.23 is 5.8 off) | [0.18, 0.31]: Young small 13/50 = 0.26, large 15/53 = 0.28, widened by ±1 for his rounding (16/52.5 = 0.305); Robbins large male 10/56 = 0.18 (its "nasion/glabella" taken as the root: weak) | **re-sourced** |
+| P5 | eye corners `back` | 1 radius (12.01; 11.72) | Young #112 − #47: the ectocanthus 202 − 178 = 24 behind the sellion (design value, male; small 23, large 25) | **kept.** Ours, `set` + `back` = 12 + 12.01 = 24.0; 12 + 11.72 = 23.7, against Young scaled by head length, 24 × 199.5/204 = 23.47; 24 × 189.8/204 = 22.33 (the woman: the man's ratio, her dimension) | on the sum `set + back` (a reading on two numbers): man [21.51, 25.43]; woman [20.47, 24.19]: Young's three sizes 23, 24, 25, ±1 for his rounding, times the person's head length over his 204 (a spread of three design points) | **confirmed** as the sum with `set` (0.5; 1.4 more than Young's); the split between them stays own. From the tragion the corner lies at `f` = 88.98 − 12.01 = 76.97; 72.00 (89.0; 83.7 is the pupil), against Young's 74 scaled, 72.37; 68.85: ours 4.60; 3.16 in front. That is the face's depth from the tragion measured at the corner (P1, item (f)); the frame-free sum agrees |
+| P6 | nose `tip` `rise` | 0.15 of `length` (7.80; 7.23) | Young #106, #120, #111, #100 (design values, male): pronasale 148, subnasale 161, sellion 108 below the vertex; nose length 51. Robbins clay midline: tip 13 above the nose base (small female), 10 (large male), levelled 11.94 and 9.18 | **0.245283 of `length`** (13/53, Young's mid size, one table): the tip's rise over the nose's **height**, #120 − #111 = 161 − 108 = 53, from his own height rows, since our `length` is a height (sellion to subnasale, section 5) and the denominator must be the same quantity (the lead's decision, 2026-12-07). Young is not consistent with himself here: #100 prints 51, his heights give 53 (small 50 against 53, large 53 against 55). 0.245283 × 52.0 = **12.75**; × 48.2 = **11.82** (the man's ratio, her dimension) | [0.164, 0.296] of `length`: man 8.53 to 15.41, woman 7.90 to 14.28 (a spread of five design points): Young by heights, small 13/53 = 0.245, large 15/55 = 0.273, widened for his rounding (each value ±0.5, a difference ±1: 12/54 = 0.222 to 16/54 = 0.296); Robbins's clay, levelled, as same-table ratios on his clay root, small female 0.199, large male 0.164 (that root is his clay "nasion", which B10 says coincides with his glabella: weak) | **re-sourced.** Robbins's small female is no check of the woman's value: as a levelled same-table ratio it reads 0.199 × 48.2 = 9.61, 2.21 below (the first draft's "13 against 12.29" compared an unscaled, pitched clay point) |
 | P7 | alae `rise`, `back` | 0, 0 | not found (§1.4: alare, alar base) | kept | not sourced | stays own |
 | P8 | mouth corners `back` | 0.010 | not found (§1.4: cheilion) | kept | not sourced | stays own |
 | P9 | mouth corners `rise` | 0 | not found | kept | not sourced | stays own |
 | P10 | ear `centre_back` | 0.5 breadth (18.05; 16.60) | not found (§1.7: no tragion offset in depth) | kept | not sourced | stays own |
-| P11 | ear `centre_rise` | 0 | Young #43, #44 (design values, male): ear length 66, of which 29 above the tragion; the centre 29 − 33 = 4 below | **−0.060606 of the ear's `length`** (−4/66; a number in metres today, a ratio after the item): −0.060606 × 64.2 = **−3.89**; × 59.4 = **−3.60** (the man's ratio, her dimension) | [−0.080, −0.032]: Young small −3/64 = −0.047, large −4.5/69 = −0.065, widened by ±0.015 for his rounding | **re-sourced.** Whether #44 is read along the ear or vertically is not said (under 15° tilt they differ by 1 mm) |
-| P12 | gonion `depth` | 0.010; 0.010 | Robbins Table A (dummy specs): in front of the tragion 12 (mid male), 13 (small female), 17 (large male) as tabulated; levelled 7.3, 9.0, 13.7 | **10; 10, kept.** As a share of the gnathion's depth (A2: our menton), one table: tabulated 12/84 = 0.143, 13/89 = 0.146, 17/104 = 0.163; levelled 7.27/76.88 = 0.095, 9.02/83.63 = 0.108, 13.65/99.55 = 0.137. On `f_M`: the man 7.7 (levelled) to 11.7 (tabulated) by the mid male; the woman 8.4 to 11.3 by the small female. Ours lies inside both | [0.094, 0.164] of `f_M`: 7.7 to 13.4; 7.3 to 12.7 (the three specifications, both readings) | **confirmed** (a picture check's "behind the earlobe" is not supported). Not re-sourced: the head's pitch moves it by 4 to 5 mm, more than the change. Medial: Robbins 13; 12 inside the tragion, ours `w_t − x_go` = 14.9; 15.7 |
-| P13 | gonion `rise` | 0.5 of chin station to stomion | Robbins Table A: the gonion above the gnathion 33; 19; 21 (mid male; small female; large male), as a share `p` of tragion to gnathion height: 0.320, 0.238, 0.231 tabulated; levelled 37.77/108.42 = 0.348, 23.89/85.60 = 0.279, 25.11/95.84 = 0.262 | **0.5, kept.** Ours `p` = (`y_go` − `y_M`)/(−`y_M`) = 28.91/103.80 = 0.279; 26.94/94.10 = 0.286, inside [0.23, 0.35] | `p` in [0.23, 0.35] is `rise` in [0.37, 0.70]; [0.34, 0.68] (`rise` = (`y_M`(1 − `p`) − `y_1`)/(`y_Sto` − `y_1`)) | **confirmed.** The gonion lies 74.9; 67.2 under the tragion against Robbins 70; 61 (levelled 70.6; 61.7): ours 4 to 6 lower, as A1's finding (F3) predicts |
+| P11 | ear `centre_rise` | 0 | Young #43, #44 (design values, male): ear length 66, of which 29 above the tragion; the centre 29 − 33 = 4 below | **−0.060606 of the ear's `length`** (−4/66; a number in metres today, a ratio after the item): −0.060606 × 64.2 = **−3.89**; × 59.4 = **−3.60** (the man's ratio, her dimension) | [−0.080, −0.032] (a spread of three design points): Young small −3/64 = −0.047, large −4.5/69 = −0.065, widened by ±0.015 for his rounding | **re-sourced.** Whether #44 is read along the ear or vertically is not said (under 15° tilt they differ by 1 mm): asked of the research side (section 12, requests) |
+| P12 | gonion `depth` (`f_go`) | 0.010; 0.010 (10; 10 in front of the tragion) | Robbins Table A (dummy specs, seated, pitched): in front of the tragion 12 (mid male), 13 (small female), 17 (large male) tabulated, levelled 7.26, 9.02, 13.65; the gnathion (A2: our menton) levelled 76.88, 83.63, 99.55 in front | **re-sourced (the lead's decision, 2026-12-07): 0.094488 of `f_M` (man), 0.107857 (woman)**: the levelled gonion's depth over the levelled gnathion's, one specification each, size-matched: the mid male 7.264/76.882 for the man, the small female 9.020/83.629 for the woman. × 82.00 = **7.75**; × 77.63 = **8.37**. Source labelled "dummy specification, seated, levelled under A6; licence unclear, used by the owner's decision". A length in metres today, a ratio of `f_M` after the item. The mid male's pitch rise is printed to 1 mm: a rise of 5 or 7 gives 8.46 or 7.02 | [0.0945, 0.137] of `f_M`: man 7.75 to 11.24, woman 7.34 to 10.64 (a spread of three design points, levelled; not a human range) | **re-sourced** (2.25; 1.63 nearer the tragion than today's 10). The first draft's "confirmed" read ours against a spread mixing tabulated values, which under A6 are not in our frame; against the size-matched levelled specification ours lay 2.25 in front, outside its pitch's rounding. The pitch moves this depth by 3.35 to 4.74 mm, which levelling removes. A picture check's "behind the earlobe" is not supported. Medial: Robbins 13; 12 inside the tragion (levelling leaves it), ours `w_t − x_go` = 14.86; 15.71 |
+| P13 | gonion `rise` | 0.5 of chin station to stomion | Robbins Table A, levelled: the gonion above the gnathion as a share `p` of the tragion-to-gnathion height, 37.77/108.42 = 0.348 (mid male), 23.89/85.60 = 0.279 (small female), 25.11/95.84 = 0.262 (large male); tabulated 0.320, 0.238, 0.231, not used | **re-sourced, likewise (the lead's decision, 2026-12-07): `p` = 0.348361 (man, mid male), 0.279031 (woman, small female)**, `p` = (`y_go` − `y_M`)/(−`y_M`), labelled as P12. The coded `rise` (a share between `y_1` and `y_Sto`) becomes `p` after the item, as P11's becomes a ratio. On the median two: `rise` = (`y_M`(1 − `p`) − `y_1`)/(`y_Sto` − `y_1`) = 0.6915; 0.4800 (today 0.5); `y_go` = −67.64; −67.84 (today −74.89; −67.16) | `p` in [0.262, 0.348] (a spread of three design points, levelled), that is `rise` in [0.455, 0.692]; [0.433, 0.673] | **re-sourced** (the man's gonion 7.25 higher, the woman's 0.68 lower). Ours was `p` 0.279; 0.286: inside the spread, 0.070 below the man's size-matched specification. Why the man's lay low is not proved (below) |
 | P14 | brow `end_drop`, `end_back` | 0, 0 | Gao (NC) only: lower margin's medial end 17.4 from the endocanthion, lateral end 15.9 from the exocanthion, over the pupil 9.5 from the upper lid (Caucasian men): distances, not heights | kept | not sourced | stays own. Compared (NC): the ends read within about 2 of the middle's height, as 0 says; not convertible |
 | P15 | cheek `out` | 0.5 opening | not found (§1.6) | kept | not sourced | stays own |
 | P16 | cheek `back` | 0.020 | not found (§1.6) | kept | not sourced | stays own |
 | P17 | chin `end_radius` (`r_ch`) | 0.010 | not found (§1.1) | kept | not sourced | stays own |
-| P18 | chin `forward` (derived from `r_ch`) | −10.01; −9.16 behind the stomion | Celebi Table 2 (measured): G vertical to Sn 5.2 ± 3.7; 5.8 ± 4.0, to Pg′ −1.9 ± 7.6; −3.5 ± 6.9: **Pg′ 7.1; 9.3 behind Sn** (B10's difference of means) | **kept.** Ours, the pogonion behind the subnasale: `f_Sn` − (`f_M` + `r_ch`) = 104.00 − 92.00 = **12.0**; 98.79 − 87.63 = **11.2**: 4.9; 1.9 farther back. Celebi's horizontal is 7° above sella–nasion; 3° between frames moves this by 59.2 × sin 3° = 3.1; 53.4 × sin 3° = 2.8. Taking Celebi asks `r_ch` = 104.00 − 7.1 − 82.00 = 14.9; 98.79 − 9.3 − 77.63 = 11.9 | not sourced (the difference's SD needs a correlation the paper does not print) | **kept, contradicted for the man (listed).** B10 compared Pg′ with our "behind the lips"; the measure is behind Sn. Taking it moves the chin DISTANCE_FIELDS 7.16 (e) was worked on: text item (g) |
+| P18 | chin `forward` (derived from `r_ch`) | −10.01; −9.16 behind the stomion | Celebi Table 2 (measured): G vertical to Sn 5.2 ± 3.7; 5.8 ± 4.0, to Pg′ −1.9 ± 7.6; −3.5 ± 6.9: **Pg′ 7.1; 9.3 behind Sn** (B10's difference of means) | **kept, unresolved.** Ours, the pogonion behind the subnasale: `f_Sn` − (`f_M` + `r_ch`) = 104.00 − 92.00 = **12.0**; 98.79 − 87.63 = **11.2**: 4.9; 1.9 farther back than Celebi's means. Celebi's horizontal is 7° above sella–nasion; how it lies against our frame is not known (the first draft's "3° between frames" had no source and is removed); a tilt `φ` moves this by 59.2 sin `φ`; 53.4 sin `φ` (3.1; 2.8 at 3°, A6's example). Taking Celebi asks `r_ch` = 104.00 − 7.1 − 82.00 = 14.9; 98.79 − 9.3 − 77.63 = 11.9 | unresolved, see item (g) | **kept pending (g), listed.** Celebi's value breaks no relation (with `r_ch` 14.9; 11.9 the order of heights holds and no validity relation fails); it is kept only because taking it moves the chin DISTANCE_FIELDS 7.16 (e) was worked on, which item (g) redoes. Man: 4.9 behind Celebi's mean, where the difference's SD is at most 3.7 + 7.6 = 11.3 for any correlation. Woman: 1.9 behind, the SD at most 4.0 + 6.9 = 10.9: agrees. B10 compared Pg′ with our "behind the lips"; the measure is behind Sn |
 | F1 | face `scale` | 1 | a style number | kept | not sourced | stays own |
 | F2 | face `join` | 0.003 | G2's width, not a measurement | kept | not sourced | stays own |
-| F3 | eye `drop` (A1) | 0; 0 | Young #46, #111 (design values, male): the ectocanthus 120, the sellion 108 under the vertex: **the sellion 12 above the eye's outer corner** (small 12, large 12) | **0, kept, listed.** Young scaled by `tragion_top_of_head` over #129: 12 × 131.1/135 = 11.65; 12 × 126.5/135 = 11.24 (the man's ratio, her dimension) | [11, 13] × the scale (Young's three sizes all read 12; ±1 for his rounding) | **kept, contradicted (listed).** A1 places the sellion at the corpus's eye height; Young puts it 11.65; 11.24 higher. Taking it breaks section 4's glabella check (10 to 25 above the sellion: 32.79 − 29.02 = 3.8; 31.62 − 28.78 = 2.8) and moves every height of section 4: text item (f). Young's menton to vertex scaled, 228 × 0.9711 = 221.4; 228 × 0.9370 = 213.6, against our 234.8; 220.6 |
+| F3 | eye `drop` (A1) | 0; 0 | Young #46, #111 (design values, male): the ectocanthus 120, the sellion 108 under the vertex: **the sellion 12 above the eye's outer corner** (small 12, large 12) | **0, kept, unresolved (listed).** `drop` is the pupil below the sellion (section 5; `y_p = y_s − eye_drop` in the code), and the code puts the outer corner (`opening`/2) sin `tilt` above the pupil: 0.996; 0.966 today, 1.257; 1.472 with F6's tilt. Young scaled by `tragion_top_of_head` over #129: the sellion 12 × 131.1/135 = 11.65; 12 × 126.5/135 = 11.24 above the corner (the woman: the man's ratio, her dimension), so Young's `drop` is 11.65 + 1.26 = **12.91**; 11.24 + 1.47 = **12.72** | unresolved, see item (f) (Young's three sizes all read 12) | **contradicted, unresolved (listed).** A1 as coded puts the **pupil**, not the outer corner, at section 4's `y_E` (17.37; 17.54, the corpus's ectocanthion): the outer-corner node sits 0.996; 0.966 above the corpus's ectocanthion today and 1.26; 1.47 above it after F6 (at 18.62; 19.01), so F6 widens that gap by 0.26; 0.51. Taking Young's value (`drop` 12.91; 12.72 with the outer corner at `y_E`) puts the sellion at 29.02; 28.78, fails section 4's glabella check (the engine's own estimate, 10 to 25 above the sellion: 32.79 − 29.02 = 3.77; 31.62 − 28.78 = 2.84) and moves every height of section 4: text item (f). A6 moves this by 1.26 mm per 3°. Young's menton to vertex scaled, 228 × 0.9711 = 221.4; 228 × 0.9370 = 213.6, against our 234.8; 220.6 |
 | F4 | eye `set` | 0.012 | Young: as P5's sum. Wu (measured): the cornea 15.7 ± 1.8 ahead of the lateral orbital rim (Han Chinese) | **kept** | the sum's, P5 | **confirmed** as P5's sum. Wu is not convertible: the rim is not a node. Were the rim at the outer corner's depth (not shown), the cornea would lie 24.0 − 15.7 = 8.3 behind the sellion against `set` 12 |
-| F5 | eye `height` | 0.35 opening (9.996; 9.695) | Vasanthakumar (measured): fissure height over the pupil 11.30 ± 1.66; 11.58 ± 1.65, width 31.08 ± 1.79; 29.90 ± 2.18 | **height/width of one table, by sex: 11.30/31.08 = 0.363578; 11.58/29.90 = 0.387291**, on our opening (B1 Table 3): × 28.56 = **10.38**; × 27.70 = **10.73**. The ratio, not the 11.30, keeps the fissure's shape on the opening we measure (11.30 on 28.56 would be 0.396). Gao (NC) reads 0.37; 0.39 (Caucasian): within 0.01 | (11.30 ± 4.98)/31.08 = [0.203, 0.524]; (11.58 ± 4.95)/29.90 = [0.222, 0.553] | **re-sourced** |
-| F6 | eye `tilt` (degrees) | 4; 4 | Vasanthakumar (measured): the angle from the line through the inner corners to the outer corner, 5.05 ± 2.47; 6.10 ± 2.85 | **5.05; 6.10**, as measured (the same definition as ours: inner to outer from level, front view). Gao (NC), read by B10 as 180° − its 2D angle: 0.8; 2.4 (Caucasian), 4.9; 6.0 (Chinese) | 5.05 ± 7.41 = [−2.36, 12.46]; 6.10 ± 8.55 = [−2.45, 14.65] | **re-sourced** (South Indian; kept on the number) |
+| F5 | eye `height` | 0.35 opening (9.996; 9.695) | Vasanthakumar (measured): fissure height over the pupil 11.30 ± 1.66; 11.58 ± 1.65, width 31.08 ± 1.79; 29.90 ± 2.18 | **height/width of one table, by sex: 11.30/31.08 = 0.363578; 11.58/29.90 = 0.387291**, on our opening (B1 Table 3): × 28.56 = **10.38**; × 27.70 = **10.73**. The ratio, not the 11.30, keeps the fissure's shape on the opening we measure (11.30 on 28.56 would be 0.396). Gao (NC) reads 0.37; 0.39 (Caucasian): within 0.01 | (11.30 ± 4.98)/31.08 = [0.203, 0.524]; (11.58 ± 4.95)/29.90 = [0.222, 0.553] (a human range of one South Indian sample, n 100 by sex) | **re-sourced** |
+| F6 | eye `tilt` (degrees) | 4; 4 | Vasanthakumar (measured): the angle from the line through the inner corners to the outer corner, 5.05 ± 2.47; 6.10 ± 2.85 | **5.05; 6.10**, as measured (the same definition as ours: inner to outer from level, front view). Gao (NC), read by B10 as 180° − its 2D angle: 0.8; 2.4 (Caucasian), 4.9; 6.0 (Chinese) | 5.05 ± 7.41 = [−2.36, 12.46]; 6.10 ± 8.55 = [−2.45, 14.65] (a human range of one South Indian sample, n 100 by sex; another population can lie outside it: Gao's (NC) Caucasian men, 0.8 ± 2.75, reach −7.4, and such a face is reported, never refused) | **re-sourced** (South Indian; kept on the number) |
 | F7 | mouth `forward` | −0.002 | Young #88 − #121: the lips' most protruding point 1 in front of the subnasale. Robbins clay: the top lip's middle 4 in front of the nose base (small female, large male). Celebi: the lips 2.4 to 3.9 in front of the Sn–Pg′ line | kept | not sourced | stays own. Every source reads the lips' front; ours is the stomion, where the lips meet: not convertible |
 | F8 | mouth `open` | 0 | Celebi: the interlabial gap at rest 1.1 ± 1.4; 1.1 ± 1.7 | kept (refused above 0 until carving, G1) | not sourced | stays own (the lead's choice); compared |
 | F9 | ear `tilt` (degrees) | 15 | Acharya (measured): 15.1 right, 14.6 left, sexes pooled, n 40 | **14.85** ((15.1 + 14.6)/2), both sexes | not sourced (the printed 0.77° reads as a standard error: not used) | **re-sourced** (weak: one small sample, labelled) |
@@ -3072,43 +3085,48 @@ rounded): `f_S` 100.98; 95.72, `f_Sn` 104.00; 98.79, `f_M` 82.00; 77.63, `y_M` �
 | F15 | cheek `drop` | 0.025 | not found | kept | not sourced | stays own |
 | F16 | chin `breadth` | 0.30 jaw (35.90; 32.70) | not found (§1.1) | kept | not sourced | stays own |
 
-**Counts:** re-sourced 5 (P6, P11, F5, F6, F9); confirmed, estimate kept with a comparison, 5 (P1,
-P5, P12, P13, F4); kept and contradicted, listed, 2 (F3, P18); the engine's own, not found, 22. The
-menton's bisection bracket (section 4) is not a number of a node; B10 has nothing on it.
+**Counts:** re-sourced 7 (P6, P11, P12, P13, F5, F6, F9); confirmed, estimate kept with a
+comparison, 2 (P5, F4); contradicted and unresolved, listed, with no source range, 3 (P1, F3, P18);
+the engine's own, not found, 22. The menton's bisection bracket (section 4) is not a number of a
+node; B10 has nothing on it.
 
 **Filed numbers compared** (not the engine's own; nothing changes): nose `projection` 21.1; 19.8
-(NIOSH, measured) against Young's 24 (design value) and Robbins's clay 16; 17; nose `length` 52.0
-against Young's 51; nose `breadth` 36.4 against Young's 36; ear `length`, `breadth`, `protrusion`
-(corpus) 64.2, 36.1, 23.2 against Young's 66, 38, 22; eye `opening` 28.56; 27.70 (B1 Table 3)
-against Vasanthakumar's 31.08; 29.90; the ectocanthus 17.4; 17.5 above the tragion (corpus) against
-Young's 15 (scaled 14.6).
+(NIOSH, measured) against Young's 24 (design value) and Robbins's clay 17; 16 (large male; small
+female), levelled 17.46; 16.81; nose `length` 52.0 against Young's 51 (#100) or 53 (his heights,
+P6); nose `breadth` 36.4 against Young's 36; ear `length`, `breadth`, `protrusion` (corpus) 64.2,
+36.1, 23.2 against Young's 66, 38, 22; eye `opening` 28.56; 27.70 (B1 Table 3) against
+Vasanthakumar's 31.08; 29.90; the corpus's ectocanthion `y_E` 17.4; 17.5 above the tragion (where A1
+as coded puts the pupil; the outer-corner node is at 18.62; 19.01 after F6) against Young's
+ectocanthus 15 (scaled 14.6).
 
 **Women.** B10 has almost no female depth. Per number: F5 and F6 are her own rows (Vasanthakumar);
 P6, P11 and F3 are the man's ratio on her own dimension (her nose length, ear length,
-`tragion_top_of_head`), labelled "the engine's own extension"; P6 is checked against Robbins's small
-female (13 against 12.29); P5's comparison is the man's 24 scaled by her head length over Young's
-(22.3); P12 and P13 are read against Robbins's small-female specification (as tabulated and
-levelled), scaled by her own `f_M`; F9 is pooled. No female depth from a measured survey exists in
-B10.
+`tragion_top_of_head`), labelled "the engine's own extension"; Robbins's small female is no check
+of her P6 (9.61 as a levelled same-table ratio, against 11.82); P5's comparison is the man's 24
+scaled by her head length over Young's (22.33); P12 and P13 are re-sourced to Robbins's
+small-female specification, levelled, as ratios on her own `f_M` and height; F9 is pooled. No female
+depth from a measured survey exists in B10.
 
 **The relations, checked on the new defaults** (numbers man; woman):
 
-- *The order of heights* (section 4): no re-sourced number moves a node of it (P13 and F3 are kept),
-  so menton −103.8; −94.1 < chin −93.8; −84.1 < gonion −74.9; −67.2 < stomion −56.0; −50.2 <
-  subnasale −34.6; −30.7 < zygion 0 < sellion 17.4; 17.5 < glabella 32.8; 31.6 < vertex 131.1;
-  126.5 holds as before. The nose tip (P6) at −34.63 + 13.25 = −21.38; −30.66 + 12.29 = −18.37 lies
-  between the subnasale and the sellion.
+- *The order of heights* (section 4): of its nodes only the gonion moves (P13; F3 is kept): menton
+  −103.8; −94.1 < chin −93.8; −84.1 < gonion −67.6; −67.8 < stomion −56.0; −50.2 < subnasale
+  −34.6; −30.7 < zygion 0 < sellion 17.4; 17.5 < glabella 32.8; 31.6 < vertex 131.1; 126.5 holds.
+  The nose tip (P6) at −34.63 + 12.75 = −21.88; −30.66 + 11.82 = −18.84 lies between the subnasale
+  and the sellion.
 - *Each fissure on its own side:* `spacing`/2 − (`opening`/2) cos `tilt` = 32.01 − 14.28 × cos 5.05°
   (0.99612) = 17.79 > 0; 30.86 − 13.85 × cos 6.10° (0.99434) = 17.08 > 0. Holds; it holds at every
   tilt in the human range, since `spacing`/2 exceeds `opening`/2.
 - *The fissure on the eyeball:* `opening` ≤ 2.6 `radius`: 28.56 ≤ 31.23; 27.70 ≤ 30.47 (unchanged);
   `height` ≤ 2 `radius`: 10.38 ≤ 24.02; 10.73 ≤ 23.44. Holds, and at the human range's top (0.524 ×
   28.56 = 14.97; 0.553 × 27.70 = 15.32).
-- *The gonion's domain* `y_1 < y_go < y_Sto`: `rise` kept at 0.5. Holds.
+- *The gonion's domain* `y_1 < y_go < y_Sto`: `rise` 0.6915; 0.4800, inside (0, 1), and over the
+  whole spread of `p` (`rise` 0.455 to 0.692; 0.433 to 0.673). Holds.
 - *The sellion as the profile's deepest point* (`g_skull` > 1.2; 0.8): `skull_forward` kept at 4.
-  Holds. Young's value (−1.96) would break it: listed (P1).
-- *The glabella 10 to 25 above the sellion* (a check, section 4): 15.4; 14.1. Holds. F3's value would
-  break it (3.8; 2.8): listed.
+  Holds.
+- *The glabella 10 to 25 above the sellion* (section 4: the engine's own estimate of a plausible
+  range, not a validity relation; `y_G` is the engine's skull station): 15.4; 14.1. Holds. F3's
+  value would fail it (3.77; 2.84): listed, and item (f) treats the check as an assumption in doubt.
 - *Twins:* the re-sourced numbers are shared by each pair; `centre_rise` and `tilt` are components
   the mirror leaves (the rise is along `y`; the tilt is read from inner to outer on each side), so
   `mirror_twin` gives each twin its partner's reflection as before.
@@ -3133,71 +3151,111 @@ build work (item (e)).
 front views, the median man; woman; read against the nodes' numbers, since every move is a few
 millimetres):
 
-1. Side view: `head.nose.tip` is 5.45; 5.06 higher than before, at the same depth; `head.nose.base`
+1. Side view: `head.nose.tip` is 4.95; 4.59 higher than before, at the same depth; `head.nose.base`
    and `head.face.sellion` do not move.
-2. Side view: the ear's four nodes (`top`, `bottom`, `back`, `rim`) are 3.89; 3.60 lower, at the
-   same depth; the tragion does not move.
+2. Side view: the ear's five nodes (`top`, `bottom`, `front`, `back`, `rim`) are 3.89; 3.60 lower,
+   at the same depth; the tragion does not move. Today `front`, `back` and `rim` sit at the
+   tragion's height (`y` = 0 in `facies.rs`), not the centre's: item (c) moves them with the centre.
 3. Front view: on each side the outer corner rises against the inner by 28.56 × (sin 5.05° −
    sin 4°) = 0.52; 27.70 × (sin 6.10° − sin 4°) = 1.01 more than before; `upper` and `lower` are
    0.39; 1.03 farther apart.
-4. Every other face node is at the pixel it had (the gonion, pogonion, menton, sellion, the eyes'
-   corners' depth): a pin of the asked points, not a reading by eye.
+4. Side view: the gonion is 2.25; 1.63 nearer the tragion in depth (`f_go` 7.75; 8.37 from 10), and
+   7.25 higher; 0.68 lower.
+5. Every other face node is at the pixel it had (the pogonion, menton, sellion, the eyes' corners'
+   depth): a pin of the asked points, not a reading by eye.
 
 **The build list of this section** (one coder an item):
 
-- (a) **The human range on a number** (`nervus::vinculum`'s `Number`, `homo::facies`'s
-  `Face::check`): the range with its rule (mean ± 3 SD, a spread, or not sourced) beside the
-  generator's range, which is unchanged. A default outside its human range refuses the plan by
-  name; a recipe's value outside it and inside the generator's is reported, never refused. Tests:
-  every default inside its human range on the median two and the forty; a seeded default outside
-  it refused; the styles of section 5 build, reported.
+- (a) **The source range on a number** (`nervus::vinculum`'s `Number`, `homo::facies`'s
+  `Face::check`): the range with its kind (a human range of a named sample, a spread of design
+  points, or not sourced) beside the generator's range, which is unchanged; a number listed
+  unresolved (P1, F3, P18) carries none and names the text item that resolves it. A range may sit
+  on a named sum of numbers (P5's `set + back`), read as that sum. A default outside its source
+  range refuses the plan by name; the rule applies only to numbers that have one. A recipe's value
+  outside it and inside the generator's is reported, never refused. Tests: every default that has a
+  source range inside it on the median two and the forty; P1, F3 and P18 carry none and say so; a
+  seeded default outside its range refused; the styles of section 5 build, reported.
 - (b) **The sample on a filed number:** population, n by sex, age, statistic (measured mean, design
   value, dummy specification, clay point), licence (public domain, CC BY, unclear and used), and
   "compared against" records that never feed a value. Tests: a source id naming Gao 2025 or Alabi
   2016 as a source refuses the plan; every Young and Robbins number says its statistic.
-- (c) **The five re-sourced defaults** (P6, P11 as a ratio of the ear's length, F5, F6, F9), each with
-  its source id (`B10-measured-landmarks-hands-feet-trunk.s1_2-young1988`, `.s1_3-vasanthakumar2013`,
-  `.s1_7-acharya2025`), the file's values beside it (`_filed`), the woman's extensions labelled, and
-  pins to 1e-6 m. Tests: each default against the B10 values as typed; the relations above on the
-  median two and the forty. Depends on (a), (b).
+- (c) **The seven re-sourced defaults** (P6; P11 as a ratio of the ear's length; P12 as a ratio of
+  `f_M` by sex; P13 as the share `p` by sex; F5, F6, F9), each with its source id
+  (`B10-measured-landmarks-hands-feet-trunk.s1_2-young1988`, `.s1_3-vasanthakumar2013`,
+  `.s1_7-acharya2025`, and for P12 and P13 Robbins's entry in B10 §1.1), the file's values beside it
+  (`_filed`; Robbins's tabulated and levelled both, with the pitch), the woman's extensions
+  labelled, and pins to 1e-6 m. **The ear's `front`, `back` and `rim` nodes move with its centre**
+  (they sit at `y` = 0 in `facies.rs` today, not at the centre's height). **Section 4's C3 burial
+  figures are redone as text first** at F5's new lid edge (12.18; 12.17 above `T`, from 12.4; 12.65).
+  Tests: each default against the B10 values as typed; the relations above on the median two and
+  the forty. Depends on (a), (b).
 - (d) **The comparisons as readings**, pinned and never targets: glabella over sellion (P1), the
-  corner behind the sellion (P5), the gonion's depth and rise against Robbins as tabulated and
-  levelled (P12, P13), Young's heights against section 4's (F3), the pogonion against Celebi (P18).
-  A reading that moves fails. Depends on (b).
+  corner behind the sellion (P5), the face's depth from the tragion at the sellion, the outer corner
+  and the glabella (P1, P5, item (f)), the gonion's depth and `p` against the other two levelled
+  specifications (P12, P13), Young's heights against section 4's (F3), the pogonion against Celebi
+  (P18). A reading that moves fails. Depends on (b).
 - (e) **Population sets as data:** a set's name and overrides with samples, applied by section 3's
   rule; the worked example as a test; a set without a female row leaves her baseline and says so;
   the refusals named above. Depends on (a), (b).
-- (f) **Text item A1′: the sellion above the eye's corner.** Young puts it 11.65; 11.24 higher. What
-  that does to section 4 (every height, the depths: `f_S` would be about √(126.8² − 74.7² − 29.0²) =
-  98.3; √(120.0² − 70.2² − 28.8²) = 93.0, nearer Young's 98; the menton; the head-height target of
-  `homo_unheld`, which adds the face length to the eye's height and so rests on A1 too; the glabella
-  check, which then fails unless the glabella rises toward Robbins's 37 above the tragion). Written
-  and reviewed before build item 8. **Now.**
-- (g) **Text item: the chin against Celebi** (`r_ch` 14.9; 11.9 or the frame's tilt; DISTANCE_FIELDS
-  7.16 (e) redone for the new chin). After (f), whose heights it reads.
+- (f) **Text item A1′: the face's heights and its depth from the tragion.** It resolves P1 and F3.
+  (i) *Heights.* A1 as coded puts the pupil at the corpus's ectocanthion height `y_E`; Young puts the
+  sellion 11.65; 11.24 above the outer corner, `drop` 12.91; 12.72. Young's scaled heights also put
+  the subnasale 9.38; 6.30, the stomion 8.39; 4.32 and the menton 13.48; 6.96 higher than ours.
+  The assumptions in doubt are named: A1, and section 4's glabella check with its skull station
+  `y_G`, both the engine's own. Both anchors are tested: the outer corner at `y_E` and the sellion
+  11.65; 11.24 above it (sellion 29.02; 28.78: `f_S` = √(126.8² − 74.7² − 29.02²) = 98.26;
+  √(120.0² − 70.2² − 28.78²) = 92.97; the glabella check reads 3.77; 2.84), and Young's
+  tragion-anchored sellion (26.22; 25.30 above `T`: `f_S` 99.05; 93.98; the check reads 6.57;
+  6.32), each against Young's `f_S` scaled, 95.84; 91.18 (2.4 mm left on the first anchor, 3.2 on
+  the second, for the man). Robbins's glabella, levelled, lies 29.85 above the tragion (mid male;
+  small female 27.10, large male 33.15; tabulated 37), below today's `y_G` of 32.8: it does not
+  rescue the check. What hangs from the heights: every height of section 4, the menton, and the
+  head-height target of `homo_unheld`, which adds the face length to the eye's height. (ii) *The
+  face's depth from the tragion.* Measured from the tragion, our whole face lies in front of Young's
+  scaled: 5.14; 4.55 at the sellion, 4.60; 3.16 at the outer corner, 5.96; 5.86 at the glabella,
+  while the frame-free checks agree (P1, P5). The item decides between moving the face's depths
+  (`f_S`, `f_Sn`, `f_M`: section 4's `D_P`, `w_t`, A5 and A1; then every face node's depth:
+  sellion, subnasale, stomion, menton, pogonion, chin sides, eyes, nose, mouth, brows, cheeks,
+  glabella) and moving the tragion and `T` (A5; then `tragion_l`/`_r`, the gonion's `f_go` and the
+  ear's nodes), and lists what hangs from each. Written and reviewed before build item 8. **Now.**
+- (g) **Text item: the chin against Celebi**, which P18 is kept pending: Celebi's means taken
+  (`r_ch` 14.9; 11.9) or not, how Celebi's horizontal lies against our frame, and DISTANCE_FIELDS
+  7.16 (e) redone for the new chin. After (f), whose heights it reads.
 - (h) **Pictures, for the lead:** the head-framed nodes view before and after (c), through the
-  picture check with the four statements above. Depends on (c) and the nodes view's readability
+  picture check with the five statements above. Depends on (c) and the nodes view's readability
   slice.
 
 **Not proved / not sourced:**
 
-- A6 (our head bone's up is the Frankfurt normal): assumed. Robbins's head pitch (2.7° to 3.9°) is
-  read from his own tragion and infraorbitale; whether his seated head was meant level is not said.
-- Young's numbers are design values for male aviators, to 1 mm; the woman's P6, P11 and F3 are the
-  man's ratios on her dimensions, not measured.
-- P12 and P13 confirm within the specifications' spread; no measured gonion position exists in B10.
+- A6 (our head bone's up is the Frankfurt normal): assumed, and every number it touches is listed
+  with its effect under "Frames" (P6, F3, P1, P12, P13, P18, F9). What would check it: one measured
+  head giving both the rig's head axis and the Frankfurt landmarks (tragion, infraorbitale); B10
+  has none. Robbins's head pitch (2.7° to 3.9°) is read from his own tragion and infraorbitale;
+  whether his seated head was meant level is not said, and levelling him rests on A6.
+- Young's numbers are design values for male aviators, to 1 mm, and not consistent with themselves
+  on the nose (P6); the woman's P6, P11 and F3 are the man's ratios on her dimensions, not measured.
+- P12 and P13 are re-sourced to one dummy specification each, levelled; no measured gonion
+  position exists in B10, and their ranges are spreads of three design points.
+- Before P13 the man's gonion lay 74.9 under the tragion against the mid male's levelled 70.6, the
+  woman's 67.2 against the small female's 61.7 (a 151-cm specification, unscaled). The first
+  draft's "as A1 predicts" is withdrawn: Young's heights move the face's lower points 8.4 to 13.5 on
+  the man, more than that gap, so A1 would overshoot it.
 - The A1 finding (F3) rests on Young alone; whether the corpus's eye height and Young's ectocanthus
   are one landmark is not checked.
-- P18: the difference's SD is not printed (it needs a correlation), so its human range is not
-  sourced; the frames' tilt is not known.
+- P18: the difference's SD is not printed (it needs a correlation); how Celebi's horizontal lies
+  against our frame is not known.
 - F9: one sample of 40, sexes pooled, an SD that looks like a standard error.
-- P1's contradiction (6 mm in the tragion's place against the skull) is unresolved: it is between a
-  design value and section 4's measured depths, and neither is shown wrong.
+- The face's depth from the tragion (P1, P5, item (f)): our face lies 3.2 to 6.0 mm in front of
+  Young's scaled from the tragion. Unresolved: it is between design values and section 4's measured
+  depths, and neither is shown wrong.
 - Not sourced at all: the zygion's depth and height, the alae, the mouth's corners, the ear's depth,
   the cheek, the chin's radius and breadth, the brow (only a non-commercial source), the ear's
   thickness, the stomion's depth.
-- Every human range from a spread of specifications is a spread of three design points, not of
-  people.
+- Every spread of design points (P5, P6, P11, P12, P13) is a spread of specifications or design
+  values, not of people; every human range (F5, F6) is one sample's.
+- **Not done here:** Greiner's joint circumferences typed, Greiner's index page read, and Young
+  #44's definition: asked of the research side (section 12, requests). A9's own split was not
+  re-checked against B10 (only its arithmetic).
 
 ### 12. Fingers and toes: what B10 gives
 
@@ -3210,12 +3268,17 @@ the crotch heights 1 to 4. The middle finger's split agrees with A9's (5.48 : 2.
 same joints are printed in Greiner (dimensions 5, 14, 16, 26, 28, 38, 40, 50, 52) and **not typed in
 B10**: section 6's thickness needs them typed from the source.
 
-**Flags.** (a) The index: proximal + middle + distal = 5.65 + 2.11 + 2.55 = 10.31 cm against the
-printed link 10.02 (women, B10's flag); the men's is 6.08 + 2.26 + 2.84 = 11.18 against 10.83, 0.35
-off (not flagged in B10). **The index's distal (2.55; 2.84) equals the middle's in both sexes**:
-A9's "likely duplicated page". The links give 10.02 − 5.65 − 2.11 = 2.26 and 10.83 − 6.08 − 2.26 =
-2.49 cm: a derived value, labelled, until the page is read. (b) The thumb's split: a metacarpal
-link of 7.57; 8.23 and a proximal of 1.92; 2.11 (landmarks 40 and 41 unresolved; A9 reads the
+**Flags** (man; woman, as everywhere in this document; B10 prints women first). (a) The index:
+proximal + middle + distal = 6.08 + 2.26 + 2.84 = 11.18 cm against the printed link 10.83 for men,
+0.35 off (not flagged in B10); 5.65 + 2.11 + 2.55 = 10.31 against 10.02 for women, 0.29 off (B10's
+flag). **The index's distal (2.84; 2.55) equals the middle's in both sexes**: A9's "likely
+duplicated page". **Item 23 trusts** the index's link (corroborated: metacarpal link + link = tip to
+wrist crease, 7.68 + 10.83 = 18.51; 6.96 + 10.02 = 16.98 against the printed 18.52; 16.99) and its
+proximal and middle as printed, and **derives its distal** as link − proximal − middle = 10.83 −
+6.08 − 2.26 = **2.49**; 10.02 − 5.65 − 2.11 = **2.26** cm, labelled derived, with no SD; the printed
+distal is never used (the lead's decision, 2026-12-07). The page is asked of the research side
+(requests, below). (b) The thumb's split: a metacarpal link of 8.23; 7.57 and a proximal of 2.11;
+1.92 (landmarks 40 and 41 unresolved; A9 reads the
 proximal and distal as inverted); its link and tip-to-crease lengths are used, its split with
 caution. (c) The metacarpal link ends at the proximal transverse palm crease, beyond the MCP joint:
 it is not a bone length and does not place the knuckle. Also: the women's index metacarpal (6.96) is
@@ -3227,14 +3290,27 @@ knuckle spread, stay as section 6 says.
 
 **Toes.** *Usable:* Seal 2025 (unclear licence, used; Rajasthan, 128 men, 77 women, 17 to 26):
 heel to each toe's tip, used **as proportions** behind the longest toe (its feet are shorter than
-ANSUR II's): men 0, −0.39, −1.20, −2.53, −4.14 cm; women 0, −0.45, −1.12, −2.28, −3.77 (right foot);
-the hallux longest on average there, which agrees with A4. The malleoli: ANSUR II's lateral
-malleolus height 72.9; 62.7 and bimalleolar breadth 74.8; 67.0 (the corpus's own); White 1982's
-medial heights for men 8.32 to 8.78 cm, 1.3 to 1.7 above the lateral. White's two women's series
+ANSUR II's): men 0, −0.39, −1.20, −2.53, −4.14 cm; women 0, −0.45, −1.12, −2.28, −3.77 (right foot).
+The denominator is the same sample's heel to longest toe, right foot (23.13; 21.30 cm): men 0,
+−0.0169, −0.0519, −0.1094, −0.1790; women 0, −0.0211, −0.0526, −0.1070, −0.1770, times the
+person's own heel-to-longest-toe length. The hallux is longest on average there, which agrees with
+A4. The malleoli: ANSUR II's lateral malleolus height 72.9; 62.7 and bimalleolar breadth 74.8; 67.0
+(the corpus's own); White 1982's medial heights for men 8.32 to 8.78 cm, above the lateral by
+1.16, 1.53 and 1.84 cm in its three series (B10 rounds this to 1.3 to 1.7). White's two women's series
 (lateral 6.77, 1968; medial 6.03, 1952) are different surveys and are not combined. *Comparison
 only (NC):* Alabi 2016's toe lengths from the MTP crease (Igbo, 210 men, 210 women). *Not found:*
 each toe's breadth, its base across the foot, its height; the malleoli's protrusions apart. Item
 24's own text comes later.
+
+**Requests to the research side** (from sections 11 and 12, 2026-12-07; nothing waits on them but
+what each names):
+
+1. Greiner 1991's joint circumferences typed from the source (dimensions 5, 14, 16, 26, 28, 38,
+   40, 50, 52, by sex with SDs): section 6's thickness needs them.
+2. Greiner 1991's index-finger page read: whether its distal link is printed as the middle
+   finger's (2.84; 2.55) by a duplicated page, and its true value (item 23 derives 2.49; 2.26 until
+   then).
+3. Young 1988's #44 (ear length above the tragion): read along the ear or vertically (P11).
 
 ## Decided: generators within generators (2026-12-04)
 
