@@ -1423,8 +1423,13 @@ disagree.
   64 labels drawn (above); the concise answer at its
   defaults under 16 KB, and any answer, detailed and with its picture included, at most 196,608
   bytes (`nodes_view::ANSWER_BYTES`): past it, nodes and links are cut from the end before
-  anything is drawn and the answer's `cut` says so. Every bound is written rounded up to three
-  significant digits (at least 1e-9 m), so a bound only grows.
+  anything is drawn and the answer's `cut` says so (with `ceiling_bytes`; a cut without it is
+  the call's own `max_nodes` or `max_links`, 48 and 72 concise). The 16 KB is held for the whole
+  body only: a filter onto the face's numbers is not under it (the head's first 48 nodes,
+  concise, are 43,492 bytes). The picture's share is held as at most 16 KiB, 256 bytes a node
+  and 32 a link, charged for the nodes and links the call shows, never for its limits alone
+  (until 2026-12-08 a filter's 67 nodes were charged for 256). Every bound is written rounded up
+  to three significant digits (at least 1e-9 m), so a bound only grows.
 - **3D and flat alike.** In a perspective camera the dots sit at the nodes' projections; in a named
   flat view (front, side, top: orthographic, N2's views) the same nodes and links are drawn in the
   plane and the list gives plane coordinates with depth for order. A 2D sprite of the body (the sprite

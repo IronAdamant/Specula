@@ -558,8 +558,9 @@ fn heaviest() -> Ask {
     ask(&format!(r#"{{{FRONT}, "response_format": "detailed", "max_nodes": 256, "max_links": 512, "picture": {{"entity": "/man"}}}}"#))
 }
 
+/// What the fit holds an ask's answer to: its text and the picture's share for what it shows.
 fn held_bytes(nodes: &Nodes, a: &Ask) -> usize {
-    answer(nodes, a, Fault::None).to_string().len() + PICTURE_FIXED + a.max_nodes * PICTURE_PER_NODE + a.max_links * PICTURE_PER_LINK
+    answer(nodes, a, Fault::None).to_string().len() + picture_share(nodes, a, &links(nodes, Fault::None))
 }
 
 #[test]
@@ -1459,21 +1460,10 @@ fn a_ring_is_painted_over_a_solid_dot_and_the_record_says_so() {
 /// the documented cuts, and under what the fit held for it; each node lists at most four others.
 #[test]
 fn the_worst_picture_answer_holds_its_ceiling() {
-    let (people, nodes) = median_man();
-    let a = ask(r#"{"eye": [0, 0.9, 5], "target": [0, 0.9, 0], "ortho": {"height_m": 2000}, "width": 400, "height": 600, "response_format": "detailed", "max_nodes": 256, "max_links": 512, "picture": {"entity": "/man", "labels": "full"}}"#);
+    let (_, nodes) = median_man();
+    let a = ask(WORST);
     let a = fit(nodes, &a, ANSWER_BYTES);
-    let mut w = built_world();
-    spawn(&mut w, crate::world::ModelSpec::new(RECIPE), "man", None, [0.0; 3], 0.0, 1.0);
-    let v = a.view.unwrap();
-    let o = NodesOverlay { entity: "/man".into(), recipe: RECIPE.into(), params: vec![], seed: None, nodes: nodes.clone(), ask: a.clone(), fault: Fault::None };
-    let mut p = Painter::new(v.camera.view_proj(v.width, v.height), v.width, v.height);
-    let mut d = paint_on(&w, &o, v.camera, v.width, v.height, &mut p, &mut measure);
-    assert!(d.refused.is_none(), "{:?}", d.refused);
-    let (placed, _) = crate::sight_overlay::place_labels(std::mem::take(&mut p.labels), [v.width as f32, v.height as f32], MAX_LABELS, &mut measure);
-    d.placed(placed.iter().map(|l| (l.text.as_str(), l.rect)), true);
-    let rec = Json::parse(&d.to_json().to_string()).unwrap();
-    let packet = Json::obj([("overlays", Json::obj([("nodes", rec)])), ("image", Json::from("captures/frame_0001.png")), ("packet", Json::from("captures/frame_0001.json"))]);
-    let j = picture_answer(nodes, &a, &people[0], &packet).unwrap_or_else(|e| panic!("{} {}", e.0, e.1));
+    let j = pictured(nodes, &a);
     let bytes = j.to_string().len();
     let drawn: Vec<&Json> = list(&j, "nodes").iter().filter(|n| n.get("drawn") == Some(&Json::Bool(true))).collect();
     let together = list(j.get("picture").and_then(|p| p.get("labels")).unwrap(), "together");
@@ -1485,6 +1475,108 @@ fn the_worst_picture_answer_holds_its_ceiling() {
     assert!(bytes <= held_bytes(nodes, &a), "{bytes}: past what the fit held for it ({})", held_bytes(nodes, &a));
     if a.trimmed.is_some() {
         assert_eq!(j.get("cut").and_then(|c| c.get("ceiling_bytes")), Some(&Json::from(ANSWER_BYTES)), "the cut says so");
+    }
+}
+
+/// The worst ask: the whole man at 256 nodes and 512 links, detailed, full labels, so far off
+/// that every drawn node is at one pixel.
+const WORST: &str = r#"{"eye": [0, 0.9, 5], "target": [0, 0.9, 0], "ortho": {"height_m": 2000}, "width": 400, "height": 600, "response_format": "detailed", "max_nodes": 256, "max_links": 512, "picture": {"entity": "/man", "labels": "full"}}"#;
+
+/// The real picture answer for an ask over the median man's model: painted on the CPU as the
+/// engine paints, labels placed, the record read back as the packet carries it.
+fn pictured(nodes: &Nodes, a: &Ask) -> Json {
+    let (people, _) = median_man();
+    let mut w = built_world();
+    spawn(&mut w, crate::world::ModelSpec::new(RECIPE), "man", None, [0.0; 3], 0.0, 1.0);
+    let v = a.view.unwrap();
+    let o = NodesOverlay { entity: "/man".into(), recipe: RECIPE.into(), params: vec![], seed: None, nodes: nodes.clone(), ask: a.clone(), fault: Fault::None };
+    let mut p = Painter::new(v.camera.view_proj(v.width, v.height), v.width, v.height);
+    let mut d = paint_on(&w, &o, v.camera, v.width, v.height, &mut p, &mut measure);
+    assert!(d.refused.is_none(), "{:?}", d.refused);
+    let (placed, _) = crate::sight_overlay::place_labels(std::mem::take(&mut p.labels), [v.width as f32, v.height as f32], MAX_LABELS, &mut measure);
+    d.placed(placed.iter().map(|l| (l.text.as_str(), l.rect)), true);
+    let rec = Json::parse(&d.to_json().to_string()).unwrap();
+    let packet = Json::obj([("overlays", Json::obj([("nodes", rec)])), ("image", Json::from("captures/frame_0001.png")), ("packet", Json::from("captures/frame_0001.json"))]);
+    picture_answer(nodes, a, &people[0], &packet).unwrap_or_else(|e| panic!("{} {}", e.0, e.1))
+}
+
+/// What a real picture answer adds to the text alone: the whole, the nodes and links shown, and
+/// the most one node's own fields grew (`drawn`, `dot`, `hidden`, `labelled`, `label_why`,
+/// `group`, `coincides_with` and the rest).
+fn picture_added(nodes: &Nodes, a: &Ask) -> (usize, usize, usize, usize) {
+    let j = pictured(nodes, a);
+    let plain = answer(nodes, a, Fault::None);
+    let grew = list(&j, "nodes").iter().zip(list(&plain, "nodes")).map(|(x, y)| x.to_string().len().saturating_sub(y.to_string().len())).max().unwrap_or(0);
+    (j.to_string().len() - plain.to_string().len(), n(&j, &["shown", "nodes"]) as usize, n(&j, &["shown", "links"]) as usize, grew)
+}
+
+/// The median man with the human plan's face: the nodes the tool itself answers for him.
+fn median_man_planned() -> &'static Nodes {
+    static NODES: OnceLock<Nodes> = OnceLock::new();
+    NODES.get_or_init(|| {
+        let (people, _) = median_man();
+        person_nodes(&ask("{}"), &ps(people, false)).unwrap_or_else(|e| panic!("{} {}", e.0, e.1)).1
+    })
+}
+
+/// The head as the lead asked for it live on 2026-12-08.
+const HEAD: &str = r#""prefix": "head", "eye": [0, 1.62, 5], "target": [0, 1.62, 0], "ortho": {"height_m": 0.36}"#;
+
+/// The picture's share is charged for what is shown, never for the limits alone: the median
+/// man's head (67 nodes, the face's among them) with a picture at the detailed limits (256 and
+/// 512) is cut at no ceiling its text and its own share fit under. Charged for the limits
+/// (98,304 bytes) it was cut at 128 KiB, where its text (82,296 bytes) and the share for its 67
+/// nodes and their links fit. The live cut of 19 (2026-12-08) was the concise default (48 nodes,
+/// 72 links), not the ceiling: its `cut` has no `ceiling_bytes`, and `max_nodes` 80 shows all 67.
+#[test]
+fn a_picture_is_charged_for_what_is_shown_not_for_the_limits() {
+    let nodes = median_man_planned();
+    let a = ask(&format!(r#"{{{HEAD}, "response_format": "detailed", "picture": {{"entity": "/man"}}}}"#));
+    assert_eq!((a.max_nodes, a.max_links), (MAX_NODES, MAX_LINKS));
+    let passing = nodes.nodes.iter().filter(|p| a.passes(p)).count();
+    assert_eq!(passing, 67, "the head's nodes, the face's among them");
+    for ceiling in [ANSWER_BYTES, 128 * 1024] {
+        let f = fit(nodes, &a, ceiling);
+        assert!(f.trimmed.is_none(), "{ceiling}: cut to {} nodes though the {passing} shown fit ({} bytes held)", f.max_nodes, held_bytes(nodes, &a));
+        let j = answer(nodes, &f, Fault::None);
+        assert_eq!(n(&j, &["shown", "nodes"]) as usize, passing);
+        assert!(j.get("cut").is_none(), "{ceiling}: {:?}", j.get("cut"));
+        assert!(held_bytes(nodes, &f) <= ceiling);
+    }
+    // The real picture's answer: every head node listed, under what the fit held for it.
+    let j = pictured(nodes, &a);
+    assert_eq!(list(&j, "nodes").len(), passing);
+    assert!(j.to_string().len() <= held_bytes(nodes, &a), "{} > {}", j.to_string().len(), held_bytes(nodes, &a));
+    // Concise: the default limits cut, not the ceiling, and the cut says which.
+    let j = answer(nodes, &fit(nodes, &ask(&format!(r#"{{{HEAD}, "picture": {{"entity": "/man"}}}}"#)), ANSWER_BYTES), Fault::None);
+    assert_eq!((n(&j, &["shown", "nodes"]), n(&j, &["cut", "nodes"])), (CONCISE_DEFAULT.0 as u64, 19));
+    assert!(j.get("cut").and_then(|c| c.get("ceiling_bytes")).is_none());
+    let j = answer(nodes, &fit(nodes, &ask(&format!(r#"{{{HEAD}, "max_nodes": 80, "max_links": 80, "picture": {{"entity": "/man"}}}}"#)), ANSWER_BYTES), Fault::None);
+    assert!(n(&j, &["shown", "nodes"]) as usize == passing && j.get("cut").is_none());
+}
+
+/// The worst picture over the tool's own nodes (the face's numbers with their samples are the
+/// heaviest per node): unfiltered at the limits, detailed, full labels, every node at one pixel.
+/// The answer with its picture stays under the ceiling and under what the fit held for it, and
+/// the cut says so; and what the picture adds stays within its share, node by node.
+#[test]
+fn the_worst_planned_picture_answer_holds_its_ceiling() {
+    let nodes = median_man_planned();
+    let f = fit(nodes, &ask(WORST), ANSWER_BYTES);
+    let j = pictured(nodes, &f);
+    let bytes = j.to_string().len();
+    assert!(bytes <= ANSWER_BYTES, "{bytes} > {ANSWER_BYTES}");
+    assert!(bytes <= held_bytes(nodes, &f), "{bytes}: past what the fit held for it ({})", held_bytes(nodes, &f));
+    assert!(f.trimmed.is_some(), "the whole man, detailed, is over the ceiling");
+    assert_eq!(j.get("cut").and_then(|c| c.get("ceiling_bytes")), Some(&Json::from(ANSWER_BYTES)), "the cut says so");
+    // What the picture adds, whole and by node, within its share: read 2026-12-08 as 26,339
+    // bytes added for 185 nodes and 156 links (share 68,724), 12,125 for the head's 67 and 61
+    // (share 35,488), a node's own fields growing at most 125 bytes (of 256).
+    let head = ask(&format!(r#"{{{HEAD}, "response_format": "detailed", "picture": {{"entity": "/man", "labels": "full"}}}}"#));
+    for (who, nodes, a) in [("planned", nodes, f.clone()), ("body", &median_man().1, fit(&median_man().1, &ask(WORST), ANSWER_BYTES)), ("head", nodes, head)] {
+        let (added, shown, linked, grew) = picture_added(nodes, &a);
+        assert!(added <= PICTURE_FIXED + shown * PICTURE_PER_NODE + linked * PICTURE_PER_LINK, "{who}: {added} bytes added for {shown} nodes and {linked} links");
+        assert!(grew <= PICTURE_PER_NODE, "{who}: a node's fields grew {grew} bytes");
     }
 }
 

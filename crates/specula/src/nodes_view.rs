@@ -801,20 +801,34 @@ pub fn bound_num(x: f64) -> Json {
     }
 }
 
+/// What a picture adds to an ask's answer, held as at most: charged for the nodes and links the
+/// ask shows (no more than its limits, no more than pass its filters, a link only with both its
+/// ends shown), never for its limits alone (a head of 67 nodes is not charged for 256).
+pub(crate) fn picture_share(nodes: &Nodes, a: &Ask, all_links: &[Link]) -> usize {
+    if a.picture.is_none() {
+        return 0;
+    }
+    let c = choose(nodes, a, all_links);
+    PICTURE_FIXED + c.shown.len() * PICTURE_PER_NODE + c.links_shown.len() * PICTURE_PER_LINK
+}
+
 /// The ask cut to the answer's ceiling (`ceiling` bytes, with a picture's share held as at most
-/// what it adds), nodes and links from the end, before anything is drawn (review 5's M3).
+/// what it adds for what is shown: [`picture_share`]), nodes and links from the end, before
+/// anything is drawn (review 5's M3). Each round lowers the limits from what was shown, so every
+/// round cuts something shown.
 pub fn fit(nodes: &Nodes, ask: &Ask, ceiling: usize) -> Ask {
     let mut a = ask.clone();
-    let extra = |a: &Ask| if a.picture.is_some() { PICTURE_FIXED + a.max_nodes * PICTURE_PER_NODE + a.max_links * PICTURE_PER_LINK } else { 0 };
+    let all_links = links(nodes, Fault::None);
     loop {
-        let bytes = answer(nodes, &a, Fault::None).to_string().len() + extra(&a);
+        let bytes = answer(nodes, &a, Fault::None).to_string().len() + picture_share(nodes, &a, &all_links);
         if bytes <= ceiling || (a.max_nodes == 0 && a.max_links == 0) {
             return a;
         }
         let keep = |n: usize| ((n as u128 * ceiling as u128 / bytes as u128) as usize).min(n.saturating_sub(1));
+        let c = choose(nodes, &a, &all_links);
         a.trimmed = Some((ceiling, ask.max_nodes, ask.max_links));
-        a.max_nodes = keep(a.max_nodes);
-        a.max_links = keep(a.max_links);
+        a.max_nodes = keep(c.shown.len());
+        a.max_links = keep(c.links_shown.len());
     }
 }
 
