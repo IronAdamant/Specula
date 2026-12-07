@@ -12,12 +12,16 @@
 //! way from the index's to the little's, 10.35; 9.21 mm toward the thumb on the median man; woman
 //! (the engine's own placement, below). Its chain runs to the measured tip, the hand link `hand`
 //! (wrist crease to the middle fingertip). The other digits' MCPs lie behind the middle's by
-//! Greiner's metacarpal link differences scaled by the hand link over Greiner's (read here as
+//! Greiner's metacarpal link differences scaled by `s`, the hand link over Greiner's (read here as
 //! Greiner's middle finger's tip to wrist crease, dimension 24: the same quantity as the corpus's
-//! link), their tips at Greiner's digit heights as shares of the middle's (dimensions 11, 23, 35,
-//! 47: heights above the wrist-crease baseline, A9's definition), times the hand link. Each chain,
-//! MCP to tip, is split by that digit's own proximal, medial and distal links as shares of their
-//! sum. **The index's distal is derived** (section 12, flag (a); the lead's decision of
+//! link). **Each finger's chain is Greiner's own links, which do not depend on pose** (the
+//! correction of 2026-12-08): `c` × `s` × the digit's proximal + medial + distal links, with one
+//! factor for the four fingers, `c` = (`L` − `kb`) / (`s` × the middle's link sum), the engine's own
+//! ([`Hand::factor`], `chain_factor` on each finger's `mcp`: it carries the frame's knuckle). The
+//! tip is the MCP plus the chain along the finger's axis; Greiner's digit heights (dimensions 11,
+//! 23, 35, 47: heights in his photographed spread hand) are comparisons only, a `Compared` record
+//! on each `tip_from_wrist`. Each chain is split by that digit's own proximal, medial and distal
+//! links as shares of their sum. **The index's distal is derived** (section 12, flag (a); the lead's decision of
 //! 2026-12-07) as its link less its proximal and medial, 2.49; 2.26 cm, labelled derived; the
 //! printed distal (the middle's, a duplicated page) is never used.
 //!
@@ -102,7 +106,8 @@ const MEDIAL: [[f64; 4]; 2] = [[2.26, 2.64, 2.43, 1.75], [2.11, 2.51, 2.28, 1.63
 const DISTAL: [[f64; 4]; 2] = [[2.84, 2.84, 2.96, 2.73], [2.55, 2.55, 2.61, 2.37]];
 /// Link (tip to the palm crease): the index's derives its distal.
 const LINK: [[f64; 4]; 2] = [[10.83, 10.99, 10.69, 8.60], [10.02, 10.03, 9.73, 7.76]];
-/// Digit height (tip above the wrist-crease baseline).
+/// Digit height (tip above the wrist-crease baseline, in Greiner's spread hand): a comparison for
+/// the fingers' tips, never their length; the scale of the crotches' and the thumb's shares.
 const HEIGHT: [[f64; 4]; 2] = [[18.00, 19.41, 18.02, 14.54], [16.51, 17.79, 16.46, 13.21]];
 /// PIP and DIP breadths.
 const PIP_BREADTH: [[f64; 4]; 2] = [[2.30, 2.25, 2.14, 1.92], [1.99, 1.93, 1.84, 1.65]];
@@ -213,8 +218,12 @@ struct Faults {
     medial_negative: bool,
     /// The segments as Greiner prints them, not split from the chain.
     unsplit: bool,
-    /// Each tip measured from the knuckle, not the wrist.
-    tip_from_knuckle: bool,
+    /// The fingers' factor taken as `L` / (`s` × the middle's link sum), the knuckle left out
+    /// (1.7746; 1.7787): the index's tip past the hand's length.
+    factor_from_wrist: bool,
+    /// The first construction: each tip at `L` times its height share, the chain that height less
+    /// the MCP's distance (a height of a pose used as a length).
+    length_from_height: bool,
     /// The knuckles spread over twice the hand's breadth.
     spread_wide: bool,
     /// The breadths not scaled by `hand_breadth`.
@@ -241,8 +250,10 @@ enum ThumbFault {
     MetacarpalWhole,
     /// cos θ as Greiner's own ratio (2 over 3), not the frame's.
     GreinersRatio,
-    /// The thumb's height (dimension 2) typed 13.66 cm: the tip above the index's PIP.
-    TipHigh,
+    /// The index's PIP lowered below the thumb's tip: its proximal segment a tenth of its share,
+    /// its distal taking the rest, so the chain, its sum, its proportion and its tip stand and no
+    /// finger's relation reads the change.
+    IndexPipLow,
     /// Crotch 1 read as crotch 2 (dimension 69 as the index–middle crotch): web 1 above the
     /// thumb's `ip`.
     CrotchOfTheIndex,
@@ -258,7 +269,7 @@ enum ThumbFault {
 
 #[cfg(test)]
 thread_local! {
-    static FAULTS: std::cell::Cell<Faults> = const { std::cell::Cell::new(Faults { printed_distal: false, medial_negative: false, unsplit: false, tip_from_knuckle: false, spread_wide: false, breadth_unscaled: false, mcp_behind_wrist: false, little_out: false, thumb: None }) };
+    static FAULTS: std::cell::Cell<Faults> = const { std::cell::Cell::new(Faults { printed_distal: false, medial_negative: false, unsplit: false, factor_from_wrist: false, length_from_height: false, spread_wide: false, breadth_unscaled: false, mcp_behind_wrist: false, little_out: false, thumb: None }) };
 }
 
 fn faults() -> Faults {
@@ -292,9 +303,9 @@ fn dim(man: &Homo, name: &'static str) -> Result<f64, Refused> {
 pub struct Finger {
     /// The MCP's distance from the wrist along the hand bone.
     pub from_wrist: f64,
-    /// The tip's height above the wrist (the hand link times Greiner's height share).
+    /// The tip's height above the wrist: `from_wrist` + `length` cos `turn` (derived).
     pub tip_from_wrist: f64,
-    /// MCP to tip: `tip_from_wrist − from_wrist`.
+    /// MCP to tip: `factor` × `scale` × the digit's link sum.
     pub length: f64,
     /// The proximal, medial and distal segments, summing to `length`.
     pub segments: [f64; 3],
@@ -321,6 +332,10 @@ pub struct Hand {
     /// The hand link over Greiner's middle tip to wrist crease; `hand_breadth` over Greiner's.
     pub scale: f64,
     pub breadth_scale: f64,
+    /// `c`, the four fingers' one factor: (`link` − `knuckle`) / (`scale` × the middle's link sum),
+    /// 0.960513; 0.963051 on the median man; woman (section 6, "Lengths"; the engine's own: it
+    /// carries the frame's knuckle).
+    pub factor: f64,
     /// Index, middle, ring, little.
     pub fingers: [Finger; 4],
     /// Webs 2 to 4: the height above the wrist and the offset toward the thumb.
@@ -368,7 +383,6 @@ impl Thumb {
         let cm = |v: f64| v / 100.0;
         let height = match fault {
             Some(ThumbFault::HeightOfTheMiddle) => HEIGHT[row][1],
-            Some(ThumbFault::TipHigh) => 13.66,
             _ => THUMB_HEIGHT[row].0,
         };
         let chain = THUMB_TIP_TO_WRIST[row].0;
@@ -425,6 +439,12 @@ fn distal(row: usize, d: usize) -> f64 {
     }
 }
 
+/// A digit's link sum, proximal + medial + distal, cm: `S_d`, its distal read through [`distal`]
+/// (so the index's is its derived distal, never a printed row it lacks).
+fn link_sum(row: usize, d: usize) -> f64 {
+    PROXIMAL[row][d] + MEDIAL[row][d] + distal(row, d)
+}
+
 impl Hand {
     /// The person's fingers (section 6's construction), checked by [`Hand::check`].
     pub fn of(man: &Homo) -> Result<Hand, Refused> {
@@ -445,6 +465,9 @@ impl Hand {
         // knuckle gives the row's place along the hand only.
         let span = if fault.spread_wide { 2.0 * breadth } else { breadth };
         let (first, last) = (span / 2.0 - pip(0) / 2.0, -span / 2.0 + pip(3) / 2.0);
+        // The four fingers' one factor (section 6, "Lengths"): the middle's chain from the frame's
+        // knuckle to the hand link's end over its scaled link sum.
+        let factor = if fault.factor_from_wrist { link } else { link - knuckle } / (scale * cm(link_sum(row, 1)));
         let finger = |d: usize| {
             let mut from_wrist = knuckle - scale * cm(METACARPAL[row][1] - METACARPAL[row][d]);
             if fault.mcp_behind_wrist && d == 3 {
@@ -453,14 +476,20 @@ impl Hand {
             if fault.thumb == Some(ThumbFault::IndexMcpLow) && d == 0 {
                 from_wrist *= 0.6;
             }
-            let base = if fault.tip_from_knuckle { knuckle } else { 0.0 };
-            let tip_from_wrist = base + link * HEIGHT[row][d] / HEIGHT[row][1];
-            let length = tip_from_wrist - from_wrist;
             let links = [PROXIMAL[row][d], MEDIAL[row][d], distal(row, d)];
             let sum: f64 = links.iter().sum();
+            // The chain is Greiner's link sum times `s` and `c`; the tip the MCP plus the chain
+            // along the finger's axis (Greiner's height share is a comparison only).
+            let length = if fault.length_from_height { link * HEIGHT[row][d] / HEIGHT[row][1] - from_wrist } else { factor * scale * cm(sum) };
+            let (_, cos) = dmath::sin_cos_deg(TURN[d]);
+            let tip_from_wrist = from_wrist + length * cos;
             let mut segments = if fault.unsplit { links.map(cm) } else { links.map(|l| length * l / sum) };
             if fault.medial_negative && d == 2 {
                 segments[1] = -segments[1];
+            }
+            if fault.thumb == Some(ThumbFault::IndexPipLow) && d == 0 {
+                let moved = 0.9 * segments[0];
+                segments = [segments[0] - moved, segments[1], segments[2] + moved];
             }
             let across = if fault.little_out && d == 3 { -breadth } else { first + (last - first) * d as f64 / 3.0 };
             Finger { from_wrist, tip_from_wrist, length, segments, breadths: [pip(d), breadth_scale * cm(DIP_BREADTH[row][d])], across, turn: TURN[d] }
@@ -477,16 +506,17 @@ impl Hand {
             [y, a + WEB_ACROSS * (b - a)]
         });
         let (thumb, web1) = Thumb::of(row, link, breadth, scale, breadth_scale, &fingers[0], fault.thumb);
-        let hand = Hand { row, link, length, breadth, knuckle, scale, breadth_scale, fingers, webs, thumb, web1 };
+        let hand = Hand { row, link, length, breadth, knuckle, scale, breadth_scale, factor, fingers, webs, thumb, web1 };
         hand.check()?;
         Ok(hand)
     }
 
     /// The validity relations (section 3: a finger's links positive and its tip beyond its last
-    /// joint; the item's: the segments sum to the chain, each tip within the hand's length, each
-    /// knuckle within its breadth). A violation is refused naming the digit and the relation,
-    /// never clamped.
+    /// joint; the item's: the segments sum to the chain, the chains in Greiner's proportions, each
+    /// tip within the hand's length, each knuckle within its breadth). A violation is refused
+    /// naming the digit and the relation, never clamped.
     pub fn check(&self) -> Result<(), Refused> {
+        let (middle, s_middle) = (self.fingers[1].length, link_sum(self.row, 1));
         for (d, f) in self.fingers.iter().enumerate() {
             let digit = DIGITS[d];
             let fail = |relation: &'static str, left: f64, right: f64| Err(Refused::Relation { digit, relation, left, right });
@@ -499,6 +529,12 @@ impl Hand {
             let sum: f64 = f.segments.iter().sum();
             if !at_most((sum - f.length).abs(), 1.0e-12 * f.length) {
                 return fail("segments sum to the chain", sum, f.length);
+            }
+            // A construction check, as the sum is (section 6, "In code"): each chain over the
+            // middle's is Greiner's link sums' ratio, each read through `distal()`.
+            let s_d = link_sum(self.row, d);
+            if !at_most((f.length * s_middle - middle * s_d).abs(), 1.0e-12 * middle * s_middle) {
+                return fail("chains in Greiner's proportions", f.length * s_middle, middle * s_d);
             }
             let (_, cos) = dmath::sin_cos_deg(f.turn);
             let tip = f.from_wrist + f.length * cos;
@@ -579,10 +615,23 @@ impl Hand {
         let fingers = self.fingers.iter().enumerate().map(|(d, f)| {
                 let (sin, cos) = dmath::sin_cos_deg(f.turn);
                 let along = [cos, sin, 0.0];
+                // The tip's place is the engine's own (it depends on the 6 degree pose); Greiner's
+                // height share times L beside it, compared only.
+                let height = Compared {
+                    source: B10_GREINER.to_owned(),
+                    sample: greiner_sample(row),
+                    reads: self.link * HEIGHT[row][d] / HEIGHT[row][1],
+                    unit: m,
+                    note: "Greiner's tip height over the middle's, times L: a height in his spread hand, not a length".into(),
+                };
+                // `length` and the segments stay filed: each is Greiner's link sum (or link) times
+                // the two factors shown beside it, `scale` (s, on the chain) and `chain_factor`
+                // (c, here), so the printed value is recovered as the number over s × c.
                 let mcp = vec![
                     if d == 1 { corpus("from_wrist", f.from_wrist, m, "hand") } else { filed("from_wrist", f.from_wrist) },
                     filed("metacarpal_filed", cm(METACARPAL[row][d])),
-                    filed("tip_from_wrist", f.tip_from_wrist),
+                    own("chain_factor", self.factor, r),
+                    own("tip_from_wrist", f.tip_from_wrist, m).with_compared(height),
                     filed("height_filed", cm(HEIGHT[row][d])),
                     filed("length", f.length),
                     own("across", f.across, m),
