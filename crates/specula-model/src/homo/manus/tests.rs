@@ -16,6 +16,8 @@ const FACE_NODES: usize = 52;
 /// The hands' nodes on two hands: 2 x (5 digits x 5 joints + 4 webs), as section 12, "The thumb,
 /// placed", part 6 counts them (29 a hand; 463 with the body's 353 on a median body).
 const FINGER_NODES: usize = 58;
+/// The feet's nodes on two feet (section 12, "The toes, placed", part 6: 13 a foot; 489 in all).
+const TOE_NODES: usize = 2 * crate::homo::pes::FOOT_NODES;
 
 fn person(sex: Sex) -> Homo {
     Homo::new(&Body::typical(sex), &SHAPING)
@@ -165,8 +167,8 @@ fn the_median_two_emit_the_fingers_in_numbers_only() {
     for sex in [Sex::Male, Sex::Female] {
         let man = person(sex);
         let (s, body, out) = emitted(&man);
-        assert_eq!((body.len(), out.len()), (BODY_NODES, FACE_NODES + FINGER_NODES), "{sex:?}");
-        assert_eq!(body.len() + out.len(), 463, "{sex:?}");
+        assert_eq!((body.len(), out.len()), (BODY_NODES, FACE_NODES + FINGER_NODES + TOE_NODES), "{sex:?}");
+        assert_eq!(body.len() + out.len(), 489, "{sex:?}");
         assert!(body.len() + out.len() <= MAX_NODES);
         let hands: Vec<&Node> = out.iter().filter(|n| n.name.starts_with("hand_")).collect();
         assert_eq!(hands.len(), FINGER_NODES);
@@ -254,7 +256,7 @@ fn the_relations_hold_on_the_forty() {
         let (body, _) = vinculum::homo_nodes(man, &s);
         let plan = crate::homo::plan_for(man).unwrap_or_else(|e| panic!("{name}: {e}"));
         let out = planum::emit(&plan, &s, &body).unwrap_or_else(|e| panic!("{name}: {e}"));
-        assert_eq!(out.len(), FACE_NODES + FINGER_NODES, "{name}");
+        assert_eq!(out.len(), FACE_NODES + FINGER_NODES + TOE_NODES, "{name}");
     }
 }
 
