@@ -1397,17 +1397,25 @@ disagree.
 - **Labels, as built** (`nodes_view::layout`; review 15): `picture.labels` says a label's words:
   `short` (`"332 menton"`, the default), `full` (`"332 head.face.menton"`) or `index` (`"332"`).
   Dots joined by a chain within 3 px of each other are one group, whatever their order, at its
-  lowest node's pixel, with one label of its indices (`"54+57+59+68"`); each node names its
+  lowest node's pixel, with one label of its indices (`"54+57+59+68"`; past four, the group's
+  number first, `"g3: 54+56+58+335 +3"`, so the whole list is found under that number);
+  each node names its
   `group` (listed whole once in the record's `together`) and at most four others in
   `coincides_with`, the rest counted in `coincides_more`. At most 64 labels, each tried at 48
   places round its dot (six rings of eight) and taken at the first wholly inside the picture that
-  covers no dot's disc and no other label; past them the index alone, else none. A label away
-  from its dot gets a leader line. A node not labelled says `label_why`: `no_room` (its index may
-  show: `index_shown`), `max_labels`, or `not_placed` (the text pass did not place it). The
-  dots' discs and placed labels are kept in 32 px buckets, so the work on the engine thread is
-  counted and bounded. The answer's `one_source` reads the record as painted: label boxes,
-  labels covering dots, labels over each other, leaders and leaders missing. The paint order is
-  in the legend (links, leaders, solid dots then rings, labels: a ring is on top). An entity
+  covers no dot's disc, comes within 3 px of no other label and lies across no leader, and whose
+  own leader (a label away from its dot gets one: a thin green line, a colour no link uses,
+  under the dots and labels) passes over no other dot, under no other label and across no other
+  leader. Past them the index alone, on the first two rings only (within about 12 px of the
+  dot); else the dot is marked with a short red tick and its nodes listed in the record's
+  `marked`. A node not labelled says `label_why`: `no_room` (its index may show:
+  `index_shown`; else marked), `max_labels`, or `not_placed` (the text pass did not place it).
+  The dots' discs, placed labels and placed leaders are kept in 32 px buckets, so the work on
+  the engine thread is counted and bounded. The answer's `one_source` reads the record as
+  painted: label boxes, labels covering dots, labels over each other, the least gap between two
+  labels, leaders, leaders missing, through dots, under labels and crossing, and the nodes with
+  no room marked and unmarked. The legend names the leader's and the mark's colours and the
+  paint order (links, leaders, solid dots then rings, marks, labels: a ring is on top). An entity
   whose model is not built yet is refused (`entity_not_built`, its `model_state`, what to try).
 - **Bounds:** at most 256 nodes and 512 links an answer, the rest counted and named by bone; at most
   64 labels drawn (above); the concise answer at its

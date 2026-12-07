@@ -1172,7 +1172,10 @@ pub fn disc_radius(hollow: bool) -> f32 {
     }
 }
 
-fn label_text(members: &[usize], name: &str, words: LabelWords) -> String {
+/// A label's words; a group's lists its first [`GROUP_LISTS`] indices, and where more are left
+/// out, its number in the record's `together` first (`g3: 54+56+58+335 +3`), so that the whole
+/// list is found under that number in the answer.
+fn label_text(members: &[usize], name: &str, words: LabelWords, number: usize) -> String {
     let text = match (members, words) {
         ([i], LabelWords::Short) => format!("{i} {}", name.rsplit('.').next().unwrap_or(name)),
         ([i], LabelWords::Full) => format!("{i} {name}"),
@@ -1180,7 +1183,7 @@ fn label_text(members: &[usize], name: &str, words: LabelWords) -> String {
         _ => {
             let mut t = members.iter().take(GROUP_LISTS).map(|i| i.to_string()).collect::<Vec<_>>().join("+");
             if members.len() > GROUP_LISTS {
-                t.push_str(&format!(" +{}", members.len() - GROUP_LISTS));
+                t = format!("g{number}: {t} +{}", members.len() - GROUP_LISTS);
             }
             t
         }
@@ -1246,9 +1249,12 @@ pub fn group(dots: &[Dot], name: &dyn Fn(usize) -> String, words: LabelWords) ->
         })
         .collect();
     groups.sort_by_key(|g| g.members[0]);
+    // (A group's number is its place among the groups of more than one: the record's `together`.)
+    let mut number = 0;
     for g in &mut groups {
-        g.text = label_text(&g.members, &name(g.members[0]), words);
+        g.text = label_text(&g.members, &name(g.members[0]), words, number);
         g.index_text = index_text(&g.members);
+        number += usize::from(g.members.len() > 1);
     }
     groups
 }
@@ -1280,12 +1286,23 @@ pub fn lay_out(d: &mut Drawing, size: [f32; 2], measure: &mut dyn FnMut(&str) ->
 /// A label's leader line (from the box's nearest point to its dot), where the box does not touch
 /// its dot.
 fn leader(g: &Group, rect: [f32; 4]) -> Option<([f32; 2], [f32; 2])> {
-    let disc = layout::Disc { at: g.at, r: g.r };
-    (!layout::touches(rect, disc)).then(|| (layout::nearest_on_box(g.at, rect), g.at))
+    layout::leader_of(rect, layout::Disc { at: g.at, r: g.r })
 }
 
-/// A leader's colour and width: the labels' white, thin.
-pub const LEADER: ([f32; 4], f32) = ([1.0, 1.0, 1.0, 0.85], 1.0);
+/// A leader's colour and width: the overlay's green (its Y axis's), which no link kind or dot
+/// uses and which reads on clay and on the dark background; thin, under the dots and labels.
+pub const LEADER: ([f32; 4], f32) = (crate::sight_overlay::AXIS_Y, 1.0);
+
+/// The mark on a dot left with neither label nor index (`no_room`): a short tick out of its disc
+/// to the upper right, in the overlay's red (its occluded colour, no dot's or link's), this wide.
+pub const MARK: ([f32; 4], f32) = (crate::sight_overlay::OCCLUDED, 2.0);
+
+/// A mark's tick for a group: from just off its disc to 5 px farther, up and to the right.
+fn mark_tick(g: &Group) -> ([f32; 2], [f32; 2]) {
+    let k = layout::DIAG;
+    let (a, b) = (g.r + 1.0, g.r + 6.0);
+    ([g.at[0] + a * k, g.at[1] - a * k], [g.at[0] + b * k, g.at[1] - b * k])
+}
 
 /// The drawing for `ask`'s view (empty without one).
 pub fn drawing(nodes: &Nodes, ask: &Ask, fault: Fault) -> Drawing {
@@ -1356,12 +1373,14 @@ pub type PaintedDot = (usize, [f32; 2], bool);
 
 /// The order things are painted in, each over the ones before ([`paint_all`]; the record's
 /// legend says it): a ring is on top of a solid dot at its pixel.
-pub const PAINT_ORDER: &str = "links, leaders, dots (solid then hollow), labels";
+pub const PAINT_ORDER: &str = "links, leaders, dots (solid then hollow), marks, labels";
 
-/// [`paint_styled`], and the leader lines it gave the painter. The order is [`PAINT_ORDER`]: links,
-/// then leaders, then the solid dots, then the hollow ones, then the labels (requests at their
-/// laid-out boxes, placed by the text pass). The dots read back are in the drawing's order.
-pub fn paint_all(d: &Drawing, p: &mut Painter) -> (Vec<PaintedDot>, Vec<Leader>) {
+/// [`paint_styled`], the leader lines it gave the painter, and the groups whose dot it marked
+/// (each by its first node: a group laid out with `no_room`). The order is [`PAINT_ORDER`]:
+/// links, then leaders, then the solid dots, then the hollow ones, then the marks, then the labels
+/// (requests at their laid-out boxes, placed by the text pass). The dots read back are in the
+/// drawing's order.
+pub fn paint_all(d: &Drawing, p: &mut Painter) -> (Vec<PaintedDot>, Vec<Leader>, Vec<usize>) {
     for l in &d.lines {
         let (color, width) = line_style(l.kind);
         p.line2d(l.from, l.to, color, width);
@@ -1383,13 +1402,24 @@ pub fn paint_all(d: &Drawing, p: &mut Painter) -> (Vec<PaintedDot>, Vec<Leader>)
         }
     }
     let out: Vec<PaintedDot> = out.into_iter().flatten().collect();
+    let mut marks = Vec::new();
+    for (g, spot) in d.groups.iter().zip(&d.spots) {
+        if *spot == layout::Spot::None("no_room") {
+            let (a, b) = mark_tick(g);
+            let start = p.quads.len();
+            p.line2d(a, b, MARK.0, MARK.1);
+            if p.quads.len() > start {
+                marks.push(g.members[0]);
+            }
+        }
+    }
     for (k, (g, spot)) in d.groups.iter().zip(&d.spots).enumerate() {
         let text = if matches!(spot, layout::Spot::Index(_)) { &g.index_text } else { &g.text };
         if let Some(rect) = spot.rect() {
             p.label_at(text, rect, crate::sight_overlay::WHITE, LABEL_PRIORITY - k as u64);
         }
     }
-    (out, leaders)
+    (out, leaders, marks)
 }
 
 /// [`paint_styled`]'s pixels alone.
@@ -1449,6 +1479,8 @@ pub struct NodesDrawn {
     pub boxes: Vec<(usize, [f32; 4], bool)>,
     /// The leader lines given to the painter ([`paint_all`]).
     pub leaders: Vec<Leader>,
+    /// The groups whose dot the painter was given a mark for ([`paint_all`]), by first node.
+    pub marks: Vec<usize>,
     pub text_drawn: bool,
 }
 
@@ -1541,6 +1573,9 @@ impl NodesDrawn {
                 // Each leader painted: its group's first node, the end at the label, the end at the dot.
                 ("leaders", Json::arr(self.leaders.iter().map(|&(i, a, b)| Json::arr([Json::from(i), px(a[0]), px(a[1]), px(b[0]), px(b[1])])))),
                 ("together", Json::arr(d.groups.iter().filter(|g| g.members.len() > 1).map(|g| Json::arr(g.members.iter().map(|i| Json::from(*i)))))),
+                // Every node whose dot the painter marked (its group had no room for a label or
+                // an index near it).
+                ("marked", Json::arr(d.groups.iter().filter(|g| self.marks.contains(&g.members[0])).flat_map(|g| g.members.iter().map(|i| Json::from(*i))))),
                 ("unlabelled", Json::arr(unlabelled.iter().map(|&(i, why)| Json::arr([Json::from(i), Json::from(why)])))),
                 ("text_drawn", Json::from(self.text_drawn)),
             ]),
@@ -1571,6 +1606,8 @@ impl NodesDrawn {
                 ("ring", Json::from(hex(RING.0))),
                 ("feature", Json::from(hex(FEATURE.0))),
                 ("hollow", Json::from("a ring: a node asked and not placed (in numbers only, or not read), at its asked point, through the surface")),
+                ("leader", Json::from(format!("{}: a thin line from a label to its dot, where the label is not beside it; it crosses no other dot, label or leader", hex(LEADER.0)))),
+                ("marked", Json::from(format!("{}: a short tick up and right of a dot: no room for its label or its index near it; the dot's nodes are in labels.marked", hex(MARK.0)))),
                 ("order", Json::from(PAINT_ORDER)),
             ]),
         );
@@ -1650,8 +1687,9 @@ pub fn paint_on(world: &crate::world::World, o: &NodesOverlay, camera: Camera, w
                 let view = View { camera, width, height, model };
                 d.drawing = drawing(&o.nodes, &Ask { view: Some(view), ..o.ask.clone() }, o.fault);
                 lay_out(&mut d.drawing, [width as f32, height as f32], measure);
-                let (styled, leaders) = paint_all(&d.drawing, p);
+                let (styled, leaders, marks) = paint_all(&d.drawing, p);
                 d.leaders = leaders;
+                d.marks = marks;
                 d.hollow = styled.iter().filter(|s| s.2).map(|s| s.0).collect();
                 d.painted = styled.into_iter().map(|(i, at, _)| (i, at)).collect();
                 d.view = Some(view);
@@ -1746,6 +1784,19 @@ pub struct LabelFacts {
     pub leaders: usize,
     /// Boxes that do not touch their dot and have no leader to it.
     pub leaders_missing: usize,
+    /// (Leader, dot) pairs where the leader passes over a dot's disc not at its own dot's place
+    /// ([`layout::leader_over_disc`]).
+    pub leaders_through_dots: usize,
+    /// (Leader, box) pairs where the leader passes through another group's box.
+    pub leaders_under_boxes: usize,
+    /// Pairs of leaders that cross.
+    pub leaders_crossing: usize,
+    /// The least gap between two boxes, pixels ([`layout::box_gap`]; none with fewer than two).
+    pub min_gap: Option<f32>,
+    /// Nodes the record lists as marked.
+    pub marked: usize,
+    /// Nodes left `no_room` with no index box and no mark.
+    pub unmarked: usize,
 }
 
 pub fn label_facts(rec: &Json) -> LabelFacts {
@@ -1783,7 +1834,30 @@ fn label_facts_with(rec: &Json, fault: Fault) -> LabelFacts {
         if !touches && !i.is_some_and(|i| leaders.contains(&i)) && fault != Fault::NeverMissingLeader {
             f.leaders_missing += 1;
         }
+        for o in &boxes[k + 1..] {
+            let g = layout::box_gap(b, o.1);
+            f.min_gap = Some(f.min_gap.map_or(g, |m| m.min(g)));
+        }
     }
+    // The leaders as painted: over a dot, through another group's box, across each other.
+    let segs: Vec<(Option<usize>, layout::Seg)> = rows(labels, "leaders").iter().filter_map(|t| Some((ix(t), ([num(t, 1)?, num(t, 2)?], [num(t, 3)?, num(t, 4)?])))).collect();
+    for (k, &(i, s)) in segs.iter().enumerate() {
+        let own = i.and_then(disc_of).unwrap_or(layout::Disc { at: s.1, r: 0.0 });
+        f.leaders_through_dots += discs.values().filter(|d| layout::leader_over_disc(s, own, **d)).count();
+        f.leaders_under_boxes += boxes.iter().filter(|b| b.0 != i && layout::seg_in_box(s, b.1)).count();
+        f.leaders_crossing += segs[k + 1..].iter().filter(|t| layout::segs_cross(s, t.1)).count();
+    }
+    // Nodes with no room: each has an index box or a mark, read from the record.
+    let members = |i: usize| together.iter().find(|g| g.contains(&i)).cloned().unwrap_or_else(|| vec![i]);
+    let marked: Vec<usize> = rows(labels, "marked").iter().filter_map(|v| v.as_u64().map(|i| i as usize)).collect();
+    let indexed: Vec<usize> = rows(labels, "boxes").iter().filter(|t| t.as_array().and_then(|a| a.get(5)).and_then(Json::as_str) == Some("index")).filter_map(ix).flat_map(members).collect();
+    f.marked = marked.len();
+    f.unmarked = rows(labels, "unlabelled")
+        .iter()
+        .filter(|t| t.as_array().and_then(|a| a.get(1)).and_then(Json::as_str) == Some("no_room"))
+        .filter_map(ix)
+        .filter(|i| !indexed.contains(i) && !marked.contains(i))
+        .count();
     f
 }
 
@@ -1967,7 +2041,13 @@ fn picture_answer(nodes: &Nodes, ask: &Ask, person: &PersonPart, packet: &Json) 
             ("labels_overlap", Json::from(lf.overlap)),
             ("leaders", Json::from(lf.leaders)),
             ("leaders_missing", Json::from(lf.leaders_missing)),
-            ("labels_from", Json::from("each label box the text pass placed, against every painted dot's disc (rim included) and every other placed box; a box not within 3 px of its dot's disc has a leader line painted to it")),
+            ("leaders_through_dots", Json::from(lf.leaders_through_dots)),
+            ("leaders_under_boxes", Json::from(lf.leaders_under_boxes)),
+            ("leaders_crossing", Json::from(lf.leaders_crossing)),
+            ("labels_min_gap_px", lf.min_gap.map_or(Json::Null, Json::from)),
+            ("unlabelled_marked", Json::from(lf.marked)),
+            ("unlabelled_unmarked", Json::from(lf.unmarked)),
+            ("labels_from", Json::from("each label box the text pass placed, against every painted dot's disc (rim included) and every other placed box; a box not within 3 px of its dot's disc has a leader line painted to it; each leader painted, against every other dot's disc, every other box and every other leader; each node left with no room, against the index boxes and the marks painted")),
         ]),
     );
     let mut pic_json = rec.clone();

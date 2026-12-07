@@ -213,7 +213,8 @@ fn the_drawing_is_the_answers_own() {
     dots.sort_unstable();
     assert_eq!(members, dots);
     for g in &d.groups {
-        assert!(g.text.starts_with(&g.members[0].to_string()), "{g:?}");
+        let first = g.members[0].to_string();
+        assert!(g.text.starts_with(&first) || g.text.contains(&format!(": {first}+")), "{g:?}");
     }
     let mut d = d;
     let view = a.view.unwrap();
@@ -228,7 +229,7 @@ fn the_drawing_is_the_answers_own() {
     assert_eq!(d.not_drawn.iter().filter(|(_, w)| *w == "not_placed").count(), not_placed);
     // Painted: a rim and a dot per node, a label request per laid-out label.
     let mut p = Painter::new(view.camera.view_proj(view.width, view.height), view.width, view.height);
-    let (styled, leaders) = paint_all(&d, &mut p);
+    let (styled, leaders, _) = paint_all(&d, &mut p);
     let painted: Vec<(usize, [f32; 2])> = styled.iter().map(|s| (s.0, s.1)).collect();
     assert_eq!(p.labels.len(), laid);
     assert!(p.quads.len() >= 2 * d.dots.len() + d.lines.len());
@@ -950,7 +951,7 @@ fn laid_out(dots: &[(usize, f32, f32, String, bool)], size: [f32; 2], words: Lab
     d.groups = group(&d.dots, &name, words);
     lay_out(&mut d, size, &mut measure);
     let mut p = Painter::new(Mat4::IDENTITY, size[0] as u32, size[1] as u32);
-    let (styled, leaders) = paint_all(&d, &mut p);
+    let (styled, leaders, marks) = paint_all(&d, &mut p);
     let (placed, _) = crate::sight_overlay::place_labels(std::mem::take(&mut p.labels), size, MAX_LABELS, &mut measure);
     let mut drawn = NodesDrawn {
         entity: "/man".into(),
@@ -958,6 +959,7 @@ fn laid_out(dots: &[(usize, f32, f32, String, bool)], size: [f32; 2], words: Lab
         hollow: styled.iter().filter(|s| s.2).map(|s| s.0).collect(),
         painted: styled.iter().map(|s| (s.0, s.1)).collect(),
         leaders,
+        marks,
         ..NodesDrawn::default()
     };
     drawn.placed(placed.iter().map(|l| (l.text.as_str(), l.rect)), true);
@@ -996,17 +998,50 @@ fn check_layout(d: &Drawing, rec: &Json, size: [f32; 2]) {
     assert_eq!((f.boxes, f.cover_dots, f.overlap, f.leaders_missing), (boxes.len(), 0, 0, 0), "{f:?}");
     let away = boxes.iter().filter(|&&(k, b)| !layout::touches(b, layout::Disc { at: d.groups[k].at, r: d.groups[k].r })).count();
     assert_eq!(f.leaders, away, "a leader for every label away from its dot, and none else");
+    // The leaders: over no other dot, under no other box, across no other leader.
+    let disc = |k: usize| layout::Disc { at: d.groups[k].at, r: d.groups[k].r };
+    let segs: Vec<(usize, layout::Seg)> = boxes.iter().filter_map(|&(k, b)| Some((k, layout::leader_of(b, disc(k))?))).collect();
+    for &(k, s) in &segs {
+        for o in &discs {
+            assert!(!layout::leader_over_disc(s, disc(k), *o), "group {:?}'s leader {s:?} over the dot at {:?}", d.groups[k].members, o.at);
+        }
+        for &(o, b) in &boxes {
+            assert!(o == k || !layout::seg_in_box(s, b), "group {:?}'s leader {s:?} under the box {b:?}", d.groups[k].members);
+        }
+        for &(o, t) in &segs {
+            assert!(o == k || !layout::segs_cross(s, t), "leaders {s:?} and {t:?} cross");
+        }
+    }
+    // Every two boxes at least the gap apart; an index box within the first two rings.
+    for (n, &(_, a)) in boxes.iter().enumerate() {
+        for &(_, b) in &boxes[n + 1..] {
+            assert!(layout::box_gap(a, b) >= layout::BOX_GAP - 1e-3, "boxes {a:?} and {b:?} {} px apart", layout::box_gap(a, b));
+        }
+    }
+    for (k, s) in d.spots.iter().enumerate() {
+        if let layout::Spot::Index(b) = s {
+            let reach = d.groups[k].r + layout::GAP + layout::STEP * (layout::INDEX_RINGS - 1) as f32 + 1e-3;
+            assert!(layout::dist2_to_box(d.groups[k].at, *b) <= reach * reach, "group {:?}'s index {b:?} far from its dot", d.groups[k].members);
+        }
+    }
+    // Read off the record: the same, and every node with no room marked.
+    let no_room: usize = d.spots.iter().zip(&d.groups).filter(|(s, _)| **s == layout::Spot::None("no_room")).map(|(_, g)| g.members.len()).sum();
+    assert_eq!((f.leaders_through_dots, f.leaders_under_boxes, f.leaders_crossing, f.unmarked, f.marked), (0, 0, 0, 0, no_room), "{f:?}");
+    assert!(f.min_gap.is_none_or(|g| g >= layout::BOX_GAP - 1e-3), "{f:?}");
 }
 
 #[test]
 fn the_heads_labels_cover_no_dot_and_no_label() {
     let dots: Vec<(usize, f32, f32, String, bool)> = FACE_FRONT.iter().map(|&(i, x, y, n)| (i, x, y, n.to_owned(), i >= 329)).collect();
     let size = [900.0, 900.0];
+    // In every label mode: the layout holds, and the same call gives the same layout.
+    for words in [LabelWords::Short, LabelWords::Full, LabelWords::Index] {
+        let (d, rec) = laid_out(&dots, size, words);
+        check_layout(&d, &rec, size);
+        let (d2, rec2) = laid_out(&dots, size, words);
+        assert_eq!((&d.spots, d.tried, rec.to_string()), (&d2.spots, d2.tried, rec2.to_string()), "{words:?}");
+    }
     let (d, rec) = laid_out(&dots, size, LabelWords::Short);
-    check_layout(&d, &rec, size);
-    // Determinism: the same call, the same layout.
-    let (d2, rec2) = laid_out(&dots, size, LabelWords::Short);
-    assert_eq!((&d.spots, d.tried, rec.to_string()), (&d2.spots, d2.tried, rec2.to_string()));
     // Short words: the index and the name's last segment.
     let menton = d.groups.iter().find(|g| g.members == [332]).unwrap();
     assert_eq!(menton.text, "332 menton");
@@ -1017,7 +1052,10 @@ fn the_heads_labels_cover_no_dot_and_no_label() {
     assert!(together.iter().any(|g| g.members == [335, 362, 364] && g.text == "335+362+364"), "{together:?}");
     let count = |what: &dyn Fn(&layout::Spot) -> bool| d.spots.iter().filter(|s| what(s)).count();
     let (label, index, none) = (count(&|s| matches!(s, layout::Spot::Label(_))), count(&|s| matches!(s, layout::Spot::Index(_))), count(&|s| matches!(s, layout::Spot::None(_))));
-    assert_eq!((d.groups.len(), together.len(), label, index, none, d.tried), (55, 6, 54, 1, 0, 684), "groups, together, labelled, index only, none, tried");
+    // (Before leaders were kept clear of dots, boxes and each other: 54 labelled, 1 index only,
+    // 0 unlabelled, 684 tried.)
+    let marked = label_facts(&rec).marked;
+    assert_eq!((d.groups.len(), together.len(), label, index, none, marked, d.tried), (55, 6, 45, 5, 5, 7, 932), "groups, together, labelled, index only, none, marked nodes, tried");
 }
 
 #[test]
@@ -1028,6 +1066,8 @@ fn a_crowded_two_column_layout_holds_and_says_what_it_could_not_label() {
     for words in [LabelWords::Short, LabelWords::Full, LabelWords::Index] {
         let (d, rec) = laid_out(&dots, size, words);
         check_layout(&d, &rec, size);
+        let (d2, rec2) = laid_out(&dots, size, words);
+        assert_eq!((&d.spots, d.tried, rec.to_string()), (&d2.spots, d2.tried, rec2.to_string()), "{words:?}: the same layout again");
         let why = |w: &str| list(rec.get("labels").unwrap(), "unlabelled").iter().filter(|t| t.as_array().unwrap()[1] == Json::from(w)).count();
         let unlabelled = d.spots.iter().filter(|s| !matches!(s, layout::Spot::Label(_))).count();
         assert!(unlabelled > 0, "{words:?}: the columns cannot all be labelled");
@@ -1038,10 +1078,12 @@ fn a_crowded_two_column_layout_holds_and_says_what_it_could_not_label() {
 
 // ---- Review 15's fixes: the layout's grid, every dot's disc, grouping, the record's facts ----
 
-/// The layout as it was before its grid: every box tried against every disc and every placed
-/// box, the reference the grid's layout is held to box for box; `(spots, tried, tests)`.
+/// The layout with no grid: every box tried against every disc, every placed box (grown by the
+/// gap) and every placed leader, and its leader against every disc, box and leader; the
+/// reference the grid's layout is held to box for box; `(spots, tried, tests)`.
 fn place_all_pairs(wants: &[layout::Want], obstacles: &[layout::Disc], picture: [f32; 2], max: usize) -> (Vec<layout::Spot>, usize, usize) {
     let mut placed: Vec<[f32; 4]> = Vec::new();
+    let mut segs: Vec<layout::Seg> = Vec::new();
     let mut spots = Vec::new();
     let (mut tried, mut tests) = (0usize, 0usize);
     for w in wants {
@@ -1049,36 +1091,47 @@ fn place_all_pairs(wants: &[layout::Want], obstacles: &[layout::Disc], picture: 
             spots.push(layout::Spot::None("max_labels"));
             continue;
         }
-        let mut free = |size: [f32; 2]| -> Option<[f32; 4]> {
+        let mut free = |size: [f32; 2], rings: usize| -> Option<([f32; 4], Option<layout::Seg>)> {
             if !(size[0] > 0.0 && size[1] > 0.0) {
                 return None;
             }
-            (0..layout::CANDIDATES).map(|k| layout::candidate(w.disc, size, k)).find(|b| {
+            (0..rings * layout::PER_RING).map(|k| layout::candidate(w.disc, size, k)).find_map(|b| {
                 tried += 1;
-                b[0] >= 0.0
+                let g = layout::grown(b);
+                let mut count = |t: bool| {
+                    tests += 1;
+                    t
+                };
+                let clear = b[0] >= 0.0
                     && b[1] >= 0.0
                     && b[0] + b[2] <= picture[0]
                     && b[1] + b[3] <= picture[1]
-                    && !obstacles.iter().any(|d| {
-                        tests += 1;
-                        layout::covers(*b, *d)
-                    })
-                    && !placed.iter().any(|p| {
-                        tests += 1;
-                        layout::boxes_overlap(*p, *b)
-                    })
+                    && !obstacles.iter().any(|d| count(layout::covers(b, *d)))
+                    && !placed.iter().any(|p| count(layout::boxes_overlap(*p, g)))
+                    && !segs.iter().any(|s| count(layout::seg_in_box(*s, b)));
+                if !clear {
+                    return None;
+                }
+                let lead = layout::leader_of(b, w.disc);
+                if let Some(s) = lead {
+                    if obstacles.iter().any(|d| count(layout::leader_over_disc(s, w.disc, *d))) || placed.iter().any(|p| count(layout::seg_in_box(s, *p))) || segs.iter().any(|t| count(layout::segs_cross(s, *t))) {
+                        return None;
+                    }
+                }
+                Some((b, lead))
             })
         };
-        let spot = match free(w.size) {
-            Some(b) => layout::Spot::Label(b),
-            None => match free(w.index_size) {
-                Some(b) => layout::Spot::Index(b),
-                None => layout::Spot::None("no_room"),
+        let (spot, lead) = match free(w.size, layout::RINGS) {
+            Some((b, l)) => (layout::Spot::Label(b), l),
+            None => match free(w.index_size, layout::INDEX_RINGS) {
+                Some((b, l)) => (layout::Spot::Index(b), l),
+                None => (layout::Spot::None("no_room"), None),
             },
         };
         if let Some(b) = spot.rect() {
             placed.push(b);
         }
+        segs.extend(lead);
         spots.push(spot);
     }
     (spots, tried, tests)
@@ -1114,8 +1167,8 @@ fn wants_of(d: &Drawing) -> Vec<layout::Want> {
         .collect()
 }
 
-/// The two fixtures lay out box for box as before the grid (each group's disc the obstacles, as
-/// then; and every dot's, as now: the same on them), grouped as before.
+/// The two fixtures lay out box for box as the all-pairs routine does (every dot's disc the
+/// obstacles), grouped as before.
 #[test]
 fn the_grid_lays_the_fixtures_out_bit_for_bit_as_before() {
     let head: Vec<(usize, f32, f32, String, bool)> = FACE_FRONT.iter().map(|&(i, x, y, n)| (i, x, y, n.to_owned(), i >= 329)).collect();
@@ -1125,20 +1178,18 @@ fn the_grid_lays_the_fixtures_out_bit_for_bit_as_before() {
         let (d, _) = laid_out(dots, size, words);
         assert_eq!(d.groups.iter().map(|g| g.members.clone()).collect::<Vec<_>>(), group_by_first(&d.dots), "{words:?}: grouped as before");
         let wants = wants_of(&d);
-        let group_discs: Vec<layout::Disc> = wants.iter().map(|w| w.disc).collect();
         let dot_discs: Vec<layout::Disc> = d.dots.iter().map(|x| layout::Disc { at: x.pixel, r: disc_radius(x.hollow) }).collect();
-        for obstacles in [&group_discs, &dot_discs] {
-            let (spots, tried, _) = place_all_pairs(&wants, obstacles, size, MAX_LABELS);
-            let bits = |s: &[layout::Spot]| s.iter().map(|s| s.rect().map(|r| r.map(f32::to_bits))).collect::<Vec<_>>();
-            assert_eq!((bits(&d.spots), &d.spots, d.tried), (bits(&spots), &spots, tried), "{words:?}: the same boxes, bit for bit");
-        }
+        let (spots, tried, _) = place_all_pairs(&wants, &dot_discs, size, MAX_LABELS);
+        let bits = |s: &[layout::Spot]| s.iter().map(|s| s.rect().map(|r| r.map(f32::to_bits))).collect::<Vec<_>>();
+        assert_eq!((bits(&d.spots), &d.spots, d.tried), (bits(&spots), &spots, tried), "{words:?}: the same boxes, bit for bit");
     }
 }
 
 /// The worst layout counted: 256 dots packed on a 3.5 px grid (no two grouped), the longest
-/// labels, 64 placed; a crowded column; in a few places and orders. The grid's rectangle tests
-/// stay under [`layout::WORST_TESTS`], at least ten times under the old all-pairs bound, and its
-/// boxes are the all-pairs routine's.
+/// labels, 64 placed; a crowded column; in a few places and orders. The grid's tests (boxes and
+/// leaders against discs, boxes and leaders) stay under [`layout::WORST_TESTS`], at least five
+/// times under the all-pairs routine's on the same input, and its boxes are the all-pairs
+/// routine's.
 #[test]
 fn the_layouts_worst_case_is_counted_under_its_bound() {
     let pad = crate::sight_overlay::PAD;
@@ -1167,7 +1218,7 @@ fn the_layouts_worst_case_is_counted_under_its_bound() {
         assert!(laid.tests <= layout::WORST_TESTS, "{name}: {} rectangle tests (all pairs: {tests})", laid.tests);
         worst = (worst.0.max(laid.tests), worst.1.max(tests));
     }
-    assert!(worst.0 * 10 <= worst.1, "the grid's worst case ({}) is at least ten times under all pairs ({})", worst.0, worst.1);
+    assert!(worst.0 * 5 <= worst.1, "the grid's worst case ({}) is at least five times under all pairs ({})", worst.0, worst.1);
 }
 
 /// Review 15's probe: two dots 2.9 px apart are one group, and the label covers neither (the
@@ -1225,13 +1276,29 @@ fn the_records_label_facts_count_covers_overlaps_and_missing_leaders() {
     }
 }
 
+/// The record's facts count a leader through a dot, a leader under another's box, two leaders
+/// that cross, two boxes 1 px apart and a node with no room left unmarked, each once; a node
+/// with an index box or a mark is not counted.
+#[test]
+fn the_records_label_facts_count_leaders_gaps_and_unmarked_nodes() {
+    let rec = Json::parse(
+        r#"{"pixels": [[0, 100, 100, "solid"], [1, 300, 100, "solid"], [2, 150, 100, "solid"], [3, 400, 400, "solid"], [4, 400, 380, "solid"]],
+            "labels": {"boxes": [[0, 200, 90, 40, 19, "label"], [1, 241, 90, 40, 19, "label"], [7, 600, 600, 20, 19, "index"], [8, 120, 140, 40, 19, "label"]],
+                       "leaders": [[0, 200, 100, 100, 100], [3, 380, 380, 400, 400], [4, 380, 400, 400, 380], [9, 140, 120, 140, 170]],
+                       "together": [], "unlabelled": [[5, "no_room"], [6, "no_room"], [7, "no_room"]], "marked": [6]}}"#,
+    )
+    .unwrap();
+    let f = label_facts(&rec);
+    assert_eq!((f.leaders_through_dots, f.leaders_under_boxes, f.leaders_crossing, f.min_gap, f.marked, f.unmarked), (1, 1, 1, Some(1.0), 1, 1), "{f:?}");
+}
+
 /// A ring and a solid dot at one pixel: the ring is painted after (on top), whatever the
 /// drawing's order; the dots read back keep the drawing's order; the record says the order.
 #[test]
 fn a_ring_is_painted_over_a_solid_dot_and_the_record_says_so() {
     let d = Drawing { dots: vec![Dot { i: 0, pixel: [50.0, 50.0], kind: Kind::Joint, hollow: true }, Dot { i: 1, pixel: [50.0, 50.0], kind: Kind::Joint, hollow: false }], ..Drawing::default() };
     let mut p = Painter::new(Mat4::IDENTITY, 100, 100);
-    let (dots, _) = paint_all(&d, &mut p);
+    let (dots, _, _) = paint_all(&d, &mut p);
     assert_eq!(dots.iter().map(|x| (x.0, x.2)).collect::<Vec<_>>(), vec![(0, true), (1, false)]);
     let at = |hollow: bool| p.quads.iter().position(|q| if hollow { q.radius == HOLLOW_RADIUS && q.border == HOLLOW_WIDTH } else { q.radius == DOT_RADIUS && q.border == 0.0 }).unwrap();
     assert!(at(false) < at(true), "the solid dot first, the ring over it");
