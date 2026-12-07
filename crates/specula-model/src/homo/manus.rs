@@ -1,6 +1,6 @@
 //! The fingers as numbers at nodes (FABRICA, "Features at the nodes", section 6 and section 12;
-//! build item 23): each hand's index, middle, ring and little finger a digit chain of the human
-//! plan in numbers only (no field changes: decision 3 of that text, until the mesher is reopened),
+//! build item 23): each hand's five digits, the thumb, index, middle, ring and little finger, a
+//! digit chain of the human plan in numbers only (no field changes: decision 3 of that text, until the mesher is reopened),
 //! hanging from the frame's knuckle (`hand_l.tail`), with its lengths split by Greiner 1991's
 //! links and its joint breadths from Greiner scaled by `hand_breadth`, each number with its
 //! source; the right hand the left's mirror twin by the plan's symmetry.
@@ -22,9 +22,10 @@
 //! printed distal (the middle's, a duplicated page) is never used.
 //!
 //! **Breadths.** At PIP and DIP, Greiner's joint breadths scaled by the person's `hand_breadth`
-//! over Greiner's measured hand breadth (dimension 63). **Thickness is owed** ([`OWED_THICKNESS`]):
-//! section 6 derives it from Greiner's circumferences at the same joints, which B10 does not type
-//! (section 12; request 1 to the research side). Nothing here guesses it.
+//! over Greiner's measured hand breadth (dimension 63). **Thickness is owed** ([`OWED_THICKNESS`],
+//! `fabrica.12.thickness`): section 6 derives it from Greiner's circumferences at the same joints,
+//! which A9 types by sex with SDs (request 1 withdrawn; section 12, "The thumb, placed", part 11),
+//! by a rule not yet derived (part 12). Nothing here guesses it.
 //!
 //! **Placement the text gives as the engine's own:** the knuckles of II to V spread evenly across
 //! `hand_breadth` less half the edge finger's PIP breadth at each side (index toward the thumb,
@@ -37,12 +38,15 @@
 //! **The thumb and web 1** (section 12, "The thumb, placed"; [`Thumb`]): the first digit of the
 //! chain, joints `cmc`, `mcp`, `ip`, `tip`, `nail`, a straight chain along one axis from the wrist
 //! line (the engine's convention until request 5), turned from the hand's axis by θ, the frame's
-//! reading of Greiner's dimensions 2 and 3; `cmc` stands for landmark 41 and `mcp` for landmark 40
-//! (each a number `stands_for`); its spacings Greiner's links as printed, times the fingers'
-//! `scale`; across, the engine's rule that the first web closes at crotch 1's height, where web 1
-//! is placed. Its numbers carry the source ranges of the text's part 9 (a human range of Greiner's
-//! sample on each number's share of the hand link or `hand_breadth`, the rounding rule on the
-//! printed means and denominators).
+//! reading of Greiner's dimensions 2 and 3: the engine's own, its range unresolved until request 5
+//! ([`THUMB_TURN_UNRESOLVED`]), the angle of Greiner's own ratio compared beside it. `cmc` stands in
+//! for Greiner's surface landmark 41 and `mcp` for landmark 40 (each a number
+//! [`GREINER_LANDMARK`]): neither node is the joint's centre. Its spacings are Greiner's links as
+//! printed, times the fingers' `scale`; across, the engine's rule that the first web closes at
+//! crotch 1's height, where web 1 is placed. Its other numbers carry the source ranges of the
+//! text's part 9 (a human range of Greiner's sample on each number's share of the hand link or
+//! `hand_breadth`, by section 11's rounding rule: every printed value, the SD included, widened
+//! by half its last digit).
 //!
 //! **Owed by name in the emitted plan:** the thickness ([`OWED_THICKNESS`]), carried as
 //! [`SourceRange::Owed`] on the chain's `breadth_scale` (which rides on the chain's first joint,
@@ -53,7 +57,7 @@
 
 use super::Homo;
 use crate::nervus::planum::{Chain, Digit, Feature, Point};
-use crate::nervus::vinculum::{Age, Count, Kind, Licence, Number, RangeKind, Ranged, Sample, Sexes, Size, Source, SourceRange, Statistic, Target};
+use crate::nervus::vinculum::{Age, Compared, Count, Kind, Licence, Number, RangeKind, Ranged, Sample, Sexes, Size, Source, SourceRange, Statistic, Target};
 use crate::dmath;
 use specula_core::numerus::Unit;
 use specula_corpus::Sex;
@@ -67,6 +71,10 @@ pub const OWED_THICKNESS: &str = "fabrica.12.thickness";
 /// What the fingers' turn waits on: the 6 degrees are the engine's own rest pose, unresolved
 /// against the survey's (section 12).
 pub const POSE_UNRESOLVED: &str = "fabrica.12.pose";
+/// What the thumb's turn θ waits on: it is the frame's convention (section 12, "The thumb, placed",
+/// part 2) until request 5 places the thumb's base landmark, so it carries no source range; the
+/// angle of Greiner's own ratio is compared beside it.
+pub const THUMB_TURN_UNRESOLVED: &str = "fabrica.12.request5";
 
 /// The thumb's digit name: the chain's first digit (section 12, "The thumb, placed", part 4).
 pub const THUMB: &str = "thumb";
@@ -124,7 +132,11 @@ const THUMB_DISTAL: [(f64, f64); 2] = [(3.45, 0.26), (3.08, 0.24)];
 /// Dimension 69: crotch 1 (thumb to index), its height above the baseline.
 #[allow(clippy::approx_constant, reason = "6.28 cm is Greiner's measured crotch 1 for women, not an approximation of tau")]
 const CROTCH_1: [(f64, f64); 2] = [(6.91, 0.47), (6.28, 0.46)];
-/// The landmarks the thumb's `cmc` and `mcp` stand for (Greiner's numbering).
+/// The number on the thumb's `cmc` and `mcp` naming the surface landmark of Greiner 1991 (his
+/// numbering) the node stands in for: the node is placed at that landmark, not at the joint's
+/// centre (section 12, "The thumb, placed", part 4).
+pub const GREINER_LANDMARK: &str = "greiner_landmark";
+/// The landmarks the thumb's `cmc` and `mcp` stand in for (Greiner's numbering).
 const LANDMARK_CMC: f64 = 41.0;
 const LANDMARK_MCP: f64 = 40.0;
 /// Half the last printed digit of Greiner's values (printed to 0.01 cm): the rounding rule.
@@ -132,12 +144,13 @@ const HALF_DIGIT: f64 = 0.005;
 /// The human range's sample, by sex (Greiner's ANSUR rows; the text names no id).
 const GREINER_RANGE_SAMPLE: [&str; 2] = ["greiner-1991-men", "greiner-1991-women"];
 
-/// A human range of Greiner's sample on a share (section 12, "The thumb, placed", part 9): the
-/// numerator's mean ± 3 SD over the denominator's mean, each printed value widened by half its
-/// last digit, so the share's least is `(mean − 3 SD − h) / (over + h)` and its most
-/// `(mean + 3 SD + h) / (over − h)`.
+/// A human range of Greiner's sample on a share (section 12, "The thumb, placed", part 9, by
+/// section 11's rounding rule): the numerator's mean ± 3 SD over the denominator's mean, every
+/// printed value (the SD included) widened by half its last digit `h`, so the share's least is
+/// `(mean − h − 3 (SD + h)) / (over + h)` and its most `(mean + h + 3 (SD + h)) / (over − h)`:
+/// [`super::facies::human_ratio`]'s arithmetic.
 fn share_range((mean, sd): (f64, f64), over: f64) -> (f64, f64) {
-    ((mean - 3.0 * sd - HALF_DIGIT) / (over + HALF_DIGIT), (mean + 3.0 * sd + HALF_DIGIT) / (over - HALF_DIGIT))
+    super::facies::human_ratio(mean, sd, over, HALF_DIGIT)
 }
 
 /// Each finger turned out from the middle, degrees (section 6, the engine's own), index first.
@@ -183,7 +196,10 @@ impl fmt::Display for Refused {
         match self {
             Refused::Dimension { name } => write!(f, "the body has no corpus dimension '{name}', which the fingers read"),
             Refused::NoHand { bone } => write!(f, "the person has no bone '{bone}'"),
-            Refused::Relation { digit, relation, left, right } => write!(f, "the {digit} finger's relation '{relation}' fails: {left} against {right}"),
+            Refused::Relation { digit, relation, left, right } => {
+                let whose = if *digit == THUMB { "thumb's".to_owned() } else { format!("{digit} finger's") };
+                write!(f, "the {whose} relation '{relation}' fails: {left} against {right}")
+            }
         }
     }
 }
@@ -227,8 +243,13 @@ enum ThumbFault {
     GreinersRatio,
     /// The thumb's height (dimension 2) typed 13.66 cm: the tip above the index's PIP.
     TipHigh,
-    /// Crotch 1 read as crotch 2 (dimension 69 as the index–middle crotch).
+    /// Crotch 1 read as crotch 2 (dimension 69 as the index–middle crotch): web 1 above the
+    /// thumb's `ip`.
     CrotchOfTheIndex,
+    /// Crotch 1 read at 0.8 of its printed height: web 1 below the thumb's `mcp`.
+    CrotchLow,
+    /// The index's MCP put at 0.6 of its distance from the wrist: below web 1.
+    IndexMcpLow,
     /// The thumb's axis put a whole hand's breadth toward the thumb.
     Out,
     /// The thumb and web 1 left out of the plan (the plan before the thumb was placed).
@@ -370,7 +391,11 @@ impl Thumb {
         let ip_breadth = breadth_scale * cm(THUMB_IP_BREADTH[row].0);
         // Web 1 closes at crotch 1's height: the thumb's ulnar border (half its IP breadth off its
         // axis) meets the index's radial border (half its PIP breadth off its axis).
-        let crotch = if fault == Some(ThumbFault::CrotchOfTheIndex) { CROTCH[row][0] } else { CROTCH_1[row].0 };
+        let crotch = match fault {
+            Some(ThumbFault::CrotchOfTheIndex) => CROTCH[row][0],
+            Some(ThumbFault::CrotchLow) => 0.8 * CROTCH_1[row].0,
+            _ => CROTCH_1[row].0,
+        };
         let h1 = link * crotch / HEIGHT[row][1];
         let (sin_ii, cos_ii) = dmath::sin_cos_deg(index.turn);
         let x_ii = index.across + (h1 - index.from_wrist) * sin_ii / cos_ii;
@@ -424,6 +449,9 @@ impl Hand {
             let mut from_wrist = knuckle - scale * cm(METACARPAL[row][1] - METACARPAL[row][d]);
             if fault.mcp_behind_wrist && d == 3 {
                 from_wrist = -from_wrist;
+            }
+            if fault.thumb == Some(ThumbFault::IndexMcpLow) && d == 0 {
+                from_wrist *= 0.6;
             }
             let base = if fault.tip_from_knuckle { knuckle } else { 0.0 };
             let tip_from_wrist = base + link * HEIGHT[row][d] / HEIGHT[row][1];
@@ -628,40 +656,46 @@ impl Hand {
         let cm = |v: f64| v / 100.0;
         let link = |share: (f64, f64)| self.human(share, self.link);
         let tip_to_wrist = TIP_TO_WRIST[row];
-        // θ's range: Greiner's own ratio (2 over 3) by the rounding rule, as degrees.
-        let theta = {
-            let (least, most) = share_range(THUMB_HEIGHT[row], THUMB_TIP_TO_WRIST[row].0);
-            let deg = |c: f64| dmath::acos_f64(c) * 180.0 / dmath::PI;
-            SourceRange::Range(Ranged { kind: RangeKind::Human { sample: GREINER_RANGE_SAMPLE[row].to_owned() }, least: deg(most), most: deg(least), source: B10_GREINER.to_owned(), sample: greiner_sample(row), sum: None })
+        // θ is the frame's convention (part 2) until request 5: the engine's, with no source range;
+        // the angle of Greiner's own ratio (dimension 2 over 3, from the baseline's normal) beside
+        // it, compared only.
+        let greiners_angle = Compared {
+            source: B10_GREINER.to_owned(),
+            sample: greiner_sample(row),
+            reads: dmath::acos_f64(THUMB_HEIGHT[row].0 / THUMB_TIP_TO_WRIST[row].0) * 180.0 / dmath::PI,
+            unit: deg,
+            note: "acos of dimension 2 over 3, Greiner's own ratio; ours is the frame's reading (part 2)".into(),
         };
+        let turn = own("turn", t.turn, deg).with_range(SourceRange::Unresolved { item: THUMB_TURN_UNRESOLVED.to_owned() }).with_compared(greiners_angle);
         let step = |l: f64| (l * t.cos / kb, [l * t.sin, 0.0]);
         let back = [0.0, 0.0, -1.0];
         let point = |name: &str, kind: Kind, (tt, offset): (f64, [f64; 2]), direction: [f64; 3], numbers: Vec<Number>| Point { name: name.to_owned(), kind, t: tt, offset, direction, numbers };
         let cmc = vec![
-            own("stands_for", LANDMARK_CMC, Unit::Count),
+            own(GREINER_LANDMARK, LANDMARK_CMC, Unit::Count),
             filed("along", t.along, m),
             filed("from_wrist", t.from_wrist, m),
             own("across", t.across, m),
             own("axis_at_wrist", t.axis_at_wrist, m),
-            filed("turn", t.turn, deg).with_range(theta),
+            turn,
             filed("tip_from_wrist", t.tip_from_wrist, m).with_range(link(share_range(THUMB_HEIGHT[row], HEIGHT[row][1]))),
             filed("height_filed", cm(THUMB_HEIGHT[row].0), m),
-            filed("link_filed", cm(THUMB_LINK[row].0), m),
         ];
-        let mcp = vec![own("stands_for", LANDMARK_MCP, Unit::Count), filed("metacarpal", t.segments[0], m), filed("metacarpal_filed", cm(THUMB_METACARPAL[row].0), m)];
+        let mcp = vec![own(GREINER_LANDMARK, LANDMARK_MCP, Unit::Count), filed("metacarpal", t.segments[0], m), filed("metacarpal_filed", cm(THUMB_METACARPAL[row].0), m)];
         let ip = vec![
             filed("proximal", t.segments[1], m).with_range(link(share_range(THUMB_PROXIMAL[row], tip_to_wrist))),
             filed("proximal_filed", cm(THUMB_PROXIMAL[row].0), m),
             filed("breadth", t.breadth, m).with_range(self.human(share_range(THUMB_IP_BREADTH[row], HAND_BREADTH[row]), self.breadth)),
             filed("breadth_filed", cm(THUMB_IP_BREADTH[row].0), m),
         ];
-        // The thumb's `link` and `tip_to_wrist_filed` ride on its tip: on `cmc` they would share
-        // names with the chain's own `link` and `tip_to_wrist_filed`, which `cmc` carries as the
-        // chain's first joint (a node's number names are unique).
+        // The thumb's `link`, `link_filed` and `tip_to_wrist_filed` ride on its tip, together: on
+        // `cmc` the first two would share names with the chain's own `link` (the hand link) and
+        // `tip_to_wrist_filed`, which `cmc` carries as the chain's first joint (a node's number
+        // names are unique), and `link_filed` beside the hand link would read as its printed value.
         let tip = vec![
             filed("distal", t.segments[2], m).with_range(link(share_range(THUMB_DISTAL[row], tip_to_wrist))),
             filed("distal_filed", cm(THUMB_DISTAL[row].0), m),
             filed("link", t.link, m).with_range(link(share_range(THUMB_LINK[row], tip_to_wrist))),
+            filed("link_filed", cm(THUMB_LINK[row].0), m),
             filed("tip_to_wrist_filed", cm(THUMB_TIP_TO_WRIST[row].0), m),
         ];
         let nail = vec![own("at", NAIL_AT, Unit::Ratio), own("width", NAIL_WIDTH * t.breadth, m), own("length", NAIL_LENGTH * t.segments[2], m)];

@@ -284,7 +284,11 @@ fn each_relation_refuses_by_name() {
         (thumb(ThumbFault::MetacarpalWhole), "thumb", "segments sum to the link"),
         (thumb(ThumbFault::GreinersRatio), "thumb", "the tip at its measured height"),
         (thumb(ThumbFault::TipHigh), "thumb", "the thumb's tip below the index's PIP"),
+        // Web 1's relation is three checks, each seeded (review 21, finding 5): web 1 above the
+        // thumb's ip, below its mcp, and above the index's MCP.
         (thumb(ThumbFault::CrotchOfTheIndex), "thumb", "web 1 between the thumb's mcp and ip, and below the index's MCP"),
+        (thumb(ThumbFault::CrotchLow), "thumb", "web 1 between the thumb's mcp and ip, and below the index's MCP"),
+        (thumb(ThumbFault::IndexMcpLow), "thumb", "web 1 between the thumb's mcp and ip, and below the index's MCP"),
         (thumb(ThumbFault::Out), "thumb", "the thumb's base within the hand's breadth"),
     ] {
         let got = with_faults(fault, || crate::homo::plan_for(&man));
@@ -293,6 +297,23 @@ fn each_relation_refuses_by_name() {
             other => panic!("{relation}: {other:?}"),
         }
     }
+    // Each of web 1's three checks is the one that refused: its two sides as the check orders them.
+    let hand = Hand::of(&man).unwrap();
+    let t = &hand.thumb;
+    let [mcp, _] = t.at(t.along + t.segments[0]);
+    let [ip, _] = t.at(t.along + t.segments[0] + t.segments[1]);
+    for (fault, which) in [(ThumbFault::CrotchOfTheIndex, "above the ip"), (ThumbFault::CrotchLow, "below the mcp"), (ThumbFault::IndexMcpLow, "above the index's MCP")] {
+        let Err(Refused::Relation { left, right, .. }) = with_faults(thumb(fault), || Hand::of(&man)) else { panic!("{which}: not refused") };
+        match fault {
+            ThumbFault::CrotchOfTheIndex => assert!((right - ip).abs() < 1e-12 && left > right, "{which}: {left} {right}"),
+            ThumbFault::CrotchLow => assert!((left - mcp).abs() < 1e-12 && left > right, "{which}: {left} {right}"),
+            _ => assert!((right - 0.6 * hand.fingers[0].from_wrist).abs() < 1e-12 && left > right, "{which}: {left} {right}"),
+        }
+    }
+    // The thumb's refusal reads as the thumb's, a finger's as the finger's.
+    let said = |f: Faults| with_faults(f, || Hand::of(&man)).expect_err("refused").to_string();
+    assert!(said(thumb(ThumbFault::Out)).starts_with("the thumb's relation 'the thumb's base within the hand's breadth' fails"), "{}", said(thumb(ThumbFault::Out)));
+    assert!(said(Faults { medial_negative: true, ..Faults::default() }).starts_with("the ring finger's relation"));
     // The face's refusals stay the face's.
     assert!(facies::plan_for(&man).is_ok());
 }
@@ -528,41 +549,86 @@ fn the_thumb_is_the_texts_table() {
     }
 }
 
-/// The thumb's `cmc` stands for landmark 41 and its `mcp` for landmark 40, as numbers of the
-/// engine's own on each hand; the nail's width is 0.8 of the IP breadth and its length 0.5 of the
+/// Review 21, finding 6: the thumb tip's ray points along the thumb, `[cos θ, sin θ, 0]` in the
+/// hand's frame (along the hand bone, and across toward the thumb), on the left hand; on the right
+/// its mirror across X = 0. Read off the emitted nodes' rays in the body's frame, so θ's sign
+/// flipped (the tip's ray toward the little finger) fails here.
+#[test]
+fn the_thumbs_tip_points_along_the_thumb() {
+    for sex in [Sex::Male, Sex::Female] {
+        let man = person(sex);
+        let hand = Hand::of(&man).unwrap();
+        let (s, body, out) = emitted(&man);
+        let all: Vec<Node> = body.iter().chain(&out).cloned().collect();
+        let at = points(&s, &all);
+        let ray = |name: &str| {
+            let n = all.iter().find(|n| n.name == name).unwrap_or_else(|| panic!("no node {name}"));
+            let base = n.parent.as_ref().map(|p| at[p]);
+            vinculum::ray_of(&s, n, base).unwrap_or_else(|e| panic!("{name}: {e:?}")).2
+        };
+        let sub = |a: [f64; 3], b: [f64; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+        let unit = |v: [f64; 3]| {
+            let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+            v.map(|x| x / l)
+        };
+        let (head, tail) = (at["hand_l.head"], at["hand_l.tail"]);
+        let (along, side) = (unit(sub(tail, head)), unit(sub(at["hand_l.middle.mcp"], tail)));
+        let (sin, cos) = dmath::sin_cos_deg(hand.thumb.turn);
+        // θ typed from the text's table: 43.2110; 42.3754 degrees, toward the thumb.
+        assert!((hand.thumb.turn - [43.2110, 42.3754][usize::from(sex == Sex::Female)]).abs() < 5.0e-5, "{sex:?}");
+        let want = [0, 1, 2].map(|k| cos * along[k] + sin * side[k]);
+        // Held to 1e-5: the bones are stored in f32 (4e-6 seen); θ's sign flipped moves the ray by
+        // 2 sin θ, about 1.4.
+        let (l, r) = (ray("hand_l.thumb.tip"), ray("hand_r.thumb.tip"));
+        assert!((0..3).all(|k| (l[k] - want[k]).abs() < 1e-5), "{sex:?}: the left tip's ray {l:?} against {want:?}");
+        assert!((r[0] + l[0]).abs() < 1e-5 && (r[1] - l[1]).abs() < 1e-5 && (r[2] - l[2]).abs() < 1e-5, "{sex:?}: the right tip's ray {r:?} is not the mirror of {l:?}");
+    }
+}
+
+/// The thumb's `cmc` stands in for Greiner's landmark 41 and its `mcp` for landmark 40, as numbers
+/// `greiner_landmark` of the engine's own on each hand (the name typed here); the thumb's
+/// `link_filed` sits on its tip beside its `link`, and the hand link's `link` on `cmc` has no
+/// `link_filed` beside it; the nail's width is 0.8 of the IP breadth and its length 0.5 of the
 /// distal (section 6's rule).
 #[test]
 fn the_thumbs_joints_say_what_they_stand_for() {
     let man = person(Sex::Male);
     let (_, _, out) = emitted(&man);
     let hand = Hand::of(&man).unwrap();
-    let number = |node: &str, name: &str| out.iter().find(|n| n.name == node).and_then(|n| n.numbers.iter().find(|x| x.name == name)).unwrap_or_else(|| panic!("no number {name} on {node}")).clone();
+    let find = |node: &str, name: &str| out.iter().find(|n| n.name == node).and_then(|n| n.numbers.iter().find(|x| x.name == name)).cloned();
+    let number = |node: &str, name: &str| find(node, name).unwrap_or_else(|| panic!("no number {name} on {node}"));
     for side in ["hand_l", "hand_r"] {
         for (joint, landmark) in [("cmc", 41.0), ("mcp", 40.0)] {
-            let n = number(&format!("{side}.thumb.{joint}"), "stands_for");
+            let n = number(&format!("{side}.thumb.{joint}"), "greiner_landmark");
             assert_eq!((n.value, n.unit, n.source), (landmark, Unit::Count, Source::Engine), "{side} {joint}");
+            assert!(find(&format!("{side}.thumb.{joint}"), "stands_for").is_none(), "{side} {joint}");
         }
+        let (cmc, tip) = (format!("{side}.thumb.cmc"), format!("{side}.thumb.tip"));
+        assert!((number(&cmc, "link").value - hand.link).abs() < 1e-12, "{side}: the chain's link on cmc");
+        assert!(find(&cmc, "link_filed").is_none(), "{side}: the thumb's link_filed left on cmc");
+        assert!((number(&tip, "link").value - hand.thumb.link).abs() < 1e-12, "{side}");
+        assert!((number(&tip, "link_filed").value - 0.1234).abs() < 1e-12, "{side}");
         assert!((number(&format!("{side}.thumb.nail"), "width").value - 0.8 * hand.thumb.breadth).abs() < 1e-12);
         assert!((number(&format!("{side}.thumb.nail"), "length").value - 0.5 * hand.thumb.segments[2]).abs() < 1e-12);
     }
 }
 
 /// Part 9's source ranges, the shares typed from the text's table (man; woman), times the
-/// person's own hand link (or `hand_breadth` for the IP breadth), each held to the printed fifth
-/// decimal of its share, θ's to the printed hundredth of a degree; every default inside its
-/// range on the median two and the forty.
+/// person's own hand link (or `hand_breadth` for the IP breadth), each held to the printed sixth
+/// decimal of its share (section 11's rounding rule: the SD widened too); every default inside its
+/// range on the median two and the forty. θ carries none: it is unresolved until request 5, the
+/// angle of Greiner's own ratio compared beside it (43.336; 42.551 degrees, typed from the text).
 #[test]
 fn the_thumbs_ranges_are_part_9s() {
     use vinculum::SourceRange as R;
     // (node, number, of the breadth, [man, woman] [least, most]).
-    let table: [(&str, &str, bool, [[f64; 2]; 2]); 7] = [
-        ("thumb.cmc", "tip_from_wrist", false, [[0.40201, 0.63154], [0.39702, 0.64408]]),
-        ("thumb.cmc", "turn", false, [[27.25, 55.54], [24.26, 55.82]]),
-        ("thumb.tip", "link", false, [[0.52300, 0.74595], [0.50294, 0.73591]]),
-        ("thumb.ip", "proximal", false, [[0.06194, 0.15505], [0.05856, 0.15671]]),
-        ("thumb.tip", "distal", false, [[0.13698, 0.21779], [0.13197, 0.21334]]),
-        ("thumb.ip", "breadth", true, [[0.22167, 0.30935], [0.20930, 0.30900]]),
-        ("web.1", "height", false, [[0.28303, 0.42901], [0.27508, 0.43098]]),
+    let table: [(&str, &str, bool, [[f64; 2]; 2]); 6] = [
+        ("thumb.cmc", "tip_from_wrist", false, [[0.401236, 0.632311], [0.396179, 0.644925]]),
+        ("thumb.tip", "link", false, [[0.522231, 0.746722], [0.502101, 0.736754]]),
+        ("thumb.ip", "proximal", false, [[0.061167, 0.155824], [0.057719, 0.157555]]),
+        ("thumb.tip", "distal", false, [[0.136212, 0.218565], [0.131129, 0.214186]]),
+        ("thumb.ip", "breadth", true, [[0.220011, 0.311013], [0.207417, 0.310887]]),
+        ("web.1", "height", false, [[0.282256, 0.429786], [0.274234, 0.431825]]),
     ];
     for sex in [Sex::Male, Sex::Female] {
         let row = usize::from(sex == Sex::Female);
@@ -574,11 +640,18 @@ fn the_thumbs_ranges_are_part_9s() {
                 let n = out.iter().find(|n| n.name == format!("{side}.{node}")).and_then(|n| n.numbers.iter().find(|x| x.name == name)).unwrap_or_else(|| panic!("no {name} on {node}"));
                 let R::Range(r) = &n.range else { panic!("{sex:?} {side} {node} {name}: {:?}", n.range) };
                 assert_eq!((&r.kind, r.source.as_str(), &r.sample, r.sum.as_ref()), (&vinculum::RangeKind::Human { sample: ["greiner-1991-men", "greiner-1991-women"][row].into() }, B10_GREINER, &typed_sample(row), None), "{node} {name}");
-                let (of, within) = if name == "turn" { (1.0, 0.005) } else if of_breadth { (hand.breadth, 5.0e-6) } else { (hand.link, 5.0e-6) };
+                let (of, within) = if of_breadth { (hand.breadth, 5.0e-7) } else { (hand.link, 5.0e-7) };
                 let [least, most] = ends[row];
                 assert!((r.least / of - least).abs() <= within && (r.most / of - most).abs() <= within, "{sex:?} {node} {name}: [{}, {}] against [{least}, {most}]", r.least / of, r.most / of);
                 assert!(n.outside().is_none(), "{sex:?} {node} {name} {} outside", n.value);
             }
+            // θ: the engine's, unresolved until request 5, Greiner's own ratio's angle beside it.
+            let turn = out.iter().find(|n| n.name == format!("{side}.thumb.cmc")).and_then(|n| n.numbers.iter().find(|x| x.name == "turn")).expect("the thumb's turn");
+            assert_eq!((&turn.source, &turn.range, turn.sample.as_ref()), (&Source::Engine, &R::Unresolved { item: "fabrica.12.request5".into() }, None), "{sex:?} {side}");
+            assert_eq!(turn.compared.len(), 1, "{sex:?} {side}");
+            let c = &turn.compared[0];
+            assert_eq!((c.source.as_str(), &c.sample, c.unit), (B10_GREINER, &typed_sample(row), Unit::Deg), "{sex:?} {side}");
+            assert!((c.reads - [43.336, 42.551][row]).abs() < 5.0e-4, "{sex:?} {side}: Greiner's angle {}", c.reads);
         }
     }
     for (name, man) in forty() {
