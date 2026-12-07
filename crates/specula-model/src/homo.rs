@@ -601,7 +601,7 @@ pub struct Homo {
 /// 23 and 24.
 pub fn plan() -> crate::nervus::planum::Plan {
     use crate::nervus::planum::{Plan, Symmetry};
-    Plan { symmetry: Symmetry::Mirror { normal: [1.0, 0.0, 0.0], sides: ["_l".to_owned(), "_r".to_owned()] }, chains: Vec::new(), features: Vec::new(), orders: Vec::new() }
+    Plan { symmetry: Symmetry::Mirror { normal: [1.0, 0.0, 0.0], sides: ["_l".to_owned(), "_r".to_owned()] }, chains: Vec::new(), features: Vec::new(), orders: Vec::new(), rows: None }
 }
 
 pub mod facies;

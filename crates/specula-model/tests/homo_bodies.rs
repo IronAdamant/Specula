@@ -802,13 +802,20 @@ fn the_seats_excess_over_review_4s_grid() {
 /// points). A refusal is listed with its body and, for the order, the link and by how much; none
 /// is loosened.
 #[test]
-#[ignore = "about 4 minutes (234 s, test profile, 2026-12-07): each of 4,476 bodies is made and its plan emitted; run with --include-ignored"]
+#[ignore = "about 4 minutes (241 s, test profile, 2026-12-07, with P11's range attached): each of 4,476 bodies is made and its plan emitted; run with --include-ignored"]
 fn the_face_emits_over_review_4s_grid() {
     use specula_model::nervus::{planum, sectio::Skeleton, vinculum};
     let grid = review_grid();
     let mut refused = Vec::new();
+    // The eye's `set` by sex, women then men (mm): its least and its most (FABRICA section 11,
+    // "Item (c)'s text" (3)).
+    let mut set = [[f64::INFINITY, f64::NEG_INFINITY]; 2];
     for (name, body) in &grid {
         let man = Homo::new(body, &homo::SHAPING);
+        if let Ok(face) = homo::facies::Face::of(&man) {
+            let s = &mut set[usize::from(body.sex() == Sex::Male)];
+            *s = [s[0].min(face.eye_set * 1000.0), s[1].max(face.eye_set * 1000.0)];
+        }
         let plan = match homo::facies::plan_for(&man) {
             Ok(p) => p,
             Err(e) => {
@@ -826,6 +833,10 @@ fn the_face_emits_over_review_4s_grid() {
     }
     assert!(refused.is_empty(), "{} of {} bodies refused:\n{}", refused.len(), grid.len(), refused.join("\n"));
     assert_eq!(grid.len(), 4476);
+    // With P5 attached (build item (c)) none is refused above; the grid's extremes of `set` as the
+    // text's table prints them: women 8.120 to 14.662, men 8.629 to 15.868.
+    let printed = set.map(|[a, b]| [format!("{a:.3}"), format!("{b:.3}")]);
+    assert_eq!(printed, [["8.120", "14.662"], ["8.629", "15.868"]].map(|r| r.map(str::to_owned)), "{set:?}");
 }
 
 /// The held bodies whose seat's tape reads furthest over the buttock girth (review 4's grid; the

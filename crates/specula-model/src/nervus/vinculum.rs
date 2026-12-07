@@ -211,12 +211,34 @@ pub struct Number {
     /// What other sources read for it, compared against only: at most [`MAX_COMPARED`] records,
     /// read by nothing that makes a value (a non-commercial source appears only here).
     pub compared: Vec<Compared>,
+    /// Where its value or its range is made from the other sex's rows of a sample (FABRICA section
+    /// 11, "the man's ratio, her dimension: the engine's own extension"): whose rows and the rule.
+    /// A sample of rows not the person's is taken only with it ([`Bad::OtherRows`]). `None` where
+    /// no sample of the number is of the other sex's rows ([`Number::with_extension`]).
+    pub extension: Option<Extension>,
+}
+
+/// A number made from the other sex's rows of its sample (FABRICA section 11, "How a value is
+/// scaled to the person" and "Women"): whose rows (men or women, never both) and the rule, as the
+/// text words it ([`text_ok`]'s grammar: 1 to [`MAX_NAME`] bytes of printable ASCII). It labels a
+/// number whose own sample or source range's sample is of `rows` ([`Bad::Extension`] otherwise),
+/// given to a person not of `rows`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Extension {
+    pub rows: Sexes,
+    pub rule: String,
 }
 
 impl Number {
-    /// A number with no source range ([`SourceRange::NotSourced`]), no sample and nothing compared.
+    /// A number with no source range ([`SourceRange::NotSourced`]), no sample, nothing compared
+    /// and no extension.
     pub fn new(name: impl Into<String>, value: f64, unit: Unit, source: Source) -> Number {
-        Number { name: name.into(), value, unit, source, range: SourceRange::NotSourced, sample: None, compared: Vec::new() }
+        Number { name: name.into(), value, unit, source, range: SourceRange::NotSourced, sample: None, compared: Vec::new(), extension: None }
+    }
+
+    /// The same number labelled as made from the other sex's rows ([`Extension`]).
+    pub fn with_extension(self, extension: Extension) -> Number {
+        Number { extension: Some(extension), ..self }
     }
 
     /// The same number with its source range.
@@ -581,13 +603,37 @@ fn sample_ok(s: &Sample) -> bool {
 /// records, each with a filed id, a sample, a finite reading and its note empty or text
 /// ([`Bad::Sample`]); and a number filed in one of [`SAMPLED_FILES`] carries its sample
 /// ([`Bad::Unsampled`]). `index` is the number's.
-fn samples_ok(index: usize, n: &Number) -> Result<(), Bad> {
+///
+/// Its extension ([`Extension`]), if any: rows of one sex, its rule text, and a sample of the
+/// number's (its own or its range's) of those rows, else [`Bad::Extension`]. Given `person`, whose
+/// rows the person's numbers are of (a plan's [`crate::nervus::planum::Plan::rows`]): a sample of
+/// the number's of one sex's rows not the person's is taken only with an extension of those rows
+/// ([`Bad::OtherRows`] otherwise), and an extension of the person's own rows is [`Bad::Extension`].
+/// With no person (a plan of no sex, a body's own nodes) the rows are not compared.
+fn samples_ok(index: usize, n: &Number, person: Option<Sexes>) -> Result<(), Bad> {
     if !samples_whole(n) {
         return Err(Bad::Sample { index });
     }
-    match &n.source {
-        Source::Filed(id) if n.sample.is_none() && SAMPLED_FILES.iter().any(|p| id.starts_with(p)) => Err(Bad::Unsampled { index, id: id.clone() }),
-        _ => Ok(()),
+    if let Source::Filed(id) = &n.source {
+        if n.sample.is_none() && SAMPLED_FILES.iter().any(|p| id.starts_with(p)) {
+            return Err(Bad::Unsampled { index, id: id.clone() });
+        }
+    }
+    let range = match &n.range {
+        SourceRange::Range(r) => Some(&r.sample),
+        _ => None,
+    };
+    let rows: Vec<Sexes> = n.sample.iter().chain(range).map(|s| s.sex).collect();
+    if let Some(e) = &n.extension {
+        let labels = e.rows != Sexes::Both && text_ok(&e.rule) && rows.contains(&e.rows);
+        if !labels || person == Some(e.rows) {
+            return Err(Bad::Extension { index });
+        }
+    }
+    let Some(person) = person else { return Ok(()) };
+    match rows.into_iter().find(|&r| r != Sexes::Both && r != person && n.extension.as_ref().is_none_or(|e| e.rows != r)) {
+        Some(rows) => Err(Bad::OtherRows { index, rows, person }),
+        None => Ok(()),
     }
 }
 
@@ -793,6 +839,14 @@ pub enum Bad {
     /// Number `index` is filed under `id`, in a research file that records samples
     /// ([`SAMPLED_FILES`]), and carries no sample (FABRICA section 11, build item (b)).
     Unsampled { index: usize, id: String },
+    /// Number `index`'s extension ([`Extension`]) is not one: its rows both sexes, its rule outside
+    /// [`text_ok`]'s grammar, no sample of the number (its own or its range's) of its rows, or its
+    /// rows the person's own.
+    Extension { index: usize },
+    /// Number `index` has a sample (its own or its range's) of `rows`, which are not the
+    /// `person`'s, and no extension saying so (FABRICA section 11: "the man's ratio, her dimension:
+    /// the engine's own extension").
+    OtherRows { index: usize, rows: Sexes, person: Sexes },
     /// Number `index` takes a non-commercial study as a source ([`NON_COMMERCIAL`]): `id` is the
     /// id that names it, or the study of a sample licensed non-commercial. Such a study is only
     /// ever compared against ([`Compared`]).
@@ -943,6 +997,8 @@ impl fmt::Display for Bad {
             Bad::Range { index } => write!(f, "number {index}'s source range: ids and words in their grammars, finite ends in order, a sum of 2 to {MAX_SUM_TERMS} distinct terms with a finite value, a spread of 2 points or more"),
             Bad::Sample { index } => write!(f, "number {index}'s samples: a sample only on a filed number, a human range's sample a measured mean's and a spread's not, at most {MAX_COMPARED} compared records, every field in its grammar"),
             Bad::Unsampled { index, id } => write!(f, "number {index} is filed under '{id}', whose research file records samples, and carries no sample (FABRICA section 11)"),
+            Bad::Extension { index } => write!(f, "number {index}'s extension: the rows of one sex, its rule 1 to {MAX_NAME} bytes of printable ASCII, a sample of the number's of those rows, and rows not the person's own"),
+            Bad::OtherRows { index, rows, person } => write!(f, "number {index} has a sample of the {} rows given to a person of the {} rows, and no extension saying so (FABRICA section 11)", rows.code(), person.code()),
             Bad::NonCommercial { index, id } => write!(f, "number {index} takes '{id}' as a source, a non-commercial study: it is only ever compared against (FABRICA section 11)"),
             Bad::Serves { index: Some(i) } => write!(f, "served dimension {i}: at most {MAX_SERVES}, each one word"),
             Bad::Serves { index: None } => write!(f, "only a place serves corpus dimensions"),
@@ -1391,8 +1447,9 @@ struct Hang {
     numbers_only: bool,
 }
 
-/// A node's numbers, served dimensions and target names, checked (no field read).
-pub(crate) fn table_ok(node: &Node) -> Result<(), Bad> {
+/// A node's numbers, served dimensions and target names, checked (no field read); `person`, whose
+/// rows its numbers are to be of ([`samples_ok`]; `None`: not compared).
+pub(crate) fn table_ok(node: &Node, person: Option<Sexes>) -> Result<(), Bad> {
     if node.numbers.len() > MAX_NUMBERS {
         return Err(Bad::Numbers { index: MAX_NUMBERS });
     }
@@ -1406,7 +1463,7 @@ pub(crate) fn table_ok(node: &Node) -> Result<(), Bad> {
         if !range_ok(&n.range) {
             return Err(Bad::Range { index: i });
         }
-        samples_ok(i, n)?;
+        samples_ok(i, n, person)?;
         if let Some(id) = n.non_commercial_source() {
             return Err(Bad::NonCommercial { index: i, id: id.to_owned() });
         }
@@ -1529,7 +1586,7 @@ fn place_by(field: &dyn Fn([f32; 3]) -> f32, flesh: &Flesh, s: &Skeleton, node: 
     if let Err(b) = bands_ok(bands) {
         return no(Why::Bad(b));
     }
-    if let Err(b) = table_ok(node) {
+    if let Err(b) = table_ok(node, None) {
         return no(Why::Bad(b));
     }
     if hang.numbers_only && !faults().numbers_placed {
@@ -1623,7 +1680,7 @@ fn place_by(field: &dyn Fn([f32; 3]) -> f32, flesh: &Flesh, s: &Skeleton, node: 
 /// took (at most [`MAX_NODE_EVALUATIONS`] a band). A child is not placed by itself
 /// ([`ParentMiss::Alone`]: [`place_all`] finds its parent).
 pub fn place(flesh: &Flesh, s: &Skeleton, node: &Node, bands: &[f64]) -> (Got, usize) {
-    if let (Some(_), Err(b)) = (&node.parent, table_ok(node)) {
+    if let (Some(_), Err(b)) = (&node.parent, table_ok(node, None)) {
         return (Got::NotPlaced(Why::Bad(b)), 0);
     }
     if let Some(parent) = &node.parent {
@@ -1715,7 +1772,7 @@ fn place_all_by(flesh: &Flesh, s: &Skeleton, nodes: &[Node], bands: &[f64], lim:
     let mut only: Vec<bool> = Vec::with_capacity(out.capacity());
     for (i, node) in nodes.iter().enumerate().take(lim.nodes) {
         // A node that may not hang from a parent is refused as such before its parent is sought.
-        if let (Some(_), Err(b)) = (&node.parent, table_ok(node)) {
+        if let (Some(_), Err(b)) = (&node.parent, table_ok(node, None)) {
             gives.push(Err(ParentMiss::NoPoint { code: "bad" }));
             only.push(node.numbers_only);
             out.push(Placed { node: node.clone(), bone: s.find(&node.bone), got: Got::NotPlaced(Why::Bad(b)), evaluations: 0, mesh: None });
