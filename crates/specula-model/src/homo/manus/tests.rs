@@ -81,7 +81,7 @@ fn rows_hold(man: &Homo) -> Result<(), String> {
     let q = [index_q, T_Q[row][0], T_Q[row][1], T_Q[row][2]];
     let mut out = Vec::new();
     let mut near = |what: String, got: f64, want: f64| {
-        if !((got - want).abs() <= 1e-6) {
+        if (got - want).abs().partial_cmp(&1e-6).is_none_or(|o| o == std::cmp::Ordering::Greater) {
             out.push(format!("{what}: {got} against {want}"));
         }
     };

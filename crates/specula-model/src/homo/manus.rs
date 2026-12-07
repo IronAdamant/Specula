@@ -167,6 +167,16 @@ fn faults() -> Faults {
     }
 }
 
+/// `a > b`, false for a NaN.
+fn above(a: f64, b: f64) -> bool {
+    a.partial_cmp(&b) == Some(std::cmp::Ordering::Greater)
+}
+
+/// `a <= b`, false for a NaN.
+fn at_most(a: f64, b: f64) -> bool {
+    matches!(a.partial_cmp(&b), Some(std::cmp::Ordering::Less | std::cmp::Ordering::Equal))
+}
+
 /// A corpus dimension of the body, metres.
 fn dim(man: &Homo, name: &'static str) -> Result<f64, Refused> {
     man.body().dimension(name).map(|mm| mm / 1000.0).ok_or(Refused::Dimension { name })
@@ -275,22 +285,22 @@ impl Hand {
         for (d, f) in self.fingers.iter().enumerate() {
             let digit = DIGITS[d];
             let fail = |relation: &'static str, left: f64, right: f64| Err(Refused::Relation { digit, relation, left, right });
-            if let Some(&s) = f.segments.iter().find(|s| !(**s > 0.0)) {
+            if let Some(&s) = f.segments.iter().find(|s| !above(**s, 0.0)) {
                 return fail("links positive", s, 0.0);
             }
             if !(f.from_wrist > 0.0 && f.from_wrist < f.tip_from_wrist) {
                 return fail("tip beyond the knuckle, the knuckle beyond the wrist", f.from_wrist, f.tip_from_wrist);
             }
             let sum: f64 = f.segments.iter().sum();
-            if !((sum - f.length).abs() <= 1.0e-12 * f.length) {
+            if !at_most((sum - f.length).abs(), 1.0e-12 * f.length) {
                 return fail("segments sum to the chain", sum, f.length);
             }
             let (_, cos) = dmath::sin_cos_deg(f.turn);
             let tip = f.from_wrist + f.length * cos;
-            if !(tip <= self.length) {
+            if !at_most(tip, self.length) {
                 return fail("tip within the hand's length (hand_length)", tip, self.length);
             }
-            if !(f.across.abs() < self.breadth / 2.0) {
+            if !above(self.breadth / 2.0, f.across.abs()) {
                 return fail("knuckle within the hand's breadth (hand_breadth / 2)", f.across.abs(), self.breadth / 2.0);
             }
         }
