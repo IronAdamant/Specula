@@ -1494,8 +1494,8 @@ machine, the test profile, 2,000 points near the parts by the test
 `value` **41 to 48 µs a reading** (71 to 78 before), `whole` **93 to 100 µs** (213 to 216
 before); a station of 400,000 readings about **16 to 19 s culled** (29 to 31 s before, on the
 same test's numbers; review 2's probe read higher) and 37 to 40 s whole. **The 20 µs target is not
-met.** Where a culled reading's time goes now (a probe, not committed): the cull's 21 capsule
-terms about 20 µs (about 1 µs each, R14's expression in the part's frame, unchanged), the 3.5 to
+met.** Where a culled reading's time goes now is an estimate, from a probe that is not in the
+repository and that no test repeats: the cull's 21 capsule terms about 20 µs (about 1 µs each, R14's expression in the part's frame, unchanged), the 3.5 to
 3.8 parts it keeps about 15 µs, the seams' widths and the join the rest. The cull is left as R14
 states it: no bound cheaper than `c_i` itself is derived in this text (a bound from a part's
 stored box needs its own row first), so cutting it is not this slice's to do.
@@ -1759,7 +1759,8 @@ where to read).
   section.) The cost slice (build item 9) aims under 20 µs a culled reading. **After its root
   search: 41 to 48 µs a culled reading and 93 to 100 µs a whole one (the same machine and test
   read 71 to 78 and 213 to 216 before), about 16 to 19 s a station culled; the target is not
-  met, and the cull's 21 capsule terms (about 20 µs) are the largest part left** (the top of this
+  met, and the cull's 21 capsule terms (about 20 µs, an estimate from a probe not in the
+  repository) are the largest part left** (the top of this
   section).
 
 **How the instruments take it.** caro (or `certa` beside it) answers `[E(x)]` and every part's
@@ -1890,11 +1891,17 @@ caro's field into `psi` and `divided`.
      *Heuristic, speed only:* where on the ladder the search starts. Tested on 40,000 draws of
      `s` (points and 4-ulp intervals) and `p` (non-dyadic, dyadic, up to 1024): every end passes
      its test and lies at or inside the plain walk's; the seeded fault "the Newton estimate taken
-     as the end, untested" fails it. Measured: the figures at the top of this section.
+     as the end, untested" fails it. The inputs that reach the outward walk (`s` at `f64::MAX`,
+     `p = 2` and the next `p` above it) and the estimate past every rung (`s` within about
+     `10⁻¹²` of 1) are tested apart: every end equals the walk's bit for bit, and the seeded
+     faults "the outward walk returns a failing rung" and "the last rung returned untested" fail
+     them. No input is known on which the inward walk moves (the reason is at the walk, in
+     `potentia.rs`), so no test holds it. Measured: the figures at the top of this section.
    - The cull before the frame transform: a part dropped by a bound from its stored box, before
      its capsule term is computed in its frame. **Not built:** R14 gives no bound but `c_i`
      itself, so a cheaper one needs its own row (stated, with its proof that it is at most
-     `c_i`) before it is coded. It is now the largest part of a culled reading (about 20 µs).
+     `c_i`) before it is coded. It is now the largest part of a culled reading (about 20 µs: an estimate from a probe
+     not in the repository, the top of this section).
    - Target: under 20 µs a culled reading on homo's bodies, measured and written here and in
      NERVUS.md. **The switch of `ambitus` and `cujus` to `[E]` (item 10) waits for it.** Not met
      after the root's search (41 to 48 µs).

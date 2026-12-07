@@ -313,3 +313,72 @@ fn an_end_accepted_without_its_test_fails() {
     let e = got.err().unwrap_or_default();
     assert!(e.contains("unverified end") || e.contains("outside the walk"), "the fault was not seen: {e}");
 }
+
+
+/// The inputs that reach the two branches of the search the draws above never do (review 3,
+/// finding 1). **The outward walk**: `s` at `f64::MAX` with `p = 2` and the next `p` above it,
+/// where `↑(L₀^p)` overflows, the Newton estimate is `NaN`, the search starts at rung 1 and rung 1
+/// fails. **The estimate past every rung**: `s` within about `10⁻¹²` of 1 (`1 + ρ^p` at a small
+/// `ρ`, the gauge's usual range), and `s` some ulps above 1. Every end passes its own I5 test (or
+/// is one of the two facts), equals the plain walk's bit for bit, and encloses the root where it
+/// is exactly known (`y^p` at integer `p`); every low end is at most `fl(√s)`, which the root
+/// (`p ≥ 2`, `s ≥ 1`) never exceeds.
+fn the_search_holds_at_its_edges() -> Result<(), String> {
+    let mut r = Seq(0x510e_527f);
+    let max = f64::MAX;
+    let mut cases: Vec<(Iv, f64)> = Vec::new();
+    for p in [2.0, 2f64.next_up(), 2.5, 3.0, 2.718_551, MOST_POWER] {
+        cases.extend([(Iv::point(max), p), (Iv { lo: max.next_down(), hi: max }, p), (Iv::point(max.next_down()), p)]);
+    }
+    cases.push((Iv::point(1.000_000_000_000_016), 2.8636));
+    let mut s = 1.0f64;
+    for _ in 0..=64 {
+        for p in [2.0, 2.8636, 2.718_551, 7.0, 100.5] {
+            cases.push((Iv::point(s), p));
+        }
+        s = s.next_up();
+    }
+    for n in 0..4_000 {
+        let p = r.range(2.0, 12.0);
+        let s = if n % 2 == 0 { 1.0 + r.unit() * 1e-12 } else { 1.0 + r.range(1e-4, 1e-2).powf(p) };
+        cases.push((Iv::point(s), p));
+    }
+    let exact = [(1.0, 2.0, 1.0), (1.0, 2.8636, 1.0), (2f64.powi(1022), 2.0, 2f64.powi(511)), (2f64.powi(1023), 3.0, 2f64.powi(341)), (2f64.powi(1020), 4.0, 2f64.powi(255)), (2f64.powi(1020), 1020.0, 2.0), (9.0, 2.0, 3.0)];
+    cases.extend(exact.iter().map(|&(s, p, _)| (Iv::point(s), p)));
+    for (s, p) in cases {
+        let (new, old) = (s.root(p), s.root_walk(p));
+        let lo_ok = new.lo == 1.0 || at_point(new.lo, p, 63).hi <= s.lo;
+        let hi_ok = new.hi == f64::INFINITY || (s.hi <= 2.0 && new.hi == 2f64.sqrt().next_up()) || (new.hi >= 1.0 && at_point(new.hi, p, 63).lo >= s.hi);
+        if !(lo_ok && hi_ok) {
+            return Err(format!("unverified end: s [{:e}, {:e}], p {p}: {new:?}", s.lo, s.hi));
+        }
+        if new.lo.to_bits() != old.lo.to_bits() || new.hi.to_bits() != old.hi.to_bits() {
+            return Err(format!("not the walk's ends: s [{:e}, {:e}], p {p}: {new:?} against {old:?}", s.lo, s.hi));
+        }
+        if new.lo > s.lo.sqrt() {
+            return Err(format!("above the square root: s [{:e}, {:e}], p {p}: {new:?}", s.lo, s.hi));
+        }
+    }
+    for (s, p, y) in exact {
+        let got = Iv::point(s).root(p);
+        if !(got.lo <= y && y <= got.hi) {
+            return Err(format!("the exact root {y:e} outside: s {s:e}, p {p}: {got:?}"));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn the_searchs_edges_hold_and_their_seeded_faults_fail() {
+    the_search_holds_at_its_edges().unwrap_or_else(|e| panic!("with no fault: {e}"));
+    let none = Faults::default();
+    for (name, f) in [
+        ("S10b, the outward walk returns a failing rung", Faults { outward_unverified: true, ..none }),
+        ("S12b, the last rung returned untested", Faults { past_ladder_unverified: true, ..none }),
+    ] {
+        FAULTS.with(|c| c.set(f));
+        let got = the_search_holds_at_its_edges();
+        FAULTS.with(|c| c.set(Faults::default()));
+        assert!(got.is_err(), "{name}: not seen");
+    }
+}

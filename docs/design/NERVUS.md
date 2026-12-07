@@ -119,11 +119,13 @@ In part 4, in this order, each a small slice with a review by a model that did n
    replace the counted slack by a proved bound: derived in DISTANCE_FIELDS.md 7.15 with its build
    list. **Built: items 1 to 5** (the derived numbers enclosed, `inclusio::Derived`; I5 to I7,
    `intervallum::potentia`; I4, `inclusio::join`; a part's enclosure, `inclusio::Parts`; the
-   body's, `inclusio::Body`), used by nothing but their tests. **Not built: items 6 to 11**
-   (calibration against `certa`, B checked at build, G1 against the old constant, the cost slice,
-   `ambitus` and `cujus` on the enclosure, measured and written). Measured: 87 to 249 µs a culled
-   reading against 1.3 µs in `f32`, so 35 to 100 s a station of 400,000 readings; the instruments
-   switch only after the cost slice brings it under 20 µs.
+   body's, `inclusio::Body`), used by nothing but their tests. **Item 9, the cost slice, is begun**
+   (the root's search): 41 to 48 µs a culled reading (71 to 78 before it by the same test; 87 to
+   249 µs as review 2 measured items 4 and 5) against 1.3 µs in `f32`, about 16 to 19 s a station
+   of 400,000 readings. The instruments switch only under 20 µs, which is not met; the cull is
+   now the largest part left (DISTANCE_FIELDS.md 7.15, its cost and build item 9). **Not built:
+   items 6 to 8, 10 and 11** (calibration against `certa`, B checked at build, G1 against the old
+   constant, `ambitus` and `cujus` on the enclosure, measured and written).
 
 One tool answers N1 to N5 (its name and family are set by the first slice's design, under rule 15:
 bounded arguments, a ceiling on the answer, off the engine thread). Its first answer is short and
@@ -1418,8 +1420,9 @@ font size against the frame's size; how a link hidden at one end is drawn.
   parts met) cost **0.136 s** in release on one thread; the whole record is about 30 readings a vertex
   and 9 a face, about 560,000 readings, **an estimate of 0.3 to 0.6 s** for the level. A coarser
   level has fewer vertices and faces than the full one; all levels together under twice the full
-  level (estimate). On `[E]` (5 to 20 µs a reading, 7.15's estimate) the full level costs about 3 to
-  11 s. The refined face bound at `n = 8` is about 45 brackets a face (about 6.6 million readings on
+  level (estimate). On `[E]` a reading costs 41 to 48 µs culled (DISTANCE_FIELDS.md 7.15, measured after the
+  root's search; review 1's estimate of 5 to 20 µs, which gave 3 to 11 s for the level, 7.15
+  calls wrong by an order). The refined face bound at `n = 8` is about 45 brackets a face (about 6.6 million readings on
   the full level): asked for the worst faces only, by count.
 - **Where (T12).** Never on the engine thread (AGENTS rule 15), and **never charged to a build's
   work**: a person's grid is chosen with the charges after its mesh reserved (`procgen::Owed`,

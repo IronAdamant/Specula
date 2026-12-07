@@ -60,11 +60,16 @@ pub(crate) struct Faults {
     pub(crate) fallback_tested: bool,
     /// I6's search takes its Newton estimate as the end, without the end's test.
     pub(crate) end_unverified: bool,
+    /// I6's outward walk returns a rung whose test failed (review 3's S10b).
+    pub(crate) outward_unverified: bool,
+    /// Where the estimate lies past every rung, the last rung is returned untested (review 3's
+    /// S12b).
+    pub(crate) past_ladder_unverified: bool,
 }
 
 #[cfg(test)]
 thread_local! {
-    pub(crate) static FAULTS: std::cell::Cell<Faults> = const { std::cell::Cell::new(Faults { bits_20: false, exponent_f32: false, guess_untested: false, fallback_tested: false, end_unverified: false }) };
+    pub(crate) static FAULTS: std::cell::Cell<Faults> = const { std::cell::Cell::new(Faults { bits_20: false, exponent_f32: false, guess_untested: false, fallback_tested: false, end_unverified: false, outward_unverified: false, past_ladder_unverified: false }) };
 }
 
 fn faults() -> Faults {
@@ -203,7 +208,9 @@ fn end_at_point(x: f64, p: f64, cut: u32, end: End) -> f64 {
 
 /// [`end_at_point`] at two values `y ≥ 1` at once, the two chains interleaved (a chain is a
 /// run of dependent square roots, so two cost about what one does). Every value of a chain from
-/// `y ≥ 1` is at least 1, so neither would fall back to the whole chain: bit for bit the same.
+/// `y ≥ 1` stays above 0 (not at least 1: on the low chain `↓(1 · 1)` is `1 − 2⁻⁵³`), so
+/// neither would fall back to the whole chain, which it does only at a value at or below 0: bit
+/// for bit the same.
 fn pair_at_point(y: [f64; 2], p: f64, end: End) -> [f64; 2] {
     let (whole, roots) = split(p, 63);
     let Ops { mul, sqr, sqrt } = Ops::of(end);
@@ -325,6 +332,9 @@ fn search(s: f64, p: f64, guess: f64, end: End) -> Option<f64> {
         if k == 1 {
             return None;
         }
+        if faults().past_ladder_unverified {
+            return ladder.rung(k - 1);
+        }
         k -= 1;
     }
     // Rung k with its inward neighbour, tested in one interleaved pass where both are past rung
@@ -346,6 +356,15 @@ fn search(s: f64, p: f64, guess: f64, end: End) -> Option<f64> {
     };
     match first {
         // It passes: the answer is the first rung that does, at k or inward of it (rung 0 failed).
+        // No test holds this walk: no input is known on which it moves (review 3, finding 2).
+        // It moves only where a rung two or more inward of the estimate passes. At a low end the
+        // estimate is a Newton step from above on the convex `y^p`, which in exact arithmetic
+        // never passes the root; at a high end it passes it only by a second-order term (about
+        // `(p − 1) ε² / 2` for a guess `ε` off). What is left is the chain's rounding differing
+        // between `L₀` and the rungs by more than a rung's gap. That is not ruled out, so the walk
+        // stays (it keeps the answer the *first* rung that passes), but 2.1 million draws of `s`
+        // from `1` to `f64::MAX` and `p` from 2 to [`MOST_POWER`] (1.1 million of them at `p` below 3,
+        // where the rounding is widest in ulps of `y`) and review 3's 201,165 calls found none.
         Some(true) => {
             while k > 1 && holds(&mut ladder, k - 1) == Some(true) {
                 k -= 1;
@@ -358,6 +377,7 @@ fn search(s: f64, p: f64, guess: f64, end: End) -> Option<f64> {
             loop {
                 match holds(&mut ladder, k)? {
                     true => return ladder.rung(k),
+                    false if faults().outward_unverified => return ladder.rung(k),
                     false => k += 1,
                 }
             }

@@ -161,7 +161,7 @@ impl Num for Iv {
         let s = Iv::point(sub as f64);
         let (lo, hi) = f.ends();
         let first = if faults().segment_nearest { lo * sub as f64 } else { (Iv::point(lo) * s).lo() };
-        let last = (Iv::point(hi) * s).hi();
+        let last = if faults().segment_last_dropped { (Iv::point(lo) * s).lo() } else { (Iv::point(hi) * s).hi() };
         // (`f` is in [0, 1], so both are finite and at least 0 but for an outward step: `as`
         // takes the floor of a number at least 0, and 0 for one below.)
         ((first.max(0.0) as usize).min(sub - 1), (last.max(0.0) as usize).min(sub - 1))
@@ -248,6 +248,9 @@ pub(crate) struct Faults {
     pub(crate) side_across_swapped: bool,
     /// The first segment `⌊f_lo s⌋` with `f_lo s` rounded to nearest (fails at a tie).
     pub(crate) segment_nearest: bool,
+    /// R11: the last segment (`⌊↑(f_hi s)⌋`) dropped, set equal to the first (review 3's S11; fails
+    /// the selector's upper end).
+    pub(crate) segment_last_dropped: bool,
     /// Every selector read at its argument's middle: one branch, no hull (fails (b)).
     pub(crate) midpoint_branch: bool,
     /// R3: the first piece a box allows dropped (only `τ_hi`'s piece read).
@@ -264,7 +267,7 @@ pub(crate) struct Faults {
 
 #[cfg(test)]
 thread_local! {
-    pub(crate) static FAULTS: std::cell::Cell<Faults> = const { std::cell::Cell::new(Faults { span_f32: false, cap_one_f32: false, inv_f32: false, front_back_swapped: false, side_across_swapped: false, segment_nearest: false, midpoint_branch: false, first_piece_dropped: false, last_piece_dropped: false, front_dropped: false, back_dropped: false, tail_cap_dropped: false }) };
+    pub(crate) static FAULTS: std::cell::Cell<Faults> = const { std::cell::Cell::new(Faults { span_f32: false, cap_one_f32: false, inv_f32: false, front_back_swapped: false, side_across_swapped: false, segment_nearest: false, segment_last_dropped: false, midpoint_branch: false, first_piece_dropped: false, last_piece_dropped: false, front_dropped: false, back_dropped: false, tail_cap_dropped: false }) };
 }
 
 fn faults() -> Faults {
