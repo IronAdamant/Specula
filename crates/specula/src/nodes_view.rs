@@ -85,7 +85,7 @@ use std::sync::Arc;
 use specula_core::numerus::{up, Measured};
 use specula_core::Json;
 use specula_model::nervus::planum::{self, Plan};
-use specula_model::nervus::vinculum::{self, Asked, Bad, Flag, Got, Kind, Miss, Nodes, Number, ParentMiss, Placed, RangeKind, Source, SourceRange, Twin, Why};
+use specula_model::nervus::vinculum::{self, Age, Asked, Bad, Compared, Count, Flag, Got, Kind, Miss, Nodes, Number, ParentMiss, Placed, RangeKind, Sample, Size, Source, SourceRange, Twin, Why};
 use specula_model::recipe::{NotBuilt, PersonPart, Persons};
 use specula_protocol::{ToolDef, ToolOutput};
 use std::collections::BTreeMap;
@@ -672,6 +672,9 @@ fn bad_json(b: &Bad) -> Json {
         Bad::Numbers { index } => Json::obj([("bad", Json::from("numbers")), ("index", Json::from(*index))]),
         Bad::Source { index } => Json::obj([("bad", Json::from("source")), ("index", Json::from(*index))]),
         Bad::Range { index } => Json::obj([("bad", Json::from("range")), ("index", Json::from(*index))]),
+        Bad::Sample { index } => Json::obj([("bad", Json::from("sample")), ("index", Json::from(*index))]),
+        Bad::Unsampled { index, id } => Json::obj([("bad", Json::from("unsampled")), ("index", Json::from(*index)), ("id", Json::from(id.as_str()))]),
+        Bad::NonCommercial { index, id } => Json::obj([("bad", Json::from("non_commercial")), ("index", Json::from(*index)), ("id", Json::from(id.as_str()))]),
         Bad::Serves { index } => Json::obj([("bad", Json::from("serves")), ("index", index.map_or(Json::Null, Json::from))]),
         Bad::NoPart { name } => Json::obj([("bad", Json::from("no_part")), ("name", Json::from(name.as_str()))]),
     }
@@ -908,11 +911,52 @@ fn number_json(n: &Number) -> Json {
         Source::Filed(id) => Json::obj([("kind", Json::from("filed")), ("id", Json::from(id.as_str()))]),
         Source::Engine => Json::obj([("kind", Json::from("engine"))]),
     };
-    Json::obj([("name", Json::from(n.name.as_str())), ("value", Json::from(n.value)), ("unit", Json::from(n.unit.name())), ("source", source), ("range", range_json(n))])
+    let mut f = vec![("name", Json::from(n.name.as_str())), ("value", Json::from(n.value)), ("unit", Json::from(n.unit.name())), ("source", source), ("range", range_json(n))];
+    if let Some(s) = &n.sample {
+        f.push(("sample", sample_json(s)));
+    }
+    if !n.compared.is_empty() {
+        let record = |c: &Compared| Json::obj([("source", Json::from(c.source.as_str())), ("sample", sample_json(&c.sample)), ("reads", Json::from(c.reads)), ("unit", Json::from(c.unit.name())), ("note", Json::from(c.note.as_str()))]);
+        f.push(("compared", Json::arr(n.compared.iter().map(record))));
+    }
+    Json::obj(f)
+}
+
+/// A filed source's sample (FABRICA section 11, build item (b)) as a fixed handful of fields:
+/// the study, the population, whose rows, n by sex (a count, `null` where the source does not
+/// give one, or absent), the ages, the statistic and the licence. Every word is bounded by the
+/// node type's checks (`vinculum::MAX_NAME` bytes); a number carries at most
+/// `vinculum::MAX_COMPARED` records.
+fn sample_json(s: &Sample) -> Json {
+    let count = |c: Count| match c {
+        Count::Of(n) => Json::from(n as usize),
+        Count::NotGiven => Json::Null,
+        Count::Absent => Json::from(0usize),
+    };
+    let n = match s.size {
+        Size::BySex { men, women } => Json::obj([("men", count(men)), ("women", count(women))]),
+        Size::Pooled { n } => Json::obj([("pooled", Json::from(n as usize))]),
+        Size::NoPeople => Json::from("no_people"),
+    };
+    let age = match &s.age {
+        Age::Years { least, most } => Json::arr([Json::from(*least as usize), Json::from(*most as usize)]),
+        Age::Said(text) => Json::from(text.as_str()),
+        Age::NotGiven => Json::Null,
+    };
+    Json::obj([
+        ("study", Json::from(s.study.as_str())),
+        ("population", Json::from(s.population.as_str())),
+        ("rows", Json::from(s.sex.code())),
+        ("n", n),
+        ("age", age),
+        ("statistic", Json::from(s.statistic.code())),
+        ("licence", Json::from(s.licence.code())),
+    ])
 }
 
 /// A number's source range (FABRICA section 11, "Ranges"), as a fixed handful of fields: its
 /// kind; for a range its ends, its filed source, the sample or the count of design points, the
+/// sample it is of (`of`: [`sample_json`]), the
 /// sum it sits on (a name, at most `MAX_SUM_TERMS` term names, the sum's value and unit) and
 /// whether what it is read against lies outside it (reported, never refused here); for a number
 /// unresolved or owed, the text item that settles it. Every word is bounded by the node type's
@@ -928,6 +972,7 @@ fn range_json(n: &Number) -> Json {
                 RangeKind::Human { sample } => f.push(("sample", Json::from(sample.as_str()))),
                 RangeKind::Spread { points } => f.push(("points", Json::from(*points as usize))),
             }
+            f.push(("of", sample_json(&r.sample)));
             if let Some(s) = &r.sum {
                 f.push(("sum", Json::obj([("name", Json::from(s.name.as_str())), ("terms", Json::arr(s.terms.iter().map(|t| Json::from(t.as_str())))), ("value", Json::from(s.value)), ("unit", Json::from(s.unit.name()))])));
             }

@@ -47,10 +47,19 @@
 //! same sum) is owed with item (c) too ([`ITEM_P5`]): the default lies outside it on small
 //! heads. Every other number is "not sourced". The person's defaults outside a source range refuse the plan by name
 //! ([`Refused::Source`]); any other face's number outside is reported ([`outside_sources`]).
+//!
+//! **Samples and comparisons** (FABRICA section 11, build item (b)): every source range carries
+//! its sample (population, n by sex, age, statistic, licence: [`young_sample`],
+//! [`robbins_table_a_sample`], [`vasanthakumar_sample`]); a design value or a dummy specification
+//! is labelled as that, never as a measured mean. Gao 2025 (non-commercial) is on the eye's
+//! `height` and `tilt` as "compared against" records only ([`gao_compared`]), read by nothing that
+//! makes a value; a non-commercial study taken as a source refuses the plan by name
+//! (`vinculum::Bad::NonCommercial`, through `planum::emit`). The filed numbers of B1 and B9 carry
+//! no sample: section 11 gives samples for B10's sources only.
 
 use super::Homo;
 use crate::nervus::planum::{Feature, Order, Plan, Point};
-use crate::nervus::vinculum::{Kind, Number, RangeKind, Ranged, Source, SourceRange, Sum, Target};
+use crate::nervus::vinculum::{Age, Compared, Count, Kind, Licence, Number, RangeKind, Ranged, Sample, Sexes, Size, Source, SourceRange, Statistic, Sum, Target};
 use crate::dmath;
 use specula_core::numerus::Unit;
 use specula_corpus::Sex;
@@ -134,6 +143,76 @@ const VASANTHAKUMAR_SAMPLE: [&str; 2] = ["vasanthakumar-2013-south-indian-men-n1
 /// Half the last printed digit of Vasanthakumar's values (printed to 0.01).
 const HALF_CENTI: f64 = 0.005;
 
+// The samples (FABRICA section 11, "What each source is"; build item (b)), as B10 gives them.
+/// Young 1988's design values: US male aviators, no women, n not given.
+pub fn young_sample() -> Sample {
+    Sample {
+        study: "young-1988".into(),
+        population: "US male aviators (1960s to 1980s surveys), standing, Frankfurt plane".into(),
+        sex: Sexes::Men,
+        size: Size::BySex { men: Count::NotGiven, women: Count::Absent },
+        age: Age::NotGiven,
+        statistic: Statistic::DesignValue,
+        licence: Licence::PublicDomain,
+    }
+}
+
+/// Robbins 1983's Table A: three dummy specifications, no people; levelled under A6 here.
+pub fn robbins_table_a_sample() -> Sample {
+    Sample {
+        study: "robbins-1983".into(),
+        population: "dummy specifications, seated: mid-size male, small female (151.1 cm), large male (186.4 cm); levelled under A6".into(),
+        sex: Sexes::Both,
+        size: Size::NoPeople,
+        age: Age::NotGiven,
+        statistic: if faults().table_a_as_clay { Statistic::ClayPoint } else { Statistic::DummySpecification },
+        licence: Licence::UnclearUsed,
+    }
+}
+
+/// Vasanthakumar 2013's measured means, the person's sex's row (0 men, 1 women).
+pub fn vasanthakumar_sample(row: usize) -> Sample {
+    Sample {
+        study: "vasanthakumar-2013".into(),
+        population: "South Indian".into(),
+        sex: if row == 0 { Sexes::Men } else { Sexes::Women },
+        size: Size::BySex { men: Count::Of(100), women: Count::Of(100) },
+        age: Age::Years { least: 18, most: 26 },
+        statistic: Statistic::MeasuredMean,
+        licence: Licence::UnclearUsed,
+    }
+}
+
+/// Gao 2025's measured means (B10 section 1.3, Table 2), compared against only: the population
+/// (0 Caucasian, 1 Chinese) and the person's sex's row (0 men, 1 women).
+fn gao_sample(population: usize, row: usize) -> Sample {
+    let (name, men, women) = [("Caucasian", 42, 59), ("Chinese", 19, 27)][population];
+    Sample {
+        study: "gao-2025".into(),
+        population: name.into(),
+        sex: if row == 0 { Sexes::Men } else { Sexes::Women },
+        size: Size::BySex { men: Count::Of(men), women: Count::Of(women) },
+        age: Age::Years { least: 18, most: 30 },
+        statistic: Statistic::MeasuredMean,
+        licence: Licence::NonCommercial,
+    }
+}
+
+/// Gao's PFH/PFW, Caucasian, men; women (Table 2, printed): F5's comparison.
+const GAO_FISSURE_RATIO: [f64; 2] = [0.37, 0.39];
+/// Gao's 2D canthal angle CT_2D, degrees, [Caucasian, Chinese] by [men, women] (Table 2,
+/// printed): F6's comparison as B10 reads it, 180° less the angle.
+const GAO_CANTHAL_2D: [[f64; 2]; 2] = [[179.22, 177.60], [175.11, 173.99]];
+
+/// The "compared against" records of the eye's `height` (F5) and `tilt` (F6) for the person's
+/// sex's row: Gao 2025, non-commercial, never a source.
+pub fn gao_compared(row: usize) -> (Compared, [Compared; 2]) {
+    let moved = if faults().gao_moved { 1.0 } else { 0.0 };
+    let height = Compared { source: B10_EYE.to_owned(), sample: gao_sample(0, row), reads: GAO_FISSURE_RATIO[row] + moved, unit: Unit::Ratio, note: "PFH/PFW: the fissure's height over its width, against ours over the eye's opening".into() };
+    let tilt = |population: usize| Compared { source: B10_EYE.to_owned(), sample: gao_sample(population, row), reads: 180.0 - GAO_CANTHAL_2D[population][row] + moved, unit: Unit::Deg, note: "B10's reading: 180 degrees less the 2D canthal angle (the paper states no sign convention)".into() };
+    (height, [tilt(0), tilt(1)])
+}
+
 /// A human range of a ratio by the rounding rule: the numerator's mean ± 3 SD over the
 /// denominator's mean, each printed value first widened by `half` the way that widens the range.
 pub fn human_ratio(mean: f64, sd: f64, over: f64, half: f64) -> (f64, f64) {
@@ -189,7 +268,7 @@ fn robbins_spread(ratio: impl Fn(&[f64; 4]) -> (f64, f64)) -> (f64, f64) {
 pub fn corner_range(face: &Face, head_length: f64) -> SourceRange {
     let scale = head_length / YOUNG_HEAD_LENGTH;
     let sum = Sum { name: "set_back".into(), terms: vec!["set".into(), "back".into()], value: face.eye_set + EYE_CORNER_BACK * face.eye_radius, unit: Unit::M };
-    SourceRange::Range(Ranged { kind: RangeKind::Spread { points: 3 }, least: (YOUNG_CORNER.0 - 1.0) * scale, most: (YOUNG_CORNER.1 + 1.0) * scale, source: B10_YOUNG.to_owned(), sum: Some(sum) })
+    SourceRange::Range(Ranged { kind: RangeKind::Spread { points: 3 }, least: (YOUNG_CORNER.0 - 1.0) * scale, most: (YOUNG_CORNER.1 + 1.0) * scale, source: B10_YOUNG.to_owned(), sample: young_sample(), sum: Some(sum) })
 }
 
 /// P12's spread, the gonion's depth over the gnathion's (a share of `f_M`), rounding applied.
@@ -260,11 +339,18 @@ struct Faults {
     f5_mens_row: bool,
     /// The ear's `centre_rise` −0.05 of its length (inside P11's text range), owed left on (seed 5).
     ear_rise_inside: bool,
+    /// Robbins's Table A labelled clay points, not dummy specifications (item (b)'s seed).
+    table_a_as_clay: bool,
+    /// The default eye `tilt` read from Gao's comparison, which must never feed a value (item
+    /// (b)'s seed).
+    gao_feeds: bool,
+    /// Every Gao reading moved by 1 (not a fault: the variation the "never feeds" test makes).
+    gao_moved: bool,
 }
 
 #[cfg(test)]
 thread_local! {
-    static FAULTS: std::cell::Cell<Faults> = const { std::cell::Cell::new(Faults { unscaled: false, twin_sign: false, tilt_outside: false, f6_inward: false, f5_mens_row: false, ear_rise_inside: false }) };
+    static FAULTS: std::cell::Cell<Faults> = const { std::cell::Cell::new(Faults { unscaled: false, twin_sign: false, tilt_outside: false, f6_inward: false, f5_mens_row: false, ear_rise_inside: false, table_a_as_clay: false, gao_feeds: false, gao_moved: false }) };
     /// The last plan's `f_M` (metres), which P12's owed pin reads its range by.
     static F_M: std::cell::Cell<f64> = const { std::cell::Cell::new(0.0) };
 }
@@ -400,7 +486,13 @@ impl Face {
             eye_set: 0.012,
             eye_opening: opening,
             eye_height: 0.35 * opening,
-            eye_tilt: if faults().tilt_outside { 13.0 } else { 4.0 },
+            eye_tilt: if faults().tilt_outside {
+                13.0
+            } else if faults().gao_feeds {
+                gao_compared(usize::from(sex == Sex::Female)).1[0].reads
+            } else {
+                4.0
+            },
             nose_length: filed(NIOSH_NOSE_LENGTH),
             nose_projection: filed(NIOSH_NOSE_PROTRUSION),
             nose_breadth: by_zygion(NIOSH_NOSE_BREADTH),
@@ -621,7 +713,7 @@ pub fn plan_with(man: &Homo, face: &Face) -> Result<Plan, Refused> {
     // its sum's, rounding applied. Attached only where today's default lies inside the text's
     // range on every body the corpus accepts: P6's, P11's and P12's are owed with item (c), which
     // re-sources those defaults.
-    let range = |kind: RangeKind, (least, most): (f64, f64), source: &str, sum: Option<Sum>| SourceRange::Range(Ranged { kind, least, most, source: source.to_owned(), sum });
+    let range = |kind: RangeKind, (least, most): (f64, f64), source: &str, sample: Sample, sum: Option<Sum>| SourceRange::Range(Ranged { kind, least, most, source: source.to_owned(), sample, sum });
     let spread = || RangeKind::Spread { points: 3 };
     let (unresolved, owed) = (|item: &str| SourceRange::Unresolved { item: item.to_owned() }, || SourceRange::Owed { item: ITEM_DEFAULTS.to_owned() });
     let sex_row = usize::from(sex == Sex::Female);
@@ -637,14 +729,14 @@ pub fn plan_with(man: &Homo, face: &Face) -> Result<Plan, Refused> {
     let rise_of = |p: f64| (y_m * (1.0 - p) - y_1) / (y_sto - y_1);
     // (Its ends in order: a face whose stomion is under the chin station turns them, and is
     // refused by the plan's order, not here.)
-    let p13 = { let (a, b) = gonion_share_spread(); let (a, b) = (rise_of(a), rise_of(b)); range(spread(), (a.min(b), a.max(b)), B10_TABLE_A, None) };
+    let p13 = { let (a, b) = gonion_share_spread(); let (a, b) = (rise_of(a), rise_of(b)); range(spread(), (a.min(b), a.max(b)), B10_TABLE_A, robbins_table_a_sample(), None) };
     // F5 and F6: one South Indian sample by sex (a human range).
     let sample = || RangeKind::Human { sample: VASANTHAKUMAR_SAMPLE[sex_row].to_owned() };
     let fault = faults();
     let f5_row = if fault.f5_mens_row { 0 } else { sex_row };
     let f6_half = if fault.f6_inward && sex_row == 1 { -HALF_CENTI } else { HALF_CENTI };
-    let f5 = { let (h, sd, w) = VASANTHAKUMAR_FISSURE[f5_row]; let (a, b) = human_ratio(h, sd, w, HALF_CENTI); range(sample(), (a * face.eye_opening, b * face.eye_opening), B10_EYE, None) };
-    let f6 = { let (t, sd) = VASANTHAKUMAR_TILT[sex_row]; range(sample(), human(t, sd, f6_half), B10_EYE, None) };
+    let f5 = { let (h, sd, w) = VASANTHAKUMAR_FISSURE[f5_row]; let (a, b) = human_ratio(h, sd, w, HALF_CENTI); range(sample(), (a * face.eye_opening, b * face.eye_opening), B10_EYE, vasanthakumar_sample(sex_row), None) };
+    let f6 = { let (t, sd) = VASANTHAKUMAR_TILT[sex_row]; range(sample(), human(t, sd, f6_half), B10_EYE, vasanthakumar_sample(sex_row), None) };
     let attach = |numbers: &mut Vec<Number>, name: &str, range: SourceRange| {
         for n in numbers.iter_mut().filter(|n| n.name == name) {
             n.range = range.clone();
@@ -680,6 +772,15 @@ pub fn plan_with(man: &Homo, face: &Face) -> Result<Plan, Refused> {
     attach(&mut eye_numbers, "set", p5.clone());
     attach(&mut eye_numbers, "height", f5);
     attach(&mut eye_numbers, "tilt", f6);
+    // Gao 2025 (non-commercial) on F5 and F6, compared against only (section 11's table).
+    let (gao_height, gao_tilt) = gao_compared(sex_row);
+    for n in &mut eye_numbers {
+        match n.name.as_str() {
+            "height" => n.compared.push(gao_height.clone()),
+            "tilt" => n.compared.extend(gao_tilt.iter().cloned()),
+            _ => {}
+        }
+    }
     let features = vec![
         feature("face", "head.face", vec![
             with(point("glabella", pl, glabella, origin, fwd), vec![own("skull_forward", G_SKULL, m).with_range(unresolved(ITEM_HEIGHTS))]),

@@ -669,13 +669,40 @@ fn point(name: &str, t: f64, offset: [f64; 2]) -> planum::Point {
 /// A source range on a sum, read outside (0.074 against at most 0.07): reported in the answer.
 fn test_range() -> vinculum::SourceRange {
     let sum = vinculum::Sum { name: "pair_test".into(), terms: vec!["spacing_test".into(), "depth_test".into()], value: 0.074, unit: specula_core::numerus::Unit::M };
-    vinculum::SourceRange::Range(vinculum::Ranged { kind: vinculum::RangeKind::Spread { points: 3 }, least: 0.05, most: 0.07, source: "R8-test".into(), sum: Some(sum) })
+    vinculum::SourceRange::Range(vinculum::Ranged { kind: vinculum::RangeKind::Spread { points: 3 }, least: 0.05, most: 0.07, source: "R8-test".into(), sample: test_sample(), sum: Some(sum) })
+}
+
+/// A design value's sample (FABRICA section 11, build item (b)): men only, n not given.
+fn test_sample() -> vinculum::Sample {
+    vinculum::Sample {
+        study: "test-1988".into(),
+        population: "test aviators".into(),
+        sex: vinculum::Sexes::Men,
+        size: vinculum::Size::BySex { men: vinculum::Count::NotGiven, women: vinculum::Count::Absent },
+        age: vinculum::Age::NotGiven,
+        statistic: vinculum::Statistic::DesignValue,
+        licence: vinculum::Licence::PublicDomain,
+    }
+}
+
+/// The sample's answer: every field, n by sex with the count not given as null.
+fn test_sample_json() -> Json {
+    Json::obj([("study", Json::from("test-1988")), ("population", Json::from("test aviators")), ("rows", Json::from("men")), ("n", Json::obj([("men", Json::Null), ("women", Json::from(0usize))])), ("age", Json::Null), ("statistic", Json::from("design_value")), ("licence", Json::from("public_domain"))])
+}
+
+/// An eye's point: its filed number with its sample, and a record compared against (a
+/// non-commercial study, as a comparison only).
+fn sampled(p: planum::Point) -> planum::Point {
+    let gao = vinculum::Sample { study: "gao-2025".into(), population: "Caucasian".into(), size: vinculum::Size::BySex { men: vinculum::Count::Of(42), women: vinculum::Count::Of(59) }, age: vinculum::Age::Years { least: 18, most: 30 }, statistic: vinculum::Statistic::MeasuredMean, licence: vinculum::Licence::NonCommercial, ..test_sample() };
+    let compared = vinculum::Compared { source: "R8-test".into(), sample: gao, reads: 0.0105, unit: specula_core::numerus::Unit::M, note: String::new() };
+    let numbers = p.numbers.into_iter().map(|n| n.with_sample(test_sample()).with_compared(compared.clone())).collect();
+    planum::Point { numbers, ..p }
 }
 
 /// A test plan on the median man (the human plan's mirror): two eyes twinned by it on the head,
 /// and one digit chain of three joints on the left hand, all in numbers only.
 fn test_plan() -> Plan {
-    let eye = planum::Feature { name: "eye_l".into(), parent: "head.head".into(), target: vinculum::Target::Own, points: vec![point("inner", 0.5, [0.015, 0.08]), point("outer", 0.5, [0.045, 0.07])], numbers: vec![number("spacing_test", 0.064, Source::Corpus("interpupillary_breadth".into())).with_range(test_range())], numbers_only: true, twinned: true };
+    let eye = planum::Feature { name: "eye_l".into(), parent: "head.head".into(), target: vinculum::Target::Own, points: vec![sampled(point("inner", 0.5, [0.015, 0.08])), sampled(point("outer", 0.5, [0.045, 0.07]))], numbers: vec![number("spacing_test", 0.064, Source::Corpus("interpupillary_breadth".into())).with_range(test_range())], numbers_only: true, twinned: true };
     let digit = planum::Digit { name: "d0".into(), joints: vec![point("k0", 0.2, [0.0, 0.0]), point("k1", 0.2, [0.0, 0.0]), point("k2", 0.2, [0.0, 0.0])] };
     let hand = planum::Chain { name: "hand".into(), parent: "hand_l.tail".into(), target: vinculum::Target::Own, digits: vec![digit], numbers: vec![number("chain_test", 0.02, Source::Engine)], numbers_only: true, twinned: false };
     Plan { features: vec![eye], chains: vec![hand], ..specula_model::homo::plan() }
@@ -746,10 +773,16 @@ fn a_plans_nodes_are_listed_asked_with_numbers_and_parents_and_the_body_unchange
     // Its source range beside its value (FABRICA section 11, build item (a)): the kind, the ends,
     // the source, the points, the sum it sits on, and that the sum lies outside (reported).
     let sum = Json::obj([("name", Json::from("pair_test")), ("terms", Json::arr([Json::from("spacing_test"), Json::from("depth_test")])), ("value", Json::from(0.074)), ("unit", Json::from("m"))]);
-    let range = Json::obj([("kind", Json::from("spread")), ("least", Json::from(0.05)), ("most", Json::from(0.07)), ("source", Json::from("R8-test")), ("points", Json::from(3usize)), ("sum", sum), ("outside", Json::Bool(true))]);
+    let range = Json::obj([("kind", Json::from("spread")), ("least", Json::from(0.05)), ("most", Json::from(0.07)), ("source", Json::from("R8-test")), ("points", Json::from(3usize)), ("of", test_sample_json()), ("sum", sum), ("outside", Json::Bool(true))]);
     assert_eq!(numbers[0], Json::obj([("name", Json::from("spacing_test")), ("value", Json::from(0.064)), ("unit", Json::from("m")), ("source", Json::obj([("kind", Json::from("corpus")), ("name", Json::from("interpupillary_breadth"))])), ("range", range)]));
     assert_eq!(numbers[1].get("source"), Some(&Json::obj([("kind", Json::from("filed")), ("id", Json::from("R8-test"))])));
     assert_eq!(numbers[1].get("range"), Some(&Json::obj([("kind", Json::from("not_sourced"))])));
+    // Its sample and its record compared against (build item (b)).
+    assert_eq!(numbers[1].get("sample"), Some(&test_sample_json()));
+    let gao = list(&numbers[1], "compared");
+    assert_eq!(gao.len(), 1, "{}", numbers[1]);
+    assert_eq!((gao[0].get("reads"), gao[0].get("sample").and_then(|s| s.get("licence")), gao[0].get("sample").and_then(|s| s.get("n"))), (Some(&Json::from(0.0105)), Some(&Json::from("non_commercial")), Some(&Json::obj([("men", Json::from(42usize)), ("women", Json::from(59usize))]))));
+    assert!(numbers[0].get("sample").is_none() && numbers[0].get("compared").is_none(), "{}", numbers[0]);
     // A feature's points in plan order: the outer to the inner, the plan's length, no bound.
     let eye_links = list(&j, "links");
     assert_eq!(eye_links.len(), 2, "{j}");
