@@ -1141,7 +1141,6 @@ fn the_grid_lays_the_fixtures_out_bit_for_bit_as_before() {
 /// boxes are the all-pairs routine's.
 #[test]
 fn the_layouts_worst_case_is_counted_under_its_bound() {
-    assert!(layout::WORST_TESTS * 10 <= 256 * 96 * 320, "ten times under the old bound");
     let pad = crate::sight_overlay::PAD;
     let r = disc_radius(true).max(disc_radius(false));
     let long = [crate::sight_overlay::MAX_LABEL_CHARS as f32 * 7.0 + pad[0] * 2.0, 15.0 + pad[1] * 2.0];
@@ -1166,10 +1165,9 @@ fn the_layouts_worst_case_is_counted_under_its_bound() {
         assert_eq!((&laid.spots, laid.tried), (&spots, tried), "{name}: the all-pairs routine's boxes");
         assert!(laid.spots.iter().filter(|s| s.rect().is_some()).count() <= MAX_LABELS);
         assert!(laid.tests <= layout::WORST_TESTS, "{name}: {} rectangle tests (all pairs: {tests})", laid.tests);
-        println!("{name}: tried {tried}, tests {} (all pairs {tests})", laid.tests);
         worst = (worst.0.max(laid.tests), worst.1.max(tests));
     }
-    println!("worst: grid {} tests, all pairs {}", worst.0, worst.1);
+    assert!(worst.0 * 10 <= worst.1, "the grid's worst case ({}) is at least ten times under all pairs ({})", worst.0, worst.1);
 }
 
 /// Review 15's probe: two dots 2.9 px apart are one group, and the label covers neither (the
@@ -1264,7 +1262,6 @@ fn the_worst_picture_answer_holds_its_ceiling() {
     let bytes = j.to_string().len();
     let drawn: Vec<&Json> = list(&j, "nodes").iter().filter(|n| n.get("drawn") == Some(&Json::Bool(true))).collect();
     let together = list(j.get("picture").and_then(|p| p.get("labels")).unwrap(), "together");
-    println!("worst picture answer: {bytes} bytes, {} nodes drawn, {} in one group, held {}", drawn.len(), together.first().and_then(Json::as_array).map_or(0, |g| g.len()), held_bytes(nodes, &a));
     // (The fit cuts 256 to 175 shown at this ceiling: the documented cut.)
     assert!(drawn.len() >= 150 && together.len() == 1, "every drawn node at one place: one group");
     assert!(drawn.iter().all(|n| n.get("group") == Some(&Json::from(0usize)) && n.get("coincides_with").and_then(Json::as_array).is_some_and(|c| c.len() <= COINCIDES_LISTS)));

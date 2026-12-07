@@ -127,6 +127,7 @@ pub const CELL: f32 = 32.0;
 /// takes the rest.
 pub const MOST_CELLS: usize = 64;
 /// The rectangle tests of the worst layout counted (held by a test, and the module's bound).
+#[cfg(test)]
 pub const WORST_TESTS: usize = 400_000;
 
 /// Rectangles bucketed in a uniform grid of [`CELL`] px over an extent: a query meets only the
