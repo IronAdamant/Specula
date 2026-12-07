@@ -51,6 +51,14 @@ fn far(a: [f64; 3], b: [f64; 3]) -> f64 {
     (0..3).map(|k| (a[k] - b[k]) * (a[k] - b[k])).sum::<f64>().sqrt()
 }
 
+/// Part 3 to 7's printed table of one sex: bases along and across, breadths, tips, shares, tip
+/// shares, heights, and `d` with the lateral point (mm or shares).
+type Printed = ([f64; 5], [f64; 5], [f64; 5], [f64; 5], [f64; 5], [f64; 4], [f64; 4], [f64; 2]);
+/// A node's numbers: name, label, range statement.
+type Labels = Vec<(&'static str, &'static str, &'static str)>;
+/// A range row: node, number, over the breadth, Seal's, [man, woman] [least, most].
+type RangeRow = (&'static str, &'static str, bool, bool, [[f64; 2]; 2]);
+
 fn near(what: &str, got: f64, want: f64, within: f64) {
     assert!((got - want).abs() <= within, "{what}: {got} against {want} (within {within})");
 }
@@ -115,7 +123,7 @@ fn the_toes_are_the_rows_on_the_median_two() {
 #[test]
 fn the_median_two_are_the_texts_table() {
     let mm = 1.0e-3;
-    let table: [([f64; 5], [f64; 5], [f64; 5], [f64; 5], [f64; 5], [f64; 4], [f64; 4], [f64; 2]); 2] = [
+    let table: [Printed; 2] = [
         (
             [196.60, 189.03, 182.53, 176.95, 172.59],
             [36.41, 11.01, -10.77, -29.46, -44.10],
@@ -311,7 +319,7 @@ fn each_number_carries_the_texts_label() {
         ("toe_breadth_13_filed", "A10", "-"),
     ];
     hallux_mtp.extend(mtp(&[("height", "A10", "range"), ("height_filed", "A10", "-")]));
-    let table: Vec<(&str, Vec<(&str, &str, &str)>)> = vec![
+    let table: Vec<(&str, Labels)> = vec![
         ("heel.pternion", vec![("ankle_along", "corpus ANKLE_ALONG_FOOT", "-")]),
         ("ball.medial", vec![("along", "corpus ball_of_foot_length", "-"), ("across", "own", "-"), ("height", "A10", "range"), ("height_filed", "A10", "-")]),
         (
@@ -350,7 +358,7 @@ fn each_number_carries_the_texts_label() {
 fn the_ranges_are_part_8s() {
     use vinculum::SourceRange as R;
     // (node, number, over the breadth, seal, [man, woman] [least, most]).
-    let table: [(&str, &str, bool, bool, [[f64; 2]; 2]); 9] = [
+    let table: [RangeRow; 9] = [
         ("toe_2.tip", "tip_from_heel", false, true, [[0.83942, 1.0], [0.77353, 1.0]]),
         ("toe_3.tip", "tip_from_heel", false, true, [[0.80052, 1.0], [0.73785, 1.0]]),
         ("toe_4.tip", "tip_from_heel", false, true, [[0.74044, 1.0], [0.68482, 1.0]]),

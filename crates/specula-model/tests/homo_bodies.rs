@@ -895,6 +895,58 @@ fn the_fingers_emit_over_review_4s_grid() {
     assert_eq!(got, text, "the thumb's base over the grid (man; woman: radial and ulnar margins, across from the bone, from the middle)");
 }
 
+/// The toes over review 4's grid (FABRICA section 12, "The toes, placed", build item 24): every
+/// body the corpus accepts makes the feet's numbers, no relation refused, and the person's whole
+/// plan (face, hands and feet) emits on its skeleton with 26 foot nodes (no mesh is built). And
+/// part 7's least margins as the text prints them (mm, man; woman): each tip ahead of its base at
+/// least 39.61; 39.34, always toe 5, and the fifth's tip ahead of the lateral ball point at least
+/// 41.32; 41.07.
+#[test]
+#[ignore = "about 4 minutes, as the face's sweep above: each of 4,476 bodies is made and its plan emitted; run with --include-ignored"]
+fn the_toes_emit_over_review_4s_grid() {
+    use specula_model::nervus::{planum, sectio::Skeleton, vinculum};
+    let grid = review_grid();
+    let mut refused = Vec::new();
+    // Per sex (male, female): the least free length and the least margin of the fifth tip over
+    // the lateral ball point, mm; and whether the least free length is always toe 5's.
+    let mut least = [[f64::INFINITY; 2]; 2];
+    let mut fifth_least = true;
+    for (name, body) in &grid {
+        let man = Homo::new(body, &homo::SHAPING);
+        if let Ok(foot) = homo::pes::Foot::of(&man) {
+            let row = usize::from(body.sex() == Sex::Female);
+            let frees = foot.toes.each_ref().map(|t| t.free * 1000.0);
+            let min = frees.iter().copied().fold(f64::INFINITY, f64::min);
+            fifth_least &= frees[4] == min;
+            least[row] = [least[row][0].min(min), least[row][1].min((foot.toes[4].tip - foot.lateral) * 1000.0)];
+        }
+        let plan = match homo::plan_for(&man) {
+            Ok(p) => p,
+            Err(e) => {
+                refused.push(format!("{name}: {e}"));
+                continue;
+            }
+        };
+        let s = Skeleton::of_body(&man.recipe(homo::RESOLUTION)).expect("the skeleton");
+        let (nodes, _) = vinculum::homo_nodes(&man, &s);
+        match planum::emit(&plan, &s, &nodes) {
+            Ok(out) => {
+                let feet = out.iter().filter(|n| n.name.starts_with("foot_")).count();
+                if feet != 2 * homo::pes::FOOT_NODES {
+                    refused.push(format!("{name}: {feet} foot nodes"));
+                }
+            }
+            Err(e) => refused.push(format!("{name}: {e}")),
+        }
+    }
+    assert!(refused.is_empty(), "{} of {} bodies refused:\n{}", refused.len(), grid.len(), refused.join("\n"));
+    assert_eq!(grid.len(), 4476);
+    assert!(fifth_least, "the least free length is not always toe 5's");
+    let got = least.map(|r| r.map(|x| format!("{x:.2}")));
+    let text = [["39.61", "41.32"], ["39.34", "41.07"]].map(|r| r.map(str::to_owned));
+    assert_eq!(got, text, "the least free length and the fifth tip's margin over the lateral ball point (man; woman)");
+}
+
 /// The held bodies whose seat's tape reads furthest over the buttock girth (review 4's grid; the
 /// test above): the man of 1.554 m and 87.8 kg with `waist` +3 (1.904%, the worst held) and with
 /// `hips` +3 (1.644%, the worst of another trait). Each is held, builds closed, says nothing, and
