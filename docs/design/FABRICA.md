@@ -3525,16 +3525,27 @@ millimetres):
   on the nodes' asked points, instruments in `nervus` calibrated in the gate with the
   closed-form case and seeds s1 to s4; `homo_unheld`'s head row split into the construction's
   share and the form's, the composite a reference). The first half of section 9's item 10; it
-  needs no head built. Depends on the nodes as built (section 9, items 1 and 5) and the lead's
-  choices on the floor and on H3. **After review of that text.**
+  needs no head built. Depends on the nodes as built (section 9, items 1 and 5). H1 and H2 are
+  held at 1% without the floor as regression guards (exact by construction, not evidence); H3 is
+  reported per body under every anchor and held under none until request 16 is answered (the
+  lead's, 2026-12-08). **Its place in the order: after (f1).** Its pins are the readings of the
+  corner as (f1) places it, where H3 reads 0 on every body (a regression guard of (f1)). Since H3
+  is not held, (i) may be coded before (f1) lands, pinning today's −1.10%; −1.35%, and its pins
+  move with (f1). **How H3 meets (f2):** under A-ratio or B′ H3 departs from 0 off the medians
+  ("The head-height gauge", HG5's grid table) and is reported per body, never held, so (f2) does
+  not fail (i)'s grid test; the grid's spread of H3 under the chosen anchor is pinned as a
+  reference with (f2).
 - (j) **The gauge's got layer**: a node `head.vertex` with its upward ray; H1 to H5 on the got
   points, held only where the two bands fit inside the tolerance; seeded faults on the built head
   (a dent at the menton, a crown 1% low). Depends on section 9's items 8, 9 and 12 (the corner is
   an `Extreme` node).
 - (k) **The eye's filed numbers from the orbit** ("The orbit, placed (item O)", OR2 1 and 2): the
-  `radius`'s human range attached; the cornea's radius and limbus as numbers with their sample
-  (Hartmann 2024, by sex), if the lead takes them; item (c)'s burial figures redone as text with
-  the cornea. Depends on (a), (b).
+  `radius`'s human range attached with its exact ends; the cornea's radius and limbus as numbers
+  with their sample (Hartmann 2024, by sex), **together with the globe's sphere moved back** so
+  that the two spheres meet at the limbus (1.244; 1.213 with the radius kept, or the radius
+  11.438; 11.164 with the axial length kept: OR2 2; the item says which), since as two spheres
+  sharing the apex the cornea lies inside the globe and is never seen; item (c)'s burial figures
+  redone as text with the cornea. Depends on (a), (b).
 
 **Item (c)'s text: the eyes against the column at the new lid edge, and the corner's depth as a
 ratio** (2026-12-07, text only; nothing is built. Corrected after review 13 of the nodes lane, and
@@ -3677,7 +3688,9 @@ Young's 12 alone (a design value, male). No corpus dimension constrains the sell
 corpus has no vertex to menton and no sellion height (A1 says so). `menton_sellion_length` is held
 under every anchor by construction; `tragion_top_of_head` and, on the median, the eye height are
 held under A-ratio; the chin arc and the bizygomatic breadth do not move. So **no measured corpus
-dimension breaks.** The only thing that breaks is `homo.rs`'s head-height target, which is itself
+dimension breaks on the medians.** (Corrected after review 18: off the medians A-ratio departs
+from the survey's eye height by more than 1% on about half of real bodies; "The head-height
+gauge", HG5.) The only thing that breaks there is `homo.rs`'s head-height target, which is itself
 built on assumption A1 (the eye height plus a straight length taken as vertical), not a
 measurement. The mixing is narrower than "Young's head on the corpus's": A-ratio puts Young's 12
 on the corpus's outer corner, which sits 2.80; 3.48 above Young's scaled corner (vertex to corner
@@ -3936,11 +3949,17 @@ Young's range (look: lead, then owner); D1 to D4 (lead); the glabella check with
 relation (lead).
 
 **Not proved here:** that the corpus's eye height and Young's ectocanthus are one landmark (2.80;
-3.48 apart on the median); whether the corpus's fall of `y_E` with stature is real or a property of
-the regressions (no filed source decides it; A-ratio and B′ both set it aside); A2's `ν` (D3); every
+3.48 apart on the median); A2's `ν` (D3); every
 Young number given to the woman. Seen on the grid, not caused by (f): the chin arc against
 `bitragion_chin_arc` reads −10.84% to +10.39% (men), −10.35% to +5.81% (women), though O1's check
-is pinned on the median only.
+is pinned on the median only. (Corrected after review 18: the first draft also listed "whether
+the corpus's fall of `y_E` with stature is real or a property of the regressions" as not proved.
+The corpus decides it: least squares are linear, so on one sample and one design the regression
+of a difference is the difference of the regressions, which `specula-corpus` asserts for its
+links in `ansur.rs`, `sums_stay_sums_in_every_column`. The fall is the conditional mean of the
+measured quantity `tragion_top_of_head − sitting_height + eye_height_sitting` over the same
+4,082 men and 1,986 women; error of measurement or posture remains possible, a property of the
+regressions does not. "The head-height gauge", HG5, reads what that does to H3.)
 
 **Decisions, and what the evidence supports (not decided):**
 
@@ -3962,11 +3981,13 @@ is pinned on the median only.
 - *The 10-to-25 glabella check.* Withdraw it: it is the engine's own, it already fails today on the
   grid (least 3.27), no filed number supports it, and the order relation "glabella above the
   sellion" holds on every grid body under both buildable anchors.
-- *How the rise is judged* (added 2026-12-08). The two texts this question waits on are below:
-  "The orbit, placed (item O)" (the orbit as filed neither confirms nor changes F3 or P1, OR5) and
-  "The head-height gauge" (HG6: the corner on the corpus's anchor is decided by a measured
-  reading; the rise breaks no measured reading and is decided by Young's design values and one
-  comparison of little weight; held at 1%, H3 refuses B′).
+- *How the rise is judged* (added 2026-12-08, corrected after review 18). The two texts this
+  question waits on are below: "The orbit, placed (item O)" (the orbit as filed neither confirms
+  nor changes F3 or P1, OR5) and "The head-height gauge" (HG6: the corner on the corpus's anchor
+  is what the code's own source asks, given request 16; the eye's height can follow the survey
+  body by body or the face can rise as a fixed share, not both; the rise is favoured by Young's
+  design values, Snyder's boys and Celebi's frame-dependent adult readings, and no measured adult
+  reading speaks against it; H3 is reported, not held, until request 16 is answered).
 
 **Not proved / not sourced:**
 
@@ -4015,7 +4036,7 @@ the palpebral fissure, the globe and Hertel):
 
 | Source (file) | What it gives | Sample | Licence |
 |---|---|---|---|
-| Wu 2015, Tables 1 and 2 (B10 §1.3; R10-B, B-S2) | Hertel: the corneal apex 15.8 ± 1.8; 15.7 ± 1.8 in front of the lateral orbital rim's level (left eye; right 15.7; 15.8); the distance between the two lateral rims 111.0 ± 4.0 (range 90 to 122), sexes pooled | Han Chinese, Shenyang; adults 20 to 69; 287 men, 295 women; measured means ± SD | CC BY 4.0 |
+| Wu 2015, Tables 1 and 2 (B10 §1.3; R10-B, B-S2) | Hertel: the corneal apex 15.8 ± 1.8; 15.7 ± 1.8 in front of the lateral orbital rim's level (left eye; right 15.7; 15.8); the distance between the two lateral rims 111.0 ± 4.0 (range 90 to 122), sexes pooled, and whether adults only or all 2,010 people aged 8 to 87 is not said (B10 prints it after the adults' percentiles; R10-B does not give it) | Han Chinese, Shenyang; adults 20 to 69; 287 men, 295 women; measured means ± SD | CC BY 4.0 |
 | Revankar 2022, Table 1 (R10-B, B-S3) | Hertel: adults 20 to 60 15.5 ± 2.54; by sex over all ages 5 to 85, 15.4 ± 2.51; 14.49 ± 2.27 | North Indian clinic; 496 men, 504 women | CC BY-NC-SA: **compared only** |
 | Hartmann 2024, Table 1 (B9 §3) | axial length 24.02 ± 1.19; 23.44 ± 1.17 (the eyeball's `radius` is half of it today); corneal radius 7.90 ± 0.28; 7.78 ± 0.26; white-to-white (the cornea's visible diameter) 12.29 ± 0.44; 12.12 ± 0.41; anterior chamber 3.30; 3.20 | German, 40 to 80; 4,359 men, 4,173 women; measured | CC BY 4.0 |
 | 3D Facial Norms, Kesterke 2016, Table S6 (B1 Table 3) | fissure length 28.56 ± 1.80; 27.70 ± 1.95; intercanthal (en–en) 33.01 ± 3.01; 31.25 ± 2.83; outercanthal (ex–ex) 88.92 ± 3.88; 85.42 ± 3.75; tragion to nasion 125.87; 118.22 | US whites, 22 to 25; about 216 to 222 men, 349 to 360 women by row; measured | CC BY 4.0 |
@@ -4034,19 +4055,35 @@ infraorbital rim (the globe's "vector").
 
 *OR2. What each filed number fixes.*
 
-1. **The globe.** The `radius` is half the axial length (B9), and the axial length is measured
-   from the corneal apex, so the code's eyeball sphere has its front at the apex: consistent. It
-   now carries a human range (the rounding rule, half of 24.02 ± 3.57 widened by 0.005):
-   **[10.223, 13.797]; [9.963, 13.478]**, the default the sample's mean.
+1. **The globe.** The axial length (B9) is measured, from the corneal apex. The `radius` as half
+   of it, on a sphere whose front is at the apex, is **the engine's own model** built on that
+   measurement: a real eye is not one sphere (2, below). The radius carries a human range (the
+   rounding rule, half of 24.02 ± 3 × 1.19 widened by 0.005; 23.44 ± 3 × 1.17), printed exactly:
+   **[10.2225, 13.7975]; [9.9625, 13.4775]**, the default the sample's mean (12.01; 11.72).
 2. **The cornea, not a sphere of the globe.** Item (c) took the cornea as the eyeball's own
    sphere (the engine's own) and said a real one recedes faster. With the filed cornea as its own
    sphere (radius 7.90; 7.78, apex at the pupil node, within the limbus of half 6.145; 6.06: the
    engine's composition of filed numbers), at the new lid edge (`height`/2 = 5.192; 5.364 under
    the apex, inside the limbus) it recedes 7.90 − √(7.90² − 5.192²) = **1.946**; **2.145**,
    against the globe's 1.180; 1.300: **0.765; 0.845 more**. Item (c)'s burial by 7.1 at `drop` 0
-   becomes 5.93 + 0.765 = **6.69**; 5.66 + 0.845 = **6.50** (the linear reading 5.51; 5.32).
-   Item (c)'s conclusion is stronger, and item (f) 9's (the column covers the pupil) is not
-   touched, since at the pupil the cornea is the apex.
+   becomes 5.93 + 0.765 = **6.69**; 5.66 + 0.845 = **6.50** (the linear reading 5.51; 5.32), as
+   a statement about the real corneal surface. Item (c)'s conclusion is stronger, and item
+   (f) 9's (the column covers the pupil) is not touched, since at the pupil the cornea is the
+   apex.
+   **As two spheres sharing the apex, the cornea cannot be seen.** The smaller sphere lies inside
+   the larger everywhere but at the apex: behind the apex, at the lid edge the cornea lies 1.946;
+   2.145 deep and the globe 1.180; 1.300; at the limbus 2.935; 2.901 against 1.691; 1.688. Built
+   so, the eye's visible surface is the globe alone and adding the cornea changes nothing. **Build
+   item (k) must move the globe's sphere back** until the two meet at the limbus: by 2.935 −
+   1.691 = **1.244**; 2.901 − 1.688 = **1.213**. Then the cornea's centre lies 7.90; 7.78 behind
+   the apex, the globe's 13.254; 12.933 behind it (radius 12.01; 11.72 kept), and the two
+   spheres meet on the circle of radius 6.145; 6.06 (the limbus) 2.935; 2.901 behind the apex;
+   in front of that circle the cornea is the surface, behind it the globe. The eye's length from
+   the apex to the globe's back is then 25.264; 24.653, the axial length plus the shift. Keeping
+   the axial length instead asks a globe of radius ((AL − c)² + w²) / (2 (AL − c)), with `c` the
+   cornea's depth at the limbus and `w` the limbus's half: **11.438; 11.164**, centred 12.582;
+   12.277 behind the apex. Either is the engine's own composition of filed numbers (a real
+   sclera's radius is not filed); the choice is build item (k)'s, and it says which.
 3. **The corners across** (the sellion's `x` is 0). The code puts the inner corner at
    `spacing`/2 − (`opening`/2) cos `tilt` = **17.78; 17.08** and the outer at **46.23; 44.63** off
    the middle plane, against 3D Facial Norms' halves en–en/2 16.51; 15.63 and ex–ex/2 44.46;
@@ -4054,9 +4091,11 @@ infraorbital rim (the globe's "vector").
    halves' SDs 1.51; 1.42 and 1.94; 1.88). A cross-source reading (the pupils from the corpus, the
    fissure from 3D Facial Norms, the tilt from Vasanthakumar); nothing moves.
 4. **Hertel's lateral rim.** Wu's corneal apex lies 15.8; 15.7 in front of the lateral rims'
-   level. The rims stand 111.0 apart (pooled), so each about 55.5 off the middle: **9.27; 10.88
+   level. The rims stand 111.0 apart, so each about 55.5 off the middle: **9.27; 10.87
    lateral of our outer corner node** (11.04; 12.79 of 3D Facial Norms' corner: another
-   population). So the rim point Hertel reads is not the outer corner, and the depth between the
+   population). The 111.0 is pooled across the sexes, so these carry an unknown sex bias, of
+   opposite sign for each sex; whether it is the adults' figure or that of all 2,010 people aged
+   8 to 87 is not said in the filed files. So the rim point Hertel reads is not the outer corner, and the depth between the
    two is not filed. **`back` and the pupil's depth are not derivable from Hertel** without that
    depth (request 12). The F4 row's "were the rim at the outer corner's depth (not shown)" is
    the hypothesis R below; the rim's place across makes it doubtful, not false.
@@ -4079,8 +4118,8 @@ point, not shown and made doubtful by 4):
 
 | Number | Present default | What the orbit gives | Difference, ours less it | Verdict |
 |---|---|---|---|---|
-| eyeball `radius` | 12.01; 11.72 | B9's mean, human range [10.223, 13.797]; [9.963, 13.478] | 0; 0 | **determined** (filed, measured); the range can be attached |
-| the cornea (no number today: the globe's sphere) | recedes 1.180; 1.300 at the lid edge | its own sphere, 7.90; 7.78, recedes 1.946; 2.145 | −0.765; −0.845 | **determined** as filed numbers; adding it is the lead's (open, below) |
+| eyeball `radius` | 12.01; 11.72 | half B9's measured axial length, human range [10.2225, 13.7975]; [9.9625, 13.4775] | 0; 0 | **determined** as half a measured length; the sphere is the engine's model; the range is attached (the lead's, below) |
+| the cornea (no number today: the globe's sphere) | recedes 1.180; 1.300 at the lid edge | its own sphere, 7.90; 7.78, recedes 1.946; 2.145 | −0.765; −0.845 | **determined** as filed numbers; added only with the globe's sphere moved back 1.244; 1.213 (OR2 2, build item (k)) |
 | `back` (the corners behind the pupil) | 1 radius: 12.01; 11.72 | **not derivable** (request 12). Under R: Wu's 15.8; 15.7, human range [10.35, 21.25]; [10.25, 21.15] | under R −3.79; −3.98 (−2.11; −2.21 SD, inside the range) | **the engine's own**, not contradicted |
 | `set` (the pupil behind the sellion) | 12.00; 11.1245 | **not derivable** (P5's sum less `back`). Under R: 24.010 − 15.8 = 8.21; 22.844 − 15.7 = 7.14 | under R +3.79; +3.98 | **the engine's own** (the split of P5's sum) |
 | `set + back` (P5) | 24.010; 22.844 | nothing new; Young's spread [21.515, 25.427]; [20.471, 24.193] | 0 (inside) | **confirmed by Young only** (design values) |
@@ -4112,13 +4151,21 @@ supraorbital rim and the lower rim's depth; of these only the lower rim's height
 frame, OR2 5). Until requests 12 to 14 are answered **every size of the orbit's form is the
 engine's own**, and item 15 says so on each number.
 
-**Open for the lead:** whether the eyeball's `radius` carries B9's human range now (it holds on
-every body: the default is the mean, the same for every body); whether the cornea becomes a
-number of the eye (`cornea_radius`, `limbus`, filed by sex) and item (c)'s burial figures are
-redone as text with it (6.69; 6.50, at `drop` 0); whether R is kept as a comparison on `back` (Wu, Chinese;
-Revankar NC beside it) or dropped as doubtful (OR2 4); whether build item 15 waits for requests
-12 to 14 or proceeds with its sizes labelled the engine's own; whether the relation "the
-fissure's lower edge above the lower rim" (`y` > 0 under A6) joins the plan's order relations.
+**Decisions, as taken by the lead (2026-12-08)** (after review 18 of the nodes lane):
+
+- The eyeball's `radius` carries B9's measured human range, with the exact ends of OR2 1
+  ([10.2225, 13.7975]; [9.9625, 13.4775]); it holds on every body (the default is the mean, the
+  same for every body). The note says the sphere is the engine's model of a measured length.
+- The cornea becomes a number of the eye (`cornea_radius`, `limbus`, filed by sex, Hartmann 2024)
+  **only together with the globe's sphere moved back** so that the two meet at the limbus
+  (OR2 2): build item (k). Item (c)'s burial figures are then redone as text with it (6.69; 6.50
+  at `drop` 0).
+- "The corner at the rim's depth" (R) stays a comparison on `back` (Wu, Chinese; Revankar,
+  non-commercial, beside it), never a source.
+- Build item 15 goes ahead with its sizes labelled the engine's own; it does not wait for
+  requests 12 to 14, which may never be answered.
+- "The fissure's lower edge above the lower rim" (`y` > 0 under A6) becomes one of the plan's
+  order relations: it holds under every anchor of item (f).
 
 **The head-height gauge** (2026-12-08, text only; nothing is built; not reviewed). The
 specification of a reading, not code: it makes "the face moves up 11.66 mm" a question answered
@@ -4136,7 +4183,9 @@ dimension** (no `sellion_z`, no `ectoorbitale_top_of_head`): B1 says the same of
 NIOSH ("Total head height vertex–menton as a single caliper measure: not in ANSUR II or NIOSH
 tables"). The only measured height of a face point the corpus gives is the eye's:
 `sitting_height − eye_height_sitting`, the vertex above the point eye height sitting is taken to,
-which section 4 reads as the ectocanthion (its definition and posture are not filed: request 16).
+which section 4 reads as the ectocanthion (its definition and posture are not filed: request 16,
+which the survey's own report answers: NATICK/TR-15/007, already cited with page numbers in
+research file A1, `A1-segment-lengths.md`).
 
 *HG2. The two layers, and why they are apart.* A node has an **asked** point (the generator's
 number) and, once its part is built, a **got** point on the field's surface with `node.point`'s
@@ -4166,9 +4215,9 @@ family `head`, unit metres, read from the nodes as built; names the coder's to c
 
 | Reading | Quantity | Against | Kind | Bound, asked layer; got layer |
 |---|---|---|---|---|
-| H1 `head.tragion_to_vertex` | the vertex's height less the tragion's (T) | `tragion_top_of_head` | **held**, 1% | exact (`y_V` is the frame's vertex joint, `tth` by construction); the vertex node's and the tragion nodes' bands |
-| H2 `head.sellion_to_menton` | the straight distance from the sellion to the menton | `menton_sellion_length` | **held**, 1% | the root's 1e-9 m and the sum's rounding; the two nodes' bands (a ball each) |
-| H3 `head.vertex_to_corner` | the vertex's height less each outer corner node's (`eye_l.outer`, `eye_r.outer`) | `sitting_height − eye_height_sitting` | **held**, 1% (the lead's; open, below) | exact; the corner is an `Extreme` node, so its got point waits on the extremum instrument (section 9, item 12) |
+| H1 `head.tragion_to_vertex` | the vertex's height less the tragion's (T) | `tragion_top_of_head` | **held**, 1%; on the asked layer **a regression guard, not evidence** (the vertex joint is `tth` above T by construction, so it reads 0 unless the code is wrong) | exact (`y_V` is the frame's vertex joint, `tth` by construction); the vertex node's and the tragion nodes' bands |
+| H2 `head.sellion_to_menton` | the straight distance from the sellion to the menton | `menton_sellion_length` | **held**, 1%; on the asked layer **a regression guard, not evidence** (the menton is solved so that this length is the corpus's) | the root's 1e-9 m and the sum's rounding; the two nodes' bands (a ball each) |
+| H3 `head.vertex_to_corner` | the vertex's height less each outer corner node's (`eye_l.outer`, `eye_r.outer`); in millimetres it is the pupil's height less the corpus's corner less `k`, with the sign turned, so HG6 no longer keeps that as a row of its own | `sitting_height − eye_height_sitting` | **reported** per body under every anchor, **held under none** until request 16 is answered (a reference reading; the lead's, 2026-12-08). Under an anchor that puts the corner at the corpus's `y_E` body by body it reads 0 by construction: **a regression guard, not evidence** | exact; the corner is an `Extreme` node, so its got point waits on the extremum instrument (section 9, item 12) |
 | H4 `head.vertex_to_menton` | the vertex's height less the menton's | Young's 228 scaled by `tth`/135 (221.49; 213.60, design value); Snyder 1977's 218 ± 9 (men only, research file A2, Table A2-3: US boys 16.5 to 17.5 years, n 38, seated, Frankfurt; read by eye from scans) | **reference**, pinned as a reading | exact; the two nodes' bands |
 | H5 the heights above T of the sellion, the pupil and the menton | `y` of each node | HG6's references, each named with its kind | **reference** | exact; each node's band |
 
@@ -4178,8 +4227,9 @@ tail): **the got layer needs a node `head.vertex`, a `Place` on the middle plane
 ray from inside the skull** (its name the coder's, by item 5's rule), placed on the head's crown
 as built. Every reading carries its source (the nodes' names and the corpus row) and its
 tolerance's kind; the asked layer is held at `LENGTH_TOLERANCE` (1%) **without**
-`LENGTH_FLOOR` (2.5 mm, the mesher's: a sixth of a cell; the asked layer reads no mesh), the got
-layer with the floor (the lead's; open, below). On H3 the floor would be 2.20%; 2.29%.
+`LENGTH_FLOOR` (2.5 mm, the mesher's: a sixth of a cell; the asked layer reads no mesh), and the
+floor applies to the got layer only (the lead's, 2026-12-08). On H3 the floor would be 2.20%;
+2.29%.
 
 *HG4. Calibration, as NERVUS's "How a new measure joins" asks.*
 
@@ -4198,13 +4248,41 @@ layer with the floor (the lead's; open, below). On H3 the floor would be 2.20%; 
   dent at the menton, a crown 1% low) wait on the head's build and are named with build item (j).
 
 *HG5. What it reads today* (the median two, asked layer; the got layer `not measured` throughout):
-H1 0; 0 (131.15; 126.48); H2 0; 0 (122.65; 113.10); **H3 112.52 against 113.78, −1.26
-(−1.10%); 107.47 against 108.94, −1.47 (−1.35%): outside 1% for both**, inside the floor were it
-applied; H4 234.94; 220.58 (Young's scaled 221.49; 213.60; Snyder's 218 ± 9 for the man, +1.88
-SD). H3's fault is item (c)'s tilt (5.05°; 6.10°) acting on A1 as coded: the pupil sits at the
-corpus's corner height and the outer corner node `k` = 1.257; 1.472 above it. Item (f) 1 resolved
-this on paper ("the outer corner at the anchor, the pupil `k` under it"); the gauge is what reads
-it.
+H1 0; 0 (131.15; 126.48) and H2 0; 0 (122.65; 113.10), regression guards; **H3 112.52 against
+113.78, −1.26 (−1.10%); 107.47 against 108.94, −1.47 (−1.35%): outside 1% for both**, inside the
+floor were it applied; H4 234.94; 220.58 (Young's scaled 221.49; 213.60; Snyder's 218 ± 9 for
+the man, +1.88 SD). H3's departure is item (c)'s tilt (5.05°; 6.10°) acting on A1 as coded: the
+pupil sits at the corpus's corner height and the outer corner node `k` = 1.257; 1.472 above it.
+Item (f) 1 resolved this on paper ("the outer corner at the anchor, the pupil `k` under it"); the
+gauge is what reads it.
+
+**H3 over the grid** (added after review 18; review 4's 4,476 bodies, 2,232 men and 2,244 women,
+drawn from the corpus rows by a throwaway program as review 13's does, no build). H3 is `y_E`
+less the anchor's corner height, over `sitting_height − eye_height_sitting`: `y_E` = tth −
+(`sitting_height` − `eye_height_sitting`) moves body by body (8.93 to 25.89; 8.06 to 27.63 over the grid), while
+A-ratio's corner is `ρ_E` tth with `ρ_E` = 0.132453; 0.138654 fixed on the median, and B′'s is
+(15/135) tth. "Along the usual weight" is stature alone, at the weight row's line for that
+stature, every trait 0; its share of people is the normal share of stature in that interval, an
+estimate that leaves out every other input (age at +2 SD alone, at the median stature, moves
+A-ratio's H3 by +2.00; +1.96 mm, +1.81%; +1.84%).
+
+| Anchor (the outer corner at) | grid bodies within 1% | within the floor (1% or 2.5 mm) | H3 over the grid | along the usual weight, within 1% from … to (stature z) | people within 1%, by stature alone |
+|---|---|---|---|---|---|
+| today: `y_E` + `k` | 10 of 2,232 (0.4%); 0 of 2,244 | all | −1.27% to −0.99%; −1.55% to −1.20% (always −1.257; −1.472 mm) | nowhere (−1.16% at z −2, −1.06% at +2; −1.43%, −1.28%) | none |
+| the corner per body, `y_E` (item (f) 1, with or without the per-body rise of anchor A) | all | all | 0 by construction (a regression guard, not evidence) | everywhere | all |
+| A-ratio: `ρ_E` tth | 414 (18.5%); 408 (18.2%) | 901 (40.4%); 894 (39.8%) | −7.05% to +9.16%; −8.09% to +10.92% (−8.85 to +9.06; −9.81 to +10.46 mm) | 1,706 to 1,808 mm (z −0.73 to +0.76); 1,588 to 1,670 (z −0.63 to +0.65) | 54.5%; 47.7% |
+| B′: (15/135) tth | 400 (17.9%); 298 (13.3%) | 803 (36.0%); 642 (28.6%) | −4.76% to +11.85%; −5.15% to +14.47% | 1,832 to 1,940 mm (z +1.10 to +2.69); 1,720 to 1,808 (z +1.43 to +2.80) | 13.2%; 7.4% |
+
+The grid is not weighted as people are (its corners are the corpus's extremes and its trait sets
+±3 SD), so its shares are of the grid. **The trade-off this shows**, which HG6's first table hid
+by reading the medians only: the eye's height can follow the survey body by body (the corner
+placed at `y_E`, the conditional mean of a measured quantity, since the regression of a
+difference is the difference of the regressions: item (f)'s "Not proved here", corrected), or
+the face can rise as a fixed share of the head (A-ratio), which departs from the survey's eye
+height by more than 1% on about half of real bodies (outside 0.73; 0.64 SD of stature on
+stature alone, more with the other inputs). Not both: they agree only where the glabella's
+height follows the sellion's, which is anchor A, refused by item (f) because the sellion then
+crosses the glabella station on 563 men and 799 women. B′ departs on the medians too.
 
 *HG6. The reading that decides item (f).* Each cell is ours less the reference, in height,
 millimetres, man; woman; a reference's kind is said on its row. "(f) 1 only" is the outer corner
@@ -4217,47 +4295,124 @@ A-ratio is item (f)'s recommendation (the rise of 11.66; 11.24); B′ is Young's
 | sellion less Young's 12 over the corpus's corner (design value; **no measured sellion height exists**) | −11.66; −11.24 | −11.66; −11.24 | 0; 0 | −2.80; −3.48 |
 | sellion less Young's 27 over the tragion (design value) | −8.86; −7.76 | −8.86; −7.76 | +2.80; +3.48 | 0; 0 |
 | pupil `y` | 17.37; 17.54 | 16.11; 16.06 | 16.11; 16.06 | 13.31; 12.58 |
-| pupil less the measured corner less `k` (the corpus, 3D Facial Norms and Vasanthakumar: measured means) | **+1.26; +1.47** | 0; 0 | 0; 0 | **−2.80; −3.48** |
-| H3, the vertex to the outer corner against `sitting_height − eye_height_sitting` (held, 1%) | **−1.10%; −1.35%** | 0; 0 | 0; 0 | **+2.46%; +3.20%** |
+| the brow's three points a side and the cheek apices, which hang from the pupil's height (`facies.rs`: the brow's peak at the pupil's `y` plus `brow_height`, its inner and outer points at the peak's; the cheek's apex at the pupil's `y` less `cheek_drop`) | 0 | −1.26; −1.47 | −1.26; −1.47 | −4.06; −4.96 |
+| H3 on the medians, the vertex to the outer corner against `sitting_height − eye_height_sitting` (the survey's eye height, measured; reported, not held; mm and %; the first draft's row "the pupil less the measured corner less `k`" was this quantity with its sign turned, and is merged here) | **−1.26, −1.10%; −1.47, −1.35%** | 0; 0 (a regression guard: the corner is set from this number) | 0; 0 (on the medians only, where `ρ_E` is fixed: a regression guard) | **+2.80, +2.46%; +3.48, +3.20%** |
+| H3 over the grid: bodies within 1% (HG5) | 0.4%; 0% | all (by construction) | 18.5%; 18.2% | 17.9%; 13.3% |
+| H3, people within 1% by stature alone (HG5; an estimate) | none | all | 54.5%; 47.7% | 13.2%; 7.4% |
+| F3's owed source range on the sellion over the outer corner, [0.0800, 0.0989] of tth (build item (f3)) | −`k`: **refused** | 0: **refused** (A1 kept) | `s`: inside | (12/135) tth: inside |
 | menton `y` | −103.80; −94.10 | −103.80; −94.10 | −93.53; −84.22 | −96.14; −87.45 |
 | menton less Young's 228 under the vertex, scaled (design value) | −13.45; −6.97 | −13.45; −6.97 | −3.18; +2.91 | −5.80; −0.32 |
 | menton less Snyder's 218 ± 9 under the vertex (measured; boys of 17; men only) | −16.94 (−1.88 SD); none | −16.94; none | −6.67 (−0.74 SD); none | −9.29 (−1.03 SD); none |
-| H1 and H2 (`tragion_top_of_head`, `menton_sellion_length`) | 0; 0 | 0; 0 | 0; 0 | 0; 0 |
+| Celebi: G vertical to Sn, 5.2 ± 3.7; 5.8 ± 4.0 (measured adults; **frame-dependent**: rests on A6 and Celebi's horizontal; the glabella by P1's rule under A-ratio and B′, at 4 today; a comparison) | 0.25 (−1.34 SD); −0.12 (−1.48 SD) | as today | 6.96 (+0.48 SD); 6.77 (+0.24 SD) | 5.55 (+0.09 SD); 5.04 (−0.19 SD) |
+| Celebi: G vertical to Pg′, −1.9 ± 7.6; −3.5 ± 6.9 (as above) | −11.75 (−1.30 SD); −11.28 (−1.13 SD) | as today | 3.32 (+0.69 SD); 3.42 (+1.00 SD) | −0.15 (+0.23 SD); −0.78 (+0.39 SD) |
+| Celebi: the facial convexity angle G′–Sn–Pg′, 13.6° ± 4.2; 14.7° ± 5.1 (**free of the frame**, though it reads the glabella's depth) | 11.69°; 11.69° | as today | 10.57°; 11.05° | 10.80°; 11.37° |
+| H1 and H2 (`tragion_top_of_head`, `menton_sellion_length`), asked layer | 0; 0 | 0; 0 | 0; 0 | 0; 0 (each a regression guard, not evidence: exact by construction) |
 
 (Item (f)'s table prints the woman's pupil under A-ratio as 16.07; it is 17.536353 − 1.471757 =
 16.064596.)
 
-**What the table decides, and what it does not.** (1) *The outer corner on the corpus's anchor
-(item (f) 1) is decided by a measured reading*: it brings H3 from −1.10%; −1.35% to 0, moves the
-pupil and the eye's nodes 1.26; 1.47 down, and moves no other node; it does not need the rise.
-(2) *The rise itself* (A-ratio against (f) 1 only) **changes no measured reading of the corpus**:
-H1, H2 and H3 hold either way, and the chin arc does not move (item (f) 3). It is decided by
-Young's design values (the sellion over the corner, the menton under the vertex) and by one
-measured comparison of little weight for the man (Snyder's boys: the menton from −1.88 SD to −0.74
-SD); for the woman by Young alone, the man's ratio on her dimension (−6.97 to +2.91). Without a
-measured sellion height or a measured adult head height (requests 15 and 17) **no reading can
-make the rise right or wrong; it can show that the rise breaks nothing measured.** (3) *B′ breaks
-H3* by 2.46%; 3.20%, beyond 1% and beyond the floor: held, the gauge refuses B′, which item (f)
-said no filed source separates from A-ratio. That rests on reading eye height sitting as the
-ectocanthion's (section 4; request 16); were it another point, H3 would be a reference and the
-choice would return to item (f) 4.
+**What the table decides, and what it does not** (corrected after review 18). Every reading
+that compares a number with what it was set from is a regression guard, not evidence: H1 and H2
+on the asked layer, and H3 under an anchor that puts the corner at `y_E` (and under A-ratio on
+the two medians). They catch faults of the code (seeds s1 to s3); they say nothing of the anchor.
 
-**For the owner, in one table** (ours less the reference, mm, man; woman; the rise is item (f)'s 11.66; 11.24):
+(1) *The outer corner on the corpus's anchor (item (f) 1) is what the code's own source asks.*
+Today the code puts the pupil at the survey's eye height and the outer corner `k` above it, so
+H3 reads −1.10%; −1.35%; with the corner at `y_E` it reads 0, by construction. That is a fix of
+the code against its source, not a finding about the face, and it is true only if eye height,
+sitting, is taken to the ectocanthus, which is not filed (request 16; were it another point, the
+fix would be to that point). **It is not a change of the eye alone:** the brow's three points on
+each side and both cheek apices hang from the pupil's height (`facies.rs`, the brow's peak and
+the cheek's apex), so they move down 1.26; 1.47 with it unless `brow_height` and `cheek_drop` are
+derived again. And it keeps A1 (the sellion at the corner, `drop − k` = 0), so F3's owed source
+range, [0.0800, 0.0989] of tth (build item (f3)), refuses it by name. Built ahead of the rise, it
+holds only while that range is not attached: so (f3) is built together with (f2) and never
+before it, and the brows' and cheeks' move is shown with (f1).
 
-| | no rise, corner fixed | with the rise (A-ratio) | kind of reference |
-|---|---|---|---|
-| sellion | −11.66; −11.24 | 0; 0 | Young (design), no measurement exists |
-| pupil | 0; 0 | 0; 0 | the corpus's eye height (measured) |
-| menton | −13.45; −6.97 (man −1.88 SD by Snyder) | −3.18; +2.91 (man −0.74 SD) | Young (design); Snyder (boys, men only) |
-| held measures (`tragion_top_of_head`, `menton_sellion_length`, eye height sitting) | all held | all held | the corpus |
+(2) *The rise itself* (A-ratio against (f) 1 only). **What it is:** the triangle of the tragion,
+the sellion and the menton is rigid (`D_S` and `D_M` from 3D Facial Norms, the length `L` and
+`w_t` are fixed), so the rise turns the whole lower face about the ear's axis: the sellion from
+9.76°; 10.38° to 16.46°; 17.20° above T's horizontal, the menton from 51.69°; 50.48° to 45.00°;
+43.66° below it, **a turn of about 6.7°; 6.8° chin-forward**. **What it changes in the corpus's
+readings:** H1 and H2 are regression guards either way and the chin arc does not move (item (f)
+3); H3 is the eye's height, and the rise as a fixed share (A-ratio) departs from the survey's eye
+height by more than 1% on about half of real bodies while matching it on the medians (HG5). **What
+speaks for it:** Young's design values (the sellion over the corner, the menton under the
+vertex); Snyder's boys for the man (the menton from −1.88 SD to −0.74 SD), a measured sample of
+16.5 to 17.5 years: a sample still growing would read a shorter head than adults, which would
+favour the rise, and whether head height still grows after 17 is not filed, so **the direction of
+that bias is unknown**; and **Celebi 2013's measured adults, both sexes** (CC BY 3.0; Turkish
+orthodontic patients, Class I, aged 20 to 27, 48 men and 48 women, natural head position; filed in
+B10 §1.1 and already used in item (f) 3). Against the glabella's vertical the subnasale stands
+0.25; −0.12 in front of it today (−1.34; −1.48 SD) and 6.96; 6.77 under A-ratio (+0.48; +0.24 SD),
+against 5.2 ± 3.7; 5.8 ± 4.0; the soft pogonion −11.75; −11.28 today (−1.30; −1.13 SD) and 3.32;
+3.42 under A-ratio (+0.69; +1.00 SD), against −1.9 ± 7.6; −3.5 ± 6.9. **These readings depend on
+the frame**: they rest on A6 (our head bone's up is the Frankfurt normal: unchecked), on how
+Celebi's horizontal (7° above sella–nasion) lies against ours, and on the glabella's depth (by
+P1's rule under A-ratio; with 4 kept, A-ratio reads the subnasale 3.43; 2.69 and the pogonion
+−0.21; −0.66 in front of it). **The frame-free reading does not separate them:** Celebi's facial
+convexity angle G′–Sn–Pg′, 13.6° ± 4.2; 14.7° ± 5.1, reads 11.69°; 11.69° today and 10.57°;
+11.05° under A-ratio (it still reads the glabella's depth: with 4 kept, 6.97°; 6.51°). **What
+speaks against it:** no measured adult reading was found; P18's difference (the pogonion behind
+the subnasale, which reads the chin's own radius) is mixed for the man and worse under A-ratio for
+the woman (3.35 against 7.1; 9.3: 5.95 short, against 1.86 over today). Without a measured sellion
+height or a measured adult head height (requests 15 and 17) and without request 16, **no reading
+makes the rise right or wrong.** That rests on request 16 as (1) and (3) do: were eye height,
+sitting, taken to another point, H3 would read another landmark.
 
-**Open for the lead:** the asked layer at 1% without the floor, or with it (with it, today's H3
-passes); H3 held (it refuses B′ and today's coding) or a reference until request 16 is answered;
-the vertex node's name and ray; whether `homo_unheld`'s head row is split as HG2 says when build
-item 10 is built (the composite becoming a reference, the form's share kept unheld); whether
-Snyder's comparison is pinned as a reading (item (f) suggested it); whether (f) 1 is built ahead of
-the rise (it changes the eye's nodes by about a millimetre and a half, a look the owner may want
-to see).
+(3) *B′ on the eye's height.* B′ departs from the survey's eye height by 2.46%; 3.20% on the
+medians, beyond 1% and beyond the floor, and is within 1% on 17.9%; 13.3% of the grid (13.2%;
+7.4% of people by stature alone, all of them tall). With H3 reported and not held, the gauge does
+not refuse B′; it reports it. That rests on reading eye height sitting as the ectocanthion's
+(section 4; request 16); were it another point, the choice would return to item (f) 4.
+
+**The deciding table, in short** (ours less the reference, man; woman; the rise is item (f)'s
+11.66; 11.24; every eye-height row rests on request 16):
+
+| | the corner per body, no rise ((f) 1 only) | the rise as a fixed share (A-ratio) | Young's shares (B′) | kind of reference |
+|---|---|---|---|---|
+| sellion over the corner, less Young's 12 | −11.66; −11.24 | 0; 0 | −2.80; −3.48 | Young (design); no measurement exists |
+| menton under the vertex, less Young's 228 scaled | −13.45; −6.97 | −3.18; +2.91 | −5.80; −0.32 | Young (design) |
+| menton under the vertex, less Snyder's 218 ± 9 | −1.88 SD; none | −0.74 SD; none | −1.03 SD; none | Snyder (measured; boys of 17, men only; the bias's direction unknown) |
+| G vertical to Sn, Celebi 5.2 ± 3.7; 5.8 ± 4.0 | −1.34; −1.48 SD | +0.48; +0.24 SD | +0.09; −0.19 SD | Celebi (measured adults; frame-dependent, rests on A6; a comparison) |
+| G vertical to Pg′, Celebi −1.9 ± 7.6; −3.5 ± 6.9 | −1.30; −1.13 SD | +0.69; +1.00 SD | +0.23; +0.39 SD | the same |
+| facial convexity angle, Celebi 13.6° ± 4.2; 14.7° ± 5.1 | 11.69°; 11.69° | 10.57°; 11.05° | 10.80°; 11.37° | Celebi (measured adults; free of the frame); does not separate the three |
+| the eye's height (H3) on the two medians | 0; 0 (a regression guard) | 0; 0 (a regression guard) | +2.46%; +3.20% | the survey's eye height (measured) |
+| the eye's height (H3): grid bodies within 1% | all | 18.5%; 18.2% | 17.9%; 13.3% | the same, body by body |
+| the eye's height (H3): people within 1%, by stature alone | all | 54.5%; 47.7% | 13.2%; 7.4% | the same; an estimate |
+| F3's owed source range on the sellion over the corner | refused (A1 kept) | inside | inside | Young (design; build item (f3)) |
+| what else moves | the pupil, the eye's nodes, the brows and the cheek apices: −1.26; −1.47 | the same, and the lower face turned about 6.7°; 6.8° chin-forward about the ear | the pupil and what hangs from it −4.06; −4.96, and the lower face turned about 5.1°; 4.7° | the construction |
+| `tragion_top_of_head`, `menton_sellion_length` (H1, H2, asked layer) | 0 | 0 | 0 | regression guards in every column, exact by construction; not evidence |
+
+**Decisions, as taken by the lead (2026-12-08)** (after review 18 of the nodes lane):
+
+- H3 is reported per body under every anchor and held under none until request 16 is answered:
+  a reference reading. H1 and H2 on the asked layer are held at 1% and labelled as what they
+  are, regression guards exact by construction. The 2.5 mm floor applies to the got layer only.
+- Build item (i) stands after (f1) in the build's order and meets (f2) as its text says (H3
+  reported, the grid's spread pinned as a reference).
+- Snyder's head height and Celebi's three readings are pinned as comparisons, each with its
+  sample, ages and kind (Celebi's G-vertical readings labelled frame-dependent), never held.
+- The vertex node is `head.vertex`, a `Place` on the middle plane on the head bone's up ray.
+- `homo_unheld`'s head row is split, when build item 10 is built, into the construction's part
+  (the asked layer against the composite, a reference) and the form's (kept unheld).
+
+The question of the rise stays with the owner and is restated here, not answered. The evidence
+leaves three choices. The first keeps the face where it is and moves only the eye's outer corner
+to the survey's eye height, body by body; it moves the brows and cheek apices with the pupil, it
+is the only choice that follows the survey's eye height on every body, and it leaves the sellion
+11.66; 11.24 under Young's design value, the head 1.88 SD taller than Snyder's boys and the face
+1.1 to 1.5 SD behind Celebi's frame-dependent adult means, and F3's owed range refuses it. The
+second raises the face as a fixed share of the head (A-ratio); it turns the lower face about 7°
+chin-forward about the ear, matches Young's design values, reads nearer Snyder's boys than either
+other choice (−0.74 SD) and within about one SD of Celebi's frame-dependent means, and departs
+from the survey's eye height by more than 1% on about half of real bodies. The third takes
+Young's shares whole (B′); it turns the lower face by about 5°, reads
+nearest Celebi's frame-dependent means (within 0.4 SD) and −1.03 SD against Snyder's boys, and
+departs from the survey's eye height on the medians too (2.46%; 3.20%) and on most bodies. No
+frame-free measured reading separates the three. The lead recommends that nothing be built from item (f)
+beyond the gauge's asked layer (build item (i)) until the owner has seen this table and request
+16 is answered.
 
 ### 12. Fingers and toes: what B10 gives
 
@@ -5268,10 +5423,14 @@ what each names):
 15. A measured (not design) height of the sellion above the outer canthus or the pupil, head in
    the Frankfurt plane, by sex, with women. It decides F3 apart from Young 1988 and is the
    measured reference the head-height gauge lacks for the sellion ("The head-height gauge", HG6).
-16. ANSUR II's definitions and postures (the 2012 survey's report) for eye height, sitting (which
-   landmark: the ectocanthus?), tragion to top of head, menton–sellion length and sitting height,
-   and whether the head was held in the Frankfurt plane for each. It decides whether the gauge's H3
-   is held, and A6.
+16. ANSUR II's definitions and postures for eye height, sitting (which landmark: the
+   ectocanthus?), tragion to top of head, menton–sellion length and sitting height, and whether
+   the head was held in the Frankfurt plane for each. The source is the one the library already
+   cites for ANSUR II: Gordon and others 2014, *2012 Anthropometric Survey of U.S. Army Personnel:
+   Methods and Summary Statistics*, NATICK/TR-15/007 (research file A1, `A1-segment-lengths.md`,
+   cited there with page numbers); its measurement descriptions answer this directly. It decides
+   whether the gauge's H3 is held or stays a reference, and A6; conclusions (1) to (3) of "The
+   head-height gauge" all rest on it.
 17. A measured adult vertex-to-menton height (head height), by sex, head in the Frankfurt plane,
    from an open source usable commercially (Snyder 1977 has boys of 17 at most and no women of
    that age). It is the measured reference for the menton's height in the gauge's H4.
