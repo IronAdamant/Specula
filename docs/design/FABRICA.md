@@ -3919,8 +3919,7 @@ placed across (the commit before this one wrote them with the middle on the bone
 **Not derivable: the joint's own centre** (its across and depth, and its place along beyond 41's):
 it needs a source that places the first carpometacarpal joint in the hand's frame (request 4). The
 node `thumb.cmc` is landmark 41 on the measured axis, named for the joint it stands for until then,
-and says so (a number `stands_for` = landmark 41, the engine's own words, or the coder's
-equivalent). **How much rests on "41 on the axis":** θ does not (it uses dimensions 2 and 3 only).
+and says so (a number `greiner_landmark` = 41, the engine's own). **How much rests on "41 on the axis":** θ does not (it uses dimensions 2 and 3 only).
 If 41 lay 10 or 20 mm off the axis, its foot on the axis would move from 1.450 to 1.491 or 1.613 cm
 (man) and from 1.520 to 1.565 or 1.703 cm (woman): **under 2 mm along** (0.40 or 1.61; 0.46 or
 1.84 mm at the median scale). **Its across would move by the whole offset, 10 to 20 mm**, two to
@@ -3932,7 +3931,9 @@ set by the on-axis assumption, not by the web-1 rule.
 from `index.mcp` to `thumb.cmc`. Joint words: `cmc`, `mcp`, `ip`, `tip`, `nail`, the thumb's own
 joints (section 2's "`mcp`, `pip`, `dip` each" is for the four fingers; a thumb node called `mcp`
 at the carpometacarpal place would name the wrong joint). **`cmc` and `mcp` each carry
-`stands_for`:** `cmc` landmark 41, `mcp` landmark 40. Landmark 40 is not shown to be the
+`greiner_landmark`:** `cmc` 41, `mcp` 40, the number of Greiner's surface landmark the node stands
+in for (his numbering; the engine's own number, unit a count). The node is placed at that landmark,
+**not at the joint's centre**. Landmark 40 is not shown to be the
 metacarpophalangeal joint's centre: A9's "Sources disagree" says the thumb's proximal phalanx is
 anatomically the longer bone, yet 40 to 15 (2.11; 1.92) is shorter than 15 to 33 (3.45; 3.08), and
 B10's flag (b) leaves 40 and 41 unresolved; the node is named for the joint it stands for, as `cmc`
@@ -3942,12 +3943,20 @@ and rays as the fingers': `cmc`, `mcp`, `ip`, `nail` are `Place`s with a ray to 
 printed spacing (the chain has no frame joint: it starts on the wrist line, and `s` is the fingers'
 `scale`), so the segments from 41 sum to `s` × the link exactly.
 
+**Where the thumb's `link`, `link_filed` and `tip_to_wrist_filed` sit: on `thumb.tip`, together.**
+A node's number names are unique, and `cmc`, as the chain's first joint, carries the chain's own
+numbers, among them `link` (the corpus's hand link `L`, 191.31 mm on the median man) and
+`tip_to_wrist_filed` (Greiner's dimension 24). So the thumb's own `link` (`s` × 12.34; × 11.05),
+its printed `link_filed` and its `tip_to_wrist_filed` (dimension 3) ride on its tip. `link_filed`
+sits beside the thumb's `link` because everywhere else an `X_filed` is the printed value of the `X`
+beside it; on `cmc` it would read as the hand link's printed value.
+
 | Node | Place along the thumb's axis from the wrist line (cm × `s`) | Segment from the node before | Height; across from the hand bone's axis (median, mm) | Numbers it carries (source) |
 |---|---|---|---|---|
-| `hand_l.thumb.cmc` | 1.45; 1.52 (41) | (from `hand_l.tail`: `t` = (10.40 − 87.765)/87.765 = −0.88156; (11.29 − 82.240)/82.240 = −0.86274, offset across +4.79; +4.28) | 10.40, 4.79; 11.29, 4.28 | `stands_for` landmark 41; `along` 14.26; 15.28 and `from_wrist` (its height, `along` × cos θ) (both derived, on 41 lying on the axis), `across` and `axis_at_wrist` (`x0`) (own), `turn` θ (derived from filed, the frame's convention, degrees), `tip_from_wrist` 98.86; 93.35 (filed share), `link` 121.38; 111.09 (`s` × 12.34; × 11.05), `height_filed`, `tip_to_wrist_filed`, `link_filed`; and the chain's numbers |
-| `hand_l.thumb.mcp` | 8.23; 7.57 (40) | 66.69; 60.82 (`s` × 6.78; × 6.05) | 59.00, 50.45; 56.22, 45.28 | `stands_for` landmark 40; `metacarpal` (derived: dimension 7 less 41's place), `metacarpal_filed` |
+| `hand_l.thumb.cmc` | 1.45; 1.52 (41) | (from `hand_l.tail`: `t` = (10.40 − 87.765)/87.765 = −0.88156; (11.29 − 82.240)/82.240 = −0.86274, offset across +4.79; +4.28) | 10.40, 4.79; 11.29, 4.28 | `greiner_landmark` 41; `along` 14.26; 15.28 and `from_wrist` (its height, `along` × cos θ) (both derived, on 41 lying on the axis), `across` and `axis_at_wrist` (`x0`) (own), `turn` θ (the engine's: the frame's convention, degrees, its range unresolved until request 5, the angle of Greiner's own ratio compared beside it; part 9), `tip_from_wrist` 98.86; 93.35 (filed share), `height_filed`; and the chain's numbers (`link` there is the hand link `L`) |
+| `hand_l.thumb.mcp` | 8.23; 7.57 (40) | 66.69; 60.82 (`s` × 6.78; × 6.05) | 59.00, 50.45; 56.22, 45.28 | `greiner_landmark` 40; `metacarpal` (derived: dimension 7 less 41's place), `metacarpal_filed` |
 | `hand_l.thumb.ip` | 10.34; 9.49 (15) | 20.75; 19.30 (`s` × 2.11; × 1.92) | 74.13, 64.66; 70.48, 58.29 | `proximal`, `proximal_filed`, `breadth` `σ` × 2.40; × 2.06 = 23.43; 20.25, `breadth_filed` |
-| `hand_l.thumb.tip` | 13.79; 12.57 (33) | 33.93; 30.96 (`s` × 3.45; × 3.08) | 98.86, 87.90; 93.35, 79.16 | `distal`, `distal_filed` |
+| `hand_l.thumb.tip` | 13.79; 12.57 (33) | 33.93; 30.96 (`s` × 3.45; × 3.08) | 98.86, 87.90; 93.35, 79.16 | `distal`, `distal_filed`; the thumb's `link` 121.38; 111.09 (`s` × 12.34; × 11.05), `link_filed`, `tip_to_wrist_filed` (dimension 3) |
 | `hand_l.thumb.nail` | 0.6 of the distal past the IP: 12.41; 11.34 | (hangs from `tip`, back 0.4 of the distal; the nodes view draws a tip-to-nail link) | 88.97, 78.60; 84.20, 70.81 | `at` 0.6, `width` 0.8 of the IP breadth, `length` 0.5 of the distal (the engine's own, as the fingers') |
 
 (Across from the middle finger's axis, each figure is 10.35; 9.21 smaller: 41 at −5.56; −4.92, the
@@ -3998,24 +4007,28 @@ throwaway program, std only, the corpus's data file read as written).
   −3.09 to +12.27; −1.59 to +10.37), as a thenar-crease point may.
 - No row gives a breadth of the hand with the thumb, so no relation holds the thumb inside one.
 
-*9. Source ranges* (section 11's rule: a human range, mean ± 3 SD of Greiner's sample, each printed
-value widened by 0.005 cm, his last digit's half; for a ratio, the numerator's mean ± 3 SD over the
-denominator's mean). **On which quantity** (the coder's open question, for the fingers as well): on
-the share the default is computed from, of Greiner's denominator (`L`'s for a length or height, `B`'s
-for a breadth), so a person's range is that share range times their own `L` or `B`. Every default
-lies inside its range.
+*9. Source ranges* (section 11's rule: a human range, mean ± 3 SD of Greiner's sample, every
+printed value widened by 0.005 cm, his last digit's half, **the SD included**, as section 11's F5
+and F6 rows do; for a ratio, the numerator's range over the denominator's mean, so with `h` = 0.005
+the share's least is (mean − `h` − 3 (SD + `h`)) / (over + `h`) and its most (mean + `h` + 3 (SD +
+`h`)) / (over − `h`), `facies::human_ratio`'s arithmetic). **On which quantity** (the coder's open
+question, for the fingers as well): on the share the default is computed from, of Greiner's
+denominator (`L`'s for a length or height, `B`'s for a breadth), so a person's range is that share
+range times their own `L` or `B`. Every default of a number the plan carries lies inside its range.
+Two rows below are comparison text only: **no number of the plan carries these** (the chain to the
+tip and node 40's place along), so no range is attached to them.
 
 | Number | Default (share) | Source range (a human range of Greiner's sample, man; woman) |
 |---|---|---|
-| `tip_from_wrist` | 0.516744; 0.520517 of `L` | [0.40201, 0.63154]; [0.39702, 0.64408] (dimension 2 over 23) |
-| chain to the tip, `c` | 0.708997; 0.704596 of `L` | [0.57440, 0.84366]; [0.55786, 0.85142] (3 over 24) |
-| `turn` θ (the frame's convention, part 2) | 43.211°; 42.375° | [27.25°, 55.54°]; [24.26°, 55.82°] (cos θ: 2 over 3) |
-| `link`, 41 to the tip | 0.634447; 0.619395 of `L` | [0.52300, 0.74595]; [0.50294, 0.73591] (6 over 24) |
-| node 40's place along | 0.423136; 0.424327 of `L` | [0.31329, 0.53304]; [0.30625, 0.54247] (7 over 24) |
-| `proximal` | 0.108483; 0.107623 of `L` | [0.06194, 0.15505]; [0.05856, 0.15671] (8 over 24) |
-| `distal` | 0.177378; 0.172646 of `L` | [0.13698, 0.21779]; [0.13197, 0.21334] (9 over 24) |
-| IP `breadth` | 0.265487; 0.259119 of `B` | [0.22167, 0.30935]; [0.20930, 0.30900] (4 over 63) |
-| web 1 `height` | 0.356002; 0.353007 of `L` | [0.28303, 0.42901]; [0.27508, 0.43098] (69 over 23) |
+| `tip_from_wrist` | 0.516744; 0.520517 of `L` | [0.401236, 0.632311]; [0.396179, 0.644925] (dimension 2 over 23) |
+| chain to the tip, `c` (comparison only: no number of the plan carries it) | 0.708997; 0.704596 of `L` | [0.573631, 0.844433]; [0.557019, 0.852257] (3 over 24) |
+| `turn` θ (the frame's convention, part 2) | 43.211°; 42.375° | **none attached until request 5** (`SourceRange::Unresolved`, item `fabrica.12.request5`): θ is the frame's reading, the engine's, not Greiner's quantity. Computed from Greiner's own ratio (cos θ: 2 over 3) by the rule above, the range would be [27.11°, 55.62°]; [24.10°, 55.90°], of a different quantity from the default; the number carries instead, as a "compared against" record, the angle of that ratio's means, 43.336°; 42.551° |
+| `link`, 41 to the tip | 0.634447; 0.619395 of `L` | [0.522231, 0.746722]; [0.502101, 0.736754] (6 over 24) |
+| node 40's place along (comparison only: no number of the plan carries it) | 0.423136; 0.424327 of `L` | [0.312516, 0.533813]; [0.305408, 0.543314] (7 over 24) |
+| `proximal` | 0.108483; 0.107623 of `L` | [0.061167, 0.155824]; [0.057719, 0.157555] (8 over 24) |
+| `distal` | 0.177378; 0.172646 of `L` | [0.136212, 0.218565]; [0.131129, 0.214186] (9 over 24) |
+| IP `breadth` | 0.265487; 0.259119 of `B` | [0.220011, 0.311013]; [0.207417, 0.310887] (4 over 63) |
+| web 1 `height` | 0.356002; 0.353007 of `L` | [0.282256, 0.429786]; [0.274234, 0.431825] (69 over 23) |
 | 41's place along, the `metacarpal` segment | 1.45; 1.52 cm, 6.78; 6.05 cm, × `s` | not sourced: differences of rows whose covariance is not printed |
 | every across, `x0`, depth, the palmar angle, the nail | the engine's own | not sourced: no row gives them |
 
