@@ -2,7 +2,7 @@
 
 Notes from Claude (Fable 5.2 since 2026-11-12) to whoever picks up Specula next, most likely a new
 Claude conversation with no memory of the earlier ones. This page is **current state and what's
-next** only. Last updated **2026-12-07**.
+next** only. Last updated **2026-12-08**.
 
 **The full record is [HANDOFF_HISTORY.md](HANDOFF_HISTORY.md)**: this page as it stood on
 2026-11-21 before it was cut down (the owner's words by date, every review round of M6 part 4,
@@ -305,6 +305,75 @@ rounds.
       as text first; the extremum instrument and carving as text; study parts; the head.
       Beside it: the depth test for hidden nodes; the skin's widths, the rig and the binding;
       the enclosure's second cost round (`m6-certa`, `54e1502c`, unmerged, unreviewed).
+  - **2026-12-08: the face's defaults re-sourced, the hand as nodes, and a fault a picture found.
+    It overtakes "Next, in order" in the bullet above.** The gate passed on `d0b5bea1` (4,479
+    tests). Not pushed. Weekly usage 73% at the owner's last reading (2026-12-07); **the owner:
+    three agents at a time until the weekly reset on Wednesday 2026-12-09; ask after it whether
+    three still stands.**
+    - *Merged and gated:* a sample on every filed number of research file B10 and a refusal of
+      non-commercial sources (`nervus::vinculum`: `Sample`, `Compared`, `Extension`,
+      `SAMPLED_FILES`); FABRICA section 11's build item (c), the face's re-sourced defaults (the
+      eye's height and tilt by sex; the eye corner's depth as a ratio of head length with the
+      pupil's set-back derived; the nose tip's rise; the gonion's depth; the ear's centre and
+      tilt), every owed range attached and holding on all 4,476 bodies; the enclosure's cost slice
+      (`intervallum::potentia`: 41 to 48 microseconds a culled reading, the 20 target not met; the
+      search's inward walk is held by no test); **the four fingers and the thumb as numbers-only
+      nodes** (`homo/manus.rs`: 29 nodes a hand, 463 a person; the thumb's angle is the engine's
+      convention, unresolved under request 5); one rounding rule for the face and the hand
+      (every printed value widened, the SD included); design texts reviewed and corrected: item
+      (f) (the eye's drop and the skull's place: **the face moves up about 11.7 mm; the owner has
+      not answered; nothing is built from it**), "The thumb, placed", "The fingers' thickness,
+      derived", "The toes, placed". Reviews: `C:/lv/lanes/rev-homo/17` to `22`, `rev-nerv4/13` to
+      `17`, `rev-certa/3` and `4`.
+    - *Merged on `m6-una` (`f88f8e29`), not gated:* the nodes view charges a picture's share of
+      its answer for what is shown, not for the caller's limits (reviewed: merge).
+    - *On `m6-homo` (`C:/sl-homo`), not merged:* **the toes as nodes** (`homo/pes.rs`: 13 a
+      foot, 489 a person; review 22 found the code right and seven of nine seeded faults passing
+      every test; the fix round, `dd7e2099`, is checked by the fixer's runs only), and **the
+      fingers' lengths being corrected in code** (below).
+    - **A fault the first hand picture found, in merged and gated code.** Section 6 set each
+      fingertip from the survey's height in its spread-hand photograph and took the finger's
+      length from it: at the engine's 6 degree spread the little finger was 19% short, the index
+      and ring about 5%. Three reviews had held the code to the text and the typed values to the
+      source; none held the text's sentence "the segment lengths stay as filed" to its own
+      arithmetic. Corrected as text (each chain from Greiner's links by one factor c, 0.9605;
+      0.9631, which keeps the hand link and the frame's knuckle; review 17), being coded. **Not
+      faults:** the end segment longer than the middle one is Greiner's own rows (his distal
+      link runs to the fingertip's skin); the thumb's short middle piece is his landmarks. The
+      nodes are his surface link points, not joint centres: the text now says so.
+    - **The finger joints' girths may be regression predictions, not measurements** (research
+      file R10-D, section D3): each finger's depth (an ellipse from breadth and girth: the
+      engine's own shape, the deepest the body's sections allow) carries a computed range that
+      stays unresolved until the source answers. The request file for Grok has six requests now
+      (the lead added the sixth); FABRICA's "Requests to the research side" has eleven.
+    - **Pictures** (`C:/lv/pics/4` and `5`, each through the picture check): the head, front and
+      side, man and woman, after the new defaults: every dot at its answer's pixel, the changes
+      as sized, nothing else moved. The hand: lays out as a left hand; the thumb and the outer
+      fingertips lie outside the mitten form (it has no fingers). Known in the view: a finger's
+      label shows only its last word ("tip" five times); the link from the hand bone's end to
+      the thumb's base crosses the palm; a short-format head answer shows 48 of 67 nodes (ask
+      detailed, or `max_nodes`); the design text's "concise under 16 KB" holds for the whole
+      body only (the head's is about 43 KB with the samples).
+    - **Two things the lead told the owner wrongly and corrected:** that the head's picture
+      dropped 19 nodes because the samples overran the answer's ceiling (it was the short
+      format's default of 48 nodes); and the first side pictures had two people in line with the
+      camera (retaken one at a time).
+    - **Open with the owner:** the face up 11.7 mm (item (f)); whether the hand's rest pose
+      should be the survey's spread hand rather than 6 degrees; B10's non-commercial rows on
+      public `main`.
+    - **Kept:** a text placed on paper first and reviewed (the thumb, the toes) was coded to a
+      thousandth of a millimetre; the fingers, coded from loose text, were not. A reviewer's
+      seeds matter more than its reading: the toes' tests held two of nine. Every coder overran
+      (250k to 334k against 130k to 140k); exact-list fixers on Opus medium ran 140k to 215k.
+      A reviewer that stops mid-seed leaves the worktree changed: look at `git status` before
+      the next agent.
+    - **Next, in order:** the fingers' correction coded, batched, reviewed with the toes' fix
+      round, merged, gated; the hand's and foot's pictures again; build items (d) and (e) of
+      section 11; text item O (the orbit) and the head-height gauge before item (f) is built;
+      text item (g) (the chin); the depths (`fabrica.12.thickness`) coded; the extremum
+      instrument and carving as text; study parts; the head. Beside it: the nodes view's labels
+      for digits and the depth test; the skin's widths, the rig and the binding; the enclosure's
+      next cost round.
   - **The order from here (the owner's of 2026-12-04, the mesher's steps out):** (1) the person
     in small slices, each derived and written into FABRICA.md before it is coded: the upper arm
     under the acromion and the ankle (the forty's worst, +9.28%), then the skull, sex in the
