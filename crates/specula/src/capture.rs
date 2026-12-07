@@ -1525,7 +1525,9 @@ impl Engine {
         }
         // A person's named nodes (`sight_nodes` with a picture): projected and painted here,
         // placed on the caller's thread; the frame record keeps what was drawn.
-        let mut nodes_drawn = spec.nodes.as_ref().map(|o| crate::nodes_view::paint_on(&self.world, o, camera, w, h, &mut p));
+        // (Their labels are laid out here, at the sizes the text pass will draw them.)
+        let labeler = &mut self.labeler;
+        let mut nodes_drawn = spec.nodes.as_ref().map(|o| crate::nodes_view::paint_on(&self.world, o, camera, w, h, &mut p, &mut |t| labeler.measure(t)));
         if nodes_drawn.is_some() {
             report.drawn.push("nodes");
         }
@@ -1541,7 +1543,7 @@ impl Engine {
         let font = self.labeler.font_path().map(|f| f.display().to_string());
         let drew = self.labeler.draw(&mut self.gpu, &placed, &mut quads);
         if let Some(n) = &mut nodes_drawn {
-            n.placed(placed.iter().map(|l| l.text.as_str()), matches!(drew, Ok(true)));
+            n.placed(placed.iter().map(|l| (l.text.as_str(), l.rect)), matches!(drew, Ok(true)));
             report.details.push(("nodes", n.to_json()));
         }
         let text = match drew {

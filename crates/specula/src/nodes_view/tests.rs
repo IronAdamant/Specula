@@ -184,8 +184,9 @@ fn check_drawing(j: &Json, d: &Drawing) -> Result<(), String> {
             return Err(format!("link {}-{} is not drawn between two drawn nodes' dots", l.a, l.b));
         }
     }
-    if d.labels.len() > MAX_LABELS {
-        return Err(format!("{} labels", d.labels.len()));
+    let labels = d.spots.iter().filter(|s| s.rect().is_some()).count();
+    if labels > MAX_LABELS {
+        return Err(format!("{labels} labels"));
     }
     if d.dots.len() + d.not_drawn.len() != pixel.len() {
         return Err(format!("{} dots and {} not drawn for {} shown", d.dots.len(), d.not_drawn.len(), pixel.len()));
@@ -205,27 +206,37 @@ fn the_drawing_is_the_answers_own() {
     assert_eq!(d.dots.len() + d.not_drawn.len(), n(&j, &["shown", "nodes"]) as usize);
     assert_eq!(d.lines.len() + d.links_not_drawn, n(&j, &["shown", "links"]) as usize);
     assert!(d.dots.len() > 64 && !d.lines.is_empty(), "the median man fills a front view: {} dots, {} lines", d.dots.len(), d.lines.len());
-    // Labels: the first 64 dots in the answer's order, each anchored above its dot.
-    assert_eq!(d.labels.len(), MAX_LABELS);
-    for (dot, (i, text, anchor)) in d.dots.iter().zip(&d.labels) {
-        assert_eq!((dot.i, *anchor), (*i, [dot.pixel[0], dot.pixel[1] - LABEL_LIFT]));
-        assert!(text.starts_with(&format!("{i} ")), "{text}");
+    // Groups: every dot in exactly one, each labelled from its first member's index.
+    let mut members: Vec<usize> = d.groups.iter().flat_map(|g| g.members.iter().copied()).collect();
+    members.sort_unstable();
+    let mut dots: Vec<usize> = d.dots.iter().map(|x| x.i).collect();
+    dots.sort_unstable();
+    assert_eq!(members, dots);
+    for g in &d.groups {
+        assert!(g.text.starts_with(&g.members[0].to_string()), "{g:?}");
     }
+    let mut d = d;
+    let view = a.view.unwrap();
+    lay_out(&mut d, [view.width as f32, view.height as f32], &mut measure);
+    assert_eq!(d.spots.len(), d.groups.len());
+    let laid = d.spots.iter().filter(|s| s.rect().is_some()).count();
+    assert!((1..=MAX_LABELS).contains(&laid), "{laid}");
     // What was cut is said: 329 listed past 256 shown.
     assert_eq!(d.cut_nodes, n(&j, &["cut", "nodes"]) as usize);
     assert!(d.cut_nodes > 0);
     let not_placed = list(&j, "nodes").iter().filter(|v| v.get("placed") == Some(&Json::Bool(false))).count();
     assert_eq!(d.not_drawn.iter().filter(|(_, w)| *w == "not_placed").count(), not_placed);
-    // Painted: a rim and a dot per node, a label request per label.
-    let view = a.view.unwrap();
+    // Painted: a rim and a dot per node, a label request per laid-out label.
     let mut p = Painter::new(view.camera.view_proj(view.width, view.height), view.width, view.height);
-    let painted = paint_read(&d, &mut p);
-    assert_eq!(p.labels.len(), d.labels.len());
+    let (styled, leaders) = paint_all(&d, &mut p);
+    let painted: Vec<(usize, [f32; 2])> = styled.iter().map(|s| (s.0, s.1)).collect();
+    assert_eq!(p.labels.len(), laid);
     assert!(p.quads.len() >= 2 * d.dots.len() + d.lines.len());
     assert_eq!(painted.len(), d.dots.len(), "every dot's quad read back");
     // The frame record's words for it give the answer back at the same pixels, every node marked.
-    let mut drawn = NodesDrawn { entity: "/man".into(), view: Some(view), drawing: d.clone(), painted, ..NodesDrawn::default() };
-    drawn.placed(d.labels.iter().take(10).map(|(_, t, _)| t.as_str()), true);
+    let mut drawn = NodesDrawn { entity: "/man".into(), view: Some(view), drawing: d.clone(), painted, leaders, ..NodesDrawn::default() };
+    let reqs: Vec<(String, [f32; 4])> = p.labels.iter().take(10).map(|l| (l.text.clone(), l.at.unwrap())).collect();
+    drawn.placed(reqs.iter().map(|(t, b)| (t.as_str(), *b)), true);
     let rec = Json::parse(&drawn.to_json().to_string()).unwrap();
     assert!(rec.to_string().len() < 32 * 1024, "{} bytes", rec.to_string().len());
     let back = view_from(rec.get("view").unwrap()).expect("the view reads back");
@@ -233,6 +244,10 @@ fn the_drawing_is_the_answers_own() {
     let m = mark(&mut j2, &rec, nodes);
     assert_eq!(m, Marked { dots: d.dots.len(), hollow: 0, differ: vec![], lines: d.lines.len(), lines_differ: vec![] });
     assert_eq!(n(&rec, &["labels", "placed"]), 10);
+    // Read off the record: no placed box covers a dot or another box, and each away from its dot
+    // has its leader.
+    let f = label_facts(&rec);
+    assert_eq!((f.boxes, f.cover_dots, f.overlap, f.leaders_missing), (10, 0, 0, 0), "{f:?}");
     for v in list(&j2, "nodes") {
         match v.get("drawn") {
             Some(Json::Bool(true)) => assert_eq!(v.get("hidden").and_then(Json::as_str), Some("unknown")),
@@ -304,7 +319,7 @@ fn overlay(entity: &str, fault: Fault) -> NodesOverlay {
 fn paint_front(w: &crate::world::World, o: &NodesOverlay) -> (NodesDrawn, Painter) {
     let v = o.ask.view.unwrap();
     let mut p = Painter::new(v.camera.view_proj(v.width, v.height), v.width, v.height);
-    let d = paint_on(w, o, v.camera, v.width, v.height, &mut p);
+    let d = paint_on(w, o, v.camera, v.width, v.height, &mut p, &mut measure);
     (d, p)
 }
 
@@ -466,7 +481,9 @@ fn a_moved_entity_moves_its_dots_by_its_world_matrix() {
 #[test]
 fn a_picture_is_asked_with_a_camera_and_a_form_view() {
     let ok = ask(&format!(r#"{{{FRONT}, "picture": {{"entity": "/man"}}}}"#));
-    assert_eq!(ok.picture, Some(Picture { entity: "/man".into(), form: "clay".into() }));
+    assert_eq!(ok.picture, Some(Picture { entity: "/man".into(), form: "clay".into(), labels: LabelWords::Short }));
+    let words = |w: &str| ask(&format!(r#"{{{FRONT}, "picture": {{"entity": "/man", "labels": "{w}"}}}}"#)).picture.unwrap().labels;
+    assert_eq!([words("short"), words("full"), words("index")], [LabelWords::Short, LabelWords::Full, LabelWords::Index]);
     let bad = |args: &str| {
         let mut j = Json::parse(args).unwrap();
         j.set("recipe", Json::from("recipes/man.json"));
@@ -736,7 +753,9 @@ fn a_node_asked_only_is_drawn_hollow_at_its_asked_point_and_recorded_so() {
         let t = list(&rec, "pixels").iter().find(|t| t.as_array().unwrap()[0].as_u64() == Some(i as u64)).unwrap().as_array().unwrap();
         assert_eq!(t[3], Json::from("hollow"));
         assert!((t[1].as_f64().unwrap() - want[0]).abs() < 1.0e-2 && (t[2].as_f64().unwrap() - want[1]).abs() < 1.0e-2, "{t:?}");
-        assert!(d.labels.iter().any(|(k, text, _)| *k == i && text.contains("(not got)")));
+        // Labelled as any node is (the ring says "not got"), by its group.
+        let g = d.groups.iter().find(|g| g.members.contains(&i)).unwrap();
+        assert!(g.text.starts_with(&i.to_string()) && !g.text.contains("(not got)"), "{g:?}");
     }
     // Every placed node of the head solid, and the record holds against the answer.
     assert!(d.dots.iter().filter(|x| !x.hollow).all(|x| point_of(&nodes.nodes[x.i]).is_some()));
@@ -839,7 +858,7 @@ fn a_node_asked_only_on_its_parents_dot_says_it_coincides() {
     let nodes = person_nodes_planned(&ask("{}"), &ps(people, false), &plan).unwrap_or_else(|e| panic!("{} {}", e.0, e.1)).1;
     let j = answer(&nodes, &ask(&format!(r#"{{{FRONT}, "bone": "hand_l", "max_nodes": 256}}"#)), Fault::None);
     let of = |name: &str| list(&j, "nodes").iter().find(|v| v.get("name") == Some(&Json::from(name))).cloned().unwrap_or_else(|| panic!("{name}: {j}"));
-    assert_eq!(of("hand_l.knot.at").get("coincides_with"), Some(&Json::from(index(&nodes, "hand_l.tail"))));
+    assert_eq!(of("hand_l.knot.at").get("coincides_with"), Some(&Json::arr([Json::from(index(&nodes, "hand_l.tail"))])));
     assert_eq!(of("hand_l.d0.k0").get("coincides_with"), None);
     assert_eq!(of("hand_l.tail").get("coincides_with"), None);
 }
@@ -851,5 +870,131 @@ fn no_description_has_a_run_of_spaces() {
         assert!(!t.description.contains("   "), "{}: {}", t.name, t.description);
         let schema = t.input_schema.to_string();
         assert!(!schema.contains("   "), "{}: {schema}", t.name);
+    }
+}
+
+/// A label text's size as a fixed estimate (7 px a character, 15 px high): the tests' text pass.
+fn measure(t: &str) -> [f32; 2] {
+    [t.chars().count() as f32 * 7.0, 15.0]
+}
+
+/// The head's 67 nodes in the front view of 2026-12-07 (`C:/lv/pics/3/resp/face_front.json`: the
+/// 65 with a pixel, as `(i, x, y, name)`; nodes from 329 on are drawn hollow), a 900 by 900 picture.
+const FACE_FRONT: [(usize, f32, f32, &str); 65] = [
+    (54, 450.0, 452.8324, "head.head"), (55, 450.0, 124.965195, "head.tail"), (56, 605.055, 452.8324, "head.under_the_skull@0"),
+    (57, 450.0, 452.8324, "head.under_the_skull@1"), (58, 294.945, 452.8324, "head.under_the_skull@2"), (59, 450.0, 452.8324, "head.under_the_skull@3"),
+    (60, 642.9125, 370.8658, "head.head@0"), (62, 257.08752, 370.8658, "head.head@2"), (64, 641.9475, 317.87823, "head.crown@0"),
+    (65, 450.0, 317.87823, "head.crown@1"), (66, 258.0525, 317.87823, "head.crown@2"), (67, 450.0, 317.87823, "head.crown@3"),
+    (68, 450.0, 452.8324, "head.face"), (329, 450.0, 370.8658, "head.face.glabella"), (330, 450.0, 409.40552, "head.face.sellion"),
+    (331, 450.0, 539.40594, "head.face.subnasale"), (332, 450.0, 712.32306, "head.face.menton"), (333, 628.2781, 452.8324, "head.face.zygion_l"),
+    (334, 271.72195, 452.8324, "head.face.zygion_r"), (335, 636.7318, 452.8324, "head.face.tragion_l"), (336, 263.2682, 452.8324, "head.face.tragion_r"),
+    (337, 530.0194, 409.40552, "head.eye_l.pupil"), (338, 369.9806, 409.40552, "head.eye_r.pupil"), (339, 494.40637, 411.8959, "head.eye_l.inner"),
+    (340, 405.59363, 411.8959, "head.eye_r.inner"), (341, 565.63245, 406.91513, "head.eye_l.outer"), (342, 334.36755, 406.91513, "head.eye_r.outer"),
+    (343, 530.0194, 396.9107, "head.eye_l.upper"), (344, 369.9806, 396.9107, "head.eye_r.upper"), (345, 530.0194, 421.90033, "head.eye_l.lower"),
+    (346, 369.9806, 421.90033, "head.eye_r.lower"), (347, 450.0, 409.40552, "head.nose.root"), (348, 450.0, 519.90607, "head.nose.tip"),
+    (349, 450.0, 539.40594, "head.nose.base"), (350, 495.4702, 539.40594, "head.nose.ala_l"), (351, 404.5298, 539.40594, "head.nose.ala_r"),
+    (352, 450.0, 592.7686, "head.mouth.stomion"), (353, 513.4844, 592.7686, "head.mouth.corner_l"), (354, 386.51563, 592.7686, "head.mouth.corner_r"),
+    (355, 450.0, 573.6687, "head.mouth.upper_mid"), (356, 450.0, 615.24384, "head.mouth.lower_mid"), (357, 450.0, 639.03436, "head.mouth.sublabiale"),
+    (358, 636.7318, 375.29898, "head.ear_l.top"), (359, 263.2682, 375.29898, "head.ear_r.top"), (360, 636.7318, 530.36584, "head.ear_l.bottom"),
+    (361, 263.2682, 530.36584, "head.ear_r.bottom"), (362, 636.7318, 452.8324, "head.ear_l.front"), (363, 263.2682, 452.8324, "head.ear_r.front"),
+    (364, 636.7318, 452.8324, "head.ear_l.back"), (365, 263.2682, 452.8324, "head.ear_r.back"), (366, 694.6673, 452.8324, "head.ear_l.rim"),
+    (367, 205.3327, 452.8324, "head.ear_r.rim"), (368, 599.5796, 640.0459, "head.jaw.gonion_l"), (369, 300.42038, 640.0459, "head.jaw.gonion_r"),
+    (370, 472.8994, 346.90533, "head.brow_l.inner"), (371, 427.10056, 346.90533, "head.brow_r.inner"), (372, 530.0194, 346.90533, "head.brow_l.peak"),
+    (373, 369.9806, 346.90533, "head.brow_r.peak"), (374, 587.1394, 346.90533, "head.brow_l.outer"), (375, 312.8606, 346.90533, "head.brow_r.outer"),
+    (376, 565.7194, 471.9057, "head.cheek_l.apex"), (377, 334.28058, 471.9057, "head.cheek_r.apex"), (378, 450.0, 687.3231, "head.chin.pogonion"),
+    (379, 494.8739, 687.3231, "head.chin.side_l"), (380, 405.1261, 687.3231, "head.chin.side_r"),
+];
+
+/// A crowded drawing laid out, painted and put through the text pass as a frame does, and its
+/// frame record: `(drawing, record)`.
+fn laid_out(dots: &[(usize, f32, f32, String, bool)], size: [f32; 2], words: LabelWords) -> (Drawing, Json) {
+    let mut d = Drawing { dots: dots.iter().map(|&(i, x, y, _, hollow)| Dot { i, pixel: [x, y], kind: Kind::Landmark, hollow }).collect(), ..Drawing::default() };
+    let name = |i: usize| dots.iter().find(|t| t.0 == i).map(|t| t.3.clone()).unwrap_or_default();
+    d.groups = group(&d.dots, &name, words);
+    lay_out(&mut d, size, &mut measure);
+    let mut p = Painter::new(Mat4::IDENTITY, size[0] as u32, size[1] as u32);
+    let (styled, leaders) = paint_all(&d, &mut p);
+    let (placed, _) = crate::sight_overlay::place_labels(std::mem::take(&mut p.labels), size, MAX_LABELS, &mut measure);
+    let mut drawn = NodesDrawn {
+        entity: "/man".into(),
+        drawing: d.clone(),
+        hollow: styled.iter().filter(|s| s.2).map(|s| s.0).collect(),
+        painted: styled.iter().map(|s| (s.0, s.1)).collect(),
+        leaders,
+        ..NodesDrawn::default()
+    };
+    drawn.placed(placed.iter().map(|l| (l.text.as_str(), l.rect)), true);
+    (d, Json::parse(&drawn.to_json().to_string()).unwrap())
+}
+
+/// What a laid-out drawing must hold: no label box covers a dot's disc, no two boxes share area,
+/// every box away from its dot has a leader, every group one label at most, the work in its
+/// bound; and the record, read as painted, says the same.
+fn check_layout(d: &Drawing, rec: &Json, size: [f32; 2]) {
+    let discs: Vec<layout::Disc> = d.dots.iter().map(|x| layout::Disc { at: x.pixel, r: disc_radius(x.hollow) }).collect();
+    let boxes: Vec<(usize, [f32; 4])> = d.spots.iter().enumerate().filter_map(|(k, s)| Some((k, s.rect()?))).collect();
+    assert_eq!(d.spots.len(), d.groups.len(), "one spot per group: one label per group at most");
+    for &(k, b) in &boxes {
+        assert!(b[0] >= 0.0 && b[1] >= 0.0 && b[0] + b[2] <= size[0] && b[1] + b[3] <= size[1], "{b:?} outside");
+        for disc in &discs {
+            assert!(!layout::covers(b, *disc), "group {:?}'s label {b:?} covers the dot at {:?}", d.groups[k].members, disc.at);
+        }
+        for &(o, c) in &boxes {
+            assert!(o == k || !layout::boxes_overlap(b, c), "labels {b:?} and {c:?} overlap");
+        }
+    }
+    assert!(boxes.len() <= MAX_LABELS);
+    assert!(d.tried <= d.groups.len() * 2 * layout::CANDIDATES, "{} tried", d.tried);
+    // A dot is in one group; nodes at one pixel are in the same one.
+    for a in &d.dots {
+        assert_eq!(d.groups.iter().filter(|g| g.members.contains(&a.i)).count(), 1);
+        for b in &d.dots {
+            let (dx, dy) = (a.pixel[0] - b.pixel[0], a.pixel[1] - b.pixel[1]);
+            if dx * dx + dy * dy <= 0.25 {
+                assert!(d.groups.iter().any(|g| g.members.contains(&a.i) && g.members.contains(&b.i)), "{} and {} at one place, apart", a.i, b.i);
+            }
+        }
+    }
+    let f = label_facts(rec);
+    assert_eq!((f.boxes, f.cover_dots, f.overlap, f.leaders_missing), (boxes.len(), 0, 0, 0), "{f:?}");
+    let away = boxes.iter().filter(|&&(k, b)| !layout::touches(b, layout::Disc { at: d.groups[k].at, r: d.groups[k].r })).count();
+    assert_eq!(f.leaders, away, "a leader for every label away from its dot, and none else");
+}
+
+#[test]
+fn the_heads_labels_cover_no_dot_and_no_label() {
+    let dots: Vec<(usize, f32, f32, String, bool)> = FACE_FRONT.iter().map(|&(i, x, y, n)| (i, x, y, n.to_owned(), i >= 329)).collect();
+    let size = [900.0, 900.0];
+    let (d, rec) = laid_out(&dots, size, LabelWords::Short);
+    check_layout(&d, &rec, size);
+    // Determinism: the same call, the same layout.
+    let (d2, rec2) = laid_out(&dots, size, LabelWords::Short);
+    assert_eq!((&d.spots, d.tried, rec.to_string()), (&d2.spots, d2.tried, rec2.to_string()));
+    // Short words: the index and the name's last segment.
+    let menton = d.groups.iter().find(|g| g.members == [332]).unwrap();
+    assert_eq!(menton.text, "332 menton");
+    // The nodes at one pixel: one label of their indices (the head's joint, its skull's ring and
+    // the face's place; each ear's front, back and tragion).
+    let together: Vec<&Group> = d.groups.iter().filter(|g| g.members.len() > 1).collect();
+    assert!(together.iter().any(|g| g.text == "54+57+59+68"), "{together:?}");
+    assert!(together.iter().any(|g| g.members == [335, 362, 364] && g.text == "335+362+364"), "{together:?}");
+    let count = |what: &dyn Fn(&layout::Spot) -> bool| d.spots.iter().filter(|s| what(s)).count();
+    let (label, index, none) = (count(&|s| matches!(s, layout::Spot::Label(_))), count(&|s| matches!(s, layout::Spot::Index(_))), count(&|s| matches!(s, layout::Spot::None(_))));
+    assert_eq!((d.groups.len(), together.len(), label, index, none, d.tried), (55, 6, 54, 1, 0, 684), "groups, together, labelled, index only, none, tried");
+}
+
+#[test]
+fn a_crowded_two_column_layout_holds_and_says_what_it_could_not_label() {
+    // 120 nodes in two columns 10 px apart, 8 px down each: far more than fit beside them.
+    let dots: Vec<(usize, f32, f32, String, bool)> = (0..120).map(|k| (k, if k % 2 == 0 { 200.0 } else { 210.0 }, 20.0 + (k / 2) as f32 * 8.0, format!("body.part_{k}"), k % 3 == 0)).collect();
+    let size = [400.0, 600.0];
+    for words in [LabelWords::Short, LabelWords::Full, LabelWords::Index] {
+        let (d, rec) = laid_out(&dots, size, words);
+        check_layout(&d, &rec, size);
+        let why = |w: &str| list(rec.get("labels").unwrap(), "unlabelled").iter().filter(|t| t.as_array().unwrap()[1] == Json::from(w)).count();
+        let unlabelled = d.spots.iter().filter(|s| !matches!(s, layout::Spot::Label(_))).count();
+        assert!(unlabelled > 0, "{words:?}: the columns cannot all be labelled");
+        assert_eq!(why("no_room") + why("max_labels") + why("not_placed"), unlabelled, "{words:?}: every unlabelled node says why");
+        assert_eq!(why("not_placed"), 0, "{words:?}: the text pass placed every laid-out box");
     }
 }
