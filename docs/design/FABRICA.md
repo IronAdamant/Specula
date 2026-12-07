@@ -2173,7 +2173,7 @@ joined to the head and neck at the body's width:
   | 3 | stomion | `y_Sto` | linear between 2 and 5 | `f_Sn + forward − f_c` (`forward` the mouth's, −2) | `f_c` | filed; derived |
   | 4 | subnasale | `y_Sn` | linear between 2 and 5 | `f_Sn − f_c` | `f_c` | derived |
   | 5 | zygion | 0 | `bizygomatic_breadth`/2 (71.3; 66.9) | linear between 4 and 6 | `f_c` | corpus |
-  | 6 | sellion | `y_S` = 17.4; 17.5 | `b_e` (51.2; 48.2, derived below) | `f_S − f_c` | `f_c` | derived |
+  | 6 | sellion | `y_S` = 17.4; 17.5 | `b_e` (51.2; 48.2, derived below; the woman's 49.46 after build item (c), section 11) | `f_S − f_c` | `f_c` | derived |
   | 7 | top (end) | `y_G` = 32.8; 31.6 | 20 | `head_length/2 + g_skull − f_c` | 10 | the engine's own |
 
   Squareness 2 (an ellipse, the fastest-receding `caro` allows: `caro.rs:74`, 2 to 12) at
@@ -2239,7 +2239,8 @@ joined to the head and neck at the body's width:
   its ray at `y_S`; that it is the deepest point is a pinned reading.
 
 (Once build item (c) is built, this paragraph's figures are superseded by section 11, "Item (c)'s
-text: the eyes against the column at the new lid edge, and `set` as a ratio"; they stand for today's
+text: the eyes against the column at the new lid edge, and the corner's depth as a ratio", which
+also gives 7.1's reading of the column beside this paragraph's linear one; they stand for today's
 defaults until then.)
 
 **The eyes against the column (C3), derived.** The pupil is asked `set` = 12 mm behind the
@@ -3082,7 +3083,7 @@ rounded): `f_S` 100.98; 95.72, `f_Sn` 104.00; 98.79, `f_M` 82.00; 77.63, `y_M` �
 | P2 | zygion `depth` | 0.4 `f_M` (32.80; 31.05) | not found (§1.6) | kept | not sourced | stays own |
 | P3 | zygion `rise` (A3) | 0; 0 | not found (§1.6) | kept | not sourced | stays own |
 | P4 | tragion `depth` (A5) | 0; 0 | Young places the tragion against the back of the head (P1); no source places the rig's head joint | kept | not sourced | stays own |
-| P5 | eye corners `back` | 1 radius (12.01; 11.72) | Young #112 − #47: the ectocanthus 202 − 178 = 24 behind the sellion (design value, male; small 23, large 25) | **kept.** Ours, `set` + `back` = 12 + 12.01 = 24.0; 12 + 11.72 = 23.7, against Young scaled by head length, 24 × 199.5/204 = 23.47; 24 × 189.8/204 = 22.33 (the woman: the man's ratio, her dimension) | on the sum `set + back` (a reading on two numbers): man [21.51, 25.43]; woman [20.47, 24.19]: Young's three sizes 23, 24, 25, ±1 for his rounding, times the person's head length over his 204 (a spread of three design points) | **confirmed** as the sum with `set` (0.5; 1.4 more than Young's); the split between them stays own. From the tragion the corner lies at `f` = 88.98 − 12.01 = 76.97; 72.00 (89.0; 83.7 is the pupil), against Young's 74 scaled, 72.37; 68.85: ours 4.60; 3.16 in front. That is the face's depth from the tragion measured at the corner (P1, item (f)); the frame-free sum agrees |
+| P5 | eye corners `back` | 1 radius (12.01; 11.72) | Young #112 − #47: the ectocanthus 202 − 178 = 24 behind the sellion (design value, male; small 23, large 25) | **kept.** Ours, `set` + `back` = 12 + 12.01 = 24.0; 12 + 11.72 = 23.7, against Young scaled by head length, 24 × 199.5/204 = 23.47; 24 × 189.8/204 = 22.33 (the woman: the man's ratio, her dimension) | on the sum `set + back` (a reading on two numbers): man [21.51, 25.43]; woman [20.47, 24.19]: Young's three sizes 23, 24, 25, ±1 for his rounding, times the person's head length over his 204 (a spread of three design points) | **confirmed** as the sum with `set` (0.5; 1.4 more than Young's); the split between them stays own. From the tragion the corner lies at `f` = 88.98 − 12.01 = 76.97; 72.00 (89.0; 83.7 is the pupil), against Young's 74 scaled, 72.37; 68.85: ours 4.60; 3.16 in front. That is the face's depth from the tragion measured at the corner (P1, item (f)); the frame-free sum agrees. **After build item (c)** the sum is 0.120348300 of the head length (24.010; 22.844, 0.54; 0.51 more than Young's) and this range is attached: "Item (c)'s text", below |
 | P6 | nose `tip` `rise` | 0.15 of `length` (7.80; 7.23) | Young #106, #120, #111, #100 (design values, male): pronasale 148, subnasale 161, sellion 108 below the vertex; nose length 51. Robbins clay midline: tip 13 above the nose base (small female), 10 (large male), levelled 11.94 and 9.18 | **0.245283 of `length`** (13/53, Young's mid size, one table): the tip's rise over the nose's **height**, #120 − #111 = 161 − 108 = 53, from his own height rows, since our `length` is a height (sellion to subnasale, section 5) and the denominator must be the same quantity (the lead's decision, 2026-12-07). Young is not consistent with himself here: #100 prints 51, his heights give 53 (small 50 against 53, large 53 against 55). 0.245283 × 52.0 = **12.75**; × 48.2 = **11.82** (the man's ratio, her dimension) | [0.222, 0.296] of `length`: man 11.56 to 15.41, woman 10.71 to 14.28 (a spread of Young's three design points): Young by heights, small 13/53 = 0.245, large 15/55 = 0.273, widened by the rounding rule (12/54 = 0.222 to 16/54 = 0.296). Robbins's two points are dropped from the range, because his clay "root" is not the sellion (B10: his glabella for the small female, 14 mm below his glabella for the large male), so they break the row's same-denominator rule; levelled, as same-table ratios on that root (small female 0.199, large male 0.164), they are a comparison only | **re-sourced.** Robbins's small female is no check of the woman's value: as a levelled same-table ratio it reads 0.199 × 48.2 = 9.61, 2.21 below (the first draft's "13 against 12.29" compared an unscaled, pitched clay point) |
 | P7 | alae `rise`, `back` | 0, 0 | not found (§1.4: alare, alar base) | kept | not sourced | stays own |
 | P8 | mouth corners `back` | 0.010 | not found (§1.4: cheilion) | kept | not sourced | stays own |
@@ -3099,7 +3100,7 @@ rounded): `f_S` 100.98; 95.72, `f_Sn` 104.00; 98.79, `f_M` 82.00; 77.63, `y_M` �
 | F1 | face `scale` | 1 | a style number | kept | not sourced | stays own |
 | F2 | face `join` | 0.003 | G2's width, not a measurement | kept | not sourced | stays own |
 | F3 | eye `drop` (A1) | 0; 0 | Young #46, #111 (design values, male): the ectocanthus 120, the sellion 108 under the vertex: **the sellion 12 above the eye's outer corner** (small 12, large 12) | **0, kept, unresolved (listed).** `drop` is the pupil below the sellion (section 5; `y_p = y_s − eye_drop` in the code), and the code puts the outer corner (`opening`/2) sin `tilt` above the pupil: 0.996; 0.966 today, 1.257; 1.472 with F6's tilt. Young scaled by `tragion_top_of_head` over #129: the sellion 12 × 131.1/135 = 11.65; 12 × 126.5/135 = 11.24 above the corner (the woman: the man's ratio, her dimension), so Young's `drop` is 11.65 + 1.26 = **12.91**; 11.24 + 1.47 = **12.72** | unresolved, see item (f) (Young's three sizes all read 12) | **contradicted, unresolved (listed).** A1 as coded puts the **pupil**, not the outer corner, at section 4's `y_E` (17.37; 17.54, the corpus's ectocanthion): the outer-corner node sits 0.996; 0.966 above the corpus's ectocanthion today and 1.26; 1.47 above it after F6 (at 18.63; 19.01), so F6 widens that gap by 0.26; 0.51. Taking Young's value (`drop` 12.91; 12.72 with the outer corner at `y_E`) puts the sellion at 29.02; 28.78, fails section 4's glabella check (the engine's own estimate, 10 to 25 above the sellion: 32.79 − 29.02 = 3.77; 31.62 − 28.78 = 2.84) and moves every height of section 4: text item (f). A6 moves this by 1.26 mm per 3°. Young's menton to vertex scaled, 228 × 0.9711 = 221.4; 228 × 0.9370 = 213.6, against our 234.8; 220.6 |
-| F4 | eye `set` | 0.012 | Young: as P5's sum. Wu (measured): the cornea 15.7 ± 1.8 ahead of the lateral orbital rim (Han Chinese) | **kept** | the sum's, P5 | **confirmed** as P5's sum. Wu is not convertible: the rim is not a node. Were the rim at the outer corner's depth (not shown), the cornea would lie 24.0 − 15.7 = 8.3 behind the sellion against `set` 12 |
+| F4 | eye `set` | 0.012 | Young: as P5's sum. Wu (measured): the cornea 15.7 ± 1.8 ahead of the lateral orbital rim (Han Chinese) | **kept** | the sum's, P5 | **confirmed** as P5's sum. Wu is not convertible: the rim is not a node. Were the rim at the outer corner's depth (not shown), the cornea would lie 24.0 − 15.7 = 8.3 behind the sellion against `set` 12. **After build item (c)** `set` is derived, P5's sum less the radius (12; 11.1245 on the median two; 8.12 to 15.87 over the grid): "Item (c)'s text", below |
 | F5 | eye `height` | 0.35 opening (9.996; 9.695) | Vasanthakumar (measured): fissure height over the pupil 11.30 ± 1.66; 11.58 ± 1.65, width 31.08 ± 1.79; 29.90 ± 2.18 | **height/width of one table, by sex: 11.30/31.08 = 0.363578; 11.58/29.90 = 0.387291**, on our opening (B1 Table 3): × 28.56 = **10.38**; × 27.70 = **10.73**. The ratio, not the 11.30, keeps the fissure's shape on the opening we measure (11.30 on 28.56 would be 0.396). Gao (NC) reads 0.37; 0.39 (Caucasian): within 0.01 | (11.30 ± 4.98)/31.08, widened by the rounding rule 6.300/31.085 to 16.300/31.075 = [0.2027, 0.5245]; (11.58 ± 4.95)/29.90, widened 6.610/29.905 to 16.550/29.895 = [0.2210, 0.5536] (a human range of one South Indian sample, n 100 by sex) | **re-sourced** |
 | F6 | eye `tilt` (degrees) | 4; 4 | Vasanthakumar (measured): the angle from the line through the inner corners to the outer corner, 5.05 ± 2.47; 6.10 ± 2.85 | **5.05; 6.10**, as measured (the same definition as ours: inner to outer from level, front view). Gao (NC), read by B10 as 180° − its 2D angle: 0.8; 2.4 (Caucasian), 4.9; 6.0 (Chinese) | 5.05 ± 7.41, widened by the rounding rule 5.05 ± 7.43 = [−2.38, 12.48]; 6.10 ± 8.55, widened 6.10 ± 8.57 = [−2.47, 14.67] (a human range of one South Indian sample, n 100 by sex; another population can lie outside it: Gao's (NC) Caucasian men, 0.8 ± 2.75, reach −7.4, and such a face is reported, never refused) | **re-sourced** (South Indian; kept on the number) |
 | F7 | mouth `forward` | −0.002 | Young #88 − #121: the lips' most protruding point 1 in front of the subnasale. Robbins clay: the top lip's middle 4 in front of the nose base (small female, large male). Celebi: the lips 2.4 to 3.9 in front of the Sn–Pg′ line | kept | not sourced | stays own. Every source reads the lips' front; ours is the stomion, where the lips meet: not convertible |
@@ -3222,14 +3223,20 @@ millimetres):
   (`B10-measured-landmarks-hands-feet-trunk.section1_2`, `.section1_3`, `.section1_7`, and for P12
   `.table-a`), the file's values beside it
   (`_filed`; Robbins's tabulated and levelled both, with the pitch), the woman's extensions
-  labelled, and pins to 1e-6 m. **The eye's `set` becomes a ratio of the head's length** (the
-  engine's own estimate; the lead's decision, 2026-12-07), chosen so that the median man's value
-  is unchanged (12 mm over his head length): the fixed 12 mm puts 7 of the forty outside P5's
-  range. **The ear's `front`, `back` and `rim` nodes move with its centre**
+  labelled, and pins to 1e-6 m. **The corner's depth behind the sellion, the sum `set + back`,
+  becomes a ratio of the head's length**, `ρ` = 0.120348300, the median man's 24.010 over his
+  199.504272, and `set` = `ρ` × head length − `radius`, the eyeball's radius staying the filed
+  measured value (the engine's own estimate; the lead's decision, 2026-12-07, which replaces "`set`
+  becomes a ratio of the head's length"). Why: the fixed 12 mm puts 7 of the forty outside P5's
+  range, and `set` alone as a ratio still left 46 of the grid's 4,476 bodies outside it (30 women,
+  16 men, all `head` −3); the sum as a ratio lies inside P5's range on every body, so **P5 is
+  attached** with this item. **The ear's `front`, `back` and `rim` nodes move with its centre**
   (they sit at `y` = 0 in `facies.rs` today, not at the centre's height). **Section 4's C3 burial
-  figures are redone as text first** at F5's new lid edge (12.18; 12.17 above `T`, from 12.4; 12.65):
-  done below ("Item (c)'s text"), with `set` as the ratio. Tests: each default against the B10 values as typed; the relations above on the median two and
-  the forty. Depends on (a), (b).
+  figures are redone as text first** at F5's new lid edge (12.18; 12.17 above `T`, from 12.37;
+  12.69): done below ("Item (c)'s text"). Tests: each default against the B10 values as typed; the
+  relations above on the median two and the forty; P5 attached and no body refused by it over the
+  grid (`the_face_emits_over_review_4s_grid`, ignored by default, run by hand); the burial by 7.1's
+  reading pinned on the median two. Depends on (a), (b).
 - (d) **The comparisons as readings**, pinned and never targets: glabella over sellion (P1), the
   corner behind the sellion (P5), the face's depth from the tragion at the sellion, the outer corner
   and the glabella (P1, P5, item (f)), the gonion's depth against the other two levelled
@@ -3251,7 +3258,8 @@ millimetres):
   6.32), each against Young's `f_S` scaled, 95.84; 91.18 (2.4 mm left on the first anchor, 3.2 on
   the second, for the man). Robbins's glabella, levelled, lies 29.85 above the tragion (mid male;
   small female 27.10, large male 33.15; tabulated 37), below today's `y_G` of 32.8: it does not
-  rescue the check. What hangs from the heights: every height of section 4, the menton, and the
+  rescue the check. What hangs from the heights: every height of section 4, the menton, C3 (the
+  eyes against the column, at `drop` 0 in "Item (c)'s text"), and the
   head-height target of `homo_unheld`, which adds the face length to the eye's height. (ii) *The
   face's depth from the tragion.* Measured from the tragion, our whole face lies in front of Young's
   scaled: 5.14; 4.55 at the sellion, 4.60; 3.16 at the outer corner, 5.96; 5.86 at the glabella,
@@ -3267,101 +3275,131 @@ millimetres):
   picture check with the five statements above. Depends on (c) and the nodes view's readability
   slice.
 
-**Item (c)'s text: the eyes against the column at the new lid edge, and `set` as a ratio**
-(2026-12-07, text only, not reviewed; nothing is built). It redoes section 4's "The eyes against
-the column (C3), derived" with F5's new `height` and with the eye's `set` as a ratio of the head's
-length, as item (c) asks. Millimetres, man; woman. The arithmetic was done in f64 and is rounded
-here; the item pins its own values.
+**Item (c)'s text: the eyes against the column at the new lid edge, and the corner's depth as a
+ratio** (2026-12-07, text only; nothing is built. Corrected after review 13 of the nodes lane, and
+recomputed under the lead's new decision of the same day, below.) It redoes section 4's "The eyes
+against the column (C3), derived" with F5's new `height` and the new rule for the eye's depth.
+Millimetres, man; woman. The arithmetic was done in f64 and is rounded here; the item pins its
+own values.
 
-*Inputs, each with its place.* `f_S` 100.975401; 95.724498, `f_c` 32.798133; 31.050639, `y_S`
-17.370364; 17.536045, `y_Sn` −34.629825; −30.664091, `f_Sn` 104.004875; 98.788117 (section 4,
-the item's f64 values). Station 5's half breadth `bizygomatic_breadth`/2 = 71.311282; 66.882470
-(section 4's zygion half breadth). `x_e` = `interpupillary_breadth`/2 = 32.007786; 30.853797 (the
-corpus row on the median body, `Body::typical`: the row's stature-and-weight regression at the
-survey's mean stature and weight, `ansur_data.rs`; section 4's 32.0; 30.85 are these rounded).
-`opening` 28.56; 27.70 (section 5, B1 Table 3). The eyeball's `radius` 12.01; 11.72 (section 5,
-B9). F5's ratio 0.363578; 0.387291, so `height` = 10.383784; 10.727960 (the table, F5). `drop` 0
-(F3, kept). `c_lid` 3 (section 4, the engine's own). The head's length on the median body
-199.504272; 189.819691 (the same regression as `x_e`; the rows' printed means are 199.505;
-189.82).
+*The decision (the lead's, 2026-12-07; the engine's own estimate).* The first draft of this part
+made `set` a ratio of the head's length, with `back` the fixed eyeball radius. Under that rule
+P5's sum still fell outside its range on 46 of review 4's 4,476 grid bodies (30 women and 16 men,
+every one with the `head` trait at −3), so P5 could not be attached (item (a)'s rule). The rule
+now: **the corner's depth behind the sellion, the sum `set + back`, is a ratio `ρ` of the head's
+length** (it is what Young measured, P5). The eyeball's `radius` stays the filed measured value,
+not scaled: an adult eye varies little with the size of the head (the engine's own reasoning, not
+sourced). So `back` = 1 radius as before, and `set = ρ × head_length − radius`. `ρ` is the median
+man's sum over his head length, so his values do not move:
 
-*The reading the old paragraph used, made explicit* (it reproduces the old figures, up to the
-rounding named below): station 5's front `d_5` is linear in height between stations 4
-and 6, `d_4` = `f_Sn − f_c` = 71.206742; 67.737478, `d_6` = `f_S − f_c` = 68.177268; 64.673859, so
-`d_5` = `d_4 + (d_6 − d_4)(0 − y_Sn)/(y_S − y_Sn)` = 69.189246; 65.788457. Between stations 5 and 6
-the half breadth and the front are linear in height, at the share `u = y / y_S` of the way. The
-section is an ellipse (squareness 2), so its front at `x_e` is `f_c + d √(1 − (x_e/b)²)`. The
-cornea is the eyeball's sphere, its apex the pupil at `f_P = f_S − set`, so at a height `h/2` under
-the pupil it lies at `f_P − r + √(r² − (h/2)²)`. The burial is the column's front at `x_e` less
-(the cornea there less `c_lid`).
+`ρ` = (12 + 12.01) / 199.504272127 = **0.120348300** (0.120348300034 to twelve figures). The head
+length is the median man's as the code reads it (`Body::typical(Male)`'s `head_length`, the row's
+regression at the survey's mean stature and weight, `ansur_data.rs`); the row's printed mean,
+199.505, would give 0.120347861, which moves the man's sum by 1e-4 mm. The coder takes the first
+and names it.
 
-*`set` as a ratio (the engine's own estimate; the lead's decision).* `set` = 12 / 199.504272 =
-**0.0601490884** of the head's length (0.060149088 to nine figures), the man's head length being
-the median body's as the code reads it (`Body::typical(Male)`'s `head_length`). From the row's
-printed mean, 199.505, it would be 0.0601488684; to six figures the two are 0.0601491 and
-0.0601489 (they differ in the fifth), and the man's
-`set` under the second is 11.99996, inside a pin of 1e-6 m. The coder takes one and names it. The
-median woman's `set` = 0.0601490884 × 189.819691 = **11.4175** (from 12, 0.5825 less).
+*(1) P5 holds for every head length.* P5's range is itself proportional to the head length:
+(23 − 1) to (25 + 1) times the head length over Young's 204, the rounding rule applied, that is
+**0.107843137 to 0.127450980** of the head length. `ρ` = 0.120348300 lies inside, 0.012505 above
+the lower ratio and 0.007103 below the upper. The sum is `ρ` times the head length on every body,
+so it lies in P5's range on every body the corpus can make, whatever its head length: **P5 can be
+attached**. On the median two: 24.010 in [21.515, 25.427]; 22.844 in [20.471, 24.193]. Against
+Young scaled (23.47; 22.33) ours is 0.54; 0.51 more (the woman's was 1.39 more under the fixed 12).
 
-*The fissure's lower edge* (`height`/2 under the pupil, at the pupil's `x`; `drop` 0, so the pupil
-is at `y_S`): 17.370364 − 5.191892 = **12.1785**; 17.536045 − 5.363980 = **12.1721** above `T`
-(item (c)'s 12.18; 12.17). Today's, at 0.35 `opening` (half 4.998; 4.8475): 12.3724; **12.6885**.
-Section 4 and item (c) give the woman's as 12.65 (17.5 − 4.85, from rounded inputs); the exact
-figure is 12.69.
+*(2) The median woman.* `set` = 0.120348300 × 189.819691 − 11.72 = 22.8445 − 11.72 = **11.1245**
+(from 12, 0.8755 less).
 
-*Station 6's breadth* (`b_e = x_e / √(1 − (1 − a/d_6)²)`, `a = set + c_lid`):
+*(3) Over the grid* (review 4's 4,476 bodies, drawn from the corpus rows as review 13's program
+does: `c0 + c1·stature + c2·weight + Σ t·z`, no build). The head length runs 164.851 to 219.217
+(women) and 171.491 to 231.645 (men):
 
-- man: `a` = 15, `1 − 15/68.177268` = 0.779986, `b_e` = **51.1472** (section 4's 51.2, rounded);
-  `f_P` = 88.9754. Unchanged by the ratio.
-- woman: `a` = 11.4175 + 3 = **14.4175**, `1 − 14.4175/64.673859` = 0.777074, `b_e` = **49.0203**
-  (today 48.1812, section 4's 48.2); `f_P` = 95.724498 − 11.4175 = **84.3070** (today 83.7245).
+| Body | Head length | Sum `ρ H` | `set` |
+|---|---|---|---|
+| least woman (1.4095 m, 32.58 kg, `head` −3) | 164.851 | 19.840 | **8.120** |
+| greatest woman (1.8285 m, 136.07 kg, `head` +3) | 219.217 | 26.382 | **14.662** |
+| least man (1.4915 m, 34.22 kg, `head` −3) | 171.491 | 20.639 | **8.629** |
+| greatest man (1.9925 m, 172.16 kg, `head` +3) | 231.645 | 27.878 | **15.868** |
 
-At the pupil the column is still exactly `c_lid` behind the cornea, by construction: 85.9754;
-81.3070, each `f_P − 3`.
+Every grid body's `set` lies in 8.12 to 14.66 (women), 8.63 to 15.87 (men), inside the generator's
+range for `set`, −5 to 30 (`facies.rs`), and well above `c_lid`'s 3. No validity relation in
+`facies.rs` reads `set` (they read `opening`, `height`, `radius`, `spacing` and `tilt`). At the
+four bodies above, station 6's breadth (below) is real and narrower than station 5's. This is a
+reading of the corpus rows by the text's construction, not of the built code; the grid test is the
+coder's.
 
-*At the new lid edge* (both changes together):
+*(4) F4* (the eye's `set`, "kept, confirmed as P5's sum") is no longer a number of its own default:
+`set` is derived, the sum less the radius. Its default becomes `ρ × head_length − radius` (12;
+11.1245 on the median two), its unit stays metres, and P5's source range is attached on the sum it
+shares with `back`.
+
+*Inputs, each with its place.* Section 4's construction on the median body, as `facies.rs` builds
+it: `f_S` 100.975401; 95.724498, `f_c` 32.798133; 31.050639, `y_Sn` −34.629825; −30.664091, `f_Sn`
+104.004875; 98.788117, station 5's half breadth `bizygomatic_breadth`/2 = 71.311282; 66.882470;
+`y_S` = 17.370778; 17.536353 from `Body::typical` (section 4's pinned 17.370364; 17.536045 differ
+by 4e-4 mm; the effect on every figure here is under 0.001 mm). `x_e` = `interpupillary_breadth`/2
+= 32.007786; 30.853797 (the corpus row on the median body; section 4's 32.0; 30.85 are these
+rounded). `opening` 28.56; 27.70 (section 5, B1 Table 3). The eyeball's `radius` 12.01; 11.72
+(section 5, B9). F5's ratio 0.363578; 0.387291, so `height` = 10.383784; 10.727960 (the table, F5).
+`c_lid` 3 (section 4, the engine's own). **`drop` 0: F3 is contradicted and unresolved** (Young
+gives 12.91; 12.72, which moves the pupil and the lid edge about 13 mm down, below station 5);
+everything in this part holds at `drop` 0 only, until text item (f). For the 7.1 reading, station
+4's half breadth is linear in height between stations 2 and 5 (section 4's table: 60.4537;
+55.7532) and station 7 is the table's (half breadth 20; front `head_length/2 + 4 − f_c`, at `y_G`
+32.786250; 31.618387).
+
+*The cornea* is taken as the eyeball's own sphere, its apex the pupil at `f_P = f_S − set`, so at a
+height `h/2` under the pupil it lies at `f_P − r + √(r² − (h/2)²)`. This is **the engine's own
+assumption** (the old paragraph's reading). A real cornea is more curved than the globe and
+recedes faster below its apex, which only adds burial.
+
+*Two readings of the column.* (i) **7.1's** (DISTANCE_FIELDS 7.1 and 7.12, `caro`'s `slopes`): the
+half breadth `A` and `q⁺ = B⁺/A` are Hermite pieces through the stations, slopes the harmonic mean
+of the neighbouring rises and level where they differ in sign. Between stations 5 and 6 `A`'s
+slope is level at station 5 (4 to 5 rises, 5 to 6 falls). **This is the field's own reading; the
+item pins it.** (ii) **The linear reading**, the old paragraph's (breadth and front linear in
+height between stations 5 and 6, station 5's front linear between stations 4 and 6, `d_5` =
+69.189246; 65.788457): kept only to compare with the old figures. In both, the section is an
+ellipse (squareness 2), its front at `x_e` is `f_c + B √(1 − (x_e/A)²)`, and the burial is that
+less (the cornea there less `c_lid`).
+
+*The fissure's lower edge* (`height`/2 under the pupil, at the pupil's `x`): 17.370778 − 5.191892
+= **12.1789**; 17.536353 − 5.363980 = **12.1724** above `T` (item (c)'s 12.18; 12.17). Today's, at
+0.35 `opening` (half 4.998; 4.8475): 12.373; **12.689** (section 4 and item (c) wrote the woman's
+as 12.65, from rounded inputs).
+
+*Station 6's breadth* (`b_e = x_e / √(1 − (1 − a/d_6)²)`, `a = set + c_lid`, `d_6 = f_S − f_c` =
+68.177268; 64.673859):
+
+- man: `a` = 15, `b_e` = **51.1472** (section 4's 51.2, rounded); `f_P` = 88.9754. Unchanged.
+- woman: `a` = 11.1245 + 3 = **14.1245**, `1 − 14.1245/64.673859` = 0.781603, `b_e` = **49.4631**
+  (today 48.1812, section 4's 48.2); `f_P` = 95.724498 − 11.1245 = **84.6000** (today 83.7245).
+
+At the pupil the column is still exactly `c_lid` behind the cornea, by construction.
+
+*At the new lid edge, the decision applied:*
 
 | | Man | Woman |
 |---|---|---|
-| `u` = lid edge / `y_S` | 12.1785 / 17.3704 = 0.701106 | 12.1721 / 17.5360 = 0.694117 |
-| half breadth `b = b_5 + u (b_e − b_5)` | 71.3113 + 0.701106 × (51.1472 − 71.3113) = 57.1741 | 66.8825 + 0.694117 × (49.0203 − 66.8825) = 54.4840 |
-| front `d = d_5 + u (d_6 − d_5)` | 69.1892 + 0.701106 × (68.1773 − 69.1892) = 68.4797 | 65.7885 + 0.694117 × (64.6739 − 65.7885) = 65.0148 |
-| `x_e / b`, `√(1 − (x_e/b)²)` | 0.559830, 0.828607 | 0.566291, 0.824205 |
-| the column's front at `x_e`, `f_c + d √(…)` | 32.7981 + 56.7427 = **89.5410** | 31.0506 + 53.5855 = **84.6362** |
-| the cornea there, `f_P − r + √(r² − (h/2)²)` | 88.9754 − 12.01 + 10.8298 = 87.7952 | 84.3070 − 11.72 + 10.4205 = 83.0075 |
-| less `c_lid` | **84.7952** | **80.0075** |
-| **burial (the column in front)** | **4.75** | **4.63** |
+| the cornea at the lid edge, `f_P − r + √(r² − (h/2)²)` | 88.9754 − 12.01 + 10.8298 = 87.7952 | 84.6000 − 11.72 + 10.4205 = 83.3005 |
+| less `c_lid` | **84.7952** | **80.3005** |
+| the column's front at `x_e`, 7.1 (pinned) | **90.7220** | **85.9570** |
+| **burial, 7.1 (pinned)** | **5.93** | **5.66** |
+| the column's front at `x_e`, linear (comparison) | 89.5409 | 84.7775 |
+| burial, linear (comparison) | 4.75 | 4.48 |
 
-Each change alone, for the woman: the new lid edge with `set` 12 gives 4.94; `set` as the ratio at
-today's lid edge gives 4.10 (from 4.39). The ratio brings the pupil 0.58 forward and asks the
-column to recede less at `x_e` (station 6 widens from 48.18 to 49.02), and the column's front at
-the lid edge comes forward only 0.30 of those 0.58; the lower edge moves the reading down the
-cornea's curve and toward station 5's breadth, which adds burial. The man's change is the lid edge
-alone.
+Today's defaults (`set` 12, `height` 0.35 `opening`) give 5.69; 5.59 by 7.1 and 4.54; 4.39 by the
+linear reading. Section 4 printed 4.6; 4.4 and the man's column as 89.5: those come from the
+rounded `b_e` 51.2 and `x_e` 32.0 (column 89.452), so the man's 4.6 is a rounding of
+intermediates; the woman's 4.4 agrees. Over the grid, by the same construction at `drop` 0, the
+least burial is 4.33 (man) and 4.53 (woman) by 7.1 and 3.59; 3.72 by the linear reading (the 7.1
+figures there take station 7 at the median body's `y_G`, a station of the head bone the text does
+not give per body; the linear ones do not read station 7).
 
-*Against the old figures.* Today's inputs give 4.54; 4.39 (column 89.4289; 84.0636, cornea less
-`c_lid` 84.8860; 79.6750). Section 4 prints 4.6; 4.4 and the man's column as 89.5: they are
-reproduced from the rounded `b_e` 51.2 and `x_e` 32.0 (column 89.452), so the man's 4.6 is a
-rounding of intermediates and 4.54 is the exact figure. The woman's 4.4 agrees.
-
-*P5 under the ratio.* The sum `set + back` (`back` = 1 radius): man 12 + 12.01 = **24.010**,
-in [21.515, 25.427]; woman 11.4175 + 11.72 = **23.137**, in [20.471, 24.193] (P5's range, 22 to 26
-times the head length over 204). Both hold; the woman's is 0.81 more than Young scaled (22.33),
-from 1.39. Because `set` is now a ratio of the head length and `radius` is fixed by sex (B9, not
-scaled), the sum lies in P5's range for a body **if and only if its head length lies in
-[178.45, 251.81] (man), [174.14, 245.73] (woman)**: `r / (26/204 − ρ)` to `r / (22/204 − ρ)`,
-`ρ` = 0.0601490884. With the fixed 12 it was [188.39, 222.64]; [186.11, 219.95], which is why
-small heads fell out. The man's lower end is 3.0 of his row's SD (7.02) under his mean; the
-woman's is only 2.1 of hers (7.45) under hers, 3.86 below her row's 5th percentile (178.0): a
-small-headed woman the corpus accepts may still lie outside.
-**Whether any of the forty or the grid's 4,476 bodies has a head length outside those intervals is
-not derivable from the text** (it needs each accepted body's head length, which the traits move):
-it is the coder's test, run over the forty and the grid as build item (a) says.
-
-*The conclusion still holds.* At the new lid edge the column lies 4.75; 4.63 in front of the
-cornea less the lid, more than today's 4.54; 4.39: the eyes are still buried below the pupil, so
-section 4's conclusion stands as written (the eyes nodes and numbers only on the body; text item
-O before the eyes are built anywhere).
+*The conclusion, at `drop` 0 and until text item (f):* at the new lid edge the column lies 5.93;
+5.66 in front of the cornea less the lid (7.1; the linear reading 4.75; 4.48), so the eyes are
+still buried below the pupil, and section 4's conclusion stands (the eyes nodes and numbers only on
+the body; text item O before the eyes are built anywhere). Item (f) moves the pupil's height and
+with it every figure here (C3 is among what hangs from the heights).
 
 **Not proved / not sourced:**
 
