@@ -625,7 +625,7 @@ impl std::fmt::Display for PlanRefused {
 
 /// The human plan with the person's own face ([`facies::plan_for`]) and fingers
 /// ([`manus::Hand::of`]: the left hand's digit chain and webs, the right's their mirror twins;
-/// the thumb, web 1 and the thickness stated as owed on each hand's numbers).
+/// the thumb and web 1 placed by section 12, the thickness stated as owed on each hand's numbers).
 pub fn plan_for(man: &Homo) -> Result<crate::nervus::planum::Plan, PlanRefused> {
     let mut plan = facies::plan_for(man).map_err(PlanRefused::Face)?;
     let (chain, webs) = manus::Hand::of(man).map_err(PlanRefused::Hand)?.plan_parts();

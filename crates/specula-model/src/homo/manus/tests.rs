@@ -13,8 +13,9 @@ use std::collections::BTreeMap;
 /// face's (facies' pin).
 const BODY_NODES: usize = 353;
 const FACE_NODES: usize = 52;
-/// The fingers' nodes on two hands: 2 x (4 digits x 5 joints + 3 webs).
-const FINGER_NODES: usize = 46;
+/// The hands' nodes on two hands: 2 x (5 digits x 5 joints + 4 webs), as section 12, "The thumb,
+/// placed", part 6 counts them (29 a hand; 463 with the body's 353 on a median body).
+const FINGER_NODES: usize = 58;
 
 fn person(sex: Sex) -> Homo {
     Homo::new(&Body::typical(sex), &SHAPING)
@@ -156,36 +157,40 @@ fn unscaled_breadths_are_caught() {
     assert!(caught.is_err(), "unscaled breadths passed");
 }
 
-/// The median two emit the fingers in numbers only: 46 nodes more than the body and the face,
-/// each hand's 23, the right hand's the left's twins, every finger number sourced and filed ones
-/// sampled; no thumb, no web 1 and no thickness (owed by name).
+/// The median two emit the hands in numbers only: 58 nodes more than the body and the face (463
+/// with the body's 353 and the face's 52), each hand's 29, the right hand's the left's twins,
+/// every number sourced and filed ones sampled; no thickness (owed by name).
 #[test]
 fn the_median_two_emit_the_fingers_in_numbers_only() {
     for sex in [Sex::Male, Sex::Female] {
         let man = person(sex);
         let (s, body, out) = emitted(&man);
         assert_eq!((body.len(), out.len()), (BODY_NODES, FACE_NODES + FINGER_NODES), "{sex:?}");
+        assert_eq!(body.len() + out.len(), 463, "{sex:?}");
         assert!(body.len() + out.len() <= MAX_NODES);
         let hands: Vec<&Node> = out.iter().filter(|n| n.name.starts_with("hand_")).collect();
         assert_eq!(hands.len(), FINGER_NODES);
-        assert_eq!(2 * HAND_NODES, FINGER_NODES);
+        assert_eq!((HAND_NODES, 2 * HAND_NODES), (29, FINGER_NODES));
         assert!(hands.iter().all(|n| n.numbers_only));
-        for digit in DIGITS {
-            for joint in JOINTS {
-                let (l, r) = (format!("hand_l.{digit}.{joint}"), format!("hand_r.{digit}.{joint}"));
-                assert!(hands.iter().any(|n| n.name == l), "{l}");
-                assert!(hands.iter().any(|n| n.name == r && n.twin == Twin::Of(l.clone())), "{r}");
-            }
+        let joints = ["cmc", "mcp", "ip", "tip", "nail"].map(|j| format!("thumb.{j}"));
+        let webs = ["1", "2", "3", "4"].map(|w| format!("web.{w}"));
+        let fingers = DIGITS.iter().flat_map(|d| JOINTS.map(|j| format!("{d}.{j}")));
+        for part in joints.into_iter().chain(fingers).chain(webs) {
+            let (l, r) = (format!("hand_l.{part}"), format!("hand_r.{part}"));
+            assert!(hands.iter().any(|n| n.name == l), "{l}");
+            assert!(hands.iter().any(|n| n.name == r && n.twin == Twin::Of(l.clone())), "{r}");
         }
-        assert!(hands.iter().all(|n| !n.name.contains("thumb") && n.name != "hand_l.web.1" && n.numbers.iter().all(|x| !x.name.contains("thick") && !x.name.contains("depth"))));
+        assert!(hands.iter().all(|n| n.numbers.iter().all(|x| !x.name.contains("thick") && !x.name.contains("depth"))));
         let row = usize::from(sex == Sex::Female);
         for n in &hands {
             for x in &n.numbers {
                 if let Source::Filed(id) = &x.source {
                     assert_eq!((id.as_str(), x.sample.as_ref()), (B10_GREINER, Some(&typed_sample(row))), "{} {}", n.name, x.name);
                 }
-                // The owed and unresolved statements are `the_thumb_the_thickness_and_the_pose_are_stated`'s.
-                if !matches!(x.name.as_str(), "turn" | "breadth_scale") && !(x.name == "across" && n.name.ends_with(".index.mcp")) {
+                // The owed and unresolved statements are `the_thumb_the_thickness_and_the_pose_are_stated`'s,
+                // the thumb's and web 1's ranges `the_thumbs_ranges_are_part_9s`.
+                let ranged = n.name.contains(".thumb.") || n.name.ends_with(".web.1");
+                if !matches!(x.name.as_str(), "turn" | "breadth_scale") && !ranged {
                     assert_eq!(x.range, vinculum::SourceRange::NotSourced, "{} {}", n.name, x.name);
                 }
             }
@@ -253,6 +258,10 @@ fn the_relations_hold_on_the_forty() {
     }
 }
 
+fn thumb(fault: ThumbFault) -> Faults {
+    Faults { thumb: Some(fault), ..Faults::default() }
+}
+
 /// Each relation refuses, by name, a default seeded to break it, on the median man; and the whole
 /// plan says it is the fingers'.
 #[test]
@@ -267,6 +276,16 @@ fn each_relation_refuses_by_name() {
         // away from the thumb is negative: the relation reads its size).
         (Faults { mcp_behind_wrist: true, ..Faults::default() }, "little", "tip beyond the knuckle, the knuckle beyond the wrist"),
         (Faults { little_out: true, ..Faults::default() }, "little", "knuckle within the hand's breadth (hand_breadth / 2)"),
+        // The thumb's relations (section 12, "The thumb, placed", part 8), the names typed from
+        // the text.
+        (thumb(ThumbFault::SpacingNegative), "thumb", "links positive"),
+        (thumb(ThumbFault::HeightOfTheMiddle), "thumb", "the chain reaches the tip's height"),
+        (thumb(ThumbFault::AlongTheIndex), "thumb", "the thumb clear of the index above web 1"),
+        (thumb(ThumbFault::MetacarpalWhole), "thumb", "segments sum to the link"),
+        (thumb(ThumbFault::GreinersRatio), "thumb", "the tip at its measured height"),
+        (thumb(ThumbFault::TipHigh), "thumb", "the thumb's tip below the index's PIP"),
+        (thumb(ThumbFault::CrotchOfTheIndex), "thumb", "web 1 between the thumb's mcp and ip, and below the index's MCP"),
+        (thumb(ThumbFault::Out), "thumb", "the thumb's base within the hand's breadth"),
     ] {
         let got = with_faults(fault, || crate::homo::plan_for(&man));
         match got {
@@ -335,9 +354,11 @@ fn the_knuckle_row_is_centred_on_the_hand_bone() {
     }
 }
 
-/// Review 19, finding 2, and the pose: the thumb and web 1 (`fabrica.6.thumb`) and the thickness
-/// (`fabrica.12.thickness`) are stated as owed in the emitted plan on each hand, and every digit's
-/// turn is unresolved (`fabrica.12.pose`). The items are typed here, not read from the module.
+/// Review 19, finding 2, and the pose, after the thumb was placed: the thickness
+/// (`fabrica.12.thickness`) is stated as owed in the emitted plan on each hand (on the chain's
+/// numbers, which ride on its first joint, the thumb's `cmc`), the thumb's mark
+/// (`fabrica.6.thumb`) is gone from every node, and every finger's turn is unresolved
+/// (`fabrica.12.pose`). The items are typed here, not read from the module.
 #[test]
 fn the_thumb_the_thickness_and_the_pose_are_stated() {
     use vinculum::SourceRange as R;
@@ -347,10 +368,16 @@ fn the_thumb_the_thickness_and_the_pose_are_stated() {
             let n = out.iter().find(|n| n.name == node).unwrap_or_else(|| panic!("no node {node}"));
             n.numbers.iter().find(|x| x.name == name).unwrap_or_else(|| panic!("no number {name} on {node}")).clone()
         };
+        let owed: Vec<String> = out.iter().flat_map(|n| n.numbers.iter().filter_map(move |x| match &x.range {
+            R::Owed { item } if n.name.starts_with("hand_") => Some(format!("{} {} {item}", n.name, x.name)),
+            _ => None,
+        })).collect();
+        assert_eq!(owed, ["hand_l.thumb.cmc breadth_scale fabrica.12.thickness", "hand_r.thumb.cmc breadth_scale fabrica.12.thickness"], "{sex:?}");
         for hand in ["hand_l", "hand_r"] {
             let mcp = format!("{hand}.index.mcp");
-            assert_eq!(number(&mcp, "across").range, R::Owed { item: "fabrica.6.thumb".into() }, "{sex:?} {hand}");
-            assert_eq!(number(&mcp, "breadth_scale").range, R::Owed { item: "fabrica.12.thickness".into() }, "{sex:?} {hand}");
+            assert_eq!(number(&mcp, "across").range, R::NotSourced, "{sex:?} {hand}");
+            assert!(out.iter().find(|n| n.name == mcp).unwrap().numbers.iter().all(|x| x.name != "breadth_scale"), "{sex:?} {hand}: the chain's numbers left on the index");
+            assert_eq!(number(&format!("{hand}.thumb.cmc"), "breadth_scale").range, R::Owed { item: "fabrica.12.thickness".into() }, "{sex:?} {hand}");
             for digit in DIGITS {
                 assert_eq!(number(&format!("{hand}.{digit}.mcp"), "turn").range, R::Unresolved { item: "fabrica.12.pose".into() }, "{sex:?} {hand} {digit}");
             }
@@ -420,5 +447,167 @@ fn the_turn_the_webs_and_the_nails_are_held_on_the_nodes() {
             let got = off(&format!("hand_l.web.{}", k + 2));
             assert!((got - want).abs() < 1e-6, "{sex:?} web {} across {got} against {want}", k + 2);
         }
+    }
+}
+
+/// A node's height above the wrist along the hand bone and its offset across from the bone's
+/// axis toward the thumb, from the emitted nodes' asked points (the middle's MCP lies square
+/// across from the tail, toward the thumb: `the_turn_the_webs_and_the_nails_are_held_on_the_nodes`).
+fn in_the_hand(at: &BTreeMap<String, [f64; 3]>, hand: &str) -> impl Fn(&str) -> [f64; 2] {
+    let sub = |a: [f64; 3], b: [f64; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let unit = move |v: [f64; 3]| {
+        let l = dot(v, v).sqrt();
+        v.map(|x| x / l)
+    };
+    let (head, tail) = (at[&format!("{hand}.head")], at[&format!("{hand}.tail")]);
+    let (along, side) = (unit(sub(tail, head)), unit(sub(at[&format!("{hand}.middle.mcp")], tail)));
+    let at = at.clone();
+    let hand = hand.to_owned();
+    move |name: &str| {
+        let p = at[&format!("{hand}.{name}")];
+        [dot(sub(p, head), along), dot(sub(p, tail), side)]
+    }
+}
+
+/// Section 12, "The thumb, placed": the median man's and woman's thumb and web 1 against the
+/// text's table (mm, typed from the text and the text fixer's table of the same figures to three
+/// decimals, so held to 1e-6 m): each node's height and across on the emitted nodes, the segments,
+/// the link, the IP breadth, landmark 41's place along and the axis at the wrist; θ to the
+/// printed 1e-4 degrees and its cosine to the printed 1e-6.
+#[test]
+fn the_thumb_is_the_texts_table() {
+    // (sex, cos θ, θ, 41 along, x0, [cmc, mcp, ip, tip, nail] (height, across), segments, link,
+    // IP breadth, web 1 (height, across)).
+    type Row = (Sex, f64, f64, f64, f64, [[f64; 2]; 5], [f64; 3], f64, f64, [f64; 2]);
+    let table: [Row; 2] = [
+        (Sex::Male, 0.728838, 43.2110, 14.262, -4.973, [[10.395, 4.792], [59.000, 50.452], [74.126, 64.662], [98.858, 87.897], [88.965, 78.603]], [66.688, 20.754, 33.934], 121.376, 23.432, [68.107, 42.933]),
+        (Sex::Female, 0.738745, 42.3754, 15.281, -6.015, [[11.288, 4.284], [56.220, 45.277], [70.479, 58.286], [93.353, 79.155], [84.203, 70.807]], [60.821, 19.302, 30.963], 111.086, 20.251, [63.311, 38.039]),
+    ];
+    for (sex, cos, theta, along, x0, nodes, segments, link, breadth, web1) in table {
+        let man = person(sex);
+        let hand = Hand::of(&man).unwrap();
+        let t = &hand.thumb;
+        let mm = |x: f64| x * 1000.0;
+        let mut bad = Vec::new();
+        let mut near = |what: &str, got: f64, want: f64, within: f64| {
+            if (got - want).abs().partial_cmp(&within) != Some(std::cmp::Ordering::Less) {
+                bad.push(format!("{what}: {got} against the text's {want}"));
+            }
+        };
+        near("cos θ", t.cos, cos, 5.0e-7);
+        near("θ", t.turn, theta, 5.0e-5);
+        near("41 along", mm(t.along), along, 1.0e-3);
+        near("x0", mm(t.axis_at_wrist), x0, 1.0e-3);
+        for (k, s) in segments.iter().enumerate() {
+            near(&format!("segment {k}"), mm(t.segments[k]), *s, 1.0e-3);
+        }
+        near("link", mm(t.link), link, 1.0e-3);
+        near("IP breadth", mm(t.breadth), breadth, 1.0e-3);
+        let (s, body, out) = emitted(&man);
+        let all: Vec<Node> = body.iter().chain(&out).cloned().collect();
+        let at = points(&s, &all);
+        let place = in_the_hand(&at, "hand_l");
+        for (j, [h, a]) in nodes.iter().enumerate() {
+            let name = format!("thumb.{}", ["cmc", "mcp", "ip", "tip", "nail"][j]);
+            let [gh, ga] = place(&name);
+            near(&format!("{name} height"), mm(gh), *h, 1.0e-3);
+            near(&format!("{name} across"), mm(ga), *a, 1.0e-3);
+        }
+        let [gh, ga] = place("web.1");
+        near("web 1 height", mm(gh), web1[0], 1.0e-3);
+        near("web 1 across", mm(ga), web1[1], 1.0e-3);
+        // The right hand's thumb is the left's mirror: its asked points across X = 0.
+        for j in ["cmc", "mcp", "ip", "tip", "nail"] {
+            let (l, r) = (at[&format!("hand_l.thumb.{j}")], at[&format!("hand_r.thumb.{j}")]);
+            if !((l[0] + r[0]).abs() < 1e-5 && (l[1] - r[1]).abs() < 1e-5 && (l[2] - r[2]).abs() < 1e-5) {
+                bad.push(format!("thumb.{j}: {l:?} and {r:?} are not mirrored"));
+            }
+        }
+        assert!(bad.is_empty(), "{sex:?}:\n{}", bad.join("\n"));
+    }
+}
+
+/// The thumb's `cmc` stands for landmark 41 and its `mcp` for landmark 40, as numbers of the
+/// engine's own on each hand; the nail's width is 0.8 of the IP breadth and its length 0.5 of the
+/// distal (section 6's rule).
+#[test]
+fn the_thumbs_joints_say_what_they_stand_for() {
+    let man = person(Sex::Male);
+    let (_, _, out) = emitted(&man);
+    let hand = Hand::of(&man).unwrap();
+    let number = |node: &str, name: &str| out.iter().find(|n| n.name == node).and_then(|n| n.numbers.iter().find(|x| x.name == name)).unwrap_or_else(|| panic!("no number {name} on {node}")).clone();
+    for side in ["hand_l", "hand_r"] {
+        for (joint, landmark) in [("cmc", 41.0), ("mcp", 40.0)] {
+            let n = number(&format!("{side}.thumb.{joint}"), "stands_for");
+            assert_eq!((n.value, n.unit, n.source), (landmark, Unit::Count, Source::Engine), "{side} {joint}");
+        }
+        assert!((number(&format!("{side}.thumb.nail"), "width").value - 0.8 * hand.thumb.breadth).abs() < 1e-12);
+        assert!((number(&format!("{side}.thumb.nail"), "length").value - 0.5 * hand.thumb.segments[2]).abs() < 1e-12);
+    }
+}
+
+/// Part 9's source ranges, the shares typed from the text's table (man; woman), times the
+/// person's own hand link (or `hand_breadth` for the IP breadth), each held to the printed fifth
+/// decimal of its share, θ's to the printed hundredth of a degree; every default inside its
+/// range on the median two and the forty.
+#[test]
+fn the_thumbs_ranges_are_part_9s() {
+    use vinculum::SourceRange as R;
+    // (node, number, of the breadth, [man, woman] [least, most]).
+    let table: [(&str, &str, bool, [[f64; 2]; 2]); 7] = [
+        ("thumb.cmc", "tip_from_wrist", false, [[0.40201, 0.63154], [0.39702, 0.64408]]),
+        ("thumb.cmc", "turn", false, [[27.25, 55.54], [24.26, 55.82]]),
+        ("thumb.tip", "link", false, [[0.52300, 0.74595], [0.50294, 0.73591]]),
+        ("thumb.ip", "proximal", false, [[0.06194, 0.15505], [0.05856, 0.15671]]),
+        ("thumb.tip", "distal", false, [[0.13698, 0.21779], [0.13197, 0.21334]]),
+        ("thumb.ip", "breadth", true, [[0.22167, 0.30935], [0.20930, 0.30900]]),
+        ("web.1", "height", false, [[0.28303, 0.42901], [0.27508, 0.43098]]),
+    ];
+    for sex in [Sex::Male, Sex::Female] {
+        let row = usize::from(sex == Sex::Female);
+        let man = person(sex);
+        let hand = Hand::of(&man).unwrap();
+        let (_, _, out) = emitted(&man);
+        for side in ["hand_l", "hand_r"] {
+            for (node, name, of_breadth, ends) in table {
+                let n = out.iter().find(|n| n.name == format!("{side}.{node}")).and_then(|n| n.numbers.iter().find(|x| x.name == name)).unwrap_or_else(|| panic!("no {name} on {node}"));
+                let R::Range(r) = &n.range else { panic!("{sex:?} {side} {node} {name}: {:?}", n.range) };
+                assert_eq!((&r.kind, r.source.as_str(), &r.sample, r.sum.as_ref()), (&vinculum::RangeKind::Human { sample: ["greiner-1991-men", "greiner-1991-women"][row].into() }, B10_GREINER, &typed_sample(row), None), "{node} {name}");
+                let (of, within) = if name == "turn" { (1.0, 0.005) } else if of_breadth { (hand.breadth, 5.0e-6) } else { (hand.link, 5.0e-6) };
+                let [least, most] = ends[row];
+                assert!((r.least / of - least).abs() <= within && (r.most / of - most).abs() <= within, "{sex:?} {node} {name}: [{}, {}] against [{least}, {most}]", r.least / of, r.most / of);
+                assert!(n.outside().is_none(), "{sex:?} {node} {name} {} outside", n.value);
+            }
+        }
+    }
+    for (name, man) in forty() {
+        let plan = crate::homo::plan_for(&man).unwrap();
+        let outside: Vec<String> = facies::outside_sources(&plan).into_iter().filter(|o| o.feature == "fingers" || o.feature == "web").map(|o| format!("{:?} {}", o.point, o.number)).collect();
+        assert!(outside.is_empty(), "{name}: {outside:?}");
+    }
+}
+
+/// Point 8 of the slice: placing the thumb moves no finger. Every finger's and webs 2 to 4's asked
+/// point, on both hands, is bit for bit what the plan with the thumb and web 1 left out (the plan
+/// before the thumb was placed, by a test-only fault) asks; that plan has the fingers' 46 nodes.
+#[test]
+fn placing_the_thumb_moves_no_finger() {
+    for sex in [Sex::Male, Sex::Female] {
+        let man = person(sex);
+        let (s, body, out) = emitted(&man);
+        let (_, _, before) = with_faults(thumb(ThumbFault::Omitted), || emitted(&man));
+        assert_eq!(before.iter().filter(|n| n.name.starts_with("hand_")).count(), 46, "{sex:?}");
+        let with: Vec<Node> = body.iter().chain(&out).cloned().collect();
+        let without: Vec<Node> = body.iter().chain(&before).cloned().collect();
+        let (now, then) = (points(&s, &with), points(&s, &without));
+        let mut compared = 0;
+        for (name, p) in &then {
+            if name.starts_with("hand_") && name.contains(".web.") || DIGITS.iter().any(|d| name.contains(&format!(".{d}."))) {
+                assert_eq!(now[name].map(f64::to_bits), p.map(f64::to_bits), "{sex:?} {name}");
+                compared += 1;
+            }
+        }
+        assert_eq!(compared, 46, "{sex:?}");
     }
 }

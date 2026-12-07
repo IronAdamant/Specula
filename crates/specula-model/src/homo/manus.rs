@@ -34,21 +34,26 @@
 //! shares of the middle's height, across midway between the two digits' axes (that midway is
 //! this module's reading of "the crease between two proximal phalanges").
 //!
-//! **Not built here, owed by name in the emitted plan:** the thumb and web 1 ([`OWED_THUMB`]: the
-//! text this module was built from placed neither the thumb's joint at the wrist's side across nor
-//! in depth, and gave its direction twice, which did not agree), carried as
-//! [`SourceRange::Owed`] on the index MCP's `across` (the thumb's side of the row); the thickness
-//! ([`OWED_THICKNESS`]), carried as [`SourceRange::Owed`] on the chain's `breadth_scale` (which
-//! rides on the index MCP too). So `homo::plan_for` and `sight_nodes` list both on each hand.
-//! **The turn** (6 degrees, the engine's own rest pose) is [`SourceRange::Unresolved`]
-//! ([`POSE_UNRESOLVED`]) on every digit's `turn`. **Source ranges:** otherwise the text states none
-//! for a finger's number, so each is [`SourceRange::NotSourced`] (section 11's rule would read a
-//! human range off Greiner's SDs; on which quantity, the scaled default or a share, the text does
-//! not say).
+//! **The thumb and web 1** (section 12, "The thumb, placed"; [`Thumb`]): the first digit of the
+//! chain, joints `cmc`, `mcp`, `ip`, `tip`, `nail`, a straight chain along one axis from the wrist
+//! line (the engine's convention until request 5), turned from the hand's axis by θ, the frame's
+//! reading of Greiner's dimensions 2 and 3; `cmc` stands for landmark 41 and `mcp` for landmark 40
+//! (each a number `stands_for`); its spacings Greiner's links as printed, times the fingers'
+//! `scale`; across, the engine's rule that the first web closes at crotch 1's height, where web 1
+//! is placed. Its numbers carry the source ranges of the text's part 9 (a human range of Greiner's
+//! sample on each number's share of the hand link or `hand_breadth`, the rounding rule on the
+//! printed means and denominators).
+//!
+//! **Owed by name in the emitted plan:** the thickness ([`OWED_THICKNESS`]), carried as
+//! [`SourceRange::Owed`] on the chain's `breadth_scale` (which rides on the chain's first joint,
+//! the thumb's `cmc`). So `homo::plan_for` and `sight_nodes` list it on each hand. **The turn** of
+//! each finger (6 degrees, the engine's own rest pose) is [`SourceRange::Unresolved`]
+//! ([`POSE_UNRESOLVED`]) on every finger's `turn`. **Source ranges:** otherwise the text states none
+//! for a finger's number, so each is [`SourceRange::NotSourced`].
 
 use super::Homo;
 use crate::nervus::planum::{Chain, Digit, Feature, Point};
-use crate::nervus::vinculum::{Age, Count, Kind, Licence, Number, Sample, Sexes, Size, Source, SourceRange, Statistic, Target};
+use crate::nervus::vinculum::{Age, Count, Kind, Licence, Number, RangeKind, Ranged, Sample, Sexes, Size, Source, SourceRange, Statistic, Target};
 use crate::dmath;
 use specula_core::numerus::Unit;
 use specula_corpus::Sex;
@@ -56,8 +61,6 @@ use std::fmt;
 
 /// Greiner 1991 as B10 files it (section 2.1), its id as FABRICA section 11's "Source ids" gives it.
 pub const B10_GREINER: &str = "B10-measured-landmarks-hands-feet-trunk.section2_1";
-/// What the thumb and the thumb's web wait on (the text's silence on the thumb's base).
-pub const OWED_THUMB: &str = "fabrica.6.thumb";
 /// What the fingers' thickness waits on (section 12: Greiner's joint circumferences, from which
 /// section 6 derives it).
 pub const OWED_THICKNESS: &str = "fabrica.12.thickness";
@@ -65,14 +68,19 @@ pub const OWED_THICKNESS: &str = "fabrica.12.thickness";
 /// against the survey's (section 12).
 pub const POSE_UNRESOLVED: &str = "fabrica.12.pose";
 
-/// The digits built, in order across the hand from the thumb's side.
+/// The thumb's digit name: the chain's first digit (section 12, "The thumb, placed", part 4).
+pub const THUMB: &str = "thumb";
+/// The thumb's joints, each hanging from the one before (the nail from the tip): its own joint
+/// words, `cmc` standing for landmark 41 and `mcp` for landmark 40.
+pub const THUMB_JOINTS: [&str; 5] = ["cmc", "mcp", "ip", "tip", "nail"];
+/// The four fingers, in order across the hand from the thumb's side (after the thumb).
 pub const DIGITS: [&str; 4] = ["index", "middle", "ring", "little"];
-/// The joints of a digit chain, each hanging from the one before (the nail from the tip).
+/// The joints of a finger, each hanging from the one before (the nail from the tip).
 pub const JOINTS: [&str; 5] = ["mcp", "pip", "dip", "tip", "nail"];
-/// The webs built (web 1, between the thumb and the index, is owed with the thumb).
-pub const WEBS: [&str; 3] = ["2", "3", "4"];
-/// The nodes one hand adds: four digits of five, three webs.
-pub const HAND_NODES: usize = DIGITS.len() * JOINTS.len() + WEBS.len();
+/// The webs built, web 1 (between the thumb and the index) first.
+pub const WEBS: [&str; 4] = ["1", "2", "3", "4"];
+/// The nodes one hand adds: the thumb's five, four fingers of five, four webs (29).
+pub const HAND_NODES: usize = THUMB_JOINTS.len() + DIGITS.len() * JOINTS.len() + WEBS.len();
 
 // Greiner 1991's rows as B10 section 2.1 prints them, cm, [men, women], digits index, middle,
 // ring, little. Each checked against B10's table as typed.
@@ -97,6 +105,39 @@ const CROTCH: [[f64; 3]; 2] = [[11.04, 10.99, 9.66], [10.05, 10.03, 8.79]];
 const TIP_TO_WRIST: [f64; 2] = [19.45, 17.84];
 /// Measured hand breadth (dimension 63): the breadths' scale.
 const HAND_BREADTH: [f64; 2] = [9.04, 7.95];
+
+// The thumb's rows (A9 dimensions 2 to 9 and 69, as section 12, "The thumb, placed", part 1 reads
+// them), cm, [men, women]: each a (mean, SD) pair.
+/// Dimension 2: the thumb's height, its tip above the wrist-crease baseline.
+const THUMB_HEIGHT: [(f64, f64); 2] = [(10.03, 0.74), (9.26, 0.73)];
+/// Dimension 3: the thumb's tip to wrist crease, along the digit's axis (the chain `c`).
+const THUMB_TIP_TO_WRIST: [(f64, f64); 2] = [(13.79, 0.87), (12.57, 0.87)];
+/// Dimension 4: the IP breadth.
+const THUMB_IP_BREADTH: [(f64, f64); 2] = [(2.40, 0.13), (2.06, 0.13)];
+/// Dimension 6: the link, the tip to landmark 41.
+const THUMB_LINK: [(f64, f64); 2] = [(12.34, 0.72), (11.05, 0.69)];
+/// Dimensions 7 to 9: the metacarpal, proximal and distal links, used only as spacings along the
+/// thumb's axis (flag (b)): the baseline to 40, 40 to 15 (the IP), 15 to the tip.
+const THUMB_METACARPAL: [(f64, f64); 2] = [(8.23, 0.71), (7.57, 0.70)];
+const THUMB_PROXIMAL: [(f64, f64); 2] = [(2.11, 0.30), (1.92, 0.29)];
+const THUMB_DISTAL: [(f64, f64); 2] = [(3.45, 0.26), (3.08, 0.24)];
+/// Dimension 69: crotch 1 (thumb to index), its height above the baseline.
+const CROTCH_1: [(f64, f64); 2] = [(6.91, 0.47), (6.28, 0.46)];
+/// The landmarks the thumb's `cmc` and `mcp` stand for (Greiner's numbering).
+const LANDMARK_CMC: f64 = 41.0;
+const LANDMARK_MCP: f64 = 40.0;
+/// Half the last printed digit of Greiner's values (printed to 0.01 cm): the rounding rule.
+const HALF_DIGIT: f64 = 0.005;
+/// The human range's sample, by sex (Greiner's ANSUR rows; the text names no id).
+const GREINER_RANGE_SAMPLE: [&str; 2] = ["greiner-1991-men", "greiner-1991-women"];
+
+/// A human range of Greiner's sample on a share (section 12, "The thumb, placed", part 9): the
+/// numerator's mean ± 3 SD over the denominator's mean, each printed value widened by half its
+/// last digit, so the share's least is `(mean − 3 SD − h) / (over + h)` and its most
+/// `(mean + 3 SD + h) / (over − h)`.
+fn share_range((mean, sd): (f64, f64), over: f64) -> (f64, f64) {
+    ((mean - 3.0 * sd - HALF_DIGIT) / (over + HALF_DIGIT), (mean + 3.0 * sd + HALF_DIGIT) / (over - HALF_DIGIT))
+}
 
 /// Each finger turned out from the middle, degrees (section 6, the engine's own), index first.
 const TURN: [f64; 4] = [6.0, 0.0, -6.0, -6.0];
@@ -165,11 +206,37 @@ struct Faults {
     mcp_behind_wrist: bool,
     /// The little finger's MCP put a whole hand's breadth off the axis, away from the thumb.
     little_out: bool,
+    /// One fault seeded in the thumb's numbers.
+    thumb: Option<ThumbFault>,
+}
+
+/// The seeded faults of the thumb (tests only), each meant to break one relation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(not(test), allow(dead_code, reason = "seeded faults: constructed by the tests only"))]
+enum ThumbFault {
+    /// The proximal spacing negated.
+    SpacingNegative,
+    /// The thumb's height (dimension 2) typed as the middle's (dimension 23), so cos θ > 1.
+    HeightOfTheMiddle,
+    /// θ taken as the index's turn.
+    AlongTheIndex,
+    /// The metacarpal segment as dimension 7 whole, not less 41's place.
+    MetacarpalWhole,
+    /// cos θ as Greiner's own ratio (2 over 3), not the frame's.
+    GreinersRatio,
+    /// The thumb's height (dimension 2) typed 13.66 cm: the tip above the index's PIP.
+    TipHigh,
+    /// Crotch 1 read as crotch 2 (dimension 69 as the index–middle crotch).
+    CrotchOfTheIndex,
+    /// The thumb's axis put a whole hand's breadth toward the thumb.
+    Out,
+    /// The thumb and web 1 left out of the plan (the plan before the thumb was placed).
+    Omitted,
 }
 
 #[cfg(test)]
 thread_local! {
-    static FAULTS: std::cell::Cell<Faults> = const { std::cell::Cell::new(Faults { printed_distal: false, medial_negative: false, unsplit: false, tip_from_knuckle: false, spread_wide: false, breadth_unscaled: false, mcp_behind_wrist: false, little_out: false }) };
+    static FAULTS: std::cell::Cell<Faults> = const { std::cell::Cell::new(Faults { printed_distal: false, medial_negative: false, unsplit: false, tip_from_knuckle: false, spread_wide: false, breadth_unscaled: false, mcp_behind_wrist: false, little_out: false, thumb: None }) };
 }
 
 fn faults() -> Faults {
@@ -236,6 +303,90 @@ pub struct Hand {
     pub fingers: [Finger; 4],
     /// Webs 2 to 4: the height above the wrist and the offset toward the thumb.
     pub webs: [[f64; 2]; 3],
+    /// The thumb (section 12, "The thumb, placed").
+    pub thumb: Thumb,
+    /// Web 1: its height above the wrist (crotch 1's) and its offset toward the thumb, where the
+    /// thumb's ulnar border meets the index's radial border.
+    pub web1: [f64; 2],
+}
+
+/// The thumb's numbers (metres, `turn` in degrees; section 12, "The thumb, placed"): a straight
+/// chain along one axis from the wrist line, turned from the hand's axis by `turn` toward the
+/// thumb's side. Heights are along the hand bone from the wrist; across is toward the thumb from
+/// the hand bone's axis.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Thumb {
+    /// θ: degrees from the hand's axis (the frame's convention, part 2), and its cosine and sine.
+    pub turn: f64,
+    pub cos: f64,
+    pub sin: f64,
+    /// Landmark 41's place along the thumb's axis from the wrist line (derived, on 41 lying on the
+    /// axis), its height (`along` cos θ) and its offset across.
+    pub along: f64,
+    pub from_wrist: f64,
+    pub across: f64,
+    /// Where the thumb's axis crosses the wrist line, across (`x0`: the engine's own rule).
+    pub axis_at_wrist: f64,
+    /// The tip's height: the hand link times dimension 2 over the middle's height (filed share).
+    pub tip_from_wrist: f64,
+    /// 41 to the tip: the scale times dimension 6.
+    pub link: f64,
+    /// The metacarpal (41 to 40), proximal (40 to the IP) and distal (the IP to the tip) segments,
+    /// the scale times Greiner's spacings.
+    pub segments: [f64; 3],
+    /// The IP breadth: `hand_breadth`'s scale times dimension 4.
+    pub breadth: f64,
+}
+
+impl Thumb {
+    /// The thumb's numbers by part 2 and 3's construction, from the person's hand link, scales and
+    /// index finger (its MCP's across and height, PIP breadth and turn: web 1 closes against it).
+    /// Returns the thumb and web 1 (height, across). Unchecked: [`Hand::check`] holds the relations.
+    fn of(row: usize, link: f64, breadth: f64, scale: f64, breadth_scale: f64, index: &Finger, fault: Option<ThumbFault>) -> (Thumb, [f64; 2]) {
+        let cm = |v: f64| v / 100.0;
+        let height = match fault {
+            Some(ThumbFault::HeightOfTheMiddle) => HEIGHT[row][1],
+            Some(ThumbFault::TipHigh) => 13.66,
+            _ => THUMB_HEIGHT[row].0,
+        };
+        let chain = THUMB_TIP_TO_WRIST[row].0;
+        // The tip at its measured share of the hand link (dimension 2 over 23).
+        let tip_from_wrist = link * height / HEIGHT[row][1];
+        // cos θ = (2 over 23) over (3 over 24): both shares of the hand link, the frame's reading.
+        let cos = if fault == Some(ThumbFault::GreinersRatio) { height / chain } else { height * TIP_TO_WRIST[row] / (HEIGHT[row][1] * chain) };
+        let (sin, cos, turn) = if fault == Some(ThumbFault::AlongTheIndex) {
+            let (sin, cos) = dmath::sin_cos_deg(index.turn);
+            (sin, cos, index.turn)
+        } else {
+            ((1.0 - cos * cos).sqrt(), cos, dmath::acos_f64(cos) * 180.0 / dmath::PI)
+        };
+        // Landmark 41 on the axis: dimension 3 less dimension 6 from the wrist line.
+        let base = chain - THUMB_LINK[row].0;
+        let along = scale * cm(base);
+        let metacarpal = if fault == Some(ThumbFault::MetacarpalWhole) { THUMB_METACARPAL[row].0 } else { THUMB_METACARPAL[row].0 - base };
+        let proximal = if fault == Some(ThumbFault::SpacingNegative) { -THUMB_PROXIMAL[row].0 } else { THUMB_PROXIMAL[row].0 };
+        let segments = [metacarpal, proximal, THUMB_DISTAL[row].0].map(|l| scale * cm(l));
+        let ip_breadth = breadth_scale * cm(THUMB_IP_BREADTH[row].0);
+        // Web 1 closes at crotch 1's height: the thumb's ulnar border (half its IP breadth off its
+        // axis) meets the index's radial border (half its PIP breadth off its axis).
+        let crotch = if fault == Some(ThumbFault::CrotchOfTheIndex) { CROTCH[row][0] } else { CROTCH_1[row].0 };
+        let h1 = link * crotch / HEIGHT[row][1];
+        let (sin_ii, cos_ii) = dmath::sin_cos_deg(index.turn);
+        let x_ii = index.across + (h1 - index.from_wrist) * sin_ii / cos_ii;
+        let web = x_ii + (index.breadths[0] / 2.0) / cos_ii;
+        let mut x0 = web + (ip_breadth / 2.0) / cos - h1 * sin / cos;
+        if fault == Some(ThumbFault::Out) {
+            x0 += breadth;
+        }
+        let thumb = Thumb { turn, cos, sin, along, from_wrist: along * cos, across: x0 + along * sin, axis_at_wrist: x0, tip_from_wrist, link: scale * cm(THUMB_LINK[row].0), segments, breadth: ip_breadth };
+        (thumb, [h1, web])
+    }
+
+    /// The height above the wrist and the offset across of a point `l` along the thumb's axis
+    /// from the wrist line.
+    pub fn at(&self, l: f64) -> [f64; 2] {
+        [l * self.cos, self.axis_at_wrist + l * self.sin]
+    }
 }
 
 /// The index's distal link, cm: derived (link − proximal − medial) unless the seeded fault reads
@@ -296,7 +447,8 @@ impl Hand {
             let (a, b) = (axis(&fingers[k], y), axis(&fingers[k + 1], y));
             [y, a + WEB_ACROSS * (b - a)]
         });
-        let hand = Hand { row, link, length, breadth, knuckle, scale, breadth_scale, fingers, webs };
+        let (thumb, web1) = Thumb::of(row, link, breadth, scale, breadth_scale, &fingers[0], fault.thumb);
+        let hand = Hand { row, link, length, breadth, knuckle, scale, breadth_scale, fingers, webs, thumb, web1 };
         hand.check()?;
         Ok(hand)
     }
@@ -328,6 +480,52 @@ impl Hand {
                 return fail("knuckle within the hand's breadth (hand_breadth / 2)", f.across.abs(), self.breadth / 2.0);
             }
         }
+        self.check_thumb()
+    }
+
+    /// The thumb's relations (section 12, "The thumb, placed", part 8), each refused by name as
+    /// the thumb's, never clamped.
+    fn check_thumb(&self) -> Result<(), Refused> {
+        let (t, index) = (&self.thumb, &self.fingers[0]);
+        let fail = |relation: &'static str, left: f64, right: f64| Err(Refused::Relation { digit: THUMB, relation, left, right });
+        if let Some(&s) = std::iter::once(&t.along).chain(&t.segments).find(|s| !above(**s, 0.0)) {
+            return fail("links positive", s, 0.0);
+        }
+        if !above(1.0, t.cos) {
+            return fail("the chain reaches the tip's height", t.cos, 1.0);
+        }
+        if !above(t.turn, index.turn) {
+            return fail("the thumb clear of the index above web 1", t.turn, index.turn);
+        }
+        let sum: f64 = t.segments.iter().sum();
+        if !at_most((sum - t.link).abs(), 1.0e-12 * t.link) {
+            return fail("segments sum to the link", sum, t.link);
+        }
+        let [tip, _] = t.at(t.along + sum);
+        if !at_most((tip - t.tip_from_wrist).abs(), 1.0e-12 * self.link) {
+            return fail("the tip at its measured height", tip, t.tip_from_wrist);
+        }
+        let (_, cos_ii) = dmath::sin_cos_deg(index.turn);
+        let index_pip = index.from_wrist + index.segments[0] * cos_ii;
+        if !above(index_pip, tip) {
+            return fail("the thumb's tip below the index's PIP", tip, index_pip);
+        }
+        let web = "web 1 between the thumb's mcp and ip, and below the index's MCP";
+        let [mcp, _] = t.at(t.along + t.segments[0]);
+        let [ip, _] = t.at(t.along + t.segments[0] + t.segments[1]);
+        let h1 = self.web1[0];
+        if !above(h1, mcp) {
+            return fail(web, mcp, h1);
+        }
+        if !above(ip, h1) {
+            return fail(web, h1, ip);
+        }
+        if !above(index.from_wrist, h1) {
+            return fail(web, h1, index.from_wrist);
+        }
+        if !above(self.breadth / 2.0, t.across.abs()) {
+            return fail("the thumb's base within the hand's breadth", t.across.abs(), self.breadth / 2.0);
+        }
         Ok(())
     }
 
@@ -348,11 +546,8 @@ impl Hand {
         };
         let back = [0.0, 0.0, -1.0];
         let point = |name: &str, kind: Kind, (t, offset): (f64, [f64; 2]), direction: [f64; 3], numbers: Vec<Number>| Point { name: name.to_owned(), kind, t, offset, direction, numbers };
-        let digits = self
-            .fingers
-            .iter()
-            .enumerate()
-            .map(|(d, f)| {
+        let omitted = faults().thumb == Some(ThumbFault::Omitted);
+        let fingers = self.fingers.iter().enumerate().map(|(d, f)| {
                 let (sin, cos) = dmath::sin_cos_deg(f.turn);
                 let along = [cos, sin, 0.0];
                 let mcp = vec![
@@ -361,9 +556,7 @@ impl Hand {
                     filed("tip_from_wrist", f.tip_from_wrist),
                     filed("height_filed", cm(HEIGHT[row][d])),
                     filed("length", f.length),
-                    // The index's across: the thumb's side of the row, where the thumb and web 1
-                    // are owed.
-                    if d == 0 { own("across", f.across, m).with_range(owed(OWED_THUMB)) } else { own("across", f.across, m) },
+                    own("across", f.across, m),
                     own("turn", f.turn, deg).with_range(SourceRange::Unresolved { item: POSE_UNRESOLVED.to_owned() }),
                 ];
                 let segment = |k: usize, name: &str, printed: f64, breadth: Option<(f64, f64)>| {
@@ -392,8 +585,8 @@ impl Hand {
                         point("nail", Kind::Place, step(-(1.0 - NAIL_AT) * f.segments[2], f.turn), back, nail),
                     ],
                 }
-            })
-            .collect();
+        });
+        let digits = if omitted { fingers.collect() } else { std::iter::once(self.thumb_digit()).chain(fingers).collect() };
         let chain_numbers = vec![
             corpus("link", self.link, m, "hand"),
             corpus("knuckle", self.knuckle, m, "hand"),
@@ -404,16 +597,83 @@ impl Hand {
             filed("hand_breadth_filed", cm(HAND_BREADTH[row])),
         ];
         let chain = Chain { name: "fingers".into(), parent: "hand_l.tail".into(), target: Target::Own, digits, numbers: chain_numbers, numbers_only: true, twinned: true };
-        let webs = self
-            .webs
-            .iter()
-            .enumerate()
-            .map(|(k, &[y, x])| {
-                let numbers = vec![filed("height", y), filed("crotch_filed", cm(CROTCH[row][k])), own("across", x, m)];
-                point(WEBS[k], Kind::Extreme, ((y - kb) / kb, [x, 0.0]), [-1.0, 0.0, 0.0], numbers)
-            })
-            .collect();
+        let web = |name: &str, [y, x]: [f64; 2], height: Number, crotch: f64| {
+            let numbers = vec![height, filed("crotch_filed", cm(crotch)), own("across", x, m)];
+            point(name, Kind::Extreme, ((y - kb) / kb, [x, 0.0]), [-1.0, 0.0, 0.0], numbers)
+        };
+        // Web 1 at crotch 1's height (its share of the middle's height carries a human range),
+        // across where the two borders meet; webs 2 to 4 as before.
+        let web1 = web(WEBS[0], self.web1, filed("height", self.web1[0]).with_range(self.human(share_range(CROTCH_1[row], HEIGHT[row][1]), self.link)), CROTCH_1[row].0);
+        let others = self.webs.iter().enumerate().map(|(k, &w)| web(WEBS[k + 1], w, filed("height", w[0]), CROTCH[row][k]));
+        let webs = if omitted { others.collect() } else { std::iter::once(web1).chain(others).collect() };
         (chain, Feature { name: "web".into(), parent: "hand_l.tail".into(), target: Target::Own, points: webs, numbers: Vec::new(), numbers_only: true, twinned: true })
+    }
+
+    /// A human range of Greiner's sample on a share, times the person's own `of` (the hand link
+    /// or `hand_breadth`): part 9's rule.
+    fn human(&self, (least, most): (f64, f64), of: f64) -> SourceRange {
+        let kind = RangeKind::Human { sample: GREINER_RANGE_SAMPLE[self.row].to_owned() };
+        SourceRange::Range(Ranged { kind, least: least * of, most: most * of, source: B10_GREINER.to_owned(), sample: greiner_sample(self.row), sum: None })
+    }
+
+    /// The thumb's digit (section 12, "The thumb, placed", part 4): `cmc` from the frame's
+    /// knuckle at landmark 41's height and across, each joint after it a step along the thumb's
+    /// axis, the nail hanging from the tip back 0.4 of the distal.
+    fn thumb_digit(&self) -> Digit {
+        let (row, t, kb) = (self.row, &self.thumb, self.knuckle);
+        let (m, deg) = (Unit::M, Unit::Deg);
+        let filed = |name: &str, value: f64, unit: Unit| Number::new(name, value, unit, Source::Filed(B10_GREINER.to_owned())).with_sample(greiner_sample(row));
+        let own = |name: &str, value: f64, unit: Unit| Number::new(name, value, unit, Source::Engine);
+        let cm = |v: f64| v / 100.0;
+        let link = |share: (f64, f64)| self.human(share, self.link);
+        let tip_to_wrist = TIP_TO_WRIST[row];
+        // θ's range: Greiner's own ratio (2 over 3) by the rounding rule, as degrees.
+        let theta = {
+            let (least, most) = share_range(THUMB_HEIGHT[row], THUMB_TIP_TO_WRIST[row].0);
+            let deg = |c: f64| dmath::acos_f64(c) * 180.0 / dmath::PI;
+            SourceRange::Range(Ranged { kind: RangeKind::Human { sample: GREINER_RANGE_SAMPLE[row].to_owned() }, least: deg(most), most: deg(least), source: B10_GREINER.to_owned(), sample: greiner_sample(row), sum: None })
+        };
+        let step = |l: f64| (l * t.cos / kb, [l * t.sin, 0.0]);
+        let back = [0.0, 0.0, -1.0];
+        let point = |name: &str, kind: Kind, (tt, offset): (f64, [f64; 2]), direction: [f64; 3], numbers: Vec<Number>| Point { name: name.to_owned(), kind, t: tt, offset, direction, numbers };
+        let cmc = vec![
+            own("stands_for", LANDMARK_CMC, Unit::Count),
+            filed("along", t.along, m),
+            filed("from_wrist", t.from_wrist, m),
+            own("across", t.across, m),
+            own("axis_at_wrist", t.axis_at_wrist, m),
+            filed("turn", t.turn, deg).with_range(theta),
+            filed("tip_from_wrist", t.tip_from_wrist, m).with_range(link(share_range(THUMB_HEIGHT[row], HEIGHT[row][1]))),
+            filed("height_filed", cm(THUMB_HEIGHT[row].0), m),
+            filed("link_filed", cm(THUMB_LINK[row].0), m),
+        ];
+        let mcp = vec![own("stands_for", LANDMARK_MCP, Unit::Count), filed("metacarpal", t.segments[0], m), filed("metacarpal_filed", cm(THUMB_METACARPAL[row].0), m)];
+        let ip = vec![
+            filed("proximal", t.segments[1], m).with_range(link(share_range(THUMB_PROXIMAL[row], tip_to_wrist))),
+            filed("proximal_filed", cm(THUMB_PROXIMAL[row].0), m),
+            filed("breadth", t.breadth, m).with_range(self.human(share_range(THUMB_IP_BREADTH[row], HAND_BREADTH[row]), self.breadth)),
+            filed("breadth_filed", cm(THUMB_IP_BREADTH[row].0), m),
+        ];
+        // The thumb's `link` and `tip_to_wrist_filed` ride on its tip: on `cmc` they would share
+        // names with the chain's own `link` and `tip_to_wrist_filed`, which `cmc` carries as the
+        // chain's first joint (a node's number names are unique).
+        let tip = vec![
+            filed("distal", t.segments[2], m).with_range(link(share_range(THUMB_DISTAL[row], tip_to_wrist))),
+            filed("distal_filed", cm(THUMB_DISTAL[row].0), m),
+            filed("link", t.link, m).with_range(link(share_range(THUMB_LINK[row], tip_to_wrist))),
+            filed("tip_to_wrist_filed", cm(THUMB_TIP_TO_WRIST[row].0), m),
+        ];
+        let nail = vec![own("at", NAIL_AT, Unit::Ratio), own("width", NAIL_WIDTH * t.breadth, m), own("length", NAIL_LENGTH * t.segments[2], m)];
+        Digit {
+            name: THUMB.to_owned(),
+            joints: vec![
+                point(THUMB_JOINTS[0], Kind::Place, ((t.from_wrist - kb) / kb, [t.across, 0.0]), back, cmc),
+                point(THUMB_JOINTS[1], Kind::Place, step(t.segments[0]), back, mcp),
+                point(THUMB_JOINTS[2], Kind::Place, step(t.segments[1]), back, ip),
+                point(THUMB_JOINTS[3], Kind::Extreme, step(t.segments[2]), [t.cos, t.sin, 0.0], tip),
+                point(THUMB_JOINTS[4], Kind::Place, step(-(1.0 - NAIL_AT) * t.segments[2]), back, nail),
+            ],
+        }
     }
 }
 
