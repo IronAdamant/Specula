@@ -658,7 +658,7 @@ fn eye_defaults_hold(sex: Sex) -> Result<(), String> {
     let eye = |name: &str| number_of(&plan, "eye_l", None, name);
     let mut off = Vec::new();
     let mut near = |what: &str, got: f64, want: f64, tol: f64| {
-        if !((got - want).abs() <= tol) {
+        if (got - want).abs().is_nan() || (got - want).abs() > tol {
             off.push(format!("{what} {got} against {want}"));
         }
     };
