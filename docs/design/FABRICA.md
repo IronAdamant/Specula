@@ -2519,7 +2519,12 @@ differences (index 7.8, ring 6.5, little 10.7 mm on the man, scaled by the hand 
 Greiner's), and their tips at Greiner's tip heights as shares of the middle finger's (index 0.927,
 ring 0.928, little 0.749, thumb 0.517 on the man, 0.928, 0.925, 0.743, 0.521 on the woman: A9's
 "fingertip heights as share of D3 height", read here as heights above the wrist crease, which the
-item checks against A9's definition); each chain is split by that digit's own links in A9. (The old text ran the chain from
+item checks against A9's definition); each chain is split by that digit's own links in A9. Those
+shares fix each chain's length (tip share − MCP, as if straight along the hand), and the lengths
+stay as filed: in the rest pose's turn (below) a tip falls short of its share by the chain × (1 −
+cos 6°), 0.53, 0.53, 0.36 on the man's index, ring and little, 0.51, 0.49, 0.34 on the woman's,
+and that shortfall is reported as a comparison, not held as a constraint (section 12, reading (d)).
+(The old text ran the chain from
 `palm_length`, a landmark that is neither Greiner's nor the frame's knuckle: its PIP lay about 155
 mm from the wrist against Greiner's 139, or its tip 27 mm short.)
 
@@ -2535,22 +2540,37 @@ man's at 139.5 against Greiner's 139.4 as printed (8.46 + 5.48 cm; 137.1 at his 
 is placed in section 12, "The thumb, placed" (its links as spacings along one measured axis,
 flag (b)). **Greiner and
 the corpus disagree on the palm** (A9, "Sources disagree": different landmarks); the frame's
-knuckle and the corpus's hand link are kept, so the hand's held length does not move. The knuckle
-joints of II to V lie across `hand_breadth` (the four centres spread evenly across it less half a
-finger's breadth at each side: the engine's own), counted from the middle's, which is the frame's
-knuckle across as well as along (section 12, "The thumb, placed", reading (b)).
+knuckle and the corpus's hand link are kept, so the hand's held length does not move. **The
+frame's knuckle gives the knuckle row's place along the hand; across, the four centres are spread
+evenly over `hand_breadth`, centred on the hand bone** (the first at `B`/2 less half the index's
+PIP breadth, the last at −`B`/2 plus half the little's, the two between at even steps: the engine's
+own). That puts the middle's MCP 10.35; 9.21 mm toward the thumb on the median two (8.64 to 12.52;
+7.95 to 10.89 over review 4's grid of 4,476 bodies), off the frame's knuckle across. The row is
+centred because the palm is (`homo.rs`'s knuckles station is centred on the bone, its breadth the
+hand's): with the middle on the bone's axis the little finger's knuckle centre would lie past the
+palm's edge on every one of the 4,476 bodies (−45.11 against −44.13; −40.18 against −39.08 on the
+median two). Labelled the engine's own, to be revisited with the rig's item (27) and with any
+source that places the metacarpal heads across (section 12, "The thumb, placed", reading (b)). The
+relation stays "knuckle within `hand_breadth`/2".
 
 **Sections.** At PIP and DIP: breadth from Greiner (index PIP 2.30, DIP 2.01 cm on the man, and so
 for each), scaled by `hand_breadth`; **thickness derived** from Greiner's circumference at the same
 joint and that breadth, as `homo` already derives a palm's depth from a breadth and a girth
 (`other_half`: an ellipse). The tip: the distal's least half size, so its cap ends at the measured
-tip (`homo.rs:860`'s rule). **Rest pose:** straight, each finger's axis at the engine's own 6 degrees
-from the middle's (section 12, reading (d)), the thumb at the angle its measured rows give, 43.21;
-42.38 degrees from the hand's axis in the palm's plane (section 12, "The thumb, placed": the first
-text's 40 degrees from the index is withdrawn); straight joints are the case the skin's widths are read in (the knee's).
+tip (`homo.rs:860`'s rule). The thickness is owed as text (section 12, "The thumb, placed", item
+`fabrica.12.thickness`). **Rest pose:** straight, each finger's axis at the engine's own 6 degrees
+from the middle's, **unresolved** (item `fabrica.12.pose`: Greiner's rows read the thumb's way give
+a wider spread; section 12, reading (d)); the thumb at 43.21; 42.38 degrees from the hand's axis in
+the palm's plane, the engine's frame convention read from two measured rows (section 12, "The
+thumb, placed"; the first text's 40 degrees from the index is withdrawn as a convention choice). The
+rest pose so mixes the survey's thumb convention with an unsurveyed finger spread until
+`fabrica.12.pose` is resolved. Straight joints are the case the skin's widths are read in (the
+knee's).
 
-**Nodes:** each joint (`hand_l.index.mcp`, `.pip`, `.dip`: `Joint`), each `tip` (`extreme` of the
-distal along the finger), each `nail` (a `Place` on the distal's back at t 0.6, numbers `width` 0.8
+**Nodes:** each joint (`hand_l.index.mcp`, `.pip`, `.dip`: `Place`, since the plan takes only
+`Place` or `Extreme` as a child), each `tip` (`extreme` of the
+distal along the finger), each `nail` (a fifth node of the digit, hanging from its `tip`; the nodes
+view draws a tip-to-nail link; a `Place` on the distal's back at t 0.6, numbers `width` 0.8
 of the DIP breadth and `length` 0.5 of the distal link: the engine's own estimates until R9-B2's S4
 tables are read; "no defined measure yet" for both, since a nail's relief is under any grid), and
 the webs (`hand_l.web.1` to `.4`: the emitter's names have three words; `extreme` of the crease between two proximal phalanges toward
@@ -3738,8 +3758,8 @@ is pinned on the median only.
   thickness, the stomion's depth.
 - Every spread of design points (P5, P6, P11, P12, P13) is a spread of specifications or design
   values, not of people; every human range (F5, F6) is one sample's.
-- **Not done here:** Greiner's joint circumferences typed, Greiner's index page read, and Young
-  #44's definition: asked of the research side (section 12, requests). A9's own split was not
+- **Not done here:** Greiner's index page read, and Young #44's definition: asked of the research
+  side (section 12, requests; Greiner's joint circumferences, first asked too, are typed in A9). A9's own split was not
   re-checked against B10 (only its arithmetic).
 
 ### 12. Fingers and toes: what B10 gives
@@ -3750,8 +3770,10 @@ middle and distal links, link (tip to palm crease) and tip to wrist crease, by s
 joint breadths (thumb IP; PIP and DIP of digits 2 to 5) by sex; the digit heights and free lengths;
 the crotch heights 1 to 4. The middle finger's split agrees with A9's (5.48 : 2.64 : 2.84 = 50.0 :
 24.1 : 25.9 men; 4.97 : 2.51 : 2.55 = 49.6 : 25.0 : 25.4 women, section 6). Circumferences at the
-same joints are printed in Greiner (dimensions 5, 14, 16, 26, 28, 38, 40, 50, 52) and **not typed in
-B10**: section 6's thickness needs them typed from the source.
+same joints are printed in Greiner (dimensions 5, 14, 16, 26, 28, 38, 40, 50, 52); B10 does not type
+them, but **A9 types all nine**, by sex with SDs and a scan leaf each, and A9's second check verified
+dimension 40: section 6's thickness reads them from A9 (item `fabrica.12.thickness`, "The thumb,
+placed").
 
 **Flags** (man; woman, as everywhere in this document; B10 prints women first). (a) The index:
 proximal + middle + distal = 6.08 + 2.26 + 2.84 = 11.18 cm against the printed link 10.83 for men,
@@ -3813,13 +3835,24 @@ only as spacings along the thumb's axis, never as bone lengths, and no relation 
 Its printed sums say how to lay it: metacarpal + proximal + distal = the tip to wrist crease to the
 hundredth in both sexes (8.23 + 2.11 + 3.45 = 13.79; 7.57 + 1.92 + 3.08 = 12.57), so the three are
 successive spacings on one axis, the baseline to landmark 40, 40 to the IP joint (landmark 15), the
-IP to the tip, as the metacarpal link of digits 2 to 5 runs from the baseline to a crease. B10's
-wording "metacarpal link = 40 to 41" does not fit those sums (with 41 on the axis the link would
-print 13.79, not 12.34); the sums are taken and 40 and 41 stay unresolved, as flagged (request 5).
+IP to the tip, as the metacarpal link of digits 2 to 5 runs from the baseline to a crease.
 **Landmark 41** lies 12.34; 11.05 from the tip, so at 13.79 − 12.34 = **1.45**; 12.57 − 11.05 =
 **1.52** cm along the axis from the baseline if it lies on the axis, and no nearer the baseline if
 it does not (a point 12.34 from the tip projects onto the axis at most 12.34 from it): derived, on
 the stated assumption that 41 lies on the axis.
+
+**This straight reading is the engine's choice, not forced by the rows.** B10 transcribes all four
+thumb links as straight landmark-to-landmark distances, "metacarpal link = 40 to 41" among them.
+Under those words the rows fit a bent chain as well: 41 on the baseline, dimension 3 (13.79; 12.57)
+the chain's length, the chord from 33 to 41 the link (12.34; 11.05); the triangle 41–40–33 (8.23,
+5.56, 12.34; 7.57, 5.00, 11.05) has an interior angle at 40 of 125.87°; 121.72°, **a bend of
+54.1°; 58.3° at landmark 40**, and the tip's direction from 41 is **35.46°; 32.82°** in the frame's
+way (35.63°; 33.07° raw), with 41's height 0. The rows show neither reading: under any one of them
+the source is inconsistent somewhere, and one definition must give way. Whatever 41 is, the
+direction of part 2 rests on dimension 3 being **one straight line** from the tip to the baseline
+(B10's wording of dimension 3); it does not depend on where 41 lies. **Request 5 decides between
+the readings.** Until then the straight chain is what is coded, labelled **the engine's convention
+until request 5**.
 
 *2. The direction, resolved.* The text gave it twice. Worked exactly:
 - **The measured constraint is the tip's height**: dimension 2 over dimension 23, measured on the
@@ -3835,10 +3868,22 @@ the stated assumption that 41 lies on the axis.
   0.176°: the fingers' frame reads heights over the middle's height (19.41; 17.79) and lengths over
   its tip to wrist crease (19.45; 17.84), and θ is taken the frame's way so that the tip lands on its
   measured share exactly.
-- **The first text's "40 degrees from the index"** (46° from the axis) reads cos 46° = 0.694658,
-  the tip at 0.708997 × 0.694658 = 0.492511 `L` = 94.22; 0.704596 × 0.694658 = 0.489453 `L` =
-  87.78: **4.64; 5.57 below the measured height**. It was the engine's own; it is withdrawn. The
-  angle is derived from two measured rows and is no longer the engine's.
+- **θ is the frame's convention, not a measured angle.** Greiner's height (dimensions 2 and 23) is
+  the perpendicular distance to the wrist-crease baseline, and his own rows put the middle finger
+  off that baseline's normal: acos(19.41/19.45) = 3.675°; acos(17.79/17.84) = 4.291°, its side not
+  printed. The frame scales heights by 19.41; 17.79 and lengths by 19.45; 17.84, which lays the
+  middle along the normal: so "43.21° from the hand's axis" means from the baseline's normal with
+  the middle's own tilt set to 0, the engine's choice (the fingers' heights are read the same way).
+  **Measured from the middle finger's axis**, Greiner's rows put the thumb at **39.66° or 47.01°**
+  (man) and **38.26° or 46.84°** (woman), as the middle leans one way or the other; the thumb tip's
+  height along the middle's axis is then uncertain by about **±6.0; ±6.4 mm** at the median scale
+  (10.03 cm ± 0.61 on the man, ± 0.64 cm on the woman).
+- **The first text's "40 degrees from the index"** (46° from the axis) is withdrawn as a
+  **convention choice**, not as a measurement it failed: in the frame's convention it puts the tip
+  at 0.708997 × cos 46° (0.694658) = 0.492511 `L` = 94.22; 0.704596 × 0.694658 = 0.489453 `L` =
+  87.78, 4.64; 5.57 below the measured share, while 46° from the middle's axis lies inside both
+  windows above. The engine takes θ = 43.21°; 42.38° because it is the frame's own reading of the
+  two rows, the one the fingers use; the window is stated beside it.
 - **Out of the palm's plane: 0, the engine's own, not sourced.** Greiner's hands were photographed
   flat and digitised in the plane, so dimensions 2 and 3 are in-plane; a palmar angle φ at rest would
   lower the tip to `c` cos φ cos θ and break the measured share. The rest pose keeps 0; turning the
@@ -3858,45 +3903,65 @@ where it crosses the wrist line) and the index's `x_II(h)` = `a_II` + (`h` − `
 
   `x0` = `x_II(h1)` + (`w_II`/2)/cos 6° + `r_T`/cos θ − `h1` tan θ.
 
-The median man, with the index as reading (b) below places it (`a_II` 22.55, `m_II` 80.09, `w_II`
-22.46): `x_II(h1)` = 22.553 − 11.985 × 0.105104 = 21.294; `x0` = 21.294 + 11.290 + 16.075 − 68.107
-× 0.939423 (63.981) = **−15.32**. The woman (`a_II` 20.09, `m_II` 73.70, `w_II` 19.56): 18.996 +
-9.835 + 13.707 − 57.761 = **−15.22**. Then 41's across = `x0` + 14.26 sin θ = **−5.56**; −15.22 +
-10.30 = **−4.92**, a few millimetres on the little finger's side of the middle's axis: where a
-point of the thenar crease near its proximal end may lie, and not where the carpometacarpal joint's
-centre lies. Every across in this part is written from the index's, so it moves with the index: under
-the present code's centred spread (reading (b)) each is 10.35; 9.21 larger (41 at +4.79; +4.28).
+The median man, with the index where section 6's centred knuckle row places it (reading (b) below:
+`a_II` 32.90, `m_II` 80.09, `w_II` 22.46): `x_II(h1)` = 32.903 − 11.985 × 0.105104 = 31.643; `x0`
+= 31.643 + 11.290 + 16.075 − 68.107 × 0.939423 (63.981) = **−4.97**. The woman (`a_II` 29.30,
+`m_II` 73.70, `w_II` 19.56): 28.204 + 9.835 + 13.707 − 57.761 = **−6.02** (−6.015). Then 41's
+across = `x0` + 14.26 sin θ = −4.973 + 9.765 = **+4.79**; −6.015 + 10.299 = **+4.28** from the hand
+bone's axis: **5.56; 4.92 on the little finger's side of the middle finger's axis** (which lies at
++10.35; +9.21), where a point of the thenar crease near its proximal end may lie, and not where the
+carpometacarpal joint's centre lies. Every across in this part is written from the index's, so it
+moves with the index; measured from the middle's axis none of them depends on how the knuckle row is
+placed across (the commit before this one wrote them with the middle on the bone's axis, each
+10.35; 9.21 smaller). Over review 4's grid 41's across from the bone ranges −3.09 to +12.27;
+−1.59 to +10.37.
 **Depth: 0**, the plane of the fingers' nodes (the engine's own; not sourced: B10 has no depths).
 **Not derivable: the joint's own centre** (its across and depth, and its place along beyond 41's):
 it needs a source that places the first carpometacarpal joint in the hand's frame (request 4). The
 node `thumb.cmc` is landmark 41 on the measured axis, named for the joint it stands for until then,
-and says so (a number `stands_for`, the engine's own words, or the coder's equivalent).
+and says so (a number `stands_for` = landmark 41, the engine's own words, or the coder's
+equivalent). **How much rests on "41 on the axis":** θ does not (it uses dimensions 2 and 3 only).
+If 41 lay 10 or 20 mm off the axis, its foot on the axis would move from 1.450 to 1.491 or 1.613 cm
+(man) and from 1.520 to 1.565 or 1.703 cm (woman): **under 2 mm along** (0.40 or 1.61; 0.46 or
+1.84 mm at the median scale). **Its across would move by the whole offset, 10 to 20 mm**, two to
+four times its computed distance from the middle's axis (5.56; 4.92). So the cmc node's across is
+set by the on-axis assumption, not by the web-1 rule.
 
 *4. The chain.* One more digit of the chain `fingers` (`Chain` has one parent for all its digits:
 `hand_l.tail`), first in the order across the hand from the thumb's side, so the chain's numbers move
 from `index.mcp` to `thumb.cmc`. Joint words: `cmc`, `mcp`, `ip`, `tip`, `nail`, the thumb's own
 joints (section 2's "`mcp`, `pip`, `dip` each" is for the four fingers; a thumb node called `mcp`
-at the carpometacarpal place would name the wrong joint: the lead may overrule this naming). Kinds
+at the carpometacarpal place would name the wrong joint). **`cmc` and `mcp` each carry
+`stands_for`:** `cmc` landmark 41, `mcp` landmark 40. Landmark 40 is not shown to be the
+metacarpophalangeal joint's centre: A9's "Sources disagree" says the thumb's proximal phalanx is
+anatomically the longer bone, yet 40 to 15 (2.11; 1.92) is shorter than 15 to 33 (3.45; 3.08), and
+B10's flag (b) leaves 40 and 41 unresolved; the node is named for the joint it stands for, as `cmc`
+is. Kinds
 and rays as the fingers': `cmc`, `mcp`, `ip`, `nail` are `Place`s with a ray to the back of the hand
 `[0, 0, −1]`, `tip` an `Extreme` along the thumb `[cos θ, sin θ, 0]`. Each segment is `s` times its
 printed spacing (the chain has no frame joint: it starts on the wrist line, and `s` is the fingers'
 `scale`), so the segments from 41 sum to `s` × the link exactly.
 
-| Node | Place along the thumb's axis from the wrist line (cm × `s`) | Segment from the node before | Height; across (median, mm) | Numbers it carries (source) |
+| Node | Place along the thumb's axis from the wrist line (cm × `s`) | Segment from the node before | Height; across from the hand bone's axis (median, mm) | Numbers it carries (source) |
 |---|---|---|---|---|
-| `hand_l.thumb.cmc` | 1.45; 1.52 (41) | (from `hand_l.tail`: `t` = (10.40 − 87.765)/87.765 = −0.88156; (11.29 − 82.240)/82.240 = −0.86274, offset across −5.56; −4.92) | 10.40, −5.56; 11.29, −4.92 | `along` 14.26; 15.28 (derived), `from_wrist`, `across` and `axis_at_wrist` (`x0`) (own), `turn` θ (derived from filed, degrees), `tip_from_wrist` 98.86; 93.35 (filed share), `link` 121.38; 111.09 (`s` × 12.34; × 11.05), `height_filed`, `tip_to_wrist_filed`, `link_filed`; and the chain's numbers |
-| `hand_l.thumb.mcp` | 8.23; 7.57 (40) | 66.69; 60.82 (`s` × 6.78; × 6.05) | 59.00, 40.10; 56.22, 36.07 | `metacarpal` (derived: dimension 7 less 41's place), `metacarpal_filed` |
-| `hand_l.thumb.ip` | 10.34; 9.49 (15) | 20.75; 19.30 (`s` × 2.11; × 1.92) | 74.13, 54.31; 70.48, 49.08 | `proximal`, `proximal_filed`, `breadth` `σ` × 2.40; × 2.06 = 23.43; 20.25, `breadth_filed` |
-| `hand_l.thumb.tip` | 13.79; 12.57 (33) | 33.93; 30.96 (`s` × 3.45; × 3.08) | 98.86, 77.55; 93.35, 69.95 | `distal`, `distal_filed` |
-| `hand_l.thumb.nail` | 0.6 of the distal past the IP: 12.41; 11.34 | (back 0.4 of the distal from the tip) | 88.97, 68.25; 84.20, 61.60 | `at` 0.6, `width` 0.8 of the IP breadth, `length` 0.5 of the distal (the engine's own, as the fingers') |
+| `hand_l.thumb.cmc` | 1.45; 1.52 (41) | (from `hand_l.tail`: `t` = (10.40 − 87.765)/87.765 = −0.88156; (11.29 − 82.240)/82.240 = −0.86274, offset across +4.79; +4.28) | 10.40, 4.79; 11.29, 4.28 | `stands_for` landmark 41; `along` 14.26; 15.28 and `from_wrist` (its height, `along` × cos θ) (both derived, on 41 lying on the axis), `across` and `axis_at_wrist` (`x0`) (own), `turn` θ (derived from filed, the frame's convention, degrees), `tip_from_wrist` 98.86; 93.35 (filed share), `link` 121.38; 111.09 (`s` × 12.34; × 11.05), `height_filed`, `tip_to_wrist_filed`, `link_filed`; and the chain's numbers |
+| `hand_l.thumb.mcp` | 8.23; 7.57 (40) | 66.69; 60.82 (`s` × 6.78; × 6.05) | 59.00, 50.45; 56.22, 45.28 | `stands_for` landmark 40; `metacarpal` (derived: dimension 7 less 41's place), `metacarpal_filed` |
+| `hand_l.thumb.ip` | 10.34; 9.49 (15) | 20.75; 19.30 (`s` × 2.11; × 1.92) | 74.13, 64.66; 70.48, 58.29 | `proximal`, `proximal_filed`, `breadth` `σ` × 2.40; × 2.06 = 23.43; 20.25, `breadth_filed` |
+| `hand_l.thumb.tip` | 13.79; 12.57 (33) | 33.93; 30.96 (`s` × 3.45; × 3.08) | 98.86, 87.90; 93.35, 79.16 | `distal`, `distal_filed` |
+| `hand_l.thumb.nail` | 0.6 of the distal past the IP: 12.41; 11.34 | (hangs from `tip`, back 0.4 of the distal; the nodes view draws a tip-to-nail link) | 88.97, 78.60; 84.20, 70.81 | `at` 0.6, `width` 0.8 of the IP breadth, `length` 0.5 of the distal (the engine's own, as the fingers') |
+
+(Across from the middle finger's axis, each figure is 10.35; 9.21 smaller: 41 at −5.56; −4.92, the
+tip at 77.55; 69.95.)
 
 *5. Web 1* (`hand_l.web.1`, an `Extreme` toward the wrist `[−1, 0, 0]`, as webs 2 to 4): at `h1`,
-68.11; 63.31 (filed: crotch 1 over the middle's height, 0.356002; 0.353007 of `L`), across midway
-between the thumb's axis and the index's axis at that height, as the other webs are: `x_II(h1)` +
-((`w_II`/2)/cos 6° + `r_T`/cos θ)/2 = 21.294 + 13.682 = **34.98**; 18.996 + 11.771 = **30.77**. The
-point where the two borders meet (the closure's) lies 2.39; 1.94 nearer the index, since the thumb
-is broader across the hand than the index; between two fingers the two differ by a quarter of their
-breadths' difference, under 0.6.
+68.11; 63.31 (filed: crotch 1 over the middle's height, 0.356002; 0.353007 of `L`), across **at
+the point where the two borders meet**, the web's closure under part 3's own rule: `x_II(h1)` +
+(`w_II`/2)/cos 6° = 31.643 + 11.290 = **42.93**; 28.204 + 9.835 = **38.04** from the hand bone's
+axis (32.58; 28.83 from the middle's). Midway between the thumb's axis and the index's, as webs 2
+to 4 are placed, would lie 2.39; 1.94 farther toward the thumb (45.33; 39.98), since the thumb is
+broader across the hand than the index; between two fingers the two differ by a quarter of their
+breadths' difference, under 0.6, and there midway stands. Web 1 to the thumb's tip is then 5.54;
+5.06 cm in Greiner's units.
 
 *6. Counts.* A hand: 5 digits × 5 + 4 webs = 29 nodes; two hands 58; the plan on a median body 52 +
 58 = 110; with the body's 353, 463, under the ceiling of 1,024. The nodes view still lists at most
@@ -3905,9 +3970,10 @@ breadths' difference, under 0.6.
 *7. Rig (build item 27).* Today the thumb hangs, as the fingers do, from the frame's knuckle; the
 skeleton has no thumb bone and no joint at the wrist's side but `hand_l.head`, the wrist. Item 27's
 one bone a joint gives the thumb three (metacarpal from `cmc` to `mcp`, proximal to `ip`, distal to
-`tip`) under `hand_l`, and the nodes then hang from them with the same numbers; a metacarpal bone
-whose head is landmark 41 is not the joint's centre, and item 27 must either say so on the bone or
-wait for request 4.
+`tip`) under `hand_l`, and the nodes then hang from them with the same numbers. A metacarpal bone
+pivoting at landmark 41 would pose the thumb about a point that is not the joint's centre and whose
+across moves 10 to 20 mm with the on-axis assumption alone (part 3): **the rig's thumb metacarpal
+waits for request 4**; the nodes stand meanwhile, labelled.
 
 *8. Relations, refused by name* (as the fingers': `PlanRefused::Hand(Relation{digit: "thumb", ..})`).
 All but the last are shares of `L` alone, one number a sex, so they hold on every body if they hold
@@ -3923,11 +3989,13 @@ throwaway program, std only, the corpus's data file read as written).
 - "the thumb's tip below the index's PIP": 98.86 < 134.43; 93.35 < 125.71 (35.57; 32.35 to spare;
   with the thumb laid along the index, its 13.79 cm would reach Greiner's index PIP at 7.68 + 6.08 =
   13.76: the rows' own sign that the thumb's tip and the index's PIP are of one scale).
-- "the thumb's base inside the knuckles' band" (41's across between the little's ulnar edge and the
-  index's radial edge, `B` wide): on all 4,476 bodies, at least **28.20; 24.85** inside the radial
-  edge and **42.09; 38.68** inside the ulnar edge, under either spread of reading (b). No relation asks
-  41 to lie on the thumb's side of the middle's axis: on the median two it does not, and over the grid
-  it ranges −13.97 to +2.71; −11.35 to +1.75 (under reading (b)), as a thenar-crease point may.
+- "the thumb's base within the hand's breadth" (41's across within `hand_breadth`/2 of the bone,
+  the knuckle row's own bounds, section 6): on the median two 39.34; 34.79 inside the radial edge
+  and 48.92; 43.36 inside the ulnar; on all 4,476 bodies at least **28.20; 24.85** and **42.09;
+  38.68** (the same with the middle on the bone's axis, since 41 moves with the row). No relation
+  asks 41 to lie on the thumb's side of the middle's axis: on the median two it does not, and over
+  the grid its across from the middle's axis ranges −13.97 to +2.71; −11.35 to +1.75 (from the bone,
+  −3.09 to +12.27; −1.59 to +10.37), as a thenar-crease point may.
 - No row gives a breadth of the hand with the thumb, so no relation holds the thumb inside one.
 
 *9. Source ranges* (section 11's rule: a human range, mean ± 3 SD of Greiner's sample, each printed
@@ -3941,7 +4009,7 @@ lies inside its range.
 |---|---|---|
 | `tip_from_wrist` | 0.516744; 0.520517 of `L` | [0.40201, 0.63154]; [0.39702, 0.64408] (dimension 2 over 23) |
 | chain to the tip, `c` | 0.708997; 0.704596 of `L` | [0.57440, 0.84366]; [0.55786, 0.85142] (3 over 24) |
-| `turn` θ | 43.211°; 42.375° | [27.25°, 55.54°]; [24.26°, 55.82°] (cos θ: 2 over 3) |
+| `turn` θ (the frame's convention, part 2) | 43.211°; 42.375° | [27.25°, 55.54°]; [24.26°, 55.82°] (cos θ: 2 over 3) |
 | `link`, 41 to the tip | 0.634447; 0.619395 of `L` | [0.52300, 0.74595]; [0.50294, 0.73591] (6 over 24) |
 | node 40's place along | 0.423136; 0.424327 of `L` | [0.31329, 0.53304]; [0.30625, 0.54247] (7 over 24) |
 | `proximal` | 0.108483; 0.107623 of `L` | [0.06194, 0.15505]; [0.05856, 0.15671] (8 over 24) |
@@ -3952,44 +4020,75 @@ lies inside its range.
 | every across, `x0`, depth, the palmar angle, the nail | the engine's own | not sourced: no row gives them |
 
 *10. Readings the coder had to choose, resolved.*
-- **(b) The middle's knuckle against the even spread.** The middle's MCP is the frame's knuckle in
-  every coordinate: the corpus frame's knuckle is the middle finger's (`frame.rs`) and the hand link
-  runs on the bone's axis to the middle's tip, so the middle lies on that axis. The four centres keep
-  the even spacing the code computes, (`B` − `w_II`/2 − `w_V`/2)/3 = 22.55; 20.09, counted from the
-  middle (index +1, ring −1, little −2 spacings); the band of the knuckles, `B` wide, is then not
-  centred on the bone: its middle lies 10.35; 9.21 toward the little finger. **A finding for the
-  lead: the present code centres the band and so puts the middle's MCP and tip 10.35; 9.21 toward
-  the thumb, off the frame's knuckle** (its report says 4 to 5 mm; its own construction gives 10.35;
-  9.21). Under this reading the relation "knuckle within the hand's breadth (`B`/2)" becomes "within
-  the band", since the little's centre (−45.11; −40.18) lies past `B`/2 (44.13; 39.08); the field's
-  palm, centred on the bone, is the engine's own and not this item's.
+- **(b) The middle's knuckle against the even spread: the row stays centred on the bone, as the
+  code has it** (the lead's decision, 2026-12-07, reversing the first text of this part). The
+  frame's knuckle is the middle finger's (`frame.rs`) and the hand link runs wrist to knuckle to
+  tip, so the frame's knuckle gives the row's place **along** the hand. Across, the four centres are
+  spread evenly over `B`, centred on the bone, at steps of (`B` − `w_II`/2 − `w_V`/2)/3 = 22.55;
+  20.09, which puts the middle's MCP **10.35; 9.21 toward the thumb** on the median two (8.64 to
+  12.52; 7.95 to 10.89 over the grid; the code's report said 4 to 5 mm). The reason: the palm
+  (`homo.rs`'s knuckles station) is centred on the bone and its breadth is the hand's, so with the
+  middle on the bone's axis the little finger's knuckle centre (−45.11; −40.18) would lie past the
+  palm's edge (−44.13; −39.08) on all 4,476 bodies. The relation stays "knuckle within
+  `hand_breadth`/2". Labelled the engine's own, to be revisited with the rig's item (27) and with any
+  source that places the metacarpal heads across (anatomically the row II to V is lopsided about ray
+  III). Every across of the thumb in this part is written under this layout; measured from the
+  middle's axis they are as before.
 - **(d) Which way each 6 degrees turns.** The coder's reading is the text's: each finger's axis at 6°
   from the middle's, not added up, the index toward the thumb (+6), the ring and the little away (−6),
-  so the ring and the little are parallel. Two things follow, for the lead: the turned tip falls
-  short of its measured height by the chain × (1 − cos 6°), 0.53, 0.53, 0.36 on the man's index,
-  ring and little; by this part's rule (a measured height binds, an angle of the engine's own does
-  not) the chain should be (height − MCP)/cos 6°. And Greiner's rows, read as the thumb's are (cos of
-  the angle = height over tip to wrist crease), give the fingers at 13.6°, 3.7°, 13.1°, 24.6°;
-  13.7°, 4.3°, 13.0°, 24.8° (index, middle, ring, little) from the wrist line's normal, their sides
-  not printed: the photographed spread, wider than 6°. The thumb takes its rows' angle because its
-  chain has no other way to meet both measured numbers; the fingers' chains start at the frame's
-  knuckle and meet their heights at any turn, so their 6° stays the engine's own unless the lead
-  decides otherwise.
+  so the ring and the little are parallel. **The 6° stays as the engine's own rest pose and is
+  marked unresolved, item `fabrica.12.pose`** (the lead's decision, 2026-12-07; section 11's rule: a
+  default a source contradicts, not yet resolved, carries no source range). Greiner's rows read the
+  thumb's way (cos of the angle = height over tip to wrist crease) give the fingers at 13.6°, 3.7°,
+  13.1°, 24.6°; 13.7°, 4.3°, 13.0°, 24.8° (index, middle, ring, little) from the baseline's normal,
+  their sides not printed: a spread hand as measured, at least about 9.4° wider than 6° even
+  measured from the middle (the little at least 20.9°). For digits 2 to 5 that reading is better
+  founded than the thumb's (B10's definitions make metacarpal link and link collinear, and the rows
+  close on that axis: 18.51; 19.45; 18.50; 15.99 against the printed tip to wrist crease). **The
+  segment lengths stay as filed** (section 6: from the tip shares as if straight) and are not
+  lengthened to reach posture-dependent heights; **the tips' share heights become comparisons, not
+  constraints**: the turned tips are reported 0.53, 0.53, 0.36 (man) and 0.51, 0.49, 0.34 (woman)
+  low. **The rest pose so mixes the survey's thumb convention with an unsurveyed finger spread until
+  `fabrica.12.pose` is resolved.**
 - **(f) The table's figures against Greiner's rows.** The coder's readings are right; section 6's
   table and figures are corrected above to the rows at the median man's scale (the knuckle 87.8, not
   87.7; the index MCP 80.1, its chain 97.3; the woman's distal 24.7 and chain 97.1).
 
-*11. A finding on request 1.* A9 already types every joint circumference request 1 asks for, by sex
+*11. Request 1 withdrawn.* A9 already types every joint circumference request 1 asked for, by sex
 with SDs and a scan leaf each (dimensions 5, 14, 16, 26, 28, 38, 40, 50, 52; the thumb's IP 7.23 ±
-0.29; 6.30 ± 0.25), and A9's second check re-opened one of them (dimension 40) and verified it. B10
-did not type them; the text said "untyped" of B10 only. Whether A9's rows serve section 6's
-thickness, or are typed again, is the lead's; nothing here derives a thickness.
+0.29; 6.30 ± 0.25), and A9's second check re-opened one of them (dimension 40) and verified it. A9
+lacks none of the nine, so the request is withdrawn whole.
+
+*12. The fingers' thickness, owed as text (item `fabrica.12.thickness`).* Section 6's thickness is
+to be built from A9's circumferences and the joint breadths by section 6's ellipse rule
+(`other_half`), one scale for both (`σ`, as A9's join note scales breadths and circumferences by hand
+breadth). The text must say what the rule does where a section comes out deeper than broad: from
+the means a Ramanujan ellipse gives thickness over breadth from 0.794 (the man's little DIP) to
+1.022 at **the woman's middle PIP** (C/π 1.951 against breadth 1.93: a thickness of 1.972 against
+1.93 cm), and ratios of means are not one person's pair. Not derived here.
+
+*13. Dimensions 1 and 68.* **Dimension 1** (thumb length, 6.97; 6.35 cm) is not used: its base
+landmark is not filed (B10: "the digit's base landmark"). In this part's geometry web 1 to the tip is
+5.54; 5.06 cm, and 6.97 cm back from the tip along the axis reaches a height of 4.95 cm, 1.96 below
+crotch 1; request 5 asks for the landmark. **Dimension 68** (wrist to thumbtip, 12.45; 11.77) is
+inconclusive: the tip lies 12.76; 11.58 from the middle's axis at the wrist line and 12.33; 11.03
+from 41, and neither point matches both sexes.
+
+**Decisions, as taken by the lead (2026-12-07).**
+- Joint words: `cmc` (stands for landmark 41), `mcp` (stands for landmark 40), `ip`, `tip`, `nail`.
+- The thumb is first in the chain `fingers`.
+- Web 1 at the point where the two borders meet.
+- The straight chain is coded, as the engine's convention until request 5; θ is the frame's
+  convention, its window stated.
+- The knuckle row stays centred on the bone (reading (b)); the fingers' 6° stays as the engine's
+  rest pose, unresolved (`fabrica.12.pose`).
+- The rig's thumb metacarpal waits for request 4.
 
 **Requests to the research side** (from sections 11 and 12, 2026-12-07; nothing waits on them but
 what each names):
 
-1. Greiner 1991's joint circumferences typed from the source (dimensions 5, 14, 16, 26, 28, 38,
-   40, 50, 52, by sex with SDs): section 6's thickness needs them.
+1. Withdrawn: Greiner 1991's joint circumferences (dimensions 5, 14, 16, 26, 28, 38, 40, 50, 52)
+   are typed in A9, by sex with SDs ("The thumb, placed", part 11).
 2. Greiner 1991's index-finger page read: whether its distal link is printed as the middle
    finger's (2.84; 2.55) by a duplicated page, and its true value (item 23 derives 2.49; 2.26 until
    then).
@@ -3998,10 +4097,13 @@ what each names):
    metacarpal's axis, along from the wrist crease, and its depth toward the palm), by sex, from an
    open measured source: "The thumb, placed" stands landmark 41 in for it until then.
 5. Greiner 1991's definitions read from pp. 19 to 29: landmarks 40 and 41 (and which ends the
-   thumb's metacarpal link joins), and dimensions 62 (hand breadth, digitizer), 67 (wrist to index
-   finger) and 68 (wrist to thumbtip, 12.45; 11.77): if dimension 68 is a straight distance from a
-   named wrist point to the thumb's tip in the photographed pose, it places the thumb across, which
-   no row does now.
+   thumb's metacarpal link joins: this decides between the straight chain the engine codes and the
+   bent chain of B10's wording, "The thumb, placed", part 1), whether dimension 3 (tip to wrist
+   crease) is one straight line, dimension 1 (thumb length, 6.97; 6.35) and its base landmark, and
+   dimensions 62 (hand breadth, digitizer), 67 (wrist to index finger) and 68 (wrist to thumbtip,
+   12.45; 11.77): if dimension 68 is a straight distance from a named wrist point to the thumb's tip
+   in the photographed pose, it places the thumb across, which no row does now (as the rows stand it
+   is inconclusive, part 13).
 
 ## Decided: generators within generators (2026-12-04)
 
