@@ -1915,8 +1915,9 @@ measured from the middle, 7.12; past a tilted end `e` its `κ_e` times its secti
 2.5). The supremum is not the stations' greatest: with 7.12's separate `q₊` and `q₋`, each a
 7.1 profile with its own end slopes, one can rise early and the other late, and the ratio
 between two stations can exceed both (review 13: `q₊` 0.98, 1, 4 and `q₋` 0.30, 0.25, 1, the
-piece before the middle station 0.02 long; 4.0 at the stations, 4.586 inside the piece, at
-`f = 0.21`). Any number at least `μ_i` may stand for it (Lemma 2 asks `μ ≥ μ_i`), and the
+piece before the middle station 0.02 long; 4.0 at the stations, 4.577 inside the piece, at
+`f = 0.21`: by hand with the code's harmonic slopes, 4.57654 at `f = 0.20`, 4.57741 at 0.21 and
+4.57663 at 0.22, review 8; 4.586 was written here first). Any number at least `μ_i` may stand for it (Lemma 2 asks `μ ≥ μ_i`), and the
 build uses an upper bound; both the build's bounds below (the safe ratio, and P6's per-piece
 bound in (i) (B)) are pointwise and bound this supremum, so the build is unaffected by the
 correction: it was a fault of this text, not of the build, provided `m_min` is the least half
@@ -2514,10 +2515,12 @@ recent coder held).
   `k_g` and more least fill (never more than M1's `w_g / 4`). *Held by:* checks 2 and 3 (3
   one-sided), and the seeded faults `k_g = w_g` and `ρ` dropped; and a check with a bone whose
   ratio peaks between stations (review 13's: `q₊` 0.98, 1, 4, `q₋` 0.30, 0.25, 1, the piece
-  before the middle station 0.02 long; 4.0 at the stations, 4.586 inside), where the bound
-  must be at least the supremum, with the seeded fault "the ratio read at stations only"
-  seen failing. The same check holds (A)'s `m_min` as the least half size anywhere along the
-  bone.
+  before the middle station 0.02 long; 4.0 at the stations, 4.577 inside: 4.57654, 4.57741 and
+  4.57663 at `f` = 0.20, 0.21 and 0.22), where the bound must be at least the supremum, with the
+  seeded fault "the ratio read at stations only" seen failing. The same check holds (A)'s
+  `m_min` as the least half size anywhere along the bone. Check 3 (the wedge) stays owed to (h):
+  (B) does not reach it, since swells keep `r_max / r_min` bit for bit, so the wedge of two
+  swells reads the same under (A) and (B).
 
 **Not in either item:** the recipe's word for a group and `model_schema`; homo's head, hand and
 foot groups ((c′)) and their bands read on the built body; the enclosure of named groups; the
@@ -2567,12 +2570,13 @@ its cull 7.9's with widths at most `K`, and which region it covers is not decide
 lowers its group's least fill (c). 7.12's `4k`, if loose, makes `μ_i` larger than it need be, and
 so `k_g` smaller: safe.
 
-**A fault of the code, to fix (not of this text; review 13).** A named group of one part is
-inert in value ((c): `V = F` at any width), but `caro.rs:1833-1839` refuses `group_seam_across`
-for any named group, one part included: naming a lone part that has a seam to a neighbour
-refuses a body that built before. The code is to exempt one-part groups from that refusal
-(they have no inside to keep apart), with a check that such a body builds bit for bit as
-without the name.
+**A fault of the code, fixed (not of this text; review 13).** A named group of one part is
+inert in value ((c): `V = F` at any width), but the build refused `group_seam_across` for any
+named group, one part included: naming a lone part that has a seam to a neighbour refused a body
+that built before. Fixed in `0c52abd6`: one-part groups are exempt from that refusal (they have
+no inside to keep apart), held by `a_lone_named_part_with_a_seam_builds_as_without_the_name`
+(`caro/tests/groups.rs`: such a body builds bit for bit as without the name, and a seam into a
+group of two is still refused).
 
 ## 8. Where the same facts are published
 

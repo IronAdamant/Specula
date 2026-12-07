@@ -165,7 +165,7 @@ pub struct Swell {
 
 /// A group of a body's parts with a metric join width of its own (DISTANCE_FIELDS.md 7.16):
 /// its parts are joined among themselves at the value width `k_g = ↓(width / μ_g)` (`μ_g` at
-/// least each member's ratio, here the safe `L R₀ / m_min` of a bone and `r_max / r_min` of a
+/// least each member's ratio: P6's per-piece bound of a bone, never above its safe `L R₀ / m_min`, and `r_max / r_min` of a
 /// swell), and the group is then joined to the rest of the body at the body's width. `width`
 /// is in metres, from 0 to the body's width; a part is in at most one group.
 #[derive(Clone, Debug, PartialEq)]
@@ -175,11 +175,12 @@ pub struct Group {
 }
 
 /// What a body made of a group it was given ([`Flesh::named`]): the group's index (its least
-/// part), its metric width, its ratio `μ_g` (rounded up) and the part that sets it, and its
-/// value width `k_g` (rounded down). A group of one part is **inert** (7.16 (c): `V = F` at any
-/// width): its `value_width` is `None`, it takes no `k_g` and no B7, and its given width is not
-/// used; a second member makes the width act.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// part), its metric width, its ratio `μ_g` (rounded up) and the part that sets it, its value
+/// width `k_g` (rounded down), the ratio the safe bound alone would have given (7.16 (i) (A)),
+/// and each member's ratios. A group of one part is **inert** (7.16 (c): `V = F` at any width):
+/// its `value_width` is `None`, it takes no `k_g` and no B7, and its given width is not used; a
+/// second member makes the width act.
+#[derive(Clone, Debug, PartialEq)]
 pub struct GroupFacts {
     pub group: u8,
     pub members: usize,
@@ -187,6 +188,21 @@ pub struct GroupFacts {
     pub ratio: f32,
     pub ratio_part: usize,
     pub value_width: Option<f32>,
+    /// The greatest of the members' safe ratios (`L R₀ / m_min` of a bone): `μ_g` before (B).
+    pub safe_ratio: f32,
+    /// Each member's ratios, by part (rising).
+    pub parts: Vec<MemberRatio>,
+}
+
+/// One member's ratios (7.16 (i) (B)): the part, the ratio used (P6's per-piece bound of a bone,
+/// never above its safe ratio; a swell's `r_max / r_min`), the safe ratio, and `β_i` (a bone's
+/// `m_min / L`; infinite for a swell), which B7 holds `3 k_g / 2` under.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MemberRatio {
+    pub part: usize,
+    pub ratio: f32,
+    pub safe: f32,
+    pub beta: f32,
 }
 
 /// Why a body could not be made: a code, the bone or swell it is about (or the group of 7.8,
@@ -1530,14 +1546,128 @@ fn make_seams(bones: &[Bone], parts: &[Part], of: &[PartOf], joints: &[Joint], s
     Ok(out)
 }
 
-/// A part's ratio `μ_i` and `β_i` for 7.16, from its stored numbers before the reach is
-/// widened (the safe ratio of 7.16 (i) (A)): a bone's `L R₀ / m_min` (rounded up; `L` its
-/// divisor, one over its least knot under 7.13) and `m_min / L` (rounded down); a swell's
-/// `r_max / r_min` and no `β`. At least 1.
-fn part_ratio(p: &Part) -> (f32, f32) {
+/// How many cuts each of a bone's pieces is read in for 7.16 (i) (B)'s ratio. On each cut every
+/// profile's least and greatest are found in closed form ([`value_span_on`]), so the bound holds
+/// between the stations as at them; more cuts only tighten it.
+const RATIO_CUTS: usize = 64;
+
+/// The relative spare a bone's `μ_i` carries for its `f64` roundings (as (A)'s `R₀` did), before
+/// it is rounded up to an `f32`.
+const RATIO_SPARE: f64 = 1e-6;
+
+/// The least and the greatest of a Hermite piece on `[f0, f1]` within `[0, 1]`, in `f64` (at an
+/// end of the cut or where its slope is nothing), with [`value_span`]'s spare.
+fn value_span_on(c: [f32; 4], f0: f64, f1: f64) -> (f64, f64) {
+    let [y0, y1, m0, m1] = c.map(f64::from);
+    let at = |f: f64| {
+        let g = 1.0 - f;
+        (1.0 + 2.0 * f) * g * g * y0 + f * f * (3.0 - 2.0 * f) * y1 + f * g * g * m0 - f * f * g * m1
+    };
+    let (c2, c1, c0) = (6.0 * y0 + 3.0 * m0 - 6.0 * y1 + 3.0 * m1, -6.0 * y0 - 4.0 * m0 + 6.0 * y1 - 2.0 * m1, m0);
+    let (a, b) = (at(f0), at(f1));
+    let (mut lo, mut hi) = (a.min(b), a.max(b));
+    let mut look = |f: f64| {
+        if f > f0 && f < f1 {
+            let v = at(f);
+            lo = lo.min(v);
+            hi = hi.max(v);
+        }
+    };
+    if c2 != 0.0 {
+        let disc = c1 * c1 - 4.0 * c2 * c0;
+        if disc >= 0.0 {
+            let r = disc.sqrt();
+            look((-c1 + r) / (2.0 * c2));
+            look((-c1 - r) / (2.0 * c2));
+        }
+    } else if c1 != 0.0 {
+        look(-c0 / c1);
+    }
+    (lo - 1e-12 * lo.abs(), hi + 1e-12 * hi.abs())
+}
+
+/// 7.16 (i) (B): a bone's `μ_i = L · max(sup_t M(t) / m(t), max_e κ_e M_e / m_e)` from P6's
+/// per-piece bound, in `f64` before its rounding. On each cut of each piece `M / m` is at most
+/// `max(1, Q) / min(1, q_min)` where the squareness is 2 all along and `√(1 + Q²) / min(1,
+/// q_min)` elsewhere (7.12: the section lies in its box, each half of a round one in half an
+/// ellipse), `Q` and `q_min` the greatest and least of `q⁺` and `q⁻` on the cut; past each end
+/// its `κ` (7.3's tilted cap, [`cap_kappa`]) times its section's. `L` is the bone's divisor
+/// (one over its least knot under 7.13).
+fn bone_ratio(b: &Shaft) -> f64 {
+    let faults = group_faults();
+    let pieces = b.count.saturating_sub(1).max(1);
+    let quotient = |round: bool, qlo: f64, qhi: f64| {
+        let most = if round { qhi.max(1.0) } else { (1.0 + qhi * qhi).sqrt() };
+        most / qlo.min(1.0)
+    };
+    let both = |p: &Piece, f0: f64, f1: f64| {
+        let (qlo, qhi) = value_span_on(p.q, f0, f1);
+        if b.plain || faults.back_dropped {
+            return (qlo, qhi);
+        }
+        let (blo, bhi) = value_span_on(p.qb, f0, f1);
+        (qlo.min(blo), qhi.max(bhi))
+    };
+    let round_at = |p: &Piece, f: Option<usize>| match (b.plain, f) {
+        (true, _) => b.gauge == Gauge::Two,
+        (false, Some(e)) => p.p[e] == 2.0,
+        (false, None) => p.p == [2.0, 2.0, 0.0, 0.0],
+    };
+    let mut most = 0.0f64;
+    for p in &b.pieces[..pieces] {
+        let round = round_at(p, None);
+        if faults.ratio_at_stations {
+            for f in [0.0, 1.0] {
+                let (lo, hi) = both(p, f, f);
+                most = most.max(quotient(round, lo, hi));
+            }
+            continue;
+        }
+        for s in 0..RATIO_CUTS {
+            let (lo, hi) = both(p, s as f64 / RATIO_CUTS as f64, (s + 1) as f64 / RATIO_CUTS as f64);
+            most = most.max(quotient(round, lo, hi));
+        }
+    }
+    for (side, (j, e)) in [(0usize, 0usize), (pieces - 1, 1usize)].into_iter().enumerate() {
+        let p = &b.pieces[j];
+        let kappa = if faults.kappa_dropped { 1.0 } else { cap_kappa(b.cap[side], b.cap_one[side]) };
+        let (q, qb) = (f64::from(p.q[e]), f64::from(if b.plain || faults.back_dropped { p.q[e] } else { p.qb[e] }));
+        most = most.max(kappa * quotient(round_at(p, Some(e)), q.min(qb), q.max(qb)));
+    }
+    f64::from(b.lip) * most
+}
+
+/// 7.3's tilted cap's `κ` from the numbers the field itself uses: past the end the cap's value
+/// in a direction at `cos φ = c` from the axis is `√(one c² + 1 − c²) − σ c` of the distance
+/// (`one` the stored `1 + σ²`, at least 1), least on the axis where `σ > 0`, so `κ = 1 / (√one − σ)`
+/// (`σ⁺ + √(1 + σ⁺²)` when `one` is exact), and 1 where `σ ≤ 0`. Infinite where the stored
+/// numbers leave no room (the safe ratio is then used).
+fn cap_kappa(sigma: f32, one: f32) -> f64 {
+    let (sigma, one) = (f64::from(sigma), f64::from(one));
+    if sigma <= 0.0 {
+        return 1.0;
+    }
+    let room = one.sqrt() - sigma;
+    if room > 0.0 { 1.0 / room } else { f64::INFINITY }
+}
+
+/// A part's ratio for 7.16: `(μ_i, the safe ratio, β_i)`, from its stored numbers before the
+/// reach is widened. A bone's `μ_i` is P6's per-piece bound ([`bone_ratio`], with a spare of
+/// 10⁻⁶ for its `f64` roundings, rounded up), never above the safe ratio of 7.16 (i) (A), `L R₀ / m_min`
+/// (rounded up; `L` its divisor, one over its least knot under 7.13); its `β_i` is `m_min / L`
+/// (rounded down). A swell's both ratios are `r_max / r_min`, and it has no `β`. At least 1.
+fn part_ratio(p: &Part) -> (f32, f32, f32) {
     match p {
-        Part::Bone(b) => (up(f64::from(b.lip) * f64::from(b.radius) / f64::from(b.least)).max(1.0), down(f64::from(b.least) / f64::from(b.lip))),
-        Part::Egg(e) => (up(f64::from(e.most) / f64::from(e.least)).max(1.0), f32::INFINITY),
+        Part::Bone(b) => {
+            let safe = up(f64::from(b.lip) * f64::from(b.radius) / f64::from(b.least)).max(1.0);
+            let raw = bone_ratio(b);
+            let piece = if group_faults().ratio_inward { down(raw) } else { up(raw * (1.0 + RATIO_SPARE)) };
+            (piece.min(safe).max(1.0), safe, down(f64::from(b.least) / f64::from(b.lip)))
+        }
+        Part::Egg(e) => {
+            let mu = up(f64::from(e.most) / f64::from(e.least)).max(1.0);
+            (mu, mu, f32::INFINITY)
+        }
     }
 }
 
@@ -1566,7 +1696,8 @@ fn name_groups(parts: &[Part], of: &[PartOf], bones: usize, groups: &[Group], sm
         }
         // The greatest ratio, and the least part that has it (so that the order given does not
         // matter).
-        let (mut least, mut ratio, mut ratio_part) = (usize::MAX, 1.0f32, usize::MAX);
+        let (mut least, mut ratio, mut ratio_part, mut safe_ratio) = (usize::MAX, 1.0f32, usize::MAX, 1.0f32);
+        let mut ratios = Vec::with_capacity(g.members.len());
         for &m in &g.members {
             let (bone, swell) = who(m);
             let Some(p) = of.iter().position(|o| *o == m) else {
@@ -1580,19 +1711,22 @@ fn name_groups(parts: &[Part], of: &[PartOf], bones: usize, groups: &[Group], sm
             }
             named_of[p] = Some(gi);
             least = least.min(p);
-            let (mu, _) = part_ratio(&parts[p]);
+            let (mu, safe, beta) = part_ratio(&parts[p]);
             let mu = if group_faults().ratio_one { 1.0 } else { mu };
             if mu > ratio || (mu == ratio && p < ratio_part) {
                 (ratio, ratio_part) = (mu, p);
             }
+            safe_ratio = safe_ratio.max(safe);
+            ratios.push(MemberRatio { part: p, ratio: mu, safe, beta });
         }
+        ratios.sort_by_key(|r| r.part);
         let value_width = if group_faults().kg_up { up(f64::from(g.width) / f64::from(ratio)) } else { down(f64::from(g.width) / f64::from(ratio)) };
         let active = g.members.len() >= 2;
         if active {
             // B7: `3 k_g / 2` at most each member's `β_i`, so that Lemma 2 holds (M1, M2).
             for &m in &g.members {
                 let p = of.iter().position(|o| *o == m).unwrap_or(0);
-                let (_, beta) = part_ratio(&parts[p]);
+                let beta = ratios.iter().find(|r| r.part == p).map_or(f32::INFINITY, |r| r.beta);
                 if f64::from(value_width) * 1.5 > f64::from(beta) {
                     let (bone, swell) = who(m);
                     return Err(CaroError { group: Some(gi), ..fail("group_regime", bone, swell, Some(1.5 * f64::from(value_width)), Some((0.0, beta))) });
@@ -1600,7 +1734,7 @@ fn name_groups(parts: &[Part], of: &[PartOf], bones: usize, groups: &[Group], sm
             }
         }
         // A group of one is inert (7.16 (c)): no `k_g`.
-        facts.push(GroupFacts { group: least as u8, members: g.members.len(), width: g.width, ratio, ratio_part, value_width: active.then_some(value_width) });
+        facts.push(GroupFacts { group: least as u8, members: g.members.len(), width: g.width, ratio, ratio_part, value_width: active.then_some(value_width), safe_ratio, parts: ratios });
     }
     Ok((named_of, facts))
 }
@@ -1628,6 +1762,14 @@ pub(crate) struct GroupFaults {
     pub fall_on_seams: bool,
     /// Review 7's S5: `k_g` rounded up.
     pub kg_up: bool,
+    /// (B): a bone's ratio read at its stations only, not between them.
+    pub ratio_at_stations: bool,
+    /// (B): a bone's ratio rounded down (inward), with no spare.
+    pub ratio_inward: bool,
+    /// (B): a formed bone's ratio read without its back (`q⁻` left out).
+    pub back_dropped: bool,
+    /// (B): `κ` past a tilted end taken as 1 (review 8).
+    pub kappa_dropped: bool,
 }
 
 #[cfg(test)]
@@ -1644,6 +1786,10 @@ thread_local! {
             key_plain: false,
             fall_on_seams: false,
             kg_up: false,
+            ratio_at_stations: false,
+            ratio_inward: false,
+            back_dropped: false,
+            kappa_dropped: false,
         })
     };
 }
@@ -1759,7 +1905,7 @@ impl Flesh {
     /// (a group of none), `group_part_unknown`, `group_part_no_flesh`, `group_part_twice` and
     /// `group_part_in_two` (a member that is no part, a bone with no flesh, a part twice in one
     /// group, a part in two groups, the other as `other`), `group_seam_across` (a seam between a
-    /// named group's part and a part outside it, naming both bones, the second as `other`: give
+    /// part of a named group of two or more and a part outside it (a group of one is inert), naming both bones, the second as `other`: give
     /// that joint `Joint::smooth = K`) and
     /// `group_regime` (7.16's B7: `3 k_g / 2` over a member's `m_min / L`). With no group, the body is [`Flesh::jointed`]'s
     /// bit for bit.
@@ -1829,11 +1975,13 @@ impl Flesh {
         let scale = up(widest + 9.0 * k + t);
         let mut seams = make_seams(bones, &parts, &of, joints, smooth)?;
         // 7.16: a seam across a named group's border is refused (its joint is to be given the
-        // body's width, so that it makes no seam).
+        // body's width, so that it makes no seam). A named group of one part is inert (7.16
+        // (c)): it has no inside to keep apart, and its part is read as in no named group here.
+        let acting = |i: usize| named_of[i].filter(|&g| named[g].members >= 2);
         for s in &seams {
             let [a, b] = s.pair.map(usize::from);
-            if named_of[a] != named_of[b] {
-                let g = named_of[a].or(named_of[b]);
+            if acting(a) != acting(b) {
+                let g = acting(a).or(acting(b));
                 // Both bones named: `bone` the one, `other` the other.
                 return Err(CaroError { group: g, other: Some(on[b] as u32), ..fail("group_seam_across", Some(on[a]), None, None, None) });
             }
