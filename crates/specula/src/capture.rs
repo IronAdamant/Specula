@@ -888,7 +888,12 @@ impl Engine {
         let mut draws = Vec::new();
         let mut owners = Vec::new();
         let draw_zone = profile::zone("sight.draws");
+        // The nodes overlay's entity: how its model was drawn is recorded where the draw list
+        // chooses its level (`models::Watched`), and the record's nodes part says it.
+        let watched = opts.overlays.nodes.as_ref().and_then(|o| self.world.find_path(&o.entity).ok()).unwrap_or(0);
+        self.models.watch_entity(watched);
         let (stats, _) = self.build_draws(camera, h, opts.include_ui, opts.lod, false, opts.time_s, &mut draws, Some(&mut owners));
+        self.models.unwatch();
         drop(draw_zone);
         self.lod_capture = stats;
         // Baked GI: the chunks around this camera; `sight_frame gi: "probes"` adds the probes
@@ -1525,9 +1530,14 @@ impl Engine {
         }
         // A person's named nodes (`sight_nodes` with a picture): projected and painted here,
         // placed on the caller's thread; the frame record keeps what was drawn.
-        let mut nodes_drawn = spec.nodes.as_ref().map(|o| crate::nodes_view::paint_on(&self.world, o, camera, w, h, &mut p));
-        if nodes_drawn.is_some() {
+        // (Their labels are laid out here, at the sizes the text pass will draw them.)
+        let labeler = &mut self.labeler;
+        let mut nodes_drawn = spec.nodes.as_ref().map(|o| crate::nodes_view::paint_on(&self.world, o, camera, w, h, &mut p, &mut |t| labeler.measure(t)));
+        if let Some(n) = &mut nodes_drawn {
             report.drawn.push("nodes");
+            // What this capture's draw list recorded for the entity (closed after it ran).
+            let seen = self.models.watch.get();
+            n.surface = (seen.id != 0 && self.world.find_path(&n.entity).ok() == Some(seen.id)).then_some(seen.drawn);
         }
         if let Some(c) = &opts.caption {
             p.label(c, [0.0, 0.0], ov::WHITE, u64::MAX);
@@ -1541,7 +1551,7 @@ impl Engine {
         let font = self.labeler.font_path().map(|f| f.display().to_string());
         let drew = self.labeler.draw(&mut self.gpu, &placed, &mut quads);
         if let Some(n) = &mut nodes_drawn {
-            n.placed(placed.iter().map(|l| l.text.as_str()), matches!(drew, Ok(true)));
+            n.placed(placed.iter().map(|l| (l.text.as_str(), l.rect)), matches!(drew, Ok(true)));
             report.details.push(("nodes", n.to_json()));
         }
         let text = match drew {

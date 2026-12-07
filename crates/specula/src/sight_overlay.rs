@@ -194,6 +194,9 @@ pub struct LabelReq {
     pub priority: u64,
     /// Grid labels have their own budget.
     pub grid: bool,
+    /// A box laid out by its caller (`[x, y, w, h]`, padding included): placed there or not at
+    /// all, never moved.
+    pub at: Option<[f32; 4]>,
 }
 
 /// Draws lines, polygons and dots into overlay records for one view.
@@ -405,12 +408,19 @@ impl Painter {
     /// against the entity labels' budget.
     pub fn legend_label(&mut self, text: &str, anchor: [f32; 2], color: [f32; 4], priority: u64) {
         let text: String = text.chars().take(MAX_LABEL_CHARS).collect();
-        self.labels.push(LabelReq { text, anchor, color, priority: u64::MAX - 64 + priority.min(63), grid: true });
+        self.labels.push(LabelReq { text, anchor, color, priority: u64::MAX - 64 + priority.min(63), grid: true, at: None });
     }
 
     pub fn label(&mut self, text: &str, anchor: [f32; 2], color: [f32; 4], priority: u64) {
         let text: String = text.chars().take(MAX_LABEL_CHARS).collect();
-        self.labels.push(LabelReq { text, anchor, color, priority, grid: false });
+        self.labels.push(LabelReq { text, anchor, color, priority, grid: false, at: None });
+    }
+
+    /// A label at a box its caller laid out (padding included): the text pass places it there,
+    /// or not at all (an overlap with a label placed before it, or the budget).
+    pub fn label_at(&mut self, text: &str, rect: [f32; 4], color: [f32; 4], priority: u64) {
+        let text: String = text.chars().take(MAX_LABEL_CHARS).collect();
+        self.labels.push(LabelReq { text, anchor: [rect[0] + rect[2] * 0.5, rect[1] + rect[3] * 0.5], color, priority, grid: false, at: Some(rect) });
     }
 }
 
@@ -512,7 +522,7 @@ pub fn grid(p: &mut Painter, eye: Vec3, focus: Vec3) -> (f32, usize) {
                     if let Some(s) = p.project(at).filter(|s| s[0] >= 0.0 && s[1] >= 0.0 && s[0] <= w && s[1] <= h) {
                         let name = if along_x { "z" } else { "x" };
                         let pri = 1000 - (i.unsigned_abs().min(999));
-                        p.labels.push(LabelReq { text: format!("{name} {}", fmt(v)), anchor: s, color: GRID_MAJOR, priority: pri, grid: true });
+                        p.labels.push(LabelReq { text: format!("{name} {}", fmt(v)), anchor: s, color: GRID_MAJOR, priority: pri, grid: true, at: None });
                     }
                 }
             }
@@ -528,7 +538,7 @@ pub fn axes(p: &mut Painter, origin: Vec3, axes: [Vec3; 3], length: f32, tips: b
         let tip = origin + axis * length;
         if p.line(origin, tip, color, 2.0) && tips {
             if let Some(s) = p.project(tip) {
-                p.labels.push(LabelReq { text: name.into(), anchor: s, color, priority: u64::MAX / 2, grid: false });
+                p.labels.push(LabelReq { text: name.into(), anchor: s, color, priority: u64::MAX / 2, grid: false, at: None });
             }
         }
     }
@@ -546,7 +556,8 @@ pub struct Placed {
     pub color: [f32; 4],
 }
 
-const PAD: [f32; 2] = [4.0, 2.0];
+/// A label box's padding round its text, pixels.
+pub(crate) const PAD: [f32; 2] = [4.0, 2.0];
 
 /// Places labels greedily by priority, without overlaps: centred on the anchor, else just above,
 /// below, right or left of it; kept inside the image. `measure` gives a text's pixel size.
@@ -559,6 +570,16 @@ pub fn place_labels(mut labels: Vec<LabelReq>, size: [f32; 2], max: usize, measu
         let budget_left = if l.grid { grid_n < GRID_LABELS } else { entity_n < max };
         if !budget_left || l.text.is_empty() {
             skipped += 1;
+            continue;
+        }
+        if let Some(rect) = l.at {
+            // (Laid out by its caller: there or nowhere.)
+            if placed.iter().all(|p| !overlaps(p.rect, rect)) {
+                entity_n += 1;
+                placed.push(Placed { text: l.text, text_origin: [rect[0] + PAD[0], rect[1] + PAD[1]], rect, color: l.color });
+            } else {
+                skipped += 1;
+            }
             continue;
         }
         let t = measure(&l.text);
@@ -790,7 +811,7 @@ mod tests {
     #[test]
     fn labels_never_overlap_and_respect_their_budgets() {
         let mut measure = |t: &str| [t.len() as f32 * 7.0, 14.0];
-        let req = |text: &str, x: f32, y: f32, priority: u64, grid: bool| LabelReq { text: text.into(), anchor: [x, y], color: WHITE, priority, grid };
+        let req = |text: &str, x: f32, y: f32, priority: u64, grid: bool| LabelReq { text: text.into(), anchor: [x, y], color: WHITE, priority, grid, at: None };
         // Ten labels on the same spot: each finds its own place or is skipped.
         let labels: Vec<LabelReq> = (0..10).map(|i| req(&format!("entity_{i}"), 200.0, 150.0, i, false)).collect();
         let (placed, skipped) = place_labels(labels, [400.0, 300.0], 32, &mut measure);

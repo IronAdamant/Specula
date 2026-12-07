@@ -184,8 +184,9 @@ fn check_drawing(j: &Json, d: &Drawing) -> Result<(), String> {
             return Err(format!("link {}-{} is not drawn between two drawn nodes' dots", l.a, l.b));
         }
     }
-    if d.labels.len() > MAX_LABELS {
-        return Err(format!("{} labels", d.labels.len()));
+    let labels = d.spots.iter().filter(|s| s.rect().is_some()).count();
+    if labels > MAX_LABELS {
+        return Err(format!("{labels} labels"));
     }
     if d.dots.len() + d.not_drawn.len() != pixel.len() {
         return Err(format!("{} dots and {} not drawn for {} shown", d.dots.len(), d.not_drawn.len(), pixel.len()));
@@ -205,27 +206,38 @@ fn the_drawing_is_the_answers_own() {
     assert_eq!(d.dots.len() + d.not_drawn.len(), n(&j, &["shown", "nodes"]) as usize);
     assert_eq!(d.lines.len() + d.links_not_drawn, n(&j, &["shown", "links"]) as usize);
     assert!(d.dots.len() > 64 && !d.lines.is_empty(), "the median man fills a front view: {} dots, {} lines", d.dots.len(), d.lines.len());
-    // Labels: the first 64 dots in the answer's order, each anchored above its dot.
-    assert_eq!(d.labels.len(), MAX_LABELS);
-    for (dot, (i, text, anchor)) in d.dots.iter().zip(&d.labels) {
-        assert_eq!((dot.i, *anchor), (*i, [dot.pixel[0], dot.pixel[1] - LABEL_LIFT]));
-        assert!(text.starts_with(&format!("{i} ")), "{text}");
+    // Groups: every dot in exactly one, each labelled from its first member's index.
+    let mut members: Vec<usize> = d.groups.iter().flat_map(|g| g.members.iter().copied()).collect();
+    members.sort_unstable();
+    let mut dots: Vec<usize> = d.dots.iter().map(|x| x.i).collect();
+    dots.sort_unstable();
+    assert_eq!(members, dots);
+    for g in &d.groups {
+        let first = g.members[0].to_string();
+        assert!(g.text.starts_with(&first) || g.text.contains(&format!(": {first}+")), "{g:?}");
     }
+    let mut d = d;
+    let view = a.view.unwrap();
+    lay_out(&mut d, [view.width as f32, view.height as f32], &mut measure);
+    assert_eq!(d.spots.len(), d.groups.len());
+    let laid = d.spots.iter().filter(|s| s.rect().is_some()).count();
+    assert!((1..=MAX_LABELS).contains(&laid), "{laid}");
     // What was cut is said: 329 listed past 256 shown.
     assert_eq!(d.cut_nodes, n(&j, &["cut", "nodes"]) as usize);
     assert!(d.cut_nodes > 0);
     let not_placed = list(&j, "nodes").iter().filter(|v| v.get("placed") == Some(&Json::Bool(false))).count();
     assert_eq!(d.not_drawn.iter().filter(|(_, w)| *w == "not_placed").count(), not_placed);
-    // Painted: a rim and a dot per node, a label request per label.
-    let view = a.view.unwrap();
+    // Painted: a rim and a dot per node, a label request per laid-out label.
     let mut p = Painter::new(view.camera.view_proj(view.width, view.height), view.width, view.height);
-    let painted = paint_read(&d, &mut p);
-    assert_eq!(p.labels.len(), d.labels.len());
+    let (styled, leaders, _) = paint_all(&d, &mut p);
+    let painted: Vec<(usize, [f32; 2])> = styled.iter().map(|s| (s.0, s.1)).collect();
+    assert_eq!(p.labels.len(), laid);
     assert!(p.quads.len() >= 2 * d.dots.len() + d.lines.len());
     assert_eq!(painted.len(), d.dots.len(), "every dot's quad read back");
     // The frame record's words for it give the answer back at the same pixels, every node marked.
-    let mut drawn = NodesDrawn { entity: "/man".into(), view: Some(view), drawing: d.clone(), painted, ..NodesDrawn::default() };
-    drawn.placed(d.labels.iter().take(10).map(|(_, t, _)| t.as_str()), true);
+    let mut drawn = NodesDrawn { entity: "/man".into(), view: Some(view), drawing: d.clone(), painted, leaders, ..NodesDrawn::default() };
+    let reqs: Vec<(String, [f32; 4])> = p.labels.iter().take(10).map(|l| (l.text.clone(), l.at.unwrap())).collect();
+    drawn.placed(reqs.iter().map(|(t, b)| (t.as_str(), *b)), true);
     let rec = Json::parse(&drawn.to_json().to_string()).unwrap();
     assert!(rec.to_string().len() < 32 * 1024, "{} bytes", rec.to_string().len());
     let back = view_from(rec.get("view").unwrap()).expect("the view reads back");
@@ -233,6 +245,10 @@ fn the_drawing_is_the_answers_own() {
     let m = mark(&mut j2, &rec, nodes);
     assert_eq!(m, Marked { dots: d.dots.len(), hollow: 0, differ: vec![], lines: d.lines.len(), lines_differ: vec![] });
     assert_eq!(n(&rec, &["labels", "placed"]), 10);
+    // Read off the record: no placed box covers a dot or another box, and each away from its dot
+    // has its leader.
+    let f = label_facts(&rec);
+    assert_eq!((f.boxes, f.cover_dots, f.overlap, f.leaders_missing), (10, 0, 0, 0), "{f:?}");
     for v in list(&j2, "nodes") {
         match v.get("drawn") {
             Some(Json::Bool(true)) => assert_eq!(v.get("hidden").and_then(Json::as_str), Some("unknown")),
@@ -304,8 +320,24 @@ fn overlay(entity: &str, fault: Fault) -> NodesOverlay {
 fn paint_front(w: &crate::world::World, o: &NodesOverlay) -> (NodesDrawn, Painter) {
     let v = o.ask.view.unwrap();
     let mut p = Painter::new(v.camera.view_proj(v.width, v.height), v.width, v.height);
-    let d = paint_on(w, o, v.camera, v.width, v.height, &mut p);
+    let d = paint_on(w, o, v.camera, v.width, v.height, &mut p, &mut measure);
     (d, p)
+}
+
+/// A model source whose every model is built (`ready`), or still `building`.
+struct Built(crate::world::ModelState);
+
+impl crate::world::ModelSource for Built {
+    fn resolve(&self, _: &crate::world::ModelSpec) -> Result<crate::world::ResolvedModel, crate::world::WorldError> {
+        Ok(crate::world::ResolvedModel { handle: 1, state: self.0, bounds: Some((Vec3::ZERO, Vec3::ONE)) })
+    }
+}
+
+/// A world whose models are built.
+fn built_world() -> crate::world::World {
+    let mut w = crate::world::World::default();
+    w.set_model_source(Some(Arc::new(Built(crate::world::ModelState::Ready))));
+    w
 }
 
 fn spawn(w: &mut crate::world::World, spec: crate::world::ModelSpec, name: &str, parent: Option<u64>, at: [f32; 3], turn_y_deg: f32, scale: f32) -> u64 {
@@ -355,7 +387,7 @@ fn painted_where_worked_out(w: &crate::world::World, entity: &str, fault: Fault,
 
 #[test]
 fn a_moved_turned_scaled_or_parented_model_is_painted_where_worked_out() {
-    let mut w = crate::world::World::default();
+    let mut w = built_world();
     let man = || crate::world::ModelSpec::new(RECIPE);
     spawn(&mut w, man(), "moved", None, [0.3, 0.1, -0.4], 0.0, 1.0);
     // Turned 90 degrees about +Y (x goes to -z, z to x) and scaled by 0.8.
@@ -374,7 +406,7 @@ fn a_moved_turned_scaled_or_parented_model_is_painted_where_worked_out() {
 fn a_model_drawn_without_its_world_matrix_is_seen() {
     // Review 5's seed A: the nodes projected as if the model sat at the origin. The record still
     // agrees with its own answer (that check alone cannot see it); the worked-out pixels do.
-    let mut w = crate::world::World::default();
+    let mut w = built_world();
     spawn(&mut w, crate::world::ModelSpec::new(RECIPE), "moved", None, [0.3, 0.1, -0.4], 0.0, 1.0);
     let e = painted_where_worked_out(&w, "/moved", Fault::ModelIdentity, |p| [p[0] + 0.3, p[1] + 0.1, p[2] - 0.4]).expect_err("the seeded fault is seen");
     assert!(e.contains("worked-out pixel"), "{e}");
@@ -382,8 +414,8 @@ fn a_model_drawn_without_its_world_matrix_is_seen() {
 
 #[test]
 fn the_engine_sides_refusals_are_each_by_name() {
-    use crate::world::{AnimSpec, ModelSpec, Shape, SpawnSpec, World};
-    let mut w = World::default();
+    use crate::world::{AnimSpec, ModelSpec, Shape, SpawnSpec};
+    let mut w = built_world();
     let mut s = SpawnSpec::new(Shape::Cube);
     s.name = Some("box".into());
     w.spawn(s, "t").unwrap();
@@ -436,9 +468,30 @@ fn the_engine_sides_refusals_are_each_by_name() {
     bad.set("params", Json::parse(r#"{"height": 2e9}"#).unwrap());
     assert!(Ask::parse(&bad).is_err(), "a param past model_build's range is refused");
     // Every engine-side code is one the answer gives back by name.
-    for c in ["entity_not_found", "not_a_model", "other_recipe", "other_seed", "other_params", "posed"] {
+    for c in ["entity_not_found", "not_a_model", "other_recipe", "other_seed", "other_params", "posed", "entity_not_built"] {
         assert!(DRAW_REFUSALS.contains(&c), "{c}");
     }
+    // A model not built yet (still building, or with no model source to build it) is refused by
+    // name, with its state and what to try, and nothing is painted over its empty view.
+    let mut building = crate::world::World::default();
+    building.set_model_source(Some(Arc::new(Built(crate::world::ModelState::Building))));
+    spawn(&mut building, ModelSpec::new(RECIPE), "man", None, [0.0; 3], 0.0, 1.0);
+    let mut unresolved = crate::world::World::default();
+    spawn(&mut unresolved, ModelSpec::new(RECIPE), "man", None, [0.0; 3], 0.0, 1.0);
+    for (w, state) in [(&building, "building"), (&unresolved, "unresolved")] {
+        let (d, p) = paint_front(w, &overlay("/man", Fault::None));
+        assert!(p.quads.is_empty() && d.painted.is_empty(), "nothing is painted when not built");
+        let (code, _, f) = d.refused.clone().unwrap_or_else(|| panic!("{state}: drawn"));
+        assert_eq!(code, "entity_not_built");
+        assert_eq!(f, vec![("model_state", Json::from(state)), ("try", Json::from(NOT_BUILT_TRY))]);
+        // The answer gives it back by name, with the entity, its state and what to try.
+        let a = ask(&format!(r#"{{{FRONT}, "kinds": ["joint"], "picture": {{"entity": "/man"}}}}"#));
+        let packet = Json::obj([("overlays", Json::obj([("nodes", d.to_json())]))]);
+        let (code, _, f) = picture_answer(&median_man().1, &a, &median_man().0[0], &packet).expect_err("refused");
+        assert_eq!(code, "entity_not_built");
+        assert_eq!(f, vec![("entity", Json::from("/man")), ("model_state", Json::from(state)), ("try", Json::from(NOT_BUILT_TRY))]);
+    }
+    assert!(definitions()[0].description.contains("entity_not_built"));
 }
 
 #[test]
@@ -466,7 +519,9 @@ fn a_moved_entity_moves_its_dots_by_its_world_matrix() {
 #[test]
 fn a_picture_is_asked_with_a_camera_and_a_form_view() {
     let ok = ask(&format!(r#"{{{FRONT}, "picture": {{"entity": "/man"}}}}"#));
-    assert_eq!(ok.picture, Some(Picture { entity: "/man".into(), form: "clay".into() }));
+    assert_eq!(ok.picture, Some(Picture { entity: "/man".into(), form: "clay".into(), labels: LabelWords::Short }));
+    let words = |w: &str| ask(&format!(r#"{{{FRONT}, "picture": {{"entity": "/man", "labels": "{w}"}}}}"#)).picture.unwrap().labels;
+    assert_eq!([words("short"), words("full"), words("index")], [LabelWords::Short, LabelWords::Full, LabelWords::Index]);
     let bad = |args: &str| {
         let mut j = Json::parse(args).unwrap();
         j.set("recipe", Json::from("recipes/man.json"));
@@ -747,7 +802,9 @@ fn a_node_asked_only_is_drawn_hollow_at_its_asked_point_and_recorded_so() {
         let t = list(&rec, "pixels").iter().find(|t| t.as_array().unwrap()[0].as_u64() == Some(i as u64)).unwrap().as_array().unwrap();
         assert_eq!(t[3], Json::from("hollow"));
         assert!((t[1].as_f64().unwrap() - want[0]).abs() < 1.0e-2 && (t[2].as_f64().unwrap() - want[1]).abs() < 1.0e-2, "{t:?}");
-        assert!(d.labels.iter().any(|(k, text, _)| *k == i && text.contains("(not got)")));
+        // Labelled as any node is (the ring says "not got"), by its group.
+        let g = d.groups.iter().find(|g| g.members.contains(&i)).unwrap();
+        assert!(g.text.starts_with(&i.to_string()) && !g.text.contains("(not got)"), "{g:?}");
     }
     // Every placed node of the head solid, and the record holds against the answer.
     assert!(d.dots.iter().filter(|x| !x.hollow).all(|x| point_of(&nodes.nodes[x.i]).is_some()));
@@ -854,7 +911,7 @@ fn a_node_asked_only_on_its_parents_dot_says_it_coincides() {
     let nodes = person_nodes_planned(&ask("{}"), &ps(people, false), &plan).unwrap_or_else(|e| panic!("{} {}", e.0, e.1)).1;
     let j = answer(&nodes, &ask(&format!(r#"{{{FRONT}, "bone": "hand_l", "max_nodes": 256}}"#)), Fault::None);
     let of = |name: &str| list(&j, "nodes").iter().find(|v| v.get("name") == Some(&Json::from(name))).cloned().unwrap_or_else(|| panic!("{name}: {j}"));
-    assert_eq!(of("hand_l.knot.at").get("coincides_with"), Some(&Json::from(index(&nodes, "hand_l.tail"))));
+    assert_eq!(of("hand_l.knot.at").get("coincides_with"), Some(&Json::arr([Json::from(index(&nodes, "hand_l.tail"))])));
     assert_eq!(of("hand_l.d0.k0").get("coincides_with"), None);
     assert_eq!(of("hand_l.tail").get("coincides_with"), None);
 }
@@ -867,4 +924,539 @@ fn no_description_has_a_run_of_spaces() {
         let schema = t.input_schema.to_string();
         assert!(!schema.contains("   "), "{}: {schema}", t.name);
     }
+}
+
+/// A label text's size as a fixed estimate (7 px a character, 15 px high): the tests' text pass.
+fn measure(t: &str) -> [f32; 2] {
+    [t.chars().count() as f32 * 7.0, 15.0]
+}
+
+/// The head's 67 nodes in the front view of 2026-12-07 (`C:/lv/pics/3/resp/face_front.json`: the
+/// 65 with a pixel, as `(i, x, y, name)`; nodes from 329 on are drawn hollow), a 900 by 900 picture.
+const FACE_FRONT: [(usize, f32, f32, &str); 65] = [
+    (54, 450.0, 452.8324, "head.head"), (55, 450.0, 124.965195, "head.tail"), (56, 605.055, 452.8324, "head.under_the_skull@0"),
+    (57, 450.0, 452.8324, "head.under_the_skull@1"), (58, 294.945, 452.8324, "head.under_the_skull@2"), (59, 450.0, 452.8324, "head.under_the_skull@3"),
+    (60, 642.9125, 370.8658, "head.head@0"), (62, 257.08752, 370.8658, "head.head@2"), (64, 641.9475, 317.87823, "head.crown@0"),
+    (65, 450.0, 317.87823, "head.crown@1"), (66, 258.0525, 317.87823, "head.crown@2"), (67, 450.0, 317.87823, "head.crown@3"),
+    (68, 450.0, 452.8324, "head.face"), (329, 450.0, 370.8658, "head.face.glabella"), (330, 450.0, 409.40552, "head.face.sellion"),
+    (331, 450.0, 539.40594, "head.face.subnasale"), (332, 450.0, 712.32306, "head.face.menton"), (333, 628.2781, 452.8324, "head.face.zygion_l"),
+    (334, 271.72195, 452.8324, "head.face.zygion_r"), (335, 636.7318, 452.8324, "head.face.tragion_l"), (336, 263.2682, 452.8324, "head.face.tragion_r"),
+    (337, 530.0194, 409.40552, "head.eye_l.pupil"), (338, 369.9806, 409.40552, "head.eye_r.pupil"), (339, 494.40637, 411.8959, "head.eye_l.inner"),
+    (340, 405.59363, 411.8959, "head.eye_r.inner"), (341, 565.63245, 406.91513, "head.eye_l.outer"), (342, 334.36755, 406.91513, "head.eye_r.outer"),
+    (343, 530.0194, 396.9107, "head.eye_l.upper"), (344, 369.9806, 396.9107, "head.eye_r.upper"), (345, 530.0194, 421.90033, "head.eye_l.lower"),
+    (346, 369.9806, 421.90033, "head.eye_r.lower"), (347, 450.0, 409.40552, "head.nose.root"), (348, 450.0, 519.90607, "head.nose.tip"),
+    (349, 450.0, 539.40594, "head.nose.base"), (350, 495.4702, 539.40594, "head.nose.ala_l"), (351, 404.5298, 539.40594, "head.nose.ala_r"),
+    (352, 450.0, 592.7686, "head.mouth.stomion"), (353, 513.4844, 592.7686, "head.mouth.corner_l"), (354, 386.51563, 592.7686, "head.mouth.corner_r"),
+    (355, 450.0, 573.6687, "head.mouth.upper_mid"), (356, 450.0, 615.24384, "head.mouth.lower_mid"), (357, 450.0, 639.03436, "head.mouth.sublabiale"),
+    (358, 636.7318, 375.29898, "head.ear_l.top"), (359, 263.2682, 375.29898, "head.ear_r.top"), (360, 636.7318, 530.36584, "head.ear_l.bottom"),
+    (361, 263.2682, 530.36584, "head.ear_r.bottom"), (362, 636.7318, 452.8324, "head.ear_l.front"), (363, 263.2682, 452.8324, "head.ear_r.front"),
+    (364, 636.7318, 452.8324, "head.ear_l.back"), (365, 263.2682, 452.8324, "head.ear_r.back"), (366, 694.6673, 452.8324, "head.ear_l.rim"),
+    (367, 205.3327, 452.8324, "head.ear_r.rim"), (368, 599.5796, 640.0459, "head.jaw.gonion_l"), (369, 300.42038, 640.0459, "head.jaw.gonion_r"),
+    (370, 472.8994, 346.90533, "head.brow_l.inner"), (371, 427.10056, 346.90533, "head.brow_r.inner"), (372, 530.0194, 346.90533, "head.brow_l.peak"),
+    (373, 369.9806, 346.90533, "head.brow_r.peak"), (374, 587.1394, 346.90533, "head.brow_l.outer"), (375, 312.8606, 346.90533, "head.brow_r.outer"),
+    (376, 565.7194, 471.9057, "head.cheek_l.apex"), (377, 334.28058, 471.9057, "head.cheek_r.apex"), (378, 450.0, 687.3231, "head.chin.pogonion"),
+    (379, 494.8739, 687.3231, "head.chin.side_l"), (380, 405.1261, 687.3231, "head.chin.side_r"),
+];
+
+/// A crowded drawing laid out, painted and put through the text pass as a frame does, and its
+/// frame record: `(drawing, record)`.
+fn laid_out(dots: &[(usize, f32, f32, String, bool)], size: [f32; 2], words: LabelWords) -> (Drawing, Json) {
+    let mut d = Drawing { dots: dots.iter().map(|&(i, x, y, _, hollow)| Dot { i, pixel: [x, y], kind: Kind::Landmark, hollow }).collect(), ..Drawing::default() };
+    let name = |i: usize| dots.iter().find(|t| t.0 == i).map(|t| t.3.clone()).unwrap_or_default();
+    d.groups = group(&d.dots, &name, words);
+    lay_out(&mut d, size, &mut measure);
+    let mut p = Painter::new(Mat4::IDENTITY, size[0] as u32, size[1] as u32);
+    let (styled, leaders, marks) = paint_all(&d, &mut p);
+    let (placed, _) = crate::sight_overlay::place_labels(std::mem::take(&mut p.labels), size, MAX_LABELS, &mut measure);
+    let mut drawn = NodesDrawn {
+        entity: "/man".into(),
+        drawing: d.clone(),
+        hollow: styled.iter().filter(|s| s.2).map(|s| s.0).collect(),
+        painted: styled.iter().map(|s| (s.0, s.1)).collect(),
+        leaders,
+        marks,
+        ..NodesDrawn::default()
+    };
+    drawn.placed(placed.iter().map(|l| (l.text.as_str(), l.rect)), true);
+    (d, Json::parse(&drawn.to_json().to_string()).unwrap())
+}
+
+/// What a laid-out drawing must hold: no label box covers a dot's disc, no two boxes share area,
+/// every box away from its dot has a leader, every group one label at most, the work in its
+/// bound; and the record, read as painted, says the same.
+fn check_layout(d: &Drawing, rec: &Json, size: [f32; 2]) {
+    let discs: Vec<layout::Disc> = d.dots.iter().map(|x| layout::Disc { at: x.pixel, r: disc_radius(x.hollow) }).collect();
+    let boxes: Vec<(usize, [f32; 4])> = d.spots.iter().enumerate().filter_map(|(k, s)| Some((k, s.rect()?))).collect();
+    assert_eq!(d.spots.len(), d.groups.len(), "one spot per group: one label per group at most");
+    for &(k, b) in &boxes {
+        assert!(b[0] >= 0.0 && b[1] >= 0.0 && b[0] + b[2] <= size[0] && b[1] + b[3] <= size[1], "{b:?} outside");
+        for disc in &discs {
+            assert!(!layout::covers(b, *disc), "group {:?}'s label {b:?} covers the dot at {:?}", d.groups[k].members, disc.at);
+        }
+        for &(o, c) in &boxes {
+            assert!(o == k || !layout::boxes_overlap(b, c), "labels {b:?} and {c:?} overlap");
+        }
+    }
+    assert!(boxes.len() <= MAX_LABELS);
+    assert!(d.tried <= d.groups.len() * 2 * layout::CANDIDATES, "{} tried", d.tried);
+    // A dot is in one group; nodes at one pixel are in the same one.
+    for a in &d.dots {
+        assert_eq!(d.groups.iter().filter(|g| g.members.contains(&a.i)).count(), 1);
+        for b in &d.dots {
+            let (dx, dy) = (a.pixel[0] - b.pixel[0], a.pixel[1] - b.pixel[1]);
+            if dx * dx + dy * dy <= 0.25 {
+                assert!(d.groups.iter().any(|g| g.members.contains(&a.i) && g.members.contains(&b.i)), "{} and {} at one place, apart", a.i, b.i);
+            }
+        }
+    }
+    let f = label_facts(rec);
+    assert_eq!((f.boxes, f.cover_dots, f.overlap, f.leaders_missing), (boxes.len(), 0, 0, 0), "{f:?}");
+    let away = boxes.iter().filter(|&&(k, b)| !layout::touches(b, layout::Disc { at: d.groups[k].at, r: d.groups[k].r })).count();
+    assert_eq!(f.leaders, away, "a leader for every label away from its dot, and none else");
+    // The leaders: over no other dot, under no other box, across no other leader.
+    let disc = |k: usize| layout::Disc { at: d.groups[k].at, r: d.groups[k].r };
+    let segs: Vec<(usize, layout::Seg)> = boxes.iter().filter_map(|&(k, b)| Some((k, layout::leader_of(b, disc(k))?))).collect();
+    for &(k, s) in &segs {
+        for o in &discs {
+            assert!(!layout::leader_over_disc(s, disc(k), *o), "group {:?}'s leader {s:?} over the dot at {:?}", d.groups[k].members, o.at);
+        }
+        for &(o, b) in &boxes {
+            assert!(o == k || !layout::seg_in_box(s, b), "group {:?}'s leader {s:?} under the box {b:?}", d.groups[k].members);
+        }
+        for &(o, t) in &segs {
+            assert!(o == k || !layout::segs_cross(s, t), "leaders {s:?} and {t:?} cross");
+        }
+    }
+    // Every two boxes at least the gap apart; an index box within the first two rings.
+    for (n, &(_, a)) in boxes.iter().enumerate() {
+        for &(_, b) in &boxes[n + 1..] {
+            assert!(layout::box_gap(a, b) >= layout::BOX_GAP - 1e-3, "boxes {a:?} and {b:?} {} px apart", layout::box_gap(a, b));
+        }
+    }
+    for (k, s) in d.spots.iter().enumerate() {
+        if let layout::Spot::Index(b) = s {
+            let reach = d.groups[k].r + layout::GAP + layout::STEP * (layout::INDEX_RINGS - 1) as f32 + 1e-3;
+            assert!(layout::dist2_to_box(d.groups[k].at, *b) <= reach * reach, "group {:?}'s index {b:?} far from its dot", d.groups[k].members);
+        }
+    }
+    // Read off the record: the same, and every node with no room marked.
+    let no_room: usize = d.spots.iter().zip(&d.groups).filter(|(s, _)| matches!(s, layout::Spot::None("no_room" | "max_labels"))).map(|(_, g)| g.members.len()).sum();
+    // (A mark on a dot or under a label box is not seen: its nodes count as unmarked.)
+    assert_eq!((f.leaders_through_dots, f.leaders_under_boxes, f.leaders_crossing, f.unmarked + f.marked), (0, 0, 0, no_room), "{f:?}");
+    assert!(f.min_gap.is_none_or(|g| g >= layout::BOX_GAP - 1e-3), "{f:?}");
+}
+
+#[test]
+fn the_heads_labels_cover_no_dot_and_no_label() {
+    let dots: Vec<(usize, f32, f32, String, bool)> = FACE_FRONT.iter().map(|&(i, x, y, n)| (i, x, y, n.to_owned(), i >= 329)).collect();
+    let size = [900.0, 900.0];
+    // In every label mode: the layout holds, and the same call gives the same layout.
+    for words in [LabelWords::Short, LabelWords::Full, LabelWords::Index] {
+        let (d, rec) = laid_out(&dots, size, words);
+        check_layout(&d, &rec, size);
+        let (d2, rec2) = laid_out(&dots, size, words);
+        assert_eq!((&d.spots, d.tried, rec.to_string()), (&d2.spots, d2.tried, rec2.to_string()), "{words:?}");
+    }
+    let (d, rec) = laid_out(&dots, size, LabelWords::Short);
+    // Short words: the index and the name's last segment.
+    let menton = d.groups.iter().find(|g| g.members == [332]).unwrap();
+    assert_eq!(menton.text, "332 menton");
+    // A sided feature's nodes keep their side; a name that carries its side keeps it as it is.
+    let text = |i: usize| d.groups.iter().find(|g| g.members == [i]).map(|g| g.text.clone()).unwrap();
+    assert_eq!([text(370), text(371), text(343), text(353), text(368), text(377)], ["370 L inner", "371 R inner", "343 L upper", "353 corner_l", "368 gonion_l", "377 R apex"]);
+    assert_eq!([short_name("head.eye_l.upper"), short_name("head.ear_r.rim"), short_name("head.nose.tip"), short_name("head.chin.side_r"), short_name("tail")], ["L upper", "R rim", "tip", "side_r", "tail"]);
+    // The nearest sided segment, past unsided ones and an `@N`; any `_l` segment reads as a side.
+    let more = ["head.eye_l.lid.edge", "head.ear_l@1.rim", "head.under_the_skull@0", "tail_l", "body.tail_l.tip", "head.eye_r@12.lid.edge"];
+    assert_eq!(more.map(short_name), ["L edge", "L rim", "under_the_skull@0", "tail_l", "L tip", "R edge"]);
+    // The features first: the eyes' and brows' nodes labelled in full.
+    let named: Vec<usize> = d.groups.iter().zip(&d.spots).filter(|(g, s)| g.members.len() == 1 && matches!(g.members[0], 337..=346 | 370..=375) && matches!(s, layout::Spot::Label(_))).map(|(g, _)| g.members[0]).collect();
+    let discs: Vec<layout::Disc> = d.dots.iter().map(|x| layout::Disc { at: x.pixel, r: disc_radius(x.hollow) }).collect();
+    let before = layout::place(&wants_of(&d), &discs, size, MAX_LABELS).spots;
+    let named_before: Vec<usize> = d.groups.iter().zip(&before).filter(|(g, s)| g.members.len() == 1 && matches!(g.members[0], 337..=346 | 370..=375) && matches!(s, layout::Spot::Label(_))).map(|(g, _)| g.members[0]).collect();
+    assert_eq!((named, named_before), (vec![337, 338, 340, 341, 345, 370, 371, 374, 375], vec![338, 341, 371, 372, 374]), "eye and brow nodes labelled, in the layout's order and in the answer's");
+    // The nodes at one pixel: one label of their indices (the head's joint, its skull's ring and
+    // the face's place; each ear's front, back and tragion).
+    let together: Vec<&Group> = d.groups.iter().filter(|g| g.members.len() > 1).collect();
+    assert!(together.iter().any(|g| g.text == "54+57+59+68"), "{together:?}");
+    assert!(together.iter().any(|g| g.members == [335, 362, 364] && g.text == "335+362+364"), "{together:?}");
+    let count = |what: &dyn Fn(&layout::Spot) -> bool| d.spots.iter().filter(|s| what(s)).count();
+    let (label, index, none) = (count(&|s| matches!(s, layout::Spot::Label(_))), count(&|s| matches!(s, layout::Spot::Index(_))), count(&|s| matches!(s, layout::Spot::None(_))));
+    // (Before leaders were kept clear of dots, boxes and each other: 54 labelled, 1 index only,
+    // 0 unlabelled, 684 tried; in the answer's order, before the features went first: 45, 5, 5,
+    // 7 marked, 932 tried. 13 nodes have a mark painted; 7 of those marks can be seen (5 before a
+    // mark passed over a diagonal under a label box while another was free): the rest lie on a dot
+    // or under a label box.)
+    let marked = label_facts(&rec).marked;
+    assert_eq!((d.groups.len(), together.len(), label, index, none, marked, d.tried), (55, 6, 41, 6, 8, 7, 1126), "groups, together, labelled, index only, none, marked nodes, tried");
+}
+
+#[test]
+fn a_crowded_two_column_layout_holds_and_says_what_it_could_not_label() {
+    // 120 nodes in two columns 10 px apart, 8 px down each: far more than fit beside them.
+    let dots: Vec<(usize, f32, f32, String, bool)> = (0..120).map(|k| (k, if k % 2 == 0 { 200.0 } else { 210.0 }, 20.0 + (k / 2) as f32 * 8.0, format!("body.part_{k}"), k % 3 == 0)).collect();
+    let size = [400.0, 600.0];
+    for words in [LabelWords::Short, LabelWords::Full, LabelWords::Index] {
+        let (d, rec) = laid_out(&dots, size, words);
+        check_layout(&d, &rec, size);
+        let (d2, rec2) = laid_out(&dots, size, words);
+        assert_eq!((&d.spots, d.tried, rec.to_string()), (&d2.spots, d2.tried, rec2.to_string()), "{words:?}: the same layout again");
+        let why = |w: &str| list(rec.get("labels").unwrap(), "unlabelled").iter().filter(|t| t.as_array().unwrap()[1] == Json::from(w)).count();
+        let unlabelled = d.spots.iter().filter(|s| !matches!(s, layout::Spot::Label(_))).count();
+        assert!(unlabelled > 0, "{words:?}: the columns cannot all be labelled");
+        assert_eq!(why("no_room") + why("max_labels") + why("not_placed"), unlabelled, "{words:?}: every unlabelled node says why");
+        assert_eq!(why("not_placed"), 0, "{words:?}: the text pass placed every laid-out box");
+    }
+}
+
+// ---- Review 15's fixes: the layout's grid, every dot's disc, grouping, the record's facts ----
+
+/// The layout with no grid: every box tried against every disc, every placed box (grown by the
+/// gap) and every placed leader, and its leader against every disc, box and leader; the
+/// reference the grid's layout is held to box for box; `(spots, tried, tests)`.
+fn place_all_pairs(wants: &[layout::Want], obstacles: &[layout::Disc], picture: [f32; 2], max: usize) -> (Vec<layout::Spot>, usize, usize) {
+    let mut placed: Vec<[f32; 4]> = Vec::new();
+    let mut segs: Vec<layout::Seg> = Vec::new();
+    let mut spots = Vec::new();
+    let (mut tried, mut tests) = (0usize, 0usize);
+    for w in wants {
+        if placed.len() >= max {
+            spots.push(layout::Spot::None("max_labels"));
+            continue;
+        }
+        let mut free = |size: [f32; 2], rings: usize| -> Option<([f32; 4], Option<layout::Seg>)> {
+            if !(size[0] > 0.0 && size[1] > 0.0) {
+                return None;
+            }
+            (0..rings * layout::PER_RING).map(|k| layout::candidate(w.disc, size, k)).find_map(|b| {
+                tried += 1;
+                let g = layout::grown(b);
+                let mut count = |t: bool| {
+                    tests += 1;
+                    t
+                };
+                let clear = b[0] >= 0.0
+                    && b[1] >= 0.0
+                    && b[0] + b[2] <= picture[0]
+                    && b[1] + b[3] <= picture[1]
+                    && !obstacles.iter().any(|d| count(layout::covers(b, *d)))
+                    && !placed.iter().any(|p| count(layout::boxes_overlap(*p, g)))
+                    && !segs.iter().any(|s| count(layout::seg_in_box(*s, b)));
+                if !clear {
+                    return None;
+                }
+                let lead = layout::leader_of(b, w.disc);
+                if let Some(s) = lead {
+                    if obstacles.iter().any(|d| count(layout::leader_over_disc(s, w.disc, *d))) || placed.iter().any(|p| count(layout::seg_in_box(s, *p))) || segs.iter().any(|t| count(layout::segs_cross(s, *t))) {
+                        return None;
+                    }
+                }
+                Some((b, lead))
+            })
+        };
+        let (spot, lead) = match free(w.size, layout::RINGS) {
+            Some((b, l)) => (layout::Spot::Label(b), l),
+            None => match free(w.index_size, layout::INDEX_RINGS) {
+                Some((b, l)) => (layout::Spot::Index(b), l),
+                None => (layout::Spot::None("no_room"), None),
+            },
+        };
+        if let Some(b) = spot.rect() {
+            placed.push(b);
+        }
+        segs.extend(lead);
+        spots.push(spot);
+    }
+    (spots, tried, tests)
+}
+
+/// The grouping as it was before (within [`DOT_RADIUS`] of a group's first member, in the dots'
+/// order): the members of each group.
+fn group_by_first(dots: &[Dot]) -> Vec<Vec<usize>> {
+    let mut groups: Vec<([f32; 2], Vec<usize>)> = Vec::new();
+    for d in dots {
+        let near = |g: &[f32; 2]| {
+            let (dx, dy) = (d.pixel[0] - g[0], d.pixel[1] - g[1]);
+            dx * dx + dy * dy <= DOT_RADIUS * DOT_RADIUS
+        };
+        match groups.iter_mut().find(|g| near(&g.0)) {
+            Some(g) => g.1.push(d.i),
+            None => groups.push((d.pixel, vec![d.i])),
+        }
+    }
+    groups.into_iter().map(|g| g.1).collect()
+}
+
+/// A drawing's wants, as [`lay_out`] makes them with the tests' text pass.
+fn wants_of(d: &Drawing) -> Vec<layout::Want> {
+    let pad = crate::sight_overlay::PAD;
+    let boxed = |t: &str| {
+        let m = measure(t);
+        [m[0] + pad[0] * 2.0, m[1] + pad[1] * 2.0]
+    };
+    d.groups
+        .iter()
+        .map(|g| layout::Want { disc: layout::Disc { at: g.at, r: g.r }, size: boxed(&g.text), index_size: if g.index_text == g.text { [0.0, 0.0] } else { boxed(&g.index_text) } })
+        .collect()
+}
+
+/// The two fixtures lay out box for box as the all-pairs routine does (every dot's disc the
+/// obstacles), grouped as before.
+#[test]
+fn the_grid_lays_the_fixtures_out_bit_for_bit_as_before() {
+    let head: Vec<(usize, f32, f32, String, bool)> = FACE_FRONT.iter().map(|&(i, x, y, n)| (i, x, y, n.to_owned(), i >= 329)).collect();
+    let columns: Vec<(usize, f32, f32, String, bool)> = (0..120).map(|k| (k, if k % 2 == 0 { 200.0 } else { 210.0 }, 20.0 + (k / 2) as f32 * 8.0, format!("body.part_{k}"), k % 3 == 0)).collect();
+    let cases = [(&head, [900.0, 900.0], LabelWords::Short), (&columns, [400.0, 600.0], LabelWords::Short), (&columns, [400.0, 600.0], LabelWords::Full), (&columns, [400.0, 600.0], LabelWords::Index)];
+    for (dots, size, words) in cases {
+        let (d, _) = laid_out(dots, size, words);
+        assert_eq!(d.groups.iter().map(|g| g.members.clone()).collect::<Vec<_>>(), group_by_first(&d.dots), "{words:?}: grouped as before");
+        let wants = wants_of(&d);
+        let dot_discs: Vec<layout::Disc> = d.dots.iter().map(|x| layout::Disc { at: x.pixel, r: disc_radius(x.hollow) }).collect();
+        // (In the layout's order, label_order; the spots given back in the groups' order.)
+        let order = label_order(&d.groups);
+        let ordered: Vec<layout::Want> = order.iter().map(|&k| wants[k]).collect();
+        let (in_order, tried, _) = place_all_pairs(&ordered, &dot_discs, size, MAX_LABELS);
+        let mut spots = in_order.clone();
+        for (j, &k) in order.iter().enumerate() {
+            spots[k] = in_order[j];
+        }
+        let bits = |s: &[layout::Spot]| s.iter().map(|s| s.rect().map(|r| r.map(f32::to_bits))).collect::<Vec<_>>();
+        assert_eq!((bits(&d.spots), &d.spots, d.tried), (bits(&spots), &spots, tried), "{words:?}: the same boxes, bit for bit");
+    }
+}
+
+/// The worst layout counted: 256 dots packed on a 3.5 px grid (no two grouped), the longest
+/// labels, 64 placed; a crowded column; in a few places and orders. The grid's tests (boxes and
+/// leaders against discs, boxes and leaders) stay under [`layout::WORST_TESTS`], at least five
+/// times under the all-pairs routine's on the same input, and its boxes are the all-pairs
+/// routine's.
+#[test]
+fn the_layouts_worst_case_is_counted_under_its_bound() {
+    let pad = crate::sight_overlay::PAD;
+    let r = disc_radius(true).max(disc_radius(false));
+    let long = [crate::sight_overlay::MAX_LABEL_CHARS as f32 * 7.0 + pad[0] * 2.0, 15.0 + pad[1] * 2.0];
+    let short = [7.0 * 7.0 + pad[0] * 2.0, 15.0 + pad[1] * 2.0];
+    let want = |x: f32, y: f32| layout::Want { disc: layout::Disc { at: [x, y], r }, size: long, index_size: short };
+    let size = [2048.0, 2048.0];
+    let packed = |x0: f32, y0: f32| (0..256).map(|k| want(x0 + (k % 16) as f32 * 3.5, y0 + (k / 16) as f32 * 3.5)).collect::<Vec<_>>();
+    let mut cases: Vec<(&str, Vec<layout::Want>)> = vec![
+        ("packed, middle", packed(1000.0, 1000.0)),
+        ("packed, corner", packed(8.0, 8.0)),
+        ("packed, edge", packed(1000.0, 2000.0)),
+        ("column 3.1 px", (0..256).map(|k| want(1024.0, 600.0 + k as f32 * 3.1)).collect()),
+        ("column 5 px", (0..256).map(|k| want(1024.0, 300.0 + k as f32 * 5.0)).collect()),
+    ];
+    let reversed: Vec<layout::Want> = cases[0].1.iter().rev().copied().collect();
+    cases.push(("packed, reversed", reversed));
+    let mut worst = (0usize, 0usize);
+    for (name, wants) in &cases {
+        let discs: Vec<layout::Disc> = wants.iter().map(|w| w.disc).collect();
+        let laid = layout::place(wants, &discs, size, MAX_LABELS);
+        let (spots, tried, tests) = place_all_pairs(wants, &discs, size, MAX_LABELS);
+        assert_eq!((&laid.spots, laid.tried), (&spots, tried), "{name}: the all-pairs routine's boxes");
+        assert!(laid.spots.iter().filter(|s| s.rect().is_some()).count() <= MAX_LABELS);
+        assert!(laid.tests <= layout::WORST_TESTS, "{name}: {} rectangle tests (all pairs: {tests})", laid.tests);
+        worst = (worst.0.max(laid.tests), worst.1.max(tests));
+    }
+    assert!(worst.0 * 5 <= worst.1, "the grid's worst case ({}) is at least five times under all pairs ({})", worst.0, worst.1);
+}
+
+/// Review 15's probe: two dots 2.9 px apart are one group, and the label covers neither (the
+/// second dot's disc is an obstacle too).
+#[test]
+fn every_dots_disc_is_kept_clear() {
+    let dots: Vec<(usize, f32, f32, String, bool)> = vec![(0, 200.0, 200.0, "a.b".into(), false), (1, 202.9, 200.0, "a.c".into(), false)];
+    let (d, rec) = laid_out(&dots, [400.0, 400.0], LabelWords::Short);
+    assert_eq!(d.groups.len(), 1);
+    check_layout(&d, &rec, [400.0, 400.0]);
+    assert_eq!(label_facts(&rec).cover_dots, 0);
+}
+
+/// Review 15's probes: grouping is the connected sets, whatever the order (x = 100, 102.5, 105
+/// is one group both ways), and dots 0.4 px apart are never in two groups.
+#[test]
+fn grouping_is_transitive_and_order_free() {
+    let a = [(0usize, 100.0f32), (1, 102.5), (2, 105.0)];
+    for order in [[0usize, 1, 2], [2, 1, 0], [1, 2, 0]] {
+        let dots: Vec<(usize, f32, f32, String, bool)> = order.iter().map(|&o| (a[o].0, a[o].1, 100.0, format!("n.{o}"), false)).collect();
+        let (d, rec) = laid_out(&dots, [400.0, 400.0], LabelWords::Short);
+        assert_eq!(d.groups.iter().map(|g| g.members.clone()).collect::<Vec<_>>(), vec![vec![0, 1, 2]], "{order:?}");
+        assert_eq!(d.groups[0].at, [100.0, 100.0], "a group's place is its lowest node's");
+        check_layout(&d, &rec, [400.0, 400.0]);
+    }
+    // A at 0, B at 2.9, C at 3.3: B is within reach of both, so one group (before: B joined A, C
+    // started its own, 0.4 px from B).
+    let dots: Vec<(usize, f32, f32, String, bool)> = [(0usize, 100.0f32), (1, 102.9), (2, 103.3)].iter().map(|&(i, x)| (i, x, 100.0, format!("n.{i}"), false)).collect();
+    let (d, rec) = laid_out(&dots, [400.0, 400.0], LabelWords::Short);
+    assert_eq!(d.groups.len(), 1);
+    check_layout(&d, &rec, [400.0, 400.0]);
+    // Far apart, three groups in node order.
+    let dots: Vec<(usize, f32, f32, String, bool)> = [(5usize, 300.0f32), (2, 100.0), (9, 200.0)].iter().map(|&(i, x)| (i, x, 100.0, format!("n.{i}"), false)).collect();
+    let (d, _) = laid_out(&dots, [400.0, 400.0], LabelWords::Short);
+    assert_eq!(d.groups.iter().map(|g| g.members.clone()).collect::<Vec<_>>(), vec![vec![2], vec![5], vec![9]]);
+}
+
+/// The record's facts count what they say: a label over a dot, two boxes over each other, and a
+/// label away from its dot with no leader, each once; a leader drawn to it takes the last away.
+/// Review 15's seeds c and d (never counting a cover; never counting a missing leader) are seen.
+#[test]
+fn the_records_label_facts_count_covers_overlaps_and_missing_leaders() {
+    let rec = |leaders: &str| {
+        Json::parse(&format!(
+            r#"{{"pixels": [[0, 100, 100, "solid"], [1, 300, 100, "hollow"]],
+                 "labels": {{"boxes": [[0, 96, 90, 40, 19, "label"], [1, 120, 85, 40, 19, "label"]], "leaders": [{leaders}], "together": []}}}}"#
+        ))
+        .unwrap()
+    };
+    let facts = |f: LabelFacts| (f.boxes, f.cover_dots, f.overlap, f.leaders_missing);
+    assert_eq!(facts(label_facts(&rec(""))), (2, 1, 1, 1));
+    assert_eq!(facts(label_facts(&rec("[1, 160, 94, 300, 100]"))), (2, 1, 1, 0), "a leader to the far label");
+    for seed in [Fault::NeverCover, Fault::NeverMissingLeader] {
+        assert_ne!(facts(label_facts_with(&rec(""), seed)), (2, 1, 1, 1), "{seed:?} is seen");
+    }
+}
+
+/// The record's facts count a leader through a dot, a leader under another's box, two leaders
+/// that cross, two boxes 1 px apart and a node with no room left unmarked, each once; a node
+/// with an index box or a mark is not counted.
+#[test]
+fn the_records_label_facts_count_leaders_gaps_and_unmarked_nodes() {
+    let rec = Json::parse(
+        r#"{"pixels": [[0, 100, 100, "solid"], [1, 300, 100, "solid"], [2, 150, 100, "solid"], [3, 400, 400, "solid"], [4, 400, 380, "solid"]],
+            "labels": {"boxes": [[0, 200, 90, 40, 19, "label"], [1, 241, 90, 40, 19, "label"], [7, 600, 600, 20, 19, "index"], [8, 120, 140, 40, 19, "label"]],
+                       "leaders": [[0, 200, 100, 100, 100], [3, 380, 380, 400, 400], [4, 380, 400, 400, 380], [9, 140, 120, 140, 170]],
+                       "together": [], "unlabelled": [[5, "no_room"], [6, "no_room"], [7, "no_room"]], "marked": [6]}}"#,
+    )
+    .unwrap();
+    let f = label_facts(&rec);
+    assert_eq!((f.leaders_through_dots, f.leaders_under_boxes, f.leaders_crossing, f.min_gap, f.marked, f.unmarked), (1, 1, 1, Some(1.0), 1, 1), "{f:?}");
+}
+
+/// A ring and a solid dot at one pixel: the ring is painted after (on top), whatever the
+/// drawing's order; the dots read back keep the drawing's order; the record says the order.
+#[test]
+fn a_ring_is_painted_over_a_solid_dot_and_the_record_says_so() {
+    let d = Drawing { dots: vec![Dot { i: 0, pixel: [50.0, 50.0], kind: Kind::Joint, hollow: true }, Dot { i: 1, pixel: [50.0, 50.0], kind: Kind::Joint, hollow: false }], ..Drawing::default() };
+    let mut p = Painter::new(Mat4::IDENTITY, 100, 100);
+    let (dots, _, _) = paint_all(&d, &mut p);
+    assert_eq!(dots.iter().map(|x| (x.0, x.2)).collect::<Vec<_>>(), vec![(0, true), (1, false)]);
+    let at = |hollow: bool| p.quads.iter().position(|q| if hollow { q.radius == HOLLOW_RADIUS && q.border == HOLLOW_WIDTH } else { q.radius == DOT_RADIUS && q.border == 0.0 }).unwrap();
+    assert!(at(false) < at(true), "the solid dot first, the ring over it");
+    let rec = NodesDrawn { entity: "/man".into(), ..NodesDrawn::default() }.to_json();
+    assert_eq!(rec.get("legend").and_then(|l| l.get("order")), Some(&Json::from(PAINT_ORDER)));
+}
+
+/// The real worst answer: the median man at 256 nodes and 512 links, detailed, full labels, so
+/// far off that every drawn node is at one pixel (one group). Its text is under the ceiling with
+/// the documented cuts, and under what the fit held for it; each node lists at most four others.
+#[test]
+fn the_worst_picture_answer_holds_its_ceiling() {
+    let (people, nodes) = median_man();
+    let a = ask(r#"{"eye": [0, 0.9, 5], "target": [0, 0.9, 0], "ortho": {"height_m": 2000}, "width": 400, "height": 600, "response_format": "detailed", "max_nodes": 256, "max_links": 512, "picture": {"entity": "/man", "labels": "full"}}"#);
+    let a = fit(nodes, &a, ANSWER_BYTES);
+    let mut w = built_world();
+    spawn(&mut w, crate::world::ModelSpec::new(RECIPE), "man", None, [0.0; 3], 0.0, 1.0);
+    let v = a.view.unwrap();
+    let o = NodesOverlay { entity: "/man".into(), recipe: RECIPE.into(), params: vec![], seed: None, nodes: nodes.clone(), ask: a.clone(), fault: Fault::None };
+    let mut p = Painter::new(v.camera.view_proj(v.width, v.height), v.width, v.height);
+    let mut d = paint_on(&w, &o, v.camera, v.width, v.height, &mut p, &mut measure);
+    assert!(d.refused.is_none(), "{:?}", d.refused);
+    let (placed, _) = crate::sight_overlay::place_labels(std::mem::take(&mut p.labels), [v.width as f32, v.height as f32], MAX_LABELS, &mut measure);
+    d.placed(placed.iter().map(|l| (l.text.as_str(), l.rect)), true);
+    let rec = Json::parse(&d.to_json().to_string()).unwrap();
+    let packet = Json::obj([("overlays", Json::obj([("nodes", rec)])), ("image", Json::from("captures/frame_0001.png")), ("packet", Json::from("captures/frame_0001.json"))]);
+    let j = picture_answer(nodes, &a, &people[0], &packet).unwrap_or_else(|e| panic!("{} {}", e.0, e.1));
+    let bytes = j.to_string().len();
+    let drawn: Vec<&Json> = list(&j, "nodes").iter().filter(|n| n.get("drawn") == Some(&Json::Bool(true))).collect();
+    let together = list(j.get("picture").and_then(|p| p.get("labels")).unwrap(), "together");
+    // (The fit cuts 256 to 175 shown at this ceiling: the documented cut.)
+    assert!(drawn.len() >= 150 && together.len() == 1, "every drawn node at one place: one group");
+    assert!(drawn.iter().all(|n| n.get("group") == Some(&Json::from(0usize)) && n.get("coincides_with").and_then(Json::as_array).is_some_and(|c| c.len() <= COINCIDES_LISTS)));
+    assert!(drawn.iter().any(|n| n.get("coincides_more").is_some()));
+    assert!(bytes <= ANSWER_BYTES, "{bytes} > {ANSWER_BYTES}");
+    assert!(bytes <= held_bytes(nodes, &a), "{bytes}: past what the fit held for it ({})", held_bytes(nodes, &a));
+    if a.trimmed.is_some() {
+        assert_eq!(j.get("cut").and_then(|c| c.get("ceiling_bytes")), Some(&Json::from(ANSWER_BYTES)), "the cut says so");
+    }
+}
+
+/// A node cut by `max_labels` is marked as one with no room is, and the mark is a diamond off its
+/// disc that covers no dot (four dots close round it: the free diagonal is taken).
+#[test]
+fn a_node_past_the_most_labels_gets_the_diamond_clear_of_every_dot() {
+    // 80 dots in a row 40 px apart: more than MAX_LABELS (64), each with room.
+    let mut dots: Vec<(usize, f32, f32, String, bool)> = (0..80).map(|k| (k, 20.0 + (k % 20) as f32 * 40.0, 40.0 + (k / 20) as f32 * 120.0, format!("body.part_{k}"), false)).collect();
+    // A crowded one: dots up-right, up-left and down-right of node 80, 7 px off.
+    dots.extend([(80, 400.0, 700.0, "body.x".to_owned(), false), (81, 405.0, 695.0, "body.ur".to_owned(), false), (82, 395.0, 695.0, "body.ul".to_owned(), false), (83, 405.0, 705.0, "body.dr".to_owned(), false)]);
+    let size = [900.0, 900.0];
+    let (d, rec) = laid_out(&dots, size, LabelWords::Short);
+    check_layout(&d, &rec, size);
+    let cut: Vec<usize> = d.groups.iter().zip(&d.spots).filter(|(_, s)| **s == layout::Spot::None("max_labels")).flat_map(|(g, _)| g.members.clone()).collect();
+    assert!(!cut.is_empty());
+    let f = label_facts(&rec);
+    let marked: Vec<usize> = rec.get("labels").and_then(|l| l.get("marked")).and_then(Json::as_array).unwrap().iter().filter_map(|v| v.as_u64().map(|i| i as usize)).collect();
+    // Every node past the most labels is marked; one whose mark cannot be seen (on a dot, under a
+    // label box) counts as unmarked instead.
+    assert!(cut.iter().any(|i| marked.contains(i)), "{cut:?} {marked:?}");
+    assert_eq!(cut.iter().filter(|i| !marked.contains(i)).count(), f.unmarked, "{f:?}");
+    // The diamond's segment: about 6 px corner to corner, off its disc, clear of every dot.
+    let g = d.groups.iter().find(|g| g.members == [80]).unwrap();
+    let (a, b, free) = mark_diamond(g, &d.dots, &[]);
+    assert!(free);
+    let c = [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5];
+    assert_eq!((c[0] < g.at[0], c[1] > g.at[1]), (true, true), "the lower left, the one diagonal free: {c:?}");
+    let len = ((b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2)).sqrt() + 1.0;
+    assert!((len * std::f32::consts::SQRT_2 - 6.0).abs() < 0.2 && (MARK.1 * std::f32::consts::SQRT_2 - 6.0).abs() < 0.1, "{len}");
+    for x in &d.dots {
+        let reach = disc_radius(x.hollow) + 2.97;
+        assert!((x.pixel[0] - c[0]).powi(2) + (x.pixel[1] - c[1]).powi(2) >= reach * reach, "the diamond at {c:?} covers the dot at {:?}", x.pixel);
+    }
+}
+
+/// The picture's `surface` says what the draw list recorded, never more.
+#[test]
+fn the_surface_is_said_from_the_draw_lists_record() {
+    let l = crate::models::LevelDrawn { level: 1, chosen: 0, levels: 3, resident_from: 1, triangles: 1234 };
+    let j = surface_json(Some(Some(Ok(l))));
+    let n = |k: &str| j.get(k).cloned().unwrap();
+    assert_eq!((n("drawn"), n("lod"), n("lod_chosen"), n("lods"), n("triangles"), n("all_resident")), (Json::Bool(true), Json::from(1), Json::from(0), Json::from(3), Json::from(1234), Json::Bool(false)));
+    assert_eq!(surface_json(Some(Some(Err("not_resident")))).get("why"), Some(&Json::from("not_resident")));
+    assert_eq!(surface_json(Some(None)).get("why"), Some(&Json::from("not_in_draw_list")));
+    assert_eq!(surface_json(None).get("drawn"), Some(&Json::Null));
+    // The record's nodes part carries it into the picture.
+    let drawn = NodesDrawn { entity: "/man".into(), surface: Some(Some(Ok(l))), ..NodesDrawn::default() };
+    assert_eq!(drawn.to_json().get("surface").and_then(|s| s.get("triangles")), Some(&Json::from(1234)));
+}
+
+/// A mark that can only sit on a dot (no diagonal free), or that a placed label box covers, is
+/// not seen: its node counts in `unlabelled_unmarked`, not `unlabelled_marked`.
+#[test]
+fn a_mark_on_a_dot_or_under_a_label_counts_as_unmarked() {
+    let dot = |i: usize, x: f32, y: f32| Dot { i, pixel: [x, y], kind: Kind::Landmark, hollow: false };
+    // `(marked, unmarked)` read off the record, with node 1's group marked.
+    let facts = |dots: Vec<Dot>, boxes: Vec<[f32; 4]>| {
+        let mut d = Drawing { dots, ..Drawing::default() };
+        d.groups = group(&d.dots, &|i| format!("n{i}"), LabelWords::Short);
+        d.spots = vec![layout::Spot::None("no_room"); d.groups.len()];
+        let drawn = NodesDrawn { entity: "/man".into(), drawing: d, marks: vec![1], boxes: boxes.into_iter().map(|b| (0, b, false)).collect(), ..NodesDrawn::default() };
+        let f = label_facts(&Json::parse(&drawn.to_json().to_string()).unwrap());
+        (f.marked, f.unmarked)
+    };
+    let alone = vec![dot(1, 100.0, 100.0)];
+    assert_eq!(facts(alone.clone(), vec![]), (1, 0), "clear of every dot and every box: seen");
+    let g = &group(&alone, &|i| format!("n{i}"), LabelWords::Short)[0];
+    let (a, b, free) = mark_diamond(g, &alone, &[]);
+    assert!(free);
+    let c = [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5];
+    assert_eq!(facts(alone.clone(), vec![[c[0] - 2.0, c[1] - 2.0, 4.0, 4.0]]), (1, 0), "a label box over the first diagonal: the mark takes the next");
+    assert_eq!(facts(alone.clone(), vec![[80.0, 80.0, 40.0, 40.0]]), (0, 1), "a label box over all four diagonals");
+    assert_eq!(facts(alone, vec![[c[0] + 8.0, c[1] - 2.0, 4.0, 4.0]]), (1, 0), "a box beside it");
+    // A dot on each of the four diagonals where the mark would go: the fallback is on a dot.
+    let off = g.r + 4.0;
+    let k = layout::DIAG;
+    let mut crowded = vec![dot(1, 100.0, 100.0)];
+    for (n, (sx, sy)) in [(1.0, -1.0), (-1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)].into_iter().enumerate() {
+        crowded.push(dot(2 + n, 100.0 + sx * k * off, 100.0 + sy * k * off));
+    }
+    assert!(!mark_diamond(g, &crowded, &[]).2);
+    assert_eq!(facts(crowded, vec![]), (0, 5), "on a dot: unmarked (the four others are unmarked too)");
 }
