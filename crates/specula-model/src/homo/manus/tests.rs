@@ -16,6 +16,8 @@ const FACE_NODES: usize = 52;
 /// The hands' nodes on two hands: 2 x (5 digits x 5 joints + 4 webs), as section 12, "The thumb,
 /// placed", part 6 counts them (29 a hand; 463 with the body's 353 on a median body).
 const FINGER_NODES: usize = 58;
+/// The feet's nodes on two feet (section 12, "The toes, placed", part 6: 13 a foot; 489 in all).
+const TOE_NODES: usize = 2 * crate::homo::pes::FOOT_NODES;
 
 fn person(sex: Sex) -> Homo {
     Homo::new(&Body::typical(sex), &SHAPING)
@@ -88,16 +90,23 @@ fn rows_hold(man: &Homo) -> Result<(), String> {
     };
     let pip = |k: usize| b * T_PIP[row][k] / 100.0;
     let (first, last) = (breadth / 2.0 - pip(0) / 2.0, -breadth / 2.0 + pip(3) / 2.0);
+    // Section 6, "Lengths" (2026-12-08): c = (L - kb) / (s x the middle's link sum); each chain
+    // c x s x its link sum, each segment c x s x its link, the tip the MCP plus the chain along
+    // the finger's axis (6 degrees: index +, middle 0, ring and little -).
+    let sums: [f64; 4] = std::array::from_fn(|k| T_P[row][k] + T_M[row][k] + q[k]);
+    let c = (link - h.knuckle) / (s * sums[1] / 100.0);
+    near("the factor c".into(), h.factor, c);
     for k in 0..4 {
         let f = &h.fingers[k];
         let mcp = h.knuckle - s * (T_MC[row][1] - T_MC[row][k]) / 100.0;
-        let tip = link * T_H[row][k] / T_H[row][1];
-        let sum = T_P[row][k] + T_M[row][k] + q[k];
+        let chain = c * s * sums[k] / 100.0;
+        let (_, cos) = dmath::sin_cos_deg([6.0, 0.0, -6.0, -6.0][k]);
         let name = DIGITS[k];
         near(format!("{name} MCP from the wrist"), f.from_wrist, mcp);
-        near(format!("{name} tip from the wrist"), f.tip_from_wrist, tip);
+        near(format!("{name} chain"), f.length, chain);
+        near(format!("{name} tip from the wrist"), f.tip_from_wrist, mcp + chain * cos);
         for (j, l) in [T_P[row][k], T_M[row][k], q[k]].into_iter().enumerate() {
-            near(format!("{name} segment {j}"), f.segments[j], (tip - mcp) * l / sum);
+            near(format!("{name} segment {j}"), f.segments[j], c * s * l / 100.0);
         }
         near(format!("{name} PIP breadth"), f.breadths[0], pip(k));
         near(format!("{name} DIP breadth"), f.breadths[1], b * T_DIP[row][k] / 100.0);
@@ -116,32 +125,67 @@ fn the_fingers_are_greiners_rows_on_the_median_two() {
     }
 }
 
-/// The man against section 6's table as the text prints it (mm, its scale shown as 1, so within
-/// half a printed digit plus the scale's effect on the metacarpal differences): the middle's MCP
-/// 87.7, tip 191.3 and split 51.8 : 25.0 : 26.8; the woman's middle 48.1 : 24.3 : 24.6. The
-/// frame's knuckle reads 87.764 mm on the median man (the frame's ratio of the link): the text prints
-/// 87.7 where 87.76 rounds to 87.8, so these are held to 0.07 mm, not to half a digit.
+/// Section 6's two tables as corrected on 2026-12-08 (mm, typed from the text to three decimals,
+/// so held to 1e-6 m): on the median man and woman, `c` (0.960513; 0.963051, to 1e-6: the f32
+/// knuckle moves it by about 4e-7), each finger's MCP (height, across), chain and split, and every
+/// PIP, DIP, nail and tip on the emitted nodes: along from its MCP, height above the wrist and
+/// across from the hand bone's axis; each nail's `length` number (0.5 of the distal).
 #[test]
 fn the_middle_finger_is_section_6s_table() {
-    let man = Hand::of(&person(Sex::Male)).unwrap();
-    let woman = Hand::of(&person(Sex::Female)).unwrap();
-    let mm = |x: f64| x * 1000.0;
-    let m = &man.fingers[1];
-    for (got, want) in [(mm(m.from_wrist), 87.7), (mm(m.tip_from_wrist), 191.3), (mm(m.segments[0]), 51.8), (mm(m.segments[1]), 25.0), (mm(m.segments[2]), 26.8)] {
-        assert!((got - want).abs() < 0.07, "{got} against {want}");
-    }
-    // The woman's distal: the text prints 24.6, but 97.0 x 2.55 / 10.03 = 24.66 (and her chain is
-    // 97.11 here): held to 0.1 mm, the text's rounding reported.
-    let w = &woman.fingers[1];
-    for (got, want) in [(mm(w.segments[0]), 48.1), (mm(w.segments[1]), 24.3), (mm(w.segments[2]), 24.6)] {
-        assert!((got - want).abs() < 0.1, "{got} against {want}");
-    }
-    // The index's MCP: the text's 79.9 is its 87.7 less 7.8 unscaled; here 87.764 less 7.8 times
-    // the scale 0.9836, 80.09 (the knuckle's rounding 0.06, the scale 0.13). The ring's and
-    // little's tips (177.5, 143.3): the shares' rounding, under 0.15.
-    assert!((mm(man.fingers[0].from_wrist) - 79.9).abs() < 0.2, "{}", mm(man.fingers[0].from_wrist));
-    for (got, want) in [(mm(man.fingers[2].tip_from_wrist), 177.5), (mm(man.fingers[3].tip_from_wrist), 143.3)] {
-        assert!((got - want).abs() < 0.15, "{got} against {want}");
+    // (sex, c, per digit: MCP (height, across), [proximal, medial, distal], nail length, and per
+    // node pip, dip, nail, tip: (along, height, across)).
+    type Digit = ([f64; 2], [f64; 3], f64, [[f64; 3]; 4]);
+    let table: [(Sex, f64, [Digit; 4]); 2] = [
+        (Sex::Male, 0.960513, [
+            ([80.092, 32.903], [57.441, 21.352, 23.525], 11.762, [[57.441, 137.219, 38.907], [78.793, 158.454, 41.139], [92.908, 172.491, 42.614], [102.318, 181.850, 43.598]]),
+            ([87.765, 10.349], [51.773, 24.942, 26.831], 13.416, [[51.773, 139.537, 10.349], [76.715, 164.479, 10.349], [92.813, 180.578, 10.349], [103.546, 191.310, 10.349]]),
+            ([81.371, -12.204], [49.978, 22.958, 27.965], 13.982, [[49.978, 131.075, -17.428], [72.936, 153.907, -19.828], [89.715, 170.594, -21.582], [100.900, 181.719, -22.751]]),
+            ([77.240, -34.758], [39.208, 16.533, 25.792], 12.896, [[39.208, 116.233, -38.856], [55.741, 132.676, -40.584], [71.216, 148.066, -42.202], [81.533, 158.326, -43.280]]),
+        ]),
+        (Sex::Female, 0.963051, [
+            ([73.695, 29.295], [54.701, 20.428, 21.880], 10.940, [[54.701, 128.096, 35.013], [75.129, 148.412, 37.149], [88.257, 161.469, 38.521], [97.010, 170.173, 39.436]]),
+            ([82.240, 9.208], [48.118, 24.301, 24.688], 12.344, [[48.118, 130.357, 9.208], [72.418, 154.658, 9.208], [87.231, 169.471, 9.208], [97.106, 179.346, 9.208]]),
+            ([75.705, -10.879], [46.859, 22.074, 25.269], 12.634, [[46.859, 122.308, -15.777], [68.933, 144.261, -18.085], [84.094, 159.339, -19.670], [94.202, 169.391, -20.726]]),
+            ([71.986, -30.967], [36.596, 15.781, 22.945], 11.473, [[36.596, 108.382, -34.792], [52.377, 124.076, -36.442], [66.145, 137.768, -37.881], [75.323, 146.896, -38.840]]),
+        ]),
+    ];
+    for (sex, c, digits) in table {
+        let man = person(sex);
+        let hand = Hand::of(&man).unwrap();
+        let (s, body, out) = emitted(&man);
+        let all: Vec<Node> = body.iter().chain(&out).cloned().collect();
+        let at = points(&s, &all);
+        let place = in_the_hand(&at, "hand_l");
+        let mm = |x: f64| x * 1000.0;
+        let mut bad = Vec::new();
+        let mut near = |what: String, got: f64, want: f64, within: f64| {
+            if (got - want).abs().partial_cmp(&within) != Some(std::cmp::Ordering::Less) {
+                bad.push(format!("{what}: {got} against the text's {want}"));
+            }
+        };
+        near("c".into(), hand.factor, c, 1.0e-6);
+        for (k, (mcp, split, nail, nodes)) in digits.into_iter().enumerate() {
+            let (digit, f) = (DIGITS[k], &hand.fingers[k]);
+            let [h, a] = place(&format!("{digit}.mcp"));
+            near(format!("{digit} mcp height"), mm(h), mcp[0], 1.0e-3);
+            near(format!("{digit} mcp across"), mm(a), mcp[1], 1.0e-3);
+            near(format!("{digit} chain"), mm(f.length), split.iter().sum(), 2.0e-3);
+            for j in 0..3 {
+                near(format!("{digit} segment {j}"), mm(f.segments[j]), split[j], 1.0e-3);
+            }
+            let length = out.iter().find(|n| n.name == format!("hand_l.{digit}.nail")).and_then(|n| n.numbers.iter().find(|x| x.name == "length")).expect("the nail's length").value;
+            near(format!("{digit} nail length"), mm(length), nail, 1.0e-3);
+            let base = at[&format!("hand_l.{digit}.mcp")];
+            for (j, [along, height, across]) in nodes.into_iter().enumerate() {
+                let name = format!("{digit}.{}", ["pip", "dip", "nail", "tip"][j]);
+                let [gh, ga] = place(&name);
+                near(format!("{name} along"), mm(far(base, at[&format!("hand_l.{name}")])), along, 1.0e-3);
+                near(format!("{name} height"), mm(gh), height, 1.0e-3);
+                near(format!("{name} across"), mm(ga), across, 1.0e-3);
+            }
+            near(format!("{digit} tip_from_wrist"), mm(f.tip_from_wrist), nodes[3][1], 1.0e-3);
+        }
+        assert!(bad.is_empty(), "{sex:?}:\n{}", bad.join("\n"));
     }
 }
 
@@ -165,8 +209,8 @@ fn the_median_two_emit_the_fingers_in_numbers_only() {
     for sex in [Sex::Male, Sex::Female] {
         let man = person(sex);
         let (s, body, out) = emitted(&man);
-        assert_eq!((body.len(), out.len()), (BODY_NODES, FACE_NODES + FINGER_NODES), "{sex:?}");
-        assert_eq!(body.len() + out.len(), 463, "{sex:?}");
+        assert_eq!((body.len(), out.len()), (BODY_NODES, FACE_NODES + FINGER_NODES + TOE_NODES), "{sex:?}");
+        assert_eq!(body.len() + out.len(), 489, "{sex:?}");
         assert!(body.len() + out.len() <= MAX_NODES);
         let hands: Vec<&Node> = out.iter().filter(|n| n.name.starts_with("hand_")).collect();
         assert_eq!(hands.len(), FINGER_NODES);
@@ -254,7 +298,7 @@ fn the_relations_hold_on_the_forty() {
         let (body, _) = vinculum::homo_nodes(man, &s);
         let plan = crate::homo::plan_for(man).unwrap_or_else(|e| panic!("{name}: {e}"));
         let out = planum::emit(&plan, &s, &body).unwrap_or_else(|e| panic!("{name}: {e}"));
-        assert_eq!(out.len(), FACE_NODES + FINGER_NODES, "{name}");
+        assert_eq!(out.len(), FACE_NODES + FINGER_NODES + TOE_NODES, "{name}");
     }
 }
 
@@ -270,7 +314,10 @@ fn each_relation_refuses_by_name() {
     for (fault, digit, relation) in [
         (Faults { medial_negative: true, ..Faults::default() }, "ring", "links positive"),
         (Faults { unsplit: true, ..Faults::default() }, "index", "segments sum to the chain"),
-        (Faults { tip_from_knuckle: true, ..Faults::default() }, "index", "tip within the hand's length (hand_length)"),
+        // Section 6, "Lengths" (2026-12-08): the factor without the knuckle sends the index's tip
+        // past the hand's length; the first construction breaks the chains' proportions.
+        (Faults { factor_from_wrist: true, ..Faults::default() }, "index", "tip within the hand's length (hand_length)"),
+        (Faults { length_from_height: true, ..Faults::default() }, "index", "chains in Greiner's proportions"),
         (Faults { spread_wide: true, ..Faults::default() }, "index", "knuckle within the hand's breadth (hand_breadth / 2)"),
         // Review 19: the fifth relation, and the breadth on the little finger's side (an offset
         // away from the thumb is negative: the relation reads its size).
@@ -283,7 +330,9 @@ fn each_relation_refuses_by_name() {
         (thumb(ThumbFault::AlongTheIndex), "thumb", "the thumb clear of the index above web 1"),
         (thumb(ThumbFault::MetacarpalWhole), "thumb", "segments sum to the link"),
         (thumb(ThumbFault::GreinersRatio), "thumb", "the tip at its measured height"),
-        (thumb(ThumbFault::TipHigh), "thumb", "the thumb's tip below the index's PIP"),
+        // Part 8 as corrected (2026-12-08): the index's PIP lowered below the thumb's tip, its
+        // chain, sum, proportion and tip unchanged, so no finger's relation refuses it first.
+        (thumb(ThumbFault::IndexPipLow), "thumb", "the thumb's tip below the index's PIP"),
         // Web 1's relation is three checks, each seeded (review 21, finding 5): web 1 above the
         // thumb's ip, below its mcp, and above the index's MCP.
         (thumb(ThumbFault::CrotchOfTheIndex), "thumb", "web 1 between the thumb's mcp and ip, and below the index's MCP"),
@@ -438,13 +487,18 @@ fn the_turn_the_webs_and_the_nails_are_held_on_the_nodes() {
         assert!(dot(along, side).abs() < 1e-6, "{sex:?}: the middle's MCP is not square across from the tail");
         let off = |name: &str| dot(sub(at[name], tail), side);
         let mut from_wrist = [0.0; 4];
+        // The tips' across as section 6 prints them after the correction of 2026-12-08 (mm, man;
+        // woman): index, middle, ring, little.
+        let printed = [[43.598, 10.349, -22.751, -43.280], [39.436, 9.208, -20.726, -38.840]][row];
         for (k, digit) in DIGITS.iter().enumerate() {
             from_wrist[k] = hand.knuckle - scale * (T_MC[row][1] - T_MC[row][k]) / 100.0;
-            let length = link * T_H[row][k] / T_H[row][1] - from_wrist[k];
+            // The chain as built (section 6, "Lengths": c x s x the link sum), read from the hand.
+            let length = hand.fingers[k].length;
             let (sin, _) = dmath::sin_cos_deg(turn[k]);
             let (mcp, tip) = (off(&format!("hand_l.{digit}.mcp")), off(&format!("hand_l.{digit}.tip")));
             assert!((mcp - across[k]).abs() < 1e-6, "{sex:?} {digit} MCP across {mcp} against {}", across[k]);
             assert!((tip - (across[k] + length * sin)).abs() < 1e-6, "{sex:?} {digit} tip across {tip} against {}", across[k] + length * sin);
+            assert!((tip * 1000.0 - printed[k]).abs() < 1e-3, "{sex:?} {digit} tip across {} mm against the text's {}", tip * 1000.0, printed[k]);
             // The sign alone: the index's tip toward the thumb, the ring's and little's away.
             let swing = tip - mcp;
             match k {
@@ -682,5 +736,43 @@ fn placing_the_thumb_moves_no_finger() {
             }
         }
         assert_eq!(compared, 46, "{sex:?}");
+    }
+}
+
+/// Section 6, "What each number's source label is now" (2026-12-08), on every finger's `mcp` of
+/// both hands of the median two: `chain_factor`, `c`, the engine's own ratio with no source range,
+/// the same on the four; `length` filed (Greiner's, his sample), equal to `c` x `s` x the link
+/// sum typed here; `tip_from_wrist` the engine's own (it depends on the 6 degree pose), with one
+/// comparison record, Greiner's height share times L in metres, his sample; `height_filed` as
+/// printed.
+#[test]
+fn the_fingers_lengths_say_what_they_are() {
+    for sex in [Sex::Male, Sex::Female] {
+        let row = usize::from(sex == Sex::Female);
+        let man = person(sex);
+        let hand = Hand::of(&man).unwrap();
+        let (_, _, out) = emitted(&man);
+        let link = man.body().dimension("hand").unwrap() / 1000.0;
+        let q = [T_INDEX_LINK[row] - T_P[row][0] - T_M[row][0], T_Q[row][0], T_Q[row][1], T_Q[row][2]];
+        for side in ["hand_l", "hand_r"] {
+            for (k, digit) in DIGITS.iter().enumerate() {
+                let node = out.iter().find(|n| n.name == format!("{side}.{digit}.mcp")).unwrap();
+                let number = |name: &str| node.numbers.iter().find(|x| x.name == name).unwrap_or_else(|| panic!("{sex:?} {side} {digit}: no {name}")).clone();
+                let c = number("chain_factor");
+                assert_eq!((c.unit, &c.source, &c.range, c.sample.as_ref()), (Unit::Ratio, &Source::Engine, &vinculum::SourceRange::NotSourced, None), "{sex:?} {side} {digit}");
+                assert!((c.value - [0.960513, 0.963051][row]).abs() < 1e-6, "{sex:?} {side} {digit}: c {}", c.value);
+                assert_eq!(c.value.to_bits(), hand.factor.to_bits());
+                let length = number("length");
+                assert_eq!((&length.source, length.sample.as_ref()), (&Source::Filed(B10_GREINER.into()), Some(&typed_sample(row))), "{sex:?} {side} {digit}");
+                let sum = T_P[row][k] + T_M[row][k] + q[k];
+                assert!((length.value - c.value * hand.scale * sum / 100.0).abs() < 1e-12, "{sex:?} {side} {digit}: length {}", length.value);
+                let tip = number("tip_from_wrist");
+                assert_eq!((tip.unit, &tip.source, tip.sample.as_ref(), tip.compared.len()), (Unit::M, &Source::Engine, None, 1), "{sex:?} {side} {digit}");
+                let compared = &tip.compared[0];
+                assert_eq!((compared.source.as_str(), &compared.sample, compared.unit), (B10_GREINER, &typed_sample(row), Unit::M), "{sex:?} {side} {digit}");
+                assert!((compared.reads - link * T_H[row][k] / T_H[row][1]).abs() < 1e-12, "{sex:?} {side} {digit}: compared {}", compared.reads);
+                assert!((number("height_filed").value - T_H[row][k] / 100.0).abs() < 1e-12);
+            }
+        }
     }
 }

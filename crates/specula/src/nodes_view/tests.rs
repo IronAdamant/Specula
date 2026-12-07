@@ -967,6 +967,26 @@ fn a_refused_hand_carries_its_fields() {
     assert_eq!(fields, vec![("reason", s("relation")), ("digit", s("little")), ("relation", s("tip beyond the knuckle, the knuckle beyond the wrist")), ("left", Json::from(-0.08)), ("right", Json::from(0.14))]);
 }
 
+/// Build item 24: the person's toes refused is a code of its own with the refusal's fields,
+/// through the engine's path (a person with no left foot bone) and for each of the toes' refusals.
+#[test]
+fn a_refused_foot_carries_its_fields() {
+    use specula_model::homo::pes::Refused as P;
+    let (people, _) = median_man();
+    let mut footless = people[0].clone();
+    footless.homo.bones.retain(|b| b.name != "foot_l");
+    let (code, words, fields) = person_nodes(&ask("{}"), &ps(&[footless], false)).unwrap_err();
+    assert_eq!((code, fields), ("foot_refused", vec![("reason", Json::from("no_foot")), ("bone", Json::from("foot_l"))]), "{words}");
+    assert!(words.contains("toes") && words.contains("foot_l"), "{words}");
+    let s = |v: &str| Json::from(v);
+    assert_eq!(foot_refusal(&P::Dimension { name: "foot_length" }).2, vec![("reason", s("dimension")), ("name", s("foot_length"))]);
+    let relation = P::Relation { digit: "toe_5", relation: "each tip ahead of its base", left: -0.007, right: 0.0 };
+    let (code, words, fields) = foot_refusal(&relation);
+    assert_eq!(code, "foot_refused");
+    assert!(words.contains("toe_5") && words.contains("-0.007"), "{words}");
+    assert_eq!(fields, vec![("reason", s("relation")), ("digit", s("toe_5")), ("relation", s("each tip ahead of its base")), ("left", Json::from(-0.007)), ("right", Json::from(0.0))]);
+}
+
 /// Review 19, finding 2, after the thumb was placed: a person's answer lists, on each hand, the
 /// thickness as owed with its text item (on the chain's numbers, which ride on the thumb's `cmc`),
 /// the thumb's own mark gone from the index MCP's `across`, and the finger's turn unresolved,

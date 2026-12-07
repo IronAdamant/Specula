@@ -598,7 +598,7 @@ pub struct Homo {
 /// build item 3): a mirror across X = 0 whose names pair by the endings `_l` and `_r`. Its
 /// features, digit chains and orders are empty here: the face's features, from a person's own
 /// numbers, are [`facies::plan_for`]'s (build item 5); the fingers' are [`manus`]'s (build item
-/// 23); the toes' are build item 24.
+/// 23); the toes' are [`pes`]'s (build item 24).
 pub fn plan() -> crate::nervus::planum::Plan {
     use crate::nervus::planum::{Plan, Symmetry};
     Plan { symmetry: Symmetry::Mirror { normal: [1.0, 0.0, 0.0], sides: ["_l".to_owned(), "_r".to_owned()] }, chains: Vec::new(), features: Vec::new(), orders: Vec::new(), rows: None }
@@ -606,12 +606,14 @@ pub fn plan() -> crate::nervus::planum::Plan {
 
 pub mod facies;
 pub mod manus;
+pub mod pes;
 
-/// Why the person's plan was not made: the face's numbers, or the fingers'.
+/// Why the person's plan was not made: the face's numbers, the fingers' or the toes'.
 #[derive(Clone, Debug, PartialEq)]
 pub enum PlanRefused {
     Face(facies::Refused),
     Hand(manus::Refused),
+    Foot(pes::Refused),
 }
 
 impl std::fmt::Display for PlanRefused {
@@ -619,18 +621,26 @@ impl std::fmt::Display for PlanRefused {
         match self {
             PlanRefused::Face(r) => write!(f, "the person's face: {r}"),
             PlanRefused::Hand(r) => write!(f, "the person's fingers: {r}"),
+            PlanRefused::Foot(r) => write!(f, "the person's toes: {r}"),
         }
     }
 }
 
-/// The human plan with the person's own face ([`facies::plan_for`]) and fingers
+/// The human plan with the person's own face ([`facies::plan_for`]), fingers
 /// ([`manus::Hand::of`]: the left hand's digit chain and webs, the right's their mirror twins;
-/// the thumb and web 1 placed by section 12, the thickness stated as owed on each hand's numbers).
+/// the thumb and web 1 placed by section 12, the thickness stated as owed on each hand's numbers)
+/// and toes ([`pes::Foot::of`]: the left foot's heel and ball features and toe chain, the right's
+/// their mirror twins; section 12, "The toes, placed").
 pub fn plan_for(man: &Homo) -> Result<crate::nervus::planum::Plan, PlanRefused> {
     let mut plan = facies::plan_for(man).map_err(PlanRefused::Face)?;
     let (chain, webs) = manus::Hand::of(man).map_err(PlanRefused::Hand)?.plan_parts();
     plan.features.push(webs);
     plan.chains.push(chain);
+    if !pes::left_out() {
+        let (toes, [heel, ball]) = pes::Foot::of(man).map_err(PlanRefused::Foot)?.plan_parts();
+        plan.features.extend([heel, ball]);
+        plan.chains.push(toes);
+    }
     Ok(plan)
 }
 
