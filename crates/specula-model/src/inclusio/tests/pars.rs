@@ -657,3 +657,29 @@ fn every_dropped_branch_fails_a_long_box() {
     assert!(!failed(none), "the long boxes fail with no fault");
 }
 
+
+/// R11's upper end (review 3, finding 3): the last segment is `⌊↑(f_hi s)⌋`, so an argument
+/// that reaches past a knot holds the segment beyond it. `f = [0.3, 0.4]` at `s = 3`: `3f` runs
+/// from about 0.9 to about 1.2, segments 0 and 1. `f_hi` one ulp past the knot `1/4` at `s = 4`
+/// (exact: `4 f_hi = 1 + 2⁻⁵⁰ > 1`) holds segment 1, from `f_lo = 0.1` in segment 0.
+fn the_upper_end() -> Result<(), String> {
+    let iv = |lo: f64, hi: f64| Iv::new(lo, hi).expect("an interval");
+    let got = <Iv as Num>::segments(iv(0.3, 0.4), 3);
+    if got != (0, 1) {
+        return Err(format!("[0.3, 0.4] at 3: segments {got:?}, not (0, 1)"));
+    }
+    let (k0, k1) = <Iv as Num>::segments(iv(0.1, 0.25f64.next_up()), 4);
+    if !(k0 == 0 && k1 >= 1) {
+        return Err(format!("[0.1, 1/4 + ulp] at 4: segments {k0}..={k1} miss segment 1"));
+    }
+    Ok(())
+}
+
+#[test]
+fn the_segment_selector_holds_its_upper_end() {
+    the_upper_end().unwrap_or_else(|e| panic!("{e}"));
+    FAULTS.with(|c| c.set(Faults { segment_last_dropped: true, ..Faults::default() }));
+    let got = the_upper_end();
+    FAULTS.with(|c| c.set(Faults::default()));
+    assert!(got.is_err(), "the last segment dropped: not seen");
+}

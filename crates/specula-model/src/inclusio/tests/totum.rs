@@ -397,3 +397,50 @@ fn a_long_box_across_the_cull_meets_the_f64_instance() {
     FAULTS.with(|c| c.set(Faults::default()));
     assert!(seen, "the cull at the capsule term's high end: not seen failing a long box");
 }
+
+/// **What a reading costs** (DISTANCE_FIELDS.md 7.15, build item 9): [`Body::value`] (culled)
+/// and [`Body::whole`] at 2,000 points near the parts of the median man and of the median
+/// woman (a part drawn, a place along it and up to twice its reach off its axis). The budgets
+/// are five times the quiet measurement (named beside each); the figures are in the message,
+/// which shows only on a failure.
+#[test]
+#[allow(clippy::disallowed_methods, reason = "a measurement of this build's speed, outside every result: timed from outside the code timed")]
+fn a_reading_of_the_median_bodies_is_within_its_budget() {
+    use std::time::{Duration, Instant};
+    let people: Vec<Whole> = bodies().into_iter().rev().take(2).map(whole).collect();
+    let mut said = String::new();
+    let mut worst = [Duration::ZERO; 2];
+    for (w, name) in people.iter().zip(["woman", "man"]) {
+        let mut r = Rng(0xbb67_ae85);
+        let n = flesh(w).parts();
+        let xs: Vec<D3> = (0..2_000)
+            .map(|_| {
+                let i = ((r.unit() * n as f64) as usize).min(n - 1);
+                let (o, fr, t0, t1, reach) = site(&w.pieces, i);
+                let a = r.range(0.0, std::f64::consts::TAU);
+                let off = r.range(0.0, 2.0 * reach);
+                let along = r.range(t0 - reach, t1 + reach);
+                at(o, fr, [along, off * specula_core::dmath::cos_f64(a), off * specula_core::dmath::sin_f64(a)])
+            })
+            .collect();
+        let mut took = [Duration::ZERO; 2];
+        for (k, culled) in [true, false].into_iter().enumerate() {
+            let start = Instant::now();
+            let mut proved_count = 0usize;
+            for &x in &xs {
+                let e = if culled { w.body.value_at(x) } else { w.body.whole_at(x) };
+                proved_count += usize::from(proved(std::hint::black_box(e)));
+            }
+            took[k] = start.elapsed();
+            assert!(proved_count > 0, "{name}: no reading proved");
+        }
+        let per = |d: Duration| d.as_secs_f64() * 1e6 / xs.len() as f64;
+        said += &format!("{name}: value {:.1} us, whole {:.1} us a reading; ", per(took[0]), per(took[1]));
+        worst = [worst[0].max(took[0]), worst[1].max(took[1])];
+    }
+    // Measured quiet (2026-12-06, this machine, the test profile): value 40.7 to 48.1 us a
+    // reading, whole 93.1 to 99.7 us (before the cost slice 71.2 to 77.8 and 213.4 to 216.3):
+    // 2,000 readings at most 96 ms and 200 ms; the budgets five times those.
+    assert!(worst[0] < specula_core::speed_budget(Duration::from_millis(480)), "{said}");
+    assert!(worst[1] < specula_core::speed_budget(Duration::from_millis(1000)), "{said}");
+}
