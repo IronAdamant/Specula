@@ -96,6 +96,7 @@ pub mod caro;
 pub mod certa;
 pub mod collider;
 pub mod csg;
+pub mod cutis;
 pub mod dmath;
 pub mod error;
 pub mod figure;

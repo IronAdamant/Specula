@@ -594,6 +594,19 @@ pub struct Homo {
     body: Body,
 }
 
+/// The human plan's data (FABRICA, "Features at the nodes", section 2, "What the plan declares";
+/// build item 3): a mirror across X = 0 whose names pair by the endings `_l` and `_r`. Its
+/// features, digit chains and orders are empty here: the face's features, from a person's own
+/// numbers, are [`facies::plan_for`]'s (build item 5); the fingers' and the toes' are build items
+/// 23 and 24.
+pub fn plan() -> crate::nervus::planum::Plan {
+    use crate::nervus::planum::{Plan, Symmetry};
+    Plan { symmetry: Symmetry::Mirror { normal: [1.0, 0.0, 0.0], sides: ["_l".to_owned(), "_r".to_owned()] }, chains: Vec::new(), features: Vec::new(), orders: Vec::new() }
+}
+
+pub mod facies;
+pub use facies::plan_for;
+
 /// A point of a frame.
 fn at(frame: &Frame, joint: Joint) -> [f64; 3] {
     frame.at(joint)

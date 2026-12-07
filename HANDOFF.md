@@ -2,7 +2,7 @@
 
 Notes from Claude (Fable 5.2 since 2026-11-12) to whoever picks up Specula next, most likely a new
 Claude conversation with no memory of the earlier ones. This page is **current state and what's
-next** only. Last updated **2026-12-06**.
+next** only. Last updated **2026-12-07**.
 
 **The full record is [HANDOFF_HISTORY.md](HANDOFF_HISTORY.md)**: this page as it stood on
 2026-11-21 before it was cut down (the owner's words by date, every review round of M6 part 4,
@@ -158,6 +158,153 @@ rounds.
       paper), and a slice of three build items overran as the paired slices did: **one build
       item for one coder**. `taskkill /PID` did not end a headless engine; `specula stop
       --settings DIR` did.
+  - **2026-12-07, early: what the night's four lanes came to. It overtakes the four lane
+    paragraphs above where they differ.** The gate passed on `662160fa`. Not pushed.
+    - *Merged and gated:* `caro`'s one interface and the two reviewed design texts (`f07c838c`);
+      interval arithmetic and the body's field enclosed, items 1 to 5, as instruments nothing
+      but their tests use yet (`87f419bf`; review `C:/lv/lanes/rev-certa/2/review2.md`); **named
+      nodes placed on the true surface from the field alone** (`662160fa`;
+      `specula-model` `nervus::vinculum`; NERVUS.md, "Nodes, as built"; reviews
+      `C:/lv/lanes/rev-nerv4/3` and `4`: no placed node found wrong; the interval's width, the
+      cover and the labelling are each held by a seeded fault; the last fix round was checked by
+      the lead from exit codes). The median man: 329 nodes (44 joints, 22 landmarks, 7 places,
+      254 of 256 station rays placed, 177 flagged), 24 rays buried in a neighbouring part and
+      listed apart, two head rays not certified (the field's floor there asks a band of about
+      8 mm), widest interval ±2.0 mm, about 9,300 field readings.
+    - *The nodes view, on `m6-nervus3` (`C:/sl-nerv3`, `b2d88e2a`), not merged, in review
+      (`C:/lv/lanes/rev-nerv4/5/`):* the tool `sight_nodes` returns a person recipe's nodes and
+      links as numbers (bone, parent and ring links with a length and a bound; a pixel for a
+      camera), and with `"picture": {"entity": "/man"}` draws them over a form view of that
+      entity; the frame record says what was drawn. It ran on a live engine: 254 dots, each at
+      the pixel its numbers give (`C:/lv/pics/2/`). **The picture check did not pass it:** no
+      placement was contradicted, but labels cover dots, two nodes at one pixel hide each other,
+      the three-quarter view cannot be read, and a ring seen from the front reads as a bar.
+      Nodes behind the body are not hidden (every node says `hidden: unknown`). Next slice:
+      leader lines and labels off the dots, coincident nodes, a ring's depth, the depth test.
+    - *The enclosure's cost* (`m6-certa`, `C:/sl-certa`, `54e1502c`, not merged, not reviewed):
+      a culled reading fell from 71 to 78 µs to 41 to 48 (the root's search starts where one
+      Newton step says; each end is still accepted only by its own test); the target was under
+      20. The cull is unchanged: the text gives no cheaper bound, and one needs its own proved
+      row first. The instruments' switch to the enclosure waits; this second round is queued
+      behind the nodes view. One selector (7.13's segment) has no seeded fault of its own.
+    - *The skin's weight rule* (`m6-homo`, `C:/sl-homo`, `4e7a9b49`, `cutis.rs`, not merged, not
+      reviewed): built from the reviewed text. **The text's "farther than the skin width from
+      every other part gives a weight of 255" is false where siblings join** (the join dips up
+      to half its width below its least value): FABRICA.md is to be corrected before the widths
+      and the binding are coded. The check after the reduction to four uses the coder's own
+      bound.
+    - **Kept:** every coder and finisher still overran (200k to 245k against 130k to 140k), on
+      one item each with excerpts named; engine items most of all, where each build is slow. A
+      new engine tool must be put in a kit (`toolkits.rs`): the lead's batch found it, the
+      coder's narrow run could not.
+  - **2026-12-07, later: features at the nodes. It overtakes the bullet above where they
+    differ, and the order below.** The gate passed on `e6468d62` (4,374 tests). Not pushed.
+    - **The owner (2026-12-07), after the first nodes pictures:** "Nodes do make sense for the
+      body. I think you can do more, adjusting nodes alongside facial features like eyes, nose
+      and mouth as well as fingers and feet, toes. Etc. All linked to original nodes and
+      numbers"; the same system later for "creatures and fantasy/alien types". Decided: a
+      feature with no measurement in the body data uses the filed measured sources, scaled and
+      labelled; one rig bone per finger joint and one toes bone per foot ("Accuracy matters
+      here"); what the whole body's grid cannot hold stays nodes and numbers, and **the mesher
+      is reopened only after the nodes, numbers, features and skin work** ("once all of this is
+      done before hand").
+    - *Merged and gated:* the nodes view (`sight_nodes`, `87af8e42`); the skin's weight rule
+      (`cutis.rs`; FABRICA's "exactly own" corrected where a bone has two or more children: the
+      join dips by K(m-1)/(2m)); the design text FABRICA.md, "Features at the nodes: a face,
+      fingers and toes" (reviewed, corrected; **the corrector's own parts are not re-reviewed**:
+      the menton's re-derivation, the chin part, the breadth at sellion, the two new
+      instruments' definitions); the node type's extension (`nervus::vinculum`: a parent by
+      name, a numbers table with a source, numbers-only nodes, `Kind::Extreme`, twins by
+      `mirror_twin`: the first rule mirrored front to back on the human's middle bones and a
+      review caught it); the body data's pupil distance in millimetres (it was stored in
+      tenths; rows scaled by hand, **no regeneration: the raw files are not on this machine**);
+      **a group of parts with its own join width** (DISTANCE_FIELDS.md 7.16, text reviewed and
+      corrected; `caro::Group`, `Flesh::with_groups`: the plumbing, with the safe ratio; a
+      reviewer's reference, cull probe and five seeded faults run by a fixer who wrote none of
+      it: all five had passed every test and are now caught). A body with no named group is
+      bit for bit as it was. The enclosure refuses a body with a group that acts.
+    - **What 7.16 says of the head, not yet built:** a group is a whole region (the whole head,
+      skull included; a hand; a foot). Its narrow join holds for the group's own solid only:
+      next to the border the body's join fills again, in a band of 20 mm times the neck's
+      slope ratio. For the man that band always reaches the chin; a crease is kept only farther
+      than about 31 mm (man) or 40 mm (woman) from the neck, at ratios of 1.54 and 2.00
+      **that are not proved and must be read on the built body**. A 3 mm face join still fills
+      a 1 mm lid crease: lids and lip lines need a narrower group or carving. The menton is
+      buried at least 4.00 and 4.39 mm today (FABRICA's first figures were to the jaws' lowest
+      points, not their nearest). Unreviewed in 7.16: Lemma 5, the band formula, (e) 5, the
+      restated ratio and its proof.
+    - *On `m6-homo` (`C:/sl-homo`, `a95c6c10`), in review (`C:/lv/lanes/rev-homo/12/`), not
+      merged:* a plan's data (`nervus/planum.rs`: symmetry none, mirror or n-fold turn; digit
+      chains; a feature list; order relations; `emit` makes the nodes and `twins_hold` holds
+      every twin pair to the declared symmetry; tested on a three-fold body with seven digits)
+      and the nodes view listing numbers-only nodes with their numbers and drawing them as
+      hollow rings with `feature` links (**the ring has not been seen on the GPU**: no agent can
+      pass a plan, and the human plan has no features yet).
+    - **Next, in order:** the review's fixes and that merge; the face's numbers and nodes as
+      plan data (build item 5: then a live picture of hollow dots through the picture check);
+      7.16's item (B), the tighter ratio; a narrow review of the unreviewed parts of both texts
+      **before the head is coded**; the extremum instrument and carving as text; study parts
+      (a head, a hand, a foot alone at their own grid); the head. Beside it: the nodes view's
+      readability slice (depth test, labels off the dots, coincident nodes, a ring's depth);
+      the skin's widths on the field, the rig and the binding; the enclosure's second cost
+      round. Reviews: `C:/lv/lanes/rev-homo/10` to `12`, `rev-nerv4/6` and `7`.
+    - **Kept:** every coder, fixer and reviewer still overran (190k to 280k); a reviewer that
+      builds in a worktree where the lead's batch is running loses its budget to the wait:
+      one builder per worktree at a time. A reviewer's seeds are worth running even when it
+      found nothing by reading: five of five survived.
+  - **2026-12-07, evening: the face's numbers from measured sources, and readable nodes. It
+    overtakes "Next, in order" in the bullet above.** The gate passed on `c23445d2` (4,440
+    tests). Not pushed. Weekly usage 69% at the owner's last reading; **the owner (2026-12-07):
+    slow down at 90%, pause at 95%**; a small project of theirs shares the meter.
+    - *Merged and gated:* the plan's data and the face's 52 numbers-only nodes
+      (`homo/facies.rs`; every number with its source: corpus, filed, or the engine's own); the
+      join width's tighter ratio (DISTANCE_FIELDS 7.16 (i) (B); the wedge check of (h) is still
+      owed); research file B10 (Grok's answer to the lead's request: measured landmarks for the
+      face, fingers, toes, the ankle and the trunk's profile); FABRICA.md sections 11 ("The
+      face's numbers re-sourced (B10)") and 12 (fingers and toes), reviewed twice; **a source
+      range on a number** (`nervus::vinculum::SourceRange`: a human range of a named sample or
+      a spread of design points, widened by the rounding rule; a person's own default outside
+      an attached range refuses the plan, any other face's is reported); the nodes view's
+      labels (`nodes_view/layout.rs`: off dots and each other, green leaders, the side kept,
+      features first, a red mark where there is no room), its refusal of an entity not yet
+      built (`entity_not_built`), and `picture.surface` (the level of detail and triangles in
+      the capture's draw list). Reviews: `C:/lv/lanes/rev-homo/13` to `16`, `rev-nerv4/8` to
+      `12`.
+    - **Where the face's numbers stand:** attached and holding on all 4,476 accepted bodies:
+      the gonion's `rise`, the eye's `height` and `tilt`. Owed with build item (c): the eye's
+      `set` and corners' `back` (the fixed 12 mm is outside its range on 7 of the forty: **the
+      lead's decision: `set` becomes a ratio of head length**), the nose tip's `rise`, the
+      ear's `centre_rise`, the gonion's `depth`. Unresolved, no range until text items (f) and
+      (g): `skull_forward`, the eye's `drop`, the chin. Our whole face lies about 5 mm in front
+      of Young's measured from the tragion: not resolved (item (f)). Assumption A6 (the head
+      bone's up is the Frankfurt normal) is unchecked.
+    - **The owner's decisions (2026-12-07):** one baseline human form, and a population is a
+      named set of numbers at the same nodes, each number with a default and a range ("we'll be
+      going through multiple ethnicities"); the unclear-licence sources are used, labelled; the
+      picture library is private now. The lead's default, said to the owner and not overturned:
+      a non-commercial source (Gao 2025, Alabi 2016) is a comparison, never a number's source.
+      **Open with the owner:** research file B10 on public `main` reproduces rows of those two
+      papers' tables: trim them or not, and who.
+    - **Two things the lead told the owner wrongly and corrected:** that the outer eye corner
+      was 15 mm too far forward (it compared the pupil's depth), and that B10 confirmed the
+      gonion's 10 mm (Robbins's heads are pitched 2.7° to 3.9° and must be levelled first).
+    - **The labels were stopped at "usable with faults"** (four picture checks): a 12 cm view
+      of the eyes names every node; the 36 cm view of the head leaves 15 unnamed, and only 7 of
+      13 marks on the test layout can be seen. Known and left: one label about 50 px from its
+      dot with no leader a checker could see while the record says none is missing; nodes
+      behind the head draw over it (`hidden: unknown`); a faceted patch seen once in one
+      capture and not reproduced (the answer now says what was drawn).
+    - **Kept:** when `homo/facies.rs` changes, the lead's batch runs the ignored test over
+      every accepted body (`cargo test -p specula-model --test homo_bodies -- --ignored
+      the_face_emits_over_review_4s_grid`, four minutes): a range attached on the forty alone
+      refused 15 bodies of a wider grid. Every coder and fixer overran again (160k to 277k
+      against 90k to 130k), and two stopped with work uncommitted and no report.
+    - **Next, in order:** build item (c) of section 11 (the six re-sourced defaults, the eye's
+      `set` as a ratio, the ear's nodes moving with its centre, the burial figures redone),
+      then (b), (d), (e); text items (f) and (g); fingers (item 23, from Greiner 1991) and toes
+      as text first; the extremum instrument and carving as text; study parts; the head.
+      Beside it: the depth test for hidden nodes; the skin's widths, the rig and the binding;
+      the enclosure's second cost round (`m6-certa`, `54e1502c`, unmerged, unreviewed).
   - **The order from here (the owner's of 2026-12-04, the mesher's steps out):** (1) the person
     in small slices, each derived and written into FABRICA.md before it is coded: the upper arm
     under the acromion and the ankle (the forty's worst, +9.28%), then the skull, sex in the
