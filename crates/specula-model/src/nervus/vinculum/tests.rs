@@ -892,7 +892,10 @@ fn source_ranges_are_checked_and_read() {
     let (f, s) = capsule();
     let place_ = on("capsule", "capsule.p", None, 0.5, [0.0; 2], [0.0, 1.0, 0.0]);
     let id = "B10-measured-landmarks-hands-feet-trunk.section1_3".to_owned();
-    let ranged = |kind: RangeKind, least: f64, most: f64, sum: Option<Sum>| SourceRange::Range(Ranged { kind, least, most, source: id.clone(), sum });
+    let ranged = |kind: RangeKind, least: f64, most: f64, sum: Option<Sum>| {
+        let sample = sample_of(if matches!(kind, RangeKind::Human { .. }) { Statistic::MeasuredMean } else { Statistic::DesignValue });
+        SourceRange::Range(Ranged { kind, least, most, source: id.clone(), sample, sum })
+    };
     let human = || RangeKind::Human { sample: "vasanthakumar-2013-men-n100".into() };
     let sum = |terms: &[&str], value: f64| Some(Sum { name: "set_back".into(), terms: terms.iter().map(|t| (*t).to_owned()).collect(), value, unit: Unit::M });
     let with = |r: SourceRange| {
@@ -925,6 +928,116 @@ fn source_ranges_are_checked_and_read() {
     assert_eq!(n.clone().with_range(ranged(human(), 0.0, 0.019, None)).outside().map(|(v, _)| v), Some(0.02));
     assert_eq!(n.clone().with_range(ranged(human(), 0.0, 0.03, sum(&["set", "back"], 0.05))).outside().map(|(v, _)| v), Some(0.05));
     assert!(n.outside().is_none());
+}
+
+/// A whole sample with the statistic given (a design value's or a measured mean's).
+fn sample_of(statistic: Statistic) -> Sample {
+    Sample {
+        study: "vasanthakumar-2013".into(),
+        population: "South Indian".into(),
+        sex: Sexes::Men,
+        size: Size::BySex { men: Count::Of(100), women: Count::Of(100) },
+        age: Age::Years { least: 18, most: 26 },
+        statistic,
+        licence: Licence::UnclearUsed,
+    }
+}
+
+/// A sample on a filed number, a range's sample and "compared against" records (FABRICA section
+/// 11, build item (b)) are checked with the node's table: each way one can fail is refused as
+/// `Bad::Sample` with the number's index, and each whole one passes.
+#[test]
+fn samples_and_comparisons_are_checked() {
+    let (f, s) = capsule();
+    let place_ = on("capsule", "capsule.p", None, 0.5, [0.0; 2], [0.0, 1.0, 0.0]);
+    let filed = || Number::new("width", 0.02, Unit::M, Source::Filed("B10-measured-landmarks-hands-feet-trunk.section1_3".into()));
+    let with = |n: Number| place(&f, &s, &Node { numbers: vec![Number::new("depth", 0.01, Unit::M, Source::Engine), n], ..place_.clone() }, &[1.0e-3]).0;
+    let ranged = |kind: RangeKind, statistic: Statistic| SourceRange::Range(Ranged { kind, least: 0.0, most: 0.1, source: "B10-measured-landmarks-hands-feet-trunk.section1_2".into(), sample: sample_of(statistic), sum: None });
+    let human = || RangeKind::Human { sample: "vasanthakumar-2013-men-n100".into() };
+    let compared = |sample: Sample| Compared { source: "B10-measured-landmarks-hands-feet-trunk.section1_3".into(), sample, reads: 0.37, unit: Unit::Ratio, note: String::new() };
+    let gao = Sample { study: "gao-2025".into(), population: "Caucasian".into(), size: Size::BySex { men: Count::Of(42), women: Count::Of(59) }, age: Age::Years { least: 18, most: 30 }, licence: Licence::NonCommercial, ..sample_of(Statistic::MeasuredMean) };
+    let s_ = sample_of(Statistic::MeasuredMean);
+    let long = "e".repeat(MAX_NAME + 1);
+    for bad in [
+        // A sample on a number whose source is not filed.
+        Number::new("width", 0.02, Unit::M, Source::Engine).with_sample(s_.clone()),
+        Number::new("width", 0.02, Unit::M, Source::Corpus("stature".into())).with_sample(s_.clone()),
+        // A field outside its grammar.
+        filed().with_sample(Sample { study: "a study".into(), ..s_.clone() }),
+        filed().with_sample(Sample { population: String::new(), ..s_.clone() }),
+        filed().with_sample(Sample { population: long.clone(), ..s_.clone() }),
+        filed().with_sample(Sample { population: "line\nbreak".into(), ..s_.clone() }),
+        filed().with_sample(Sample { age: Age::Years { least: 26, most: 18 }, ..s_.clone() }),
+        filed().with_sample(Sample { age: Age::Said(String::new()), ..s_.clone() }),
+        filed().with_sample(Sample { size: Size::Pooled { n: 0 }, ..s_.clone() }),
+        filed().with_sample(Sample { size: Size::BySex { men: Count::Of(0), women: Count::Of(100) }, ..s_.clone() }),
+        filed().with_sample(Sample { size: Size::BySex { men: Count::Absent, women: Count::Of(100) }, ..s_.clone() }),
+        filed().with_sample(Sample { sex: Sexes::Both, size: Size::BySex { men: Count::NotGiven, women: Count::Absent }, ..s_.clone() }),
+        // A range's statistic against its kind: a human range is a measured mean's; a spread is not.
+        filed().with_range(ranged(human(), Statistic::DesignValue)),
+        filed().with_range(ranged(RangeKind::Spread { points: 3 }, Statistic::MeasuredMean)),
+        // Records: too many, an id, a reading, a note.
+        (0..=MAX_COMPARED).fold(filed(), |n, _| n.with_compared(compared(s_.clone()))),
+        filed().with_compared(Compared { source: String::new(), ..compared(s_.clone()) }),
+        filed().with_compared(Compared { reads: f64::NAN, ..compared(s_.clone()) }),
+        filed().with_compared(Compared { note: long.clone(), ..compared(s_.clone()) }),
+        filed().with_compared(compared(Sample { study: long.clone(), ..s_.clone() })),
+    ] {
+        let got = with(bad.clone());
+        assert!(matches!(got, Got::NotPlaced(Why::Bad(Bad::Sample { index: 1 }))), "{bad:?}: {got:?}");
+    }
+    for good in [
+        filed().with_sample(s_.clone()),
+        filed().with_sample(Sample { sex: Sexes::Both, size: Size::Pooled { n: 40 }, age: Age::Said("young adults".into()), ..s_.clone() }),
+        filed().with_sample(Sample { size: Size::NoPeople, age: Age::NotGiven, statistic: Statistic::DummySpecification, ..s_.clone() }),
+        filed().with_sample(Sample { size: Size::BySex { men: Count::NotGiven, women: Count::Absent }, statistic: Statistic::DesignValue, licence: Licence::PublicDomain, ..s_.clone() }),
+        filed().with_range(ranged(human(), Statistic::MeasuredMean)),
+        filed().with_range(ranged(RangeKind::Spread { points: 3 }, Statistic::ClayPoint)),
+        // A non-commercial study compared against is no source.
+        (0..MAX_COMPARED).fold(filed(), |n, _| n.with_compared(compared(gao.clone()))),
+    ] {
+        let got = with(good.clone());
+        assert!(matches!(got, Got::Surface(_)), "{good:?}: {got:?}");
+    }
+}
+
+/// A non-commercial study (Gao 2025, Alabi 2016) taken as a source, by any id that names it or by
+/// a sample licensed non-commercial, refuses the node by name (`Bad::NonCommercial`, with the
+/// id); the same study compared against does not. FABRICA section 11, build item (b).
+#[test]
+fn a_non_commercial_source_is_refused_by_name() {
+    let (f, s) = capsule();
+    let place_ = on("capsule", "capsule.p", None, 0.5, [0.0; 2], [0.0, 1.0, 0.0]);
+    let with = |n: Number| place(&f, &s, &Node { numbers: vec![Number::new("depth", 0.01, Unit::M, Source::Engine), n], ..place_.clone() }, &[1.0e-3]).0;
+    let filed = |id: &str| Number::new("width", 0.02, Unit::M, Source::Filed(id.into()));
+    let ranged = |source: &str, kind: RangeKind, sample: Sample| SourceRange::Range(Ranged { kind, least: 0.0, most: 0.1, source: source.into(), sample, sum: None });
+    let eye = "B10-measured-landmarks-hands-feet-trunk.section1_3";
+    let mean = sample_of(Statistic::MeasuredMean);
+    let gao = Sample { study: "gao-2025".into(), licence: Licence::NonCommercial, ..mean.clone() };
+    let human = |sample: &str| RangeKind::Human { sample: sample.into() };
+    for (bad, id) in [
+        (filed("gao-2025.table2"), "gao-2025.table2"),
+        (filed("Gao2025_qims_webfetch"), "Gao2025_qims_webfetch"),
+        (filed("gao-et-al-2025.table2"), "gao-et-al-2025.table2"),
+        (filed("alabi-2016"), "alabi-2016"),
+        (filed("PMC4995814"), "PMC4995814"),
+        (filed(eye).with_sample(gao.clone()), "gao-2025"),
+        (filed(eye).with_sample(Sample { study: "alabi_2016".into(), ..mean.clone() }), "alabi_2016"),
+        (filed(eye).with_sample(Sample { study: "a-study".into(), licence: Licence::NonCommercial, ..mean.clone() }), "a-study"),
+        (filed(eye).with_range(ranged("Alabi-2016.table3", human("toes-n100"), mean.clone())), "Alabi-2016.table3"),
+        (filed(eye).with_range(ranged(eye, human("gao-2025-caucasian-men-n42"), mean.clone())), "gao-2025-caucasian-men-n42"),
+        (Number::new("width", 0.02, Unit::M, Source::Engine).with_range(ranged(eye, human("caucasian-men-n42"), gao.clone())), "gao-2025"),
+    ] {
+        let got = with(bad.clone());
+        assert!(matches!(&got, Got::NotPlaced(Why::Bad(Bad::NonCommercial { index: 1, id: i })) if i == id), "{bad:?}: {got:?}");
+    }
+    assert_eq!(non_commercial("gao-2025"), Some(NON_COMMERCIAL[0].0));
+    assert_eq!(non_commercial("ALABI-2016"), Some(NON_COMMERCIAL[1].0));
+    for id in [eye, "young-1988", "gao-2024", "alabi-2015", "B1-face-measurements.table2"] {
+        assert_eq!(non_commercial(id), None, "{id}");
+    }
+    let compared = Compared { source: eye.into(), sample: gao, reads: 0.37, unit: Unit::Ratio, note: String::new() };
+    assert!(matches!(with(filed(eye).with_sample(mean).with_compared(compared)), Got::Surface(_)));
 }
 
 /// A target that lists a feature's parts but not the bone's own, on a ray that meets the bone's

@@ -690,3 +690,160 @@ fn p12s_spread_and_p13s_widened_rise_are_computed() {
         assert!((a * f_m * 1000.0 - f_lo).abs() < 0.001 && (b * f_m * 1000.0 - f_hi).abs() < 0.001, "{sex:?} depth {} {}; rise {rise:?}", a * f_m * 1000.0, b * f_m * 1000.0);
     }
 }
+
+// ---------------------------------------------------------------------------------------------
+// FABRICA section 11, build item (b): the sample on a filed number, and "compared against"
+// records that never feed a value.
+
+/// The stem of B10's source ids ("Source ids").
+const B10_STEM: &str = "B10-measured-landmarks-hands-feet-trunk.";
+
+/// Every Young and Robbins number of the person's plan says its statistic: a filed number or a
+/// source range whose source is Young's design values (`.section1_2`) is a design value of
+/// `young-1988`, one whose source is Robbins's Table A (`.table-a`) a dummy specification of
+/// `robbins-1983`; every filed number of B10 carries its sample; a range's sample by sex is of the
+/// person's rows. P5's range (owed, not attached) is read too. How many were read.
+fn statistics_hold(man: &Homo) -> Result<usize, String> {
+    let plan = plan_for(man).map_err(|e| e.to_string())?;
+    let rows = if man.body().sex() == Sex::Male { Sexes::Men } else { Sexes::Women };
+    let says = |id: &str, sample: Option<&Sample>, at: &str| -> Result<usize, String> {
+        let want = match id {
+            B10_YOUNG => ("young-1988", Statistic::DesignValue),
+            B10_TABLE_A => ("robbins-1983", Statistic::DummySpecification),
+            _ => return Ok(0),
+        };
+        match sample {
+            Some(s) if s.study == want.0 && s.statistic == want.1 => Ok(1),
+            s => Err(format!("{at}: {id} is {want:?}, and says {s:?}")),
+        }
+    };
+    let mut read = 0;
+    for (f, p, n) in every_number(&plan) {
+        let at = format!("{f}.{p:?}.{}", n.name);
+        if let Source::Filed(id) = &n.source {
+            if id.starts_with(B10_STEM) && n.sample.is_none() {
+                return Err(format!("{at}: a number filed in B10 with no sample"));
+            }
+            read += says(id, n.sample.as_ref(), &at)?;
+        }
+        if let SourceRange::Range(r) = &n.range {
+            read += says(&r.source, Some(&r.sample), &at)?;
+            if r.sample.sex != Sexes::Both && r.sample.sex != rows {
+                return Err(format!("{at}: the range's sample is of {:?}", r.sample.sex));
+            }
+        }
+    }
+    let face = Face::of(man).map_err(|e| e.to_string())?;
+    let SourceRange::Range(p5) = corner_range(&face, 0.2) else { return Err("P5's range is no range".into()) };
+    Ok(read + says(&p5.source, Some(&p5.sample), "P5")?)
+}
+
+/// Every Young and Robbins number says its statistic, on the median two and the forty (P13 on
+/// both gonions, P5: at least three a person); the seed (Robbins's Table A labelled clay points)
+/// fails it.
+#[test]
+fn every_young_and_robbins_number_says_its_statistic() {
+    for sex in [Sex::Male, Sex::Female] {
+        let read = statistics_hold(&person(sex)).unwrap_or_else(|e| panic!("{sex:?}: {e}"));
+        assert!(read >= 3, "{sex:?}: {read} read");
+    }
+    for (name, man) in forty() {
+        statistics_hold(&man).unwrap_or_else(|e| panic!("{name}: {e}"));
+    }
+    FAULTS.with(|c| c.set(Faults { table_a_as_clay: true, ..Faults::default() }));
+    let seeded = statistics_hold(&person(Sex::Male));
+    FAULTS.with(|c| c.set(Faults::default()));
+    assert!(seeded.as_ref().is_err_and(|e| e.contains("table-a is (\"robbins-1983\", DummySpecification)")), "the seed: {seeded:?}");
+}
+
+/// A source id naming Gao 2025 or Alabi 2016 as a source refuses the person's plan by name (a
+/// filed number's id, a range's source, a human range's sample, a range's sample licensed
+/// non-commercial); the plan as made, with Gao compared against, emits.
+#[test]
+fn a_source_naming_gao_or_alabi_refuses_the_plan() {
+    let man = person(Sex::Male);
+    let s = Skeleton::of_body(&man.recipe(crate::homo::RESOLUTION)).expect("the skeleton");
+    let (body, _) = vinculum::homo_nodes(&man, &s);
+    let plan = plan_for(&man).expect("the plan");
+    planum::emit(&plan, &s, &body).expect("Gao compared against is no source");
+    let edit = |feature: &str, name: &str, change: &dyn Fn(&mut Number)| {
+        let mut p = plan.clone();
+        let f = p.features.iter_mut().find(|f| f.name == feature).expect("the feature");
+        let mut hit = 0;
+        for n in f.numbers.iter_mut().chain(f.points.iter_mut().flat_map(|q| q.numbers.iter_mut())).filter(|n| n.name == name) {
+            change(n);
+            hit += 1;
+        }
+        assert!(hit > 0, "{feature}.{name}");
+        p
+    };
+    let in_range = |change: fn(&mut Ranged, &[Compared])| move |n: &mut Number| {
+        let SourceRange::Range(r) = &mut n.range else { panic!("{} has no range", n.name) };
+        change(r, &n.compared);
+    };
+    let cases = [
+        (edit("nose", "length", &|n| n.source = Source::Filed("alabi-2016.table3".into())), "alabi-2016.table3"),
+        (edit("mouth", "breadth_filed", &|n| n.source = Source::Filed("Gao2025_qims_webfetch".into())), "Gao2025_qims_webfetch"),
+        (edit("eye_l", "height", &in_range(|r, _| r.source = "gao-2025.table2".into())), "gao-2025.table2"),
+        (edit("eye_l", "tilt", &in_range(|r, _| r.kind = RangeKind::Human { sample: "gao-2025-caucasian-men-n42".into() })), "gao-2025-caucasian-men-n42"),
+        (edit("eye_l", "tilt", &in_range(|r, c| r.sample = c[0].sample.clone())), "gao-2025"),
+    ];
+    for (p, want) in cases {
+        match planum::emit(&p, &s, &body) {
+            Err(PlanRefused::Point { bad: vinculum::Bad::NonCommercial { id, .. }, .. }) if id == want => {}
+            other => panic!("{want}: {:?}", other.map(|n| n.len())),
+        }
+    }
+}
+
+/// Gao 2025 on the eye, compared against only, on the eye and its twin: `height`'s PFH/PFW (Caucasian) and `tilt`'s two
+/// readings (Caucasian, Chinese: 180° less the 2D canthal angle), the person's rows, licensed
+/// non-commercial, filed in B10's eye section, as B10's Table 2 prints them; every reading moved by
+/// 1 moves no asked point, no number's value and no range. `Err` with what moved.
+fn compared_feed_nothing(sex: Sex) -> Result<(), String> {
+    let man = person(sex);
+    let row = usize::from(sex == Sex::Female);
+    let run = || emitted(&man, &Face::of(&man).expect("the face")).map_err(|e| format!("{e:?}"));
+    let (s, body, out) = run()?;
+    let now = FAULTS.with(std::cell::Cell::get);
+    FAULTS.with(|c| c.set(Faults { gao_moved: true, ..now }));
+    let moved = run();
+    FAULTS.with(|c| c.set(now));
+    let (_, _, moved) = moved?;
+    let records: Vec<&Compared> = out.iter().flat_map(|n| n.numbers.iter().flat_map(|x| x.compared.iter())).collect();
+    let want = [([0.37, 0.39][row], "Caucasian"), ([0.78, 2.40][row], "Caucasian"), ([4.89, 6.01][row], "Chinese")];
+    let rows = if row == 0 { Sexes::Men } else { Sexes::Women };
+    // The eye and its twin, each with the three.
+    let as_typed = records.len() == 6
+        && records.iter().zip(want.iter().cycle()).all(|(c, &(reads, population))| {
+            (c.reads - reads).abs() < 1e-9 && c.sample.population == population && c.sample.study == "gao-2025" && c.sample.licence == Licence::NonCommercial && c.sample.sex == rows && c.source == B10_EYE
+        });
+    if !as_typed {
+        return Err(format!("the records: {records:?}"));
+    }
+    let reads = |nodes: &[Node]| nodes.iter().flat_map(|n| n.numbers.iter().flat_map(|x| x.compared.iter().map(|c| c.reads))).collect::<Vec<_>>();
+    if reads(&out).iter().zip(reads(&moved)).any(|(a, b)| (b - a - 1.0).abs() > 1e-9) {
+        return Err("the readings did not move".into());
+    }
+    if points(&s, &[body.clone(), out.clone()].concat()) != points(&s, &[body, moved.clone()].concat()) {
+        return Err("an asked point moved with Gao's readings".into());
+    }
+    let strip = |nodes: &[Node]| nodes.iter().map(|n| n.numbers.iter().map(|x| Number { compared: Vec::new(), ..x.clone() }).collect::<Vec<_>>()).collect::<Vec<_>>();
+    if strip(&out) != strip(&moved) {
+        return Err("a number moved with Gao's readings".into());
+    }
+    Ok(())
+}
+
+/// The comparisons feed no value, on the median two; the seed (the default eye tilt read from
+/// Gao's comparison) fails it.
+#[test]
+fn the_compared_records_feed_no_value() {
+    for sex in [Sex::Male, Sex::Female] {
+        compared_feed_nothing(sex).unwrap_or_else(|e| panic!("{sex:?}: {e}"));
+    }
+    FAULTS.with(|c| c.set(Faults { gao_feeds: true, ..Faults::default() }));
+    let seeded = compared_feed_nothing(Sex::Male);
+    FAULTS.with(|c| c.set(Faults::default()));
+    assert!(seeded.as_ref().is_err_and(|e| e.ends_with("moved with Gao's readings")), "the seed: {seeded:?}");
+}

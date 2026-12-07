@@ -204,17 +204,63 @@ pub struct Number {
     /// Its source range, beside the generator's (which the generator keeps: FABRICA section 11,
     /// "Ranges"). [`SourceRange::NotSourced`] unless one is given ([`Number::with_range`]).
     pub range: SourceRange,
+    /// The sample its filed source measured or specified (FABRICA section 11, build item (b)):
+    /// only on a [`Source::Filed`] number, never a non-commercial one ([`Bad::NonCommercial`]).
+    /// `None` where no sample is given ([`Number::with_sample`]).
+    pub sample: Option<Sample>,
+    /// What other sources read for it, compared against only: at most [`MAX_COMPARED`] records,
+    /// read by nothing that makes a value (a non-commercial source appears only here).
+    pub compared: Vec<Compared>,
 }
 
 impl Number {
-    /// A number with no source range ([`SourceRange::NotSourced`]).
+    /// A number with no source range ([`SourceRange::NotSourced`]), no sample and nothing compared.
     pub fn new(name: impl Into<String>, value: f64, unit: Unit, source: Source) -> Number {
-        Number { name: name.into(), value, unit, source, range: SourceRange::NotSourced }
+        Number { name: name.into(), value, unit, source, range: SourceRange::NotSourced, sample: None, compared: Vec::new() }
     }
 
     /// The same number with its source range.
     pub fn with_range(self, range: SourceRange) -> Number {
         Number { range, ..self }
+    }
+
+    /// The same number with its filed source's sample.
+    pub fn with_sample(self, sample: Sample) -> Number {
+        Number { sample: Some(sample), ..self }
+    }
+
+    /// The same number with one more "compared against" record.
+    pub fn with_compared(mut self, compared: Compared) -> Number {
+        self.compared.push(compared);
+        self
+    }
+
+    /// The first id this number takes as a source that names a non-commercial study
+    /// ([`NON_COMMERCIAL`]), or the study of a sample it takes as a source that is licensed
+    /// non-commercial: its filed source, its sample, its source range's source, named sample and
+    /// sample. Its "compared against" records are not sources and are not read here.
+    pub fn non_commercial_source(&self) -> Option<&str> {
+        fn sample(s: &Sample) -> Option<&str> {
+            (s.licence == Licence::NonCommercial || non_commercial(&s.study).is_some()).then_some(s.study.as_str())
+        }
+        fn named(id: &str) -> Option<&str> {
+            non_commercial(id).map(|_| id)
+        }
+        let filed = match &self.source {
+            Source::Filed(id) => named(id),
+            _ => None,
+        };
+        let range = match &self.range {
+            SourceRange::Range(r) => {
+                let human = match &r.kind {
+                    RangeKind::Human { sample } => named(sample),
+                    RangeKind::Spread { .. } => None,
+                };
+                named(&r.source).or(human).or_else(|| sample(&r.sample))
+            }
+            _ => None,
+        };
+        filed.or_else(|| self.sample.as_ref().and_then(sample)).or(range)
     }
 
     /// Where the number lies outside its source range: what is read (its value, or its sum's)
@@ -269,6 +315,9 @@ pub struct Ranged {
     pub most: f64,
     /// The filed source's id, in [`Source`]'s grammar.
     pub source: String,
+    /// The sample the range is of (FABRICA section 11: a source's population is always kept on
+    /// the number). A human range's is a measured mean's; a spread's is not.
+    pub sample: Sample,
     /// The named sum it sits on (`None`: the number itself).
     pub sum: Option<Sum>,
 }
@@ -305,6 +354,214 @@ impl SourceRange {
             SourceRange::Range(r) => r.kind.code(),
         }
     }
+}
+
+/// Most "compared against" records one number carries ([`Number::compared`]).
+pub const MAX_COMPARED: usize = 4;
+
+/// What a filed number is (FABRICA section 11, "What each source is"; build item (b)): a design
+/// value or a dummy specification is labelled as that, never as a measured mean.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Statistic {
+    /// A mean measured on people (with its SD where printed).
+    MeasuredMean,
+    /// A design value: a regression estimate at a percentile (Young 1988).
+    DesignValue,
+    /// A dummy's specification: one coordinate each, no people (Robbins 1983's landmarks).
+    DummySpecification,
+    /// A point read off a clay form (Robbins 1983's midlines).
+    ClayPoint,
+}
+
+impl Statistic {
+    /// A word for the statistic.
+    pub fn code(self) -> &'static str {
+        match self {
+            Statistic::MeasuredMean => "measured_mean",
+            Statistic::DesignValue => "design_value",
+            Statistic::DummySpecification => "dummy_specification",
+            Statistic::ClayPoint => "clay_point",
+        }
+    }
+}
+
+/// A source's licence, as the owner's decisions of 2026-12-07 sort them (FABRICA section 11).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Licence {
+    PublicDomain,
+    /// CC BY (any version).
+    CcBy,
+    /// No licence statement found: used, labelled, by the owner's decision.
+    UnclearUsed,
+    /// A non-commercial licence: never a number's source, only compared against
+    /// ([`Bad::NonCommercial`]).
+    NonCommercial,
+}
+
+impl Licence {
+    /// A word for the licence.
+    pub fn code(self) -> &'static str {
+        match self {
+            Licence::PublicDomain => "public_domain",
+            Licence::CcBy => "cc_by",
+            Licence::UnclearUsed => "unclear_used",
+            Licence::NonCommercial => "non_commercial",
+        }
+    }
+}
+
+/// How many of one sex a sample holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Count {
+    /// So many (at least 1).
+    Of(u32),
+    /// The source has them and does not say how many.
+    NotGiven,
+    /// The sample has none of that sex.
+    Absent,
+}
+
+impl Count {
+    /// A word for the count's kind (`of`, `not_given`, `absent`).
+    pub fn code(self) -> &'static str {
+        match self {
+            Count::Of(_) => "of",
+            Count::NotGiven => "not_given",
+            Count::Absent => "absent",
+        }
+    }
+}
+
+/// A sample's n by sex (FABRICA section 11).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Size {
+    /// Men and women counted apart.
+    BySex { men: Count, women: Count },
+    /// Both sexes counted together (at least 1).
+    Pooled { n: u32 },
+    /// No people: specifications.
+    NoPeople,
+}
+
+/// Whose rows of the sample the value is from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sexes {
+    Men,
+    Women,
+    /// Both sexes (pooled, or rows of both).
+    Both,
+}
+
+impl Sexes {
+    /// A word for the rows.
+    pub fn code(self) -> &'static str {
+        match self {
+            Sexes::Men => "men",
+            Sexes::Women => "women",
+            Sexes::Both => "both",
+        }
+    }
+}
+
+/// A sample's ages.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Age {
+    /// From `least` to `most` years (`least <= most`).
+    Years { least: u32, most: u32 },
+    /// As the source words it, without numbers ([`text_ok`]'s grammar): "young adults".
+    Said(String),
+    /// The source does not say, or the sample has no people.
+    NotGiven,
+}
+
+/// The sample behind a filed number or a source range (FABRICA section 11, build item (b)):
+/// population, n by sex, age, statistic and licence. A source's population is never a reason to
+/// refuse it and is always kept on the number.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Sample {
+    /// The study, in [`Source`]'s grammar (`young-1988`): several studies share one filed id
+    /// (B10's `.section1_3` holds Vasanthakumar, Wu and Gao).
+    pub study: String,
+    /// The population, as the source gives it ([`text_ok`]'s grammar).
+    pub population: String,
+    /// Whose rows the value is from.
+    pub sex: Sexes,
+    pub size: Size,
+    pub age: Age,
+    pub statistic: Statistic,
+    pub licence: Licence,
+}
+
+/// A "compared against" record (FABRICA section 11): what another source reads for a number,
+/// beside it and never feeding it ("ours v; that study reads w"). The only place a
+/// non-commercial source appears.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Compared {
+    /// The filed id it is read from, in [`Source`]'s grammar.
+    pub source: String,
+    pub sample: Sample,
+    /// What that study reads (finite), in `unit`.
+    pub reads: f64,
+    pub unit: Unit,
+    /// How it is read, where it is not the number's own quantity ([`text_ok`]'s grammar, or empty).
+    pub note: String,
+}
+
+/// The non-commercial studies (FABRICA section 11, the owner's decisions of 2026-12-07): never a
+/// number's source, compared against only. Each: its name and licence, and the keys an id that
+/// names it holds once lower-cased with every byte but ASCII letters and digits dropped (the
+/// author and year, the author "et al." and year, the article's own id).
+pub const NON_COMMERCIAL: [(&str, &[&str]); 2] = [
+    ("Gao 2025 (CC BY-NC-ND 4.0)", &["gao2025", "gaoetal2025", "qims241113"]),
+    ("Alabi 2016 (CC BY-NC-SA 3.0)", &["alabi2016", "alabietal2016", "pmc4995814"]),
+];
+
+/// The non-commercial study an id names ([`NON_COMMERCIAL`]), if any.
+pub fn non_commercial(id: &str) -> Option<&'static str> {
+    let keyed: String = id.bytes().filter(u8::is_ascii_alphanumeric).map(|b| char::from(b.to_ascii_lowercase())).collect();
+    NON_COMMERCIAL.iter().find(|(_, keys)| keys.iter().any(|k| keyed.contains(k))).map(|(name, _)| *name)
+}
+
+/// Free text of a sample (a population, an age as worded, a note): 1 to [`MAX_NAME`] bytes of
+/// printable ASCII.
+fn text_ok(text: &str) -> bool {
+    !text.is_empty() && text.len() <= MAX_NAME && text.bytes().all(|b| (0x20..0x7f).contains(&b))
+}
+
+/// Whether a sample is one: its study an id, its population text, its counts at least 1, the
+/// rows' sex present in its counts, its ages in order.
+fn sample_ok(s: &Sample) -> bool {
+    let size = match s.size {
+        Size::BySex { men, women } => {
+            let some = |c: Count| c != Count::Absent && c != Count::Of(0);
+            !matches!(men, Count::Of(0)) && !matches!(women, Count::Of(0)) && (some(men) || some(women)) && match s.sex {
+                Sexes::Men => some(men),
+                Sexes::Women => some(women),
+                Sexes::Both => some(men) && some(women),
+            }
+        }
+        Size::Pooled { n } => n >= 1,
+        Size::NoPeople => true,
+    };
+    let age = match &s.age {
+        Age::Years { least, most } => least <= most,
+        Age::Said(text) => text_ok(text),
+        Age::NotGiven => true,
+    };
+    id_ok(&s.study) && text_ok(&s.population) && size && age
+}
+
+/// Whether a number's samples are ones ([`Bad::Sample`]): its own only on a filed number; its
+/// range's a measured mean's for a human range and not for a spread; at most [`MAX_COMPARED`]
+/// records, each with a filed id, a sample, a finite reading and its note empty or text.
+fn samples_ok(n: &Number) -> bool {
+    let own = n.sample.as_ref().is_none_or(|s| matches!(n.source, Source::Filed(_)) && sample_ok(s));
+    let range = match &n.range {
+        SourceRange::Range(r) => sample_ok(&r.sample) && (matches!(r.kind, RangeKind::Human { .. }) == (r.sample.statistic == Statistic::MeasuredMean)),
+        _ => true,
+    };
+    let compared = n.compared.len() <= MAX_COMPARED && n.compared.iter().all(|c| id_ok(&c.source) && sample_ok(&c.sample) && c.reads.is_finite() && (c.note.is_empty() || text_ok(&c.note)));
+    own && range && compared
 }
 
 /// An id in [`Source`]'s grammar: 1 to [`MAX_NAME`] bytes of ASCII letters, digits, `_`, `-`, `.`.
@@ -490,6 +747,15 @@ pub enum Bad {
     /// finite or the ends out of order, a sum of fewer than 2 or more than [`MAX_SUM_TERMS`]
     /// distinct terms or with a value not finite, a spread of fewer than 2 points.
     Range { index: usize },
+    /// Number `index`'s samples are not ones (FABRICA section 11, build item (b)): a sample on a
+    /// number whose source is not filed, a range whose sample's statistic does not fit its kind
+    /// (a human range is a measured mean's; a spread is not), more than [`MAX_COMPARED`]
+    /// records, or a field outside its grammar.
+    Sample { index: usize },
+    /// Number `index` takes a non-commercial study as a source ([`NON_COMMERCIAL`]): `id` is the
+    /// id that names it, or the study of a sample licensed non-commercial. Such a study is only
+    /// ever compared against ([`Compared`]).
+    NonCommercial { index: usize, id: String },
     /// Served dimension `index` is not a word, or `index` is [`MAX_SERVES`]: too many; `None`: a
     /// kind other than a place serves.
     Serves { index: Option<usize> },
@@ -634,6 +900,8 @@ impl fmt::Display for Bad {
             Bad::Numbers { index } => write!(f, "number {index}: at most {MAX_NUMBERS}, each named by one word unique in the node, with a finite value"),
             Bad::Source { index } => write!(f, "number {index}'s source: a corpus dimension or a filed id of 1 to {MAX_NAME} bytes, ASCII letters, digits, '_', '-' or '.'"),
             Bad::Range { index } => write!(f, "number {index}'s source range: ids and words in their grammars, finite ends in order, a sum of 2 to {MAX_SUM_TERMS} distinct terms with a finite value, a spread of 2 points or more"),
+            Bad::Sample { index } => write!(f, "number {index}'s samples: a sample only on a filed number, a human range's sample a measured mean's and a spread's not, at most {MAX_COMPARED} compared records, every field in its grammar"),
+            Bad::NonCommercial { index, id } => write!(f, "number {index} takes '{id}' as a source, a non-commercial study: it is only ever compared against (FABRICA section 11)"),
             Bad::Serves { index: Some(i) } => write!(f, "served dimension {i}: at most {MAX_SERVES}, each one word"),
             Bad::Serves { index: None } => write!(f, "only a place serves corpus dimensions"),
             Bad::NoPart { name } => write!(f, "the target names '{name}', no part of the body (1 to {MAX_SERVES} part names are needed)"),
@@ -1095,6 +1363,12 @@ pub(crate) fn table_ok(node: &Node) -> Result<(), Bad> {
         }
         if !range_ok(&n.range) {
             return Err(Bad::Range { index: i });
+        }
+        if !samples_ok(n) {
+            return Err(Bad::Sample { index: i });
+        }
+        if let Some(id) = n.non_commercial_source() {
+            return Err(Bad::NonCommercial { index: i, id: id.to_owned() });
         }
     }
     if !node.serves.is_empty() && node.kind != Kind::Place {

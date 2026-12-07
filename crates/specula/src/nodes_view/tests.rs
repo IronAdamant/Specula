@@ -669,7 +669,16 @@ fn point(name: &str, t: f64, offset: [f64; 2]) -> planum::Point {
 /// A source range on a sum, read outside (0.074 against at most 0.07): reported in the answer.
 fn test_range() -> vinculum::SourceRange {
     let sum = vinculum::Sum { name: "pair_test".into(), terms: vec!["spacing_test".into(), "depth_test".into()], value: 0.074, unit: specula_core::numerus::Unit::M };
-    vinculum::SourceRange::Range(vinculum::Ranged { kind: vinculum::RangeKind::Spread { points: 3 }, least: 0.05, most: 0.07, source: "R8-test".into(), sum: Some(sum) })
+    let sample = vinculum::Sample {
+        study: "test-1988".into(),
+        population: "test aviators".into(),
+        sex: vinculum::Sexes::Men,
+        size: vinculum::Size::BySex { men: vinculum::Count::NotGiven, women: vinculum::Count::Absent },
+        age: vinculum::Age::NotGiven,
+        statistic: vinculum::Statistic::DesignValue,
+        licence: vinculum::Licence::PublicDomain,
+    };
+    vinculum::SourceRange::Range(vinculum::Ranged { kind: vinculum::RangeKind::Spread { points: 3 }, least: 0.05, most: 0.07, source: "R8-test".into(), sample, sum: Some(sum) })
 }
 
 /// A test plan on the median man (the human plan's mirror): two eyes twinned by it on the head,
