@@ -2726,7 +2726,7 @@ each margin below but the first is one share a sex, least on the grid's shortest
   mm**, and none fails.
 - "links positive": the least segment, the little's middle, 16.533; 15.781 (12.421; 11.938 over the
   grid). "Segments sum to the chain" and "tip beyond the knuckle" hold by construction.
-- "knuckle within the hand's breadth", the webs, web 1's three checks, "the thumb's base within the
+- "knuckle within the hand's breadth", web 1's three checks (webs 2 to 4 carry no relation), "the thumb's base within the
   hand's breadth" and the thumb's own: unchanged (none reads a finger's length), so the grid test's
   pins (the thumb's base: 28.20, 42.09, −3.09, 12.27, −13.97, 2.71; 24.85, 38.68, −1.59, 10.37,
   −11.35, 1.75) stand.
@@ -4228,8 +4228,8 @@ throwaway program, std only, the corpus's data file read as written).
   across 48.143 against 44.131); that relation is already seeded by `Out`, so `TipHigh` seeds no
   relation of its own and **is removed**. The coder adds a test-only fault that lowers the index's
   PIP below the thumb's tip (98.861; 93.351) and is refused by this relation by name, with no
-  earlier relation refusing it first (the webs' "below the lower PIP" reads the same PIP: the fault
-  lowers the place this relation reads, or the coder shows the order lets it through), and
+  earlier relation refusing it first (webs 2 to 4 carry no relation in the code: section 6 states as a
+  fact that each lies below the lower PIP of its two fingers, and only the median two's pins hold it), and
   `each_relation_refuses_by_name`'s row becomes that fault with "the thumb's tip below the index's
   PIP".
 - "the thumb's base within the hand's breadth" (41's across within `hand_breadth`/2 of the bone,
