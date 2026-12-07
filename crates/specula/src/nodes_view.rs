@@ -1350,8 +1350,9 @@ const MARK_HALF: f32 = 1.6;
 /// A mark's diamond for a group, as the segment it is painted as: on the first diagonal (upper
 /// right, upper left, lower right, lower left) where the diamond (its corners) covers no
 /// dot's disc; the upper right when none is free (then the third value is false: it is on a dot).
-/// At most four tries against every dot.
-fn mark_diamond(g: &Group, dots: &[Dot]) -> ([f32; 2], [f32; 2], bool) {
+/// A diagonal under a placed label box (`boxes`) is passed over while another is free of both, so
+/// the mark is seen where it can be. At most four tries against every dot and every box.
+fn mark_diamond(g: &Group, dots: &[Dot], boxes: &[[f32; 4]]) -> ([f32; 2], [f32; 2], bool) {
     let k = layout::DIAG;
     // Its nearest corner 1.9 px off the disc; its corners 3 px round its centre.
     let off = g.r + 1.0 + 3.0;
@@ -1363,7 +1364,8 @@ fn mark_diamond(g: &Group, dots: &[Dot]) -> ([f32; 2], [f32; 2], bool) {
             dx * dx + dy * dy >= reach * reach
         })
     };
-    let found = dirs.into_iter().find(|&u| free(at(u)));
+    let open = |c: [f32; 2]| boxes.iter().all(|b| (b[0] - c[0]).max(0.0).max(c[0] - (b[0] + b[2])) + (b[1] - c[1]).max(0.0).max(c[1] - (b[1] + b[3])) >= 3.0);
+    let found = dirs.into_iter().find(|&u| free(at(u)) && open(at(u))).or_else(|| dirs.into_iter().find(|&u| free(at(u))));
     let u = found.unwrap_or(dirs[0]);
     let c = at(u);
     ([c[0] - u[0] * MARK_HALF, c[1] - u[1] * MARK_HALF], [c[0] + u[0] * MARK_HALF, c[1] + u[1] * MARK_HALF], found.is_some())
@@ -1373,7 +1375,7 @@ fn mark_diamond(g: &Group, dots: &[Dot]) -> ([f32; 2], [f32; 2], bool) {
 /// fallback) and under no placed label box (the diamond, corners 3 px round its centre, is the
 /// set within 3 px of its centre in the sum of the axes' distances; labels are painted over it).
 fn mark_seen(g: &Group, dots: &[Dot], boxes: &[[f32; 4]]) -> bool {
-    let (a, b, free) = mark_diamond(g, dots);
+    let (a, b, free) = mark_diamond(g, dots, boxes);
     let c = [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5];
     let off = |b: &[f32; 4]| {
         let dx = (b[0] - c[0]).max(0.0).max(c[0] - (b[0] + b[2]));
@@ -1487,9 +1489,10 @@ pub fn paint_all(d: &Drawing, p: &mut Painter) -> (Vec<PaintedDot>, Vec<Leader>,
     }
     let out: Vec<PaintedDot> = out.into_iter().flatten().collect();
     let mut marks = Vec::new();
+    let boxes: Vec<[f32; 4]> = d.spots.iter().filter_map(|s| s.rect()).collect();
     for (g, spot) in d.groups.iter().zip(&d.spots) {
         if unplaced(spot) {
-            let (a, b, _) = mark_diamond(g, &d.dots);
+            let (a, b, _) = mark_diamond(g, &d.dots, &boxes);
             let start = p.quads.len();
             p.line2d(a, b, MARK.0, MARK.1);
             if p.quads.len() > start {
