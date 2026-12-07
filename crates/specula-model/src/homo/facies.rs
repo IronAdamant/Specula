@@ -14,8 +14,7 @@
 //! **Placement the text does not give** (the engine's own, for the asked points only, which in
 //! numbers only are never read), each carried as a number with [`Source::Engine`] on the nodes it
 //! places, so that a node's table names every estimate behind its asked point: the fissure's
-//! corners at the eyeball's centre depth (`back`, 1 radius behind the pupil); the nose's tip 0.15
-//! of the nose's length above the subnasale (`rise`); the alae at the subnasale's height and depth
+//! corners at the eyeball's centre depth (`back`, 1 radius behind the pupil); the alae at the subnasale's height and depth
 //! (`rise`, `back`, 0); the mouth's corners 10 mm behind the stomion and at its height (`back`,
 //! `rise`); the ear's centre half its breadth behind the tragion and at the tragion's height
 //! (`centre_back`, `centre_rise`); the brow's ends at the peak's height and depth (`end_drop`,
@@ -24,9 +23,7 @@
 //! front of half the head's length (section 4's `g_skull`: `skull_forward`). Section 4's own
 //! estimates are labelled likewise: the zygion's depth 0.4 of the menton's (`f_c`: `depth`) at the
 //! tragion's height (A3: `rise`); the tragion at the head joint's depth (A5: `depth`); the gonion
-//! 10 mm in front of the tragion's depth (`f_go`: `depth`; a picture check found the jaw's corner
-//! in front of the ear's plane, where a real one is under or behind the earlobe: the value is
-//! kept and named) and midway between the chin station and the stomion (`rise`); the chin's end
+//! midway between the chin station and the stomion (`rise`); the chin's end
 //! radius (`r_ch`: `end_radius`), from which the chin's `forward` follows (it recedes about 10 mm
 //! behind the lips).
 //!
@@ -40,11 +37,11 @@
 //! applied (each printed value widened by half its last printed digit), and attached only where
 //! today's default lies inside it on every body the corpus accepts: P13 on the gonion, F5 and F6
 //! on the eye, and P5 on the sum `set + back` ([`corner_range`]; F4's is the same sum), on `set`
-//! and on both corners' `back`. P1, F3 and P18 (the glabella's `skull_forward`, the eye's `drop`,
-//! the chin's `forward`) carry none, unresolved, naming the text item that resolves them. P6, P11
-//! and P12 (the nose tip's `rise`, the ear's `centre_rise`, the gonion's `depth`) carry their
-//! range's debt to item (c): today's defaults lie outside the text's ranges (P12's on small heads)
-//! until that item re-sources them. Every other number is "not sourced". The person's defaults outside a source range refuse the plan by name
+//! and on both corners' `back`; P6 on the nose tip's `rise` and P12 on the gonion's `depth`
+//! (build item (c)). P1, F3 and P18 (the glabella's `skull_forward`, the eye's `drop`,
+//! the chin's `forward`) carry none, unresolved, naming the text item that resolves them. P11
+//! (the ear's `centre_rise`) carries its range's debt to item (c): today's default lies outside
+//! the text's range until that item re-sources it. Every other number is "not sourced". The person's defaults outside a source range refuse the plan by name
 //! ([`Refused::Source`]); any other face's number outside is reported ([`outside_sources`]).
 //!
 //! **Item (c), the eye** (FABRICA section 11, build item (c) and "Item (c)'s text"): F5's
@@ -54,6 +51,14 @@
 //! `tilt_filed`). The eye corner's depth behind the sellion, the sum `set + back`, is
 //! [`corner_ratio`] of the person's head length; the eyeball's `radius` stays the filed value
 //! (`back` 1 radius), so `set` is derived, the sum less the radius: the engine's own estimate.
+//!
+//! **Item (c), the nose tip and the gonion** (P6, P12): the tip's `rise` is Young's mid size by
+//! heights, 13/53 of the nose's length ([`tip_rise`], filed under [`B10_YOUNG`]; the woman's is
+//! the man's ratio on her nose, labelled [`MANS_RATIO`]), with Young's printed rows beside it
+//! (`sellion_filed`, `pronasale_filed`, `subnasale_filed` on the nose; the woman's labelled
+//! [`MANS_ROW`]). The gonion's `depth` is a share of `f_M` by sex, Robbins's levelled
+//! specification ([`gonion_depth_ratio`], filed under [`B10_TABLE_A`]), with the specification's
+//! tabulated and levelled depths and its pitch beside it on the jaw.
 //!
 //! **Samples and comparisons** (FABRICA section 11, build item (b)): every source range carries
 //! its sample (population, n by sex, age, statistic, licence: [`young_sample`],
@@ -74,8 +79,10 @@ use std::fmt;
 
 /// The chin's end radius `r_ch` (section 4, the engine's own).
 const R_CHIN: f64 = 0.010;
-/// The gonion's depth `f_go` in front of the tragion's (section 4, the engine's own).
-const F_GONION: f64 = 0.010;
+/// The gonion's depth `f_go` in front of the tragion's before build item (c) of FABRICA section
+/// 11 (section 4, the engine's own: a fixed 10 mm), now [`gonion_depth_ratio`] of `f_M`. Kept for
+/// the pictures test's "before" only (`Faults::before_c`).
+const F_GONION_BEFORE: f64 = 0.010;
 /// How far the glabella's depth is in front of half the head's length (section 4's `g_skull`).
 const G_SKULL: f64 = 0.004;
 /// The face column's line depth `f_c`, a share of the menton's (section 4, the engine's own);
@@ -84,8 +91,10 @@ const F_C: f64 = 0.4;
 /// The gonion's height as a share of the way from the chin station up to the stomion (section 4:
 /// midway, the engine's own).
 const GONION_RISE: f64 = 0.5;
-/// The nose's tip above the subnasale, a share of the nose's length (the engine's own).
-const TIP_RISE: f64 = 0.15;
+/// The nose's tip above the subnasale before build item (c) of FABRICA section 11, a share of the
+/// nose's length (the engine's own), now [`tip_rise`]. Kept for the pictures test's "before" only
+/// (`Faults::before_c`).
+const TIP_RISE_BEFORE: f64 = 0.15;
 /// The mouth's corners behind the stomion's depth (the engine's own).
 const CORNER_BACK: f64 = 0.010;
 /// The cheek's apex behind the sellion's depth, before its prominence (the engine's own).
@@ -120,12 +129,18 @@ pub const ITEM_HEIGHTS: &str = "fabrica.11.f";
 /// The text item that resolves P18 (the chin against Celebi).
 pub const ITEM_CHIN: &str = "fabrica.11.g";
 /// The build item that re-sources the six defaults: a range today's default lies outside is
-/// owed with it (P6, P11 and P12; P5's was paid by the eye's half of the item, [`corner_ratio`]).
+/// owed with it (P11 only now: P5's was paid by the eye's half of the item, [`corner_ratio`], and
+/// P6's and P12's by the nose tip's and the gonion's, [`tip_rise`] and [`gonion_depth_ratio`]).
 pub const ITEM_DEFAULTS: &str = "fabrica.11.c";
 
 /// The rule a number made from the man's rows and given to the woman carries (FABRICA section 11,
 /// "How a value is scaled to the person": Young has no women), as the text words it.
 pub const MANS_RATIO: &str = "the man's ratio, her dimension: the engine's own extension";
+
+/// The rule a filed value of the man's rows carries beside the woman's number (`<name>_filed`):
+/// the file's value as printed, not scaled, and no value of hers (the lead's decision of
+/// 2026-12-07; the text's [`MANS_RATIO`] describes a value made for her, not this).
+pub const MANS_ROW: &str = "the man's row as filed, beside her number; not scaled";
 
 /// The extension a woman's number made from the man's rows carries ([`MANS_RATIO`]); `None` for
 /// the man, whose own rows they are.
@@ -155,6 +170,54 @@ pub fn corner_ratio() -> Result<f64, Refused> {
 /// text's printed range).
 const YOUNG_CORNER: (f64, f64) = (23.0, 25.0);
 const YOUNG_HEAD_LENGTH: f64 = 204.0;
+/// Young's nose (B10 section 1.2, design values printed in cm to 0.1, here mm), small, mid and
+/// large: the sellion (#111), the pronasale (#106) and the subnasale (#120) below the top of the
+/// head (P6).
+const YOUNG_NOSE: [[f64; 3]; 3] = [[105.0, 145.0, 158.0], [108.0, 148.0, 161.0], [110.0, 150.0, 165.0]];
+/// Young's mid size, the row P6's default is taken from (one table).
+const YOUNG_MID: usize = 1;
+
+/// Young's tip rise and nose height at one size (mm): the pronasale above the subnasale (#120 −
+/// #106) and the sellion above it (#120 − #111), both heights (P6's same-denominator rule).
+fn young_tip(size: usize) -> (f64, f64) {
+    let [sellion, pronasale, subnasale] = YOUNG_NOSE[size];
+    (subnasale - pronasale, subnasale - sellion)
+}
+
+/// P6: the nose tip's `rise` above the subnasale, a share of the nose's length (a height, sellion
+/// to subnasale): Young's mid size, 13/53 = 0.245283 (FABRICA section 11, build item (c)).
+pub fn tip_rise() -> f64 {
+    let (rise, height) = young_tip(YOUNG_MID);
+    rise / height
+}
+
+/// P6's source range, a share of the nose's length: Young's three sizes by heights, each a
+/// difference of two values printed to 1 mm, so ±1 by the rounding rule: 12/54 to 16/54 (a spread
+/// of three design points).
+pub fn tip_rise_spread() -> (f64, f64) {
+    (0..3).map(young_tip).fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), (rise, height)| (lo.min((rise - 1.0) / (height + 1.0)), hi.max((rise + 1.0) / (height - 1.0))))
+}
+
+/// Robbins's specification for the sex (Table A's row: the mid male for the man, the small female
+/// for the woman; size-matched, the lead's decision of 2026-12-07).
+fn robbins_row(sex: Sex) -> usize {
+    usize::from(sex == Sex::Female)
+}
+
+/// P12: the gonion's depth in front of the tragion, a share of `f_M`, by sex: the levelled
+/// gonion's depth over the levelled gnathion's of one specification ([`robbins_row`]): the man's
+/// 648/6858 = 0.094488, the woman's 696/6453 = 0.107857 (FABRICA section 11, build item (c)).
+pub fn gonion_depth_ratio(sex: Sex) -> f64 {
+    let l = robbins_levelled()[robbins_row(sex)];
+    l[0] / l[1]
+}
+
+/// The pitch of Robbins's head in one specification (degrees): the Frankfurt line, tragion to
+/// infraorbitale, above the level, by which [`robbins_levelled`] turns the table.
+pub fn robbins_pitch(row: usize) -> f64 {
+    let t = ROBBINS_TABLE_A[row];
+    dmath::atan2_f64(t[7] - t[1], t[6] - t[0]).to_degrees()
+}
 /// Robbins's Table A (B10 section 1.1), mm, each printed to 1 mm, for the mid male, the small
 /// female and the large male: the tragion, the gonion, the gnathion and the soft-tissue
 /// infraorbitale, each (x forward, z up) in his H-point frame. Less the tragion they are the
@@ -378,11 +441,14 @@ struct Faults {
     gao_feeds: bool,
     /// Every Gao reading moved by 1 (not a fault: the variation the "never feeds" test makes).
     gao_moved: bool,
+    /// P6's and P12's defaults as they were before build item (c) (the tip 0.15 of the nose's
+    /// length, the gonion 10 mm in front of the tragion): the pictures test's "before".
+    before_c: bool,
 }
 
 #[cfg(test)]
 thread_local! {
-    static FAULTS: std::cell::Cell<Faults> = const { std::cell::Cell::new(Faults { unscaled: false, twin_sign: false, tilt_outside: false, f6_inward: false, f5_mens_row: false, ear_rise_inside: false, table_a_as_clay: false, gao_feeds: false, gao_moved: false }) };
+    static FAULTS: std::cell::Cell<Faults> = const { std::cell::Cell::new(Faults { unscaled: false, twin_sign: false, tilt_outside: false, f6_inward: false, f5_mens_row: false, ear_rise_inside: false, table_a_as_clay: false, gao_feeds: false, gao_moved: false, before_c: false }) };
     /// The last plan's `f_M` (metres), which P12's owed pin reads its range by.
     static F_M: std::cell::Cell<f64> = const { std::cell::Cell::new(0.0) };
 }
@@ -744,7 +810,13 @@ pub fn plan_with(man: &Homo, face: &Face) -> Result<Plan, Refused> {
     // `set` moves the eye, never the brow.
     let peak = [x_p, y_p + face.brow_height, f_s - BROW_BEHIND_SELLION + face.brow_ridge];
     let x_go = face.jaw_breadth / 2.0;
-    let gonion = [x_go, (1.0 - GONION_RISE) * y_1 + GONION_RISE * y_sto, F_GONION];
+    // P6 and P12 (build item (c)): the tip's rise a share of the nose's length ([`tip_rise`]), the
+    // gonion's depth a share of `f_M` by sex ([`gonion_depth_ratio`]).
+    let before = faults().before_c;
+    let tip = if before { TIP_RISE_BEFORE } else { tip_rise() };
+    let go_ratio = if before { F_GONION_BEFORE / f_m } else { gonion_depth_ratio(sex) };
+    let f_go = go_ratio * f_m;
+    let gonion = [x_go, (1.0 - GONION_RISE) * y_1 + GONION_RISE * y_sto, f_go];
     let b_chin = face.chin_breadth / 2.0;
     let pogonion = [0.0, y_m + R_CHIN, f_m + R_CHIN];
     let corner = [face.mouth_breadth / 2.0, y_sto, f_sto - CORNER_BACK];
@@ -755,8 +827,8 @@ pub fn plan_with(man: &Homo, face: &Face) -> Result<Plan, Refused> {
     let (m, r) = (Unit::M, Unit::Ratio);
     // The source ranges (FABRICA section 11, "Ranges"; build item (a)), in each number's unit or
     // its sum's, rounding applied. Attached only where today's default lies inside the text's
-    // range on every body the corpus accepts: P6's, P11's and P12's are owed with item (c), which
-    // re-sources those defaults.
+    // range on every body the corpus accepts: P11's is owed with item (c), which re-sources its
+    // default (P5's, P6's and P12's are attached with it).
     let range = |kind: RangeKind, (least, most): (f64, f64), source: &str, sample: Sample, sum: Option<Sum>| SourceRange::Range(Ranged { kind, least, most, source: source.to_owned(), sample, sum });
     let spread = || RangeKind::Spread { points: 3 };
     let (unresolved, owed) = (|item: &str| SourceRange::Unresolved { item: item.to_owned() }, || SourceRange::Owed { item: ITEM_DEFAULTS.to_owned() });
@@ -764,9 +836,12 @@ pub fn plan_with(man: &Homo, face: &Face) -> Result<Plan, Refused> {
     // P5 (and F4, "the sum's"), attached with build item (c): the default sum is [`corner_ratio`]
     // of the head's length, and the range a share of it ("Item (c)'s text", (1)).
     let p5 = corner_range(face, head_length);
-    // P12: the gonion's depth, a share of `f_M` ([`gonion_depth_spread`]), owed with item (c): the
-    // default is a fixed 10 mm while the range scales with `f_M`, and lies above it on small heads
-    // the corpus accepts (`head` −3).
+    // P6, attached with build item (c): a share of the nose's length ([`tip_rise_spread`]), Young's
+    // three sizes (the woman: the man's ratio on her nose's length, labelled).
+    let p6 = range(spread(), tip_rise_spread(), B10_YOUNG, young_sample(), None);
+    // P12, attached with build item (c): the gonion's depth, a share of `f_M`
+    // ([`gonion_depth_spread`]), as its default now is ([`gonion_depth_ratio`]).
+    let p12 = range(spread(), gonion_depth_spread(), B10_TABLE_A, robbins_table_a_sample(), None);
     #[cfg(test)]
     F_M.with(|c| c.set(f_m));
     // P13: the gonion's `rise` from the spread of `p` (y_go = y_M (1 − p); rise from y_1 to y_Sto).
@@ -795,7 +870,12 @@ pub fn plan_with(man: &Homo, face: &Face) -> Result<Plan, Refused> {
     let ala_own = || vec![own("rise", 0.0, m), own("back", 0.0, m)];
     let corner_own = || vec![own("back", CORNER_BACK, m), own("rise", 0.0, m)];
     let ear_own = || vec![own("centre_back", EAR_CENTRE_BACK, r), own("centre_rise", if fault.ear_rise_inside { -0.05 * face.ear_length } else { 0.0 }, m).with_range(owed())];
-    let gonion_own = || vec![own("depth", F_GONION, m).with_range(owed()), own("rise", GONION_RISE, r).with_range(p13.clone())];
+    // P12's default (the person's own sex's specification: no extension) and P13's estimate.
+    let table_a = |name: &str, value: f64, unit: Unit| Number::new(name, value, unit, Source::Filed(B10_TABLE_A.to_owned())).with_sample(robbins_table_a_sample());
+    let gonion_own = || vec![table_a("depth", go_ratio, r).with_range(p12.clone()), own("rise", GONION_RISE, r).with_range(p13.clone())];
+    // P6's default, Young's (the man's ratio on the woman's nose: her extension).
+    let young = |name: &str, value: f64, unit: Unit| Number::new(name, value, unit, Source::Filed(B10_YOUNG.to_owned())).with_sample(young_sample());
+    let tip_own = || vec![hers(young("rise", tip, r).with_range(p6.clone()))];
     let brow_own = || vec![own("end_drop", 0.0, m), own("end_back", 0.0, m), own("behind_sellion", BROW_BEHIND_SELLION, m)];
     let chin_own = || vec![own("end_radius", R_CHIN, m)];
     // A scaled filed number's file value and scale (section 3's rule), beside the number.
@@ -811,6 +891,22 @@ pub fn plan_with(man: &Homo, face: &Face) -> Result<Plan, Refused> {
     mouth_numbers.extend(scaled("lower", NORMS_LOWER_LIP, B1_T3, face_scale, "menton_sellion_length"));
     let mut jaw_numbers = face.numbers("jaw");
     jaw_numbers.extend(scaled("breadth", NIOSH_BIGONIAL, B1_T2, zyg_scale, "bizygomatic_breadth"));
+    // P6's file values beside it (build item (c)): Young's mid size as printed, below the top of
+    // the head (the man's rows: beside the woman's number, not scaled, labelled).
+    let [y_sellion, y_pronasale, y_subnasale] = YOUNG_NOSE[YOUNG_MID];
+    let mans_row = |n: Number| Number { extension: mans_rows(sex, MANS_ROW), ..n };
+    nose_numbers.extend([("sellion_filed", y_sellion), ("pronasale_filed", y_pronasale), ("subnasale_filed", y_subnasale)].map(|(name, mm)| mans_row(young(name, mm / 1000.0, m))));
+    // P12's file values beside it: the person's specification's gonion and gnathion in front of
+    // the tragion, tabulated (pitched) and levelled, and the pitch.
+    let (row, levelled) = (robbins_row(sex), robbins_levelled()[robbins_row(sex)]);
+    let t = ROBBINS_TABLE_A[row];
+    jaw_numbers.extend([
+        table_a("gonion_depth_filed", (t[2] - t[0]) / 1000.0, m),
+        table_a("gnathion_depth_filed", (t[4] - t[0]) / 1000.0, m),
+        table_a("gonion_depth_levelled_filed", levelled[0] / 1000.0, m),
+        table_a("gnathion_depth_levelled_filed", levelled[1] / 1000.0, m),
+        table_a("pitch_filed", robbins_pitch(row), Unit::Deg),
+    ]);
     let mut chin_numbers = face.numbers("chin");
     chin_numbers.push(own("forward", pogonion[2] - f_sto, m).with_range(unresolved(ITEM_CHIN)));
     let mut eye_numbers = face.numbers("eye");
@@ -858,7 +954,7 @@ pub fn plan_with(man: &Homo, face: &Face) -> Result<Plan, Refused> {
         ], eye_numbers, true),
         feature("nose", "head.face.sellion", vec![
             point("root", pl, sellion, sellion, fwd),
-            with(point("tip", pl, [0.0, y_sn + TIP_RISE * face.nose_length, f_sn + face.nose_projection], sellion, fwd), vec![own("rise", TIP_RISE, r).with_range(owed())]),
+            with(point("tip", pl, [0.0, y_sn + tip * face.nose_length, f_sn + face.nose_projection], sellion, fwd), tip_own()),
             point("base", pl, subnasale, sellion, fwd),
             with(point("ala_l", ex, [face.nose_breadth / 2.0, y_sn, f_sn], sellion, side), ala_own()),
             with(point("ala_r", ex, [ala_x, y_sn, f_sn], sellion, left), ala_own()),
