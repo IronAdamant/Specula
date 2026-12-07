@@ -410,8 +410,8 @@ fn the_turn_the_webs_and_the_nails_are_held_on_the_nodes() {
             let dip = breadth * T_DIP[row][k] / T_BREADTH[row];
             assert!((width - 0.8 * dip).abs() < 1e-12, "{sex:?} {digit} nail width {width} against {}", 0.8 * dip);
         }
-        for k in 0..3 {
-            let y = link * T_CROTCH[row][k] / T_H[row][1];
+        for (k, crotch) in T_CROTCH[row].iter().enumerate() {
+            let y = link * crotch / T_H[row][1];
             let axis = |d: usize| {
                 let (sin, cos) = dmath::sin_cos_deg(turn[d]);
                 across[d] + (y - from_wrist[d]) * sin / cos
