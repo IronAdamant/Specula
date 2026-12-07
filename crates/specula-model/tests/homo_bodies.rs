@@ -850,7 +850,9 @@ fn the_face_emits_over_review_4s_grid() {
 /// under the fingers' lengths as corrected on 2026-12-08 (section 6, "What else the correction
 /// moves"), the least margins to the text's thousandths: `hand_length` over the tips 8.778, 1.670,
 /// 8.876, 26.450; 8.442, 1.503, 9.034, 26.050, the thumb's tip below the index's PIP 28.819;
-/// 26.282, and the least segment 12.421; 11.938.
+/// 26.282, and the least segment 12.421; 11.938. And section 12, "The fingers' thickness,
+/// derived", part 6: `σ` from 0.815505 to 1.180868; 0.848812 to 1.162134, and each joint's depth
+/// over the grid as the text's table prints it; every relation of part 5 holds (none refused).
 #[test]
 #[ignore = "about 4 minutes, as the face's sweep above: each of 4,476 bodies is made and its plan emitted; run with --include-ignored"]
 fn the_fingers_emit_over_review_4s_grid() {
@@ -868,10 +870,20 @@ fn the_fingers_emit_over_review_4s_grid() {
     let mut tips = [[f64::INFINITY; 4]; 2];
     let mut below_pip = [f64::INFINITY; 2];
     let mut segment = [f64::INFINITY; 2];
+    // Section 12, "The fingers' thickness, derived", part 6 (mm): per sex, `σ` (least, most) and
+    // each of the nine joints' depth (least, most), the thumb's IP first, then each finger's PIP
+    // and DIP.
+    let mut sigma = [[f64::INFINITY, f64::NEG_INFINITY]; 2];
+    let mut depths = [[[f64::INFINITY, f64::NEG_INFINITY]; 9]; 2];
     for (name, body) in &grid {
         let man = Homo::new(body, &homo::SHAPING);
         if let Ok(hand) = homo::manus::Hand::of(&man) {
             let row = usize::from(body.sex() == Sex::Female);
+            sigma[row] = [sigma[row][0].min(hand.breadth_scale), sigma[row][1].max(hand.breadth_scale)];
+            let nine = std::iter::once(hand.thumb.depth).chain(hand.fingers.iter().flat_map(|f| f.depths));
+            for (j, d) in nine.enumerate() {
+                depths[row][j] = [depths[row][j][0].min(d * 1000.0), depths[row][j][1].max(d * 1000.0)];
+            }
             for (k, f) in hand.fingers.iter().enumerate() {
                 tips[row][k] = tips[row][k].min((hand.length - f.tip_from_wrist) * 1000.0);
                 segment[row] = f.segments.iter().fold(segment[row], |a, s| a.min(s * 1000.0));
@@ -920,6 +932,16 @@ fn the_fingers_emit_over_review_4s_grid() {
     });
     let text = [["8.778", "1.670", "8.876", "26.450", "28.819", "12.421"], ["8.442", "1.503", "9.034", "26.050", "26.282", "11.938"]].map(|r| r.map(str::to_owned));
     assert_eq!(got, text, "the fingers' least margins over the grid (man; woman: hand_length over the index's, middle's, ring's and little's tips, the thumb's tip below the index's PIP, the least segment)");
+    // Section 12, "The fingers' thickness, derived", part 6, typed from the text: `σ` over the grid
+    // to its sixth decimal, and each joint's depth over the grid (the table's last column) to its
+    // thousandths (man; woman).
+    let sixth = |x: f64| format!("{x:.6}");
+    assert_eq!([0, 1].map(|row| sigma[row].map(sixth)), [["0.815505", "1.180868"], ["0.848812", "1.162134"]].map(|r| r.map(str::to_owned)), "sigma over the grid");
+    let text: [[[&str; 2]; 9]; 2] = [
+        [["17.946", "25.986"], ["16.725", "24.219"], ["13.330", "19.302"], ["17.783", "25.750"], ["13.815", "20.005"], ["16.231", "23.503"], ["12.797", "18.531"], ["14.336", "20.758"], ["11.269", "16.318"]],
+        [["16.551", "22.661"], ["16.175", "22.146"], ["12.732", "17.431"], ["16.742", "22.922"], ["12.968", "17.755"], ["15.399", "21.083"], ["11.854", "16.230"], ["13.333", "18.255"], ["10.443", "14.298"]],
+    ];
+    assert_eq!([0, 1].map(|row| depths[row].map(|r| r.map(thousandths))), text.map(|s| s.map(|r| r.map(str::to_owned))), "the joints' depths over the grid (man; woman: thumb IP, then each finger's PIP and DIP)");
 }
 
 /// The toes over review 4's grid (FABRICA section 12, "The toes, placed", build item 24): every

@@ -987,10 +987,11 @@ fn a_refused_foot_carries_its_fields() {
     assert_eq!(fields, vec![("reason", s("relation")), ("digit", s("toe_5")), ("relation", s("each tip ahead of its base")), ("left", Json::from(-0.007)), ("right", Json::from(0.0))]);
 }
 
-/// Review 19, finding 2, after the thumb was placed: a person's answer lists, on each hand, the
-/// thickness as owed with its text item (on the chain's numbers, which ride on the thumb's `cmc`),
-/// the thumb's own mark gone from the index MCP's `across`, and the finger's turn unresolved,
-/// within the default ceilings.
+/// Review 19, finding 2, after the thumb was placed and the thickness derived (FABRICA section 12,
+/// "The fingers' thickness, derived"): a person's answer lists, on each hand, the chain's
+/// `breadth_scale` (on the thumb's `cmc`) no longer owed, a joint's `depth` and `girth` unresolved
+/// until request 6, the thumb's own mark gone from the index MCP's `across`, and the finger's turn
+/// unresolved, within the default ceilings.
 #[test]
 fn a_persons_answer_lists_the_hands_owed_items() {
     let (people, _) = median_man();
@@ -1004,9 +1005,12 @@ fn a_persons_answer_lists_the_hands_owed_items() {
         };
         let range = |numbers: &[Json], name: &str| numbers.iter().find(|v| v.get("name") == Some(&Json::from(name))).and_then(|v| v.get("range")).cloned().unwrap_or_else(|| panic!("{hand}: no number {name}"));
         let owed = |item: &str| Json::obj([("kind", Json::from("owed")), ("item", Json::from(item))]);
-        let (index, thumb) = (shown_at("index.mcp"), shown_at("thumb.cmc"));
+        let (index, thumb, pip) = (shown_at("index.mcp"), shown_at("thumb.cmc"), shown_at("middle.pip"));
         assert_ne!(range(&index, "across"), owed("fabrica.6.thumb"), "{hand}");
-        assert_eq!(range(&thumb, "breadth_scale"), owed("fabrica.12.thickness"), "{hand}");
+        assert_eq!(range(&thumb, "breadth_scale"), Json::obj([("kind", Json::from("not_sourced"))]), "{hand}");
+        for name in ["depth", "girth"] {
+            assert_eq!(range(&pip, name), Json::obj([("kind", Json::from("unresolved")), ("item", Json::from("fabrica.12.request6"))]), "{hand} {name}");
+        }
         assert_eq!(range(&index, "turn"), Json::obj([("kind", Json::from("unresolved")), ("item", Json::from("fabrica.12.pose"))]), "{hand}");
     }
 }
