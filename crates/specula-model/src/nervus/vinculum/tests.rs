@@ -715,7 +715,7 @@ fn a_child_with_no_parent_point_is_refused_with_its_parent_named() {
 #[test]
 fn a_ray_landmark_is_a_place_that_serves_and_its_table_is_checked() {
     let (f, s) = capsule();
-    let numbers = vec![Number { name: "depth".into(), value: 0.012, unit: Unit::M, source: Source::Engine }, Number { name: "spacing".into(), value: 0.064, unit: Unit::M, source: Source::Corpus("interpupillary_breadth".into()) }];
+    let numbers = vec![Number::new("depth", 0.012, Unit::M, Source::Engine), Number::new("spacing", 0.064, Unit::M, Source::Corpus("interpupillary_breadth".into()))];
     let sellion = Node { serves: vec!["menton_sellion_length".into()], numbers: numbers.clone(), ..on("capsule", "capsule.sellion", None, 0.5, [0.0; 2], [0.0, 0.0, 1.0]) };
     let n = all(&f, &s, std::slice::from_ref(&sellion));
     let x = crossing_of(&n, "capsule.sellion");
@@ -871,7 +871,7 @@ fn a_joint_with_a_missing_parent_is_a_bad_child_and_sources_are_checked() {
     assert!(matches!(got_of(&n, "capsule.joint"), Got::NotPlaced(Why::Bad(Bad::Child { kind: Kind::Joint }))), "{n:?}");
     assert!(matches!(place(&f, &s, &joint, &[1.0e-3]).0, Got::NotPlaced(Why::Bad(Bad::Child { kind: Kind::Joint }))));
     let place_ = on("capsule", "capsule.p", None, 0.5, [0.0; 2], [0.0, 1.0, 0.0]);
-    let number = |source| Number { name: "depth".into(), value: 0.01, unit: Unit::M, source };
+    let number = |source| Number::new("depth", 0.01, Unit::M, source);
     let long = "e".repeat(MAX_NAME + 1);
     for bad in [Source::Corpus(String::new()), Source::Filed("R11 sources".into()), Source::Corpus(long), Source::Filed("a/b".into())] {
         let mut second = number(bad);
@@ -883,6 +883,48 @@ fn a_joint_with_a_missing_parent_is_a_bad_child_and_sources_are_checked() {
         let got = place(&f, &s, &Node { numbers: vec![number(good)], ..place_.clone() }, &[1.0e-3]).0;
         assert!(matches!(got, Got::Surface(_)), "{got:?}");
     }
+}
+
+/// A source range (FABRICA section 11, build item (a)) is checked with the node's table: each way
+/// it can fail is refused as `Bad::Range` with the number's index; each kind passes when whole.
+#[test]
+fn source_ranges_are_checked_and_read() {
+    let (f, s) = capsule();
+    let place_ = on("capsule", "capsule.p", None, 0.5, [0.0; 2], [0.0, 1.0, 0.0]);
+    let id = "B10-measured-landmarks-hands-feet-trunk.section1_3".to_owned();
+    let ranged = |kind: RangeKind, least: f64, most: f64, sum: Option<Sum>| SourceRange::Range(Ranged { kind, least, most, source: id.clone(), sum });
+    let human = || RangeKind::Human { sample: "vasanthakumar-2013-men-n100".into() };
+    let sum = |terms: &[&str], value: f64| Some(Sum { name: "set_back".into(), terms: terms.iter().map(|t| (*t).to_owned()).collect(), value, unit: Unit::M });
+    let with = |r: SourceRange| {
+        let numbers = vec![Number::new("depth", 0.01, Unit::M, Source::Engine), Number::new("width", 0.02, Unit::M, Source::Engine).with_range(r)];
+        place(&f, &s, &Node { numbers, ..place_.clone() }, &[1.0e-3]).0
+    };
+    let long = "e".repeat(MAX_NAME + 1);
+    for bad in [
+        ranged(human(), 0.03, 0.01, None),
+        ranged(human(), f64::NAN, 0.01, None),
+        ranged(RangeKind::Human { sample: "a sample".into() }, 0.0, 0.1, None),
+        ranged(RangeKind::Spread { points: 1 }, 0.0, 0.1, None),
+        SourceRange::Range(Ranged { source: long.clone(), ..match ranged(human(), 0.0, 0.1, None) { SourceRange::Range(r) => r, _ => unreachable!() } }),
+        ranged(human(), 0.0, 0.1, sum(&["set"], 0.02)),
+        ranged(human(), 0.0, 0.1, sum(&["set", "set"], 0.02)),
+        ranged(human(), 0.0, 0.1, sum(&["a", "b", "c", "d", "e"], 0.02)),
+        ranged(human(), 0.0, 0.1, sum(&["set", "back"], f64::INFINITY)),
+        SourceRange::Unresolved { item: String::new() },
+        SourceRange::Owed { item: long.clone() },
+    ] {
+        let got = with(bad.clone());
+        assert!(matches!(got, Got::NotPlaced(Why::Bad(Bad::Range { index: 1 }))), "{bad:?}: {got:?}");
+    }
+    for good in [SourceRange::NotSourced, SourceRange::Unresolved { item: "fabrica.11.f".into() }, SourceRange::Owed { item: "fabrica.11.c".into() }, ranged(human(), 0.0, 0.1, None), ranged(RangeKind::Spread { points: 3 }, 0.0, 0.1, sum(&["set", "back"], 0.05))] {
+        assert!(matches!(with(good.clone()), Got::Surface(_)), "{good:?}");
+    }
+    // Read against its value, or its sum's; the ends are inside.
+    let n = Number::new("width", 0.02, Unit::M, Source::Engine);
+    assert!(n.clone().with_range(ranged(human(), 0.0, 0.02, None)).outside().is_none());
+    assert_eq!(n.clone().with_range(ranged(human(), 0.0, 0.019, None)).outside().map(|(v, _)| v), Some(0.02));
+    assert_eq!(n.clone().with_range(ranged(human(), 0.0, 0.03, sum(&["set", "back"], 0.05))).outside().map(|(v, _)| v), Some(0.05));
+    assert!(n.outside().is_none());
 }
 
 /// A target that lists a feature's parts but not the bone's own, on a ray that meets the bone's

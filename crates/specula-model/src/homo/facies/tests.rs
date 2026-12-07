@@ -372,3 +372,321 @@ fn numbers_out_of_range_or_relation_are_refused() {
     assert!(relation(Face { eye_height: 0.03, ..f.clone() }));
     assert!(plan_with(&man, &Face { scale: 3.0, ..f }).is_err());
 }
+
+// ---------------------------------------------------------------------------------------------
+// FABRICA section 11, build item (a): the source range on a number.
+
+/// The forty bodies of `tests/homo_bodies.rs` (`forty`), drawn the same way (no mesh built here):
+/// statures spread over each sex's range, builds light to heavy, a trait at an extreme on every
+/// fifth, a body the corpus refuses drawn again half a spread heavier.
+fn forty() -> Vec<(String, Homo)> {
+    let traits = ["legs", "shoulders", "hips", "waist", "chest", "thighs", "arms", "neck"];
+    let narrow = |x: f64| f64::from(x as f32);
+    (0..40)
+        .map(|k| {
+            let sex = Sex::BOTH[k % 2];
+            let [short, tall] = specula_corpus::ansur::statures(sex).map(|mm| mm / 1000.0);
+            let i = k / 2;
+            let stature = short + 0.005 + (tall - short - 0.01) * ((i * 7) % 20) as f64 / 19.0;
+            let mut build = -1.8 + 4.0 * ((i * 11) % 20) as f64 / 19.0;
+            let set: Vec<(&str, f64)> = if i % 5 == 4 { vec![(traits[(i / 5) % traits.len()], if i % 2 == 0 { 3.0 } else { -3.0 })] } else { Vec::new() };
+            let body = |build: f64| Body::with_build(sex, narrow(stature), narrow(build)).and_then(|b| b.with_traits(&set.iter().map(|(n, v)| (*n, narrow(*v))).collect::<Vec<_>>()));
+            while body(build).is_err() {
+                build += 0.5;
+                assert!(build < 3.0, "{k}: no build of {stature} m is a body");
+            }
+            (format!("{k}: {} {stature:.3} m build {build:+.2} {set:?}", sex.name()), Homo::new(&body(build).unwrap(), &SHAPING))
+        })
+        .collect()
+}
+
+/// Every number of a plan's features with its feature and point: (feature, point, number).
+fn every_number(plan: &Plan) -> Vec<(String, Option<String>, Number)> {
+    let mut out = Vec::new();
+    for f in &plan.features {
+        out.extend(f.numbers.iter().map(|n| (f.name.clone(), None, n.clone())));
+        for p in &f.points {
+            out.extend(p.numbers.iter().map(|n| (f.name.clone(), Some(p.name.clone()), n.clone())));
+        }
+    }
+    out
+}
+
+/// The numbers carrying each statement, by (feature, number), once each.
+fn carrying(plan: &Plan, code: &str) -> Vec<(String, String)> {
+    let mut seen = Vec::new();
+    for (f, _, n) in every_number(plan) {
+        if n.range.code() == code && !seen.contains(&(f.clone(), n.name.clone())) {
+            seen.push((f, n.name));
+        }
+    }
+    seen
+}
+
+/// The person's plan holds every source range by its defaults, with every statement the text
+/// gives where it gives it.
+fn ranges_hold(man: &Homo) -> Result<(), String> {
+    let plan = plan_for(man).map_err(|e| e.to_string())?;
+    let outside = outside_sources(&plan);
+    if !outside.is_empty() {
+        return Err(format!("{outside:?}"));
+    }
+    let want = |code: &str, rows: &[(&str, &str)]| {
+        let got = carrying(&plan, code);
+        (got == rows.iter().map(|(f, n)| ((*f).to_owned(), (*n).to_owned())).collect::<Vec<_>>()).then_some(()).ok_or(format!("{code}: {got:?}"))
+    };
+    want("human", &[("eye_l", "height"), ("eye_l", "tilt")])?;
+    want("spread", &[("jaw", "rise")])?;
+    want("unresolved", &[("face", "skull_forward"), ("eye_l", "drop"), ("chin", "forward")])?;
+    want("owed", &OWED)
+}
+
+/// The owed numbers, exactly (feature, number), in the plan's order.
+const OWED: [(&str, &str); 5] = [("eye_l", "set"), ("eye_l", "back"), ("nose", "rise"), ("ear_l", "centre_rise"), ("jaw", "depth")];
+
+/// A number of the person's plan by feature, point (`None`: any) and name.
+fn number_of(plan: &Plan, feature: &str, point: Option<&str>, name: &str) -> Number {
+    every_number(plan).into_iter().find(|(f, p, n)| f == feature && (point.is_none() || p.as_deref() == point) && n.name == name).map(|(_, _, n)| n).unwrap_or_else(|| panic!("{feature}.{point:?}.{name}"))
+}
+
+/// The owed pins, each read off the person's plan: P6's and P11's defaults lie outside the text's
+/// ranges (P6 [0.222, 0.296] of the nose's length; P11 [-0.0766, -0.0349] of the ear's, in
+/// metres), so the owed mark cannot outlive item (c).
+fn owed_pins_hold(man: &Homo) -> Result<(), String> {
+    let plan = plan_for(man).map_err(|e| e.to_string())?;
+    let face = Face::of(man).map_err(|e| e.to_string())?;
+    let tip = number_of(&plan, "nose", Some("tip"), "rise");
+    let ear = number_of(&plan, "ear_l", None, "centre_rise");
+    if (tip.unit, ear.unit) != (Unit::Ratio, Unit::M) {
+        return Err(format!("units {:?} {:?}", tip.unit, ear.unit));
+    }
+    if (0.222..=0.296).contains(&tip.value) {
+        return Err(format!("P6's default {} lies inside the text's range: attach it", tip.value));
+    }
+    if ((-0.0766 * face.ear_length)..=(-0.0349 * face.ear_length)).contains(&ear.value) {
+        return Err(format!("P11's default {} m lies inside the text's range: attach it", ear.value));
+    }
+    Ok(())
+}
+
+/// F5 and F6 off the person's plan against hand sums from B10's rows, each sex its own sample:
+/// F5 the man's 6.300 / 31.085 to 16.300 / 31.075 and the woman's 6.610 / 29.905 to 16.550 /
+/// 29.895 of the eye's opening; F6 the man's 5.05 ± 7.43 and the woman's 6.10 ± 8.57 degrees.
+fn f5_f6_hold(sex: Sex) -> Result<(), String> {
+    let man = person(sex);
+    let plan = plan_for(&man).map_err(|e| e.to_string())?;
+    let opening = Face::of(&man).map_err(|e| e.to_string())?.eye_opening;
+    let (f5, f6, sample) = match sex {
+        Sex::Male => ((6.300 / 31.085, 16.300 / 31.075), (5.05 - 7.43, 5.05 + 7.43), "vasanthakumar-2013-south-indian-men-n100"),
+        Sex::Female => ((6.610 / 29.905, 16.550 / 29.895), (6.10 - 8.57, 6.10 + 8.57), "vasanthakumar-2013-south-indian-women-n100"),
+    };
+    for (name, (lo, hi)) in [("height", (f5.0 * opening, f5.1 * opening)), ("tilt", f6)] {
+        let n = number_of(&plan, "eye_l", None, name);
+        let SourceRange::Range(r) = &n.range else { return Err(format!("{name}: {:?}", n.range)) };
+        let held = (r.least - lo).abs() < 1e-9 && (r.most - hi).abs() < 1e-9 && r.kind == RangeKind::Human { sample: sample.into() } && r.source == B10_EYE;
+        if !held {
+            return Err(format!("{sex:?} {name}: {r:?} against [{lo}, {hi}] of {sample}"));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn the_owed_pins_and_both_sexes_f5_and_f6_are_read_off_the_plan() {
+    for sex in [Sex::Male, Sex::Female] {
+        owed_pins_hold(&person(sex)).unwrap_or_else(|e| panic!("{sex:?}: {e}"));
+        f5_f6_hold(sex).unwrap_or_else(|e| panic!("{e}"));
+    }
+}
+
+/// Review 11's seeds, each seen failing the checks above: 2, the woman's F6 rounded inward; 4,
+/// the woman's F5 from the men's row; 5, P11's default moved inside the text's range, owed left on.
+#[test]
+fn review_11s_seeds_fail_the_plan_read_checks() {
+    let seeded = |faults: Faults, check: &dyn Fn() -> Result<(), String>| {
+        FAULTS.with(|c| c.set(faults));
+        let r = check();
+        FAULTS.with(|c| c.set(Faults::default()));
+        r
+    };
+    assert!(seeded(Faults { f6_inward: true, ..Faults::default() }, &|| f5_f6_hold(Sex::Female)).is_err(), "seed 2 passed");
+    assert!(seeded(Faults { f5_mens_row: true, ..Faults::default() }, &|| f5_f6_hold(Sex::Female)).is_err(), "seed 4 passed");
+    assert!(seeded(Faults { ear_rise_inside: true, ..Faults::default() }, &|| owed_pins_hold(&person(Sex::Male))).is_err(), "seed 5 passed");
+}
+
+/// P12 is owed, not attached: its default (a fixed 10 mm, read off the plan) lies above its
+/// spread times `f_M` on the smallest head of review 4's grid the corpus accepts (the woman of
+/// 1.409 m and 32.6 kg with `head` −3), while the median two lie inside.
+#[test]
+fn p12s_default_lies_outside_its_spread_on_a_small_head() {
+    let (a, b) = gonion_depth_spread();
+    let depth = |man: &Homo| {
+        let plan = plan_for(man).unwrap();
+        let n = number_of(&plan, "jaw", Some("gonion_l"), "depth");
+        assert_eq!((n.unit, n.range.clone()), (Unit::M, SourceRange::Owed { item: ITEM_DEFAULTS.into() }));
+        (n.value, F_M.with(std::cell::Cell::get))
+    };
+    for sex in [Sex::Male, Sex::Female] {
+        let (v, f_m) = depth(&person(sex));
+        assert!(v >= a * f_m && v <= b * f_m, "{sex:?} {v} {f_m}");
+    }
+    let narrow = |x: f64| f64::from(x as f32);
+    let [short, _] = specula_corpus::ansur::statures(Sex::Female).map(|mm| mm / 1000.0);
+    let stature = short + 0.0005;
+    let weight = Body::weights(Sex::Female, stature)[0] * 1.002;
+    assert_eq!((format!("{stature:.3}"), format!("{weight:.1}")), ("1.409".to_owned(), "32.6".to_owned()));
+    let body = Body::new(Sex::Female, narrow(stature), narrow(weight)).and_then(|b| b.with_traits(&[("head", -3.0)])).expect("the corpus accepts her");
+    let (v, f_m) = depth(&Homo::new(&body, &SHAPING));
+    assert!(v > b * f_m, "{v} against {} m", b * f_m);
+}
+
+#[test]
+fn every_default_with_a_source_range_lies_inside_it() {
+    for sex in [Sex::Male, Sex::Female] {
+        ranges_hold(&person(sex)).unwrap_or_else(|e| panic!("{sex:?}: {e}"));
+    }
+    for (name, man) in forty() {
+        ranges_hold(&man).unwrap_or_else(|e| panic!("{name}: {e}"));
+    }
+}
+
+/// The seed: a default tilt of 13° (inside the generator's range, outside the man's human range)
+/// fails the check above and refuses the plan by name, with the range's numbers.
+#[test]
+fn a_seeded_default_outside_its_source_range_is_refused() {
+    let man = person(Sex::Male);
+    FAULTS.with(|c| c.set(Faults { tilt_outside: true, ..Faults::default() }));
+    let (held, refused) = (ranges_hold(&man), plan_for(&man));
+    FAULTS.with(|c| c.set(Faults::default()));
+    assert!(held.is_err(), "the seeded tilt passed");
+    match refused {
+        Err(Refused::Source { feature, number, value, least, most, kind, source }) => {
+            assert_eq!((feature.as_str(), number.as_str(), value, source.as_str()), ("eye_l", "tilt", 13.0, B10_EYE));
+            assert_eq!(kind, RangeKind::Human { sample: "vasanthakumar-2013-south-indian-men-n100".into() });
+            assert!((least + 2.38).abs() < 1e-9 && (most - 12.48).abs() < 1e-9, "{least} {most}");
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+/// A face that is not the person's defaults, outside a source range and inside the generator's,
+/// builds: the number is reported, never refused.
+#[test]
+fn a_recipes_value_outside_its_source_range_is_reported() {
+    let man = person(Sex::Male);
+    let face = Face { eye_tilt: 13.0, ..Face::of(&man).unwrap() };
+    let plan = plan_with(&man, &face).expect("reported, not refused");
+    let out = outside_sources(&plan);
+    assert_eq!(out.iter().map(|o| (o.feature.as_str(), o.number.as_str(), o.read)).collect::<Vec<_>>(), [("eye_l", "tilt", 13.0)]);
+    assert!(emitted(&man, &face).is_ok());
+}
+
+/// P1, F3 and P18 carry no range and name the text item that resolves them; P6, P11 and P12
+/// carry none yet and name item (c), and P5 (the eye's `set` and its corners' `back`, its sum)
+/// names [`ITEM_P5`]. The owed list is exact: today's defaults lie outside the text's ranges there
+/// (P6 [0.222, 0.296] of the nose's length; P11 [-0.0766, -0.0349] of the ear's length; P12 on
+/// small heads; P5 on seven of the forty, the next test), and no other number is owed.
+#[test]
+fn the_unresolved_and_the_owed_carry_no_range_and_name_their_item() {
+    for sex in [Sex::Male, Sex::Female] {
+        let man = person(sex);
+        let plan = plan_for(&man).unwrap();
+        let item = |feature: &str, number: &str| every_number(&plan).into_iter().find(|(f, _, n)| f == feature && n.name == number).map(|(_, _, n)| n.range).unwrap();
+        assert_eq!(item("face", "skull_forward"), SourceRange::Unresolved { item: ITEM_HEIGHTS.into() });
+        assert_eq!(item("eye_l", "drop"), SourceRange::Unresolved { item: ITEM_HEIGHTS.into() });
+        assert_eq!(item("chin", "forward"), SourceRange::Unresolved { item: ITEM_CHIN.into() });
+        assert_eq!(item("nose", "rise"), SourceRange::Owed { item: ITEM_DEFAULTS.into() });
+        assert_eq!(item("ear_l", "centre_rise"), SourceRange::Owed { item: ITEM_DEFAULTS.into() });
+        assert_eq!(item("jaw", "depth"), SourceRange::Owed { item: ITEM_DEFAULTS.into() });
+        // Range owed with item (c): P6 and P11, read off the plan, lie outside the text's
+        // ([`owed_pins_hold`]); P12 on a small head ([`p12s_default_lies_outside_its_spread_on_a_small_head`]).
+        owed_pins_hold(&man).unwrap_or_else(|e| panic!("{sex:?}: {e}"));
+        assert_eq!(item("eye_l", "set"), SourceRange::Owed { item: ITEM_P5.into() });
+        let corner = every_number(&plan).into_iter().filter(|(f, _, n)| f == "eye_l" && n.name == "back").map(|(_, _, n)| n.range).collect::<Vec<_>>();
+        assert_eq!(corner, vec![SourceRange::Owed { item: ITEM_P5.into() }; 2]);
+        assert_eq!(carrying(&plan, "owed"), OWED.map(|(f, n)| (f.to_owned(), n.to_owned())));
+    }
+}
+
+/// P5's range as the text gives it ([`corner_range`]), on the sum `set + back` (metres), read as
+/// that sum: Young's 23 to 25 ±1 times the head length over his 204, the text's man [21.51,
+/// 25.43], woman [20.47, 24.19] mm, ours 24.01; 23.72 inside it. It is owed, not attached
+/// ([`ITEM_P5`]): on the forty the default sum lies outside it on the bodies listed (small heads:
+/// the range scales, the default does not). A face whose sum leaves it reads the sum.
+#[test]
+fn p5s_range_sits_on_the_sum_of_set_and_back() {
+    let head = |man: &Homo| man.body().dimension("head_length").unwrap() / 1000.0;
+    let back = |face: &Face, h: f64| Number::new("back", EYE_CORNER_BACK, Unit::Ratio, Source::Engine).with_range(corner_range(face, h));
+    for (sex, lo, hi, sum) in [(Sex::Male, 21.51, 25.43, 24.01), (Sex::Female, 20.47, 24.19, 23.72)] {
+        let man = person(sex);
+        let face = Face::of(&man).unwrap();
+        let n = back(&face, head(&man));
+        let SourceRange::Range(r) = &n.range else { panic!("{:?}", n.range) };
+        let s = r.sum.as_ref().unwrap();
+        assert_eq!((s.name.as_str(), s.terms.as_slice(), r.kind.clone(), r.source.as_str()), ("set_back", ["set".to_owned(), "back".to_owned()].as_slice(), RangeKind::Spread { points: 3 }, B10_YOUNG));
+        assert!((r.least * 1000.0 - lo).abs() < 0.006 && (r.most * 1000.0 - hi).abs() < 0.006 && (s.value * 1000.0 - sum).abs() < 1e-9, "{sex:?} {r:?}");
+        assert!(n.outside().is_none(), "{sex:?}");
+        let wide = Face { eye_set: 0.016, ..face };
+        assert_eq!(back(&wide, head(&man)).outside().map(|(read, _)| read), Some(0.016 + wide.eye_radius), "{sex:?}");
+    }
+    let outside: Vec<String> = forty().into_iter().filter(|(_, man)| back(&Face::of(man).unwrap(), head(man)).outside().is_some()).map(|(name, _)| name).collect();
+    // The bodies of the forty whose default P5 sum lies outside its range (seven: six women and
+    // the shortest man, all of small head length): why P5 is owed, not attached.
+    let listed = ["0: female 1.414 m build -1.30 []", "1: male 1.496 m build -1.80 []", "6: female 1.436 m build +0.94 []", "12: female 1.457 m build -0.54 []", "18: female 1.479 m build +2.20 [(\"shoulders\", -3.0)]", "24: female 1.500 m build +0.73 []", "30: female 1.522 m build -0.75 []"];
+    assert_eq!(outside, listed);
+}
+
+/// The rounding rule on one worked row by hand from the text's printed numbers: F5's man,
+/// (11.30 − 0.005 − 3 × (1.66 + 0.005)) / (31.08 + 0.005) = 6.300 / 31.085 and (11.30 + 0.005 +
+/// 4.995) / (31.08 − 0.005) = 16.300 / 31.075; the woman's 6.610 / 29.905 and 16.550 / 29.895.
+#[test]
+fn the_rounding_rule_on_f5_by_hand() {
+    let (lo, hi) = human_ratio(11.30, 1.66, 31.08, HALF_CENTI);
+    assert!((lo - 6.300 / 31.085).abs() < 1e-12 && (hi - 16.300 / 31.075).abs() < 1e-12, "{lo} {hi}");
+    let (lo, hi) = human_ratio(11.58, 1.65, 29.90, HALF_CENTI);
+    assert!((lo - 6.610 / 29.905).abs() < 1e-12 && (hi - 16.550 / 29.895).abs() < 1e-12, "{lo} {hi}");
+    // F6: 5.05 ± (0.005 + 3 × 2.475), 6.10 ± (0.005 + 3 × 2.855).
+    let (lo, hi) = human(5.05, 2.47, HALF_CENTI);
+    assert!((lo - (5.05 - 7.43)).abs() < 1e-12 && (hi - (5.05 + 7.43)).abs() < 1e-12, "{lo} {hi}");
+    let man = person(Sex::Male);
+    let plan = plan_for(&man).unwrap();
+    let height = every_number(&plan).into_iter().find(|(f, _, n)| f == "eye_l" && n.name == "height").unwrap().2;
+    let SourceRange::Range(r) = height.range else { panic!() };
+    assert!((r.least - 6.300 / 31.085 * 0.02856).abs() < 1e-12 && (r.most - 16.300 / 31.075 * 0.02856).abs() < 1e-12, "{r:?}");
+}
+
+/// The three ranges the text left to this item, computed: Robbins's three specifications
+/// levelled as the text prints them (7.26, 9.02, 13.65 and 76.88, 83.63, 99.55 in front; 37.77 /
+/// 108.42, 23.89 / 85.60, 25.11 / 95.84 for `p`), the rounding rule by its letter (every printed
+/// Table A coordinate ±0.5 mm, at the 2⁸ corners): P12's spread [0.071578, 0.154134] of `f_M`
+/// (recorded for item (c), P12 being owed; the median man 5.869 to 12.638 mm, the woman 5.556 to
+/// 11.965), `p` in [0.243320, 0.362930], and so the woman's `rise` in [0.381, 0.713] (and the
+/// man's [0.403, 0.732]).
+#[test]
+fn p12s_spread_and_p13s_widened_rise_are_computed() {
+    let l = robbins_levelled();
+    for (got, want) in l.iter().zip([[7.26, 76.88, 37.77, 108.42], [9.02, 83.63, 23.89, 85.60], [13.65, 99.55, 25.11, 95.84]]) {
+        assert!(got.iter().zip(want).all(|(g, w)| (g - w).abs() < 0.006), "{got:?} {want:?}");
+    }
+    let (a, b) = gonion_depth_spread();
+    assert!((a - 0.071_578).abs() < 1e-6 && (b - 0.154_134).abs() < 1e-6, "{a} {b}");
+    let (pa, pb) = gonion_share_spread();
+    assert!((pa - 0.243_320).abs() < 1e-6 && (pb - 0.362_930).abs() < 1e-6, "{pa} {pb}");
+    // Every point of each box (three steps a coordinate, 3⁸) lies within the corners' spread: the
+    // ratios are monotone enough over ±0.5 mm that the corners bound them.
+    for t in ROBBINS_TABLE_A {
+        for k in 0..6561u32 {
+            let at: [f64; 8] = std::array::from_fn(|i| t[i] + 0.5 * (f64::from(k / 3u32.pow(i as u32) % 3) - 1.0));
+            let v = level(&at);
+            let (d, p) = (v[0] / v[1], v[2] / v[3]);
+            assert!(d >= a && d <= b && p >= pa && p <= pb, "{at:?}: {d} {p}");
+        }
+    }
+    for (sex, lo, hi, f_lo, f_hi) in [(Sex::Male, 0.403, 0.732, 5.869, 12.638), (Sex::Female, 0.381, 0.713, 5.556, 11.965)] {
+        let plan = plan_for(&person(sex)).unwrap();
+        let f_m = F_M.with(std::cell::Cell::get);
+        let SourceRange::Range(rise) = number_of(&plan, "jaw", Some("gonion_l"), "rise").range else { panic!("{sex:?}") };
+        assert!((rise.least - lo).abs() < 1e-3 && (rise.most - hi).abs() < 1e-3, "{sex:?} rise {rise:?}");
+        assert!((a * f_m * 1000.0 - f_lo).abs() < 0.001 && (b * f_m * 1000.0 - f_hi).abs() < 0.001, "{sex:?} depth {} {}; rise {rise:?}", a * f_m * 1000.0, b * f_m * 1000.0);
+    }
+}

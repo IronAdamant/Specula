@@ -604,17 +604,23 @@ fn a_parent_s_miss_is_answered_as_fields() {
 // hollow; a plan's nodes in the view.
 
 fn number(name: &str, value: f64, source: Source) -> Number {
-    Number { name: name.into(), value, unit: specula_core::numerus::Unit::M, source }
+    Number::new(name, value, specula_core::numerus::Unit::M, source)
 }
 
 fn point(name: &str, t: f64, offset: [f64; 2]) -> planum::Point {
     planum::Point { name: name.into(), kind: Kind::Place, t, offset, direction: [0.0, 0.0, 1.0], numbers: vec![number("depth_test", 0.01, Source::Filed("R8-test".into()))] }
 }
 
+/// A source range on a sum, read outside (0.074 against at most 0.07): reported in the answer.
+fn test_range() -> vinculum::SourceRange {
+    let sum = vinculum::Sum { name: "pair_test".into(), terms: vec!["spacing_test".into(), "depth_test".into()], value: 0.074, unit: specula_core::numerus::Unit::M };
+    vinculum::SourceRange::Range(vinculum::Ranged { kind: vinculum::RangeKind::Spread { points: 3 }, least: 0.05, most: 0.07, source: "R8-test".into(), sum: Some(sum) })
+}
+
 /// A test plan on the median man (the human plan's mirror): two eyes twinned by it on the head,
 /// and one digit chain of three joints on the left hand, all in numbers only.
 fn test_plan() -> Plan {
-    let eye = planum::Feature { name: "eye_l".into(), parent: "head.head".into(), target: vinculum::Target::Own, points: vec![point("inner", 0.5, [0.015, 0.08]), point("outer", 0.5, [0.045, 0.07])], numbers: vec![number("spacing_test", 0.064, Source::Corpus("interpupillary_breadth".into()))], numbers_only: true, twinned: true };
+    let eye = planum::Feature { name: "eye_l".into(), parent: "head.head".into(), target: vinculum::Target::Own, points: vec![point("inner", 0.5, [0.015, 0.08]), point("outer", 0.5, [0.045, 0.07])], numbers: vec![number("spacing_test", 0.064, Source::Corpus("interpupillary_breadth".into())).with_range(test_range())], numbers_only: true, twinned: true };
     let digit = planum::Digit { name: "d0".into(), joints: vec![point("k0", 0.2, [0.0, 0.0]), point("k1", 0.2, [0.0, 0.0]), point("k2", 0.2, [0.0, 0.0])] };
     let hand = planum::Chain { name: "hand".into(), parent: "hand_l.tail".into(), target: vinculum::Target::Own, digits: vec![digit], numbers: vec![number("chain_test", 0.02, Source::Engine)], numbers_only: true, twinned: false };
     Plan { features: vec![eye], chains: vec![hand], ..specula_model::homo::plan() }
@@ -682,8 +688,13 @@ fn a_plans_nodes_are_listed_asked_with_numbers_and_parents_and_the_body_unchange
     assert!((l[0] + r[0]).abs() < 1.0e-9 && (l[1] - r[1]).abs() < 1.0e-9 && (l[2] - r[2]).abs() < 1.0e-9 && l[0] != 0.0, "{l:?} {r:?}");
     let numbers = list(&shown[0], "numbers");
     assert_eq!(numbers.len(), 2);
-    assert_eq!(numbers[0], Json::obj([("name", Json::from("spacing_test")), ("value", Json::from(0.064)), ("unit", Json::from("m")), ("source", Json::obj([("kind", Json::from("corpus")), ("name", Json::from("interpupillary_breadth"))]))]));
+    // Its source range beside its value (FABRICA section 11, build item (a)): the kind, the ends,
+    // the source, the points, the sum it sits on, and that the sum lies outside (reported).
+    let sum = Json::obj([("name", Json::from("pair_test")), ("terms", Json::arr([Json::from("spacing_test"), Json::from("depth_test")])), ("value", Json::from(0.074)), ("unit", Json::from("m"))]);
+    let range = Json::obj([("kind", Json::from("spread")), ("least", Json::from(0.05)), ("most", Json::from(0.07)), ("source", Json::from("R8-test")), ("points", Json::from(3usize)), ("sum", sum), ("outside", Json::Bool(true))]);
+    assert_eq!(numbers[0], Json::obj([("name", Json::from("spacing_test")), ("value", Json::from(0.064)), ("unit", Json::from("m")), ("source", Json::obj([("kind", Json::from("corpus")), ("name", Json::from("interpupillary_breadth"))])), ("range", range)]));
     assert_eq!(numbers[1].get("source"), Some(&Json::obj([("kind", Json::from("filed")), ("id", Json::from("R8-test"))])));
+    assert_eq!(numbers[1].get("range"), Some(&Json::obj([("kind", Json::from("not_sourced"))])));
     // A feature's points in plan order: the outer to the inner, the plan's length, no bound.
     let eye_links = list(&j, "links");
     assert_eq!(eye_links.len(), 2, "{j}");
@@ -807,6 +818,10 @@ fn a_refused_face_carries_its_fields() {
     assert_eq!(face_refusal(&range).2, vec![("reason", s("range")), ("feature", s("eye")), ("number", s("spacing")), ("value", n(0.2)), ("least", n(0.04)), ("most", n(0.11))]);
     let relation = F::Relation { feature: "eye", relation: "height <= 2 radius", left: 0.03, right: 0.024 };
     assert_eq!(face_refusal(&relation).2, vec![("reason", s("relation")), ("feature", s("eye")), ("relation", s("height <= 2 radius")), ("left", n(0.03)), ("right", n(0.024))]);
+    let sample = vinculum::RangeKind::Human { sample: "vasanthakumar-2013-south-indian-men-n100".into() };
+    let source = F::Source { feature: "eye_l".into(), number: "tilt".into(), value: 13.0, least: -2.38, most: 12.48, kind: sample, source: "B10-x.section1_3".into() };
+    assert!(face_refusal(&source).1.contains("outside its source range"), "{}", face_refusal(&source).1);
+    assert_eq!(face_refusal(&source).2, vec![("reason", s("source_range")), ("feature", s("eye_l")), ("number", s("tilt")), ("value", n(13.0)), ("least", n(-2.38)), ("most", n(12.48)), ("kind", s("human")), ("source", s("B10-x.section1_3")), ("sample", s("vasanthakumar-2013-south-indian-men-n100"))]);
 }
 
 /// FABRICA build item 3, the view's side (review 12): a plan with no mirror and six digits, through
