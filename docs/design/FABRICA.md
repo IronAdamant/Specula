@@ -2557,8 +2557,9 @@ relation stays "knuckle within `hand_breadth`/2".
 for each), scaled by `hand_breadth`; **thickness derived** from Greiner's circumference at the same
 joint and that breadth, as `homo` already derives a palm's depth from a breadth and a girth
 (`other_half`: an ellipse). The tip: the distal's least half size, so its cap ends at the measured
-tip (`homo.rs:860`'s rule). The thickness is owed as text (section 12, "The thumb, placed", item
-`fabrica.12.thickness`). **Rest pose:** straight, each finger's axis at the engine's own 6 degrees
+tip (`homo.rs:860`'s rule). The thickness is derived in section 12, "The fingers' thickness,
+derived" (item `fabrica.12.thickness`: the depth of the ellipse of each joint's breadth and girth,
+at nine joints; owed in code until built). **Rest pose:** straight, each finger's axis at the engine's own 6 degrees
 from the middle's, **unresolved** (item `fabrica.12.pose`: Greiner's rows read the thumb's way give
 a wider spread; section 12, reading (d)); the thumb at 43.21; 42.38 degrees from the hand's axis in
 the palm's plane, the engine's frame convention read from two measured rows (section 12, "The
@@ -3777,8 +3778,8 @@ the crotch heights 1 to 4. The middle finger's split agrees with A9's (5.48 : 2.
 24.1 : 25.9 men; 4.97 : 2.51 : 2.55 = 49.6 : 25.0 : 25.4 women, section 6). Circumferences at the
 same joints are printed in Greiner (dimensions 5, 14, 16, 26, 28, 38, 40, 50, 52); B10 does not type
 them, but **A9 types all nine**, by sex with SDs and a scan leaf each, and A9's second check verified
-dimension 40: section 6's thickness reads them from A9 (item `fabrica.12.thickness`, "The thumb,
-placed").
+dimension 40: section 6's thickness reads them from A9 (item `fabrica.12.thickness`, "The fingers'
+thickness, derived", below).
 
 **Flags** (man; woman, as everywhere in this document; B10 prints women first). (a) The index:
 proximal + middle + distal = 6.08 + 2.26 + 2.84 = 11.18 cm against the printed link 10.83 for men,
@@ -4064,13 +4065,12 @@ with SDs and a scan leaf each (dimensions 5, 14, 16, 26, 28, 38, 40, 50, 52; the
 0.29; 6.30 ± 0.25), and A9's second check re-opened one of them (dimension 40) and verified it. A9
 lacks none of the nine, so the request is withdrawn whole.
 
-*12. The fingers' thickness, owed as text (item `fabrica.12.thickness`).* Section 6's thickness is
-to be built from A9's circumferences and the joint breadths by section 6's ellipse rule
-(`other_half`), one scale for both (`σ`, as A9's join note scales breadths and circumferences by hand
-breadth). The text must say what the rule does where a section comes out deeper than broad: from
-the means a Ramanujan ellipse gives thickness over breadth from 0.794 (the man's little DIP) to
-1.022 at **the woman's middle PIP** (C/π 1.951 against breadth 1.93: a thickness of 1.972 against
-1.93 cm), and ratios of means are not one person's pair. Not derived here.
+*12. The fingers' thickness (item `fabrica.12.thickness`).* Section 6's thickness is built from
+A9's circumferences and the joint breadths by section 6's ellipse rule (`other_half`), one scale for
+both (`σ`, as A9's join note scales breadths and circumferences by hand breadth). Derived as text in
+"The fingers' thickness, derived", below (the depths, the method and its bound, the woman's middle
+PIP deeper than broad, the numbers at the nodes and their relations); **owed in code** until a coder
+builds that part.
 
 *13. Dimensions 1 and 68.* **Dimension 1** (thumb length, 6.97; 6.35 cm) is not used: its base
 landmark is not filed (B10: "the digit's base landmark"). In this part's geometry web 1 to the tip is
@@ -4088,6 +4088,189 @@ from 41, and neither point matches both sexes.
 - The knuckle row stays centred on the bone (reading (b)); the fingers' 6° stays as the engine's
   rest pose, unresolved (`fabrica.12.pose`).
 - The rig's thumb metacarpal waits for request 4.
+
+**The fingers' thickness, derived (text item `fabrica.12.thickness`; build item 23's
+remainder).** Written in section 12 for the reason "The thumb, placed" is: every number is one of
+Greiner's rows as A9 types them, or derived from them. Man; woman; millimetres unless said. Built
+in code: not yet (the item stays owed in code, `manus.rs`'s `OWED_THICKNESS`, until a coder builds
+this part). The scale is the breadths' `σ` (`breadth_scale`), 0.976342; 0.983070 on the median two
+(`hand_breadth` 88.2613; 78.1541 over Greiner's measured hand breadth, dimension 63, 9.04; 7.95 cm).
+
+*1. The joints, and the depth of an ellipse of a breadth and a girth.* **Which joints:** A9 section
+1 prints a breadth and a circumference at nine joints, and at no other: the thumb's IP (dimensions
+4 and 5) and the PIP and DIP of the index (13 and 14; 15 and 16), the middle (25 and 26; 27 and 28),
+the ring (37 and 38; 39 and 40) and the little finger (49 and 50; 51 and 52). No joint has one
+without the other: the MCPs and the thumb's MCP and CMC have neither (B10 section 2.1, "Missing";
+A9, "Not found"), and the other circumferences A9 types (hand, wrist, forearm: 60, 65, 77) belong to
+no finger joint. A9's second check re-opened dimension 40 and verified it; the other seventeen
+rows are as A9 typed them.
+
+**The rule.** At each of the nine joints the section is the ellipse whose full breadth is the
+joint's breadth `B` and whose perimeter is its circumference `C`; its depth `D` (full, along the
+frame's third axis) is the unknown. Write `a` = `B`/2, `b` = `D`/2 and `P(a, b)` = 4 ∫₀^{π/2}
+√(a² sin² t + b² cos² t) dt.
+- *Monotone in `b`:* ∂P/∂b = 4 ∫ b cos² t / √(a² sin² t + b² cos² t) dt > 0 for `b` > 0, so there
+  is at most one root.
+- *A bracket, proved here.* Below: by Cauchy–Schwarz on the full turn, `P` ≤ √(2π · ∫₀^{2π} (a²
+  sin² t + b² cos² t) dt) = π √(2(a² + b²)), so the root has `b` ≥ √(max(0, C²/(2π²) − a²)).
+  Above: the rhombus through the four vertices is a convex polygon inscribed in the ellipse, so `P` ≥
+  4 √(a² + b²) and the root has `b` ≤ √(C²/16 − a²). **A root exists if and only if `C` > 2`B`**
+  (as `b` → 0, `P` → 4`a` = 2`B`, and `P` grows without bound): the existence condition, refused
+  by name (part 5).
+- *The perimeter, for the table:* the Gauss–Kummer series, exact, `P` = π(a + b) Σ_{n≥0} c_n hⁿ with
+  `h` = ((a − b)/(a + b))² and `c_n` = (½ choose n)², that is 1, 1/4, 1/64, 1/256, 25/16384,
+  49/65536, 441/1048576, … (Ivory 1798; Kummer's form). Every term is positive and the coefficients
+  decrease from `n` = 1, so the remainder after the terms to `n` = N − 1 is at most `c_N` h^N/(1 −
+  h) times π(a + b). Here `h` ≤ 0.0132 (the man's little DIP), and seven terms leave at most 9e-17
+  cm of perimeter on any of the eighteen rows (the program below sums thirty). **Why this one:** it
+  is exact with a bound derived in two lines, and needs no table of elliptic integrals. Ramanujan's
+  second approximation gives the same eighteen depths to within 1e-13 cm (measured here, not used).
+- *The perimeter, for the code:* `homo::other_half(a, C)` (`homo.rs:395`), which section 6 already
+  names: bisection, fifty halvings over [0.05`a`, 8`a`], on `homo::perimeter`, an inscribed polygon
+  of 2,000 steps a quadrant in the parameter `t` (`Δt` = π/4000). **Its error, derived:** a chord of
+  an arc `s` on a curve of curvature at most κ is at least `s` − κ² s³/24 (κs well under π); the
+  ellipse's curvature is at most `M`/`m`² and its speed in `t` at most `M` (`M`, `m` the larger and
+  smaller half sizes), so the polygon is short by at most (M/m)⁴ Δt²/24 of `P`: 6.5e-8 of it at the
+  most elongated row (M/m 1.259). Since ∂P/∂b ≥ π b/a (the integrand is at least b cos² t/a when a
+  ≥ b; with the roles swapped otherwise), the depth is long by at most 4e-6 mm at the largest `σ`
+  of the grid. **Measured:** the code's rule lies 0.72e-6 to 1.18e-6 mm above the series' depth on
+  the median two. A coder uses `other_half` and holds its result to the table below within 0.001
+  mm. Its bracket holds for 2.0097 < `C`/`B` < 16.37 (`perimeter(0.5, 0.025)` and
+  `perimeter(0.5, 4)`); part 5's share relation lies inside that.
+- *Precision.* The bisection stops below 1e-13 `a` (29 to 37 halvings from the bracket above). The
+  depths are given to 0.001 mm as arithmetic, not as precision: **Greiner's printed rounding alone
+  (each value ±0.005 cm) moves a depth by about ±0.085 mm** at his scale (the depth falls with `B`
+  and rises with `C`, so its extremes lie at the corners (`B` + h, `C` − h) and (`B` − h, `C` + h)).
+- *One scale.* `P(σa, σb)` = σ `P(a, b)`, so with breadth and girth both scaled by `σ` (section 6;
+  A9's join note), the person's depth is `σ` times the depth of Greiner's means and the share `D`/`B`
+  is one number a joint and sex, the same on every body.
+
+| Joint (A9 dimensions) | `B`, `C` (cm, as printed) | `D` at Greiner's means (cm) | `D`/`B` | Breadth, median (`σ` × `B`) | Girth, median (`σ` × `C`) | **Depth, median** | Depth over review 4's grid |
+|---|---|---|---|---|---|---|---|
+| thumb IP (4, 5) | 2.40, 7.23; 2.06, 6.30 | 2.200600; 1.949949 | 0.9169; 0.9466 | 23.432; 20.251 | 70.590; 61.933 | **21.485; 19.169** | 17.946 to 25.986; 16.551 to 22.661 |
+| index PIP (13, 14) | 2.30, 6.84; 1.99, 6.12 | 2.050914; 1.905656 | 0.8917; 0.9576 | 22.456; 19.563 | 66.782; 60.164 | **20.024; 18.734** | 16.725 to 24.219; 16.175 to 22.146 |
+| index DIP (15, 16) | 2.01, 5.74; 1.73, 5.08 | 1.634520; 1.499930 | 0.8132; 0.8670 | 19.624; 17.007 | 56.042; 49.940 | **15.959; 14.745** | 13.330 to 19.302; 12.732 to 17.431 |
+| middle PIP (25, 26) | 2.25, 6.96; 1.93, 6.13 | 2.180602; 1.972364 | 0.9692; **1.0220** | 21.968; 18.973 | 67.953; 60.262 | **21.290; 19.390** | 17.783 to 25.750; 16.742 to 22.922 |
+| middle DIP (27, 28) | 1.98, 5.78; 1.71, 5.09 | 1.694098; 1.527832 | 0.8556; 0.8935 | 19.332; 16.811 | 56.433; 50.038 | **16.540; 15.020** | 13.815 to 20.005; 12.968 to 17.755 |
+| ring PIP (37, 38) | 2.14, 6.49; 1.84, 5.74 | 1.990306; 1.814152 | 0.9300; 0.9860 | 20.894; 18.088 | 63.365; 56.428 | **19.432; 17.834** | 16.231 to 23.503; 15.399 to 21.083 |
+| ring DIP (39, 40) | 1.85, 5.38; 1.58, 4.68 | 1.569249; 1.396553 | 0.8482; 0.8839 | 18.062; 15.533 | 52.527; 46.008 | **15.321; 13.729** | 12.797 to 18.531; 11.854 to 16.230 |
+| little PIP (49, 50) | 1.92, 5.78; 1.65, 5.06 | 1.757875; 1.570809 | 0.9156; 0.9520 | 18.746; 16.221 | 56.433; 49.743 | **17.163; 15.442** | 14.336 to 20.758; 13.333 to 18.255 |
+| little DIP (51, 52) | 1.74, 4.92; 1.47, 4.25 | 1.381891; 1.230313 | 0.7942; 0.8369 | 16.988; 14.451 | 48.036; 41.780 | **13.492; 12.095** | 11.269 to 16.318; 10.443 to 14.298 |
+
+The first draft's figures (part 12's 0.794 to 1.022, the woman's middle PIP 1.972) are confirmed.
+
+*2. Deeper than broad.* On the mean rows **one joint of eighteen: the woman's middle PIP**, `D`/`B`
+1.0220 (`C`/π 1.9512 against `B` 1.93 cm; at the median 19.390 against 18.973). It holds in every
+corner of the rounding box (depth 1.9642 to 1.9805 against breadth 1.925 to 1.935 cm). The nearest
+others are the woman's ring PIP (0.9860) and the man's middle PIP (0.9692). **What it means is not
+settled by the file.** A9 defines links, heights and crotch heights, and nothing of how a joint's
+breadth or circumference was taken (instrument, posture, whether the breadth is across the condyles
+and the tape over the same line); B10 does not type the circumferences. So the file supports neither
+reading: a woman's middle PIP that is really as deep as broad, or two rows of different
+conventions. One thing the rows do say: **a ratio of two means is not one person's pair**, and the
+middle finger's PIP is narrower than the index's in both sexes (2.25 against 2.30; 1.93 against
+1.99) while its circumference is larger (6.96 against 6.84; 6.13 against 6.12). Request 6 asks for
+Greiner's definitions.
+
+**The rule's behaviour there: nothing changes.** The ellipse simply has its long axis in depth (`b`
+> `a`); the bracket, the series (`h` uses (a − b)²) and `other_half` all hold for either order. No
+clamp and no swap: `breadth` stays the across size and `depth` the depth. **What a coder must
+check:** (i) `manus.rs`: nothing reads the breadths as the larger size today (`Finger::breadths`
+feeds the `breadth` numbers, the nail's width, the knuckle row's two ends and web 1's border, each
+an across size, as it should); a new use of "the least half
+size" must take min(`breadth`, `depth`), not `breadth` (section 6's tip cap, part 4); (ii) the node
+type (`nervus::vinculum`): a number is a name and a value, with no order between two numbers, so
+nothing to change; (iii) the field, for item 25: `caro`'s `q` = `B`/`A` is not limited to 1 (the
+head's station is deeper than broad today: half the head breadth across, half the head length deep,
+`homo.rs:792`); (iv) the station's `half` is [across, depth], never [larger, smaller].
+
+*3. Is the ellipse the right section?* For the same breadth and girth the depth depends on the shape
+assumed. The man's middle PIP; the woman's, at the median (mm, from four-decimal cm, so to about
+0.01): ellipse 21.29; 19.39; `caro`'s superellipse of squareness 2.5, 19.52; 17.84; of 3, 18.28;
+16.74; of 4, 16.69; 15.33; a stadium (two half discs and two flats, the long axis in depth for the
+woman), 21.04; 19.30. At squareness 4 the depth is already 21% to 22% less than the ellipse's,
+so the choice matters. **Decided from the
+text: the ellipse.** A breadth and a girth are two numbers; a squareness would need a third (a
+measured depth), and none is filed. Where the person has no measured depth, `homo` already builds an
+ellipse (the forearm and the hand bone, `square: 2.0`, "an ellipse", `homo.rs:886`, `:907`; the
+palm's depth by `other_half`, `:898`). The stadium is not a section `caro` has. So **item 25 builds
+the fingers' bones at squareness 2**, and then the number `depth` is the depth of the field's own
+section at that station. If item 25 chooses another squareness it must recompute `depth` with
+`other_half_of` at that squareness, and the node's number changes with it. What the field shows at
+a joint is more than the station's ellipse (the two phalanges' ends meet there in one join): item
+25 measures its girth there; that is a reading, not a change of this number.
+
+*4. Between the joints, the tip and the nail.* Section 6 gives sections **at PIP and DIP only**, and
+at the tip "the distal's least half size, so its cap ends at the measured tip" (`homo.rs:860`'s
+rule): with the depths, **the least half size at every DIP is the half depth** (every DIP has `D` <
+`B`), 7.979; 7.373 on the index, so a coder reads min(`breadth`, `depth`)/2 there, not `breadth`/2.
+**Not given:** a section at an MCP (no breadth or girth is filed: B10, "Missing"), at the thumb's
+MCP or CMC, or between two joints (Greiner measured at the joints only, so a phalanx's narrower
+shaft is not represented). Between two stations the field's own rule applies (DISTANCE_FIELDS 7.1:
+`A` and `q` each a Hermite piece), which is construction, not measurement; what the proximal
+phalanx is at its root is item 25's to state, as the engine's own. **The nail:** its `width` stays
+0.8 of the DIP breadth (the engine's own); no nail thickness and no depth of the nail bed are given.
+**Section 7's admission table** reads a finger's least size as its breadth (22.5 to 14.7); with the
+depths the least size is the depth at every joint but the woman's middle PIP, 21.290 (the man's
+middle PIP) down to 12.095 (the woman's little DIP) on the median two; the man's index and middle PIP, which it gives as
+22.5 and 22.0, have depths 20.024 and 21.290. That table's finger row is to be re-read with these (item 25 or section 7's own
+correction; not changed here).
+
+*5. The numbers at the nodes.* On each finger's `pip` and `dip` and on the thumb's `ip`, three
+numbers join `breadth` and `breadth_filed` (metres, as all):
+- `girth`: `σ` × `C`, labelled filed, id `A9-hand-dimensions.section1` (the stem and section by
+  "Source ids"' form; B10 does not type the circumferences), with Greiner's sample
+  (`greiner_sample`, as the breadths). Its source range: a human range by part 9's rule on the share
+  of `B`: (`C` ± 3 SD, widened by 0.005 cm) over (9.04; 7.95 ∓ 0.005), times the person's `B`. The
+  shares, man; woman (default [least, most]): thumb IP 0.799779 [0.70260, 0.89707]; 0.792453
+  [0.69705, 0.88798]; index PIP 0.756637 [0.69596, 0.81738]; 0.769811 [0.69327, 0.84644]; index DIP
+  0.634956 [0.58098, 0.68899]; 0.638994 [0.56631, 0.71177]; middle PIP 0.769912 [0.70260, 0.83730];
+  0.771069 [0.69830, 0.84393]; middle DIP 0.639381 [0.58541, 0.69341]; 0.640252 [0.57511, 0.70548];
+  ring PIP 0.717920 [0.65395, 0.78196]; 0.722013 [0.64928, 0.79484]; ring DIP 0.595133 [0.55113,
+  0.63918]; 0.588679 [0.52734, 0.65009]; little PIP 0.639381 [0.57877, 0.70006]; 0.636478
+  [0.57134, 0.70170]; little DIP 0.544248 [0.49033, 0.59823]; 0.534591 [0.47706, 0.59220].
+- `girth_filed`: `C` as printed.
+- `depth`: derived, labelled filed with the same A9 id (A9 section 1 types both rows it comes from,
+  the breadth and the circumference: one id names both) and Greiner's sample. **Its source range:
+  not sourced**, for the reason part 9 gives the thumb's metacarpal segment: it is a function of two
+  rows whose covariance is not printed. The box of the two rows' ±3 SD, taken independently, gives
+  depths from 0.36 to 2.06 cm on the man's little DIP (an ellipse barely exists at its narrow
+  corner): a range of the formula, not of people, and neither of section 11's kinds. **Proposal
+  for the lead:** a quantity derived from two or more filed rows with no printed covariance carries
+  "not sourced" and its inputs carry their own human ranges; section 11's rule does not say this
+  today (it covers a ratio, by the numerator's SD over the denominator's mean, and a named sum).
+The breadths of the four fingers carry no source range today (only the thumb's IP breadth does):
+by part 9's rule each gets one, the shares (`B` ± 3 SD ± 0.005) over (9.04; 7.95 ∓ 0.005): index
+PIP [0.20066, 0.30825]; [0.20050, 0.30019], DIP [0.17192, 0.27283]; [0.17159, 0.26369]; middle
+PIP [0.19514, 0.30271]; [0.19296, 0.29264], DIP [0.17192, 0.26619]; [0.17285, 0.25739]; ring PIP
+[0.18629, 0.28722]; [0.18542, 0.27753], DIP [0.15755, 0.25180]; [0.15651, 0.24103]; little PIP
+[0.16860, 0.25623]; [0.16530, 0.24984], DIP [0.14870, 0.23630]; [0.14268, 0.22719] (the coder's
+to attach in the same build item, or the lead's to defer). When `depth` lands, the chain's
+`breadth_scale` loses its `Owed { fabrica.12.thickness }` and carries no source range, as `scale`.
+A9 is not in `vinculum`'s `SAMPLED_FILES` (B10's only); the numbers carry the sample anyway. Whether
+A9 joins that list is the lead's.
+
+**Generator range.** `depth` is not a free number: it follows from `breadth` and `girth`. A style
+that wants thicker or thinner fingers moves `girth` (or `breadth`); neither has a generator range in
+the text yet (owed with the styles, item 26), so none is invented here.
+
+**Relations, refused by name** (`PlanRefused::Hand(Relation{digit, relation, ..})`, as the
+fingers' others):
+- "girth more than twice the breadth" (`C` > 2`B`): an ellipse exists. On the means `C`/`B` is
+  2.83 to 3.18.
+- "depth between half and twice the breadth" (0.5 ≤ `D`/`B` ≤ 2, the engine's own guard against a
+  mistyped row or unit, not a statement about people; equivalently 2.422112 ≤ `C`/`B` ≤ 4.844224):
+  on the means 0.7942 to 1.0220; the opposed one-SD corners of every row (`B` + SD with `C` − SD,
+  and the reverse) give 0.59 to 1.23. It lies inside `other_half`'s bracket, whose ends give shares
+  of 0.05 and 8, so an input outside the bracket is refused by it and never returned silently.
+- "DIP no deeper than PIP", strict: the DIP's depth is 0.770 to 0.797 of the PIP's in every digit
+  and both sexes (the breadths' 0.859 to 0.906), so the rows support it with a margin.
+- Depth positive follows from the existence relation.
+
+*6. Over review 4's grid of 4,476 bodies* (a throwaway program, std only, the corpus's data file
+read as written). `σ` ranges 0.815505 to 1.180868; 0.848812 to 1.162134, and the depths with it (the
+table's last column). Every relation of part 5 is a share, one number a joint and sex, so it holds on
+every body of the grid because it holds on the median: computed, not left to the coder.
 
 **Requests to the research side** (from sections 11 and 12, 2026-12-07; nothing waits on them but
 what each names):
@@ -4109,6 +4292,11 @@ what each names):
    12.45; 11.77): if dimension 68 is a straight distance from a named wrist point to the thumb's tip
    in the photographed pose, it places the thumb across, which no row does now (as the rows stand it
    is inconclusive, part 13).
+6. Greiner 1991's definitions of a finger joint's breadth and circumference (dimensions 4 and 5,
+   13 to 16, 25 to 28, 37 to 40, 49 to 52): the instrument, the hand's posture, and whether the
+   breadth and the tape are taken over the same line at the joint. It decides whether the woman's
+   middle PIP, deeper than broad on the means, is a finger's shape or two conventions ("The fingers'
+   thickness, derived", part 2).
 
 ## Decided: generators within generators (2026-12-04)
 
