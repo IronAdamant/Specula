@@ -1551,6 +1551,10 @@ fn make_seams(bones: &[Bone], parts: &[Part], of: &[PartOf], joints: &[Joint], s
 /// between the stations as at them; more cuts only tighten it.
 const RATIO_CUTS: usize = 64;
 
+/// The relative spare a bone's `μ_i` carries for its `f64` roundings (as (A)'s `R₀` did), before
+/// it is rounded up to an `f32`.
+const RATIO_SPARE: f64 = 1e-6;
+
 /// The least and the greatest of a Hermite piece on `[f0, f1]` within `[0, 1]`, in `f64` (at an
 /// end of the cut or where its slope is nothing), with [`value_span`]'s spare.
 fn value_span_on(c: [f32; 4], f0: f64, f1: f64) -> (f64, f64) {
@@ -1587,7 +1591,7 @@ fn value_span_on(c: [f32; 4], f0: f64, f1: f64) -> (f64, f64) {
 /// `max(1, Q) / min(1, q_min)` where the squareness is 2 all along and `√(1 + Q²) / min(1,
 /// q_min)` elsewhere (7.12: the section lies in its box, each half of a round one in half an
 /// ellipse), `Q` and `q_min` the greatest and least of `q⁺` and `q⁻` on the cut; past each end
-/// its `κ = σ⁺ + √(1 + σ⁺²)` (7.3's tilted cap) times its section's. `L` is the bone's divisor
+/// its `κ` (7.3's tilted cap, [`cap_kappa`]) times its section's. `L` is the bone's divisor
 /// (one over its least knot under 7.13).
 fn bone_ratio(b: &Shaft) -> f64 {
     let faults = group_faults();
@@ -1626,17 +1630,30 @@ fn bone_ratio(b: &Shaft) -> f64 {
     }
     for (side, (j, e)) in [(0usize, 0usize), (pieces - 1, 1usize)].into_iter().enumerate() {
         let p = &b.pieces[j];
-        let plus = f64::from(b.cap[side]).max(0.0);
-        let kappa = plus + (1.0 + plus * plus).sqrt();
+        let kappa = if faults.kappa_dropped { 1.0 } else { cap_kappa(b.cap[side], b.cap_one[side]) };
         let (q, qb) = (f64::from(p.q[e]), f64::from(if b.plain || faults.back_dropped { p.q[e] } else { p.qb[e] }));
         most = most.max(kappa * quotient(round_at(p, Some(e)), q.min(qb), q.max(qb)));
     }
     f64::from(b.lip) * most
 }
 
+/// 7.3's tilted cap's `κ` from the numbers the field itself uses: past the end the cap's value
+/// in a direction at `cos φ = c` from the axis is `√(one c² + 1 − c²) − σ c` of the distance
+/// (`one` the stored `1 + σ²`, at least 1), least on the axis where `σ > 0`, so `κ = 1 / (√one − σ)`
+/// (`σ⁺ + √(1 + σ⁺²)` when `one` is exact), and 1 where `σ ≤ 0`. Infinite where the stored
+/// numbers leave no room (the safe ratio is then used).
+fn cap_kappa(sigma: f32, one: f32) -> f64 {
+    let (sigma, one) = (f64::from(sigma), f64::from(one));
+    if sigma <= 0.0 {
+        return 1.0;
+    }
+    let room = one.sqrt() - sigma;
+    if room > 0.0 { 1.0 / room } else { f64::INFINITY }
+}
+
 /// A part's ratio for 7.16: `(μ_i, the safe ratio, β_i)`, from its stored numbers before the
-/// reach is widened. A bone's `μ_i` is P6's per-piece bound ([`bone_ratio`], rounded up with a
-/// spare for its `f64` roundings), never above the safe ratio of 7.16 (i) (A), `L R₀ / m_min`
+/// reach is widened. A bone's `μ_i` is P6's per-piece bound ([`bone_ratio`], with a spare of
+/// 10⁻⁶ for its `f64` roundings, rounded up), never above the safe ratio of 7.16 (i) (A), `L R₀ / m_min`
 /// (rounded up; `L` its divisor, one over its least knot under 7.13); its `β_i` is `m_min / L`
 /// (rounded down). A swell's both ratios are `r_max / r_min`, and it has no `β`. At least 1.
 fn part_ratio(p: &Part) -> (f32, f32, f32) {
@@ -1644,7 +1661,7 @@ fn part_ratio(p: &Part) -> (f32, f32, f32) {
         Part::Bone(b) => {
             let safe = up(f64::from(b.lip) * f64::from(b.radius) / f64::from(b.least)).max(1.0);
             let raw = bone_ratio(b);
-            let piece = if group_faults().ratio_inward { down(raw) } else { up(raw * (1.0 + 1e-12)) };
+            let piece = if group_faults().ratio_inward { down(raw) } else { up(raw * (1.0 + RATIO_SPARE)) };
             (piece.min(safe).max(1.0), safe, down(f64::from(b.least) / f64::from(b.lip)))
         }
         Part::Egg(e) => {
@@ -1751,6 +1768,8 @@ pub(crate) struct GroupFaults {
     pub ratio_inward: bool,
     /// (B): a formed bone's ratio read without its back (`q⁻` left out).
     pub back_dropped: bool,
+    /// (B): `κ` past a tilted end taken as 1 (review 8).
+    pub kappa_dropped: bool,
 }
 
 #[cfg(test)]
@@ -1770,6 +1789,7 @@ thread_local! {
             ratio_at_stations: false,
             ratio_inward: false,
             back_dropped: false,
+            kappa_dropped: false,
         })
     };
 }
