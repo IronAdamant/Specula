@@ -692,6 +692,8 @@ fn bad_json(b: &Bad) -> Json {
         Bad::Range { index } => Json::obj([("bad", Json::from("range")), ("index", Json::from(*index))]),
         Bad::Sample { index } => Json::obj([("bad", Json::from("sample")), ("index", Json::from(*index))]),
         Bad::Unsampled { index, id } => Json::obj([("bad", Json::from("unsampled")), ("index", Json::from(*index)), ("id", Json::from(id.as_str()))]),
+        Bad::Extension { index } => Json::obj([("bad", Json::from("extension")), ("index", Json::from(*index))]),
+        Bad::OtherRows { index, rows, person } => Json::obj([("bad", Json::from("other_rows")), ("index", Json::from(*index)), ("rows", Json::from(rows.code())), ("person", Json::from(person.code()))]),
         Bad::NonCommercial { index, id } => Json::obj([("bad", Json::from("non_commercial")), ("index", Json::from(*index)), ("id", Json::from(id.as_str()))]),
         Bad::Serves { index } => Json::obj([("bad", Json::from("serves")), ("index", index.map_or(Json::Null, Json::from))]),
         Bad::NoPart { name } => Json::obj([("bad", Json::from("no_part")), ("name", Json::from(name.as_str()))]),
@@ -936,6 +938,11 @@ fn number_json(n: &Number) -> Json {
     if !n.compared.is_empty() {
         let record = |c: &Compared| Json::obj([("source", Json::from(c.source.as_str())), ("sample", sample_json(&c.sample)), ("reads", Json::from(c.reads)), ("unit", Json::from(c.unit.name())), ("note", Json::from(c.note.as_str()))]);
         f.push(("compared", Json::arr(n.compared.iter().map(record))));
+    }
+    // Made from the other sex's rows (FABRICA section 11): whose rows, and the rule as worded (at
+    // most `vinculum::MAX_NAME` bytes, the node type's check).
+    if let Some(e) = &n.extension {
+        f.push(("extension", Json::obj([("rows", Json::from(e.rows.code())), ("rule", Json::from(e.rule.as_str()))])));
     }
     Json::obj(f)
 }

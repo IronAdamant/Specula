@@ -13,7 +13,7 @@
 //! rule for symmetry).
 
 use super::sectio::{frame, Skeleton, SkeletonBone};
-use super::vinculum::{self, mirror_twin, name_ok, Asked, Bad, Kind, NoTwin, Node, Number, Target, Twin, MAX_NODES, MAX_NUMBERS};
+use super::vinculum::{self, mirror_twin, name_ok, Asked, Bad, Kind, NoTwin, Node, Number, Sexes, Target, Twin, MAX_NODES, MAX_NUMBERS};
 use crate::dmath;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -160,6 +160,11 @@ pub struct Plan {
     pub chains: Vec<Chain>,
     pub features: Vec<Feature>,
     pub orders: Vec<Order>,
+    /// Whose rows of a sample the plan's numbers are to be of: the person's sex (FABRICA section
+    /// 11). A number with a sample of the other sex's rows is refused unless an
+    /// [`vinculum::Extension`] says so ([`vinculum::Bad::OtherRows`]). `None` for a plan of no sex
+    /// (a creature's): the rows are not compared.
+    pub rows: Option<Sexes>,
 }
 
 /// Why a plan made no nodes.
@@ -474,6 +479,7 @@ struct List<'a> {
     s: &'a Skeleton,
     sym: &'a Symmetry,
     body: &'a [Node],
+    rows: Option<Sexes>,
     out: Vec<Node>,
     names: BTreeSet<String>,
 }
@@ -497,7 +503,7 @@ impl List<'_> {
         }
         // Every per-node limit of the node type, here before the node is listed (numbers, reach,
         // direction): a child's reach is its own, so its parent's point is not needed for it.
-        if let Err(bad) = vinculum::table_ok(&node).and_then(|()| vinculum::ray_of(self.s, &node, Some([0.0; 3])).map(|_| ())) {
+        if let Err(bad) = vinculum::table_ok(&node, self.rows).and_then(|()| vinculum::ray_of(self.s, &node, Some([0.0; 3])).map(|_| ())) {
             return Err(Refused::Point { name: node.name, bad });
         }
         if !self.names.insert(node.name.clone()) {
@@ -613,7 +619,7 @@ pub fn emit(plan: &Plan, s: &Skeleton, body: &[Node]) -> Result<Vec<Node>, Refus
     if total > MAX_NODES {
         return Err(Refused::TooManyNodes { count: total, limit: MAX_NODES });
     }
-    let mut list = List { s, sym, body, out: Vec::new(), names: body.iter().map(|n| n.name.clone()).collect() };
+    let mut list = List { s, sym, body, rows: plan.rows, out: Vec::new(), names: body.iter().map(|n| n.name.clone()).collect() };
     let first = |own: &[Number], extra: &[Number], at: usize| if at == 0 { extra.iter().chain(own).cloned().collect() } else { own.to_vec() };
     for f in &plan.features {
         let bone = list.parent_bone(&f.name, &f.parent)?;
