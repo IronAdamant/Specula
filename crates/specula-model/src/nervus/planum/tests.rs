@@ -35,7 +35,7 @@ fn tail(s: &Skeleton, bone: &str) -> Node {
 }
 
 fn placeholder(name: &str, value: f64) -> Number {
-    Number { name: name.to_owned(), value, unit: Unit::M, source: Source::Engine }
+    Number::new(name, value, Unit::M, Source::Engine)
 }
 
 fn pt(name: &str, t: f64, offset: [f64; 2], direction: [f64; 3]) -> Point {

@@ -82,6 +82,8 @@ pub const MAX_NUMBERS: usize = 64;
 /// Most corpus dimensions one place serves ([`Node::serves`]), and most parts one target names
 /// ([`Target::Parts`]).
 pub const MAX_SERVES: usize = 16;
+/// Most terms of the named sum a source range sits on ([`Sum::terms`]).
+pub const MAX_SUM_TERMS: usize = 4;
 /// The most `|t|` along a bone and the most offset off it, in bone lengths and metres.
 pub const REACH: (f64, f64) = (8.0, 10.0);
 /// The rays round a station, in the bone's frame `[side, across]`: ray `k` of `n` points at
@@ -199,6 +201,134 @@ pub struct Number {
     pub value: f64,
     pub unit: Unit,
     pub source: Source,
+    /// Its source range, beside the generator's (which the generator keeps: FABRICA section 11,
+    /// "Ranges"). [`SourceRange::NotSourced`] unless one is given ([`Number::with_range`]).
+    pub range: SourceRange,
+}
+
+impl Number {
+    /// A number with no source range ([`SourceRange::NotSourced`]).
+    pub fn new(name: impl Into<String>, value: f64, unit: Unit, source: Source) -> Number {
+        Number { name: name.into(), value, unit, source, range: SourceRange::NotSourced }
+    }
+
+    /// The same number with its source range.
+    pub fn with_range(self, range: SourceRange) -> Number {
+        Number { range, ..self }
+    }
+
+    /// Where the number lies outside its source range: what is read (its value, or its sum's)
+    /// and the range. `None` with no range, or inside it (the ends included).
+    pub fn outside(&self) -> Option<(f64, &Ranged)> {
+        let SourceRange::Range(r) = &self.range else { return None };
+        let read = r.read(self);
+        (!(read >= r.least && read <= r.most)).then_some((read, r))
+    }
+}
+
+/// What kind of range a source gives (FABRICA section 11, "Ranges": the rule, in order).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RangeKind {
+    /// A measured mean ± 3 SD of one named sample (an id in [`Source`]'s grammar): that sample's,
+    /// and another population may lie outside it.
+    Human { sample: String },
+    /// The spread of `points` specifications or design values: not a range of people.
+    Spread { points: u32 },
+}
+
+impl RangeKind {
+    /// A word for the kind, to group by.
+    pub fn code(&self) -> &'static str {
+        match self {
+            RangeKind::Human { .. } => "human",
+            RangeKind::Spread { .. } => "spread",
+        }
+    }
+}
+
+/// A named sum of a node's numbers that a range sits on, read as that sum (FABRICA section 11:
+/// P5's `set + back`, whose terms are carried by different nodes, so its value is given here).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Sum {
+    /// One word of the name grammar.
+    pub name: String,
+    /// The numbers summed, by name: 2 to [`MAX_SUM_TERMS`] words.
+    pub terms: Vec<String>,
+    /// The sum's value (finite), in `unit`.
+    pub value: f64,
+    pub unit: Unit,
+}
+
+/// A source range: its kind, its ends (rounding applied: each printed value widened by half its
+/// last printed digit), in the number's unit or its sum's, and the filed source's id.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Ranged {
+    pub kind: RangeKind,
+    /// Finite, `least <= most`.
+    pub least: f64,
+    pub most: f64,
+    /// The filed source's id, in [`Source`]'s grammar.
+    pub source: String,
+    /// The named sum it sits on (`None`: the number itself).
+    pub sum: Option<Sum>,
+}
+
+impl Ranged {
+    /// What the range is read against: the sum's value, or the number's.
+    pub fn read(&self, n: &Number) -> f64 {
+        self.sum.as_ref().map_or(n.value, |s| s.value)
+    }
+}
+
+/// The source range a number carries (FABRICA section 11, "Ranges").
+#[derive(Clone, Debug, PartialEq)]
+pub enum SourceRange {
+    /// No source gives one (the text's "not sourced").
+    NotSourced,
+    /// A source contradicts the default and it is not yet resolved: no range; the text item that
+    /// resolves it (an id in [`Source`]'s grammar, `fabrica.11.f`).
+    Unresolved { item: String },
+    /// The text gives a range today's default lies outside, because the build item named
+    /// re-sources the default: not carried until that item (`fabrica.11.c`).
+    Owed { item: String },
+    /// A range.
+    Range(Ranged),
+}
+
+impl SourceRange {
+    /// A word for the kind of statement, to group by.
+    pub fn code(&self) -> &'static str {
+        match self {
+            SourceRange::NotSourced => "not_sourced",
+            SourceRange::Unresolved { .. } => "unresolved",
+            SourceRange::Owed { .. } => "owed",
+            SourceRange::Range(r) => r.kind.code(),
+        }
+    }
+}
+
+/// An id in [`Source`]'s grammar: 1 to [`MAX_NAME`] bytes of ASCII letters, digits, `_`, `-`, `.`.
+fn id_ok(id: &str) -> bool {
+    !id.is_empty() && id.len() <= MAX_NAME && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+}
+
+/// Whether a source range is one: its ids and words in their grammars, its ends finite and in
+/// order, a sum of 2 to [`MAX_SUM_TERMS`] distinct words with a finite value.
+fn range_ok(r: &SourceRange) -> bool {
+    match r {
+        SourceRange::NotSourced => true,
+        SourceRange::Unresolved { item } | SourceRange::Owed { item } => id_ok(item),
+        SourceRange::Range(r) => {
+            let kind = match &r.kind {
+                RangeKind::Human { sample } => id_ok(sample),
+                RangeKind::Spread { points } => *points >= 2,
+            };
+            let sum = r.sum.as_ref().is_none_or(|s| {
+                word(&s.name) && s.value.is_finite() && (2..=MAX_SUM_TERMS).contains(&s.terms.len()) && s.terms.iter().enumerate().all(|(i, t)| word(t) && !s.terms[..i].contains(t))
+            });
+            kind && sum && id_ok(&r.source) && r.least.is_finite() && r.most.is_finite() && r.least <= r.most
+        }
+    }
 }
 
 /// What the generator asked of a node.
@@ -356,6 +486,10 @@ pub enum Bad {
     /// Number `index`'s source names nothing in [`Source`]'s grammar (empty, too long, or a byte
     /// outside it).
     Source { index: usize },
+    /// Number `index`'s source range is not one: an id or word outside its grammar, an end not
+    /// finite or the ends out of order, a sum of fewer than 2 or more than [`MAX_SUM_TERMS`]
+    /// distinct terms or with a value not finite, a spread of fewer than 2 points.
+    Range { index: usize },
     /// Served dimension `index` is not a word, or `index` is [`MAX_SERVES`]: too many; `None`: a
     /// kind other than a place serves.
     Serves { index: Option<usize> },
@@ -499,6 +633,7 @@ impl fmt::Display for Bad {
             Bad::Child { kind } => write!(f, "a {kind:?} with a parent: only a place or an extreme that asks a ray hangs from a parent"),
             Bad::Numbers { index } => write!(f, "number {index}: at most {MAX_NUMBERS}, each named by one word unique in the node, with a finite value"),
             Bad::Source { index } => write!(f, "number {index}'s source: a corpus dimension or a filed id of 1 to {MAX_NAME} bytes, ASCII letters, digits, '_', '-' or '.'"),
+            Bad::Range { index } => write!(f, "number {index}'s source range: ids and words in their grammars, finite ends in order, a sum of 2 to {MAX_SUM_TERMS} distinct terms with a finite value, a spread of 2 points or more"),
             Bad::Serves { index: Some(i) } => write!(f, "served dimension {i}: at most {MAX_SERVES}, each one word"),
             Bad::Serves { index: None } => write!(f, "only a place serves corpus dimensions"),
             Bad::NoPart { name } => write!(f, "the target names '{name}', no part of the body (1 to {MAX_SERVES} part names are needed)"),
@@ -955,9 +1090,11 @@ pub(crate) fn table_ok(node: &Node) -> Result<(), Bad> {
         if !word(&n.name) || !n.value.is_finite() || node.numbers[..i].iter().any(|m| m.name == n.name) {
             return Err(Bad::Numbers { index: i });
         }
-        let id_ok = |id: &str| !id.is_empty() && id.len() <= MAX_NAME && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'));
         if matches!(&n.source, Source::Corpus(id) | Source::Filed(id) if !id_ok(id)) {
             return Err(Bad::Source { index: i });
+        }
+        if !range_ok(&n.range) {
+            return Err(Bad::Range { index: i });
         }
     }
     if !node.serves.is_empty() && node.kind != Kind::Place {

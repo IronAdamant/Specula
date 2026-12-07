@@ -61,8 +61,9 @@
 //!   or off the frame; a link with an end not drawn.
 //! - **Asked only** (FABRICA, "Features at the nodes", build item 4): a node in numbers only
 //!   (`Why::InNumbersOnly`) or an extreme not read (`Why::NotRead`) is listed with its asked point
-//!   (`asked_at`), `drawn_as: "hollow"`, its parent and numbers (each with its unit and source as
-//!   fields), its pixel and depth the asked point's; drawn as a ring ([`HOLLOW_RADIUS`],
+//!   (`asked_at`), `drawn_as: "hollow"`, its parent and numbers (each with its unit, source and
+//!   source range as fields: FABRICA section 11, build item (a)), its pixel and depth the asked
+//!   point's; drawn as a ring ([`HOLLOW_RADIUS`],
 //!   [`HOLLOW_WIDTH`]) at its asked point, through the surface (`hidden: "drawn_through"`); its
 //!   label is any node's (the ring says "not got"). The frame record says of each dot `solid` or `hollow`, read off
 //!   the painted quad, and `one_source` holds it against the answer. The answer's counts say how
@@ -84,7 +85,7 @@ use std::sync::Arc;
 use specula_core::numerus::{up, Measured};
 use specula_core::Json;
 use specula_model::nervus::planum::{self, Plan};
-use specula_model::nervus::vinculum::{self, Asked, Bad, Flag, Got, Kind, Miss, Nodes, Number, ParentMiss, Placed, Source, Twin, Why};
+use specula_model::nervus::vinculum::{self, Asked, Bad, Flag, Got, Kind, Miss, Nodes, Number, ParentMiss, Placed, RangeKind, Source, SourceRange, Twin, Why};
 use specula_model::recipe::{NotBuilt, PersonPart, Persons};
 use specula_protocol::{ToolDef, ToolOutput};
 use std::collections::BTreeMap;
@@ -374,7 +375,8 @@ fn plan_fields(r: &planum::Refused) -> (&'static str, Vec<(&'static str, Json)>)
 
 /// The person's face refused (`homo::facies::Refused`): the code `face_refused`, and its reason
 /// with the refusal's own fields (the dimension's name; the number, its value and range; the
-/// relation and its two sides; the menton's bracket, residuals and halvings).
+/// relation and its two sides; the menton's bracket, residuals and halvings; a default outside its
+/// source range, with the range, its kind and its source).
 fn face_refusal(r: &specula_model::homo::facies::Refused) -> Refusal {
     use specula_model::homo::facies::Refused as F;
     let (s, n) = (|v: &str| Json::from(v), |v: f64| Json::from(v));
@@ -384,6 +386,14 @@ fn face_refusal(r: &specula_model::homo::facies::Refused) -> Refusal {
         F::Relation { feature, relation, left, right } => vec![("reason", s("relation")), ("feature", s(feature)), ("relation", s(relation)), ("left", n(*left)), ("right", n(*right))],
         F::Menton { length, lo, hi, h_lo, h_hi, halvings } => vec![("reason", s("menton")), ("length", n(*length)), ("lo", n(*lo)), ("hi", n(*hi)), ("h_lo", n(*h_lo)), ("h_hi", n(*h_hi)), ("halvings", Json::from(*halvings))],
         F::NoHead => vec![("reason", s("no_head"))],
+        F::Source { feature, number, value, least, most, kind, source } => {
+            let mut f = vec![("reason", s("source_range")), ("feature", s(feature)), ("number", s(number)), ("value", n(*value)), ("least", n(*least)), ("most", n(*most)), ("kind", s(kind.code())), ("source", s(source))];
+            match kind {
+                RangeKind::Human { sample } => f.push(("sample", s(sample))),
+                RangeKind::Spread { points } => f.push(("points", Json::from(*points as usize))),
+            }
+            f
+        }
     };
     ("face_refused", format!("the person's face: {r}"), fields)
 }
@@ -661,6 +671,7 @@ fn bad_json(b: &Bad) -> Json {
         Bad::Child { kind } => Json::obj([("bad", Json::from("child")), ("kind", Json::from(kind_word(*kind)))]),
         Bad::Numbers { index } => Json::obj([("bad", Json::from("numbers")), ("index", Json::from(*index))]),
         Bad::Source { index } => Json::obj([("bad", Json::from("source")), ("index", Json::from(*index))]),
+        Bad::Range { index } => Json::obj([("bad", Json::from("range")), ("index", Json::from(*index))]),
         Bad::Serves { index } => Json::obj([("bad", Json::from("serves")), ("index", index.map_or(Json::Null, Json::from))]),
         Bad::NoPart { name } => Json::obj([("bad", Json::from("no_part")), ("name", Json::from(name.as_str()))]),
     }
@@ -890,14 +901,40 @@ fn node_json(i: usize, p: &Placed, point: Option<Point>, nodes: &Nodes, ask: &As
 /// with it (`coincides_with`): half a pixel, where the two dots are one in the picture.
 pub const COINCIDE_PX: f64 = 0.5;
 
-/// A node's named number, its source as fields.
+/// A node's named number, its source and its source range as fields.
 fn number_json(n: &Number) -> Json {
     let source = match &n.source {
         Source::Corpus(name) => Json::obj([("kind", Json::from("corpus")), ("name", Json::from(name.as_str()))]),
         Source::Filed(id) => Json::obj([("kind", Json::from("filed")), ("id", Json::from(id.as_str()))]),
         Source::Engine => Json::obj([("kind", Json::from("engine"))]),
     };
-    Json::obj([("name", Json::from(n.name.as_str())), ("value", Json::from(n.value)), ("unit", Json::from(n.unit.name())), ("source", source)])
+    Json::obj([("name", Json::from(n.name.as_str())), ("value", Json::from(n.value)), ("unit", Json::from(n.unit.name())), ("source", source), ("range", range_json(n))])
+}
+
+/// A number's source range (FABRICA section 11, "Ranges"), as a fixed handful of fields: its
+/// kind; for a range its ends, its filed source, the sample or the count of design points, the
+/// sum it sits on (a name, at most `MAX_SUM_TERMS` term names, the sum's value and unit) and
+/// whether what it is read against lies outside it (reported, never refused here); for a number
+/// unresolved or owed, the text item that settles it. Every word is bounded by the node type's
+/// checks (`vinculum::MAX_NAME` bytes).
+fn range_json(n: &Number) -> Json {
+    let mut f: Vec<(&str, Json)> = vec![("kind", Json::from(n.range.code()))];
+    match &n.range {
+        SourceRange::NotSourced => {}
+        SourceRange::Unresolved { item } | SourceRange::Owed { item } => f.push(("item", Json::from(item.as_str()))),
+        SourceRange::Range(r) => {
+            f.extend([("least", Json::from(r.least)), ("most", Json::from(r.most)), ("source", Json::from(r.source.as_str()))]);
+            match &r.kind {
+                RangeKind::Human { sample } => f.push(("sample", Json::from(sample.as_str()))),
+                RangeKind::Spread { points } => f.push(("points", Json::from(*points as usize))),
+            }
+            if let Some(s) = &r.sum {
+                f.push(("sum", Json::obj([("name", Json::from(s.name.as_str())), ("terms", Json::arr(s.terms.iter().map(|t| Json::from(t.as_str())))), ("value", Json::from(s.value)), ("unit", Json::from(s.unit.name()))])));
+            }
+            f.push(("outside", Json::from(n.outside().is_some())));
+        }
+    }
+    Json::obj(f)
 }
 
 fn by_bone(counts: &BTreeMap<String, usize>) -> Json {
