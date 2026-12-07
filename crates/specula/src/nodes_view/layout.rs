@@ -1,8 +1,10 @@
 //! Where the nodes view's labels go: a pure, deterministic layout (pixels and box sizes in, boxes
 //! out), so that no label covers a dot and no two labels cover each other.
 //!
-//! **The order:** groups are laid out in the order given (the drawing's: the answer's order of
-//! nodes, a group at its first member). **The candidates:** for each group, a box of its label's
+//! **The order:** groups are laid out in the order given ([`place_in`]: the nodes view gives
+//! numbers-only (hollow) groups before placed ones, within each a group of one node before a group
+//! of coincident nodes, then the answer's order of nodes, a group at its first member: so a face's
+//! features take the near places before a ring or a stacked centre). **The candidates:** for each group, a box of its label's
 //! size is tried at [`RINGS`] rings round its dot, at a distance of the dot's disc radius plus
 //! [`GAP`], then [`STEP`] farther each ring; within a ring in this order: right, left, above,
 //! below, upper right, lower right, upper left, lower left ([`PER_RING`] in all). The first box
@@ -294,8 +296,15 @@ pub struct Laid {
     pub tests: usize,
 }
 
-/// The layout, with every disc of `obstacles` (every dot's) kept clear.
+/// The layout in the order given, with every disc of `obstacles` (every dot's) kept clear.
+#[cfg(test)]
 pub fn place(wants: &[Want], obstacles: &[Disc], picture: [f32; 2], max: usize) -> Laid {
+    place_in(wants, &(0..wants.len()).collect::<Vec<_>>(), obstacles, picture, max)
+}
+
+/// [`place`], laying the wants out in `order` (a permutation of their indices; one left out stays
+/// `max_labels`); the spots are given back in the wants' own order.
+pub fn place_in(wants: &[Want], order: &[usize], obstacles: &[Disc], picture: [f32; 2], max: usize) -> Laid {
     let mut discs = Grid::new([0.0, 0.0], picture);
     for d in obstacles {
         discs.insert([d.at[0] - d.r, d.at[1] - d.r, d.r * 2.0, d.r * 2.0]);
@@ -304,11 +313,11 @@ pub fn place(wants: &[Want], obstacles: &[Disc], picture: [f32; 2], max: usize) 
     let mut leaders = Grid::new([0.0, 0.0], picture);
     let mut segs: Vec<Seg> = Vec::new();
     let mut count = 0usize;
-    let mut spots = Vec::with_capacity(wants.len());
+    let mut spots = vec![Spot::None("max_labels"); wants.len()];
     let (mut tried, mut tests) = (0usize, 0usize);
-    for w in wants {
+    for &i in order {
+        let Some(w) = wants.get(i) else { continue };
         if count >= max {
-            spots.push(Spot::None("max_labels"));
             continue;
         }
         let mut free = |size: [f32; 2], rings: usize| -> Option<([f32; 4], Option<Seg>)> {
@@ -370,7 +379,7 @@ pub fn place(wants: &[Want], obstacles: &[Disc], picture: [f32; 2], max: usize) 
             leaders.insert(seg_box(s));
             segs.push(s);
         }
-        spots.push(spot);
+        spots[i] = spot;
     }
     Laid { spots, tried, tests }
 }

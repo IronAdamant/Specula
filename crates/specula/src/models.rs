@@ -3363,6 +3363,34 @@ pub struct LodStats {
     pub hlod: u32,
 }
 
+/// One model entity's draw in one capture, recorded by the draw list where its level is chosen
+/// (`GpuModels::watch`; a capture names the entity: `sight_nodes`' picture). One entity, a few
+/// numbers.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Watched {
+    /// The entity (0: none).
+    pub id: u64,
+    /// Recorded only while open (the capture's own draw list, never the window's).
+    pub open: bool,
+    /// `None`: its draw was never reached (not in the draw list); `Err`: reached and not drawn
+    /// on its own (`hlod`, `terrain`, `not_resident`, `missing`, `waiting`, `pipeline_failed`).
+    pub drawn: Option<Result<LevelDrawn, &'static str>>,
+}
+
+/// The level a watched model was drawn at ([`Watched`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LevelDrawn {
+    pub level: u8,
+    /// The level its size (or the capture's fixed `lod`) chose: finer than `level` while that
+    /// one is still streaming in.
+    pub chosen: u8,
+    pub levels: u8,
+    /// The finest level uploaded (0: every level resident).
+    pub resident_from: u8,
+    /// Triangles of the drawn level's parts.
+    pub triangles: u64,
+}
+
 impl LodStats {
     pub fn to_json(self) -> Json {
         Json::obj([
@@ -3676,6 +3704,8 @@ pub struct GpuModels {
     pub(crate) terrain_cover: Vec<u64>,
     /// Animation state, written while drawing (drawing takes `&self`).
     anim: RefCell<AnimFrame>,
+    /// One entity whose draw a capture records where its level is chosen ([`Watched`]).
+    pub(crate) watch: std::cell::Cell<Watched>,
     /// The GPU's pipeline variants as of the last sync: a model needing one not built yet (it is
     /// being built on a worker thread) is held back like a model still building.
     pub(crate) ready: PipelineVariants,
@@ -4129,6 +4159,26 @@ impl GpuModels {
         Some(set.skeleton.names.iter().zip(heads).map(|(n, p)| (n.clone(), world.transform_point(p))).collect())
     }
 
+    /// Records how the watched entity was drawn ([`Watched`]), when `id` is it and the watch is open.
+    fn saw(&self, id: u64, how: Result<LevelDrawn, &'static str>) {
+        let w = self.watch.get();
+        if w.open && w.id == id && id != 0 {
+            self.watch.set(Watched { drawn: Some(how), ..w });
+        }
+    }
+
+    /// Opens the watch on `id` (0: none) for the draw list that follows; [`GpuModels::unwatch`]
+    /// closes it and returns what was recorded.
+    pub(crate) fn watch_entity(&self, id: u64) {
+        self.watch.set(Watched { id, open: id != 0, drawn: None });
+    }
+
+    pub(crate) fn unwatch(&self) -> Watched {
+        let w = self.watch.get();
+        self.watch.set(Watched { open: false, ..w });
+        Watched { open: false, ..w }
+    }
+
     /// Appends `e`'s draws (one per material part of the chosen LOD). `eye`, `fov_y_deg` and
     /// `viewport_h` size it on screen. An animated entity's palette goes into the frame's bone
     /// matrices (see [`GpuModels::begin_frame`]).
@@ -4164,16 +4214,24 @@ impl GpuModels {
     ) {
         if crate::hlod::covers(&self.cover, m.id) {
             stats.hlod += 1;
+            self.saw(m.id, Err("hlod"));
             return;
         }
         if crate::hlod::covers(&self.terrain_cover, m.id) {
+            self.saw(m.id, Err("terrain"));
             return; // drawn as terrain patches
         }
         let Some((id, model)) = self.model_of_handle(m.handle) else {
             // Built but not on the GPU (streaming) vs nothing built to draw.
             match m.handle.and_then(|h| self.by_handle.get(h as usize).copied().flatten()) {
-                Some(b) if !self.failed.contains_key(&b) => stats.not_resident += 1,
-                _ => stats.missing += 1,
+                Some(b) if !self.failed.contains_key(&b) => {
+                    stats.not_resident += 1;
+                    self.saw(m.id, Err("not_resident"));
+                }
+                _ => {
+                    stats.missing += 1;
+                    self.saw(m.id, Err("missing"));
+                }
             }
             return;
         };
@@ -4181,10 +4239,12 @@ impl GpuModels {
             None => {}
             Some(Held::Waiting) => {
                 stats.missing += 1;
+                self.saw(m.id, Err("waiting"));
                 return;
             }
             Some(Held::Failed(_)) => {
                 stats.pipeline_failed += 1;
+                self.saw(m.id, Err("pipeline_failed"));
                 return;
             }
         }
@@ -4214,7 +4274,13 @@ impl GpuModels {
         if level < model.resident_from {
             stats.coarser += 1;
         }
+        let chosen = level;
         let level = level.max(model.resident_from);
+        if self.watch.get().open && self.watch.get().id == m.id {
+            let triangles = model.lods[level].iter().map(|p| u64::from(p.triangles)).sum();
+            let small = |x: usize| x.min(usize::from(u8::MAX)) as u8;
+            self.saw(m.id, Ok(LevelDrawn { level: small(level), chosen: small(chosen), levels: small(count), resident_from: small(model.resident_from), triangles }));
+        }
         stats.histogram[level.min(LOD_BUCKETS - 1)] += 1;
         // Every part of the LOD shares the entity's palette; each part is culled by its posed
         // sphere.
@@ -6242,6 +6308,23 @@ mod tests {
     }
 
     #[test]
+    fn the_watch_records_its_entity_only_while_open() {
+        let m = GpuModels::default();
+        assert_eq!(m.unwatch().drawn, None, "nothing watched");
+        m.watch_entity(5);
+        m.saw(6, Err("hlod"));
+        assert_eq!(m.watch.get().drawn, None, "another entity");
+        m.saw(5, Err("not_resident"));
+        let w = m.unwatch();
+        assert_eq!((w.id, w.open, w.drawn), (5, false, Some(Err("not_resident"))));
+        m.saw(5, Err("hlod"));
+        assert_eq!(m.watch.get().drawn, Some(Err("not_resident")), "closed: the window's frames record nothing");
+        m.watch_entity(0);
+        m.saw(0, Err("hlod"));
+        assert_eq!(m.watch.get().drawn, None, "0 is no entity");
+    }
+
+    #[test]
     fn screen_size_shrinks_with_distance() {
         let near = screen_px(1.0, 10.0, 40.0, 1080);
         let far = screen_px(1.0, 20.0, 40.0, 1080);
@@ -6287,6 +6370,23 @@ mod tests {
         assert_eq!(out.len(), built.model.lods[0].parts.len(), "one draw per material part");
         models.draw(e, Vec3::new(0.0, 1.0, 900.0), 50.0, 1080, &mut LodChoice::Fresh, &mut st, &mut out);
         assert_eq!(st.histogram[(built.model.lods.len() - 1).min(LOD_BUCKETS - 1)], 1);
+        // The watch (`sight_nodes`' surface): at a distance that picks level 1, level 1 and its
+        // triangles as drawn, every level resident.
+        assert!(built.model.lods.len() >= 2, "the stone has two levels or more");
+        let at_one = (1..400).map(|z| z as f32).find(|&z| {
+            let mut s = LodStats::default();
+            models.draw(e, Vec3::new(0.0, 1.0, z), 50.0, 1080, &mut LodChoice::Fresh, &mut s, &mut Vec::new());
+            s.histogram[1] == 1
+        });
+        let z = at_one.expect("some distance picks level 1");
+        models.watch_entity(e.id);
+        let mut s = LodStats::default();
+        models.draw(e, Vec3::new(0.0, 1.0, z), 50.0, 1080, &mut LodChoice::Fresh, &mut s, &mut Vec::new());
+        let w = models.unwatch();
+        let Some(Ok(l)) = w.drawn else { panic!("{w:?}") };
+        assert_eq!((l.level, l.chosen, l.resident_from, l.levels as usize), (1, 1, 0, built.model.lods.len()));
+        assert_eq!(l.triangles, s.triangles, "the drawn level's triangles");
+        assert!(l.triangles > 0);
         // Deleting every user of a build frees its meshes.
         for id in ids {
             world.delete(&EntityKey::Id(id), None).unwrap();
