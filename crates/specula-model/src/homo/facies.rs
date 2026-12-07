@@ -39,14 +39,21 @@
 //! human range of a named sample, or a spread of design points) and the source's id, rounding
 //! applied (each printed value widened by half its last printed digit), and attached only where
 //! today's default lies inside it on every body the corpus accepts: P13 on the gonion, F5 and F6
-//! on the eye. P1, F3 and P18 (the glabella's `skull_forward`, the eye's `drop`, the chin's
-//! `forward`) carry none, unresolved, naming the text item that resolves them. P6, P11 and P12
-//! (the nose tip's `rise`, the ear's `centre_rise`, the gonion's `depth`) carry their range's
-//! debt to item (c): today's defaults lie outside the text's ranges (P12's on small heads) until
-//! that item re-sources them. P5's range on the sum `set + back` ([`corner_range`]; F4's is the
-//! same sum) is owed with item (c) too ([`ITEM_P5`]): the default lies outside it on small
-//! heads. Every other number is "not sourced". The person's defaults outside a source range refuse the plan by name
+//! on the eye, and P5 on the sum `set + back` ([`corner_range`]; F4's is the same sum), on `set`
+//! and on both corners' `back`. P1, F3 and P18 (the glabella's `skull_forward`, the eye's `drop`,
+//! the chin's `forward`) carry none, unresolved, naming the text item that resolves them. P6, P11
+//! and P12 (the nose tip's `rise`, the ear's `centre_rise`, the gonion's `depth`) carry their
+//! range's debt to item (c): today's defaults lie outside the text's ranges (P12's on small heads)
+//! until that item re-sources them. Every other number is "not sourced". The person's defaults outside a source range refuse the plan by name
 //! ([`Refused::Source`]); any other face's number outside is reported ([`outside_sources`]).
+//!
+//! **Item (c), the eye** (FABRICA section 11, build item (c) and "Item (c)'s text"): F5's
+//! `height` and F6's `tilt` are Vasanthakumar's by sex (B10 section 1.3, one sample, the
+//! person's own sex's row: neither is an extension of the man's), filed under [`B10_EYE`] with
+//! their sample, the file's values beside them (`height_filed`, `fissure_width_filed`,
+//! `tilt_filed`). The eye corner's depth behind the sellion, the sum `set + back`, is
+//! [`corner_ratio`] of the person's head length; the eyeball's `radius` stays the filed value
+//! (`back` 1 radius), so `set` is derived, the sum less the radius: the engine's own estimate.
 //!
 //! **Samples and comparisons** (FABRICA section 11, build item (b)): every source range carries
 //! its sample (population, n by sex, age, statistic, licence: [`young_sample`],
@@ -108,14 +115,24 @@ pub const ITEM_HEIGHTS: &str = "fabrica.11.f";
 /// The text item that resolves P18 (the chin against Celebi).
 pub const ITEM_CHIN: &str = "fabrica.11.g";
 /// The build item that re-sources the six defaults: a range today's default lies outside is
-/// owed with it.
+/// owed with it (P6, P11 and P12; P5's was paid by the eye's half of the item, [`corner_ratio`]).
 pub const ITEM_DEFAULTS: &str = "fabrica.11.c";
-/// P5's range (and F4's, the same sum), owed with item (c): the default sum (12 mm and one
-/// eyeball radius, neither scaled to the head) lies inside the range on the median two, where the
-/// text checked it, and outside on small heads of the forty, since the range scales with head
-/// length ([`corner_range`]). Item (c) makes the eye's `set` a ratio of the head's length (the
-/// lead's decision, 2026-12-07).
-pub const ITEM_P5: &str = ITEM_DEFAULTS;
+
+/// The median man's `set` (metres), the old fixed default, by which [`corner_ratio`] is set so
+/// that his `set` does not move (FABRICA section 11, "Item (c)'s text").
+const MEDIAN_MAN_SET: f64 = 0.012;
+
+/// `ρ`: the eye corner's depth behind the sellion, the sum `set + back`, as a share of the head's
+/// length (FABRICA section 11, "Item (c)'s text"; the engine's own estimate, the lead's decision
+/// of 2026-12-07): the median man's sum, his 12 mm `set` ([`MEDIAN_MAN_SET`]) and one eyeball
+/// radius (B9's axial length halved, 12.01 mm), over **his head length as the code reads it**:
+/// `Body::typical(Sex::Male)`'s `head_length`, the corpus row's regression at the survey's mean
+/// stature and weight (199.504272 mm), not the row's printed mean (199.505, which would give
+/// 0.120347861). Computed from that body, not typed: 0.120348300 to nine figures.
+pub fn corner_ratio() -> Result<f64, Refused> {
+    let head = specula_corpus::Body::typical(Sex::Male).dimension("head_length").ok_or(Refused::Dimension { name: "head_length" })?;
+    Ok((MEDIAN_MAN_SET + EYE_CORNER_BACK * B9_AXIAL.0 / 2000.0) / (head / 1000.0))
+}
 
 /// Young's ectocanthus behind his sellion (#112 − #47) at his small and large sizes, mm (P5),
 /// and his head length (#59), by which it is scaled to the person's. Each a difference of two
@@ -264,7 +281,7 @@ fn robbins_spread(ratio: impl Fn(&[f64; 4]) -> (f64, f64)) -> (f64, f64) {
 
 /// P5's source range as the text gives it, on the sum `set + back` (metres): Young's three sizes,
 /// 23 to 25 ±1, times the person's head length (metres) over his 204 (a spread of three design
-/// points). Not attached to a number: [`ITEM_P5`].
+/// points). Attached to the eye's `set` and both corners' `back` (build item (c)).
 pub fn corner_range(face: &Face, head_length: f64) -> SourceRange {
     let scale = head_length / YOUNG_HEAD_LENGTH;
     let sum = Sum { name: "set_back".into(), terms: vec!["set".into(), "back".into()], value: face.eye_set + EYE_CORNER_BACK * face.eye_radius, unit: Unit::M };
@@ -477,21 +494,28 @@ impl Face {
         let msl = dim(man, "menton_sellion_length")?;
         let opening = filed(NORMS_FISSURE);
         let jaw = filed(NIOSH_BIGONIAL) * bizyg / filed(NIOSH_BIZYGOMATIC);
+        let radius = filed(B9_AXIAL) / 2.0;
+        let row = usize::from(sex == Sex::Female);
+        // F5: Vasanthakumar's height over width of one table and sex, on our opening.
+        let (fissure_height, _, fissure_width) = VASANTHAKUMAR_FISSURE[row];
+        // P5 and F4: the sum `set + back` is ρ times the head's length; `set` is the sum less
+        // `back` (one radius).
+        let corner = corner_ratio()? * dim(man, "head_length")?;
         Ok(Face {
             scale: 1.0,
             join: 0.003,
             eye_spacing: pupils(man)?,
             eye_drop: 0.0,
-            eye_radius: filed(B9_AXIAL) / 2.0,
-            eye_set: 0.012,
+            eye_radius: radius,
+            eye_set: corner - EYE_CORNER_BACK * radius,
             eye_opening: opening,
-            eye_height: 0.35 * opening,
+            eye_height: fissure_height / fissure_width * opening,
             eye_tilt: if faults().tilt_outside {
                 13.0
             } else if faults().gao_feeds {
-                gao_compared(usize::from(sex == Sex::Female)).1[0].reads
+                gao_compared(row).1[0].reads
             } else {
-                4.0
+                VASANTHAKUMAR_TILT[row].0
             },
             nose_length: filed(NIOSH_NOSE_LENGTH),
             nose_projection: filed(NIOSH_NOSE_PROTRUSION),
@@ -531,10 +555,13 @@ impl Face {
             // The text's source is A1 (the sellion at the eye corners' height): an assumption.
             ("eye", "drop", self.eye_drop, Unit::M, e(), -0.020, 0.060),
             ("eye", "radius", self.eye_radius, Unit::M, fl(B9_S3), 0.008, 0.030),
+            // Derived (P5's sum less `back`, [`corner_ratio`]): the engine's own estimate.
             ("eye", "set", self.eye_set, Unit::M, e(), -0.005, 0.030),
             ("eye", "opening", self.eye_opening, Unit::M, fl(B1_T3), 0.015, 0.060),
-            ("eye", "height", self.eye_height, Unit::M, e(), 0.002, 0.040),
-            ("eye", "tilt", self.eye_tilt, Unit::Deg, e(), -15.0, 25.0),
+            // F5 and F6 (section 11, build item (c)): Vasanthakumar's, by sex; their sample is
+            // given in [`plan_with`].
+            ("eye", "height", self.eye_height, Unit::M, fl(B10_EYE), 0.002, 0.040),
+            ("eye", "tilt", self.eye_tilt, Unit::Deg, fl(B10_EYE), -15.0, 25.0),
             ("nose", "length", self.nose_length, Unit::M, fl(B1_T2), 0.020, 0.080),
             ("nose", "projection", self.nose_projection, Unit::M, fl(B1_T2), 0.0, 0.040),
             ("nose", "breadth", self.nose_breadth, Unit::M, fl(B1_T2), 0.010, 0.060),
@@ -717,9 +744,9 @@ pub fn plan_with(man: &Homo, face: &Face) -> Result<Plan, Refused> {
     let spread = || RangeKind::Spread { points: 3 };
     let (unresolved, owed) = (|item: &str| SourceRange::Unresolved { item: item.to_owned() }, || SourceRange::Owed { item: ITEM_DEFAULTS.to_owned() });
     let sex_row = usize::from(sex == Sex::Female);
-    // P5 (and F4, "the sum's"): owed, not attached ([`corner_range`]: the default sum does not
-    // scale with the head while the range does, and lies outside it on small heads).
-    let p5 = SourceRange::Owed { item: ITEM_P5.to_owned() };
+    // P5 (and F4, "the sum's"), attached with build item (c): the default sum is [`corner_ratio`]
+    // of the head's length, and the range a share of it ("Item (c)'s text", (1)).
+    let p5 = corner_range(face, head_length);
     // P12: the gonion's depth, a share of `f_M` ([`gonion_depth_spread`]), owed with item (c): the
     // default is a fixed 10 mm while the range scales with `f_M`, and lies above it on small heads
     // the corpus accepts (`head` −3).
@@ -772,6 +799,14 @@ pub fn plan_with(man: &Homo, face: &Face) -> Result<Plan, Refused> {
     attach(&mut eye_numbers, "set", p5.clone());
     attach(&mut eye_numbers, "height", f5);
     attach(&mut eye_numbers, "tilt", f6);
+    // F5 and F6 (build item (c)): their sample, and the file's values beside them (mm and
+    // degrees as Vasanthakumar prints them, in the numbers' units).
+    for n in eye_numbers.iter_mut().filter(|n| n.name == "height" || n.name == "tilt") {
+        n.sample = Some(vasanthakumar_sample(sex_row));
+    }
+    let (v_height, _, v_width) = VASANTHAKUMAR_FISSURE[sex_row];
+    let b10 = |name: &str, value: f64, unit: Unit| Number::new(name, value, unit, Source::Filed(B10_EYE.to_owned())).with_sample(vasanthakumar_sample(sex_row));
+    eye_numbers.extend([b10("height_filed", v_height / 1000.0, m), b10("fissure_width_filed", v_width / 1000.0, m), b10("tilt_filed", VASANTHAKUMAR_TILT[sex_row].0, Unit::Deg)]);
     // Gao 2025 (non-commercial) on F5 and F6, compared against only (section 11's table).
     let (gao_height, gao_tilt) = gao_compared(sex_row);
     for n in &mut eye_numbers {
