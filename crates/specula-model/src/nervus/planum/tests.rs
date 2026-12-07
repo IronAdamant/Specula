@@ -138,7 +138,7 @@ fn three_fold_at(r: f64, sided: bool) -> (Flesh, Skeleton, Vec<Node>, Symmetry) 
 
 fn three_fold_plan(symmetry: Symmetry) -> Plan {
     let crest = Feature { name: "crest".into(), parent: "arm_a.tail".into(), target: Target::Any, points: vec![pt("top", 0.1, [0.01, 0.02], [0.0, 0.0, 1.0])], numbers: Vec::new(), numbers_only: true, twinned: true };
-    Plan { symmetry, chains: vec![chain("claws", "arm_a.tail", &[1, 2, 3, 4, 1, 2, 3], true)], features: vec![crest], orders: Vec::new() }
+    Plan { symmetry, chains: vec![chain("claws", "arm_a.tail", &[1, 2, 3, 4, 1, 2, 3], true)], features: vec![crest], orders: Vec::new(), rows: None }
 }
 
 /// A three-fold body: seven digits of 1 to 4 joints and a crest, each on the three arms, every
@@ -164,7 +164,7 @@ fn a_three_fold_body_emits_turned_twins_that_hold_the_symmetry() {
 #[test]
 fn a_plan_with_no_symmetry_emits_and_refuses_a_twin() {
     let (f, s, body) = human();
-    let plan = Plan { symmetry: Symmetry::None, chains: vec![chain("hand", "hand_l.tail", &[3; 6], false)], features: Vec::new(), orders: Vec::new() };
+    let plan = Plan { symmetry: Symmetry::None, chains: vec![chain("hand", "hand_l.tail", &[3; 6], false)], features: Vec::new(), orders: Vec::new(), rows: None };
     let out = emit(&plan, &s, &body).unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(out.len(), 18);
     placed_in_numbers_only(&f, &s, &body, &out);

@@ -889,6 +889,38 @@ fn a_plans_nodes_hold_the_ceiling_and_a_plans_refusal_is_a_code() {
     assert_eq!((code, fields), ("nodes_refused", vec![("reason", Json::from("plan")), ("plan_refused", Json::from("no_parent")), ("plan", plan)]));
 }
 
+/// FABRICA section 11, "Women": the test plan's men's samples given to a woman are refused by
+/// name unless each says so; labelled, the plan builds, every number lists its extension (whose
+/// rows, the rule), and the heaviest answer holds its ceiling as before; the node type's refusals
+/// of the rows are codes.
+#[test]
+fn a_womans_plan_lists_an_extension_and_refuses_one_left_out() {
+    let (people, _) = median_man();
+    let hers = Plan { rows: Some(vinculum::Sexes::Women), ..test_plan() };
+    let (code, words, fields) = person_nodes_planned(&ask("{}"), &ps(people, false), &hers).unwrap_err();
+    assert_eq!((code, fields.first()), ("nodes_refused", Some(&("reason", Json::from("plan")))), "{words}");
+    assert!(words.contains("men rows given to a person of the women rows"), "{words}");
+    let rule = "the man's ratio, her dimension: the engine's own extension";
+    let label = |n: Number| n.with_extension(vinculum::Extension { rows: vinculum::Sexes::Men, rule: rule.into() });
+    let mut labelled = hers.clone();
+    for f in &mut labelled.features {
+        f.numbers = f.numbers.drain(..).map(label).collect();
+        for p in &mut f.points {
+            p.numbers = p.numbers.drain(..).map(label).collect();
+        }
+    }
+    let nodes = person_nodes_planned(&ask("{}"), &ps(people, false), &labelled).unwrap_or_else(|e| panic!("{} {}", e.0, e.1)).1;
+    let j = answer(&nodes, &ask(&format!(r#"{{{FRONT}, "response_format": "detailed", "prefix": "head.eye_l"}}"#)), Fault::None);
+    let numbers = list(&list(&j, "nodes")[0], "numbers");
+    let extension = Json::obj([("rows", Json::from("men")), ("rule", Json::from(rule))]);
+    assert!(numbers.len() == 2 && numbers.iter().all(|x| x.get("extension") == Some(&extension)), "{numbers:?}");
+    let fitted = fit(&nodes, &heaviest(), ANSWER_BYTES);
+    assert!(held_bytes(&nodes, &fitted) <= ANSWER_BYTES);
+    let s = |v: &str| Json::from(v);
+    assert_eq!(bad_json(&vinculum::Bad::Extension { index: 2 }), Json::obj([("bad", s("extension")), ("index", Json::from(2usize))]));
+    assert_eq!(bad_json(&vinculum::Bad::OtherRows { index: 1, rows: vinculum::Sexes::Men, person: vinculum::Sexes::Women }), Json::obj([("bad", s("other_rows")), ("index", Json::from(1usize)), ("rows", s("men")), ("person", s("women"))]));
+}
+
 /// Review 14: the person's face refused is a code with the refusal's fields, through the engine's
 /// path (a person with no head bone) and for each of the face's refusals.
 #[test]
@@ -921,7 +953,7 @@ fn a_plan_with_no_mirror_and_six_digits_is_listed_and_drawn() {
     let (people, man) = median_man();
     let digits = (0..6).map(|i| planum::Digit { name: format!("d{i}"), joints: vec![point("k0", 0.2, [0.005 * i as f64, 0.0]), point("k1", 0.2, [0.0, 0.0])] }).collect();
     let hand = planum::Chain { name: "hand".into(), parent: "hand_l.tail".into(), target: vinculum::Target::Own, digits, numbers: Vec::new(), numbers_only: true, twinned: false };
-    let plan = Plan { symmetry: planum::Symmetry::None, features: Vec::new(), chains: vec![hand], orders: Vec::new() };
+    let plan = Plan { symmetry: planum::Symmetry::None, features: Vec::new(), chains: vec![hand], orders: Vec::new(), rows: None };
     let nodes = person_nodes_planned(&ask("{}"), &ps(people, false), &plan).unwrap_or_else(|e| panic!("{} {}", e.0, e.1)).1;
     assert_eq!(nodes.nodes.len(), man.nodes.len() + 12);
     let a = ask(&format!(r#"{{{FRONT}, "prefix": "hand_l.d", "max_nodes": 256, "max_links": 512}}"#));

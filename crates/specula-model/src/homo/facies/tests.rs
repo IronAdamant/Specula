@@ -169,7 +169,7 @@ fn section4_holds(man: &Homo, at: &BTreeMap<String, [f64; 3]>, out: &[Node]) -> 
 /// estimate of the engine's own that is not a number of its feature carries that estimate as a
 /// number with [`Source::Engine`]; every other point is listed here as placed by the corpus, the
 /// filed numbers, section 4's derivation and its feature's own numbers alone.
-const ENGINE_PLACED: [(&str, &[&str]); 33] = [
+const ENGINE_PLACED: [(&str, &[&str]); 35] = [
     ("head.face.glabella", &["skull_forward"]),
     ("head.face.zygion_l", &["depth", "rise"]),
     ("head.face.zygion_r", &["depth", "rise"]),
@@ -194,10 +194,12 @@ const ENGINE_PLACED: [(&str, &[&str]); 33] = [
     ("head.ear_r.rim", &["centre_back", "centre_rise"]),
     ("head.jaw.gonion_l", &["depth", "rise"]),
     ("head.jaw.gonion_r", &["depth", "rise"]),
-    ("head.brow_l.inner", &["end_drop", "end_back"]),
-    ("head.brow_l.outer", &["end_drop", "end_back"]),
-    ("head.brow_r.inner", &["end_drop", "end_back"]),
-    ("head.brow_r.outer", &["end_drop", "end_back"]),
+    ("head.brow_l.inner", &["end_drop", "end_back", "behind_sellion"]),
+    ("head.brow_l.peak", &["behind_sellion"]),
+    ("head.brow_l.outer", &["end_drop", "end_back", "behind_sellion"]),
+    ("head.brow_r.inner", &["end_drop", "end_back", "behind_sellion"]),
+    ("head.brow_r.peak", &["behind_sellion"]),
+    ("head.brow_r.outer", &["end_drop", "end_back", "behind_sellion"]),
     ("head.cheek_l.apex", &["out", "back"]),
     ("head.cheek_r.apex", &["out", "back"]),
     ("head.chin.pogonion", &["end_radius", "forward"]),
@@ -206,14 +208,13 @@ const ENGINE_PLACED: [(&str, &[&str]); 33] = [
 ];
 
 /// The points with no hidden estimate (their feature's numbers, the corpus, the files, section 4).
-const DERIVED: [&str; 19] = [
+const DERIVED: [&str; 17] = [
     "head.face.sellion", "head.face.subnasale", "head.face.menton",
     "head.eye_l.pupil", "head.eye_l.upper", "head.eye_l.lower",
     "head.eye_r.pupil", "head.eye_r.upper", "head.eye_r.lower",
     "head.nose.root", "head.nose.base",
     "head.mouth.upper_mid", "head.mouth.lower_mid", "head.mouth.sublabiale",
     "head.ear_l.front", "head.ear_r.front",
-    "head.brow_l.peak", "head.brow_r.peak",
     // (The stomion's depth is the mouth's `forward`, its height the mouth's `upper`: both numbers
     // of its feature, on it.)
     "head.mouth.stomion",
@@ -697,12 +698,12 @@ fn the_eyes_item_c_defaults_are_b10s_as_typed() {
 /// asked points on the median two, against the same person with the old eye defaults (`set` 12
 /// mm, `height` 0.35 of the opening, `tilt` 4°): on each side the outer corner rises against the
 /// inner by opening × (sin `tilt` − sin 4°) more (0.52; 1.01 mm) and `upper` and `lower` are
-/// (ratio − 0.35) × opening farther apart (0.39; 1.03 mm); every face node not of an eye or a
-/// brow is exactly where it was. **Not in the text** (the lead's): the woman's `set` falls by
-/// 0.8755 mm, so her eyes' five nodes and her brows' three (the brow's peak hangs from the pupil's
-/// depth, `f_p`) come forward by that much, at the same `x` and `y` save the eye's rise; the man's
-/// eye and brow depths do not move (his `set` stays 12 mm). Item 5 lists "the eyes' corners'
-/// depth" among what does not move: true of the man only.
+/// (ratio − 0.35) × opening farther apart (0.39; 1.03 mm); every face node not of an eye is
+/// exactly where it was, the brows included (they hang from the sellion's depth less 12 mm, the
+/// lead's decision: [`brows_hold`]). **Not in the text** (the lead's): the woman's `set` falls by
+/// 0.8755 mm, so her eyes' five nodes come forward by that much, at the same `x` and `y` save the
+/// eye's rise; the man's eye depths do not move (his `set` stays 12 mm). Item 5 lists "the eyes'
+/// corners' depth" among what does not move: true of the man only.
 fn pictures_hold(sex: Sex) -> Result<(), String> {
     let man = person(sex);
     let now = Face::of(&man).map_err(|e| e.to_string())?;
@@ -731,14 +732,14 @@ fn pictures_hold(sex: Sex) -> Result<(), String> {
             off.push(format!("eye_{side}: upper and lower {wider} farther apart"));
         }
     }
-    let eye_or_brow = |k: &str| ["head.eye_", "head.brow_"].iter().any(|p| k.starts_with(p));
     for (k, p) in &a {
         let q = b[k];
         // An eye's inner and outer corners turn with the tilt and its upper and lower part with
-        // the height (the pins above): only their depth is read here.
+        // the height (the pins above): only their depth is read here. The brows hang from the
+        // sellion's depth, not the pupil's, and stay where they were.
         let same = |i: usize| (q[i] - p[i]).abs() <= 1e-12;
-        let held_xy = !k.starts_with("head.eye_") || k.ends_with(".pupil");
-        let moved = if eye_or_brow(k) { (q[2] - p[2] - forward).abs() > 1e-12 || (held_xy && !(same(0) && same(1))) } else { !(0..3).all(same) };
+        let held_xy = k.ends_with(".pupil");
+        let moved = if k.starts_with("head.eye_") { (q[2] - p[2] - forward).abs() > 1e-12 || (held_xy && !(same(0) && same(1))) } else { !(0..3).all(same) };
         if moved {
             off.push(format!("{k} {p:?} to {q:?}"));
         }
@@ -747,6 +748,43 @@ fn pictures_hold(sex: Sex) -> Result<(), String> {
         off.push(format!("the eyes came forward {forward} m"));
     }
     if off.is_empty() { Ok(()) } else { Err(format!("{sex:?}: {}", off.join("; "))) }
+}
+
+/// The brow's three nodes where they were before build item (c) (the lead's decision of
+/// 2026-12-07, after the eye's half found them hanging from the pupil's depth): the peak at the
+/// pupil's `x`, `brow_height` above its `y`, and `brow_ridge` in front of the sellion's depth less
+/// the 12 mm `set` was (typed here, not read from the code), the ends half the brow's length to
+/// each side; on both sides, to 1e-6 m (the pupil hangs from the sellion and the brow from the
+/// glabella: their asked heights differ by about 1e-7 m through the two parents' frames; the
+/// depth matches exactly). `Err` with what moved.
+fn brows_hold(man: &Homo) -> Result<(), String> {
+    let face = Face::of(man).map_err(|e| e.to_string())?;
+    let (s, body, out) = emitted(man, &face).map_err(|e| e.to_string())?;
+    let all: Vec<Node> = body.iter().chain(&out).cloned().collect();
+    let at: BTreeMap<String, [f64; 3]> = points(&s, &all).into_iter().map(|(k, p)| (k, rel(man, p))).collect();
+    let mut off = Vec::new();
+    for (side, x) in [("l", 1.0), ("r", -1.0)] {
+        let pupil = at[&format!("head.eye_{side}.pupil")];
+        let f_before = at["head.face.sellion"][2] - 0.012 + face.brow_ridge;
+        for (point, along) in [("inner", -0.5), ("peak", 0.0), ("outer", 0.5)] {
+            let want = [pupil[0] + x * along * face.brow_length, pupil[1] + face.brow_height, f_before];
+            let got = at[&format!("head.brow_{side}.{point}")];
+            if (0..3).any(|k| (got[k] - want[k]).abs() > 1e-6) {
+                off.push(format!("brow_{side}.{point} {got:?} against {want:?}"));
+            }
+        }
+    }
+    if off.is_empty() { Ok(()) } else { Err(off.join("; ")) }
+}
+
+#[test]
+fn the_brows_stay_where_they_were_before_item_c() {
+    for sex in [Sex::Male, Sex::Female] {
+        brows_hold(&person(sex)).unwrap_or_else(|e| panic!("{sex:?}: {e}"));
+    }
+    for (name, man) in forty() {
+        brows_hold(&man).unwrap_or_else(|e| panic!("{name}: {e}"));
+    }
 }
 
 #[test]
@@ -822,9 +860,10 @@ const B10_STEM: &str = "B10-measured-landmarks-hands-feet-trunk.";
 /// Every Young and Robbins number of the person's plan says its statistic: a filed number or a
 /// source range whose source is Young's design values (`.section1_2`) is a design value of
 /// `young-1988`, one whose source is Robbins's Table A (`.table-a`) a dummy specification of
-/// `robbins-1983`; every filed number of B10 carries its sample; a range's sample by sex is of the
-/// person's rows, save P5's on the woman (the man's ratio, her dimension). P5's range is read on
-/// `set` and both corners' `back`, where it is attached. How many were read.
+/// `robbins-1983`; every filed number of B10 carries its sample; a sample by sex (a number's or its
+/// range's) is of the person's rows, or of the man's on the woman with the extension that says so
+/// ([`MANS_RATIO`]). P5's range is read on `set` and both corners' `back`, where it is attached.
+/// How many were read.
 fn statistics_hold(man: &Homo) -> Result<usize, String> {
     let plan = plan_for(man).map_err(|e| e.to_string())?;
     let rows = if man.body().sex() == Sex::Male { Sexes::Men } else { Sexes::Women };
@@ -848,16 +887,24 @@ fn statistics_hold(man: &Homo) -> Result<usize, String> {
             }
             read += says(id, n.sample.as_ref(), &at)?;
         }
-        if let SourceRange::Range(r) = &n.range {
-            read += says(&r.source, Some(&r.sample), &at)?;
-            // The one range of the man's rows a woman carries: P5's on the sum `set + back`,
-            // Young's (no women) scaled by her head length, as section 11's "Women" gives it
-            // ("the man's ratio, her dimension: the engine's own extension"; the node type has
-            // no place for that label yet).
-            let extension = rows == Sexes::Women && r.sample.sex == Sexes::Men && r.source == B10_YOUNG && r.sum.as_ref().is_some_and(|s| s.name == "set_back");
-            if r.sample.sex != Sexes::Both && r.sample.sex != rows && !extension {
-                return Err(format!("{at}: the range's sample is of {:?}", r.sample.sex));
+        let range = match &n.range {
+            SourceRange::Range(r) => {
+                read += says(&r.source, Some(&r.sample), &at)?;
+                Some(&r.sample)
             }
+            _ => None,
+        };
+        // A sample of the other sex's rows (the man's, Young's: no women) is given to the woman
+        // only with the extension that says so, worded as section 11 words it; the man's numbers
+        // carry none.
+        for s in n.sample.iter().chain(range) {
+            let labelled = n.extension.as_ref().is_some_and(|e| e.rows == s.sex && e.rule.starts_with("the man's"));
+            if s.sex != Sexes::Both && s.sex != rows && !labelled {
+                return Err(format!("{at}: a sample of {:?} with no extension", s.sex));
+            }
+        }
+        if rows == Sexes::Men && n.extension.is_some() {
+            return Err(format!("{at}: the man's number carries an extension"));
         }
     }
     Ok(read)
@@ -982,6 +1029,57 @@ fn a_number_filed_in_b10_carries_its_sample() {
     });
     planum::emit(&sampled, &s, &body).expect("B10 with its sample");
     planum::emit(&edit(&|n| n.source = Source::Filed("B9-face-teeth-eye-ear-dimensions.section3".into())), &s, &body).expect("B9 with no sample");
+}
+
+/// The man's rows given to the woman (FABRICA section 11, "Women"): her `set`, carrying P5's
+/// range of Young's men, says so in its extension and emits; stripped of it, her plan is refused
+/// through `planum::emit` (`Bad::OtherRows`, men's rows to a woman); an extension of her own rows,
+/// of both, or on the man (his own rows) is `Bad::Extension`; a plan of no sex does not compare
+/// rows.
+#[test]
+fn a_sample_of_the_other_sexs_rows_is_taken_only_with_its_extension() {
+    let emit_with = |sex: Sex, change: &dyn Fn(&mut Plan)| {
+        let man = person(sex);
+        let s = Skeleton::of_body(&man.recipe(crate::homo::RESOLUTION)).expect("the skeleton");
+        let (body, _) = vinculum::homo_nodes(&man, &s);
+        let mut plan = plan_for(&man).expect("the plan");
+        change(&mut plan);
+        planum::emit(&plan, &s, &body)
+    };
+    let on_set = |change: fn(&mut Number)| move |p: &mut Plan| {
+        let eye = p.features.iter_mut().find(|f| f.name == "eye_l").expect("the eye");
+        change(eye.numbers.iter_mut().find(|n| n.name == "set").expect("set"));
+    };
+    let bad = |r: Result<Vec<Node>, PlanRefused>| match r {
+        Err(PlanRefused::Point { bad, .. }) => Some(bad),
+        _ => None,
+    };
+    // As made: the woman's `set` labelled, the man's not.
+    let out = emit_with(Sex::Female, &|_| {}).expect("the woman's plan as made");
+    let set = out.iter().find(|n| n.name == "head.eye_l.pupil").and_then(|n| n.numbers.iter().find(|x| x.name == "set")).expect("her set");
+    assert_eq!(set.extension, Some(Extension { rows: Sexes::Men, rule: MANS_RATIO.into() }));
+    assert_eq!(MANS_RATIO, "the man's ratio, her dimension: the engine's own extension");
+    emit_with(Sex::Male, &|_| {}).expect("the man's plan as made");
+    // Stripped: refused, naming the rows.
+    let stripped = emit_with(Sex::Female, &on_set(|n| n.extension = None));
+    assert!(matches!(bad(stripped.clone()), Some(vinculum::Bad::OtherRows { rows: Sexes::Men, person: Sexes::Women, .. })), "{stripped:?}");
+    // An extension of her own rows (it labels no sample of those rows), of both sexes, with no rule.
+    for e in [Extension { rows: Sexes::Women, rule: MANS_RATIO.into() }, Extension { rows: Sexes::Both, rule: MANS_RATIO.into() }, Extension { rows: Sexes::Men, rule: String::new() }] {
+        let got = emit_with(Sex::Female, &|p: &mut Plan| {
+            let eye = p.features.iter_mut().find(|f| f.name == "eye_l").expect("the eye");
+            eye.numbers.iter_mut().find(|n| n.name == "set").expect("set").extension = Some(e.clone());
+        });
+        assert!(matches!(bad(got.clone()), Some(vinculum::Bad::Extension { .. })), "{e:?}: {got:?}");
+    }
+    // On the man, an extension of the men's rows: his own.
+    let his = emit_with(Sex::Male, &on_set(|n| n.extension = Some(Extension { rows: Sexes::Men, rule: MANS_RATIO.into() })));
+    assert!(matches!(bad(his.clone()), Some(vinculum::Bad::Extension { .. })), "{his:?}");
+    // A plan of no sex does not compare rows: the stripped number emits.
+    emit_with(Sex::Female, &|p: &mut Plan| {
+        on_set(|n| n.extension = None)(p);
+        p.rows = None;
+    })
+    .expect("no person, no rows compared");
 }
 
 /// Gao 2025 on the eye, compared against only, on the eye and its twin: `height`'s PFH/PFW (Caucasian) and `tilt`'s two

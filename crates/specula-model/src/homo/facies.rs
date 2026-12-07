@@ -66,7 +66,7 @@
 
 use super::Homo;
 use crate::nervus::planum::{Feature, Order, Plan, Point};
-use crate::nervus::vinculum::{Age, Compared, Count, Kind, Licence, Number, RangeKind, Ranged, Sample, Sexes, Size, Source, SourceRange, Statistic, Sum, Target};
+use crate::nervus::vinculum::{Age, Compared, Count, Extension, Kind, Licence, Number, RangeKind, Ranged, Sample, Sexes, Size, Source, SourceRange, Statistic, Sum, Target};
 use crate::dmath;
 use specula_core::numerus::Unit;
 use specula_corpus::Sex;
@@ -96,6 +96,11 @@ const CHEEK_OUT: f64 = 0.5;
 const EYE_CORNER_BACK: f64 = 1.0;
 /// The ear's centre behind the tragion, a share of the ear's breadth (the engine's own).
 const EAR_CENTRE_BACK: f64 = 0.5;
+/// The brow's depth behind the sellion's, before its ridge (metres): the fixed 12 mm the eye's
+/// `set` was before build item (c) of FABRICA section 11, so that every body's brow is where it
+/// was when `set` became a share of the head's length (the engine's own; the lead's decision of
+/// 2026-12-07: the text's pictures item 5 keeps every face node but the eye's where it was).
+const BROW_BEHIND_SELLION: f64 = 0.012;
 
 /// An engine's own placement number, as a node carries it.
 fn own(name: &str, value: f64, unit: Unit) -> Number {
@@ -117,6 +122,16 @@ pub const ITEM_CHIN: &str = "fabrica.11.g";
 /// The build item that re-sources the six defaults: a range today's default lies outside is
 /// owed with it (P6, P11 and P12; P5's was paid by the eye's half of the item, [`corner_ratio`]).
 pub const ITEM_DEFAULTS: &str = "fabrica.11.c";
+
+/// The rule a number made from the man's rows and given to the woman carries (FABRICA section 11,
+/// "How a value is scaled to the person": Young has no women), as the text words it.
+pub const MANS_RATIO: &str = "the man's ratio, her dimension: the engine's own extension";
+
+/// The extension a woman's number made from the man's rows carries ([`MANS_RATIO`]); `None` for
+/// the man, whose own rows they are.
+fn mans_rows(sex: Sex, rule: &str) -> Option<Extension> {
+    (sex == Sex::Female).then(|| Extension { rows: Sexes::Men, rule: rule.to_owned() })
+}
 
 /// The median man's `set` (metres), the old fixed default, by which [`corner_ratio`] is set so
 /// that his `set` does not move (FABRICA section 11, "Item (c)'s text").
@@ -725,7 +740,9 @@ pub fn plan_with(man: &Homo, face: &Face) -> Result<Plan, Refused> {
     let origin = [0.0; 3];
     let pupil = [x_p, y_p, f_p];
     let stomion = [0.0, y_sto, f_sto];
-    let peak = [x_p, y_p + face.brow_height, f_p + face.brow_ridge];
+    // The brow's depth from the sellion's ([`BROW_BEHIND_SELLION`]), not the pupil's: the eye's
+    // `set` moves the eye, never the brow.
+    let peak = [x_p, y_p + face.brow_height, f_s - BROW_BEHIND_SELLION + face.brow_ridge];
     let x_go = face.jaw_breadth / 2.0;
     let gonion = [x_go, (1.0 - GONION_RISE) * y_1 + GONION_RISE * y_sto, F_GONION];
     let b_chin = face.chin_breadth / 2.0;
@@ -772,12 +789,14 @@ pub fn plan_with(man: &Homo, face: &Face) -> Result<Plan, Refused> {
     // Section 4's estimates and the placements the text does not give (the module's doc).
     let zygion_own = || vec![own("depth", F_C, r), own("rise", 0.0, m)];
     let tragion_own = || vec![own("depth", 0.0, m)];
-    let eye_corner_own = || vec![own("back", EYE_CORNER_BACK, r).with_range(p5.clone())];
+    // A number made from the man's rows and given to the woman says so (section 11, "Women").
+    let hers = |n: Number| Number { extension: mans_rows(sex, MANS_RATIO), ..n };
+    let eye_corner_own = || vec![hers(own("back", EYE_CORNER_BACK, r).with_range(p5.clone()))];
     let ala_own = || vec![own("rise", 0.0, m), own("back", 0.0, m)];
     let corner_own = || vec![own("back", CORNER_BACK, m), own("rise", 0.0, m)];
     let ear_own = || vec![own("centre_back", EAR_CENTRE_BACK, r), own("centre_rise", if fault.ear_rise_inside { -0.05 * face.ear_length } else { 0.0 }, m).with_range(owed())];
     let gonion_own = || vec![own("depth", F_GONION, m).with_range(owed()), own("rise", GONION_RISE, r).with_range(p13.clone())];
-    let brow_own = || vec![own("end_drop", 0.0, m), own("end_back", 0.0, m)];
+    let brow_own = || vec![own("end_drop", 0.0, m), own("end_back", 0.0, m), own("behind_sellion", BROW_BEHIND_SELLION, m)];
     let chin_own = || vec![own("end_radius", R_CHIN, m)];
     // A scaled filed number's file value and scale (section 3's rule), beside the number.
     let (zyg_scale, face_scale) = (bizyg / filed(NIOSH_BIZYGOMATIC), l / filed(NORMS_FACE_HEIGHT));
@@ -797,6 +816,9 @@ pub fn plan_with(man: &Homo, face: &Face) -> Result<Plan, Refused> {
     let mut eye_numbers = face.numbers("eye");
     attach(&mut eye_numbers, "drop", unresolved(ITEM_HEIGHTS));
     attach(&mut eye_numbers, "set", p5.clone());
+    for n in eye_numbers.iter_mut().filter(|n| n.name == "set") {
+        n.extension = mans_rows(sex, MANS_RATIO);
+    }
     attach(&mut eye_numbers, "height", f5);
     attach(&mut eye_numbers, "tilt", f6);
     // F5 and F6 (build item (c)): their sample, and the file's values beside them (mm and
@@ -862,7 +884,7 @@ pub fn plan_with(man: &Homo, face: &Face) -> Result<Plan, Refused> {
         ], jaw_numbers, false),
         feature("brow_l", "head.face.glabella", vec![
             with(point("inner", ex, [x_p - face.brow_length / 2.0, peak[1], peak[2]], glabella, left), brow_own()),
-            point("peak", ex, peak, glabella, fwd),
+            with(point("peak", ex, peak, glabella, fwd), vec![own("behind_sellion", BROW_BEHIND_SELLION, m)]),
             with(point("outer", ex, [x_p + face.brow_length / 2.0, peak[1], peak[2]], glabella, side), brow_own()),
         ], face.numbers("brow"), true),
         feature("cheek_l", "head.face.zygion_l", vec![
@@ -876,7 +898,9 @@ pub fn plan_with(man: &Homo, face: &Face) -> Result<Plan, Refused> {
     ];
     let order = ["head.face.menton", "head.chin.side_l", "head.jaw.gonion_l", "head.mouth.stomion", "head.face.subnasale", "head.face.zygion_l", "head.face.sellion", "head.face.glabella", "head.tail"];
     let base = super::plan();
-    let plan = Plan { features, orders: vec![Order { axis: up, names: order.map(str::to_owned).to_vec() }], ..base };
+    // The person's rows: a sample of the other sex's is taken only with its extension.
+    let rows = Some(if sex == Sex::Male { Sexes::Men } else { Sexes::Women });
+    let plan = Plan { features, orders: vec![Order { axis: up, names: order.map(str::to_owned).to_vec() }], rows, ..base };
     // A default outside its source range refuses the plan by name; any other face's is reported
     // on its number (section 11, "Ranges").
     if *face == Face::of(man)? {
