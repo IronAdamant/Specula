@@ -1307,9 +1307,12 @@ pub fn paint_styled(d: &Drawing, p: &mut Painter) -> Vec<(usize, [f32; 2], bool)
 /// A leader as painted: its group's first node, the end at the label and the end at the dot.
 pub type Leader = (usize, [f32; 2], [f32; 2]);
 
+/// A dot as painted: its node, its pixel, and whether it is hollow.
+pub type PaintedDot = (usize, [f32; 2], bool);
+
 /// [`paint_styled`], and the leader lines it gave the painter. The order: links, then leaders,
 /// then dots, then the labels (requests at their laid-out boxes, placed by the text pass).
-pub fn paint_all(d: &Drawing, p: &mut Painter) -> (Vec<(usize, [f32; 2], bool)>, Vec<Leader>) {
+pub fn paint_all(d: &Drawing, p: &mut Painter) -> (Vec<PaintedDot>, Vec<Leader>) {
     for l in &d.lines {
         let (color, width) = line_style(l.kind);
         p.line2d(l.from, l.to, color, width);
