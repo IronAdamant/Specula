@@ -2578,19 +2578,15 @@ the webs (`hand_l.web.1` to `.4`: the emitter's names have three words; `extreme
 the wrist, at Greiner's crotch heights as shares of the middle finger's height, 0.356, 0.569,
 0.566, 0.498 on the man).
 
-**Toes** (`foot_l.hallux`, `.toe_2` to `.toe_5`). The hallux's external length is the corpus's,
-`foot_length − ball_of_foot_length` = 70.2; 64.2, **assuming the first toe is the longest** (A4: a
-foot whose second toe is longer is not modelled). The fifth's is Parham's (A10: heel to the fifth
-toe's tip less heel to the outside ball, 50.6; 46.5, scaled by `foot_length`). The knuckle joints
-(MTP) lie on the line from the first metatarsal's head (at `ball_of_foot_length`) to the fifth's
-(Parham's outside ball length, scaled); the tips of toes 2 to 4 on the arc through the hallux's tip
-and the fifth's (the engine's own: a circle through the two tips and tangent to the foot's axis at
-the longer). Breadths: Parham's first-to-third toes' breadth (71.9; 64.4) split 0.40 : 0.30 : 0.30
-(the engine's own), toes 4 and 5 at 0.8 and 0.7 of toe 3's (the engine's own); heights: Parham's
-first toe height and greatest toe height (22.0, 25.5; 19.4, 23.0), scaled by `foot_length`. **In the
-field, one part a toe** (toes do not curl one by one in any motion the engine has); **in the rig,
-one bone a foot**, `toes_l`, at the MTP line (decision 2). Nodes: `base` (`Joint`), `tip`
-(`extreme` forward), `nail` per toe.
+**Toes** (`foot_l.hallux`, `.toe_2` to `.toe_5`). **Placed in section 12, "The toes, placed"**,
+which replaces this paragraph's first text (the hallux from `foot_length − ball_of_foot_length`,
+the fifth from Parham's outside ball, the tips of toes 2 to 4 on an arc, toes 4 and 5 at 0.8 and 0.7
+of toe 3's breadth, nodes `base`, `tip`, `nail`): the tips are Seal's shares of the hallux's, the
+bases lie on the ball line at shares of the ball's breadth that fill it (the first text's breadths
+overfilled it), and the interphalangeal joints and the nails are owed. Kept from it: the hallux the
+longest (A4), Parham's first toe height and greatest toe height scaled by `foot_length`, **in the
+field, one part a toe** (toes do not curl one by one in any motion the engine has), and **in the
+rig, one bone a foot**, `toes_l`, at the MTP line (decision 2).
 
 **Field parts and rig bones are counted apart (C12).** `caro::MAX_PARTS` (64) counts parts of one
 field; the rig's bones are limited by `sectio::MAX_BONES` (64) and the rig's own 255.
@@ -2711,7 +2707,7 @@ plate 3.4; the woman's cells are about 6% smaller):
 | eyeball's exposed part, lids | 2 to 4 | ball, plates | no | no | **waits for text item O** (section 4); lids at 2.3 mm only |
 | fingers | 22.5 to 14.7 (Greiner's breadths, middle PIP to little DIP) | rods | no | the man's index and middle at PIP (22.5, 22.0) only, not their tips (wrong by breadths and by depths: superseded by section 12, "The fingers' thickness, derived", part 4) | yes (≥ 4.8); shaped at ≤ 3.7 to 5.6 |
 | gaps between fingers at rest | 5 to 10 (the spread, estimate) | plate of air | no | no | yes (≥ 3.4) |
-| toes | 15 to 29 (breadths), 22.0 and 25.5 (heights) | rods | no | the hallux (22.0 ≥ 18.1); others at the edge | yes |
+| toes | 29.0 to 13.7; 26.1 to 12.8 (breadths, the engine's own shares), 22.1 and 25.7; 19.6 and 23.2 (heights, toes 1 and 2 only) (section 12, "The toes, placed", part 9) | rods | no | the hallux and toe 2 only (toe 3: no height filed; toes 4 and 5 under 18.1) | yes, once toes 3 to 5 have heights |
 | nails | about 0.5 (relief) | relief | no | no | no: never by these grids |
 | nostrils, an open mouth, the ear's folds | | carved | no | no | no: G1 |
 
@@ -2948,7 +2944,7 @@ yet, and a number below is trusted only once its precondition is read):
 22. **Calibration and seeded faults of the feature nodes** (section 8's list). Depends on 12, 18.
 23. **Fingers' numbers and nodes, in numbers only** (section 6's chains from the frame's knuckle,
     lengths, sections, nodes); the hand's held length, breadth and girth unchanged. Depends on 1, 3.
-24. **Toes' numbers and nodes, in numbers only.** Depends on 1, 3.
+24. **Toes' numbers and nodes, in numbers only** (section 12, "The toes, placed": the frame, the bases, the tips, the heights, 13 nodes a foot, the relations and the source ranges). Depends on 1, 3.
 25. **Fingers and toes in the field of the study hand and foot.** Depends on 16, 23, 24.
 26. **Styles as presets** (section 5's two tables as recipe words): each validated, each held asked
     against got for what is admitted. Depends on 18.
@@ -3815,7 +3811,7 @@ A4. The malleoli: ANSUR II's lateral malleolus height 72.9; 62.7 and bimalleolar
 (lateral 6.77, 1968; medial 6.03, 1952) are different surveys and are not combined. *Comparison
 only (NC):* Alabi 2016's toe lengths from the MTP crease (Igbo, 210 men, 210 women). *Not found:*
 each toe's breadth, its base across the foot, its height; the malleoli's protrusions apart. Item
-24's own text comes later.
+24's own text is "The toes, placed", below.
 
 **The thumb, placed (text item `fabrica.6.thumb`; build item 23's remainder).** Written here, in
 section 12, not in section 6: every number of it is one of Greiner's rows as B10 section 2.1 and A9
@@ -4353,6 +4349,249 @@ every body of the grid because it holds on the median: computed, not left to the
 - The knuckles (the MCPs), the thumb's MCP and CMC, and the shafts between the joints stay without a
   section until a source gives one.
 
+**The toes, placed (text item `fabrica.12.toes`; build item 24).** Written here for the reason "The
+thumb, placed" is: every number is a corpus dimension, one of Parham's rows (A10) or Seal's (B10
+section 2.2), derived from them with the arithmetic shown, or the engine's own, labelled. It
+replaces section 6's paragraph on the toes, whose numbers it corrects (part 3: section 6's breadth
+split overfills the ball). Man; woman; millimetres unless said. The median two (the corpus's
+typical bodies, to four places): `foot_length` `FL` = 271.1774; 246.2919, `ball_of_foot_length`
+`BL` = 200.9346; 182.0511, `foot_breadth_horizontal` `B` = 101.8589; 92.7119, `heel_breadth`
+72.5057; 67.1626, `lateral_malleolus_height` 72.9044; 62.7481. The other foot dimensions the corpus
+holds (`ball_of_foot_circumference`, `bimalleolar_breadth`, `ankle_circumference`,
+`heel_ankle_circumference`) are not read here. Figures over review 4's grid of 4,476 bodies (2,232
+men, 2,244 women) were computed by a throwaway program, std only, the corpus's data file read as
+written.
+
+*1. The sources, read.*
+- **The corpus** (ANSUR II, public domain): `FL` heel to the longest toe; `BL` heel to the first
+  metatarsal head (the ball's medial point); `B` across the ball, square to the foot's long axis
+  (section 1; `homo.rs`'s gauge text).
+- **Parham 1992** (A10 section 1, `A10-foot-dimensions.section1`; public domain; US Army recruits,
+  Fort Jackson, 1985, standing, weight on both feet; men n 293, women n 491, varying by a few by
+  variable (A10's checker: 292 men on variable 4, 490 women on variable 22); ages not filed; measured
+  means with SDs; right foot where two are printed). Rows read, cm, mean ± SD: 8, ball-of-foot height
+  3.91 ± 0.28; 3.59 ± 0.24; 9, first toe height 2.20 ± 0.21; 1.94 ± 0.20; 10, maximum toe height
+  2.55 ± 0.26; 2.30 ± 0.22; 11, outside ball-of-foot height 2.93 ± 0.28; 2.70 ± 0.23; 18, ball
+  breadth diagonal 10.54 ± 0.56; 9.50 ± 0.48; 24, ball-of-foot length 19.67 ± 1.07; 17.75 ± 1.10;
+  25, foot length 26.96 ± 1.37; 24.38 ± 1.30; 26, ball breadth horizontal 10.09 ± 0.54; 9.14 ±
+  0.46; 27, outside ball-of-foot length 16.66 ± 1.01; 14.92 ± 0.98; 28, heel to the fifth toe's tip
+  21.72 ± 1.14; 19.57 ± 1.12; 33, first-to-third toe breadth 7.19 ± 0.53; 6.44 ± 0.43. Table 9:
+  the first toe is the longest on 88.1%; 92.6% of right feet; the second toe is the highest on 65.5%;
+  72.9%. **A10 names each variable but does not type its definition** (Chapter III): where along or
+  across each height is taken, the landmarks of variable 33, and whether lengths are projected on an
+  axis are not filed (request 8).
+- **Seal 2025** (B10 section 2.2, `B10-measured-landmarks-hands-feet-trunk.section2_2`; licence
+  unclear, used by the owner's decision; Rajasthan, North-west India, 128 men, 77 women, aged 17 to
+  26, measured means with SDs, right foot): the pternion to each toe's most forward point, by
+  anthropometric rod compass, cm: 23.13 ± 1.03, 22.74 ± 1.10, 21.93 ± 1.13, 20.60 ± 1.15, 18.99 ±
+  1.00; 21.30 ± 1.35, 20.85 ± 1.45, 20.18 ± 1.48, 19.02 ± 1.47, 17.53 ± 1.40. The sample holds
+  17-year-olds; it is used only as shares of its own hallux, never as lengths. **B10 has no second
+  check** (no `.verify.md`); the rows are as B10 typed them.
+- **Comparison only:** Alabi 2016 (B10 section 2.2; CC BY-NC-SA 3.0, non-commercial: never a source,
+  `vinculum::NON_COMMERCIAL`; Igbo, Nigeria, 210 men, 210 women, 18 to 65): each toe from its tip to
+  its MTP crease, right foot, 49.63, 36.92, 30.35, 25.55, 22.21; 45.73, 33.31, 26.63, 22.89, 19.77.
+  Matsumoto 2022 (R10-A S6; CC BY 4.0; Japan, 654 men, 1,342 women, mean age 64.2, supine
+  radiographs): the hallux valgus angle 14.4 ± 6.2; 18.0 ± 7.9 degrees, the proximal phalanx against
+  the first metatarsal (part 4).
+- **Not filed anywhere:** each toe's phalanges or joint places; any toe's breadth, or its base's
+  place across the foot; the heights of toes 3 to 5; the MTP joints' centres (along, across, height);
+  the toes' directions at rest standing (B10, "Not found"; A10, "Not found"; R10-A, "Gap").
+
+*2. The foot's frame for the nodes.* **Origin: the pternion**, the corpus frame's heel
+(`Joint::Heel`: on the ground, `ANKLE_ALONG_FOOT` = 0.245 `FL` behind the ankle, at the hip's
+across). **Axes:** `u` forward along the foot's axis, the frame's line through heel, ball and toe
+(the frame's foot points straight ahead: no toe-out at rest; R10-A's foot progression angle is a
+gait angle and is not read); `v` across, **positive toward the medial side** (the hallux's); `w` up.
+For the left foot a point (`u`, `v`, `w`) is the model point (`x_heel` − `v`, `w`, `z_heel` + `u`)
+(the left is +X, so medial is −X); the right foot's nodes are its mirror twins. **Every node hangs
+from `foot_l.tail`**, the frame's ball (`u` = `BL`, `v` = 0, `w` = 0); the coder converts each place
+and ray to that bone's frame (`t` along `foot_l`, which runs from the ankle down to the ball, and
+the offset on `caro`'s `side`, which is +X here, and `across`), never by a pitch set by hand. Names:
+`foot_l.<word>.<word>` (`planum::emit` names a node by its parent's bone, the digit or feature, and
+the joint or point; each word ASCII letters, digits, `_` or `-`).
+- **`w` = 0 for every node**, the ground plane of the frame's heel, ball and toe: the engine's
+  convention, not sourced (as the thumb's depth 0). The joints' heights are not filed (request 9).
+- **The pternion** (`foot_l.heel.pternion`, an `Extreme` backward, `[−1, 0, 0]` in (`u`, `v`, `w`)):
+  (0, 0, 0). From the corpus frame.
+- **The ball's medial point** (`foot_l.ball.medial`, an `Extreme` toward `+v`): (`BL`, +`B`/2, 0) =
+  (200.93, 50.93; 182.05, 46.36). Along: the corpus (`BL`). **Across: the engine's own**: the ball's
+  breadth centred on the foot's axis, because the sole's ball station is (`homo.rs`: `sole_l`'s
+  `ball` station, half breadth `B`/2 on the bone), as the knuckle row is centred on the hand bone
+  (part 10, reading (b), of "The thumb, placed"). No row places the foot's axis across the ball.
+- **The ball's lateral point** (`foot_l.ball.lateral`, an `Extreme` toward `−v`): (`BL` − `d`,
+  −`B`/2, 0). **The drop `d` is derived** from Parham's rows as the ball line's slope, kept on the
+  person's breadth: `d` = `B` × (24 − 27)/26 = `B` × (19.67 − 16.66)/10.09 = 0.298315 `B` =
+  **30.39**; `B` × (17.75 − 14.92)/9.14 = 0.309628 `B` = **28.71**, so the lateral point lies at
+  **170.55; 153.34**, and the ball line runs at **16.61°; 17.20°** behind the square across. The
+  slope, not Parham's lengths, is carried because the medial point is the corpus's (`BL`/`FL` is
+  0.741 in ANSUR II, 0.730 in Parham's sample, A10): scaling 27 by `FL` instead would mix the two
+  samples' ball places. **A check from the same sample:** if the diagonal breadth (18) is the
+  distance between the two ball points and the horizontal (26) its square-across part, their
+  along-difference is √(10.54² − 10.09²) = 3.05; √(9.50² − 9.14²) = 2.59 cm, against 24 − 27 =
+  3.01; 2.83: the men's agree to 0.04, the women's differ by 0.24 (that reading of 18 is the
+  engine's; its definition is not filed, request 8).
+
+*3. Each toe's base (`mtp`).* **Not derivable from what is filed: needs each toe's breadth at its
+base, or the metatarsal heads' places across and along** (request 9). The stand-in is **the
+engine's own**, every input filed or the corpus's: the five bases lie on the ball line from the
+medial point to the lateral, each at the middle of its share of `B`, the shares filling `B`
+exactly. **The shares:** Parham's first-to-third toe breadth (33) as a share of his horizontal ball
+breadth, `W` = 7.19/10.09 = 0.712587; 6.44/9.14 = 0.704595 (read as the span of toes 1 to 3, a
+reading, request 8), split 0.40 : 0.30 : 0.30 (section 6's split, the engine's own); the rest, 1 −
+`W`, split 0.8 : 0.7 for toes 4 and 5 (section 6's ratio, the engine's own). Shares of `B`:
+0.285035, 0.213776, 0.213776, 0.153287, 0.134126; 0.281838, 0.211379, 0.211379, 0.157549,
+0.137856. **Section 6's own breadths are withdrawn**: toes 4 and 5 at 0.8 and 0.7 of toe 3's sum
+with the first three to 1.45 `W` = 1.033 `B`; 1.022 `B` when `W` is scaled by `B` as here
+(section 6 named no scale for a breadth; scaled by `s_f`, part 5, it is 104.87; 94.33 on the median
+two, still wider than their ball). With `c` the base's distance from the medial point in shares of `B`
+(the shares before it plus half its own): across `v` = `B`(1/2 − `c`), along `u` = `BL` − `d c`.
+
+| Node | `c` | Along `u` (man; woman) | Across `v` (man; woman) | Breadth (its share × `B`) |
+|---|---|---|---|---|
+| `foot_l.hallux.mtp` | 0.142518; 0.140919 | 196.60; 178.01 | 36.41; 33.29 | 29.03; 26.13 |
+| `foot_l.toe_2.mtp` | 0.391923; 0.387528 | 189.03; 170.93 | 11.01; 10.43 | 21.77; 19.60 |
+| `foot_l.toe_3.mtp` | 0.605699; 0.598906 | 182.53; 164.86 | −10.77; −9.17 | 21.77; 19.60 |
+| `foot_l.toe_4.mtp` | 0.789231; 0.783370 | 176.95; 159.56 | −29.46; −26.27 | 15.61; 14.61 |
+| `foot_l.toe_5.mtp` | 0.932937; 0.931073 | 172.59; 155.32 | −44.10; −39.97 | 13.66; 12.78 |
+
+The foot's axis then passes between toes 2 and 3. **What the straight ball line does:** it puts
+toe 2's base 7.58; 7.08 behind the hallux's. Whether the heads lie on a line or toe 2's stands
+forward of the first is not filed (request 9). One consequence is listed, not refused: from the
+base, toe 2 (77.58; 70.16) is longer than the hallux (74.57; 68.29), where Alabi's crease lengths
+(non-commercial, a comparison) put the hallux 12.7; 12.4 longer than toe 2 from their creases. A
+crease is not a joint, so the two are not the same quantity; the comparison is recorded on the two
+`tip` nodes and decides nothing.
+
+*4. Tips, and the direction at rest.* **The hallux's tip** (`foot_l.hallux.tip`, an `Extreme`
+forward): `u` = `FL` = 271.18; 246.29, **assuming the hallux is the longest toe** (A4; Parham's
+Table 9 gives 88.1%; 92.6% of right feet; a foot whose second toe is longer is not modelled).
+**Toes 2 to 5** (`foot_l.toe_k.tip`): `u` = `FL` × `T_k`/`T_1`, Seal's shares, **B10's reading**
+(heel-to-tip lengths taken along the foot's axis): 0.983139, 0.948119, 0.890618, 0.821012;
+0.978873, 0.947418, 0.892958, 0.823005, giving **266.61, 257.11, 241.52, 222.64; 241.09, 233.34,
+219.93, 202.70**. **Across: each tip at its base's across**, the toes straight and parallel to the
+foot's axis at rest: **the engine's own, unresolved, item `fabrica.12.toe_pose`** (section 11's rule:
+no source range). No filed measurement gives a toe's direction against the foot's axis: the hallux
+valgus angle (Matsumoto, part 1) is the toe against its own metatarsal, and the metatarsal's angle
+to the foot's axis is not filed (R10-A gives the first and second metatarsals' angle, both sexes pooled, 8.6 ± 2.6
+degrees, and not the second's to the axis); the toe-line classifier of R10-A S8 is a threshold, not a
+measured angle. **The toe line that follows**, hallux tip to fifth tip: 31.08°; 30.76° behind the
+square across (derived from the table, not measured).
+
+**Reading (o), the rod compass's straight distance.** Seal's rows are distances from the pternion;
+whether each was taken along the foot's axis or straight to the tip is not in what B10 files
+(request 7). Read straight, the fifth tip's along place is √(222.64² − 44.10²) = **218.23**;
+√(202.70² − 39.97²) = **198.72** (with the fifth base's across, the engine's own), against Parham's
+own heel to the fifth tip, scaled by `FL`, 21.72/26.96 `FL` = **218.47**; 19.57/24.38 `FL` =
+**197.70**: within 0.24; 1.02, where B10's reading lies 4.17; 5.00 ahead. That is evidence for the
+straight reading, not proof (it uses the engine's own across). **B10's reading is coded** (one
+sample's shares, as section 12 already took them); Parham's fifth is a "compared against" record on
+`foot_l.toe_5.tip` (public domain; it could be a source, and is not, so that the four tips are one
+sample's line); request 7 decides.
+
+*5. Heights.* Scaled by `s_f` = `FL` over Parham's foot length (25): 1.005851; 1.010221 (section 6's
+choice). **The hallux's** (Parham 9) on `foot_l.hallux.mtp`: 0.081602; 0.079573 of `FL` = **22.13;
+19.60**. **The greatest toe height** (10) on `foot_l.toe_2.mtp`: 0.094585; 0.094340 of `FL` =
+**25.65; 23.24**: the engine's reading that it is toe 2's (Table 9: the second toe is the highest on
+65.5%; 72.9% of feet). **The ball's heights** on the ball's points: 8 on `ball.medial` (0.145030;
+0.147252 of `FL` = 39.33; 36.27) and 11 on `ball.lateral` (0.108680; 0.110746 = 29.47; 27.28), each
+read as the height at that point (a reading: where each is taken is not filed, request 8). Toes 3 to
+5 carry no height (not filed); no toe carries a depth or section (owed, part 9).
+
+*6. Nodes and numbers.* A chain `toes` (parent `foot_l.tail`, numbers only, twinned): digits
+`hallux`, `toe_2`, `toe_3`, `toe_4`, `toe_5`, medial to lateral, each with joints `mtp` (a `Place`
+with a ray up, `[0, 0, 1]` in (`u`, `v`, `w`)) and `tip` (an `Extreme` along the toe, `[1, 0, 0]`).
+Two features on `foot_l.tail`, numbers only, twinned: `heel` (`pternion`) and `ball` (`medial`,
+`lateral`). **Left out, owed by item `fabrica.12.toe_joints`:** the interphalangeal joints (each toe's
+`ip`, or `pip` and `dip`) and the nails. The fingers' nail rule is defined on the distal link, which
+for a toe is not filed, and a share of the whole toe would be a new guess with no basis. A node
+without numbers is not made. **Counts:** 13 a foot, 26 a person; with the 463 of "The thumb,
+placed", 489, under the ceiling of 1,024 (the nodes view still lists at most 256).
+
+| Node | Numbers it carries (source) |
+|---|---|
+| `foot_l.hallux.mtp` (first of the chain: the chain's numbers first) | chain: `foot_length`, `ball_length`, `ball_breadth` (corpus), `scale` `s_f` (corpus over filed), `foot_length_filed` 0.2696; 0.2438, `ball_breadth_filed` 0.1009; 0.0914, `toe_breadth_13` (`W` × `B`, filed share) and `toe_breadth_13_filed` 0.0719; 0.0644 (filed); own: `along`, `across`, `share`, `breadth` (owed range: `fabrica.12.toe_sections`), `turn` 0 (degrees, unresolved: `fabrica.12.toe_pose`); `height` and `height_filed` 0.0220; 0.0194 (filed, Parham 9) |
+| `foot_l.toe_k.mtp`, k 2 to 5 | `along`, `across`, `share`, `breadth`, `turn` as the hallux's; toe 2 also `height` and `height_filed` 0.0255; 0.0230 (filed, Parham 10, the engine's reading of which toe) |
+| `foot_l.hallux.tip` | `tip_from_heel` (corpus `foot_length`, under A4), `free` (`tip` − `mtp` along, derived; owed range: `fabrica.12.toe_joints`); compared against: Alabi's crease length |
+| `foot_l.toe_k.tip`, k 2 to 5 | `tip_from_heel` (filed, Seal's share × `FL`), `share` `T_k`/`T_1` (filed), `tip_filed` and `hallux_filed` (Seal's cm), `free` (derived; owed as the hallux's); toe 5 also compared against Parham 28 (part 4); every one compared against Alabi |
+| `foot_l.heel.pternion` | `ankle_along` 0.245 (the corpus's `ANKLE_ALONG_FOOT`, its own estimate from one survey) |
+| `foot_l.ball.medial` | `along` (corpus `BL`), `across` (own), `height`, `height_filed` 0.0391; 0.0359 (filed, Parham 8) |
+| `foot_l.ball.lateral` | `along` (derived), `drop` `d` (derived, part 2), `outside_ball_filed` 0.1666; 0.1492, `ball_length_filed` 0.1967; 0.1775 (filed), `across` (own), `height`, `height_filed` 0.0293; 0.0270 (filed, Parham 11) |
+
+Every Seal number carries its sample (B10 is in `SAMPLED_FILES`): `seal-2025`, Rajasthan, men 128,
+women 77, ages 17 to 26, measured means, licence unclear and used. Parham's carry `parham-1992`,
+US Army recruits, Fort Jackson 1985, men 293, women 491, ages not given, measured means, public
+domain (decision below: A10 joins `SAMPLED_FILES`). Alabi's records are comparisons and feed no
+value.
+
+*7. Relations, refused by name* (`PlanRefused::Foot(Relation{digit, relation, ..})`, as the
+hand's). A relation made of shares holds on every body if it holds on one; the rest were computed
+over the grid.
+- "the hallux the longest" (A4): every `T_k`/`T_1` < 1 for k from 2 to 5 (shares).
+- "tips in order": the tips' `u` fall strictly from toe 1 to toe 5 (shares; the least step is the
+  first, 4.57; 5.20).
+- "each tip ahead of its base": `free` > 0. Least over the grid **39.61; 39.34** (always toe 5);
+  the median two 50.05; 47.38.
+- "the fifth's tip ahead of the lateral ball point": 52.09; 49.35, over the grid at least **41.32;
+  41.07**.
+- "the ball line falls back to the lateral side": `d` > 0 (a share of `B`: 0.298315; 0.309628).
+- "the lateral ball point ahead of the pternion": `BL` − `d` > 0 (170.55; 153.34). Over the grid
+  `BL`/`FL` lies in 0.7321 to 0.7510, `B`/`FL` in 0.3293 to 0.4393 and `FL` − `BL` is at least
+  50.31, so `FL` ≥ 50.31/(1 − 0.7321) = 187.8 and `BL` − `d` ≥ `FL`(0.7321 − 0.309628 × 0.4393) ≥
+  111.9 on every body (a bound from the grid's ranges, both sexes together).
+- "the shares fill the ball": the five shares sum to 1 within 1e-12 (a construction check, with "the
+  hallux's tip at `FL`" and "the medial point at `BL`").
+- "the toes below the ball": each toe height under the ball's (22.0 < 25.5 < 39.1; 19.4 < 23.0 <
+  35.9 cm × 10 in Parham's units, shares).
+- None asks a tip to lie within the ball's breadth across: the tips sit at their bases' across.
+
+*8. Source ranges* (section 11's rule). On the share each default is computed from, so a person's
+range is the share range times their own `FL` (a length or height) or `B` (a breadth).
+
+| Number | Default (share) | Source range (man; woman) |
+|---|---|---|
+| tips 2 to 5, `T_k`/`T_1` | part 4 | a human range of Seal's sample (the numerator's mean ± 3 SD over the hallux's mean, widened by 0.005 cm): [0.84007, 1], [0.80117, 1], [0.74108, 1], [0.69094, 0.95114]; [0.77423, 1], [0.73856, 1], [0.68552, 1], [0.62544, 1]. **Each end above 1 is cut at 1** by "the hallux the longest" (uncut: 1.12627, 1.09514, 1.04022; 1.18361, 1.15637, 1.10049, 1.02066). The rule ignores that a toe's length follows its hallux's, so these are wide |
+| hallux height | 0.081602; 0.079573 of `FL` | [0.058038, 0.105176]; [0.054747, 0.104410] (9 over 25) |
+| greatest toe height | 0.094585; 0.094340 | [0.065455, 0.123725]; [0.067049, 0.121641] (10 over 25) |
+| ball height | 0.145030; 0.147252 | [0.113666, 0.176405]; [0.117490, 0.177026] (8 over 25) |
+| outside ball height | 0.108680; 0.110746 | [0.077322, 0.140048]; [0.082223, 0.139282] (11 over 25) |
+| `toe_breadth_13`, `W` of `B` | 0.712587; 0.704595 | [0.554235, 0.871096]; [0.562603, 0.846743] (33 over 26) |
+| `d`, the ball line's slope | 0.298315; 0.309628 of `B` | not sourced: a difference of rows whose covariance is not printed |
+| every `across`, `share`, `breadth`, `turn`, `w`, the medial point's across | the engine's own | not sourced: no row gives them (`turn`: unresolved) |
+| the hallux's tip | `FL` | the corpus's own range |
+
+*9. What section 7 says of the toes, checked.* Its row is corrected: breadths 29.0 to 13.7; 26.1 to
+12.8 (the engine's own shares, part 3), heights 22.1 and 25.7; 19.6 and 23.2 for toes 1 and 2 only.
+A toe is a rod of least size its smaller of breadth and height. **At the default grid** (rod 22.6;
+about 21.2) none is admitted (the hallux 22.1; 19.6). **At the ceiling** (rod 18.1; about 17.0) the
+hallux (22.1; 19.6) and toe 2 (21.8; 19.6) are; toe 3's breadth passes (21.8; 19.6) but its height is
+not filed, so it is not admitted; toes 4 and 5 (15.6, 13.7; 14.6, 12.8) are not. **A study foot**
+(about 3.4 mm, rod 4.8) admits all five by breadth, shaped at least size over 4 (3.4; 3.2 mm for
+toe 5), once toes 3 to 5 have heights. **Owed by named item:** the toes' sections and thickness
+(`fabrica.12.toe_sections`: no toe's depth or breadth is filed beyond 9, 10 and 33, request 10); the
+interphalangeal joints and nails (`fabrica.12.toe_joints`, request 9); the arch, which is the
+foot's (`fabrica.12.arch`: Parham's plantar and dorsal arch heights, 7 and 6, are filed and not read
+here; a text item for the sole's sections). Build item 25 (toes in the study foot's field) waits on
+the first.
+
+*10. Rig (build item 27).* One bone a foot, `toes_l`, its hinge on the ball line through the five
+`mtp` nodes (collinear by construction), the engine's own. Its height above the ground is not filed
+(request 9); item 27 states the one it takes, labelled.
+
+**Open for the lead** (no default here is silent; each is the engine's or a reading until decided):
+- (a) The ball centred on the foot's axis (part 2), as the hand's knuckle row.
+- (b) The ball line carried as Parham's slope on the person's `B`, not Parham's lengths on `FL`.
+- (c) The bases on a straight ball line, at the middle of shares from section 6's split of `W` with
+  the rest to toes 4 and 5; toe 2 then longer from its base than the hallux (part 3).
+- (d) B10's reading of Seal's rows coded, not reading (o); Parham's fifth compared, not a source.
+- (e) The toes parallel to the foot's axis at rest, unresolved (`fabrica.12.toe_pose`).
+- (f) Every node at `w` = 0; joints' heights not given.
+- (g) Heights scaled by `FL`, not by `ball_of_foot_circumference`; the greatest toe height put on toe 2.
+- (h) Interphalangeal joints and nails left out, owed (`fabrica.12.toe_joints`), not estimated.
+- (i) Research file A10 joins `vinculum::SAMPLED_FILES`; Parham's numbers carry the id
+  `A10-foot-dimensions.section1` and the sample of part 6.
+- (j) Digit names `hallux`, `toe_2` to `toe_5`, joint words `mtp`, `tip`; features `heel` and
+  `ball` (section 6's `base` is not a kind the plan takes).
+
 **Requests to the research side** (from sections 11 and 12, 2026-12-07; nothing waits on them but
 what each names):
 
@@ -4383,6 +4622,24 @@ what each names):
    are attached ("The fingers' thickness, derived", part 5) and whether the woman's middle PIP,
    deeper than broad on the means, is a finger's shape, two conventions, or the regression model's
    (part 2).
+7. Seal 2025's method for the heel-to-toe-tip lengths (Eur J Anat 29(2):181–191, its methods
+   section): whether each was taken straight from the pternion to the tip or projected on the
+   foot's axis, and which axis. It decides between B10's reading and reading (o) of "The toes,
+   placed", part 4 (the fifth tip 218.23 against 222.64 on the median man).
+8. Parham 1992's definitions from Chapter III for variables 6 to 11, 18, 24, 26, 27, 28 and 33:
+   where along and across each height is taken; the landmarks of the first-to-third toe breadth
+   (33: across toes 1 to 3 at their bases, or elsewhere); whether the lengths are projected on the
+   foot's axis and which axis; whether the diagonal breadth (18) joins the two ball points that 24
+   and 27 measure to. Each decides a reading of "The toes, placed" (parts 2, 3 and 5).
+9. The forefoot's skeleton in an open measured source, by sex: each toe's phalanx lengths (or its
+   interphalangeal joints' places from the MTP joint), the metatarsal heads' places along and
+   across the foot (whether toe 2's head stands forward of the first's), and the MTP joints'
+   centres' height above the floor standing. It decides the bases' stand-in (part 3), the
+   interphalangeal joints and nails (`fabrica.12.toe_joints`) and the toes bone's hinge (part 10).
+10. Each toe's breadth and height at its base and at its interphalangeal joints, standing (B10:
+   "Not found"), for the toes' sections (`fabrica.12.toe_sections`); and each toe's direction at
+   rest standing against the foot's axis, weight-bearing (`fabrica.12.toe_pose`; the hallux valgus
+   angle is against the metatarsal, part 4).
 
 ## Decided: generators within generators (2026-12-04)
 
