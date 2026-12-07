@@ -182,9 +182,12 @@ fn the_median_two_emit_the_fingers_in_numbers_only() {
         for n in &hands {
             for x in &n.numbers {
                 if let Source::Filed(id) = &x.source {
-                    assert_eq!((id.as_str(), x.sample.as_ref()), (B10_GREINER, Some(&greiner_sample(row))), "{} {}", n.name, x.name);
+                    assert_eq!((id.as_str(), x.sample.as_ref()), (B10_GREINER, Some(&typed_sample(row))), "{} {}", n.name, x.name);
                 }
-                assert_eq!(x.range, vinculum::SourceRange::NotSourced);
+                // The owed and unresolved statements are `the_thumb_the_thickness_and_the_pose_are_stated`'s.
+                if !matches!(x.name.as_str(), "turn" | "breadth_scale") && !(x.name == "across" && n.name.ends_with(".index.mcp")) {
+                    assert_eq!(x.range, vinculum::SourceRange::NotSourced, "{} {}", n.name, x.name);
+                }
             }
         }
         // The asked points: each segment's length between its joints, the mirror across X = 0.
@@ -202,7 +205,9 @@ fn the_median_two_emit_the_fingers_in_numbers_only() {
             assert!((l[0] + r[0]).abs() < 1e-5 && (l[1] - r[1]).abs() < 1e-5 && (l[2] - r[2]).abs() < 1e-5, "{l:?} {r:?}");
         }
         // The middle's MCP at the frame's knuckle's distance from the wrist along the hand, its
-        // tip at the link (both beside the axis by the middle's `across`).
+        // tip at the link; across, both lie beside the axis by the middle's `across` (10.35; 9.21
+        // mm toward the thumb: the row is centred on the hand bone, not on the middle; pinned by
+        // `the_knuckle_row_is_centred_on_the_hand_bone`).
         let (wrist, across) = (at["hand_l.head"], hand.fingers[1].across);
         let beside = |along: f64| (along * along + across * across).sqrt();
         assert!((far(wrist, at["hand_l.middle.mcp"]) - beside(hand.knuckle)).abs() < 1e-6);
@@ -258,6 +263,10 @@ fn each_relation_refuses_by_name() {
         (Faults { unsplit: true, ..Faults::default() }, "index", "segments sum to the chain"),
         (Faults { tip_from_knuckle: true, ..Faults::default() }, "index", "tip within the hand's length (hand_length)"),
         (Faults { spread_wide: true, ..Faults::default() }, "index", "knuckle within the hand's breadth (hand_breadth / 2)"),
+        // Review 19: the fifth relation, and the breadth on the little finger's side (an offset
+        // away from the thumb is negative: the relation reads its size).
+        (Faults { mcp_behind_wrist: true, ..Faults::default() }, "little", "tip beyond the knuckle, the knuckle beyond the wrist"),
+        (Faults { little_out: true, ..Faults::default() }, "little", "knuckle within the hand's breadth (hand_breadth / 2)"),
     ] {
         let got = with_faults(fault, || crate::homo::plan_for(&man));
         match got {
@@ -267,4 +276,149 @@ fn each_relation_refuses_by_name() {
     }
     // The face's refusals stay the face's.
     assert!(facies::plan_for(&man).is_ok());
+}
+
+/// Greiner 1991's sample typed here from FABRICA section 12 and B10 section 2.1 (and A9's "Who
+/// was measured"): the 1987-88 ANSUR survey, 1,003 men and 1,304 women, measured means, public
+/// domain, ages not given.
+fn typed_sample(row: usize) -> Sample {
+    Sample {
+        study: "greiner-1991".into(),
+        population: "US Army personnel, the 1987-88 ANSUR survey, hands digitised from photographs".into(),
+        sex: [Sexes::Men, Sexes::Women][row],
+        size: Size::BySex { men: Count::Of(1003), women: Count::Of(1304) },
+        age: Age::NotGiven,
+        statistic: Statistic::MeasuredMean,
+        licence: Licence::PublicDomain,
+    }
+}
+
+#[test]
+fn greiners_sample_is_the_survey_as_typed() {
+    for row in [0, 1] {
+        assert_eq!(greiner_sample(row), typed_sample(row));
+    }
+}
+
+/// Each knuckle's offset from the hand bone's axis toward the thumb, by section 6's words from
+/// `hand_breadth` and Greiner's PIP breadths typed here (the row centred on the bone: index at the
+/// thumb's edge less half its PIP breadth, little at the other edge less half its own, middle and
+/// ring evenly between).
+fn across_typed(man: &Homo) -> [f64; 4] {
+    let row = usize::from(man.body().sex() == Sex::Female);
+    let breadth = man.body().dimension("hand_breadth").unwrap() / 1000.0;
+    let pip = |k: usize| breadth * T_PIP[row][k] / T_BREADTH[row];
+    let (first, last) = (breadth / 2.0 - pip(0) / 2.0, -breadth / 2.0 + pip(3) / 2.0);
+    std::array::from_fn(|k| first + (last - first) * k as f64 / 3.0)
+}
+
+/// Review 19, finding 1, with the lead's decision (2026-12-07): the knuckle row stays centred on
+/// the hand bone, so the frame's knuckle gives the row's place along the hand and, across, the
+/// middle's MCP lies 10.35; 9.21 mm toward the thumb on the median man; woman (the engine's own).
+/// The figures are this test's own derivation, held to the code at 1e-9 m and to the two printed
+/// figures at half their last digit.
+#[test]
+fn the_knuckle_row_is_centred_on_the_hand_bone() {
+    for (sex, printed) in [(Sex::Male, 10.35), (Sex::Female, 9.21)] {
+        let man = person(sex);
+        let (hand, want) = (Hand::of(&man).unwrap(), across_typed(&man));
+        for k in 0..4 {
+            assert!((hand.fingers[k].across - want[k]).abs() < 1e-9, "{sex:?} {}: {} against {}", DIGITS[k], hand.fingers[k].across, want[k]);
+        }
+        assert!((want[1] * 1000.0 - printed).abs() < 0.005, "{sex:?}: the middle's MCP {} mm toward the thumb, the text's {printed}", want[1] * 1000.0);
+        // The row's middle is the bone's axis: index and little equally far from it, less their
+        // own half breadths.
+        let row = usize::from(sex == Sex::Female);
+        let breadth = man.body().dimension("hand_breadth").unwrap() / 1000.0;
+        let half = |k: usize| breadth * T_PIP[row][k] / T_BREADTH[row] / 2.0;
+        assert!((want[0] + half(0) - breadth / 2.0).abs() < 1e-12 && (want[3] - half(3) + breadth / 2.0).abs() < 1e-12);
+    }
+}
+
+/// Review 19, finding 2, and the pose: the thumb and web 1 (`fabrica.6.thumb`) and the thickness
+/// (`fabrica.12.thickness`) are stated as owed in the emitted plan on each hand, and every digit's
+/// turn is unresolved (`fabrica.12.pose`). The items are typed here, not read from the module.
+#[test]
+fn the_thumb_the_thickness_and_the_pose_are_stated() {
+    use vinculum::SourceRange as R;
+    for sex in [Sex::Male, Sex::Female] {
+        let (_, _, out) = emitted(&person(sex));
+        let number = |node: &str, name: &str| {
+            let n = out.iter().find(|n| n.name == node).unwrap_or_else(|| panic!("no node {node}"));
+            n.numbers.iter().find(|x| x.name == name).unwrap_or_else(|| panic!("no number {name} on {node}")).clone()
+        };
+        for hand in ["hand_l", "hand_r"] {
+            let mcp = format!("{hand}.index.mcp");
+            assert_eq!(number(&mcp, "across").range, R::Owed { item: "fabrica.6.thumb".into() }, "{sex:?} {hand}");
+            assert_eq!(number(&mcp, "breadth_scale").range, R::Owed { item: "fabrica.12.thickness".into() }, "{sex:?} {hand}");
+            for digit in DIGITS {
+                assert_eq!(number(&format!("{hand}.{digit}.mcp"), "turn").range, R::Unresolved { item: "fabrica.12.pose".into() }, "{sex:?} {hand} {digit}");
+            }
+        }
+    }
+}
+
+/// Review 19, findings 4 and 5: the rest pose's turn and the webs, read off the emitted nodes'
+/// asked points across the hand. Each tip lies off its MCP by its chain's length times the sine of
+/// its turn (6 degrees: the index toward the thumb, the ring and little away, the middle straight),
+/// and webs 2 to 4 midway between their two digits' axes at Greiner's crotch heights; each nail's
+/// width 0.8 of its DIP breadth. Expected values are derived here from the typed rows.
+#[test]
+fn the_turn_the_webs_and_the_nails_are_held_on_the_nodes() {
+    let turn = [6.0, 0.0, -6.0, -6.0];
+    for sex in [Sex::Male, Sex::Female] {
+        let man = person(sex);
+        let row = usize::from(sex == Sex::Female);
+        let (s, body, out) = emitted(&man);
+        let all: Vec<Node> = body.iter().chain(&out).cloned().collect();
+        let at = points(&s, &all);
+        let hand = Hand::of(&man).unwrap();
+        let link = man.body().dimension("hand").unwrap() / 1000.0;
+        let breadth = man.body().dimension("hand_breadth").unwrap() / 1000.0;
+        let scale = link / (T_D3_TIP_WRIST[row] / 100.0);
+        let across = across_typed(&man);
+        // The hand's frame: along the bone, and across toward the thumb (the middle's MCP lies
+        // across from the tail, by the test above).
+        let (head, tail) = (at["hand_l.head"], at["hand_l.tail"]);
+        let unit = |v: [f64; 3]| {
+            let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+            v.map(|x| x / l)
+        };
+        let sub = |a: [f64; 3], b: [f64; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+        let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        let (along, side) = (unit(sub(tail, head)), unit(sub(at["hand_l.middle.mcp"], tail)));
+        assert!(dot(along, side).abs() < 1e-6, "{sex:?}: the middle's MCP is not square across from the tail");
+        let off = |name: &str| dot(sub(at[name], tail), side);
+        let mut from_wrist = [0.0; 4];
+        for (k, digit) in DIGITS.iter().enumerate() {
+            from_wrist[k] = hand.knuckle - scale * (T_MC[row][1] - T_MC[row][k]) / 100.0;
+            let length = link * T_H[row][k] / T_H[row][1] - from_wrist[k];
+            let (sin, _) = dmath::sin_cos_deg(turn[k]);
+            let (mcp, tip) = (off(&format!("hand_l.{digit}.mcp")), off(&format!("hand_l.{digit}.tip")));
+            assert!((mcp - across[k]).abs() < 1e-6, "{sex:?} {digit} MCP across {mcp} against {}", across[k]);
+            assert!((tip - (across[k] + length * sin)).abs() < 1e-6, "{sex:?} {digit} tip across {tip} against {}", across[k] + length * sin);
+            // The sign alone: the index's tip toward the thumb, the ring's and little's away.
+            let swing = tip - mcp;
+            match k {
+                0 => assert!(swing > 0.005, "{sex:?} index swing {swing}"),
+                1 => assert!(swing.abs() < 1e-6, "{sex:?} middle swing {swing}"),
+                _ => assert!(swing < -0.005, "{sex:?} {digit} swing {swing}"),
+            }
+            // The nail's width.
+            let nail = out.iter().find(|n| n.name == format!("hand_l.{digit}.nail")).unwrap();
+            let width = nail.numbers.iter().find(|x| x.name == "width").unwrap().value;
+            let dip = breadth * T_DIP[row][k] / T_BREADTH[row];
+            assert!((width - 0.8 * dip).abs() < 1e-12, "{sex:?} {digit} nail width {width} against {}", 0.8 * dip);
+        }
+        for k in 0..3 {
+            let y = link * T_CROTCH[row][k] / T_H[row][1];
+            let axis = |d: usize| {
+                let (sin, cos) = dmath::sin_cos_deg(turn[d]);
+                across[d] + (y - from_wrist[d]) * sin / cos
+            };
+            let want = (axis(k) + axis(k + 1)) / 2.0;
+            let got = off(&format!("hand_l.web.{}", k + 2));
+            assert!((got - want).abs() < 1e-6, "{sex:?} web {} across {got} against {want}", k + 2);
+        }
+    }
 }

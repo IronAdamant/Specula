@@ -335,8 +335,8 @@ pub fn answer_people(ask: &Ask, found: &Persons) -> Result<ToolOutput, Refusal> 
 }
 
 /// The person asked for and its placed nodes (refusals as [`answer_people`] gives them): the
-/// body's nodes followed by those the human plan emits with the person's own face (`homo::plan_for`;
-/// FABRICA, "Features at the nodes", build items 4 and 5).
+/// body's nodes followed by those the human plan emits with the person's own face and fingers
+/// (`homo::plan_for`; FABRICA, "Features at the nodes", build items 4, 5 and 23).
 pub fn person_nodes<'p>(ask: &Ask, found: &'p Persons) -> Result<(&'p PersonPart, Nodes), Refusal> {
     person_nodes_of(ask, found, None)
 }
@@ -418,7 +418,8 @@ pub fn person_nodes_planned<'p>(ask: &Ask, found: &'p Persons, plan: &Plan) -> R
     person_nodes_of(ask, found, Some(plan))
 }
 
-/// The person asked for and its nodes under `given`, or under the human plan with that person's face.
+/// The person asked for and its nodes under `given`, or under the human plan with that person's
+/// face and fingers.
 fn person_nodes_of<'p>(ask: &Ask, found: &'p Persons, given: Option<&Plan>) -> Result<(&'p PersonPart, Nodes), Refusal> {
     let people = found.people.as_slice();
     let names = || Json::arr(people.iter().map(|p| Json::from(p.part.as_str())));

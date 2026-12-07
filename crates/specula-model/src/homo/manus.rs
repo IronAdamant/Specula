@@ -5,8 +5,12 @@
 //! links and its joint breadths from Greiner scaled by `hand_breadth`, each number with its
 //! source; the right hand the left's mirror twin by the plan's symmetry.
 //!
-//! **Lengths (section 6, "Lengths (corrected, C5)").** The middle finger's MCP lies at the frame's
-//! knuckle, where the hand bone ends; its chain runs to the measured tip, the hand link `hand`
+//! **Lengths (section 6, "Lengths (corrected, C5)").** The frame's knuckle, where the hand bone
+//! ends, gives the knuckle row's place along the hand: the middle finger's MCP lies at its distance
+//! from the wrist. Across the hand it does not: the row is centred on the hand bone (the palm is
+//! centred on the bone; the lead's decision of 2026-12-07), so the middle's MCP lies a third of the
+//! way from the index's to the little's, 10.35; 9.21 mm toward the thumb on the median man; woman
+//! (the engine's own placement, below). Its chain runs to the measured tip, the hand link `hand`
 //! (wrist crease to the middle fingertip). The other digits' MCPs lie behind the middle's by
 //! Greiner's metacarpal link differences scaled by the hand link over Greiner's (read here as
 //! Greiner's middle finger's tip to wrist crease, dimension 24: the same quantity as the corpus's
@@ -30,16 +34,21 @@
 //! shares of the middle's height, across midway between the two digits' axes (that midway is
 //! this module's reading of "the crease between two proximal phalanges").
 //!
-//! **Not built here, owed by name:** the thumb and web 1 ([`OWED_THUMB`]: the text places neither
-//! the thumb's joint at the wrist's side across nor in depth, and gives its direction twice, 40
-//! degrees from the index and a tip at 0.517 of the middle's height, which do not agree); the
-//! thickness ([`OWED_THICKNESS`]). **Source ranges:** the text states none for a finger's number,
-//! so each is [`SourceRange::NotSourced`] (section 11's rule would read a human range off
-//! Greiner's SDs; on which quantity, the scaled default or a share, the text does not say).
+//! **Not built here, owed by name in the emitted plan:** the thumb and web 1 ([`OWED_THUMB`]: the
+//! text this module was built from placed neither the thumb's joint at the wrist's side across nor
+//! in depth, and gave its direction twice, which did not agree), carried as
+//! [`SourceRange::Owed`] on the index MCP's `across` (the thumb's side of the row); the thickness
+//! ([`OWED_THICKNESS`]), carried as [`SourceRange::Owed`] on the chain's `breadth_scale` (which
+//! rides on the index MCP too). So `homo::plan_for` and `sight_nodes` list both on each hand.
+//! **The turn** (6 degrees, the engine's own rest pose) is [`SourceRange::Unresolved`]
+//! ([`POSE_UNRESOLVED`]) on every digit's `turn`. **Source ranges:** otherwise the text states none
+//! for a finger's number, so each is [`SourceRange::NotSourced`] (section 11's rule would read a
+//! human range off Greiner's SDs; on which quantity, the scaled default or a share, the text does
+//! not say).
 
 use super::Homo;
 use crate::nervus::planum::{Chain, Digit, Feature, Point};
-use crate::nervus::vinculum::{Age, Count, Kind, Licence, Number, Sample, Sexes, Size, Source, Statistic, Target};
+use crate::nervus::vinculum::{Age, Count, Kind, Licence, Number, Sample, Sexes, Size, Source, SourceRange, Statistic, Target};
 use crate::dmath;
 use specula_core::numerus::Unit;
 use specula_corpus::Sex;
@@ -49,9 +58,12 @@ use std::fmt;
 pub const B10_GREINER: &str = "B10-measured-landmarks-hands-feet-trunk.section2_1";
 /// What the thumb and the thumb's web wait on (the text's silence on the thumb's base).
 pub const OWED_THUMB: &str = "fabrica.6.thumb";
-/// What the fingers' thickness waits on: Greiner's joint circumferences typed (section 12,
-/// request 1).
-pub const OWED_THICKNESS: &str = "fabrica.12.request1";
+/// What the fingers' thickness waits on (section 12: Greiner's joint circumferences, from which
+/// section 6 derives it).
+pub const OWED_THICKNESS: &str = "fabrica.12.thickness";
+/// What the fingers' turn waits on: the 6 degrees are the engine's own rest pose, unresolved
+/// against the survey's (section 12).
+pub const POSE_UNRESOLVED: &str = "fabrica.12.pose";
 
 /// The digits built, in order across the hand from the thumb's side.
 pub const DIGITS: [&str; 4] = ["index", "middle", "ring", "little"];
@@ -149,11 +161,15 @@ struct Faults {
     spread_wide: bool,
     /// The breadths not scaled by `hand_breadth`.
     breadth_unscaled: bool,
+    /// The little finger's MCP put behind the wrist (its distance from the wrist negated).
+    mcp_behind_wrist: bool,
+    /// The little finger's MCP put a whole hand's breadth off the axis, away from the thumb.
+    little_out: bool,
 }
 
 #[cfg(test)]
 thread_local! {
-    static FAULTS: std::cell::Cell<Faults> = const { std::cell::Cell::new(Faults { printed_distal: false, medial_negative: false, unsplit: false, tip_from_knuckle: false, spread_wide: false, breadth_unscaled: false }) };
+    static FAULTS: std::cell::Cell<Faults> = const { std::cell::Cell::new(Faults { printed_distal: false, medial_negative: false, unsplit: false, tip_from_knuckle: false, spread_wide: false, breadth_unscaled: false, mcp_behind_wrist: false, little_out: false }) };
 }
 
 fn faults() -> Faults {
@@ -195,7 +211,8 @@ pub struct Finger {
     pub segments: [f64; 3],
     /// The PIP and DIP breadths.
     pub breadths: [f64; 2],
-    /// The MCP's offset toward the thumb (the hand bone's side).
+    /// The MCP's offset from the hand bone's axis toward the thumb (the hand bone's side); the
+    /// middle's is not 0 (the row is centred on the bone, not on the middle).
     pub across: f64,
     /// Turned out from the middle, degrees.
     pub turn: f64,
@@ -245,11 +262,17 @@ impl Hand {
         let breadth_scale = if fault.breadth_unscaled { 1.0 } else { breadth / cm(HAND_BREADTH[row]) };
         let pip = |d: usize| breadth_scale * cm(PIP_BREADTH[row][d]);
         // The knuckles: index at the thumb's edge less half its breadth, little at the other edge
-        // less half its own, middle and ring evenly between.
+        // less half its own, middle and ring evenly between. The row is centred on the hand bone,
+        // so the middle's MCP is not on the bone's axis: it lies a third of the way from the index
+        // to the little, 10.35; 9.21 mm toward the thumb on the median man; woman. The frame's
+        // knuckle gives the row's place along the hand only.
         let span = if fault.spread_wide { 2.0 * breadth } else { breadth };
         let (first, last) = (span / 2.0 - pip(0) / 2.0, -span / 2.0 + pip(3) / 2.0);
         let finger = |d: usize| {
-            let from_wrist = knuckle - scale * cm(METACARPAL[row][1] - METACARPAL[row][d]);
+            let mut from_wrist = knuckle - scale * cm(METACARPAL[row][1] - METACARPAL[row][d]);
+            if fault.mcp_behind_wrist && d == 3 {
+                from_wrist = -from_wrist;
+            }
             let base = if fault.tip_from_knuckle { knuckle } else { 0.0 };
             let tip_from_wrist = base + link * HEIGHT[row][d] / HEIGHT[row][1];
             let length = tip_from_wrist - from_wrist;
@@ -259,7 +282,8 @@ impl Hand {
             if fault.medial_negative && d == 2 {
                 segments[1] = -segments[1];
             }
-            Finger { from_wrist, tip_from_wrist, length, segments, breadths: [pip(d), breadth_scale * cm(DIP_BREADTH[row][d])], across: first + (last - first) * d as f64 / 3.0, turn: TURN[d] }
+            let across = if fault.little_out && d == 3 { -breadth } else { first + (last - first) * d as f64 / 3.0 };
+            Finger { from_wrist, tip_from_wrist, length, segments, breadths: [pip(d), breadth_scale * cm(DIP_BREADTH[row][d])], across, turn: TURN[d] }
         };
         let fingers = [finger(0), finger(1), finger(2), finger(3)];
         // A digit's axis offset toward the thumb at a height above the wrist.
@@ -314,6 +338,7 @@ impl Hand {
         let filed = |name: &str, value: f64| Number::new(name, value, m, Source::Filed(B10_GREINER.to_owned())).with_sample(greiner_sample(row));
         let own = |name: &str, value: f64, unit: Unit| Number::new(name, value, unit, Source::Engine);
         let corpus = |name: &str, value: f64, unit: Unit, dim: &str| Number::new(name, value, unit, Source::Corpus(dim.to_owned()));
+        let owed = |item: &str| SourceRange::Owed { item: item.to_owned() };
         let cm = |v: f64| v / 100.0;
         let kb = self.knuckle;
         // A step of `l` along a finger turned by `turn` degrees, as a point's `t` and offset.
@@ -336,8 +361,10 @@ impl Hand {
                     filed("tip_from_wrist", f.tip_from_wrist),
                     filed("height_filed", cm(HEIGHT[row][d])),
                     filed("length", f.length),
-                    own("across", f.across, m),
-                    own("turn", f.turn, deg),
+                    // The index's across: the thumb's side of the row, where the thumb and web 1
+                    // are owed.
+                    if d == 0 { own("across", f.across, m).with_range(owed(OWED_THUMB)) } else { own("across", f.across, m) },
+                    own("turn", f.turn, deg).with_range(SourceRange::Unresolved { item: POSE_UNRESOLVED.to_owned() }),
                 ];
                 let segment = |k: usize, name: &str, printed: f64, breadth: Option<(f64, f64)>| {
                     let mut v = vec![filed(name, f.segments[k]), filed(&format!("{name}_filed"), cm(printed))];
@@ -372,7 +399,8 @@ impl Hand {
             corpus("knuckle", self.knuckle, m, "hand"),
             corpus("scale", self.scale, r, "hand"),
             filed("tip_to_wrist_filed", cm(TIP_TO_WRIST[row])),
-            corpus("breadth_scale", self.breadth_scale, r, "hand_breadth"),
+            // The breadths' scale; the thickness beside the breadths is owed.
+            corpus("breadth_scale", self.breadth_scale, r, "hand_breadth").with_range(owed(OWED_THICKNESS)),
             filed("hand_breadth_filed", cm(HAND_BREADTH[row])),
         ];
         let chain = Chain { name: "fingers".into(), parent: "hand_l.tail".into(), target: Target::Own, digits, numbers: chain_numbers, numbers_only: true, twinned: true };
