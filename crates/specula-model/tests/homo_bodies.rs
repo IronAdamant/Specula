@@ -846,7 +846,11 @@ fn the_face_emits_over_review_4s_grid() {
 /// thumb's base over the grid as section 12, "The thumb, placed", part 8 prints it (mm, to its
 /// hundredths): landmark 41 at least 28.20; 24.85 inside the hand's radial edge and 42.09; 38.68
 /// inside its ulnar edge (man; woman), its across from the hand bone's axis from −3.09 to +12.27;
-/// −1.59 to +10.37 and from the middle finger's axis from −13.97 to +2.71; −11.35 to +1.75.
+/// −1.59 to +10.37 and from the middle finger's axis from −13.97 to +2.71; −11.35 to +1.75. And
+/// under the fingers' lengths as corrected on 2026-12-08 (section 6, "What else the correction
+/// moves"), the least margins to the text's thousandths: `hand_length` over the tips 8.778, 1.670,
+/// 8.876, 26.450; 8.442, 1.503, 9.034, 26.050, the thumb's tip below the index's PIP 28.819;
+/// 26.282, and the least segment 12.421; 11.938.
 #[test]
 #[ignore = "about 4 minutes, as the face's sweep above: each of 4,476 bodies is made and its plan emitted; run with --include-ignored"]
 fn the_fingers_emit_over_review_4s_grid() {
@@ -858,10 +862,23 @@ fn the_fingers_emit_over_review_4s_grid() {
     let mut margins = [[f64::INFINITY; 2]; 2];
     let mut bone = [[f64::INFINITY, f64::NEG_INFINITY]; 2];
     let mut middle = [[f64::INFINITY, f64::NEG_INFINITY]; 2];
+    // Section 6, "What else the correction of 2026-12-08 moves" (mm): per sex, each finger's least
+    // margin of `hand_length` over its tip's height, the thumb's tip's least margin below the
+    // index's PIP, and the least segment of the four fingers.
+    let mut tips = [[f64::INFINITY; 4]; 2];
+    let mut below_pip = [f64::INFINITY; 2];
+    let mut segment = [f64::INFINITY; 2];
     for (name, body) in &grid {
         let man = Homo::new(body, &homo::SHAPING);
         if let Ok(hand) = homo::manus::Hand::of(&man) {
             let row = usize::from(body.sex() == Sex::Female);
+            for (k, f) in hand.fingers.iter().enumerate() {
+                tips[row][k] = tips[row][k].min((hand.length - f.tip_from_wrist) * 1000.0);
+                segment[row] = f.segments.iter().fold(segment[row], |a, s| a.min(s * 1000.0));
+            }
+            let index = &hand.fingers[0];
+            let (_, cos) = specula_model::dmath::sin_cos_deg(index.turn);
+            below_pip[row] = below_pip[row].min((index.from_wrist + index.segments[0] * cos - hand.thumb.tip_from_wrist) * 1000.0);
             let (across, half) = (hand.thumb.across * 1000.0, hand.breadth * 500.0);
             margins[row] = [margins[row][0].min(half - across), margins[row][1].min(half + across)];
             let from_middle = across - hand.fingers[1].across * 1000.0;
@@ -893,6 +910,16 @@ fn the_fingers_emit_over_review_4s_grid() {
     let got = [0, 1].map(|row| [margins[row][0], margins[row][1], bone[row][0], bone[row][1], middle[row][0], middle[row][1]].map(printed));
     let text = [["28.20", "42.09", "-3.09", "12.27", "-13.97", "2.71"], ["24.85", "38.68", "-1.59", "10.37", "-11.35", "1.75"]].map(|r| r.map(str::to_owned));
     assert_eq!(got, text, "the thumb's base over the grid (man; woman: radial and ulnar margins, across from the bone, from the middle)");
+    // Section 6's least margins over the grid after the correction of 2026-12-08, to the text's
+    // thousandths (man; woman): hand_length over each tip (index, middle, ring, little), the
+    // thumb's tip below the index's PIP, and the least segment.
+    let thousandths = |x: f64| format!("{x:.3}");
+    let got = [0, 1].map(|row| {
+        let [a, b, c, d] = tips[row];
+        [a, b, c, d, below_pip[row], segment[row]].map(thousandths)
+    });
+    let text = [["8.778", "1.670", "8.876", "26.450", "28.819", "12.421"], ["8.442", "1.503", "9.034", "26.050", "26.282", "11.938"]].map(|r| r.map(str::to_owned));
+    assert_eq!(got, text, "the fingers' least margins over the grid (man; woman: hand_length over the index's, middle's, ring's and little's tips, the thumb's tip below the index's PIP, the least segment)");
 }
 
 /// The toes over review 4's grid (FABRICA section 12, "The toes, placed", build item 24): every
