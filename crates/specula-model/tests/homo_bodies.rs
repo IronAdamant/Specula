@@ -839,6 +839,62 @@ fn the_face_emits_over_review_4s_grid() {
     assert_eq!(printed, [["8.120", "14.662"], ["8.629", "15.868"]].map(|r| r.map(str::to_owned)), "{set:?}");
 }
 
+/// The fingers over review 4's grid (FABRICA, "Features at the nodes", build item 23): every body
+/// the corpus accepts makes the hands' numbers, no relation refused, and the person's whole plan
+/// (face and hands) emits on its skeleton, the right hand the left's twins, 58 hand nodes on each
+/// (no mesh is built: the nodes are asked points). A refusal is listed with its body. And the
+/// thumb's base over the grid as section 12, "The thumb, placed", part 8 prints it (mm, to its
+/// hundredths): landmark 41 at least 28.20; 24.85 inside the hand's radial edge and 42.09; 38.68
+/// inside its ulnar edge (man; woman), its across from the hand bone's axis from −3.09 to +12.27;
+/// −1.59 to +10.37 and from the middle finger's axis from −13.97 to +2.71; −11.35 to +1.75.
+#[test]
+#[ignore = "about 4 minutes, as the face's sweep above: each of 4,476 bodies is made and its plan emitted; run with --include-ignored"]
+fn the_fingers_emit_over_review_4s_grid() {
+    use specula_model::nervus::{planum, sectio::Skeleton, vinculum};
+    let grid = review_grid();
+    let mut refused = Vec::new();
+    // Per sex (male, female): the least radial and ulnar margins, and 41's across from the bone
+    // and from the middle's axis (least, most), mm.
+    let mut margins = [[f64::INFINITY; 2]; 2];
+    let mut bone = [[f64::INFINITY, f64::NEG_INFINITY]; 2];
+    let mut middle = [[f64::INFINITY, f64::NEG_INFINITY]; 2];
+    for (name, body) in &grid {
+        let man = Homo::new(body, &homo::SHAPING);
+        if let Ok(hand) = homo::manus::Hand::of(&man) {
+            let row = usize::from(body.sex() == Sex::Female);
+            let (across, half) = (hand.thumb.across * 1000.0, hand.breadth * 500.0);
+            margins[row] = [margins[row][0].min(half - across), margins[row][1].min(half + across)];
+            let from_middle = across - hand.fingers[1].across * 1000.0;
+            bone[row] = [bone[row][0].min(across), bone[row][1].max(across)];
+            middle[row] = [middle[row][0].min(from_middle), middle[row][1].max(from_middle)];
+        }
+        let plan = match homo::plan_for(&man) {
+            Ok(p) => p,
+            Err(e) => {
+                refused.push(format!("{name}: {e}"));
+                continue;
+            }
+        };
+        let s = Skeleton::of_body(&man.recipe(homo::RESOLUTION)).expect("the skeleton");
+        let (nodes, _) = vinculum::homo_nodes(&man, &s);
+        match planum::emit(&plan, &s, &nodes) {
+            Ok(out) => {
+                let hands = out.iter().filter(|n| n.name.starts_with("hand_")).count();
+                if hands != 2 * homo::manus::HAND_NODES {
+                    refused.push(format!("{name}: {hands} finger nodes"));
+                }
+            }
+            Err(e) => refused.push(format!("{name}: {e}")),
+        }
+    }
+    assert!(refused.is_empty(), "{} of {} bodies refused:\n{}", refused.len(), grid.len(), refused.join("\n"));
+    assert_eq!(grid.len(), 4476);
+    let printed = |x: f64| format!("{x:.2}");
+    let got = [0, 1].map(|row| [margins[row][0], margins[row][1], bone[row][0], bone[row][1], middle[row][0], middle[row][1]].map(printed));
+    let text = [["28.20", "42.09", "-3.09", "12.27", "-13.97", "2.71"], ["24.85", "38.68", "-1.59", "10.37", "-11.35", "1.75"]].map(|r| r.map(str::to_owned));
+    assert_eq!(got, text, "the thumb's base over the grid (man; woman: radial and ulnar margins, across from the bone, from the middle)");
+}
+
 /// The held bodies whose seat's tape reads furthest over the buttock girth (review 4's grid; the
 /// test above): the man of 1.554 m and 87.8 kg with `waist` +3 (1.904%, the worst held) and with
 /// `hips` +3 (1.644%, the worst of another trait). Each is held, builds closed, says nothing, and

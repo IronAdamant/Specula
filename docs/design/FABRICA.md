@@ -2096,7 +2096,9 @@ straight distance, and the menton lies 18 to 19 mm behind the sellion, so its he
 it is 94.1 against 101.0 on the man, 88.1 against 95.7 on the woman), so both squares fall as `y`
 rises and `h` is strictly monotone; `h(y_S − L) > 0` and `h(y_S − 0.9 L) < 0` (on the man
 12,223 against 15,031); so one root, found by bisection to 1e-9 m (at most 64 halvings):
-`y_M` = −103.8; −94.1, `f_M` = 82.0; 77.6 (the table's). The head's height `y_V − y_M` is then
+`y_M` = −103.8; −94.1, `f_M` = 82.0; 77.6 (the table's). (The premise `f_M(y) < f_S` is false
+under item (f)'s anchors, and on 580 grid bodies today: section 11, "Item (f)'s text", 3, replaces
+it with `h′(y) = −2(y_S − f_S y / f_M(y))`, negative wherever `y < 0 < y_S`.) The head's height `y_V − y_M` is then
 234.8; 220.6. **The head-height target in `homo_unheld` adds the straight face length as if it were
 vertical** (236.4; 222.0): it reads 0.7% and 0.6% long against this construction, inside its 1%
 but most of it; build item 10 sets the target to `y_V − y_M`.
@@ -2508,63 +2510,83 @@ rig bones, one a joint (decision 2):
 - the thumb (`hand_l.thumb`): metacarpal (from its joint at the wrist's side), proximal, distal.
 
 **Lengths (corrected, C5).** The middle finger's MCP is **the frame's knuckle**, where the hand bone
-ends: 0.459 of the hand link from the wrist (`body.rs:491`), 87.7; 82.3 mm. Its chain runs to the
-measured tip: MCP to tip = hand link − wrist to knuckle = 191.3 − 87.7 = **103.6**; 179.3 − 82.3 =
-**97.0**, split by Greiner's middle-finger links (A9 section 2: 50.0 : 24.1 : 25.9 men, 49.6 : 25.0
+ends: 86.2/187.9 = 0.45875; 78.0/170.1 = 0.45856 of the hand link from the wrist (`body.rs:491`),
+87.8; 82.2 mm (87.765; 82.240). Its chain runs to the measured tip: MCP to tip = hand link − wrist
+to knuckle = 191.3 − 87.8 = **103.5**; 179.3 − 82.2 = **97.1** (103.545; 97.106), split by Greiner's
+middle-finger links (A9 section 2: 50.0 : 24.1 : 25.9 men, 49.6 : 25.0
 : 25.4 women). The other digits' MCPs lie behind the middle's by Greiner's metacarpal link
 differences (index 7.8, ring 6.5, little 10.7 mm on the man, scaled by the hand link over
 Greiner's), and their tips at Greiner's tip heights as shares of the middle finger's (index 0.927,
 ring 0.928, little 0.749, thumb 0.517 on the man, 0.928, 0.925, 0.743, 0.521 on the woman: A9's
 "fingertip heights as share of D3 height", read here as heights above the wrist crease, which the
-item checks against A9's definition); each chain is split by that digit's own links in A9. (The old text ran the chain from
+item checks against A9's definition); each chain is split by that digit's own links in A9. Those
+shares fix each chain's length (tip share − MCP, as if straight along the hand), and the lengths
+stay as filed: in the rest pose's turn (below) a tip falls short of its share by the chain × (1 −
+cos 6°), 0.53, 0.53, 0.36 on the man's index, ring and little, 0.51, 0.49, 0.34 on the woman's,
+and that shortfall is reported as a comparison, not held as a constraint (section 12, reading (d)).
+(The old text ran the chain from
 `palm_length`, a landmark that is neither Greiner's nor the frame's knuckle: its PIP lay about 155
 mm from the wrist against Greiner's 139, or its tip 27 mm short.)
 
-| Digit (man, with the scale shown as 1; the item scales) | MCP from the wrist | Tip from the wrist | MCP to tip | Proximal : middle : distal |
+| Digit (the median man, at his scale: hand link 191.31 over Greiner's 194.5, 0.983601; corrected to Greiner's rows, section 12) | MCP from the wrist | Tip from the wrist | MCP to tip | Proximal : middle : distal, mm |
 |---|---|---|---|---|
-| middle | 87.7 | 191.3 | 103.6 | 51.8 : 25.0 : 26.8 |
-| index | 79.9 | 177.3 | 97.4 | A9's index links (its distal flagged: A9 notes a likely duplicated page) |
-| ring | 81.2 | 177.5 | 96.3 | 49.5 : 22.8 : 27.7 (A9, D4 men) |
-| little | 77.0 | 143.3 | 66.3 | 48.1 : 20.3 : 31.6 (A9, D5 men) |
+| middle | 87.8 | 191.3 | 103.5 | 51.8 : 24.9 : 26.8 |
+| index | 80.1 | 177.4 | 97.3 | 54.6 : 20.3 : 22.4 (its distal derived, 2.49 cm: section 12, flag (a)) |
+| ring | 81.4 | 177.6 | 96.2 | 47.7 : 21.9 : 26.7 |
+| little | 77.2 | 143.3 | 66.1 | 31.8 : 13.4 : 20.9 |
 
-The woman's middle: 48.1 : 24.3 : 24.6 (97.0); her middle PIP at 82.3 + 48.1 = 130.4 mm, the man's
-at 139.5 against Greiner's 139. The thumb's links are used as A9 files them (metacarpal 8.23,
-proximal 2.11, distal 3.45 cm on the man, summing to Greiner's tip to wrist crease), flagged: A9
-notes the proximal and distal are inverted against the bones, by Greiner's landmarks. **Greiner and
+The woman's middle: 48.1 : 24.3 : 24.7 (97.1); her middle PIP at 82.24 + 48.12 = 130.4 mm, the
+man's at 139.5 against Greiner's 139.4 as printed (8.46 + 5.48 cm; 137.1 at his scale). The thumb
+is placed in section 12, "The thumb, placed" (its links as spacings along one measured axis,
+flag (b)). **Greiner and
 the corpus disagree on the palm** (A9, "Sources disagree": different landmarks); the frame's
-knuckle and the corpus's hand link are kept, so the hand's held length does not move. The knuckle
-joints of II to V lie across `hand_breadth` (the four centres spread evenly across it less half a
-finger's breadth at each side: the engine's own).
+knuckle and the corpus's hand link are kept, so the hand's held length does not move. **The
+frame's knuckle gives the knuckle row's place along the hand; across, the four centres are spread
+evenly over `hand_breadth`, centred on the hand bone** (the first at `B`/2 less half the index's
+PIP breadth, the last at −`B`/2 plus half the little's, the two between at even steps: the engine's
+own). That puts the middle's MCP 10.35; 9.21 mm toward the thumb on the median two (8.64 to 12.52;
+7.95 to 10.89 over review 4's grid of 4,476 bodies), off the frame's knuckle across. The row is
+centred because the palm is (`homo.rs`'s knuckles station is centred on the bone, its breadth the
+hand's): with the middle on the bone's axis the little finger's knuckle centre would lie past the
+palm's edge on every one of the 4,476 bodies (−45.11 against −44.13; −40.18 against −39.08 on the
+median two). Labelled the engine's own, to be revisited with the rig's item (27) and with any
+source that places the metacarpal heads across (section 12, "The thumb, placed", reading (b)). The
+relation stays "knuckle within `hand_breadth`/2".
 
 **Sections.** At PIP and DIP: breadth from Greiner (index PIP 2.30, DIP 2.01 cm on the man, and so
 for each), scaled by `hand_breadth`; **thickness derived** from Greiner's circumference at the same
 joint and that breadth, as `homo` already derives a palm's depth from a breadth and a girth
 (`other_half`: an ellipse). The tip: the distal's least half size, so its cap ends at the measured
-tip (`homo.rs:860`'s rule). **Rest pose:** straight, each finger turned out from the middle by the
-engine's own 6 degrees, the thumb at the engine's own 40 degrees from the index in the palm's
-plane; straight joints are the case the skin's widths are read in (the knee's).
+tip (`homo.rs:860`'s rule). The thickness is derived in section 12, "The fingers' thickness,
+derived" (item `fabrica.12.thickness`: the depth of the ellipse of each joint's breadth and girth,
+at nine joints; owed in code until built). **Rest pose:** straight, each finger's axis at the engine's own 6 degrees
+from the middle's, **unresolved** (item `fabrica.12.pose`: Greiner's rows read the thumb's way give
+a wider spread; section 12, reading (d)); the thumb at 43.21; 42.38 degrees from the hand's axis in
+the palm's plane, the engine's frame convention read from two measured rows (section 12, "The
+thumb, placed"; the first text's 40 degrees from the index is withdrawn as a convention choice). The
+rest pose so mixes the survey's thumb convention with an unsurveyed finger spread until
+`fabrica.12.pose` is resolved. Straight joints are the case the skin's widths are read in (the
+knee's).
 
-**Nodes:** each joint (`hand_l.index.mcp`, `.pip`, `.dip`: `Joint`), each `tip` (`extreme` of the
-distal along the finger), each `nail` (a `Place` on the distal's back at t 0.6, numbers `width` 0.8
+**Nodes:** each joint (`hand_l.index.mcp`, `.pip`, `.dip`: `Place`, since the plan takes only
+`Place` or `Extreme` as a child), each `tip` (`extreme` of the
+distal along the finger), each `nail` (a fifth node of the digit, hanging from its `tip`; the nodes
+view draws a tip-to-nail link; a `Place` on the distal's back at t 0.6, numbers `width` 0.8
 of the DIP breadth and `length` 0.5 of the distal link: the engine's own estimates until R9-B2's S4
 tables are read; "no defined measure yet" for both, since a nail's relief is under any grid), and
-the webs (`hand_l.web_1` to `web_4`, `extreme` of the crease between two proximal phalanges toward
+the webs (`hand_l.web.1` to `.4`: the emitter's names have three words; `extreme` of the crease between two proximal phalanges toward
 the wrist, at Greiner's crotch heights as shares of the middle finger's height, 0.356, 0.569,
 0.566, 0.498 on the man).
 
-**Toes** (`foot_l.hallux`, `.toe_2` to `.toe_5`). The hallux's external length is the corpus's,
-`foot_length − ball_of_foot_length` = 70.2; 64.2, **assuming the first toe is the longest** (A4: a
-foot whose second toe is longer is not modelled). The fifth's is Parham's (A10: heel to the fifth
-toe's tip less heel to the outside ball, 50.6; 46.5, scaled by `foot_length`). The knuckle joints
-(MTP) lie on the line from the first metatarsal's head (at `ball_of_foot_length`) to the fifth's
-(Parham's outside ball length, scaled); the tips of toes 2 to 4 on the arc through the hallux's tip
-and the fifth's (the engine's own: a circle through the two tips and tangent to the foot's axis at
-the longer). Breadths: Parham's first-to-third toes' breadth (71.9; 64.4) split 0.40 : 0.30 : 0.30
-(the engine's own), toes 4 and 5 at 0.8 and 0.7 of toe 3's (the engine's own); heights: Parham's
-first toe height and greatest toe height (22.0, 25.5; 19.4, 23.0), scaled by `foot_length`. **In the
-field, one part a toe** (toes do not curl one by one in any motion the engine has); **in the rig,
-one bone a foot**, `toes_l`, at the MTP line (decision 2). Nodes: `base` (`Joint`), `tip`
-(`extreme` forward), `nail` per toe.
+**Toes** (`foot_l.hallux`, `.toe_2` to `.toe_5`). **Placed in section 12, "The toes, placed"**,
+which replaces this paragraph's first text (the hallux from `foot_length − ball_of_foot_length`,
+the fifth from Parham's outside ball, the tips of toes 2 to 4 on an arc, toes 4 and 5 at 0.8 and 0.7
+of toe 3's breadth, nodes `base`, `tip`, `nail`): the tips are Seal's shares of the hallux's, the
+bases lie on the ball line at shares of the ball's breadth that fill it (the first text's breadths
+overfilled it), and the interphalangeal joints and the nails are owed. Kept from it: the hallux the
+longest (A4), Parham's first toe height and greatest toe height scaled by `foot_length`, **in the
+field, one part a toe** (toes do not curl one by one in any motion the engine has), and **in the
+rig, one bone a foot**, `toes_l`, at the MTP line (decision 2).
 
 **Field parts and rig bones are counted apart (C12).** `caro::MAX_PARTS` (64) counts parts of one
 field; the rig's bones are limited by `sectio::MAX_BONES` (64) and the rig's own 255.
@@ -2683,9 +2705,9 @@ plate 3.4; the woman's cells are about 6% smaller):
 | brow ridge, lips | about 8 to 12 (estimates) | joined | no | no | yes; shaped at ≤ 2 to 3 mm |
 | ear, as a plate | 6 (thickness, estimate) | plate | no | no | yes (6 ≥ 3.1); shaped needs ≤ 1.5 |
 | eyeball's exposed part, lids | 2 to 4 | ball, plates | no | no | **waits for text item O** (section 4); lids at 2.3 mm only |
-| fingers | 22.5 to 14.7 (Greiner's breadths, middle PIP to little DIP) | rods | no | the man's index and middle at PIP (22.5, 22.0) only, not their tips | yes (≥ 4.8); shaped at ≤ 3.7 to 5.6 |
+| fingers | 22.5 to 14.7 (Greiner's breadths, middle PIP to little DIP) | rods | no | the man's index and middle at PIP (22.5, 22.0) only, not their tips (wrong by breadths and by depths: superseded by section 12, "The fingers' thickness, derived", part 4) | yes (≥ 4.8); shaped at ≤ 3.7 to 5.6 |
 | gaps between fingers at rest | 5 to 10 (the spread, estimate) | plate of air | no | no | yes (≥ 3.4) |
-| toes | 15 to 29 (breadths), 22.0 and 25.5 (heights) | rods | no | the hallux (22.0 ≥ 18.1); others at the edge | yes |
+| toes | 29.0 to 13.7; 26.1 to 12.8 (breadths, the engine's own shares), 22.1 and 25.6; 19.6 and 23.2 (heights, toes 1 and 2 only) (section 12, "The toes, placed", part 9) | rods | no | the hallux and toe 2 only (toe 3: no height filed; toes 4 and 5 under 18.1) | yes, once toes 3 to 5 have heights |
 | nails | about 0.5 (relief) | relief | no | no | no: never by these grids |
 | nostrils, an open mouth, the ear's folds | | carved | no | no | no: G1 |
 
@@ -2922,7 +2944,7 @@ yet, and a number below is trusted only once its precondition is read):
 22. **Calibration and seeded faults of the feature nodes** (section 8's list). Depends on 12, 18.
 23. **Fingers' numbers and nodes, in numbers only** (section 6's chains from the frame's knuckle,
     lengths, sections, nodes); the hand's held length, breadth and girth unchanged. Depends on 1, 3.
-24. **Toes' numbers and nodes, in numbers only.** Depends on 1, 3.
+24. **Toes' numbers and nodes, in numbers only** (section 12, "The toes, placed": the frame, the bases, the tips, the heights, 13 nodes a foot, the relations and the source ranges). Depends on 1, 3.
 25. **Fingers and toes in the field of the study hand and foot.** Depends on 16, 23, 24.
 26. **Styles as presets** (section 5's two tables as recipe words): each validated, each held asked
     against got for what is admitted. Depends on 18.
@@ -3099,7 +3121,7 @@ rounded): `f_S` 100.98; 95.72, `f_Sn` 104.00; 98.79, `f_M` 82.00; 77.63, `y_M` �
 | P18 | chin `forward` (derived from `r_ch`) | −10.01; −9.16 behind the stomion | Celebi Table 2 (measured): G vertical to Sn 5.2 ± 3.7; 5.8 ± 4.0, to Pg′ −1.9 ± 7.6; −3.5 ± 6.9: **Pg′ 7.1; 9.3 behind Sn** (B10's difference of means) | **kept, unresolved.** Ours, the pogonion behind the subnasale: `f_Sn` − (`f_M` + `r_ch`) = 104.00 − 92.00 = **12.0**; 98.79 − 87.63 = **11.2**: 4.9; 1.9 farther back than Celebi's means. Celebi's horizontal is 7° above sella–nasion; how it lies against our frame is not known (the first draft's "3° between frames" had no source and is removed); a tilt `φ` moves this by 59.2 sin `φ`; 53.4 sin `φ` (3.1; 2.8 at 3°, A6's example). Taking Celebi asks `r_ch` = 104.00 − 7.1 − 82.00 = 14.9; 98.79 − 9.3 − 77.63 = 11.9 | unresolved, see item (g) | **consistent with Celebi; kept** (pending (g), listed). For any correlation the difference's SD lies in [3.9, 11.3]; [2.9, 10.9]; taking the bound's lower ends, the man lies at most 1.26 SD from Celebi's mean and the woman at most 0.66 SD, so both sexes get the same verdict. Celebi's value breaks no relation (with `r_ch` 14.9; 11.9 the order of heights holds and no validity relation fails); it is kept only because taking it moves the chin DISTANCE_FIELDS 7.16 (e) was worked on, which item (g) redoes. B10 compared Pg′ with our "behind the lips"; the measure is behind Sn |
 | F1 | face `scale` | 1 | a style number | kept | not sourced | stays own |
 | F2 | face `join` | 0.003 | G2's width, not a measurement | kept | not sourced | stays own |
-| F3 | eye `drop` (A1) | 0; 0 | Young #46, #111 (design values, male): the ectocanthus 120, the sellion 108 under the vertex: **the sellion 12 above the eye's outer corner** (small 12, large 12) | **0, kept, unresolved (listed).** `drop` is the pupil below the sellion (section 5; `y_p = y_s − eye_drop` in the code), and the code puts the outer corner (`opening`/2) sin `tilt` above the pupil: 0.996; 0.966 today, 1.257; 1.472 with F6's tilt. Young scaled by `tragion_top_of_head` over #129: the sellion 12 × 131.1/135 = 11.65; 12 × 126.5/135 = 11.24 above the corner (the woman: the man's ratio, her dimension), so Young's `drop` is 11.65 + 1.26 = **12.91**; 11.24 + 1.47 = **12.72** | unresolved, see item (f) (Young's three sizes all read 12) | **contradicted, unresolved (listed).** A1 as coded puts the **pupil**, not the outer corner, at section 4's `y_E` (17.37; 17.54, the corpus's ectocanthion): the outer-corner node sits 0.996; 0.966 above the corpus's ectocanthion today and 1.26; 1.47 above it after F6 (at 18.63; 19.01), so F6 widens that gap by 0.26; 0.51. Taking Young's value (`drop` 12.91; 12.72 with the outer corner at `y_E`) puts the sellion at 29.02; 28.78, fails section 4's glabella check (the engine's own estimate, 10 to 25 above the sellion: 32.79 − 29.02 = 3.77; 31.62 − 28.78 = 2.84) and moves every height of section 4: text item (f). A6 moves this by 1.26 mm per 3°. Young's menton to vertex scaled, 228 × 0.9711 = 221.4; 228 × 0.9370 = 213.6, against our 234.8; 220.6 |
+| F3 | eye `drop` (A1) | 0; 0 | Young #46, #111 (design values, male): the ectocanthus 120, the sellion 108 under the vertex: **the sellion 12 above the eye's outer corner** (small 12, large 12) | **0, kept, unresolved (listed).** `drop` is the pupil below the sellion (section 5; `y_p = y_s − eye_drop` in the code), and the code puts the outer corner (`opening`/2) sin `tilt` above the pupil: 0.996; 0.966 today, 1.257; 1.472 with F6's tilt. Young scaled by `tragion_top_of_head` over #129: the sellion (12/135) × `tragion_top_of_head` = 11.66; 11.24 above the corner (the woman: the man's ratio, her dimension), so Young's `drop` is 11.66 + 1.26 = **12.91**; 11.24 + 1.47 = **12.71** | unresolved, see item (f) (Young's three sizes all read 12) | **contradicted, unresolved (listed).** A1 as coded puts the **pupil**, not the outer corner, at section 4's `y_E` (17.37; 17.54, the corpus's ectocanthion): the outer-corner node sits 0.996; 0.966 above the corpus's ectocanthion today and 1.26; 1.47 above it after F6 (at 18.63; 19.01), so F6 widens that gap by 0.26; 0.51. Taking Young's value (`drop` 12.91; 12.71 with the outer corner at `y_E`) puts the sellion at 29.03; 28.78, fails section 4's glabella check (the engine's own estimate, 10 to 25 above the sellion: 32.79 − 29.03 = 3.76; 31.62 − 28.78 = 2.84) and moves every height of section 4: text item (f). A6 moves this by 1.26 mm per 3°. Young's menton to vertex scaled, 228 × 0.97146 = 221.5; 228 × 0.93685 = 213.6, against our 234.8; 220.6 |
 | F4 | eye `set` | 0.012 | Young: as P5's sum. Wu (measured): the cornea 15.7 ± 1.8 ahead of the lateral orbital rim (Han Chinese) | **kept** | the sum's, P5 | **confirmed** as P5's sum. Wu is not convertible: the rim is not a node. Were the rim at the outer corner's depth (not shown), the cornea would lie 24.0 − 15.7 = 8.3 behind the sellion against `set` 12. **After build item (c)** `set` is derived, P5's sum less the radius (12; 11.1245 on the median two; 8.12 to 15.87 over the grid): "Item (c)'s text", below |
 | F5 | eye `height` | 0.35 opening (9.996; 9.695) | Vasanthakumar (measured): fissure height over the pupil 11.30 ± 1.66; 11.58 ± 1.65, width 31.08 ± 1.79; 29.90 ± 2.18 | **height/width of one table, by sex: 11.30/31.08 = 0.363578; 11.58/29.90 = 0.387291**, on our opening (B1 Table 3): × 28.56 = **10.38**; × 27.70 = **10.73**. The ratio, not the 11.30, keeps the fissure's shape on the opening we measure (11.30 on 28.56 would be 0.396). Gao (NC) reads 0.37; 0.39 (Caucasian): within 0.01 | (11.30 ± 4.98)/31.08, widened by the rounding rule 6.300/31.085 to 16.300/31.075 = [0.2027, 0.5245]; (11.58 ± 4.95)/29.90, widened 6.610/29.905 to 16.550/29.895 = [0.2210, 0.5536] (a human range of one South Indian sample, n 100 by sex) | **re-sourced** |
 | F6 | eye `tilt` (degrees) | 4; 4 | Vasanthakumar (measured): the angle from the line through the inner corners to the outer corner, 5.05 ± 2.47; 6.10 ± 2.85 | **5.05; 6.10**, as measured (the same definition as ours: inner to outer from level, front view). Gao (NC), read by B10 as 180° − its 2D angle: 0.8; 2.4 (Caucasian), 4.9; 6.0 (Chinese) | 5.05 ± 7.41, widened by the rounding rule 5.05 ± 7.43 = [−2.38, 12.48]; 6.10 ± 8.55, widened 6.10 ± 8.57 = [−2.47, 14.67] (a human range of one South Indian sample, n 100 by sex; another population can lie outside it: Gao's (NC) Caucasian men, 0.8 ± 2.75, reach −7.4, and such a face is reported, never refused) | **re-sourced** (South Indian; kept on the number) |
@@ -3256,13 +3278,13 @@ millimetres):
   the refusals named above. Depends on (a), (b).
 - (f) **Text item A1′: the face's heights and its depth from the tragion.** It resolves P1 and F3.
   (i) *Heights.* A1 as coded puts the pupil at the corpus's ectocanthion height `y_E`; Young puts the
-  sellion 11.65; 11.24 above the outer corner, `drop` 12.91; 12.72. Young's scaled heights also put
-  the subnasale 9.38; 6.30, the stomion 8.39; 4.32 and the menton 13.48; 6.96 higher than ours.
+  sellion 11.66; 11.24 above the outer corner, `drop` 12.91; 12.71. Young's scaled heights also put
+  the subnasale 9.37; 6.31, the stomion 8.37; 4.32 and the menton 13.45; 6.97 higher than ours.
   The assumptions in doubt are named: A1, and section 4's glabella check with its skull station
   `y_G`, both the engine's own. Both anchors are tested: the outer corner at `y_E` and the sellion
-  11.65; 11.24 above it (sellion 29.02; 28.78: `f_S` = √(126.8² − 74.7² − 29.02²) = 98.26;
-  √(120.0² − 70.2² − 28.78²) = 92.97; the glabella check reads 3.77; 2.84), and Young's
-  tragion-anchored sellion (26.22; 25.30 above `T`: `f_S` 99.05; 93.98; the check reads 6.57;
+  11.66; 11.24 above it (sellion 29.03; 28.78: `f_S` = √(126.8² − 74.7² − 29.03²) = 98.26;
+  √(120.0² − 70.2² − 28.78²) = 92.97; the glabella check reads 3.76; 2.84), and Young's
+  tragion-anchored sellion (26.23; 25.30 above `T`: `f_S` 99.04; 93.97; the check reads 6.56;
   6.32), each against Young's `f_S` scaled, 95.84; 91.18 (2.4 mm left on the first anchor, 3.2 on
   the second, for the man). Robbins's glabella, levelled, lies 29.85 above the tragion (mid male;
   small female 27.10, large male 33.15; tabulated 37), below today's `y_G` of 32.8: it does not
@@ -3270,12 +3292,13 @@ millimetres):
   eyes against the column, at `drop` 0 in "Item (c)'s text"), and the
   head-height target of `homo_unheld`, which adds the face length to the eye's height. (ii) *The
   face's depth from the tragion.* Measured from the tragion, our whole face lies in front of Young's
-  scaled: 5.14; 4.55 at the sellion, 4.60; 3.16 at the outer corner, 5.96; 5.86 at the glabella,
+  scaled: 5.14; 4.54 at the sellion, 4.60; 3.16 at the outer corner, 5.96; 5.86 at the glabella,
   while the frame-free checks agree (P1, P5). The item decides between moving the face's depths
   (`f_S`, `f_Sn`, `f_M`: section 4's `D_P`, `w_t`, A5 and A1; then every face node's depth:
   sellion, subnasale, stomion, menton, pogonion, chin sides, eyes, nose, mouth, brows, cheeks,
   glabella) and moving the tragion and `T` (A5; then `tragion_l`/`_r`, the gonion's `f_go` and the
   ear's nodes), and lists what hangs from each. Written and reviewed before build item 8. **Now.**
+  (Written below, "Item (f)'s text"; reviewed once and corrected after it.)
 - (g) **Text item: the chin against Celebi**, which P18 is kept pending: Celebi's means taken
   (`r_ch` 14.9; 11.9) or not, how Celebi's horizontal lies against our frame, and DISTANCE_FIELDS
   7.16 (e) redone for the new chin. After (f), whose heights it reads.
@@ -3349,7 +3372,7 @@ by 4e-4 mm; the effect on every figure here is under 0.001 mm). `x_e` = `interpu
 rounded). `opening` 28.56; 27.70 (section 5, B1 Table 3). The eyeball's `radius` 12.01; 11.72
 (section 5, B9). F5's ratio 0.363578; 0.387291, so `height` = 10.383784; 10.727960 (the table, F5).
 `c_lid` 3 (section 4, the engine's own). **`drop` 0: F3 is contradicted and unresolved** (Young
-gives 12.91; 12.72, which moves the pupil and the lid edge about 13 mm down, below station 5);
+gives 12.91; 12.71, which moves the pupil and the lid edge about 13 mm down, below station 5);
 everything in this part holds at `drop` 0 only, until text item (f). For the 7.1 reading, station
 4's half breadth is linear in height between stations 2 and 5 (section 4's table: 60.4537;
 55.7532) and station 7 is the table's (half breadth 20; front `head_length/2 + 4 − f_c`, at `y_G`
@@ -3408,6 +3431,304 @@ not give per body; the linear ones do not read station 7).
 still buried below the pupil, and section 4's conclusion stands (the eyes nodes and numbers only on
 the body; text item O before the eyes are built anywhere). Item (f) moves the pupil's height and
 with it every figure here (C3 is among what hangs from the heights).
+(Re-scoped by "Item (f)'s text", 9: under either buildable anchor the column covers the pupil itself.)
+
+**Item (f)'s text: the face's heights and its depth from the tragion** (2026-12-07, text only;
+nothing is built; reviewed once, by a reviewer's own recomputation, and corrected after it). It resolves item (f) in its own order. Millimetres, man; woman, on
+the median bodies (`Body::typical`), computed in f64 by section 4's construction with only the named
+input changed, and rounded here; "the grid" is review 4's 4,476 bodies drawn from the corpus rows
+as review 13's program does (no build). Young's heights are scaled by `tragion_top_of_head` over his
+#129 (135): 0.971457; 0.936854; his depths by `head_length` over his #59 (204): 0.977962; 0.930489.
+`set` is item (c)'s (`ρ` × head length − radius). The figures are the engine's arithmetic on filed
+numbers; every choice of the engine's own is marked.
+
+*Sources, or a mix of sources?* The sellion's rise of 11.66; 11.24 over the outer corner comes from
+Young's 12 alone (a design value, male). No corpus dimension constrains the sellion's height: the
+corpus has no vertex to menton and no sellion height (A1 says so). `menton_sellion_length` is held
+under every anchor by construction; `tragion_top_of_head` and, on the median, the eye height are
+held under A-ratio; the chin arc and the bizygomatic breadth do not move. So **no measured corpus
+dimension breaks.** The only thing that breaks is `homo.rs`'s head-height target, which is itself
+built on assumption A1 (the eye height plus a straight length taken as vertical), not a
+measurement. The mixing is narrower than "Young's head on the corpus's": A-ratio puts Young's 12
+on the corpus's outer corner, which sits 2.80; 3.48 above Young's scaled corner (vertex to corner
+113.78 in the corpus against 116.57 for Young scaled, the man).
+
+*(i) Heights.*
+
+**1. What the corpus pins: the outer corner.** Section 4 reads the corpus's `eye_height_sitting` as
+the ectocanthion's, so `y_E` = 17.37; 17.54 is the **outer corner's** height. The code puts the
+pupil there (`y_p = y_s − eye_drop`, `y_s = y_E`, `drop` 0), and the outer corner `k` = (`opening`/2)
+sin `tilt` above it: 0.996; 0.966 at tilt 4°, 1.257; 1.472 at F6's 5.05°; 6.10°. That is the code
+against its own source, whatever the sellion does. **Resolved: the outer corner at the anchor of 3
+below, the pupil `k` under it** (on the median, 16.11; 16.07). No filed source contradicts it. **To
+confirm from the source:** ANSUR II's definition of eye height, sitting (to the ectocanthus) and the
+head's posture in it are not filed in the library (the same request as A6's).
+
+**2. The sellion above the outer corner.** Young #46 − #111: 12 at all three sizes (117 − 105,
+120 − 108, 122 − 110). Scaled, `s` = (12/135) × `tragion_top_of_head` = 11.66; 11.24. No other filed
+source gives it (3D Facial Norms, NIOSH and Karaca give lengths, not heights); A1's 0 is the
+engine's own and is contradicted. Scaled instead by `menton_sellion_length` over Young's sellion to
+menton height (228 − 108 = 120), it would be 12.26; 11.31: inside the range of 5, not taken (the F3
+row's scale is kept).
+
+**3. Where the pair sits on the head (A1′).** Five anchors, each on the median two and the grid
+(section 4's order of heights, the sellion below the glabella station `y_G` included; `y_G` is the
+head bone's station at t 0.25, so a fixed share of `tragion_top_of_head`):
+
+| Anchor | outer corner | sellion | median sellion | grid |
+|---|---|---|---|---|
+| A1 kept, the corner moved (1 only) | `y_E` | `y_E` | 17.37; 17.54 | holds; contradicted by Young (2) |
+| A: per body | `y_E` | `y_E + s` | 29.03; 28.78 | **the sellion above `y_G` on 563 men and 799 women** |
+| B: Young's sellion from the tragion | `y_E` | (27/135) tth | 26.23; 25.30 | the pupil above the sellion on 12 women, a relation the plan's order list (`facies.rs`) does not hold, so nothing in code refuses them; the outer corner above the sellion on 80 women and 11 men; `s` per body −2.89 to 17.93, outside F3's range |
+| **A-ratio**: the median's share | `ρ_E` tth, `ρ_E` = 0.132453; 0.138654 (each sex's median `y_E` over its tth) | `ρ_E` tth + `s` | 29.03; 28.78 | holds on every body |
+| **B′**: Young's shares | (15/135) tth | (27/135) tth | 26.23; 25.30 (corner 14.57; 14.05) | holds on every body |
+
+*Why A fails.* `y_E` = tth − (`sitting_height` − `eye_height_sitting`) is a difference of three
+regressions, and it falls with stature: −0.0240 mm per mm (man), −0.0317 (woman) at a fixed weight
+(`ansur_data.rs`: the stature coefficients 0.01396 − 0.39328 + 0.35532; 0.01328 − 0.39404 +
+0.34909). Over the grid it runs 8.93 to 25.89 (men) and 8.06 to 27.63 (women): 0.067 to 0.205 and
+0.063 to 0.224 of tth. Young's ectocanthus above his tragion (#129 − #46) is 15 at all three sizes,
+over 205 mm of stature: a slope of 0 within ±0.0098 per mm by the rounding rule; the corpus's over
+the same span, at a fixed weight, is a fall of 4.9; 6.5. The glabella station does not follow
+`y_E`, so a per-body sellion crosses it. **Today's A1 drifts the same way:** over the grid the
+glabella stands 5.57 to 24.66 (men), 3.27 to 24.22 (women) above the sellion, so section 4's
+check of 10 to 25 already fails on part of the grid (it is pinned on the median only).
+
+*What each moves* (median; today is A1 as coded; A-ratio is A on the median two):
+
+| | today | A-ratio | B′ |
+|---|---|---|---|
+| sellion `y_S` | 17.37; 17.54 | 29.03; 28.78 | 26.23; 25.30 |
+| pupil `y_p` | 17.37; 17.54 | 16.11; 16.07 | 13.31; 12.58 |
+| subnasale; stomion | −34.63, −55.97; −30.66, −50.23 | −22.97, −44.32; −19.42, −38.98 | −25.77, −47.12; −22.91, −42.47 |
+| menton `y_M` | −103.80; −94.10 | −93.53; −84.22 | −96.14; −87.45 |
+| ours less Young: sellion, subnasale, stomion, menton | −8.86, −9.37, −8.37, −13.45; −7.76, −6.31, −4.32, −6.97 | +2.80, +2.29, +3.29, −3.18; +3.48, +4.94, +6.92, +2.91 | 0, −0.51, +0.49, −5.80; 0, +1.45, +3.44, −0.32 |
+| gonion `y_go` (Robbins levelled 70.6 under the tragion, mid male; 61.7, small female) | −74.89; −67.16 | −63.92; −56.60 | −66.63; −59.96 |
+| `f_S`; `f_Sn` | 100.98, 104.00; 95.72, 98.79 | 98.26, 107.18; 92.97, 101.60 | 99.04, 106.55; 93.97, 100.87 |
+| `f_M` (so `f_c` = 0.4 `f_M`, the column's line) | 82.00; 77.63 | 93.54; 88.25 | 90.85; 85.05 |
+| P18, the pogonion behind the subnasale (Celebi 7.1; 9.3) | 12.01; 11.16 | 3.64; 3.35 | 5.70; 5.82 |
+| P13's `p` (range [0.2433, 0.3629]); P12's `f_go` | 0.2785, 7.75; 0.2863, 8.37 | 0.3165, 8.84; 0.3279, 9.52 | 0.3070, 8.58; 0.3144, 9.17 |
+| head height `y_V − y_M` (Young 228 scaled: 221.49; 213.60) | 234.94; 220.58 | 224.67; 210.69 | 227.29; 213.92 |
+| `homo.rs`'s head-height target, sitting − eye + `menton_sellion_length` (236.42; 222.03): ours over the target, less 1, as `homo_unheld` reads it | −0.63%; −0.66% | **−4.97%; −5.11%** | **−3.86%; −3.65%** |
+| the same, the target over ours, less 1 | +0.63%; +0.66% | +5.23%; +5.38% | +4.02%; +3.79% |
+| the glabella over the sellion, in height | 15.42; 14.08 | 3.76; 2.84 | 6.56; 6.32 |
+| subnasale to menton (3D Facial Norms sn–gn scaled, 70.04; 63.50) | 72.58; 66.87 | 71.86; 66.16 | 72.10; 66.45 |
+
+The menton rises less than the sellion and comes forward: `y_M² + f_M²` = `D_M² − w_t²` whatever
+the sellion's height (section 4's `f_M(y)`), so the menton slides on that circle. **Held measures:**
+`menton_sellion_length` is held by construction under every anchor (the menton's root; its bracket
+holds on the grid); **the chin arc does not move** (`|(y_M, f_M)|` is fixed, so the half ellipse
+reads 331.43; 307.41 against 331.65; 311.01, −0.07%; −1.16%, under every anchor); the
+bizygomatic breadth, the skull's three and the neck do not move. **The zygion nodes do move:** their
+depth is `f_c` = 0.4 `f_M`, so under A-ratio they come forward from 32.80 to 37.42 (+4.62) and
+31.05 to 35.30 (+4.25).
+
+*The menton's root, re-proved.* Section 4 proved the root unique from "on `Y`, `f_M(y) < f_S`".
+**Under the anchors of (f) that premise is false:** under A-ratio at the top of `Y` `f_M` is 104.30
+against `f_S` 98.26 on the median man (97.73 against 92.97 on the woman), and it fails on 4,473 of
+the 4,476 grid bodies; under B′ on 3,935 of them (2,175 men, 1,760 women; both medians too). It
+fails today on 580 grid bodies (355 men, 225 women), the medians not among them. The argument for
+every anchor is instead this. With `f_M(y) = √(D_M² − w_t² − y²)`, `f_M′ = −y / f_M`, so
+`h′(y) = −2(y_S − y) + 2(f_S − f_M) y / f_M = −2(y_S − f_S y / f_M(y))`, exactly. Where
+`y < 0 < y_S`, `f_S > 0` and `f_M(y) > 0`, the second term `f_S y / f_M` is negative, so
+`h′(y) < −2 y_S < 0` and `h` is strictly decreasing on `Y`; with the bracket's end signs there is
+one root. The conditions hold on every grid body under each anchor (the corpus rows, review 4's
+grid): `y_S` at least 8.93; 8.06 today, 26.48; 25.94 under A-ratio, 23.93; 22.80 under B′; the top
+of `Y`, `y_S − 0.9 L`, at most −77.66; −70.67, −71.91; −65.58, −74.47; −68.88; `f_S` at least
+77.19; `D_M² − w_t² − y²` at its least, at the bottom of `Y`, 50.52² or more. A dense scan of 2,001
+points per body agrees: `h′` is at most −176.4 on any grid body under any of the three. **What
+breaks:** `homo.rs`'s head-height target (above), which adds the face length to the eye's height
+(A1): build item 10's `y_V − y_M` must come with (f). Read as `homo_unheld` reads it (ours against
+the target), the old target gives −4.97%; −5.11% on the median under A-ratio, and over the grid
+−1.0% to −8.3% (men), −0.3% to −9.1% (women). The gonion goes from 4.3; 5.5 below Robbins's
+levelled specifications to 6.7; 5.1 above (A-ratio). P13's `p` stays inside its range.
+
+*A measured head height to compare.* Research file A2 (`A2-proportions-by-age.md`, Table A2-3,
+Snyder and others 1977, p. 464) gives vertex to menton, seated, perpendicular to the Frankfurt
+plane, 21.8 cm, SD 0.9, n 38, for **US boys of 16.5 to 17.5 years measured in 1975 to 1977**; the
+file divides it by the WHO median stature at 17 years, 175.2 cm (the median man's is 175.6), not by
+the sample's own, and its digits were read by eye from scanned pages. **These are adolescents and
+there are no women: a comparison of little weight**, though measured. Against 218 ± 9, today's
+234.94 is +1.9 SD, A-ratio's 224.67 +0.7 SD, B′'s 227.29 +1.0 SD. It favours the move and weakly
+A-ratio over B′. A1's Drillis and Contini 0.130 of stature (secondary, no sample) gives 228.3;
+211.7. After build item 10 the head-height gauge compares the build with its own construction, so
+no measured head height checks the face's vertical placement unless this comparison is added.
+
+*P18 and Celebi.* Celebi's means (the pogonion behind the subnasale) are 7.1; 9.3. For the man,
+A-ratio is nearer than today (3.64, 3.46 short, against 12.01, 4.91 over); for the woman it is
+farther (3.35, 5.95 short, against 11.16, 1.86 over). Read against the glabella's vertical instead,
+from the same Celebi table with the glabella placed by P1's rule (7): the subnasale stands 6.96;
+6.77 in front of it under A-ratio against Celebi's 5.2; 5.8 (today 0.25; −0.12), and the soft
+pogonion 3.32; 3.42 in front against −1.9 ± 7.6; −3.5 ± 6.9 (today −11.75; −11.28): A-ratio is
+nearer on the subnasale and comparable on the pogonion. All of these rest on A6 and on Celebi's
+frame. The menton's depth behind the sellion goes from 19.0; 18.1 today to 4.7; 4.7 under A-ratio
+(`f_S − f_M`): section 4's "18 to 19 mm behind", on which its correction of the menton rests, no
+longer describes the face. Item (g) reads these heights and is not optional. DISTANCE_FIELDS 7.16 (e)'s
+worked chin (the menton, the jaws' ends, the neck's front 18.8; 25.0 from the menton) was worked at
+`f_M` 82.00; 77.63 and is to be redone at the new chin: not computed here.
+
+**4. The choice (the lead's; a look the owner may overturn).** A1 kept is contradicted, so it is no
+resolution. A is not buildable: it refuses a third of the grid unless the glabella's height follows
+the sellion, which no filed source places. B breaks Young's own 12 per body and puts the outer corner above the sellion on 80 women and 11
+men (the pupil on 12 women).
+**A-ratio and B′ both build and both carry F3 (5).** They differ in where the eye's group sits: on
+the median by 2.80; 3.48 (B′ lower), and neither follows the corpus's per-body drift of `y_E`.
+A-ratio keeps the corpus's measured mean (n 4,082; 1,986) and is item (c)'s rule again (a share
+fixed on the median, as `ρ` for P5); B′ keeps Young's design values whole and leaves the corpus's
+eye height a comparison (2.80; 3.48 off on the median). By the section's rule (a measured mean
+before a design value) **the text recommends A-ratio**. It leaves the lower face 2.3 to 3.3 above
+Young's on the man (2.9 to 6.9 on the woman, where Young is the man's ratio on her dimension),
+against 8.4 to 13.5 and 4.3 to 7.8 below today. **Its cost: the glabella stands 3.76; 2.84 over
+the sellion** (B′: 6.56; 6.32). Section 4's 10 to 25 is the engine's own and no filed number
+supports it. Robbins's glabella and his clay form's highest midline point (the small female's
+"top of head", the large male's highest), both levelled, put the glabella 0.222 to 0.252 of the
+tragion-to-top height above the tragion. Against Young's sellion at 0.200 of it, that puts the glabella 0.022
+to 0.052 of tth above the sellion. This is cross-source and clay, a comparison only. A-ratio reads
+0.0287; 0.0224 and B′ 0.050. **The check is withdrawn** and becomes the order relation "glabella above
+the sellion", which holds on every grid body under both: A-ratio 3.43 to 4.12 (men), 2.56 to 3.19
+(women).
+
+**5. F3, resolved.** `drop` = `s` + `k` = (12/135) × `tragion_top_of_head` + (`opening`/2) sin
+`tilt`: **12.91; 12.71** (F6's tilt: 11.6575 + 1.2570; 11.2422 + 1.4718). Inside the generator's range (−0.020 to 0.060 m). Source: Young #46, #111
+(`B10-measured-landmarks-hands-feet-trunk.section1_2`), design values, US male aviators; the
+woman's is the man's ratio on her dimension, the engine's own extension. **Source range**, on the
+reading `drop − k` (the sellion above the outer corner, a named reading as P5's sum is): Young's
+three sizes all 12, ±1 by the rounding rule, over #129 ±0.5: [11/137.5, 13/131.5] =
+**[0.0800000, 0.0988593] of `tragion_top_of_head`**: 10.49 to 12.97; 10.12 to 12.50 (a spread of
+three design points). The default 0.0888889 lies inside on every body (both are shares of one
+dimension), so it can be attached. The value is the same under A-ratio and B′; only A1′ (3, 4) is
+open. **The number's form is the lead's:** (a) `drop` stays "the pupil below the sellion" and is
+derived, as `set` is after item (c); or (b) a new number, the sellion's rise over the outer corner,
+with `drop` derived. Both give the same values; (b) keeps the source's own quantity in the plan, and
+a style that changes `tilt` then moves the pupil and not the sellion.
+
+*(ii) The face's depth from the tragion.*
+
+**6. What is left once the heights move.** Our face in front of Young's from the tragion, at the
+sellion, the outer corner and the subnasale: today 5.14, 4.60, −0.64; 4.54, 4.02, −0.77; A-ratio
+2.42, 1.88, 2.54; 1.78, 1.26, 2.04; B′ 3.20, 2.67, 1.90; 2.79, 2.27, 1.31. (Today's woman's corner
+is 4.02 with item (c)'s `set`; the P5 row's 3.16 is with the fixed 12.) One number is behind the
+rest, whatever the anchor: Young's tragion-to-sellion distance, with our `w_t` and his own height and
+depth, is √(95.84² + 26.23² + 74.69²) = 124.31; 117.84, against 3D Facial Norms' t–n scaled,
+`D_S` = 126.79; 120.00. Young's is 2.49; 2.17 shorter, **0.48; 0.45 of that sample's SD** (5.15;
+4.73 in B1 Table 3, scaled 5.19; 4.80). Young's design value lies inside the measured sample's
+spread.
+
+**7. P1, resolved.** The glabella does not hang from the sellion today (`head_length`/2 +
+`skull_forward` from `T`), so it stays 5.96; 5.86 in front of Young's under every anchor. Young's own
+glabella lies 2 in front of his sellion at all three sizes (200 − 198, 204 − 202, 208 − 206); in a
+skull-centred frame his tragion lies 2 in front of mid-head (#130 104 against #59/2 = 102), ours 4
+behind it. Frame-free, the sources agree; from the tragion, they disagree. **So the glabella is
+placed from the sellion:** `skull_forward` = `f_S` + (2/204) `head_length` − `head_length`/2,
+derived like `set`. Under A-ratio that is **0.46; −0.08** (B′ 1.25; 0.92; at today's heights 3.18;
+2.67). Source: Young #59, #112 (`.section1_2`), design values. **Source range** on the reading
+"the glabella's depth less the sellion's": [1/208.5, 3/199.5] = **[0.0047962, 0.0150376] of
+`head_length`**: 0.96 to 3.00; 0.91 to 2.85 (a spread of three design points, the rounding rule
+applied). It holds on every body, both being shares of `head_length`. The sellion-deepest relation
+then holds by construction with a margin of 0.0098 `head_length` (1.96; 1.86), and at every point of
+the range (its lower end is positive). **Keeping 4 is contradicted:** under A-ratio the glabella
+would stand 5.49; 5.95 in front of the sellion, above the range's top 3.00; 2.85 (at today's heights,
+2.78; 3.19: the woman's already outside; outside the range on 1,558 men and 1,457 women today,
+2,155 and 2,238 under A-ratio). The rule moves the glabella node by −3.54; −4.08 on the median
+(A-ratio) and station 7's front. **Over the grid the derived `skull_forward` runs −4.59 to +4.82
+(men) and −3.62 to +3.22 (women) under A-ratio** (the woman's values are the man's ratio, 2/204, on
+her dimension): against today's fixed 4, the node moves toward the head joint by up to 8.59; 7.62
+on some bodies and away from it by up to 0.82 on some men (no woman's exceeds 4: her largest is
+3.22), and the tragion's place in the skull ranges about ±4.8. Section 4's
+design moves the skull, and with it the back of the head, by the same. **The built skull does not
+read `skull_forward`:** `homo.rs` centres the head's stations on the head bone (the head's flesh,
+lines 765 to 785: half the head's length front and back, `Form::PLAIN`), and `G_SKULL` is read only
+by the glabella node (`facies.rs`, lines 695 and 786). So today the rule moves the glabella node
+alone; moving the skull is building section 4's skull frame, not yet built. No held measure of the
+skull moves. **It is a look decision** (section 4's 4
+was the lead's choice, open to the owner). Skull-centred, our tragion then lies 0.46 behind; 0.08 in
+front of mid-head, against Young's 1.96; 1.86 in front: the same residual as 6.
+
+**8. The residual `δ` (2.42; 1.78 under A-ratio, at the sellion and now the glabella alike).**
+Four candidates:
+
+- **D1, keep** the depths from 3D Facial Norms (measured means; Young within half an SD, 6). Moves
+  nothing; the comparisons of build item (d) are pinned with A-ratio's figures. **The text's
+  recommendation**, by the section's rule.
+- **D2, move the face back to Young's**: every face node's depth by −`δ` (sellion, subnasale,
+  stomion, menton, pogonion, chin sides, eyes, nose, mouth, brows, cheeks, the glabella by the rule
+  of 7), `f_c` and the column's line, `f_go` (a share of `f_M`). It replaces three measured means
+  (`D_S`, `D_Sn`, `D_M`) by design values (by 2.49; 2.17 on `D_S`), and the chin arc moves, since
+  `y_M² + f_M²` no longer equals `D_M² − w_t²` (not computed here).
+- **D3, A2 (the soft nasion is not the sellion).** 3D Facial Norms' depths run to its `n`. Two
+  cross-source differences suggest that `n` stands above the survey's sellion: 3D Facial Norms n–sn
+  less NIOSH's subnasale–sellion (56.74 − 52.0 = 4.74; 54.49 − 48.2 = 6.29), and its n–gn less the
+  corpus's `menton_sellion_length` (126.58 − 122.64 = 3.94; 118.35 − 113.09 = 5.26). These are lengths
+  read as heights, the engine's own reading. Reading `D_S` at `y_S` + 4.74; 6.29 gives 96.73; 90.78
+  (A-ratio): the man's 0.89 in front of Young's, the woman's 0.41 behind. A2 could be most of `δ`. It would move
+  `f_S` by −1.53; −2.19 and everything hung from it. Not taken: it rests on two sources' lengths, and
+  how deep the sellion lies behind `n` has no source.
+- **D4, move the tragion (A5)** forward of the head joint by `δ`: the tragion nodes, the ear's
+  nodes, the chin arc's tragions, and the head joint's place under the face. It breaks the three
+  measured distances as D2 does, and keeps the face where it is on the rig.
+
+**What A6 does in (f).** Young's and the corpus's heights are read along our head bone's up.
+`s` is a height over 24 of depth (the corner behind the sellion): 1.26 per 3°. A-ratio's `ρ_E`
+rests on the corpus's sitting measures being taken with the head as the head bone stands; a tilt
+moves the corner by about its depth from the vertex times sin φ. The vertex's depth is not in our
+frame; with it over the tragion (the engine's estimate) that is 76 sin φ, 3.98 per 3°. B′ rests on
+Young's heights from the tragion over 74 to 98 of depth: 3.9 to 5.1 per 3°. The depths depend on
+the frame only through `y`: a tilt moves the sellion's depth from the tragion by about `y_S` sin φ,
+1.52; 1.51 per 3° (A-ratio). `δ` alone would need 4.8° (A-ratio) or 7.0° (B′). P1's rule reads a
+depth difference over 3.76; 2.84 of height: 0.20; 0.15 per 3°. Robbins's comparisons in 4 are
+levelled under A6. The 3D Facial Norms distances and `w_t` are frame-free.
+
+**9. C3, re-scoped.** Under A-ratio and B′ the pupil lies 12.9; 12.7 below station 6 (0.555;
+0.558 and 0.508; 0.497 of the way up from station 5). At the pupil, section 4's station-6 rule
+buries the eye 10.71; 9.84 (7.1) under A-ratio and 9.90; 8.85 under B′; at the new lid edge 13.27;
+12.58 and 12.28; 11.34. **No breadth of station 6 clears the cornea at the pupil:** the least linear
+burial is 2.26; 1.51 (A-ratio) and 2.79; 2.14 (B′), reached at the least breadth, `x_e`.
+Item (c)'s conclusion stands and is stronger: the face's one column covers the pupil itself, so
+text item O (the orbit) comes before any eye is built. Item (c)'s figures hold under A1 only. Under
+A1 kept with the corner moved (1 only), the pupil would be buried 1.31; 1.39 (7.1) with today's
+breadth, and a breadth of 49.48; 47.74 (linear) clears it.
+
+**10. Owed by the build, after review (one coder an item):** (f1) the outer corner at the anchor and
+the pupil `k` under it; (f2) A1′ as the lead chooses (A-ratio: `y_S` = `ρ_E` tth + `s`); (f3) `drop`
+derived, with its source range; (f4) `skull_forward` derived, with its range, if the look is
+accepted; (f5) build item 10's head-height target, with (f), not after; (f6) pins: the order of
+heights over the grid (the ignored test), the chin arc unchanged, item (d)'s comparisons at the new
+heights, and **the 22 coordinates of `SECTION4` in `homo/facies/tests.rs`** (the exact median
+heights and depths of the sellion, subnasale, stomion and menton, the glabella, the zygion's depth,
+the pupil, the gonion, the chin's side and the pogonion), which are pinned at today's heights and
+move with (f); then item (g) and 7.16 (e) at the new chin. **Decisions left:** A-ratio or B′ (lead;
+the look the owner's); F3's number form (a) or (b) (lead); the glabella moved back 3.54; 4.08 on the
+median (−4.59 to +4.82; −3.62 to +3.22 derived over the grid) by P1's rule, or 4 kept against
+Young's range (look: lead, then owner); D1 to D4 (lead); the glabella check withdrawn for the order
+relation (lead).
+
+**Not proved here:** that the corpus's eye height and Young's ectocanthus are one landmark (2.80;
+3.48 apart on the median); whether the corpus's fall of `y_E` with stature is real or a property of
+the regressions (no filed source decides it; A-ratio and B′ both set it aside); A2's `ν` (D3); every
+Young number given to the woman. Seen on the grid, not caused by (f): the chin arc against
+`bitragion_chin_arc` reads −10.84% to +10.39% (men), −10.35% to +5.81% (women), though O1's check
+is pinned on the median only.
+
+**Decisions, and what the evidence supports (not decided):**
+
+- *The anchor, A-ratio or B′.* The evidence supports dropping A1 and A, and either buildable anchor:
+  both keep the plan's whole order of heights on all 4,476 grid bodies. It cannot decide between
+  them: they differ by whether the corpus's eye height and Young's ectocanthus are one landmark
+  (2.80; 3.48 apart), which no filed source settles. Weak support for A-ratio: the section's rule
+  (a measured mean before a design value) and Snyder's 218 (above, a comparison of little weight).
+- *`drop` derived, or a new number for the sellion's rise.* The values are identical and the
+  arithmetic and range hold. A form choice only; (b) keeps the source's own quantity and keeps a
+  tilt style from moving the sellion.
+- *`skull_forward` by P1's rule, or 4 kept.* Keeping 4 is contradicted by Young's range under
+  A-ratio on the median (both sexes) and on about half the grid. The rule is sound arithmetic; it is
+  a look decision, and its per-body spread (7) must be shown before the owner judges it. The built
+  skull does not follow it yet (7).
+- *The depth gap, kept or moved.* The evidence supports D1 (keep): Young's design distance lies
+  within 0.48; 0.45 SD of 3D Facial Norms' measured one. It cannot decide A2 (D3) without a source
+  for the sellion's depth behind `n`.
+- *The 10-to-25 glabella check.* Withdraw it: it is the engine's own, it already fails today on the
+  grid (least 3.27), no filed number supports it, and the order relation "glabella above the
+  sellion" holds on every grid body under both buildable anchors.
 
 **Not proved / not sourced:**
 
@@ -3439,8 +3760,8 @@ with it every figure here (C3 is among what hangs from the heights).
   thickness, the stomion's depth.
 - Every spread of design points (P5, P6, P11, P12, P13) is a spread of specifications or design
   values, not of people; every human range (F5, F6) is one sample's.
-- **Not done here:** Greiner's joint circumferences typed, Greiner's index page read, and Young
-  #44's definition: asked of the research side (section 12, requests). A9's own split was not
+- **Not done here:** Greiner's index page read, and Young #44's definition: asked of the research
+  side (section 12, requests; Greiner's joint circumferences, first asked too, are typed in A9). A9's own split was not
   re-checked against B10 (only its arithmetic).
 
 ### 12. Fingers and toes: what B10 gives
@@ -3451,8 +3772,10 @@ middle and distal links, link (tip to palm crease) and tip to wrist crease, by s
 joint breadths (thumb IP; PIP and DIP of digits 2 to 5) by sex; the digit heights and free lengths;
 the crotch heights 1 to 4. The middle finger's split agrees with A9's (5.48 : 2.64 : 2.84 = 50.0 :
 24.1 : 25.9 men; 4.97 : 2.51 : 2.55 = 49.6 : 25.0 : 25.4 women, section 6). Circumferences at the
-same joints are printed in Greiner (dimensions 5, 14, 16, 26, 28, 38, 40, 50, 52) and **not typed in
-B10**: section 6's thickness needs them typed from the source.
+same joints are printed in Greiner (dimensions 5, 14, 16, 26, 28, 38, 40, 50, 52); B10 does not type
+them, but **A9 types all nine**, by sex with SDs and a scan leaf each, and A9's second check verified
+dimension 40: section 6's thickness reads them from A9 (item `fabrica.12.thickness`, "The fingers'
+thickness, derived", below).
 
 **Flags** (man; woman, as everywhere in this document; B10 prints women first). (a) The index:
 proximal + middle + distal = 6.08 + 2.26 + 2.84 = 11.18 cm against the printed link 10.83 for men,
@@ -3488,17 +3811,912 @@ A4. The malleoli: ANSUR II's lateral malleolus height 72.9; 62.7 and bimalleolar
 (lateral 6.77, 1968; medial 6.03, 1952) are different surveys and are not combined. *Comparison
 only (NC):* Alabi 2016's toe lengths from the MTP crease (Igbo, 210 men, 210 women). *Not found:*
 each toe's breadth, its base across the foot, its height; the malleoli's protrusions apart. Item
-24's own text comes later.
+24's own text is "The toes, placed", below.
+
+**The thumb, placed (text item `fabrica.6.thumb`; build item 23's remainder).** Written here, in
+section 12, not in section 6: every number of it is one of Greiner's rows as B10 section 2.1 and A9
+file them, or is derived from them, and it settles flag (b), which is this section's; section 6
+keeps the fingers' construction and points here. Man; woman; millimetres unless said. The median
+two: hand link `L` = 191.31; 179.35, `hand_breadth` `B` = 88.26; 78.15, the frame's knuckle `kb`
+= 87.765; 82.240. The fingers' scales: `s` = `L` over Greiner's middle tip to wrist crease (19.45;
+17.84 cm), 0.983601; 1.005305 (mm of the person per mm of Greiner's); `σ` = `B` over Greiner's
+measured hand breadth (9.04; 7.95 cm), 0.976342; 0.983070. As for the fingers: a height is along
+the hand bone from the wrist, Greiner's wrist-crease baseline taken as the wrist line, and a measured
+height is `L` times its share of the middle's height (19.41; 17.79 cm); across is the bone's side
+axis, positive toward the thumb (the code's `across`); depth is the frame's third axis, positive
+toward the palm (`homo.rs`: the hand bone's `palm` place is at side `[0, 1]`).
+
+*1. The rows, read.* Greiner's thumb (A9 dimensions 2 to 9, 69): height, the tip above the
+baseline, 10.03 ± 0.74; 9.26 ± 0.73 cm (dimension 2); tip to wrist crease "measured along the axis
+of the digit", 13.79 ± 0.87; 12.57 ± 0.87 (3); IP breadth 2.40 ± 0.13; 2.06 ± 0.13 (4); link, the
+tip to landmark 41, "the base of the first metacarpal on the thenar crease", 12.34 ± 0.72; 11.05 ±
+0.69 (6); metacarpal, proximal and distal links 8.23 ± 0.71, 2.11 ± 0.30, 3.45 ± 0.26; 7.57 ±
+0.70, 1.92 ± 0.29, 3.08 ± 0.24 (7 to 9); crotch 1, 6.91 ± 0.47; 6.28 ± 0.46 (69). **Flag (b),
+handled as it says:** the link and the tip to wrist crease are used as measured; the split is used
+only as spacings along the thumb's axis, never as bone lengths, and no relation but order reads it.
+Its printed sums say how to lay it: metacarpal + proximal + distal = the tip to wrist crease to the
+hundredth in both sexes (8.23 + 2.11 + 3.45 = 13.79; 7.57 + 1.92 + 3.08 = 12.57), so the three are
+successive spacings on one axis, the baseline to landmark 40, 40 to the IP joint (landmark 15), the
+IP to the tip, as the metacarpal link of digits 2 to 5 runs from the baseline to a crease.
+**Landmark 41** lies 12.34; 11.05 from the tip, so at 13.79 − 12.34 = **1.45**; 12.57 − 11.05 =
+**1.52** cm along the axis from the baseline if it lies on the axis, and no nearer the baseline if
+it does not (a point 12.34 from the tip projects onto the axis at most 12.34 from it): derived, on
+the stated assumption that 41 lies on the axis.
+
+**This straight reading is the engine's choice, not forced by the rows.** B10 transcribes all four
+thumb links as straight landmark-to-landmark distances, "metacarpal link = 40 to 41" among them.
+Under those words the rows fit a bent chain as well: 41 on the baseline, dimension 3 (13.79; 12.57)
+the chain's length, the chord from 33 to 41 the link (12.34; 11.05); the triangle 41–40–33 (8.23,
+5.56, 12.34; 7.57, 5.00, 11.05) has an interior angle at 40 of 125.87°; 121.72°, **a bend of
+54.1°; 58.3° at landmark 40**, and the tip's direction from 41 is **35.46°; 32.82°** in the frame's
+way (35.63°; 33.07° raw), with 41's height 0. The rows show neither reading: under any one of them
+the source is inconsistent somewhere, and one definition must give way. Whatever 41 is, the
+direction of part 2 rests on dimension 3 being **one straight line** from the tip to the baseline
+(B10's wording of dimension 3); it does not depend on where 41 lies. **Request 5 decides between
+the readings.** Until then the straight chain is what is coded, labelled **the engine's convention
+until request 5**.
+
+*2. The direction, resolved.* The text gave it twice. Worked exactly:
+- **The measured constraint is the tip's height**: dimension 2 over dimension 23, measured on the
+  same photographs, 10.03/19.41 = 0.516744; 9.26/17.79 = 0.520517 of `L`: **98.86; 93.35**.
+- The chain from the wrist line to the tip, measured along the axis (dimension 3), scaled as the
+  fingers' lengths are: `c` = `s` × 13.79 = 13.79/19.45 `L` = 0.708997 `L` = **135.64**; 12.57/17.84
+  `L` = 0.704596 `L` = **126.37**.
+- So cos θ = 0.516744/0.708997 = (10.03 × 19.45)/(19.41 × 13.79) = 195.0835/267.6639 =
+  **0.728838**; (9.26 × 17.84)/(17.79 × 12.57) = 165.1984/223.6203 = **0.738745**: θ = **43.211°;
+  42.375°** from the hand's axis, sin θ 0.684687; 0.673985, tan θ 0.939423; 0.912338. From the
+  index (turned 6°): **37.211°; 36.375°**. Both terms are shares of `L`, so θ is one number a sex.
+  Greiner's own ratio, 10.03/13.79 = 0.727339 (43.336°; 9.26/12.57, 42.551°), differs by 0.125°;
+  0.176°: the fingers' frame reads heights over the middle's height (19.41; 17.79) and lengths over
+  its tip to wrist crease (19.45; 17.84), and θ is taken the frame's way so that the tip lands on its
+  measured share exactly.
+- **θ is the frame's convention, not a measured angle.** Greiner's height (dimensions 2 and 23) is
+  the perpendicular distance to the wrist-crease baseline, and his own rows put the middle finger
+  off that baseline's normal: acos(19.41/19.45) = 3.675°; acos(17.79/17.84) = 4.291°, its side not
+  printed. The frame scales heights by 19.41; 17.79 and lengths by 19.45; 17.84, which lays the
+  middle along the normal: so "43.21° from the hand's axis" means from the baseline's normal with
+  the middle's own tilt set to 0, the engine's choice (the fingers' heights are read the same way).
+  **Measured from the middle finger's axis**, Greiner's rows put the thumb at **39.66° or 47.01°**
+  (man) and **38.26° or 46.84°** (woman), as the middle leans one way or the other; the thumb tip's
+  height along the middle's axis is then uncertain by about **±6.0; ±6.4 mm** at the median scale
+  (10.03 cm ± 0.61 on the man, ± 0.64 cm on the woman).
+- **The first text's "40 degrees from the index"** (46° from the axis) is withdrawn as a
+  **convention choice**, not as a measurement it failed: in the frame's convention it puts the tip
+  at 0.708997 × cos 46° (0.694658) = 0.492511 `L` = 94.22; 0.704596 × 0.694658 = 0.489453 `L` =
+  87.78, 4.64; 5.57 below the measured share, while 46° from the middle's axis lies inside both
+  windows above. The engine takes θ = 43.21°; 42.38° because it is the frame's own reading of the
+  two rows, the one the fingers use; the window is stated beside it.
+- **Out of the palm's plane: 0, the engine's own, not sourced.** Greiner's hands were photographed
+  flat and digitised in the plane, so dimensions 2 and 3 are in-plane; a palmar angle φ at rest would
+  lower the tip to `c` cos φ cos θ and break the measured share. The rest pose keeps 0; turning the
+  thumb out of the plane is a pose of the rig (build item 27), not a rest number.
+
+*3. The base joint.* **Along:** landmark 41 at `s` × 1.45 = 14.26; `s` × 1.52 = 15.28 along the
+axis, a height of 14.26 × 0.728838 = **10.40**; 15.28 × 0.738745 = **11.29** above the wrist
+(derived, on 41 lying on the axis). **Across: no row gives it** (B10 section 2.1: no lateral
+coordinate is published). The engine's own rule, every input of it filed: **the first web closes at
+its measured height.** At crotch 1's height `h1` = `L` × 6.91/19.41 = **68.11**; × 6.28/17.79 =
+**63.31**, the thumb's ulnar border (half its IP breadth off its axis, `r_T` = `σ` × 1.20; × 1.03 =
+11.72; 10.13: the proximal phalanx's breadth is not filed, the IP's stands for it) meets the index's
+radial border (half the index's PIP breadth `w_II` off the index's axis, the border the fingers'
+layout counts). Measured across the hand, with the thumb's axis `x_T(h)` = `x0` + `h` tan θ (`x0`
+where it crosses the wrist line) and the index's `x_II(h)` = `a_II` + (`h` − `m_II`) tan 6° (`a_II`,
+`m_II` its MCP's across and height):
+
+  `x0` = `x_II(h1)` + (`w_II`/2)/cos 6° + `r_T`/cos θ − `h1` tan θ.
+
+The median man, with the index where section 6's centred knuckle row places it (reading (b) below:
+`a_II` 32.90, `m_II` 80.09, `w_II` 22.46): `x_II(h1)` = 32.903 − 11.985 × 0.105104 = 31.643; `x0`
+= 31.643 + 11.290 + 16.075 − 68.107 × 0.939423 (63.981) = **−4.97**. The woman (`a_II` 29.30,
+`m_II` 73.70, `w_II` 19.56): 28.204 + 9.835 + 13.707 − 57.761 = **−6.02** (−6.015). Then 41's
+across = `x0` + 14.26 sin θ = −4.973 + 9.765 = **+4.79**; −6.015 + 10.299 = **+4.28** from the hand
+bone's axis: **5.56; 4.92 on the little finger's side of the middle finger's axis** (which lies at
++10.35; +9.21), where a point of the thenar crease near its proximal end may lie, and not where the
+carpometacarpal joint's centre lies. Every across in this part is written from the index's, so it
+moves with the index; measured from the middle's axis none of them depends on how the knuckle row is
+placed across (the commit before this one wrote them with the middle on the bone's axis, each
+10.35; 9.21 smaller). Over review 4's grid 41's across from the bone ranges −3.09 to +12.27;
+−1.59 to +10.37.
+**Depth: 0**, the plane of the fingers' nodes (the engine's own; not sourced: B10 has no depths).
+**Not derivable: the joint's own centre** (its across and depth, and its place along beyond 41's):
+it needs a source that places the first carpometacarpal joint in the hand's frame (request 4). The
+node `thumb.cmc` is landmark 41 on the measured axis, named for the joint it stands for until then,
+and says so (a number `greiner_landmark` = 41, the engine's own). **How much rests on "41 on the axis":** θ does not (it uses dimensions 2 and 3 only).
+If 41 lay 10 or 20 mm off the axis, its foot on the axis would move from 1.450 to 1.491 or 1.613 cm
+(man) and from 1.520 to 1.565 or 1.703 cm (woman): **under 2 mm along** (0.40 or 1.61; 0.46 or
+1.84 mm at the median scale). **Its across would move by the whole offset, 10 to 20 mm**, two to
+four times its computed distance from the middle's axis (5.56; 4.92). So the cmc node's across is
+set by the on-axis assumption, not by the web-1 rule.
+
+*4. The chain.* One more digit of the chain `fingers` (`Chain` has one parent for all its digits:
+`hand_l.tail`), first in the order across the hand from the thumb's side, so the chain's numbers move
+from `index.mcp` to `thumb.cmc`. Joint words: `cmc`, `mcp`, `ip`, `tip`, `nail`, the thumb's own
+joints (section 2's "`mcp`, `pip`, `dip` each" is for the four fingers; a thumb node called `mcp`
+at the carpometacarpal place would name the wrong joint). **`cmc` and `mcp` each carry
+`greiner_landmark`:** `cmc` 41, `mcp` 40, the number of Greiner's surface landmark the node stands
+in for (his numbering; the engine's own number, unit a count). The node is placed at that landmark,
+**not at the joint's centre**. Landmark 40 is not shown to be the
+metacarpophalangeal joint's centre: A9's "Sources disagree" says the thumb's proximal phalanx is
+anatomically the longer bone, yet 40 to 15 (2.11; 1.92) is shorter than 15 to 33 (3.45; 3.08), and
+B10's flag (b) leaves 40 and 41 unresolved; the node is named for the joint it stands for, as `cmc`
+is. Kinds
+and rays as the fingers': `cmc`, `mcp`, `ip`, `nail` are `Place`s with a ray to the back of the hand
+`[0, 0, −1]`, `tip` an `Extreme` along the thumb `[cos θ, sin θ, 0]`. Each segment is `s` times its
+printed spacing (the chain has no frame joint: it starts on the wrist line, and `s` is the fingers'
+`scale`), so the segments from 41 sum to `s` × the link exactly.
+
+**Where the thumb's `link`, `link_filed` and `tip_to_wrist_filed` sit: on `thumb.tip`, together.**
+A node's number names are unique, and `cmc`, as the chain's first joint, carries the chain's own
+numbers, among them `link` (the corpus's hand link `L`, 191.31 mm on the median man) and
+`tip_to_wrist_filed` (Greiner's dimension 24). So the thumb's own `link` (`s` × 12.34; × 11.05),
+its printed `link_filed` and its `tip_to_wrist_filed` (dimension 3) ride on its tip. `link_filed`
+sits beside the thumb's `link` because everywhere else an `X_filed` is the printed value of the `X`
+beside it; on `cmc` it would read as the hand link's printed value.
+
+| Node | Place along the thumb's axis from the wrist line (cm × `s`) | Segment from the node before | Height; across from the hand bone's axis (median, mm) | Numbers it carries (source) |
+|---|---|---|---|---|
+| `hand_l.thumb.cmc` | 1.45; 1.52 (41) | (from `hand_l.tail`: `t` = (10.40 − 87.765)/87.765 = −0.88156; (11.29 − 82.240)/82.240 = −0.86274, offset across +4.79; +4.28) | 10.40, 4.79; 11.29, 4.28 | `greiner_landmark` 41; `along` 14.26; 15.28 and `from_wrist` (its height, `along` × cos θ) (both derived, on 41 lying on the axis), `across` and `axis_at_wrist` (`x0`) (own), `turn` θ (the engine's: the frame's convention, degrees, its range unresolved until request 5, the angle of Greiner's own ratio compared beside it; part 9), `tip_from_wrist` 98.86; 93.35 (filed share), `height_filed`; and the chain's numbers (`link` there is the hand link `L`) |
+| `hand_l.thumb.mcp` | 8.23; 7.57 (40) | 66.69; 60.82 (`s` × 6.78; × 6.05) | 59.00, 50.45; 56.22, 45.28 | `greiner_landmark` 40; `metacarpal` (derived: dimension 7 less 41's place), `metacarpal_filed` |
+| `hand_l.thumb.ip` | 10.34; 9.49 (15) | 20.75; 19.30 (`s` × 2.11; × 1.92) | 74.13, 64.66; 70.48, 58.29 | `proximal`, `proximal_filed`, `breadth` `σ` × 2.40; × 2.06 = 23.43; 20.25, `breadth_filed` |
+| `hand_l.thumb.tip` | 13.79; 12.57 (33) | 33.93; 30.96 (`s` × 3.45; × 3.08) | 98.86, 87.90; 93.35, 79.16 | `distal`, `distal_filed`; the thumb's `link` 121.38; 111.09 (`s` × 12.34; × 11.05), `link_filed`, `tip_to_wrist_filed` (dimension 3) |
+| `hand_l.thumb.nail` | 0.6 of the distal past the IP: 12.41; 11.34 | (hangs from `tip`, back 0.4 of the distal; the nodes view draws a tip-to-nail link) | 88.97, 78.60; 84.20, 70.81 | `at` 0.6, `width` 0.8 of the IP breadth, `length` 0.5 of the distal (the engine's own, as the fingers') |
+
+(Across from the middle finger's axis, each figure is 10.35; 9.21 smaller: 41 at −5.56; −4.92, the
+tip at 77.55; 69.95.)
+
+*5. Web 1* (`hand_l.web.1`, an `Extreme` toward the wrist `[−1, 0, 0]`, as webs 2 to 4): at `h1`,
+68.11; 63.31 (filed: crotch 1 over the middle's height, 0.356002; 0.353007 of `L`), across **at
+the point where the two borders meet**, the web's closure under part 3's own rule: `x_II(h1)` +
+(`w_II`/2)/cos 6° = 31.643 + 11.290 = **42.93**; 28.204 + 9.835 = **38.04** from the hand bone's
+axis (32.58; 28.83 from the middle's). Midway between the thumb's axis and the index's, as webs 2
+to 4 are placed, would lie 2.39; 1.94 farther toward the thumb (45.33; 39.98), since the thumb is
+broader across the hand than the index; between two fingers the two differ by a quarter of their
+breadths' difference, under 0.6, and there midway stands. Web 1 to the thumb's tip is then 5.54;
+5.06 cm in Greiner's units.
+
+*6. Counts.* A hand: 5 digits × 5 + 4 webs = 29 nodes; two hands 58; the plan on a median body 52 +
+58 = 110; with the body's 353, 463, under the ceiling of 1,024. The nodes view still lists at most
+256 and counts the rest as cut.
+
+*7. Rig (build item 27).* Today the thumb hangs, as the fingers do, from the frame's knuckle; the
+skeleton has no thumb bone and no joint at the wrist's side but `hand_l.head`, the wrist. Item 27's
+one bone a joint gives the thumb three (metacarpal from `cmc` to `mcp`, proximal to `ip`, distal to
+`tip`) under `hand_l`, and the nodes then hang from them with the same numbers. A metacarpal bone
+pivoting at landmark 41 would pose the thumb about a point that is not the joint's centre and whose
+across moves 10 to 20 mm with the on-axis assumption alone (part 3): **the rig's thumb metacarpal
+waits for request 4**; the nodes stand meanwhile, labelled.
+
+*8. Relations, refused by name* (as the fingers': `PlanRefused::Hand(Relation{digit: "thumb", ..})`).
+All but the last are shares of `L` alone, one number a sex, so they hold on every body if they hold
+on one; the last mixes `B` and `L` and was computed over review 4's grid of 4,476 bodies (a
+throwaway program, std only, the corpus's data file read as written).
+- "links positive": 41's place, and the spacings 6.78, 2.11, 3.45; 6.05, 1.92, 3.08 cm.
+- "the chain reaches the tip's height": cos θ < 1 (0.728838; 0.738745).
+- "the tip at its measured height": |tip height − `L` × 10.03/19.41| ≤ 1e-12 `L` (a construction
+  check, as "segments sum to the chain"; with it, "segments sum to the link": `s` × 12.34).
+- "the thumb clear of the index above web 1": θ > the index's 6° (43.21; 42.38).
+- "web 1 between the thumb's `mcp` and `ip`, and below the index's MCP": 59.00 < 68.11 < 74.13 and
+  < 80.09 (margins 9.11, 6.02, 11.99); 56.22 < 63.31 < 70.48 and < 73.70 (7.09, 7.17, 10.38).
+- "the thumb's tip below the index's PIP": 98.86 < 134.43; 93.35 < 125.71 (35.57; 32.35 to spare;
+  with the thumb laid along the index, its 13.79 cm would reach Greiner's index PIP at 7.68 + 6.08 =
+  13.76: the rows' own sign that the thumb's tip and the index's PIP are of one scale).
+- "the thumb's base within the hand's breadth" (41's across within `hand_breadth`/2 of the bone,
+  the knuckle row's own bounds, section 6): on the median two 39.34; 34.79 inside the radial edge
+  and 48.92; 43.36 inside the ulnar; on all 4,476 bodies at least **28.20; 24.85** and **42.09;
+  38.68** (the same with the middle on the bone's axis, since 41 moves with the row). No relation
+  asks 41 to lie on the thumb's side of the middle's axis: on the median two it does not, and over
+  the grid its across from the middle's axis ranges −13.97 to +2.71; −11.35 to +1.75 (from the bone,
+  −3.09 to +12.27; −1.59 to +10.37), as a thenar-crease point may.
+- No row gives a breadth of the hand with the thumb, so no relation holds the thumb inside one.
+
+*9. Source ranges* (section 11's rule: a human range, mean ± 3 SD of Greiner's sample, every
+printed value widened by 0.005 cm, his last digit's half, **the SD included**, as section 11's F5
+and F6 rows do; for a ratio, the numerator's range over the denominator's mean, so with `h` = 0.005
+the share's least is (mean − `h` − 3 (SD + `h`)) / (over + `h`) and its most (mean + `h` + 3 (SD +
+`h`)) / (over − `h`), `facies::human_ratio`'s arithmetic). **On which quantity** (the coder's open
+question, for the fingers as well): on the share the default is computed from, of Greiner's
+denominator (`L`'s for a length or height, `B`'s for a breadth), so a person's range is that share
+range times their own `L` or `B`. Every default of a number the plan carries lies inside its range.
+Two rows below are comparison text only: **no number of the plan carries these** (the chain to the
+tip and node 40's place along), so no range is attached to them.
+
+| Number | Default (share) | Source range (a human range of Greiner's sample, man; woman) |
+|---|---|---|
+| `tip_from_wrist` | 0.516744; 0.520517 of `L` | [0.401236, 0.632311]; [0.396179, 0.644925] (dimension 2 over 23) |
+| chain to the tip, `c` (comparison only: no number of the plan carries it) | 0.708997; 0.704596 of `L` | [0.573631, 0.844433]; [0.557019, 0.852257] (3 over 24) |
+| `turn` θ (the frame's convention, part 2) | 43.211°; 42.375° | **none attached until request 5** (`SourceRange::Unresolved`, item `fabrica.12.request5`): θ is the frame's reading, the engine's, not Greiner's quantity. Computed from Greiner's own ratio (cos θ: 2 over 3) by the rule above, the range would be [27.11°, 55.62°]; [24.10°, 55.90°], of a different quantity from the default; the number carries instead, as a "compared against" record, the angle of that ratio's means, 43.336°; 42.551° |
+| `link`, 41 to the tip | 0.634447; 0.619395 of `L` | [0.522231, 0.746722]; [0.502101, 0.736754] (6 over 24) |
+| node 40's place along (comparison only: no number of the plan carries it) | 0.423136; 0.424327 of `L` | [0.312516, 0.533813]; [0.305408, 0.543314] (7 over 24) |
+| `proximal` | 0.108483; 0.107623 of `L` | [0.061167, 0.155824]; [0.057719, 0.157555] (8 over 24) |
+| `distal` | 0.177378; 0.172646 of `L` | [0.136212, 0.218565]; [0.131129, 0.214186] (9 over 24) |
+| IP `breadth` | 0.265487; 0.259119 of `B` | [0.220011, 0.311013]; [0.207417, 0.310887] (4 over 63) |
+| web 1 `height` | 0.356002; 0.353007 of `L` | [0.282256, 0.429786]; [0.274234, 0.431825] (69 over 23) |
+| 41's place along, the `metacarpal` segment | 1.45; 1.52 cm, 6.78; 6.05 cm, × `s` | not sourced: differences of rows whose covariance is not printed |
+| every across, `x0`, depth, the palmar angle, the nail | the engine's own | not sourced: no row gives them |
+
+*10. Readings the coder had to choose, resolved.*
+- **(b) The middle's knuckle against the even spread: the row stays centred on the bone, as the
+  code has it** (the lead's decision, 2026-12-07, reversing the first text of this part). The
+  frame's knuckle is the middle finger's (`frame.rs`) and the hand link runs wrist to knuckle to
+  tip, so the frame's knuckle gives the row's place **along** the hand. Across, the four centres are
+  spread evenly over `B`, centred on the bone, at steps of (`B` − `w_II`/2 − `w_V`/2)/3 = 22.55;
+  20.09, which puts the middle's MCP **10.35; 9.21 toward the thumb** on the median two (8.64 to
+  12.52; 7.95 to 10.89 over the grid; the code's report said 4 to 5 mm). The reason: the palm
+  (`homo.rs`'s knuckles station) is centred on the bone and its breadth is the hand's, so with the
+  middle on the bone's axis the little finger's knuckle centre (−45.11; −40.18) would lie past the
+  palm's edge (−44.13; −39.08) on all 4,476 bodies. The relation stays "knuckle within
+  `hand_breadth`/2". Labelled the engine's own, to be revisited with the rig's item (27) and with any
+  source that places the metacarpal heads across (anatomically the row II to V is lopsided about ray
+  III). Every across of the thumb in this part is written under this layout; measured from the
+  middle's axis they are as before.
+- **(d) Which way each 6 degrees turns.** The coder's reading is the text's: each finger's axis at 6°
+  from the middle's, not added up, the index toward the thumb (+6), the ring and the little away (−6),
+  so the ring and the little are parallel. **The 6° stays as the engine's own rest pose and is
+  marked unresolved, item `fabrica.12.pose`** (the lead's decision, 2026-12-07; section 11's rule: a
+  default a source contradicts, not yet resolved, carries no source range). Greiner's rows read the
+  thumb's way (cos of the angle = height over tip to wrist crease) give the fingers at 13.6°, 3.7°,
+  13.1°, 24.6°; 13.7°, 4.3°, 13.0°, 24.8° (index, middle, ring, little) from the baseline's normal,
+  their sides not printed: a spread hand as measured, at least about 9.4° wider than 6° even
+  measured from the middle (the little at least 20.9°). For digits 2 to 5 that reading is better
+  founded than the thumb's (B10's definitions make metacarpal link and link collinear, and the rows
+  close on that axis: 18.51; 19.45; 18.50; 15.99 against the printed tip to wrist crease). **The
+  segment lengths stay as filed** (section 6: from the tip shares as if straight) and are not
+  lengthened to reach posture-dependent heights; **the tips' share heights become comparisons, not
+  constraints**: the turned tips are reported 0.53, 0.53, 0.36 (man) and 0.51, 0.49, 0.34 (woman)
+  low. **The rest pose so mixes the survey's thumb convention with an unsurveyed finger spread until
+  `fabrica.12.pose` is resolved.**
+- **(f) The table's figures against Greiner's rows.** The coder's readings are right; section 6's
+  table and figures are corrected above to the rows at the median man's scale (the knuckle 87.8, not
+  87.7; the index MCP 80.1, its chain 97.3; the woman's distal 24.7 and chain 97.1).
+
+*11. Request 1 withdrawn.* A9 already types every joint circumference request 1 asked for, by sex
+with SDs and a scan leaf each (dimensions 5, 14, 16, 26, 28, 38, 40, 50, 52; the thumb's IP 7.23 ±
+0.29; 6.30 ± 0.25), and A9's second check re-opened one of them (dimension 40) and verified it. A9
+lacks none of the nine, so the request is withdrawn whole.
+
+*12. The fingers' thickness (item `fabrica.12.thickness`).* Section 6's thickness is built from
+A9's circumferences and the joint breadths by section 6's ellipse rule (`other_half`), one scale for
+both (`σ`, as A9's join note scales breadths and circumferences by hand breadth). Derived as text in
+"The fingers' thickness, derived", below (the depths, the method and its bound, the woman's middle
+PIP deeper than broad, the numbers at the nodes and their relations); **owed in code** until a coder
+builds that part.
+
+*13. Dimensions 1 and 68.* **Dimension 1** (thumb length, 6.97; 6.35 cm) is not used: its base
+landmark is not filed (B10: "the digit's base landmark"). In this part's geometry web 1 to the tip is
+5.54; 5.06 cm, and 6.97 cm back from the tip along the axis reaches a height of 4.95 cm, 1.96 below
+crotch 1; request 5 asks for the landmark. **Dimension 68** (wrist to thumbtip, 12.45; 11.77) is
+inconclusive: the tip lies 12.76; 11.58 from the middle's axis at the wrist line and 12.33; 11.03
+from 41, and neither point matches both sexes.
+
+**Decisions, as taken by the lead (2026-12-07).**
+- Joint words: `cmc` (stands for landmark 41), `mcp` (stands for landmark 40), `ip`, `tip`, `nail`.
+- The thumb is first in the chain `fingers`.
+- Web 1 at the point where the two borders meet.
+- The straight chain is coded, as the engine's convention until request 5; θ is the frame's
+  convention, its window stated.
+- The knuckle row stays centred on the bone (reading (b)); the fingers' 6° stays as the engine's
+  rest pose, unresolved (`fabrica.12.pose`).
+- The rig's thumb metacarpal waits for request 4.
+
+**The fingers' thickness, derived (text item `fabrica.12.thickness`; build item 23's
+remainder).** Written in section 12 for the reason "The thumb, placed" is: every number is one of
+Greiner's rows as A9 types them, or derived from them. Man; woman; millimetres unless said. Built
+in code: not yet (the item stays owed in code, `manus.rs`'s `OWED_THICKNESS`, until a coder builds
+this part). The scale is the breadths' `σ` (`breadth_scale`), 0.976342; 0.983070 on the median two
+(`hand_breadth` 88.2613; 78.1541 over Greiner's measured hand breadth, dimension 63, 9.04; 7.95 cm).
+
+*1. The joints, and the depth of an ellipse of a breadth and a girth.* **Which joints:** A9 section
+1 prints a breadth and a circumference at nine joints, and at no other: the thumb's IP (dimensions
+4 and 5) and the PIP and DIP of the index (13 and 14; 15 and 16), the middle (25 and 26; 27 and 28),
+the ring (37 and 38; 39 and 40) and the little finger (49 and 50; 51 and 52). No joint has one
+without the other: the MCPs and the thumb's MCP and CMC have neither (B10 section 2.1, "Missing";
+A9, "Not found"), and the other circumferences A9 types (hand, wrist, forearm: 60, 65, 77) belong to
+no finger joint. A9's second check re-opened dimension 40 and verified it; the other seventeen
+rows are as A9 typed them.
+
+**The rule.** At each of the nine joints the section is the ellipse whose full breadth is the
+joint's breadth `B` and whose perimeter is its circumference `C`; its depth `D` (full, along the
+frame's third axis) is the unknown. Write `a` = `B`/2, `b` = `D`/2 and `P(a, b)` = 4 ∫₀^{π/2}
+√(a² sin² t + b² cos² t) dt.
+- *Monotone in `b`:* ∂P/∂b = 4 ∫ b cos² t / √(a² sin² t + b² cos² t) dt > 0 for `b` > 0, so there
+  is at most one root.
+- *A bracket, proved here.* Below: by Cauchy–Schwarz on the full turn, `P` ≤ √(2π · ∫₀^{2π} (a²
+  sin² t + b² cos² t) dt) = π √(2(a² + b²)), so the root has `b` ≥ √(max(0, C²/(2π²) − a²)).
+  Above: the rhombus through the four vertices is a convex polygon inscribed in the ellipse, so `P` ≥
+  4 √(a² + b²) and the root has `b` ≤ √(C²/16 − a²). **A root exists if and only if `C` > 2`B`**
+  (as `b` → 0, `P` → 4`a` = 2`B`, and `P` grows without bound): the existence condition, refused
+  by name (part 5).
+- *The perimeter, for the table:* the Gauss–Kummer series, exact, `P` = π(a + b) Σ_{n≥0} c_n hⁿ with
+  `h` = ((a − b)/(a + b))² and `c_n` = (½ choose n)², that is 1, 1/4, 1/64, 1/256, 25/16384,
+  49/65536, 441/1048576, … (Ivory 1798; Kummer's form). Every term is positive and the coefficients
+  decrease from `n` = 1, so the remainder after the terms to `n` = N − 1 is at most `c_N` h^N/(1 −
+  h) times π(a + b). Here `h` ≤ 0.0132 (the man's little DIP), and seven terms leave at most 9e-17
+  cm of perimeter on any of the eighteen rows (the program below sums thirty). **Why this one:** it
+  is exact with a bound derived in two lines, and needs no table of elliptic integrals. Ramanujan's
+  second approximation gives the same eighteen depths to within 1e-13 cm (measured here, not used).
+- *The perimeter, for the code:* `homo::other_half(a, C)` (`homo.rs:395`), which section 6 already
+  names: bisection, fifty halvings over [0.05`a`, 8`a`], on `homo::perimeter`, an inscribed polygon
+  of 2,000 steps a quadrant in the parameter `t` (`Δt` = π/4000). **Its error, derived:** a chord of
+  an arc `s` on a curve of curvature at most κ is at least `s` − κ² s³/24 (κs well under π); the
+  ellipse's curvature is at most `M`/`m`² and its speed in `t` at most `M` (`M`, `m` the larger and
+  smaller half sizes), so the polygon is short by at most (M/m)⁴ Δt²/24 of `P`: 6.5e-8 of it at the
+  most elongated row (M/m 1.259). Since ∂P/∂b ≥ π b/a (the integrand is at least b cos² t/a when a
+  ≥ b; with the roles swapped otherwise), the depth is long by at most 4e-6 mm at the largest `σ`
+  of the grid. **Measured on a replica, not on the engine's function:** a copy of `other_half` in
+  plain Rust (the standard library's sine and cosine in place of `dmath`) lies 0.72e-6 to 1.18e-6 mm
+  above the series' depth on the median two; a reviewer's own replica gives 0.72e-6 to 1.12e-6 there
+  and at most 1.43e-6 at the grid's largest `σ`, under the bound derived for each row (at most 3.0e-6
+  mm). The engine's `homo::other_half` itself is measured by the coder's test: a coder uses
+  `other_half` and holds its result to the table below within 0.001 mm. Its bracket holds for
+  2.0097 < `C`/`B` < 16.37 (`perimeter(0.5, 0.025)` and `perimeter(0.5, 4)`); part 5's share
+  relation lies inside that. **`other_half` does not refuse an input outside its bracket:** it
+  returns a value pinned at 0.05`a` or 8`a`, with no error. So the existence relation (`C` > 2`B`)
+  and the guard (part 5) are checked, and refused by name, **before** it is called.
+- *Precision.* The bisection stops below 1e-13 `a` (29 to 37 halvings from the bracket above). The
+  depths are given to 0.001 mm as arithmetic, not as precision: **Greiner's printed rounding alone
+  (each value ±0.005 cm) moves a depth by about ±0.085 mm** at his scale (the depth falls with `B`
+  and rises with `C`, so its extremes lie at the corners (`B` + h, `C` − h) and (`B` − h, `C` + h)).
+- *One scale.* `P(σa, σb)` = σ `P(a, b)`, so with breadth and girth both scaled by `σ` (section 6;
+  A9's join note), the person's depth is `σ` times the depth of Greiner's means and the share `D`/`B`
+  is one number a joint and sex, the same on every body.
+
+| Joint (A9 dimensions) | `B`, `C` (cm, as printed) | `D` at Greiner's means (cm) | `D`/`B` | Breadth, median (`σ` × `B`) | Girth, median (`σ` × `C`) | **Depth, median** | Depth over review 4's grid |
+|---|---|---|---|---|---|---|---|
+| thumb IP (4, 5) | 2.40, 7.23; 2.06, 6.30 | 2.200600; 1.949949 | 0.9169; 0.9466 | 23.432; 20.251 | 70.590; 61.933 | **21.485; 19.169** | 17.946 to 25.986; 16.551 to 22.661 |
+| index PIP (13, 14) | 2.30, 6.84; 1.99, 6.12 | 2.050914; 1.905656 | 0.8917; 0.9576 | 22.456; 19.563 | 66.782; 60.164 | **20.024; 18.734** | 16.725 to 24.219; 16.175 to 22.146 |
+| index DIP (15, 16) | 2.01, 5.74; 1.73, 5.08 | 1.634520; 1.499930 | 0.8132; 0.8670 | 19.624; 17.007 | 56.042; 49.940 | **15.959; 14.745** | 13.330 to 19.302; 12.732 to 17.431 |
+| middle PIP (25, 26) | 2.25, 6.96; 1.93, 6.13 | 2.180602; 1.972364 | 0.9692; **1.0220** | 21.968; 18.973 | 67.953; 60.262 | **21.290; 19.390** | 17.783 to 25.750; 16.742 to 22.922 |
+| middle DIP (27, 28) | 1.98, 5.78; 1.71, 5.09 | 1.694098; 1.527832 | 0.8556; 0.8935 | 19.332; 16.811 | 56.433; 50.038 | **16.540; 15.020** | 13.815 to 20.005; 12.968 to 17.755 |
+| ring PIP (37, 38) | 2.14, 6.49; 1.84, 5.74 | 1.990306; 1.814152 | 0.9300; 0.9860 | 20.894; 18.088 | 63.365; 56.428 | **19.432; 17.834** | 16.231 to 23.503; 15.399 to 21.083 |
+| ring DIP (39, 40) | 1.85, 5.38; 1.58, 4.68 | 1.569249; 1.396553 | 0.8482; 0.8839 | 18.062; 15.533 | 52.527; 46.008 | **15.321; 13.729** | 12.797 to 18.531; 11.854 to 16.230 |
+| little PIP (49, 50) | 1.92, 5.78; 1.65, 5.06 | 1.757875; 1.570809 | 0.9156; 0.9520 | 18.746; 16.221 | 56.433; 49.743 | **17.163; 15.442** | 14.336 to 20.758; 13.333 to 18.255 |
+| little DIP (51, 52) | 1.74, 4.92; 1.47, 4.25 | 1.381891; 1.230313 | 0.7942; 0.8369 | 16.988; 14.451 | 48.036; 41.780 | **13.492; 12.095** | 11.269 to 16.318; 10.443 to 14.298 |
+
+The first draft's figures (part 12's 0.794 to 1.022, the woman's middle PIP 1.972) are confirmed.
+
+*2. Deeper than broad.* On the mean rows **one joint of eighteen: the woman's middle PIP**, `D`/`B`
+1.0220 (`C`/π 1.9512 against `B` 1.93 cm; at the median 19.390 against 18.973). It holds in every
+corner of the rounding box (depth 1.9642 to 1.9805 against breadth 1.925 to 1.935 cm). The nearest
+others are the woman's ring PIP (0.9860) and the man's middle PIP (0.9692). **What it means is not
+settled.** A9 defines links, heights and crotch heights, and nothing of how a joint's breadth or
+circumference was taken (instrument, posture, whether the breadth is across the condyles and the
+tape over the same line); B10 does not type the circumferences. **But a filed file bears on the
+circumferences themselves:** research file R10-D, section D3 (Greiner 1991, read from the report's
+text and page images), says of Greiner's Tables 7 and 8: "Pearson r for all dimensions except finger
+circumferences (those were predicted by regression, so not correlated)". So the nine joint
+circumferences may be **regression predictions**, not tapes. The rows agree with it: at the finger
+joints a circumference's SD over its mean is 2.4% to 4.0% (thumb IP 4.0%; 4.0%; the PIPs and DIPs of
+digits 2 to 5, 2.4% to 3.3%; 3.1% to 3.7%), against 5.4% to 7.6% for the breadths at the same
+joints, while at the hand the two vary alike (circumference, dimension 60, 4.6%; 4.6%; breadth,
+dimension 63, 4.6%; 4.8%). A predicted value's SD is shrunk by its correlation with its predictors;
+a measured tape's is not. This is evidence, not proof: nobody here has read Greiner's pages on it.
+**Three readings stay open:** a woman's middle PIP that is really as deep as broad; two rows of
+different conventions; or a circumference that the regression model, not the finger, made this
+large (if it was predicted from the breadth or the lengths, the 1.022 may be the model's). One thing
+the rows do say: **a ratio of two means is not one person's pair**, and the middle finger's PIP is
+narrower than the index's in both sexes (2.25 against 2.30; 1.93 against 1.99) while its
+circumference is larger (6.96 against 6.84; 6.13 against 6.12). Request 6 asks whether and how the
+circumferences were predicted, and both definitions. Until it is answered, `girth` and every number
+derived from it rest on "one of the two rows may be a prediction".
+
+**The rule's behaviour there: nothing changes.** The ellipse simply has its long axis in depth (`b`
+> `a`); the bracket, the series (`h` uses (a − b)²) and `other_half` all hold for either order. No
+clamp and no swap: `breadth` stays the across size and `depth` the depth. **What a coder must
+check:** (i) `manus.rs`: nothing reads the breadths as the larger size today (`Finger::breadths`
+feeds the `breadth` numbers, the nail's width, the knuckle row's two ends and web 1's border, each
+an across size, as it should); a new use of "the least half
+size" must take min(`breadth`, `depth`), not `breadth` (section 6's tip cap, part 4); (ii) the node
+type (`nervus::vinculum`): a number is a name and a value, with no order between two numbers, so
+nothing to change; (iii) the field, for item 25: `caro`'s `q` = `B`/`A` is not limited to 1 (the
+head's station is deeper than broad today: half the head breadth across, half the head length deep,
+`homo.rs:792`); (iv) the station's `half` is [across, depth], never [larger, smaller].
+
+*3. Is the ellipse the right section?* For the same breadth and girth the depth depends on the shape
+assumed. The man's middle PIP; the woman's, at the median (mm, from four-decimal cm, so to about
+0.01): ellipse 21.29; 19.39; `caro`'s superellipse of squareness 2.5, 19.52; 17.84; of 3, 18.28;
+16.74; of 4, 16.69; 15.33; a stadium (two half discs and two flats, the long axis in depth for the
+woman), 21.04; 19.30. At squareness 4 the depth is already 21% to 22% less than the ellipse's,
+so the choice matters. **Decided from the
+text: the ellipse, as the engine's own estimate.** A breadth and a girth are two numbers; a
+squareness would need a third (a measured depth), and none is filed: A9 lists hand thickness under
+"Not found" ("not measured by Greiner 1991; ANSUR II has no hand-thickness variable either"), B10's
+section 2.3 says "Finger joint depths: No", and R9-B2 says "Thickness is not measured". So no
+measured depth contradicts the ellipse, and none supports it. **Its bias has one direction:** among
+the squareness range the body's sections use (`caro`, squareness 2 and up), the ellipse gives the
+**greatest** depth for a given breadth and girth (squareness 2.5, about 8% less; 3, about 14% less;
+4, about 21% less), and a section flatter on its palmar side, or with squarer condyles, also gives
+less. The derived depths are the upper end of what `caro` can represent at these two numbers, and
+the woman's middle PIP's 1.022 is partly a product of the choice. The source label on `depth`
+(filed, with A9's id, part 5) covers the two rows it comes from, not the shape: `vinculum`'s
+`Source` has no fourth kind for "filed rows through an engine assumption", and this paragraph is
+where the assumption is stated. Where the person has no measured depth, `homo` already builds an
+ellipse (the forearm and the hand bone, `square: 2.0`, "an ellipse", `homo.rs:886`, `:907`; the
+palm's depth by `other_half`, `:898`). The stadium is not a section `caro` has. So **item 25 builds
+the fingers' bones at squareness 2**, and then the number `depth` is the depth of the field's own
+section at that station. If item 25 chooses another squareness it must recompute `depth` with
+`other_half_of` at that squareness, and the node's number changes with it. What the field shows at
+a joint is more than the station's ellipse (the two phalanges' ends meet there in one join): item
+25 measures its girth there; that is a reading, not a change of this number.
+
+*4. Between the joints, the tip and the nail.* Section 6 gives sections **at PIP and DIP only**, and
+at the tip "the distal's least half size, so its cap ends at the measured tip" (`homo.rs:860`'s
+rule): with the depths, **the least half size at every DIP is the half depth** (every DIP has `D` <
+`B`), 7.979; 7.373 on the index, so a coder reads min(`breadth`, `depth`)/2 there, not `breadth`/2.
+**Not given:** a section at an MCP (no breadth or girth is filed: B10, "Missing"), at the thumb's
+MCP or CMC, or between two joints (Greiner measured at the joints only, so a phalanx's narrower
+shaft is not represented). Between two stations the field's own rule applies (DISTANCE_FIELDS 7.1:
+`A` and `q` each a Hermite piece), which is construction, not measurement; what the proximal
+phalanx is at its root is item 25's to state, as the engine's own. **The nail:** its `width` stays
+0.8 of the DIP breadth (the engine's own); no nail thickness and no depth of the nail bed are given.
+**Section 7's admission table** reads a finger's least size as its breadth (22.5 to 14.7); with the
+depths the least size is the depth at every joint but the woman's middle PIP, **21.485 (the man's
+thumb IP, min(23.432, 21.485))** down to 12.095 (the woman's little DIP) on the median two. Per
+joint, the man: thumb IP 21.49, index PIP 20.02, index DIP 15.96, middle PIP 21.29, middle DIP
+16.54, ring PIP 19.43, ring DIP 15.32, little PIP 17.16, little DIP 13.49. **Section 7's finger row
+is wrong** in saying only the man's index and middle PIP (22.5, 22.0) pass the ceiling's rod
+threshold of 18.1 mm. By breadths it was already false: the thumb IP 23.4, ring PIP 20.9, little
+PIP 18.7, index DIP 19.6 and middle DIP 19.3 also pass. By depths, which give the least size, the
+thumb IP, index PIP, middle PIP and ring PIP pass, and the little PIP and every DIP do not. These
+figures supersede that row (a pointer is left there; the row itself is section 7's to rewrite).
+
+*5. The numbers at the nodes.* On each finger's `pip` and `dip` and on the thumb's `ip`, three
+numbers join `breadth` and `breadth_filed` (metres, as all):
+- `girth`: `σ` × `C`, labelled filed, id `A9-hand-dimensions.section1` (the stem and section by
+  "Source ids"' form; B10 does not type the circumferences), with Greiner's sample
+  (`greiner_sample`, as the breadths). Its source range: a human range by part 9's rule on the share
+  of the hand breadth (here `H`, Greiner's dimension 63, so as not to be read as the joint's `B` of
+  part 1): (`C` ± 3 SD, widened by 0.005 cm) over (`H` = 9.04; 7.95 ∓ 0.005), times the person's
+  `hand_breadth`. **Its kind is said with a caveat:** if Greiner's circumferences were predicted by
+  regression (part 2), their printed SD is a predicted value's and this range understates people's
+  spread; it is computed from the printed rows and stands labelled so until request 6 is answered.
+  The shares, man; woman (default [least, most]): thumb IP 0.799779 [0.70260, 0.89707]; 0.792453
+  [0.69705, 0.88798]; index PIP 0.756637 [0.69596, 0.81738]; 0.769811 [0.69327, 0.84644]; index DIP
+  0.634956 [0.58098, 0.68899]; 0.638994 [0.56631, 0.71177]; middle PIP 0.769912 [0.70260, 0.83730];
+  0.771069 [0.69830, 0.84393]; middle DIP 0.639381 [0.58541, 0.69341]; 0.640252 [0.57511, 0.70548];
+  ring PIP 0.717920 [0.65395, 0.78196]; 0.722013 [0.64928, 0.79484]; ring DIP 0.595133 [0.55113,
+  0.63918]; 0.588679 [0.52734, 0.65009]; little PIP 0.639381 [0.57877, 0.70006]; 0.636478
+  [0.57134, 0.70170]; little DIP 0.544248 [0.49033, 0.59823]; 0.534591 [0.47706, 0.59220].
+- `girth_filed`: `C` as printed.
+- `depth`: derived, labelled filed with the same A9 id (A9 section 1 types both rows it comes from,
+  the breadth and the circumference: one id names both; the label covers the rows, not the
+  ellipse, part 3) and Greiner's sample. **Its source range: the ratio rule, as part 9 applied it to
+  the thumb's `turn` θ.** By "One scale" (part 1), `P(σa, σb)` = σ `P(a, b)`, so the share `D`/`B`
+  is a function of one ratio, `D`/`B` = g(`C`/`B`), and g is strictly increasing (part 1's
+  monotonicity). So the range is section 11's rule on the ratio `C`/`B` (the numerator `C` ± 3 SD,
+  widened by 0.005 cm, over the denominator `B`'s mean, widened by 0.005 cm the other way), carried
+  through g at its two corners: `C`/`B` from (`C` − 3 SD − 0.005)/(`B` + 0.005) to (`C` + 3 SD +
+  0.005)/(`B` − 0.005). A person's depth range is that share range times their own `breadth`. The
+  four-row box this replaces (each row's ±3 SD taken independently, 0.36 to 2.06 cm on the man's
+  little DIP) was a range of the formula, not of people, and is withdrawn with the proposal that
+  went with it. Computed from the printed rows (a std-only program; a reviewer's four rows agree
+  to the last digit), man; woman:
+
+| Joint | `C`/`B` range | `D`/`B` range (default) | Depth on the median two (mm), range (default) |
+|---|---|---|---|
+| thumb IP | [2.6424, 3.3841]; [2.6852, 3.4331] | [0.6654, 1.1517] (0.9169); [0.6958, 1.1818] (0.9466) | [15.591, 26.988] (21.485); [14.091, 23.933] (19.169) |
+| index PIP | [2.7310, 3.2179]; [2.7644, 3.3879] | [0.7279, 1.0483] (0.8917); [0.7510, 1.1541] (0.9576) | [16.345, 23.540] (20.024); [14.692, 22.577] (18.734) |
+| index DIP | [2.6079, 3.1047]; [2.5965, 3.2783] | [0.6405, 0.9765] (0.8132); [0.6322, 1.0861] (0.8670) | [12.570, 19.163] (15.959); [10.752, 18.472] (14.745) |
+| middle PIP | [2.8182, 3.3697]; [2.8708, 3.4831] | [0.7878, 1.1428] (0.9692); [0.8233, 1.2123] (1.0220) | [17.306, 25.106] (21.290); [15.621, 23.002] (19.390) |
+| middle DIP | [2.6675, 3.1722]; [2.6676, 3.2874] | [0.6833, 1.0194] (0.8556); [0.6833, 1.0918] (0.8935) | [13.208, 19.707] (16.540); [11.487, 18.354] (15.020) |
+| ring PIP | [2.7576, 3.3091]; [2.7995, 3.4414] | [0.7463, 1.1053] (0.9300); [0.7751, 1.1869] (0.9860) | [15.593, 23.095] (19.432); [14.020, 21.469] (17.834) |
+| ring DIP | [2.6873, 3.1301]; [2.6467, 3.2794] | [0.6973, 0.9927] (0.8482); [0.6684, 1.0868] (0.8839) | [12.595, 17.930] (15.321); [10.382, 16.881] (13.729) |
+| little PIP | [2.7195, 3.3029]; [2.7462, 3.3891] | [0.7198, 1.1014] (0.9156); [0.7384, 1.1548] (0.9520) | [13.494, 20.648] (17.163); [11.978, 18.731] (15.442) |
+| little DIP | [2.5415, 3.1153]; [2.5729, 3.2116] | [0.5917, 0.9832] (0.7942); [0.6149, 1.0443] (0.8369) | [10.052, 16.703] (13.492); [8.886, 15.092] (12.095) |
+
+  Every range lies inside the guard 0.5 ≤ `D`/`B` ≤ 2 (part 5's relations), and every default
+  inside its range. "Deeper than broad" lies inside fifteen of the eighteen ranges, all but the
+  man's index, ring and little DIP (the man's middle PIP reaches 1.143, the woman's little DIP
+  1.044): part 2's "one joint of eighteen" is a statement about the means. **These ranges are computed from the printed rows;
+  not attached until request 6 says the girths are measured.** If the circumferences were predicted
+  (part 2), their SD is shrunk and every range above is too narrow. So in code each `depth` carries
+  `SourceRange::Unresolved { item: "fabrica.12.request6" }` until request 6 is answered; the table
+  is what is attached then, if the girths are measured as printed.
+The breadths of the four fingers carry no source range today (only the thumb's IP breadth does):
+by part 9's rule each gets one, the shares (`B` ± 3 SD ± 0.005) over (`H` = 9.04; 7.95 ∓ 0.005): index
+PIP [0.20066, 0.30825]; [0.20050, 0.30019], DIP [0.17192, 0.27283]; [0.17159, 0.26369]; middle
+PIP [0.19514, 0.30271]; [0.19296, 0.29264], DIP [0.17192, 0.26619]; [0.17285, 0.25739]; ring PIP
+[0.18629, 0.28722]; [0.18542, 0.27753], DIP [0.15755, 0.25180]; [0.15651, 0.24103]; little PIP
+[0.16860, 0.25623]; [0.16530, 0.24984], DIP [0.14870, 0.23630]; [0.14268, 0.22719], times the
+person's `hand_breadth` (attached in the same build item as the depths: the decisions below). When
+`depth` lands, the chain's `breadth_scale` loses its `Owed { fabrica.12.thickness }` and carries no
+source range, as `scale`. A9 joins `vinculum`'s `SAMPLED_FILES` (B10's only today) in the same build
+item (the decisions below), so every number filed from it must carry its sample.
+
+**Generator range.** `depth` is not a free number: it follows from `breadth` and `girth`. A style
+that wants thicker or thinner fingers moves `girth` (or `breadth`); neither has a generator range in
+the text yet (owed with the styles, item 26), so none is invented here.
+
+**Relations, refused by name** (`PlanRefused::Hand(Relation{digit, relation, ..})`, as the
+fingers' others):
+- "girth more than twice the breadth" (`C` > 2`B`): an ellipse exists. On the means `C`/`B` is
+  2.83 to 3.18.
+- "depth between half and twice the breadth" (0.5 ≤ `D`/`B` ≤ 2, the engine's own guard against a
+  mistyped row or unit, not a statement about people; equivalently 2.422112 ≤ `C`/`B` ≤ 4.844224):
+  on the means 0.7942 to 1.0220; the opposed one-SD corners of every row (`B` + SD with `C` − SD,
+  and the reverse) give 0.59 to 1.23, and the depth's ranges (part 5's table) 0.5917 to 1.2123. It
+  lies inside `other_half`'s bracket, whose ends give shares of 0.05 and 8. `other_half` itself
+  returns a value pinned at a bracket's end with no error, so this relation and the existence
+  relation are checked, and refused by name, **before** `other_half` is called; checked so, an input
+  outside the bracket is never returned silently.
+- "DIP no deeper than PIP", strict: the DIP's depth is 0.770 to 0.797 of the PIP's in every digit
+  and both sexes (the breadths' 0.859 to 0.906), so the rows support it with a margin.
+- Depth positive follows from the existence relation.
+
+*6. Over review 4's grid of 4,476 bodies* (a throwaway program, std only, the corpus's data file
+read as written). `σ` ranges 0.815505 to 1.180868; 0.848812 to 1.162134, and the depths with it (the
+table's last column). Every relation of part 5 is a share, one number a joint and sex, so it holds on
+every body of the grid because it holds on the median: computed, not left to the coder.
+
+**Decisions, as taken by the lead (2026-12-08).**
+- `depth`'s source range is computed by the ratio rule (part 5's table) and held
+  `Unresolved { item: "fabrica.12.request6" }` in code until request 6 says whether the girths are
+  measured; the computed ranges stand in the text, labelled so.
+- The four fingers' PIP and DIP breadths and the thumb's IP breadth get their source ranges (part 5
+  and part 9's table) in the same build item as the depths.
+- Research file A9 joins `vinculum::SAMPLED_FILES`; the new numbers (`girth`, `girth_filed`,
+  `depth`) carry Greiner's sample with the source id `A9-hand-dimensions.section1` ("Source ids"'
+  form: the file stem, then the section, lower case, as `B10-measured-landmarks-hands-feet-trunk.section2_1`;
+  A9's Greiner table is its section 1).
+- The relation "depth between half and twice the breadth" is the engine's own guard against a
+  mistyped row or unit, labelled so, never a measurement.
+- The knuckles (the MCPs), the thumb's MCP and CMC, and the shafts between the joints stay without a
+  section until a source gives one.
+
+**The toes, placed (text item `fabrica.12.toes`; build item 24).** Written here for the reason "The
+thumb, placed" is: every number is a corpus dimension, one of Parham's rows (A10) or Seal's (B10
+section 2.2), derived from them with the arithmetic shown, or the engine's own, labelled. It
+replaces section 6's paragraph on the toes, whose numbers it corrects (part 3: section 6's breadth
+split overfills the ball). Man; woman; millimetres unless said. The median two (the corpus's
+typical bodies, to four places): `foot_length` `FL` = 271.1774; 246.2919, `ball_of_foot_length`
+`BL` = 200.9346; 182.0511, `foot_breadth_horizontal` `B` = 101.8589; 92.7119, `heel_breadth`
+72.5057; 67.1626, `lateral_malleolus_height` 72.9044; 62.7481. The other foot dimensions the corpus
+holds (`ball_of_foot_circumference`, `bimalleolar_breadth`, `ankle_circumference`,
+`heel_ankle_circumference`) are not read here. Figures over review 4's grid of 4,476 bodies (2,232
+men, 2,244 women) were computed by a throwaway program, std only, the corpus's data file read as
+written.
+
+*1. The sources, read.*
+- **The corpus** (ANSUR II, public domain): `FL` heel to the longest toe; `BL` heel to the first
+  metatarsal head (the ball's medial point); `B` across the ball, square to the foot's long axis
+  (section 1; `homo.rs`'s gauge text).
+- **Parham 1992** (A10 section 1, `A10-foot-dimensions.section1`; public domain; US Army recruits,
+  Fort Jackson, 1985, standing, weight on both feet; men n 293, women n 491, varying by a few by
+  variable (A10's checker: 292 men on variable 4, 490 women on variable 22); ages not filed; measured
+  means with SDs; right foot where two are printed). Rows read, cm, mean ± SD: 8, ball-of-foot height
+  3.91 ± 0.28; 3.59 ± 0.24; 9, first toe height 2.20 ± 0.21; 1.94 ± 0.20; 10, maximum toe height
+  2.55 ± 0.26; 2.30 ± 0.22; 11, outside ball-of-foot height 2.93 ± 0.28; 2.70 ± 0.23; 18, ball
+  breadth diagonal 10.54 ± 0.56; 9.50 ± 0.48; 24, ball-of-foot length 19.67 ± 1.07; 17.75 ± 1.10;
+  25, foot length 26.96 ± 1.37; 24.38 ± 1.30; 26, ball breadth horizontal 10.09 ± 0.54; 9.14 ±
+  0.46; 27, outside ball-of-foot length 16.66 ± 1.01; 14.92 ± 0.98; 28, heel to the fifth toe's tip
+  21.72 ± 1.14; 19.57 ± 1.12; 33, first-to-third toe breadth 7.19 ± 0.53; 6.44 ± 0.43. Table 9:
+  the first toe is the longest on 88.1%; 92.6% of right feet; the second toe is the highest on 65.5%;
+  72.9%. **A10 names each variable but does not type its definition** (Chapter III): where along or
+  across each height is taken, the landmarks of variable 33, and whether lengths are projected on an
+  axis are not filed (request 8).
+- **Seal 2025** (B10 section 2.2, `B10-measured-landmarks-hands-feet-trunk.section2_2`; licence
+  unclear, used by the owner's decision; Rajasthan, North-west India, 128 men, 77 women, aged 17 to
+  26, measured means with SDs, right foot): the pternion to each toe's most forward point, by
+  anthropometric rod compass, cm: 23.13 ± 1.03, 22.74 ± 1.10, 21.93 ± 1.13, 20.60 ± 1.15, 18.99 ±
+  1.00; 21.30 ± 1.35, 20.85 ± 1.45, 20.18 ± 1.48, 19.02 ± 1.47, 17.53 ± 1.40. The sample holds
+  17-year-olds; it is used only as shares of its own hallux, never as lengths. **B10 has no second
+  check** (no `.verify.md`); the rows are as B10 typed them.
+- **Comparison only:** Alabi 2016 (B10 section 2.2; CC BY-NC-SA 3.0, non-commercial: never a source,
+  `vinculum::NON_COMMERCIAL`; Igbo, Nigeria, 210 men, 210 women, 18 to 65): each toe from its tip to
+  its MTP crease, right foot, 49.63, 36.92, 30.35, 25.55, 22.21; 45.73, 33.31, 26.63, 22.89, 19.77.
+  Matsumoto 2022 (R10-A S6; CC BY 4.0; Japan, 654 men, 1,342 women, mean age 64.2, supine
+  radiographs): the hallux valgus angle 14.4 ± 6.2; 18.0 ± 7.9 degrees, the proximal phalanx against
+  the first metatarsal (part 4).
+- **Not filed anywhere:** each toe's phalanges or joint places; any toe's breadth, or its base's
+  place across the foot; the heights of toes 3 to 5; the MTP joints' centres (along, across, height);
+  the toes' directions at rest standing (B10, "Not found"; A10, "Not found"; R10-A, "Gap").
+
+*2. The foot's frame for the nodes.* **Origin: the pternion**, the corpus frame's heel
+(`Joint::Heel`: on the ground, `ANKLE_ALONG_FOOT` = 0.245 `FL` behind the ankle, at the hip's
+across in the straight frame; under the leg's spread, `SHAPING`'s 7°, at the ankle's across, since
+`Frame::spread` moves the foot with its ankle). **Axes:** `u` forward along the foot's axis, the frame's line through heel, ball and toe
+(the frame's foot points straight ahead: no toe-out at rest; R10-A's foot progression angle is a
+gait angle and is not read); `v` across, **positive toward the medial side** (the hallux's); `w` up.
+For the left foot a point (`u`, `v`, `w`) is the model point (`x_heel` − `v`, `w`, `z_heel` + `u`)
+(the left is +X, so medial is −X); the right foot's nodes are its mirror twins. **The features'
+points and the five `mtp` nodes hang from `foot_l.tail`**, the frame's ball (`u` = `BL`, `v` = 0,
+`w` = 0). **Each `tip` hangs from its own `mtp`**, not from the ball: the emitter hangs a chain's
+joint from the joint before it (`planum::emit`), and a child's place is added to its parent's asked
+point, so a tip's place is (tip − mtp) in `foot_l`'s frame. The coder converts each place and ray
+to that bone's frame (`t` along `foot_l`, which runs from the ankle down to the ball, and the
+offset on `caro`'s `side`, which is +X here, and `across`), with the pitch read from the built bone,
+never set by hand. **The conversion** (from `caro`'s frame: along `e` = (0, −sin φ, cos φ), side
++X, across `e` × side = (0, cos φ, sin φ), φ the bone's pitch below level): a ground point Δ`u`
+ahead of its parent's point and Δ`v` across from it gives `t`·`L` = Δ`u` cos φ and offset
+[−Δ`v`, Δ`u` sin φ] on the left foot (`L` the bone's length; `t` is in bone lengths, the offset in
+metres in code). **Worked on the median man's hallux** (the corpus frame's bone: the ankle 72.90
+above the ground, the ball 134.50 ahead of it, so `L` = 152.98 and φ = 28.46°, cos φ = 0.879149,
+sin φ = 0.476548). Its `mtp` from the ball: Δ`u` = 196.60 − 200.93 = −4.33, Δ`v` = 36.41, so
+`t` = −0.024886 (`t`·`L` = −3.81) and offset [−36.41, −2.06]. Its `tip` from the `mtp`: Δ`u` =
+271.18 − 196.60 = 74.57, Δ`v` = 0, so `t` = 0.428547 (`t`·`L` = 65.56) and offset [0, 35.54].
+Put back together, the tip lands on the ground at 271.18 from the pternion. Converting the tip
+from the ball instead would move it by its base's offset (36.41 across, 4.33 along). The woman:
+`L` = 136.93, φ = 27.27°; the `mtp` `t` = −0.026258, offset [−33.29, −1.85]; the `tip` `t` =
+0.443244, offset [0, 31.29]. Names:
+`foot_l.<word>.<word>` (`planum::emit` names a node by its parent's bone, the digit or feature, and
+the joint or point; each word ASCII letters, digits, `_` or `-`).
+- **`w` = 0 for every node**, the ground plane of the frame's heel, ball and toe: the engine's
+  convention, not sourced (as the thumb's depth 0). The joints' heights are not filed (request 9).
+- **The pternion** (`foot_l.heel.pternion`, an `Extreme` backward, `[−1, 0, 0]` in (`u`, `v`, `w`)):
+  (0, 0, 0). From the corpus frame.
+- **The ball's medial point** (`foot_l.ball.medial`, an `Extreme` toward `+v`): (`BL`, +`B`/2, 0) =
+  (200.93, 50.93; 182.05, 46.36). Along: the corpus (`BL`). **Across: the engine's own**: the ball's
+  breadth centred on the foot's axis, because the sole's ball station is (`homo.rs`: `sole_l`'s
+  `ball` station, half breadth `B`/2 on the bone), as the knuckle row is centred on the hand bone
+  (part 10, reading (b), of "The thumb, placed"). No row places the foot's axis across the ball.
+- **The ball's lateral point** (`foot_l.ball.lateral`, an `Extreme` toward `−v`): (`BL` − `d`,
+  −`B`/2, 0). **The drop `d` is derived** from Parham's rows as the ball line's slope, kept on the
+  person's breadth: `d` = `B` × (24 − 27)/26 = `B` × (19.67 − 16.66)/10.09 = 0.298315 `B` =
+  **30.39**; `B` × (17.75 − 14.92)/9.14 = 0.309628 `B` = **28.71**, so the lateral point lies at
+  **170.55; 153.34**, and the ball line runs at **16.61°; 17.20°** behind the square across. The
+  slope, not Parham's lengths, is carried because the medial point is the corpus's (`BL`/`FL` is
+  0.741 in ANSUR II, 0.730 in Parham's sample, A10): scaling 27 by `FL` instead would mix the two
+  samples' ball places. **A check from the same sample:** if the diagonal breadth (18) is the
+  distance between the two ball points and the horizontal (26) its square-across part, their
+  along-difference is √(10.54² − 10.09²) = 3.05; √(9.50² − 9.14²) = 2.59 cm, against 24 − 27 =
+  3.01; 2.83: the men's agree to 0.04, the women's differ by 0.24 (that reading of 18 is the
+  engine's; its definition is not filed, request 8).
+
+*3. Each toe's base (`mtp`).* **Not derivable from what is filed: needs each toe's breadth at its
+base, or the metatarsal heads' places across and along** (request 9). The stand-in is **the
+engine's own**, every input filed or the corpus's: the five bases lie on the ball line from the
+medial point to the lateral, each at the middle of its share of `B`, the shares filling `B`
+exactly. **The shares:** Parham's first-to-third toe breadth (33) as a share of his horizontal ball
+breadth, `W` = 7.19/10.09 = 0.712587; 6.44/9.14 = 0.704595 (read as the span of toes 1 to 3, a
+reading, request 8), split 0.40 : 0.30 : 0.30 (section 6's split, the engine's own); the rest, 1 −
+`W`, split 0.8 : 0.7 for toes 4 and 5 (section 6's ratio, the engine's own). Shares of `B`:
+0.285035, 0.213776, 0.213776, 0.153287, 0.134126; 0.281838, 0.211379, 0.211379, 0.157549,
+0.137856. **Section 6's own breadths are withdrawn**: toes 4 and 5 at 0.8 and 0.7 of toe 3's sum
+with the first three to 1.45 `W` = 1.033 `B`; 1.022 `B` when `W` is scaled by `B` as here
+(section 6 named no scale for a breadth; scaled by `s_f`, part 5, it is 104.87; 94.33 on the median
+two, still wider than their ball). With `c` the base's distance from the medial point in shares of `B`
+(the shares before it plus half its own): across `v` = `B`(1/2 − `c`), along `u` = `BL` − `d c`.
+
+| Node | `c` | Along `u` (man; woman) | Across `v` (man; woman) | Breadth (its share × `B`) |
+|---|---|---|---|---|
+| `foot_l.hallux.mtp` | 0.142518; 0.140919 | 196.60; 178.01 | 36.41; 33.29 | 29.03; 26.13 |
+| `foot_l.toe_2.mtp` | 0.391923; 0.387528 | 189.03; 170.93 | 11.01; 10.43 | 21.77; 19.60 |
+| `foot_l.toe_3.mtp` | 0.605699; 0.598906 | 182.53; 164.86 | −10.77; −9.17 | 21.77; 19.60 |
+| `foot_l.toe_4.mtp` | 0.789231; 0.783370 | 176.95; 159.56 | −29.46; −26.27 | 15.61; 14.61 |
+| `foot_l.toe_5.mtp` | 0.932937; 0.931073 | 172.59; 155.32 | −44.10; −39.97 | 13.66; 12.78 |
+
+The foot's axis then passes between toes 2 and 3. **What the straight ball line does:** it puts
+toe 2's base 7.58; 7.08 behind the hallux's. Whether the heads lie on a line or toe 2's stands
+forward of the first is not filed (request 9). One consequence is listed, not refused: from the
+base, toe 2 (77.58; 70.16) is longer than the hallux (74.57; 68.29), and it is so **on all 4,476
+bodies of the grid** (a property of the shares), where Alabi's crease lengths (non-commercial, a
+comparison, never a source) put the hallux 12.7; 12.4 longer than toe 2 from their creases. A
+crease is not a joint, so the two are not the same quantity. **The comparison shows a pattern, not
+only that swap:** our base-to-tip length minus Alabi's tip-to-crease length is **24.9, 40.7, 44.2,
+39.0, 27.8; 22.6, 36.9, 41.9, 37.5, 27.6** for toes 1 to 5. The crease-to-joint distance should be
+of one size across the toes; toes 2 to 4 stand 10 to 19 mm apart from toes 1 and 5, as if their
+bases lay that much too far back, which is what a straight line between the first and fifth heads
+gives if the middle metatarsal heads lie forward of it (request 9 asks exactly this). **So the free
+length (`free`) of toes 2 to 4, and their bases' along place, rest on the stand-in** (the straight
+ball line), and are labelled so on their nodes; the comparison is recorded on the five `tip` nodes
+and decides nothing.
+
+*4. Tips, and the direction at rest.* **The hallux's tip** (`foot_l.hallux.tip`, an `Extreme`
+forward): `u` = `FL` = 271.18; 246.29, **assuming the hallux is the longest toe** (A4; Parham's
+Table 9 gives 88.1%; 92.6% of right feet; a foot whose second toe is longer is not modelled in the
+baseline form, part 8).
+**Toes 2 to 5** (`foot_l.toe_k.tip`): `u` = `FL` × `T_k`/`T_1`, Seal's shares, **B10's reading**
+(heel-to-tip lengths taken along the foot's axis): 0.983139, 0.948119, 0.890618, 0.821012;
+0.978873, 0.947418, 0.892958, 0.823005, giving **266.61, 257.11, 241.52, 222.64; 241.09, 233.34,
+219.93, 202.70**. **Across: each tip at its base's across**, the toes straight and parallel to the
+foot's axis at rest: **the engine's own, unresolved, item `fabrica.12.toe_pose`** (section 11's rule:
+no source range). No filed measurement gives a toe's direction against the foot's axis: the hallux
+valgus angle (Matsumoto, part 1) is the toe against its own metatarsal, and the metatarsal's angle
+to the foot's axis is not filed (R10-A gives the first and second metatarsals' angle, both sexes pooled, 8.6 ± 2.6
+degrees, and not the second's to the axis); the toe-line classifier of R10-A S8 is a threshold, not a
+measured angle. **The toe line that follows**, hallux tip to fifth tip: 31.08°; 30.76° behind the
+square across (derived from the table, not measured).
+
+**Reading (o), the rod compass's straight distance.** Seal's rows are distances from the pternion;
+whether each was taken along the foot's axis or straight to the tip is not in what B10 files
+(request 7). Read straight, and read so for every toe, the hallux's tip at (`FL`, 36.41; 33.29) is
+√(`FL`² + `v1`²) = 273.61; 248.53 from the pternion, so the fifth's straight distance is that times
+0.821012; 0.823005, 224.64; 204.54, and its along place √(224.64² − 44.10²) = **220.27**;
+**200.60** (with the bases' across, the engine's own). Against Parham's own heel to the fifth tip,
+scaled by `FL`, 21.72/26.96 `FL` = **218.47**; 19.57/24.38 `FL` = **197.70**, that lies **1.80;
+2.90 ahead**, where B10's reading lies 4.17; 5.00 ahead. (An earlier figure here, 218.23; 198.72,
+"within 0.24; 1.02", took the hallux's straight distance as `FL` and only the fifth's as straight:
+a mixed reading, withdrawn, and with it the claim that the comparison is evidence for the straight
+reading.) **The comparison cannot decide between the readings:** with Seal's left-foot shares
+(T5/T1 0.8137; 0.8102 against the right's 0.8210; 0.8230) B10's reading puts the fifth at 220.65;
+199.54 and reading (o) at 218.22; 197.35, so Seal's own two feet move the fifth by 2.0; 3.2, the
+size of the gap between the two readings (2.4; 2.1), before any difference between the samples
+(Rajasthan, 17 to 26, against US recruits). **On the instrument:** an anthropometric rod compass
+reads the separation of its two branches along its rod, so with the rod laid along the foot's axis,
+as for foot length, the reading is the projection on that axis, which is B10's reading; reading (o)
+needs the rod turned toward each toe. That is a reading of the instrument, not of Seal's methods,
+so request 7 stays. **B10's reading is coded** (one
+sample's shares, as section 12 already took them); Parham's fifth is a "compared against" record on
+`foot_l.toe_5.tip` (public domain; it could be a source, and is not, so that the four tips are one
+sample's line); request 7 decides.
+
+*5. Heights.* Scaled by `s_f` = `FL` over Parham's foot length (25): 1.005851; 1.010221 (section 6's
+choice). **The hallux's** (Parham 9) on `foot_l.hallux.mtp`: 0.081602; 0.079573 of `FL` = **22.13;
+19.60**. **The greatest toe height** (10) on `foot_l.toe_2.mtp`: 0.094585; 0.094340 of `FL` =
+**25.65; 23.24**: the engine's reading that it is toe 2's (Table 9: the second toe is the highest on
+65.5%; 72.9% of feet). **The ball's heights** on the ball's points: 8 on `ball.medial` (0.145030;
+0.147252 of `FL` = 39.33; 36.27) and 11 on `ball.lateral` (0.108680; 0.110746 = 29.47; 27.28), each
+read as the height at that point (a reading: where each is taken is not filed, request 8). Toes 3 to
+5 carry no height (not filed); no toe carries a depth or section (owed, part 9).
+
+*6. Nodes and numbers.* A chain `toes` (parent `foot_l.tail`, numbers only, twinned): digits
+`hallux`, `toe_2`, `toe_3`, `toe_4`, `toe_5`, medial to lateral, each with joints `mtp` (a `Place`
+with a ray up, `[0, 0, 1]` in (`u`, `v`, `w`)) and `tip` (an `Extreme` along the toe, `[1, 0, 0]`).
+Two features on `foot_l.tail`, numbers only, twinned: `heel` (`pternion`) and `ball` (`medial`,
+`lateral`). **Left out, owed by item `fabrica.12.toe_joints`:** the interphalangeal joints (each toe's
+`ip`, or `pip` and `dip`) and the nails. The fingers' nail rule is defined on the distal link, which
+for a toe is not filed, and a share of the whole toe would be a new guess with no basis. A node
+without numbers is not made. **Counts:** 13 a foot, 26 a person; with the 463 of "The thumb,
+placed", 489, under the ceiling of 1,024 (the nodes view still lists at most 256).
+
+| Node | Numbers it carries (source) |
+|---|---|
+| `foot_l.hallux.mtp` (first of the chain: the chain's numbers first) | chain: `foot_length`, `ball_length`, `ball_breadth` (corpus), `scale` `s_f` (corpus over filed), `foot_length_filed` 0.2696; 0.2438, `ball_breadth_filed` 0.1009; 0.0914, `toe_breadth_13` (`W` × `B`, filed share) and `toe_breadth_13_filed` 0.0719; 0.0644 (filed); own: `along`, `across`, `share`, `breadth` (owed range: `fabrica.12.toe_sections`), `turn` 0 (degrees, unresolved: `fabrica.12.toe_pose`); `height` and `height_filed` 0.0220; 0.0194 (filed, Parham 9) |
+| `foot_l.toe_k.mtp`, k 2 to 5 | `along`, `across`, `share`, `breadth`, `turn` as the hallux's; toe 2 also `height` and `height_filed` 0.0255; 0.0230 (filed, Parham 10, the engine's reading of which toe) |
+| `foot_l.hallux.tip` | `tip_from_heel` (corpus `foot_length`, under A4), `free` (`tip` − `mtp` along, derived; owed range: `fabrica.12.toe_joints`); compared against: Alabi's crease length |
+| `foot_l.toe_k.tip`, k 2 to 5 | `tip_from_heel` (filed, Seal's share × `FL`), `share` `T_k`/`T_1` (filed), `tip_filed` and `hallux_filed` (Seal's cm), `free` (derived; owed as the hallux's; for toes 2 to 4 labelled as resting on the straight ball line's stand-in, part 3, whose Alabi pattern puts them 10 to 19 mm apart from toes 1 and 5); toe 5 also compared against Parham 28 (part 4); every one compared against Alabi |
+| `foot_l.heel.pternion` | `ankle_along` 0.245 (the corpus's `ANKLE_ALONG_FOOT`, its own estimate from one survey) |
+| `foot_l.ball.medial` | `along` (corpus `BL`), `across` (own), `height`, `height_filed` 0.0391; 0.0359 (filed, Parham 8) |
+| `foot_l.ball.lateral` | `along` (derived), `drop` `d` (derived, part 2), `outside_ball_filed` 0.1666; 0.1492, `ball_length_filed` 0.1967; 0.1775 (filed), `across` (own), `height`, `height_filed` 0.0293; 0.0270 (filed, Parham 11) |
+
+Every Seal number carries its sample (B10 is in `SAMPLED_FILES`): `seal-2025`, Rajasthan, men 128,
+women 77, ages 17 to 26, measured means, licence unclear and used. Parham's carry `parham-1992`,
+US Army recruits, Fort Jackson 1985, men 293, women 491, ages not given, measured means, public
+domain (decision below: A10 joins `SAMPLED_FILES`). Alabi's records are comparisons and feed no
+value.
+
+*7. Relations, refused by name* (`PlanRefused::Foot(Relation{digit, relation, ..})`, as the
+hand's). A relation made of shares holds on every body if it holds on one; the rest were computed
+over the grid.
+- "the hallux the longest" (A4): every `T_k`/`T_1` < 1 for k from 2 to 5 (shares).
+- "tips in order": the tips' `u` fall strictly from toe 1 to toe 5 (shares; the least step is the
+  first, 4.57; 5.20).
+- "each tip ahead of its base": `free` > 0. Least over the grid **39.61; 39.34** (always toe 5);
+  the median two 50.05; 47.38.
+- "the fifth's tip ahead of the lateral ball point": 52.09; 49.35, over the grid at least **41.32;
+  41.07**.
+- "the ball line falls back to the lateral side": `d` > 0 (a share of `B`: 0.298315; 0.309628).
+- "the lateral ball point ahead of the pternion": `BL` − `d` > 0 (170.55; 153.34). Over the grid
+  `BL`/`FL` lies in 0.7321 to 0.7510, `B`/`FL` in 0.3293 to 0.4393 and `FL` − `BL` is at least
+  50.31, so `FL` ≥ 50.31/(1 − 0.7321) = 187.8 and `BL` − `d` ≥ `FL`(0.7321 − 0.309628 × 0.4393) ≥
+  111.9 on every body (a bound from the grid's ranges, both sexes together).
+- "the shares fill the ball": the five shares sum to 1 within 1e-12 (a construction check, with "the
+  hallux's tip at `FL`" and "the medial point at `BL`").
+- "the toes below the ball": each toe height under the ball's (22.0 < 25.5 < 39.1; 19.4 < 23.0 <
+  35.9 cm × 10 in Parham's units, shares).
+- None asks a tip to lie within the ball's breadth across: the tips sit at their bases' across.
+
+*8. Source ranges* (section 11's rule). On the share each default is computed from, so a person's
+range is the share range times their own `FL` (a length or height) or `B` (a breadth).
+
+| Number | Default (share) | Source range (man; woman) |
+|---|---|---|
+| tips 2 to 5, `T_k`/`T_1` | part 4 | a human range of Seal's sample (the numerator's mean ± 3 SD over the hallux's mean, every printed mean and SD widened by its half digit, 0.005 cm, as F5 and F6 widen them): [0.83942, 1), [0.80052, 1), [0.74044, 1), [0.69030, 0.95178]; [0.77353, 1), [0.73785, 1), [0.68482, 1), [0.62474, 1). **Each end above 1 is cut at 1**, open, by "the hallux the longest" (uncut: 1.12692, 1.09578, 1.04086; 1.18432, 1.15708, 1.10120, 1.02137). The rule ignores that a toe's length follows its hallux's, so these are wide |
+| hallux height | 0.081602; 0.079573 of `FL` | [0.057482, 0.105732]; [0.054132, 0.105026] (9 over 25) |
+| greatest toe height | 0.094585; 0.094340 | [0.064899, 0.124281]; [0.066434, 0.122256] (10 over 25) |
+| ball height | 0.145030; 0.147252 | [0.113110, 0.176962]; [0.116875, 0.177641] (8 over 25) |
+| outside ball height | 0.108680; 0.110746 | [0.076766, 0.140605]; [0.081608, 0.139897] (11 over 25) |
+| `toe_breadth_13`, `W` of `B` | 0.712587; 0.704595 | [0.552749, 0.872583]; [0.560962, 0.848385] (33 over 26) |
+| `d`, the ball line's slope | 0.298315; 0.309628 of `B` | not sourced: a difference of rows whose covariance is not printed |
+| every `across`, `share`, `breadth`, `turn`, `w`, the medial point's across | the engine's own | not sourced: no row gives them (`turn`: unresolved) |
+| the hallux's tip | `FL` | the corpus's own range |
+
+The widening is section 11's (F5, F6): each printed mean and each printed SD moves by half its last
+digit, the way that widens the range, the denominator's mean the other way. Against a first draft
+that widened the means only, the ends move by at most 0.0007, and by 0.0016 on `toe_breadth_13`
+(its three SDs over a breadth near 10). **The cut at 1 is assumption A4's limit, not a bound of
+Seal's sample.** It follows section 11's rule (a range end that breaks a validity relation is cut),
+and the relation it serves is A4, which a filed source contradicts for a minority: Parham's Table 9
+(A10) puts the second toe longest on **11.9%; 7.1%** of right feet. The cut therefore excludes those
+feet, about one in eight men and one in fourteen women; it does not say such feet are outside the
+sample. **At exactly 1 the relation wins:** "the
+hallux the longest" is strict (`T_k`/`T_1` < 1), so a share of exactly 1 is refused, and the cut end
+is open, written `1)`. **The cut is the baseline form's**, not a refusal for ever: a longer second toe
+is a population or style number for later (a named set of numbers at the same nodes), which would
+drop A4 and its relation for that set.
+
+*9. What section 7 says of the toes, checked.* Its row is corrected: breadths 29.0 to 13.7; 26.1 to
+12.8 (the engine's own shares, part 3), heights 22.1 and 25.6; 19.6 and 23.2 for toes 1 and 2 only.
+A toe is a rod of least size its smaller of breadth and height. **At the default grid** (rod 22.6;
+about 21.2) none is admitted (the hallux 22.1; 19.6). **At the ceiling** (rod 18.1; about 17.0) the
+hallux (22.1; 19.6) and toe 2 (21.8; 19.6) are; toe 3's breadth passes (21.8; 19.6) but its height is
+not filed, so it is not admitted; toes 4 and 5 (15.6, 13.7; 14.6, 12.8) are not. **A study foot**
+(about 3.4 mm, rod 4.8) admits all five by breadth, shaped at least size over 4 (3.4; 3.2 mm for
+toe 5), once toes 3 to 5 have heights. **Owed by named item:** the toes' sections and thickness
+(`fabrica.12.toe_sections`: no toe's depth or breadth is filed beyond 9, 10 and 33, request 10); the
+interphalangeal joints and nails (`fabrica.12.toe_joints`, request 9); the arch, which is the
+foot's (`fabrica.12.arch`: Parham's plantar and dorsal arch heights, 7 and 6, are filed and not read
+here; a text item for the sole's sections). Build item 25 (toes in the study foot's field) waits on
+the first.
+
+*10. Rig (build item 27).* One bone a foot, `toes_l`, its hinge on the ball line through the five
+`mtp` nodes (collinear by construction), the engine's own. Its height above the ground is not filed
+(request 9); item 27 states the one it takes, labelled.
+
+**Decisions, as taken by the lead (2026-12-08)** (after review 16; each that is the engine's own
+stays labelled so on its numbers):
+- (a) The ball centred on the foot's axis (part 2), as the hand's knuckle row: **yes, the engine's
+  own.**
+- (b) The ball line carried as Parham's slope on the person's `B`, not Parham's lengths on `FL`:
+  **yes.**
+- (c) The bases on a straight ball line, at the middle of shares from section 6's split of `W` with
+  the rest to toes 4 and 5: **yes, as a labelled stand-in until request 9 is answered**, with the
+  Alabi pattern of part 3 recorded (toes 2 to 4 10 to 19 mm apart from toes 1 and 5) and the free
+  length of toes 2 to 4 labelled as resting on it; toe 2 is then longer from its base than the
+  hallux on every body.
+- (d) **B10's reading of Seal's rows is coded**, not reading (o); Parham's fifth is a comparison,
+  not a source (part 4: the comparison cannot decide; the rod compass favours B10's reading).
+- (e) The toes parallel to the foot's axis at rest: **yes, unresolved**, under
+  `fabrica.12.toe_pose`.
+- (f) **Every node at `w` = 0**; joints' heights not given (request 9).
+- (g) **Heights scaled by `FL`**, not by `ball_of_foot_circumference`; the greatest toe height on
+  toe 2.
+- (h) **Interphalangeal joints and nails left out**, owed by `fabrica.12.toe_joints`, not estimated.
+- (i) **Research file A10 joins the files whose filed numbers must carry a sample**
+  (`vinculum::SAMPLED_FILES`); Parham's numbers carry the id `A10-foot-dimensions.section1` and the
+  sample of part 6.
+- (j) **The names as proposed:** digits `hallux`, `toe_2` to `toe_5`, joint words `mtp`, `tip`;
+  features `heel` and `ball` (section 6's `base` is not a kind the plan takes).
+- The cut at 1 (part 8) is the baseline form's: a longer second toe, about one foot in ten, is a
+  population or style number for later, not refused for ever.
 
 **Requests to the research side** (from sections 11 and 12, 2026-12-07; nothing waits on them but
 what each names):
 
-1. Greiner 1991's joint circumferences typed from the source (dimensions 5, 14, 16, 26, 28, 38,
-   40, 50, 52, by sex with SDs): section 6's thickness needs them.
+1. Withdrawn: Greiner 1991's joint circumferences (dimensions 5, 14, 16, 26, 28, 38, 40, 50, 52)
+   are typed in A9, by sex with SDs ("The thumb, placed", part 11).
 2. Greiner 1991's index-finger page read: whether its distal link is printed as the middle
    finger's (2.84; 2.55) by a duplicated page, and its true value (item 23 derives 2.49; 2.26 until
    then).
 3. Young 1988's #44 (ear length above the tragion): read along the ear or vertically (P11).
+4. The first carpometacarpal joint's centre in the hand's frame (across from the third
+   metacarpal's axis, along from the wrist crease, and its depth toward the palm), by sex, from an
+   open measured source: "The thumb, placed" stands landmark 41 in for it until then.
+5. Greiner 1991's definitions read from pp. 19 to 29: landmarks 40 and 41 (and which ends the
+   thumb's metacarpal link joins: this decides between the straight chain the engine codes and the
+   bent chain of B10's wording, "The thumb, placed", part 1), whether dimension 3 (tip to wrist
+   crease) is one straight line, dimension 1 (thumb length, 6.97; 6.35) and its base landmark, and
+   dimensions 62 (hand breadth, digitizer), 67 (wrist to index finger) and 68 (wrist to thumbtip,
+   12.45; 11.77): if dimension 68 is a straight distance from a named wrist point to the thumb's tip
+   in the photographed pose, it places the thumb across, which no row does now (as the rows stand it
+   is inconclusive, part 13).
+6. Greiner 1991's finger joint circumferences (dimensions 5, 14, 16, 26, 28, 38, 40, 50, 52):
+   whether they were measured or predicted by regression (research file R10-D, section D3: "finger
+   circumferences (those were predicted by regression, so not correlated)"), and if predicted, how:
+   the regression's form, its predictors, its standard error (or R²) and the subsample it was fitted
+   on. And the definitions of a joint's breadth and of its circumference (dimensions 4 and 5, 13 to
+   16, 25 to 28, 37 to 40, 49 to 52): the instrument, the hand's posture, and whether the breadth and
+   the tape are taken over the same line at the joint. It decides whether the depths' source ranges
+   are attached ("The fingers' thickness, derived", part 5) and whether the woman's middle PIP,
+   deeper than broad on the means, is a finger's shape, two conventions, or the regression model's
+   (part 2).
+7. Seal 2025's method for the heel-to-toe-tip lengths (Eur J Anat 29(2):181–191, its methods
+   section): whether each was taken straight from the pternion to the tip or projected on the
+   foot's axis, and which axis. It decides between B10's reading and reading (o) of "The toes,
+   placed", part 4 (the fifth tip 220.27 against 222.64 on the median man).
+8. Parham 1992's definitions from Chapter III for variables 6 to 11, 18, 24, 26, 27, 28 and 33:
+   where along and across each height is taken; the landmarks of the first-to-third toe breadth
+   (33: across toes 1 to 3 at their bases, or elsewhere); whether the lengths are projected on the
+   foot's axis and which axis; whether the diagonal breadth (18) joins the two ball points that 24
+   and 27 measure to. Each decides a reading of "The toes, placed" (parts 2, 3 and 5).
+9. The forefoot's skeleton in an open measured source, by sex: each toe's phalanx lengths (or its
+   interphalangeal joints' places from the MTP joint), the metatarsal heads' places along and
+   across the foot (whether toe 2's head stands forward of the first's), and the MTP joints'
+   centres' height above the floor standing. It decides the bases' stand-in (part 3), the
+   interphalangeal joints and nails (`fabrica.12.toe_joints`) and the toes bone's hinge (part 10).
+10. Each toe's breadth and height at its base and at its interphalangeal joints, standing (B10:
+   "Not found"), for the toes' sections (`fabrica.12.toe_sections`); and each toe's direction at
+   rest standing against the foot's axis, weight-bearing (`fabrica.12.toe_pose`; the hallux valgus
+   angle is against the metatarsal, part 4).
 
 ## Decided: generators within generators (2026-12-04)
 
