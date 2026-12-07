@@ -252,6 +252,59 @@ rounds.
       builds in a worktree where the lead's batch is running loses its budget to the wait:
       one builder per worktree at a time. A reviewer's seeds are worth running even when it
       found nothing by reading: five of five survived.
+  - **2026-12-07, evening: the face's numbers from measured sources, and readable nodes. It
+    overtakes "Next, in order" in the bullet above.** The gate passed on `c23445d2` (4,440
+    tests). Not pushed. Weekly usage 69% at the owner's last reading; **the owner (2026-12-07):
+    slow down at 90%, pause at 95%**; a small project of theirs shares the meter.
+    - *Merged and gated:* the plan's data and the face's 52 numbers-only nodes
+      (`homo/facies.rs`; every number with its source: corpus, filed, or the engine's own); the
+      join width's tighter ratio (DISTANCE_FIELDS 7.16 (i) (B); the wedge check of (h) is still
+      owed); research file B10 (Grok's answer to the lead's request: measured landmarks for the
+      face, fingers, toes, the ankle and the trunk's profile); FABRICA.md sections 11 ("The
+      face's numbers re-sourced (B10)") and 12 (fingers and toes), reviewed twice; **a source
+      range on a number** (`nervus::vinculum::SourceRange`: a human range of a named sample or
+      a spread of design points, widened by the rounding rule; a person's own default outside
+      an attached range refuses the plan, any other face's is reported); the nodes view's
+      labels (`nodes_view/layout.rs`: off dots and each other, green leaders, the side kept,
+      features first, a red mark where there is no room), its refusal of an entity not yet
+      built (`entity_not_built`), and `picture.surface` (the level of detail and triangles in
+      the capture's draw list). Reviews: `C:/lv/lanes/rev-homo/13` to `16`, `rev-nerv4/8` to
+      `12`.
+    - **Where the face's numbers stand:** attached and holding on all 4,476 accepted bodies:
+      the gonion's `rise`, the eye's `height` and `tilt`. Owed with build item (c): the eye's
+      `set` and corners' `back` (the fixed 12 mm is outside its range on 7 of the forty: **the
+      lead's decision: `set` becomes a ratio of head length**), the nose tip's `rise`, the
+      ear's `centre_rise`, the gonion's `depth`. Unresolved, no range until text items (f) and
+      (g): `skull_forward`, the eye's `drop`, the chin. Our whole face lies about 5 mm in front
+      of Young's measured from the tragion: not resolved (item (f)). Assumption A6 (the head
+      bone's up is the Frankfurt normal) is unchecked.
+    - **The owner's decisions (2026-12-07):** one baseline human form, and a population is a
+      named set of numbers at the same nodes, each number with a default and a range ("we'll be
+      going through multiple ethnicities"); the unclear-licence sources are used, labelled; the
+      picture library is private now. The lead's default, said to the owner and not overturned:
+      a non-commercial source (Gao 2025, Alabi 2016) is a comparison, never a number's source.
+      **Open with the owner:** research file B10 on public `main` reproduces rows of those two
+      papers' tables: trim them or not, and who.
+    - **Two things the lead told the owner wrongly and corrected:** that the outer eye corner
+      was 15 mm too far forward (it compared the pupil's depth), and that B10 confirmed the
+      gonion's 10 mm (Robbins's heads are pitched 2.7° to 3.9° and must be levelled first).
+    - **The labels were stopped at "usable with faults"** (four picture checks): a 12 cm view
+      of the eyes names every node; the 36 cm view of the head leaves 15 unnamed, and only 7 of
+      13 marks on the test layout can be seen. Known and left: one label about 50 px from its
+      dot with no leader a checker could see while the record says none is missing; nodes
+      behind the head draw over it (`hidden: unknown`); a faceted patch seen once in one
+      capture and not reproduced (the answer now says what was drawn).
+    - **Kept:** when `homo/facies.rs` changes, the lead's batch runs the ignored test over
+      every accepted body (`cargo test -p specula-model --test homo_bodies -- --ignored
+      the_face_emits_over_review_4s_grid`, four minutes): a range attached on the forty alone
+      refused 15 bodies of a wider grid. Every coder and fixer overran again (160k to 277k
+      against 90k to 130k), and two stopped with work uncommitted and no report.
+    - **Next, in order:** build item (c) of section 11 (the six re-sourced defaults, the eye's
+      `set` as a ratio, the ear's nodes moving with its centre, the burial figures redone),
+      then (b), (d), (e); text items (f) and (g); fingers (item 23, from Greiner 1991) and toes
+      as text first; the extremum instrument and carving as text; study parts; the head.
+      Beside it: the depth test for hidden nodes; the skin's widths, the rig and the binding;
+      the enclosure's second cost round (`m6-certa`, `54e1502c`, unmerged, unreviewed).
   - **The order from here (the owner's of 2026-12-04, the mesher's steps out):** (1) the person
     in small slices, each derived and written into FABRICA.md before it is coded: the upper arm
     under the acromion and the ankle (the forty's worst, +9.28%), then the skull, sex in the
