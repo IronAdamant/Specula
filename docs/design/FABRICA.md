@@ -2783,7 +2783,7 @@ each margin below but the first is one share a sex, least on the grid's shortest
 - The two readings of the first construction's (B) are one, the investigator's index figure
   corrected to 4.75: they differ by exactly the rows' closure on all four fingers (above).
 
-**Still open:** the knuckle's place (rig item 27) and the spread (`fabrica.12.pose`); nothing else
+**Left for later items:** the knuckle's place (rig item 27) and the spread (`fabrica.12.pose`); nothing else
 of the fingers' lengths. The rig's joint centres are build item 27's, not these
 nodes'; a bone pivoting at a `pip` would pose the finger about Greiner's photographed point.
 
