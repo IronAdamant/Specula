@@ -398,6 +398,20 @@ fn face_refusal(r: &specula_model::homo::facies::Refused) -> Refusal {
     ("face_refused", format!("the person's face: {r}"), fields)
 }
 
+/// The person's fingers refused (`homo::manus::Refused`): the code `hand_refused`, and its reason
+/// with the refusal's own fields (the dimension's name; the bone; the digit, the relation and its
+/// two sides).
+fn hand_refusal(r: &specula_model::homo::manus::Refused) -> Refusal {
+    use specula_model::homo::manus::Refused as H;
+    let s = |v: &str| Json::from(v);
+    let fields = match r {
+        H::Dimension { name } => vec![("reason", s("dimension")), ("name", s(name))],
+        H::NoHand { bone } => vec![("reason", s("no_hand")), ("bone", s(bone))],
+        H::Relation { digit, relation, left, right } => vec![("reason", s("relation")), ("digit", s(digit)), ("relation", s(relation)), ("left", Json::from(*left)), ("right", Json::from(*right))],
+    };
+    ("hand_refused", format!("the person's fingers: {r}"), fields)
+}
+
 /// [`person_nodes`] with the plan given (the tests' seam: no agent passes a plan).
 #[cfg(test)]
 pub fn person_nodes_planned<'p>(ask: &Ask, found: &'p Persons, plan: &Plan) -> Result<(&'p PersonPart, Nodes), Refusal> {
@@ -436,7 +450,10 @@ fn person_nodes_of<'p>(ask: &Ask, found: &'p Persons, given: Option<&Plan>) -> R
     let plan = match given {
         Some(p) => p,
         None => {
-            human = specula_model::homo::plan_for(&person.homo).map_err(|r| face_refusal(&r))?;
+            human = specula_model::homo::plan_for(&person.homo).map_err(|r| match r {
+                specula_model::homo::PlanRefused::Face(f) => face_refusal(&f),
+                specula_model::homo::PlanRefused::Hand(h) => hand_refusal(&h),
+            })?;
             &human
         }
     };

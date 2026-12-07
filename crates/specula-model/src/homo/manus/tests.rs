@@ -1,0 +1,270 @@
+//! The fingers as numbers at nodes (FABRICA, "Features at the nodes", sections 6 and 12; build
+//! item 23).
+
+use super::*;
+use crate::homo::{facies, Homo, SHAPING};
+use crate::nervus::planum;
+use crate::nervus::sectio::Skeleton;
+use crate::nervus::vinculum::{self, Node, Twin, MAX_NODES};
+use specula_corpus::Body;
+use std::collections::BTreeMap;
+
+/// The body's asked nodes on each median body (329 placed and 24 buried: vinculum's pin) and the
+/// face's (facies' pin).
+const BODY_NODES: usize = 353;
+const FACE_NODES: usize = 52;
+/// The fingers' nodes on two hands: 2 x (4 digits x 5 joints + 3 webs).
+const FINGER_NODES: usize = 46;
+
+fn person(sex: Sex) -> Homo {
+    Homo::new(&Body::typical(sex), &SHAPING)
+}
+
+fn with_faults<T>(f: Faults, run: impl FnOnce() -> T) -> T {
+    FAULTS.with(|c| c.set(f));
+    let out = run();
+    FAULTS.with(|c| c.set(Faults::default()));
+    out
+}
+
+/// The body's nodes and the person's whole plan's, emitted on the person's skeleton.
+fn emitted(man: &Homo) -> (Skeleton, Vec<Node>, Vec<Node>) {
+    let s = Skeleton::of_body(&man.recipe(crate::homo::RESOLUTION)).expect("the skeleton");
+    let (body, _) = vinculum::homo_nodes(man, &s);
+    let plan = crate::homo::plan_for(man).expect("the plan");
+    let out = planum::emit(&plan, &s, &body).expect("the plan emits");
+    (s, body, out)
+}
+
+fn points(s: &Skeleton, nodes: &[Node]) -> BTreeMap<String, [f64; 3]> {
+    let mut at = BTreeMap::new();
+    for n in nodes {
+        let base = n.parent.as_ref().map(|p| at[p]);
+        if let Ok(p) = vinculum::asked_at(s, n, base) {
+            at.insert(n.name.clone(), p);
+        }
+    }
+    at
+}
+
+fn far(a: [f64; 3], b: [f64; 3]) -> f64 {
+    (0..3).map(|k| (a[k] - b[k]) * (a[k] - b[k])).sum::<f64>().sqrt()
+}
+
+// Greiner 1991 as B10 section 2.1 prints it, typed again here from the file (cm; men's row then
+// women's; index, middle, ring, little). The index's distal is never typed: section 12, flag (a).
+const T_MC: [[f64; 4]; 2] = [[7.68, 8.46, 7.81, 7.39], [6.96, 7.81, 7.16, 6.79]];
+const T_P: [[f64; 4]; 2] = [[6.08, 5.48, 5.29, 4.15], [5.65, 4.97, 4.84, 3.78]];
+const T_M: [[f64; 4]; 2] = [[2.26, 2.64, 2.43, 1.75], [2.11, 2.51, 2.28, 1.63]];
+const T_Q: [[f64; 3]; 2] = [[2.84, 2.96, 2.73], [2.55, 2.61, 2.37]];
+const T_INDEX_LINK: [f64; 2] = [10.83, 10.02];
+const T_H: [[f64; 4]; 2] = [[18.00, 19.41, 18.02, 14.54], [16.51, 17.79, 16.46, 13.21]];
+const T_PIP: [[f64; 4]; 2] = [[2.30, 2.25, 2.14, 1.92], [1.99, 1.93, 1.84, 1.65]];
+const T_DIP: [[f64; 4]; 2] = [[2.01, 1.98, 1.85, 1.74], [1.73, 1.71, 1.58, 1.47]];
+const T_CROTCH: [[f64; 3]; 2] = [[11.04, 10.99, 9.66], [10.05, 10.03, 8.79]];
+const T_D3_TIP_WRIST: [f64; 2] = [19.45, 17.84];
+const T_BREADTH: [f64; 2] = [9.04, 7.95];
+
+/// The person's fingers against Greiner's rows as typed here, re-derived by section 6's words,
+/// to 1e-6 m (and the index's derived distal exactly as section 12 prints it, 2.49; 2.26 cm).
+fn rows_hold(man: &Homo) -> Result<(), String> {
+    let h = Hand::of(man).map_err(|e| e.to_string())?;
+    let row = usize::from(man.body().sex() == Sex::Female);
+    let d = |name: &str| man.body().dimension(name).unwrap() / 1000.0;
+    let (link, breadth) = (d("hand"), d("hand_breadth"));
+    let s = link / (T_D3_TIP_WRIST[row] / 100.0);
+    let b = breadth / (T_BREADTH[row] / 100.0);
+    let index_q = T_INDEX_LINK[row] - T_P[row][0] - T_M[row][0];
+    if (index_q - [2.49, 2.26][row]).abs() > 1e-9 {
+        return Err(format!("the index's derived distal {index_q} cm"));
+    }
+    let q = [index_q, T_Q[row][0], T_Q[row][1], T_Q[row][2]];
+    let mut out = Vec::new();
+    let mut near = |what: String, got: f64, want: f64| {
+        if !((got - want).abs() <= 1e-6) {
+            out.push(format!("{what}: {got} against {want}"));
+        }
+    };
+    let pip = |k: usize| b * T_PIP[row][k] / 100.0;
+    let (first, last) = (breadth / 2.0 - pip(0) / 2.0, -breadth / 2.0 + pip(3) / 2.0);
+    for k in 0..4 {
+        let f = &h.fingers[k];
+        let mcp = h.knuckle - s * (T_MC[row][1] - T_MC[row][k]) / 100.0;
+        let tip = link * T_H[row][k] / T_H[row][1];
+        let sum = T_P[row][k] + T_M[row][k] + q[k];
+        let name = DIGITS[k];
+        near(format!("{name} MCP from the wrist"), f.from_wrist, mcp);
+        near(format!("{name} tip from the wrist"), f.tip_from_wrist, tip);
+        for (j, l) in [T_P[row][k], T_M[row][k], q[k]].into_iter().enumerate() {
+            near(format!("{name} segment {j}"), f.segments[j], (tip - mcp) * l / sum);
+        }
+        near(format!("{name} PIP breadth"), f.breadths[0], pip(k));
+        near(format!("{name} DIP breadth"), f.breadths[1], b * T_DIP[row][k] / 100.0);
+        near(format!("{name} across"), f.across, first + (last - first) * k as f64 / 3.0);
+    }
+    for k in 0..3 {
+        near(format!("web {} height", k + 2), h.webs[k][0], link * T_CROTCH[row][k] / T_H[row][1]);
+    }
+    if out.is_empty() { Ok(()) } else { Err(out.join("; ")) }
+}
+
+#[test]
+fn the_fingers_are_greiners_rows_on_the_median_two() {
+    for sex in [Sex::Male, Sex::Female] {
+        rows_hold(&person(sex)).unwrap();
+    }
+}
+
+/// The man against section 6's table as the text prints it (mm, its scale shown as 1, so within
+/// half a printed digit plus the scale's effect on the metacarpal differences): the middle's MCP
+/// 87.7, tip 191.3 and split 51.8 : 25.0 : 26.8; the woman's middle 48.1 : 24.3 : 24.6. The
+/// frame's knuckle reads 87.764 mm on the median man (the frame's ratio of the link): the text prints
+/// 87.7 where 87.76 rounds to 87.8, so these are held to 0.07 mm, not to half a digit.
+#[test]
+fn the_middle_finger_is_section_6s_table() {
+    let man = Hand::of(&person(Sex::Male)).unwrap();
+    let woman = Hand::of(&person(Sex::Female)).unwrap();
+    let mm = |x: f64| x * 1000.0;
+    let m = &man.fingers[1];
+    for (got, want) in [(mm(m.from_wrist), 87.7), (mm(m.tip_from_wrist), 191.3), (mm(m.segments[0]), 51.8), (mm(m.segments[1]), 25.0), (mm(m.segments[2]), 26.8)] {
+        assert!((got - want).abs() < 0.07, "{got} against {want}");
+    }
+    // The woman's distal: the text prints 24.6, but 97.0 x 2.55 / 10.03 = 24.66 (and her chain is
+    // 97.11 here): held to 0.1 mm, the text's rounding reported.
+    let w = &woman.fingers[1];
+    for (got, want) in [(mm(w.segments[0]), 48.1), (mm(w.segments[1]), 24.3), (mm(w.segments[2]), 24.6)] {
+        assert!((got - want).abs() < 0.1, "{got} against {want}");
+    }
+    // The index's MCP: the text's 79.9 is its 87.7 less 7.8 unscaled; here 87.764 less 7.8 times
+    // the scale 0.9836, 80.09 (the knuckle's rounding 0.06, the scale 0.13). The ring's and
+    // little's tips (177.5, 143.3): the shares' rounding, under 0.15.
+    assert!((mm(man.fingers[0].from_wrist) - 79.9).abs() < 0.2, "{}", mm(man.fingers[0].from_wrist));
+    for (got, want) in [(mm(man.fingers[2].tip_from_wrist), 177.5), (mm(man.fingers[3].tip_from_wrist), 143.3)] {
+        assert!((got - want).abs() < 0.15, "{got} against {want}");
+    }
+}
+
+#[test]
+fn the_printed_index_distal_is_caught() {
+    let caught = with_faults(Faults { printed_distal: true, ..Faults::default() }, || rows_hold(&person(Sex::Male)));
+    assert!(caught.is_err(), "the printed index distal passed");
+}
+
+#[test]
+fn unscaled_breadths_are_caught() {
+    let caught = with_faults(Faults { breadth_unscaled: true, ..Faults::default() }, || rows_hold(&person(Sex::Female)));
+    assert!(caught.is_err(), "unscaled breadths passed");
+}
+
+/// The median two emit the fingers in numbers only: 46 nodes more than the body and the face,
+/// each hand's 23, the right hand's the left's twins, every finger number sourced and filed ones
+/// sampled; no thumb, no web 1 and no thickness (owed by name).
+#[test]
+fn the_median_two_emit_the_fingers_in_numbers_only() {
+    for sex in [Sex::Male, Sex::Female] {
+        let man = person(sex);
+        let (s, body, out) = emitted(&man);
+        assert_eq!((body.len(), out.len()), (BODY_NODES, FACE_NODES + FINGER_NODES), "{sex:?}");
+        assert!(body.len() + out.len() <= MAX_NODES);
+        let hands: Vec<&Node> = out.iter().filter(|n| n.name.starts_with("hand_")).collect();
+        assert_eq!(hands.len(), FINGER_NODES);
+        assert_eq!(2 * HAND_NODES, FINGER_NODES);
+        assert!(hands.iter().all(|n| n.numbers_only));
+        for digit in DIGITS {
+            for joint in JOINTS {
+                let (l, r) = (format!("hand_l.{digit}.{joint}"), format!("hand_r.{digit}.{joint}"));
+                assert!(hands.iter().any(|n| n.name == l), "{l}");
+                assert!(hands.iter().any(|n| n.name == r && n.twin == Twin::Of(l.clone())), "{r}");
+            }
+        }
+        assert!(hands.iter().all(|n| !n.name.contains("thumb") && n.name != "hand_l.web.1" && n.numbers.iter().all(|x| !x.name.contains("thick") && !x.name.contains("depth"))));
+        let row = usize::from(sex == Sex::Female);
+        for n in &hands {
+            for x in &n.numbers {
+                if let Source::Filed(id) = &x.source {
+                    assert_eq!((id.as_str(), x.sample.as_ref()), (B10_GREINER, Some(&greiner_sample(row))), "{} {}", n.name, x.name);
+                }
+                assert_eq!(x.range, vinculum::SourceRange::NotSourced);
+            }
+        }
+        // The asked points: each segment's length between its joints, the mirror across X = 0.
+        let all: Vec<Node> = body.iter().chain(&out).cloned().collect();
+        let at = points(&s, &all);
+        let hand = Hand::of(&man).unwrap();
+        for (k, digit) in DIGITS.iter().enumerate() {
+            let p = |j: &str| at[&format!("hand_l.{digit}.{j}")];
+            let f = &hand.fingers[k];
+            for (j, (a, b)) in [("mcp", "pip"), ("pip", "dip"), ("dip", "tip")].into_iter().enumerate() {
+                assert!((far(p(a), p(b)) - f.segments[j]).abs() < 1e-6, "{digit} {a}-{b}");
+            }
+            assert!((far(p("dip"), p("nail")) - NAIL_AT * f.segments[2]).abs() < 1e-6);
+            let (l, r) = (p("tip"), at[&format!("hand_r.{digit}.tip")]);
+            assert!((l[0] + r[0]).abs() < 1e-5 && (l[1] - r[1]).abs() < 1e-5 && (l[2] - r[2]).abs() < 1e-5, "{l:?} {r:?}");
+        }
+        // The middle's MCP at the frame's knuckle's distance from the wrist along the hand, its
+        // tip at the link (both beside the axis by the middle's `across`).
+        let (wrist, across) = (at["hand_l.head"], hand.fingers[1].across);
+        let beside = |along: f64| (along * along + across * across).sqrt();
+        assert!((far(wrist, at["hand_l.middle.mcp"]) - beside(hand.knuckle)).abs() < 1e-6);
+        assert!((far(wrist, at["hand_l.middle.tip"]) - beside(hand.link)).abs() < 1e-6);
+    }
+}
+
+/// The forty bodies of `tests/homo_bodies.rs` (as `facies`'s tests draw them).
+fn forty() -> Vec<(String, Homo)> {
+    let traits = ["legs", "shoulders", "hips", "waist", "chest", "thighs", "arms", "neck"];
+    let narrow = |x: f64| f64::from(x as f32);
+    (0..40)
+        .map(|k| {
+            let sex = Sex::BOTH[k % 2];
+            let [short, tall] = specula_corpus::ansur::statures(sex).map(|mm| mm / 1000.0);
+            let i = k / 2;
+            let stature = short + 0.005 + (tall - short - 0.01) * ((i * 7) % 20) as f64 / 19.0;
+            let mut build = -1.8 + 4.0 * ((i * 11) % 20) as f64 / 19.0;
+            let set: Vec<(&str, f64)> = if i % 5 == 4 { vec![(traits[(i / 5) % traits.len()], if i % 2 == 0 { 3.0 } else { -3.0 })] } else { Vec::new() };
+            let body = |build: f64| Body::with_build(sex, narrow(stature), narrow(build)).and_then(|b| b.with_traits(&set.iter().map(|(n, v)| (*n, narrow(*v))).collect::<Vec<_>>()));
+            while body(build).is_err() {
+                build += 0.5;
+                assert!(build < 3.0, "{k}: no build of {stature} m is a body");
+            }
+            (format!("{k}: {} {stature:.3} m build {build:+.2} {set:?}", sex.name()), Homo::new(&body(build).unwrap(), &SHAPING))
+        })
+        .collect()
+}
+
+/// Every relation holds on the median two and the forty, and the whole plan emits on each (the
+/// face's included: its refusals are its own).
+#[test]
+fn the_relations_hold_on_the_forty() {
+    let mut bodies = forty();
+    bodies.extend([Sex::Male, Sex::Female].map(|sex| (format!("median {sex:?}"), person(sex))));
+    for (name, man) in &bodies {
+        rows_hold(man).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let s = Skeleton::of_body(&man.recipe(crate::homo::RESOLUTION)).expect("the skeleton");
+        let (body, _) = vinculum::homo_nodes(man, &s);
+        let plan = crate::homo::plan_for(man).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let out = planum::emit(&plan, &s, &body).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(out.len(), FACE_NODES + FINGER_NODES, "{name}");
+    }
+}
+
+/// Each relation refuses, by name, a default seeded to break it, on the median man; and the whole
+/// plan says it is the fingers'.
+#[test]
+fn each_relation_refuses_by_name() {
+    let man = person(Sex::Male);
+    for (fault, digit, relation) in [
+        (Faults { medial_negative: true, ..Faults::default() }, "ring", "links positive"),
+        (Faults { unsplit: true, ..Faults::default() }, "index", "segments sum to the chain"),
+        (Faults { tip_from_knuckle: true, ..Faults::default() }, "index", "tip within the hand's length (hand_length)"),
+        (Faults { spread_wide: true, ..Faults::default() }, "index", "knuckle within the hand's breadth (hand_breadth / 2)"),
+    ] {
+        let got = with_faults(fault, || crate::homo::plan_for(&man));
+        match got {
+            Err(crate::homo::PlanRefused::Hand(Refused::Relation { digit: d, relation: r, .. })) => assert_eq!((d, r), (digit, relation)),
+            other => panic!("{relation}: {other:?}"),
+        }
+    }
+    // The face's refusals stay the face's.
+    assert!(facies::plan_for(&man).is_ok());
+}
