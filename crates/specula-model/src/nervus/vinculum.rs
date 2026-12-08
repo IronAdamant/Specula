@@ -567,9 +567,10 @@ pub fn non_commercial(id: &str) -> Option<&'static str> {
 /// The research files whose filed numbers carry the sample their source measured or specified
 /// ([`Bad::Unsampled`]), by the id's prefix: B10's (FABRICA section 11), A9's (section 12, the
 /// fingers' thickness: the lead's decision of 2026-12-08) and A10's (section 12, "The toes,
-/// placed", decision (i)). B1's and B9's filed numbers carry no sample yet: their samples are owed.
-/// Each prefix is a whole file stem.
-pub const SAMPLED_FILES: [&str; 3] = ["B10-measured-landmarks-hands-feet-trunk", "A9-hand-dimensions", "A10-foot-dimensions"];
+/// placed", decision (i)) and B11's (section 11, the face's anchor: Kennedy's men of 1965, build
+/// item (L-a)). B1's and B9's filed numbers carry no sample yet: their samples are owed. Each
+/// prefix is a whole file stem.
+pub const SAMPLED_FILES: [&str; 4] = ["B10-measured-landmarks-hands-feet-trunk", "A9-hand-dimensions", "A10-foot-dimensions", "B11-eye-height-sellion-orbit-toes-fingers"];
 
 /// Free text of a sample (a population, an age as worded, a note): 1 to [`MAX_NAME`] bytes of
 /// printable ASCII.

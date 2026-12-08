@@ -19,13 +19,14 @@
 //! `rise`); the ear's centre half its breadth behind the tragion (`centre_back`; its height is
 //! P11's `centre_rise`, filed); the brow's ends at the peak's height and depth (`end_drop`,
 //! `end_back`, 0); the cheek's apex under the eye's outer corner (`out`, half the opening beyond
-//! the pupil), 20 mm behind the sellion's depth plus its prominence (`back`); the glabella 4 mm in
-//! front of half the head's length (section 4's `g_skull`: `skull_forward`). Section 4's own
+//! the pupil), 20 mm behind the sellion's depth plus its prominence (`back`); the glabella's depth
+//! by P1's rule, Young's 2/204 of the head's length in front of the sellion's (`skull_forward`, in
+//! front of half the head's length: derived, as `set` is). Section 4's own
 //! estimates are labelled likewise: the zygion's depth 0.4 of the menton's (`f_c`: `depth`) at the
 //! tragion's height (A3: `rise`); the tragion at the head joint's depth (A5: `depth`); the gonion
 //! midway between the chin station and the stomion (`rise`); the chin's end
-//! radius (`r_ch`: `end_radius`), from which the chin's `forward` follows (it recedes about 10 mm
-//! behind the lips).
+//! radius (`r_ch`: `end_radius`), from which the chin's `forward` follows (it receded about 10 mm
+//! behind the lips before build item (L-a), 4.2; 3.8 mm on the median two on the anchor).
 //!
 //! **Scaled filed numbers** carry beside them the file's own value (`<name>_filed`, the file's id)
 //! and the scale (`<name>_scale`, the ratio of the person's corpus dimension to the same table's
@@ -38,9 +39,9 @@
 //! today's default lies inside it on every body the corpus accepts: P13 on the gonion, F5 and F6
 //! on the eye, and P5 on the sum `set + back` ([`corner_range`]; F4's is the same sum), on `set`
 //! and on both corners' `back`; P6 on the nose tip's `rise`, P11 on the ear's `centre_rise` and
-//! P12 on the gonion's `depth` (build item (c)). P1, F3 and P18 (the glabella's `skull_forward`,
-//! the eye's `drop`, the chin's `forward`) carry none, unresolved, naming the text item that
-//! resolves them. Every other number is "not sourced" (F9, the ear's `tilt`, among them: the text
+//! P12 on the gonion's `depth` (build item (c)); P1 on the glabella's `skull_forward`, read as
+//! the glabella's depth less the sellion's (build item (L-a)). P18 (the chin's `forward`) carries
+//! none, unresolved, naming the text item that resolves it. Every other number is "not sourced" (F9, the ear's `tilt`, among them: the text
 //! reads Acharya's printed 0.77° as a standard error). The person's defaults outside a source range refuse the plan by name
 //! ([`Refused::Source`]); any other face's number outside is reported ([`outside_sources`]).
 //!
@@ -68,6 +69,16 @@
 //! Acharya's, sides averaged and sexes pooled ([`ear_tilt`], filed under [`B10_ACHARYA`]), with
 //! the two sides' printed means beside it (`tilt_right_filed`, `tilt_left_filed`).
 //!
+//! **The anchor** (FABRICA section 11, "The anchor after review 19", build item (L-a)): the
+//! outer eye corner stands at `ρ_E` × `tragion_top_of_head` above the tragion
+//! ([`eye_corner_ratio`], the sex's median body's), the pupil `k` = (`opening`/2) sin `tilt` under
+//! it; with `V` the corner's depth under the vertex, the sellion (106.3/114.5) `V` and the
+//! glabella (90.1/114.5) `V` under the vertex ([`anchor`], Kennedy's men of 1965,
+//! [`KENNEDY_TO_TOP`], filed beside the face's numbers with [`kennedy_sample`]). The glabella
+//! leaves the head bone's head-length station (only the node moves). The eye's `drop` is derived,
+//! `y_S` − `y_C` + `k`. **F3 is a guard by construction** (L7): the sellion over the outer corner
+//! is (8.2/114.5) `V` on every body, so it carries no source range; a test holds it.
+//!
 //! **Samples and comparisons** (FABRICA section 11, build item (b)): every source range carries
 //! its sample (population, n by sex, age, statistic, licence: [`young_sample`],
 //! [`robbins_table_a_sample`], [`vasanthakumar_sample`], [`acharya_sample`]); a design value or a dummy specification
@@ -91,8 +102,6 @@ const R_CHIN: f64 = 0.010;
 /// 11 (section 4, the engine's own: a fixed 10 mm), now [`gonion_depth_ratio`] of `f_M`. Kept for
 /// the pictures test's "before" only (`Faults::before_c`).
 const F_GONION_BEFORE: f64 = 0.010;
-/// How far the glabella's depth is in front of half the head's length (section 4's `g_skull`).
-const G_SKULL: f64 = 0.004;
 /// The face column's line depth `f_c`, a share of the menton's (section 4, the engine's own);
 /// the zygion is placed at it.
 const F_C: f64 = 0.4;
@@ -137,8 +146,12 @@ pub const B10_YOUNG: &str = "B10-measured-landmarks-hands-feet-trunk.section1_2"
 pub const B10_TABLE_A: &str = "B10-measured-landmarks-hands-feet-trunk.table-a";
 /// Vasanthakumar 2013 and Wu 2015 (B10 section 1.3).
 pub const B10_EYE: &str = "B10-measured-landmarks-hands-feet-trunk.section1_3";
-/// The text item that resolves P1 and F3 (A1′: the face's heights and its depth from the tragion).
-pub const ITEM_HEIGHTS: &str = "fabrica.11.f";
+/// Kennedy 1986's ectocanthus and sellion to the top of the head (B11 section 15).
+pub const B11_EYE: &str = "B11-eye-height-sellion-orbit-toes-fingers.section15";
+/// Kennedy 1986's glabella to the top of the head (B11 section 13).
+pub const B11_GLABELLA: &str = "B11-eye-height-sellion-orbit-toes-fingers.section13";
+/// Kennedy 1986's menton to the top of the head (B11 section 17).
+pub const B11_MENTON: &str = "B11-eye-height-sellion-orbit-toes-fingers.section17";
 /// The text item that resolves P18 (the chin against Celebi).
 pub const ITEM_CHIN: &str = "fabrica.11.g";
 /// Acharya 2025's ear inclination, Table 2 (B10 section 1.7).
@@ -173,6 +186,67 @@ const MEDIAN_MAN_SET: f64 = 0.012;
 pub fn corner_ratio() -> Result<f64, Refused> {
     let head = specula_corpus::Body::typical(Sex::Male).dimension("head_length").ok_or(Refused::Dimension { name: "head_length" })?;
     Ok((MEDIAN_MAN_SET + EYE_CORNER_BACK * B9_AXIAL.0 / 2000.0) / (head / 1000.0))
+}
+
+/// Kennedy 1986's USAF men of 1965 (B11 sections 15, 13 and 17; printed in cm to 0.01, here mm),
+/// each below the top of the head, the head in the Frankfort plane: the ectocanthus (the outer
+/// eye corner), the sellion, the glabella and the menton (FABRICA section 11, "The anchor after
+/// review 19"). Measured means of one sample (n 1,236), public domain.
+pub const KENNEDY_TO_TOP: [f64; 4] = [114.5, 106.3, 90.1, 223.9];
+
+/// Kennedy 1986's USAF men of 1965: the one measured sample that carries the upper face (FABRICA
+/// section 11, "The anchor, as it stands").
+pub fn kennedy_sample() -> Sample {
+    Sample {
+        study: "kennedy-1986".into(),
+        population: "USAF nonrated officers and enlisted men, 1965, standing, Frankfort plane".into(),
+        sex: Sexes::Men,
+        size: Size::BySex { men: Count::Of(1236), women: Count::Absent },
+        age: Age::NotGiven,
+        statistic: Statistic::MeasuredMean,
+        licence: Licence::PublicDomain,
+    }
+}
+
+/// `ρ_E` (FABRICA section 11, L1): the outer eye corner's height above the tragion as a share of
+/// `tragion_top_of_head`, the sex's median body's (`Body::typical`, as [`corner_ratio`] reads its
+/// head) `y_E` = `tragion_top_of_head` − (`sitting_height` − `eye_height_sitting`) over its
+/// `tragion_top_of_head`. Computed from that body, not typed: 0.132453; 0.138654 to six figures.
+pub fn eye_corner_ratio(sex: Sex) -> Result<f64, Refused> {
+    let body = specula_corpus::Body::typical(sex);
+    let d = |name: &'static str| body.dimension(name).ok_or(Refused::Dimension { name });
+    let tth = d("tragion_top_of_head")?;
+    Ok((tth - (d("sitting_height")? - d("eye_height_sitting")?)) / tth)
+}
+
+/// The face's anchor (FABRICA section 11, "The anchor after review 19", L1 and L2), metres above
+/// the tragion: the outer eye corner `y_C` = `ρ_E` × `tragion_top_of_head` ([`eye_corner_ratio`]),
+/// and, with `V` = `tragion_top_of_head` − `y_C`, the sellion (106.3/114.5) `V` and the glabella
+/// (90.1/114.5) `V` under the vertex ([`KENNEDY_TO_TOP`]): `(y_C, y_S, y_G)`.
+pub fn anchor(man: &Homo) -> Result<(f64, f64, f64), Refused> {
+    let tth = dim(man, "tragion_top_of_head")?;
+    let y_c = eye_corner_ratio(man.body().sex())? * tth;
+    let v = tth - y_c;
+    let [corner, sellion, glabella, _] = KENNEDY_TO_TOP;
+    Ok((y_c, tth - sellion / corner * v, tth - glabella / corner * v))
+}
+
+/// Young's glabella and sellion to the back of the head at his small, mid and large sizes, mm
+/// (B10 section 1.2, design values printed to 1 mm): the glabella's is his head length (P1; FABRICA
+/// section 11, item (f), 7).
+const YOUNG_GLABELLA_SELLION: [[f64; 2]; 3] = [[200.0, 198.0], [204.0, 202.0], [208.0, 206.0]];
+
+/// P1 (item (f), 7): the glabella's depth in front of the sellion's, a share of the head's length:
+/// Young's mid size, 2/204.
+pub fn glabella_forward() -> f64 {
+    let [g, s] = YOUNG_GLABELLA_SELLION[YOUNG_MID];
+    (g - s) / g
+}
+
+/// P1's source range, the same share: Young's three sizes, the difference ±1 and the length ±0.5
+/// by the rounding rule: [1/208.5, 3/199.5] (a spread of three design points).
+pub fn glabella_forward_spread() -> (f64, f64) {
+    YOUNG_GLABELLA_SELLION.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), [g, s]| (lo.min((g - s - 1.0) / (g + 0.5)), hi.max((g - s + 1.0) / (g - 0.5))))
 }
 
 /// Young's ectocanthus behind his sellion (#112 − #47) at his small and large sizes, mm (P5),
@@ -649,7 +723,7 @@ impl Face {
         // P5 and F4: the sum `set + back` is ρ times the head's length; `set` is the sum less
         // `back` (one radius).
         let corner = corner_ratio()? * dim(man, "head_length")?;
-        Ok(Face {
+        let mut face = Face {
             scale: 1.0,
             join: 0.003,
             eye_spacing: pupils(man)?,
@@ -688,7 +762,14 @@ impl Face {
             cheek_prominence: 0.008,
             cheek_drop: 0.025,
             chin_breadth: 0.30 * jaw,
-        })
+        };
+        // Item (f) on the anchor (FABRICA section 11, (L-a)): `drop`, the pupil below the sellion,
+        // derived: `y_S` − `y_C` + `k`, the pupil `k` = (`opening`/2) sin `tilt` under the outer
+        // corner ([`anchor`]).
+        let (y_c, y_s, _) = anchor(man)?;
+        let k = face.eye_opening / 2.0 * dmath::sin_cos_f64(face.eye_tilt.to_radians()).0;
+        face.eye_drop = y_s - y_c + k;
+        Ok(face)
     }
 
     /// Every number: its feature, name, value, unit, source and range (section 5's tables).
@@ -700,7 +781,8 @@ impl Face {
             ("face", "scale", self.scale, Unit::Ratio, e(), 0.5, 2.0),
             ("face", "join", self.join, Unit::M, e(), 0.001, 0.020),
             ("eye", "spacing", self.eye_spacing, Unit::M, c("interpupillary_breadth"), 0.040, 0.110),
-            // The text's source is A1 (the sellion at the eye corners' height): an assumption.
+            // Derived (FABRICA section 11, (L-a)): `y_S` − `y_C` + `k`, the engine's own on Kennedy's
+            // proportions ([`anchor`]). F3 is a guard by construction (L7): no source range.
             ("eye", "drop", self.eye_drop, Unit::M, e(), -0.020, 0.060),
             ("eye", "radius", self.eye_radius, Unit::M, fl(B9_S3), 0.008, 0.030),
             // Derived (P5's sum less `back`, [`corner_ratio`]): the engine's own estimate.
@@ -831,11 +913,11 @@ pub fn plan_with(man: &Homo, face: &Face) -> Result<Plan, Refused> {
 
     // Section 4's heights and depths above and in front of T, metres.
     let (head_length, head_breadth) = (dim(man, "head_length")?, dim(man, "head_breadth")?);
-    let y_v = dim(man, "tragion_top_of_head")?;
-    let y_s = y_v - (dim(man, "sitting_height")? - dim(man, "eye_height_sitting")?);
+    // The anchor (section 11, L1 to L3): the sellion and the glabella at Kennedy's proportions
+    // under the vertex; the glabella leaves the head-length station (the head's form is untouched).
+    let (_, y_s, y_g) = anchor(man)?;
     let y_sn = y_s - face.nose_length;
     let y_sto = y_sn - face.mouth_upper;
-    let y_g = head.stations.iter().find(|st| st.what == "head").map_or(0.25, |st| st.t) * length;
     let w_t = filed(NORMS_BASE_WIDTH) / 2.0 * head_breadth / filed(NORMS_CRANIAL_WIDTH);
     let depth = |d: (f64, f64)| filed(d) * head_length / filed(NORMS_CRANIAL_LENGTH);
     let fp = |d: f64, y: f64| (d * d - w_t * w_t - y * y).max(0.0).sqrt();
@@ -873,7 +955,10 @@ pub fn plan_with(man: &Homo, face: &Face) -> Result<Plan, Refused> {
     let sellion = [0.0, y_s, f_s];
     let subnasale = [0.0, y_sn, f_sn];
     let menton = [0.0, y_m, f_m];
-    let glabella = [0.0, y_g, head_length / 2.0 + G_SKULL];
+    // P1 (item (f), 7): the glabella's depth Young's 2/204 of the head's length in front of the
+    // sellion's, carried as `skull_forward` (in front of half the head's length), derived.
+    let skull_forward = f_s + glabella_forward() * head_length - head_length / 2.0;
+    let glabella = [0.0, y_g, head_length / 2.0 + skull_forward];
     let (zygion, tragion) = ([bizyg / 2.0, 0.0, f_c], [w_t, 0.0, 0.0]);
     let mirror = |p: [f64; 3]| [-p[0], p[1], p[2]];
     let origin = [0.0; 3];
@@ -917,6 +1002,14 @@ pub fn plan_with(man: &Homo, face: &Face) -> Result<Plan, Refused> {
     // P12, attached with build item (c): the gonion's depth, a share of `f_M`
     // ([`gonion_depth_spread`]), as its default now is ([`gonion_depth_ratio`]).
     let p12 = range(spread(), gonion_depth_spread(), B10_TABLE_A, robbins_table_a_sample(), None);
+    // P1, attached with item (f) on the anchor ((L-a)): on the reading "the glabella's depth less
+    // the sellion's", Young's three sizes as a share of the head's length
+    // ([`glabella_forward_spread`]; the woman: the man's ratio on her head's length, labelled).
+    let p1 = {
+        let (a, b) = glabella_forward_spread();
+        let sum = Sum { name: "glabella_less_sellion".into(), terms: vec!["skull_forward".into(), "half_head_length".into(), "sellion_depth".into()], value: glabella[2] - f_s, unit: m };
+        range(spread(), (a * head_length, b * head_length), B10_YOUNG, young_sample(), Some(sum))
+    };
     #[cfg(test)]
     F_M.with(|c| c.set(f_m));
     // P13: the gonion's `rise` from the spread of `p` (y_go = y_M (1 − p); rise from y_1 to y_Sto).
@@ -998,7 +1091,6 @@ pub fn plan_with(man: &Homo, face: &Face) -> Result<Plan, Refused> {
     let mut chin_numbers = face.numbers("chin");
     chin_numbers.push(own("forward", pogonion[2] - f_sto, m).with_range(unresolved(ITEM_CHIN)));
     let mut eye_numbers = face.numbers("eye");
-    attach(&mut eye_numbers, "drop", unresolved(ITEM_HEIGHTS));
     attach(&mut eye_numbers, "set", p5.clone());
     for n in eye_numbers.iter_mut().filter(|n| n.name == "set") {
         n.extension = mans_rows(sex, MANS_RATIO);
@@ -1022,9 +1114,20 @@ pub fn plan_with(man: &Homo, face: &Face) -> Result<Plan, Refused> {
             _ => {}
         }
     }
+    // Kennedy's four means (the anchor's sample), filed beside the face's numbers (the man's rows:
+    // beside the woman's, not scaled, labelled).
+    let mut face_numbers = face.numbers("face");
+    let kennedy = |name: &str, mm: f64, id: &str| mans_row(Number::new(name, mm / 1000.0, m, Source::Filed(id.to_owned())).with_sample(kennedy_sample()));
+    let [k_corner, k_sellion, k_glabella, k_menton] = KENNEDY_TO_TOP;
+    face_numbers.extend([
+        kennedy("ectocanthus_to_top_filed", k_corner, B11_EYE),
+        kennedy("sellion_to_top_filed", k_sellion, B11_EYE),
+        kennedy("glabella_to_top_filed", k_glabella, B11_GLABELLA),
+        kennedy("menton_to_top_filed", k_menton, B11_MENTON),
+    ]);
     let features = vec![
         feature("face", "head.face", vec![
-            with(point("glabella", pl, glabella, origin, fwd), vec![own("skull_forward", G_SKULL, m).with_range(unresolved(ITEM_HEIGHTS))]),
+            with(point("glabella", pl, glabella, origin, fwd), vec![hers(own("skull_forward", skull_forward, m).with_range(p1))]),
             point("sellion", pl, sellion, origin, fwd),
             point("subnasale", pl, subnasale, origin, fwd),
             point("menton", pl, menton, origin, down),
@@ -1032,7 +1135,7 @@ pub fn plan_with(man: &Homo, face: &Face) -> Result<Plan, Refused> {
             with(point("zygion_r", pl, mirror(zygion), origin, left), zygion_own()),
             with(point("tragion_l", pl, tragion, origin, side), tragion_own()),
             with(point("tragion_r", pl, mirror(tragion), origin, left), tragion_own()),
-        ], face.numbers("face"), false),
+        ], face_numbers, false),
         feature("eye_l", "head.face.sellion", vec![
             point("pupil", ex, pupil, sellion, fwd),
             with(point("inner", ex, [x_p - half_open * cos_e, y_p - half_open * sin_e, f_p - EYE_CORNER_BACK * face.eye_radius], sellion, left), eye_corner_own()),
