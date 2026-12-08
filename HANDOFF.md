@@ -375,8 +375,9 @@ rounds.
       for digits and the depth test; the skin's widths, the rig and the binding; the enclosure's
       next cost round.
   - **2026-12-09: toes, depths, and where the face sits, decided by measurement but not built.
-    It overtakes "Next, in order" in the bullet above.** Not pushed. Weekly usage 92% at the
-    owner's reading of 2026-12-09; **the owner: no agents for now, the lead works by hand, and
+    It overtakes "Next, in order" in the bullet above.** **Pushed on 2026-12-09 at the owner's
+    word: `origin/main` is `0d69b326`; what is after it is not pushed.** Weekly usage 93% at the
+    owner's reading of 2026-12-09; **the owner: two agents at a time, and the lead
     pauses when they say (at 97%).**
     - *Merged and gated (`6bec2728`, 4,496 tests):* the toes as nodes and the fingers' corrected
       lengths (reviews 22 and 23); FABRICA section 11's "The orbit, placed" and "The head-height
