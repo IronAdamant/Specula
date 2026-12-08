@@ -5520,6 +5520,51 @@ stays labelled so on its numbers):
 - The cut at 1 (part 8) is the baseline form's: a longer second toe, about one foot in ten, is a
   population or style number for later, not refused for ever.
 
+**What research file B11 gives the toes and the fingers** (2026-12-09; the lead's reading by
+hand, not reviewed; nothing here changes a built number). Millimetres, the median man.
+
+- *Request 8, answered.* Parham's lengths are read on a foot box's scale with **the foot's medial
+  side parallel to the box**: they are projections on the line of the medial border (the heel
+  and the first ball point), not on a heel-to-second-toe axis, and the report's "long axis of
+  the foot" is never defined. Variable 18 joins the same two protrusions that 24 and 27 measure
+  to. His heights (8, 11) are taken on the skin of the dorsum over the protrusions, not at the
+  joints' centres. "The toes, placed" reads his lengths along the foot bone's axis: what the
+  medial border's line is in the engine's frame, and what the difference moves, is owed to that
+  text (parts 2, 3 and 5).
+- *Request 7, not settled:* Seal 2025 says only "the longest distance" from the heel point to
+  each toe's point, by a rod compass; neither reading of part 4 is confirmed. `Unresolved` stays.
+- *Request 9, in part: the bases stand too far back to be joints.* The built `mtp` nodes stand
+  196.7, 189.1, 182.6, 177.0 and 172.6 in front of the pternion, hallux to toe 5, on the straight
+  ball line (the stand-in of part 3), and each tip 74.5, 77.6, 74.6, 64.6 and 50.1 beyond its
+  base. Two measured sources say otherwise. *Where the metatarsal heads stand* (Domínguez-
+  Maldonado and others 2014, CC BY, standing radiographs, 97 men's and 72 women's feet, adults
+  over 20): against the second's, the first head +0.58; +1.43, the third −4.87; −3.87, the
+  fourth −12.33; −9.60, the fifth −21.93; −17.88 (arcs about a point near the tarsus, not
+  straight projections). Built, against toe 2's base: +7.6, −6.5, −12.1, −16.5: the hallux's
+  base stands 7 too far forward of the second's, or the second's 7 too far back, and the fifth's
+  5 too far forward. *How long the toes' bones are* (Patil and others 2017, licence unclear and
+  labelled so, seated radiographs of 33 Indian men, magnification not corrected, bones between
+  the middles of their joint surfaces): the phalanges of each toe sum to 50.5, 44.3, 40.6, 36.0
+  and 32.3. Against the built 74.5 to 50.1 from base to tip that leaves 24, 33, 34, 29 and 18
+  for the pulp beyond the bone, the sample's smaller feet, the toes' curl and the base itself.
+  The first three cannot make up 30: **the `mtp` nodes are points of the ball line, behind the
+  metatarsophalangeal joints by something like 10 to 25, most at toes 2 to 4** (which the first
+  foot picture's check also read as toes too long from their bases). Owed as text, then review:
+  the joints placed from each tip back by the toe's bones, the heads' stagger from the measured
+  parabola, and what Parham's protrusion is against the joint; the joints' height stays not
+  found. Until then the nodes' name says more than they are.
+- *Request 10, not found:* each toe's breadth and height and its direction at rest.
+  `fabrica.12.toe_sections` and `fabrica.12.toe_pose` stay as they are.
+- *Request 11, answered from Greiner's own definitions:* his DIP point is the **palmar flexion
+  crease** carried to the finger's two edges (the most proximal crease where there are several),
+  his fingertip the most distal point of the hand's silhouette (the pulp, and the nail where it
+  passes it), and a link runs along the line through a finger's tip and base points. So a
+  distal link starts at or behind the joint line and ends beyond the bone, which is why it runs
+  5 to 8 longer than a radiographic length (`fabrica.6.distal`). No source gives the size of
+  either effect, and none has both lengths on one sample. The fingers' `dip` and `tip` stay his
+  surface link points, as section 6 says; build item 27 must not hinge a distal bone on `dip`
+  as if it were the joint's centre without a rule for the difference, which is still owed.
+
 **Requests to the research side** (from sections 11 and 12, 2026-12-07; nothing waits on them but
 what each names):
 
