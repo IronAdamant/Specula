@@ -375,8 +375,9 @@ rounds.
       for digits and the depth test; the skin's widths, the rig and the binding; the enclosure's
       next cost round.
   - **2026-12-09: toes, depths, and where the face sits, decided by measurement but not built.
-    It overtakes "Next, in order" in the bullet above.** Not pushed. Weekly usage 92% at the
-    owner's reading of 2026-12-09; **the owner: no agents for now, the lead works by hand, and
+    It overtakes "Next, in order" in the bullet above.** **Pushed on 2026-12-09 at the owner's
+    word: `origin/main` is `0d69b326`; what is after it is not pushed.** Weekly usage 93% at the
+    owner's reading of 2026-12-09; **the owner: two agents at a time, and the lead
     pauses when they say (at 97%).**
     - *Merged and gated (`6bec2728`, 4,496 tests):* the toes as nodes and the fingers' corrected
       lengths (reviews 22 and 23); FABRICA section 11's "The orbit, placed" and "The head-height
@@ -384,7 +385,7 @@ rounds.
       the corrected hand passed their check (`C:/lv/pics/6`): the little finger 66.2 to 81.7 mm,
       nothing else moved; the foot's nodes lie on the ground plane while the form's sole dips
       4 mm and the heel point floats 25 mm behind the form (the form's fault).
-    - *Merged (`79c336ca`), its gate running when this was written:* **the fingers' depths**
+    - *Merged and gated (`79c336ca`, 4,502 tests):* **the fingers' depths**
       (`fabrica.12.thickness`: a girth and a depth at nine joints, unresolved under request 6;
       the finger breadths carry Greiner's ranges). Its coder ran no seeds and no batch; **the
       lead reviewed it by hand** (every typed value against A9's table; three seeds, each failed
@@ -400,11 +401,25 @@ rounds.
       three:** the corner on the survey per body, the sellion Young's 12 scaled above it, the
       glabella hung from the sellion, the lower face following. The owner: "Go ahead. At your
       discretion". Written as FABRICA section 11, "What research file B11 decides" and "Item
-      (f) on B11" (K1 to K8), **by the lead by hand, not reviewed, nothing built.** Its
-      experiment (the fourth switch): the medians build; 22 of 4,476 bodies, all short heavy
-      women, are refused by the gonion's `rise` against P13's range, and none once the gonion is placed
-      by Robbins's share of the tragion-to-menton height (K5: proposed, for the review); the brow
-      now stands below the glabella (open).
+      (f) on B11" (K1 to K8), by the lead by hand. **Review 19 (the first agent the owner
+      allowed again, at 93%): "do not build from it as written".** The lead had taken the
+      largest of three measured figures (12) and left out the rows from the top of the head,
+      which put the sellion and the glabella 4 to 6 too high; the per-body corner made the face
+      ride on measurement noise (it is what refused 22 bodies); the gonion's proposed rule
+      emptied its own check. **The anchor as it stands** (FABRICA section 11, "The anchor after
+      review 19", L1 to L7; review 20: "build from it after these text fixes", made by the lead,
+      not re-reviewed; **nothing built**): the corner a fixed share of the head's height; the
+      sellion and the glabella at the proportions of Kennedy's 1965 men under the vertex (the
+      sellion 8.15; 7.80 above the corner, the glabella 16.10; 15.41 above it); the gonion's
+      rule unchanged; the brow ends level with the glabella. Against today the sellion rises
+      about 8, the chin about 7. All 4,476 bodies emit (the seventh switch of the experiment
+      branch, `d0736630`). **Not settled:** the woman's figures are the men's proportions on
+      her head (nothing measured on women either way); the sellion's height over the corner
+      is uncertain by about 8 between three samples; the glabella now stands about 9 above
+      the skull section that carries the head's length (the section stays until the head's
+      form decides). The picture check of the fourth switch held every stated move and found
+      unstated moves in depth (the eye band 2.7 back, the nose and mouth 3 forward, the
+      zygion 4.6 forward: P1's rule at work); the seventh switch has no pictures.
     - **A leftover found:** about a hundred `tail` processes and five shells from subagents of
       2026-12-05 to 07 were still alive on 2026-12-08; the owner ended them. List the machine's
       processes before saying nothing is running.
@@ -412,12 +427,18 @@ rounds.
       their runs unfinished; a subagent's write of its report can be refused by the harness
       (its findings then exist only in its message). `!` in the owner's prompt runs Git Bash,
       not PowerShell.
-    - **Next, in order:** a review of "Item (f) on B11" by a model that wrote none of it (needs
-      an agent: when the owner allows one); the 22 refused bodies and the brow; then the
-      gauge's rows as held readings and build items (f1) to (f3) on the new anchor. B11's
-      answers on the toes (Parham's axis, the metatarsal heads) and on Greiner's fingertip
-      read into section 12. Build items (d) and (e) of section 11; text item (g); the nodes
-      view's small round; the extremum instrument and carving as text; study parts; the head.
+    - **Next, in order:** build items (f1) to (f3) written again on L1 to L7 and the gauge's
+      rows as held readings, then coded (one coder, one item), with pictures of the seventh
+      switch through the picture check first. **The toes'
+      joints as text** (FABRICA section 12, "What research file B11 gives the toes and the
+      fingers", read by the lead, not reviewed: the built `mtp` nodes are points of the ball
+      line, 10 to 25 mm behind the joints by the toes' measured bones, and the first two heads
+      should stand level; Parham's lengths run along the foot's medial border; Greiner's finger
+      points are a palm crease and the fingertip's silhouette, so rig item 27 needs a rule
+      before it hinges a bone on `dip`). Build items (d) and (e) of section 11; text item (g);
+      the nodes view's small round; the extremum instrument and carving as text; study parts;
+      the head. Two request files of 2026-12-09 are with the research side; the second
+      (request 18: Kennedy's tragion heights, a women's sellion) is not answered.
   - **The order from here (the owner's of 2026-12-04, the mesher's steps out):** (1) the person
     in small slices, each derived and written into FABRICA.md before it is coded: the upper arm
     under the acromion and the ankle (the forty's worst, +9.28%), then the skull, sex in the
