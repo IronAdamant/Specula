@@ -4371,7 +4371,7 @@ not refuse B′; it reports it. That rests on reading eye height sitting as the 
 
 | | the corner per body, no rise ((f) 1 only) | the rise as a fixed share (A-ratio) | Young's shares (B′) | kind of reference |
 |---|---|---|---|---|
-| sellion over the corner, less Young's 12 | −11.66; −11.24 | 0; 0 | −2.80; −3.48 | Young (design); no measurement exists |
+| sellion over the survey's corner height (`y_E`), less Young's 12 scaled | −11.66; −11.24 | 0; 0 | −2.80; −3.48 (over B′'s own corner 0; 0 by construction: that corner sits 2.80; 3.48 below the survey's) | Young (design); no measurement exists |
 | menton under the vertex, less Young's 228 scaled | −13.45; −6.97 | −3.18; +2.91 | −5.80; −0.32 | Young (design) |
 | menton under the vertex, less Snyder's 218 ± 9 | −1.88 SD; none | −0.74 SD; none | −1.03 SD; none | Snyder (measured; boys of 17, men only; the bias's direction unknown) |
 | G vertical to Sn, Celebi 5.2 ± 3.7; 5.8 ± 4.0 | −1.34; −1.48 SD | +0.48; +0.24 SD | +0.09; −0.19 SD | Celebi (measured adults; frame-dependent, rests on A6; a comparison) |
@@ -4413,6 +4413,168 @@ departs from the survey's eye height on the medians too (2.46%; 3.20%) and on mo
 frame-free measured reading separates the three. The lead recommends that nothing be built from item (f)
 beyond the gauge's asked layer (build item (i)) until the owner has seen this table and request
 16 is answered.
+
+**The three choices, built as an experiment (2026-12-08).** The owner, shown the table: "Best to
+wait. You can experiment by building 3 models, each model from each one of your choices then
+tell me." The three were built on a branch that is never merged (`x-facies-three`: one switch on
+the face plan's defaults), with today's face beside them, and the median two's heads pictured
+from the front and the side with every head node. All three build with no relation or attached
+range refusing them, and every figure of this text that was checked came out within 0.01 mm (the
+sellion's rise, the pupil's move, the turn of 6.69°; 6.82° and 5.07°; 4.68°). Read off the built
+nodes, man; woman, in the order today, the first, the second, the third choice: the sellion over
+the pupil 0, 1.26, 12.91, 12.91; 0, 1.47, 12.71, 12.71; the glabella over the sellion 15.4, 15.4,
+3.8, 6.6; 14.1, 14.1, 2.8, 6.3; the pogonion behind the subnasale 12.0, 12.0, 3.6, 5.7; 11.2,
+11.2, 3.4, 5.8; the pupil over the stomion 73.3, 73.3, 60.4, 60.4 (man). The second and third
+also move the upper face back (the man's sellion 2.7 and 1.9) while the chin comes forward
+(11.5 and 8.9). A checker that did not take the pictures read the profiles by eye, from general
+knowledge and no filed source: the third most natural (the glabella over the pogonion), then
+the second (the glabella nearly level with the sellion, the chin past the glabella), then today
+and the first, which read alike (the nasal root at eye level, the chin receding). So the look
+ranks the choices in the opposite order to the one measured reading (H3). **The pictures
+compare the nodes' layouts only:** from the eyes down the head's form has nothing behind the
+nodes (the nose, mouth and chin stand 15 to 45 mm in front of the neck column). Found on the
+way: the woman's glabella stands 3.19 in front of her sellion today, outside P1's owed range
+[0.91, 2.85] before any choice (the second and third bring it to 1.86). The owner's answer
+stood: wait for requests 15 and 16.
+
+**What research file B11 decides (2026-12-09; the lead's reading by hand, not reviewed).** B11
+(`docs/research/library/B11-eye-height-sellion-orbit-toes-fingers.md`) answers requests 16 and 17
+and, for men, 15 and part of 13. Its sources for what follows are public domain: ANSUR II's
+report (NATICK/TR-15/007) and Kennedy 1986 (AAMRL-TR-85-062: USAF men of 1965, n 1,236, and
+rated men of 1967, n 2,420; USAF women of 1968, n 1,905, and its rated-size subset, n 455; head
+in the Frankfort plane; means, and differences of two means of one sample, for which no SD is
+printed).
+
+1. *Request 16.* ANSUR II takes eye height, sitting, to the **ectocanthus** with the head in the
+   Frankfurt plane, and sitting height and tragion to top of head in the same plane. So the
+   survey's `y_E` is the outer corner's height, as conclusions (1) to (3) assumed, and the
+   caveat on them falls. **H3 may be held**, and only a corner placed per body holds it on every
+   body: the third choice (B′) is refused by it on the medians and the second as a fixed share
+   off them, as the grid table says.
+2. *Request 15, men.* The sellion stands **8.2 (1965) and 12.0 (1967) above the ectocanthus**.
+   Built: today −1.26 (the sellion below the corner), the first choice 0, the second and third
+   11.66 over their own corner. A nose bridge level with the eye is not what was measured;
+   Young's design 12 is the upper of the two measured means. No woman's figure and none to the
+   pupil exist.
+3. *The chin under the eye, both sexes* (the same samples' menton to top of head less
+   ectocanthus to top of head, so free of the vertex and of hair): **109.4 and 108.2; 101.5 and
+   103.5**. Built, the menton under the outer corner: today 122.42; 113.11, the first choice
+   121.16; 111.64, the second 110.89; 101.75, the third 110.71; 101.50. Today's lower face
+   hangs 13.0 to 14.2; 9.6 to 11.6 too low under the eye; the second and third are within 2.7;
+   2.0. **This is the first measured reading on the woman, and it favours the rise.** With
+   `menton_sellion_length` as the survey gives it, it puts her sellion about 8 to 10 above her
+   corner (101.5 and 103.5 less the built 111.64 from sellion to menton): derived across two
+   surveys, an estimate and no number's source.
+4. *The glabella, men* (request 13 in part): **16.2 and 14.8 above the sellion**, 2.0 and 1.8 in
+   front of it; so 24.4 and 26.8 above the ectocanthus. Built, above the outer corner: today
+   14.16, the first and second choice 15.42, the third 18.22: **too low by 6 to 13 under every
+   choice**, because the glabella is a station of the head bone and does not move. Above the
+   sellion the built 15.42 of today matches only because the sellion is low too; the second
+   choice leaves 3.76. So the glabella must rise with the sellion: the crossing review 18 found
+   under anchor A is this same fault, not a reason against the anchor.
+5. *Depths, men:* the sellion 21.9 and 23.8 in front of the ectocanthus; built 24.01 under every
+   choice. Nothing to change.
+6. *Heights from the vertex are not compared across the two surveys for women:* Kennedy's women
+   have the ectocanthus 117.6 and 119.6 under the vertex against ANSUR II's 108.9 (the men's
+   114.5 and 119.5 against 113.8). Head height (request 17: 223.9 and 227.7; 219.1 and 223.1)
+   therefore reads the second choice level for the man (224.67) and 8 to 12 short for the woman
+   (210.69) while reading 3 already shows her chin at the measured distance under her eye: the
+   difference is above the eye, in the two samples' vertex.
+
+**What the measurements together ask for is none of the three as built:** the outer corner on
+the survey's height body by body (the first choice's eye), the sellion a measured amount above
+it (8.2 to 12.0; Young's 12 scaled is 11.66; 11.24), the nose, mouth and chin following the
+sellion (the second choice's lower face on the medians), and the glabella about 15 to 16 above
+the sellion. That is item (f)'s anchor A with the glabella hung from the sellion. Owed before
+anything is built: item (f) written again on B11 as text and reviewed (the amount above the
+corner and whether it scales; the woman's figure, which is derived; the glabella's and the
+brow's new rule; what the turn of the lower face becomes when the corner is per body; the
+ranges P1 and F3 re-sourced from Kennedy's men), then the gauge's rows for the sellion, the
+glabella and the menton under the corner, each held against Kennedy as a measured reference.
+
+**Item (f) on B11: the face's heights, written again** (2026-12-09, by the lead by hand; text
+only; **not reviewed; nothing is built from it**). The owner, given the reading above: "Go
+ahead. At your discretion". It replaces item (f)'s parts 3 and 4 (where the pair sits, and the
+choice) and the glabella's height; part 1, part 2's value, part 5's form of F3 and (ii) stand.
+Millimetres, man; woman, on the median two; the built figures are those of the experiment
+branch's fourth switch (`x-facies-three`, never merged), read off the emitted nodes.
+
+K1. *The outer corner follows the survey, body by body:* `y_E` = `tragion_top_of_head` −
+(`sitting_height` − `eye_height_sitting`), 17.37; 17.54 above the tragion. Source: the corpus
+(ANSUR II, to the ectocanthus, head in the Frankfurt plane: B11, 16). The pupil is `k` under it
+(part 1). H3 then reads 0 on every body by construction: a regression guard, not evidence.
+
+K2. *The sellion is `s` above the corner:* `s` = (12/135) × `tragion_top_of_head` = 11.66; 11.24,
+part 2's value kept. Its source stays Young's design 12; beside it, as comparisons, stand
+Kennedy's two measured means for men, 8.2 and 12.0. Why the upper of the two and not their
+middle: the 1967 sample is the larger (2,420 against 1,236), and reading 3 above, the only one
+with women in it, asks for it in both sexes: with `s` the menton stands 110.89; 101.75 under the
+corner against the measured 109.4 and 108.2; 101.5 and 103.5, and with 8.2 in the man's place
+(7.97; 7.68 scaled) it would stand about 114.1; 104.9 (by the medians' slope of the menton on
+the sellion, 0.88: an estimate, not built). F3's source range stays Young's, [0.0800000,
+0.0988593] of `tragion_top_of_head`; Kennedy's means cannot be made shares of it, because his
+samples' tragion to top of head is not filed (request 18).
+
+K3. *The glabella hangs from the sellion:* `y_G` = `y_S` + `g`, `g` = (15.5/131.15) ×
+`tragion_top_of_head` = 15.50; 14.95. Source: Kennedy's men (16.2 and 14.8 above the sellion;
+15.5 is their middle); the scale, the median man's own dimension, is the engine's own, and the
+woman's is the man's ratio on hers. Its depth follows P1's rule (item (f), 7): built 1.96; 1.86
+in front of the sellion against Kennedy's measured 2.0 and 1.8. The node leaves the head
+bone's station at t 0.25 (on the medians it stands at 0.3395; 0.3457 of the bone). "The
+glabella above the sellion" holds by construction, so no body's sellion crosses it: what
+refused anchor A is gone. Section 4's withdrawn check of 10 to 25 has a measured reference now.
+
+K4. *The nose, the mouth, the chin, the gonion and the zygion's depth follow the sellion* by
+section 4's construction, unchanged. On the medians every figure of the A-ratio column of
+"What each moves" stands (the corner per body is the median's share there), except the
+glabella's two rows. The menton's root: its proof's conditions (`y` < 0 < `y_S`, `f_S` > 0,
+`f_M` > 0 on `Y`) were not recomputed per body for this anchor; the build over the grid met no
+refusal of the root (K5), which is evidence and not the proof. Owed with the review.
+
+K5. *Built.* The medians emit 67 head nodes with both owed readings inside their ranges (P1
+1.96; 1.86, F3 11.66; 11.24). Over review 4's grid **4,454 of 4,476 bodies emit; 22 are refused,
+all women, all by one attached range:** the gonion's `rise` of 0.5 lies above P13's range, whose
+upper end on those bodies is 0.4836 to 0.4985 (statures 1.462 to 1.567 m, 80.5 to 99.9 kg, most
+with the head trait at 3). Under today's defaults all 4,476 emit. The cause is not worked out
+here (P13's range moves with the body and the menton's rise brings its end under the fixed
+0.5); nothing is loosened; it is owed before the anchor is built.
+
+K6. *The anchor against what was measured* (built; then Kennedy's 1965 and 1967 men; his 1968
+women and their rated-size subset):
+
+| | built | measured |
+|---|---|---|
+| the sellion above the outer corner | 11.66; 11.24 | 8.2, 12.0; none |
+| the glabella above the sellion | 15.50; 14.95 | 16.2, 14.8; none |
+| the glabella above the outer corner | 27.16; 26.19 | 24.4, 26.8; none |
+| the menton under the outer corner | 110.89; 101.75 | 109.4, 108.2; 101.5, 103.5 |
+| the sellion in front of the outer corner | 24.01; 22.85 | 21.9, 23.8; none |
+| the glabella in front of the sellion | 1.96; 1.86 | 2.0, 1.8; none |
+| the outer corner under the vertex | 113.78; 108.94 (the corpus, by construction) | 114.5, 119.5; 117.6, 119.6 |
+| the menton under the vertex | 224.67; 210.69 | 223.9, 227.7; 219.1, 223.1 (the woman's: reading 6) |
+
+Every row with a man's measurement lies inside or within 0.4 of the two samples' span, but the
+menton under the corner, 1.5 past it. Today's face reads −1.26, 15.42, 14.16, 122.42; 113.11 on
+the first four rows.
+
+K7. *The brow is left behind, and is open.* The brow's points hang 25 over the pupil (the
+engine's own; request 13 found no usable source), so with the glabella raised the brow's peak
+stands 3.41; 2.66 **below** the glabella, where it stood 9.58; 10.92 above. Nothing in the plan
+refuses it. Whether the brow hangs from the glabella, the sellion or the pupil is not decided
+here.
+
+K8. *What the per-body corner costs.* The eyes, and with K2 to K4 the whole face, now ride on
+`y_E`, which runs 8.93 to 25.89; 8.06 to 27.63 above the tragion over the grid and falls with
+stature (item (f), "Why A fails"): the survey's conditional mean, where a fixed share (A-ratio)
+departs from it by more than 1% on about half of real bodies. Not computed: the glabella's
+share of the head bone over the grid, and how near the vertex it comes on the shortest heads.
+`homo.rs`'s head-height target and `homo_unheld`'s row change as item (f) says (build item 10
+comes with it).
+
+**Owed before a build, in order:** a review by a model that wrote none of this (the lead wrote
+it and ran its experiment); the 22 refused bodies (K5); the brow (K7); K4's proof and K8's two
+figures over the grid; request 18; then the gauge's rows of K6 as held readings and build items
+(f1) to (f3) written again on this anchor.
 
 ### 12. Fingers and toes: what B10 gives
 
@@ -5434,6 +5596,17 @@ what each names):
 17. A measured adult vertex-to-menton height (head height), by sex, head in the Frankfurt plane,
    from an open source usable commercially (Snyder 1977 has boys of 17 at most and no women of
    that age). It is the measured reference for the menton's height in the gauge's H4.
+   **Requests 7 to 17 were answered on 2026-12-09 by research file B11**
+   (`docs/research/library/B11-eye-height-sellion-orbit-toes-fingers.md`): 16, 17, 8 and 11 in
+   full, 15, 13, 14, 9 and 7 in part, 12 and 10 not found. Section 11, "What research file B11
+   decides", reads 15 to 17; the toes' and the fingers' answers are not yet read into section 12.
+18. Kennedy 1986 (AAMRL-TR-85-062): tragion to top of head for the two men's samples (1965 and
+   1967) and the women's (1968), mean and SD, so that his sellion above the ectocanthus (8.2 and
+   12.0) and his glabella above the sellion (16.2 and 14.8) can be made shares of the dimension
+   the engine scales them by; whether the two men's samples took the ectocanthus and the sellion
+   by the same instrument and posture (their ectocanthus to top of head differs by 5.0, their
+   sellion to top of head by 1.2); and any measured sellion height for women, in any survey
+   usable commercially. It decides K2's and K3's ranges ("Item (f) on B11").
 
 ## Decided: generators within generators (2026-12-04)
 
