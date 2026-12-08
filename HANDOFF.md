@@ -384,7 +384,7 @@ rounds.
       the corrected hand passed their check (`C:/lv/pics/6`): the little finger 66.2 to 81.7 mm,
       nothing else moved; the foot's nodes lie on the ground plane while the form's sole dips
       4 mm and the heel point floats 25 mm behind the form (the form's fault).
-    - *Merged (`79c336ca`), its gate running when this was written:* **the fingers' depths**
+    - *Merged and gated (`79c336ca`, 4,502 tests):* **the fingers' depths**
       (`fabrica.12.thickness`: a girth and a depth at nine joints, unresolved under request 6;
       the finger breadths carry Greiner's ranges). Its coder ran no seeds and no batch; **the
       lead reviewed it by hand** (every typed value against A9's table; three seeds, each failed
