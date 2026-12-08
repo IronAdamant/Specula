@@ -402,7 +402,8 @@ rounds.
       discretion". Written as FABRICA section 11, "What research file B11 decides" and "Item
       (f) on B11" (K1 to K8), **by the lead by hand, not reviewed, nothing built.** Its
       experiment (the fourth switch): the medians build; 22 of 4,476 bodies, all short heavy
-      women, are refused by the gonion's `rise` against P13's range (not worked out); the brow
+      women, are refused by the gonion's `rise` against P13's range, and none once the gonion is placed
+      by Robbins's share of the tragion-to-menton height (K5: proposed, for the review); the brow
       now stands below the glabella (open).
     - **A leftover found:** about a hundred `tail` processes and five shells from subagents of
       2026-12-05 to 07 were still alive on 2026-12-08; the owner ended them. List the machine's
