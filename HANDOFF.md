@@ -413,11 +413,17 @@ rounds.
       (its findings then exist only in its message). `!` in the owner's prompt runs Git Bash,
       not PowerShell.
     - **Next, in order:** a review of "Item (f) on B11" by a model that wrote none of it (needs
-      an agent: when the owner allows one); the 22 refused bodies and the brow; then the
-      gauge's rows as held readings and build items (f1) to (f3) on the new anchor. B11's
-      answers on the toes (Parham's axis, the metatarsal heads) and on Greiner's fingertip
-      read into section 12. Build items (d) and (e) of section 11; text item (g); the nodes
-      view's small round; the extremum instrument and carving as text; study parts; the head.
+      an agent: when the owner allows one), the gonion's rule and the brow with it; then the
+      gauge's rows as held readings and build items (f1) to (f3) on the new anchor. **The toes'
+      joints as text** (FABRICA section 12, "What research file B11 gives the toes and the
+      fingers", read by the lead, not reviewed: the built `mtp` nodes are points of the ball
+      line, 10 to 25 mm behind the joints by the toes' measured bones, and the first two heads
+      should stand level; Parham's lengths run along the foot's medial border; Greiner's finger
+      points are a palm crease and the fingertip's silhouette, so rig item 27 needs a rule
+      before it hinges a bone on `dip`). Build items (d) and (e) of section 11; text item (g);
+      the nodes view's small round; the extremum instrument and carving as text; study parts;
+      the head. Two request files of 2026-12-09 are with the research side; the second
+      (request 18: Kennedy's tragion heights, a women's sellion) is not answered.
   - **The order from here (the owner's of 2026-12-04, the mesher's steps out):** (1) the person
     in small slices, each derived and written into FABRICA.md before it is coded: the upper arm
     under the acromion and the ankle (the forty's worst, +9.28%), then the skull, sex in the
