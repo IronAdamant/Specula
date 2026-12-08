@@ -2,7 +2,7 @@
 
 Notes from Claude (Fable 5.2 since 2026-11-12) to whoever picks up Specula next, most likely a new
 Claude conversation with no memory of the earlier ones. This page is **current state and what's
-next** only. Last updated **2026-12-08**.
+next** only. Last updated **2026-12-09**.
 
 **The full record is [HANDOFF_HISTORY.md](HANDOFF_HISTORY.md)**: this page as it stood on
 2026-11-21 before it was cut down (the owner's words by date, every review round of M6 part 4,
@@ -374,6 +374,49 @@ rounds.
       instrument and carving as text; study parts; the head. Beside it: the nodes view's labels
       for digits and the depth test; the skin's widths, the rig and the binding; the enclosure's
       next cost round.
+  - **2026-12-09: toes, depths, and where the face sits, decided by measurement but not built.
+    It overtakes "Next, in order" in the bullet above.** Not pushed. Weekly usage 92% at the
+    owner's reading of 2026-12-09; **the owner: no agents for now, the lead works by hand, and
+    pauses when they say (at 97%).**
+    - *Merged and gated (`6bec2728`, 4,496 tests):* the toes as nodes and the fingers' corrected
+      lengths (reviews 22 and 23); FABRICA section 11's "The orbit, placed" and "The head-height
+      gauge" (review 18, corrected; the fix round is not re-reviewed). Pictures of the foot and
+      the corrected hand passed their check (`C:/lv/pics/6`): the little finger 66.2 to 81.7 mm,
+      nothing else moved; the foot's nodes lie on the ground plane while the form's sole dips
+      4 mm and the heel point floats 25 mm behind the form (the form's fault).
+    - *Merged (`79c336ca`), its gate running when this was written:* **the fingers' depths**
+      (`fabrica.12.thickness`: a girth and a depth at nine joints, unresolved under request 6;
+      the finger breadths carry Greiner's ranges). Its coder ran no seeds and no batch; **the
+      lead reviewed it by hand** (every typed value against A9's table; three seeds, each failed
+      a test; the full batch) and corrected the text's breadth shares to the one rounding rule.
+    - **The face's height.** The owner, shown three choices: "Best to wait. You can experiment
+      by building 3 models". Built on a branch that is never merged (`C:/sl-certa`,
+      `x-facies-three`, switch `SPECULA_X_FACE` 0 to 4; pictures `C:/lv/pics/7`, the woman's four
+      front views spoiled by the man standing behind her). Then the research side answered
+      (research file B11, on `origin/main` at `c573bd35`): ANSUR II's eye height is to the outer
+      corner with the head level; in measured men the sellion stands 8.2 and 12.0 above that
+      corner and the glabella 16.2 and 14.8 above the sellion; the chin stands 108 to 109;
+      101.5 to 103.5 under the corner, where today's face has 122.4; 113.1. **So none of the
+      three:** the corner on the survey per body, the sellion Young's 12 scaled above it, the
+      glabella hung from the sellion, the lower face following. The owner: "Go ahead. At your
+      discretion". Written as FABRICA section 11, "What research file B11 decides" and "Item
+      (f) on B11" (K1 to K8), **by the lead by hand, not reviewed, nothing built.** Its
+      experiment (the fourth switch): the medians build; 22 of 4,476 bodies, all short heavy
+      women, are refused by the gonion's `rise` against P13's range (not worked out); the brow
+      now stands below the glabella (open).
+    - **A leftover found:** about a hundred `tail` processes and five shells from subagents of
+      2026-12-05 to 07 were still alive on 2026-12-08; the owner ended them. List the machine's
+      processes before saying nothing is running.
+    - **Kept:** two agents in a row stopped "waiting on background work" with no report and
+      their runs unfinished; a subagent's write of its report can be refused by the harness
+      (its findings then exist only in its message). `!` in the owner's prompt runs Git Bash,
+      not PowerShell.
+    - **Next, in order:** a review of "Item (f) on B11" by a model that wrote none of it (needs
+      an agent: when the owner allows one); the 22 refused bodies and the brow; then the
+      gauge's rows as held readings and build items (f1) to (f3) on the new anchor. B11's
+      answers on the toes (Parham's axis, the metatarsal heads) and on Greiner's fingertip
+      read into section 12. Build items (d) and (e) of section 11; text item (g); the nodes
+      view's small round; the extremum instrument and carving as text; study parts; the head.
   - **The order from here (the owner's of 2026-12-04, the mesher's steps out):** (1) the person
     in small slices, each derived and written into FABRICA.md before it is coded: the upper arm
     under the acromion and the ankle (the forty's worst, +9.28%), then the skull, sex in the
