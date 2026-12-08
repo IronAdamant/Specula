@@ -4990,12 +4990,12 @@ numbers join `breadth` and `breadth_filed` (metres, as all):
   (part 2), their SD is shrunk and every range above is too narrow. So in code each `depth` carries
   `SourceRange::Unresolved { item: "fabrica.12.request6" }` until request 6 is answered; the table
   is what is attached then, if the girths are measured as printed.
-The breadths of the four fingers carry no source range today (only the thumb's IP breadth does):
-by part 9's rule each gets one, the shares (`B` ± 3 SD ± 0.005) over (`H` = 9.04; 7.95 ∓ 0.005): index
-PIP [0.20066, 0.30825]; [0.20050, 0.30019], DIP [0.17192, 0.27283]; [0.17159, 0.26369]; middle
-PIP [0.19514, 0.30271]; [0.19296, 0.29264], DIP [0.17192, 0.26619]; [0.17285, 0.25739]; ring PIP
-[0.18629, 0.28722]; [0.18542, 0.27753], DIP [0.15755, 0.25180]; [0.15651, 0.24103]; little PIP
-[0.16860, 0.25623]; [0.16530, 0.24984], DIP [0.14870, 0.23630]; [0.14268, 0.22719], times the
+The breadths of the four fingers carried no source range before this item (only the thumb's IP breadth did):
+by part 9's rule each gets one, the shares (`B` ± 0.005 ± 3 (SD + 0.005)) over (`H` = 9.04; 7.95 ∓ 0.005): index
+PIP [0.19900, 0.30991]; [0.19862, 0.30208], DIP [0.17026, 0.27449]; [0.16970, 0.26558]; middle
+PIP [0.19348, 0.30437]; [0.19107, 0.29452], DIP [0.17026, 0.26785]; [0.17096, 0.25928]; ring PIP
+[0.18463, 0.28888]; [0.18353, 0.27942], DIP [0.15589, 0.25346]; [0.15462, 0.24292]; little PIP
+[0.16694, 0.25789]; [0.16342, 0.25173], DIP [0.14704, 0.23796]; [0.14079, 0.22907], times the
 person's `hand_breadth` (attached in the same build item as the depths: the decisions below). When
 `depth` lands, the chain's `breadth_scale` loses its `Owed { fabrica.12.thickness }` and carries no
 source range, as `scale`. A9 joins `vinculum`'s `SAMPLED_FILES` (B10's only today) in the same build

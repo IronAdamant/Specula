@@ -26,10 +26,17 @@
 //! printed distal (the middle's, a duplicated page) is never used.
 //!
 //! **Breadths.** At PIP and DIP, Greiner's joint breadths scaled by the person's `hand_breadth`
-//! over Greiner's measured hand breadth (dimension 63). **Thickness is owed** ([`OWED_THICKNESS`],
-//! `fabrica.12.thickness`): section 6 derives it from Greiner's circumferences at the same joints,
-//! which A9 types by sex with SDs (request 1 withdrawn; section 12, "The thumb, placed", part 11),
-//! by a rule not yet derived (part 12). Nothing here guesses it.
+//! over Greiner's measured hand breadth (dimension 63), each with a human range of Greiner's
+//! sample on its share of `hand_breadth` (section 12, "The fingers' thickness, derived", part 5).
+//!
+//! **Thickness** (section 12, "The fingers' thickness, derived"; [`depth_of`]): at the nine joints
+//! that have both a breadth and a circumference (the thumb's IP, every finger's PIP and DIP), the
+//! `girth` is Greiner's circumference scaled as the breadth is, and the `depth` the depth of the
+//! ellipse of that breadth and girth, by [`super::other_half`] (the ellipse is the engine's own
+//! choice of section, part 3; the source label covers the two rows). Both are filed under A9's id
+//! ([`A9_GREINER`]) and carry no source range until request 6 says whether the circumferences were
+//! measured or predicted ([`GIRTH_UNRESOLVED`]). Nothing clamps or swaps a depth greater than its
+//! breadth (the woman's middle PIP, 1.022).
 //!
 //! **Placement the text gives as the engine's own:** the knuckles of II to V spread evenly across
 //! `hand_breadth` less half the edge finger's PIP breadth at each side (index toward the thumb,
@@ -52,12 +59,11 @@
 //! `hand_breadth`, by section 11's rounding rule: every printed value, the SD included, widened
 //! by half its last digit).
 //!
-//! **Owed by name in the emitted plan:** the thickness ([`OWED_THICKNESS`]), carried as
-//! [`SourceRange::Owed`] on the chain's `breadth_scale` (which rides on the chain's first joint,
-//! the thumb's `cmc`). So `homo::plan_for` and `sight_nodes` list it on each hand. **The turn** of
-//! each finger (6 degrees, the engine's own rest pose) is [`SourceRange::Unresolved`]
-//! ([`POSE_UNRESOLVED`]) on every finger's `turn`. **Source ranges:** otherwise the text states none
-//! for a finger's number, so each is [`SourceRange::NotSourced`].
+//! **Unresolved by name in the emitted plan:** every `girth` and `depth` ([`GIRTH_UNRESOLVED`]);
+//! **the turn** of each finger (6 degrees, the engine's own rest pose), [`SourceRange::Unresolved`]
+//! ([`POSE_UNRESOLVED`]) on every finger's `turn`. Nothing on the hand is owed. **Source ranges:**
+//! otherwise the text states none for a finger's number but its breadths', so each other is
+//! [`SourceRange::NotSourced`].
 
 use super::Homo;
 use crate::nervus::planum::{Chain, Digit, Feature, Point};
@@ -69,9 +75,14 @@ use std::fmt;
 
 /// Greiner 1991 as B10 files it (section 2.1), its id as FABRICA section 11's "Source ids" gives it.
 pub const B10_GREINER: &str = "B10-measured-landmarks-hands-feet-trunk.section2_1";
-/// What the fingers' thickness waits on (section 12: Greiner's joint circumferences, from which
-/// section 6 derives it).
-pub const OWED_THICKNESS: &str = "fabrica.12.thickness";
+/// Greiner 1991 as A9 types it (its section 1, the table of dimensions): the joints'
+/// circumferences and the depths derived from them with the breadths (section 12, "The fingers'
+/// thickness, derived", the lead's decisions of 2026-12-08).
+pub const A9_GREINER: &str = "A9-hand-dimensions.section1";
+/// What the joints' `girth` and `depth` wait on before a source range is attached: request 6,
+/// whether Greiner's finger circumferences were measured or predicted by regression (section 12,
+/// "The fingers' thickness, derived", parts 2 and 5, and the lead's decisions of 2026-12-08).
+pub const GIRTH_UNRESOLVED: &str = "fabrica.12.request6";
 /// What the fingers' turn waits on: the 6 degrees are the engine's own rest pose, unresolved
 /// against the survey's (section 12).
 pub const POSE_UNRESOLVED: &str = "fabrica.12.pose";
@@ -112,6 +123,16 @@ const HEIGHT: [[f64; 4]; 2] = [[18.00, 19.41, 18.02, 14.54], [16.51, 17.79, 16.4
 /// PIP and DIP breadths.
 const PIP_BREADTH: [[f64; 4]; 2] = [[2.30, 2.25, 2.14, 1.92], [1.99, 1.93, 1.84, 1.65]];
 const DIP_BREADTH: [[f64; 4]; 2] = [[2.01, 1.98, 1.85, 1.74], [1.73, 1.71, 1.58, 1.47]];
+/// The PIP and DIP breadths' SDs (B10 section 2.1, as A9 dimensions 13, 15, 25, 27, 37, 39, 49 and
+/// 51 type them): the breadths' human ranges (section 12, "The fingers' thickness, derived", part 5).
+const PIP_BREADTH_SD: [[f64; 4]; 2] = [[0.16, 0.16, 0.15, 0.13], [0.13, 0.13, 0.12, 0.11]];
+const DIP_BREADTH_SD: [[f64; 4]; 2] = [[0.15, 0.14, 0.14, 0.13], [0.12, 0.11, 0.11, 0.11]];
+/// The PIP and DIP circumferences (A9 section 1, dimensions 14, 16, 26, 28, 38, 40, 50 and 52), cm,
+/// [men, women], digits index, middle, ring, little: each typed again from A9's table.
+const PIP_GIRTH: [[f64; 4]; 2] = [[6.84, 6.96, 6.49, 5.78], [6.12, 6.13, 5.74, 5.06]];
+const DIP_GIRTH: [[f64; 4]; 2] = [[5.74, 5.78, 5.38, 4.92], [5.08, 5.09, 4.68, 4.25]];
+/// The thumb's IP circumference (A9 dimension 5), cm, [men, women].
+const THUMB_IP_GIRTH: [f64; 2] = [7.23, 6.30];
 /// Crotch heights 2 to 4 (index–middle, middle–ring, ring–little).
 const CROTCH: [[f64; 3]; 2] = [[11.04, 10.99, 9.66], [10.05, 10.03, 8.79]];
 /// The middle finger's tip to wrist crease (dimension 24): the hand link's scale.
@@ -234,6 +255,27 @@ struct Faults {
     little_out: bool,
     /// One fault seeded in the thumb's numbers.
     thumb: Option<ThumbFault>,
+    /// One fault seeded in a joint's circumference.
+    girth: Option<GirthFault>,
+}
+
+/// The seeded faults of the joints' circumferences (tests only), each meant to break one relation
+/// of section 12, "The fingers' thickness, derived", part 5.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(not(test), allow(dead_code, reason = "seeded faults: constructed by the tests only"))]
+enum GirthFault {
+    /// The index's PIP circumference typed as its breadth: no ellipse has it.
+    IndexPipAsBreadth,
+    /// The thumb's IP circumference typed as its breadth.
+    ThumbAsBreadth,
+    /// The little's DIP circumference read in millimetres as centimetres (ten times): deeper than
+    /// twice the breadth.
+    LittleDipTenfold,
+    /// The middle's DIP circumference 2.2 times its breadth: an ellipse exists, shallower than half
+    /// the breadth.
+    MiddleDipShallow,
+    /// The ring's DIP circumference typed as its PIP's: the DIP deeper than the PIP.
+    RingDipOfPip,
 }
 
 /// The seeded faults of the thumb (tests only), each meant to break one relation.
@@ -269,7 +311,7 @@ enum ThumbFault {
 
 #[cfg(test)]
 thread_local! {
-    static FAULTS: std::cell::Cell<Faults> = const { std::cell::Cell::new(Faults { printed_distal: false, medial_negative: false, unsplit: false, factor_from_wrist: false, length_from_height: false, spread_wide: false, breadth_unscaled: false, mcp_behind_wrist: false, little_out: false, thumb: None }) };
+    static FAULTS: std::cell::Cell<Faults> = const { std::cell::Cell::new(Faults { printed_distal: false, medial_negative: false, unsplit: false, factor_from_wrist: false, length_from_height: false, spread_wide: false, breadth_unscaled: false, mcp_behind_wrist: false, little_out: false, thumb: None, girth: None }) };
 }
 
 fn faults() -> Faults {
@@ -311,6 +353,10 @@ pub struct Finger {
     pub segments: [f64; 3],
     /// The PIP and DIP breadths.
     pub breadths: [f64; 2],
+    /// The PIP and DIP circumferences: Greiner's scaled as the breadths are.
+    pub girths: [f64; 2],
+    /// The PIP and DIP depths: the ellipse's of each joint's breadth and girth ([`depth_of`]).
+    pub depths: [f64; 2],
     /// The MCP's offset from the hand bone's axis toward the thumb (the hand bone's side); the
     /// middle's is not 0 (the row is centred on the bone, not on the middle).
     pub across: f64,
@@ -373,13 +419,18 @@ pub struct Thumb {
     pub segments: [f64; 3],
     /// The IP breadth: `hand_breadth`'s scale times dimension 4.
     pub breadth: f64,
+    /// The IP circumference: the same scale times dimension 5.
+    pub girth: f64,
+    /// The IP depth: the ellipse's of that breadth and girth ([`depth_of`]).
+    pub depth: f64,
 }
 
 impl Thumb {
     /// The thumb's numbers by part 2 and 3's construction, from the person's hand link, scales and
     /// index finger (its MCP's across and height, PIP breadth and turn: web 1 closes against it).
-    /// Returns the thumb and web 1 (height, across). Unchecked: [`Hand::check`] holds the relations.
-    fn of(row: usize, link: f64, breadth: f64, scale: f64, breadth_scale: f64, index: &Finger, fault: Option<ThumbFault>) -> (Thumb, [f64; 2]) {
+    /// Returns the thumb and web 1 (height, across). Unchecked but for its IP's depth (its two
+    /// relations come before [`depth_of`]): [`Hand::check`] holds the others.
+    fn of(row: usize, link: f64, breadth: f64, scale: f64, breadth_scale: f64, index: &Finger, fault: Option<ThumbFault>) -> Result<(Thumb, [f64; 2]), Refused> {
         let cm = |v: f64| v / 100.0;
         let height = match fault {
             Some(ThumbFault::HeightOfTheMiddle) => HEIGHT[row][1],
@@ -403,6 +454,10 @@ impl Thumb {
         let proximal = if fault == Some(ThumbFault::SpacingNegative) { -THUMB_PROXIMAL[row].0 } else { THUMB_PROXIMAL[row].0 };
         let segments = [metacarpal, proximal, THUMB_DISTAL[row].0].map(|l| scale * cm(l));
         let ip_breadth = breadth_scale * cm(THUMB_IP_BREADTH[row].0);
+        // The IP's circumference on the breadths' scale, and the depth of their ellipse (section
+        // 12, "The fingers' thickness, derived").
+        let ip_girth = if faults().girth == Some(GirthFault::ThumbAsBreadth) { ip_breadth } else { breadth_scale * cm(THUMB_IP_GIRTH[row]) };
+        let ip_depth = depth_of(THUMB, ip_breadth, ip_girth, depth_guard())?;
         // Web 1 closes at crotch 1's height: the thumb's ulnar border (half its IP breadth off its
         // axis) meets the index's radial border (half its PIP breadth off its axis).
         let crotch = match fault {
@@ -418,8 +473,8 @@ impl Thumb {
         if fault == Some(ThumbFault::Out) {
             x0 += breadth;
         }
-        let thumb = Thumb { turn, cos, sin, along, from_wrist: along * cos, across: x0 + along * sin, axis_at_wrist: x0, tip_from_wrist, link: scale * cm(THUMB_LINK[row].0), segments, breadth: ip_breadth };
-        (thumb, [h1, web])
+        let thumb = Thumb { turn, cos, sin, along, from_wrist: along * cos, across: x0 + along * sin, axis_at_wrist: x0, tip_from_wrist, link: scale * cm(THUMB_LINK[row].0), segments, breadth: ip_breadth, girth: ip_girth, depth: ip_depth };
+        Ok((thumb, [h1, web]))
     }
 
     /// The height above the wrist and the offset across of a point `l` along the thumb's axis
@@ -427,6 +482,41 @@ impl Thumb {
     pub fn at(&self, l: f64) -> [f64; 2] {
         [l * self.cos, self.axis_at_wrist + l * self.sin]
     }
+}
+
+/// The relation that an ellipse of the breadth and girth exists (`C` > 2`B`; section 12, "The
+/// fingers' thickness, derived", part 1).
+pub const GIRTH_EXISTS: &str = "girth more than twice the breadth";
+/// The engine's own guard against a mistyped row or unit, not a statement about people (part 5):
+/// 0.5 <= `D`/`B` <= 2, checked on the girth before [`super::other_half`] is called.
+pub const DEPTH_GUARD: &str = "depth between half and twice the breadth (the engine's own guard)";
+/// The DIP's depth below the PIP's, strictly (part 5).
+pub const DIP_NOT_DEEPER: &str = "DIP no deeper than PIP";
+
+/// The guard's two ends as shares of the breadth: the perimeters, by [`super::perimeter`], of the
+/// ellipses of breadth 1 and depth a half and 2 (2.422112 and 4.844224, part 5).
+pub fn depth_guard() -> [f64; 2] {
+    [super::perimeter(0.5, 0.25, 2.0), super::perimeter(0.5, 1.0, 2.0)]
+}
+
+/// The full depth of the ellipse whose full breadth is `breadth` and perimeter `girth` (metres;
+/// section 12, "The fingers' thickness, derived", part 1), by [`super::other_half`]. The existence
+/// relation and the guard (`guard`: [`depth_guard`]) are checked first and refused by name as
+/// `digit`'s: `other_half` returns a value pinned at its bracket's end, with no error, for an input
+/// outside it. A depth greater than the breadth is returned as it is (no clamp, no swap).
+pub fn depth_of(digit: &'static str, breadth: f64, girth: f64, guard: [f64; 2]) -> Result<f64, Refused> {
+    let fail = |relation: &'static str, left: f64, right: f64| Err(Refused::Relation { digit, relation, left, right });
+    if !above(girth, 2.0 * breadth) {
+        return fail(GIRTH_EXISTS, girth, 2.0 * breadth);
+    }
+    let (least, most) = (guard[0] * breadth, guard[1] * breadth);
+    if !at_most(least, girth) {
+        return fail(DEPTH_GUARD, girth, least);
+    }
+    if !at_most(girth, most) {
+        return fail(DEPTH_GUARD, girth, most);
+    }
+    Ok(2.0 * super::other_half(breadth / 2.0, girth))
 }
 
 /// The index's distal link, cm: derived (link − proximal − medial) unless the seeded fault reads
@@ -468,7 +558,8 @@ impl Hand {
         // The four fingers' one factor (section 6, "Lengths"): the middle's chain from the frame's
         // knuckle to the hand link's end over its scaled link sum.
         let factor = if fault.factor_from_wrist { link } else { link - knuckle } / (scale * cm(link_sum(row, 1)));
-        let finger = |d: usize| {
+        let guard = depth_guard();
+        let finger = |d: usize| -> Result<Finger, Refused> {
             let mut from_wrist = knuckle - scale * cm(METACARPAL[row][1] - METACARPAL[row][d]);
             if fault.mcp_behind_wrist && d == 3 {
                 from_wrist = -from_wrist;
@@ -492,9 +583,21 @@ impl Hand {
                 segments = [segments[0] - moved, segments[1], segments[2] + moved];
             }
             let across = if fault.little_out && d == 3 { -breadth } else { first + (last - first) * d as f64 / 3.0 };
-            Finger { from_wrist, tip_from_wrist, length, segments, breadths: [pip(d), breadth_scale * cm(DIP_BREADTH[row][d])], across, turn: TURN[d] }
+            let breadths = [pip(d), breadth_scale * cm(DIP_BREADTH[row][d])];
+            // The circumferences on the breadths' scale (section 12, "The fingers' thickness,
+            // derived", part 1: one scale), and the depth of each joint's ellipse.
+            let mut girths = [PIP_GIRTH[row][d], DIP_GIRTH[row][d]].map(|c| breadth_scale * cm(c));
+            match (fault.girth, d) {
+                (Some(GirthFault::IndexPipAsBreadth), 0) => girths[0] = breadths[0],
+                (Some(GirthFault::MiddleDipShallow), 1) => girths[1] = 2.2 * breadths[1],
+                (Some(GirthFault::RingDipOfPip), 2) => girths[1] = girths[0],
+                (Some(GirthFault::LittleDipTenfold), 3) => girths[1] *= 10.0,
+                _ => {}
+            }
+            let depths = [depth_of(DIGITS[d], breadths[0], girths[0], guard)?, depth_of(DIGITS[d], breadths[1], girths[1], guard)?];
+            Ok(Finger { from_wrist, tip_from_wrist, length, segments, breadths, girths, depths, across, turn: TURN[d] })
         };
-        let fingers = [finger(0), finger(1), finger(2), finger(3)];
+        let fingers = [finger(0)?, finger(1)?, finger(2)?, finger(3)?];
         // A digit's axis offset toward the thumb at a height above the wrist.
         let axis = |f: &Finger, y: f64| {
             let (sin, cos) = dmath::sin_cos_deg(f.turn);
@@ -505,7 +608,7 @@ impl Hand {
             let (a, b) = (axis(&fingers[k], y), axis(&fingers[k + 1], y));
             [y, a + WEB_ACROSS * (b - a)]
         });
-        let (thumb, web1) = Thumb::of(row, link, breadth, scale, breadth_scale, &fingers[0], fault.thumb);
+        let (thumb, web1) = Thumb::of(row, link, breadth, scale, breadth_scale, &fingers[0], fault.thumb)?;
         let hand = Hand { row, link, length, breadth, knuckle, scale, breadth_scale, factor, fingers, webs, thumb, web1 };
         hand.check()?;
         Ok(hand)
@@ -513,8 +616,10 @@ impl Hand {
 
     /// The validity relations (section 3: a finger's links positive and its tip beyond its last
     /// joint; the item's: the segments sum to the chain, the chains in Greiner's proportions, each
-    /// tip within the hand's length, each knuckle within its breadth). A violation is refused
-    /// naming the digit and the relation, never clamped.
+    /// tip within the hand's length, each knuckle within its breadth; section 12's thickness: the
+    /// DIP no deeper than the PIP, the joints' other two relations held before their depths are
+    /// computed, by [`depth_of`]). A violation is refused naming the digit and the relation, never
+    /// clamped.
     pub fn check(&self) -> Result<(), Refused> {
         let (middle, s_middle) = (self.fingers[1].length, link_sum(self.row, 1));
         for (d, f) in self.fingers.iter().enumerate() {
@@ -543,6 +648,10 @@ impl Hand {
             }
             if !above(self.breadth / 2.0, f.across.abs()) {
                 return fail("knuckle within the hand's breadth (hand_breadth / 2)", f.across.abs(), self.breadth / 2.0);
+            }
+            // Section 12, "The fingers' thickness, derived", part 5: the DIP strictly shallower.
+            if !above(f.depths[0], f.depths[1]) {
+                return fail(DIP_NOT_DEEPER, f.depths[1], f.depths[0]);
             }
         }
         self.check_thumb()
@@ -601,7 +710,8 @@ impl Hand {
         let filed = |name: &str, value: f64| Number::new(name, value, m, Source::Filed(B10_GREINER.to_owned())).with_sample(greiner_sample(row));
         let own = |name: &str, value: f64, unit: Unit| Number::new(name, value, unit, Source::Engine);
         let corpus = |name: &str, value: f64, unit: Unit, dim: &str| Number::new(name, value, unit, Source::Corpus(dim.to_owned()));
-        let owed = |item: &str| SourceRange::Owed { item: item.to_owned() };
+        let a9 = |name: &str, value: f64| Number::new(name, value, m, Source::Filed(A9_GREINER.to_owned())).with_sample(greiner_sample(row));
+        let unresolved = || SourceRange::Unresolved { item: GIRTH_UNRESOLVED.to_owned() };
         let cm = |v: f64| v / 100.0;
         let kb = self.knuckle;
         // A step of `l` along a finger turned by `turn` degrees, as a point's `t` and offset.
@@ -637,19 +747,28 @@ impl Hand {
                     own("across", f.across, m),
                     own("turn", f.turn, deg).with_range(SourceRange::Unresolved { item: POSE_UNRESOLVED.to_owned() }),
                 ];
-                let segment = |k: usize, name: &str, printed: f64, breadth: Option<(f64, f64)>| {
-                    let mut v = vec![filed(name, f.segments[k]), filed(&format!("{name}_filed"), cm(printed))];
-                    if let Some((b, printed)) = breadth {
-                        v.extend([filed("breadth", b), filed("breadth_filed", cm(printed))]);
-                    }
-                    v
+                let segment = |k: usize, name: &str, printed: f64| vec![filed(name, f.segments[k]), filed(&format!("{name}_filed"), cm(printed))];
+                // A joint's thickness (section 12, "The fingers' thickness, derived", part 5): the
+                // breadth with its human range on its share of `hand_breadth`, and the girth and
+                // depth filed under A9, unresolved until request 6.
+                let thickness = |k: usize, breadth: (f64, f64), girth: f64| {
+                    let range = self.human(share_range(breadth, HAND_BREADTH[row]), self.breadth);
+                    vec![
+                        filed("breadth", f.breadths[k]).with_range(range),
+                        filed("breadth_filed", cm(breadth.0)),
+                        a9("girth", f.girths[k]).with_range(unresolved()),
+                        a9("girth_filed", cm(girth)),
+                        a9("depth", f.depths[k]).with_range(unresolved()),
+                    ]
                 };
-                let pip = segment(0, "proximal", PROXIMAL[row][d], Some((f.breadths[0], PIP_BREADTH[row][d])));
-                let dip = segment(1, "medial", MEDIAL[row][d], Some((f.breadths[1], DIP_BREADTH[row][d])));
+                let mut pip = segment(0, "proximal", PROXIMAL[row][d]);
+                pip.extend(thickness(0, (PIP_BREADTH[row][d], PIP_BREADTH_SD[row][d]), PIP_GIRTH[row][d]));
+                let mut dip = segment(1, "medial", MEDIAL[row][d]);
+                dip.extend(thickness(1, (DIP_BREADTH[row][d], DIP_BREADTH_SD[row][d]), DIP_GIRTH[row][d]));
                 let tip = if d == 0 {
                     vec![filed("distal", f.segments[2]), filed("distal_derived", cm(distal(row, 0))), filed("link_filed", cm(LINK[row][0]))]
                 } else {
-                    segment(2, "distal", DISTAL[row][d], None)
+                    segment(2, "distal", DISTAL[row][d])
                 };
                 let nail = vec![own("at", NAIL_AT, r), own("width", NAIL_WIDTH * f.breadths[1], m), own("length", NAIL_LENGTH * f.segments[2], m)];
                 let (t0, _) = step(f.from_wrist - kb, 0.0);
@@ -670,8 +789,8 @@ impl Hand {
             corpus("knuckle", self.knuckle, m, "hand"),
             corpus("scale", self.scale, r, "hand"),
             filed("tip_to_wrist_filed", cm(TIP_TO_WRIST[row])),
-            // The breadths' scale; the thickness beside the breadths is owed.
-            corpus("breadth_scale", self.breadth_scale, r, "hand_breadth").with_range(owed(OWED_THICKNESS)),
+            // The breadths' and the girths' scale, with no source range, as `scale`.
+            corpus("breadth_scale", self.breadth_scale, r, "hand_breadth"),
             filed("hand_breadth_filed", cm(HAND_BREADTH[row])),
         ];
         let chain = Chain { name: "fingers".into(), parent: "hand_l.tail".into(), target: Target::Own, digits, numbers: chain_numbers, numbers_only: true, twinned: true };
@@ -702,6 +821,8 @@ impl Hand {
         let (m, deg) = (Unit::M, Unit::Deg);
         let filed = |name: &str, value: f64, unit: Unit| Number::new(name, value, unit, Source::Filed(B10_GREINER.to_owned())).with_sample(greiner_sample(row));
         let own = |name: &str, value: f64, unit: Unit| Number::new(name, value, unit, Source::Engine);
+        let a9 = |name: &str, value: f64| Number::new(name, value, m, Source::Filed(A9_GREINER.to_owned())).with_sample(greiner_sample(row));
+        let unresolved = || SourceRange::Unresolved { item: GIRTH_UNRESOLVED.to_owned() };
         let cm = |v: f64| v / 100.0;
         let link = |share: (f64, f64)| self.human(share, self.link);
         let tip_to_wrist = TIP_TO_WRIST[row];
@@ -735,6 +856,11 @@ impl Hand {
             filed("proximal_filed", cm(THUMB_PROXIMAL[row].0), m),
             filed("breadth", t.breadth, m).with_range(self.human(share_range(THUMB_IP_BREADTH[row], HAND_BREADTH[row]), self.breadth)),
             filed("breadth_filed", cm(THUMB_IP_BREADTH[row].0), m),
+            // Section 12, "The fingers' thickness, derived", part 5: filed under A9, unresolved
+            // until request 6.
+            a9("girth", t.girth).with_range(unresolved()),
+            a9("girth_filed", cm(THUMB_IP_GIRTH[row])),
+            a9("depth", t.depth).with_range(unresolved()),
         ];
         // The thumb's `link`, `link_filed` and `tip_to_wrist_filed` ride on its tip, together: on
         // `cmc` the first two would share names with the chain's own `link` (the hand link) and

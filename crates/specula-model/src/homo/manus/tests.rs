@@ -224,17 +224,28 @@ fn the_median_two_emit_the_fingers_in_numbers_only() {
             assert!(hands.iter().any(|n| n.name == l), "{l}");
             assert!(hands.iter().any(|n| n.name == r && n.twin == Twin::Of(l.clone())), "{r}");
         }
-        assert!(hands.iter().all(|n| n.numbers.iter().all(|x| !x.name.contains("thick") && !x.name.contains("depth"))));
+        // A girth and a depth at the nine joints of each hand that have both rows, and nowhere else.
+        let mut thick: Vec<String> = hands.iter().filter(|n| n.numbers.iter().any(|x| x.name == "depth")).map(|n| n.name.clone()).collect();
+        let mut nine: Vec<String> = ["hand_l", "hand_r"].iter().flat_map(|h| std::iter::once(format!("{h}.thumb.ip")).chain(DIGITS.iter().flat_map(move |d| ["pip", "dip"].map(|j| format!("{h}.{d}.{j}"))))).collect();
+        thick.sort();
+        nine.sort();
+        assert_eq!(thick, nine, "{sex:?}");
+        assert!(hands.iter().all(|n| n.numbers.iter().all(|x| !x.name.contains("thick"))));
+        assert!(hands.iter().all(|n| n.numbers.iter().any(|x| x.name == "depth") == n.numbers.iter().any(|x| x.name == "girth")));
         let row = usize::from(sex == Sex::Female);
         for n in &hands {
             for x in &n.numbers {
                 if let Source::Filed(id) = &x.source {
-                    assert_eq!((id.as_str(), x.sample.as_ref()), (B10_GREINER, Some(&typed_sample(row))), "{} {}", n.name, x.name);
+                    // The thickness's numbers are A9's (the lead's decisions of 2026-12-08), every
+                    // other filed number B10's.
+                    let want = if matches!(x.name.as_str(), "girth" | "girth_filed" | "depth") { A9_GREINER } else { B10_GREINER };
+                    assert_eq!((id.as_str(), x.sample.as_ref()), (want, Some(&typed_sample(row))), "{} {}", n.name, x.name);
                 }
-                // The owed and unresolved statements are `the_thumb_the_thickness_and_the_pose_are_stated`'s,
-                // the thumb's and web 1's ranges `the_thumbs_ranges_are_part_9s`.
+                // The unresolved statements are `the_thumb_the_thickness_and_the_pose_are_stated`'s
+                // and `the_thickness_is_labelled_as_the_decisions_say`'s; the thumb's and web 1's
+                // ranges `the_thumbs_ranges_are_part_9s`, the breadths' `the_breadths_carry_part_9s_ranges`.
                 let ranged = n.name.contains(".thumb.") || n.name.ends_with(".web.1");
-                if !matches!(x.name.as_str(), "turn" | "breadth_scale") && !ranged {
+                if !matches!(x.name.as_str(), "turn" | "breadth" | "girth" | "depth") && !ranged {
                     assert_eq!(x.range, vinculum::SourceRange::NotSourced, "{} {}", n.name, x.name);
                 }
             }
@@ -306,6 +317,10 @@ fn thumb(fault: ThumbFault) -> Faults {
     Faults { thumb: Some(fault), ..Faults::default() }
 }
 
+fn girth(fault: GirthFault) -> Faults {
+    Faults { girth: Some(fault), ..Faults::default() }
+}
+
 /// Each relation refuses, by name, a default seeded to break it, on the median man; and the whole
 /// plan says it is the fingers'.
 #[test]
@@ -339,6 +354,14 @@ fn each_relation_refuses_by_name() {
         (thumb(ThumbFault::CrotchLow), "thumb", "web 1 between the thumb's mcp and ip, and below the index's MCP"),
         (thumb(ThumbFault::IndexMcpLow), "thumb", "web 1 between the thumb's mcp and ip, and below the index's MCP"),
         (thumb(ThumbFault::Out), "thumb", "the thumb's base within the hand's breadth"),
+        // Section 12, "The fingers' thickness, derived", part 5, the names typed from the text:
+        // the existence relation and the engine's own guard (each end), checked before
+        // `other_half` is called; the DIP no deeper than the PIP.
+        (girth(GirthFault::IndexPipAsBreadth), "index", "girth more than twice the breadth"),
+        (girth(GirthFault::ThumbAsBreadth), "thumb", "girth more than twice the breadth"),
+        (girth(GirthFault::MiddleDipShallow), "middle", "depth between half and twice the breadth (the engine's own guard)"),
+        (girth(GirthFault::LittleDipTenfold), "little", "depth between half and twice the breadth (the engine's own guard)"),
+        (girth(GirthFault::RingDipOfPip), "ring", "DIP no deeper than PIP"),
     ] {
         let got = with_faults(fault, || crate::homo::plan_for(&man));
         match got {
@@ -424,11 +447,11 @@ fn the_knuckle_row_is_centred_on_the_hand_bone() {
     }
 }
 
-/// Review 19, finding 2, and the pose, after the thumb was placed: the thickness
-/// (`fabrica.12.thickness`) is stated as owed in the emitted plan on each hand (on the chain's
-/// numbers, which ride on its first joint, the thumb's `cmc`), the thumb's mark
-/// (`fabrica.6.thumb`) is gone from every node, and every finger's turn is unresolved
-/// (`fabrica.12.pose`). The items are typed here, not read from the module.
+/// Review 19, finding 2, and the pose, after the thumb was placed and the thickness derived: no
+/// number on either hand is owed (`fabrica.12.thickness` built: the chain's `breadth_scale`, on the
+/// thumb's `cmc`, carries no source range, as `scale`), the thumb's mark (`fabrica.6.thumb`) is
+/// gone from every node, and every finger's turn is unresolved (`fabrica.12.pose`). The items are
+/// typed here, not read from the module.
 #[test]
 fn the_thumb_the_thickness_and_the_pose_are_stated() {
     use vinculum::SourceRange as R;
@@ -442,12 +465,12 @@ fn the_thumb_the_thickness_and_the_pose_are_stated() {
             R::Owed { item } if n.name.starts_with("hand_") => Some(format!("{} {} {item}", n.name, x.name)),
             _ => None,
         })).collect();
-        assert_eq!(owed, ["hand_l.thumb.cmc breadth_scale fabrica.12.thickness", "hand_r.thumb.cmc breadth_scale fabrica.12.thickness"], "{sex:?}");
+        assert!(owed.is_empty(), "{sex:?}: {owed:?}");
         for hand in ["hand_l", "hand_r"] {
             let mcp = format!("{hand}.index.mcp");
             assert_eq!(number(&mcp, "across").range, R::NotSourced, "{sex:?} {hand}");
             assert!(out.iter().find(|n| n.name == mcp).unwrap().numbers.iter().all(|x| x.name != "breadth_scale"), "{sex:?} {hand}: the chain's numbers left on the index");
-            assert_eq!(number(&format!("{hand}.thumb.cmc"), "breadth_scale").range, R::Owed { item: "fabrica.12.thickness".into() }, "{sex:?} {hand}");
+            assert_eq!(number(&format!("{hand}.thumb.cmc"), "breadth_scale").range, R::NotSourced, "{sex:?} {hand}");
             for digit in DIGITS {
                 assert_eq!(number(&format!("{hand}.{digit}.mcp"), "turn").range, R::Unresolved { item: "fabrica.12.pose".into() }, "{sex:?} {hand} {digit}");
             }
@@ -775,4 +798,242 @@ fn the_fingers_lengths_say_what_they_are() {
             }
         }
     }
+}
+
+/// The nine joints with a breadth and a circumference (section 12, "The fingers' thickness,
+/// derived", part 1), the node under each hand, and A9's rows typed again here (cm, [man, woman]:
+/// the breadth, its SD, the circumference; A9 prints women first).
+const T_JOINTS: [(&str, [[f64; 3]; 2]); 9] = [
+    ("thumb.ip", [[2.40, 0.13, 7.23], [2.06, 0.13, 6.30]]),
+    ("index.pip", [[2.30, 0.16, 6.84], [1.99, 0.13, 6.12]]),
+    ("index.dip", [[2.01, 0.15, 5.74], [1.73, 0.12, 5.08]]),
+    ("middle.pip", [[2.25, 0.16, 6.96], [1.93, 0.13, 6.13]]),
+    ("middle.dip", [[1.98, 0.14, 5.78], [1.71, 0.11, 5.09]]),
+    ("ring.pip", [[2.14, 0.15, 6.49], [1.84, 0.12, 5.74]]),
+    ("ring.dip", [[1.85, 0.14, 5.38], [1.58, 0.11, 4.68]]),
+    ("little.pip", [[1.92, 0.13, 5.78], [1.65, 0.11, 5.06]]),
+    ("little.dip", [[1.74, 0.13, 4.92], [1.47, 0.11, 4.25]]),
+];
+
+/// The text's table (part 1), typed: the depth at Greiner's means (cm, six decimals) and, on the
+/// median two, the breadth, the girth and the depth (mm, three decimals), [man, woman].
+const T_DEPTHS: [([f64; 2], [[f64; 3]; 2]); 9] = [
+    ([2.200600, 1.949949], [[23.432, 70.590, 21.485], [20.251, 61.933, 19.169]]),
+    ([2.050914, 1.905656], [[22.456, 66.782, 20.024], [19.563, 60.164, 18.734]]),
+    ([1.634520, 1.499930], [[19.624, 56.042, 15.959], [17.007, 49.940, 14.745]]),
+    ([2.180602, 1.972364], [[21.968, 67.953, 21.290], [18.973, 60.262, 19.390]]),
+    ([1.694098, 1.527832], [[19.332, 56.433, 16.540], [16.811, 50.038, 15.020]]),
+    ([1.990306, 1.814152], [[20.894, 63.365, 19.432], [18.088, 56.428, 17.834]]),
+    ([1.569249, 1.396553], [[18.062, 52.527, 15.321], [15.533, 46.008, 13.729]]),
+    ([1.757875, 1.570809], [[18.746, 56.433, 17.163], [16.221, 49.743, 15.442]]),
+    ([1.381891, 1.230313], [[16.988, 48.036, 13.492], [14.451, 41.780, 12.095]]),
+];
+
+/// A number on a node of the emitted plan.
+fn number_on(out: &[Node], node: &str, name: &str) -> vinculum::Number {
+    let n = out.iter().find(|n| n.name == node).unwrap_or_else(|| panic!("no node {node}"));
+    n.numbers.iter().find(|x| x.name == name).unwrap_or_else(|| panic!("no number {name} on {node}")).clone()
+}
+
+/// The person's breadth, girth and depth at each of the nine joints, from [`Hand`] (metres).
+fn joints_of(hand: &Hand) -> [[f64; 3]; 9] {
+    let f = &hand.fingers;
+    let t = &hand.thumb;
+    let at = |d: usize, k: usize| [f[d].breadths[k], f[d].girths[k], f[d].depths[k]];
+    [[t.breadth, t.girth, t.depth], at(0, 0), at(0, 1), at(1, 0), at(1, 1), at(2, 0), at(2, 1), at(3, 0), at(3, 1)]
+}
+
+/// Part 1's table on the median two, on both hands' nodes: each girth `σ` times A9's circumference
+/// typed here, each depth the ellipse's by the engine's `other_half`, within 0.001 mm of the
+/// text's median column (and the breadth and girth columns too), and the depth over `σ` within
+/// 1e-6 cm of the text's depth at Greiner's means ("One scale").
+#[test]
+fn the_depths_are_the_texts_table() {
+    for sex in [Sex::Male, Sex::Female] {
+        let row = usize::from(sex == Sex::Female);
+        let man = person(sex);
+        let hand = Hand::of(&man).unwrap();
+        let (_, _, out) = emitted(&man);
+        let sigma = hand.breadth_scale;
+        for (j, &[b, g, d]) in joints_of(&hand).iter().enumerate() {
+            let (node, rows) = T_JOINTS[j];
+            let (means, median) = T_DEPTHS[j];
+            let [tb, _, tc] = rows[row];
+            assert!((g - sigma * tc / 100.0).abs() <= 1e-15, "{sex:?} {node}: girth {g} against sigma x {tc} cm");
+            assert!((b - sigma * tb / 100.0).abs() <= 1e-15, "{sex:?} {node}: breadth {b}");
+            assert_eq!(d.to_bits(), (2.0 * crate::homo::other_half(b / 2.0, g)).to_bits(), "{sex:?} {node}: the depth not other_half's");
+            for (k, what) in ["breadth", "girth", "depth"].into_iter().enumerate() {
+                let got = [b, g, d][k] * 1000.0;
+                assert!((got - median[row][k]).abs() <= 0.001, "{sex:?} {node} {what}: {got} mm against the text's {}", median[row][k]);
+            }
+            assert!((d / sigma * 100.0 - means[row]).abs() <= 1e-6, "{sex:?} {node}: {} cm at Greiner's means against {}", d / sigma * 100.0, means[row]);
+            for side in ["hand_l", "hand_r"] {
+                let at = format!("{side}.{node}");
+                for (name, value) in [("breadth", b), ("girth", g), ("depth", d), ("girth_filed", tc / 100.0), ("breadth_filed", tb / 100.0)] {
+                    assert_eq!(number_on(&out, &at, name).value.to_bits(), value.to_bits(), "{sex:?} {at} {name}");
+                }
+            }
+        }
+    }
+}
+
+/// Part 2: the woman's middle PIP is deeper than broad (`D`/`B` 1.0220 at Greiner's means and on
+/// every body), and is emitted as it is: no clamp and no swap (`breadth` the across size, `depth`
+/// the depth). The only one of the eighteen on the means.
+#[test]
+fn the_womans_middle_pip_is_deeper_than_broad_as_it_is() {
+    for sex in [Sex::Male, Sex::Female] {
+        let man = person(sex);
+        let hand = Hand::of(&man).unwrap();
+        let (_, _, out) = emitted(&man);
+        let deeper: Vec<&str> = joints_of(&hand).iter().zip(T_JOINTS).filter(|([b, _, d], _)| d > b).map(|(_, (node, _))| node).collect();
+        if sex == Sex::Female {
+            assert_eq!(deeper, ["middle.pip"]);
+            let [b, _, d] = joints_of(&hand)[3];
+            assert!((d / b - 1.0220).abs() < 5.0e-5, "{}", d / b);
+            for side in ["hand_l", "hand_r"] {
+                let at = format!("{side}.middle.pip");
+                let (nb, nd) = (number_on(&out, &at, "breadth").value, number_on(&out, &at, "depth").value);
+                assert_eq!((nb.to_bits(), nd.to_bits()), (b.to_bits(), d.to_bits()), "{at}");
+                assert!(nd > nb, "{at}: {nd} against {nb}");
+            }
+        } else {
+            assert!(deeper.is_empty(), "{deeper:?}");
+        }
+    }
+}
+
+/// The lead's decisions (2026-12-08): `girth`, `girth_filed` and `depth` filed under A9's id
+/// (`A9-hand-dimensions.section1`, typed here), metres, Greiner's sample; `girth` and `depth`
+/// unresolved until request 6 (`fabrica.12.request6`, typed here), the text's computed depth ranges
+/// not attached; `girth_filed` with none.
+#[test]
+fn the_thickness_is_labelled_as_the_decisions_say() {
+    use vinculum::SourceRange as R;
+    assert_eq!((A9_GREINER, GIRTH_UNRESOLVED), ("A9-hand-dimensions.section1", "fabrica.12.request6"));
+    for sex in [Sex::Male, Sex::Female] {
+        let row = usize::from(sex == Sex::Female);
+        let (_, _, out) = emitted(&person(sex));
+        for side in ["hand_l", "hand_r"] {
+            for (node, _) in T_JOINTS {
+                let at = format!("{side}.{node}");
+                for (name, range) in [("girth", R::Unresolved { item: "fabrica.12.request6".into() }), ("depth", R::Unresolved { item: "fabrica.12.request6".into() }), ("girth_filed", R::NotSourced)] {
+                    let x = number_on(&out, &at, name);
+                    assert_eq!((x.unit, &x.source, x.sample.as_ref(), &x.range), (Unit::M, &Source::Filed("A9-hand-dimensions.section1".into()), Some(&typed_sample(row)), &range), "{sex:?} {at} {name}");
+                    assert!(x.compared.is_empty() && x.extension.is_none(), "{sex:?} {at} {name}");
+                }
+            }
+        }
+    }
+}
+
+/// Part 5 and the lead's decisions: each finger's PIP and DIP breadth carries a human range of
+/// Greiner's sample on its share of `hand_breadth` by part 9's rule (`facies::human_ratio`'s
+/// arithmetic, recomputed here: every printed value, the SD included, widened by 0.005 cm), times
+/// the person's own `hand_breadth`. The text's printed shares (part 5; index PIP, man: 0.19900 is
+/// (2.30 − 0.005 − 3 × (0.16 + 0.005)) / 9.045) are typed here and held to that arithmetic.
+#[test]
+fn the_breadths_carry_part_9s_ranges() {
+    use vinculum::SourceRange as R;
+    // The text's printed shares, [man, woman] [least, most], joints in T_JOINTS' order but the thumb.
+    let printed: [[[f64; 2]; 2]; 8] = [
+        [[0.19900, 0.30991], [0.19862, 0.30208]],
+        [[0.17026, 0.27449], [0.16970, 0.26558]],
+        [[0.19348, 0.30437], [0.19107, 0.29452]],
+        [[0.17026, 0.26785], [0.17096, 0.25928]],
+        [[0.18463, 0.28888], [0.18353, 0.27942]],
+        [[0.15589, 0.25346], [0.15462, 0.24292]],
+        [[0.16694, 0.25789], [0.16342, 0.25173]],
+        [[0.14704, 0.23796], [0.14079, 0.22907]],
+    ];
+    let h = 0.005;
+    for sex in [Sex::Male, Sex::Female] {
+        let row = usize::from(sex == Sex::Female);
+        let man = person(sex);
+        let hand = Hand::of(&man).unwrap();
+        let (_, _, out) = emitted(&man);
+        let over = T_BREADTH[row];
+        for (j, (node, rows)) in T_JOINTS.iter().enumerate().skip(1) {
+            let [b, sd, _] = rows[row];
+            let (least, most) = ((b - h - 3.0 * (sd + h)) / (over + h), (b + h + 3.0 * (sd + h)) / (over - h));
+            let [pl, pm] = printed[j - 1][row];
+            assert!((least - pl).abs() < 5.0e-6 && (most - pm).abs() < 5.0e-6, "{sex:?} {node}: the text's printed shares");
+            for side in ["hand_l", "hand_r"] {
+                let x = number_on(&out, &format!("{side}.{node}"), "breadth");
+                let R::Range(r) = &x.range else { panic!("{sex:?} {side} {node}: {:?}", x.range) };
+                assert_eq!((&r.kind, r.source.as_str(), &r.sample, r.sum.as_ref()), (&vinculum::RangeKind::Human { sample: ["greiner-1991-men", "greiner-1991-women"][row].into() }, B10_GREINER, &typed_sample(row), None), "{sex:?} {node}");
+                assert!((r.least - least * hand.breadth).abs() < 1e-15 && (r.most - most * hand.breadth).abs() < 1e-15, "{sex:?} {node}: [{}, {}]", r.least / hand.breadth, r.most / hand.breadth);
+                assert!(x.outside().is_none(), "{sex:?} {side} {node} {} outside", x.value);
+            }
+        }
+    }
+}
+
+/// The perimeter of the ellipse of half sizes `a` and `b` by the Gauss–Kummer series (part 1),
+/// thirty terms: independent of `homo::perimeter`.
+fn series_perimeter(a: f64, b: f64) -> f64 {
+    let q = (a - b) / (a + b);
+    let h = q * q;
+    let (mut sum, mut c, mut hn) = (0.0, 1.0, 1.0);
+    for n in 0..30 {
+        sum += c * c * hn;
+        c *= (0.5 - n as f64) / (n as f64 + 1.0);
+        hn *= h;
+    }
+    dmath::PI * (a + b) * sum
+}
+
+/// The full depth of the ellipse of full breadth `breadth` and perimeter `girth` by the series, by
+/// halving within part 1's bracket.
+fn series_depth(breadth: f64, girth: f64) -> f64 {
+    let a = breadth / 2.0;
+    let pi2 = dmath::PI * dmath::PI;
+    let (mut lo, mut hi) = ((girth * girth / (2.0 * pi2) - a * a).max(0.0).sqrt(), (girth * girth / 16.0 - a * a).sqrt());
+    assert!(series_perimeter(a, lo) <= girth && series_perimeter(a, hi) >= girth, "the bracket");
+    for _ in 0..200 {
+        let mid = (lo + hi) / 2.0;
+        if series_perimeter(a, mid) < girth { lo = mid } else { hi = mid }
+    }
+    lo + hi
+}
+
+/// Part 1's bound measured on the engine's own `homo::other_half` (the text measured a replica):
+/// against the series' depth, the engine's is long (the polygon is short) by at most 3.0e-6 mm on
+/// the median two (the text's bound for each row) and 4e-6 mm at the grid's largest `σ`
+/// (1.180868; 1.162134, part 6).
+#[test]
+fn other_halfs_error_is_within_the_texts_bound() {
+    for sex in [Sex::Male, Sex::Female] {
+        let row = usize::from(sex == Sex::Female);
+        let hand = Hand::of(&person(sex)).unwrap();
+        let largest = [1.180868, 1.162134][row];
+        for (j, &[b, g, d]) in joints_of(&hand).iter().enumerate() {
+            let over = d - series_depth(b, g);
+            assert!(over > 0.0 && over <= 3.0e-9, "{sex:?} {}: the engine's depth {over} m off the series'", T_JOINTS[j].0);
+            let [tb, _, tc] = T_JOINTS[j].1[row];
+            let (b, g) = (largest * tb / 100.0, largest * tc / 100.0);
+            let over = 2.0 * crate::homo::other_half(b / 2.0, g) - series_depth(b, g);
+            assert!(over > 0.0 && over <= 4.0e-9, "{sex:?} {} at the largest sigma: {over} m", T_JOINTS[j].0);
+        }
+    }
+}
+
+/// Why the two relations come first: `other_half` returns a value pinned at its bracket's end with
+/// no error (part 1), so each seeded input it would have answered silently is refused instead,
+/// with the girth and the bound as its two sides.
+#[test]
+fn the_depths_relations_come_before_other_half() {
+    let man = person(Sex::Male);
+    let hand = Hand::of(&man).unwrap();
+    let guard = depth_guard();
+    assert!((guard[0] - 2.422112).abs() < 5.0e-7 && (guard[1] - 4.844224).abs() < 5.0e-7, "{guard:?}");
+    let [b, g] = [hand.fingers[3].breadths[1], hand.fingers[3].girths[1]];
+    // Ten times the girth: other_half pins at 8 half breadths; the guard refuses.
+    assert!((2.0 * crate::homo::other_half(b / 2.0, 10.0 * g) - 8.0 * b).abs() < 1e-12, "not pinned");
+    assert_eq!(depth_of("little", b, 10.0 * g, guard), Err(Refused::Relation { digit: "little", relation: DEPTH_GUARD, left: 10.0 * g, right: guard[1] * b }));
+    // The girth as the breadth: no ellipse; other_half pins at 0.05 half breadths.
+    assert!((2.0 * crate::homo::other_half(b / 2.0, b) - 0.05 * b).abs() < 1e-12, "not pinned");
+    assert_eq!(depth_of("little", b, b, guard), Err(Refused::Relation { digit: "little", relation: GIRTH_EXISTS, left: b, right: 2.0 * b }));
+    assert_eq!(depth_of("little", b, 2.2 * b, guard), Err(Refused::Relation { digit: "little", relation: DEPTH_GUARD, left: 2.2 * b, right: guard[0] * b }));
+    assert!(depth_of("little", b, g, guard).is_ok());
 }
