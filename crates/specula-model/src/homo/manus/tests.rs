@@ -930,22 +930,21 @@ fn the_thickness_is_labelled_as_the_decisions_say() {
 /// Part 5 and the lead's decisions: each finger's PIP and DIP breadth carries a human range of
 /// Greiner's sample on its share of `hand_breadth` by part 9's rule (`facies::human_ratio`'s
 /// arithmetic, recomputed here: every printed value, the SD included, widened by 0.005 cm), times
-/// the person's own `hand_breadth`. **The text's printed shares (part 5) do not widen the SD**
-/// (index PIP, man: 0.20066 is (2.30 − 0.005 − 3 × 0.16) / 9.045): they are typed here and held to
-/// that arithmetic, to show the departure is the text's figures', not the rule's.
+/// the person's own `hand_breadth`. The text's printed shares (part 5; index PIP, man: 0.19900 is
+/// (2.30 − 0.005 − 3 × (0.16 + 0.005)) / 9.045) are typed here and held to that arithmetic.
 #[test]
 fn the_breadths_carry_part_9s_ranges() {
     use vinculum::SourceRange as R;
     // The text's printed shares, [man, woman] [least, most], joints in T_JOINTS' order but the thumb.
     let printed: [[[f64; 2]; 2]; 8] = [
-        [[0.20066, 0.30825], [0.20050, 0.30019]],
-        [[0.17192, 0.27283], [0.17159, 0.26369]],
-        [[0.19514, 0.30271], [0.19296, 0.29264]],
-        [[0.17192, 0.26619], [0.17285, 0.25739]],
-        [[0.18629, 0.28722], [0.18542, 0.27753]],
-        [[0.15755, 0.25180], [0.15651, 0.24103]],
-        [[0.16860, 0.25623], [0.16530, 0.24984]],
-        [[0.14870, 0.23630], [0.14268, 0.22719]],
+        [[0.19900, 0.30991], [0.19862, 0.30208]],
+        [[0.17026, 0.27449], [0.16970, 0.26558]],
+        [[0.19348, 0.30437], [0.19107, 0.29452]],
+        [[0.17026, 0.26785], [0.17096, 0.25928]],
+        [[0.18463, 0.28888], [0.18353, 0.27942]],
+        [[0.15589, 0.25346], [0.15462, 0.24292]],
+        [[0.16694, 0.25789], [0.16342, 0.25173]],
+        [[0.14704, 0.23796], [0.14079, 0.22907]],
     ];
     let h = 0.005;
     for sex in [Sex::Male, Sex::Female] {
@@ -958,7 +957,7 @@ fn the_breadths_carry_part_9s_ranges() {
             let [b, sd, _] = rows[row];
             let (least, most) = ((b - h - 3.0 * (sd + h)) / (over + h), (b + h + 3.0 * (sd + h)) / (over - h));
             let [pl, pm] = printed[j - 1][row];
-            assert!(((b - h - 3.0 * sd) / (over + h) - pl).abs() < 5.0e-6 && ((b + h + 3.0 * sd) / (over - h) - pm).abs() < 5.0e-6, "{sex:?} {node}: the text's printed shares");
+            assert!((least - pl).abs() < 5.0e-6 && (most - pm).abs() < 5.0e-6, "{sex:?} {node}: the text's printed shares");
             for side in ["hand_l", "hand_r"] {
                 let x = number_on(&out, &format!("{side}.{node}"), "breadth");
                 let R::Range(r) = &x.range else { panic!("{sex:?} {side} {node}: {:?}", x.range) };
