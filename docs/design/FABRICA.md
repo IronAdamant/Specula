@@ -4544,8 +4544,10 @@ bodies (K8), so on them the halfway point passes 0.3629 of that height. **Propos
 review:** the gonion's height is no longer tied to the stomion but placed by Robbins's own
 quantity, `p` of the tragion-to-menton height, with `p` each sex's median value under this
 anchor (0.3165; 0.3279, item (f)'s A-ratio column: inside the range on every body, being a
-fixed share), and `rise` becomes a derived reading. It moves no median node. Owed before the
-anchor is built.
+fixed share), and `rise` becomes a derived reading. **Tried on the experiment branch** (`p`
+0.31658; 0.32795): the median two's gonion moves 0.01, and **all 4,476 grid bodies emit**, with
+every attached range of the face holding. The rule itself (a fixed share where Robbins gives
+three design points) is still for the review.
 
 K6. *The anchor against what was measured* (built; then Kennedy's 1965 and 1967 men; his 1968
 women and their rated-size subset):
@@ -4580,7 +4582,7 @@ share of the head bone over the grid, and how near the vertex it comes on the sh
 comes with it).
 
 **Owed before a build, in order:** a review by a model that wrote none of this (the lead wrote
-it and ran its experiment); the 22 refused bodies (K5); the brow (K7); K4's proof and K8's two
+it and ran its experiment); K5's rule for the gonion; the brow (K7); K4's proof and K8's two
 figures over the grid; request 18; then the gauge's rows of K6 as held readings and build items
 (f1) to (f3) written again on this anchor.
 
