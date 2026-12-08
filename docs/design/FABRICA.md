@@ -4535,9 +4535,17 @@ K5. *Built.* The medians emit 67 head nodes with both owed readings inside their
 1.96; 1.86, F3 11.66; 11.24). Over review 4's grid **4,454 of 4,476 bodies emit; 22 are refused,
 all women, all by one attached range:** the gonion's `rise` of 0.5 lies above P13's range, whose
 upper end on those bodies is 0.4836 to 0.4985 (statures 1.462 to 1.567 m, 80.5 to 99.9 kg, most
-with the head trait at 3). Under today's defaults all 4,476 emit. The cause is not worked out
-here (P13's range moves with the body and the menton's rise brings its end under the fixed
-0.5); nothing is loosened; it is owed before the anchor is built.
+with the head trait at 3). Under today's defaults all 4,476 emit. Nothing is loosened. **The
+cause, read from the code and not computed per body:** the gonion stands halfway between the
+chin's station and the stomion (`rise` 0.5, the engine's own), while P13's range is Robbins's
+share `p` of the tragion-to-gnathion height, [0.2433, 0.3629], turned into a `rise` on each body
+(`facies.rs`, `rise_of`). The stomion now rides on `y_E`, which is highest on the shortest
+bodies (K8), so on them the halfway point passes 0.3629 of that height. **Proposed, for the
+review:** the gonion's height is no longer tied to the stomion but placed by Robbins's own
+quantity, `p` of the tragion-to-menton height, with `p` each sex's median value under this
+anchor (0.3165; 0.3279, item (f)'s A-ratio column: inside the range on every body, being a
+fixed share), and `rise` becomes a derived reading. It moves no median node. Owed before the
+anchor is built.
 
 K6. *The anchor against what was measured* (built; then Kennedy's 1965 and 1967 men; his 1968
 women and their rated-size subset):
