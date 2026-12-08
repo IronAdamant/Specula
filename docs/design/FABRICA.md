@@ -4718,6 +4718,35 @@ written again on this anchor. Review 20 (`C:/lv/lanes/rev-nerv4/20/review20.md`,
 wrote none of it): "build from it after these text fixes"; its eight are made above by the lead
 and are not re-reviewed.
 
+**The build on the anchor, one coder an item** (2026-12-09; the lead's by hand; it replaces
+build items (f1) to (f4) of "Item (f)'s text", part 10; (f5) and (f6) stand as they are, on
+these heights). The experiment branch's seventh switch (`x-facies-three`, `d0736630`) is a
+reference to read and is never merged: the build has no switch.
+
+- **(L-a) The heights and the glabella, in `homo/facies.rs`.** The outer corner at `ρ_E` ×
+  `tragion_top_of_head` with the pupil `k` under it (item (f), 1); `ρ_E` computed from the
+  corpus's median body of the sex and not typed. `V` = `tragion_top_of_head` − `y_C`; the
+  sellion (106.3/114.5) × `V` under the vertex; the glabella (90.1/114.5) × `V` under it, its
+  depth by P1's rule with P1's range attached; `drop` derived (`y_S` − `y_C` + `k`) with F3 as
+  a guard by construction, named so. Kennedy's four means are filed numbers with their sample
+  (USAF men 1965, n 1,236, measured), and research file B11 joins `vinculum::SAMPLED_FILES`.
+  The gonion, the lower face's construction and every attached range are untouched. **Held
+  to:** the median two's nodes as L5's built column and the seventh switch's landmark print
+  give them, to 0.01; all 4,476 grid bodies emit (the ignored test); the 22 coordinates of
+  `SECTION4` and the nodes view's pinned glabella moved on purpose, each named in the commit.
+  **Seeds the coder shows failing a test:** the sellion at 12/135 of the head's height over
+  the corner; the glabella left on its station; the corner per body; `V` taken as the whole
+  `tragion_top_of_head`.
+- **(L-b) The readings, in the head-height gauge and the plan.** The four rows of L5 that
+  test the anchor, held with their samples (the 1965 men a measured reference for the man, a
+  comparison for the woman); the sellion to the menton over `V` reported and not held; the
+  glabella over the widest section (8.83; 9.13) pinned; H3 reported per body; L6's relation
+  run over the grid and attached only if every body holds it, else reported with the count.
+- **(L-c) Pictures.** The head's nodes, front and side, the man and the woman each alone in
+  the scene, through the picture check, against today's (`C:/lv/pics/7`, `v0_*`): every move
+  of L5's last sentence and the moves in depth P1's rule brings (the eye band about 2.7 back,
+  the nose and mouth about 3 forward, the zygion's depth) stated before the pictures are read.
+
 ### 12. Fingers and toes: what B10 gives
 
 B10 §2.1 re-files **Greiner 1991** (public domain; the 1987–88 ANSUR survey, 1,003 men and 1,304
