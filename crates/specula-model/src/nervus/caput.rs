@@ -527,7 +527,7 @@ fn distance_cases() -> Vec<Case> {
     let q = two_to(-10);
     let (s, m) = ([0.0, 20.0 * q, 115.0 * q], [0.0, -100.0 * q, 80.0 * q]);
     out.push(Case { name: "HG4: the sellion to the menton".into(), reading: distance(s, m, "HG4"), truth: 125.0 * q, truth_low: 0.0, allowance: 0.0, tight: 125.0 * q * two_to(-90), why: "120² + 35² = 125²".into() });
-    let mut r = Lcg(0x6361_7075_74);
+    let mut r = Lcg(0x0063_6170_7574);
     for (k, (half, far)) in [(0.15, 0.0), (0.15, 0.0), (0.15, 0.0), (0.02, 0.0), (0.15, 1.7), (0.15, 1.0e3)].into_iter().enumerate() {
         let shift = (far * two_to(30)) as i64;
         let a: [i64; 3] = [0, 1, 2].map(|_| r.grid(half) + shift);
