@@ -4656,7 +4656,8 @@ L3. *The glabella leaves the head-length station, and the text says so.* It stan
 0.25. **Until the head's form decides otherwise the section stays at 0.25**, and the node's
 height over it, 8.83; 9.13, is a pinned reading of the build, so that a later move of either is
 seen. The node's depth is a number of the plan and not read off the form: P1's rule from the
-sellion's depth (1.96; 1.86 in front of it, inside P1's range), so it needs no section under
+sellion's depth (1.96; 1.86 in front of it, inside P1's range: a guard by construction as F3
+is, since no recipe moves it: review of (L-a)), so it needs no section under
 it. The brow's parent, the order relation and three pinned test values read the glabella's
 height and change with it.
 
@@ -4733,10 +4734,16 @@ reference to read and is never merged: the build has no switch.
   The gonion, the lower face's construction and every attached range are untouched. **Held
   to:** the median two's nodes as L5's built column and the seventh switch's landmark print
   give them, to 0.01; all 4,476 grid bodies emit (the ignored test); the 22 coordinates of
-  `SECTION4` and the nodes view's pinned glabella moved on purpose, each named in the commit.
+  `SECTION4` moved on purpose, each named in the report (the nodes view's glabella is a recorded
+  layout of 2026-12-07 and not a computed pin: left as it was).
   **Seeds the coder shows failing a test:** the sellion at 12/135 of the head's height over
   the corner; the glabella left on its station; the corner per body; `V` taken as the whole
   `tragion_top_of_head`.
+  **Built (`feaa9b03` and the review's test gaps after it; review: "merge after these fixes",
+  made by the lead; the lead's batch green):** the median two match the print on all 26 values;
+  all 4,476 bodies emit; the coder's four seeds and the reviewer's five each fail a test. P12's
+  spread in millimetres and P13's `rise` range moved with the face's own heights, no constant
+  retyped.
 - **(L-b) The readings, in the head-height gauge and the plan.** The four rows of L5 that
   test the anchor, held with their samples (the 1965 men a measured reference for the man, a
   comparison for the woman); the sellion to the menton over `V` reported and not held; the
