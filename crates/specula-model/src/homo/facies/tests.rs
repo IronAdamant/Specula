@@ -413,7 +413,7 @@ fn numbers_out_of_range_or_relation_are_refused() {
 /// The forty bodies of `tests/homo_bodies.rs` (`forty`), drawn the same way (no mesh built here):
 /// statures spread over each sex's range, builds light to heavy, a trait at an extreme on every
 /// fifth, a body the corpus refuses drawn again half a spread heavier.
-fn forty() -> Vec<(String, Homo)> {
+pub(crate) fn forty() -> Vec<(String, Homo)> {
     let traits = ["legs", "shoulders", "hips", "waist", "chest", "thighs", "arms", "neck"];
     let narrow = |x: f64| f64::from(x as f32);
     (0..40)

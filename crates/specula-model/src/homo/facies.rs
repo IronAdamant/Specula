@@ -1238,4 +1238,4 @@ pub fn outside_sources(plan: &Plan) -> Vec<Outside> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

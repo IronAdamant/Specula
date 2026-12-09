@@ -1453,11 +1453,24 @@ struct Hang {
 /// A node's numbers, served dimensions and target names, checked (no field read); `person`, whose
 /// rows its numbers are to be of ([`samples_ok`]; `None`: not compared).
 pub(crate) fn table_ok(node: &Node, person: Option<Sexes>) -> Result<(), Bad> {
-    if node.numbers.len() > MAX_NUMBERS {
+    numbers_ok(&node.numbers, person)?;
+    if !node.serves.is_empty() && node.kind != Kind::Place {
+        return Err(Bad::Serves { index: None });
+    }
+    table_rest_ok(node)
+}
+
+/// A table of numbers checked as a node's are ([`table_ok`]): at most [`MAX_NUMBERS`], each a
+/// word, finite, unique, its source and range in their grammars, its samples whole and of the
+/// person's rows or labelled ([`samples_ok`]: a number filed in one of [`SAMPLED_FILES`] carries
+/// its sample), and no non-commercial source. Also read by the head-height gauge's references
+/// (`nervus::caput`), which are numbers with their samples and no node.
+pub(crate) fn numbers_ok(numbers: &[Number], person: Option<Sexes>) -> Result<(), Bad> {
+    if numbers.len() > MAX_NUMBERS {
         return Err(Bad::Numbers { index: MAX_NUMBERS });
     }
-    for (i, n) in node.numbers.iter().enumerate() {
-        if !word(&n.name) || !n.value.is_finite() || node.numbers[..i].iter().any(|m| m.name == n.name) {
+    for (i, n) in numbers.iter().enumerate() {
+        if !word(&n.name) || !n.value.is_finite() || numbers[..i].iter().any(|m| m.name == n.name) {
             return Err(Bad::Numbers { index: i });
         }
         if matches!(&n.source, Source::Corpus(id) | Source::Filed(id) if !id_ok(id)) {
@@ -1471,9 +1484,11 @@ pub(crate) fn table_ok(node: &Node, person: Option<Sexes>) -> Result<(), Bad> {
             return Err(Bad::NonCommercial { index: i, id: id.to_owned() });
         }
     }
-    if !node.serves.is_empty() && node.kind != Kind::Place {
-        return Err(Bad::Serves { index: None });
-    }
+    Ok(())
+}
+
+/// [`table_ok`]'s checks after the numbers and the first of the served dimensions.
+fn table_rest_ok(node: &Node) -> Result<(), Bad> {
     if node.serves.len() > MAX_SERVES {
         return Err(Bad::Serves { index: Some(MAX_SERVES) });
     }

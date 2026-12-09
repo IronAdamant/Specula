@@ -4768,6 +4768,44 @@ reference to read and is never merged: the build has no switch.
   height and depth; in the side views the upper lid's label has no room, and coincident nodes
   share one label.
 
+**The gauge on the anchor: build item (L-b) made exact** (2026-12-09; the lead's by hand, not
+reviewed; it is build item (i), "The head-height gauge, asked layer", as HG1 to HG6 specify it,
+with these changes and nothing else; the got layer, item (j), is not part of it).
+
+- H1 and H2 as HG3 has them (regression guards, held at 1%).
+- H3 `head.vertex_to_corner` against `sitting_height − eye_height_sitting`: **reported per
+  body, held on none** (L1). On the median two it reads 0 to rounding; its least and most over
+  the forty bodies are pinned as references.
+- H4 `head.vertex_to_menton` (227.94; 213.88 built): references, none held: Kennedy's men
+  223.9 (1965, n 1,236) and 227.7 (1967, n 2,420), his women 219.1 and 223.1 (1968; her vertex
+  not comparable: reading 6) beside Young's and Snyder's rows as HG3 lists them.
+- H5, the references of L5 that test the anchor, each a reading with its sample and its
+  departure, none held: the outer corner under the vertex against Kennedy's 114.5 (0.72
+  short, the man); the sellion over the inner corner against the 1950 men's 6.6 (4.06 over);
+  the sellion in front of the outer corner against 21.9 (2.11 over); the menton under the
+  outer corner against 109.4 and 108.2; 101.5 and 103.5; the sellion to the menton over `V`,
+  1.075; 1.035 against the men's 1.027 and 1.006. The four rows that are Kennedy's by
+  construction (L5) are regression guards and said to be.
+- One pinned reading: the glabella node's height over the head bone's widest station (8.83;
+  9.13), named so that a move of either is seen (L3).
+- L6's relation, "the brow's peak no lower than the glabella less 1 mm": computed over the
+  forty bodies and the grid's ignored test; attached to the plan only if every body holds it,
+  otherwise reported with the count of bodies that do not and left unattached.
+- Seeds the coder shows failing a test, beside HG's s1 to s4: a reference's value mistyped by
+  1 mm; a guard row reported as evidence (its kind); the pinned glabella reading moved by 1 mm.
+
+*Built* (2026-12-09; `specula-model` `nervus::caput`, reviewed to "merge after these fixes"; the fix round is checked by the lead's batch and its twelve seeds, not by another reviewer): two
+instruments, `head.offset` (one asked point's coordinate less another's, exact by TwoSum) and
+`head.distance` (in double-double), calibrated in the gate; fourteen rows per person. Guards: H1
+and H2 held at 1%; the four rows that are Kennedy's 1965 men by construction, each read as a
+share of the body's own `V` against his share and held at 1e-4 of it (they read 0 to the f32
+frames). Reported: H3 against the survey's own eye height. References, held on none: H4 and H5
+with their samples. One pinned reading (L3). Every row of the median two is pinned as literals,
+and H3's least and most over the forty (103.80 mm, body 0; 117.23 mm, body 29) as references.
+L6: 4 of the 40 fail at 1 mm, the worst by 0.24 mm on a tall man: not attached. **Owed:** the
+split of `homo_unheld`'s head row; L6's count over the grid; HG4's menton-root calibration case;
+Celebi's rows of HG6.
+
 ### 12. Fingers and toes: what B10 gives
 
 B10 §2.1 re-files **Greiner 1991** (public domain; the 1987–88 ANSUR survey, 1,003 men and 1,304
