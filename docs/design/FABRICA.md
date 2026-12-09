@@ -3341,7 +3341,7 @@ rounded): `f_S` 100.98; 95.72, `f_Sn` 104.00; 98.79, `f_M` 82.00; 77.63, `y_M` �
 | F4 | eye `set` | 0.012 | Young: as P5's sum. Wu (measured): the cornea 15.7 ± 1.8 ahead of the lateral orbital rim (Han Chinese) | **kept** | the sum's, P5 | **confirmed** as P5's sum. Wu is not convertible: the rim is not a node. Were the rim at the outer corner's depth (not shown), the cornea would lie 24.0 − 15.7 = 8.3 behind the sellion against `set` 12. **After build item (c)** `set` is derived, P5's sum less the radius (12; 11.1245 on the median two; 8.12 to 15.87 over the grid): "Item (c)'s text", below |
 | F5 | eye `height` | 0.35 opening (9.996; 9.695) | Vasanthakumar (measured): fissure height over the pupil 11.30 ± 1.66; 11.58 ± 1.65, width 31.08 ± 1.79; 29.90 ± 2.18 | **height/width of one table, by sex: 11.30/31.08 = 0.363578; 11.58/29.90 = 0.387291**, on our opening (B1 Table 3): × 28.56 = **10.38**; × 27.70 = **10.73**. The ratio, not the 11.30, keeps the fissure's shape on the opening we measure (11.30 on 28.56 would be 0.396). Gao (NC) reads 0.37; 0.39 (Caucasian): within 0.01 | (11.30 ± 4.98)/31.08, widened by the rounding rule 6.300/31.085 to 16.300/31.075 = [0.2027, 0.5245]; (11.58 ± 4.95)/29.90, widened 6.610/29.905 to 16.550/29.895 = [0.2210, 0.5536] (a human range of one South Indian sample, n 100 by sex) | **re-sourced** |
 | F6 | eye `tilt` (degrees) | 4; 4 | Vasanthakumar (measured): the angle from the line through the inner corners to the outer corner, 5.05 ± 2.47; 6.10 ± 2.85 | **5.05; 6.10**, as measured (the same definition as ours: inner to outer from level, front view). Gao (NC), read by B10 as 180° − its 2D angle: 0.8; 2.4 (Caucasian), 4.9; 6.0 (Chinese) | 5.05 ± 7.41, widened by the rounding rule 5.05 ± 7.43 = [−2.38, 12.48]; 6.10 ± 8.55, widened 6.10 ± 8.57 = [−2.47, 14.67] (a human range of one South Indian sample, n 100 by sex; another population can lie outside it: Gao's (NC) Caucasian men, 0.8 ± 2.75, reach −7.4, and such a face is reported, never refused) | **re-sourced** (South Indian; kept on the number) |
-| F7 | mouth `forward` | −0.002 | Young #88 − #121: the lips' most protruding point 1 in front of the subnasale. Robbins clay: the top lip's middle 4 in front of the nose base (small female, large male). Celebi: the lips 2.4 to 3.9 in front of the Sn–Pg′ line | kept | not sourced | stays own. Every source reads the lips' front; ours is the stomion, where the lips meet: not convertible |
+| F7 | mouth `forward` | −0.002 | Young #88 − #121: the lips' most protruding point 1 in front of the subnasale. Robbins clay: the top lip's middle 4 in front of the nose base (small female, large male). Celebi: the lips 2.4 to 3.9 in front of the Sn–Pg′ line | kept | not sourced | stays own for the stomion (every source reads the lips' front; ours is the stomion, where the lips meet: not convertible). **Revised by "The lips in depth" below:** the two lips' middles get depths of their own from Celebi, and the stomion is tied to them |
 | F8 | mouth `open` | 0 | Celebi: the interlabial gap at rest 1.1 ± 1.4; 1.1 ± 1.7 | kept (refused above 0 until carving, G1) | not sourced | stays own (the lead's choice); compared |
 | F9 | ear `tilt` (degrees) | 15 | Acharya (measured): 15.1 right, 14.6 left, sexes pooled, n 40 | **14.85** ((15.1 + 14.6)/2), both sexes | not sourced (the printed 0.77° reads as a standard error: not used) | **re-sourced** (weak: one small sample, labelled) |
 | F10 | ear `thickness` | 0.006 | not found | kept | not sourced | stays own |
@@ -4807,7 +4807,7 @@ split of `homo_unheld`'s head row; L6's count over the grid; HG4's menton-root c
 Celebi's rows of HG6.
 
 **The lips in depth: text item (g), first part** (2026-12-09; the lead's by hand; text only,
-**not reviewed, nothing built**). Millimetres, man; woman, the median two on the anchor as
+**reviewed once and corrected, nothing built**). Millimetres, man; woman, the median two on the anchor as
 built; heights above the tragion, depths in front of it.
 
 *What is built.* The mouth's four middle points stand at one depth, `mouth_forward` = −2 from
@@ -4823,8 +4823,9 @@ inferius) and the sublabiale all 104.37; 98.88, at heights −40.19, −47.83, �
   subnasale to the soft pogonion**, the lower lip 2.4 ± 1.9; 2.1 ± 1.6 in front of it; the
   mentolabial sulcus 5.4 ± 1.6; 5.9 ± 1.6 behind the line from the lower lip to the pogonion.
   Each is a distance from a line through two points of the face itself, so it does not
-  depend on how the head was held: these three can be used before the question of Celebi's
-  horizontal against our frame (item (g)'s second part) is answered. His pogonion behind the
+  depend on how the head was held: the three numbers can be filed before the question of Celebi's
+  horizontal against our frame (item (g)'s second part) is answered; the depths placed from
+  them wait for the chin (M5). His pogonion behind the
   subnasale (7.1; 9.3, a difference of means along his horizontal) does depend on it and
   stays with that part; built it is 6.21; 5.79.
 - Young 1988 (design values, male aviators): the lips' most protruding point 1 in front of
@@ -4837,26 +4838,48 @@ stand 1 in front. The sign of `mouth_forward` is wrong for the lips, as the rese
 said on 2026-12-09; for the stomion, which lies in the cleft behind both lips, no figure is
 filed.
 
-*Proposed, for the review.*
+*Proposed* (reviewed once: `C:/lv/lanes/rev-nerv4/21`, the reviewer's report in its message,
+"build from it after these text fixes"; the eight are made here by the lead and are not
+re-reviewed; no number mismatched).
+
+- M0. *Which points these are, assumed and said.* `upper_mid` and `lower_mid` are the
+  vermilion's borders in the middle (the stomion plus and minus the filed red heights; Farkas's
+  ls and li) and `sublabiale` the border of lip and chin (Farkas's sl, the stomion less the
+  lower lip's height). Celebi's Ls and Li are cephalometric points, often each lip's most
+  forward point, and his sulcus is read at its deepest point; his paper's definitions were not
+  read. On the built line's slope a point 2 higher or lower changes the upper lip's depth by
+  about 0.2 and, through the lower lip's line, the sublabiale's by up to about 0.4. Whether
+  his lengths are corrected for the radiograph's enlargement is not known (at most about 0.3
+  here).
 - M1. `upper_mid` and `lower_mid` each get a depth of their own: Celebi's distance in front
-  of the subnasale-to-pogonion line at the point's own height, by sex, not scaled (a few
-  millimetres with an SD half as large; the engine's own choice). On the median two: the
-  upper lip 108.88; 102.42 (2.51; 1.54 in front of the subnasale), the lower lip 105.66;
-  99.97 (0.71; 0.91 behind it). Two numbers of the mouth, `upper_protrusion` and
+  of the subnasale-to-pogonion line at the point's own height, by sex, not scaled (as the
+  filed red heights are not; the line they hang from scales with the face). On the median
+  two: the upper lip 108.88; 102.42 (2.51; 1.54 in front of the subnasale), the lower lip
+  105.66; 99.97 (0.71; 0.91 behind it). Two numbers of the mouth, `upper_protrusion` and
   `lower_protrusion`, filed with Celebi's sample, each with his range by the one rounding
   rule (mean and SD).
 - M2. `sublabiale` stands Celebi's sulcus depth behind the line from the placed lower lip to
-  the pogonion at its own height: 98.42 on the man, 1.74 behind his pogonion (the woman's by
-  the same construction; not computed here).
-- M3. The stomion and the mouth's corners keep `mouth_forward` (−2, the engine's own), with
-  the order relation "the stomion behind both lips' middles", which holds by 1.29; 1.09 at
-  the lower lip.
-- M4. Against Young after M1 the upper lip stands 2.51 in front of the subnasale where his
-  design values have 1 to 2: 0.5 to 1.5 over, said and not mended (a clinic's sample and a
-  design table).
-- What M1 and M2 depend on: the pogonion's depth, which item (g)'s second part may move
-  back by 1 to 3.5; the upper lip then moves back by about a quarter of that and the lower
-  by half. The lips are placed after the chin is settled, or re-read when it moves.
+  the pogonion at its own height: 98.42; 92.47, which is 1.74; 2.62 behind the pogonion.
+- M3. *The stomion is tied to the placed lips:* 1.2 behind the rearmost of the two lips'
+  middles (the engine's own figure, today's 1.29; 1.09 at the means rounded), so that "the
+  stomion behind both lips" holds over the whole of M1's ranges by construction. A stomion
+  fixed 2 behind the subnasale would fail it below about two thirds of an SD under Celebi's
+  lower-lip mean. On the median two the stomion moves 0.09 forward; 0.11 back, and the mouth's
+  corners with it. `mouth_forward` is no longer a number of the plan; the cleft's 1.2 is, and
+  nothing filed supports or rules out the 4.4; 3.7 it leaves between the upper lip's middle
+  and the stomion.
+- M4. *Against the other two filed figures for the lips' front:* Young's design values have
+  it 1 in front of the subnasale (each printed to a millimetre, so 0 to 3), and Robbins's
+  clay about 4 (small female, large male). M1's 2.51; 1.54 lies between them.
+- M5. *What moves with the chin.* The three distances are numbers that can be filed now; the
+  placed depths hang from the built pogonion and are placed after the chin is settled, or
+  read again when it moves: for a pogonion 1 further back the upper lip goes back 0.23; 0.22,
+  the lower 0.50; 0.52 and the sublabiale about 0.66. How far the chin may move is wider than
+  1 to 3.5: Celebi's convexity angle (soft glabella, subnasale, soft pogonion: 13.6 ± 4.2;
+  14.7 ± 5.1, which does not depend on the head's posture) reads 10.2; 10.6 built, inside one
+  SD, and its means would put the pogonion about 9.8 behind the subnasale, 3.6; 4.0 further
+  back than built. It reads the glabella too, which the anchor has just moved: a check for
+  item (g)'s second part, not a number's source here.
 - Owed with it: the figures over the grid (the line's slope varies by body); what a lip
   3.9 in front of the line does to the head's form when the face is built (DISTANCE_FIELDS
   7.16's crease at the lips' line).
