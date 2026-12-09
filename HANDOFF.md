@@ -376,8 +376,8 @@ rounds.
       next cost round.
   - **2026-12-09: toes, depths, and the face on its measured anchor, built and gated. It
     overtakes "Next, in order" in the bullet above.** **PAUSED on 2026-12-09 at the owner's
-    word (weekly usage 97%): nothing is running, no agent, no build, no engine. Pushed three times
-    that day at the owner's word; the third push carries this line, so `origin/main` is the
+    word (weekly usage 97%): nothing is running, no agent, no build, no engine. Pushed four times
+    that day at the owner's word; the fourth push carries this line, so `origin/main` is the
     commit that holds it unless `git log origin/main..` shows more.** The last full gate
     passed on `7be43bf4` (4,513 tests); the two texts after it (the lips, the chin) passed
     the sized gate on `3a03cdf5` (the lips) and on `4eae7473` (the chin, and research file B12 with its reading; 4,513 tests). **To resume: the owner
@@ -489,7 +489,7 @@ rounds.
     - **The chin's reading and the lips' placement counted over the grid** (FABRICA section
       11, the last part before section 12; `2f7e6bf1`, sized gate passed, 4,513 tests; by the
       lead by hand in the last hour before the weekly reset, with a throwaway test that was
-      not kept: not reviewed, **not pushed**). All 4,476 bodies emit. Celebi's range for the
+      not kept: not reviewed; pushed with the fourth push). All 4,476 bodies emit. Celebi's range for the
       pogonion in front of the glabella's vertical leaves 16 of 2,244 women outside as
       printed (6 held) and one man outside by 0.07 as restated in our frame: **the lead's
       recommendation is to report P18 with his range beside it and not attach it.** The
