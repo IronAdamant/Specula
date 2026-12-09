@@ -4695,9 +4695,9 @@ is 8.7 to 10.7 apart. **The woman:** her chin under her eye's corner moves 8.17 
 104.94), where review 19 found only 0 to about 6 of today's excess established for her; it
 ends 1.4 to 3.4 past Kennedy's women's 101.5 and 103.5, and under the vertex 5.2 to 9.2 short
 of theirs. Her face follows the man's rule; nothing measured on women says it should not, and
-nothing measured says it should. Against today (the sellion 1.26; 1.48 under the corner, the
+nothing measured says it should. Against today (the sellion 1.26; 1.47 under the corner, the
 menton 234.94; 220.57 under the vertex): the sellion rises 8.15; 7.80, the glabella 8.83;
-9.13, the menton 7.00; 6.69; the outer corner falls 1.26; 1.48.
+9.13, the menton 7.00; 6.69; the outer corner falls 1.26; 1.47.
 
 L6. *The brow* hangs 25 over the pupil as today and ends 0.51 under the glabella; 0.31 over it:
 level. Proposed with the build: the order relation "the brow's peak no lower than the glabella
@@ -4753,6 +4753,20 @@ reference to read and is never merged: the build has no switch.
   the scene, through the picture check, against today's (`C:/lv/pics/7`, `v0_*`): every move
   of L5's last sentence and the moves in depth P1's rule brings (the eye band about 2.7 back,
   the nose and mouth about 3 forward, the zygion's depth) stated before the pictures are read.
+  **Taken (`C:/lv/pics/8`, `la_*`; the picture check did not call it green, for the lead's list
+  and not for the build):** every stated height and depth holds within 0.01 (the woman's eye
+  falls 1.47, not 1.48; the man's brow ends 0.50 under the glabella, not 0.51); every ring at
+  its pixel; one head a picture. **The lead's list of moves was incomplete:** the nose's root,
+  tip and alae and the mouth's six points follow the sellion; the pogonion and the chin's sides
+  the menton; the cheek apex and the two lid points the eye (1.26; 1.47 down, 1.75; 1.76 back).
+  Nothing moved that the construction does not move. **By eye, mixed**, on the checker's own
+  recollected norms and no filed source: the chin recedes less behind the subnasale (12.0 to
+  6.2; 11.2 to 5.8) and the pupil nears half the head's height (48.4% to 50.5%; 49.4% to
+  51.6%); the pupil to the stomion shortens (73.3 to 63.9; 67.8 to 58.5), and it reads the
+  shorter head as worse where Kennedy's men measure it (L5). **Unchanged and still wrong:** the
+  four mouth points stand at one depth (lips with no protrusion); the three brow points at one
+  height and depth; in the side views the upper lid's label has no room, and coincident nodes
+  share one label.
 
 ### 12. Fingers and toes: what B10 gives
 
