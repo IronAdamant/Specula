@@ -4957,7 +4957,9 @@ filed excludes a small one.
   would have to move 6.7 forward or 8.5 back to leave it, the woman's 4.1 or 9.7); and one SD
   either side holds about two thirds of a clinic's 48, so it catches a gross fault and is not
   a statement about who has which chin. Whether every accepted body holds it is not known:
-  **owed, the count over the grid, before the range is attached** (as L6's was).
+  **owed, the count over the grid, before the range is attached** (as L6's was). **Counted
+  since (the last part before section 12): 16 women fall outside it as printed, one man as
+  restated; the recommendation there is to report it and not attach it.**
 - C3. The woman's chin 2.8 in front of his women's mean (by the glabella), and both medians'
   angle 0.8 SD under his, are said and not mended.
 - C4. **The lips' part above stands as written:** the pogonion does not move, so M1's and
@@ -5038,6 +5040,44 @@ be read again when the lips are built.
 M0 holds for the lips, the enlargement's bound is 0.5, and C2's range is filed in his frame
 with the shift said. Request 19 is answered save Legan and Burstone's own text and Celebi's
 heights, which the paper does not print.
+
+**The chin's reading and the lips' placement over the grid** (2026-12-09; counted by the lead
+by hand with a throwaway test over `review_grid()` on `nervus::caput::asked_points`, not kept
+and not reviewed: the coder's own grid test pins them from the built code; logs
+`C:/lv/lanes/grid-lips-chin.txt` and `grid-lips-chin-restated.txt`; millimetres, man; woman).
+All 4,476 bodies emit (2,232 men, 941 of them held; 2,244 women, 896 held). Every extreme
+below is the head trait at +3 or −3 on the shortest lightest or the tallest heaviest body.
+
+- *C2's reading, the pogonion in front of the glabella's vertical:* −8.94 to 5.66; −8.06 to
+  4.65. Against his printed mean less and plus one SD (−9.5 to 5.7; −10.4 to 3.4): every man
+  is inside, the foremost by 0.04; **16 of the 2,244 women are outside at the front end, 6 of
+  them held.** Against his rows restated in our frame by B12 (−8.87 to 6.33; −8.21 to 5.59):
+  every woman is inside, the rearmost by 0.15; **one man is outside at the back end by 0.07**
+  (not held). So neither form of the range holds every accepted body, and the one that nearly
+  does holds by less than the frame's own uncertainty. **The lead's recommendation, not
+  reviewed: P18 becomes the reading as C2 says, reported with his range beside it and not
+  attached** (as H3 is reported and L6 was not attached), until the frame is settled; a range
+  that holds by 0.04 refuses bodies on noise.
+- *The subnasale in front of the glabella's vertical:* 3.32 to 6.91; 3.37 to 6.71: inside his
+  mean less and plus one SD for every body, in his frame and restated.
+- *The convexity angle:* 3.94 to 16.35; 5.09 to 16.90 (his 9.4 to 17.8; 9.6 to 19.8): the low
+  end lies outside; not counted.
+- *M1 over the grid:* the upper lip's middle 0.79 to 4.00; −0.04 to 2.70 in front of the
+  subnasale (on the tallest heaviest woman with the head at −3 it stands 0.04 behind it); the
+  lower lip's 4.23 behind to 2.63 in front; 4.28 behind to 1.85 in front.
+- *M2 over the grid:* the sublabiale 6.18 to 8.61; 6.68 to 8.75 behind the placed lower lip,
+  always; against the pogonion's depth 3.97 behind to 1.52 in front; 4.39 behind to 0.43 in
+  front. Where the chin recedes the sulcus point is in front of the pogonion's depth and still
+  behind the line to it: **no relation "the sublabiale behind the pogonion" may be written.**
+- *M3 over the grid:* the stomion moves from where it is built by 3.43 back to 3.43 forward;
+  3.48 back to 2.65 forward, the mouth's corners with it.
+- *Built today, for the comparison:* the upper lip's middle 2.10 behind to 1.17 in front of
+  the line; 1.90 behind to 0.88 in front (his 3.9; 2.8 in front); the lower 2.23 behind to
+  4.58 in front; 1.75 behind to 4.33 in front (his 2.4; 2.1).
+
+The test's geometry is M1 to M3's as written (the perpendicular distance from the line, the
+point at its own height); on the median two it gives the depths M1 and M2 print, checked by
+hand to 0.02.
 
 ### 12. Fingers and toes: what B10 gives
 
