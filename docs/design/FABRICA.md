@@ -4794,7 +4794,7 @@ with these changes and nothing else; the got layer, item (j), is not part of it)
 - Seeds the coder shows failing a test, beside HG's s1 to s4: a reference's value mistyped by
   1 mm; a guard row reported as evidence (its kind); the pinned glabella reading moved by 1 mm.
 
-*Built* (2026-12-09; `specula-model` `nervus::caput`, reviewed, the review's fixes made): two
+*Built* (2026-12-09; `specula-model` `nervus::caput`, reviewed to "merge after these fixes"; the fix round is checked by the lead's batch and its twelve seeds, not by another reviewer): two
 instruments, `head.offset` (one asked point's coordinate less another's, exact by TwoSum) and
 `head.distance` (in double-double), calibrated in the gate; fourteen rows per person. Guards: H1
 and H2 held at 1%; the four rows that are Kennedy's 1965 men by construction, each read as a
