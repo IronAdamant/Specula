@@ -120,30 +120,35 @@ fn the_median_two_emit_the_face_in_numbers_only() {
 /// and the chin's derived `forward`. FABRICA section 4 prints these rounded to 0.1 mm. The
 /// woman's pupil depth moved with build item (c) of section 11 (her `set` 11.1245 mm, from 12:
 /// "Item (c)'s text" gives `f_P` 84.6000, from 83.7245). The gonion's depth moved with item (c)
-/// (P12): 12/127 and 232/2151 of the menton's depth here (`f_M` 81.995333; 77.626597), from 10.
+/// (P12), from 10. **Every height and depth moved on purpose with build item (L-a)** (FABRICA
+/// section 11, "The anchor after review 19"): the sellion on Kennedy's proportions (from
+/// 17.370364; 17.536045 high), the lower face following it (`f_M` 90.158947; 85.092043, from
+/// 81.995333; 77.626597), the glabella off its station by P1's rule, the pupil `k` under the outer
+/// corner at `ρ_E` of the head's height; the experiment's seventh switch printed the same to 0.01
+/// mm. No `x` (index 0) moved.
 const SECTION4: [(&str, usize, f64, f64); 22] = [
-    ("head.face.sellion", 1, 17.370364, 17.536045),
-    ("head.face.sellion", 2, 100.975401, 95.724498),
-    ("head.face.subnasale", 1, -34.629825, -30.664091),
-    ("head.face.subnasale", 2, 104.004875, 98.788117),
-    ("head.mouth.stomion", 1, -55.974921, -50.225181),
-    ("head.mouth.stomion", 2, 102.004875, 96.788117),
-    ("head.face.menton", 1, -103.796760, -94.101524),
-    ("head.face.menton", 2, 81.995333, 77.626597),
-    ("head.face.glabella", 1, 32.786250, 31.618387),
-    ("head.face.glabella", 2, 103.752136, 98.909846),
+    ("head.face.sellion", 1, 25.518538, 25.337807),
+    ("head.face.sellion", 2, 99.229835, 93.961078),
+    ("head.face.subnasale", 1, -26.481651, -22.862329),
+    ("head.face.subnasale", 2, 106.371752, 100.879555),
+    ("head.mouth.stomion", 1, -47.826748, -42.423419),
+    ("head.mouth.stomion", 2, 104.371752, 98.879555),
+    ("head.face.menton", 1, -96.790235, -87.408912),
+    ("head.face.menton", 2, 90.158947, 85.092043),
+    ("head.face.glabella", 1, 41.616149, 40.751044),
+    ("head.face.glabella", 2, 101.185759, 95.822056),
     ("head.face.zygion_l", 0, 71.311282, 66.882470),
-    ("head.face.zygion_l", 2, 32.798133, 31.050639),
+    ("head.face.zygion_l", 2, 36.063579, 34.036817),
     ("head.face.tragion_l", 0, 74.692760, 70.213374),
     ("head.eye_l.pupil", 0, 32.007786, 30.853797),
-    ("head.eye_l.pupil", 2, 88.975401, 84.600021),
+    ("head.eye_l.pupil", 2, 87.229835, 82.836601),
     ("head.jaw.gonion_l", 0, 59.831905, 54.505995),
-    ("head.jaw.gonion_l", 1, -74.885823, -67.163339),
-    ("head.jaw.gonion_l", 2, 7.747591, 8.372557),
+    ("head.jaw.gonion_l", 1, -67.308473, -59.916151),
+    ("head.jaw.gonion_l", 2, 8.518956, 9.177756),
     ("head.chin.side_l", 0, 17.949572, 16.351799),
-    ("head.chin.side_l", 1, -93.796724, -84.101496),
-    ("head.chin.pogonion", 2, 91.995333, 87.626597),
-    ("head.chin.pogonion", 3, -10.009542, -9.161521),
+    ("head.chin.side_l", 1, -86.790198, -77.408884),
+    ("head.chin.pogonion", 2, 100.158947, 95.092043),
+    ("head.chin.pogonion", 3, -4.212805, -3.787511),
 ];
 
 /// [`SECTION4`] against the emitted nodes (index 3: the chin's `forward` number).
@@ -465,8 +470,8 @@ fn ranges_hold(man: &Homo) -> Result<(), String> {
         (got == rows.iter().map(|(f, n)| ((*f).to_owned(), (*n).to_owned())).collect::<Vec<_>>()).then_some(()).ok_or(format!("{code}: {got:?}"))
     };
     want("human", &[("eye_l", "height"), ("eye_l", "tilt")])?;
-    want("spread", &[("eye_l", "set"), ("eye_l", "back"), ("nose", "rise"), ("ear_l", "centre_rise"), ("jaw", "depth"), ("jaw", "rise")])?;
-    want("unresolved", &[("face", "skull_forward"), ("eye_l", "drop"), ("chin", "forward")])?;
+    want("spread", &[("face", "skull_forward"), ("eye_l", "set"), ("eye_l", "back"), ("nose", "rise"), ("ear_l", "centre_rise"), ("jaw", "depth"), ("jaw", "rise")])?;
+    want("unresolved", &[("chin", "forward")])?;
     // Build item (c) paid every owed range (P5, P6, P11, P12): none is owed.
     want("owed", &[])
 }
@@ -523,8 +528,10 @@ fn review_11s_seeds_fail_the_plan_read_checks() {
 /// P12 is attached with build item (c): its default is a share of `f_M` (read off the plan, with
 /// its range), so it lies inside its spread on every head, the smallest of review 4's grid the
 /// corpus accepts (the woman of 1.409 m and 32.6 kg with `head` −3) among them, where the fixed
-/// 10 mm before the item lay above it. The gonion's depth in metres, read off the emitted node, is
-/// the ratio times `f_M`.
+/// 10 mm before the item lay above it (with the face of that time). Since build item (L-a) her
+/// lower face follows the risen sellion and her `f_M` is larger: her range's top is 10.376 mm, the
+/// 10 mm now inside it (pinned below, moved on purpose). The gonion's depth in metres, read off the
+/// emitted node, is the ratio times `f_M`.
 #[test]
 fn p12s_default_lies_inside_its_spread_on_a_small_head() {
     let (a, b) = gonion_depth_spread();
@@ -552,8 +559,8 @@ fn p12s_default_lies_inside_its_spread_on_a_small_head() {
     let body = Body::new(Sex::Female, narrow(stature), narrow(weight)).and_then(|b| b.with_traits(&[("head", -3.0)])).expect("the corpus accepts her");
     let (v, f_m) = depth(&Homo::new(&body, &SHAPING));
     assert!(v >= a && v <= b, "{v} against [{a}, {b}]");
-    // The fixed 10 mm before item (c), typed, lay above her range in metres.
-    assert!(0.010 > b * f_m, "10 mm against {} m", b * f_m);
+    // The fixed 10 mm before item (c) lay above her range until item (L-a); her range's top now.
+    assert_eq!(format!("{:.3}", b * f_m * 1000.0), "10.376", "her range's top");
 }
 
 #[test]
@@ -597,18 +604,20 @@ fn a_recipes_value_outside_its_source_range_is_reported() {
     assert!(emitted(&man, &face).is_ok());
 }
 
-/// P1, F3 and P18 carry no range and name the text item that resolves them; P5 (the eye's `set`
-/// and its corners' `back`, its sum), P6, P11 and P12 are attached
-/// ([`p5s_range_sits_on_the_sum_of_set_and_back`], [`p6_and_p12_are_re_sourced_as_typed`],
-/// [`p11_and_f9_are_re_sourced_as_typed`]), and no number is owed.
+/// P18 carries no range and names the text item that resolves it; F3 (the eye's `drop`) is a
+/// guard by construction and carries none ([`f3_is_a_guard_by_construction`]); P1, P5 (the eye's
+/// `set` and its corners' `back`, its sum), P6, P11 and P12 are attached
+/// ([`p1_sits_on_the_glabella_less_the_sellion`], [`p5s_range_sits_on_the_sum_of_set_and_back`],
+/// [`p6_and_p12_are_re_sourced_as_typed`], [`p11_and_f9_are_re_sourced_as_typed`]), and no
+/// number is owed.
 #[test]
 fn the_unresolved_carry_no_range_and_name_their_item_and_none_is_owed() {
     for sex in [Sex::Male, Sex::Female] {
         let man = person(sex);
         let plan = plan_for(&man).unwrap();
         let item = |feature: &str, number: &str| every_number(&plan).into_iter().find(|(f, _, n)| f == feature && n.name == number).map(|(_, _, n)| n.range).unwrap();
-        assert_eq!(item("face", "skull_forward"), SourceRange::Unresolved { item: ITEM_HEIGHTS.into() });
-        assert_eq!(item("eye_l", "drop"), SourceRange::Unresolved { item: ITEM_HEIGHTS.into() });
+        assert_eq!(item("face", "skull_forward").code(), "spread");
+        assert_eq!(item("eye_l", "drop"), SourceRange::NotSourced);
         assert_eq!(item("chin", "forward"), SourceRange::Unresolved { item: ITEM_CHIN.into() });
         assert_eq!((item("nose", "rise").code(), item("ear_l", "centre_rise").code(), item("jaw", "depth").code()), ("spread", "spread", "spread"));
         assert_eq!(item("ear_l", "tilt"), SourceRange::NotSourced);
@@ -716,7 +725,7 @@ fn the_eyes_item_c_defaults_are_b10s_as_typed() {
 /// Items 1 and 4 likewise, the "before" with P6's and P12's old defaults (`Faults::before_c`):
 /// `head.nose.tip` is (13/53 − 0.15) × the nose's length higher (4.95; 4.59 mm) at the same `x`
 /// and depth; each gonion is 10 mm less 648/6858; 696/6453 of `f_M` nearer the tragion in depth
-/// (2.25; 1.63 mm) at the `x` and height it had; `head.nose.base` and `head.face.sellion` do not
+/// (1.48; 0.82 mm on the anchor of item (L-a); 2.25; 1.63 before it) at the `x` and height it had; `head.nose.base` and `head.face.sellion` do not
 /// move (nor any other node: the loop below). Item 2 likewise, the "before" with P11's centre at
 /// the tragion's height and F9's 15°: the ear's five nodes, and only they, move with its centre
 /// (and `top` and `bottom` with the turn as well), the tragion not at all.
@@ -757,7 +766,7 @@ fn pictures_hold(sex: Sex) -> Result<(), String> {
     let tip_up = (13.0 / 53.0 - 0.15) * now.nose_length;
     let f_m = a["head.face.menton"][2];
     let nearer = 0.010 - [648.0 / 6858.0, 696.0 / 6453.0][row] * f_m;
-    if (tip_up * 1000.0 - [4.95, 4.59][row]).abs() > 0.005 || (nearer * 1000.0 - [2.25, 1.63][row]).abs() > 0.005 {
+    if (tip_up * 1000.0 - [4.95, 4.59][row]).abs() > 0.005 || (nearer * 1000.0 - [1.48, 0.82][row]).abs() > 0.005 {
         off.push(format!("the tip {tip_up} m higher, the gonion {nearer} m nearer"));
     }
     // Item 2: the ear's centre −4/66 of its length below the tragion (Young #43, #44), so
@@ -860,7 +869,7 @@ fn the_pictures_items_1_to_5_hold_as_pins() {
 /// 16/54, 12.75; 11.82 mm on the median two, Young's design values with his printed rows beside it
 /// (the woman's labelled: the man's ratio on her nose, the man's rows as filed); the gonion's
 /// `depth` 648/6858; 696/6453 of `f_M` (Robbins's mid male and small female, levelled 7.264/76.882
-/// and 9.020/83.629), its spread [0.071578, 0.154134], 7.75; 8.37 mm, with Table A's tabulated
+/// and 9.020/83.629), its spread [0.071578, 0.154134], 8.52; 9.18 mm on the anchor of item (L-a) (7.75; 8.37 before it), with Table A's tabulated
 /// depths (12; 13 and 84; 89 in front of the tragion), the levelled ones and the pitch (its
 /// tangent 6/89; 5/77) beside it. Positions read off the emitted nodes, to 1e-6 m.
 #[test]
@@ -903,7 +912,7 @@ fn p6_and_p12_are_re_sourced_as_typed() {
         let up = at["head.nose.tip"][1] - at["head.nose.base"][1];
         assert!((up - 13.0 / 53.0 * face.nose_length).abs() < 1e-6 && (up * 1000.0 - [12.75, 11.82][row]).abs() < 0.005, "{sex:?} tip {up}");
         let f_go = at["head.jaw.gonion_l"][2];
-        assert!((f_go - ratio * at["head.face.menton"][2]).abs() < 1e-6 && (f_go * 1000.0 - [7.75, 8.37][row]).abs() < 0.005, "{sex:?} gonion {f_go}");
+        assert!((f_go - ratio * at["head.face.menton"][2]).abs() < 1e-6 && (f_go * 1000.0 - [8.52, 9.18][row]).abs() < 0.005, "{sex:?} gonion {f_go}");
     }
 }
 
@@ -1001,9 +1010,9 @@ fn the_rounding_rule_on_f5_by_hand() {
 /// levelled as the text prints them (7.26, 9.02, 13.65 and 76.88, 83.63, 99.55 in front; 37.77 /
 /// 108.42, 23.89 / 85.60, 25.11 / 95.84 for `p`), the rounding rule by its letter (every printed
 /// Table A coordinate ±0.5 mm, at the 2⁸ corners): P12's spread [0.071578, 0.154134] of `f_M`
-/// (recorded for item (c), P12 being owed; the median man 5.869 to 12.638 mm, the woman 5.556 to
-/// 11.965), `p` in [0.243320, 0.362930], and so the woman's `rise` in [0.381, 0.713] (and the
-/// man's [0.403, 0.732]).
+/// (recorded for item (c), P12 being owed; on the anchor of item (L-a) the median man 6.453 to 13.897 mm, the woman 6.091 to
+/// 13.116; before it 5.869 to 12.638 and 5.556 to 11.965), `p` in [0.243320, 0.362930], and so the woman's `rise` in [0.322, 0.621] (and the
+/// man's [0.348, 0.645]; before it [0.381, 0.713] and [0.403, 0.732]).
 #[test]
 fn p12s_spread_and_p13s_widened_rise_are_computed() {
     let l = robbins_levelled();
@@ -1024,7 +1033,7 @@ fn p12s_spread_and_p13s_widened_rise_are_computed() {
             assert!(d >= a && d <= b && p >= pa && p <= pb, "{at:?}: {d} {p}");
         }
     }
-    for (sex, lo, hi, f_lo, f_hi) in [(Sex::Male, 0.403, 0.732, 5.869, 12.638), (Sex::Female, 0.381, 0.713, 5.556, 11.965)] {
+    for (sex, lo, hi, f_lo, f_hi) in [(Sex::Male, 0.348, 0.645, 6.453, 13.897), (Sex::Female, 0.322, 0.621, 6.091, 13.116)] {
         let plan = plan_for(&person(sex)).unwrap();
         let f_m = F_M.with(std::cell::Cell::get);
         let SourceRange::Range(rise) = number_of(&plan, "jaw", Some("gonion_l"), "rise").range else { panic!("{sex:?}") };
@@ -1317,4 +1326,150 @@ fn the_compared_records_feed_no_value() {
     let seeded = compared_feed_nothing(&person(Sex::Male));
     FAULTS.with(|c| c.set(Faults::default()));
     assert!(seeded.as_ref().is_err_and(|e| e.ends_with("moved with Gao's readings")), "the seed: {seeded:?}");
+}
+
+// ---------------------------------------------------------------------------------------------
+// FABRICA section 11, build item (L-a): the face's anchor (Kennedy's men of 1965).
+
+/// `ρ_E` is computed from each sex's median body and rounds to the text's 0.132453; 0.138654 (L1).
+#[test]
+fn the_eye_corners_share_is_the_median_bodys() {
+    let got = [Sex::Male, Sex::Female].map(|sex| format!("{:.6}", eye_corner_ratio(sex).unwrap()));
+    assert_eq!(got, ["0.132453".to_owned(), "0.138654".to_owned()]);
+}
+
+/// The median two's head nodes as the anchor builds them (L5's built column; the experiment's
+/// seventh switch's landmark print), mm above the tragion and in front of it, to 0.01:
+/// (node, axis, man, woman).
+const ANCHOR: [(&str, usize, f64, f64); 26] = [
+    ("head.face.glabella", 1, 41.62, 40.75),
+    ("head.face.glabella", 2, 101.19, 95.82),
+    ("head.face.sellion", 1, 25.52, 25.34),
+    ("head.face.sellion", 2, 99.23, 93.96),
+    ("head.eye_l.outer", 1, 17.37, 17.54),
+    ("head.eye_l.outer", 2, 75.22, 71.12),
+    ("head.eye_l.inner", 1, 14.86, 14.59),
+    ("head.eye_l.pupil", 1, 16.11, 16.06),
+    ("head.eye_l.pupil", 2, 87.23, 82.84),
+    ("head.brow_l.peak", 1, 41.11, 41.06),
+    ("head.nose.tip", 1, -13.73, -11.04),
+    ("head.nose.tip", 2, 127.47, 120.68),
+    ("head.face.subnasale", 1, -26.48, -22.86),
+    ("head.face.subnasale", 2, 106.37, 100.88),
+    ("head.mouth.stomion", 1, -47.83, -42.42),
+    ("head.mouth.stomion", 2, 104.37, 98.88),
+    ("head.chin.pogonion", 1, -86.79, -77.41),
+    ("head.chin.pogonion", 2, 100.16, 95.09),
+    ("head.face.menton", 1, -96.79, -87.41),
+    ("head.face.menton", 2, 90.16, 85.09),
+    ("head.jaw.gonion_l", 1, -67.31, -59.92),
+    ("head.jaw.gonion_l", 2, 8.52, 9.18),
+    ("head.face.zygion_l", 2, 36.06, 34.04),
+    ("head.cheek_l.apex", 1, -8.89, -8.94),
+    ("head.cheek_l.apex", 2, 87.23, 81.96),
+    ("head.face.tragion_l", 1, 0.0, 0.0),
+];
+
+/// Every asked point of the person's face, above `T`, by name (mm).
+fn face_points(man: &Homo) -> BTreeMap<String, [f64; 3]> {
+    let (s, body, out) = emitted(man, &Face::of(man).unwrap()).unwrap();
+    let all: Vec<Node> = body.iter().chain(&out).cloned().collect();
+    points(&s, &all).into_iter().map(|(name, p)| (name, rel(man, p).map(|x| x * 1000.0))).collect()
+}
+
+#[test]
+fn the_median_two_stand_on_the_anchor() {
+    for sex in [Sex::Male, Sex::Female] {
+        let at = face_points(&person(sex));
+        let off: Vec<String> = ANCHOR
+            .iter()
+            .filter_map(|&(name, k, a, b)| {
+                let (got, want) = (at[name][k], if sex == Sex::Male { a } else { b });
+                ((got - want).abs() > 0.005).then(|| format!("{name}[{k}] {got:.4} against {want}"))
+            })
+            .collect();
+        assert!(off.is_empty(), "{sex:?}: {}", off.join("; "));
+    }
+}
+
+/// The anchor on every body of the forty and the median two (L1, L2, L7): the outer corner at
+/// `ρ_E` × `tragion_top_of_head`; the sellion (106.3/114.5) `V` and the glabella (90.1/114.5) `V`
+/// under the vertex; and **F3, a guard by construction**: the sellion over the outer corner is
+/// (8.2/114.5) `V` on every body (no source range can fail on it, so none is carried). To 1e-3 mm,
+/// as [`SECTION4`]: the asked points pass through the skeleton's f32 frames.
+fn anchor_holds(man: &Homo) -> Result<(), String> {
+    let tth = man.body().dimension("tragion_top_of_head").unwrap();
+    let rho = eye_corner_ratio(man.body().sex()).unwrap();
+    let v = tth - rho * tth;
+    let at = face_points(man);
+    let height = |name: &str| at[name][1];
+    let rows = [
+        ("outer corner", height("head.eye_l.outer"), rho * tth),
+        ("sellion", height("head.face.sellion"), tth - 106.3 / 114.5 * v),
+        ("glabella", height("head.face.glabella"), tth - 90.1 / 114.5 * v),
+        ("F3: sellion over the corner", height("head.face.sellion") - height("head.eye_l.outer"), 8.2 / 114.5 * v),
+    ];
+    for (what, got, want) in rows {
+        if (got - want).abs() > 1e-3 {
+            return Err(format!("{what}: {got} against {want}"));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn f3_is_a_guard_by_construction() {
+    for sex in [Sex::Male, Sex::Female] {
+        anchor_holds(&person(sex)).unwrap_or_else(|e| panic!("{sex:?}: {e}"));
+    }
+    for (name, man) in forty() {
+        anchor_holds(&man).unwrap_or_else(|e| panic!("{name}: {e}"));
+    }
+}
+
+/// P1 (item (f), 7), attached with (L-a): `skull_forward` puts the glabella Young's 2/204 of the
+/// head's length in front of the sellion; its range [1/208.5, 3/199.5] of the head's length sits on
+/// that reading (1.96; 1.86 mm on the median two), Young's design values, the woman's the man's
+/// ratio, labelled.
+#[test]
+fn p1_sits_on_the_glabella_less_the_sellion() {
+    assert_eq!(glabella_forward_spread(), (1.0 / 208.5, 3.0 / 199.5));
+    assert_eq!(glabella_forward(), 2.0 / 204.0);
+    for (sex, reads) in [(Sex::Male, "1.96"), (Sex::Female, "1.86")] {
+        let man = person(sex);
+        let h = man.body().dimension("head_length").unwrap() / 1000.0;
+        let n = number_of(&plan_for(&man).unwrap(), "face", Some("glabella"), "skull_forward");
+        let SourceRange::Range(r) = &n.range else { panic!("{:?}", n.range) };
+        let s = r.sum.as_ref().unwrap();
+        assert_eq!((s.name.as_str(), r.kind.clone(), r.source.as_str(), r.sample.clone()), ("glabella_less_sellion", RangeKind::Spread { points: 3 }, B10_YOUNG, young_sample()));
+        assert!((r.least - h / 208.5).abs() < 1e-12 && (r.most - 3.0 * h / 199.5).abs() < 1e-12, "{sex:?} {r:?}");
+        assert!((s.value - 2.0 / 204.0 * h).abs() < 1e-12 && n.outside().is_none(), "{sex:?} {}", s.value);
+        assert_eq!(format!("{:.2}", s.value * 1000.0), reads);
+        let at = face_points(&man);
+        assert!((at["head.face.glabella"][2] - at["head.face.sellion"][2] - s.value * 1000.0).abs() < 1e-6);
+        // Her `skull_forward` is the man's ratio on her own head length (the label as a literal).
+        assert_eq!(n.extension.as_ref().map(|e| e.rule.as_str()), (sex == Sex::Female).then_some("the man's ratio, her dimension: the engine's own extension"), "{sex:?}");
+    }
+}
+
+/// Kennedy's four means, filed beside the face's numbers with their sample (B11, cm there): 11.45,
+/// 10.63, 9.01, 22.39; the woman's labelled the man's rows.
+#[test]
+fn kennedys_means_are_filed_with_their_sample() {
+    // The sample, field by field, and the three section ids as literals: a test that compared
+    // them with themselves could not fail (review of build item (L-a)).
+    let s = kennedy_sample();
+    assert_eq!((s.study.as_str(), s.sex, s.size, &s.age, s.statistic, s.licence), ("kennedy-1986", Sexes::Men, Size::BySex { men: Count::Of(1236), women: Count::Absent }, &Age::NotGiven, Statistic::MeasuredMean, Licence::PublicDomain), "{s:?}");
+    assert!(s.population.starts_with("USAF nonrated officers and enlisted men, 1965"));
+    assert_eq!((B11_EYE, B11_GLABELLA, B11_MENTON), ("B11-eye-height-sellion-orbit-toes-fingers.section15", "B11-eye-height-sellion-orbit-toes-fingers.section13", "B11-eye-height-sellion-orbit-toes-fingers.section17"));
+    for sex in [Sex::Male, Sex::Female] {
+        let plan = plan_for(&person(sex)).unwrap();
+        for (name, mm, id) in [("ectocanthus_to_top_filed", 114.5, B11_EYE), ("sellion_to_top_filed", 106.3, B11_EYE), ("glabella_to_top_filed", 90.1, B11_GLABELLA), ("menton_to_top_filed", 223.9, B11_MENTON)] {
+            let n = number_of(&plan, "face", None, name);
+            assert_eq!((n.value, &n.source, n.sample.as_ref()), (mm / 1000.0, &Source::Filed(id.into()), Some(&kennedy_sample())), "{sex:?} {name}");
+            assert!(vinculum::SAMPLED_FILES.iter().any(|p| id.starts_with(p)));
+            // Her rows are the man's rows as filed, not scaled (the label is read as a literal).
+            assert_eq!(n.extension.as_ref().map(|e| e.rule.as_str()), (sex == Sex::Female).then_some("the man's row as filed, beside her number; not scaled"), "{sex:?} {name}");
+        }
+    }
 }
