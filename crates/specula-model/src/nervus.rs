@@ -29,6 +29,8 @@ pub mod cujus;
 pub mod vinculum;
 /// A plan's data (symmetry, digit chains, features, orders) and the feature nodes it emits.
 pub mod planum;
+/// The head-height gauge on the asked points of a person's nodes (FABRICA section 11, build item (i)).
+pub mod caput;
 use std::collections::BTreeMap;
 
 /// A mesh of more triangles than this is not measured (the answer says so).

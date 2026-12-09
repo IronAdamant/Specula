@@ -62,6 +62,7 @@ fn lists() -> Vec<(&'static str, &'static [Calibrated])> {
         ("specula-model sectio", specula_model::nervus::sectio::calibrated()),
         ("specula-model ambitus", specula_model::nervus::ambitus::calibrated()),
         ("specula-model vinculum", specula_model::nervus::vinculum::calibrated()),
+        ("specula-model caput", specula_model::nervus::caput::calibrated()),
     ]
 }
 
