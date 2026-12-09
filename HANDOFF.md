@@ -458,10 +458,19 @@ rounds.
       0.7 behind the line from the subnasale to the pogonion where Celebi's sample has it
       3.9; 2.8 in front. Proposed: each lip's middle gets a depth of its own from that line,
       the sublabiale from his sulcus depth, the stomion 1.2 behind the rearmost lip (the
-      engine's own). **The placed depths hang from the pogonion, so the chin is settled
-      first** (item (g)'s second part; his convexity angle would put it 3.6; 4.0 further back).
-    - **Next, in order:** item (g)'s second part (the chin against Celebi), then the lips
-      coded, one coder; the
+      engine's own). The placed depths hang from the pogonion.
+    - **The chin is left as it is** (the same section, "The chin against Celebi: text item
+      (g), second part"; by the lead, reviewed once, the seven fixes not re-reviewed; nothing
+      built). After the anchor the built face reads on Celebi's rows without a change: the
+      subnasale 5.19; 5.06 in front of the glabella's vertical (his 5.2; 5.8), the pogonion
+      −1.03; −0.73 (his −1.9; −3.5), inside one SD. P18 is to become that reading with his
+      range (the count over the grid owed first). **The lead wrote that the menton's depth
+      was the survey's; it is the 3D Facial Norms' mean, scaled: the review caught it.**
+      Unsettled: his frame against ours (the lead's recollection, request 19, with the third
+      request file of 2026-12-09); his men's angle and distances disagree by 2.5°; `r_ch` is
+      the one face length that does not scale.
+    - **Next, in order:** the lips coded from M1 to M3 with P18's reading (the grid's counts
+      first), one coder; the
       brow's own rule; the split of `homo_unheld`'s head row. **The toes'
       joints as text** (FABRICA section 12, "What research file B11 gives the toes and the
       fingers", read by the lead, not reviewed: the built `mtp` nodes are points of the ball
