@@ -11,7 +11,7 @@ need. Older history is in [CHANGELOG.md](CHANGELOG.md). The page was cut because
 full at the start of every session and had grown to 228 KB, most of it the history of review
 rounds.
 
-## Right now (2026-12-06)
+## Right now (2026-12-09: paused at the owner's word; the last bullet of 2026-12-09 below is the current one)
 
 - **Two lanes landed on 2026-12-06, and the owner said to go on: "maths as focus for all of this.
   Generator on generator, libraries and all that." Read this first; the mesher stays parked (the
@@ -374,11 +374,17 @@ rounds.
       instrument and carving as text; study parts; the head. Beside it: the nodes view's labels
       for digits and the depth test; the skin's widths, the rig and the binding; the enclosure's
       next cost round.
-  - **2026-12-09: toes, depths, and where the face sits, decided by measurement but not built.
-    It overtakes "Next, in order" in the bullet above.** **Pushed on 2026-12-09 at the owner's
-    word: `origin/main` is `0d69b326`; what is after it is not pushed.** Weekly usage 94% at the
-    owner's reading of 2026-12-09; **the owner: two agents at a time, and the lead
-    pauses when they say (at 97%).**
+  - **2026-12-09: toes, depths, and the face on its measured anchor, built and gated. It
+    overtakes "Next, in order" in the bullet above.** **PAUSED on 2026-12-09 at the owner's
+    word (weekly usage 97%): nothing is running, no agent, no build, no engine. Pushed twice
+    that day at the owner's word; the second push carries this line, so `origin/main` is the
+    commit that holds it unless `git log origin/main..` shows more.** The last full gate
+    passed on `7be43bf4` (4,513 tests); the two texts after it (the lips, the chin) passed
+    the sized gate on `3a03cdf5` and the gate run with the push. **To resume: ask the owner
+    for the usage reading and how many agents (it was two; three before that, to be asked
+    again after the weekly reset); then start at "Next, in order" at the end of this
+    bullet.** Worktrees: `C:/sf-una` (`m6-una`, the working line), `C:/sl-homo` (`m6-homo`,
+    level with it), `C:/sl-certa` (`x-facies-three`, an experiment, never merged).
     - *Merged and gated (`6bec2728`, 4,496 tests):* the toes as nodes and the fingers' corrected
       lengths (reviews 22 and 23); FABRICA section 11's "The orbit, placed" and "The head-height
       gauge" (review 18, corrected; the fix round is not re-reviewed). Pictures of the foot and
