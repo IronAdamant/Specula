@@ -376,7 +376,7 @@ rounds.
       next cost round.
   - **2026-12-09: toes, depths, and where the face sits, decided by measurement but not built.
     It overtakes "Next, in order" in the bullet above.** **Pushed on 2026-12-09 at the owner's
-    word: `origin/main` is `0d69b326`; what is after it is not pushed.** Weekly usage 93% at the
+    word: `origin/main` is `0d69b326`; what is after it is not pushed.** Weekly usage 94% at the
     owner's reading of 2026-12-09; **the owner: two agents at a time, and the lead
     pauses when they say (at 97%).**
     - *Merged and gated (`6bec2728`, 4,496 tests):* the toes as nodes and the fingers' corrected
@@ -408,7 +408,7 @@ rounds.
       ride on measurement noise (it is what refused 22 bodies); the gonion's proposed rule
       emptied its own check. **The anchor as it stands** (FABRICA section 11, "The anchor after
       review 19", L1 to L7; review 20: "build from it after these text fixes", made by the lead,
-      not re-reviewed; **nothing built**): the corner a fixed share of the head's height; the
+      not re-reviewed): the corner a fixed share of the head's height; the
       sellion and the glabella at the proportions of Kennedy's 1965 men under the vertex (the
       sellion 8.15; 7.80 above the corner, the glabella 16.10; 15.41 above it); the gonion's
       rule unchanged; the brow ends level with the glabella. Against today the sellion rises
@@ -417,9 +417,22 @@ rounds.
       her head (nothing measured on women either way); the sellion's height over the corner
       is uncertain by about 8 between three samples; the glabella now stands about 9 above
       the skull section that carries the head's length (the section stays until the head's
-      form decides). The picture check of the fourth switch held every stated move and found
-      unstated moves in depth (the eye band 2.7 back, the nose and mouth 3 forward, the
-      zygion 4.6 forward: P1's rule at work); the seventh switch has no pictures.
+      form decides).
+    - **The anchor is built** (build item (L-a): `homo/facies.rs`; merged as `e004baa2`, **the
+      full gate passed on it, 4,507 tests**; not pushed). The coder's commit was reviewed to
+      "merge after these fixes" (test gaps, closed by the lead: the reviewer's five surviving
+      seeds each fail a test now) and the lead's batch was green before the merge. The median
+      two match the experiment's print on all 26 values; all 4,476 bodies emit; P1 and F3 are
+      guards by construction and named so. **Pictures** (`C:/lv/pics/8`, `la_*`): the picture
+      check held every stated move within 0.01 and did not call it green, because the lead's
+      list left out the nodes that ride along (the nose, the mouth, the chin's sides, the lids:
+      all the construction's own); by eye it reads mixed, on recollected norms. **Unchanged and
+      wrong:** the mouth's four points at one depth, 2 behind the subnasale (the engine's own
+      `mouth_forward`; the filed lip figures stand 2 to 4 in front of the subnasale-to-pogonion
+      line: the research side flagged the sign on 2026-12-09); the brow's three points at one
+      height and depth. **No test yet holds the face against Kennedy's or the survey's rows:**
+      that is build item (L-b). The research side also reads the gonion 4 to 5 lower than
+      Robbins (not checked by the lead, before or after the rise).
     - **A leftover found:** about a hundred `tail` processes and five shells from subagents of
       2026-12-05 to 07 were still alive on 2026-12-08; the owner ended them. List the machine's
       processes before saying nothing is running.
@@ -427,9 +440,9 @@ rounds.
       their runs unfinished; a subagent's write of its report can be refused by the harness
       (its findings then exist only in its message). `!` in the owner's prompt runs Git Bash,
       not PowerShell.
-    - **Next, in order:** build items (f1) to (f3) written again on L1 to L7 and the gauge's
-      rows as held readings, then coded (one coder, one item), with pictures of the seventh
-      switch through the picture check first. **The toes'
+    - **Next, in order:** build item (L-b) (the gauge's rows of L5 as held readings, the
+      glabella over the widest section pinned, H3 reported, L6's brow relation over the grid),
+      one coder; the mouth's depth and the lips with text item (g). **The toes'
       joints as text** (FABRICA section 12, "What research file B11 gives the toes and the
       fingers", read by the lead, not reviewed: the built `mtp` nodes are points of the ball
       line, 10 to 25 mm behind the joints by the toes' measured bones, and the first two heads
