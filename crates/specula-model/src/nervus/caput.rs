@@ -8,7 +8,8 @@
 //!
 //! - a **regression guard** ([`Kind::Guard`]) compares a number with what it was set from (H1 and
 //!   H2 against the corpus, held at 1% with no floor; the four rows that are Kennedy's 1965 men by
-//!   construction, L5): it catches faults of the code and is **never evidence** about the face;
+//!   construction, L5, each read as a share of the body's own `V` against his share and held at
+//!   [`GUARD_SHARE`]): it catches faults of the code and is **never evidence** about the face;
 //! - a **reference** ([`Kind::Reference`]) is a measured mean or a design value the anchor is
 //!   tested against (H4, and H5 as the L-b list gives it), held on none;
 //! - **reported** ([`Kind::Reported`]): H3 against the survey's own eye height, `sitting_height −
@@ -21,11 +22,19 @@
 //! section 4 places the face in: a height of one asked point over another is their `y`s'
 //! difference. The asked points pass through the skeleton's f32 frames, so a guard reads 0 only to
 //! about 1e-7 m.
+//!
+//! Two assumptions, neither checked here:
+//!
+//! - the vertex is the head bone's tail. It is the point Kennedy's "top of head" names only if the
+//!   head bone's up is the body's up with the Frankfurt plane level (FABRICA's assumption A6,
+//!   unchecked);
+//! - the 1950 sample's eye height to the inner canthus is the right eye's; it is read here on the
+//!   left inner corner (`head.eye_l.inner`), by the face's symmetry.
 
 use super::planum;
 use super::sectio::Skeleton;
 use super::vinculum::{self, Age, Bad, Count, Extension, Licence, Number, Sample, Sexes, Size, Source, Statistic};
-use crate::homo::facies::{self, B10_YOUNG, B11_EYE, B11_GLABELLA, B11_MENTON, KENNEDY_TO_TOP, MANS_RATIO, MANS_ROW};
+use crate::homo::facies::{self, B10_YOUNG, B11_EYE, B11_MENTON, KENNEDY_TO_TOP, MANS_RATIO, MANS_ROW};
 use crate::homo::Homo;
 use specula_core::numerus::{not_measured, two_sum, up, Calibrated, Case, Dd, Instrument, Measured, Unit};
 use specula_corpus::Sex;
@@ -171,7 +180,8 @@ impl Row {
             };
             let sample = a.number.sample.as_ref().map_or(String::new(), |s| format!(", {} {}", s.study, s.population));
             let what = if a.evidence() { "" } else { " (a regression guard, not evidence)" };
-            out += &format!("  {} {:.3} [{}{held}{what}] departs {dep}{sample}\n", a.number.name, a.number.value * k, a.kind.code());
+            let extension = a.number.extension.as_ref().map_or(String::new(), |e| format!("; the {}'s rows: {}", e.rows.code(), e.rule));
+            out += &format!("  {} {:.3} [{}{held}{what}] departs {dep}{sample}{extension}\n", a.number.name, a.number.value * k, a.kind.code());
         }
         out
     }
@@ -240,6 +250,15 @@ pub const KENNEDY_WOMEN_TO_TOP: [[f64; 2]; 2] = [[117.6, 219.1], [119.6, 223.1]]
 
 /// Kennedy 1986's depths behind the head (B11 section 12).
 pub const B11_DEPTHS: &str = "B11-eye-height-sellion-orbit-toes-fingers.section12";
+/// A number made of Kennedy 1986's ectocanthus or sellion (B11 section 15) and his menton (section
+/// 17): both sections cited.
+pub const B11_EYE_MENTON: &str = "B11-eye-height-sellion-orbit-toes-fingers.section15.section17";
+/// A number made of Kennedy 1986's glabella (B11 section 13) and his ectocanthus or sellion
+/// (section 15): both sections cited.
+pub const B11_GLABELLA_EYE: &str = "B11-eye-height-sellion-orbit-toes-fingers.section13.section15";
+/// What a guard by construction is held to: a share of its filed share. The guards read 0 to the
+/// skeleton's f32 frames (about 1e-7 m on a V of about 0.11 m, a share of about 1e-6 of a ratio).
+pub const GUARD_SHARE: f64 = 1.0e-4;
 /// Snyder 1977's head height (research file A2, Table A2-3).
 pub const A2_SNYDER: &str = "A2-proportions-by-age.table-a2-3";
 /// Snyder 1977's boys of 16.5 to 17.5 years: their head height, mm, and its SD.
@@ -350,7 +369,6 @@ pub fn gauge_on(man: &Homo, at: &BTreeMap<String, [f64; 3]>) -> Result<Gauge, Re
     let corpus = |name: &str, value: f64, dimension: &str| Number::new(name, value, Unit::M, Source::Corpus(dimension.to_owned()));
     let against = |number: Number, kind: Kind, held: Option<f64>, note: &'static str| Against { number, kind, held, note };
     let reference = |number: Number, note: &'static str| against(number, Kind::Reference, None, note);
-    let guard = |number: Number, note: &'static str| against(number, Kind::Guard, None, note);
     let (k65, k67, k50) = (facies::kennedy_sample(), kennedy_1967_sample(), kennedy_1950_sample());
     let (w68, w68r) = (kennedy_1968_women_sample(), kennedy_1968_rated_women_sample());
     let [k_corner, k_sellion, k_glabella, k_menton] = KENNEDY_TO_TOP;
@@ -377,7 +395,7 @@ pub fn gauge_on(man: &Homo, at: &BTreeMap<String, [f64; 3]>) -> Result<Gauge, Re
         },
     ];
     let corner_refs = || {
-        let mut a = vec![against(corpus("sitting_less_eye_sitting", sit - eye, "eye_height_sitting"), Kind::Reported, None, "sitting_height less eye_height_sitting: the survey's own eye height, to the ectocanthus (B11 section 16)")];
+        let mut a = vec![against(corpus("sitting_less_eye_sitting", sit - eye, "sitting_height-eye_height_sitting"), Kind::Reported, None, "sitting_height less eye_height_sitting: the survey's own eye height, to the ectocanthus (B11 section 16)")];
         a.push(reference(filed("ectocanthus_to_top_1965", mm(k_corner), Unit::M, B11_EYE, k65.clone()), ""));
         a.push(reference(filed("ectocanthus_to_top_1967", mm(k7_corner), Unit::M, B11_EYE, k67.clone()), ""));
         a.extend(women(vec![
@@ -427,12 +445,12 @@ pub fn gauge_on(man: &Homo, at: &BTreeMap<String, [f64; 3]>) -> Result<Gauge, Re
         ],
     });
     let mut under = vec![
-        reference(filed("menton_under_ectocanthus_1965", mm(k_menton - k_corner), Unit::M, B11_MENTON, k65.clone()), "the menton to the top less the ectocanthus to the top"),
-        reference(filed("menton_under_ectocanthus_1967", mm(k7_menton - k7_corner), Unit::M, B11_MENTON, k67.clone()), "the menton to the top less the ectocanthus to the top"),
+        reference(filed("menton_under_ectocanthus_1965", mm(k_menton - k_corner), Unit::M, B11_EYE_MENTON, k65.clone()), "the menton to the top less the ectocanthus to the top"),
+        reference(filed("menton_under_ectocanthus_1967", mm(k7_menton - k7_corner), Unit::M, B11_EYE_MENTON, k67.clone()), "the menton to the top less the ectocanthus to the top"),
     ];
     under.extend(women(vec![
-        reference(filed("menton_under_ectocanthus_women_1968", mm(w_menton - w_corner), Unit::M, B11_MENTON, w68.clone()), "the menton to the top less the ectocanthus to the top"),
-        reference(filed("menton_under_ectocanthus_rated_women_1968", mm(wr_menton - wr_corner), Unit::M, B11_MENTON, w68r.clone()), "the menton to the top less the ectocanthus to the top"),
+        reference(filed("menton_under_ectocanthus_women_1968", mm(w_menton - w_corner), Unit::M, B11_EYE_MENTON, w68.clone()), "the menton to the top less the ectocanthus to the top"),
+        reference(filed("menton_under_ectocanthus_rated_women_1968", mm(wr_menton - wr_corner), Unit::M, B11_EYE_MENTON, w68r.clone()), "the menton to the top less the ectocanthus to the top"),
     ]));
     rows.push(Row { name: "head.corner_to_menton", quantity: "H5: the left outer eye corner's height less the menton's", reading: offset(outer_l, menton, y, "the outer eye corner (head.eye_l.outer) over the menton (head.face.menton)"), against: under });
     let face = offset(sellion, menton, y, "the sellion (head.face.sellion) over the menton (head.face.menton)");
@@ -441,19 +459,23 @@ pub fn gauge_on(man: &Homo, at: &BTreeMap<String, [f64; 3]>) -> Result<Gauge, Re
         quantity: "H5: the sellion's height less the menton's, over the vertex's less the outer corner's (V)",
         reading: face.and_then(|f| f.ratio(&v.clone()?)),
         against: vec![
-            reference(filed("sellion_to_menton_over_v_1965", (k_menton - k_sellion) / k_corner, Unit::Ratio, B11_MENTON, k65.clone()), "the menton to the top less the sellion to the top, over the ectocanthus to the top"),
-            reference(filed("sellion_to_menton_over_v_1967", (k7_menton - k7_sellion) / k7_corner, Unit::Ratio, B11_MENTON, k67.clone()), "the menton to the top less the sellion to the top, over the ectocanthus to the top"),
+            reference(filed("sellion_to_menton_over_v_1965", (k_menton - k_sellion) / k_corner, Unit::Ratio, B11_EYE_MENTON, k65.clone()), "the menton to the top less the sellion to the top, over the ectocanthus to the top"),
+            reference(filed("sellion_to_menton_over_v_1967", (k7_menton - k7_sellion) / k7_corner, Unit::Ratio, B11_EYE_MENTON, k67.clone()), "the menton to the top less the sellion to the top, over the ectocanthus to the top"),
         ],
     });
-    // The four rows that are the 1965 men by construction (L2, L5): guards, never evidence.
+    // The four rows that are the 1965 men by construction (L2, L5): each read as a share of this
+    // body's own V against the filed share, so that it reads 0 to rounding; guards held at
+    // GUARD_SHARE, never evidence. On the woman the share is the man's ratio on her V.
+    let share = |m: Measured| m.and_then(|x| x.ratio(&v.clone()?));
     let guards: [(&'static str, &'static str, Measured, &str, f64, &str); 4] = [
-        ("head.vertex_to_sellion", "the vertex's height less the sellion's", offset(vertex, sellion, y, "the vertex (head.tail) over the sellion (head.face.sellion)"), "sellion_to_top_1965", k_sellion, B11_EYE),
-        ("head.vertex_to_glabella", "the vertex's height less the glabella's", offset(vertex, glabella, y, "the vertex (head.tail) over the glabella (head.face.glabella)"), "glabella_to_top_1965", k_glabella, B11_GLABELLA),
-        ("head.sellion_over_corner", "the sellion's height less the left outer eye corner's", offset(sellion, outer_l, y, "the sellion (head.face.sellion) over the outer eye corner (head.eye_l.outer)"), "sellion_over_ectocanthus_1965", k_corner - k_sellion, B11_EYE),
-        ("head.glabella_over_sellion", "the glabella's height less the sellion's", offset(glabella, sellion, y, "the glabella (head.face.glabella) over the sellion (head.face.sellion)"), "glabella_over_sellion_1965", k_sellion - k_glabella, B11_GLABELLA),
+        ("head.vertex_to_sellion_over_v", "the vertex's height less the sellion's, over V", share(offset(vertex, sellion, y, "the vertex (head.tail) over the sellion (head.face.sellion)")), "sellion_to_top_over_v_1965", k_sellion / k_corner, B11_EYE),
+        ("head.vertex_to_glabella_over_v", "the vertex's height less the glabella's, over V", share(offset(vertex, glabella, y, "the vertex (head.tail) over the glabella (head.face.glabella)")), "glabella_to_top_over_v_1965", k_glabella / k_corner, B11_GLABELLA_EYE),
+        ("head.sellion_over_corner_over_v", "the sellion's height less the left outer eye corner's, over V", share(offset(sellion, outer_l, y, "the sellion (head.face.sellion) over the outer eye corner (head.eye_l.outer)")), "sellion_over_ectocanthus_over_v_1965", (k_corner - k_sellion) / k_corner, B11_EYE),
+        ("head.glabella_over_sellion_over_v", "the glabella's height less the sellion's, over V", share(offset(glabella, sellion, y, "the glabella (head.face.glabella) over the sellion (head.face.sellion)")), "glabella_over_sellion_over_v_1965", (k_sellion - k_glabella) / k_corner, B11_GLABELLA_EYE),
     ];
     for (name, quantity, reading, number, value, id) in guards {
-        rows.push(Row { name, quantity, reading, against: vec![guard(filed(number, mm(value), Unit::M, id, k65.clone()), "Kennedy's 1965 men's proportion by construction (L2)")] });
+        let n = label(Number::new(number, value, Unit::Ratio, Source::Filed(id.to_owned())).with_sample(k65.clone()), MANS_RATIO);
+        rows.push(Row { name, quantity, reading, against: vec![against(n, Kind::Guard, Some(GUARD_SHARE), "Kennedy's 1965 men's proportion of V by construction (L2): his means over his ectocanthus to the top")] });
     }
     // L3: the glabella over the widest station, a pinned reading read against nothing.
     rows.push(Row {

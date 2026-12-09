@@ -26,12 +26,134 @@ fn every_instrument_here_holds_its_calibration() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+/// What a row is read against, as literals: the number's name, its value (mm; a ratio as itself),
+/// its kind's code, `held`, and its sample's study and n (`None` where the sample gives none).
+type Want = (&'static str, f64, &'static str, Option<f64>, Option<(&'static str, Option<u32>)>);
+
+const G: &str = "guard_by_construction";
+const R: &str = "reference";
+const K65: Option<(&str, Option<u32>)> = Some(("kennedy-1986", Some(1236)));
+const K67: Option<(&str, Option<u32>)> = Some(("kennedy-1986", Some(2420)));
+const K50: Option<(&str, Option<u32>)> = Some(("kennedy-1986", Some(4000)));
+const W68: Option<(&str, Option<u32>)> = Some(("kennedy-1986", Some(1905)));
+const W68R: Option<(&str, Option<u32>)> = Some(("kennedy-1986", Some(455)));
+const SNYDER: Option<(&str, Option<u32>)> = Some(("snyder-1977", Some(38)));
+const YOUNG: Option<(&str, Option<u32>)> = Some(("young-1988", None));
+
+/// Every row of the median man's (`Male`) or woman's gauge as literals: its name, its reading (mm,
+/// to 0.01; a ratio to 0.001), and every number it is read against ([`Want`]).
+fn want(sex: Sex) -> Vec<(&'static str, f64, Vec<Want>)> {
+    let m = sex == Sex::Male;
+    let s = |man: f64, woman: f64| if m { man } else { woman };
+    let her = |rows: Vec<Want>| if m { Vec::new() } else { rows };
+    let his = |rows: Vec<Want>| if m { rows } else { Vec::new() };
+    let corner = || {
+        let mut a = vec![("sitting_less_eye_sitting", s(113.775912, 108.938927), "reported", None, None), ("ectocanthus_to_top_1965", 114.5, R, None, K65), ("ectocanthus_to_top_1967", 119.5, R, None, K67)];
+        a.extend(her(vec![("ectocanthus_to_top_women_1968", 117.6, R, None, W68), ("ectocanthus_to_top_rated_women_1968", 119.6, R, None, W68R)]));
+        a
+    };
+    let mut h4 = vec![("menton_to_top_1965", 223.9, R, None, K65), ("menton_to_top_1967", 227.7, R, None, K67), ("young_scaled", s(221.492187, 213.602695), R, None, YOUNG), ("composite_a1", s(236.420146, 222.033624), R, None, None)];
+    h4.extend(his(vec![("snyder_17", 218.0, R, None, SNYDER)]));
+    h4.extend(her(vec![("menton_to_top_women_1968", 219.1, R, None, W68), ("menton_to_top_rated_women_1968", 223.1, R, None, W68R)]));
+    let mut under = vec![("menton_under_ectocanthus_1965", 109.4, R, None, K65), ("menton_under_ectocanthus_1967", 108.2, R, None, K67)];
+    under.extend(her(vec![("menton_under_ectocanthus_women_1968", 101.5, R, None, W68), ("menton_under_ectocanthus_rated_women_1968", 103.5, R, None, W68R)]));
+    let g = Some(GUARD_SHARE);
+    vec![
+        ("head.tragion_to_vertex", s(131.147, 126.475), vec![("tragion_top_of_head", s(131.146690, 126.475280), G, Some(0.01), None)]),
+        ("head.sellion_to_menton", s(122.645, 113.095), vec![("menton_sellion_length", s(122.644234, 113.094697), G, Some(0.01), None)]),
+        ("head.vertex_to_corner_l", s(113.776, 108.939), corner()),
+        ("head.vertex_to_corner_r", s(113.776, 108.939), corner()),
+        ("head.vertex_to_menton", s(227.937, 213.884), h4),
+        ("head.sellion_over_inner_corner", s(10.662, 10.745), vec![("sellion_over_endocanthion_1950", 6.6, R, None, K50)]),
+        ("head.sellion_before_corner", s(24.010, 22.844), vec![("sellion_before_ectocanthus_1965", 21.9, R, None, K65), ("sellion_before_ectocanthus_1967", 23.8, R, None, K67)]),
+        ("head.corner_to_menton", s(114.161, 104.945), under),
+        ("head.sellion_to_menton_over_v", s(1.075, 1.035), vec![("sellion_to_menton_over_v_1965", 1.027074236, R, None, K65), ("sellion_to_menton_over_v_1967", 1.005857741, R, None, K67)]),
+        ("head.vertex_to_sellion_over_v", 0.928, vec![("sellion_to_top_over_v_1965", 0.928384279, G, g, K65)]),
+        ("head.vertex_to_glabella_over_v", 0.787, vec![("glabella_to_top_over_v_1965", 0.786899563, G, g, K65)]),
+        ("head.sellion_over_corner_over_v", 0.072, vec![("sellion_over_ectocanthus_over_v_1965", 0.071615721, G, g, K65)]),
+        ("head.glabella_over_sellion_over_v", 0.141, vec![("glabella_over_sellion_over_v_1965", 0.141484716, G, g, K65)]),
+        ("head.glabella_over_station", s(8.830, 9.132), Vec::new()),
+    ]
+}
+
+/// A sample's study and its n for the sex it has (`None` where it gives none).
+fn study_n(s: &Sample) -> (&str, Option<u32>) {
+    let n = match s.size {
+        Size::BySex { men: Count::Of(n), .. } | Size::BySex { women: Count::Of(n), .. } | Size::Pooled { n } => Some(n),
+        _ => None,
+    };
+    (s.study.as_str(), n)
+}
+
+/// Every row of the median two as literals ([`want`]): names in order, readings, and each number's
+/// value, kind, `held` and sample; a guard is never evidence and holds; one signed departure each.
 #[test]
-fn print_the_median_two() {
+fn every_row_of_the_median_two_as_literals() {
     for sex in [Sex::Male, Sex::Female] {
         let g = gauge(&person(sex)).unwrap();
-        println!("{sex:?}\n{}", g.lines());
+        let want = want(sex);
+        assert_eq!(g.rows.iter().map(|r| r.name).collect::<Vec<_>>(), want.iter().map(|w| w.0).collect::<Vec<_>>(), "{sex:?}");
+        for (r, (name, reading, against)) in g.rows.iter().zip(&want) {
+            let got = mm(&g, name);
+            let ratio = r.reading.as_ref().unwrap().unit() == Unit::Ratio;
+            assert!((got - reading).abs() <= if ratio { 0.001 } else { 0.01 }, "{sex:?} {name}: {got} against {reading}");
+            assert_eq!(r.against.len(), against.len(), "{sex:?} {name}");
+            for (a, (number, value, kind, held, sample)) in r.against.iter().zip(against) {
+                let k = if a.number.unit == Unit::M { 1000.0 } else { 1.0 };
+                assert_eq!((a.number.name.as_str(), a.kind.code(), a.held, a.number.sample.as_ref().map(study_n)), (*number, *kind, *held, *sample), "{sex:?} {name}");
+                assert!((a.number.value * k - value).abs() <= 1e-6 * value.abs().max(1.0), "{sex:?} {name} {number}: {} against {value}", a.number.value * k);
+                assert_eq!(a.evidence(), a.kind != Kind::Guard);
+                if a.kind == Kind::Guard {
+                    assert_eq!(a.holds(&r.reading), Some(true), "{sex:?} {name}");
+                }
+            }
+        }
+        // One signed departure a sex: the vertex over the left outer corner against Kennedy's 1965
+        // men's 114.5.
+        let corner = g.row("head.vertex_to_corner_l").unwrap();
+        let dep = corner.against[1].departure(&corner.reading).unwrap() * 1000.0;
+        let at = if sex == Sex::Male { -0.72 } else { -5.56 };
+        assert!((dep - at).abs() <= 0.01, "{sex:?}: departs {dep} against {at}");
+        // The four guards read their filed shares to the f32 frames.
+        for name in ["head.vertex_to_sellion_over_v", "head.vertex_to_glabella_over_v", "head.sellion_over_corner_over_v", "head.glabella_over_sellion_over_v"] {
+            let r = g.row(name).unwrap();
+            assert!(r.against[0].departure(&r.reading).unwrap().abs() < 2e-6, "{sex:?} {name}");
+            let rule = r.against[0].number.extension.as_ref().map(|e| (e.rows, e.rule.as_str()));
+            assert_eq!(rule, if sex == Sex::Male { None } else { Some((Sexes::Men, MANS_RATIO)) }, "{sex:?} {name}");
+        }
+        // A number made of two of B11's sections cites both; H3's reported number names both
+        // dimensions.
+        let source = |row: &str, k: usize| g.row(row).unwrap().against[k].number.source.clone();
+        for (row, k) in [("head.corner_to_menton", 0), ("head.corner_to_menton", 1), ("head.sellion_to_menton_over_v", 0), ("head.sellion_to_menton_over_v", 1)] {
+            assert_eq!(source(row, k), Source::Filed(B11_EYE_MENTON.into()), "{row} {k}");
+        }
+        assert_eq!(source("head.vertex_to_glabella_over_v", 0), Source::Filed(B11_GLABELLA_EYE.into()));
+        assert_eq!(source("head.vertex_to_corner_l", 0), Source::Corpus("sitting_height-eye_height_sitting".into()));
+        // The left and right rows read different nodes.
+        let from = |name: &str| g.row(name).unwrap().reading.as_ref().unwrap().from();
+        let (l, r) = (from("head.vertex_to_corner_l"), from("head.vertex_to_corner_r"));
+        assert!(l.contains("head.eye_l.outer") && !l.contains("head.eye_r.outer"), "{l}");
+        assert!(r.contains("head.eye_r.outer") && !r.contains("head.eye_l.outer"), "{r}");
+        // The woman's gauge says a row is the man's.
+        if sex == Sex::Female {
+            assert!(g.lines().contains("the men's rows: the man's row as filed, beside her number; not scaled"));
+        }
     }
+}
+
+/// H3 over the forty, reported and held on none (FABRICA section 11, (L-b)): the least and the
+/// most of the vertex over the left outer corner, mm, and the body each is, pinned as references
+/// for what the anchor gives, not as tolerances.
+#[test]
+fn h3_over_the_forty_least_and_most() {
+    let mut h3 = Vec::new();
+    for (k, (_, man)) in crate::homo::facies::tests::forty().into_iter().enumerate() {
+        h3.push((mm(&gauge(&man).unwrap(), "head.vertex_to_corner_l"), k));
+    }
+    let least = h3.iter().copied().min_by(|a, b| a.0.total_cmp(&b.0)).unwrap();
+    let most = h3.iter().copied().max_by(|a, b| a.0.total_cmp(&b.0)).unwrap();
+    assert_eq!((least.1, most.1), (0, 29), "{least:?} {most:?}");
+    assert!((least.0 - 103.804).abs() <= 0.01 && (most.0 - 117.231).abs() <= 0.01, "{least:?} {most:?}");
 }
 
 /// The median two's readings as (L-b) and L5 give them (man; woman, mm; the ratio as itself), to
@@ -62,7 +184,7 @@ fn the_median_two_read_as_l5_gives_them() {
             assert!(r.against[0].departure(&r.reading).unwrap().abs() < 1e-6, "{row}");
         }
         let kinds = |row: &str| g.row(row).unwrap().against.iter().map(|a| a.kind.code()).collect::<Vec<_>>();
-        for row in ["head.vertex_to_sellion", "head.vertex_to_glabella", "head.sellion_over_corner", "head.glabella_over_sellion"] {
+        for row in ["head.vertex_to_sellion_over_v", "head.vertex_to_glabella_over_v", "head.sellion_over_corner_over_v", "head.glabella_over_sellion_over_v"] {
             assert_eq!(kinds(row), ["guard_by_construction"], "{row}");
         }
         assert_eq!(kinds("head.vertex_to_corner_l")[0], "reported");
@@ -118,7 +240,6 @@ fn l6_over_the_forty() {
             fail.push(name);
         }
     }
-    println!("L6: {} of 40 fail; worst margin {:.3} mm, {}", fail.len(), worst.0 * 1000.0, worst.1);
     // Not every body holds it: L6 is not attached to the plan (FABRICA section 11, (L-b)).
-    assert_eq!((fail.len(), format!("{:.3}", worst.0 * 1000.0)), (4, "-0.239".to_owned()), "{fail:?}");
+    assert_eq!((fail.len(), format!("{:.3}", worst.0 * 1000.0)), (4, "-0.239".to_owned()), "L6: {} of 40 fail; worst margin {:.3} mm, {}; failing {fail:?}", fail.len(), worst.0 * 1000.0, worst.1);
 }
