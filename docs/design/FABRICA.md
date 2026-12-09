@@ -4850,7 +4850,8 @@ re-reviewed; no number mismatched).
   read. On the built line's slope a point 2 higher or lower changes the upper lip's depth by
   about 0.2 and, through the lower lip's line, the sublabiale's by up to about 0.4. Whether
   his lengths are corrected for the radiograph's enlargement is not known (at most about 0.3
-  here).
+  here). **Answered by B12 (the part after the chin's): the two lips' points are his; the
+  enlargement's bound is 0.5.**
 - M1. `upper_mid` and `lower_mid` each get a depth of their own: Celebi's distance in front
   of the subnasale-to-pogonion line at the point's own height, by sex, not scaled (as the
   filed red heights are not; the line they hang from scales with the face). On the median
@@ -4963,8 +4964,80 @@ filed excludes a small one.
   M2's depths are the ones printed there.
 - C5. DISTANCE_FIELDS 7.16 (e)'s burial figures for the menton (4.00; 4.39) were computed
   before the anchor raised it: owed again with the head's form, not with this item.
-- Not settled: the frame (request 19); A6 itself; his landmarks' definitions and whether his
-  lengths are corrected for enlargement (request 19).
+- Not settled: A6 itself; the sulcus's point against `sublabiale`. **The frame, the lips'
+  landmarks and the enlargement are answered by B12: the part below.**
+
+**What research file B12 gives the chin and the lips** (2026-12-09; the research side's answer
+to request 19, filed as `docs/research/library/B12-celebi-2013-frame-landmarks-vertical.md`;
+read into this text by the lead by hand, **not reviewed, nothing built**). Millimetres and
+degrees, man; woman, the median two as built.
+
+*The frame, answered.* Celebi's horizontal is the line sella to nasion turned 7° nose-end
+down about the nasion (his Figure 1, as Legan and Burstone's analysis; the original paper
+was not obtained). Measured, sella to nasion stands 7.28 ± 3.10; 8.06 ± 3.46 above the
+Frankfurt horizontal (Tone and others 2023, CC BY: 60 men and 60 women, 12 to 25 years,
+an orthodontic school's records in Pune; measured means; the one sample found that is both
+usable and a mean). So his horizontal is tilted nose-up against Frankfurt by 0.28; 1.06 on
+average, and one person's by 3 or so either way. The lead's recollection in the chin's part
+stands, with a size: **his frame is ours to a third of a degree for men and one degree for
+women, on another population's angle.** A point `h` under the glabella stands `h` tan δ
+farther forward in the Frankfurt frame than in his: 0.33; 1.18 at the subnasale, 0.63; 2.19
+at the pogonion. His two rows, restated so (the engine's own conversion, two samples in one
+figure), beside the built face:
+
+| | his row, in the Frankfurt frame | built | apart, in his SDs |
+|---|---|---|---|
+| the subnasale in front of the glabella's vertical | 5.53; 6.98 | 5.19; 5.06 | 0.1; 0.5 |
+| the soft pogonion in front of it | −1.27; −1.31 | −1.03; −0.73 | 0.0; 0.1 |
+| the pogonion behind the subnasale | 6.80; 8.29 | 6.21; 5.79 | |
+
+The woman's chin, 2.8 in front of his mean in his frame, is 0.6 in front in ours; what is
+left of her difference sits at the subnasale, 1.9 behind his (0.5 SD). **C1 stands, and its
+reason "the frame is not settled" is replaced by this table.** C2's range is filed as he
+prints it, in his frame: the shift at the pogonion (0.6; 2.2) is small against the range's
+width (15; 14), and is said with the number, not applied to it.
+
+*The landmarks* (his figures; the words from Legan and Burstone as quoted by Al-Jasser 2003,
+a secondary source of unclear licence, labelled so). Ls and Li are "a point indicating the
+mucocutaneous border" of each lip: the vermilion's borders, which is what `upper_mid` and
+`lower_mid` are. **M0's assumption holds for the two lips.** The sulcus's point is "the
+point of greatest concavity in the midline between the lower lip and chin", its depth taken
+to the line from Li to Pg′, printed with a minus sign that is the paper's convention (the
+magnitude is the depth, as M2 took it); `sublabiale` is placed at a filed height, not at the
+deepest point of a form that does not exist yet: still assumed. Pg′ is "the most anterior
+point on soft tissue chin", which the built pogonion is by construction.
+
+*Enlargement.* The paper states a magnification of 1.09 and does not say its lengths were
+corrected for it. If they were not, the distances M1 and M2 use are 3.58; 2.57 (upper lip),
+2.20; 1.93 (lower) and 4.95; 5.41 (the sulcus): up to 0.5 less, not the 0.3 M0 says. **The
+numbers are filed as printed, with this said beside them**; the angles and ratios are not
+touched by it.
+
+*His heights, and the men's angle.* The paper prints no height in millimetres; it prints two
+ratios, and the built face can be read on both (the engine's own readings; its one stomion
+for his two, the gap of 1.1 left out):
+
+| | Celebi, men; women | built | apart, in his SDs |
+|---|---|---|---|
+| the glabella to the subnasale over the subnasale to the menton | 1.1 ± 0.1; 1.0 ± 0.1 | 0.97; 0.99 | 1.3; 0.1 |
+| the subnasale to the stomion over the stomion to the menton | 0.47 ± 0.1; 0.49 ± 0.05 | 0.44; 0.43 | 0.3; 1.1 |
+
+The built man's lower face (70.31 from the subnasale to the menton; the woman's 64.55) is 8.4
+longer than his men's ratio would make it under the built upper face (61.9; the woman's 0.9).
+It comes from the survey's menton-to-sellion length and the filed nose length, both measured
+on other people than his; a comparison sample of adults (Kathole and others 2026, CC BY 4.0,
+Central India) has about 63 for both sexes. With a lower face that short the men's angle on
+his two distances would be 12.2, not 11.1: **about half of the 2.5° is the men's proportions,
+and the rest stays unexplained** (his pooled table agrees with the men's 13.6, so it is not
+a slip of one cell; the research side's figure of "1.6 between the pogonion and the menton"
+set the built pogonion's height against a menton's, and the built pogonion stands 10 above
+its menton). The woman's lip-to-chin ratio reads 1.1 SD under his: said, not mended, and to
+be read again when the lips are built.
+
+*What changes.* Nothing built; in the two parts above: the frame is answered (this part),
+M0 holds for the lips, the enlargement's bound is 0.5, and C2's range is filed in his frame
+with the shift said. Request 19 is answered save Legan and Burstone's own text and Celebi's
+heights, which the paper does not print.
 
 ### 12. Fingers and toes: what B10 gives
 
@@ -6055,6 +6128,9 @@ what each names):
    lips' lengths), to say why the men's convexity angle (13.6) and their two distances
    (5.2 and −1.9) do not make one angle on our heights. It decides the frame of "The chin
    against Celebi" and assumption M0 of "The lips in depth".
+   **Answered 2026-12-09 by research file B12** (the frame, the landmarks as quoted second-hand,
+   the magnification stated and its correction not; no heights in the paper): "What research
+   file B12 gives the chin and the lips".
 
 ## Decided: generators within generators (2026-12-04)
 
