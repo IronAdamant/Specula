@@ -380,10 +380,12 @@ rounds.
     that day at the owner's word; the third push carries this line, so `origin/main` is the
     commit that holds it unless `git log origin/main..` shows more.** The last full gate
     passed on `7be43bf4` (4,513 tests); the two texts after it (the lips, the chin) passed
-    the sized gate on `3a03cdf5` (the lips) and on `4eae7473` (the chin, and research file B12 with its reading; 4,513 tests). **To resume: ask the owner
-    for the usage reading and how many agents (it was two; three before that, to be asked
-    again after the weekly reset); then start at "Next, in order" at the end of this
-    bullet.** Worktrees: `C:/sf-una` (`m6-una`, the working line), `C:/sl-homo` (`m6-homo`,
+    the sized gate on `3a03cdf5` (the lips) and on `4eae7473` (the chin, and research file B12 with its reading; 4,513 tests). **To resume: the owner
+    says when, and how many agents (it was two; three before that). The owner (2026-12-09)
+    watches the usage meter and advises: the lead no longer asks for readings, and no agent is
+    shown a count of what it has left (models shown how near a cap they are make mistakes over
+    it; a limit is kept from outside the agent). Then start at "Next, in order" at the end of
+    this bullet.** Worktrees: `C:/sf-una` (`m6-una`, the working line), `C:/sl-homo` (`m6-homo`,
     level with it), `C:/sl-certa` (`x-facies-three`, an experiment, never merged).
     - *Merged and gated (`6bec2728`, 4,496 tests):* the toes as nodes and the fingers' corrected
       lengths (reviews 22 and 23); FABRICA section 11's "The orbit, placed" and "The head-height
