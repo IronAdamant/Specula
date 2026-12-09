@@ -4794,6 +4794,18 @@ with these changes and nothing else; the got layer, item (j), is not part of it)
 - Seeds the coder shows failing a test, beside HG's s1 to s4: a reference's value mistyped by
   1 mm; a guard row reported as evidence (its kind); the pinned glabella reading moved by 1 mm.
 
+*Built* (2026-12-09; `specula-model` `nervus::caput`, reviewed, the review's fixes made): two
+instruments, `head.offset` (one asked point's coordinate less another's, exact by TwoSum) and
+`head.distance` (in double-double), calibrated in the gate; fourteen rows per person. Guards: H1
+and H2 held at 1%; the four rows that are Kennedy's 1965 men by construction, each read as a
+share of the body's own `V` against his share and held at 1e-4 of it (they read 0 to the f32
+frames). Reported: H3 against the survey's own eye height. References, held on none: H4 and H5
+with their samples. One pinned reading (L3). Every row of the median two is pinned as literals,
+and H3's least and most over the forty (103.80 mm, body 0; 117.23 mm, body 29) as references.
+L6: 4 of the 40 fail at 1 mm, the worst by 0.24 mm on a tall man: not attached. **Owed:** the
+split of `homo_unheld`'s head row; L6's count over the grid; HG4's menton-root calibration case;
+Celebi's rows of HG6.
+
 ### 12. Fingers and toes: what B10 gives
 
 B10 §2.1 re-files **Greiner 1991** (public domain; the 1987–88 ANSUR survey, 1,003 men and 1,304
