@@ -376,11 +376,11 @@ rounds.
       next cost round.
   - **2026-12-09: toes, depths, and the face on its measured anchor, built and gated. It
     overtakes "Next, in order" in the bullet above.** **PAUSED on 2026-12-09 at the owner's
-    word (weekly usage 97%): nothing is running, no agent, no build, no engine. Pushed twice
-    that day at the owner's word; the second push carries this line, so `origin/main` is the
+    word (weekly usage 97%): nothing is running, no agent, no build, no engine. Pushed three times
+    that day at the owner's word; the third push carries this line, so `origin/main` is the
     commit that holds it unless `git log origin/main..` shows more.** The last full gate
     passed on `7be43bf4` (4,513 tests); the two texts after it (the lips, the chin) passed
-    the sized gate on `3a03cdf5` (the lips) and on `4eae7473` (the chin, and research file B12 with its reading; 4,513 tests). **What is after the second push (`4718e45c`) is not pushed.** **To resume: ask the owner
+    the sized gate on `3a03cdf5` (the lips) and on `4eae7473` (the chin, and research file B12 with its reading; 4,513 tests). **To resume: ask the owner
     for the usage reading and how many agents (it was two; three before that, to be asked
     again after the weekly reset); then start at "Next, in order" at the end of this
     bullet.** Worktrees: `C:/sf-una` (`m6-una`, the working line), `C:/sl-homo` (`m6-homo`,
