@@ -478,15 +478,28 @@ rounds.
       length that does not scale.
     - **Request 19 answered the same day (research file B12, filed in the library; read into
       FABRICA section 11, "What research file B12 gives the chin and the lips", by the lead
-      by hand after the pause was lifted to 98%, no agents: not reviewed, not pushed).** His
+      by hand after the pause was lifted to 98%, no agents: not reviewed; pushed with the
+      third push).** His
       horizontal is ours to 0.3°; 1.1° on average (a measured angle from another sample);
       restated in our frame the woman's chin is 0.6 from his mean, and what is left sits at
       her subnasale, 1.9 behind his. The lips' landmarks are his (the vermilion's borders).
       His lengths may be uncorrected for a magnification of 1.09 (up to 0.5 on the numbers
       M1 and M2 use; filed as printed). The built man's lower face is 8.4 longer than his
       men's ratio gives: about half of the 2.5°. Nothing built changes.
-    - **Next, in order:** the lips coded from M1 to M3 with P18's reading (the grid's counts
-      first), one coder; the
+    - **The chin's reading and the lips' placement counted over the grid** (FABRICA section
+      11, the last part before section 12; `2f7e6bf1`, sized gate passed, 4,513 tests; by the
+      lead by hand in the last hour before the weekly reset, with a throwaway test that was
+      not kept: not reviewed, **not pushed**). All 4,476 bodies emit. Celebi's range for the
+      pogonion in front of the glabella's vertical leaves 16 of 2,244 women outside as
+      printed (6 held) and one man outside by 0.07 as restated in our frame: **the lead's
+      recommendation is to report P18 with his range beside it and not attach it.** The
+      lips as proposed hold on every body; on receding chins the sublabiale is in front of
+      the pogonion's depth, so no relation "the sublabiale behind the pogonion" is written.
+      Libellus's state note and board were brought up to date the same hour (the board
+      project "Next, in order (HANDOFF 2026-12-09)").
+    - **Next, in order:** the lips coded from M1 to M3 with P18 as a reported reading (the
+      grid's counts are in the text; the coder pins them with a grid test of its own), one
+      coder; the
       brow's own rule; the split of `homo_unheld`'s head row. **The toes'
       joints as text** (FABRICA section 12, "What research file B11 gives the toes and the
       fingers", read by the lead, not reviewed: the built `mtp` nodes are points of the ball
