@@ -380,7 +380,7 @@ rounds.
     that day at the owner's word; the second push carries this line, so `origin/main` is the
     commit that holds it unless `git log origin/main..` shows more.** The last full gate
     passed on `7be43bf4` (4,513 tests); the two texts after it (the lips, the chin) passed
-    the sized gate on `3a03cdf5` and the gate run with the push. **To resume: ask the owner
+    the sized gate on `3a03cdf5` (the lips) and the document guards only (the chin: its sized gate was stopped for the pause and is owed before anything is built on it). **To resume: ask the owner
     for the usage reading and how many agents (it was two; three before that, to be asked
     again after the weekly reset); then start at "Next, in order" at the end of this
     bullet.** Worktrees: `C:/sf-una` (`m6-una`, the working line), `C:/sl-homo` (`m6-homo`,
