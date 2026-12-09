@@ -4695,9 +4695,9 @@ is 8.7 to 10.7 apart. **The woman:** her chin under her eye's corner moves 8.17 
 104.94), where review 19 found only 0 to about 6 of today's excess established for her; it
 ends 1.4 to 3.4 past Kennedy's women's 101.5 and 103.5, and under the vertex 5.2 to 9.2 short
 of theirs. Her face follows the man's rule; nothing measured on women says it should not, and
-nothing measured says it should. Against today (the sellion 1.26; 1.48 under the corner, the
+nothing measured says it should. Against today (the sellion 1.26; 1.47 under the corner, the
 menton 234.94; 220.57 under the vertex): the sellion rises 8.15; 7.80, the glabella 8.83;
-9.13, the menton 7.00; 6.69; the outer corner falls 1.26; 1.48.
+9.13, the menton 7.00; 6.69; the outer corner falls 1.26; 1.47.
 
 L6. *The brow* hangs 25 over the pupil as today and ends 0.51 under the glabella; 0.31 over it:
 level. Proposed with the build: the order relation "the brow's peak no lower than the glabella
