@@ -1447,7 +1447,8 @@ fn p1_sits_on_the_glabella_less_the_sellion() {
         assert_eq!(format!("{:.2}", s.value * 1000.0), reads);
         let at = face_points(&man);
         assert!((at["head.face.glabella"][2] - at["head.face.sellion"][2] - s.value * 1000.0).abs() < 1e-6);
-        assert_eq!(n.extension.is_some(), sex == Sex::Female);
+        // Her `skull_forward` is the man's ratio on her own head length (the label as a literal).
+        assert_eq!(n.extension.as_ref().map(|e| e.rule.as_str()), (sex == Sex::Female).then_some("the man's ratio, her dimension: the engine's own extension"), "{sex:?}");
     }
 }
 
@@ -1455,13 +1456,20 @@ fn p1_sits_on_the_glabella_less_the_sellion() {
 /// 10.63, 9.01, 22.39; the woman's labelled the man's rows.
 #[test]
 fn kennedys_means_are_filed_with_their_sample() {
+    // The sample, field by field, and the three section ids as literals: a test that compared
+    // them with themselves could not fail (review of build item (L-a)).
+    let s = kennedy_sample();
+    assert_eq!((s.study.as_str(), s.sex, s.size, &s.age, s.statistic, s.licence), ("kennedy-1986", Sexes::Men, Size::BySex { men: Count::Of(1236), women: Count::Absent }, &Age::NotGiven, Statistic::MeasuredMean, Licence::PublicDomain), "{s:?}");
+    assert!(s.population.starts_with("USAF nonrated officers and enlisted men, 1965"));
+    assert_eq!((B11_EYE, B11_GLABELLA, B11_MENTON), ("B11-eye-height-sellion-orbit-toes-fingers.section15", "B11-eye-height-sellion-orbit-toes-fingers.section13", "B11-eye-height-sellion-orbit-toes-fingers.section17"));
     for sex in [Sex::Male, Sex::Female] {
         let plan = plan_for(&person(sex)).unwrap();
         for (name, mm, id) in [("ectocanthus_to_top_filed", 114.5, B11_EYE), ("sellion_to_top_filed", 106.3, B11_EYE), ("glabella_to_top_filed", 90.1, B11_GLABELLA), ("menton_to_top_filed", 223.9, B11_MENTON)] {
             let n = number_of(&plan, "face", None, name);
             assert_eq!((n.value, &n.source, n.sample.as_ref()), (mm / 1000.0, &Source::Filed(id.into()), Some(&kennedy_sample())), "{sex:?} {name}");
             assert!(vinculum::SAMPLED_FILES.iter().any(|p| id.starts_with(p)));
-            assert_eq!(n.extension.is_some(), sex == Sex::Female, "{sex:?} {name}");
+            // Her rows are the man's rows as filed, not scaled (the label is read as a literal).
+            assert_eq!(n.extension.as_ref().map(|e| e.rule.as_str()), (sex == Sex::Female).then_some("the man's row as filed, beside her number; not scaled"), "{sex:?} {name}");
         }
     }
 }
