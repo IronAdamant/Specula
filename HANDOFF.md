@@ -452,7 +452,16 @@ rounds.
       their runs unfinished; a subagent's write of its report can be refused by the harness
       (its findings then exist only in its message). `!` in the owner's prompt runs Git Bash,
       not PowerShell.
-    - **Next, in order:** the mouth's depth and the lips with text item (g) (the chin); the
+    - **The lips in depth, as text** (FABRICA section 11, "The lips in depth: text item (g),
+      first part"; by the lead, reviewed once to "build from it after these text fixes", the
+      eight fixes not re-reviewed; nothing built). Built, the upper lip's middle stands 0.6;
+      0.7 behind the line from the subnasale to the pogonion where Celebi's sample has it
+      3.9; 2.8 in front. Proposed: each lip's middle gets a depth of its own from that line,
+      the sublabiale from his sulcus depth, the stomion 1.2 behind the rearmost lip (the
+      engine's own). **The placed depths hang from the pogonion, so the chin is settled
+      first** (item (g)'s second part; his convexity angle would put it 3.6; 4.0 further back).
+    - **Next, in order:** item (g)'s second part (the chin against Celebi), then the lips
+      coded, one coder; the
       brow's own rule; the split of `homo_unheld`'s head row. **The toes'
       joints as text** (FABRICA section 12, "What research file B11 gives the toes and the
       fingers", read by the lead, not reviewed: the built `mtp` nodes are points of the ball
