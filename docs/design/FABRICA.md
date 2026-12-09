@@ -4806,6 +4806,61 @@ L6: 4 of the 40 fail at 1 mm, the worst by 0.24 mm on a tall man: not attached. 
 split of `homo_unheld`'s head row; L6's count over the grid; HG4's menton-root calibration case;
 Celebi's rows of HG6.
 
+**The lips in depth: text item (g), first part** (2026-12-09; the lead's by hand; text only,
+**not reviewed, nothing built**). Millimetres, man; woman, the median two on the anchor as
+built; heights above the tragion, depths in front of it.
+
+*What is built.* The mouth's four middle points stand at one depth, `mouth_forward` = −2 from
+the subnasale (the engine's own): subnasale 106.37; 100.88, and the upper lip's middle
+(`upper_mid`, the labrale superius), the stomion, the lower lip's (`lower_mid`, the labrale
+inferius) and the sublabiale all 104.37; 98.88, at heights −40.19, −47.83, −56.82, −66.33;
+−34.86, −42.42, −51.30, −59.33. The pogonion 100.16; 95.09 at −86.79; −77.41.
+
+*What is measured* (research file B10, 1.1 and 1.2).
+- Celebi and others 2013 (CC BY 3.0; 48 Turkish men, 48 women, 20 to 27 years, Class I
+  occlusion, an orthodontic clinic's and not a population's; lateral cephalograms, lips at
+  rest; measured means): the upper lip **3.9 ± 1.7; 2.8 ± 2.1 in front of the line from the
+  subnasale to the soft pogonion**, the lower lip 2.4 ± 1.9; 2.1 ± 1.6 in front of it; the
+  mentolabial sulcus 5.4 ± 1.6; 5.9 ± 1.6 behind the line from the lower lip to the pogonion.
+  Each is a distance from a line through two points of the face itself, so it does not
+  depend on how the head was held: these three can be used before the question of Celebi's
+  horizontal against our frame (item (g)'s second part) is answered. His pogonion behind the
+  subnasale (7.1; 9.3, a difference of means along his horizontal) does depend on it and
+  stays with that part; built it is 6.21; 5.79.
+- Young 1988 (design values, male aviators): the lips' most protruding point 1 in front of
+  the subnasale (1, 1, 2 on his small, mid and large). A comparison.
+
+*Built against measured.* From the built subnasale-to-pogonion line the upper lip's middle
+stands **0.58; 0.72 behind** it (measured 3.9; 2.8 in front) and the lower lip's 1.12; 1.01 in
+front (measured 2.4; 2.1). Against Young the lips stand 2 behind the subnasale where his
+stand 1 in front. The sign of `mouth_forward` is wrong for the lips, as the research side
+said on 2026-12-09; for the stomion, which lies in the cleft behind both lips, no figure is
+filed.
+
+*Proposed, for the review.*
+- M1. `upper_mid` and `lower_mid` each get a depth of their own: Celebi's distance in front
+  of the subnasale-to-pogonion line at the point's own height, by sex, not scaled (a few
+  millimetres with an SD half as large; the engine's own choice). On the median two: the
+  upper lip 108.88; 102.42 (2.51; 1.54 in front of the subnasale), the lower lip 105.66;
+  99.97 (0.71; 0.91 behind it). Two numbers of the mouth, `upper_protrusion` and
+  `lower_protrusion`, filed with Celebi's sample, each with his range by the one rounding
+  rule (mean and SD).
+- M2. `sublabiale` stands Celebi's sulcus depth behind the line from the placed lower lip to
+  the pogonion at its own height: 98.42 on the man, 1.74 behind his pogonion (the woman's by
+  the same construction; not computed here).
+- M3. The stomion and the mouth's corners keep `mouth_forward` (−2, the engine's own), with
+  the order relation "the stomion behind both lips' middles", which holds by 1.29; 1.09 at
+  the lower lip.
+- M4. Against Young after M1 the upper lip stands 2.51 in front of the subnasale where his
+  design values have 1 to 2: 0.5 to 1.5 over, said and not mended (a clinic's sample and a
+  design table).
+- What M1 and M2 depend on: the pogonion's depth, which item (g)'s second part may move
+  back by 1 to 3.5; the upper lip then moves back by about a quarter of that and the lower
+  by half. The lips are placed after the chin is settled, or re-read when it moves.
+- Owed with it: the figures over the grid (the line's slope varies by body); what a lip
+  3.9 in front of the line does to the head's form when the face is built (DISTANCE_FIELDS
+  7.16's crease at the lips' line).
+
 ### 12. Fingers and toes: what B10 gives
 
 B10 §2.1 re-files **Greiner 1991** (public domain; the 1987–88 ANSUR survey, 1,003 men and 1,304
