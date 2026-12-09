@@ -430,9 +430,21 @@ rounds.
       wrong:** the mouth's four points at one depth, 2 behind the subnasale (the engine's own
       `mouth_forward`; the filed lip figures stand 2 to 4 in front of the subnasale-to-pogonion
       line: the research side flagged the sign on 2026-12-09); the brow's three points at one
-      height and depth. **No test yet holds the face against Kennedy's or the survey's rows:**
-      that is build item (L-b). The research side also reads the gonion 4 to 5 lower than
-      Robbins (not checked by the lead, before or after the rise).
+      height and depth. The research side also reads the gonion 4 to 5 lower than Robbins
+      (not checked by the lead, before or after the rise).
+    - **The face is read against what was measured** (build item (L-b): `specula-model`
+      `nervus::caput`, the head-height gauge's asked layer; two instruments calibrated in the
+      gate). Each row says what it is: a guard true by construction (H1, H2 and the four
+      Kennedy shares of `V`, held tight, never evidence), a reference (Kennedy's 1950, 1965
+      and 1967 men, his 1968 women, Young, Snyder: none held), or reported (H3: 103.8 to
+      117.2 from the vertex to the corner over the forty). The coder stopped partway past its
+      budget with no seed run; the review ("merge after these fixes") found a print that
+      would have failed `print_guard`, four "by construction" rows that were not, and eleven
+      faults no test caught; a fixer with an exact list closed them (twelve seeds each fail a
+      test; **the fix round is checked by the lead's batch, not by another reviewer**).
+      **L6's brow relation is not attached:** 4 of the forty bodies fail it at 1 mm. **Owed,
+      named in FABRICA:** the split of `homo_unheld`'s head row; L6's count over the grid;
+      the menton root's calibration case; Celebi's rows.
     - **A leftover found:** about a hundred `tail` processes and five shells from subagents of
       2026-12-05 to 07 were still alive on 2026-12-08; the owner ended them. List the machine's
       processes before saying nothing is running.
@@ -440,9 +452,8 @@ rounds.
       their runs unfinished; a subagent's write of its report can be refused by the harness
       (its findings then exist only in its message). `!` in the owner's prompt runs Git Bash,
       not PowerShell.
-    - **Next, in order:** build item (L-b) (the gauge's rows of L5 as held readings, the
-      glabella over the widest section pinned, H3 reported, L6's brow relation over the grid),
-      one coder; the mouth's depth and the lips with text item (g). **The toes'
+    - **Next, in order:** the mouth's depth and the lips with text item (g) (the chin); the
+      brow's own rule; the split of `homo_unheld`'s head row. **The toes'
       joints as text** (FABRICA section 12, "What research file B11 gives the toes and the
       fingers", read by the lead, not reviewed: the built `mtp` nodes are points of the ball
       line, 10 to 25 mm behind the joints by the toes' measured bones, and the first two heads
