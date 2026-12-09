@@ -472,9 +472,17 @@ rounds.
       −1.03; −0.73 (his −1.9; −3.5), inside one SD. P18 is to become that reading with his
       range (the count over the grid owed first). **The lead wrote that the menton's depth
       was the survey's; it is the 3D Facial Norms' mean, scaled: the review caught it.**
-      Unsettled: his frame against ours (the lead's recollection, request 19, with the third
-      request file of 2026-12-09); his men's angle and distances disagree by 2.5°; `r_ch` is
-      the one face length that does not scale.
+      Unsettled: his men's angle and distances disagree by 2.5°; `r_ch` is the one face
+      length that does not scale.
+    - **Request 19 answered the same day (research file B12, filed in the library; read into
+      FABRICA section 11, "What research file B12 gives the chin and the lips", by the lead
+      by hand after the pause was lifted to 98%, no agents: not reviewed, not pushed).** His
+      horizontal is ours to 0.3°; 1.1° on average (a measured angle from another sample);
+      restated in our frame the woman's chin is 0.6 from his mean, and what is left sits at
+      her subnasale, 1.9 behind his. The lips' landmarks are his (the vermilion's borders).
+      His lengths may be uncorrected for a magnification of 1.09 (up to 0.5 on the numbers
+      M1 and M2 use; filed as printed). The built man's lower face is 8.4 longer than his
+      men's ratio gives: about half of the 2.5°. Nothing built changes.
     - **Next, in order:** the lips coded from M1 to M3 with P18's reading (the grid's counts
       first), one coder; the
       brow's own rule; the split of `homo_unheld`'s head row. **The toes'
