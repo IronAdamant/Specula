@@ -140,22 +140,44 @@ Read [HANDOFF.md](HANDOFF.md) first.
 
 ## Agent tools (the owner's MCP servers)
 
-Seven of the owner's std-only Rust tools are registered as user-scope MCP servers on this machine:
-- Chisel: test impact, risk, and automatic issue logging.
-- Stele: code index and symbol search.
-- wikifier: dependency map and change journal.
-- Trammel: plans and verification.
-- Relatum: notes between agents.
-- CoordinationHub: source-file leases, the task board and messages.
-- Probatio: mutation testing.
+The owner's std-only Rust tools are behind **one** user-scope MCP server on this machine (since November 2026),
+`mem-harness`. It fronts eleven tools; a tool's name is `<tool>_<name>` (`stele_find_references`,
+`relatum_get`). `harness_status` says which can answer for this project and how to mend one that cannot;
+`harness_ask` names the tool for a question.
 
-Each server lists only the tool groups named for it below. Edit the block when the work changes; each server rereads it on the next request and tells Claude Code its tool list changed, so no restart is needed. Their state lives in gitignored folders (`.chisel/`, `.stele-context/`, `.wikifier_staging/`, `.trammel/`, `.swarmnotes/`, `.coordinationhub/`, `.probatio/`).
+| Tool | What it answers | It alone owns |
+|---|---|---|
+| Stele (`stele_`) | where a symbol is defined, who uses it, what a change to it reaches | |
+| wikifier (`wikifier_`) | which files depend on a file, why a file changed | the file-change journal |
+| Chisel (`chisel_`) | which tests a change reaches, risk, issues logged from failures | |
+| Probatio (`probatio_`) | seeded faults: would a test fail if this line were wrong | |
+| Trammel (`trammel_`) | a plan across several files, a check of a commit with its receipt | a plan's own notes |
+| Relatum (`relatum_`) | notes every agent reads; a rule or convention is a Relatum note | rules, shared notes |
+| Libellus (`libellus_`) | an agent's own decisions, dead ends and questions; the task board | private notes, the task board |
+| CoordinationHub (`hub_`) | who holds a file, messages and hand-backs between agents | locks, messages |
+| Adsertio (`adsertio_`) | a result stated so that it can be checked from its evidence | claims |
+| Sigillum (`sigillum_`) | whether a file or a delivery is unchanged since it was stamped | |
+| Vigil (`vigil_`) | whether a background process or a wait is stuck | |
+
+- **A feature has one owner; use only the owner's tools for it.** A rule for agents is a Relatum note, cited in a
+  brief by its id and never pasted; what is waiting is on Libellus's board; a lock is the hub's.
+- **The harness's map is of the main checkout.** In a lane's worktree pass `worktree_root` (Stele, wikifier,
+  Chisel), the package (Probatio) or `project_root` (Trammel).
+- **Hub locks matter only when several agents share one working tree.** A lane has a worktree of its own, and
+  one builder works in it at a time.
+- **An agent definition with a `tools:` line reaches only the harness tools that line names**, one by one
+  (`.claude/agents/`; `harness_status` gives the read-only line for a reviewer). An agent with no such line
+  reaches them all.
+- Their state is outside the tracked tree: in the harness's own folder for the project, and in gitignored
+  folders here (`.swarmnotes/` is Relatum's notes and nothing else).
 
 These tools coordinate **source files**. The engine's own `claim_*`, `task_*` and `note_*` tools coordinate the **live world**; keep using those for world work.
 
-The live test of all seven on this repository, with timings, the bugs found (all fixed and re-verified the same day)
-and a how-to, is in [docs/agent-tools/LIVE_TEST_2026-11-05.md](docs/agent-tools/LIVE_TEST_2026-11-05.md); its
-"Re-verification" section has the current guidance.
+The live test of the first seven on this repository (2026-11-05, each then a server of its own), with timings, the
+bugs found and a how-to, is in [docs/agent-tools/LIVE_TEST_2026-11-05.md](docs/agent-tools/LIVE_TEST_2026-11-05.md).
+
+The block below is what each of the first seven reads when it runs as a server of its own. Under the harness, what
+a tool lists is set by the harness's profile, and `harness_status` shows what is hidden.
 
 ```agent-tools
 # Source-file coordination: CoordinationHub owns leases, tasks and messages; Relatum owns notes.
