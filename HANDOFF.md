@@ -20,13 +20,14 @@ written, the day before goes to the history file, word for word.**
   the lead does not ask for readings, and no agent is shown a count of what it has left (models
   shown how near a cap they are make mistakes over it; a limit is kept from outside the agent).
   Then start at "Next, in order" below.
-- **Where the line is.** `origin/main` is `a9d080cd`, pushed on 2026-12-09 at the owner's word.
-  The working line is `m6-una` (worktree `C:/sf-una`); the main checkout's `m6-first-hour` is
-  fast-forwarded to it after every commit there (it cannot check out `m6-una` itself). **Not
-  pushed:** what came after `a9d080cd` the same day (this page's cut, the agents' definitions,
-  AGENTS.md's "Agent tools"). The last full gate passed on `7be43bf4` (4,513 tests); the texts
-  after it passed the sized gate (`3a03cdf5`, `4eae7473`, `2f7e6bf1`). The live checks were last
-  run whole on 2026-11-21 (71 of 72), and in part since.
+- **Where the line is.** Pushed five times on 2026-12-09 at the owner's word; the fifth push
+  carries this line, so `origin/main` is the commit that holds it unless `git log origin/main..`
+  shows more. The working line is `m6-una` (worktree `C:/sf-una`); the main checkout's
+  `m6-first-hour` is fast-forwarded to it after every commit there (it cannot check out `m6-una`
+  itself). The last full gate passed on `7be43bf4` (4,513 tests); the texts after it passed the
+  sized gate (`3a03cdf5`, `4eae7473`, `2f7e6bf1`), and so did this page's cut with the agents'
+  definitions and AGENTS.md's "Agent tools" (`c3bf896f`: the workspace's tests once and clippy,
+  4,513 tests). The live checks were last run whole on 2026-11-21 (71 of 72), and in part since.
 - **The direction, in the owner's words** (each by date in the history file).
   - *What is being built:* the libraries and the rest of part 4 ("do not push into part 5. I want
     libraries set up", 2026-11-27); "maths as focus for all of this. Generator on generator,
@@ -259,7 +260,8 @@ ROADMAP M6 has the fourteen parts and their order; nothing in it may be cut and 
 - `C:/sl-homo` (`m6-homo`): the person's lane, level with the working line. The unmerged lanes'
   worktrees are listed under "Right now".
 - Merged and removable when the owner is at the machine: `C:/sf-formae` (`m6-formae`),
-  `C:/sl-nerv2`, `C:/sl-nerv3`, `C:/sl-trace`, and about fifty `worktree-agent-*` branches.
+  `C:/sl-nerv2`, `C:/sl-nerv3`, `C:/sl-trace`, and nine `worktree-agent-*` branches (43 more
+  such branches are not merged and have not been looked at).
   `C:/sf-base`: the engine without the library (the comparison's `none` arm). `C:/sp-audit`: the
   audit worktree of M5.
 - `C:/lv/`: scratch, not tracked. `C:/lv/lanes/<lane>/<n>/` holds each agent's handoff and logs,
