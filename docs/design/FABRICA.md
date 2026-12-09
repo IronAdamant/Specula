@@ -4884,6 +4884,66 @@ re-reviewed; no number mismatched).
   3.9 in front of the line does to the head's form when the face is built (DISTANCE_FIELDS
   7.16's crease at the lips' line).
 
+**The chin against Celebi: text item (g), second part** (2026-12-09; the lead's by hand; text
+only, **not reviewed, nothing built**). Millimetres and degrees, man; woman, the median two on
+the anchor as built; depths in front of the tragion.
+
+*What the anchor changed.* P18's row above was written before the anchor: the pogonion stood
+12.0; 11.2 behind the subnasale against Celebi's 7.1; 9.3. The anchor raised the menton by
+7.00; 6.69 at the survey's own distance from the tragion, which carried it forward; the
+chin's construction is as it was (`r_ch` = 10, the pogonion `r_ch` in front of the menton and
+`r_ch` above it). Built now: the glabella 101.19; 95.82 deep, the subnasale 106.37; 100.88,
+the pogonion 100.16; 95.09, the menton 90.16; 85.09.
+
+*Celebi's three figures for the chin, read on the built face* (his Table 2; B10, 1.1):
+
+| | Celebi, men; women | built | apart, in his SDs |
+|---|---|---|---|
+| the subnasale in front of the glabella's vertical | 5.2 ± 3.7; 5.8 ± 4.0 | 5.19; 5.06 | 0.0; 0.2 |
+| the soft pogonion in front of it | −1.9 ± 7.6; −3.5 ± 6.9 | −1.03; −0.73 | 0.1; 0.4 |
+| the pogonion behind the subnasale (a difference of his means; no SD printed) | 7.1; 9.3 | 6.21; 5.79 | |
+| the convexity angle at the subnasale | 13.6 ± 4.2; 14.7 ± 5.1 | 10.24; 10.60 | 0.8; 0.8 |
+
+The man's chin stands 0.9 in front of his men's mean and the woman's 2.8 in front of his
+women's, both well inside one SD. His angle and his two distances do not say one thing for
+the men: on the built heights (the glabella 68.10; 63.61 above the subnasale, the subnasale
+60.31; 54.55 above the pogonion) his mean distances make an angle of 11.08; 14.89, against
+his printed 13.6; 14.7. The women's agree; the men's differ by 2.5°, which his heights (not
+filed) or his landmarks would explain and the engine cannot. The distances are used; the
+angle is a comparison.
+
+*His frame against ours.* His distances are along a horizontal constructed 7° from the line
+sella to nasion (B10). That construction is the usual stand-in for the Frankfurt horizontal
+in this kind of analysis, the two lines standing about 7° apart on average and a few degrees
+either way from person to person: **the lead's recollection, not filed** (request 19). If it
+is so, his frame is ours on average under A6 (the head bone's up is the Frankfurt normal),
+and a mean is not tilted; a tilt of 1° would move the pogonion against the subnasale by
+1.05; 0.95 and against the glabella by 2.24; 2.06. The first row above, which the chin has no
+part in, reads 0.0; 0.2 SD apart: nothing in it speaks for a tilt.
+
+*Decided, for the review.*
+- C1. **The chin is not changed.** `r_ch` stays 10 for both (the engine's own). His means
+  would ask 9.1 of the man and 7.2 (by the glabella) or 6.5 (by the subnasale) of the woman;
+  a chin's end radius of 6.5 to 7.2 is asked by nothing measured, the menton's depth under
+  it comes from the survey's own dimension on thousands of women where his sample is 48 of
+  a clinic's, and the built reading is 0.4 SD from his mean.
+- C2. **P18 is resolved as a reading with a range, not as a default taken:** the chin's
+  number becomes "the pogonion in front of the glabella's vertical" (−1.03; −0.73), filed
+  against his printed row with its sample and his range by the one rounding rule (the mean
+  less and plus one SD: −9.5 to 5.7; −10.4 to 3.4 before the rounding's widening), in place
+  of `forward` against the stomion, which the lips' part above moves. It reads the glabella
+  (P1's rule) and the menton (the survey's), so it is a check of two constructions against
+  each other and can fail. Whether every accepted body holds it is not known: **owed, the
+  count over the grid, before the range is attached** (as L6's was).
+- C3. The woman's chin 2.8 in front of his women's mean, and both medians' angle 0.8 SD under
+  his, are said and not mended.
+- C4. **The lips' part above stands as written:** the pogonion does not move, so M1's and
+  M2's depths are the ones printed there.
+- C5. DISTANCE_FIELDS 7.16 (e)'s burial figures for the menton (4.00; 4.39) were computed
+  before the anchor raised it: owed again with the head's form, not with this item.
+- Not settled: the frame (request 19); A6 itself; his landmarks' definitions and whether his
+  lengths are corrected for enlargement (request 19).
+
 ### 12. Fingers and toes: what B10 gives
 
 B10 §2.1 re-files **Greiner 1991** (public domain; the 1987–88 ANSUR survey, 1,003 men and 1,304
@@ -5963,6 +6023,16 @@ what each names):
    by the same instrument and posture (their ectocanthus to top of head differs by 5.0, their
    sellion to top of head by 1.2); and any measured sellion height for women, in any survey
    usable commercially. It decides K2's and K3's ranges ("Item (f) on B11").
+19. Celebi and others 2013 (The Scientific World Journal 2013:806203) and Legan and Burstone
+   1980, whose analysis it uses: how the horizontal plane is constructed and how it lies against
+   the Frankfurt horizontal (the mean angle between sella to nasion and Frankfurt, with an SD,
+   from a source usable commercially); the definitions of Ls, Li, the mentolabial sulcus's
+   point and Pg′ (the most forward point of each lip, or the vermilion's border); whether the
+   lengths are corrected for the radiograph's enlargement; and the paper's vertical rows by
+   sex (the glabella to the subnasale, the subnasale to the soft menton or pogonion, the
+   lips' lengths), to say why the men's convexity angle (13.6) and their two distances
+   (5.2 and −1.9) do not make one angle on our heights. It decides the frame of "The chin
+   against Celebi" and assumption M0 of "The lips in depth".
 
 ## Decided: generators within generators (2026-12-04)
 
