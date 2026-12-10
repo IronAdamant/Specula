@@ -156,7 +156,9 @@ fn the_median_two_are_the_texts_table() {
             near(&format!("{sex:?} {k} along"), f.toes[k].joint, along[k] * mm, within);
             near(&format!("{sex:?} {k} ball line along"), f.toes[k].ball_line[0], BALL_LINE[row][k] * mm, within);
             near(&format!("{sex:?} {k} moved"), f.toes[k].joint - f.toes[k].ball_line[0], MOVED[row][k] * mm, within);
-            near(&format!("{sex:?} {k} stagger"), f.toes[k].stagger, STAGGER[row][k], 5.0e-7);
+            // 1e-6, not 5e-7: the man's toe 3 is 0.13755548 printed 0.137555, 4.8e-7 from the pin
+            // (review rev-digiti/2, finding 3), so a change of 2e-8 in the corpus would break it.
+            near(&format!("{sex:?} {k} stagger"), f.toes[k].stagger, STAGGER[row][k], 1.0e-6);
             near(&format!("{sex:?} {k} free"), f.toes[k].free, frees[row][k] * mm, within);
             near(&format!("{sex:?} {k} across"), f.toes[k].ball_line[1], across[k] * mm, within);
             near(&format!("{sex:?} {k} breadth"), f.toes[k].share * f.breadth, breadth[k] * mm, within);
@@ -186,13 +188,13 @@ fn the_median_two_are_the_texts_table() {
         near(&format!("{sex:?} the hallux the longer from its joint"), f.toes[0].free - f.toes[1].free, [6.24, 5.97][row] * mm, within);
         // Part 9: the first-to-fifth line's shares at toes 2 to 4 and each joint's margin ahead of it.
         let line = [[0.315535, 0.585994, 0.818189], [0.312102, 0.579618, 0.813071]];
-        let margin = [[0.370520, 0.448439, 0.318303], [0.338949, 0.426239, 0.319809]];
+        let margin = [[0.370521, 0.448439, 0.318303], [0.338949, 0.426239, 0.319809]];
         for k in 1..4 {
             let share = (f.toes[k].c - f.toes[0].c) / (f.toes[4].c - f.toes[0].c);
             near(&format!("{sex:?} {k} line share"), share, line[row][k - 1], 5.0e-7);
-            // The margins as printed are the printed share less the printed `α_k` (the man's toe 2:
-            // 0.315535 + 0.054985 = 0.370520, where the exact 0.3705207 rounds to 0.370521): 1e-6.
-            near(&format!("{sex:?} {k} margin"), share - f.toes[k].stagger, margin[row][k - 1], 1.0e-6);
+            // The margins as part 9 prints them, each the exact value rounded (the man's toe 2:
+            // 0.3155354 less −0.0549852 is 0.3705206, printed 0.370521).
+            near(&format!("{sex:?} {k} margin"), share - f.toes[k].stagger, margin[row][k - 1], 5.0e-7);
         }
         // Part 7: toes 2 to 4's joints off the line through the hallux's and the fifth's, measured
         // square to it, ahead.
