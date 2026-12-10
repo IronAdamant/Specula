@@ -568,6 +568,94 @@ fn a_lat_long_balls_points_hold_their_closed_forms() {
     assert!(corners == pos.len() && faces > 1500 && edges > 1500, "{corners} vertices, {faces} faces, {edges} edges read");
 }
 
+/// **The nearest point lies at its barycentrics on the face named** (rev-prox/1, finding 2: item
+/// 8a.2 interpolates by them): on a seeded soup, at 3,000 points, the barycentrics sum to 1 and are
+/// not negative, the point they name on the face is `Nearest::point`, that point is `d̂` from the
+/// query, and they say the region (1 at a corner, 0 at the corner off an edge, all positive inside
+/// the face); every region is met. A ray's first hit likewise lies at its barycentrics, at its `t`.
+#[test]
+fn the_nearest_point_and_a_rays_hit_lie_at_their_barycentrics() {
+    let (pos, idx) = soup(3, 400);
+    let p = Proximus::new(&pos, &idx).unwrap();
+    let mut g = Rng::new(3, 5);
+    let corners = |f: u32| corners_of(&pos, [idx[3 * f as usize], idx[3 * f as usize + 1], idx[3 * f as usize + 2]]);
+    let at = |v: [D3; 3], b: [f64; 3]| [0, 1, 2].map(|i| b[0] * v[0][i] + b[1] * v[1][i] + b[2] * v[2][i]);
+    let length = |a: D3| dot(a, a).sqrt();
+    let (mut corner, mut edge, mut face, mut hit) = (0, 0, 0, 0);
+    for _ in 0..3000 {
+        let y = [0, 1, 2].map(|_| f64::from(g.range_f32(-0.3, 1.3)));
+        let n = p.nearest(y).unwrap();
+        let sum = n.bary[0] + n.bary[1] + n.bary[2];
+        assert!((sum - 1.0).abs() < 1e-9 && n.bary.iter().all(|&b| b >= 0.0), "at {y:?}: barycentrics {:?}", n.bary);
+        let on = at(corners(n.face), n.bary);
+        assert!(length(sub(on, n.point)) < 1e-9, "at {y:?}: point {:?} is not at its barycentrics {:?} ({on:?})", n.point, n.bary);
+        assert!((length(sub(n.point, y)) - n.distance).abs() < 1e-9, "at {y:?}: point {:?} is {} away, d̂ {}", n.point, length(sub(n.point, y)), n.distance);
+        match n.region {
+            Region::Corner(k) => {
+                corner += 1;
+                assert_eq!(n.bary[k as usize], 1.0);
+            }
+            Region::Edge(k) => {
+                edge += 1;
+                assert_eq!(n.bary[(k as usize + 2) % 3], 0.0);
+            }
+            Region::Face => {
+                face += 1;
+                assert!(n.bary.iter().all(|&b| b > 0.0), "{:?}", n.bary);
+            }
+        }
+        let dir = [0, 1, 2].map(|_| f64::from(g.range_f32(-1.0, 1.0)));
+        if let Some(h) = p.hits(y, dir, 2.0).unwrap().first {
+            hit += 1;
+            let ray = [0, 1, 2].map(|i| y[i] + h.t * dir[i]);
+            assert!(length(sub(at(corners(h.face), h.bary), ray)) < 1e-9, "{h:?}: its barycentrics against the ray's point {ray:?}");
+        }
+    }
+    assert!(corner > 100 && edge > 100 && face > 100 && hit > 100, "corners {corner}, edges {edge}, faces {face}, hits {hit}");
+}
+
+/// **Ties go to the lower face index** (the face named; rev-prox/1, finding 2): two faces with the
+/// same corners, listed second and third, read alike from every point; both the grid and reading
+/// every face name the second (index 1).
+#[test]
+fn two_faces_with_the_same_corners_name_the_lower_index() {
+    let pos: Vec<V3> = vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [5.0, 5.0, 5.0], [5.1, 5.0, 5.0], [5.0, 5.1, 5.0]];
+    let idx = [3u32, 4, 5, 0, 1, 2, 0, 1, 2];
+    let p = Proximus::new(&pos, &idx).unwrap();
+    for y in [[0.2, 0.2, 0.3], [-1.0, -1.0, 0.0], [0.5, -0.3, -0.2]] {
+        assert_eq!(p.nearest(y).unwrap().face, 1, "the grid at {y:?}");
+        assert_eq!(p.nearest_by_every_face(y).unwrap().face, 1, "every face at {y:?}");
+    }
+}
+
+/// **The stop's rounding term is needed** (rev-prox/1, findings 2 and 3; two meshes the reviewer
+/// built from a bit-exact replica, `margin_search3.py`). Face 1 read at a corner (an edge's clamped
+/// end, `t = 1`, through `(y − a) − (b − a)`) reads below the rounded-down gap to its own box, and
+/// face 0's reading lies between the two: a stop without the term (`gap > d̂`) passes face 1 over
+/// after face 0 and the grid names face 0, where every face names face 1. The term keeps it read.
+#[test]
+fn a_face_read_below_its_boxs_rounded_gap_is_still_found() {
+    let cases: [([u64; 3], [[u32; 3]; 6]); 2] = [
+        (
+            [4576620312786725055, 4577749823615130886, 4574805598863899553],
+            [[1011792689, 1013896567, 1001680858], [1050677107, 1050742853, 1050438489], [1051012651, 1050407309, 1050438489], [1050760684, 1050831050, 1050055783], [1010003821, 1011319217, 1010570716], [1049967790, 1051115254, 1050315931]],
+        ),
+        (
+            [4577620718754674977, 4576441179648307447, 4574334965969008864],
+            [[1014576938, 1012379875, 999883388], [1050764115, 1050695457, 1050410404], [1051099659, 1050359912, 1050410404], [1051008563, 1050337888, 1050293267], [1012298659, 1009097396, 1011426715], [1051100682, 1050242162, 1050246098]],
+        ),
+    ];
+    for (yb, pb) in cases {
+        let pos: Vec<V3> = pb.iter().map(|p| p.map(f32::from_bits)).collect();
+        let idx: Vec<u32> = (0..6).collect();
+        let p = Proximus::new(&pos, &idx).unwrap();
+        let y = yb.map(f64::from_bits);
+        let (a, b) = (p.nearest(y).unwrap(), p.nearest_by_every_face(y).unwrap());
+        assert_eq!(b.face, 1, "the case was built for every face to name face 1");
+        assert_eq!((a.face, a.distance.to_bits()), (b.face, b.distance.to_bits()), "the grid names another face than every face");
+    }
+}
+
 // ---- rays --------------------------------------------------------------------------------
 
 /// A ray through a shared edge and a ray through a shared corner each hit once.
@@ -632,6 +720,40 @@ fn the_winding_number_is_judged_and_a_wrapping_is_named() {
     let p = Proximus::new(&pos3, &idx3).unwrap();
     assert_eq!(p.side([0.05, 0.02, -0.1]).unwrap().judged, Judged::Wrapped { times: -1 });
     assert_eq!(p.side([0.9, 0.0, 0.0]).unwrap().judged, Judged::Outside);
+}
+
+/// A regular tetrahedron's corner: four faces wound outward.
+fn tetra() -> (Vec<V3>, Vec<u32>) {
+    (vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], vec![0, 2, 1, 0, 1, 3, 0, 3, 2, 1, 2, 3])
+}
+
+/// **A point off a face by less than `η_M`, and not on it, is not judged** (rev-prox/1, finding 2):
+/// a closed tetrahedron, a point 1e-18 m and 1e-17 m inside its base and 1e-18 m outside it (each
+/// `d̂ > 0`, each under `η_M`, about 1e-15 m): `NearFace`, never inside or outside. The points
+/// well inside and outside are judged.
+#[test]
+fn a_point_off_a_face_by_less_than_eta_m_is_not_judged() {
+    let (pos, idx) = tetra();
+    let p = Proximus::new(&pos, &idx).unwrap();
+    assert_eq!(p.side([0.2, 0.2, 0.3]).unwrap().judged, Judged::Inside);
+    assert_eq!(p.side([0.2, 0.2, -0.3]).unwrap().judged, Judged::Outside);
+    for y in [[0.2, 0.2, 1e-18], [0.2, 0.2, -1e-18], [0.2, 0.2, 1e-17]] {
+        let s = p.side(y).unwrap();
+        assert!(s.nearest.distance > 0.0 && s.nearest.distance < s.nearest.eta, "at {y:?}: {:?}", s.nearest);
+        assert_eq!(s.judged, Judged::NotJudged(Unjudged::NearFace), "at {y:?}");
+    }
+}
+
+/// **An open mesh's winding number is off an integer: not judged** (rev-prox/1, finding 2): one
+/// face, a point 0.01 m above its inside (its winding about −0.49).
+#[test]
+fn an_open_meshs_winding_is_off_an_integer_and_not_judged() {
+    let pos: Vec<V3> = vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+    let idx = [0u32, 1, 2];
+    let p = Proximus::new(&pos, &idx).unwrap();
+    let s = p.side([0.3, 0.3, 0.01]).unwrap();
+    assert!(s.nearest.lo > s.nearest.eta, "{:?}", s.nearest);
+    assert_eq!(s.judged, Judged::NotJudged(Unjudged::OffInteger), "winding {}", s.winding);
 }
 
 // ---- refusals ----------------------------------------------------------------------------
@@ -719,9 +841,9 @@ fn a_long_diagonal_ray_on_a_full_person_finishes_within_its_ceiling() {
 }
 
 /// Part 1 (c)'s stop, which counts the rounding: a face known to lie at least `s` from the query
-/// is passed over only when `s (1 − 2⁻²⁷) − 2⁻²⁷ ℓ_max > d̂`, not merely when `s > d̂`. (No mesh in
-/// these tests reaches the margin: it covers the bound's worst case, which `f64`'s own rounding
-/// in practice stays far inside, so the rule's arithmetic is held here directly.)
+/// is passed over only when `s (1 − 2⁻²⁷) − 2⁻²⁷ ℓ_max > d̂`, not merely when `s > d̂`: the rule's
+/// arithmetic, held directly. (Two meshes where the term decides which face is named are in
+/// `a_face_read_below_its_boxs_rounded_gap_is_still_found`.)
 #[test]
 fn the_stop_counts_the_rounding_as_the_text_gives_it() {
     let e = two_to(-27);
