@@ -6371,7 +6371,7 @@ foot through an across the engine supplies.
 the grid toe 2's from −0.0746 to −0.0379; −0.0490 to −0.0101, toe 3's 0.1077 to 0.1612; 0.1233
 to 0.1748, toe 4's 0.4735 to 0.5183; 0.4691 to 0.5086.
 
-Four readings make it, **each labelled**:
+Five readings make it, **each labelled**:
 - **R1 (the engine's own): the protrusions stand at the joints' centres along.** Parham's
   landmarks 6 and 9 are the most medial and most lateral aspect of the ball "in the region of"
   the first and fifth MTP joints, found with a plain block (part 1). On a head rounded about its
@@ -6382,9 +6382,9 @@ Four readings make it, **each labelled**:
 - **A3 (the engine's own): the arcs' shares between the heads' distal points are the shares
   between the joints' centres.** A head's radius, and how far its centre stands behind its
   distal point, are not filed (part 1); A3 takes them to change no share.
-- **R0 (the rule's frame, the engine's own): Parham's projections on the medial border are read
-  along `u`**, as "The toes, placed" reads them for `d` and the lateral point. Sized below and
-  **not corrected**.
+- **Today's frame (the engine's own): Parham's projections on the medial border are read along
+  `u`**, as "The toes, placed" reads them for `d` and the lateral point. R0, below, reads them
+  along the border instead: sized, and **not corrected**.
 
 **How much the readings carry** (the median two; the grid's range in brackets):
 - the heads' across at 0.7 of the stand-in's spread moves toes 2 to 4 by −0.98, −1.32, −1.00;
@@ -6501,7 +6501,7 @@ stays: `across`, `share`, `breadth` (still taken on the ball line) and `turn` ke
 on the moved node, and the ball line's place is kept as a number. Kept as nodes under another
 name (`base`, ten more a person) was weighed and not taken: two nodes 2 to 14 apart along a toe,
 one of them a construction. Each `mtp` then carries:
-- `along` (`u_k`; the engine's own: R1, A1 to A3, in R0's frame), `across`, `share`, `breadth`,
+- `along` (`u_k`; the engine's own: R1, A1 to A3, in today's frame), `across`, `share`, `breadth`,
   `turn` as today;
 - **`ball_line_along`, new** (the engine's own: `BL` − `d c`, the old along, where `share` and
   `breadth` are taken);
@@ -6707,8 +6707,8 @@ which is `d` in this item.
   anything of the fingers (part 6 changes no code; it is item 27's rule).
 
 *12. What stays unproved or unsourced, the questions as answered, and the requests.*
-- R1, A2, A3 and R0's frame are the engine's readings, and A1 an inference; nothing filed tests
-  them (part 3's tables are comparisons). The heads' across (the stand-in), the joints' height,
+- R1, A2, A3 and today's frame are the engine's readings, and A1 an inference; nothing filed
+  tests them (part 3's tables are comparisons). The heads' across (the stand-in), the joints' height,
   the interphalangeal joints, the toes' curl and the pulp: not filed. The DIP's zero difference
   rests on a modelling paper's sentence about palm creases, the engine's two glosses and an
   unread source; its size is not filed. R0 is sized and not settled (part 3).
