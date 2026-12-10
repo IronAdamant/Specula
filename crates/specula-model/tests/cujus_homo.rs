@@ -18,8 +18,11 @@ use specula_corpus::{Body, Sex};
 use specula_model::homo::{self, Homo};
 use specula_model::nervus::ambitus::{self, Parts};
 use specula_model::nervus::sectio::{section_beside, Skeleton, Welded};
-use specula_model::{build, BuildParams, Model, Style};
+use specula_model::nervus::vinculum::{tie_vertices, ToModel, FAR_CAP};
+use specula_model::{build, BuildParams, MeshData, Model, Style};
 use std::collections::BTreeMap;
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 
 /// The surface's move under the field's rounding (as `sectio_homo` takes it: an estimate).
 const SIGMA_D: f64 = 2.8e-4;
@@ -34,11 +37,19 @@ struct Man {
     man: Homo,
     skeleton: Skeleton,
     mesh: Welded,
+    /// His level 0 as built (the tie reads every vertex of it, copies once).
+    lod0: MeshData,
     /// The mesh instrument's `δ_P`: `√3 h + σ_d` (h the build's cell; an estimate).
     delta: f64,
 }
 
-fn median_man() -> Man {
+/// The median man, built once for every test here.
+fn median_man() -> &'static Man {
+    static MAN: OnceLock<Man> = OnceLock::new();
+    MAN.get_or_init(build_median_man)
+}
+
+fn build_median_man() -> Man {
     let body = Body::typical(Sex::Male);
     let man = Homo::new(&body, &homo::SHAPING);
     let shape = man.recipe(homo::resolution_for(&body));
@@ -48,7 +59,7 @@ fn median_man() -> Man {
     let model: Model = build(&text, &BuildParams { library: Some(&lib), ..BuildParams::new(&s) }).unwrap();
     let stat = model.extras.stats.iter().find(|(_, j)| j.get("cell_m").is_some()).map(|(_, j)| j.clone()).expect("the body's meshing stat");
     let h = stat.get("cell_m").and_then(|c| c.as_f64()).unwrap() + 0.5e-4;
-    Man { skeleton: Skeleton::of_body(&shape).unwrap(), mesh: Welded::new(&model.lods[0]).unwrap(), man, delta: 3.0f64.sqrt() * h + SIGMA_D }
+    Man { skeleton: Skeleton::of_body(&shape).unwrap(), mesh: Welded::new(&model.lods[0]).unwrap(), lod0: model.lods[0].clone(), man, delta: 3.0f64.sqrt() * h + SIGMA_D }
 }
 
 /// What an instrument said of a station.
@@ -130,8 +141,8 @@ fn both_instruments_say_one_thing_of_the_median_mans_limbs() {
     let mut lines = Vec::new();
     for (bone, what) in [("thigh_l", "thigh"), ("upperarm_l", "upper arm")] {
         let i = m.skeleton.find(bone).unwrap();
-        for t in [1.0, girth_t(&m, bone, what)] {
-            let (mesh, fld) = (by_mesh(&m, flesh, i, t, m.delta), by_field(&m, flesh, i, t));
+        for t in [1.0, girth_t(m, bone, what)] {
+            let (mesh, fld) = (by_mesh(m, flesh, i, t, m.delta), by_field(m, flesh, i, t));
             lines.push(format!("{bone} at {t:.4}: mesh {mesh:?}; field {fld:?}"));
             assert!(!matches!(mesh, Status::Fused(_) | Status::Refused(_)), "{bone} at {t}: the mesh instrument says {mesh:?}");
             assert!(!matches!(fld, Status::Fused(_) | Status::Refused(_)), "{bone} at {t}: the field outline says {fld:?}");
@@ -140,7 +151,7 @@ fn both_instruments_say_one_thing_of_the_median_mans_limbs() {
     }
     for bone in ["thigh_l", "thigh_r", "upperarm_l", "upperarm_r"] {
         let i = m.skeleton.find(bone).unwrap();
-        let (mesh, fld) = (by_mesh(&m, flesh, i, 0.0, m.delta), by_field(&m, flesh, i, 0.0));
+        let (mesh, fld) = (by_mesh(m, flesh, i, 0.0, m.delta), by_field(m, flesh, i, 0.0));
         lines.push(format!("{bone} at 0: mesh {}; field {}", mesh.word(), fld.word()));
         assert!(matches!(mesh, Status::Fused(_)), "{bone} at 0: the mesh instrument says {mesh:?}");
         assert!(matches!(fld, Status::Fused(_) | Status::Refused(_)), "{bone} at 0: the field outline reads it: {fld:?}");
@@ -153,7 +164,7 @@ fn both_instruments_say_one_thing_of_the_median_mans_limbs() {
         for (i, b) in m.skeleton.bones().iter().enumerate() {
             for &t in &b.stations {
                 let t = f64::from(t);
-                let (mesh, fld) = (by_mesh(&m, flesh, i, t, m.delta), by_field(&m, flesh, i, t));
+                let (mesh, fld) = (by_mesh(m, flesh, i, t, m.delta), by_field(m, flesh, i, t));
                 if let Ok(sec) = section_beside(&m.mesh, flesh, &m.skeleton, i, t, m.delta) {
                     (at_delta_p, field_evals, part_evals) = (at_delta_p + sec.at_delta_p, field_evals + sec.field_evals, part_evals + sec.part_evals);
                 }
@@ -166,4 +177,41 @@ fn both_instruments_say_one_thing_of_the_median_mans_limbs() {
         head.push(format!("mesh points labelled at delta_P (no certified distance): {at_delta_p}; readings of the body's field {field_evals}, of parts {part_evals}"));
         let _ = std::fs::write(&path, lines.join("\n") + "\n\n" + &head.join("\n") + "\n\n" + &rows.join("\n") + "\n");
     }
+}
+
+/// Item 6 of NERVUS section 8 at the median man's size: every vertex of his level 0 tied to his
+/// field (V1 to V3, the slope's six readings each), under a speed budget. What bounds the work is
+/// a count, held here too: at most `MAX_VERTEX_READINGS` a place. With `SPECULA_TIE_HOMO_REPORT` set, the time
+/// and the counts are written there.
+#[test]
+fn the_median_mans_vertices_are_tied_within_budget() {
+    let m = median_man();
+    let field = m.man.field().unwrap_or_else(|e| panic!("his field: {e}"));
+    let flesh = field.flesh();
+    #[allow(clippy::disallowed_methods, reason = "a speed budget: the time is measured outside every result")]
+    let start = Instant::now();
+    let tied = tie_vertices(flesh, &ToModel::identity(), &m.lod0, FAR_CAP).unwrap_or_else(|e| panic!("{e}"));
+    let took = start.elapsed();
+    let places = tied.vertices.len();
+    assert!(places > 0 && tied.readings <= places * specula_model::nervus::vinculum::MAX_VERTEX_READINGS, "{places} places, {} readings", tied.readings);
+    // The count as the tie makes it: each place's slope (six) and its own readings, nothing else.
+    let counted: usize = tied.vertices.iter().map(|v| 6 + v.off.readings).sum();
+    assert_eq!(tied.readings, counted, "{places} places");
+    let unbracketed = tied.vertices.iter().filter(|v| v.off.far.is_none()).count();
+    let two_sided = tied.vertices.iter().filter(|v| v.off.bracket.is_some_and(|b| b.two_sided)).count();
+    let most_near = tied.vertices.iter().map(|v| v.off.near).fold(0.0, f64::max);
+    if let Ok(path) = std::env::var("SPECULA_TIE_HOMO_REPORT") {
+        let _ = std::fs::write(&path, format!("{} s, {places} places, {} positions, {} readings, {unbracketed} not bracketed, {two_sided} two-sided, d_lo at most {most_near:e} m\n", took.as_secs_f64(), m.lod0.positions.len(), tied.readings));
+    }
+    // Pinned as the code reads him (2026-12-11, m6-vinculum after review rev-vinc/1; the review's
+    // own figures were the same): 10,558 places, every one bracketed under the cap, 7,368 of them
+    // two-sided (never bisected: there d_hi is the step), and the largest d_lo 2.29487 mm.
+    assert_eq!(unbracketed, 0, "{places} places");
+    assert_eq!((places, two_sided), (10_558, 7_368));
+    assert!((most_near - 2.294_869_185_5e-3).abs() < 1.0e-9, "the largest d_lo is {most_near:e} m");
+    // Measured: 0.272 s, the least of three runs of this test alone (0.345, 0.272, 0.290 s; dev
+    // profile, 2026-12-11, after review rev-vinc/1), with no build of this lane running but 8 to 9
+    // rustc of other lanes' builds on the machine: a loaded measurement, and a quiet one is owed.
+    // Five times that.
+    assert!(took < specula_core::speed_budget(Duration::from_millis(1360)), "tying {places} places took {took:?}");
 }
