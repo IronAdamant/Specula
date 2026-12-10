@@ -58,7 +58,11 @@
 //! (The finalize's 10 µm grid joined two tubes of the plan's soundness search 16 µm apart along
 //! an edge and opened them: random_370.) The branches of one whorl leave one point, so each
 //! starts its rings a share of a side further round than the one before it there ([`PHASE`]):
-//! two level ones would otherwise share their top and bottom points (random_524).
+//! two that leave it alike (level, at one angle, one radius) would otherwise share their rings'
+//! top and bottom points, which the exact weld makes one, and their caps would share a diagonal
+//! (`a_level_whorl_shares_no_point` holds it). random_524, where the 10 µm grid weld once joined
+//! such points, does not need it now: its points were near, not the same, and that weld is gone
+//! (review rev-arbor/1 set `PHASE` to 0 and it stayed closed).
 //!
 //! **The exact weld holds only until a part operation welds again** (review rev-arbor/1, measured
 //! at `9f47da2b`, before the bend rule): a part's `mirror` welds its halves at 1e-5 m and can
@@ -1138,11 +1142,23 @@ impl TreeSpec {
         }
         st.least_radius = sk.branches.iter().flat_map(|x| x.radii.iter().copied()).fold(f64::INFINITY, f64::min);
         st.work = work + sk.probes * WORK_PROBE;
-        debug_assert_eq!(wood.triangle_count(), wood_of(branches, self.trunk()).1);
-        debug_assert!(wood.triangle_count() <= count.wood_triangles);
-        debug_assert!(st.work <= count.work);
+        held_to(&count, wood.triangle_count(), wood_of(branches, self.trunk()).1, st.work)?;
         Ok(Built { wood, leaves, stats: st })
     }
+}
+
+/// What was built held to what was counted before it, in every build (not only a debug one): the
+/// wood is what its branches make and no more than the count said, and the work no more than the
+/// count said. Past either, the count is wrong (the generator's fault) and the tree is refused by
+/// name rather than handed over past a ceiling it declared.
+fn held_to(count: &Count, wood: usize, made_of: usize, work: u64) -> Result<(), TreeError> {
+    if wood != made_of || wood > count.wood_triangles {
+        return Err(refuse("orders", true, format!("the tree built {wood} triangles of wood where its branches make {made_of} and its count said at most {}: the count is wrong", count.wood_triangles), wood as f64, count.wood_triangles as f64));
+    }
+    if work > count.work {
+        return Err(refuse("orders", true, format!("the tree took {work} work units where its count said at most {}: the count is wrong", count.work), work as f64, count.work as f64));
+    }
+    Ok(())
 }
 
 /// The branches without those `gone` and everything on them (`gone` is propagated to children:

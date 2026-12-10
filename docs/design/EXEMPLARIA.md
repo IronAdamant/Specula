@@ -773,8 +773,10 @@ after the others, its name at the end of the `use {...}` line, its arm in the di
   tubes**: no two tubes and no two cards share a point, so the wood and the cards are meshed
   with the exact weld only (`Weld::Exact`; the finalize's 10 µm grid joined two tubes of the
   soundness search's random_370 16 µm apart along an edge and opened them), and the branches of
-  one whorl start their rings a golden share of a side round from each other (random_524: level
-  branches of one whorl shared their top and bottom points). **Pruned where the mesh is too
+  one whorl start their rings a golden share of a side round from each other (two that leave a
+  point alike, level at one angle and radius, would share their rings' top and bottom points and
+  their caps a diagonal: a test builds such a whorl; random_524, whose points the grid weld
+  joined, were near, not the same, and needs it no longer). **Pruned where the mesh is too
   fine**: a branch is left off, with all it would carry, when its rule makes it shorter than
   0.5 mm or a thousandth of the height (`short`), when it starts within 0.1 mm of the branch
   before it on its parent (`crowded`: the two would lie in one another's surface), or when its

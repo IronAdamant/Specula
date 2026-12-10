@@ -454,8 +454,9 @@ fn random_524() -> TreeSpec {
 /// mm thick, leaving one point of a 2.7 mm trunk nearly level. Each ring's first point is its
 /// direction's nearest to straight up, so the rings of two level branches from one point share
 /// their top and bottom points, and the finalize's weld made their caps share a diagonal (4
-/// open edges). Now each branch of a whorl starts its rings [`PHASE`] of a side round from the
-/// one before it, the wood is meshed with the exact weld only, and every branch is kept.
+/// open edges). Now the wood is meshed with the exact weld only (its points were near, not the
+/// same: [`PHASE`] no longer decides it, `a_level_whorl_shares_no_point` does), and every branch
+/// is kept.
 #[test]
 fn random_524_is_closed_with_every_branch() {
     let spec = random_524();
@@ -824,4 +825,82 @@ fn check_ranges_every_number_and_refuses_what_is_not_one() {
     assert_eq!(er.field, "leaves", "{er:?}");
     let er = field(TreeSpec { height: f64::INFINITY, ..ok });
     assert_eq!(er.field, "height", "{er:?}");
+}
+
+/// What [`PHASE`] does (review rev-arbor/1, finding 3): two branches of one whorl that leave their
+/// point alike (level, at one angle and one radius, no jitter) would start their rings at the
+/// same points, the top and bottom of their bases, and their caps would share the diagonal
+/// between them. Each starts its rings a golden share of a side round from the one before, so
+/// no two tubes share a point and the tree is closed.
+#[test]
+fn a_level_whorl_shares_no_point() {
+    let spec = TreeSpec { orders: vec![Order { angle_top: 90.0, ..order(2, 90.0, 0.5, 90.0, 0.0, 137.5, 2) }], lean: 0.0, spread: 0.0, crown: Crown::Ellipsoid, ..broadleaf(2.0, 0.03, 1) };
+    let sk = spec.grow().unwrap();
+    let whorl: Vec<&Branch> = sk.branches.iter().filter(|b| b.order == 1).collect();
+    assert_eq!(whorl.len(), 2);
+    assert_eq!((whorl[0].at, whorl[0].radii[0]), (whorl[1].at, whorl[1].radii[0]), "the two leave one point at one radius");
+    assert!(whorl.iter().all(|b| { let d = unit(sub(b.points[1], b.points[0])); d[1].abs() < 1e-12 }), "both level");
+    assert_eq!(apart(&spec), [0, 0, 0, 0], "[open edges of tubes alone, points two tubes share, two cards, a card and the wood]");
+    assert_eq!(open_edges(&spec.build(u64::MAX).unwrap().wood), 0);
+}
+
+/// The flare is the cubic it is said to be (review rev-arbor/1, finding 3): the trunk's rings at a
+/// quarter and a half of the flare's height are, on average round them (the lobes average out),
+/// `1 + flare (1 - y/h)³` times the pipe rule's radius there.
+#[test]
+fn the_flare_follows_its_cubic_at_two_heights() {
+    let spec = TreeSpec { flare: 0.5, flare_height: 0.8, lean: 0.0, ..broadleaf(12.0, 0.4, 3) };
+    let sk = spec.grow().unwrap();
+    let (wood, _, _) = spec.mesh(&sk);
+    let (trunk, n) = (&sk.branches[0], spec.trunk_sides() as usize);
+    for k in [0.25, 0.5] {
+        let y = k * 0.8;
+        let i = trunk.along.iter().position(|a| (a - y).abs() < 1e-12).unwrap_or_else(|| panic!("no ring at {y}"));
+        let first = i * n + 1;
+        let mean = wood.positions[first..first + n].iter().map(|p| f64::from(p[0]).hypot(f64::from(p[2]))).sum::<f64>() / n as f64;
+        let u = 1.0 - k;
+        let want = trunk.radii[i] * (1.0 + 0.5 * u * u * u);
+        assert!((mean / want - 1.0).abs() < 1e-6, "at {y} m the ring's mean radius is {mean}, the cubic's {want}");
+    }
+}
+
+/// The recipe's stat line says what the generator left off, rule by rule (review rev-arbor/1,
+/// finding 3): random_370 (short), random_462 (bent) and the orphans' recipe, each against the
+/// generator's own stats.
+#[test]
+fn the_recipes_stat_line_says_what_was_left_off() {
+    let style = Style::parse(STYLE).unwrap();
+    let r370 = r#"{ "recipe": 1, "name": "random_370", "seed": 370, "parts": [ { "name": "tree", "material": "bark",
+        "generate": { "op": "tree", "height": 0.3788, "dbh": 0.0078, "crown_depth": 0.0106, "crown_radius": 5.434, "crown": "ellipsoid",
+          "orders": [ { "count": 35, "angle": 12.25, "angle_top": 109.32, "length": 0.9249, "aim": 108.61, "pull": 0.8748, "divergence": 41.65, "whorl": 9 },
+                      { "count": 471, "angle": 164.57, "length": 0.1549, "aim": 118.1, "pull": 0.2902, "divergence": 37.32 },
+                      { "count": 548, "angle": 149.82, "length": 1.189, "aim": 113.11, "pull": 0.436, "divergence": 111.44 } ],
+          "pipe": 2.1701, "lean": 35.58, "spread": 9.43 } } ] }"#;
+    let r462 = r#"{"recipe":1,"name":"random_462","seed":462,"parts":[{"name":"tree","material":"leaf","generate":{"op":"tree","height":0.1669,"dbh":0.0227,"crown_depth":0.0261,"crown_radius":0.0256,"crown":"column","orders":[{"count":68,"angle":29.75,"angle_top":17.74,"length":0.2445,"aim":54.64,"aim_top":137.59,"pull":0.1217,"divergence":135.27,"whorl":8}],"pipe":2.7586,"lean":40.69,"spread":15.09,"flare":0.5623,"flare_height":0.0631,"leaves":{"cards":831,"size":0.0906},"materials":{"bark":"bark"}}}]}"#;
+    let mut seen = [0u32; 5];
+    for (name, text, spec) in [("random_370", r370, random_370()), ("random_462", r462, random_462())] {
+        let m = build(text, &BuildParams::new(&style)).unwrap();
+        let pruned = m.extras.stats.iter().find_map(|(_, j)| j.get("pruned")).unwrap();
+        let said: Vec<u64> = ["short", "crowded", "thin", "bent", "orphaned"].iter().map(|k| pruned.get(k).and_then(|n| n.as_u64()).unwrap()).collect();
+        let t = spec.build(u64::MAX).unwrap();
+        assert_eq!(said, t.stats.pruned.map(u64::from).to_vec(), "{name}");
+        for (s, p) in seen.iter_mut().zip(t.stats.pruned) {
+            *s += p;
+        }
+    }
+    assert!(seen[0] > 0 && seen[3] > 0, "short and bent are each met: {seen:?}");
+}
+
+/// What was built is held to what was counted in every build, not only a debug one (review
+/// rev-arbor/1, finding 3): work past the count, or wood other than its branches make, is refused
+/// by name, as a ceiling.
+#[test]
+fn a_build_past_its_count_is_refused_by_name() {
+    let c = Count { wood_triangles: 100, work: 1_000, ..Count::default() };
+    assert!(held_to(&c, 100, 100, 1_000).is_ok());
+    let er = held_to(&c, 100, 100, 1_001).unwrap_err();
+    assert_eq!((er.field, er.limit, er.measured, er.max), ("orders", true, Some(1_001.0), Some(1_000.0)), "{er:?}");
+    let er = held_to(&c, 101, 101, 10).unwrap_err();
+    assert_eq!((er.field, er.limit, er.max), ("orders", true, Some(100.0)), "{er:?}");
+    assert!(held_to(&c, 98, 100, 10).is_err(), "wood other than its branches make");
 }
