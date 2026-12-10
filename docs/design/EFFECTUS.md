@@ -696,7 +696,11 @@ across before B and D are coded (part 4).
 - `source: Source`, for the default, and `range_from: Source`, for the range (they differ often: a
   default chosen by eye inside a range set by a budget). As item A built them, a boolean's and a
   colour's `range_from` is a `Limit`, the format's: `a switch: true or false` (`table::BOOL_RANGE`)
-  and `sRGB #rrggbb, each channel 0 to 255` (`table::COLOUR_RANGE`).
+  and `sRGB #rrggbb, each channel 0 to 255` (`table::COLOUR_RANGE`). An `Own` may say that no
+  reason was ever written (`table::OWN_UNWRITTEN`, which prints `own` as every `Own` does): it is
+  the engine's choice, not a number that claims a source, and every such number is listed, entry by
+  entry, by a test (`the_numbers_whose_reason_was_never_written_are_exactly_the_list`), so that the
+  list only shrinks on purpose.
 - `narrowed: Option<Narrowed>`, a range a choice narrows (1(g)).
 
 Each definition of this schema is built by the build item named for it in part 4, with the test that
