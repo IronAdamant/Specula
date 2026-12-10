@@ -165,12 +165,14 @@ fn every_wheeled_kind_rolls_steers_and_passes_through_nothing() {
 /// wheelbase and overhangs are the Corolla hatchback's and add to its length to the millimetre
 /// (R7-2G Q29 and Q33); at full lock the built inner wheel turns the angle the kind cites (the
 /// Corolla's computed 41.8 degrees, the Isuzu NRR EV's 46.5), within 0.05 degrees, and the outer
-/// wheel the angle the kind's reason states.
+/// wheel the angle the kind's reason states (Q29's 30.5 and 37.1); the car is one car, the Corolla
+/// hatchback's track, width and roof (review rev-machina/2, finding 5), and the truck stands on
+/// the NRR EV's filed track (finding 6).
 #[test]
 fn the_kinds_numbers_hold_their_sources() {
     let style = Style::parse(STYLE).unwrap();
     // (kind, inner angle cited, outer angle stated in the reason), degrees.
-    for (name, inner_cited, outer_stated) in [("small_car", 41.8f32, 30.97f32), ("flatbed_truck", 46.5, 35.39)] {
+    for (name, inner_cited, outer_stated) in [("small_car", 41.8f32, 30.50f32), ("flatbed_truck", 46.5, 37.11)] {
         let e = library::entry(name).unwrap();
         let r = e.resolved().unwrap();
         let x = expand(&r, None, &ByStyle(&style), &e.from()).unwrap();
@@ -180,6 +182,13 @@ fn the_kinds_numbers_hold_their_sources() {
             let size = Json::parse(e.text).unwrap().get("size").and_then(|v| v.get("length")).and_then(|v| v.get("mean")).and_then(Json::as_f64).unwrap();
             assert_eq!((mm(s.get("wheelbase")), mm(s.get("front_overhang")), mm(s.get("rear_overhang")), mm(size)), (2640, 935, 795, 4370));
             assert_eq!(mm(s.get("wheelbase")) + mm(s.get("front_overhang")) + mm(s.get("rear_overhang")), mm(size), "the Corolla's wheelbase and overhangs add to its length");
+            // One car (review rev-machina/2, finding 5): the Corolla's track (Q29), width and roof (Q33).
+            assert_eq!((mm(s.get("track")), mm(s.get("hull_width"))), (1530, 1790), "the Corolla's front track and width");
+            assert_eq!(mm(s.get("deck_height") + 0.95 * s.get("hull_depth") + s.get("cabin_height")), 1460, "the roof at the Corolla's height");
+        } else {
+            // The Isuzu NRR EV's front track, 65.6 in (Q29), on the engine's own 0.43 m wheel (a
+            // specimen holds its metres to a tenth of a millimetre: 1.6662).
+            assert!((s.get("track") - 65.6 * 0.0254).abs() < 5e-5 && s.get("wheel_radius") == 0.43, "the NRR's track: {}", s.get("track"));
         }
         let model = build(&x.recipe, &BuildParams { seed: None, ..BuildParams::new(&style) }).unwrap();
         let set = AnimSet::load(x.anims.as_deref().unwrap(), Skeleton::from_rig(model.rig.as_ref().unwrap()).unwrap()).unwrap();
@@ -298,7 +307,7 @@ fn detail(c: &specula_anim::checks::Check, k: &str) -> f32 {
 /// 48 times a turn (the plan's least). The clip's first and last frame are among those read (review
 /// rev-machina/1, finding 1: the rim's upward acceleration v²/r was once read as slip there).
 /// (Measured 2026-12-11: at most 0.38 of its limit, the 20 m wheel at Froude 2, 1.50 cm/s against
-/// 3.96; the library kinds at most 0.28, the truck at Froude 8; the 2 m wheel at Froude 20 reads
+/// 3.96; the library kinds at most 0.27, the truck at Froude 8; the 2 m wheel at Froude 20 reads
 /// 1.16 cm/s, over the floor, under its limit of 3.96.)
 #[test]
 fn every_library_kind_small_wheels_and_bare_rigs_roll_within_half_their_limit_up_to_froude_20() {
@@ -351,13 +360,13 @@ fn every_library_kind_small_wheels_and_bare_rigs_roll_within_half_their_limit_up
 }
 
 /// A slide of 3 cm/s at Froude 20 fails the cart, the car and the truck: their limits at that
-/// speed are the ratio's, 0.002 of the hub's speed (`√(20 g r)`): 1.25, 1.57 and 1.98 cm/s on
-/// wheels of 0.2, 0.315 and 0.5 m. Each roll is its own exact roll with its wheels said to be
+/// speed are the ratio's, 0.002 of the hub's speed (`√(20 g r)`): 1.25, 1.57 and 1.84 cm/s on
+/// wheels of 0.2, 0.315 and 0.43 m. Each roll is its own exact roll with its wheels said to be
 /// larger by the share that makes the rim slide 3 cm/s behind the ground.
 #[test]
 fn a_slide_of_three_centimetres_a_second_fails_each_library_kind_at_froude_20() {
     let rules = MotionRules::default();
-    for (name, limit) in [("hand_cart", 1.253f32), ("small_car", 1.572), ("flatbed_truck", 1.981)] {
+    for (name, limit) in [("hand_cart", 1.253f32), ("small_car", 1.572), ("flatbed_truck", 1.837)] {
         let e = library::entry(name).unwrap();
         let (exact, anims) = rolled(name, &at_froude(e.text, 20.0));
         let c = check_rolling(&exact, name, exact.id("roll").unwrap(), &rules).checks[0].clone();

@@ -33,14 +33,14 @@ const TABLE: &[(&str, Option<u64>, u64)] = &[
     ("hand_cart", Some(1), 0xc3d37cc174fa17c6),
     ("hand_cart", Some(7), 0x765988440bf78741),
     ("hand_cart", Some(42), 0x394bf8a74e26f138),
-    ("small_car", None, 0x5a29fa2ed9d166d0),
-    ("small_car", Some(1), 0x089787ae44179751),
-    ("small_car", Some(7), 0xc98926ae476d8892),
-    ("small_car", Some(42), 0x73a01ccbb272b236),
-    ("flatbed_truck", None, 0x9d971bcb12ee346d),
-    ("flatbed_truck", Some(1), 0x8c6265b7b487aa79),
-    ("flatbed_truck", Some(7), 0xb76c894701615863),
-    ("flatbed_truck", Some(42), 0x30b31869b01651bf),
+    ("small_car", None, 0xa892096743430295),
+    ("small_car", Some(1), 0x0c2508fa24f3d30e),
+    ("small_car", Some(7), 0x5ca0be45cfa8095d),
+    ("small_car", Some(42), 0x7e3e5e32f5c5a7e9),
+    ("flatbed_truck", None, 0x024bc444b39a1a6d),
+    ("flatbed_truck", Some(1), 0x546fdd0a67bfa6a1),
+    ("flatbed_truck", Some(7), 0xdaa73e69f0653973),
+    ("flatbed_truck", Some(42), 0x8f203a8c56175129),
 ];
 
 fn written(name: &str, seed: Option<u64>) -> u64 {

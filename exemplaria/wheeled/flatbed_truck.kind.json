@@ -15,12 +15,12 @@
   "numbers": {
     "wheelbase": { "mean": 3.7204, "spread": 0.06, "source": "Isuzu NRR EV (2027), wheelbase 176 in = 176 x 0.0254 = 4.4704 m (R7-2G Q29, M3; also 132.5 and 150 in), here to the tandem's middle, where the NRR's one rear axle is; in the plan's terms (to the tandem's first axle) 4.4704 - axle_spread / 2 = 4.4704 - 0.75 = 3.7204 m. The spread of 6 in a hundred is the engine's own" },
     "axle_spread": { "mean": 1.5, "own": "the delivered truck (Isuzu NRR EV, R7-2G Q29) has one rear axle: a rear tandem's axles 1.5 m apart is the engine's own" },
-    "track": { "mean": 2.05, "own": "the engine's own: the Isuzu NRR EV's front track, 65.6 in = 65.6 x 0.0254 = 1.66624 m (R7-2G Q29, M3), is refused by frame_clears_wheels on these single 1 m tyres (0.4 track - r - w/2 keeps 0.0165 m at the mean and breaks at the kind's spreads); the plan has no twin wheels or narrower frame, so the wheels stand outside a heavy body" },
+    "track": { "mean": 1.66624, "source": "Isuzu NRR EV (2027), front axle track (AW) 65.6 in = 65.6 x 0.0254 = 1.66624 m (R7-2G Q29, M3, 'Dimension constants'). On it the frame clears the wheels at the kind's spreads with the engine's own 0.43 m wheel (frame_clears_wheels holds for r up to 0.4387 m with these spreads and a 0.3 m tyre)" },
     "hull_width": { "mean": 2.55, "own": "the delivered truck's width is not in the library: a heavy vehicle's width, just under the New Flyer Xcelsior bus's 102 in (J22-7), taken for a truck's" },
-    "wheel_radius": { "mean": 0.5, "own": "no tyre size is delivered: a 1 m truck tyre, as a 295/80 R22.5" },
+    "wheel_radius": { "mean": 0.43, "own": "no tyre size is delivered: the largest round radius whose frame clears the wheels on the filed track at the kind's spreads (0.4 track (1 - 0.05) >= (r + w/2)(1 + 0.075) holds to 0.4387 m), an 86 cm tyre" },
     "wheel_width": { "mean": 0.3, "own": "no tyre size is delivered: a 30 cm section (single tyres: the plan has no twin wheels)" },
     "clearance": { "mean": 0.28, "own": "no truck's clearance is delivered" },
-    "deck_height": { "mean": 1.06, "own": "the bed's underside 6 cm above the tyres' tops" },
+    "deck_height": { "mean": 1.06, "own": "the bed's underside 20 cm above the tyres' tops (0.86 m), so that the cab's roof stays about 3.2 m up" },
     "hull_depth": { "mean": 0.25, "own": "not in the delivered truck's rows: a bed's floor and its rails" },
     "cabin_height": { "mean": 1.9, "own": "so that the cab's roof is about 3.2 m up, within the 10 to 11 ft of the heavy vehicle in J22-7 (the bus)" },
     "wall_height": { "mean": 0.6, "spread": 0.1, "own": "not in the delivered truck's rows: a bed's sides of about 60 cm" },
@@ -28,7 +28,7 @@
     "rear_overhang": { "mean": 1.6, "own": "not in the delivered truck's rows" },
     "cabin_share": { "mean": 0.245, "own": "not in the delivered truck's rows: a day cab about 2.2 m long" },
     "cabin_place": { "mean": 1.0, "own": "a cab before its bed sits at the front (the plan places it there whatever this says)" },
-    "steer_lock": { "mean": 40.32, "source": "the built inner wheel turns 46.5 deg at full lock, the Isuzu NRR EV's inside wheel cut (R7-2G Q29, M3). The lock is a centreline wheel: cot(lock) = cot(46.5) + track / (2 a), a = 4.4704 m to the tandem's middle: 0.94896 + 2.05 / 8.9408 = 1.17825, 40.322 deg. The outer wheel then turns 35.39 on this track; Q29's ideal-Ackermann outer at 176 in, 37.1 (on 65.6 in), is a comparison" }
+    "steer_lock": { "mean": 41.37, "source": "the built inner wheel turns 46.5 deg at full lock, the Isuzu NRR EV's inside wheel cut (R7-2G Q29, M3). The lock is a centreline wheel: cot(lock) = cot(46.5) + track / (2 a), a = 4.4704 m to the tandem's middle: 0.94896 + 1.66624 / 8.9408 = 1.13533, 41.374 deg. The outer wheel then turns 37.11, Q29's ideal-Ackermann outer at 176 in on 65.6 in, 37.1" }
   },
   "vary": {
     "width": { "spread": 0.02, "own": "a made thing's widths vary little: the engine's choice" },
@@ -37,7 +37,7 @@
   },
   "roles": { "hull": "#c8a030", "panel": "#3c3f42", "glass": "#8fa8b8", "tyre": "#222224" },
   "motion": {
-    "roll": { "froude": 0.5, "own": "a crawl, about 1.6 m/s on a 50 cm wheel (v² = Fr g r)" },
+    "roll": { "froude": 0.5, "own": "a crawl, about 1.45 m/s on a 43 cm wheel (v² = Fr g r)" },
     "steer": {}
   },
   "levels": { "near": 1300 }
