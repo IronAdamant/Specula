@@ -187,7 +187,7 @@ entry with no need can be built on Scintilla as it is.
 | smoke | `steam` | loop | `rate` /s 6 (0.5..40) | P S | none | none |
 | smoke | `smoke_column` | loop | `height` m 12 (3..60) | P | none | E8 |
 | lightning | `lightning` (bolt, `lightning_shot`) | oneshot | `from_height` m 30 (0..300), `reach` m 10 (0.1..100), `temperature` K 30,000 (8,589..30,000), `power` W/m 7.12e5 (3.9e5..1.3e6), `strikes` count 2 (1..3), `turn` deg 16 (0..about 38.8), `scatter` m 0 (0..50), `width` m 0.1 (0.005..1), `branches` count 3 (0..8), `branch_depth` count 2 (1..2), `lean` deg 20 (0..45), `fade_top` ratio 0.15 (0..0.5); refused (`governor_missing`) until the flash governor exists | P L (D, the scorch, and S, `thunder`: deferred, "Lightning, as numbers", "Also left out") | `strike`: deferred to stage 10 (same) | E1, E4, L3 |
-| lightning | `arc` (zap, electric, `lightning_stream`) | beam | `reach` m 1 (0.05..30), `temperature` K 30,000 (8,589..30,000), `turn` deg 16 (as `lightning`), `restrike` s 1.5 (1.0..10), `width` m 0.003 (0.0005..0.3), `glow` m 0.05 (0..0.3), `branches` count 0 (0..8), `branch_depth` count 1 (1..2), `scatter` m 0 (0..5); refused (`governor_missing`) until the flash governor exists | P L | `strike`: deferred to stage 10 ("Lightning, as numbers", "Also left out") | E1, E4, L3 |
+| lightning | `arc` (zap, electric, `lightning_stream`) | beam | `reach` m 1 (0.05..30), `temperature` K 30,000 (8,589..30,000), `turn` deg 16 (as `lightning`), `restrike` s 1.5 (1.0..10), `width` m 0.003 (0.0005..0.3), `glow` m 0.05 (0..0.3), `branches` count 0 (0..8), `branch_depth` count 1 (1..2), `scatter` m 0 (0..5), `duration` s none (0.1..1,000); refused (`governor_missing`) until the flash governor exists | P L | `strike`: deferred to stage 10 ("Lightning, as numbers", "Also left out") | E1, E4, L3 |
 | lightning | `spark_shower` | oneshot | `count` count 40 (5..200), `speed` m/s 3 (0.5..12) | P S | none | none |
 | beam | `laser` | beam | `width` m 0.02 (0.002..0.5), `glow` ratio 1 (0..3), `impact` bool true, `hum` bool true | P L S | heat at the end, optional | E1, E4 |
 | beam | `bolt` (blaster, tracer) | loop (a projectile) | `length` m 0.8 (0.1..5), `width` m 0.04 (0.005..0.3) | P L S | none | E1 |
@@ -2784,8 +2784,7 @@ Nothing of it is built. Round 2 (lane `m6-fx-fulgur`, `a879cee5`) was reviewed
 (`C:/lv/lanes/rev-fxnum2/2/REPORT.md`: six majors, ten minors) and narrowed on the lead's decision
 of 2026-12-10: the text keeps what can be built on the engine's safety model as it stands and moves
 the rest to texts of their own (below). The lightning lines of "Budgets and safety" and the first
-design table's `lightning` and `arc` rows are in line with it. **One point is open, the lead's to
-decide:** an `arc`'s `duration` against Scintilla's `MAX_CYCLES` ("At every corner"). The wind is
+design table's `lightning` and `arc` rows are in line with it. The wind is
 the next section, "Wind, as numbers", and is not part of this text.
 
 The owner, 2026-12-10: "a temporary line would be linked between a caster and a character, or from
@@ -3124,10 +3123,13 @@ under `arc.` where they differ.
 | `branches` | count | look | 0 (own: one channel between two contacts) | 0 .. 8 (limit) | |
 | `branch_depth` | count | look | 1 (own) | 1 .. 2 (own) | |
 | `scatter` | m | look | 0 (own) | 0 .. 5 (own: an arc lands near its contact) | |
+| `duration` | s | look | none: held until removed | 0.1 .. 1,000 (limit: `⌈duration / restrike⌉` cycles within Scintilla's `MAX_CYCLES` 1,000, `effect.rs:18`, at every `restrike` from 1.0 s; the lead, 2026-12-10; the shared `DURATION`'s top, 3,600 s, `table.rs:195`, is not the `arc`'s) | |
 
-`size`, `intensity`, `seed`, `light`, `plane` and `duration` (L5a gives `duration` to a `beam` as to a
-`loop`: `table.rs:217`, `compose.rs:408`, and `edit::duration`, `edit.rs:196-204`, which today writes
-only to rate emitters, sets the strokes' burst's `cycles` to `⌈d / P⌉`). Constants as `lightning`'s
+`size`, `intensity`, `seed`, `light` and `plane`, and `duration` above (L5a gives `duration` to a
+`beam` as to a `loop`: `table.rs:217`, `compose.rs:408`, with the range above; and `edit::duration`,
+`edit.rs:196-204`, which today writes only to rate emitters, sets the strokes' burst's `cycles` to
+`⌈d / P⌉`). An arc meant to last longer than 1,000 s is spawned with no `duration` and removed by
+the game. Constants as `lightning`'s
 under `arc.` (the glow's schedule rows included), except: the strokes' one burst is `{time 0, count 1,
 cycles 0 or ⌈duration / restrike⌉, interval restrike}`, and `arc.channel.lifetime` is `restrike`
 (arguments, not constants); `arc.channel.alpha.between` 0.5 (own: a held arc reads as steadily lit;
@@ -3258,14 +3260,13 @@ each at its corner (c5.out): every length is the caller's at any `size` and with
 `fade_top` 0.5 against L3a's parse limits); the widths at `size` 10 are 10 m and 10 × 5 m for
 `lightning`, 3 m and 3 m for `arc`, against `MAX_SIZE` 50; the light's range 10 × 10 m against 100 m;
 the brightness within the pinned bounds of the constants' table; no time is scaled, and `restrike`'s
-10 s is a lifetime within `MAX_LIFETIME` 10; the particles are 1,280 against 1,500. The fill and
-the measured check are judged by the corner tests themselves. **One relation is open:** an `arc` at
-`duration` 3,600 s (`DURATION`'s top, `table.rs:195`) and `restrike` 1.0 s is 3,600 cycles, over
-Scintilla's `MAX_CYCLES` 1,000 (`effect.rs:18`, parsed at `:615`): cycles fit while `d ≤ 1000 P`,
-which holds at every `duration` only for `restrike` ≥ 3.6 s. What closes it is the lead's to decide
-(for example `arc`'s `duration` narrowed to 1,000 s, or the strokes chained over several bursts, at
-most `MAX_BURSTS` 8, or a higher `MAX_CYCLES`); until then the corner is refused at parse and
-`holds` fails there, so "no relation refuses a corner" is not claimed.
+10 s is a lifetime within `MAX_LIFETIME` 10; the particles are 1,280 against 1,500; an `arc`'s
+strokes are `⌈duration / restrike⌉` cycles against `MAX_CYCLES` 1,000 (`effect.rs:18`, parsed at
+`:615`): at `duration` 1,000 s and `restrike` 1.0 s, `⌈1000 / 1.0⌉` = 1,000 cycles, ending at 999 ×
+1.0 + 1.0 = 1,000 s; at 1,000 s and 10 s, `⌈1000 / 10⌉` = 100 cycles, ending at 99 × 10 + 10 = 1,000 s;
+and at most 1,000 over `restrike` 1.000 to 10.000 by 0.001 in `f32` (c5.out). The fill and the
+measured check are judged by the corner tests themselves. No relation refuses a corner of its own
+box.
 
 ### Not shown before the governor, enforced (L2)
 
@@ -3385,7 +3386,7 @@ the effects lane is merged with the working line.
 - **L2:** nothing.
 - **L3a:** the effects lane's review findings closed (they touch `effect.rs`, `eval.rs`, `pictura.rs`).
 - **L3b:** L3a.
-- **L5a:** L1, L2, L3a and L3b; the schema's B (`Constant`, `Entry.constants`, `Owed`) and C (`Measure`, `MeasureValue::Num`, `Entry.measures`), which build those pieces (the schema's build list, opening paragraph; question 1); and the lead's decision on the open relation ("At every corner").
+- **L5a:** L1, L2, L3a and L3b; the schema's B (`Constant`, `Entry.constants`, `Owed`) and C (`Measure`, `MeasureValue::Num`, `Entry.measures`), which build those pieces (the schema's build list, opening paragraph; question 1);.
 - **L5b:** L5a.
 
 | Item | Files | Tests, each with a seed that fails it | Before the merge |
