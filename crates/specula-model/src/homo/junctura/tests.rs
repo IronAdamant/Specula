@@ -1055,11 +1055,18 @@ fn a_gap_is_refused_with_the_crossing_found_across_it() {
 
 /// Test (viii) of item 2c-2 (FABRICA J2, *Recomputed*): the neck to the head, read by J1 and J2
 /// here only (the build does not read it: the lead's decision), is not read on the median two:
-/// refused `RunEnds` at another's surface, in direction 0. Seed: J2 off (no sample labelled
-/// another's): the median man reads it, 218.176 mm by J1.
+/// refused `RunEnds` at another's surface, in direction 0, with its [`Counts`] pinned (the review
+/// rev-cutis/5, finding 1; measured 2026-12-11, the review's probe read the same): the man's
+/// `another_in_window` 194, `joined_least_outside_in_window` 1,808; the woman's 324 and 1,660;
+/// both `fallback_by_c2` true (each falls back to the greatest `κ_C2,k`, 9.674 and 7.843 mm). The
+/// median two's neck is the one place on the median bodies where the labeller's join with a part
+/// outside `S` is not 0, and the one body of the tests on which `fallback_by_c2` is true: this
+/// pin holds both (seed: `joined_outside` never set). Seed: J2 off (no sample labelled
+/// another's): both medians are refused `RunEnds { k: 0, y: −200.0 mm, why: line_end }`, not
+/// `another`, and fall back to the same widths.
 #[test]
 fn the_neck_to_the_head_ends_at_anothers_surface() {
-    for sex in Sex::BOTH {
+    for (sex, counts, width) in [(Sex::Male, (194, 1_808), 9_674), (Sex::Female, (324, 1_660), 7_843)] {
         let man = median(sex);
         let field = man.field().unwrap();
         let map = rig_map(&field).unwrap();
@@ -1071,6 +1078,8 @@ fn the_neck_to_the_head_ends_at_anothers_surface() {
             Status::Read { .. } => None,
         };
         assert!(matches!(refused, Some(NotRead::RunEnds { k: 0, why: Why::Another, .. })), "{}: the neck to the head: {:?} (width {:.3} mm, {:?})", sex.name(), j.status, j.width * 1e3, j.counts);
+        let want = Counts { c1_split_directions: 0, another_in_window: counts.0, joined_least_outside_in_window: counts.1, fallback_by_c2: true };
+        assert_eq!((j.counts, um(j.width)), (Some(want), width), "{}: the neck to the head's counts and fallback width (µm)", sex.name());
     }
 }
 
