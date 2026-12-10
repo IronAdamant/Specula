@@ -1449,6 +1449,16 @@ exit is bracketed to 2 mm / 2⁴⁰; cujus adds caro's slack itself). `Another` 
 means each part of `S` is left out of the join by a part reading its width below it, which is
 cujus's (ii) for the set; `Joined` counts as the joint's, as a part of `S` takes part there.
 
+*A join with a part outside `S`* (the lead's decision of 2026-12-11, after the review
+`rev-cutis/5`, finding 5). A sample whose kept label is `Joined` with a part outside `S`, inside
+the window, counts as the joint's like any other `Joined` sample, so **a joint's width can be
+shaped by another part's join**. It happens: at the grid's heavy-short corner with thighs +3
+(the shortest stature at the greatest weight), man and woman, 31 samples at each knee are joined
+with a part outside `S`, and the knees read 36.556 mm (the man) and 40.278 mm (the woman). The answer
+says so: `joined_least_outside_in_window` is above 0 (a lower bound: below). **The width stands
+as read and is labelled by that count; whether the binding may use such a width as the joint's
+own is the binding's text to decide** (owed there, not here).
+
 *Why not a step's length.* On one smooth sheet consecutive points lie `Δ √(1 + (da/dy)²)` apart,
 and `da/dy = −(∇G·d)/(∇G·n)` has no bound where the ray grazes the sheet: a Lipschitz constant
 bounds `|∇G|` from above, never from below, so it bounds no ratio of slopes. Over the forty the
@@ -1644,7 +1654,9 @@ margin by at most 2 µm (the review), and no fixed point is needed. Over the who
 steps, which have nothing to do with the joint.
 
 J6. *Gaps judged twice, and C1 skipping pairs across a gap:* subsumed by J2: a gap is judged
-once, by C5's test at `κ_j` (clause (a), which implies the checks at smaller widths), and C1,
+once, at `κ_j`, by J2's clause (a), which refuses every gap of `L` wherever it lies (C5's test as
+built, which refused some gaps and passed others, is deleted: J2, "What a dropped sample can
+hide"), and C1,
 `H_k` and `δ` are read on `L` with every pair across a gap skipped, as the code does for C1 and
 `δ` (the crossing joins the kept samples across a gap, and C2 reads samples: J2).
 
@@ -2387,12 +2399,22 @@ plumbing, but its tests pin weights, so it lands after 2).
      `S` **in the order of the bones' indices** (`Flesh::part_bone`), stopped at the first whose
      label is not `Another` (J2's cost); whether a sample is the joint's does not depend on that
      order, only which label is kept. `why: another` is now given. The labels' count joins the
-     junctura row (xii).
+     junctura row (xii). A bone of `S` with no rule (`cujus` gives one only to a bone with flesh
+     of its own; `caro` accepts a swell on a bone with no sections) refuses the widths by name,
+     `Refused::NoRule { joint, bone }`, never skipped (item 2c-2's fix round; no person has such
+     a bone).
    - *The rest of `Counts`* (per joint, as its definition: each field summed over the joint's
-     eight directions, at most 8 × 801, `u16`; in the joint's answer as `counts`, four numbers,
-     within the answer's ceiling): **`c1_split_directions`**, the directions of the joint in
-     which C1 holds on more than one interval of widths at or above `κ_C2,k` (`H_k ∩ [κ_C2,k, ∞)`
-     has more than one interval: what J1's *Recomputed* counts, 4 of 2,352 joint-directions);
+     eight directions, at most 8 × 801, `u16`; in the joint's answer as `counts`, three counts
+     and a flag, within the answer's ceiling): **`c1_split_directions`**, the directions of the
+     joint in which C1 holds on more than one interval of widths at or above `κ_C2,k`
+     (`H_k ∩ [κ_C2,k, ∞)` has more than one interval), read **on `L`**, as J2 reads everything:
+     0 of the 42 bodies' read joints, as J1's *Recomputed* says in its parenthesis (on the whole
+     line it is 4 of 2,352 joint-directions, body 18's elbows). On `L` it is not 0 everywhere: the
+     review `rev-cutis/5`'s probe read, at the grid's heavy-short female corner (the shortest
+     stature, the greatest weight), 1 split direction at each elbow with no trait, with thighs +3
+     and with hips +3, and 3 at each elbow with chest +3, every one of those joints still read
+     (the review's probe, not held by a test, but for the elbows of the corner with thighs +3,
+     which the test `the_thick_thigh_corner_reads_joined_outside_s_at_its_knees` holds: 1 each);
      `another_in_window`, the samples of another's surface on the whole line inside `[y_p, y_c]`
      or the ramp at `κ_j`; **`joined_least_outside_in_window`**, the samples inside the same
      window whose kept label (the first in `S`'s order that is not `Another`) is `Joined` and
@@ -2403,8 +2425,9 @@ plumbing, but its tests pin weights, so it lands after 2).
      greatest `κ_C2,k` was the greater. (**`past_gap_in_ramp` is not built** (the lead's
      decision of 2026-12-11): it was to count the samples of `L` past a gap in the ramp at
      `κ_j`, but with every gap of `L` refused (J2 (a)) no sample past a gap is ever read; what
-     it was to settle, J2's *Recomputed*, is settled by the grid test (x)'s count of
-     `RunEnds { why: dropped }`. `gaps_passed`, which this list once ended with, went in 2c-1's
+     it was for, J2's *Recomputed*, holds by construction (a read joint has no gap in any
+     direction), and the grid test (x) counts `RunEnds { why: dropped }`, a lower bound of the
+     joints with a gap (below). `gaps_passed`, which this list once ended with, went in 2c-1's
      fix round.)
    - *Tests, each with its seeded fault seen to fail:*
      (v) a list with a sample of another's surface inside the ramp: `RunEnds { why: another }`;
@@ -2428,14 +2451,22 @@ plumbing, but its tests pin weights, so it lands after 2).
      gap is refused, J2 (a), and neither elbow is refused);
      (viii) the neck to the head, read by J1 and J2 in the test only (the build does not read it):
      not read on the median two, `RunEnds` at another's surface, direction 0 (a pin of the lead's
-     decision; seed: J2 off: the median man reads 218.176 mm by J1);
+     decision), with each one's `counts` pinned (item 2c-2's fix round, the review `rev-cutis/5`,
+     finding 1: the man's `another_in_window` 194, `joined_least_outside_in_window` 1,808,
+     `fallback_by_c2` true; the woman's 324, 1,660, true: the one body that holds the labeller's
+     join with a part outside `S` and `fallback_by_c2`) (seed: J2 off: both medians are refused
+     `RunEnds { k: 0, y: −200.0 mm, why: line_end }`, not `another`, and fall back, the man to
+     9.674 mm and the woman to 7.843 mm, J4's greatest `κ_C2,k`; the test fails);
      (x) **an ignored grid test** over the 4,476 bodies of `tests/homo_bodies.rs` (the bodies of
      `the_face_emits_over_review_4s_grid`), counting per joint, from the joint's `Counts` and its
      `Status`: `c1_split_directions`; `C1AtFinal`, `RunEnds` by `why`, `PastCap`, `NoCrossing`
      and `C2PastCap`; `another_in_window` and `joined_least_outside_in_window`;
-     the count of `RunEnds { why: dropped }` (the count that settles J2's *Recomputed*: a
-     direction whose `L` differs from the run of consecutive samples about the joint has a gap,
-     and every gap is refused); J4 fallbacks, and among them `fallback_by_c2`. Its counts are pinned by the coder and given in the
+     the count of `RunEnds { why: dropped }` (the joints whose first refusal is a gap: **a lower
+     bound** of the joints with a gap, as the checks stop at the first refusal, the cap, then
+     direction by direction C2, C1, the gap test and the ramp's ends, so a gap behind an earlier
+     refusal is not counted; what J2's *Recomputed* needs holds by construction, not by this
+     count: a direction whose `L` differs from the run of consecutive samples about the joint has
+     a gap, every gap is refused, so a read joint has no gap in any direction); J4 fallbacks, and among them `fallback_by_c2`. Its counts are pinned by the coder and given in the
      coder's report (the review `rev-cutx/1`: 42 bodies are not enough; body 18, the one
      failure, has a trait its twin of the other sex did not fail on). **Seed:** the gap test
      (J2 (a)) skipped: the count of `RunEnds { why: dropped }` must move; if it moves none over
