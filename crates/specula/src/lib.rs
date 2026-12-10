@@ -1109,6 +1109,18 @@ fn run_with(mut game: Option<Box<dyn Game>>) -> Result<(), String> {
     result
 }
 
+/// The start's hold (docs/design/WORKERS.md, "The start mount lands before tick 1", section 2):
+/// while it is there no tick runs and no call passes the start gate.
+#[derive(Debug)]
+#[allow(dead_code, reason = "the seam: the start mount sets it in build row 1-A")]
+enum StartHold {
+    /// The start mount reads the disk (`landed`: its files are in the store, and the release
+    /// is the next pass's).
+    Reading { since: Instant, landed: bool },
+    /// The start mount ended without landing: nothing ticks and every call is refused.
+    Failed { since: Instant, error: String },
+}
+
 struct Engine {
     gpu: Gpu,
     meshes: ShapeMeshes,
@@ -1327,6 +1339,10 @@ struct Engine {
     game_holds_clock: bool,
     /// What the start-up build (`--run`) could not load, for the hosted game to show.
     run_reports: run_modules::Reports,
+    /// The start's hold on the simulation clock and the start gate, from the start mount's
+    /// begin to its release (docs/design/WORKERS.md, "The start mount lands before tick 1").
+    /// Never the clock's `paused`: neither touches the other.
+    start_hold: Option<StartHold>,
     /// World folders saved in this run, and the identity key that first saved each (its creator
     /// may overwrite it; anyone else needs the lead).
     world_folders: std::collections::BTreeMap<String, String>,
@@ -1595,6 +1611,7 @@ impl Engine {
             script_quit: false,
             game_holds_clock: false,
             run_reports: run_modules::Reports::default(),
+            start_hold: None,
             world_folders: std::collections::BTreeMap::new(),
             commits: authority::CallCommits::default(),
             multi_commit_calls: 0,
@@ -1847,6 +1864,13 @@ impl Engine {
             e = e.with("navmeshes", Json::Arr(meshes.into_iter().filter_map(|m| Some(Json::obj([("path", m.get("path")?.clone()), ("building", m.get("building").cloned().unwrap_or(Json::Null))]))).collect()));
         }
         world_error(&e)
+    }
+
+    /// Once a pass, in each loop, just before its `advance_clock`: whether the start's hold was
+    /// there as the pass began (docs/design/WORKERS.md, "The start mount lands before tick 1",
+    /// section 2). `true` holds the window's input for the rest of the pass.
+    fn start_pass(&mut self) -> bool {
+        self.start_hold.is_some()
     }
 
     /// Turns the real time since the last call into whole ticks and runs them.
@@ -2160,7 +2184,7 @@ impl Engine {
     }
 
     /// The game's per-frame update: input, camera, title.
-    fn game_frame(&mut self, ui: &UiThread, size: (u32, u32), dt: Duration) {
+    fn game_frame(&mut self, ui: &UiThread, size: (u32, u32), dt: Duration, _held: bool) {
         // The window's display (size, the OS's scale for its monitor) before the game lays out.
         self.ui_window(ui.raw, size);
         self.input.clear();
@@ -3027,11 +3051,13 @@ impl Engine {
             }
             self.pump_studio(studio::WINDOW_SHARE, server);
             self.gi_pump();
+            // The start's release, before the clock (it holds the window's input for this pass).
+            let held = self.start_pass();
             self.advance_clock();
             let now = Instant::now();
             let dt = now - last_frame;
             last_frame = now;
-            self.game_frame(ui, size, dt);
+            self.game_frame(ui, size, dt, held);
             // The editor's protocol commands, picks and panels (and its camera).
             self.editor_pump(server);
             let mut next = match &self.game_title {
@@ -3257,6 +3283,8 @@ impl Engine {
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => return Ok(()),
             }
+            // The start's release, before the clock.
+            self.start_pass();
             self.advance_clock();
             self.autosave_if_due();
             self.pump_world_saves();

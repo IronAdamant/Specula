@@ -85,6 +85,7 @@ const FIELDS: &[(&str, Class)] = &[
     ("game_module_events", NoIds("the hosted game's events for the modules, waiting for the next tick: names and plain values")),
     ("game_clock_told", NoIds("whether the clock was paused when the hosted game was last told")),
     ("run_reports", NoIds("lines for a person: what the start-up build could not load")),
+    ("start_hold", NoIds("the start's hold: a time, a flag and an error")),
     ("playtest_pumping", NoIds("a flag: a playtest is serving its own steps now")),
     ("game_clock_held", NoIds("the hosted game's last wish for the clock from while a playtest had it")),
     ("script_clock", NoIds("whether the hosted game has its run's clock running, under a script (--script)")),
