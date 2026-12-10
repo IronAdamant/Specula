@@ -22,29 +22,35 @@ written, the day before goes to the history file, word for word.**
   cap they are make mistakes over it; a limit is kept from outside the agent). What still limits
   a wave: the machine's memory (a commit limit of about 35.6 GB; the page file is the owner's
   to set), one builder a worktree, and the gate, which runs one at a time on the working line.
-  **Where the wave stands, evening of 2026-12-10** (each report is in the scratch folder named,
-  under `C:/lv/lanes/`; nothing merges until a model that wrote none of it says so; on the line
-  since `1f7be6d1` are only section 11's texts after review 22, `64887d10`, and this page):
-  - *coded, review or merge next:* the lips (`m6-homo`, `C:/sl-homo`; `homo/58`); the toes'
-    joints, build item 24b, from a text reviewed to "build 24b from it" (`m6-digiti`,
-    `D:/sl-toes`; `digiti/5`); the brow's rule, BR7 (`m6-supercilium`, `D:/sl-brow`; `brow/5`:
-    the text's four fixes were read by the lead from the diff, the Ranges rule's new sentence
-    is the lead's and reviewed by nobody, and the coder pins 78; 165 and stops if it differs);
-    the skin's item 2, `homo/junctura.rs` (`m6-cutis`, `C:/sl-nerv3`; in review, `rev-cutis/2`;
-    its batch never ran the workspace's tests or clippy); the fingers' cost fix after review 23
-    (`Hand::of` cost 0.35 s and the grid test 59 minutes: `m6-manus-celer`, `D:/sl-rev2`;
-    `manus/1`), to merge first;
-  - *the mesh's faults measured before any mesher code* (NERVUS section 8a, `m6-nexus`,
-    `C:/sl-nexus`): round 1 reviewed (`rev-nexus/1`: the bound and the search box sound, the
-    rules "fix first"), round 2 `e735ca9a` in review; 8a.1, the nearest point on a mesh, being
-    coded (`m6-proximus`, `C:/sl-prox`);
-  - *effects as numbers* (EFFECTUS.md; both branches cut from `m6-fx`): the schema and fire
-    (`m6-fx-numeri`, `C:/sl-fxnum`: round 2 `2147abc4` in review; the default fire's heat is
-    owed until the drawn flame is measured); lightning and wind (`m6-fx-fulgur`,
-    `C:/sl-fxnum2`: round 1 "fix first", `rev-fxnum2/1`; round 2 of lightning is being written
-    as one discharge linked between two followed ends);
-  - *brought level with the line, to be reviewed after:* `m6-formae5`, `m6-elementa-engine`,
-    `m6-machina`, `m6-arbor` (builds in `D:/tg/`); `m6-fx` and `m6-margo` wait for memory;
+  **Where the wave stands, 23:00 on 2026-12-10** (each report is in the scratch folder named,
+  under `C:/lv/lanes/`; nothing merges until a model that wrote none of it says so):
+  - *merged, not gated:* the fingers' cost fix (`m6-manus-celer`, `b9165cf0`: the depths from a
+    typed table, the grid test 915 s where it took 3,537; review 23's second-round texts owed);
+  - *the person:* the lips in review (`rev-homo/58`; clippy fails on three test lines); the
+    toes' joints, item 24b, coded (`m6-digiti`, `D:/sl-toes`, `61bcac24`) and in review
+    (`rev-digiti/2`; the text's `R` has a sign error); the brow's rule, BR7, being coded
+    (`m6-supercilium`, `D:/sl-brow`); the skin's widths (`homo/junctura.rs`): the code's fix
+    round (`m6-cutis`, `C:/sl-nerv3`, `ac021bc0`) reviewed (`rev-cutis/3`), and J1 to J9's text
+    after three reviews (`m6-cutis-textus`, `C:/sl-cutx`, `a38e46c7`; the last ten fixes read by
+    the lead only): 2c-1 (the whole line, no labels) being coded, then 2b and 2c-2 (labels);
+  - *the mesh's faults measured before any mesher code* (NERVUS section 8a; text on `m6-nexus`,
+    `C:/sl-nexus`, corrections owed after the three reviews): item 5, one face's verdict
+    (`m6-inversa`, `C:/sl-inv`, `42798a71`), in review; item 6, distances at the nodes
+    (`m6-vinculum`, `C:/sl-vinc`, `bc137b7d`), in its last batch; 8a.1, the nearest point
+    (`m6-proximus`, `C:/sl-prox`, `5aa3f594`), in review (`rev-prox/1`);
+  - *effects as numbers* (EFFECTUS.md; branches cut from `m6-fx`): the schema's items A and D
+    (`m6-fx-numeri`, `C:/sl-fxnum`, `4b06e508`) reviewed "merge after these fixes"
+    (`rev-fxnum/3`), the eleven with a finisher; lightning's text (`m6-fx-fulgur`,
+    `C:/sl-fxnum2`, `34f0e871`) after five reviews: L1 and L2 "build from it", L3a and L5a
+    after round 6's eight minor fixes (read by the lead only), L3b and L5b after those; L2
+    coded (`m6-fx-l2`, `C:/sl-fxl2`, `fe64aced`), in review. **Both lightning entries stay
+    refused until the flash governor exists and a line's drawn width follows its live
+    length** (review 5: 1.5 to 96 screens of overdraw otherwise). Wind's fix round is owed;
+  - *fix rounds:* machines (`m6-machina`: the review's four fixes and the slip limit made, the
+    last batch running); trees (`m6-arbor`: the last batch, one model test failing, not yet
+    named); the shape library (`m6-formae5`: findings 1, 2, 3 and 7 with a builder; 4, 5, 6, 8
+    and 10 next); Elementa in the engine (`m6-elementa-engine`: slice 9 not committed); `m6-fx`
+    and `m6-margo` not started (builds in `C:/tg/` and `D:/tg/`);
   - *surveys:* `survey/1` (the unmerged lanes, the hardening list), `survey/2`, `survey/3`.
 - **Where the line is.** Pushed five times on 2026-12-09 at the owner's word; the fifth push
   carries this line, so `origin/main` is the commit that holds it unless `git log origin/main..`
@@ -53,8 +59,10 @@ written, the day before goes to the history file, word for word.**
   itself). The last full gate passed on `7be43bf4` (4,513 tests); the texts after it passed the
   sized gate (`3a03cdf5`, `4eae7473`, `2f7e6bf1`), and so did this page's cut with the agents'
   definitions and AGENTS.md's "Agent tools" (`c3bf896f`: the workspace's tests once and clippy,
-  4,513 tests). Since the fifth push the line carries `64887d10` and this page's commits: not
-  pushed, and not gated (they go through the gate with the first code merge). The live checks were last run whole on 2026-11-21 (71 of 72), and in part since.
+  4,513 tests). Since the fifth push the line carries `64887d10`, a research file's correction
+  (`157e121c`), the first code merge (`b9165cf0`) and this page's commits: not pushed, and not
+  gated (the full gate is owed, and runs when the wave's builds leave it the memory). The live
+  checks were last run whole on 2026-11-21 (71 of 72), and in part since.
 - **The direction, in the owner's words** (each by date in the history file).
   - *What is being built:* the libraries and the rest of part 4 ("do not push into part 5. I want
     libraries set up", 2026-11-27); "maths as focus for all of this. Generator on generator,
