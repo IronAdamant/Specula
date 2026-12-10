@@ -760,7 +760,8 @@ after the others, its name at the end of the `use {...}` line, its arm in the di
   holds it), and the spruce's silhouette, averaged over the bearings, narrows tenth by tenth
   from its crown's base to its top. **The trunk meets the ground in a flare**: `1 + flare`
   wider at the ground as `(1 - y/h)³` over `flare_height` (at most three quarters of breast
-  height), with three to five buttress lobes by the seed; the trunk's sides are by its foot's
+  height), with two to five buttress lobes by the seed (two on a trunk of fewer than twelve sides:
+  at most a quarter of the sides); the trunk's sides are by its foot's
   girth (one every 6 cm, 10 to 32) and its foot is sunk so the lean takes its highest point to
   the ground. **Radii are the pipe
   model's**: every branch carries its own foliage as four pipes and its children's, `r^Δ` past
@@ -819,7 +820,7 @@ after the others, its name at the end of the `use {...}` line, its arm in the di
   0.58 and 0.61 are stand-grown, S24). (Before the fourth slice the heights and crowns were the
   engine's medians from those quantiles, times or divided by 1.39.) The flares are the engine's
   own fits to Wharton 1984's stump against DBH at 1 ft (E2 7a: 1.14, 1.07 and 1.15 at the
-  kinds' DBH), the lobes' three to five from Wang et al. 2025 (E2 7b, tropical), the spruce's branch angle from Budeanu et al. 2012
+  kinds' DBH), the lobes' three to five from Wang et al. 2025 (E2 7b, tropical; two where the trunk has fewer than twelve sides), the spruce's branch angle from Budeanu et al. 2012
   (S11), divergence angles from Okabe 2015 and ABOP (S13, S2), the pipe exponent from ABOP and
   Eloy 2011 (S2, S5), leaf and needle lengths from Flora of North America (E2 §3). Branch counts,
   every other angle, tropism, lean and the cards are the engine's own, each with its anchor: no
