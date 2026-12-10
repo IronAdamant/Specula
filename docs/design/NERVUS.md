@@ -1880,8 +1880,14 @@ what the count gives, which covers the terms of second order.
   length, 0 included, reads within `e_e`. The corners' regions are the edges' clamped ends.
 - **The face.** `n = (v₁ − v₀) × (v₂ − v₀)`, `Ñ = |(v₁ − v₀) ⊠ (v₂ − v₀)|`, and the face's shape number
   `κ = Ñ / (|n̂| − 2⁻⁵⁰ Ñ)` rounded up (`|n̂ − n| ≤ 8u Ñ < 2⁻⁵⁰ Ñ`), infinite where that denominator
-  is not positive (the area not certified above 0); `κ ≥ 1`, and it is about the longest edge over
-  the least altitude. For each edge `i` (`v_i → v_{i+1}` in the face's winding), `s_i = n · ((v_{i+1}
+  is not positive (the area not certified above 0); `κ ≥ 1`. **`κ` is the cross product's condition as it is
+  computed in the model's axes, not the face's shape** (the coder's find of 2026-12-10, written here
+  by the lead, not reviewed): with `a`, `b` the two edges, `Ñ² = Σ (|a_j b_k| + |a_k b_j|)² ≤ 2 |a|²
+  |b|²`, so `κ` is at most about `√2` over the sine of the angle at `v₀` and is large only for a thin
+  face; but a face however thin whose edges lie in a coordinate plane has one product only, nothing
+  cancels, and `κ` is 1 (the sliver `(0,0,0)`, `(1,0,0)`, `(0.5, 2⁻²², 0)` read `κ` =
+  1.000000000000005). There the certified test is used, and rightly: the cross product is as exact
+  as the bound needs. For each edge `i` (`v_i → v_{i+1}` in the face's winding), `s_i = n · ((v_{i+1}
   − v_i) × (y − v_i))`: all three are positive exactly when `y`'s foot `p` on the face's plane lies
   inside `T` (the part of `y − p` along `n` drops out of the triple product). Computed, `|ŝ_i − s_i|
   ≤ ε_i = 2⁻⁴⁸ Ñ |(v_{i+1} − v_i) ⊠ (y − v_i)|` (about `13u` of it: `n`'s, the cross product's and the
@@ -2198,7 +2204,9 @@ and 8a.6 after round 2's fixes (made, and read by the lead from the diff).
   `η_M`; a lat-long ball's vertices and face centroids against the closed form, each closed-form
   distance inside its interval; **faces of no area**: three collinear corners, two corners the same,
   all three the same (each interval holds the closed-form distance to the segment or the point, and
-  nothing reads NaN); **a sliver below the floor** (altitude `2⁻²² ℓ`, so `κ > κ₀`) with the point
+  nothing reads NaN); **a sliver below the floor** (altitude `2⁻²² ℓ`, **turned off the axes** so
+  that `κ > κ₀`, which the test asserts before it reads; and the same sliver lying in a coordinate
+  plane, where `κ` is 1 and the certified test is used: the same assertion on both) with the point
   at its incentre in its plane (true distance 0 up to the point's own rounding, which the test
   bounds: `lo_T` at most that bound); a ray through a shared edge and
   through a vertex hits once; a closed ball's winding 1 inside and 0 outside; two balls one inside
