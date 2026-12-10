@@ -265,6 +265,12 @@ written, the day before goes to the history file, word for word.**
     played in the engine; the captures read by a sight-skeptic with the numbers beside them. The
     body is still a slab: the step loads the whole chain once, and a join width that cannot be
     used is a finding of it, not a failure.
+    With it, as text first (agreed with the owner, 2026-12-11: maths is necessary, and this is
+    what makes it say more): the measures of a bend, each joint through its range (a part's
+    volume kept, no face through another, the sharpest fold, the stretch of faces), a
+    comparison with the reference models as numbers, and the rule that a fault a viewer finds
+    and the numbers missed becomes a measure. The bend's measures decide step 2: mend the grid
+    mesher, or build the mesh on the skeleton's rings with the field giving the shape.
   2. The mesher's first mend, from the nodes: the cell size planned from the thicknesses the
     nodes carry, as reviewed text first, aimed at the faults that show when the body bends.
     8a.5, 8a.6 and 8a.2b are built only as this step needs them.
