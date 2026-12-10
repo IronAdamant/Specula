@@ -191,7 +191,7 @@ fn check_built(what: &str, s: &Spec, d: u32, b: &Built) {
     // builds most of its cases at.)
     if m.faces.len() <= 20_000 {
         let folds = m.face_turned_in();
-        assert!(folds.holds(), "{what}: the fold check: {folds:?}");
+        assert!(folds.holds() && folds.diagnostic_clean(), "{what}: the fold check: {folds:?}");
     }
     for (fi, f) in m.faces.iter().enumerate() {
         if let Some(ns) = &f.normals {
@@ -1073,7 +1073,7 @@ fn the_fold_check_finds_a_fold_at_every_scale() {
         let good = prism(std::slice::from_ref(&stair), t);
         assert_eq!(good.validate(0), Ok(()), "the stair at {t:?}");
         let f = good.face_turned_in();
-        assert!(f.holds() && f.asked == good.faces.len(), "the stair at {t:?}: {f:?}");
+        assert!(f.holds() && f.diagnostic_clean() && f.asked == good.faces.len(), "the stair at {t:?}: {f:?}");
         let mut bad = good.clone();
         let cap = bad.faces.len() - 1;
         bad.faces[cap].verts.reverse();
@@ -1081,13 +1081,13 @@ fn the_fold_check_finds_a_fold_at_every_scale() {
         let good_box = prism(std::slice::from_ref(&square), s);
         assert!(good_box.validate(0).is_ok());
         let f = good_box.face_turned_in();
-        assert!(f.holds() && f.asked == 6, "a box at {s:?}: {f:?}");
+        assert!(f.holds() && f.diagnostic_clean() && f.asked == 6, "a box at {s:?}: {f:?}");
         let mut bad_box = good_box.clone();
         bad_box.faces[2].verts.reverse();
         assert_eq!(bad_box.face_turned_in().turned_in, Some(2), "a box with a face reversed at {s:?}");
         let two = prism(&[lower.clone(), upper.clone()], s);
         let f = two.face_turned_in();
-        assert!(f.holds(), "the bow-tie's two lobes wound outward at {s:?}: {f:?}");
+        assert!(f.holds() && f.diagnostic_clean(), "the bow-tie's two lobes wound outward at {s:?}: {f:?}");
         let bow = prism(&[lower.clone(), inside_out.clone()], s);
         assert!(bow.measures().size.unwrap() > 0.0);
         let f = bow.face_turned_in();
@@ -1137,6 +1137,6 @@ fn the_fold_check_passes_the_long_solids() {
         let m = mesh_of(&b);
         let f = m.face_turned_in();
         let every = m.faces.len().div_ceil(crate::mesh::TURNED_IN_FACES);
-        assert!(f.holds() && f.asked == m.faces.len().div_ceil(every), "{name} {given:?} at detail {d}: {f:?}");
+        assert!(f.holds() && f.diagnostic_clean() && f.asked == m.faces.len().div_ceil(every), "{name} {given:?} at detail {d}: {f:?}");
     }
 }

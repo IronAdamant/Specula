@@ -48,7 +48,7 @@ fn check_body(what: &str, s: &Spec, wall: f64, floor: f64) {
     assert_eq!((c.points, c.parts), (m.points.len() as u64, m.faces.len() as u64), "{what}: the count before building");
     m.validate(0).unwrap_or_else(|f| panic!("{what}: {f:?}"));
     let folds = m.face_turned_in();
-    assert!(folds.holds(), "{what}: the fold check: {folds:?}");
+    assert!(folds.holds() && folds.diagnostic_clean(), "{what}: the fold check: {folds:?}");
     if m.faces.len() <= 4000 {
         assert_eq!(m.self_crossing(), None, "{what}: two faces cross");
     }
@@ -151,7 +151,7 @@ fn vessels_build_across_their_ranges() {
                             assert_eq!((c.points, c.parts), (m.points.len() as u64, m.faces.len() as u64), "{what}: the handle's count");
                             m.validate(0).unwrap_or_else(|f| panic!("{what}: the handle: {f:?}"));
                             let folds = m.face_turned_in();
-                            assert!(folds.holds(), "{what}: the handle: the fold check: {folds:?}");
+                            assert!(folds.holds() && folds.diagnostic_clean(), "{what}: the handle: the fold check: {folds:?}");
                             assert_eq!(m.self_crossing(), None, "{what}: the handle crosses itself");
                         }
                     }

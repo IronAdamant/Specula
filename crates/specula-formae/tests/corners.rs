@@ -312,7 +312,7 @@ fn solids(n_sets: usize, least: usize) {
                 // No face turned in (each face asks the whole surface: at one detail a set).
                 if detail == 9 {
                     let folds = b.face_turned_in();
-                    if !folds.holds() {
+                    if !(folds.holds() && folds.diagnostic_clean()) {
                         gather(&mut faults, w.name(), format!("{what}: the fold check: {folds:?}"));
                     }
                 }

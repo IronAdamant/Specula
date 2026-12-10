@@ -319,7 +319,7 @@ fn a_body_turned_inside_out_is_found_wherever_it_sits() {
     pts.extend(tp);
     let m = mesh(pts, faces);
     let r = m.face_turned_in();
-    assert!(r.turned_in.is_some() && !r.holds(), "a ball and an inside-out tetrahedron: {r:?}");
+    assert!(r.turned_in == Some(at) && !r.holds(), "a ball and an inside-out tetrahedron (its first face {at}): {r:?}");
     // (And inside out where it sits: in a cavity, a ball wound inward.)
     let cavity_turned = join(vec![ball([0.0; 3], 1.0, 16, 12, true), ball([0.0; 3], 0.9, 16, 12, false), ball([0.0; 3], 0.5, 16, 12, false)]);
     assert!(cavity_turned.face_turned_in().turned_in.is_some(), "an inside-out ball in a cavity");
@@ -332,7 +332,9 @@ fn a_body_turned_inside_out_is_found_wherever_it_sits() {
         ("a ball inside a ball, both outward (overlapping, not folded)", join(vec![ball([0.0; 3], 1.0, 16, 12, true), ball([0.0; 3], 0.5, 16, 12, true)])),
     ] {
         let r = m.face_turned_in();
-        assert_eq!(r.turned_in, None, "{what}: {r:?}");
+        assert!(r.turned_in.is_none() && r.holds(), "{what}: {r:?}");
+        // (Bodies that overlap are said as such, and only they.)
+        assert_eq!(r.overlapping.is_some(), what.contains("overlapping"), "{what}: {r:?}");
     }
     let r = join(vec![boxm([0.0; 3], [1.0; 3]), turned(boxm([2.0, 0.0, 0.0], [3.0, 1.0, 1.0]))]).face_turned_in();
     assert!(r.turned_in.is_some(), "a right box beside an inside-out one: {r:?}");

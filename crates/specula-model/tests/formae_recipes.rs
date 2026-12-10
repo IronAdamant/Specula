@@ -429,7 +429,7 @@ fn the_pictured_vessels_build_whole_with_their_normals_outward() {
             let lib = as_library_mesh(&m.lods[0]);
             assert_eq!(bodies_of(&lib).len(), 1, "{what}: a part in more than one body");
             let folds = lib.face_turned_in();
-            assert!(folds.holds(), "{what}: the fold check: {folds:?}");
+            assert!(folds.holds() && folds.diagnostic_clean(), "{what}: the fold check: {folds:?}");
         }
         // The parts together: every body meets another, and every normal is outward.
         let list: Vec<String> = parts.iter().enumerate().map(|(i, p)| format!(r#"{{ "name": "p{i}", "material": "stone", "shape": {p} }}"#)).collect();

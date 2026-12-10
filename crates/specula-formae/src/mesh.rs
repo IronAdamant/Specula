@@ -682,6 +682,125 @@ impl Mesh {
         w / (4.0 * PI) > 0.5
     }
 
+    /// The bodies of the mesh: its faces joined by the points they share (by index), each body's
+    /// faces in order, the bodies in the order of their first faces.
+    pub fn bodies(&self) -> Vec<Vec<usize>> {
+        fn root(p: &mut [usize], mut x: usize) -> usize {
+            while p[x] != x {
+                p[x] = p[p[x]];
+                x = p[x];
+            }
+            x
+        }
+        let mut parent: Vec<usize> = (0..self.points.len()).collect();
+        for f in &self.faces {
+            for w in f.verts.windows(2) {
+                let (a, b) = (root(&mut parent, w[0] as usize), root(&mut parent, w[1] as usize));
+                parent[a] = b;
+            }
+        }
+        let mut of_root: Vec<usize> = vec![usize::MAX; self.points.len()];
+        let mut out: Vec<Vec<usize>> = Vec::new();
+        for (fi, f) in self.faces.iter().enumerate() {
+            let Some(&v) = f.verts.first() else { continue };
+            let r = root(&mut parent, v as usize);
+            if of_root[r] == usize::MAX {
+                of_root[r] = out.len();
+                out.push(Vec::new());
+            }
+            out[of_root[r]].push(fi);
+        }
+        out
+    }
+
+    /// Rule 4 of [`Mesh::face_turned_in`]: the first face of the first body turned inside out
+    /// where it sits, if any; counts the bodies, those it could not judge and the first that
+    /// overlaps another into `out`.
+    fn body_turned(&self, cut: &[(u32, [u32; 3])], out: &mut Folds) -> Option<usize> {
+        let bodies = self.bodies();
+        out.bodies = bodies.len();
+        let mut body_of = vec![0usize; self.faces.len()];
+        for (b, fs) in bodies.iter().enumerate() {
+            fs.iter().for_each(|&f| body_of[f] = b);
+        }
+        let mut tris_of: Vec<Vec<Sharp>> = (0..bodies.len()).map(|_| Vec::new()).collect();
+        for (f, t) in cut {
+            tris_of[body_of[*f as usize]].push(Sharp::of(t.map(|v| self.p(v))));
+        }
+        for (b, mine) in tris_of.iter().enumerate() {
+            let first = bodies[b][0];
+            let Some(o) = mine.first().map(|t| t.p[0]) else {
+                out.bodies_unjudged += 1;
+                out.first_unjudged_body.get_or_insert(first);
+                continue;
+            };
+            // Its signed volume (six times): each triangle's share `(p_k − o) · n`, its normal
+            // `n` taken across its widest corner `k` (from its own edges, the shorter two: a
+            // sliver's two long edges would make the permanent their product, not its area's
+            // size), and a true bound on its rounding: each triple product of differences within
+            // ROUND of its permanent, and the sum's additions an ε each of the permanents' sum.
+            let (mut v6, mut perm) = (0.0, 0.0);
+            for t in mine {
+                let a = sub3(t.p[t.k], o);
+                v6 += dot3(a, t.n);
+                perm += dot_abs(a, t.np);
+            }
+            let err = (ROUND + mine.len() as f64 * f64::EPSILON) * perm;
+            if v6.is_nan() || v6.abs() <= err {
+                out.bodies_unjudged += 1;
+                out.first_unjudged_body.get_or_insert(first);
+                continue;
+            }
+            let own = if v6 > 0.0 { 1 } else { -1 };
+            // The winding number of the other bodies at a point of this one: at the centroid of
+            // one of its largest triangles that lies off their surfaces (a body that touches
+            // another has some on it), read where it is within a quarter of a whole number. A
+            // point is on a triangle (in it, or on its edge) where the triple product is within
+            // its rounding of 0 and the denominator not past its own (the solid angle there is
+            // ±2π by the sign of a zero, so the point is not read).
+            let around = if bodies.len() == 1 {
+                Some(0)
+            } else {
+                let mut by_area: Vec<&Sharp> = mine.iter().collect();
+                by_area.sort_by(|x, y| y.a2.total_cmp(&x.a2));
+                by_area.iter().take(BODY_POINTS).find_map(|t| {
+                    let g = scale3(add3(add3(t.p[0], t.p[1]), t.p[2]), 1.0 / 3.0);
+                    let mut w = 0.0;
+                    for (f, t) in cut {
+                        if body_of[*f as usize] != b {
+                            let [a, b, c] = t.map(|v| sub3(self.p(v), g));
+                            let (la, lb, lc) = (len3(a), len3(b), len3(c));
+                            let num = dot3(a, cross3(b, c));
+                            let den = la * lb * lc + dot3(a, b) * lc + dot3(a, c) * lb + dot3(b, c) * la;
+                            if num.abs() <= ROUND * dot_abs(a, cross_perm(b, c)) && den <= 4.0 * ROUND * la * lb * lc {
+                                return None;
+                            }
+                            w += 2.0 * atan2(num, den);
+                        }
+                    }
+                    let w = w / (4.0 * PI);
+                    let k = floor(w + 0.5);
+                    ((w - k).abs() < 0.25).then_some(k as i64)
+                })
+            };
+            let Some(w) = around else {
+                out.bodies_unjudged += 1;
+                out.first_unjudged_body.get_or_insert(first);
+                continue;
+            };
+            // Inside it the winding number is the other bodies' and its own: below 0, it is
+            // turned inside out (outside everything, or in a cavity wound the wrong way); over
+            // 1, it overlaps another body (a ball in a ball, both outward), which is not a fold.
+            if w + own < 0 {
+                return Some(first);
+            }
+            if w + own > 1 {
+                out.overlapping.get_or_insert(first);
+            }
+        }
+        None
+    }
+
     /// Whether a face is turned in (the fold check).
     ///
     /// A face is **turned in** when any of these holds (the first found is named):
@@ -698,12 +817,33 @@ impl Mesh {
     ///    point on an edge) is passed: it has no side.
     /// 3. **A normal given at a corner at or behind the face's plane** (its cosine with the face's
     ///    unit normal at most 0, as [`Mesh::validate`] holds).
-    /// 4. **The face's front is not outside**: the winding number at a point just off the face's
-    ///    front is not 0 (outside a solid it is 0; inside one 1; inside a body wound inside out
-    ///    −1). It is counted as the signed crossings of a ray from the point to past the mesh
-    ///    (+1 through a triangle from its back to its front, −1 the other way).
+    /// 4. **A body turned inside out where it sits** (a body: faces joined by the points they
+    ///    share, [`Mesh::bodies`]): its signed volume, decided past a true bound on its rounding,
+    ///    gives its own sign (+1 wound outward, −1 inward), and the winding number of the other
+    ///    bodies at a point of it (the centroid of one of its [`BODY_POINTS`] largest triangles
+    ///    that lies off their surfaces) says what it sits in; inside it the two add up to the
+    ///    winding number, and below 0 the body is turned (its first face is named). So a cavity
+    ///    (a body wound inward inside another) is sound, and a body inside out is found whatever
+    ///    it sits in and however many faces the mesh has. A body whose volume is within its
+    ///    rounding of 0, or none of whose points is read, is counted in
+    ///    [`Folds::bodies_unjudged`]. A body inside another wound the same way (the sum over 1:
+    ///    two balls one in the other, both outward) **overlaps** it: named in
+    ///    [`Folds::overlapping`], not a fold and not in the verdict (a build of one thing has no
+    ///    two bodies that overlap, and its own checks say so; the fold check says only where).
     ///
-    /// **Rule 4 is measured alike at any size and any proportion** (a cylinder 1e8 times longer
+    /// And beside them **the faces that cross** ([`Mesh::self_crossing`]), in [`Folds::crossing`].
+    /// Rules 1 to 4 and the crossing are the verdict ([`Folds::holds`]): each reads every face,
+    /// and each sign it decides is decided past a true bound on its rounding.
+    ///
+    /// **A diagnostic, never a verdict: the face's front is not outside** ([`Folds::front_inside`]):
+    /// the winding number at a point just off the face's front is not 0 (outside a solid it is 0;
+    /// inside one 1; inside a body wound inside out −1). It is counted as the signed crossings of
+    /// a ray from the point to past the mesh (+1 through a triangle from its back to its front,
+    /// −1 the other way). Being sampled on a large mesh, it can pass a face it did not ask; it
+    /// sees a lobe turned inside out within one body (a section crossing itself at a point),
+    /// which rule 4 reads as one body.
+    ///
+    /// **The diagnostic is measured alike at any size and any proportion** (a cylinder 1e8 times longer
     /// than wide; a wire 1e-4 thick wound 1e4 wide; a stair 1e8 times taller than deep). Every
     /// test in it is a sign: of a point's offset from a triangle's nearest corner against the
     /// triangle's normal (taken across its widest corner), of the ray against an edge, or, seen
@@ -727,10 +867,12 @@ impl Mesh {
     /// point is decided to be in front of that triangle (rounding of the point, about `ε` times
     /// the size of its coordinates, did not put it on or behind it: so the step is more than
     /// that) and one of the six rays is decided at every triangle. A face not judged is counted
-    /// in [`Folds::unjudged`] and the first is named, never passed in silence. Rule 4 asks the
-    /// whole surface for each face, so a mesh of more than [`TURNED_IN_FACES`] faces is asked at
-    /// that many spread evenly through it ([`Folds::asked`]); rules 1 to 3 read every face. For
-    /// tests and checks, not for every build: rule 4 costs about `asked × triangles × 2`.
+    /// in [`Folds::unjudged`] and the first is named, never passed in silence. The diagnostic
+    /// asks the whole surface for each face, so a mesh of more than [`TURNED_IN_FACES`] faces is
+    /// asked at that many spread evenly through it ([`Folds::asked`]); rules 1 to 4 read every
+    /// face. For tests and checks, not for every build: the diagnostic costs about
+    /// `asked × triangles × 2`, rule 4 about `bodies × BODY_POINTS × triangles` where there is
+    /// more than one body.
     pub fn face_turned_in(&self) -> Folds {
         let mut out = Folds::default();
         // Rule 1: an edge run the same way twice.
@@ -786,7 +928,14 @@ impl Mesh {
                 }
             }
         }
-        // Rule 4: the front of a face is outside.
+        // The faces that cross (a tree of boxes).
+        out.crossing = self.self_crossing();
+        // Rule 4: every body the right way out where it sits.
+        if let Some(fi) = self.body_turned(&cut, &mut out) {
+            out.turned_in = Some(fi);
+            return out;
+        }
+        // The diagnostic (never a verdict): the front of a face is outside, at faces sampled.
         let tris: Vec<Sharp> = cut.iter().map(|(_, t)| Sharp::of(t.map(|v| self.p(v)))).collect();
         let mut own: Vec<Vec<usize>> = vec![Vec::new(); self.faces.len()];
         for (i, (fi, _)) in cut.iter().enumerate() {
@@ -837,7 +986,7 @@ impl Mesh {
                 }
                 Some(0) => {}
                 Some(_) => {
-                    out.turned_in = Some(fi);
+                    out.front_inside = Some(fi);
                     return out;
                 }
             }
@@ -911,8 +1060,7 @@ fn sign_past(v: f64, err: f64) -> i32 {
 /// plain triple product (a cylinder 1e-4 wide and 1e4 tall read 0.52 a hair outside its side).
 pub(crate) struct Sharp {
     p: [P3; 3],
-    /// The corner its normal is taken across (read by the tests).
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// The corner its normal is taken across.
     k: usize,
     n: P3,
     /// The permanent of its normal's cross product ([`cross_perm`]): what bounds the normal's
@@ -1057,11 +1205,26 @@ impl Sharp {
 /// What [`Mesh::face_turned_in`] found.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Folds {
-    /// The first face found turned in (the check stops there).
+    /// The first face found turned in by rules 1 to 4 (the check stops there).
     pub turned_in: Option<usize>,
-    /// How many faces the winding number was asked about (rule 4), up to [`TURNED_IN_FACES`].
+    /// The first two faces found to cross ([`Mesh::self_crossing`]).
+    pub crossing: Option<(usize, usize)>,
+    /// How many bodies rule 4 read.
+    pub bodies: usize,
+    /// How many of those it could not judge (a volume within its rounding of 0, or no point of
+    /// it off the other bodies' surfaces).
+    pub bodies_unjudged: usize,
+    /// The first face of the first such body.
+    pub first_unjudged_body: Option<usize>,
+    /// The first face of the first body found inside another wound the same way: the two
+    /// overlap (a ball in a ball, both outward). Not a fold, and not in [`Folds::holds`].
+    pub overlapping: Option<usize>,
+    /// The diagnostic's finding: the first face asked whose front is not outside (never a
+    /// verdict: not in [`Folds::holds`]).
+    pub front_inside: Option<usize>,
+    /// How many faces the diagnostic asked the winding number about, up to [`TURNED_IN_FACES`].
     pub asked: usize,
-    /// How many of those it could not judge (a largest triangle with no area, a point that
+    /// How many of those the diagnostic could not judge (a largest triangle with no area, a point that
     /// rounding left on or behind its own face, or no ray whose every meeting the tests decide).
     pub unjudged: usize,
     /// The first face not judged.
@@ -1069,13 +1232,24 @@ pub struct Folds {
 }
 
 impl Folds {
-    /// No face turned in and every face asked judged.
+    /// The verdict: no face turned in, no two faces crossing, and every body judged (the
+    /// diagnostic's findings and an overlap are not in it).
     pub fn holds(&self) -> bool {
-        self.turned_in.is_none() && self.unjudged == 0
+        self.turned_in.is_none() && self.crossing.is_none() && self.bodies_unjudged == 0
+    }
+
+    /// The diagnostic found nothing: every face it asked judged and none with its front inside
+    /// (what the tests of whole tables hold beside the verdict).
+    pub fn diagnostic_clean(&self) -> bool {
+        self.front_inside.is_none() && self.unjudged == 0
     }
 }
 
-/// The most faces [`Mesh::face_turned_in`] asks the winding number about.
+/// How many of a body's largest triangles [`Mesh::face_turned_in`]'s rule 4 tries for a point
+/// off the other bodies' surfaces.
+pub const BODY_POINTS: usize = 8;
+
+/// The most faces [`Mesh::face_turned_in`]'s diagnostic asks the winding number about.
 pub const TURNED_IN_FACES: usize = 2_000;
 
 /// `(b − a) · ((c − a) × (d − a))`: positive when `d` is on the side of the plane `a b c` its
