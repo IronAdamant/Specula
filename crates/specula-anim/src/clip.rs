@@ -261,7 +261,7 @@ impl Keys {
             let (ua, ub) = ((f64::from(lo) - f64::from(ka)) / span, (f64::from(hi) - f64::from(ka)) / span);
             sum += match self.interp {
                 Interp::Cubic => {
-                    let c = self.cubic_coefficients(i, wrap);
+                    let c = self.cubic_coefficients(i, wrap, true);
                     let norm = |v: [f64; 4]| (v[0] * v[0] + v[1] * v[1] + v[2] * v[2] + v[3] * v[3]).sqrt();
                     let most = norm(c[1]) + 2.0 * norm(c[2]) * ub + 3.0 * norm(c[3]) * ub * ub;
                     let at = std::array::from_fn(|k| c[0][k] + ua * (c[1][k] + ua * (c[2][k] + ua * c[3][k])));
@@ -292,13 +292,84 @@ impl Keys {
         sum
     }
 
+    /// The value [`Keys::sample`] plays at `t`, read in f64 (docs/design/EXEMPLARIA.md, "The
+    /// rolling check's limit", D1 and build item 3): every decision the player takes is taken as
+    /// it takes it, in f32, and the arithmetic after them is done in f64 from the stored keys.
+    ///
+    /// - **Decided in f32, as the player decides:** a track of one key, a time at or before the
+    ///   first key or NaN, at or after the last; which key interval (`times[i-1] ≤ t < times[i]`,
+    ///   compared in f32); `u ≤ 0` on the player's own f32 `u = (t − t₀)/(t₁ − t₀)`; whether the
+    ///   closed loop's tangents wrap (`wrap`, three keys or more, the first at 0 and the last at
+    ///   the duration, compared in f32); **which hemisphere** a key is taken in, by the f32
+    ///   [`qdot`](crate::math::qdot) summed left to right as [`qalign`] takes it (never a dot taken
+    ///   in f64: for keys about 180° apart the two can disagree, and the reading would then turn
+    ///   the other way round); and, for a rotation, the near-zero case of the normalisation
+    ///   (`|q|² ≤ 10⁻²⁴`: the identity), read here on the f64 value (it is never met where a
+    ///   wheel is judged: a sample that short is read as too fast).
+    /// - **In f64:** `u` from the f32 times, `(t − t₀)/(t₁ − t₀)` with each widened (not the
+    ///   player's f32 `u` widened); linear: `a + (b − a)u`, then made unit for a rotation (nlerp,
+    ///   as the player's); cubic: the curve [`Keys::sample`] plays, with its tangents as
+    ///   `cubic_coefficients` takes them, evaluated as `c₀ + u(c₁ + u(c₂ + u c₃))`, then made unit
+    ///   for a rotation; step: the key.
+    /// - **Where the player returns a stored key as it is, a rotation is made unit here** (a stated
+    ///   divergence: it changes the key's length, not the rotation it stands for): a track of one
+    ///   key, the clamped ends, `u ≤ 0` and a step track. Translations and scales are the stored
+    ///   values widened.
+    ///
+    /// `rotation` and `wrap` are [`Keys::sample`]'s. Nothing in `rolling` reads it yet (build
+    /// item 5 will).
+    pub fn sample_f64(&self, t: f32, rotation: bool, wrap: Option<f32>) -> [f64; 4] {
+        let n = self.times.len();
+        let v = &self.values;
+        let held = |q: [f32; 4]| {
+            let q = q.map(f64::from);
+            if rotation {
+                unit64(q)
+            } else {
+                q
+            }
+        };
+        if n == 1 || t <= self.times[0] || t.is_nan() {
+            return held(v[0]);
+        }
+        if t >= self.times[n - 1] {
+            return held(v[n - 1]);
+        }
+        let i = self.times.partition_point(|&k| k <= t); // times[i-1] <= t < times[i], in f32
+        let (t0, t1) = (self.times[i - 1], self.times[i]);
+        // The player's own u decides `u <= 0`; the arithmetic's u is the f32 times' in f64.
+        if (t - t0) / (t1 - t0) <= 0.0 {
+            return held(v[i - 1]);
+        }
+        let u = (f64::from(t) - f64::from(t0)) / (f64::from(t1) - f64::from(t0));
+        let out: [f64; 4] = match self.interp {
+            Interp::Step => return held(v[i - 1]),
+            Interp::Linear => {
+                // nlerp, as `qnlerp`: the second key in the first's hemisphere by the f32 dot.
+                let (a, b) = (v[i - 1].map(f64::from), if rotation { qalign(v[i - 1], v[i]) } else { v[i] }.map(f64::from));
+                std::array::from_fn(|c| a[c] + (b[c] - a[c]) * u)
+            }
+            Interp::Cubic => {
+                let c = self.cubic_coefficients(i, wrap, rotation);
+                std::array::from_fn(|k| c[0][k] + u * (c[1][k] + u * (c[2][k] + u * c[3][k])))
+            }
+        };
+        if rotation {
+            unit64(out)
+        } else {
+            out
+        }
+    }
+
     /// The coefficients `c₀..c₃` of the cubic `sample` plays over key interval `i` (from key
-    /// `i - 1` to key `i`) before it is normalised, in f64, for `u` from 0 to 1.
-    fn cubic_coefficients(&self, i: usize, wrap: Option<f32>) -> [[f64; 4]; 4] {
+    /// `i - 1` to key `i`) before it is normalised, in f64, for `u` from 0 to 1. For a rotation
+    /// (`rotation`) the second key and the neighbours are taken in the first key's hemisphere,
+    /// decided by the f32 dot as `sample` decides it; a translation or a scale is taken as stored.
+    fn cubic_coefficients(&self, i: usize, wrap: Option<f32>, rotation: bool) -> [[f64; 4]; 4] {
         let n = self.times.len();
         let v = &self.values;
         let a = v[i - 1];
-        let al = |q: [f32; 4]| qalign(a, q);
+        let al = |q: [f32; 4]| if rotation { qalign(a, q) } else { q };
         let b = al(v[i]);
         let (t0, t1) = (self.times[i - 1], self.times[i]);
         let closed = wrap.filter(|d| n >= 3 && self.times[0] == 0.0 && self.times[n - 1] == *d);
@@ -330,6 +401,17 @@ impl Keys {
         }
         c
     }
+}
+
+/// `q` made unit in f64, as [`qnorm`] does in f32 (a quaternion with `|q|² ≤ 10⁻²⁴` becomes the
+/// identity).
+fn unit64(q: [f64; 4]) -> [f64; 4] {
+    let l2 = q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3];
+    if l2 <= 1e-24 {
+        return [0.0, 0.0, 0.0, 1.0];
+    }
+    let l = l2.sqrt();
+    q.map(|x| x / l)
 }
 
 /// The angle of the rotation from unit quaternion `a` to `b` (radians, 0 to π).

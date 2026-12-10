@@ -1142,6 +1142,105 @@ fn orthonormal(m: &Affine) -> Option<[[f64; 3]; 3]> {
     Some([x, y, z])
 }
 
+/// A bone's model transform in f64: `p' = t + Σ cols[k] p[k]` (its rotation's columns, each
+/// times the bone's scale along it, composed down the chain).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Affine64 {
+    pub cols: [[f64; 3]; 3],
+    pub t: [f64; 3],
+}
+
+impl Affine64 {
+    /// `self ∘ inner`: `inner` applied first.
+    fn then_after(&self, inner: &Affine64) -> Affine64 {
+        let apply = |v: [f64; 3]| -> [f64; 3] { std::array::from_fn(|r| self.cols[0][r] * v[0] + self.cols[1][r] * v[1] + self.cols[2][r] * v[2]) };
+        let t = apply(inner.t);
+        Affine64 { cols: [apply(inner.cols[0]), apply(inner.cols[1]), apply(inner.cols[2])], t: std::array::from_fn(|r| t[r] + self.t[r]) }
+    }
+}
+
+/// The model transforms of the chain from the root down to `bone` at clip time `t`, read in f64
+/// from the stored f32 keys and the stored rest (docs/design/EXEMPLARIA.md, "The rolling check's
+/// limit", D1 and build item 3): root first, `(bone index, model transform)`, the last `bone`'s.
+/// `bones[i]` is the skeleton bone of `clip.tracks[i]`, as [`crate::blend::sample`] takes it.
+///
+/// Each bone's local transform is made as [`crate::blend::sample`] makes it with
+/// [`crate::blend::Base::Rest`], every branch taken as it takes it, and in f64: the rest, widened,
+/// where a bone has no track of a channel; the rest's translation plus the sampled one; the
+/// rest's rotation times the sampled one (the sample alone where the stored rest rotation is
+/// the identity, as the player decides it); the rest's scale times the sampled one; each
+/// sample by [`crate::clip::Keys::sample_f64`] with the clip's `wrap`. **The rest's rotation is
+/// made unit in f64** (a stated divergence, as a stored key is: the player takes the stored
+/// quaternion as it is; the f64 reading takes the rotation it stands for). The local transform
+/// is then its rotation's columns (the form of [`crate::math::qcols`]) each times its scale,
+/// and its translation; and the chain is composed parent first, as
+/// [`crate::skeleton::Skeleton::model_space`] composes it. Nothing in `rolling` reads it yet
+/// (build item 5 will); what the chain's matrices give it: the wheel's hub (the last
+/// translation), its rotation (the last columns, made orthonormal by the check), the other
+/// bones' translations and column lengths (D2's terms).
+pub fn chain_pose_f64(skel: &crate::skeleton::Skeleton, clip: &crate::clip::Clip, bones: &[u16], bone: usize, t: f32) -> Vec<(usize, Affine64)> {
+    use crate::clip::Channel;
+    let mut chain = vec![bone];
+    while let Some(p) = skel.parents[chain[chain.len() - 1]] {
+        chain.push(usize::from(p));
+    }
+    chain.reverse();
+    let wrap = clip.wrap();
+    let mut out: Vec<(usize, Affine64)> = Vec::with_capacity(chain.len());
+    for &b in &chain {
+        let rest = skel.rest[b];
+        let (mut tr, mut sc) = (rest.t.map(f64::from), rest.s.map(f64::from));
+        // The rest's rotation made unit (a quaternion of no length is what `qcols` reads it as,
+        // the identity).
+        let rest_r = rest.r.map(f64::from);
+        let l = (rest_r[0] * rest_r[0] + rest_r[1] * rest_r[1] + rest_r[2] * rest_r[2] + rest_r[3] * rest_r[3]).sqrt();
+        let rest_unit = if l > 1e-12 { rest_r.map(|x| x / l) } else { [0.0, 0.0, 0.0, 1.0] };
+        let mut rot = rest_unit;
+        for (track, &tb) in clip.tracks.iter().zip(bones) {
+            if usize::from(tb) != b {
+                continue;
+            }
+            let v = track.keys.sample_f64(t, track.channel == Channel::Rotation, wrap);
+            match track.channel {
+                Channel::Translation => tr = std::array::from_fn(|k| tr[k] + v[k]),
+                Channel::Rotation => rot = if rest.r == crate::math::QID { v } else { qmul64(rest_unit, v) },
+                Channel::Scale => sc = std::array::from_fn(|k| sc[k] * v[k]),
+            }
+        }
+        let c = qcols64(rot);
+        let local = Affine64 { cols: [c[0].map(|x| x * sc[0]), c[1].map(|x| x * sc[1]), c[2].map(|x| x * sc[2])], t: tr };
+        let model = match out.last() {
+            Some((_, parent)) => parent.then_after(&local),
+            None => local,
+        };
+        out.push((b, model));
+    }
+    out
+}
+
+/// [`crate::math::qmul`] in f64: `b` applied first.
+fn qmul64(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
+    [
+        a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1],
+        a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
+        a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3],
+        a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2],
+    ]
+}
+
+/// [`crate::math::qcols`] in f64: the rotation matrix columns of unit `q`.
+fn qcols64(q: [f64; 4]) -> [[f64; 3]; 3] {
+    let [x, y, z, w] = q;
+    let (xx, yy, zz) = (x * x, y * y, z * z);
+    let (xy, xz, yz) = (x * y, x * z, y * z);
+    let (wx, wy, wz) = (w * x, w * y, w * z);
+    [
+        [1.0 - 2.0 * (yy + zz), 2.0 * (xy + wz), 2.0 * (xz - wy)],
+        [2.0 * (xy - wz), 1.0 - 2.0 * (xx + zz), 2.0 * (yz + wx)],
+        [2.0 * (xz + wy), 2.0 * (yz - wx), 1.0 - 2.0 * (xx + yy)],
+    ]
+}
+
 /// The angular velocity (rad/s, model space) that turns rotation `r0` into `r1` (columns) in
 /// `span` seconds at a constant rate: the axis and angle of `Δ = R₁R₀ᵀ` (under half a turn), its
 /// angle `atan2(|w|, (tr Δ − 1)/2)` with `w = sin θ · axis` from Δ's antisymmetric part.

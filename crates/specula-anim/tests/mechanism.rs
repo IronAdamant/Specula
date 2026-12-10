@@ -1122,3 +1122,527 @@ fn a_loop_off_whole_turns_by_whole_passes() {
     }
     eprintln!("the most: {:.3} of the limit, {}", worst.0, worst.1);
 }
+
+// ---------------------------------------------------------------------------------------------
+// Build item 3 of "The rolling check's limit" (EXEMPLARIA.md): the f64 reading, `Keys::sample_f64`
+// and the chain's f64 pose, held against the f32 player within its rounding and against the
+// test's own reading of the text.
+
+use specula_anim::checks::chain_pose_f64;
+use specula_anim::{Channel, Clip, Interp, Keys, LoopMode, Track, Transform};
+
+/// An f32's step at 1 read as an angle: the most a unit quaternion rounded once can turn (D1's ε₃₂).
+const E32: f64 = 1.0 / 8_388_608.0;
+
+/// A fixed sequence of numbers in [0, 1) (xorshift): no clock, no thread.
+struct Draw(u64);
+
+impl Draw {
+    fn next(&mut self) -> f64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 >> 11) as f64 / (1u64 << 53) as f64
+    }
+    fn range(&mut self, lo: f64, hi: f64) -> f64 {
+        lo + (hi - lo) * self.next()
+    }
+    fn below(&mut self, n: usize) -> usize {
+        ((self.next() * n as f64) as usize).min(n - 1)
+    }
+    fn unit(&mut self) -> Q64 {
+        loop {
+            let q: Q64 = std::array::from_fn(|_| self.range(-1.0, 1.0));
+            let l2 = q.iter().map(|x| x * x).sum::<f64>();
+            if (0.01..=1.0).contains(&l2) {
+                return q.map(|x| x / l2.sqrt());
+            }
+        }
+    }
+}
+
+fn len4(q: Q64) -> f64 {
+    (q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]).sqrt()
+}
+
+fn unit4(q: Q64) -> Q64 {
+    let l = len4(q);
+    q.map(|x| x / l)
+}
+
+/// The angle of the rotation from unit `a` to unit `b` (either sign of either), radians.
+fn turn_between(a: Q64, b: Q64) -> f64 {
+    let s = if (0..4).map(|i| a[i] * b[i]).sum::<f64>() < 0.0 { -1.0 } else { 1.0 };
+    let (mut diff, mut sum) = (0.0f64, 0.0f64);
+    for i in 0..4 {
+        diff += (s * b[i] - a[i]) * (s * b[i] - a[i]);
+        sum += (s * b[i] + a[i]) * (s * b[i] + a[i]);
+    }
+    4.0 * specula_core::dmath::atan2_f64(diff.sqrt(), sum.sqrt())
+}
+
+/// `v` turned by unit `q`.
+fn rot64(q: Q64, v: [f64; 3]) -> [f64; 3] {
+    let p = mul64(mul64(q, [v[0], v[1], v[2], 0.0]), [-q[0], -q[1], -q[2], q[3]]);
+    [p[0], p[1], p[2]]
+}
+
+/// The f32 dot of two stored keys summed left to right, as the player's hemisphere test takes it.
+fn dot32(a: [f32; 4], b: [f32; 4]) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3]
+}
+
+/// The test's own reading of a track at `t`, written from the text (D1): the value in f64 with
+/// the player's decisions taken in f32, and for a rotation the f32 player's term for the sample
+/// (D1, "the term for the f32 player", in ε₃₂: u's rounding 1.5Φ; the blend `(1 + Φ)/h` linear,
+/// `(4 + 75|d|)/h` cubic; `qnorm`'s components 1; its length 5; a stored key returned as it is,
+/// its length's 5 only) and h, the sample's length before it is made unit (linear: the chord's
+/// midpoint, the text's).
+struct Read64 {
+    v: Q64,
+    term: f64,
+    h: f64,
+}
+
+fn read64(k: &Keys, t: f32, rotation: bool, wrap: Option<f32>) -> Read64 {
+    let n = k.times.len();
+    let w = |q: [f32; 4]| q.map(f64::from);
+    let held = |q: [f32; 4]| if rotation { Read64 { v: unit4(w(q)), term: 5.0, h: 1.0 } } else { Read64 { v: w(q), term: 0.0, h: 1.0 } };
+    if n == 1 || t.is_nan() || t <= k.times[0] {
+        return held(k.values[0]);
+    }
+    if t >= k.times[n - 1] {
+        return held(k.values[n - 1]);
+    }
+    let mut i = 1;
+    while !(k.times[i - 1] <= t && t < k.times[i]) {
+        i += 1;
+    }
+    let (t0, t1) = (k.times[i - 1], k.times[i]);
+    if (t - t0) / (t1 - t0) <= 0.0 || k.interp == Interp::Step {
+        return held(k.values[i - 1]);
+    }
+    let f = f64::from;
+    let u = (f(t) - f(t0)) / (f(t1) - f(t0));
+    let a32 = k.values[i - 1];
+    let side = |q: [f32; 4]| if rotation && dot32(a32, q) < 0.0 { q.map(|x| -x) } else { q };
+    let (a, b) = (w(a32), w(side(k.values[i])));
+    let raw: Q64 = if k.interp == Interp::Linear {
+        std::array::from_fn(|c| (1.0 - u) * a[c] + u * b[c])
+    } else {
+        let closed = wrap.filter(|&d| n >= 3 && k.times[0] == 0.0 && k.times[n - 1] == d);
+        let (tp, p) = if i >= 2 {
+            (k.times[i - 2], side(k.values[i - 2]))
+        } else if let Some(d) = closed {
+            (k.times[n - 2] - d, side(k.values[n - 2]))
+        } else {
+            (t0, a32)
+        };
+        let (tn, q) = if i + 1 < n {
+            (k.times[i + 1], side(k.values[i + 1]))
+        } else if let Some(d) = closed {
+            (k.times[1] + d, side(k.values[1]))
+        } else {
+            (t1, side(k.values[i]))
+        };
+        let dt = f(t1) - f(t0);
+        let (u2, u3) = (u * u, u * u * u);
+        let (h00, h10, h01, h11) = (2.0 * u3 - 3.0 * u2 + 1.0, u3 - 2.0 * u2 + u, -2.0 * u3 + 3.0 * u2, u3 - u2);
+        std::array::from_fn(|c| {
+            let m0 = (b[c] - f(p[c])) / (f(t1) - f(tp));
+            let m1 = (f(q[c]) - a[c]) / (f(tn) - f(t0));
+            h00 * a[c] + h10 * dt * m0 + h01 * b[c] + h11 * dt * m1
+        })
+    };
+    if !rotation {
+        return Read64 { v: raw, term: 0.0, h: 1.0 };
+    }
+    let (au, bu) = (unit4(a), unit4(b));
+    let phi = turn_between(au, bu);
+    let (blend, h) = if k.interp == Interp::Linear {
+        let h = ((1.0 + (0..4).map(|c| au[c] * bu[c]).sum::<f64>().abs()) / 2.0).sqrt();
+        ((1.0 + phi) / h, h)
+    } else {
+        let h = len4(raw);
+        ((4.0 + 75.0 * 2.0 * specula_core::dmath::sin_f64(phi / 4.0)) / h, h)
+    };
+    Read64 { v: unit4(raw), term: 1.5 * phi + blend + 1.0 + 5.0, h }
+}
+
+/// A chain's model transforms by the test's own arithmetic (quaternions composed, vectors turned
+/// by them), root first: each bone's model rotation, the scale of its own, its model translation.
+/// A scale is allowed on the chain's last bone only (none above it), as the clips here keep it.
+fn chain64(skel: &Skeleton, clip: &Clip, bones: &[u16], chain: &[usize], t: f32) -> Vec<(Q64, [f64; 3], [f64; 3])> {
+    let mut out: Vec<(Q64, [f64; 3], [f64; 3])> = Vec::new();
+    for (j, &b) in chain.iter().enumerate() {
+        let rest = skel.rest[b];
+        let rest_q = if len4(rest.r.map(f64::from)) > 1e-12 { unit4(rest.r.map(f64::from)) } else { [0.0, 0.0, 0.0, 1.0] };
+        let (mut q, mut tr, mut sc) = (rest_q, rest.t.map(f64::from), rest.s.map(f64::from));
+        for (track, &tb) in clip.tracks.iter().zip(bones) {
+            if usize::from(tb) != b {
+                continue;
+            }
+            let v = read64(&track.keys, t, track.channel == Channel::Rotation, clip.wrap()).v;
+            match track.channel {
+                Channel::Translation => tr = std::array::from_fn(|c| tr[c] + v[c]),
+                Channel::Rotation => q = mul64(rest_q, v),
+                Channel::Scale => sc = std::array::from_fn(|c| sc[c] * v[c]),
+            }
+        }
+        if j + 1 < chain.len() {
+            assert_eq!(sc, [1.0; 3], "the test's chains scale their last bone only");
+        }
+        let model = match out.last() {
+            Some(&(pq, _, pt)) => {
+                let moved = rot64(pq, tr);
+                (mul64(pq, q), sc, [pt[0] + moved[0], pt[1] + moved[1], pt[2] + moved[2]])
+            }
+            None => (q, sc, tr),
+        };
+        out.push(model);
+    }
+    out
+}
+
+/// A rotation from a matrix's columns made orthonormal (x, then y less its part along x, then
+/// z = x × y), as `rolling` reads one.
+fn frame_of(c: [[f64; 3]; 3]) -> [[f64; 3]; 3] {
+    let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let unit = |a: [f64; 3]| a.map(|x| x / dot(a, a).sqrt());
+    let x = unit(c[0]);
+    let along = dot(x, c[1]);
+    let y = unit([c[1][0] - along * x[0], c[1][1] - along * x[1], c[1][2] - along * x[2]]);
+    [x, y, [x[1] * y[2] - x[2] * y[1], x[2] * y[0] - x[0] * y[2], x[0] * y[1] - x[1] * y[0]]]
+}
+
+/// The angle (rad) of the rotation `R₁R₀ᵀ` between two frames given by their columns.
+fn frames_apart(r0: [[f64; 3]; 3], r1: [[f64; 3]; 3]) -> f64 {
+    let d = |i: usize, k: usize| (0..3).map(|j| r1[j][i] * r0[j][k]).sum::<f64>();
+    let w = [0.5 * (d(2, 1) - d(1, 2)), 0.5 * (d(0, 2) - d(2, 0)), 0.5 * (d(1, 0) - d(0, 1))];
+    let s = (w[0] * w[0] + w[1] * w[1] + w[2] * w[2]).sqrt();
+    specula_core::dmath::atan2_f64(s, 0.5 * (d(0, 0) + d(1, 1) + d(2, 2) - 1.0))
+}
+
+/// The worst found by [`hold_chain`]: shares of each bound, and where.
+#[derive(Default)]
+struct Worst {
+    rotation: (f64, String),
+    translation_text: (f64, String),
+    translation: (f64, String),
+    reference: (f64, String),
+    samples: usize,
+    unread: usize,
+}
+
+impl Worst {
+    fn take(slot: &mut (f64, String), share: f64, at: &dyn Fn() -> String) {
+        if share > slot.0 {
+            *slot = (share, at());
+        }
+    }
+    fn print(&self, what: &str) {
+        eprintln!("{what}: {} samples held, {} not (a track's h under 10⁻³)", self.samples, self.unread);
+        eprintln!("  the most of the rotation's term: {:.3}, at {}", self.rotation.0, self.rotation.1);
+        eprintln!("  the most of the text's 4 steps (not held): {:.3}, at {}", self.translation_text.0, self.translation_text.1);
+        eprintln!("  the most of the translation's bound (4 steps and the lever): {:.3}, at {}", self.translation.0, self.translation.1);
+        eprintln!("  the most of 10⁻¹² relative from the test's own reading: {:.4}, at {}", self.reference.0, self.reference.1);
+    }
+}
+
+/// At time `t`, every bone of the chain down to `bone`: the f32 player's model rotation within the
+/// f32 term of its f64 rotation, its translation within 4 steps of the chain's largest coordinate
+/// plus what the rotations above it turn it by (the coder's bound), and the f64 pose within 10⁻¹²
+/// relative of the test's own reading. Panics with the place on a failure; else records the
+/// shares in `worst`.
+fn hold_chain(name: &str, skel: &Skeleton, clip: &Clip, bones: &[u16], bone: usize, t: f32, worst: &mut Worst) {
+    let pose64 = chain_pose_f64(skel, clip, bones, bone, t);
+    let chain: Vec<usize> = pose64.iter().map(|&(b, _)| b).collect();
+    let mine = chain64(skel, clip, bones, &chain, t);
+    let mut pose = specula_anim::Pose::default();
+    specula_anim::blend::sample(skel, clip, bones, t, specula_anim::blend::Base::Rest, &mut pose);
+    let mut player = Vec::new();
+    skel.model_space(&pose, &mut player);
+    // The f32 player's term, bone by bone down the chain (ε₃₂): its own track's (read64), qcols
+    // for a general rotation 4, a composition with a parent 3.7, a scale other than 1, 0.7 (the
+    // text's); a turned rest, the coder's: its f32 `qmul` with the sample 4 and its length 2 where
+    // it has a rotation track, its length 2 where it has none.
+    let mut term = 0.0f64;
+    let mut terms = Vec::new();
+    let mut short = false;
+    for (j, &b) in chain.iter().enumerate() {
+        let rot = clip.tracks.iter().zip(bones).find(|(tr, &tb)| usize::from(tb) == b && tr.channel == Channel::Rotation).map(|(tr, _)| read64(&tr.keys, t, true, clip.wrap()));
+        let scaled = clip.tracks.iter().zip(bones).any(|(tr, &tb)| usize::from(tb) == b && tr.channel == Channel::Scale) || skel.rest[b].s != [1.0; 3];
+        let turned = skel.rest[b].r != specula_anim::math::QID;
+        if let Some(r) = &rot {
+            short |= r.h < 1e-3;
+        }
+        term += rot.as_ref().map_or(0.0, |r| r.term) + 4.0 + if j > 0 { 3.7 } else { 0.0 } + if scaled { 0.7 } else { 0.0 } + if turned { if rot.is_some() { 6.0 } else { 2.0 } } else { 0.0 };
+        terms.push(term);
+    }
+    if short {
+        // The text reads such a wheel as too fast (h < 10⁻³): no first-order bound there.
+        worst.unread += 1;
+        return;
+    }
+    worst.samples += 1;
+    let factor = 1.0 + 2e-4 * chain.len() as f64;
+    let largest = pose64.iter().flat_map(|(_, m)| m.t).fold(0.0f64, |m, x| m.max(x.abs()));
+    let step = 2.0 * half_step(largest);
+    // The largest component of the chain's translation keys: the player's u is rounded, and its
+    // error moves a sample by about that times the difference of the two keys it reads (up to
+    // twice the largest), which the chain's own coordinates need not reach.
+    let keyed = clip.tracks.iter().zip(bones).filter(|(tr, &tb)| tr.channel == Channel::Translation && chain.contains(&usize::from(tb))).flat_map(|(tr, _)| tr.keys.values.iter().flat_map(|v| v[..3].to_vec())).fold(0.0f64, |m, x| m.max(f64::from(x).abs()));
+    let wide = 2.0 * half_step(largest.max(2.0 * keyed));
+    for (j, (&(b, m), r)) in pose64.iter().zip(&mine).enumerate() {
+        let at = || format!("{name}: bone '{}' at {t} s", skel.names[b]);
+        // Against the test's own reading.
+        let want_cols: [[f64; 3]; 3] = std::array::from_fn(|k| {
+            let mut e = [0.0; 3];
+            e[k] = r.1[k];
+            rot64(r.0, e)
+        });
+        for k in 0..3 {
+            for c in 0..3 {
+                let off = (m.cols[k][c] - want_cols[k][c]).abs() / want_cols[k][c].abs().max(1.0);
+                assert!(off <= 1e-12, "{}: column {k}[{c}] {} against the test's own reading {} ({off:e} relative)", at(), m.cols[k][c], want_cols[k][c]);
+                Worst::take(&mut worst.reference, off / 1e-12, &at);
+            }
+            let off = (m.t[k] - r.2[k]).abs() / r.2[k].abs().max(1.0);
+            assert!(off <= 1e-12, "{}: translation [{k}] {} against the test's own reading {} ({off:e} relative)", at(), m.t[k], r.2[k]);
+            Worst::take(&mut worst.reference, off / 1e-12, &at);
+        }
+        // The f32 player's rotation within its term of the f64 one.
+        let p = player[b];
+        let apart = frames_apart(frame_of(p.cols.map(|c| c.map(f64::from))), frame_of(m.cols));
+        let bound = factor * terms[j] * E32 + 1e-12;
+        assert!(apart <= bound, "{}: the f32 player's rotation is {apart:e} rad from the f64 reading, over its term {bound:e} ({:.2} ε₃₂)", at(), terms[j]);
+        Worst::take(&mut worst.rotation, apart / bound, &|| format!("{} ({:.1} ε₃₂)", at(), terms[j]));
+        // Its translation: the text's 4 steps of the chain's largest coordinate (measured and
+        // printed, not held: u's rounding times a pair of keys far larger than the pose passes it),
+        // and the coder's bound: 4 steps of the larger of the chain's largest coordinate and twice
+        // its largest translation key, plus each bone above turning it by its term over its
+        // distance from that bone.
+        let lever: f64 = (0..j).map(|i| factor * terms[i] * E32 * (0..3).map(|c| (m.t[c] - pose64[i].1.t[c]) * (m.t[c] - pose64[i].1.t[c])).sum::<f64>().sqrt()).sum();
+        for c in 0..3 {
+            let off = (f64::from(p.t[c]) - m.t[c]).abs();
+            Worst::take(&mut worst.translation_text, off / (4.0 * step), &at);
+            let bound = 4.0 * wide + lever + 1e-12;
+            assert!(off <= bound, "{}: the f32 player's translation [{c}] {} is {off:e} m from the f64 reading {}, over 4 steps ({wide:e} m each) plus the lever {lever:e} m", at(), p.t[c], m.t[c]);
+            Worst::take(&mut worst.translation, off / bound, &at);
+        }
+    }
+}
+
+/// Times to read a clip at: every key time of every track, fractions of every key interval
+/// (0.25, 0.5, 0.75 and 0.995), the clip's ends, and a seeded scatter over the clip and a little
+/// past its ends.
+fn times_of(clip: &Clip, draw: &mut Draw, scatter: usize) -> Vec<f32> {
+    let mut out = vec![0.0, clip.duration];
+    for tr in &clip.tracks {
+        let ts = &tr.keys.times;
+        out.extend(ts.iter().copied());
+        for w in ts.windows(2) {
+            for f in [0.25f64, 0.5, 0.75, 0.995] {
+                out.push((f64::from(w[0]) + f * (f64::from(w[1]) - f64::from(w[0]))) as f32);
+            }
+        }
+    }
+    let d = f64::from(clip.duration);
+    out.extend((0..scatter).map(|_| draw.range(-0.05 * d, 1.05 * d) as f32));
+    out.sort_by(f32::total_cmp);
+    out.dedup_by(|a, b| a.to_bits() == b.to_bits());
+    out
+}
+
+/// A random clip on a random chain of 1 to 4 bones (EXEMPLARIA.md, item 3's test): turned rests
+/// on about half the bones; on each bone a rotation track (step, linear or cubic, 1 to 8 keys,
+/// each key turned up to a half turn from the one before and stored with either sign), on some a
+/// translation track, and on the chain's last bone sometimes a scale track (0.5 to 2 on each
+/// axis); a clip that loops, its tracks closed (first key at 0, last at its duration) or open, or
+/// one played once.
+fn random_clip(draw: &mut Draw) -> (Skeleton, Clip, Vec<u16>) {
+    let n = 1 + draw.below(4);
+    let names: Vec<String> = (0..n).map(|i| format!("b{i}")).collect();
+    let parents: Vec<Option<u16>> = (0..n).map(|i| if i == 0 { None } else { Some(i as u16 - 1) }).collect();
+    let rest: Vec<Transform> = (0..n)
+        .map(|_| {
+            let r = if draw.next() < 0.5 { draw.unit().map(|x| x as f32) } else { specula_anim::math::QID };
+            Transform { t: std::array::from_fn(|_| draw.range(-1.5, 1.5) as f32), r, s: [1.0; 3] }
+        })
+        .collect();
+    let skel = Skeleton::new(names.clone(), parents, rest).unwrap();
+    let duration = draw.range(0.5, 4.0) as f32;
+    let looping = if draw.next() < 0.5 { LoopMode::Loop } else { LoopMode::Once };
+    let mut tracks = Vec::new();
+    let mut bones = Vec::new();
+    let interp = |draw: &mut Draw| [Interp::Step, Interp::Linear, Interp::Cubic][draw.below(3)];
+    let times = |draw: &mut Draw, count: usize| -> Vec<f32> {
+        let closed = looping == LoopMode::Loop && draw.next() < 0.7 && count >= 2;
+        let mut ts: Vec<f32> = (0..count).map(|_| draw.range(0.0, f64::from(duration)) as f32).collect();
+        if closed {
+            ts[0] = 0.0;
+            ts[count - 1] = duration;
+        }
+        ts.sort_by(f32::total_cmp);
+        ts.dedup_by(|a, b| a.to_bits() == b.to_bits());
+        ts
+    };
+    for b in 0..n {
+        if draw.next() < 0.85 {
+            let count = 1 + draw.below(8);
+            let ts = times(draw, count);
+            let mut q = draw.unit();
+            let mut values = Vec::new();
+            for _ in 0..ts.len() {
+                let sign = if draw.next() < 0.5 { -1.0 } else { 1.0 };
+                values.push(q.map(|x| (sign * x) as f32));
+                let axis = unit4({
+                    let a = draw.unit();
+                    [a[0], a[1], a[2], 0.0]
+                });
+                let (s, c) = specula_core::dmath::sin_cos_f64(draw.range(0.0, std::f64::consts::PI) / 2.0);
+                q = mul64(q, [axis[0] * s, axis[1] * s, axis[2] * s, c]);
+            }
+            tracks.push(Track { bone: names[b].clone(), channel: Channel::Rotation, keys: Keys { interp: interp(draw), times: ts, values } });
+            bones.push(b as u16);
+        }
+        if draw.next() < 0.4 {
+            let count = 1 + draw.below(6);
+            let ts = times(draw, count);
+            let values = ts.iter().map(|_| [draw.range(-1.0, 1.0) as f32, draw.range(-1.0, 1.0) as f32, draw.range(-1.0, 1.0) as f32, 0.0]).collect();
+            tracks.push(Track { bone: names[b].clone(), channel: Channel::Translation, keys: Keys { interp: interp(draw), times: ts, values } });
+            bones.push(b as u16);
+        }
+        if b + 1 == n && draw.next() < 0.3 {
+            let count = 1 + draw.below(5);
+            let ts = times(draw, count);
+            let values = ts.iter().map(|_| [draw.range(0.5, 2.0) as f32, draw.range(0.5, 2.0) as f32, draw.range(0.5, 2.0) as f32, 0.0]).collect();
+            tracks.push(Track { bone: names[b].clone(), channel: Channel::Scale, keys: Keys { interp: interp(draw), times: ts, values } });
+            bones.push(b as u16);
+        }
+    }
+    let clip = Clip { name: "random".into(), duration, looping, distance: 0.0, tracks, curves: Vec::new(), events: Vec::new(), notes: Vec::new() };
+    (skel, clip, bones)
+}
+
+/// Two keys about a half turn apart whose dot in f32 (the player's, summed left to right) and in
+/// f64 fall on different sides of 0: the f64 reading must take the hemisphere the f32 one takes
+/// (rev-machina/5's unseeded risk). Found by a fixed search; `(a, b, f32 dot, f64 dot)`.
+fn keys_whose_dots_disagree() -> ([f32; 4], [f32; 4], f32, f64) {
+    let mut draw = Draw(0x9e37_79b9_7f4a_7c15);
+    for _ in 0..100_000 {
+        let a = draw.unit();
+        let mut b = draw.unit();
+        let along = (0..4).map(|i| a[i] * b[i]).sum::<f64>();
+        b = unit4(std::array::from_fn(|i| b[i] - along * a[i]));
+        let (a32, b32) = (a.map(|x| x as f32), b.map(|x| x as f32));
+        let d32 = dot32(a32, b32);
+        let d64 = (0..4).map(|i| f64::from(a32[i]) * f64::from(b32[i])).sum::<f64>();
+        if (d32 < 0.0) != (d64 < 0.0) {
+            return (a32, b32, d32, d64);
+        }
+    }
+    panic!("no pair of keys whose f32 and f64 dots disagree in sign was found");
+}
+
+/// Build item 3 (EXEMPLARIA.md, "The rolling check's limit", D1): the chain's pose read in f64
+/// from the stored keys, with the player's decisions taken as it takes them, is the f32 player's
+/// pose within the player's rounding, and is the test's own reading of the text.
+///
+/// - **The plans' wheeled rigs and clips**: a near rig (0.3 m wheels) and a far one (20 m wheels,
+///   hubs 40 and 60 m out), each with a loop and a roll played once; the cart's steer clip with a
+///   wobble on a knuckle (a clip steers or travels, not both); and a hand-keyed cubic roll carried far out by its
+///   root (root keys to 900 m).
+/// - **Random clips** (400, fixed seed): chains of 1 to 4 bones, turned rests, step, linear and
+///   cubic tracks of rotation, translation and scale, closed and open loops, keys up to a half
+///   turn apart.
+/// - **Two keys whose f32 and f64 dots differ in sign**, linear and cubic.
+///
+/// Read at every key time, at fractions of every key interval and at a seeded scatter. At each
+/// time and each bone of the chain: the f32 player's model rotation within the f32 term of the
+/// f64 one (D1, "the term for the f32 player", summed down the chain, with the coder's terms for
+/// a turned rest, and D1's first-order factor; a sample with a track's h under 10⁻³, which the
+/// text reads as too fast, is counted and not held); its translation within 4 steps of the chain's
+/// largest coordinate plus each rotation term above it over its lever (the coder's bound, for the
+/// re-check: the text's "4 steps" alone is printed as a share); and the f64 pose within 10⁻¹²
+/// relative of the test's own reading (its own quaternions, composed and turned, and its own
+/// Hermite form of the cubic). The worst shares are printed.
+///
+/// Seeds (machina/14): the hemisphere decided by an f64 dot; `qalign` left out of the f64 cubic;
+/// a closed loop's tangent not wrapped; u taken from the wrong key; the key pair chosen by `<` at
+/// a key time; u clamped under 0.9; u the f32 player's widened; slerp for the player's nlerp; a
+/// held key not made unit; the chain composed child first; a trackless bone's rest taken as the
+/// identity; the rest's rotation not applied; the rest's rotation not made unit. Each fails here.
+#[test]
+fn the_f64_pose_is_the_players_pose_within_its_rounding() {
+    let (mut worst, mut plans) = (Worst::default(), Worst::default());
+    let mut draw = Draw(0x5eed_0f64_0000_0003);
+    // The plans' rigs and clips.
+    let roll = |r: f32, name: &str, extra: &str| {
+        let wheels: Vec<String> = FOUR.iter().map(|b| format!(r#"{{ "bone": "{b}", "radius": {r} }}"#)).collect();
+        let text = format!(r#"{{ "anims": 1, "clips": [ {{ "name": "{name}", "kind": "mechanism", "duration": {}, "wheels": [{}]{extra} }} ] }}"#, if r > 1.0 { 10.0 } else { 1.6 }, wheels.join(","));
+        AnimSet::load(&text, Skeleton::from_rig(&rig_of(r)).unwrap()).unwrap()
+    };
+    let mut sets = Vec::new();
+    for r in [0.3f32, 20.0] {
+        sets.push((format!("r {r} loop"), roll(r, "loop", "")));
+        sets.push((format!("r {r} once"), roll(r, "once", &format!(r#", "loop": "once", "distance": {}"#, 2.5 * std::f32::consts::TAU * r))));
+    }
+    sets.push((
+        "steer".into(),
+        set_with(&format!(r#"{{ "name": "steer", "kind": "mechanism", "duration": 4.0, "steer": {{ "deg": 30, "cycles": 2, "centre": -1.0, "reference": 1.0, "knuckles": ["knuckle_1l", "knuckle_1r"] }}, "wobble": [{{ "bone": "knuckle_1l", "axis": "z", "deg": 7.5, "cycles": 3, "phase": 0.1 }}] }}"#)).unwrap(),
+    ));
+    {
+        // A cubic roll keyed by hand, 30 keys a second, its root carried to 900 m along z.
+        let (r, dur, n) = (0.3f64, 2.0f64, 60usize);
+        let at = |k: usize| dur * k as f64 / n as f64;
+        let times: Vec<String> = (0..=n).map(|k| format!("{}", at(k))).collect();
+        let turn: Vec<String> = (0..=n).map(|k| format!("[{}, 0, 0]", (450.0 * at(k) / r).to_degrees() % 360.0)).collect();
+        let mut tracks: Vec<String> = FOUR.iter().map(|b| format!(r#"{{ "bone": "{b}", "channel": "rotation", "interp": "cubic", "times": [{}], "values": [{}] }}"#, times.join(","), turn.join(","))).collect();
+        let path: Vec<String> = (0..=n).map(|k| format!("[0, 0, {}]", 450.0 * at(k))).collect();
+        tracks.push(format!(r#"{{ "bone": "root", "channel": "translation", "interp": "linear", "times": [{}], "values": [{}] }}"#, times.join(","), path.join(",")));
+        let text = format!(r#"{{ "anims": 1, "clips": [ {{ "name": "far", "duration": {dur}, "loop": "once", "distance": 900, "tracks": [{}] }} ] }}"#, tracks.join(","));
+        sets.push(("root to 900 m".into(), AnimSet::load(&text, Skeleton::from_rig(&rig_of(0.3)).unwrap()).unwrap()));
+    }
+    let mut planned = 0;
+    for (name, set) in &sets {
+        let (id, clip) = set.clips().next().unwrap();
+        let skel = &set.skeleton;
+        let wheels: Vec<usize> = (0..skel.len()).filter(|&b| skel.names[b].starts_with("wheel")).collect();
+        assert!(!wheels.is_empty(), "{name}");
+        for t in times_of(clip, &mut draw, 64) {
+            for &b in &wheels {
+                hold_chain(name, skel, clip, set.track_bones(id), b, t, &mut plans);
+                planned += 1;
+            }
+        }
+    }
+    // Random clips.
+    let mut random = 0;
+    for c in 0..400 {
+        let (skel, clip, bones) = random_clip(&mut draw);
+        for t in times_of(&clip, &mut draw, 40) {
+            hold_chain(&format!("random clip {c}"), &skel, &clip, &bones, skel.len() - 1, t, &mut worst);
+            random += 1;
+        }
+    }
+    // Two keys about a half turn apart whose f32 and f64 dots disagree in sign.
+    let (a, b, d32, d64) = keys_whose_dots_disagree();
+    for interp in [Interp::Linear, Interp::Cubic] {
+        let keys = Keys { interp, times: vec![0.0, 1.0], values: vec![a, b] };
+        for u in [0.25f32, 0.5, 0.75] {
+            let mine = keys.sample_f64(u, true, None);
+            let want = read64(&keys, u, true, None);
+            let off = (0..4).map(|c| (mine[c] - want.v[c]).abs()).fold(0.0, f64::max);
+            assert!(off <= 1e-12, "dots {d32:e} (f32) and {d64:e} (f64), {interp:?} at {u}: {mine:?} against the test's own reading {:?}", want.v);
+            let player = unit4(keys.sample(u, true, None).map(f64::from));
+            let apart = turn_between(player, mine);
+            assert!(apart <= want.term * E32, "dots {d32:e} (f32) and {d64:e} (f64), {interp:?} at {u}: the f64 reading turns {apart:e} rad from the player's, over its term {:e} (it took the other hemisphere)", want.term * E32);
+            Worst::take(&mut worst.rotation, apart / (want.term * E32), &|| format!("the disagreeing dots, {interp:?} at {u}"));
+        }
+    }
+    eprintln!("the dots that disagree: {d32:e} in f32, {d64:e} in f64");
+    plans.print(&format!("the plans' rigs ({planned} chains)"));
+    worst.print(&format!("random clips ({random} chains) and the disagreeing dots"));
+    assert!(plans.unread == 0 && worst.unread * 20 < worst.samples, "too many samples not held: {} of {} on the plans' rigs, {} of {} on random clips", plans.unread, plans.samples, worst.unread, worst.samples + worst.unread);
+}
