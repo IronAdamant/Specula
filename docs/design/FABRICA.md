@@ -6178,8 +6178,12 @@ what each names):
 
 **The toes' joints and the fingers' distal joints (text item `fabrica.12.toe_joints`, its
 metatarsophalangeal part; and the rule build item 27 is owed, `fabrica.6.distal`)** (2026-12-10;
-written for review before any code). **Reviewed once** (`C:/lv/lanes/rev-digiti/1/REPORT.md`, ten
-findings, "fix first"); **these fixes made, not re-reviewed** (round 2, 2026-12-10): the arcs'
+written for review before any code). **Reviewed twice** (`C:/lv/lanes/rev-digiti/1/REPORT.md`,
+ten findings, "fix first"; `C:/lv/lanes/rev-digiti/1/round2.md`, verdict "build 24b from it");
+**round 2's five fixes made after it and checked by the lead from the diff** (R0's two
+observations, each said to decide nothing, and the conclusion resting on the unfiled
+definitions alone; the scale of toe 2's lead; 24b's unit and its seed; 24a written in full when
+request 23 is answered). Round 1's fixes, checked in round 2 (2026-12-10): the arcs'
 reading is the rule for toes 2 to 4 and round 1's shares are kept only as a comparison (finding
 1); Parham's medial border is sized as reading R0 and not corrected, with build item 24a blocked
 on a new request (finding 2); 24b's seeds and the two tests it changes are named (finding 3);
@@ -6411,7 +6415,8 @@ between them. **Why not from each tip back by the toe's bones** (the reading's p
 | `foot_l.toe_5.mtp` | 170.55; 153.34 | −2.04; −1.98 | −44.10; −39.97 | 52.09; 49.35 (50.05; 47.38) |
 
 **The hallux against toe 2 is not a relation of the rule.** On the arcs toe 2's joint stands
-**1.67; 0.77** ahead of the hallux's (the arcs' own: 1.94; 0.84), on every body of the forty
+**1.67; 0.77** ahead of the hallux's (the arcs' own 1.94; 0.84 times `drop` / (`a_1` − `a_5`),
+0.8603; 0.9221: the rule scales the arcs' shares onto Parham's drop), on every body of the forty
 (1.11 to 2.09; 0.38 to 1.05) and of the grid (0.97 to 2.76; 0.25 to 1.68). Domínguez's order is
 radial (head I +0.58; +1.43 beyond head II); which of the two joints stands ahead along turns on
 the across the engine supplies (at 0.7 of the spread the woman's toe 2 is 0.38 behind), so it is
@@ -6473,17 +6478,28 @@ to 8.00, the grid 7.01 to 10.65; 6.30 to 8.88); toes 2 to 4 by that times `α_k`
 (the grid 13.66° to 16.09°; 14.44° to 17.44°); toe 5's `free` from 52.09; 49.35 to 43.32; 41.66,
 and its least over the grid from 41.32; 41.07 to 33.51; 32.68. The medial point stays at `BL`.
 
-**Two facts count against correcting it now:**
+**Why it is sized and not corrected now.** One reason decides it, the next paragraph's ("What
+would decide it is not filed"): if ANSUR II's lengths are border projections too, correcting the
+drop alone would be wrong, and nothing filed settles it. Two observations sit beside it, and
+neither decides anything by itself:
 - the free length less Patil's phalanges becomes less even (spread 9.16; 5.36 against 0.09;
-  2.91, the table above): a comparison, as said, but it points one way;
+  2.91, the table above): a comparison, which, as said under the table, tests no reading and
+  decides nothing;
 - with head V at least as far across from ray II's axis as head I (**the engine's premise**; the
   stand-in has 55.11 against 25.40; 50.39 against 22.86), the arcs' own along distance from head
   I to head V is at least the radial difference, 22.51; 19.31 (for `R_1` > `R_5` and |`x_5`| ≥
   |`x_1`|, √(`R_5`² − `x_5`²) ≤ √(`R_5`² − `x_1`²), and √(`R_1`² − `x`²) − √(`R_5`² − `x`²) rises
-  with |`x`| from `R_1` − `R_5` at 0). R0's drop is below it on the median man (21.62) and on some
-  bodies of each sex (the forty's least: 18.57; 18.35): no across places of that kind reach it.
-  On the median two today's `d` lies between the radial difference and the arcs' own under the
-  stand-in.
+  with |`x`| from `R_1` − `R_5` at 0). That R0's drop is then below what any across of that kind
+  gives needs two further premises, **each the engine's own**: (i) Domínguez's millimetres taken
+  unscaled for the person, which part 3's "Why the shares, not Domínguez's millimetres" refuses
+  (a different sample, a different landmark; the radial difference is a constant while the drop
+  scales with the foot); (ii) the along distance between the heads' distal points taken as the
+  distance between the protrusions (A3 says this of shares, not of millimetres, and the heads'
+  radii differ by an amount not filed). Under (i) and (ii) the drop is below the bound on the
+  median man (21.62 against 22.51, by 0.89), on 1,486 of the grid's 2,232 men and on 300 of its
+  2,244 women, and **not on the median woman** (21.01 against 19.31). It is an observation under
+  those premises, and it decides nothing by itself. On the median two today's `d` lies between
+  the radial difference and the arcs' own under the stand-in.
 
 **What would decide it is not filed:** ANSUR II's own definitions of foot length, ball of foot
 length and foot breadth, that is, along which line each is read and where the heel is touched
@@ -6645,7 +6661,8 @@ and Parham's heel contact is filed, it changes one number, `drop` (from `d` to (
 `a`) / cos `a`, part 3), and with it every place read from it: the lateral ball point, toe 5's
 joint, toes 2 to 4 by their shares, the hinge's angle, and the pins of "The toes, placed", of 24b
 and of the grid test that print them. If ANSUR's lengths are border projections too, the whole
-foot turns: a text first, not this item.
+foot turns: a text first, not this item. It names no tests or seeds yet: it is written in full
+when request 23 is answered.
 
 **24b, for one coder: the toes' joints, numbers only.** Depends on 24 (built) and on the lead's
 answers to round 1's questions (2026-12-10): the `mtp` nodes move and keep their name (question
@@ -6656,7 +6673,8 @@ which is `d` in this item.
   `stagger: f64`, `α_k`; `base` keeps the ball-line point and is renamed `ball_line` in code
   only; `free` = `tip` − `joint`; Domínguez's rows typed as `DOMINGUEZ: [[f64; 5]; 2]` and the
   percentages of row V as `DOMINGUEZ_V_PERCENT: [f64; 2]` (−17.05, −15.54), with
-  `dominguez_sample`, as Seal's are; ray II's length computed from them; `u_5` from `drop`; the
+  `dominguez_sample`, as Seal's are; ray II's length computed from them; the arc rule's `R` and
+  `x` in one unit, metres (the code's, as `v_k` is); `u_5` from `drop`; the
   three relations of part 9, where part 9 puts them; the numbers of part 4; the two heights
   moved; the module doc's "The frame" and "Owed by name" brought in line); `pes/tests.rs`;
   `tests/homo_bodies.rs` (the grid test's pins); nothing in `vinculum` (B11 is already in
@@ -6670,7 +6688,9 @@ which is `d` in this item.
     and part 7's offsets to the printed places. **Its last assertion (`pes/tests.rs:159`), toe 2
     longer from its base than the hallux, is reversed**: the hallux is longer from its joint, by
     6.24; 5.97. Fault: the men read the women's rows (protrusions and percentage): every
-    relation still holds; toes 2 to 4 move −0.43, −0.02, +0.47.
+    relation still holds; toes 2 to 4 move −0.43, −0.02, +0.47. Fault: `R` left in millimetres
+    while `x` is in metres: `x` is then tiny, `α_k` falls back to round 1's shares, and toe 2 is
+    off by 2.45; 2.90, every relation still holding.
   - `each_foot_number_and_ray_is_the_foots_and_the_texts` (`pes/tests.rs:256`) changes: each
     `mtp`'s list gains `ball_line_along`, `stagger` and `stagger_filed` and its `along` is the
     joint; the hallux's `height` and `height_filed` move from `hallux.mtp` to `hallux.tip`, and
