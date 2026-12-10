@@ -225,6 +225,23 @@ impl ToModel {
         let c = &self.cols;
         [0, 1, 2].map(|k| c[0][k] * x[0] + c[1][k] * x[1] + c[2][k] * x[2] + self.t[k])
     }
+    /// `A`'s linear part applied to a direction `d` in `f64` (no bound claimed): the model line
+    /// `A c + t A d` of a field-frame ray `c + t d`.
+    pub fn linear(&self, d: [f64; 3]) -> [f64; 3] {
+        let c = &self.cols;
+        [0, 1, 2].map(|k| c[0][k] * d[0] + c[1][k] * d[1] + c[2][k] * d[2])
+    }
+    /// `ρ_A(o)`: how far [`ToModel::apply`]'s `A o` may be from the exact one (NERVUS 8a, part 1
+    /// (c)): `2⁻⁵⁰ √3 (a |o|₁ + |t|_∞)`, `a` the largest `|A_ij|` and `t` `A`'s translation (a
+    /// coordinate is a sum of four terms in that order, so within `γ₄ < 2⁻⁵⁰` of their sizes), rounded
+    /// up.
+    pub fn apply_rounding(&self, o: [f64; 3]) -> f64 {
+        let a = self.cols.iter().flatten().fold(0.0f64, |m, x| m.max(x.abs()));
+        let t = self.t.iter().fold(0.0f64, |m, x| m.max(x.abs()));
+        let o1 = up(o[0].abs() + o[1].abs() + o[2].abs(), 2);
+        // 2⁻⁵⁰ exactly; √3 correctly rounded, so within a step (the last `up` covers it).
+        up(3.0f64.sqrt() * up(up(a * o1, 1) + t, 1) / 1_125_899_906_842_624.0, 3)
+    }
     /// The model point `y` in the field's frame: `q = fl₃₂(A⁻¹ y)` and `ρ(y)`, how far `q` may be
     /// from the exact preimage (the module's text).
     pub fn to_field(&self, y: [f32; 3]) -> ([f32; 3], f64) {
@@ -650,21 +667,32 @@ pub(super) fn vertices_within(read: &dyn Fn([f32; 3]) -> Value, slope: Option<&F
         if readings + MAX_VERTEX_READINGS > limit {
             return Err(NotTied::Ceiling { done: out.len(), of: mesh.positions.len(), readings });
         }
-        let (q, _) = a.to_field(*y);
-        let u = match slope {
-            Some(f) => {
-                readings += 6;
-                f.normal_at(f64s(q), &mut near).map(f64s)
-            }
-            None => None,
-        };
-        let mut off = off_by(read, a, *y, u.unwrap_or([0.0, 1.0, 0.0]), cap)?;
-        off.no_slope = u.is_none();
-        readings += off.readings;
+        let (off, taken) = sloped(read, slope, a, *y, cap, &mut near)?;
+        readings += taken;
         seen.insert(key, out.len());
         out.push(TiedVertex { index: i as u32, copies: 1, off });
     }
     Ok(Tied { vertices: out, readings })
+}
+
+/// V1 to V3 of the model point `y`, its bracket along the field's slope at `q` where `slope` is
+/// given and gives one (`+Y` else, said by [`Off::no_slope`]); with the readings taken, the
+/// slope's six included where it was sought. The tie's reading of a vertex, and NERVUS 8a.2's of
+/// a node's point (the field's depth there).
+pub(super) fn sloped(read: &dyn Fn([f32; 3]) -> Value, slope: Option<&Flesh>, a: &ToModel, y: [f32; 3], cap: f64, near: &mut Vec<u16>) -> Result<(Off, usize), NotTied> {
+    let (q, _) = a.to_field(y);
+    let mut readings = 0;
+    let u = match slope {
+        Some(f) => {
+            readings += 6;
+            f.normal_at(f64s(q), near).map(f64s)
+        }
+        None => None,
+    };
+    let mut off = off_by(read, a, y, u.unwrap_or([0.0, 1.0, 0.0]), cap)?;
+    off.no_slope = u.is_none();
+    readings += off.readings;
+    Ok((off, readings))
 }
 
 // ── calibration ──────────────────────────────────────────────────────────────────────────

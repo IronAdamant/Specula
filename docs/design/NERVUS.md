@@ -2033,19 +2033,33 @@ level (the level asked; another level is another call), each node gets, by what 
 | any other `NotPlaced` | none | none: the reason stands | |
 
 - **The distance.** `d̂ = dist(A x, M)`, the closest point of each triangle in `f64` (8a.1), the
-  nearest by distance, ties to the lower face index. For a crossing, the true point lies within its
-  bound `e` (`node.surface`'s) of `at`, so the true distance is in `[d̂ − s_max e − η_M, d̂ + s_max e
-  + η_M]`; for a joint, within the ball of its three readings' bounds; an asked point is exact.
+  nearest by distance, ties to the lower face index. For a crossing, the true point lies within
+  `e`, the ball of `node.point`'s three coordinate bounds (which count the rounding of `c + m d`,
+  as `node.surface`'s bound on `t` alone does not), of `at`, so the true distance is in `[d̂ − s_max
+  e − η_M, d̂ + s_max e + η_M]`; for a joint, `e` is likewise the ball of its three readings'
+  bounds; an asked point is exact. *(Changed in 8a.2's fix round, review `rev-meshat/1`'s m2; not
+  reviewed as text.)*
   Here **`η_M` is 8a.1's `eta` plus `ρ_A(o)` by name**, `o` the node's field-frame point (`at`, or
   `point`): `Nearest::eta` leaves `ρ_A` out, as part 1 (c) says, and this item computed `A o`.
 - **The error along the ray** (a crossing only): the ray `c + t d` maps to the model line `A c + t
   A d`; its first hit on `M` from `t = 0` (a watertight test, so a hit on a shared edge or vertex is
-  counted once) at `t_M`; the crossing lies at `t ∈ [lo, hi]`, so **the mesh stands `[t_M − hi, t_M
-  − lo] · |A d|` beyond the field's surface along the node's ray** (positive: the mesh outside the
-  surface; an interval, exact but for the hit's rounding). It is the mesher's error **in the node's
-  own measure**: at a station's ray, the mesh's radius less the field's. No hit within the node's
-  cap (`CAP` times its asked distance and its band): `not measured`, said. Whether `c` is inside the
-  mesh (the winding below) is given beside it: a ray from outside the mesh first *enters* it.
+  counted once) at `t_M`; the crossing lies at `t` = mid ± e on the point's ball (`node.surface`'s
+  middle and bound, which hold the pair `[lo, hi]`), so **the mesh stands `[t_M − (mid + e), t_M −
+  (mid − e)] · |A d|` beyond the field's surface along the node's ray** (positive: the mesh outside
+  the surface; an interval, exact but for the hit's rounding). *(Changed in 8a.2's fix round,
+  review `rev-meshat/1`'s m2 and the builder's reading 1; not reviewed as text.)* **Not counted
+  in that interval** (m3): the hit's own rounding and the model line's (`ρ_A(c)`, and the rounding
+  of `A d`, so `|A d|` is not certified); their size is about `u |c| / sin θ`, `θ` the angle between
+  the ray and the face hit, which can leave the truth out only for a ray grazing a face below about
+  `1e-10` rad at a body's scale. Neither bounded nor refused in this round (owed, build list). It
+  is the mesher's error **in the node's own measure**: at a station's ray, the mesh's radius less
+  the field's. No hit within the node's cap (`CAP` times its asked distance and its band): `not
+  measured`, said; a crossing whose own place along the ray was not measured is said so too, never
+  given bounds. **A ray asked no distance** has no cap: it is searched to the level's box's far
+  side, as the field's search is (m9); from an origin outside the mesh its hit can then be another
+  part's, and the reading's side says when the origin is outside (a cap of `CAP · t_hi + band` is
+  owed, as text first). Whether `c` is inside the mesh (the winding below) is given beside it, **taken
+  at `A c`** (the builder's reading 2, kept): a ray from outside the mesh first *enters* it.
 - **Inside or not** (a point node, an asked point): the winding number of the closed mesh at the
   point (the sum of its triangles' signed solid angles over `4π`), an integer for a closed,
   consistently wound mesh away from it (the mesher's output is closed:
@@ -2067,8 +2081,13 @@ level (the level asked; another level is another call), each node gets, by what 
   after build item 6). With it, an asked point's gap from the mesh splits into the generator's gap
   from the field and the field's from the mesh; without it the asked distance is a sum of the two
   and is labelled so.
-- **The nearest vertices:** up to 8, by distance, ties to the lower index, each with its distance
-  (and its V3 and V4 once items 6 and 7 are built).
+- **The nearest vertices:** up to 8 **places**, by distance, ties to the lower index, each with
+  its distance; copies of one place (vertices at one `f32` point, welded or split) are one place,
+  listed once with its lowest index and its count of copies, as `tie_vertices` reads them (m4,
+  decided by the lead in 8a.2's fix round). V3 at those places is owed (8a.2b, build list); V4
+  once item 7 is built.
+- **The level read** is named in each reading (its counts of vertices and triangles and a CRC-32
+  of its positions and indices): a call on another level overwrites every node's reading (m8).
 - **Later, the weights.** Once the skin is bound (FABRICA's binding, its build item 3), the bone
   weights at the nearest point, interpolated from its face's three vertices by the barycentrics. A
   node whose own bone weighs nothing at its mesh point is a finding: this is where the skeleton, the
@@ -2078,9 +2097,17 @@ level (the level asked; another level is another call), each node gets, by what 
 mesher's error at that named place**, within the node's band and the hit's rounding. For an asked
 point it is the distance from the generator's number to the mesh, which includes the field's own
 gap. A vertex's nearest nodes (section 2, "From a vertex") are the same query turned round and wait
-for build items 6 and 7. **Bounds:** at most `MAX_NODES` nodes a call, 8 vertices a node; the work is
-one nearest query, one ray and, for a point, one winding sum (every triangle) a node. Rest pose
-only (T10 (a)).
+for build items 6 and 7. **Bounds:** at most `MAX_NODES` nodes a call, 8 places a node. The work a
+node: one nearest query (a crossing two, its point's and its origin's), one ray, one pass over every
+place of the level for the nearest (the builder's reading 9), and one winding sum (every triangle)
+**for each distinct point judged**: a point's or an asked point's own, a crossing's origin `A c`,
+memoised by the point, so a station's rays share one (m5, decided). The call returns its work
+(winding sums times triangles, nodes times places). **Cost, measured** (review `rev-meshat/1`,
+release, the median man at level 0: 467 nodes, 21,112 triangles): 1.31 s a call before the memo,
+1.23 s of it 465 winding sums at 126 ns a face; after the memo, measured once in release by the fix round (the median man's test, alone in its run): 0.774 s a call, 199 winding sums (4,201,288 solid angles, about 0.53 s at that rate) and 4,909,470 place distances. Its ceiling is the product of
+the limits: `MAX_NODES` sums of `MOST_TRIANGLES` faces, about 4.1e9 solid angles, **about 8.6
+minutes a call** at that rate. No cap on that work is built: owed, a work cap refused by name; and
+an engine caller must offload the call (AGENTS rule 15). Rest pose only (T10 (a)).
 
 #### 3. Turned faces by class
 
@@ -2333,6 +2360,30 @@ and 8a.6 after round 2's fixes (made, and read by the lead from the diff).
   error. **Waits for 8a.1 and item 6** (review 1, finding 5): the distance's interval needs `s_max`,
   and a point node's needs `ρ`, both item 6's (`A`'s singular values and `ρ`, T2); so does the
   field's depth.
+  *Status:* built (`m6-mesh-at`); reviewed (`rev-meshat/1`: "merge after these fixes": the
+  intervals held an independently computed truth in every probe, the tests did not hold the
+  bounds); the fix round made by a finisher and not re-reviewed: tests computed outside the code
+  (seven transforms, a held-off crossing at scale 100 and 1 km away, the asked point 1 km away by
+  TwoSum, the depth at 1 km, a joint's ball, a refusal mid-list, `η_M`'s formula), and the
+  builder's four seeds with the review's ten kept in the module's `Faults`, each failing a named
+  test; a crossing not measured along its ray said so; the spread on `node.point`'s ball; places
+  once; the winding memoised by origin, the work returned; the level named. **8a.2 merges without
+  V3 at the vertices** (8a.2b). *The median man at level 0, as the review attributed his figures:*
+  +4.823 mm along the ray at `neck.under_the_skull@0` is **the mesh's** (it bridges the crease
+  between the neck and the skull; the top four errors are two rays); the widest interval, 2.354 mm
+  at `head.crown@3`, is **the node's band**; `hand_r.web.1` outside and `hand_l.web.1` inside is
+  **the mesh's** asymmetry of about 0.4 mm at mirrored points (the instrument is right); `root.head`,
+  `root.tail`, `head.tail` with `landmark.vertex`, and the 99 asked points outside are **the nodes'
+  places** (95 of the 99 outside the field too). *Owed from the review, each in no lane yet:*
+  - `t_M`'s rounding bounded, or grazing hits refused (m3): about `u |c| / sin θ`, which leaves the
+    truth out only below about `1e-10` rad;
+  - a work cap on `mesh_at`, refused by name (m5): today's ceiling about 8.6 minutes a call; an
+    engine caller offloads it meanwhile (AGENTS rule 15);
+  - a cap on the search of a ray asked no distance (m9): `CAP · t_hi + band`, as text first.
+- **8a.2b V3 at the nearest vertices** (part 2, owed since item 6 merged, `b835addb`; decided not
+  in 8a.2's fix round). Each of a node's 8 nearest places gets item 6's `[d_lo, d_hi]` (V3) through
+  the same reading as the node's own depth. Its cost is not measured: about 8 field readings' worth
+  of `off` a node, each up to `MAX_VERTEX_READINGS`. Waits for nothing but a coder.
 - **8a.3 `tegmen`: the cover and the sampler** (part 1 (b)). New
   `crates/specula-model/src/nervus/tegmen.rs`. The cover takes the reading function as an argument
   (`side`; `Flesh`'s is the one used outside tests), so that a test can give it a field in closed
