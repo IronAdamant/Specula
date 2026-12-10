@@ -5120,10 +5120,11 @@ below is the head trait at +3 or −3 on the shortest lightest or the tallest he
   women outside the printed form** (6 held); none of either sex outside the restated form, the
   man inside by 0.026.
   (iii) *The rule's range* (C2): every body inside, by at least 15.44; 12.76.
-  **The lead's decision, 2026-12-10: P18 is a reported reading with the rule's range and the
-  one-SD band beside it, not attached** (as H3 is reported and L6 was not attached). The
-  one-SD band holds or fails bodies by less than the frame's own uncertainty, so no count
-  against it refuses anything.
+  **The lead's decision, 2026-12-10: P18 is a reported reading with the rule's range beside it
+  and the count of his SDs it lies from his mean (`forward_of_glabella_sds`), from which the
+  one-SD band is read (inside it when the count is at most 1 either way), not attached** (as H3
+  is reported and L6 was not attached; as built, review 58). The one-SD band holds or fails
+  bodies by less than the frame's own uncertainty, so no count against it refuses anything.
 - *The subnasale in front of the glabella's vertical:* 3.32 to 6.91; 3.37 to 6.71: inside his
   mean less and plus one SD for every body, in his frame and restated.
 - *The convexity angle:* 3.94 to 16.35; 5.09 to 16.90 (his 9.4 to 17.8; 9.6 to 19.8): the low
