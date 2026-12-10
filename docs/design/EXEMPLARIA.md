@@ -778,7 +778,9 @@ beyond the code's own notes (`plans/wheeled.rs`, `gen/mechanism.rs`):
   min(dt/4, 1 ms)). **The slip at a frame is `v_hub + ω × (c − hub)`** (the lead's decision
   after review rev-machina/3; built, not reviewed): `v_hub` the hub's displacement over the
   interval divided by it, in f64 from differences taken before any travel is added; `c − hub`
-  the lever to the contact point at the frame's own pose (r straight below the hub); ω the
+  the lever to the contact point at the frame's own pose (r straight below the hub, as built:
+  wrong for a leaning wheel, review rev-machina/4, finding 7; D4 of "The rolling check's
+  limit", below, takes the rim's lowest point); ω the
   wheel's angular velocity from its model rotation's change across the interval, the axis and
   angle of `R₁R₀ᵀ` over the interval (each rotation the bone's matrix made orthonormal from its
   columns, exact for a bone scaled along its own axes), which is exact for a constant ω at any
@@ -807,7 +809,12 @@ beyond the code's own notes (`plans/wheeled.rs`, `gen/mechanism.rs`):
   cm/s at 1,000 m, 0.006 cm/s for hubs within 1 m, twice that at the clip's first and last
   frame, where the difference is one-sided: up to 0.0125 cm/s there, the bound the test holds,
   not a hundredth of the floor everywhere). The term counts the translations only, not the
-  rotation's own single precision (below, the plan's corner). An in-place clip reads the same wherever its travel
+  rotation's own single precision (below, the plan's corner). **As built, and replaced when the
+  items of "The rolling check's limit" (below) are coded:** that term counts a hub's coordinates
+  even where nothing on its chain moves it, so a real slide passes on an in-place rig far from
+  the origin (1.5 cm/s at z 255 m, 50 cm/s at 10 km; review rev-machina/4, finding 3), and
+  nothing allows for the rotation's rounding, so exact rolls the `mechanism` generator makes on
+  wheels of 100 to 400 m fail (finding 1). An in-place clip reads the same wherever its travel
   would take it; with root motion a wheel far from the origin reads as one near it up to that
   term, and a note says so when it passes the floor ("the root is N m from the origin: a slip
   under X cm/s cannot be told; keep a clip's root near its origin"). The check is the worst
@@ -832,16 +839,23 @@ beyond the code's own notes (`plans/wheeled.rs`, `gen/mechanism.rs`):
   60 a second, is read at few frames, and a small wheel's worst frame may fall between them; the
   answer does not say how many frames it read). The share is not one figure whatever the wheel,
   and it was not measured to fall as one over the square of the keys. The plan's own corner, a
-  20 m wheel at Froude 0.01 (a 60 s roll, 1,800 keys a turn), reads 0.534 cm/s against 1.381
-  (0.39 of its limit, 0.53 of the floor; 0.0025 of its 2.09 m/s, over the ratio; it passes by
-  the floor and the translations' precision term, 0.38 cm/s with its hubs 60 m out). **It is
+  20 m wheel at Froude 0.01 (a 60 s roll, 1,800 keys a turn), read 0.534 cm/s against 1.381 in
+  machina/8's run (0.39 of its limit, 0.53 of the floor; 0.0025 of its 2.09 m/s, over the ratio;
+  it passes by the floor and the translations' precision term, 0.38 cm/s with its hubs 60 m out);
+  **that figure did not reproduce and is to be re-taken**: the re-check (rev-machina/4) read
+  0.4429 cm/s with the roll played `once`, and the plan's roll loops (the loop was not run). (All
+  the figures of this paragraph were read through the engine's f32 player, as the check reads
+  today; they are taken again when it reads in f64, item 7 of "The rolling check's limit".) **It is
   the pose's rounding of the rotation, measured** (machina/8, 2026-12-11): read over 2, 4 and
   8 times the check's interval the corner reads 0.242, 0.127 and 0.081 cm/s, falling with the
   interval as a rounding error does, while the same keys sampled and compared in f64 read
-  0.063 cm/s at every interval (the clip's own slip). The precision term does not count the
-  rotation's rounding; a term for it (what one sampled rotation's f32 entries can be off by,
-  through the curve, the normalisation, the matrix and the chain, read over the lever r) is
-  owed as a derivation, written and reviewed as text before it is coded. Exact rolls of fast wheels read under a
+  0.063 cm/s at every interval (the clip's own slip: constant with the interval, so an error of
+  the keys and not of the sampling; the derivation below reads it as the generator's wheel angle
+  computed in single precision, which can be off by about 3|θ| u₃₂ a key, a reading not measured
+  as such). The precision term does not count the rotation's rounding. **The derivation owed for
+  it is written below** ("The rolling check's limit", not yet reviewed): no sound term for the
+  f32 player is tight enough for the plan's 20 m wheel, so the check reads the pose in f64 from
+  the stored keys, and its limit allows for the keys' own rounding alone. Exact rolls of fast wheels read under a
   tenth of their limit: 0.3 m wheels at 40 and 33.34 m/s 0.009 and 0.007 in place (0.021 and
   0.016 carried in the root), a toy car's 2 cm wheels at 3 m/s 0.006, the generator's 5 cm
   roll at 960 a second 0.013; the cubic stop-and-go bursts to 30 and 40 m/s that failed, 0.52
@@ -867,9 +881,16 @@ beyond the code's own notes (`plans/wheeled.rs`, `gen/mechanism.rs`):
   2.60 cm/s (12 keys a turn) and a 1.5 cm one 4.11 (7). A `mechanism` spec with no `rate`
   is keyed the same way for its fastest wheel (`gen::keys_a_turn_rate`; the plan, which does not
   depend on the anim library, keeps its own `keys_a_turn_rate` for one turn and copies of the
-  three rates: a test holds the copied rates equal and every roll the plan writes keyed 48 times
-  a turn, and does not compare the two functions, which round differently), at most 960 a
-  second, and where that holds it under 48 a turn the clip carries a note (`Clip::notes`, not in
+  three rates; the two functions agree: both round up to a ten-thousandth, the plan's by the
+  ratio's step, 10⁻⁴; the test `every_roll_the_plan_writes_is_keyed_48_times_a_turn`
+  (`src/tests_wheeled.rs`) holds the copied rates equal, every roll the plan writes keyed 48
+  times a turn, and the two functions equal at 6,095 durations, 0.05 to 0.5999 s by 10⁻⁴ and 0.6
+  to 60 s by tenths; the re-check found no difference over 3,501 more; the plan's doc comment,
+  which says they round differently, is corrected with item 7 below), at most 960 a second (as
+  built, the key count is the duration times the rate *rounded*, which keyed 10.005 turns in 2 s
+  47.976 times a turn, and the default is not held under the track's and the work's limits, so
+  specs with no `rate` can be refused by a `rate` they never set: D5 below), and where that
+  holds it under 48 a turn the clip carries a note (`Clip::notes`, not in
   the clip's JSON) that reaches an agent only through `rolling`, which repeats it in its notes on
   a rig with wheels (review rev-machina/3, finding 3: 10 turns in 2 s
   were keyed 6 times a turn and slid 41 cm/s); a `rate` that would make more keys than a track
@@ -901,6 +922,405 @@ beyond the code's own notes (`plans/wheeled.rs`, `gen/mechanism.rs`):
   seeds rolls (every wheel), steers by Ackermann at the lock toward a centre computed from the
   rig's own unsteered wheels (never the plan's fact), passes no wheel through another part over
   either clip, and passes the anim checks that apply, `rolling` among them.
+
+#### The rolling check's limit
+
+A derivation, written 2026-12-11 from review rev-machina/4 (findings 1, 3, 5, 6 and 7) and the
+lead's decisions D1 to D5; **text, not built and not yet reviewed**. Until its items (at the end)
+are coded, the bullets above say what is built.
+
+**What the check reads today.** At each frame t it poses the rig three times, at t and at
+t₀ = t − ε, t₁ = t + ε (clamped to the clip, so `span = t₁ − t₀` is 2ε inside and ε at the two
+ends), through the engine's own player in single precision: `Keys::sample` (step: the stored
+key, not normalised; linear: nlerp, `a + (b − a)u` then `qnorm`; cubic: Hermite with
+Catmull–Rom tangents over the neighbouring keys, wrapped on a closed loop, then `qnorm`; `u` in
+f32), `blend::sample` (the rest's rotation times the sampled one by `qmul`, the rest's
+translation plus the sampled one, in f32) and `Skeleton::model_space` (f32 affines composed down
+the chain, each local one from `qcols` of its quaternion). Then, in f64 from those f32 entries:
+each wheel's rotation made orthonormal from its matrix's columns, ω from `R₁R₀ᵀ`
+(`atan2_f64`), the hub's velocity from its two translations plus an in-place clip's declared
+travel, and the slip `v_hub + ω × (c − hub)` in the ground plane with `c − hub = (0, −r, 0)`. The
+limit is the **greater** of the floor and the ratio times the hub's ground speed, **plus**
+`2 ulp(X)/span`, X the largest |coordinate| of the root's or the hub's translation at the two
+samples.
+
+Symbols used below: `u₃₂ = 2⁻²⁴` (an f32's unit roundoff) and `ε₃₂ = 2⁻²³ ≈ 1.19 × 10⁻⁷`
+(read as an angle in radians, it is the most a unit quaternion rounded once per component can
+turn its rotation: the rounding moves the quaternion by at most `u₃₂`, and a rotation turns
+twice its quaternion's arc). C is the wheel's chain: its bones from the root down to the wheel
+b, k + 1 of them. r (m) is the wheel's rest head height, its radius. Speeds are in cm/s.
+
+**D1 as worded is refuted for the pose the check reads today; what holds is a reading in f64.**
+A sound term for the f32 player cannot be tight enough for the plan's 20 m wheel. The plan's
+slowest 20 m roll goes 2.09 m/s (one turn in the anim library's longest clip, 60 s), so a slide
+of 1% is 2.09 cm/s. The player's rounding alone reads about 0.45 to 0.52 cm/s on a 20 m wheel
+(rev-machina/4, section G: 4.4 ε₃₂ across the interval), and it can lower a slide's reading as
+well as raise it. So the slide fails surely only under a term below 2.09 − 1 − 0.52 = 0.57
+cm/s, while a sound term is at least the 0.52 measured. The term derived for the player (below,
+for the record) is 2.6 cm/s there: under it a 1% slide on the plan's 20 m wheels passes below
+about 4.4 m/s (Froude 0.1). What holds: **the check reads each sample's chain in f64 from the
+stored f32 keys and the stored rest, taking every branch the player takes, and its limit allows
+for the keys' own rounding only.** That rounding is what the stored numbers cannot resolve; the
+player's own rounding moves a 20 m rim by at most about 26 µm a sample (10.7 ε₃₂), which no one
+sees, and the check need not read the pose through it. The rest of D1 then holds: every exact
+roll of the re-check's table passes with a stated margin, and a 1% slide fails across the plan's
+20 m wheels. This is a change of reading, not only a term, so it is the lead's to accept: items
+1, 2 and 6 below do not depend on it, items 3 to 5 do.
+
+**D1: the rotation term.** The f64 reading: `Keys::sample_f64` does what `Keys::sample` does with
+the same decisions taken in f32 (which key interval, `u ≤ 0`, the ends, which hemisphere
+`qalign` picks), and the arithmetic after them in f64 (u from the f32 times, the blend, the
+tangents as `Keys::cubic_coefficients` already takes them, the normalisation, a step key
+normalised too); the chain's local transforms as `blend::sample` makes them (rest times sample,
+rest plus sample, rest scale times sample) and their composition, in f64. The f64 arithmetic is
+then of the order of 10⁻¹⁴ rad a bone, and what is left is the keys. **The stored keys are the
+exact values rounded once per component**: a rotation key turns at most ε₃₂ from the exact one, a translation
+key's component is within half a step (`½ ulp`) of the exact one. This is a condition on what
+made the clip; it holds for the `mechanism` generator once it computes its angle in f64 (item 2)
+and for any key written from an f64 value; a clip's key times are taken as the exact instants
+of their values (a value computed for another instant than its stored time is slip as stored).
+
+The read angle across the interval is then wrong by at most Θ, the slip by at most P_rot:
+
+    Θ     = Σ_i (ε₃₂/h_i)(D_i + 3 W_i T)  +  Σ_j ε₃₂ T  +  64 (k + 1) 2⁻⁵³        (rad)
+    P_rot = 100 [ r g(T) Θ / span  +  r |ω| (Σ_i ε₃₂ W_i / h_i) / cos λ ]       (cm/s)
+
+- i runs over the bones of C with a rotation track, j over the bones of C whose rest rotation is
+  not the identity (none for a rig a recipe makes: `Skeleton::model_aligned`).
+- `W_i` is the most `Σ |w_m(u)|` over u, and `W′_i` the most `Σ |dw_m/du|`, where the sample is
+  `Σ w_m(u) k_m` over the keys `k_m` it reads: linear `w = (1 − u, u)`: W = 1, W′ = 2. Cubic:
+  keys a, b and the neighbours p, n, with `w_a = h₀₀ − ρ₁h₁₁`, `w_b = h₀₁ + ρ₀h₁₀`,
+  `w_p = −ρ₀h₁₀`, `w_n = ρ₁h₁₁`, `ρ₀ = Δk/(t_b − t_p) ≤ 1`, `ρ₁ = Δk/(t_n − t_a) ≤ 1`; h₀₀ and
+  h₀₁ are not negative and sum to 1, and `h₁₀ + |h₁₁| = u(1 − u)`, so W ≤ 1 + 2·¼ = 1.5;
+  `|h′₀₀| + |h′₀₁| = 12u(1 − u)` and `|h′₁₀| + |h′₁₁| = (1 − u)|3u − 1| + u|3u − 2|`, whose
+  weighted sum is greatest at u = ½: W′ ≤ 3 + 1 = 4. Step: W = 1.
+- `D_i` (no unit) bounds how much the keys' errors can change across the window: for linear and
+  cubic, `min(W′_i Σ_s len_s/Δk_s, 2 W_i)` over the key intervals s the window [t₀, t₁]
+  overlaps (len_s the overlap, Δk_s the interval's length in s; a window before the first key
+  or after the last adds nothing). The first part integrates the error's derivative (the
+  weights move at `w′/Δk` a second); the second is the error at each sample, twice. Step:
+  2 when a key time lies in (t₀, t₁], else 0. A track with one key: 0.
+- `h_i` is the least length of the unnormalised sample over the window: linear, over each
+  interval, `√((1 + |a·b|)/2)` (the chord's midpoint; a and b its keys made unit); cubic, the
+  least `m` that `Keys::turned_at_most` already finds (`|h(u_a)| − M(u_b − u_a)`); step, 1. A
+  key's error turns the normalised sample by at most its own size over h. **A wheel any of whose
+  chain's tracks has `h_i < 10⁻³` at a frame is read as too fast** and handled as today's
+  half-turn case (named in `skipped`, counted in `wheels_too_fast`): there the normalisation
+  is too ill-conditioned for a first-order bound (ε₃₂/h_i stays under 1.2 × 10⁻⁴).
+- `T` (rad) is the bound the check already takes for its half-turn test: the sum of
+  `turned_at_most` over C's rotation tracks across the interval (under π for a wheel judged).
+  `3 W_i T` counts what turns the frame an error is read in: the bones above (the error is
+  carried by their rotation), the quaternion's own turning (its error is read relative to it)
+  and the conjugation `E₁ Δ E₀ᵀ` (an error at t₀ is turned by Δ). It is at most
+  `4.5 ε₃₂ T` a track, a slip of at most 5.4 × 10⁻⁷ of r times the chain's turning rate `T/span`
+  (for a wheel whose chain turns only itself, of the hub's speed: under 3 × 10⁻⁴ of the
+  ratio). A turned rest is a constant factor in its bone's rotation: its own rounding only turns
+  the axis ω is read about, `ε₃₂ T`.
+- `g(T) = (T/2)/sin(T/2)` (1 at 0, π/2 at π): the logarithm of a rotation magnifies an error
+  across its axis by at most this.
+- The last part is the lever's direction (D4): the axle a is read from the wheel's rotation,
+  which is off by at most `Σ ε₃₂ W_i / h_i` at a sample; the lowest point's direction moves by
+  that over `cos λ` (λ the axle's tilt from level; at most 1/0.01, D4), a slip of
+  `r |ω|` times it. For an upright wheel alone it is under 2 × 10⁻⁷ of `r |ω|`.
+- `64 (k + 1) 2⁻⁵³` is the f64 arithmetic, counted generously (about 64 operations a bone), not
+  derived operation by operation: under 10⁻¹² rad for a chain of a hundred bones.
+- First order: what is dropped is products of two errors, and each sample's error is at most
+  `1.5 ε₃₂/h ≤ 1.8 × 10⁻⁴` rad a bone (the condition on h); so **Θ, and P_trans below, are
+  multiplied by `1 + 2 × 10⁻⁴ (k + 1)`**, which covers them. The term covers rotation and
+  translation tracks; **a scale track on any bone of C is not counted** (a changing uneven scale
+  shears the frame the wheel's rotation is read from): a wheel below one carries a note saying
+  its limit does not count that track.
+
+*Where:* `crates/specula-anim/src/clip.rs` (`Keys::sample_f64`, and `turned_at_most` giving its
+least h), the chain's f64 pose beside `check_rolling` in `crates/specula-anim/src/checks.rs`, and
+the limit in `check_rolling`: `max(floor, ratio · |v_hub|) + P_rot + P_trans` at each frame and
+wheel.
+
+*Worked:* the plan's 20 m wheels are all keyed at 30 a second (one turn in 2 to 60 s from
+Froude 0.01 to 20, the default rate): `D = 4 × 2/33.3 = 0.24` inside, `4 × 1/33.3 = 0.12` over
+the end frames' 1 ms, so `P_rot = 100 × 20 × 0.24 ε₃₂ / 0.002 = 0.029` cm/s either way, with at
+most 0.005 more from T and the lever at 62.6 m/s. A 1% slide on them reads at least
+`0.01 v − 0.00076 v − 0.033` (the most keying slip measured on 20 m wheels) and fails against
+`max(1, 0.2 v) + 0.033` at every speed from 2.09 m/s (1.90 against 1.03 cm/s there, the least
+margin) to 62.6 (57.8 against 12.6). The re-check's exact rolls (generated, cubic, 60 s, `once`,
+in place, 30 keys a second; after item 2), at 5 m/s, where the limit is `1 + P_rot`, and a
+reading is at most `P_rot` plus the curve's own slip between keys (estimated, not derived: about
+`(Φ/2)²/6` of the speed, Φ the turn between keys, under 10⁻⁵ at the 750 or more keys a turn
+these rolls have), so at most about `P_rot/(1 + P_rot)` of its limit:
+
+| r (m) | 20 | 50 | 100 | 200 | 400 | 1000 |
+|---|---|---|---|---|---|---|
+| P_rot (cm/s) | 0.029 | 0.072 | 0.143 | 0.286 | 0.572 | 1.431 |
+| most reading / limit | 0.028 | 0.067 | 0.125 | 0.222 | 0.364 | 0.589 |
+
+On the re-check's far rig (hubs at 2r + 0.1 and 3r + 0.2) the same: nothing on its chain moves a
+hub (D2). These are bounds, not readings: the f64 reading of correctly rounded keys has not been
+measured (item 4's test prints it). **Compared with what was measured:** the re-check's 4.4 ε₃₂
+across the interval is the f32 player's rounding, which the f64 reading no longer contains; for
+those rolls the term above is 0.24 ε₃₂. machina/8's f64 reading of the corner, 0.063 cm/s, is
+consistent with the generator's single-precision angle (not shown to be it): its keys are off
+by up to about `(3|θ| + 2) u₃₂` (three roundings of θ up to 2π, and the f32 sine and cosine),
+whose change across a 33 ms key interval reads at most about 0.3 cm/s on a 20 m wheel, against
+the term's 0.029 for keys rounded once. That is why item 2 comes before the term.
+
+*For the record, the term for the f32 player* (not used; first-order, constants rounded up; per
+sample of the wheel's own track turning about its own axis, in ε₃₂, Φ the angle between its
+keys, `|d| = 2 sin(Φ/4)`): u's rounding 1.5Φ; the blend `(1 + Φ)/h` linear, `(4 + 75|d|)/h`
+cubic (the products and sums, and the Hermite basis's rounding, up to 12 u₃₂, which acts across
+the chord only); `qnorm`'s components 1; its length, off by up to 10 u₃₂ (`|q|² − 1`), read by
+`qcols` as `(1 + η)R − ηI`, which turns the frame by `η |sin α|`: 5; `qcols` 0.65 (about the
+axle; 4 for a general rotation); each composition with a turned parent 3.7; a scale other than 1,
+0.7. A densely keyed cubic wheel: 10.7 a sample, 21.7 ε₃₂ across the interval with the keys',
+**4.9 times the 4.4 measured**: 2.6 cm/s at r 20 m, 12.9 at 100, 129 at 1000.
+
+*Tests* (in `crates/specula-anim/tests/mechanism.rs` unless said):
+- `the_f64_pose_is_the_players_pose_within_its_rounding` (item 3): random clips (linear, cubic
+  and step tracks, closed and open loops, chains of 1 to 4 bones, turned rests, keys up to a
+  half turn apart): every bone's model rotation from `sample_f64` within the f32 term above of
+  the player's, its translation within 4 steps of its largest coordinate. Seeds: `qalign` left
+  out of the f64 cubic; a closed loop's tangent not wrapped; u taken from the wrong key; the
+  rest's rotation not applied. Each fails.
+- `the_rotation_term_is_its_formula` (item 4, unit test in `checks.rs`): hand windows: a linear
+  track with Δk = span = 2 ms gives D = 2, Θ = 2 ε₃₂ (no T); a cubic one with Δk = 33.3 ms,
+  D = 0.24; a window straddling a key sums its two parts; a step key inside the window, D = 2;
+  `g(π/2) = (π/4)/sin(π/4)`; the lever part with `cos λ = 0.5`. Seeds: W′ cubic 3; W cubic 1;
+  the min's second part left out; g left out; the lever part left out. Each fails.
+- `the_rotation_term_holds_every_sample_it_bounds` (item 4): random tracks keyed from exact
+  quaternions (f64) rounded once; at every frame the angle read from the f32 keys in f64 differs
+  from the one read from the exact keys in f64 by at most Θ. Seed: the term halved (does not
+  fail if the bound has room; the formula test holds the constants).
+- `every_exact_roll_the_generator_makes_passes` (item 4): the re-check's table (r 20 to 1000 m,
+  0.5 to 5 m/s, 60 s, `once` and `loop`, the near and far rigs) and a 1000 m wheel keyed at
+  960 a second; each passes (it prints each reading against its `precision_rotation_cm_s`: the
+  measure owed of how tight the term is). Seeds:
+  the rotation term left out (expected to fail on the 960-a-second 1000 m wheel, whose term is
+  17.9 cm/s against a floor of 1; if it does not, the seed is reported as surviving); the check
+  read through the f32 player again (r 100 to 400 fail as in the re-check).
+- `a_one_per_cent_slide_fails_the_plans_20_m_wheels` (item 4, in specula-exemplaria's
+  `tests_wheeled.rs`): the plan's 20 m bare rig at Froude 0.01, 0.1, 2 and 20, its wheels turned
+  at 0.99 of rolling: `rolling` fails each. Seed: the term multiplied by 90 (the f32 player's
+  term, 2.6 cm/s there) fails at Froude 0.01.
+
+*Unproved or estimated:* the reading's actual error on correctly rounded keys (not measured);
+the f64 arithmetic's constant (counted, not derived); scale tracks (not counted, said in a note);
+the condition that keys are rounded once (true of the generator after item 2, of nothing
+checked at load).
+
+**D2: a coordinate that cannot have changed is not counted.** The rule: **the translation term
+is zero exactly when no bone of C has a translation track and no bone of C above the wheel has a
+rotation or scale track** (the wheel's own rotation and scale do not move its own head). Then the
+hub's position at both samples is the same function of the same stored numbers (rest values),
+so the exact positions are equal, and the computed ones are equal too (the same operations on the
+same inputs: IEEE arithmetic is deterministic, and Rust does no fast-math): the difference read
+is exactly the true one, 0. Otherwise the term counts every such track, whatever its keys.
+
+Neither form the lead offered is sound as worded. *Coordinates of the computed position that
+differ between the two samples:* two true positions less than a step apart can round to one
+number: a root keyed every millisecond at z 255 m (a step of 15.3 µm) and moving 1.4 cm/s goes
+14 µm a key, so its samples are often the same number, and the check then reads the hub still
+while it moves 1.4 cm/s; a term zeroed by equal bits allows none of it. *The chain's translation
+tracks that are not constant across the interval:* keys that are equal may stand for exact
+positions up to a step apart (the same root, keyed every 30 ms at 0.5 mm/s), and a rotation
+track above the wheel moves the hub with no translation track at all (finding 7's rocking rig).
+So presence decides, not values.
+
+With such tracks (all in f64 from the stored keys, D1's symbols):
+
+    P_trans = 100 (1 + ρ) [ Σ_i σ_i β_i (D_i + W_i T)
+                          + Σ_j (ε₃₂/h_j)(L_j (D_j + 3 W_j T) + W_j Δ_j)  +  X₆₄ ] / span   (cm/s)
+
+- i over the bones of C with a translation track; j over the bones of C above the wheel with a
+  rotation track; ρ the rules' `rolling_ratio` (the ratio part of the limit is read from the
+  measured hub speed, which is off by the same amount).
+- `β_i = ½ |(ulp K_x, ulp K_y, ulp K_z)|` (m), K the largest |component| of each axis over the
+  keys the window reads: each component of a key within half a step.
+- `σ_i` the largest column length of the parent's model matrix (1 for an unscaled chain and
+  for the root).
+- `L_j` (m) the larger distance from bone j's head to the hub at the two samples, and `Δ_j`
+  (m) the change of that offset between them: a rotation error E at j moves the hub by
+  `E × (hub − head_j)`.
+- `X₆₄ = 64 (k + 1) 2⁻⁵³ X`, X the largest |coordinate| of C's model translations: the f64
+  arithmetic, counted generously; it is there only when one of the sums is.
+- A track keyed with root motion is a translation track on the root, so a rig carried far out
+  counts its own keys; an in-place clip's travel is added exactly as declared and counts
+  nothing.
+- A scale track above the wheel stops the term from being zero but adds nothing to it: its
+  rounding is not counted (D1), and the wheel's note says so.
+
+*Where:* `check_rolling`, replacing `2 ulp(most)/span`; the condition read once per wheel from
+`set.track_bones(id)` and the skeleton's parents.
+
+*Worked:* the re-check's in-place rig (r 0.3 m, 1 m/s, linear keys every 2 ms, nothing on the
+chain but the wheels' own rotations): `P_trans = 0`, `P_rot = 100 × 0.3 × 2.02 ε₃₂/0.002 =
+0.0036` cm/s, so the limit is 1.0036 cm/s at every distance. The slide at z 90 m is 1.0 cm/s,
+the floor itself: it reads 1.000 ± 0.004 and passes, as it does at z 0.2 m today (1.0052
+against 1.0060): a slide at the floor passes under any sound rule, and one of 1.01 cm/s fails.
+At z 255 m (1.5 cm/s), 1 km (5) and 10 km (50) the slide reads at least 1.4964, 4.9964 and
+49.9964 against 1.0036: each fails. **An exact roll carried at z 10 km** (root motion, the
+root's z keys near 10,000 m, `β = ½ × 9.77 × 10⁻⁴` m): with linear root keys every 33 ms, `D = 0.12`
+and `P_trans = 2.9` cm/s; with root keys every 2 ms, `D = 2` and `P_trans = 49` cm/s: what keys
+a millimetre apart can say about a speed over 2 ms. It passes in both (its reading is within
+the term); a slide under the term cannot be told there, and the note says so (D3). The same roll
+with its rig's rest at 10 km and keys within 1 km of it counts `½ ulp(1000)` (0.18 cm/s at 33 ms):
+the f64 reading adds the rest to the key exactly, as the player in f32 does not.
+
+*Tests* (item 5):
+- `a_slide_fails_on_an_in_place_rig_far_from_the_origin`: the four hubs above with slides of
+  1.01, 1.5, 5 and 50 cm/s fail, and `precision_translation_cm_s` is 0 exactly. Seed: the term
+  taken from the hub's coordinates as today (the 1.5 cm/s slide at 255 m passes).
+- `the_translation_term_is_zero_only_without_tracks_that_move_the_hub`: four rigs (no track;
+  a translation track on the root; a rotation track on the wheel's parent; a rotation track on
+  the wheel only): zero for the first and the last, its formula for the others. Seeds: the
+  parent's rotation track not counted; the wheel's own rotation counted; a track with equal keys
+  read as none. Each fails.
+- `a_hub_moving_under_a_step_is_still_counted`: the root at z 255 m keyed every millisecond
+  at 1.4 cm/s under an exact roll passes. Seed: the term zeroed where the two samples' bits are
+  equal (the roll fails, 1.4 against 1.0).
+- `an_exact_roll_carried_far_from_the_origin_passes`: root motion at z 10 km with root keys
+  every 33 ms and every 2 ms. Seed: the term left out.
+
+*Unproved:* first order, as D1.
+
+**D3: the generator keeps its radius (to 1000 m), and the check says its resolution.** With D1
+and D2 every exact roll `mechanism` makes passes by construction (its reading is within its
+term). What a large wheel's check can tell is what the term leaves: a slide s is surely caught
+when `s > max(floor, ratio · v) + 2 P` (the rounding can lower the reading by P and the limit
+holds P). Inside frames, the wheel alone and its rotation keyed cubic, at 5 m/s:
+
+| keys a second | r (m) | P_rot (cm/s) | least slide surely caught (cm/s) |
+|---|---|---|---|
+| 30 (the default for a roll of 1.6 s or more) | 100 | 0.143 | 1.29 |
+| | 400 | 0.572 | 2.14 |
+| | 1000 | 1.431 | 3.86 |
+| 960 (the most a generator keys) | 100 | 1.79 | 4.58 |
+| | 400 | 7.15 | 15.3 |
+| | 1000 | 17.9 | 36.8 |
+
+At the clip's two end frames (one-sided, 1 ms) the 30-a-second rows are the same and the
+960-a-second ones double. Denser keys read coarser: each key's rounding is spread over a shorter
+interval. A hub carried far out adds its P_trans (D2's worked case). **The answer carries it.**
+Reported today: the detail's `precision_cm_s` (the translation term at the worst frame) and a
+note when the clip's largest translation term passes the floor ("the root is N m from the
+origin: a slip under X cm/s cannot be told; keep a clip's root near its origin"). Added:
+`precision_cm_s` becomes `P_rot + P_trans` at the worst frame, beside
+`precision_rotation_cm_s` and `precision_translation_cm_s` there; `resolution_cm_s`, the
+largest `P_rot + P_trans` over every frame and wheel judged (a slip past the floor or the ratio
+by less than it may pass at some frame); and, where `resolution_cm_s` passes the floor, a note
+naming the wheel, its radius, the frame and the part that set it: "rolling: 'wheel_1l' (r 1000
+m) at 12.3 s: a slip under 17.9 cm/s above its floor cannot be told: its rotation keys are single
+precision, 960 a second, over a 1000 m lever" (or, for the translation part, "its hub's track
+keys reach 10000 m from the origin"). The old note goes.
+
+*Tests* (item 4): `a_large_wheel_says_its_resolution`: the 1000 m wheel at 960 a second
+reports `resolution_cm_s` ≥ 17.9 and the note; a 0.3 m wheel at 30 a second has no note. Seeds:
+`resolution_cm_s` taken at the worst frame only (a clip whose worst frame is not its coarsest);
+the note's condition inverted.
+
+*Unproved:* the table is the bound; what a large wheel actually reads is not measured.
+
+**D4: the contact point is the rim's lowest point.** With a the wheel's axle as a unit vector
+in model space (the first column of its orthonormalised rotation: its bone's X axis, about which
+`mechanism` turns a wheel and the plan lays its cylinders), the lowest point of a rim of radius
+r about the hub is
+
+    c − hub = r n̂,   n̂ = −(ŷ − a_y a) / cos λ,   cos λ = √(1 − a_y²)
+
+(−ŷ projected into the wheel's plane and normalised; λ the axle's tilt from level). **A wheel
+whose axle is within 0.57° of vertical (`cos λ < 0.01`) at any frame lies flat and has no lowest
+point:** it is named in `skipped` ("lying flat at T s"), left out of `wheels_checked`, and none of
+its frames counts toward the worst. (0.01 keeps the lever's direction error, `ε₃₂ W/(h cos λ)`
+of the speed, under 1% of the ratio.) To keep a skipped wheel's frames out, the check keeps each
+wheel's worst apart and takes the worst of the wheels judged (today a wheel found singular late
+may already have set the worst).
+
+*Worked:* an upright wheel has `a_y = 0` exactly (`qcols` of a turn about X gives the column
+(1, 0, 0) exactly, and so does a turn about Y for steering), so `n̂ = −ŷ` and the lever is
+today's, bit for bit. A wheel rocking by λ about its contact line through its true contact
+point: axle `(cos λ, sin λ, 0)`, hub `(−r sin λ, r cos λ, 0)`; then `n̂ = (sin λ, −cos λ, 0)` and
+c is the rocking's pivot, so `v_hub + ω × (c − hub) = λ̇(−r cos λ, −r sin λ, 0) + λ̇(r cos λ,
+r sin λ, 0) = 0`. The re-check's rig, which reads `Λ r (1 − cos λ)` with the lever straight
+down (2.98, 0.375 and 0.047 cm/s at 20°, 10° and 5°, 2 Hz), reads 0 up to its precision term.
+
+*Tests* (item 6): `a_wheel_rocking_about_its_contact_line_reads_no_slip` (the three leans; seed:
+the lever straight down, 2.98 fails at 20°); `an_upright_wheels_lever_is_straight_down` (rolling
+and steered wheels: the lever equals `(0, −r, 0)` bit for bit; seed: `+ŷ`);
+`a_wheel_lying_flat_is_named_and_not_judged` (a wheel turned flat at its last frame, which slid
+before it: named, not counted, the line from the others; seeds: the threshold 0, its frames kept
+in the worst).
+
+*Unproved:* the axle is the bone's X axis by convention: a rig whose wheel turns about another
+of its axes is read with a wrong lowest point (the check could compare ω's direction with a;
+not asked here). The rim is a circle of the rest radius.
+
+**D5: the default key count.** For a `mechanism` spec with no `rate` whose wheels travel
+(`turns_most` gives the turns N of the fastest wheel), the clip's key intervals are
+
+    n = max( n₀,  min( ⌈48 N (1 − 10⁻⁶)⌉,  n_cap ) )
+    n₀    = round(duration × clamp(48/duration, 30, 120))     (the default every generator uses)
+    n_cap = min( round(duration × 960),  MAX_KEYS − 1,  ⌊MAX_CLIP_WORK / bones⌋ − 1 )
+
+and where `n < 48 N (1 − 10⁻⁶)` the clip carries the note the `MAX_RATE` case carries today,
+naming the limit that held it (960 a second, a track's 8,192 keys, or the 24,000 frames × bones
+a clip). This is "ceil, not round" applied to the turns rather than to `duration × rate`:
+`⌈duration × rate⌉` keeps 48 a turn too, but `duration × (48/duration)` in f32 is 48 ± a step
+and would key about half the plan's rolls of 0.4 to 1.6 s 49 times, and the rolls of 1.6 s or
+more whose `30 × duration` has a fraction under a half one key more than today. The form above
+changes exactly the clips now keyed under 48 a turn, and the ones refused today by a rate they
+never set. With no travel, `n = n₀`, as for every generator. The factor
+`1 − 10⁻⁶` is the spec's numbers' precision: the generator turns its wheels by f32 distance and
+radius (each within `u₃₂`), so `48 N` is known to about 10⁻⁷ of itself, and a one-turn roll
+written as `2πr` in decimal stays at 48 keys, not 49 ("at least 48 a turn" holds to a
+millionth). `keys_a_turn_rate` stays as the plan's rate for its short rolls; the generator no
+longer needs it.
+
+*Where:* `generate` in `crates/specula-anim/src/gen/mod.rs` (the key count and the note); the
+`MAX_KEYS` refusal stays for a given `rate`, and the set's work limit is unchanged.
+
+*Worked* (the re-check's): 10.005 turns in 2 s: 481 intervals, 48.08 a turn (today 480,
+47.976). A 2-bone rig, 20 s, 1,000 m, r 0.3 (530.52 turns; 48 N = 25,465): `n_cap =
+min(19,200, 8,191, 11,999) = 8,191`, keyed 409.55 a second, 15.4 a turn, with the note; today
+refused at `duration` with "a lower rate". A 5-bone rig, 10 s, 200 m (106.10 turns; 48 N =
+5,093): `n_cap = min(9,600, 8,191, 4,799) = 4,799`, 479.9 a second, 45.2 a turn, with the note;
+today refused by the work limit. Both generated at 30 a second before the lane (600 and 300
+intervals). Either then fails `rolling` as an under-keyed roll does (`keys_per_turn_least` 15.4
+and 45.2), and its wheels are judged (166.7 rad/s turns 0.33 rad across 2 ms).
+
+*Which pins move:* none of the library's hash pins (`tests/library.rs` hashes the recipe and
+anims **text**, and no text changes). No specimen's keys change either, and that can be told
+without building: the plan writes a `rate` for rolls under 0.4 s (not this rule), and for its
+one-turn rolls of 0.4 s or more `n₀ ≥ 48 = ⌈48 (1 − 10⁻⁶)⌉`, so `n = n₀` as today. A clip
+moves only where `round(duration × rate) < 48 N`: read N and the duration from its spec.
+
+*Tests* (item 1, `tests/mechanism.rs`): `a_mechanism_with_no_rate_keys_every_turn_48_times`
+(a sweep of fractional turns, the re-check's 400 × 3 among them: keys a turn ≥ 48 (1 − 10⁻⁶);
+seed: `round` for the ceiling, fails at 10.005);
+`a_mechanism_with_no_rate_is_held_under_the_track_and_work_limits` (the two specs above
+generate with 8,191 and 4,799 intervals and the
+note naming the limit; seeds: the work cap left out, the track cap left out, the note left
+out); `a_given_rate_is_still_refused_by_name` (a `rate` past the track's keys is refused at
+`rate`); `the_plans_rolls_keep_their_keys` (the plan's one-turn rolls over its durations keep
+`n₀`; seed: `⌈duration × rate⌉`).
+
+**Build items, in order, each one coder's size:**
+
+1. D5, the default key count (`gen/mod.rs`) and its tests. Independent of the rest.
+2. The `mechanism` generator's wheel angle in f64 from the stored f32 time
+   (`θ = distance · (t/duration) / radius`), the half-angle's sine and cosine by
+   `dmath::sin_cos_f64`, rounded to f32 once. Test
+   `the_mechanism_keys_are_their_exact_rotations_rounded_once` (a 170-turn roll: every key's
+   component within half a step of the f64 one, plus 10⁻¹⁵); seeds: θ in f32 again, the sine and
+   cosine in f32. The roll's text does not change; its keys do, by an ulp or so.
+3. The f64 reading (`Keys::sample_f64`, the chain's f64 pose for one wheel) and
+   `the_f64_pose_is_the_players_pose_within_its_rounding`. Nothing reads it yet.
+4. `check_rolling` reads through item 3; D1's rotation term (with `turned_at_most` returning its
+   least h, and the `h < 10⁻³` case read as too fast); D3's fields and note; the docs of
+   `check_rolling` and `ROLLING_RATIO`; D1's and D3's tests.
+5. D2's translation term in place of `2 ulp/span`, and its tests.
+6. D4's contact point, a wheel lying flat, each wheel's worst kept apart, and its tests.
+7. The texts and the figures again (a finisher): this document's measured figures of stage M
+   through the f64 reading (the plan's corner, "Measured 2026-12-11", the re-check's table); the
+   plan's doc comment on `keys_a_turn_rate` (it says the two functions round differently: they
+   do not); `ROLLING_RATIO`'s measured shares.
 
 ### The size
 
