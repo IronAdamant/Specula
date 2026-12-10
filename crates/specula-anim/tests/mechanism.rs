@@ -572,7 +572,8 @@ fn keys_per_turn_least_is_the_least_over_the_wheels() {
 /// 980 m at 8 m/s pass (they read 2.41 against 1 and 5.17 against 1.61 and failed); a 10 cm/s
 /// slide at 990 m still fails. Near the origin (hubs within 0.8 m) the term is 0.006 cm/s, under a
 /// hundredth of the floor, and twice that, 0.012, at the clip's first and last frame (where the
-/// difference is one-sided, over ε), and there is no note.
+/// difference is one-sided, over ε), and there is no note. (That term is `precision_translation_cm_s`;
+/// since build item 5, `precision_cm_s` adds the rotation term to it.)
 #[test]
 fn a_root_far_from_the_origin_raises_the_limit_by_its_precision_and_says_so() {
     for (z0, v) in [(990.0f64, 1.0f64), (900.0, 8.0)] {
@@ -589,7 +590,7 @@ fn a_root_far_from_the_origin_raises_the_limit_by_its_precision_and_says_so() {
     for root in [false, true] {
         let rep = hand_roll(0.2, 1.0, 360, root, 0.0, &|t| 0.15 * t, &|t| 0.15 * t);
         let c = &rep.checks[0];
-        assert!(c.passed && detail_of(c, "precision_cm_s") < 0.0125 * ROLLING_CM_S && rep.notes.is_empty(), "root {root}: {rep:?}");
+        assert!(c.passed && detail_of(c, "precision_translation_cm_s") < 0.0125 * ROLLING_CM_S && rep.notes.is_empty(), "root {root}: {rep:?}");
     }
 }
 

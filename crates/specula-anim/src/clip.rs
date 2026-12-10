@@ -228,11 +228,21 @@ impl Keys {
     ///
     /// (A rotation's angle is twice the arc its unit quaternion travels.) The f64 arithmetic
     /// from the f32 keys differs from `sample`'s f32 by rounding (about 10⁻⁷ of the angle).
-    pub fn turned_at_most(&self, t0: f32, t1: f32, wrap: Option<f32>) -> f64 {
+    ///
+    /// **It also gives its least h** (docs/design/EXEMPLARIA.md, "The rolling check's limit", D1:
+    /// `h_i`, the least length of the unnormalised sample over the window, by which a key's
+    /// rounding is divided where the sample is normalised): `linear`, over each interval the
+    /// window covers, `√((1 + |a·b|)/2)` (the chord's midpoint, a and b its keys made unit);
+    /// `cubic`, the least `m` above (where `m ≤ 0` the turn is infinite and h that `m`); `step`,
+    /// 1; and 1 for a part of the window where a key is held (before the first key, after the
+    /// last, a track of one key), whose sample is that key made unit.
+    pub fn turned_at_most(&self, t0: f32, t1: f32, wrap: Option<f32>) -> Turned {
         let n = self.times.len();
         if n < 2 || t1 <= self.times[0] || t0 >= self.times[n - 1] {
-            return 0.0;
+            return Turned { most: 0.0, least_h: 1.0 };
         }
+        // A part of the window outside the keyed span holds a key: h 1 there.
+        let mut least_h: f64 = if t0 < self.times[0] || t1 > self.times[n - 1] { 1.0 } else { f64::INFINITY };
         let q = |i: usize| self.values[i].map(f64::from);
         let mut sum = 0.0;
         if self.interp == Interp::Step {
@@ -244,7 +254,7 @@ impl Keys {
                 }
                 sum += rotation_between(q(j - 1), q(j));
             }
-            return sum;
+            return Turned { most: sum, least_h: 1.0 };
         }
         // The key intervals [times[i-1], times[i]] that overlap (t0, t1).
         let first = self.times.partition_point(|&k| k <= t0).max(1);
@@ -266,8 +276,9 @@ impl Keys {
                     let most = norm(c[1]) + 2.0 * norm(c[2]) * ub + 3.0 * norm(c[3]) * ub * ub;
                     let at = std::array::from_fn(|k| c[0][k] + ua * (c[1][k] + ua * (c[2][k] + ua * c[3][k])));
                     let least = norm(at) - most * (ub - ua);
+                    least_h = least_h.min(least);
                     if least <= 0.0 {
-                        return f64::INFINITY;
+                        return Turned { most: f64::INFINITY, least_h };
                     }
                     2.0 * most * (ub - ua) / least
                 }
@@ -283,14 +294,67 @@ impl Keys {
                         b = b.map(|x| -x);
                     }
                     let cos = (0..4).map(|k| a[k] * b[k]).sum::<f64>();
+                    // The chord's midpoint, the least length of `a + (b − a)u` (cos is |a·b|).
+                    least_h = least_h.min(((1.0 + cos) / 2.0).sqrt());
                     let sin = (0..4).map(|k| (b[k] - cos * a[k]) * (b[k] - cos * a[k])).sum::<f64>().sqrt();
                     let alpha = |u: f64| specula_core::dmath::atan2_f64(u * sin, 1.0 - u + u * cos);
                     2.0 * (alpha(ub) - alpha(ua))
                 }
             };
         }
-        sum
+        Turned { most: sum, least_h: if least_h.is_finite() { least_h } else { 1.0 } }
     }
+
+    /// `D_i` of the rolling check's rotation term (docs/design/EXEMPLARIA.md, "The rolling
+    /// check's limit", D1): how much the keys' rounding can change across the window `[t0, t1]`,
+    /// no unit. `linear` and `cubic`: `min(W′ Σ_s len_s/Δk_s, 2 W)` over the key intervals s the
+    /// window overlaps (len_s the overlap, Δk_s the interval's length; a window before the first
+    /// key or after the last adds nothing), W and W′ by [`Interp::weights`]; `step`: 2 when a key
+    /// time lies in `(t0, t1]`, else 0; a track of one key: 0.
+    pub fn error_change(&self, t0: f32, t1: f32) -> f64 {
+        let n = self.times.len();
+        if n < 2 {
+            return 0.0;
+        }
+        if self.interp == Interp::Step {
+            return if self.times.iter().any(|&k| k > t0 && k <= t1) { 2.0 } else { 0.0 };
+        }
+        let (w, w_rate) = self.interp.weights();
+        let mut share = 0.0f64;
+        for i in 1..n {
+            let (ka, kb) = (f64::from(self.times[i - 1]), f64::from(self.times[i]));
+            let (lo, hi) = (f64::from(t0).max(ka), f64::from(t1).min(kb));
+            if hi > lo && kb > ka {
+                share += (hi - lo) / (kb - ka);
+            }
+        }
+        (w_rate * share).min(2.0 * w)
+    }
+}
+
+/// What [`Keys::turned_at_most`] gives over a window: the most the track turns (rad) and the
+/// least length of its unnormalised sample there (`h_i`, D1).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Turned {
+    pub most: f64,
+    pub least_h: f64,
+}
+
+impl Interp {
+    /// `(W, W′)` of the rolling check's rotation term (D1): the most `Σ |w_m(u)|` over u of the
+    /// weights by which a sample combines the keys it reads, and the most `Σ |dw_m/du|`. Linear
+    /// `(1, 2)`; cubic (Catmull–Rom, the neighbours' weights included) `(1.5, 4)`; step `(1, 0)`
+    /// (its D is read from its jumps, not from W′).
+    pub fn weights(self) -> (f64, f64) {
+        match self {
+            Interp::Linear => (1.0, 2.0),
+            Interp::Cubic => (1.5, 4.0),
+            Interp::Step => (1.0, 0.0),
+        }
+    }
+}
+
+impl Keys {
 
     /// The value [`Keys::sample`] plays at `t`, read in f64 (docs/design/EXEMPLARIA.md, "The
     /// rolling check's limit", D1 and build item 3): every decision the player takes is taken as
@@ -316,8 +380,8 @@ impl Keys {
     ///   key, the clamped ends, `u ≤ 0` and a step track. Translations and scales are the stored
     ///   values widened.
     ///
-    /// `rotation` and `wrap` are [`Keys::sample`]'s. Nothing in `rolling` reads it yet (build
-    /// item 5 will).
+    /// `rotation` and `wrap` are [`Keys::sample`]'s. `rolling` reads it, through
+    /// [`crate::checks::chain_pose_f64`] (build item 5).
     pub fn sample_f64(&self, t: f32, rotation: bool, wrap: Option<f32>) -> [f64; 4] {
         let n = self.times.len();
         let v = &self.values;
