@@ -4807,7 +4807,8 @@ split of `homo_unheld`'s head row; L6's count over the grid; HG4's menton-root c
 Celebi's rows of HG6.
 
 **The lips in depth: text item (g), first part** (2026-12-09; the lead's by hand; text only,
-**reviewed once and corrected, nothing built**). Millimetres, man; woman, the median two on the anchor as
+**reviewed once and corrected; M1 to M3 built on 2026-12-10, commit `538d80dc`**, with P18 a
+reported reading). Millimetres, man; woman, the median two on the anchor as
 built; heights above the tragion, depths in front of it.
 
 *What is built.* The mouth's four middle points stand at one depth, `mouth_forward` = −2 from
