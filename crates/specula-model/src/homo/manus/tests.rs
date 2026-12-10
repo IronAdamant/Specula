@@ -390,6 +390,22 @@ fn each_relation_refuses_by_name() {
     assert!(facies::plan_for(&man).is_ok());
 }
 
+/// The DIP-no-deeper refusal's two sides (review 23, finding 2): with the ring's DIP given its
+/// PIP's girth, `left` is the DIP's depth (the ellipse of the DIP's breadth and that girth) and
+/// `right` the PIP's (as the unseeded hand has it), the left the deeper; on both sexes.
+#[test]
+fn the_dip_refusal_names_the_dip_left_and_the_pip_right() {
+    for sex in [Sex::Male, Sex::Female] {
+        let man = person(sex);
+        let ring = &Hand::of(&man).unwrap().fingers[2];
+        let dip = 2.0 * crate::homo::other_half(ring.breadths[1] / 2.0, ring.girths[0]);
+        let Err(Refused::Relation { digit, relation, left, right }) = with_faults(girth(GirthFault::RingDipOfPip), || Hand::of(&man)) else { panic!("{sex:?}: not refused") };
+        assert_eq!((digit, relation), ("ring", DIP_NOT_DEEPER), "{sex:?}");
+        assert_eq!((left.to_bits(), right.to_bits()), (dip.to_bits(), ring.depths[0].to_bits()), "{sex:?}: left {left}, right {right}; the DIP {dip}, the PIP {}", ring.depths[0]);
+        assert!(left > right, "{sex:?}: {left} {right}");
+    }
+}
+
 /// Greiner 1991's sample typed here from FABRICA section 12 and B10 section 2.1 (and A9's "Who
 /// was measured"): the 1987-88 ANSUR survey, 1,003 men and 1,304 women, measured means, public
 /// domain, ages not given.
