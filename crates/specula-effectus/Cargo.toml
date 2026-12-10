@@ -16,6 +16,9 @@ specula-scintilla = { workspace = true }
 # itself writes recipes as data and never renders.
 [dev-dependencies]
 specula-audio = { workspace = true }
+# The drawn flame's image (tests/flamma.rs) reads the particle textures' mips as the engine makes
+# them (EFFECTUS.md 2.5 (7) 6: the engine's filter over box mips by `specula_gpu::generate_mips`).
+specula-gpu = { workspace = true }
 
 [lints]
 workspace = true
