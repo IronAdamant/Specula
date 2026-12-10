@@ -121,7 +121,7 @@ const OPS_ABOUT: &[(&str, &str)] = &[
     ("move", "moves it, in metres"),
     ("rotate", "turns it by degrees about X, then Y, then Z, about the origin or `pivot`"),
     ("scale", "scales it about the origin or `pivot`"),
-    ("mirror", "mirrors it across the plane `axis` = 0 (x unless given), keeping both halves unless `keep` is false"),
+    ("mirror", "mirrors it across the plane `axis` = 0, keeping both halves unless `keep` is false"),
     ("array", "repeats it `count` times, `offset` apart"),
     ("radial", "repeats it `count` times round `axis` through the origin (Y unless given), over `angle` degrees (360: evenly)"),
     ("subdivide", "splits every triangle in four, `levels` times: a bend, twist or displace moves a flat-sided shape only after it"),
