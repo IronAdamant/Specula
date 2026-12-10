@@ -224,6 +224,33 @@ fn a_sliver_below_the_floor_reads_at_most_its_points_rounding_at_its_incentre() 
     assert!(r.hi >= 0.0);
 }
 
+/// **Lemma B's per-side term at work** (`2⁻⁴⁶ κ |y − v_i|`, part 1 (c)): a sliver in the plane
+/// z = 0 turned 45° (so `κ = 2¹⁹`, under `κ₀`, and the face's own region is tried), read at a point
+/// in its plane and inside it, `2⁻³⁴ √2` m (about 8.2e-11 m) from its long side, at that side's
+/// middle. That side is not certified (`ŝ ≤ ε`, at about half of `ε`), the other two are, and the
+/// nearest edge reads the distance to the side, while the true distance is 0. `lo_T` is held at or
+/// under 0 by `b_T`, which is the per-side term (6.6e-10 m; the inradius bound `r̄` is about
+/// 8.4e-8 m): the same term four bits smaller (`2⁻⁵⁰`, 4.1e-11 m) leaves `lo_T` about 4e-11 m
+/// above the distance.
+#[test]
+fn lemma_bs_per_side_term_holds_a_foot_inside_by_an_uncertified_side() {
+    let (l, s) = (0.125, two_to(-24));
+    let v = [[0.0, 0.0, 0.0], [l, l, 0.0], [l / 2.0 + 2.0 * s, l / 2.0 - 2.0 * s, 0.0]];
+    for p in v {
+        for x in p {
+            assert_eq!(f64::from(x as f32), x, "the corners are f32");
+        }
+    }
+    let y = [l / 2.0 + two_to(-34), l / 2.0 - two_to(-34), 0.0];
+    let r = read_face(v, y);
+    assert!(r.kappa <= KAPPA_MOST && r.kappa > 5e5, "κ {:e}", r.kappa);
+    assert_eq!(r.region, Region::Edge(0), "{r:?}");
+    assert!(r.lo <= 0.0 && r.hi >= 0.0, "a point in the face's plane and inside it: [{:e}, {:e}]", r.lo, r.hi);
+    let side_term = up(two_to(-46) * r.kappa * len_up(y));
+    assert!(r.distance - r.lo > side_term && r.distance - r.lo < 1e-9, "b_T is the per-side term: {r:?}, term {side_term:e}");
+    assert!(r.distance > up(two_to(-50) * r.kappa * len_up(y)) + 1e-11, "the case separates 2⁻⁴⁶ from 2⁻⁵⁰: {r:?}");
+}
+
 /// What the exact-reference test saw, per bound: how many readings each bound was tried on, and
 /// the largest share of its bound an error took (error over the bound's half-width on that side).
 #[derive(Default)]
