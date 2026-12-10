@@ -43,7 +43,7 @@
     "pipe": { "mean": 2.0, "source": "area preservation, Delta = 2 (Prusinkiewicz and Lindenmayer 1990 p. 57); the literature's range 1.8 to 2.3 (Eloy 2011, research E1 S5 and 6.4)" },
     "lean": { "mean": 3.0, "spread": 0.3, "own": "no measured lean: a few degrees, varied by seed" },
     "spread": { "mean": 10, "own": "no measured spread of angles" },
-    "flare": { "mean": 0.196, "own": "the engine's own fit to a stump at 1 ft against DBH (Wharton 1984, research E2 7a, inverted, inside bark; all hardwoods, Table 3: 1.07 at a 25 cm DBH): this widening at the ground gives it at 0.3 m under the generator's cubic over 0.975 m; the ground's own width is the curve's, not measured" },
+    "flare": { "mean": 0.174, "own": "the engine's own fit to Wharton 1984 (research E2 7a, inverted, inside bark; all hardwoods, Table 3): a stump at 1 ft 1.0654 times a 25 cm DBH; the trunk as built at 0.3 m is 1.0653 times its breast radius at the mean (a test holds 0.5%), 1.04 to 1.14 over 120 seeds (an ignored test); the generator's cubic over 0.975 m; the ground's own width is the curve's, not measured" },
     "flare_height": { "mean": 3.9, "own": "the engine's own: three quarters of breast height, 0.975 m, the generator's most, over the trunk's diameter; no measured flare height (research E2 7)" },
     "leaf_cards": { "mean": 600, "own": "cards of many leaves each, for the near level's budget" },
     "leaf_card": { "mean": 0.7, "own": "a card the size of a hanging twig's leaves, three crossed a spray: a little larger than one flat card, so the open-grown crown is closed seen from the side" },

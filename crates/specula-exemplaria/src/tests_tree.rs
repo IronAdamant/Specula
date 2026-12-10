@@ -583,3 +583,59 @@ fn every_kind_meets_the_ground_in_a_flare() {
         }
     }
 }
+
+/// Wharton's stump-to-breast ratio (1984, research E2 7a: `DBH = a + b · stump`, inches, inside
+/// bark, a stump of about one foot) at a breast diameter of `dbh` metres: the equation inverted.
+fn wharton(dbh: f64, a: f64, b: f64) -> f64 {
+    let d = dbh / 0.0254;
+    (d - a) / b / d
+}
+
+/// Each kind's Wharton group: spruce and fir (Table 2) for the spruce, all hardwoods (Table 3) for
+/// the oak and the birch.
+const WHARTON: [(&str, f64, f64); 3] = [("norway_spruce", 0.96596, 0.79667), ("pedunculate_oak", 1.08806, 0.83487), ("silver_birch", 1.08806, 0.83487)];
+
+/// The trunk's stump radius as built over its breast radius, from a built specimen's stat line.
+fn stump_ratio(m: &Model) -> f64 {
+    let stat = |k: &str| m.extras.stats.iter().find_map(|(_, j)| j.get(k)).and_then(|v| v.as_f64()).unwrap();
+    stat("stump_radius") / stat("breast_radius")
+}
+
+/// Each kind at its mean numbers reproduces its Wharton equation's stump-to-breast ratio at its
+/// own breast diameter within 0.5%, read from the trunk as built at 0.3 m (`stump_radius`): its
+/// flare is fitted to that (review rev-arbor/1, finding 4: the pipe radius at 0.3 m is not the
+/// breast's where branches leave below the breast).
+#[test]
+fn each_kind_at_its_mean_has_its_wharton_stump() {
+    let style = style();
+    for (name, a, b) in WHARTON {
+        let r = library::entry(name).unwrap().resolved().unwrap();
+        let (x, m) = built(&r, None, &style).unwrap();
+        let want = wharton(x.specimen.get("trunk_diameter"), a, b);
+        let got = stump_ratio(&m);
+        assert!((got / want - 1.0).abs() <= 0.005, "{name}: a stump {got} times the breast radius against Wharton's {want}");
+    }
+}
+
+/// Over 120 seeds each kind's stump-to-breast ratio stays inside the range its flare's note gives
+/// (measured, rounded outward): the seed moves the breast diameter, the lean, the crown and where
+/// the lowest branch leaves, and so the pipe radius at 0.3 m.
+#[test]
+#[ignore = "360 trees; run by hand when the generator or a kind changes"]
+fn each_kinds_stump_stays_in_its_notes_range_over_120_seeds() {
+    let style = style();
+    for (name, lo, hi) in STUMP_RANGES {
+        let r = library::entry(name).unwrap().resolved().unwrap();
+        let (mut least, mut most) = (f64::INFINITY, 0.0f64);
+        for seed in 1..=120u64 {
+            let (_, m) = built(&r, Some(seed), &style).unwrap();
+            let q = stump_ratio(&m);
+            (least, most) = (least.min(q), most.max(q));
+        }
+        println!("{name}: {least:.4} to {most:.4}");
+        assert!(least >= lo && most <= hi, "{name}: the stump ratio {least} to {most} over 120 seeds, outside its note's {lo} to {hi}");
+    }
+}
+
+/// The ranges the kinds' notes give.
+const STUMP_RANGES: [(&str, f64, f64); 3] = [("norway_spruce", 1.08, 1.20), ("pedunculate_oak", 1.08, 1.16), ("silver_birch", 1.04, 1.14)];

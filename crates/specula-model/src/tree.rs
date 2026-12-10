@@ -133,6 +133,9 @@ pub const LOBE_DEPTH: f64 = 0.4;
 /// The flare's height at most this share of the breast height (so the trunk's diameter there is
 /// the one given).
 pub const FLARE_TOP: f64 = 0.75;
+/// A stump's height, metres, where [`Stats::stump_radius`] is read (about one foot: research E2
+/// 7a, Wharton 1984).
+pub const STUMP: f64 = 0.3;
 /// The least and most of a flare's widening (a share of the trunk's radius at the ground) and of
 /// its height, metres.
 pub const FLARE: [f64; 2] = [0.0, 1.5];
@@ -363,6 +366,10 @@ pub struct Stats {
     pub foot_radius: f64,
     pub ground_radius: f64,
     pub breast_radius: f64,
+    /// The trunk's mean radius as built at [`STUMP`] (0.3 m: a stump's height, where the research's
+    /// stump diameters are measured): each ring's mean round its sides, linear between rings, the
+    /// flare included; 0 on a tree no taller.
+    pub stump_radius: f64,
     /// The trunk's sides and its foot's lobes.
     pub trunk_sides: u32,
     pub lobes: u32,
@@ -1048,7 +1055,7 @@ impl TreeSpec {
 
     /// The skeleton's wood (each triangle's branch in `owners`) and cards, leaned and standing on
     /// the ground.
-    fn mesh(&self, sk: &Skeleton) -> (Shape, Shape, [f64; 2]) {
+    fn mesh(&self, sk: &Skeleton) -> (Shape, Shape, [f64; 3]) {
         let mut lean_rng = Rng::named(self.seed, "tree/lean");
         let toward = 360.0 * f64::from(lean_rng.f32());
         let (sp, cp) = sin_cos(toward);
@@ -1061,11 +1068,11 @@ impl TreeSpec {
         };
         let mut wood = Shape::default();
         let foot = self.foot();
-        let mut at_foot = [0.0; 2];
+        let mut at_foot = [0.0; 3];
         for (i, br) in sk.branches.iter().enumerate() {
             if i == 0 {
-                let (mean, widest) = trunk_tube(&mut wood, br, &foot, &lean);
-                at_foot = [mean, widest];
+                let (mean, widest, stump) = trunk_tube(&mut wood, br, &foot, &lean);
+                at_foot = [mean, widest, stump];
             } else {
                 // Its place among the branches before it that leave the same point (a whorl's).
                 let k = br.parent.map_or(0, |p| sk.branches[p].children.iter().take_while(|c| **c != i).filter(|c| sk.branches[**c].at == br.at).count());
@@ -1124,7 +1131,7 @@ impl TreeSpec {
             return Err(refuse("orders", true, crate::work::CANCELLED.to_string(), 0.0, 0.0));
         }
         let sk = self.grow()?;
-        let (mut wood, leaves, [foot_radius, widest]) = self.mesh(&sk);
+        let (mut wood, leaves, [foot_radius, widest, stump_radius]) = self.mesh(&sk);
         // (Each triangle's branch is the tests' to ask of `mesh`, not handed over.)
         wood.owners.clear();
         let work = (wood.positions.len() + leaves.positions.len()) as u64 * WORK_VERTEX;
@@ -1135,6 +1142,7 @@ impl TreeSpec {
         let mut st = Stats { branches, pruned: sk.pruned, trimmed: sk.trimmed, clamped: sk.clamped, floored: sk.floored, cards: count.cards, ..Stats::default() };
         st.base_radius = widest;
         st.foot_radius = foot_radius;
+        st.stump_radius = stump_radius;
         st.ground_radius = sk.branches[0].radii[0];
         st.breast_radius = sk.branches[0].radius_at(breast(self.height));
         let foot = self.foot();
@@ -1233,8 +1241,9 @@ fn tube(s: &mut Shape, br: &Branch, n: usize, phase: f64, place: &dyn Fn(P) -> V
 /// flare ([`TreeSpec::flare_at`]) and its lowest sunk `r tan(lean)` (`r` the widest of it) so
 /// that the lean takes its highest point to the ground; its foot's cap a fan from a point on its
 /// axis there (the lobed ring is not convex), a point at its tip. Its first vertices are the
-/// lowest ring's, then the axis point. Says the foot's mean and widest radius.
-fn trunk_tube(s: &mut Shape, br: &Branch, foot: &Foot, place: &dyn Fn(P) -> V3) -> (f64, f64) {
+/// lowest ring's, then the axis point. Says the foot's mean and widest radius, and the mean
+/// radius at [`STUMP`] (0 on a trunk that does not reach it).
+fn trunk_tube(s: &mut Shape, br: &Branch, foot: &Foot, place: &dyn Fn(P) -> V3) -> (f64, f64, f64) {
     let n = foot.sides as usize;
     let segs = br.segments();
     let first = s.positions.len() as u32;
@@ -1255,6 +1264,16 @@ fn trunk_tube(s: &mut Shape, br: &Branch, foot: &Foot, place: &dyn Fn(P) -> V3) 
             s.positions.push(place([0.0, -sink, 0.0]));
         }
     }
+    // The mean radius at the stump's height as built: each ring's mean round its sides (the lobes'
+    // cosines sum to nothing over them), linear between rings as the faces are, to the tip's point.
+    let height = |i: usize| if i == 0 { -sink } else { br.points[i][1] };
+    let ring_mean = |i: usize| if i < segs { (0..n).map(|j| radius(i, j)).sum::<f64>() / n as f64 } else { 0.0 };
+    let stump = (0..segs)
+        .find(|i| height(*i) <= STUMP && STUMP < height(i + 1))
+        .map_or(0.0, |i| {
+            let (y0, y1) = (height(i), height(i + 1));
+            ring_mean(i) + (ring_mean(i + 1) - ring_mean(i)) * (STUMP - y0) / (y1 - y0)
+        });
     let centre = first + n as u32;
     s.positions.push(place(br.points[segs]));
     let apex = s.positions.len() as u32 - 1;
@@ -1277,7 +1296,7 @@ fn trunk_tube(s: &mut Shape, br: &Branch, foot: &Foot, place: &dyn Fn(P) -> V3) 
         tri([centre, ring(0, j), ring(0, j + 1)]);
     }
     s.colors.resize(s.positions.len(), [1.0; 4]);
-    (mean, widest)
+    (mean, widest, stump)
 }
 
 /// Leaf cards along the last order's branches built (the trunk's crown, where none is), by the

@@ -119,6 +119,7 @@ impl Gen<'_, '_> {
                 ("foot_radius", round(st.foot_radius)),
                 ("ground_radius", round(st.ground_radius)),
                 ("breast_radius", round(st.breast_radius)),
+                ("stump_radius", round(st.stump_radius)),
                 ("trunk_sides", Json::from(st.trunk_sides)),
                 ("lobes", Json::from(st.lobes)),
                 ("lowest_branch", round(st.lowest_branch)),
