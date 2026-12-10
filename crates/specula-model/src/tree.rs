@@ -175,6 +175,13 @@ pub const LENGTH: [f64; 2] = [0.01, 1.5];
 pub const PIPE: [f64; 2] = [1.5, 3.0];
 pub const LEAN: [f64; 2] = [0.0, 45.0];
 pub const LEAF: [f64; 2] = [0.005, 5.0];
+/// And an order's aim (degrees from straight up) and pull (a share), its divergence (degrees), its
+/// whorl (branches a node), and the jitter of every angle (degrees).
+pub const AIM: [f64; 2] = [0.0, 180.0];
+pub const PULL: [f64; 2] = [0.0, 1.0];
+pub const DIVERGENCE: [f64; 2] = [0.0, 360.0];
+pub const WHORL: [u32; 2] = [1, 12];
+pub const SPREAD: [f64; 2] = [0.0, 45.0];
 /// (A branching angle is at least half a degree, its jitter included: two branches of one whorl at
 /// 0 degrees were one tube twice, every vertex shared: found by the plan's soundness search.)
 /// Steps of the march to the envelope, and of each bisection.
@@ -705,17 +712,32 @@ impl TreeSpec {
         Count { branches, vertices, wood_triangles: wood, cards, card_triangles: 2 * cards as usize, work }
     }
 
-    /// The tree's numbers checked: what the geometry needs, and the ceilings.
+    /// The tree's numbers checked: every number inside the range the recipe takes it in (a value
+    /// that is not a number is outside every range, and refused by its name), what the geometry
+    /// needs, and the ceilings. The trunk's `dbh` is the one number with a lower least here than in
+    /// a recipe: the mesh's least ring, `2 ·` [`MIN_RADIUS`].
     pub fn check(&self, max_work: u64) -> Result<Count, TreeError> {
-        let pos = |field: &'static str, v: f64| if v > 0.0 && v.is_finite() { Ok(()) } else { Err(refuse(field, false, format!("{field} is {v}: it must be above zero"), v, 0.0)) };
-        pos("height", self.height)?;
-        pos("dbh", self.dbh)?;
-        pos("crown_depth", self.crown_depth)?;
-        pos("crown_radius", self.crown_radius)?;
-        for (field, v, [lo, hi]) in [("flare", self.flare, FLARE), ("flare_height", self.flare_height, FLARE_HEIGHT)] {
-            if !(v >= lo && v <= hi) {
-                return Err(refuse(field, false, format!("{field} is {v}: it is {lo} to {hi}"), v, hi));
-            }
+        // (Compared as `f32`, as a recipe reads and ranges its numbers: a recipe's 0.01 is 0.0099999998.)
+        let within = |field: &'static str, what: &str, v: f64, [lo, hi]: [f64; 2]| if v as f32 >= lo as f32 && v as f32 <= hi as f32 { Ok(()) } else { Err(refuse(field, false, format!("{what} is {v}: it is {lo} to {hi}"), v, hi)) };
+        within("height", "height", self.height, HEIGHT)?;
+        within("dbh", "dbh", self.dbh, [0.0, DBH[1]])?;
+        within("crown_depth", "crown_depth", self.crown_depth, CROWN)?;
+        within("crown_radius", "crown_radius", self.crown_radius, CROWN)?;
+        within("flare", "flare", self.flare, FLARE)?;
+        within("flare_height", "flare_height", self.flare_height, FLARE_HEIGHT)?;
+        within("pipe", "pipe", self.pipe, PIPE)?;
+        within("lean", "lean", self.lean, LEAN)?;
+        within("spread", "spread", self.spread, SPREAD)?;
+        for (k, o) in self.orders.iter().enumerate() {
+            let k = k + 1;
+            within("orders", &format!("order {k}'s angle"), o.angle, ANGLE)?;
+            within("orders", &format!("order {k}'s angle_top"), o.angle_top, ANGLE)?;
+            within("orders", &format!("order {k}'s length"), o.length, LENGTH)?;
+            within("orders", &format!("order {k}'s aim"), o.aim, AIM)?;
+            within("orders", &format!("order {k}'s aim_top"), o.aim_top, AIM)?;
+            within("orders", &format!("order {k}'s pull"), o.pull, PULL)?;
+            within("orders", &format!("order {k}'s divergence"), o.divergence, DIVERGENCE)?;
+            within("orders", &format!("order {k}'s whorl"), f64::from(o.whorl), WHORL.map(f64::from))?;
         }
         // The trunk is never pruned: it must be a tube the mesh holds.
         if 0.5 * self.dbh < MIN_RADIUS {
@@ -731,15 +753,12 @@ impl TreeSpec {
             if o.count > MAX_COUNT[k] {
                 return Err(refuse("orders", true, format!("order {} has {} branches; at most {}", k + 1, o.count, MAX_COUNT[k]), f64::from(o.count), f64::from(MAX_COUNT[k])));
             }
-            if o.whorl == 0 {
-                return Err(refuse("orders", false, format!("order {} has whorls of 0", k + 1), 0.0, 1.0));
-            }
         }
         if let Some(l) = &self.leaves {
             if l.cards > MAX_CARDS {
                 return Err(refuse("leaves", true, format!("{} leaf cards; at most {MAX_CARDS}", l.cards), f64::from(l.cards), f64::from(MAX_CARDS)));
             }
-            pos("leaves", l.size)?;
+            within("leaves", "a leaf card's size", l.size, LEAF)?;
         }
         let c = self.count();
         if c.triangles() > MAX_TRIANGLES {

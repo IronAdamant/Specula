@@ -7,7 +7,7 @@
 //! the texture (a cut-out leaf mask) dresses the cards only.
 
 use super::*;
-use crate::tree::{self, Crown, Leaves, Order, TreeSpec, ANGLE, CROWN, DBH, FLARE, FLARE_HEIGHT, HEIGHT, LEAF, LEAN, LENGTH, PIPE};
+use crate::tree::{self, Crown, Leaves, Order, TreeSpec, AIM, ANGLE, CROWN, DBH, DIVERGENCE, FLARE, FLARE_HEIGHT, HEIGHT, LEAF, LEAN, LENGTH, PIPE, PULL, SPREAD, WHORL};
 
 const ORDER: &[Field] = &[r("count", Int), o("angle", Num), o("angle_top", Num), o("length", Num), o("aim", Num), o("aim_top", Num), o("pull", Num), o("divergence", Num), o("whorl", Int)];
 const LEAVES: &[Field] = &[r("cards", Int), r("size", Num)];
@@ -42,17 +42,17 @@ impl Gen<'_, '_> {
                 return Err(e(&n.at("orders"), ErrorCode::Limit, format!("at most {} orders of branches", tree::MAX_ORDERS)).with_numbers((k + 1) as f64, tree::MAX_ORDERS as f64));
             }
             let angle = num(on, "angle", 45.0, ANGLE)?;
-            let aim = num(on, "aim", 90.0, [0.0, 180.0])?;
+            let aim = num(on, "aim", 90.0, AIM)?;
             orders.push(Order {
                 count: c.int(on, "count", 0, 0, i64::from(tree::MAX_COUNT[k]))?,
                 angle,
                 angle_top: num(on, "angle_top", angle, ANGLE)?,
                 length: num(on, "length", if k == 0 { 1.0 } else { 0.5 }, LENGTH)?,
                 aim,
-                aim_top: num(on, "aim_top", aim, [0.0, 180.0])?,
-                pull: num(on, "pull", 0.0, [0.0, 1.0])?,
-                divergence: num(on, "divergence", 137.5, [0.0, 360.0])?,
-                whorl: c.int(on, "whorl", 1, 1, 12)?,
+                aim_top: num(on, "aim_top", aim, AIM)?,
+                pull: num(on, "pull", 0.0, PULL)?,
+                divergence: num(on, "divergence", 137.5, DIVERGENCE)?,
+                whorl: c.int(on, "whorl", 1, i64::from(WHORL[0]), i64::from(WHORL[1]))?,
             });
         }
         let leaves = match c.sub(n, "leaves") {
@@ -68,7 +68,7 @@ impl Gen<'_, '_> {
             orders,
             pipe: num(n, "pipe", 2.0, PIPE)?,
             lean: num(n, "lean", 0.0, LEAN)?,
-            spread: num(n, "spread", 0.0, [0.0, 45.0])?,
+            spread: num(n, "spread", 0.0, SPREAD)?,
             flare: num(n, "flare", 0.0, FLARE)?,
             flare_height: num(n, "flare_height", 0.0, FLARE_HEIGHT)?,
             leaves,

@@ -797,3 +797,31 @@ fn branches_with_no_parent_left_are_counted_as_orphaned() {
     assert_eq!((t.stats.branches, t.stats.pruned), ([1, 0, 0, 0], [10, 0, 0, 0, 150]));
     accounted(&spec, &t);
 }
+
+/// `TreeSpec::check` ranges every number as a recipe does (review rev-arbor/1, finding 10), so
+/// the public type builds no NaN radius without the recipe's glue: a pipe exponent that is not a
+/// number, a whorl past its most, a lean past its most, an order's pull that is not a number and a
+/// card past its largest are each refused by name, with the range's most.
+#[test]
+fn check_ranges_every_number_and_refuses_what_is_not_one() {
+    let ok = broadleaf(12.0, 0.4, 7);
+    assert!(ok.check(u64::MAX).is_ok());
+    let field = |spec: TreeSpec| spec.check(u64::MAX).map(|_| ()).unwrap_err();
+    let er = field(TreeSpec { pipe: f64::NAN, ..ok.clone() });
+    assert_eq!((er.field, er.max), ("pipe", Some(PIPE[1])), "{er:?}");
+    let mut whorl = ok.clone();
+    whorl.orders[0].whorl = WHORL[1] + 1;
+    let er = field(whorl);
+    assert_eq!((er.field, er.max), ("orders", Some(f64::from(WHORL[1]))), "{er:?}");
+    assert!(er.message.contains("order 1's whorl"), "{}", er.message);
+    let er = field(TreeSpec { lean: LEAN[1] + 1.0, ..ok.clone() });
+    assert_eq!(er.field, "lean", "{er:?}");
+    let mut pull = ok.clone();
+    pull.orders[2].pull = f64::NAN;
+    let er = field(pull);
+    assert!(er.field == "orders" && er.message.contains("order 3's pull"), "{er:?}");
+    let er = field(TreeSpec { leaves: Some(Leaves { cards: 3, size: LEAF[1] * 2.0 }), ..ok.clone() });
+    assert_eq!(er.field, "leaves", "{er:?}");
+    let er = field(TreeSpec { height: f64::INFINITY, ..ok });
+    assert_eq!(er.field, "height", "{er:?}");
+}
