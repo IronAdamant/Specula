@@ -695,11 +695,16 @@ interface included:
 
 A texel *transitions* when it moves back from an extreme: relative luminance by 0.1 with the darker side under 0.8
 (general), or the red value `(R − G − B) × 320` by more than 20 while saturated red. Each cell is watched two ways: its
-mean luminance and red value (a uniform strobe), and its **pattern**: a frame where at least a quarter of its pixels
-transitioned counts one (a checkerboard, stripes or dots inverting, a red/green checker: their means don't move). A
-flash is a pair of transitions, an odd one counting as a flash; a cell fails with more than three in the last
-second (seven transitions); the frame fails when the cells failing by either kind, general or red, together cover
-2.8% of the view (a quarter of 341 × 256 on the 1024 × 768 screen WCAG assumes, scaled to the viewport).
+mean luminance and red value (a uniform strobe), and its **pattern** (a checkerboard, stripes or dots inverting, a
+red/green checker: their means don't move). **As built until item FW**, the pattern counts frames: a frame where at
+least a quarter of its pixels transitioned counts one, whichever texels made it and whichever way they moved, so a
+change that takes several frames to cross a cell is counted in each, and changes that do not oppose are paired
+(`rev-fxt/2`). **The rule FW builds** ("The pattern rule, corrected to its source", below) counts each texel's own
+transitions, and a cell fails by its pattern when texels standing for a quarter of its pixels each made more than
+three flashes in the last second. A flash is a pair of transitions, an odd one counting as a flash; a cell fails
+with more than three in the last second (seven transitions); the frame fails when the cells failing by either kind,
+general or red, together cover 2.8% of the view (a quarter of 341 × 256 on the 1024 × 768 screen WCAG assumes,
+scaled to the viewport).
 
 **The thresholds against the standards** (checked once, 2026-11-28, against the research note R8-C5: WCAG 2.2's
 glossary and its Understanding page for 2.3.1, ITU-R BT.1702-3, and EA's IRIS as an open description of an
@@ -712,11 +717,11 @@ are equal or stricter, or differ where only a decision can settle them (below th
 | Relative luminance | L = 0.2126 R + 0.7152 G + 0.0722 B on linearised sRGB (C ≤ 0.04045: C / 12.92, else ((C + 0.055) / 1.055)^2.4) | WCAG 2.2 glossary: the same | equal |
 | A general transition | a move back from an extreme by ΔL ≥ 0.1, the darker side L < 0.8 | WCAG: opposing changes of 10% or more of the maximum, darker image below 0.80; BT.1702: 20 cd/m² below 160 cd/m² on a 200 cd/m² SDR white (the same in relative units) | equal |
 | The first transition from rest | counts (a steady dark cell that lights is one transition) | WCAG note 2: a transition is between adjacent peaks and valleys | equal |
-| A flash | two transitions; an odd transition counts as one more (rounded up) | WCAG: a pair of opposing changes; BT.1702: "more than three flashes (six changes)"; IRIS: 4 to 6 transitions are 2 to 3 flashes | equal (it was laxer: rounded down, a cell failed only at eight transitions) |
+| A flash | two transitions; an odd transition counts as one more (rounded up) | WCAG: a pair of opposing changes; BT.1702: "more than three flashes (six changes)"; IRIS: 4 to 6 transitions are 2 to 3 flashes | equal for the mean track and for each texel, whose transitions oppose by construction (it was laxer: rounded down, a cell failed only at eight transitions). **Not equal for the pattern track as built until FW**, which pairs frames whose transitions need not oppose (this row said "equal" until 2026-12-11: `rev-fxt/2`) |
 | The count | more than three flashes in the last second, a sliding window of 1 s at every frame | WCAG: no more than three in any one-second period; BT.1702: flashes 334 ms apart at 60 Hz always pass (at most three a second) | equal |
 | The area | the share of the view whose cells (32 px) fail, of either kind together, against 25% of 341 × 256 on 1024 × 768 = 2.78% of the view | WCAG: all flashes at the same time together within any 10° field, 0.006 sr, about 25% of a 10° field, 341 × 256 on 1024 × 768 for 15-17 in at 22-26 in; BT.1702: 25% of the whole screen | stricter: summed over the whole view, not one 10° window, and over cells that failed at any time in the last second, not at the same time (it was laxer: general and red were each weighed alone) |
 | Red | the red value (R − G − B) × 320 in linear light changing by more than 20 while R / (R + G + B) ≥ 0.8 | WCAG 2.2 note 3 (informative, after ISO 9241-391): one state with R / (R + G + B) ≥ 0.8 and the two differing by more than 0.2 in CIE u′v′; WCAG 2.0's working definition: the engine's | differs (for the lead, below) |
-| The pattern of a cell | a frame where a quarter of its pixels made a transition counts one | WCAG: the area of the pixels that flash; a fine balanced pattern (squares under 0.1°) is exempt | differs (for the lead, below) |
+| The pattern of a cell | as built until FW: a frame where a quarter of its pixels made a transition counts one. FW: the cell fails when texels standing for a quarter of its pixels each made more than three flashes in the last second | WCAG: the area of the pixels that flash; a fine balanced pattern (squares under 0.1°) is exempt | differs: FW counts each location as the source does, and its area by the cell (whole at a quarter, nothing under it); fine balanced patterns are not exempt (stricter). "The pattern rule, corrected to its source", below |
 | Long runs | not measured | BT.1702: flashing over 5 s may be a risk even if it complies; IRIS: 2 to 3 flashes a second over 5 s fails its own extended rule | not a threshold of either standard; not measured |
 | HDR | not applicable: frames are clamped at white before they are scored | BT.1702: a Michelson contrast of 1/17 above 160 cd/m² | equal for SDR |
 
@@ -736,9 +741,13 @@ are equal or stricter, or differ where only a decision can settle them (below th
   window's shader (`flash.glsl`) as well as this crate.
 - **Sparse flashing pixels.** A cell counts when its mean moves by a transition or a quarter of its pixels move
   together. Flashing pixels spread thinly over many cells (under a tenth of each cell's mean, under a quarter of its
-  pixels) count nowhere, though their sum could pass 2.78% of the view; WCAG counts the pixels. The quarter is what
-  keeps a fine balanced pattern, which WCAG exempts, from counting. Particles are large against a 32 px cell, so
-  the effects library does not meet it, but a frame's watch can.
+  pixels) count nowhere, though their sum could pass 2.78% of the view; WCAG counts the pixels. (This said until
+  2026-12-11 that "the quarter is what keeps a fine balanced pattern, which WCAG exempts, from counting": false as
+  measured, since a 2-pixel checkerboard inverting 5 times a second fails the window's 2-pixel texels, `rev-fxt/2`
+  case (e).) Under FW the same holds of texels: those flashing more than three times a second, spread under a quarter
+  of every cell, count nowhere; FW catches what the old rule missed when a quarter flash out of step (case (g) of
+  "The pattern rule, corrected to its source"), and by `rev-fxt/2`'s reading it refuses the default sparks for it
+  (the measurer's table settles it).
 Reported in `perf_frame` (`flash`, and an `errors` entry), `vfx_info` and sight packets (`flash`, once a view has a
 history), with an event recorded when a failure starts; a minimised window's report goes `stale` and clears. **Warn
 only for now;** a *protect* mode that dims what flashes in the failing cells for shipped games is reserved
@@ -747,7 +756,9 @@ only for now;** a *protect* mode that dims what flashes in the failing cells for
 **The watch's limits, honestly:**
 
 - The area is summed over the whole view, not any one 10° field: stricter than WCAG (two small strobes at opposite
-  corners can fail together), so expect false positives there, never the reverse.
+  corners can fail together), so expect false positives there. Not "never the reverse": a cell's pattern is whole or
+  nothing, so a field of cells each just under a quarter (with a few full ones) can hold more flashing pixels than
+  the source allows and pass (case (h) of "The pattern rule, corrected to its source").
 - Patterns finer than 2 pixels average out in the half-resolution state; captures read every second pixel. The red
   value is taken from each 2x2 block's mean colour, so red and another colour mixed inside one block count as less
   red.
@@ -755,6 +766,311 @@ only for now;** a *protect* mode that dims what flashes in the failing cells for
   saturated red isn't a red flash.
 - State changes that agents or game code make every tick (a `world_set` loop toggling a light or a material) are seen
   only by the watch, on the final image; no per-effect check can know them.
+
+#### The pattern rule, corrected to its source (build item FW)
+
+*Status: written 2026-12-11 on the investigation `rev-fxt/2` and the lead's decision of the same day (its candidate
+K1); not reviewed; nothing built. Code places are at `a80285da` (`m6-effectus-look`). Every figure here marked
+"`rev-fxt/2`" is that investigation's, read for general luminance only, at instance seeds 0 to 7, with texels taken
+as the mean of their pixels; the measurer's table (lane scratch `fxw/2`, being taken beside this text) re-takes the
+library under the old and the new rule, red included, and the claims that wait for it are listed under "What
+moves".*
+
+**Why.** As built, a cell's pattern counts *frames* (`vigil.rs` 509-514): every frame in which texels standing for a
+quarter of the cell's pixels make a transition is one mark in the cell's ring (329-352), and the marks are paired
+into flashes whatever their direction and whichever texels made them. The source counts flashes *at a location*,
+from peak to valley (below). So a change that takes several frames to cross a cell is counted once in each of them,
+and changes that do not oppose are paired: an edge that crosses a cell and comes back, 4 frames each way, is 8 marks,
+read as 4 flashes, and fails the cell, though each texel turns twice (case (b) below); 8 frames each way fails with
+the check's 8-pixel texels and passes with the window's 2-pixel ones. In the default explosion's failing runs
+(`rev-fxt/2`: instance seeds 1, 3 and 4 at cap 3, 1 and 4 at cap 1.5) every failing cell fails by its pattern and
+none by its mean; of the 416 to 448 texels of the failing cells, 1 to 31 (0.2 to 7.5%) make more than three flashes
+in the second, and at most 3 of the 26 to 28 failing cells have a quarter of their texels over three flashes, against
+the 26 the area needs. Cell (34, 5) at seed 1: every texel goes and comes back once (one flash each), 7 marks, read as
+4 flashes.
+
+**The rule, as a person applies it by hand** (luminance and red alike, each kind on its own; `step` is unchanged):
+
+1. *A texel.* The window's is a 2 × 2 block of pixels, its value the exact mean of their linear colours; a capture's
+   is the top-left pixel of each 2 × 2 block; the measured check's is 8 pixels across, sampled at its centre (a
+   particle narrower than 1.5 texels drawn that wide). Each frame it has a relative luminance `L` and a red value
+   `r = R − G − B` (linear) while `R / (R + G + B) ≥ 0.8`, else 0 (× 320 is WCAG 2.0's red value).
+2. *Its state:* for each kind an extreme `E` and a direction (none, up, down). Its first value is its extreme, with no
+   direction.
+3. *A transition* (`vigil::step`, 170-195). With no direction, a value that differs from `E` by the step is a
+   transition: the direction becomes the move's, and the value the extreme. Moving up, a higher value raises `E`
+   (no transition); a value the step or more below `E` is a transition, turns the direction down and becomes the
+   extreme. Moving down is the mirror. **The step** is `|E − L| ≥ 0.1` with `min(E, L) < 0.8` for luminance
+   (`counts_lum`, 161-163), and `|E − r| > 20/320` for red (`counts_red`, 165-167). So every transition is the
+   opposite of the one before it (a peak to a valley or a valley to a peak), a change in one direction is one
+   transition however many frames it takes, and the first move from rest counts.
+4. *A texel's flashes:* `n`, its transitions in frames whose time is in `(t − 1 s, t]`; its flashes `⌈n / 2⌉`. It
+   flashes more than three times when `n ≥ 7`.
+5. *A cell's pattern* (32 × 32 pixels, partial at odd edges): its pattern flashes are the largest `k` from 0 to 4
+   such that texels standing for at least a quarter of its pixels each made at least `k` flashes (`n ≥ 2k − 1`); 4
+   reads "more than three". **A cell fails by its pattern when texels standing for at least a quarter of its pixels
+   each made seven or more transitions in the last second.** A texel weighs the pixels it stands for (fewer at an
+   odd edge).
+6. *Unchanged:* the cell's mean track (its mean luminance and red value followed as a texel's are, from the range it
+   has seen while it has no direction), the cell's limit (it fails with more than three flashes by its mean or its
+   pattern, general or red), and the frame's area (the cells failing of either kind together cover at least `AREA`,
+   a quarter of 341 × 256 on 1024 × 768: 2.775% of the view).
+
+By hand, for one cell: for each of its texels, write down the frames in which it turned (rule 3) and count those in
+the second just past; mark the texels with seven or more; if the marked texels stand for a quarter of the cell's
+pixels, the cell fails. Which way each texel turned needs no checking: rule 3 makes every turn oppose the one before.
+The research note's sketch of an analyser (R8-C5, C5-6, marked "(mine)": its writer's, "not taken from any
+source") does the same at each pixel and then sums the area in each 10° window, as the source's area clause reads;
+the engine keeps its cells and sums the whole view (below).
+
+**What is kept per texel, and its memory.** For each kind, the sequence numbers of its last seven transitions and
+how many of them are in the window (0 to 7). Seven are enough and needed: seven or more transitions in the window is
+the same as the seventh newest being in it, and when a newer one comes the oldest goes. A sequence number is the
+frame counter of the texel's own `History` (16 bits, wrapping); the window is given in frames: the `History` is told
+how many of its frames, this one included, have a time in `(t − 1 s, t]` (`Watch::frames_in(t)`, new: the frames it
+was fed after `t − 1 s`, plus one). A number is in the window when `(now − seq) mod 2^16 < frames_in`. That is exact
+while no kept number is 65,536 frames old when it is read: captures and the window visit every texel every frame
+and drop a number as it leaves the window, and a check's `History` lives one window of the check, at most 24 s
+(1,440 frames). That is `2 × (7 × 2 + 1) = 30` bytes a texel, 32 with alignment (the CPU's `Texel`, 20 bytes today,
+becomes 52), allocated with the texels at a new size and never per frame. The cell keeps, per kind, four sums (the
+pixels whose texels made at least 1, 3, 5 and 7 transitions) where it keeps one share today; the watch's per-cell
+pattern rings go (two rings of 16 times, 288 bytes a cell). On a 1920 × 1080 view:
+
+| texels | where | texels | today | added by FW |
+|---|---|---|---|---|
+| 8 px | the measured check, per layer (it draws at 1280 × 720: 14,400 texels, +0.46 MB a layer, four layers +1.84 MB) | 32,400 | 0.65 MB | +1.04 MB |
+| 2 px, CPU | one capture view (up to 8 kept) | 518,400 | 10.4 MB | +16.6 MB (8 views: +133 MB) |
+| 2 px, GPU | the window | 518,400 | 8.3 MB (two RGBA16F images, alternating) | +16.6 MB with the history moved in place by a compute pass (two RGBA32UI, each a kind's seven numbers and a spare), +33.2 MB if it alternates as the state does; +0.5 MB for the counts (R8UI) |
+
+**Cost a frame: an estimate**, scaled from what the same work costs today (VFX.md, "Measured (2026-10-22)"); nothing
+was measured for it.
+- *Captures* (CPU, on an encode worker, never the engine thread): 2.5 to 3 ms at 1280 × 720 today, 11 to 13 ns a
+  texel (reading the pixel, decoding it, `measure`, two `step`s, adding it to its cell). FW adds to each texel, per
+  kind, one comparison of its oldest number with the window (a shift when it leaves), a push when it turns, and one
+  sum's add: about 2 to 4 ns. So +0.5 to 0.9 ms at 1280 × 720; at 1920 × 1080 about 5.6 to 6.8 ms today (scaled by
+  texels) and +1.0 to 2.1 ms. No frame budget holds it; a capture's report comes that much later.
+- *The window* (GPU; the Intel reference): today `flash` 0.13 to 0.14 ms, `flash_cells` 0.05 ms and `flash_copy`
+  0.005 ms at 1280 × 720. Per texel the state pass moves about 32 bytes (the frame's 2 × 2 pixels read, the state
+  read and written) and the cells pass reads 8. FW adds the history read and written (64 bytes) and the counts
+  written and read (2), and the blocks read back grow from 8 to 16 bytes (below). If the passes' time follows their
+  bytes (they read and write each texel once), about 0.5 ms at 1280 × 720 and **1.1 ms at 1920 × 1080** (about 0.45 ms
+  there today, scaled): 6.6% of a 60 Hz frame on the reference. **No budget is written for the watch;** whether
+  1.1 ms fits one is the lead's. The cheaper choice weighed: the window's history kept at 4-pixel texels (a quarter
+  of the history's bytes, about 0.5 ms less at 1920 × 1080), which makes the window's watch no longer the 2-pixel
+  reference the check is measured against.
+- *The window's CPU side* (`from_blocks` and `Watch::feed`, 0.15 to 0.3 ms at 1280 × 720 today, on the engine
+  thread): blocks of twice the bytes, four sums for a ring per cell: about the same, within 0.1 ms.
+- *The measured check:* the texels stepped are today's; FW adds the visits below and the sums. Its work and the
+  estimate's change; measured when built (and the count of sets refused as unverifiable taken again).
+
+**Skipping stays exact.** The check steps only the texels its particles can reach in this frame or the last
+(`region`), and not one whose value did not change (`History::update_texels`, 219-235). Under FW a texel's count can
+fall while its value stands still (a transition leaves the window), so the `History` widens the region it is given
+to the box hull of its regions over the frames in the window (kept in a ring that grows to the most frames a second
+it has seen and then never allocates). A texel outside that hull made no transition in the last second (it was
+outside every region, so its value stayed `outside` and it was not stepped): its count is 0, and leaving it out is
+exact. The estimate charges the hull as texels watched (`pictura::estimate`, "watched").
+
+**The window.** Its state pass (`flash_state.frag`) keeps each texel's history beside its state and writes the two
+counts (0 to 7 each, one byte); the blocks pass (`flash_cells.frag`) sums, per 8 × 8 block, the pixels whose texels
+reached 1, 3, 5 and 7 transitions, for each kind: eight counts of at most 64, read back as whole numbers (one RGBA16UI,
+two counts a channel) beside the block's two means (today's RGBA16F, its last two channels freed), 16 bytes a block,
+so that a cell's quarter is compared on whole pixel counts, never on half-float shares. The engine gives the state
+pass the frame's sequence number and `frames_in` taken from the frames' render times, and feeds its watch each
+frame's blocks at that frame's render time (today `feed_window` feeds the wall time of the read-back). If a frame's
+blocks are never read back (the loop reads the latest), its pattern marks are lost today; under FW the texels' counts
+are kept on the GPU every frame and lose nothing (the mean track still sees only the frames fed).
+
+**Each clause against its source** (R8-C5, rows of its second check, `.verify.md`, all VERIFIED):
+
+| clause | the source | FW |
+|---|---|---|
+| a flash | row 3, "Flash: a pair of opposing changes in relative luminance" | equal, at each texel: a pair of its transitions, which oppose by construction |
+| its size | row 5, "General flash: a pair of opposing changes in relative luminance of 10% or more of the maximum relative luminance (1.0), where the darker image's relative luminance is below 0.80. 'Opposing' means an increase then a decrease, or the reverse." | equal: the step, 0.1 with the darker side under 0.8 (red: more than 20/320, WCAG 2.0's working definition: "Red", above) |
+| a transition | row 9, Note 2: "a transition is the change in relative luminance ... between adjacent peaks and valleys of the luminance-against-time plot. A flash is two opposing transitions." | equal, at each texel: a transition is a move back from an extreme by the step; a monotone change is one, in however many frames |
+| the count | row 4: no more than three flashes "in any one-second period"; BT.1702 (row 23): "more than three flashes (six changes)" | equal: seven transitions in a sliding second fail, six pass |
+| the area | row 4: "all the flashes happening at the same time together cover no more than 0.006 steradians within any 10 degree visual field" | differs: a cell counts whole when a quarter of its pixels' texels flash more than three times, and not at all under a quarter; the failing cells are summed over the whole view against a quarter of one 10° field (as today, the lead's decision of 2026-11-28, until the governor's design) |
+| the exception | row 7: "a fine, balanced pattern (white noise, or a checkerboard whose squares are smaller than 0.1 degree on a side) does not violate the thresholds" | stricter: not exempt |
+
+**Where FW is stricter or laxer than the source, and why.**
+- *Fine balanced patterns: stricter, plainly.* A checkerboard of 2-pixel squares inverting 5 times a second fails
+  the window (each texel turns 11 times in a second, every cell fails) as it does today; WCAG exempts squares under
+  0.1°, which on the engine's scaling is `(341 / 1024) × width / 100` pixels: 3.4 on WCAG's 1024-pixel screen, 4.3
+  at 1280 and 6.4 at 1920. The texel sees the squares' changes and not their size. Whether to honour the exemption
+  (it needs a measure of a pattern's scale and balance) is not decided here.
+- *A cell rounded up: stricter by up to four times.* A cell with a quarter of its pixels flashing counts its whole
+  area. `rev-fxt/2` read the default `sparks` under FW as failing at instance seeds 0, 3, 4 and 5 of 0 to 7 (3.04%
+  at worst), where the pixels that flash more than three times cover at most 2.74% of the view: the rounding, not
+  the pixels, takes it past 2.78% (the measurer's table settles it, red included).
+- *Under a quarter: laxer.* Texels flashing more than three times a second, spread under a quarter of every cell,
+  count nowhere. With the whole-view sum this misses a 10° field whose pixels flash past the source's quarter while
+  its cells stay under theirs: a field in which full cells cover just under a quarter and every other cell flashes
+  in just under a quarter of its pixels holds nearly `0.25 + 0.75 × 0.25 = 44%` flashing pixels and passes, when
+  nothing else in the view fails (case (h): 37%). It also passes widespread sparse twinkle
+  (case (g′)), which the source, judging one 10° field at a time, passes too. **Owed as a question to the lead:**
+  K4 (below) would count every such texel by its area, at no more cost than FW (the same per-texel counts; the cell's
+  share summed by area where FW compares it with a quarter), and would never be laxer than the source's area under
+  the whole-view sum; but the same sum makes it up to nine times stricter than the source on twinkle spread over the
+  view (2.78% of the view where the source needs 25% of a 10° field: case (g′)). The rule the research note's
+  sketch describes (each 10° window's flashing area against a quarter of it: "K5", below) is neither, and waits for the
+  governor's decision on the viewing field.
+
+**What FW misses, with its case.**
+- *A flicker that moves* (`rev-fxt/2` case (f2)): a 16-pixel bar blinking at 10 Hz with a contrast of 0.15, carried
+  across a cell at 2 pixels a frame. Each texel is under it for 8 frames and turns at most 4 times in a second
+  (2 flashes); the cell's mean moves under 0.1. By the source, read at each location, it is not a flash anywhere,
+  and FW passes it at both texel sizes. The old rule failed it with 8-pixel texels only (7 marks, read as 4 flashes)
+  and passed it with 2-pixel ones: **a known difference from the coded rule**, not from the source. A viewer whose
+  eyes follow the bar sees it blink 10 times a second; neither standard counts that. At full contrast (case (f3))
+  the cell's mean catches it, at both sizes.
+- *What the old rule missed and FW catches:* a quarter of a cell's texels flashing out of step (case (g)): no frame
+  has a quarter of the pixels turning at once, so the old rule made no marks; each texel flashes 5 times a second.
+  This is the sparks' sparse per-texel twinkle, which `rev-fxt/2` read as failing under FW and passing under the
+  old rule (2.50%).
+
+**Texel size: what is and is not guaranteed.** One implementation of the rule runs everywhere: the same texel values
+give the same verdict in the window, a capture and the check. The texels are not the same: the window's are 2-pixel
+means, a capture's are every second pixel, the check's are 8-pixel centre samples of a drawing whose thin particles
+are widened. A texel's count is not monotone in its size, either way: averaging removes transitions (a 2-pixel
+checkerboard inverting is flat in an 8-pixel mean: case (e)) and adds them (two pixels of one texel, one rising at a
+frame and the other falling two frames later, give their mean a rise and then a fall: two transitions where each
+pixel makes one). So **no ordering between the check's verdict and the window's is guaranteed**: they agree where the
+drawing is constant over each 8-pixel texel, and otherwise only as measured. Under the old rule the check was
+measured never looser than the watch's own 2-pixel resolution on 120 and then 400 random effects
+(`pictura::tests::coarse_never_looser_many`); that is taken again under FW, and its result written here (owed with
+the build). On the hand-made cases below, with texels as means, FW gives the same verdict at 2 and 8 pixels on every
+case but the 2-pixel checkerboard, where the 8-pixel texel is the looser; under the old rule (b, 8 + 8) and (f2)
+differed as well, the 8-pixel texel the stricter. `vigil.rs` 3-5's "One implementation, so the check at writing time and the watch on the
+final image judge alike" says more than holds; its correction is in "As built until FW".
+
+**Hand-made cases** (`rev-fxt/2` cases (a) to (f3): one 32-pixel cell at 60 frames a second, texels the mean of
+their pixels, run through the real `History` and `Watch`; (g) to (h) are worked by hand for this text and run by
+nobody yet). Verdicts at 2-pixel and 8-pixel texels:
+
+| case | old rule (2 / 8 px) | FW (2 / 8 px) | the source, at each location |
+|---|---|---|---|
+| (a) a dark edge across once, in 1, 2, 4 or 8 frames | pass / pass | pass / pass | one transition, no flash |
+| (b) across and back, 1+1 or 2+2 frames | pass / pass | pass / pass | one flash |
+| (b) across and back, 4+4 frames | **fail / fail** (4 flashes) | pass / pass | one flash |
+| (b) across and back, 8+8 frames | pass / **fail** | pass / pass | one flash |
+| (c) lobes a third of a cell across, rising 9 px a frame | fail / fail | fail / fail (each texel 33 / 41 transitions) | flicker at every location: fail |
+| (c′) lobes 100 px across, the same motion | pass / pass | pass / pass | one flash |
+| (d) a bright streak 4 or 8 px thick across a lit cell in 4 frames; (d′) over a cell lit 0 to 0.5 to 0.2 | pass / pass | pass / pass | one flash |
+| (e) a whole-cell strobe at 5 Hz | fail / fail | fail / fail | fail |
+| (e) a checkerboard of 2-px squares inverting at 5 Hz | **fail** / pass | **fail** / pass | exempt (squares under 0.1°) |
+| (e) a checkerboard of 8-px squares inverting at 5 Hz | fail / fail | fail / fail | fail |
+| (f1) 8-px blocks strobing at 5 Hz in 8 staggered groups | fail / fail | fail / fail | fail |
+| (f2) a 16-px bar blinking at 10 Hz, contrast 0.15, carried across at 2 px a frame | pass / **fail** | pass / pass | 2 flashes at each location: pass |
+| (f3) the same bar from 0 to 1 | fail / fail (by the mean) | fail / fail (by the mean) | pass at each location; the cell's mean flashes 4 times |
+| (g) 5 of a cell's 16 eight-pixel blocks blinking 0.2 / 0.5 at 5 Hz, 6 frames on and 6 off, started one frame apart; the rest at 0.2; every cell of the view alike | pass / pass (at most one block turns in a frame: a sixteenth; the mean ranges 0.2 to 0.294) | **fail / fail** (31% of the pixels at 10 transitions) | fail (31% of every 10° field flashes 5 times a second) |
+| (g4) the same with 4 of 16 | pass / pass | fail / fail (a quarter, exactly) | passes (25%: "no more than") |
+| (g′) the same with 3 of 16 | pass / pass | pass / pass | pass (19%); K4 fails it once the cells cover 14.8% of the view |
+| (h) one 10° field (22 cells of a 640 × 320 view): 5 cells of an 8-px checkerboard inverting at 5 Hz, 17 cells as (g′) | pass / pass | pass / pass (5 cells, 2.5% of the view) | **fail** (37% of the field flashes): FW's known miss; K4 fails it (4.1%) |
+
+**Considered and not taken** (`rev-fxt/2`, section 5):
+- **K4**, texels without the cell: the texels flashing more than three times, with the cells failing by their mean,
+  summed by area against 2.78% of the view. The investigation's reasons: it has FW's risks (the moving flicker (f2)
+  passes; the fine pattern fails), and it also counts sparse flashing pixels that no cell holds, "closer to WCAG's
+  'flashes ... together'", and it failed nothing it measured (the explosion 0.67%, `sparks` 2.74%). Not taken by
+  the lead's decision; what weighs against it is above: with the whole-view sum it is up to nine times stricter
+  than the source on twinkle spread wide. It is owed as a question, beside the viewing field.
+- **K3**, marks that carry their direction (only alternating marks count): not defensible. It misses (f1), a
+  staggered strobe in which every texel flashes 5 times a second (the marks alternate in no order), and it fails (d)
+  with 8-pixel texels, one streak that is one flash at each texel.
+- **K5**, the research note's sketch (and the source's area clause read literally): each texel's flashes as FW counts them, the area summed in every 10° window and
+  failed past a quarter of it. Not FW's to choose: the whole-view sum is the lead's decision of 2026-11-28, kept
+  until the governor's design says otherwise. It costs a sum over the cells' shares per window position (a
+  summed-area table over 60 × 34 cells at 1920 × 1080), not more per texel.
+
+**Tests, each with the fault that must fail it.** In `specula-scintilla` (`vigil`'s tests) unless named; values fed
+through `History::update_texels` as texel values (the mean of their pixels, as `rev-fxt/2` took them), so the tests
+hold the rule and not a sampling.
+- `the_pattern_counts_each_texels_own_flashes`: every case of the table above at texels 2 and 8, asserting `over`
+  and `pattern_flashes` as FW's column says ((g) to (h) as worked here: a case that reads otherwise when run is
+  reported, not fitted). Seeds: **the quarter applied to marks again** (the ring of frames as built: (b) 4+4 fails at
+  both sizes, (b) 8+8 and (f2) at 8, (g) passes); the share compared with `>` instead of `≥` ((g4) passes).
+- `a_turn_in_many_frames_is_one_transition`: in every cell half the texels ramp from 0.1 to 0.7 in steps of 0.1 a
+  frame while the other half ramp down, then back (the cell's mean stays 0.4): two transitions a texel, passes. Seed:
+  **the count taken without the direction** (`step` counting a further move of 0.1 in the texel's own direction from
+  the last value it counted at: twelve).
+- `six_transitions_of_a_texel_pass_and_seven_fail`: an 8-pixel checkerboard of 0.2 and 0.5 (mean flat) inverting 6
+  and 7 times, 0.1 s apart, at both texel sizes: 6 passes, 7 fails. Seed: **the limit of three flashes read as three
+  transitions** (`n ≥ 4`; 6 fails).
+- `a_texels_second_is_one_second`: the same checkerboard inverting every 10 frames passes at every frame for 3 s
+  (the seventh newest transition is exactly a second old when the next comes: BT.1702's flashes 334 ms apart);
+  every 9 frames it fails. Times are fed as `i / 60`, as the watch is fed them. Seeds: **the window of one second
+  cut short** (0.9 s, or six numbers kept: every 9 passes); `frames_in` one more (every 10 fails).
+- `skipping_is_exact`, extended to the four sums and the verdicts, with boxes that move away from texels that were
+  flashing. Seed: the `History` stepping the frame's region alone, not the hull (the sums differ in a frame after a
+  box leaves).
+- `a_texels_count_holds_across_the_sequence_wrap`: a texel turns seven times in its first second, then stands still
+  to frame 66,000: never over after the window; and a strobe across frame 65,536 fails as one started at frame 0.
+  Seed: numbers left in place when they leave the window (an old number read as new after the wrap).
+- `pattern_flashes_are_the_cells_upper_quartile`: a quarter of a cell's pixels at 5 transitions and the rest at 1
+  reads 3; a quarter at 7 reads 4; one texel at 9 and the rest at 1 reads 1. Seed: the cell's most flashing texel
+  taken (the third reads 4).
+- `pictura`'s tests: `first_seed_measures_that_instance_seed` (an effect measured with `Options::first_seed` 3 names
+  seed 3 in `Measured::seed`; seed: the option ignored), and `coarse_never_looser_many`, run and its figures written
+  above.
+- `specula-effectus`: `the_default_explosion_passes_at_the_seeds_it_failed`: the default explosion at instance seeds
+  1, 3 and 4 at cap 3 (and 1 and 4 at 1.5) passes the measured check. Seed: the quarter applied to marks again (it
+  fails at all of them). Its expectation waits for the measurer's table (red was not read by `rev-fxt/2`).
+- `specula` (`flashwatch`'s tests): `checkerboards_stripes_and_dots_that_invert_fail` asserts `pattern_flashes == 4`
+  (at most 4 now; it was `>= 6`), and adds case (g) at the captures' texels.
+- `specula-gpu` (skips cleanly without Vulkan): the window's passes over (g) and the checkerboard of the limit test
+  give, block by block and frame by frame, the counts the CPU `History` gives on the same frames' 2-pixel means.
+  Seed: the shader's window one frame short. After it, the window's live checks (`window_check` and `vfx_check`'s
+  part 3c) are run.
+
+**What moves.** Every verdict of the measured check, the captures and the window may move, in both directions:
+FW passes what the old rule failed for marks no location makes, and fails what it missed (a quarter flashing out of
+step). **The measurer's table** (lane scratch `fxw/2`: every default and the corner grid under the old and the new
+rule) is placed here when it reports:
+
+> *The measurer's table: not yet reported.*
+
+Claims of this text and of T1 below that depend on it: that the default explosion passes under FW at the seeds it
+fails today, red included; that `sparks` fails (and with it the defaults test, whose words to mend change: F3-0
+below); the bonfire at radius 0.9, which `rev-fxt/2` read as passing under FW (1.96%) where T1 found it failing at
+22 of 32 seeds; T1's figures of the 1,900 sets (146 refused as flashing, 30 caught at seeds 1 to 7, the welding case
+held out) and its test's impact at radius 3, size 10, intensity 4 (failing at seeds 5 and 6); the defaults nearest
+the limit (`sparks`, `steam`, `campfire`); "coarse never looser" (above). The beams' analytic rule ("count every new
+shape", above) was fitted against the old cells' pattern marks; it is kept, as stricter, until measured again. The
+per-frame cut's figures (T2, and T1's cut clause) are of fill, not flash, and do not move.
+
+**Golden hashes that hold flash verdicts, to re-take when coded:** `the_check_at_a_cap_of_four_draws_what_it_drew_before`
+(`specula-effectus/src/tests.rs:885`, `18310db19adc964c`: each default's `over`, flashes, red flashes, area, work
+and frames at eight seeds). The table's composition (`GOLDEN`, `tests.rs:462`) holds compositions and their notes,
+whose repairs come from the analytic rule (`flash`), not `vigil`: it does not move with FW. No other pinned digest
+reads `vigil` (`grep` over `specula-scintilla`, `specula-effectus` and the engine's `flashwatch`, `vfx` and
+`effectus_compose` at `a80285da`).
+
+**As built until FW** (what the coder changes, with the words that become untrue):
+- `crates/specula-scintilla/src/vigil.rs`: lines 3-5, "One implementation, so the check at writing time and the
+  watch on the final image judge alike", become "One implementation of the rule: the same texel values give the same
+  verdict; the check's texels, the window's and a capture's differ (VFX.md, 'Texel size'), and so can their
+  verdicts"; 15-19 (the pattern), `KEEP`'s comment (30: now the mean track's only), `PATTERN_SHARE` (36-37: "texels
+  standing for at least this share of its pixels each made more than three flashes"), `Cells` (49-60: per kind the
+  four sums for `lum_events` and `red_events`), `Texel` (148-159: the seven numbers and the count per kind),
+  `update_texels_with` (241-303: `frames_in`, the hull; its `weight` and `outer` vectors, allocated at every call
+  today, kept in the `History`), `CellWatch` (394-401: the pattern rings go), `Report::pattern_flashes` (413-414:
+  the cells' upper quartile, at most 4), `Watch::feed` (509-514, 525-530), `Watch::frames_in`, new.
+- `crates/specula-scintilla/src/pictura.rs`: `Options::first_seed` (default 0; the run draws seeds from it; F3's
+  one-seed run is built on it), and the estimate's texels watched (the hull).
+- `crates/specula-gpu/shaders/flash.glsl` (the state's layout in its header), `flash_state.frag`, `flash_cells.frag`
+  and their `.spv` (compiled by hand, `glslc --target-env=vulkan1.3`); `src/render.rs` (the history and counts
+  images, the blocks' second attachment; `FLASH_STATE_FORMAT`'s neighbours) and `src/stats.rs` (`FlashGrid`, 309-323:
+  "the share of its pixels that made a flash transition this frame" becomes the eight counts).
+- `crates/specula/src/flashwatch.rs`: `from_blocks`'s new layout (through `vigil`), `feed_window` at the frame's
+  render time, the test at 394.
+- `docs/design/VFX.md`: this text's own lines (the pattern above, the table's rows "A flash" and "The pattern of a
+  cell", "Sparse flashing pixels", the first of "The watch's limits") say "as built until FW" and are made plain when
+  it lands; "Measured (2026-10-22)" gains the passes' times measured after it.
+
+**Build item FW** (one item: `Cells` is shared by the window and the CPU paths, so the shaders and `vigil` change
+together). Files and tests as above. **Waits for** this text's review and the measurer's table. **Built before F3-0**
+(F3-0's mends were fitted to the old count; they are measured again under FW before any look changes) and so before
+F3; it touches `pictura.rs` (`Options`, the estimate) where F3 and F4 do, and nothing of `effectus_compose.rs`.
 
 ### Three rules the measured check owes
 
@@ -877,7 +1193,9 @@ verdict, naming its cap. A run at 3 that fails ends the check (a refusal); one t
 (a `perf.toml` value) gets one line in the answer, outside the verdict and its key: "this machine's fill cap is X:
 not measured at it".
 
-**What was measured** (Q1, Q2, release, at `d5b6df90` with F2's estimate applied in the probe).
+**What was measured** (Q1, Q2, release, at `d5b6df90` with F2's estimate applied in the probe; every flash verdict
+here is the old pattern count's, and is taken again under FW: "What moves", in "The pattern rule, corrected to its
+source").
 
 *The library's defaults* (Q1, 23 words, instance seeds 0 to 31, both caps: 1,472 runs). Twenty pass at every seed at
 both caps. **`explosion`, `blast` and `boom` fail** (one effect: the aliases set nothing): at cap 3 at seeds 1, 3, 4,
@@ -923,8 +1241,11 @@ text says so with its bound: 0 of 32 seeds, so at 90% confidence fewer than 6.9%
 the reference view, for an entry not tuned against those 32 (F3-0's mends are chosen on them: the held-out seeds 32
 to 63 below are their check). The three words that fail today, and the two the cut acts on, are mended first (F3-0).
 
-**What the default explosion's flash is** (Q4: its failing runs traced frame by frame). It is not one event, and not
-the smoke's colour. At every failing seed the failing cells fail by their **pattern** count (a frame in which at least
+**What the default explosion's flash is** (Q4: its failing runs traced frame by frame; **read under the old pattern
+count**, which the investigation `rev-fxt/2` found counts frames, not flashes at a location: under FW none of these
+runs fails by its reading, and their texels turn 2 to 6 times, not once, so "a change that crosses a cell ... counted
+in each of those frames" is the mechanism and the one-way sweep is not what these cells hold; "The pattern rule,
+corrected to its source"). It is not one event, and not the smoke's colour. At every failing seed the failing cells fail by their **pattern** count (a frame in which at least
 a quarter of a cell's texels turn, `vigil::PATTERN_SHARE`), never by their mean: a change that crosses a cell over
 three or four frames is counted in each of those frames, so one darkening and one lightening of a cell can count as
 three flashes. And the default sits at the threshold: its failures are 26 to 28 failing cells of the view's 920
@@ -973,7 +1294,11 @@ only the smoke's size and alpha do). Pairs fail too: the sparks' drag 6 with the
 (43 frames); with the sphere 0.6 and the smoke's size × 0.75 or 0.8 it fails seed 1 (3.15%, 3.04%) and 58.
 
 **F3-0's proposals** (a proposal for the reviewer and the lead to judge; every number is the engine's own, chosen
-against the check at instance seeds 0 to 31, seeds 32 to 63 held out and reported, not chosen by):
+against the check at instance seeds 0 to 31, seeds 32 to 63 held out and reported, not chosen by). **The explosion's
+three-number mend is held: it was fitted to the old count; it is re-measured under the new rule (FW) before any look
+changes.** Its row stays as the record of what it did under the old rule. Of its three numbers, the smoke's size
+× 0.75 is also what cleared the explosion's cut at cap 1.5 (fill, not flash), so it may be what is left of the mend
+under FW. The smoke's own `size` × 0.9 (a cut of fill, not a flash) is not held.
 
 | word | the change | flash, seeds 0 to 31 (cap 3; cap 1.5) | held out, 32 to 63 | the cut at 1.5, both replays (frames; peak screens) |
 |---|---|---|---|---|
@@ -997,7 +1322,11 @@ bullet "The explosion is one flash as a whole, under the measured check too" (EF
 numbers to it, and labels all three "the engine's own, chosen against the measured check at instance seeds 0 to 31
 (F3-0)"; the smoke's size gets the same label in `smoke.rs`'s notes.
 
-**The bonfire: no number of its own clears cap 1.5, and the lead chooses.** Its own numbers are the alias's
+**The bonfire: no number of its own clears cap 1.5, and the lead chooses.** **Its three choices below are held: they
+were fitted to the old count; they are re-measured under the new rule (FW) before any look changes.** The cut is
+fill and does not move, but the flash that ruled out the radius of 0.9 m (22 of 32 seeds) was the old count's:
+`rev-fxt/2` read the bonfire at radius 0.9 as passing under FW (1.96% at seeds 0 to 7, general luminance only), so
+(iv) the default radius 0.9 m may become a mend. Its own numbers are the alias's
 (`entries/mod.rs:21`; EFFECTUS.md's table of words, "`bonfire` (radius 1.6, smoke 0.4, embers 0.6)"). Its cut comes
 from the fire's `sheets` emitter (alone it is cut at both caps; without it the peak is 0.79 screens). Measured, at
 0 to 31 (held out 32 to 63), both replays:
@@ -1102,7 +1431,7 @@ seed 0 and fails at seed 1), replaces the played seed by the eight (for (c) and 
 engine's cap, read at the spawn" by both caps (for (e)). The corner test's question becomes "is every accepted corner
 accepted on the eight at both caps", and what other seeds do is written beside it, not promised.
 
-**Build item F3-0 (the library's defaults), built before F3.** Waits for the lead's choice on the bonfire (above) and for the grenade's figures after the change (owed). Text first in the same commit as the numbers.
+**Build item F3-0 (the library's defaults), built before F3.** **Held (2026-12-11):** waits for FW (the flash watch's pattern rule, "The pattern rule, corrected to its source") and for the library measured again under it; the explosion's three numbers and the bonfire's choice were fitted to the old count, and the words it mends may change (by `rev-fxt/2`'s reading the explosion passes under FW and `sparks` fails). Its rows below are the record of the old rule until then; the smoke's `size` × 0.9 (a cut of fill, not a flash) stands. Waits also for the lead's choice on the bonfire (above) and for the grenade's figures after the change (owed). Text first in the same commit as the numbers.
 - `crates/specula-effectus/src/entries/explosion.rs`: the sparks' `drag` 6 (`:121`), the smoke's `gravity` `[0, 0.6, 0]` (`:133`) and `size` `[[0, 0.75], [0.5, 1.65], [1, 2.1]]` (`:134`); the module's notes (`:23-25`, "within about one and a half radii", becomes "within about 1.15 radii"; the smoke's rise and width) and their labels. `entries/smoke.rs`: `size` `[[0, 0.27], [0.2, 0.81], [0.6, 1.8], [1, 2.7]]` (`:143`). EFFECTUS.md: the round-4 bullet on the explosion (the sparks' drag, the smoke's two numbers, labelled the engine's own, F3-0).
 - `crates/specula-effectus/src/tests.rs`: `every_entry_passes_the_measured_check_at_its_defaults` takes the form above (instance seeds 0 to 31 through `pictura::Options` with one seed a run and the run's seed set, caps 3 and 1.5, every run in full; 0 fail; worst area at most 2.50% for the three mended words, the others asserted to pass; `cut_frames` 0 in both replays, through a new `pictura::measure_seed` (one instance seed, one cap) and `Measured::cut_frames` (frames in which `fill_cut` dropped anything), and T2's 2.5 s replay as a test helper); the bonfire is in it or named out of its cut clause as the lead chooses. Seeds: the sparks' drag back to 3.5 (the explosion fails at seed 4); the smoke's gravity back to 1.1 (seed 1); the explosion's smoke size back (43 cut frames at cap 1.5); the smoke's size back (156 cut frames at seeds 5 and 6); `cut_frames` counted only in the windows (the bonfire's seed-0 cut, if it is in the clause, unseen).
 - Golden hashes that move, each re-pinned with a comment naming F3-0: the table's composition `GOLDEN` (`tests.rs:462`: the explosion, its aliases blast, boom and grenade, and smoke move, nothing else); the cap-four digest `18310db19adc964c` (`tests.rs:885`), whose loop measures every default. Any test that pins the explosion's or the smoke's composed numbers (the builder lists them from `cargo test -p specula-effectus` after the change, and says which moved).
@@ -1444,7 +1773,8 @@ thread (rule 15). Refusing every component past the budget fails closed but make
 spawns impossible; the lead's direction is "not measured, by name", and the agent can measure them.
 
 **Build order of the three items.** F5 first (it waits for nothing), then F3 (after F2 and F3-0, T1), then F4
-(T2). The rules are independent; the code is not: all three edit `crates/specula/src/effectus_compose.rs`, two of
+(T2). **FW** (the flash watch's pattern rule: "The pattern rule, corrected to its source", in "Photosensitivity")
+is built before F3-0, and so before F3: F3-0's mends were fitted to the old count. The rules are independent; the code is not: all three edit `crates/specula/src/effectus_compose.rs`, two of
 them the same functions, so no two are built at once in separate worktrees. What each touches, by function, so
 that the next builder knows what it will meet:
 
@@ -1453,6 +1783,7 @@ that the next builder knows what it will meet:
 | F5 | `MeasuredStore` (its value), `caller_flash` (order of the estimate and the store), `renamed` (removed), `measured_answer` (called at every read; itself unchanged), `on_caller` (the composition count, 458-468; the note, 515-528), the `tests` module (three tests) | none | none | `vfx_tools.rs` `with_effect_note` read only (the note passes through it whole) |
 | F3 (T1) | `caller_flash` (the options: seeds and caps), `CALLER_MEASURE_WORK`, `measured_answer` (the seeds' and caps' words) | per T1 | per T1 | per T1 |
 | F4 (T2) | `measured_answer` (`cut_frames`, `cut_blinks`, the warning) | `Measured`, `Thin`, `plans`, `draw_frame`, `run` (the counter reset at each span) | one ignored test | `pictura/tests.rs` (one test); VFX.md line 312 |
+| FW (before F3-0) | none | `Options::first_seed`; the estimate's texels watched (the hull) | `the_default_explosion_passes_at_the_seeds_it_failed`; the cap-four digest re-taken | `vigil.rs` (the rule, its tests); `flash.glsl`, `flash_state.frag`, `flash_cells.frag` and their `.spv`, `render.rs`, `stats.rs` (specula-gpu); `flashwatch.rs`; a GPU test that skips without Vulkan. Waits for its text's review and the measurer's table |
 
 So F3 meets F5's `caller_flash` (estimate first, the store holding `Measured`) and F4 meets F3's `measured_answer`
 (its words for seeds and caps), each as merged before it.
