@@ -4017,3 +4017,60 @@ recorded at the top of this page.)
     own start gate stays closed until the mount is released; a queue at that gate was added
     and taken out again (review 3); a finisher on review 3's fixes; `m6-margo` not started;
   - *surveys:* `survey/1` (the unmerged lanes, the hardening list), `survey/2`, `survey/3`.
+
+# The first bullet of "Right now" as it stood at 03:40 on 2026-12-11, word for word
+
+- **Resumed on 2026-12-10** ("Resume everything, and limit of 2 agents are lifted"): no cap on
+  how many agents run at once. The owner watches the usage meter and advises: the lead does not
+  ask for readings, and no agent is shown a count of what it has left (models shown how near a
+  cap they are make mistakes over it; a limit is kept from outside the agent). What still limits
+  a wave: the machine's memory (a commit limit of about 35.6 GB; the page file is the owner's
+  to set), one builder a worktree, and the gate, which runs one at a time on the working line.
+  **Where the wave stands, 03:40 on 2026-12-11** (each report is in the scratch folder named,
+  under `C:/lv/lanes/`; nothing merges until a model that wrote none of it says so; the state
+  of 02:20 is at the end of the history file):
+  - *merged, not gated:* the fingers' cost fix (`b9165cf0`; review 23's second-round texts
+    owed); the lips in depth (`7556a1c1`; review 58's fix round read by the lead only); one
+    face's verdict against the field, mesh item 5 (`7d569476`: its review's six fixes not
+    re-reviewed; NERVUS section 8a's text came with it, two commits of the lead's
+    unreviewed); the toes' joints (`212fe366`, FABRICA section 12, item 24b: the `mtp` nodes
+    stand at their joints; the review's fixes not re-reviewed; on the merged line the document
+    guards exit 0 and the engine's `nodes_view` tests pass);
+  - *the person:* the brow's rule, BR7 (`m6-supercilium`, `D:/sl-brow`): review "merge after
+    fixes" (`rev-brow/2`); a finisher on them, on the working line merged into the lane and
+    on the engine's pin (a head 69 nodes, a face 54, a person 491 once it merges); the
+    skin's widths, 2c-1 (`m6-cutis`, `C:/sl-nerv3`): review "merge after fixes"
+    (`rev-cutis/4`); decided: every gap on the line is refused; a finisher on it; owed
+    later: the cost (reading a person's widths is about nine times the build);
+  - *the mesh's instruments* (NERVUS sections 8 and 8a): item 6, distances at the nodes
+    (`m6-vinculum`, `C:/sl-vinc`): a finisher on its review's fixes; 8a.1, the nearest point
+    (`m6-proximus`, `C:/sl-prox`, `d54765b4`): its fixes made, a re-check running
+    (`rev-prox/2`); six corrections owed to NERVUS 8a.1 and 8a.2 (`prox/3`);
+  - *effects as numbers* (EFFECTUS.md; the joined branch is `m6-fx-numeri`, `C:/sl-fxnum`,
+    `ad7a7334`): wind's W0, W1a, W1b and W2 (an emitter's `wind_lag`, a closed form; drift
+    is computed on the CPU only) and lightning's L1 fix round reviewed (`rev-fxnum/4`: no
+    majors; named fixes with a finisher: a `wind_lag` on a beam or with no wind is refused);
+    wind's text after its fifth round (not re-reviewed): W5b-1 waits for the schema's A to
+    D, then W5b-2, then W5a. F1, the fire's `size` narrowed while unlit: its bound being
+    measured (`C:/sl-fx`). F2 (`C:/sl-scin`): the check's fill cap is an option, default 3
+    screens; a proven bound on the work over seeds refused seven entries at their defaults
+    and is not used: decided, a seed-free estimate held by tests and said not to be a proof
+    (the run's own stop bounds its time), being built. F3 to F5's text (`rev-fxt/1`): F3
+    and F4 "fix first", F5 after small fixes: **the default explosion flashes at three of
+    the rule's own eight instance seeds, and a spawn at defaults is never measured**; the
+    engine's cap is 1.5 off a discrete adapter. Decided for round 2 (two writers,
+    `C:/sl-fxlook` and `C:/sl-fxt2`): eight instance seeds, said as a sample; measured at
+    caps 3 and 1.5, never this machine's; defaults held at 32 seeds; no helper threads.
+    **Both lightning entries stay refused until the flash governor exists and a line's
+    drawn width follows its live length;**
+  - *fix rounds:* machines (`m6-machina`, `C:/sl-mach`, `36b68de7`): the slip limit, a ratio
+    (0.002) of the hub's speed at the frame over a floor of 1 cm/s, is built, the car and
+    the truck mended; a third re-check running (`rev-machina/3`); trees (`m6-arbor`) in
+    their first review; the shape library (`m6-formae5`) on its last fixes; Elementa in the
+    engine (`m6-elementa-engine`, `C:/sl-elem6`): the start mount's text (WORKERS.md, "The
+    start mount lands before tick 1") passed its fourth re-check and is merged into the
+    lane: the engine's own start gate stays closed until the mount is released, and is not
+    a queue; its row 1 is being coded by two coders from one seam (`m6-elementa-seam`): the
+    gate and the clock in `C:/sl-elem6`, what writes without a call in `C:/sl-elem7`
+    (`m6-elementa-1b`); `m6-margo` not started;
+  - *surveys:* `survey/1` (the unmerged lanes, the hardening list), `survey/2`, `survey/3`.
