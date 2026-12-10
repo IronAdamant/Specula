@@ -118,7 +118,11 @@
 //!   at 65,535 cells and never refused.)
 //! - [`Proximus::hits`]: every cell of the segment's box and every face listed in it, counted as
 //!   steps before any face is tried (a long diagonal ray reads most of the grid); past
-//!   [`MOST_STEPS`] it is refused. Each face is then tried once.
+//!   [`MOST_STEPS`] it is refused. Each face is then tried once. **Owed (rev-prox/1, finding 7;
+//!   F3), not built:** a walk of the grid along the ray (cell to cell, as a 3D DDA does) in place
+//!   of the box, so that a long ray reads the cells it crosses, linear in its length: on the full
+//!   person's diagonal the box costs 210,352 steps where the ray crosses about 100 cells. Nothing
+//!   calls `hits` on a hot path yet.
 //! - [`Proximus::side`]: a nearest reading, then one solid angle (one `dmath::atan2_f64`) a face of
 //!   the mesh, every face: at most [`MOST_TRIANGLES`] of them, the mesh's own ceiling, checked when
 //!   the mesh was read.
