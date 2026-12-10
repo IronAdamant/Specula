@@ -810,6 +810,8 @@ fn the_face_emits_over_review_4s_grid() {
     // The eye's `set` by sex, women then men (mm): its least and its most (FABRICA section 11,
     // "Item (c)'s text" (3)).
     let mut set = [[f64::INFINITY, f64::NEG_INFINITY]; 2];
+    // The brow's R1, R4 and R3 by sex (women, men), mm: the least and its body.
+    let mut brow = [[(f64::INFINITY, String::new()), (f64::INFINITY, String::new())], [(f64::INFINITY, String::new()), (f64::INFINITY, String::new())], [(f64::INFINITY, String::new()), (f64::INFINITY, String::new())]];
     for (name, body) in &grid {
         let man = Homo::new(body, &homo::SHAPING);
         if let Ok(face) = homo::facies::Face::of(&man) {
@@ -823,12 +825,25 @@ fn the_face_emits_over_review_4s_grid() {
                 continue;
             }
         };
-        let s = Skeleton::of_body(&man.recipe(homo::RESOLUTION)).expect("the skeleton");
-        let (nodes, _) = vinculum::homo_nodes(&man, &s);
-        match planum::emit(&plan, &s, &nodes) {
-            Ok(_) => {}
-            Err(planum::Refused::Order { below, above, below_at, above_at, .. }) => refused.push(format!("{name}: {below} at {below_at:.6} is not below {above} at {above_at:.6} (by {:.6} m)", below_at - above_at)),
-            Err(e) => refused.push(format!("{name}: {e}")),
+        // The asked points of the emitted plan (one emit a body); on a refusal the plan is emitted
+        // again here for the refusal's detail.
+        let Ok(at) = specula_model::nervus::caput::asked_points(&man) else {
+            let s = Skeleton::of_body(&man.recipe(homo::RESOLUTION)).expect("the skeleton");
+            let (nodes, _) = vinculum::homo_nodes(&man, &s);
+            match planum::emit(&plan, &s, &nodes) {
+                Ok(_) => refused.push(format!("{name}: emitted, but its asked points were not had")),
+                Err(planum::Refused::Order { below, above, below_at, above_at, .. }) => refused.push(format!("{name}: {below} at {below_at:.6} is not below {above} at {above_at:.6} (by {:.6} m)", below_at - above_at)),
+                Err(e) => refused.push(format!("{name}: {e}")),
+            }
+            continue;
+        };
+        // (t5) The brow's readings (FABRICA section 11, "The brow's own rule", BR5), mm.
+        let row = usize::from(body.sex() == Sex::Male);
+        let r = brow_readings(&man, &at);
+        for (j, v) in [r.r1, r.r4, r.r3].into_iter().enumerate() {
+            if v < brow[j][row].0 {
+                brow[j][row] = (v, name.clone());
+            }
         }
     }
     assert!(refused.is_empty(), "{} of {} bodies refused:\n{}", refused.len(), grid.len(), refused.join("\n"));
@@ -837,6 +852,91 @@ fn the_face_emits_over_review_4s_grid() {
     // text's table prints them: women 8.120 to 14.662, men 8.629 to 15.868.
     let printed = set.map(|[a, b]| [format!("{a:.3}"), format!("{b:.3}")]);
     assert_eq!(printed, [["8.120", "14.662"], ["8.629", "15.868"]].map(|r| r.map(str::to_owned)), "{set:?}");
+    // (t5) The brow's order holds on every body (none refused above), and the least of R1 (the
+    // orbit's margin over the upper lid), R4 (the peak over the margin) and R3 (the brow's outer
+    // end behind the eye's outer corner, reported) per sex, men; women, as BR5's table prints
+    // them: R1 10.24 (1.993 m, 172.2 kg, head +3), 9.22 (1.829 m, 136.1 kg, head +3); R4 4.76
+    // (1.492 m, 34.2 kg, head −3), 3.93 (1.409 m, 32.6 kg, head −3); R3 5.11, 3.18 (the largest
+    // heads).
+    let got = brow.each_ref().map(|r| [format!("{:.2}", r[1].0), format!("{:.2}", r[0].0)]);
+    let want = [["10.24", "9.22"], ["4.76", "3.93"], ["5.11", "3.18"]].map(|r| r.map(str::to_owned));
+    assert_eq!(got, want, "R1, R4, R3: {brow:?}");
+}
+
+/// The brow's readings on one body (FABRICA section 11, "The brow's own rule", BR5), mm, from the
+/// asked points of its plan at its defaults: heights above the head bone's head `T`.
+struct BrowReadings {
+    /// R1: the orbit's margin over the eye's upper lid.
+    r1: f64,
+    /// R4: the brow's peak over the orbit's margin.
+    r4: f64,
+    /// R3: the brow's outer end behind the eye's outer corner (forward axis).
+    r3: f64,
+    /// The peak's height above `T`.
+    peak: f64,
+}
+
+fn brow_readings(man: &Homo, at: &BTreeMap<String, [f64; 3]>) -> BrowReadings {
+    let t = f64::from(man.bones.iter().find(|b| b.name == "head").expect("the head bone").head[1] as f32);
+    let y = |n: &str| (at[n][1] - t) * 1000.0;
+    let f = |n: &str| at[n][2] * 1000.0;
+    let peak = y("head.brow_l.peak");
+    BrowReadings { r1: y("head.brow_l.orbit") - y("head.eye_l.upper"), r4: peak - y("head.brow_l.orbit"), r3: f("head.eye_l.outer") - f("head.brow_l.outer"), peak }
+}
+
+/// (t6, and the lead's addition of 2026-12-10) R4 at the ends of `orbit_height`'s ranges over
+/// review 4's grid (FABRICA section 11, "The brow's own rule", BR5's second table), men; women:
+/// R4's reading at another margin and `drop` is the peak at the defaults less `drop` (the peak is
+/// the glabella's height less `drop` by construction, BR4) over the margin typed at the range's
+/// end; a body fails where it is not above 0 (the order refuses it by name). (t6) At the human
+/// top (39.745; 39.105 mm) and the default `drop`, the peak stands below the top on **78; 165**
+/// bodies (the writer's count, pinned as printed). At the human top and `drop` 0.005, at the
+/// generator's top (40 mm) at `drop` 0 and 0.005, and at the default margin at `drop` 0.005: the
+/// counts and leasts the text's table gives, the rows "not recounted" counted here by the coder
+/// (2026-12-10).
+#[test]
+#[ignore = "about 4 minutes, as the face's sweep above: each of 4,476 bodies is made and its plan emitted; run with --include-ignored"]
+fn the_brows_r4_at_the_ends_over_review_4s_grid() {
+    let grid = review_grid();
+    let tops = [39.105, 39.745];
+    // Per case, per sex (0 women, 1 men): (fails, least).
+    let mut cases = [[(0usize, f64::INFINITY); 2]; 5];
+    let mut refused = Vec::new();
+    for (name, body) in &grid {
+        let man = Homo::new(body, &homo::SHAPING);
+        let at = match specula_model::nervus::caput::asked_points(&man) {
+            Ok(at) => at,
+            Err(e) => {
+                refused.push(format!("{name}: {e:?}"));
+                continue;
+            }
+        };
+        let row = usize::from(body.sex() == Sex::Male);
+        let r = brow_readings(&man, &at);
+        let orbit = r.peak - r.r4;
+        let drop = 5.0;
+        for (j, v) in [r.peak - tops[row], r.peak - drop - tops[row], r.peak - 40.0, r.peak - drop - 40.0, r.peak - drop - orbit].into_iter().enumerate() {
+            let c = &mut cases[j][row];
+            *c = (c.0 + usize::from(v <= 0.0), c.1.min(v));
+        }
+    }
+    assert!(refused.is_empty() && grid.len() == 4476, "{} of {} refused:\n{}", refused.len(), grid.len(), refused.join("\n"));
+    let got: Vec<String> = cases.iter().map(|c| format!("{} {:.2}; {} {:.2}", c[1].0, c[1].1, c[0].0, c[0].1)).collect();
+    let want = [
+        // (t6) The human top, `drop` 0: 78; 165, least −1.78; −2.38 (the writer's).
+        "78 -1.78; 165 -2.38",
+        // The human top, `drop` 0.005: 2,223; 2,225 (counted here), least −6.78; −7.38.
+        "2223 -6.78; 2225 -7.38",
+        // The generator's top (40), `drop` 0: 149; 584 (the writer's), least −2.04; −3.27 (the
+        // text prints −3.28: the writer's probe read −3.275 to three places and rounded again).
+        "149 -2.04; 584 -3.27",
+        // The generator's top, `drop` 0.005: 2,226; 2,240 (counted here), least −7.04; −8.27 (the
+        // text's −8.28 is the row above's −3.28 less 5).
+        "2226 -7.04; 2240 -8.27",
+        // The default margin, `drop` 0.005: 3; 14 (counted here), least −0.24; −1.07.
+        "3 -0.24; 14 -1.07",
+    ];
+    assert_eq!(got, want, "R4 at the ends");
 }
 
 /// The lips in depth and P18's reading over review 4's grid (FABRICA section 11, "The lips in

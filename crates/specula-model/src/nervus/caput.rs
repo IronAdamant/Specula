@@ -491,8 +491,10 @@ pub fn gauge_on(man: &Homo, at: &BTreeMap<String, [f64; 3]>) -> Result<Gauge, Re
     Ok(Gauge { sex, rows })
 }
 
-/// L6's relation (FABRICA section 11): the left brow's peak no lower than the glabella less 1 mm.
-/// The peak's height less (the glabella's less 1 mm), metres: holds when not negative.
+/// L6's reading (FABRICA section 11; retired as a relation by BR5, "The brow's own rule"): the
+/// left brow's peak's height less (the glabella's less 1 mm), metres. With the peak hung from the
+/// glabella it is exactly 1 mm less the brow's `drop`, an identity, held to no bound: a check of
+/// the construction.
 pub fn brow_margin(at: &BTreeMap<String, [f64; 3]>) -> Option<f64> {
     Some(at.get("head.brow_l.peak")?[1] - (at.get("head.face.glabella")?[1] - 0.001))
 }
