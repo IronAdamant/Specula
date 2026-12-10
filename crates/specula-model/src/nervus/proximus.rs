@@ -848,22 +848,35 @@ impl<'m> Proximus<'m> {
     /// angle a face.
     pub fn side(&self, y: [f64; 3]) -> Result<Side, Refused> {
         let nearest = self.nearest(y)?;
-        let winding = inversa::winding_number(y, (0..self.tris.len()).map(|f| self.corners(f)));
-        let k = dmath::round_f64(winding);
-        // Judged only where the point is proved farther than η_M from every face (the module's
-        // documentation): `lo`, a proved lower bound of the distance, above η_M.
-        let judged = if nearest.lo <= nearest.eta {
-            Judged::NotJudged(Unjudged::NearFace)
-        } else if (winding - k).abs() > WINDING_MARGIN {
-            Judged::NotJudged(Unjudged::OffInteger)
-        } else if k == 1.0 {
-            Judged::Inside
-        } else if k == 0.0 {
-            Judged::Outside
-        } else {
-            Judged::Wrapped { times: k as i64 }
-        };
+        let winding = self.winding(y);
+        let judged = judge(winding, nearest.lo, nearest.eta);
         Ok(Side { winding, nearest, judged })
+    }
+
+    /// The winding number of the mesh about `y`: every face as wound, in order
+    /// ([`inversa::winding_number`]). Costs one solid angle a face.
+    pub(crate) fn winding(&self, y: [f64; 3]) -> f64 {
+        inversa::winding_number(y, (0..self.tris.len()).map(|f| self.corners(f)))
+    }
+}
+
+/// The judgement of a winding number `winding` about a point whose distance from the mesh is
+/// proved at least `lo`, with `eta` the `η_M` it is judged against (the module's documentation):
+/// judged only where `lo > eta` and the number lies within [`WINDING_MARGIN`] of an integer.
+/// [`Proximus::side`] gives its nearest reading's own `lo` and `eta`; a caller whose point was
+/// computed (NERVUS 8a.2: `A o`) gives `lo` less its `ρ_A` and `eta` plus it.
+pub(crate) fn judge(winding: f64, lo: f64, eta: f64) -> Judged {
+    let k = dmath::round_f64(winding);
+    if lo <= eta {
+        Judged::NotJudged(Unjudged::NearFace)
+    } else if (winding - k).abs() > WINDING_MARGIN {
+        Judged::NotJudged(Unjudged::OffInteger)
+    } else if k == 1.0 {
+        Judged::Inside
+    } else if k == 0.0 {
+        Judged::Outside
+    } else {
+        Judged::Wrapped { times: k as i64 }
     }
 }
 

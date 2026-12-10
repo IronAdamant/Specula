@@ -7,7 +7,7 @@
 //! bone's frame (along, toward the side, across), the part whose surface is meant ([`Target`]), the
 //! twin rule ([`Twin`]), a station ray's identity as fields ([`StationRay`]) and three values:
 //! **asked** (the generator's number), **got** (on the field's surface, with its band) and **mesh**
-//! (left empty here: a later item reads the mesh).
+//! (empty until [`mesh_at`] reads a level of the body's mesh at the nodes).
 //!
 //! A joint (or a corpus landmark the generator places as a bone's end) is its skeleton point, as
 //! `skeleton.point` reads it; one with an offset or a direction, or away from a bone's end, is
@@ -58,6 +58,22 @@
 //! singular values certified), by the one reading function ([`side`]): [`off`] for a point,
 //! [`tie_vertices`] for a mesh. The instruments `tie.near` and `tie.far` are declared here and
 //! minted there only.
+//!
+//! **The mesh at a node** (NERVUS.md 8a, part 2; build item 8a.2; [`mesh_at`]): for one level of a
+//! body's mesh, each node's nearest face and point (`nervus::proximus`, 8a.1) and its distance
+//! with an interval: `[d̂ − s_max e − η_M, d̂ + s_max e + η_M]`, `e` the crossing's `node.surface`
+//! bound (for a joint, the ball of its three readings' bounds; 0 for an asked point, exact) and
+//! `η_M` 8a.1's `eta` plus `ρ_A(o)` ([`ToModel::apply_rounding`]), since this item computes `A o`.
+//! A crossing also gets **the error along its own ray**: the ray's first hit on the mesh at `t_M`
+//! (watertight), so the mesh stands `[t_M − t_hi, t_M − t_lo] · |A d|` beyond the field's surface
+//! (positive outside), `[t_lo, t_hi]` the crossing's `node.surface` reading within its bound
+//! (which holds the text's `[lo, hi]`); "exact but for the hit's rounding", which is not bounded;
+//! no hit within the node's cap, said ([`Along::NoHit`]). A point, and an asked point (labelled
+//! [`Of::Asked`], never the mesher's error), get the winding number's judgement at the point
+//! (`inversa::winding_number`, shared through `proximus`, and `proximus::judge` with `ρ_A`
+//! counted) and the field's depth there ([`Depth`], item 6's `[d_lo, d_hi]`); a crossing gets the
+//! judgement at its ray's origin. Up to [`MESH_AT_VERTICES`] nearest vertices; the bone weights
+//! wait for the binding ([`Weights::NotBound`]).
 
 use super::ambitus::{find, Found, Point, Reader, Side, FIND_MOST};
 use super::cujus::{self, Rule, Whose};
@@ -824,6 +840,10 @@ pub struct Crossing {
     pub band: f64,
     /// Set where the label was not plainly the bone's own.
     pub flagged: Option<Flag>,
+    /// The ray it was met on, body frame: its origin `c` and unit direction `d` (`at` is `c + m d`,
+    /// `m` the `along` reading's value). The mesh at the node reads the ray again (NERVUS 8a.2).
+    pub origin: [f64; 3],
+    pub direction: [f64; 3],
 }
 
 /// Why a node is not one (each reason with its numbers).
@@ -1081,13 +1101,171 @@ pub enum Got {
     NotPlaced(Why),
 }
 
-/// The mesh at a node (a later item: always `None` here).
+/// What a node's point is, for the mesh read at it (NERVUS 8a, part 2's table).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Of {
+    /// A ray's certified crossing (`Got::Surface`): its distance and its error along the ray are
+    /// the mesher's error at that named place, within the node's band and the hit's rounding.
+    Crossing,
+    /// A joint's or a landmark's skeleton point (`Got::Point`).
+    Point,
+    /// The generator's asked point of a node not placed (`Why::InNumbersOnly`, `Why::NotRead`):
+    /// its distance from the mesh includes the field's own gap, **never the mesher's error**.
+    Asked,
+}
+
+impl Of {
+    /// A word for it.
+    pub fn code(self) -> &'static str {
+        match self {
+            Of::Crossing => "crossing",
+            Of::Point => "point",
+            Of::Asked => "asked",
+        }
+    }
+}
+
+/// The first hit of a crossing's ray on the mesh, and how far the mesh stands beyond the field's
+/// surface along it (NERVUS 8a, part 2, "The error along the ray").
 #[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AlongRay {
+    /// The face first hit from `t = 0` (watertight: a shared edge or corner counted once).
+    pub face: u32,
+    /// `t_M`, the ray's parameter at the hit, as computed (its rounding is not bounded: the text's
+    /// "exact but for the hit's rounding").
+    pub t: f64,
+    /// The ray crosses that face from its front to its back (enters an outward-wound mesh).
+    pub entering: bool,
+    /// The mesh stands at least `lo` and at most `hi` metres (model frame) beyond the field's
+    /// surface along the node's ray, positive outside: `[t_M − t_hi, t_M − t_lo] · |A d|`, `[t_lo,
+    /// t_hi]` the crossing's place along the ray, `node.surface` within its bound.
+    pub lo: f64,
+    pub hi: f64,
+}
+
+/// A crossing's error along its ray, or why it is not measured.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Along {
+    Measured(AlongRay),
+    /// The ray meets no face within `t_max` (the node's cap, `CAP` times its asked distance and
+    /// its band; for a node asked no distance, the far side of the mesh's box).
+    NoHit { t_max: f64 },
+}
+
+/// Whether a point is inside the mesh, by its winding number (NERVUS 8a, part 2, "Inside or not").
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Winding {
+    /// The point judged (model frame): the node's point, or a crossing's ray origin `A c`.
+    pub at: [f64; 3],
+    /// The winding number, every face as wound.
+    pub winding: f64,
+    /// Its judgement: inside (1), outside (0), wrapped `k` times, or not judged (within `η_M` of a
+    /// face, or more than 1/4 from an integer).
+    pub judged: super::proximus::Judged,
+}
+
+/// The field's depth at a node's point (V3, D1 and D2: item 6), read at the point rounded to
+/// `f32` (the tie reads a mesh's `f32` points) and widened by that rounding and `ρ_A`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Depth {
+    /// The reading at `fl₃₂(A o)`.
+    pub off: Off,
+    /// How far `fl₃₂(A o)` is from the computed `A o`, rounded up, plus `ρ_A(o)`.
+    pub moved: f64,
+    /// `dist(A o, Z)` is at least this (`d_lo − moved`, not under 0)...
+    pub lo: f64,
+    /// ...and at most this (`d_hi + moved`); `None`: not measured (no bracket under the cap).
+    pub hi: Option<f64>,
+}
+
+/// The bone weights at the nearest point (FABRICA's binding, its build item 3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Weights {
+    /// Empty: the skin is not bound yet.
+    NotBound,
+}
+
+/// The mesh at a node (NERVUS 8a, part 2; build item 8a.2): the nearest point of one level of a
+/// body's mesh to the node's point, its distance with an interval, and as the node came to, the
+/// error along its ray or whether it is inside the mesh. An instrument: it reads a mesh and
+/// changes nothing of how one is made.
+#[derive(Clone, Debug, PartialEq)]
 pub struct MeshAt {
-    /// The nearest face.
-    pub face: usize,
-    /// Its distance from the node's surface point, metres.
+    /// What the node's point is: a crossing, a point, or an asked point (never the mesher's error).
+    pub of: Of,
+    /// The node's point in the model frame, as computed: `A · at`, `A · point` or `A · asked`.
+    pub at: [f64; 3],
+    /// `ρ_A(o)`, how far that computed point may be from the exact one, `o` the node's field-frame
+    /// point.
+    pub rho_a: f64,
+    /// The nearest face (ties to the lower index), the region of it, and the nearest point's
+    /// barycentrics and place (model frame).
+    pub face: u32,
+    pub region: super::proximus::Region,
+    pub bary: [f64; 3],
+    pub point: [f64; 3],
+    /// `d̂ = dist(A x, M)` as computed (8a.1).
     pub distance: f64,
+    /// `η_M`: 8a.1's `eta` plus `ρ_A(o)`, rounded up.
+    pub eta: f64,
+    /// How far the true point may lie from the node's point, model frame: `s_max e` for a crossing
+    /// (`e` its `node.surface` bound), `s_max` times the ball of a point's three readings' bounds,
+    /// 0 for an asked point (exact).
+    pub spread: f64,
+    /// The true distance lies in `[d̂ − spread − η_M, d̂ + spread + η_M]` (rounded outward; the low
+    /// end not under 0).
+    pub lo: f64,
+    pub hi: f64,
+    /// A crossing's error along its ray (`None` for a point or an asked point).
+    pub along: Option<Along>,
+    /// The winding judgement: at the node's point for a point or an asked point, at the ray's
+    /// origin `A c` for a crossing (a ray from outside the mesh first enters it).
+    pub side: Winding,
+    /// The field's depth at a point or an asked point (`None` for a crossing).
+    pub depth: Option<Depth>,
+    /// Up to [`MESH_AT_VERTICES`] nearest vertices of the level, by distance from the node's
+    /// point, ties to the lower index, each with its distance (metres, computed).
+    pub vertices: Vec<(u32, f64)>,
+    /// The bone weights at the nearest point: not bound yet.
+    pub weights: Weights,
+}
+
+/// The most nearest vertices a node's [`MeshAt`] lists.
+pub const MESH_AT_VERTICES: usize = 8;
+
+/// Why the mesh was not read at a body's nodes ([`mesh_at`]).
+#[derive(Clone, Debug, PartialEq)]
+pub enum NotAt {
+    /// More nodes than [`MAX_NODES`].
+    Nodes { count: usize },
+    /// The level was refused (`proximus`'s reason).
+    Mesh(super::proximus::Refused),
+    /// A node's query was refused: the node's index and `proximus`'s reason.
+    Query { node: usize, refused: super::proximus::Refused },
+    /// A node's field depth was not read: the node's index and why.
+    Depth { node: usize, why: NotTied },
+}
+
+impl NotAt {
+    /// A short machine-readable code.
+    pub fn code(&self) -> &'static str {
+        match self {
+            NotAt::Nodes { .. } => "too_many_nodes",
+            NotAt::Mesh(r) | NotAt::Query { refused: r, .. } => r.code(),
+            NotAt::Depth { why, .. } => why.code(),
+        }
+    }
+}
+
+impl fmt::Display for NotAt {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            NotAt::Nodes { count } => write!(f, "{count} nodes: at most {MAX_NODES} a call"),
+            NotAt::Mesh(r) => write!(f, "the level was refused: {}", r.code()),
+            NotAt::Query { node, refused } => write!(f, "node {node}: the mesh's query was refused ({})", refused.code()),
+            NotAt::Depth { node, why } => write!(f, "node {node}: the field's depth was not read: {why}"),
+        }
+    }
 }
 
 /// One node with its values.
@@ -1099,7 +1277,8 @@ pub struct Placed {
     pub got: Got,
     /// Readings of the field it took (the body's and its parts').
     pub evaluations: usize,
-    /// Empty until the mesh is read (a later item).
+    /// The mesh at the node, once [`mesh_at`] has read a level at it; `None` before, and for a node
+    /// not placed for any reason but [`Why::InNumbersOnly`] and [`Why::NotRead`].
     pub mesh: Option<MeshAt>,
 }
 
@@ -1436,7 +1615,7 @@ fn crossing(c: [f64; 3], d: [f64; 3], tr: &Traced, band: f64, what: &str) -> Cro
         let e = up(half * d[k].abs() + 4.0 * f64::EPSILON * (c[k].abs() + (mid * d[k]).abs()), 2);
         POINT.within(at[k], e, format!("{what}: coordinate {k} of the first crossing on its ray, band {band:e} m; {RESTS_ON}"))
     });
-    Crossing { along, lo: tr.lo, hi: tr.hi, at, point, band, flagged: None }
+    Crossing { along, lo: tr.lo, hi: tr.hi, at, point, band, flagged: None, origin: c, direction: d }
 }
 
 /// Checks the bands asked for.
@@ -1951,6 +2130,181 @@ pub fn of_homo_planned(man: &Homo, plan: &super::planum::Plan, bands: &[f64]) ->
     let mut out = place_all(field.flesh(), &s, &nodes, bands)?;
     out.unplaced_landmarks = unplaced;
     Ok(out)
+}
+
+// ── the mesh at a node (NERVUS 8a, part 2; build item 8a.2) ─────────────────────────────────
+
+/// `x` rounded down by `n` whole steps of the float (a value computed by `n` roundings).
+fn down_by(x: f64, n: u32) -> f64 {
+    (0..n).fold(x, |x, _| x.next_down())
+}
+
+/// `v · L` rounded outward to the side asked (`lower`: a value at most the exact product), for an
+/// `L` known to lie in `[ld, lu]`.
+fn times_out(v: f64, ld: f64, lu: f64, lower: bool) -> f64 {
+    match (v >= 0.0, lower) {
+        (true, true) => down_by(v * ld, 1),
+        (true, false) => up(v * lu, 1),
+        (false, true) => down_by(v * lu, 1),
+        (false, false) => up(v * ld, 1),
+    }
+}
+
+/// Why one node's reading stopped a call.
+enum Fail {
+    Query(super::proximus::Refused),
+    Depth(NotTied),
+}
+
+impl Fail {
+    fn at(self, node: usize) -> NotAt {
+        match self {
+            Fail::Query(refused) => NotAt::Query { node, refused },
+            Fail::Depth(why) => NotAt::Depth { node, why },
+        }
+    }
+}
+
+/// The mesh read at each of a body's nodes (NERVUS 8a, part 2; build item 8a.2): for one level
+/// (`level`, model frame, its corners `f32`; another level is another call) against the body's
+/// field `flesh` through the part's transform `a` (field frame to model), each node of `nodes`
+/// gets its [`MeshAt`] as it came to: a crossing (`Got::Surface`) at `A · at`, with the error
+/// along its own ray and whether its ray's origin is inside the mesh; a point (`Got::Point`) at
+/// `A · point`, with whether it is inside and the field's depth there; an asked point
+/// ([`Why::InNumbersOnly`], [`Why::NotRead`]) at `A · at`, as a point and labelled [`Of::Asked`];
+/// any other node not placed, none (its reason stands). Each node's distance is `d̂ = dist(A x, M)`
+/// (8a.1, ties to the lower face), the true distance within `[d̂ − spread − η_M, d̂ + spread +
+/// η_M]`. Rest pose only.
+///
+/// Bounded: at most [`MAX_NODES`] nodes a call ([`NotAt::Nodes`]); a node takes one nearest query
+/// (two for a crossing: its point and its ray's origin), one ray, one winding sum (every face),
+/// one pass over the level's vertices for its [`MESH_AT_VERTICES`] nearest, and for a point or an
+/// asked point the field's depth (at most [`MAX_VERTEX_READINGS`] readings); each query within
+/// `proximus`'s own ceilings, a refusal naming the node ([`NotAt::Query`]). Nothing is written
+/// unless every node is read. Deterministic: nodes in order, `f64` arithmetic, `dmath` for the
+/// winding's one transcendental.
+pub fn mesh_at(flesh: &Flesh, a: &ToModel, level: &crate::mesh::MeshData, nodes: &mut Nodes) -> Result<(), NotAt> {
+    mesh_at_by(&|q| side(flesh, q), Some(flesh), a, level, &mut nodes.nodes)
+}
+
+/// [`mesh_at`] read through `read` (the field's depth), the depth's slope from `slope` where given.
+fn mesh_at_by(read: &dyn Fn([f32; 3]) -> Value, slope: Option<&Flesh>, a: &ToModel, level: &crate::mesh::MeshData, placed: &mut [Placed]) -> Result<(), NotAt> {
+    if placed.len() > MAX_NODES {
+        return Err(NotAt::Nodes { count: placed.len() });
+    }
+    let p = super::proximus::Proximus::new(&level.positions, &level.indices).map_err(NotAt::Mesh)?;
+    // The level's box, for a ray asked no distance (no cap applies: the far side of the box).
+    let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+    for v in &level.positions {
+        for k in 0..3 {
+            lo[k] = lo[k].min(f64::from(v[k]));
+            hi[k] = hi[k].max(f64::from(v[k]));
+        }
+    }
+    let mut near = Vec::new();
+    let mut out = Vec::with_capacity(placed.len());
+    for (i, n) in placed.iter().enumerate() {
+        out.push(at_node(read, slope, a, level, &p, (lo, hi), n, &mut near).map_err(|f| f.at(i))?);
+    }
+    for (n, m) in placed.iter_mut().zip(out) {
+        n.mesh = m;
+    }
+    Ok(())
+}
+
+/// One node's [`MeshAt`], or `None` for a node with no point to read.
+#[allow(clippy::too_many_arguments, reason = "private: the reading, the mesh and its box, the node and a scratch list")]
+fn at_node(read: &dyn Fn([f32; 3]) -> Value, slope: Option<&Flesh>, a: &ToModel, level: &crate::mesh::MeshData, p: &super::proximus::Proximus<'_>, bbox: ([f64; 3], [f64; 3]), n: &Placed, near: &mut Vec<u16>) -> Result<Option<MeshAt>, Fail> {
+    // The node's field-frame point `o` and how far the true point may lie from it (field frame).
+    let (of, o, ball) = match &n.got {
+        Got::Surface(x) => (Of::Crossing, x.at, x.along.as_ref().ok().and_then(|r| r.error()).unwrap_or(f64::INFINITY)),
+        Got::Point(pts) => {
+            let (Ok(r0), Ok(r1), Ok(r2)) = (&pts[0], &pts[1], &pts[2]) else { return Ok(None) };
+            let e = [r0, r1, r2].map(|r| r.error().unwrap_or(f64::INFINITY));
+            (Of::Point, [r0.value(), r1.value(), r2.value()], up(norm(e), 2))
+        }
+        Got::NotPlaced(Why::InNumbersOnly { at } | Why::NotRead { at }) => (Of::Asked, *at, 0.0),
+        Got::NotPlaced(_) => return Ok(None),
+    };
+    let y = a.apply(o);
+    let rho_a = a.apply_rounding(o);
+    let nearest = p.nearest(y).map_err(Fail::Query)?;
+    let eta = up(nearest.eta + rho_a, 1);
+    let spread = if ball == 0.0 { 0.0 } else { up(a.s_max() * ball, 1) };
+    let d = nearest.distance;
+    let lo = down_by(d - spread - eta, 2).max(0.0);
+    let hi = up(d + spread + eta, 2);
+    let (along, side_at, side_rho, side_near) = match &n.got {
+        Got::Surface(x) => {
+            let (c, dir) = (a.apply(x.origin), a.linear(x.direction));
+            let len = norm(dir);
+            let (ld, lu) = (down_by(len, 2), up(len, 2));
+            let t_max = match n.node.asked {
+                Asked::Distance(asked) => up(CAP * asked.max(0.0) + x.band, 2),
+                // No cap applies to a ray asked no distance: the far side of the level's box.
+                _ => {
+                    let (blo, bhi) = bbox;
+                    let far = norm([0, 1, 2].map(|k| (blo[k] - c[k]).abs().max((bhi[k] - c[k]).abs())));
+                    up(up(far, 2) / ld, 1)
+                }
+            };
+            let hits = p.hits(c, dir, t_max).map_err(Fail::Query)?;
+            let along = match hits.first {
+                Some(h) => {
+                    let mid = x.along.as_ref().map_or(f64::NAN, |r| r.value());
+                    let (t_lo, t_hi) = (down_by(mid - ball, 1), up(mid + ball, 1));
+                    let (lo_t, hi_t) = (down_by(h.t - t_hi, 1), up(h.t - t_lo, 1));
+                    Along::Measured(AlongRay { face: h.face, t: h.t, entering: h.entering, lo: times_out(lo_t, ld, lu, true), hi: times_out(hi_t, ld, lu, false) })
+                }
+                None => Along::NoHit { t_max },
+            };
+            let rho_c = a.apply_rounding(x.origin);
+            let nc = p.nearest(c).map_err(Fail::Query)?;
+            (Some(along), c, rho_c, nc)
+        }
+        _ => (None, y, rho_a, nearest),
+    };
+    let winding = p.winding(side_at);
+    let judged = super::proximus::judge(winding, down_by(side_near.lo - side_rho, 1), up(side_near.eta + side_rho, 1));
+    let depth = match of {
+        Of::Crossing => None,
+        Of::Point | Of::Asked => {
+            let y32 = y.map(|v| v as f32);
+            let moved = up(up(norm(sub(y, y32.map(f64::from))), 2) + rho_a, 1);
+            let (off, _) = distantia::sloped(read, slope, a, y32, FAR_CAP, near).map_err(Fail::Depth)?;
+            let (dlo, dhi) = (down_by(off.near - moved, 1).max(0.0), off.far.map(|f| up(f + moved, 1)));
+            Some(Depth { off, moved, lo: dlo, hi: dhi })
+        }
+    };
+    // The nearest vertices: one pass, the best kept in order (distance, then index).
+    let mut vertices: Vec<(u32, f64)> = Vec::with_capacity(MESH_AT_VERTICES + 1);
+    for (i, v) in level.positions.iter().enumerate() {
+        let dv = norm(sub(v.map(f64::from), y));
+        let at = vertices.partition_point(|&(j, dj)| dj < dv || (dj == dv && j < i as u32));
+        if at < MESH_AT_VERTICES {
+            vertices.insert(at, (i as u32, dv));
+            vertices.truncate(MESH_AT_VERTICES);
+        }
+    }
+    Ok(Some(MeshAt {
+        of,
+        at: y,
+        rho_a,
+        face: nearest.face,
+        region: nearest.region,
+        bary: nearest.bary,
+        point: nearest.point,
+        distance: d,
+        eta,
+        spread,
+        lo,
+        hi,
+        along,
+        side: Winding { at: side_at, winding, judged },
+        depth,
+        vertices,
+        weights: Weights::NotBound,
+    }))
 }
 
 /// The instruments of this module with their cases: what the gate calibrates.

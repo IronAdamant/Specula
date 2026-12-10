@@ -1178,3 +1178,347 @@ fn an_extreme_is_not_read_and_a_feature_s_parts_are_its_target() {
     let chin = place(&f, &s, &Node { target: Target::Parts(vec!["chin".into()]), ..tip }, &[1.0e-3]).0;
     assert!(matches!(&chin, Got::NotPlaced(Why::Bad(Bad::NoPart { name })) if name == "chin"), "{chin:?}");
 }
+
+// ── The mesh at a node (NERVUS 8a, part 2; build item 8a.2) ─────────────────────────────────
+
+use crate::mesh::MeshData;
+use crate::nervus::proximus::{Judged, Proximus};
+
+/// Rays round the capsule's rings: a ring has this many vertices.
+const RING_N: usize = 32;
+/// Rows on each of the capsule's caps, the pole and the side's end ring left out.
+const CAP_ROWS: usize = 8;
+/// The side's rings: every 5 cm from 0 to 0.4 m along the capsule's axis.
+const SIDE_ROWS: usize = 9;
+/// The f32 rounding of a vertex, and the flatness of a face of them, at most (metres).
+const TOL: f64 = 1.0e-7;
+
+/// The capsule's radius as the field has it.
+fn radius() -> f64 {
+    f64::from(0.05f32)
+}
+
+/// The chord's sag of a ring of [`RING_N`]: how far a face's middle lies inside the circle.
+fn sag() -> f64 {
+    radius() * (1.0 - specula_core::dmath::cos_f64(std::f64::consts::PI / RING_N as f64))
+}
+
+/// The angle of ring vertex `j`, from the capsule bone's side axis toward its across axis.
+fn alpha(j: f64) -> f64 {
+    2.0 * std::f64::consts::PI * j / RING_N as f64
+}
+
+/// The capsule of the cases meshed by rings in its bone's frame: a pole and [`CAP_ROWS`] rings on
+/// each cap, [`SIDE_ROWS`] on the side (`moved(row, j)` metres outward on side row `row`, 0 at
+/// `z = 0`), every vertex on the surface but for its `f32` rounding, every face wound outward.
+fn ring_mesh(s: &Skeleton, moved: &dyn Fn(usize, usize) -> f64) -> MeshData {
+    let [e, side, w] = frame(&s.bones()[0]).unwrap();
+    let r = radius();
+    // (radius, height along the axis, side row) of each row, from the south pole up.
+    let mut rows: Vec<(f64, f64, Option<usize>)> = vec![(0.0, -r, None)];
+    for i in 1..CAP_ROWS {
+        let (sb, cb) = specula_core::dmath::sin_cos_f64(std::f64::consts::FRAC_PI_2 * i as f64 / CAP_ROWS as f64);
+        rows.push((r * sb, -r * cb, None));
+    }
+    for k in 0..SIDE_ROWS {
+        rows.push((r, 0.05 * k as f64, Some(k)));
+    }
+    for i in (1..CAP_ROWS).rev() {
+        let (sb, cb) = specula_core::dmath::sin_cos_f64(std::f64::consts::FRAC_PI_2 * i as f64 / CAP_ROWS as f64);
+        rows.push((r * sb, 0.4 + r * cb, None));
+    }
+    rows.push((0.0, 0.4 + r, None));
+    let mut positions: Vec<[f32; 3]> = Vec::new();
+    let mut first = Vec::new();
+    for &(rho, z, k) in &rows {
+        first.push(positions.len());
+        let count = if rho == 0.0 { 1 } else { RING_N };
+        for j in 0..count {
+            let (sa, ca) = specula_core::dmath::sin_cos_f64(alpha(j as f64));
+            let rr = rho + k.map_or(0.0, |k| moved(k, j));
+            positions.push([0, 1, 2].map(|x| (z * e[x] + rr * (ca * side[x] + sa * w[x])) as f32));
+        }
+    }
+    // Outward where the frame is right-handed (side × across = along).
+    let right = dot(cross(side, w), e) > 0.0;
+    let mut indices = Vec::new();
+    let mut tri = |a: usize, b: usize, c: usize| indices.extend(if right { [a, b, c] } else { [a, c, b] }.map(|v| v as u32));
+    for k in 0..rows.len() - 1 {
+        let (at, up) = (first[k], first[k + 1]);
+        for j in 0..RING_N {
+            let jn = (j + 1) % RING_N;
+            if rows[k].0 == 0.0 {
+                tri(at, up + jn, up + j);
+            } else if rows[k + 1].0 == 0.0 {
+                tri(at + j, at + jn, up);
+            } else {
+                tri(at + j, at + jn, up + jn);
+                tri(at + j, up + jn, up + j);
+            }
+        }
+    }
+    MeshData { positions, indices, ..MeshData::default() }
+}
+
+/// A ray across the capsule's axis at height `z`, at ring angle `j` (a vertex's at a whole `j`, a
+/// face's middle at a half), asked the radius.
+fn ring_ray(name: &str, z: f64, j: f64) -> Node {
+    let (sa, ca) = specula_core::dmath::sin_cos_f64(alpha(j));
+    Node { name: name.to_owned(), asked: Asked::Distance(radius()), ..ray("capsule", z / 0.4, [0.0; 2], [0.0, ca, sa]) }
+}
+
+/// A joint of the capsule (its head at `t = 0`, its tail at 1).
+fn capsule_joint(name: &str, t: f64, at: [f64; 3]) -> Node {
+    Node { name: name.to_owned(), kind: Kind::Joint, direction: [0.0; 3], asked: Asked::Point(at), ..ray("capsule", t, [0.0; 2], [0.0; 3]) }
+}
+
+/// The capsule's nodes: rays at its rings' vertices and faces' middles halfway between two side
+/// rings, its two joints, and a point in numbers only 1 cm past its north cap.
+fn capsule_nodes() -> Vec<Node> {
+    let mut out = Vec::new();
+    for j in [0.0, 3.0, 8.0, 17.0] {
+        out.push(ring_ray(&format!("capsule.vertex_{j}"), 0.225, j));
+    }
+    for j in [0.5, 5.5, 20.5] {
+        out.push(ring_ray(&format!("capsule.face_{}", j as usize), 0.125, j));
+    }
+    out.push(capsule_joint("capsule.head", 0.0, [0.0; 3]));
+    out.push(capsule_joint("capsule.tail", 1.0, [0.0, 0.0, 0.4]));
+    out.push(Node { name: "capsule.past_cap".into(), asked: Asked::Ray, numbers_only: true, ..ray("capsule", 0.46 / 0.4, [0.0; 2], [0.0, 1.0, 0.0]) });
+    out
+}
+
+/// The capsule's nodes placed at one band and the mesh read at them.
+fn capsule_mesh_at(moved: &dyn Fn(usize, usize) -> f64) -> Nodes {
+    let (f, s) = capsule();
+    let mesh = ring_mesh(&s, moved);
+    let mut nodes = all(&f, &s, &capsule_nodes());
+    mesh_at(&f, &ToModel::identity(), &mesh, &mut nodes).unwrap_or_else(|e| panic!("{e}"));
+    nodes
+}
+
+fn mesh_of<'a>(n: &'a Nodes, name: &str) -> &'a MeshAt {
+    n.nodes.iter().find(|p| p.node.name == name).and_then(|p| p.mesh.as_ref()).unwrap_or_else(|| panic!("{name}: no mesh read"))
+}
+
+fn measured(m: &MeshAt) -> AlongRay {
+    match m.along {
+        Some(Along::Measured(a)) => a,
+        other => panic!("not measured along the ray: {other:?}"),
+    }
+}
+
+/// The ring mesh is closed and wound outward: its winding number is 1 at the axis and 0 past a cap.
+#[test]
+fn the_capsule_s_ring_mesh_is_closed_and_wound_outward() {
+    let (_, s) = capsule();
+    let mesh = ring_mesh(&s, &|_, _| 0.0);
+    let p = Proximus::new(&mesh.positions, &mesh.indices).unwrap();
+    assert_eq!(p.side([0.0, 0.0, 0.2]).unwrap().judged, Judged::Inside);
+    assert_eq!(p.side([0.0, 0.0, 0.6]).unwrap().judged, Judged::Outside);
+}
+
+/// NERVUS 8a.2's first test: a capsule's nodes on its ring mesh with every vertex on the surface.
+/// Each crossing's true point is on the true cylinder, so its true distance from the mesh is in
+/// closed form: 0 at a ring vertex's angle (the crossing is on the mesh's edge there) and the
+/// chord's sag `r (1 − cos(π/n))` at a face's middle (the face is flat, its middle the nearest point
+/// to a point straight out from it); each interval holds it, none reads above the sag, and the
+/// error along the ray holds 0 and `−sag` (the mesh inside the surface there). The ray's origin, on
+/// the axis, is inside.
+#[test]
+fn a_capsule_s_nodes_on_its_ring_mesh_read_within_the_chord_s_sag() {
+    let nodes = capsule_mesh_at(&|_, _| 0.0);
+    let sag = sag();
+    let mut crossings = 0;
+    for p in &nodes.nodes {
+        let Got::Surface(_) = &p.got else { continue };
+        crossings += 1;
+        let m = p.mesh.as_ref().unwrap_or_else(|| panic!("{}: no mesh read", p.node.name));
+        let truth = if p.node.name.contains("vertex") { 0.0 } else { sag };
+        let a = measured(m);
+        let name = &p.node.name;
+        assert_eq!(m.of, Of::Crossing, "{name}");
+        assert!(m.lo <= sag + TOL, "{name}: [{}, {}] reads above the sag {sag}", m.lo, m.hi);
+        assert!(m.lo <= truth + TOL && truth <= m.hi + TOL, "{name}: the distance {truth} outside [{}, {}]", m.lo, m.hi);
+        assert!(a.lo <= -truth + TOL && -truth <= a.hi + TOL, "{name}: the error along the ray {} outside [{}, {}]", -truth, a.lo, a.hi);
+        assert_eq!(m.side.judged, Judged::Inside, "{name}: the ray's origin");
+        assert!(m.depth.is_none() && m.vertices.len() == MESH_AT_VERTICES && m.weights == Weights::NotBound, "{name}");
+        assert!(m.vertices.windows(2).all(|v| v[0].1 < v[1].1 || (v[0].1 == v[1].1 && v[0].0 < v[1].0)), "{name}: {:?}", m.vertices);
+    }
+    assert_eq!(crossings, 7, "{nodes:?}");
+}
+
+/// NERVUS 8a.2's second test: the same mesh with the vertices near one node moved out by 2 mm
+/// (on the two side rings about it, the node's vertex and its two neighbours): the error along
+/// that node's ray reads 2 mm within its bound, the mesh outside the surface.
+#[test]
+fn a_mesh_moved_out_by_2_mm_reads_2_mm_along_the_ray() {
+    let eps = 2.0e-3;
+    // The node `capsule.vertex_8` is at ring angle 8, halfway between side rows 4 (0.2 m) and 5.
+    let nodes = capsule_mesh_at(&|k, j| if (k == 4 || k == 5) && (7..=9).contains(&j) { eps } else { 0.0 });
+    let m = mesh_of(&nodes, "capsule.vertex_8");
+    let a = measured(m);
+    assert!(a.lo <= eps + TOL && eps <= a.hi + TOL, "the error along the ray: {eps} outside [{}, {}]", a.lo, a.hi);
+    assert!(a.lo > 0.0, "the mesh is outside the surface: [{}, {}]", a.lo, a.hi);
+    assert!(a.hi - a.lo <= 2.0 * m.spread + TOL, "[{}, {}] wider than the crossing's band {}", a.lo, a.hi, m.spread);
+    // A node away from the moved vertices still reads 0.
+    let b = measured(mesh_of(&nodes, "capsule.vertex_0"));
+    assert!(b.lo <= TOL && -TOL <= b.hi, "[{}, {}]", b.lo, b.hi);
+}
+
+/// NERVUS 8a.2's third test: a joint of the capsule is inside its mesh, and a point past its cap
+/// outside. The past-cap point is asked (a node in numbers only), labelled so: its distance from
+/// the mesh (the north pole's vertex 1 cm below it) and the field's depth there are both 1 cm.
+#[test]
+fn a_joint_of_the_capsule_is_inside_and_a_point_past_its_cap_outside() {
+    let nodes = capsule_mesh_at(&|_, _| 0.0);
+    for joint in ["capsule.head", "capsule.tail"] {
+        let m = mesh_of(&nodes, joint);
+        assert_eq!((m.of, m.side.judged), (Of::Point, Judged::Inside), "{joint}: {m:?}");
+        assert!(m.along.is_none() && m.depth.is_some(), "{joint}");
+        // The cap's sphere is radius r about the joint: the mesh within r of it.
+        assert!(m.lo <= radius() + TOL && m.hi > 0.0, "{joint}: [{}, {}]", m.lo, m.hi);
+    }
+    let m = mesh_of(&nodes, "capsule.past_cap");
+    assert_eq!((m.of, m.side.judged), (Of::Asked, Judged::Outside), "{m:?}");
+    assert_eq!(m.spread, 0.0, "an asked point is exact");
+    assert!(m.lo <= 0.01 + TOL && 0.01 <= m.hi + TOL, "the distance [{}, {}]", m.lo, m.hi);
+    let d = m.depth.as_ref().unwrap();
+    assert!(d.lo <= 0.01 + TOL && d.hi.is_some_and(|h| 0.01 <= h + TOL), "the field's depth {d:?}");
+}
+
+/// The seed of the crossing's bound left out of the distance is caught here (NERVUS 8a.2's seeds;
+/// item 2's calibration): the capsule read through its field held flat a sixth of a band inside
+/// (`max(F, −m)`), so that the node's point lies off the true crossing by most of its half width,
+/// outward. The true crossing, at a ring vertex's angle, is on the mesh's edge (distance 0 within
+/// the vertices' rounding); the node's point reads `d̂` above its `η_M`, so only the crossing's
+/// spread puts the truth inside the interval.
+#[test]
+fn a_crossing_held_off_its_truth_keeps_the_truth_in_its_distance() {
+    let (f, s) = capsule();
+    let mesh = ring_mesh(&s, &|_, _| 0.0);
+    let band = 1.0e-3;
+    let m = (band / 6.0) as f32;
+    let held = |q: [f32; 3]| f.value(q).max(-m);
+    let node = ring_ray("capsule.vertex_8", 0.225, 8.0);
+    let (got, evals) = place_by(&held, &f, &s, &node, &[band], Budget::alone(MAX_NODE_EVALUATIONS), None, Hang::default());
+    assert!(matches!(got, Got::Surface(_)), "{got:?}");
+    let mut placed = [Placed { node, bone: Some(0), got, evaluations: evals, mesh: None }];
+    mesh_at_by(&|q| side(&f, q), Some(&f), &ToModel::identity(), &mesh, &mut placed).unwrap_or_else(|e| panic!("{e}"));
+    let at = placed[0].mesh.as_ref().unwrap();
+    // The case has teeth: without the spread the interval would leave the truth out.
+    assert!(at.distance - at.eta > TOL && at.distance > at.spread / 2.0, "{at:?}");
+    assert!(at.lo <= TOL, "the true distance 0 outside [{}, {}]", at.lo, at.hi);
+}
+
+/// The bounds: past [`MAX_NODES`] nodes, or a level that is no mesh, the call is refused by name,
+/// and nothing is written.
+#[test]
+fn the_mesh_at_nodes_is_refused_past_its_bounds() {
+    let (f, s) = capsule();
+    let mesh = ring_mesh(&s, &|_, _| 0.0);
+    let one = all(&f, &s, &capsule_nodes()).nodes.swap_remove(0);
+    let mut many = vec![one; MAX_NODES + 1];
+    assert_eq!(mesh_at_by(&|q| side(&f, q), Some(&f), &ToModel::identity(), &mesh, &mut many), Err(NotAt::Nodes { count: MAX_NODES + 1 }));
+    let mut nodes = all(&f, &s, &capsule_nodes());
+    let empty = MeshData { positions: mesh.positions.clone(), ..MeshData::default() };
+    let refused = mesh_at(&f, &ToModel::identity(), &empty, &mut nodes);
+    assert_eq!(refused.map_err(|e| e.code()), Err("no_triangles"));
+    assert!(nodes.nodes.iter().all(|p| p.mesh.is_none()));
+}
+
+/// What a node's mesh reading came to, as words to count by: a crossing hit or not along its ray
+/// and how its ray's origin was judged; a point or an asked point and how it was judged; none, with
+/// the node's reason.
+fn outcome(p: &Placed) -> String {
+    let Some(m) = &p.mesh else {
+        return format!("none: {}", if let Got::NotPlaced(w) = &p.got { w.code() } else { "placed" });
+    };
+    let judged = match m.side.judged {
+        Judged::Inside => "inside".to_owned(),
+        Judged::Outside => "outside".to_owned(),
+        Judged::Wrapped { times } => format!("wrapped {times}"),
+        Judged::NotJudged(u) => format!("not judged ({u:?})"),
+    };
+    match (m.of, &m.along) {
+        (Of::Crossing, Some(Along::Measured(_))) => format!("crossing hit, origin {judged}"),
+        (Of::Crossing, _) => format!("crossing not hit, origin {judged}"),
+        (of, _) => format!("{} {judged}", of.code()),
+    }
+}
+
+/// NERVUS 8a.2's fourth test: the median man's nodes (his plan's) at his level 0, his field's frame
+/// the model's. The count by what each came to is pinned; every crossing has its `MeshAt`; the
+/// numbers (the worst error along a ray and where, the widest interval, the farthest node) are
+/// reported, not held: with `SPECULA_MESH_AT_REPORT` naming a file they are written there, and the
+/// line is in every assertion's message.
+#[test]
+fn the_median_man_s_nodes_at_his_level_0() {
+    let body = Body::typical(Sex::Male);
+    let man = Homo::new(&body, &homo::SHAPING);
+    let plan = homo::plan_for(&man).unwrap_or_else(|e| panic!("{e:?}"));
+    let mut nodes = of_homo_planned(&man, &plan, &BANDS).unwrap_or_else(|e| panic!("{e}"));
+    let shape = man.recipe(homo::resolution_for(&body));
+    let text = format!(r#"{{ "name": "homo", "lods": [], "parts": [ {{ "name": "flesh", "material": "skin", "shape": {shape} }} ] }}"#);
+    let style = crate::Style::parse(r##"{ "style": "t", "palette": { "dark": "#202020" }, "materials": { "skin": { "color": "#c8a08a", "roughness": 0.7 } } }"##).unwrap();
+    let lib = BTreeMap::new();
+    let model = crate::build(&text, &crate::BuildParams { library: Some(&lib), ..crate::BuildParams::new(&style) }).unwrap();
+    let level = &model.lods[0];
+    let field = man.field().unwrap_or_else(|e| panic!("his field: {e}"));
+    mesh_at(field.flesh(), &ToModel::identity(), level, &mut nodes).unwrap_or_else(|e| panic!("{e}"));
+    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+    for p in &nodes.nodes {
+        *counts.entry(outcome(p)).or_default() += 1;
+    }
+    let mut worst_along = (0.0f64, String::new(), [0.0f64; 2]);
+    let (mut widest, mut farthest, mut farthest_crossing) = ((0.0f64, String::new()), (0.0f64, String::new()), (0.0f64, String::new()));
+    let mut findings = Vec::new();
+    for p in &nodes.nodes {
+        let Some(m) = &p.mesh else { continue };
+        let name = &p.node.name;
+        if let Some(Along::Measured(a)) = &m.along {
+            let mid = a.lo + (a.hi - a.lo) / 2.0;
+            if mid.abs() > worst_along.0.abs() {
+                worst_along = (mid, name.clone(), [a.lo, a.hi]);
+            }
+        }
+        if m.hi - m.lo > widest.0 {
+            widest = (m.hi - m.lo, name.clone());
+        }
+        if m.distance > farthest.0 {
+            farthest = (m.distance, name.clone());
+        }
+        if m.of == Of::Crossing && m.distance > farthest_crossing.0 {
+            farthest_crossing = (m.distance, name.clone());
+        }
+        if m.of != Of::Crossing && m.side.judged != Judged::Inside {
+            findings.push(format!("{name} ({}) {:?}", m.of.code(), m.side.judged));
+        }
+    }
+    let line = format!(
+        "{} nodes, level 0 of {} triangles: {counts:?}; the worst error along a ray {:.6e} m at {} ([{:.6e}, {:.6e}]); the widest distance interval {:.6e} m at {}; the farthest node {:.6e} m at {}, the farthest crossing {:.6e} m at {}; points and asked points not inside: {findings:?}\n",
+        nodes.nodes.len(),
+        level.indices.len() / 3,
+        worst_along.0,
+        worst_along.1,
+        worst_along.2[0],
+        worst_along.2[1],
+        widest.0,
+        widest.1,
+        farthest.0,
+        farthest.1,
+        farthest_crossing.0,
+        farthest_crossing.1,
+    );
+    if let Some(path) = std::env::var_os("SPECULA_MESH_AT_REPORT") {
+        std::fs::write(path, &line).unwrap();
+    }
+    assert!(nodes.nodes.iter().all(|p| !matches!(p.got, Got::Surface(_)) || p.mesh.as_ref().is_some_and(|m| m.of == Of::Crossing)), "{line}");
+    assert!(nodes.nodes.iter().all(|p| p.mesh.is_some() == matches!(p.got, Got::Surface(_) | Got::Point(_) | Got::NotPlaced(Why::InNumbersOnly { .. } | Why::NotRead { .. }))), "{line}");
+    let pinned: BTreeMap<String, usize> = PINNED_MAN.iter().map(|(k, v)| ((*k).to_owned(), *v)).collect();
+    assert_eq!(counts, pinned, "{line}");
+}
+
+/// The median man's nodes at his level 0 by what each came to (2026-12-11, m6-mesh-at, as the
+/// code reads him: 467 nodes, 21,112 triangles; two nodes not placed for want of a pair).
+const PINNED_MAN: [(&str, usize); 6] = [("asked inside", 39), ("asked outside", 99), ("crossing hit, origin inside", 261), ("none: no_pair", 2), ("point inside", 62), ("point outside", 4)];
