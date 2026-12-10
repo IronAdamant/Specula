@@ -947,9 +947,11 @@ fn the_fingers_emit_over_review_4s_grid() {
 /// The toes over review 4's grid (FABRICA section 12, "The toes, placed", build item 24): every
 /// body the corpus accepts makes the feet's numbers, no relation refused, and the person's whole
 /// plan (face, hands and feet) emits on its skeleton with 26 foot nodes (no mesh is built). And
-/// part 7's least margins as the text prints them (mm, man; woman): each tip ahead of its base at
-/// least 39.61; 39.34, always toe 5, and the fifth's tip ahead of the lateral ball point at least
-/// 41.32; 41.07.
+/// the least margins as the text prints them (mm, man; woman): each tip ahead of its joint at least
+/// 41.32; 41.07, always toe 5 (section 12, "The toes' joints", parts 8 and 9, build item 24b: it
+/// was 39.61; 39.34 from the ball line), and the fifth's tip ahead of the lateral ball point at
+/// least 41.32; 41.07, now one quantity with toe 5's free length. Every body's plan emitting holds
+/// part 9's three new relations on every body.
 #[test]
 #[ignore = "about 4 minutes, as the face's sweep above: each of 4,476 bodies is made and its plan emitted; run with --include-ignored"]
 fn the_toes_emit_over_review_4s_grid() {
@@ -992,7 +994,7 @@ fn the_toes_emit_over_review_4s_grid() {
     assert_eq!(grid.len(), 4476);
     assert!(fifth_least, "the least free length is not always toe 5's");
     let got = least.map(|r| r.map(|x| format!("{x:.2}")));
-    let text = [["39.61", "41.32"], ["39.34", "41.07"]].map(|r| r.map(str::to_owned));
+    let text = [["41.32", "41.32"], ["41.07", "41.07"]].map(|r| r.map(str::to_owned));
     assert_eq!(got, text, "the least free length and the fifth tip's margin over the lateral ball point (man; woman)");
 }
 

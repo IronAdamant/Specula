@@ -1,7 +1,10 @@
 //! The toes as numbers at nodes (FABRICA section 12, "The toes, placed"; text item
 //! `fabrica.12.toes`, build item 24): each foot's pternion, the ball's medial and lateral points,
 //! and for the hallux and toes 2 to 5 a base (`mtp`) and a tip, in numbers only (no field
-//! changes), the right foot the left's mirror twin by the plan's symmetry.
+//! changes), the right foot the left's mirror twin by the plan's symmetry. The five `mtp` nodes
+//! stand at the metatarsophalangeal joints (FABRICA section 12, "The toes' joints and the fingers'
+//! distal joints", build item 24b): the hallux's and the fifth's at Parham's two protrusions, toes 2
+//! to 4 between them at the shares Domínguez-Maldonado 2014's arcs give.
 //!
 //! **The frame (part 2).** Origin the pternion, the corpus frame's heel; `u` forward along the
 //! foot's axis, `v` across toward the medial side, `w` up, every node at `w` = 0 (the engine's
@@ -10,6 +13,19 @@
 //! `foot_l.tail` (the frame's ball, `u` = `BL`, `v` = 0); each `tip` hangs from its own `mtp`. Each
 //! place and ray is written in `foot_l`'s frame as the built bone gives it ([`Foot::local`]: the
 //! bone's direction, side and across read from its head and tail, never a pitch set by hand).
+//! Parham's lengths (24, 27), projections on the medial border, are read along `u`: today's frame,
+//! the engine's own (section 12, part 3; R0, the reading along the border, is sized there and not
+//! applied: build item 24a waits on request 23).
+//!
+//! **The joints (section 12, part 3).** Ray II's length `R` is Domínguez's row V over its
+//! percentage of ray II (A1, inferred: it runs from the pivot to head II's distal point); each
+//! head's distal point lies on its arc, at radius `R_k` = `R` + `P_k`, `x_k` = `v_k` − `v_2` across
+//! from ray II's axis (A2, the engine's own: that axis through toe 2's across, parallel to `u`; `v_k`
+//! the stand-in across), so at `a_k` = √(`R_k`² − `x_k`²) along from the pivot; the joint's share
+//! `α_k` = (`a_1` − `a_k`) / (`a_1` − `a_5`) (A3, the engine's own: the heads' shares are the joints'
+//! shares) and its along `u_k` = `BL` − `drop` `α_k` (R1, the engine's own: the protrusions stand at
+//! the joints' centres along). `R` and `x` are both in metres. The interphalangeal joints are not
+//! placed (part 5); the toes' hinge is item 27's.
 //!
 //! **What each number is (parts 1 to 6).** The corpus's `foot_length` `FL`,
 //! `ball_of_foot_length` `BL` and `foot_breadth_horizontal` `B`; Parham 1992's rows (A10 section 1,
@@ -18,14 +34,22 @@
 //! heel-to-tip rows (B10 section 2.2, [`B10_SEAL`], licence unclear and used) as shares of his
 //! hallux, B10's reading (decision (d)); the bases on a straight ball line at the middle of
 //! section 6's shares of `B`, **a labelled stand-in** (decision (c), the engine's own: every
-//! base's `along` and `across`, its `share` and `breadth`, and each toe's `free` rest on it); the
-//! toes parallel to the foot's axis, **unresolved** ([`TOE_POSE`], decision (e)). Alabi 2016
-//! (non-commercial) is a "compared against" record only, on each tip's `free`; Parham's heel to
-//! the fifth tip (row 28) likewise on the fifth tip's `tip_from_heel`.
+//! joint's `across`, its `share`, `breadth` and `ball_line_along`, and the arcs' `x_k` rest on it);
+//! the toes parallel to the foot's axis, **unresolved** ([`TOE_POSE`], decision (e)).
+//! Domínguez-Maldonado 2014's protrusions against head II and row V's percentage of ray II (B11
+//! section 9 (b), [`B11_DOMINGUEZ`], CC BY) for each joint's `stagger_filed` and the chain's
+//! `ray_2_length`; each joint's `stagger` (`α_k`) and `along` are the engine's own. Parham's row 9
+//! is on the hallux's `tip` (over the distal phalanx; its place along not filed) and row 10 on the
+//! chain's numbers as `greatest_height` (the highest lesser toe's phalanges, the toe recorded, the
+//! second on 65.5%; 72.9%; its place along not filed): no node stands where either is read (section
+//! 12, part 4). Alabi 2016 (non-commercial) is a "compared against" record only, on each tip's
+//! `free`; Parham's heel to the fifth tip (row 28) likewise on the fifth tip's `tip_from_heel`.
 //!
 //! **Owed by name:** each toe's `breadth` range ([`TOE_SECTIONS`]); each tip's `free` range and the
-//! interphalangeal joints and nails ([`TOE_JOINTS`], decision (h)). The arch ([`ARCH`]) is named
-//! by part 9 and carried by no number: the text attaches it to none (listed, not guessed).
+//! interphalangeal joints and nails ([`TOE_JOINTS`], decision (h); section 12, part 5, request 20).
+//! The ball line's drop read along the medial border (R0, build item 24a, request 23); the toes'
+//! hinge (build item 27). The arch ([`ARCH`]) is named by part 9 and carried by no number: the text
+//! attaches it to none (listed, not guessed).
 //!
 //! **The height relations** ("the hallux under the greatest toe height", "the toes below the
 //! ball") cannot fail on any body today: every height is a fixed share of `FL` (Parham's rows over
@@ -54,6 +78,8 @@ use std::fmt;
 pub const A10_PARHAM: &str = "A10-foot-dimensions.section1";
 /// Seal 2025 (and Alabi 2016, compared only) as B10 files them (section 2.2).
 pub const B10_SEAL: &str = "B10-measured-landmarks-hands-feet-trunk.section2_2";
+/// Domínguez-Maldonado 2014 as B11 files it (section 9 (b)), its id as section 12 part 4 gives it.
+pub const B11_DOMINGUEZ: &str = "B11-eye-height-sellion-orbit-toes-fingers.section9";
 /// What the toes' direction at rest waits on (decision (e); request 10).
 pub const TOE_POSE: &str = "fabrica.12.toe_pose";
 /// What the interphalangeal joints, the nails and each toe's free length's range wait on
@@ -105,6 +131,12 @@ const SEAL: [[(f64, f64); 5]; 2] = [
 ];
 /// Alabi 2016's tip to MTP crease, right foot (B10 section 2.2), mm, [men, women]: compared only.
 const ALABI: [[f64; 5]; 2] = [[49.63, 36.92, 30.35, 25.55, 22.21], [45.73, 33.31, 26.63, 22.89, 19.77]];
+/// Domínguez-Maldonado 2014's protrusion of each metatarsal head against head II (B11 section 9
+/// (b), Table 3), mm, [men, women], heads I to V (II is 0 by definition): radial differences of the
+/// heads' distal points about the pivot (section 12, part 1).
+const DOMINGUEZ: [[f64; 5]; 2] = [[0.58, 0.0, -4.87, -12.33, -21.93], [1.43, 0.0, -3.87, -9.60, -17.88]];
+/// Row V as a percentage of ray II's length (B11 section 9 (b), from the abstract), [men, women].
+const DOMINGUEZ_V_PERCENT: [f64; 2] = [-17.05, -15.54];
 
 /// Section 6's split of `W` over toes 1 to 3, and of the rest over toes 4 and 5 (the engine's own).
 const SPLIT_13: [f64; 3] = [0.40, 0.30, 0.30];
@@ -139,6 +171,21 @@ pub fn seal_sample(row: usize) -> Sample {
         age: Age::Years { least: 17, most: 26 },
         statistic: Statistic::MeasuredMean,
         licence: Licence::UnclearUsed,
+    }
+}
+
+/// Domínguez-Maldonado 2014's sample (section 12, parts 1 and 4): 169 feet of 105 Seville students,
+/// the people of each sex not filed (the counts by sex are feet), so `NotGiven`; the age as words
+/// (B11: mean 23.6 years, SD 2.7, none under 20); CC BY.
+pub fn dominguez_sample(row: usize) -> Sample {
+    Sample {
+        study: "dominguez-maldonado-2014".into(),
+        population: "Seville students, 169 feet (97 men's, 72 women's) of 105 people, weight-bearing radiographs".into(),
+        sex: if row == 0 { Sexes::Men } else { Sexes::Women },
+        size: Size::BySex { men: Count::NotGiven, women: Count::NotGiven },
+        age: Age::Said("students, none under twenty".into()),
+        statistic: Statistic::MeasuredMean,
+        licence: Licence::CcBy,
     }
 }
 
@@ -204,11 +251,18 @@ struct Faults {
     hallux_height_of_greatest: bool,
     /// The feet left out of the person's plan (the plan before the toes were placed).
     omitted: bool,
+    /// The joints placed by Domínguez's millimetres, `u_k` = `BL` + `P_k` − `P_I` (section 12,
+    /// part 9).
+    stagger_unshared: bool,
+    /// Heads III and IV's protrusions swapped.
+    stagger_swapped: bool,
+    /// `α_k` of toes 2 to 4 the ball line's share: each joint on the first-to-fifth line.
+    joints_on_the_ball_line: bool,
 }
 
 #[cfg(test)]
 thread_local! {
-    static FAULTS: std::cell::Cell<Faults> = const { std::cell::Cell::new(Faults { drop_negative: false, drop_tenfold: false, shares_overfill: false, hallux_at_seal: false, medial_at_parham: false, hallux_short: false, tips_swapped: false, tip_of_ball: false, lateral_forward: false, toe_height_of_ball: false, hallux_height_of_greatest: false, omitted: false }) };
+    static FAULTS: std::cell::Cell<Faults> = const { std::cell::Cell::new(Faults { drop_negative: false, drop_tenfold: false, shares_overfill: false, hallux_at_seal: false, medial_at_parham: false, hallux_short: false, tips_swapped: false, tip_of_ball: false, lateral_forward: false, toe_height_of_ball: false, hallux_height_of_greatest: false, omitted: false, stagger_unshared: false, stagger_swapped: false, joints_on_the_ball_line: false }) };
 }
 
 fn faults() -> Faults {
@@ -257,13 +311,18 @@ pub struct Toe {
     /// the medial point in shares of `B` (the shares before it plus half its own).
     pub share: f64,
     pub c: f64,
-    /// The base (`mtp`): along (`BL − d c`) and across (`B (1/2 − c)`).
-    pub base: [f64; 2],
-    /// The tip's along (`FL` for the hallux, `FL T_k / T_1` for the others); across, its base's.
+    /// The ball-line point: along (`BL − d c`) and across (`B (1/2 − c)`, the joint's across too),
+    /// where `share` and `breadth` are taken (section 12, part 4).
+    pub ball_line: [f64; 2],
+    /// The joint's (`mtp`'s) along, `u_k` = `BL` − `drop` `α_k` (section 12, part 3).
+    pub joint: f64,
+    /// `α_k`, the joint's share of `drop` from the hallux's (0) to the fifth's (1).
+    pub stagger: f64,
+    /// The tip's along (`FL` for the hallux, `FL T_k / T_1` for the others); across, its joint's.
     pub tip: f64,
     /// `T_k / T_1` (Seal's shares; 1 for the hallux).
     pub tip_share: f64,
-    /// `tip − base[0]`.
+    /// `tip − joint`.
     pub free: f64,
 }
 
@@ -289,6 +348,8 @@ pub struct Foot {
     pub heights: [f64; 4],
     /// Hallux to toe 5.
     pub toes: [Toe; 5],
+    /// `R`, ray II's length (metres): Domínguez's row V over its percentage (section 12, part 3).
+    pub ray_2: f64,
     /// `foot_l` as built: its direction, side and across (the model's frame) and its length.
     pub frame: [[f64; 3]; 3],
     pub bone_length: f64,
@@ -342,10 +403,32 @@ impl Foot {
         let medial = if fault.medial_at_parham { scale * cm(P24[row].0) } else { ball };
         let lateral = if fault.lateral_forward { ball + ball_drop } else { ball - ball_drop };
         let mut before = 0.0;
-        let toes = std::array::from_fn(|k| {
+        let cs: [f64; 5] = std::array::from_fn(|k| {
             let c = before + shares[k] / 2.0;
             before += shares[k];
-            let base = [ball - drop * c, breadth * (0.5 - c)];
+            c
+        });
+        // The ball-line points (`BL − d c`, `B (1/2 − c)`): the stand-in's across of every joint.
+        let lines = cs.map(|c| [ball - drop * c, breadth * (0.5 - c)]);
+        // The joints (section 12, part 3), `R` and `x` in metres. `R` is row V over its percentage
+        // of ray II: both are negative, so their quotient is the length (21.93 / 0.1705 = 128.62;
+        // 17.88 / 0.1554 = 115.06 mm).
+        let mut protrusion = DOMINGUEZ[row].map(|p| p / 1000.0);
+        if fault.stagger_swapped {
+            protrusion.swap(2, 3);
+        }
+        let ray_2 = protrusion[4] / (DOMINGUEZ_V_PERCENT[row] / 100.0);
+        let arc: [f64; 5] = std::array::from_fn(|k| {
+            let (radius, x) = (ray_2 + protrusion[k], lines[k][1] - lines[1][1]);
+            (radius * radius - x * x).sqrt()
+        });
+        let staggers: [f64; 5] = std::array::from_fn(|k| match k {
+            1..=3 if fault.joints_on_the_ball_line => (cs[k] - cs[0]) / (cs[4] - cs[0]),
+            _ => (arc[0] - arc[k]) / (arc[0] - arc[4]),
+        });
+        let toes = std::array::from_fn(|k| {
+            // `u_k` from `drop`, the same `drop` the ball-line points use, never from `lateral`.
+            let joint = if fault.stagger_unshared { ball + protrusion[k] - protrusion[0] } else { ball - drop * staggers[k] };
             let tip_share = seal[k] / seal[0];
             let tip = match k {
                 0 if fault.hallux_at_seal => cm(SEAL[row][0].0),
@@ -353,12 +436,12 @@ impl Foot {
                 4 if fault.tip_of_ball => ball * tip_share,
                 _ => length * tip_share,
             };
-            Toe { share: shares[k], c, base, tip, tip_share, free: tip - base[0] }
+            Toe { share: shares[k], c: cs[k], ball_line: lines[k], joint, stagger: staggers[k], tip, tip_share, free: tip - joint }
         });
         let greatest = if fault.toe_height_of_ball { P8[row].0 } else { P10[row].0 };
         let first = if fault.hallux_height_of_greatest { P10[row].0 } else { P9[row].0 };
         let heights = [first, greatest, P8[row].0, P11[row].0].map(|h| length * h / P25[row].0);
-        let foot = Foot { row, length, ball, breadth, scale, drop: ball_drop, w, medial, lateral, heights, toes, frame, bone_length };
+        let foot = Foot { row, length, ball, breadth, scale, drop: ball_drop, w, medial, lateral, heights, toes, ray_2, frame, bone_length };
         foot.check()?;
         Ok(foot)
     }
@@ -381,6 +464,27 @@ impl Foot {
         }
         if !at_most((self.medial - self.ball).abs(), 1.0e-12 * self.ball) {
             return fail("ball", "the medial point at BL", self.medial, self.ball);
+        }
+        // Section 12, part 9: the joints, before the tips are judged against them.
+        let protrusions = "the first and fifth joints at the protrusions";
+        if !at_most((self.toes[0].joint - self.ball).abs(), 1.0e-12 * self.ball) {
+            return fail(DIGITS[0], protrusions, self.toes[0].joint, self.ball);
+        }
+        let fifth = self.ball - self.drop;
+        if !at_most((self.toes[4].joint - fifth).abs(), 1.0e-12 * self.ball) {
+            return fail(DIGITS[4], protrusions, self.toes[4].joint, fifth);
+        }
+        for k in 2..5 {
+            if !above(self.toes[k - 1].joint, self.toes[k].joint) {
+                return fail(DIGITS[k], "the lesser toes' joints in order", self.toes[k].joint, self.toes[k - 1].joint);
+            }
+        }
+        let (c1, c5) = (self.toes[0].c, self.toes[4].c);
+        for k in 1..4 {
+            let line = (self.toes[k].c - c1) / (c5 - c1);
+            if !above(line, self.toes[k].stagger) {
+                return fail(DIGITS[k], "the middle joints ahead of the first-to-fifth line", self.toes[k].stagger, line);
+            }
         }
         for k in 1..5 {
             if !above(1.0, self.toes[k].tip_share) {
@@ -449,12 +553,13 @@ impl Foot {
         let cm = |v: f64| v / 100.0;
         let parham = |name: &str, value: f64, unit: Unit| Number::new(name, value, unit, Source::Filed(A10_PARHAM.to_owned())).with_sample(parham_sample(row));
         let seal = |name: &str, value: f64, unit: Unit| Number::new(name, value, unit, Source::Filed(B10_SEAL.to_owned())).with_sample(seal_sample(row));
+        let dominguez = |name: &str, value: f64, unit: Unit| Number::new(name, value, unit, Source::Filed(B11_DOMINGUEZ.to_owned())).with_sample(dominguez_sample(row));
         let own = |name: &str, value: f64, unit: Unit| Number::new(name, value, unit, Source::Engine);
         let corpus = |name: &str, value: f64, unit: Unit, d: &str| Number::new(name, value, unit, Source::Corpus(d.to_owned()));
         let owed = |item: &str| SourceRange::Owed { item: item.to_owned() };
         let point = |name: &str, kind: Kind, (t, offset): (f64, [f64; 2]), direction: [f64; 3], numbers: Vec<Number>| Point { name: name.to_owned(), kind, t, offset, direction, numbers };
         let fl = self.length;
-        let height = |k: usize, mean_sd: (f64, f64)| parham("height", self.heights[k], m).with_range(self.human(mean_sd, P25[row].0, fl, None, false));
+        let height = |name: &str, k: usize, mean_sd: (f64, f64)| parham(name, self.heights[k], m).with_range(self.human(mean_sd, P25[row].0, fl, None, false));
         let ball_u = self.ball;
         // The features (part 2), from the ball (`u` = `BL`, `v` = 0).
         let pternion = point(HEEL.1[0], Kind::Extreme, self.local([-ball_u, 0.0, 0.0]), self.ray([-1.0, 0.0, 0.0]), vec![own("ankle_along", specula_corpus::body::ANKLE_ALONG_FOOT, r)]);
@@ -463,7 +568,7 @@ impl Foot {
             Kind::Extreme,
             self.local([self.medial - ball_u, self.breadth / 2.0, 0.0]),
             self.ray([0.0, 1.0, 0.0]),
-            vec![corpus("along", self.medial, m, "ball_of_foot_length"), own("across", self.breadth / 2.0, m), height(2, P8[row]), parham("height_filed", cm(P8[row].0), m)],
+            vec![corpus("along", self.medial, m, "ball_of_foot_length"), own("across", self.breadth / 2.0, m), height("height", 2, P8[row]), parham("height_filed", cm(P8[row].0), m)],
         );
         let lateral = point(
             BALL.1[1],
@@ -478,7 +583,7 @@ impl Foot {
                 parham("outside_ball_filed", cm(P27[row].0), m),
                 parham("ball_length_filed", cm(P24[row].0), m),
                 own("across", -self.breadth / 2.0, m),
-                height(3, P11[row]),
+                height("height", 3, P11[row]),
                 parham("height_filed", cm(P11[row].0), m),
             ],
         );
@@ -498,21 +603,24 @@ impl Foot {
             .iter()
             .enumerate()
             .map(|(k, toe)| {
-                let mut mtp = vec![
-                    own("along", toe.base[0], m),
-                    own("across", toe.base[1], m),
+                // Section 12, part 4: the joint's along (R1, A1 to A3, today's frame: the engine's
+                // own), the ball-line point's along (where `share` and `breadth` are taken), the
+                // joint's share `α_k` and Domínguez's printed protrusion it is made from.
+                let mtp = vec![
+                    own("along", toe.joint, m),
+                    own("across", toe.ball_line[1], m),
                     own("share", toe.share, r),
                     own("breadth", toe.share * self.breadth, m).with_range(owed(TOE_SECTIONS)),
                     own("turn", 0.0, deg).with_range(SourceRange::Unresolved { item: TOE_POSE.to_owned() }),
+                    own("ball_line_along", toe.ball_line[0], m),
+                    own("stagger", toe.stagger, r),
+                    dominguez("stagger_filed", DOMINGUEZ[row][k] / 1000.0, m),
                 ];
-                match k {
-                    0 => mtp.extend([height(0, P9[row]), parham("height_filed", cm(P9[row].0), m)]),
-                    1 => mtp.extend([height(1, P10[row]), parham("height_filed", cm(P10[row].0), m)]),
-                    _ => {}
-                }
                 let free = own("free", toe.free, m).with_range(owed(TOE_JOINTS)).with_compared(alabi(k, (1..4).contains(&k)));
                 let tip = if k == 0 {
-                    vec![corpus("tip_from_heel", toe.tip, m, "foot_length"), free]
+                    // Parham's row 9, over the distal phalanx; its place along not filed: the tip
+                    // is the only node on the hallux's distal phalanx (section 12, part 4).
+                    vec![corpus("tip_from_heel", toe.tip, m, "foot_length"), free, height("height", 0, P9[row]), parham("height_filed", cm(P9[row].0), m)]
                 } else {
                     let (mean, sd) = SEAL[row][k];
                     let mut from_heel = seal("tip_from_heel", toe.tip, m).with_range(self.human((mean, sd), SEAL[row][0].0, fl, Some(1.0), true));
@@ -527,8 +635,8 @@ impl Foot {
                     }
                     vec![from_heel, seal("share", toe.tip_share, r), seal("tip_filed", cm(SEAL[row][k].0), m), seal("hallux_filed", cm(SEAL[row][0].0), m), free]
                 };
-                let start = self.local([toe.base[0] - ball_u, toe.base[1], 0.0]);
-                let step = self.local([toe.tip - toe.base[0], 0.0, 0.0]);
+                let start = self.local([toe.joint - ball_u, toe.ball_line[1], 0.0]);
+                let step = self.local([toe.tip - toe.joint, 0.0, 0.0]);
                 Digit {
                     name: DIGITS[k].to_owned(),
                     joints: vec![point(JOINTS[0], Kind::Place, start, self.ray([0.0, 0.0, 1.0]), mtp), point(JOINTS[1], Kind::Extreme, step, self.ray([1.0, 0.0, 0.0]), tip)],
@@ -545,6 +653,13 @@ impl Foot {
             parham("ball_breadth_filed", cm(P26[row].0), m),
             parham("toe_breadth_13", self.w * self.breadth, m).with_range(self.human(P33[row], P26[row].0, self.breadth, None, false)),
             parham("toe_breadth_13_filed", cm(P33[row].0), m),
+            // Parham's row 10: the highest lesser toe's phalanges, the toe recorded (the second on
+            // 65.5%; 72.9%); its place along not filed, so at no node (section 12, part 4).
+            height("greatest_height", 1, P10[row]),
+            parham("greatest_height_filed", cm(P10[row].0), m),
+            // `R`: row V over its percentage; what it runs between (the pivot to head II's distal
+            // point) is A1, the engine's reading (section 12, part 3).
+            dominguez("ray_2_length", self.ray_2, m),
         ];
         let chain = Chain { name: "toes".into(), parent: "foot_l.tail".into(), target: Target::Own, digits, numbers: chain_numbers, numbers_only: true, twinned: true };
         (chain, features)
