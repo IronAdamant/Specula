@@ -637,6 +637,24 @@ fn the_answer_writes_four_intervals_and_counts_the_rest() {
     assert_eq!(read, 6 * DIRECTIONS);
 }
 
+/// The one number of the answer that is not a length in tenths of a micrometre, the values'
+/// bound, is written in at most 13 characters whatever its value, and what is written is still
+/// a bound (never under the value). Found by the fix round of review rev-cutis/5: the JSON
+/// writer prints a number in full, and the least positive `f64` took the answer past its
+/// ceiling. Seed: `bound_json` writing its argument as it is.
+#[test]
+fn the_values_bound_is_written_short_and_never_under() {
+    for c in [0.0, f64::MIN_POSITIVE, 5e-324, 1e-9, 0.000_999, 0.001, 0.123_456_78, 41.0, 123.456_789_1, 999_999_999.999_4] {
+        let j = bound_json(c);
+        let text = j.to_string();
+        let written = j.as_f64().unwrap_or_else(|| panic!("{c:e} is written {text}"));
+        assert!(text.len() <= 13 && written >= c && written - c <= 0.001_000_1, "{c:e} is written {text}");
+    }
+    for c in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -1e-9, -2.225_073_858_507_201_4e-308, 1e9, 1e300] {
+        assert!(matches!(bound_json(c), Json::Null), "{c:e}");
+    }
+}
+
 /// The answer's ceiling ([`ANSWER_CEILING`], rule 15; review rev-cutis/4, finding 10) on two
 /// hand-made persons: the worst case below the cap (six read joints, eight directions each, four
 /// intervals of `H_k` written with every end a number of five characters, 4,796 more counted,

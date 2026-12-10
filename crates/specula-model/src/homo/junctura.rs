@@ -514,7 +514,7 @@ impl Widths {
     /// [`HOLDS_IN_ANSWER`] intervals of its `H_k` with a count of the rest) or named as an
     /// estimate with its reason and refusal, and its [`Counts`] where the reading reached `κ_j`;
     /// each node's width; the sibling
-    /// width; the rule's bound in the values `C` ([`Tree::values_bound`]). Bounded: 16 joints, 8
+    /// width; the rule's bound in the values `C` ([`Tree::values_bound`], rounded up to a thousandth: `bound_json`). Bounded: 16 joints, 8
     /// directions a read joint, [`HOLDS_IN_ANSWER`] intervals a direction, 18 nodes; at most
     /// [`ANSWER_CEILING`] bytes. An infinite length is written `null`. **`H_k` is written on
     /// `[0, CAP]` only** (FABRICA J1): an interval's end at or past the cap is written `null`, as
@@ -577,8 +577,22 @@ impl Widths {
         });
         let nodes = RIG.iter().zip(&self.nodes).filter(|(_, &w)| w > 0.0).map(|((n, _), &w)| Json::obj([("bone", Json::from(*n)), ("width_mm", mm(w))]));
         let bound = self.tree().ok().and_then(|t| t.values_bound(&self.map).ok());
-        Json::obj([("joints", Json::arr(joints)), ("nodes", Json::arr(nodes)), ("sibling_mm", mm(self.sibling)), ("values_bound_per_m", bound.map_or(Json::Null, Json::from))])
+        Json::obj([("joints", Json::arr(joints)), ("nodes", Json::arr(nodes)), ("sibling_mm", mm(self.sibling)), ("values_bound_per_m", bound.map_or(Json::Null, bound_json))])
     }
+}
+
+/// The values' bound `C` as the answer writes it (rule 15: every length in the answer has a
+/// bound; the fix round's finding, 2026-12-11: the JSON writer prints a number in full, so the
+/// least positive `f64` would be over 300 characters). Rounded **up** to a thousandth, so that
+/// the number written is still a bound of the values and is at most 13 characters; `null` when
+/// it is not finite, negative, or at or past 1e9 a metre (no bound a caller can use).
+fn bound_json(c: f64) -> Json {
+    if !(0.0..1e9).contains(&c) {
+        return Json::Null;
+    }
+    let k = dmath::round_f64(c * 1e3);
+    let up = if k / 1e3 < c { k + 1.0 } else { k };
+    Json::from(up / 1e3)
 }
 
 /// Seeded faults of the reading, for the seeds' tests only.
