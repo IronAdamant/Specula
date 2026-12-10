@@ -203,6 +203,11 @@ fn draw_old(form: &str, pr: u32, r: &mut dyn FnMut() -> f64) -> Vec<(&'static st
     let d = 0.04 + 0.1 * r();
     let wall = d * (0.01 + 0.05 * r());
     let mut given = vec![("profile", pr as f64), ("diameter", d), ("height_ratio", hr), ("rim_ratio", rim), ("base_ratio", base), ("wall", wall), ("floor", wall * (0.5 + 2.0 * r()))];
+    if form == "tumbler" {
+        // (It takes no rim_ratio: both its profiles make the rim the greatest. Its draw is kept,
+        // so the draws after it are as they were.)
+        given.retain(|g| g.0 != "rim_ratio");
+    }
     if form != "tumbler" {
         given.push(("turn_ratio", 0.2 + 0.6 * r()));
     }
@@ -368,17 +373,18 @@ fn the_classes_hold_at_their_boundaries() {
     // (A rounded jug's girth as built is its diameter, its arcs upright there: its class is its
     // numbers'. A shouldered one's round falls inside the diameter (0.188 of a jar's 0.2), so
     // its class is that of its narrower built breadth: review 1 of stage 5, finding 6. At a
-    // boundary exactly, the built ratio is the layout's, to its rounding: 2 reads 1.9999…,
-    // so each boundary is held a billionth inside it.)
+    // boundary exactly, the built ratio is the layout's, to its rounding: 2 reads 1.9999…, and
+    // the class's comparison carries `CLASS_ROUNDING` for it, so each boundary is held exactly,
+    // in the class the guide names for it.)
     let jug = |k: f64| [("profile", 4.0), ("base_ratio", 0.9), ("height_ratio", k)];
-    for (k, want) in [(2.0 + 1e-9, "slender"), (1.999, "medium"), (1.0 + 1e-9, "medium"), (0.999, "squat"), (0.6, "squat")] {
+    for (k, want) in [(2.0, "slender"), (1.999, "medium"), (1.0, "medium"), (0.999, "squat"), (0.6, "squat")] {
         assert_eq!(class("jug", &jug(k)), want, "jug at {k}");
     }
     assert_eq!(class("jug", &[("profile", 8.0), ("base_ratio", 0.9), ("height_ratio", 1.999)]), "slender", "a shouldered jug at 1.999, built narrower");
-    for (k, want) in [(1.101, "narrow"), (1.099, "medium"), (1.0, "medium"), (0.901, "medium"), (0.899, "wide")] {
-        assert_eq!(class("jar", &[("height_ratio", k)]), want, "jar at {k}");
+    for (k, want) in [(1.101, "narrow"), (1.1, "medium"), (1.099, "medium"), (1.0, "medium"), (0.901, "medium"), (0.9, "medium"), (0.899, "wide")] {
+        assert_eq!(class("jar", &[("profile", 4.0), ("height_ratio", k)]), want, "jar at {k}");
     }
-    for (k, want) in [(0.4, "shallow"), (2.0 / 3.0 * 0.999, "shallow"), (2.0 / 3.0 * 1.001, "medium"), (0.999, "medium"), (1.0, "deep"), (1.2, "deep")] {
+    for (k, want) in [(0.4, "shallow"), (2.0 / 3.0 * 0.999, "shallow"), (2.0 / 3.0, "medium"), (2.0 / 3.0 * 1.001, "medium"), (0.999, "medium"), (1.0, "deep"), (1.2, "deep")] {
         assert_eq!(class("bowl", &[("height_ratio", k)]), want, "bowl at {k}");
     }
     assert_eq!(crate::proportion(&spec("dish", &[])), None);

@@ -1000,6 +1000,27 @@ const DEEP_BOWL: f64 = 1.25;
 /// A jar's medium class ("m equal to h", MPRG p. 35, no tolerance given) is taken within this
 /// share of the greatest diameter (the engine's own).
 const JAR_MEDIUM: f64 = 0.1;
+/// A proportion class's comparisons carry this allowance, relative to the boundary: the layout's
+/// rounding of a number an agent types as a round value (a rounded jug at a `height_ratio` of
+/// exactly 2 is built 1.9999… times as tall as wide), so that a value the guide names as a
+/// boundary falls in the class the guide names for it (the lead's decision on review 1 of stage
+/// 5, finding 6).
+const CLASS_ROUNDING: f64 = 1e-9;
+
+/// `k` is at least `b`, to [`CLASS_ROUNDING`] (a class that starts at its boundary).
+fn at_least(k: f64, b: f64) -> bool {
+    k >= b * (1.0 - CLASS_ROUNDING)
+}
+
+/// `k` is over `b` past [`CLASS_ROUNDING`] (a class that starts past its boundary).
+fn over(k: f64, b: f64) -> bool {
+    k > b * (1.0 + CLASS_ROUNDING)
+}
+
+/// `k` is under `b` past [`CLASS_ROUNDING`] (a class that ends before its boundary).
+fn under(k: f64, b: f64) -> bool {
+    k < b * (1.0 - CLASS_ROUNDING)
+}
 
 /// The profiles each form takes.
 fn takes(form: &str) -> &'static [Profile] {
@@ -1257,17 +1278,17 @@ pub fn proportion(s: &crate::Spec) -> Option<&'static str> {
         bd.h / (2.0 * widest(&bd.outer))
     };
     Some(match form {
-        "jug" if k >= 2.0 => "slender",
-        "jug" if k >= 1.0 => "medium",
+        "jug" if at_least(k, 2.0) => "slender",
+        "jug" if at_least(k, 1.0) => "medium",
         "jug" => "squat",
-        "jar" if k > 1.0 + JAR_MEDIUM => "narrow",
-        "jar" if k < 1.0 - JAR_MEDIUM => "wide",
+        "jar" if over(k, 1.0 + JAR_MEDIUM) => "narrow",
+        "jar" if under(k, 1.0 - JAR_MEDIUM) => "wide",
         "jar" => "medium",
         _ => {
             let q = v.wall.h / (2.0 * v.wall.r);
-            if q < 2.0 / 3.0 {
+            if under(q, 2.0 / 3.0) {
                 "shallow"
-            } else if q < 1.0 {
+            } else if under(q, 1.0) {
                 "medium"
             } else {
                 "deep"

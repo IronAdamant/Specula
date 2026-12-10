@@ -565,7 +565,10 @@ moved on purpose; stage 4's pin is now one a form (`PINNED_4_EACH`), and no othe
   `height_ratio` of 2 is built 0.154 m wide on a `diameter` of 0.14, 1.82 times as tall as wide:
   medium), and a shouldered one's round at the girth falls short of it (a jar's reaches 0.188 of
   0.2). At a boundary exactly, the built ratio is the layout's to its rounding (a rounded jug at
-  a `height_ratio` of 2 reads 1.9999…, medium). A bowl's class is read on its rim, as the
+  a `height_ratio` of 2 reads 1.9999…), so each class's comparison carries a relative allowance
+  of 1e-9 (`CLASS_ROUNDING`): a value the guide names as a boundary falls in the class the guide
+  names for it (a rounded jug at 2 slender, at 1 medium; a jar at 1.1 and at 0.9 medium; a bowl
+  at two thirds medium, at 1 deep), held at each boundary exactly. A bowl's class is read on its rim, as the
   guide's rule is. **The bowl's
   depth sheet is garbled as printed** (MPRG p. 58: "maximum diameter between one-third and
   two-thirds of height"): the research's reading, the two quantities swapped, is taken, as an
