@@ -31,6 +31,8 @@ pub mod vinculum;
 pub mod planum;
 /// The head-height gauge on the asked points of a person's nodes (FABRICA section 11, build item (i)).
 pub mod caput;
+/// The nearest point on a mesh, the first hit of a ray, the winding number (NERVUS.md 8a.1).
+pub mod proximus;
 use std::collections::BTreeMap;
 
 /// A mesh of more triangles than this is not measured (the answer says so).

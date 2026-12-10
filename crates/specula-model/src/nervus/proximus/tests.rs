@@ -1,0 +1,596 @@
+//! The nearest point on a mesh (NERVUS.md 8a.1): its tests as the text names them, a test that
+//! tries to break each bound against distances computed exactly (in integers, then double-double),
+//! and the grid held against reading every face on meshes the engine makes.
+
+use super::*;
+use crate::homo::{self, Homo};
+use crate::sdf::{self, Combine, Kind, MeshOptions, Modifiers, Prim, SdfNode};
+use specula_core::numerus::Dd;
+use specula_core::rng::Rng;
+use specula_corpus::{Body, Sex};
+use std::collections::BTreeMap;
+
+// ---- helpers -------------------------------------------------------------------------------
+
+fn dd(x: f64) -> Dd {
+    Dd::new(x)
+}
+
+fn dd3(a: D3) -> [Dd; 3] {
+    a.map(dd)
+}
+
+fn dsub(a: [Dd; 3], b: [Dd; 3]) -> [Dd; 3] {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+fn ddot(a: [Dd; 3], b: [Dd; 3]) -> Dd {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn dcross(a: [Dd; 3], b: [Dd; 3]) -> [Dd; 3] {
+    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+}
+
+/// The distance from `y` to the segment `[a, b]`, in double-double.
+fn dd_segment(y: D3, a: D3, b: D3) -> Dd {
+    let (y, a, b) = (dd3(y), dd3(a), dd3(b));
+    let (e, f) = (dsub(b, a), dsub(y, a));
+    let ee = ddot(e, e);
+    let fe = ddot(f, e);
+    let t = if ee.hi <= 0.0 || fe.hi <= 0.0 {
+        dd(0.0)
+    } else if (fe - ee).hi >= 0.0 {
+        dd(1.0)
+    } else {
+        fe / ee
+    };
+    let w = [f[0] - t * e[0], f[1] - t * e[1], f[2] - t * e[2]];
+    ddot(w, w).sqrt()
+}
+
+/// The distance from `y` to the plane of `v`, in double-double.
+fn dd_plane(y: D3, v: [D3; 3]) -> Dd {
+    let v = v.map(dd3);
+    let n = dcross(dsub(v[1], v[0]), dsub(v[2], v[0]));
+    let h = ddot(n, dsub(dd3(y), v[0]));
+    h.abs() / ddot(n, n).sqrt()
+}
+
+/// `x` lies in `[lo, hi]`, allowing `x` its own relative error `2⁻⁹⁰`.
+fn holds(lo: f64, hi: f64, x: Dd) -> bool {
+    let slack = x.hi.abs() * two_to(-90);
+    (x - dd(lo)).hi >= -slack && (dd(hi) - x).hi >= -slack
+}
+
+fn tris(idx: &[u32]) -> Vec<[u32; 3]> {
+    idx.as_chunks::<3>().0.to_vec()
+}
+
+/// A lat-long ball of radius `r` about `c`, `lat` rings of `lon` points and two poles, wound
+/// outward (or inward when `inward`).
+fn ball(r: f64, c: D3, lat: usize, lon: usize, inward: bool) -> (Vec<V3>, Vec<u32>) {
+    let mut pos: Vec<V3> = vec![[c[0] as f32, c[1] as f32, (c[2] + r) as f32]];
+    for i in 1..lat {
+        let (st, ct) = dmath::sin_cos_f64(std::f64::consts::PI * i as f64 / lat as f64);
+        for j in 0..lon {
+            let (sp, cp) = dmath::sin_cos_f64(2.0 * std::f64::consts::PI * j as f64 / lon as f64);
+            pos.push([(c[0] + r * st * cp) as f32, (c[1] + r * st * sp) as f32, (c[2] + r * ct) as f32]);
+        }
+    }
+    pos.push([c[0] as f32, c[1] as f32, (c[2] - r) as f32]);
+    let south = (pos.len() - 1) as u32;
+    let ring = |i: usize, j: usize| (1 + (i - 1) * lon + j % lon) as u32;
+    let mut idx = Vec::new();
+    for j in 0..lon {
+        idx.extend([0, ring(1, j), ring(1, j + 1)]);
+    }
+    for i in 1..lat - 1 {
+        for j in 0..lon {
+            let (u0, l0, l1, u1) = (ring(i, j), ring(i + 1, j), ring(i + 1, j + 1), ring(i, j + 1));
+            idx.extend([u0, l0, l1, u0, l1, u1]);
+        }
+    }
+    for j in 0..lon {
+        idx.extend([ring(lat - 1, j), south, ring(lat - 1, j + 1)]);
+    }
+    if inward {
+        for t in idx.as_chunks_mut::<3>().0 {
+            t.swap(1, 2);
+        }
+    }
+    (pos, idx)
+}
+
+fn corners_of(pos: &[V3], t: [u32; 3]) -> [D3; 3] {
+    t.map(|v| d3(pos[v as usize]))
+}
+
+// ---- one face ----------------------------------------------------------------------------
+
+/// The seven regions of one face, each against its closed form: the region named and the
+/// distance inside its interval.
+#[test]
+fn the_seven_regions_of_a_face_hold_their_closed_forms() {
+    let v = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+    let cases: [(D3, Region, f64); 7] = [
+        ([-1.0, -1.0, 1.0], Region::Corner(0), 3.0f64.sqrt()),
+        ([2.0, -1.0, 0.0], Region::Corner(1), 2.0f64.sqrt()),
+        ([-1.0, 2.0, 0.5], Region::Corner(2), 1.5),
+        ([0.5, -1.0, 1.0], Region::Edge(0), 2.0f64.sqrt()),
+        ([1.0, 1.0, 1.0], Region::Edge(1), 1.5f64.sqrt()),
+        ([-1.0, 0.5, -2.0], Region::Edge(2), 5.0f64.sqrt()),
+        ([0.25, 0.25, 2.0], Region::Face, 2.0),
+    ];
+    for (y, region, want) in cases {
+        let r = read_face(v, y);
+        assert_eq!(r.region, region, "at {y:?}");
+        assert!(r.lo <= want && want <= r.hi && r.lo <= r.distance && r.distance <= r.hi, "at {y:?}: {r:?} against {want}");
+        assert!((r.distance - want).abs() < 1e-15, "at {y:?}: {} against {want}", r.distance);
+    }
+}
+
+/// Faces of no area (three collinear corners, two corners the same, all three the same): each is
+/// read by its edges, nothing reads NaN, and each interval holds the closed-form distance.
+#[test]
+fn faces_of_no_area_are_read_by_their_edges_and_hold_the_distance() {
+    let faces: [([D3; 3], D3, D3); 4] = [
+        ([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [2.0, 0.0, 0.0]], [0.0, 0.0, 0.0], [2.0, 0.0, 0.0]),
+        ([[0.0, 0.0, 0.0], [2.0, 0.0, 0.0], [1.0, 0.0, 0.0]], [0.0, 0.0, 0.0], [2.0, 0.0, 0.0]),
+        ([[0.0, 0.0, 0.0], [1.0, 1.0, 0.0], [1.0, 1.0, 0.0]], [0.0, 0.0, 0.0], [1.0, 1.0, 0.0]),
+        ([[0.5, 0.5, 0.5]; 3], [0.5, 0.5, 0.5], [0.5, 0.5, 0.5]),
+    ];
+    let mut g = Rng::new(7, 1);
+    let mut read = 0;
+    for (v, a, b) in faces {
+        for _ in 0..200 {
+            let y = [0, 1, 2].map(|_| f64::from(g.range_f32(-1.5, 2.5)));
+            let r = read_face(v, y);
+            assert!(r.kappa.is_infinite(), "{v:?}: κ {}", r.kappa);
+            assert!(r.distance.is_finite() && r.lo.is_finite() && r.hi.is_finite(), "{v:?} at {y:?}: {r:?}");
+            assert_ne!(r.region, Region::Face);
+            let want = dd_segment(y, a, b);
+            assert!(holds(r.lo, r.hi, want), "{v:?} at {y:?}: [{}, {}] misses {}", r.lo, r.hi, want.hi);
+            read += 1;
+        }
+    }
+    assert_eq!(read, 800);
+}
+
+/// A sliver below the floor (altitude 2⁻²² of its length, so κ > κ₀): at its incentre, in its
+/// plane, the true distance is 0 but for the point's own rounding, and the interval's low end is
+/// at most that rounding: Lemma B's `b_T` brings it down from the edges' distance, the inradius.
+#[test]
+fn a_sliver_below_the_floor_reads_at_most_its_points_rounding_at_its_incentre() {
+    let h = two_to(-22);
+    let v = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.5, h, 0.0]];
+    let side = |a: D3, b: D3| dot(sub(a, b), sub(a, b)).sqrt();
+    let (la, lb, lc) = (side(v[1], v[2]), side(v[2], v[0]), side(v[0], v[1]));
+    let p = la + lb + lc;
+    let y = [0, 1, 2].map(|i| (la * v[0][i] + lb * v[1][i] + lc * v[2][i]) / p);
+    // The incentre computed: each coordinate within a few roundings of the true one, which is in
+    // the face (z = 0 exactly; the inradius, about 2⁻²³, is far above the rounding).
+    let rounding = 16.0 * two_to(-53) * 2.0;
+    let r = read_face(v, y);
+    assert!(r.kappa > KAPPA_MOST, "κ {}", r.kappa);
+    assert!(r.distance > 1e-8, "the edges' distance is the inradius: {}", r.distance);
+    assert!(r.lo <= rounding, "lo_T {} above the point's own rounding {rounding}", r.lo);
+    assert!(r.hi >= 0.0);
+}
+
+/// **Each bound tried against the exact distance.** Corners on a lattice of 2⁻²⁴ m (exact in
+/// `f32`), points on it too (exact in `f64`); the distance to each edge and to each face computed
+/// exactly in integers (signs and squares) and then in double-double. Faces random, slivers whose
+/// third corner lies a few steps off the line of the other two (κ up to about 2²⁴, above and below
+/// κ₀), faces of no area, tiny faces; points anywhere near, in the plane, a few steps off it.
+/// Lemma E holds at every edge, and every face's `[lo_T, hi_T]` holds its distance.
+#[test]
+fn every_bound_holds_against_the_exact_distance() {
+    const S: f64 = 1.0 / 16_777_216.0;
+    let mut g = Rng::new(0x5eed_9a7e, 3);
+    let (mut faces, mut certified, mut over_floor, mut edges) = (0usize, 0usize, 0usize, 0usize);
+    let mut worst_e = 0.0f64; // the largest |d̂_e − dist| / e_e
+    for case in 0..3000 {
+        let kind = case % 6;
+        let m = 1i64 << 22;
+        let a: [i64; 3] = [0, 1, 2].map(|_| 8 * int(-m / 8, m / 8, &mut g));
+        let b: [i64; 3] = match kind {
+            4 => [0, 1, 2].map(|i| a[i] + 8 * int(-4, 4, &mut g)),
+            _ => [0, 1, 2].map(|_| 8 * int(-m / 8, m / 8, &mut g)),
+        };
+        let c: [i64; 3] = match kind {
+            // A sliver: on the line from a to b, at an eighth, then a few steps off it.
+            1 | 2 => {
+                let j = int(1, 7, &mut g);
+                [0, 1, 2].map(|i| a[i] + (b[i] - a[i]) / 8 * j + int(-3, 3, &mut g))
+            }
+            // No area: on the line (or a corner repeated).
+            3 => {
+                let j = int(0, 8, &mut g);
+                [0, 1, 2].map(|i| a[i] + (b[i] - a[i]) / 8 * j)
+            }
+            4 => [0, 1, 2].map(|i| a[i] + 8 * int(-4, 4, &mut g)),
+            _ => [0, 1, 2].map(|_| 8 * int(-m / 8, m / 8, &mut g)),
+        };
+        let vi = [a, b, c];
+        let v: [D3; 3] = vi.map(|p| p.map(|x| x as f64 * S));
+        for &p in &v {
+            for x in p {
+                assert_eq!(f64::from(x as f32), x, "a corner off f32");
+            }
+        }
+        for q in 0..8 {
+            // A point: anywhere near, in the face's plane (a lattice combination of its corners),
+            // or a few steps off the plane.
+            let yi: [i64; 3] = match q % 4 {
+                0 => [0, 1, 2].map(|_| int(-2 * m, 2 * m, &mut g)),
+                1 | 2 => {
+                    let (s, t) = (int(-2, 10, &mut g), int(-2, 10, &mut g));
+                    let off = if q % 4 == 2 { int(-5, 5, &mut g) } else { 0 };
+                    [0, 1, 2].map(|i| a[i] + (b[i] - a[i]) / 8 * s + (c[i] - a[i]) / 8 * t + off)
+                }
+                _ => [0, 1, 2].map(|i| (a[i] + b[i] + c[i]) / 3 + int(-1000, 1000, &mut g)),
+            };
+            let y = yi.map(|x| x as f64 * S);
+            let r = read_face(v, y);
+            faces += 1;
+            certified += usize::from(r.region == Region::Face);
+            over_floor += usize::from(r.kappa > KAPPA_MOST);
+            // Exactly: each edge's distance, and the face's.
+            let mut truth = Dd::new(f64::INFINITY);
+            for k in 0..3 {
+                let (p0, p1) = (vi[k], vi[(k + 1) % 3]);
+                let e: [i128; 3] = [0, 1, 2].map(|i| (p1[i] - p0[i]) as i128);
+                let f: [i128; 3] = [0, 1, 2].map(|i| (yi[i] - p0[i]) as i128);
+                let dot_i = |x: [i128; 3], z: [i128; 3]| x[0] * z[0] + x[1] * z[1] + x[2] * z[2];
+                let (fe, ee) = (dot_i(f, e), dot_i(e, e));
+                let sq = if ee == 0 || fe <= 0 {
+                    Dd::from_i128(dot_i(f, f))
+                } else if fe >= ee {
+                    let w: [i128; 3] = [0, 1, 2].map(|i| (yi[i] - p1[i]) as i128);
+                    Dd::from_i128(dot_i(w, w))
+                } else {
+                    let x = [f[1] * e[2] - f[2] * e[1], f[2] * e[0] - f[0] * e[2], f[0] * e[1] - f[1] * e[0]];
+                    Dd::from_i128(dot_i(x, x)) / Dd::from_i128(ee)
+                };
+                let exact = sq.sqrt() * dd(S);
+                let (de, err, _, _) = edge(v[k], v[(k + 1) % 3], y);
+                let off = (dd(de) - exact).hi.abs();
+                worst_e = worst_e.max(off / err);
+                assert!(off <= err * (1.0 + two_to(-40)), "Lemma E fails: face {v:?}, point {y:?}, edge {k}: d̂_e {de}, exact {}, e_e {err}", exact.hi);
+                edges += 1;
+                if (exact - truth).hi < 0.0 {
+                    truth = exact;
+                }
+            }
+            let e01: [i128; 3] = [0, 1, 2].map(|i| (b[i] - a[i]) as i128);
+            let e02: [i128; 3] = [0, 1, 2].map(|i| (c[i] - a[i]) as i128);
+            let cr = |x: [i128; 3], z: [i128; 3]| [x[1] * z[2] - x[2] * z[1], x[2] * z[0] - x[0] * z[2], x[0] * z[1] - x[1] * z[0]];
+            let n = cr(e01, e02);
+            let inside = n != [0; 3]
+                && (0..3).all(|k| {
+                    let (p0, p1) = (vi[k], vi[(k + 1) % 3]);
+                    let e: [i128; 3] = [0, 1, 2].map(|i| (p1[i] - p0[i]) as i128);
+                    let gk: [i128; 3] = [0, 1, 2].map(|i| (yi[i] - p0[i]) as i128);
+                    let x = cr(e, gk);
+                    n[0] * x[0] + n[1] * x[1] + n[2] * x[2] > 0
+                });
+            if inside {
+                let f: [i128; 3] = [0, 1, 2].map(|i| (yi[i] - a[i]) as i128);
+                let nf = Dd::from_i128(n[0] * f[0] + n[1] * f[1] + n[2] * f[2]).abs();
+                truth = nf / Dd::from_i128(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt() * dd(S);
+            }
+            assert!(holds(r.lo, r.hi, truth), "a face's interval misses its distance: face {v:?}, point {y:?}: [{}, {}] (d̂ {}, {:?}, κ {}) against {}", r.lo, r.hi, r.distance, r.region, r.kappa, truth.hi);
+            assert!(r.lo <= r.distance && r.distance <= r.hi);
+        }
+    }
+    // (The draw reached what it means to: faces certified, faces over the floor, every edge.)
+    assert!(certified > 1000 && over_floor > 1500 && edges == 3 * faces, "{certified} certified, {over_floor} over the floor, {edges} edges of {faces} readings; worst Lemma E share {worst_e}");
+}
+
+/// A whole number in `[lo, hi]`.
+fn int(lo: i64, hi: i64, g: &mut Rng) -> i64 {
+    lo + (g.next_u64() % (hi - lo + 1) as u64) as i64
+}
+
+// ---- the mesh and the grid ---------------------------------------------------------------
+
+/// A random soup of faces in the unit cube, some long and thin across many cells.
+fn soup(seed: u64, count: usize) -> (Vec<V3>, Vec<u32>) {
+    let mut g = Rng::new(seed, 2);
+    let mut pos = Vec::new();
+    for f in 0..count {
+        let a = [0, 1, 2].map(|_| g.range_f32(0.0, 1.0));
+        let spread = if f % 7 == 0 { 0.8 } else { 0.08 };
+        let b = a.map(|x| x + g.range_f32(-spread, spread));
+        let c = if f % 11 == 0 { a.map(|x| x + g.range_f32(-0.001, 0.001)) } else { a.map(|x| x + g.range_f32(-0.08, 0.08)) };
+        let c = if f % 13 == 0 { b } else { c };
+        pos.extend([a, b, c]);
+    }
+    let idx = (0..pos.len() as u32).collect();
+    (pos, idx)
+}
+
+/// Against reading every face, on seeded random meshes: the same face and `d̂`, to the bit, and
+/// both intervals hold `d̂`.
+#[test]
+fn the_grid_names_the_face_every_face_names_to_the_bit() {
+    for (seed, count, cell) in [(1u64, 400usize, None), (2, 1500, None), (3, 300, Some(0.02)), (4, 200, Some(0.3))] {
+        let (pos, idx) = soup(seed, count);
+        let p = Proximus::with_cell(&pos, &idx, cell).unwrap();
+        let mut g = Rng::new(seed, 9);
+        for _ in 0..1500 {
+            let y = [0, 1, 2].map(|_| f64::from(g.range_f32(-0.3, 1.3)));
+            let (a, b) = (p.nearest(y).unwrap(), p.nearest_by_every_face(y).unwrap());
+            assert_eq!((a.face, a.distance.to_bits(), a.region), (b.face, b.distance.to_bits(), b.region), "seed {seed} at {y:?}");
+            for n in [a, b] {
+                assert!(n.lo <= n.distance && n.distance <= n.hi && n.eta >= n.hi - n.distance && n.eta >= n.distance - n.lo);
+            }
+        }
+    }
+}
+
+/// A long thin face across buckets that is nearer than the face in the query's own cell: the
+/// search must go on past shell 0 to find it (a search stopped one shell early does not).
+#[test]
+fn a_long_thin_face_across_buckets_is_found_past_the_querys_own_cell() {
+    let pos: Vec<V3> = vec![
+        // X: small, in the query's cell, 0.9 above it.
+        [0.45, 0.45, 0.95],
+        [0.55, 0.45, 0.95],
+        [0.5, 0.55, 0.95],
+        // Y: long and thin, in the cells at x = 1.05 only, 0.55 from the query.
+        [1.05, -3.0, 0.0],
+        [1.05, 3.0, 0.0],
+        [1.05, 0.0, 0.1],
+        // An anchor far off, so the grid's corner is at -5.
+        [-5.0, -5.0, -5.0],
+        [-4.9, -5.0, -5.0],
+        [-5.0, -4.9, -5.0],
+    ];
+    let idx: Vec<u32> = (0..9).collect();
+    let p = Proximus::with_cell(&pos, &idx, Some(1.0)).unwrap();
+    assert_eq!(p.cell(), 1.0);
+    let y = [0.5, 0.5, 0.05];
+    let n = p.nearest(y).unwrap();
+    assert_eq!(n.face, 1, "{n:?}");
+    assert_eq!(n.distance.to_bits(), p.nearest_by_every_face(y).unwrap().distance.to_bits());
+}
+
+/// A point on a face (corners and point on a dyadic lattice, so the point is exactly on it): its
+/// distance is within `η_M`.
+#[test]
+fn a_point_on_a_face_is_within_eta_m() {
+    let (pos, idx) = soup(5, 300);
+    // Snap the soup to 2⁻¹⁶ so that dyadic combinations are exact.
+    let pos: Vec<V3> = pos.iter().map(|p| p.map(|x| (x * 65536.0) as i32 as f32 / 65536.0)).collect();
+    let p = Proximus::new(&pos, &idx).unwrap();
+    let mut g = Rng::new(5, 4);
+    for f in 0..300usize {
+        let v = corners_of(&pos, [idx[3 * f], idx[3 * f + 1], idx[3 * f + 2]]);
+        let (i, j) = (g.below(9) as f64, g.below(9) as f64);
+        if i + j > 8.0 {
+            continue;
+        }
+        let y = [0, 1, 2].map(|k| v[0][k] + (v[1][k] - v[0][k]) * (i / 8.0) + (v[2][k] - v[0][k]) * (j / 8.0));
+        let n = p.nearest(y).unwrap();
+        assert!(n.distance <= n.eta && n.lo <= 0.0, "face {f} at {y:?}: {n:?}");
+    }
+}
+
+/// A lat-long ball: points out from its vertices (nearest: the vertex), from its faces' centroids
+/// onto the sphere (nearest: the face's plane, where its foot is inside), and from its edges'
+/// middles onto the sphere (nearest: the edge, where the edge's normal cone holds the point): each
+/// closed-form distance inside the mesh's interval, and the region the closed form's.
+#[test]
+fn a_lat_long_balls_points_hold_their_closed_forms() {
+    let r = 0.5;
+    let (pos, idx) = ball(r, [0.1, -0.2, 0.3], 24, 48, false);
+    let p = Proximus::new(&pos, &idx).unwrap();
+    let c = [0.1, -0.2, 0.3];
+    let (mut corners, mut faces, mut edges) = (0, 0, 0);
+    for v in &pos {
+        let v = d3(*v);
+        let out = sub(v, c);
+        let s = add(v, scale(out, 0.05 / dot(out, out).sqrt()));
+        let n = p.nearest(s).unwrap();
+        let want = dd_segment(s, v, v);
+        assert!(holds(n.lo, n.hi, want), "vertex {v:?}: [{}, {}] misses {}", n.lo, n.hi, want.hi);
+        assert!(matches!(n.region, Region::Corner(_)), "vertex {v:?}: {:?}", n.region);
+        corners += 1;
+    }
+    let t = tris(&idx);
+    let mut edge_faces: BTreeMap<(u32, u32), Vec<usize>> = BTreeMap::new();
+    for (f, tri) in t.iter().enumerate() {
+        let v = corners_of(&pos, *tri);
+        if v[0] == v[1] || v[1] == v[2] || v[2] == v[0] {
+            continue;
+        }
+        for k in 0..3 {
+            let (a, b) = (tri[k], tri[(k + 1) % 3]);
+            edge_faces.entry((a.min(b), a.max(b))).or_default().push(f);
+        }
+        let g = scale(add(add(v[0], v[1]), v[2]), 1.0 / 3.0);
+        let out = sub(g, c);
+        let s = add(c, scale(out, r / dot(out, out).sqrt()));
+        // The foot inside the face (in double-double).
+        let vv = v.map(dd3);
+        let nn = dcross(dsub(vv[1], vv[0]), dsub(vv[2], vv[0]));
+        let inside = (0..3).all(|k| ddot(nn, dcross(dsub(vv[(k + 1) % 3], vv[k]), dsub(dd3(s), vv[k]))).hi > 0.0);
+        if !inside {
+            continue;
+        }
+        let want = dd_plane(s, v);
+        let n = p.nearest(s).unwrap();
+        assert!(holds(n.lo, n.hi, want), "face {f}: [{}, {}] misses {}", n.lo, n.hi, want.hi);
+        faces += 1;
+    }
+    for ((a, b), fs) in &edge_faces {
+        let (va, vb) = (d3(pos[*a as usize]), d3(pos[*b as usize]));
+        let m = scale(add(va, vb), 0.5);
+        let out = sub(m, c);
+        let s = add(c, scale(out, r / dot(out, out).sqrt()));
+        // The point is in the edge's normal cone: its foot on the edge, and every corner of both
+        // faces behind the plane through the foot across the point's direction.
+        let foot = {
+            let e = sub(vb, va);
+            add(va, scale(e, dot(sub(s, va), e) / dot(e, e)))
+        };
+        let dir = sub(s, foot);
+        let held = fs.iter().all(|&f| t[f].iter().all(|&w| dot(dir, sub(d3(pos[w as usize]), foot)) < -1e-12 || w == *a || w == *b));
+        if !held || fs.len() != 2 {
+            continue;
+        }
+        let want = dd_segment(s, va, vb);
+        let n = p.nearest(s).unwrap();
+        assert!(holds(n.lo, n.hi, want), "edge {a}-{b}: [{}, {}] misses {}", n.lo, n.hi, want.hi);
+        assert!(matches!(n.region, Region::Edge(_)), "edge {a}-{b}: {:?}", n.region);
+        edges += 1;
+    }
+    assert!(corners == pos.len() && faces > 1500 && edges > 1500, "{corners} vertices, {faces} faces, {edges} edges read");
+}
+
+// ---- rays --------------------------------------------------------------------------------
+
+/// A ray through a shared edge and a ray through a shared corner each hit once.
+#[test]
+fn a_ray_through_a_shared_edge_or_a_corner_hits_once() {
+    // A square of two faces sharing its diagonal, and a fan of six about the origin.
+    let pos: Vec<V3> = vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]];
+    let idx = vec![0, 1, 2, 0, 2, 3];
+    let p = Proximus::new(&pos, &idx).unwrap();
+    for (o, d) in [([0.5, 0.5, 1.0], [0.0, 0.0, -1.0]), ([0.25, 0.25, -1.0], [0.0, 0.0, 1.0]), ([0.0, 0.0, 1.0], [0.6, 0.6, -1.0])] {
+        let h = p.hits(o, d, 10.0).unwrap();
+        assert_eq!(h.count, 1, "the square's diagonal from {o:?} along {d:?}");
+    }
+    let mut fan: Vec<V3> = vec![[0.0, 0.0, 0.0]];
+    for j in 0..6 {
+        let (s, c) = dmath::sin_cos_f64(std::f64::consts::PI * j as f64 / 3.0);
+        fan.push([c as f32, s as f32, 0.0]);
+    }
+    let fi: Vec<u32> = (0..6u32).flat_map(|j| [0, 1 + j, 1 + (j + 1) % 6]).collect();
+    let p = Proximus::new(&fan, &fi).unwrap();
+    for d in [[0.0, 0.0, -1.0], [0.0, 0.0, 1.0], [1.0, 0.0, -1.0], [-1.0, 0.0, -1.0], [0.0, 1.0, -1.0], [0.0, -1.0, 1.0]] {
+        let o = scale(d, -1.0);
+        let h = p.hits(o, d, 2.0).unwrap();
+        assert_eq!(h.count, 1, "the fan's corner along {d:?}");
+    }
+    // Through each corner of a closed ball, from its centre: out once; from outside: in and out.
+    let c = [0.0, 0.0, 0.0];
+    let (pos, idx) = ball(0.5, c, 12, 24, false);
+    let p = Proximus::new(&pos, &idx).unwrap();
+    for v in &pos {
+        let v = d3(*v);
+        let h = p.hits(c, v, 1.5).unwrap();
+        assert_eq!(h.count, 1, "out through {v:?}");
+        assert!(!h.first.unwrap().entering);
+        let h = p.hits(scale(v, 2.0), scale(v, -1.0), 3.5).unwrap();
+        assert_eq!(h.count, 2, "in and out through {v:?}");
+        assert!(h.first.unwrap().entering && (h.first.unwrap().t - 1.0).abs() < 1e-6);
+    }
+}
+
+// ---- the winding number ------------------------------------------------------------------
+
+/// A closed ball: 1 inside, 0 outside, not judged on its surface; two balls wound alike, one inside
+/// the other: wrapped 2 times inside the inner; a ball wound inside out: wrapped −1 times inside.
+#[test]
+fn the_winding_number_is_judged_and_a_wrapping_is_named() {
+    let c = [0.0, 0.0, 0.0];
+    let (pos, idx) = ball(0.5, c, 16, 32, false);
+    let p = Proximus::new(&pos, &idx).unwrap();
+    assert_eq!(p.side([0.05, 0.02, -0.1]).unwrap().judged, Judged::Inside);
+    assert_eq!(p.side([0.9, 0.0, 0.0]).unwrap().judged, Judged::Outside);
+    assert_eq!(p.side(d3(pos[5])).unwrap().judged, Judged::NotJudged(Unjudged::NearFace));
+    let (mut pos2, mut idx2) = (pos.clone(), idx.clone());
+    let (inner, ii) = ball(0.25, c, 10, 20, false);
+    let base = pos2.len() as u32;
+    pos2.extend(inner);
+    idx2.extend(ii.iter().map(|i| i + base));
+    let p = Proximus::new(&pos2, &idx2).unwrap();
+    assert_eq!(p.side([0.01, 0.0, 0.02]).unwrap().judged, Judged::Wrapped { times: 2 });
+    assert_eq!(p.side([0.4, 0.0, 0.0]).unwrap().judged, Judged::Inside);
+    let (pos3, idx3) = ball(0.5, c, 16, 32, true);
+    let p = Proximus::new(&pos3, &idx3).unwrap();
+    assert_eq!(p.side([0.05, 0.02, -0.1]).unwrap().judged, Judged::Wrapped { times: -1 });
+    assert_eq!(p.side([0.9, 0.0, 0.0]).unwrap().judged, Judged::Outside);
+}
+
+// ---- refusals ----------------------------------------------------------------------------
+
+/// Every refusal by name, with its numbers.
+#[test]
+fn every_refusal_is_named() {
+    let pos: Vec<V3> = vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+    assert_eq!(Proximus::new(&pos, &[0, 1]).err(), Some(Refused::NotTriangles { indices: 2 }));
+    assert_eq!(Proximus::new(&pos, &[]).err(), Some(Refused::NoTriangles));
+    assert_eq!(Proximus::new(&pos, &[0, 1, 3]).err(), Some(Refused::IndexOutOfRange { face: 0, index: 3, vertices: 3 }));
+    let bad: Vec<V3> = vec![[0.0; 3], [f32::NAN, 0.0, 0.0], [0.0, 1.0, 0.0]];
+    assert_eq!(Proximus::new(&bad, &[0, 1, 2]).err().map(|e| e.code()), Some("bad_corner"));
+    let far: Vec<V3> = vec![[0.0; 3], [1e8, 0.0, 0.0], [0.0, 1.0, 0.0]];
+    assert_eq!(Proximus::new(&far, &[0, 1, 2]).err().map(|e| e.code()), Some("bad_corner"));
+    let idx = [0, 1, 2];
+    let p = Proximus::new(&pos, &idx).unwrap();
+    assert_eq!(p.nearest([f64::NAN, 0.0, 0.0]).err(), Some(Refused::BadQuery { what: "point" }));
+    assert_eq!(p.nearest([1e9, 0.0, 0.0]).err(), Some(Refused::BadQuery { what: "point" }));
+    assert_eq!(p.hits([0.0; 3], [0.0; 3], 1.0).err(), Some(Refused::BadQuery { what: "direction" }));
+    assert_eq!(p.hits([0.0; 3], [0.0, 0.0, 1.0], f64::INFINITY).err(), Some(Refused::BadQuery { what: "t_max" }));
+    assert_eq!(p.nearest_within([0.2, 0.2, 1.0], 1).err().map(|e| e.code()), Some("too_much_work"));
+    assert_eq!(p.hits_within([0.2, 0.2, 1.0], [0.0, 0.0, -1.0], 2.0, 1).err().map(|e| e.code()), Some("too_much_work"));
+}
+
+// ---- the engine's own meshes -------------------------------------------------------------
+
+fn style() -> crate::Style {
+    crate::Style::parse(r##"{ "style": "t", "palette": { "dark": "#202020" }, "materials": { "skin": { "color": "#c8a08a", "roughness": 0.7 } } }"##).unwrap()
+}
+
+/// The median man at the least resolution a person is built at: its finest level.
+fn coarse_person() -> crate::mesh::MeshData {
+    let man = Homo::new(&Body::typical(Sex::Male), &homo::SHAPING);
+    let shape = man.recipe(homo::LEAST_RESOLUTION);
+    let text = format!(r#"{{ "name": "homo", "lods": [], "parts": [ {{ "name": "flesh", "material": "skin", "shape": {shape} }} ] }}"#);
+    let s = style();
+    let lib = BTreeMap::new();
+    crate::build(&text, &crate::BuildParams { library: Some(&lib), ..crate::BuildParams::new(&s) }).unwrap().lods[0].clone()
+}
+
+fn two_balls() -> crate::shape::Shape {
+    let prim = |p: Prim, at: V3| {
+        let mut n = SdfNode { kind: Kind::Prim(p), m: Modifiers::default() };
+        n.m.at = at;
+        n
+    };
+    let tree = SdfNode {
+        kind: Kind::Group { op: Combine::Union, kids: vec![prim(Prim::Sphere { radius: 0.3 }, [-0.2, 0.0, 0.0]), prim(Prim::Sphere { radius: 0.3 }, [0.2, 0.0, 0.0])], smooth: 0.1 },
+        m: Modifiers::default(),
+    };
+    let opt = MeshOptions { resolution: 48, bounds: None, seed: 1, max_triangles: 400_000, max_work: sdf::MAX_WORK, color: [1.0; 4] };
+    sdf::mesh(&tree, &opt).unwrap().0
+}
+
+/// On a sculpt and on a person's mesh at a coarse level: 1,500 deterministic points each (near the
+/// vertices, either side, and anywhere in the box), the grid's face and `d̂` the same, to the bit,
+/// as reading every face.
+#[test]
+fn on_the_engines_own_meshes_the_grid_agrees_with_every_face() {
+    let sculpt = two_balls();
+    let sculpt_idx: Vec<u32> = sculpt.tris.as_flattened().to_vec();
+    let person = coarse_person();
+    for (name, pos, idx) in [("two balls", &sculpt.positions, &sculpt_idx), ("person", &person.positions, &person.indices)] {
+        let p = Proximus::new(pos, idx).unwrap();
+        let mut g = Rng::named(11, name);
+        let (lo, hi) = (p.lo, p.hi);
+        for k in 0..1500 {
+            let y = if k % 3 == 2 {
+                [0, 1, 2].map(|i| lo[i] - 0.05 + (hi[i] - lo[i] + 0.1) * f64::from(g.f32()))
+            } else {
+                let v = d3(pos[g.below(pos.len() as u32) as usize]);
+                [0, 1, 2].map(|i| v[i] + f64::from(g.range_f32(-0.03, 0.03)))
+            };
+            let (a, b) = (p.nearest(y).unwrap(), p.nearest_by_every_face(y).unwrap());
+            assert_eq!((a.face, a.distance.to_bits()), (b.face, b.distance.to_bits()), "{name} at {y:?}");
+            assert!(a.lo <= a.distance && a.distance <= a.hi && a.eta < 1e-6, "{name} at {y:?}: {a:?}");
+        }
+    }
+}

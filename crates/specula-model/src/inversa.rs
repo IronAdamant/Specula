@@ -376,13 +376,27 @@ struct Piece {
 /// sum of their solid angles over 4π (Van Oosterom and Strackee's formula), ±1 inside a closed
 /// piece and 0 outside.
 fn winding(positions: &[V3], tris: &[(u32, [u32; 3])], way: &[u8], faces: &[u32], q: D3) -> f64 {
+    winding_number(
+        q,
+        faces.iter().map(|&f| {
+            let mut t = tris[f as usize].1;
+            if way[f as usize] == 1 {
+                t.swap(1, 2);
+            }
+            t.map(|v| d3(positions[v as usize]))
+        }),
+    )
+}
+
+/// **The crate's one winding number** (NERVUS.md 8a, part 2: shared, not copied): the winding
+/// number about `q` of triangles given by their corners as wound, the sum of their signed solid
+/// angles over 4π (Van Oosterom and Strackee's formula, with `dmath::atan2_f64`), summed in the
+/// order given. An integer for a closed, consistently wound mesh away from it: 1 inside an
+/// outward-wound one, 0 outside. [`by_winding`] and `nervus::proximus` both read it.
+pub(crate) fn winding_number(q: D3, triangles: impl Iterator<Item = [D3; 3]>) -> f64 {
     let mut sum = 0.0f64;
-    for &f in faces {
-        let mut t = tris[f as usize].1;
-        if way[f as usize] == 1 {
-            t.swap(1, 2);
-        }
-        let [a, b, c] = t.map(|v| sub(d3(positions[v as usize]), q));
+    for t in triangles {
+        let [a, b, c] = t.map(|p| sub(p, q));
         let (la, lb, lc) = (len(a), len(b), len(c));
         let num = dot(a, cross(b, c));
         let den = la * lb * lc + dot(a, b) * lc + dot(a, c) * lb + dot(b, c) * la;
