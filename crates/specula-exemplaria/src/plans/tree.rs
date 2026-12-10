@@ -20,8 +20,9 @@
 //!
 //! **Whole at every number inside its range** (docs/design/EXEMPLARIA.md, "For the plans'
 //! lanes"): the generator's wood is a union of closed tubes, each starting inside its parent
-//! (its radius by the pipe rule, at most 0.85 of what its parent's polygon holds, or the
-//! generator's least, 25 µm), so no number moves a face onto another; the ranges below are the
+//! (its radius by the pipe rule, at most 0.85 of what its parent's polygon holds; a branch
+//! thinner where it leaves than the generator's least ring, `specula_model::tree::MIN_RADIUS`,
+//! 0.1 mm, is left off), so no number moves a face onto another; the ranges below are the
 //! generator's own limits (`specula_model::tree`, a test holds them inside), each where its
 //! geometry stops being a tree or a position no longer holds a recipe's step: a height from
 //! 5 cm to 200 m, a trunk from 1 mm to 20 m, a crown from 1 cm, an angle to 175° from its
