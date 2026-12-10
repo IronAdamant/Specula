@@ -3308,7 +3308,11 @@ difference ±1). The rule is applied the same way to P5, P6, P11, F5 and F6; Rob
 by ±0.5 at every printed Table A coordinate (the tragion's and the infraorbitale's included, so the levelling angle too), the ratio taken at the 2⁸ corners of that box (build item (a) computes them; the lead's decision, 2026-12-07). **A number whose default a source contradicts, not yet
 resolved, carries no source range** (P1, F3, P18: "unresolved", with the text item that resolves
 it; the lead's decision, 2026-12-07). A range's end that breaks a validity relation is cut where the
-relation holds, and the cut is said. No end below breaks one, so no cut is made; the first draft's
+relation holds, and the cut is said. Where the relation's bound is another node of the same face, so
+that it differs from body to body, no cut is computed: the range is printed whole, the relation is
+attached and refuses on each body by name, and that is said at the number (the brow's `orbit_height`
+under R4, "The brow's own rule"; the lead's decision of 2026-12-10, written by the lead, not
+reviewed). No end below breaks one, so no cut is made; the first draft's
 cut of P1's range at the sellion-deepest relation went with that range.
 
 **The table.** Millimetres unless said; man; woman. `T`-frame values are section 4's (the item's f64,
@@ -4578,7 +4582,8 @@ engine's own; request 13 found no usable source), so with the glabella raised th
 stands 3.41; 2.66 **below** the glabella, where it stood 9.58; 10.92 above. Nothing in the plan
 refuses it. Whether the brow hangs from the glabella, the sellion or the pupil is not decided
 here. **Proposed as text since: "The brow's own rule", the last part before section 12 (round 1
-reviewed, "fix first"; rewritten on the lead's decision of 2026-12-10, not re-reviewed).**
+reviewed, "fix first"; rewritten on the lead's decision of 2026-12-10; round 2 reviewed, "fix
+first", its four fixes made and checked by the lead from the diff).**
 
 K8. *What the per-body corner costs.* The eyes, and with K2 to K4 the whole face, now ride on
 `y_E`, which runs 8.93 to 25.89; 8.06 to 27.63 above the tragion over the grid and falls with
