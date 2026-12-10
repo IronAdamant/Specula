@@ -3720,13 +3720,14 @@ ends, 4 at `scatter`, 5 in S5, 6 in deferral (iii).
 
 ## Wind, as numbers
 
-Status: **first review (`C:/lv/lanes/rev-fxnum2/1/REPORT.md`): fix first; the fixes made in one
-round on the lead's decisions of 2026-12-10; not re-reviewed.** Nothing of it is built. Written
+Status: **first review (`C:/lv/lanes/rev-fxnum2/1/REPORT.md`): fix first; fixed in two rounds on the
+lead's decisions of 2026-12-10 and 2026-12-11; not re-reviewed.** Nothing of it is built. Written
 2026-12-10 (lane `m6-fx-fulgur`) in one section with the lightning and reviewed with it; the
 lightning half is the section above and is not part of this text. The review would have this text
-built after its fixes ("build from it" for W1 corrected, W2 and the wind half of W5); what is left
-for the lead before W5 can be built is "What is left", at the end. Every figure below is recomputed
-in `C:/lv/lanes/ventus/1/ventus.py` (output `ventus.out`; not committed), with g = 9.80665 m/s².
+built after its fixes ("build from it" for W1 corrected, W2 and the wind half of W5); what is still
+left is "What is left", at the end, each with what it waits for. Round 1's figures are recomputed in
+`C:/lv/lanes/ventus/1/ventus.py` (output `ventus.out`), round 2's in `C:/lv/lanes/ventus/2/ventus2.py`
+(output `ventus2.out`); neither is committed. g = 9.80665 m/s².
 
 **Round 1's review, finding by finding** (its wind findings; the others were the lightning's): 5
 (the gust's time and the whirlwind's rim refuse corners of their own boxes) is two holds, "`gust_time`,
@@ -3734,11 +3735,22 @@ a hold" and "The rim, a hold", each shown at every corner of its box under "At e
 no corner is refused; 6 (the schema) is every table below: each argument's nature, its `means`, its
 `source` and `range_from` apart, the constants' mechanical names, the measures as `MeasureValue`
 kinds given and drawn, and the unsourced list's rows, with every citation checked against its file
-by 1(a)'s grammar and those that do not resolve said where they stand ("What is left", (a)); 8 (W1's
-premise and its first seed) is "One unit, and what it drives" and the items W1a to W1c; 9 (the reason
-given for the linear lag) is "The drift of a thing that falls", recomputed, and question 7, answered.
-Its point (d) on lightning's realism and the flash findings are the lightning's; "Nothing in wind
-flashes by design" below says what holds the wind's entries.
+by 1(a)'s grammar; 8 (W1's premise and its first seed) is "One unit, and what it drives" and the
+items W1a to W1c; 9 (the reason given for the linear lag) is "The drift of a thing that falls",
+recomputed, and question 7, answered. Its point (d) on lightning's realism and the flash findings are
+the lightning's; "Nothing in wind flashes by design" below says what holds the wind's entries.
+
+**Round 2, on the lead's answers of 2026-12-11** to round 1's "What is left" and question 5. (a) G1
+is cited once the grammar reads a numbered heading: build item W0, a row of the schema's, with the
+sentence its coder adds to "Each number's source"; G1 is not changed, and until W0 is built `beaufort`
+stays `unsourced`. (b) `direction` is where the air goes, as `world_env.wind.direction` is, turned by
+the engine's yaw; a measure `from_deg` gives where it comes from. (c) `size` scales the drawn
+particles only, in all three entries, through a look edit that replaces `froude` for them; both holds
+are written on the arguments as given, and every corner is recomputed: no extent or speed reaches its
+limit, and no "held at" note is needed. (d) The gust's motion is a Scintilla change deferred to a
+text of its own; `wind_gust` waits for it whole, and `leaves` and `whirlwind`, with the shared
+measures, do not. (e) `Unit` gains `Pa` and `s/m` in the row that first uses them. Question 5 is
+answered as proposed. W2b is dropped (c), and the build list's W5a and W5b are re-cut (d).
 
 The owner, 2026-12-10: "as for effects like lightning, fire, wind blow and all. Good to see it in code
 but also. I'd like you to use numbers as well so you have something to generate them in the near
@@ -3780,14 +3792,14 @@ Elementa is not an entry, and the code keeps its own names:
 
 | Constant | Value | Unit | Source |
 |---|---|---|---|
-| `elementa.law.k_wind` (`K_WIND`, `sim.rs:17`) | 0.25 | per m/s | own: "a 4 m/s wind (strength 1, a breeze) doubles the heat given downwind" ("Elementa's numbers") |
+| `elementa.law.k_wind` (`K_WIND`, `sim.rs:17`) | 0.25 | s/m | own: "a 4 m/s wind (strength 1, a breeze) doubles the heat given downwind" ("Elementa's numbers") |
 | `elementa.ember.wind_least` (`EMBER_WIND`, `:43`) | 1 | m/s | own: "calm air carries none" (the same table's ember row) |
 | `elementa.ember.reach` (`EMBER_M`, `:41`) | 3 | m | own, unwritten: the ember row gives the value, and its reason speaks of heat and calm air, not of the throw |
-| `elementa.ember.wind_gain` (the `0.25` in `ember_at`, `:1459`) | 0.25 | per m/s | own: the throw grows in steps of a 4 m/s wind, `min(wind / 4 m/s, 4)` ("Elementa as built"); in m/s, not the strength's unit |
+| `elementa.ember.wind_gain` (the `0.25` in `ember_at`, `:1459`) | 0.25 | s/m | own: the throw grows in steps of a 4 m/s wind, `min(wind / 4 m/s, 4)` ("Elementa as built"); in m/s, not the strength's unit |
 | `elementa.ember.wind_most` (the `4.0` of `.min(4.0)`, `:1459`) | 4 | ratio | own, unwritten: no reason is written for the cap |
 | `elementa.law.max_wind` (`MAX_WIND`, `:45`) | 64 | m/s | limit: `set_wind` refuses a faster wind (`sim.rs:1028`) |
 
-`Unit` has no "per m/s" ("What is left", (e)).
+`s/m` (per m/s) is a unit `Unit` gains in W5b, with `Pa` (the lead, 2026-12-11, on round 1's (e)).
 
 **A known difference, not changed in this slice** (decision 3). Elementa is given the steady wind,
 `strength × WIND_M_PER_S` with no envelope (stage 6). Particles drift under the gust envelope
@@ -3805,15 +3817,34 @@ the world's settings, not an entry's arguments, so they carry no `Arg` fields.
 | `gust` | ratio | 0 .. 1 | the envelope above: ±40 % at 1, a period of 1 / 0.07 = 14.3 s; its two numbers are Scintilla's (`wind_at`) and the foliage's (`frame.glsl`), not an entry's |
 | `frequency` | hz | 0 .. 4 | the foliage's sway only |
 
-**Measures of a wind of speed `u`.** These are functions the three entries share (W5a). Each entry
-reports them at its own speed: the gust at its peak, the whirlwind at its rim.
+**The engine's convention for a wind's direction** (the lead, 2026-12-11, on round 1's (b)): the
+way the air goes. `world_env.wind.direction` is a vector, "`direction [x,y,z] -1..1` (its horizontal
+part)" in the tool's schema (`crates/specula/src/tools.rs:2796`), and `wind_at` drifts a particle
+along that horizontal part, made unit length, times the strength (`eval.rs:276-289`: `[direction[0]
+* k, 0.0, direction[2] * k]`, `k` positive). Neither names an angle: the world's wind has no zero
+and no sense of turning. An entry's `direction` in degrees is therefore turned into that vector by the
+engine's yaw about +Y, the one angle about the vertical the engine already has (`specula-locus`
+`geom.rs:19-22`, `yaw_axes`: `R(yaw)·Z = (sin, cos)` in (x, z)): the angle θ is the vector
+`(sin θ, 0, cos θ)`, so 0 is +Z, 90 is +X, 180 is −Z and 270 is −X. It is read in the frame the effect
+is placed in, as every emitter's direction is (`eval.rs:76`), and so in the world's when it is placed
+unturned. This is the choice that changes least (round 2): no new axis, and the vector it gives is
+what `world_env.wind.direction` would be set to for the same air.
+
+**Measures of a wind of speed `u`.** These are functions the three entries share (W5b, the first
+item that uses them). Each entry reports them at its own speed: the gust at its peak, the whirlwind at
+its rim.
 
 | Measure | Unit; kind | Formula | Values | Source |
 |---|---|---|---|---|
-| `beaufort` | count; `Num` | the force whose interval of the wind at 10 m holds `u`, rounded to 0.1 m/s | 4 m/s: 3 (3.4 .. 5.4); 8: 5 (8.0 .. 10.7); 16: 7 (13.9 .. 17.1); 22.4: 9 (20.8 .. 24.4); 32.6: 11 (28.5 .. 32.6) | unsourced until (a): G1 section 6's table (W8 and W9; its rows `Gentle breeze` and the rest) gives every interval, but its heading, `## 6. Wave height against wind, and the Beaufort table`, is no id, so 1(a)'s grammar finds no section in G1 to cite |
-| `at_1m` | m/s; `Num` | `u × (1/10)^(1/7) = 0.7197 u`, with `u` read as the wind at 10 m (question 5) | 4: 2.88; 8: 5.76; 16: 11.52 | calc: J23-6's power law, α = 1/7 |
-| `pressure` | Pa; `Num` | `q = ½ ρ u²`, ρ = 1.225 kg/m³ | 4: 9.8; 8: 39.2; 16: 156.8; 32.6: 650.9 | calc: J23-1's sea-level density. J4's `F_D = ½ ρ C A v²` stands in J4's opening paragraph, under no section, so it cannot be cited. `Unit` has no Pa ((e)) |
+| `beaufort` | count; `Num` | the force whose interval of the wind at 10 m holds `u`, rounded to 0.1 m/s | 4 m/s: 3 (3.4 .. 5.4); 8: 5 (8.0 .. 10.7); 16: 7 (13.9 .. 17.1); 22.4: 9 (20.8 .. 24.4); 32.6: 11 (28.5 .. 32.6) | unsourced until W0 is built; then `calc: the force whose interval in G1-6's table holds u`, its tag `G1-6` resolved as a tag is (`fontes::resolve_tag`, no row). G1-6 gives the intervals (from W8 and W9), but its rows cannot be a `Filed` row: their first cells are the forces' numbers (`3`, `11`), one word each, under 1(a)'s two words and six characters |
+| `at_1m` | m/s; `Num` | `u × (1/10)^(1/7) = 0.7197 u`, with `u` read as the wind at 10 m (question 5, answered) | 4: 2.88; 8: 5.76; 16: 11.52 | calc: J23-6's power law, α = 1/7 |
+| `pressure` | Pa; `Num` | `q = ½ ρ u²`, ρ = 1.225 kg/m³ | 4: 9.8; 8: 39.2; 16: 156.8; 32.6: 650.9 | calc: J23-1's sea-level density. J4's `F_D = ½ ρ C A v²` stands in J4's opening paragraph, under no section, so it cannot be cited |
 | `lean` | ratio; `Num` | `1 + elementa.law.k_wind × u` | 4: 2; 8: 3; 16: 5; 32.6: 9.15 | own: Elementa's downwind lean ("Elementa as built"), with no other wind in the world |
+
+**The wind's height** (question 5, answered by the lead, 2026-12-11, as proposed):
+`strength × WIND_M_PER_S` is read as the wind at 10 m for the `beaufort` measure only, `at_1m` is
+reported beside it, and the simulation gets no height profile now (Elementa's numbers were chosen for
+"a 4 m/s wind" with no height).
 
 **What the world's wind drives, as built.** Particles of emitters with a `wind` factor drift with
 it (`eval.rs`, E8): the drift is the wind integrated over the particle's age, times the factor, with
@@ -3834,6 +3865,34 @@ model. The linear lag is the nearer of the two closed forms, and because it is l
 closed form over `eval::Wind`'s changes, which no quadratic does (W2). Source: calc: J19-4's terminal
 speed, `v_t = √(2 m g / (ρ A C_d))`; the lag's form is the engine's own.
 
+### What `size` scales: the look only
+
+The lead, 2026-12-11, on round 1's (c), for all three entries: `size` scales **the drawn particles
+only**: each emitter's particle size, and a streak's drawn length as a particle (its width is the
+particle's size). It never scales the gust's box or `length`, the leaves' `area`, the whirlwind's
+`radius` or `height`, any speed, any turn or any time. The count of particles is not scaled either:
+no entry's look needs it, since the box, the area and the column are the same at every `size`.
+
+- **The edit the composer uses.** `froude` (`edit.rs:98-150`) is not applied to these entries, nor
+  is `thin_clouds` (`compose.rs:437`, whose premise is a volume made larger). In their place the
+  composer (`compose.rs:433-436`) calls a look edit, `edit::look_size(effect, s, notes)` (new, in
+  `edit.rs`), which multiplies each emitter's `size` by `s` and its `stretch` by `s` and nothing else,
+  held to the same bounds as `froude` holds them (`MAX_SIZE` 50; `stretch` 0 .. 1 s,
+  `effect.rs:766`). The composer chooses it when the entry's `Made` says `look_size: true`, a field
+  `Made::of` sets false (`compose.rs:53-55`, the only place a `Made` is built), so no other entry
+  changes. This is lightning's arrangement in another form: there `froude` is kept and holds a beam
+  emitter's times (L5a); here no number of these emitters but the drawn particle's is `size`'s.
+- **So no physical number passes a limit by `size`**: no extent reaches `MAX_EXTENT` 100 and no speed
+  `MAX_SPEED` 100 (`effect.rs:19`, `:30`), and `size` enters neither hold ("At every corner").
+- **Each entry's `size` row** carries the sentence "scales the drawn particles only: their size and a
+  streak's length; no extent, speed, turn or time", printed in the entry's own `about` (as L5a prints
+  lightning's, `Entry.about`, `catalogue.rs:82`, `:147`), since the shared `SIZE`'s `about` ("a
+  uniform scale, with time as the square root", `table.rs:185`) is false of these entries.
+- **`orbit_deg` is not scaled**, because nothing physical is: the whirlwind turns at `turn_used` at
+  every `size`. Beside this: `froude_emitter` scales `spin_deg` by 1/√`size` (`edit.rs:118`) and not
+  `orbit_deg`, and after W2 would not scale `wind_lag` either; that is a gap in `froude` for entries
+  that do scale by size, owed outside this section, and wind does not meet it.
+
 ### `wind_gust`: a gust that passes
 
 A oneshot: air that rises to a peak and falls again over a box, drawn as streaks and debris, with
@@ -3851,8 +3910,8 @@ needs a speed of travel of its own, which no filed source gives.
 
 | Argument | Unit | Nature | Default (source) | Range (`range_from`) | `means` |
 |---|---|---|---|---|---|
-| `speed` | m/s | physical | 8 (own: twice the strength-1 breeze, force 5 by G1 section 6, which cannot be cited: (a)) | 0.5 .. 32.6 (own: 0.5 unwritten; 32.6 the top of force 11, the last force with an upper bound, by G1 section 6: (a)) | `Calculated`: the air's speed at the gust's peak, everywhere in its box, read as J23-6's `u` at 10 m for `beaufort` (question 5) |
-| `direction` | deg | physical | 0 (own, unwritten) | 0 .. 360 (own: a full turn) | `Unsourced`: which way the air goes. Which way 0 points, and whether the angle names where the air goes or where it comes from, is not written ((b)) |
+| `speed` | m/s | physical | 8 (own: twice the strength-1 breeze, force 5 by G1 section 6, cited as G1-6 once W0 is built) | 0.5 .. 32.6 (own: 0.5 unwritten; 32.6 the top of force 11, the last force with an upper bound, by G1 section 6, as the default's) | `Calculated`: the air's speed at the gust's peak, everywhere in its box, read as J23-6's `u` at 10 m for `beaufort` (question 5) |
+| `direction` | deg | physical | 0 (own, unwritten) | 0 .. 360 (own: a full turn) | `Own`: "the engine's convention for a wind's direction, `world_env.wind`": the way the air goes, the vector `(sin θ, 0, cos θ)` in the effect's frame (0 is +Z, 90 is +X), as under "The engine's convention for a wind's direction" |
 | `length` | m | physical | 8 (own, unwritten) | 1 .. 50 (own, unwritten) | `Unsourced`: the run of the air, how far a mote carried by the whole gust moves when `gust_time` holds nothing. No filed source gives a gust's run |
 | `width` | m | look | 4 (own: half the run, so that a gust reads as a stream; the box is `length` along, `width` across and `width / 2` high from where it stands) | 0.5 .. 50 (own, unwritten) | |
 | `streaks` | count | look | 30 (own, unwritten) | 0 .. 200 (own, unwritten) | |
@@ -3861,33 +3920,32 @@ needs a speed of travel of its own, which no filed source gives.
 
 The common arguments are `table::args_of`'s: `size`, `intensity`, `plane` and `seed`. There is no
 `light`, and no `sound` or `volume`: the gust has no light, and its sound is W6's. `size` scales the
-drawing as `compose.rs:433-436` applies it today, by Froude (`edit.rs:98-150`): lengths × `size`,
-times and speeds × √`size`. What that does at `size` 10 is (c). `wind_gust` is on the unsourced
-list for `length` and `direction`.
+drawn particles only ("What `size` scales"): `width`, though a look, is the box's and is not scaled.
+`wind_gust` is on the unsourced list for `length`.
 
-**`gust_time`, a hold** (the lead's decision 1 on finding 5; the schema's rule, 1(g)'s last
-sentence: what one number does to another is an `Auto` default or a hold said in a measure's
-`outside`, never a refusal). The gust's time as drawn is
+**`gust_time`, a hold** (the lead's decision 1 on finding 5, written on the arguments as given by the
+lead's answer (c) of 2026-12-11; the schema's rule, 1(g)'s last sentence: what one number does to
+another is an `Auto` default or a hold said in a measure's `outside`, never a refusal). The gust's
+time is
 
-    T_drawn = clamp(2 × length / speed × √size, wind_gust.law.time_least, wind_gust.law.time_most)
-            = clamp(2 × length / speed × √size, 0.5 s, 10 s)
+    T = clamp(2 × length / speed, wind_gust.law.time_least, wind_gust.law.time_most)
+      = clamp(2 × length / speed, 0.5 s, 10 s)
 
-The composer writes the profile's times as `T_drawn / √size`, so that Froude's √`size`
-(`compose.rs:435`) lands on `T_drawn`, as lightning's drawn width is written divided by `size`.
+The composer writes the profile's times as `T`: no Froude scaling reaches them ("What `size`
+scales").
 
-- **What it keeps:** the peak speed (drawn `speed × √size`) and the box (`length × size` along,
-  `width × size` across).
-- **What follows from it:** the run, `speed × √size × T_drawn / 2`, which is `length × size`
-  whenever the hold does not act.
+- **What it keeps:** the peak speed (`speed`) and the box (`length` along, `width` across).
+- **What follows from it:** the run, `speed × T / 2`, which is `length` whenever the hold does not
+  act.
 - **Why the speed is kept, and not the run:** the speed is what every measure a game asks of a wind
   reads (`beaufort`, `pressure`, `lean`, stage 9's push). A gale held into its time stays a gale.
   Keeping the run instead would have turned a 1 m gust of 32.6 m/s into a 4 m/s breeze.
-- **When it acts:** only when the unheld time is strictly outside [0.5, 10] s, compared in `f64`.
-  At `size` 1 that is where `length / speed` is under 0.25 s or over 5 s. At the defaults `T` is 2 s
-  and nothing is held.
+- **When it acts:** only when `2 × length / speed` is strictly outside [0.5, 10] s, compared in
+  `f64`: where `length / speed` is under 0.25 s or over 5 s, at every `size`. At the defaults `T` is
+  2 s and nothing is held.
 
 The limit at 10 s also keeps a streak, which lives at most the gust's time, within `MAX_LIFETIME`
-(10 s) at every `size`.
+(10 s).
 
 **Named constants:**
 
@@ -3904,24 +3962,27 @@ derives.
 **What it drives.** Its streaks are tracers: born uniformly in its box over `0 .. T`, each moves
 `x(t) − x(t₀)` from its birth `t₀` (the closed form above). Its debris moves in the same air with the
 lag of `fall` (`τ = fall / g`, 0.306 s at the default). How a Scintilla emitter draws either motion is
-(d). **Not today:** other effects' particles, Elementa's lean, and bodies. `eval::Wind` holds only
-the world's wind (one history of changes), and Elementa reads only `set_wind`. A gust reaches them as
-stage 9's wind zone: its `u(t)` over its box, in m/s, added to the world's wind there. Elementa's lean
-takes that through `elementa.law.k_wind` unchanged, and how a body is pushed is stage 9's. For other
-effects' particles, `eval::Wind` would need a local term, which is not designed here.
+deferral (d), below. **Not today:** other effects' particles, Elementa's lean, and bodies.
+`eval::Wind` holds only the world's wind (one history of changes), and Elementa reads only
+`set_wind`. A gust reaches them as stage 9's wind zone: its `u(t)` over its box, in m/s, added to the
+world's wind there. Elementa's lean takes that through `elementa.law.k_wind` unchanged, and how a body
+is pushed is stage 9's. For other effects' particles, `eval::Wind` would need a local term, which is
+not designed here.
 
-**Measures.** Closed form, before composing: given at `size` 1, drawn as the composer draws. Every
-measure is `MeasureValue::Num`.
+**Measures.** Closed form, before composing: given, and drawn as the composer draws. Every measure
+is `MeasureValue::Num`. Only `streak_m` differs between the two, since only the drawn particles
+follow `size`.
 
 | Measure | Unit | Given | Drawn | At the defaults | Source |
 |---|---|---|---|---|---|
-| `gust_s` | s | `2 × length / speed` | `T_drawn`; `outside`, when the hold acts: "held: X s from the arguments, Y s used" | 2 | own: the profile's |
-| `run_m` | m | `length` | `speed × √size × T_drawn / 2`; `outside` as `gust_s`'s, when the hold acts | 8 | own: the profile's integral |
-| `beaufort` | count | at `speed` | at `speed × √size` | 5 | unsourced until (a) |
-| `pressure` | Pa | at `speed` | at `speed × √size` | 39.2 | calc: J23-1 |
-| `lean` | ratio | at `speed`, on a still world | at `speed × √size` | 3 | own: Elementa's lean |
-| `streak_m` | m | `speed × wind_gust.streaks.stretch` | `speed × stretch × size` (Froude scales the speed by √`size` and `stretch` by √`size`, `edit.rs:115`, `:119`) | 0.4 | own |
-| `lag_s` | s | `fall / g` | `fall / g × √size` (Froude scales `drag` by 1/√`size`, `edit.rs:116`; W2b does the same for the lag) | 0.306 | calc: J19-4 |
+| `gust_s` | s | `2 × length / speed` | `T`; `outside`, when the hold acts: "held: X s from the arguments, Y s used" | 2 | own: the profile's |
+| `run_m` | m | `length` | `speed × T / 2`; `outside` as `gust_s`'s, when the hold acts | 8 | own: the profile's integral |
+| `from_deg` | deg | `(direction + 180) mod 360`: where the air comes from, as a wind is named by where it blows from, in the same angle as `direction` (0 is +Z; the engine has no north, so it is not a compass bearing) | = given | 180 | own: the meteorological reading of the engine's convention (the lead, 2026-12-11) |
+| `beaufort` | count | at `speed` | = given | 5 | unsourced until W0 is built; then calc: G1-6 |
+| `pressure` | Pa | at `speed` | = given | 39.2 | calc: J23-1 |
+| `lean` | ratio | at `speed`, on a still world | = given | 3 | own: Elementa's lean |
+| `streak_m` | m | `speed × wind_gust.streaks.stretch` | `speed × stretch × size` (`edit::look_size` scales `stretch` by `size`) | 0.4 | own |
+| `lag_s` | s | `fall / g` | = given | 0.306 | calc: J19-4 |
 
 The gust's sound, a rush that rises and falls with `u(t)`, is owed a text of its own, as thunder is
 (W6).
@@ -3930,6 +3991,8 @@ The gust's sound, a rush that rises and falls with `u(t)`, is owed a text of its
 
 Air cannot be seen; what is drawn is what it carries. Dust is a tracer: no terminal speed of a grain
 is filed, and a fine grain falls slowly and follows the air. Leaves lag. Streaks are the gust's.
+Neither entry waits for deferral (d): the leaves ride the world's wind (`eval::Wind`, with W2's lag),
+and the whirlwind's dust turns by E3's `orbit_deg`, both already Scintilla's.
 
 **`leaves`** (a loop). Its turning is a look, the engine's own: J19-3 (`Filed { J19, J19-3, "Falling
 disks" }`) says that a falling flat thing flutters, tumbles or falls steadily according to its I* and
@@ -3943,13 +4006,14 @@ with the lag `τ = fall / g`.
 | `area` | m | look | 10 (own, unwritten) | 1 .. 50 (own, unwritten) | |
 | `fall` | m/s | physical | 3.0 (`Filed { J19, J19-4, "Card plate" }`, as the gust's) | 0.1 .. 20 (own, unwritten) | `Calculated`: a leaf's terminal speed, J19-4's `v_t` |
 
-The common arguments are `table::args_of`'s, with `duration` (a loop's).
+The common arguments are `table::args_of`'s, with `duration` (a loop's). `size` scales the leaves'
+drawn size only: `area` and `rate`, though looks, are not scaled.
 
 | Measure | Unit; kind | Given | Drawn | At the defaults | Source |
 |---|---|---|---|---|---|
-| `lag_s` | s; `Num` | `fall / g` | `fall / g × √size` | 0.306 | calc: J19-4 |
-| `drift(a)` | `At`: `a` in s, the value in m | `u (a − τ (1 − e^(−a/τ)))` in the strength-1 wind, `u` = `WIND_M_PER_S`. It is linear in `u`, so at strength `s` it is `s` times these. Points `a` = 1, 2, 4, 8 s (own: a leaf's first seconds of drift) | `τ` read as `τ × √size` | 2.823, 6.778, 14.776, 30.776 | calc: J19-4 |
-| `fall_time(h)` | `At`: `h` in m, the value in s | `h / fall`; points `h` = 1, 2, 5, 10 m (own: a bush to a tall tree) | `h / (fall × √size)` | 0.333, 0.667, 1.667, 3.333 | calc: J19-4 |
+| `lag_s` | s; `Num` | `fall / g` | = given | 0.306 | calc: J19-4 |
+| `drift(a)` | `At`: `a` in s, the value in m | `u (a − τ (1 − e^(−a/τ)))` in the strength-1 wind, `u` = `WIND_M_PER_S`. It is linear in `u`, so at strength `s` it is `s` times these. Points `a` = 1, 2, 4, 8 s (own: a leaf's first seconds of drift) | = given | 2.823, 6.778, 14.776, 30.776 | calc: J19-4 |
+| `fall_time(h)` | `At`: `h` in m, the value in s | `h / fall`; points `h` = 1, 2, 5, 10 m (own: a bush to a tall tree) | = given | 0.333, 0.667, 1.667, 3.333 | calc: J19-4 |
 
 **`whirlwind`** (dust_devil, vortex; a loop). Its dust orbits as tracers (E3's `orbit_deg`). No dust
 devil's size or speed is filed, so its three physical arguments are on the unsourced list.
@@ -3960,50 +4024,58 @@ devil's size or speed is filed, so its three physical arguments are on the unsou
 | `height` | m | physical | 5 (own, unwritten) | 1 .. 30 (own, unwritten) | `Unsourced`: the height of the column |
 | `turn` | hz | physical | 0.8 (own, unwritten) | 0.1 .. 3 (own, unwritten) | `Unsourced`: turns a second at the rim |
 
-The common arguments are `table::args_of`'s, with `duration`. Today `froude` scales a spawn shape's
-radius by `size` (`edit.rs:128-132`) and leaves `orbit_deg` as given (it scales `spin_deg` by
-1/√`size`, `:118`, and does not name `orbit_deg`), so the whirlwind turns at its given rate at any
-`size` ((c)).
+The common arguments are `table::args_of`'s, with `duration`. `size` scales the dust's drawn size
+only: the radius, the height and the turn are the same at every `size` ("What `size` scales").
 
-**The rim, a hold** (the lead's decision 1 on finding 5). The speed at the rim as drawn is
-`2π × radius × size × turn_used`, with
+**The rim, a hold** (the lead's decision 1 on finding 5, written on the arguments as given by the
+lead's answer (c)). The speed at the rim is `2π × radius × turn_used`, with
 
-    turn_used = min(turn, whirlwind.law.rim_most / (2π × radius × size))
+    turn_used = min(turn, whirlwind.law.rim_most / (2π × radius))
 
-- **What it keeps:** `radius`. `radius × size` is where the whirlwind stands and what it covers: its
+and the dust's `orbit_deg` is `360 × turn_used`, at most 1,080 deg/s, inside `orbit_deg`'s ±3,600
+(`effect.rs:775`).
+
+- **What it keeps:** `radius`. The radius is where the whirlwind stands and what it covers: its
   footprint on the ground, the box a wind zone (stage 9) would push in, and what a game places it to
   reach. The turn is only how fast its dust is drawn going round. At the limit, a slower turn is the
   same whirlwind at the fastest rim the table allows.
-- **When it acts:** only when `2π × radius × size × turn` is strictly greater than 32.6 m/s, in
-  `f64`. At `size` 1 that is where `radius × turn` is over 5.189 m/s. At the defaults the rim is
-  7.54 m/s and nothing is held.
+- **When it acts:** only when `2π × radius × turn` is strictly greater than 32.6 m/s, in `f64`: where
+  `radius × turn` is over 5.189 m/s, at every `size`. At the defaults the rim is 7.54 m/s and nothing
+  is held.
 
 | Constant | Value | Unit | Source |
 |---|---|---|---|
-| `whirlwind.law.rim_most` | 32.6 | m/s | own: the top of force 11, the last force with an upper bound (G1 section 6, which cannot be cited: (a)); past it no filed class names the wind |
+| `whirlwind.law.rim_most` | 32.6 | m/s | own: the top of force 11, the last force with an upper bound (G1 section 6, cited as G1-6 once W0 is built); past it no filed class names the wind |
 
 | Measure | Unit; kind | Given | Drawn | At the defaults | Source |
 |---|---|---|---|---|---|
-| `rim_speed` | m/s; `Num` | `2π × radius × turn` | `2π × radius × size × turn_used`; `outside`, when the hold acts: "held: turn X hz given, Y hz used" | 7.54 | own: the orbit's geometry |
-| `beaufort` | count; `Num` | at the rim given | at the rim drawn | 4 (5.5 .. 7.9) | unsourced until (a) |
+| `rim_speed` | m/s; `Num` | `2π × radius × turn` | `2π × radius × turn_used`; `outside`, when the hold acts: "held: turn X hz given, Y hz used" | 7.54 | own: the orbit's geometry |
+| `beaufort` | count; `Num` | at the rim given | at the rim drawn | 4 (5.5 .. 7.9) | unsourced until W0 is built; then calc: G1-6 |
 | `pressure` | Pa; `Num` | at the rim given | at the rim drawn | 34.8 | calc: J23-1 |
 
 ### At every corner
 
-Each relation's argument box, corner by corner, before and after its hold (`ventus.out`; `size` at
-0.1, 1 and 10 with the other arguments at their ends). No corner is refused.
+Each relation's argument box, corner by corner, before and after its hold (`ventus2.out`: every
+corner of each entry's physical arguments, with the look arguments that set an extent at their ends,
+at `size` 0.1, 1 and 10). **`size` enters no relation**: every figure below is the same at the three
+sizes (the script compares them), and only a streak's drawn length moves with it. No corner is
+refused.
 
-| Relation | Corners | Before (round 1) | After |
+| Relation | Corners | Before (round 1, at `size` 1) | After |
 |---|---|---|---|
-| `gust_time` (`speed` 0.5, 32.6; `length` 1, 50) | 12 | the time from the arguments 0.0613 .. 200 s at `size` 1 (the review's 0.06 to 200), 0.0194 .. 632.5 s drawn; 2 of the 4 corners at `size` 1 refused, and 7 of the 12 outside 0.5 .. 10 s drawn | `T_drawn` 0.500 .. 10.000 s; none refused. The worst holds: (32.6 m/s, 1 m, `size` 0.1) runs 2.577 m (`length × size` 0.1 m) in 0.5 s; (0.5 m/s, 50 m, `size` 10) runs 7.906 m (500 m) in 10 s |
-| the rim (`radius` 0.3, 10; `turn` 0.1, 3) | 12 | 0.1885 .. 188.5 m/s at `size` 1 (the review's 188), 0.0189 .. 1,885.0 m/s drawn; 1 of the 4 corners at `size` 1 refused, and 4 of the 12 over 32.6 m/s drawn | 0.0189 .. 32.600 m/s; none refused. The least `turn_used` is 0.0519 hz, at (10 m, 0.1 or 3 hz, `size` 10), with the radius drawn at 100 m |
+| `gust_time` (`speed` 0.5, 32.6; `length` 1, 50) | 4, the same at each `size` | the time from the arguments 0.0613 .. 200 s (the review's 0.06 to 200); 2 of the 4 corners refused | `T` 0.500 .. 10.000 s, held at 2 of the 4: (32.6 m/s, 1 m) from 0.0613 s to 0.5 s, running 8.150 m; (0.5 m/s, 50 m) from 200 s to 10 s, running 2.500 m. Not held: (0.5 m/s, 1 m) 4.000 s, run 1 m; (32.6 m/s, 50 m) 3.067 s, run 50 m |
+| the rim (`radius` 0.3, 10; `turn` 0.1, 3) | 4, the same at each `size` | 0.1885 .. 188.5 m/s (the review's 188); 1 of the 4 corners refused | 0.1885 .. 32.600 m/s, held at 1 of the 4: (10 m, 3 hz) at 0.5188 hz, 186.8 deg/s. Not held: (0.3 m, 0.1 hz) 0.1885 m/s; (0.3 m, 3 hz) 5.655 m/s; (10 m, 0.1 hz) 6.283 m/s. The least `turn_used` is 0.1 hz, the argument's own least |
 
-**What the corners reach besides** (not refusals, and not holds of this text: (c)). At `size` 10,
-today's Froude takes the gust's box to 500 m and the leaves' `area` to 500 m. If the column is drawn
-as a spawn shape's length, it also takes the whirlwind's `height` to 300 m. All of these are past
-`MAX_EXTENT` 100, where `froude` holds them with a "held at" note (`edit.rs:25-35`). If streaks carry
-the gust's peak as a particle's `speed`, it reaches 32.6 × √10 = 103.1 m/s, past `MAX_SPEED` 100.
-The whirlwind's drawn radius reaches 100 m exactly, which `edit::clamp` does not hold.
+**The largest extent and speed of each entry, at every corner, against `MAX_EXTENT` 100 and
+`MAX_SPEED` 100** (`effect.rs:30`, `:19`). Each is inside its limit with nothing held by `froude`'s
+"held at" (round 1's two cases, the whirlwind's drawn radius at 100 m and the gust's peak at 103.1
+m/s, came from Froude scaling, which no longer reaches these entries):
+
+| Entry | Largest extent | Largest speed |
+|---|---|---|
+| `wind_gust` | 50 m: the box's `length` and `width` at their tops (its height `width / 2`, 25 m), and the run, at most `length` where not held and 8.150 m where held | 32.6 m/s, the peak; the debris' `fall` at most 20 m/s. A streak's drawn length is at most 32.6 × 0.05 × 10 = 16.3 m at `size` 10, its `stretch` 0.5 s inside its 1 s |
+| `leaves` | 50 m, `area` at its top | 20 m/s, `fall` at its top (the world's wind they ride is at most 16 m/s × 1.4 = 22.4 m/s under its envelope, a number of `eval`, not of the entry) |
+| `whirlwind` | 30 m, `height` at its top (the radius at most 10 m) | 32.6 m/s at the rim, by the rim's hold |
 
 ### Nothing in wind flashes by design
 
@@ -4015,78 +4087,80 @@ whole-table tests parse every corner through `Effect::parse`, which refuses `pho
 measure every entry at its defaults over eight seeds. A corner that flashes is calmed in the entry's
 own formula, or its range is narrowed (effectus decisions, 2026-11-28).
 
+### Deferred, to a text of its own
+
+- **(d) "A gust's motion"** (the lead, 2026-12-11, on round 1's (d): a Scintilla change, written as a
+  text item of its own and not designed here). What it must give: an emitter whose particles are
+  moved by a profile in the effect's own time, so that the gust's streaks move `x(t) − x(t₀)` from
+  their birth (the closed form under "Its profile"), and its debris moves in the gust's air with the
+  lag of `fall`, which is the linear lag of W2 taken over `u(t)` in place of the world's wind. No field
+  of Scintilla's emitter does this today (`effect.rs:321-383`: speed, gravity, drag, noise, orbit, the
+  world's wind). **What waits for it:** `wind_gust` whole (W5a). Its numbers, holds and measures
+  could be tested without the drawn motion only if an entry could stand in the table undrawn, and the
+  schema gives no such entry: every entry's `make` composes an effect, and the whole-table tests
+  compose every entry at every corner (the one entry that is answered and not composed, a
+  `flashes_by_design` one, is refused for the flash governor, which a gust is not). So W5a waits
+  whole, and what the three entries share (the measures, the look edit, the units) is built with W5b,
+  which does not wait for it.
+
 ### The build list
 
 One coder an item. "Before the merge" means coded on this branch before the effects lane is merged
 with the working line. `specula-effectus` does not exist on the working line, so an item that
 touches only that crate adds no conflict. Scintilla's `effect.rs` and `eval.rs` carry the effects
-lane's open review findings, so items that touch them wait.
+lane's open review findings, so items that touch them wait. Round 1's W2b (`froude` scaling
+`wind_lag`) is dropped: no wind entry goes through `froude` now ("What `size` scales"), and the same
+gap for other entries is said there. W5b is built before W5a.
 
 **What each item waits for**, one line an item:
 
+- **W0:** nothing.
 - **W1a:** nothing.
 - **W1b:** W1a; the effects lane's review findings closed (`effect.rs`).
 - **W1c:** W1a; `m6-elementa-engine` merged (its line is on that branch only).
 - **W2:** the effects lane's review findings closed (`effect.rs`, `eval.rs`); after W1b when both are
   open at once (both touch the wind's code in `eval.rs`).
-- **W2b:** W2.
-- **W5a:** the schema's A to D (`Arg`'s fields, `Constant`, `Owed`, `Measure`,
-  `MeasureValue::Num`, the guard); (a), (c), (d) and (e) decided.
-- **W5b:** the schema's A to D; L1's `MeasureValue::At` (with `param_unit`); W5a (the shared
-  measures); W2 and W2b for the leaves' lag (else the emitter's `wind` factor 1 with no lag, said in
-  the entry's notes); E5 (a `leaf` texture: the built-in textures are `soft` to `shard`, with no
-  leaf); (a), (c) and (e) decided.
+- **W5b:** the schema's A to D (`Arg`'s fields, `Constant`, `Owed`, `Measure`, `MeasureValue::Num`,
+  the guard); L1's `MeasureValue::At` (with `param_unit`); W0 (`beaufort`'s source); W2 for the
+  leaves' lag (else the emitter's `wind` factor 1 with no lag, said in the entry's notes); E5 (a
+  `leaf` texture: the built-in textures are `soft` to `shard`, with no leaf). Not deferral (d).
+- **W5a:** W5b (the shared measures, the look edit, the units); deferral (d)'s text, reviewed, and
+  its Scintilla change built.
 - **W6:** a text first.
 
 | Item | Files | Tests, each with a seed that fails it | Before the merge |
 |---|---|---|---|
+| **W0. The grammar reads a numbered heading** (a build item of the schema's, listed here because wind is the first to need it) | `specula-effectus/src/fontes.rs` (a level-2 heading `## <n>.` is the section `<file id>-<n>` of a file that has no heading of the id form for that number); its tests; one sentence in "Each number's source", 1(a), in the item on the section id, after "though it ends the section before it.", which the coder adds as written here: "**A numbered level-2 heading is a section of its own file** where the file has no heading of the id form for that number: G1's `## 6. Wave height against wind, and the Beaufort table` is the section `G1-6`. Where a file has both (`## G1-6.` and `## 6.`), the id-form heading is the section and the resolution says so; a number that names two numbered headings is refused, naming the lines of both." | G1's `## 6.` resolves as `G1-6`, by `resolve_tag` over the real file (seed: a numbered heading read as no section, as today: "G1 has no heading of the section G1-6"); in a fixture with both `## X1-6.` and `## 6.`, `X1-6` resolves to the id-form heading's line and the resolution says that a numbered heading stands beside it (seed: the numbered heading taken first: the line differs); a fixture with `## 6.` twice refuses `X1-6`, naming both lines (seed: the first one taken); `## 6.` in a fixture whose file id is `X1` is no section `X2-6` (seed: the number matched without the file id: the section found) | yes: `specula-effectus` only |
 | **W1a. The unit, in one place** | `specula-core/src/math.rs` (`WIND_M_PER_S`, 4.0, its doc naming effectus decision 6 and FOLIAGE.md's "Its unit"; `math.rs` is where the engine's conventions are written, AGENTS rule 6); FOLIAGE.md's "Its unit" names the constant | the constant is 4.0 (seed: 5.0) | yes: one new line in `specula-core` |
 | **W1b. Scintilla reads it** | `specula-scintilla/src/effect.rs:390` (`WIND_M_PER_S` becomes the core's, re-exported under the same path, so that `eval.rs:288`, `:1340` and every reader outside the crate are unchanged) | a `wind` 1 particle in a steady world wind of strength `8.0 / WIND_M_PER_S`, with `gust` 0, drifts at 8 m/s × its age, to 10⁻⁴ relative; the test computes the strength and never writes 2.0 (seed: the core constant set to 5.0 while `effect.rs` keeps its own literal 4.0: the drift reads 6.4 m/s) | no: `effect.rs` |
 | **W1c. The engine reads it** | `crates/specula/src/elementa.rs:1574` (on `m6-elementa-engine`): `w.strength * WIND_M_PER_S` in place of `* 4.0`, and the comment at `:1570` names the constant | with `world_env.wind` at strength `8.0 / WIND_M_PER_S` along +X, `sim.wind()` is 8 m/s along +X, to `f32`'s rounding (seed: the literal 4.0 left and the core constant set to 5.0: 6.4 m/s); `specula-elementa` is unchanged by W1 (the item's diff names no file of it) | no: that lane's file, after it merges |
 | **W2. The lag in wind drift** | `specula-scintilla/src/effect.rs` (an emitter's `wind_lag`, seconds; 0 is none, as today; parsed with its limit and written by `to_json`), `eval.rs` (the linear lag in closed form over `Wind`'s changes and its gust envelope), VFX.md "Wind drift" | a steady wind's drift equals `u (a − τ (1 − e^(−a/τ)))` to 10⁻⁴ (seed: `e^(+a/τ)`); a changing wind's equals a 1 ms step-by-step integration to 10⁻³ (seed: the lag applied to the last change only); `wind_lag` 0 is bit for bit today's drift (seed: the lag always on); `wind_lag` at its limit is accepted and one past it refused (seed: the limit moved) | no: `eval.rs` |
-| **W2b. `size` scales the lag** | `specula-effectus/src/edit.rs` (`froude_emitter` scales `wind_lag` by √`size`, as every time) | `wind_lag` 0.306 at `size` 10 is 0.967 (seed: left unscaled) | yes, after W2 |
-| **W5a. The shared measures and `wind_gust`** | `specula-effectus/src/entries/ventus.rs` (new: `beaufort`, `at_1m`, `pressure`, `lean` and `drift` as functions the three entries share; `wind_gust` with its arguments, constants, measures and the hold), `entries/mod.rs`, the doc table's rows (its ignored test writes them), the unsourced list's row (`wind_gust`: `length`, `direction`) | every argument, constant and measure as data, each `Filed` row resolved by D (seed: `"Card plates"`: D refuses); at the 12 corners `gust_s` drawn is the clamp and lies in [0.5, 10] s (seed: no upper hold: 632.5 s at 0.5 m/s, 50 m, `size` 10); not held where the unheld time is exactly 0.5 s, at `speed` 8, `length` 2, `size` 1 (seed: `≥`); `outside` names both times when held, and no default holds (seed: `outside` left out); the composed profile's times × √`size` equal `T_drawn` to `f32`'s rounding (seed: written undivided, so that Froude's √`size` lands twice); `run_m` is `length × size` wherever not held (seed: `T = length / speed`); `pressure` at 4, 8 and 16 m/s is 9.8, 39.2 and 156.8 Pa (seed: ρ 1.2); `lean` at 8 m/s is 3 (seed: `k_wind` 0.5); `streak_m` and `lag_s` drawn at `size` 10 (seeds: each left unscaled); `beaufort` at both ends of every interval of the table (seed: rounding up) once (a) gives it a source; the whole-table tests (corners, cost, flash) pick the entry up by its being in the table | yes, after the schema's items |
-| **W5b. `leaves` and `whirlwind`** | `entries/ventus.rs` (both entries, their constants and measures, the rim's hold), `entries/mod.rs`, the doc table's rows, the unsourced list's row (`whirlwind`: `radius`, `height`, `turn`) | the rim's hold at its 12 corners: drawn at most 32.6 m/s, and equal to `2π × radius × size × turn` wherever not held (seed: the hold made on `radius`: the drawn radius moves); not held at exactly 32.6 m/s (seed: `≥`); `outside` names both turns when held (seed: left out); `drift(a)` at `a` 1, 2, 4, 8 s is 2.823, 6.778, 14.776, 30.776 m (seed: `τ = v_t² / g`); `fall_time(h)` at its four points (seed: `h × fall`); each `At` holds its 4 points with both units (seed: a fifth point given as `size`'s); the whole-table tests pick both entries up | yes, after W5a |
+| **W5b. The shared measures, `leaves` and `whirlwind`** | `specula-effectus/src/entries/ventus.rs` (new: `beaufort`, `at_1m`, `pressure`, `lean` and `drift` as functions the three entries share; both entries, their constants and measures, the rim's hold, each entry's `size` sentence in its `about`); `entries/mod.rs`; `edit.rs` (`look_size`); `compose.rs` (`Made.look_size`, false in `Made::of`; the composer calls `edit::look_size` in place of `froude` and `thin_clouds` when it is set); `table.rs` (`Unit` gains `Pa` and `s/m`, in `Unit::ALL` and `Unit::PHYSICAL`, with their printed names; first used here, by `pressure` and by `elementa.law.k_wind` in `lean`); `tests.rs` (the units test, `the_units_print_their_names_and_the_physical_ones_are_1as_list`, `:1884`, with both names in both lists); 1(a)'s list of physical units in "Each number's source", where the coder adds `Pa` and `s/m` after `kA`; the doc table's rows (its ignored test writes them); the unsourced list's row (`whirlwind`: `radius`, `height`, `turn`) | every argument, constant and measure as data, each `Filed` row resolved by D (seed: `"Card plates"`: D refuses); `beaufort` at both ends of every interval of G1-6's table (seed: rounding up), its source `calc` with the tag `G1-6` resolved (seed: the tag written `G1-60`: refused); `pressure` at 4, 8 and 16 m/s is 9.8, 39.2 and 156.8 Pa (seed: ρ 1.2); `lean` at 8 m/s is 3 (seed: `k_wind` 0.5); `at_1m` at 4 m/s is 2.88 (seed: α 1/6); the units print `Pa` and `s/m` and both are physical (seed: `s/m` left out of `PHYSICAL`); the rim's hold at its 4 corners at `size` 0.1, 1 and 10: drawn at most 32.6 m/s, the same at each `size`, and equal to `2π × radius × turn` wherever not held (seeds: the hold made on `radius`: the radius moves; the hold written on `radius × size`: at `size` 10 the turn used is 0.0519 hz); not held at exactly 32.6 m/s (seed: `≥`); `outside` names both turns when held (seed: left out); `drift(a)` at `a` 1, 2, 4, 8 s is 2.823, 6.778, 14.776, 30.776 m (seed: `τ = v_t² / g`); `fall_time(h)` at its four points (seed: `h × fall`); each `At` holds its 4 points with both units (seed: a fifth point given as `size`'s); **the look edit**: at `size` 10 each emitter's particle `size` and `stretch` are 10 times those at 1 and every other number of the composed effect is equal (seed: `froude` applied: `area` 50 composed at 500 m, "spawn shape m held at 100"); `lag_s`, `drift` and `fall_time` drawn equal given at `size` 10 (seed: `τ × √size`); no "held at" note in any corner composition of either entry (seed: `froude` applied, as before); each entry's `about` holds the `size` sentence (seed: left out); the whole-table tests pick both entries up | yes, after the schema's items, L1 and W0 |
+| **W5a. `wind_gust`** | `entries/ventus.rs` (`wind_gust` with its arguments, constants, measures, the hold, the `size` sentence and the motion of deferral (d)); `entries/mod.rs`; the doc table's rows; the unsourced list's row (`wind_gust`: `length`) | every argument, constant and measure as data (seed: a row's words changed: D refuses); at the 4 corners and at `size` 0.1, 1 and 10, `gust_s` drawn is the clamp, lies in [0.5, 10] s and is the same at each `size` (seeds: no upper hold: 200 s at 0.5 m/s, 50 m; the hold written with √`size` as in round 1: 10 s in place of 4 s at 0.5 m/s, 1 m, `size` 10); not held where the unheld time is exactly 0.5 s, at `speed` 8, `length` 2 (seed: `≥`); `outside` names both times when held, and no default holds (seed: `outside` left out); the composed profile's times equal `T` to `f32`'s rounding at `size` 0.1 and 10 (seed: `froude` applied: × √`size`); `run_m` is `length` wherever not held (seed: `T = length / speed`); `direction` 90 moves the streaks along +X and 0 along +Z (seed: `(cos θ, 0, sin θ)`: 90 along +Z); `from_deg` at `direction` 0, 90, 180, 270 is 180, 270, 0, 90 (seed: `direction − 180` with no modulo: −90 at 90); `streak_m` drawn at `size` 10 is 10 times given (seed: left unscaled) and `lag_s` drawn equals given (seed: × √`size`); no "held at" note in any corner composition (seed: `froude` applied: `length` 50 held at 100 at `size` 10); the whole-table tests (corners, cost, flash) pick the entry up by its being in the table | yes, after W5b and deferral (d)'s Scintilla change |
 | **W6. The gust's sound** (and thunder's, the lightning's) | a text first | | text only |
 
 Every item's batch runs the effects crate's whole-table tests (corners, cost, flash).
 
-### What is left, each with the decision it needs
+### What is left, each with what it waits for
 
-- **(a) G1 cannot be cited.** The Beaufort intervals, `speed`'s default and range reasons and
-  `whirlwind.law.rim_most`'s reason all come from G1 section 6's table. G1's headings are numbered
-  (`## 6. ...`) and carry no id, so 1(a)'s grammar finds no section in G1, on this branch or on the
-  working line. It needs either G1's headings given ids (`## G1-6.`, a change to a filed research
-  file: the research side's, or the lead's), or the grammar taught a numbered heading (the schema's
-  text). Until then `beaufort` is `unsourced` and the reasons say "G1 section 6" in words.
-- **(b) `direction`.** Which way 0 points (the first table gives 0 .. 360 and no axis), and whether
-  the angle names where the air goes, as `world_env.wind.direction` does (`wind_at`), or where it
-  comes from, as meteorology names a wind. No filed source gives it, so its `means` is `Unsourced`
-  until then.
-- **(c) What `size` scales in these three entries.** Today's Froude scaling takes the gust's box and
-  the leaves' area to 500 m, and perhaps the whirlwind's height to 300 m, past `MAX_EXTENT` 100,
-  where `froude` holds them with a "held at" note: the silent repair the effectus decisions forbid.
-  It may also take the gust's peak past `MAX_SPEED` 100 ("At every corner"). It leaves `orbit_deg`
-  unscaled. Lightning's answer was a decision of the lead's ("scales the width, the glow and the
-  light's range; no length between the ends and no time"); these entries need their own. The holds
-  above are written on what is drawn, and read whatever that decision gives.
-- **(d) How the gust's motion is drawn.** No field of Scintilla's emitter (`effect.rs:321-383`: speed,
-  gravity, drag, noise, orbit, the world's wind) moves a particle by a profile in the effect's own
-  time. The streaks' `x(t) − x(t₀)` and the debris' lag in the gust's air need either a Scintilla
-  change (as E3 and E5 are) or another way of drawing them. Neither is designed. W5a cannot draw the
-  gust before this is decided.
-- **(e) Units.** `pressure` is in Pa, and Elementa's `k_wind` and `wind_gain` are per m/s, but
-  `Unit` has neither (1(i) adds kW, K, kW/m2, W/m and kA). `Unit` gains `Pa` and `s/m`, or the
-  measure is reported in a unit it has.
+- **Deferral (d), "A gust's motion":** a text of its own, then its Scintilla change. W5a waits for
+  both.
+- **`direction` in the plane variant.** In 2D nothing moves along the emitter's local Z
+  (`eval.rs:1421-1422`, `the_plane_variant_never_moves_along_z`), so a gust at 0 or 180, which goes
+  along ±Z by the convention above, would carry nothing when `plane` is on. Which axis of the plane the
+  angle's zero names in 2D is a decision of the lead's; until it is made, W5a's coder asserts the
+  3D convention only and says so in the entry's notes.
+- **The gap in `froude`** (`orbit_deg`, and `wind_lag` after W2, not scaled for entries that scale by
+  Froude): owed outside this section ("What `size` scales"). Wind does not meet it.
+- **W6:** the gust's sound, a text of its own.
 
 ### Questions for the lead, each with the answer I would choose
 
 Numbered as in round 1 (its questions 1 to 4 and 6 were the lightning's).
 
-5. **The wind's height.** Beaufort's speeds are at 10 m (G1 section 6). I would read
-   `strength × WIND_M_PER_S` as the 10 m wind for the `beaufort` measure only, report `at_1m` beside
-   it, and give the simulation no height profile now (Elementa's numbers were chosen for "a 4 m/s
-   wind" with no height).
+5. **The wind's height.** *Answered by the lead, 2026-12-11, as proposed:* `strength × WIND_M_PER_S`
+   is read as the 10 m wind for the `beaufort` measure only, `at_1m` is reported beside it, and the
+   simulation gets no height profile now (under "The wind's height").
 7. **The lag: linear or quadratic?** *Answered by the lead, 2026-12-10:* the linear lag. Its reason
    is under "The drift of a thing that falls": it is 1.1 % from quadratic drag with the fall
    included, and it adds over the wind's changes in closed form.
