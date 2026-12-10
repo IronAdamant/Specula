@@ -422,16 +422,34 @@ fn a_failed_start_mount_refuses_every_call() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// The joined branch's half of the test above (build row 1-B's `hold_window_input`): after a
-/// failed read, a press reaches neither the game nor the editor.
+/// The joined branch's half of the test above (build rows 1-A and 1-B together): after a failed
+/// read, with 1-A's pump telling the failure (the gate failed, `start_stop` set), every pass
+/// still says the hold was there and `game_frame`'s clearing (`hold_window_input`, where it is
+/// called held by `tests/start_pass_guard.rs`) leaves no press for the game, the editor or
+/// anything else under the start screen: on the pass that tells the failure and on every pass
+/// after it. (`game_frame` itself needs a window; the press is held at its clearing. Seed: the
+/// clearing only while `Reading`.)
 #[test]
-#[ignore = "needs 1-B: the joined branch"]
 fn after_a_failed_read_a_press_reaches_neither_game_nor_editor() {
-    // Owed on the joined branch: drive the test game's press and the editor's command through
-    // `game_frame`'s clearing (`hold_window_input`, build row 1-B) with the hold `Failed`, and
-    // assert neither acts (seed: the clearing only while `Reading`). Nothing on this branch
-    // clears the window's input, so nothing here can hold it.
-    unimplemented!("build row 1-B's hold_window_input");
+    use specula_platform::{Event, MouseButton};
+    let Some((mut e, root)) = engine("failed-press") else { return };
+    let gate = StartGate::closed();
+    e.start_gate = Some(Arc::clone(&gate));
+    let (go, _) = hold(&mut e);
+    e.project_mount_start(root.join("assets"), Some(&root));
+    fail_the_start(&mut e);
+    let presses = || vec![Event::KeyDown { code: 0x41, repeat: false }, Event::MouseDown { button: MouseButton::Left, x: 1, y: 1 }];
+    for pass in 0..3 {
+        e.input = presses();
+        let held = e.start_pass();
+        assert!(held, "pass {pass}: a failed start holds every pass");
+        e.hold_window_input(held);
+        assert!(e.input.is_empty(), "pass {pass}: no press is left for the game or the editor: {:?}", e.input);
+        assert!(matches!(gate.wait(Duration::ZERO), Err(Refused::MountFailed(_))), "pass {pass}: the failure was told at the first pass");
+        assert!(e.start_stop, "pass {pass}: a headless engine with no script ends");
+    }
+    drop(go);
+    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// A stop during the read is not a failed start (finding 3): `start_end` takes the hold and
