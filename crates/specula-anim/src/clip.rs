@@ -236,8 +236,8 @@ impl Keys {
         if self.interp == Interp::Step {
             // The value is keys[j] from times[j] on: a jump at each key time inside (t0, t1].
             let first = self.times.partition_point(|&k| k <= t0).max(1);
-            for j in first..n {
-                if self.times[j] > t1 {
+            for (j, &tj) in self.times.iter().enumerate().skip(first) {
+                if tj > t1 {
                     break;
                 }
                 sum += rotation_between(q(j - 1), q(j));

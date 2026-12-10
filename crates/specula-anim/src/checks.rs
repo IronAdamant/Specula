@@ -981,7 +981,7 @@ pub fn check_rolling(set: &AnimSet, rig: &str, id: ClipId, rules: &MotionRules) 
         for k in 0..=n {
             let (t, t0, t1) = frame(k);
             let turned: f64 = keys.iter().map(|ks| ks.turned_at_most(t0, t1, wrap)).sum();
-            if !(turned < std::f64::consts::PI) {
+            if turned >= std::f64::consts::PI || turned.is_nan() {
                 fast.push((b, t, turned / (f64::from(t1) - f64::from(t0))));
                 break;
             }

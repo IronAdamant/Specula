@@ -413,7 +413,7 @@ const FOUR: [&str; 4] = ["wheel_1l", "wheel_1r", "wheel_2l", "wheel_2r"];
 /// distance the wheels' rims have turned through (the path itself for an exact roll), keyed
 /// `hz` times a second (linear: nlerp), with the root `rise` m/s upwards.
 fn hand_roll(r: f64, dur: f64, hz: usize, root: bool, rise: f64, path: &dyn Fn(f64) -> f64, rim: &dyn Fn(f64) -> f64) -> specula_anim::checks::Report {
-    let n = (hz as f64 * dur).ceil() as usize;
+    let n = specula_core::dmath::ceil_f64(hz as f64 * dur) as usize;
     let at = |k: usize| dur * k as f64 / n as f64;
     let times: Vec<String> = (0..=n).map(|k| format!("{}", at(k))).collect();
     let turn: Vec<String> = (0..=n).map(|k| format!("[{}, 0, 0]", (rim(at(k)) / r).to_degrees() % 360.0)).collect();
