@@ -22,6 +22,10 @@ const SAME: f64 = 2e-5;
 /// A part as the modeller builds it: its bounds, its flat faces on each axis, its volume.
 struct Solid {
     name: String,
+    /// The bone it moves with.
+    bone: String,
+    /// A cylinder's radius inscribed in its sides (its faces' distance from the axis), or none for a box.
+    inner_radius: Option<f64>,
     bounds: [[f64; 2]; 3],
     flat: [bool; 3],
     volume: f64,
@@ -39,6 +43,7 @@ fn solids(recipe: &str) -> Vec<Solid> {
         .iter()
         .map(|p| {
             let name = p.get("name").and_then(Json::as_str).unwrap().to_string();
+            let bone = p.get("bones").and_then(Json::as_str).unwrap().to_string();
             let shape = p.get("shape").unwrap();
             let ops = p.get("ops").and_then(Json::as_array).unwrap();
             let by = ops.last().unwrap().get("by").unwrap().clone();
@@ -47,7 +52,7 @@ fn solids(recipe: &str) -> Vec<Solid> {
                 Some("box") => {
                     let size = shape.get("size").unwrap();
                     let (sx, sy, sz) = (num(size, 0), num(size, 1), num(size, 2));
-                    Solid { name, bounds: [[x - sx / 2.0, x + sx / 2.0], [y, y + sy], [z - sz / 2.0, z + sz / 2.0]], flat: [true; 3], volume: sx * sy * sz }
+                    Solid { name, bone, inner_radius: None, bounds: [[x - sx / 2.0, x + sx / 2.0], [y, y + sy], [z - sz / 2.0, z + sz / 2.0]], flat: [true; 3], volume: sx * sy * sz }
                 }
                 Some("cylinder") => {
                     assert_eq!(ops.len(), 3, "{name}: turned, laid down, moved");
@@ -55,7 +60,7 @@ fn solids(recipe: &str) -> Vec<Solid> {
                     let h = shape.get("height").and_then(Json::as_f64).unwrap();
                     let n = shape.get("sides").and_then(Json::as_f64).unwrap();
                     let area = 0.5 * n * r * r * specula_core::dmath::sin_f64(std::f64::consts::TAU / n);
-                    Solid { name, bounds: [[x, x + h], [y - r, y + r], [z - r, z + r]], flat: [true, false, false], volume: area * h }
+                    Solid { name, bone, inner_radius: Some(r * specula_core::dmath::cos_f64(std::f64::consts::PI / n)), bounds: [[x, x + h], [y - r, y + r], [z - r, z + r]], flat: [true, false, false], volume: area * h }
                 }
                 other => panic!("{name}: a {other:?}"),
             }
@@ -132,6 +137,66 @@ fn whole(r: &Resolved, seed: Option<u64>, style: &Style) -> Result<(), String> {
             return Err(format!("{} at ({hx}, {hy}) for a wheel of {} on a track of {}", b.name, s.get("wheel_radius"), s.get("track")));
         }
     }
+    // Its clips are ones the anim library accepts (review rev-machina/1, finding 5), and over
+    // them no wheel passes into another part, posed against posed.
+    let anims = x.anims.as_deref().ok_or("no anims")?;
+    let set = specula_anim::AnimSet::load(anims, specula_anim::Skeleton::from_rig(rig).map_err(|e| format!("{e}"))?).map_err(|e| format!("the anims are refused: {e}"))?;
+    posed_clear(&set, &model.lods[0], &parts)
+}
+
+/// How far `p` (in the part's own rest space) lies inside the part: positive inside. A cylinder
+/// is taken at its sides' inscribed radius, so a vertex on its faces is not inside.
+fn depth(p: [f64; 3], s: &Solid) -> f64 {
+    let b = &s.bounds;
+    let along = |k: usize| (p[k] - b[k][0]).min(b[k][1] - p[k]);
+    match s.inner_radius {
+        None => along(0).min(along(1)).min(along(2)),
+        Some(ri) => {
+            let (cy, cz) = ((b[1][0] + b[1][1]) / 2.0, (b[2][0] + b[2][1]) / 2.0);
+            along(0).min(ri - ((p[1] - cy) * (p[1] - cy) + (p[2] - cz) * (p[2] - cz)).sqrt())
+        }
+    }
+}
+
+/// No wheel's vertex enters another part, each posed by its own bone, over every clip (review
+/// rev-machina/1, finding 4: the clearance was held at rest only, and posed only at the library's
+/// three kinds). The steer clip at nine times (both locks among them), the roll at three. A wheel
+/// runs on its own axle by design.
+fn posed_clear(set: &specula_anim::AnimSet, mesh: &specula_model::MeshData, parts: &[Solid]) -> Result<(), String> {
+    use specula_anim::blend::{sample, Base};
+    let skel = &set.skeleton;
+    let bone_of: Vec<Option<usize>> = parts.iter().map(|p| skel.find(&p.bone)).collect();
+    for (id, clip) in set.clips() {
+        let steps = if clip.name == "steer" { 8 } else { 2 };
+        let (mut pose, mut m, mut skin) = (skel.rest_pose(), Vec::new(), Vec::new());
+        for k in 0..=steps {
+            let t = clip.duration * k as f32 / steps as f32;
+            sample(skel, clip, set.track_bones(id), t, Base::Rest, &mut pose);
+            skel.model_space(&pose, &mut m);
+            skel.skin_matrices(&m, &mut skin);
+            let inv: Vec<_> = skin.iter().map(specula_anim::math::inverse).collect();
+            for (i, pos) in mesh.positions.iter().enumerate() {
+                let j = mesh.joints[i][0] as usize;
+                let bone = &skel.names[j];
+                if !bone.starts_with("wheel_") {
+                    continue;
+                }
+                let p = skin[j].apply_point(*pos);
+                let axle = format!("axle_{}", &bone[6..7]);
+                for (q, qb) in parts.iter().zip(&bone_of) {
+                    let Some(qb) = *qb else { return Err(format!("{} is on no bone of the rig", q.name)) };
+                    if q.bone == *bone || q.name == axle {
+                        continue;
+                    }
+                    let Some(back) = &inv[qb] else { return Err(format!("{}'s bone has no inverse", q.name)) };
+                    let d = depth(back.apply_point(p).map(f64::from), q);
+                    if d > 1e-4 {
+                        return Err(format!("{} at {t} s: {bone}'s vertex {i} is {d} m inside {}", clip.name, q.name));
+                    }
+                }
+            }
+        }
+    }
     Ok(())
 }
 
@@ -152,13 +217,19 @@ fn every(f: &dyn Fn(&crate::plan::NumberDef) -> f64) -> String {
     format!(r#"{FIXED}, "numbers": {{{}}}, "vary": {{"width": {{"spread": 0.0, "own": "x"}}, "height": {{"spread": 0.0, "own": "x"}}, "wheels": {{"spread": 0.0, "own": "x"}}}}"#, rows.join(", "))
 }
 
+/// The motions a kind of `steering` asks for: a roll, and a steer where it steers (so that `whole`
+/// poses its wheels over both clips).
+fn motions(steering: &str) -> &'static str {
+    if steering == "front" { r#", "motion": {"roll": {}, "steer": {}}"# } else { r#", "motion": {"roll": {}}"# }
+}
+
 /// Every layout: axles, steering, top.
 fn layouts() -> Vec<String> {
     let mut out = Vec::new();
     for axles in ["two", "three", "four"] {
         for steering in ["front", "none"] {
             for top in ["cabin", "bed", "cab_bed", "none"] {
-                out.push(format!(r#", "axles": "{axles}", "steering": "{steering}", "top": "{top}""#));
+                out.push(format!(r#", "axles": "{axles}", "steering": "{steering}", "top": "{top}"{}"#, motions(steering)));
             }
         }
     }
@@ -214,8 +285,20 @@ fn the_wheeled_plan_builds_whole_at_its_relations_edges() {
                 put(&mut set, "wheel_radius", 0.2);
                 put(&mut set, "wheel_width", 0.1);
             }
+            // Wheels wider than their radius: at a lock of 45° a steered wheel then sweeps out
+            // nearly as far as the relation's bound `r + w/2` (the plan's own wheels, 0.65 of the
+            // radius wide, stay well inside it, so a weakened width term would pass there).
+            // (The track then wide enough for the frame's relation.)
+            "frame_clears_wheels" => put(&mut set, "wheel_width", 0.6),
+            "axles_apart_in_group" => {
+                put(&mut set, "wheel_width", 0.6);
+                put(&mut set, "track", 1.6);
+            }
             _ => {}
         }
+        // At the greatest lock, where a steered wheel sweeps furthest (the relations that keep
+        // wheels clear bound that sweep): `whole` poses them there.
+        put(&mut set, "steer_lock", crate::plans::wheeled::MAX_LOCK);
         let get = |set: &Vec<(&str, f64)>, n: &str| set.iter().find(|x| x.0 == n).unwrap().1;
         let (_, cy) = rel.terms.iter().find(|(n, _)| *n == rel.yields).unwrap();
         let others: f64 = rel.terms.iter().filter(|(n, _)| *n != rel.yields).map(|(n, c)| c * get(&set, n)).sum();
@@ -300,7 +383,8 @@ fn random_kind(seed: u64) -> String {
         f.push(format!(r#""vary": {{{}}}"#, vary.join(", ")));
     }
     let pick = |x: f64, of: &[&str]| of[((x * of.len() as f64) as usize).min(of.len() - 1)].to_string();
-    f.push(format!(r#""axles": "{}", "steering": "{}", "top": "{}""#, pick(u(), &["two", "three", "four"]), pick(u(), &["front", "none"]), pick(u(), &["cabin", "bed", "cab_bed", "none"])));
+    let (axles, steering, top) = (pick(u(), &["two", "three", "four"]), pick(u(), &["front", "none"]), pick(u(), &["cabin", "bed", "cab_bed", "none"]));
+    f.push(format!(r#""axles": "{axles}", "steering": "{steering}", "top": "{top}"{}"#, motions(&steering)));
     kind_text("random", &format!(", {}", f.join(", ")))
 }
 
@@ -383,6 +467,26 @@ fn the_library_wheeled_kinds_build_whole_and_vary() {
         assert!(p > 0.05 && w > 0.05 && h > 0.05, "{}: specimens alike ({p}, {w}, {h})", e.name());
     }
     assert_eq!(crate::draw::backstops::counts(), before, "no backstop acted");
+}
+
+/// A kind the plan accepts writes anims the anim library accepts (review rev-machina/1, finding
+/// 5): at four steered axles with every number at its greatest and a roll of Froude 0.01, the
+/// roll's 60 s at 30 Hz was 1,801 frames of 14 bones, 25,214 against the anim library's 24,000.
+/// The plan shortens such a roll to what the anim library generates for its rig.
+#[test]
+fn the_slowest_roll_of_the_largest_rig_is_one_the_anim_library_generates() {
+    assert_eq!(crate::plans::wheeled::CLIP_WORK, specula_anim::gen::MAX_CLIP_WORK, "the plan's copy of the anim library's bound");
+    let style = Style::parse(STYLE).unwrap();
+    let most = every(&|n| n.range[1]);
+    let motion = r#", "motion": {"roll": {"froude": 0.01, "own": "x"}, "steer": {}}"#;
+    let r = resolved(&kind_text("most", &format!(r#"{most}, "axles": "four", "steering": "front", "top": "cabin"{motion}"#))).unwrap();
+    whole(&r, None, &style).unwrap();
+    let x = expand(&r, None, &ByStyle(&style), "t").unwrap();
+    let anims = Json::parse(x.anims.as_deref().unwrap()).unwrap();
+    let roll = anims.get("clips").and_then(Json::as_array).unwrap().iter().find(|c| c.get("name").and_then(Json::as_str) == Some("roll")).unwrap();
+    // 14 bones: (24,000 / 14 rounded down, less one) frames at 30 Hz.
+    let duration = roll.get("duration").and_then(Json::as_f64).unwrap();
+    assert!((duration - 1_713.0 / 30.0).abs() < 1e-3, "{duration}");
 }
 
 /// The axles an option's word names.

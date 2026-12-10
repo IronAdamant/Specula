@@ -113,7 +113,7 @@ fn every_wheeled_kind_rolls_steers_and_passes_through_nothing() {
                         }
                         let p = skin[j].apply_point(*pos);
                         let axle = format!("axle_{}", &bone[6..7]);
-                        let hit = parts.iter().find(|(name, b, bounds)| b != bone && *name != axle && !(b.starts_with("wheel_") && clip.name == "steer" && s.option("axles") == "four") && inside(p, bounds));
+                        let hit = parts.iter().find(|(name, b, bounds)| b != bone && *name != axle && inside(p, bounds));
                         assert!(hit.is_none(), "{} {seed:?} {} at {t}: {bone} passes through {:?}", e.name(), clip.name, hit.map(|h| &h.0));
                     }
                 }
@@ -128,15 +128,30 @@ fn every_wheeled_kind_rolls_steers_and_passes_through_nothing() {
                 specula_anim::blend::sample(&set.skeleton, set.clip(steer), set.track_bones(steer), t, specula_anim::blend::Base::Rest, &mut pose);
                 euler_of(pose.local[set.skeleton.find(bone).unwrap()].r)[1].to_radians()
             };
-            let a = x.facts.iter().find(|f| f.0 == "wheelbase_to_centres").unwrap().1 as f32;
-            let track = s.get("track") as f32;
+            // The turn's centre from the rig itself, never from the plan's own fact (review
+            // rev-machina/1, finding 4): on the line through the middle of the wheels that do not
+            // steer (the rear axle, or the middle of a rear tandem).
+            let rig = model.rig.as_ref().unwrap();
+            let head = |name: &str| rig.bones.iter().find(|b| b.name == name).unwrap().head;
+            let fixed: Vec<f32> = rig.bones.iter().filter(|b| b.name.starts_with("wheel_") && !rig.bones.iter().any(|k| k.name == format!("knuckle_{}", &b.name[6..]))).map(|b| b.head[2]).collect();
+            assert!(!fixed.is_empty(), "{}: wheels that do not steer", e.name());
+            let centre = fixed.iter().sum::<f32>() / fixed.len() as f32;
             let cot = |v: f32| specula_core::dmath::cos(v) / specula_core::dmath::sin(v);
             // At t = 2 s (half the clip) the full left lock: the left wheel is the inner.
             let (inner, outer) = (yaw("knuckle_1l", 2.0), yaw("knuckle_1r", 2.0));
             let lock = (s.get("steer_lock") as f32).to_radians();
             assert!(inner > lock && lock > outer && outer > 0.0, "{} {seed:?}: inner {inner}, outer {outer}, lock {lock}", e.name());
-            let gap = cot(outer) - cot(inner) - track / a;
-            assert!(gap.abs() < 2e-3, "{} {seed:?}: cot δo − cot δi − T/L = {gap}", e.name());
+            // Every steered pair: its two axles meet on that line (cot δo − cot δi = track / a).
+            for k in 1..=4 {
+                let (l, r) = (format!("knuckle_{k}l"), format!("knuckle_{k}r"));
+                if !rig.bones.iter().any(|b| b.name == l) {
+                    continue;
+                }
+                let (hl, hr) = (head(&l), head(&r));
+                let a = hl[2] - centre;
+                let gap = cot(yaw(&r, 2.0)) - cot(yaw(&l, 2.0)) - (hl[0] - hr[0]) / a;
+                assert!(gap.abs() < 2e-3, "{} {seed:?} axle {k}: cot δo − cot δi − T/a = {gap}", e.name());
+            }
         }
     }
     assert_eq!(kinds, 3, "the cart, the car and the truck");

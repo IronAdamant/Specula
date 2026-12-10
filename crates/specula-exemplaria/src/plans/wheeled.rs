@@ -75,6 +75,10 @@ const HUB_SIDES: u32 = 12;
 const AXLE_SIDES: u32 = 8;
 /// The standard gravity, m/s² (for the roll's speed by its Froude number).
 const G: f64 = 9.806_65;
+/// The most frames × bones the anim library generates for one clip (its `gen::MAX_CLIP_WORK`; a
+/// test holds the two equal): a roll that would take longer at its Froude number is shortened to
+/// what its rig allows at the 30 frames a second of a clip over 1.6 s.
+pub const CLIP_WORK: u64 = 24_000;
 
 static NUMBERS: [NumberDef; 16] = [
     NumberDef { name: "wheelbase", unit: Unit::Metre, share: 0.605, exponent: 1.0, traits: &[], range: [0.012, MOST], about: "front axle to rear axle; with axle groups, from the front group's last axle to the rear group's first" },
@@ -270,12 +274,18 @@ impl Plan for Wheeled {
                 "roll" => {
                     let fr = motion.froude.unwrap_or(1.0);
                     let speed = (fr * G * r).sqrt();
-                    let duration = crate::draw::round((std::f64::consts::TAU * r / speed).clamp(0.05, 60.0), Unit::Ratio);
+                    // The rig's bones: root, body, a wheel on each side of each axle and a
+                    // knuckle above each steered one.
+                    let bones = 2 + axles.iter().map(|a| if a.steers { 4 } else { 2 }).sum::<usize>() as u64;
+                    let longest = 60.0f64.min((CLIP_WORK / bones - 1) as f64 / 30.0);
+                    let natural = std::f64::consts::TAU * r / speed;
+                    let duration = crate::draw::round(natural.clamp(0.05, longest), Unit::Ratio);
+                    let slowed = if natural > longest { format!(" (slowed to {:.3} m/s: the longest roll the anim library generates for {bones} bones)", std::f64::consts::TAU * r / duration) } else { String::new() };
                     w.clip(Json::obj([
                         ("name", Json::from("roll")),
                         ("kind", Json::from("mechanism")),
                         ("duration", Json::from(duration)),
-                        ("note", Json::from(format!("one turn of the wheels at Froude {fr} on their radius: {speed:.3} m/s; each turns by the distance over its radius (no slip)"))),
+                        ("note", Json::from(format!("one turn of the wheels at Froude {fr} on their radius: {speed:.3} m/s; each turns by the distance over its radius (no slip){slowed}"))),
                         ("wheels", Json::Arr(wheels.clone())),
                     ]));
                 }

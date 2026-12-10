@@ -777,11 +777,18 @@ beyond the code's own notes (`plans/wheeled.rs`, `gen/mechanism.rs`):
   ground speed.
 - **Tests** (`src/tests_wheeled.rs`, `tests/wheeled.rs`): every number at its least and at its
   most in all 24 layouts; each relation one step inside its edge (built) and two outside (refused,
-  named); 1,000 random accepted kinds drawn 100 times each and 400 built at three seeds (closed,
-  of their parts' volume, no two flat faces in one plane, inside the bounds the parts say, each
-  wheel's centre its radius up); the library kinds at 32 seeds; along the path, each library
-  kind at eight seeds rolls (every wheel), steers by Ackermann at the lock, passes no wheel
-  through another part over either clip, and passes the anim checks that apply.
+  named; at the edges the lock is 45° and, for the two relations that keep steered wheels apart,
+  the wheels are wider than their radius, where a turned wheel sweeps nearly to the bound);
+  1,000 random accepted kinds drawn 100 times each and 400 built at three seeds (closed, of their
+  parts' volume, no two flat faces in one plane, inside the bounds the parts say, each wheel's
+  centre its radius up, its anims loaded by the anim library, and no wheel's vertex inside
+  another part, each posed by its own bone, over the steer clip at nine times and the roll at
+  three: the same at every limit, edge and library kind); a roll the anim library would not
+  generate (more than its 24,000 frames × bones a clip) is shortened to the longest it does, and
+  its note says so; the library kinds at 32 seeds; along the path, each library kind at eight
+  seeds rolls (every wheel), steers by Ackermann at the lock toward a centre computed from the
+  rig's own unsteered wheels (never the plan's fact), passes no wheel through another part over
+  either clip, and passes the anim checks that apply, `rolling` among them.
 
 ### The size
 
