@@ -3923,3 +3923,48 @@ recorded at the top of this page.)
     and 10 next); Elementa in the engine (`m6-elementa-engine`: slice 9 not committed); `m6-fx`
     and `m6-margo` not started (builds in `C:/tg/` and `D:/tg/`);
   - *surveys:* `survey/1` (the unmerged lanes, the hardening list), `survey/2`, `survey/3`.
+
+# The first bullet of "Right now" as it stood at 00:50 on 2026-12-11, word for word
+
+## Right now (2026-12-11: the wave of 2026-12-10 goes on)
+
+- **Resumed on 2026-12-10** ("Resume everything, and limit of 2 agents are lifted"): no cap on
+  how many agents run at once. The owner watches the usage meter and advises: the lead does not
+  ask for readings, and no agent is shown a count of what it has left (models shown how near a
+  cap they are make mistakes over it; a limit is kept from outside the agent). What still limits
+  a wave: the machine's memory (a commit limit of about 35.6 GB; the page file is the owner's
+  to set), one builder a worktree, and the gate, which runs one at a time on the working line.
+  **Where the wave stands, 00:50 on 2026-12-11** (each report is in the scratch folder named,
+  under `C:/lv/lanes/`; nothing merges until a model that wrote none of it says so; the state
+  of 23:00 the night before is at the end of the history file):
+  - *merged, not gated:* the fingers' cost fix (`b9165cf0`; review 23's second-round texts
+    owed) and the lips in depth (`m6-homo`, `7556a1c1`: M1 to M3 with P18 a reported reading;
+    review 58's fix round read by the lead only);
+  - *the person:* the brow's rule, BR7, coded (`m6-supercilium`, `D:/sl-brow`, `fe92524d`: two
+    new nodes, 491 a person) and in review (`rev-brow/2`); it fails one engine test it could
+    not touch (`nodes_view/tests.rs:1561` pins a head at 67 nodes, now 69), and its merge
+    meets the lips in `facies/tests.rs`; the toes' joints, item 24b (`m6-digiti`, `D:/sl-toes`,
+    `61bcac24`), in review (`rev-digiti/2`); the skin's widths: 2c-1 (the whole line, no
+    labels) coded (`m6-cutis`, `C:/sl-nerv3`, `304ab05f`: 31 tests, 14 seeds caught), a
+    finisher on its batch and three text corrections (`cutis/4`), then its review, 2b and 2c-2;
+  - *the mesh's faults measured before any mesher code* (NERVUS section 8a; text on `m6-nexus`,
+    `C:/sl-nexus`, corrections owed after the reviews): item 5, one face's verdict
+    (`m6-inversa`, `C:/sl-inv`), review "merge after fixes", the six fixes made (`f2c5fcc3`),
+    seeds running; item 6, distances at the nodes (`m6-vinculum`, `C:/sl-vinc`, `a8f14e0b`),
+    in review (`rev-vinc/1`); 8a.1, the nearest point (`m6-proximus`, `C:/sl-prox`), in review;
+  - *effects as numbers* (EFFECTUS.md): `m6-fx-numeri` (`C:/sl-fxnum`) is the effects' joined
+    branch: the schema's fix round, lightning's text (L3a and L5a after its sixth round), L2
+    (an entry that flashes by design is refused) and L1 (`06be23a4`, in review, `rev-fxl1/1`).
+    **Both lightning entries stay refused until the flash governor exists and a line's drawn
+    width follows its live length.** Wind's text (`m6-fx-fulgur`, `C:/sl-fxnum2`, `15f5774c`):
+    its second review lets W0, W1a, W1b, W1c and W2 be built after small fixes; the entries'
+    rows are in a third round (emitters tabled with colour roles, the count cut past size 1);
+  - *fix rounds:* machines (`m6-machina`, `53bc88ee`, the last batch running); trees
+    (`m6-arbor`: the batch fails only the lane's own new test, the first schema answer 7,945
+    bytes against 7,680); the shape library (`m6-formae5`, `42f8a2f4`: findings 1, 2, 3 and 7
+    fixed; 4, 6, 8, 9 and 10 with a builder; 5 after, with the owed engine test); Elementa in
+    the engine (`m6-elementa-engine`, `9cf71d0d`: slice 9's two items committed, its batch
+    running); its start (the clock held until the start mount lands, WORKERS.md) is a text on
+    `m6-elementa-textus` (`C:/sl-elemtx`): first review three majors, in its fix round;
+    `m6-fx` and `m6-margo` not started;
+  - *surveys:* `survey/1` (the unmerged lanes, the hardening list), `survey/2`, `survey/3`.
