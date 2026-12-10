@@ -1926,6 +1926,53 @@ fn full_says_where_every_arguments_numbers_come_from() {
     assert!(short.get("arg_sources").is_none());
 }
 
+/// The arguments whose default's or range's source is [`crate::table::OWN_UNWRITTEN`] (an `Own`
+/// that says no reason was ever written: the engine's choice, owed a reason), in [`UNSOURCED`]'s
+/// form: the common arguments once, as every entry that takes one carries it ...
+const OWN_UNWRITTEN_COMMON: &[&str] = &["size: range_from", "intensity: source range_from", "light: source", "sound: source", "volume: source range_from", "duration: range_from", "plane: source", "seed: source"];
+/// ... and each entry's own arguments and colour roles, entry by entry. Both may only shrink.
+const OWN_UNWRITTEN_OWN: &[(&str, &[&str])] = &[("fire", &["smoke: range_from", "embers: range_from", "carried: source"])];
+
+/// An entry's arguments whose sources are [`crate::table::OWN_UNWRITTEN`]: (its own, the common
+/// ones), in [`UNSOURCED`]'s form.
+fn own_unwritten_of(e: &Entry) -> (Vec<String>, Vec<String>) {
+    use crate::table::{INTENSITY, LIGHT, OWN_UNWRITTEN, PLANE, SEED, SIZE, SOUND, VOLUME};
+    let common: Vec<&str> = [SIZE, INTENSITY, LIGHT, SOUND, VOLUME, crate::table::DURATION, PLANE, SEED].iter().map(|a| a.name).collect();
+    let (mut own, mut shared) = (Vec::new(), Vec::new());
+    for a in args_of(e) {
+        let parts: Vec<&str> = [(a.source == OWN_UNWRITTEN, "source"), (a.range_from == OWN_UNWRITTEN, "range_from")].into_iter().filter_map(|(on, p)| on.then_some(p)).collect();
+        if !parts.is_empty() {
+            let line = format!("{}: {}", a.name, parts.join(" "));
+            if common.contains(&a.name) {
+                shared.push(line);
+            } else {
+                own.push(line);
+            }
+        }
+    }
+    (own, shared)
+}
+
+/// 1(a): a number whose `Own` says no reason was written is listed, so what is owed is seen: the
+/// arguments carrying [`crate::table::OWN_UNWRITTEN`] are exactly the two lists above, in every
+/// entry (and it prints `own`, as every `Own` does).
+#[test]
+fn the_numbers_whose_reason_was_never_written_are_exactly_the_list() {
+    use crate::table::OWN_UNWRITTEN;
+    for e in entries() {
+        let (own, shared) = own_unwritten_of(e);
+        let want: Vec<String> = OWN_UNWRITTEN_OWN.iter().find(|(n, _)| *n == e.name).map_or(Vec::new(), |(_, row)| row.iter().map(|s| s.to_string()).collect());
+        assert_eq!(own, want, "{}'s own arguments whose reason was never written", e.name);
+        let names: Vec<&str> = args_of(e).iter().map(|a| a.name).collect();
+        let want_shared: Vec<String> = OWN_UNWRITTEN_COMMON.iter().filter(|l| names.contains(&l.split(':').next().unwrap())).map(|s| s.to_string()).collect();
+        assert_eq!(shared, want_shared, "{}'s common arguments whose reason was never written", e.name);
+    }
+    for (n, _) in OWN_UNWRITTEN_OWN {
+        assert!(crate::table::entry(n).is_some(), "the list names {n}, which is no entry");
+    }
+    assert_eq!(OWN_UNWRITTEN.tag(), "own");
+}
+
 /// A's test 4: the arguments carrying `Unsourced`, entry by entry, are exactly [`UNSOURCED`].
 #[test]
 fn the_unsourced_list_is_exactly_what_the_table_leaves_unsourced() {
