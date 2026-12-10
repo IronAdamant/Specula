@@ -1737,7 +1737,7 @@ const UNSOURCED: &[(&str, &[&str])] = &[
     ("fire", &["height: range_from"]),
     (
         "smoke",
-        &["rate: source range_from", "darkness: source range_from", "rise: means source range_from", "spread: source range_from", "night: range_from", "body: source", "tail: source"],
+        &["rate: source range_from", "darkness: source range_from", "rise: means source range_from", "spread: means source range_from", "night: range_from", "body: source", "tail: source"],
     ),
     ("steam", &["rate: source range_from", "rise: means source range_from", "radius: means source range_from", "vapour: source"]),
     (

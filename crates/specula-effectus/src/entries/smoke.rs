@@ -45,7 +45,7 @@ Entry {
         num(Nature::Look, "rate", "puffs a second", Unit::PerSecond, 7.0, 0.5, 40.0),
         num(Nature::Look, "darkness", "0 white steam, 0.5 grey smoke, 1 black oily smoke", Unit::Ratio, 0.5, 0.0, 1.0),
         num(Nature::Physical, "rise", "how fast it rises", Unit::MetresPerSecond, 0.4, 0.0, 3.0).means(Source::Unsourced),
-        num(Nature::Look, "spread", "how wide a puff grows", Unit::Metres, 1.5, 0.2, 10.0),
+        num(Nature::Physical, "spread", "how wide a puff grows", Unit::Metres, 1.5, 0.2, 10.0).means(Source::Unsourced),
         num(Nature::Look, "night", "how much it shows with no light on it (0: only by the light that falls on it, as smoke is; a game that must see smoke at night raises it: an unlit veil, up to twice the particles)", Unit::Ratio, 0.0, 0.0, 1.0)
             .src(Source::Own("0: only by the light that falls on it, as smoke is; a game that must see smoke at night raises it (smoke.rs)"), Source::Unsourced),
     ],
