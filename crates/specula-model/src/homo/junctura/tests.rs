@@ -652,6 +652,12 @@ fn the_answer_keeps_under_its_ceiling() {
         let a = synthetic(holds, clearance).answer();
         let text = a.to_string();
         assert!(text.len() <= ANSWER_CEILING, "{case}: {} bytes", text.len());
+        // A real person's answer writes `values_bound_per_m` as a number where the hand-made one
+        // (no map, no tree) writes `null` (the review rev-cutis/5, finding 6): the same answer
+        // with the longest number an `f64` is written as there still keeps under the ceiling.
+        let field = |k: &str| a.get(k).cloned().unwrap();
+        let numbered = Json::obj([("joints", field("joints")), ("nodes", field("nodes")), ("sibling_mm", field("sibling_mm")), ("values_bound_per_m", Json::from(-2.2250738585072014e-308))]).to_string();
+        assert!(numbered.len() > text.len() && numbered.len() <= ANSWER_CEILING, "{case}, values_bound_per_m a number: {} bytes", numbered.len());
         let d = a.get("joints").and_then(|j| j.as_array()).and_then(|j| j[0].get("directions")).and_then(|d| d.as_array()).map(|d| d[0].clone()).unwrap();
         let got = (d.get("holds_mm").and_then(|h| h.as_array()).map(<[_]>::len), d.get("holds_more").and_then(|m| m.as_f64()));
         assert_eq!(got, (Some(written), Some((holds.len() - written) as f64)), "{case}: {d}");
@@ -1081,6 +1087,69 @@ fn the_neck_to_the_head_ends_at_anothers_surface() {
         let want = Counts { c1_split_directions: 0, another_in_window: counts.0, joined_least_outside_in_window: counts.1, fallback_by_c2: true };
         assert_eq!((j.counts, um(j.width)), (Some(want), width), "{}: the neck to the head's counts and fallback width (µm)", sex.name());
     }
+}
+
+/// The grid's heavy-short corner (the shortest stature of the sex plus 0.5 mm, at 0.998 of the
+/// greatest weight there, each narrowed to `f32`, as review 4's grid makes it) with `traits`.
+fn heavy_short(sex: Sex, traits: &[(&str, f64)]) -> Homo {
+    let narrow = |x: f64| f64::from(x as f32);
+    let [short, _] = specula_corpus::ansur::statures(sex).map(|mm| mm / 1000.0);
+    let stature = short + 0.0005;
+    let [_, heaviest] = Body::weights(sex, stature);
+    let body = Body::new(sex, narrow(stature), narrow(heaviest * 0.998)).and_then(|b| b.with_traits(traits)).unwrap();
+    Homo::new(&body, &SHAPING)
+}
+
+/// Item 2c-2's fix round (the review rev-cutis/5, findings 1, 3, 5 and 6): the grid's heavy-short
+/// female corner with thighs +3, every read joint read, its widths (µm) and [`Counts`] pinned
+/// (measured 2026-12-11; the review's probe read the same). At each knee, 40.278 mm, 31 samples
+/// inside the window are joined with a part outside `S` (FABRICA J2, "A join with a part outside
+/// `S`": the width stands as read and is labelled by that count); at each elbow C1 holds on two
+/// intervals above C2 in one direction of `L` (`c1_split_directions` 1, the joint still read).
+/// Its answer, `values_bound_per_m` a number, keeps under [`ANSWER_CEILING`]. Seed: `joined_outside`
+/// never set (the knees' 31 read 0).
+#[test]
+fn the_thick_thigh_corner_reads_joined_outside_s_at_its_knees() {
+    let man = heavy_short(Sex::Female, &[("thighs", 3.0)]);
+    let field = man.field().unwrap();
+    let w = widths(&man, &field).unwrap();
+    let counts = |split: u16, outside: u16| Some(Counts { c1_split_directions: split, another_in_window: 0, joined_least_outside_in_window: outside, fallback_by_c2: false });
+    let want = [(40_278, counts(0, 31)), (24_179, counts(1, 0)), (7_989, counts(0, 0))];
+    for (i, name) in READ.iter().enumerate() {
+        let j = w.joint(name).unwrap();
+        assert!(j.read(), "{name}: {:?}", j.status);
+        assert_eq!((um(j.width), j.counts), want[i / 2], "{name}: the width (µm) and the counts");
+    }
+    let answer = w.answer();
+    let text = answer.to_string();
+    assert!(answer.get("values_bound_per_m").and_then(|v| v.as_f64()).is_some(), "values_bound_per_m is not a number: {text}");
+    assert!(text.len() <= ANSWER_CEILING, "{} bytes", text.len());
+}
+
+/// A label's outcome under J2's `δ` of 1 µm (the review rev-cutis/5, finding 7): on the grid's
+/// heavy-short female corner with thighs +3, `knee_l`'s direction 1, the sample at
+/// `y` = −127.0 mm (`j` = −254) is the joint's and not joined with a part outside `S` (its kept
+/// label is `Own`), while read with `δ` = 1 mm its kept label is `Joined`, naming a part outside
+/// `S` (found 2026-12-11 by a probe that read every sample of six heavy-short corners' read joints
+/// at both `δ`: no sample of the median two's reads to another mark, and on this corner this
+/// sample is the first of six in a row in that direction). Seed: `δ` = 1 mm in the labeller.
+#[test]
+fn a_label_is_read_within_one_micrometre_of_the_surface() {
+    use crate::nervus::cujus::Whose;
+    let man = heavy_short(Sex::Female, &[("thighs", 3.0)]);
+    let field = man.field().unwrap();
+    let map = rig_map(&field).unwrap();
+    let def = JOINTS.iter().find(|d| d.name == "knee_l").unwrap();
+    let lines = lines_of(&man, def);
+    let s = *lines[1].iter().find(|s| s.j == -254).unwrap();
+    let (line, _) = line_of(field.flesh(), &map, def);
+    let mut lab = Labeller::of(field.flesh(), &line).unwrap();
+    assert_eq!(lab.mark(&s), Mark::Joint { joined_outside: false }, "knee_l k1 at −127.0 mm");
+    let x = f32s(s.x);
+    let mut kept = |delta: f64| lab.rules.iter_mut().map(|r| r.label(x, delta)).find(|l| l.whose != Whose::Another).unwrap();
+    let (fine, coarse) = (kept(LABEL_DELTA), kept(1e-3));
+    let outside = lab.bones.binary_search(&field.flesh().part_bone(coarse.part)).is_err();
+    assert_eq!((fine.whose, coarse.whose, outside), (Whose::Own, Whose::Joined, true), "the kept labels at 1 µm and at 1 mm");
 }
 
 /// A bone of `S` with no label rule (item 2c-2's fix round; the coder's doubt, the review
