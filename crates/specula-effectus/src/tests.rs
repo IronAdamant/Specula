@@ -389,35 +389,45 @@ fn the_live_count_never_passes_the_predicted_peak() {
     }
 }
 
-/// The bytes of every entry composed at its defaults: any change to the table's composition is
-/// a decision (change the number here with it, and say why in the commit).
+/// The golden hashes' writer: one composition's bytes, under the word it was asked by.
+fn golden_put(h: &mut specula_core::hash::StableHasher, word: &str, c: &crate::Composite) {
+    h.write_str(word);
+    h.write_str(&c.effect.to_json().to_string());
+    h.write_str(&c.decal.as_ref().map_or(String::new(), |d| d.to_json().to_string()));
+    h.write_str(&format!("{:?}", c.decal_variants));
+    h.write_str(&c.sound.as_ref().map_or(String::new(), |s| match &s.part {
+        SoundPart::Recipe(r) => r.to_string(),
+        SoundPart::Named(n) => n.clone(),
+    }));
+    h.write_f32(c.shake.unwrap_or(-1.0));
+    h.write_str(&c.notes.join("\n"));
+}
+
+/// A golden hash's start (the seed every one of the three takes).
+fn golden_hasher() -> specula_core::hash::StableHasher {
+    specula_core::hash::StableHasher::with_seed(0xEFFE_C705)
+}
+
+/// The alias whose numbers build item C moves with fire's (its `height` 1.2 becomes a heat
+/// release): its compositions are held by (iii), not (i) (EFFECTUS.md, the build list, item B).
+const GOLDEN_FIRE_ALIAS: &str = "torch";
+
+/// The bytes of every entry composed at its defaults, held in three hashes (EFFECTUS.md, the build
+/// list, item B, split on the code of 138e643c): any change to the table's composition is a
+/// decision (change the number with it, and say why in the commit). **(i)** every entry and every
+/// alias at its defaults but [`GOLDEN_FIRE_ALIAS`], with gore unset and on, and every texture the
+/// entries draw with, by its pixels. An entry added to the table after the split goes here at its
+/// defaults and into (ii) by its corners (the rule's words: "every entry ... but `torch`"; "every
+/// entry's corners but fire's").
 #[test]
 fn the_table_at_its_defaults_is_held_by_a_golden_hash() {
-    let mut h = specula_core::hash::StableHasher::with_seed(0xEFFE_C705);
-    let put = |h: &mut specula_core::hash::StableHasher, word: &str, c: &crate::Composite| {
-        h.write_str(word);
-        h.write_str(&c.effect.to_json().to_string());
-        h.write_str(&c.decal.as_ref().map_or(String::new(), |d| d.to_json().to_string()));
-        h.write_str(&format!("{:?}", c.decal_variants));
-        h.write_str(&c.sound.as_ref().map_or(String::new(), |s| match &s.part {
-            SoundPart::Recipe(r) => r.to_string(),
-            SoundPart::Named(n) => n.clone(),
-        }));
-        h.write_f32(c.shake.unwrap_or(-1.0));
-        h.write_str(&c.notes.join("\n"));
-    };
+    let mut h = golden_hasher();
     // Every entry and every alias at its defaults, with blood on (gore unset leaves it out).
     let on = with_gore(crate::Gore::On);
-    for w in entries().iter().map(|e| e.name).chain(aliases().iter().map(|a| a.name)) {
+    for w in entries().iter().map(|e| e.name).chain(aliases().iter().map(|a| a.name)).filter(|w| *w != GOLDEN_FIRE_ALIAS) {
         let f = find(w).unwrap();
-        put(&mut h, w, &compose(&f, &Args::defaults(&f), None).unwrap());
-        put(&mut h, w, &compose(&f, &Args::defaults(&f), Some(&on)).unwrap());
-    }
-    // Every eleventh corner of every entry (the numbers' extremes, plane on and off).
-    for e in entries() {
-        for a in corners(e).iter().step_by(11) {
-            put(&mut h, e.name, &compose(&found(e), a, Some(&on)).unwrap());
-        }
+        golden_put(&mut h, w, &compose(&f, &Args::defaults(&f), None).unwrap());
+        golden_put(&mut h, w, &compose(&f, &Args::defaults(&f), Some(&on)).unwrap());
     }
     // Every texture the entries draw with, by its pixels.
     for n in specula_scintilla::textures::PARTICLE_NAMES.iter().chain(specula_scintilla::textures::DECAL_NAMES) {
@@ -428,7 +438,40 @@ fn the_table_at_its_defaults_is_held_by_a_golden_hash() {
         h.write_bytes(&img.pixels);
     }
     let got = h.finish();
-    assert_eq!(got, GOLDEN, "the table's composition changed: {got:#018x}");
+    assert_eq!(got, GOLDEN, "the table's composition at its defaults changed: {got:#018x}");
+}
+
+/// **(ii)** every eleventh corner (the numbers' extremes, plane on and off, as the one hash took
+/// them before the split) of every entry but fire, with blood on.
+#[test]
+fn every_entrys_corners_but_fires_are_held_by_a_golden_hash() {
+    let mut h = golden_hasher();
+    let on = with_gore(crate::Gore::On);
+    for e in entries().iter().filter(|e| e.name != "fire") {
+        for a in corners(e).iter().step_by(11) {
+            golden_put(&mut h, e.name, &compose(&found(e), a, Some(&on)).unwrap());
+        }
+    }
+    let got = h.finish();
+    assert_eq!(got, GOLDEN_CORNERS, "the corners' composition changed: {got:#018x}");
+}
+
+/// **(iii)** fire's every eleventh corner, with blood on, and [`GOLDEN_FIRE_ALIAS`] at its
+/// defaults, with gore unset and on: what build item C takes again when `heat_release` replaces
+/// `height`.
+#[test]
+fn fires_corners_and_the_torch_are_held_by_a_golden_hash() {
+    let mut h = golden_hasher();
+    let on = with_gore(crate::Gore::On);
+    let fire = crate::table::entry("fire").unwrap();
+    for a in corners(fire).iter().step_by(11) {
+        golden_put(&mut h, fire.name, &compose(&found(fire), a, Some(&on)).unwrap());
+    }
+    let f = find(GOLDEN_FIRE_ALIAS).unwrap();
+    golden_put(&mut h, GOLDEN_FIRE_ALIAS, &compose(&f, &Args::defaults(&f), None).unwrap());
+    golden_put(&mut h, GOLDEN_FIRE_ALIAS, &compose(&f, &Args::defaults(&f), Some(&on)).unwrap());
+    let got = h.finish();
+    assert_eq!(got, GOLDEN_FIRE, "fire's corners or the torch changed: {got:#018x}");
 }
 
 // Re-pinned in the fourth round of the look (2026-11-27): the hash now covers every alias, every
@@ -459,7 +502,13 @@ fn the_table_at_its_defaults_is_held_by_a_golden_hash() {
 // shell is the smoke's first second (no `char` emitter; the smoke born at 0.03 s with the
 // shell's heat ramp over its first 0.15 of life), its dust skirt is held back by a drag of 8, its
 // debris is smaller and thrown slower, and its sparks are held back by a drag of 3.5.
-const GOLDEN: u64 = 0x6094_e9ee_73da_8590;
+// Split into three on 2026-12-11 (EFFECTUS.md, the build list, item B, its first commit), each
+// taken on the code of 138e643c, whose one hash was 0x6094_e9ee_73da_8590 and is unmoved there:
+// (i) the defaults but the torch, and the textures; (ii) the corners but fire's; (iii) fire's
+// corners and the torch.
+const GOLDEN: u64 = 0xf2cb_062d_cc69_d942;
+const GOLDEN_CORNERS: u64 = 0x0d8f_2103_34d1_64ba;
+const GOLDEN_FIRE: u64 = 0xb0db_3507_1c1c_eb4f;
 
 #[test]
 fn words_are_found_and_typos_answered_with_the_nearest() {
