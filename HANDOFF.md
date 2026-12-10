@@ -16,6 +16,18 @@ written, the day before goes to the history file, word for word.**
 
 ## Right now (2026-12-11: paused at the owner's word; the next batch is next week's)
 
+- **If you are another agent taking this over** (the owner, 2026-12-11: "I may have a different
+  AI agent looking at this and taking over, then handing you back the details via their own
+  handoffs"): AGENTS.md holds the rules and this page the state; `main` as pushed on 2026-12-11
+  is the working line. **Not in the repository:** the unmerged lanes (branches in worktrees on
+  the development laptop, each named below with its commit), the agents' reports and briefs
+  (`C:/lv/lanes/`, scratch on that machine) and the lead's own notes (the owner's harness
+  there). The state below is written to stand without them, but a lane's next job needs its
+  branch. **The line as pushed has not passed the full gate** ("Where the line is"): run `cargo
+  run -p specula-examen -- gate` before building on it, and treat a failure as a finding. **Hand
+  back** in a dated section of your own at the top of "Right now" (or in a file it names): what
+  you changed and why, what you verified and how (commands, exit codes, counts), what you did
+  not verify, what you left and where; leave the sections of others as they stand.
 - **Paused on 2026-12-11 at 09:27, at the owner's word** ("We're now at 90%. Please allow all
   sub agents to finish up all their tasks and do not spin off new ones. Set up the handovers for
   next batch for next week"): the week's usage is nearly spent. No agent is started until the
@@ -142,19 +154,19 @@ written, the day before goes to the history file, word for word.**
     (the handle's foot normal at the girth taken exactly), its pins moved on purpose. Next: a
     finisher, then a re-review of the stage-5 fix round;
   - *not started:* `m6-margo`. *Surveys:* `survey/1`, `survey/2`, `survey/3`.
-- **Where the line is.** Pushed five times on 2026-12-09 at the owner's word; the fifth push
-  carries this line, so `origin/main` is the commit that holds it unless `git log origin/main..`
-  shows more. The working line is `m6-una` (worktree `C:/sf-una`); the main checkout's
-  `m6-first-hour` is fast-forwarded to it after every commit there (it cannot check out `m6-una`
-  itself). The last full gate passed on `7be43bf4` (4,513 tests); the texts after it passed the
-  sized gate (`3a03cdf5`, `4eae7473`, `2f7e6bf1`), and so did this page's cut with the agents'
-  definitions and AGENTS.md's "Agent tools" (`c3bf896f`: the workspace's tests once and clippy,
-  4,513 tests). Since the fifth push the line carries `64887d10`, a research file's correction
+- **Where the line is.** Pushed a sixth time on 2026-12-11 at the owner's word ("Git commit then
+  push"), **not gated in full**: `origin/main` is the commit that holds this line unless `git
+  log origin/main..` shows more. The working line is `m6-una` (worktree `C:/sf-una`); the main
+  checkout's `m6-first-hour` is fast-forwarded to it after every commit there (it cannot check
+  out `m6-una` itself). The last full gate passed on `7be43bf4` (4,513 tests), and the sized
+  gate on `c3bf896f`. Since then the line carries `64887d10`, a research file's correction
   (`157e121c`), ten code merges (`b9165cf0`, `7556a1c1`, `7d569476`, `212fe366`, `b835addb`,
-  `72bdc1e0`, `4e8f5759`, `ae085653`, `8a12dc39`, `48cdc945`) and this page's commits: not pushed, not
-  gated (the full gate is owed, and is the first job of a resume, run alone; a speed
-  budget, `inclusio`'s, fails beside the wave's compiles and passes alone). The live
-  checks were last run whole on 2026-11-21 (71 of 72), and in part since.
+  `72bdc1e0`, `4e8f5759`, `ae085653`, `8a12dc39`, `48cdc945`) and this page's commits. Each
+  merge had its touched crates' tests, clippy and the document guards run (the last two
+  together: the model crate 832 passed), and before the push the whole workspace was checked to
+  build (`cargo check --workspace --all-targets`); **the full gate is owed and is the first job
+  of a resume, run alone** (a speed budget, `inclusio`'s, fails beside other compiles and passes
+  alone). The live checks were last run whole on 2026-11-21 (71 of 72), and in part since.
 - **The direction, in the owner's words** (each by date in the history file).
   - *What is being built:* the libraries and the rest of part 4 ("do not push into part 5. I want
     libraries set up", 2026-11-27); "maths as focus for all of this. Generator on generator,
