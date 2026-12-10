@@ -82,7 +82,8 @@ fn assert_named(label: &str, w: &Widths) {
         assert!(j.counts.is_some(), "{label}: {name}: no counts");
         let kept: usize = j.directions().unwrap().iter().map(|d| d.samples).sum();
         assert_eq!(j.evals.undivided, kept as u64, "{label}: {name}: one reading of the undivided values a kept sample");
-        assert!(j.evals.whole <= 8 * 801 * 241 && j.evals.whole >= 801 * 8, "{label}: {name}: {:?}", j.evals);
+        // A kept sample costs its axis point, at least one march step and the 40 bisections.
+        assert!(j.evals.whole <= 8 * 801 * 241 && j.evals.whole >= 42 * kept as u64, "{label}: {name}: {:?} for {kept} kept samples", j.evals);
     }
     for name in ESTIMATED {
         let j = w.joint(name).unwrap();
@@ -143,7 +144,18 @@ fn median_pins(sex: Sex, at: usize) {
     let got = (greatest, chord, delta, row);
     assert_eq!(got, MEDIAN[at], "{label}: the pins moved (greatest, chord, delta, row)");
     assert_eq!(wrist_step(&w), MEDIAN_WRIST_STEP[at], "{label}: the wrists' longest step moved");
+    if at == 0 {
+        let knee = w.joint("knee_l").unwrap().evals;
+        assert_eq!((knee.whole, knee.undivided), MAN_KNEE_EVALS, "{label}: knee_l's field readings moved");
+    }
 }
+
+/// The median man's `knee_l`: its field readings ([`Evals`]: whole, undivided), as the code
+/// counts them (FABRICA build row 2c-1, test (xii): 476,334 whole and 6,408 undivided, measured
+/// 2026-12-11 at `ed88ad24` and read the same by the review rev-cutis/4, which splits the whole
+/// as the axis points, about 33 march steps and 40 bisections a sample; the code counts the sum
+/// only). Review rev-cutis/4, finding 5 (seed: the march and the bisections uncounted).
+const MAN_KNEE_EVALS: (u64, u64) = (476_334, 6_408);
 
 /// The median two's wrists' longest step anywhere on their lines ([`wrist_step`]), µm.
 const MEDIAN_WRIST_STEP: [i64; 2] = [4228, 6963];
