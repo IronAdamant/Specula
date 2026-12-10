@@ -1054,8 +1054,9 @@ the clip, at most `10⁻³/N` of the speed (a tenth of 1% at one turn, less at m
 check reads it as it is, where today it falls hidden in the seam's last key interval. Its
 reading is about 0.0018 of v against the ratio's 0.002 of v: the turns' difference plus the
 curve's own slip between keys, which is up to about 0.0008 of v at 48 keys a turn (re-check, R5).
-Worked: a 0.3 m wheel making one turn in 0.05 s goes 37.7 m/s, and reads about 6.1 against
-7.5 cm/s (the re-check's figure). Measured by the re-check's probe (section G: closed cubic loops
+Worked: a 0.3 m wheel making one turn in 0.05 s goes 37.7 m/s, and reads about 6.4 to 6.8 against
+7.5 cm/s (0.0017 to 0.0018 of 3,770 cm/s: by those fractions, not measured at this setting; the
+re-check's "about 6.1" is its measured worst share, 0.81, of 7.5). Measured by the re-check's probe (section G: closed cubic loops
 with keys rounded once, turns off whole by ±0.999 × 10⁻³; r 0.02 to 150 m, N 1, 2, 3 and 10,
 durations 0.05 to 60 s), the worst is 0.81 of the limit (N 1, 1.6 s, 49 keys). The only
 failures are N 10 in 0.05 s: the 960-a-second cap holds them at 4.8 keys a turn, and they fail
