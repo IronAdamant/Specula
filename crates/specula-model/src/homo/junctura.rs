@@ -186,6 +186,10 @@ pub enum Refused {
     Tree(CutisError),
     /// A joint's estimate asks for a girth the body does not have: the dimension's name.
     NoDimension(&'static str),
+    /// A read joint's set `S` (FABRICA J2) holds a bone with no rule of `nervus::cujus` (no flesh
+    /// of its own, only a swell), so its samples cannot be labelled: the joint, and the bone (its
+    /// index among the field's bones, [`Field::names`]).
+    NoRule { joint: &'static str, bone: usize },
 }
 
 impl std::fmt::Display for Refused {
@@ -195,6 +199,7 @@ impl std::fmt::Display for Refused {
             Refused::NoBone(n) => write!(f, "junctura: no bone `{n}`"),
             Refused::NoDimension(n) => write!(f, "junctura: the body has no dimension `{n}`"),
             Refused::Tree(e) => write!(f, "junctura: {e}"),
+            Refused::NoRule { joint, bone } => write!(f, "junctura: {joint}: bone {bone} of S has no flesh of its own (no label rule), so the joint's samples cannot be labelled"),
         }
     }
 }
@@ -720,18 +725,24 @@ struct Labeller<'a> {
     flesh: &'a Flesh,
     /// `S`: the bones, rising.
     bones: Vec<usize>,
-    /// Each bone of `S`'s rule, in `bones`' order (a bone with no flesh of its own has none).
+    /// Each bone of `S`'s rule, in `bones`' order: one a bone.
     rules: Vec<Rule<'a>>,
     labels: u64,
 }
 
 impl<'a> Labeller<'a> {
-    fn of(flesh: &'a Flesh, line: &Line<'_>) -> Labeller<'a> {
+    /// The labeller of `S`; refused with the first bone of `S` (rising) that has no rule:
+    /// `nervus::cujus` gives a rule only to a bone with flesh of its own (sections), and a bone of
+    /// `S` may carry only a swell (`caro` accepts one on a bone with no sections). Such a bone's
+    /// label cannot be read, and skipping it would label the samples by the rest of `S` alone, so
+    /// the joint is refused by name ([`Refused::NoRule`]). No person has such a bone (the review
+    /// rev-cutis/5: every bone of `S` of 62 bodies has its rule).
+    fn of(flesh: &'a Flesh, line: &Line<'_>) -> Result<Labeller<'a>, usize> {
         let mut bones: Vec<usize> = line.own.iter().chain(&line.subtree).map(|&i| flesh.part_bone(i)).collect();
         bones.sort_unstable();
         bones.dedup();
-        let rules = bones.iter().filter_map(|&b| Rule::of(flesh, b)).collect();
-        Labeller { flesh, bones, rules, labels: 0 }
+        let rules = bones.iter().map(|&b| Rule::of(flesh, b).ok_or(b)).collect::<Result<Vec<_>, usize>>()?;
+        Ok(Labeller { flesh, bones, rules, labels: 0 })
     }
 
     /// A sample's [`Mark`]: its labels read bone by bone of `S`, stopped at the first that is not
@@ -986,6 +997,10 @@ fn why_beyond(j: i32, cut: bool) -> Why {
 /// sample left out (a sample of another's surface at `y = 0` leaves `L` empty); and whether such a
 /// sample cut it on the parent's side and on the child's.
 fn line_l(line: &[Sample]) -> (Vec<Sample>, [bool; 2]) {
+    // `s.j <= 0`, not `< 0`: a sample of another's surface at `y = 0` empties `L`. Written `< 0`
+    // (the review rev-cutis/5's seed 4) no test fails, and none can: `L` then starts above
+    // `y = 0` with no sample at or below it, so the crossing is not found on `L` and the
+    // direction is refused `NoCrossing` either way (an equivalent change, by that reasoning).
     let below = line.iter().rev().filter(|s| s.j <= 0).find(|s| s.mark == Mark::Another).map(|s| s.j);
     let above = line.iter().filter(|s| s.j >= 0).find(|s| s.mark == Mark::Another).map(|s| s.j);
     if below == Some(0) {
@@ -1083,16 +1098,16 @@ struct Reading {
 
 /// Reads one joint (section 2, steps 1 to 5): its eight lines from the field, read in order and
 /// stopped at the first early refusal; and the field readings made.
-fn read_joint(flesh: &Flesh, map: &[usize], rig: &[crate::rig::Bone], def: &JointDef) -> (Reading, Evals) {
+fn read_joint(flesh: &Flesh, map: &[usize], rig: &[crate::rig::Bone], def: &JointDef) -> Result<(Reading, Evals), Refused> {
     let (line, lips) = line_of(flesh, map, def);
     let (p, d, dirs) = line_frame(rig, def);
     let theta = def.bend_deg.to_radians();
     let bend = dmath::sin_cos_f64(theta);
     let tan_half = dmath::tan_f64(theta / 2.0);
-    let mut labeller = Labeller::of(flesh, &line);
+    let mut labeller = Labeller::of(flesh, &line).map_err(|bone| Refused::NoRule { joint: def.name, bone })?;
     let reading = read_lines(dirs.iter().map(|&n| line.samples(p, d, n)), |_, s| labeller.mark(s), lips, bend, tan_half, CAP);
     let labels = labeller.labels;
-    (reading, Evals { labels, ..line.evals() })
+    Ok((reading, Evals { labels, ..line.evals() }))
 }
 
 /// The reading on given lines (one a direction, in order, each the whole line), each sample's
@@ -1256,7 +1271,7 @@ fn settle(def: &JointDef, reading: Option<Reading>, evals: Evals, estimate: impl
 /// with the reading's refusal or the text's reason ([`settle`]).
 fn joint_width(man: &Homo, flesh: &Flesh, map: &[usize], rig: &[crate::rig::Bone], def: &JointDef) -> Result<JointWidth, Refused> {
     let (reading, evals) = if def.how == How::Read {
-        let (r, e) = read_joint(flesh, map, rig, def);
+        let (r, e) = read_joint(flesh, map, rig, def)?;
         (Some(r), e)
     } else {
         (None, Evals::default())
@@ -1267,7 +1282,8 @@ fn joint_width(man: &Homo, flesh: &Flesh, map: &[usize], rig: &[crate::rig::Bone
 /// A person's skin widths (FABRICA section 2, "The skin widths, read on the field"; build items
 /// 2 and 2c-1): the map, every joint's width read or named as an estimate, every node's, on the
 /// person's own field (`field`, [`Homo::field`]). Refused: a part with no rig bone, a joint's
-/// bone missing, or widths the rule's tree refuses.
+/// bone missing, a read joint's bone of `S` with no label rule, or widths the rule's tree
+/// refuses.
 pub fn widths(man: &Homo, field: &Field) -> Result<Widths, Refused> {
     let flesh = field.flesh();
     let map = rig_map(field)?;

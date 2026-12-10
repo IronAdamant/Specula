@@ -988,7 +988,7 @@ fn the_labels_read_the_bones_of_s_in_their_order() {
         let map = rig_map(&field).unwrap();
         for def in &JOINTS[..6] {
             let (line, _) = line_of(field.flesh(), &map, def);
-            let lab = Labeller::of(field.flesh(), &line);
+            let lab = Labeller::of(field.flesh(), &line).unwrap();
             let mut names: Vec<String> = lab.bones.iter().map(|&b| field.names[b].clone()).collect();
             let order: Vec<usize> = lab.rules.iter().map(|r| field.flesh().part_bone(r.bone_part())).collect();
             assert_eq!(order, lab.bones, "{} {}: one rule a bone of S, in the bones' order", sex.name(), def.name);
@@ -1072,6 +1072,29 @@ fn the_neck_to_the_head_ends_at_anothers_surface() {
         };
         assert!(matches!(refused, Some(NotRead::RunEnds { k: 0, why: Why::Another, .. })), "{}: the neck to the head: {:?} (width {:.3} mm, {:?})", sex.name(), j.status, j.width * 1e3, j.counts);
     }
+}
+
+/// A bone of `S` with no label rule (item 2c-2's fix round; the coder's doubt, the review
+/// rev-cutis/5): a body made through `caro`'s public builder, a thigh with flesh of its own and a
+/// shin with no sections carrying only a swell, mapped to `thigh_l` and `shin_l` and read at
+/// `knee_l` on the median man's rig, is refused `NoRule` naming the shin (bone 1) before any
+/// sample is read; never read on the thigh's rule alone. (`widths` needs a person, and no person
+/// has such a bone: the joint's reading is called directly.) Seed: the bone skipped (the joint
+/// reads on).
+#[test]
+fn a_bone_of_s_with_no_label_rule_refuses_the_joint() {
+    let rod = |head: [f32; 3], tail: [f32; 3], sections: Vec<[f32; 3]>| crate::caro::Bone { head, tail, side: None, square: 2.0, sections, forms: Vec::new() };
+    let man = median(Sex::Male);
+    let rig = figure::bones(man.body(), &man.shaping);
+    let def = JOINTS.iter().find(|d| d.name == "knee_l").unwrap();
+    let bones = [rod([0.1, 0.9, 0.0], [0.1, 0.5, 0.0], vec![[0.0, 0.07, 0.07], [1.0, 0.05, 0.05]]), rod([0.1, 0.5, 0.0], [0.1, 0.1, 0.0], Vec::new())];
+    let swells = [crate::caro::Swell { bone: 1, at: [0.5, 0.0, 0.0], radii: [0.2, 0.05, 0.05] }];
+    let flesh = Flesh::new(&bones, &swells, 0.02, 0.05).unwrap();
+    let map = [rig_index("thigh_l").unwrap(), rig_index("shin_l").unwrap()];
+    let refused = Refused::NoRule { joint: "knee_l", bone: 1 };
+    assert_eq!(read_joint(&flesh, &map, &rig, def).err(), Some(refused.clone()));
+    assert_eq!(joint_width(&man, &flesh, &map, &rig, def).err(), Some(refused.clone()));
+    assert_eq!(refused.to_string(), "junctura: knee_l: bone 1 of S has no flesh of its own (no label rule), so the joint's samples cannot be labelled");
 }
 
 /// Test (xi) of item 2c-2 (the review rev-cutx/2's finding 1; FABRICA J2): the round limb of 40 mm
