@@ -2011,6 +2011,14 @@ fn describe_answers_a_flagged_entrys_numbers_and_never_what_it_composed() {
             assert!(d.get(k).is_none(), "full {full}: {k} is handed back for a refused entry");
         }
         assert_eq!(d.get("arg_sources").is_some(), full, "full {full}: the sources");
+        // The answer's exact keys, in order (review 1 of L2, finding 3): nothing else is handed
+        // back, under any name.
+        let keys: Vec<&str> = d.as_object().unwrap().iter().map(|(k, _)| k.as_str()).collect();
+        let mut want = vec!["name", "family", "kind", "parts", "about", "args", "cost", "component", "file", "refused"];
+        if full {
+            want.extend(["arg_sources", "composed"]);
+        }
+        assert_eq!(keys, want, "full {full}: the flagged answer's keys");
     }
     for w in entries().iter().map(|e| e.name).chain(aliases().iter().map(|a| a.name)) {
         let f = find(w).unwrap();
