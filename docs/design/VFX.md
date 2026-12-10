@@ -1096,17 +1096,24 @@ hold the rule and not a sampling.
   and `pattern_flashes` as FW's column says ((g) to (h) as worked here: a case that reads otherwise when run is
   reported, not fitted). Seeds: **the quarter applied to marks again** (the ring of frames as built: (b) 4+4 fails at
   both sizes, (b) 8+8 and (f2) at 8, (g) passes); the share compared with `>` instead of `≥` ((g4) passes).
-- `a_turn_in_many_frames_is_one_transition`: in every cell half the texels ramp from 0.1 to 0.7 in steps of 0.1 a
-  frame while the other half ramp down, then back (the cell's mean stays 0.4): two transitions a texel, passes. Seed:
+- `a_turn_in_many_frames_is_one_transition`: in every cell half the texels ramp from 0.1 to 0.7 in steps of 0.15 a
+  frame (0.1, 0.25, 0.4, 0.55, 0.7: every step well over the step of 0.1 in f32, so no count rests on a rounding)
+  while the other half ramp down, then back (the cell's mean stays 0.4): two transitions a texel, passes. Seed:
   **the count taken without the direction** (`step` counting a further move of 0.1 in the texel's own direction from
-  the last value it counted at: twelve).
+  the last value it counted at: eight, and the cell fails). It passes under the old rule as well, so it also asserts
+  what separates FW from it: the same ramps with the texels' starts staggered so that a quarter of each cell turns
+  in each of four frames, each way, still pass (the old rule makes 8 marks of them, 4 flashes, and fails).
 - `six_transitions_of_a_texel_pass_and_seven_fail`: an 8-pixel checkerboard of 0.2 and 0.5 (mean flat) inverting 6
   and 7 times, 0.1 s apart, at both texel sizes: 6 passes, 7 fails. Seed: **the limit of three flashes read as three
-  transitions** (`n ≥ 4`; 6 fails).
-- `a_texels_second_is_one_second`: the same checkerboard inverting every 10 frames passes at every frame for 3 s
-  (the seventh newest transition is exactly a second old when the next comes: BT.1702's flashes 334 ms apart);
-  every 9 frames it fails. Times are fed as `i / 60`, as the watch is fed them. Seeds: **the window of one second
-  cut short** (0.9 s, or six numbers kept: every 9 passes); `frames_in` one more (every 10 fails).
+  transitions** (`n ≥ 4`; 6 fails). It passes under the old rule as well, so it also asserts what separates FW from
+  it: 7 inversions made by a quarter of the cell's texels started one frame apart, so that no frame has a quarter
+  turning (case (g4)'s stagger), fail (the old rule makes no marks and passes).
+- `a_texels_second_is_one_second`: the same checkerboard turning every 10 frames (a 3 Hz strobe, BT.1702's flashes
+  334 ms apart) **passes at every frame** for 3 s; turning every 8 frames it fails. Run twice: in frames, as the
+  check counts them (`round(rate)` = 60), and fed times `a + i / 60` as `pictura` feeds them (`pictura.rs` 1343)
+  with rule 4's half-frame tolerance. Seeds: **the window of one second cut short** (0.8 s, 48 frames, or six numbers
+  kept: every 8 passes); the second compared without the tolerance, as built (61 frames at some frames: every 10
+  fails, at the frames where frame `i − 60` is a turn); `frames_in` one more (every 10 fails).
 - `skipping_is_exact`, extended to the four sums and the verdicts, with boxes that move away from texels that were
   flashing. Seed: the `History` stepping the frame's region alone, not the hull (the sums differ in a frame after a
   box leaves).
@@ -1116,18 +1123,41 @@ hold the rule and not a sampling.
 - `pattern_flashes_are_the_cells_upper_quartile`: a quarter of a cell's pixels at 5 transitions and the rest at 1
   reads 3; a quarter at 7 reads 4; one texel at 9 and the rest at 1 reads 1. Seed: the cell's most flashing texel
   taken (the third reads 4).
-- `pictura`'s tests: `first_seed_measures_that_instance_seed` (an effect measured with `Options::first_seed` 3 names
-  seed 3 in `Measured::seed`; seed: the option ignored), and `coarse_never_looser_many`, run and its figures written
-  above.
+- `a_repeated_capture_time_advances_nothing`: a strobe fed with every frame's time given twice reads as the same
+  strobe fed once (the same counts, the same `over` at every frame). Seed: the `History`'s frame counter advanced on
+  a time the `Watch` refused (the window holds fewer real frames, and a strobe turning every 8 frames passes).
+- `a_watch_reset_resets_the_history`: seven turns, then time going back (and, a second case, a new grid): the next
+  frame reads no texel over, and the hull is the new frame's region alone. Seed: the `History`'s numbers and hull
+  kept across the reset (the old turns read as recent).
+- `general_and_red_patterns_are_weighed_together`: in one cell, 20% of the pixels' texels turning seven times general
+  and another 20% seven times red fails; 12% and 12% passes. Seed: the quarter taken per kind (20% and 20% passes).
+- `a_red_pattern_fails_as_a_general_one`: case (g) in saturated red, its red value changing by more than 20/320 and
+  its luminance by under 0.1, fails by red. Seed: red's transitions counted through the general history (it passes).
+- `odd_edge_texels_weigh_their_pixels`: at a view of odd size (1283 × 721), an edge cell whose part texels stand for
+  fewer pixels fails at a quarter of its own pixels and not before, in the new sums. Seed: an edge texel weighed as a
+  whole texel (the cell fails early).
+- `pictura`'s tests: `first_seed_measures_that_instance_seed`: `Options::first_seed` is the instance seed itself (the
+  `s` of `eval::seed_of(1, 0.0, s)`, the "instance seed" every table here names), and the estimate's instance
+  (`pictura.rs` 925, drawn today at seed index 0) follows it. The test compares drawn results, not a label: an
+  effect measured with `first_seed` 3 gives the work and the worst area of a run drawn at instance seed 3, and differs
+  from the run at `first_seed` 0. Seed: the option reported in `Measured::seed` but not drawn (the figures are seed
+  0's). `the_estimate_follows_first_seed`: the estimate at `first_seed` 3 is the estimate of an instance drawn at seed
+  3 (until F2's seed-free estimate, which is the same at every seed, replaces it). Seed: the estimate's instance left
+  at seed 0. And `coarse_never_looser_many`, run and its figures written above (a measured regression, not a
+  guarantee).
 - `specula-effectus`: `the_default_explosion_passes_at_the_seeds_it_failed`: the default explosion at instance seeds
-  1, 3 and 4 at cap 3 (and 1 and 4 at 1.5) passes the measured check. Seed: the quarter applied to marks again (it
-  fails at all of them). Its expectation waits for the measurer's table (red was not read by `rev-fxt/2`).
-- `specula` (`flashwatch`'s tests): `checkerboards_stripes_and_dots_that_invert_fail` asserts `pattern_flashes == 4`
-  (at most 4 now; it was `>= 6`), and adds case (g) at the captures' texels.
-- `specula-gpu` (skips cleanly without Vulkan): the window's passes over (g) and the checkerboard of the limit test
-  give, block by block and frame by frame, the counts the CPU `History` gives on the same frames' 2-pixel means.
-  Seed: the shader's window one frame short. After it, the window's live checks (`window_check` and `vfx_check`'s
-  part 3c) are run.
+  1, 3, 4, 10 and 18 at cap 3 and 1, 4, 10, 14 and 18 at cap 1.5 (the old rule's failing seeds, `fxw/2` table 2)
+  passes the measured check. Seed: the quarter applied to marks again (it fails at all of them). Its expectation is
+  measured: K1 fails the unmended explosion at none of 32 seeds at either cap, red included (worst 1.52%), on an
+  analyser that matched the watch's own verdicts and areas bit for bit under the old rule.
+- `specula` (`flashwatch`'s tests, FW-a's captures' path): `checkerboards_stripes_and_dots_that_invert_fail` asserts
+  `pattern_flashes == 4` for the captures (at most 4 now; it was `>= 6`), and adds case (g) at the captures' texels;
+  the window's path keeps the old reading until FW-b, and the test says which path each assertion holds.
+- FW-b's, written in its own round: `specula-gpu` (skips cleanly without Vulkan): the window's passes over (g) and
+  the checkerboard of the limit test give, block by block and frame by frame, the counts the CPU `History` gives on
+  the same frames' 2-pixel means. Seeds: the shader's window one frame short; the history or count image left
+  uncleared after a resize (garbage read as turns). `flashwatch`: `feed_window` fed at the read-back's time instead of
+  the frame's render time. After it, the window's live checks (`window_check` and `vfx_check`'s part 3c) are run.
 
 **What moves.** Every verdict of the measured check, the captures and the window may move, in both directions:
 FW passes what the old rule failed for marks no location makes, and fails what it missed (a quarter flashing out of
