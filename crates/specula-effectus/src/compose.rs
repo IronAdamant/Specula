@@ -316,7 +316,7 @@ pub(crate) fn governor_refusal(found: &Found) -> ComposeError {
         code: "governor_missing".into(),
         field: "effect".into(),
         message: format!(
-            "{who} is refused until the flash governor (stage 1c) exists (governor_missing): lightning flashes by design; it is not drawn before the flash governor holds the frame. Its numbers and cost are answered by effectus_get"
+            "{who} is refused until the flash governor (stage 1c) exists: it flashes by design; it is not drawn before the flash governor holds the frame. Its numbers and cost are answered by effectus_get"
         ),
     }
 }

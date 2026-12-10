@@ -1928,13 +1928,17 @@ static FLASHING: Entry = Entry { name: "flashing_fire", flashes_by_design: true,
 static FLASHING_ALIAS: crate::Alias = crate::Alias { name: "flashing_torch", of: "flashing_fire", sets: &[] };
 
 /// The sentence every refusal of the test entry carries.
-const GOVERNOR_WORDS: &str = "lightning flashes by design; it is not drawn before the flash governor holds the frame";
+const GOVERNOR_WORDS: &str = "it flashes by design; it is not drawn before the flash governor holds the frame";
 
 fn assert_governor_missing(err: &crate::ComposeError, word: &str, by: &str) {
     assert_eq!((err.code.as_str(), err.field.as_str()), ("governor_missing", "effect"), "{by}: {err}");
-    for part in [format!("'{word}'"), "stage 1c".into(), "governor_missing".into(), GOVERNOR_WORDS.into()] {
+    for part in [format!("'{word}'"), "stage 1c".into(), GOVERNOR_WORDS.into()] {
         assert!(err.message.contains(&part), "{by}: the refusal names {part}: {}", err.message);
     }
+    // The code is carried in `code` only: `Display` appends it, once.
+    assert!(!err.message.contains("governor_missing"), "{by}: the code is in the message: {}", err.message);
+    assert!(!err.message.contains("lightning"), "{by}: the refusal names lightning for another entry: {}", err.message);
+    assert_eq!(err.to_string().matches("governor_missing").count(), 1, "{by}: {err}");
 }
 
 #[test]
@@ -1986,7 +1990,7 @@ fn describe_answers_a_flagged_entrys_numbers_and_never_what_it_composed() {
         let s = d.to_string();
         assert!(s.len() <= if full { MAX_ANSWER_BYTES } else { MAX_SHORT_BYTES }, "full {full}: {} bytes", s.len());
         assert_eq!(d.get("refused").and_then(Json::as_str), Some(words.as_str()), "full {full}: {s}");
-        assert!(words.contains("governor_missing"), "{words}");
+        assert_eq!(d.get("composed").and_then(Json::as_str), full.then_some("governor_missing"), "full {full}: the code in the effect's place: {s}");
         assert_eq!(d.get("cost"), Some(&cost), "full {full}: the cost is answered");
         for k in ["args", "component", "file"] {
             assert!(d.get(k).is_some(), "full {full}: {k} is answered");
@@ -2001,6 +2005,7 @@ fn describe_answers_a_flagged_entrys_numbers_and_never_what_it_composed() {
         for full in [false, true] {
             let d = catalogue::describe(&f, &Args::defaults(&f), None, full).unwrap();
             assert!(d.get("refused").is_none(), "{w} full {full}: said to be refused");
+            assert!(d.get("composed").is_none(), "{w} full {full}: said to be refused as composed");
             assert_eq!(d.get("effect").is_some(), full, "{w} full {full}: the effect");
         }
     }

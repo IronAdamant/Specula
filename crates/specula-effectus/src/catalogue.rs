@@ -151,9 +151,10 @@ pub fn file(found: &Found, args: &Args) -> Json {
 /// answered as any entry is (its arguments, sources, cost and the paste), with `refused`: the
 /// refusal's sentence (the words [`crate::compose()`]'s `governor_missing` error carries), with
 /// and without `full`; and what was composed (the effect, the decal, the sound) is never handed
-/// back for it, `full` included.
+/// back for it, `full` included: with `full`, `composed` holds the refusal's code
+/// (`governor_missing`) in their place.
 pub fn describe(found: &Found, args: &Args, palette: Option<&Palette>, full: bool) -> Result<Json, ComposeError> {
-    let refused = crate::refused_until_governor(found.entry).then(|| governor_refusal(found).message);
+    let refused = crate::refused_until_governor(found.entry).then(|| governor_refusal(found));
     let c = compose_unguarded(found, args, palette)?;
     let cost = Cost::of(&c);
     let e = found.entry;
@@ -185,10 +186,15 @@ pub fn describe(found: &Found, args: &Args, palette: Option<&Palette>, full: boo
     f.push(("component", Json::obj([("vfx", component(found, args))])));
     f.push(("file", file(found, args)));
     if let Some(why) = &refused {
-        f.push(("refused", Json::from(why.as_str())));
+        f.push(("refused", Json::from(why.message.as_str())));
     }
     if full {
         f.push(("arg_sources", Json::obj(args_of(e).iter().map(|a| (a.name, arg_sources(a))))));
+    }
+    if let (true, Some(why)) = (full, &refused) {
+        // In the place of the effect, the decal and the sound: the refusal's code (EFFECTUS.md,
+        // "Not shown before the governor, enforced (L2)").
+        f.push(("composed", Json::from(why.code.as_str())));
     }
     if full && refused.is_none() {
         f.push(("effect", c.effect.to_json()));
