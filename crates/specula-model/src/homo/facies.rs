@@ -17,8 +17,8 @@
 //! corners at the eyeball's centre depth (`back`, 1 radius behind the pupil); the alae at the subnasale's height and depth
 //! (`rise`, `back`, 0); the mouth's corners 10 mm behind the stomion and at its height (`back`,
 //! `rise`); the ear's centre half its breadth behind the tragion (`centre_back`; its height is
-//! P11's `centre_rise`, filed); the brow's ends at the peak's height and depth (`end_drop`,
-//! `end_back`, 0); the cheek's apex under the eye's outer corner (`out`, half the opening beyond
+//! P11's `centre_rise`, filed); the brow's ends at the peak's height (`end_drop`, 0) and its inner
+//! end at the peak's depth (`end_back`, 0); the cheek's apex under the eye's outer corner (`out`, half the opening beyond
 //! the pupil), 20 mm behind the sellion's depth plus its prominence (`back`); the glabella's depth
 //! by P1's rule, Young's 2/204 of the head's length in front of the sellion's (`skull_forward`, in
 //! front of half the head's length: derived, as `set` is). Section 4's own
@@ -78,6 +78,18 @@
 //! leaves the head bone's head-length station (only the node moves). The eye's `drop` is derived,
 //! `y_S` − `y_C` + `k`. **F3 is a guard by construction** (L7): the sellion over the outer corner
 //! is (8.2/114.5) `V` on every body, so it carries no source range; a test holds it.
+//!
+//! **The brow's own rule** (FABRICA section 11, "The brow's own rule", BR2 to BR5; build item
+//! BR7): the brow's `peak` stands at the glabella's height less `drop` (default 0, its range −5 to
+//! 5 mm, all the engine's own): A7's gloss of ANSUR II's landmarks calls the glabella the brow
+//! ridge's midpoint, a definition in words read as a height, not a measurement. A fourth point
+//! `orbit`, the skin over the orbit's upper margin above the pupil, stands `orbit_height` above
+//! `T` (Scarlat 2026's bony orbit height by sex, not scaled, the orbitale at the tragion's height
+//! by ANSUR II's Frankfurt definition under A6), at the peak's depth. The outer end's depth is
+//! `rim_back` behind the sellion's (Young 1993's lateral orbital plane line by sex, not scaled).
+//! Both measured numbers carry their human ranges, attached ([`scarlat_sample`],
+//! [`young_1993_sample`]); the brow's order (R1: the margin above the eye's upper lid; R4: the
+//! peak above the margin) is the plan's second.
 //!
 //! **Samples and comparisons** (FABRICA section 11, build item (b)): every source range carries
 //! its sample (population, n by sex, age, statistic, licence: [`young_sample`],
@@ -152,6 +164,11 @@ pub const B11_EYE: &str = "B11-eye-height-sellion-orbit-toes-fingers.section15";
 pub const B11_GLABELLA: &str = "B11-eye-height-sellion-orbit-toes-fingers.section13";
 /// Kennedy 1986's menton to the top of the head (B11 section 17).
 pub const B11_MENTON: &str = "B11-eye-height-sellion-orbit-toes-fingers.section17";
+/// Scarlat 2026's bony orbit (B11 section 14): the brow's `orbit_height`.
+pub const B11_ORBIT: &str = "B11-eye-height-sellion-orbit-toes-fingers.section14";
+/// Young 1993's lateral orbital plane line (B11 section 15, Table 23, the id [`B11_EYE`] has):
+/// the brow's `rim_back`.
+pub const B11_RIM: &str = "B11-eye-height-sellion-orbit-toes-fingers.section15";
 /// The text item that resolves P18 (the chin against Celebi).
 pub const ITEM_CHIN: &str = "fabrica.11.g";
 /// Acharya 2025's ear inclination, Table 2 (B10 section 1.7).
@@ -365,6 +382,21 @@ const VASANTHAKUMAR_TILT: [(f64, f64); 2] = [(5.05, 2.47), (6.10, 2.85)];
 const VASANTHAKUMAR_SAMPLE: [&str; 2] = ["vasanthakumar-2013-south-indian-men-n100", "vasanthakumar-2013-south-indian-women-n100"];
 /// Half the last printed digit of Vasanthakumar's values (printed to 0.01).
 const HALF_CENTI: f64 = 0.005;
+/// Half the last printed digit of a value printed to 0.1 (Scarlat's means).
+const HALF_DECI: f64 = 0.05;
+
+// The brow's own rule (FABRICA section 11, "The brow's own rule", BR3 to BR5), each typed against
+// B11 as entered.
+/// Scarlat 2026's bony orbit height, right side (OBH), mm, man; woman: mean and SD (B11 14a,
+/// Table 4: 33.2 ± 2.16; 32.8 ± 2.08). The mean is printed to 0.1, the SD to 0.01.
+pub const SCARLAT_OBH: [(f64, f64); 2] = [(33.2, 2.16), (32.8, 2.08)];
+/// The samples, as a human range names them (78 men, 85 women).
+const SCARLAT_SAMPLE: [&str; 2] = ["scarlat-2026-romanian-men-n78", "scarlat-2026-romanian-women-n85"];
+/// Young 1993's sellion in front of the lateral orbital plane line (Table 23), mm, man; woman:
+/// mean and SD (B11 15: 32.99 ± 3.44, n 38; 29.56 ± 3.80, n 58), both printed to 0.01.
+pub const YOUNG_1993_RIM: [(f64, f64); 2] = [(32.99, 3.44), (29.56, 3.80)];
+/// The samples, as a human range names them (this row's n).
+const YOUNG_1993_SAMPLE: [&str; 2] = ["young-1993-us-civilian-men-n38", "young-1993-us-civilian-women-n58"];
 
 // The samples (FABRICA section 11, "What each source is"; build item (b)), as B10 gives them.
 /// Young 1988's design values: US male aviators, no women, n not given.
@@ -420,6 +452,36 @@ pub fn acharya_sample() -> Sample {
     }
 }
 
+/// Scarlat 2026's measured means (B11 section 14a, Table 4), the person's sex's row (0 men, 1
+/// women): contemporary Romanian adults, head CT (bone, not skin); 78 men (age 42.65 ± 14.67) and
+/// 85 women (45.02 ± 16.24); CC BY 4.0.
+pub fn scarlat_sample(row: usize) -> Sample {
+    Sample {
+        study: "scarlat-2026".into(),
+        population: "Romanian adults, head CT, the bony orbit".into(),
+        sex: if row == 0 { Sexes::Men } else { Sexes::Women },
+        size: Size::BySex { men: Count::Of(78), women: Count::Of(85) },
+        age: Age::Said("adults".into()),
+        statistic: Statistic::MeasuredMean,
+        licence: Licence::CcBy,
+    }
+}
+
+/// Young 1993's measured means (B11 section 15, Table 23), the person's sex's row (0 men, 1
+/// women): US civilians, 17 to 69, mostly white; this row 38 men, 58 women (not Young 1988's
+/// design values, [`young_sample`]); public domain.
+pub fn young_1993_sample(row: usize) -> Sample {
+    Sample {
+        study: "young-1993".into(),
+        population: "US civilians, mostly white".into(),
+        sex: if row == 0 { Sexes::Men } else { Sexes::Women },
+        size: Size::BySex { men: Count::Of(38), women: Count::Of(58) },
+        age: Age::Years { least: 17, most: 69 },
+        statistic: Statistic::MeasuredMean,
+        licence: Licence::PublicDomain,
+    }
+}
+
 /// Gao 2025's measured means (B10 section 1.3, Table 2), compared against only: the population
 /// (0 Caucasian, 1 Chinese) and the person's sex's row (0 men, 1 women).
 fn gao_sample(population: usize, row: usize) -> Sample {
@@ -457,10 +519,18 @@ pub fn human_ratio(mean: f64, sd: f64, over: f64, half: f64) -> (f64, f64) {
     ((mean - half - reach) / (over + half), (mean + half + reach) / (over - half))
 }
 
-/// A human range by the rounding rule: the mean ± 3 SD, each widened by `half`.
+/// A human range by the rounding rule: the mean ± 3 SD, each widened by `half` (a source that
+/// prints both to the same digit; else [`human_halves`]).
 pub fn human(mean: f64, sd: f64, half: f64) -> (f64, f64) {
-    let reach = 3.0 * (sd + half);
-    (mean - half - reach, mean + half + reach)
+    human_halves(mean, sd, half, half)
+}
+
+/// A human range by the rounding rule when the source prints the mean and the SD to different
+/// digits (FABRICA section 11, "The brow's own rule", BR5: Scarlat's mean to 0.1, his SD to 0.01):
+/// the mean widened by `mean_half`, the SD by `sd_half`, then the mean ± 3 SD.
+pub fn human_halves(mean: f64, sd: f64, mean_half: f64, sd_half: f64) -> (f64, f64) {
+    let reach = 3.0 * (sd + sd_half);
+    (mean - mean_half - reach, mean + mean_half + reach)
 }
 
 /// Robbins's three specifications levelled (FABRICA section 11, "Frames": turned about the
@@ -635,8 +705,10 @@ pub struct Face {
     pub ear_thickness: f64,
     pub jaw_breadth: f64,
     pub brow_ridge: f64,
-    pub brow_height: f64,
+    pub brow_drop: f64,
     pub brow_length: f64,
+    pub brow_orbit_height: f64,
+    pub brow_rim_back: f64,
     pub cheek_prominence: f64,
     pub cheek_drop: f64,
     pub chin_breadth: f64,
@@ -757,8 +829,14 @@ impl Face {
             ear_thickness: 0.006,
             jaw_breadth: jaw,
             brow_ridge: 0.012,
-            brow_height: 0.025,
+            // The brow's own rule (FABRICA section 11, BR2 and BR4): the peak at the glabella's
+            // height (A7's gloss read as a height, the engine's own); the orbit's upper margin
+            // Scarlat's OBH above T by sex, not scaled; the outer end Young 1993's rim line behind
+            // the sellion by sex, not scaled.
+            brow_drop: 0.0,
             brow_length: 1.6 * opening,
+            brow_orbit_height: SCARLAT_OBH[row].0 / 1000.0,
+            brow_rim_back: YOUNG_1993_RIM[row].0 / 1000.0,
             cheek_prominence: 0.008,
             cheek_drop: 0.025,
             chin_breadth: 0.30 * jaw,
@@ -813,8 +891,13 @@ impl Face {
             ("ear", "thickness", self.ear_thickness, Unit::M, e(), 0.002, 0.015),
             ("jaw", "breadth", self.jaw_breadth, Unit::M, fl(B1_T2), 0.080, 0.160),
             ("brow", "ridge", self.brow_ridge, Unit::M, e(), 0.0, 0.025),
-            ("brow", "height", self.brow_height, Unit::M, e(), 0.010, 0.050),
+            // The brow's own rule (BR5): `drop` the engine's own, both ends of its range too (no
+            // human range); `orbit_height` and `rim_back` measured, their generator ranges the two
+            // sexes' human ranges joined and rounded out to the millimetre.
+            ("brow", "drop", self.brow_drop, Unit::M, e(), -0.005, 0.005),
             ("brow", "length", self.brow_length, Unit::M, e(), 0.020, 0.070),
+            ("brow", "orbit_height", self.brow_orbit_height, Unit::M, fl(B11_ORBIT), 0.026, 0.040),
+            ("brow", "rim_back", self.brow_rim_back, Unit::M, fl(B11_RIM), 0.018, 0.044),
             ("cheek", "prominence", self.cheek_prominence, Unit::M, e(), 0.0, 0.020),
             ("cheek", "drop", self.cheek_drop, Unit::M, e(), 0.010, 0.050),
             ("chin", "breadth", self.chin_breadth, Unit::M, e(), 0.010, 0.060),
@@ -965,8 +1048,9 @@ pub fn plan_with(man: &Homo, face: &Face) -> Result<Plan, Refused> {
     let pupil = [x_p, y_p, f_p];
     let stomion = [0.0, y_sto, f_sto];
     // The brow's depth from the sellion's ([`BROW_BEHIND_SELLION`]), not the pupil's: the eye's
-    // `set` moves the eye, never the brow.
-    let peak = [x_p, y_p + face.brow_height, f_s - BROW_BEHIND_SELLION + face.brow_ridge];
+    // `set` moves the eye, never the brow. Its height the glabella's less `drop` (FABRICA section
+    // 11, "The brow's own rule", BR4), no longer the pupil's plus a fixed length.
+    let peak = [x_p, y_g - face.brow_drop, f_s - BROW_BEHIND_SELLION + face.brow_ridge];
     let x_go = face.jaw_breadth / 2.0;
     // P6 and P12 (build item (c)): the tip's rise a share of the nose's length ([`tip_rise`]), the
     // gonion's depth a share of `f_M` by sex ([`gonion_depth_ratio`]).
@@ -1048,6 +1132,37 @@ pub fn plan_with(man: &Homo, face: &Face) -> Result<Plan, Refused> {
     let ear_rise_own = || hers(young("centre_rise", ear_rise, r).with_range(p11.clone()));
     let ear_own = || vec![own("centre_back", EAR_CENTRE_BACK, r), ear_rise_own()];
     let brow_own = || vec![own("end_drop", 0.0, m), own("end_back", 0.0, m), own("behind_sellion", BROW_BEHIND_SELLION, m)];
+    // The brow's outer end (BR4): its depth is `rim_back` behind the sellion's, a number of its
+    // feature, so it carries only `end_drop`; the peak and the orbit's margin their depth's
+    // `behind_sellion`.
+    let brow_outer_own = || vec![own("end_drop", 0.0, m)];
+    let behind_sellion = || vec![own("behind_sellion", BROW_BEHIND_SELLION, m)];
+    // `orbit_height` (Scarlat's OBH, BR3) and `rim_back` (Young 1993's rim line), each with its
+    // human range by rule (1) (BR5), attached: the person's default (the sample's mean) lies
+    // inside on every body. `orbit_height`'s range is the rule's whole and is not cut on any body:
+    // R4 (the brow's order, below: `head.brow_l.orbit` under `head.brow_l.peak`) bounds its top on
+    // each body by name. Scarlat prints the mean to 0.1 and the SD to 0.01, so each is widened by
+    // its own half digit ([`human_halves`]); Young 1993 prints both to 0.01.
+    let mut brow_numbers = face.numbers("brow");
+    let orbit_range = {
+        let (mean, sd) = SCARLAT_OBH[sex_row];
+        let (a, b) = human_halves(mean, sd, HALF_DECI, HALF_CENTI);
+        range(RangeKind::Human { sample: SCARLAT_SAMPLE[sex_row].to_owned() }, (a / 1000.0, b / 1000.0), B11_ORBIT, scarlat_sample(sex_row), None)
+    };
+    let rim_range = {
+        let (mean, sd) = YOUNG_1993_RIM[sex_row];
+        let (a, b) = human(mean, sd, HALF_CENTI);
+        range(RangeKind::Human { sample: YOUNG_1993_SAMPLE[sex_row].to_owned() }, (a / 1000.0, b / 1000.0), B11_RIM, young_1993_sample(sex_row), None)
+    };
+    attach(&mut brow_numbers, "orbit_height", orbit_range);
+    attach(&mut brow_numbers, "rim_back", rim_range);
+    for n in &mut brow_numbers {
+        match n.name.as_str() {
+            "orbit_height" => n.sample = Some(scarlat_sample(sex_row)),
+            "rim_back" => n.sample = Some(young_1993_sample(sex_row)),
+            _ => {}
+        }
+    }
     let chin_own = || vec![own("end_radius", R_CHIN, m)];
     // A scaled filed number's file value and scale (section 3's rule), beside the number.
     let (zyg_scale, face_scale) = (bizyg / filed(NIOSH_BIZYGOMATIC), l / filed(NORMS_FACE_HEIGHT));
@@ -1171,9 +1286,12 @@ pub fn plan_with(man: &Homo, face: &Face) -> Result<Plan, Refused> {
         ], jaw_numbers, false),
         feature("brow_l", "head.face.glabella", vec![
             with(point("inner", ex, [x_p - face.brow_length / 2.0, peak[1], peak[2]], glabella, left), brow_own()),
-            with(point("peak", ex, peak, glabella, fwd), vec![own("behind_sellion", BROW_BEHIND_SELLION, m)]),
-            with(point("outer", ex, [x_p + face.brow_length / 2.0, peak[1], peak[2]], glabella, side), brow_own()),
-        ], face.numbers("brow"), true),
+            with(point("peak", ex, peak, glabella, fwd), behind_sellion()),
+            with(point("outer", ex, [x_p + face.brow_length / 2.0, peak[1], f_s - face.brow_rim_back], glabella, side), brow_outer_own()),
+            // The skin over the orbit's upper margin above the pupil (BR3, BR4): `orbit_height`
+            // above T, at the peak's depth (the engine's own).
+            with(point("orbit", pl, [x_p, face.brow_orbit_height, peak[2]], glabella, fwd), behind_sellion()),
+        ], brow_numbers, true),
         feature("cheek_l", "head.face.zygion_l", vec![
             with(point("apex", ex, [x_p + CHEEK_OUT * face.eye_opening, y_p - face.cheek_drop, f_s - CHEEK_BACK + face.cheek_prominence], zygion, fwd), vec![own("out", CHEEK_OUT, r), own("back", CHEEK_BACK, m)]),
         ], face.numbers("cheek"), true),
@@ -1187,7 +1305,11 @@ pub fn plan_with(man: &Homo, face: &Face) -> Result<Plan, Refused> {
     let base = super::plan();
     // The person's rows: a sample of the other sex's is taken only with its extension.
     let rows = Some(if sex == Sex::Male { Sexes::Men } else { Sexes::Women });
-    let plan = Plan { features, orders: vec![Order { axis: up, names: order.map(str::to_owned).to_vec() }], rows, ..base };
+    // The brow's order (BR5, order 1), after the face's: R1, the orbit's margin above the eye's
+    // upper lid, and R4, the brow's peak above the margin, checked pair by pair.
+    let brow_order = ["head.eye_l.upper", "head.brow_l.orbit", "head.brow_l.peak"];
+    let orders = vec![Order { axis: up, names: order.map(str::to_owned).to_vec() }, Order { axis: up, names: brow_order.map(str::to_owned).to_vec() }];
+    let plan = Plan { features, orders, rows, ..base };
     // A default outside its source range refuses the plan by name; any other face's is reported
     // on its number (section 11, "Ranges").
     if *face == Face::of(man)? {

@@ -9,9 +9,9 @@ use crate::nervus::vinculum::{self, Node, Twin, MAX_NODES};
 use specula_corpus::Body;
 use std::collections::BTreeMap;
 
-/// The nodes the face adds: face 8, eyes 5 x 2, nose 5, mouth 6, ears 5 x 2, jaw 2, brows 3 x 2,
+/// The nodes the face adds: face 8, eyes 5 x 2, nose 5, mouth 6, ears 5 x 2, jaw 2, brows 4 x 2,
 /// cheeks 1 x 2, chin 3.
-const FACE_NODES: usize = 52;
+const FACE_NODES: usize = 54;
 
 fn person(sex: Sex) -> Homo {
     Homo::new(&Body::typical(sex), &SHAPING)
@@ -175,7 +175,7 @@ fn section4_holds(man: &Homo, at: &BTreeMap<String, [f64; 3]>, out: &[Node]) -> 
 /// estimate of the engine's own that is not a number of its feature carries that estimate as a
 /// number with [`Source::Engine`]; every other point is listed here as placed by the corpus, the
 /// filed numbers, section 4's derivation and its feature's own numbers alone.
-const ENGINE_PLACED: [(&str, &[&str]); 34] = [
+const ENGINE_PLACED: [(&str, &[&str]); 36] = [
     ("head.face.glabella", &["skull_forward"]),
     ("head.face.zygion_l", &["depth", "rise"]),
     ("head.face.zygion_r", &["depth", "rise"]),
@@ -201,10 +201,12 @@ const ENGINE_PLACED: [(&str, &[&str]); 34] = [
     ("head.jaw.gonion_r", &["rise"]),
     ("head.brow_l.inner", &["end_drop", "end_back", "behind_sellion"]),
     ("head.brow_l.peak", &["behind_sellion"]),
-    ("head.brow_l.outer", &["end_drop", "end_back", "behind_sellion"]),
+    ("head.brow_l.outer", &["end_drop"]),
+    ("head.brow_l.orbit", &["behind_sellion"]),
     ("head.brow_r.inner", &["end_drop", "end_back", "behind_sellion"]),
     ("head.brow_r.peak", &["behind_sellion"]),
-    ("head.brow_r.outer", &["end_drop", "end_back", "behind_sellion"]),
+    ("head.brow_r.outer", &["end_drop"]),
+    ("head.brow_r.orbit", &["behind_sellion"]),
     ("head.cheek_l.apex", &["out", "back"]),
     ("head.cheek_r.apex", &["out", "back"]),
     ("head.chin.pogonion", &["end_radius", "forward"]),
@@ -369,8 +371,8 @@ fn twins_mirror() {
         assert_eq!(n.numbers, all.iter().find(|m| &m.name == partner).unwrap().numbers);
         pairs += 1;
     }
-    // Eyes 5, ears 5, brows 3, cheeks 1.
-    assert_eq!(pairs, 14);
+    // Eyes 5, ears 5, brows 4, cheeks 1.
+    assert_eq!(pairs, 15);
 }
 
 #[test]
@@ -469,7 +471,7 @@ fn ranges_hold(man: &Homo) -> Result<(), String> {
         let got = carrying(&plan, code);
         (got == rows.iter().map(|(f, n)| ((*f).to_owned(), (*n).to_owned())).collect::<Vec<_>>()).then_some(()).ok_or(format!("{code}: {got:?}"))
     };
-    want("human", &[("eye_l", "height"), ("eye_l", "tilt")])?;
+    want("human", &[("eye_l", "height"), ("eye_l", "tilt"), ("brow_l", "orbit_height"), ("brow_l", "rim_back")])?;
     want("spread", &[("face", "skull_forward"), ("eye_l", "set"), ("eye_l", "back"), ("nose", "rise"), ("ear_l", "centre_rise"), ("jaw", "depth"), ("jaw", "rise")])?;
     want("unresolved", &[("chin", "forward")])?;
     // Build item (c) paid every owed range (P5, P6, P11, P12): none is owed.
@@ -716,8 +718,9 @@ fn the_eyes_item_c_defaults_are_b10s_as_typed() {
 /// mm, `height` 0.35 of the opening, `tilt` 4°): on each side the outer corner rises against the
 /// inner by opening × (sin `tilt` − sin 4°) more (0.52; 1.01 mm) and `upper` and `lower` are
 /// (ratio − 0.35) × opening farther apart (0.39; 1.03 mm); every face node not of an eye is
-/// exactly where it was, the brows included (they hang from the sellion's depth less 12 mm, the
-/// lead's decision: [`brows_hold`]). **Not in the text** (the lead's): the woman's `set` falls by
+/// exactly where it was, the brows included (they hang from the glabella's height and the
+/// sellion's depth less 12 mm, never the pupil: [`brows_stand`]). **Not in the text** (the
+/// lead's): the woman's `set` falls by
 /// 0.8755 mm, so her eyes' five nodes come forward by that much, at the same `x` and `y` save the
 /// eye's rise; the man's eye depths do not move (his `set` stays 12 mm). Item 5 lists "the eyes'
 /// corners' depth" among what does not move: true of the man only.
@@ -819,24 +822,32 @@ fn pictures_hold(sex: Sex) -> Result<(), String> {
     if off.is_empty() { Ok(()) } else { Err(format!("{sex:?}: {}", off.join("; "))) }
 }
 
-/// The brow's three nodes where they were before build item (c) (the lead's decision of
-/// 2026-12-07, after the eye's half found them hanging from the pupil's depth): the peak at the
-/// pupil's `x`, `brow_height` above its `y`, and `brow_ridge` in front of the sellion's depth less
-/// the 12 mm `set` was (typed here, not read from the code), the ends half the brow's length to
-/// each side; on both sides, to 1e-6 m (the pupil hangs from the sellion and the brow from the
-/// glabella: their asked heights differ by about 1e-7 m through the two parents' frames; the
-/// depth matches exactly). `Err` with what moved.
-fn brows_hold(man: &Homo) -> Result<(), String> {
+/// (t1) The brow's four nodes by its own rule (FABRICA section 11, "The brow's own rule", BR4 and
+/// BR7), on both sides, to 1e-6 m: the peak at the pupil's `x`, the glabella's height less `drop`,
+/// and `ridge` in front of the sellion's depth less 12 mm; `inner` and `outer` at the peak's
+/// height, half the brow's length to each side, `inner` at the peak's depth and `outer` at the
+/// sellion's depth less `rim_back`, typed here by sex (Young 1993: 32.99; 29.56 mm); `orbit` at
+/// the pupil's `x`, Scarlat's OBH above T typed here by sex (33.2; 32.8 mm), at the peak's depth.
+/// The typed values are the defaults': a face of other numbers is not read by this. `Err` with
+/// what is off.
+fn brows_stand(man: &Homo) -> Result<(), String> {
     let face = Face::of(man).map_err(|e| e.to_string())?;
     let (s, body, out) = emitted(man, &face).map_err(|e| e.to_string())?;
     let all: Vec<Node> = body.iter().chain(&out).cloned().collect();
     let at: BTreeMap<String, [f64; 3]> = points(&s, &all).into_iter().map(|(k, p)| (k, rel(man, p))).collect();
+    let row = usize::from(man.body().sex() == Sex::Female);
+    let (orbit, rim_back) = ([0.0332, 0.0328][row], [0.03299, 0.02956][row]);
     let mut off = Vec::new();
     for (side, x) in [("l", 1.0), ("r", -1.0)] {
         let pupil = at[&format!("head.eye_{side}.pupil")];
-        let f_before = at["head.face.sellion"][2] - 0.012 + face.brow_ridge;
-        for (point, along) in [("inner", -0.5), ("peak", 0.0), ("outer", 0.5)] {
-            let want = [pupil[0] + x * along * face.brow_length, pupil[1] + face.brow_height, f_before];
+        let (y_peak, f_sellion) = (at["head.face.glabella"][1] - face.brow_drop, at["head.face.sellion"][2]);
+        let f_peak = f_sellion - 0.012 + face.brow_ridge;
+        for (point, want) in [
+            ("inner", [pupil[0] - x * 0.5 * face.brow_length, y_peak, f_peak]),
+            ("peak", [pupil[0], y_peak, f_peak]),
+            ("outer", [pupil[0] + x * 0.5 * face.brow_length, y_peak, f_sellion - rim_back]),
+            ("orbit", [pupil[0], orbit, f_peak]),
+        ] {
             let got = at[&format!("head.brow_{side}.{point}")];
             if (0..3).any(|k| (got[k] - want[k]).abs() > 1e-6) {
                 off.push(format!("brow_{side}.{point} {got:?} against {want:?}"));
@@ -847,12 +858,80 @@ fn brows_hold(man: &Homo) -> Result<(), String> {
 }
 
 #[test]
-fn the_brows_stay_where_they_were_before_item_c() {
+fn the_brows_stand_on_the_glabella_and_the_orbit() {
     for sex in [Sex::Male, Sex::Female] {
-        brows_hold(&person(sex)).unwrap_or_else(|e| panic!("{sex:?}: {e}"));
+        brows_stand(&person(sex)).unwrap_or_else(|e| panic!("{sex:?}: {e}"));
     }
     for (name, man) in forty() {
-        brows_hold(&man).unwrap_or_else(|e| panic!("{name}: {e}"));
+        brows_stand(&man).unwrap_or_else(|e| panic!("{name}: {e}"));
+    }
+}
+
+/// (t2) The brow's two human ranges (BR5, rule (1)), off the person's plan, to 1e-9 m:
+/// `orbit_height` Scarlat's 33.2 ± (6.48 + 0.015) widened by 0.05, [26.655, 39.745]; 32.8 ± (6.24 +
+/// 0.015) widened by 0.05, [26.495, 39.105] (the mean's half digit 0.05, the SD's 0.005), printed
+/// whole; `rim_back` Young 1993's 32.99 ± (10.32 + 0.015) widened by 0.005, [22.65, 43.33]; 29.56 ±
+/// (11.40 + 0.015) widened by 0.005, [18.14, 40.98]. Each a human range of its sample by sex, filed
+/// under B11's section 14 and 15, its default the sample's mean, the number and the range carrying
+/// the same sample; `drop` carries none (the engine's own).
+#[test]
+fn the_brows_ranges_are_the_rules() {
+    for (sex, row) in [(Sex::Male, 0), (Sex::Female, 1)] {
+        let plan = plan_for(&person(sex)).unwrap();
+        let brow = |name: &str| number_of(&plan, "brow_l", None, name);
+        let cases = [
+            ("orbit_height", [(26.655, 39.745), (26.495, 39.105)][row], [0.0332, 0.0328][row], ["scarlat-2026-romanian-men-n78", "scarlat-2026-romanian-women-n85"][row], "B11-eye-height-sellion-orbit-toes-fingers.section14", scarlat_sample(row)),
+            ("rim_back", [(22.65, 43.33), (18.14, 40.98)][row], [0.03299, 0.02956][row], ["young-1993-us-civilian-men-n38", "young-1993-us-civilian-women-n58"][row], "B11-eye-height-sellion-orbit-toes-fingers.section15", young_1993_sample(row)),
+        ];
+        for (name, (lo, hi), value, kind, id, sample) in cases {
+            let n = brow(name);
+            let SourceRange::Range(r) = &n.range else { panic!("{sex:?} {name}: {:?}", n.range) };
+            assert!((r.least - lo / 1000.0).abs() < 1e-9 && (r.most - hi / 1000.0).abs() < 1e-9, "{sex:?} {name}: [{}, {}]", r.least, r.most);
+            assert_eq!((&r.kind, r.source.as_str(), &r.sample, r.sum.as_ref()), (&RangeKind::Human { sample: kind.into() }, id, &sample, None), "{sex:?} {name}");
+            assert!((n.value - value).abs() < 1e-12, "{sex:?} {name}: {}", n.value);
+            assert_eq!((&n.source, n.sample.as_ref()), (&Source::Filed(id.into()), Some(&sample)), "{sex:?} {name}");
+        }
+        assert_eq!(brow("drop").range, SourceRange::NotSourced, "{sex:?}");
+        assert_eq!((brow("drop").value, &brow("drop").source), (0.0, &Source::Engine), "{sex:?}");
+    }
+    // The samples as B11 gives them: Scarlat's 78 men and 85 women (adults, CT, CC BY 4.0), Young
+    // 1993's row of 38 men and 58 women (17 to 69, public domain), both measured means.
+    for (row, sex) in [(0, Sexes::Men), (1, Sexes::Women)] {
+        let (a, b) = (scarlat_sample(row), young_1993_sample(row));
+        assert_eq!((a.study.as_str(), a.sex, a.size, &a.age, a.statistic, a.licence), ("scarlat-2026", sex, Size::BySex { men: Count::Of(78), women: Count::Of(85) }, &Age::Said("adults".into()), Statistic::MeasuredMean, Licence::CcBy));
+        assert_eq!((b.study.as_str(), b.sex, b.size, &b.age, b.statistic, b.licence), ("young-1993", sex, Size::BySex { men: Count::Of(38), women: Count::Of(58) }, &Age::Years { least: 17, most: 69 }, Statistic::MeasuredMean, Licence::PublicDomain));
+    }
+}
+
+/// (t3) Refused by name (BR5): the median man with the eye's `drop` −10 mm (his upper lid then at
+/// 40.71, the margin at 33.20) by order 1, `head.eye_l.upper` against `head.brow_l.orbit` (R1);
+/// the median woman with `orbit_height` 40 mm and `drop` 1 mm (the peak at 39.75) by order 1,
+/// `head.brow_l.orbit` against `head.brow_l.peak` (R4); a face with `drop` 5.1 mm by
+/// [`Face::check`], `brow.drop` out of its range (the range, the engine's own, and no relation).
+#[test]
+fn the_brows_order_refuses_by_name() {
+    let man = person(Sex::Male);
+    let face = Face::of(&man).unwrap();
+    match emitted(&man, &Face { eye_drop: -0.010, ..face.clone() }) {
+        Err(PlanRefused::Order { order, below, above, below_at, above_at }) => {
+            assert_eq!((order, below.as_str(), above.as_str()), (1, "head.eye_l.upper", "head.brow_l.orbit"));
+            let t = rel(&man, [0.0; 3])[1];
+            assert_eq!((format!("{:.2}", (below_at + t) * 1000.0), format!("{:.2}", (above_at + t) * 1000.0)), ("40.71".to_owned(), "33.20".to_owned()));
+        }
+        other => panic!("R1: {:?}", other.map(|o| o.2.len())),
+    }
+    let woman = person(Sex::Female);
+    let hers = Face::of(&woman).unwrap();
+    match emitted(&woman, &Face { brow_orbit_height: 0.040, brow_drop: 0.001, ..hers.clone() }) {
+        Err(PlanRefused::Order { order, below, above, above_at, .. }) => {
+            assert_eq!((order, below.as_str(), above.as_str()), (1, "head.brow_l.orbit", "head.brow_l.peak"));
+            assert_eq!(format!("{:.2}", (above_at + rel(&woman, [0.0; 3])[1]) * 1000.0), "39.75");
+        }
+        other => panic!("R4: {:?}", other.map(|o| o.2.len())),
+    }
+    match (Face { brow_drop: 0.0051, ..hers }).check() {
+        Err(Refused::Range { feature: "brow", number: "drop", value, least, most }) => assert_eq!((value, least, most), (0.0051, -0.005, 0.005)),
+        other => panic!("drop 5.1 mm: {other:?}"),
     }
 }
 
@@ -1351,7 +1430,9 @@ const ANCHOR: [(&str, usize, f64, f64); 26] = [
     ("head.eye_l.inner", 1, 14.86, 14.59),
     ("head.eye_l.pupil", 1, 16.11, 16.06),
     ("head.eye_l.pupil", 2, 87.23, 82.84),
-    ("head.brow_l.peak", 1, 41.11, 41.06),
+    // The brow's own rule (FABRICA section 11, BR6): the glabella's height at `drop` 0 (41.11;
+    // 41.06 before it, the pupil's plus 25).
+    ("head.brow_l.peak", 1, 41.62, 40.75),
     ("head.nose.tip", 1, -13.73, -11.04),
     ("head.nose.tip", 2, 127.47, 120.68),
     ("head.face.subnasale", 1, -26.48, -22.86),

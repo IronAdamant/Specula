@@ -10,9 +10,9 @@ use std::collections::BTreeMap;
 
 /// The body's asked nodes on each median body, the face's and the hands' (manus's pins).
 const BODY_NODES: usize = 353;
-const FACE_NODES: usize = 52;
+const FACE_NODES: usize = 54;
 const FINGER_NODES: usize = 58;
-/// The feet's: 13 a foot, 26 a person, 489 in all with the body's, the face's and the hands'
+/// The feet's: 13 a foot, 26 a person, 491 in all with the body's, the face's and the hands'
 /// (part 6).
 const TOE_NODES: usize = 26;
 
@@ -407,7 +407,7 @@ fn the_worked_example_lands_the_halluxs_tip_at_fl() {
 }
 
 /// The median two emit the feet in numbers only: 26 nodes more than the body, the face and the
-/// hands (489 with the body's 353), each foot's 13, the right foot's the left's twins; every filed
+/// hands (491 with the body's 353), each foot's 13, the right foot's the left's twins; every filed
 /// number carries its sample, none takes a non-commercial source, and Alabi is compared on every
 /// tip's `free`.
 #[test]
@@ -417,7 +417,7 @@ fn the_median_two_emit_the_toes_in_numbers_only() {
         let row = usize::from(sex == Sex::Female);
         let (s, body, out) = emitted(&man);
         assert_eq!((body.len(), out.len()), (BODY_NODES, FACE_NODES + FINGER_NODES + TOE_NODES), "{sex:?}");
-        assert_eq!(body.len() + out.len(), 489, "{sex:?}");
+        assert_eq!(body.len() + out.len(), 491, "{sex:?}");
         assert!(body.len() + out.len() <= MAX_NODES);
         assert_eq!((FOOT_NODES, 2 * FOOT_NODES), (13, TOE_NODES));
         let feet: Vec<&Node> = out.iter().filter(|n| n.name.starts_with("foot_")).collect();

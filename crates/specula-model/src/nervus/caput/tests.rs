@@ -225,21 +225,69 @@ fn the_references_are_b11s_as_printed() {
     assert!(matches!(vinculum::numbers_ok(&[n], Some(Sexes::Women)), Err(Bad::Unsampled { .. })));
 }
 
-/// L6 over the forty: the brow's peak no lower than the glabella less 1 mm. Reported (the count
-/// and the worst body); attached only if every body holds it.
+/// (t4) The brow's readings over the forty (FABRICA section 11, "The brow's own rule", BR5's
+/// table), mm, at the defaults, from the asked points: L6's reading ([`brow_margin`], retired as a
+/// relation: 1 − `drop`) 1.000 on all forty; the least of R1 (the orbit's margin over the eye's
+/// upper lid), R4 (the peak over the margin), R2 (the peak over the sellion) and R3 (the brow's
+/// outer end behind the eye's outer corner) per sex, with its body, as BR5 prints them to 0.01
+/// and pinned here to 0.001. And the table's rows at the ends of the ranges on the forty (the
+/// bracketed figures), as R4's reading at another `orbit_height` and `drop`: the peak at the
+/// default less `drop` (by construction, BR5) over the margin typed at the range's end; the rows
+/// at `drop` 0.005, "not recounted" in the text, counted here (by the coder, 2026-12-10).
 #[test]
-fn l6_over_the_forty() {
-    let mut fail = Vec::new();
-    let mut worst = (f64::INFINITY, String::new());
+fn the_brows_readings_over_the_forty() {
+    // Per sex (0 women, 1 men): the least and its body, for each reading.
+    let mut least = [[(f64::INFINITY, 0usize); 2]; 9];
+    let mut fails = [[0usize; 2]; 9];
+    let mut l6 = Vec::new();
     for (name, man) in crate::homo::facies::tests::forty() {
-        let m = brow_margin(&asked_points(&man).unwrap()).unwrap();
-        if m < worst.0 {
-            worst = (m, name.clone());
-        }
-        if m < 0.0 {
-            fail.push(name);
+        let k: usize = name.split(':').next().unwrap().parse().unwrap();
+        let row = usize::from(man.body().sex() == Sex::Male);
+        let at = asked_points(&man).unwrap();
+        let t = f64::from(man.bones.iter().find(|b| b.name == "head").unwrap().head[1] as f32);
+        let y = |n: &str| (at[n][1] - t) * 1000.0;
+        let f = |n: &str| at[n][2] * 1000.0;
+        l6.push(format!("{:.3}", brow_margin(&at).unwrap() * 1000.0));
+        let peak = y("head.brow_l.peak");
+        let (top, generator) = ([39.105, 39.745][row], 40.0);
+        let readings = [
+            y("head.brow_l.orbit") - y("head.eye_l.upper"),
+            peak - y("head.brow_l.orbit"),
+            peak - y("head.face.sellion"),
+            f("head.eye_l.outer") - f("head.brow_l.outer"),
+            // R4 at the ends (BR5's second table).
+            peak - top,
+            peak - 5.0 - top,
+            peak - generator,
+            peak - 5.0 - generator,
+            peak - 5.0 - y("head.brow_l.orbit"),
+        ];
+        for (j, r) in readings.into_iter().enumerate() {
+            if r < least[j][row].0 {
+                least[j][row] = (r, k);
+            }
+            fails[j][row] += usize::from(r <= 0.0);
         }
     }
-    // Not every body holds it: L6 is not attached to the plan (FABRICA section 11, (L-b)).
-    assert_eq!((fail.len(), format!("{:.3}", worst.0 * 1000.0)), (4, "-0.239".to_owned()), "L6: {} of 40 fail; worst margin {:.3} mm, {}; failing {fail:?}", fail.len(), worst.0 * 1000.0, worst.1);
+    assert!(l6.iter().all(|r| r == "1.000"), "L6's reading: {l6:?}");
+    let got: Vec<String> = (0..9).map(|j| format!("{} {:.3} ({}); {} {:.3} ({})", fails[j][1], least[j][1].0, least[j][1].1, fails[j][0], least[j][0].0, least[j][0].1)).collect();
+    // Men; women: fails, least (body). The first four as BR5 prints them (to 0.01): R1 11.37 (29),
+    // 10.77 (28); R4 6.66 (1), 6.03 (0); R2 15.42 (1), 14.69 (0); R3 7.99 (35), 5.79 (34). At the
+    // ends: R4 at the human top, `drop` 0, (0; 0.11) and (1; −0.27); at the human top, `drop`
+    // 0.005, least −4.89 and −5.27; at 40, `drop` 0, (1; −0.14) and (5; −1.17); at 40, `drop`
+    // 0.005, least −5.14 and −6.17; at the default margin, `drop` 0.005, (0; 1.66) and (0; 1.03).
+    // Each rounds to the text's figure; the counts at `drop` 0.005 at the two tops (20; 20: every
+    // body of the forty) are the coder's, 2026-12-10.
+    let want = [
+        "0 11.367 (29); 0 10.773 (28)",
+        "0 6.656 (1); 0 6.031 (0)",
+        "0 15.417 (1); 0 14.687 (0)",
+        "0 7.992 (35); 0 5.793 (34)",
+        "0 0.111 (1); 1 -0.274 (0)",
+        "20 -4.889 (1); 20 -5.274 (0)",
+        "1 -0.144 (1); 5 -1.169 (0)",
+        "20 -5.144 (1); 20 -6.169 (0)",
+        "0 1.656 (1); 0 1.031 (0)",
+    ];
+    assert_eq!(got, want, "the brow's readings over the forty");
 }

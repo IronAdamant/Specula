@@ -12,11 +12,13 @@ use std::collections::BTreeMap;
 /// The body's asked nodes on each median body (329 placed and 24 buried: vinculum's pin) and the
 /// face's (facies' pin).
 const BODY_NODES: usize = 353;
-const FACE_NODES: usize = 52;
+const FACE_NODES: usize = 54;
 /// The hands' nodes on two hands: 2 x (5 digits x 5 joints + 4 webs), as section 12, "The thumb,
-/// placed", part 6 counts them (29 a hand; 463 with the body's 353 on a median body).
+/// placed", part 6 counts them (29 a hand; 463 with the body's 353 on a median body then, 465
+/// since the brow's orbits, FABRICA section 11, BR7).
 const FINGER_NODES: usize = 58;
-/// The feet's nodes on two feet (section 12, "The toes, placed", part 6: 13 a foot; 489 in all).
+/// The feet's nodes on two feet (section 12, "The toes, placed", part 6: 13 a foot; 491 in all
+/// since the brow's own rule added the two orbits, FABRICA section 11, BR7).
 const TOE_NODES: usize = 2 * crate::homo::pes::FOOT_NODES;
 
 fn person(sex: Sex) -> Homo {
@@ -201,8 +203,8 @@ fn unscaled_breadths_are_caught() {
     assert!(caught.is_err(), "unscaled breadths passed");
 }
 
-/// The median two emit the hands in numbers only: 58 nodes more than the body and the face (463
-/// with the body's 353 and the face's 52), each hand's 29, the right hand's the left's twins,
+/// The median two emit the hands in numbers only: 58 nodes more than the body and the face (465
+/// with the body's 353 and the face's 54), each hand's 29, the right hand's the left's twins,
 /// every number sourced and filed ones sampled; no thickness (owed by name).
 #[test]
 fn the_median_two_emit_the_fingers_in_numbers_only() {
@@ -210,7 +212,7 @@ fn the_median_two_emit_the_fingers_in_numbers_only() {
         let man = person(sex);
         let (s, body, out) = emitted(&man);
         assert_eq!((body.len(), out.len()), (BODY_NODES, FACE_NODES + FINGER_NODES + TOE_NODES), "{sex:?}");
-        assert_eq!(body.len() + out.len(), 489, "{sex:?}");
+        assert_eq!(body.len() + out.len(), 491, "{sex:?}");
         assert!(body.len() + out.len() <= MAX_NODES);
         let hands: Vec<&Node> = out.iter().filter(|n| n.name.starts_with("hand_")).collect();
         assert_eq!(hands.len(), FINGER_NODES);
