@@ -48,7 +48,7 @@ pub use table::{aliases, args_of, entries, entry, families, find, gore_parts, ne
 pub const GOVERNOR: bool = false;
 
 /// The entry is refused until the flash governor exists: it flashes by design and [`GOVERNOR`] is
-/// false. Every refusal asks this, never [`Entry::flashes_by_design`] alone.
+/// false. Every refusal asks this, never [`Entry::flashes_by_design()`] alone.
 pub fn refused_until_governor(e: &Entry) -> bool {
     e.flashes_by_design && !GOVERNOR
 }
