@@ -171,7 +171,7 @@ fn each_kind_at_its_mean_prunes_nothing() {
         let m = whole(&r, None, &style).unwrap();
         let (_, j) = m.extras.stats.iter().find(|(_, j)| j.get("op").and_then(|o| o.as_str()) == Some("tree")).unwrap();
         let pruned = j.get("pruned").unwrap();
-        for rule in ["short", "crowded", "thin"] {
+        for rule in ["short", "crowded", "thin", "bent"] {
             assert_eq!(pruned.get(rule).and_then(|v| v.as_u64()), Some(0), "{}: pruned {rule}", r.kind.name);
         }
     }
@@ -306,11 +306,11 @@ fn the_search_holds_from_ten_more_seeds() {
 const MAX_TRIES: u64 = 20_000;
 
 /// The soundness search from one seed: the kinds accepted and refused, and what the built ones
-/// pruned in all (short, crowded, thin).
-fn search(seed: u64) -> (u32, u32, [u64; 3]) {
+/// pruned in all (short, crowded, thin, bent).
+fn search(seed: u64) -> (u32, u32, [u64; 4]) {
     let style = style();
     let mut g = specula_core::rng::Rng::new(seed, 0);
-    let mut pruned = [0u64; 3];
+    let mut pruned = [0u64; 4];
     let mut f = |lo: f64, hi: f64| lo + (hi - lo) * f64::from(g.f32());
     let before = crate::draw::backstops::counts();
     let (mut accepted, mut refused, mut builds) = (0, 0, 0);
@@ -351,7 +351,7 @@ fn search(seed: u64) -> (u32, u32, [u64; 3]) {
                 if builds < 40 {
                     let m = whole(&r, Some(i), &style).unwrap_or_else(|e| panic!("search {seed}, random_{i}: {e}\n{}", r.kind.to_json()));
                     for (_, j) in &m.extras.stats {
-                        for (k, rule) in ["short", "crowded", "thin"].iter().enumerate() {
+                        for (k, rule) in ["short", "crowded", "thin", "bent"].iter().enumerate() {
                             pruned[k] += j.get("pruned").and_then(|p| p.get(rule)).and_then(|n| n.as_u64()).unwrap_or(0);
                         }
                     }

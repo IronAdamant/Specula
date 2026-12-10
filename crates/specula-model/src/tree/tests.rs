@@ -83,7 +83,7 @@ fn every_tube_is_closed_by_itself_and_shares_no_point() {
     };
     let leafy = TreeSpec { leaves: Some(Leaves { cards: 700, size: 1.0 }), ..broadleaf(15.0, 0.6, 1) };
     let tiny = TreeSpec { orders: every_branch(64), pipe: PIPE[0], leaves: Some(Leaves { cards: MAX_CARDS, size: 0.01 }), ..broadleaf(HEIGHT[0], DBH[0], 2) };
-    for (name, spec) in [("spruce", spruce), ("leafy", leafy), ("tiny", tiny), ("random_370", random_370()), ("random_524", random_524())] {
+    for (name, spec) in [("spruce", spruce), ("leafy", leafy), ("tiny", tiny), ("random_370", random_370()), ("random_524", random_524()), ("random_462", random_462())] {
         assert_eq!(apart(&spec), [0, 0, 0, 0], "{name}: [open edges of tubes alone, points two tubes share, two cards, a card and the wood]");
     }
 }
@@ -313,6 +313,11 @@ fn kept_by_the_rules(spec: &TreeSpec) {
         }
     }
     assert!(sk.branches.iter().flat_map(|b| b.radii.iter()).all(|r| *r >= MIN_RADIUS));
+    let floor = BEND_MARGIN * f64::from(crate::mesh::MIN_TRIANGLE_AREA);
+    for (i, b) in sk.branches.iter().enumerate().skip(1) {
+        let least = least_band_area(&b.points, &b.radii, SIDES[b.order] as usize);
+        assert!(least >= floor, "branch {i}: a triangle of its bend may be {least} m², under {floor}");
+    }
 }
 
 /// A tiny tree asked for every branch keeps what the mesh can hold, says what it left off, and
@@ -366,29 +371,33 @@ fn random_370_is_pruned_closed() {
     kept_by_the_rules(&spec);
 }
 
-/// A tree built through a recipe is meshed with the exact weld: random_370, written as a recipe
-/// (its numbers are f32 as the recipe reads them, and its seed is the recipe's 370 taken by the
-/// part named `tree`), keeps every triangle its wood is made of and is closed. The finalize's
-/// 10 µm grid finds two of its points in one cell (measured 2026-12-10: 739 points where the
-/// exact weld keeps 741), drops 2 of its 1,410 triangles and opens 2 edges; the exact weld joins
-/// only points with the same bits.
+/// A tree built through a recipe is meshed with the exact weld: random_524's numbers at the
+/// recipe's seed 222, written as a recipe (its numbers are f32 as the recipe reads them, and its
+/// seed is the recipe's 222 taken by the part named `tree`), keep every triangle their wood is
+/// made of and are closed. The finalize's 10 µm grid finds two of its points in one cell and
+/// opens 2 edges (measured 2026-12-11: 1,810 triangles kept, 2 edges open); the exact weld joins
+/// only points with the same bits. (Until the bend rule, random_370 was this test's tree: the
+/// two of its tubes the grid joined were bent ones, now left off, and the grid weld keeps what is
+/// left of it closed.)
 #[test]
 fn a_recipe_tree_is_meshed_with_the_exact_weld() {
     let style = Style::parse(STYLE).unwrap();
-    let text = r#"{ "recipe": 1, "name": "random_370", "seed": 370, "parts": [ { "name": "tree", "material": "bark",
-        "generate": { "op": "tree", "height": 0.3788, "dbh": 0.0078, "crown_depth": 0.0106, "crown_radius": 5.434, "crown": "ellipsoid",
-          "orders": [ { "count": 35, "angle": 12.25, "angle_top": 109.32, "length": 0.9249, "aim": 108.61, "pull": 0.8748, "divergence": 41.65, "whorl": 9 },
-                      { "count": 471, "angle": 164.57, "length": 0.1549, "aim": 118.1, "pull": 0.2902, "divergence": 37.32 },
-                      { "count": 548, "angle": 149.82, "length": 1.189, "aim": 113.11, "pull": 0.436, "divergence": 111.44 } ],
-          "pipe": 2.1701, "lean": 35.58, "spread": 9.43 } } ] }"#;
+    let text = r#"{ "recipe": 1, "name": "random_524", "seed": 222, "parts": [ { "name": "tree", "material": "bark",
+        "generate": { "op": "tree", "height": 0.5467, "dbh": 0.0027, "crown_depth": 0.2612, "crown_radius": 3.3731, "crown": "column",
+          "orders": [ { "count": 23, "angle": 121.57, "angle_top": 9.26, "length": 0.3523, "aim": 117.89, "pull": 0.7607, "divergence": 187.47, "whorl": 12 } ],
+          "pipe": 2.4007, "lean": 14.47, "spread": 11.22 } } ] }"#;
     let m = build(text, &BuildParams::new(&style)).unwrap_or_else(|e| panic!("{e:?}"));
-    // The recipe built random_370's own wood.
-    let wood = random_370().build(u64::MAX).unwrap().wood.triangle_count();
+    // The recipe built random_524's wood at seed 222.
+    let spec = TreeSpec { seed: specula_core::hash::stream_seed(222, "tree"), ..random_524() };
+    let wood = spec.build(u64::MAX).unwrap().wood;
     let said = m.extras.stats.iter().find_map(|(_, j)| j.get("wood_triangles")).and_then(|n| n.as_u64()).unwrap() as usize;
-    assert_eq!(said, wood, "the recipe did not build random_370");
-    assert_eq!(wood, 1410);
-    // Every triangle kept, and closed: the grid weld gives 1,408 and 2 open edges.
-    assert_eq!(m.lods[0].triangle_count(), wood, "a triangle of the wood was dropped when it was meshed: not the exact weld");
+    assert_eq!(said, wood.triangle_count(), "the recipe did not build random_524 at seed 222");
+    // The 10 µm grid weld opens it (what the test is for).
+    let mut grid = wood.clone();
+    grid.weld(1e-5);
+    assert!(open_edges(&grid) > 0, "the grid weld keeps random_524 at seed 222 closed: the test no longer tells the welds apart");
+    // Every triangle kept, and closed.
+    assert_eq!(m.lods[0].triangle_count(), wood.triangle_count(), "a triangle of the wood was dropped when it was meshed: not the exact weld");
     assert_eq!(m.open_edges, 0, "the wood is open when it is meshed: not the exact weld");
 }
 
@@ -616,3 +625,129 @@ fn whorls_run_from_the_crowns_base_to_its_top_and_shorten_on_a_cone() {
         assert!(firsts[firsts.len() - 8..].iter().all(|b| droop(b) > 0.0), "seed {seed}: the highest two rise");
     }
 }
+
+fn random_462() -> TreeSpec {
+    let f = |x: f64| f64::from(x as f32);
+    TreeSpec {
+        height: f(0.1669),
+        dbh: f(0.0227),
+        crown_depth: f(0.0261),
+        crown_radius: f(0.0256),
+        crown: Crown::Column,
+        orders: vec![Order { count: 68, angle: f(29.75), angle_top: f(17.74), length: f(0.2445), aim: f(54.64), aim_top: f(137.59), pull: f(0.1217), divergence: f(135.27), whorl: 8 }],
+        pipe: f(2.7586),
+        lean: f(40.69),
+        spread: f(15.09),
+        flare: f(0.5623),
+        flare_height: f(0.0631),
+        leaves: Some(Leaves { cards: 831, size: f(0.0906) }),
+        seed: specula_core::hash::stream_seed(462, "tree"),
+    }
+}
+
+/// Found by the ten-seed search, at seed 7 (review rev-arbor/1, finding 1): random_462, every
+/// number inside its range, had a short, thick first-order branch whose rings 1 and 2 met within
+/// 1e-7 m on the inside of its bend; two slivers of 5.8e-11 m² fell under the modeller's least
+/// triangle, the weld dropped them and four edges opened. Now that branch is left off by the bend
+/// rule (`bent`, [`least_band_area`]) and counted, and the tree is closed: its only open edges are
+/// its cards' own, by the generator and through a recipe.
+#[test]
+fn random_462_leaves_off_its_bent_branch_and_is_closed() {
+    let spec = random_462();
+    let t = spec.build(u64::MAX).unwrap();
+    assert_eq!(open_edges(&t.wood), 0, "{:?}", t.stats);
+    let mut all = t.wood.clone();
+    all.merge(&t.leaves);
+    assert_eq!(open_edges(&all), 4 * 831, "the open edges are the cards' own: {:?}", t.stats);
+    assert!(t.stats.pruned[3] >= 1, "{:?}", t.stats);
+    accounted(&spec, &t);
+    kept_by_the_rules(&spec);
+    let style = Style::parse(STYLE).unwrap();
+    let text = r#"{"recipe":1,"name":"random_462","seed":462,"parts":[{"name":"tree","material":"leaf","generate":{"op":"tree","height":0.1669,"dbh":0.0227,"crown_depth":0.0261,"crown_radius":0.0256,"crown":"column","orders":[{"count":68,"angle":29.75,"angle_top":17.74,"length":0.2445,"aim":54.64,"aim_top":137.59,"pull":0.1217,"divergence":135.27,"whorl":8}],"pipe":2.7586,"lean":40.69,"spread":15.09,"flare":0.5623,"flare_height":0.0631,"leaves":{"cards":831,"size":0.0906},"materials":{"bark":"bark"}}}]}"#;
+    let m = build(text, &BuildParams::new(&style)).unwrap();
+    assert_eq!(m.open_edges, 4 * 831);
+    let bent = m.extras.stats.iter().find_map(|(_, j)| j.get("pruned")).and_then(|p| p.get("bent")).and_then(|n| n.as_u64());
+    assert_eq!(bent, Some(u64::from(t.stats.pruned[3])), "the recipe says what the bend rule left off");
+}
+
+/// A branch of `segs` segments of `l` metres turning `theta` degrees at each ring toward +Y (the
+/// inside of its bend is its frame's first direction, so a ring's first point lies there), its
+/// rings `r` thick tapering by a tenth a ring.
+fn bend(order: usize, l: f64, theta: f64, r: f64) -> Branch {
+    let segs = SEGMENTS[order] as usize;
+    let mut points = vec![[0.0; 3]];
+    for i in 0..segs {
+        let (s, c) = sin_cos(theta * i as f64);
+        let p = *points.last().unwrap();
+        points.push(add(p, [c * l, s * l, 0.0]));
+    }
+    let radii = (0..segs).map(|i| (r * (1.0 - 0.1 * i as f64)).max(MIN_RADIUS)).collect();
+    Branch { order, parent: Some(0), at: 0.0, length: l * segs as f64, points, along: even(l * segs as f64, segs), children: Vec::new(), radii, weight: Vec::new() }
+}
+
+/// The bend's bound around its margin, on short thick bent branches of every order: a branch whose
+/// segments are a thousandth longer than the bound asks is built with every triangle at least the
+/// bound (and the margin times the modeller's least), none dropped by the weld, closed; a
+/// thousandth shorter, the bound is under the margin and the rule leaves it off. The bound is a
+/// lower bound: no triangle of the built tube is under it.
+#[test]
+fn the_bends_bound_keeps_every_triangle_and_leaves_off_what_it_cannot() {
+    let floor = BEND_MARGIN * f64::from(crate::mesh::MIN_TRIANGLE_AREA);
+    let area = |s: &Shape| s.tris.iter().map(|t| {
+        let [a, b, c] = t.map(|i| s.positions[i as usize].map(f64::from));
+        0.5 * dot(cross(sub(b, a), sub(c, a)), cross(sub(b, a), sub(c, a))).sqrt()
+    }).fold(f64::INFINITY, f64::min);
+    let mut cases = 0;
+    for order in 1..=MAX_ORDERS {
+        let n = SIDES[order] as usize;
+        for theta in [15.0, 40.0, 70.0] {
+            for r in [MIN_RADIUS, 4e-4, 2e-3] {
+                let least = |l: f64| { let b = bend(order, l, theta, r); least_band_area(&b.points, &b.radii, n) };
+                // The bound grows with the segment's length: the length at the margin, by halving.
+                let (mut lo, mut hi) = (0.0, 1.0);
+                for _ in 0..200 {
+                    let mid = 0.5 * (lo + hi);
+                    if least(mid) < floor { lo = mid } else { hi = mid }
+                }
+                assert!(least(hi * 0.999) < floor, "order {order}, {theta}°, r {r}: a thousandth shorter is left off");
+                let b = bend(order, hi * 1.001, theta, r);
+                let bound = least_band_area(&b.points, &b.radii, n);
+                assert!(bound >= floor);
+                let mut s = Shape::default();
+                tube(&mut s, &b, n, 0.0, &|p| canon([p[0] as f32, p[1] as f32, p[2] as f32]));
+                let built = area(&s);
+                assert!(built >= bound * (1.0 - 1e-3), "order {order}, {theta}°, r {r}: a triangle of {built} m² under the bound {bound}");
+                let tris = s.triangle_count();
+                let mut welded = s.clone();
+                welded.weld_exact();
+                assert_eq!((welded.triangle_count(), open_edges(&s)), (tris, 0), "order {order}, {theta}°, r {r}: just inside the bound, closed");
+                cases += 1;
+            }
+        }
+    }
+    assert_eq!(cases, 27);
+}
+
+/// The trunk needs no bend rule: at the corners of the generator's ranges (the shortest tree on
+/// the widest flared foot of 32 sides, leaning its most, with a whorl spacing at its least; the
+/// tallest on the thinnest trunk) every triangle of its tube is at least the margin times the
+/// modeller's least ([`least_band_area`], "The trunk").
+#[test]
+fn every_trunk_triangle_keeps_the_margin_at_the_ranges_corners() {
+    let floor = BEND_MARGIN * f64::from(crate::mesh::MIN_TRIANGLE_AREA);
+    let squat = TreeSpec { orders: vec![order(MAX_COUNT[0], 60.0, 1.0, 80.0, 0.1, 137.5, 1)], crown_depth: HEIGHT[0], pipe: PIPE[0], lean: LEAN[1], flare: FLARE[1], flare_height: FLARE_HEIGHT[1], ..broadleaf(HEIGHT[0], 0.24, 5) };
+    let tall = TreeSpec { orders: every_branch(64), lean: LEAN[1], flare: FLARE[1], flare_height: 1.0, ..broadleaf(HEIGHT[1], DBH[0], 6) };
+    for (name, spec, sides) in [("squat", squat, 32), ("tall", tall, 10)] {
+        assert_eq!(spec.trunk_sides(), sides, "{name}");
+        let sk = spec.grow().unwrap();
+        let (wood, _, _) = spec.mesh(&sk);
+        let mut least = f64::INFINITY;
+        for (t, _) in wood.tris.iter().zip(&wood.owners).filter(|(_, o)| **o == 0) {
+            let [a, b, c] = t.map(|i| wood.positions[i as usize].map(f64::from));
+            let n = cross(sub(b, a), sub(c, a));
+            least = least.min(0.5 * dot(n, n).sqrt());
+        }
+        assert!(least >= floor, "{name}: a trunk triangle of {least} m², under {floor}");
+    }
+}
+

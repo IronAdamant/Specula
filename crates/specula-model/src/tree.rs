@@ -60,14 +60,18 @@
 //! two level ones would otherwise share their top and bottom points (random_524).
 //!
 //! **Pruned where the mesh is too fine**: a branch below the trunk is left off, with everything
-//! it would carry, by three rules counted in the stats (`pruned`): **short**, its rule makes it
+//! it would carry, by four rules counted in the stats (`pruned`): **short**, its rule makes it
 //! shorter than [`LEAST_LENGTH`]; **crowded**, it starts nearer than [`LEAST_GAP`] along its
 //! parent to the branch before it (two would lie in one another's surface); **thin**, its radius
-//! where it leaves is under [`MIN_RADIUS`]. The first two are applied as each order is placed,
-//! so the next order is shared over the branches kept and the pipe rule counts only them; a thin
-//! twig's pipes stay in its parent. A ring further along a kept branch thinner than
-//! [`MIN_RADIUS`] is built at it (`floored`). The trunk is never pruned: a tree whose trunk the
-//! mesh could not hold is refused by name (`dbh`).
+//! where it leaves is under [`MIN_RADIUS`]; **bent**, at some ring its bend could bring the next
+//! ring so near on the inside of the bend that a triangle between them is under
+//! [`BEND_MARGIN`] times the modeller's least, which a weld drops, opening the tube
+//! ([`least_band_area`] derives the bound: a short, thick branch turning hard; random_462). The
+//! first two are applied as each order is placed, so the next order is shared over the branches
+//! kept and the pipe rule counts only them; a thin twig's or a bent branch's pipes stay in its
+//! parent. A ring further along a kept branch thinner than [`MIN_RADIUS`] is built at it
+//! (`floored`). The trunk is never pruned: a tree whose trunk the mesh could not hold is refused
+//! by name (`dbh`), and no trunk can break the bend's bound (its axis is straight).
 //!
 //! **Bounded**: [`TreeSpec::count`] says the branches, vertices, triangles, cards and work
 //! before anything is built, as ceilings (exact where nothing is pruned), and
@@ -143,6 +147,14 @@ pub const LEAST_LENGTH: [f64; 2] = [5e-4, 1e-3];
 /// leave at one point and are told apart by their angle around it): a branch closer to the one
 /// before it on its parent is pruned: two siblings closer would lie in one another's surface.
 pub const LEAST_GAP: f64 = 1e-4;
+/// A branch's triangles are kept at least this many times the modeller's least triangle
+/// ([`crate::mesh::MIN_TRIANGLE_AREA`], 1e-10 m², under which a weld drops a triangle and opens
+/// its edges): a branch whose bend could make one smaller is left off (`bent`,
+/// [`least_band_area`]). Four: the trunk's own least triangle, in the worst corner of the
+/// ranges, is 5.1 of them ([`least_band_area`], "The trunk"), so one margin holds for every
+/// tube; and the rounding of a vertex to `f32` (2⁻²⁴ of its distance from the tree's foot) moves
+/// a triangle of a tree under a metre by well under a tenth of the floor.
+pub const BEND_MARGIN: f64 = 4.0;
 /// Below the crown's base, the envelope keeps its base radius for this share of the crown's
 /// depth (a drooping branch's tip may hang so far).
 pub const SKIRT: f64 = 0.35;
@@ -309,9 +321,9 @@ fn refuse(field: &'static str, limit: bool, message: String, measured: f64, max:
 pub struct Stats {
     /// The branches built, by order (the trunk first).
     pub branches: [u32; MAX_ORDERS + 1],
-    /// Branches left off, with all they would have carried, by rule: short, crowded, thin (the
-    /// module's notes, "Pruned where the mesh is too fine").
-    pub pruned: [u32; 3],
+    /// Branches left off, with all they would have carried, by rule: short, crowded, thin, bent
+    /// (the module's notes, "Pruned where the mesh is too fine").
+    pub pruned: [u32; 4],
     /// Branches the envelope shortened.
     pub trimmed: u32,
     /// Branches the pipe rule made too thick to start inside their parent, thinned.
@@ -463,6 +475,72 @@ pub(crate) struct Branch {
     pub weight: Vec<f64>,
 }
 
+/// The least area, m², any triangle of a branch's tube can have, by its points, its rings' radii
+/// and its sides: a lower bound, whatever the rings' phase. A branch below the trunk whose bound
+/// is under [`BEND_MARGIN`] times [`crate::mesh::MIN_TRIANGLE_AREA`] is left off (`bent`).
+///
+/// **The derivation.** A tube ([`tube`]) has a ring at each point but its tip: ring `i` is a
+/// regular `n`-gon of radius `rᵢ` about `pᵢ`, in the plane square to `tᵢ` (`t₀ = d₀`, and
+/// `tᵢ = unit(dᵢ₋₁ + dᵢ)` beyond, `dᵢ` the unit direction of segment `i`, `L` its length): so
+/// the plane of ring `i` is turned from segment `i` by `a`, `cos a = dᵢ·tᵢ` (half the bend
+/// there), that of ring `i+1` by `b`, `cos b = dᵢ·tᵢ₊₁`, and the two planes from each other by
+/// `φ`, `sin φ = |tᵢ × tᵢ₊₁|`. The band between them is two triangles a side: `[Aⱼ, Aⱼ₊₁, Bⱼ₊₁]`
+/// and `[Aⱼ, Bⱼ₊₁, Bⱼ]`, `A` ring `i`'s vertices and `B` ring `i+1`'s.
+///
+/// - The first has its edge `AⱼAⱼ₊₁` in ring `i`'s plane, `2 rᵢ sin(π/n)` long (a regular
+///   polygon's side), so its area is at least half that times `Bⱼ₊₁`'s distance from the plane.
+///   `Bⱼ₊₁ = pᵢ₊₁ + rᵢ₊₁ w`, `w` a unit vector in ring `i+1`'s plane, so that distance is
+///   `(pᵢ₊₁ - pᵢ)·tᵢ + rᵢ₊₁ (w·tᵢ) ≥ L cos a - rᵢ₊₁ sin φ` (the most `|w·tᵢ|` can be, for `w`
+///   square to `tᵢ₊₁`, is the sine of the angle between `tᵢ` and `tᵢ₊₁`). So it is at least
+///   `rᵢ sin(π/n) (L cos a - rᵢ₊₁ sin φ)`.
+/// - The second, with its edge in ring `i+1`'s plane, is at least
+///   `rᵢ₊₁ sin(π/n) (L cos b - rᵢ sin φ)`.
+/// - The last ring to the tip's point (`L` along `d` from the ring): at least
+///   `rᵢ sin(π/n) L cos a`.
+/// - The base's cap is a fan of a regular `n`-gon, its least triangle three neighbouring
+///   corners, `r² sin(2π/n) (1 - cos(2π/n))`: at a branch's 4 to 6 sides and the least ring
+///   [`MIN_RADIUS`], 43 to 100 times the floor, so it needs no rule.
+///
+/// Positive, each also says the rings do not cross (`Bⱼ₊₁` lies ahead of ring `i`'s plane and
+/// `Aⱼ` behind ring `i+1`'s): the tube does not fold. On the inside of a bend, `rᵢ₊₁ sin φ` is how
+/// far ring `i+1` reaches back toward ring `i`: rings meet when `L cos a ≤ r sin φ`, which for a
+/// bend at one end only (`a = φ`) is `L ≤ r tan φ` (the first form of review rev-arbor/1). Kept
+/// at `M` times the floor `A`, the segment must be at least
+/// `max((M A / (rᵢ sin(π/n)) + rᵢ₊₁ sin φ) / cos a, (M A / (rᵢ₊₁ sin(π/n)) + rᵢ sin φ) / cos b)`
+/// long. The bound holds for any phase and any frame: it takes the worst place round a ring.
+///
+/// **The trunk** is never left off, and needs no rule: its axis is straight (its rings are
+/// parallel, `φ = 0`; the lean turns it whole, the foot's sink and a raise only lengthen its
+/// first segment), its rings are more than `0.002 h ≥ 0.1 mm` apart (a ring nearer the one
+/// before it is left out, [`TreeSpec::trunk_rings`]), its tip at least half the least whorl
+/// spacing, `0.00104 h ≥ 52 µm`, above its last ring, its sides at most 32 and every ring's
+/// radius at least [`MIN_RADIUS`] (the flare and its lobes only widen it). Its least band
+/// triangle is so at least `½ · 2 · 0.1 mm · sin(π/32) · 0.1 mm = 9.8 · A`, its tip's
+/// `0.1 mm · sin(π/32) · 52 µm = 5.1 · A`, and its foot's fan `½ (0.1 mm)² sin(2π/32) = 9.75 · A`:
+/// at least [`BEND_MARGIN`] times the floor at every number the generator takes, as the code is
+/// (nothing is refused for it, and its ring spacing is not changed).
+pub(crate) fn least_band_area(points: &[P], radii: &[f64], sides: usize) -> f64 {
+    let segs = points.len() - 1;
+    let (s, _) = sin_cos(180.0 / sides as f64);
+    let d: Vec<P> = (0..segs).map(|i| unit(sub(points[i + 1], points[i]))).collect();
+    let t: Vec<P> = (0..segs).map(|i| if i == 0 { d[0] } else { unit(add(d[i - 1], d[i])) }).collect();
+    let r = |i: usize| radii[i].max(MIN_RADIUS);
+    let mut least = f64::INFINITY;
+    for i in 0..segs {
+        let l = dot(sub(points[i + 1], points[i]), d[i]);
+        let cos_a = dot(d[i], t[i]);
+        if i + 1 == segs {
+            least = least.min(r(i) * s * l * cos_a);
+            continue;
+        }
+        let cos_b = dot(d[i], t[i + 1]);
+        let c = cross(t[i], t[i + 1]);
+        let sin_phi = dot(c, c).sqrt();
+        least = least.min(r(i) * s * (l * cos_a - r(i + 1) * sin_phi)).min(r(i + 1) * s * (l * cos_b - r(i) * sin_phi));
+    }
+    least
+}
+
 /// `n` even steps over `length`, its ends included.
 fn even(length: f64, n: usize) -> Vec<f64> {
     (0..=n).map(|i| length * i as f64 / n as f64).collect()
@@ -506,7 +584,7 @@ pub(crate) struct Skeleton {
     pub trimmed: u32,
     pub clamped: u32,
     pub floored: u32,
-    pub pruned: [u32; 3],
+    pub pruned: [u32; 4],
     pub probes: u64,
 }
 
@@ -774,8 +852,8 @@ impl TreeSpec {
         let trunk_sides = self.trunk_sides();
         let (mut trimmed, mut probes) = (0u32, 0u64);
         let least = (LEAST_LENGTH[1] * h).max(LEAST_LENGTH[0]);
-        // Left off by rule: short, crowded, thin (the module's notes).
-        let mut pruned = [0u32; 3];
+        // Left off by rule: short, crowded, thin, bent (the module's notes).
+        let mut pruned = [0u32; 4];
         // The first order on the trunk, whorl by whorl from the crown's base to a spacing below
         // the top ([`TreeSpec::whorls`]); its angle from the trunk and its aim each run from
         // the order's at the crown's base to its `_top` at the top, by the share of the way.
@@ -905,6 +983,14 @@ impl TreeSpec {
         let (kept, thin) = without(b, gone);
         b = kept;
         pruned[2] = thin;
+        // Bent: a branch whose bend could bring two of its rings nearer than the mesh keeps (a
+        // triangle under the margin times the modeller's least) is left off, with everything on
+        // it; its pipes stay in its parent ([`least_band_area`], its rings as they are built).
+        let floor = BEND_MARGIN * f64::from(crate::mesh::MIN_TRIANGLE_AREA);
+        let gone: Vec<bool> = b.iter().map(|x| x.parent.is_some() && least_band_area(&x.points, &x.radii, SIDES[x.order] as usize) < floor).collect();
+        let (kept, bent) = without(b, gone);
+        b = kept;
+        pruned[3] = bent;
         // A ring further along a kept branch thinner than the least is built at it: its children
         // there were thinner still, and left off.
         let mut floored = 0u32;

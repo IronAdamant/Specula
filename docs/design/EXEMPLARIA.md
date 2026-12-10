@@ -778,7 +778,13 @@ after the others, its name at the end of the `use {...}` line, its arm in the di
   0.5 mm or a thousandth of the height (`short`), when it starts within 0.1 mm of the branch
   before it on its parent (`crowded`: the two would lie in one another's surface), or when its
   radius where it leaves is under 0.1 mm (`thin`, the mesh's least ring; a ring further along a
-  kept branch is built at it, `floored`); the build's stat line says each (`pruned`), and the
+  kept branch is built at it, `floored`), or when at one of its rings its bend could bring the
+  next ring so near on the inside of the bend that a triangle between them is under four times
+  the modeller's least (1e-10 m², under which a weld drops it and opens the tube: `bent`, a
+  short, thick branch turning hard; the search's random_462, whose rings met within 1e-7 m; the
+  bound, derived in `tree::least_band_area`, asks each segment to be longer than
+  `(M A / (r sin(π/n)) + r' sin φ) / cos a` at both its rings, about `r tan φ` with no margin,
+  and the trunk, straight, always holds it); the build's stat line says each (`pruned`), and the
   cards are all built on what is kept. The trunk is never pruned: a `dbh` under 0.2 mm is
   refused by name. A
   leaning tree's foot is sunk so the lean takes its highest point to the ground; a branch
