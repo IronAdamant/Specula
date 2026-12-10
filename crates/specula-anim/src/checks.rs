@@ -13,7 +13,7 @@
 //! | `pops` | at a transition: the largest per-frame joint jump beyond what the states moved on their own, scaled to a 1.8 m figure (a giant's hand may travel further in a frame than a person's) | cm/frame |
 //! | `root_drift` | root-motion travel per cycle against the clip's declared `distance` (in-place clips: the root leaving home) | cm |
 //! | `loop_seam` | the joint gap between a looping clip's last and first frame | mm |
-//! | `rolling` | for machines: a rig with bones named `wheel*` ([`check_clip`] runs it there by [`check_rolling`], and not for a rig without wheels): each wheel's point touching the ground, followed as a point of the wheel, against the ground the clip travels over, in the ground plane; the fastest frame, against the greater of `rolling_cm_s` and `rolling_share` of the clip's ground speed | cm/s |
+//! | `rolling` | for machines: a rig with bones named `wheel*` ([`check_clip`] runs it there by [`check_rolling`], and not for a rig without wheels): each wheel's point touching the ground, followed as a point of the wheel, against the ground the clip travels over, in the ground plane; the fastest frame, against `rolling_cm_s` (a roll keyed under about 48 keys a turn slips between its keys as it is played, and this reads it: `keys_per_turn_least` in its detail) | cm/s |
 //!
 //! Subjects are clips (moving over the ground at their natural speed), graph states held with
 //! parameters (moving at their `match_speed` parameter), and transitions between two parameter
@@ -34,7 +34,6 @@
 //! loop_seam_mm = 1.0
 //! leap_apex_cm = 5.0
 //! rolling_cm_s = 1.0
-//! rolling_share = 0.005
 //! sample_hz = 60
 //!
 //! [motion.allow]          # what a subject is exempt from: "rig/subject" (* matches anything)
@@ -86,9 +85,6 @@ pub struct MotionRules {
     pub leap_apex_cm: f32,
     /// A wheel's contact point's fastest speed against the ground (`rolling`).
     pub rolling_cm_s: f32,
-    /// The share of a clip's ground speed a wheel's contact point may move at (`rolling`): the
-    /// limit is the greater of this share and `rolling_cm_s`.
-    pub rolling_share: f32,
     pub sample_hz: f32,
     /// `(subject pattern, checks it is exempt from)`.
     pub allow: Vec<(String, Vec<String>)>,
@@ -111,7 +107,6 @@ impl Default for MotionRules {
             loop_seam_mm: 1.0,
             leap_apex_cm: 5.0,
             rolling_cm_s: ROLLING_CM_S,
-            rolling_share: ROLLING_SHARE,
             sample_hz: 60.0,
             allow: Vec::new(),
             hover: Vec::new(),
@@ -146,7 +141,6 @@ impl MotionRules {
                 "loop_seam_mm" => r.loop_seam_mm = num(0.0, 1e5)?,
                 "leap_apex_cm" => r.leap_apex_cm = num(0.0, 1e4)?,
                 "rolling_cm_s" => r.rolling_cm_s = num(0.0, 1e4)?,
-                "rolling_share" => r.rolling_share = num(0.0, 1.0)?,
                 "sample_hz" => r.sample_hz = num(10.0, 480.0)?,
                 "allow" => {
                     let allow = v.as_object().ok_or_else(|| err(&p, AnimErrorCode::WrongType, "[motion.allow] maps \"rig/subject\" to a list of check names"))?;
@@ -174,7 +168,7 @@ impl MotionRules {
                         r.hover.push((subject.clone(), [lo, hi]));
                     }
                 }
-                other => return Err(err(&p, AnimErrorCode::UnknownField, format!("'{other}' is not a motion rule (contact_m, foot_sliding_cm_s, floating_cm, ground_penetration_cm, joint_limits_deg, pops_cm, root_drift_cm, loop_seam_mm, leap_apex_cm, rolling_cm_s, rolling_share, sample_hz, allow, hover)"))),
+                other => return Err(err(&p, AnimErrorCode::UnknownField, format!("'{other}' is not a motion rule (contact_m, foot_sliding_cm_s, floating_cm, ground_penetration_cm, joint_limits_deg, pops_cm, root_drift_cm, loop_seam_mm, leap_apex_cm, rolling_cm_s, sample_hz, allow, hover)"))),
             }
         }
         Ok(r)
@@ -225,7 +219,6 @@ impl MotionRules {
             ("loop_seam_mm", Json::Num(self.loop_seam_mm as f64)),
             ("leap_apex_cm", Json::Num(self.leap_apex_cm as f64)),
             ("rolling_cm_s", Json::Num(self.rolling_cm_s as f64)),
-            ("rolling_share", Json::Num(self.rolling_share as f64)),
             ("sample_hz", Json::Num(self.sample_hz as f64)),
             ("allow", Json::obj(self.allow.iter().map(|(p, c)| (p.clone(), Json::arr(c.iter().map(|n| Json::Str(n.clone()))))))),
             ("hover", Json::obj(self.hover.iter().map(|(p, b)| (p.clone(), Json::arr([Json::Num(b[0] as f64), Json::Num(b[1] as f64)]))))),
@@ -887,12 +880,19 @@ pub const ROLLING_CM_S: f32 = 1.0;
 /// `sample_hz`, from the clip sampled a millisecond either side (a rolling wheel's contact point
 /// is at rest only at that instant, so a frame-to-frame difference would read the rim's arc),
 /// in the ground plane (x, z) only: the contact point accelerates upwards (v²/r), which is not
-/// slip. The worst wheel's fastest frame is the check, against the greater of the rules'
-/// `rolling_cm_s` (by default [`ROLLING_CM_S`]) and `rolling_share` (by default
-/// [`ROLLING_SHARE`]) of the clip's ground speed ([`rolling_limit`]; the detail gives the ground
-/// speed, both limits and `limit_by_share`, 1 when the share set it); `wheels_checked` in its detail counts the wheels followed (a wheel
-/// whose matrix has no inverse is named in `skipped` and not counted). [`check_clip`] runs it on
-/// every clip of a rig with wheels, and not on a rig without them.
+/// slip. The worst wheel's fastest frame is the check, against the rules' `rolling_cm_s` (by
+/// default [`ROLLING_CM_S`]) whatever the speed. A roll keyed under about 48 keys a turn slips
+/// between its keys as it is played (its angle is a curve through the keys, which leaves the
+/// exact angle between them), and this check reads that slip: an exact roll at Froude 20 reads
+/// about 0.5 cm/s at 48 keys a turn and 1.3 at 24 (docs/design/EXEMPLARIA.md, stage M). The
+/// detail says why a roll fails: `keys_per_turn_least` is, over the wheels followed, the least of
+/// a wheel's keys over the turns it makes ([`keys_per_turn`]: its own rotation track's key
+/// intervals over the angle turned from key to key; a wheel that turns less than a thousandth of
+/// a turn has none and is left out, and with no wheel turning the field is not given).
+/// `ground_speed_cm_s` is the clip's `distance` over its duration, whether the clip carries it in
+/// its root or travels in place; `wheels_checked` counts the wheels followed (a wheel whose matrix
+/// has no inverse is named in `skipped` and not counted). [`check_clip`] runs it on every clip of
+/// a rig with wheels, and not on a rig without them.
 pub fn check_rolling(set: &AnimSet, rig: &str, id: ClipId, rules: &MotionRules) -> Report {
     let clip = set.clip(id);
     let skel = &set.skeleton;
@@ -953,40 +953,43 @@ pub fn check_rolling(set: &AnimSet, rig: &str, id: ClipId, rules: &MotionRules) 
         return out;
     }
     let ctx = Ctx { set, rules, subject: format!("{rig}/{}", clip.name), also: Vec::new() };
-    // The limit is the greater of the floor (`rolling_cm_s`) and a share of the ground speed
-    // (`rolling_share`): the clip's declared travel over its duration, which is the ground the
-    // rig covers whether the clip carries it in its root or travels in place.
+    // The ground the rig covers: the clip's declared travel over its duration, whether the clip
+    // carries it in its root or travels in place.
     let ground = clip.speed() * 100.0;
-    let (limit, by_share) = rolling_limit(rules, ground);
-    let detail = vec![
-        ("ground_speed_cm_s", ground),
-        ("floor_cm_s", rules.rolling_cm_s),
-        ("share", rules.rolling_share),
-        ("share_limit_cm_s", rules.rolling_share * ground),
-        ("limit_by_share", if by_share { 1.0 } else { 0.0 }),
-        ("wheels", wheels.len() as f32),
-        ("wheels_checked", checked as f32),
-    ];
-    ctx.check_at(&mut out, "rolling", worst * 100.0, limit, "cm/s", Some(when), Some(bone), detail);
+    let mut detail = vec![("ground_speed_cm_s", ground), ("floor_cm_s", rules.rolling_cm_s)];
+    let least = wheels.iter().filter(|(b, _)| !lost.iter().any(|&(x, _)| x == *b)).filter_map(|&(b, _)| keys_per_turn(clip, &skel.names[b])).fold(None, |m: Option<f32>, k| Some(m.map_or(k, |m| m.min(k))));
+    if let Some(k) = least {
+        detail.push(("keys_per_turn_least", k));
+    }
+    detail.extend([("wheels", wheels.len() as f32), ("wheels_checked", checked as f32)]);
+    ctx.check_at(&mut out, "rolling", worst * 100.0, rules.rolling_cm_s, "cm/s", Some(when), Some(bone), detail);
     out
 }
 
-/// The default of `[motion] rolling_share`: the share of a clip's ground speed a wheel's
-/// contact point may move at (half of one per cent). Between the samples of a fast roll a
-/// wheel's angle is a cubic through its keys, which reads as a small slip that grows with the
-/// speed; the share lets a fast roll keep the same relative accuracy a walking-pace one is held
-/// to by the floor.
-pub const ROLLING_SHARE: f32 = 0.005;
-
-/// `rolling`'s limit at a ground speed of `ground_cm_s`, and whether the share set it (rather
-/// than the floor `rolling_cm_s`).
-pub fn rolling_limit(rules: &MotionRules, ground_cm_s: f32) -> (f32, bool) {
-    let share = rules.rolling_share * ground_cm_s.abs();
-    if share > rules.rolling_cm_s {
-        (share, true)
-    } else {
-        (rules.rolling_cm_s, false)
+/// The keys a turn of `bone` in `clip`: its own rotation track's key intervals over the turns it
+/// makes, the angle turned from each key to the next (the shorter way round) summed over the
+/// track and divided by a whole turn. `None` for a bone with no rotation track, or one that turns
+/// less than a thousandth of a turn. (A track keyed under two keys a turn reads more keys a turn
+/// than it has: from key to key it is read the shorter way round.)
+pub fn keys_per_turn(clip: &crate::clip::Clip, bone: &str) -> Option<f32> {
+    let track = clip.tracks.iter().find(|t| t.bone == bone && t.channel == crate::clip::Channel::Rotation)?;
+    let v = &track.keys.values;
+    let mut turned = 0.0f64;
+    for w in v.windows(2) {
+        // The angle between two unit quaternions a and b (b's sign taken so that they are on one
+        // side): |b − a| = 2 sin(θ/2) and |b + a| = 2 cos(θ/2), θ half the rotation between them.
+        let dot: f64 = (0..4).map(|i| f64::from(w[0][i]) * f64::from(w[1][i])).sum();
+        let s = if dot < 0.0 { -1.0 } else { 1.0 };
+        let (mut diff, mut sum) = (0.0f64, 0.0f64);
+        for i in 0..4 {
+            let (a, b) = (f64::from(w[0][i]), s * f64::from(w[1][i]));
+            diff += (b - a) * (b - a);
+            sum += (b + a) * (b + a);
+        }
+        turned += 4.0 * specula_core::dmath::atan2_f64(diff.sqrt(), sum.sqrt());
     }
+    let turns = turned / std::f64::consts::TAU;
+    (turns >= 1e-3).then(|| ((v.len() - 1) as f64 / turns) as f32)
 }
 
 /// Whether the rig declares wheels (bones named `wheel*`): `rolling` applies to it.

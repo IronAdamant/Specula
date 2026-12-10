@@ -69,6 +69,15 @@ pub const MAX_CLIP_WORK: u64 = 24_000;
 /// bones (overlays of world assets count too). Sepulcra's largest set (the colossus) is about
 /// 11,000. About a quarter of a second of generation at the limit (release).
 pub const MAX_SET_WORK: u64 = 160_000;
+/// The most keys a second a generated clip takes by default: 48 keys over the clip, at least 30
+/// and at most this a second.
+pub const DEFAULT_RATE_MOST: f32 = 120.0;
+/// The most keys a second a generator spec may ask for (`rate`): 48 keys over the shortest clip
+/// (0.05 s), so that a wheel's one turn in the shortest roll keeps 48 keys (EXEMPLARIA.md, stage
+/// M: a roll keyed under about 48 keys a turn slips between its keys as it is played). What
+/// bounds the work is [`MAX_CLIP_WORK`], not the rate; the clip format has no rate of its own
+/// (its keys are times, increasing, at most `clip::MAX_KEYS` a track).
+pub const MAX_RATE: f32 = 960.0;
 
 use specula_model::rig::MAX_BONES;
 
@@ -569,7 +578,7 @@ fn generate_inner(spec: &Json, skel: &Skeleton, set: Option<&AnimSet>) -> Result
         (None, None) => return Err(err("duration", AnimErrorCode::MissingField, "missing \"duration\"")),
     };
     // At least 48 keys per clip, so fast cycles (a 0.5 s sprint) stay smooth and planted.
-    let rate = o.num("rate", (48.0 / duration).clamp(30.0, 120.0), 4.0, 120.0)?;
+    let rate = o.num("rate", (48.0 / duration).clamp(30.0, DEFAULT_RATE_MOST), 4.0, MAX_RATE)?;
     let default_loop = match source {
         Some((set, id)) => set.clip(id).looping,
         None if matches!(kind, "gait" | "idle" | "hover" | "wobble" | "pose" | "breathe" | "mechanism") => LoopMode::Loop,

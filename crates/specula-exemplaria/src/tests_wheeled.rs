@@ -489,6 +489,46 @@ fn the_slowest_roll_of_the_largest_rig_is_one_the_anim_library_generates() {
     assert!((duration - 1_713.0 / 30.0).abs() < 1e-3, "{duration}");
 }
 
+/// Every roll the plan writes is keyed at least `KEYS_A_TURN` (48) times a turn of its wheels
+/// (review rev-machina/2, finding 1: the anim library's default keys a clip at most 120 times a
+/// second, so a one-turn roll shorter than 0.4 s had fewer: 12 a turn on a 5 cm cart wheel at
+/// Froude 20, which then failed its own `rolling`). At the corners of the wheel's radius (every
+/// number at its least, and at its most) and the roll's Froude number (0.01 and 20), each wheel's
+/// turn is keyed at least 48 times by the clip the anim library generates; the roll at the least
+/// radius and Froude 20 lasts 0.05 s and says its rate. The plan's copies of the anim library's
+/// rates are the anim library's.
+#[test]
+fn every_roll_the_plan_writes_is_keyed_48_times_a_turn() {
+    use crate::plans::wheeled::{keys_a_turn_rate, DEFAULT_RATE_MOST, KEYS_A_TURN, MAX_RATE};
+    assert_eq!((DEFAULT_RATE_MOST as f32, MAX_RATE as f32), (specula_anim::gen::DEFAULT_RATE_MOST, specula_anim::gen::MAX_RATE), "the plan's copies of the anim library's rates");
+    let style = Style::parse(STYLE).unwrap();
+    let mut said = 0;
+    for (end, numbers) in [("least", every(&|n| n.range[0])), ("most", every(&|n| n.range[1]))] {
+        for fr in [0.01, 20.0] {
+            let layout = format!(r#", "axles": "two", "steering": "none", "top": "none", "motion": {{"roll": {{"froude": {fr}, "own": "x"}}}}"#);
+            let r = resolved(&kind_text(end, &format!("{numbers}{layout}"))).unwrap_or_else(|e| panic!("{end} at Froude {fr}: {e}"));
+            let x = expand(&r, None, &ByStyle(&style), "t").unwrap();
+            let model = build(&x.recipe, &BuildParams { seed: None, ..BuildParams::new(&style) }).unwrap();
+            let rig = model.rig.as_ref().unwrap();
+            let set = specula_anim::AnimSet::load(x.anims.as_deref().unwrap(), specula_anim::Skeleton::from_rig(rig).unwrap()).unwrap();
+            let roll = set.clip(set.id("roll").unwrap());
+            let wheels: Vec<&str> = rig.bones.iter().map(|b| b.name.as_str()).filter(|n| n.starts_with("wheel_")).collect();
+            assert_eq!(wheels.len(), 4, "{end} at Froude {fr}");
+            for w in wheels {
+                let k = specula_anim::checks::keys_per_turn(roll, w).unwrap_or_else(|| panic!("{end} at Froude {fr}: {w} does not turn"));
+                assert!(k >= KEYS_A_TURN as f32 - 1e-3, "{end} at Froude {fr}: {w} keyed {k} times a turn over {} s", roll.duration);
+            }
+            if keys_a_turn_rate(f64::from(roll.duration)).is_some() {
+                said += 1;
+            }
+        }
+    }
+    assert_eq!(said, 1, "only the least radius at Froude 20 rolls in under 0.4 s");
+    // (At the shortest roll the rate is the anim library's most: 48 keys in 0.05 s.)
+    assert_eq!(keys_a_turn_rate(0.05), Some(MAX_RATE));
+    assert_eq!(keys_a_turn_rate(0.4), None);
+}
+
 /// The axles an option's word names.
 pub(crate) fn axle_count(word: &str) -> usize {
     match word {

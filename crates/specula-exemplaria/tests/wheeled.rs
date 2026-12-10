@@ -242,35 +242,49 @@ fn a_specimens_roll_passes_check_clip_and_its_skid_fails_it_by_name() {
     assert_eq!(r.failures().map(|c| c.check).collect::<Vec<_>>(), vec!["rolling"], "{r:?}");
 }
 
-/// Each library kind rolled faster than its own pace, up to Froude 20 (the most kinds accept):
-/// exact motion reads under the limit at every frame, the clip's first and last included (review
-/// rev-machina/1, finding 1: the check read the rim's upward acceleration v²/r as slip there, so
-/// every roll above Froude 2 failed). At Froude 20 the cubic keys between the generator's samples
-/// (120 Hz at most) read 0.8 to 1.3 cm/s, over the 1 cm/s floor: the limit there is
-/// `rolling_share` of the ground speed, and the check says the share set it.
+/// Each library kind rolled faster than its own pace, up to Froude 20 (the most kinds accept), and
+/// the hand cart on the small wheels of review rev-machina/2's table (5, 3, 2 and 1.5 cm) at
+/// Froude 8 and 20: exact motion reads under half the floor at every frame, the clip's first and
+/// last included (review rev-machina/1, finding 1: the check read the rim's upward acceleration
+/// v²/r as slip there), against the floor alone, `rolling_cm_s`, at any speed. The plan keys each
+/// roll at least 48 times a turn (review rev-machina/2, finding 1: keyed at most 120 times a
+/// second, the 5 cm cart wheel at Froude 20 had 12 keys a turn and read 2.60 cm/s).
 #[test]
-fn every_library_kind_rolls_without_slip_up_to_froude_20() {
+fn every_library_kind_and_small_wheels_roll_within_the_floor_up_to_froude_20() {
     let style = Style::parse(STYLE).unwrap();
     let rules = MotionRules::default();
+    let mut rolls: Vec<(String, String)> = Vec::new();
     for e in library::ENTRIES.iter().filter(|e| e.path.starts_with("wheeled/")) {
         for fr in [2.0, 4.0, 8.0, 20.0] {
             let text = e.text.replace(r#""froude": 0.5"#, &format!(r#""froude": {fr}"#)).replace(r#""froude": 1.0"#, &format!(r#""froude": {fr}"#));
             assert_ne!(text, e.text, "{}: its roll's Froude number was replaced", e.name());
-            let kind = Kind::parse(&text).unwrap();
-            let r = resolve(&kind, None).unwrap();
-            let x = expand(&r, None, &ByStyle(&style), &e.from()).unwrap();
-            let model = build(&x.recipe, &BuildParams { seed: None, ..BuildParams::new(&style) }).unwrap();
-            let set = AnimSet::load(x.anims.as_deref().unwrap(), Skeleton::from_rig(model.rig.as_ref().unwrap()).unwrap()).unwrap();
-            let c = check_rolling(&set, e.name(), set.id("roll").unwrap(), &rules).checks[0].clone();
-            assert!(c.passed, "{} at Froude {fr}: {c:?}", e.name());
-            let detail = |k: &str| c.detail.iter().find(|(n, _)| *n == k).map(|(_, v)| *v).unwrap();
-            let clip = set.clip(set.id("roll").unwrap());
-            assert!((detail("ground_speed_cm_s") - 100.0 * clip.speed()).abs() < 1e-3, "{c:?}");
-            let (limit, by_share) = specula_anim::checks::rolling_limit(&rules, detail("ground_speed_cm_s"));
-            assert_eq!((c.limit, detail("limit_by_share")), (limit, if by_share { 1.0 } else { 0.0 }), "{c:?}");
-            if fr == 20.0 {
-                assert!(by_share, "{} at Froude 20: the share sets the limit: {c:?}", e.name());
-            }
+            rolls.push((format!("{} at Froude {fr}", e.name()), text));
         }
     }
+    let cart = library::entry("hand_cart").unwrap();
+    for radius in ["0.05", "0.03", "0.02", "0.015"] {
+        for fr in [8.0, 20.0] {
+            let text = cart.text.replace(r#""wheel_radius": { "mean": 0.2"#, &format!(r#""wheel_radius": {{ "mean": {radius}"#)).replace(r#""froude": 0.5"#, &format!(r#""froude": {fr}"#));
+            assert!(text.contains(&format!(r#""wheel_radius": {{ "mean": {radius}"#)) && text.contains(&format!(r#""froude": {fr}"#)), "the cart's radius and Froude number were replaced");
+            rolls.push((format!("the hand cart on {radius} m wheels at Froude {fr}"), text));
+        }
+    }
+    let mut fastest = 0.0f32;
+    for (what, text) in &rolls {
+        let kind = Kind::parse(text).unwrap();
+        let r = resolve(&kind, None).unwrap_or_else(|e| panic!("{what}: {e}"));
+        let x = expand(&r, None, &ByStyle(&style), "t").unwrap();
+        let model = build(&x.recipe, &BuildParams { seed: None, ..BuildParams::new(&style) }).unwrap();
+        let set = AnimSet::load(x.anims.as_deref().unwrap(), Skeleton::from_rig(model.rig.as_ref().unwrap()).unwrap()).unwrap();
+        let c = check_rolling(&set, what, set.id("roll").unwrap(), &rules).checks[0].clone();
+        let detail = |k: &str| c.detail.iter().find(|(n, _)| *n == k).map(|(_, v)| *v).unwrap_or_else(|| panic!("{what}: no {k}: {c:?}"));
+        assert!(c.passed && c.limit == rules.rolling_cm_s, "{what}: {c:?}");
+        assert!(detail("keys_per_turn_least") >= 48.0 - 1e-3, "{what}: {c:?}");
+        let clip = set.clip(set.id("roll").unwrap());
+        assert!((detail("ground_speed_cm_s") - 100.0 * clip.speed()).abs() < 1e-3, "{what}: {c:?}");
+        fastest = fastest.max(c.value);
+    }
+    // (Measured 2026-12-11: 0.489 cm/s at most, the truck at Froude 20 at 48 keys a turn; 0.36
+    // for the 1.5 cm wheel at Froude 20.)
+    assert!(fastest < 0.5 * specula_anim::checks::ROLLING_CM_S, "the fastest contact point: {fastest} cm/s");
 }

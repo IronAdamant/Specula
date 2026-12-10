@@ -80,6 +80,27 @@ const G: f64 = 9.806_65;
 /// test holds the two equal): a roll that would take longer at its Froude number is shortened to
 /// what its rig allows at the 30 frames a second of a clip over 1.6 s.
 pub const CLIP_WORK: u64 = 24_000;
+/// The least keys a turn the plan's roll is keyed at (EXEMPLARIA.md, stage M): a roll keyed under
+/// about 48 keys a turn slips between its keys as it is played, and `rolling` reads it (measured
+/// on the exact roll at Froude 20: 0.49 cm/s at 48 keys a turn on the truck, 1.31 at 24 on the
+/// cart, against the check's 1 cm/s).
+pub const KEYS_A_TURN: f64 = 48.0;
+/// The most keys a second the anim library keys a clip at by default (its
+/// `gen::DEFAULT_RATE_MOST`; a test holds the two equal): it keys a clip 48 times, at least 30 and
+/// at most this a second.
+pub const DEFAULT_RATE_MOST: f64 = 120.0;
+/// The most keys a second the anim library takes (its `gen::MAX_RATE`; a test holds the two
+/// equal): 48 keys over its shortest clip, 0.05 s.
+pub const MAX_RATE: f64 = 960.0;
+
+/// The rate (keys a second) a one-turn roll of `duration` seconds says, so that it is keyed at
+/// least [`KEYS_A_TURN`] times: none where the anim library's default already keys it so (a roll
+/// of 0.4 s or more), and [`KEYS_A_TURN`] over the duration, rounded up to the ratio's step,
+/// otherwise (at most [`MAX_RATE`], which the shortest roll, 0.05 s, meets).
+pub fn keys_a_turn_rate(duration: f64) -> Option<f64> {
+    let rate = KEYS_A_TURN / duration;
+    (rate > DEFAULT_RATE_MOST).then(|| crate::draw::round_up(rate, Unit::Ratio).min(MAX_RATE))
+}
 
 static NUMBERS: [NumberDef; 16] = [
     NumberDef { name: "wheelbase", unit: Unit::Metre, share: 0.605, exponent: 1.0, traits: &[], range: [0.012, MOST], about: "front axle to rear axle; with axle groups, from the front group's last axle to the rear group's first" },
@@ -282,13 +303,26 @@ impl Plan for Wheeled {
                     let natural = std::f64::consts::TAU * r / speed;
                     let duration = crate::draw::round(natural.clamp(0.05, longest), Unit::Ratio);
                     let slowed = if natural > longest { format!(" (slowed to {:.3} m/s: the longest roll the anim library generates for {bones} bones)", std::f64::consts::TAU * r / duration) } else { String::new() };
-                    w.clip(Json::obj([
+                    // Keyed by the turn: the roll is one turn of every wheel (they share one
+                    // radius), and the anim library's default keys a clip 48 times at most
+                    // DEFAULT_RATE_MOST a second, which keys a roll shorter than 0.4 s under
+                    // KEYS_A_TURN a turn. Such a roll says its rate.
+                    let rate = keys_a_turn_rate(duration);
+                    let keyed = match rate {
+                        Some(hz) => format!("; keyed {hz} a second, {KEYS_A_TURN} keys a turn"),
+                        None => String::new(),
+                    };
+                    let mut clip = vec![
                         ("name", Json::from("roll")),
                         ("kind", Json::from("mechanism")),
                         ("duration", Json::from(duration)),
-                        ("note", Json::from(format!("one turn of the wheels at Froude {fr} on their radius: {speed:.3} m/s; each turns by the distance over its radius (no slip){slowed}"))),
+                        ("note", Json::from(format!("one turn of the wheels at Froude {fr} on their radius: {speed:.3} m/s; each turns by the distance over its radius (no slip){slowed}{keyed}"))),
                         ("wheels", Json::Arr(wheels.clone())),
-                    ]));
+                    ];
+                    if let Some(hz) = rate {
+                        clip.push(("rate", Json::from(hz)));
+                    }
+                    w.clip(Json::obj(clip));
                 }
                 _ => {
                     if !steering {
