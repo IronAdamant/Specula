@@ -3950,7 +3950,7 @@ speed, `v_t = √(2 m g / (ρ A C_d))`; the lag's form is the engine's own.
 The lead, 2026-12-11, on round 1's (c) and the second review's findings 2 and 14, for all three
 entries: `size` scales **the drawn particles only**: each emitter's particle size, and a streak's
 drawn length (its `stretch`; its width is the particle's size). It never scales the gust's box or
-`length`, the leaves' `area`, the whirlwind's `radius` or `height`, any speed, any turn or any time.
+`length`, the leaves' `area` or `height`, the whirlwind's `radius` or `height`, any speed, any turn or any time.
 **Past `size` 1 it divides the count by `size`** (the lead, 2026-12-11, on the third review's
 finding 1), so that what the framed view fills grows only as `size` does and not as its square.
 
