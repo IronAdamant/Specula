@@ -856,6 +856,35 @@ fn every_entry_passes_the_measured_check_at_its_defaults() {
     assert!(failing.is_empty(), "{failing:#?}");
 }
 
+/// **The check at a fill cap of 4 screens draws what it drew before the cap became an option**
+/// (2026-12-11, F2: the check's own cap was 4, the engine's 3; the cap is now
+/// `pictura::Options::fill_cap`, by default the engine's). Every word at its defaults, at the
+/// eight seeds of the test above, measured with the cap given as 4: what each verdict says (failed,
+/// flashes, red flashes, area, work, frames, unverified) hashed in order, and pinned to the hash of
+/// the same measures on `a42ff61b`, before the change, with the check's default options (cap 4).
+/// So making the cap an option moved nothing else; what the default of 3 moves is the cap's.
+#[test]
+fn the_check_at_a_cap_of_four_draws_what_it_drew_before() {
+    use specula_scintilla::pictura::{self, Options};
+    let four = Options { fill_cap: 4.0, ..Options::default() };
+    let mut digest = 0u64;
+    for w in entries().iter().map(|e| e.name).chain(aliases().iter().map(|a| a.name)) {
+        let f = find(w).unwrap();
+        let c = compose(&f, &Args::defaults(&f), None).unwrap();
+        for s in 0..8u32 {
+            let mut e = c.effect.clone();
+            if s > 0 {
+                e.emitters.iter_mut().for_each(|m| m.name = format!("{}~{s}", m.name));
+            }
+            let v = pictura::measure_with(&e, &Params::default(), &four);
+            for x in [u64::from(v.over), u64::from(v.flashes), u64::from(v.red_flashes), u64::from(v.any_area.to_bits()), v.work, u64::from(v.frames), u64::from(v.unverified.is_some())] {
+                digest = digest.rotate_left(7) ^ x.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+            }
+        }
+    }
+    assert_eq!(format!("{digest:016x}"), "18310db19adc964c");
+}
+
 /// What the engine decides at a spawn of `e` (`specula::effectus_compose::caller_flash`, its memo
 /// and budget left out): the analytic flash rule, then the measured check at the instance's
 /// params (seed 0, the world's exposure taken as 1, no asset textures). `Err`: the code and the
@@ -1651,6 +1680,21 @@ fn the_numbers_that_promise_more_give_more() {
     little.set(&f, "amount", &Json::from(0.01)).unwrap();
     let (l, d) = (measure(&f, &little), measure(&f, &Args::defaults(&f)));
     assert!(l.decal < 0.05 * d.decal, "amount 0.01 leaves {} m2 against {} m2", l.decal, d.decal);
+}
+
+/// The effect as written, for measuring, keeps its light within the light's own range (0 to
+/// `MAX_LIGHT_INTENSITY`, 1,000, as the parser holds it): an intensity of 2,000 comes back 1,000 and
+/// one below nothing comes back 0 (the look lane's second review, finding 4f: it was put back as
+/// written).
+#[test]
+fn an_effect_as_written_keeps_its_light_within_its_range() {
+    use specula_scintilla::effect::MAX_LIGHT_INTENSITY;
+    for (given, want) in [(2000.0, MAX_LIGHT_INTENSITY), (-5.0, 0.0), (7.5, 7.5)] {
+        let text = format!(r##"{{"emitters": [{{"rate": 2, "lifetime": 1, "size": 0.2, "color": "#ffffff"}}], "light": {{"color": "#ffffff", "intensity": {given}}}}}"##);
+        let e = crate::compose::parse_unrepaired(&Json::parse(&text).unwrap()).unwrap();
+        assert_eq!(e.light.map(|l| l.intensity), Some(want), "given {given}");
+    }
+    assert_eq!(MAX_LIGHT_INTENSITY, 1000.0);
 }
 
 /// The composer's own handling of a red that flashes, on an effect that does (bursts of a large

@@ -681,7 +681,9 @@ pub(crate) fn parse_unrepaired(json: &Json) -> Result<Effect, ComposeError> {
         }
     }
     if let Some(l) = effect.light.as_mut() {
-        l.intensity = intensity as f32;
+        // Within the light's own range, as the parser holds it (an intensity past it was put back
+        // unchecked: the review of the look lane, finding 4f).
+        l.intensity = (intensity as f32).clamp(0.0, specula_scintilla::effect::MAX_LIGHT_INTENSITY);
     }
     Ok(effect)
 }
