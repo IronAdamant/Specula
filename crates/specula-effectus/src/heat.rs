@@ -16,8 +16,48 @@
 //! particle system takes (up to 16 keys).
 
 use crate::args::{hex, hex_of};
+use crate::table::{Constant, Source, Unit};
 use specula_core::dmath;
 use specula_core::Json;
+
+// The cooling model's own numbers, named (EFFECTUS.md 2.4, "And in heat.rs"; build item B): the
+// code reads each from its constant. They are listed among fire's constants, the entry this model
+// was first named for (the explosion and the old built-ins draw with it too).
+
+/// Radiance never falls below the first key's × θ to this power.
+pub(crate) const RADIANCE_FLOOR_EXP: Constant = Constant {
+    name: "heat.radiance_floor_exp",
+    values: &[4.0],
+    unit: Unit::Ratio,
+    times: "θ (no key dimmer than the first × θ to it)",
+    source: Source::Calculated("radiant exitance as T^4 (J12-2's note), applied to θ, the model's coordinate, not T over its first value (EFFECTUS.md 2.2)"),
+};
+/// The weights of relative luminance, in linear light.
+pub(crate) const LUMINANCE: Constant = Constant {
+    name: "heat.luminance",
+    values: &[0.2126, 0.7152, 0.0722],
+    unit: Unit::Ratio,
+    times: "linear R, G, B",
+    source: Source::Filed { file: "R8-C5", section: "C5-3", row: "L = 0.2126 R + 0.7152 G + 0.0722 B" },
+};
+/// The flash rule's saturated red: red's least share of the sum, in linear light.
+pub(crate) const RED_SHARE: Constant = Constant {
+    name: "heat.red_share",
+    values: &[0.8],
+    unit: Unit::Ratio,
+    times: "linear R + G + B",
+    source: Source::Filed { file: "R8-C5", section: "C5-2", row: "Note 3" },
+};
+/// The red share a held colour is brought to.
+pub(crate) const HELD_SHARE: Constant = Constant {
+    name: "heat.held_share",
+    values: &[0.78],
+    unit: Unit::Ratio,
+    times: "linear R + G + B",
+    source: Source::Own("under the rule's 0.8, with room for rounding"),
+};
+/// Most keys a gradient may have.
+pub(crate) const MAX_KEYS: Constant = Constant { name: "heat.max_keys", values: &[16.0], unit: Unit::Count, times: "", source: Source::Limit("Scintilla's most keys a gradient may have") };
 
 /// How a part cools: `k` the rate over its life, `ambient` the fraction θ falls towards,
 /// `power` the brightness against θ.
@@ -51,7 +91,7 @@ pub fn theta(c: Cooling, u: f32) -> f32 {
 /// law looks at a colour given. Giving one colour changes no key it does not reach: such a key is
 /// the library's, byte for byte.
 pub fn curve_of(stops: &[(f32, &str, &str)], c: Cooling, n: usize) -> Json {
-    let n = n.clamp(2, 16);
+    let n = n.clamp(2, max_keys());
     let own: Vec<(f32, &str)> = stops.iter().map(|(t, _, o)| (*t, *o)).collect();
     let (library, ramp) = library_curve(&own, c, n);
     let given: Vec<bool> = stops.iter().map(|(_, s, o)| !s.eq_ignore_ascii_case(o)).collect();
@@ -132,7 +172,7 @@ pub fn curve(stops: &[(f32, &str)], c: Cooling, n: usize) -> Json {
 /// they came to. **A cooling thing never brightens:** a key brighter (in luminance) than the key
 /// before it is dimmed to that key's luminance, keeping its hue.
 pub fn library_curve(stops: &[(f32, &str)], c: Cooling, n: usize) -> (Json, Ramp) {
-    let n = n.clamp(2, 16);
+    let n = n.clamp(2, max_keys());
     let stops: Vec<(f32, [f32; 3])> = stops.iter().map(|(t, s)| (*t, hex(s).unwrap_or([1.0; 3]))).collect();
     let at = |t: f32| -> [f32; 3] {
         let first = stops[0];
@@ -174,7 +214,7 @@ pub fn library_curve(stops: &[(f32, &str)], c: Cooling, n: usize) -> (Json, Ramp
         // A black key takes the last key's hue at that brightness (no library stop is black, so
         // the library's own curves never come to it; it is no gain, and a caller's colour reaching
         // such a key is drawn at θ^power alone).
-        let floor = (first * t * t * t * t).min(prev);
+        let floor = (0..RADIANCE_FLOOR_EXP.one() as usize).fold(first, |x, _| x * t).min(prev);
         let y = luminance(col);
         if y < floor && floor > 0.0 {
             let base = if y > 1e-5 { col } else { last_col };
@@ -196,7 +236,8 @@ pub fn library_curve(stops: &[(f32, &str)], c: Cooling, n: usize) -> (Json, Ramp
 /// Relative luminance of an sRGB colour (linear light, Rec. 709 weights).
 pub fn luminance(srgb: [f32; 3]) -> f32 {
     let l = srgb.map(lin);
-    0.2126 * l[0] + 0.7152 * l[1] + 0.0722 * l[2]
+    let w = LUMINANCE.values;
+    w[0] as f32 * l[0] + w[1] as f32 * l[1] + w[2] as f32 * l[2]
 }
 
 /// The flash rule's saturated red (WCAG 2.3.1 as Scintilla's `flash` measures it): a colour in
@@ -206,11 +247,14 @@ pub fn luminance(srgb: [f32; 3]) -> f32 {
 pub fn saturated_red(srgb: [f32; 3], glow: f32) -> bool {
     let l = srgb.map(|x| (lin(x) * glow).min(1.0));
     let sum = l[0] + l[1] + l[2];
-    sum > 0.0 && l[0] / sum >= 0.8 && l[0] - l[1] - l[2] > 0.0
+    sum > 0.0 && l[0] / sum >= RED_SHARE.one() as f32 && l[0] - l[1] - l[2] > 0.0
 }
 
 /// The red share a held colour is brought to (under the rule's 0.8, with room for rounding).
-const HELD_SHARE: f32 = 0.78;
+/// [`HELD_SHARE`] as the colour arithmetic takes it.
+fn held_share() -> f32 {
+    HELD_SHARE.one() as f32
+}
 
 /// `srgb` held out of [`saturated_red`] at `glow`: its green is raised (at the glow, after the
 /// clip) until red is [`HELD_SHARE`] of the sum, which keeps its brightness and moves its hue the
@@ -224,7 +268,7 @@ pub fn hold_red(srgb: [f32; 3], glow: f32) -> [f32; 3] {
     let r = (l[0] * glow).min(1.0);
     let b = (l[2] * glow).min(1.0);
     // r / (r + g + b) = share  =>  g = r / share - r - b (at the glow; below the clip).
-    let g = (r / HELD_SHARE - r - b).clamp(0.0, 1.0);
+    let g = (r / held_share() - r - b).clamp(0.0, 1.0);
     let held = [l[0], (g / glow).max(l[1]), l[2]].map(srgb_of);
     // Rounding to bytes can land back on the rule's edge: step green up until it is clear.
     let mut c = crate::args::hex(&hex_of(held)).unwrap_or(held);
@@ -239,7 +283,9 @@ pub fn hold_red(srgb: [f32; 3], glow: f32) -> [f32; 3] {
 }
 
 /// Most keys a gradient may have (Scintilla's limit).
-const MAX_KEYS: usize = 16;
+fn max_keys() -> usize {
+    MAX_KEYS.one() as usize
+}
 
 /// A gradient's keys `(u, sRGB)` held out of saturated red at `glow`, between its keys as well:
 /// Scintilla blends keys in linear light, and a blend of two held colours can still cross the
@@ -274,7 +320,7 @@ pub fn hold_gradient_traced(keys: &mut Vec<(f32, [f32; 3])>, glow: f32) -> (bool
     for k in keys.iter_mut() {
         if keys_red_between(k.1, glow) {
             let l = k.1.map(lin);
-            let g = (l[0] / HELD_SHARE - l[0] - l[2]).max(l[1]);
+            let g = (l[0] / held_share() - l[0] - l[2]).max(l[1]);
             k.1 = [l[0], g.min(1.0), l[2]].map(srgb_of);
         }
         let y = luminance(k.1);
@@ -313,7 +359,7 @@ fn hold_gradient_keys(keys: &mut Vec<(f32, [f32; 3])>, glow: f32) -> (bool, Vec<
                 let t = s as f32 / 32.0;
                 let c = mixed(c0, c1, t);
                 if saturated_red(c, glow) {
-                    if keys.len() >= MAX_KEYS {
+                    if keys.len() >= max_keys() {
                         break 'search;
                     }
                     let u = dmath::round(1000.0 * (u0 + (u1 - u0) * t)) / 1000.0;
@@ -334,7 +380,7 @@ fn hold_gradient_keys(keys: &mut Vec<(f32, [f32; 3])>, glow: f32) -> (bool, Vec<
     for k in keys.iter_mut() {
         if saturated_red(k.1, glow) || keys_red_between(k.1, glow) {
             let l = k.1.map(lin);
-            let g = (l[0] / HELD_SHARE - l[0] - l[2]).max(l[1]);
+            let g = (l[0] / held_share() - l[0] - l[2]).max(l[1]);
             k.1 = [l[0], g.min(1.0), l[2]].map(srgb_of);
             k.1 = crate::args::hex(&hex_of(k.1)).unwrap_or(k.1);
         }
@@ -346,7 +392,7 @@ fn hold_gradient_keys(keys: &mut Vec<(f32, [f32; 3])>, glow: f32) -> (bool, Vec<
 fn keys_red_between(srgb: [f32; 3], glow: f32) -> bool {
     let l = srgb.map(lin);
     let sum = l[0] + l[1] + l[2];
-    glow > 0.0 && sum > 0.0 && l[0] / sum >= HELD_SHARE
+    glow > 0.0 && sum > 0.0 && l[0] / sum >= held_share()
 }
 
 /// sRGB to linear light, exactly as Scintilla converts a gradient's keys.

@@ -47,6 +47,8 @@ pub(crate) const ENTRIES: &[Entry] = &[Entry {
     roles: &[Role { name: "blood", default: "#7a0a0a", source: Source::Unsourced }, Role { name: "dark", default: "#3c0404", source: Source::Unsourced }, Role { name: "dust", default: "#9a948a", source: Source::Unsourced }],
     parts: Parts { particles: true, light: false, decal: true, sound: true, behaviour: false },
     behaviour: None,
+    constants: &[],
+    owed: &[],
     builtin: false,
     flashes_by_design: false,
     make,

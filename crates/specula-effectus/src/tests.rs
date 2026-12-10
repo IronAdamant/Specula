@@ -14,6 +14,7 @@ use specula_scintilla::check::Limits;
 use specula_scintilla::eval::{self, EmitterPlan, EvalStats, Instance, Placement};
 use specula_scintilla::{library, Params};
 
+mod numeri;
 mod old_explosion;
 
 fn found(e: &'static Entry) -> Found {
@@ -1965,10 +1966,11 @@ const UNSOURCED: &[(&str, &[&str])] = &[
     ("blood_hit", &["radius: means range_from", "amount: source range_from", "mark_s: source range_from", "blood: source", "dark: source", "dust: source"]),
 ];
 
-/// An entry's arguments that carry `Unsourced`, in [`UNSOURCED`]'s form.
+/// An entry's arguments, then its constants (build item B, test 3), that carry `Unsourced`, in
+/// [`UNSOURCED`]'s form (a constant by its name: `fire.flames.rate: source`).
 fn unsourced_of(e: &Entry) -> Vec<String> {
     use crate::table::Source::Unsourced;
-    args_of(e)
+    let mut out: Vec<String> = args_of(e)
         .iter()
         .filter_map(|a| {
             let parts: Vec<&str> = [(a.means == Some(Unsourced), "means"), (a.source == Unsourced, "source"), (a.range_from == Unsourced, "range_from")]
@@ -1977,7 +1979,9 @@ fn unsourced_of(e: &Entry) -> Vec<String> {
                 .collect();
             (!parts.is_empty()).then(|| format!("{}: {}", a.name, parts.join(" ")))
         })
-        .collect()
+        .collect();
+    out.extend(e.constants.iter().filter(|c| c.source == Unsourced).map(|c| format!("{}: source", c.name)));
+    out
 }
 
 /// Whether an entry is on the unsourced list.
@@ -2088,7 +2092,7 @@ fn the_declaration_check_refuses_each_fault() {
 #[test]
 fn the_units_print_their_names_and_the_physical_ones_are_1as_list() {
     let names: Vec<&str> = Unit::ALL.iter().map(|u| u.name()).collect();
-    assert_eq!(names, ["m", "s", "m/s", "/s", "deg", "count", "ratio", "hz", "db", "colour", "bool", "kW", "K", "kW/m2", "W/m", "kA", "class"]);
+    assert_eq!(names, ["m", "s", "m/s", "/s", "deg", "count", "ratio", "hz", "db", "colour", "bool", "kW", "K", "kW/m2", "W/m", "kA", "m/s2", "deg/s", "/m", "class"]);
     let physical: Vec<&str> = Unit::PHYSICAL.iter().map(|u| u.name()).collect();
     assert_eq!(physical, ["m", "s", "m/s", "/s", "hz", "kW", "K", "kW/m2", "W/m", "kA", "deg", "ratio", "count"]);
 }
@@ -2139,7 +2143,7 @@ fn full_says_where_every_arguments_numbers_come_from() {
 /// form: the common arguments once, as every entry that takes one carries it ...
 const OWN_UNWRITTEN_COMMON: &[&str] = &["size: range_from", "intensity: source range_from", "light: source", "sound: source", "volume: source range_from", "duration: range_from", "plane: source", "seed: source"];
 /// ... and each entry's own arguments and colour roles, entry by entry. Both may only shrink.
-const OWN_UNWRITTEN_OWN: &[(&str, &[&str])] = &[("fire", &["smoke: range_from", "embers: range_from", "carried: source"])];
+const OWN_UNWRITTEN_OWN: &[(&str, &[&str])] = &[("fire", &["smoke: range_from", "embers: range_from", "carried: source", "fire.light.min_range: source"])];
 
 /// An entry's arguments whose sources are [`crate::table::OWN_UNWRITTEN`]: (its own, the common
 /// ones), in [`UNSOURCED`]'s form.
@@ -2158,6 +2162,8 @@ fn own_unwritten_of(e: &Entry) -> (Vec<String>, Vec<String>) {
             }
         }
     }
+    // The entry's constants whose reason was never written (build item B), by name.
+    own.extend(e.constants.iter().filter(|c| c.source == OWN_UNWRITTEN).map(|c| format!("{}: source", c.name)));
     (own, shared)
 }
 
@@ -2291,7 +2297,12 @@ fn describe_answers_a_flagged_entrys_numbers_and_never_what_it_composed() {
         let keys: Vec<&str> = d.as_object().unwrap().iter().map(|(k, _)| k.as_str()).collect();
         let mut want = vec!["name", "family", "kind", "parts", "about", "args", "cost", "component", "file", "refused"];
         if full {
-            want.extend(["arg_sources", "composed"]);
+            want.push("arg_sources");
+            // Its owed numbers (fire's, which it copies; build item B), under `full`.
+            if !FLASHING.owed.is_empty() {
+                want.push("owed");
+            }
+            want.push("composed");
         }
         assert_eq!(keys, want, "full {full}: the flagged answer's keys");
     }

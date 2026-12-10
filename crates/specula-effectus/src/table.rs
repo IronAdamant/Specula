@@ -48,13 +48,21 @@ pub enum Unit {
     WattsPerMetre,
     /// Kiloamperes: a current.
     Kiloamperes,
+    /// Metres a second squared: an acceleration (a part's buoyancy, `gravity`). A constant's unit
+    /// (build item B: fire's `gravity` constants), and in no argument.
+    MetresPerSecondSquared,
+    /// Degrees a second: a spin rate (`spin_deg`). A constant's unit, and in no argument.
+    DegreesPerSecond,
+    /// A spatial frequency, a metre's (the curl noise's lattice cells a metre). A constant's unit,
+    /// and in no argument.
+    PerMetre,
     /// One of a closed list of names (no argument has it yet: a class is a measure's).
     Class,
 }
 
 impl Unit {
     /// The unit's name as the catalogue writes it (`m`, `s`, `m/s`, `/s`, `deg`, `count`, `ratio`,
-    /// `hz`, `db`, `colour`, `bool`).
+    /// `hz`, `db`, `colour`, `bool`, `kW`, `K`, `kW/m2`, `W/m`, `kA`, `m/s2`, `deg/s`, `/m`, `class`).
     pub fn name(self) -> &'static str {
         match self {
             Unit::Metres => "m",
@@ -73,12 +81,15 @@ impl Unit {
             Unit::KilowattsPerSquareMetre => "kW/m2",
             Unit::WattsPerMetre => "W/m",
             Unit::Kiloamperes => "kA",
+            Unit::MetresPerSecondSquared => "m/s2",
+            Unit::DegreesPerSecond => "deg/s",
+            Unit::PerMetre => "/m",
             Unit::Class => "class",
         }
     }
 
     /// Every unit, in the order of [`Unit::name`].
-    pub const ALL: [Unit; 17] = [
+    pub const ALL: [Unit; 20] = [
         Unit::Metres,
         Unit::Seconds,
         Unit::MetresPerSecond,
@@ -95,6 +106,9 @@ impl Unit {
         Unit::KilowattsPerSquareMetre,
         Unit::WattsPerMetre,
         Unit::Kiloamperes,
+        Unit::MetresPerSecondSquared,
+        Unit::DegreesPerSecond,
+        Unit::PerMetre,
         Unit::Class,
     ];
 
@@ -406,6 +420,50 @@ impl MeasureValue {
     }
 }
 
+/// One of the model's own numbers, named (EFFECTUS.md, "Each number's source", 1(b)): what a
+/// composer reads where it once wrote a literal, so that an agent finds the number behind any
+/// field of a composed effect by that field's name. A constant always has values; a number nobody
+/// has worked out yet is an [`Owed`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Constant {
+    /// `<entry>.<part>.<field>`: `fire.flames.rate`, `fire.cooling.flames.k`, `fire.light.brazier`
+    /// (the part an emitter, `light`, `cooling.<curve>` or `law`; the field as Scintilla's format
+    /// names it), mechanical whatever the Rust item is called.
+    pub name: &'static str,
+    /// One number, or the ends or keys of a pair or a curve, as the code uses them (a curve's keys
+    /// as (place, value) pairs, one after the other).
+    pub values: &'static [f64],
+    pub unit: Unit,
+    /// The law it is multiplied by, in words: "√L", "n", "radius" ("" when none).
+    pub times: &'static str,
+    pub source: Source,
+}
+
+impl Constant {
+    /// Its first value (a constant of one number: its value).
+    pub const fn one(&self) -> f64 {
+        self.values[0]
+    }
+}
+
+/// A number the model needs and nobody has worked out (EFFECTUS.md 1(b)): it has no value, so no
+/// composer and no measure reads it. When the owing item delivers, the row goes and a [`Constant`]
+/// of its name takes the item's source.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Owed {
+    /// The name the constant will take: `fire.law.flame_length_ref`.
+    pub name: &'static str,
+    pub unit: Unit,
+    /// What must be worked out, in words.
+    pub what: &'static str,
+    /// The item of EFFECTUS.md that owes it (`item L`).
+    pub by: &'static str,
+    /// The provisional constant it will replace, by that constant's name (`<name>_provisional`,
+    /// never the owed row's own name), or `None` when the composer needs no number before it is
+    /// worked out.
+    pub replaces: Option<&'static str>,
+}
+
 /// A boolean's range, as a source: the format's two values.
 pub const BOOL_RANGE: Source = Source::Limit("a switch: true or false");
 /// A colour's range, as a source: the format's.
@@ -491,6 +549,12 @@ pub struct Entry {
     pub roles: &'static [Role],
     pub parts: Parts,
     pub behaviour: Option<Behaviour>,
+    /// The model's own numbers, named (EFFECTUS.md 1(b)): `effectus_get`'s constants pages list
+    /// them ([`crate::catalogue::constants`]). Empty for an entry whose numbers are not yet named.
+    pub constants: &'static [Constant],
+    /// The numbers its model needs and nobody has worked out (EFFECTUS.md 1(b)), listed after its
+    /// constants and under `full`.
+    pub owed: &'static [Owed],
     /// One of the eight effects Scintilla had built in before the table (its name stays an
     /// entry; its look is the table's to change).
     pub builtin: bool,
