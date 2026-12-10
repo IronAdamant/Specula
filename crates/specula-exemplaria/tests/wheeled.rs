@@ -198,16 +198,18 @@ fn a_specimens_roll_passes_check_clip_and_its_skid_fails_it_by_name() {
     assert_eq!(r.failures().map(|c| c.check).collect::<Vec<_>>(), vec!["rolling"], "{r:?}");
 }
 
-/// Each library kind rolled faster than its own pace, up to Froude 8 (kinds accept up to 20):
+/// Each library kind rolled faster than its own pace, up to Froude 20 (the most kinds accept):
 /// exact motion reads under the limit at every frame, the clip's first and last included (review
 /// rev-machina/1, finding 1: the check read the rim's upward acceleration v²/r as slip there, so
-/// every roll above Froude 2 failed).
+/// every roll above Froude 2 failed). At Froude 20 the cubic keys between the generator's samples
+/// (120 Hz at most) read 0.8 to 1.3 cm/s, over the 1 cm/s floor: the limit there is
+/// `rolling_share` of the ground speed, and the check says the share set it.
 #[test]
-fn every_library_kind_rolls_without_slip_up_to_froude_8() {
+fn every_library_kind_rolls_without_slip_up_to_froude_20() {
     let style = Style::parse(STYLE).unwrap();
     let rules = MotionRules::default();
     for e in library::ENTRIES.iter().filter(|e| e.path.starts_with("wheeled/")) {
-        for fr in [2.0, 4.0, 8.0] {
+        for fr in [2.0, 4.0, 8.0, 20.0] {
             let text = e.text.replace(r#""froude": 0.5"#, &format!(r#""froude": {fr}"#)).replace(r#""froude": 1.0"#, &format!(r#""froude": {fr}"#));
             assert_ne!(text, e.text, "{}: its roll's Froude number was replaced", e.name());
             let kind = Kind::parse(&text).unwrap();
@@ -217,6 +219,14 @@ fn every_library_kind_rolls_without_slip_up_to_froude_8() {
             let set = AnimSet::load(x.anims.as_deref().unwrap(), Skeleton::from_rig(model.rig.as_ref().unwrap()).unwrap()).unwrap();
             let c = check_rolling(&set, e.name(), set.id("roll").unwrap(), &rules).checks[0].clone();
             assert!(c.passed, "{} at Froude {fr}: {c:?}", e.name());
+            let detail = |k: &str| c.detail.iter().find(|(n, _)| *n == k).map(|(_, v)| *v).unwrap();
+            let clip = set.clip(set.id("roll").unwrap());
+            assert!((detail("ground_speed_cm_s") - 100.0 * clip.speed()).abs() < 1e-3, "{c:?}");
+            let (limit, by_share) = specula_anim::checks::rolling_limit(&rules, detail("ground_speed_cm_s"));
+            assert_eq!((c.limit, detail("limit_by_share")), (limit, if by_share { 1.0 } else { 0.0 }), "{c:?}");
+            if fr == 20.0 {
+                assert!(by_share, "{} at Froude 20: the share sets the limit: {c:?}", e.name());
+            }
         }
     }
 }

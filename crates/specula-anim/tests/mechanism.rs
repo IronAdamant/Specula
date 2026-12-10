@@ -2,7 +2,7 @@
 //! their contact points still against the ground), steering meets at one centre by Ackermann's
 //! geometry, and what cannot be one clip is refused.
 
-use specula_anim::checks::{check_clip, check_rolling, MotionRules, ROLLING_CM_S};
+use specula_anim::checks::{check_clip, check_rolling, rolling_limit, MotionRules, ROLLING_CM_S, ROLLING_SHARE};
 use specula_anim::math::euler_of;
 use specula_anim::{AnimErrorCode, AnimSet, Skeleton};
 use specula_model::{Bone, Rig};
@@ -80,6 +80,34 @@ fn a_slide_of_three_centimetres_a_second_fails_the_limit() {
     let want = 100.0 * std::f32::consts::TAU * 0.305 / 1.1 * (0.005 / 0.305);
     assert!((c.value - want).abs() < 0.05 * want, "{c:?} against {want}");
     assert!(!c.passed && c.limit == 1.0, "{c:?}");
+    // At this walking pace (about 1.74 m/s) half of one per cent of the ground speed is 0.87 cm/s:
+    // the floor sets the limit, and the check says so.
+    let detail = |k: &str| c.detail.iter().find(|(n, _)| *n == k).map(|(_, v)| *v);
+    let ground = 100.0 * std::f32::consts::TAU * 0.305 / 1.1;
+    assert!((detail("ground_speed_cm_s").unwrap() - ground).abs() < 1e-2, "{c:?}");
+    assert_eq!((detail("limit_by_share"), detail("floor_cm_s"), detail("share")), (Some(0.0), Some(1.0), Some(ROLLING_SHARE)), "{c:?}");
+}
+
+/// `rolling`'s limit is the greater of `rolling_cm_s` and `rolling_share` of the clip's ground
+/// speed, both read from `[motion]`; the check names which set it.
+#[test]
+fn the_rolling_limit_follows_the_ground_speed_past_the_floor() {
+    let rules = MotionRules::default();
+    assert_eq!((rules.rolling_share, ROLLING_SHARE), (0.005, 0.005), "the default share");
+    assert_eq!(rolling_limit(&rules, 100.0), (1.0, false));
+    assert_eq!(rolling_limit(&rules, 400.0), (2.0, true));
+    let r = MotionRules::from_toml("[motion]\nrolling_share = 0.02\nrolling_cm_s = 3\n", "t").unwrap();
+    assert_eq!((r.rolling_share, r.rolling_cm_s), (0.02, 3.0));
+    assert_eq!(rolling_limit(&r, 100.0), (3.0, false));
+    assert_eq!(rolling_limit(&r, 1000.0), (20.0, true));
+    assert!(MotionRules::from_toml("[motion]\nrolling_share = 1.5\n", "t").is_err());
+    assert!(r.to_json().to_string().contains("\"rolling_share\""));
+    // A fast roll: 0.3 m wheels, 2π·0.3 m in 0.1 s (18.8 m/s), so the share's limit is 9.4 cm/s.
+    let set = set_with(&format!(r#"{{ "name": "fast", "kind": "mechanism", "duration": 0.1, "wheels": {WHEELS} }}"#)).unwrap();
+    let c = check_rolling(&set, "cart", set.id("fast").unwrap(), &rules).checks[0].clone();
+    let detail = |k: &str| c.detail.iter().find(|(n, _)| *n == k).map(|(_, v)| *v).unwrap();
+    assert_eq!(detail("limit_by_share"), 1.0, "{c:?}");
+    assert!((c.limit - 0.005 * detail("ground_speed_cm_s")).abs() < 1e-4 && c.limit > 9.0, "{c:?}");
 }
 
 /// A wheel scaled to nothing cannot be followed (its matrix has no inverse): it is named in

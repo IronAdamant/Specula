@@ -13,7 +13,7 @@
 //! | `pops` | at a transition: the largest per-frame joint jump beyond what the states moved on their own, scaled to a 1.8 m figure (a giant's hand may travel further in a frame than a person's) | cm/frame |
 //! | `root_drift` | root-motion travel per cycle against the clip's declared `distance` (in-place clips: the root leaving home) | cm |
 //! | `loop_seam` | the joint gap between a looping clip's last and first frame | mm |
-//! | `rolling` | for machines: a rig with bones named `wheel*` ([`check_clip`] runs it there by [`check_rolling`], and not for a rig without wheels): each wheel's point touching the ground, followed as a point of the wheel, against the ground the clip travels over, in the ground plane; the fastest frame | cm/s |
+//! | `rolling` | for machines: a rig with bones named `wheel*` ([`check_clip`] runs it there by [`check_rolling`], and not for a rig without wheels): each wheel's point touching the ground, followed as a point of the wheel, against the ground the clip travels over, in the ground plane; the fastest frame, against the greater of `rolling_cm_s` and `rolling_share` of the clip's ground speed | cm/s |
 //!
 //! Subjects are clips (moving over the ground at their natural speed), graph states held with
 //! parameters (moving at their `match_speed` parameter), and transitions between two parameter
@@ -34,6 +34,7 @@
 //! loop_seam_mm = 1.0
 //! leap_apex_cm = 5.0
 //! rolling_cm_s = 1.0
+//! rolling_share = 0.005
 //! sample_hz = 60
 //!
 //! [motion.allow]          # what a subject is exempt from: "rig/subject" (* matches anything)
@@ -85,6 +86,9 @@ pub struct MotionRules {
     pub leap_apex_cm: f32,
     /// A wheel's contact point's fastest speed against the ground (`rolling`).
     pub rolling_cm_s: f32,
+    /// The share of a clip's ground speed a wheel's contact point may move at (`rolling`): the
+    /// limit is the greater of this share and `rolling_cm_s`.
+    pub rolling_share: f32,
     pub sample_hz: f32,
     /// `(subject pattern, checks it is exempt from)`.
     pub allow: Vec<(String, Vec<String>)>,
@@ -107,6 +111,7 @@ impl Default for MotionRules {
             loop_seam_mm: 1.0,
             leap_apex_cm: 5.0,
             rolling_cm_s: ROLLING_CM_S,
+            rolling_share: ROLLING_SHARE,
             sample_hz: 60.0,
             allow: Vec::new(),
             hover: Vec::new(),
@@ -141,6 +146,7 @@ impl MotionRules {
                 "loop_seam_mm" => r.loop_seam_mm = num(0.0, 1e5)?,
                 "leap_apex_cm" => r.leap_apex_cm = num(0.0, 1e4)?,
                 "rolling_cm_s" => r.rolling_cm_s = num(0.0, 1e4)?,
+                "rolling_share" => r.rolling_share = num(0.0, 1.0)?,
                 "sample_hz" => r.sample_hz = num(10.0, 480.0)?,
                 "allow" => {
                     let allow = v.as_object().ok_or_else(|| err(&p, AnimErrorCode::WrongType, "[motion.allow] maps \"rig/subject\" to a list of check names"))?;
@@ -168,7 +174,7 @@ impl MotionRules {
                         r.hover.push((subject.clone(), [lo, hi]));
                     }
                 }
-                other => return Err(err(&p, AnimErrorCode::UnknownField, format!("'{other}' is not a motion rule (contact_m, foot_sliding_cm_s, floating_cm, ground_penetration_cm, joint_limits_deg, pops_cm, root_drift_cm, loop_seam_mm, leap_apex_cm, rolling_cm_s, sample_hz, allow, hover)"))),
+                other => return Err(err(&p, AnimErrorCode::UnknownField, format!("'{other}' is not a motion rule (contact_m, foot_sliding_cm_s, floating_cm, ground_penetration_cm, joint_limits_deg, pops_cm, root_drift_cm, loop_seam_mm, leap_apex_cm, rolling_cm_s, rolling_share, sample_hz, allow, hover)"))),
             }
         }
         Ok(r)
@@ -219,6 +225,7 @@ impl MotionRules {
             ("loop_seam_mm", Json::Num(self.loop_seam_mm as f64)),
             ("leap_apex_cm", Json::Num(self.leap_apex_cm as f64)),
             ("rolling_cm_s", Json::Num(self.rolling_cm_s as f64)),
+            ("rolling_share", Json::Num(self.rolling_share as f64)),
             ("sample_hz", Json::Num(self.sample_hz as f64)),
             ("allow", Json::obj(self.allow.iter().map(|(p, c)| (p.clone(), Json::arr(c.iter().map(|n| Json::Str(n.clone()))))))),
             ("hover", Json::obj(self.hover.iter().map(|(p, b)| (p.clone(), Json::arr([Json::Num(b[0] as f64), Json::Num(b[1] as f64)]))))),
@@ -464,7 +471,13 @@ impl Ctx<'_> {
 
     #[allow(clippy::too_many_arguments)]
     fn check(&self, out: &mut Report, check: &'static str, value: f32, unit: &'static str, at_s: Option<f32>, bone: Option<usize>, detail: Vec<(&'static str, f32)>) {
-        let limit = self.rules.limit(check);
+        self.check_at(out, check, value, self.rules.limit(check), unit, at_s, bone, detail);
+    }
+
+    /// As [`Ctx::check`], against a limit the check computed itself (`rolling`'s, which follows
+    /// the clip's ground speed).
+    #[allow(clippy::too_many_arguments)]
+    fn check_at(&self, out: &mut Report, check: &'static str, value: f32, limit: f32, unit: &'static str, at_s: Option<f32>, bone: Option<usize>, detail: Vec<(&'static str, f32)>) {
         let exempt = self.allows(check, None);
         let passed = exempt || (value.is_finite() && value <= limit);
         out.checks.push(Check {
@@ -874,8 +887,10 @@ pub const ROLLING_CM_S: f32 = 1.0;
 /// `sample_hz`, from the clip sampled a millisecond either side (a rolling wheel's contact point
 /// is at rest only at that instant, so a frame-to-frame difference would read the rim's arc),
 /// in the ground plane (x, z) only: the contact point accelerates upwards (v²/r), which is not
-/// slip. The worst wheel's fastest frame is the check, against the rules' `rolling_cm_s` (by
-/// default [`ROLLING_CM_S`]); `wheels_checked` in its detail counts the wheels followed (a wheel
+/// slip. The worst wheel's fastest frame is the check, against the greater of the rules'
+/// `rolling_cm_s` (by default [`ROLLING_CM_S`]) and `rolling_share` (by default
+/// [`ROLLING_SHARE`]) of the clip's ground speed ([`rolling_limit`]; the detail gives the ground
+/// speed, both limits and `limit_by_share`, 1 when the share set it); `wheels_checked` in its detail counts the wheels followed (a wheel
 /// whose matrix has no inverse is named in `skipped` and not counted). [`check_clip`] runs it on
 /// every clip of a rig with wheels, and not on a rig without them.
 pub fn check_rolling(set: &AnimSet, rig: &str, id: ClipId, rules: &MotionRules) -> Report {
@@ -938,9 +953,40 @@ pub fn check_rolling(set: &AnimSet, rig: &str, id: ClipId, rules: &MotionRules) 
         return out;
     }
     let ctx = Ctx { set, rules, subject: format!("{rig}/{}", clip.name), also: Vec::new() };
-    let detail = vec![("ground_speed_cm_s", v * 100.0), ("wheels", wheels.len() as f32), ("wheels_checked", checked as f32)];
-    ctx.check(&mut out, "rolling", worst * 100.0, "cm/s", Some(when), Some(bone), detail);
+    // The limit is the greater of the floor (`rolling_cm_s`) and a share of the ground speed
+    // (`rolling_share`): the clip's declared travel over its duration, which is the ground the
+    // rig covers whether the clip carries it in its root or travels in place.
+    let ground = clip.speed() * 100.0;
+    let (limit, by_share) = rolling_limit(rules, ground);
+    let detail = vec![
+        ("ground_speed_cm_s", ground),
+        ("floor_cm_s", rules.rolling_cm_s),
+        ("share", rules.rolling_share),
+        ("share_limit_cm_s", rules.rolling_share * ground),
+        ("limit_by_share", if by_share { 1.0 } else { 0.0 }),
+        ("wheels", wheels.len() as f32),
+        ("wheels_checked", checked as f32),
+    ];
+    ctx.check_at(&mut out, "rolling", worst * 100.0, limit, "cm/s", Some(when), Some(bone), detail);
     out
+}
+
+/// The default of `[motion] rolling_share`: the share of a clip's ground speed a wheel's
+/// contact point may move at (half of one per cent). Between the samples of a fast roll a
+/// wheel's angle is a cubic through its keys, which reads as a small slip that grows with the
+/// speed; the share lets a fast roll keep the same relative accuracy a walking-pace one is held
+/// to by the floor.
+pub const ROLLING_SHARE: f32 = 0.005;
+
+/// `rolling`'s limit at a ground speed of `ground_cm_s`, and whether the share set it (rather
+/// than the floor `rolling_cm_s`).
+pub fn rolling_limit(rules: &MotionRules, ground_cm_s: f32) -> (f32, bool) {
+    let share = rules.rolling_share * ground_cm_s.abs();
+    if share > rules.rolling_cm_s {
+        (share, true)
+    } else {
+        (rules.rolling_cm_s, false)
+    }
 }
 
 /// Whether the rig declares wheels (bones named `wheel*`): `rolling` applies to it.
