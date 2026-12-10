@@ -1465,15 +1465,18 @@ const JUNCTURA_COLUMNS: [&str; 15] = [
 /// The read joints, in the order the grid test's rows list them.
 const JUNCTURA_READ: [&str; 6] = ["knee_l", "knee_r", "elbow_l", "elbow_r", "wrist_l", "wrist_r"];
 
+/// One body's, or the grid's, counts: a row of [`JUNCTURA_COLUMNS`] per joint of [`JUNCTURA_READ`].
+type JuncturaRows = [[u64; 15]; 6];
+
 /// The grid test's pins over the whole of review 4's grid (4,476 bodies): **not taken yet.** The
 /// lead runs the whole grid once (see [`the_skin_widths_over_review_4s_grid`]) and puts here the
 /// rows it prints, `Some((bodies refused before a width, [rows]))`, each row in
 /// [`JUNCTURA_READ`]'s order with [`JUNCTURA_COLUMNS`]' fifteen numbers.
-const JUNCTURA_GRID_PINS: Option<(u64, [[u64; 15]; 6])> = None;
+const JUNCTURA_GRID_PINS: Option<(u64, JuncturaRows)> = None;
 
 /// One body's grid row: the counts of its six read joints ([`JUNCTURA_COLUMNS`]), or why no
 /// widths were made.
-fn junctura_row(body: &Body) -> Result<[[u64; 15]; 6], String> {
+fn junctura_row(body: &Body) -> Result<JuncturaRows, String> {
     use specula_model::homo::junctura::{self, NotRead, Status, Why};
     let man = Homo::new(body, &homo::SHAPING);
     let field = man.field().map_err(|e| format!("the field: {e:?}"))?;
@@ -1535,7 +1538,7 @@ fn the_skin_widths_over_review_4s_grid() {
     }
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).clamp(1, 8);
     let start = std::time::Instant::now();
-    let mut rows: Vec<(usize, Result<[[u64; 15]; 6], String>)> = std::thread::scope(|scope| {
+    let mut rows: Vec<(usize, Result<JuncturaRows, String>)> = std::thread::scope(|scope| {
         let handles: Vec<_> = (0..threads).map(|t| {
             let grid = &grid;
             scope.spawn(move || (t..grid.len()).step_by(threads).map(|i| (i, junctura_row(&grid[i].1))).collect::<Vec<_>>())
