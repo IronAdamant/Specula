@@ -843,8 +843,10 @@ fn the_face_emits_over_review_4s_grid() {
 /// depth", M1 to M3; C2 of "The chin against Celebi"; the figures of "The chin's reading and the
 /// lips' placement over the grid", counted there by the lead with a throwaway test and pinned here
 /// from the built code, mm to the text's hundredths, man; woman): every body emits, none refused
-/// (2,232 men, 941 held; 2,244 women, 896 held). On every body the stomion stands 1.2 mm behind the
-/// rearmost lip's middle (to 1e-3 mm), so behind both, and the sublabiale behind the placed lower
+/// (2,232 men, 941 held; 2,244 women, 896 held). On every body the stomion stands exactly the
+/// default `cleft_depth`, 1.2 mm, behind the rearmost lip's middle (to 1e-3 mm), so in front of
+/// neither (the lead's wording: no strict "behind" over the generator's range, which reaches 0),
+/// and the sublabiale behind the placed lower
 /// lip; **no relation "the sublabiale behind the pogonion" is held**: the sulcus point stands in
 /// front of the pogonion's depth on 120 men and 5 women (the text's re-review's count). The
 /// extremes: P18's reading, the pogonion in front of the glabella's vertical, −8.94 to 5.66; −8.06
@@ -876,7 +878,7 @@ fn the_lips_and_p18_over_review_4s_grid() {
         held[row] += usize::from(homo::held(body));
         let f = |n: &str| at[n][2] * 1000.0;
         let (sn, pg, ls, li, sl, sto) = (f("head.face.subnasale"), f("head.chin.pogonion"), f("head.mouth.upper_mid"), f("head.mouth.lower_mid"), f("head.mouth.sublabiale"), f("head.mouth.stomion"));
-        if !((ls.min(li) - sto - 1.2).abs() < 1e-3 && sto < ls && sto < li) {
+        if !((ls.min(li) - sto - 1.2).abs() < 1e-3 && sto <= ls && sto <= li) {
             refused.push(format!("{name}: the stomion {sto} not 1.2 behind the rearmost of the lips {ls} {li}"));
         }
         if !(sl < li) {

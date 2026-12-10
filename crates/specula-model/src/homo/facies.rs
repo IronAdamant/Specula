@@ -128,7 +128,9 @@ const TIP_RISE_BEFORE: f64 = 0.15;
 const CORNER_BACK: f64 = 0.010;
 /// M3 (FABRICA section 11, "The lips in depth"): the mouth's `cleft_depth` by default, the stomion
 /// behind the rearmost of the two lips' middles, metres (the engine's own figure: Celebi's means
-/// rounded leave 1.29; 1.09 mm), so that "the stomion behind both lips" holds by construction.
+/// rounded leave 1.29; 1.09 mm). The stomion stands exactly `cleft_depth` behind the rearmost lip,
+/// so never in front of either, and strictly behind both where `cleft_depth` is above 0 (its
+/// generator's range is 0 to 6 mm).
 const CLEFT_DEPTH: f64 = 0.0012;
 /// The cheek's apex behind the sellion's depth, before its prominence (the engine's own).
 const CHEEK_BACK: f64 = 0.020;

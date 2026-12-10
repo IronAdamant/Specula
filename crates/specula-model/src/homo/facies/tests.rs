@@ -1565,8 +1565,9 @@ fn the_lips_stand_in_depth_on_the_median_two() {
 /// M1 to M3 by construction on the median two and the forty, read by a cross product: each lip's
 /// middle stands Celebi's distance in front of the line from the subnasale to the pogonion (3.9;
 /// 2.8 and 2.4; 2.1 mm), the sublabiale his sulcus's depth behind the line from the placed lower
-/// lip to the pogonion (5.4; 5.9), all at their own heights; the stomion 1.2 mm behind the rearmost
-/// lip's middle, so behind both; the corners 10 mm behind the stomion at its height.
+/// lip to the pogonion (5.4; 5.9), all at their own heights; the stomion exactly `cleft_depth`
+/// (1.2 mm by default) behind the rearmost lip's middle, so never in front of either; the corners
+/// 10 mm behind the stomion at its height.
 fn lips_by_construction(man: &Homo) -> Result<(), String> {
     let at = face_points(man);
     let p = |n: &str| (at[n][1], at[n][2]);
@@ -1587,8 +1588,10 @@ fn lips_by_construction(man: &Homo) -> Result<(), String> {
             return Err(format!("{name}: {got} against {want}"));
         }
     }
-    if !(sto.1 < ls.1 && sto.1 < li.1 && sl.1 < li.1) {
-        return Err(format!("the stomion {sto:?} behind both lips {ls:?} {li:?}, the sublabiale {sl:?} behind the lower"));
+    // The stomion is never in front of either lip (strictly behind both only where `cleft_depth`
+    // is above 0: the lead's wording of 2026-12-10); the sublabiale behind the placed lower lip.
+    if !(sto.1 <= ls.1 && sto.1 <= li.1 && sl.1 < li.1) {
+        return Err(format!("the stomion {sto:?} not in front of the lips {ls:?} {li:?}, the sublabiale {sl:?} behind the lower"));
     }
     Ok(())
 }
@@ -1597,6 +1600,15 @@ fn lips_by_construction(man: &Homo) -> Result<(), String> {
 fn the_lips_are_placed_by_their_distances() {
     for sex in [Sex::Male, Sex::Female] {
         lips_by_construction(&person(sex)).unwrap_or_else(|e| panic!("{sex:?}: {e}"));
+        // At the generator's least `cleft_depth`, 0, the stomion stands exactly at the rearmost
+        // lip's depth: not in front of it.
+        let man = person(sex);
+        let (s, body, out) = emitted(&man, &Face { mouth_cleft_depth: 0.0, ..Face::of(&man).unwrap() }).unwrap();
+        let all: Vec<Node> = body.iter().chain(&out).cloned().collect();
+        let at = points(&s, &all);
+        let f = |n: &str| rel(&man, at[n])[2] * 1000.0;
+        let (ls, li, sto) = (f("head.mouth.upper_mid"), f("head.mouth.lower_mid"), f("head.mouth.stomion"));
+        assert!((ls.min(li) - sto).abs() < 1e-3, "{sex:?}: {sto} against {ls} {li}");
     }
     for (name, man) in forty() {
         lips_by_construction(&man).unwrap_or_else(|e| panic!("{name}: {e}"));
@@ -1666,6 +1678,22 @@ fn the_lips_and_p18_are_filed_as_the_text_says() {
             assert!((n.value - mm / 1000.0).abs() < 1e-12, "{sex:?} {name}: {}", n.value);
         }
     }
+}
+
+/// A recipe's lower lip whose middle falls under the pogonion while the stomion stays above it
+/// (the nose 80 mm, the upper lip 20, the lower red 15: the stomion about 12 mm above the chin
+/// station) is refused by name: the sublabiale's line would be upside down. A stomion under the
+/// chin station is still refused by the plan's order ([`a_broken_order_is_refused_by_name`]).
+#[test]
+fn a_lower_lip_under_the_pogonion_is_refused() {
+    let man = person(Sex::Male);
+    let face = Face { nose_length: 0.080, mouth_upper: 0.020, mouth_red_lower: 0.015, ..Face::of(&man).unwrap() };
+    match plan_with(&man, &face) {
+        Err(Refused::Relation { feature: "mouth", relation, left, right }) => assert!(relation.starts_with("lower lip's middle above the pogonion") && left < right, "{relation} {left} {right}"),
+        other => panic!("{:?}", other.map(|p| p.features.len())),
+    }
+    // A red of 5 mm leaves the lower lip above the pogonion: placed, and the order holds.
+    assert!(emitted(&man, &Face { mouth_red_lower: 0.005, ..face }).is_ok());
 }
 
 /// Kennedy's four means, filed beside the face's numbers with their sample (B11, cm there): 11.45,
