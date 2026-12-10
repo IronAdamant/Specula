@@ -1217,8 +1217,8 @@ procedure (deterministic: fixed samples, `f64`, the parts' order; bounded: the c
    through `p`, square to `d` and `n_k`.) **Superseded by J2 (below):** the direction is read
    on its line `L`, which ends at the first sample of another part's surface on each side; a
    pair across a gap is skipped by C1, `H_k` and `δ`, the crossing joins the kept samples on
-   either side of a gap (as built), C2 reads samples, and every gap of `L` is judged by C5's
-   test at the final width.
+   either side of a gap (as built), C2 reads samples, and every gap of `L` is refused at the final width (J2 (a), as fixed
+   2026-12-11).
 2. *The crossing (C2's geometry, from the actual sections).* In the bend plane `(y, a)`, the
    parent's outline is the polyline of `(y, a(y))` for `y ≤ 0`; the child's is that of `y ≥ 0`
    turned rigidly by `θ_j` toward `n_k` (`(y, a) ↦ (y cos θ − a sin θ, y sin θ + a cos θ)`). Their
@@ -1389,13 +1389,12 @@ cap is refused **`C2PastCap { k, needs }`** as soon as its C2 is read (junctura.
 So `κ_j` is formed only when all eight directions passed both; a joint with a direction refused
 `C2PastCap` is never named `PastCap`, and its fallback is J4's `ρ(θ) r` alone. The checks at
 `κ_j`, **in this order**, the refusal named by the first that fails, and the joint **not read**:
-(1) `κ_j` is at most the cap, else `PastCap`; then **for each direction in turn, k = 0 to 7**:
+(1) `κ_j` is at most the cap, else `PastCap` (a `κ_j` that is not a number, NaN, is refused `PastCap` too, as built: the review `rev-cutis/4`, finding 11); then **for each direction in turn, k = 0 to 7**:
 (2) **C1 holds**
 at `κ_j` on `L` (`κ_j` lies in no failing band of that direction, and the code's own test at
 `κ_j` passes on every pair of `L`), else `C1AtFinal { k, band }`, `band` the failing band of
 that direction's set that holds `κ_j`, **`None` when only the code's own test fails** and no
-band of the set holds `κ_j` (the double root above); (3) **the gap test**: every gap of `L`
-passes C5's test at `κ_j` (J2), else `RunEnds { k, y, why: dropped }`; (4) **the window lies
+band of the set holds `κ_j` (the double root above); (3) **the gap test**: `L` has no gap (J2 (a): every gap is refused, the lead's decision of 2026-12-11), else `RunEnds { k, y, why: dropped }`; (4) **the window lies
 inside `L`** (J2), else `RunEnds { k, y, why }`. C2 at `κ_j` holds by construction (`κ_j > κ_k ≥ κ_C2,k`; the review's finding 6):
 a refusal named for it (`C2AtFinal`) is unreachable, kept so that a fault shows as a named
 refusal, never as a panic in a build.
