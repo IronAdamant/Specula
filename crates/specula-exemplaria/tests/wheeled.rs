@@ -11,7 +11,7 @@ use specula_anim::checks::{check_clip, check_rolling, MotionRules};
 use specula_anim::math::euler_of;
 use specula_anim::{AnimSet, Skeleton};
 use specula_core::Json;
-use specula_exemplaria::{expand, library, Roles};
+use specula_exemplaria::{expand, library, resolve, Kind, Roles};
 use specula_model::{build, BuildParams, Style};
 
 /// A project's style: its own presets, the plan's roles named through `roles`.
@@ -140,6 +140,31 @@ fn every_wheeled_kind_rolls_steers_and_passes_through_nothing() {
         }
     }
     assert_eq!(kinds, 3, "the cart, the car and the truck");
-    // (Measured 2026-11-28: 0.506 cm/s, the cubic keys between samples; exact at the keys.)
+    // (Measured 2026-11-28: 0.506 cm/s at the car's Froude 1, which was the check's own fault: it
+    // read the rim's upward acceleration as slip at the clip's first and last frame. With slip
+    // measured in the ground plane, what is left is the cubic keys between samples.)
     assert!(fastest < 0.6 * specula_anim::checks::ROLLING_CM_S, "the fastest contact point: {fastest} cm/s");
+}
+
+/// Each library kind rolled faster than its own pace, up to Froude 8 (kinds accept up to 20):
+/// exact motion reads under the limit at every frame, the clip's first and last included (review
+/// rev-machina/1, finding 1: the check read the rim's upward acceleration v²/r as slip there, so
+/// every roll above Froude 2 failed).
+#[test]
+fn every_library_kind_rolls_without_slip_up_to_froude_8() {
+    let style = Style::parse(STYLE).unwrap();
+    let rules = MotionRules::default();
+    for e in library::ENTRIES.iter().filter(|e| e.path.starts_with("wheeled/")) {
+        for fr in [2.0, 4.0, 8.0] {
+            let text = e.text.replace(r#""froude": 0.5"#, &format!(r#""froude": {fr}"#)).replace(r#""froude": 1.0"#, &format!(r#""froude": {fr}"#));
+            assert_ne!(text, e.text, "{}: its roll's Froude number was replaced", e.name());
+            let kind = Kind::parse(&text).unwrap();
+            let r = resolve(&kind, None).unwrap();
+            let x = expand(&r, None, &ByStyle(&style), &e.from()).unwrap();
+            let model = build(&x.recipe, &BuildParams { seed: None, ..BuildParams::new(&style) }).unwrap();
+            let set = AnimSet::load(x.anims.as_deref().unwrap(), Skeleton::from_rig(model.rig.as_ref().unwrap()).unwrap()).unwrap();
+            let c = check_rolling(&set, e.name(), set.id("roll").unwrap(), &rules).checks[0].clone();
+            assert!(c.passed, "{} at Froude {fr}: {c:?}", e.name());
+        }
+    }
 }

@@ -857,8 +857,11 @@ pub const ROLLING_CM_S: f32 = 1.0;
 /// radius above it), the point of its rim touching the ground is followed as a point of the wheel
 /// while the clip travels at its natural speed: its speed against the ground at every frame at
 /// `sample_hz`, from the clip sampled a millisecond either side (a rolling wheel's contact point
-/// is at rest only at that instant, so a frame-to-frame difference would read the rim's arc).
-/// The worst wheel's fastest frame is the check, against [`ROLLING_CM_S`]. It is not one of
+/// is at rest only at that instant, so a frame-to-frame difference would read the rim's arc),
+/// in the ground plane (x, z) only: the contact point accelerates upwards (v²/r), which is not
+/// slip. The worst wheel's fastest frame is the check, against [`ROLLING_CM_S`]; `wheels_checked`
+/// in its detail counts the wheels followed (a wheel whose matrix has no inverse is named in
+/// `skipped` and not counted). It is not one of
 /// [`CHECKS`] (those run on every clip): a machine's clips ask for it.
 pub fn check_rolling(set: &AnimSet, rig: &str, id: ClipId, rules: &MotionRules) -> Report {
     let clip = set.clip(id);
@@ -880,6 +883,9 @@ pub fn check_rolling(set: &AnimSet, rig: &str, id: ClipId, rules: &MotionRules) 
     };
     let (mut before, mut after) = (Vec::new(), Vec::new());
     let (mut worst, mut when, mut bone) = (0.0f32, 0.0f32, wheels[0].0);
+    // Wheels whose matrix has no inverse at some frame (scaled to nothing): not followed, and
+    // named in `skipped`, so that `wheels_checked` says how many the value covers.
+    let mut lost: Vec<(usize, f32)> = Vec::new();
     for k in 0..=n {
         let t = (k as f32 * dt).min(clip.duration);
         let (t0, t1) = ((t - eps).max(0.0), (t + eps).min(clip.duration));
@@ -887,15 +893,34 @@ pub fn check_rolling(set: &AnimSet, rig: &str, id: ClipId, rules: &MotionRules) 
         at(t0, &mut before);
         at(t1, &mut after);
         for &(b, r) in &wheels {
-            let Some(inv) = crate::math::inverse(&model[b]) else { continue };
+            if lost.iter().any(|&(x, _)| x == b) {
+                continue;
+            }
+            let Some(inv) = crate::math::inverse(&model[b]) else {
+                lost.push((b, t));
+                continue;
+            };
             let contact = inv.apply_point(math3::sub(model[b].t, [0.0, r, 0.0]));
             let p0 = math3::add(before[b].apply_point(contact), [0.0, 0.0, v * t0]);
             let p1 = math3::add(after[b].apply_point(contact), [0.0, 0.0, v * t1]);
-            let speed = math3::length(math3::sub(p1, p0)) / (t1 - t0);
+            // Slip is the contact point's velocity in the ground plane (x, z): the rim's own
+            // upward acceleration (v²/r at the contact) is not slip, and a difference that is
+            // one-sided (the clip's first and last frame) would read it as a speed.
+            let d = math3::sub(p1, p0);
+            let speed = math3::length([d[0], 0.0, d[2]]) / (t1 - t0);
             if speed > worst {
                 (worst, when, bone) = (speed, t, b);
             }
         }
+    }
+    lost.sort_by_key(|&(b, _)| b);
+    for &(b, t) in &lost {
+        out.skipped.push(format!("rolling: '{}' not followed: its matrix has no inverse at {t} s (scaled to nothing)", skel.names[b]));
+    }
+    let checked = wheels.len() - lost.len();
+    if checked == 0 {
+        out.skipped.push("rolling: no wheel could be followed".into());
+        return out;
     }
     let value = worst * 100.0;
     out.checks.push(Check {
@@ -908,7 +933,7 @@ pub fn check_rolling(set: &AnimSet, rig: &str, id: ClipId, rules: &MotionRules) 
         exempt: false,
         at_s: Some(when),
         bone: Some(skel.names[bone].clone()),
-        detail: vec![("ground_speed_cm_s", v * 100.0), ("wheels", wheels.len() as f32)],
+        detail: vec![("ground_speed_cm_s", v * 100.0), ("wheels", wheels.len() as f32), ("wheels_checked", checked as f32)],
     });
     out
 }

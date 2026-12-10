@@ -66,6 +66,36 @@ fn a_wheel_that_turns_too_slowly_slides_and_is_caught() {
     assert!(!c.passed && (c.value - want).abs() < 0.02 * want, "{c:?} against {want}");
 }
 
+/// The limit is 1 cm/s: a wheel declared 5 mm larger than it is (0.305 m on a 0.3 m wheel) slides
+/// at about 2.9 cm/s, which a limit of a few cm/s would let through (review rev-machina/1,
+/// finding 9: its seed S4, the limit raised to 10, passed every test).
+#[test]
+fn a_slide_of_three_centimetres_a_second_fails_the_limit() {
+    let near = WHEELS.replace("0.3", "0.305");
+    let set = set_with(&format!(r#"{{ "name": "slide", "kind": "mechanism", "duration": 1.1, "wheels": {near} }}"#)).unwrap();
+    let id = set.id("slide").unwrap();
+    let c = check_rolling(&set, "cart", id, &MotionRules::default()).checks[0].clone();
+    // The clip travels 2π·0.305 m in 1.1 s; the rim of a 0.3 m wheel turned for it moves 0.3/0.305
+    // of that, so the contact point slides at v·0.005/0.305.
+    let want = 100.0 * std::f32::consts::TAU * 0.305 / 1.1 * (0.005 / 0.305);
+    assert!((c.value - want).abs() < 0.05 * want, "{c:?} against {want}");
+    assert!(!c.passed && c.limit == 1.0, "{c:?}");
+}
+
+/// A wheel scaled to nothing cannot be followed (its matrix has no inverse): it is named in
+/// `skipped` and not counted in `wheels_checked`, while the others are measured (review
+/// rev-machina/1, finding 8: it was skipped silently and still counted).
+#[test]
+fn a_wheel_that_cannot_be_followed_is_named_and_not_counted() {
+    let set = set_with(r#"{ "name": "flat", "duration": 1.0, "tracks": [ { "bone": "wheel_1l", "channel": "scale", "times": [0, 1], "values": [0, 0] } ] }"#).unwrap();
+    let r = check_rolling(&set, "cart", set.id("flat").unwrap(), &MotionRules::default());
+    let c = &r.checks[0];
+    let detail = |k: &str| c.detail.iter().find(|(n, _)| *n == k).map(|(_, v)| *v);
+    assert_eq!((detail("wheels"), detail("wheels_checked")), (Some(4.0), Some(3.0)), "{r:?}");
+    assert!(r.skipped.iter().any(|s| s.starts_with("rolling: 'wheel_1l' not followed")), "{r:?}");
+    assert!(c.passed, "the three others stand still: {c:?}");
+}
+
 /// Steering lock to lock: at each lock the inner wheel turns more, and the two front wheels'
 /// axles meet the rear axle's line at one point (`cot δo − cot δi = track / wheelbase`).
 #[test]
