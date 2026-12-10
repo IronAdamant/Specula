@@ -638,10 +638,13 @@ pub fn classify(positions: &[V3], indices: &[u32], cell: f64, field: impl Fn(V3)
     out
 }
 
+/// Directed edges between joined corners, each with the triangles that go along it.
+type Edges = std::collections::BTreeMap<(u32, u32), Vec<u32>>;
+
 /// Every directed edge of the triangles between joined corners ([`joined`]), with the
 /// triangles that go along it, in order; and the joined corners. A triangle with a corner past
 /// the positions holds no edge.
-fn edge_map(positions: &[V3], indices: &[u32]) -> (std::collections::BTreeMap<(u32, u32), Vec<u32>>, Vec<u32>) {
+fn edge_map(positions: &[V3], indices: &[u32]) -> (Edges, Vec<u32>) {
     let id = joined(positions);
     let mut edges = std::collections::BTreeMap::new();
     for (i, t) in triangles(indices) {
