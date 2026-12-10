@@ -259,7 +259,9 @@ pub enum Unjudged {
     Corner,
     /// The triangle has no area, or its normal is not finite: it faces no way.
     NoArea,
-    /// The step of the slope is not a finite number above 0 (a mesh with no extent).
+    /// The step of the slope is not a finite number above 0 (a mesh with no extent), or is
+    /// under [`STEP_ULPS`] spacings of an `f32` at the centroid's largest coordinate (taken as
+    /// [`step_for`] takes them), where a difference across it is rounding.
     NoStep,
     /// The field's slope at the centroid is zero or not finite.
     NoSlopeAtCentroid,
@@ -350,7 +352,12 @@ pub fn judge(positions: &[V3], t: [u32; 3], step: f64, field: impl Fn(V3) -> f32
     if !(an > 0.0 && an.is_finite()) {
         return Verdict::NotJudged(Unjudged::NoArea);
     }
-    if !(step > 0.0 && step.is_finite()) {
+    // Under STEP_ULPS spacings of an `f32` at the centroid a difference across the step is
+    // rounding. [`step_for`]'s step is never under it: its floor is the same expression at the
+    // largest coordinate of the box round the corners, and the centroid's coordinates, as
+    // computed (sums and a division, each rounded to nearest), are no larger than the corners'.
+    let most = c.iter().fold(0.0f64, |m, x| m.max(x.abs()));
+    if !(step > 0.0 && step.is_finite()) || step < STEP_ULPS * f64::from(f32::EPSILON) * most {
         return Verdict::NotJudged(Unjudged::NoStep);
     }
     let mut g = slope(c);

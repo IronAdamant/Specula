@@ -261,6 +261,26 @@ fn a_small_piece_far_from_the_origin_is_judged_rightly() {
     }
 }
 
+/// **A step under the `f32` spacing at the face is refused** (review 1, finding 4): a face
+/// 1 km out, its centroid at (1000, 0, 0) and its normal along (1, 0, -0.5), against the field
+/// `(x - 1000) + 0.1 z` (right, 32 degrees). With [`step_for`]'s step (9.5e-4: its floor of
+/// [`STEP_ULPS`] spacings) it is judged right; steps of 1e-5 and 1e-6, under that floor at the
+/// centroid, were judged turned (the difference along `x` rounds to 0) and are refused.
+#[test]
+fn a_step_under_the_f32_spacing_at_the_face_is_refused() {
+    let far: Vec<V3> = vec![[1000.5, 0.0, 1.0], [999.75, -1.0, -0.5], [999.75, 1.0, -0.5]];
+    let tilted = |q: V3| (q[0] - 1000.0) + 0.1 * q[2];
+    let s = step_for(&far, &[0, 1, 2]);
+    assert!(s > 9e-4 && s < 1e-3, "{s}");
+    let v = judge(&far, [0, 1, 2], s, tilted);
+    let Verdict::Right(r) = v else { panic!("{v:?}") };
+    assert_eq!(r.centroid, [1000.0, 0.0, 0.0]);
+    assert!((r.degrees - 32.1).abs() < 0.5, "{r:?}");
+    for step in [1e-5, 1e-6] {
+        assert_eq!(judge(&far, [0, 1, 2], step, tilted), Verdict::NotJudged(Unjudged::NoStep), "step {step}");
+    }
+}
+
 fn math_len(p: V3) -> f32 {
     crate::math3::length(p)
 }
