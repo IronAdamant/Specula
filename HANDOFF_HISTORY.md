@@ -4332,3 +4332,30 @@ recorded at the top of this page.)
     row. Trees (`arbor/11`) and the shape library (`f18`: the engine's `formae_tools` tests exit
     0) are at their final batches. `m6-margo` not started;
   - *surveys:* `survey/1` (the unmerged lanes, the hardening list), `survey/2`, `survey/3`.
+
+## Claude's opinions and thoughts: "What's strong" and "What worries me", as they stood on 2026-12-11
+
+**What's strong:**
+- **Zero-dep suits agents.** Every line is in this repo, so an agent can read and fix anything, with no version churn
+  and no hidden behaviour in dependencies.
+- **Sight from the engine's own data.** Agents check images against the engine's packets instead of trusting their
+  own perception. That carried over from the Grok-Bevy research and is the project's most distinctive idea.
+- **The base is solid.** Validation-clean on two GPU vendors, structured errors throughout, and three milestones
+  that each survived several adversarial review rounds.
+
+**What worries me (honestly):**
+- **Scope.** Zero-dep means writing a TrueType rasteriser, a Vorbis decoder, physics, skeletal animation, a UI toolkit
+  and three platform backends. Agents make that feasible, but it's still years of work. The owner knows and accepts
+  this. Keep every feature in the plan, but **let the game decide the order within each milestone**, and never break
+  a foundation (F1–F6) to go faster.
+- **Coordination is the real bottleneck for swarms, not rendering.** That's why M1 (claims, versions, journal) matters
+  more than pretty pixels, and why I added a swarm track to the roadmap.
+- **Content is where small studios lose.** The biggest leverage is M4: procedural modelling tools, `style.toml` hard
+  checks and contact sheets. These let agents produce on-style assets while the owner approves in batches.
+- **The human stays the director.** Swarms multiply output, not taste. The engine should make the owner's judgement
+  cheap to apply: style rules, review queues, and a journal showing which agent built what.
+- **Competition is real.** Unity and Unreal shipped MCP servers in 2026, so "agents can drive the engine" is no
+  longer unique. Specula wins only on what bolt-ons can't retrofit: swarm concurrency, verification as data,
+  deterministic headless playtests, an engine small enough for agents to read, and efficiency by default. Guard
+  those six advantages (engine survey §1).
+- **Tokens are a cost.** Every tool response should stay bounded. `max_subjects` was the first example of this rule.

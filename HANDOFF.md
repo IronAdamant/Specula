@@ -32,10 +32,15 @@ written, the day before goes to the history file, word for word.**
     07:40 is at the end of the history file; the lead's decisions are Libellus notes of
     2026-12-11):
   - *merged, not gated, review fixes not re-reviewed:* the eight merges named under "Where the
-    line is", and the skin's labels at each joint, 2c-2 (`8a12dc39`; the lead's own mend of the
-    answer's one unbounded number, `828a6165`, is not reviewed). Owed on them: a quiet
+    line is"; the skin's labels at each joint, 2c-2 (`8a12dc39`; the lead's own mend of the
+    answer's one unbounded number, `828a6165`, is not reviewed); the mesh at a node, 8a.2
+    (`48cdc945`: fourteen seeds each fail a named test; 0.77 s a call on the median man; the fix
+    round's text changes are not reviewed as text). The model crate's tests over both merges:
+    832 passed, 20 ignored, clippy and the document guards exit 0. Owed on the merged: a quiet
     measurement of the speed budget of `b835addb`; the cost of the skin's widths read alone (8.5
-    times the build);
+    times the build); from 8a.2's review, in no lane: the hit's rounding bounded or grazing hits
+    refused, a work cap on `mesh_at` (its ceiling is about 8.6 minutes a call), a cap on a ray
+    asked no distance;
   - *the lead's own jobs, no agent needed:* the full gate on `m6-una` (`cargo run -p
     specula-examen -- gate`, alone); the skin's whole grid, about 1.7 h in release, alone
     (`cargo test --release -p specula-model --test homo_bodies -- --ignored
@@ -43,29 +48,38 @@ written, the day before goes to the history file, word for word.**
     `JUNCTURA_GRID_PINS`); the documents of the unbuilt ignored tests;
   - *the person, next:* 2b and the binding's text (it settles whether a width shaped by another
     part's join, flagged by `joined_least_outside_in_window`, may be used); then the rig;
-  - *mesh instruments (NERVUS 8a):* **8a.2, the mesh at a node** (`m6-mesh-at`, `C:/sl-vinc`):
-    reviewed "merge after these fixes" (`rev-meshat/1`: the worst error 4.8 mm under the skull
-    and a left-right difference of 0.4 mm are the mesh's; 99 asked points lie outside, the
-    features having no surface); the fix round's twelve items were in their final batch at the
-    pause (`meshat/2`); next: read its report, merge. **8a.4, turned faces by class**
-    (`m6-inversa-classis`, `C:/sl-prox`, `4fcb9d5a`): with five readings, of 418 turned faces
-    360 thin, 17 sliver, 13 other split, 28 unclassed; decided: V8 stands, the text states 365
-    of 368 on the slab and names the case it cannot see; in review at the pause
-    (`rev-inversa/1`, which also reviews the rule's text, coded without a text review); next: a
-    finisher on its fixes, merge. **8a.3, the cover** (`m6-tegmen`, `D:/sl-brow`, `145724f0`):
-    built, tests (i) to (viii) pass, four seeds fail; **the median man's cover at 2 mm was
-    refused at the 50 million ceiling with 44% done, where the text estimated 7.5 million**; in
-    review at the pause (`rev-tegmen/1`: its part A runs the whole person and proposes how to
-    cut the cost, as text); next: the lead decides the cut (or covers by part), text first. Then
-    8a.5, 8a.6, 8a.2b (V3 at the nearest vertices). **The mesher's first mend, as text:** the
-    cell size planned from the thicknesses the nodes carry (360 of 418 turned faces are thin
-    forms), with the two located faults (under the skull; left against right);
+  - *mesh instruments (NERVUS 8a):* **8a.2** is merged; what it located on the median man: the
+    mesh stands 4.8 mm off under the skull (it bridges the crease to the neck) and differs by
+    0.4 mm left against right at mirrored points; 99 asked points lie outside, the features
+    having no surface. **8a.4, turned faces by class** (`m6-inversa-classis`, `C:/sl-prox`,
+    `4fcb9d5a`): with five readings, of 418 turned faces 360 thin, 17 sliver, 13 other split, 28
+    unclassed; reviewed "merge after these fixes" (`rev-inversa/1`): no false thin in about
+    92,000 judgements of thick bodies; **V8's blind spot is its direction, not the count of
+    readings**: of the 58 not thin, 50 show two crossings within a cell along the face's own
+    normal, and the 28 unclassed are mostly features one to two cells thick, creases and rims;
+    the slab's three faces are rim faces (decided: named so, not "slivers"); the vertex sentence
+    is false by the text's own figures; three of ten seeds pass every test. Next: a finisher
+    (the two text majors, three tests, the owed rows: a line along the face's normal as its own
+    count, a bracket search, what kind of thin), then merge. **8a.3, the cover** (`m6-tegmen`,
+    `D:/sl-brow`, `145724f0`): built, tests (i) to (viii) pass, four seeds fail; **the median
+    man's cover at 2 mm was refused at the 50 million ceiling with 44% done, where the text
+    estimated 7.5 million**; in review at the pause (`rev-tegmen/1`: its part A runs the whole
+    person and proposes how to cut the cost, as text); next: the lead decides the cut (or covers
+    by part), text first. Then 8a.5, 8a.6, 8a.2b (V3 at the nearest vertices). **The mesher's
+    first mend, as text:** the cell size planned from the thicknesses the nodes carry, read
+    along the surface's normal as well as the slope (360 of 418 turned faces are thin forms),
+    with the two located faults;
   - *effects as numbers* (`m6-fx-numeri`, `C:/sl-fxnum`): item E (`effectus_get`'s `constants`
     and `cursor`) was being built at the pause (`fxe/1`); next: its review. Item L, the drawn
-    flame's height (`m6-fx-flamma`, `C:/sl-fxnum2`): the text reviewed twice (`rev-fxl/1`,
-    `rev-fxl/2`), its last round (`915e3224`) not re-reviewed; L-1's measuring was running at
-    the pause (`fxl/4`: `TABLE.md`); next: L-2 (three constants), L-3 (tests), L-4 (tables), one
-    coder each, then item S (the sheets' height), the join into `m6-fx-numeri`, item C;
+    flame's height (`m6-fx-flamma`, `C:/sl-fxnum2`, `d152a77d`, titled WIP: clippy passes on
+    it): the text reviewed twice, its last round not re-reviewed; **L-1 measured**
+    (`fxl/4/TABLE.md`): the default fire's flame is 0.280 m (0.333 m at half the floor, 0.216 m
+    at double), no stop tripped, eleven seeds each fail; **the ratio to the size law dips to
+    0.48 at radius 1.0 m** (1.01, 0.98, 0.48, 0.65, 0.89, 1.06 at 0.4 to 5 m: a fire of radius 1
+    m draws no taller than one of 0.4 m; the bonfire 0.65). Decided: item S is a mend of the
+    sheets' height, text first. Next: a short text fix of the seven choices L-1 found open (test
+    2 (i) cannot be built as written), reviewed with L-1's code; L-2 (the three constants), L-3,
+    L-4, one coder each; item S; the join into `m6-fx-numeri`; item C;
   - *the flash watch:* K1 stands, the kinds pooled. Measured (`fxw/5`): no set passes the
     check's coarse canvas and fails a fine one (about 1,650 run pairs), so **the coarse canvas
     stays**; the sparks' 16 failing seeds are the widening of a thin particle at full light:
@@ -122,8 +136,8 @@ written, the day before goes to the history file, word for word.**
   sized gate (`3a03cdf5`, `4eae7473`, `2f7e6bf1`), and so did this page's cut with the agents'
   definitions and AGENTS.md's "Agent tools" (`c3bf896f`: the workspace's tests once and clippy,
   4,513 tests). Since the fifth push the line carries `64887d10`, a research file's correction
-  (`157e121c`), nine code merges (`b9165cf0`, `7556a1c1`, `7d569476`, `212fe366`, `b835addb`,
-  `72bdc1e0`, `4e8f5759`, `ae085653`, `8a12dc39`) and this page's commits: not pushed, not
+  (`157e121c`), ten code merges (`b9165cf0`, `7556a1c1`, `7d569476`, `212fe366`, `b835addb`,
+  `72bdc1e0`, `4e8f5759`, `ae085653`, `8a12dc39`, `48cdc945`) and this page's commits: not pushed, not
   gated (the full gate is owed, and is the first job of a resume, run alone; a speed
   budget, `inclusio`'s, fails beside the wave's compiles and passes alone). The live
   checks were last run whole on 2026-11-21 (71 of 72), and in part since.
@@ -719,30 +733,8 @@ assets; the grass budget.
 
 ## Claude's opinions and thoughts
 
-**What's strong:**
-- **Zero-dep suits agents.** Every line is in this repo, so an agent can read and fix anything, with no version churn
-  and no hidden behaviour in dependencies.
-- **Sight from the engine's own data.** Agents check images against the engine's packets instead of trusting their
-  own perception. That carried over from the Grok-Bevy research and is the project's most distinctive idea.
-- **The base is solid.** Validation-clean on two GPU vendors, structured errors throughout, and three milestones
-  that each survived several adversarial review rounds.
-
-**What worries me (honestly):**
-- **Scope.** Zero-dep means writing a TrueType rasteriser, a Vorbis decoder, physics, skeletal animation, a UI toolkit
-  and three platform backends. Agents make that feasible, but it's still years of work. The owner knows and accepts
-  this. Keep every feature in the plan, but **let the game decide the order within each milestone**, and never break
-  a foundation (F1–F6) to go faster.
-- **Coordination is the real bottleneck for swarms, not rendering.** That's why M1 (claims, versions, journal) matters
-  more than pretty pixels, and why I added a swarm track to the roadmap.
-- **Content is where small studios lose.** The biggest leverage is M4: procedural modelling tools, `style.toml` hard
-  checks and contact sheets. These let agents produce on-style assets while the owner approves in batches.
-- **The human stays the director.** Swarms multiply output, not taste. The engine should make the owner's judgement
-  cheap to apply: style rules, review queues, and a journal showing which agent built what.
-- **Competition is real.** Unity and Unreal shipped MCP servers in 2026, so "agents can drive the engine" is no
-  longer unique. Specula wins only on what bolt-ons can't retrofit: swarm concurrency, verification as data,
-  deterministic headless playtests, an engine small enough for agents to read, and efficiency by default. Guard
-  those six advantages (engine survey §1).
-- **Tokens are a cost.** Every tool response should stay bounded. `max_subjects` was the first example of this rule.
+**What is strong** and **what worries me** (written in October 2026 and still held: zero-dep suits
+agents, sight from data, scope, coordination, content, competition, tokens) are in the history file, at its end.
 
 **How M4 ran** (2026-10-28 to 2026-10-30) and **how M5 ran** (2026-11-06 to 2026-11-15, with what
 to keep for M6) are in the history file, at its end.
