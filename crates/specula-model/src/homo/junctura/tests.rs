@@ -546,6 +546,60 @@ fn a_joint_width_in_a_failing_band_is_refused_naming_the_band() {
     assert!(reading.counts.is_some() && reading.c2.is_some());
 }
 
+/// A hand-made person's widths for the answer's tests: the six read joints of [`JOINTS`] read, each
+/// in eight directions with these intervals of `H_k` and this clearance, every other length at
+/// 399.9 mm (199.9 mm for `L`'s ends, the C2 margins 9,999.9 mm); the ten others named as
+/// estimates with their reasons. Not a consistent reading: a shape for the answer.
+fn synthetic(holds: &[(f64, f64)], clearance: (f64, f64)) -> Widths {
+    let near = 0.3999;
+    let dir = |k| Direction { k, radius: near, crossing: (-near, near), c2: (near - 9.9999, near - 9.9999), width: near, holds: holds.to_vec(), ends: [(-0.1999, Why::SamplesEnd), (0.1999, Why::SamplesEnd)], clearance, delta: 0.399_999, longest_anywhere: 0.399_999, samples: 801 };
+    let joints = JOINTS
+        .iter()
+        .map(|def| {
+            let status = if def.how == How::Read {
+                Status::Read { directions: (0..DIRECTIONS).map(dir).collect(), greatest: near, chord: near, lips: (1.0, 1.0), delta: 0.399_999 }
+            } else {
+                Status::Estimate { why: def.why_not.to_owned(), refused: None, radius: near, from: "the greater half size of upperarm_l's station `elbow`".to_owned(), c2: None }
+            };
+            JointWidth { def: *def, width: near, status, counts: (def.how == How::Read).then_some(Counts {}), evals: Evals::default() }
+        })
+        .collect();
+    Widths { joints, nodes: vec![near; RIG.len()], sibling: near, map: Vec::new() }
+}
+
+/// The answer writes a direction's first [`HOLDS_IN_ANSWER`] intervals of `H_k` and counts the
+/// rest (`holds_more`): six intervals written as four, and two more (review rev-cutis/4, finding
+/// 4; seed: `holds_more` always 0).
+#[test]
+fn the_answer_writes_four_intervals_and_counts_the_rest() {
+    let holds: Vec<(f64, f64)> = (0..6).map(|i| (0.001 * f64::from(2 * i + 1), if i == 5 { f64::INFINITY } else { 0.001 * f64::from(2 * i + 2) })).collect();
+    let a = synthetic(&holds, (0.001, 0.002)).answer();
+    let joints = a.get("joints").and_then(|j| j.as_array()).unwrap();
+    let mut read = 0;
+    for d in joints.iter().filter_map(|j| j.get("directions").and_then(|d| d.as_array())).flatten() {
+        read += 1;
+        let written: Vec<Vec<Option<f64>>> = d.get("holds_mm").and_then(|h| h.as_array()).unwrap().iter().map(|i| i.as_array().unwrap().iter().map(|v| v.as_f64()).collect()).collect();
+        assert_eq!(written, (0..4).map(|i| vec![Some(f64::from(2 * i + 1)), Some(f64::from(2 * i + 2))]).collect::<Vec<_>>(), "{d}");
+        assert_eq!(d.get("holds_more").and_then(|m| m.as_f64()), Some(2.0), "{d}");
+    }
+    assert_eq!(read, 6 * DIRECTIONS);
+}
+
+/// Each direction's clearance at the joint's width (J1: reported, not required), set by the
+/// reading: on the two-interval line read at about 3 mm (a chord margin of 1 mm), the distance
+/// down to the nearest failing band below the width and up to the band that ends `H_k`'s first
+/// interval (review rev-cutis/4, finding 4; seed: the clearance never set, left infinite).
+#[test]
+fn the_clearance_at_the_joints_width_is_set() {
+    let q = direction(two_intervals(&[]), CAP);
+    let (fails, first) = (q.fails.clone(), q.dir.holds[0]);
+    let reading = finish_joint(vec![q], (1.0, 1.0), RIGHT, CAP);
+    let Ok((width, Status::Read { directions, .. })) = reading.result else { panic!("not read: {:?}", reading.result.map(|r| r.0)) };
+    assert!(width > first.0 && width < first.1, "the width {width} is not in H_k's first interval {first:?}");
+    let below = fails.iter().filter(|b| b.1 < width).map(|b| width - b.1).fold(f64::INFINITY, f64::min);
+    assert_eq!(directions[0].clearance, (below, first.1 - width), "the failing bands {fails:?}");
+}
+
 /// Test (iv) of item 2c-1 (FABRICA J1's rule, check (1)): a joint's width past the cap is refused
 /// `PastCap` with the width, before any direction's check: the two-interval line with a chord
 /// margin of 1 m (`L_U + L_V` = 2,000, `δ` 0.5 mm).
