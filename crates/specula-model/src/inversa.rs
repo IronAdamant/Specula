@@ -431,8 +431,22 @@ pub fn against_field(positions: &[V3], indices: &[u32], field: impl Fn(V3) -> f3
 pub const SLIVER_SHARE: f64 = 1.0 / 16.0;
 
 /// Where V8's rule reads the field along its line, in cells `h` from the point, in order along
-/// the line: `−h`, `−h/2`, `+h/2`, `+h` (NERVUS.md section 8, V8; 8a part 3, class 1).
-pub const THIN_READINGS: [f64; 4] = [-1.0, -0.5, 0.5, 1.0];
+/// the line: `−h`, `−h/2`, the point itself, `+h/2`, `+h` (NERVUS.md section 8, V8; 8a part 3,
+/// class 1). The reading at the point sees a sheet thinner than half a cell standing round it,
+/// where the mesher puts a cell's one vertex (the lead's decision of 2026-12-11); at a vertex on
+/// the surface it is within the slack and passed over.
+pub const THIN_READINGS: [f64; 5] = [-1.0, -0.5, 0.0, 0.5, 1.0];
+
+/// Where the cell a level was classed with comes from (NERVUS.md 8a part 3: a simplified level
+/// "is classed with the cell of the level it was simplified from, and says so").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CellOf {
+    /// The level was meshed (or made coarse by the mesher) at this cell: its own.
+    Own,
+    /// The level was simplified, and has no cell of its own: the cell is that of the level it
+    /// was simplified from.
+    SimplifiedFrom,
+}
 
 /// A turned face's class (NERVUS.md 8a part 3): the **first** that holds, in this order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -479,6 +493,8 @@ pub struct ClassedFace {
 pub struct Classes {
     /// The level's cell `h` the thin and sliver rules read by (metres).
     pub cell: f64,
+    /// Whether `cell` is the level's own or that of the level it was simplified from.
+    pub cell_of: CellOf,
     /// The slope's step every face was judged with ([`step_for`]).
     pub step: f64,
     pub thin_basis: ThinBasis,
@@ -515,7 +531,7 @@ impl Classes {
 /// reading; none counted: the sign itself, and a reading of 0 or not a number has none) with at
 /// least two changes of sign: `+ − +` or `− + −` in order (a reading with no sign between them
 /// is passed over). Then `Z` crosses the line at least twice within `±h` (the field is
-/// continuous). Four readings of the field, and of the slack where one is given.
+/// continuous). Five readings of the field, and of the slack where one is given.
 pub(crate) fn two_crossings(field: &impl Fn(V3) -> f32, slack: Option<&dyn Fn(V3) -> f32>, c: D3, dir: D3, h: f64) -> bool {
     let mut last = 0i8;
     let mut changes = 0;
@@ -549,15 +565,16 @@ fn joined(positions: &[V3]) -> Vec<u32> {
 /// **Every face of a mesh judged against a field, and each turned one classed** (NERVUS.md 8a
 /// part 3): thin, sliver, other split or unclassed, the first that holds, with each rule's own
 /// count; faces not judged counted apart by [`judge`]'s reason. `cell` is the level's cell `h`
-/// (a simplified level's is the cell of the level it was simplified from: the caller says
-/// which); `slack`, where one is counted for the field, certifies V8's readings
-/// ([`ThinBasis`]). Judged as [`against_field`] judges, with the same step, so `turned` is its
-/// count. A turned face costs four readings more for V8, and two [`judge`]s for its other
-/// split where its longest edge is manifold and consistently wound.
-pub fn classify(positions: &[V3], indices: &[u32], cell: f64, field: impl Fn(V3) -> f32, slack: Option<&dyn Fn(V3) -> f32>) -> Classes {
+/// (a simplified level's is the cell of the level it was simplified from), and `cell_of` says
+/// which, kept in the answer; `slack`, where one is counted for the field, certifies V8's
+/// readings ([`ThinBasis`]). Judged as [`against_field`] judges, with the same step, so
+/// `turned` is its count. A turned face costs five readings more for V8, and two [`judge`]s for
+/// its other split where its longest edge is manifold and consistently wound.
+pub fn classify(positions: &[V3], indices: &[u32], cell: f64, cell_of: CellOf, field: impl Fn(V3) -> f32, slack: Option<&dyn Fn(V3) -> f32>) -> Classes {
     let step = step_for(positions, indices);
     let mut out = Classes {
         cell,
+        cell_of,
         step,
         thin_basis: if slack.is_some() { ThinBasis::Proved } else { ThinBasis::Estimate },
         judged: 0,
@@ -590,11 +607,9 @@ pub fn classify(positions: &[V3], indices: &[u32], cell: f64, field: impl Fn(V3)
         out.turned += 1;
         let (edges, id) = map.get_or_insert_with(|| edge_map(positions, indices));
         // The corners turned so that the longest edge is `(b, c)` (as `face` picks it).
-        let p = t.map(|v| d3(positions[v as usize]));
-        let e = |k: usize| len(sub(p[(k + 1) % 3], p[k]));
-        let k = (0..3).max_by(|&x, &y| e(x).total_cmp(&e(y))).unwrap_or(0);
+        let (k, longest, _) = longest_edge(positions, t);
         let (a, b, c) = (t[(k + 2) % 3], t[k], t[(k + 1) % 3]);
-        let least_altitude = 2.0 * r.area / e(k);
+        let least_altitude = 2.0 * r.area / longest;
         // Class 1: V8's rule along the slope the face was judged by.
         let ag = len(r.slope);
         let thin = two_crossings(&field, slack, r.centroid, r.slope.map(|x| x / ag), cell);
@@ -636,6 +651,17 @@ pub fn classify(positions: &[V3], indices: &[u32], cell: f64, field: impl Fn(V3)
     all.truncate(LISTED_MOST);
     out.faces = all;
     out
+}
+
+/// A face's longest edge `k` (from corner `k` to corner `k + 1`), its length, and whether
+/// another edge is as long: where edges tie, the last of them is taken, as `face` picks its
+/// widest corner (NERVUS.md 8a part 3, settled as built).
+pub(crate) fn longest_edge(positions: &[V3], t: [u32; 3]) -> (usize, f64, bool) {
+    let p = t.map(|v| d3(positions[v as usize]));
+    let e = |k: usize| len(sub(p[(k + 1) % 3], p[k]));
+    let k = (0..3).max_by(|&x, &y| e(x).total_cmp(&e(y))).unwrap_or(0);
+    let tied = (0..3).filter(|&x| e(x).total_cmp(&e(k)).is_eq()).count() > 1;
+    (k, e(k), tied)
 }
 
 /// Directed edges between joined corners, each with the triangles that go along it.

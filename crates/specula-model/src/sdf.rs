@@ -2030,10 +2030,11 @@ pub fn turned_faces(tree: &SdfNode, seed: u64, positions: &[V3], indices: &[u32]
 
 /// **The same turned faces, each classed** ([`crate::inversa::classify`]: thin, sliver, other
 /// split or unclassed), `cell` the level's cell ([`SdfStats::cell`] of the mesh, or of the level
-/// a simplified one came from). A sculpt counts no slack, so its thin class is an estimate.
-pub fn turned_by_class(tree: &SdfNode, seed: u64, positions: &[V3], indices: &[u32], cell: f64) -> crate::inversa::Classes {
+/// a simplified one came from, which `cell_of` says and the answer keeps). A sculpt counts no
+/// slack, so its thin class is an estimate.
+pub fn turned_by_class(tree: &SdfNode, seed: u64, positions: &[V3], indices: &[u32], cell: f64, cell_of: crate::inversa::CellOf) -> crate::inversa::Classes {
     let p = prepare(tree, seed, &mut 0);
-    crate::inversa::classify(positions, indices, cell, |q| eval(&p, q), None)
+    crate::inversa::classify(positions, indices, cell, cell_of, |q| eval(&p, q), None)
 }
 
 /// [`eval_cost`] of a prepared tree (a pruned one costs what is left of it).
@@ -9733,20 +9734,23 @@ mod tests {
     /// The turned faces of [`TURNED_LEFT`] by class (NERVUS.md 8a part 3), each sculpt's meshes
     /// together, each classed at its own mesh's cell: the first class that holds (thin, sliver,
     /// other split, unclassed), then each rule's own count (thin, sliver, other split). A sculpt
-    /// counts no slack, so the thin class is an estimate. Measured 2026-12-11: of 418, thin 292,
-    /// sliver 29, other split 27, unclassed 70; the rules' own counts 292, 58 and 50. The
-    /// fidelity skeleton's mesh 14 holds 228 of them (200 thin, 4 other split, 24 unclassed).
+    /// counts no slack, so the thin class is an estimate. Measured 2026-12-11 with V8's five
+    /// readings (the lead's decision of that day): of 418, thin 360, sliver 17, other split 13,
+    /// unclassed 28; the rules' own counts 360, 58 and 50 (with the four readings at `±h/2` and
+    /// `±h`: thin 292, sliver 29, other split 27, unclassed 70; own counts 292, 58, 50). The
+    /// fidelity skeleton's mesh 14 holds 228 of them, all thin (200 thin, 4 other split, 24
+    /// unclassed under the four). No turned face of the 52 meshes has a tied longest edge.
     const TURNED_BY_CLASS: [(&str, [usize; 4], [usize; 3]); 15] = [
         ("chest_tomb", [0, 0, 0, 0], [0, 0, 0]),
         ("grave_rock", [0, 0, 0, 0], [0, 0, 0]),
         ("ruined_wall", [0, 0, 1, 1], [0, 0, 1]),
-        ("statue_angel", [3, 0, 1, 9], [3, 0, 1]),
-        ("statue_mourner", [0, 0, 2, 0], [0, 0, 2]),
+        ("statue_angel", [6, 0, 1, 6], [6, 0, 1]),
+        ("statue_mourner", [1, 0, 1, 0], [1, 0, 2]),
         ("warding_stone", [0, 0, 0, 0], [0, 0, 0]),
         ("wraith", [0, 0, 0, 0], [0, 0, 0]),
-        ("runestone_t3", [4, 1, 7, 1], [4, 1, 10]),
-        ("skeleton_warrior_t3", [246, 26, 10, 54], [246, 50, 23]),
-        ("tree_t3", [29, 2, 6, 5], [29, 6, 12]),
+        ("runestone_t3", [5, 1, 6, 1], [5, 1, 10]),
+        ("skeleton_warrior_t3", [300, 14, 2, 20], [300, 50, 23]),
+        ("tree_t3", [38, 2, 2, 0], [38, 6, 12]),
         ("biped", [0, 0, 0, 0], [0, 0, 0]),
         ("quadruped", [1, 0, 0, 0], [1, 0, 1]),
         ("serpent", [0, 0, 0, 0], [0, 0, 0]),
@@ -9759,13 +9763,13 @@ mod tests {
     /// sculpt's count is [`TURNED_LEFT`]'s and the classes add up to it.
     #[test]
     fn the_52_meshes_turned_faces_by_class() {
-        let (mut meshes, mut turned, mut unjudged) = (0, 0, 0);
+        let (mut meshes, mut turned, mut unjudged, mut tied) = (0, 0, 0, 0);
         let mut got = Vec::new();
         let mut big = Vec::new();
         for (name, ms) in pinned_sculpts_with_trees() {
             let (mut by, mut meets, mut count, mut unj) = ([0; 4], [0; 3], 0, 0);
             for (k, (s, st, tree, seed)) in ms.iter().enumerate() {
-                let c = turned_by_class(tree, *seed, &s.positions, s.tris.as_flattened(), f64::from(st.cell));
+                let c = turned_by_class(tree, *seed, &s.positions, s.tris.as_flattened(), f64::from(st.cell), crate::inversa::CellOf::Own);
                 assert_eq!(c.by_class.iter().sum::<usize>(), c.turned);
                 assert_eq!(c.thin_basis, crate::inversa::ThinBasis::Estimate);
                 for i in 0..4 {
@@ -9776,6 +9780,11 @@ mod tests {
                 }
                 count += c.turned;
                 unj += c.unjudged_count();
+                // The turned faces whose longest edge is tied (reported, not asserted).
+                let p = prepare(tree, *seed, &mut 0);
+                let step = crate::inversa::step_for(&s.positions, s.tris.as_flattened());
+                let turned_here = |t: &&[u32; 3]| matches!(crate::inversa::judge(&s.positions, **t, step, |q| eval(&p, q)), crate::inversa::Verdict::Turned(_));
+                tied += s.tris.iter().filter(turned_here).filter(|t| crate::inversa::longest_edge(&s.positions, **t).2).count();
                 if c.turned >= 20 {
                     big.push((name.clone(), k, c.turned, c.by_class));
                 }
@@ -9789,23 +9798,23 @@ mod tests {
         }
         assert_eq!((meshes, turned, unjudged), (52, 418, 16));
         let pinned: Vec<(String, [usize; 4], [usize; 3])> = TURNED_BY_CLASS.iter().map(|r| (r.0.to_string(), r.1, r.2)).collect();
-        assert_eq!(got, pinned, "meshes with 20 or more: {big:?}");
+        assert_eq!(got, pinned, "meshes with 20 or more: {big:?}; turned faces with a tied longest edge: {tied}");
     }
 
-    /// **`pelvis_legs`' pinned sliver ([`TURNED_NOT_TWO_SHEETS`]) meets the sliver's rule**: its
-    /// least altitude is under a sixteenth of its mesh's cell (two vertices 0.9 mm apart in a
-    /// 25.9 mm cell). **The text (NERVUS.md 8a part 6, item 8a.4) says its class is sliver; it
-    /// is thin**, the first class that holds: V8's rule finds two crossings within a cell of it
-    /// along its slope (the two legs' sheets at the notch; `two_sheets_near` says no only by its
-    /// angle between the crossings' slopes, which V8 does not read). Pinned as found, for the
-    /// text's writer.
+    /// **`pelvis_legs`' pinned sliver ([`TURNED_NOT_TWO_SHEETS`]) is thin, with the sliver's
+    /// rule also met** (NERVUS.md 8a part 3 and item 8a.4, restated by the lead's decision of
+    /// 2026-12-11): its least altitude is under a sixteenth of its mesh's cell (two vertices
+    /// 0.9 mm apart in a 25.9 mm cell), and its class is thin, the first that holds: V8's rule
+    /// finds two crossings within a cell of it along its slope (the two legs' sheets at the
+    /// notch; `two_sheets_near` says no only by its angle between the crossings' slopes, which
+    /// V8 does not read).
     #[test]
-    fn pelvis_legs_pinned_sliver_is_a_sliver_and_v8_calls_it_thin() {
+    fn pelvis_legs_pinned_sliver_is_thin_with_the_sliver_rule_also_met() {
         let (body, k, t) = TURNED_NOT_TWO_SHEETS[0];
         assert_eq!(body, "pelvis_legs");
         let ms = test_body_with_trees(body);
         let (s, st, tree, seed) = &ms[k];
-        let c = turned_by_class(tree, *seed, &s.positions, s.tris.as_flattened(), f64::from(st.cell));
+        let c = turned_by_class(tree, *seed, &s.positions, s.tris.as_flattened(), f64::from(st.cell), crate::inversa::CellOf::Own);
         let f = c.of(t).unwrap_or_else(|| panic!("{c:?}"));
         assert_eq!((f.class, f.thin, f.sliver), (crate::inversa::Class::Thin, true, true), "{f:?}");
         assert!(f.least_altitude < f64::from(st.cell) / 16.0, "{f:?}");
