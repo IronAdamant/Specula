@@ -623,6 +623,19 @@ fn a_joint_width_past_the_cap_is_refused() {
     assert_eq!(reading.result.map(|r| r.0), Err(NotRead::PastCap { width: greatest + 2000.0 * 0.0005 }));
 }
 
+/// The cap's boundary (FABRICA J1's rule, check (1): `κ_j` at most the cap is accepted): the
+/// plain 2 mm limb with a chord margin of 8 mm reads about 10 mm; with the cap at exactly that
+/// width it reads the same, and with the cap one `f64` below it, `PastCap` (review rev-cutis/4,
+/// finding 7; seed: a width equal to the cap refused).
+#[test]
+fn a_joint_width_at_the_cap_is_accepted() {
+    let read = |cap: f64| finish_joint(vec![direction(limb(0.002, -40..=40, &[]), CAP)], (8.0, 8.0), RIGHT, cap).result.map(|r| r.0);
+    let width = read(CAP).unwrap();
+    assert!(width > 0.009 && width < 0.011, "{width}");
+    assert_eq!(read(width), Ok(width));
+    assert_eq!(read(width.next_down()), Err(NotRead::PastCap { width }));
+}
+
 /// Test (vii) of item 2c-1 (FABRICA J1, *Recomputed*): body 18 of the forty (a woman of 1.479 m,
 /// build +2.20, shoulders −3), whose elbows the bisection as built read at 401.562 mm (C1 holding
 /// at 20.636 mm, failing from 71.420 to 117.147 mm in two directions of each, the bisection landing
