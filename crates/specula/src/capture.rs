@@ -888,7 +888,12 @@ impl Engine {
         let mut draws = Vec::new();
         let mut owners = Vec::new();
         let draw_zone = profile::zone("sight.draws");
+        // The nodes overlay's entity: how its model was drawn is recorded where the draw list
+        // chooses its level (`models::Watched`), and the record's nodes part says it.
+        let watched = opts.overlays.nodes.as_ref().and_then(|o| self.world.find_path(&o.entity).ok()).unwrap_or(0);
+        self.models.watch_entity(watched);
         let (stats, _) = self.build_draws(camera, h, opts.include_ui, opts.lod, false, opts.time_s, &mut draws, Some(&mut owners));
+        self.models.unwatch();
         drop(draw_zone);
         self.lod_capture = stats;
         // Baked GI: the chunks around this camera; `sight_frame gi: "probes"` adds the probes
@@ -992,7 +997,10 @@ impl Engine {
         // Debug overlays get what the game's interface leaves of the GPU's limit.
         let budget = specula_gpu::MAX_OVERLAY_QUADS - hud;
         if painted && !second_render {
-            let (q, report) = self.paint_overlays(camera, view_proj, w, h, &subjects, opts, budget, None);
+            let (q, report, nodes) = self.paint_overlays(camera, view_proj, w, h, &subjects, opts, budget, None);
+            if let Some(n) = nodes {
+                record.set_nodes(n);
+            }
             quads.extend(q);
             overlays = (!opts.overlays.is_empty()).then_some(report);
         }
@@ -1098,7 +1106,10 @@ impl Engine {
         // The bounds overlay colours fully hidden boxes from the counts: the counts first, then the
         // frame again with the overlays on top (waited for here).
         self.view_counts(&mut v)?;
-        let (q, report) = self.paint_overlays(camera, view_proj, w, h, &v.subjects, opts, budget, Some(&v.record));
+        let (q, report, nodes) = self.paint_overlays(camera, view_proj, w, h, &v.subjects, opts, budget, Some(&v.record));
+        if let Some(n) = nodes {
+            v.record.set_nodes(n);
+        }
         v.overlays = (!opts.overlays.is_empty()).then_some(report);
         let mut both = quads[..hud].to_vec();
         both.extend(q);
@@ -1272,7 +1283,7 @@ impl Engine {
 
     /// The overlay records for one view and what they drew, at most `budget` of them.
     #[allow(clippy::too_many_arguments)]
-    fn paint_overlays(&mut self, camera: Camera, vp: Mat4, w: u32, h: u32, subjects: &[Subject], opts: &ViewOpts, budget: usize, record: Option<&sight::FrameRecord>) -> (Vec<OverlayQuad>, Json) {
+    fn paint_overlays(&mut self, camera: Camera, vp: Mat4, w: u32, h: u32, subjects: &[Subject], opts: &ViewOpts, budget: usize, record: Option<&sight::FrameRecord>) -> (Vec<OverlayQuad>, Json, Option<crate::nodes_view::NodesDrawn>) {
         let spec = opts.overlays;
         let mut p = Painter::new(vp, w, h);
         p.limit = p.limit.min(budget.saturating_sub(ov::LABEL_QUADS));
@@ -1517,6 +1528,17 @@ impl Engine {
             report.drawn.push("ui");
             report.details.push(("ui", d));
         }
+        // A person's named nodes (`sight_nodes` with a picture): projected and painted here,
+        // placed on the caller's thread; the frame record keeps what was drawn.
+        // (Their labels are laid out here, at the sizes the text pass will draw them.)
+        let labeler = &mut self.labeler;
+        let mut nodes_drawn = spec.nodes.as_ref().map(|o| crate::nodes_view::paint_on(&self.world, o, camera, w, h, &mut p, &mut |t| labeler.measure(t)));
+        if let Some(n) = &mut nodes_drawn {
+            report.drawn.push("nodes");
+            // What this capture's draw list recorded for the entity (closed after it ran).
+            let seen = self.models.watch.get();
+            n.surface = (seen.id != 0 && self.world.find_path(&n.entity).ok() == Some(seen.id)).then_some(seen.drawn);
+        }
         if let Some(c) = &opts.caption {
             p.label(c, [0.0, 0.0], ov::WHITE, u64::MAX);
         }
@@ -1527,7 +1549,12 @@ impl Engine {
         let (placed, skipped) = ov::place_labels(labels, p.size(), spec.max_labels.max(1), &mut |t| labeler.measure(t));
         let mut quads = std::mem::take(&mut p.quads);
         let font = self.labeler.font_path().map(|f| f.display().to_string());
-        let text = match self.labeler.draw(&mut self.gpu, &placed, &mut quads) {
+        let drew = self.labeler.draw(&mut self.gpu, &placed, &mut quads);
+        if let Some(n) = &mut nodes_drawn {
+            n.placed(placed.iter().map(|l| (l.text.as_str(), l.rect)), matches!(drew, Ok(true)));
+            report.details.push(("nodes", n.to_json()));
+        }
+        let text = match drew {
             Ok(drawn) => Json::obj([
                 ("requested", Json::from(requested)),
                 ("placed", Json::from(if drawn { placed.len() } else { 0 })),
@@ -1545,7 +1572,7 @@ impl Engine {
         if p.dropped > 0 {
             report.details.push(("records_dropped", Json::from(p.dropped)));
         }
-        (quads, report.to_json())
+        (quads, report.to_json(), nodes_drawn)
     }
 
 }
@@ -1972,7 +1999,7 @@ mod frame_record_engine_tests {
         agrees(&record, &seen, &members, proxy(&record));
         assert!(members.iter().any(|m| record.drawn(*m).drawn() == Some(true)), "the cell in view is drawn as its proxy");
         // Review round 2: the bounds overlay painted HLOD members red (no pixels of their own).
-        let bounds = ov::Spec { kinds: vec![Kind::Bounds], entities: Vec::new(), max_labels: 0, ui_display: None };
+        let bounds = ov::Spec { kinds: vec![Kind::Bounds], entities: Vec::new(), max_labels: 0, ui_display: None, nodes: None };
         let opts = ViewOpts { include_ui: false, lod: None, time_s: 0.0, overlays: &bounds, caption: None, ids: true, hud: true, fill: None };
         let r = e.render_view(toward, W, H, &opts).expect("render");
         let hidden = r.overlays.as_ref().and_then(|o| o.get("bounds")).and_then(|b| b.get("fully_hidden")).and_then(Json::as_u64);

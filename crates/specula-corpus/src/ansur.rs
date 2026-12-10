@@ -320,4 +320,37 @@ mod tests {
             }
         }
     }
+
+    /// A unit slip in one row (the interpupillary breadth was once stored in tenths of a
+    /// millimetre, ten times too large) must fail here: a human's pupils are 55 to 72 mm apart.
+    #[test]
+    fn the_interpupillary_breadth_is_in_millimetres() {
+        for sex in [Sex::Female, Sex::Male] {
+            let mean = row(sex, "interpupillary_breadth").unwrap().mean;
+            assert!((55.0..=72.0).contains(&mean), "{}: the mean is {mean}, not a number of millimetres between pupils", sex.name());
+        }
+    }
+
+    /// Every length row's mean is a human body part's in millimetres (5 mm to 2,500 mm), and none
+    /// is longer than the same sex's stature, except the one row that is longer by what it
+    /// measures: the span from fingertip to fingertip (women: 1,660 against 1,628). Every other
+    /// row, reaches and girths included, is under stature. Weight (kilograms) and age (years) are not lengths.
+    #[test]
+    fn every_length_row_is_a_human_size_in_millimetres() {
+        const NOT_LENGTHS: [&str; 2] = ["weight", "age"];
+        const LONGER_THAN_STATURE: [&str; 1] = ["span"];
+        for sex in [Sex::Female, Sex::Male] {
+            let stature = row(sex, "stature").unwrap().mean;
+            for name in names() {
+                if NOT_LENGTHS.contains(name) {
+                    continue;
+                }
+                let mean = row(sex, name).unwrap().mean;
+                assert!((5.0..=2500.0).contains(&mean), "{name}, {}: the mean {mean} is not a human body part in millimetres", sex.name());
+                if !LONGER_THAN_STATURE.contains(name) {
+                    assert!(mean <= stature, "{name}, {}: the mean {mean} is longer than the stature {stature}", sex.name());
+                }
+            }
+        }
+    }
 }

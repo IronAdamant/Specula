@@ -285,7 +285,15 @@ pub(crate) struct Player {
     pad_prev: Option<[u32; specula_platform::MAX_GAMEPADS]>,
     /// When closed sessions and idle playbacks were last looked for.
     last_sweep: Option<std::time::Instant>,
+    /// The hosted game's requests made while a mount reads the disk and lands, kept in order
+    /// until it has landed ([`MAX_KEPT`] at most; see `Engine::serve_game_timelines`).
+    kept: VecDeque<TimelineRequest>,
 }
+
+/// Most of a game's timeline requests kept while a mount lands (a game asks for one or two at a
+/// time: its intro, a stop); one past this is refused as the game's requests past 16 a serve
+/// always were.
+const MAX_KEPT: usize = 64;
 
 impl Player {
     /// The playback driving the window, if one does.
@@ -890,13 +898,46 @@ impl Engine {
         }
     }
 
-    /// The hosted game's timeline requests (after its ticks and frames).
+    /// The hosted game's timeline requests (after its ticks and frames, and when a mount lands).
+    ///
+    /// While a mount reads the disk and lands, the store is not yet the project's, so a timeline
+    /// asked for then would be refused `not_found` or played from the store as it was, depending
+    /// on when the mount's worker ran (review 6 of the catalogue lane, finding 2: Sepulcra asks
+    /// for its intro as it starts, during the start's mount). The requests are kept, in order,
+    /// and served once it has landed, by the landing itself, before the game's next
+    /// tick: its intro plays. The world ticks while the mount reads, so the game is told what it
+    /// would be told had the mount taken no time only if it holds its run from the request, as
+    /// Sepulcra's does (`Cutscenes::play`); a game that does not hold sees its cutscene begin,
+    /// and its events arrive, later by however long the mount took (review 7 of the catalogue
+    /// lane, finding 4). Kept, not refused for a retry: a refusal would end the
+    /// game's cutscene (`Ended` `refused`) and leave the retry to every game's own code.
     pub(crate) fn serve_game_timelines(&mut self) {
         let Some(game) = self.game.as_mut() else { return };
         let mut reqs = Vec::new();
         game.timeline_requests(&mut reqs);
+        let mut refused = Vec::new();
+        for r in reqs {
+            if self.timeline.kept.len() < MAX_KEPT {
+                self.timeline.kept.push_back(r);
+            } else {
+                refused.push(r);
+            }
+        }
+        // Review 7, finding 6: the refusal says what is true when it is made, a mount running or not.
+        let why = if self.project.mounting.slot.is_busy() { "were waiting for the project's mount to land" } else { "were waiting to be served (the game asked for more than are served at a time)" };
+        for r in refused {
+            if let TimelineRequest::Play { path, .. } = r {
+                self.timeline.push(TimelineEvent { path, t: 0.0, what: TimelineWhat::Ended { how: "refused", error: Some(format!("more than {MAX_KEPT} timeline requests {why}")) } });
+            }
+        }
+        if self.project.mounting.slot.is_busy() {
+            self.timeline_deliver();
+            return;
+        }
         let by = self.game_name.clone();
-        for r in reqs.into_iter().take(16) {
+        let n = self.timeline.kept.len().min(16);
+        let reqs: Vec<TimelineRequest> = self.timeline.kept.drain(..n).collect();
+        for r in reqs {
             match r {
                 TimelineRequest::Play { path, window, skippable, restore } => {
                     let start = Start { path: path.clone(), from_s: 0.0, paused: false, window, skippable, restore, by: by.clone(), key: format!("game:{by}"), from_game: true };

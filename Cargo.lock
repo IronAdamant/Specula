@@ -104,6 +104,8 @@ dependencies = [
  "specula-audio",
  "specula-balance",
  "specula-core",
+ "specula-corpus",
+ "specula-exemplaria",
  "specula-formae",
  "specula-gltf",
  "specula-gpu",
@@ -181,6 +183,15 @@ dependencies = [
  "specula-core",
  "specula-platform",
  "specula-sys",
+]
+
+[[package]]
+name = "specula-exemplaria"
+version = "0.3.0"
+dependencies = [
+ "specula-anim",
+ "specula-core",
+ "specula-model",
 ]
 
 [[package]]

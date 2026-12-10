@@ -431,3 +431,89 @@ is typed in.
   one file, and the phrases naming a time zone taken out. **Nothing of it has been checked against
   its sources here** (the delivery holds no source files, only the text); it is where to read and
   what to cite.
+
+## Round nine: procedural generation, the methods (2026-11-28)
+
+Asked for in [LIBRARY_RESEARCH_BRIEF_ROUND9.md](../LIBRARY_RESEARCH_BRIEF_ROUND9.md) the morning the
+owner set the order a person or a creature is made in ([FABRICA.md](../../design/FABRICA.md)), and
+delivered the same day. The measured numbers were largely in the library already; this round is
+**method only**: how others have built generators from such numbers, and how bounds are carried
+through a computation. No code, model file, weights or data of any body or face model was opened or
+used; several have licences that forbid it. **Nothing of it is in the engine yet**: each file goes to
+its lane, every formula is derived again in the repository's own words and held by a test.
+
+| File | What it answers |
+|---|---|
+| [R9-A1](R9-A1-bodies-from-measurements.md) | A few numbers to a whole body: which numbers matter and in what order (stature, then weight or girth, then sex, then the trunk's proportions); how shape and pose are separated |
+| [R9-A2](R9-A2-muscle-and-fat-shapes.md) | Muscles and fat as shapes on a skeleton; a muscle's section against the joint's angle; the muscles a silhouette cannot do without; fat by site and sex (no open continuous map was found) |
+| [R9-A3](R9-A3-surface-at-a-joint.md) | Why linear blending collapses an elbow and twists a wrist, with the mathematics; what each remedy costs and where it fails; what implicit skinning needs from a field |
+| [R9-B1](R9-B1-face-from-measurements.md) | A face from measurements in two steps: draw a consistent set, then fit a surface under them; its stated failures. Read from the author's thesis: the paper itself has no legal free copy |
+| [R9-B2](R9-B2-hand-and-nails.md) | A hand from its surface anatomy; where the joints lie under the creases; the nail plate's numbers |
+| [R9-B3](R9-B3-ear-as-shape.md) | The ear as a shape from numbers |
+| [R9-C1](R9-C1-shape-grammars.md) | Five ways of making shapes by rule, and what each does when a rule does not fit |
+| [R9-C2](R9-C2-interval-and-affine-bounds.md) | Bounds carried through a computation: interval and affine arithmetic, rounding outward, why bounds blow up |
+| [R9-C3](R9-C3-constraint-solving.md) | Constraints between numbers: under- and over-determined systems; the sources give no method for naming the one constraint that cannot be met |
+| [R9-D1](R9-D1-what-shipped-spore-and-sims.md) | Creatures from a skeleton by rule in a shipped game: retargeting one animation to any body; **how its skin was made is not in any source found** |
+| [R9-D2](R9-D2-allometric-templates-canids-felids-bovids.md) | Proportion across a family as a few rules; head, neck and trunk across canids and felids are missing |
+| [R9-E1](R9-E1-plausibility-by-numbers.md) | Knowing a generated body is right by numbers alone: outline tolerances, mass from volume, the centre of gravity, where weight sits over the feet |
+| [R9-E2](R9-E2-perceptual-thresholds.md) | The few measured thresholds for how far a proportion may stray |
+| [as delivered](R9-README-as-delivered.md), [substitutes](R9-blocked-downloads-ALTERNATIVES.md) | The delivery's own overview and coverage map, and which sources were replaced by a labelled substitute |
+
+- **Each file has a second checker's file beside it** (`.verify.md`), by the same researcher, row by
+  row. What a check marks WEAK (mostly readings off a plot or a figure) is not used as a number.
+- **Gaps the delivery states:** no open continuous map of fat thickness; no method for a shipped
+  creature's skin; no measured threshold for whole-body proportions; a symmetry tolerance in
+  millimetres. By the owner's rule these are filled by the engine's own estimates, labelled as its
+  own.
+
+## Round ten: the atlas (2026-11-28)
+
+Asked for in [LIBRARY_RESEARCH_BRIEF_ROUND10.md](../LIBRARY_RESEARCH_BRIEF_ROUND10.md) after the owner
+asked for "measurements on every part of the body… like general angle of the ears. And then
+enforcing the boundaries", and after an audit of this library part by part found that of sixteen
+parts that need an angle ten had none, and that almost nothing said how measurements move together.
+Delivered the same day. **Nothing of it is in the engine yet**; a number is typed in by hand from its
+table and held by a test.
+
+| File | What it holds |
+|---|---|
+| [R10-A](R10-A-angles-at-rest.md) | Angles of the body at rest, with spreads by sex: the ear on the head (its protrusion angle and tilt), the knee's and the elbow's alignment, the foot's angle walking, the spine's curves and the pelvis's tilt by age, the fingers' resting flexion, the face's profile angles |
+| [R10-B](R10-B-small-parts.md) | Small parts: the iris, the eye's position, nail sizes (read from summaries: unverified), breast and chest landmarks, the kneecap, muscle thickness and fat at fourteen sites by ultrasound |
+| [R10-C](R10-C-spreads-and-limits.md) | Spreads where the library had only means: joint ranges with standard deviations by sex and age, the collarbone and shoulder blade at rest, skinfolds by sex and age band (2,507 adults); the least and greatest recorded for the main dimensions |
+| [R10-D](R10-D-correlations.md) | How measurements move together: the face's correlations and principal components, the ear's, the hand's matrices, the knee's angles with one another, the spine with the pelvis |
+| [R10-E](R10-E-children-and-older-adults.md) | Stature and mass for every year from 2 to 17 and past 60; a child's joint ranges and hip centre; the spine past 60 |
+| [R10-F](R10-F-animals.md) | Animals with a spread inside the kind: dogs' height at the withers by breed and sex, cats' long bones, a horse's standing joint angles and segments, cattle's head, ear, horn and tail, roe deer by sex and age, one songbird |
+| [R10-MATH](R10-MATH-procedural-generation.md) | The mathematics of drawing a body from such numbers and holding it inside its bounds: correlated draws, fixing stature and sex and drawing the rest, angles, skewed and truncated measures, a bound on a whole draw against a clamp on each number, mending a correlation matrix that is not valid, and a step-by-step recipe (the researcher's own) |
+| [as delivered](R10-README-as-delivered.md), [substitutes](R10-blocked-downloads-ALTERNATIVES.md) | The delivery's own overview and coverage map, and what could not be had |
+
+- **Each file has a second checker's file beside it** (`.verify.md`). Rows marked UNVERIFIED (the
+  jaw's angle; nail sizes; some carrying-angle values) are not used as numbers.
+- **What no source measures, by the delivery's own account:** how far the ear's top and lobe stand
+  from the head; a standing foot's angle and each toe's length; a man's shoulder slope; the thumb at
+  rest; the knee's breadth and girth; several muscles; a map of fat with spreads; segment masses for
+  more than fifteen women; standing joint angles of dogs and cats; ear and tail carriage in any
+  animal. By the owner's rule these are filled by the engine's own estimates, labelled as its own.
+- **No source ties the body's angles to its shape:** the researcher leaves rest angles independent
+  of body shape, and says that is an assumption.
+
+## Round eleven: meshing a field with a proof (2026-12-05)
+
+Asked for by the lead on 2026-12-05 for the proof lane (`m6-probatio`: a figure's surface proved
+over boxes by ranges of its field and slope, in place of sampling at points; HANDOFF.md of that
+day). Gathered by the second reader from lawful open copies only; the mathematics is used, no code
+is taken.
+
+| File | What it holds |
+|---|---|
+| [R11](R11-certified-meshing-sources.md) | Plantinga and Vegter's method (the subdivision test, the face table of the tetrahedral variant as transcribed from the figure, the rule at an exact zero, what is said of balance, distance and creases); Lin, Yap and Yu's successor (its tests, uneven splits, why local rules fall short in 3D, measured box counts); tighter ranges than plain intervals (the mean value form, affine arithmetic, Taylor models, with their orders and measured costs); thinning a mesh inside a stated distance (simplification envelopes, the merge test of manifold dual contouring); and a search for any certified method for surfaces with sharp creases |
+
+- **No second checker's file yet.** Until there is one, the face table (read from a figure's
+  image) and the garbled results table are checked against the paper before they are relied on;
+  a statement marked NOT FOUND is not filled from memory.
+- **Almost every source is link only** (the file states each licence): this library keeps the
+  links and its own notes, never a copy of a paper.
+- **What no source gives, by the file's own account:** a certified mesh of a surface with sharp
+  creases (called an open problem by its nearest authors); a lower bound on a triangle's angles
+  without losing the guarantee; a distance bound from the method itself. By the owner's rule
+  these are worked out in the engine and labelled its own (the owner, 2026-12-05: closed sources
+  are not to be relied on for this; the engine works the mathematics out itself and tests it).

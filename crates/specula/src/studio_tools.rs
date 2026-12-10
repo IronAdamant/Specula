@@ -596,7 +596,7 @@ pub fn definitions() -> Vec<ToolDef> {
         ToolDef {
             name: "model_build_all".into(),
             description: format!(
-                "Build every model recipe in a folder under the assets root (default \"models\"), as model_build builds one, and answer one \
+                "Build every model recipe in a folder under the assets root (default \"models\"; its subfolders are folders of their own: name one to build it), as model_build builds one, and answer one \
                  line a recipe: its triangles, its size in metres [x, y, z], the height its lowest point stands at, closed (watertight) and \
                  open_edges; or, for a recipe that is refused, the error, where in the recipe, and why. One recipe refused does not stop the \
                  rest. At most {MAX_BUILD_ALL} recipes a call (a folder with more: name a smaller folder). No script of your own is needed to \

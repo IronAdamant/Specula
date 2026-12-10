@@ -75,7 +75,7 @@ Only files of known kinds are mirrored; everything else on disk is left alone:
 
 | Kind | Which files | Validated before commit by | Hot reload after commit |
 |---|---|---|---|
-| `recipe` | `*.json` in a folder named `recipes` | `specula_model::Recipe::parse` with the style that governs it (the first `style.json` walking up) | the model library re-reads it now; models using it rebuild (captures wait for them) |
+| `recipe` | `*.json` below a folder named `recipes` or `models`, at any depth down to 8 folders, that folder counted (`models/x.json` is 1, `models/props/x.json` 2; the nearest such folder counts; not in `models/exports`, where `model_export` writes; a file directly in a folder of another kind below, such as `models/ui/hud.json`, is of that kind) | `specula_model::Recipe::parse` with the style that governs it (the first `style.json` walking up) | the model library re-reads it now; models using it rebuild (captures wait for them) |
 | `style` | `style.json` | `Style::parse`, then every recipe it governs, or will (a new, closer style takes over the recipes below it), is parsed again: an edit that breaks a recipe that loaded is refused. Deleting one checks the recipes against the style they fall back to. With `--style FILE` every recipe is checked against that file instead | as recipes |
 | `style_rules` | `style.toml` | the TOML parser and `MotionRules::from_toml` (the `[motion]` table) | read fresh by every `anim_check` |
 | `ui_screen` | `*.json` in a folder named `ui`, except `theme.json` | `specula_ui::Screen::parse` with that folder's `theme.json` | the hosted game (`Game::assets_changed`): Sepulcra reloads its HUD (window and captures) |
@@ -94,8 +94,20 @@ Only files of known kinds are mirrored; everything else on disk is left alone:
 | `wav` | `*.wav` under a folder named `audio` or `sounds` | parses | the hosted game |
 
 Scans skip hidden entries (names starting with `.`, which is also where the engine's temporary files go), symbolic
-links, and the folders `target`, `worlds`, `saves`, `captures`, `node_modules`; they go at most 8 folders deep and
-look at most 20,000 entries. Files larger than 1 MiB, or not UTF-8, are listed under `skipped` and not mirrored.
+links, and the folders `target`, `worlds`, `saves`, `captures`, `node_modules`; they look at most 20,000 entries a
+mount and go at most 24 folders deep, past what can be mirrored (a project path holds at most 16 names) only to count
+what is there. Files larger than 1 MiB, or not UTF-8, are listed under `skipped` and not mirrored.
+
+**What the store cannot mirror is counted, and said** (`project::Unmirrored`): a file of a listed kind found on disk
+and not taken in, by the kind it would be listed as and why: past the store's limits (a mount mirrors the project's own files
+first, the game file, modules, notes, style, theme, strings and screens, looked up in their own places before any walk, then the rest by path, until the store is full, against the
+files of the same batch before it, with 256 places kept for the project's own files; one past them is mirrored when it
+next changes on disk with room, and a start fills the store in the same order, so it stays out until files are
+deleted: docs/design/ORIENTATION.md, "The store's real bound"), a name that is not Unicode text, a name some system
+refuses, a name longer than 128 characters, too deep, too large (over 1 MiB of text), or bytes that are not UTF-8 text. The orientation says the counts in one line, and
+`project_catalog` by kind and why (`not_in_store`), in the engine's own words with numbers only, never the files'
+names ([ORIENTATION.md](ORIENTATION.md)). The watcher's walk every five seconds counts them again; a file refused one
+by one is no longer counted once it is mirrored or gone from the disk.
 
 **Rust sources are validated by building them.** The project tools don't parse Rust; a module edit is committed
 (journaled, written, undoable) and `build: true` (or `"check"`) runs `logic_build` for the module straight after,
@@ -142,7 +154,7 @@ its fixes were planned from, and a fix that didn't reach the disk ends the round
 | `project_write` | The whole text. `expect_version` (0: must not exist yet) guards against overwriting someone's newer change. Creates the file (and its folders) when it is new. |
 | `project_patch` | Atomic ops on the text: `{set: "parts[1].shape.size", value}` and `{remove: "notes"}` for JSON files (only the value's bytes change, so the file's formatting survives), `{find, replace}` (the text must occur exactly once) and `{lines: [from, to], text}` for any file. `dry_run` validates and returns the diff. |
 | `project_delete` | Deletes a file (`expect_version` applies). |
-| `project_mount` | Mirrors a module crate's sources (`games/ambulo`): `Cargo.toml`, top-level `*.json`, `src/**/*.rs`. |
+| `project_mount` | Mirrors a module crate's sources (`games/ambulo`): `Cargo.toml`, top-level `*.json`, `src/**/*.rs`; read on a worker, answered when they are in the store; `cancel: true` stops your own. |
 
 Writes, patches and deletes are **claim-checked** (`claimed` names the owner, as for entities), **validated by kind**
 (an edit that leaves the file invalid is refused with every problem: path, code, message, offset), **journaled**
@@ -205,12 +217,18 @@ humans, editors, Git and the next engine see. They are kept equal like this:
   exactly the store's text is released.
 - **Links.** A write or delete whose folder is (or passes through) a link or junction is refused before anything is
   committed (`linked_folder`).
-- **At start**, the `assets` mount is scanned and its files enter the store as one `disk` entry at tick 0 (imports,
-  not undoable).
+- **At start**, the `assets` mount is scanned and its files enter the store as one `disk` entry (imports, not
+  undoable). Every mount's listing and reads run on a worker, and its files are taken in on the engine thread when
+  they are back (docs/design/ORIENTATION.md, "What a mount costs"): until a start's mount has landed, the project
+  calls that read the store wait for it, and `project_mount` answers once its module's files are in the store (one
+  mount at a time: `job_busy` names whose; `cancel: true` stops your own).
 - **World loads and save games** replace the world but keep the files: they are the project, not the world.
 - **Case.** On Windows two paths that differ only in case are one file: creating one is refused (`case_clash`),
   comparing with Unicode case folding (`Ä` and `ä` clash), and device names (`CON`, `COM1`-`COM9`, `COM¹`,
   `CONIN$`, ...) are refused as names.
+  The engine finds a project's own files by name in the same way: on Windows a name is matched
+  without regard to case, so `GAME.JSON` at a project's root is its game file (mirrored as
+  `game.json`), and `Notes/` its notes folder; elsewhere the names are matched as written.
 - **Versions never repeat at a path.** A world remembers each deleted file's last version (the 16,384 most recently
   deleted paths; past that the oldest tombstone goes and its version raises a floor for every path), and a file made
   there again continues from it, so an `expect_version` read from the old file can never match the new one.
@@ -220,11 +238,11 @@ humans, editors, Git and the next engine see. They are kept equal like this:
 | What | Limit | Past it |
 |---|---|---|
 | One file | 1 MiB of UTF-8 text | `too_large` (writes); `skipped` (scans) |
-| Files in the store | 4,096 | `store_full` |
-| Text in the store | 32 MiB | `store_full` |
+| Files in the store | 4,096 (binary files among them), and 1,024 of taste state apart | `store_full` (writes); counted as past the store's limits (scans and imports) |
+| Text in the store | 32 MiB | as above |
 | Ops per patch | 200 | argument error |
 | Module mounts | 16 | `mount_limit` |
-| Scan | depth 8, 20,000 entries | the rest is not mirrored (`scan_truncated`) |
+| Scan | 20,000 entries a mount, 24 folders deep; recipes 8 folders below their `models` or `recipes` folder; 16 names a path | the rest is not mirrored and is counted (`too_deep`; a walk cut short is said) |
 | Response | 64 KiB (reads, listings), 8 KiB (conflict diffs) | cursors, `next_line`, cut diffs |
 | File text in the journal | 64 MiB | oldest texts dropped (`too_old` on undo) |
 

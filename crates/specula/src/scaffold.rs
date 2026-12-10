@@ -109,9 +109,9 @@ const HUD: &str = r#"{
 }
 "#;
 
-const STYLE: &str = r##"{
+pub(crate) const STYLE: &str = r##"{
   "style": "plain",
-  "description": "The style a new project starts with: a small neutral palette and four materials, so a model recipe builds on the first try (recipes name these, never raw colours). Make it the game's own: change the colours first.",
+  "description": "The style a new project starts with: a small neutral palette and four materials, so a model recipe builds on the first try (recipes name these, never raw colours). roles: which material each role of a library kind (exemplar_list) is drawn in. Make it the game's own: change the colours first.",
   "palette": {
     "ink": "#1f232a",
     "stone": "#8c96a3",
@@ -125,7 +125,8 @@ const STYLE: &str = r##"{
     "painted": { "color": "#5aa9ff", "roughness": 0.55, "specular": 0.3 },
     "metal": { "color": "#9aa3ad", "roughness": 0.4, "metallic": 0.9, "specular": 0.6 },
     "glow": { "color": "#ffb35a", "roughness": 0.5, "emissive": 2.0, "specular": 0.2 }
-  }
+  },
+  "roles": { "coat": "matte", "underside": "matte", "eye": "glow", "claw": "metal", "bark": "matte", "leaf": "painted", "hull": "painted", "panel": "metal", "glass": "painted" }
 }
 "##;
 
@@ -302,8 +303,8 @@ about: game.json, modules/{{module}}/
 What is here is the smallest game with every part, made by `specula new`: tap five times before
 the time runs out. It has a title screen, a pause menu, settings (volume, language, difficulty),
 won and lost screens, one module with the rules, and its own checks (`specula check .`).
-Shapes by name (a gear, a heart, an arch, a star, a gem...) are a library that recipes and
-`shape2d` items take: `specula call formae_list '{}'` names them all.
+{{library}}
+{{catalog}}
 A model (a prop, a pickup, scenery) is a recipe under `assets/models/`: `notes/models.md` is
 how one is written, built and looked at, in three calls.
 3D things, physics (a collider, a body that falls), a light and a sound are each a word on a
@@ -646,7 +647,9 @@ builds it and answers its triangles, its bounds, `closed` (true: watertight) and
 Nothing needs exporting, and no script of your own, to learn those. A recipe that is wrong is
 refused with the field and what is accepted there. `specula call model_build_all '{}'` builds
 every recipe in `assets/models/` and answers a line each (triangles, size, closed, or why it
-was refused).
+was refused). Recipes may sit in subfolders, to eight deep (`assets/models/props/`):
+`model_build_all` builds one folder at a time (its `folder`, as `models/props`), and a
+recipe's includes are the recipes of its own folder.
 
     specula call studio_sheet '{"recipe": "models/NAME.json"}'
 
@@ -672,6 +675,8 @@ large front view: `"views": ["front"], "tile": 512`. For several models in one i
   deep it can go): sculpt those (`model_schema '{"of": "sdf"}'`).
 - **A budget**: `"budget": {"max_triangles": N}` in a recipe refuses a build over it, with the
   count.
+- **A body** (bones with flesh): a section may differ front and back, sit off its bone and
+  have its own squareness: `model_schema '{"of": "body"}'`, its `section`.
 "##;
 
 const CHECKS_NOTE: &str = r##"---
@@ -714,7 +719,8 @@ const GITIGNORE: &str = "# Build output and what the engine keeps beside a proje
 /// its text: everything but the marker and the SDK. `module`: its module's name.
 pub fn files(name: &str, module: &str) -> Vec<(String, String)> {
     // (The role's word is the authority table's own: no source but that one spells it.)
-    let fill = |text: &str| text.replace("{{lead}}", crate::authority::ROLE_LEAD).replace("{{module}}", module).replace("{{title}}", &quoted(name)).replace("{{title_toml}}", &quoted(name)).replace("{{title_note}}", &name.replace(['\n', '\r'], " "));
+    // (The notes' pointing lines are the orientation's own: docs/design/ORIENTATION.md.)
+    let fill = |text: &str| text.replace("{{library}}", &crate::orient::library_line()).replace("{{catalog}}", &crate::orient::catalog_line()).replace("{{lead}}", crate::authority::ROLE_LEAD).replace("{{module}}", module).replace("{{title}}", &quoted(name)).replace("{{title_toml}}", &quoted(name)).replace("{{title_note}}", &name.replace(['\n', '\r'], " "));
     let mut out: Vec<(String, String)> = Vec::new();
     out.push(("game.json".to_owned(), fill(GAME)));
     // The shell's own screens and words, with this game's HUD and its three lines.

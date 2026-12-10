@@ -439,6 +439,8 @@ pub struct Tools {
     /// Closed while the engine starts: calls wait for it (see [`crate::startgate`]). `None`:
     /// whoever answers the calls is already answering (a test's engine).
     start: Option<std::sync::Arc<crate::startgate::StartGate>>,
+    /// Where everything is, and what each session was last told of it (see [`crate::orient`]).
+    pub(crate) orient: std::sync::Arc<crate::orient::Shared>,
 }
 
 impl Tools {
@@ -479,7 +481,13 @@ impl Tools {
             bakes: Default::default(),
             audio: None,
             start: None,
+            orient: Default::default(),
         }
+    }
+
+    /// The orientation's facts, shared with the engine thread (which sets them).
+    pub(crate) fn shared_orient(&self) -> std::sync::Arc<crate::orient::Shared> {
+        std::sync::Arc::clone(&self.orient)
     }
 
     /// The gate the engine opens when its loop begins: calls before that wait for it.
@@ -682,7 +690,11 @@ impl ToolHandler for Tools {
         // their tool's ceiling (see `bounds`).
         // tools_invoke answers with the invoked tool's answer: its ceiling applies (review of 998af3d).
         let answered_by = if name == "tools_invoke" { arguments.get("tool").and_then(Json::as_str).unwrap_or(name) } else { name };
-        let out = crate::disk::book().annotate(&session.id, crate::bounds::cap_answer(answered_by, crate::response::tidy(crate::toolscope_tools::call(self, session, name, arguments))));
+        // A session whose orientation moved since it was last told is told once, in this
+        // answer, within its ceiling (docs/design/ORIENTATION.md).
+        let capped = crate::bounds::cap_answer(answered_by, crate::response::tidy(crate::toolscope_tools::call(self, session, name, arguments)));
+        let capped = self.orient.annotate(&session.id, capped, crate::bounds::answer_ceiling(answered_by));
+        let out = crate::disk::book().annotate(&session.id, capped);
         CALL.with(|c| c.set(outer));
         crate::trace_sink::end_call(call, &out);
         out
@@ -706,6 +718,13 @@ impl ToolHandler for Tools {
 
     fn session_closed(&self, session_id: &str) {
         self.scopes.closed(session_id);
+        self.orient.forget(session_id);
+    }
+
+    /// Where everything is, made now (docs/design/ORIENTATION.md), then the engine's fixed
+    /// guide ([`INSTRUCTIONS`]). The session is told the orientation as it is now.
+    fn instructions(&self, session: &SessionInfo) -> Option<String> {
+        Some(format!("{}\n\n{INSTRUCTIONS}", self.orient.tell(&session.id, "")))
     }
 }
 
@@ -745,6 +764,9 @@ pub enum CallerThread {
     /// The `formae_*` tools: the shape library is read and its forms built here (pure: nothing
     /// of the world is read).
     Formae,
+    /// The `exemplar_*` tools: the library of sample assets is read here (pure); a take writes
+    /// through `project_write`.
+    Exemplar,
 }
 
 impl CallerThread {
@@ -770,12 +792,15 @@ impl CallerThread {
             n if n.starts_with("studio_") => CallerThread::Studio,
             n if n.starts_with("project_") => CallerThread::Project,
             n if n.starts_with("procgen_") => CallerThread::Procgen,
+            // (A person recipe's nodes: read and placed on the field with the procgen tools' recipe folder and slots.)
+            "sight_nodes" => CallerThread::Procgen,
             n if n.starts_with("balance_") => CallerThread::Balance,
             n if crate::taste_tools::is_taste_tool(n) => CallerThread::Taste,
             n if n.starts_with("trace_") => CallerThread::Trace,
             n if n.starts_with("tools_") => CallerThread::Scope,
             n if n.starts_with("disk_") => CallerThread::Disk,
             n if n.starts_with("audio_") => CallerThread::Audio,
+            n if n.starts_with("exemplar_") => CallerThread::Exemplar,
             _ => return None,
         })
     }
@@ -789,7 +814,7 @@ impl CallerThread {
             CallerThread::Lex => "lex_* tools validate and simulate outside the engine thread: edit rule sets before the playtest (lex_simulate checks a set headless on its own)",
             CallerThread::Studio => "studio_* and style_check wait for builds and renders outside the engine thread: stage, sheet and check assets before or after the playtest",
             CallerThread::Project => "project_* tools patch and validate files outside the engine thread: edit project files before the playtest",
-            CallerThread::Procgen => "procgen_* tools bake textures, terrains and scatters outside the engine thread: generate before the playtest (a playtest can world_batch what they make)",
+            CallerThread::Procgen => "procgen_* tools bake textures, terrains and scatters, and sight_nodes places a person's nodes, outside the engine thread: generate and read nodes before the playtest (a playtest can world_batch what they make)",
             CallerThread::Terrain => "terrain_edit, model_paint and model_path patch a recipe and wait for its rebuild outside the engine thread: sculpt and paint before the playtest (terrain_info works inside one)",
             CallerThread::Balance => "balance_* tools simulate outside the engine thread: sweep and tune before or after the playtest",
             CallerThread::Taste => "gallery_*, taste_*, board_* and style_onboard wait for renders and the owner's picks outside the engine thread: run galleries before or after the playtest",
@@ -805,6 +830,7 @@ impl CallerThread {
             CallerThread::L10n => "l10n_* tools read and write string tables on your connection: translate and check before or after the playtest (ui_check {pseudo: true} works inside one)",
             CallerThread::Memory => "memory_* tools read and write the project's notes on your connection: read what the project remembers before the playtest, and note what it showed after",
             CallerThread::Formae => "formae_* tools read the shape library on your connection: look forms up before or after the playtest",
+            CallerThread::Exemplar => "exemplar_* tools read the library of sample assets and write a copy into the project on your connection: take kinds before the playtest",
         }
     }
 }
@@ -909,6 +935,8 @@ impl Tools {
                 Some(CallerThread::Memory) => return crate::memory_tools::call(self, session, name, arguments),
                 // The shape library is pure: its catalogue and its forms are answered on this thread.
                 Some(CallerThread::Formae) => return crate::formae_tools::call(session, name, arguments),
+                // The library of sample assets is pure; a take is a project_write on this thread.
+                Some(CallerThread::Exemplar) => return crate::exemplar_tools::call(self, session, name, arguments),
                 // (Answered above.)
                 // tools_* reach here only from a caller that skipped `ToolHandler::call` (tests).
                 Some(CallerThread::LogicBuild | CallerThread::LogicReload | CallerThread::MergeSuggest | CallerThread::Scope) | None => parse(name, arguments),
@@ -948,9 +976,20 @@ impl Tools {
             // What the project remembers, given without being asked for (docs/design/FIRST_HOUR.md,
             // slice 6): what the game is, how it is built and checked, and the titles of the rest,
             // in at most about 600 tokens. Read on this thread, after the hello itself is done.
+            // And where everything is (docs/design/ORIENTATION.md), without the lines the
+            // brief and the how-to already carry.
             if !unchanged {
-                if let (Some(mut reply), Some(memory)) = (reply, crate::memory_tools::brief(self, session)) {
-                    reply.set("project_memory", memory);
+                if let Some(mut reply) = reply {
+                    // While the start's mount reads the project's folders the notes are not in
+                    // the store yet: the hello does not wait for them, and says so (review 6 of
+                    // the catalogue lane, finding 8: it waited, and past its time came back
+                    // without them, saying nothing).
+                    let memory = if self.orient.mounting() { Err(()) } else { crate::memory_tools::brief(self, session).map_err(|_| ()) };
+                    let memory = memory.map_err(|()| reply.set("project_mounting", Json::from(PROJECT_MOUNTING))).ok().flatten();
+                    reply.set("orientation", Json::from(hello_orientation(&self.orient, &session.id, memory.as_ref())));
+                    if let Some(memory) = memory {
+                        reply.set("project_memory", memory);
+                    }
                     out = ToolOutput::text(reply.to_pretty());
                 }
             }
@@ -960,6 +999,15 @@ impl Tools {
             None => out,
         }
     }
+}
+
+/// What `agent_hello` says when the project's folders are still being mounted (the engine has
+/// just started on a project, or a remount had not landed in the hello's time).
+pub(crate) const PROJECT_MOUNTING: &str = "the project's folders are still being mounted: until the mount lands, this hello has no project_memory (the project's notes), and the orientation does not yet count the project's files; memory_list and memory_get give the notes once it has (a call that reads the project's files waits for the mount to land)";
+
+/// What `agent_hello` adds as `orientation` ([`crate::orient::hello`]).
+fn hello_orientation(shared: &crate::orient::Shared, session: &str, memory: Option<&Json>) -> String {
+    crate::orient::hello(shared, session, memory)
 }
 
 pub(crate) fn parse(name: &str, args: &Json) -> Result<Command, String> {
@@ -3084,6 +3132,7 @@ pub(crate) fn definitions() -> Vec<ToolDef> {
     .chain(crate::save_tools::definitions())
     .chain(crate::balance_tools::definitions())
     .chain(crate::procgen_tools::definitions())
+    .chain(crate::nodes_view::definitions())
     .chain(crate::anim_tools::definitions())
     .chain(crate::studio_tools::definitions())
     .chain(crate::vfx_tools::definitions())
@@ -3099,6 +3148,8 @@ pub(crate) fn definitions() -> Vec<ToolDef> {
     .chain(crate::l10n_tools::definitions())
     .chain(crate::memory_tools::definitions())
     .chain(crate::formae_tools::definitions())
+    .chain(crate::catalog::definitions())
+    .chain(crate::exemplar_tools::definitions())
     .chain(crate::trace_tools::definitions())
     .chain(crate::editor_tools::definitions())
     .chain(crate::inputguard_tools::definitions())

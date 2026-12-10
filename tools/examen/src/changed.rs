@@ -70,8 +70,14 @@ pub const READ_BY_TESTS: &[&str] = &[
     // crates/specula-formae/tests/doc_table.rs holds the shape library's table of every form.
     "docs/design/FORMAE.md",
     // crates/specula-formae/tests/doc_table.rs holds that the modelling document's list of shapes
-    // points at the shape library.
+    // points at the shape library; crates/specula-model/src/sdf.rs's tests weigh a sculpt's
+    // steps by its table of weights.
     "docs/design/PROCEDURAL_MODELLING.md",
+    // crates/specula-model/tests/homo_bodies.rs holds the median man's and woman's measures to
+    // the table of the base surface from the measured body; crates/specula-model/tests/
+    // homo_unheld.rs holds its unheld measures and the sexes' ratios to the tables of what the
+    // person is held to and what it is not.
+    "docs/design/FABRICA.md",
 ];
 
 /// Folders whose every file is read by tests, by the tooling or by the live checks, whatever
@@ -298,11 +304,14 @@ mod tests {
             ("crates/specula/src/project.rs", "recipes/readme.md", "a path in a made-up project"),
             ("crates/specula/src/taste.rs", "assets/style/notes.md", "a project's own file"),
             ("crates/specula/src/project.rs", "gate-lives.md", "a path in a made-up project"),
+            ("crates/specula/src/project.rs", "assets/style/look.md", "a path in a made-up project"),
             ("crates/specula/src/project_engine.rs", "brief.md", "a note in a test's own project"),
             ("crates/specula/src/project_engine.rs", "half-written.md", "a note in a test's own project"),
             ("crates/specula/src/project_engine.rs", "readme.md", "a path no mount holds, asked for in a test"),
             ("crates/specula-anim/examples/filmstrip.rs", "docs/fidelity/sepulcra_anim_filmstrip.png", "a picture the example writes"),
             ("crates/specula-model/examples/preview.rs", "docs/fidelity/sepulcra_t1_contact.png", "a picture the example writes"),
+            ("crates/specula-model/src/homo.rs", "FABRICA.md", "a word the note to a caller must carry, held by a test; no file is read by it"),
+            ("crates/specula-model/tests/homo_bodies.rs", "FABRICA.md", "the same"),
         ];
         // (source, quoted text, the listed path it is): a file named without its folder.
         const IS: &[(&str, &str, &str)] = &[

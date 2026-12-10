@@ -81,8 +81,11 @@ mod locus;
 pub mod playtest;
 mod playtest_engine;
 mod procgen_tools;
+mod nodes_view;
 pub mod project;
 mod project_engine;
+pub mod orient;
+mod catalog;
 mod asset_scan;
 mod project_kinds;
 mod project_text;
@@ -138,6 +141,8 @@ mod timeline_tools;
 mod l10n_tools;
 mod memory_tools;
 mod formae_tools;
+mod exemplar_tools;
+mod catalog_names;
 pub mod launch_cli;
 pub mod launch_client;
 pub mod launch_engine;
@@ -588,6 +593,7 @@ fn run_with(mut game: Option<Box<dyn Game>>) -> Result<(), String> {
         }
     };
     let scripted = script.is_some();
+    let searching = script.as_ref().is_some_and(|s: &script_run::Spec| s.find.is_some());
     // (The numbers the run's rules may read: the host has them before a module loads.)
     let script_params = script.as_ref().map(|s: &script_run::Spec| s.set.clone()).unwrap_or_default();
     let mut startup = Startup::begin();
@@ -822,19 +828,11 @@ fn run_with(mut game: Option<Box<dyn Game>>) -> Result<(), String> {
     eprintln!("specula: captures in {}", engine.capture_dir.display());
     eprintln!("specula: model recipes under {}", assets.display());
     // The assets root's text files become project files (versioned, claimed, journaled).
-    // Mounting them moves the world's revision, but nothing a world file holds has changed, so a
-    // world that was clean before the mount stays clean (no false "unsaved changes" at start).
-    let clean = !engine.dirty();
-    engine.project_mount_assets(assets.clone());
     // An engine opened on a project mirrors the project's own files too: its game file, which the
-    // shell follows while it runs, and its notes (the memory_* tools).
-    if let Some(p) = &project {
-        engine.project_mount_root(&p.path);
-    }
-    if clean {
-        engine.saved_revision = engine.world.revision();
-        engine.saved_seq = engine.swarm.journal().last_seq();
-    }
+    // shell follows while it runs, and its notes (the memory_* tools); both folders at once. Read
+    // on a worker and taken in, in the loop, when they are back (the project calls that read the
+    // store wait for it); a world clean before the mount stays clean (project_mount_start).
+    engine.project_mount_start(assets.clone(), project.as_ref().map(|p| p.path.as_path()));
 
     if let Some(g) = &game {
         engine.clock = Clock::new(g.tick_hz());
@@ -891,6 +889,9 @@ fn run_with(mut game: Option<Box<dyn Game>>) -> Result<(), String> {
                 .with_procgen(procgen_tools::Context { assets: assets.clone(), style: args.style.clone(), captures: engine.capture_dir.clone() })
                 .with_start_gate(Arc::clone(&start_gate));
             engine.scopes = Some(tools.shared_scopes());
+            // Where everything is, made before the first handshake can ask for it.
+            engine.orient = tools.shared_orient();
+            engine.orient_refresh();
             let tools = Arc::new(tools);
             // The editor's draw tools call tools that run on their caller's thread (terrain_edit,
             // model_paint): the engine keeps a way to the handler that doesn't keep it alive.
@@ -996,6 +997,9 @@ fn run_with(mut game: Option<Box<dyn Game>>) -> Result<(), String> {
         engine.clock.set_paused(true);
         engine.script_clock = Some(false);
         engine.logic.set_params(script_params);
+        if searching {
+            engine.user_settings.searched();
+        }
     }
     engine.game = game.take();
     if scripted {
@@ -1034,9 +1038,11 @@ fn run_with(mut game: Option<Box<dyn Game>>) -> Result<(), String> {
             trace_sink::write_crash("engine_error", e, None, Json::Null);
         }
     }
-    // Writes the engine owes (world files, project files, deletes) and answers on the workers
-    // complete first.
-    engine.workers_drain(Duration::from_secs(10));
+    // A mount in progress stops first: its worker stops reading, so the drain does not wait out
+    // a long read, and nothing of it lands. Then the writes the engine owes (world files,
+    // project files, deletes) and answers on the workers complete (the order is held by
+    // `shutdown_stops_a_mount_before_the_workers_drain`).
+    engine.shutdown_workers(Duration::from_secs(10));
     // The player's last settings change, if a write was in flight when they quit.
     engine.finish_settings();
     engine.finish_autosave(true);
@@ -1342,6 +1348,15 @@ struct Engine {
     /// Each session's tool scope, shared with the tools: a playtest calls only what its starter
     /// may (see `toolscope`).
     scopes: Option<Arc<toolscope::Scopes>>,
+    /// The orientation's facts, shared with the tools (see [`orient`]), and what they were made
+    /// at: the store's files revision, the mounts, the count of what is not in the store, and
+    /// whether a project is open.
+    pub(crate) orient: Arc<orient::Shared>,
+    pub(crate) orient_seen: Option<(u64, usize, u64, bool)>,
+    /// The store as the catalogue and the orientation read it, kept by the files that change
+    /// (`catalog::mirror`), and the counts of what is not in the store as last made.
+    pub(crate) catalog_mirror: catalog::mirror::Mirror,
+    pub(crate) orient_unlisted: Option<(u64, project::Tally)>,
     /// The protocol's tool handler, for the editor's draw tools (`Engine::editor_tool`); `None`
     /// in an engine no server was started for.
     tools: Option<std::sync::Weak<tools::Tools>>,
@@ -1389,6 +1404,15 @@ struct Engine {
     /// The model library's disk scan on a worker ([`asset_scan`]).
     assets_scan: asset_scan::ScanState,
     project_deferred: VecDeque<project_engine::Deferred>,
+    /// Calls that read or write the project's store, held while a mount reads the disk and
+    /// handled in order once it has landed ([`project_engine::waits_for_store`]).
+    store_held: VecDeque<tools::Request>,
+    /// Set while the held calls are handled again: they are not held behind themselves.
+    store_releasing: bool,
+    /// A mount's read being taken in a slice a pass ([`project_engine::Landing`]).
+    project_landing: Option<project_engine::Landing>,
+    /// Files a landing looks at in one pass ([`project_engine::LANDING_SLICE`]; tests make it small).
+    landing_slice: usize,
     project_waiters: Vec<project_engine::SyncWaiter>,
     /// Work that needs the engine, in budgeted slices (see [`steps`]).
     steps: steps::Steps,
@@ -1570,6 +1594,10 @@ impl Engine {
             flash_epoch: Instant::now(),
             formats: response::Defaults::new(response::Format::Concise),
             scopes: None,
+            orient: Default::default(),
+            orient_seen: None,
+            catalog_mirror: Default::default(),
+            orient_unlisted: None,
             tools: None,
             project: project::Disk::default(),
             project_retry: Instant::now(),
@@ -1593,6 +1621,10 @@ impl Engine {
             project_syncing: false,
             assets_scan: asset_scan::ScanState::default(),
             project_deferred: VecDeque::new(),
+            store_held: VecDeque::new(),
+            store_releasing: false,
+            project_landing: None,
+            landing_slice: project_engine::LANDING_SLICE,
             project_waiters: Vec::new(),
             steps: steps::Steps::default(),
         })
@@ -2009,7 +2041,7 @@ impl Engine {
         // no time of this machine becomes a tick.
         if let Some(running) = self.script_clock.as_mut() {
             *running = !paused;
-            self.clock_set_by = Some((format!("game:{}", self.game_name), if paused { "pause" } else { "resume" }));
+            self.clock_set_by = Some((format!("game:{}", crate::catalog::token(&self.game_name, crate::catalog::MAX_NAME)), if paused { "pause" } else { "resume" }));
             self.game_clock_told = Some(paused);
             return Some(paused);
         }
@@ -2064,7 +2096,7 @@ impl Engine {
         }
         // (Said even when the clock stood still already: a step cut short by the run's end
         // says who ended it.)
-        self.clock_set_by = Some((format!("game:{}", self.game_name), if paused { "pause" } else { "resume" }));
+        self.clock_set_by = Some((format!("game:{}", crate::catalog::token(&self.game_name, crate::catalog::MAX_NAME)), if paused { "pause" } else { "resume" }));
         self.game_clock_told = Some(paused);
     }
 
@@ -2705,6 +2737,9 @@ impl Engine {
         for w in self.build_waiters.drain(..) {
             let _ = w.reply.send(out());
         }
+        for r in self.store_held.drain(..) {
+            let _ = r.reply.send(out());
+        }
         if let Some(f) = self.fly.take() {
             stream_tools::Fly::abort(f);
         }
@@ -2950,6 +2985,8 @@ impl Engine {
             self.pump_builds(None);
             self.poll_saves();
             self.project_pump();
+            self.project_landing_pump();
+            self.pump_store_held(server);
             self.taste_pump();
             self.disk_pump();
             self.serve_captures();
@@ -3211,6 +3248,8 @@ impl Engine {
             }
             self.poll_saves();
             self.project_pump();
+            self.project_landing_pump();
+            self.pump_store_held(server);
             self.taste_pump();
             self.disk_pump();
             self.serve_captures();
@@ -3243,6 +3282,10 @@ impl Engine {
             let _ = request.reply.send(refused);
             return;
         }
+        // While a mount reads the disk, a call that reads or writes the project's store waits
+        // for it to land, in order: its answer is the one it gets after the landing, never one
+        // that depends on when the worker ran (review 5 of the catalogue lane, finding 1).
+        let Some(request) = self.store_hold(request) else { return };
         // Every command (world edits, model builds, sight, saves, playtests) runs in the default
         // floating-point environment, whatever the frame just drawn (the GPU driver) left behind
         // (rule 6).
@@ -4129,7 +4172,10 @@ impl Engine {
             ("frames_captured", Json::from(self.frames_captured)),
             ("captures", Json::from(self.capture_dir.display().to_string())),
             // The project this engine has open (`--project`, or started in its folder).
-            ("project", self.opened_project.as_ref().map_or(Json::Null, |(path, name)| Json::obj([("name", Json::from(name.as_str())), ("path", Json::from(path.display().to_string()))]))),
+            // (Its name is the project's word, shown as a token; its path is its own folder:
+            // both the project's, as `project_source` says: docs/design/SECURITY.md.)
+            ("project", self.opened_project.as_ref().map_or(Json::Null, |(path, name)| Json::obj([("name", Json::from(crate::catalog::token(name, crate::catalog::MAX_NAME))), ("path", Json::from(path.display().to_string()))]))),
+            ("project_source", Json::from(crate::catalog::NAMES_SOURCE)),
             ("agents", Json::arr(agents)),
             ("clock", self.clock_json()),
             ("swarm", {
@@ -4183,7 +4229,7 @@ impl Engine {
             }
         }
         if let Some(game) = &self.game {
-            info.set("game", Json::obj([("name", Json::from(self.game_name.as_str())), ("status", game.status())]));
+            info.set("game", Json::obj([("name", Json::from(crate::catalog::token(&self.game_name, crate::catalog::MAX_NAME))), ("status", game.status())]));
         }
         // (Compact: the answer is tidied to compact JSON on its way out, and laying it out
         // over lines here first was a second pass over 15 KB on the engine thread.)

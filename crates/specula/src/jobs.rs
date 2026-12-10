@@ -68,6 +68,7 @@ pub enum Kind {
     VfxPreview,
     Playtest,
     SaveGame,
+    ProjectMount,
 }
 
 impl Kind {
@@ -80,6 +81,7 @@ impl Kind {
             Kind::VfxPreview => "vfx_preview",
             Kind::Playtest => "playtest",
             Kind::SaveGame => "save_game",
+            Kind::ProjectMount => "project_mount",
         }
     }
 }

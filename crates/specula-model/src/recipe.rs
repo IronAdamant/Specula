@@ -25,6 +25,8 @@ use crate::style::{MaterialPreset, Style};
 
 /// The recipe format version this crate reads.
 pub const FORMAT_VERSION: u32 = 1;
+/// The longest `about` line a recipe may have, in characters.
+pub const MAX_ABOUT_CHARS: usize = 400;
 // Safety limits. Recipes are agent-written input: every size that drives allocation or time is
 // bounded, and counts are *predicted* before a shape or op is generated, so a hostile recipe
 // gets a structured `Limit` error instead of exhausting memory.
@@ -134,7 +136,7 @@ const JITTER: &[Field] = &[o("offset", Vec3), o("rotate", Vec3), o("scale", Num)
 
 /// A recipe's own fields (the parser refuses any other; [`schema`] says what each is).
 const TOP_FIELDS: &[&str] =
-    &["recipe", "name", "description", "category", "seed", "params", "let", "budget", "lods", "collider", "smooth_angle", "rig", "parts", "finish", "textures", "wind", "edits"];
+    &["recipe", "name", "about", "description", "category", "seed", "params", "let", "budget", "lods", "collider", "smooth_angle", "rig", "parts", "finish", "textures", "wind", "edits"];
 /// A part's fields (likewise).
 const PART_FIELDS: &[&str] =
     &["name", "material", "color", "when", "shape", "include", "generate", "params", "ops", "smooth_angle", "lod_detail", "bones", "blend", "texture", "uv_scale", "note"];
@@ -180,6 +182,8 @@ const SHAPES: &[(&str, &[Field])] = &[
     ("intersection", procgen::CSG_FIELDS),
     ("sdf", procgen::SDF_FIELDS),
     ("figure", procgen::FIGURE_FIELDS),
+    ("homo", procgen::HOMO_FIELDS),
+    ("body", caro::BODY_FIELDS),
     ("form", form::FORM_FIELDS),
 ];
 
@@ -607,9 +611,9 @@ impl Parser<'_> {
                 let mut rows = Vec::with_capacity(items.len());
                 for (i, row) in items.iter().enumerate() {
                     let p = format!("{path}[{i}]");
-                    let cells = self.list(&p, row, "a point [a, b] (2 to 4 numbers)")?;
-                    if !(2..=4).contains(&cells.len()) {
-                        return Err(type_err(&p, "a point with 2 to 4 numbers"));
+                    let cells = self.list(&p, row, "a point [a, b] (2 to 7 numbers)")?;
+                    if !(2..=7).contains(&cells.len()) {
+                        return Err(type_err(&p, "a point with 2 to 7 numbers"));
                     }
                     rows.push(Val::List(cells.iter().enumerate().map(|(k, x)| self.expr(&format!("{p}[{k}]"), x).map(Val::Num)).collect::<Result<_, _>>()?));
                 }
@@ -895,6 +899,16 @@ impl Recipe {
             }
         }
         let get = |k: &str| obj.iter().find(|(n, _)| n == k).map(|(_, v)| v);
+        // One line of what the model is, for whoever reuses it (the project's catalogue shows
+        // it, cut to 120 characters, as the project's words: docs/design/ORIENTATION.md). Built
+        // into nothing.
+        if let Some(v) = get("about") {
+            let line = v.as_str().ok_or_else(|| type_err("about", "a string: one line of what this model is"))?;
+            let n = line.chars().count();
+            if n > MAX_ABOUT_CHARS {
+                return Err(e("about", ErrorCode::OutOfRange, format!("'about' is one line of at most {MAX_ABOUT_CHARS} characters (this one has {n})")).with_numbers(n as f64, MAX_ABOUT_CHARS as f64));
+            }
+        }
         if let Some(v) = get("recipe") {
             if v.as_f64() != Some(FORMAT_VERSION as f64) {
                 return Err(e("recipe", ErrorCode::OutOfRange, format!("unsupported format version (this build reads {FORMAT_VERSION})")));
@@ -1167,12 +1181,25 @@ pub struct BuildParams<'a> {
     pub seed: Option<u64>,
     /// Recipes available to `include`, by name (file stem).
     pub library: Option<&'a BTreeMap<String, String>>,
+    /// What writes a kind's specimen as a recipe, for a scatter item that names a `kind`
+    /// ([`Specimens`]). `None`: such an item is refused.
+    pub specimens: Option<&'a dyn Specimens>,
 }
 
 impl<'a> BuildParams<'a> {
     pub fn new(style: &'a Style) -> BuildParams<'a> {
-        BuildParams { style, values: &[], seed: None, library: None }
+        BuildParams { style, values: &[], seed: None, library: None, specimens: None }
     }
+}
+
+/// Writes one specimen of a kind of the library of sample assets as recipe text
+/// (docs/design/EXEMPLARIA.md: a kind is data, a specimen one seed of it). The modeller knows no
+/// kinds: the engine hands this in, so that a scatter item `{"kind": "grey_wolf", "variants": 8}`
+/// builds a different specimen at each variant's seed.
+pub trait Specimens: std::fmt::Debug {
+    /// The recipe text the kind `name` writes at `seed`, its roles resolved in `style`. Its
+    /// errors carry the kind's own paths (the caller puts the item's path before them).
+    fn specimen(&self, name: &str, seed: u64, style: &Style) -> Result<String, RecipeError>;
 }
 
 /// A built model: LOD meshes, a collider and the material presets its parts use.
@@ -1383,14 +1410,87 @@ fn eval_vars(recipe: &Recipe, values: &[(&str, f64)]) -> Result<BTreeMap<String,
 }
 
 /// Builds an already parsed recipe.
+///
+/// A person's grid is chosen with the charges after its mesh reserved ([`procgen::Owed`]); where
+/// the build's own charges then run past its work, it is tried again with every person whose grid
+/// was chosen lowered (by the square of the shortfall, at least a step), the work of the try that
+/// failed charged to the people's search ([`MAX_PERSON_SEARCH_WORK`]), until it builds, no person
+/// can be lowered, or the search's work is spent (FABRICA.md, "The search's charge").
+///
+/// Named faults, held by tests as they are (review 6 of the person): a greedy search with tries
+/// again, not a budget planned across the recipe's parts, it can refuse where a build fits. Only a
+/// charge refused at the build's own work, or a person refused for its work, is tried again: a
+/// procedural part after a person, refused at the work left, is not. A person for whom no grid
+/// fits the reserve is never lowered (two people with the default levels are refused though they
+/// build given (120, 48)). Lowering is not monotone ((112, 48) is refused at `lods[1]` where
+/// (120, 48) builds). A person lowered here has its first level and collider byte-equal to the
+/// same grid given, but not its lower levels, nor always their count: the coarse rebuild meshes
+/// on half its first grid.
 pub fn build_recipe(recipe: &Recipe, params: &BuildParams) -> Result<Model, RecipeError> {
+    let mut caps: BTreeMap<String, (u32, u32)> = BTreeMap::new();
+    let (mut search, mut attempt) = (0u64, 1u32);
+    loop {
+        let tally = Tally::default();
+        tally.search_work.set(search);
+        tally.attempt.set(attempt);
+        *tally.caps.borrow_mut() = caps.clone();
+        let er = match build_once(recipe, params, &tally) {
+            Err(er) if er.code == ErrorCode::Limit && (er.limit == Some(procgen::MAX_BUILD_WORK as f64) || tally.refused_for_work.get()) => er,
+            done => return done,
+        };
+        let chosen = tally.chosen.take();
+        let people = tally.people.take();
+        search = tally.search_work.get().saturating_add(tally.work.get());
+        let lowerable: Vec<&Chosen> = chosen.iter().filter(|c| c.resolution > c.lowest).collect();
+        if lowerable.is_empty() || search > procgen::MAX_PERSON_SEARCH_WORK {
+            if chosen.is_empty() && attempt == 1 {
+                return Err(er);
+            }
+            // (What was tried and why it stopped, each person named with its grid and why the
+            // search may not lower it: review 6 of the person, its fix 3.)
+            let said: Vec<String> = people
+                .iter()
+                .map(|(path, res, why)| match (why.is_empty(), chosen.iter().find(|c| &c.path == path)) {
+                    (true, Some(c)) if c.resolution <= c.lowest => format!("{path} at resolution {res}, its least"),
+                    (true, _) => format!("{path} at resolution {res}"),
+                    (false, _) => format!("{path} at resolution {res}, {why}"),
+                })
+                .collect();
+            let (why, reason) = if search > procgen::MAX_PERSON_SEARCH_WORK {
+                (format!("the people's search stops at {} work units and had spent {search} (the try in flight may pass it; no try is started past it)", procgen::MAX_PERSON_SEARCH_WORK), crate::error::Reasons::PEOPLE_SEARCH_SPENT)
+            } else {
+                ("none of them may be lowered by the search".to_string(), crate::error::Reasons::PEOPLE_NOT_LOWERABLE)
+            };
+            let message = format!("{}; tried {attempt} time(s) ({}) and {why}: fewer levels of detail (\"lods\", {} here: each costs {} work units a triangle, the first a coarse rebuild of the recipe) or a lower \"resolution\" given to a person costs less", er.message, said.join("; "), recipe.lod_ratios.len(), crate::work::SIMPLIFY_TRIANGLE);
+            let reasons = er.reasons.with(reason);
+            return Err(RecipeError { message, reasons, ..er });
+        }
+        // (By the square of what the try fell short by, a step at least: work grows about as
+        // the square of the grid.)
+        let ratio = match (er.measured, er.limit) {
+            (Some(m), Some(l)) if m > l && l > 0.0 => l / m,
+            _ => 1.0,
+        };
+        let step = crate::homo::RESOLUTION_STEP;
+        for c in lowerable {
+            let target = (f64::from(c.resolution) * ratio.sqrt()) as u32;
+            let by = c.resolution.saturating_sub(target).div_ceil(step).max(1) * step;
+            caps.insert(c.path.clone(), (c.resolution.saturating_sub(by).max(c.lowest), c.meshings));
+        }
+        attempt += 1;
+    }
+}
+
+/// One try of [`build_recipe`], its work counted in `tally`.
+fn build_once(recipe: &Recipe, params: &BuildParams, tally: &Tally) -> Result<Model, RecipeError> {
     let seed = params.seed.unwrap_or(recipe.seed);
     let mut stack = vec![recipe.name.clone()];
-    let tally = Tally::default();
-    let (mut built, vars) = build_parts(recipe, params.values, seed, params, &mut stack, &tally, false)?;
+    let per_point = if recipe.collider == ColliderKind::ConvexHull { crate::work::HULL_POINT } else { crate::work::TIER1_POINT };
+    tally.after.set(After { per_point, levels: recipe.lod_ratios.len() as u64, edits: recipe.edits.len() as u64 });
+    let (mut built, vars) = build_parts(recipe, params.values, seed, params, &mut stack, tally, false)?;
     // (What the parts took: a coarse rebuild of them takes no more, where nothing is procedural.)
     let parts_work = tally.work.get();
-    apply_paint(&recipe.edits, &mut built, params.style, &tally)?;
+    apply_paint(&recipe.edits, &mut built, params.style, tally)?;
     let mut notes = Vec::new();
     let rig = match &recipe.rig {
         Some(def) => Some(build_rig(recipe, def, &Ctx { vars: &vars, style: params.style, seed, tally: &Tally::default(), coarse: false, paint: std::cell::Cell::new([1.0; 4]) })?),
@@ -1412,8 +1512,8 @@ pub fn build_recipe(recipe: &Recipe, params: &BuildParams) -> Result<Model, Reci
         None => Vec::new(),
     };
     let skin = rig.as_ref().map(|(r, _)| (r, &bindings[..]));
-    charge(&tally, "parts", built.iter().map(|b| b.shape.positions.len() as u64).sum::<u64>() * crate::work::ASSEMBLE_VERTEX)?;
-    let (lod0, assembled) = assemble_counted(&built.iter().map(|b| (&b.shape, b)).collect::<Vec<_>>(), skin);
+    charge(tally, "parts", built.iter().map(|b| b.shape.positions.len() as u64).sum::<u64>() * crate::work::ASSEMBLE_VERTEX)?;
+    let (lod0, assembled) = assemble_counted(&built.iter().map(|b| (&b.shape, b)).collect::<Vec<_>>(), skin, tally, "parts")?;
     lod0.validate().map_err(|er| e("parts", ErrorCode::InvalidMesh, er.to_string()))?;
     if lod0.triangle_count() == 0 {
         return Err(e("parts", ErrorCode::Geometry, "the model has no triangles (every part switched off?)"));
@@ -1459,7 +1559,7 @@ pub fn build_recipe(recipe: &Recipe, params: &BuildParams) -> Result<Model, Reci
     let mut coarse = CoarseOnce::default();
     let procedural = recipe.parts.iter().any(|p| match &p.source {
         Source::Generate(_) => true,
-        Source::Shape(n) => matches!(n.op.as_str(), "union" | "difference" | "intersection" | "sdf" | "figure"),
+        Source::Shape(n) => matches!(n.op.as_str(), "union" | "difference" | "intersection" | "sdf" | "figure" | "body" | "homo"),
         Source::Include { .. } => false,
     });
     for (i, &ratio) in recipe.lod_ratios.iter().enumerate() {
@@ -1469,7 +1569,7 @@ pub fn build_recipe(recipe: &Recipe, params: &BuildParams) -> Result<Model, Reci
         // a switch for nothing (parts kept with lod_detail 0 can make a model irreducible).
         let saves = |m: &MeshData| m.triangle_count() > 0 && m.triangle_count() as f32 <= 0.9 * prev as f32;
         if i == 0 && procedural {
-            if let Some(mesh) = coarse.get_or_init(recipe, params, seed, &built, skin, &lods[0], &tally)? {
+            if let Some(mesh) = coarse.get_or_init(recipe, params, seed, &built, skin, &lods[0], tally)? {
                 if saves(&mesh) {
                     coarse_used = true;
                     notes.push(format!("lods[{i}] ({ratio}): {COARSE_NOTE}, {} triangles (procedural parts)", mesh.triangle_count()));
@@ -1479,13 +1579,13 @@ pub fn build_recipe(recipe: &Recipe, params: &BuildParams) -> Result<Model, Reci
                 }
             }
         }
-        charge(&tally, &format!("lods[{i}]"), inputs.iter().map(|p| p.shape.triangle_count() as u64).sum::<u64>() * crate::work::SIMPLIFY_TRIANGLE)?;
+        charge(tally, &format!("lods[{i}]"), inputs.iter().map(|p| p.shape.triangle_count() as u64).sum::<u64>() * crate::work::SIMPLIFY_TRIANGLE)?;
         tally.simplified.set(tally.simplified.get() + 1);
         let simplified = match lod::simplify(&inputs, ratio, bounds.min, extent) {
             None => Err("no simplification keeps every part within tolerance"),
             Some((shapes, _cell)) => {
                 let pairs: Vec<(&Shape, &BuiltPart)> = shapes.iter().zip(&built).collect();
-                let mesh = assemble(&pairs, skin);
+                let mesh = assemble(&pairs, skin, tally, &format!("lods[{i}]"))?;
                 mesh.validate().map_err(|er| e(&format!("lods[{i}]"), ErrorCode::InvalidMesh, er.to_string()))?;
                 if saves(&mesh) { Ok(mesh) } else { Err("saves under 10% over the previous LOD") }
             }
@@ -1494,7 +1594,7 @@ pub fn build_recipe(recipe: &Recipe, params: &BuildParams) -> Result<Model, Reci
             Ok(mesh) => mesh,
             // Clustering can't reduce small bevelled parts (each part's cell is capped by its
             // size): try the recipe rebuilt coarse instead, once, as the far level.
-            Err(why) => match if coarse_used { None } else { coarse.get_or_init(recipe, params, seed, &built, skin, &lods[0], &tally)? } {
+            Err(why) => match if coarse_used { None } else { coarse.get_or_init(recipe, params, seed, &built, skin, &lods[0], tally)? } {
                 Some(mesh) if saves(&mesh) => {
                     coarse_used = true;
                     notes.push(format!("lods[{i}] ({ratio}): {COARSE_NOTE}, {} triangles (clustering: {why})", mesh.triangle_count()));
@@ -1509,11 +1609,10 @@ pub fn build_recipe(recipe: &Recipe, params: &BuildParams) -> Result<Model, Reci
         lods.push(mesh);
         ratios.push(ratio);
     }
-    let per_point = if recipe.collider == ColliderKind::ConvexHull { crate::work::HULL_POINT } else { crate::work::TIER1_POINT };
-    charge(&tally, "collider", lods[0].positions.len() as u64 * per_point)?;
+    charge(tally, "collider", lods[0].positions.len() as u64 * per_point)?;
     let (collider, note) = collider::fit(recipe.collider, &lods[0].positions);
     // A cancel during the fit (it stops early) fails here.
-    charge(&tally, "collider", 0)?;
+    charge(tally, "collider", 0)?;
     notes.extend(note);
     notes.extend(tally.notes.take());
     let mut materials = Vec::new();
@@ -1730,6 +1829,30 @@ struct Tally {
     terrain_transform: std::cell::Cell<Option<Affine>>,
     /// Boolean and texture work spent so far (all budgets are per build).
     work: std::cell::Cell<u64>,
+    /// Work spent finding a person's grid on meshes not used, against its own limit
+    /// ([`procgen::MAX_PERSON_SEARCH_WORK`]).
+    search_work: std::cell::Cell<u64>,
+    /// What follows the parts' meshes in this build, for a person's grid search to reserve
+    /// ([`procgen::Owed`]): the collider's charge a point, the levels of detail, the paint edits
+    /// (all 0 where no recipe is known).
+    after: std::cell::Cell<After>,
+    /// The positions and triangles of the pieces the parts made so far (an include's by its own
+    /// parts), and the coarse rebuild the people among them are estimated to cost: what the parts
+    /// before a person still owe after their meshes.
+    made_vertices: std::cell::Cell<u64>,
+    made_triangles: std::cell::Cell<u64>,
+    coarse_owed: std::cell::Cell<u64>,
+    /// Which try of the build this is, and the grids an earlier try lowered people to (a path:
+    /// the grid, and the meshings made for it so far) ([`build_recipe`]).
+    attempt: std::cell::Cell<u32>,
+    caps: std::cell::RefCell<BTreeMap<String, (u32, u32)>>,
+    /// The people whose grid this try chose within the reserve, and whether a person was refused
+    /// for its work.
+    chosen: std::cell::RefCell<Vec<Chosen>>,
+    refused_for_work: std::cell::Cell<bool>,
+    /// Every person this try meshed (or refused): its path, its grid, and why the build may not
+    /// lower it (empty where it is in `chosen`), for the build's refusal.
+    people: std::cell::RefCell<Vec<(String, u32, &'static str)>>,
     /// What the shape being built noted of how round it is, until it has a slot.
     round_notes: std::cell::RefCell<Vec<crate::facet::Note>>,
     /// The round shapes so far, each on its slot, with what has been done to them since
@@ -1762,6 +1885,29 @@ struct Tally {
     simplified: std::cell::Cell<u64>,
     /// The coarse rebuild: 0 not made, 1 made whole, 2 stopped part way.
     coarse: std::cell::Cell<u8>,
+    /// Every person the build made, by its shape's path (tests: what pins [`persons`] to it).
+    #[cfg(test)]
+    homos: std::cell::RefCell<Vec<(String, crate::homo::Homo)>>,
+}
+
+/// What follows the parts' meshes in a build ([`Tally::after`]).
+#[derive(Clone, Copy, Debug, Default)]
+struct After {
+    /// The collider's charge for each vertex of the first level as assembled.
+    per_point: u64,
+    /// The recipe's levels of detail, and its paint edits.
+    levels: u64,
+    edits: u64,
+}
+
+/// A person whose grid a try of the build chose ([`Tally::chosen`]).
+#[derive(Clone, Debug)]
+struct Chosen {
+    path: String,
+    resolution: u32,
+    /// The least grid it may be lowered to, and the meshings made for it so far.
+    lowest: u32,
+    meshings: u32,
 }
 
 /// Most notes the parts of one build add to its model's ([`Tally::note`]).
@@ -2069,7 +2215,7 @@ fn coarse_level(recipe: &Recipe, params: &BuildParams, seed: u64, built: &[Built
         return Ok(None);
     }
     let pairs: Vec<(&Shape, &BuiltPart)> = coarse.iter().map(|c| &c.shape).zip(built).collect();
-    let mesh = assemble(&pairs, skin);
+    let mesh = assemble(&pairs, skin, main, "lods")?;
     if mesh.validate().is_err() {
         return Ok(None);
     }
@@ -2098,21 +2244,74 @@ struct BuiltPart {
     blend: Option<f32>,
     /// Box-projected UVs at this many metres per repeat (textured parts).
     uv_scale: Option<f32>,
+    /// A body's field, where this part is one: its mesh's vertex normals are the field's.
+    field: Option<FieldNormals>,
+}
+
+/// A body's field kept with its part (DISTANCE_FIELDS.md 7.10): every level's vertex normals
+/// are the field's slope at the vertex, not its faces'. `to_part` is the transform from the
+/// field's frame to the part's, the part's operations and the recipe's `finish` as they are
+/// followed ([`Ctx::terrain_transform`]); where one cannot be followed (anything but a move,
+/// a turn, a scale or a mirror), the part keeps its faces' normals.
+#[derive(Clone, Debug)]
+struct FieldNormals {
+    flesh: std::sync::Arc<crate::caro::Flesh>,
+    to_part: Affine,
+}
+
+impl FieldNormals {
+    /// The field's normals on `m`'s vertices, and its tangents (where it has any) made square
+    /// to them again. Charged to `tally` before it is done ([`crate::work`]): finding the parts
+    /// near every vertex first, then each vertex's six samples over its list before they are
+    /// taken; past the build's work it fails as any build does, at `path`.
+    fn shade(&self, m: &mut MeshData, tally: &Tally, path: &str) -> Result<(), RecipeError> {
+        charge(tally, path, (m.positions.len() as u64).saturating_mul(crate::sdf::body_normal_near_cost(&self.flesh)))?;
+        let a = &self.to_part;
+        let col = a.cols.map(|c| c.map(f64::from));
+        let cross = |u: [f64; 3], v: [f64; 3]| [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+        let dot = |u: [f64; 3], v: [f64; 3]| u[0] * v[0] + u[1] * v[1] + u[2] * v[2];
+        // The inverse's rows are the cofactors over the determinant.
+        let cof = [cross(col[1], col[2]), cross(col[2], col[0]), cross(col[0], col[1])];
+        let det = dot(col[0], cof[0]);
+        if det.is_nan() || det.abs() <= 1e-12 {
+            return Ok(());
+        }
+        let mut near = Vec::new();
+        for (i, y) in m.positions.iter().enumerate() {
+            let d = [f64::from(y[0]) - f64::from(a.t[0]), f64::from(y[1]) - f64::from(a.t[1]), f64::from(y[2]) - f64::from(a.t[2])];
+            let x = [dot(cof[0], d) / det, dot(cof[1], d) / det, dot(cof[2], d) / det];
+            self.flesh.normal_near(x, &mut near);
+            charge(tally, path, crate::sdf::body_normal_cost(&self.flesh, &near))?;
+            if let Some(g) = self.flesh.normal_among(x, &near) {
+                m.normals[i] = a.apply_normal(g);
+            }
+        }
+        for (t, n) in m.tangents.iter_mut().zip(&m.normals) {
+            let along = t[0] * n[0] + t[1] * n[1] + t[2] * n[2];
+            let s = math3::normalize([t[0] - along * n[0], t[1] - along * n[1], t[2] - along * n[2]]);
+            (t[0], t[1], t[2]) = (s[0], s[1], s[2]);
+        }
+        Ok(())
+    }
 }
 
 /// Meshes every part and merges them by material. With a rig, each part's vertices are bound
-/// to its bones (`skin.1[k]` belongs to `parts[k]`).
-fn assemble(parts: &[(&Shape, &BuiltPart)], skin: Option<(&Rig, &[Binding])>) -> MeshData {
-    assemble_counted(parts, skin).0
+/// to its bones (`skin.1[k]` belongs to `parts[k]`). A body's normals are charged to `tally`
+/// ([`FieldNormals::shade`], at `path`).
+fn assemble(parts: &[(&Shape, &BuiltPart)], skin: Option<(&Rig, &[Binding])>, tally: &Tally, path: &str) -> Result<MeshData, RecipeError> {
+    Ok(assemble_counted(parts, skin, tally, path)?.0)
 }
 
 /// [`assemble`], with each part's vertices as assembled (split where its faces turn past its
 /// smooth angle and at its texture's seams).
-fn assemble_counted(parts: &[(&Shape, &BuiltPart)], skin: Option<(&Rig, &[Binding])>) -> (MeshData, Vec<usize>) {
+fn assemble_counted(parts: &[(&Shape, &BuiltPart)], skin: Option<(&Rig, &[Binding])>, tally: &Tally, path: &str) -> Result<(MeshData, Vec<usize>), RecipeError> {
     let mut mesh = MeshData::default();
     let mut counts = Vec::with_capacity(parts.len());
     for (k, (shape, info)) in parts.iter().enumerate() {
         let mut m = shape.finalize_with_uvs(info.smooth_angle, &info.material, info.uv_scale);
+        if let Some(field) = &info.field {
+            field.shade(&mut m, tally, path)?;
+        }
         if let Some((rig, binds)) = skin {
             let (j, w) = if binds[k].radii.is_empty() {
                 rig.bind(&m.positions, &binds[k].bones, binds[k].blend)
@@ -2126,14 +2325,11 @@ fn assemble_counted(parts: &[(&Shape, &BuiltPart)], skin: Option<(&Rig, &[Bindin
         mesh.merge(&m);
     }
     mesh.group_by_material();
-    (mesh, counts)
+    Ok((mesh, counts))
 }
 
-fn stream_seed(seed: u64, stream: &str) -> u64 {
-    let mut h = StableHasher::with_seed(seed);
-    h.write_str(stream);
-    h.finish()
-}
+// (One scheme for every stream drawn by name: the core's, which a kind's numbers use too.)
+pub(crate) use specula_core::hash::stream_seed;
 
 /// Resolves parameters and lets, then builds every enabled part (with includes expanded) and
 /// applies `finish`.
@@ -2166,10 +2362,8 @@ fn build_parts(
     // the ops of every part and `finish` it passes through on the way out.
     let had_before = tally.terrain.borrow().is_some();
     for part in &recipe.parts {
-        if let Some(w) = &part.when {
-            if ctx.eval(w, &format!("{}.when", part.path))? == 0.0 {
-                continue;
-            }
+        if !ctx.part_on(part)? {
+            continue;
         }
         let had = tally.terrain.borrow().is_some();
         let made_mark = tally.made.borrow().len();
@@ -2192,7 +2386,9 @@ fn build_parts(
                     Some(x) => smooth_of(x, &format!("{}.smooth_angle", part.path))?,
                     None => default_smooth,
                 };
-                vec![BuiltPart { shape, material, smooth_angle: smooth, lod_detail: 1.0, bones: Vec::new(), blend: None, uv_scale: None }]
+                // A body's field goes with its mesh, for its normals (7.10).
+                let field = if node.op == "body" { Some(FieldNormals { flesh: std::sync::Arc::new(ctx.body_plan(node)?.flesh), to_part: Affine::IDENTITY }) } else { None };
+                vec![BuiltPart { shape, material, smooth_angle: smooth, lod_detail: 1.0, bones: Vec::new(), blend: None, uv_scale: None, field }]
             }
             Source::Include { asset, params: inc_params } => {
                 let path = format!("{}.include", part.path);
@@ -2294,6 +2490,7 @@ fn build_parts(
             for (i, op) in part.ops.iter().enumerate() {
                 ctx.apply(&mut piece.shape, op, stream_seed(pseed, &format!("op{i}")))?;
             }
+            follow_field(&ctx, piece, &part.ops);
         }
         if !had {
             match &part.source {
@@ -2316,6 +2513,11 @@ fn build_parts(
                 tally.terrain_transform.set(ctx.terrain_transform(&part.ops, tally.terrain_transform.get()));
             }
         }
+        // (What the parts before a person owe after their meshes: [`procgen::Owed`].)
+        if !matches!(part.source, Source::Include { .. }) {
+            tally.made_vertices.set(tally.made_vertices.get().saturating_add(pieces.iter().map(|p| p.shape.positions.len() as u64).sum()));
+            tally.made_triangles.set(tally.made_triangles.get().saturating_add(pieces.iter().map(|p| p.shape.triangle_count() as u64).sum()));
+        }
         out.extend(pieces);
     }
     for (i, op) in recipe.finish.iter().enumerate() {
@@ -2323,10 +2525,21 @@ fn build_parts(
             ctx.apply(&mut piece.shape, op, stream_seed(seed, &format!("finish{i}/{k}")))?;
         }
     }
+    for piece in &mut out {
+        follow_field(&ctx, piece, &recipe.finish);
+    }
     if !had_before && tally.terrain.borrow().is_some() {
         tally.terrain_transform.set(ctx.terrain_transform(&recipe.finish, tally.terrain_transform.get()));
     }
     Ok((out, vars))
+}
+
+/// A body part's field follows the operations `ops` made on its mesh, or is let go where one
+/// cannot be followed (the part then keeps its faces' normals).
+fn follow_field(ctx: &Ctx, piece: &mut BuiltPart, ops: &[Node]) {
+    if let Some(f) = piece.field.take() {
+        piece.field = ctx.terrain_transform(ops, Some(f.to_part)).map(|to_part| FieldNormals { to_part, ..f });
+    }
 }
 
 struct Ctx<'a> {
@@ -2629,6 +2842,15 @@ impl Ctx<'_> {
         Ok(pts)
     }
 
+    /// Whether the build makes a part: not when its `when` is 0. The one place the rule is read:
+    /// the build and [`persons`] both call it.
+    fn part_on(&self, part: &PartDef) -> Result<bool, RecipeError> {
+        match &part.when {
+            Some(w) => Ok(self.eval(w, &format!("{}.when", part.path))? != 0.0),
+            None => Ok(true),
+        }
+    }
+
     /// Builds a shape: its triangle count is predicted (an upper bound) and checked against the
     /// part and model limits before any geometry is generated.
     fn shape(&self, n: &Node) -> Result<Shape, RecipeError> {
@@ -2838,7 +3060,7 @@ impl Ctx<'_> {
                 )
             }
             "union" | "difference" | "intersection" => return self.csg_shape(n),
-            "sdf" | "figure" => return self.sdf_shape(n),
+            "sdf" | "figure" | "body" | "homo" => return self.sdf_shape(n),
             "form" => return self.form_shape(n),
             other => return Err(e(&n.path, ErrorCode::UnknownOp, format!("unknown shape '{other}'"))),
         };
@@ -3155,11 +3377,95 @@ fn smooth_path(path: &[V3], scales: &[f32], smooth: u32, closed: bool) -> (Vec<V
     (out, sc)
 }
 
+/// The flesh a `body` shape (`{"op": "body", ...}`, as [`crate::homo::Homo::recipe`] writes it)
+/// builds, as a build makes it, and its bones' names in the numbering
+/// [`crate::caro::PartOf::Bone`] uses (a mirrored bone's twin after it, named `_r`): what a
+/// check of the field reads, with no mesh. The shape is checked as a recipe's is; it may name
+/// no variables.
+pub(crate) fn body_flesh(shape: &Json) -> Result<(crate::caro::Flesh, Vec<String>), RecipeError> {
+    let style = Style::default();
+    let vars = BTreeMap::new();
+    let tally = Tally::default();
+    let ctx = Ctx { vars: &vars, style: &style, seed: 0, tally: &tally, coarse: false, paint: std::cell::Cell::new([1.0; 4]) };
+    let parser = Parser { style: &style, known: BTreeSet::new() };
+    let node = parser.node("shape", shape, "body", caro::BODY_FIELDS, true)?;
+    let plan = ctx.body_plan(&node)?;
+    Ok((plan.flesh, plan.defs.into_iter().map(|d| d.name).collect()))
+}
+
+/// A person a recipe's part makes (`{"op": "homo", ...}` as the part's own shape), resolved as a
+/// build resolves it ([`persons`]).
+#[derive(Clone, Debug)]
+pub struct PersonPart {
+    /// The part's name.
+    pub part: String,
+    /// The shape's path in the recipe (`parts[0].shape`).
+    pub path: String,
+    /// The person, at rest: its numbers as the build reads them.
+    pub homo: crate::homo::Homo,
+    /// What moves the person away from its own frame in the model (the part's `ops` and the
+    /// shape's own placing fields, by name): empty when the body's frame is the model's.
+    pub moved_by: Vec<String>,
+}
+
+/// The shape fields that place or reshape an SDF node in the model (`sdf_node!`'s shared fields
+/// but its colour): a person carrying one is not in its own frame.
+const PLACING: [&str; 12] = ["at", "rotate", "scale", "stretch", "mirror", "repeat", "elongate", "twist", "bend", "round", "shell", "displace"];
+
+/// A person part the build does not make: its `when` is 0 at the values asked.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NotBuilt {
+    /// The part's name.
+    pub part: String,
+    /// The path of the `when` that switched it off (`parts[1].when`).
+    pub when: String,
+}
+
+/// The people a recipe makes ([`persons`]).
+#[derive(Clone, Debug)]
+pub struct Persons {
+    /// The people the build makes, in the recipe's order.
+    pub people: Vec<PersonPart>,
+    /// The person parts it does not make, with the `when` that says so.
+    pub not_built: Vec<NotBuilt>,
+    /// Whether the recipe binds a skin (`rig`).
+    pub skinned: bool,
+}
+
+/// The people a recipe's parts make as their own shape, found by the build's own decisions: a part
+/// whose `when` is 0 is not built ([`Ctx::part_on`], listed in `not_built`), and each person is
+/// resolved by the build's own [`Ctx::person`] at the build's seed (`seed`, else the recipe's), so
+/// a recipe the build refuses for a person (a `smooth` past the widest join among them) is refused
+/// here with the build's error. A person inside a boolean, a generator or an include is not
+/// looked for.
+pub fn persons(recipe: &Recipe, values: &[(&str, f64)], seed: Option<u64>, style: &Style) -> Result<Persons, RecipeError> {
+    let vars = eval_vars(recipe, values)?;
+    let tally = Tally::default();
+    let ctx = Ctx { vars: &vars, style, seed: seed.unwrap_or(recipe.seed), tally: &tally, coarse: false, paint: std::cell::Cell::new([1.0; 4]) };
+    let (mut people, mut not_built) = (Vec::new(), Vec::new());
+    for part in &recipe.parts {
+        let Source::Shape(n) = &part.source else { continue };
+        if n.op != "homo" {
+            continue;
+        }
+        if !ctx.part_on(part)? {
+            not_built.push(NotBuilt { part: part.name.clone(), when: format!("{}.when", part.path) });
+            continue;
+        }
+        let (_, homo, _, _) = ctx.person(n)?;
+        let mut moved_by: Vec<String> = part.ops.iter().map(|o| format!("ops.{}", o.op)).collect();
+        moved_by.extend(PLACING.iter().filter(|f| n.get(f).is_some()).map(|f| (*f).to_string()));
+        people.push(PersonPart { part: part.name.clone(), path: n.path.clone(), homo, moved_by });
+    }
+    Ok(Persons { people, not_built, skinned: recipe.rig.is_some() })
+}
+
+mod caro;
 mod form;
 mod procgen;
 mod schema;
 pub use schema::{schema, SCHEMA_EXAMPLE, SCHEMA_FIRST_BYTES};
-pub use procgen::{generator_names, sdf_names};
+pub use procgen::{generator_names, sdf_names, MAX_BUILD_WORK, MAX_KIND_VARIANTS, MAX_PERSON_SEARCH_WORK};
 
 #[cfg(test)]
 mod tests;

@@ -100,6 +100,7 @@ pub const FAMILIES: &[Family] = &[
     fam("editor", "the window's human editor: what it shows, and driving it as the human (owner)", &["editor_"], &[]),
     fam("security", "the input monitor: keyboard, clipboard and screen takeovers, frozen sessions, swarm pauses (lead, owner)", &["security_"], &[]),
     fam("sprite", "2D from the same source: a model and its clips baked into a sprite sheet with alpha and frame data", &["sprite_"], &[]),
+    fam("exemplar", "the library of sample assets: kinds made by code from measured numbers, a seed a specimen; a copy taken into the project", &["exemplar_"], &[]),
 ];
 
 /// The catalog line of the hosted game's family.
@@ -176,6 +177,7 @@ pub(crate) const BRIEFS: &[(&str, &str)] = &[
     ("sight_orbit", "turntable contact sheet of one entity"),
     ("sight_compare", "before/after diff of the world"),
     ("sight_query", "one entity's screen facts, no image"),
+    ("sight_nodes", "a person recipe's named nodes and links as numbers"),
     ("camera_set", "make a named camera (fixed or following)"),
     ("camera_list", "named cameras"),
     ("camera_delete", "delete named cameras"),
@@ -275,6 +277,7 @@ pub(crate) const BRIEFS: &[(&str, &str)] = &[
     ("lex_session", "saved simulation runs"),
     ("lex_live", "run a rule set live in the engine"),
     ("project_list", "the game's text files"),
+    ("project_catalog", "what the project holds, with snippets to reuse"),
     ("project_read", "a project file's text and version"),
     ("project_write", "write a whole project file"),
     ("project_patch", "edit a project file with ops"),
@@ -367,6 +370,9 @@ pub(crate) const BRIEFS: &[(&str, &str)] = &[
     ("logic_input", "hold a module's input actions"),
     ("logic_hook", "call a module's native hook"),
     ("sprite_bake", "a model and its clips as a 2D sprite sheet"),
+    ("exemplar_list", "sample assets: every kind in one short answer"),
+    ("exemplar_get", "one kind; with a seed, the specimen it draws"),
+    ("exemplar_take", "copy a kind into the project, to build by seed"),
 ];
 
 /// Longest a derived brief (a game's tools) may be.

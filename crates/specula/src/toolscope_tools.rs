@@ -185,7 +185,13 @@ pub(crate) fn call(tools: &Tools, session: &SessionInfo, name: &str, args: &Json
         }
     }
     match name {
-        "tools_catalog" => return catalog(scopes, session, args),
+        "tools_catalog" => {
+            // The first answer, nothing asked: where everything is comes first
+            // (docs/design/ORIENTATION.md), and the session is told it.
+            let first = args.as_object().is_none_or(|o| o.iter().all(|(_, v)| v.is_null()));
+            let out = catalog(scopes, session, args);
+            return if first && !out.is_error { with_orientation(tools, session, out) } else { out };
+        }
         "tools_activate" => return activate(scopes, session, args),
         "tools_deactivate" => return deactivate(scopes, session, args),
         "tools_invoke" => return invoke(tools, session, args),
@@ -245,6 +251,15 @@ fn hello(tools: &Tools, session: &SessionInfo, args: &Json) -> ToolOutput {
         }
     }
     out
+}
+
+/// `out` (the catalogue's first answer) with `orientation` first.
+fn with_orientation(tools: &Tools, session: &SessionInfo, out: ToolOutput) -> ToolOutput {
+    let Some(Content::Text(text)) = out.content.first() else { return out };
+    let Ok(Json::Obj(fields)) = Json::parse(text) else { return out };
+    let mut all = vec![("orientation".to_owned(), Json::from(tools.orient.tell(&session.id, "")))];
+    all.extend(fields);
+    ToolOutput::text(Json::Obj(all).to_string())
 }
 
 fn catalog(scopes: &Scopes, session: &SessionInfo, args: &Json) -> ToolOutput {
