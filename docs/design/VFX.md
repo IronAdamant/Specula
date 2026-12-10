@@ -528,41 +528,91 @@ texels would read closer for four times the cost, so the check keeps 8.
 one-time 180 ms to decode the built-in textures; a lightning bolt (`bolt` in the pictures) about a second. **The
 ceiling is said before the work:** `pictura::estimate` must be at most `MAX_WORK`, **55 million units**; past it the
 effect is refused as unverifiable (`flash_unverified`, with `estimate` and `max_work`), and so is one whose windows
-add up to more than 24 s of frames. **The estimate comes from the effect's own extent at the check's own view**
-(2026-11-28; before, it charged every frame the full fill cap, 25 times a thin beam's work, and refused the plain
-single-stroke beam at 60 million: it is 14 million now): frame by frame over the frames the check draws, the
-evaluator's work in closed form (each emitter's visits and particles alive then, at its own cost per particle); the
-texels drawn and the texels watched from the particles themselves, sampled ten times a second (each emitter's texel
-box and the texels its quads can write, a texture's share of texels opaque enough to be written, the fill cap's
-thinning), between samples grown by how far its particles can move and what it can have given birth to, and from the
-emitter's reach where nothing was sampled; a window's first frame watches the whole view. The sampling costs about a
-sixth of the evaluation, and is skipped for an effect whose evaluation alone is over the ceiling. **It is never under
-the work done, and within a factor of 10 of it where the work is a tenth of the ceiling or more (where it refuses),
-within 20 below**: the stated factors are what is measured (2026-11-28): over the particle lane's set (built-ins,
-24 random effects, the review's beams, the full view) 1.38 to 3.35 at a tenth of the ceiling or more and up to 5.44
-below; over the library's words at their defaults and every corner (1,915 sets, 2026-11-28), least 1.22, median
-2.29; at a tenth of the ceiling or more (663 sets) 1.31 least, 2.15 median, **8.77 greatest** (a fire of radius 5
-and size 10 laid flat, whose sheets live up to ten seconds, fewer drawn, while the estimate's draw part stays at the
-fill cap: the factor was 8 until then); 19.0 below (a small effect's reach, with worst-case speeds, is drawn far
-smaller than the box watched). A check still stops itself at the ceiling whatever the estimate said.
-A particle's texels are charged as the share of its texture's frame the view can show, of its whole quad: an
-unstretched quad by the rings of its frame its visible part reaches; a flat or stretched one, whose visible part is
-not known, by its frame's whole share of its whole quad, up to its box in the view. (The factor was 5 and 16 until a smoke corner whose few puffs were each larger than the
-view, which showed their fuller middles, was found estimated at 12.88 M for 13.83 M of work.)
-(`pictura::tests::the_estimate_bounds_the_work`, `specula-effectus`
-`the_measured_checks_estimate_holds_over_the_library`, every corner in the ignored
-`the_measured_checks_estimate_holds_over_every_corner`). The ceiling also holds while a check runs: one whose work
-passes it stops and is unverified (`a_check_stops_at_the_ceiling_while_it_runs`). `Measured::work_parts` and
-`pictura::estimate_parts` give both by their parts (evaluated, drawn, watched). On the Intel reference without other
-load: not measured. (It was 300 million, about 11 to 16 s here, until 2026-11-27.)
-**The estimate still depends on the seed** (open, the lead's decision): it samples one instance's own particles,
-and a particle's stream is keyed by its emitter's name and the instance's seed, so another seed's particles can
-take more work than the estimate said (a fire at radius 5, height 3 and size 10 was estimated at 55.2 to 56.2 M
-over seeds against the 55 M ceiling). A bound over every seed from the emitters' declared ranges alone (each
-emitter's most particles visited at the frame's keep, by the stride the evaluator steps by, times the most texels
-its largest particle can write at the nearest depth its reach allows) was measured on 2026-12-11 and refuses nine
-of the library's words at their defaults (smoke 89 M, explosion and its aliases blast and boom 98 M, sparks 147 M, welding 58 M, campfire 130 M,
-bonfire 258 M, grenade 65 M: 7.5 to 77 times their work), so it is not built.
+add up to more than 24 s of frames. **The estimate is a closed form at the check's own view, the same at every
+seed** (2026-12-11, F2 of the effects lane's triage; built, not reviewed). Frame by frame over the frames the check
+draws, at each of its views: the evaluator's work in closed form (each emitter's visits and particles alive then, at
+its own cost per particle); the texels drawn, for each emitter alive, as the most particles the evaluator can give at
+the engine's thinning of that frame (`pictura::drawn_bound`: a stream's indices over its longest life,
+`((to − from)·rate + 3) / stride + 1`, and its bursts' alive cycles, `cycles × count / stride + 1`, by the
+power-of-two stride `rarus::stride(keep)` the evaluator steps by; each birth all its particles) times the texels one
+particle writes **on the mean** (`particle_texels`: its root-mean-square size and streak at the view's centre depth,
+widened to `MIN_TEXELS`, a texel of rounding each way, half again for the particles nearer the eye) times the share of
+its texture a particle at its peak alpha writes, plus one; the frame's particles held to the evaluator's 12,000, the
+emitters whose particles write the most charged first; and the texels watched, the projected reach of every emitter
+alive then or the frame before, plus the watch's cells (a window's first frame watches the whole view). Nothing in it
+reads a particle, so it is the same value whatever the instance's seed or its emitters' names. Until then it sampled
+one instance's own particles ten times a second, and whether a composition was called unverifiable changed with the
+seed (twelve fire corners at radius 5 or 0.03, height 3 and size 10 were estimated at 55.2 to 56.2 M at one seed and
+under the 55 M ceiling at another).
+
+**It is an estimate held by tests, not a proven bound; the run's stop bounds the check's time.** One particle may
+write more than its emitter's mean, so the drawn part is not a bound on one frame; only its count of particles is
+(`pictura::tests::the_estimates_count_bounds_the_particles_drawn`, frame by frame and emitter by emitter). A check
+stops itself once its work passes the ceiling whatever the estimate said, and is answered unverified
+(`the_runs_stop_answers_unverified_when_the_estimate_is_short`: an estimate given as one unit, a ceiling at a third of
+the work; `a_check_stops_at_the_ceiling_while_it_runs`). Held: every word of the library at its defaults estimates bit
+for bit the same at eight seeds (seeds made as a game's instances key them, each emitter's name suffixed:
+`the_measured_checks_estimate_is_the_same_at_every_seed`); at those eight seeds every word and the three fire corners
+below are never estimated under their work (`the_measured_checks_estimate_is_never_under_the_work_at_eight_seeds`),
+and the three corners are verifiable at every seed alike (`the_fire_corners_are_verifiable_at_every_seed`).
+
+| set (at its defaults unless given) | estimate, every seed | work, least to greatest of 8 seeds | estimate over work |
+|---|---|---|---|
+| fire, brazier | 10.27 M | 0.96 to 1.03 M | 9.96 to 10.72 |
+| smoke | 36.10 M | 10.21 to 11.84 M | 3.05 to 3.54 |
+| steam | 13.78 M | 2.36 to 2.68 M | 5.14 to 5.84 |
+| explosion, blast, boom | 13.90 M | 6.94 to 7.85 M | 1.77 to 2.00 |
+| sparks | 6.37 M | 1.67 to 1.91 M | 3.34 to 3.80 |
+| welding | 5.13 M | 0.80 to 0.91 M | 5.61 to 6.39 |
+| embers | 8.12 M | 1.21 to 1.37 M | 5.91 to 6.73 |
+| motes, aura | 7.58 M | 0.83 to 0.95 M | 8.02 to 9.12 |
+| trail, ghost_trail | 7.47 M | 1.16 to 1.19 M | 6.25 to 6.45 |
+| dust_puff | 8.32 M | 1.62 to 2.04 M | 4.09 to 5.14 |
+| impact, hit | 3.51 M | 0.65 to 0.82 M | 4.29 to 5.39 |
+| blood_hit | 8.55 M | 0.69 to 0.75 M | 11.37 to 12.48 |
+| torch | 9.56 M | 0.79 to 0.83 M | 11.59 to 12.11 |
+| campfire | 21.50 M | 4.26 to 5.03 M | 4.27 to 5.04 |
+| bonfire | 47.84 M | 15.03 to 16.78 M | 2.85 to 3.18 |
+| grenade | 9.93 M | 3.34 to 3.65 M | 2.72 to 2.97 |
+| glimmer | 7.51 M | 0.67 to 0.73 M | 10.22 to 11.24 |
+| fire {radius 0.03, size 10} | 15.31 M | 5.04 to 5.86 M | 2.61 to 3.04 |
+| fire {radius 0.03, height 3, size 10} | 33.01 M | 12.99 to 15.32 M | 2.15 to 2.54 |
+| fire {radius 5, height 3, size 10} | 45.39 M | 0.90 to 6.65 M | 6.83 to 50.64 |
+
+Over the twenty sets, the least ratio is 1.77 (explosion) and the greatest 50.64 (the wide fire at a seed whose work
+was 0.90 M; 12.48 is the greatest among the words at their defaults). No word is refused at its defaults (bonfire,
+47.8 M, is the nearest the ceiling).
+
+**Where the stated factors no longer hold** (the lead's to decide: the factors moved, or the estimate made tighter):
+over every corner of the library (1,915 sets, `the_measured_checks_estimate_holds_over_every_corner`, 2026-12-11)
+it is never under the work, and estimate over work is 1.23 least, 5.67 median, **67.0 greatest** (smoke at rate 40,
+darkness 1, rise 3, spread 0.2, night 1, size 10, intensity 4: 524 M charged to its drawn part for 0.13 M of texels
+drawn); where the work is a tenth of the ceiling or more (581 sets) 1.43 least, 3.90 median, 67.0 greatest, against
+the stated factor of 10. Over every 37th corner (82 sets, `the_measured_checks_estimate_holds_over_the_library`)
+26.7 where the work is under a tenth (smoke laid flat at size 10, its puffs seen edge on and charged face on),
+against 20; and a flat quad's drawn part is charged 10.51 times what it writes
+(`pictura::tests::a_flat_quad_is_charged_its_own_area`, against 7). The excess is in the drawn part: every particle
+is charged face on and at its emitter's peak alpha, while the engine's fill cut weighs each quad by its alpha (why
+the faint size-10 smoke is charged so many screens a frame is not traced further). With this estimate and the cap at
+3, the corners' table (`every_entry_passes_the_measured_check_or_is_refused_at_every_corner`) refuses 468 of 1,888
+corners at spawn, 352 of them `flash_unverified` (fire 144, smoke 128, explosion 32, embers 16, steam 16, sparks 8,
+motes 4, trail 4), where it refused 300 with the sampled estimate and the cap at 4 (fx11, 2026-12-10: fire 60, smoke
+64 and sparks 4 unverified); which of the two changes moved how many is not measured. The twelve fire corners that
+were unverifiable at some seeds and not others are gone; the ten accepted corners that flash at another seed are
+the ten fx11 found (the caller measures one seed: F3's).
+
+**A proven bound was measured and is not used.** A bound over every seed from the emitters' declared ranges alone
+charges each emitter's most particles (as above) the most texels its largest particle can write: its width the size
+curve's top times the largest random size, the instance's size and scale and the plan's size boost; its longest streak
+(its fastest speed at its longest life; a beam segment's share of its path) projected longer off the view's axis by up
+to the view's widest slope (one plus half the view's diagonal over the focal length, about 2.18); both at the nearest
+depth its reach allows (3 m less its reach), widened to `MIN_TEXELS`, rounded as `(len/t + 1.5)(size/t + 1.5)`; a
+flat quad face on, by the same slope; the whole view when its reach passes the near plane; the evaluator's 12,000 a
+frame charged to the largest first. It refuses seven entries at their defaults (smoke 89 M, explosion 98 M, sparks
+147 M, welding 58 M, campfire 130 M, bonfire 258 M, grenade 65 M: 7.5 to 77 times their work, 2,400 times on sparks'
+drawn part). Where it is loose, as a starting point for a tighter one: every particle is charged the largest size at
+the nearest depth; its reach is spherical, so a puff that rises 3 m counts as if it came 3 m toward the eye; and the
+off-axis slope multiplies every streak.
 
 **Where it runs: on an agent's own connection thread, and nowhere else** (the lead, 2026-11-25: "the flash check
 is an author's tool; the governor is the guarantee"). `crate::effectus_compose::caller_flash` is its one entry in the
