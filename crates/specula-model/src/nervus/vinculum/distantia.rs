@@ -517,6 +517,11 @@ pub struct Off {
     pub side: Sided,
     /// The unit direction (field frame) the bracket was sought along.
     pub direction: [f64; 3],
+    /// Whether `direction` is the `+Y` fallback of a mesh's tie, not the field's slope: the field
+    /// gave no slope at `q` (or the tie was given none to read). The interval is as sound along it
+    /// (D2 holds for any unit direction, T4 (c)), only less tight; a `[0, 1, 0]` with this `false` is
+    /// a slope or a caller's direction.
+    pub no_slope: bool,
     /// D1: `dist(y, Z)` is at least this (model frame, metres; 0 where the side is unknown).
     pub near: f64,
     /// D2's bracket, where one was found under the cap.
@@ -583,7 +588,7 @@ pub(crate) fn off_by(read: &dyn Fn([f32; 3]) -> Value, a: &ToModel, y: [f32; 3],
     let bracket = bracket_by(read, f64s(q), value, u, cap, &mut readings);
     let far_field = bracket.map(|b| up(b.bound() + rho, 1));
     let far = far_field.map(|d| up(a.s_max() * d, 1));
-    Ok(Off { place: y, q, rho, value, side: value.side(), direction: u, near, bracket, far, far_field, readings })
+    Ok(Off { place: y, q, rho, value, side: value.side(), direction: u, no_slope: false, near, bracket, far, far_field, readings })
 }
 
 /// One vertex of a mesh, its copies read once (V1 to V3).
@@ -618,7 +623,8 @@ impl Tied {
 }
 
 /// Every vertex of `mesh` (model frame) against `flesh` through `a`: V1 to V3, each bracket along
-/// the field's slope at `q` (`Flesh::normal_at`; `+Y` where it has none), under `cap`.
+/// the field's slope at `q` (`Flesh::normal_at`; `+Y` where it has none, said by [`Off::no_slope`]),
+/// under `cap`.
 pub fn tie_vertices(flesh: &Flesh, a: &ToModel, mesh: &MeshData, cap: f64) -> Result<Tied, NotTied> {
     vertices_within(&|q| side(flesh, q), Some(flesh), a, mesh, cap, MAX_TIE_READINGS)
 }
@@ -648,11 +654,12 @@ pub(super) fn vertices_within(read: &dyn Fn([f32; 3]) -> Value, slope: Option<&F
         let u = match slope {
             Some(f) => {
                 readings += 6;
-                f.normal_at(f64s(q), &mut near).map_or([0.0, 1.0, 0.0], f64s)
+                f.normal_at(f64s(q), &mut near).map(f64s)
             }
-            None => [0.0, 1.0, 0.0],
+            None => None,
         };
-        let off = off_by(read, a, *y, u, cap)?;
+        let mut off = off_by(read, a, *y, u.unwrap_or([0.0, 1.0, 0.0]), cap)?;
+        off.no_slope = u.is_none();
         readings += off.readings;
         seen.insert(key, out.len());
         out.push(TiedVertex { index: i as u32, copies: 1, off });

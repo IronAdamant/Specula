@@ -443,6 +443,33 @@ fn the_moved_vertex_is_listed_farthest_and_copies_are_read_once() {
     assert_eq!(tie_vertices(&ball, &ToModel::identity(), &mesh, FAR_CAP).unwrap(), tied, "the same mesh reads the same");
 }
 
+/// Where the field gives no slope the tie's bracket runs along `+Y`, and the answer says so: a
+/// vertex 1 m from the ball (no part near, so `normal_at` has none) is `no_slope`; the ball's own
+/// vertices, whose `+Y` neighbour `[0, 1, 0]` is a true slope, are not; `off` with a caller's
+/// direction never is (review rev-vinc/1, finding 7).
+#[test]
+fn a_missing_slope_is_said() {
+    let ball = ball(CENTRE);
+    let far: [f32; 3] = [CENTRE[0], CENTRE[1] + 1.0, CENTRE[2]];
+    assert!(ball.normal_at(f64s(far), &mut Vec::new()).is_none(), "the ball has a slope 1 m off");
+    let mut mesh = ball_mesh();
+    mesh.positions.push(far);
+    let tied = tie_vertices(&ball, &ToModel::identity(), &mesh, FAR_CAP).unwrap();
+    let last = tied.vertices.last().unwrap();
+    assert_eq!(last.index as usize, mesh.positions.len() - 1);
+    assert!(last.off.no_slope && last.off.direction == [0.0, 1.0, 0.0], "{:?}", last.off);
+    for v in &tied.vertices[..tied.vertices.len() - 1] {
+        assert!(!v.off.no_slope, "{}: {:?}", v.index, v.off);
+    }
+    // The vertex straight above the centre has the slope +Y itself, and is no fallback.
+    let top = tied.vertices.iter().find(|v| mesh.positions[v.index as usize] == on_ball([0.0, 1.0, 0.0], f64::from(R))).unwrap();
+    assert!(!top.off.no_slope && top.off.direction[1] > 0.99, "{:?}", top.off);
+    assert!(!off(&ball, &ToModel::identity(), far, [0.0, 1.0, 0.0], FAR_CAP).unwrap().no_slope);
+    // A tie given no slope to read runs every vertex along +Y and says so.
+    let blind = vertices_within(&|q| side(&ball, q), None, &ToModel::identity(), &mesh, FAR_CAP, MAX_TIE_READINGS).unwrap();
+    assert!(blind.vertices.iter().all(|v| v.off.no_slope));
+}
+
 #[test]
 fn the_tie_stops_before_its_ceiling() {
     let ball = ball(CENTRE);
