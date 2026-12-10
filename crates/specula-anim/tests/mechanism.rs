@@ -824,3 +824,16 @@ fn a_mechanism_with_two_radii_and_no_rate_keys_its_smallest_wheel_48_times_a_tur
     assert_eq!(wheels, vec![961; 4], "{:?}", clip.tracks.iter().map(|t| (&t.bone, t.keys.times.len())).collect::<Vec<_>>());
     assert!(clip.notes.is_empty(), "{:?}", clip.notes);
 }
+
+/// `check_clip` carries the clip's notes that `rolling` gives (review rev-machina/4, finding 2,
+/// seed NOTEDROP: only `check_rolling`'s notes were asked). 30 turns of a 0.3 m wheel in a
+/// second with no `rate`, held by `MAX_RATE` at 960 keys a second (32 a turn): the clip's note
+/// reaches `check_clip`'s result as `rolling`'s.
+#[test]
+fn check_clip_carries_the_note_of_a_roll_held_under_48_keys_a_turn() {
+    let dist = 30.0 * std::f32::consts::TAU * 0.3;
+    let set = set_with(&format!(r#"{{ "name": "roll", "kind": "mechanism", "duration": 1.0, "loop": "once", "distance": {dist}, "wheels": {WHEELS} }}"#)).unwrap();
+    let r = check_clip(&set, "cart", set.id("roll").unwrap(), &MotionRules::default(), None);
+    assert!(r.checks.iter().any(|c| c.check == "rolling"), "{r:?}");
+    assert!(r.notes.iter().any(|n| n.starts_with("rolling: clip 'roll' keyed 960 times a second")), "{r:?}");
+}
