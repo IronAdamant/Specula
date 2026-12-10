@@ -6336,8 +6336,8 @@ the median two (`C:/lv/lanes/digiti/3/digiti3_probe.rs`, not committed).
 *3. The rule: the five MTP joints.* The hallux's and the fifth's joints stand at Parham's two
 protrusions; toes 2 to 4 stand between them at the shares Domínguez's arcs give, read along the
 foot through an across the engine supplies.
-- **Ray II's length**, `R` = −`P_V` / (its percentage) = 21.93 / 0.1705 = **128.62**; 17.88 /
-  0.1554 = **115.06**. Rows III and IV give 129.18 and 128.84; 115.18 and 115.11: one length
+- **Ray II's length**, `R` = `P_V` / (its percentage of ray II, as a fraction) = −21.93 / −0.1705
+  = **128.62**; −17.88 / −0.1554 = **115.06**. Rows III and IV give 129.18 and 128.84; 115.18 and 115.11: one length
   within 0.44 %; 0.10 %. **Not from head I**, which gives 116.0; 112.6: the men's +0.5 % is
   printed to one place (any length from 104.5 to 130.0 rounds to it), and the women's 1.43 over
   1.27 % gives 111.8 to 113.4 with both rounded, short of rows III to V. Why head I disagrees is
@@ -6632,7 +6632,7 @@ placed"; each with its seeded fault in part 11).
   the forty and the grid (part 8).
 - **"the middle joints ahead of the first-to-fifth line"**: for toes 2 to 4, `α_k` < (`c_k` −
   `c_1`)/(`c_5` − `c_1`) (the line's shares: 0.315535, 0.585994, 0.818189; 0.312102, 0.579618,
-  0.813071 on the median two; the margins 0.370520, 0.448439, 0.318303; 0.338949, 0.426239,
+  0.813071 on the median two; the margins 0.370521, 0.448439, 0.318303; 0.338949, 0.426239,
   0.319809; the grid's least in part 8). Strict.
 - **"each tip ahead of its base"** stays, now ahead of the moved joint: least over the grid
   **41.32; 41.07** (always toe 5's; it was 39.61; 39.34), the median two 52.09; 49.35.
