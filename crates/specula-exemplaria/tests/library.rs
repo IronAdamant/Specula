@@ -20,7 +20,11 @@ use std::path::Path;
 /// and a specimen's description names its file's hash, so all twelve rows moved; the cart by its
 /// reasons alone (no number changed), the car by its size, wheelbase and overhangs (the Corolla
 /// hatchback's) and its steering lock (35.69), the truck by its wheelbase (3.7204) and its lock
-/// (40.32). The box creature's rows did not move.
+/// (40.32). The box creature's rows did not move. The truck's four rows moved again on
+/// 2026-12-11 (review rev-machina/3, finding 6): its file's `wheel_radius` reason now prints the
+/// relation's gap in its formula (no number changed), and a specimen's description names its
+/// file's hash; before, 0x024bc444b39a1a6d, 0x546fdd0a67bfa6a1, 0xdaa73e69f0653973 and
+/// 0x8f203a8c56175129.
 const TABLE: &[(&str, Option<u64>, u64)] = &[
     ("box_creature", None, 0x0a1027edc258978b),
     ("box_creature", Some(0), 0x3f639edfc4ea243e),
@@ -37,10 +41,10 @@ const TABLE: &[(&str, Option<u64>, u64)] = &[
     ("small_car", Some(1), 0x0c2508fa24f3d30e),
     ("small_car", Some(7), 0x5ca0be45cfa8095d),
     ("small_car", Some(42), 0x7e3e5e32f5c5a7e9),
-    ("flatbed_truck", None, 0x024bc444b39a1a6d),
-    ("flatbed_truck", Some(1), 0x546fdd0a67bfa6a1),
-    ("flatbed_truck", Some(7), 0xdaa73e69f0653973),
-    ("flatbed_truck", Some(42), 0x8f203a8c56175129),
+    ("flatbed_truck", None, 0x755fd6ea5e611c1e),
+    ("flatbed_truck", Some(1), 0x774c37ca866d048d),
+    ("flatbed_truck", Some(7), 0x335d3ee96d51ced4),
+    ("flatbed_truck", Some(42), 0xc87810aa82d5eec8),
 ];
 
 fn written(name: &str, seed: Option<u64>) -> u64 {

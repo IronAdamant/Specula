@@ -304,7 +304,16 @@ impl Plan for Wheeled {
                     let longest = 60.0f64.min((CLIP_WORK / bones - 1) as f64 / 30.0);
                     let natural = std::f64::consts::TAU * r / speed;
                     let duration = crate::draw::round(natural.clamp(0.05, longest), Unit::Ratio);
-                    let slowed = if natural > longest { format!(" (slowed to {:.3} m/s: the longest roll the anim library generates for {bones} bones)", std::f64::consts::TAU * r / duration) } else { String::new() };
+                    // The speed made, where the roll's length is held at the anim library's
+                    // longest or shortest: the note says what was asked and what was made.
+                    let made = std::f64::consts::TAU * r / duration;
+                    let slowed = if natural > longest {
+                        format!(" (made {made:.3} m/s, sped up: {duration} s is the longest roll the anim library generates for {bones} bones)")
+                    } else if natural < 0.05 {
+                        format!(" (made {made:.3} m/s, slowed: 0.05 s is the shortest roll the anim library generates)")
+                    } else {
+                        String::new()
+                    };
                     // Keyed by the turn: the roll is one turn of every wheel (they share one
                     // radius), and the anim library's default keys a clip 48 times at most
                     // DEFAULT_RATE_MOST a second, which keys a roll shorter than 0.4 s under

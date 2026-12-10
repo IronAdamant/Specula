@@ -300,15 +300,18 @@ fn detail(c: &specula_anim::checks::Check, k: &str) -> f32 {
 
 /// Every exact roll the plan accepts reads at most half its limit (the lead's decision of
 /// 2026-12-11: the limit at a frame is the greater of the floor, `rolling_cm_s`, and
-/// `rolling_ratio` times the wheel's hub's speed there). Each library kind rolled faster than its
+/// `rolling_ratio` times the wheel's hub's speed there, raised by the pose's precision term,
+/// `precision_cm_s`). Each library kind rolled faster than its
 /// own pace up to Froude 20 (the most kinds accept), the hand cart on the small wheels of review
 /// rev-machina/2's table (5, 3, 2 and 1.5 cm) at Froude 8 and 20, and bare rigs on wheels of 3 mm,
 /// 1.5 cm, 5 cm, 20 cm, 2 m and 20 m (the plan's range is 3 mm to 20 m) at Froude 2, 8 and 20 keyed
 /// 48 times a turn (the plan's least). The clip's first and last frame are among those read (review
 /// rev-machina/1, finding 1: the rim's upward acceleration v²/r was once read as slip there).
-/// (Measured 2026-12-11: at most 0.38 of its limit, the 20 m wheel at Froude 2, 1.50 cm/s against
-/// 3.96; the library kinds at most 0.27, the truck at Froude 8; the 2 m wheel at Froude 20 reads
-/// 1.16 cm/s, over the floor, under its limit of 3.96.)
+/// (Measured 2026-12-11 with the wheel's turn read from its rotation, review rev-machina/3: at
+/// most 0.35 of its limit, the 20 m wheel at Froude 2, 1.50 cm/s against 4.34, of which 0.38 is
+/// the precision term; the library kinds at most 0.26, the truck at Froude 8; the 2 m wheel at
+/// Froude 20 reads 1.12 cm/s, over the floor, under its limit of 4.01. Not here: the plan's own
+/// corner, a 20 m wheel at Froude 0.01 keyed by the default rate, 0.53 against 1.38, 0.39.)
 #[test]
 fn every_library_kind_small_wheels_and_bare_rigs_roll_within_half_their_limit_up_to_froude_20() {
     let rules = MotionRules::default();

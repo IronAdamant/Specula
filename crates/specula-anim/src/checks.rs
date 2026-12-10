@@ -883,9 +883,10 @@ pub const ROLLING_CM_S: f32 = 1.0;
 
 /// The default of `[motion] rolling_ratio`: past the floor, the most a wheel's contact point may
 /// slip as a share of its hub's ground speed at that frame (a slip ratio, as vehicle dynamics
-/// reads a tyre's). 0.002 is about three times what an exact roll keyed 48 times a turn reads
-/// (about 0.0007 of the speed at most, measured 2026-12-11; docs/design/EXEMPLARIA.md, stage M),
-/// and a fifth of one per cent, under a free-rolling tyre's slip.
+/// reads a tyre's). An exact roll keyed 48 times a turn reads 0.0003 to 0.0008 of its speed on
+/// wheels of 20 cm to 20 m, less on smaller ones (measured 2026-12-11 with the turn read from
+/// the wheel's rotation; docs/design/EXEMPLARIA.md, stage M): 0.002 is two and a half times the
+/// most of it, and a fifth of one per cent, under a free-rolling tyre's slip.
 pub const ROLLING_RATIO: f32 = 0.002;
 
 /// `rolling`: a machine's wheels roll without slipping (docs/design/EXEMPLARIA.md, stage M). For

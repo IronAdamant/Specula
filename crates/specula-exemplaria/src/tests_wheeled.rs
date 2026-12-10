@@ -521,6 +521,22 @@ fn every_roll_the_plan_writes_is_keyed_48_times_a_turn() {
             if keys_a_turn_rate(f64::from(roll.duration)).is_some() {
                 said += 1;
             }
+            // The roll's note says the speed asked and, where the roll's length was held at
+            // the anim library's longest or shortest, the speed made (review rev-machina/3,
+            // finding 6: "slowed" where the 20 m wheel at Froude 0.01 was sped up, and nothing
+            // where the 3 mm wheel at Froude 20 was slowed).
+            let anims = Json::parse(x.anims.as_deref().unwrap()).unwrap();
+            let clip = anims.get("clips").and_then(Json::as_array).unwrap().iter().find(|c| c.get("name").and_then(Json::as_str) == Some("roll")).unwrap();
+            let note = clip.get("note").and_then(Json::as_str).unwrap();
+            let r = f64::from(rig.bones.iter().find(|b| b.name.starts_with("wheel_")).unwrap().head[1]);
+            let (asked, made) = ((fr * 9.806_65 * r).sqrt(), std::f64::consts::TAU * r / f64::from(roll.duration));
+            assert!(note.contains(&format!("{asked:.3} m/s")), "{end} at Froude {fr}: {note}");
+            let held = match (end, fr) {
+                ("most", 0.01) => format!(" (made {made:.3} m/s, sped up: "),
+                ("least", 20.0) => format!(" (made {made:.3} m/s, slowed: 0.05 s is the shortest roll"),
+                _ => String::new(),
+            };
+            assert!(if held.is_empty() { !note.contains("(made ") } else { note.contains(&held) }, "{end} at Froude {fr}: {note} (asked {asked}, made {made})");
         }
     }
     assert_eq!(said, 1, "only the least radius at Froude 20 rolls in under 0.4 s");
