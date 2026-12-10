@@ -221,7 +221,8 @@ fn past_its_ceiling_the_cover_is_refused_with_the_share_done() {
     let slope = |o: D3| Some(sub(o, C));
     let opts = Options { most_readings: 500, ..Options::at(t, 4.0e-3) };
     match cover_by(&Field { read: &read, slope: &slope }, &ToModel::identity(), &prox, about(C, r + 1.0e-3), &opts) {
-        Err(Refused::Ceiling { readings, most, cubes, roots_done, roots }) => {
+        Err(Refused::Ceiling { readings, most, cubes, roots_done, roots, counts }) => {
+            assert_eq!(counts.readings(), readings, "the counts by kind add up to the readings");
             assert_eq!(most, 500);
             assert!(readings + MAX_VERTEX_READINGS > most && readings <= most, "{readings} readings");
             assert!(cubes > 0 && roots_done < roots, "{cubes} cubes, {roots_done} of {roots}");
@@ -280,7 +281,7 @@ fn small_ball(sigma: f64, push: bool) -> Small {
     // The start cubes' corner nearest C + (13 mm, 0, 0): a corner of eight cubes at every level.
     let target = [C[0] + 0.013, C[1], C[2]];
     let centre = [0, 1, 2].map(|c| {
-        let j = ((target[c] - l.corner(c, 0)) / (l.g_min << l.levels) as f64 / QUANTUM).round() as i64;
+        let j = dmath::round_f64((target[c] - l.corner(c, 0)) / (l.g_min << l.levels) as f64 / QUANTUM) as i64;
         l.corner(c, j * step)
     });
     let mesh = ball_mesh(R_BIG, C, 16, 32);
@@ -530,6 +531,9 @@ fn person(sex: specula_corpus::Sex) -> Built {
     built(&man.recipe(crate::homo::resolution_for(&body)))
 }
 
+/// How a body of test (x) is made.
+type MakeBody = fn() -> Built;
+
 /// One of the five test bodies (`tests/bodies/*.json`): its first part's shape.
 fn test_body(text: &str) -> Built {
     let json = specula_core::Json::parse(text).unwrap_or_else(|e| panic!("{e:?}"));
@@ -571,7 +575,7 @@ fn the_median_mans_cover_counted() {
             c.counts.readings(),
             took.as_secs_f64()
         ),
-        Err(e) => println!("(ix) refused after {:.1} s: {e}", took.as_secs_f64()),
+        Err(e) => println!("(ix) refused after {:.1} s: {e}; {e:?}", took.as_secs_f64()),
     }
 }
 
@@ -583,7 +587,7 @@ fn the_median_mans_cover_counted() {
 #[test]
 #[ignore = "seven bodies' covers: minutes in release, run by hand (build item 8a.3, test (x))"]
 fn the_seven_bodies_samples_lie_in_their_start_box() {
-    let bodies: [(&str, fn() -> Built); 7] = [
+    let bodies: [(&str, MakeBody); 7] = [
         ("median man", || person(specula_corpus::Sex::Male)),
         ("median woman", || person(specula_corpus::Sex::Female)),
         ("biped", || test_body(include_str!("../../../tests/bodies/biped.json"))),
@@ -596,7 +600,10 @@ fn the_seven_bodies_samples_lie_in_their_start_box() {
         let b = make();
         let (lo, hi) = b.flesh.reach_box(0.0).unwrap_or_else(|| panic!("{name}: no box"));
         let prox = Proximus::new(&b.lod0.positions, &b.lod0.indices).unwrap_or_else(|e| panic!("{name}: {}", e.code()));
-        let c = cover(&b.flesh, &ToModel::identity(), &prox, &Options::at(2.0e-3, 4.0 * b.cell)).unwrap_or_else(|e| panic!("{name}: {e}"));
+        // A person passes section 5's ceiling at T = 2 mm (test (ix)): this check reads the samples,
+        // not the cost, so its ceiling is raised.
+        let opts = Options { most_readings: 1_000_000_000, ..Options::at(2.0e-3, 4.0 * b.cell) };
+        let c = cover(&b.flesh, &ToModel::identity(), &prox, &opts).unwrap_or_else(|e| panic!("{name}: {e}"));
         let mut samples = 0usize;
         for k in c.faults.iter().chain(c.unsettled.iter()) {
             if let Some(s) = k.sample {
