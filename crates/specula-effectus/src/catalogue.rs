@@ -24,13 +24,22 @@ fn num(x: f64) -> String {
 }
 
 /// One argument as a line: its unit, default and range, then its nature and its default's source
-/// tag: `radius m 0.16 (0.03..5) physical own`, `carried bool false choice own`.
+/// tag: `radius m 0.16 (0.03..5) physical own`, `carried bool false choice own`. A narrowed range
+/// follows the static one inside its brackets (EFFECTUS.md 1(e)): `(0.1..10; 0.1..6 when light is
+/// false)`, `(0..38.8; 0..28.2 when plane)`.
 pub fn arg_line(a: &Arg) -> String {
+    let range = match a.narrowed {
+        None => format!("({}..{})", num(a.min), num(a.max)),
+        Some(n) => {
+            let when = if n.when { n.by.to_string() } else { format!("{} is false", n.by) };
+            format!("({}..{}; {}..{} when {when})", num(a.min), num(a.max), num(n.min), num(n.max))
+        }
+    };
     let head = match (a.unit, a.default) {
         (Unit::Bool, Default::Bool(b)) => format!("{} bool {b}", a.name),
         (Unit::Colour, Default::Colour(c)) => format!("{} colour {c}", a.name),
-        (_, Default::None) => format!("{} {} none ({}..{})", a.name, a.unit.name(), num(a.min), num(a.max)),
-        (_, Default::Num(d)) => format!("{} {} {} ({}..{})", a.name, a.unit.name(), num(d), num(a.min), num(a.max)),
+        (_, Default::None) => format!("{} {} none {range}", a.name, a.unit.name()),
+        (_, Default::Num(d)) => format!("{} {} {} {range}", a.name, a.unit.name(), num(d)),
         _ => a.name.to_string(),
     };
     format!("{head} {} {}", a.nature.name(), a.source.tag())
@@ -45,6 +54,9 @@ pub fn arg_sources(a: &Arg) -> Json {
     }
     f.push(("source", Json::from(a.source.words())));
     f.push(("range_from", Json::from(a.range_from.words())));
+    if let Some(n) = &a.narrowed {
+        f.push(("narrowed_from", Json::from(n.source.words())));
+    }
     Json::obj(f)
 }
 

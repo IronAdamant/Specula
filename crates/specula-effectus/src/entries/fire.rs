@@ -58,7 +58,7 @@ use crate::args::{hex, hex_of};
 use crate::compose::{Ctx, Made};
 use crate::edit::{self, Notes};
 use crate::heat::{self, Cooling};
-use crate::table::{flag, num, Behaviour, Entry, Kind, Nature, Parts, Role, Source, Unit, BOOL_RANGE, OWN_UNWRITTEN};
+use crate::table::{flag, num, Behaviour, Entry, Kind, Narrowed, Nature, Parts, Role, Source, Unit, BOOL_RANGE, OWN_UNWRITTEN, SIZE};
 use specula_core::{dmath, Json};
 use specula_scintilla::effect as fx;
 
@@ -85,6 +85,9 @@ pub(crate) const ENTRIES: &[Entry] = &[
                 .src(Source::Own("the default the sway is scaled from (fl = flicker / 0.22, fire.rs, make)"), Source::Own("no reason in the code")),
             flag(Nature::Choice, "carried", "it moves with what holds it (a torch): its flames, smoke and embers stay in the air where they were made, so they stream behind it", false).src(OWN_UNWRITTEN, BOOL_RANGE),
             flag(Nature::Choice, "spread", "also start Elementa's ignite (named, not run until stage 6)", false).src(Source::Own("an entry never starts a behaviour unless asked"), BOOL_RANGE),
+            // The shared `size`, narrowed while the light is off (listed where `size` always
+            // stands: `table::own_args`; EFFECTUS.md 2.1, "The fire's mend, as built").
+            SIZE.narrow(UNLIT_SIZE),
         ],
         roles: &[
             Role { name: "core", default: "#ffe6b0", source: LOOKED },
@@ -99,6 +102,28 @@ pub(crate) const ENTRIES: &[Entry] = &[
         make,
     },
 ];
+
+/// The greatest `size` a fire takes with its light off, measured (F1, 2026-12-11; EFFECTUS.md 2.1,
+/// "The fire's mend, as built"). `size` scales the whole fire by Froude, so a small fire drawn
+/// large has few, large, slow tongues; with no light to steady it the tongues alone pulse past the
+/// rule. Over three grids of the fire's other arguments (every corner and a middle, 37,800 sets a
+/// size; a finer one at radius 0.03 and 0.05, 67,032; a local one round the worst, 78,750; seed
+/// 0) the worst analytic flash with the light off is 1 a second at every size measured up to 6,
+/// 4 at 6.5, 7 at 7 and 8 at 8, every set over 3 at radius 0.03 (the worst passes 2 from 6.46 and
+/// 3 from 6.5); with the light on it is at most 2 at every size from 0.1 to 10. The bound is the
+/// largest half step where the worst is at most 2, a margin under the rule's 3.
+pub(crate) const UNLIT_SIZE_MAX: f64 = 6.0;
+
+/// `size` narrowed to 0.1 ..= [`UNLIT_SIZE_MAX`] while `light` is false.
+const UNLIT_SIZE: Narrowed = Narrowed {
+    by: "light",
+    when: false,
+    min: SIZE.min,
+    max: UNLIT_SIZE_MAX,
+    source: Source::Own(
+        "measured: with no light, size past 6 draws few, large, slow tongues that flash at up to 8 Hz (radius 0.03; the worst over the fire's other arguments, three grids, is 1 Hz up to size 6 and 4 Hz at 6.5); for a larger fire give radius",
+    ),
+};
 
 /// The source of the fire's colours (EFFECTUS.md 2.1).
 const LOOKED: Source = Source::Own("judged by the look lane's picture checks");

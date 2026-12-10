@@ -5,7 +5,7 @@
 
 use specula_effectus::catalogue::arg_line;
 use specula_effectus::fontes::{self, Library};
-use specula_effectus::table::{Default as ArgDefault, DERIVED_BY_A_GAIN};
+use specula_effectus::table::{own_args, Default as ArgDefault, DERIVED_BY_A_GAIN};
 use specula_effectus::{aliases, args_of, entries, Arg, Entry, Source, Unit};
 
 const BEGIN: &str = "<!-- effectus-table: begin -->";
@@ -21,7 +21,7 @@ fn row(e: &Entry) -> String {
         .filter(|a| a.of == e.name)
         .map(|a| if a.sets.is_empty() { format!("`{}`", a.name) } else { format!("`{}` ({})", a.name, a.sets.iter().map(|(k, v)| format!("{k} {v}")).collect::<Vec<_>>().join(", ")) })
         .collect();
-    let own: Vec<String> = e.args.iter().filter(|a| a.unit != Unit::Colour).map(|a| format!("`{}`", arg_line(a))).collect();
+    let own: Vec<String> = own_args(e).filter(|a| a.unit != Unit::Colour).map(|a| format!("`{}`", arg_line(a))).collect();
     let roles: Vec<String> = e
         .roles
         .iter()
@@ -118,10 +118,17 @@ fn numbers_row(a: &Arg) -> String {
         ArgDefault::None => "none".to_string(),
     };
     // As `arg_line` prints them: a boolean and a colour have no numeric range (their range is the
-    // format's, said in the last column).
-    let range = match a.unit {
-        Unit::Bool | Unit::Colour => String::new(),
-        _ => format!("{}..{}", a.min, a.max),
+    // format's, said in the last column). A narrowed range follows the static one, and its source
+    // follows the range's (EFFECTUS.md 1(e), 1(g)).
+    let when = |n: &specula_effectus::Narrowed| if n.when { n.by.to_string() } else { format!("{} is false", n.by) };
+    let range = match (a.unit, a.narrowed) {
+        (Unit::Bool | Unit::Colour, _) => String::new(),
+        (_, None) => format!("{}..{}", a.min, a.max),
+        (_, Some(n)) => format!("{}..{}; {}..{} when {}", a.min, a.max, n.min, n.max, when(&n)),
+    };
+    let range_from = match a.narrowed {
+        None => cell(&a.range_from.words()),
+        Some(n) => format!("{}; when {}: {}", cell(&a.range_from.words()), when(&n), cell(&n.source.words())),
     };
     format!(
         "| `{}` | {} | {} | {} | {} | {} | {} | {} |\n",
@@ -132,7 +139,7 @@ fn numbers_row(a: &Arg) -> String {
         a.nature.name(),
         a.means.map_or(String::new(), |m| cell(&m.words())),
         cell(&a.source.words()),
-        cell(&a.range_from.words()),
+        range_from,
     )
 }
 
@@ -228,7 +235,7 @@ fn unresolved(lib: &Library) -> Vec<String> {
     let mut out = Vec::new();
     for e in entries() {
         for a in args_of(e) {
-            for (what, s) in [("means", a.means), ("source", Some(a.source)), ("range_from", Some(a.range_from))] {
+            for (what, s) in [("means", a.means), ("source", Some(a.source)), ("range_from", Some(a.range_from)), ("narrowed", a.narrowed.map(|n| n.source))] {
                 match s {
                     Some(Source::Filed { file, section, row }) => {
                         if let Err(r) = fontes::resolve(lib, file, section, Some(row)) {

@@ -1130,7 +1130,7 @@ naming the first line that differs, when the document and the code part.
 | `flame` | colour | #ff902a |  | look |  | own: judged by the look lane's picture checks | limit: sRGB #rrggbb, each channel 0 to 255 |
 | `ember` | colour | #a05b08 |  | look |  | own: judged by the look lane's picture checks | limit: sRGB #rrggbb, each channel 0 to 255 |
 | `soot` | colour | #2e2a28 |  | look |  | own: judged by the look lane's picture checks | limit: sRGB #rrggbb, each channel 0 to 255 |
-| `size` | ratio | 1 | 0.1..10 | look |  | own: the knob of Froude scaling (the scaling is the law, the multiplier a choice) | own: the engine's own; no reason is written in the code or the design (EFFECTUS.md 2.1) |
+| `size` | ratio | 1 | 0.1..10; 0.1..6 when light is false | look |  | own: the knob of Froude scaling (the scaling is the law, the multiplier a choice) | own: the engine's own; no reason is written in the code or the design (EFFECTUS.md 2.1); when light is false: own: measured: with no light, size past 6 draws few, large, slow tongues that flash at up to 8 Hz (radius 0.03; the worst over the fire's other arguments, three grids, is 1 Hz up to size 6 and 4 Hz at 6.5); for a larger fire give radius |
 | `intensity` | ratio | 1 | 0..4 | look |  | own: the engine's own; no reason is written in the code or the design (EFFECTUS.md 2.1) | own: the engine's own; no reason is written in the code or the design (EFFECTUS.md 2.1) |
 | `light` | bool | true |  | choice |  | own: the engine's own; no reason is written in the code or the design (EFFECTUS.md 2.1) | limit: a switch: true or false |
 | `sound` | bool | true |  | choice |  | own: the engine's own; no reason is written in the code or the design (EFFECTUS.md 2.1) | limit: a switch: true or false |
