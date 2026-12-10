@@ -507,12 +507,12 @@ claim call has run. Captures, playtests, studio renders and step jobs are asked 
     `run_game`, 523-525):
     - **`specula`** (`main.rs` 9-14), and so a served engine, `--headless`, the start screen and a
       `--script` run: prints "specula: {error}" to standard error and exits 1, as a failed start
-      does today. A start screen opened by a double click shows no console: its person reads the
-      title (above) and nothing of the exit.
+      does today. The words go only to standard error: a person at the window has read them in
+      the title (above) before closing it.
     - **A hosted game's `main`**: `sepulcra-app` (`games/sepulcra-app/src/main.rs` 9-14, through
-      `sepulcra_app::run`, `lib.rs` 46-52) prints "sepulcra: {error}" and exits 1;
-      `examples/model_stress.rs` 150-155 prints "model_stress: {error}" and exits 1. Neither needs
-      a change.
+      `sepulcra_app::run`, its `lib.rs` 46-52) prints "sepulcra: {error}" and exits 1;
+      `crates/specula/examples/model_stress.rs` 150-155 prints "model_stress: {error}" and exits
+      1. Neither needs a change.
     - **`specula run`** (`run_in`, `launch_run.rs` 1104) reads the engine's answer file and not
       its exit code (1287-1321): the script's answer `start_mount_failed` makes the command exit 1
       with that error. Only when no answer was written does it say `no_answer` with the engine's
@@ -600,17 +600,23 @@ each path is named in them.
   `engine_starting` (`retry: true`) with nothing applied; after a failed read, `start_mount_failed`.
   There is no `held` field and no `mount_landing` answer at the start: no call is answered during
   the hold.
-- **The order of waiting calls.** A connection's requests are handled one at a time on its own
-  thread (`specula-protocol`'s `server.rs` 185-187, 344-397), so one caller's calls keep their order.
-  Calls of different connections that wait are let go together (`notify_all`, `startgate.rs` 73),
-  and reach the engine's channel in the order their threads run, which is the operating system's
-  order: this is what happens today to calls that wait for the loop to begin. No call sees the
-  read's content before it has landed, and none is judged by a config the read's timing chose. But
-  **which calls wait together is wall-clock time**. Two callers who send 4 s apart are let go
-  together after a read of 8 s, and are handled 4 s apart after a read of 2 s. So the order of two
-  different connections' calls is not guaranteed to be their sending order, and a slow read can
-  reverse it. The gate does not keep a first-come order across connections (doubt 1 in the report
-  to the lead).
+- **The order of waiting calls: what the gate orders.** Calls reach the engine's channel in the
+  order their threads reached the gate, whatever the read's length (section 1a). Two callers who
+  send 4 s apart are queued first then second after a read of 8 s (both
+  waited; the second goes when the first has queued its call) and after a read of 3 s (the first
+  is let go before the second is sent; the second, arriving while the first has not yet queued
+  its call, takes a ticket behind it). Today the first case lets both go together
+  (`notify_all`, `startgate.rs` 73) and their order is the operating system's; the queue removes
+  that. No call sees the read's content before it has landed, and none is judged by a config the
+  read's timing chose.
+- **What it does not order.** Two calls that reach the gate at the same instant from two
+  connections: which takes the gate's lock first is the callers' race, not a worker's, and no
+  engine orders it. What a call answered on its own thread (a build, a balance sweep, the project
+  tools' patching) sends later: it is let go in its turn and hands on at once, and its later
+  messages are ordered by its own work, as on an open gate (section 1a).
+- **One connection's calls keep their order**, as today: its requests are handled one at a time
+  on its own thread (`specula-protocol`'s `server.rs` 185-187, 344-397), so its second call
+  reaches the gate only after its first has been answered.
 - **What goes, from the earlier texts:** `waits_for_start` and its two lists; the queue behind a
   marked call; the move of `pump_store_held` after `pump_workers`; the release run from
   `poll_saves` or inside a worker's continuation; `HOLD_WAIT` and the script's asking again (the
@@ -623,7 +629,7 @@ each path is named in them.
 #### 9. Tests
 
 Each test is driven as the start-mount tests are (`project_engine.rs`'s tests). A caller that
-waits does so on a thread of its own through a `Tools` holding the gate, as `tools.rs` 3715-3760
+waits does so on a thread of its own through a `Tools` holding the gate, as `tools.rs` 3712-3760
 does. Each test asserts a property, never a time. In each row of the build list, every seed must
 fail its test once and then be put back.
 
@@ -656,9 +662,56 @@ fail its test once and then be put back.
   gate is never failed.*
 - *The live checks.* `new_project_check` (`native.rs` 382-384: a step after the start has
   `ran > 0`), and the checks that play `specula run --ticks N` and pin its states. They are run on
-  the line after row 1; they are not seeded here.
+  the line after row 1b; they are not seeded here.
 
-No test asserts the order of two connections' calls: the gate does not keep it (section 8). Pins
+**The queue's tests (row 1a).** The wrong order is made to appear in every run of a seed, not by
+luck: the first waiter's thread is held after its wait returns and before it queues its call,
+and the test lets it go only on an event that happens under one of the two codes and never under
+the other. Each test asserts the order of what was queued, never a time.
+
+- *Two waiters are queued in their order of arrival after a long read* (`startgate.rs`). Thread A
+  waits; when `waiting()` reads 1, thread B waits; when it reads 2, the gate opens. A's `Passed`
+  returns and A blocks on a channel the test holds. The test lets A go when B has pushed its
+  mark to a shared list, or when `turns_waited` has moved (B woke with the gate open and found it
+  was not its turn). Then A pushes and drops its `Passed`. Asserted: the list is A, B. *Seed:*
+  `notify_all` with no tickets (`wait` returns as soon as the gate is open). B then never waits
+  for a turn, so the only event is B's push, made while A is held: the list is B, A in every run.
+- *A call that arrives while the queue drains goes after the waiters* (the short read, the same
+  test's second case). A waits; the gate opens; A's `Passed` returns and A is held as above; only
+  then does B call `wait`. With the fix B finds `open` false, takes a ticket and `turns_waited`
+  moves. *Seed:* the fast path set at the release (`open()` stores `open` true whatever is
+  outstanding). B returns at once and pushes while A is held: B, A in every run.
+- *A waiter that gave up does not block the next* (`startgate.rs`). A waits with a limit of 1 ms
+  and is refused `Slow`, its thread joined; B then waits with a limit of 5 s; when `waiting()`
+  reads 1 the gate opens. Asserted: B passes. *Seed:* the skip removed from `open()` and
+  `hand_on`. `serving` then stays on A's ticket and B is refused `Slow` at its own limit, in every
+  run (nothing else moves `serving`).
+- *A dropped `Passed` hands on* (`startgate.rs`): A and B wait, the gate opens, A's `Passed` is
+  dropped in the statement that receives it (as the loader and the script drop theirs), and B,
+  with a limit of 5 s, passes. *Seed:* the drop does nothing. B is refused `Slow` at its limit, in
+  every run. This is what the loader and the script rely on (section 1a); the `specula run`
+  live checks hold the script after row 1a, unseeded.
+- *Through `Tools::call`, the hand-on comes after the send* (`tools.rs`, beside 3712-3760, with
+  the same stub engine that records each request's session). Two sessions on two threads, A's
+  call held by a test hook of `Tools` (`#[cfg(test)]`, called between the gate and the routing,
+  blocking for A's session only), released on B's request reaching the stub or `turns_waited`
+  moving, as above. Asserted: the stub saw A, then B, for the long read (both waiting when the
+  gate opens) and the short one (B sent after the release, while A is held). *Seed:* the
+  `Passed` dropped in `await_start`, before the send: B is queued while A is held, B, A in every
+  run. A second case: A's call refused before any send (an unknown argument), then B's: B is
+  answered (seed: the local of `Tools::call` that empties the slot removed; B is refused
+  `engine_starting` at its 120 s).
+- *Unchanged:* the three tests of `startgate.rs` that exist today (`an_open_gate_holds_nobody...`,
+  `opening_lets_every_waiting_call_through`, `a_start_that_fails_releases_every_waiting_call_at_once`)
+  hold what they hold today; the one change is in form, since `wait`'s `Ok` is now a `Passed`
+  (their comparisons with `Ok(())` become `is_ok()`). `tests/start_fail.rs` does not change: it
+  reads `waiting()`, which still counts
+  the calls at the gate, and a failed gate refuses every waiter at once, whatever its ticket. In
+  `tools.rs` 3712-3760, the direct call of `await_start` (3750) now gets a `Result` and is read as
+  one.
+
+The order of two calls that reach the gate at the same instant is not tested: the gate does not
+order it (section 8). Pins
 across a start: none was found to move. The fourteen tests that begin a start mount
 (`project_engine.rs` 1958, 2932, 2957, 3004, 3043, 3102, 3169, 3196, 3256, 3267, 3387, 3465,
 3539, 3572) run no tick before the landing (first review), and they now reach the release through
@@ -684,7 +737,12 @@ committed.
   threads. The release does today's work at another moment: the parse of `elements.json` that
   tick 1 does today, `finish_load`, and `project_mount_after`. The read stays the worker's
   (`mount_work`, `project_engine.rs` 300-313), and the landing stays in slices.
-- **M1** (a measurement, not code), after row 1: `clock.released`'s `held_ms`, and the first
+- **The queue** (section 1a). Once it has drained, a call costs one atomic load, as today. While it
+  drains, each waiter waits for the one before it to queue its call: a parse and a channel send,
+  or nothing at all for a call answered on its own thread, which hands on at its route's entry.
+  The longest any waiter is held this way is the work a call does between the gate and its first
+  send (`call_engine`'s argument handling; `ReviewRoots` is sent before any evidence is copied).
+- **M1** (a measurement, not code), after row 1b: `clock.released`'s `held_ms`, and the first
   call's wait from the shell, over three warm starts each of `sepulcra-app --headless` and a
   `specula new` project, release build.
 
@@ -693,11 +751,37 @@ committed.
 One item for one coder, in this order. Each test names its seeded fault, which must make it fail
 once and be put back. "The line" is the branch after the row is merged and gated.
 
-1. **The gate held to the release.**
+Row 1 is split in two. Held to the release, it already touched six files and two guards with
+ten tests; the queue adds a type, a thread-local slot through `Tools`, and five tests with
+hooks of their own. The queue is correct and testable on its own while the gate still opens as
+the loop begins: today the calls that wait for the engine's start are let go together, and the
+same tests show their order. So **1a** is the gate as a queue, and **1b** the gate held to the
+release, built on it.
+
+1a. **The gate as a queue** (section 1a).
+   - *Files:* `startgate.rs`: `Queue` (`next`, `serving`, `given_up`, `waiting`; `turns_waited`
+     for tests), `Passed` and its drop, `hand_on`, `wait` on `&Arc<StartGate>` returning
+     `Passed`, `open()` storing the fast path only with no ticket outstanding, the skip, the
+     module's documentation. `tools.rs`: `await_start` returning `Result<Passed, ToolOutput>`;
+     the slot `PASSING` filled in `Tools::call` and emptied by a local of it on return or unwind,
+     in `send` and `post` after `to_engine.send`, and at the entry of each route answered on the
+     caller's thread in `call_engine`; the test hook between the gate and the routing.
+     `run_modules.rs` 101 and `script_run.rs` 990: unchanged (each drops its `Passed` in the
+     condition), with a comment that says why it must stay so; `script_run`'s `run` takes the
+     gate as `&Arc<StartGate>`.
+   - *Tests and seeds:* the five of section 9's "The queue's tests", each with its seed there;
+     the three tests of `startgate.rs` and the one of `tools.rs` 3712-3760 in their new form;
+     `tests/start_fail.rs` as it is.
+   - *Waits for:* nothing.
+   - *The line after it:* calls that wait for the engine's start reach its channel in the order
+     they reached the gate; a call after the queue drained costs one atomic load; the gate still
+     opens as the loop begins (`starting.done()`, `lib.rs` 1028); the `specula run` checks pass.
+1b. **The gate held to the release.**
    - *Files:* `startgate.rs`: `fail_mount`, `Refused::MountFailed`, the refusal. `lib.rs`:
      `start_hold`, `StartHold`, the engine's gate; the check in `advance_clock_ticks`;
      `start_release_pump` before `advance_clock` in both loops; `starting.done()` removed and
-     the gate failed after the loop; the headless stop flag; `run_with`'s `Err` on `Failed`.
+     the gate failed after the loop; the headless stop flag; `run_with`'s `Err` on `Failed`,
+     returned last (after the respawn: section 4).
      `project_engine.rs`: the hold set before the begin, and `Failed` on `None`; the start's
      receiver kept; the landing that marks itself; `Failed` in `project_mount_after`; the
      release's steps 2, 3, 5 and 6; `project_mount_landed_now` calling the pump. `elementa.rs`:
@@ -715,10 +799,12 @@ once and be put back. "The line" is the branch after the row is merged and gated
      `fail_mount` settles `Open`); `every_path_to_the_store_is_classified` (seeds: the row
      dropped; a fifth `.files()` added in `elementa.rs`); a script's mapped refusal (a pure test;
      seed: `no_engine` put back).
-   - *Waits for:* nothing.
+   - *Waits for:* row 1a.
    - *The line after it:* no call reaches the engine before the release, and no tick runs; the
      guard passes; a failed read fails the gate, a headless engine ends, and a script's run says
-     `start_mount_failed`; `new_project_check` and the `specula run` checks pass. Not yet: the
+     `start_mount_failed`; the calls that waited for the read reach the channel in their order of
+     arrival, however long it took; `new_project_check` and the `specula run` checks pass. Not
+     yet: the
      window's input, the watcher and the asset scan before the release (row 2); the game's `Load`,
      still finished by `poll_saves` as today, a worker race this row neither makes nor removes;
      the title and `Game::told` (row 3).
@@ -730,7 +816,7 @@ once and be put back. "The line" is the branch after the row is merged and gated
      clearing is a method of its own that the test calls; seed: it clears nothing); an outside
      edit during the read is imported after the release (seed: `project_pump`'s check dropped); no
      asset scan begins while reading (seed: the check dropped).
-   - *Waits for:* row 1. *The line after it:* the table of section 3 holds for every path in it.
+   - *Waits for:* row 1b. *The line after it:* the table of section 3 holds for every path in it.
 3. **The hosted game at the start.**
    - *Files:* `save_tools.rs` (`poll_saves` leaves a `Dest::Game` load unfinished while the hold
      is `Some`; its finish as step 4; `start_mount_failed` to the game while `Failed`); the pump
@@ -744,20 +830,20 @@ once and be put back. "The line" is the branch after the row is merged and gated
      says reading or failed (a pure function of the hold; seed: it returns `None`). A failed start
      is told to the game (a test game that records `told`; seed: nothing pushed into
      `run_reports`).
-   - *Waits for:* row 1. *The line after it:* no save is restored against a store without the
+   - *Waits for:* row 1b. *The line after it:* no save is restored against a store without the
      project's files; a person at the window is told why nothing moves.
 4. **(Q4) The timelines' keep at the start only.** `timeline.rs` 927 and 933 ask whether the
    start's hold is `Reading`, not `slot.is_busy()`. Once `Failed`, they are served (nothing more
    will land). Test: a game timeline asked for during a module mount starts before the next tick.
-   Seed: put `is_busy()` back. *Waits for:* row 1. *The line after it:* a module mount no longer
+   Seed: put `is_busy()` back. *Waits for:* row 1b. *The line after it:* a module mount no longer
    delays a game's cutscene.
 5. **The documents.** The table under "What a mount holds" says that the start's read holds every
    call at the gate. EFFECTUS.md's paragraph on the config (1041-1050) gains: "the start's file
    is in the store before tick 1, and Elementa follows it before any call is let in (WORKERS.md,
    'The start mount lands before tick 1')". `timeline.rs` 901-913's caveat is rewritten. This
-   section's status is updated. *Waits for:* rows 1 to 4. *The line after it:* the texts say what
+   section's status is updated. *Waits for:* rows 1a to 4. *The line after it:* the texts say what
    the code does.
-- **M1**, after row 1 (section 10).
+- **M1**, after row 1b (section 10).
 
 #### Questions, as answered by the lead (2026-12-11)
 
@@ -779,6 +865,12 @@ once and be put back. "The line" is the branch after the row is merged and gated
   call is judged before it, because none is let in.
 - **Q6. A load during the hold.** The game's forced `Load` is deferred to the release (step 4). An
   agent's `save_read` waits at the gate like any call.
+- **Q7. Do calls of different connections keep their order across the read?** Yes: the gate is a
+  queue (section 1a, build row 1a). Woken all at once, their order would be set by the read's
+  length.
+- **Q8. A person's presses while the project is read?** They do nothing, and the title says the
+  project is being read (section 3, the window's input), so that a person's edit and an agent's
+  waiting write never land in an order set by the read's length.
 
 ### What stays on the engine thread, and why
 
