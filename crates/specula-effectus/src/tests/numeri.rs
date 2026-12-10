@@ -66,7 +66,7 @@ const FIRE_GUARDS: &[Guard] = &[
     ("3.0", "t * t * (3.0 - 2.0 * t)", "the smoothstep's polynomial 3t² − 2t³"),
     ("2.0", "t * t * (3.0 - 2.0 * t)", "the smoothstep's polynomial 3t² − 2t³"),
     ("0.5", "if e == 0.5 {", "the exponent a square root is: arithmetic, not the model's"),
-    ("2", "chunks_exact(2)", "a curve's key is a (place, value) pair"),
+    ("2", "as_chunks::<2>()", "a curve's key is a (place, value) pair"),
 ];
 
 /// `heat.rs`'s guard rows.

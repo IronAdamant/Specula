@@ -702,13 +702,13 @@ fn list(c: &Constant) -> String {
 /// A curve's keys as JSON, `[[place, value], ...]`: the places from `c` (its even values) and the
 /// values as given (one a key, in order).
 fn curve(c: &Constant, values: &[f64]) -> String {
-    let keys: Vec<String> = c.values.chunks_exact(2).zip(values).map(|(k, v)| format!("[{}, {v}]", k[0])).collect();
+    let keys: Vec<String> = c.values.as_chunks::<2>().0.iter().zip(values).map(|(k, v)| format!("[{}, {v}]", k[0])).collect();
     format!("[{}]", keys.join(", "))
 }
 
 /// A curve's keys as JSON, places and values both from `c`.
 fn keys(c: &Constant) -> String {
-    let keys: Vec<String> = c.values.chunks_exact(2).map(|k| format!("[{}, {}]", k[0], k[1])).collect();
+    let keys: Vec<String> = c.values.as_chunks::<2>().0.iter().map(|k| format!("[{}, {}]", k[0], k[1])).collect();
     format!("[{}]", keys.join(", "))
 }
 
