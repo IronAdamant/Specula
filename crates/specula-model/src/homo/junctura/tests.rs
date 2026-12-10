@@ -99,6 +99,9 @@ fn gaps(w: &Widths) -> [i64; 6] {
     READ.map(|n| w.joint(n).unwrap().counts.map_or(-1, |c| i64::from(c.gaps_passed)))
 }
 
+/// One median body's pins, as [`MEDIAN`] lists them.
+type MedianPins = ([i64; 6], [i64; 6], [i64; 6], Row);
+
 /// The median man's and woman's pins: the read joints' greatest of eight (before the chord
 /// margin, the probe's measure), chord margins and `δ`, µm; then [`Row`].
 /// Measured 2026-12-10: every read width within 0.05 mm of the probe's before the chord margin
@@ -106,7 +109,7 @@ fn gaps(w: &Widths) -> [i64; 6] {
 /// five or more weights before reduction (at most four; nothing reduced, no `0/0`). `δ` measured
 /// 2026-12-11 (item 2c-1; the review rev-cutis/3's probe read the same, 505, 502, 500 and 518,
 /// 502, 500 µm).
-const MEDIAN: [([i64; 6], [i64; 6], [i64; 6], Row); 2] = [
+const MEDIAN: [MedianPins; 2] = [
     (
         [29675, 29675, 22037, 22037, 7729, 7729],
         [1632, 1632, 1344, 1344, 1300, 1300],
