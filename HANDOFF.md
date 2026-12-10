@@ -14,7 +14,7 @@ page is cut when it grows, because it is read in full at the start of every sess
 2026-11-21 and at 151 KB on 2026-12-09. **Keep it under about 60 KB: when a new day's state is
 written, the day before goes to the history file, word for word.**
 
-## Right now (2026-12-11: paused at the owner's word; the next batch is next week's)
+## Right now (2026-12-11: paused at the owner's word; the next batch follows "Next, in order")
 
 - **If you are another agent taking this over** (the owner, 2026-12-11: "I may have a different
   AI agent looking at this and taking over, then handing you back the details via their own
@@ -153,7 +153,7 @@ written, the day before goes to the history file, word for word.**
     eleven seeds pass every test (the bend rule's tip band, taper and margin; the probes' work
     charge). Decided: text first, the least separation of two tubes' points derived against the
     f32 step at the tree's extent, a tree whose numbers fail it refused by name, the two recipes
-    pinned; the height range is not cut to pass. Then a finisher on the minors. Pictures of the
+    pinned; the height range was not to be cut (changed since: "Next, in order", step 5). Then a finisher on the minors. Pictures of the
     three kinds in the engine, read by a sight-skeptic, before anyone is told they look right;
   - *the shape library* (`m6-formae5`, `C:/sl-f4b`, `7212343d`): `formae_get`'s short answer is
     staged (`f18`); **its guarantee does not hold for numbers that print long** (every number
@@ -252,21 +252,38 @@ written, the day before goes to the history file, word for word.**
     the woman's anchor is the men's proportions on her head; 48 of 4,476 bodies have the
     waist too close to the crotch; two people in one recipe are refused at default levels of
     detail (owed: a budget planned across a recipe's parts).
-- **Next, in order** (the owner's order of 2026-12-04 with the mesher's steps out, as it stood at
-  the pause):
-  1. Done on 2026-12-11: the lips, the toes' joints and the brow's own rule (merged).
-  2. The split of `homo_unheld`'s head row.
-  3. (The toes' joints: merged, with item 1.)
-  4. Build items (d) and (e) of section 11; text item (g)'s remainder; the nodes view's small
-     round (labels for digits, the depth test for hidden nodes); the extremum instrument and
-     carving as text; study parts (a head, a hand, a foot alone at their own grid); the head.
-  5. Beside it: the skin's whole grid, the rig and the binding; the enclosure's next
-     cost round.
-  6. Then: the person's remaining slices (the upper arm under the acromion, the ankle, the
-     skull, sex in the outline, the fit to the measured body); plans as data (generators within
-     generators, FABRICA.md); the fix rounds (the shape library's stage 5, Elementa in the
-     engine, effects and the flash governor, without which lightning is shown to nobody); trees,
-     soft edges, machines; the nerve's attention (N5) and change and motion (N4) before part 5.
+- **Next, in order** (the lead's order of 2026-12-11, at the owner's word: "Recommend the
+  ordering now please", then "I'll trust you to sort out the ordering". Why: the assessment of
+  the session, in the history file: 189 agent runs gave ten merges, six instruments and four
+  sets of feature numbers, none of which changes how a person looks or binds the skin, and
+  nobody looked at a picture. The order of 2026-12-04 it replaces is in the history file):
+  0. Close what is open: the full gate, alone; the skin's whole grid; then the four lanes one
+    round from merging (8a.4's finisher, 8a.3's finisher, the start mount's review, item E's
+    review).
+  1. One person end to end, as the body stands: the binding's text (2b) written and reviewed,
+    the rig taken from the skeleton, the skin bound by the weight rule (`cutis`), one walk
+    played in the engine; the captures read by a sight-skeptic with the numbers beside them. The
+    body is still a slab: the step loads the whole chain once, and a join width that cannot be
+    used is a finding of it, not a failure.
+  2. The mesher's first mend, from the nodes: the cell size planned from the thicknesses the
+    nodes carry, as reviewed text first, aimed at the faults that show when the body bends.
+    8a.5, 8a.6 and 8a.2b are built only as this step needs them.
+  3. The person's form: the trunk, the head and the remaining slices (the skull, the upper arm
+    under the acromion, the ankle, sex in the outline, the fit to the measured body), then the
+    hands and the face as shapes linked at their nodes; a picture at every slice; each change
+    bound again by rule.
+  4. Plans as data (generators within generators, FABRICA.md), from the person's plan and a
+    second written by hand.
+  5. Beside all of it, at most two lanes closing libraries: the shape library's stage 5; effects
+    as numbers (items E, L, S, C); the trees and the machines, each with its range first cut to
+    what a game reaches and refused by name beyond (a derivation only for a fault that remains
+    inside it).
+- **Held until a step needs it:** the flash check's cost (F2) and the fire's rule (both
+  lightning entries stay refused, so nothing unsafe is shown); further instruments (the extremum
+  instrument, the enclosure's cost round); the remaining feature numbers (section 11's items
+  (d), (e) and (g), the split of `homo_unheld`'s head row, the nodes view's small round) until
+  step 3 gives them a surface; soft edges; the nerve's attention (N5) and change and motion
+  (N4), still before part 5.
 - **Owed a review by a model that did not write it** (the lead's own work, or a fix round checked
   only from exit codes): the grid counts and B12's reading in FABRICA section 11; the fix rounds
   of the lips' text, the chin's text, the anchor's text (after review 20) and the two texts of
@@ -285,7 +302,9 @@ written, the day before goes to the history file, word for word.**
   faces as an instrument on the number record; `mesh.area`'s bound (loose by about 77 times);
   the atlas in `specula-corpus`; levels of detail 1 and 2 fold (`lod.rs`); `asset_streams` at a
   19,990-recipe start (16.8 s); 81 scripts still to port (part 2).
-- **With the owner, beside the list at the end of this page:** whether the hand's rest pose
+- **With the owner, beside the list at the end of this page:** an exit test for part 4, a short
+  list of what must be true and seen for the foundation to be sorted (the lead drafts it, the
+  owner sets it); whether the hand's rest pose
   should be the survey's spread hand, not 6 degrees; research file B10 on public `main`
   reproduces rows of two non-commercial papers (trim them or not, and who); Gemini as an
   independent reviewer (being assessed; nothing is set up). **With the research side:** request
@@ -337,6 +356,14 @@ The rules every agent follows are Relatum notes, cited in a brief by id and neve
 - **Before saying nothing is running, list the machine's processes.** `taskkill /PID` did not end
   a headless engine; `specula stop --settings DIR` did. Subagents have left waiting loops and
   file followers alive for days.
+- **Since 2026-12-11** (the lead's, told to the owner with the assessment; the agents'
+  definitions and the Relatum rules are still to be brought in line): at most four lanes open,
+  and none opened because a worktree is free; a range reaches what a game reaches and refuses
+  beyond, by name; the full rounds are for mathematics, determinism and safety, lighter ones for
+  tables and tool pages, and a reviewer may say "merge with named limits"; a picture at the
+  first build of anything visible, read by a sight-skeptic; the full gate every three merges;
+  agent runs per merge reported each wave; an agent starts a long run in the background and ends
+  its turn, with no wait loops (a reviewer made 35, and the owner saw them).
 
 ## Where M6 stands
 
@@ -768,18 +795,5 @@ agents, sight from data, scope, coordination, content, competition, tokens) are 
 **How M4 ran** (2026-10-28 to 2026-10-30) and **how M5 ran** (2026-11-06 to 2026-11-15, with what
 to keep for M6) are in the history file, at its end.
 
-**Recommendations for the next session:**
-1. **M6 is under way** (the scope talk of 2026-11-16 is at the top of this page). Work in ROADMAP M6's
-   order; nothing in it may be cut, and no date presses. The owner described M6 (2026-11-14) as
-   finalising and tuning for the first release, with testing and adversarial checks, the experience
-   judged for agents as well as people, on Windows and macOS.
-2. **Still owed before the release:** the adversarial review before any marketing, and the release
-   discussion, where the raw recordings of 2026-11-12 are decided. The list of open decisions below was
-   emptied on 2026-11-16.
-3. **Keep Sepulcra the dogfood, and add a second game built by a cold agent** as the measure: Sepulcra shows
-   what the engine can hold, the comparison shows what it costs to start.
-4. **Before any non-localhost bind**, build per-agent auth tokens (ROADMAP swarm track). Before CI can check
-   rendering, Vulkan loading must work on Linux (Platform track).
-5. **Walk the owner through the research that is still unreviewed** when there's a natural pause: the engine
-   survey, Rust at scale, and the note on form and light (ROADMAP, "Design research"; the five design docs
-   were reviewed by delegation on 2026-10-22).
+**Recommendations for the next session** (October and November 2026) are in the history file, at
+its end; the order of work is "Next, in order" above.

@@ -4372,3 +4372,70 @@ recorded at the top of this page.)
   (`SYSROOT=<copy>`) clippy passes, and with `lib/rustlib/src` copied beside it clippy fails. Not tried:
   1.100's clippy with `rust-src` (that toolchain has none here, and CI installs none). When clippy fails on
   code that did not change, read `<toolchain>/lib/rustlib/components` before the code.
+
+## The order of work as it stood at the pause of 2026-12-11, replaced that day
+
+- **Next, in order** (the owner's order of 2026-12-04 with the mesher's steps out, as it stood at
+  the pause):
+  1. Done on 2026-12-11: the lips, the toes' joints and the brow's own rule (merged).
+  2. The split of `homo_unheld`'s head row.
+  3. (The toes' joints: merged, with item 1.)
+  4. Build items (d) and (e) of section 11; text item (g)'s remainder; the nodes view's small
+     round (labels for digits, the depth test for hidden nodes); the extremum instrument and
+     carving as text; study parts (a head, a hand, a foot alone at their own grid); the head.
+  5. Beside it: the skin's whole grid, the rig and the binding; the enclosure's next
+     cost round.
+  6. Then: the person's remaining slices (the upper arm under the acromion, the ankle, the
+     skull, sex in the outline, the fit to the measured body); plans as data (generators within
+     generators, FABRICA.md); the fix rounds (the shape library's stage 5, Elementa in the
+     engine, effects and the flash governor, without which lightning is shown to nobody); trees,
+     soft edges, machines; the nerve's attention (N5) and change and motion (N4) before part 5.
+
+## "Recommendations for the next session", as they stood on 2026-12-11
+
+**Recommendations for the next session:**
+1. **M6 is under way** (the scope talk of 2026-11-16 is at the top of this page). Work in ROADMAP M6's
+   order; nothing in it may be cut, and no date presses. The owner described M6 (2026-11-14) as
+   finalising and tuning for the first release, with testing and adversarial checks, the experience
+   judged for agents as well as people, on Windows and macOS.
+2. **Still owed before the release:** the adversarial review before any marketing, and the release
+   discussion, where the raw recordings of 2026-11-12 are decided. The list of open decisions below was
+   emptied on 2026-11-16.
+3. **Keep Sepulcra the dogfood, and add a second game built by a cold agent** as the measure: Sepulcra shows
+   what the engine can hold, the comparison shows what it costs to start.
+4. **Before any non-localhost bind**, build per-agent auth tokens (ROADMAP swarm track). Before CI can check
+   rendering, Vulkan loading must work on Linux (Platform track).
+5. **Walk the owner through the research that is still unreviewed** when there's a natural pause: the engine
+   survey, Rust at scale, and the note on form and light (ROADMAP, "Design research"; the five design docs
+   were reviewed by delegation on 2026-10-22).
+
+## The lead's assessment of the session of 2026-12-10 and 11, given to the owner at their request
+
+Asked "What do you think of this project?", then "I'd like you to fully assess first before we
+discuss ordering. Think on this session and then bring me your recommendations". The owner on
+the hold at part 4: "It's why I hadn't gone beyond the libraries and part 4 and generator of
+generators"; "I'm trying to get the foundation sorted out. Even if it takes me a long while."
+On the order: "Your earlier instance came up with the order in my plan for our engine"; then
+"I'll trust you to sort out the ordering".
+
+- **What the session produced:** 189 agent runs (75 builders, 56 reviewers, 55 finishers, no
+  sight-skeptic) gave ten merges. By the scratch folders: the person's instruments about 45 runs
+  and six merges; the person's feature numbers about 21 runs and four merges; effects, mostly
+  the flash check, about 64 runs and no merge; Elementa in the engine 24 and none; machines 19
+  and none; trees, shapes and surveys 12 and none. Nothing merged changes how a person looks or
+  binds the skin. Four lanes ended one fix round from merging. The last full gate was ten
+  merges before the push.
+- **Why, as the lead read it:** faults at the far ends of declared ranges (a 200 m tree on a
+  thin trunk, a wheel of 400 m radius, numbers nudged by a billionth) were each answered with a
+  derivation; every review ends "merge after these fixes" and each fix round needs a re-review;
+  lanes were opened because a worktree was free; a third of the effort went to a safety check
+  for effects shown to nobody, one part of it five rounds with nothing to build; nothing was
+  held back to finish the week.
+- **What held:** reviews and seeded faults find real defects; text first works for mathematics
+  (the cover was sound as coded at its first review); the instruments turned "the mesh is bad"
+  into located, sized faults.
+- **Recommended, on how the work is run:** an exit test for part 4; a cap on open lanes; ranges
+  sized to what a game reaches; the process scaled to the risk, with a verdict "merge with
+  named limits"; a picture at the first build; the gate every three merges; no new build work
+  past about 70% of a week; agent runs per merge reported. The lead has no baseline for how
+  much of the cost a foundation needs.
