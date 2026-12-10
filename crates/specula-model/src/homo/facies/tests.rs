@@ -1696,6 +1696,37 @@ fn a_lower_lip_under_the_pogonion_is_refused() {
     assert!(emitted(&man, &Face { mouth_red_lower: 0.005, ..face }).is_ok());
 }
 
+/// The refusal's boundary (review 58, finding 3): a lower lip's middle 0.1 mm above the pogonion
+/// is placed, 0.1 mm under it refused by name. The heights are the refusal's own (its `left` is
+/// the lower lip's middle, its `right` the pogonion), so the stomion is the lower lip plus its red.
+#[test]
+fn the_lower_lips_refusal_sits_at_the_pogonions_height() {
+    let man = person(Sex::Male);
+    let face = Face { nose_length: 0.080, mouth_upper: 0.020, mouth_red_lower: 0.015, ..Face::of(&man).unwrap() };
+    let Err(Refused::Relation { left: y_li, right: y_pg, .. }) = plan_with(&man, &face) else { panic!("the red of 15 mm is refused") };
+    let y_sto = y_li + face.mouth_red_lower;
+    let red = |gap: f64| Face { mouth_red_lower: y_sto - y_pg - gap, ..face.clone() };
+    assert!(emitted(&man, &red(0.0001)).is_ok(), "0.1 mm above the pogonion is placed");
+    match plan_with(&man, &red(-0.0001)) {
+        Err(Refused::Relation { feature: "mouth", relation, left, right }) => assert!(relation.starts_with("lower lip's middle above the pogonion") && (right - left - 0.0001).abs() < 1e-9, "{relation} {left} {right}"),
+        other => panic!("0.1 mm under the pogonion: {:?}", other.map(|p| p.features.len())),
+    }
+}
+
+/// P18 scales with the face (review 58, finding 4): at a face `scale` of 1.5 the chin's
+/// `forward_of_glabella` is 1.5 times the reading at the default scale of 1.
+#[test]
+fn p18_scales_with_the_face() {
+    for sex in [Sex::Male, Sex::Female] {
+        let man = person(sex);
+        let face = Face::of(&man).unwrap();
+        assert_eq!(face.scale, 1.0);
+        let at = |scale: f64| number_of(&plan_with(&man, &Face { scale, ..face.clone() }).unwrap(), "chin", None, "forward_of_glabella").value;
+        let (one, half_again) = (at(1.0), at(1.5));
+        assert!(one.abs() > 1e-4 && (half_again - 1.5 * one).abs() < 1e-9, "{sex:?}: {half_again} against 1.5 times {one}");
+    }
+}
+
 /// Kennedy's four means, filed beside the face's numbers with their sample (B11, cm there): 11.45,
 /// 10.63, 9.01, 22.39; the woman's labelled the man's rows.
 #[test]
