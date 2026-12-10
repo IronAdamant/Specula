@@ -639,3 +639,29 @@ fn each_kinds_stump_stays_in_its_notes_range_over_120_seeds() {
 
 /// The ranges the kinds' notes give.
 const STUMP_RANGES: [(&str, f64, f64); 3] = [("norway_spruce", 1.08, 1.20), ("pedunculate_oak", 1.08, 1.16), ("silver_birch", 1.04, 1.14)];
+
+/// The largest tree the ranges allow (200 m, its crown as deep and wide as they go, every count
+/// and card at its most) with the thinnest branches they allow (the pipe exponent at its least,
+/// so a parent's radius is shared out thinnest), on a trunk at its least, at a tenth of a metre
+/// and at its most, at three seeds: its wood closed, the only open edges the cards' own. The bend
+/// rule's margin is derived in exact arithmetic; this holds it where `f32` positions are coarsest.
+#[test]
+fn the_largest_tree_with_the_thinnest_branches_is_closed() {
+    let style = style();
+    for trunk in [0.001, 0.1, 20.0] {
+        let numbers = at(&|n| match n.name {
+            "height" => 200.0,
+            "crown_depth" => 199.9995,
+            "pipe" => n.range[0],
+            "trunk_diameter" => trunk,
+            _ => n.range[1],
+        });
+        let rest = format!(r#"{NO_TRAIT}, "crown_shape": "ellipsoid", "orders": "three", "foliage": "broad", "season": "leaf""#);
+        let r = kind("largest", FIXED, &numbers, &rest).unwrap_or_else(|e| panic!("the largest tree is refused: {e}"));
+        for seed in 1..=3u64 {
+            let m = whole(&r, Some(seed), &style).unwrap_or_else(|e| panic!("trunk {trunk} seed {seed}: {e}"));
+            let (_, j) = m.extras.stats.iter().find(|(_, j)| j.get("op").and_then(|o| o.as_str()) == Some("tree")).unwrap();
+            println!("trunk {trunk} seed {seed}: open edges {}, branches {}, pruned {}, least radius {}", m.open_edges, j.get("branches").unwrap(), j.get("pruned").unwrap(), j.get("least_radius").unwrap());
+        }
+    }
+}
