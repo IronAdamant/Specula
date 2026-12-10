@@ -106,7 +106,13 @@ In the three senses the word has in games, all built:
     forms, the `shape2d` item, a solid drawn and layered), then each parameter's default, unit
     and range, and its count. `full: true` adds its measures in closed form and as built, the
     error at that detail, its anchors, its kin and a drawing. An unknown name answers with the
-    nearest.
+    nearest. The short answer is never refused for its size: when the whole one would pass its
+    ceiling (3,072 bytes, which does not move), the parameters' lines shorten in a fixed order
+    (first the about text of each number not given, then every about text, then all but the
+    names and the values given), the first stage that fits is used, and `args_shortened` says
+    what was left out and that `full: true` has it. The snippets, `not_used`, the count, the
+    proportion class, the detail and `alias_of` are never shortened; with no number given every
+    word fits whole.
   - **Where a cold agent meets it** (stage 3b): `model_build`'s description, the modelling
     family's line in the tool catalog, a new project's `notes/how.md` (so the brief at an
     agent's first call), and PROCEDURAL_MODELLING.md's list of shapes each name `formae_list`.
