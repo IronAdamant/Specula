@@ -1537,3 +1537,143 @@ fn every_body_builds_with_the_default_levels() {
     let er = make(&two).expect_err("two people with the default levels need more than a build");
     assert!(er.code == ErrorCode::Limit && er.path == "parts[1].shape" && er.message.contains("it had") && er.message.contains("tried 2 time(s)"), "{er}");
 }
+
+/// The grid test's columns (FABRICA section 5, item 2c-2, test (x)), per read joint: how many
+/// bodies read it; then, summed over the bodies, the directions whose `H_k` above C2 has more than
+/// one interval; the refusals by kind (`C1AtFinal`, `RunEnds` by `why`, `PastCap`, `NoCrossing`,
+/// `C2PastCap`, `C2AtFinal`); the samples of another's surface in the window and those joined with
+/// a part outside `S` there; J4's fallbacks and, among them, those where the greatest C2 need was
+/// the greater.
+const JUNCTURA_COLUMNS: [&str; 15] = [
+    "read",
+    "c1_split_directions",
+    "c1_at_final",
+    "run_ends another",
+    "run_ends dropped",
+    "run_ends line_end",
+    "run_ends samples_end",
+    "past_cap",
+    "no_crossing",
+    "c2_past_cap",
+    "c2_at_final",
+    "another_in_window",
+    "joined_least_outside_in_window",
+    "fallbacks (J4)",
+    "fallback_by_c2",
+];
+
+/// The read joints, in the order the grid test's rows list them.
+const JUNCTURA_READ: [&str; 6] = ["knee_l", "knee_r", "elbow_l", "elbow_r", "wrist_l", "wrist_r"];
+
+/// One body's, or the grid's, counts: a row of [`JUNCTURA_COLUMNS`] per joint of [`JUNCTURA_READ`].
+type JuncturaRows = [[u64; 15]; 6];
+
+/// The grid test's pins over the whole of review 4's grid (4,476 bodies): **not taken yet.** The
+/// lead runs the whole grid once (see [`the_skin_widths_over_review_4s_grid`]) and puts here the
+/// rows it prints, `Some((bodies refused before a width, [rows]))`, each row in
+/// [`JUNCTURA_READ`]'s order with [`JUNCTURA_COLUMNS`]' fifteen numbers.
+const JUNCTURA_GRID_PINS: Option<(u64, JuncturaRows)> = None;
+
+/// One body's grid row: the counts of its six read joints ([`JUNCTURA_COLUMNS`]), or why no
+/// widths were made.
+fn junctura_row(body: &Body) -> Result<JuncturaRows, String> {
+    use specula_model::homo::junctura::{self, NotRead, Status, Why};
+    let man = Homo::new(body, &homo::SHAPING);
+    let field = man.field().map_err(|e| format!("the field: {e:?}"))?;
+    let w = junctura::widths(&man, &field).map_err(|e| format!("the widths: {e}"))?;
+    let mut rows = [[0u64; 15]; 6];
+    for (row, name) in rows.iter_mut().zip(JUNCTURA_READ) {
+        let j = w.joint(name).ok_or_else(|| format!("no joint {name}"))?;
+        if let Some(c) = j.counts {
+            row[1] += u64::from(c.c1_split_directions);
+            row[11] += u64::from(c.another_in_window);
+            row[12] += u64::from(c.joined_least_outside_in_window);
+            row[14] += u64::from(c.fallback_by_c2);
+        }
+        match &j.status {
+            Status::Read { .. } => row[0] += 1,
+            Status::Estimate { refused, .. } => {
+                let column = match refused {
+                    Some(NotRead::C1AtFinal { .. }) => 2,
+                    Some(NotRead::RunEnds { why: Why::Another, .. }) => 3,
+                    Some(NotRead::RunEnds { why: Why::Dropped, .. }) => 4,
+                    Some(NotRead::RunEnds { why: Why::LineEnd, .. }) => 5,
+                    Some(NotRead::RunEnds { why: Why::SamplesEnd, .. }) => 6,
+                    Some(NotRead::PastCap { .. }) => 7,
+                    Some(NotRead::NoCrossing { .. }) => 8,
+                    Some(NotRead::C2PastCap { .. }) => 9,
+                    Some(NotRead::C2AtFinal { .. }) => 10,
+                    None => return Err(format!("{name}: an estimate with no refusal")),
+                };
+                row[column] += 1;
+                row[13] += 1;
+            }
+        }
+    }
+    Ok(rows)
+}
+
+/// Item 2c-2's test (x) (FABRICA section 5; J2's *Recomputed*; the review rev-cutx/1: 42 bodies are
+/// not enough): the skin widths read on every body of review 4's grid, counted per read joint
+/// ([`JUNCTURA_COLUMNS`]); the count of `RunEnds { dropped }` is what settles J2's *Recomputed*
+/// (a direction whose `L` differs from the run of consecutive samples about the joint has a gap,
+/// and every gap is refused). The bodies are shared among at most eight threads by index and their
+/// rows summed, so the counts do not depend on the threads.
+///
+/// **How it is run.** Whole, by itself, in release, with nothing else building (hours: 2 to 3 on 8
+/// threads by the review's estimate, not measured):
+/// `cargo test --release -p specula-model --test homo_bodies -- --ignored the_skin_widths_over_review_4s_grid --nocapture`.
+/// It prints its rows; while [`JUNCTURA_GRID_PINS`] is `None` it then fails with "pins not taken",
+/// and the printed `Some(..)` goes into [`JUNCTURA_GRID_PINS`]; after that it holds them.
+/// `SPECULA_JUNCTURA_GRID_FIRST=N` reads the first `N` bodies only: it prints their rows and holds
+/// nothing (the pins are the whole grid's).
+#[test]
+#[ignore = "hours in release (the review's estimate, 2 to 3 on 8 threads): every one of 4,476 bodies is made and its skin widths read; run by name, alone (SPECULA_JUNCTURA_GRID_FIRST=N for the first N)"]
+fn the_skin_widths_over_review_4s_grid() {
+    let mut grid = review_grid();
+    assert_eq!(grid.len(), 4476);
+    let first = std::env::var("SPECULA_JUNCTURA_GRID_FIRST").ok().map(|v| v.parse::<usize>().expect("SPECULA_JUNCTURA_GRID_FIRST is a count of bodies"));
+    if let Some(n) = first {
+        grid.truncate(n);
+    }
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).clamp(1, 8);
+    let start = std::time::Instant::now();
+    let mut rows: Vec<(usize, Result<JuncturaRows, String>)> = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..threads).map(|t| {
+            let grid = &grid;
+            scope.spawn(move || (t..grid.len()).step_by(threads).map(|i| (i, junctura_row(&grid[i].1))).collect::<Vec<_>>())
+        }).collect();
+        handles.into_iter().flat_map(|h| h.join().expect("a grid thread panicked")).collect()
+    });
+    rows.sort_by_key(|(i, _)| *i);
+    let mut total = [[0u64; 15]; 6];
+    let mut refused = Vec::new();
+    for (i, row) in &rows {
+        match row {
+            Ok(r) => {
+                for (t, r) in total.iter_mut().zip(r) {
+                    for (a, b) in t.iter_mut().zip(r) {
+                        *a += b;
+                    }
+                }
+            }
+            Err(e) => refused.push(format!("{}: {e}", grid[*i].0)),
+        }
+    }
+    let mut printed = format!("the skin widths over {} of {} bodies of review 4's grid, {threads} threads, {:.1} s; refused before a width: {}\n", grid.len(), 4476, start.elapsed().as_secs_f64(), refused.len());
+    for (name, row) in JUNCTURA_READ.iter().zip(&total) {
+        let cells: Vec<String> = JUNCTURA_COLUMNS.iter().zip(row).map(|(c, n)| format!("{c} {n}")).collect();
+        printed += &format!("  {name}: {}\n", cells.join(", "));
+    }
+    printed += &format!("pins: Some(({}, {total:?}))\n", refused.len());
+    for r in refused.iter().take(20) {
+        printed += &format!("  refused: {r}\n");
+    }
+    println!("{printed}");
+    assert_eq!(rows.len(), grid.len());
+    if first.is_some_and(|n| n < 4476) {
+        return;
+    }
+    let Some(pins) = JUNCTURA_GRID_PINS else { panic!("pins not taken: put the printed `pins:` line into JUNCTURA_GRID_PINS\n{printed}") };
+    assert_eq!((refused.len() as u64, total), pins, "the grid's counts moved\n{printed}");
+}

@@ -3,7 +3,9 @@
 //! with each direction's C2 margin, `δ` and the field readings counted; the joints not read named
 //! with reason and estimate; the forty bodies pinned; the influence count of section 2 (6) on the
 //! median two and the forty, pinned; J1's exact set against the code's own test; J1's rule, its
-//! order and J4's fallback on hand-made lines; the seeded faults the items name.
+//! order and J4's fallback on hand-made lines; the seeded faults the items name. Item 2c-2's: J2's
+//! labels (the bones of `S` and their order; `L` cut at another's surface, tests (v) to (viii) and
+//! (xi)) and the joint's four counts.
 //!
 //! Pins are the measured values in micrometres (widths) and millionths (`τ`, denominators): the
 //! reading is a deterministic function of the body (fixed samples, `f64`, the field's `f32`
@@ -84,6 +86,9 @@ fn assert_named(label: &str, w: &Widths) {
         assert_eq!(j.evals.undivided, kept as u64, "{label}: {name}: one reading of the undivided values a kept sample");
         // A kept sample costs its axis point, at least one march step and the 40 bisections.
         assert!(j.evals.whole <= 8 * 801 * 241 && j.evals.whole >= 42 * kept as u64, "{label}: {name}: {:?} for {kept} kept samples", j.evals);
+        // And at least one label, at most one a bone of `S` (J2's cost).
+        let s = s_of(name).len() as u64;
+        assert!(j.evals.labels >= kept as u64 && j.evals.labels <= s * kept as u64, "{label}: {name}: {:?} for {kept} kept samples, |S| {s}", j.evals);
     }
     for name in ESTIMATED {
         let j = w.joint(name).unwrap();
@@ -147,6 +152,7 @@ fn median_pins(sex: Sex, at: usize) {
     if at == 0 {
         let knee = w.joint("knee_l").unwrap().evals;
         assert_eq!((knee.whole, knee.undivided), MAN_KNEE_EVALS, "{label}: knee_l's field readings moved");
+        assert_eq!(knee.labels, MAN_KNEE_LABELS, "{label}: knee_l's labels moved (J2's cost)");
     }
 }
 
@@ -156,6 +162,11 @@ fn median_pins(sex: Sex, at: usize) {
 /// as the axis points, about 33 march steps and 40 bisections a sample; the code counts the sum
 /// only). Review rev-cutis/4, finding 5 (seed: the march and the bisections uncounted).
 const MAN_KNEE_EVALS: (u64, u64) = (476_334, 6_408);
+
+/// The median man's `knee_l`: its labels ([`Evals::labels`], item 2c-2), at most `|S|` = 4 a kept
+/// sample, stopped at the first bone of `S` whose label is not `Another` (seed: not stopped).
+/// Measured 2026-12-11: 8,644 for its 6,408 kept samples, about 1.35 a sample.
+const MAN_KNEE_LABELS: u64 = 8_644;
 
 /// The median two's wrists' longest step anywhere on their lines ([`wrist_step`]), µm.
 const MEDIAN_WRIST_STEP: [i64; 2] = [4228, 6963];
@@ -268,7 +279,8 @@ fn a_joint_the_reading_cannot_read_is_named_with_its_refusal() {
     assert!(j.evals.whole > 0 && j.evals.whole <= 801 * 241, "one direction read: {:?}", j.evals);
 }
 
-/// The answer names every joint, read or estimate, with its width and counts; each read joint's
+/// The answer names every joint, read or estimate, with its width and, where the reading reached
+/// `κ_j`, its four counts (item 2c-2), as the joint has them; each read joint's
 /// eight directions with at most [`HOLDS_IN_ANSWER`] intervals of `H_k` each; bounded.
 #[test]
 fn the_answer_names_the_estimates() {
@@ -284,7 +296,14 @@ fn the_answer_names_the_estimates() {
         let read = j.get("read").and_then(|r| r.as_bool()).unwrap();
         assert_eq!(read, READ.contains(&name), "{name}");
         assert_eq!(j.get("delta_mm").and_then(|d| d.as_f64()).is_some(), read, "{name}: delta in a read joint's answer");
-        assert!(j.get("counts").is_none(), "{name}: counts are not written while they have no field: {j}");
+        let counts = j.get("counts");
+        assert_eq!(counts.is_some(), read, "{name}: a read joint's counts are written, none for an estimate the text names: {j}");
+        if let Some(c) = counts {
+            let n = |f: &str| c.get(f).and_then(|v| v.as_f64());
+            let want = w.joint(name).and_then(|j| j.counts).unwrap();
+            let got = (n("c1_split_directions"), n("another_in_window"), n("joined_least_outside_in_window"), c.get("fallback_by_c2").and_then(|v| v.as_bool()));
+            assert_eq!(got, (Some(f64::from(want.c1_split_directions)), Some(f64::from(want.another_in_window)), Some(f64::from(want.joined_least_outside_in_window)), Some(want.fallback_by_c2)), "{name}: {c}");
+        }
         if read {
             let dirs = j.get("directions").and_then(|d| d.as_array()).unwrap();
             assert_eq!(dirs.len(), 8, "{name}");
@@ -496,9 +515,25 @@ fn the_exact_set_agrees_with_the_codes_test_on_a_grid() {
 }
 
 /// A sample of a hand-made line: its index, its distance `a` from the axis, and `U − V` (`V` = 0);
-/// the surface point at `(a, y, 0)`.
+/// the surface point at `(a, y, 0)`; the joint's (unlabelled).
 fn sample(j: i32, a: f64, u: f64) -> Sample {
-    Sample { j, a, x: [a, f64::from(j) * STEP, 0.0], u, v: 0.0 }
+    Sample { j, a, x: [a, f64::from(j) * STEP, 0.0], u, v: 0.0, mark: UNLABELLED }
+}
+
+/// The labels given by hand (item 2c-2): each sample's own [`Mark`], as the hand-made line sets
+/// it.
+fn by_hand(_: usize, s: &Sample) -> Mark {
+    s.mark
+}
+
+/// `line` with the samples at `another` marked another's surface.
+fn marked(mut line: Vec<Sample>, another: &[i32]) -> Vec<Sample> {
+    for s in &mut line {
+        if another.contains(&s.j) {
+            s.mark = Mark::Another;
+        }
+    }
+    line
 }
 
 /// A right-angle bend (`θ` = 90°), exactly.
@@ -558,10 +593,15 @@ fn a_joint_width_in_a_failing_band_is_refused_naming_the_band() {
     assert!(reading.counts.is_some() && reading.c2.is_some());
 }
 
+/// A joint's [`Counts`] at their longest as the answer writes them (item 2c-2): eight split
+/// directions, 6,408 samples (8 × 801) in each window count, and `false` (five characters).
+const WORST_COUNTS: Counts = Counts { c1_split_directions: 8, another_in_window: 6408, joined_least_outside_in_window: 6408, fallback_by_c2: false };
+
 /// A hand-made person's widths for the answer's tests: the six read joints of [`JOINTS`] read, each
 /// in eight directions with these intervals of `H_k` and this clearance, every other length at
 /// 399.9 mm (199.9 mm for `L`'s ends, the C2 margins 9,999.9 mm); the ten others named as
-/// estimates with their reasons. Not a consistent reading: a shape for the answer.
+/// estimates with their reasons, each read joint's [`Counts`] at their longest ([`WORST_COUNTS`]).
+/// Not a consistent reading: a shape for the answer.
 fn synthetic(holds: &[(f64, f64)], clearance: (f64, f64)) -> Widths {
     let near = 0.3999;
     let dir = |k| Direction { k, radius: near, crossing: (-near, near), c2: (near - 9.9999, near - 9.9999), width: near, holds: holds.to_vec(), ends: [(-0.1999, Why::SamplesEnd), (0.1999, Why::SamplesEnd)], clearance, delta: 0.399_999, longest_anywhere: 0.399_999, samples: 801 };
@@ -573,7 +613,7 @@ fn synthetic(holds: &[(f64, f64)], clearance: (f64, f64)) -> Widths {
             } else {
                 Status::Estimate { why: def.why_not.to_owned(), refused: None, radius: near, from: "the greater half size of upperarm_l's station `elbow`".to_owned(), c2: None }
             };
-            JointWidth { def: *def, width: near, status, counts: (def.how == How::Read).then_some(Counts {}), evals: Evals::default() }
+            JointWidth { def: *def, width: near, status, counts: (def.how == How::Read).then_some(WORST_COUNTS), evals: Evals::default() }
         })
         .collect();
     Widths { joints, nodes: vec![near; RIG.len()], sibling: near, map: Vec::new() }
@@ -595,6 +635,24 @@ fn the_answer_writes_four_intervals_and_counts_the_rest() {
         assert_eq!(d.get("holds_more").and_then(|m| m.as_f64()), Some(2.0), "{d}");
     }
     assert_eq!(read, 6 * DIRECTIONS);
+}
+
+/// The one number of the answer that is not a length in tenths of a micrometre, the values'
+/// bound, is written in at most 13 characters whatever its value, and what is written is still
+/// a bound (never under the value). Found by the fix round of review rev-cutis/5: the JSON
+/// writer prints a number in full, and the least positive `f64` took the answer past its
+/// ceiling. Seed: `bound_json` writing its argument as it is.
+#[test]
+fn the_values_bound_is_written_short_and_never_under() {
+    for c in [0.0, f64::MIN_POSITIVE, 5e-324, 1e-9, 0.000_999, 0.001, 0.123_456_78, 41.0, 123.456_789_1, 999_999_999.999_4] {
+        let j = bound_json(c);
+        let text = j.to_string();
+        let written = j.as_f64().unwrap_or_else(|| panic!("{c:e} is written {text}"));
+        assert!(text.len() <= 13 && written >= c && written - c <= 0.001_000_1, "{c:e} is written {text}");
+    }
+    for c in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -1e-9, -2.225_073_858_507_201_4e-308, 1e9, 1e300] {
+        assert!(matches!(bound_json(c), Json::Null), "{c:e}");
+    }
 }
 
 /// The answer's ceiling ([`ANSWER_CEILING`], rule 15; review rev-cutis/4, finding 10) on two
@@ -667,7 +725,10 @@ fn a_joint_width_at_the_cap_is_accepted() {
 /// elbow_r's direction 4 every sample from
 /// −200 to −167 mm is dropped and the first kept sample is at −166.5 mm, so the drops have no
 /// kept sample beyond them, are not a gap, and `L`'s parent end there is `samples_end`; no line of
-/// either elbow has a gap. In the node, the tree and the answer.
+/// either elbow has a gap. In the node, the tree and the answer. **Continued (item 2c-2):** with
+/// J2's labels, `L` of k1 and k7 (left) and k3 and k5 (right) ends at another's surface at
+/// −199.0 mm, the width still 21.930 mm (seed: `why` named by the end sample alone, never
+/// `another`).
 #[test]
 fn body_18s_elbows_read_the_least_width() {
     let bodies = crate::homo::facies::tests::forty();
@@ -682,7 +743,12 @@ fn body_18s_elbows_read_the_least_width() {
         let Status::Read { greatest, chord, directions, .. } = &j.status else { panic!("{name}: {elbow} not read: {:?}", j.status) };
         assert_eq!((um(j.width), um(*greatest), um(*chord)), (21_930, 20_636, 1_294), "{name}: {elbow}");
         assert_eq!(um(j.width), FORTY[18].0[if side == "l" { 2 } else { 3 }]);
-        assert_eq!(j.counts, Some(Counts {}), "{name}: {elbow}");
+        // Item 2c-2's counts, all 0: on the whole line C1 holds on two intervals above C2 in k1
+        // and k7 (left), k3 and k5 (right), the 4 of J1's *Recomputed*, but on `L`, cut at the
+        // chest's samples, on one ("on the stretch ... none", as the text reads it); and no sample
+        // of another's surface, nor one joined with a part outside `S`, lies in the window at
+        // 21.930 mm (J2's *Recomputed*). (Seed: `L` not cut: the split directions are counted.)
+        assert_eq!(j.counts, Some(Counts::default()), "{name}: {elbow}");
         let bend = dmath::sin_cos_f64(90f64.to_radians());
         let lines = lines_of(man, &j.def);
         for d in directions {
@@ -690,8 +756,12 @@ fn body_18s_elbows_read_the_least_width() {
             let l = &lines[d.k];
             let gaps = l.windows(2).filter(|p| p[1].j - p[0].j > 1).count();
             let (first, last) = (l[0].j, l[l.len() - 1].j);
-            let want = if d.k == gapped { (734, -333, Why::SamplesEnd) } else { (801, -400, Why::LineEnd) };
-            assert_eq!((gaps, l.len(), first, last, d.ends[0].1, d.ends[1].1), (0, want.0, want.1, 400, want.2, Why::LineEnd), "{name}: {elbow} direction {}: its line", d.k);
+            // Test (vii), continued (item 2c-2): `L` of k1 and k7 (left), k3 and k5 (right) ends at
+            // another's surface at −199.0 mm (the samples at −200.0 and −199.5 mm are the chest's).
+            let cut = if side == "l" { [1, 7] } else { [3, 5] };
+            let want = if d.k == gapped { (734, -333, (-0.1665, Why::SamplesEnd)) } else if cut.contains(&d.k) { (801, -400, (-0.199, Why::Another)) } else { (801, -400, (-0.2, Why::LineEnd)) };
+            let ends = d.ends.map(|(y, why)| (um(y), why));
+            assert_eq!((gaps, l.len(), first, last, ends), (0, want.0, want.1, 400, [(um(want.2 .0), want.2 .1), (200_000, Why::LineEnd)]), "{name}: {elbow} direction {}: its line and L's ends", d.k);
         }
         assert_eq!(w.nodes[rig_index(&format!("upperarm_{side}")).unwrap()], j.width, "{name}: {elbow}: the node's width");
         let a = joints.iter().find(|a| a.get("joint").and_then(|n| n.as_str()) == Some(elbow.as_str())).unwrap();
@@ -718,6 +788,10 @@ fn a_refused_joint_falls_back_as_j4_says() {
     assert_eq!(j.width, c2, "the greater of rho(theta) r and C2's greatest need: {:?}", j.status);
     let Status::Estimate { refused: Some(NotRead::C1AtFinal { .. }), c2: Some(_), why, .. } = &j.status else { panic!("{:?}", j.status) };
     assert!(!j.possible_c2_miss() && j.counts.is_some(), "{why}");
+    // Item 2c-2: the joint fell back and the greatest C2 need was the greater.
+    assert!(j.counts.is_some_and(|c| c.fallback_by_c2), "{:?}", j.counts);
+    let rho_wins = settle(&def, Some(finish_joint(vec![direction(two_intervals(&[]), CAP)], (8.0, 8.0), RIGHT, CAP)), Evals::default(), || Ok((0.1, "a wide hand-made radius".to_owned()))).unwrap();
+    assert!(rho_wins.counts.is_some_and(|c| !c.fallback_by_c2) && rho_wins.width > c2, "rho(theta) r the greater: {:?} {:?}", rho_wins.counts, rho_wins.status);
     // `PastCap` is read at the joint's width, after all eight: not early, no possible C2 miss
     // (review rev-cutis/4, finding 6; seed: `early()` counting `PastCap`).
     let past = finish_joint(vec![direction(two_intervals(&[]), CAP)], (1000.0, 1000.0), RIGHT, CAP);
@@ -726,7 +800,7 @@ fn a_refused_joint_falls_back_as_j4_says() {
     assert!(!j.possible_c2_miss() && j.counts.is_some(), "{:?}", j.status);
     let early =[(limb(0.002, 0..=20, &[]), "no crossing"), ((-20..=20).map(|j| sample(j, 0.002, 300.0 * f64::from(j) * STEP)).collect(), "C2 past the cap")];
     for (line, case) in early {
-        let reading = read_lines([line], (1.0, 1.0), RIGHT, 1.0, CAP);
+        let reading = read_lines([line], by_hand, (1.0, 1.0), RIGHT, 1.0, CAP);
         assert!(reading.result.as_ref().is_err_and(NotRead::early), "{case}: {:?}", reading.result.map(|r| r.0));
         let j = settle(&def, Some(reading), Evals::default(), est).unwrap();
         assert_eq!((j.width, j.counts), (rho_r, None), "{case}: rho(theta) r alone: {:?}", j.status);
@@ -748,7 +822,7 @@ fn the_checks_at_the_joints_width_run_direction_by_direction() {
     let joint = |first: Vec<Sample>, second: Vec<Sample>| {
         let mut lines = vec![first, second];
         lines.extend((2..8).map(|_| plain()));
-        read_lines(lines, (8.0, 8.0), RIGHT, 1.0, CAP).result.map(|r| r.0)
+        read_lines(lines, by_hand, (8.0, 8.0), RIGHT, 1.0, CAP).result.map(|r| r.0)
     };
     assert!(joint(plain(), plain()).is_ok_and(|w| w > 0.009 && w < 0.011), "the plain joint: {:?}", joint(plain(), plain()));
     assert_eq!(joint(limb(0.002, -40..=40, &[10]), two_intervals(&[])), Err(NotRead::RunEnds { k: 0, y: 9.0 * STEP, why: Why::Dropped }));
@@ -771,7 +845,7 @@ fn c1_failing_by_the_codes_test_alone_names_no_band() {
     assert!(!pair_holds(&samples[0], &samples[1], width, RIGHT), "the pair holds at {width}");
     let n = samples.len();
     let dir = Direction { k: 0, radius: 0.05, crossing: (-0.001, 0.001), c2: (0.0, 0.0), width: 0.0, holds: vec![], ends: [(0.0, Why::SamplesEnd); 2], clearance: (0.0, 0.0), delta: 0.0, longest_anywhere: 0.0, samples: n };
-    assert_eq!(check_at(&Partial { dir, samples, fails: Vec::new() }, width, RIGHT), Err(NotRead::C1AtFinal { k: 0, band: None }));
+    assert_eq!(check_at(&Partial { dir, line: samples.clone(), samples, fails: Vec::new() }, width, RIGHT), Err(NotRead::C1AtFinal { k: 0, band: None }));
 }
 
 /// J1's degenerate case of a discriminant of exactly zero: `s² − 2s + 1` has the double root 1,
@@ -795,7 +869,7 @@ fn a_zero_discriminant_gives_the_double_root() {
 #[test]
 fn an_end_of_the_line_is_named_by_what_lies_beyond_it() {
     let line = |last: i32, dropped: &[i32]| (-SAMPLES_EACH_SIDE..=last).filter(|j| !dropped.contains(j)).map(|j| sample(j, 0.001, (if j <= 0 { 1.0 } else { 0.01 }) * f64::from(j) * STEP)).collect::<Vec<_>>();
-    let read = |samples: Vec<Sample>| read_lines([samples], (5.0, 5.0), RIGHT, 1.0, CAP).result.map(|r| r.0);
+    let read = |samples: Vec<Sample>| read_lines([samples], by_hand, (5.0, 5.0), RIGHT, 1.0, CAP).result.map(|r| r.0);
     assert_eq!(read(line(20, &[])), Err(NotRead::RunEnds { k: 0, y: 20.0 * STEP, why: Why::SamplesEnd }));
     assert_eq!(read(line(40, &(21..=40).collect::<Vec<_>>())), Err(NotRead::RunEnds { k: 0, y: 20.0 * STEP, why: Why::SamplesEnd }));
     assert_eq!(read(line(SAMPLES_EACH_SIDE, &[])), Err(NotRead::RunEnds { k: 0, y: 0.2, why: Why::LineEnd }));
@@ -812,10 +886,10 @@ fn an_end_of_the_line_is_named_by_what_lies_beyond_it() {
 fn a_gap_with_shares_alike_and_nothing_in_the_ramp_is_refused() {
     let t = |y: f64| if y > -0.0105 { (4.0 * y).clamp(-0.2, 0.2) } else { -0.05 };
     let line = |dropped: i32| (-SAMPLES_EACH_SIDE..=SAMPLES_EACH_SIDE).filter(|&j| j != dropped).map(|j| sample(j, 0.004, t(f64::from(j) * STEP))).collect::<Vec<_>>();
-    let whole = read_lines([line(SAMPLES_EACH_SIDE + 1)], (1.0, 1.0), RIGHT, 1.0, CAP);
+    let whole = read_lines([line(SAMPLES_EACH_SIDE + 1)], by_hand, (1.0, 1.0), RIGHT, 1.0, CAP);
     assert_eq!(whole.result.as_ref().map(|r| um(r.0)), Ok(17_000), "{:?}", whole.result);
-    let reading = read_lines([line(-21)], (1.0, 1.0), RIGHT, 1.0, CAP);
-    assert_eq!((reading.result.map(|r| r.0), reading.counts), (Err(NotRead::RunEnds { k: 0, y: -22.0 * STEP, why: Why::Dropped }), Some(Counts {})));
+    let reading = read_lines([line(-21)], by_hand, (1.0, 1.0), RIGHT, 1.0, CAP);
+    assert_eq!((reading.result.map(|r| r.0), reading.counts), (Err(NotRead::RunEnds { k: 0, y: -22.0 * STEP, why: Why::Dropped }), Some(Counts::default())));
 }
 
 /// FABRICA J2, "What a dropped sample can hide": a lone dropped sample **anywhere** on `L` refuses
@@ -827,7 +901,7 @@ fn a_gap_with_shares_alike_and_nothing_in_the_ramp_is_refused() {
 /// read, as the whole line is.
 #[test]
 fn a_lone_dropped_sample_anywhere_on_the_line_is_refused() {
-    let read = |dropped: &[i32]| read_lines([limb(0.002, -40..=40, dropped)], (8.0, 8.0), RIGHT, 1.0, CAP).result.map(|r| r.0);
+    let read = |dropped: &[i32]| read_lines([limb(0.002, -40..=40, dropped)], by_hand, (8.0, 8.0), RIGHT, 1.0, CAP).result.map(|r| r.0);
     let whole = read(&[]);
     assert!(whole.as_ref().is_ok_and(|w| *w > 0.009 && *w < 0.011), "{whole:?}");
     assert_eq!(read(&[-35]), Err(NotRead::RunEnds { k: 0, y: -36.0 * STEP, why: Why::Dropped }));
@@ -844,7 +918,7 @@ fn a_lone_dropped_sample_anywhere_on_the_line_is_refused() {
 fn a_gap_inside_the_crossing_is_refused() {
     let whole = direction(limb(0.00225, -10..=10, &[]), CAP);
     assert!((whole.dir.crossing.0 + 0.00225).abs() < 1e-12 && (whole.dir.crossing.1 - 0.00225).abs() < 1e-12, "{:?}", whole.dir.crossing);
-    let read = |dropped: &[i32]| read_lines([limb(0.00225, -10..=10, dropped)], (1.0, 1.0), RIGHT, 1.0, CAP).result.map(|r| r.0);
+    let read = |dropped: &[i32]| read_lines([limb(0.00225, -10..=10, dropped)], by_hand, (1.0, 1.0), RIGHT, 1.0, CAP).result.map(|r| r.0);
     assert!(read(&[]).is_ok(), "{:?}", read(&[]));
     assert_eq!(read(&[-2]), Err(NotRead::RunEnds { k: 0, y: -3.0 * STEP, why: Why::Dropped }));
 }
@@ -856,12 +930,12 @@ fn a_gap_inside_the_crossing_is_refused() {
 /// −8.0 mm.
 #[test]
 fn a_gap_in_the_ramp_at_the_joints_width_is_refused() {
-    let read = |dropped: &[i32]| read_lines([limb(0.001, -20..=20, dropped)], (5.0, 5.0), RIGHT, 1.0, CAP);
+    let read = |dropped: &[i32]| read_lines([limb(0.001, -20..=20, dropped)], by_hand, (5.0, 5.0), RIGHT, 1.0, CAP);
     let whole = read(&[]);
-    assert_eq!((whole.result.as_ref().map(|r| r.0 > 0.0059 && r.0 < 0.0061), whole.counts), (Ok(true), Some(Counts {})), "{:?}", whole.result);
+    assert_eq!((whole.result.as_ref().map(|r| r.0 > 0.0059 && r.0 < 0.0061), whole.counts), (Ok(true), Some(Counts::default())), "{:?}", whole.result);
     assert_eq!(read(&[10]).result.map(|r| r.0), Err(NotRead::RunEnds { k: 0, y: 9.0 * STEP, why: Why::Dropped }));
     let outside = read(&[-15]);
-    assert_eq!((outside.result.map(|r| r.0), outside.counts), (Err(NotRead::RunEnds { k: 0, y: -16.0 * STEP, why: Why::Dropped }), Some(Counts {})));
+    assert_eq!((outside.result.map(|r| r.0), outside.counts), (Err(NotRead::RunEnds { k: 0, y: -16.0 * STEP, why: Why::Dropped }), Some(Counts::default())));
 }
 
 /// C8's tie rule (FABRICA section 2, step 2): for the first child segment that crosses, the
@@ -905,4 +979,248 @@ fn a_missing_girth_refuses_naming_the_dimension() {
     assert_eq!(estimate(&man, &hip), Err(Refused::NoDimension("no_such_girth")));
     assert!(estimate(&man, &JOINTS[6]).is_ok());
     assert_eq!(Refused::NoDimension("no_such_girth").to_string(), "junctura: the body has no dimension `no_such_girth`");
+}
+
+/// `S` of each read joint as FABRICA J2 names it: the person's bones that carry a part of the
+/// parent rig bone or of the child's subtree.
+fn s_of(joint: &str) -> Vec<String> {
+    let (kind, side) = joint.split_at(joint.len() - 2);
+    let bones: &[&str] = match kind {
+        "knee" => &["thigh", "shin", "foot", "sole"],
+        "elbow" => &["upperarm", "forearm", "hand"],
+        "wrist" => &["forearm", "hand"],
+        _ => &[],
+    };
+    bones.iter().map(|b| format!("{b}{side}")).collect()
+}
+
+/// J2's labels (item 2c-2): a read joint's samples are labelled with the rule of each bone of `S`
+/// (the thigh, shin, foot and sole at the knee; the upper arm, forearm and hand at the elbow; the
+/// forearm and hand at the wrist), one rule a bone, in the order of the bones' indices. Seed:
+/// `S` taken from the parent's own parts alone (the child's subtree left out).
+#[test]
+fn the_labels_read_the_bones_of_s_in_their_order() {
+    for sex in Sex::BOTH {
+        let man = median(sex);
+        let field = man.field().unwrap();
+        let map = rig_map(&field).unwrap();
+        for def in &JOINTS[..6] {
+            let (line, _) = line_of(field.flesh(), &map, def);
+            let lab = Labeller::of(field.flesh(), &line).unwrap();
+            let mut names: Vec<String> = lab.bones.iter().map(|&b| field.names[b].clone()).collect();
+            let order: Vec<usize> = lab.rules.iter().map(|r| field.flesh().part_bone(r.bone_part())).collect();
+            assert_eq!(order, lab.bones, "{} {}: one rule a bone of S, in the bones' order", sex.name(), def.name);
+            assert!(lab.bones.windows(2).all(|p| p[0] < p[1]), "{} {}: {:?}", sex.name(), def.name, lab.bones);
+            names.sort();
+            let mut want = s_of(def.name);
+            want.sort();
+            assert_eq!(names, want, "{} {}: S", sex.name(), def.name);
+        }
+    }
+}
+
+/// Test (v) of item 2c-2 (FABRICA J2 (b)): a sample of another's surface cuts `L`. The plain limb
+/// of 2 mm, `U − V = y`, chord margin 8 mm (`κ_j` about 10 mm, the ramp to about ±10 mm): with the
+/// sample at −7.5 mm another's (inside the ramp), `RunEnds { another }` at the sample before it,
+/// −7.0 mm, and that sample counted in the window; with the sample at −15.0 mm another's (outside
+/// the ramp), read, at the width of the list without that sample and those beyond it, nothing
+/// counted. The review rev-cutx/3's list (the round limb of 40 mm, `U − V` = 0.5 `y`, chord margin
+/// 1 mm: `κ_j` 21.000 mm), the samples at −42.0 to −44.5 mm dropped and the one at −45.0 mm
+/// another's: `RunEnds { another }` at −41.5 mm, the drops between being trailing drops of `L`, not
+/// a gap. Seed: the sample of another's surface skipped and the line read on past it (with every
+/// gap refused the skipped sample is a gap: the first two cases are refused `RunEnds { dropped }`,
+/// the third at −45.5 mm).
+#[test]
+fn a_sample_of_anothers_surface_cuts_the_line() {
+    let read = |line: Vec<Sample>, lips: f64| read_lines([line], by_hand, (lips, lips), RIGHT, 1.0, CAP);
+    let inside = read(marked(limb(0.002, -40..=40, &[]), &[-15]), 8.0);
+    assert_eq!(inside.result.map(|r| r.0), Err(NotRead::RunEnds { k: 0, y: -14.0 * STEP, why: Why::Another }));
+    assert_eq!(inside.counts.map(|c| c.another_in_window), Some(1), "{:?}", inside.counts);
+    let outside = read(marked(limb(0.002, -40..=40, &[]), &[-30]), 8.0);
+    let without = read(limb(0.002, -29..=40, &[]), 8.0);
+    assert!(without.result.is_ok(), "{:?}", without.result.map(|r| r.0));
+    assert_eq!(outside.result.as_ref().map(|r| r.0), without.result.as_ref().map(|r| r.0));
+    assert_eq!(outside.counts.map(|c| c.another_in_window), Some(0), "{:?}", outside.counts);
+    let round = |j: i32| sample(j, 0.04, 0.5 * f64::from(j) * STEP);
+    let review: Vec<Sample> = (-SAMPLES_EACH_SIDE..=SAMPLES_EACH_SIDE).filter(|j| !(-89..=-84).contains(j)).map(round).collect();
+    let cut = read(marked(review, &[-90]), 1.0);
+    assert_eq!(cut.result.map(|r| r.0), Err(NotRead::RunEnds { k: 0, y: -83.0 * STEP, why: Why::Another }));
+}
+
+/// Test (vi) of item 2c-2 (FABRICA J2; the review's `crossing_on_run.py` and `c5_vs_run.py`): the
+/// round limb of 40 mm at 90 degrees, `U − V` = 0.5 `y`, whose whole line crosses at
+/// `(y_p, y_c)` = (−40, 40) mm, with the sample at −30 mm dropped: the crossing is found on `L`,
+/// joining the kept samples across the gap, at (−40, 40) mm, and the direction is refused
+/// `RunEnds { dropped }` by J2 (a), at −30.5 mm. The limb of 4 mm (`U − V` = 4 `y` near the joint)
+/// with the sample at −10.5 mm dropped: the far side at −5 mm (in the ramp, case A), at +50 mm
+/// (shares 0 and 1 across the gap, case B) and at −50 mm (shares alike and nothing in the ramp):
+/// each refused `RunEnds { dropped }` at −11.0 mm. Seed: the crossing read on the run of
+/// consecutive samples about the joint, as J2 was first written (the round limb then has no
+/// crossing: `NoCrossing`).
+#[test]
+fn a_gap_is_refused_with_the_crossing_found_across_it() {
+    let read = |line: Vec<Sample>| read_lines([line], by_hand, (1.0, 1.0), RIGHT, 1.0, CAP).result.map(|r| r.0);
+    let round: Vec<Sample> = (-SAMPLES_EACH_SIDE..=SAMPLES_EACH_SIDE).filter(|&j| j != -60).map(|j| sample(j, 0.04, 0.5 * f64::from(j) * STEP)).collect();
+    let q = read_samples(round.clone(), 0, RIGHT, 1.0, CAP).unwrap();
+    assert!((q.dir.crossing.0 + 0.04).abs() < 1e-12 && (q.dir.crossing.1 - 0.04).abs() < 1e-12, "{:?}", q.dir.crossing);
+    assert_eq!(read(round), Err(NotRead::RunEnds { k: 0, y: -61.0 * STEP, why: Why::Dropped }));
+    for far in [-0.005, 0.05, -0.05] {
+        let t = |y: f64| if y > -0.0105 { (4.0 * y).clamp(-0.2, 0.2) } else { far };
+        let line = (-SAMPLES_EACH_SIDE..=SAMPLES_EACH_SIDE).filter(|&j| j != -21).map(|j| sample(j, 0.004, t(f64::from(j) * STEP))).collect();
+        assert_eq!(read(line), Err(NotRead::RunEnds { k: 0, y: -22.0 * STEP, why: Why::Dropped }), "the far side at {far} m");
+    }
+}
+
+/// Test (viii) of item 2c-2 (FABRICA J2, *Recomputed*): the neck to the head, read by J1 and J2
+/// here only (the build does not read it: the lead's decision), is not read on the median two:
+/// refused `RunEnds` at another's surface, in direction 0, with its [`Counts`] pinned (the review
+/// rev-cutis/5, finding 1; measured 2026-12-11, the review's probe read the same): the man's
+/// `another_in_window` 194, `joined_least_outside_in_window` 1,808; the woman's 324 and 1,660;
+/// both `fallback_by_c2` true (each falls back to the greatest `κ_C2,k`, 9.674 and 7.843 mm). The
+/// median two's neck is the one place on the median bodies where the labeller's join with a part
+/// outside `S` is not 0, and the one body of the tests on which `fallback_by_c2` is true: this
+/// pin holds both (seed: `joined_outside` never set). Seed: J2 off (no sample labelled
+/// another's): both medians are refused `RunEnds { k: 0, y: −200.0 mm, why: line_end }`, not
+/// `another`, and fall back to the same widths.
+#[test]
+fn the_neck_to_the_head_ends_at_anothers_surface() {
+    for (sex, counts, width) in [(Sex::Male, (194, 1_808), 9_674), (Sex::Female, (324, 1_660), 7_843)] {
+        let man = median(sex);
+        let field = man.field().unwrap();
+        let map = rig_map(&field).unwrap();
+        let rig = figure::bones(man.body(), &man.shaping);
+        let neck = JointDef { how: How::Read, why_not: "", ..JOINTS[13] };
+        let j = joint_width(&man, field.flesh(), &map, &rig, &neck).unwrap();
+        let refused = match &j.status {
+            Status::Estimate { refused, .. } => refused.clone(),
+            Status::Read { .. } => None,
+        };
+        assert!(matches!(refused, Some(NotRead::RunEnds { k: 0, why: Why::Another, .. })), "{}: the neck to the head: {:?} (width {:.3} mm, {:?})", sex.name(), j.status, j.width * 1e3, j.counts);
+        let want = Counts { c1_split_directions: 0, another_in_window: counts.0, joined_least_outside_in_window: counts.1, fallback_by_c2: true };
+        assert_eq!((j.counts, um(j.width)), (Some(want), width), "{}: the neck to the head's counts and fallback width (µm)", sex.name());
+    }
+}
+
+/// The grid's heavy-short corner (the shortest stature of the sex plus 0.5 mm, at 0.998 of the
+/// greatest weight there, each narrowed to `f32`, as review 4's grid makes it) with `traits`.
+fn heavy_short(sex: Sex, traits: &[(&str, f64)]) -> Homo {
+    let narrow = |x: f64| f64::from(x as f32);
+    let [short, _] = specula_corpus::ansur::statures(sex).map(|mm| mm / 1000.0);
+    let stature = short + 0.0005;
+    let [_, heaviest] = Body::weights(sex, stature);
+    let body = Body::new(sex, narrow(stature), narrow(heaviest * 0.998)).and_then(|b| b.with_traits(traits)).unwrap();
+    Homo::new(&body, &SHAPING)
+}
+
+/// Item 2c-2's fix round (the review rev-cutis/5, findings 1, 3, 5 and 6): the grid's heavy-short
+/// female corner with thighs +3, every read joint read, its widths (µm) and [`Counts`] pinned
+/// (measured 2026-12-11; the review's probe read the same). At each knee, 40.278 mm, 31 samples
+/// inside the window are joined with a part outside `S` (FABRICA J2, "A join with a part outside
+/// `S`": the width stands as read and is labelled by that count); at each elbow C1 holds on two
+/// intervals above C2 in one direction of `L` (`c1_split_directions` 1, the joint still read).
+/// Its answer, `values_bound_per_m` a number, keeps under [`ANSWER_CEILING`]. Seed: `joined_outside`
+/// never set (the knees' 31 read 0).
+#[test]
+fn the_thick_thigh_corner_reads_joined_outside_s_at_its_knees() {
+    let man = heavy_short(Sex::Female, &[("thighs", 3.0)]);
+    let field = man.field().unwrap();
+    let w = widths(&man, &field).unwrap();
+    let counts = |split: u16, outside: u16| Some(Counts { c1_split_directions: split, another_in_window: 0, joined_least_outside_in_window: outside, fallback_by_c2: false });
+    let want = [(40_278, counts(0, 31)), (24_179, counts(1, 0)), (7_989, counts(0, 0))];
+    for (i, name) in READ.iter().enumerate() {
+        let j = w.joint(name).unwrap();
+        assert!(j.read(), "{name}: {:?}", j.status);
+        assert_eq!((um(j.width), j.counts), want[i / 2], "{name}: the width (µm) and the counts");
+    }
+    let answer = w.answer();
+    let text = answer.to_string();
+    assert!(answer.get("values_bound_per_m").and_then(|v| v.as_f64()).is_some(), "values_bound_per_m is not a number: {text}");
+    assert!(text.len() <= ANSWER_CEILING, "{} bytes", text.len());
+}
+
+/// A label's outcome under J2's `δ` of 1 µm (the review rev-cutis/5, finding 7): on the grid's
+/// heavy-short female corner with thighs +3, `knee_l`'s direction 1, the sample at
+/// `y` = −127.0 mm (`j` = −254) is the joint's and not joined with a part outside `S` (its kept
+/// label is `Own`), while read with `δ` = 1 mm its kept label is `Joined`, naming a part outside
+/// `S` (found 2026-12-11 by a probe that read every sample of six heavy-short corners' read joints
+/// at both `δ`: no sample of the median two's reads to another mark, and on this corner this
+/// sample is the first of six in a row in that direction). Seed: `δ` = 1 mm in the labeller.
+#[test]
+fn a_label_is_read_within_one_micrometre_of_the_surface() {
+    use crate::nervus::cujus::Whose;
+    let man = heavy_short(Sex::Female, &[("thighs", 3.0)]);
+    let field = man.field().unwrap();
+    let map = rig_map(&field).unwrap();
+    let def = JOINTS.iter().find(|d| d.name == "knee_l").unwrap();
+    let lines = lines_of(&man, def);
+    let s = *lines[1].iter().find(|s| s.j == -254).unwrap();
+    let (line, _) = line_of(field.flesh(), &map, def);
+    let mut lab = Labeller::of(field.flesh(), &line).unwrap();
+    assert_eq!(lab.mark(&s), Mark::Joint { joined_outside: false }, "knee_l k1 at −127.0 mm");
+    let x = f32s(s.x);
+    let mut kept = |delta: f64| lab.rules.iter_mut().map(|r| r.label(x, delta)).find(|l| l.whose != Whose::Another).unwrap();
+    let (fine, coarse) = (kept(LABEL_DELTA), kept(1e-3));
+    let outside = lab.bones.binary_search(&field.flesh().part_bone(coarse.part)).is_err();
+    assert_eq!((fine.whose, coarse.whose, outside), (Whose::Own, Whose::Joined, true), "the kept labels at 1 µm and at 1 mm");
+}
+
+/// A bone of `S` with no label rule (item 2c-2's fix round; the coder's doubt, the review
+/// rev-cutis/5): a body made through `caro`'s public builder, a thigh with flesh of its own and a
+/// shin with no sections carrying only a swell, mapped to `thigh_l` and `shin_l` and read at
+/// `knee_l` on the median man's rig, is refused `NoRule` naming the shin (bone 1) before any
+/// sample is read; never read on the thigh's rule alone. (`widths` needs a person, and no person
+/// has such a bone: the joint's reading is called directly.) Seed: the bone skipped (the joint
+/// reads on).
+#[test]
+fn a_bone_of_s_with_no_label_rule_refuses_the_joint() {
+    let rod = |head: [f32; 3], tail: [f32; 3], sections: Vec<[f32; 3]>| crate::caro::Bone { head, tail, side: None, square: 2.0, sections, forms: Vec::new() };
+    let man = median(Sex::Male);
+    let rig = figure::bones(man.body(), &man.shaping);
+    let def = JOINTS.iter().find(|d| d.name == "knee_l").unwrap();
+    let bones = [rod([0.1, 0.9, 0.0], [0.1, 0.5, 0.0], vec![[0.0, 0.07, 0.07], [1.0, 0.05, 0.05]]), rod([0.1, 0.5, 0.0], [0.1, 0.1, 0.0], Vec::new())];
+    let swells = [crate::caro::Swell { bone: 1, at: [0.5, 0.0, 0.0], radii: [0.2, 0.05, 0.05] }];
+    let flesh = Flesh::new(&bones, &swells, 0.02, 0.05).unwrap();
+    let map = [rig_index("thigh_l").unwrap(), rig_index("shin_l").unwrap()];
+    let refused = Refused::NoRule { joint: "knee_l", bone: 1 };
+    assert_eq!(read_joint(&flesh, &map, &rig, def).err(), Some(refused.clone()));
+    assert_eq!(joint_width(&man, &flesh, &map, &rig, def).err(), Some(refused.clone()));
+    assert_eq!(refused.to_string(), "junctura: knee_l: bone 1 of S has no flesh of its own (no label rule), so the joint's samples cannot be labelled");
+}
+
+/// Test (xi) of item 2c-2 (the review rev-cutx/2's finding 1; FABRICA J2): the round limb of 40 mm
+/// at 90 degrees, `U − V = max(0.5 y, −30 mm)` but −8 and +8 mm at −95.0 and −94.5 mm, with the
+/// sample at −60 mm dropped: C1 on `L` fails at the pair at −94.75 mm up past the cap, so the
+/// direction is refused `PastCap`, as is the same line with nothing dropped. Seed: C1, `H_k` and
+/// `δ` read on the consecutive samples about the joint only (the dropped line's `κ_j` is then
+/// 21.000 mm, and the gap refuses it `RunEnds { dropped }`, not `PastCap`).
+#[test]
+fn a_dropped_sample_does_not_hide_the_pairs_beyond_it() {
+    let t = |j: i32| match j {
+        -190 => -0.008,
+        -189 => 0.008,
+        _ => (0.5 * f64::from(j) * STEP).max(-0.03),
+    };
+    let line = |dropped: &[i32]| (-SAMPLES_EACH_SIDE..=SAMPLES_EACH_SIDE).filter(|j| !dropped.contains(j)).map(|j| sample(j, 0.04, t(j))).collect::<Vec<_>>();
+    for dropped in [&[-120][..], &[]] {
+        let r = read_lines([line(dropped)], by_hand, (1.0, 1.0), RIGHT, 1.0, CAP).result.map(|r| r.0);
+        assert!(matches!(r, Err(NotRead::PastCap { .. })), "dropped {dropped:?}: {r:?}");
+    }
+}
+
+/// The joint's counts (item 2c-2), taken in its window at `κ_j` on each whole line and summed over
+/// its directions. Two directions, chord margin 8 mm (`κ_j` about 10 mm): the plain limb of 2 mm
+/// with the samples at −5.0 mm (in the ramp) and +15.0 mm (outside the window) joined with a part
+/// outside `S`, and the sample at +9.0 mm another's (in the ramp: it cuts `L` and refuses the
+/// joint, and is counted); and the two-interval line, whose `H_k` above C2 has more than one
+/// interval. Seeds: another's never counted; the window left out (every sample counted); the
+/// split directions never counted.
+#[test]
+fn the_joints_counts_are_taken_in_its_window() {
+    let mut plain = marked(limb(0.002, -40..=40, &[]), &[18]);
+    for s in plain.iter_mut().filter(|s| [-10, 30].contains(&s.j)) {
+        s.mark = Mark::Joint { joined_outside: true };
+    }
+    let r = read_lines([plain, two_intervals(&[])], by_hand, (8.0, 8.0), RIGHT, 1.0, CAP);
+    assert_eq!(r.result.as_ref().map(|r| r.0), Err(&NotRead::RunEnds { k: 0, y: 17.0 * STEP, why: Why::Another }));
+    assert_eq!(r.counts, Some(Counts { c1_split_directions: 1, another_in_window: 1, joined_least_outside_in_window: 1, fallback_by_c2: false }));
 }

@@ -1,5 +1,5 @@
 //! A person's skin widths, read on its own field (`junctura`, a joint): FABRICA.md, "The skin
-//! bound to the bones, derived", section 5's build items 2 and 2c-1. Two things the skin's rule
+//! bound to the bones, derived", section 5's build items 2, 2c-1 and 2c-2. Two things the skin's rule
 //! ([`crate::cutis`]) is given for a person and does not read itself:
 //!
 //! - **the map** from the person's parts to the rig's bones (section 1, "The rig a person
@@ -16,10 +16,14 @@
 //! **The reading** at a joint (the child bone's head `p` in the rig, its direction `d`): eight
 //! directions square to `d`; on each, for `y` from −0.2 m to 0.2 m in steps of 0.5 mm, the first
 //! exit of the whole field from the axis point outward (2 mm steps, at most 200, then 40
-//! bisections). The direction is read on its line `L` (J2), here **the whole line** (item 2c-1:
-//! no sample is labelled another's surface until item 2c-2); a sample is dropped where there is
-//! no exit within the march's cap or its axis point is outside, and a dropped sample with kept
-//! samples on both sides is a gap of `L` (drops with no kept sample beyond them are not). On
+//! bisections). A sample is dropped where there is no exit within the march's cap or its axis
+//! point is outside. Each kept sample is labelled by `nervus::cujus` (J2, item 2c-2): with the
+//! rule of each of the person's bones that carries a part of the parent rig bone or of the child's
+//! subtree (`S`), in the order of the bones' indices, stopped at the first label that is not
+//! `Another`; the sample is **another's surface** where every one is. The direction is read on
+//! its line `L` (J2): the samples from `y = 0` outward up to the first sample of another's surface
+//! on each side, that sample left out; a dropped sample with kept samples of `L` on both sides is
+//! a gap of `L` (drops with no kept sample of `L` beyond them are not). On
 //! `L`: the first crossing of the parent's outline (`y ≤ 0`) with the child's turned by the
 //! design bend, joining the kept samples across a gap; C2's width from the samples on both sides
 //! of it; **the set `H_k` of widths at which C1 holds** (J1: on each pair of consecutive kept
@@ -42,7 +46,9 @@
 //! Deterministic (fixed samples, `f64`, the parts' order). **Bounded**, for one joint read: at
 //! most 8 × 801 × 241 = 1,544,328 evaluations of the whole field (a sample's axis point, at most
 //! 200 march steps and 40 bisections) and 8 × 801 = 6,408 of the parts' undivided values (one a
-//! kept sample), both counted ([`JointWidth::evals`]); on the samples, no field read, a
+//! kept sample), both counted ([`JointWidth::evals`]); at most 8 × 801 × `|S|` labels (4 at the
+//! knee: 25,632), counted beside them, each reading the parts `caro::Flesh::meets` names and the
+//! bone's own, one part's field each; on the samples, no field read, a
 //! direction's `H_k` costs at most 800 pairs × 9 sub-intervals = 7,200 tests of one pair and a
 //! sort of at most 800 × 15 = 12,000 intervals, and the checks at `κ_j` 800 tests of one pair
 //! a direction. A pure function of the person, charged to its build.
@@ -64,6 +70,7 @@ use crate::caro::Flesh;
 use crate::cutis::{self, CutisError, Tree};
 use crate::dmath;
 use crate::figure;
+use crate::nervus::cujus::{Rule, Whose};
 
 /// The rig's bones (FABRICA section 1: the figure's eighteen), parents first.
 pub const RIG: [(&str, Option<&str>); 18] = figure::BONES;
@@ -179,6 +186,10 @@ pub enum Refused {
     Tree(CutisError),
     /// A joint's estimate asks for a girth the body does not have: the dimension's name.
     NoDimension(&'static str),
+    /// A read joint's set `S` (FABRICA J2) holds a bone with no rule of `nervus::cujus` (no flesh
+    /// of its own, only a swell), so its samples cannot be labelled: the joint, and the bone (its
+    /// index among the field's bones, [`Field::names`]).
+    NoRule { joint: &'static str, bone: usize },
 }
 
 impl std::fmt::Display for Refused {
@@ -188,6 +199,7 @@ impl std::fmt::Display for Refused {
             Refused::NoBone(n) => write!(f, "junctura: no bone `{n}`"),
             Refused::NoDimension(n) => write!(f, "junctura: the body has no dimension `{n}`"),
             Refused::Tree(e) => write!(f, "junctura: {e}"),
+            Refused::NoRule { joint, bone } => write!(f, "junctura: {joint}: bone {bone} of S has no flesh of its own (no label rule), so the joint's samples cannot be labelled"),
         }
     }
 }
@@ -232,8 +244,7 @@ fn map_of(flesh: &Flesh, names: &[String]) -> Result<Vec<usize>, Refused> {
 /// a refusal of a gap, a dropped sample.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Why {
-    /// The next kept sample is of another part's surface (declared here; given first by item
-    /// 2c-2's labels).
+    /// The next kept sample is of another's surface (J2's labels: it cut `L` there).
     Another,
     /// A gap of `L` (a dropped sample with kept samples on both sides), which the gap test
     /// refuses wherever it lies (J2 (a)).
@@ -288,7 +299,7 @@ pub struct Direction {
     /// The longest step between consecutive surface points (no gap between them) anywhere on the
     /// line: an instrument the reading does not use.
     pub longest_anywhere: f64,
-    /// Samples kept (of 801).
+    /// Samples kept (of 801) on the whole line, `L` and beyond it.
     pub samples: usize,
 }
 
@@ -348,11 +359,24 @@ impl std::fmt::Display for NotRead {
     }
 }
 
-/// A joint's counts, where the reading reached `κ_j`: none in item 2c-1 (its one count, the gaps
-/// passed, went when every gap was refused: J2), the fields item 2c-2 gives; not written in the
-/// answer while it has none.
+/// A joint's counts, where the reading reached `κ_j` (FABRICA build item 2c-2): each number summed
+/// over the joint's eight directions (at most 8 × 801); in the joint's answer as `counts`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Counts {}
+pub struct Counts {
+    /// The directions in which C1 holds on more than one interval of widths at or above
+    /// `κ_C2,k` (`H_k ∩ [κ_C2,k, ∞)` has more than one interval: J1's *Recomputed*).
+    pub c1_split_directions: u16,
+    /// The samples of another's surface on the whole line inside `[y_p, y_c]` or the ramp at
+    /// `κ_j` (J2).
+    pub another_in_window: u16,
+    /// The samples inside the same window whose kept label (the first in `S`'s order that is not
+    /// `Another`) is `Joined` and names a part of no bone of `S`: **a lower bound** of the samples
+    /// joined with a part outside `S`, as a label names only the part read least outside its
+    /// bone's own.
+    pub joined_least_outside_in_window: u16,
+    /// The joint fell back (J4) and the greatest `κ_C2,k` was the greater of the two.
+    pub fallback_by_c2: bool,
+}
 
 /// The field readings a joint's reading made (the calibration row's counts; never asserted
 /// against a time).
@@ -364,12 +388,16 @@ pub struct Evals {
     /// Evaluations of every part's undivided value ([`Flesh::part_values_undivided`]: one a kept
     /// sample).
     pub undivided: u64,
+    /// Labels taken ([`crate::nervus::cujus::Rule::label`], J2): for each kept sample, one a bone
+    /// of `S` in the order of the bones' indices, up to the first that is not `Another` (at most
+    /// `|S|` a sample).
+    pub labels: u64,
 }
 
 impl std::ops::Add for Evals {
     type Output = Evals;
     fn add(self, o: Evals) -> Evals {
-        Evals { whole: self.whole + o.whole, undivided: self.undivided + o.undivided }
+        Evals { whole: self.whole + o.whole, undivided: self.undivided + o.undivided, labels: self.labels + o.labels }
     }
 }
 
@@ -484,8 +512,9 @@ impl Widths {
     /// The widths as a build's answer writes them: each joint's width in millimetres, read (with
     /// each direction's width, `L`'s ends, its clearance at the joint's width and the first
     /// [`HOLDS_IN_ANSWER`] intervals of its `H_k` with a count of the rest) or named as an
-    /// estimate with its reason and refusal; each node's width; the sibling
-    /// width; the rule's bound in the values `C` ([`Tree::values_bound`]). Bounded: 16 joints, 8
+    /// estimate with its reason and refusal, and its [`Counts`] where the reading reached `κ_j`;
+    /// each node's width; the sibling
+    /// width; the rule's bound in the values `C` ([`Tree::values_bound`], rounded up to a thousandth: `bound_json`). Bounded: 16 joints, 8
     /// directions a read joint, [`HOLDS_IN_ANSWER`] intervals a direction, 18 nodes; at most
     /// [`ANSWER_CEILING`] bytes. An infinite length is written `null`. **`H_k` is written on
     /// `[0, CAP]` only** (FABRICA J1): an interval's end at or past the cap is written `null`, as
@@ -533,12 +562,37 @@ impl Widths {
                     f.push(("why", Json::from(why.as_str())));
                 }
             }
+            if let Some(c) = &j.counts {
+                f.push((
+                    "counts",
+                    Json::obj([
+                        ("c1_split_directions", Json::from(f64::from(c.c1_split_directions))),
+                        ("another_in_window", Json::from(f64::from(c.another_in_window))),
+                        ("joined_least_outside_in_window", Json::from(f64::from(c.joined_least_outside_in_window))),
+                        ("fallback_by_c2", Json::from(c.fallback_by_c2)),
+                    ]),
+                ));
+            }
             Json::obj(f)
         });
         let nodes = RIG.iter().zip(&self.nodes).filter(|(_, &w)| w > 0.0).map(|((n, _), &w)| Json::obj([("bone", Json::from(*n)), ("width_mm", mm(w))]));
         let bound = self.tree().ok().and_then(|t| t.values_bound(&self.map).ok());
-        Json::obj([("joints", Json::arr(joints)), ("nodes", Json::arr(nodes)), ("sibling_mm", mm(self.sibling)), ("values_bound_per_m", bound.map_or(Json::Null, Json::from))])
+        Json::obj([("joints", Json::arr(joints)), ("nodes", Json::arr(nodes)), ("sibling_mm", mm(self.sibling)), ("values_bound_per_m", bound.map_or(Json::Null, bound_json))])
     }
+}
+
+/// The values' bound `C` as the answer writes it (rule 15: every length in the answer has a
+/// bound; the fix round's finding, 2026-12-11: the JSON writer prints a number in full, so the
+/// least positive `f64` would be over 300 characters). Rounded **up** to a thousandth, so that
+/// the number written is still a bound of the values and is at most 13 characters; `null` when
+/// it is not finite, negative, or at or past 1e9 a metre (no bound a caller can use).
+fn bound_json(c: f64) -> Json {
+    if !(0.0..1e9).contains(&c) {
+        return Json::Null;
+    }
+    let k = dmath::round_f64(c * 1e3);
+    let up = if k / 1e3 < c { k + 1.0 } else { k };
+    Json::from(up / 1e3)
 }
 
 /// Seeded faults of the reading, for the seeds' tests only.
@@ -599,8 +653,22 @@ fn f64s(a: [f32; 3]) -> D3 {
     a.map(f64::from)
 }
 
+/// What a sample's labels say (J2): its surface point is certainly another's (`Another` for every
+/// bone of `S`), or it is the joint's, with whether its kept label (the first in `S`'s order that
+/// is not `Another`) is `Joined` naming a part of no bone of `S`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Mark {
+    Another,
+    Joint { joined_outside: bool },
+}
+
+/// A sample no label has been read for: the joint's (the hand-made lines of the tests; item
+/// 2c-1's whole line).
+const UNLABELLED: Mark = Mark::Joint { joined_outside: false };
+
 /// One sample of a direction's line: its index (`y = j Δ`), its surface point's distance from the
-/// axis, the surface point, and the parent bone's own `U` and the child subtree's `V` there.
+/// axis, the surface point, the parent bone's own `U` and the child subtree's `V` there, and its
+/// labels' verdict ([`Mark`], given by the reading's labels function).
 #[derive(Clone, Copy, Debug)]
 struct Sample {
     j: i32,
@@ -608,6 +676,7 @@ struct Sample {
     x: D3,
     u: f64,
     v: f64,
+    mark: Mark,
 }
 
 impl Sample {
@@ -649,13 +718,64 @@ impl Line<'_> {
             self.undivided.set(self.undivided.get() + 1);
             let values = self.flesh.part_values_undivided(f32s(x));
             let least = |set: &[usize]| set.iter().map(|&i| f64::from(values[i].2)).fold(f64::INFINITY, f64::min);
-            out.push(Sample { j, a: lo, x, u: least(&self.own), v: least(&self.subtree) });
+            out.push(Sample { j, a: lo, x, u: least(&self.own), v: least(&self.subtree), mark: UNLABELLED });
         }
         out
     }
 
     fn evals(&self) -> Evals {
-        Evals { whole: self.whole.get(), undivided: self.undivided.get() }
+        Evals { whole: self.whole.get(), undivided: self.undivided.get(), labels: 0 }
+    }
+}
+
+/// A sample's point, as a label reads it: within 1 µm of the surface (the exit is bracketed to
+/// 2 mm / 2⁴⁰; cujus adds caro's slack itself: J2).
+const LABEL_DELTA: f64 = 1e-6;
+
+/// The labels of a joint's samples (J2): `nervus::cujus`'s rule for each of the person's bones
+/// that carries a part of the parent rig bone or of the child's subtree (`S`), in the order of
+/// the bones' indices ([`Flesh::part_bone`]); and its count of labels taken.
+struct Labeller<'a> {
+    flesh: &'a Flesh,
+    /// `S`: the bones, rising.
+    bones: Vec<usize>,
+    /// Each bone of `S`'s rule, in `bones`' order: one a bone.
+    rules: Vec<Rule<'a>>,
+    labels: u64,
+}
+
+impl<'a> Labeller<'a> {
+    /// The labeller of `S`; refused with the first bone of `S` (rising) that has no rule:
+    /// `nervus::cujus` gives a rule only to a bone with flesh of its own (sections), and a bone of
+    /// `S` may carry only a swell (`caro` accepts one on a bone with no sections). Such a bone's
+    /// label cannot be read, and skipping it would label the samples by the rest of `S` alone, so
+    /// the joint is refused by name ([`Refused::NoRule`]). No person has such a bone (the review
+    /// rev-cutis/5: every bone of `S` of 62 bodies has its rule).
+    fn of(flesh: &'a Flesh, line: &Line<'_>) -> Result<Labeller<'a>, usize> {
+        let mut bones: Vec<usize> = line.own.iter().chain(&line.subtree).map(|&i| flesh.part_bone(i)).collect();
+        bones.sort_unstable();
+        bones.dedup();
+        let rules = bones.iter().map(|&b| Rule::of(flesh, b).ok_or(b)).collect::<Result<Vec<_>, usize>>()?;
+        Ok(Labeller { flesh, bones, rules, labels: 0 })
+    }
+
+    /// A sample's [`Mark`]: its labels read bone by bone of `S`, stopped at the first that is not
+    /// `Another`; `Another` only where every bone's label is.
+    fn mark(&mut self, s: &Sample) -> Mark {
+        let x = f32s(s.x);
+        for rule in &mut self.rules {
+            self.labels += 1;
+            let label = rule.label(x, LABEL_DELTA);
+            if label.whose != Whose::Another {
+                let outside = label.whose == Whose::Joined && self.bones.binary_search(&self.flesh.part_bone(label.part)).is_err();
+                return Mark::Joint { joined_outside: outside };
+            }
+        }
+        if self.rules.is_empty() {
+            UNLABELLED
+        } else {
+            Mark::Another
+        }
     }
 }
 
@@ -873,28 +993,54 @@ fn gap_in(samples: &[Sample]) -> Option<f64> {
     samples.windows(2).find(|p| p[1].j - p[0].j > 1).map(|p| p[0].y())
 }
 
-/// What lies beyond an end sample of `L` on the whole line (item 2c-1: no labels): the line's own
-/// end at ±0.2 m, or the samples' end.
-fn why_beyond(j: i32) -> Why {
-    if j.abs() == SAMPLES_EACH_SIDE {
+/// What lies beyond an end sample of `L` (J2 (b)), dropped samples skipped: another's surface
+/// where a sample of it cut `L` on that side, else the line's own end at ±0.2 m, or the samples'
+/// end.
+fn why_beyond(j: i32, cut: bool) -> Why {
+    if cut {
+        Why::Another
+    } else if j.abs() == SAMPLES_EACH_SIDE {
         Why::LineEnd
     } else {
         Why::SamplesEnd
     }
 }
 
+/// The line `L` (J2) of a direction's whole line (in order of `y`, dropped samples absent): the
+/// samples from `y = 0` outward up to the first sample of another's surface on each side, that
+/// sample left out (a sample of another's surface at `y = 0` leaves `L` empty); and whether such a
+/// sample cut it on the parent's side and on the child's.
+fn line_l(line: &[Sample]) -> (Vec<Sample>, [bool; 2]) {
+    // `s.j <= 0`, not `< 0`: a sample of another's surface at `y = 0` empties `L`. Written `< 0`
+    // (the review rev-cutis/5's seed 4) no test fails, and none can: `L` then starts above
+    // `y = 0` with no sample at or below it, so the crossing is not found on `L` and the
+    // direction is refused `NoCrossing` either way (an equivalent change, by that reasoning).
+    let below = line.iter().rev().filter(|s| s.j <= 0).find(|s| s.mark == Mark::Another).map(|s| s.j);
+    let above = line.iter().filter(|s| s.j >= 0).find(|s| s.mark == Mark::Another).map(|s| s.j);
+    if below == Some(0) {
+        return (Vec::new(), [true, true]);
+    }
+    let (lo, hi) = (below.unwrap_or(i32::MIN), above.unwrap_or(i32::MAX));
+    (line.iter().filter(|s| s.j > lo && s.j < hi).copied().collect(), [below.is_some(), above.is_some()])
+}
+
 /// What one direction gives before the joint's width is known.
 struct Partial {
     dir: Direction,
+    /// `L` ([`line_l`]).
     samples: Vec<Sample>,
+    /// The whole line, labelled (for the joint's [`Counts`]).
+    line: Vec<Sample>,
     /// The failing bands of C1 on `L` ([`failing_bands`]).
     fails: Vec<(f64, f64)>,
 }
 
-/// Steps 2 to 4 on one direction's samples (`samples` in order of `y`, dropped samples absent; `L`
-/// the whole line): the crossing, C2 (refused past `cap`), `H_k` and `κ_k`.
-fn read_samples(samples: Vec<Sample>, k: usize, bend: (f64, f64), tan_half: f64, cap: f64) -> Result<Partial, NotRead> {
+/// Steps 2 to 4 on one direction's whole line (`line` in order of `y`, dropped samples absent,
+/// each sample labelled): `L` ([`line_l`]), and on it the crossing, C2 (refused past `cap`), `H_k`
+/// and `κ_k`.
+fn read_samples(line: Vec<Sample>, k: usize, bend: (f64, f64), tan_half: f64, cap: f64) -> Result<Partial, NotRead> {
     let faults = faults();
+    let (samples, cut) = line_l(&line);
     let radius = samples.iter().find(|s| s.j == 0).map_or(f64::NAN, |s| s.a);
     let (yp, yc) = if faults.crossing_r_tan {
         if radius.is_nan() {
@@ -921,13 +1067,13 @@ fn read_samples(samples: Vec<Sample>, k: usize, bend: (f64, f64), tan_half: f64,
     let fails = failing_bands(&samples, bend);
     let holds = holds_above(&fails, c2.max(0.0));
     let width = holds[0].0;
-    let longest_anywhere = samples.windows(2).filter(|p| p[1].j - p[0].j == 1).map(|p| norm(sub(p[1].x, p[0].x))).fold(0.0, f64::max);
+    let longest_anywhere = line.windows(2).filter(|p| p[1].j - p[0].j == 1).map(|p| norm(sub(p[1].x, p[0].x))).fold(0.0, f64::max);
     let ends = match (samples.first(), samples.last()) {
-        (Some(a), Some(b)) => [(a.y(), why_beyond(a.j)), (b.y(), why_beyond(b.j))],
+        (Some(a), Some(b)) => [(a.y(), why_beyond(a.j, cut[0])), (b.y(), why_beyond(b.j, cut[1]))],
         _ => return Err(NotRead::NoCrossing { k }),
     };
-    let dir = Direction { k, radius, crossing: (yp, yc), c2: (kp, kc), width, holds, ends, clearance: (f64::INFINITY, f64::INFINITY), delta: 0.0, longest_anywhere, samples: samples.len() };
-    Ok(Partial { dir, samples, fails })
+    let dir = Direction { k, radius, crossing: (yp, yc), c2: (kp, kc), width, holds, ends, clearance: (f64::INFINITY, f64::INFINITY), delta: 0.0, longest_anywhere, samples: line.len() };
+    Ok(Partial { dir, samples, line, fails })
 }
 
 /// The longest step between consecutive surface points (no gap between them) where either lies
@@ -966,22 +1112,28 @@ struct Reading {
 
 /// Reads one joint (section 2, steps 1 to 5): its eight lines from the field, read in order and
 /// stopped at the first early refusal; and the field readings made.
-fn read_joint(flesh: &Flesh, map: &[usize], rig: &[crate::rig::Bone], def: &JointDef) -> (Reading, Evals) {
+fn read_joint(flesh: &Flesh, map: &[usize], rig: &[crate::rig::Bone], def: &JointDef) -> Result<(Reading, Evals), Refused> {
     let (line, lips) = line_of(flesh, map, def);
     let (p, d, dirs) = line_frame(rig, def);
     let theta = def.bend_deg.to_radians();
     let bend = dmath::sin_cos_f64(theta);
     let tan_half = dmath::tan_f64(theta / 2.0);
-    let reading = read_lines(dirs.iter().map(|&n| line.samples(p, d, n)), lips, bend, tan_half, CAP);
-    (reading, line.evals())
+    let mut labeller = Labeller::of(flesh, &line).map_err(|bone| Refused::NoRule { joint: def.name, bone })?;
+    let reading = read_lines(dirs.iter().map(|&n| line.samples(p, d, n)), |_, s| labeller.mark(s), lips, bend, tan_half, CAP);
+    let labels = labeller.labels;
+    Ok((reading, Evals { labels, ..line.evals() }))
 }
 
-/// The reading on given lines (one a direction, in order): each direction's steps 2 to 4,
-/// stopped at the first early refusal (`NoCrossing`, `C2PastCap`), then the joint's width and the
-/// checks at it ([`finish_joint`]).
-fn read_lines(lines: impl IntoIterator<Item = Vec<Sample>>, lips: (f64, f64), bend: (f64, f64), tan_half: f64, cap: f64) -> Reading {
+/// The reading on given lines (one a direction, in order, each the whole line), each sample's
+/// [`Mark`] given by `labels` (the direction and the sample; the unit tests give them by hand):
+/// each direction's steps 2 to 4, stopped at the first early refusal (`NoCrossing`,
+/// `C2PastCap`), then the joint's width and the checks at it ([`finish_joint`]).
+fn read_lines(lines: impl IntoIterator<Item = Vec<Sample>>, mut labels: impl FnMut(usize, &Sample) -> Mark, lips: (f64, f64), bend: (f64, f64), tan_half: f64, cap: f64) -> Reading {
     let mut partials = Vec::with_capacity(DIRECTIONS);
-    for (k, samples) in lines.into_iter().enumerate() {
+    for (k, mut samples) in lines.into_iter().enumerate() {
+        for s in &mut samples {
+            s.mark = labels(k, s);
+        }
         match read_samples(samples, k, bend, tan_half, cap) {
             Ok(p) => partials.push(p),
             Err(e) => return Reading { result: Err(e), counts: None, c2: None },
@@ -1035,6 +1187,27 @@ fn check_at(q: &Partial, width: f64, bend: (f64, f64)) -> Result<(), NotRead> {
     Ok(())
 }
 
+/// The joint's [`Counts`] at its width `width` (`κ_j`), summed over its directions: the
+/// directions whose `H_k` above C2's width has more than one interval; on each whole line, the
+/// samples inside the window (`[y_p, y_c]` of `L`, or the ramp at `width`) of another's surface,
+/// and those whose kept label is joined with a part outside `S`. `fallback_by_c2` is set where
+/// the joint falls back ([`settle`]).
+fn counts_at(partials: &[Partial], width: f64) -> Counts {
+    let mut c = Counts::default();
+    for q in partials {
+        c.c1_split_directions += u16::from(q.dir.holds.len() > 1);
+        let (yp, yc) = q.dir.crossing;
+        for s in q.line.iter().filter(|s| (s.y() >= yp && s.y() <= yc) || in_ramp(s, width)) {
+            match s.mark {
+                Mark::Another => c.another_in_window += 1,
+                Mark::Joint { joined_outside: true } => c.joined_least_outside_in_window += 1,
+                Mark::Joint { joined_outside: false } => {}
+            }
+        }
+    }
+    c
+}
+
 /// Step 5 and J1's checks at the joint's width on the directions read: the greatest of their
 /// widths, `δ` (J5) and the chord margin; the cap; each direction's checks in order
 /// ([`check_at`]); each direction's clearance.
@@ -1046,7 +1219,7 @@ fn finish_joint(mut partials: Vec<Partial>, lips: (f64, f64), bend: (f64, f64), 
     let delta = partials.iter().map(|q| q.dir.delta).fold(0.0, f64::max);
     let chord = (lips.0 + lips.1) * delta;
     let width = greatest + chord;
-    let counts = Some(Counts {});
+    let counts = Some(counts_at(&partials, width));
     let c2 = Some(partials.iter().map(|q| q.dir.c2.0.max(q.dir.c2.1)).fold(f64::NEG_INFINITY, f64::max));
     let refused = |e| Reading { result: Err(e), counts, c2 };
     // A width that is not a number is past the cap too.
@@ -1099,6 +1272,7 @@ fn settle(def: &JointDef, reading: Option<Reading>, evals: Evals, estimate: impl
     };
     let (radius, from) = estimate()?;
     let rho_r = rho(def.bend_deg).unwrap_or(0.0) * radius;
+    let counts = counts.map(|c| Counts { fallback_by_c2: refused.is_some() && c2.is_some_and(|need| need > rho_r), ..c });
     let (width, why) = match (&refused, c2) {
         (Some(r), Some(c)) => (rho_r.max(c), format!("not read: {r}; the estimate is the greater of rho(theta) r and the greatest of the eight directions' C2 needs ({:.3} mm)", c * 1e3)),
         (Some(r), None) => (rho_r, format!("not read: {r}; the estimate is rho(theta) r alone, a possible C2 miss")),
@@ -1111,7 +1285,7 @@ fn settle(def: &JointDef, reading: Option<Reading>, evals: Evals, estimate: impl
 /// with the reading's refusal or the text's reason ([`settle`]).
 fn joint_width(man: &Homo, flesh: &Flesh, map: &[usize], rig: &[crate::rig::Bone], def: &JointDef) -> Result<JointWidth, Refused> {
     let (reading, evals) = if def.how == How::Read {
-        let (r, e) = read_joint(flesh, map, rig, def);
+        let (r, e) = read_joint(flesh, map, rig, def)?;
         (Some(r), e)
     } else {
         (None, Evals::default())
@@ -1122,7 +1296,8 @@ fn joint_width(man: &Homo, flesh: &Flesh, map: &[usize], rig: &[crate::rig::Bone
 /// A person's skin widths (FABRICA section 2, "The skin widths, read on the field"; build items
 /// 2 and 2c-1): the map, every joint's width read or named as an estimate, every node's, on the
 /// person's own field (`field`, [`Homo::field`]). Refused: a part with no rig bone, a joint's
-/// bone missing, or widths the rule's tree refuses.
+/// bone missing, a read joint's bone of `S` with no label rule, or widths the rule's tree
+/// refuses.
 pub fn widths(man: &Homo, field: &Field) -> Result<Widths, Refused> {
     let flesh = field.flesh();
     let map = rig_map(field)?;
