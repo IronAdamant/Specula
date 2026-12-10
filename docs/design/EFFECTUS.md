@@ -635,7 +635,8 @@ Status: **round 2, text only; nothing below is built.** Round 1 (written 2026-12
 `m6-fx-numeri`) was reviewed (`C:/lv/lanes/rev-fxnum/1/REPORT.md`, verdict "fix first": eight majors,
 fourteen minors). This round rewrites it on the lead's decisions of 2026-12-10 and **has not been
 re-reviewed**. What changed, by the review's findings (in brackets below where each is met):
-`flame_k` is a measure only, and its argument a later text item, G [1]; the default heat release
+the flame's colour temperature is a measure only (`colour_k_*`), and `flame_k`, the argument round 1
+proposed, a later text item, G [1]; the default heat release
 rests on a flame length L₀ that is owed, worked out by a new item, L, before C [2]; the torch's row is
 corrected [3]; C's golden-hash test is split and given seeds that can fail [4]; a physical argument
 is taken before `size`, and every measure says what is drawn [5, 9-11]; the literal guard reads the
