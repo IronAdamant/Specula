@@ -272,6 +272,11 @@ fn the_grammars_rows_resolve_and_its_refusals_name_the_part() {
         assert!(parts.contains(&r.part), "{file} / {section}: refused at {}, not one of {parts:?}: {r}", r.part);
         assert_eq!(r.row, row.unwrap_or(""));
     }
+    // A row too short to cite is refused by its length, through `resolve`, even where it opens a
+    // head: `Note` opens C5-2's `Note 3 (new in WCAG 2.2, ...)`.
+    let short = fontes::resolve(&lib, "R8-C5", "C5-2", Some("Note")).expect_err("a one-word row is refused");
+    assert_eq!(short.part, "row", "{short}");
+    assert!(short.message.contains(&format!("at least {} words and {} characters", fontes::ROW_MIN_WORDS, fontes::ROW_MIN_CHARS)), "the refusal names the length: {short}");
     for t in ["J11-4", "R8-C5/C5-3", "R8-C3/C3-2"] {
         assert!(fontes::resolve_tag(&lib, t).is_ok(), "{t}");
     }
