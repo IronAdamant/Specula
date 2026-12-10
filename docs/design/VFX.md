@@ -759,7 +759,7 @@ only for now;** a *protect* mode that dims what flashes in the failing cells for
 ### Three rules the measured check owes
 
 *Status of this opening (but for its P3) and of T1: second round on the lead's decisions of 2026-12-11 after review
-`rev-fxt/1`; not re-reviewed; nothing built.*
+`rev-fxt/1`; not re-reviewed. Nothing built.*
 
 The effects' triage (`rev-fx/triage-1`, on `a42ff61b`) left three questions of the measured check that the code
 leaves open (its T1 to T3, items F3 to F5). Each rule below serves one demand of the
@@ -770,7 +770,7 @@ in T2 and T3, and at `d5b6df90` in T1 (the same branch with F2's first commits: 
 `pictura::Options::fill_cap`, by default `pictura::MAX_FILL`, 3 screens).
 
 **What was measured for this text** (probes outside the repository: scratch tests in `specula-effectus`, release,
-never committed; their sources and figures are in the lane's scratch folders `fxt/1` and `fxt/2`). The first round
+never committed; their sources and figures are in the lane's scratch folders `fxt/1`, `fxt/2` and `fxt/4`). The first round
 (`fxt/1`: its P1, P1b and P2, now withdrawn) made "seed `s`" by suffixing every emitter's name with `~s`, as the long
 corner test does (`tests.rs:903`, `at_seed`). That keys each particle stream anew and nothing else: the curl-noise
 field (`eval.rs:853`, `:857`) and the beam paths (`:696`, `:744`) are keyed by the instance's own seed, which stayed
@@ -788,6 +788,12 @@ Over the 1,888 corners of every entry's numeric arguments (`corners`, `tests.rs:
 - **Q3:** the defaults that fail Q1 (the explosion and its aliases; for the per-frame cut, also the bonfire and
   smoke): each emitter alone and removed, and candidate changes of one number each, at instance seeds 0 to 63 at
   both caps (0 to 31 to choose by, 32 to 63 held out); and the scintilla built-ins at their defaults, as Q1.
+- **Q4** (`fxt/4`): the default explosion's failing runs traced frame by frame (each cell's mean, its transitions and
+  its pattern transitions, in each of the four layers; each particle's place, size, colour and alpha), every failing
+  (seed, cap) at 0 to 63 with each emitter removed and alone; F3-0's candidates, each at instance seeds 0 to 63 at
+  both caps, through the check's own run (the flash) and through two replays of the per-frame cut (the check's own
+  windows, and T2's: the first 2.5 s from the start with one fresh thinning state); and the check's times, each
+  procedure alone on one core.
 - **P3** (taken again in the second round, `fxt/3`, on `m6-fx-t23` with F2's cap option merged): the engine's frame
   thinning replayed (the steps of `pictura::plans` written out with the sight and the cap as parameters,
   `eval::evaluate`, `rarus::quad_px`, `rarus::fill_cut`; source `fxt/3/probe_module.rs`) at caps of **3.0 and 1.5** screens, one instance at each of the **eight instance seeds**
@@ -798,6 +804,9 @@ Over the 1,888 corners of every entry's numeric arguments (`corners`, `tests.rs:
   and the other 1,824 corners; with the remedy T2 weighs ("a cut particle stays cut") run beside it wherever the cut acted.
 
 #### T1. Which seeds the caller's check measures
+
+*Second round on the lead's decisions of 2026-12-11 after review `rev-fxt/1`; not re-reviewed. One choice is left to
+the lead: the bonfire, which no number of its own mends (F3-0, below).*
 
 **The rule.** A spawn's, a set's and a check's measured verdict is the **worst over a fixed, stated set of eight
 instance seeds**, `eval::seed_of(1, 0.0, s)` for `s` in 0 to 7, the same set for every effect and every call. The
@@ -903,13 +912,125 @@ at caps 3 and 1.5, every run in full** (no seed's run is skipped by the cap's co
 **0 of 32 seeds fail at either cap; the worst area at most 0.9 of the limit (2.50%); and the per-frame cut never acts
 at the reference view alone (`cut_frames` = 0 at every seed and both caps)** (the lead's decision of 2026-12-11: the
 cut stays per frame, a frame a function of the world and the time; an entry at its defaults is never cut, so what it
-looks like at its defaults does not change from frame to frame by the cut). The exemption rests on that test and the
+looks like at its defaults does not change from frame to frame by the cut). **The cut clause is held by two replays,
+and fails if either finds a cut frame:** the check's own windows (`pictura::windows`, the frames the verdict is drawn
+from, with the run's one thinning state carried across them), and T2's replay (the first 2.5 s from the start, or to
+the effect's end if sooner, at 60 frames a second, one fresh thinning state). They see other frames: the bonfire is
+cut at seeds 0 and 3 at cap 1.5 in the replay (27 and 16 frames, as T2 reports) and in none of the windows' frames,
+and at seeds 16 and 30 at cap 3 in the windows (19 and 14 frames) and in none of the replay's. Every figure of the
+cut below gives both, and F3-0's mends are measured against both. The exemption rests on that test and the
 text says so with its bound: 0 of 32 seeds, so at 90% confidence fewer than 6.9% of a default's instances flash at
 the reference view, for an entry not tuned against those 32 (F3-0's mends are chosen on them: the held-out seeds 32
 to 63 below are their check). The three words that fail today, and the two the cut acts on, are mended first (F3-0).
 
-**F3-0's proposals: one number each, the engine's own** (a proposal for the reviewer and the lead to judge).
-⟨F3-0 TABLE⟩
+**What the default explosion's flash is** (Q4: its failing runs traced frame by frame). It is not one event, and not
+the smoke's colour. At every failing seed the failing cells fail by their **pattern** count (a frame in which at least
+a quarter of a cell's texels turn, `vigil::PATTERN_SHARE`), never by their mean: a change that crosses a cell over
+three or four frames is counted in each of those frames, so one darkening and one lightening of a cell can count as
+three flashes. And the default sits at the threshold: its failures are 26 to 28 failing cells of the view's 920
+against 25.5 (2.83 to 3.04% against 2.78%), so any one near event tips it. Two kinds, by what removing each emitter
+does at each of the 16 failing (seed, cap) runs in 0 to 63:
+- *Smoke rising past the eye* (seeds 1 and 53 at both caps, at 1.95 to 1.98 s, over white; the smoke alone fails,
+  and the rest without it passes). A puff born on the near side of the smoke's 1 m sphere stands 1.6 m from the eye
+  (1.4 m in front of the centre), 1.56 m across: 600 pixels on the screen. It rises at 1.4 m/s (its buoyancy,
+  1.1 m/s², against its drag of 0.9), 9 pixels a frame, and its billow texture's lobes and gaps slide up across the
+  top of the view. A cell there (seed 1, cell (24, 0)) goes dark as the puff's edge comes in (from 1.00 s, its mean
+  luminance over white 1.00 to 0.46), lightens by a quarter as a gap passes (1.20 to 1.27 s, to 0.71) and darkens
+  again (to 0.27 by 1.40 s); its pattern count holds eight transitions in the second to 1.30 s. Nothing in the
+  puff's own curves moves fast: over that window its colour is soot turning slowly toward the cloud (relative
+  luminance 0.042 to 0.054 in 0.17 s), its alpha 0.64 to 0.60, its size 1.55 to 1.63 m. *What a person would see:*
+  a large dark puff close in front of them rising past, its lobes and holes sweeping up across the view.
+- *A spark at the eye, over the fireball's cells* (seeds 3, 4, 10, 14 and 18, held out 37, 38 and 42; 0.50 to
+  0.97 s; over black or white; 10 and 38 also pass without the smoke). No emitter alone fails; removing the sparks, the fireball or the debris passes most
+  of them. At seed 4 one spark thrown toward the eye passes 14 to 8 cm from it (0.68 to 0.75 s): a streak of
+  relative luminance 1.3 sweeping down the whole view in four frames, over cells the fireball lit and left in the
+  same second (its rise and flicker there, 0.15 to 0.35 s, are four pattern transitions). The sparks reach
+  0.3 + 12/3.5 = 3.7 m from the centre; the entry's own "held back within about one and a half radii" is 3 m at the
+  default radius, where the check's eye stands. *What a person would see:* a spark flying straight past their face
+  just as the fireball dies.
+- **The last writer's hypothesis is refuted** (the smoke's ramp darkening and then lightening over white,
+  `explosion.rs:156-173`): with every colour key after the shell's last held at soot, a ramp that only darkens, the
+  explosion fails at cap 3 at seeds 1, 3, 4, 10, 14 and 18 (2.83 to 2.93%) and at cap 1.5 at 1, 4, 10, 14 and 18:
+  the same seeds as before and one more.
+
+**What a single number does** (each at 0 to 63, both caps; "fails" lists the seeds 0 to 31, then held out):
+| change | flash, cap 3 | flash, cap 1.5 | cut at 1.5 (frames, both replays) |
+|---|---|---|---|
+| none | 1, 3, 4, 10, 18; 38, 53 | 1, 4, 10, 14, 18; 37, 38, 42, 53 | 43 and 24 |
+| sparks' drag 3.5 to 6 | 1, 10; 53 | 1, 10; 38, 53 | 43 and 24 |
+| sparks' drag 3.5 to 5 | 1, 10; 37, 53 | 1, 10, 13; 37, 53, 57 | 43 and 24 |
+| sparks' speed × 0.7 | 1, 10; 53 | 1, 10; 53 | 43 and 24 |
+| smoke's buoyancy 1.1 to 0.6 m/s² | 4, 18; none | 4, 18; 37, 38, 42 | 43 and 24 |
+| smoke's speed × 0.5 | 4, 14; 37 | 4, 14, 18; 37, 42 | 43 and 24 |
+| smoke's sphere 1 to 0.6 m | 4 (3.59%); 37 | 4, 18; 37, 42 | 43 and 24 |
+| smoke's size × 0.75 | 1, 3, 4 (3.70%), 10, 18; 37, 38, 50 | the same | 0 |
+| debris' speed × 0.8 | 1, 4, 18; 53 | 1, 4, 18, 19; 34, 53 | 43 and 24 |
+
+So no one number mends it: the sparks' and the smoke's are two causes, and the cut is a third (the per-frame cut
+compares pixels at the centre's depth times alpha, `rarus::quad_px`, so where a particle stands does not move it;
+only the smoke's size and alpha do). Pairs fail too: the sparks' drag 6 with the smoke's size × 0.75 fails seed 1
+(2.93%) and 38; with the smoke's sphere 0.6 it passes the flash at all 64 seeds (worst 2.39%) and is cut as before
+(43 frames); with the sphere 0.6 and the smoke's size × 0.75 or 0.8 it fails seed 1 (3.15%, 3.04%) and 58.
+
+**F3-0's proposals** (a proposal for the reviewer and the lead to judge; every number is the engine's own, chosen
+against the check at instance seeds 0 to 31, seeds 32 to 63 held out and reported, not chosen by):
+
+| word | the change | flash, seeds 0 to 31 (cap 3; cap 1.5) | held out, 32 to 63 | the cut at 1.5, both replays (frames; peak screens) |
+|---|---|---|---|---|
+| `explosion`, `blast`, `boom` | **three numbers of the template**, one change: the sparks' `drag` 3.5 to **6** (`explosion.rs:121`); the smoke's `gravity` 1.1 to **0.6** m/s² up (`:133`); the smoke's `size` × 0.75, keys 1.0, 2.2, 2.8 m to **0.75, 1.65, 2.1** (`:134`) | before: fail at 1, 3, 4, 10, 18 (2.83 to 2.94%); at 1, 4, 10, 14, 18 (to 3.04%). After: **0 fail; worst 2.39%; 2.39%** | before: fail at 38, 53; at 37, 38, 42, 53. After: 0 fail; worst 2.72%; 2.72% | before 43 at 3, 13, 14, 16, 18, 24, 25, 29 (1.568), held out 24 (1.555); after **0** (1.439; 1.400 held out), the same in both replays; at cap 3, 0 before and after |
+| `grenade` | the same template (its radius 1.2, debris 16) | before: 0 fail; worst 0.76%; 0.76% | **not measured after the change** (the run was stopped by a hand-back; owed before F3-0 is built) | not measured |
+| `smoke` | its `size` × 0.9, keys 0.3, 0.9, 2.0, 3.0 m to **0.27, 0.81, 1.8, 2.7** (`smoke.rs:143`) | before and after: 0 fail; worst 0.11%; 0.11% | before and after: 0 fail; worst 0.33%; 0.33% | windows: before 156 at seeds 5, 6 (1.696), held out 207 at 57, 59 (1.575); after **0** (1.423; 1.326 held out); T2's replay 0 before and after (0.295: the plume has not grown in its first 2.5 s); at cap 3, 0 |
+| `bonfire` | **none of its own numbers mends it** (below) | before: 0 fail; worst 2.28%; 1.63% | 0 fail; worst 1.96%; 1.74% | windows 137 at 13, 17, 24, 25, 31 (1.863), held out 97; replay 247 at 0, 3, 13, 17, 24, 25, 31, held out 127; **at cap 3 too**: windows 33 at 16, 30 (3.115), held out 100; replay 65 at 0, 17, 18, 23, 24, 25, 31, held out 29 |
+
+*The explosion's look after.* The sparks stop within 0.3 + 12/6 = 2.3 m of the centre (1.15 radii) where they flew
+to 3.7 m: a tighter spray that falls short of anyone standing at one and a half radii. The smoke's cap rises at its
+terminal 0.6/0.9 = 0.67 m/s where it rose at 1.22: a heavier cap that climbs about half as high over its 4.5 to 7 s.
+Its puffs are a quarter smaller (2.1 m across at the end before `size_random`, where they were 2.8): a cap about three
+quarters as wide. Its peaks fall under the second cap's bounds, so at its defaults the explosion draws the same frames
+at 3 and at 1.5. *The smoke's look after:* each puff 10% narrower at every age, the plume 2.7 m across at the top
+where it was 3.0. Both readings are the check's at the reference view; the pictures are owed (F3-0's row).
+
+*Where the numbers are written.* None of the three explosion numbers nor the smoke's size has a row in EFFECTUS.md's
+tables (only fire's constants have one, its section 2.4); their record is the templates and, for the explosion, the
+bullet "The explosion is one flash as a whole, under the measured check too" (EFFECTUS.md, "The look, round 4",
+"the sparks are held back by a drag of 3.5"), the engine's own. F3-0 changes that sentence, adds the smoke's two
+numbers to it, and labels all three "the engine's own, chosen against the measured check at instance seeds 0 to 31
+(F3-0)"; the smoke's size gets the same label in `smoke.rs`'s notes.
+
+**The bonfire: no number of its own clears cap 1.5, and the lead chooses.** Its own numbers are the alias's
+(`entries/mod.rs:21`; EFFECTUS.md's table of words, "`bonfire` (radius 1.6, smoke 0.4, embers 0.6)"). Its cut comes
+from the fire's `sheets` emitter (alone it is cut at both caps; without it the peak is 0.79 screens). Measured, at
+0 to 31 (held out 32 to 63), both replays:
+| change | the cut at 1.5 (windows; replay) | at 3 (windows; replay) | flash |
+|---|---|---|---|
+| radius 1.5, 1.4, 1.3 (`fxt/2`, windows only) | cut | 1.5, 1.4: cut; 1.3: none | 1.4: passes at seeds 0 to 28 at cap 3 (the run was stopped there) |
+| radius 1.2 | 77; 162 | 0; 0 | not run |
+| radius 1.1 | 92; 0 | 0; 0 | not run |
+| radius 1.0 | 185; 0 | 0; 0 | not run |
+| radius 0.95 | 25; 0 | 0; 0 | **fails** at 7 of 32 seeds (2.83%), held out 6 |
+| radius 0.9 | **0; 0** (1.464), held out 0; 0 | 0; 0 | **fails** at 22 of 32 seeds (2.83 to 3.04%), held out 15 (to 3.26%) |
+| `height` 0.85, 0.7, 0.55, 0.4 (set by the alias) | 175, 197, 156, 70; 279, 311, 218, 0 | 0.85: 287; 0.7: 0 (held out 32); 0.55, 0.4: 0 | 0.55 fails seed 31 at 1.5; 0.85, 0.7 and 0.55 fail a held-out seed (35 or 55) at 3 |
+| smoke 0.2, 0; embers 0.3 (`fxt/2`, windows only) | cut | | not run |
+
+Its fire's own constants (`fire.sheets.*`, EFFECTUS.md section 2.4, the engine's own; they change every fire past a
+radius of 0.4 m, not the bonfire alone): the sheets' size × 0.6 (`fire.sheets.size`, `fire.rs:394-396`) clears the
+cut at seeds 0 to 31 in both replays at both caps and passes the flash there (worst 2.61% at cap 3: above the mend's
+aim of 2.50%), and held out it is cut at seed 48 (10 frames at 1.5) and flashes at seeds 35 and 55 at cap 3 (2.83,
+2.93%); × 0.7 is cut 69 frames in the replay; × 0.5 is cut 39 frames at seed 13 in the windows (less fill lets the
+planned thinning idle and more is drawn) and flashes held out; more, smaller sheets (rate × 2 or × 3 at the same
+fill), their rate × 0.6 and their life × 0.7 are all cut. **The alternative the brief foresaw does not hold:** the
+largest default radius that clears the cut at both caps in both replays is 0.9 m (of 0.9, 0.95, 1.0, 1.1 and 1.2),
+and at 0.9 the bonfire flashes at 22 of 32 seeds (its fire is then in the blend from tongues to sheets, radius 0.4 to
+1 m, where the check's eye stands among them). So the lead chooses among: (i) the bonfire left out of the cut clause,
+named, with its figures above, until a text on the sheets mends them (the exemption at its defaults stays, its
+flash being 0 of 32 at both caps, worst 2.28%); (ii) `fire.sheets.size` × 0.6 for every large fire, failing the
+mend's aim and its held-out seeds as above; (iii) the bonfire refused its exemption at defaults, so that a spawn
+measures it like any other set. This text recommends (i): neither number tried is a mend, and the sheets' fill is
+the fire's derivation's to change (EFFECTUS.md section 2.4), as text first.
+
+**Near the limit, not mended** (the lead's decision: 0.9 of the limit is a mend's aim, not a pass mark): `sparks`
+and `steam` (worst 2.72% at 0 to 31) and `campfire` (2.61%) pass at 32 of 32 at both caps; the test asserts their
+pass and the text lists them with these readings.
 
 **The estimate** (decision of 2026-12-11; finding 5). Each run is held against `MAX_WORK` by F2's seed-free estimate
 (being built on `m6-scintilla2`: each particle charged its rms size at the centre's depth times 1.5, the count from
@@ -923,7 +1044,13 @@ decides then whether the 238 stand.
 **Time, on the caller's thread and nowhere else** (finding 6). No threads in this item: the caller's thread runs the
 seeds in order and stops at the first that fails, so `Measured` is a function of seeds 0 to `k` alone. Measured on
 one core of this laptop, each run alone, no other probe running (other lanes building beside it):
-⟨TIMES⟩
+each procedure (seeds 0 to 7 in order, cap 3 then 1.5 where the peaks pass the bounds, stopped at the first failure) run twice, alone on one core, release, five to eight other lanes' `rustc` running beside it (8 at its start, 5 at its end; not a quiet machine, and not the Intel reference):
+- the dearest pass by time (smoke at rate 40, darkness 0, rise 3, spread 10, night 1, size 10, intensity 0, lasting 0.1 s, laid flat; 16 runs, 173 M units of work): **12.2 s and 10.4 s**;
+- the dearest pass by work (steam at rate 1, rise 0.2, radius 2, size 10, intensity 4, laid flat; 16 runs, 200 M): 9.6 s and 9.2 s;
+- the smoke at its defaults (16 runs, 128 M, before F3-0's change to its size): 12.9 s and 11.6 s;
+- the median pass by work (steam at rate 1, rise 5, radius 2, size 0.1, intensity 0, standing; 8 runs, 7.2 M): 0.28 s and 0.26 s;
+- a refusal at seed 0, the median one by work (welding at rate 200, speed 0.5, brightness 0.2, size 10, intensity 4): 28 ms and 40 ms; the dearest refusal at seed 0 (fire at radius 5, height 3, smoke 1, embers 1, flicker 0.6, size 0.1): 0.41 s and 0.46 s.
+The figures of the round before (32.1 s for the dearest pass) were taken beside eleven probe threads. **The dearest pass is under 15 s, so both caps stay and nothing is dropped** (the lead's decision of 2026-12-11), and it ends inside `APPLY_DEADLINE` (25 s, `tools.rs:98`), which a spawn's check precedes.
 **A later cost item, not built:** helper threads in the engine's `caller_flash` (never in `specula-scintilla`, a
 simulation crate whose `clippy.toml` refuses threads), a measure per seed and a join in order over seeds 0 to `k`, and
 a process-wide cap on helpers (`balance_tools.rs:38-40`'s `BUSY` is the precedent), so that 256 connection threads
@@ -931,14 +1058,14 @@ cannot become a thousand busy threads on a four-core laptop.
 
 **The call's budget** follows the runs a check needs: `CALLER_MEASURE_WORK = SEEDS × 2 × MAX_WORK` (880 M units, 16
 runs at their ceiling), each check charged, before it runs, `Σ` over its possible runs of their estimates (eight at 3,
-eight at 1.5; the two equal where the planned clause holds), as T3 counts. ⟨BUDGET⟩
+eight at 1.5; the two equal where the planned clause holds), as T3 counts. Over Q2's 1,900 sets, F2's estimate charges the median accepted set 84 M before it runs and the dearest 878 M, under the 880 M; the work the dearest pass actually does is 200 M (16 runs), in about 9 to 12 s on one core (above). A call of several checks spends its 880 M once.
 
 **Alternatives, and why not.**
 - *(a') Fewer or more seeds* (finding 3: **N is a cost choice**, and the text no longer says that eight is "the least
   set that catches every failure seen", which was circular). Q2's figures: seed 0 alone accepts 30 sets that flash at
   seeds 1 to 5; the eight catch all of them, and seeds 8 to 15 catch 4 more of the 1,402 (one case, 0.3%). Sixteen
-  seeds would catch those 4 for twice the time of every pass (the dearest twice ⟨DEAREST⟩); four would let through
-  the 6 sets first failing at seeds 4 and 5. Eight is chosen for its cost: a pass of the median set costs ⟨MEDIAN⟩.
+  seeds would catch those 4 for twice the time of every pass (the dearest pass, 10.4 to 12.2 s today, about 21 to 24 s: at `APPLY_DEADLINE`); four would let through
+  the 6 sets first failing at seeds 4 and 5. Eight is chosen for its cost: a pass of the median set costs 7.2 M units and 0.26 to 0.28 s on one core, the dearest 10.4 to 12.2 s (above).
 - *(b) A closed-form bound over seeds.* Possible for the quantities that are sums over particles' expected counts and
   sizes: the work estimate (F2), the expected fill and the planned thinning (`eval::expected`,
   `budget::px_per_particle`: already seed-free, the cap's first clause above), an emitter's bounds (`eval::bounds`),
@@ -975,7 +1102,11 @@ seed 0 and fails at seed 1), replaces the played seed by the eight (for (c) and 
 engine's cap, read at the spawn" by both caps (for (e)). The corner test's question becomes "is every accepted corner
 accepted on the eight at both caps", and what other seeds do is written beside it, not promised.
 
-**Build item F3-0 (the library's defaults), built before F3.** ⟨F3-0 ROW⟩
+**Build item F3-0 (the library's defaults), built before F3.** Waits for the lead's choice on the bonfire (above) and for the grenade's figures after the change (owed). Text first in the same commit as the numbers.
+- `crates/specula-effectus/src/entries/explosion.rs`: the sparks' `drag` 6 (`:121`), the smoke's `gravity` `[0, 0.6, 0]` (`:133`) and `size` `[[0, 0.75], [0.5, 1.65], [1, 2.1]]` (`:134`); the module's notes (`:23-25`, "within about one and a half radii", becomes "within about 1.15 radii"; the smoke's rise and width) and their labels. `entries/smoke.rs`: `size` `[[0, 0.27], [0.2, 0.81], [0.6, 1.8], [1, 2.7]]` (`:143`). EFFECTUS.md: the round-4 bullet on the explosion (the sparks' drag, the smoke's two numbers, labelled the engine's own, F3-0).
+- `crates/specula-effectus/src/tests.rs`: `every_entry_passes_the_measured_check_at_its_defaults` takes the form above (instance seeds 0 to 31 through `pictura::Options` with one seed a run and the run's seed set, caps 3 and 1.5, every run in full; 0 fail; worst area at most 2.50% for the three mended words, the others asserted to pass; `cut_frames` 0 in both replays, through a new `pictura::measure_seed` (one instance seed, one cap) and `Measured::cut_frames` (frames in which `fill_cut` dropped anything), and T2's 2.5 s replay as a test helper); the bonfire is in it or named out of its cut clause as the lead chooses. Seeds: the sparks' drag back to 3.5 (the explosion fails at seed 4); the smoke's gravity back to 1.1 (seed 1); the explosion's smoke size back (43 cut frames at cap 1.5); the smoke's size back (156 cut frames at seeds 5 and 6); `cut_frames` counted only in the windows (the bonfire's seed-0 cut, if it is in the clause, unseen).
+- Golden hashes that move, each re-pinned with a comment naming F3-0: the table's composition `GOLDEN` (`tests.rs:462`: the explosion, its aliases blast, boom and grenade, and smoke move, nothing else); the cap-four digest `18310db19adc964c` (`tests.rs:885`), whose loop measures every default. Any test that pins the explosion's or the smoke's composed numbers (the builder lists them from `cargo test -p specula-effectus` after the change, and says which moved).
+- Owed with it: the pictures of the explosion and the smoke before and after (the reference view and one from 8 m), to a model that did not take them, with the numbers above beside them; and the grenade measured as the explosion is (0 to 63, both caps, both replays).
 
 **Build item F3.** Built after F5 and after F2 and F3-0 are merged, before F4: all three edit
 `crates/specula/src/effectus_compose.rs` (`caller_flash`, `measured_answer`), so they are built one after the other
@@ -986,8 +1117,11 @@ accepted on the eight at both caps", and what other seeds do is written beside i
   `second_cap` unless the peaks are within the condition, and stops at the first failure; `MAX_WORK` held per run by
   the estimate at that run's cap; `Measured` gains `seeds` (how many were measured), `cap` (the worst run's),
   `second_cap` (whether one was run), `peak_planned` and `peak_drawn`, and names the lowest failing seed in `seed`.
-  `crates/specula-scintilla/src/budget.rs`: `BudgetStats::peak_moment_px`, the most any moment read (the engine
-  ignores it). `crates/specula-scintilla/src/pictura/tests.rs`: `DRAWN` and the beam test that asserts `SEEDS == 2`
+  `crates/specula-scintilla/src/budget.rs`: `BudgetStats::peak_moment_px`, new: the most expected fill
+  (`Σ_k values_k`, before `fill_level`) any moment `allocate_steady` read for the frame (the engine ignores it); held by
+  `the_planned_peak_is_the_most_any_moment_read` (scintilla, `budget.rs`'s tests): over a hand-built plan of three
+  moments whose totals are 0.9, 1.4 and 1.1 screens, the field reads 1.4 screens (seed: the last moment's total kept
+  in place of the most). `crates/specula-scintilla/src/pictura/tests.rs`: `DRAWN` and the beam test that asserts `SEEDS == 2`
   (`:213-215`) take the new options.
 - `crates/specula/src/effectus_compose.rs`: `CALLER_MEASURE_WORK = SEEDS × 2 × MAX_WORK`; a check is charged the
   estimates of its possible runs; `measured_answer`'s words name the seeds, the caps and "a sample; no instance is
@@ -1003,8 +1137,14 @@ accepted on the eight at both caps", and what other seeds do is written beside i
   (the eight-seed check at both caps), `explosion_measured` (`:1414`), and the long corner test (`:921`), which
   asserts that a corner is accepted only if it passes at the eight at both caps, **asserts nothing of other seeds**,
   and writes beside its table, as a figure, how many accepted corners fail at seeds 8 to 15 at cap 3 (4 today: the
-  welding case above). `the_check_at_a_cap_of_four_draws_what_it_drew_before` takes `seeds: 1, second_cap: None`
-  and keeps its hash (no default word has a beam; if one has, the hash moves and the commit says so).
+  welding case above). `the_check_at_a_cap_of_four_draws_what_it_drew_before` takes `seeds: 1, second_cap: None`;
+  its hash is kept only while no default word has a beam emitter (with a beam, `seeds: 1` draws one seed where today
+  draws two), so the test first asserts that none has (`e.emitters.iter().all(|m| m.beam.is_none())` over every
+  entry and alias at its defaults; seed: a beam emitter added to `sparks`'s defaults in the test: the assertion
+  fails). True at `d5b6df90` (no entry of this branch writes a beam); if F3 is built after the lightning entries
+  (`m6-fx-numeri`, whose defaults are beams, refused until the governor but composed by `compose_unguarded`), the
+  assertion fails there and the builder takes the beam words out of the hash's loop, saying so in the commit. The
+  hash itself moves with F3-0 (below).
 - The lines elsewhere it makes untrue, changed with it (finding 15): VFX.md "two seeds for beams" (in "The measured
   check", its paragraph on placements, line 508 here); "up to 64 distinct checks and 110 million units of estimated
   work a call (about four seconds)" and "`explosion` and `bonfire` ... is listed in
