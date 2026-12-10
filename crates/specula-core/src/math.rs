@@ -12,9 +12,17 @@
 //!   i.e. `q = qz * qy * qx`).
 //! - **Determinism:** trigonometry goes through [`crate::dmath`], never `f32::sin`/`tan` (platform
 //!   libm), so the same inputs give bit-identical transforms on every platform.
+//! - **Wind:** a world wind of strength 1 is [`WIND_M_PER_S`], 4 m/s.
 
 use crate::dmath;
 use std::ops::{Add, Mul, Neg, Sub};
+
+/// The wind's unit, in metres a second: a world wind (`world_env.wind`) of `strength` 1 is a wind of
+/// 4 m/s (a gentle breeze, Beaufort 3), so the strongest, 4, is 16 m/s. Written here once, for every
+/// crate that turns a strength into a speed. The lead's decision 6 on the effects' design (the
+/// Relatum note `m6/part4/lanes-2026-11-24/effectus-decisions`, 2026-11-24: "strength 1 is 4 m/s")
+/// and `docs/design/FOLIAGE.md`, "Its unit". An `f32`, as the strengths it multiplies are.
+pub const WIND_M_PER_S: f32 = 4.0;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Vec2 {
@@ -453,6 +461,13 @@ mod tests {
     use super::*;
 
     const EPS: f32 = 1e-4;
+
+    /// W1a (docs/design/EFFECTUS.md, "Wind, as numbers"): the wind's unit is 4 m/s, effectus
+    /// decision 6 and FOLIAGE.md's "Its unit".
+    #[test]
+    fn the_winds_unit_is_4_m_per_s() {
+        assert_eq!(WIND_M_PER_S, 4.0, "a strength-1 wind is 4 m/s");
+    }
 
     fn close(a: f32, b: f32) -> bool {
         (a - b).abs() <= EPS * (1.0 + a.abs().max(b.abs()))

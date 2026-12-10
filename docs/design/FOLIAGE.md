@@ -23,7 +23,8 @@ grass blades should replace flat green").
 - **The world's wind**: `world_env {wind: {direction, strength 0..4, frequency 0..4 Hz, gust 0..1, fade_start,
   fade_end, shadow_end}}`, default a breeze (strength 1). It reaches the shaders as two `vec4`s of the frame data (`wind`,
   `foliage`). A world without swaying meshes renders exactly as before, and the world hash ignores the default.
-- **Its unit** (decided 2026-11-24): `strength` 1 is a wind of **4 m/s** (a gentle breeze, Beaufort 3), so the
+- **Its unit** (decided 2026-11-24): `strength` 1 is a wind of **4 m/s** (`specula_core::math::WIND_M_PER_S`, the
+  one place the number is written; a gentle breeze, Beaufort 3), so the
   strongest, 4, is 16 m/s (a near gale). Saying so changes nothing in the foliage's sway (a mesh's `amount` was always
   metres of sway in a strength-1 wind). What reads the unit is drifting particles: an effect's emitter with a `wind`
   factor moves with `direction`'s horizontal part × `strength` × 4 m/s × the slow gust envelope below (taken at the
