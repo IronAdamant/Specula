@@ -1592,6 +1592,11 @@ those in the sections above, with their seeds):
    most `WHOLE` allows (10⁻³ turns) reads under its limit, and the test reports the reading's
    share of the limit (the re-check measured at most 0.81 at 48 keys a turn or more). The rolls' text does not change; their keys do, by an ulp or so. Lands before item 5
    or with it.
+   *Built* (machina/13, `2221c339`, not reviewed): the generator's keys as above, the two
+   tests (the loop off whole turns reads at most 0.669 of today's f32 limit) and the seven seeds,
+   each failing. One existing expectation fails with it and is left for the lead:
+   `a_twenty_metre_wheel_reads_as_a_two_metre_wheel_does_as_a_share_of_its_speed`
+   (`specula-exemplaria`), Froude 20, 1.849 against its 1.8 (1.740 before).
 3. **The f64 reading** (`Keys::sample_f64`, the chain's f64 pose for one wheel) and
    `the_f64_pose_is_the_players_pose_within_its_rounding` (its seed of the hemisphere in f64
    among the others). Nothing reads it yet.
