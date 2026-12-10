@@ -5907,7 +5907,7 @@ placed", 489, under the ceiling of 1,024 (the nodes view still lists at most 256
 | `foot_l.hallux.mtp` (first of the chain: the chain's numbers first) | chain: `foot_length`, `ball_length`, `ball_breadth` (corpus), `scale` `s_f` (corpus over filed), `foot_length_filed` 0.2696; 0.2438, `ball_breadth_filed` 0.1009; 0.0914, `toe_breadth_13` (`W` × `B`, filed share) and `toe_breadth_13_filed` 0.0719; 0.0644 (filed); own: `along`, `across`, `share`, `breadth` (owed range: `fabrica.12.toe_sections`), `turn` 0 (degrees, unresolved: `fabrica.12.toe_pose`); `height` and `height_filed` 0.0220; 0.0194 (filed, Parham 9) |
 | `foot_l.toe_k.mtp`, k 2 to 5 | `along`, `across`, `share`, `breadth`, `turn` as the hallux's; toe 2 also `height` and `height_filed` 0.0255; 0.0230 (filed, Parham 10, the engine's reading of which toe) |
 | `foot_l.hallux.tip` | `tip_from_heel` (corpus `foot_length`, under A4), `free` (`tip` − `mtp` along, derived; owed range: `fabrica.12.toe_joints`); compared against: Alabi's crease length |
-| `foot_l.toe_k.tip`, k 2 to 5 | `tip_from_heel` (filed, Seal's share × `FL`), `share` `T_k`/`T_1` (filed), `tip_filed` and `hallux_filed` (Seal's cm), `free` (derived; owed as the hallux's; for toes 2 to 4 labelled as resting on the straight ball line's stand-in, part 3, whose Alabi pattern puts them 10 to 19 mm apart from toes 1 and 5); toe 5 also compared against Parham 28 (part 4); every one compared against Alabi |
+| `foot_l.toe_k.tip`, k 2 to 5 | `tip_from_heel` (filed, Seal's share × `FL`), `share` `T_k`/`T_1` (filed), `tip_filed` and `hallux_filed` (Seal's cm), `free` (derived; owed as the hallux's; for toes 2 to 4 labelled as resting on the straight ball line's stand-in, part 3, whose Alabi pattern puts them 10 to 19 mm apart from toes 1 and 5; since build item 24b labelled as resting on the arcs with the stand-in's across: "The toes' joints and the fingers' distal joints", part 4, below); toe 5 also compared against Parham 28 (part 4); every one compared against Alabi |
 | `foot_l.heel.pternion` | `ankle_along` 0.245 (the corpus's `ANKLE_ALONG_FOOT`, its own estimate from one survey) |
 | `foot_l.ball.medial` | `along` (corpus `BL`), `across` (own), `height`, `height_filed` 0.0391; 0.0359 (filed, Parham 8) |
 | `foot_l.ball.lateral` | `along` (derived), `drop` `d` (derived, part 2), `outside_ball_filed` 0.1666; 0.1492, `ball_length_filed` 0.1967; 0.1775 (filed), `across` (own), `height`, `height_filed` 0.0293; 0.0270 (filed, Parham 11) |
@@ -6530,6 +6530,10 @@ one of them a construction. Each `mtp` then carries:
   the counts above are feet), age as words (`Age::Said` takes no figures), measured means, CC
   BY), on all five;
 - toe 5's `along` beside the lateral point's: one value, `BL` − `drop`.
+- on the `tip` nodes of toes 2 to 4, the Alabi comparison on `free` reads "tip to the MTP crease,
+  not the joint; ours rests on the arcs with the stand-in's across (section 12, part 3)": their
+  `free` now rests on the arcs (through the stand-in's across, `x_k`), no longer on the straight
+  ball line's along.
 
 The chain's numbers (once a foot) gain **`ray_2_length`** (`R`, filed, the same file and sample:
 the quotient of row V's protrusion and its percentage; what it runs between is A1, the engine's
