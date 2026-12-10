@@ -3925,7 +3925,7 @@ drawn length (its `stretch`; its width is the particle's size). It never scales 
   alive as for any entry.
 - **Why the cut.** A particle's area grows as `s²` (`quad_area`, `effect.rs:827-829`), and here
   nothing else grows with `s`: the reach, and so the framing view (`compose.rs:803-805`), grow only by
-  the particles' own half size. Without the cut the framed fill grows about `s²`: at `size` 10
+  the particles' own half size and a streak's length. Without the cut the framed fill grows about `s²`: at `size` 10
   `leaves` at `rate` 30, `area` 1, `fall` 0.1 fills 1.339 screens, over `holds`' one
   (`ventus3-nocut.out`). With it, every corner holds ("The cost at every corner").
 - **What it is said in: the measure `count_drawn`** (count; `Num`), in each entry's measures: given,
@@ -4250,10 +4250,12 @@ orbit 3,600 deg/s).
 | `whirlwind` | 0.1114 | `radius` 10, `height` 1, `turn` 0.1, `size` 1, no `duration`: 100 puffs of 3 m in a column 15.5 m in reach, seen from 38.6 m | 100 | every corner without a short `duration` | 100; 0.0585; 0.0117 |
 
 **What was changed to make every corner hold.** With the emitters as tabled and `size` scaling only
-the particles, two corners would not hold without the count rule: `leaves` at `size` 10 (`rate` 30,
-`area` 1, `fall` 0.1) at 1.339 screens, and the whirlwind's (10 m, 1 m, `size` 10) at 0.863, under
-the screen but by a margin the look's own changes could eat (`ventus3-nocut.out`). With the rule the
-worst at `size` 10 is the gust's 0.00292. Two constants were chosen against the cost and say so: the
+the particles, one corner would not hold without the count rule, `leaves` at `size` 10 (`rate` 30,
+`area` 1, `fall` 0.1) at 1.339 screens, and the whirlwind's (10 m, 1 m, `size` 10) would hold at
+0.863, by a margin the look's own changes could eat (`ventus3-nocut.out`). With the rule, the worst
+at `size` 10 is 0.0134 for `leaves` (the figure at `size` 1: the count falls by exactly what each
+leaf's area grows), 0.0086 for the whirlwind and 0.0029 for the gust, whose floor keeps one streak
+and one bit of debris. Two constants were chosen against the cost and say so: the
 streaks' lifetime (half the gust at most, so that 100 are alive at `streaks` 200) and the dust's size
 as a share of the radius (so that a narrow column is not a wall of large puffs). Nothing else needed
 changing; the fill is far under the cap at every corner because these entries' particles are small
