@@ -241,7 +241,7 @@ fn bounds(positions: &[V3], indices: &[u32]) -> Option<(D3, D3)> {
 /// The step of the central differences for these triangles (see [`STEP_SHARE`] and
 /// [`STEP_ULPS`]; 0 for none): the step [`against_field`] judges every face of a mesh with, and
 /// the one to give [`judge`] for a face of it.
-pub fn step_for(positions: &[V3], indices: &[u32]) -> f64 {
+pub(crate) fn step_for(positions: &[V3], indices: &[u32]) -> f64 {
     let Some((lo, hi)) = bounds(positions, indices) else { return 0.0 };
     let most = (0..3).map(|k| lo[k].abs().max(hi[k].abs())).fold(0.0f64, f64::max);
     (STEP_SHARE * len(sub(hi, lo))).max(STEP_ULPS * f64::from(f32::EPSILON) * most)
@@ -254,6 +254,7 @@ fn along(c: D3, u: D3, t: f64) -> D3 {
 /// Why [`judge`] did not judge a face (the module's documentation: "not judged"), in the order
 /// it looks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Unjudged {
     /// A corner's index is past the positions.
     Corner,
@@ -302,6 +303,7 @@ pub struct Reading {
 
 /// One face's verdict against a field ([`judge`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum Verdict {
     /// Its front faces the way the field rises (the cosine 0 or above).
     Right(Reading),
@@ -334,7 +336,7 @@ impl Verdict {
 /// `2 × WALK_STEPS + 2 × HALVINGS + 6` more (118): two a step of the walk, one each way; the
 /// halving of both directions when both cross in the same step; and six for the slope at the
 /// crossing.
-pub fn judge(positions: &[V3], t: [u32; 3], step: f64, field: impl Fn(V3) -> f32) -> Verdict {
+pub(crate) fn judge(positions: &[V3], t: [u32; 3], step: f64, field: impl Fn(V3) -> f32) -> Verdict {
     let fld = |q: D3| f64::from(field(q.map(|x| x as f32)));
     // The slope at `q`, times twice the step.
     let slope = |q: D3| -> D3 {
