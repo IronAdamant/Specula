@@ -408,3 +408,92 @@ fn each_faults_lower_reading_is_at_most_its_points_distance() {
     println!("(vii) {} faults, each lower reading under its point's distance by at least {least_gap:.3e}; {:?}", cover.faults.len(), cover.counts);
 }
 
+// ---- (viii): the shrunk capsule ----------------------------------------------------------
+
+/// A lat-long capsule of radius `r` round the segment from `c` to `c + (0, 0, len)`: `lat` bands a
+/// cap, `lon` points a ring, the two equators joined by one band.
+fn capsule_mesh(r: f64, c: D3, len: f64, lat: usize, lon: usize) -> Mesh {
+    let mut pos: Vec<V3> = vec![[c[0] as f32, c[1] as f32, (c[2] + len + r) as f32]];
+    let mut rings: Vec<(f64, f64)> = Vec::new();
+    for i in 1..=lat {
+        let (st, ct) = dmath::sin_cos_f64(std::f64::consts::FRAC_PI_2 * i as f64 / lat as f64);
+        rings.push((r * st, c[2] + len + r * ct));
+    }
+    for i in (1..=lat).rev() {
+        let (st, ct) = dmath::sin_cos_f64(std::f64::consts::FRAC_PI_2 * i as f64 / lat as f64);
+        rings.push((r * st, c[2] - r * ct));
+    }
+    for &(rr, z) in &rings {
+        for j in 0..lon {
+            let (sp, cp) = dmath::sin_cos_f64(2.0 * std::f64::consts::PI * j as f64 / lon as f64);
+            pos.push([(c[0] + rr * cp) as f32, (c[1] + rr * sp) as f32, z as f32]);
+        }
+    }
+    pos.push([c[0] as f32, c[1] as f32, (c[2] - r) as f32]);
+    let south = (pos.len() - 1) as u32;
+    let n = rings.len();
+    let mut idx = Vec::new();
+    for j in 0..lon {
+        idx.extend([0, ring(lon, 1, j), ring(lon, 1, j + 1)]);
+    }
+    for i in 1..n {
+        for j in 0..lon {
+            let (u0, l0, l1, u1) = (ring(lon, i, j), ring(lon, i + 1, j), ring(lon, i + 1, j + 1), ring(lon, i, j + 1));
+            idx.extend([u0, l0, l1, u0, l1, u1]);
+        }
+    }
+    for j in 0..lon {
+        idx.extend([ring(lon, n, j), south, ring(lon, n, j + 1)]);
+    }
+    Mesh { pos, idx }
+}
+
+/// An upper bound of how far a point of the capsule of radius `r` (its surface, round `c` to `c +
+/// (0, 0, len)`) lies from its lat-long mesh: at a cap's point, the ray from the cap's centre meets
+/// one of the cap's faces at a point `p`, and `|z − p| ≤ r − d_f` (`d_f` the face plane's distance
+/// from that centre); on the band, likewise from the axis. Plus a micrometre's thousandth for the
+/// vertices' `f32` rounding.
+fn capsule_sag(m: &Mesh, r: f64, c: D3, len: f64) -> f64 {
+    let top = [c[0], c[1], c[2] + len];
+    (0..m.faces())
+        .map(|f| {
+            let v = m.corners(f);
+            let n = cross(sub(v[1], v[0]), sub(v[2], v[0]));
+            let n = n.map(|x| x / norm(n));
+            let zmin = v.iter().map(|p| p[2]).fold(f64::INFINITY, f64::min);
+            let from = if zmin >= top[2] - 1.0e-9 { top } else { c };
+            r - dot(n, sub(v[0], from)).abs()
+        })
+        .fold(0.0, f64::max)
+        + 1.0e-9
+}
+
+/// (viii) A capsule mesh shrunk by `ε` = 2 mm, at `T` = 1 mm and `g_sample = g_min` (`σ` = 0.2
+/// mm): `D′` at least `ε`, and at most `ε` plus the sag, `√3 g_min`, `2σ`, `2ρ` and `η_M` (a kept
+/// cube's centre is within `(√3/2) g + 2σ + 2ρ` of a capsule's surface in value, and a capsule's
+/// field is its distance).
+#[test]
+fn a_shrunk_capsules_d_prime_lies_between_its_shrink_and_the_bound() {
+    let (r, eps, len, t, sigma) = (0.005, 2.0e-3, 0.01, 1.0e-3, 2.0e-4);
+    let mesh = capsule_mesh(r - eps, C, len, 8, 32);
+    let sag = capsule_sag(&mesh, r - eps, C, len);
+    let prox = mesh.prox();
+    let h = |q: D3| {
+        let z = (q[2] - C[2]).clamp(0.0, len);
+        norm([q[0] - C[0], q[1] - C[1], q[2] - C[2] - z]) - r
+    };
+    let read = |q: [f32; 3]| Value::about(h(d3(q)), sigma);
+    let slope = |o: D3| {
+        let z = (o[2] - C[2]).clamp(0.0, len);
+        Some([o[0] - C[0], o[1] - C[1], o[2] - C[2] - z])
+    };
+    let start = ([C[0] - r - 1.0e-3, C[1] - r - 1.0e-3, C[2] - r - 1.0e-3], [C[0] + r + 1.0e-3, C[1] + r + 1.0e-3, C[2] + len + r + 1.0e-3]);
+    let cover = cover_by(&Field { read: &read, slope: &slope }, &ToModel::identity(), &prox, start, &Options::at(t, 4.0e-3)).unwrap_or_else(|e| panic!("{e}"));
+    let kept = || cover.faults.iter().chain(cover.unsettled.iter());
+    let rho = kept().map(|k| rounding(k.centre)).fold(0.0, f64::max);
+    let eta = kept().map(|k| k.eta).fold(0.0, f64::max);
+    let most = eps + sag + 3.0f64.sqrt() * cover.g_min + 2.0 * sigma + 2.0 * rho + eta;
+    assert!(cover.d_prime >= eps, "D' {} under the shrink {eps}", cover.d_prime);
+    assert!(cover.d_prime <= most, "D' {} over {most} (sag {sag}, g_min {}, rho {rho}, eta {eta})", cover.d_prime, cover.g_min);
+    println!("(viii) D' {:.6e} in [{eps:.3e}, {most:.6e}] (sag {sag:.3e}); {} faults, {} unsettled; {:?}", cover.d_prime, cover.faults.len(), cover.unsettled.len(), cover.counts);
+}
