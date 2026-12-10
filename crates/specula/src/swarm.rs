@@ -125,6 +125,10 @@ pub struct Swarm {
     /// ticks, a load and a reset; the built-in one until then): what the write policy's fire rule
     /// reads ([`crate::elementa::fire_rule`]).
     pub(crate) fire: std::sync::Arc<specula_elementa::Config>,
+    /// Set by fire's destruction before each of its entries: why the claim holders it reaches
+    /// could not undo that entry alone (a thing in it went with a parent fire took in another
+    /// entry), so that a notice never promises an undo that would be refused.
+    pub(crate) fire_unrestorable: Option<String>,
 }
 
 /// One agent's use of the engine since it started (the editor's cost dashboard).
@@ -699,7 +703,24 @@ impl Swarm {
             ]);
             let mut notice = notice;
             if by == crate::elementa::AGENT {
-                notice.set("undo", Json::from(format!("fire did this: as the claim's holder you may undo it without force (world_undo {{\"ids\": [{entry}]}}); it comes back whole")));
+                // Promised only where the holder's undo is accepted (review 3 of the elements
+                // lane, M2): fire's entry holds only things inside the holder's claims, and none
+                // of them went with a parent fire took in another entry.
+                let holds = e.detail("claim").and_then(Json::as_u64).and_then(|id| self.claims.get(id)).is_some_and(|c| self.claims.holds_every(world, changes, Writer::new(&c.owner, Some(&c.session)), now));
+                match (&self.fire_unrestorable, holds) {
+                    (None, true) => {
+                        notice.set("undoable", Json::from(true));
+                        notice.set("undo", Json::from(format!("fire did this: as the claim's holder you may undo it without force (world_undo {{\"ids\": [{entry}]}}); it comes back whole")));
+                    }
+                    (Some(why), _) => {
+                        notice.set("undoable", Json::from(false));
+                        notice.set("undo", Json::from(format!("fire did this; its entry {entry} cannot be undone alone: {why} (a lead may undo the other entry first)")));
+                    }
+                    (None, false) => {
+                        notice.set("undoable", Json::from(false));
+                        notice.set("undo", Json::from(format!("fire did this; its entry {entry} holds things outside your claims, so undoing it needs a lead (force)")));
+                    }
+                }
             }
             let holder = e.detail("owner").and_then(Json::as_str).unwrap_or_default().to_owned();
             if self.claim_notices.len() >= MAX_AGENTS && !self.claim_notices.contains_key(&holder) {

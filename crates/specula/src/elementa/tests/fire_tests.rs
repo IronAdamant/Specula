@@ -628,3 +628,81 @@ fn a_prop_may_not_turn_fire_on_another_agents_claimed_thing_below() {
     e.swarm.hello(&s, "lea".into(), crate::authority::ROLE_LEAD.into(), None, std::slice::from_ref(&s)).unwrap();
     set(&mut e, Writer::new("lea", Some("lea001")), wood()).expect("a lead may");
 }
+
+/// Review 3, M2 (its probe `b_undo.sh`, made permanent): fire takes ann's unclaimed `/t0` with
+/// bob's claimed `/t0/nest` below it, and carl's claimed `/c0` in the same tick. Each deleted
+/// entity is in the entry of its own holder: bob's entry holds his nest alone, carl's his `/c0`
+/// alone, and `/t0` neither. Carl's notice promises the undo and his undo brings back exactly his
+/// thing. Bob's nest went with a parent fire took in another entry: his notice does not promise
+/// the undo (it would be refused, `parent_gone`), and once a lead has brought `/t0` back, bob's
+/// own undo succeeds without being a lead and brings back exactly his nest.
+#[test]
+fn fire_journals_each_thing_by_its_own_holder_and_promises_only_undos_that_hold() {
+    let Some(mut e) = engine() else { return };
+    let (ann, bob, carl) = (Writer::new("ann", Some("ann")), Writer::new("bob", Some("bob")), Writer::new("carl", Some("carl")));
+    let lit = || Some(Json::obj([("material", Json::from("wood")), ("heat", Json::from(1.0)), ("fuel_s", Json::from(2.0))]));
+    let t0 = spawn(&mut e, ann, "t0", None, Vec3::new(0.0, 0.4, 0.0), &[], lit());
+    let nest = spawn(&mut e, bob, "nest", Some("/t0"), Vec3::new(0.0, 1.2, 0.0), &[], None);
+    let c0 = spawn(&mut e, carl, "c0", None, Vec3::new(50.0, 0.4, 0.0), &[], lit());
+    let now = std::time::Instant::now();
+    for (who, path) in [("bob", "/t0/nest"), ("carl", "/c0")] {
+        let spec = crate::claims::ClaimSpec { scope: crate::claims::Scope::path(path).unwrap(), lease: crate::claims::DEFAULT_LEASE, note: String::new() };
+        e.swarm.claims.take(&e.world, who, who, spec, now).unwrap();
+    }
+    for _ in 0..900 {
+        tick(&mut e);
+        if [t0, nest, c0].iter().all(|id| e.world.get(*id).is_none()) {
+            break;
+        }
+    }
+    assert!([t0, nest, c0].iter().all(|id| e.world.get(*id).is_none()), "all three went");
+    let deleted = |x: &journal::Entry| -> Vec<u64> {
+        let mut ids: Vec<u64> = x.changes.iter().filter_map(|c| match c {
+            crate::world::Change::Delete { before, .. } => Some(before.id),
+            _ => None,
+        }).collect();
+        ids.sort_unstable();
+        ids
+    };
+    let fire: Vec<(u64, Vec<u64>)> = e.swarm.journal().entries().filter(|x| &*x.by == super::super::AGENT && x.kind == journal::Kind::Delete).map(|x| (x.seq, deleted(x))).collect();
+    let entry_of = |id: u64| fire.iter().find(|(_, ids)| ids.contains(&id)).cloned().expect("in an entry");
+    let (bobs, carls, anns) = (entry_of(nest), entry_of(c0), entry_of(t0));
+    assert_eq!(bobs.1, vec![nest], "bob's entry holds his nest alone");
+    assert_eq!(carls.1, vec![c0], "carl's entry holds his thing alone");
+    assert!(!anns.1.contains(&nest) && !anns.1.contains(&c0), "the unclaimed /t0 is in an entry of its own: {anns:?}");
+    // The notices promise only an undo that is accepted.
+    let notice = |holder: &str, path: &str| -> Json {
+        let all = e.swarm.claim_notices(Some(holder), 64);
+        all.as_array().unwrap().iter().find(|n| n.get("path").and_then(Json::as_str) == Some(path)).cloned().expect("a notice")
+    };
+    let n = notice("carl", "/c0");
+    assert_eq!((n.get("undoable").and_then(Json::as_bool), n.get("entry").and_then(Json::as_u64)), (Some(true), Some(carls.0)), "{n}");
+    let n = notice("bob", "/t0/nest");
+    assert_eq!((n.get("undoable").and_then(Json::as_bool), n.get("entry").and_then(Json::as_u64)), (Some(false), Some(bobs.0)), "{n}");
+    assert!(n.get("undo").and_then(Json::as_str).is_some_and(|u| u.contains("/t0") && !u.contains("you may undo it without force")), "{n}");
+    // Carl undoes his entry without being a lead (the dispatcher forces a holder's undo of fire's
+    // entry on what it holds): exactly his thing comes back.
+    let undo = |e: &mut crate::Engine, w: Writer, seq: u64| {
+        let req = journal::UndoRequest { ids: Some(vec![seq]), count: 1, force: true };
+        let tick_now = e.clock.tick();
+        e.world.undo(&mut e.swarm, tick_now, w, &req)
+    };
+    let one = |seq| journal::UndoRequest { ids: Some(vec![seq]), count: 1, force: false };
+    assert!(e.fire_undo_by_holder(&one(carls.0), carl) && !e.fire_undo_by_holder(&one(carls.0), bob));
+    let u = undo(&mut e, carl, carls.0).map_err(|x| x.to_json().to_string()).expect("carl's undo");
+    assert_eq!(u.changes, 1, "exactly his thing");
+    assert!(e.world.get(c0).is_some() && e.world.get(t0).is_none() && e.world.get(nest).is_none());
+    // Bob's entry is his alone, but its nest comes back only under /t0.
+    assert!(e.fire_undo_by_holder(&one(bobs.0), bob), "bob's entry holds only what he holds");
+    assert!(!e.fire_undo_by_holder(&one(anns.0), bob), "not the unclaimed entry");
+    let err = undo(&mut e, bob, bobs.0).expect_err("refused while /t0 is gone");
+    assert_eq!(err.code, "parent_gone", "{}", err.message);
+    assert!(e.world.get(nest).is_none(), "nothing came back");
+    e.swarm.grants.grant("lea", crate::authority::Authority::Lead).unwrap();
+    let s = specula_protocol::SessionInfo { id: "lea001".into(), client_name: "c".into(), client_version: "1".into(), protocol_version: "x".into() };
+    e.swarm.hello(&s, "lea".into(), crate::authority::ROLE_LEAD.into(), None, std::slice::from_ref(&s)).unwrap();
+    undo(&mut e, Writer::new("lea", Some("lea001")), anns.0).map_err(|x| x.to_json().to_string()).expect("the lead brings /t0 back");
+    let u = undo(&mut e, bob, bobs.0).map_err(|x| x.to_json().to_string()).expect("bob's undo");
+    assert_eq!(u.changes, 1, "exactly his nest");
+    assert_eq!(e.world.find_path("/t0/nest").ok(), Some(nest), "his nest is back where it was");
+}

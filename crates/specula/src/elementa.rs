@@ -310,9 +310,20 @@ impl Ground for World {
     }
 }
 
-/// One holder's share of a tick's takes: the parts (thing, entity), the whole deletions and the
-/// chars.
-type Group = (Vec<(u64, u64)>, Vec<u64>, Vec<u64>);
+/// One entity of fire's deletions in a tick, as planned ([`crate::Engine::elementa_destroy`]).
+struct Planned {
+    /// The doomed thing it is taken for.
+    root: u64,
+    /// Taken as a part of a thing larger than a tick takes.
+    part: bool,
+    /// The holder of the claim it lies in (`None`: unclaimed), whose entry it goes in.
+    holder: Option<String>,
+    parent: Option<u64>,
+    /// Ancestors above it.
+    depth: usize,
+    /// Planned entities directly below it not yet gone.
+    below: usize,
+}
 
 /// What fire takes of one doomed thing this tick ([`Fire::take_doomed`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2836,85 +2847,169 @@ impl crate::Engine {
     fn elementa_destroy(&mut self, doomed: Vec<Taken>, tick: u64) -> Vec<Value> {
         use crate::journal::Kind;
         use crate::world::{EntityKey, UpdateSpec};
-        let mut done: Vec<(u64, String, Vec3, Fate)> = Vec::new();
-        let mut refused: Vec<(u64, WorldError)> = Vec::new();
-        // A part of a thing larger than a tick takes: what has nothing below it, one at a time
-        // (each deleted alone), before the tick's whole deletions; it is not told until it goes.
-        // Journaled by whose they are (the lead, 2026-11-28): one entry for each claim holder's
-        // things and one for the unclaimed, a tick and a kind, so that the holder may undo fire's
-        // entry on what it holds without force whatever else burned that tick. (Which entry a
-        // thing's deletion is in is the journal's; the simulation never reads a claim.)
+        // What fire takes this tick, each entity deleted alone, what has nothing below it first:
+        // a part of a thing larger than a tick takes ([`part_order`]: it is not told until it
+        // goes), and a thing taken whole with everything below it. Journaled by whose each entity
+        // is (review 3 of the elements lane, M2; the lead, 2026-11-28): each in the entry of the
+        // holder of its own claim, the unclaimed in one of their own, so that an entry holds only
+        // what one holder may undo, and that holder undoes it without force whatever else burned
+        // that tick. An entity goes in an entry after everything below it: a tick makes one
+        // entry a holder and a kind, and more only where holders alternate down one subtree.
+        // (Which entry a deletion is in is the journal's; the simulation never reads a claim.)
         let now = std::time::Instant::now();
+        let any_claims = !self.swarm.claims.is_empty();
         let holder = |world: &World, claims: &crate::claims::Claims, id: u64| -> Option<String> {
-            if claims.is_empty() {
+            if !any_claims {
                 return None;
             }
             let e = world.get(id)?;
             claims.blocking_entity(&world.path_of(id), e.world_position(), crate::journal::Writer::new(AGENT, None), now).map(|c| c.owner.clone())
         };
-        let mut groups: BTreeMap<Option<String>, Group> = BTreeMap::new();
+        // The plan, read from the world before any of it goes: each entity with the thing it is
+        // taken for, its holder, its parent and how deep it lies; the things taken whole, told as
+        // they go (their path and place before); the chars by holder.
+        let mut plan: BTreeMap<u64, Planned> = BTreeMap::new();
+        let mut wholes: BTreeMap<u64, (String, Vec3)> = BTreeMap::new();
+        let mut chars: BTreeMap<Option<String>, Vec<u64>> = BTreeMap::new();
         for t in &doomed {
-            let g = groups.entry(holder(&self.world, &self.swarm.claims, t.id)).or_default();
-            match (t.whole, t.fate) {
-                (false, _) => g.0.extend(part_order(&self.world, t.id, t.count).into_iter().map(|x| (t.id, x))),
-                (true, Fate::Gone) => g.1.push(t.id),
-                (true, _) => g.2.push(t.id),
-            }
-        }
-        let mut parts_refused: Vec<u64> = Vec::new();
-        // Everything a whole deletion takes (it and all below it, at most MAX_WALK), so that it
-        // leaves the simulation in this tick ([`Fire::forget`]).
-        let below: BTreeMap<u64, Vec<u64>> = groups.values().flat_map(|g| g.1.iter()).map(|id| (*id, part_order(&self.world, *id, usize::MAX))).collect();
-        let mut deleted: Vec<u64> = Vec::new();
-        for (_, (mut parts, gone, charred)) in groups {
-            for (fate_now, kind) in [(Fate::Gone, Kind::Delete), (Fate::Charred, Kind::Set)] {
-                let ids: Vec<u64> = if fate_now == Fate::Gone { gone.clone() } else { charred.clone() };
-                let part_ids = if fate_now == Fate::Gone { std::mem::take(&mut parts) } else { Vec::new() };
-                if ids.is_empty() && part_ids.is_empty() {
+            let ids: Vec<u64> = match (t.whole, t.fate) {
+                (false, _) => part_order(&self.world, t.id, t.count),
+                (true, Fate::Gone) => {
+                    if let Some(e) = self.world.get(t.id) {
+                        wholes.insert(t.id, (self.world.path_of(t.id), e.world_position()));
+                    }
+                    let mut all = part_order(&self.world, t.id, usize::MAX);
+                    all.push(t.id);
+                    all
+                }
+                (true, _) => {
+                    chars.entry(holder(&self.world, &self.swarm.claims, t.id)).or_default().push(t.id);
                     continue;
                 }
-                let mut part_count = 0u64;
-                self.world.exempt(&mut self.swarm, tick, crate::write_policy::Exempt::Elementa { kind }, |wd| {
-                    for (root, id) in part_ids {
-                        let mark = wd.mark();
-                        match wd.delete(&EntityKey::Id(id), None).map(drop).and_then(|()| crate::write_policy::module_request(wd, mark)) {
-                            Ok(()) => {
-                                part_count += 1;
-                                deleted.push(id);
-                            }
-                            Err(e) => {
-                                // Refused below it: the thing cannot go whole, so it leaves the queue.
-                                parts_refused.push(root);
-                                refused.push((id, e));
-                            }
+            };
+            for id in ids {
+                let Some(e) = self.world.get(id) else { continue };
+                if plan.contains_key(&id) {
+                    continue;
+                }
+                let (mut depth, mut at) = (0usize, e.parent);
+                while let Some(p) = at.filter(|_| depth <= crate::world::MAX_DEPTH) {
+                    depth += 1;
+                    at = self.world.get(p).and_then(|x| x.parent);
+                }
+                plan.insert(id, Planned { root: t.id, part: !t.whole, holder: holder(&self.world, &self.swarm.claims, id), parent: e.parent, depth, below: 0 });
+            }
+        }
+        // Each one's count of what is below it in the plan (it goes only after them).
+        let parents: Vec<u64> = plan.values().filter_map(|p| p.parent).collect();
+        for p in parents {
+            if let Some(x) = plan.get_mut(&p) {
+                x.below += 1;
+            }
+        }
+        // What has nothing below it first: the deepest first, the lowest id first at each depth.
+        let mut order: Vec<(usize, u64)> = plan.iter().map(|(id, p)| (p.depth, *id)).collect();
+        order.sort_unstable_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+        let holders: BTreeSet<Option<String>> = plan.values().map(|p| p.holder.clone()).collect();
+        // Claim holders first (alphabetical), the unclaimed last: a claimed thing below an
+        // unclaimed one goes in the same round.
+        let holders: Vec<Option<String>> = holders.iter().filter(|h| h.is_some()).chain(holders.iter().filter(|h| h.is_none())).cloned().collect();
+        let mut done: Vec<(u64, String, Vec3, Fate)> = Vec::new();
+        let mut refused: Vec<(u64, WorldError)> = Vec::new();
+        let mut deleted: Vec<u64> = Vec::new();
+        let mut left: BTreeSet<u64> = plan.keys().copied().collect();
+        let mut part_count = 0u64;
+        while !left.is_empty() {
+            let mut moved = false;
+            for h in &holders {
+                // This holder's entities whose every thing below has gone (or goes in this
+                // entry before them), in the one order.
+                let mut batch: Vec<u64> = Vec::new();
+                for &(_, id) in &order {
+                    let Some(parent) = plan.get(&id).filter(|p| p.below == 0 && p.holder == *h).map(|p| p.parent) else { continue };
+                    if left.remove(&id) {
+                        batch.push(id);
+                        if let Some(up) = parent.and_then(|x| plan.get_mut(&x)) {
+                            up.below -= 1;
                         }
                     }
-                    for id in ids {
-                        let Some(at) = wd.get(id).map(Entity::world_position) else { continue };
-                        let path = wd.path_of(id);
+                }
+                if batch.is_empty() {
+                    continue;
+                }
+                moved = true;
+                // Its holder could not undo this entry alone if a thing in it lies below one
+                // that goes in another entry (it comes back only under its parent): the notices
+                // then say so instead of promising the undo.
+                let mut alone = None;
+                let members: BTreeSet<u64> = batch.iter().copied().collect();
+                for id in &batch {
+                    if let Some(parent) = plan.get(id).and_then(|p| p.parent).filter(|x| plan.contains_key(x) && !members.contains(x)) {
+                        alone = Some(format!("{} went with {}, which fire took in another entry: it comes back only once that is back", self.world.path_of(*id), self.world.path_of(parent)));
+                        break;
+                    }
+                }
+                self.swarm.fire_unrestorable = alone;
+                let mut taken: Vec<u64> = Vec::new();
+                let mut blocked: Vec<(u64, WorldError)> = Vec::new();
+                self.world.exempt(&mut self.swarm, tick, crate::write_policy::Exempt::Elementa { kind: Kind::Delete }, |wd| {
+                    for id in batch {
+                        if wd.get(id).is_none() {
+                            continue;
+                        }
                         let mark = wd.mark();
-                        let wrote = match fate_now {
-                            Fate::Gone => wd.delete(&EntityKey::Id(id), None).map(drop),
-                            _ => wd.update(&EntityKey::Id(id), UpdateSpec { color: Some(CHAR_COLOR), add_tags: vec![CHARRED_TAG.to_owned()], ..UpdateSpec::default() }, AGENT).map(drop),
-                        };
-                        match wrote.and_then(|()| crate::write_policy::module_request(wd, mark)) {
-                            Ok(()) => {
-                                if fate_now == Fate::Gone {
-                                    deleted.push(id);
-                                    deleted.extend(below.get(&id).into_iter().flatten().copied());
-                                }
-                                done.push((id, path, at, fate_now));
-                            }
-                            Err(e) => refused.push((id, e)),
+                        match wd.delete(&EntityKey::Id(id), None).map(drop).and_then(|()| crate::write_policy::module_request(wd, mark)) {
+                            Ok(()) => taken.push(id),
+                            Err(e) => blocked.push((id, e)),
                         }
                     }
                 });
-                self.elementa.parts_taken += part_count;
+                self.swarm.fire_unrestorable = None;
+                for id in taken {
+                    deleted.push(id);
+                    let Some(p) = plan.get(&id) else { continue };
+                    if p.part {
+                        part_count += 1;
+                    }
+                    if let Some((path, at)) = wholes.get(&id) {
+                        done.push((id, path.clone(), *at, Fate::Gone));
+                    }
+                }
+                // Refused (reserved data): what lies above it cannot go whole, so neither goes,
+                // and the thing it was taken for leaves the queue.
+                for (id, e) in blocked {
+                    let mut at = Some(id);
+                    while let Some(x) = at {
+                        let Some(p) = plan.get(&x) else { break };
+                        self.elementa.fire.doomed.remove(&p.root);
+                        left.remove(&x);
+                        at = p.parent;
+                    }
+                    refused.push((id, e));
+                }
+            }
+            if !moved {
+                // (Never: a plan read from one world has no cycle. A defence: nothing is left
+                // half planned.)
+                break;
             }
         }
-        for root in parts_refused {
-            self.elementa.fire.doomed.remove(&root);
+        // The chars, an entry a holder.
+        for ids in chars.into_values() {
+            self.world.exempt(&mut self.swarm, tick, crate::write_policy::Exempt::Elementa { kind: Kind::Set }, |wd| {
+                for id in ids {
+                    let Some(at) = wd.get(id).map(Entity::world_position) else { continue };
+                    let path = wd.path_of(id);
+                    let mark = wd.mark();
+                    let wrote = wd.update(&EntityKey::Id(id), UpdateSpec { color: Some(CHAR_COLOR), add_tags: vec![CHARRED_TAG.to_owned()], ..UpdateSpec::default() }, AGENT).map(drop);
+                    match wrote.and_then(|()| crate::write_policy::module_request(wd, mark)) {
+                        Ok(()) => done.push((id, path, at, Fate::Charred)),
+                        Err(e) => refused.push((id, e)),
+                    }
+                }
+            });
         }
+        self.elementa.parts_taken += part_count;
         if let Some(sim) = self.elementa.sim.as_mut() {
             deleted.sort_unstable();
             deleted.dedup();
