@@ -3466,7 +3466,7 @@ mod caro;
 mod form;
 mod procgen;
 mod schema;
-pub use schema::{schema, SCHEMA_EXAMPLE, SCHEMA_FIRST_BYTES};
+pub use schema::{schema, SCHEMA_EXAMPLE, SCHEMA_FIRST_BYTES, SCHEMA_FIRST_HEADROOM, SCHEMA_OF_BYTES};
 pub use procgen::{generator_names, sdf_names, MAX_BUILD_WORK, MAX_KIND_VARIANTS, MAX_PERSON_SEARCH_WORK};
 
 #[cfg(test)]

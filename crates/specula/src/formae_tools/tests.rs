@@ -194,6 +194,11 @@ fn a_recipes_format_is_one_short_answer_and_pointed_at() {
     // One thing, field by field; and a wrong name answers with the right ones.
     let extrude = schema_tool(&Json::obj([("of", Json::from("extrude"))])).unwrap().to_string();
     assert!(extrude.contains("outline (required)") && extrude.contains("bevel"), "{extrude}");
+    // A generator is named in the first answer, and its fields are said under `of`.
+    assert!(text.contains("tree: a tree from its numbers"), "{text}");
+    let tree = schema_tool(&Json::obj([("of", Json::from("tree"))])).unwrap().to_string();
+    assert!(tree.contains("crown_radius (required): number") && tree.contains("may take crown, orders"), "{tree}");
+    assert!(tree.len() <= specula_model::SCHEMA_OF_BYTES, "{} bytes", tree.len());
     let wrong = schema_tool(&Json::obj([("of", Json::from("extrud"))])).unwrap_err();
     assert!(wrong.contains("extrude"), "{wrong}");
     assert!(schema_tool(&Json::obj([("of", Json::from("x".repeat(MAX_WORD + 1)))])).is_err(), "an argument over its limit is refused");

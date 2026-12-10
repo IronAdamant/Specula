@@ -826,10 +826,12 @@ pub fn definitions() -> Vec<ToolDef> {
             description: format!(
                 "How a model recipe is written, from the table the builder itself reads. With nothing asked: the whole format in one \
                  short answer (under {} bytes): what a recipe file is and where it goes, a recipe's fields, a part's fields, every \
-                 shape, operation and generator on a line each (what it needs, then what it may take), and a whole recipe that builds, \
-                 to start from. With of: a shape's, an operation's or a generator's name (or outline, part, recipe): every field of \
-                 that one thing with what each takes. Ask this before writing a recipe: a wrong field costs a refused build. Read-only.",
-                specula_model::SCHEMA_FIRST_BYTES
+                 shape and operation on a line each (what it needs, then what it may take), every generator by name with what it \
+                 makes, and a whole recipe that builds, to start from. With of: a shape's, an operation's or a generator's name (or \
+                 outline, part, recipe): every field of that one thing with what each takes (under {} bytes; a generator's fields are \
+                 said only there). Ask this before writing a recipe: a wrong field costs a refused build. Read-only.",
+                specula_model::SCHEMA_FIRST_BYTES,
+                specula_model::SCHEMA_OF_BYTES
             ),
             input_schema: schema(vec![("of", s(MAX_WORD, "One shape, operation or generator by name (extrude, sdf, form, rotate, scatter...), or outline, part, recipe. Left out: the whole format, short."))], &[]),
         },
