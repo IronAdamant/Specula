@@ -31,6 +31,23 @@ fn suggestions_build(name: &str, given: &[(&'static str, f64)], detail: u32, mus
     }
     let takes = params_of(&f);
     let near = s.nearest_passing(&e, detail);
+    // (Where no one number moved alone mends it, the two the rule bounds together, used together.)
+    let together = if near.is_empty() { s.nearest_together(&e, detail, &|_| true) } else { None };
+    if let Some(pair) = together {
+        for (k, _) in &pair {
+            if !takes.iter().any(|p| p.name == *k) {
+                bad.push(format!("{name} {given:?}: suggests {k} with another, which it does not take"));
+            }
+        }
+        let mut g: Vec<(&str, f64)> = given.iter().filter(|x| pair.iter().all(|p| p.0 != x.0)).copied().collect();
+        g.extend(pair);
+        match Spec::of(f, &g).map(|s| s.build(detail)) {
+            Ok(Ok(_)) => {}
+            Ok(Err(e2)) => bad.push(format!("{name} {given:?} at {detail}: suggested {pair:?} together, refused again: {e2}")),
+            Err(e2) => bad.push(format!("{name} {given:?}: suggested {pair:?} together, not taken: {e2}")),
+        }
+        return 1;
+    }
     if must && near.is_empty() {
         bad.push(format!("{name} {given:?} at {detail}: refused and nothing suggested: {e}"));
     }

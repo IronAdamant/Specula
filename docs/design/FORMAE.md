@@ -597,9 +597,17 @@ moved on purpose; stage 4's pin is now one a form (`PINNED_4_EACH`), and no othe
   mug 5, 13; cup 0, 8; bowl 0, 27; dish 0, 24; plate 0, 65; jug 8, 19; jar 2, 9; double_cup 0,
   9; flowerpot 13, 63; ginger_jar 2, 8; handled_jar 1, 10. That is a measure of how many rules a
   vessel has, not a fault. A refusal by a rule names it and the numbers it read, and
-  `Spec::nearest_passing` gives, for each of those numbers that is the form's own, the nearest
-  value of it, moved alone, at which the set passes (the modeller's refusal of a `form` shape
-  says them), so that a set is mended in one step.
+  `Spec::nearest_passing` gives, for each of those numbers the caller may give by that word
+  (never one an alias fixes), the nearest value of it, moved alone, at which the set **builds
+  at the asked detail** (found by building, not from the rule alone: a rule between lengths
+  has its edge where a piece of the shape shrinks to nothing, and a value a hair inside it is
+  refused as `edge_under_floor`). Where no one number moved alone builds and the rule bounds
+  two at once (`girth_not_widest`: a rounded or barrel wall is widest between base and rim
+  only with `rim_ratio` and `base_ratio` both under 1, so a rounded mug at its defaults),
+  `Spec::nearest_together` names the two and values that build together. `formae_get` says
+  them with a refusal (in its text, and in full as `nearest_passing` or
+  `nearest_passing_together` beside `refused`), and so does the modeller's refusal of a `form`
+  shape or a raised figure, held to its own floor; so that a set is mended in one step.
 - **The scaling law.** A form given every length `k` times is the same mesh `k` times as large
   (`tests/corners.rs`); no vessel's number is left out of it. `finger_room` is a size and is
   scaled with the rest by that law: what does not grow with a cup is the default, not the

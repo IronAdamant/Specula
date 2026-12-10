@@ -122,20 +122,30 @@ fn refusal(e: &Error) -> String {
 /// A form's refusal at `detail` with, for a refusal by a rule between its numbers, the value of
 /// each number the rule read that builds at that detail, moved alone
 /// ([`Spec::nearest_passing`]: at most one a parameter the word takes, so the words are bounded
-/// by the form's table).
+/// by the form's table). Where no number moved alone builds and the rule bounds two at once
+/// ([`Spec::nearest_together`]), it says so and names the two, with values that build together.
 fn refusal_near(spec: &Spec, e: &Error, detail: u32) -> String {
     let near = spec.nearest_passing(e, detail);
     if near.is_empty() {
-        return refusal(e);
+        return match spec.nearest_together(e, detail, &|_| true) {
+            Some([(a, x), (b, y)]) => format!("{}. No one number moved alone builds; moved together, these build at detail {detail}: {a} {x}, {b} {y}", refusal(e)),
+            None => refusal(e),
+        };
     }
     let list: Vec<String> = near.iter().map(|(k, v)| format!("{k} {v}")).collect();
     format!("{}. The nearest that builds at detail {detail}, each moved alone: {}", refusal(e), list.join(", "))
 }
 
-/// The same suggestions as an object of numbers (`{"wall": 0.0123}`), for an answer.
-fn nearest_json(spec: &Spec, e: &Error, detail: u32) -> Option<Json> {
+/// The same suggestions as an object of numbers under its key: `nearest_passing`
+/// (`{"wall": 0.0123}`, each moved alone) or, where only two moved together build,
+/// `nearest_passing_together` (`{"rim_ratio": 0.99, "base_ratio": 0.99}`), for an answer.
+fn nearest_json(spec: &Spec, e: &Error, detail: u32) -> Option<(&'static str, Json)> {
     let near = spec.nearest_passing(e, detail);
-    (!near.is_empty()).then(|| Json::obj(near.into_iter().map(|(k, v)| (k, Json::from(v)))))
+    if near.is_empty() {
+        let pair = spec.nearest_together(e, detail, &|_| true)?;
+        return Some(("nearest_passing_together", Json::obj(pair.into_iter().map(|(k, v)| (k, Json::from(v))))));
+    }
+    Some(("nearest_passing", Json::obj(near.into_iter().map(|(k, v)| (k, Json::from(v))))))
 }
 
 /// The canonical `args`: the given parameters in the form's own order.
@@ -666,7 +676,7 @@ fn get_tool(args: &Json) -> Result<Json, String> {
             Err(e) => {
                 let mut r = vec![("refused", Json::from(refusal(&e)))];
                 if let Some(n) = nearest_json(&spec, &e, detail) {
-                    r.push(("nearest_passing", n));
+                    r.push(n);
                 }
                 out.push(("built", Json::obj(r)));
                 None

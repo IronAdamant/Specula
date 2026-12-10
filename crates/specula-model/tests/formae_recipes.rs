@@ -476,3 +476,21 @@ fn a_raised_figures_refusal_says_the_nearest_that_builds() {
     let text = format!(r#"{{"op": "form", "form": "astragal", "args": {{"{k}": {v}, {other}}}, "detail": 24, "raise": {{"as": "slab", "thickness": 0.2}}}}"#);
     assert!(try_make(&recipe(&text)).is_ok(), "{k} = {v} refused again");
 }
+
+/// Review 1 of stage 5, finding 1: a profile a form takes and refuses at its defaults, where no
+/// one number moved alone mends it (a rounded mug: its rim and its base both 1, and the girth
+/// must be wider than both), names the two to move together, with values that build together
+/// through the modeller.
+#[test]
+fn a_refusal_two_numbers_mend_names_both() {
+    let er = refused(&recipe(r#"{"op": "form", "form": "mug", "args": {"profile": 4}, "detail": 32}"#));
+    let (_, after) = er.message.split_once("moved together, these build at detail 32: ").unwrap_or_else(|| panic!("no pair named: {er}"));
+    let mut it = after.split(", ").map(|kv| {
+        let (k, v) = kv.split_once(' ').unwrap();
+        (k.to_string(), v.parse::<f64>().unwrap())
+    });
+    let ((a, x), (b, y)) = (it.next().unwrap(), it.next().unwrap());
+    assert_eq!((a.as_str(), b.as_str()), ("rim_ratio", "base_ratio"), "{er}");
+    let text = format!(r#"{{"op": "form", "form": "mug", "args": {{"profile": 4, "{a}": {x}, "{b}": {y}}}, "detail": 32}}"#);
+    assert!(try_make(&recipe(&text)).is_ok(), "{a} = {x} with {b} = {y} refused again");
+}

@@ -399,4 +399,12 @@ fn a_refusal_names_the_nearest_value_that_builds() {
     }
     let e = get_tool(&j(r#"{"name": "plate", "args": {"floor": 0.05}, "detail": 64}"#)).expect_err("a floor over the plate");
     assert!(e.contains("each moved alone: floor ") && !e.contains("height_ratio"), "{e}");
+    // (A rounded mug at its defaults: its rim and its base both 1, so no one number moved alone
+    // builds; the two are named, and build together.)
+    let e = get_tool(&j(r#"{"name": "mug", "args": {"profile": 4}, "detail": 64}"#)).expect_err("a rounded mug at its defaults");
+    let (_, pair) = e.split_once("moved together, these build at detail 64: ").unwrap_or_else(|| panic!("no pair named: {e}"));
+    let kv: Vec<(&str, f64)> = pair.split(", ").map(|s| s.split_once(' ').unwrap()).map(|(k, v)| (k, v.parse().unwrap())).collect();
+    assert_eq!(kv.iter().map(|x| x.0).collect::<Vec<_>>(), ["rim_ratio", "base_ratio"], "{e}");
+    let a = ok("formae_get", &format!(r#"{{"name": "mug", "args": {{"profile": 4, "rim_ratio": {}, "base_ratio": {}}}, "detail": 64, "full": true}}"#, kv[0].1, kv[1].1));
+    assert!(a.get("built").and_then(|b| b.get("measures")).is_some(), "{kv:?}: {a}");
 }

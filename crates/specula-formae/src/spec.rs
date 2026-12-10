@@ -18,6 +18,14 @@ pub const NEAREST_STEPS: usize = 32;
 /// to find one that builds.
 pub const NEAREST_TRIES: usize = 8;
 
+/// The rules whose bound is on two numbers at once, so that no one number moved alone can mend
+/// a set that breaks both sides ([`Spec::nearest_together`] names the two and moves them
+/// together): a rounded, barrel, necked, carinated or globular wall is widest between its base
+/// and its rim only with its `rim_ratio` and its `base_ratio` both under 1 (`vasa.rs`, the
+/// profiles' rule); a form whose defaults are both 1 (the mug) takes such a profile only with
+/// the two moved.
+pub const TOGETHER: &[(&str, [&str; 2])] = &[("girth_not_widest", ["rim_ratio", "base_ratio"])];
+
 /// A form's parameters, resolved: every parameter of the form has its value (defaults, then an
 /// alias's presets, then what was given).
 #[derive(Clone, Debug, PartialEq)]
@@ -202,7 +210,8 @@ impl Spec {
     /// nearest of all: a value that builds between two steps of the range, nearer than the end,
     /// is not searched for. A number with no such value is left out, as is every other refusal
     /// (so a profile a form takes and refuses at its defaults gets a suggestion where moving
-    /// one number alone mends it). So an agent mends a set in one step. Asked for, not made
+    /// one number alone mends it; where only two moved together do, [`Spec::nearest_together`]
+    /// names them). So an agent mends a set in one step. Asked for, not made
     /// with every refusal: it builds the form up to 80 + [`NEAREST_TRIES`] times a number.
     pub fn nearest_passing(&self, refusal: &Error, detail: u32) -> Vec<(&'static str, f64)> {
         self.nearest_passing_where(refusal, detail, &|_| true)
@@ -216,17 +225,7 @@ impl Spec {
         let found = Found { form: self.form, alias: self.alias };
         let mut out = Vec::new();
         for word in params_of(&found) {
-            // (The form's parameters the word sets: itself, or the ones an alias ties to it.)
-            let tie = self.alias.and_then(|a| {
-                a.set.iter().find_map(|s| match s {
-                    Set::Tie { name, targets, .. } if *name == word.name => Some(*targets),
-                    _ => None,
-                })
-            });
-            let targets: Vec<usize> = match tie {
-                Some(ts) => ts.iter().filter_map(|t| self.args.params.iter().position(|p| p.name == *t)).collect(),
-                None => self.args.params.iter().position(|p| p.name == word.name).into_iter().collect(),
-            };
+            let targets = self.targets_of(word.name);
             if word.integer || targets.is_empty() || !targets.iter().any(|&i| read(self.args.params[i].name)) {
                 continue;
             }
@@ -271,6 +270,92 @@ impl Spec {
             out.push((word.name, good));
         }
         out
+    }
+
+    /// For a refusal by a rule whose bound is on two numbers at once ([`TOGETHER`]: a rounded
+    /// or barrel wall's girth is the greatest only with its rim *and* its base under it), where
+    /// no one number moved alone builds ([`Spec::nearest_passing_where`] finds none): the two
+    /// numbers, moved together, with values at which the arguments build at `detail` and pass
+    /// `holds`. `None` for any other rule, where either word is one the caller may not give (an
+    /// alias fixes it), or where no pair builds.
+    ///
+    /// How, as for one number: the k-th nearest value of each word's default and its range in
+    /// [`NEAREST_STEPS`] even steps (other than the given value) are paired; of the pairs that
+    /// pass the rules, the first of at most [`NEAREST_TRIES`] that builds is the far end. Both
+    /// are then moved along the line from the given pair to that end, its share halved 40
+    /// times on the rules and, where the edge so found does not build, 40 times on the build.
+    /// It builds the form up to 80 + [`NEAREST_TRIES`] times.
+    pub fn nearest_together(&self, refusal: &Error, detail: u32, holds: &dyn Fn(&Spec) -> bool) -> Option<[(&'static str, f64); 2]> {
+        let Error::Constraint { rule, .. } = refusal else { return None };
+        let pair = TOGETHER.iter().find(|(r, _)| r == rule)?.1;
+        let found = Found { form: self.form, alias: self.alias };
+        let takes = params_of(&found);
+        let words: Vec<Param> = pair.iter().map(|n| takes.iter().find(|p| p.name == *n).copied()).collect::<Option<_>>()?;
+        let targets: Vec<Vec<usize>> = words.iter().map(|w| self.targets_of(w.name)).collect();
+        if targets.iter().any(|t| t.is_empty()) {
+            return None;
+        }
+        let given: Vec<f64> = targets.iter().map(|t| self.args.vals[t[0]]).collect();
+        let with = |x: &[f64]| {
+            let mut vals = self.args.vals.clone();
+            for (t, v) in targets.iter().zip(x) {
+                t.iter().for_each(|&i| vals[i] = *v);
+            }
+            Spec { form: self.form, alias: self.alias, args: Args { params: self.args.params, vals } }
+        };
+        let rules = |x: &[f64]| with(x).check().is_ok();
+        let builds = |x: &[f64]| {
+            let s = with(x);
+            s.build(detail).is_ok() && holds(&s)
+        };
+        let near = |w: &Param, g: f64| {
+            let steps = (0..=NEAREST_STEPS).map(|k| w.min + (w.max - w.min) * k as f64 / NEAREST_STEPS as f64);
+            let mut c: Vec<f64> = core::iter::once(w.default).chain(steps).filter(|x| *x != g).collect();
+            c.sort_by(|a, b| (a - g).abs().total_cmp(&(b - g).abs()));
+            c.dedup();
+            c
+        };
+        let (c0, c1) = (near(&words[0], given[0]), near(&words[1], given[1]));
+        let end = c0.iter().zip(&c1).map(|(a, b)| [*a, *b]).filter(|x| rules(x)).take(NEAREST_TRIES).find(|x| builds(x))?;
+        let at = |t: f64| [given[0] + t * (end[0] - given[0]), given[1] + t * (end[1] - given[1])];
+        let (mut bad, mut good) = (0.0, 1.0);
+        if !rules(&given) {
+            for _ in 0..40 {
+                let mid = 0.5 * (bad + good);
+                if rules(&at(mid)) {
+                    good = mid;
+                } else {
+                    bad = mid;
+                }
+            }
+        }
+        if !builds(&at(good)) {
+            (bad, good) = (good, 1.0);
+            for _ in 0..40 {
+                let mid = 0.5 * (bad + good);
+                if builds(&at(mid)) {
+                    good = mid;
+                } else {
+                    bad = mid;
+                }
+            }
+        }
+        let x = at(good);
+        Some([(words[0].name, x[0]), (words[1].name, x[1])])
+    }
+
+    /// The form's parameters the word `name` sets: itself, or the ones an alias ties to it.
+    fn targets_of(&self, name: &str) -> Vec<usize> {
+        let tie = self.alias.and_then(|a| {
+            a.set.iter().find_map(|s| match s {
+                Set::Tie { name: n, targets, .. } if *n == name => Some(*targets),
+                _ => None,
+            })
+        });
+        match tie {
+            Some(ts) => ts.iter().filter_map(|t| self.args.params.iter().position(|p| p.name == *t)).collect(),
+            None => self.args.params.iter().position(|p| p.name == name).into_iter().collect(),
+        }
     }
 
     /// The points and parts (rings for a plane figure, 1 for a curve) a build at `detail`

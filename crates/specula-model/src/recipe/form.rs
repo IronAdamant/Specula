@@ -140,8 +140,13 @@ fn refused(path: &str, er: formae::Error) -> RecipeError {
 /// error's numbers (the given value and the one that builds).
 fn refused_near(spec: &formae::Spec, path: &str, er: formae::Error, detail: u32, holds: &dyn Fn(&formae::Spec) -> bool) -> RecipeError {
     let near = spec.nearest_passing_where(&er, detail, holds);
+    // (A rule that bounds two numbers at once, which no one number moved alone mends.)
+    let together = if near.is_empty() { spec.nearest_together(&er, detail, holds) } else { None };
     let given = |k: &str| spec.args.has(k).then(|| spec.args.f(k));
     let mut r = refused(path, er);
+    if let Some([(a, x), (b, y)]) = together {
+        r.message = format!("{}. No one number moved alone builds; moved together, these build at detail {detail}: {a} {x}, {b} {y}", r.message);
+    }
     if let Some((k, v)) = near.first() {
         if let Some(g) = given(k) {
             r = r.with_numbers(g, *v);
