@@ -328,6 +328,43 @@ fn wide() -> Vec<V3> {
     vec![[-2.0, -1.0, 0.0], [2.0, -1.0, 0.0], [0.0, 2.0, 0.0]]
 }
 
+/// The field's central differences a step either side of `q` along each axis (the far side
+/// less the near), each place asked as an `f32`: computed here, not taken from [`judge`].
+fn differences(field: &impl Fn(V3) -> f32, q: [f64; 3], step: f64) -> [f64; 3] {
+    [0, 1, 2].map(|k| {
+        let (mut a, mut b) = (q, q);
+        a[k] += step;
+        b[k] -= step;
+        f64::from(field(a.map(|x| x as f32))) - f64::from(field(b.map(|x| x as f32)))
+    })
+}
+
+/// **A reading is what it says** (review 1 of build item 5, finding 1), each value computed
+/// here from the triangle's corners and the field: its centroid; its normal twice its area
+/// long and along the corners' cross product; its slope the central differences at the
+/// centroid, or at a crease where the reading says the surface crosses the normal, and the
+/// field changes sign there.
+fn assert_reading_holds(positions: &[V3], t: [u32; 3], step: f64, field: &impl Fn(V3) -> f32, r: &Reading, what: &str) {
+    let p = t.map(|v| positions[v as usize].map(f64::from));
+    let c = [0, 1, 2].map(|j| (p[0][j] + p[1][j] + p[2][j]) / 3.0);
+    assert_eq!(r.centroid, c, "{what}: the centroid: {r:?}");
+    let k = cross(sub(p[1], p[0]), sub(p[2], p[0]));
+    let an = len(r.normal);
+    assert_eq!(an, 2.0 * r.area, "{what}: the normal is twice the area long: {r:?}");
+    assert!(len(cross(r.normal, k)) <= 1e-6 * an * len(k) && dot(r.normal, k) > 0.0, "{what}: the normal goes as the corners' cross product {k:?}: {r:?}");
+    let at = match r.crossing {
+        None => c,
+        Some(t) => {
+            let u = r.normal.map(|x| x / an);
+            let f = |s: f64| field(along(c, u, s).map(|x| x as f32));
+            let e = 1e-6;
+            assert!((f(t - e) < 0.0) != (f(t + e) < 0.0), "{what}: the field changes sign at the crossing {t}: {} and {}: {r:?}", f(t - e), f(t + e));
+            along(c, u, t)
+        }
+    };
+    assert_eq!(r.slope, differences(field, at, step), "{what}: the slope as read at {at:?}: {r:?}");
+}
+
 /// **A face the rule does not judge returns that verdict with its reason**, one for each place
 /// the rule stops: a corner past the positions, a triangle with no area, no step, a field with
 /// no slope at the centroid, a crease with no crossing of the surface within reach, and a
@@ -357,6 +394,16 @@ fn judge_names_why_a_face_is_not_judged() {
     assert_eq!(r.crossing, None);
     let Verdict::Turned(r) = judge(&p, [0, 1, 2], 1e-3, |q| 0.25 - q[2]) else { panic!() };
     assert_eq!(r.crossing, None);
+    // A plane field whose slope at the centroid is not its slope at a corner (the `x` term
+    // has none at `x = 0` and some at `x = ±2`): each reading is the centroid's.
+    let bent = |q: V3| q[2] - 0.25 + 0.05 * q[0] * q[0];
+    let Verdict::Right(r) = judge(&p, [0, 1, 2], 1e-3, bent) else { panic!() };
+    assert_eq!(r.crossing, None);
+    assert_reading_holds(&p, [0, 1, 2], 1e-3, &bent, &r, "the bent plane");
+    let unbent = |q: V3| -bent(q);
+    let Verdict::Turned(r) = judge(&p, [0, 1, 2], 1e-3, unbent) else { panic!() };
+    assert_eq!(r.crossing, None);
+    assert_reading_holds(&p, [0, 1, 2], 1e-3, &unbent, &r, "the bent plane, turned");
 }
 
 /// **[`against_field`] is [`judge`] over every face**: on a ball with seven faces turned by
@@ -402,6 +449,13 @@ fn against_field_counts_what_judge_calls_turned() {
         assert_eq!(whole.area, turned.iter().map(|(_, r)| r.area).sum::<f64>(), "{name}");
         if name == "crease" {
             assert!(verdicts.iter().any(|v| v.reading().is_some_and(|r| r.crossing.is_some())), "no face judged at a crossing");
+        }
+        // Every reading, at a crossing or at the centroid, is what it says.
+        let tris = idx.as_chunks::<3>().0;
+        for (i, v) in verdicts.iter().enumerate() {
+            if let Some(r) = v.reading() {
+                assert_reading_holds(&s.positions, tris[i], step, &field, r, &format!("{name}, triangle {i}"));
+            }
         }
         for f in &whole.faces {
             let (_, r) = turned.iter().find(|(i, _)| *i == f.triangle).expect("listed and turned");
