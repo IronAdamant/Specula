@@ -33,6 +33,8 @@ pub mod planum;
 pub mod caput;
 /// The nearest point on a mesh, the first hit of a ray, the winding number (NERVUS.md 8a.1).
 pub mod proximus;
+/// The cover of a field's surface by cubes, and the sampler: the converse bound `D′` (NERVUS.md 8a.3).
+pub mod tegmen;
 use std::collections::BTreeMap;
 
 /// A mesh of more triangles than this is not measured (the answer says so).

@@ -225,6 +225,16 @@ impl ToModel {
         let c = &self.cols;
         [0, 1, 2].map(|k| c[0][k] * x[0] + c[1][k] * x[1] + c[2][k] * x[2] + self.t[k])
     }
+    /// `ρ_A(o)`: how far [`ToModel::apply`]'s `A o`, computed in `f64`, may be from the exact one
+    /// (NERVUS.md 8a part 1 (c): `2⁻⁵⁰ √3 (a |o|₁ + |t|_∞)`, `a` the largest `|A_ij|`, `t` the
+    /// translation: four roundings a coordinate, `γ₄ < 2⁻⁵⁰`), rounded up. A caller that reads
+    /// `dist(A o, M)` adds it to the reading's `η_M` (`dist(·, M)` is 1-Lipschitz).
+    pub fn apply_rounding(&self, o: [f64; 3]) -> f64 {
+        let a = self.cols.iter().flatten().fold(0.0f64, |m, x| m.max(x.abs()));
+        let t = self.t.iter().fold(0.0f64, |m, x| m.max(x.abs()));
+        let o1 = o[0].abs() + o[1].abs() + o[2].abs();
+        up((1.0 / 1_125_899_906_842_624.0) * 1.732_050_807_568_877_6 * (a * o1 + t), 4)
+    }
     /// The model point `y` in the field's frame: `q = fl₃₂(A⁻¹ y)` and `ρ(y)`, how far `q` may be
     /// from the exact preimage (the module's text).
     pub fn to_field(&self, y: [f32; 3]) -> ([f32; 3], f64) {
