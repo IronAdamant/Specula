@@ -9,6 +9,12 @@
 //! palette as the engine last read it (`crate::effectus::Published`), as the world does, and
 //! says which colours it used. Every argument has a limit in the schema and every answer a ceiling (64 KiB; the
 //! index under 3 KiB and one entry without `full` under 3 KiB, held by tests).
+//!
+//! **An entry's constants** (EFFECTUS.md 1(e), build item E): `effectus_get {name, constants: true,
+//! cursor}` answers a page of the entry's constants and then the numbers it owes, as the library
+//! pages them (`catalogue::constants`: at most `MAX_ROWS_BYTES` a page, `next_cursor` for the
+//! next), and a cursor no page gave as data (`cursor_past_end`, with the cursor and the count).
+//! The page is the same whatever the session's response format: `effectus_get` takes none.
 
 use crate::tools::{argument_error, check_keys, int_arg, string_arg};
 use specula_core::Json;
@@ -26,11 +32,25 @@ fn text(args: &Json, key: &str, max: usize) -> Result<Option<String>, String> {
     }
 }
 
+fn flag(args: &Json, key: &str) -> Result<bool, String> {
+    match args.get(key) {
+        None | Some(Json::Null) => Ok(false),
+        Some(v) => v.as_bool().ok_or_else(|| format!("'{key}' must be true or false")),
+    }
+}
+
+/// The greatest `cursor` the schema takes: the most rows (constants and owed rows together) any
+/// entry of the library has. A cursor at or past an entry's own count, up to this, is refused as
+/// data (`cursor_past_end`); past this, by the schema's limit.
+pub fn cursor_max() -> usize {
+    fx::entries().iter().map(|e| e.constants.len() + e.owed.len()).max().unwrap_or(0)
+}
+
 pub fn call(tools: &crate::tools::Tools, _session: &SessionInfo, name: &str, args: &Json) -> ToolOutput {
     let out = match name {
-        "effectus_list" => list(args),
+        "effectus_list" => list(args).map_err(|m| argument_error(&m)),
         "effectus_get" => get(args, &tools.effects),
-        other => Err(format!("unknown effectus tool '{other}'")),
+        other => Err(argument_error(&format!("unknown effectus tool '{other}'"))),
     };
     match out {
         Ok(j) => {
@@ -40,8 +60,54 @@ pub fn call(tools: &crate::tools::Tools, _session: &SessionInfo, name: &str, arg
             }
             ToolOutput::text(s)
         }
-        Err(m) => ToolOutput::error(argument_error(&m).to_pretty()),
+        Err(j) => ToolOutput::error(j.to_pretty()),
     }
+}
+
+/// `effectus_get`: with `constants: true` a page of the entry's constants ([`constants_page`]),
+/// else the entry at the arguments given ([`entry`]). `cursor` pages the constants only, and is
+/// refused by name without `constants: true`.
+fn get(args: &Json, published: &crate::effectus::Published) -> Result<Json, Json> {
+    let words = |m: String| argument_error(&m);
+    check_keys(args, "effectus_get", &[&["name", "args", "full", "constants", "cursor"]]).map_err(words)?;
+    let constants = flag(args, "constants").map_err(words)?;
+    let cursor = int_arg(args, "cursor", 0, cursor_max() as u64).map_err(words)?;
+    if !constants {
+        if cursor.is_some() {
+            return Err(words("'cursor' pages an entry's constants: give it with constants: true (a page's next_cursor; 0 or none for the first)".into()));
+        }
+        return entry(args, published).map_err(words);
+    }
+    constants_page(args, cursor.unwrap_or(0) as usize)
+}
+
+/// A page of an entry's constants, then the numbers it owes, from `cursor`, as the library pages
+/// them (EFFECTUS.md 1(e)). The constants are the entry's own and no argument changes them, so
+/// `args` and `full: true` are refused by name with it; an alias answers its entry's page.
+fn constants_page(args: &Json, cursor: usize) -> Result<Json, Json> {
+    let words = |m: String| argument_error(&m);
+    let name = text(args, "name", MAX_WORD).map_err(words)?.ok_or_else(|| words("'name' is required: an entry's name or alias (effectus_list names them)".into()))?;
+    if args.get("args").is_some_and(|a| !a.is_null()) {
+        return Err(words("'args': with constants: true the answer is the entry's constants, which no argument changes: ask without args".into()));
+    }
+    if flag(args, "full").map_err(words)? {
+        return Err(words("'full': with constants: true the answer is a page of the entry's constants: ask for full without constants".into()));
+    }
+    let found = fx::find(&name).map_err(|near| words(format!("'name': no effect named '{name}'{} (effectus_list names them all)", if near.is_empty() { String::new() } else { format!("; nearest: {}", near.join(", ")) })))?;
+    let page = catalogue::constants(found.entry, cursor).map_err(|e| {
+        Json::obj([
+            ("error", Json::from(e.code)),
+            ("message", Json::from(e.to_string())),
+            ("field", Json::from("cursor")),
+            ("cursor", Json::from(e.cursor)),
+            ("total", Json::from(e.total)),
+        ])
+    })?;
+    let bytes = page.to_string().len();
+    if bytes > MAX_ROWS_BYTES {
+        return Err(words(format!("internal: the constants page of '{name}' from {cursor} is {bytes} bytes, over {MAX_ROWS_BYTES}")));
+    }
+    Ok(page)
 }
 
 fn list(args: &Json) -> Result<Json, String> {
@@ -65,8 +131,8 @@ fn list(args: &Json) -> Result<Json, String> {
     Ok(catalogue::rows(family.as_deref(), word.as_deref(), cursor, limit))
 }
 
-fn get(args: &Json, published: &crate::effectus::Published) -> Result<Json, String> {
-    check_keys(args, "effectus_get", &[&["name", "args", "full"]])?;
+/// One entry at the arguments given: what it is, its numbers, its cost, what to paste.
+fn entry(args: &Json, published: &crate::effectus::Published) -> Result<Json, String> {
     let name = text(args, "name", MAX_WORD)?.ok_or("'name' is required: an entry's name or alias (effectus_list names them)")?;
     let full = match args.get("full") {
         None | Some(Json::Null) => false,
@@ -147,13 +213,18 @@ pub fn definitions() -> Vec<ToolDef> {
                  calls added, seconds of sound, flashes a second, when it ends), the world_spawn call to paste (a vfx component with \
                  {{effect, args}}), and the project file that keeps it. Under {MAX_SHORT_BYTES} bytes; full: true adds the composed Scintilla \
                  effect, decal and sound recipe, and arg_sources: where each argument's means, default and range come from. In a project, \
-                 a component's colours follow the project's palette (<family>_<role> in assets/style.json) unless args give them. Read-only."
+                 a component's colours follow the project's palette (<family>_<role> in assets/style.json) unless args give them. \
+                 constants: true answers instead the entry's constants (`name values unit × law source`), then the numbers it owes \
+                 (`name owed unit: what (by item; replaces)`), at most {MAX_ROWS_BYTES} bytes a page from cursor, with total and \
+                 next_cursor (null on the last page); a cursor at or past total is refused as cursor_past_end with both. Read-only."
             ),
             input_schema: schema(
                 vec![
                     ("name", s(MAX_WORD, "An entry's name or alias (effectus_list names them).")),
                     ("args", Json::obj([("type", Json::from("object")), ("maxProperties", Json::from(fx::args::MAX_ARGS)), ("description", Json::from("The entry's arguments, {name: value}: numbers, true/false, colours \"#rrggbb\"."))])),
                     ("full", boolean("Add the composed effect, decal and sound recipe, and arg_sources (where each argument's means, default and range come from).")),
+                    ("constants", boolean("Answer a page of the entry's constants and then the numbers it owes, in place of the entry (not with args or full).")),
+                    ("cursor", int(0, cursor_max() as u64, "With constants: true, the page's first row: 0 (or none) first, then a page's next_cursor.")),
                 ],
                 &["name"],
             ),
@@ -193,12 +264,183 @@ mod tests {
             assert!(one.contains("world_spawn") && one.contains("\"cost\""), "{one}");
             let (err, full) = ask("effectus_get", &format!(r#"{{"name": "{}", "full": true}}"#, e.name));
             assert!(!err && full.len() <= MAX_ANSWER_BYTES);
+            // The constants' first page, as the tool writes it (item E; every page:
+            // every_constants_page_is_at_most_8_kib_as_the_tool_answers_it).
+            let (err, page) = ask("effectus_get", &format!(r#"{{"name": "{}", "constants": true}}"#, e.name));
+            assert!(!err && page.len() <= MAX_ROWS_BYTES, "{}: {} bytes: {page}", e.name, page.len());
         }
         let (err, rows) = ask("effectus_list", r#"{"rows": true}"#);
         assert!(!err && rows.len() <= MAX_ROWS_BYTES, "{} bytes", rows.len());
         let (err, fam) = ask("effectus_list", r#"{"family": "fire"}"#);
         assert!(!err && fam.contains("embers"));
     }
+
+    /// Every page of an entry's constants as the tool answers it, followed from cursor 0 by
+    /// `next_cursor`: `(cursor asked, the answer's text, the answer)`. A refused page fails.
+    fn constant_pages(name: &str) -> Vec<(usize, String, Json)> {
+        let (mut out, mut cursor) = (Vec::new(), 0usize);
+        loop {
+            let (err, text) = ask("effectus_get", &format!(r#"{{"name": "{name}", "constants": true, "cursor": {cursor}}}"#));
+            assert!(!err, "{name} from {cursor}: {text}");
+            let page = Json::parse(&text).unwrap();
+            let next = page.get("next_cursor").and_then(Json::as_u64).map(|n| n as usize);
+            out.push((cursor, text, page));
+            match next {
+                Some(n) => {
+                    assert!(n > cursor && out.len() < 1000, "{name}: next_cursor {n} after {cursor}");
+                    cursor = n;
+                }
+                None => return out,
+            }
+        }
+    }
+
+    fn lines(page: &Json, key: &str) -> Vec<String> {
+        page.get(key).and_then(Json::as_array).unwrap_or_default().iter().map(|l| l.as_str().unwrap().to_string()).collect()
+    }
+
+    /// EFFECTUS.md 1(e) and build item E: a page is at most `MAX_ROWS_BYTES`, 8 KiB, measured on
+    /// the JSON the tool writes (the envelope with the rows), for every page of every entry.
+    #[test]
+    fn every_constants_page_is_at_most_8_kib_as_the_tool_answers_it() {
+        assert_eq!(MAX_ROWS_BYTES, 8 * 1024);
+        for e in fx::entries() {
+            for (cursor, text, _) in constant_pages(e.name) {
+                assert!(text.len() <= MAX_ROWS_BYTES, "{} from {cursor}: {} bytes", e.name, text.len());
+            }
+        }
+    }
+
+    /// Following `next_cursor` from 0 reaches every constant and then every owed row of every
+    /// entry exactly once, in the library's order, and each page's `next_cursor` is its cursor
+    /// plus its rows. Fire spans more than one page, so a page left out is seen.
+    #[test]
+    fn following_next_cursor_reaches_every_constant_and_owed_row_once_in_order() {
+        let fire = fx::entry("fire").unwrap();
+        assert!(!fire.owed.is_empty(), "fire owes a number (item B): the owed rows are tested on it");
+        assert!(constant_pages("fire").len() >= 2, "fire's constants span pages");
+        for e in fx::entries() {
+            let want: Vec<String> = e.constants.iter().map(catalogue::constant_line).chain(e.owed.iter().map(catalogue::owed_line)).collect();
+            let mut got = Vec::new();
+            let pages = constant_pages(e.name);
+            for (i, (cursor, _, page)) in pages.iter().enumerate() {
+                assert_eq!(page.get("name").and_then(Json::as_str), Some(e.name));
+                assert_eq!(page.get("total").and_then(Json::as_u64), Some(want.len() as u64), "{}", e.name);
+                let (c, o) = (lines(page, "constants"), lines(page, "owed"));
+                // An owed row only after the last constant.
+                assert!(o.is_empty() || got.len() + c.len() >= e.constants.len(), "{}: an owed row before a constant", e.name);
+                let rows = c.len() + o.len();
+                assert!(rows > 0 || want.is_empty(), "{}: an empty page from {cursor}", e.name);
+                got.extend(c);
+                got.extend(o);
+                let next = page.get("next_cursor").and_then(Json::as_u64);
+                if i + 1 < pages.len() {
+                    assert_eq!(next, Some((cursor + rows) as u64), "{}: next_cursor from {cursor}", e.name);
+                }
+            }
+            assert_eq!(got, want, "{}: the pages' rows against the library's", e.name);
+        }
+        // Read by name: fire's owed row is its last row, after every constant.
+        let last = constant_pages("fire").pop().unwrap().2;
+        assert_eq!(lines(&last, "owed"), fire.owed.iter().map(catalogue::owed_line).collect::<Vec<_>>());
+    }
+
+    fn refusal(args: &str) -> Json {
+        let (err, text) = ask("effectus_get", args);
+        assert!(err, "{args} is refused: {text}");
+        Json::parse(&text).unwrap()
+    }
+
+    /// A cursor at or past the entry's count of rows is one no page gave: refused as data,
+    /// `cursor_past_end` with the cursor and the count (EFFECTUS.md 1(e)); but for 0 on an entry
+    /// with no rows, whose one page is empty. Past the schema's greatest cursor, the limit refuses.
+    #[test]
+    fn a_cursor_at_or_past_the_count_is_refused_as_cursor_past_end() {
+        let fire = fx::entry("fire").unwrap();
+        let total = fire.constants.len() + fire.owed.len();
+        let r = refusal(&format!(r#"{{"name": "fire", "constants": true, "cursor": {total}}}"#));
+        assert_eq!(r.get("error").and_then(Json::as_str), Some("cursor_past_end"), "{r}");
+        assert_eq!(r.get("cursor").and_then(Json::as_u64), Some(total as u64));
+        assert_eq!(r.get("total").and_then(Json::as_u64), Some(total as u64));
+        assert_eq!(r.get("field").and_then(Json::as_str), Some("cursor"));
+        // Past the count: an entry with fewer rows than the greatest, at its count, one past and
+        // at the greatest cursor the schema takes.
+        let small = fx::entries().iter().find(|e| e.constants.len() + e.owed.len() < cursor_max()).expect("an entry with fewer rows than fire");
+        let n = small.constants.len() + small.owed.len();
+        for cursor in [n.max(1), n + 1, cursor_max()] {
+            let r = refusal(&format!(r#"{{"name": "{}", "constants": true, "cursor": {cursor}}}"#, small.name));
+            assert_eq!(r.get("error").and_then(Json::as_str), Some("cursor_past_end"), "{} from {cursor}: {r}", small.name);
+            assert_eq!(r.get("cursor").and_then(Json::as_u64), Some(cursor as u64));
+            assert_eq!(r.get("total").and_then(Json::as_u64), Some(n as u64));
+        }
+        // An entry with no rows: its one page is empty, from 0.
+        if let Some(none) = fx::entries().iter().find(|e| e.constants.is_empty() && e.owed.is_empty()) {
+            let pages = constant_pages(none.name);
+            assert_eq!(pages.len(), 1);
+            assert_eq!(pages[0].2.get("total").and_then(Json::as_u64), Some(0));
+            assert!(lines(&pages[0].2, "constants").is_empty() && lines(&pages[0].2, "owed").is_empty());
+        }
+        let r = refusal(&format!(r#"{{"name": "fire", "constants": true, "cursor": {}}}"#, cursor_max() + 1));
+        assert_eq!(r.get("field").and_then(Json::as_str), Some("cursor"), "{r}");
+        assert!(r.get("message").and_then(Json::as_str).unwrap().contains(&format!("from 0 to {}", cursor_max())), "{r}");
+    }
+
+    /// `cursor` pages the constants only: without `constants: true` it is refused by name, as
+    /// are `args` and `full: true` with it; an unknown key is refused with or without it.
+    #[test]
+    fn cursor_without_constants_and_unknown_keys_are_refused_by_name() {
+        for args in [r#"{"name": "fire", "cursor": 0}"#, r#"{"name": "fire", "constants": false, "cursor": 1}"#] {
+            let r = refusal(args);
+            assert_eq!(r.get("field").and_then(Json::as_str), Some("cursor"), "{r}");
+            assert!(r.get("message").and_then(Json::as_str).unwrap().contains("constants: true"), "{r}");
+        }
+        let r = refusal(r#"{"name": "fire", "constants": true, "args": {"radius": 1}}"#);
+        assert_eq!(r.get("field").and_then(Json::as_str), Some("args"), "{r}");
+        let r = refusal(r#"{"name": "fire", "constants": true, "full": true}"#);
+        assert_eq!(r.get("field").and_then(Json::as_str), Some("full"), "{r}");
+        let r = refusal(r#"{"name": "fire", "constants": "yes"}"#);
+        assert_eq!(r.get("field").and_then(Json::as_str), Some("constants"), "{r}");
+        for args in [r#"{"name": "fire", "constants": true, "extra": 1}"#, r#"{"name": "fire", "constants": true, "cursor": 0, "curser": 1}"#, r#"{"name": "fire", "extra": 1}"#] {
+            let r = refusal(args);
+            assert!(r.get("message").and_then(Json::as_str).unwrap().contains("is not an argument of effectus_get"), "{r}");
+        }
+        // An alias answers its entry's page.
+        let (err, page) = ask("effectus_get", r#"{"name": "torch", "constants": true}"#);
+        assert!(!err && page.contains("\"name\":\"fire\""), "{page}");
+    }
+
+    /// The schema states both new arguments' limits: `constants` a boolean, `cursor` an integer
+    /// from 0 to the most rows any entry has (the library's own count, not a number of the tool's).
+    #[test]
+    fn the_schema_states_the_limits_of_constants_and_cursor() {
+        let d = definitions().into_iter().find(|d| d.name == "effectus_get").unwrap();
+        let p = d.input_schema.get("properties").unwrap();
+        assert_eq!(p.get("constants").and_then(|c| c.get("type")).and_then(Json::as_str), Some("boolean"));
+        let c = p.get("cursor").unwrap();
+        assert_eq!(c.get("type").and_then(Json::as_str), Some("integer"));
+        assert_eq!(c.get("minimum").and_then(Json::as_u64), Some(0));
+        let most = fx::entries().iter().map(|e| e.constants.len() + e.owed.len()).max().unwrap();
+        assert_eq!(c.get("maximum").and_then(Json::as_u64), Some(most as u64));
+        let fire = fx::entry("fire").unwrap();
+        assert!(most >= fire.constants.len() + fire.owed.len());
+    }
+
+    /// The answer without `constants` is byte for byte what it was before item E: its length and
+    /// hash, taken on 27324b6f's code, for fire (short and full) and the explosion.
+    #[test]
+    fn the_answer_without_constants_is_what_it_was_before_item_e() {
+        for (args, len, hash) in [(r#"{"name": "fire"}"#, PIN_FIRE.0, PIN_FIRE.1), (r#"{"name": "fire", "full": true}"#, PIN_FIRE_FULL.0, PIN_FIRE_FULL.1), (r#"{"name": "explosion"}"#, PIN_EXPLOSION.0, PIN_EXPLOSION.1)] {
+            let (err, t) = ask("effectus_get", args);
+            assert!(!err, "{t}");
+            let mut h = specula_core::hash::StableHasher::with_seed(0xEFFE_C70E);
+            h.write_str(&t);
+            assert_eq!((t.len(), h.finish()), (len, hash), "{args}: {t}");
+        }
+    }
+
+    const PIN_FIRE: (usize, u64) = (1799, 0x3682_3690_d70e_fce3);
+    const PIN_FIRE_FULL: (usize, u64) = (8536, 0x980e_1b04_3272_f742);
+    const PIN_EXPLOSION: (usize, u64) = (1992, 0xfa98_a07c_ad61_d386);
 
     #[test]
     fn arguments_have_limits_and_mistakes_are_answered_as_data() {

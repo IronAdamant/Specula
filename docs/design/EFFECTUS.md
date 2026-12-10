@@ -1037,6 +1037,15 @@ under `MAX_SHORT_BYTES`, 3 KiB; a page of rows under `MAX_ROWS_BYTES`, 8 KiB; an
   together) is one no page gave, and is refused as data (`cursor_past_end`, with the cursor and the
   count: `catalogue::CursorError`, as built after review rev-fxb/1), but for 0 on an entry with no
   constants, whose one page is empty.
+  *As built by item E (the coder's reading, not reviewed):* the call is `{name, constants: true,
+  cursor?}` with no `args` and no `full` (both refused by name with it: no argument changes a
+  constant), and `cursor` without `constants: true` is refused by name. "No constants" above is no
+  rows: no constants and no owed rows. The refusal is the tool's error object with `error`
+  `cursor_past_end`, `field` `cursor`, `cursor` and `total`. The schema's greatest `cursor` is the
+  most rows any entry has (189, fire's, today), so a cursor past that is refused by the schema's
+  limit and not as `cursor_past_end`. Fire has 188 constants and one owed row, not about 150, in
+  two pages (8,015 and 1,917 bytes as the tool writes them, 161 rows and 28); a page is the same
+  in either response format (`effectus_get` takes none).
 - **The ceiling holds by a test, not by an estimate.** Today's short answer for `fire` is not
   measured here; by counting its parts it is about 1.4 KiB, and the additions (19 argument lines at
   about 12 bytes, 13 measures at about 80, three sources at about 80) about 1.5 KiB more. If a test
@@ -1929,6 +1938,19 @@ the refusal.
   extended. Tests: the page is at most 8 KiB and `next_cursor` reaches every constant and owed row
   (seed: drop the last page); an unknown key is still refused. Depends on A and B (an engine file;
   rule 15's limits; the tool registration lists other lanes add to).
+
+  **Status (2026-12-11): built, not reviewed** (lane `m6-fx-numeri`, the commit that writes this
+  line). `effectus_get` takes `constants` (a boolean) and `cursor` (0 to the most rows any entry
+  has, `cursor_max`, 189 today); the page is `catalogue::constants` as it is, held under
+  `MAX_ROWS_BYTES` again as the tool writes it; `cursor_past_end` is the tool's error object with
+  the cursor and the count. The coder's readings, not in the text: `args` and `full: true` are
+  refused with `constants: true`, `cursor` without it (1(e) above). Tests in
+  `effectus_tools.rs`: every page of every entry at most 8 KiB, the pages followed from 0 equal to
+  the library's constants and owed rows in order, `cursor_past_end` at the count and past it, the
+  refusals by name and of unknown keys, the schema's limits, and the answer without `constants`
+  pinned byte for byte (length and hash, taken on 27324b6f, for fire, fire with `full` and the
+  explosion). Five seeds each fail a named test: the last page dropped, `next_cursor` one past,
+  the page's ceiling ignored, `cursor_past_end` answered as an empty page, the owed rows left out.
 - **F. Chains of project effects** (`project.rs`, and the engine's reading of a project's effects;
   after the merge, at low priority): first the ceilings of `sources` (1(f), with its test of `full`
   under 64 KiB) and of chains (4 files, loops refused by name), then `from_file`.
