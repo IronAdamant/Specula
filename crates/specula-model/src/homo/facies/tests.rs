@@ -117,7 +117,11 @@ fn the_median_two_emit_the_face_in_numbers_only() {
 
 /// Section 4's landmarks and the face's points on them, millimetres above `T` (x left, y up, f
 /// forward), man; woman: the item's own f64 values (debug and release alike), held to 1e-6 m,
-/// and the chin's derived `forward`. FABRICA section 4 prints these rounded to 0.1 mm. The
+/// and the chin's reading (index 3: `forward_of_glabella`, P18 as C2 of FABRICA section 11 makes
+/// it, in place of `forward` against the stomion, which read −4.212805; −3.787511). The stomion's
+/// depth moved on purpose with "The lips in depth" (M3: 1.2 mm behind the rearmost lip's middle,
+/// from 104.371752; 98.879555, 2 mm behind the subnasale). FABRICA section 4 prints these rounded
+/// to 0.1 mm. The
 /// woman's pupil depth moved with build item (c) of section 11 (her `set` 11.1245 mm, from 12:
 /// "Item (c)'s text" gives `f_P` 84.6000, from 83.7245). The gonion's depth moved with item (c)
 /// (P12), from 10. **Every height and depth moved on purpose with build item (L-a)** (FABRICA
@@ -132,7 +136,7 @@ const SECTION4: [(&str, usize, f64, f64); 22] = [
     ("head.face.subnasale", 1, -26.481651, -22.862329),
     ("head.face.subnasale", 2, 106.371752, 100.879555),
     ("head.mouth.stomion", 1, -47.826748, -42.423419),
-    ("head.mouth.stomion", 2, 104.371752, 98.879555),
+    ("head.mouth.stomion", 2, 104.459420, 98.773676),
     ("head.face.menton", 1, -96.790235, -87.408912),
     ("head.face.menton", 2, 90.158947, 85.092043),
     ("head.face.glabella", 1, 41.616149, 40.751044),
@@ -148,17 +152,17 @@ const SECTION4: [(&str, usize, f64, f64); 22] = [
     ("head.chin.side_l", 0, 17.949572, 16.351799),
     ("head.chin.side_l", 1, -86.790198, -77.408884),
     ("head.chin.pogonion", 2, 100.158947, 95.092043),
-    ("head.chin.pogonion", 3, -4.212805, -3.787511),
+    ("head.chin.pogonion", 3, -1.026812, -0.730012),
 ];
 
-/// [`SECTION4`] against the emitted nodes (index 3: the chin's `forward` number).
+/// [`SECTION4`] against the emitted nodes (index 3: the chin's `forward_of_glabella` number).
 fn section4_holds(man: &Homo, at: &BTreeMap<String, [f64; 3]>, out: &[Node]) -> Result<(), String> {
     let male = man.body().sex() == Sex::Male;
     let mut off = Vec::new();
     let mut all = String::new();
     for (name, k, a, b) in SECTION4 {
         let got = if k == 3 {
-            out.iter().find(|n| n.name == name).and_then(|n| n.numbers.iter().find(|x| x.name == "forward")).map_or(f64::NAN, |x| x.value)
+            out.iter().find(|n| n.name == name).and_then(|n| n.numbers.iter().find(|x| x.name == "forward_of_glabella")).map_or(f64::NAN, |x| x.value)
         } else {
             rel(man, at[name])[k]
         } * 1000.0;
@@ -209,7 +213,7 @@ const ENGINE_PLACED: [(&str, &[&str]); 36] = [
     ("head.brow_r.orbit", &["behind_sellion"]),
     ("head.cheek_l.apex", &["out", "back"]),
     ("head.cheek_r.apex", &["out", "back"]),
-    ("head.chin.pogonion", &["end_radius", "forward"]),
+    ("head.chin.pogonion", &["end_radius", "forward_of_glabella"]),
     ("head.chin.side_l", &["end_radius"]),
     ("head.chin.side_r", &["end_radius"]),
 ];
@@ -220,9 +224,11 @@ const DERIVED: [&str; 15] = [
     "head.eye_l.pupil", "head.eye_l.upper", "head.eye_l.lower",
     "head.eye_r.pupil", "head.eye_r.upper", "head.eye_r.lower",
     "head.nose.root", "head.nose.base",
+    // (The lips' middles and the sublabiale are placed by the mouth's own `upper_protrusion`,
+    // `lower_protrusion` and `sulcus_depth`, filed: FABRICA section 11, M1 and M2.)
     "head.mouth.upper_mid", "head.mouth.lower_mid", "head.mouth.sublabiale",
-    // (The stomion's depth is the mouth's `forward`, its height the mouth's `upper`: both numbers
-    // of its feature, on it.)
+    // (The stomion's depth is the mouth's `cleft_depth` behind the lips, the engine's own, its
+    // height the mouth's `upper`: both numbers of its feature, on it. M3.)
     "head.mouth.stomion",
 ];
 
@@ -471,9 +477,9 @@ fn ranges_hold(man: &Homo) -> Result<(), String> {
         let got = carrying(&plan, code);
         (got == rows.iter().map(|(f, n)| ((*f).to_owned(), (*n).to_owned())).collect::<Vec<_>>()).then_some(()).ok_or(format!("{code}: {got:?}"))
     };
-    want("human", &[("eye_l", "height"), ("eye_l", "tilt"), ("brow_l", "orbit_height"), ("brow_l", "rim_back")])?;
+    want("human", &[("eye_l", "height"), ("eye_l", "tilt"), ("mouth", "upper_protrusion"), ("mouth", "lower_protrusion"), ("mouth", "sulcus_depth"), ("brow_l", "orbit_height"), ("brow_l", "rim_back")])?;
     want("spread", &[("face", "skull_forward"), ("eye_l", "set"), ("eye_l", "back"), ("nose", "rise"), ("ear_l", "centre_rise"), ("jaw", "depth"), ("jaw", "rise")])?;
-    want("unresolved", &[("chin", "forward")])?;
+    want("unresolved", &[("chin", "forward_of_glabella")])?;
     // Build item (c) paid every owed range (P5, P6, P11, P12): none is owed.
     want("owed", &[])
 }
@@ -620,7 +626,7 @@ fn the_unresolved_carry_no_range_and_name_their_item_and_none_is_owed() {
         let item = |feature: &str, number: &str| every_number(&plan).into_iter().find(|(f, _, n)| f == feature && n.name == number).map(|(_, _, n)| n.range).unwrap();
         assert_eq!(item("face", "skull_forward").code(), "spread");
         assert_eq!(item("eye_l", "drop"), SourceRange::NotSourced);
-        assert_eq!(item("chin", "forward"), SourceRange::Unresolved { item: ITEM_CHIN.into() });
+        assert_eq!(item("chin", "forward_of_glabella"), SourceRange::Unresolved { item: ITEM_CHIN.into() });
         assert_eq!((item("nose", "rise").code(), item("ear_l", "centre_rise").code(), item("jaw", "depth").code()), ("spread", "spread", "spread"));
         assert_eq!(item("ear_l", "tilt"), SourceRange::NotSourced);
         assert!(carrying(&plan, "owed").is_empty(), "{sex:?}");
@@ -1462,7 +1468,8 @@ fn the_eye_corners_share_is_the_median_bodys() {
 
 /// The median two's head nodes as the anchor builds them (L5's built column; the experiment's
 /// seventh switch's landmark print), mm above the tragion and in front of it, to 0.01:
-/// (node, axis, man, woman).
+/// (node, axis, man, woman). The stomion's depth moved on purpose with "The lips in depth" (M3:
+/// from 104.37; 98.88, 0.09 forward and 0.11 back).
 const ANCHOR: [(&str, usize, f64, f64); 26] = [
     ("head.face.glabella", 1, 41.62, 40.75),
     ("head.face.glabella", 2, 101.19, 95.82),
@@ -1481,7 +1488,7 @@ const ANCHOR: [(&str, usize, f64, f64); 26] = [
     ("head.face.subnasale", 1, -26.48, -22.86),
     ("head.face.subnasale", 2, 106.37, 100.88),
     ("head.mouth.stomion", 1, -47.83, -42.42),
-    ("head.mouth.stomion", 2, 104.37, 98.88),
+    ("head.mouth.stomion", 2, 104.46, 98.77),
     ("head.chin.pogonion", 1, -86.79, -77.41),
     ("head.chin.pogonion", 2, 100.16, 95.09),
     ("head.face.menton", 1, -96.79, -87.41),
@@ -1573,6 +1580,274 @@ fn p1_sits_on_the_glabella_less_the_sellion() {
         assert!((at["head.face.glabella"][2] - at["head.face.sellion"][2] - s.value * 1000.0).abs() < 1e-6);
         // Her `skull_forward` is the man's ratio on her own head length (the label as a literal).
         assert_eq!(n.extension.as_ref().map(|e| e.rule.as_str()), (sex == Sex::Female).then_some("the man's ratio, her dimension: the engine's own extension"), "{sex:?}");
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// FABRICA section 11, "The lips in depth" (M1 to M3) and C2 of "The chin against Celebi" (P18 as
+// a reading).
+
+/// The distance of `p` from the line through `a` and `b` (each `(height, depth)`, `a` above `b`),
+/// positive in front of it: a cross product, not the placement's own arithmetic.
+fn in_front(a: (f64, f64), b: (f64, f64), p: (f64, f64)) -> f64 {
+    let (dy, df) = (a.0 - b.0, a.1 - b.1);
+    ((p.1 - a.1) * dy - (p.0 - a.0) * df) / (dy * dy + df * df).sqrt()
+}
+
+/// The lips' readings on a person, mm (heights above `T`, depths in front of it): the depths of
+/// the upper lip's middle, the lower lip's, the sublabiale's, the stomion's and the left corner's;
+/// the upper lip in front of the subnasale, the lower lip behind it, the sublabiale behind the
+/// pogonion's depth; the stomion's move from where it was built (2 mm behind the subnasale; +:
+/// forward); P18's reading, the pogonion in front of the glabella's vertical; and the heights of
+/// the lips' middles, the sublabiale and the stomion (unmoved). In [`LIPS`]' order.
+fn lips(man: &Homo) -> [f64; 14] {
+    let at = face_points(man);
+    let (y, f) = (|n: &str| at[n][1], |n: &str| at[n][2]);
+    let (sn, pg) = (f("head.face.subnasale"), f("head.chin.pogonion"));
+    [
+        f("head.mouth.upper_mid"),
+        f("head.mouth.lower_mid"),
+        f("head.mouth.sublabiale"),
+        f("head.mouth.stomion"),
+        f("head.mouth.corner_l"),
+        f("head.mouth.upper_mid") - sn,
+        sn - f("head.mouth.lower_mid"),
+        pg - f("head.mouth.sublabiale"),
+        f("head.mouth.stomion") - (sn - 2.0),
+        pg - f("head.face.glabella"),
+        y("head.mouth.upper_mid"),
+        y("head.mouth.lower_mid"),
+        y("head.mouth.sublabiale"),
+        y("head.mouth.stomion"),
+    ]
+}
+
+/// What [`lips`] reads on the median two, mm (man; woman): the code's own f64 values, held to
+/// 1e-3 mm (1e-6 m), as [`SECTION4`] is.
+const LIPS: [(&str, f64, f64); 14] = [
+    ("upper_mid depth", 108.880537, 102.421931),
+    ("lower_mid depth", 105.659420, 99.973676),
+    ("sublabiale depth", 98.422919, 92.470851),
+    ("stomion depth", 104.459420, 98.773676),
+    ("corner_l depth", 94.459420, 88.773676),
+    ("upper lip in front of the subnasale", 2.508785, 1.542377),
+    ("lower lip behind the subnasale", 0.712332, 0.905878),
+    ("sublabiale behind the pogonion", 1.736028, 2.621192),
+    ("stomion moved forward", 0.087668, -0.105878),
+    ("P18: pogonion in front of the glabella's vertical", -1.026812, -0.730012),
+    ("upper_mid height", -40.186720, -34.863398),
+    ("lower_mid height", -56.816780, -51.303444),
+    ("sublabiale height", -66.332937, -59.327947),
+    ("stomion height", -47.826748, -42.423419),
+];
+
+/// The figures "The lips in depth" prints for the median two (M1 to M3, to 0.01 mm) and C2's
+/// reading, in [`LIPS`]' order (the first ten rows; the stomion's 0.11 back is −0.11). The
+/// stomion's and the corner's depths are not printed: they are the built 104.37; 98.88 moved as
+/// M3 prints, and that less the corner's 10.
+const LIPS_PRINTED: [(f64, f64); 10] = [
+    (108.88, 102.42),
+    (105.66, 99.97),
+    (98.42, 92.47),
+    (104.46, 98.77),
+    (94.46, 88.77),
+    (2.51, 1.54),
+    (0.71, 0.91),
+    (1.74, 2.62),
+    (0.09, -0.11),
+    (-1.03, -0.73),
+];
+
+fn lips_hold(sex: Sex) -> Result<(), String> {
+    let got = lips(&person(sex));
+    let m = sex == Sex::Male;
+    let mut off = Vec::new();
+    for (k, (name, a, b)) in LIPS.iter().enumerate() {
+        let want = if m { a } else { b };
+        if (got[k] - want).abs() >= 1e-3 || got[k].is_nan() {
+            off.push(format!("{name}: {:.6} against {want}", got[k]));
+        }
+    }
+    if off.is_empty() { Ok(()) } else { Err(format!("{sex:?}: {}", off.join("; "))) }
+}
+
+/// M1 to M3 on the median two: the depths the code gives, pinned to 1e-6 m, the heights unmoved
+/// (the stomion's as [`SECTION4`] has it; the lips' middles and the sublabiale to the text's
+/// 0.01); and each against the text's printed figure to 0.02 mm.
+#[test]
+fn the_lips_stand_in_depth_on_the_median_two() {
+    for sex in [Sex::Male, Sex::Female] {
+        lips_hold(sex).unwrap_or_else(|e| panic!("{e}"));
+        let got = lips(&person(sex));
+        for (k, (a, b)) in LIPS_PRINTED.iter().enumerate() {
+            let want = if sex == Sex::Male { a } else { b };
+            assert!((got[k] - want).abs() <= 0.02, "{sex:?} {}: {:.4} against the text's {want}", LIPS[k].0, got[k]);
+        }
+    }
+}
+
+/// M1 to M3 by construction on the median two and the forty, read by a cross product: each lip's
+/// middle stands Celebi's distance in front of the line from the subnasale to the pogonion (3.9;
+/// 2.8 and 2.4; 2.1 mm), the sublabiale his sulcus's depth behind the line from the placed lower
+/// lip to the pogonion (5.4; 5.9), all at their own heights; the stomion exactly `cleft_depth`
+/// (1.2 mm by default) behind the rearmost lip's middle, so never in front of either; the corners
+/// 10 mm behind the stomion at its height.
+fn lips_by_construction(man: &Homo) -> Result<(), String> {
+    let at = face_points(man);
+    let p = |n: &str| (at[n][1], at[n][2]);
+    let row = usize::from(man.body().sex() == Sex::Female);
+    let (sn, pg, ls, li, sl, sto, corner) = (p("head.face.subnasale"), p("head.chin.pogonion"), p("head.mouth.upper_mid"), p("head.mouth.lower_mid"), p("head.mouth.sublabiale"), p("head.mouth.stomion"), p("head.mouth.corner_l"));
+    let readings = [
+        ("upper lip", in_front(sn, pg, ls), [3.9, 2.8][row]),
+        ("lower lip", in_front(sn, pg, li), [2.4, 2.1][row]),
+        ("sublabiale", in_front(li, pg, sl), -[5.4, 5.9][row]),
+        ("stomion behind the rearmost lip", ls.1.min(li.1) - sto.1, 1.2),
+        ("corner behind the stomion", sto.1 - corner.1, 10.0),
+        ("corner's height", corner.0 - sto.0, 0.0),
+    ];
+    for (name, got, want) in readings {
+        // To 1e-3 mm (1e-6 m), as [`SECTION4`]: the asked points pass through the skeleton's f32
+        // frames.
+        if (got - want).abs() >= 1e-3 || got.is_nan() {
+            return Err(format!("{name}: {got} against {want}"));
+        }
+    }
+    // The stomion is never in front of either lip (strictly behind both only where `cleft_depth`
+    // is above 0: the lead's wording of 2026-12-10); the sublabiale behind the placed lower lip.
+    if !(sto.1 <= ls.1 && sto.1 <= li.1 && sl.1 < li.1) {
+        return Err(format!("the stomion {sto:?} not in front of the lips {ls:?} {li:?}, the sublabiale {sl:?} behind the lower"));
+    }
+    Ok(())
+}
+
+#[test]
+fn the_lips_are_placed_by_their_distances() {
+    for sex in [Sex::Male, Sex::Female] {
+        lips_by_construction(&person(sex)).unwrap_or_else(|e| panic!("{sex:?}: {e}"));
+        // At the generator's least `cleft_depth`, 0, the stomion stands exactly at the rearmost
+        // lip's depth: not in front of it.
+        let man = person(sex);
+        let (s, body, out) = emitted(&man, &Face { mouth_cleft_depth: 0.0, ..Face::of(&man).unwrap() }).unwrap();
+        let all: Vec<Node> = body.iter().chain(&out).cloned().collect();
+        let at = points(&s, &all);
+        let f = |n: &str| rel(&man, at[n])[2] * 1000.0;
+        let (ls, li, sto) = (f("head.mouth.upper_mid"), f("head.mouth.lower_mid"), f("head.mouth.stomion"));
+        assert!((ls.min(li) - sto).abs() < 1e-3, "{sex:?}: {sto} against {ls} {li}");
+    }
+    for (name, man) in forty() {
+        lips_by_construction(&man).unwrap_or_else(|e| panic!("{name}: {e}"));
+    }
+}
+
+/// The mouth's three new numbers filed as M1 and M2 say (Celebi's means by sex, not scaled, under
+/// B10 section 1.1 with his sample and his human range by the one rounding rule: the mean ± 3 SD,
+/// each printed value widened by 0.05 mm: the lead's figures of 2026-12-10); `forward` is no number
+/// of the plan; the mouth's `cleft_depth` is 1.2 mm, the engine's own. The generator's ranges (the
+/// lead's choice): the protrusions −10 to 15 mm, `sulcus_depth` 0 to 15, `cleft_depth` 0 to 6, each
+/// refused just outside. And P18 as a reading (C2): the chin's `forward_of_glabella`, the engine's,
+/// unresolved (not attached), with Celebi's printed mean and the rule's range (his mean ± 3 SD,
+/// widened: −24.9 to 21.1; −24.4 to 17.4 mm) beside it, filed with his sample, and how many of his
+/// SDs the reading lies from his mean. Every value and the sample typed here as literals.
+#[test]
+fn the_lips_and_p18_are_filed_as_the_text_says() {
+    assert_eq!(B10_CELEBI, "B10-measured-landmarks-hands-feet-trunk.section1_1");
+    for (row, sex, sexes, samples) in [(0, Sex::Male, Sexes::Men, "celebi-2013-turkish-men-n48"), (1, Sex::Female, Sexes::Women, "celebi-2013-turkish-women-n48")] {
+        let s = celebi_sample(row);
+        assert_eq!((s.study.as_str(), s.sex, s.size, &s.age, s.statistic, s.licence), ("celebi-2013", sexes, Size::BySex { men: Count::Of(48), women: Count::Of(48) }, &Age::Years { least: 20, most: 27 }, Statistic::MeasuredMean, Licence::CcBy), "{s:?}");
+        assert!(s.population.starts_with("Turkish adults"));
+        let plan = plan_for(&person(sex)).unwrap();
+        let rows: [(&str, f64, f64, f64); 3] = if row == 0 {
+            [("upper_protrusion", 3.9, -1.4, 9.2), ("lower_protrusion", 2.4, -3.5, 8.3), ("sulcus_depth", 5.4, 0.4, 10.4)]
+        } else {
+            [("upper_protrusion", 2.8, -3.7, 9.3), ("lower_protrusion", 2.1, -2.9, 7.1), ("sulcus_depth", 5.9, 0.9, 10.9)]
+        };
+        for (name, mean, least, most) in rows {
+            let n = number_of(&plan, "mouth", None, name);
+            let SourceRange::Range(r) = &n.range else { panic!("{sex:?} {name}: {:?}", n.range) };
+            assert_eq!((n.unit, &n.source, n.sample.as_ref(), n.extension.as_ref()), (Unit::M, &Source::Filed(B10_CELEBI.into()), Some(&s), None), "{sex:?} {name}");
+            assert_eq!((&r.kind, r.source.as_str(), &r.sample, &r.sum), (&RangeKind::Human { sample: samples.into() }, B10_CELEBI, &s, &None), "{sex:?} {name}");
+            assert!((n.value - mean / 1000.0).abs() < 1e-15 && (r.least - least / 1000.0).abs() < 1e-12 && (r.most - most / 1000.0).abs() < 1e-12, "{sex:?} {name}: {} in [{}, {}]", n.value, r.least, r.most);
+        }
+        assert!(every_number(&plan).iter().all(|(f, _, n)| !(f == "mouth" && n.name == "forward")), "{sex:?}: the mouth's `forward` is still a number");
+        let cleft = number_of(&plan, "mouth", None, "cleft_depth");
+        assert_eq!((cleft.value, cleft.unit, &cleft.source, &cleft.range), (0.0012, Unit::M, &Source::Engine, &SourceRange::NotSourced));
+        let face = Face::of(&person(sex)).unwrap();
+        for (name, edit) in [
+            ("upper_protrusion", Face { mouth_upper_protrusion: -0.0101, ..face.clone() }),
+            ("upper_protrusion", Face { mouth_upper_protrusion: 0.0151, ..face.clone() }),
+            ("lower_protrusion", Face { mouth_lower_protrusion: -0.0101, ..face.clone() }),
+            ("lower_protrusion", Face { mouth_lower_protrusion: 0.0151, ..face.clone() }),
+            ("sulcus_depth", Face { mouth_sulcus_depth: -0.0001, ..face.clone() }),
+            ("sulcus_depth", Face { mouth_sulcus_depth: 0.0151, ..face.clone() }),
+            ("cleft_depth", Face { mouth_cleft_depth: -0.0001, ..face.clone() }),
+            ("cleft_depth", Face { mouth_cleft_depth: 0.0061, ..face.clone() }),
+        ] {
+            assert!(matches!(edit.check(), Err(Refused::Range { feature: "mouth", number, .. }) if number == name), "{sex:?} {name}: {:?}", edit.check());
+        }
+        for edit in [Face { mouth_upper_protrusion: -0.010, mouth_lower_protrusion: 0.015, mouth_sulcus_depth: 0.0, mouth_cleft_depth: 0.006, ..face.clone() }, Face { mouth_sulcus_depth: 0.015, mouth_cleft_depth: 0.0, ..face }] {
+            assert!(edit.check().is_ok(), "{sex:?}: the generator's ends are inside");
+        }
+        let (mean, least, most) = if row == 0 { (-1.9, -24.9, 21.1) } else { (-3.5, -24.4, 17.4) };
+        let reading = number_of(&plan, "chin", None, "forward_of_glabella");
+        assert_eq!((&reading.source, &reading.range, reading.sample.as_ref()), (&Source::Engine, &SourceRange::Unresolved { item: "fabrica.11.g".into() }, None), "{sex:?}");
+        // How many of his SDs (7.6; 6.9 mm) the reading lies from his mean, typed: 0.1149; 0.4014
+        // on the median two.
+        let sds = number_of(&plan, "chin", None, "forward_of_glabella_sds");
+        assert_eq!((sds.unit, &sds.source, &sds.range), (Unit::Ratio, &Source::Engine, &SourceRange::NotSourced), "{sex:?}");
+        assert!((sds.value - (reading.value * 1000.0 - mean) / [7.6, 6.9][row]).abs() < 1e-12, "{sex:?}: {}", sds.value);
+        assert_eq!(format!("{:.4}", sds.value), ["0.1149", "0.4014"][row], "{sex:?}");
+        for (name, mm) in [("forward_of_glabella_filed", mean), ("forward_of_glabella_least", least), ("forward_of_glabella_most", most)] {
+            let n = number_of(&plan, "chin", None, name);
+            assert_eq!((n.unit, &n.source, n.sample.as_ref(), &n.range), (Unit::M, &Source::Filed(B10_CELEBI.into()), Some(&s), &SourceRange::NotSourced), "{sex:?} {name}");
+            assert!((n.value - mm / 1000.0).abs() < 1e-12, "{sex:?} {name}: {}", n.value);
+        }
+    }
+}
+
+/// A recipe's lower lip whose middle falls under the pogonion while the stomion stays above it
+/// (the nose 80 mm, the upper lip 20, the lower red 15: the stomion about 12 mm above the chin
+/// station) is refused by name: the sublabiale's line would be upside down. A stomion under the
+/// chin station is still refused by the plan's order ([`a_broken_order_is_refused_by_name`]).
+#[test]
+fn a_lower_lip_under_the_pogonion_is_refused() {
+    let man = person(Sex::Male);
+    let face = Face { nose_length: 0.080, mouth_upper: 0.020, mouth_red_lower: 0.015, ..Face::of(&man).unwrap() };
+    match plan_with(&man, &face) {
+        Err(Refused::Relation { feature: "mouth", relation, left, right }) => assert!(relation.starts_with("lower lip's middle above the pogonion") && left < right, "{relation} {left} {right}"),
+        other => panic!("{:?}", other.map(|p| p.features.len())),
+    }
+    // A red of 5 mm leaves the lower lip above the pogonion: placed, and the order holds.
+    assert!(emitted(&man, &Face { mouth_red_lower: 0.005, ..face }).is_ok());
+}
+
+/// The refusal's boundary (review 58, finding 3): a lower lip's middle 0.1 mm above the pogonion
+/// is placed, 0.1 mm under it refused by name. The heights are the refusal's own (its `left` is
+/// the lower lip's middle, its `right` the pogonion), so the stomion is the lower lip plus its red.
+#[test]
+fn the_lower_lips_refusal_sits_at_the_pogonions_height() {
+    let man = person(Sex::Male);
+    let face = Face { nose_length: 0.080, mouth_upper: 0.020, mouth_red_lower: 0.015, ..Face::of(&man).unwrap() };
+    let Err(Refused::Relation { left: y_li, right: y_pg, .. }) = plan_with(&man, &face) else { panic!("the red of 15 mm is refused") };
+    let y_sto = y_li + face.mouth_red_lower;
+    let red = |gap: f64| Face { mouth_red_lower: y_sto - y_pg - gap, ..face.clone() };
+    assert!(emitted(&man, &red(0.0001)).is_ok(), "0.1 mm above the pogonion is placed");
+    match plan_with(&man, &red(-0.0001)) {
+        Err(Refused::Relation { feature: "mouth", relation, left, right }) => assert!(relation.starts_with("lower lip's middle above the pogonion") && (right - left - 0.0001).abs() < 1e-9, "{relation} {left} {right}"),
+        other => panic!("0.1 mm under the pogonion: {:?}", other.map(|p| p.features.len())),
+    }
+}
+
+/// P18 scales with the face (review 58, finding 4): at a face `scale` of 1.5 the chin's
+/// `forward_of_glabella` is 1.5 times the reading at the default scale of 1.
+#[test]
+fn p18_scales_with_the_face() {
+    for sex in [Sex::Male, Sex::Female] {
+        let man = person(sex);
+        let face = Face::of(&man).unwrap();
+        assert_eq!(face.scale, 1.0);
+        let at = |scale: f64| number_of(&plan_with(&man, &Face { scale, ..face.clone() }).unwrap(), "chin", None, "forward_of_glabella").value;
+        let (one, half_again) = (at(1.0), at(1.5));
+        assert!(one.abs() > 1e-4 && (half_again - 1.5 * one).abs() < 1e-9, "{sex:?}: {half_again} against 1.5 times {one}");
     }
 }
 

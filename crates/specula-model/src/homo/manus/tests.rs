@@ -392,6 +392,22 @@ fn each_relation_refuses_by_name() {
     assert!(facies::plan_for(&man).is_ok());
 }
 
+/// The DIP-no-deeper refusal's two sides (review 23, finding 2): with the ring's DIP given its
+/// PIP's girth, `left` is the DIP's depth (the ellipse of the DIP's breadth and that girth) and
+/// `right` the PIP's (as the unseeded hand has it), the left the deeper; on both sexes.
+#[test]
+fn the_dip_refusal_names_the_dip_left_and_the_pip_right() {
+    for sex in [Sex::Male, Sex::Female] {
+        let man = person(sex);
+        let ring = &Hand::of(&man).unwrap().fingers[2];
+        let dip = 2.0 * crate::homo::other_half(ring.breadths[1] / 2.0, ring.girths[0]);
+        let Err(Refused::Relation { digit, relation, left, right }) = with_faults(girth(GirthFault::RingDipOfPip), || Hand::of(&man)) else { panic!("{sex:?}: not refused") };
+        assert_eq!((digit, relation), ("ring", DIP_NOT_DEEPER), "{sex:?}");
+        assert_eq!((left.to_bits(), right.to_bits()), (dip.to_bits(), ring.depths[0].to_bits()), "{sex:?}: left {left}, right {right}; the DIP {dip}, the PIP {}", ring.depths[0]);
+        assert!(left > right, "{sex:?}: {left} {right}");
+    }
+}
+
 /// Greiner 1991's sample typed here from FABRICA section 12 and B10 section 2.1 (and A9's "Who
 /// was measured"): the 1987-88 ANSUR survey, 1,003 men and 1,304 women, measured means, public
 /// domain, ages not given.
@@ -846,9 +862,12 @@ fn joints_of(hand: &Hand) -> [[f64; 3]; 9] {
 }
 
 /// Part 1's table on the median two, on both hands' nodes: each girth `σ` times A9's circumference
-/// typed here, each depth the ellipse's by the engine's `other_half`, within 0.001 mm of the
-/// text's median column (and the breadth and girth columns too), and the depth over `σ` within
-/// 1e-6 cm of the text's depth at Greiner's means ("One scale").
+/// typed here, each depth `σ` times the table at Greiner's means ("One scale", bit for bit) and the
+/// ellipse's by the engine's `other_half` on the person's own breadth and girth to 1e-15 m (the two
+/// differ by rounding only: at most 3.5e-16 m, 1.7e-14 of the depth, measured over `σ` 0.75 to
+/// 1.245 on all eighteen rows when the table replaced the solver), within 0.001 mm of the text's
+/// median column (and the breadth and girth columns too), and the depth over `σ` within 1e-6 cm of
+/// the text's depth at Greiner's means.
 #[test]
 fn the_depths_are_the_texts_table() {
     for sex in [Sex::Male, Sex::Female] {
@@ -857,13 +876,16 @@ fn the_depths_are_the_texts_table() {
         let hand = Hand::of(&man).unwrap();
         let (_, _, out) = emitted(&man);
         let sigma = hand.breadth_scale;
+        let table = [THUMB_IP_MEAN_DEPTH[row], MEAN_DEPTH[row][0][0], MEAN_DEPTH[row][0][1], MEAN_DEPTH[row][1][0], MEAN_DEPTH[row][1][1], MEAN_DEPTH[row][2][0], MEAN_DEPTH[row][2][1], MEAN_DEPTH[row][3][0], MEAN_DEPTH[row][3][1]];
         for (j, &[b, g, d]) in joints_of(&hand).iter().enumerate() {
             let (node, rows) = T_JOINTS[j];
             let (means, median) = T_DEPTHS[j];
             let [tb, _, tc] = rows[row];
             assert!((g - sigma * tc / 100.0).abs() <= 1e-15, "{sex:?} {node}: girth {g} against sigma x {tc} cm");
             assert!((b - sigma * tb / 100.0).abs() <= 1e-15, "{sex:?} {node}: breadth {b}");
-            assert_eq!(d.to_bits(), (2.0 * crate::homo::other_half(b / 2.0, g)).to_bits(), "{sex:?} {node}: the depth not other_half's");
+            assert_eq!(d.to_bits(), (sigma * table[j]).to_bits(), "{sex:?} {node}: the depth not sigma times the table's");
+            let solved = 2.0 * crate::homo::other_half(b / 2.0, g);
+            assert!((d - solved).abs() <= 1e-15, "{sex:?} {node}: the depth {d} against other_half's {solved}");
             for (k, what) in ["breadth", "girth", "depth"].into_iter().enumerate() {
                 let got = [b, g, d][k] * 1000.0;
                 assert!((got - median[row][k]).abs() <= 0.001, "{sex:?} {node} {what}: {got} mm against the text's {}", median[row][k]);
@@ -875,6 +897,32 @@ fn the_depths_are_the_texts_table() {
                     assert_eq!(number_on(&out, &at, name).value.to_bits(), value.to_bits(), "{sex:?} {at} {name}");
                 }
             }
+        }
+    }
+}
+
+/// The table of depths at Greiner's means (`MEAN_DEPTH`, `THUMB_IP_MEAN_DEPTH`; review 23's
+/// first finding) against the solver: each of the eighteen recomputed here by `homo::other_half` from the rows'
+/// printed breadth and circumference (metres), and equal within 1e-12 m. Not bit for bit: the table
+/// was printed from these very results to 17 significant digits and reads back to the same bits
+/// today, but what it must hold is the depth, not `dmath`'s last bit; 1e-12 m is a millionth of the
+/// 0.001 mm the text gives the depths to and under the polygon's own 4e-6 mm, while a digit
+/// mistyped in the table or a row moves a depth by far more (0.01 cm on a girth: about 1.6e-5 m).
+/// The text's column at the means (cm, six decimals) is held too, within 1e-6 cm.
+#[test]
+fn the_mean_depths_are_other_halfs() {
+    let solve = |b: f64, c: f64| 2.0 * crate::homo::other_half(b / 100.0 / 2.0, c / 100.0);
+    for row in 0..2 {
+        let mut joints = vec![("thumb.ip", THUMB_IP_MEAN_DEPTH[row], THUMB_IP_BREADTH[row].0, THUMB_IP_GIRTH[row])];
+        for (d, digit) in DIGITS.iter().enumerate() {
+            joints.push((digit, MEAN_DEPTH[row][d][0], PIP_BREADTH[row][d], PIP_GIRTH[row][d]));
+            joints.push((digit, MEAN_DEPTH[row][d][1], DIP_BREADTH[row][d], DIP_GIRTH[row][d]));
+        }
+        assert_eq!(joints.len(), 9);
+        for (j, (name, table, b, c)) in joints.into_iter().enumerate() {
+            let solved = solve(b, c);
+            assert!((table - solved).abs() <= 1e-12, "row {row} {name} ({j}): the table {table:e} against other_half's {solved:e}");
+            assert!((table * 100.0 - T_DEPTHS[j].0[row]).abs() <= 1e-6, "row {row} {name}: {} cm against the text's {}", table * 100.0, T_DEPTHS[j].0[row]);
         }
     }
 }

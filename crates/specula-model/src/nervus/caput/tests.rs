@@ -57,7 +57,8 @@ fn want(sex: Sex) -> Vec<(&'static str, f64, Vec<Want>)> {
     h4.extend(her(vec![("menton_to_top_women_1968", 219.1, R, None, W68), ("menton_to_top_rated_women_1968", 223.1, R, None, W68R)]));
     let mut under = vec![("menton_under_ectocanthus_1965", 109.4, R, None, K65), ("menton_under_ectocanthus_1967", 108.2, R, None, K67)];
     under.extend(her(vec![("menton_under_ectocanthus_women_1968", 101.5, R, None, W68), ("menton_under_ectocanthus_rated_women_1968", 103.5, R, None, W68R)]));
-    let g = Some(GUARD_SHARE);
+    // The guard's share as a literal, not the module's constant (review 23, finding 3).
+    let g = Some(1.0e-4);
     vec![
         ("head.tragion_to_vertex", s(131.147, 126.475), vec![("tragion_top_of_head", s(131.146690, 126.475280), G, Some(0.01), None)]),
         ("head.sellion_to_menton", s(122.645, 113.095), vec![("menton_sellion_length", s(122.644234, 113.094697), G, Some(0.01), None)]),
@@ -138,6 +139,72 @@ fn every_row_of_the_median_two_as_literals() {
         if sex == Sex::Female {
             assert!(g.lines().contains("the men's rows: the man's row as filed, beside her number; not scaled"));
         }
+    }
+}
+
+/// The right corner's row reads the right corner's own point (review 23, finding 1): with
+/// `head.eye_r.outer` moved 3 mm down in the point map (the face mirrors the two corners, so only a
+/// moved point tells them apart), the right row reads the vertex over that point and no longer the
+/// left row's value.
+#[test]
+fn the_right_corner_row_reads_the_right_corner() {
+    for sex in [Sex::Male, Sex::Female] {
+        let man = person(sex);
+        let mut at = asked_points(&man).unwrap();
+        at.get_mut("head.eye_r.outer").unwrap()[1] -= 0.003;
+        let g = gauge_on(&man, &at).unwrap();
+        let want = (at["head.tail"][1] - at["head.eye_r.outer"][1]) * 1000.0;
+        let (r, l) = (mm(&g, "head.vertex_to_corner_r"), mm(&g, "head.vertex_to_corner_l"));
+        assert!((r - want).abs() < 1e-9, "{sex:?}: the right row {r} mm against the vertex over head.eye_r.outer {want}");
+        assert!((r - l - 3.0).abs() < 1e-9, "{sex:?}: right {r}, left {l}");
+    }
+}
+
+/// The text's seeds s2 and s3 (FABRICA section 11, HG4) on `gauge_on`, each a guard that fails
+/// (review 23, finding 2): (s2) the vertex at 0.98 `tth` above the tragion: H1 departs −2.623;
+/// −2.530 mm and H3 and H4 move by the same; (s3) the menton 2.5 mm lower: H4 +2.5, and H2
+/// departs by the moved points' own straight distance less `menton_sellion_length` (the text's
+/// +2.471; +2.469 move the menton along the face's profile, `f_M`, which the plan keeps to itself;
+/// moved straight down in the point map it reads about +2.494 on the man). Each guard held at 1%
+/// says `Some(false)` and its row's lines "FAILS"; the row it does not touch still holds.
+#[test]
+fn the_texts_seeds_s2_and_s3_fail_their_guards() {
+    for sex in [Sex::Male, Sex::Female] {
+        let man = person(sex);
+        let at = asked_points(&man).unwrap();
+        let base = gauge_on(&man, &at).unwrap();
+        let tth = man.body().dimension("tragion_top_of_head").unwrap() / 1000.0;
+        let row = |g: &Gauge, name: &str| g.row(name).unwrap().clone();
+        let h1 = if sex == Sex::Male { -2.623 } else { -2.530 };
+
+        let mut s2 = at.clone();
+        s2.get_mut("head.tail").unwrap()[1] = at["head.face.tragion_l"][1] + 0.98 * tth;
+        let g = gauge_on(&man, &s2).unwrap();
+        let r = row(&g, "head.tragion_to_vertex");
+        let dep = r.against[0].departure(&r.reading).unwrap() * 1000.0;
+        assert!((dep - h1).abs() <= 0.001, "{sex:?} s2: H1 departs {dep} against {h1}");
+        assert_eq!(r.against[0].holds(&r.reading), Some(false), "{sex:?} s2");
+        assert!(r.lines().contains("held at 1%: FAILS"), "{sex:?} s2: {}", r.lines());
+        for name in ["head.vertex_to_corner_l", "head.vertex_to_menton"] {
+            let moved = mm(&g, name) - mm(&base, name);
+            // The same to the guard's own departure on the median (about 1e-4 mm, the f32 frames).
+            assert!((moved - dep).abs() <= 0.001, "{sex:?} s2: {name} moved {moved} against {dep}");
+        }
+        assert_eq!(row(&g, "head.sellion_to_menton").against[0].holds(&row(&g, "head.sellion_to_menton").reading), Some(true), "{sex:?} s2: H2");
+
+        let mut s3 = at.clone();
+        s3.get_mut("head.face.menton").unwrap()[1] -= 0.0025;
+        let g = gauge_on(&man, &s3).unwrap();
+        let r = row(&g, "head.sellion_to_menton");
+        let dep = r.against[0].departure(&r.reading).unwrap() * 1000.0;
+        let [a, b] = [s3["head.face.sellion"], s3["head.face.menton"]];
+        let h2 = ((0..3).map(|k| (a[k] - b[k]) * (a[k] - b[k])).sum::<f64>().sqrt() - man.body().dimension("menton_sellion_length").unwrap() / 1000.0) * 1000.0;
+        assert!((dep - h2).abs() <= 1e-6 && dep > 2.4, "{sex:?} s3: H2 departs {dep} against {h2}");
+        assert_eq!(r.against[0].holds(&r.reading), Some(false), "{sex:?} s3");
+        assert!(r.lines().contains("held at 1%: FAILS"), "{sex:?} s3: {}", r.lines());
+        let moved = mm(&g, "head.vertex_to_menton") - mm(&base, "head.vertex_to_menton");
+        assert!((moved - 2.5).abs() <= 1e-6, "{sex:?} s3: H4 moved {moved}");
+        assert_eq!(row(&g, "head.tragion_to_vertex").against[0].holds(&row(&g, "head.tragion_to_vertex").reading), Some(true), "{sex:?} s3: H1");
     }
 }
 

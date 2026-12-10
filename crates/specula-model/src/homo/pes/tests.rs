@@ -74,8 +74,15 @@ const T_P26: [f64; 2] = [10.09, 9.14];
 const T_P27: [f64; 2] = [16.66, 14.92];
 const T_P33: [f64; 2] = [7.19, 6.44];
 const T_SEAL: [[f64; 5]; 2] = [[23.13, 22.74, 21.93, 20.60, 18.99], [21.30, 20.85, 20.18, 19.02, 17.53]];
+// Domínguez-Maldonado 2014's rows typed again here from section 12, "The toes' joints", part 1
+// (mm, heads I to V against II; men, women), and row V's percentage of ray II.
+const T_DOM: [[f64; 5]; 2] = [[0.58, 0.0, -4.87, -12.33, -21.93], [1.43, 0.0, -3.87, -9.60, -17.88]];
+const T_DOM_V: [f64; 2] = [-17.05, -15.54];
 
-/// The person's foot re-derived from the rows typed here by parts 2 to 5's words, to 1e-9 m.
+/// The person's foot re-derived from the rows typed here by parts 2 to 5's words, and each joint by
+/// section 12's part 3 (`R` = `P_V` over its percentage, `R_k` = `R` + `P_k`, `x_k` = `v_k` − `v_2`,
+/// `a_k` = √(`R_k`² − `x_k`²), `α_k` = (`a_1` − `a_k`) / (`a_1` − `a_5`), `u_k` = `BL` − `drop` `α_k`,
+/// all in metres), to 1e-9 m.
 fn rows_hold(man: &Homo) -> Result<(), String> {
     let f = Foot::of(man).map_err(|e| e.to_string())?;
     let row = usize::from(man.body().sex() == Sex::Female);
@@ -94,16 +101,30 @@ fn rows_hold(man: &Homo) -> Result<(), String> {
     let w = T_P33[row] / T_P26[row];
     let shares = [0.4 * w, 0.3 * w, 0.3 * w, (1.0 - w) * 0.8 / 1.5, (1.0 - w) * 0.7 / 1.5];
     let mut before = 0.0;
-    for k in 0..5 {
+    let cs: [f64; 5] = std::array::from_fn(|k| {
         let c = before + shares[k] / 2.0;
         before += shares[k];
+        c
+    });
+    let r = (T_DOM[row][4] / 1000.0) / (T_DOM_V[row] / 100.0);
+    close("R".into(), f.ray_2, r);
+    let a = |k: usize| {
+        let (rk, xk) = (r + T_DOM[row][k] / 1000.0, b * (0.5 - cs[k]) - b * (0.5 - cs[1]));
+        (rk * rk - xk * xk).sqrt()
+    };
+    for k in 0..5 {
+        let c = cs[k];
         let t = &f.toes[k];
         let tip = fl * T_SEAL[row][k] / T_SEAL[row][0];
+        let alpha = (a(0) - a(k)) / (a(0) - a(4));
+        let joint = bl - drop * alpha;
         close(format!("{k} share"), t.share, shares[k]);
-        close(format!("{k} along"), t.base[0], bl - drop * c);
-        close(format!("{k} across"), t.base[1], b * (0.5 - c));
+        close(format!("{k} ball line along"), t.ball_line[0], bl - drop * c);
+        close(format!("{k} across"), t.ball_line[1], b * (0.5 - c));
+        close(format!("{k} stagger"), t.stagger, alpha);
+        close(format!("{k} joint"), t.joint, joint);
         close(format!("{k} tip"), t.tip, tip);
-        close(format!("{k} free"), t.free, tip - (bl - drop * c));
+        close(format!("{k} free"), t.free, tip - joint);
     }
     for (k, h) in [T_P9, T_P10, T_P8, T_P11].into_iter().enumerate() {
         close(format!("height {k}"), f.heights[k], fl * h[row] / T_P25[row]);
@@ -132,8 +153,14 @@ fn the_median_two_are_the_texts_table() {
         let (along, across, breadth, tip, share, tip_share, heights, [d, lateral]) = table[row];
         let within = 0.006 * mm;
         for k in 0..5 {
-            near(&format!("{sex:?} {k} along"), f.toes[k].base[0], along[k] * mm, within);
-            near(&format!("{sex:?} {k} across"), f.toes[k].base[1], across[k] * mm, within);
+            near(&format!("{sex:?} {k} along"), f.toes[k].joint, along[k] * mm, within);
+            near(&format!("{sex:?} {k} ball line along"), f.toes[k].ball_line[0], BALL_LINE[row][k] * mm, within);
+            near(&format!("{sex:?} {k} moved"), f.toes[k].joint - f.toes[k].ball_line[0], MOVED[row][k] * mm, within);
+            // 1e-6, not 5e-7: the man's toe 3 is 0.13755548 printed 0.137555, 4.8e-7 from the pin
+            // (review rev-digiti/2, finding 3), so a change of 2e-8 in the corpus would break it.
+            near(&format!("{sex:?} {k} stagger"), f.toes[k].stagger, STAGGER[row][k], 1.0e-6);
+            near(&format!("{sex:?} {k} free"), f.toes[k].free, frees[row][k] * mm, within);
+            near(&format!("{sex:?} {k} across"), f.toes[k].ball_line[1], across[k] * mm, within);
             near(&format!("{sex:?} {k} breadth"), f.toes[k].share * f.breadth, breadth[k] * mm, within);
             near(&format!("{sex:?} {k} tip"), f.toes[k].tip, tip[k] * mm, within);
             near(&format!("{sex:?} {k} share"), f.toes[k].share, share[k], 5.0e-7);
@@ -151,19 +178,47 @@ fn the_median_two_are_the_texts_table() {
         near(&format!("{sex:?} lateral"), f.lateral, lateral * mm, within);
         near(&format!("{sex:?} d share"), f.drop / f.breadth, [0.298315, 0.309628][row], 5.0e-7);
         near(&format!("{sex:?} scale"), f.scale, SCALE[row], 5.0e-7);
-        near(&format!("{sex:?} hallux free"), f.toes[0].free, frees[row][0] * mm, within);
-        near(&format!("{sex:?} toe 2 free"), f.toes[1].free, frees[row][1] * mm, within);
-        near(&format!("{sex:?} toe 5 free"), f.toes[4].free, ahead[row][0] * mm, within);
-        near(&format!("{sex:?} fifth ahead of lateral"), f.toes[4].tip - f.lateral, ahead[row][1] * mm, within);
-        // Toe 2 longer from its base than the hallux (part 3: listed, not refused).
-        assert!(f.toes[1].free > f.toes[0].free, "{sex:?}");
+        near(&format!("{sex:?} fifth ahead of lateral"), f.toes[4].tip - f.lateral, ahead[row] * mm, within);
+        // Section 12, part 3: ray II's length; toe 2's joint ahead of the hallux's (a printed
+        // figure, not a relation); the hallux the longer from its joint, by 6.24; 5.97 (reported,
+        // not refused: part 9).
+        near(&format!("{sex:?} R"), f.ray_2, [128.62, 115.06][row] * mm, within);
+        near(&format!("{sex:?} toe 2 ahead of the hallux"), f.toes[1].joint - f.toes[0].joint, [1.67, 0.77][row] * mm, within);
+        assert!(f.toes[0].free > f.toes[1].free, "{sex:?}");
+        near(&format!("{sex:?} the hallux the longer from its joint"), f.toes[0].free - f.toes[1].free, [6.24, 5.97][row] * mm, within);
+        // Part 9: the first-to-fifth line's shares at toes 2 to 4 and each joint's margin ahead of it.
+        let line = [[0.315535, 0.585994, 0.818189], [0.312102, 0.579618, 0.813071]];
+        let margin = [[0.370521, 0.448439, 0.318303], [0.338949, 0.426239, 0.319809]];
+        for k in 1..4 {
+            let share = (f.toes[k].c - f.toes[0].c) / (f.toes[4].c - f.toes[0].c);
+            near(&format!("{sex:?} {k} line share"), share, line[row][k - 1], 5.0e-7);
+            // The margins as part 9 prints them, each the exact value rounded (the man's toe 2:
+            // 0.3155354 less −0.0549852 is 0.3705206, printed 0.370521).
+            near(&format!("{sex:?} {k} margin"), share - f.toes[k].stagger, margin[row][k - 1], 5.0e-7);
+        }
+        // Part 7: toes 2 to 4's joints off the line through the hallux's and the fifth's, measured
+        // square to it, ahead.
+        let (p1, p5) = ([f.toes[0].joint, f.toes[0].ball_line[1]], [f.toes[4].joint, f.toes[4].ball_line[1]]);
+        let (du, dv) = (p5[0] - p1[0], p5[1] - p1[1]);
+        for k in 1..4 {
+            // Signed so that ahead of the line (toward +u) is positive.
+            let off = ((f.toes[k].ball_line[1] - p1[1]) * du - (f.toes[k].joint - p1[0]) * dv) / (du * du + dv * dv).sqrt();
+            near(&format!("{sex:?} {k} off the hinge's line"), off, OFF_THE_LINE[row][k - 1] * mm, within);
+        }
     }
 }
+
+/// Section 12, part 3: the ball-line points' along (the old bases), the move to each joint, and
+/// `α_k`; part 7: toes 2 to 4's joints off the hinge's line ([man, woman]; mm or shares).
+const BALL_LINE: [[f64; 5]; 2] = [[196.60, 189.03, 182.53, 176.95, 172.59], [178.01, 170.93, 164.86, 159.56, 155.32]];
+const MOVED: [[f64; 5]; 2] = [[4.33, 13.58, 14.23, 8.79, -2.04], [4.05, 11.90, 12.79, 8.33, -1.98]];
+const STAGGER: [[f64; 5]; 2] = [[0.0, -0.054985, 0.137555, 0.499886, 1.0], [0.0, -0.026847, 0.153379, 0.493262, 1.0]];
+const OFF_THE_LINE: [[f64; 3]; 2] = [[10.53, 12.75, 9.05], [9.06, 11.39, 8.55]];
 
 /// Parts 2 to 5 and 7's printed tables, [man, woman] (mm or shares; `Printed`'s order).
 const PRINTED: [Printed; 2] = [
         (
-            [196.60, 189.03, 182.53, 176.95, 172.59],
+            [200.93, 202.61, 196.75, 185.75, 170.55],
             [36.41, 11.01, -10.77, -29.46, -44.10],
             [29.03, 21.77, 21.77, 15.61, 13.66],
             [271.18, 266.61, 257.11, 241.52, 222.64],
@@ -173,7 +228,7 @@ const PRINTED: [Printed; 2] = [
             [30.39, 170.55],
         ),
         (
-            [178.01, 170.93, 164.86, 159.56, 155.32],
+            [182.05, 182.82, 177.65, 167.89, 153.34],
             [33.29, 10.43, -9.17, -26.27, -39.97],
             [26.13, 19.60, 19.60, 14.61, 12.78],
             [246.29, 241.09, 233.34, 219.93, 202.70],
@@ -183,10 +238,10 @@ const PRINTED: [Printed; 2] = [
             [28.71, 153.34],
         ),
     ];
-/// Part 3's free lengths of the hallux and toe 2, and part 7's toe 5 free length and the fifth tip
-/// ahead of the lateral ball point (mm; [man, woman]).
-const FREES: [[f64; 2]; 2] = [[74.57, 77.58], [68.29, 70.16]];
-const AHEAD: [[f64; 2]; 2] = [[50.05, 52.09], [47.38, 49.35]];
+/// Section 12, part 3's free lengths from each joint, and part 7's fifth tip ahead of the lateral
+/// ball point, now one quantity with toe 5's free length (mm; [man, woman]).
+const FREES: [[f64; 5]; 2] = [[70.24, 64.00, 60.35, 55.77, 52.09], [64.24, 58.27, 55.69, 52.04, 49.35]];
+const AHEAD: [f64; 2] = [52.09, 49.35];
 /// Part 5's `s_f`, and part 2's ball points (along, across; mm), [man, woman].
 const SCALE: [f64; 2] = [1.005851, 1.010221];
 const BALLS: [[[f64; 2]; 2]; 2] = [[[200.93, 50.93], [170.55, -50.93]], [[182.05, 46.36], [153.34, -46.36]]];
@@ -225,8 +280,9 @@ fn every_foot_node_lands_where_the_foot_and_the_text_put_it() {
         ];
         for (k, d) in DIGITS.iter().enumerate() {
             let t = &f.toes[k];
-            want.push((format!("{d}.mtp"), t.base, [along[k], across[k]]));
-            want.push((format!("{d}.tip"), [t.tip, t.base[1]], [tips[k], across[k]]));
+            // Section 12, part 3: each `mtp` at its joint; each tip still on the ground at its `u`.
+            want.push((format!("{d}.mtp"), [t.joint, t.ball_line[1]], [along[k], across[k]]));
+            want.push((format!("{d}.tip"), [t.tip, t.ball_line[1]], [tips[k], across[k]]));
         }
         assert_eq!(want.iter().map(|w| w.0.clone()).collect::<Vec<_>>(), foot_parts());
         assert_eq!(out.iter().filter(|n| n.name.starts_with("foot_l.")).count(), want.len(), "{sex:?}");
@@ -300,21 +356,26 @@ fn each_foot_number_and_ray_is_the_foots_and_the_texts() {
                     ("ball_breadth_filed", cm(T_P26[row]), None),
                     ("toe_breadth_13", f.w * b, None),
                     ("toe_breadth_13_filed", cm(T_P33[row]), None),
+                    // Section 12, part 4: Parham's row 10 on the chain's numbers, and ray II's length.
+                    ("greatest_height", f.heights[1], p_mm(heights[1])),
+                    ("greatest_height_filed", cm(T_P10[row]), None),
+                    ("ray_2_length", f.ray_2, p_mm([128.62, 115.06][row])),
                 ]);
             }
-            mtp.extend([("along", t.base[0], p_mm(along[k])), ("across", t.base[1], p_mm(across[k])), ("share", t.share, p_share(shares[k])), ("breadth", t.share * b, p_mm(breadths[k])), ("turn", 0.0, None)]);
-            match k {
-                0 => mtp.extend([("height", f.heights[0], p_mm(heights[0])), ("height_filed", cm(T_P9[row]), None)]),
-                1 => mtp.extend([("height", f.heights[1], p_mm(heights[1])), ("height_filed", cm(T_P10[row]), None)]),
-                _ => {}
-            }
-            let free = match k {
-                0 | 1 => p_mm(FREES[row][k]),
-                4 => p_mm(AHEAD[row][0]),
-                _ => None,
-            };
+            mtp.extend([
+                ("along", t.joint, p_mm(along[k])),
+                ("across", t.ball_line[1], p_mm(across[k])),
+                ("share", t.share, p_share(shares[k])),
+                ("breadth", t.share * b, p_mm(breadths[k])),
+                ("turn", 0.0, None),
+                ("ball_line_along", t.ball_line[0], p_mm(BALL_LINE[row][k])),
+                ("stagger", t.stagger, p_share(STAGGER[row][k])),
+                ("stagger_filed", T_DOM[row][k] / 1000.0, None),
+            ]);
+            let free = p_mm(FREES[row][k]);
             let tip: Want = if k == 0 {
-                vec![("tip_from_heel", f.length, p_mm(tips[0])), ("free", t.free, free)]
+                // Parham's row 9 over the hallux's distal phalanx: on its tip (section 12, part 4).
+                vec![("tip_from_heel", f.length, p_mm(tips[0])), ("free", t.free, free), ("height", f.heights[0], p_mm(heights[0])), ("height_filed", cm(T_P9[row]), None)]
             } else {
                 vec![
                     ("tip_from_heel", t.tip, p_mm(tips[k])),
@@ -382,11 +443,20 @@ fn the_worked_example_lands_the_halluxs_tip_at_fl() {
         near(&format!("{sex:?} sin"), -e[1], sin, within);
         let (_, _, out) = emitted(&man);
         let node = |name: &str| out.iter().find(|n| n.name == name).unwrap_or_else(|| panic!("{name}"));
-        for (name, [t, side, across]) in [("foot_l.hallux.mtp", mtp), ("foot_l.hallux.tip", tip)] {
+        // The worked example converts the ball-line point and the tip from it (part 2, written
+        // before section 12 moved the `mtp` to its joint): the printed `t` and offsets are the
+        // conversion of those steps. The emitted nodes are the conversion of the joint's.
+        let (h, step) = (&f.toes[0], f.toes[0].tip - f.toes[0].ball_line[0]);
+        for (what, (got_t, got), [t, side, across]) in [("ball-line point", f.local([h.ball_line[0] - f.ball, h.ball_line[1], 0.0]), mtp), ("tip from it", f.local([step, 0.0, 0.0]), tip)] {
+            near(&format!("{sex:?} {what} t"), got_t, t, 2.0e-6);
+            near(&format!("{sex:?} {what} side"), got[0], side * mm, 0.006 * mm);
+            near(&format!("{sex:?} {what} across"), got[1], across * mm, 0.006 * mm);
+        }
+        for (name, (t, offset)) in [("foot_l.hallux.mtp", f.local([h.joint - f.ball, h.ball_line[1], 0.0])), ("foot_l.hallux.tip", f.local([h.tip - h.joint, 0.0, 0.0]))] {
             let n = node(name);
-            near(&format!("{sex:?} {name} t"), n.t, t, 2.0e-6);
-            near(&format!("{sex:?} {name} side"), n.offset[0], side * mm, 0.006 * mm);
-            near(&format!("{sex:?} {name} across"), n.offset[1], across * mm, 0.006 * mm);
+            near(&format!("{sex:?} {name} t"), n.t, t, 1.0e-9);
+            near(&format!("{sex:?} {name} side"), n.offset[0], offset[0], 1.0e-9);
+            near(&format!("{sex:?} {name} across"), n.offset[1], offset[1], 1.0e-9);
             assert_eq!(n.parent.as_deref(), Some(if name.ends_with("tip") { "foot_l.hallux.mtp" } else { "foot_l.tail" }));
         }
         let (s, body, out) = emitted(&man);
@@ -399,7 +469,7 @@ fn the_worked_example_lands_the_halluxs_tip_at_fl() {
         // At `FL` along the foot's axis (+Z for the left foot) and at its base's across toward the
         // medial side (−X), on the ground: 271.18 along and 36.41 across on the median man.
         near(&format!("{sex:?} the tip along from the pternion"), hallux[2] - pternion[2], f.length, 1.0e-6);
-        near(&format!("{sex:?} the tip across from the pternion"), pternion[0] - hallux[0], f.toes[0].base[1], 1.0e-6);
+        near(&format!("{sex:?} the tip across from the pternion"), pternion[0] - hallux[0], f.toes[0].ball_line[1], 1.0e-6);
         for (name, p) in at.iter().filter(|(n, _)| n.starts_with("foot_l.") && out.iter().any(|m| &m.name == *n)) {
             near(&format!("{sex:?} {name} on the ground"), p[1], heel[1], 1.0e-6);
         }
@@ -436,6 +506,7 @@ fn the_median_two_emit_the_toes_in_numbers_only() {
                 match &x.source {
                     Source::Filed(id) if id == A10_PARHAM => assert_eq!(x.sample.as_ref(), Some(&typed_parham(row)), "{} {}", n.name, x.name),
                     Source::Filed(id) if id == B10_SEAL => assert_eq!(x.sample.as_ref(), Some(&typed_seal(row)), "{} {}", n.name, x.name),
+                    Source::Filed(id) if id == B11_DOMINGUEZ => assert_eq!(x.sample.as_ref(), Some(&typed_dominguez(row)), "{} {}", n.name, x.name),
                     Source::Filed(id) => panic!("{} {}: filed under {id}", n.name, x.name),
                     _ => assert_eq!(x.sample, None),
                 }
@@ -469,6 +540,7 @@ fn each_number_carries_the_texts_label() {
         Source::Corpus(d) => format!("corpus {d}"),
         Source::Filed(id) if id == A10_PARHAM => "A10".to_owned(),
         Source::Filed(id) if id == B10_SEAL => "B10".to_owned(),
+        Source::Filed(id) if id == B11_DOMINGUEZ => "B11".to_owned(),
         Source::Filed(id) => id.clone(),
         Source::Engine => "own".to_owned(),
     };
@@ -479,7 +551,16 @@ fn each_number_carries_the_texts_label() {
         SourceRange::NotSourced => "-".to_owned(),
     };
     let mtp = |extra: &[(&'static str, &'static str, &'static str)]| {
-        let mut v = vec![("along", "own", "-"), ("across", "own", "-"), ("share", "own", "-"), ("breadth", "own", "owed fabrica.12.toe_sections"), ("turn", "own", "unresolved fabrica.12.toe_pose")];
+        let mut v = vec![
+            ("along", "own", "-"),
+            ("across", "own", "-"),
+            ("share", "own", "-"),
+            ("breadth", "own", "owed fabrica.12.toe_sections"),
+            ("turn", "own", "unresolved fabrica.12.toe_pose"),
+            ("ball_line_along", "own", "-"),
+            ("stagger", "own", "-"),
+            ("stagger_filed", "B11", "-"),
+        ];
         v.extend_from_slice(extra);
         v
     };
@@ -493,8 +574,11 @@ fn each_number_carries_the_texts_label() {
         ("ball_breadth_filed", "A10", "-"),
         ("toe_breadth_13", "A10", "range"),
         ("toe_breadth_13_filed", "A10", "-"),
+        ("greatest_height", "A10", "range"),
+        ("greatest_height_filed", "A10", "-"),
+        ("ray_2_length", "B11", "-"),
     ];
-    hallux_mtp.extend(mtp(&[("height", "A10", "range"), ("height_filed", "A10", "-")]));
+    hallux_mtp.extend(mtp(&[]));
     let table: Vec<(&str, Labels)> = vec![
         ("heel.pternion", vec![("ankle_along", "own", "-")]),
         ("ball.medial", vec![("along", "corpus ball_of_foot_length", "-"), ("across", "own", "-"), ("height", "A10", "range"), ("height_filed", "A10", "-")]),
@@ -503,8 +587,8 @@ fn each_number_carries_the_texts_label() {
             vec![("along", "A10", "-"), ("drop", "A10", "-"), ("outside_ball_filed", "A10", "-"), ("ball_length_filed", "A10", "-"), ("across", "own", "-"), ("height", "A10", "range"), ("height_filed", "A10", "-")],
         ),
         ("hallux.mtp", hallux_mtp),
-        ("hallux.tip", vec![("tip_from_heel", "corpus foot_length", "-"), ("free", "own", "owed fabrica.12.toe_joints")]),
-        ("toe_2.mtp", mtp(&[("height", "A10", "range"), ("height_filed", "A10", "-")])),
+        ("hallux.tip", vec![("tip_from_heel", "corpus foot_length", "-"), ("free", "own", "owed fabrica.12.toe_joints"), ("height", "A10", "range"), ("height_filed", "A10", "-")]),
+        ("toe_2.mtp", mtp(&[])),
         ("toe_3.mtp", mtp(&[])),
         ("toe_4.mtp", mtp(&[])),
         ("toe_5.mtp", mtp(&[])),
@@ -539,8 +623,10 @@ fn the_ranges_are_part_8s() {
         ("toe_3.tip", "tip_from_heel", false, true, [[0.80052, 1.0], [0.73785, 1.0]]),
         ("toe_4.tip", "tip_from_heel", false, true, [[0.74044, 1.0], [0.68482, 1.0]]),
         ("toe_5.tip", "tip_from_heel", false, true, [[0.69030, 0.95178], [0.62474, 1.0]]),
-        ("hallux.mtp", "height", false, false, [[0.057482, 0.105732], [0.054132, 0.105026]]),
-        ("toe_2.mtp", "height", false, false, [[0.064899, 0.124281], [0.066434, 0.122256]]),
+        // Section 12, part 4: row 9 on the hallux's tip, row 10 on the chain's numbers (listed
+        // under `hallux.mtp`), each range unchanged.
+        ("hallux.tip", "height", false, false, [[0.057482, 0.105732], [0.054132, 0.105026]]),
+        ("hallux.mtp", "greatest_height", false, false, [[0.064899, 0.124281], [0.066434, 0.122256]]),
         ("ball.medial", "height", false, false, [[0.113110, 0.176962], [0.116875, 0.177641]]),
         ("ball.lateral", "height", false, false, [[0.076766, 0.140605], [0.081608, 0.139897]]),
         ("hallux.mtp", "toe_breadth_13", true, false, [[0.552749, 0.872583], [0.560962, 0.848385]]),
@@ -629,18 +715,46 @@ fn each_relation_refuses_by_name() {
         (Faults { lateral_forward: true, ..d() }, "toe_5", "the fifth's tip ahead of the lateral ball point"),
         (Faults { toe_height_of_ball: true, ..d() }, "toe_2", "the toes below the ball"),
         (Faults { hallux_height_of_greatest: true, ..d() }, "hallux", "the hallux under the greatest toe height"),
+        // Section 12, part 9: the joints placed by Domínguez's millimetres (toe 5 at BL − 22.51
+        // against BL − 30.39); III and IV's protrusions swapped (toe 4's joint 192.56 ahead of toe
+        // 3's 190.23); toes 2 to 4 on the first-to-fifth line (strict).
+        (Faults { stagger_unshared: true, ..d() }, "toe_5", "the first and fifth joints at the protrusions"),
+        (Faults { stagger_swapped: true, ..d() }, "toe_4", "the lesser toes' joints in order"),
+        (Faults { joints_on_the_ball_line: true, ..d() }, "toe_2", "the middle joints ahead of the first-to-fifth line"),
     ] {
         match with_faults(fault, || crate::homo::plan_for(&man)) {
             Err(PlanRefused::Foot(Refused::Relation { digit: g, relation: r, .. })) => assert_eq!((g, r), (digit, relation)),
             other => panic!("{relation}: {other:?}"),
         }
     }
+    // The figures part 9 prints for two of the faults (mm, the median man).
+    let mm = 1.0e-3;
+    let f = with_faults(Faults { stagger_unshared: true, ..d() }, || Foot::of(&man)).expect_err("refused");
+    let Refused::Relation { left, right, .. } = f else { panic!("{f:?}") };
+    let ball = man.body().dimension("ball_of_foot_length").unwrap() * mm;
+    near("unshared: toe 5 behind BL", ball - left, 22.51 * mm, 0.006 * mm);
+    near("unshared: BL − drop", ball - right, 30.39 * mm, 0.006 * mm);
+    let f = with_faults(Faults { stagger_swapped: true, ..d() }, || Foot::of(&man)).expect_err("refused");
+    let Refused::Relation { left, right, .. } = f else { panic!("{f:?}") };
+    near("swapped: toe 4's joint", left, 192.56 * mm, 0.006 * mm);
+    near("swapped: toe 3's joint", right, 190.23 * mm, 0.006 * mm);
+    // `tip_of_ball`: its tip 164.97 behind `u_5` 170.55 (part 9).
+    let f = with_faults(Faults { tip_of_ball: true, ..d() }, || Foot::of(&man)).expect_err("refused");
+    let Refused::Relation { left, .. } = f else { panic!("{f:?}") };
+    near("tip of ball: toe 5's free", left, (164.97 - 170.55) * mm, 0.012 * mm);
     let said = with_faults(Faults { tip_of_ball: true, ..d() }, || crate::homo::plan_for(&man)).expect_err("refused").to_string();
     assert!(said.starts_with("the person's toes: the relation 'each tip ahead of its base' fails at the toe_5"), "{said}");
     // "The hallux the longest" is strict: a share of exactly 1 is refused (part 8, the open end).
     let mut f = Foot::of(&man).unwrap();
     f.toes[1].tip_share = 1.0;
     assert_eq!(f.check(), Err(Refused::Relation { digit: "toe_2", relation: "the hallux the longest", left: 1.0, right: 1.0 }));
+    // "The first and fifth joints at the protrusions" is a construction check at 1e-12 `BL`: the
+    // fifth joint 1e-9 `BL` off `BL` − `drop` is refused (review rev-digiti/2, finding 7: the only
+    // seeded fault that reached it was 7.88 mm off, so a tolerance of 1e-3 `BL` survived).
+    let mut f = Foot::of(&man).unwrap();
+    let fifth = f.ball - f.drop;
+    f.toes[4].joint = fifth - 1.0e-9 * f.ball;
+    assert_eq!(f.check(), Err(Refused::Relation { digit: "toe_5", relation: "the first and fifth joints at the protrusions", left: f.toes[4].joint, right: fifth }));
     // A foot with no bone is refused by name.
     let mut footless = man.clone();
     footless.bones.retain(|b| b.name != "foot_l");
@@ -707,10 +821,25 @@ fn typed_alabi(row: usize) -> Sample {
     }
 }
 
+/// Domínguez-Maldonado 2014's sample as section 12, part 4 gives it: the counts by sex are feet, so
+/// the people of each sex are `NotGiven`, the feet in the population's words.
+fn typed_dominguez(row: usize) -> Sample {
+    Sample {
+        study: "dominguez-maldonado-2014".into(),
+        population: "Seville students, 169 feet (97 men's, 72 women's) of 105 people, weight-bearing radiographs".into(),
+        sex: [Sexes::Men, Sexes::Women][row],
+        size: Size::BySex { men: Count::NotGiven, women: Count::NotGiven },
+        age: Age::Said("students, none under twenty".into()),
+        statistic: Statistic::MeasuredMean,
+        licence: Licence::CcBy,
+    }
+}
+
 #[test]
 fn the_samples_are_as_typed() {
     for row in [0, 1] {
         assert_eq!((parham_sample(row), seal_sample(row), alabi_sample(row)), (typed_parham(row), typed_seal(row), typed_alabi(row)));
+        assert_eq!(dominguez_sample(row), typed_dominguez(row));
     }
 }
 
