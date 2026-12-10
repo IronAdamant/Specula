@@ -366,6 +366,32 @@ fn random_370_is_pruned_closed() {
     kept_by_the_rules(&spec);
 }
 
+/// A tree built through a recipe is meshed with the exact weld: random_370, written as a recipe
+/// (its numbers are f32 as the recipe reads them, and its seed is the recipe's 370 taken by the
+/// part named `tree`), keeps every triangle its wood is made of and is closed. The finalize's
+/// 10 µm grid finds two of its points in one cell (measured 2026-12-10: 739 points where the
+/// exact weld keeps 741), drops 2 of its 1,410 triangles and opens 2 edges; the exact weld joins
+/// only points with the same bits.
+#[test]
+fn a_recipe_tree_is_meshed_with_the_exact_weld() {
+    let style = Style::parse(STYLE).unwrap();
+    let text = r#"{ "recipe": 1, "name": "random_370", "seed": 370, "parts": [ { "name": "tree", "material": "bark",
+        "generate": { "op": "tree", "height": 0.3788, "dbh": 0.0078, "crown_depth": 0.0106, "crown_radius": 5.434, "crown": "ellipsoid",
+          "orders": [ { "count": 35, "angle": 12.25, "angle_top": 109.32, "length": 0.9249, "aim": 108.61, "pull": 0.8748, "divergence": 41.65, "whorl": 9 },
+                      { "count": 471, "angle": 164.57, "length": 0.1549, "aim": 118.1, "pull": 0.2902, "divergence": 37.32 },
+                      { "count": 548, "angle": 149.82, "length": 1.189, "aim": 113.11, "pull": 0.436, "divergence": 111.44 } ],
+          "pipe": 2.1701, "lean": 35.58, "spread": 9.43 } } ] }"#;
+    let m = build(text, &BuildParams::new(&style)).unwrap_or_else(|e| panic!("{e:?}"));
+    // The recipe built random_370's own wood.
+    let wood = random_370().build(u64::MAX).unwrap().wood.triangle_count();
+    let said = m.extras.stats.iter().find_map(|(_, j)| j.get("wood_triangles")).and_then(|n| n.as_u64()).unwrap() as usize;
+    assert_eq!(said, wood, "the recipe did not build random_370");
+    assert_eq!(wood, 1410);
+    // Every triangle kept, and closed: the grid weld gives 1,408 and 2 open edges.
+    assert_eq!(m.lods[0].triangle_count(), wood, "a triangle of the wood was dropped when it was meshed: not the exact weld");
+    assert_eq!(m.open_edges, 0, "the wood is open when it is meshed: not the exact weld");
+}
+
 /// Each rule, met by itself: a branch shorter than the least, siblings crowded on a parent, a
 /// twig thinner than the least ring; each tree closed and every kept branch by the rules.
 #[test]
