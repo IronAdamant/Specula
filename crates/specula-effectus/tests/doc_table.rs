@@ -246,15 +246,20 @@ fn the_grammars_rows_resolve_and_its_refusals_name_the_part() {
     let ok = fontes::resolve(&lib, "J11", "J11-4", Some("Same, simplified")).unwrap();
     assert_eq!((ok.file_name.as_str(), ok.verify_name.as_str()), ("J11-fireballs-and-flames.md", "J11-fireballs-and-flames.md.verify.md"));
     assert!(ok.title.starts_with("J11: Fireballs, flames"), "{}", ok.title);
-    for (file, section, row, part) in [
-        ("J11", "J11-4", Some("ignite from about 10 kW/m²"), "row"),
-        ("J11", "J11-9", None, "section"),
-        ("R8", "C3-1", None, "file"),
-        ("J11", "J11-3", Some("Same, simplified"), "row"),
-        ("J11", "J11-4", Some("0.2"), "row"),
+    // `R8` is refused at `file` on this branch, where no file of the library has that id, and at
+    // `verify` on the working line, whose `R8-blocked-downloads-ALTERNATIVES.md` has the id `R8`
+    // and no verify file beside it (EFFECTUS.md D(2)): either part is the refusal the seed wants.
+    let r8: &[&str] = &["file", "verify"];
+    for (file, section, row, parts) in [
+        ("J11", "J11-4", Some("ignite from about 10 kW/m²"), &["row"][..]),
+        ("J11", "J11-9", None, &["section"][..]),
+        ("R8", "C3-1", None, r8),
+        ("J11", "J11-3", Some("Same, simplified"), &["row"][..]),
+        ("J11", "J11-4", Some("0.2"), &["row"][..]),
     ] {
         let r = fontes::resolve(&lib, file, section, row).expect_err("refused");
-        assert_eq!((r.file.as_str(), r.section.as_str(), r.part), (file, section, part), "{r}");
+        assert_eq!((r.file.as_str(), r.section.as_str()), (file, section), "{r}");
+        assert!(parts.contains(&r.part), "{file} / {section}: refused at {}, not one of {parts:?}: {r}", r.part);
         assert_eq!(r.row, row.unwrap_or(""));
     }
     for t in ["J11-4", "R8-C5/C5-3", "R8-C3/C3-2"] {
