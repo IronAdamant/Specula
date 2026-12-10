@@ -134,14 +134,22 @@ fn refused(path: &str, er: formae::Error) -> RecipeError {
 }
 
 /// A form's refusal, and for a refusal by a rule between its numbers the nearest value of each
-/// number the rule read that passes, moved alone ([`formae::Spec::nearest_passing`]): so that a
-/// set is mended in one step.
-fn refused_near(spec: &formae::Spec, path: &str, er: formae::Error) -> RecipeError {
-    let near = spec.nearest_passing(&er);
+/// number the rule read that builds at `detail`, moved alone ([`formae::Spec::nearest_passing`]):
+/// so that a set is mended in one step. The same for a plane figure raised: a refusal by the
+/// figure's own rules names the figure's numbers that build. The first suggestion is also the
+/// error's numbers (the given value and the one that builds).
+fn refused_near(spec: &formae::Spec, path: &str, er: formae::Error, detail: u32, holds: &dyn Fn(&formae::Spec) -> bool) -> RecipeError {
+    let near = spec.nearest_passing_where(&er, detail, holds);
+    let given = |k: &str| spec.args.has(k).then(|| spec.args.f(k));
     let mut r = refused(path, er);
+    if let Some((k, v)) = near.first() {
+        if let Some(g) = given(k) {
+            r = r.with_numbers(g, *v);
+        }
+    }
     if !near.is_empty() {
         let list: Vec<String> = near.iter().map(|(k, v)| format!("{k} {v}")).collect();
-        r.message = format!("{}. The nearest that passes, each moved alone: {}", r.message, list.join(", "));
+        r.message = format!("{}. The nearest that builds at detail {detail}, each moved alone: {}", r.message, list.join(", "));
     }
     r
 }
@@ -569,7 +577,33 @@ impl Ctx<'_> {
     }
 
     /// The raised form of `spec` that `r` (a `raise` node) asks for.
-    fn raised(&self, spec: &formae::Spec, r: &Node) -> Result<formae::ops::Solid, RecipeError> {
+    fn raised(&self, spec: &formae::Spec, r: &Node, detail: u32) -> Result<formae::ops::Solid, RecipeError> {
+        self.raise_of(spec, r)?.map_err(|er| refused_near(spec, &r.path, er, detail, &|sp| self.holds(sp, Some(r), detail)))
+    }
+
+    /// Whether `spec` (as a suggestion would set it) builds at `detail`, raised as `r` asks where
+    /// it is a plane figure, and is held to the modeller's own floor (`to_shape`): what a
+    /// suggested value must pass to pass when it is used.
+    fn holds(&self, spec: &formae::Spec, r: Option<&Node>, detail: u32) -> bool {
+        let mesh = match r {
+            Some(r) => match self.raise_of(spec, r) {
+                Ok(Ok(s)) => match s.build(detail) {
+                    Ok(m) => m,
+                    Err(_) => return false,
+                },
+                _ => return false,
+            },
+            None => match spec.build(detail) {
+                Ok(Built::Mesh(m)) => m,
+                _ => return false,
+            },
+        };
+        to_shape(&mesh, "", false).is_ok()
+    }
+
+    /// The raised form of `spec` that `r` asks for, its refusal as the library's (a field's own
+    /// refusal as the recipe's).
+    fn raise_of(&self, spec: &formae::Spec, r: &Node) -> Result<Result<formae::ops::Solid, formae::Error>, RecipeError> {
         let kind = self.str(r, "as", "slab");
         let num = |k: &str| self.num(r, k, 0.0);
         let made = match kind {
@@ -582,7 +616,7 @@ impl Ctx<'_> {
             }
             _ => raise::relief(spec, num("height")?, num("margin")?, num("plate")?),
         };
-        made.map_err(|er| refused(&r.path, er))
+        Ok(made)
     }
 
     /// A shape by name: a solid of the library, or a plane figure raised. Counted (its triangles
@@ -598,10 +632,11 @@ impl Ctx<'_> {
         let found = look_up(&n.at("form"), word, if raise_node.is_some() { FKind::Plane } else { FKind::Solid }, true)?;
         let spec = formae::Spec::of(found, &self.form_values(n, &found)?).map_err(|er| refused(&n.at("args"), er))?;
         let detail = self.form_detail(n)?;
-        let solid = raise_node.map(|r| self.raised(&spec, r)).transpose()?;
+        let solid = raise_node.map(|r| self.raised(&spec, r, detail)).transpose()?;
+        let holds = |sp: &formae::Spec| self.holds(sp, raise_node, detail);
         let (points, genus) = match &solid {
-            Some(s) => (s.count(detail).map_err(|er| refused(&n.path, er))?.points, s.genus()),
-            None => (spec.count(detail).map_err(|er| refused_near(&spec, &n.path, er))?.points, spec.genus().unwrap_or(0)),
+            Some(s) => (s.count(detail).map_err(|er| refused_near(&spec, &n.path, er, detail, &holds))?.points, s.genus()),
+            None => (spec.count(detail).map_err(|er| refused_near(&spec, &n.path, er, detail, &holds))?.points, spec.genus().unwrap_or(0)),
         };
         // (A closed mesh of V points and genus g whose faces are cut into triangles has
         // 2V − 4 + 4g of them, whatever its faces' sizes.)
@@ -616,9 +651,9 @@ impl Ctx<'_> {
             Some(s) => {
                 let left = procgen::MAX_BUILD_WORK.saturating_sub(self.tally.work.get());
                 let room = u32::try_from(left / one.max(1)).unwrap_or(u32::MAX);
-                s.with_search(room.min(s.search_builds())).build(detail).map_err(|er| refused(&n.path, er))?
+                s.with_search(room.min(s.search_builds())).build(detail).map_err(|er| refused_near(&spec, &n.path, er, detail, &holds))?
             }
-            None => match spec.build(detail).map_err(|er| refused_near(&spec, &n.path, er))? {
+            None => match spec.build(detail).map_err(|er| refused_near(&spec, &n.path, er, detail, &holds))? {
                 Built::Mesh(m) => m,
                 _ => return Err(e(&n.path, ErrorCode::Geometry, format!("'{word}' does not build to a solid"))),
             },

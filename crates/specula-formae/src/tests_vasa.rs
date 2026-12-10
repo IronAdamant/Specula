@@ -523,7 +523,7 @@ fn a_handle_is_a_part_of_its_own_with_its_ends_in_the_wall() {
 
 /// A refusal by a rule between a vessel's lengths names the rule and the numbers it read, and
 /// [`Spec::nearest_passing`] gives, for each read number that is the form's own, the nearest
-/// value of it that passes, moved alone: the set mended so builds. (Three vessels: a wall that
+/// value of it that builds at the asked detail, moved alone: the set mended so builds. (Three vessels: a wall that
 /// fills a tumbler, a floor over a bowl's rim, a mug's handle with no finger's room.)
 #[test]
 fn a_refusal_between_lengths_gives_the_nearest_value_that_passes() {
@@ -537,15 +537,15 @@ fn a_refusal_between_lengths_gives_the_nearest_value_that_passes() {
         let Error::Constraint { rule: r, values, .. } = &e else { panic!("{form}: {e}") };
         assert_eq!(*r, rule, "{form}: {e}");
         assert!(values.iter().any(|(n, _)| *n == number), "{form}: the rule read {values:?}");
-        let near = s.nearest_passing(&e);
+        let near = s.nearest_passing(&e, 64);
         let (_, v) = *near.iter().find(|(n, _)| *n == number).unwrap_or_else(|| panic!("{form}: {near:?}"));
         let mut mended: Vec<(&str, f64)> = given.iter().filter(|g| g.0 != number).copied().collect();
         mended.push((number, v));
-        assert!(spec(form, &mended).check().is_ok(), "{form}: {number} = {v} still refused");
+        assert!(spec(form, &mended).build(64).is_ok(), "{form}: {number} = {v} still refused");
         // (The nearest: a step of a millionth of the way back toward the given value is refused.)
         let given_v = given.iter().find(|g| g.0 == number).unwrap().1;
         let mut past: Vec<(&str, f64)> = given.iter().filter(|g| g.0 != number).copied().collect();
         past.push((number, v + 1e-6 * (given_v - v)));
-        assert!(spec(form, &past).check().is_err(), "{form}: {number} = {v} is not the nearest that passes");
+        assert!(spec(form, &past).build(64).is_err(), "{form}: {number} = {v} is not the nearest that builds");
     }
 }

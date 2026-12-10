@@ -383,3 +383,20 @@ fn rows_say_their_units() {
     let sector = ok("formae_list", r#"{"word": "sector"}"#).to_string();
     assert!(sector.contains("angle=") && sector.contains(" deg"), "{sector}");
 }
+
+/// Review 1 of stage 5, finding 1: `formae_get` gives, with a refusal by a rule between the
+/// numbers, the value of each number read that builds at the asked detail, and it does build
+/// (a plate whose floor fills it; a tumbler whose wall fills it, built in full).
+#[test]
+fn a_refusal_names_the_nearest_value_that_builds() {
+    for full in [false, true] {
+        let e = get_tool(&j(&format!(r#"{{"name": "tumbler", "args": {{"wall": 0.05}}, "detail": 64, "full": {full}}}"#))).expect_err("a wall that fills the tumbler");
+        let (_, list) = e.split_once("each moved alone: ").unwrap_or_else(|| panic!("no suggestion: {e}"));
+        let (_, after) = list.split_once("wall ").unwrap_or_else(|| panic!("no wall suggested: {e}"));
+        let v: f64 = after.split([',', ' ']).next().unwrap().parse().unwrap();
+        let a = ok("formae_get", &format!(r#"{{"name": "tumbler", "args": {{"wall": {v}}}, "detail": 64, "full": true}}"#));
+        assert!(a.get("built").and_then(|b| b.get("measures")).is_some(), "wall {v}: {a}");
+    }
+    let e = get_tool(&j(r#"{"name": "plate", "args": {"floor": 0.05}, "detail": 64}"#)).expect_err("a floor over the plate");
+    assert!(e.contains("each moved alone: floor ") && !e.contains("height_ratio"), "{e}");
+}

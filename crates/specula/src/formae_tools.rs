@@ -119,6 +119,25 @@ fn refusal(e: &Error) -> String {
     format!("{e} (code {})", e.code())
 }
 
+/// A form's refusal at `detail` with, for a refusal by a rule between its numbers, the value of
+/// each number the rule read that builds at that detail, moved alone
+/// ([`Spec::nearest_passing`]: at most one a parameter the word takes, so the words are bounded
+/// by the form's table).
+fn refusal_near(spec: &Spec, e: &Error, detail: u32) -> String {
+    let near = spec.nearest_passing(e, detail);
+    if near.is_empty() {
+        return refusal(e);
+    }
+    let list: Vec<String> = near.iter().map(|(k, v)| format!("{k} {v}")).collect();
+    format!("{}. The nearest that builds at detail {detail}, each moved alone: {}", refusal(e), list.join(", "))
+}
+
+/// The same suggestions as an object of numbers (`{"wall": 0.0123}`), for an answer.
+fn nearest_json(spec: &Spec, e: &Error, detail: u32) -> Option<Json> {
+    let near = spec.nearest_passing(e, detail);
+    (!near.is_empty()).then(|| Json::obj(near.into_iter().map(|(k, v)| (k, Json::from(v)))))
+}
+
 /// The canonical `args`: the given parameters in the form's own order.
 fn args_json(found: &Found, given: &[(&'static str, f64)]) -> Json {
     Json::obj(formae::params_of(found).iter().filter_map(|p| given.iter().find(|g| g.0 == p.name).map(|g| (p.name, Json::from(g.1)))))
@@ -623,7 +642,7 @@ fn get_tool(args: &Json) -> Result<Json, String> {
     if let Some(c) = formae::proportion(&spec) {
         out.push(("proportion", Json::from(c)));
     }
-    let count = spec.count(detail).map_err(|e| refusal(&e))?;
+    let count = spec.count(detail).map_err(|e| refusal_near(&spec, &e, detail))?;
     out.push(("count", Json::obj([("points", Json::from(count.points)), ("parts", Json::from(count.parts))])));
     if let Ok(Some(e)) = spec.error(detail) {
         out.push(("error_at_detail_m", Json::from(e)));
@@ -645,7 +664,11 @@ fn get_tool(args: &Json) -> Result<Json, String> {
                 Some(b)
             }
             Err(e) => {
-                out.push(("built", Json::obj([("refused", Json::from(refusal(&e)))])));
+                let mut r = vec![("refused", Json::from(refusal(&e)))];
+                if let Some(n) = nearest_json(&spec, &e, detail) {
+                    r.push(("nearest_passing", n));
+                }
+                out.push(("built", Json::obj(r)));
                 None
             }
         }
@@ -679,7 +702,7 @@ fn short_answer(found: Found, given: &[(&'static str, f64)], detail: u32, view: 
         Ok(s) => s,
         Err(e) => return Ok(Json::obj([("name", Json::from(f.name)), ("refused", Json::from(refusal(&e)))])),
     };
-    let count = spec.count(detail).map_err(|e| refusal(&e))?;
+    let count = spec.count(detail).map_err(|e| refusal_near(&spec, &e, detail))?;
     let mut out: Vec<(&'static str, Json)> = vec![
         ("name", Json::from(spec.name())),
         ("about", Json::from(f.about)),

@@ -12,6 +12,12 @@ use crate::mesh::{Mesh, SolidFault};
 use crate::solid::Make;
 use crate::{Built, Count, Measures, MAX_POINTS};
 
+/// [`Spec::nearest_passing`] tries a number's range in this many even steps (and its default).
+pub const NEAREST_STEPS: usize = 32;
+/// [`Spec::nearest_passing`] builds at most this many of those, nearest the given value first,
+/// to find one that builds.
+pub const NEAREST_TRIES: usize = 8;
+
 /// A form's parameters, resolved: every parameter of the form has its value (defaults, then an
 /// alias's presets, then what was given).
 #[derive(Clone, Debug, PartialEq)]
@@ -179,37 +185,90 @@ impl Spec {
     }
 
     /// For a refusal by one of the form's rules between its numbers ([`Error::Constraint`] from
-    /// [`Spec::check`], [`Spec::count`] or [`Spec::build`]): each number the rule read that is
-    /// one of the form's own parameters and not a whole number, with the nearest value of it,
-    /// moved alone toward its default, at which the arguments pass every rule (to a part in 1e9
-    /// of the way: halved 40 times). A number whose default with the others as given does not
-    /// pass either is left out, as is every other refusal. So an agent mends a set in one step.
-    /// Asked for, not made with every refusal: it builds the form's figure about 40 times a
-    /// number.
-    pub fn nearest_passing(&self, refusal: &Error) -> Vec<(&'static str, f64)> {
+    /// [`Spec::check`], [`Spec::count`] or [`Spec::build`] at `detail`): each number the rule
+    /// read that the caller may give by this word (an alias's own words, never a number it
+    /// fixes) and that is not a whole number, with a value of it, moved alone, at which the
+    /// arguments **build at `detail`**, so that the suggestion passes when it is used. It is
+    /// found by building, not from the rules alone: a rule between lengths has its edge where a
+    /// piece of the shape shrinks to nothing, and a value a hair inside the rule is refused by
+    /// the build (`edge_under_floor`), or crosses at that detail.
+    ///
+    /// How: of the number's default and its range in [`NEAREST_STEPS`] even steps, the values
+    /// that pass the rules are tried nearest the given value first, and the first of at most
+    /// [`NEAREST_TRIES`] that builds is the far end. The value is then halved toward the given
+    /// one 40 times on the rules (where the given value breaks a rule), and where the edge so
+    /// found does not build, 40 times more on the build. So it is the nearest value that builds
+    /// between the given value and that end (to a part in 1e12 of the way), not always the
+    /// nearest of all: a value that builds between two steps of the range, nearer than the end,
+    /// is not searched for. A number with no such value is left out, as is every other refusal
+    /// (so a profile a form takes and refuses at its defaults gets a suggestion where moving
+    /// one number alone mends it). So an agent mends a set in one step. Asked for, not made
+    /// with every refusal: it builds the form up to 80 + [`NEAREST_TRIES`] times a number.
+    pub fn nearest_passing(&self, refusal: &Error, detail: u32) -> Vec<(&'static str, f64)> {
+        self.nearest_passing_where(refusal, detail, &|_| true)
+    }
+
+    /// As [`Spec::nearest_passing`], a suggestion also passing `holds` (what the caller does with
+    /// the build after: the modeller's own floor, or a figure raised).
+    pub fn nearest_passing_where(&self, refusal: &Error, detail: u32, holds: &dyn Fn(&Spec) -> bool) -> Vec<(&'static str, f64)> {
         let Error::Constraint { values, .. } = refusal else { return Vec::new() };
-        let passes = |vals: &[f64]| (self.form.imp.geom)(&Args { params: self.args.params, vals: vals.to_vec() }).is_ok();
+        let read = |n: &str| values.iter().any(|(v, _)| *v == n);
+        let found = Found { form: self.form, alias: self.alias };
         let mut out = Vec::new();
-        for (i, p) in self.args.params.iter().enumerate() {
-            if p.integer || !values.iter().any(|(n, _)| *n == p.name) || out.iter().any(|(n, _): &(&str, f64)| *n == p.name) {
+        for word in params_of(&found) {
+            // (The form's parameters the word sets: itself, or the ones an alias ties to it.)
+            let tie = self.alias.and_then(|a| {
+                a.set.iter().find_map(|s| match s {
+                    Set::Tie { name, targets, .. } if *name == word.name => Some(*targets),
+                    _ => None,
+                })
+            });
+            let targets: Vec<usize> = match tie {
+                Some(ts) => ts.iter().filter_map(|t| self.args.params.iter().position(|p| p.name == *t)).collect(),
+                None => self.args.params.iter().position(|p| p.name == word.name).into_iter().collect(),
+            };
+            if word.integer || targets.is_empty() || !targets.iter().any(|&i| read(self.args.params[i].name)) {
                 continue;
             }
-            let mut vals = self.args.vals.clone();
-            let (mut bad, mut good) = (vals[i], p.default);
-            vals[i] = good;
-            if bad == good || !passes(&vals) {
-                continue;
-            }
-            for _ in 0..40 {
-                let mid = 0.5 * (bad + good);
-                vals[i] = mid;
-                if passes(&vals) {
-                    good = mid;
-                } else {
-                    bad = mid;
+            let given = self.args.vals[targets[0]];
+            let with = |x: f64| {
+                let mut vals = self.args.vals.clone();
+                targets.iter().for_each(|&i| vals[i] = x);
+                Spec { form: self.form, alias: self.alias, args: Args { params: self.args.params, vals } }
+            };
+            let rules = |x: f64| with(x).check().is_ok();
+            let builds = |x: f64| {
+                let s = with(x);
+                s.build(detail).is_ok() && holds(&s)
+            };
+            let steps = (0..=NEAREST_STEPS).map(|k| word.min + (word.max - word.min) * k as f64 / NEAREST_STEPS as f64);
+            let mut tries: Vec<f64> = core::iter::once(word.default).chain(steps).filter(|x| *x != given && rules(*x)).collect();
+            tries.sort_by(|a, b| (a - given).abs().total_cmp(&(b - given).abs()));
+            tries.dedup();
+            let Some(end) = tries.into_iter().take(NEAREST_TRIES).find(|x| builds(*x)) else { continue };
+            let (mut bad, mut good) = (given, end);
+            if !rules(given) {
+                for _ in 0..40 {
+                    let mid = 0.5 * (bad + good);
+                    if rules(mid) {
+                        good = mid;
+                    } else {
+                        bad = mid;
+                    }
                 }
             }
-            out.push((p.name, good));
+            if !builds(good) {
+                (bad, good) = (good, end);
+                for _ in 0..40 {
+                    let mid = 0.5 * (bad + good);
+                    if builds(mid) {
+                        good = mid;
+                    } else {
+                        bad = mid;
+                    }
+                }
+            }
+            out.push((word.name, good));
         }
         out
     }

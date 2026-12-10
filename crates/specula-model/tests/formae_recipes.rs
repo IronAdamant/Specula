@@ -460,5 +460,19 @@ fn the_pictured_vessels_build_whole_with_their_normals_outward() {
 #[test]
 fn a_refusal_between_lengths_says_the_nearest_that_passes() {
     let er = refused(&recipe(r#"{"op": "form", "form": "tumbler", "args": {"wall": 0.05}}"#));
-    assert!(er.message.contains("wall_fills_the_vessel") && er.message.contains("The nearest that passes, each moved alone: wall "), "{er}");
+    assert!(er.message.contains("wall_fills_the_vessel") && er.message.contains("The nearest that builds at detail "), "{er}");
+}
+
+/// Review 1 of stage 5, finding 1: a plane figure raised, refused by its own rule between its
+/// lengths (an astragal narrower than its bead), names the value of the number that builds, as a
+/// solid's refusal does, and that value builds raised.
+#[test]
+fn a_raised_figures_refusal_says_the_nearest_that_builds() {
+    let er = refused(&recipe(r#"{"op": "form", "form": "astragal", "args": {"width": 0.005, "height": 0.03}, "detail": 24, "raise": {"as": "slab", "thickness": 0.2}}"#));
+    let (_, after) = er.message.split_once("each moved alone: ").unwrap_or_else(|| panic!("no suggestion: {er}"));
+    let (k, v) = after.split_once(' ').unwrap();
+    let v: f64 = v.split([',', ' ']).next().unwrap().parse().unwrap();
+    let other = if k == "width" { r#""height": 0.03"# } else { r#""width": 0.005"# };
+    let text = format!(r#"{{"op": "form", "form": "astragal", "args": {{"{k}": {v}, {other}}}, "detail": 24, "raise": {{"as": "slab", "thickness": 0.2}}}}"#);
+    assert!(try_make(&recipe(&text)).is_ok(), "{k} = {v} refused again");
 }

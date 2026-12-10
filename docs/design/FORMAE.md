@@ -182,7 +182,8 @@ are, since recipes name them.
   by name sweeps along a wall): `cavetto`, `cyma_recta`, `cyma_reversa` (each S is two equal arcs
   of at most a quarter turn, point-symmetric about its middle, so its area is a polygon's; an S
   flatter than fifty to one is refused, as its arcs' centres would be too far off to keep the
-  measures' digits) and `bead` (a half disc on its back: `astragal`, `half_round`);
+  measures' digits) and `bead` (a half disc on its back: `half_round`, `reed`; the `astragal`
+  and the `ovolo` are forms of their own, with Gibbs's constructions, below);
   `arch_portal` (the wall round an arched opening); `stair_profile`; `grate` and `truss`
   (figures with holes; their border has a point level with every hole's corner on it, so a
   raise's cap between the border and the holes is cut into rectangles a bar wide, where a side
@@ -190,8 +191,8 @@ are, since recipes name them.
   across, under the mesh's floor for a ladder of a grate 65 m tall with bars of 2.5 mm);
   `banner`; `leaf` (on its stalk: a blade rounded at its base, widest where asked, and drawn out
   to a point at its tip by a convex arc and a concave one); `koch_snowflake` (depth 0 to 5) and
-  `sierpinski_carpet` (depth 1 to 3). New words for old shapes: `ovolo` and `quarter_round` (the
-  sector at 90 degrees, which is in the frame).
+  `sierpinski_carpet` (depth 1 to 3). A new word for an old shape: `quarter_round` (the sector
+  at 90 degrees, which is in the frame).
 - **Solids**: turned (a profile of lines and arcs from the axis to the axis: exact measures, a
   bounded error, an exact field): `rounded_cylinder`; the hollow vessels `cup`, `bell`, `goblet`,
   `bottle` and `vase`, each open at its mouth, its cavity part of the one profile (in from the
@@ -685,12 +686,12 @@ engine's own" says how it was chosen.
 | dish | `profile` | 3 flared (1, 3, 4, 6, 11) | MPRG section 4.3 (dishes take the bowls' profiles; inturned, the dish's own, left out) |
 | dish | `diameter`, `base_ratio`, `wall`, `floor` | 0.24 m, 0.6, 6 mm, 6 mm | the engine's own |
 | plate (alias of dish) | `height_ratio` ⅙, `profile` 3 | | MPRG p. 78: a plate is under a fifth of its rim's diameter with its upper wall everted, a word the guide keeps for post-medieval vessels. Redirected, not refused: a sixth is the middle of the plate's band within the dish's (⅐ to ⅕); a flared wall, turned out from its base, is the everted wall the machinery builds |
-| jug | `height_ratio` | 1.5 (0.2..10) | MPRG 3.1 (p. 15): slender at least 2, medium 1 to 2, squat under 1 (the lead: no jug refused for it); the default the middle of medium |
+| jug | `height_ratio` | 1.5 (0.57..10) | MPRG 3.1 (p. 15): slender at least 2, medium 1 to 2, squat under 1 (the lead: no jug refused for it); the default the middle of medium |
 | jug | `profile` | 4 rounded (1, 2, 4, 5, 6, 8, 10) | MPRG section 4.1 (cylindrical, conical, rounded, barrel-shaped, biconical as carinated, shouldered, globular; baluster, pear-shaped and waisted left out); the default the engine's own |
 | jug | `neck_ratio`, `neck_height_ratio`, `rim_angle` | 0.5, 0.2, 20° | the engine's own: the guide gives no neck's proportions (research section 8) |
 | jug | `diameter`, `base_ratio`, `turn_ratio`, `wall`, `floor`, `handle_thickness` | 0.14 m, 0.7, 0.45, 5 mm, 6 mm, 10 mm | the engine's own |
 | jug, jar | the handle's top at the middle of the neck's rise, its foot at the girth | | "from the rim or neck to the shoulder" (MPRG 3.1); the places the engine's reading |
-| jar | `height_ratio` | 1 (0.2..10) | MPRG 4.1 (p. 35): narrow over 1, medium equal, wide under; medium within 0.1, the engine's own |
+| jar | `height_ratio` | 1 (0.4..5.8) | MPRG 4.1 (p. 35): narrow over 1, medium equal, wide under; medium within 0.1, the engine's own |
 | jar | `profile` | 4 rounded (4, 6, 8, 10) | MPRG section 4.2 (rounded, biconical as carinated, shouldered, globular; cylindrical, concave-sided, flared, inturned left out) |
 | jar | `neck_ratio`, `neck_height_ratio`, `rim_angle` | 0.75, 0.08, 30° | MPRG 4.1: "wide mouth, short neck with a marked constriction"; the numbers the engine's own |
 | jar | `handles` | 0 (0..2) | MPRG 4.2: the handled jar by its number of handles; two here at most (opposed) |

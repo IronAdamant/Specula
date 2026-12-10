@@ -79,6 +79,8 @@ mod tests_stage4;
 mod tests_cap;
 #[cfg(test)]
 mod tests_vasa;
+#[cfg(test)]
+mod tests_mend;
 
 pub use anchor::{Anchor, On};
 pub use detail::{detail_for, sag, segments, DETAIL_DEFAULT, DETAIL_MAX, DETAIL_MIN};

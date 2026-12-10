@@ -839,38 +839,52 @@ fn sign_past(v: f64, err: f64) -> i32 {
 /// only past a bound on its rounding: of a sliver's two long edges, nearly parallel, the
 /// cross product is mostly rounding, and so was its share of a winding number taken by the
 /// plain triple product (a cylinder 1e-4 wide and 1e4 tall read 0.52 a hair outside its side).
-struct Sharp {
+pub(crate) struct Sharp {
     p: [P3; 3],
+    /// The corner its normal is taken across (read by the tests).
+    #[cfg_attr(not(test), allow(dead_code))]
+    k: usize,
     n: P3,
     /// Twice its area.
     a2: f64,
 }
 
 impl Sharp {
-    fn of(p: [P3; 3]) -> Self {
+    pub(crate) fn of(p: [P3; 3]) -> Self {
         // The longest edge runs from corner i to i + 1; the widest corner is across from it.
         let i = (0..3).max_by(|&a, &b| dist3(p[a], p[(a + 1) % 3]).total_cmp(&dist3(p[b], p[(b + 1) % 3]))).unwrap_or(0);
         let k = (i + 2) % 3;
         let n = cross3(sub3(p[(k + 1) % 3], p[k]), sub3(p[(k + 2) % 3], p[k]));
         let a2 = len3(n);
-        Sharp { p, n, a2: if a2.is_finite() { a2 } else { 0.0 } }
+        Sharp { p, k, n, a2: if a2.is_finite() { a2 } else { 0.0 } }
     }
 
-    /// The corner nearest `x`.
-    fn nearest(&self, x: P3) -> P3 {
+    /// The corner its normal is taken across (its two edges from there make the normal).
+    #[cfg(test)]
+    pub(crate) fn widest(&self) -> usize {
+        self.k
+    }
+
+    /// Which corner is nearest `x`.
+    pub(crate) fn nearest_index(&self, x: P3) -> usize {
         let d = self.p.map(|c| dist3(c, x));
-        self.p[if d[0] <= d[1] && d[0] <= d[2] {
+        if d[0] <= d[1] && d[0] <= d[2] {
             0
         } else if d[1] <= d[2] {
             1
         } else {
             2
-        }]
+        }
+    }
+
+    /// The corner nearest `x`.
+    fn nearest(&self, x: P3) -> P3 {
+        self.p[self.nearest_index(x)]
     }
 
     /// Which side of the triangle's plane `x` is on: 1 its front, −1 its back, 0 within the
     /// rounding of the test.
-    fn side(&self, x: P3) -> i32 {
+    pub(crate) fn side(&self, x: P3) -> i32 {
         let o = sub3(x, self.nearest(x));
         sign_past(dot3(self.n, o), 16.0 * f64::EPSILON * self.a2 * len3(o))
     }
