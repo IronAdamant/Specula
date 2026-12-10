@@ -83,6 +83,10 @@ pub const BISECTIONS: u32 = 40;
 pub const CAP: f64 = 0.4;
 /// Directions about a joint's line.
 pub const DIRECTIONS: usize = 8;
+/// The most bytes of [`Widths::answer`] (rule 15's ceiling), held by a test on the worst case
+/// the answer allows: six read joints, eight directions each, [`HOLDS_IN_ANSWER`] intervals each,
+/// every length at its longest below the cap.
+pub const ANSWER_CEILING: usize = 16_384;
 /// The most intervals of a direction's `H_k` the answer writes (rule 15's ceiling: `H_k` can
 /// hold up to 4,800); the rest are counted.
 pub const HOLDS_IN_ANSWER: usize = 4;
@@ -482,10 +486,15 @@ impl Widths {
     /// [`HOLDS_IN_ANSWER`] intervals of its `H_k` with a count of the rest) or named as an
     /// estimate with its reason and refusal; each node's width; the sibling
     /// width; the rule's bound in the values `C` ([`Tree::values_bound`]). Bounded: 16 joints, 8
-    /// directions a read joint, [`HOLDS_IN_ANSWER`] intervals a direction, 18 nodes. An infinite
-    /// length is written `null`.
+    /// directions a read joint, [`HOLDS_IN_ANSWER`] intervals a direction, 18 nodes; at most
+    /// [`ANSWER_CEILING`] bytes. An infinite length is written `null`. **`H_k` is written on
+    /// `[0, CAP]` only** (FABRICA J1): an interval's end at or past the cap is written `null`, as
+    /// the open end is, an interval that starts at or past the cap is not written and is counted in
+    /// `holds_more` (the intervals not written), and the clearance up to a band at or past the cap
+    /// is `null`; nothing is lost, as a width past the cap is refused `PastCap` anyway.
     pub fn answer(&self) -> Json {
         let mm = |m: f64| if m.is_finite() { Json::from(dmath::round_f64(m * 1e4) / 10.0) } else { Json::Null };
+        let below_cap = |m: f64| if m >= CAP { Json::Null } else { mm(m) };
         let joints = self.joints.iter().map(|j| {
             let mut f = vec![("joint", Json::from(j.def.name)), ("parent", Json::from(j.def.parent)), ("child", Json::from(j.def.child)), ("bend_deg", Json::from(j.def.bend_deg)), ("width_mm", mm(j.width))];
             match &j.status {
@@ -496,13 +505,15 @@ impl Widths {
                     f.push(("delta_mm", Json::from(dmath::round_f64(delta * 1e6) / 1e3)));
                     f.push(("c2_margins_mm", Json::arr(directions.iter().map(|d| Json::arr([mm(j.width - d.c2.0), mm(j.width - d.c2.1)])))));
                     let dirs = directions.iter().map(|d| {
+                        let written: Vec<Json> = d.holds.iter().take_while(|(lo, _)| *lo < CAP).take(HOLDS_IN_ANSWER).map(|(lo, hi)| Json::arr([mm(*lo), below_cap(*hi)])).collect();
+                        let more = d.holds.len() - written.len();
                         Json::obj([
                             ("k", Json::from(d.k as f64)),
                             ("width_mm", mm(d.width)),
                             ("ends", Json::arr(d.ends.iter().map(|(y, why)| Json::arr([mm(*y), Json::from(why.name())])))),
-                            ("clearance_mm", Json::arr([mm(d.clearance.0), mm(d.clearance.1)])),
-                            ("holds_mm", Json::arr(d.holds.iter().take(HOLDS_IN_ANSWER).map(|(lo, hi)| Json::arr([mm(*lo), mm(*hi)])))),
-                            ("holds_more", Json::from(d.holds.len().saturating_sub(HOLDS_IN_ANSWER) as f64)),
+                            ("clearance_mm", Json::arr([mm(d.clearance.0), if j.width + d.clearance.1 >= CAP { Json::Null } else { mm(d.clearance.1) }])),
+                            ("holds_mm", Json::arr(written)),
+                            ("holds_more", Json::from(more as f64)),
                         ])
                     });
                     f.push(("directions", Json::arr(dirs)));

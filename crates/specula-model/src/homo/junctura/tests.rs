@@ -276,7 +276,7 @@ fn the_answer_names_the_estimates() {
     let w = widths(&man, &man.field().unwrap()).unwrap();
     let a = w.answer();
     let text = a.to_string();
-    assert!(text.len() < 16_384, "{} bytes", text.len());
+    assert!(text.len() <= ANSWER_CEILING, "{} bytes", text.len());
     let joints = a.get("joints").and_then(|j| j.as_array()).unwrap();
     assert_eq!(joints.len(), 16);
     for j in joints {
@@ -595,6 +595,27 @@ fn the_answer_writes_four_intervals_and_counts_the_rest() {
         assert_eq!(d.get("holds_more").and_then(|m| m.as_f64()), Some(2.0), "{d}");
     }
     assert_eq!(read, 6 * DIRECTIONS);
+}
+
+/// The answer's ceiling ([`ANSWER_CEILING`], rule 15; review rev-cutis/4, finding 10) on two
+/// hand-made persons: the worst case below the cap (six read joints, eight directions each, four
+/// intervals of `H_k` written with every end a number of five characters, 4,796 more counted,
+/// every other length at its longest) and one whose intervals and clearance reach far past the
+/// cap (ends of 1e300 m: written `null`, the intervals past the cap counted). Seed: the cut at
+/// the cap removed (the second writes numbers of some 300 digits and passes the ceiling).
+#[test]
+fn the_answer_keeps_under_its_ceiling() {
+    let mut worst: Vec<(f64, f64)> = vec![(0.1001, 0.1002), (0.2001, 0.2002), (0.3001, 0.3002), (0.3991, 0.3992)];
+    worst.extend((0..4796).map(|i| (0.5 + f64::from(i), if i == 4795 { f64::INFINITY } else { 0.6 + f64::from(i) })));
+    let far = [(0.0011, 1e300), (2e300, 3e300), (4e300, f64::INFINITY)];
+    for (case, holds, clearance, written) in [("below the cap", worst.as_slice(), (0.3999, 0.000_09), 4), ("far past the cap", far.as_slice(), (0.0, 1e300), 1)] {
+        let a = synthetic(holds, clearance).answer();
+        let text = a.to_string();
+        assert!(text.len() <= ANSWER_CEILING, "{case}: {} bytes", text.len());
+        let d = a.get("joints").and_then(|j| j.as_array()).and_then(|j| j[0].get("directions")).and_then(|d| d.as_array()).map(|d| d[0].clone()).unwrap();
+        let got = (d.get("holds_mm").and_then(|h| h.as_array()).map(Vec::len), d.get("holds_more").and_then(|m| m.as_f64()));
+        assert_eq!(got, (Some(written), Some((holds.len() - written) as f64)), "{case}: {d}");
+    }
 }
 
 /// Each direction's clearance at the joint's width (J1: reported, not required), set by the

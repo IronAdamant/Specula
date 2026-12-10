@@ -2219,8 +2219,20 @@ plumbing, but its tests pin weights, so it lands after 2).
      `why` is what lies beyond `L`'s last kept sample, dropped samples skipped (J2 (b)).
      `Status::Read` carries per direction `L`'s ends with why, the clearance at `κ_j`, and
      `H_k` above `κ_C2,k`: in the answer **at most its first 4 intervals a direction and a count
-     of the rest** (rule 15: the answer's ceiling; `H_k` can hold up to 4,800 intervals). The
-     `JUMP` instrument and its counts go (review `rev-cutis/2`, finding 4); each line's longest
+     of the rest** (rule 15: the answer's ceiling; `H_k` can hold up to 4,800 intervals). **As
+     fixed (2026-12-11, the review `rev-cutis/4`, finding 10): `H_k` is written on `[0, cap]`
+     only.** An interval's end at or past the cap is written `null`, as the open end always was;
+     an interval that starts at or past the cap is not written and is counted in `holds_more`
+     (which counts every interval not written); the clearance up to a band at or past the cap
+     is `null`. Nothing is lost by the cut: a width past the cap is refused `PastCap` anyway, so
+     no interval past it can be a joint's width. Before it an end could be any finite width (the
+     4,800.000 mm of J2's example, or far more), written in full, and the answer's bytes had no
+     bound. The ceiling is the constant **`ANSWER_CEILING` = 16,384 bytes**, held by
+     `the_answer_keeps_under_its_ceiling` on two hand-made persons: the worst case below the cap
+     (six read joints, eight directions, four intervals each of five-character ends, every other
+     length at its longest; C2's margins, which the cut does not reach, at 9,999.9 mm) and one
+     whose ends reach 1e300 m (seed: the cut removed, and the second passes the ceiling).
+     The `JUMP` instrument and its counts go (review `rev-cutis/2`, finding 4); each line's longest
      step stays as a value. A refused read joint falls back as J4 states.
    - *The joint's counts, begun:* `JointWidth::counts: Option<Counts>` (`None` where the reading
      stopped before `κ_j`: `NoCrossing`, `C2PastCap`), public. **As fixed (2026-12-11, the
