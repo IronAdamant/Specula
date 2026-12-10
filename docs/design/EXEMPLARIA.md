@@ -754,7 +754,15 @@ beyond the code's own notes (`plans/wheeled.rs`, `gen/mechanism.rs`):
   ratios of the cabin, the steering's lock in degrees): a kind sets them by `mean`, since a share
   is of the size. **Suspension: none**: J22-4 gives ride frequencies and damping, and R7-6 item
   19 the 2021 F-150 Raptor's travel (14.0 in front, 15.0 in rear), the off-road class's only; no
-  travel of a car, a cart or a lorry is delivered.
+  travel of a car, a cart or a lorry is delivered. **The car is one car** (review rev-machina/2,
+  finding 5): the Corolla hatchback's wheelbase, overhangs, front track (1,530 mm), width (1,790
+  mm) and roof (1,460 mm, so `cabin_height` 0.476), Toyota's published specification, a named
+  car, as filed in R7-2G (Q29, Q33), with a lock of 35.38° (inner 41.8°, outer 30.50° against
+  Q29's 30.5°, a path of 5.20 m); the small class's average track (1.446 m, J22-1) is a
+  comparison. **The truck stands on the Isuzu NRR EV's filed front track** (65.6 in, 1.66624 m;
+  finding 6) on the engine's own 0.43 m wheel, the largest round radius whose frame clears the
+  wheels on that track at the kind's spreads (`frame_clears_wheels` holds to 0.4387 m), with a
+  lock of 41.37° (inner 46.5°, outer 37.11° against Q29's 37.1°).
 - **The plan's recipe category** (`Plan::category`, `creature` by default): a machine's is
   `machine`. A new project's style gains the role `tyre` (`scaffold.rs`, one word in its
   `"roles"` line), so every plan role resolves in it.
@@ -790,8 +798,8 @@ beyond the code's own notes (`plans/wheeled.rs`, `gen/mechanism.rs`):
   keying. What is left is the pose's own: a 20 m wheel keyed 96 times a turn reads 0.00035 of
   its speed at Froude 2 (a 6.3 s clip; a 2 m wheel 0.00019), and with root motion the travel is
   in the clip's f32 keys, 0.0008 to 0.0009 at 48 keys a turn. Measured at 48 keys a turn (the
-  check's slip against its limit): the library kinds at Froude 2, 8 and 20 at most 0.28 of it
-  (the truck at Froude 8, 0.35 against 1.25 cm/s; at Froude 20 0.49 against 1.98); bare rigs on
+  check's slip against its limit): the library kinds at Froude 2, 8 and 20 at most 0.27 of it
+  (the truck at Froude 8, 0.32 against 1.16 cm/s; at Froude 20 0.44 against 1.84); bare rigs on
   wheels of 3 mm, 1.5 cm, 5 cm, 20 cm, 2 m and 20 m at most 0.38 (the 20 m wheel at Froude 2,
   1.50 against 3.96; the 2 m wheel at Froude 20, 1.16 against 3.96; the 1.5 cm wheel at Froude
   20, 0.36 against the floor). **History:** a share of the clip's mean ground speed stood in
