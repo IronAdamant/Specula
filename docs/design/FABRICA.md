@@ -4808,9 +4808,9 @@ Celebi's rows of HG6.
 
 **The lips in depth: text item (g), first part** (2026-12-09; the lead's by hand; text only,
 **reviewed once and corrected, nothing built**). Millimetres, man; woman, the median two on the anchor as
-built; heights above the tragion, depths in front of it. Re-reviewed 2026-12-10
-(`C:/lv/lanes/rev-nerv4/22/report.md`); the fixes of that review made by a finisher and checked
-by the reviewer.
+built; heights above the tragion, depths in front of it. Reviewed again in review 22 on
+2026-12-10 (`C:/lv/lanes/rev-nerv4/22/report.md`); its fixes made by a finisher and checked in
+that review's second round (`C:/lv/lanes/rev-nerv4/22/round2.md`).
 
 *What is built.* The mouth's four middle points stand at one depth, `mouth_forward` = −2 from
 the subnasale (the engine's own): subnasale 106.37; 100.88, and the upper lip's middle
@@ -4841,8 +4841,8 @@ said on 2026-12-09; for the stomion, which lies in the cleft behind both lips, n
 filed.
 
 *Proposed* (reviewed once: the first review's report was in the reviewer's message and no file
-was kept; "build from it after these text fixes"; the eight are made here by the lead and are not
-re-reviewed; no number mismatched).
+was kept; "build from it after these text fixes"; the eight made here by the lead were
+reviewed in review 22, as the opening says; no number mismatched).
 
 - M0. *Which points these are, assumed and said.* `upper_mid` and `lower_mid` are the
   vermilion's borders in the middle (the stomion plus and minus the filed red heights; Farkas's
@@ -4870,16 +4870,18 @@ re-reviewed; no number mismatched).
   2.62 behind the pogonion. The number is `sulcus_depth` (5.4; 5.9), filed with Celebi's
   sample like the two protrusions, with the source range by the same rule, 0.40 to 10.40;
   0.90 to 10.90. What the generator accepts, the lead's choice, 2026-12-10: 0 to 0.015 m.
-- M3. *The stomion is tied to the placed lips:* 1.2 behind the rearmost of the two lips'
-  middles (the engine's own figure, today's 1.29; 1.09 at the means rounded), so that "the
-  stomion behind both lips" holds over the whole of M1's ranges by construction. A stomion
+- M3. *The stomion is tied to the placed lips:* it stands exactly `cleft_depth` behind the
+  rearmost of the two lips' middles (1.2 by default: the engine's own figure, today's 1.29;
+  1.09 at the means rounded), so that by construction, over the whole of M1's ranges, the
+  stomion is never in front of either lip, and behind both wherever `cleft_depth` is above 0
+  (at the default 1.2, on every body of the grid). A stomion
   fixed 2 behind the subnasale would fail it below about two thirds of an SD under Celebi's
   lower-lip mean. On the median two the stomion moves 0.09 forward; 0.11 back, and the mouth's
   corners with it. `mouth_forward` is no longer a number of the plan; the cleft's 1.2 is, as
   `cleft_depth` (the engine's own; what the generator accepts, the lead's choice, 2026-12-10:
   0 to 0.006 m). `upper_protrusion`, `lower_protrusion`, `sulcus_depth` and `cleft_depth`
-  replace the mouth's `forward` (which accepted −0.015 to 0.015). Nothing filed supports or rules out the 4.4; 3.7 it leaves between the upper lip's middle
-  and the stomion.
+  replace the mouth's `forward` (which accepted −0.015 to 0.015). Nothing filed supports or
+  rules out the 4.4; 3.7 it leaves between the upper lip's middle and the stomion.
 - M4. *Against the other two filed figures for the lips' front:* Young's design values have
   it 1 in front of the subnasale (each printed to a millimetre, so 0 to 3), and Robbins's
   clay about 4 (small female, large male). M1's 2.51; 1.54 lies between them.
@@ -4894,16 +4896,18 @@ re-reviewed; no number mismatched).
   item (g)'s second part, not a number's source here.
   **Settled since by C1 of the chin's part below: the chin is not moved,** and the angle is a
   comparison there; the depths printed in M1 and M2 stand.
-- Owed with it: the figures over the grid (the line's slope varies by body); what a lip
-  3.9 in front of the line does to the head's form when the face is built (DISTANCE_FIELDS
-  7.16's crease at the lips' line).
+- The figures over the grid (the line's slope varies by body) are counted in the last part
+  before section 12 ("The chin's reading and the lips' placement over the grid"). Owed with
+  it: what a lip 3.9 in front of the line does to the head's form when the face is built
+  (DISTANCE_FIELDS 7.16's crease at the lips' line).
 
 **The chin against Celebi: text item (g), second part** (2026-12-09; the lead's by hand; text
 only, nothing built; reviewed once, "build from it after these text fixes", every number
-recomputed and none mismatched; the seven fixes are made here by the lead and are not
-re-reviewed). Millimetres and degrees, man; woman, the median two on the anchor as built;
-depths in front of the tragion. Re-reviewed 2026-12-10 (`C:/lv/lanes/rev-nerv4/22/report.md`);
-the fixes of that review made by a finisher and checked by the reviewer.
+recomputed and none mismatched; the seven fixes made here by the lead were reviewed in
+review 22 on 2026-12-10, `C:/lv/lanes/rev-nerv4/22/report.md`, and its own fixes, made by a
+finisher, checked in that review's second round, `C:/lv/lanes/rev-nerv4/22/round2.md`).
+Millimetres and degrees, man; woman, the median two on the anchor as built; depths in front of
+the tragion.
 
 *What the anchor changed.* P18's row above was written before the anchor: the pogonion stood
 12.0; 11.2 behind the subnasale against Celebi's 7.1; 9.3. The menton's height comes from the
@@ -4954,8 +4958,9 @@ filed excludes a small one.
   built readings are 0.1; 0.4 SD from his means; the frame is not settled; and it would be one
   filed mean (the Norms' depth) corrected by another through the one number that has none.
   `r_ch` is one of the face's unscaled lengths (the others: the corner's and the cheek's
-  set-backs, the brow's set-back behind the sellion, the red heights, and M1's protrusions and
-  M3's cleft); it is unscaled by oversight and not by choice: scaled by the menton-to-sellion length the woman's would be 9.22 and her chin would
+  set-backs, the brow's set-back behind the sellion, the red heights, M1's protrusions, M2's
+  `sulcus_depth` and M3's cleft); it is unscaled by oversight and not by choice: scaled by the
+  menton-to-sellion length the woman's would be 9.22 and her chin would
   read −1.51 against the glabella's vertical (0.29 SD). Left until the head's form reads the
   chin's radius.
 - C2. **P18 is resolved as a reading with a range, not as a default taken:** the chin's
@@ -4989,10 +4994,10 @@ filed excludes a small one.
 
 **What research file B12 gives the chin and the lips** (2026-12-09; the research side's answer
 to request 19, filed as `docs/research/library/B12-celebi-2013-frame-landmarks-vertical.md`;
-read into this text by the lead by hand, **not reviewed, nothing built**). Millimetres and
-degrees, man; woman, the median two as built. Re-reviewed 2026-12-10
-(`C:/lv/lanes/rev-nerv4/22/report.md`); the fixes of that review made by a finisher and checked
-by the reviewer.
+read into this text by the lead by hand, **reviewed in review 22, nothing built**: review 22
+on 2026-12-10, `C:/lv/lanes/rev-nerv4/22/report.md`, its fixes made by a finisher and checked
+in its second round, `C:/lv/lanes/rev-nerv4/22/round2.md`). Millimetres and degrees, man;
+woman, the median two as built.
 
 *The frame, answered.* Celebi's horizontal is the line sella to nasion turned 7° nose-end
 down about the nasion (his Figure 1, as Legan and Burstone's analysis; the original paper
@@ -5064,11 +5069,13 @@ with the shift said. Request 19 is answered save Legan and Burstone's own text a
 heights, which the paper does not print.
 
 **The chin's reading and the lips' placement over the grid** (2026-12-09; counted by the lead
-by hand with a throwaway test over `review_grid()` on `nervus::caput::asked_points`, not kept
-and not reviewed: the coder's own grid test pins them from the built code; logs
-`C:/lv/lanes/grid-lips-chin.txt` and `grid-lips-chin-restated.txt`; millimetres, man; woman).
-Re-reviewed 2026-12-10 (`C:/lv/lanes/rev-nerv4/22/report.md`); the fixes of that review made by
-a finisher and checked by the reviewer.
+by hand with a throwaway test over `review_grid()` on `nervus::caput::asked_points`, not kept;
+recounted in review 22 on 2026-12-10 by a test of the reviewer's own, kept at
+`C:/lv/lanes/rev-nerv4/22/zz_rev22_throwaway.rs` (report `C:/lv/lanes/rev-nerv4/22/report.md`;
+its fixes made by a finisher and checked in its second round,
+`C:/lv/lanes/rev-nerv4/22/round2.md`): the coder's own grid test pins them from the built code;
+logs `C:/lv/lanes/grid-lips-chin.txt` and `grid-lips-chin-restated.txt`; millimetres, man;
+woman).
 All 4,476 bodies emit (2,232 men, 941 of them held; 2,244 women, 896 held). Every extreme
 below is the head trait at +3 or −3 on the shortest lightest or the tallest heaviest body.
 
