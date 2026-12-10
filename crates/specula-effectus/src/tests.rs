@@ -1682,6 +1682,21 @@ fn the_numbers_that_promise_more_give_more() {
     assert!(l.decal < 0.05 * d.decal, "amount 0.01 leaves {} m2 against {} m2", l.decal, d.decal);
 }
 
+/// The effect as written, for measuring, keeps its light within the light's own range (0 to
+/// `MAX_LIGHT_INTENSITY`, 1,000, as the parser holds it): an intensity of 2,000 comes back 1,000 and
+/// one below nothing comes back 0 (the look lane's second review, finding 4f: it was put back as
+/// written).
+#[test]
+fn an_effect_as_written_keeps_its_light_within_its_range() {
+    use specula_scintilla::effect::MAX_LIGHT_INTENSITY;
+    for (given, want) in [(2000.0, MAX_LIGHT_INTENSITY), (-5.0, 0.0), (7.5, 7.5)] {
+        let text = format!(r##"{{"emitters": [{{"rate": 2, "lifetime": 1, "size": 0.2, "color": "#ffffff"}}], "light": {{"color": "#ffffff", "intensity": {given}}}}}"##);
+        let e = crate::compose::parse_unrepaired(&Json::parse(&text).unwrap()).unwrap();
+        assert_eq!(e.light.map(|l| l.intensity), Some(want), "given {given}");
+    }
+    assert_eq!(MAX_LIGHT_INTENSITY, 1000.0);
+}
+
 /// The composer's own handling of a red that flashes, on an effect that does (bursts of a large
 /// saturated red ten times a second) and is the library's own: it is greyed and said. (A colour
 /// the caller gave is never greyed: `a_flash_is_blamed_on_a_given_colour_only_when_its_reset_cures_it`.)
