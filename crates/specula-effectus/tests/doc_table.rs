@@ -330,7 +330,9 @@ fn the_reviews_probe_is_answered_as_the_grammar_says() {
     let read = |n: &str| read_library(n);
     let lib = Library { names: &names, read: &read };
     const ANY: &[&str] = &["file", "verify", "section", "row"];
-    let cases: &[(&str, &str, Option<&str>, Option<&[&str]>)] = &[
+    // (file, section, row, the parts it may be refused at: None when it is accepted).
+    type Case<'a> = (&'a str, &'a str, Option<&'a str>, Option<&'a [&'a str]>);
+    let cases: &[Case] = &[
         ("J11", "C3-1", Some("Table C3-1a"), Some(&["section"])),
         ("R8-C", "C3-1", None, Some(&["file"])),
         ("R7-2", "Q1", None, Some(&["file"])),
