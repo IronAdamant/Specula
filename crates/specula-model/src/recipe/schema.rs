@@ -121,23 +121,23 @@ const OPS_ABOUT: &[(&str, &str)] = &[
     ("move", "moves it, in metres"),
     ("rotate", "turns it by degrees about X, then Y, then Z, about the origin or `pivot`"),
     ("scale", "scales it about the origin or `pivot`"),
-    ("mirror", "mirrors it across the plane where `axis` (x unless given) is 0, keeping both halves unless `keep` is false"),
-    ("array", "`count` copies, each `offset` further along"),
-    ("radial", "`count` copies round `axis` through the origin (Y unless given), spread over `angle` degrees (360: evenly round)"),
-    ("subdivide", "splits every triangle into four, `levels` times: a flat-sided shape needs it before a bend, a twist or a displacement has anything to move"),
+    ("mirror", "mirrors it across the plane `axis` = 0 (x unless given), keeping both halves unless `keep` is false"),
+    ("array", "repeats it `count` times, `offset` apart"),
+    ("radial", "repeats it `count` times round `axis` through the origin (Y unless given), over `angle` degrees (360: evenly)"),
+    ("subdivide", "splits every triangle in four, `levels` times: a bend, twist or displace moves a flat-sided shape only after it"),
     ("displace", "moves the surface along its normals by up to `amount` metres of noise, `scale` metres across"),
-    ("taper", "scales the two other coordinates along `axis` (Y unless given): by `from` at its lowest point, `to` at its highest"),
+    ("taper", "scales the other two axes along `axis` (Y unless given): by `from` at its lowest, `to` at its highest"),
     ("twist", "turns it about Y by `deg_per_m` degrees for each metre of height"),
     ("lean", "shears it: `x` and `z` metres sideways for each metre of height"),
     ("bend", "curves an upright shape toward +X, about the Z axis, by `deg_per_m` degrees for each metre of height (subdivide first)"),
-    ("weld", "merges vertices nearer than `eps` and drops the triangles that collapse"),
+    ("weld", "merges vertices nearer than `eps`, dropping collapsed triangles"),
     ("color", "paints it one colour: a palette name of the style or \"#rrggbb\""),
-    ("gradient", "a colour running `from` one `to` another along `axis`"),
-    ("bands", "bands of `colors`, each `width` metres thick, along `axis`"),
-    ("noise_tint", "lighter and darker patches, by `amount`, `scale` metres across"),
+    ("gradient", "shades it `from` one colour `to` another along `axis`"),
+    ("bands", "stripes it in `colors`, `width` metres thick, along `axis`"),
+    ("noise_tint", "mottles it by `amount`, in patches `scale` metres across"),
     ("ao", "darkens hollows and creases, by `amount`"),
     ("ground_shade", "darkens toward the ground, by `amount`, fading out by `height` metres up"),
-    ("bevel_tint", "the colour the bevels made on this part take"),
+    ("bevel_tint", "colours the bevels made on this part"),
 ];
 
 /// What each generator makes, in a few words (every name of [`GENERATORS`], held by a test): the
@@ -298,6 +298,27 @@ mod tests {
             "the first answer is {len} bytes, over {} ({SCHEMA_FIRST_BYTES} less {SCHEMA_FIRST_HEADROOM} of headroom): shorten the first answer or move detail under `of`; do not raise the ceiling",
             SCHEMA_FIRST_BYTES - SCHEMA_FIRST_HEADROOM
         );
+    }
+
+    /// Every operation's line is its name, its fields, then a sentence "It ..." whose verb is the
+    /// operation's own (a word ending in `s`, not the name of an operation or of a field): a
+    /// description that is not a verb phrase ("It `count` copies", "It bands of ...", "It the
+    /// colour ...") reads wrongly after "It" and fails here.
+    #[test]
+    fn every_operations_line_reads_as_a_sentence() {
+        let first = schema(None).unwrap();
+        let rows: Vec<&str> = first.get("ops").and_then(|v| v.as_array()).expect("no ops").iter().map(|r| r.as_str().unwrap()).collect();
+        let nouns: Vec<&str> = OPS.iter().flat_map(|(n, f)| std::iter::once(*n).chain(f.iter().map(|f| f.name))).collect();
+        assert_eq!(rows.len(), OPS.len());
+        for ((name, fields), row) in OPS.iter().zip(&rows) {
+            assert!(row.starts_with(&format!("{}. It ", line(name, fields))), "{name}: the line does not start as the frame says: {row}");
+            let what = &row[line(name, fields).len() + ". It ".len()..];
+            let verb = what.split(' ').next().unwrap_or("");
+            assert!(
+                verb.len() > 1 && verb.bytes().all(|b| b.is_ascii_lowercase()) && verb.ends_with('s') && !nouns.contains(&verb),
+                "{name}: \"It {verb} ...\" does not read as a sentence: {row}"
+            );
+        }
     }
 
     /// Every answer under `of` is under [`SCHEMA_OF_BYTES`]: every shape, operation and generator,
