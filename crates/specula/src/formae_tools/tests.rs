@@ -438,6 +438,9 @@ fn a_number_given_and_not_used_is_said_by_formae_get() {
     }
 }
 
+/// The longest answer met so far: its bytes, the answer, the numbers given.
+type Kept = (usize, Json, Vec<(&'static str, f64)>);
+
 /// Every word and alias, its numbers given or not.
 fn every_found() -> Vec<formae::Found> {
     let mut words: Vec<formae::Found> = formae::forms().iter().map(|f| formae::Found { form: f, alias: None }).collect();
@@ -483,7 +486,7 @@ fn every_word_with_every_number_given_is_answered_short() {
             let sets: Vec<Vec<(&'static str, f64)>> = (0..5)
                 .map(|k| ps.iter().map(|p| (p.name, match k { 0 => p.default, 1..=3 => long_values(p)[k - 1], _ => longest(p) })).collect())
                 .collect();
-            let mut kept: Option<(usize, Json, Vec<(&'static str, f64)>)> = None;
+            let mut kept: Option<Kept> = None;
             for given in sets {
                 let a = match get_with(&w, &given, detail, false) {
                     Ok(a) => a,
