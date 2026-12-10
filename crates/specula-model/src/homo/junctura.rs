@@ -212,6 +212,11 @@ pub struct Direction {
     /// The longest step between consecutive surface points of the window the readings use (the
     /// crossing's interval and the ramp at the greatest of the eight).
     pub delta: f64,
+    /// The longest step between consecutive surface points (no gap between them) anywhere on the
+    /// line: an instrument the reading does not use. A step far above the samples' 0.5 mm is the
+    /// line passing to another surface between two samples, which the text does not name (the
+    /// lead's text item of 2026-12-10; FABRICA section 2's step 1 names only dropped samples).
+    pub longest_anywhere: f64,
     /// Samples kept (of 801).
     pub samples: usize,
 }
@@ -586,7 +591,8 @@ fn read_direction(line: &Line, p: D3, d: D3, n: D3, k: usize, bend: (f64, f64), 
     if let Some(y) = gap_in(&samples, (yp, yc), hi) {
         return Err(NotRead::Gap { k, y });
     }
-    Ok(Partial { dir: Direction { k, radius, crossing: (yp, yc), c2: (kp, kc), width: hi, delta: 0.0, samples: samples.len() }, samples })
+    let longest_anywhere = samples.windows(2).filter(|p| p[1].j - p[0].j == 1).map(|p| norm(sub(p[1].x, p[0].x))).fold(0.0, f64::max);
+    Ok(Partial { dir: Direction { k, radius, crossing: (yp, yc), c2: (kp, kc), width: hi, delta: 0.0, longest_anywhere, samples: samples.len() }, samples })
 }
 
 /// The longest step between consecutive surface points (no gap between them) where either lies
@@ -596,8 +602,42 @@ fn longest_step(samples: &[Sample], (yp, yc): (f64, f64), kappa: f64) -> f64 {
     samples.windows(2).filter(|p| p[1].j - p[0].j == 1 && (window(&p[0]) || window(&p[1]))).map(|p| norm(sub(p[1].x, p[0].x))).fold(0.0, f64::max)
 }
 
+/// A joint's line (section 2, step 1): the joint `p`, the child bone's direction `d`, and the
+/// direction `n_k` of each of the eight.
+fn line_frame(rig: &[crate::rig::Bone], def: &JointDef) -> (D3, D3, [D3; DIRECTIONS]) {
+    let child = rig_index(def.child).unwrap_or(0);
+    let p = f64s(rig[child].head);
+    let along = sub(f64s(rig[child].tail), p);
+    let d = scale(along, 1.0 / norm(along));
+    let dz = cross(d, [0.0, 0.0, 1.0]);
+    // C8: for a bone along z, where d × z is nothing, s₁ falls back to x.
+    let s1 = if norm(dz) < 1e-9 { [1.0, 0.0, 0.0] } else { scale(dz, 1.0 / norm(dz)) };
+    let s2 = cross(s1, d);
+    let n = std::array::from_fn(|k| {
+        let (s, c) = dmath::sin_cos_f64(std::f64::consts::FRAC_PI_4 * k as f64);
+        add(scale(s1, c), scale(s2, s))
+    });
+    (p, d, n)
+}
+
 /// Reads one joint (section 2, steps 1 to 5).
 fn read_joint(flesh: &Flesh, map: &[usize], rig: &[crate::rig::Bone], def: &JointDef) -> Result<(f64, Status), NotRead> {
+    let (line, lips) = line_of(flesh, map, def);
+    let (p, d, dirs) = line_frame(rig, def);
+    let theta = def.bend_deg.to_radians();
+    let bend = dmath::sin_cos_f64(theta);
+    let tan_half = dmath::tan_f64(theta / 2.0);
+
+    let mut partials = Vec::with_capacity(DIRECTIONS);
+    for (k, &n) in dirs.iter().enumerate() {
+        partials.push(read_direction(&line, p, d, n, k, bend, tan_half)?);
+    }
+    finish_joint(partials, lips, bend)
+}
+
+/// The parts a joint's reading reads (the parent bone's own, the child subtree's) and their
+/// greatest `L` each.
+fn line_of<'a>(flesh: &'a Flesh, map: &[usize], def: &JointDef) -> (Line<'a>, (f64, f64)) {
     let (parent, child) = (rig_index(def.parent).unwrap_or(0), rig_index(def.child).unwrap_or(0));
     let in_subtree = |mut b: usize| loop {
         if b == child {
@@ -612,25 +652,11 @@ fn read_joint(flesh: &Flesh, map: &[usize], rig: &[crate::rig::Bone], def: &Join
     let subtree: Vec<usize> = (0..map.len()).filter(|&i| in_subtree(map[i])).collect();
     let lip = |set: &[usize]| set.iter().map(|&i| f64::from(flesh.part_lip(i))).fold(0.0, f64::max);
     let lips = (lip(&own), lip(&subtree));
-    let line = Line { flesh, own, subtree };
+    (Line { flesh, own, subtree }, lips)
+}
 
-    let p = f64s(rig[child].head);
-    let along = sub(f64s(rig[child].tail), p);
-    let d = scale(along, 1.0 / norm(along));
-    let dz = cross(d, [0.0, 0.0, 1.0]);
-    // C8: for a bone along z, where d × z is nothing, s₁ falls back to x.
-    let s1 = if norm(dz) < 1e-9 { [1.0, 0.0, 0.0] } else { scale(dz, 1.0 / norm(dz)) };
-    let s2 = cross(s1, d);
-    let theta = def.bend_deg.to_radians();
-    let bend = dmath::sin_cos_f64(theta);
-    let tan_half = dmath::tan_f64(theta / 2.0);
-
-    let mut partials = Vec::with_capacity(DIRECTIONS);
-    for k in 0..DIRECTIONS {
-        let (s, c) = dmath::sin_cos_f64(std::f64::consts::FRAC_PI_4 * k as f64);
-        let n = add(scale(s1, c), scale(s2, s));
-        partials.push(read_direction(&line, p, d, n, k, bend, tan_half)?);
-    }
+/// Step 5 and C6's re-check on the eight directions read.
+fn finish_joint(mut partials: Vec<Partial>, lips: (f64, f64), bend: (f64, f64)) -> Result<(f64, Status), NotRead> {
     let greatest = partials.iter().map(|q| q.dir.width).fold(0.0, f64::max);
     for q in &mut partials {
         q.dir.delta = longest_step(&q.samples, q.dir.crossing, greatest);

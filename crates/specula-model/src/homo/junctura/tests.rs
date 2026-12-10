@@ -160,6 +160,18 @@ fn median_pins(sex: Sex, at: usize) {
     let got = (greatest, chord, row);
     println!("{label} pins: {got:?}");
     assert_eq!(got, MEDIAN[at], "{label}: the pins moved");
+    // Jumps (measured 2026-12-10): none on the man; on the woman each wrist's line jumps in two
+    // directions, outside the reading's window (their chord margins are of 0.5 mm steps).
+    let field = man.field().unwrap();
+    for name in READ {
+        let j = w.joint(name).unwrap();
+        if let Status::Read { directions, .. } = &j.status {
+            if directions.iter().any(|d| d.longest_anywhere > JUMP) {
+                print_jumps(label, &man, &field, &j.def);
+            }
+        }
+    }
+    assert_eq!(jumps(&w), [[0; 6], [0, 0, 0, 0, 2, 2]][at], "{label}: the jumps moved");
 }
 
 #[test]
@@ -333,6 +345,36 @@ const FORTY: [Row; 40] = [
     ([35069, 35069, 25574, 25574, 9411, 9411], [43033, 43033, 25813, 25813, 13424, 12889, 6397, 5508, 7494, 7494], [10556, 0, 4, 0, -1, 0]),
 ];
 
+/// What the jump count takes as a jump: two consecutive samples of a read joint's line (one step
+/// of 0.5 mm apart in `y`, neither dropped) whose surface points are more than 5 mm apart, ten
+/// times the samples' step. A line that stays on one surface steps 0.50 to 1.13 mm on the median
+/// two and the forty; body 18's elbow steps about 111 mm.
+const JUMP: f64 = 0.005;
+
+/// Per read joint ([`READ`]'s order), how many of its eight directions have a jump ([`JUMP`]).
+fn jumps(w: &Widths) -> [i64; 6] {
+    READ.map(|n| match &w.joint(n).unwrap().status {
+        Status::Read { directions, .. } => directions.iter().filter(|d| d.longest_anywhere > JUMP).count() as i64,
+        Status::Estimate { .. } => -1,
+    })
+}
+
+/// The forty's jump counts ([`jumps`]), by body, measured 2026-12-10: body 18's elbows (two
+/// directions each, inside the reading's window: [`body_18s_elbow_reads_401_562_mm_a_known_fault`]),
+/// and the wrists of fifteen bodies (two directions each, outside the window: their widths'
+/// chord margins are of 0.5 mm steps). Pinned: a count that moves fails.
+const FORTY_JUMPS: [[i64; 6]; 40] = {
+    let mut j = [[0; 6]; 40];
+    let wrists = [1, 7, 8, 15, 21, 22, 24, 25, 26, 30, 32, 34, 36, 37, 39];
+    let mut i = 0;
+    while i < wrists.len() {
+        j[wrists[i]] = [0, 0, 0, 0, 2, 2];
+        i += 1;
+    }
+    j[18] = [0, 0, 2, 2, 0, 0];
+    j
+};
+
 fn forty_from(first: usize) {
     let bodies = crate::homo::facies::tests::forty();
     let mut moved = Vec::new();
@@ -344,6 +386,19 @@ fn forty_from(first: usize) {
         }
         if row != FORTY[k] {
             moved.push(format!("    {row:?}, // {k}"));
+        }
+        let jumped = jumps(&w);
+        println!("{name}: directions with a jump, by read joint {jumped:?}");
+        // Only body 18's elbows jump inside the window the reading uses.
+        for n in READ {
+            if let Status::Read { directions, .. } = &w.joint(n).unwrap().status {
+                for d in directions {
+                    assert_eq!(d.delta > JUMP, k == 18 && n.starts_with("elbow") && d.longest_anywhere > JUMP, "{name}: {n} direction {}: a jump in the window", d.k);
+                }
+            }
+        }
+        if jumped != FORTY_JUMPS[k] {
+            moved.push(format!("    jumps {jumped:?}, // {k}"));
         }
     }
     assert!(moved.is_empty(), "the forty's pins moved from {first}:\n{}", moved.join("\n"));
@@ -382,52 +437,77 @@ fn forty_bodies_35_to_39() {
     forty_from(35);
 }
 
-/// A finding, held so that it is not lost (reported to the lead; the text is silent on it).
-/// Body 18 of the forty (a woman of 1.479 m, build +2.20, shoulders −3): in directions 1 and 7
-/// of the elbow's line the surface point leaves the arm for another bone's surface between two
-/// consecutive samples (a step of about 111 mm). FABRICA section 2's step 1 names only dropped
-/// samples as gaps, so the reading goes on: C1 asks 117 mm on that step, and the chord margin
-/// `(L_U + L_V) δ` with δ the step adds 284 mm, for a width of 401.6 mm (pinned in [`FORTY`]).
-/// Every other direction reads 20.6 mm, as the other bodies' elbows do.
+/// Every jump ([`JUMP`]) on a joint's eight lines: the direction and the two samples either side,
+/// each with whose surface it is on (`nervus::cujus` with the child bone's rule, the part it names,
+/// and the part read least by `F`), printed.
+fn print_jumps(label: &str, man: &Homo, field: &Field, def: &JointDef) -> Vec<usize> {
+    let flesh = field.flesh();
+    let map = rig_map(field).unwrap();
+    let rig = figure::bones(man.body(), &man.shaping);
+    let (line, _) = line_of(flesh, &map, def);
+    let (p, d, dirs) = line_frame(&rig, def);
+    let child = field.names.iter().position(|n| n == def.child).unwrap();
+    let mut rule = crate::nervus::cujus::Rule::of(flesh, child).unwrap();
+    let bone_of = |i: usize| field.names[flesh.part_data(i).bone].clone();
+    let least = |x: D3| {
+        let v = flesh.part_values(f32s(x));
+        bone_of(v.iter().min_by(|a, b| a.1.total_cmp(&b.1)).unwrap().0)
+    };
+    let mut jumped = Vec::new();
+    for (k, &n) in dirs.iter().enumerate() {
+        let samples = line.samples(p, d, n);
+        for q in samples.windows(2).filter(|q| q[1].j - q[0].j == 1 && norm(sub(q[1].x, q[0].x)) > JUMP) {
+            jumped.push(k);
+            println!("{label}: {} direction {k}: a step of {:.1} mm", def.name, norm(sub(q[1].x, q[0].x)) * 1e3);
+            for s in q {
+                let l = rule.label(f32s(s.x), 1e-6);
+                println!(
+                    "    y {:+.1} mm, a {:.2} mm, at ({:.2}, {:.2}, {:.2}) mm: cujus ({}'s rule) {:?} naming {}; least part {}",
+                    s.y() * 1e3,
+                    s.a * 1e3,
+                    s.x[0] * 1e3,
+                    s.x[1] * 1e3,
+                    s.x[2] * 1e3,
+                    def.child,
+                    l.whose,
+                    bone_of(l.part),
+                    least(s.x)
+                );
+            }
+        }
+    }
+    jumped
+}
+
+/// **A known fault, held by a test** (the lead's decision of 2026-12-10: no rule is added; a jump
+/// of the read line to another surface is a text item of the lead's, reviewed before it is
+/// coded). Body 18 of the forty (a woman of 1.479 m, build +2.20, shoulders −3): in directions 1
+/// and 7 of the left elbow's line (3 and 5 of the right's, its mirror: left `k` is right `4 − k`)
+/// the surface point passes to another surface between two consecutive samples (a step of about
+/// 111 mm), inside the window the reading uses. FABRICA section 2's step 1 names only dropped
+/// samples as gaps, so the reading goes on: C1 asks 117.1 mm on that step, and the chord margin
+/// `(L_U + L_V) δ` with δ the step adds 284.4 mm, for a width of **401.562 mm**, pinned exactly:
+/// the test fails when it moves, up or down. Every other direction reads 20.6 mm, as the other
+/// bodies' elbows do. It prints the samples either side of each jump and whose surface each is on.
 #[test]
-fn body_18s_elbow_line_jumps_to_another_surface() {
+fn body_18s_elbow_reads_401_562_mm_a_known_fault() {
     let bodies = crate::homo::facies::tests::forty();
     let (name, man) = &bodies[18];
     let field = man.field().unwrap();
     let flesh = field.flesh();
     let map = rig_map(&field).unwrap();
     let rig = figure::bones(man.body(), &man.shaping);
-    let elbow = &JOINTS[2];
-    let j = joint_width(man, flesh, &map, &rig, elbow).unwrap();
-    let Status::Read { directions, greatest, chord, .. } = &j.status else { panic!("{name}: the elbow not read") };
-    println!("{name}: elbow {:.3} mm, greatest of eight {:.3}, chord margin {:.3}", j.width * 1e3, greatest * 1e3, chord * 1e3);
-    for d in directions {
-        println!("  k{} width {:.2} mm delta {:.3} mm", d.k, d.width * 1e3, d.delta * 1e3);
-        if d.k == 1 || d.k == 7 {
-            assert!(d.delta > 0.1 && d.width > 0.1, "{name}: direction {}: {d:?}", d.k);
-        } else {
-            assert!(d.delta < 0.002 && d.width < 0.025, "{name}: direction {}: {d:?}", d.k);
+    for (at, elbow, jumping) in [(2, &JOINTS[2], [1, 7]), (3, &JOINTS[3], [3, 5])] {
+        let j = joint_width(man, flesh, &map, &rig, elbow).unwrap();
+        let Status::Read { directions, greatest, chord, .. } = &j.status else { panic!("{name}: {} not read", elbow.name) };
+        println!("{name}: {} {:.3} mm, greatest of eight {:.3}, chord margin {:.3}", elbow.name, j.width * 1e3, greatest * 1e3, chord * 1e3);
+        assert_eq!((um(j.width), um(*greatest), um(*chord)), (401_562, 117_147, 284_415), "{name}: {}: the known fault moved", elbow.name);
+        assert_eq!(um(j.width), FORTY[18].0[at]);
+        for d in directions {
+            println!("  k{} width {:.2} mm delta {:.3} mm longest step {:.3} mm", d.k, d.width * 1e3, d.delta * 1e3, d.longest_anywhere * 1e3);
+            assert_eq!(d.longest_anywhere > JUMP, jumping.contains(&d.k), "{name}: {} direction {}", elbow.name, d.k);
+            assert_eq!(d.delta > JUMP, jumping.contains(&d.k), "{name}: {} direction {}: the jump in the window", elbow.name, d.k);
         }
+        assert_eq!(print_jumps(name, man, &field, elbow), jumping.to_vec());
     }
-    // Where the step is, and whose surface the far point is on.
-    let (upper, fore, hand) = (rig_index("upperarm_l").unwrap(), rig_index("forearm_l").unwrap(), rig_index("hand_l").unwrap());
-    let line = Line { flesh, own: (0..map.len()).filter(|&i| map[i] == upper).collect(), subtree: (0..map.len()).filter(|&i| map[i] == fore || map[i] == hand).collect() };
-    let p = f64s(rig[fore].head);
-    let along = sub(f64s(rig[fore].tail), p);
-    let d = scale(along, 1.0 / norm(along));
-    let dz = cross(d, [0.0, 0.0, 1.0]);
-    let s1 = scale(dz, 1.0 / norm(dz));
-    let s2 = cross(s1, d);
-    let (s, c) = dmath::sin_cos_f64(std::f64::consts::FRAC_PI_4);
-    let samples = line.samples(p, d, add(scale(s1, c), scale(s2, s)));
-    let step = samples.windows(2).find(|q| q[1].j - q[0].j == 1 && norm(sub(q[1].x, q[0].x)) > 0.05).expect("the step");
-    let least = |x: D3| {
-        let v = flesh.part_values(f32s(x));
-        let i = v.iter().min_by(|a, b| a.1.total_cmp(&b.1)).unwrap().0;
-        RIG[map[i]].0
-    };
-    let (near, far) = (least(step[0].x), least(step[1].x));
-    println!("  direction 1 steps at y {:.1} mm: a {:.1} -> {:.1} mm, from {near}'s surface to {far}'s", step[0].y() * 1e3, step[0].a * 1e3, step[1].a * 1e3);
-    assert!(step[1].a - step[0].a > 0.05 || step[0].a - step[1].a > 0.05);
-    assert!(![upper, fore, hand].contains(&rig_index(far).unwrap()) || ![upper, fore, hand].contains(&rig_index(near).unwrap()), "{near} -> {far}");
 }
