@@ -254,3 +254,81 @@ fn the_lattices_corners_and_centres_are_exact() {
     assert_eq!(Lattice::of([0.0; 3], [1.0; 3], &Options { g_min: 0.0, ..opts }).map(|_| ()).unwrap_err().code(), "option");
     assert_eq!(Lattice::of([0.0; 3], [2000.0; 3], &opts).map(|_| ()).unwrap_err().code(), "start_box");
 }
+
+// ---- (iv) and (v): the parts lost between samples ------------------------------------------
+
+/// The small ball's case: a ball of radius `R_SMALL` at a corner shared by eight cubes at every
+/// level (a start cubes' corner), about 10 mm from the meshed ball (radius `R_BIG`), both in the
+/// field, only the big one meshed; `T` = 1 mm, `g_min` = 0.25 mm, read with `σ` (pushed outward by
+/// `σ` where `push`).
+struct Small {
+    cover: Cover,
+    centre: D3,
+    /// `dist(c_s, M)`'s interval, every face read.
+    near: Nearest,
+}
+
+const R_SMALL: f64 = 5.0e-5;
+const R_BIG: f64 = 3.0e-3;
+
+fn small_ball(sigma: f64, push: bool) -> Small {
+    let t = 1.0e-3;
+    let opts = Options::at(t, 4.0e-3);
+    let start = ([C[0] - 4.0e-3, C[1] - 4.0e-3, C[2] - 4.0e-3], [C[0] + 0.018, C[1] + 4.0e-3, C[2] + 4.0e-3]);
+    let l = Lattice::of(start.0, start.1, &opts).unwrap_or_else(|e| panic!("{e}"));
+    let step = 1i64 << l.levels;
+    // The start cubes' corner nearest C + (13 mm, 0, 0): a corner of eight cubes at every level.
+    let target = [C[0] + 0.013, C[1], C[2]];
+    let centre = [0, 1, 2].map(|c| {
+        let j = ((target[c] - l.corner(c, 0)) / (l.g_min << l.levels) as f64 / QUANTUM).round() as i64;
+        l.corner(c, j * step)
+    });
+    let mesh = ball_mesh(R_BIG, C, 16, 32);
+    let prox = mesh.prox();
+    let lift = if push { sigma } else { 0.0 };
+    let h = |q: [f32; 3]| (norm(sub(d3(q), C)) - R_BIG).min(norm(sub(d3(q), centre)) - R_SMALL);
+    let read = |q: [f32; 3]| Value::about(h(q) + lift, sigma);
+    let slope = |o: D3| Some(if norm(sub(o, C)) - R_BIG <= norm(sub(o, centre)) - R_SMALL { sub(o, C) } else { sub(o, centre) });
+    let cover = cover_by(&Field { read: &read, slope: &slope }, &ToModel::identity(), &prox, start, &opts).unwrap_or_else(|e| panic!("{e}"));
+    let near = prox.nearest_by_every_face(centre).unwrap_or_else(|e| panic!("{}", e.code()));
+    Small { cover, centre, near }
+}
+
+/// Whether a kept cube is one of the eight about the small ball's centre at `g_min`.
+fn round_small(k: &Kept, centre: D3) -> bool {
+    k.side < 3.0e-4 && (0..3).all(|c| (k.centre[c] - centre[c]).abs() <= k.side / 2.0 + 1.0e-12)
+}
+
+/// (iv) A small ball between samples (radius 0.05 mm at a corner shared by eight cubes at every
+/// level, not meshed, about 10 mm from the meshed ball), `T` = 1 mm, `g_min` = 0.25 mm, `σ` = 0.002
+/// mm so that its inside can be certified: found, a fault, its lower reading at most its true
+/// distance (every point of the small ball lies within `dist(c_s, M) + r` of the mesh).
+#[test]
+fn a_small_ball_between_samples_is_found_as_a_fault() {
+    let s = small_ball(SIGMA_FINE, false);
+    assert!(s.near.lo > 5.0e-3, "the small ball is {} from the mesh", s.near.lo);
+    let found: Vec<&Kept> = s.cover.faults.iter().filter(|k| round_small(k, s.centre)).collect();
+    assert!(!found.is_empty(), "the small ball is lost: {} faults, {} unsettled, D' {:e}; {:?}", s.cover.faults.len(), s.cover.unsettled.len(), s.cover.d_prime, s.cover.counts);
+    let most = s.near.hi + R_SMALL;
+    for k in &found {
+        let lower = k.sample.map_or(f64::NAN, |sm| sm.lower);
+        assert!(lower <= most, "a fault reads {lower}, past the small ball's farthest {most}");
+    }
+    assert!(s.cover.d_prime >= s.near.lo - R_SMALL, "D' {} under the ball's distance {}", s.cover.d_prime, s.near.lo - R_SMALL);
+    println!("(iv) {} faults round the small ball, lower readings up to {:.6e} (its farthest {most:.6e}); D' {:.6e}; {:?}", found.len(), found.iter().map(|k| k.sample.map_or(0.0, |sm| sm.lower)).fold(0.0, f64::max), s.cover.d_prime, s.cover.counts);
+}
+
+/// (v) The same small ball under a reading pushed outward by `σ` (`F̃ = H + σ`), `σ` = 0.2 mm (the
+/// median man's): no point of it is certified inside, so it is never bracketed; the eight cubes
+/// round it are kept, unsettled, at every level (the eight at `g_min` are there), and `D′` is at
+/// least the ball's distance from the mesh (`dist(c_s, M) − r`).
+#[test]
+fn a_small_ball_under_the_push_is_kept_unsettled_and_bounded_by_d_prime() {
+    let s = small_ball(2.0e-4, true);
+    let kept: Vec<&Kept> = s.cover.unsettled.iter().filter(|k| round_small(k, s.centre)).collect();
+    assert_eq!(kept.len(), 8, "the eight cubes round the small ball: {} kept unsettled ({} faults there)", kept.len(), s.cover.faults.iter().filter(|k| round_small(k, s.centre)).count());
+    let truth = s.near.lo - R_SMALL;
+    assert!(s.cover.d_prime >= truth, "D' {} under the ball's distance {truth}", s.cover.d_prime);
+    println!("(v) the eight kept unsettled; D' {:.6e}, the ball's distance {truth:.6e}; {:?}", s.cover.d_prime, s.cover.counts);
+}
+

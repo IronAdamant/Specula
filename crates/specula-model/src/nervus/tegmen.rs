@@ -519,7 +519,8 @@ fn sampled(field: &Field, a: &ToModel, mesh: &Proximus, opts: &Options, o: [f64;
     let ends = [point(bracket.t_a), point(bracket.t_b)];
     let mid = bracket.t_a + (bracket.t_b - bracket.t_a) / 2.0;
     let middle = [0, 1, 2].map(|k| o[k] + mid * direction[k]);
-    let w = up(bracket.t_b - bracket.t_a, 1);
+    // w = |t_b − t_a|: the far end lies on either side of the centre.
+    let w = up((bracket.t_b - bracket.t_a).abs(), 1);
     let own = up(4.0 * U * (norm1(o) + 2.0 * bracket.t_a.abs().max(bracket.t_b.abs())), 2);
     let half_w = up(w / 2.0 * (1.0 + 1.0 / 1_125_899_906_842_624.0), 1);
     let reach = up(up(half_w + bracket.ends, 1) + own, 1);
