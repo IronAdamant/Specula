@@ -6550,6 +6550,14 @@ reading, said in its note).
 - "The hallux under the greatest toe height" and "the toes below the ball" read the numbers, not
   the nodes, and do not change.
 
+**The notes are owed** (review `C:/lv/lanes/rev-digiti/2/REPORT.md`, finding 4). `vinculum::Number`
+has no note field, so the notes this part gives row 9 on `hallux.tip`, row 10 on the chain's
+`greatest_height` and `ray_2_length` (what it runs between, A1) are code comments in `pes.rs` today
+and are not in the nodes' answer. They are owed by the item **a note on a node's number, in
+`nervus::vinculum`**: the same build item that owes a label for a range reported and never
+attached (section 11 (g)). Until it is built, the hallux tip's `height` of 22.13; 19.60 is a number
+an agent reads on a node at the tip with nothing saying that it is not read at the tip.
+
 *5. The interphalangeal joints: still not placed.* **Not derivable from what is filed, and not
 estimated** (decision (h) stands). Placing them forward from the MTP by Patil's bones needs a
 scale from his sample to the person, and he files no foot length and no stature; the
