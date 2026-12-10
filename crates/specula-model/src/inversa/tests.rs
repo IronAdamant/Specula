@@ -382,6 +382,10 @@ fn judge_names_why_a_face_is_not_judged() {
     assert_eq!(not(judge(&line, [0, 1, 2], 1e-3, ball)), Unjudged::NoArea);
     assert_eq!(not(judge(&p, [0, 1, 2], 0.0, ball)), Unjudged::NoStep);
     assert_eq!(not(judge(&p, [0, 1, 2], f64::NAN, ball)), Unjudged::NoStep);
+    // An infinite step is no step either (review 1, finding 3): with a bounded field it gave a
+    // verdict from the field's values at infinity.
+    let bounded = |q: V3| q[2].clamp(-1.0, 1.0) - 0.25;
+    assert_eq!(not(judge(&p, [0, 1, 2], f64::INFINITY, bounded)), Unjudged::NoStep);
     assert_eq!(not(judge(&p, [0, 1, 2], 1e-3, |_| 1.0)), Unjudged::NoSlopeAtCentroid);
     // Off its slope along the normal (a bowl, rising either way), and never crossing 0.
     assert_eq!(not(judge(&p, [0, 1, 2], 1e-3, |q| 1.0 + 0.01 * q[0] + 100.0 * q[2] * q[2])), Unjudged::NoCrossing);

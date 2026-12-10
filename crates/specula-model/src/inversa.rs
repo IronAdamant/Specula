@@ -259,7 +259,7 @@ pub enum Unjudged {
     Corner,
     /// The triangle has no area, or its normal is not finite: it faces no way.
     NoArea,
-    /// The step of the slope is not above 0 (a mesh with no extent).
+    /// The step of the slope is not a finite number above 0 (a mesh with no extent).
     NoStep,
     /// The field's slope at the centroid is zero or not finite.
     NoSlopeAtCentroid,
@@ -350,7 +350,7 @@ pub fn judge(positions: &[V3], t: [u32; 3], step: f64, field: impl Fn(V3) -> f32
     if !(an > 0.0 && an.is_finite()) {
         return Verdict::NotJudged(Unjudged::NoArea);
     }
-    if step.is_nan() || step <= 0.0 {
+    if !(step > 0.0 && step.is_finite()) {
         return Verdict::NotJudged(Unjudged::NoStep);
     }
     let mut g = slope(c);
