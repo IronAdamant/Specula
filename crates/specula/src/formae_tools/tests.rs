@@ -411,3 +411,29 @@ fn a_refusal_names_the_nearest_value_that_builds() {
     let a = ok("formae_get", &format!(r#"{{"name": "mug", "args": {{"profile": 4, "rim_ratio": {}, "base_ratio": {}}}, "detail": 64, "full": true}}"#, kv[0].1, kv[1].1));
     assert!(a.get("built").and_then(|b| b.get("measures")).is_some(), "{kv:?}: {a}");
 }
+
+/// The shape library's review 1 of stage 5, finding 5: a number given that the build does not
+/// read at its profile or part is said in both of `formae_get`'s answers, with the choice that
+/// makes it so; one that is read is not; and every word's short answer with each of its numbers
+/// given (at its default, so the unread ones are said) stays under its ceiling.
+#[test]
+fn a_number_given_and_not_used_is_said_by_formae_get() {
+    let short = ok("formae_get", r#"{"name": "mug", "args": {"profile": 1, "rim_ratio": 0.8}}"#);
+    let n = short.get("not_used").and_then(Json::as_array).unwrap_or_else(|| panic!("{short}"));
+    assert!(n.len() == 1 && n[0].as_str().is_some_and(|s| s.starts_with("rim_ratio: profile 1 (cylindrical)")), "{short}");
+    let full = ok("formae_get", r#"{"name": "mug", "args": {"profile": 1, "rim_ratio": 0.8}, "full": true}"#);
+    let n = full.get("not_used").and_then(Json::as_array).unwrap_or_else(|| panic!("{full}"));
+    assert!(n.len() == 1 && n[0].get("name").and_then(Json::as_str) == Some("rim_ratio") && n[0].get("why").and_then(Json::as_str).is_some(), "{full}");
+    for full in [false, true] {
+        let read = ok("formae_get", &format!(r#"{{"name": "mug", "args": {{"profile": 4, "rim_ratio": 0.8, "base_ratio": 0.9}}, "full": {full}}}"#));
+        assert!(read.get("not_used").is_none(), "{read}");
+    }
+    let mut words: Vec<formae::Found> = formae::forms().iter().map(|f| formae::Found { form: f, alias: None }).collect();
+    words.extend(formae::aliases().iter().map(|a| formae::find(a.name, Some(a.kind)).unwrap()));
+    for w in words {
+        let args: Vec<String> = formae::params_of(&w).iter().take(MAX_ARGS).map(|p| format!("\"{}\": {}", p.name, p.default)).collect();
+        let a = ok("formae_get", &format!(r#"{{"name": "{}", "kind": "{}", "args": {{{}}}}}"#, w.name(), w.form.kind.name(), args.join(", ")));
+        let n = a.to_string().len();
+        assert!(n <= MAX_SHORT_BYTES, "{}: {n} bytes", w.name());
+    }
+}

@@ -654,6 +654,12 @@ fn get_tool(args: &Json) -> Result<Json, String> {
     }
     let count = spec.count(detail).map_err(|e| refusal_near(&spec, &e, detail))?;
     out.push(("count", Json::obj([("points", Json::from(count.points)), ("parts", Json::from(count.parts))])));
+    // The numbers given that the build does not read here, and the choice that makes it so (the
+    // shape library's review 1 of stage 5, finding 5; bounded by the words given).
+    let unused = spec.not_used(&given.iter().map(|g| g.0).collect::<Vec<_>>());
+    if !unused.is_empty() {
+        out.push(("not_used", Json::arr(unused.iter().map(|u| Json::obj([("name", Json::from(u.name)), ("why", Json::from(u.why.clone()))])))));
+    }
     if let Ok(Some(e)) = spec.error(detail) {
         out.push(("error_at_detail_m", Json::from(e)));
     }
@@ -727,6 +733,10 @@ fn short_answer(found: Found, given: &[(&'static str, f64)], detail: u32, view: 
     ];
     if let Some(a) = found.alias {
         out.push(("alias_of", Json::from(a.of)));
+    }
+    let unused = spec.not_used(&given.iter().map(|g| g.0).collect::<Vec<_>>());
+    if !unused.is_empty() {
+        out.push(("not_used", Json::arr(unused.iter().map(|u| Json::from(format!("{}: {}", u.name, u.why))))));
     }
     if let Some(c) = formae::proportion(&spec) {
         out.push(("proportion", Json::from(c)));
