@@ -1273,7 +1273,9 @@ Build item C puts `heat_release` in place of `height` (before C, `height` stays 
   `ballistic`, `eval.rs:547`, with `fire.rs:166-179`'s numbers), without the curl noise, the
   alpha-weighted median of the tongues' tops is 0.44 m, 95% are under 0.56 m and the highest is
   0.62 m; licks reach about 0.75 m. Build item L (part 4) works out the drawn flame's 50% height, as
-  text first, and measures it over seeds 0..1023; build item C waits on it. It is `Owed`
+  text first, and measures it over seeds 0..1023; build item C waits on it. **L's text is 2.5**
+  (written, not reviewed): by its formula, at its floor of 0.1, L₀ is 0.267 to 0.277 m, and a
+  sanity run of 64 seeds reads 0.270 m; neither is the measurement. It is `Owed`
   (`fire.law.flame_length_ref`) until then, and **every figure below computed with L₀ = 1 m is
   round 1's, tagged own, pending the drawn flame's height.**
 - **What depends on L₀:** the auto default Q_auto (and so every measure at an auto heat release, and
@@ -1712,6 +1714,379 @@ item).
 Not in this list: `sound.rs`'s fire recipe (`crate::sound::fire`, called at `fire.rs:289`): a sound's
 numbers are a part of their own and an item of their own.
 
+#### 2.5 The drawn flame's height, L₀ (build item L: the text)
+
+Status: **text only, written 2026-12-11 (lane `m6-fx-flamma`), not reviewed; nothing measured or
+coded.** Every figure marked **"sanity run"** comes from a probe of 64 seeds (`C:/lv/lanes/fxl/1/`,
+removed from the tree), made only to see that the formula of (6) is not wildly off and to read the
+textures' profiles: it is not the measurement (7). Every figure marked **"by the formula"** is (6)'s
+quadrature, not measured. The code read is `fire.rs` (`make`, `sheets_of`, `hold`) and the
+constants of 2.4, Scintilla's `eval.rs` (`evaluate`, `emitter`, `particle`, `spawn`, `cap`,
+`ballistic`), `noise.rs` (`curl`, `value_noise`), `curve.rs` (`Curve::eval`, `Gradient::eval`),
+`textures.rs` (`builtin`, `flames`, `billow`, `blaze`, `levelled`, `sheet`) and the GPU's
+`particle.vert` and `particle.frag` (how a particle's texel is lit, placed and blended).
+
+**What the experiments measure.** S1's words (R8-C3/C3-2, row `Definition of flame height`):
+"experiments use the height where luminous flame is seen 50% of the time". Read as a procedure: film
+the flame from the side against a dark background; at each height z, the **intermittency** I(z) is the
+fraction of frames in which luminous flame is seen at z; the flame height is the z where I(z) = 0.5.
+The filed sources give neither the camera's nor the eye's threshold for "luminous", nor what counts as
+"at z" for a flame torn into pieces; (2) and (5) say what the engine takes for each, as its own.
+
+**(1) Which emitters are the flame.** From the composer, by emitter name:
+
+- `make` writes `bed`, `flames` (the tongues) and `licks` always, and `sheets_of` adds `sheets` when
+  b > 0, b = smoothstep(`fire.law.sheets_from`, `fire.law.sheets_to`, s) = smoothstep(2.5, 6.25, s),
+  s = `radius` / 0.16: from radius 0.4 m. The tongues' rate is `fire.flames.rate` × … × (1 − b) and
+  the licks' `fire.licks.rate` × n × (1 − b), so from s = 6.25 (radius 1 m) they are 0 and `make`'s
+  last `retain` drops them. **The flame is `bed`, `flames`, `licks` and `sheets`, those of them the
+  composition holds:** at radius 0.03, 0.08, 0.16 and 0.35 (s ≤ 2.19, b = 0) the bed, the tongues
+  and the licks; at 1.6 (s = 10, b = 1) the bed and the sheets; between 0.4 and 1 m all four.
+- **The bed is flame:** it is drawn as the flame's base (`fire.cooling.bed`: "the bed is the hottest
+  and cools little"), on the burning surface the experiments measure height from. It can decide I(z)
+  only low down (its top, by its numbers: the disc at y = 0, speed at most 0.15 m/s up for at most
+  0.45 s, half its largest quad, 0.24 m, so under 0.19 m at the default), where the tongues stand
+  anyway.
+- **Not the flame:** `head` (only with `carried`: "the burning wrap the flame leaves from",
+  `fire.head.*`): the torch's fuel glowing, not flame above it; its top is under the sphere's radius
+  plus its fastest speed times its longest life plus half its largest size, 0.55 r + 0.08 × 0.4 +
+  ½ × 1.5 r × 1.2 = 1.45 r + 0.032 m (0.148 m at the torch's radius 0.08). That is not far under
+  the torch's flame (0.157 m in the sanity run at its radius and `height` 1, without `carried`), so
+  for the torch the choice matters, and the torch is a report only (7): no number rests on it, and
+  at the default fire there is no head. `embers` (`texture` `spark`, additive, stretched): hot specks
+  carried up the plume, firebrands, not the continuous luminous flame; an ember above the flame would
+  otherwise be read as flame. `smoke`: soot, `lit`, alpha-blended, emissive 1 (it shows the scene's
+  light, it does not glow). At the default fire `embers` and `smoke` are 0 and their emitters are
+  not composed; the campfire and the bonfire set both, and the rule leaves them out there too.
+
+**(2) When a particle's point is luminous.** What a particle adds to a pixel, from `particle.frag`:
+`a = tex.a × v_color.a` and the written colour `display(v_color.rgb × tex.rgb) × a` (premultiplied;
+the blend covers what is behind by `a × (1 − additive)`), `v_color` being the evaluator's
+`Particle.color` (`eval.rs`, `particle`: the gradient's linear colour × the tint × `emissive` ×
+`intensity`, and the alpha curve × `Params.alpha`). So the light a texel (i, j) of the particle's
+flipbook frame adds over black, in linear scene light at the engine's default exposure (1,
+`specula-gpu`'s `exposure`), is
+
+  E = α_p · α_t(i, j) · Y(rgb_p ⊙ g(i, j)),
+
+with α_p and rgb_p the particle's `color[3]` and `color[0..3]`, α_t the texel's alpha (a byte over
+255: the textures are `srgb`, so their alpha is linear) and g its colour taken to linear light (Scintilla's
+`curve::srgb_to_linear`); Y the relative luminance, Y(c) = 0.2126 c_R + 0.7152 c_G + 0.0722 c_B
+(`heat.luminance`, R8-C5/C5-3). The four textures the flame uses are grey (`soft` is white), so Y
+factors: **E = P · T(i, j), P = α_p · Y(rgb_p) the particle's own, T = α_t · g the texel's.** A
+texel is **luminous when E ≥ τ**, and
+
+  **τ = 0.1** (the engine's own: `LUMINOUS_FLOOR` in the test, (8)).
+
+- *Why a floor at all, and why the engine's:* in a dark laboratory the luminous zone of a sooty
+  flame is soot glowing far above its background, and its edge is where the eye's or the camera's
+  threshold falls; S1 names no threshold. A drawn flame has no physical edge: its tongues fade by
+  their alpha curves and cool by their colour curves, so any floor cuts them somewhere, and the cut
+  is a choice.
+- *Why 0.1:* it is 10% of display white, the change of relative luminance the flash rule counts as
+  a seen change (R8-C5/C5-2, row `General flash`: "10% or more of the maximum relative luminance");
+  so a texel is luminous when it adds over black as much light as the engine's own safety rule
+  takes to be seen. Its effect on the default fire: by the evaluator's curves a tongue's P is 1.27
+  at a tenth of its life and 0.12 at four tenths (the list under "How L₀ moves with τ"), and its
+  texels' T is at most 0.89, so a tongue is luminous in about the first 40% of its life; what
+  follows, cooling to dark red-brown and fading, is the "dark wisp" `fire.rs`'s notes draw on
+  purpose, and is not luminous flame.
+- *Over a dark background, through the tone map:* in the HDR path (`display` returns linear light;
+  ACES after blending, bloom aside) one texel over black at E = 0.1 is written as aces(0.1) =
+  0.126 (ACES as `effects_light.glsl`'s `aces`); in the LDR path (`display` applies ACES to the
+  particle's colour before the blend) the texel writes α_p α_t · aces(rgb_p ⊙ g), which for the
+  hottest texels (Y about 2.75, aces 0.947) is as if τ were 2.9 times larger, and for dim ones (Y
+  0.1 to 0.3, aces 1.26 to 1.46 times Y) as if it were 0.79 to 0.68 times τ. So the LDR path reads
+  the flame as if through a floor between about 0.7 τ and 2.9 τ; the measuring reports τ / 2, 2 τ
+  and 4 τ ((7)), which bracket it.
+- *Over a lit background* (not what the experiments do, and not measured): a pixel of luminance
+  Y_bg under a particle reads (1 − a (1 − additive)) Y_bg + a · Y_disp, brighter than the background
+  only where Y_disp > (1 − additive) · Y_bg, whatever the alpha: by day a tongue's cooled tail (Y
+  about 0.21 times its grey) darkens the ground behind it (as `fire.rs`'s notes intend) and its
+  young core brightens it, and the alpha sets only how much. A flame height by day would be a
+  contrast floor on a · (Y_disp − (1 − additive) Y_bg), a second definition with the background as
+  a number; L₀ is the dark laboratory's.
+- *How L₀ moves with τ* (the measuring reports it, (7)). Sanity run (64 seeds × 64 instants, reading
+  (B)): L₀ is 0.323, 0.270, 0.208 and 0.129 m at τ = 0.05, 0.1, 0.2 and 0.4, about τ^(−0.3) near
+  τ: **halving τ raises L₀ by a fifth and doubling it lowers L₀ by a quarter, about five times the
+  whole spread over seeds** (each seed's own L₀: standard deviation 0.011 m). The floor is the
+  largest uncertainty in L₀, and it is a choice. The cause is in the numbers: a tongue's own
+  brightness P(u) = `alpha`(u) · Y(`color`(u)) · `emissive` falls fast as it cools (by the
+  evaluator's curves at the default: 1.27 at a tenth of its life, 0.58 at 0.2, 0.27 at 0.3, 0.12 at
+  0.4, 0.05 at 0.5), and a tongue is luminous only while P times its texture's brightest texel
+  (0.34 to 0.89 by frame) passes τ: so the flame's top is where the rising tongue cools under the
+  floor, and a lower floor follows it further up.
+
+**(3) Which point of a particle is its top.** Every flame emitter faces the camera with no stretch
+(`stretch` is 0 unless set; only `embers` set it) and no `facing`. Seen from the side by a level
+camera (the experiments' view), `particle.vert` places the texel at quad coordinates (q_x, q_y) =
+(x − ½, ½ − y), x and y the texel centre's place in its frame (0..1, rows top to bottom: "the quad's
+top (q.y = 0.5) shows the cell's top"), at height
+
+  z(i, j) = y_p + size · (q_x sin r + q_y cos r),
+
+y_p the particle's height (`Particle.position[1]`, the curl noise's push included), `size` its quad's
+side (`Particle.size`, "Quad side in metres") and r its rotation (`Particle.rotation`, radians: the
+quad's up is the camera's up turned by r, `right = cam_right cos r + cam_up sin r`). **A particle's
+luminous top is the highest z(i, j) over its frame's texels with T(i, j) ≥ τ / P**, and its luminous
+bottom the lowest; it has none when no texel passes. With a stretch s (not in the flame today) the
+quad is w = size + |s⊥| wide along s⊥/|s⊥|, s⊥ the stretch across the view, and q_x's term becomes
+q_x · w · (s⊥/|s⊥|)_y. **The quad's half size is not its top:** the textures' alpha falls before
+their edges, and by how much depends on τ / P:
+
+- `soft` (the bed): T = (1 − ρ²)², ρ the distance from the centre in half-sizes, so in closed form
+  the top is **y_p + (size / 2) · √(1 − √(τ / P))** (none when P ≤ τ), whatever r.
+- `flames` (the tongues): 16 frames, each two to four tongues of their own heights (`flames`: a
+  tongue's height 0.45 + 0.5 × a hash in the frame's units, faded from 0.7 to 1 of it), levelled to
+  equal cover (`levelled`, `Levels::Equal`: alpha scaled down per frame). Read from the texture
+  (sanity run, upright, r = 0), the luminous top above the centre in sides, over the 16 frames: at
+  T ≥ 0.02 a mean of 0.247 (0.026 to 0.380); at T ≥ 0.1, 0.189 (0.016 to 0.349); at T ≥ 0.4, −0.182
+  (−0.380 to 0.005); a frame's brightest texel is T = 0.34 to 0.89. **So a tongue's luminous top is
+  never more than 0.38 of its side above its centre, where the review took 0.5, and on a typical
+  frame about half that.**
+- `billow` (the licks, turned anywhere in 0..360°): round (`smooth(0.5, 0.44, ..)` cuts it at
+  half the side). At T ≥ 0.1, 0.343 of the side (0.245 to 0.443); brightest texel 0.45 to 0.76.
+- `blaze` (the sheets, frame by life, `over_life`): a body narrowing upward under a ridge of tongues
+  that drops as it ages (`top = 0.45 + 0.5 × smooth(..) − 0.12 × age`). At T ≥ 0.1, 0.085 of the
+  side (−0.224 to 0.182); its brightest texel falls from 0.92 (young) to 0.16 (old) as `levelled`'s
+  `Falling` thins it.
+- `soft` read the same way gives 0.414 at T ≥ 0.1, the closed form's √(1 − √0.1) / 2 = 0.4135.
+
+The textures are read from `textures::builtin` by texel, at their own resolution and the base level:
+the GPU's filtering and mipmaps are left out (a texel is 1/96 of the quad: under 6 mm on the default
+tongue).
+
+**(4) The curl noise enters, and is sampled.** In `particle` the noise moves the drawn position by
+c × `strength` × a × `scale`, c = `curl`(q · `frequency`, (birth + a) · `speed`, the instance's
+seed), q the particle's place before the push (its offset from the emitter; its world place when
+`carried` makes the emitter's `space` the world). So it
+enters y_p, and with it every top.
+
+- *A bound in closed form exists and is useless.* `value_noise`'s gradient has |∂v/∂x_i| < 1.875 × 2 =
+  3.75 (the quintic fade's slope is at most 30/16 = 1.875, at the cell's middle; the difference of
+  two lattice values in [−1, 1) is under 2, and the bilinear blend of four such differences no more);
+  `curl`'s vertical part is 0.7 × [0.236 (g_z − g_x) + 0.707 (g_z + g_x)] over the two fields, so
+  **|c_y| < 0.7 × (0.236 + 0.707) × 7.5 = 4.95**. For the tongues (`strength` 0.25 at the default)
+  that allows 1.24 a metres at age a: 0.62 m at half a second, more than the flame. Its typical size
+  is far smaller (sanity run: over 200,000 random places and phases, c_y's root mean square is 0.565
+  and the largest seen 2.31), but a typical size is no bound.
+- *Nor are the pushes independent.* At one instant every particle of an emitter reads one field (its
+  phase is the emitter's own time × `speed`; only the place differs), so tongues near one another are
+  pushed together: the noise both moves the tops and couples them, which (6)'s product over particles
+  does not allow.
+- *So the measuring samples it,* with the evaluator's own `curl` at every particle, over seeds (each
+  seed its own field); and it measures the fire once more with every flame emitter's `noise` set to
+  none, which is what (6) computes: the difference between the two is the noise's share of L₀,
+  reported.
+
+**(5) The statistic.** At an instant t, let **Z(t) be the highest luminous top over every flame
+particle alive** (0 when none is luminous). The intermittency is
+
+  **I(z) = the fraction of instants, over time and seeds, at which Z(t) ≥ z,**
+
+and **L₀ is the z at which I(z) = ½: the median of Z over every instant measured** (7). Why this
+and not a median over particles: the experiments ask, frame by frame, whether flame is seen at a
+height, so one instant counts once, however many tongues it has, and its tallest decides; a median of
+particles' tops (the review's alpha-weighted 0.44 m) is where a typical tongue ends, under where
+the tallest of the eighteen or so alive ends (26 a second, living 0.7 s on average), and it does
+not count instants. **Two readings of
+"seen at z", both defensible:**
+
+- **(B), as above: some luminous flame at or above z.** I_B(z) falls as z rises (a monotone
+  function of one number a frame, Z), and L₀ is a median.
+- **(A), luminous flame at z itself:** I_A(z) = the fraction of instants at which some flame
+  particle's luminous span [bottom, top] contains z. A tongue that has torn off above a gap counts at
+  its own height and not in the gap. I_A ≤ I_B at every z, so L₀ by (A) is at most L₀ by (B), and it
+  needs each particle's bottom as well (the same rule, the lowest texel), and a grid in z (7). It
+  takes a particle's luminous texels to be one span: a texture with a vertical hole (a `blaze` sheet
+  torn through) is counted as covering its hole.
+
+At the default fire the two agree (sanity run: 0.270 and 0.270 m at τ, 0.129 and 0.127 m at 4 τ:
+within the seeds' standard error). **Recommended: (B)**, the median, with (A) measured and printed
+beside it; if the measurement finds them more than two standard errors apart (7), the lead chooses
+with that number in hand, and (A) is the one that keeps S1's words.
+
+**(6) The formula, as far as it goes.** Particles of a rate-emitter are born one to a slot of
+1 / R seconds: particle i at (i + U_i) / R, U_i uniform in [0, 1) (`emitter`: `birth = (i +
+unit(id, F_JITTER)) / rate`), and each draws its life ℓ, speed v, direction, size factor ρ, start
+frame and rotation from fields of its own hash (`F_LIFE`, `F_SPEED`, `F_D1`, `F_D2`, `F_SIZE`,
+`F_FRAME`, `F_ROT`), which (6) takes as independent uniforms; θ names all of a particle's draws.
+**With the noise left out**, a particle's top at age a < ℓ is
+
+  Z_top(a; θ) = y(a) + size(a / ℓ) · ρ · S(frame(a), r; τ / P(a / ℓ)),
+
+  y(a) = v cos φ · S₁(a) + g · S₂(a), S₁ = (1 − e^(−k a)) / k, S₂ = (a − S₁) / k (`ballistic`: the
+  disc spawns at height 0; g the emitter's upward `gravity`, k its `drag`; cos φ uniform in
+  [cos `spread_deg`, 1], `cap`),
+
+  P(u) = `alpha`(u) · Y(`color`(u)) · `emissive` (the curves of `Curve::eval` and `Gradient::eval`,
+  linear between keys),
+
+S(f, r; t) the texture's support: the highest q_x sin r + q_y cos r over frame f's texels with T ≥ t
+((3)); for `flames`, frame(a) = ⌊a · `fps` + 16 · start⌋ mod 16, uniform at every age; for `billow`
+fixed and uniform; for `blaze` ⌊16 a / ℓ⌋. Let A_z(θ) be the set of ages at which Z_top ≥ z. Then
+at an instant t of the steady fire (t past the longest life), slot i has a particle above z with
+probability q_i = P(t − (i + U_i)/R ∈ A_z(θ_i)), and, the slots tiling the time line, **Σ_i q_i =
+R · E_θ |A_z(θ)| exactly, the same at every t**. Call it μ(z), summed over the flame emitters (each
+its own stream of hashes):
+
+  **μ(z) = Σ_e R_e ∫₀^(ℓ_max,e) P_θ(a < ℓ and Z_top(a; θ) ≥ z) da,**
+
+the mean number of flame particles whose top is at or above z. With the particles independent, P(no
+particle above z) = Π_i (1 − q_i), which lies between 1 − Σ q_i and e^(−Σ q_i); so
+
+  **1 − e^(−μ(z)) ≤ I_B(z) ≤ min(1, μ(z)),**
+
+and **L₀ (B) lies between the z where μ = ½ (above) and the z where μ = ln 2 = 0.693 (below)**; a
+Poisson count would sit on the lower bound. The integral over θ has no closed form (the curves are
+piecewise linear in u = a / ℓ, the support is a table of the texture), so it is evaluated by
+quadrature over the draws at each age (a deterministic sequence of draws, ages at 1/300 of the
+longest life). **What it assumes:** the noise left out ((4)); the hash's fields independent and
+uniform; reading (B), not (A); a particle's colour, size and alpha as the evaluator gives them at
+`Params::default()` and no thinning; the texture's support at the ladder of (7).
+
+**Its value for the default fire, by the formula, not measured** (4,000 draws at each of 300 ages,
+the texture's support read at 1° of rotation): at τ = 0.1, μ = ln 2 at 0.267 m and μ = ½ at 0.277 m,
+so **L₀ (B) is between 0.267 and 0.277 m**; at τ = 0.05, 0.318 to 0.328; at 0.2, 0.204 to 0.214; at
+0.4, 0.124 to 0.135. By emitter alone, μ = ln 2 at 0.096 m (the bed), 0.268 (the tongues) and 0.073
+(the licks): **the tongues decide L₀**, the bed and the licks staying under it. The sanity run
+reads 0.270 m with the noise and 0.269 m without, inside the bracket at every τ; the bed alone
+and the tongues alone read 0.096 and 0.270 (with their noise); the licks alone 0.101 with their
+noise, against the formula's 0.073: not separated by the probe (the licks' curl, 0.3 m/s over a
+short flight, is the likely cause; the measurement's runs by emitter with and without the noise
+separate it, (7)). **L₀ is about a quarter of round 1's 1 m and well under the review's 0.44 m**
+(that figure was a median of tongues' tops taken at their centre plus half their size, with no
+floor: (3) and (2) both lower it).
+
+**(7) The measuring**, so that two people get the same number:
+
+- **What is evaluated:** the composition `compose_word("fire", {"radius": r})` (every other argument
+  at its default: `height` 1, `flicker` 0.22, `smoke` and `embers` 0, `carried` false, `size` and
+  `intensity` 1, `light` on), as `Composite::effect`; `Instance::new(&effect, Params::default(),
+  seed, 0.0, Placement::at([0, 0, 0]))` with **seed = 0..1023 itself** (the instance's seed, which
+  the hashes and the curl read; not `seed_of`); `eval::evaluate` with one `EmitterPlan` an emitter,
+  `keep` 1 (no thinning: the fire as composed, not as a distance thins it) and `material` the
+  emitter's index (to tell the emitters apart), no limit on particles or work. No canvas, no GPU:
+  the particles, and each flame emitter's texture from `textures::builtin`.
+- **The instants:** t_j = T₀ + j / 16 s, j = 0..255 (16 s a seed; 262,144 instants), T₀ = 1 s at
+  the default (past the tongues' longest life, 0.9 s: every particle alive then belongs to the
+  steady stream), and at another radius T₀ = ℓ_max + 0.1 s, ℓ_max the longest life of its flame
+  emitters as composed. The step is no multiple of the tongues' slot (1/26 s) or of their flipbook
+  (2.5 frames a second).
+- **The top of each particle,** by (3), at τ: the texel set by a ladder of floors, τ / P rounded
+  down to 2^(−k/16) (the luminous set taken at most one step of 4.4% larger, never smaller); for
+  each frame and each step, the convex hull of the passing texels' centres, so that the support at
+  any r is the largest of q_x sin r + q_y cos r over the hull's corners (exact in r). The bed's
+  `soft` may use (3)'s closed form instead; the two agree to a texel.
+- **The statistic:** Z(t) for every instant; **L₀ = the median of the 262,144 Z** (the mean of the
+  two middle values when sorted). I_B(z) and, for reading (A), I_A(z) on a 1 cm grid (z_k = k cm;
+  a particle covers z_k when bottom ≤ z_k ≤ top), the 50% crossing of I_A taken linearly between the
+  last grid point at or above ½ and the next. Printed: L₀ by (B) and by (A); I_B at the heights
+  where it is 0.95, 0.75, 0.25 and 0.05; and beside them, as a comparison and not a check, McCaffrey's
+  persistent and intermittent heights (J11-4) of the auto heat release the measured L₀ gives.
+  Sanity run: I_B is 0.95 at 0.212 m, 0.75 at 0.245, 0.25 at 0.298 and 0.05 at 0.341; McCaffrey's
+  heights at 10.8 kW (Q^(2/5) = 2.593) are 0.207 m (persistent) and 0.519 m (intermittent tip):
+  the drawn flame's steady part matches the first, and its tips stop well under the second.
+- **The spread over seeds:** for each seed the median of its own 256 Z; their mean, standard
+  deviation σ_s, least and greatest. The pooled L₀'s standard error is taken as σ_s / √1024
+  (instants of one seed are correlated; seeds are not).
+- **The threshold's sensitivity:** L₀ at τ / 2, 2 τ and 4 τ (the LDR path's bracket, (2)), all seeds.
+- **The noise's share:** L₀ at τ with every flame emitter's `noise` set to `None` after composing,
+  all seeds; set beside (6)'s bracket, which it must fall in to the quadrature's own error (stated
+  by computing (6) again with twice the draws), or (6) is wrong, and said.
+- **The other radii:** 0.03, 0.08, 0.35 and 1.6 at `height` 1, each its L₀(r) by (B) and the ratio
+  L₀(r) / (L₀ · s^0.8), s = r / 0.16, against the composer's law (`fire.law.flame_length_exp`: a
+  report; nothing changes for it). 0.03 is the range's foot, not an alias (`torch` is 0.08,
+  `campfire` 0.35, `bonfire` 1.6); it may leave the range under a pending change, so it is reported
+  and nothing rests on it. And the `torch` alias as it is (`height` 1.2, `carried`: its `head`
+  left out by (1)), a report beside its row of 2.2. Sanity run, L₀(r) / (L₀ · s^0.8) with L₀ =
+  0.270: 1.06 at 0.03 (0.075 m), 1.01 at 0.08 (0.157 m), 1.006 at 0.35 (0.508 m), and **0.40 at
+  1.6** (0.676 m, where the law says 1.70 m): the tongues follow the composer's law, the bonfire's
+  sheets draw two fifths of it (a report: nothing in L changes for it; it is a finding for the
+  look, and for `flame_length` drawn at the bonfire, 2.3).
+- **By emitter alone:** L₀ with only the bed, only the tongues, only the licks counted, each with and
+  without its noise (256 seeds each), to check (6) emitter by emitter.
+- **What it costs:** the evaluator's own work (about 35 particles an instant at the default: 30 bed,
+  26 tongues and 9 licks a second times their mean lives) and the tops from the hulls. The sanity
+  run did about 72,000 instants, eight quadratures and seven texture tables in 20 s (release, one
+  thread), so at most about 0.3 ms an instant; the measurement's 3.0 million (ten runs of 262,144
+  and six by emitter of 65,536) is then at most about 15 minutes on one thread. Seeds
+  may run on threads: each seed's Z are its own, and the result is the same.
+
+**(8) What L ends with.**
+
+- **The constant.** `fire.law.flame_length_ref`, unit `m`, its value the measured L₀ by the reading
+  the lead chooses, rounded to the millimetre; times "s^0.8: the default flame the law scales";
+  source `Own("the drawn default flame's 50% height: the median, over seeds 0..1023 and 256
+  instants each, of the highest luminous point of the bed, the tongues and the licks, luminous at
+  0.1 of display white over black (EFFECTUS.md 2.5)")`: a property of the engine's own drawing, not
+  a filed number. It replaces item B's `Owed` row of the same name (B's test 4 asserts that row: L
+  rewrites that test to hold the owed-row machinery on another row or a test entry, and says so),
+  and until C nothing in the composer reads it (the light stays at `fire.light.offset`'s 0.6 h).
+- **Recomputed with it, each "pending L's measurement" until the number exists:** in 2.2, the table's
+  columns "Natural L" and "Q_auto" at all six radii (and its heading's "with L₀ = 1 m"), and Q^(2/5)/D
+  with them; the torch's paragraph (its flame 1.2 × L₀ × 0.5^0.8 and its heat release 26.4 kW, with
+  its Q^(2/5)/D 23.2) and the alias bullet's 26.4 kW and `height_ratio` 1.199; the paragraph
+  "Beside round 1's 79.9 kW", which L settles; the range (0.288 and 979,550 kW, so 0.25..1,000,000,
+  and where it leaves the law's validity: radius 1.62 m, Q^(2/5)/D 6.48 at 5 m, 33,834 kW, `height`
+  0.376); the hold's example (`height_ratio` 7.03 / L₀, the flame drawn 3 L₀); `size`'s example
+  (25,256 kW and 10.0 m against 11,178 kW and 6.31 m); in 2.3, the column "At the defaults" of
+  `heat_release` (79.9), `flame_length` (1.00 and 18.0), `flame_persistent` (0.461),
+  `flame_intermittent` (1.153) and `ignites_thin_within` (0.309 to 0.618), and the bonfire's
+  paragraph (11,180 kW, 6.31 m, 3.65 to 7.31 m); and in 4, C's tests 1 (26.4 kW, 1.199), 3 (Q_auto
+  at the six radii), 7 (Q_auto at radius 0.16 and `size` 10) and 8 (at radius 0.16 and 5,793 kW the
+  held flame drawn). Not changed: `flame_length` of a heat release given (the law alone), the
+  puffing frequencies, `light_reach` (it reads `height_ratio`, 1 at the defaults), the colour
+  temperatures. **One consequence to read before C:** Q_auto's Q^(2/5)/D is (3.125 L₀ s^(−0.2) +
+  1.02) / 0.23, at least 7 only while L₀ s^(−0.2) ≥ 0.189 m; at radius 5 (s^(−0.2) = 0.502) the
+  auto default leaves the law's validity when L₀ < 0.376 m. With the sanity run's 0.270 m (by
+  2.2's formula, not written into its tables): Q_auto at the default 10.8 kW (Q^(2/5)/D 8.1), and
+  every auto fire above radius 0.95 m under 7 (s^(−0.2) < 0.189 / 0.270), the bonfire at 6.75. So
+  if the measurement lands near the sanity run, **every large auto fire is outside the range the
+  law's source states**, which `flame_length`'s `outside` then says at every default radius above
+  0.95 m, the bonfire's among them: the lead decides before C whether that stands (the range read
+  as the source's caution, which J11 never confirmed [16]), or τ is lowered, or C's auto default is
+  held to the range.
+- **The test** (`crates/specula-effectus/tests/flamma.rs`, `the_drawn_default_flame_is_l0`): the
+  default fire composed and evaluated as in (7), over **seeds 0..63 and 64 instants each, t = 1 +
+  j / 8 s** (4,096 instants; a step twice the measurement's, so the instants of a seed are less
+  alike), by the reading the lead chose, with `LUMINOUS_FLOOR` = 0.1 and (7)'s top rule; it asserts
+  **|L_test − `fire.law.flame_length_ref`| ≤ 0.010 m**. The tolerance from the spread: each seed's
+  own L₀ varies with a standard deviation σ_s (sanity run: 0.011 m over 64 instants), so a sample of
+  64 seeds has a standard error of about σ_s / √64 = 0.0014 m; 0.010 m is seven of them, room for
+  the texel ladder and for the step's difference, and the measurement checks it: it computes
+  L_test too and reports L_test − L₀, which must be within two standard errors (0.003 m), or the
+  test's sample is made larger, never its tolerance. Sanity run: four disjoint samples of 16 seeds
+  × 32 instants each read 0.270, 0.274, 0.270 and 0.268 m. **The seed that makes it fail:**
+  `fire.flames.speed` (2, 3) written (2.2, 3.3), a tenth faster: L₀ 0.292 m in the sanity run,
+  +0.022 m, over twice the tolerance. A second, weaker: `fire.flames.lifetime` (0.5, 0.9) written
+  (0.55, 0.99): 0.285 m, +0.015 m. What it does not hold: τ itself (a floor 10% higher moves L₀ by
+  about −0.009 m by the τ^(−0.3) of (2), inside the tolerance), which stands written in the
+  constant's source and in the test, read against this text by the reviewer; and the other radii
+  (reports). Its cost: 4,096 instants and the flames, billow and soft textures' tables, in a debug
+  test; not measured (the coder measures it and says so).
+
+**Where the item's words and the code part** (for the lead):
+
+- The item cites `ballistic` at `eval.rs:547`; on this branch it is at `eval.rs:603` (547 is
+  `turn`). Cited here by name.
+- The item lists the radii 0.03, 0.08, 0.35 and 1.6 as "the aliases' radii"; 0.03 is the range's
+  foot, not an alias (`torch` 0.08, `campfire` 0.35, `bonfire` 1.6, `brazier` the default).
+- "Which point of a particle is its top (the review took its centre plus half its size)": the
+  textures make it less, by (3)'s profiles; this text takes the texel, not the quad.
+- "Luminous ... its alpha and its glow against a named threshold": here the floor is on the product
+  of the particle's alpha and glow with its texel's alpha and grey, E = P · T; a floor on the
+  particle alone (P ≥ τ) would count the quad's corners, where the texture is transparent.
+- 2.3's `flame_length` drawn is "held to the flame actually drawn only at the default radius": by
+  the sanity run the tongues follow L₀ s^0.8 within 6% from 0.03 to 0.35 m, and the bonfire's
+  sheets draw 0.40 of it, which 2.3 should say once measured.
+
+**Not settled here, for the lead:** the reading, (A) or (B) ((5), recommended (B)); whether τ = 0.1
+stands, given that it moves L₀ more than anything else ((2)); whether `LUMINOUS_FLOOR` is a fire
+constant (it is a number of the measuring and the test, read by no composer: recommended, a
+constant of the test, its value and reason in `flame_length_ref`'s source); and the large-fire
+consequence above, before C.
+
 ### 3. Where the design's first table and the code disagree
 
 The first table above is the design as first written (2026-11-24); "The table as built" says that
@@ -1882,6 +2257,10 @@ the refusal.
   (`fire.law.flame_length_ref`, `Own` with its calculation: it is a property of the engine's own
   drawing), with 2.2's table, the torch's value and 2.3's pending figures recomputed with it in this
   text, and with a test its text designs, holding L₀ to the drawn fire with a seed that can fail.
+
+  **Status (2026-12-11): its text is 2.5, written (lane `m6-fx-flamma`), not reviewed.** Nothing
+  measured or coded; the measuring (2.5 (7)) and the test (2.5 (8)) wait on the review and on the
+  lead's choices listed at 2.5's end.
 - **C. Fire's physical argument and measures** (after B, L and the merge). `table.rs`: `Measure`,
   `Value` with `Num` and `Range` (its other kinds come with lightning), `Entry.measures` and
   `Default::Auto`; `catalogue.rs`: `measures` and `sources` in the short answer, the measures'
