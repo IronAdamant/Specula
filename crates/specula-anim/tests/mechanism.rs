@@ -928,8 +928,9 @@ fn a_mechanism_with_no_rate_is_held_under_the_track_and_work_limits() {
 
 /// A given `rate` past a track's keys is still refused at `rate` (EXEMPLARIA.md, D5: "the
 /// `MAX_KEYS` refusal stays for a given `rate`"): the 2-bone roll of 1,000 m in 20 s at 960 a
-/// second would make 19,201 keys a track. Seed: the default key count taken with a given rate
-/// too (it keys 8,191 and is not refused).
+/// second would make 19,201 keys a track; and a given rate under 48 a turn keeps its count.
+/// Seed: the default key count taken with a given rate too (the refusal still holds, the given
+/// rate's count being the rule's floor; the 30-a-second roll is keyed 481 times and fails).
 #[test]
 fn a_given_rate_is_still_refused_by_name() {
     let b = |name: &str, parent: Option<usize>, head: [f32; 3], tail: [f32; 3]| Bone { name: name.into(), parent, head, tail };
@@ -938,6 +939,11 @@ fn a_given_rate_is_still_refused_by_name() {
     let e = AnimSet::load(text, Skeleton::from_rig(&rig).unwrap()).unwrap_err();
     assert_eq!(e.code, AnimErrorCode::Limit, "{e}");
     assert!(e.path.ends_with("rate") && e.message.contains("19201 keys a track at 960 keys a second over 20 s"), "{e}");
+    // A given rate keeps its own count, under 48 a turn too (the rule is the default's): 10.005
+    // turns in 2 s at 30 a second are 60 intervals, with no note.
+    let set = set_with(&format!(r#"{{ "name": "roll", "kind": "mechanism", "duration": 2, "rate": 30, "loop": "once", "distance": {}, "wheels": {WHEELS} }}"#, 10.005 * std::f64::consts::TAU * 0.3)).unwrap();
+    let c = set.clip(set.id("roll").unwrap());
+    assert!(intervals(c, "wheel_1l") == 60 && c.notes.is_empty(), "{} intervals, {:?}", intervals(c, "wheel_1l"), c.notes);
 }
 
 /// The wheeled plan's rolls keep their keys (EXEMPLARIA.md, D5: "the plan's rolls stay at
