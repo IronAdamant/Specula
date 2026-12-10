@@ -174,6 +174,21 @@ fn a_distance_whose_square_underflows_is_still_held() {
     }
 }
 
+/// **The band the test above misses** (rev-prox/2, finding 2; its probe `zz_floor_band`, brought
+/// in): `w·w` subnormal but not 0 (`|w|` between `2⁻⁵³⁷` and `2⁻⁵¹¹`), where the root of the rounded
+/// square is off by up to about `2⁻⁵⁴¹`. The derivation needs the floor at least `2⁻⁵¹⁰`; a floor of
+/// `2⁻⁵⁶⁰` passed the test above and misses here (at `d = 2⁻⁵³⁶` it read `[4.44552e-162,
+/// 4.44552e-162]`).
+#[test]
+fn a_distance_whose_square_is_subnormal_is_still_held() {
+    let point = [[0.0; 3]; 3];
+    for m in 0..2000u64 {
+        let d = (1.0 + m as f64 / 2000.0) * two_to(-537) * (1u64 << (m % 26)) as f64;
+        let r = read_face(point, [d, 0.0, 0.0]);
+        assert!(r.lo <= d && d <= r.hi, "d {d:e}: [{:e}, {:e}] (d̂ {:e})", r.lo, r.hi, r.distance);
+    }
+}
+
 /// **The certified path's underflow** (rev-prox/2, finding 1; its probe `zz_certified_underflow`,
 /// brought in): a 1 mm face tilted off the axes, its corner v0 at the origin, and a point a few
 /// 1e-308 m from it, its foot inside. n·f's products are subnormal and round by up to half of
