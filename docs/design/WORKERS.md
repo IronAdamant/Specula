@@ -217,6 +217,334 @@ meanwhile is never given the read: the disk is read again after the replacing wo
 Autosaves and explicit saves share `Lane::World`; an explicit save asked for while one is writing waits in a
 short queue (4), and `world_load` writes the waiting saves first.
 
+### The start mount lands before tick 1
+
+Status: written 2026-12-10 from the lead's decision; not reviewed; nothing built. Line numbers
+are of `m6-elementa-engine` at `9cf71d0d` (files under `crates/specula/src/` unless named).
+
+**The fault.** Elementa follows the project's `elements.json` from the store (`elementa.rs`
+1242-1284, `follow_file`, called first in every tick: 1559), and only the start's mount brings
+that file into the store (the root mount maps it: `project.rs` 716-721; the mount is begun in
+`run_with`, `lib.rs` 837, `project_engine.rs` 1568-1585). The mount reads the disk on a worker
+and is taken in on the engine thread, a slice a pass, when the worker's answer is pumped
+(`project_engine.rs` 1178-1226 and 1248-1303). Meanwhile the clock runs: the headless loop runs
+`advance_clock` after every request (`lib.rs` 3260), before that pass's `project_landing_pump`
+(3275), and the window's loop runs it every frame (3030). So the tick at which Elementa first sees
+the file is a worker's timing: a fire lit at tick 0 burns under the built-in materials until the
+file lands, then Elementa starts again from the world (`elementa.restarted`, 1261-1268). No replay
+runs Elementa from the journal, and a re-run does not land at the same tick. `timeline.rs`
+901-913 says the same of a hosted game's timelines, and `tests/mount_hold_guard.rs` classes that
+place `Kept`.
+
+**The decision: hold the clock until the start mount has landed.** The alternative offered by
+slice 9's builder was to skip `follow_file` while the mount is busy, record in Elementa's hashed
+state the tick it began, and accept that re-runs differ. It is rejected: the owner's rule of
+2026-11-12 (AGENTS.md, "The gate": "No result may depend on when a worker thread runs. The engine
+thread has the result or does the work itself") is about results, and the tick at which fire
+begins, the state it reaches and the hash it records would be results of the worker's timing.
+Recording the tick makes the difference visible but does not remove it. Holding the clock makes
+tick 1 the first tick in every run, and the project's store is in place before it, whatever the
+worker took.
+
+#### 1. What "holds its clock" is
+
+- **Which clock:** the fixed-tick simulation clock only. No tick runs: no game tick, module tick,
+  Lex run, timeline step, navigation, physics or Elementa (all inside the tick loop,
+  `lib.rs` 1885-1973). Frames, the window, the game's interface and every tool call go on.
+- **A state of its own, on the `Engine`, never the clock's `paused`.** `--paused` sets
+  `Clock::paused` once the game has started (`lib.rs` 1014-1016). That flag is also moved by
+  `time_control` (3665-3671), the hosted game's own wish (`set_game_clock`, 2115-2125), a
+  playtest (`playtest_engine.rs` 746-756), a script (`lib.rs` 999, 2090-2092) and the input
+  monitor's swarm pause (`inputguard_engine.rs` 172, 185). A paused clock still runs queued steps
+  (`game.rs` 780-784), and the `Clock` is replaced whole for a hosted game after the mount has
+  begun (`lib.rs` 840). The hold is therefore a field of the engine, `start_hold:
+  Option<StartHold>`, with `StartHold::Reading { since, job }` and `StartHold::Failed { since,
+  error }` (section 3). Nothing that sets `paused` touches it. A person's or an agent's
+  `time_control resume` during the hold changes `paused` and runs no tick. The release does not
+  touch `paused`: an engine started `--paused` is still paused after the landing.
+- **The mechanism is the navigation load's**, which already holds the clock in a state of its
+  own (`lib.rs` 1870-1881: while `nav.loading()`, `last_advance` is moved to now and the advance
+  returns before `clock.advance`, so held time never becomes ticks). The start hold is one more
+  check in `advance_clock_ticks`, after the navigation block (so that a loaded world's navmeshes
+  go on building in slices while the mount reads) and before `self.clock.advance` (1882): while
+  `start_hold` is `Some`, `last_advance` is set to now and the function returns. Queued steps
+  stay queued. Every tick in the engine passes through that one place: `advance_clock` is its
+  only caller (1858), and `advance_clock`'s callers are the two loops (3030, 3260), a
+  `time_control` step (3676), a script's play (2095) and a playtest's `run_ticks`
+  (`playtest_engine.rs` 765). `Clock::finish_tick` is called nowhere else (`lib.rs` 1955).
+- **Where it is set:** in `project_mount_start`, before `project_mount_begin` (`project_engine.rs`
+  1582). It is set before the begin because a begin whose read cannot be offloaded ends the job
+  inside the same call (1163-1169). No tick can come before it: `Engine::new` makes the clock at
+  tick 0, `run_with` begins the mount (`lib.rs` 837) before `start_game` (1012) and before the
+  loop (1028-1031), and every call that could step the clock waits at the start gate until
+  `starting.done()` (1028), `--run`'s builds and `--script`'s run included (872, 917).
+- **Where it is released:** in `project_mount_land` (1307-1355), for the start's ask
+  (`ask.start.is_some()`), after `project_import_as` has committed the files (1326) and before
+  `project_mount_after` (1354). This is on the engine thread, in the pass that lands the mount,
+  with no tick between: ticks run only in `advance_clock`. The held calls are handled by
+  `pump_store_held` in the same pass (3013, 3276). The kept timeline requests are served by
+  `project_mount_after` (1389-1393). The first tick runs after both.
+
+#### 2. Every way an engine starts
+
+Every engine started by `run_with` has a start mount: the assets root is always mounted (`lib.rs`
+837, `project_engine.rs` 1571), and a project's root is mounted beside it. **Every start mount
+holds the clock** (open question Q1 below), not only a project's.
+
+| How it starts | Start mount | Clock held | Released |
+|---|---|---|---|
+| `--project DIR` with a window | assets and root (`elements.json`, `game.json`, notes) | yes | at the landing |
+| the same, `--headless` | the same | yes | at the landing |
+| `--run`, `--run-as-is` | the same | yes | at the landing. The modules are built and loaded by `run_modules` once the loop runs (`lib.rs` 866-874); a load is a call and is not held. Whether they load before or after tick 1 is the build's timing, as today: a served engine's run is not reproduced, a script's is |
+| `--script FILE`; `specula run FOLDER --ticks N`; `specula check` | the same (`run` starts `--project F --script`: `launch_run.rs` 1186; `check` plays each run as `run` does: `run_checks.rs` 4) | yes; the script's clock is paused besides (`lib.rs` 999), and stays so | at the landing. The script's ticks are its `time_control` plays (`script_run.rs` 861-904). A play sent during the hold is held (section 6) and runs from game tick 0 after the landing, so the run's tick 0 is the game's tick 0 and the count of N starts after the landing. The script sees nothing different but a later first answer |
+| a hosted game (`sepulcra-app`, `run_game`) | assets only: Sepulcra has no project marker, so `project` is `None` (`lib.rs` 626, `launch_engine.rs` 163-168) and no `elements.json` can come | yes | at the landing. Its intro's request, made at its start, is still kept and served by the landing (`timeline.rs` 914-935; section 5) |
+| the start screen (`--launcher`, or no argument) | the working folder as assets (`lib.rs` 686) | yes: an empty world, nothing ticks of note | at the landing. A project handed over restarts the executable on it (`launch_engine.rs` 205-207), whose own start mount holds it |
+| an engine with no project and no game | assets only | yes | at the landing |
+| `--world NAME` | as above | yes | the world is loaded before the mount begins (`lib.rs` 779-816 before 837), so the mount never reads again for it. Its navmeshes hold the clock as well (`lib.rs` 1870-1881): the clock runs when both are done |
+| a save restored at start | there is no flag that restores a save at start. A save can come during the hold from `save_read` or from the hosted game's `Load` request (`shell.rs` 843, `save_tools.rs` 1302) | yes | the load finishes after the landing (section 5) |
+
+The project-less rows cost a hold of an assets folder's read. Sepulcra's is 113 files. They gain
+that a game's timeline asked for at its start begins at the same tick in every run.
+
+#### 3. A start mount that fails or never lands
+
+- **What can fail.** A folder that is missing is not a failure: `--project` refuses a missing
+  project before any engine exists (`lib.rs` 625), and a missing assets folder or subfolder is
+  listed as empty (`project.rs` 1001-1003). An unreadable file lands as a file that could not be
+  mirrored (the read's `Err`, `project.rs` 1253-1267: `project_list` shows it held). The
+  mount lands, and a re-run reads the same unreadable file, so it is no failure of the
+  mount. An unreadable `elements.json` leaves Elementa on its built-in config, as today.
+  The start's job itself ends without landing only if the worker's job fails
+  (`Failed::Panicked`, `project_engine.rs` 1187-1192), the pool refuses the offload (1163-1169),
+  or the read is stopped (1203-1208; only `project_mount_stop` at shutdown stops the start's, and
+  the start's job cannot be cancelled by anyone: 248, 1360-1362).
+- **Chosen: the engine does not tick, and says why.** The hold becomes `Failed { error }`, with
+  the answer the job was given (today that answer goes to a dropped receiver, `_nobody`, 1580,
+  and is lost). Released instead, ticks would run on a store without the project's files. A
+  script would print a run that is not the project's, and a person's game would run without its
+  `elements.json` and notes. An engine that will not tick loses nothing: the world can still be
+  edited, looked at and saved. The remedy, a restart, is the same either way, since nothing
+  mounts the start's folders again. What each caller is told:
+  - `time_control` (every op) answers with `"held": {"why": "start_mount_failed", "error": ...}`;
+    a step or a play is refused `start_mount_failed` (not retryable) with the same `error` and
+    the message "the project's folders could not be mounted at the start, so its simulation
+    does not run: restart the engine". A playtest's start gets the same answer.
+  - A script's run ends with that refusal as its answer (`script_run.rs` 448-455 passes a tool's
+    error through as the run's refusal, code and all).
+  - The trace: `clock.held_failed` (Error) with the error and `held_ms`.
+- **What bounds it.** The engine never releases the hold by time: a release on a timer would make
+  tick 1's store depend on the disk's speed, which is the fault. The work is bounded by the
+  store's limits: the walk stops at 20,000 entries, the reads at the store's room, and the
+  landing takes at most three times found/`LANDING_SLICE` passes plus two (a slice a pass, the
+  take begun again at most twice: `project_engine.rs` 196, 1275-1300). Only a disk that never
+  answers keeps it reading. It is never silent:
+  - `clock.held` (Info) when it is set;
+  - `clock.still_held` (Warn) once, when it has lasted `APPLY_DEADLINE` (25 s, `tools.rs` 98),
+    with the mount's job and the files looked at;
+  - `time_control` and the orientation say it (`orient.set_mounting`, 1584);
+  - every held call is answered within its deadline (`mount_landing`, retryable, 500-517).
+  A person stops the engine as always (Ctrl+C, `specula stop`), and the shutdown stops the
+  mount (`project_mount_stop`, 1137-1146).
+
+#### 4. Mounts that are not the start's
+
+An agent's `project_mount` mounts one module, and any mount while the engine runs is live. These
+are not held: the world is live, and holding a swarm's clock for one agent's module would stop
+every other agent's run.
+
+- **Elementa is safe.** A module mount's files are named `modules/<crate>/...` (`project_tools.rs`
+  762) and are only its `Cargo.toml`, top-level `.json` and `src/**.rs` (`project.rs` 709-714),
+  so it never writes `elements.json`. A landing displaces only the project's own kinds
+  (`Displace::of`, `project.rs` 552; `is_own`, 325), and `elements.json` (`FileKind::Elements`)
+  is not one, so a module mount never removes it. The file Elementa reads is the same before and
+  after any later mount. The re-read after a world replaced (`project_mount_again`, 1230-1238)
+  is the same job: at the start it is still held.
+- **Timelines are not, today.** A module mount cannot bring or displace a timeline either
+  (`FileKind::Timeline` is not an own kind). But a hosted game's timeline requests are kept while
+  *any* mount is busy (`timeline.rs` 927, 933) and served when it lands, while the world ticks.
+  So a cutscene asked for during an agent's module mount begins at a tick set by the worker's
+  timing. The keep guards nothing there. Q4 proposes keeping only while the start's mount is
+  busy.
+- Not a mount: an outside edit of `elements.json` is imported by the watcher as a `disk` entry at
+  the tick it is taken (`project_engine.rs` 1637). That is an input recorded in the journal with
+  its tick, as an agent's write is, and this section does not change it.
+
+#### 5. The places the guard already classes
+
+- `timeline.rs`, `Kept`, **stays, with its reason changed.** The start's hold removes the ticks
+  between a request and the landing, but the requests are still made then: a hosted game asks for
+  its intro at its start (`start_game`, `lib.rs` 1012, runs while the mount reads) and its frames
+  run during the hold. Served then, `timeline_load` would read a store that is not yet the
+  project's (`not_found`, or the store as it was). So the keep is still needed. Its row reads:
+  `Kept("timeline_load: an agent's timeline tools are held; a hosted game's requests made during
+  the start's hold are kept and served by the landing, before tick 1")`. The caveat in
+  `timeline.rs` 908-912 and in the table above ("one that does not sees its cutscene begin
+  later") no longer holds for the start. It holds for a module mount until Q4 is decided.
+- `elementa.rs`, its four reads. The guard gives one class to a file:
+  - `follow_file`, two reads (1243, 1247): reached only from `Host::tick` (1559), that is only
+    inside a tick. No tick runs while the start's mount is busy, and no later mount changes the
+    file (section 4). None of the guard's classes says that, so the guard gains
+    `Ticked(&str)`: "read only inside a tick; no tick runs while the start's mount reads and
+    lands (the clock's hold), and no other mount can change what it reads".
+  - `restore`, one read (2010): reached only from `finish_load` (`save_tools.rs` 1042), which
+    `save_read` and the game's `Load` reach. These are `ReadAgain` in `store_use` (113): a load
+    hands the store to the next world. During the start's hold the save's read on its worker may
+    finish before or after the mount lands. Restored against a store without `elements.json`,
+    the save's simulation is started again at the first tick when the file then differs from the
+    save's config (`follow_file`, 1259-1268). Restored after the landing, the save's config runs
+    until the file changes (2015-2023). That is a worker's timing again. So **a load whose read
+    returns while the start's hold is `Reading` is finished after the landing**: the prepared
+    save is kept on the engine side (one load at a time already: `save_read_busy`, 881), and
+    `finish_load` runs when the hold is released, before tick 1 (Q6). Then the read is held in
+    effect.
+  - `info_json`, one read (2056): reached only from `elementa_info`, which `store_use` holds
+    (`project_engine.rs` 112).
+  - The row: `Place { file: "elementa.rs", counts: &[(".files()", 4)], class:
+    Ticked("follow_file (2): read only inside a tick, and no tick runs while the start's mount
+    reads and lands; no other mount writes or displaces elements.json; restore (1): reached
+    only from finish_load, which waits for the start's landing; info_json (1): elementa_info is
+    held (store_use)") }`.
+- `store_use`'s table is unchanged: whether a command waits for the start is a second question,
+  asked only while the hold is `Reading` (section 6).
+
+#### 6. What a caller sees while held
+
+- **World writes** (`world_spawn`, `world_set`, `world_delete`, `world_batch`) are `None` in
+  `store_use` (`project_engine.rs` 116-121) and are applied at once, journaled at tick 0. During a
+  mount the write policy refuses only writes to the store made on the engine thread
+  (`store_mounting`, 534-539: `mount_landing`, retryable); entity writes are untouched. A write is
+  an outside input whose tick the journal records. The fire rule of the write policy judges by
+  the config of Elementa's last tick (`elementa_share_config`, `elementa.rs` 2800-2808), which
+  before tick 1 is the built-in one, whatever the mount did: deterministic (see Q5).
+- **`sight_frame`** and the other sight tools render the world as it is at tick 0.
+- **`time_control`:** `info` answers at once. `pause`, `resume` and `scale` are applied to the
+  clock's own state at once. Every answer carries `"held": {"why": "start_mount", "job": ID,
+  "ms": ...}` while `Reading` (`clock_json`, `lib.rs` 2461-2468). A **`step` or a `play` is held**
+  in arrival order with the store's held calls (`store_hold`, `project_engine.rs` 471-488, which
+  asks a second function, `waits_for_start`, while the hold is `Reading`). It is answered after
+  the landing with its ticks run from tick 0, or `mount_landing` (retryable) past its deadline.
+  It is held, not refused as navigation refuses (`loading`, `lib.rs` 3650): a refusal would end a
+  script's run (`ticks_lost`, `script_run.rs` 891-899) where waiting costs it nothing, and the
+  navigation's bounded wait does the work on the engine thread, which a disk read must not.
+  A script asks again on `mount_landing` with `retry`, until its `START_WAIT` (120 s,
+  `script_run.rs` 48) since the run began, then ends with that refusal (Q2).
+- **A playtest's start is held the same way.** A playtest begun during the hold would advance 0
+  ticks and stop "the clock didn't advance" (`playtest_engine.rs` 584-588).
+- **The game:** `game_state` and `game_act` answer at once (a press may move the game's own wish
+  for the clock; no tick runs). Its timeline requests are kept (section 5).
+- **The trace:** `clock.held {why, job}` when it is set; `clock.released {held_ms, ticks: 0}`
+  when it lands; `clock.held_failed` and `clock.still_held` (section 3). All are
+  `trace_event!` on `ENGINE`, never prints (rule 15).
+- **The start screen's hand-over** is unchanged: the handed project starts a new process, with
+  its own hold (section 2).
+
+#### 7. Determinism and the gate
+
+What the tests assert (properties, never times):
+
+- *The first tick sees the project's store:* a project with an `elements.json` and a lit thing,
+  steps queued before the landing. After tick 1, Elementa has read the file (its `file` is the
+  store's hash, `restarts` is 0, `config` names the file).
+- *Elementa's state after N ticks does not depend on the worker:* the run above against its twin
+  whose mount was landed first (`project_mount_landed_now`, `project_engine.rs` 1589): the same
+  `elementa.hash()` and `world_hash` at tick N. The steps are queued and `advance_clock` is
+  called before any worker answer is pumped, so the fault shows in every run, not only a slow
+  one. The gate's slow-worker run (`SPECULA_TEST_WORKER_DELAY_MS`, `workers.rs` 317-325;
+  `tools/examen/src/gate.rs` 362-363) runs it again with every worker late.
+- *The hold is not `paused`:* a `--paused` engine is paused after the landing, and a `resume`
+  during the hold runs no tick.
+
+Pins across a start: none was found to move. The engine's tests that begin a start mount
+(`project_engine.rs`: 1958, 2932, 2957, 3004, 3043, 3102, 3169, 3196, 3256, 3267, 3387, 3465,
+3539, 3572) run no tick before landing. Elementa's engine tests (`elementa/tests/`) begin no start
+mount. Sepulcra's determinism tests drive the game directly (`games/sepulcra-app/tests/
+determinism.rs`). No replay or recording file is committed. `LATE_PARTS` (`playtest.rs` 64) is
+about which checkpoint parts an old replay has, not ticks, and is untouched. The live checks that
+play `specula run --ticks N` (`tools/examen/src/native.rs`) pin states after N script ticks. A
+script's plays come after its module builds, so their first tick was very likely after the
+landing already. Rerunning them after the hold is built is what shows it (not run for this text).
+
+#### 8. Cost
+
+- **No figure exists for Sepulcra.** Its assets are 113 files. The one measured start mount
+  (`project.mounted`'s `ms`, `ORIENTATION.md` 479-482, release build) read 3,855 files: 10.7 s and
+  9.3 s at a first start on a cold disk, 1.9 s and 2.2 s at a second. On that project the clock
+  is held that long. What measures it: the `held_ms` of `clock.released` (and `project.mounted`'s
+  `ms`) over three warm starts of `sepulcra-app --headless`, release build, and of a `specula new`
+  project. Measured once the hold is built (M1 below).
+- **Nothing blocking moves onto the engine thread** (rule 15). The hold is a check of a field in
+  `advance_clock_ticks`. The read stays the worker's (`mount_work`, `project_engine.rs` 300-313),
+  the landing stays in slices (1248-1303), and the held calls are handled as the store's are.
+  The engine thread never waits for the worker: it goes on serving frames and calls.
+
+#### Build list
+
+One item for one coder, in this order. Each test names its seeded fault, which must make it fail
+once and be put back.
+
+1. **The hold.** `start_hold` and `StartHold` on `Engine` (`lib.rs`), set in `project_mount_start`,
+   checked in `advance_clock_ticks` after the navigation block, released in `project_mount_land`
+   for the start's ask; `Failed` recorded by each arm that ends the start's job without landing
+   (1163-1169, 1187-1192, 1203-1208); the trace events of section 6. A row for the new field in
+   `tests/wholesale_guard.rs` (it holds no ids). Tests, in `project_engine.rs`'s tests:
+   - `the_first_tick_reads_the_starts_elements_file`. Seed: delete the hold's `return` in
+     `advance_clock_ticks`.
+   - `elementa_after_n_ticks_is_the_same_however_late_the_mount_landed`. Seed: the same.
+   - `a_paused_engine_stays_paused_and_a_resume_ticks_nothing_until_the_landing`. Seeds: the
+     release calls `clock.set_paused(false)`; the hold is kept as `Clock::paused`.
+   - `a_failed_start_mount_holds_the_clock_and_says_why` (the start's job answered with
+     `Err(Failed::Panicked)` through `project_mount_landed`). Seed: release the hold on failure.
+2. **The callers' answers.** `waits_for_start` (`Time(Step | Play)`, a playtest's start) asked by
+   `store_hold` while `Reading`. `start_mount_failed` for those while `Failed`. `held` in
+   `clock_json`. `script_run`'s play asking again on `mount_landing` within `START_WAIT`. Tests:
+   - `a_step_during_the_hold_is_answered_after_the_landing_with_its_ticks`. Seed: leave `Step`
+     out of `waits_for_start`.
+   - `a_playtest_begun_during_the_hold_runs_from_the_landing`. Seed: leave the playtest out.
+   - In `script_run.rs`, a pure test of the retry decision. Seed: no retry.
+   - The test of item 1 on failure, extended to a step's answer. Seed: answer the step
+     `mount_landing` instead.
+3. **Elementa's load and the guard's rows.** `finish_load` waits for the landing while the hold is
+   `Reading` (`save_tools.rs`). `Class::Ticked` and the `elementa.rs` row in `mount_hold_guard.rs`,
+   and the `timeline.rs` row's new reason. The table under "What a mount holds" gains the rows of
+   sections 5 and 6. Tests:
+   - `a_save_loaded_during_the_hold_restores_against_the_landed_file` (no `differs` note, no
+     restart at tick 1). Seed: finish the load at once.
+   - `every_path_to_the_store_is_classified` (existing). Seed: drop the `elementa.rs` row.
+4. **(Q4, the lead's to take or leave) The timelines' keep at the start only.** `timeline.rs` 927
+   and 933 ask the hold, not `slot.is_busy()`. Test
+   `a_game_timeline_asked_during_a_module_mount_starts_before_the_next_tick`. Seed: put
+   `is_busy()` back.
+5. **The documents.** This section's status; the table above; EFFECTUS.md's paragraph on the
+   config (1041-1050) gains one line, "the start's file is in the store before tick 1 (WORKERS.md,
+   'The start mount lands before tick 1')"; `time_control`'s `held` where its answers are
+   described.
+- **M1 (a measurement, not code):** section 8's figures, after item 1.
+
+#### Open questions for the lead
+
+- **Q1. Every start mount holds, or only a project's?** Chosen: every one. A project-less start
+  (a hosted game, the start screen) has no `elements.json`, but its game's timeline requests at
+  start have the same fault, and one rule is simpler to hold than two. The cost is the read of
+  an assets folder at every start.
+- **Q2. Does a script wait past 25 s?** Chosen: it asks again on `mount_landing` until its
+  `START_WAIT` of 120 s. A large project's first start measured 10.7 s. A project whose read is
+  slower than 120 s ends its run with `mount_landing` rather than run without its files.
+- **Q3. A failed start mount: refuse to tick, or release with the failure said?** Chosen: refuse
+  (section 3). For a person, the other answer is defensible: a world that runs without its
+  project's files is still a world to edit. But a run on a store that is not the project's is
+  what this section exists to stop, and the restart is the remedy either way.
+- **Q4. The timelines' keep during a module mount** (section 4). Chosen: keep only while the
+  start's mount is busy. The keep guards nothing during a module mount and costs a cutscene's
+  start tick. It is item 4, separate, because it changes a path the guard did not ask about.
+- **Q5. The fire rule before tick 1** judges writes by the built-in config, even after the
+  landing, until tick 1 has followed the file. Chosen: leave it. It is deterministic, and fire's
+  own check at the moment of taking (effectus-decisions, M1 of the third review) holds whatever
+  judged the write. The alternative is Elementa following the file once at the release, before
+  tick 1: also deterministic, a smaller window, and one more place that reads the store.
+- **Q6. A load during the hold: deferred `finish_load`, or `save_read` held as a call?** Chosen:
+  the deferral. Holding the call covers `save_read` but not the hosted game's `Load` request,
+  which is not a tool call. One place, `finish_load`, covers both.
+
 ### What stays on the engine thread, and why
 
 - **A capture's preparation and submit** (draw list, subjects' projections, the GPU's own
