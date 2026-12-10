@@ -647,7 +647,7 @@ engine's own" says how it was chosen.
 |---|---|---|---|
 | bell | `diameter` | 1 m (0.0001..10000) | the engine's own: stage 4's default mouth (radius 0.5) |
 | bell | the 24 parts of the diameter | 24 | R8-D2 D2-1, check row 3 |
-| bell | `sweep_ratio` | 14/24 (0.3..1.4) | R8-D2 D2-1, check 3; 12/24, the older English pattern, D2-3, check 16. Range: where the outer sweep keeps its foci (low) and the wall its clearance (high) |
+| bell | `sweep_ratio` | 14/24 (0.3..1.4) | R8-D2 D2-1, check 3; 12/24, the older English pattern, D2-3, check 16. Range: where the outer sweep keeps its foci (low) and the wall its clearance (high). It moves the inside and the outer sweep's height (at 0.5 the volume 0.0695 against the default's 0.0729, review 1 of stage 5); the outline's height is `crown_ratio`'s, and at the default `crown_ratio` a sweep past 0.618 is refused (`edge_under_floor`; by 0.7 `crown_under_the_sweep`) |
 | bell | `shoulder_diameter_ratio` | 0.5 (0.15..0.85) | R8-D2 D2-1, check 4 (verified as reasoning) |
 | bell | `crown_ratio` | 17/24 (0.45..2.5) | R8-D2 D2-1 (16½ to 18, the figure 17), check 8; 1.2, the Britannica's rule, D2-4, check 18 (unsourced there, as the research says) |
 | bell | `sound_bow_ratio` | 1/13 (0.02..0.15) | R8-D2 D2-1, check 5 (1/12 heavy, 1/15 old thin: D2-2, checks 12 and 14; 1/10 at the lip, the Britannica's, D2-4) |

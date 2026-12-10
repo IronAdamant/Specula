@@ -378,7 +378,7 @@ const BELL_CROWN: f64 = 1.0;
 
 const P_BELL: &[Param] = &[
     len("diameter", "the mouth's diameter across the lip (Grimthorpe's D, 24 parts)", 1.0),
-    ratio("sweep_ratio", "the inside sweep's height (its quarter ellipse's upright half axis), a share of the diameter: 14/24 Grimthorpe's, 12/24 the older English and more hollow", 14.0 / 24.0, 0.3, 1.4),
+    ratio("sweep_ratio", "the inside sweep's height (its quarter ellipse's upright half axis), a share of the diameter: 14/24 Grimthorpe's, 12/24 the older English and more hollow. It moves the inside and the outer sweep's height; the outline's height is crown_ratio's. At the default crown_ratio a sweep past 0.618 is refused (an edge shrinks under the floor, edge_under_floor; by 0.7, crown_under_the_sweep)", 14.0 / 24.0, 0.3, 1.4),
     ratio("shoulder_diameter_ratio", "the inside's diameter at the shoulder (the sweep's top), a share of the diameter", 0.5, 0.15, 0.85),
     ratio("crown_ratio", "the height on the axis to the crown (an arc about the mouth's middle), a share of the diameter: 17/24 Grimthorpe's figure, 1.2 the older rule of the Britannica", 17.0 / 24.0, 0.45, 2.5),
     ratio("sound_bow_ratio", "the sound bow's thickness (the thickest, where the clapper strikes), a share of the diameter: 1/13 the 13 scale, 1/12 the heavy, 1/15 the thinnest old", 1.0 / 13.0, 0.02, 0.15),
