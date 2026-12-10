@@ -735,31 +735,34 @@ fn the_checks_at_the_joints_width_run_direction_by_direction() {
     assert!(matches!(both, Err(NotRead::C1AtFinal { k: 0, band: Some(_) })), "{both:?}");
 }
 
-/// Test (xiv) of item 2c-1 (FABRICA J1, the review rev-cutx/2's `lead_term.py`): a pair with a
-/// double root of the code's test in `s = 1/(2κ)` (90 degrees, `ā` 40 mm, `t′` 1, the pair at
-/// `j` = 60 and 61, `t̄` 9.950 mm, `κ*` = 20.000 mm). Where the computed set holds and the code's
-/// own test fails, the direction is refused `C1AtFinal { band: None }`. **Not at `κ*(1 + 1e−9)`,
-/// as the row says** (measured 2026-12-11): here the computed discriminant rounds above 0, so
-/// the set fails on a band of about `κ*(1 ± 3.7e−8)`, which holds `κ*(1 + 1e−9)`; on the widths
-/// `κ*(1 + m·1e−9)`, `|m| ≤ 1000`, the set holds and the code's test fails at 34, the first above
-/// `κ*` at `m` = 44. The test takes that first width above `κ*`.
+/// Test (xiv) of item 2c-1 (FABRICA J1's rule, check (2)), as rewritten after review
+/// rev-cutis/4, finding 8: where no failing band of the set holds the joint's width and the
+/// code's own test fails a pair, the direction is refused `C1AtFinal { band: None }`. Taken
+/// directly: the pair of the two-interval line at `j` = 9 and 10 (`a` 50 mm, `U − V = y`) fails
+/// the code's test at 10 mm, and the direction is given no failing band (`fails` empty), so only
+/// the code's test can refuse it. (The case first written here found its width by scanning for
+/// a rounding of one discriminant beside a double root, which an arithmetic change could move;
+/// the double root is held by [`a_zero_discriminant_gives_the_double_root`].)
 #[test]
 fn c1_failing_by_the_codes_test_alone_names_no_band() {
-    let (abar, tp, j) = (0.04, 1.0, 60);
-    let ybar = (f64::from(j) + 0.5) * STEP;
-    let tbar = (-ybar * tp + ((ybar * tp) * (ybar * tp) + abar * abar * tp * tp).sqrt()) / 2.0;
-    let samples = vec![sample(j, abar, tbar - 0.5 * tp * STEP), sample(j + 1, abar, tbar + 0.5 * tp * STEP)];
-    let (a2, b1) = (2.0 * tbar * (tbar + ybar * tp), -abar * tp);
-    let kstar = 1.0 / (2.0 * (-b1 / (2.0 * a2)));
-    let fails = failing_bands(&samples, RIGHT);
-    assert!((kstar - 0.02).abs() < 1e-9, "kappa* {kstar}");
-    let found = (-1000..=1000).map(|m| (m, kstar * (1.0 + f64::from(m) * 1e-9))).filter(|&(_, w)| band_at(&fails, w).is_none() && !c1_holds(&samples, w, RIGHT)).collect::<Vec<_>>();
-    let width = found.iter().find(|f| f.0 > 0).map(|f| f.1);
-    assert!(width.is_some_and(|w| w < kstar * (1.0 + 1e-6)), "no width above kappa* where the computed set {fails:?} holds and the code's test fails: {found:?}");
-    let width = width.unwrap_or(0.0);
+    let samples = vec![sample(9, 0.05, 9.0 * STEP), sample(10, 0.05, 10.0 * STEP)];
+    let width = 0.01;
+    assert!(!pair_holds(&samples[0], &samples[1], width, RIGHT), "the pair holds at {width}");
     let n = samples.len();
-    let dir = Direction { k: 0, radius: abar, crossing: (-0.001, 0.001), c2: (0.0, 0.0), width: 0.0, holds: vec![], ends: [(0.0, Why::SamplesEnd); 2], clearance: (0.0, 0.0), delta: 0.0, longest_anywhere: 0.0, samples: n };
-    assert_eq!(check_at(&Partial { dir, samples, fails }, width, RIGHT), Err(NotRead::C1AtFinal { k: 0, band: None }));
+    let dir = Direction { k: 0, radius: 0.05, crossing: (-0.001, 0.001), c2: (0.0, 0.0), width: 0.0, holds: vec![], ends: [(0.0, Why::SamplesEnd); 2], clearance: (0.0, 0.0), delta: 0.0, longest_anywhere: 0.0, samples: n };
+    assert_eq!(check_at(&Partial { dir, samples, fails: Vec::new() }, width, RIGHT), Err(NotRead::C1AtFinal { k: 0, band: None }));
+}
+
+/// J1's degenerate case of a discriminant of exactly zero: `s² − 2s + 1` has the double root 1,
+/// kept, not dropped (review rev-cutis/4, finding 8; seed: the exact-zero root dropped); beside
+/// it the other cases J1 names, no real root, two, linear and constant.
+#[test]
+fn a_zero_discriminant_gives_the_double_root() {
+    assert_eq!(roots(1.0, -2.0, 1.0), vec![1.0]);
+    assert_eq!(roots(1.0, 0.0, 1.0), Vec::<f64>::new());
+    assert_eq!(roots(1.0, -3.0, 2.0), vec![2.0, 1.0]);
+    assert_eq!(roots(0.0, 2.0, -1.0), vec![0.5]);
+    assert_eq!(roots(0.0, 0.0, 1.0), Vec::<f64>::new());
 }
 
 /// Test (xv) of item 2c-1 (FABRICA J2 (b)): what lies beyond an end of `L` inside the ramp at the

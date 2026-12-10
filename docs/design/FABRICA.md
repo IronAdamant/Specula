@@ -1330,8 +1330,11 @@ out, and `1 − 2w̄` at the middle): **on each piece a polynomial of degree at 
 the widths at which the pair fails (`D ≤ 0`) are a union of at most six closed intervals, their
 ends the roots of those quadratics or the pieces' ends, and C1 at `κ` (every pair) holds exactly
 outside the union over the pairs (at most 4,800 intervals a direction). **The set `H_k` of
-widths at which C1 holds on the read line is computed exact up to the f64 rounding of each
-root**, with no bisection and no grid: each pair's quadratics are solved, the sign of each
+widths at which C1 holds on the read line is computed exact up to the rounding of each
+root**: the f64 rounding of a simple root, and about its square root near a double root (a
+change ε in the coefficients moves a double root by about √ε: the pair below carries a spurious
+failing band of about ±3.7e−8 of `κ*`, some 0.7 nm at 20 mm, harmless against the pins'
+micrometres; the review `rev-cutis/4`, finding 9), with no bisection and no grid: each pair's quadratics are solved, the sign of each
 sub-interval is read by the code's own test at its middle, and the intervals are merged. `H_k` is
 open (C1 is `D > 0`), so its ends are roots at which `D = 0`, where the code's own test may hold
 or fail (the review's `roots_side.py`: of 76,372 computed roots it held at 38,359 and failed at
@@ -1351,7 +1354,9 @@ The code's own test can disagree with the computed set beside a double root (the
 `κ*` = 20.000 mm, and the code's `D` is +2.1e−15 at `κ*` and −3.1e−15 at `κ*(1 + 1e−9)`, so the
 code's test fails just above a width the computed set holds; in the code as built the same pair's
 computed discriminant rounds above 0, so the width where the set holds and the test fails lies at
-`κ*(1 + 44e−9)`, not `κ*(1 + 1e−9)`: build row 2c-1, test (xiv)); the check of C1 at `κ_j` by the
+`κ*(1 + 44e−9)`, not `κ*(1 + 1e−9)`, a rounding accident no test now rests on: build row 2c-1,
+test (xiv), takes `band: None` directly, and the branch of an exact zero is tested on
+`s² − 2s + 1`); the check of C1 at `κ_j` by the
 code's own test (the rule, below) is what refuses such a width, as `C1AtFinal` with no band to
 name. Cost: arithmetic on samples already read; no evaluation of the field.
 
@@ -2295,11 +2300,14 @@ plumbing, but its tests pin weights, so it lands after 2).
      about `κ*(1 ± 3.7e−8)`, which holds `κ*(1 + 1e−9)`. The test scans the widths
      `κ*(1 + m·1e−9)`, `|m| ≤ 1000`, keeps those where the set holds and the code's own test fails
      (34 of them), takes the first above `κ*` (`m` = 44), and asserts `C1AtFinal { band: None }`
-     there (`c1_failing_by_the_codes_test_alone_names_no_band`). The case rests on the rounding
-     of one discriminant: deterministic (fixed inputs, `f64` arithmetic and `sqrt`, which IEEE 754 rounds
-     exactly), and the test
-     fails by name if a change of the arithmetic leaves no such width above `κ*` within
-     `κ*(1 + 1e−6)`;
+     there. The case rested on the rounding of one discriminant, and the branch of an exactly
+     zero discriminant never ran in it. **As fixed (2026-12-11, the review `rev-cutis/4`,
+     finding 8), the scan is gone and (xiv) is two direct cases:**
+     `c1_failing_by_the_codes_test_alone_names_no_band` gives a direction no failing band
+     (`fails` empty) and a pair the code's own test fails at its width (the two-interval line's
+     pair at `j` = 9 and 10, `a` 50 mm, at 10 mm): `C1AtFinal { band: None }`; and
+     `a_zero_discriminant_gives_the_double_root` holds `roots` on `s² − 2s + 1` (the double root
+     1, kept) beside J1's other cases (seed: the exact-zero root dropped);
      (xv) **`line_end` against `samples_end`**: a hand-made list whose samples stop inside the
      ramp at `κ_j`, before ±0.2 m: `RunEnds { why: samples_end }` at the last kept sample; the
      same with trailing dropped samples after it: `samples_end` still (not a gap); a list kept to
