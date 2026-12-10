@@ -273,6 +273,25 @@ fn on_the_surface_the_bracket_is_two_sided() {
     }
 }
 
+/// T4 (a): a two-sided bracket needs both ends certified, of opposite sides. Under a closed-form
+/// reading of slack 1.2 mm the vertex 1 mm inside is unknown; at the first steps the inner end is
+/// certified inside and the outer unknown (`H` from −0.75 mm to +1 mm is within the slack), so the
+/// bracket is first found at ±4 mm. One certified end and one unknown taken as a bracket would give
+/// `d_hi` of 0.25 mm against a truth of 1 mm (review rev-vinc/1, finding 1, seed R3).
+#[test]
+fn a_two_sided_bracket_needs_both_ends_certified() {
+    let a = ToModel::identity();
+    let read = ball_read(1.2e-3, 0.0);
+    let (y, n) = moved(-1.0e-3);
+    let truth = ball_truth(y);
+    let o = off_by(&read, &a, y, n, FAR_CAP).unwrap();
+    let b = o.bracket.expect("a bracket under the cap");
+    let far = o.far.unwrap();
+    assert_eq!(o.side, Sided::Unknown);
+    assert!(b.two_sided, "{b:?}");
+    assert!(o.near <= truth && truth <= far, "[{}, {far}] against {truth}", o.near);
+}
+
 /// No bracket under the cap is "far", never the cap: a vertex 5 cm off (past 1.6 cm, the last
 /// step), and the moved vertex under a cap of 1 mm.
 #[test]
