@@ -4577,7 +4577,7 @@ K7. *The brow is left behind, and is open.* The brow's points hang 25 over the p
 engine's own; request 13 found no usable source), so with the glabella raised the brow's peak
 stands 3.41; 2.66 **below** the glabella, where it stood 9.58; 10.92 above. Nothing in the plan
 refuses it. Whether the brow hangs from the glabella, the sellion or the pupil is not decided
-here.
+here. **Answered as text since: "The brow's own rule", the last part before section 12.**
 
 K8. *What the per-body corner costs.* The eyes, and with K2 to K4 the whole face, now ride on
 `y_E`, which runs 8.93 to 25.89; 8.06 to 27.63 above the tragion over the grid and falls with
@@ -5078,6 +5078,256 @@ below is the head trait at +3 or −3 on the shortest lightest or the tallest he
 The test's geometry is M1 to M3's as written (the perpendicular distance from the line, the
 point at its own height); on the median two it gives the depths M1 and M2 print, checked by
 hand to 0.02.
+
+**The brow's own rule** (2026-12-10; written by a lane builder at the lead's brief, branch
+`m6-supercilium`; text only, **nothing built, not reviewed**; it answers K7 and L6). Millimetres,
+man; woman; heights above `T`, depths in front of it, on the anchor as built. Every count below
+comes from one throwaway test over the median two, the forty and review 4's grid (all 4,476
+emit), read off the emitted nodes; the rule's own values are that test's arithmetic on those
+nodes, not a build. Source and log: `C:/lv/lanes/brow/1/` (`brow_probe.rs`, `probe.log`).
+
+*What is built.* The three points of `head.brow_l` stand at one height, the pupil's `y` plus
+`height` (25, the engine's own), and one depth, the sellion's (`behind_sellion` 12 less `ridge`
+12, both the engine's own); `inner` and `outer` lie half the brow's `length` (1.6 `opening`) to
+either side of the pupil's `x`. The plan names `head.face.glabella` as the feature's parent, but
+no number reads it. On the median two: the peak at 41.11; 41.06 (pupil 16.11; 16.06), 0.50
+under the glabella; 0.31 over it; the ends at `x` 9.16 and 54.86; 8.69 and 53.01, all three at
+depth 99.23; 93.96. So the outer end stands 24.01; 22.84 **in front of** the eye's outer corner,
+which is 24.01; 22.84 behind the sellion: the brow's tail is at the nose's root's depth, 32.99;
+29.56 in front of the lateral orbital rim's line (BR2 4).
+
+*BR1. The facts.* Everything filed that places a brow, an orbit's rim or the skin over it:
+
+| Source (file) | What it gives | Sample | Licence |
+|---|---|---|---|
+| Scarlat and others 2026, Table 4 (B11 14a) | the bony orbit's height, right **33.2 ± 2.16; 32.8 ± 2.08** (left 33.7 ± 2.28; 33.2 ± 2.07), "between the superior and inferior orbital border along an imaginary line perpendicular to the long axis of the orbit and bisecting it"; breadth (dacryon to ectoconchion) 41.8 ± 2.12; 39.9 ± 1.81; between the dacryons 20.9; 19.7, between the ectoconchions 97.6; 94.1 | Romanian adults, head CT; 78 men (42.65 ± 14.67 years), 85 women (45.02 ± 16.24); measured means ± SD; bone, not skin | CC BY 4.0 |
+| ANSUR II's glossary (B11 16) | the Frankfurt plane passes through the right tragion and the lowest point of the right orbitale: **the orbitale is at the tragion's height**, so at `y` = 0 under A6 (OR2 5) | a definition | public domain |
+| ANSUR II, computed (B11 16, 14b) | the ectocanthus 17.4 ± 8.1; 17.5 ± 7.8 above the orbitale's level (the means dependable, the SDs inflated) | US Army, 4,082 men, 1,986 women | public domain |
+| Young 1993, Table 23 (B11 15, 12) | the sellion **32.99 ± 3.44; 29.56 ± 3.80 in front of the lateral orbital plane line**, the line through "the antero-lateral aspects of the lateral orbital rims, just lateral of the right and left ECTOCANTHION landmarks", at the ectocanthus's level; read by B11 as a depth | US civilians, 17 to 69, mostly white; this row 38 men, 58 women; measured means ± SD | public domain |
+| Young 1993, p. 7 (B11 15) | the sellion's definition: "immediately inferior to the supraorbital ridge level" (no number) | a definition | public domain |
+| Hona and Stephan 2023 (A7) | the skin over the mid-supraorbital 7.0 (s 2.0), over the glabella 5.5 (s 1.0), over the mid-infraorbital 6.5 (s 3.0), each over the bone, not a place | pooled across studies, sexes, ancestries; n 8,966; 15,937; 8,966 | CC BY 4.0 |
+| Kennedy 1986 (B11 13) | the glabella 16.2 and 14.8 above the sellion (the anchor's, L2); nothing of a brow | USAF men | public domain |
+| Wu 2015 (B10 1.3) | the corneal apex 15.8; 15.7 in front of the lateral orbital rim (Hertel, left eye); the rims 111.0 apart, sexes pooled | Han Chinese adults | CC BY 4.0 |
+| Kim and others 2019 (B11 12, 14b) | the lateral canthus 17.2 above the inferior orbital margin and 8.1 below the zygomaticofrontal suture; 7.8 across from the lateral margin | Korean cadavers, 77 sides; abstract only | © Wiley: **compared only** |
+| Gao 2025 (B10 1.5) | the eyebrow's lower margin 9.48 ± 2.22; 10.93 ± 2.32 above the upper lid over the pupil; its medial end 17.36; 17.52 from the endocanthion, its lateral end 15.92; 18.53 from the exocanthion (3D distances); its length 69.54; 61.37 along the curve | white Europeans, 18 to 30 | CC BY-NC-ND: **compared only** |
+
+**Not filed** (B10 1.5 and B11 13 say so in their own words): the supraorbital rim's or the
+brow's place against the corneal apex, the sellion or the glabella; the brow ridge's depth; the
+height of any of a brow's three points against an eye landmark in a source usable commercially;
+where along the rim the orbit's highest and lowest points lie, and how its long axis tilts.
+
+*BR2. What the facts compose to* (the engine's own composition of filed numbers; each step's
+assumption said).
+1. **The orbit's roof is the orbit's height above the orbitale.** The orbitale is at `y` = 0
+   (the Frankfurt definition under A6); the bony margin above the pupil stands `OBH` above it:
+   **33.2; 32.8**. Assumed: Scarlat's height, taken on the bisector of a tilted orbit, is
+   the vertical from the orbitale to the margin over the pupil (the tilt and where the lowest
+   point lies along the rim are not filed: a few degrees of tilt change it by under a tenth of a
+   millimetre, an orbitale off the bisector by an unknown amount). The right orbit is taken,
+   because the survey's frame is the right side's (its tragion, orbitale and ectocanthus); the
+   left is 0.5; 0.4 taller.
+2. **The skin's point over that margin is at the margin's height.** The 7.0 of skin lies mostly
+   forward of the bone; how much of it is upward is not filed (0 to perhaps 3). The engine's
+   own, said.
+3. **The eye in that orbit.** The built outer corner, 17.37; 17.54 above the orbitale (L1, the
+   survey's means on the medians), stands at **0.523; 0.535 of the orbit's height**, the pupil
+   at 0.485; 0.490: in the orbit's middle, as ANSUR II's 17.4; 17.5 over Scarlat's 33.2; 32.8
+   (0.524; 0.534) put it from two measured samples of different peoples. Compared: Kim's
+   canthus 17.2 above the inferior margin.
+4. **The lateral rim's depth.** Young 1993's line through the lateral rims lies 32.99; 29.56
+   behind the sellion, by sex, measured. Read as B11 reads it, a depth. Were it instead a
+   distance in the profile from the sellion to the line (the sellion stands 8.15; 7.80 above
+   the line's level, L2), the depth would be √(32.99² − 8.15²) = 31.97; 28.51: 1.02; 1.05 less.
+   Compared: Wu's rim (the cornea, our pupil node, less 15.8; 15.7) would lie 5.19; 2.74 in
+   front of Young's on the medians (another people, sexes pooled), and Wu's rims 55.5 off the
+   middle against our outer end at 54.86; 53.01.
+
+*BR3. The rule.*
+- **Parent.** The brow's heights hang **from the orbit**, whose floor is the orbitale at `T`'s
+  height: none of the three nodes K7 names. Its depths hang from the sellion's depth, as built.
+  In the plan's tree the feature stays a child of `head.face.glabella` (the plan stores each
+  point's offset from it; nothing derives from it). The evidence, against each of K7's three:
+  - *The pupil* (today, 25 over it): the 25 has no source; under L1 the pupil is a share of the
+    head's height while 25 is fixed, so the brow drifts against the glabella with the head's
+    size (L6's failures, BR4, are exactly this); and the pupil's height in its orbit is a
+    reading the orbit should test, not the brow's support.
+  - *The sellion*: nothing filed places a brow against it but Young 1993's words, "immediately
+    inferior to the supraorbital ridge level", which say the ridge is above it and not how far;
+    and the sellion's height is itself a share of the head's height by construction (L2, L7).
+  - *The glabella*: measured (Kennedy's men, L2), but nothing filed places a brow against it;
+    "the most prominent point in the mid-sagittal plane of the forehead" (B12 2.2) and "between
+    the brows" (A7's gloss) place it across, not in height. A brow hung from it holds L6 by
+    construction: a guard, not evidence.
+  - *The orbit*: two measured samples usable commercially and a definition (BR2 1) give the
+    roof's height directly, by sex, apart from the anchor; the eye's place in it agrees with a
+    third (BR2 3); the comparisons that exist (Gao's lower margin, Kim) agree in size (BR6).
+- **`peak`**: height `height` above `T` = Scarlat's right orbital height by sex, **33.2; 32.8**,
+  not scaled (no head dimension of his sample is filed, so section 3's rule has nothing to
+  scale by; as the eyeball's radius and the red heights are not scaled). `x` the pupil's, as
+  built. Depth as built: the sellion's, less `behind_sellion`, plus `ridge`.
+- **`inner`**: `x` as built (the pupil's less half the `length`); height the peak's
+  (`end_drop` 0) and depth the peak's (`end_back` 0): both the engine's own, kept. Nothing
+  usable places the brow's head; at `x` 9.16; 8.69 it lies 1.29; 1.16 medial of Scarlat's
+  dacryon (half of 20.9; 19.7), over the orbit's inner rim.
+- **`outer`**: `x` as built; height the peak's (`end_drop` 0, the engine's own, kept); depth
+  **`rim_back` = 32.99; 29.56 behind the sellion's depth**, Young 1993's lateral orbital plane
+  line by sex, not scaled (no head dimension of the row is filed). Assumed, the engine's own:
+  the brow's tail lies over the lateral rim, and the rim's front at the tail's height is at its
+  depth at the corner's height. `rim_back` replaces `end_back` on this point.
+- **The numbers and their ranges** (section 11's "Ranges", rule (1), each printed value widened
+  by half its last digit, the SD's three times, as F5 and F6 are):
+  - `height` (F12): its meaning changes from "above the pupil" to "above `T`, the orbitale's
+    height under A6". Default 0.0332; 0.0328 m; source
+    `B11-eye-height-sellion-orbit-toes-fingers.section14` with Scarlat's sample; human range 33.2 ± 6.48 widened by 0.065,
+    **[26.655, 39.745]**; 32.8 ± 6.24 widened by 0.065, **[26.495, 39.105]** (one Romanian
+    sample's; another people may lie outside it). The generator's range, 0.010 to 0.050,
+    stands.
+  - `rim_back` (new, on `outer`): default 0.03299; 0.02956 m; source
+    `B11-eye-height-sellion-orbit-toes-fingers.section15` with Young 1993's sample (this row's n); human range 32.99 ±
+    10.32 widened by 0.02, **[22.65, 43.33]**; 29.56 ± 11.40 widened by 0.02, **[18.14,
+    40.98]**. Its generator range 0.010 to 0.050 m (the engine's own, as `height`'s).
+  - Both defaults are their sample's means and constants, so every accepted body lies inside
+    its range: **attached**, and a guard against a mistyped value more than evidence.
+  - `end_drop` (P14) on both ends, `end_back` on `inner`, `ridge` (F11), `behind_sellion` and
+    `length` (F13) keep their values and their "the engine's own".
+- **The twin**: `brow_r` is `brow_l` mirrored in `x`, every number shared, as built.
+
+*BR4. L6 again, counted.* L6 reads "the peak no lower than the glabella less 1".
+- **Today:** it fails on **4 of the 40** (the worst by 0.24, body 29, a man of 1.962 m; the
+  others 11, 17 and 35, all tall men) and on **676 of the 4,476** grid bodies: 530 of the 2,232
+  men, worst by 1.82 (1.993 m, 172.2 kg, head trait +3), and 146 of the 2,244 women, worst by
+  1.53 (1.829 m, 136.1 kg, head +3). Of the first twelve failing a sex all but one carry the
+  head trait at +3 (the one, neck +3); the rest were not listed. It fails where the head is
+  tall, because the glabella rises with the head's height and the fixed 25 does not.
+- **Under the rule** it fails on **every body: 40 of 40 and 4,476 of 4,476**: the peak stands
+  8.42; 7.95 under the glabella on the medians, 6.66 to 9.68; 6.03 to 9.34 over the forty, and
+  4.77 to 12.39; 3.93 to 12.95 over the grid. **L6 is withdrawn.** It was proposed with no source
+  (L6 says "proposed with the build"), and the one composition that places the brow from
+  measured numbers contradicts it on every body. The glabella less the peak becomes a reading,
+  reported and not held.
+- What each parent does on small and large heads (peak less glabella over the grid, man's
+  smallest head (1.492 m, 34.2 kg, head −3) to largest (1.993 m, 172.2 kg, head +3); the
+  woman's likewise (1.409 m, 32.6 kg, head −3; 1.829 m, 136.1 kg, head +3)), each fixed offset
+  taken so that the median two read the orbit's value:
+
+| parent and offset | peak less glabella | peak over the upper lid | L6 fails (grid) |
+|---|---|---|---|
+| the pupil, 25 (today) | +1.63 to −2.82; +2.61 to −2.53 | 19.81; 19.64 on every body | 676 |
+| the orbit, `OBH` above `T` (the rule) | −4.77 to −12.39; −3.93 to −12.95 | 13.42 to 10.24; 13.10 to 9.22 | 4,476 |
+| the pupil, 17.09; 16.74 | −6.29 to −10.73; −5.66 to −10.80 | 11.90; 11.37 on every body | 4,476 |
+| the sellion, 7.68; 7.46 | −7.00 to −9.95; −6.43 to −9.84 | 11.18 to 12.67; 10.60 to 12.33 | 4,476 |
+| the glabella, −8.42; −7.95 | −8.42; −7.95 on every body | 9.77 to 14.21; 9.08 to 14.22 | 4,476 |
+
+  Under the rule the orbit keeps its measured size and the eye, which L1 makes a share of the
+  head's height, rides higher in it on large heads: the outer corner at 0.477 to 0.573; 0.482
+  to 0.600 of the orbit's height over the grid (0.501 to 0.539; 0.509 to 0.553 over the forty).
+  A parent in the face's shares (the pupil, the sellion, the glabella with a share) would keep
+  that fixed and make the orbit grow with the head; nothing filed says how an orbit scales.
+
+*BR5. The relations, counted* (every body; the least margin with its body):
+
+| relation | median two | forty: fails, least | grid: fails, least | proposed |
+|---|---|---|---|---|
+| R1 the peak over the eye's upper lid (`eye_l.upper`) | 11.90; 11.37 | 0; 11.37 (29), 10.77 (28) | 0; 10.24, 9.22 (each the sex's largest head) | attached: a validity relation (a style's large eye or a low `height` breaks it), as an order of the plan on the up axis |
+| R2 the peak over the sellion | 7.68; 7.46 | 0; 6.91 (29), 6.60 (28) | 0; 5.24, 4.36 (largest heads) | attached: Young 1993's definition puts the ridge's level above it |
+| R3 the outer end behind the eye's outer corner | 8.98; 6.72 | 0; 7.99 (35), 5.79 (34) | 0; 5.11, 3.18 (largest heads) | attached, as an order on the forward axis |
+| the glabella over the peak (L6's place) | 8.42; 7.95 | 0; 6.66 (1), 6.03 (0) | 0; 4.77, 3.93 (smallest heads) | reported, not held: nothing filed sets the brow against the glabella in height |
+| the outer corner's share of the orbit's height | 0.523; 0.535 | 0.501 to 0.539; 0.509 to 0.553 | 0.477 to 0.573; 0.482 to 0.600 | reported |
+
+*BR6. The numbers on the median two* (built, then the rule):
+
+| | built | the rule | moved |
+|---|---|---|---|
+| `peak` (x, y, f) | 32.01, 41.11, 99.23; 30.85, 41.06, 93.96 | 32.01, **33.20**, 99.23; 30.85, **32.80**, 93.96 | down 7.91; 8.26 |
+| `inner` | 9.16, 41.11, 99.23; 8.69, 41.06, 93.96 | 9.16, 33.20, 99.23; 8.69, 32.80, 93.96 | down 7.91; 8.26 |
+| `outer` | 54.86, 41.11, 99.23; 53.01, 41.06, 93.96 | 54.86, 33.20, **66.24**; 53.01, 32.80, **64.40** | down 7.91; 8.26, back 32.99; 29.56 |
+| the peak over the pupil | 25; 25 | 17.09; 16.74 | |
+| the peak over the sellion | 15.60; 15.73 | 7.68; 7.46 | |
+
+Compared, never a source: Gao's (non-commercial) lower margin 9.48; 10.93 over the upper lid
+against our peak's 11.90; 11.37 (built 19.81; 19.64); the inner end 31.42; 30.39 from the inner
+corner (built 36.61; 35.96) against his medial end's 17.36; 17.52, the outer end 20.14; 18.67
+from the outer corner (built 34.85; 33.85) against his lateral end's 15.92; 18.53. His points are
+the hair's lower margin and ours the skin's ridge, so only the direction is read: each moves
+toward his. Kim's suture 8.1 over the canthus puts the rim's top at the tail 25.5; 25.6, 7.7;
+7.2 under our outer end: a sign that `end_drop` may be too small at the tail (Q3). The brow's
+chord (9.16 to 54.86) spans Scarlat's orbit (the dacryon at 10.45, the ectoconchion at 48.8;
+9.85 and 47.05) with 6.06; 5.96 beyond it laterally; NIOSH's least frontal breadth halved, 52.75;
+51.45, lies 2.11; 1.56 inside the outer end (the frontotemporale is on the temporal line above
+the tail: a comparison, not a bound).
+
+*Found on the way, not this item's.* The eye's inner corner is built at the outer corner's depth
+(`EYE_CORNER_BACK`), 24.01; 22.84 behind the sellion. Young 1993's Table 22 has a line "just
+medial of the ENTOCANTHION landmarks" 12.87 ± 3.21; 11.42 ± 3.13 behind the sellion: not the
+corner itself (the line lies on the nose's side), but 11 in front of where the corner is built.
+For the eye's own item.
+
+*BR7. The build item (one coder).*
+- **Files.** `crates/specula-model/src/homo/facies.rs`: the peak's `y` becomes `height` (no
+  pupil); the outer point's depth `f_s − rim_back`; `Face` gains `brow_rim_back` (default by
+  sex, generator range 0.010 to 0.050) and `brow_height`'s default becomes the orbit's;
+  `numbers("brow")` carries `height` and `rim_back` with their sources, samples (Scarlat 2026;
+  Young 1993, n by row) and the two human ranges, printed exactly as BR3; the outer point's own
+  numbers lose `end_back` and carry `rim_back`; three orders (R1 to R3), each refusing by name;
+  the module's doc says the brow hangs from the orbit. Scarlat's and Young 1993's rows are filed
+  constants with their samples, typed against B11 as they are entered.
+  `crates/specula-model/src/homo/facies/tests.rs` and `crates/specula-model/src/nervus/caput/tests.rs`.
+- **Tests.** (t1) The brows stand on the orbit: on the median two and the forty, both sides, the
+  peak at `OBH` by sex, the ends at its height, `inner` at its depth, `outer` at the sellion's
+  depth less `rim_back`, `x` as built, to 1e-3 mm (it replaces
+  `the_brows_stay_where_they_were_before_item_c`). (t2) The two ranges' ends exactly as BR3.
+  (t3) R1 to R3 hold on the forty with BR5's least margins pinned; a face with `height` 0.015
+  is refused by R1 by name, one with `rim_back` 0.010 by R3. (t4) The glabella over the peak
+  reported over the forty: 0 of 40 under it, least 6.031 on body 0 (the men's 6.656, body 1) (it replaces
+  `l6_over_the_forty`; `brow_margin` becomes this reading or goes). (t5) In the ignored grid
+  test (`the_face_emits_over_review_4s_grid`): all 4,476 emit; R1 to R3's least margins and
+  the glabella-over-peak span pinned as BR5 gives them.
+- **Seeds the coder shows failing a test:** the peak hung from the pupil again (`y_p +
+  height`); the woman given the man's 33.2; `rim_back` left unused (the outer end at the peak's
+  depth); the two sexes' `rim_back` swapped; the ranges' widening left out; R3's order turned;
+  the right brow not mirrored.
+- **Pins that move:** `ANCHOR`'s `head.brow_l.peak` row (41.11; 41.06 to 33.20; 32.80); the
+  brow rows of the per-node numbers table (`outer`: `rim_back` for `end_back`); the test (t1)
+  and (t4) replace; any count of the face's numbers (one more a side). Every other node's
+  coordinates do not move.
+- **What may not move:** the anchor (every other `ANCHOR` row, `anchor_holds`, F3's guard), the
+  gauge (H1 to H5 and the glabella's pinned reading, 8.83; 9.13), the chin (C1, the pogonion,
+  the menton, `r_ch`), the lips (another coder's branch today: the mouth's six points; this
+  item does not read their depths, and the two meet in `facies.rs` only as text, the brow's
+  lines 967 to 969, 1050 and 1172 to 1176 against the mouth's), `SECTION4`'s 22 values, the
+  nodes view's recorded layout of 2026-12-07 (a recording, not a computed pin: left as it was,
+  as (L-a) left it), and the 489 nodes' count.
+- **Texts to bring in line after the build** (the lead's or a finisher's): section 5's brow
+  paragraph (`height` "above the pupil"; the parent's role), rows F12 and P14 of the table, and
+  L6.
+
+*BR8. What stays unproved or unsourced, and the questions.*
+- Unproved: that Scarlat's orbital height is the vertical from the orbitale to the margin over
+  the pupil (BR2 1); that the skin over the margin stands at the margin's height (BR2 2); that
+  the brow's tail lies over the rim at the rim's depth at the corner's height (BR3); that
+  Young 1993's figure is a depth and not a distance in the profile (1.02; 1.05 at stake).
+- Unsourced, the engine's own: `end_drop` on both ends, `end_back` on `inner`, the peak's
+  depth (`ridge`, `behind_sellion`), the brow's `length`.
+- Mixed peoples: the orbit is Romanian adults (mean age 43 and 45), the eye's height over the
+  orbitale US soldiers, the rim's depth US civilians, the anchor USAF men of 1965.
+- Not checked: whether the brow's points lie on the head's field (the face's parts are numbers
+  here, not form); the woman's figures by a second sample (Scarlat's and Young 1993's rows are
+  hers, measured, each by one sample only).
+- **Q1 (the lead).** Withdraw L6 and take the orbit as the brow's support, moving every brow
+  node down 7.91; 8.26 and the outer ends back 32.99; 29.56? *Recommended: yes.* L6 had no
+  source, today's rule fails it on 676 grid bodies, and the composition fails it on all.
+- **Q2 (the lead).** The orbit not scaled (the rule) or scaled with the head's height (the eye
+  then sits at one share of it on every body)? *Recommended: not scaled*, as the eyeball and
+  the red heights are not; scaling would make one sample's mean a share of another's median
+  dimension, which review 19 refused in K3. The eye's share of its orbit is reported.
+- **Q3 (the research side, through the lead).** Request: the supraorbital margin's (or the
+  brow ridge's, on the skin) height and depth above the pupil or the orbitale, and the lateral
+  end of the brow or the frontozygomatic suture against the ectocanthus, by sex, measured,
+  usable commercially. It decides `end_drop` (Kim and Gao, compared, suggest the tail lies
+  lower than the peak) and the peak's depth. *Recommended: ask; keep 0 until answered.*
+- **Q4 (the lead).** Scarlat's orbital breadth (dacryon to ectoconchion, 41.8; 39.9) could
+  source the brow's `length` and `x`, which stay the engine's own here (one item). *Recommended:
+  a later item, after Q3.*
 
 ### 12. Fingers and toes: what B10 gives
 
