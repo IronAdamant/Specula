@@ -497,3 +497,115 @@ fn a_shrunk_capsules_d_prime_lies_between_its_shrink_and_the_bound() {
     assert!(cover.d_prime <= most, "D' {} over {most} (sag {sag}, g_min {}, rho {rho}, eta {eta})", cover.d_prime, cover.g_min);
     println!("(viii) D' {:.6e} in [{eps:.3e}, {most:.6e}] (sag {sag:.3e}); {} faults, {} unsettled; {:?}", cover.d_prime, cover.faults.len(), cover.unsettled.len(), cover.counts);
 }
+
+// ---- (ix) and (x): a person and the seven bodies -----------------------------------------
+
+/// A body built through a recipe: its level 0 and the flesh it was made from.
+struct Built {
+    lod0: crate::MeshData,
+    flesh: Flesh,
+    /// The mesher's cell (the build's `cell_m` stat), metres.
+    cell: f64,
+}
+
+fn style() -> crate::Style {
+    crate::Style::parse(r##"{ "style": "t", "palette": { "dark": "#202020" }, "materials": { "skin": { "color": "#c8a08a", "roughness": 0.7 } } }"##).unwrap_or_else(|e| panic!("{e:?}"))
+}
+
+/// A recipe of one `body` part whose shape is `shape`, built, with the flesh its shape makes.
+fn built(shape: &specula_core::Json) -> Built {
+    let text = format!(r#"{{ "name": "body", "lods": [], "parts": [ {{ "name": "flesh", "material": "skin", "shape": {shape} }} ] }}"#);
+    let s = style();
+    let lib = std::collections::BTreeMap::new();
+    let model = crate::build(&text, &crate::BuildParams { library: Some(&lib), ..crate::BuildParams::new(&s) }).unwrap_or_else(|e| panic!("{e:?}"));
+    let cell = model.extras.stats.iter().find_map(|(_, j)| j.get("cell_m").and_then(|c| c.as_f64())).unwrap_or_else(|| panic!("no cell_m stat"));
+    let (flesh, _) = crate::recipe::body_flesh(shape).unwrap_or_else(|e| panic!("{e:?}"));
+    Built { lod0: model.lods[0].clone(), flesh, cell }
+}
+
+/// The median man or woman.
+fn person(sex: specula_corpus::Sex) -> Built {
+    let body = specula_corpus::Body::typical(sex);
+    let man = crate::homo::Homo::new(&body, &crate::homo::SHAPING);
+    built(&man.recipe(crate::homo::resolution_for(&body)))
+}
+
+/// One of the five test bodies (`tests/bodies/*.json`): its first part's shape.
+fn test_body(text: &str) -> Built {
+    let json = specula_core::Json::parse(text).unwrap_or_else(|e| panic!("{e:?}"));
+    let shape = json.get("parts").and_then(|p| p.as_array()).and_then(|p| p.first()).and_then(|p| p.get("shape")).unwrap_or_else(|| panic!("no shape"));
+    built(shape)
+}
+
+/// (ix) One person's cover counted: the median man at `lods[0]`, `T` = 2 mm, under the slack, from
+/// start cubes of about four of the level's cells: the readings spent (kept, freed, parents,
+/// brackets) and the time, reported and not held (it says whether a person fits under the ceiling
+/// before 8a.6 commits to a `T`). Ignored: minutes in release. Run alone:
+/// `cargo test -p specula-model --release --lib nervus::tegmen::tests::the_median_mans_cover_counted -- --ignored --nocapture`.
+#[test]
+#[ignore = "one person's cover: minutes in release, run by hand (build item 8a.3, test (ix))"]
+fn the_median_mans_cover_counted() {
+    let m = person(specula_corpus::Sex::Male);
+    let prox = Proximus::new(&m.lod0.positions, &m.lod0.indices).unwrap_or_else(|e| panic!("{}", e.code()));
+    let opts = Options::at(2.0e-3, 4.0 * m.cell);
+    #[allow(clippy::disallowed_methods, reason = "reported, not held: the time is measured outside every result")]
+    let start = std::time::Instant::now();
+    let got = cover(&m.flesh, &ToModel::identity(), &prox, &opts);
+    #[allow(clippy::disallowed_methods, reason = "reported, not held")]
+    let took = start.elapsed();
+    match got {
+        Ok(c) => println!(
+            "(ix) the median man, lods[0] {} triangles, cell {:.4e} m; T {} g0 {:.4e} g_min {:.4e}; roots {:?}; D' {:.6e}; clean {} (extent {:.4e} m2), faults {}, unsettled {}; {:?}; readings {}; took {:.1} s",
+            m.lod0.indices.len() / 3,
+            m.cell,
+            c.t,
+            c.g0,
+            c.g_min,
+            c.roots,
+            c.d_prime,
+            c.clean.count,
+            c.clean.extent,
+            c.faults.len(),
+            c.unsettled.len(),
+            c.counts,
+            c.counts.readings(),
+            took.as_secs_f64()
+        ),
+        Err(e) => println!("(ix) refused after {:.1} s: {e}", took.as_secs_f64()),
+    }
+}
+
+/// (x) A regression check of `B₀` (`reach_box(0)`, proved given B): every certified point of `Z`
+/// the sampler finds on the seven bodies' `lods[0]` lies inside it (both ends of each bracket's
+/// segment, so the segment and its crossing). `T` = 2 mm under the slack. Ignored: a person's cover
+/// each. Run alone:
+/// `cargo test -p specula-model --release --lib nervus::tegmen::tests::the_seven_bodies_samples_lie_in_their_start_box -- --ignored --nocapture`.
+#[test]
+#[ignore = "seven bodies' covers: minutes in release, run by hand (build item 8a.3, test (x))"]
+fn the_seven_bodies_samples_lie_in_their_start_box() {
+    let bodies: [(&str, fn() -> Built); 7] = [
+        ("median man", || person(specula_corpus::Sex::Male)),
+        ("median woman", || person(specula_corpus::Sex::Female)),
+        ("biped", || test_body(include_str!("../../../tests/bodies/biped.json"))),
+        ("quadruped", || test_body(include_str!("../../../tests/bodies/quadruped.json"))),
+        ("serpent", || test_body(include_str!("../../../tests/bodies/serpent.json"))),
+        ("forked", || test_body(include_str!("../../../tests/bodies/forked.json"))),
+        ("pelvis_legs", || test_body(include_str!("../../../tests/bodies/pelvis_legs.json"))),
+    ];
+    for (name, make) in bodies {
+        let b = make();
+        let (lo, hi) = b.flesh.reach_box(0.0).unwrap_or_else(|| panic!("{name}: no box"));
+        let prox = Proximus::new(&b.lod0.positions, &b.lod0.indices).unwrap_or_else(|e| panic!("{name}: {}", e.code()));
+        let c = cover(&b.flesh, &ToModel::identity(), &prox, &Options::at(2.0e-3, 4.0 * b.cell)).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let mut samples = 0usize;
+        for k in c.faults.iter().chain(c.unsettled.iter()) {
+            if let Some(s) = k.sample {
+                samples += 1;
+                for e in s.ends {
+                    assert!((0..3).all(|i| lo[i] <= e[i] && e[i] <= hi[i]), "{name}: a sample's end {e:?} lies outside B0 {lo:?} to {hi:?}");
+                }
+            }
+        }
+        println!("(x) {name}: {samples} samples inside B0; faults {}, unsettled {}, D' {:.4e}; {:?}", c.faults.len(), c.unsettled.len(), c.d_prime, c.counts);
+    }
+}
