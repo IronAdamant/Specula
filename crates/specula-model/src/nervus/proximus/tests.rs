@@ -174,6 +174,52 @@ fn a_distance_whose_square_underflows_is_still_held() {
     }
 }
 
+/// **The certified path's underflow** (rev-prox/2, finding 1; its probe `zz_certified_underflow`,
+/// brought in): a 1 mm face tilted off the axes, its corner v0 at the origin, and a point a few
+/// 1e-308 m from it, its foot inside. n·f's products are subnormal and round by up to half of
+/// 2⁻¹⁰⁷⁴ each, which d̂ = n·f/|n| magnifies by 1/|n| ≈ 2²⁰; without `UNDERFLOW_FLOOR` on the
+/// spread it collapses to up(0), and all 400 intervals missed the distance (by up to about
+/// 2⁻¹⁰⁵⁵ m).
+#[test]
+fn a_certified_reading_whose_products_underflow_is_still_held() {
+    let c = f64::from(0.3f32);
+    let s = two_to(-10);
+    let v = [[0.0, 0.0, 0.0], [s, 0.0, c * s], [0.0, s, 0.0]];
+    let pos: Vec<V3> = v.iter().map(|p| p.map(|x| x as f32)).collect();
+    for p in &v {
+        for &x in p {
+            assert_eq!(f64::from(x as f32), x);
+        }
+    }
+    let unit = f64::from_bits(1); // 2^-1074
+    let to_units = |x: f64| x * two_to(600) * two_to(474);
+    let (mut certified, mut missed, mut worst) = (0, 0, 0.0f64);
+    let prox = Proximus::new(&pos, &[0, 1, 2]).unwrap();
+    for k in 0..400u64 {
+        let yx = (1u64 << 35) + k * (1 << 13) + 3 * k;
+        let yz = 1u64 << 35;
+        let yy = 1u64 << 40;
+        let y = [yx as f64 * unit, yy as f64 * unit, yz as f64 * unit];
+        let r = read_face(v, y);
+        // n = s²(-c, 0, 1): d = |yz - c yx| / sqrt(1 + c²), in units.
+        let num = (Dd::new(yz as f64) - Dd::new(c) * Dd::new(yx as f64)).abs();
+        let truth = num / Dd::new(1.0 + c * c).sqrt();
+        let t = truth.hi;
+        if r.region == Region::Face {
+            certified += 1;
+        }
+        let (lo, hi) = (to_units(r.lo), to_units(r.hi));
+        if !(lo <= t && t <= hi) {
+            missed += 1;
+            worst = worst.max(if t < lo { lo - t } else { t - hi });
+        }
+        let n = prox.nearest(y).unwrap();
+        assert!(n.distance.is_finite());
+    }
+    assert!(certified > 0, "no certified reading");
+    assert_eq!(missed, 0, "intervals that miss the distance: {missed}, worst by {worst} units of 2^-1074");
+}
+
 /// A sliver below the floor (altitude about 2⁻²² of its length), read at its incentre in its plane,
 /// where the true distance is 0 but for the point's own rounding: the interval's low end is at most
 /// that rounding, twice.

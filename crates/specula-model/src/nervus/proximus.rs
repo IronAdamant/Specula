@@ -325,9 +325,22 @@ fn edge(a: D3, b: D3, y: D3) -> (f64, f64, D3, f64) {
 /// `|e| < 2⁻⁵¹¹`, and any `t` in `[0, 1]` reads within `|e|`; otherwise `f·e` read within `2⁻¹⁰⁷³`
 /// moves the reading by under `2⁻¹⁰⁷³ / |e| ≤ 2⁻⁵⁶²`; `w·w` read within `2⁻¹⁰⁷²` moves its root by under `2⁻⁵³⁶`. So
 /// every reading is within `2⁻⁵¹⁰` of Lemma E's, under the floor (rev-prox/1, finding 5: a face of
-/// one point and a query 1e-200 m from it read `d̂ = 0` in `[−1.5e-323, 1e-323]`). The engine's
-/// own derivation, not yet in NERVUS 8a.1's text. It moves no reading of a face whose edges and
-/// query distances are above about `2⁻⁴⁵²` m.
+/// one point and a query 1e-200 m from it read `d̂ = 0` in `[−1.5e-323, 1e-323]`).
+///
+/// **The certified path** (rev-prox/2, finding 1) takes the same floor on its spread. With `f32`
+/// corners each component of `n` is an exact multiple of `2⁻²⁹⁸` (a difference of products of
+/// differences of `f32` values), so `|n| ≥ 2⁻²⁹⁸` when the face has any area. `n·f`'s three
+/// products, when subnormal, are each rounded by up to `2⁻¹⁰⁷⁵` absolutely (a sum of subnormals is
+/// exact), so `n·f` is off by under `2⁻¹⁰⁷³` beyond Lemma F's relative count, and `d̂ = |n·f| / |n|`
+/// by under `2⁻¹⁰⁷³ / 2⁻²⁹⁸ = 2⁻⁷⁷⁵`. A side test `s_i` misjudged by its own subnormal roundings
+/// (under `2⁻¹⁰⁷³` in `e_i × g_i`, then in `n·(…)`) puts the foot outside its face by under
+/// `2⁻¹⁰⁷³ / |e_i| + 2⁻¹⁰⁷³ / (|n| |e_i|) ≤ 2⁻⁹²⁴ + 2⁻⁷⁷⁵`, which is how far the plane's distance
+/// can then be from the face's. Both are far under the floor (a face of 2⁻¹⁰ m and a query a few
+/// `1e-308` m from its corner read intervals that missed the distance by about `2⁻¹⁰⁵⁵` m before:
+/// `a_certified_reading_whose_products_underflow_is_still_held`).
+///
+/// The engine's own derivation (NERVUS 8a.1, Lemma E's floor). It moves no reading of a face whose
+/// edges and query distances are above about `2⁻⁴⁵²` m.
 const UNDERFLOW_FLOOR: f64 = f64::from_bits((1023 - 500) << 52);
 
 /// One face's reading by its seven regions (the module's documentation).
@@ -357,7 +370,8 @@ pub fn read_face(v: [[f64; 3]; 3], y: [f64; 3]) -> FaceRead {
         let f = sub(y, v[0]);
         let nf = dot(n, f);
         let d = nf.abs() / len_n;
-        let spread = up(two_to(-48) * kappa * len_up(f));
+        // Never below UNDERFLOW_FLOOR: n·f's products may be subnormal (the constant's documentation).
+        let spread = up(two_to(-48) * kappa * len_up(f)).max(UNDERFLOW_FLOOR);
         let total = s[0] + s[1] + s[2];
         // Corner i + 2 is opposite edge i: its weight is that edge's share of the area.
         let bary = [s[1] / total, s[2] / total, s[0] / total];
