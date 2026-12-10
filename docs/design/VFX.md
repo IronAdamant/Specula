@@ -629,6 +629,190 @@ drawn part). Where it is loose, as a starting point for a tighter one: every par
 the nearest depth; its reach is spherical, so a puff that rises 3 m counts as if it came 3 m toward the eye; and the
 off-axis slope multiplies every streak.
 
+**The drawn part by where the particles are** (derivation, 2026-12-11, the next item of F2; written and probed, not
+built, not reviewed). Today's drawn part charges every particle its emitter's mean texels as if it sat at the
+emitter's depth, on the view. In the worst corner (smoke at rate 40, darkness 1, rise 3, spread 0.2, night 1, size 10,
+intensity 4) the composer gives a disc 1.5 m across throwing puffs up at 7.1 to 11.9 m/s for 7.4 to 10 s under curl
+noise of strength 0.95 (its reach 182.7 m): of the particles the evaluator gives, 34% are behind the near plane, 63%
+have their quad off the view and 2.9% are in view (the last build's probe). The rule below charges each particle what
+its quad can write where the evaluator puts it.
+
+*What one particle can write.* A particle of emitter `k` at a view is fixed by its age `a` and its draws `ξ` (the
+evaluator's uniform numbers: life, shape point, direction, speed, size, rotation, spin, orbit, flipbook start, a
+direction in the plane variant; and the time of its birth, which the noise's phase reads). The evaluator's formulas
+give its position `P(a, ξ)`, velocity, side (the size curve at `a / L` × the size draw × `params.size` × scale × the
+plan's size boost), alpha `α = alpha(a / L) × params.alpha` and facing. It writes nothing when `a ≥ L` (dead), when its
+depth `3 − P_z` is under the near plane 0.05 m (`Canvas::draw` returns; a flat quad with a corner behind it is the
+whole view), when its quad's screen box holds no texel centre of the canvas, or when `α < 1/512`. Otherwise it is charged
+
+`T(a, ξ) = min(C, O × σ(α) + 1)`
+
+where `C` is the number of texel centres in its quad's screen box clipped to the canvas (the box `Canvas::draw` and
+`Canvas::draw_flat` take, counted as `Canvas::texels` counts), `O` its own quad's texels with a texel of rounding each
+way (`(len/t + 1)(w/t + 1)` for a camera-facing quad of width `w` and drawn length `len` on screen, widened to
+`MIN_TEXELS`, `t` the texel's pixels; for a flat quad the projected polygon's area over `t²` plus half its perimeter
+over `t` plus one), and `σ(α)` the share of its texture written at alpha `α`: today's share, taken at the particle's
+own alpha rounded up to the next of the levels `2^(−l/4)`, `l = 0..36`, where today takes the emitter's peak. The
+share is applied inside the min, never to it: the part of a quad on the view may be its opaque middle (as for the
+clamp above). **Proved** of one particle: `T = 0` exactly in the four cases named, and `C` is at least what it writes
+(every texel it writes is a centre inside its box, on the canvas). **Not proved:** that `O × σ + 1` is at least what it
+writes (`σ` is the share of the texture's texels, not of the quad's texel centres that land on them: as today, it is
+held by tests).
+
+*(a) A closed form.* The drawn work of a frame is at most `Σ_i T(a_i, ξ_i)` over the particles the evaluator gives; its
+expectation over the draws is `Σ_i G_k(a_i)` with `G_k(a) = E_ξ[T(a, ξ) · 1(a < L)]`. Of that, `P(L > a)` is closed
+form (a life is uniform between its two ends). The rest is not, in general: `C` and `O` follow from `P` through the
+perspective division and the clip by the view's four edges and the near plane, so over the cap of directions, the
+speeds, the shape's points and the life the integrand is piecewise rational, its pieces bounded by where a quad's box
+crosses an edge; and the curl noise (`noise::curl`) is a fixed function of the instance's seed, not a distribution, so
+where an emitter has noise there is no law to integrate. Exact in elementary terms only for an emitter with a point
+shape, no spread, noise, orbit or drag, whose quads stay wholly in view; none of the worst sets is one. Two pieces are
+closed form and sound, and are what (c) builds on: **zero** over the ages whose support box (below) projects wholly off
+the view or lies wholly behind the near plane; and an **upper bound** where the support box lies wholly in view and in
+front of the near plane, `P(L > a) × (O at the box's nearest depth and the largest size × σ(peak) + 1)`, which is the
+proven bound above restricted to those ages, and as loose. So the estimate takes `G` by quadrature.
+
+*(b) The quadrature.* For each view and each emitter that is not a beam: `A` ages `a_j = l_max × ((j + ½)/A)²` (spaced by their square: why, under its errors below) and `M`
+draws `ξ_m`, the first `M` points of the R₁₇ sequence (Roberts' additive recurrence: coordinate `d` of point `m` is
+`frac(½ + m × φ^(−d))`, `φ` the root of `x¹⁸ = x + 1`; the seventeenth coordinate is the birth, over the check's
+span), the same for every effect, emitter and seed. Each pair is placed by the evaluator's own formulas (one function,
+build item 1) for the instance the check places (its own instance seed, `seed_of(1, 0, 0)`, with which the check draws
+at every seed: a game's seeds of an effect rename its emitters' streams, which the samples do not read, and the noise
+field is keyed by the instance seed alone), at the largest size boost the engine's plans give the emitter over the
+check's frames, with the rank's fade weight at 1 (it only lowers alpha), and charged `T`. Then
+`Ĝ_k(a_j) = (1/M) Σ_m T(a_j, ξ_m) · 1(a_j < L_m)`. A frame charges each emitter alive, in place of today's count ×
+mean: for its stream, `drawn_bound`'s stream count `(((to − from) × r + 3)/s + 1) × per_birth` times the mean of `Ĝ`
+over the ages its indices can have, `[local − to, local − from]` (births are uniform over the stream's window; a dead
+index is in `Ĝ` as a zero); for each burst, over its alive cycles, `count/s × Ĝ(the cycle's age)` plus one particle at
+the cycles' largest `Ĝ`, times `per_birth` (a cycle's age is exact: no averaging). The evaluator's 12,000 a frame and
+the order of charging stay as they are; a beam keeps today's charge (its path is placed by the view, not drawn from a
+cone). It reads no particle of the check and no stream seed, so it is **the same at every seed by construction**.
+
+Its errors, three. (1) The count is a bound (its `+ 3`, `+ 1` and the stride's rounding): never under the indices
+visited, held by `the_estimates_count_bounds_the_particles_drawn`. (2) The quadrature's own, `|Ĝ − G|`: the integrand
+jumps where a quad leaves the view, so it behaves as a random sample's, about the spread of `T` over `√M` at each age;
+`A × M` of 16 × 32 and 32 × 128 give the same figures to within 6% (the table below: the smoke reads 2.18 and 2.06 at its worst seed, the bonfire 2.19 and 2.12, the library test 16.31 and 16.33). (3) A seed's own
+particles about their mean: the drawn work is a sum over the check's distinct particles of what each writes in its
+life, within about its coefficient of variation over `√N` of the mean for `N` particles, so a few huge particles (a
+fire's sheets) can lie well above it. **Nothing in the drawn part covers (3) by itself**, and the stated factors (10
+and 20) bound over-estimates, not under-estimates: what covers it is the count's slack and the other two parts, which
+are bounds. Measured: the whole estimate was never under the work at any set tried (the twenty at eight seeds, every corner at seed 0, the ten worst at eight seeds); **the drawn part alone was under what was drawn in 52 of the 1,915 corners** at 16 × 32 with ages evenly spaced (the smoke at spread 0.2 and size 10: 67,612 charged for 129,403 drawn; at rate 40 for 0.1 s, nothing charged for 1,552 drawn), because its puffs are in view only in their first fraction of a second and the evenly spaced ages (0.31 s apart at the first) miss it. **So the ages are spaced by their square**, `a_j = l_max × ((j + ½)/A)²` (the first 0.02 s, the cells growing with age): with it the worst smoke's drawn part is 2.86 times what is drawn and the twenty sets' 1.30 to 11.95 times; that the 52 are all mended by it was not measured (the probe of every corner by it did not run before the hand-back). A second construction would cover (3) seed-free: each draw `ξ_m` followed through the
+`A` ages is one particle's whole life (the draws are common to the ages), so the whole-life texels `W_m`, their mean and
+their spread are known from the samples, and `N × mean(W) + z × spread(W) × √N` bounds the sum at a stated `z` for
+independent particles; it costs nothing more, but is looser where `N` is small and depends on an independence the
+hashed draws only approximate. Not recommended unless a test finds the first under.
+
+Its cost: `A × M` samples an emitter and view, each the evaluator's work for one particle (`eval::work_per_particle`,
+11 to 179 units) and the clip (counted as 6 units), and per frame a table read an emitter and `A` reads a burst (the
+alive cycles' ages fall in the `A` cells of the table, each cell's count of cycles in closed form). **Its ceiling** at
+`A × M = 512`: `512 × 8 emitters × 2 views × (179 + 6)` = 1.52 M units, 2.8% of `MAX_WORK`; measured over the twenty sets at 16 × 32, 512 to 3,584 samples and 8.7 k to 85.5 k units, 0.16% (smoke) to 6.8% (impact: 44.0 k of 0.65 M) of the work of their own check; at 32 × 128 the same sets cost up to 54% of it (impact: 352 k), for figures within 6%, so **the estimate takes 16 × 32**. Its time as built is not measured (the probe computed the plans twice and the shares level by level).
+
+*(c) The watched part.* What the check watches is the box of every quad that wrote this frame and the last; a mean
+over samples cannot bound a box (one particle at an edge widens it), so the union of the samples' own quads is cheap and
+not sound, and is not used. What can be sound is a **support box**: a world box holding every particle of the emitter
+aged `0` to `min(local, l_max)`, in closed form: the shape's box, plus the cap's box (on each axis the largest of
+`d_i y + ρ_i √(1 − y²)` over `y` in `[cos spread, 1]`, `ρ_i` the axis' part across the direction; every direction for
+radial and inward) times the fastest speed times `S₁(a)`, plus gravity times `S₂(a)` (`S₁` and `S₂` the ballistic
+factors of `eval::ballistic`, both increasing with age), an orbit as the cylinder about its axis, plus the noise's ball
+(2, or 4 when centred, × strength × age × scale), the plane's lift, a sliding or sticking floor, the quad's half
+diagonal at the size boost 1.5 and the streak at its fastest; projected as `screen_box` projects (the whole view when
+it reaches the near plane), grown by a texel and the widening as `most_texels` grows a rect. It is sound on the grounds
+`emitter_rect` is (the noise field's bound; the check places no wind, track or ground; the same doubt about a streak's
+mirrored far end), and tighter than the reach's sphere where an emitter throws one way (the watched part over what was watched: the torch 13.10 today against 7.72, the fire 11.55 against 7.48, the motes 8.63 against 6.86, the glimmer 10.65 against 8.47), and looser where it throws every way (a cube about a point projects larger than the sphere it holds: the trail 7.23 against 8.46). **So each emitter is charged the part of the view both hold**, its rect and its support box's, each sound, so their common part is (not measured as such: it is at most the less of the two figures, emitter by emitter). Where the travel
+or the noise reaches the eye it is the whole view, as today (the smoke at size 10).
+
+*(d) Flat quads seen edge on.* A sample's flat quad is charged its projected polygon, its four corners as `draw_flat`
+projects them, so the slant is in `O` sample by sample (edge on, `O` falls to half the perimeter and one). The flat-quad
+test's three quads: 2.06, 2.28 and 1.83 times what they write at 32 × 64 samples, 2.08, 2.29 and 1.83 at 16 × 32 (10.51 today on the first, against the test's 7).
+
+*(e) What stays loose.* The count's slack stays: it is the one part of the drawn charge that is a bound, and it is what
+absorbs error (3). The `+ 1` a particle stays (a texture's rounding): among many tiny particles it is most of the drawn
+part (welding at rate 1, speed 8, size 0.1, intensity 4: its drawn part charged 453 times what it draws, the whole estimate 9.34 times the work), where the evaluated and watched parts are most of the estimate
+anyway. The alpha is the particle's own, rounded up by at most `2^(1/4)` (today's peak alpha was 2.7 to 3.2 times the
+drawn particles' mean in the worst smoke); the fade weight stays at 1. The product form `min(C, O) × σ + 1` (the share
+applied to the clipped part) is tighter by at most 17% over the twenty sets (the bonfire 2.12 against 1.75 at its worst seed) and by 1% over the library test, and is not sound for a quad whose middle alone is on the view: not
+used. The watched part stays loose where the support box reaches the eye.
+
+*Measured* (a probe outside the repository, 2026-12-11, on `18efe9af`: the rule as written, its watched part by the
+support box alone, beside the code as it is). Over the twenty sets at eight seeds each, never under the work; with the
+quadrature at 16 × 32, its ages evenly spaced (spaced by their square, every figure the same to within 0.06 but the wide
+fire's greatest, 22.76; 32 × 128 within the 6% above):
+
+| set (at its defaults unless given) | estimate today | by the rule, 16 × 32 | work, least to greatest of 8 seeds | today over work | the rule over work |
+|---|---|---|---|---|---|
+| fire, brazier | 10.27 M | 6.67 M | 0.96 to 1.03 M | 9.96 to 10.72 | 6.46 to 6.96 |
+| smoke | 36.10 M | 25.84 M | 10.21 to 11.84 M | 3.05 to 3.54 | 2.18 to 2.53 |
+| steam | 13.78 M | 13.25 M | 2.36 to 2.68 M | 5.14 to 5.84 | 4.94 to 5.61 |
+| explosion, blast, boom | 13.90 M | 10.84 M | 6.94 to 7.85 M | 1.77 to 2.00 | 1.38 to 1.56 |
+| sparks | 6.37 M | 5.78 M | 1.67 to 1.91 M | 3.34 to 3.80 | 3.03 to 3.45 |
+| welding | 5.13 M | 5.01 M | 0.80 to 0.91 M | 5.61 to 6.39 | 5.49 to 6.24 |
+| embers | 8.12 M | 7.07 M | 1.21 to 1.37 M | 5.91 to 6.73 | 5.14 to 5.86 |
+| motes, aura | 7.58 M | 6.03 M | 0.83 to 0.95 M | 8.02 to 9.12 | 6.38 to 7.25 |
+| trail, ghost_trail | 7.47 M | 8.53 M (its watched part by the support box alone; by the common part at most 7.47 M) | 1.16 to 1.19 M | 6.25 to 6.45 | 7.14 to 7.37 |
+| dust_puff | 8.32 M | 7.91 M | 1.62 to 2.04 M | 4.09 to 5.14 | 3.89 to 4.89 |
+| impact, hit | 3.51 M | 3.49 M | 0.65 to 0.82 M | 4.29 to 5.39 | 4.26 to 5.35 |
+| blood_hit | 8.55 M | 8.52 M | 0.69 to 0.75 M | 11.37 to 12.48 | 11.33 to 12.44 |
+| torch | 9.56 M | 5.67 M | 0.79 to 0.83 M | 11.59 to 12.11 | 6.87 to 7.18 |
+| campfire | 21.50 M | 17.31 M | 4.26 to 5.03 M | 4.27 to 5.04 | 3.44 to 4.06 |
+| bonfire | 47.84 M | 32.86 M | 15.03 to 16.78 M | 2.85 to 3.18 | 1.96 to 2.19 |
+| grenade | 9.93 M | 9.01 M | 3.34 to 3.65 M | 2.72 to 2.97 | 2.47 to 2.69 |
+| glimmer | 7.51 M | 5.97 M | 0.67 to 0.73 M | 10.22 to 11.24 | 8.12 to 8.94 |
+| fire {radius 0.03, size 10} | 15.31 M | 13.96 M | 5.04 to 5.86 M | 2.61 to 3.04 | 2.38 to 2.77 |
+| fire {radius 0.03, height 3, size 10} | 33.01 M | 25.92 M | 12.99 to 15.32 M | 2.15 to 2.54 | 1.69 to 2.00 |
+| fire {radius 5, height 3, size 10} | 45.39 M | 20.88 M | 0.90 to 6.65 M | 6.83 to 50.64 | 3.14 to 23.29 |
+
+Over the twenty, the least ratio is 1.38 (explosion), and the greatest 23.29 (the wide fire at its seed of least work:
+its few large sheets make its work 0.90 M at one seed and 6.65 M at another, error (3) the other way); 12.44 among the
+words at their defaults (blood_hit, whose watched part is the whole view by either rect). Every estimate is the same at
+eight seeds, bit for bit. With the rule in the code, the two crates' library tests all pass, at 32 × 64 and at 16 × 32
+(scintilla 102, effectus 79, exit 0): `a_flat_quad_is_charged_its_own_area` as above, and
+`the_measured_checks_estimate_holds_over_the_library` at 16.33 greatest where its limit is 20 (smoke at rate 0.5 laid
+flat at size 10, its watched part the whole view: 25.19 M against 1.52 M watched) and 5.33 greatest where the work is a
+tenth of the ceiling or more (its limit 10). Over every corner of the library (1,915 sets at seed 0, the rule at 16 × 32 with even ages; `the_measured_checks_estimate_holds_over_every_corner`'s sets): never under the work; estimate over work 1.24 least, 3.26 median, **41.72 greatest** (embers at rate 0.5 for 0.1 s, size 10: at most one particle at a time, there at one seed and not another, its work 0.37 M to 2.65 M by seed: error (3) and the count's `+ 3` charged to a stream that has no particle), where today reads 67.00; where the work is a tenth of the ceiling or more (581 sets) 1.36, 2.32 and 6.62 (today 1.43, 3.90 and 67.00). **So that test still fails under the rule, on its factor of 20 for small work**, by the embers corner alone of the sets seen above 20 (its eight seeds by the rule with square-spaced ages read 6.12 to 43.58). The ten worst corners of today (eight of them the one smoke, by darkness, intensity and plane) at eight seeds: today 66.34 to 69.86, by the rule 3.64 to 3.84, never under. The count of the corners' table refused as unverifiable under the rule was not measured (its run was stopped at the hand-back). With the exact count of the indices the evaluator visits in place of the `+ 3` and `+ 1` (a third variant, probed), the embers read 3.26 to 23.18 and the flat quads 1.63, 1.80 and 1.37, but the library test's once-under smoke is charged 6,588,450 for 6,522,680 drawn: it takes away the only cover error (3) has in the drawn part, and is not recommended.
+
+*The build, in order* (each item one coder's; the figures a test asserts are those above, measured by the probe):
+
+1. **The evaluator places a particle from given draws.** `eval::Draws` (one particle's uniform numbers: life, the
+   three of its shape point, the two of its direction, speed, size, rotation, spin, flipbook start, orbit, the plane
+   variant's direction) with `Draws::of(id)` (each `unit(id, F_…, 0)`), and `eval::place(inst, emitter, draws, boost,
+   age, birth) -> Option<Particle>`: the body of `particle` from its life test to the particle it pushes, the rank's
+   fade weight applied by `particle` after. `particle` calls it; no output changes. Tests:
+   `a_particle_placed_from_its_draws_is_the_evaluators` (every built-in effect over the check's windows at 60 frames a
+   second: every particle equals `place(Draws::of(its id))` with its fade weight applied, bit for bit), and every golden
+   hash as it is (`the_check_at_a_cap_of_four_draws_what_it_drew_before` at `18310db19adc964c`). Seeds: `Draws::of`
+   reading `F_SIZE` for the speed (both tests fail); `place` without the plane's lift (the first fails).
+2. **The support box and the watched part.** `pictura::support_box(inst, emitter, age)`, as (c) gives it, and the
+   watched part charging each emitter alive this frame or the last the common part of its rect and its support box's
+   rect over ages `0` to `min(local, l_max)`. Tests: `every_particle_lies_in_its_emitters_support_box` (every particle
+   of `estimate_corpus(24)` at every frame of the windows, at both views, widened and not: its texel box lies in its
+   emitter's support rect grown as `most_texels` grows a rect); `the_watched_part_is_charged_the_common_part` (every
+   word at its defaults: the watched estimate at most today's and at least what is watched at seed 0; the torch's at
+   most 7.8 times what is watched, today 13.10). Seeds: the noise's ball left out; the cap's bound taken as the axis's
+   own component (`d_i`); gravity at age 0 (`S₂(0)`): each fails `every_particle_lies_in_its_emitters_support_box`.
+3. **The drawn part by quadrature.** `pictura::charge` (`T`), the R₁₇ draws (`QUADRATURE_AGES` 16,
+   `QUADRATURE_DRAWS` 32, the ages spaced by their square), the share by alpha levels, the table of each emitter and view, the stream's and the bursts'
+   charges (the bursts' cycles counted by cell in closed form), the engine's plans of each frame computed once and
+   read by both passes, a beam on today's charge (`particle_texels` kept for beams alone), and the estimate's
+   documentation saying its samples and their units. Tests, kept and to pass unchanged:
+   `a_flat_quad_is_charged_its_own_area` (2.08, 2.29, 1.83 against 7), `the_measured_checks_estimate_holds_over_the_library`
+   (16.31 against 20; 5.33 against 10), `the_measured_checks_estimate_is_the_same_at_every_seed`,
+   `the_measured_checks_estimate_is_never_under_the_work_at_eight_seeds`, `the_estimate_bounds_the_work`,
+   `the_fire_corners_are_verifiable_at_every_seed`, `the_estimates_count_bounds_the_particles_drawn`; new:
+   `a_particle_behind_the_eye_or_off_the_view_is_charged_nothing` (`charge` is 0 for a particle 0.04 m before the eye,
+   one whose box is left of the view, one at alpha under 1/512 and a dead one; and the box's count for one half off the
+   view); `the_charge_holds_what_a_particle_writes_by_its_box` (every particle of `estimate_corpus(24)` drawn alone at
+   every frame, at both views: `C` at least what it writes); `the_burst_cycles_are_charged_at_their_own_ages` (an
+   emitter bursting every 0.5 s whose size grows over its life: a frame's drawn part equals the sum over its cycles of
+   the table at each cycle's age, computed apart); `the_worst_smoke_is_charged_where_its_puffs_are` (the smoke at rate 40, darkness 1, rise 3, spread 0.2, night 1, size 10, intensity 4: its drawn part at least what is drawn at eight seeds and at most 4 times it; 2.86 measured by the probe with square-spaced ages);
+   `the_estimates_own_cost_is_counted_and_bounded` (samples `16 × 32 × emitters × views` exactly; at most 1.52 M units
+   for eight emitters of the costliest kind at both views). Seeds: `charge` without the near plane (the depth taken
+   whole: the first new test fails); `C` not clipped to the canvas (`the_worst_smoke_is_charged_where_its_puffs_are`
+   fails); the draws made from the emitter's name (`the_measured_checks_estimate_is_the_same_at_every_seed` fails);
+   every cycle charged at the first cycle's age (`the_burst_cycles_are_charged_at_their_own_ages` fails).
+4. **A finisher:** the long tests once each on the built code (`the_measured_checks_estimate_holds_over_every_corner`,
+   `every_entry_passes_the_measured_check_or_is_refused_at_every_corner`), this section's figures and table taken again
+   from the built code, `ESTIMATE_FACTOR`'s documentation, the status lines; no factor, limit or test moved.
+
 **Where it runs: on an agent's own connection thread, and nowhere else** (the lead, 2026-11-25: "the flash check
 is an author's tool; the governor is the guarantee"). `crate::effectus_compose::caller_flash` is its one entry in the
 engine, called by `on_caller` before an agent's call is handed to the engine: for `vfx_set`'s effect (at its default
