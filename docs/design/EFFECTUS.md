@@ -1735,10 +1735,13 @@ numbers are a part of their own and an item of their own.
 
 Status: **text only; nothing measured or coded.** Written 2026-12-11 (`b0300ac8`, lane
 `m6-fx-flamma`); reviewed (`rev-fxl/1`: "measure and code from it after these named changes");
-revised the same day after that review and the lead's decisions on it (this text). **The revision
-is not re-reviewed until the lead says so.** A figure says where it comes from: **"the review's"**
-are rev-fxl/1's own probes (its raster of the composited image, its quadrature, its runs of the
-evaluator: `C:/lv/lanes/rev-fxl/1/`); **"the first text's"** are this section's first version's
+revised the same day after that review and the lead's decisions on it (`7be75c71`); re-checked
+(`rev-fxl/2`: "measure and code from it after these named changes"); and changed again after the
+re-check and the lead's decisions on it (this text). **This round's changes are not re-reviewed.**
+A figure says where it comes from: **"the review's"** are rev-fxl/1's own probes (its raster of the
+composited image, its quadrature, its runs of the evaluator: `C:/lv/lanes/rev-fxl/1/`); **"the
+re-check's"** are rev-fxl/2's (its raster with the engine's filter modelled on the CPU, 32 seeds ×
+32 instants: `C:/lv/lanes/rev-fxl/2/`); **"the first text's"** are this section's first version's
 sanity run (64 seeds, `C:/lv/lanes/fxl/1/`); **"a specification run"** are this revision's probe
 (`C:/lv/lanes/fxl/2/sprobe.rs`, compiled in and removed), made only to settle the image's pixel and
 its sampling. None is the measurement (7). The code read: `fire.rs` (`make`, `sheets_of`, the
@@ -1771,7 +1774,8 @@ a property of the engine's drawing, read through a floor and a pixel that are co
   the licks' `fire.licks.rate` × n × (1 − b), so from s = 6.25 (radius 1 m) they are 0 and `make`'s
   last `retain` drops them. **The flame is `bed`, `flames`, `licks` and `sheets`, those of them the
   composition holds:** at radius 0.03, 0.08, 0.16 and 0.35 (s ≤ 2.19, b = 0) the bed, the tongues
-  and the licks; at 1.6, 3 and 5 (b = 1) the bed and the sheets; between 0.4 and 1 m all four.
+  and the licks; at 1.6, 3 and 5 (b = 1) the bed and the sheets; above 0.4 m and under 1 m all
+  four; at 0.4 m itself b = 0, so no sheets yet, and the three of the small fire.
 - **The bed is flame:** it is drawn as the flame's base (`fire.cooling.bed`: "the bed is the hottest
   and cools little"), on the burning surface the experiments measure height from. It can decide I(z)
   only low down (its top, by its numbers: the disc at y = 0, speed at most 0.15 m/s up for at most
@@ -1807,15 +1811,17 @@ one:**
   top read would be the camera's, not the flame's. *Why level and from the side:* the experiments
   film a flame so (S1). *Why −Z:* any horizontal axis gives the same distribution (the fire's draws
   are symmetric about Y; one seed's curl field is not, and the seeds average it); one axis is fixed
-  so that the image is one image. In this view `particle.vert` (`ortho_view()`: every quad faces
-  along the view's forward) places a quad of side `size` turned by r with its right (cos r, sin r)
-  and its up (−sin r, cos r) in (x, y); no flame emitter is stretched or flat.
+  so that the image is one image. `particle.vert` builds an upright quad on the camera's right and
+  up in every view (`particle.vert:60–63`; `ortho_view()` gives only a stretched quad's forward), so
+  in this view it places a quad of side `size` turned by r with its right (cos r, sin r) and its up
+  (−sin r, cos r) in (x, y); no flame emitter is stretched or flat.
 - **The pixels:** square, of side **p = 0.0025 m × s^0.8**, s = `radius` / 0.16 (2.5 mm at the
   default, 15.8 mm at the bonfire's radius), on a grid anchored at the origin: pixel (i, j) is
   [i p, (i + 1) p) × [j p, (j + 1) p) in (x, y), its centre ((i + ½) p, (j + ½) p), **row j at
   height z_j = (j + ½) p**. The image is every pixel a flame quad reaches: it has no frame edge.
   *Why s^0.8:* the composer's law draws the flame L₀ s^0.8 long, so the flame spans about the same
-  number of rows at every radius (about 110). At the default a pixel is finer than most texels it
+  number of rows at every radius where it follows the law (about 110 at the default; about 72 at
+  radius 1.6, where the drawing falls short of it, (9)). At the default a pixel is finer than most texels it
   shows (a tongue's texel is its side over 96: 1.4 to 6.1 mm over `fire.flames.size` and
   `size_random`; the bed's is its side over 64, 2.5 to 3.1 mm). **The pixel is part of the
   convention, as τ is** (the re-check's judgement, adopted): p = 2.5 mm × s^0.8 and the nearest
@@ -1831,8 +1837,9 @@ one:**
 - **Which pixels a particle covers:** those whose centre is inside its quad. With (dx, dy) the
   centre's offset from the particle's (x, y) (`Particle.position`, the curl noise's push included),
   q_x = (dx cos r + dy sin r) / size and q_y = (−dx sin r + dy cos r) / size, r the particle's
-  `rotation` and `size` its quad's side; covered when |q_x| < ½ and |q_y| < ½ (the GPU's test at
-  the pixel's centre; a centre exactly on an edge is left out). cos and sin by `dmath` (the crate's
+  `rotation` and `size` its quad's side; covered when |q_x| < ½ and |q_y| < ½ (a test at the
+  pixel's centre, as the GPU's; a centre exactly on an edge is left out, **a convention of this
+  image**, not the GPU's rule, whose top-left rule keeps some edges). cos and sin by `dmath` (the crate's
   determinism lints).
 - **The texel: nearest, at the texture's base level.** In the particle's flipbook cell f = `frame`
   mod (cols × rows), the texel at column ⌊(q_x + ½) w⌋ and row ⌊(½ − q_y) h⌋, w × h the cell's
@@ -2388,8 +2395,8 @@ place when `carried` makes the emitter's `space` the world). So it moves every p
   **taken again from the image's L₀ at τ/2, τ and 2τ by L's build**). Item C prints Q_auto with that
   range.
 - **The law's validity moves with τ.** Q_auto's Q^(2/5)/D is (3.125 L₀ s^(−0.2) + 1.02) / 0.23, at
-  least 7 only while L₀ s^(−0.2) ≥ 0.189 m. With L₀ = 0.2706 m every auto fire above radius 0.957 m
-  is under 7, the bonfire at 6.75; with L₀ = 0.323 m (τ/2) the bonfire is at 7.20, inside the range,
+  least 7 only while L₀ s^(−0.2) ≥ 0.189 m. With L₀ = 0.270 m every auto fire above radius 0.957 m
+  is under 7 (above 0.968 m with 0.2706 m), the bonfire at 6.75; with L₀ = 0.323 m (τ/2) the bonfire is at 7.20, inside the range,
   and with 0.284 m (τ = 0.085) at 6.87 (the review's arithmetic; the image's L₀ is higher than the
   per-particle one, which moves these again, and L's build prints them from the measurement). So
   whether the large auto fires are inside the range the law's source states turns on τ: **the lead
@@ -2421,6 +2428,9 @@ place when `carried` makes the emitter's `space` the world). So it moves every p
   the top a person sees through the post.
 - **Fog:** `particle.vert` fades an added particle's light into the fog by its distance; in fog the
   drawn flame is dimmer and its top lower.
+- **The engine's thinning:** `vfx.rs` can draw an instance with `keep` under 1 (its budget's
+  `max_particles`, `max_work` and `fill_cap`, and the distance's `lod_keep`); the image draws with
+  `keep` 1 and no limit ((7)), so a thinned fire's drawn flame can stand lower than L₀ says.
 
 **Where the item's words and the code part** (for the lead):
 
@@ -2435,12 +2445,20 @@ place when `carried` makes the emitter's `space` the world). So it moves every p
 - 2.3's `flame_length` drawn was "held to the flame actually drawn only at the default radius":
   above radius 0.4 m it is now stated from the measurement ((9)).
 
-**What this text's review did not check** (rev-fxl/1's own list): the HDR post's exposure and
+**What this text's reviews did not check.** *rev-fxl/1's own list:* the HDR post's exposure and
 bloom defaults in a running engine, and any GPU capture; the torch's alias measured, and radii 0.03
 and 0.08; the sources behind S1, which are not filed (how Heskestad's observers thresholded
-"luminous"); the test's debug cost; the image at τ = 0.4. And **this revision is not reviewed**: its
-image specification, its statistic's reading, the measuring's counts, the tests' checks and seeds,
-and the item S it adds are not re-reviewed until the lead says so.
+"luminous"); the test's debug cost; the image at τ = 0.4. *rev-fxl/2's own list:* no GPU capture
+(its engine-filter figures are its CPU model, grey mips kept in float with no 8-bit
+requantisation); whether `hold_reds` moves the colour stops for `fire.flames.emissive` × 1.15 (it
+would need `fire.rs` edited; L-3's seeded run decides, (8)); the radii 0.4 to 1.0, 3 and 5, and
+the torch; the LDR paths; the quadrature's run time in the test profile. **Closed by this round:**
+the first review's finding 5 (two independent checks): the stand-in's top rule, the one function
+it shares with the quadrature, is now held by the brute texel scan in test 2 (i) ((8)), as the
+re-check asked (its finding 7). **This round's changes are not re-reviewed:** the two decisions
+written as decided (the linear reading; `fire.law.flame_length_drawn` and its rule, seeds and C's
+test 10), the pixel as part of the convention, the sampler's table, the bonfire's range, test 1's
+stop and route of seeds, test 2's numbers and seeds, test 5, the least measuring, and the nits.
 
 ### 3. Where the design's first table and the code disagree
 
@@ -2482,8 +2500,9 @@ withdrawn there). **R8-C3 and R8-C5 are not filed on this
 branch** until R8-C1 to R8-C5 and their checks are brought across, a commit of new files only (round
 1's question 5, answered yes by the reviewer).
 
-**The order:** A and D now, before the merge; L's text now (revised after its review, 2.5), and its
-build, L-1 to L-4, once the revision is reviewed (the fire's mend is built and moved no composition);
+**The order:** A and D now, before the merge; L's text now (re-checked, `rev-fxl/2`: "measure and
+code from it after these named changes", the changes made in 2.5), and its build, L-1 to L-4, when
+the lead says (the fire's mend is built and moved no composition);
 B after the R8 files; C after B, L and the merge; E and F after the merge; G and S after C.
 
 **A builds only what a test of A's holds** (the lead's decision on round 2's finding 1): each piece
@@ -2616,10 +2635,16 @@ the refusal.
   lists them.
 
   **Status (2026-12-11): its text is 2.5, written (`b0300ac8`), reviewed (`rev-fxl/1`: "measure and
-  code from it after these named changes"), and revised after the review and the lead's decisions
-  (lane `m6-fx-flamma`); the revision is not re-reviewed until the lead says so.** L₀ is now read off
-  the drawn image (2.5 (2)) by reading (A) (2.5 (5)) at the convention τ = 0.1, a fire constant
-  (2.5 (3)). Nothing measured or coded. **Its build, in order, one coder an item** (nothing in it is
+  code from it after these named changes"), revised after the review and the lead's decisions
+  (`7be75c71`), re-checked (`rev-fxl/2`: "measure and code from it after these named changes"), and
+  changed after the re-check and the lead's decisions on it (lane `m6-fx-flamma`); this round's
+  changes are not re-reviewed.** L₀ is read off the drawn image (2.5 (2): pixels 2.5 mm × s^0.8,
+  nearest texel, part of the convention) by reading (A) (2.5 (5), read linearly to the next row) at
+  the convention τ = 0.1, a fire constant (2.5 (3)); the drawn flame above radius 0.4 m is the
+  measured one, through a third constant, `fire.law.flame_length_drawn` (2.3; 2.5 (8)). L-2 writes
+  three constants. Nothing measured or coded. Not checked by either review: 2.5's closing
+  paragraph lists it (no GPU capture; `hold_reds` under the seeds; radii 0.4 to 1.0, 3 and 5 and
+  the torch; the LDR paths; the quadrature's time in the test profile). **Its build, in order, one coder an item** (nothing in it is
   the coder's to choose; where the text says "stops for the lead", the coder reports and stops):
 
   - **L-1. The measuring.** `crates/specula-effectus/tests/flamma.rs`: the image of 2.5 (2), the
