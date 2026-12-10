@@ -1901,7 +1901,13 @@ fn declaration_faults(entry: &str, a: &crate::table::Arg, lib: &crate::fontes::L
             }
         }
     }
-    for (what, s) in [("means", a.means), ("source", Some(a.source)), ("range_from", Some(a.range_from))] {
+    // A narrowing's source is a source as the others are: stated, and resolved when calculated.
+    if let Some(n) = a.narrowed {
+        if matches!(n.source, Source::Unsourced | Source::Own("") | Source::Limit("") | Source::Calculated("")) {
+            out.push(format!("{at}: its narrowing by {} has no source: {:?}", n.by, n.source));
+        }
+    }
+    for (what, s) in [("means", a.means), ("source", Some(a.source)), ("range_from", Some(a.range_from)), ("narrowed", a.narrowed.map(|n| n.source))] {
         if let Some(Source::Calculated(c)) = s {
             if !crate::fontes::tags_in(c).iter().any(|t| crate::fontes::resolve_tag(lib, t).is_ok()) {
                 out.push(format!("{at}: its {what} is calculated from no filed tag that resolves: '{c}'"));
@@ -1947,6 +1953,13 @@ fn the_declaration_check_refuses_each_fault() {
     ];
     for a in faulty {
         assert!(!declaration_faults("fire", &a, &lib).is_empty(), "{a:?} passed");
+    }
+    // A narrowing's source: unresolvable when calculated, or empty (finding 5 of L1's review).
+    let height = NARROWED_ARGS[1];
+    assert!(declaration_faults("fire", &height, &lib).is_empty());
+    for source in [Source::Calculated("0.5 to 2 from C3-9 (no such file)"), Source::Own(""), Source::Unsourced] {
+        let a = crate::table::Arg { narrowed: Some(crate::table::Narrowed { source, ..HEIGHT_NARROWED }), ..height };
+        assert!(!declaration_faults("fire", &a, &lib).is_empty(), "a narrowing sourced {source:?} passed");
     }
     let calculated = crate::table::Arg { means: Some(Source::Calculated("D / 2, D the base's diameter in J11-4's correlation")), ..radius };
     assert!(declaration_faults("fire", &calculated, &lib).is_empty());
@@ -2204,18 +2217,20 @@ fn the_flagged_test_entry_holds_at_its_defaults_and_every_corner() {
 }
 
 /// L1's test entry (EFFECTUS.md, "Lightning, as numbers", build item L1): `fire`'s fields with
-/// `flicker` narrowed to 0.3 ..= 0.5 while `plane` is on, under a name of its own. Never in the
-/// table: no table entry has a narrowed argument until lightning (L5a). The narrowed range leaves
-/// out the default (0.22), so that turning `plane` on over the defaults is refused unless
-/// `flicker` comes inside it in the same call.
+/// `flicker` narrowed to 0.3 ..= 0.5 while `plane` is on, and `height` narrowed to 0.5 ..= 2 while
+/// `carried` is off (a narrowing at `when: false`, which holds at the defaults), under a name of
+/// its own. Never in the table: no table entry has a narrowed argument until lightning (L5a). The
+/// first narrowed range leaves out the default (0.22), so that turning `plane` on over the
+/// defaults is refused unless `flicker` comes inside it in the same call.
 static NARROWED: Entry = Entry { name: "narrowed_fire", args: &NARROWED_ARGS, ..crate::entries::fire::ENTRIES[0] };
 
 const FIRE_ARGS: &[crate::table::Arg] = crate::entries::fire::ENTRIES[0].args;
 
-/// `fire`'s arguments, `flicker` (the fifth) narrowed by `plane`.
+/// `fire`'s arguments, `height` (the second) narrowed by `carried` off and `flicker` (the fifth) by
+/// `plane` on.
 static NARROWED_ARGS: [crate::table::Arg; 7] = [
     FIRE_ARGS[0],
-    FIRE_ARGS[1],
+    FIRE_ARGS[1].narrow(HEIGHT_NARROWED),
     FIRE_ARGS[2],
     FIRE_ARGS[3],
     FIRE_ARGS[4].narrow(crate::table::Narrowed { by: "plane", when: true, min: 0.3, max: 0.5, source: crate::table::Source::Own("L1's test entry: a narrowing that leaves the default out") }),
@@ -2223,19 +2238,38 @@ static NARROWED_ARGS: [crate::table::Arg; 7] = [
     FIRE_ARGS[6],
 ];
 
-fn narrowed_refusal(err: &crate::ArgError, by: &str) {
-    assert_eq!((err.code, err.field.as_str()), ("out_of_range", "args.flicker"), "{by}: {err}");
-    assert!(err.message.contains("when plane is true") && err.message.contains("0.3..0.5"), "{by}: the refusal names the choice and the narrowed range: {err}");
+/// The test entry's second narrowing: `height` inside 0.5 ..= 2 while `carried` is false.
+const HEIGHT_NARROWED: crate::table::Narrowed = crate::table::Narrowed { by: "carried", when: false, min: 0.5, max: 2.0, source: crate::table::Source::Own("L1's test entry: a narrowing at when false, holding at the defaults") };
+
+/// `flicker` at `x` refused under `plane`: the code of a narrowing, the choice as data, the whole
+/// message (the narrowed range first, the static one after it) and the narrowed range allowed.
+fn narrowed_refusal(err: &crate::ArgError, x: f64, by: &str) {
+    assert_eq!((err.code, err.field.as_str(), err.narrowed_by), ("out_of_narrowed_range", "args.flicker", Some("plane")), "{by}: {err}");
+    assert_eq!(err.message, format!("{x} is outside 0.3..0.5 ratio when plane is true (0..0.6 otherwise)"), "{by}");
+    assert_eq!(err.allowed.as_deref(), Some("0.3..=0.5 when plane is true"), "{by}");
+}
+
+/// `height` at `x` refused under `carried` off, as [`narrowed_refusal`].
+fn height_refusal(err: &crate::ArgError, x: f64, by: &str) {
+    assert_eq!((err.code, err.field.as_str(), err.narrowed_by), ("out_of_narrowed_range", "args.height", Some("carried")), "{by}: {err}");
+    assert_eq!(err.message, format!("{x} is outside 0.5..2 ratio when carried is false (0.3..3 otherwise)"), "{by}");
+    assert_eq!(err.allowed.as_deref(), Some("0.5..=2 when carried is false"), "{by}");
 }
 
 #[test]
-fn the_narrowed_test_entry_is_fires_arguments_with_flicker_narrowed() {
+fn the_narrowed_test_entry_is_fires_arguments_with_flicker_and_height_narrowed() {
     assert_eq!(FIRE_ARGS.len(), NARROWED_ARGS.len());
     for (a, b) in FIRE_ARGS.iter().zip(NARROWED_ARGS.iter()) {
         assert_eq!(*a, crate::table::Arg { narrowed: None, ..*b }, "{}", a.name);
-        assert_eq!(b.narrowed.is_some(), b.name == "flicker", "{}", b.name);
+        assert_eq!(b.narrowed.map(|n| (n.by, n.when)), match b.name { "flicker" => Some(("plane", true)), "height" => Some(("carried", false)), _ => None }, "{}", b.name);
     }
     assert!(find(NARROWED.name).is_err(), "the test entry is not in the table");
+    // Its declarations hold as the table's do, the narrowings' sources included (finding 5).
+    let names = library_names();
+    let read = |n: &str| read_library(n);
+    let lib = crate::fontes::Library { names: &names, read: &read };
+    let faults: Vec<String> = args_of(&NARROWED).iter().flat_map(|a| declaration_faults(NARROWED.name, a, &lib)).collect();
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
 }
 
 /// A value inside the static range and outside the narrowed one is refused, naming `plane`, whether
@@ -2248,15 +2282,20 @@ fn a_value_outside_a_narrowed_range_is_refused_naming_the_choice_whichever_is_se
     let mut a = Args::defaults(&f);
     a.set(&f, "flicker", &Json::from(0.55)).unwrap();
     let before = a.clone();
-    narrowed_refusal(&a.set(&f, "plane", &Json::from(true)).unwrap_err(), "plane set last");
+    narrowed_refusal(&a.set(&f, "plane", &Json::from(true)).unwrap_err(), 0.55, "plane set last");
     assert_eq!(a, before, "a refusal leaves the arguments as they were");
     // The choice first, then the argument.
     let mut a = Args::defaults(&f);
-    narrowed_refusal(&a.set(&f, "plane", &Json::from(true)).unwrap_err(), "plane over the default 0.22");
+    narrowed_refusal(&a.set(&f, "plane", &Json::from(true)).unwrap_err(), 0.22, "plane over the default 0.22");
     a.set(&f, "flicker", &Json::from(0.4)).unwrap();
     a.set(&f, "plane", &Json::from(true)).unwrap();
+    // A refusal of a key given a value that is not its default puts that value back, given.
+    let before = a.clone();
+    narrowed_refusal(&a.set(&f, "flicker", &Json::from(0.55)).unwrap_err(), 0.55, "flicker 0.55 over a given 0.4");
+    assert_eq!(a, before, "a refused set leaves a given value as it was");
+    assert!(a.given("flicker") && a.num("flicker") == 0.4);
     for x in [0.0, 0.29, 0.51, 0.6] {
-        narrowed_refusal(&a.set(&f, "flicker", &Json::from(x)).unwrap_err(), &format!("flicker {x} set last"));
+        narrowed_refusal(&a.set(&f, "flicker", &Json::from(x)).unwrap_err(), x, &format!("flicker {x} set last"));
     }
     for x in [0.3, 0.45, 0.5] {
         a.set(&f, "flicker", &Json::from(x)).unwrap();
@@ -2271,13 +2310,61 @@ fn a_value_outside_a_narrowed_range_is_refused_naming_the_choice_whichever_is_se
         let r = Args::parse(&f, Some(&Json::parse(json).unwrap()));
         match ok {
             true => assert_eq!(r.unwrap().num("flicker"), 0.4, "{json}"),
-            false => narrowed_refusal(&r.unwrap_err(), json),
+            false => narrowed_refusal(&r.unwrap_err(), 0.55, json),
         }
     }
     // A static refusal is still the static one.
     let err = Args::parse(&f, Some(&Json::parse(r#"{"plane": true, "flicker": 0.7}"#).unwrap())).unwrap_err();
-    assert_eq!((err.code, err.field.as_str()), ("out_of_range", "args.flicker"));
-    assert!(!err.message.contains("plane"), "{err}");
+    assert_eq!((err.code, err.field.as_str(), err.narrowed_by), ("out_of_range", "args.flicker", None));
+    assert_eq!(err.message, "0.7 is outside 0..0.6 ratio", "{err}");
+    // `set_all` whose third key fails its static check leaves every given value as it was.
+    let mut a = Args::defaults(&f);
+    a.set_all(&f, &[("plane".into(), Json::from(true)), ("flicker".into(), Json::from(0.4)), ("radius".into(), Json::from(1.0))]).unwrap();
+    let before = a.clone();
+    let err = a.set_all(&f, &[("radius".into(), Json::from(2.0)), ("flicker".into(), Json::from(0.45)), ("smoke".into(), Json::from(1.5))]).unwrap_err();
+    assert_eq!((err.code, err.field.as_str()), ("out_of_range", "args.smoke"), "{err}");
+    assert_eq!(a, before, "a refused set_all leaves the arguments as they were");
+    // And one refused by a narrowing.
+    let err = a.set_all(&f, &[("radius".into(), Json::from(2.0)), ("flicker".into(), Json::from(0.55))]).unwrap_err();
+    narrowed_refusal(&err, 0.55, "set_all");
+    assert_eq!(a, before, "a set_all refused by a narrowing leaves the arguments as they were");
+}
+
+/// The test entry's narrowing at `when: false` (`height` inside 0.5 ..= 2 while `carried` is off):
+/// refused naming `carried` whichever is set last, judged with the first narrowing in one call, and
+/// free with `carried` on.
+#[test]
+fn a_narrowing_at_when_false_is_judged_as_one_at_when_true() {
+    let f = found(&NARROWED);
+    // At the defaults `carried` is off, so the narrowing holds there.
+    let mut a = Args::defaults(&f);
+    for x in [0.3, 0.49, 2.01, 3.0] {
+        height_refusal(&a.set(&f, "height", &Json::from(x)).unwrap_err(), x, &format!("height {x} with carried off"));
+    }
+    assert_eq!(a, Args::defaults(&f), "the refusals left the defaults");
+    for x in [0.5, 1.5, 2.0] {
+        a.set(&f, "height", &Json::from(x)).unwrap();
+    }
+    // With `carried` on the static range holds; turning it off over a height outside is refused.
+    a.set(&f, "carried", &Json::from(true)).unwrap();
+    a.set(&f, "height", &Json::from(2.5)).unwrap();
+    let before = a.clone();
+    height_refusal(&a.set(&f, "carried", &Json::from(false)).unwrap_err(), 2.5, "carried turned off last");
+    assert_eq!(a, before);
+    // Both narrowings in one call: each is judged, whichever comes first in the catalogue.
+    for (json, ok) in [
+        (r#"{"carried": false, "height": 2.5, "plane": true, "flicker": 0.4}"#, Some("height")),
+        (r#"{"plane": true, "flicker": 0.55, "height": 1.5}"#, Some("flicker")),
+        (r#"{"plane": true, "flicker": 0.4, "carried": true, "height": 3.0}"#, None),
+        (r#"{"plane": true, "flicker": 0.4, "height": 2.0}"#, None),
+    ] {
+        match (Args::parse(&f, Some(&Json::parse(json).unwrap())), ok) {
+            (Ok(_), None) => {}
+            (Err(e), Some("height")) => height_refusal(&e, 2.5, json),
+            (Err(e), Some(_)) => narrowed_refusal(&e, 0.55, json),
+            (r, want) => panic!("{json}: {r:?}, want a refusal of {want:?}"),
+        }
+    }
 }
 
 /// An override over a project file whose `flicker` is at its static top: one that turns `plane` on
@@ -2300,9 +2387,11 @@ fn an_override_over_a_project_file_is_judged_once_in_either_key_order() {
             assert!(checked.is_ok(), "check_args {json}: {checked:?}");
             assert!(composed.is_ok(), "compose {json}: {:?}", composed.err());
         } else {
+            // The code of a narrowing passes through unchanged (finding 8).
+            let x = if json.contains("0.25") { 0.25 } else { 0.6 };
             for (by, err) in [("check_args", checked.unwrap_err()), ("compose", composed.err().unwrap())] {
-                assert_eq!((err.code.as_str(), err.field.as_str()), ("out_of_range", "args.flicker"), "{by} {json}: {err}");
-                assert!(err.message.contains("when plane is true"), "{by} {json}: {err}");
+                assert_eq!((err.code.as_str(), err.field.as_str()), ("out_of_narrowed_range", "args.flicker"), "{by} {json}: {err}");
+                assert_eq!(err.message, format!("'args.flicker': {x} is outside 0.3..0.5 ratio when plane is true (0..0.6 otherwise) (allowed: 0.3..=0.5 when plane is true)"), "{by} {json}");
             }
         }
     }
@@ -2312,13 +2401,18 @@ fn an_override_over_a_project_file_is_judged_once_in_either_key_order() {
 #[test]
 fn corners_take_the_narrowed_ends_when_the_choice_is_on() {
     let mut seen = std::collections::BTreeSet::new();
+    let mut heights = std::collections::BTreeSet::new();
     for a in corners(&NARROWED) {
         let x = a.num("flicker");
         let want: &[f64] = if a.flag("plane") { &[0.3, 0.5] } else { &[0.0, 0.6] };
         assert!(want.contains(&x), "plane {}: flicker {x}", a.flag("plane"));
         seen.insert((a.flag("plane"), x.to_bits()));
+        // `carried` stays at its default, off, where `height` takes its narrowed ends.
+        assert!(!a.flag("carried") && [0.5, 2.0].contains(&a.num("height")), "height {}", a.num("height"));
+        heights.insert(a.num("height").to_bits());
     }
     assert_eq!(seen.len(), 4, "every end, with plane off and on");
+    assert_eq!(heights.len(), 2, "both of height's narrowed ends");
 }
 
 /// The test entry holds at its defaults, every corner, every boolean flipped at the defaults and
@@ -2331,8 +2425,12 @@ fn the_narrowed_test_entry_holds_at_its_corners_flips_and_draws() {
     for a in &cs {
         holds(e, a, "corner");
     }
-    let picks = [Args::defaults(&found(e)), cs[cs.len() - 2].clone(), cs[0].clone()];
-    let mut moved = 0;
+    // A base with `carried` on and `height` at its static top, so that flipping `carried` off
+    // moves `height` to its narrowed end.
+    let mut carried = Args::defaults(&found(e));
+    carried.set_all(&found(e), &[("carried".into(), Json::from(true)), ("height".into(), Json::from(3.0))]).unwrap();
+    let picks = [Args::defaults(&found(e)), cs[cs.len() - 2].clone(), cs[0].clone(), carried];
+    let (mut moved, mut moved_height) = (0, 0);
     for base in &picks {
         for arg in args_of(e).into_iter().filter(|a| a.unit == Unit::Bool) {
             let mut a = base.clone();
@@ -2341,25 +2439,41 @@ fn the_narrowed_test_entry_holds_at_its_corners_flips_and_draws() {
                 assert!((0.3..=0.5).contains(&a.num("flicker")), "plane flipped on: flicker {}", a.num("flicker"));
                 moved += usize::from(a.num("flicker") != base.num("flicker"));
             }
+            if !a.flag("carried") {
+                assert!((0.5..=2.0).contains(&a.num("height")), "{} flipped, carried off: height {}", arg.name, a.num("height"));
+            }
+            if arg.name == "carried" {
+                moved_height += usize::from(a.num("height") != base.num("height"));
+            }
             holds(e, &a, arg.name);
         }
     }
-    assert_eq!(moved, 3, "each flip of plane moved flicker to its narrowed end");
+    assert_eq!(moved, 4, "each flip of plane moved flicker to its narrowed end");
+    assert_eq!(moved_height, 1, "the flip of carried off moved height to its narrowed end");
     let mut narrowed_on = 0;
+    let mut carried_off = 0;
     for a in inside(e, 32) {
         if a.flag("plane") {
             assert!((0.3..=0.5).contains(&a.num("flicker")), "inside: flicker {}", a.num("flicker"));
             narrowed_on += 1;
         }
+        if !a.flag("carried") {
+            assert!((0.5..=2.0).contains(&a.num("height")), "inside: height {}", a.num("height"));
+            carried_off += 1;
+        }
         holds(e, &a, "inside");
     }
     assert!(narrowed_on > 0, "a draw with plane on");
+    assert!(carried_off > 0, "a draw with carried off");
     let f = found(e);
     let mut rng = Rng::named(0x5EED_F1A6, e.name);
     for _ in 0..32 {
         let a = drawn(&f, &mut rng);
         if a.flag("plane") {
             assert!((0.3..=0.5).contains(&a.num("flicker")), "drawn: flicker {}", a.num("flicker"));
+        }
+        if !a.flag("carried") {
+            assert!((0.5..=2.0).contains(&a.num("height")), "drawn: height {}", a.num("height"));
         }
         let c = compose(&f, &a, None).unwrap_or_else(|err| panic!("drawn {}: {err}", a.given_json()));
         assert!(!repaired(&c), "drawn {}: {:?}", a.given_json(), c.notes);
@@ -2375,16 +2489,63 @@ fn every_narrowing_is_a_choice_inside_the_static_range() {
     for f in words {
         let all = args_of(f.entry);
         for arg in &all {
-            let Some(nw) = arg.narrowed else { continue };
-            n += 1;
-            let by = all.iter().find(|b| b.name == nw.by).unwrap_or_else(|| panic!("{}.{}: narrowed by {}, no argument", f.entry.name, arg.name, nw.by));
-            assert!(by.unit == Unit::Bool && by.nature == crate::table::Nature::Choice, "{}.{}: narrowed by {}, not a boolean choice", f.entry.name, arg.name, nw.by);
-            assert!(!matches!(arg.unit, Unit::Bool | Unit::Colour), "{}.{}: only a number is narrowed", f.entry.name, arg.name);
-            assert!(arg.min <= nw.min && nw.min <= nw.max && nw.max <= arg.max, "{}.{}: {}..{} is not inside {}..{}", f.entry.name, arg.name, nw.min, nw.max, arg.min, arg.max);
+            n += usize::from(arg.narrowed.is_some());
+            let faults = narrowing_faults(f.entry.name, arg, &all);
+            assert!(faults.is_empty(), "{}", faults.join("\n"));
         }
         Args::defaults(&f).set_all(&f, &[]).unwrap_or_else(|err| panic!("{}: its defaults: {err}", f.name()));
     }
-    assert!(n >= 1, "the test entry's narrowing is seen");
+    assert!(n >= 2, "the test entry's narrowings are seen");
+}
+
+/// What is wrong with an argument's narrowing among its entry's arguments `all`: empty when it
+/// holds (or when it has none). A boolean choice of its entry narrows a number inside its static
+/// range, and a whole-number argument's narrowed ends are whole.
+fn narrowing_faults(entry: &str, arg: &crate::table::Arg, all: &[crate::table::Arg]) -> Vec<String> {
+    let Some(nw) = arg.narrowed else { return Vec::new() };
+    let at = format!("{entry}.{}", arg.name);
+    let mut out = Vec::new();
+    match all.iter().find(|b| b.name == nw.by) {
+        None => out.push(format!("{at}: narrowed by {}, no argument", nw.by)),
+        Some(by) if !(by.unit == Unit::Bool && by.nature == crate::table::Nature::Choice) => out.push(format!("{at}: narrowed by {}, not a boolean choice", nw.by)),
+        Some(_) => {}
+    }
+    if matches!(arg.unit, Unit::Bool | Unit::Colour) {
+        out.push(format!("{at}: only a number is narrowed"));
+    }
+    if !(arg.min <= nw.min && nw.min <= nw.max && nw.max <= arg.max) {
+        out.push(format!("{at}: {}..{} is not inside {}..{}", nw.min, nw.max, arg.min, arg.max));
+    }
+    if arg.integer && (specula_core::dmath::fract_f64(nw.min) != 0.0 || specula_core::dmath::fract_f64(nw.max) != 0.0) {
+        out.push(format!("{at}: a whole-number argument narrowed to {}..{}, ends that are not whole", nw.min, nw.max));
+    }
+    out
+}
+
+/// Each way a narrowing can be wrong, on an argument made so (the seeds of the narrowing check,
+/// held for good; finding 6 of L1's review: a count narrowed to 1.5).
+#[test]
+fn the_narrowing_check_refuses_each_fault() {
+    use crate::table::Arg;
+    let all = args_of(&NARROWED);
+    let height = NARROWED_ARGS[1];
+    assert!(narrowing_faults("narrowed_fire", &height, &all).is_empty());
+    let count = Arg { name: "strands", unit: Unit::Count, integer: true, min: 0.0, max: 8.0, default: crate::table::Default::Num(2.0), narrowed: None, ..height };
+    let narrowed = |min: f64, max: f64, by: &'static str| crate::table::Narrowed { by, min, max, ..HEIGHT_NARROWED };
+    assert!(narrowing_faults("narrowed_fire", &Arg { narrowed: Some(narrowed(1.0, 3.0, "carried")), ..count }, &all).is_empty());
+    let faulty = [
+        Arg { narrowed: Some(narrowed(1.5, 3.0, "carried")), ..count },
+        Arg { narrowed: Some(narrowed(1.0, 2.5, "carried")), ..count },
+        Arg { narrowed: Some(narrowed(0.2, 2.0, "carried")), ..height },
+        Arg { narrowed: Some(narrowed(0.5, 3.5, "carried")), ..height },
+        Arg { narrowed: Some(narrowed(1.0, 0.5, "carried")), ..height },
+        Arg { narrowed: Some(narrowed(0.5, 2.0, "no_such_choice")), ..height },
+        Arg { narrowed: Some(narrowed(0.5, 2.0, "smoke")), ..height },
+        Arg { unit: Unit::Colour, ..height },
+    ];
+    for a in faulty {
+        assert!(!narrowing_faults("narrowed_fire", &a, &all).is_empty(), "{a:?} passed");
+    }
 }
 
 /// The measure's kinds L1 builds (EFFECTUS.md 1(c)): `At` prints each point with both units and
@@ -2395,7 +2556,7 @@ fn a_measures_value_prints_and_refuses_as_the_schema_says() {
     let points: Vec<(f64, f64)> = (1..=8).map(|i| (f64::from(i) * 100.0, f64::from(i) * 100.0 / 343.0)).collect();
     assert_eq!(MAX_MEASURE_POINTS, 8);
     let at = MeasureValue::at("d", Unit::Metres, &points).unwrap();
-    let j = at.to_json(Unit::Seconds);
+    let j = at.to_json(Unit::Seconds).unwrap();
     assert_eq!(j.get("at").and_then(Json::as_str), Some("d"));
     let ps = j.get("points").and_then(Json::as_array).unwrap();
     assert_eq!(ps.len(), 8);
@@ -2410,19 +2571,66 @@ fn a_measures_value_prints_and_refuses_as_the_schema_says() {
     let err = MeasureValue::at("d", Unit::Metres, &nine).unwrap_err();
     assert_eq!((err.code, err.field.as_str()), ("too_many_points", "points"), "{err}");
     assert_eq!(MeasureValue::at("d", Unit::Metres, &[]).unwrap_err().code, "no_points");
-    assert_eq!(MeasureValue::at("d", Unit::Metres, &[(1.0, f64::NAN)]).unwrap_err().field, "points[0]");
-    let err = MeasureValue::At { param: "d", param_unit: Unit::Metres, points: nine }.check().unwrap_err();
+    // A point that is not finite, in its value or its parameter, wherever it is (finding 2).
+    for (pts, at) in [(&[(1.0, f64::NAN)][..], "points[0]"), (&[(f64::NAN, 1.0)][..], "points[0]"), (&[(1.0, 1.0), (f64::INFINITY, 2.0)][..], "points[1]"), (&[(1.0, 1.0), (2.0, f64::NEG_INFINITY)][..], "points[1]")] {
+        let err = MeasureValue::at("d", Unit::Metres, pts).unwrap_err();
+        assert_eq!((err.code, err.field.as_str()), ("not_finite", at), "{pts:?}: {err}");
+    }
+    let err = MeasureValue::At { param: "d", param_unit: Unit::Metres, points: nine.clone() }.check().unwrap_err();
     assert_eq!(err.code, "too_many_points", "a literal is refused by check: {err}");
+    // Parameters that do not strictly increase, an empty parameter, a parameter unit that is not
+    // physical (finding 3).
+    for (pts, at) in [(&[(2.0, 1.0), (1.0, 2.0)][..], "points[1]"), (&[(1.0, 1.0), (2.0, 1.0), (2.0, 3.0)][..], "points[2]")] {
+        let err = MeasureValue::at("d", Unit::Metres, pts).unwrap_err();
+        assert_eq!((err.code, err.field.as_str()), ("params_not_increasing", at), "{pts:?}: {err}");
+    }
+    let err = MeasureValue::at("", Unit::Metres, &points).unwrap_err();
+    assert_eq!((err.code, err.field.as_str()), ("empty_param", "param"), "{err}");
+    for u in Unit::ALL {
+        let r = MeasureValue::at("d", u, &points);
+        if Unit::PHYSICAL.contains(&u) {
+            assert!(r.is_ok(), "{}: {r:?}", u.name());
+        } else {
+            let err = r.unwrap_err();
+            assert_eq!((err.code, err.field.as_str()), ("param_unit_not_physical", "param_unit"), "{}: {err}", u.name());
+        }
+    }
+    // `to_json` checks before it prints: a literal the constructors would refuse is not printed.
+    let nan = MeasureValue::At { param: "d", param_unit: Unit::Metres, points: vec![(f64::NAN, 1.0)] };
+    assert_eq!(nan.to_json(Unit::Seconds).unwrap_err().code, "not_finite");
+    assert_eq!(MeasureValue::At { param: "d", param_unit: Unit::Metres, points: nine }.to_json(Unit::Seconds).unwrap_err().code, "too_many_points");
+    // An `At` takes a physical unit for its value, and nothing else.
+    for u in Unit::ALL {
+        let r = at.to_json(u);
+        if Unit::PHYSICAL.contains(&u) {
+            assert!(r.is_ok(), "{}: {r:?}", u.name());
+        } else {
+            let err = r.unwrap_err();
+            assert_eq!((err.code, err.field.as_str()), ("wrong_unit", "unit"), "{}: {err}", u.name());
+        }
+    }
 
     const KINDS: &[&str] = &["cloud_to_ground", "intracloud", "arc"];
     let c = MeasureValue::class("intracloud", KINDS).unwrap();
-    assert_eq!(c.to_json(Unit::Class).to_string(), r#"{"is":"intracloud","of":["cloud_to_ground","intracloud","arc"]}"#);
+    assert_eq!(c.to_json(Unit::Class).unwrap().to_string(), r#"{"is":"intracloud","of":["cloud_to_ground","intracloud","arc"]}"#);
+    for u in Unit::ALL.into_iter().filter(|u| *u != Unit::Class) {
+        let err = c.to_json(u).unwrap_err();
+        assert_eq!((err.code, err.field.as_str()), ("wrong_unit", "unit"), "{}: {err}", u.name());
+    }
+    let err = MeasureValue::class("arc", &["arc", "intracloud", "arc"]).unwrap_err();
+    assert_eq!((err.code, err.field.as_str()), ("repeated_class_word", "of"), "{err}");
+    // A literal outside its list is refused by `to_json`, not printed.
+    assert_eq!(MeasureValue::Class { is: "ball", of: KINDS }.to_json(Unit::Class).unwrap_err().code, "not_in_class");
     let err = MeasureValue::class("ball", KINDS).unwrap_err();
     assert_eq!((err.code, err.field.as_str()), ("not_in_class", "is"), "{err}");
     assert!(err.message.contains("'ball'"), "{err}");
     assert_eq!(MeasureValue::class("arc", &[]).unwrap_err().code, "empty_class");
 
     for (rgb, want) in [([0xa2, 0xbb, 0xff], "#a2bbff"), ([0x00, 0x01, 0xff], "#0001ff"), ([0xc1, 0xd1, 0x0f], "#c1d10f")] {
-        assert_eq!(MeasureValue::Colour(rgb).to_json(Unit::Colour).as_str(), Some(want));
+        assert_eq!(MeasureValue::Colour(rgb).to_json(Unit::Colour).unwrap().as_str(), Some(want));
+    }
+    for u in Unit::ALL.into_iter().filter(|u| *u != Unit::Colour) {
+        let err = MeasureValue::Colour([0xa2, 0xbb, 0xff]).to_json(u).unwrap_err();
+        assert_eq!((err.code, err.field.as_str()), ("wrong_unit", "unit"), "{}: {err}", u.name());
     }
 }

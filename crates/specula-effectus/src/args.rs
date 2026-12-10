@@ -21,13 +21,17 @@ pub enum Value {
 /// Why arguments were refused: structured, with the argument it is about.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ArgError {
-    /// `unknown_arg`, `bad_type`, `out_of_range`, `not_integer`, `too_many`.
+    /// `unknown_arg`, `bad_type`, `out_of_range`, `out_of_narrowed_range`, `not_integer`,
+    /// `too_many`.
     pub code: &'static str,
     /// The argument (`args.radius`), or `args`.
     pub field: String,
     pub message: String,
-    /// For an unknown argument: the entry's argument names.
+    /// For an unknown argument: the entry's argument names; for a value out of range: the range.
     pub allowed: Option<String>,
+    /// For `out_of_narrowed_range`: the boolean choice whose value narrows the range (`plane`), so
+    /// a caller tells it from a static `out_of_range` without reading the message.
+    pub narrowed_by: Option<&'static str>,
 }
 
 impl std::fmt::Display for ArgError {
@@ -77,9 +81,9 @@ impl Args {
     pub fn parse(found: &Found, v: Option<&Json>) -> Result<Args, ArgError> {
         let mut args = Args::defaults(found);
         let Some(v) = v.filter(|v| !v.is_null()) else { return Ok(args) };
-        let o = v.as_object().ok_or_else(|| ArgError { code: "bad_type", field: "args".into(), message: "'args' must be an object of the entry's arguments: {name: value}".into(), allowed: None })?;
+        let o = v.as_object().ok_or_else(|| ArgError { code: "bad_type", field: "args".into(), message: "'args' must be an object of the entry's arguments: {name: value}".into(), allowed: None, narrowed_by: None })?;
         if o.len() > MAX_ARGS {
-            return Err(ArgError { code: "too_many", field: "args".into(), message: format!("{} arguments; at most {MAX_ARGS}", o.len()), allowed: None });
+            return Err(ArgError { code: "too_many", field: "args".into(), message: format!("{} arguments; at most {MAX_ARGS}", o.len()), allowed: None, narrowed_by: None });
         }
         args.set_all(found, o)?;
         Ok(args)
@@ -113,17 +117,18 @@ impl Args {
 
     /// Every narrowed range as the arguments stand, in the catalogue's order: the first argument
     /// whose choice is at its `when` and whose number lies outside the narrower range is refused,
-    /// `out_of_range` as a value outside the static range is, naming the choice.
+    /// with a code of its own, `out_of_narrowed_range`, and the choice in `narrowed_by`.
     fn judge_narrowed(&self) -> Result<(), ArgError> {
         for (a, v, _) in &self.values {
             let (Some(n), Value::Num(x)) = (a.narrowed, *v) else { continue };
             let Some(Value::Bool(on)) = self.get(n.by) else { continue };
             if on == n.when && !(n.min..=n.max).contains(&x) {
                 return Err(ArgError {
-                    code: "out_of_range",
+                    code: "out_of_narrowed_range",
                     field: format!("args.{}", a.name),
                     message: format!("{x} is outside {}..{} {} when {} is {} ({}..{} otherwise)", n.min, n.max, a.unit.name(), n.by, n.when, a.min, a.max),
                     allowed: Some(format!("{}..={} when {} is {}", n.min, n.max, n.by, n.when)),
+                    narrowed_by: Some(n.by),
                 });
             }
         }
@@ -135,22 +140,22 @@ impl Args {
         let field = format!("args.{}", crate::project::words(name));
         let Some(slot) = self.values.iter_mut().find(|s| s.0.name == name) else {
             let names: Vec<&str> = self.values.iter().map(|s| s.0.name).collect();
-            return Err(ArgError { code: "unknown_arg", field, message: format!("'{}' takes no argument '{}'", found.entry.name, crate::project::words(name)), allowed: Some(names.join(", ")) });
+            return Err(ArgError { code: "unknown_arg", field, message: format!("'{}' takes no argument '{}'", found.entry.name, crate::project::words(name)), allowed: Some(names.join(", ")), narrowed_by: None });
         };
         let a = slot.0;
         let value = match a.unit {
-            Unit::Bool => Value::Bool(x.as_bool().ok_or_else(|| ArgError { code: "bad_type", field: field.clone(), message: "must be true or false".into(), allowed: None })?),
-            Unit::Colour => Value::Colour(colour(x).ok_or_else(|| ArgError { code: "bad_type", field: field.clone(), message: "must be an sRGB colour: \"#rrggbb\" or [r, g, b] from 0 to 1".into(), allowed: None })?),
+            Unit::Bool => Value::Bool(x.as_bool().ok_or_else(|| ArgError { code: "bad_type", field: field.clone(), message: "must be true or false".into(), allowed: None, narrowed_by: None })?),
+            Unit::Colour => Value::Colour(colour(x).ok_or_else(|| ArgError { code: "bad_type", field: field.clone(), message: "must be an sRGB colour: \"#rrggbb\" or [r, g, b] from 0 to 1".into(), allowed: None, narrowed_by: None })?),
             _ => {
                 if x.is_null() && a.default == Default::None {
                     Value::None
                 } else {
-                    let n = x.as_f64().filter(|n| n.is_finite()).ok_or_else(|| ArgError { code: "bad_type", field: field.clone(), message: format!("must be a number ({})", a.unit.name()), allowed: None })?;
+                    let n = x.as_f64().filter(|n| n.is_finite()).ok_or_else(|| ArgError { code: "bad_type", field: field.clone(), message: format!("must be a number ({})", a.unit.name()), allowed: None, narrowed_by: None })?;
                     if !(a.min..=a.max).contains(&n) {
-                        return Err(ArgError { code: "out_of_range", field, message: format!("{n} is outside {}..{} {}", a.min, a.max, a.unit.name()), allowed: Some(format!("{}..={}", a.min, a.max)) });
+                        return Err(ArgError { code: "out_of_range", field, message: format!("{n} is outside {}..{} {}", a.min, a.max, a.unit.name()), allowed: Some(format!("{}..={}", a.min, a.max)), narrowed_by: None });
                     }
                     if a.integer && specula_core::dmath::fract_f64(n) != 0.0 {
-                        return Err(ArgError { code: "not_integer", field, message: format!("{n} must be a whole number"), allowed: None });
+                        return Err(ArgError { code: "not_integer", field, message: format!("{n} must be a whole number"), allowed: None, narrowed_by: None });
                     }
                     Value::Num(n)
                 }

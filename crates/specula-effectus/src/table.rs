@@ -274,7 +274,8 @@ pub const MAX_MEASURE_POINTS: usize = 8;
 /// and the range arrive with the measures themselves (the schema's item C).
 ///
 /// Make an `At` with [`MeasureValue::at`] and a `Class` with [`MeasureValue::class`], which refuse
-/// what [`MeasureValue::check`] refuses; a value written as a literal is checked by `check`.
+/// what [`MeasureValue::check`] refuses; a value written as a literal is checked by `check`, and
+/// [`MeasureValue::to_json`] checks it before printing it.
 #[derive(Clone, Debug, PartialEq)]
 pub enum MeasureValue {
     /// An sRGB colour, printed `#rrggbb` (unit `colour`).
@@ -290,9 +291,11 @@ pub enum MeasureValue {
 /// Why a measure's value was refused: structured, with the part it is about.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MeasureError {
-    /// `too_many_points`, `no_points`, `not_finite`, `not_in_class`, `empty_class`.
+    /// `too_many_points`, `no_points`, `not_finite`, `params_not_increasing`, `empty_param`,
+    /// `param_unit_not_physical`, `not_in_class`, `empty_class`, `repeated_class_word`,
+    /// `wrong_unit`.
     pub code: &'static str,
-    /// `points`, `points[i]`, `is` or `of`.
+    /// `points`, `points[i]`, `param`, `param_unit`, `is`, `of` or `unit`.
     pub field: String,
     pub message: String,
 }
@@ -304,22 +307,25 @@ impl std::fmt::Display for MeasureError {
 }
 
 impl MeasureValue {
-    /// A measure at a parameter's points, refused past [`MAX_MEASURE_POINTS`], with none, or with
-    /// a point that is not finite.
+    /// A measure at a parameter's points, refused as [`MeasureValue::check`] refuses it.
     pub fn at(param: &'static str, param_unit: Unit, points: &[(f64, f64)]) -> Result<MeasureValue, MeasureError> {
         let v = MeasureValue::At { param, param_unit, points: points.to_vec() };
         v.check()?;
         Ok(v)
     }
 
-    /// One word of a closed list, refused when the word is not in the list.
+    /// One word of a closed list, refused as [`MeasureValue::check`] refuses it.
     pub fn class(is: &'static str, of: &'static [&'static str]) -> Result<MeasureValue, MeasureError> {
         let v = MeasureValue::Class { is, of };
         v.check()?;
         Ok(v)
     }
 
-    /// What the constructors refuse, for a value however it was made.
+    /// What the constructors refuse, for a value however it was made. A class: an empty list, a
+    /// word named twice in it, a word not in it. An `At`: an empty parameter name, a parameter
+    /// unit that is not one of 1(a)'s physical units (EFFECTUS.md 1(i): `class` is a `Class`
+    /// measure's only), no point or more than [`MAX_MEASURE_POINTS`], a point that is not
+    /// finite, and parameters that do not strictly increase.
     pub fn check(&self) -> Result<(), MeasureError> {
         match self {
             MeasureValue::Colour(_) => Ok(()),
@@ -327,12 +333,21 @@ impl MeasureValue {
                 if of.is_empty() {
                     return Err(MeasureError { code: "empty_class", field: "of".into(), message: "a class names its closed list, and it is empty".into() });
                 }
+                if let Some(i) = (1..of.len()).find(|&i| of[..i].contains(&of[i])) {
+                    return Err(MeasureError { code: "repeated_class_word", field: "of".into(), message: format!("'{}' is named twice in the closed list (at {i})", of[i]) });
+                }
                 if !of.contains(is) {
                     return Err(MeasureError { code: "not_in_class", field: "is".into(), message: format!("'{is}' is not one of {}", of.join(", ")) });
                 }
                 Ok(())
             }
-            MeasureValue::At { param, points, .. } => {
+            MeasureValue::At { param, param_unit, points } => {
+                if param.is_empty() {
+                    return Err(MeasureError { code: "empty_param", field: "param".into(), message: "a measure at a parameter names it (`d` in `thunder_delay(d)`)".into() });
+                }
+                if !Unit::PHYSICAL.contains(param_unit) {
+                    return Err(MeasureError { code: "param_unit_not_physical", field: "param_unit".into(), message: format!("the parameter {param}'s unit is {}, not one of the physical units", param_unit.name()) });
+                }
                 if points.len() > MAX_MEASURE_POINTS {
                     return Err(MeasureError { code: "too_many_points", field: "points".into(), message: format!("{} points at {param}; at most {MAX_MEASURE_POINTS}", points.len()) });
                 }
@@ -342,30 +357,52 @@ impl MeasureValue {
                 if let Some(i) = points.iter().position(|(x, y)| !x.is_finite() || !y.is_finite()) {
                     return Err(MeasureError { code: "not_finite", field: format!("points[{i}]"), message: format!("the point {:?} is not finite", points[i]) });
                 }
+                if let Some(i) = (1..points.len()).find(|&i| points[i].0 <= points[i - 1].0) {
+                    return Err(MeasureError { code: "params_not_increasing", field: format!("points[{i}]"), message: format!("{param} {} follows {}: the points' parameters strictly increase", points[i].0, points[i - 1].0) });
+                }
                 Ok(())
             }
         }
     }
 
-    /// The value as an answer prints it; `unit` is the measure's own (the value's, at each point
-    /// of an `At`): a colour `"#rrggbb"`; a class `{"is": word, "of": [words]}`; an `At`
-    /// `{"at": param, "points": [{"param": x, "param_unit": u, "value": y, "unit": v}, ...]}`,
-    /// each point with both units.
-    pub fn to_json(&self, unit: Unit) -> specula_core::Json {
+    /// The value as an answer prints it, after [`MeasureValue::check`] (a value that bypassed the
+    /// constructors is refused, never printed); `unit` is the measure's own (the value's, at each
+    /// point of an `At`), as 1(i) allows it: `colour` for a colour, printed `"#rrggbb"` (lower
+    /// case); `class` for a class, `{"is": word, "of": [words]}`; one of 1(a)'s physical units for
+    /// an `At`, `{"at": param, "points": [{"param": x, "param_unit": u, "value": y, "unit": v},
+    /// ...]}`, each point with both units. Any other unit is refused (`wrong_unit`).
+    pub fn to_json(&self, unit: Unit) -> Result<specula_core::Json, MeasureError> {
         use specula_core::Json;
-        match self {
-            MeasureValue::Colour([r, g, b]) => Json::from(format!("#{r:02x}{g:02x}{b:02x}")),
-            MeasureValue::Class { is, of } => Json::obj([("is", Json::from(*is)), ("of", Json::arr(of.iter().map(|w| Json::from(*w))))]),
-            MeasureValue::At { param, param_unit, points } => Json::obj([
-                ("at", Json::from(*param)),
-                (
-                    "points",
-                    Json::arr(points.iter().map(|(x, y)| {
-                        Json::obj([("param", Json::from(*x)), ("param_unit", Json::from(param_unit.name())), ("value", Json::from(*y)), ("unit", Json::from(unit.name()))])
-                    })),
-                ),
-            ]),
-        }
+        self.check()?;
+        let wrong = |want: &str| MeasureError { code: "wrong_unit", field: "unit".into(), message: format!("a {want}, not {}", unit.name()) };
+        Ok(match self {
+            MeasureValue::Colour([r, g, b]) => {
+                if unit != Unit::Colour {
+                    return Err(wrong("colour measure's unit is colour"));
+                }
+                Json::from(format!("#{r:02x}{g:02x}{b:02x}"))
+            }
+            MeasureValue::Class { is, of } => {
+                if unit != Unit::Class {
+                    return Err(wrong("class measure's unit is class"));
+                }
+                Json::obj([("is", Json::from(*is)), ("of", Json::arr(of.iter().map(|w| Json::from(*w))))])
+            }
+            MeasureValue::At { param, param_unit, points } => {
+                if !Unit::PHYSICAL.contains(&unit) {
+                    return Err(wrong("measure at a parameter has one of the physical units"));
+                }
+                Json::obj([
+                    ("at", Json::from(*param)),
+                    (
+                        "points",
+                        Json::arr(points.iter().map(|(x, y)| {
+                            Json::obj([("param", Json::from(*x)), ("param_unit", Json::from(param_unit.name())), ("value", Json::from(*y)), ("unit", Json::from(unit.name()))])
+                        })),
+                    ),
+                ])
+            }
+        })
     }
 }
 
