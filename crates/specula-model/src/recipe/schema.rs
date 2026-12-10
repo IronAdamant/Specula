@@ -65,6 +65,7 @@ pub const SCHEMA_SCULPT_EXAMPLE: &str = r#"{
 const TOP_ABOUT: &[(&str, &str)] = &[
     ("recipe", "the format's version, 1 (may be left out)"),
     ("name", "the model's name (required)"),
+    ("about", "what it is, in a line (project_catalog shows 120 characters; at most 400)"),
     ("description", "a line of what it is"),
     ("category", "its kind in the project's style (budgets and checks go by it)"),
     ("seed", "whole number for its random parts (default 0)"),
@@ -73,7 +74,7 @@ const TOP_ABOUT: &[(&str, &str)] = &[
     ("budget", "{max_triangles, min_triangles}: the build is refused outside them"),
     ("lods", "ratios of further levels of detail, e.g. [0.5, 0.25] (at most 4)"),
     ("collider", "none, aabb, capsule or convex_hull (the default)"),
-    ("smooth_angle", "degrees under which neighbouring faces shade as one surface"),
+    ("smooth_angle", "degrees under which neighbouring faces shade as one surface (default 30; a faceted library solid, a gem or a polyhedron, keeps its facets)"),
     ("rig", "bones, for a model that moves"),
     ("parts", "the list of parts (required): each a shape, an include or a generator, with a material"),
     ("finish", "operations applied to the whole model after its parts, as a part's ops"),
@@ -93,7 +94,7 @@ const PART_ABOUT: &[(&str, &str)] = &[
     ("generate", "a generator: {\"op\": building | scatter | terrain, ...}"),
     ("params", "{name: expression}: an included recipe's parameters"),
     ("ops", "operations applied in order: [{\"op\": NAME, ...its fields}]"),
-    ("smooth_angle", "as the recipe's, for this part"),
+    ("smooth_angle", "as the recipe's, for this part; given here it also smooths a faceted library solid"),
     ("lod_detail", "how much of its detail the coarser levels keep"),
     ("bones", "the rig's bones this part moves with"),
     ("blend", "metres over which it blends between its bones"),
@@ -219,6 +220,24 @@ pub fn schema(of: Option<&str>) -> Result<Json, String> {
                 out.set("every_node_may_take", Json::from(shared.join(", ")));
                 out.set("example", Json::parse(SCHEMA_SCULPT_EXAMPLE).map_err(|e| format!("the sculpt example is not JSON: {e:?}"))?);
             }
+            if name == "body" {
+                out.set(
+                    "section",
+                    Json::from(format!(
+                        "a bone's section is a row of 3, 4, 6 or 7 numbers: [along (0 its head, 1 its tail; {} to {}), half breadth toward its side, half depth in front ({} to {} m)], \
+                         then the half depth behind (as the front unless given), then where its middle sits off the bone toward the side and across (metres, -{o} to {o}; moving at most {s} m a metre along the bone from the station before), then its own squareness ({} to {}); \
+                         the front and \"across\" are toward head-to-tail × side (a bone up +Y with its side +X has its front toward -Z)",
+                        crate::caro::ALONG.0,
+                        crate::caro::ALONG.1,
+                        crate::caro::SIZE.0,
+                        crate::caro::SIZE.1,
+                        crate::caro::SQUARE.0,
+                        crate::caro::SQUARE.1,
+                        o = crate::caro::OFFSET,
+                        s = crate::caro::OFFSET_SLOPE,
+                    )),
+                );
+            }
             return Ok(out);
         }
     }
@@ -317,6 +336,8 @@ mod tests {
         assert!(extrude.contains("outline (required): outline") && extrude.contains("height (required): number") && extrude.contains("segments: whole number"), "{extrude}");
         let form = schema(Some("form")).unwrap().to_string();
         assert!(form.contains("form (required): name") && form.contains("raise: object with: as"), "{form}");
+        let body = schema(Some("body")).unwrap().to_string();
+        assert!(body.contains("half depth behind") && body.contains("squareness (2 to 12)") && body.contains("front toward -Z"), "{body}");
         assert!(schema(Some("collider")).is_err());
         let wrong = schema(Some("extrud")).unwrap_err();
         assert!(wrong.contains("extrude") && wrong.contains("rotate") && wrong.contains("scatter"), "{wrong}");

@@ -199,9 +199,17 @@ pub fn search(cx: &mut Cx) -> Result<String, String> {
         words.push(seed);
         run(cx, &words)
     };
+    // (The player's file in the folder the commands name: a search's ways keep best scores of
+    // their own, and none of them is written there, so the run that checks the answer starts
+    // from the file the search started from. A review, 2026-12-04.)
+    let players_file = std::path::Path::new(&settings).join("settings.json");
+    let before = std::fs::read(&players_file).ok();
     let (code, found) = search(cx, "1")?;
     let found = found.last().cloned().unwrap_or(Json::Null);
     expect(code == 0 && at(&found, "found").and_then(Json::as_bool) == Some(true) && at(&found, "replayed").and_then(Json::as_bool) == Some(true) && number(&found, "state.score") == 30.0, "no script that takes the three coins was found and played again", &found)?;
+    let after = std::fs::read(&players_file).ok();
+    let shown = |b: &Option<Vec<u8>>| Json::from(b.as_ref().map_or("(none)".to_owned(), |b| String::from_utf8_lossy(b).into_owned()).as_str());
+    expect(before == after, "a search wrote the player's file (what one of its ways kept)", &Json::obj([("before", shown(&before)), ("after", shown(&after))]))?;
     let (inputs, ticks) = (text(&found, "inputs").unwrap_or("").to_owned(), number(&found, "ticks").to_string());
     let (code, replay) = run(cx, &["run", &folder, "--ticks", &ticks, "--inputs", &inputs])?;
     let replay = replay.last().cloned().unwrap_or(Json::Null);

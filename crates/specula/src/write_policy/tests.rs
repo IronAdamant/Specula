@@ -398,6 +398,40 @@ fn terrain_edit(f: &mut Fix, collider_on: &str, recipe_claimed: bool) -> Result<
     agent(f, MALLORY, Kind::File, Rule::Project, |wd| crate::project_engine::file_commit(wd, "assets/recipes/fixture.json", Some(file), Some(Box::new((key, change))), "mallory"))
 }
 
+/// sprite_bake's commit (project_engine::files_commit, `ProjectCall::CommitFiles`): the atlas's
+/// pointer and its frame data in one Rule::Project entry, as mallory. `claimed`: alice claims
+/// that path first.
+fn sprite_files(f: &mut Fix, claimed: Option<&'static str>) -> Result<(), WorldError> {
+    if let Some(c) = claimed {
+        let s1 = session("aaaaaa11");
+        f.sw.take_claim(&f.live, &s1, ClaimSpec { scope: Scope::path(c).unwrap(), lease: DEFAULT_LEASE, note: String::new() }).unwrap();
+    }
+    let pointer = crate::blobs::pointer(crate::blobs::BlobId(1, 2, 0), 64);
+    let files = vec![
+        ("assets/sprites/b.png".to_owned(), Some(crate::project::ProjectFile::new(crate::project::FileKind::Png, Arc::from(pointer), 1, Arc::from("mallory")))),
+        ("assets/sprites/b.sheet.json".to_owned(), Some(crate::project::ProjectFile::new(crate::project::FileKind::SpriteSheet, Arc::from("{}"), 1, Arc::from("mallory")))),
+    ];
+    agent(f, MALLORY, Kind::File, Rule::Project, |wd| crate::project_engine::files_commit(wd, files))
+}
+
+/// sprite_bake's two files are one journal entry: one undo takes both back, and a claim on
+/// either refuses both (the table's rows hold that the world is then as it was).
+#[test]
+fn sprite_bake_writes_and_undoes_its_two_files_together() {
+    let mut f = fixture();
+    sprite_files(&mut f, None).unwrap();
+    let seq = f.sw.journal().last_seq();
+    let entry = f.sw.journal().get(seq).unwrap();
+    assert_eq!(entry.changes.iter().filter(|c| matches!(c, crate::world::Change::File { .. })).count(), 2, "one entry holds both files");
+    assert!(f.live.files().contains_key("assets/sprites/b.png") && f.live.files().contains_key("assets/sprites/b.sheet.json"));
+    f.live.undo(&mut f.sw, 1, MALLORY, &UndoRequest { ids: None, count: 1, force: false }).unwrap();
+    assert!(!f.live.files().contains_key("assets/sprites/b.png") && !f.live.files().contains_key("assets/sprites/b.sheet.json"), "one undo takes both back");
+    let mut f = fixture();
+    let before = contents(&f.live);
+    assert_eq!(sprite_files(&mut f, Some("/project/assets/sprites/b.png")).unwrap_err().code, "claimed");
+    assert_eq!(contents(&f.live), before, "the frame data, unclaimed, was not written either");
+}
+
 /// terrain_edit's recipe and collider are one journal entry: one undo takes both back (review of
 /// a89b5eb, probe6: an undo used to revert only the collider, leaving it 8 m off the drawn
 /// surface).
@@ -416,6 +450,19 @@ fn terrain_edit_undoes_recipe_and_collider_together() {
     assert_eq!(after.1, before.1, "the collider is back");
     assert_ne!(after.0, Some(2), "and so is the recipe (a new version of the old text)");
     assert_eq!(f.live.files().get("assets/recipes/fixture.json").map(|x| x.text.to_string()).as_deref(), Some("{}"));
+}
+
+/// exemplar_take's commit: the project_write it makes (project_engine::file_commit), a copy of
+/// the library's box_creature into the project's models (exemplar_tools::TAKE_FOLDER), as mallory under the project tools'
+/// rule. `claimed`: alice claims that folder first.
+fn exemplar_take(f: &mut Fix, claimed: bool) -> Result<(), WorldError> {
+    if claimed {
+        let s1 = session("aaaaaa11");
+        f.sw.take_claim(&f.live, &s1, ClaimSpec { scope: Scope::path(&format!("/project/{}", crate::exemplar_tools::TAKE_FOLDER)).unwrap(), lease: DEFAULT_LEASE, note: String::new() }).unwrap();
+    }
+    let kind = specula_exemplaria::library::entry("box_creature").unwrap().resolved().unwrap().kind;
+    let file = crate::project::ProjectFile::new(crate::project::FileKind::Recipe, Arc::from(kind.to_json().to_pretty()), 1, Arc::from("mallory"));
+    agent(f, MALLORY, Kind::File, Rule::Project, |wd| crate::project_engine::file_commit(wd, &format!("{}/box_creature.kind.json", crate::exemplar_tools::TAKE_FOLDER), Some(file), None, "mallory"))
 }
 
 /// The review queue's promotion (review_engine): the roots at `path` move under `to` in one
@@ -541,6 +588,10 @@ const ROWS: &[(&str, Write, Expect)] = &[
             Ok(())
         })
     }, Expect::Allowed),
+    // sprite_bake's atlas and frame data (ProjectCall::CommitFiles): two files, one entry under
+    // the project tools' rule; a claim on either refuses both.
+    ("sprite_bake's two files under the project tools' rule", |f| sprite_files(f, None), Expect::Allowed),
+    ("sprite_bake's two files with the frame data claimed", |f| sprite_files(f, Some("/project/assets/sprites/b.sheet.json")), Expect::Refused("claimed")),
     ("a binary file put under world_set's rule", |f| {
         let text = crate::blobs::pointer(crate::blobs::BlobId(1, 2, 0), 64);
         agent(f, MALLORY, Kind::Set, Rule::World, |wd| {
@@ -548,6 +599,10 @@ const ROWS: &[(&str, Write, Expect)] = &[
             Ok(())
         })
     }, Expect::Refused("reserved")),
+    // exemplar_take (exemplar_tools.rs): a library kind's copy, one project_write under the
+    // project tools' rule; a claim on the recipes folder holds against it.
+    ("exemplar_take's copy into a claimed models folder", |f| exemplar_take(f, true), Expect::Refused("claimed")),
+    ("exemplar_take's copy under the project tools' rule", |f| exemplar_take(f, false), Expect::Allowed),
     ("vfx_set's rule on a claimed entity", |f| set_abox(f, Rule::Vfx), Expect::Refused("claimed")),
     // Timeline playback (M5): entity tracks write as the agent who started the playback, so a
     // claim refuses them (the playback pauses as blocked), and reserved data stays refused.

@@ -507,6 +507,13 @@ pub fn of_session(session_id: &str) -> Authority {
     PUBLISHED.lock().unwrap_or_else(|p| p.into_inner()).get(session_id).map_or(Authority::Agent, |(_, a, _)| *a)
 }
 
+/// Whether session `session_id` said hello (it has an agent's identity, which a later session
+/// resumes), read from the caller thread (see [`PUBLISHED`]). A new identity is keyed by the
+/// session that introduced it, so a key equal to its session's id says nothing of this.
+pub fn said_hello(session_id: &str) -> bool {
+    PUBLISHED.lock().unwrap_or_else(|p| p.into_inner()).contains_key(session_id)
+}
+
 /// The authority the operator's grants give: `a`, except that a lead nobody granted
 /// (`granted` false) counts as a plain agent.
 ///
@@ -677,7 +684,7 @@ pub fn access(tool: &str) -> Option<Access> {
     Some(match tool {
         // Reads.
         "world_list" | "world_query" | "world_hash" | "world_changes" | "world_history" | "world_rollup" | "claim_list" | "camera_list" | "sight_frame" | "sight_orbit"
-        | "sight_compare" | "sight_query" | "tilemap_get" | "task_get" | "task_list" | "task_progress" | "note_list" | "intent_list" | "lease_list" | "desync_trace"
+        | "sight_compare" | "sight_query" | "sight_nodes" | "tilemap_get" | "task_get" | "task_list" | "task_progress" | "note_list" | "intent_list" | "lease_list" | "desync_trace"
         | "desync_compare" | "lex_schema" | "lex_list" | "lex_get" | "lex_validate" | "lex_export" | "nav_path" | "nav_point" | "nav_info" | "ai_check" | "ai_status"
         | "anim_get" | "anim_state" | "anim_check" | "anim_filmstrip" | "physics_joints" | "ragdoll_info" | "physics_raycast" | "physics_cast" | "physics_overlap"
         | "physics_contacts" | "physics_events" | "physics_info" | "physics_explain" | "physics_check" | "stream_state" | "save_list" | "project_list"
@@ -699,7 +706,7 @@ pub fn access(tool: &str) -> Option<Access> {
         // authority (Site::L10nReview, also when a table is written with project_*).
         "l10n_get" | "l10n_check" => ReadOnly,
         "memory_get" | "memory_list" | "memory_why" => ReadOnly,
-        "formae_list" | "formae_get" | "model_schema" => ReadOnly,
+        "formae_list" | "formae_get" | "model_schema" | "project_catalog" => ReadOnly,
         "memory_note" => World("project"),
         "l10n_set" => World("project"),
         // Posts one plan of board tasks (task_plan's store rules).
@@ -800,6 +807,10 @@ pub fn access(tool: &str) -> Option<Access> {
         "tools_activate" | "tools_deactivate" => Open("changes only the caller's own tool list, within the cap the lead set (tools_scope)"),
         "tools_invoke" => Open("calls another tool by name, inside the caller's scope: that tool's own access applies"),
         "disk_prune" => Open("prunes only what the disk budget needs, never saves, worlds, journals or project files; free_mb, which deletes more, needs the lead"),
+        // Two project files in one journal entry, as the caller (claims on /project/<path>); its cancel stops the caller's own bakes only.
+        "sprite_bake" => World("project"),
+        "exemplar_list" | "exemplar_get" => ReadOnly,
+        "exemplar_take" => World("project"),
         _ => return None,
     })
 }

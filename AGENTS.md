@@ -108,6 +108,7 @@ Read [HANDOFF.md](HANDOFF.md) first.
 | `specula-ludus` | the game file as data: phases, win and loss conditions, score, settings, a button's words, and the run's state machine the project shell follows |
 | `specula-corpus` | the human body as numbers: 114 dimensions by sex (93 measured on 6,068 people, their age, 20 links) and how each follows stature, weight and fourteen named traits; a frame of joints; what each part weighs; the checks of proportion and balance ([docs/design/CORPUS.md](docs/design/CORPUS.md)) |
 | `specula-formae` | the shape library: a table of named shapes an agent starts from by name and changes by numbers (plane figures, curves and solids; prisms, pyramids and solids of revolution of any one-ring figure), each with parameters, units and ranges, aliases, closed-form measures, anchors and an exact point count before building; in 2.5D, any figure raised (slab, bevel, pillow, terraces, relief, holes included), any solid drawn flat in a named view with its hidden faces removed, and cut into slices and layers; reached by recipes, by `shape2d` items and by the tools `formae_list` and `formae_get` ([docs/design/FORMAE.md](docs/design/FORMAE.md)) |
+| `specula-exemplaria` | the library of sample assets: plans (a skeleton, its numbers and motions, in Rust), kinds (`exemplaria/<plan>/<name>.kind.json`: the numbers, each with its source or the engine's reason, and how far each varies) and specimens (one seed of a kind, written as an ordinary recipe and anims file); reached by `exemplar_list`, `exemplar_get` and `exemplar_take` ([docs/design/EXEMPLARIA.md](docs/design/EXEMPLARIA.md)) |
 | `specula-memoria` | what a project remembers: notes with a kind and paths, superseding, finding, the brief an agent is given at its first call |
 | `specula-physics` | collision queries, triggers, character controller, rigid bodies (stages P1–P3) |
 | `specula-via` | navigation: tiled navmeshes, paths, off-mesh links, crowds |
@@ -121,6 +122,7 @@ Read [HANDOFF.md](HANDOFF.md) first.
 | `specula-gltf` | glTF 2.0 / GLB import and export |
 | `specula-sdk` | the one crate game-logic modules depend on: deterministic `Cx` API, versioned C ABI |
 | `specula-logic` | module host internals: library loading, the build service, diagnostics as data |
+| `specula-elementa` | the elements as deterministic simulation: fire that spreads, cold that freezes, wet that resists, wind that leans the fire ([docs/design/EFFECTUS.md](docs/design/EFFECTUS.md)) |
 | `specula-lingua` | localisation as data: string tables, locale chains, CLDR plural rules, number formats, a pseudo-locale, checks |
 | `specula-tempus` | timelines, sequencer tracks and camera rails as data |
 | `games/sepulcra`, `games/sepulcra-app` | the first game: headless rules, and the app hosted by the engine |
@@ -138,22 +140,44 @@ Read [HANDOFF.md](HANDOFF.md) first.
 
 ## Agent tools (the owner's MCP servers)
 
-Seven of the owner's std-only Rust tools are registered as user-scope MCP servers on this machine:
-- Chisel: test impact, risk, and automatic issue logging.
-- Stele: code index and symbol search.
-- wikifier: dependency map and change journal.
-- Trammel: plans and verification.
-- Relatum: notes between agents.
-- CoordinationHub: source-file leases, the task board and messages.
-- Probatio: mutation testing.
+The owner's std-only Rust tools are behind **one** user-scope MCP server on this machine (since November 2026),
+`mem-harness`. It fronts eleven tools; a tool's name is `<tool>_<name>` (`stele_find_references`,
+`relatum_get`). `harness_status` says which can answer for this project and how to mend one that cannot;
+`harness_ask` names the tool for a question.
 
-Each server lists only the tool groups named for it below. Edit the block when the work changes; each server rereads it on the next request and tells Claude Code its tool list changed, so no restart is needed. Their state lives in gitignored folders (`.chisel/`, `.stele-context/`, `.wikifier_staging/`, `.trammel/`, `.swarmnotes/`, `.coordinationhub/`, `.probatio/`).
+| Tool | What it answers | It alone owns |
+|---|---|---|
+| Stele (`stele_`) | where a symbol is defined, who uses it, what a change to it reaches | |
+| wikifier (`wikifier_`) | which files depend on a file, why a file changed | the file-change journal |
+| Chisel (`chisel_`) | which tests a change reaches, risk, issues logged from failures | |
+| Probatio (`probatio_`) | seeded faults: would a test fail if this line were wrong | |
+| Trammel (`trammel_`) | a plan across several files, a check of a commit with its receipt | a plan's own notes |
+| Relatum (`relatum_`) | notes every agent reads; a rule or convention is a Relatum note | rules, shared notes |
+| Libellus (`libellus_`) | an agent's own decisions, dead ends and questions; the task board | private notes, the task board |
+| CoordinationHub (`hub_`) | who holds a file, messages and hand-backs between agents | locks, messages |
+| Adsertio (`adsertio_`) | a result stated so that it can be checked from its evidence | claims |
+| Sigillum (`sigillum_`) | whether a file or a delivery is unchanged since it was stamped | |
+| Vigil (`vigil_`) | whether a background process or a wait is stuck | |
+
+- **A feature has one owner; use only the owner's tools for it.** A rule for agents is a Relatum note, cited in a
+  brief by its id and never pasted; what is waiting is on Libellus's board; a lock is the hub's.
+- **The harness's map is of the main checkout.** In a lane's worktree pass `worktree_root` (Stele, wikifier,
+  Chisel), the package (Probatio) or `project_root` (Trammel).
+- **Hub locks matter only when several agents share one working tree.** A lane has a worktree of its own, and
+  one builder works in it at a time.
+- **An agent definition with a `tools:` line reaches only the harness tools that line names**, one by one
+  (`.claude/agents/`; `harness_status` gives the read-only line for a reviewer). An agent with no such line
+  reaches them all.
+- Their state is outside the tracked tree: in the harness's own folder for the project, and in gitignored
+  folders here (`.swarmnotes/` is Relatum's notes and nothing else).
 
 These tools coordinate **source files**. The engine's own `claim_*`, `task_*` and `note_*` tools coordinate the **live world**; keep using those for world work.
 
-The live test of all seven on this repository, with timings, the bugs found (all fixed and re-verified the same day)
-and a how-to, is in [docs/agent-tools/LIVE_TEST_2026-11-05.md](docs/agent-tools/LIVE_TEST_2026-11-05.md); its
-"Re-verification" section has the current guidance.
+The live test of the first seven on this repository (2026-11-05, each then a server of its own), with timings, the
+bugs found and a how-to, is in [docs/agent-tools/LIVE_TEST_2026-11-05.md](docs/agent-tools/LIVE_TEST_2026-11-05.md).
+
+The block below is what each of the first seven reads when it runs as a server of its own. Under the harness, what
+a tool lists is set by the harness's profile, and `harness_status` shows what is hidden.
 
 ```agent-tools
 # Source-file coordination: CoordinationHub owns leases, tasks and messages; Relatum owns notes.
@@ -218,6 +242,14 @@ does not run everything again; fix on top if it fails.
   sixteen test threads share the machine. A bare bound under 5 s on a time fails
   `crates/specula/tests/clock_guard.rs` (its header lists the forms it reads, and the two it can't). GPU time is a
   time too: it is measured on a queue other processes use.
+- **The speed step scales the budgets by the machine's load** (`tools/examen/src/mensura.rs`). At the gate's
+  start and before each package it times a fixed reference workload 15 times. The median of those times is "now".
+  The best is the least single sample this checkout ever took, this run's included (kept in
+  `<target>/gate/speed-reference.txt`). `SPECULA_SPEED_TESTS` is set to now over best (at least 1). The factor is in
+  the step's lines and the summary. The line also says when the best is young (from this run, or under three
+  days old), because the factor may then be too low. Past 8 the step fails as too loaded to judge, and names no test.
+- **A budget is still written as five times the quiet measurement**, with the measurement in a comment beside it.
+  The factor covers load. It does not cover a budget written too tight.
 
 ## Live checks (GPU + desktop; CI can't run these)
 

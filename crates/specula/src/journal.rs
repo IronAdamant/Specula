@@ -1493,7 +1493,7 @@ fn undo_entry(world: &mut World, entry: &Entry, by: &str, force: bool) -> Result
                 let current = world.file_version_floor(p);
                 let restored = before.as_deref().map(|b| crate::project::ProjectFile { version: current.max(b.version) + 1, modified_by: Arc::clone(&by), ..b.clone() });
                 if let Some(f) = &restored {
-                    crate::project::room_for(world.files(), p, f.text.len())?;
+                    crate::project::room_for(world.files(), p, f.kind, f.text.len())?;
                 }
                 world.put_file_raw(p, restored, false);
             }

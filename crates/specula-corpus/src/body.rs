@@ -304,6 +304,19 @@ impl Body {
         row.at(self.stature, self.weight) + row.t.iter().zip(self.traits).map(|(t, z)| t * z).sum::<f64>()
     }
 
+    /// The inputs of every row as the rows take them: stature in millimetres, weight in
+    /// kilograms, the traits in standard deviations.
+    pub(crate) fn inputs(&self) -> (f64, f64, [f64; TRAIT_COUNT]) {
+        (self.stature, self.weight, self.traits)
+    }
+
+    /// One of the table's lengths on this body, metres, on the nerve's record, with the bound the
+    /// table's printing leaves it (the instrument `corpus.dimension`). Not measured for a name the
+    /// table does not have, and for `weight` and `age` (they are what the body was made with).
+    pub fn measure(&self, name: &str) -> specula_core::numerus::Measured {
+        crate::nervus::dimension(self, name)
+    }
+
     /// A dimension by its place in the rows, in the table's unit.
     pub(crate) fn value(&self, index: usize) -> f64 {
         self.of(&ansur::rows(self.sex)[index])

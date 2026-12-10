@@ -1336,6 +1336,8 @@ pub struct FrameRecord {
     /// HLOD member → its proxy's owner ([`proxy_owner`]).
     proxy_of: BTreeMap<u64, u64>,
     not_resident: std::collections::BTreeSet<u64>,
+    /// What the nodes overlay drew ([`crate::nodes_view`]), when one was asked.
+    nodes: Option<crate::nodes_view::NodesDrawn>,
 }
 
 /// The ID-pass owner of a capture's `i`-th HLOD proxy: past every entity id, so it never names
@@ -1419,6 +1421,16 @@ impl FrameRecord {
     }
 
     /// A water surface (its pass draws outside the mesh lists when it isn't one of them).
+    /// What the nodes overlay drew in this frame.
+    pub fn set_nodes(&mut self, drawn: crate::nodes_view::NodesDrawn) {
+        self.nodes = Some(drawn);
+    }
+
+    /// What the nodes overlay drew, if one was asked.
+    pub fn nodes(&self) -> Option<&crate::nodes_view::NodesDrawn> {
+        self.nodes.as_ref()
+    }
+
     pub fn set_water(&mut self, id: u64) {
         self.water.insert(id);
     }

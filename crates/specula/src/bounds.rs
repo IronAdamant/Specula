@@ -231,7 +231,7 @@ pub fn answer_ceiling(tool: &str) -> usize {
 }
 
 /// The text bytes of an answer (images apart: a capture's PNG is bounded by its size cap).
-fn text_bytes(out: &ToolOutput) -> usize {
+pub(crate) fn text_bytes(out: &ToolOutput) -> usize {
     out.content.iter().map(|c| if let Content::Text(t) = c { t.len() } else { 0 }).sum()
 }
 

@@ -633,6 +633,141 @@ pub fn tree(body: &Body, shaping: &Shaping, part: Part) -> SdfNode {
     }
 }
 
+/// A figure's mesh measured as a tape and calipers measure a person: cut by a plane, each closed
+/// curve of the cut has a breadth, a depth and the girth of a tape drawn tight about it (its
+/// convex hull's perimeter). The figure's own test holds the figure with it, and the person
+/// made by [`crate::homo`] is held with the same.
+pub mod measure {
+    use crate::math3;
+
+    /// One closed curve of a surface cut by a plane: where it lies across (`[0]`: x, or the
+    /// plane's first direction) and from back to front (`[1]`: z, or its second), and how far
+    /// round a tape drawn tight about it would be.
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    pub struct Ring {
+        pub lo: [f32; 2],
+        pub hi: [f32; 2],
+        pub girth: f32,
+    }
+
+    impl Ring {
+        pub fn breadth(&self) -> f32 {
+            self.hi[0] - self.lo[0]
+        }
+        pub fn depth(&self) -> f32 {
+            self.hi[1] - self.lo[1]
+        }
+        /// Whether the point `[a, b]` of the plane lies within the curve's box.
+        pub fn holds(&self, p: [f32; 2]) -> bool {
+            p[0] > self.lo[0] && p[0] < self.hi[0] && p[1] > self.lo[1] && p[1] < self.hi[1]
+        }
+    }
+
+    /// The curves a surface (`positions`, `tris`, its vertices shared where its triangles meet)
+    /// is cut in by the level plane at `y`, from the figure's right to its left.
+    pub fn cut(positions: &[[f32; 3]], tris: &[[u32; 3]], y: f32) -> Vec<Ring> {
+        fn root(parent: &mut [usize], mut i: usize) -> usize {
+            while parent[i] != i {
+                parent[i] = parent[parent[i]];
+                i = parent[i];
+            }
+            i
+        }
+        let mut crossed = std::collections::BTreeMap::new();
+        let (mut points, mut parent): (Vec<[f32; 2]>, Vec<usize>) = (Vec::new(), Vec::new());
+        for t in tris {
+            let mut met = Vec::with_capacity(2);
+            for k in 0..3 {
+                let (i, j) = (t[k], t[(k + 1) % 3]);
+                let (a, b) = (positions[i as usize], positions[j as usize]);
+                if (a[1] < y) != (b[1] < y) {
+                    let id = *crossed.entry((i.min(j), i.max(j))).or_insert_with(|| {
+                        let along = (y - a[1]) / (b[1] - a[1]);
+                        points.push([a[0] + along * (b[0] - a[0]), a[2] + along * (b[2] - a[2])]);
+                        parent.push(parent.len());
+                        points.len() - 1
+                    });
+                    met.push(id);
+                }
+            }
+            if let [a, b] = met[..] {
+                let (a, b) = (root(&mut parent, a), root(&mut parent, b));
+                parent[a] = b;
+            }
+        }
+        let mut curves = std::collections::BTreeMap::<usize, Vec<[f32; 2]>>::new();
+        for (i, point) in points.iter().enumerate() {
+            curves.entry(root(&mut parent, i)).or_default().push(*point);
+        }
+        let mut rings: Vec<Ring> = curves
+            .into_values()
+            .map(|mut at| {
+                // A tape drawn tight lies on the curve's hull (Andrew's chain).
+                at.sort_by(|a, b| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])));
+                let turn = |o: [f32; 2], a: [f32; 2], b: [f32; 2]| (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+                let mut hull: Vec<[f32; 2]> = Vec::new();
+                for pass in 0..2 {
+                    let start = hull.len();
+                    let order: Vec<[f32; 2]> = if pass == 0 { at.clone() } else { at.iter().rev().copied().collect() };
+                    for p in order {
+                        while hull.len() >= start + 2 && turn(hull[hull.len() - 2], hull[hull.len() - 1], p) <= 0.0 {
+                            hull.pop();
+                        }
+                        hull.push(p);
+                    }
+                    hull.pop();
+                }
+                let girth = (0..hull.len()).map(|i| math3::length(math3::sub([hull[i][0], 0.0, hull[i][1]], [hull[(i + 1) % hull.len()][0], 0.0, hull[(i + 1) % hull.len()][1]]))).sum();
+                let lo = at.iter().fold([f32::MAX; 2], |m, p| [m[0].min(p[0]), m[1].min(p[1])]);
+                let hi = at.iter().fold([f32::MIN; 2], |m, p| [m[0].max(p[0]), m[1].max(p[1])]);
+                Ring { lo, hi, girth }
+            })
+            .collect();
+        rings.sort_by(|a, b| a.lo[0].total_cmp(&b.lo[0]));
+        rings
+    }
+
+    /// The curves of the cut square to `axis` through `origin` (a limb's girth is taken square
+    /// to its bone), in the plane's own directions: `[0]` along `toward` (made square to the
+    /// axis), `[1]` across both. The point `origin` is `[0, 0]` of the plane.
+    pub fn cut_across(positions: &[[f32; 3]], tris: &[[u32; 3]], origin: [f32; 3], axis: [f32; 3], toward: [f32; 3]) -> Vec<Ring> {
+        let e = math3::normalize(axis);
+        let s = math3::normalize(math3::sub(toward, math3::scale(e, math3::dot(toward, e))));
+        let w = math3::cross(e, s);
+        let local: Vec<[f32; 3]> = positions
+            .iter()
+            .map(|p| {
+                let d = math3::sub(*p, origin);
+                [math3::dot(d, s), math3::dot(d, e), math3::dot(d, w)]
+            })
+            .collect();
+        cut(&local, tris, 0.0)
+    }
+
+    /// The curve across the figure's middle line (left is +X).
+    pub fn middle(rings: &[Ring]) -> Option<Ring> {
+        rings.iter().copied().find(|r| r.lo[0] < 0.0 && r.hi[0] > 0.0)
+    }
+
+    /// A mesh's vertices shared by place (a mesh whose vertices were split, for normals or by
+    /// part, is one surface again for [`cut`]): the positions once each and the triangles on them.
+    pub fn welded(positions: &[[f32; 3]], indices: &[u32]) -> (Vec<[f32; 3]>, Vec<[u32; 3]>) {
+        let mut at = std::collections::BTreeMap::<[u32; 3], u32>::new();
+        let mut out = Vec::new();
+        let ids: Vec<u32> = positions
+            .iter()
+            .map(|p| {
+                *at.entry(p.map(f32::to_bits)).or_insert_with(|| {
+                    out.push(*p);
+                    (out.len() - 1) as u32
+                })
+            })
+            .collect();
+        let tris = indices.as_chunks::<3>().0.iter().map(|t| [ids[t[0] as usize], ids[t[1] as usize], ids[t[2] as usize]]).collect();
+        (out, tris)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -696,92 +831,13 @@ mod tests {
         }
     }
 
-    /// One closed curve of a surface cut by a level plane: where it lies across (x) and from
-    /// back to front (z), and how far round a tape drawn tight about it would be.
-    #[derive(Debug, Clone, Copy)]
-    struct Ring {
-        lo: [f32; 2],
-        hi: [f32; 2],
-        girth: f32,
-    }
+    use measure::{middle, Ring};
 
-    impl Ring {
-        fn breadth(&self) -> f32 {
-            self.hi[0] - self.lo[0]
-        }
-        fn depth(&self) -> f32 {
-            self.hi[1] - self.lo[1]
-        }
-    }
-
-    /// The curves a surface is cut in by the level plane at `y`, from the figure's right to
-    /// its left.
     fn cut(shape: &crate::shape::Shape, y: f32) -> Vec<Ring> {
-        fn root(parent: &mut [usize], mut i: usize) -> usize {
-            while parent[i] != i {
-                parent[i] = parent[parent[i]];
-                i = parent[i];
-            }
-            i
-        }
-        let mut crossed = std::collections::BTreeMap::new();
-        let (mut points, mut parent): (Vec<[f32; 2]>, Vec<usize>) = (Vec::new(), Vec::new());
-        for t in &shape.tris {
-            let mut met = Vec::with_capacity(2);
-            for k in 0..3 {
-                let (i, j) = (t[k], t[(k + 1) % 3]);
-                let (a, b) = (shape.positions[i as usize], shape.positions[j as usize]);
-                if (a[1] < y) != (b[1] < y) {
-                    let id = *crossed.entry((i.min(j), i.max(j))).or_insert_with(|| {
-                        let along = (y - a[1]) / (b[1] - a[1]);
-                        points.push([a[0] + along * (b[0] - a[0]), a[2] + along * (b[2] - a[2])]);
-                        parent.push(parent.len());
-                        points.len() - 1
-                    });
-                    met.push(id);
-                }
-            }
-            if let [a, b] = met[..] {
-                let (a, b) = (root(&mut parent, a), root(&mut parent, b));
-                parent[a] = b;
-            }
-        }
-        let mut curves = std::collections::BTreeMap::<usize, Vec<[f32; 2]>>::new();
-        for (i, point) in points.iter().enumerate() {
-            curves.entry(root(&mut parent, i)).or_default().push(*point);
-        }
-        let mut rings: Vec<Ring> = curves
-            .into_values()
-            .map(|mut at| {
-                // A tape drawn tight lies on the curve's hull (Andrew's chain).
-                at.sort_by(|a, b| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])));
-                let turn = |o: [f32; 2], a: [f32; 2], b: [f32; 2]| (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
-                let mut hull: Vec<[f32; 2]> = Vec::new();
-                for pass in 0..2 {
-                    let start = hull.len();
-                    let order: Vec<[f32; 2]> = if pass == 0 { at.clone() } else { at.iter().rev().copied().collect() };
-                    for p in order {
-                        while hull.len() >= start + 2 && turn(hull[hull.len() - 2], hull[hull.len() - 1], p) <= 0.0 {
-                            hull.pop();
-                        }
-                        hull.push(p);
-                    }
-                    hull.pop();
-                }
-                let girth = (0..hull.len()).map(|i| math3::length(math3::sub([hull[i][0], 0.0, hull[i][1]], [hull[(i + 1) % hull.len()][0], 0.0, hull[(i + 1) % hull.len()][1]]))).sum();
-                let lo = at.iter().fold([f32::MAX; 2], |m, p| [m[0].min(p[0]), m[1].min(p[1])]);
-                let hi = at.iter().fold([f32::MIN; 2], |m, p| [m[0].max(p[0]), m[1].max(p[1])]);
-                Ring { lo, hi, girth }
-            })
-            .collect();
-        rings.sort_by(|a, b| a.lo[0].total_cmp(&b.lo[0]));
-        rings
+        measure::cut(&shape.positions, &shape.tris, y)
     }
 
-    /// The curve across the figure's middle line, and the left leg's (left is +X).
-    fn middle(rings: &[Ring]) -> Option<Ring> {
-        rings.iter().copied().find(|r| r.lo[0] < 0.0 && r.hi[0] > 0.0)
-    }
+    /// The left leg's curve (left is +X), in the old figure's pose.
     fn left_leg(rings: &[Ring]) -> Option<Ring> {
         rings.iter().copied().find(|r| r.lo[0] > -0.02 && r.lo[0] < 0.12 && r.hi[0] < 0.26)
     }

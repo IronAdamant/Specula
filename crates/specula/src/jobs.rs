@@ -79,6 +79,7 @@ pub enum Kind {
     VfxPreview,
     Playtest,
     SaveGame,
+    ProjectMount,
     /// The claims check of an `elements.json` write (one at a time).
     ElementsCheck,
 }
@@ -93,6 +94,7 @@ impl Kind {
             Kind::VfxPreview => "vfx_preview",
             Kind::Playtest => "playtest",
             Kind::SaveGame => "save_game",
+            Kind::ProjectMount => "project_mount",
             Kind::ElementsCheck => "elements_claims_check",
         }
     }

@@ -1,8 +1,9 @@
 //! The engine thread's guard (docs/design/WORKERS.md): engine-thread code never touches the disk,
 //! encodes an image, deletes a folder, reads back GPU pixels in a loop or starts a thread of its
 //! own; that work goes to the worker pool (`Engine::offload`) or runs in budgeted slices
-//! (`Engine::step_job`). This test counts those calls in the engine crate's non-test code, file by
-//! file, against an allow-list with each file's reason (a worker-side module, a caller-thread
+//! (`Engine::step_job`). This test counts those calls in the engine crate's non-test code, and in
+//! the hosted game Sepulcra's (`sepulcra-app:FILE`, whose `Game` hooks run on the engine thread),
+//! file by file, against an allow-list with each file's reason (a worker-side module, a caller-thread
 //! tool, start-up, a small bounded read). A call anywhere else fails, and so does a count that
 //! grew; a count that shrank asks for the lower number, so the list only ever shrinks.
 //!
@@ -43,6 +44,9 @@ const PATTERNS: &[(&str, &str)] = &[
     (".is_dir()", "a file-system stat"),
     (".canonicalize()", "a file-system path resolution"),
     (".read_dir()", "a folder listing"),
+    // A join on the GPU's pipeline build, unbounded (a hung driver never returns): tests only
+    // (review 1 of m6-clock-tests). The engine thread asks for pipelines and draws without them.
+    ("wait_for_pipelines", "a join on the GPU's background pipeline build (tests only)"),
 ];
 
 /// Imports that would hide file-system calls from the patterns above: refused everywhere.
@@ -67,7 +71,7 @@ const ALLOWED: &[Allowed] = &[
     Allowed { file: "anim_tools/anim_steps.rs", counts: &[("book().write", 1)], why: "the filmstrip packet, written inside offload_capture's worker job" },
     Allowed { file: "audio_tools.rs", counts: &[("book().write", 1)], why: "caller-thread tool (CallerThread::Audio): audio_preview writes its WAV and picture on the agent's connection" },
     Allowed { file: "balance_tools.rs", counts: &[(".is_file()", 1), ("fs::", 2)], why: "caller-thread tool (CallerThread::Balance): targets files read on the agent's connection" },
-    Allowed { file: "blobs.rs", counts: &[(".is_file()", 1), ("book().make_dir", 2), ("fs::", 9), ("remove_file_inside", 2), ("remove_tree_inside", 1), ("sync_all", 1)], why: "the content store: written by project_upload on the caller's connection thread" },
+    Allowed { file: "blobs.rs", counts: &[(".is_file()", 1), ("book().make_dir", 2), ("fs::", 9), ("remove_file_inside", 3), ("remove_tree_inside", 1), ("sync_all", 1)], why: "the content store: written by project_upload on the caller's connection thread and by an encode's worker job; withdraw (a cancelled bake's stored atlas taken back) runs inside an Engine::offload worker job" },
     Allowed { file: "capture.rs", counts: &[("book().write", 2), ("png::encode", 1), ("read_rgba8", 1)], why: "PNG and packet writes and the encode run inside offload_capture's worker job; one readback per view, a copy out of the readback buffer once the capture flight found its render done (no fence wait)" },
     Allowed { file: "desync.rs", counts: &[("fs::", 2)], why: "desync_compare reads a trace file the agent names, bounded by desync::MAX_TRACE_BYTES; rare, lead-level debugging" },
     Allowed { file: "disk.rs", counts: &[(".canonicalize()", 3), (".exists()", 1), (".is_dir()", 8), (".is_file()", 6), ("fs::", 34), ("remove_dir_all", 1), ("remove_file_inside", 2), ("remove_tree_inside", 2), ("sync_all", 1), ("thread::Builder", 1)], why: "the disk book itself: its walker thread, and the write and delete helpers its callers run (each call site is counted where it is); write_synced syncs for its caller, on the caller's thread" },
@@ -94,8 +98,8 @@ const ALLOWED: &[Allowed] = &[
     Allowed { file: "playtest.rs", counts: &[(".canonicalize()", 4), (".exists()", 1), ("book().make_dir", 1), ("fs::", 2)], why: "a playtest spec file read and its record folder checked when it starts (at most 2 MiB, playtest::MAX_FILE_BYTES)" },
     Allowed { file: "playtest_engine.rs", counts: &[(".canonicalize()", 1), (".exists()", 1), ("book().write", 1)], why: "the replay's path checked when the playtest starts; its file written on a worker (Host::write_replay)" },
     Allowed { file: "procgen_tools.rs", counts: &[(".canonicalize()", 2), (".is_file()", 2), ("book().write", 1), ("fs::", 3), ("png::encode", 2)], why: "caller-thread tool (CallerThread::Procgen): bakes and their PNGs on the agent's connection" },
-    Allowed { file: "project.rs", counts: &[(".is_dir()", 2), (".is_file()", 2), ("book().copy", 1), ("fs::", 12), ("sync_all", 1), ("thread::Builder", 1)], why: "the project mirror: SyncPlan::execute runs on the project lane, the watcher on its own thread; refresh's one-file stat and read before a commit; a mount's scan (rare)" },
-    Allowed { file: "project_engine.rs", counts: &[(".exists()", 1), ("fs::", 1)], why: "project_mount reads the module's Cargo.toml and looks for a build.rs (one small file, a rare call)" },
+    Allowed { file: "project.rs", counts: &[(".is_dir()", 2), (".is_file()", 2), ("book().copy", 1), ("fs::", 12), (".metadata()", 1), ("sync_all", 1), ("thread::Builder", 1)], why: "the project mirror: SyncPlan::execute runs on the project lane, the watcher on its own thread; on the engine thread only refresh's one-file stat and read before a commit, and read_text of the --style file for a snapshot's context (project_engine::project_style_override); a mount's listing and reads (scan_within, list_folder, read_mounts) run on its worker on the project lane (project_engine::mount_work), each entry's size and time taken from its listing (on Windows the directory entry carries them: no file is opened) so that a mount reads no more than the store has room for; its landing (Disk::take_begin, take_again, take_some, take_end, import_with without asking the disk) touches no disk; Disk::mount and Disk::mount_all, both halves on one thread, are #[cfg(test)]" },
+    Allowed { file: "project_engine.rs", counts: &[(".exists()", 1), ("fs::", 1)], why: "module_check, called only from mount_work on a worker on the project lane, reads the module's Cargo.toml and looks for a build.rs; the engine-thread part of project_mount, the landing and a cancel touch no disk" },
     Allowed { file: "project_kinds.rs", counts: &[("fs::", 1)], why: "validation on the caller's connection thread (project_tools)" },
     Allowed { file: "project_tools.rs", counts: &[("fs::", 1)], why: "caller-thread tool (CallerThread::Project)" },
     Allowed { file: "records.rs", counts: &[("fs::", 2)], why: "records::verify runs on the caller's connection thread (evidence::prepare, review_submit): it digests the evidence copies of recorded captures (a stat and a read each)" },
@@ -126,6 +130,15 @@ const ALLOWED: &[Allowed] = &[
     Allowed { file: "vfx_tools.rs",counts: &[("book().write", 2), ("png::encode", 1), ("read_rgba8", 1)], why: "a preview's sheet is encoded and written on the worker pool (PreviewEncode::finish); one frame's readback per studio step" },
     Allowed { file: "workers.rs", counts: &[("remove_tree_inside", 1), ("thread::Builder", 1)], why: "the worker pool itself, and the trash emptied inside its trash-lane job" },
     Allowed { file: "world_load.rs", counts: &[("fs::", 2), ("persist::load", 1)], why: "the world, its board and review queue read inside world_load's world-lane worker job" },
+    // The hosted game Sepulcra (games/sepulcra-app), read since 2026-12-04. Its hot reload of
+    // screens and the theme reads nothing from the disk (the texts the engine lends:
+    // `Game::asset_texts`); what is left is listed here as found, the last entry owed.
+    Allowed { file: "sepulcra-app:audio.rs", counts: &[("fs::", 3), ("thread::Builder", 2)], why: "the sounds and music pieces (at start and after a hot reload) are read and rendered on a thread of the game's own, taken up by a later frame: a game has no way to the engine's worker pool" },
+    Allowed { file: "sepulcra-app:game.rs", counts: &[(".is_dir()", 1)], why: "where the assets are when no folder was given (`default_assets`): one stat, at start and before a hot reload of sounds" },
+    Allowed { file: "sepulcra-app:hud.rs", counts: &[(".is_file()", 1), ("fs::", 2)], why: "the interface's files (the theme, the colour themes, each screen, at most 512 KiB each) read once, at start (`read`, from `Hud::new` in `Game::start`, before the engine's loop); a read that failed is remembered as failed and never tried again; a look change, a hot reload and a capture's interface are built from texts kept or lent" },
+    Allowed { file: "sepulcra-app:l10n.rs", counts: &[("fs::", 2), ("thread::Builder", 2)], why: "the string tables are read at start (`L10n::load` from `Game::start`, before the engine's loop); after that the tables (a hot reload) and the system's CJK faces are read only on a thread of the game's own, taken up by a later fill (`L10n::poll`): a game has no way to the engine's worker pool" },
+    Allowed { file: "sepulcra-app:shell.rs", counts: &[("fs::", 2)], why: "captions.json, read once at start, at most 64 KiB" },
+    Allowed { file: "sepulcra-app:tools.rs", counts: &[(".canonicalize()", 6), (".exists()", 3), ("book().make_dir", 1), ("book().write", 1), ("fs::", 2)], why: "OWED, not safe: the game's own tools (`Game::call_tool`, on the engine thread) check paths and read a content folder, a layout or a recording and write a recording there; a game has no caller-thread or offloaded tool call yet (review of 2026-12-04, listed for the lead)" },
     Allowed { file: "world_save.rs", counts: &[(".exists()", 2), ("peek_entity_count", 1), ("persist::execute", 1)], why: "the write, the world_exists check and its count run inside the world-lane job; one stat when a save under another name asks for the lead" },
 ];
 
@@ -361,11 +374,24 @@ fn squeezed(lines: &[(usize, String)]) -> (String, Vec<(usize, usize)>) {
 
 
 
-/// `(file, pattern) -> count` in the engine crate's non-test code.
+/// The code this guard reads, with the prefix its files are named by: the engine crate, and
+/// the hosted game the engine ships with, whose `Game` hooks run on the engine thread (a review,
+/// 2026-12-04: its HUD read changed screens from the disk there, unseen, because only the
+/// engine crate was read).
+fn roots() -> Vec<(&'static str, PathBuf)> {
+    let here = Path::new(env!("CARGO_MANIFEST_DIR"));
+    vec![("", here.join("src")), ("sepulcra-app:", here.join("../../games/sepulcra-app/src"))]
+}
+
+/// Every scanned file's non-test code, named with its root's prefix.
+fn all_code() -> Vec<(String, Vec<(usize, String)>)> {
+    roots().into_iter().flat_map(|(prefix, root)| engine_code(&root).into_iter().map(move |(file, lines)| (format!("{prefix}{file}"), lines))).collect()
+}
+
+/// `(file, pattern) -> count` in the scanned crates' non-test code.
 fn counts() -> BTreeMap<(String, &'static str), usize> {
-    let engine = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut out = BTreeMap::new();
-    for (file, lines) in engine_code(&engine) {
+    for (file, lines) in all_code() {
         let (text, _) = squeezed(&lines);
         let text = text.replace("::std::", "std::");
         for (p, _) in PATTERNS {
@@ -380,9 +406,8 @@ fn counts() -> BTreeMap<(String, &'static str), usize> {
 
 /// Imports hiding file-system calls: `(file, import)`.
 fn hidden() -> Vec<(String, &'static str)> {
-    let engine = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut out = Vec::new();
-    for (file, lines) in engine_code(&engine) {
+    for (file, lines) in all_code() {
         let (text, _) = squeezed(&lines);
         let text = text.replace("::std::", "std::").replace("use::std", "usestd");
         for (p, why) in HIDDEN {
