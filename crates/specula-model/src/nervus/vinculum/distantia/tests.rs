@@ -165,22 +165,91 @@ fn seed_the_far_end_taken_from_the_near_end_is_caught() {
     }
 }
 
-/// The last point the search read in place of the far end: where the bisection stopped on an
-/// unknown midpoint inside the surface, it falls under the truth.
+/// The side read at the bracket's last point read (`q + last u`, as the search read it in `f32`).
+fn side_at_last(read: &dyn Fn([f32; 3]) -> Value, o: &Off) -> Sided {
+    let b = o.bracket.expect("a bracket under the cap");
+    read(f32s([0, 1, 2].map(|k| f64::from(o.q[k]) + b.last * o.direction[k]))).side()
+}
+
+/// The last point the search read in place of the far end. The moved vertex's ray is the ball's
+/// radius, where the field is the distance: a last point certified on the vertex's own side lies
+/// short of the crossing by its own `|H|`, more than `σ` less the reading's error, far over
+/// `ends + ρ` (about 1e-7 m), so there the seed must be caught; a last point certified on the other
+/// side is the far end itself, where the seed cannot show (`d_hi` unchanged); a last point of
+/// unknown side lies in the band `|H| ≤ σ` on either side of the crossing, where the text
+/// guarantees nothing. Under caro's slack (about 4e-5 m) the bisection ends on such a point, so on
+/// caro the seed shows or not by where in the band the midpoint fell: each of the six vertices is
+/// held to the implication its last point's side gives. A sound reading whose unknown band lies
+/// wholly on the vertex's own side (`[h − 2σ, h]` outside, `[h, h + 2σ]` inside, `σ` = 0.25 mm)
+/// puts every unknown midpoint short of the crossing: there the seed must be caught on every one
+/// of the six.
 #[test]
 fn seed_the_far_end_taken_from_the_last_point_read_is_caught() {
     let ball = ball(CENTRE);
     let a = ToModel::identity();
-    let caught: Vec<bool> = [2.0e-3, -2.0e-3, 1.0e-3, -1.0e-3, 3.0e-3, -3.0e-3]
-        .into_iter()
-        .map(|eps| {
-            let (y, n) = moved(eps);
-            let truth = ball_truth(y);
-            assert!(off(&ball, &a, y, n, FAR_CAP).unwrap().far.unwrap() >= truth);
-            with(Faults { far_last_read: true, ..Faults::default() }, || off(&ball, &a, y, n, FAR_CAP).unwrap().far.unwrap()) < truth
-        })
-        .collect();
-    assert!(caught.iter().any(|&c| c), "{caught:?}");
+    let last_read = Faults { far_last_read: true, ..Faults::default() };
+    let caro = |q: [f32; 3]| side(&ball, q);
+    for eps in [2.0e-3, -2.0e-3, 1.0e-3, -1.0e-3, 3.0e-3, -3.0e-3] {
+        let (y, n) = moved(eps);
+        let truth = ball_truth(y);
+        // caro's reading: the implication of the last point's side.
+        let o = off_by(&caro, &a, y, n, FAR_CAP).unwrap();
+        let hi = o.far.unwrap();
+        assert!(o.near <= truth && truth <= hi, "{eps}: [{}, {hi}] against {truth}", o.near);
+        let seeded = with(last_read, || off_by(&caro, &a, y, n, FAR_CAP).unwrap().far.unwrap());
+        let at_last = side_at_last(&caro, &o);
+        if at_last == o.side {
+            assert!(seeded < truth, "{eps}: the last point is of the own side, seeded d_hi {seeded} against {truth}");
+        } else if at_last == o.side.other() {
+            assert_eq!(seeded, hi, "{eps}: the last point is the far end");
+        }
+        // The reading whose unknown band is on the vertex's own side: caught on every vertex.
+        let s = if eps > 0.0 { 1.0 } else { -1.0 };
+        let band = move |q: [f32; 3]| {
+            let h = norm([0, 1, 2].map(|k| f64::from(q[k]) - f64::from(CENTRE[k]))) - f64::from(R);
+            Value::about(h - s * 2.5e-4, 2.5e-4)
+        };
+        let o = off_by(&band, &a, y, n, FAR_CAP).unwrap();
+        let hi = o.far.unwrap();
+        assert!(o.near <= truth && truth <= hi && o.side != Sided::Unknown, "band, {eps}: [{}, {hi}] against {truth}", o.near);
+        assert_ne!(side_at_last(&band, &o), o.side.other(), "band, {eps}: the bisection ended on the far end");
+        let seeded = with(last_read, || off_by(&band, &a, y, n, FAR_CAP).unwrap().far.unwrap());
+        assert!(seeded < truth, "band, {eps}: seeded d_hi {seeded} against {truth}");
+    }
+}
+
+/// T2's `ρ` in D1. Where the transform is no power of two, `q = fl₃₂(A⁻¹ y)` is off the preimage by
+/// up to half of `f32`'s step a coordinate, at most `2⁻²⁴ |q|∞`; against caro's slack
+/// `σ = 2⁻¹⁴ (|q|₁ + W)` that is at most `2⁻¹⁰ σ`, under the `0.01 σ` a reading pushed by `0.99 σ`
+/// (T14) leaves: with caro's slack no reading of the text's form shows `ρ` dropped. A closed-form
+/// reading of slack `1e-7` m pushed by 0.99 of it leaves `1e-9` m, under `q`'s rounding here (up to
+/// about `1.6e-8` m along the normal) and under `ρ` (about `1.6e-7` m). Under `A = 3 I` every
+/// vertex of the ball moved 2 mm out and in holds `d_lo ≤ truth`; where `q` rounded away from the
+/// surface by more than `2e-9` m, `s_min` times the free radius with `ρ` left out passes the truth.
+#[test]
+fn rho_left_out_of_d1_is_caught_where_q_rounds_away_from_the_surface() {
+    let three = ToModel::of(&Affine::scale([3.0, 3.0, 3.0])).unwrap();
+    let read = ball_read(1.0e-7, 0.99);
+    let h = |x: [f64; 3]| norm([0, 1, 2].map(|k| x[k] - f64::from(CENTRE[k]))) - f64::from(R);
+    let mut must = 0;
+    for eps in [2.0e-3, -2.0e-3] {
+        for d in ball_directions() {
+            let y = f32s([0, 1, 2].map(|k| 3.0 * (f64::from(CENTRE[k]) + (f64::from(R) + eps) * d[k])));
+            // The truth in the model: the sphere of centre 3c and radius 3R (both exact in f64).
+            let truth = (norm([0, 1, 2].map(|k| f64::from(y[k]) - 3.0 * f64::from(CENTRE[k]))) - 3.0 * f64::from(R)).abs();
+            let o = off_by(&read, &three, y, d, FAR_CAP).unwrap();
+            assert!(o.near <= truth && truth <= o.far.unwrap(), "{y:?}: [{}, {:?}] against {truth}", o.near, o.far);
+            assert!(o.rho > 1.0e-7, "{y:?}: rho {:e}", o.rho);
+            // How far q's rounding moved the point away from the surface.
+            let away = h(f64s(o.q)).abs() - truth / 3.0;
+            if away > 2.0e-9 {
+                must += 1;
+                let dropped = three.s_min() * o.value.free();
+                assert!(dropped > truth, "{y:?}: q {away:e} away, d_lo without rho {dropped} against {truth}");
+            }
+        }
+    }
+    assert!(must > 0, "no vertex where q rounded away from the surface by more than the slack left");
 }
 
 /// T4 (a): on the surface the side is unknown, the bracket two-sided at the first step, `d_lo` 0.

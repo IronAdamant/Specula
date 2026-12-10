@@ -18,8 +18,11 @@ use specula_corpus::{Body, Sex};
 use specula_model::homo::{self, Homo};
 use specula_model::nervus::ambitus::{self, Parts};
 use specula_model::nervus::sectio::{section_beside, Skeleton, Welded};
-use specula_model::{build, BuildParams, Model, Style};
+use specula_model::nervus::vinculum::{tie_vertices, ToModel, FAR_CAP};
+use specula_model::{build, BuildParams, MeshData, Model, Style};
 use std::collections::BTreeMap;
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 
 /// The surface's move under the field's rounding (as `sectio_homo` takes it: an estimate).
 const SIGMA_D: f64 = 2.8e-4;
@@ -34,11 +37,19 @@ struct Man {
     man: Homo,
     skeleton: Skeleton,
     mesh: Welded,
+    /// His level 0 as built (the tie reads every vertex of it, copies once).
+    lod0: MeshData,
     /// The mesh instrument's `δ_P`: `√3 h + σ_d` (h the build's cell; an estimate).
     delta: f64,
 }
 
-fn median_man() -> Man {
+/// The median man, built once for every test here.
+fn median_man() -> &'static Man {
+    static MAN: OnceLock<Man> = OnceLock::new();
+    MAN.get_or_init(build_median_man)
+}
+
+fn build_median_man() -> Man {
     let body = Body::typical(Sex::Male);
     let man = Homo::new(&body, &homo::SHAPING);
     let shape = man.recipe(homo::resolution_for(&body));
@@ -48,7 +59,7 @@ fn median_man() -> Man {
     let model: Model = build(&text, &BuildParams { library: Some(&lib), ..BuildParams::new(&s) }).unwrap();
     let stat = model.extras.stats.iter().find(|(_, j)| j.get("cell_m").is_some()).map(|(_, j)| j.clone()).expect("the body's meshing stat");
     let h = stat.get("cell_m").and_then(|c| c.as_f64()).unwrap() + 0.5e-4;
-    Man { skeleton: Skeleton::of_body(&shape).unwrap(), mesh: Welded::new(&model.lods[0]).unwrap(), man, delta: 3.0f64.sqrt() * h + SIGMA_D }
+    Man { skeleton: Skeleton::of_body(&shape).unwrap(), mesh: Welded::new(&model.lods[0]).unwrap(), lod0: model.lods[0].clone(), man, delta: 3.0f64.sqrt() * h + SIGMA_D }
 }
 
 /// What an instrument said of a station.
@@ -166,4 +177,26 @@ fn both_instruments_say_one_thing_of_the_median_mans_limbs() {
         head.push(format!("mesh points labelled at delta_P (no certified distance): {at_delta_p}; readings of the body's field {field_evals}, of parts {part_evals}"));
         let _ = std::fs::write(&path, lines.join("\n") + "\n\n" + &head.join("\n") + "\n\n" + &rows.join("\n") + "\n");
     }
+}
+
+/// Item 6 of NERVUS section 8 at the median man's size: every vertex of his level 0 tied to his
+/// field (V1 to V3, the slope's six readings each), under a speed budget. What bounds the work is
+/// a count, held here too: at most `MAX_VERTEX_READINGS` a place. With `SPECULA_TIE_HOMO_REPORT` set, the time
+/// and the counts are written there.
+#[test]
+fn the_median_mans_vertices_are_tied_within_budget() {
+    let m = median_man();
+    let field = m.man.field().unwrap_or_else(|e| panic!("his field: {e}"));
+    let flesh = field.flesh();
+    let start = Instant::now();
+    let tied = tie_vertices(flesh, &ToModel::identity(), &m.lod0, FAR_CAP).unwrap_or_else(|e| panic!("{e}"));
+    let took = start.elapsed();
+    let places = tied.vertices.len();
+    assert!(places > 0 && tied.readings <= places * specula_model::nervus::vinculum::MAX_VERTEX_READINGS, "{places} places, {} readings", tied.readings);
+    if let Ok(path) = std::env::var("SPECULA_TIE_HOMO_REPORT") {
+        let _ = std::fs::write(&path, format!("{} s, {places} places, {} positions, {} readings\n", took.as_secs_f64(), m.lod0.positions.len(), tied.readings));
+    }
+    // Measured: 0.284 s (best of three runs of this test alone, dev profile, 2026-12-10; other
+    // lanes were building on the machine, so not quiet; vinc/1 read 0.3925 s). Five times that.
+    assert!(took < specula_core::speed_budget(Duration::from_millis(1420)), "tying {places} places took {took:?}");
 }
