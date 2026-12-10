@@ -953,7 +953,7 @@ fn the_fingers_emit_over_review_4s_grid() {
 /// least 41.32; 41.07, now one quantity with toe 5's free length. Every body's plan emitting holds
 /// part 9's three new relations on every body.
 #[test]
-#[ignore = "about 4 minutes, as the face's sweep above: each of 4,476 bodies is made and its plan emitted; run with --include-ignored"]
+#[ignore = "tens of minutes (2,115 s measured on 2026-12-11, run alone by name with other lanes' builds beside it): each of 4,476 bodies is made and its plan emitted; run with --include-ignored"]
 fn the_toes_emit_over_review_4s_grid() {
     use specula_model::nervus::{planum, sectio::Skeleton, vinculum};
     let grid = review_grid();
