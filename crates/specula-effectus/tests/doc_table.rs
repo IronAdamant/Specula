@@ -51,10 +51,30 @@ fn table() -> String {
     out
 }
 
+/// Where `marker` is in the document: a line that is the marker alone, exactly once (a second
+/// marked table would be read by nobody and could say anything; the marker quoted inside a line of
+/// prose is no marker).
+fn once(doc: &str, marker: &str) -> usize {
+    let mut at = Vec::new();
+    let mut offset = 0;
+    for (n, line) in doc.split_inclusive('\n').enumerate() {
+        if line.trim() == marker {
+            at.push((n + 1, offset + line.find(marker).unwrap_or(0)));
+        }
+        offset += line.len();
+    }
+    match at.as_slice() {
+        [] => panic!("EFFECTUS.md has no marker {marker} on a line of its own: it must have it once"),
+        [(_, one)] => *one,
+        many => {
+            let lines: Vec<String> = many.iter().map(|(n, _)| n.to_string()).collect();
+            panic!("EFFECTUS.md has the marker {marker} {} times, at lines {}: it must have it once", many.len(), lines.join(", "))
+        }
+    }
+}
+
 fn split(doc: &str) -> (&str, &str, &str) {
-    let b = doc.find(BEGIN).expect("EFFECTUS.md has the table's first marker");
-    let e = doc.find(END).expect("EFFECTUS.md has the table's last marker");
-    (&doc[..b + BEGIN.len()], &doc[b + BEGIN.len()..e], &doc[e..])
+    split_at(doc, BEGIN, END)
 }
 
 #[test]
@@ -126,8 +146,8 @@ fn fire_numbers() -> String {
 }
 
 fn split_at<'a>(doc: &'a str, begin: &str, end: &str) -> (&'a str, &'a str, &'a str) {
-    let b = doc.find(begin).unwrap_or_else(|| panic!("EFFECTUS.md has the marker {begin}"));
-    let e = doc.find(end).unwrap_or_else(|| panic!("EFFECTUS.md has the marker {end}"));
+    let b = once(doc, begin);
+    let e = once(doc, end);
     assert!(b < e, "EFFECTUS.md's marker {begin} comes before {end}");
     (&doc[..b + begin.len()], &doc[b + begin.len()..e], &doc[e..])
 }
@@ -156,6 +176,23 @@ fn the_documents_table_of_fires_numbers_is_the_crates() {
     if let Some(diff) = first_difference(between, &fire_numbers()) {
         panic!("docs/design/EFFECTUS.md's table of fire's numbers (2.1) is not the crate's ({diff}): write it again with `cargo test -p specula-effectus --test doc_table -- --ignored`");
     }
+}
+
+/// Each marker is held to one: none and two are refused, each with its message (review
+/// rev-fxnum/3's seed R7 appended a second marked table that nothing read).
+#[test]
+fn each_marker_is_in_the_document_once() {
+    let doc = std::fs::read_to_string(document()).expect("docs/design/EFFECTUS.md").replace("\r\n", "\n");
+    for m in [BEGIN, END, FIRE_BEGIN, FIRE_END] {
+        once(&doc, m);
+    }
+    let twice = format!("{doc}\n{FIRE_BEGIN}\n| `radius` | m | 9 |\n{FIRE_END}\n");
+    let said = std::panic::catch_unwind(|| once(&twice, FIRE_BEGIN)).expect_err("a second marker is refused");
+    let said = said.downcast_ref::<String>().cloned().unwrap_or_default();
+    assert!(said.contains("2 times") && said.contains("must have it once"), "{said}");
+    let none = std::panic::catch_unwind(|| once("no markers", FIRE_END)).expect_err("a missing marker is refused");
+    let none = none.downcast_ref::<String>().cloned().unwrap_or_default();
+    assert!(none.contains("has no marker"), "{none}");
 }
 
 #[test]
