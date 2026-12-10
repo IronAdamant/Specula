@@ -1630,7 +1630,8 @@ view first, as the owner's purpose is served by them and they need none of the p
    frame (T1); instrument `tie.face`; the great-circle triangle; seeds the turned face and `√3` as 3.
    After 5 and 6.
 9. **The mesh at a node and a vertex's nearest nodes** (the old item 9's second half), after 6 to 8.
-   The mesh at a node is written out as 8a.2 (section 8a), after 8a.1 only.
+   The mesh at a node is written out as 8a.2 (section 8a), after 8a.1 and item 6 (its distance's
+   interval needs `s_max` and a point node's `ρ`: review 1 of 8a, finding 5).
 10. **Aggregates and the station reconciled** (the old item 8; section 4), through
     `sectio::section`, never `section_beside`, with the instrument `mesh.loop.*` (T11); the median
     man's four girth stations as a report, not held.
@@ -1638,7 +1639,9 @@ view first, as the owner's purpose is served by them and they need none of the p
     flipped normal and a slab thinner than the cell (two crossings found) as cases.
 12. **The tie kept with the model** (`ModelExtras::ties`, half of the old item 11): **no build
     charge, no change to normals or buffers** (T12); the levels of detail assembled by
-    `assemble_counted` (T15). Touches `recipe.rs` (`build_parts`, `assemble`'s and
+    `assemble_counted` (T15); **how each level was made** (meshed at cell `h`, made coarse by the
+    mesher at cell `h_L`, or simplified from level `k`), which section 8a's report and its rule R4
+    read (review 1 of 8a, question 5). Touches `recipe.rs` (`build_parts`, `assemble`'s and
     `assemble_counted`'s callers); not the mesher, not `finalize`.
 13. **On `[E]`** (the old item 13): after 7.15's item 9, the reading function reads the enclosure;
     the cases re-derived; seeds `ENTIRE` taken as a side and the half width dropped.
@@ -1651,7 +1654,16 @@ by its field (half of the old item 11) and the smooth-angle split skipped for a 
 field (the old item 12). They change normals, vertex buffers and `Model::hash`, and through a
 person's reserve possibly the grid; the mesher is parked.
 
-### 8a. The mesh's faults, located and measured (written 2026-12-10; not reviewed)
+### 8a. The mesh's faults, located and measured (written 2026-12-10; round 2, not re-reviewed)
+
+**Where this text stands.** Round 1 was reviewed (`C:/lv/lanes/rev-nexus/1/REPORT.md`): Lemma C,
+`reach_box(0)` holding `{H ≤ 0}` given B, and the capsule test's bound were found sound; the verdict
+was "fix first" on the rule (R0 to R2) and on 8a.3's tests. This is round 2, rewritten on the lead's
+decisions of 2026-12-10 on that review's thirteen findings, and **not re-reviewed**. Build item 8a.1
+was started from round 1 with the review's findings 8 and 9 in its brief; its text below agrees with
+them and is otherwise round 1's. Figures marked **the reviewer's model** come from that review's own
+simulation (`sim/cover.rs`: `f64`, exact ball fields, lat-long meshes, brute-force nearest faces), not
+from the engine and not from this lane.
 
 **Why now.** The owner reopened the mesh on 2026-12-10: "Feel free to also work on mesh again, so
 long as you have nodes and numbers in place", and "both animation skeleton and nodes need to be one
@@ -1725,8 +1737,9 @@ holds, proved given B, with nothing else changed.
 
 *Words.* `M` the level's mesh in the model frame as a set of triangles: the part's own vertices'
 faces where the model has several parts (build item 12's ranges), the whole level for a model of
-one body. `dist(y, M)` the distance from `y` to the nearest triangle, computed in `f64` (8a.1) with
-its rounding `η_M` bounded and counted. `T` the tolerance a run is asked at (part 5).
+one body. `dist(y, M)` the distance from `y` to the nearest triangle, computed in `f64` (8a.1) as a
+value `d̂` and a half-width `η_M` with `dist(y, M) ∈ [d̂ − η_M, d̂ + η_M]`, derived in (c) below
+(the rounding of `y = A o` itself included). `T` the tolerance a run is asked at (part 5).
 
 **Lemma C (a cell).** Let `Q` be a closed cube of side `g` in the field's frame and `o` its centre.
 (i) Every point of `Q` lies within `(√3/2) g` of `o`. (ii) If `side(fl₃₂(o))` is certified and `r =
@@ -1741,9 +1754,13 @@ holds no point of `Z` (`|H| ≤ dist`, 2.3's free ball), and by (i) `Q` lies ins
 **The cover.** Start from a box `B₀` that holds `Z`: `Flesh::reach_box(0)`. Its derivation (7.5 (2)
 with 7.9: where the exact `G` is at most a level, some part's capsule term is at most the level
 widened by the join) is about the exact field, and its corner's slack is padded for the box's own
-arithmetic; so it holds every point where `H ≤ 0`, `Z` among them, given B. **This reading of
-`reach_box`'s pad is the writer's, from the code; 8a.3's test holds it** (a body whose surface
-touches the box's face: no point of the surface outside it). Cut `B₀` into cubes of side `g₀` (four
+arithmetic; so it holds every point where `H ≤ 0`, `Z` among them. **Proved given B** (review 1
+checked it against the code: caro's join lowers the least value by at most the fall the code takes,
+`K/2` a level or `K` with two; some capsule lies within that fall wherever `G ≤ 0`; the pad, `2⁻¹³
+(far + W) + 1e-6 far`, more than covers the corners' `f64` arithmetic). 8a.3's test of it is **a
+regression check**, not what holds the claim: a body whose surface touches the box's face cannot be
+built, as the face lies at least the fall plus the pad beyond every surface point unless `K = 0`.
+Cut `B₀` into cubes of side `g₀` (four
 of the level's cells, proposed), each split into eight while it is not settled, down to `g_min`. At
 each cube, one reading at its centre, then the first of these that holds:
 
@@ -1752,7 +1769,10 @@ each cube, one reading at its centre, then the first of these that holds:
    within `T` of the mesh, by (iii));
 3. **a fault**, where `g ≤ g_sample`: a bracket from `o` (below) proves a point of `Z` farther than
    `T` from the mesh; the cube is split no further, so its `u` may stand above the truth by up to
-   `s_max √3 g_sample` (the report says so; `g_sample = g_min` tightens `D′` there, at more cost);
+   `s_max √3 g_sample` (the report says so). Every run whose `D′` a rule reads is made at
+   `g_sample = g_min` (part 5): the reviewer's model, a ball's mesh shrunk by 2 mm against the
+   truth of 2.077 mm, reads `D′` = 8.81 mm at `g_sample` = 4 mm and 2.505 mm at `g_sample = g_min`
+   = 0.25 mm;
 4. else split, or at `g_min` kept as **unsettled**, with `u(Q)` and the bracket's lower reading.
 
 **The bound (the converse, one way).** *Every point of `A Z` lies within `D′ = max u(Q)` of the
@@ -1776,11 +1796,32 @@ none where it is clean. A lost part farther than `T` from the mesh is found, to 
 half-diagonal and its bracket's reach: the lower reading is at least `dist(A z, M) − s_max ((√3/2)
 g + |m − o| + w/2) − η_M` for the part's point `z` in the cube. Where the field reads short of the
 distance (joins: section 1, "What `|H|` does not give") `|m − o|` may be large, or no bracket is
-found under the cap: the cube keeps its upper bound only, and says so.
+found under the cap: the cube keeps its upper bound only, and says so. So too a part no point of
+which the reading can certify inside (thinner than about `2σ` along every line: a ball of radius
+under `σ`): it is kept unsettled, never found as a fault, and only `D′` bounds it (8a.3, tests (iv)
+and (v)).
 
 **Both ways together.** The Hausdorff distance between the mesh and the surface lies in **`[L, U]`**,
 `L` the most of `L_M` and the samples' lower readings, `U = max(D, D′)`. Proved given the reading and
-B. Reported whole and by part (part 4).
+B. Reported whole and by part (part 4). **No rule reads `U` (review 1, finding 1): it measures the
+instrument, not the mesher.**
+
+- *`D` is set by the largest triangle.* `D = max F2` carries `ℓ/√3` for every face, 17.5 mm at the
+  median man's largest face on the probe (section 1, "How loose"), plus that face's corners' `d_hi`
+  (1.0 mm at the median, 8.0 mm at the most: section 1, "How tight"). So on a full level of a person
+  `U` is about 20 mm (the reviewer's reading of those two figures) **whatever the mesher does**:
+  `ℓ/√3` does not depend on where the corners lie, so a mesh with every corner on the surface and
+  the same triangles' sizes reads nearly the same.
+- *`D′` is a certificate, not a measurement.* The cover stops refining a cube once it is clean, so
+  where the mesh lies within `T` of the surface `D′` sits just under `T`, whatever the truth. The
+  reviewer's model: a ball of radius 20 mm meshed with its largest true distance 0.085 mm reads
+  `D′` = 0.9998 mm at `T` = 1 mm. `D′ ≤ T` says "every point of the surface lies within `T` of the
+  mesh", and nothing finer; at faults it stands above the truth by up to `s_max √3 g_sample` (the
+  figures under "The cover" above), which is why a rule reads it only from runs at `g_sample =
+  g_min`.
+- *What measures the mesher* is each fault place's **proved lower reading** (a point of the surface
+  at least that far from the mesh, or a point of the mesh at least that far from the surface) and
+  their count (part 4). Part 5's rule decides on those, and on turned faces.
 
 **What it does not prove.** The topology: a mesh within `U` of `Z` both ways may fuse a gap
 narrower than about `2U` (two fingers joined by a web: each web point lies within half the gap of
@@ -1792,13 +1833,86 @@ cube may hold none, and then its `u` makes `D′` loose there, never wrong.
 dist(A z, M) + s_max √3 g + η_M` (C (i) twice), so `D′` exceeds the truth by at most `s_max √3 g`
 over the cubes that hold `Z`; and by more at kept cubes that hold none (where the reading cannot
 free them: within about `(√3/2) g + 2σ` of `Z` in value, which near a join can be farther in
-distance). A cube is clean once `(√3/2) g ≤ T − dist(A o, M)`, so where the mesh lies half of `T` off the surface the clean
-cubes have `g ≈ 0.58 T`; over a smooth surface of area `S` the kept cubes number about `√3 S / g²`
-(those meeting a band of half-width `(√3/2) g` about it): at `T` = 1 mm about 5 million a square
-metre, each one reading and one nearest-face query, plus about a seventh more for the cubes above
-them. The work grows as `T⁻²`. It runs under section 5's ceiling of 50 million readings a call,
-refused past it with the share done; on `[E]` a reading costs 41 to 48 µs (7.15), so a cover at
-1 mm then wants a coarser `T` or a part at a time.
+distance). A cube is clean once `s_max (√3/2) g + η_M ≤ T − dist(A o, M)` (`η_M` is under a
+micrometre on a person, (c) below, and `s_max` is about 1 on a part with no scale), so where the
+mesh lies half of `T` off the surface the clean cubes have `g ≈ 0.58 T / s_max`; over a smooth
+surface of area `S` the kept cubes number about `√3 S / g²` (those meeting a band of half-width
+`(√3/2) g` about it): at `T` = 1 mm about 5 million a square metre. **Every cube visited is a
+reading**, not only those kept: the freed siblings of kept cubes outnumber them. The reviewer's
+model at `T` = 1 mm: kept cubes 5.1 million a square metre (as above), kept and freed about 14.5
+million, about 16 million with their parents; so about **30 million readings for a person** (about
+1.9 m² of skin), against section 5's ceiling of 50 million a call, plus about six readings a bracket
+at each fault and unsettled cube (5.87 a vertex on the probe of section 1). The work grows as `T⁻²`,
+so at 2 mm about a quarter of that (an estimate by that rule). Past the ceiling the call is refused
+with the share done. On `[E]` a reading costs 41 to 48 µs (7.15), so 30 million readings would take
+about 20 minutes (the reviewer's model again). **These are estimates: 8a.3 measures one person's
+cover, readings counted, before 8a.6 commits to a `T`.**
+
+**(c) The distance to the mesh in `f64`, and its rounding `η_M`** (8a.1; review 1's finding 9).
+`u = 2⁻⁵³`. The mesh's corners are `f32`, exact in `f64`; a query point `y` is `f64`. Where `y = A o`
+is computed from a field-frame point (a cube's centre, a bracket's middle, a node), its own rounding
+is at most `ρ_A(o) = 2⁻⁵⁰ √3 (a |o|₁ + |t|_∞)`, `a` the largest `|A_ij|` and `t` `A`'s translation
+(four roundings a coordinate, `γ₄ < 2⁻⁵⁰`), and `dist(·, M)` is 1-Lipschitz, so it adds to `η_M`.
+Below, a vector's length is computed in `f64` and rounded up, and `a ⊠ b` is the cross product of
+the vectors of absolute values with each `−` made `+` (so `|a × b| ≤ |a ⊠ b| ≤ √2 |a| |b|`, by
+Cauchy–Schwarz on each coordinate). Each bound is first order in `u`, its constant at least twice
+what the count gives, which covers the terms of second order.
+
+*Each triangle* `T = (v₀, v₁, v₂)` gives a value `d̂_T` and an interval `[lo_T, hi_T]` that holds
+`dist(y, T)`. Its closest point is the seven regions' (three corners, three edges, the face),
+**decided as the least of candidates**, never by a branch on a sign that rounding could flip:
+
+- **An edge** `[a, b]`, `e = b − a`, `f = y − a`: `t = clamp(f·e / e·e, 0, 1)`, `t = 0` where `e·e =
+  0` (in `f64` that is only `e = 0`: a nonzero difference of two `f32` corners squares to at least
+  `2⁻²⁹⁸`, far above `f64`'s least normal); `d̂_e = |f − t e|`. **Lemma E.** `|d̂_e − dist(y, [a, b])|
+  ≤ e_e = 2⁻⁴⁸ (|f| + |e|)`. *Proof.* The computed `t̂` lies in `[0, 1]`, so `a + t̂ e` is a point of
+  the edge; `D(t) = |f − t e|` is evaluated at `t̂` within `5u |f| + 6u |e|` (the differences, the
+  product, the sum of squares and the root), and `dist ≤ D(t̂)`. `D` is `|e|`-Lipschitz in `t` and
+  the clamp 1-Lipschitz, so `D(t̂) − D(t*) ≤ |e| |t̂ − t*|`, with `|t̂ − t*| ≤ (5u |f| |e| + 6u |f·e|) /
+  |e|²` (the dot product's error, then the quotient's relative error), so `|e| |t̂ − t*| ≤ 11u |f|`.
+  Together `16u (|f| + |e|) < e_e`. ∎ No division by an edge's length survives: an edge of any
+  length, 0 included, reads within `e_e`. The corners' regions are the edges' clamped ends.
+- **The face.** `n = (v₁ − v₀) × (v₂ − v₀)`, `Ñ = |(v₁ − v₀) ⊠ (v₂ − v₀)|`, and the face's shape number
+  `κ = Ñ / (|n̂| − 2⁻⁵⁰ Ñ)` rounded up (`|n̂ − n| ≤ 8u Ñ < 2⁻⁵⁰ Ñ`), infinite where that denominator
+  is not positive (the area not certified above 0); `κ ≥ 1`, and it is about the longest edge over
+  the least altitude. For each edge `i` (`v_i → v_{i+1}` in the face's winding), `s_i = n · ((v_{i+1}
+  − v_i) × (y − v_i))`: all three are positive exactly when `y`'s foot `p` on the face's plane lies
+  inside `T` (the part of `y − p` along `n` drops out of the triple product). Computed, `|ŝ_i − s_i|
+  ≤ ε_i = 2⁻⁴⁸ Ñ |(v_{i+1} − v_i) ⊠ (y − v_i)|` (about `13u` of it: `n`'s, the cross product's and the
+  dot's roundings and their inputs'). **Certified inside** where `κ ≤ κ₀ = 2²⁰` and `ŝ_i > ε_i` for
+  every `i`; then `s_i > 0`, the closest point is the foot, and `d̂_T = |n̂ · f| / |n̂|` (`f = y − v₀`)
+  with `[lo_T, hi_T] = d̂_T ∓ 2⁻⁴⁸ κ |f|` (the numerator's `9u Ñ |f|`, the length's `8u Ñ`, the
+  quotient's `u`). `κ₀` is the engine's choice; it keeps that term under `2⁻²⁸ |f|`.
+- **Otherwise, the edges.** `d̂_T = min_i d̂_{e_i}`, `hi_T = min_i (d̂_{e_i} + e_{e_i})` (each edge is
+  part of `T`), `lo_T = min_i (d̂_{e_i} − e_{e_i}) − b_T`. **Lemma B.** `dist(y, T) ≥ dist(y, ∂T) −
+  b_T` with `b_T = min(r̄, min over the `i` not certified of 2⁻⁴⁶ κ |y − v_i|)` and `r̄ = (|n̂| + 2⁻⁵⁰
+  Ñ) / (2 ℓ̂)` rounded up (`ℓ̂` the longest edge rounded down; `r̄ = 0` where `ℓ̂ = 0`, a face of one
+  point). *Proof.* If the foot `p` is outside `T` or on its boundary, the closest point of `T` is on
+  an edge and `b_T` is not needed. If `p` is inside, `dist(y, T) = h` (the plane's distance) and
+  `dist(y, ∂T) = √(h² + δ²) ≤ h + δ`, `δ` the in-plane distance from `p` to `∂T`. For a point of a
+  convex set, the distance to its boundary is the least of its distances to the lines of its sides,
+  and the most it can be is the inradius `r_in = |n| / P ≤ |n| / (2ℓ)` (`P` the perimeter, at least
+  twice the longest edge). For a side `i` not certified, `s_i ≤ ŝ_i + ε_i ≤ 2ε_i`, so `p` lies within
+  `s_i / (|n| |v_{i+1} − v_i|) ≤ 2ε_i / (|n| |v_{i+1} − v_i|) ≤ 2⁻⁴⁶ κ |y − v_i|` of that side's line
+  (the `⊠` bound). ∎ Where the face test is not tried (`κ > κ₀`, a zero area included), `b_T = r̄ ≤
+  2⁻²⁰ ℓ` (`Ñ ≤ √2 ℓ²`), under 2e-8 m on a 2 cm face; a face of zero area is the union of its edges
+  and reads them within `e_e` (its `r_in` is 0).
+
+**A face of zero or near-zero area is read by its edges, not refused**, because refusing it would
+blind the instrument where the mesher is worst (7.11's sliver in `pelvis_legs`' notch is such a
+face), and its edges are points of it: read by them it is never read nearer than it is (`hi_T`), and
+at most `b_T` farther (`lo_T`). No division by its area is made.
+
+*The mesh:* `d̂ = min d̂_T` (ties to the lower face index: the face named), `dist(y, M) ∈ [min lo_T,
+min hi_T]`, and `η_M = max(min hi_T − d̂, d̂ − min lo_T) + ρ_A`, rounded up; under a micrometre for
+any point within a metre of a person's mesh. *The search* (a bucket grid of the triangles, each in
+every bucket its box meets; shells of buckets about `y`'s): it stops at shell `k` only when `s_k (1 −
+2⁻²⁷) − 2⁻²⁷ ℓ_max > d̂` over the faces seen so far, `s_k` the least distance from `y` to the buckets
+past shell `k`, rounded down, `ℓ_max` the mesh's longest edge. *Why that holds:* a face not yet seen
+lies past shell `k`, so `dist(y, T) > s_k`; its `hi_T − d̂_T ≤ 2⁻²⁸ (dist(y, T) + ℓ_max) + 2⁻⁴⁸ ℓ_max`
+(the larger of the two upper terms, with `|f| ≤ dist + ℓ`), so its `d̂_T` passes the best `d̂`: the
+search names the face brute force names, with the same `d̂` to the bit; and every face not seen is
+farther than `d̂ ≥ min lo_T` over those seen, so the interval from the faces seen holds `dist(y, M)`.
 
 #### 2. The mesh at a node (build item 9, written out)
 
@@ -1829,9 +1943,19 @@ level (the level asked; another level is another call), each node gets, by what 
   point (the sum of its triangles' signed solid angles over `4π`), an integer for a closed,
   consistently wound mesh away from it (the mesher's output is closed:
   `every_sculpt_is_a_closed_surface`; a level with open edges, as some coarse ones have, reads off an
-  integer near them). Judged inside at 1, outside at 0, **not judged** where it lies more than 1/4
-  from an integer or the point within `η_M` of a face (the 1/4 is the engine's choice). A joint
-  outside its own mesh is a finding for the binding.
+  integer near them). **Shared, not copied** (review 1, finding 8): `inversa::winding` (`inversa.rs`,
+  Van Oosterom and Strackee's formula with `dmath::atan2_f64`) is made `pub(crate)` and summed over
+  the level's faces as they are wound (its `way` all 0), or its loop's body becomes one `pub(crate)`
+  sum that both call; `by_winding`'s answers do not move by a bit (its tests and the 52 meshes'
+  counts hold it). **Its judgements, each named:** the integer `k` nearest the sum, where the sum
+  lies within 1/4 of it and the point is farther than `η_M` from every face; else **not judged**
+  (the sum's rounding grows as the point nears a face; the 1/4 is the engine's choice, not derived).
+  `k = 1`: **inside**. `k = 0`: **outside** (a hollow: a point inside a piece wound inside out within
+  a piece wound right reads 0 too, and is outside the solid). Any other `k`: **wrapped `k` times**,
+  with `k` given: 2 or more is the mesh's surface wrapping the point twice (a fold, or two sheets
+  over one place), −1 a point inside a piece wound inside out; never called inside or outside, and a
+  finding for the mesher at that node (counted in the report). A joint outside its own mesh is a
+  finding for the binding; a joint wrapped `k` times is a finding for both.
 - **The field's depth** at a point node and at an asked point: V3's `[d_lo, d_hi]` there (D1 and D2,
   after build item 6). With it, an asked point's gap from the mesh splits into the generator's gap
   from the field and the field's from the mesh; without it the asked distance is a sum of the two
@@ -1861,14 +1985,22 @@ several):
 
 1. **thin** (7.11's third cause): on the line through the face's centroid along the slope `inversa`
    judged it by, four readings at `±h/2` and `±h` (V8's rule, `h` the level's cell) certify `+ − +`
-   or `− + −`: `Z` crosses that line at least twice within `h`. Proved given the reading, **of the
-   field**; that the two sheets are why the face turned is the class's attribution, not proved.
+   or `− + −` in order along the line: **`Z` crosses that line at least twice within the span read**
+   (from `−h` to `+h`), so the two crossings are at most `2h` apart. That is what is proved, given the
+   reading, **of the field**. It is not proved that two sheets lie nearer than a cell (the crossings
+   may be up to two cells apart: review 1, finding 7), nor that the two crossings are why the face
+   turned: both are the class's attribution.
 2. **sliver**: the face's least altitude is under `h/16` (7.11's sliver in `pelvis_legs`' notch: two
    vertices 0.9 mm apart in a 25.9 mm cell). An exact fact of the mesh; the `1/16` is the engine's
    choice.
-3. **other split** (7.11's second cause, where its mend did not take): the face and its neighbour
-   across its longest edge make a quad whose other diagonal gives two faces `inversa` judges right.
-   Exact, of `inversa`'s rule.
+3. **other split** (7.11's second cause, where its mend did not take): with the face wound `(a, b,
+   c)` and its longest edge `(b, c)`, the class applies only where that edge is **manifold and
+   consistently wound**: exactly one other face holds it, and that face is wound `(c, b, d)` (the
+   edge the other way). Then the two faces make the quad `a → b → d → c`, and its other split is
+   the two faces `(a, b, d)` and `(a, d, c)`, wound as the quad is; the face is **other split**
+   where `inversa` judges both right. Exact, of `inversa`'s rule. Where the longest edge is open
+   (one face), non-manifold (three or more) or wound the same way by both faces (as a face turned by
+   swapping two corners is), the class does not apply, and the face goes on to the next class.
 4. **unclassed.**
 
 Faces not judged are counted apart, with `inversa`'s reason. A level with no cell of its own (a
@@ -1880,19 +2012,48 @@ sculpt (a prop) there is no counted slack, so the thin class there is **an estim
 What an agent reads, one body and one level a report, every number with its bound and what it
 rests on (`side`'s source: caro's slack today, `[E]` later; B):
 
-- **Header:** the body, the level and how it was made (meshed at cell `h`, or simplified from level
-  `k`, as the build kept it; `not known` where it did not), `T`, `g_min`, `g_sample`, the readings
-  spent, whether a ceiling cut the work.
-- **Both ways:** `[L, U]`; `D` and `L_M` (mesh to surface); `D′` and the most sampled lower reading
-  (surface to mesh); counts of cubes free, clean, faults and unsettled; percentiles 50, 90 and 99 of
-  `d_lo` and `d_hi` (section 4).
-- **By place:** samples (vertices, face points, cubes, nodes) whose lower reading passes `T` are
-  joined into one **place** when within `h` of each other (single link over a grid of cell `h`, in
-  index order); a place gives its worst member, the part read least there (`Flesh::part_values`), its
-  bone, `τ` and angle (V6), and whether V8's rule finds two sheets there. Places, not samples, are
-  counted.
-- **By part:** for each part, the same pair `[L, U]` each way, its faults and unsettled places, its
-  turned faces by class.
+- **Header:** the body, the level and how it was made (meshed at cell `h`, made coarse by the mesher
+  at cell `h_L`, or simplified from level `k`, as build item 12 keeps it; `not known` where it did
+  not, and then no rule of part 5 reads the level), `T`, `g_min`, `g_sample`, the readings spent,
+  whether a ceiling cut the work.
+- **Both ways:** `[L, U]`, said to measure the instrument (part 1, "Both ways together"); `D` and
+  `L_M` (mesh to surface); `D′`, labelled **a certificate, not a measurement** (at most `T` where every
+  kept cube is clean; inflated by up to `s_max √3 g_sample` at faults), with the `g_sample` it was
+  read at, and the most sampled lower reading (surface to mesh); counts of cubes free, clean, faults
+  and unsettled; percentiles 50, 90 and 99 of `d_lo` and `d_hi` (section 4).
+- **Samples, and what each is.** A **sample** is a point with an interval for its distance:
+  a vertex (`[d_lo, d_hi]`, mesh side), a face point read on request (the same, mesh side), a kept
+  cube (its bracket's lower reading, or none, and `u(Q)`: field side, at `A m` for a bracket's middle
+  `m`, else at `A o`), a node placed by a crossing (its distance's interval, part 2: field side). A
+  face's F2 is a bound over the whole face, not a sample (it never settles below `ℓ/√3`). Against
+  `T`, a sample is a **fault** where its lower reading passes `T`, **clean** where its upper bound is
+  at most `T`, and **unsettled** where it straddles `T` (lower at most `T`, upper above it, or no
+  upper: `d_hi` not measured).
+- **Places and sites.** In the model frame, over a grid of cell `h` (the level's cell, in the model
+  frame) kept in an **ordered map** (a `BTreeMap` keyed by the cell's integer coordinates: the crate's
+  `clippy.toml` forbids a `HashMap`), members within `h` of each other are joined by single link, in
+  index order. A **site** (a fault place) joins the fault samples **and the turned faces** (each by its
+  centroid) together; an **unsettled place** joins the unsettled samples alone. A site gives its worst
+  member, its **span** (the greatest distance between two members), the sides its fault samples are
+  on (mesh side: a part of the mesh far from the surface; field side: a part of the surface far from
+  the mesh, which the mesh lacks), the part read least there
+  (`Flesh::part_values`), its bone, `τ` and angle (V6), whether V8's rule finds two crossings there,
+  and its **class**, the first that holds: **thin** (V8's rule holds at a fault sample, or a turned
+  face of it is thin), **sliver**, **other split**, **unclassed** (by its turned faces, part 3), else
+  **distance** (fault samples only, none thin). Each site is counted once whatever it holds: a thin
+  turned face inside a thin fault place is one site (review 1, finding 4). Sites and places, not
+  samples, are counted.
+- **Extents, each way apart** (review 1, finding 2): how much of the surface the faults and the
+  unsettled stand for. *Mesh side:* a vertex stands for a third of the area of the faces round it
+  (these shares add up to the mesh's area); a face point read on request adds none (it locates, it
+  does not measure). *Field side:* a kept cube stands for `g²`; in a run at `g_sample = g_min` every
+  fault and unsettled cube is at `g_min`, so this is a count of cubes, written as an area so that a
+  run at another `g_sample` compares alike. (`g²` is not the area of `Z` in the cube, which nothing
+  here measures; on a smooth surface that is about `g²/√3` a kept cube by the count in part 1, an
+  estimate. Both sides of one comparison use the same measure, so the factor cancels.) Each way,
+  the report gives the faults' extent and the unsettled extent, and never adds the two ways.
+- **By part:** for each part, the same pair `[L, U]` each way, its sites and unsettled places with
+  their extents, its turned faces by class.
 - **Turned faces** by class (part 3), each listed with its triangle, centroid, angle and part.
 - **The nodes:** each node's `MeshAt` (part 2), the worst error along its ray first.
 - **Ceilings** (AGENTS rule 15; section 5's): the aggregates under 8 KB; vertices, faces, cubes,
@@ -1912,57 +2073,95 @@ rests on (`side`'s source: caro's slack today, `[E]` later; B):
 their nodes where they have them (the person's; the five have none). Beside them, the 52 meshes of
 7.11 for turned faces by class only.
 
-**`T`, proposed, the lead's to set:** `T₀` = 1 mm on every full level: about the width a reading
-settles to on a thigh today (section 1, "How tight"), so a fault under it cannot be told from the
-reading's own width. At a level the mesher made at cell `h_L`, `T_L = T₀ h_L / h₀`. `g_min = T/4`,
-`g_sample = 4 T`.
+**`T`, set by the lead (2026-12-10).** `T₀` = **2 mm for the first run, under caro's counted
+slack**, and **1 mm once the enclosure's readers exist** (build item 13). The reason is the
+reading's floor: a bracket cannot close below where `side` is unknown at both its ends, about 1 mm
+across on a thigh today (section 1, "How tight"; `d_hi` is 1.0 mm at the median vertex), so at 1 mm
+under the slack about half the median man's vertices would straddle `T` and R0 would be decided
+before any number came in (review 1, finding 2). 2 mm lies above that floor and below the 2.4 to
+4.5 mm gaps the outline lane reported, so the faults it was meant to find can still be told. On
+`[E]` the floor falls by about ten orders (7.15), and 1 mm is then the target. At a level the
+mesher made at cell `h_L`, `T_L = T₀ h_L / h₀`. `g_min = T/4`. **`g_sample = g_min`** for every run
+whose `D′` a rule reads; a quicker locating run may take `g_sample = 4 T`, and its report marks its
+`D′` inflated.
 
-**The rule, stated before any number exists:**
+**The rule, stated before any number exists.** The levels R0 to R3 read are those **the mesher
+made**, full or coarse (each at its own `T_L`), as the header says; never a simplified level, and
+never a level whose making is `not known` (R4).
 
-- **(R0) What counts.** A **fault** is a place whose proved lower reading passes `T`; a place is
-  **clean** where its proved upper bound is at most `T`; the rest is **unsettled**. Only faults and
-  turned faces decide anything. If the unsettled places on the full levels outnumber the faults, the
-  next step is to tighten the instrument (faces at `n = 8`, `g_min` halved, or the enclosure once
-  7.15's item 9 lands), not to touch the mesher.
-- **(R1) Mend today's mesher where two sheets are nearer than a cell** (7.11's end: sample finer
-  there), written as text first, if the thin faults and thin turned faces together are at least half
-  of all faults and turned faces, over the seven bodies' levels the mesher made. Under half: the
-  largest class is written up first instead.
+- **(R0) What counts, and when the instrument can decide.** Only faults (sites) and turned faces
+  decide anything; clean and unsettled samples decide nothing (part 4's words). Turned faces are
+  exact counts and always decide. For distance, the instrument **can decide at this `T`** only where,
+  on the levels read, the unsettled extent is at most the faults' extent **each way** (mesh side by
+  area, field side by `g²`: part 4). Where it is not:
+  1. **one tightening, and one only:** the reading function moved to the enclosure's readers (build
+     item 13) once they exist, and the run made again at `T₀` = 1 mm. Faces at `n = 8` or `g_min`
+     halved are not a tightening here: neither moves the reading's own width;
+  2. if the unsettled extent still exceeds the faults' (or item 13 does not yet exist), the report
+     says **"the instrument cannot decide at this `T`"**, no distance part of R1 to R3 is applied, and
+     the decision goes to the lead. There is no loop.
+- **(R1) Mend today's mesher where the field is thin within a cell's span** (7.11's third cause and
+  its end: sample finer there), written as text first, if the **thin sites** are at least half of
+  all sites, over the seven bodies' levels read. Sites are counted in one unit, each once (part 4):
+  a thin turned face inside a thin fault place is one site, not two. Under half: the class with the
+  most sites is written up first instead.
 - **(R2) The outline pass (`m6-ora`)** is reviewed, brought level with the working line in its own
-  worktree and measured again by this instrument if any full level has a fault that is not thin
-  (distance error the thin mend does not reach, which is what the pass is for). It is adopted for
-  distance only if, on every body and level measured, `U` falls, no fault place is added, and
-  `inversa`'s turned count does not rise: by this instrument's numbers, not the pass's own
-  `farthest` (an estimate, by its own handoff). With no fault that is not thin, it stays parked.
+  worktree and measured again by this instrument if any level read has a **site that holds a fault
+  sample and is not thin** (distance error the thin mend does not reach, which is what the pass is
+  for). It is adopted for distance only if, on every body and level measured, **by the sites' proved
+  lower readings**: the count of sites holding a fault sample does not rise, the largest proved lower
+  reading among them does not rise, and on at least one level one of the two falls; `inversa`'s
+  turned count does not rise; and a level certified within `T` before (`D′ ≤ T`, read from a run at
+  `g_sample = g_min`) stays so. **Never by `U`** (part 1: it is the largest triangle's size), and not
+  by the pass's own `farthest` (an estimate, by its own handoff). With no such site, it stays parked.
 - **(R3) A certified mesher** (the proof lane's, after its refuted default cutting is mended) is put
-  to the owner only if, after R1's and R2's mends are built and measured here, a fault remains on a
-  full level that neither reaches: an unclassed turned face that is not a sliver, or a part of the
-  surface the mesh lacks where the mesher already sampled finer than that part. Its cost goes beside
-  it (5 to 10 times the triangles and 10 to 41 times the time, as measured on that lane).
+  to the owner only if, after R1's and R2's mends are built and measured here, a site remains on a
+  level read that neither reaches: an **unclassed** site (a turned face that is not thin, not a
+  sliver and not other split), or **a site that is not thin, holds a field-side fault sample, and
+  spans at least the level's cell `h`** (a part of the surface the mesh lacks that the mesher's grid
+  was fine enough to sample). Class, sides and span are fields of the report. Its cost goes beside it (5 to 10 times the triangles and 10 to 41
+  times the time, as measured on that lane).
 - **(R4) Coarse levels.** A simplified level's faults go to the levels-of-detail work (`lod.rs`,
-  owed), not to the mesher; a level the mesher made coarse counts toward R1 to R3 at its own `T_L`.
-- **(R5) Nodes.** A node's error along its ray is a sample like any other and joins a place; the
-  nodes decide nothing of the mesher alone. A joint outside its mesh, or a node whose own bone
-  weighs nothing at its mesh point, goes to the binding's work.
+  owed), not to the mesher, and no rule here reads it; a level the mesher made coarse is read by R0
+  to R3 at its own `T_L`; a level whose making is `not known` is reported and read by no rule (build
+  item 12 keeps how each level was made).
+- **(R5) Nodes.** A node's error along its ray is a sample like any other and joins a site or a
+  place; the nodes decide nothing of the mesher alone. A joint outside its mesh, or a node whose own
+  bone weighs nothing at its mesh point, goes to the binding's work; a node wrapped `k` times (part 2)
+  is reported beside the turned faces and, like every node, decides nothing alone.
 
 #### 6. The build list (one coder an item; none changes how a mesh is made)
 
 Each item: its files, its tests, a seeded fault for each test (seen to fail, then put back), what it
-waits for. With section 8's items: 8a.1, item 5 and item 6 can go side by side; build item 9 is
-8a.2, item 10's aggregates are 8a.5's, and item 14 is 8a.6.
+waits for. **Every seed names a listed test it fails** (review 1, finding 3). With section 8's items:
+8a.1, item 5 and item 6 can go side by side; build item 9 is 8a.2, item 10's aggregates are 8a.5's,
+and item 14 is 8a.6.
 
 - **8a.1 `proximus`: the nearest point on a mesh.** New
   `crates/specula-model/src/nervus/proximus.rs` (declared in `nervus.rs`) and its tests: the closest
-  point of a triangle in `f64` (by its seven regions), its rounding `η_M` derived and stated as
-  `sectio`'s `η` is; a bucket grid of triangles with an exact search by shells (stop only when the
-  next shell's nearest possible distance passes the best found); the first hit of a ray, watertight;
-  the winding number of a closed mesh. Deterministic, ties to the lower index. *Tests:* against brute
-  force on seeded random meshes (the same face and distance to the bit); a point on a face within
-  `η_M`; a lat-long ball's vertices and face centroids against the closed form; a ray through a
-  shared edge and through a vertex hits once; a closed ball's winding 1 inside and 0 outside.
-  *Seeds:* the search stops one shell early (caught by a long thin triangle across buckets); an edge
-  region taken as a vertex region; the winding's sign flipped; the edge hit counted twice. Waits for
-  nothing.
+  point of a triangle in `f64` (by its seven regions, decided as the least of candidates), its
+  interval and `η_M` as part 1 (c) derives them (Lemmas E and B; `κ₀ = 2²⁰`; a face of zero or
+  near-zero area read by its edges, never refused, no division by its area); a bucket grid of
+  triangles with an exact search by shells (part 1 (c)'s stop, which counts the rounding); the first
+  hit of a ray, watertight; the winding number **shared with `inversa::winding`** (part 2: made
+  `pub(crate)` or its sum split out, `by_winding` unchanged) and its four judgements (inside,
+  outside, wrapped `k` times, not judged). Deterministic, ties to the lower index. *Tests:* against
+  brute force on seeded random meshes (the same face and `d̂` to the bit); a point on a face within
+  `η_M`; a lat-long ball's vertices and face centroids against the closed form, each closed-form
+  distance inside its interval; **faces of no area**: three collinear corners, two corners the same,
+  all three the same (each interval holds the closed-form distance to the segment or the point, and
+  nothing reads NaN); **a sliver below the floor** (altitude `2⁻²² ℓ`, so `κ > κ₀`) with the point
+  at its incentre in its plane (true distance 0 up to the point's own rounding, which the test
+  bounds: `lo_T` at most that bound); a ray through a shared edge and
+  through a vertex hits once; a closed ball's winding 1 inside and 0 outside; two balls one inside
+  the other wound alike, wrapped 2 times inside the inner; a ball wound inside out, wrapped −1 times
+  inside; `by_winding`'s pinned answers unchanged. *Seeds:* the search stops one shell early, or
+  without its rounding term (caught by a long thin triangle across buckets, against brute force); an
+  edge region taken as a vertex region (caught by the ball's closed form); `b_T` dropped from `lo_T`
+  (caught by the sliver at its incentre: `lo_T` above 0); the face's plane tried at every `κ` (caught
+  by the faces of no area: NaN or an interval that misses the distance); the winding's sign flipped
+  (caught by the ball: −1 inside); a wrapped 2 judged inside (caught by the nested balls); the edge
+  hit counted twice (caught by the ray through the shared edge). Waits for nothing.
 - **8a.2 The mesh at a node** (part 2; build item 9). `vinculum.rs` (`MeshAt` widened, `mesh_at`)
   and `vinculum/tests.rs`. *Tests:* a capsule's nodes on a capsule's ring mesh with every vertex on
   the surface (each distance within the chord's sag in closed form); the same mesh with the vertices
@@ -1972,62 +2171,127 @@ waits for. With section 8's items: 8a.1, item 5 and item 6 can go side by side; 
   the crossing's bound `e` left out of the distance (caught with the field held flat a sixth of a band
   inside, item 2's calibration, which puts the truth near the interval's end); the sign of the error
   along the ray flipped; a joint judged by the wrong winding; the asked point labelled the mesher's
-  error. Waits for 8a.1; the field's depth waits for item 6.
+  error. **Waits for 8a.1 and item 6** (review 1, finding 5): the distance's interval needs `s_max`,
+  and a point node's needs `ρ`, both item 6's (`A`'s singular values and `ρ`, T2); so does the
+  field's depth.
 - **8a.3 `tegmen`: the cover and the sampler** (part 1 (b)). New
-  `crates/specula-model/src/nervus/tegmen.rs`. *Tests:* a ball's field against a lat-long ball
-  (`D′` at or above the true most, the chord's sag in closed form, and at most `T`); the same mesh
-  with a cap of faces taken out and the hole closed flat (the cap's far point is found: a fault, its
-  lower reading at least its true distance less the cube's half-diagonal and the bracket); two
-  balls' field with only one ball meshed (the other is a fault, by part); **a small ball between
-  samples**, of radius under a third of `g_min`, set at a corner shared by eight cubes and not meshed
-  at all (found: this is the part lost between samples); a capsule mesh shrunk by `ε` = 2 mm, at `T`
-  = 1 mm and `g_sample = g_min` (`D′` at least `ε`, and at most `ε` plus the sag, `√3 g_min`, twice
-  the slack and the rounding: a kept cube's centre is within `(√3/2) g + 2σ` of a capsule's surface,
-  whose field is its distance); a body
-  touching `reach_box(0)`'s face. *Seeds:* `√3/2` taken as `1/2` (caught by the small ball: the eight
-  cubes round it are then wrongly freed); `σ` dropped from the free radius, `|F̃|` taken for `min(|lo|,
-  |hi|)` (caught only with a reading pushed by `σ`, as T14); the bracket's `w/2` dropped from the
-  lower reading (caught with the reading pushed outward by `σ`, which moves the bracket's middle off
-  the surface); a cube's `u` taken without `s_max` (caught under `A` a scale of 2). Waits for 8a.1
-  and item 6 (the bracket).
+  `crates/specula-model/src/nervus/tegmen.rs`. The cover takes the reading function as an argument
+  (`side`; `Flesh`'s is the one used outside tests), so that a test can give it a field in closed
+  form and a reading pushed by `σ` (T14). *Tests* (the letters are the seeds' below):
+  - (i) a ball's field against a lat-long ball, `A` the identity (`D′` at or above the true most,
+    the chord's sag in closed form, and at most `T`);
+  - (ii) the same mesh with a cap of faces taken out and the hole closed flat (the cap's far point is
+    found: a fault, its lower reading at least its true distance less the cube's half-diagonal and
+    the bracket);
+  - (iii) two balls' field with only one ball meshed (the other is a fault, by part);
+  - (iv) **a small ball between samples**, set at a corner shared by eight cubes at every level and
+    not meshed at all (the mesh is of another ball, about 10 mm away), of radius 0.05 mm at `T` = 1
+    mm (`g_min` = 0.25 mm: under a third of it), read with a `σ` of 0.002 mm, so that its inside can
+    be certified: **found, a fault**, its lower reading at most its true distance. This is the part
+    lost between samples. (A part whose radius is under about `σ` cannot be bracketed, as no point of
+    it is certified inside: it is then kept unsettled, never found, and `D′` alone bounds it, as (v)
+    holds);
+  - (v) the same small ball **under a reading pushed outward by `σ`** (`F̃ = H + σ`), with `σ` = 0.2
+    mm, the median man's: the eight cubes round it are kept, unsettled, at every level, and **`D′` is
+    at least the ball's distance from the mesh** (closed form, less its radius);
+  - (vi) **the cube's bound, cube by cube** (review 1, finding 3 (a)): a plane field (`H` the height
+    above a plane set `g_min/64` above one of the cubes' grid planes, which is a grid plane at every
+    level, so that every cube meeting `Z` has its centre `g/2 − g_min/64` from it, on the mesh's side)
+    against a mesh of the parallel plane `ε = 0.6 T` above it in the model frame, under `A = 2I`, the
+    mesh wide enough that every kept cube's points have their nearest mesh point straight above, the
+    cover given the start box: **every kept cube that meets `Z` has `u(Q)` at least `ε`**, the farthest
+    point of `A (Z ∩ Q)` from the mesh, in closed form. (Such cubes are clean at `g ≤ (0.4 T −
+    g_min/32) / (√3 − 1)`, about `0.55 T`, so under `ε`);
+  - (vii) **each fault's lower reading at most the true distance of the point it brackets** (finding
+    3 (b)): the ball's field read pushed outward by `σ`, against its lat-long mesh grown outward by 2
+    mm, at `T` = 1 mm: for each fault, the lower reading is at most the upper end of `dist(A z*, M)`
+    (8a.1's interval), `z*` the bracket's segment's crossing of the sphere in closed form. The push
+    leaves the unknown band, and so the bracket's middle, inside the surface, farther from a mesh
+    outside it than `z*` is;
+  - (viii) a capsule mesh shrunk by `ε` = 2 mm, at `T` = 1 mm and `g_sample = g_min` (`D′` at least
+    `ε`, and at most `ε` plus the sag, `√3 g_min`, `2σ`, `2ρ` and `η_M`: a kept cube's centre is
+    within `(√3/2) g + 2σ + 2ρ` of a capsule's surface in value, and a capsule's field is its
+    distance, review 1);
+  - (ix) **one person's cover counted** (finding 6): the median man at `lods[0]`, `T` = 2 mm, under
+    the slack: the readings spent (kept, freed, parents, brackets) and the time, reported and not
+    held; it says whether a person fits under the ceiling before 8a.6 commits to a `T`;
+  - (x) a regression check of `B₀` (part 1, `reach_box(0)`, proved given B): every certified point of
+    `Z` the sampler finds on the seven bodies' `lods[0]` lies inside it.
+
+  *Seeds, each with the test that fails:* `√3/2` taken as `1/2` in the free test (iv: the seeded
+  test frees a cube once `0.366 g` passes the ball's radius, `σ` and `ρ`, so the eight cubes round the
+  ball go at `g_min` and above, and it is lost; the reviewer's model, with its own `σ`, reads `D′` =
+  0.9998 mm against a truth of 10.29 mm); `σ` dropped from the free radius, `|F̃|` taken for
+  `min(|lo|, |hi|)` (v: under the push the seeded radius `|F̃| − ρ = H + σ − ρ` passes the half-diagonal
+  wherever `σ` passes the ball's radius and `ρ`, so the eight cubes are freed at every level and `D′`
+  falls under the ball's distance); the bracket's `w/2` dropped from the lower reading (vii: the
+  middle lies inside the surface, `|H(m)|` up to `2σ` deep, and so farther than `z*` from a mesh
+  outside it); a cube's `u` taken without `s_max` (vi: the seeded `u` is `|ε − g + g_min/32| +
+  (√3/2) g = ε − 0.134 g + g_min/32`, under `ε` at every such cube). Waits for 8a.1 and item 6 (the
+  bracket, `s_max` and `ρ`).
 - **8a.4 Turned faces by class** (part 3). `inversa.rs` (`classify`, beside `against_field`) and
-  `inversa/tests.rs`; not the mesher. *Tests:* a slab thinner than a cell, meshed, its turned faces
-  thin; `pelvis_legs`' pinned sliver a sliver; a quad folded by hand whose other split faces out,
-  other split; a face turned by hand on a ball (two corners swapped) unclassed; the 52 meshes' 418
-  and 16 unmoved, their classes reported. *Seeds:* the thin rule satisfied by one crossing (`+ −`:
-  the hand-turned face on the ball is then called thin); the sliver's `h/16` taken as `h/1.6`; the
-  other split's check reading one triangle of the two. Waits for item 5; shares V8's rule with
-  item 11 (whichever lands first owns it).
+  `inversa/tests.rs`; not the mesher. *Tests:* a slab thinner than a cell, meshed, **with its count
+  of turned faces pinned and above 0** (review 1, finding 12: with none the test holds nothing), each
+  of them thin; `pelvis_legs`' pinned sliver a sliver; a quad folded by hand, its least altitude
+  about `h/4`, whose other split faces out, other split; a quad whose other split gives `(a, b, d)`
+  right and `(a, d, c)` turned, not other split; a face whose longest edge is open, and one whose
+  longest edge three faces hold, not other split (part 3); a face turned by hand on a ball (two
+  corners swapped, so its longest edge is wound the same way by both faces) unclassed; the 52
+  meshes' 418 and 16 unmoved, their classes reported. *Seeds:* the thin rule satisfied by one
+  crossing (`+ −`: the hand-turned face on the ball is then called thin); the sliver's `h/16` taken as
+  `h/1.6` (the folded quad, at `h/4`, is then called a sliver); the other split's check reading one
+  triangle of the two, `(a, b, d)` (the quad with one face turned is then called other split). Waits
+  for item 5; shares V8's rule with item 11 (whichever lands first owns it).
 - **8a.5 `vitia`: the report** (part 4; section 8's item 10, its aggregates). New
-  `crates/specula-model/src/nervus/vitia.rs`. *Tests:* `[L, U]` on a moved-vertex ball against its
-  closed form; places joined within `h` and counted once; by part on the two balls; every ceiling
-  (pages of 256, the bytes, the readings) cuts with `cut` said; the same report twice to the bit.
-  *Seeds:* `U` taken without `D′` (the lost ball passes); a sample's lower reading taken as its upper
-  (a clean place called a fault); places joined across `2h`; a page past 256. Waits for 8a.2, 8a.3,
-  8a.4 and items 6 and 8.
+  `crates/specula-model/src/nervus/vitia.rs`, **public** (its report and its entry point), so that
+  8a.6's integration test reaches it. Places in an ordered map (part 4). *Tests:* `[L, U]` on a
+  moved-vertex ball against its closed form; places joined within `h` and counted once; **a thin
+  turned face inside a thin fault place: one site**; unsettled places formed from samples that
+  straddle `T`, and none from clean or fault samples; **the extents**: a vertex's shares add up to
+  the mesh's area, and on a ball meshed at a known offset the fault, unsettled and clean extents each
+  way against their closed forms; R0's verdict "cannot decide at this `T`" on a case whose unsettled
+  extent exceeds its faults'; by part on the two balls; every ceiling (pages of 256, the bytes, the
+  readings) cuts with `cut` said; the same report twice to the bit. *Seeds:* `U` taken without `D′`
+  (the lost ball passes the `[L, U]` test); a sample's lower reading taken as its upper (a clean place
+  called a fault: the extents test); places joined across `2h` (the counted-once test); a site's
+  thin turned face counted again as a turned face (the one-site test: two); an unsettled sample
+  joined into a site (the unsettled-places test); a page past 256 (the ceilings test). Waits for
+  8a.2, 8a.3, 8a.4 and items 6, 7 (V6's `τ` and angle, which each site reports: review 1, finding 5)
+  and 8.
 - **8a.6 Measured and written** (section 8's item 14, widened). The seven bodies at every level (part
-  5) through build item 12's ties; an ignored test that writes each report into the build's scratch
-  folder (`CARGO_TARGET_TMPDIR`) and holds only what the design guarantees (`L ≤ U`, the reports
-  deterministic); the numbers written into this page beside the probe's, and R0 to R5 applied in
-  words, the decision named. Waits for 8a.5 and item 12.
+  5) through build item 12's ties, at `T₀` = 2 mm under the slack and `g_sample = g_min`; an ignored
+  **integration test in `crates/specula-model/tests/`** (`CARGO_TARGET_TMPDIR` is set only for
+  integration tests and benches: review 1, finding 12) that writes each report there and holds only
+  what the design guarantees (`L ≤ U`, the reports deterministic); the measuring agent copies the
+  reports into its own scratch folder with the run (the target folder is not kept) and the numbers
+  written into this page come from that copy, beside the probe's; R0 to R5 applied in words, the
+  decision named, or R0's "cannot decide at this `T`" and the decision left to the lead. Waits for
+  8a.5 and item 12 (which keeps how each level was made).
 
 #### 7. Proved, sampled, estimated
 
 | What | Its standing |
 |---|---|
 | A vertex's `[d_lo, d_hi]`; a face's F2 and `F2_lo`; `D`, `L_M` | proved given the reading and B |
-| `D′`, the converse bound (Lemma C) | proved given the reading and B; above the truth by up to `s_max √3 g` at a cube that holds `Z`, more at a kept cube that holds none |
+| `D′`, the converse bound (Lemma C) | proved given the reading and B; **a certificate, not a measurement**: at most `T` where every kept cube is clean, whatever the truth below it; above the truth by up to `s_max √3 g` at a cube that holds `Z`, more at a kept cube that holds none |
+| `dist(y, M)`'s interval and `η_M` (Lemmas E and B) | proved, of `f64` arithmetic, first order in `u` with each constant doubled |
 | A sample's lower reading | proved for that point of `Z` only: between samples, only `D′` |
-| `[L, U]`, the Hausdorff distance | proved given the reading and B |
-| `B₀` holds `Z` | the writer's reading of `reach_box`, to be held by 8a.3's test |
+| `[L, U]`, the Hausdorff distance | proved given the reading and B; `U` measures the instrument (the largest triangle), and no rule reads it |
+| `B₀` holds `Z` | proved given B (review 1 checked the pad); 8a.3's test (x) is a regression check |
 | A node's distance and error along its ray | exact but for rounding, within the node's band |
-| Inside or not by winding | exact for a closed mesh away from it; "not judged" inside 1/4 |
-| A turned face's class | thin: proved of the field, its attribution not; sliver and other split: exact of the mesh and of `inversa`'s rule; on a prop, thin is an estimate |
+| Inside or not by winding | exact for a closed mesh away from it; "not judged" outside 1/4 of an integer or within `η_M` of a face; any integer but 0 and 1 "wrapped `k` times" |
+| A turned face's class | thin: proved of the field (two crossings within the `2h` span read), its attribution not (nor that two sheets lie nearer than a cell); sliver and other split: exact of the mesh and of `inversa`'s rule; on a prop, thin is an estimate |
+| Sites, places and extents | exact functions of the samples; the extent's `g²` is a measure chosen, not the area of `Z` in a cube |
 | The topology, the faces' orientation, area and volume | **not proved** |
-| Every cost in this part | an estimate |
+| Every cost in this part | an estimate (the reviewer's model; 8a.3 (ix) measures one person) |
 
-**Open, for the lead:** `T₀`, `g_min` and `g_sample` (proposed above); the 64 KiB page; whether the
-measuring item writes its reports from an ignored test (proposed) or through an `examen` command.
+**Decided by the lead (2026-12-10):** `T₀` = 2 mm under the slack, 1 mm on `[E]`; `g_min = T/4`;
+`g_sample = g_min` for every run a rule reads; the reports from an ignored integration test, a copy
+kept with the run's scratch; a level keeps how it was made (build item 12).
+**Open, for the lead:** the 64 KiB page; `κ₀ = 2²⁰` and the winding's 1/4 (the engine's choices);
+R0 where no fault is found at all: as written, any unsettled extent then exceeds the faults' (0),
+so a level with no fault and a little unsettled reads "cannot decide" (a share of the whole under
+which "no distance fault proved" is said instead is the lead's to set, or not).
 
 ### 9. What stays unproved, and what this does not do
 
@@ -2036,7 +2300,8 @@ measuring item writes its reports from an ignored test (proposed) or through an 
   the angle between the mesh and the true surface (V7, F1's agreement), until G2; a second-order bound
   on a face; **that every point of the surface lies near the mesh** (section 4), and so any
   Hausdorff bound, `δ_P`, and the body's volume and area from a mesh (the distance one way is
-  bounded by section 8a's cover, written 2026-12-10 and not reviewed; the topology, `δ_P` as
+  bounded by section 8a's cover, written 2026-12-10, its Lemma C found sound by review 1 and its
+  round 2 not re-reviewed; the topology, `δ_P` as
   `sectio` uses it, volume and area stay unproved); the absence of a thin place
   where V8 finds none; every cost above but the probe's 0.136 s; the shares where the join width is
   0 or `k − Λ d_hi ≤ 0` (a step, or not bounded: T6).
