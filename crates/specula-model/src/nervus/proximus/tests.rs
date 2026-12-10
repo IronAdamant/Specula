@@ -382,6 +382,111 @@ fn every_bound_holds_against_the_exact_distance() {
     );
 }
 
+/// Exact arithmetic on integer points (units of a lattice), for the off-lattice reference.
+fn icross(x: [i128; 3], z: [i128; 3]) -> [i128; 3] {
+    [x[1] * z[2] - x[2] * z[1], x[2] * z[0] - x[0] * z[2], x[0] * z[1] - x[1] * z[0]]
+}
+
+fn idot(x: [i128; 3], z: [i128; 3]) -> i128 {
+    x[0] * z[0] + x[1] * z[1] + x[2] * z[2]
+}
+
+fn isub(a: [i64; 3], b: [i64; 3]) -> [i128; 3] {
+    [0, 1, 2].map(|i| (a[i] - b[i]) as i128)
+}
+
+/// The distance, in lattice units, from `y` to the triangle `v` (all integers): from the exact
+/// signs, the squares exact and then double-double; and whether the foot is strictly inside.
+fn exact_triangle(y: [i64; 3], v: [[i64; 3]; 3]) -> (Dd, bool) {
+    let segment = |p0: [i64; 3], p1: [i64; 3]| {
+        let (e, f) = (isub(p1, p0), isub(y, p0));
+        let (fe, ee) = (idot(f, e), idot(e, e));
+        if ee == 0 || fe <= 0 {
+            Dd::from_i128(idot(f, f))
+        } else if fe >= ee {
+            let w = isub(y, p1);
+            Dd::from_i128(idot(w, w))
+        } else {
+            let x = icross(f, e);
+            Dd::from_i128(idot(x, x)) / Dd::from_i128(ee)
+        }
+        .sqrt()
+    };
+    let n = icross(isub(v[1], v[0]), isub(v[2], v[0]));
+    let inside = n != [0; 3] && (0..3).all(|k| idot(n, icross(isub(v[(k + 1) % 3], v[k]), isub(y, v[k]))) > 0);
+    if inside {
+        return (Dd::from_i128(idot(n, isub(y, v[0]))).abs() / Dd::from_i128(idot(n, n)).sqrt(), true);
+    }
+    let mut best: Option<Dd> = None;
+    for k in 0..3 {
+        let d = segment(v[k], v[(k + 1) % 3]);
+        if best.is_none_or(|b| (d - b).hi < 0.0) {
+            best = Some(d);
+        }
+    }
+    (best.expect("three edges"), false)
+}
+
+/// **Each face's bound off the lattice, where the normal rounds** (rev-prox/1, finding 4). On the
+/// 2⁻²⁴ m lattice of the test above the cross product is exact, so the normal's rounding, and the
+/// `κ` term the certified bound and Lemma B's per-side term are there for, are never reached. Here
+/// the corners have full `f32` mantissas (multiples of 2⁻³², under 0.25 m) and the points are
+/// multiples of 2⁻³²: 6,000 faces (a quarter random, the rest slivers off a line through two
+/// corners), 8 points each; every reading's interval holds the distance computed exactly (in
+/// integers, then double-double), not widened. The draw reaches readings whose normal is inexact,
+/// certified faces with an inexact normal, faces past `κ₀` and feet inside faces read by their
+/// edges (the reviewer's run: 1,208 readings with an inexact normal, 425 of them certified).
+#[test]
+fn every_bound_holds_off_the_lattice_where_the_normal_rounds() {
+    let q = two_to(-32);
+    let mut g = Rng::new(0xbad_5eed, 7);
+    let units = |x: f64| {
+        let v = x / q;
+        assert_eq!(v.fract(), 0.0);
+        v as i64
+    };
+    let draw = |g: &mut Rng| f64::from(g.range_f32(0.001953125, 0.2499));
+    let (mut inexact, mut certified_inexact, mut over_floor, mut lemma_b) = (0usize, 0usize, 0usize, 0usize);
+    for case in 0..6000 {
+        let a: D3 = [0, 1, 2].map(|_| draw(&mut g));
+        let b: D3 = [0, 1, 2].map(|_| draw(&mut g));
+        let c: D3 = match case % 4 {
+            0 => [0, 1, 2].map(|_| draw(&mut g)),
+            _ => {
+                let j = int(1, 7, &mut g) as f64 / 8.0;
+                let r = [1i64, 8, 64, 512, 4096][int(0, 4, &mut g) as usize];
+                [0, 1, 2].map(|i| f64::from((a[i] + (b[i] - a[i]) * j + int(-r, r, &mut g) as f64 * two_to(-27)) as f32))
+            }
+        };
+        let v = [a, b, c];
+        let vi = v.map(|p| p.map(units));
+        let n_hat = cross(sub(v[1], v[0]), sub(v[2], v[0]));
+        let n_exact = icross(isub(vi[1], vi[0]), isub(vi[2], vi[0]));
+        let exact = (0..3).all(|k| (Dd::from_i128(n_exact[k]) - dd(n_hat[k] / (q * q))).hi == 0.0);
+        for t in 0..8 {
+            let yi: [i64; 3] = match t % 4 {
+                0 => [0, 1, 2].map(|_| int(0, 1 << 30, &mut g)),
+                1 | 2 => {
+                    let (s1, s2) = (int(-2, 10, &mut g), int(-2, 10, &mut g));
+                    let off = if t % 4 == 2 { int(-50, 50, &mut g) } else { 0 };
+                    [0, 1, 2].map(|i| vi[0][i] + ((vi[1][i] - vi[0][i]) * s1 + (vi[2][i] - vi[0][i]) * s2) / 8 + off)
+                }
+                _ => [0, 1, 2].map(|i| (vi[0][i] + vi[1][i] + vi[2][i]) / 3 + int(-3, 3, &mut g)),
+            };
+            let y = yi.map(|x| x as f64 * q);
+            let r = read_face(v, y);
+            let (truth, inside) = exact_triangle(yi, vi);
+            let truth = truth * dd(q);
+            assert!(holds(r.lo, r.hi, truth), "case {case}: face {v:?}, point {y:?}: [{:e}, {:e}] (d̂ {:e}, {:?}, κ {:e}) misses {:e}", r.lo, r.hi, r.distance, r.region, r.kappa, truth.hi);
+            inexact += usize::from(!exact);
+            certified_inexact += usize::from(!exact && r.region == Region::Face);
+            over_floor += usize::from(r.kappa > KAPPA_MOST);
+            lemma_b += usize::from(inside && r.region != Region::Face);
+        }
+    }
+    assert!(inexact > 500 && certified_inexact > 100 && over_floor > 1000 && lemma_b > 500, "{inexact} readings with an inexact normal ({certified_inexact} certified), {over_floor} past κ₀, {lemma_b} by Lemma B");
+}
+
 /// A whole number in `[lo, hi]`.
 fn int(lo: i64, hi: i64, g: &mut Rng) -> i64 {
     lo + (g.next_u64() % (hi - lo + 1) as u64) as i64
