@@ -332,3 +332,79 @@ fn a_small_ball_under_the_push_is_kept_unsettled_and_bounded_by_d_prime() {
     println!("(v) the eight kept unsettled; D' {:.6e}, the ball's distance {truth:.6e}; {:?}", s.cover.d_prime, s.cover.counts);
 }
 
+// ---- (vi) and (vii): the cube's bound and the faults' lower readings -------------------------
+
+/// (vi) The cube's bound, cube by cube: a plane field (`H` the height above a plane set `g_min/64`
+/// above a start cubes' grid plane, a grid plane at every level) against a mesh of the parallel
+/// plane `ε = 0.6 T` above it in the model frame, under `A = 2I`, the mesh wide enough that every
+/// kept cube's points have their nearest mesh point straight above: every kept cube that meets `Z`
+/// has `u(Q)` at least `ε` (the farthest point of `A (Z ∩ Q)` from the mesh, in closed form: all
+/// of it is `ε` below the mesh).
+#[test]
+fn every_kept_cube_meeting_a_plane_bounds_its_distance() {
+    let t = 1.0e-3;
+    let opts = Options { list_clean: true, ..Options::at(t, 2.0e-3) };
+    let start = ([-4.0e-3, -3.0e-3, -4.0e-3], [4.0e-3, 3.0e-3, 4.0e-3]);
+    let l = Lattice::of(start.0, start.1, &opts).unwrap_or_else(|e| panic!("{e}"));
+    let g_min = l.g_min as f64 * QUANTUM;
+    // A start cubes' grid plane near the box's middle, and the plane g_min/64 above it.
+    let y0 = l.corner(1, (l.roots[1] as i64 / 2) * (1 << l.levels));
+    let p = y0 + g_min / 64.0;
+    let two = ToModel::of(&crate::math3::Affine { cols: [[2.0, 0.0, 0.0], [0.0, 2.0, 0.0], [0.0, 0.0, 2.0]], t: [0.0; 3] }).unwrap_or_else(|e| panic!("{e}"));
+    let height = (2.0 * p + 0.6 * t) as f32;
+    let eps = f64::from(height) - 2.0 * p;
+    let w = 0.05f32;
+    let mesh = Mesh { pos: vec![[-w, height, -w], [w, height, -w], [w, height, w], [-w, height, w]], idx: vec![0, 2, 1, 0, 3, 2] };
+    let prox = mesh.prox();
+    let read = |q: [f32; 3]| Value::about(f64::from(q[1]) - p, SIGMA_FINE);
+    let slope = |_: D3| Some([0.0, 1.0, 0.0]);
+    let cover = cover_by(&Field { read: &read, slope: &slope }, &two, &prox, start, &opts).unwrap_or_else(|e| panic!("{e}"));
+    let meeting: Vec<&Kept> = cover.clean_cubes.iter().chain(cover.faults.iter()).chain(cover.unsettled.iter()).filter(|k| (k.centre[1] - k.side / 2.0) <= p && p <= k.centre[1] + k.side / 2.0).collect();
+    let levels: std::collections::BTreeSet<u32> = meeting.iter().map(|k| k.level).collect();
+    assert!(!meeting.is_empty(), "no kept cube meets the plane: {:?}", cover.counts);
+    for k in &meeting {
+        assert!(k.u >= eps, "a cube of side {} at {:?} reads u {} under {eps}", k.side, k.centre, k.u);
+    }
+    println!("(vi) {} kept cubes meet Z at levels {levels:?}, least u {:.6e} against eps {eps:.6e}; s_max {}; {:?}", meeting.len(), meeting.iter().map(|k| k.u).fold(f64::INFINITY, f64::min), cover.s_max, cover.counts);
+}
+
+/// The points where the segment `[a, b]` crosses the sphere of radius `r` about `c` (in `f64`).
+fn crossings(a: D3, b: D3, c: D3, r: f64) -> Vec<D3> {
+    let d = sub(b, a);
+    let f = sub(a, c);
+    let (qa, qb, qc) = (dot(d, d), 2.0 * dot(f, d), dot(f, f) - r * r);
+    let disc = qb * qb - 4.0 * qa * qc;
+    if disc < 0.0 || qa == 0.0 {
+        return Vec::new();
+    }
+    let s = disc.sqrt();
+    [(-qb - s) / (2.0 * qa), (-qb + s) / (2.0 * qa)].into_iter().filter(|l| (-1.0e-9..=1.0 + 1.0e-9).contains(l)).map(|l| [0, 1, 2].map(|k| a[k] + l.clamp(0.0, 1.0) * d[k])).collect()
+}
+
+/// (vii) Each fault's lower reading is at most the true distance of the point it brackets: the
+/// ball's field read pushed outward by `σ` (0.2 mm) against its lat-long mesh grown outward by 2 mm,
+/// at `T` = 1 mm: for each fault, the lower reading is at most the upper end of `dist(A z*, M)`
+/// (8a.1's interval), `z*` the bracket's segment's crossing of the sphere in closed form.
+#[test]
+fn each_faults_lower_reading_is_at_most_its_points_distance() {
+    let (r, t, sigma) = (0.005, 1.0e-3, 2.0e-4);
+    let mesh = ball_mesh(r + 2.0e-3, C, 16, 32);
+    let prox = mesh.prox();
+    let read = |q: [f32; 3]| Value::about(ball_h(C, r, q) + sigma, sigma);
+    let slope = |o: D3| Some(sub(o, C));
+    let cover = cover_by(&Field { read: &read, slope: &slope }, &ToModel::identity(), &prox, about(C, r + 3.0e-3), &Options::at(t, 4.0e-3)).unwrap_or_else(|e| panic!("{e}"));
+    assert!(!cover.faults.is_empty(), "no fault: {:?}", cover.counts);
+    let mut least_gap = f64::INFINITY;
+    for k in &cover.faults {
+        let s = k.sample.unwrap_or_else(|| unreachable!("a fault has a sample"));
+        let zs = crossings(d3(s.ends[0]), d3(s.ends[1]), C, r);
+        assert!(!zs.is_empty(), "a fault's segment {:?} crosses no sphere", s.ends);
+        for z in zs {
+            let hi = prox.nearest(z).unwrap_or_else(|e| panic!("{}", e.code())).hi;
+            assert!(s.lower <= hi, "a fault at {:?} (side {}, value {:?}) reads {} past its point {z:?}'s {hi}: {s:?}", k.centre, k.side, k.value, s.lower);
+            least_gap = least_gap.min(hi - s.lower);
+        }
+    }
+    println!("(vii) {} faults, each lower reading under its point's distance by at least {least_gap:.3e}; {:?}", cover.faults.len(), cover.counts);
+}
+
