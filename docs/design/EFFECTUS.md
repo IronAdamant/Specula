@@ -2097,17 +2097,43 @@ place when `carried` makes the emitter's `space` the world). So it moves every p
   canvas, no GPU: the image of (2), drawn from the flame emitters' particles, each flame emitter's
   texture from `textures::builtin`.
 - **The instants:** t = T₀ + j / 8 s, j = 0..63 (8 s of each seed), T₀ = ℓ_max + 0.1 s, ℓ_max the
-  longest life of the composition's flame emitters (T₀ = 1 s at the default: the tongues live up to
-  0.9 s, so every particle alive then belongs to the steady stream). The step is no multiple of the
+  longest life of the unseeded composition's flame emitters at that radius or alias (T₀ = 1 s at
+  the default: the tongues live up to 0.9 s, so every particle alive then belongs to the steady
+  stream). **At the default T₀ is fixed at 1 s**, for the test and for the seeded blocks too (a
+  seed that changes a lifetime does not move the instants). The step is no multiple of the
   tongues' slot (1/26 s) or of their flipbook's frame (0.4 s). They are the test's instants ((8)),
   so that the test's sample is a block of the measurement.
-- **The seeds:** at the default, seeds 0..1023 (65,536 instants): sixteen disjoint blocks of 64
-  seeds, block b being seeds 64 b..64 b + 63, and block 0 the test's own sample. Every other run:
-  seeds 0..255 (16,384 instants). *Why:* the review's runs (one particle at a time) read a standard
-  error near 0.0004 m at 256 seeds × 64 instants and a standard deviation of 0.0007 m over blocks of
-  64 × 64; 1,024 seeds bring the constant's own standard error near 0.0002 m, under the millimetre it
-  is written to, and give the sixteen blocks the test's tolerance is taken from; 256 seeds suffice for
-  the reports, each read against differences of millimetres or more.
+- **The runs, and their seeds: the least set that feeds a decision this text names** (the re-check's,
+  adopted; it replaces the first revision's 32 runs):
+  - **The default at seeds 0..1023** (65,536 instants): sixteen disjoint blocks of 64 seeds, block b
+    being seeds 64 b..64 b + 63, and block 0 the test's own sample. The constant, the blocks' SD, e,
+    and L₀ at τ/2, 2 τ and 0.0852 come from these same images.
+  - **The radii 0.4, 0.6, 1.0, 1.6, 3 and 5 at seeds 0..255** (16,384 instants each): item S's curve
+    and `fire.law.flame_length_drawn`'s pairs.
+  - **The pixel halved, at the default and at radius 1.6, at seeds 0..63, paired:** both pixels
+    drawn on the same instants, the shift read as the difference of the two L on those instants.
+  - **The engine's filter, at the default and at each of S's radii, at seeds 0..63, paired** the same
+    way against nearest (the re-check's finding 2; the trilinear filter over box mips as
+    `specula_gpu::generate_mips` makes them, lod = log₂(p × cell texels / size)).
+  - **The seeded blocks** (seeds 0..63, the default, T₀ 1 s; (8) below).
+  - **At seeds 0..63 only, with no decision resting on them:** the noise off; each flame emitter
+    alone, with and without its noise; the aliases `campfire` and `bonfire`; the torch.
+  - **Not drawn:** the bare radii 0.03, 0.08 and 0.35 (no decision rests on them; 0.08 and 0.35 are
+    drawn as the torch and the campfire).
+  *Why these sizes:* the review's runs (one particle at a time) read a standard error near 0.0004 m
+  at 256 seeds × 64 instants and a standard deviation of 0.0007 m over blocks of 64 × 64; 1,024
+  seeds bring the constant's own standard error near 0.0002 m, under the millimetre it is written
+  to, and give the sixteen blocks the test's tolerance is taken from; 256 seeds give a ρ a standard
+  error of about 0.0015 at the default's spread (0.0065 m a seed over √256, over 0.28 m), more at
+  1.6, where the seeds spread more (printed at each radius, below);
+  pairing on the same instants takes the seeds' spread out of a shift (the specification run's
+  paired shifts were clean at 32 × 32).
+- **The rows drawn:** from z_lo = 0.4 × 0.2812 m × s^0.8 × `height` (four tenths of the
+  specification run's L₀ by the law, at that radius and height) up to every row a flame quad
+  reaches (reading (B) needs the rows above the band). A pixel takes only the particles that cover
+  it, so these rows are the whole image's. **If I_B at the lowest row drawn is under 0.95** (the
+  printed range would start under the drawing), **the run is drawn again from z = 0 and said.**
+  The runs of each flame emitter alone are drawn from z = 0 (the licks and the bed stand near 0.1 m).
 - **The threshold** is exact: a pixel is luminous when L ≥ τ, compared as f32 with τ as f32. One set
   of images serves every floor (τ / 2, τ, 2 τ, 0.0852), each counted on the same images.
 - **What is printed**, in one table (every L by reading (A) unless said):
@@ -2121,38 +2147,59 @@ place when `carried` makes the emitter's `space` the world). So it moves every p
      0) − L₀, the test's own offset**; and beside them, as a comparison and not a check, McCaffrey's
      persistent and intermittent heights (J11-4) at the Q_auto the measured L₀ gives.
   2. **The noise off** (every flame emitter's `noise` set to `None` after composing): the image's L₀
-     (the noise's share, against 1); and **the stand-in's L_pp (B) beside the exact product's 50%
+     at 64 seeds (the noise's share, against 1); and **the stand-in's L_pp (B), over seeds 0..255 as
+     in test 3 (seconds), beside the exact product's 50%
      height and the bracket** ((6)), the quadrature done twice (4,000 and 8,000 draws an age): the
      two agree within 0.001 m plus three times the quadrature's own change, or the evaluator, the top
      rule or (6) is wrong, and it is said. (The review's: 0.2684 against 0.2690.)
   3. **Each flame emitter alone** (the bed, the tongues, the licks), with and without its noise: the
      image's L, and the stand-in's beside the product.
-  4. **The pixel halved:** the default and radius 1.6 at p / 2, L₀ by (A) and (B); the image stands
-     when each moves by at most 0.0015 m × s^0.8 ((2)).
+  4. **The pixel halved:** the default and radius 1.6 at p / 2, paired on seeds 0..63: L by (A) and
+     (B) at both pixels, printed beside L₀, and the shift with its standard error over the seeds;
+     the image stands when each shift is at most 0.0015 m × s^0.8 ((2)), or item L stops.
   5. **The radii**, each at `height` 1: **0.4, 0.6, 1.0, 1.6, 3 and 5** (where the sheets take over:
-     the curve item S starts from), and 0.03, 0.08 and 0.35; and the aliases as composed (`torch`:
+     the curve item S starts from), at 256 seeds; and the aliases as composed at 64 (`torch`:
      radius 0.08, `height` 1.2, `carried`, its `head` not drawn; `campfire`; `bonfire`), the
      campfire's and the bonfire's flame emitters checked to have the same numbers as at their bare
      radius (their smoke and embers are emitters of their own), and said. At each: L(r) by (A) and
-     (B) at τ/2, τ and 2 τ, and the ratio L(r) / (L₀ s^0.8) against the composer's law
-     (`fire.law.flame_length_exp`). Reports: nothing in L changes for them ((9); item S).
-  6. **The stand-in at every radius of 5**, beside the image: its error on record.
-  7. **The seeded faults, on the image:** block 0 drawn again with each of five changes made to the
-     tongues of the composed effect (not to the code): `speed` × 1.1, `emissive` × 1.15, `lifetime`
-     × 1.05, `size` × 1.1 (the curve's values), `gravity` × 1.5; each one's shift (its L minus block
-     0's) and whether |e + shift| > 0.004 m, that is whether the test fails on it ((8)).
+     (B) at τ/2, τ and 2 τ, **σ_s and the standard error σ_s / √n** (n its seeds), and the ratio
+     ρ = L(r) / (`flame_length_ref` × s^0.8) against the composer's law (`fire.law.flame_length_exp`)
+     with its standard error; at 0.4 m, whether |ρ − 1| ≤ 0.01 + 3 standard errors ((8): the pair
+     written 1, or item L stops). These are `fire.law.flame_length_drawn`'s pairs ((8)).
+  6. **The engine's filter**, paired on seeds 0..63 at the default and at each of S's radii: L by (A)
+     with the trilinear filter over box mips beside nearest's on the same instants, and the
+     difference with its standard error (C's drawn value and S say how far the engine's own filter
+     differs; the re-check's CPU model of it read −1.5 mm at the default and −13 mm at 1.6, (2)).
+  7. **The stand-in at every radius of 5**, beside the image: its error on record.
+  8. **The seeded faults, forecast on the image:** block 0 drawn again (T₀ 1 s) with each of five
+     changes made to the tongues of the composed effect after composing: `speed` × 1.1, `emissive`
+     × 1.15, `lifetime` × 1.05, `size` × 1.1 (the curve's values), `gravity` × 1.5; each one's
+     shift (its L minus block 0's) and whether |e + shift| > 0.004 m. **These are forecasts:** a
+     change after composing does not pass through the composer's holds (`hold_reds` re-holds a large
+     emitter's gradient as a function of its `emissive`), so it can differ from the same change to
+     `fire.rs`'s constant; what decides is test 1 run with the seed built in (L-3; (8)).
 - **What it costs:** the image is the work. The review's raster drew an instant of the default in
   about 30 ms on one thread at 2.5 mm; the specification run in 20 ms (release; the bilinear reading
   of (2) took 50 ms); at 1.25 mm, 69 ms. At larger radii the pixel grows with the flame, so an
   instant costs about the same (the specification run: 37 ms at radius 1.6 and 15.8 mm; 154 ms at
-  7.9 mm). Counted in runs of 16,384 instants: the default's 1,024 seeds, 4; the noise off, 1; the
-  three emitters alone with and without noise, 6; the nine radii and three aliases, 12; the pixel
-  halved at two radii, each about four times the work, 8; the five seeded blocks of 4,096, 1.25:
-  about 32 runs, 520,000 instants at 20 to 40 ms, **about 3 to 6 hours of one thread**, under an
-  hour on eight. The stand-in and the quadrature are seconds beside it. Seeds run on
-  threads (`std::thread::scope`, under an `allow` of the crate's determinism lint with its reason:
-  each seed's counts are its own and are summed in seed order, so the result is the same on any
-  number of threads).
+  7.9 mm). Drawing only the rows from z_lo up costs less: the specification run drew the band
+  0.22 to 0.34 m in 5.6 ms an instant against 20. Counted in runs of 16,384 instants (the
+  re-check's count): the default's 1,024 seeds, 4; the six radii, 6; the pixel halved at two radii
+  on 64 seeds, each about four times the work, 2; the five seeded blocks, 1.25; at 64 seeds the noise
+  off, the three emitters alone with and without noise and the three aliases, 2.5: **about 16 runs,
+  1 to 2 hours on one thread** (the re-check's estimate). The engine's filter on 64 seeds at seven
+  places costs about 2.5 times nearest's image (the specification run's bilinear 50 ms against 20),
+  about 4 runs more: **about 1.5 to 2.5 hours in all**, an estimate, not measured. The stand-in and
+  the quadrature are seconds beside it.
+- **Threads, and why they change nothing.** Seeds run on threads (`std::thread::scope`, under an
+  `allow` of the crate's determinism lint with its reason: the crate is a simulation crate, whose
+  `clippy.toml` disallows it unless allowed with a reason). Each seed's result is integer counts
+  (per row and floor, the instants with a luminous pixel there; per instant, the highest luminous
+  row), kept by seed and summed in seed order after every thread has ended, so **the result does
+  not depend on thread timing**; (8)'s test 5 asserts it by drawing one block on one thread and on
+  several and comparing bit for bit. **The run's time is taken outside the test** (the batch's
+  clock around the command): the crate's lints refuse `Instant::now`, and no second `allow` is
+  made for it.
 
 **(8) What L ends with.**
 
@@ -2222,7 +2269,7 @@ place when `carried` makes the emitter's `space` the world). So it moves every p
   (fails: the first pair is not 1, and the drawn value at 0.4 m is not the law's). **No seed "read straight in radius where s is said":** s = `radius` /
   0.16 is proportional to the radius, so a reading straight in the radius between the same pairs is
   the same reading, not a fault a test could see; it is left out for that reason.
-- **The tests** (`crates/specula-effectus/tests/flamma.rs`, four functions; the measuring is a fifth,
+- **The tests** (`crates/specula-effectus/tests/flamma.rs`, five functions; the measuring is a sixth,
   ignored, in the same file, so the test and the measuring draw one image with one code):
   1. **`the_drawn_default_flame_is_l0`:** the default fire, block 0 (seeds 0..63) at the instants
      t = 1 s + j / 8 s, j = 0..63 (**T₀ fixed at 1 s**, the unseeded default's ℓ_max + 0.1, not
@@ -2246,7 +2293,7 @@ place when `carried` makes the emitter's `space` the world). So it moves every p
      to fail:** `fire.flames.speed` × 1.1, `fire.flames.emissive` × 1.15 and `fire.flames.lifetime`
      × 1.05; **reported, not required:** `fire.flames.size` × 1.1 and `fire.flames.gravity` × 1.5,
      each failing or not as it does. Their shifts are **forecasts**: the review's, one particle at a
-     time (+0.0218, +0.0111, +0.0069, +0.0046 and +0.0038 m), and (7) 7's on the image, made to the
+     time (+0.0218, +0.0111, +0.0069, +0.0046 and +0.0038 m), and (7) 8's on the image, made to the
      composed tongues after composing, which `hold_reds` does not see. **The seeded runs of L-3
      decide: a required seed that does not fail test 1 stops item L for the lead.** *What it does
      not hold:* τ itself (written in the constant
@@ -2311,11 +2358,18 @@ place when `carried` makes the emitter's `space` the world). So it moves every p
      each alias as composed: every name is one of the seven of (1), and over them all the names are
      exactly the seven; an unclassified name fails, naming it. Seeds: rename `licks` in the template
      (fails); drop `head` from the test's list of names not flame (fails).
-  *Their cost* (the coder measures it and says so): the test profile builds this crate and Scintilla
-  at opt-level 2, so an instant of the default costs about what the specification run's did, 20 ms:
-  test 1's 4,096 instants on the band about 23 s on one thread (the specification run drew the
-  band in 5.6 ms an instant, release, and read the same L₀ as the whole image); test 3's stand-in
-  and quadrature a few seconds; tests 2 and 4 under a second.
+  5. **`the_counts_are_the_same_on_any_number_of_threads`:** the default fire, seeds 0..8 (nine, so
+     that four threads do not divide them) at the instants of test 1, on test 1's band, drawn by the
+     measuring's code on one thread and on four: every row's integer counts and the L₀ read from
+     them are equal, bit for bit. Seed: the seeds split among k threads in chunks of ⌊9 / k⌋ in place
+     of ⌈9 / k⌉ (seed 8 left out on four threads and not on one: fails).
+  *Their cost* (the coder measures it from outside the test, by the batch's clock around each
+  test's command, and says so; no `Instant::now` in the crate): the test profile builds this crate
+  and Scintilla at opt-level 2, so an instant of the default costs about what the specification
+  run's did, 20 ms: test 1's 4,096 instants on the band about 23 s on one thread (the specification
+  run drew the band in 5.6 ms an instant, release, and read the same L₀ as the whole image); test
+  3's stand-in and quadrature a few seconds, not measured in the test profile; tests 2, 4 and 5
+  under a second each, forecast.
 
 **(9) What follows for C, and what L's build recomputes.**
 
@@ -2574,8 +2628,10 @@ the refusal.
     draws the same image with the same code: an `examen` command would need the effects crates as the
     tooling's dependencies and a second copy of the image). The constants it reads are not built yet:
     τ is a constant of the file until L-2, read from `fire.law.luminous_floor` after it. Checks of
-    L-1 (`#[test]`s in the file): 2.5 (8) tests 2 and 4 (the image against the brute scan; the
-    classified seven), with their seeds. Its output: the
+    L-1 (`#[test]`s in the file): 2.5 (8) tests 2, 4 and 5 (the image against the brute scan, the
+    hull support with it; the classified seven; the same counts on any number of threads), with
+    their seeds. Seeds on threads under the lint's `allow` with its reason; its time taken outside
+    the test (2.5 (7)). Its output: the
     table, kept in the lane's scratch folder and quoted in the report; the stops of 2.5 (2), (5) and
     (8) read from it.
   - **L-2. The constants, three.** `fire.rs`: `fire.law.luminous_floor`,
@@ -2592,11 +2648,15 @@ the refusal.
     are C's (test 10), since C writes its one reader.
   - **L-3. The test.** 2.5 (8) test 1, `the_drawn_default_flame_is_l0`, and test 3,
     `the_stand_in_without_noise_is_the_product_formula`, with their seeds: the three required seeds
-    of test 1 seen to fail and the two reported ones' outcomes said; test 3's two seeds. Test 1 draws
+    of test 1 seen to fail, each built into `fire.rs`'s constant and run through the composer (a
+    required seed that does not fail stops item L for the lead), and the two reported ones'
+    outcomes said; test 3's two seeds. Test 1 is final only when L-1's table shows |e| + 3 SD ≤
+    0.004 m (2.5 (8)). Test 1 draws
     only the rows within 0.06 m of `fire.law.flame_length_ref` (a pixel takes only the particles that
     cover it, so those rows are the full image's), and asserts that I_A is at least ½ at the band's
     lowest row and under ½ at its highest, so that the crossing is inside the band; the measuring's
-    I_A (L-1) shows I_A under ½ on every row above. Its cost is measured and said (a specification
+    I_A (L-1) shows I_A under ½ on every row above. Its cost is measured from outside the test and
+    said (a specification
     run drew the band in 5.6 ms an instant against 20 ms for the whole image, release: about 23 s for
     4,096 instants).
   - **L-4. The tables recomputed.** This document: 2.2's table and its heading, the torch's
