@@ -786,3 +786,24 @@ fn a_slow_wheel_under_a_fast_turning_parent_is_skipped() {
     assert!(r.skipped.iter().any(|s| s.starts_with("rolling: 'wheel_1l' not judged")), "{r:?}");
     assert_eq!((detail_of(c, "wheels_checked"), too_fast(c)), (3.0, 1.0), "{r:?}");
 }
+
+/// Mid-clip frames are judged up to the bound (review rev-machina/4, finding 2: the fast tests'
+/// worst frame was an end frame, where the interval is one-sided, 1 ms). 2 cm wheels keyed 160
+/// times a turn at 1,400 rad/s (2.8 rad across the 2 ms interval at every mid-clip frame) are
+/// all judged and pass, read under a tenth of their limit. Just past the bound, at 1,573 rad/s
+/// (3.146 rad across 2 ms, against π / 2 ms = 1,570.8 rad/s), every wheel is skipped and the
+/// line fails in rad/s, its value the wheels' bound and its limit π / 2 ms.
+#[test]
+fn exact_rolls_near_1400_rad_s_are_judged_mid_clip_and_past_the_bound_all_are_skipped() {
+    let near = spin(0.02, 0.2, 1400.0, 160.0, "linear");
+    let c = &near.checks[0];
+    assert!(near.skipped.is_empty(), "{near:?}");
+    assert_eq!((detail_of(c, "wheels_checked"), too_fast(c)), (4.0, 0.0), "{near:?}");
+    assert!(c.unit == "cm/s" && c.passed && c.value < 0.1 * c.limit, "{c:?}");
+    let past = spin(0.02, 0.2, 1573.0, 160.0, "linear");
+    let c = &past.checks[0];
+    assert_eq!(past.skipped.iter().filter(|s| s.contains("not judged")).count(), 4, "{past:?}");
+    assert_eq!((detail_of(c, "wheels_checked"), too_fast(c)), (0.0, 4.0), "{past:?}");
+    assert!(c.unit == "rad/s" && !c.passed && (c.limit - std::f32::consts::PI / 2e-3).abs() < 0.5, "{c:?}");
+    assert!(c.value > 1_571.0 && c.value < 1_576.0, "{c:?}");
+}
