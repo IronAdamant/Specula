@@ -235,6 +235,118 @@ fn a_certified_reading_whose_products_underflow_is_still_held() {
     assert_eq!(missed, 0, "intervals that miss the distance: {missed}, worst by {worst} units of 2^-1074");
 }
 
+/// The shell as it stood at 5aa3f594 (before rev-prox/1's fix clamped its loops), its cells in
+/// order: the reference the shell's visit order is held against.
+fn shell_before_the_clamp(g: &Grid, c: [usize; 3], k: usize) -> Vec<usize> {
+    let mut out = Vec::new();
+    let k = k as i64;
+    let c = c.map(|x| x as i64);
+    let n = g.n.map(|x| x as i64);
+    for dz in -k..=k {
+        let z = c[2] + dz;
+        if z < 0 || z >= n[2] {
+            continue;
+        }
+        for dy in -k..=k {
+            let y = c[1] + dy;
+            if y < 0 || y >= n[1] {
+                continue;
+            }
+            let rim = dz.abs() == k || dy.abs() == k;
+            let mut dx = -k;
+            while dx <= k {
+                let x = c[0] + dx;
+                if x >= 0 && x < n[0] {
+                    out.push(g.flat([x as usize, y as usize, z as usize]));
+                }
+                dx += if rim || k == 0 { 1 } else { 2 * k };
+            }
+        }
+    }
+    out
+}
+
+/// **The shell against brute force** (rev-prox/2, finding 3; its probe
+/// `zz_shell_matches_old_and_bounds_its_passes`, brought in): on 75 grid shapes (1×1×1, the thin
+/// ones, up to 10×1×1, and 60 drawn up to 8³), every centre cell and `k` from 0 to the reach + 2:
+/// the shell's cells are exactly the cells at Chebyshev distance `k`, each once, in the order the
+/// shell before the clamp gave; its loops pass at most three times the cells; every shell within
+/// reach reads a cell; past the reach it makes no pass.
+#[test]
+fn the_shell_is_the_chebyshev_shell_in_its_old_order_within_three_passes_a_cell() {
+    let mut shapes: Vec<[usize; 3]> = vec![
+        [1, 1, 1],
+        [1, 1, 9],
+        [9, 1, 1],
+        [1, 9, 1],
+        [2, 1, 1],
+        [1, 2, 1],
+        [1, 1, 2],
+        [2, 3, 1],
+        [4, 4, 4],
+        [5, 1, 6],
+        [9, 2, 3],
+        [1, 7, 4],
+        [3, 1, 8],
+        [7, 6, 5],
+        [10, 1, 1],
+    ];
+    let mut g = Rng::new(77, 3);
+    for _ in 0..60 {
+        shapes.push([0, 1, 2].map(|_| 1 + (g.next_u64() % 8) as usize));
+    }
+    for n in shapes {
+        let grid = Grid { origin: [0.0; 3], cell: 1.0, n };
+        for cz in 0..n[2] {
+            for cy in 0..n[1] {
+                for cx in 0..n[0] {
+                    let c = [cx, cy, cz];
+                    let reach = (0..3).map(|i| c[i].max(n[i] - 1 - c[i])).max().unwrap();
+                    let mut seen = std::collections::BTreeSet::new();
+                    for k in 0..=reach + 2 {
+                        let mut new = Vec::new();
+                        let passes = grid.shell(c, k, |cell| new.push(cell));
+                        let old = shell_before_the_clamp(&grid, c, k);
+                        assert_eq!(new, old, "grid {n:?}, c {c:?}, k {k}");
+                        // The brute set at Chebyshev distance k.
+                        let mut brute = Vec::new();
+                        for z in 0..n[2] {
+                            for y in 0..n[1] {
+                                for x in 0..n[0] {
+                                    let d = [x, y, z].iter().zip(c).map(|(&a, b)| a.abs_diff(b)).max().unwrap();
+                                    if d == k {
+                                        brute.push(grid.flat([x, y, z]));
+                                    }
+                                }
+                            }
+                        }
+                        let mut sorted = new.clone();
+                        sorted.sort();
+                        assert_eq!(sorted, brute, "grid {n:?}, c {c:?}, k {k}: not the shell");
+                        assert!(passes <= 3 * new.len() as u64, "grid {n:?}, c {c:?}, k {k}: {passes} passes for {} cells", new.len());
+                        // The count is each plane, row and cell walked, and no plane or row is
+                        // walked that holds no cell visited (the shell's documentation): so it is
+                        // the cells, their rows and their planes, exactly.
+                        let rows: std::collections::BTreeSet<usize> = new.iter().map(|&x| x / n[0]).collect();
+                        let planes: std::collections::BTreeSet<usize> = new.iter().map(|&x| x / (n[0] * n[1])).collect();
+                        let exact = (new.len() + rows.len() + planes.len()) as u64;
+                        assert_eq!(passes, exact, "grid {n:?}, c {c:?}, k {k}: {passes} passes for {} cells, {} rows, {} planes", new.len(), rows.len(), planes.len());
+                        if k <= reach {
+                            assert!(!new.is_empty(), "grid {n:?}, c {c:?}, k {k}: a shell within reach read no cell");
+                        } else {
+                            assert_eq!(passes, 0, "grid {n:?}, c {c:?}, k {k} past reach walked");
+                        }
+                        for x in &new {
+                            assert!(seen.insert(*x), "cell {x} visited twice");
+                        }
+                    }
+                    assert_eq!(seen.len(), n[0] * n[1] * n[2]);
+                }
+            }
+        }
+    }
+}
+
 /// A sliver below the floor (altitude about 2⁻²² of its length), read at its incentre in its plane,
 /// where the true distance is 0 but for the point's own rounding: the interval's low end is at most
 /// that rounding, twice.
