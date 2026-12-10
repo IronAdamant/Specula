@@ -14,6 +14,10 @@
 //!   (`## Sources`) is no section, and nor is the file's level-1 title. A section's text runs from
 //!   its heading to the next heading of the same or a higher level. A section id with two headings
 //!   in one file is refused, naming the lines of both.
+//! - **Except a numbered level-2 heading** (W0): `## <n>. `, `<n>` digits alone followed by a full
+//!   stop and a space, is the section `<file id>-<n>` of its own file (G1's `## 6.` is `G1-6`), where
+//!   the file has no heading of the id form for that id ([`numbered_at`]). Two such headings of one
+//!   number are refused, naming both lines. `## 6.1` and `## 5b.` stay no sections.
 //! - **A row** is the opening words, at least two words and six characters, of a table row's first
 //!   cell, of a list item or of a bold phrase in the section's text, as written. A row that opens
 //!   two of them is refused, naming both.
@@ -32,12 +36,18 @@ pub struct Library<'a> {
     pub read: &'a dyn Fn(&str) -> Option<String>,
 }
 
-/// A citation that resolved: the one file, its title (its first heading) and its verify file.
+/// A citation that resolved: the one file, its title (its first heading), its verify file, the
+/// line of its section's heading and whether that heading was found by its number.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Resolved {
     pub file_name: String,
     pub title: String,
     pub verify_name: String,
+    /// The line (from 1) of the section's heading.
+    pub line: usize,
+    /// Whether the section was found by its number: a numbered level-2 heading (`## 6. `), read
+    /// because the file has no heading of the id form for that id ([`numbered_at`]).
+    pub numbered: bool,
 }
 
 /// A citation refused, as data: the citation's three parts, which of them failed (`file`,
@@ -178,6 +188,53 @@ pub fn sections_at<'t>(text: &'t str, id: &str) -> Vec<(usize, &'t str)> {
     out
 }
 
+/// The number of a numbered level-2 heading (EFFECTUS.md, "Each number's source", 1(a)): a line
+/// `## <n>. ` whose `<n>` is digits alone (`[0-9]+`) followed by a full stop and a space. `## 6.1`,
+/// `## 5b.` and `### 6. ` are not of this kind.
+fn heading_number(line: &str) -> Option<&str> {
+    let rest = line.strip_prefix("##")?;
+    if rest.starts_with('#') {
+        return None;
+    }
+    let rest = rest.strip_prefix(' ')?.trim_start_matches(' ');
+    let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+    (digits > 0 && rest[digits..].starts_with(". ")).then(|| &rest[..digits])
+}
+
+/// The sections the numbered level-2 headings of number `n` open in `text` (`## 6. ` for `n` "6"),
+/// each with the line (from 1) of its heading: from the heading to the next heading of level 2 or
+/// 1. Every one of that number, in order. [`resolve`] reads them as the section `<file id>-<n>` of
+/// the file's own id where [`sections_at`] finds no heading of the id form.
+pub fn numbered_at<'t>(text: &'t str, n: &str) -> Vec<(usize, &'t str)> {
+    let mut out = Vec::new();
+    let mut open: Option<(usize, usize)> = None; // (start byte, line)
+    let mut at = 0;
+    for (k, line) in text.split_inclusive('\n').enumerate() {
+        if let Some((level, _)) = heading(line.trim_end()) {
+            if let Some((start, ln)) = open {
+                if level <= 2 {
+                    out.push((ln, &text[start..at]));
+                    open = None;
+                }
+            }
+            if open.is_none() && heading_number(line.trim_end_matches(['\n', '\r'])) == Some(n) {
+                open = Some((at, k + 1));
+            }
+        }
+        at += line.len();
+    }
+    if let Some((start, ln)) = open {
+        out.push((ln, &text[start..]));
+    }
+    out
+}
+
+/// The number `<n>` of a section id `<file>-<n>` whose `<n>` is digits alone, `file` being the
+/// cited file's own id: the one form a numbered heading can be the section of.
+fn section_number<'s>(file: &str, section: &'s str) -> Option<&'s str> {
+    section.strip_prefix(file)?.strip_prefix('-').filter(|n| !n.is_empty() && n.bytes().all(|c| c.is_ascii_digit()))
+}
+
 /// What a row may be the opening words of, in a section's text: every table row's first cell,
 /// every list item and every bold phrase, as written.
 pub fn row_heads(section: &str) -> Vec<&str> {
@@ -235,7 +292,11 @@ fn refuse(file: &str, section: &str, row: &str, part: &'static str, files: Vec<S
 
 /// Resolves a citation: `file`'s id names exactly one file of the library, which has its verify
 /// file beside it and a section `section`, in whose text `row` (when given) is the opening words of
-/// a table row's first cell, a list item or a bold phrase, and of only one of them.
+/// a table row's first cell, a list item or a bold phrase, and of only one of them. The section is
+/// its heading of the id form ([`sections_at`]); where the file has none and `section` is
+/// `<file>-<n>`, `<n>` digits alone, it is the file's numbered level-2 heading `## <n>. `
+/// ([`numbered_at`], [`Resolved::numbered`]). Two headings of the section, of either kind, are
+/// refused naming their lines.
 pub fn resolve(lib: &Library, file: &str, section: &str, row: Option<&str>) -> Result<Resolved, Box<Refusal>> {
     let r = row.unwrap_or("");
     if !is_file_id(file) {
@@ -261,13 +322,22 @@ pub fn resolve(lib: &Library, file: &str, section: &str, row: Option<&str>) -> R
     if !is_section_id(section) {
         return Err(refuse(file, section, r, "section", Vec::new(), format!("'{section}' is not a section id (a file id's form, its last part perhaps ending in one lower-case letter)")));
     }
-    let found = sections_at(&text, section);
-    let body = match found.as_slice() {
+    // A heading of the id form is the section; where the file has none, a numbered level-2
+    // heading of the file's own id is (`## 6.` is `<file>-6`).
+    let mut found = sections_at(&text, section);
+    let mut numbered = false;
+    if found.is_empty() {
+        if let Some(n) = section_number(file, section) {
+            found = numbered_at(&text, n);
+            numbered = !found.is_empty();
+        }
+    }
+    let (line, body) = match found.as_slice() {
         [] if text.lines().any(|l| heading(l.trim_end()).is_some_and(|(level, hid)| level == 1 && hid == section)) => {
             return Err(refuse(file, section, r, "section", Vec::new(), format!("{section} is the title of {name}, not a section")));
         }
         [] => return Err(refuse(file, section, r, "section", Vec::new(), format!("{name} has no heading of the section {section}"))),
-        [(_, one)] => *one,
+        [one] => *one,
         many => {
             let lines: Vec<usize> = many.iter().map(|(l, _)| *l).collect();
             let listed: Vec<String> = lines.iter().map(usize::to_string).collect();
@@ -290,7 +360,7 @@ pub fn resolve(lib: &Library, file: &str, section: &str, row: Option<&str>) -> R
         }
     }
     let title = text.lines().find(|l| l.starts_with("# ")).map_or(String::new(), |l| l[2..].trim().to_string());
-    Ok(Resolved { file_name: name.to_string(), title, verify_name })
+    Ok(Resolved { file_name: name.to_string(), title, verify_name, line, numbered })
 }
 
 /// The tag a citation prints as: the section id where it begins with the file id and a dash,
@@ -462,6 +532,55 @@ mod tests {
             assert!(!heads.iter().any(|h| opens(h, row)), "{row} is no row");
         }
         assert!(!row_long_enough("0.2") && !row_long_enough("Same,") && !row_long_enough("ab cd") && row_long_enough("Note 3"));
+    }
+
+    /// A made-up library of the given files, `(id, text)`: each `<id>-grammar-test.md` with its
+    /// verify file beside it (the test reads no file: their texts are here).
+    fn with_files<T>(files: &[(&str, &str)], f: impl FnOnce(&Library) -> T) -> T {
+        let names: Vec<String> = files.iter().flat_map(|(id, _)| [format!("{id}-grammar-test.md"), format!("{id}-grammar-test.md.verify.md")]).collect();
+        let texts: Vec<(String, String)> = files.iter().map(|(id, t)| (format!("{id}-grammar-test.md"), t.to_string())).collect();
+        let read = |n: &str| -> Option<String> { texts.iter().find(|(m, _)| m == n).map(|(_, t)| t.clone()) };
+        f(&Library { names: &names, read: &read })
+    }
+
+    /// W0's test 4: where a file has both a heading of the id form and a numbered heading of one
+    /// id, the id-form heading is the section.
+    #[test]
+    fn an_id_form_heading_is_the_section_before_a_numbered_one() {
+        let text = "# X1. Title\n\n## 6. Numbered\n\n- Numbered row here\n\n## X1-6. Id form\n\n- Id row here\n";
+        with_files(&[("X1", text)], |lib| {
+            let r = resolve(lib, "X1", "X1-6", None).unwrap_or_else(|r| panic!("{r}"));
+            assert_eq!((r.line, r.numbered), (7, false), "the id-form heading's line, not the numbered one's (3)");
+            assert!(resolve(lib, "X1", "X1-6", Some("Id row here")).is_ok(), "its rows are the id-form section's");
+        });
+    }
+
+    /// W0's test 5: two numbered headings of one number are refused, naming both lines.
+    #[test]
+    fn two_numbered_headings_of_one_number_are_refused_naming_both_lines() {
+        let text = "# X1. Title\n\n## 6. First\n\n- A row here\n\n## 6. Second\n\n- Another row\n";
+        with_files(&[("X1", text)], |lib| {
+            let r = resolve(lib, "X1", "X1-6", None).map(|r| r.line).expect_err("two headings of X1-6: refused");
+            assert_eq!((r.part, r.lines.clone()), ("section", vec![3, 7]), "{r}");
+            assert!(r.message.contains("at lines 3, 7"), "{r}");
+        });
+    }
+
+    /// W0's test 6: a numbered heading is a section of its own file's id and of no other: X2 has
+    /// no `## 6.`, and X1's is not X2-6, by tag or by a citation of X1.
+    #[test]
+    fn a_numbered_heading_is_a_section_of_its_own_files_id_only() {
+        let x1 = "# X1. Title\n\n## 6. Numbered\n\n- A row here\n";
+        let x2 = "# X2. Title\n\n## 5. Another\n\n- A row here\n";
+        with_files(&[("X1", x1), ("X2", x2)], |lib| {
+            let ok = resolve(lib, "X1", "X1-6", None).unwrap_or_else(|r| panic!("{r}"));
+            assert_eq!((ok.line, ok.numbered), (3, true));
+            for r in [resolve_tag(lib, "X2-6"), resolve(lib, "X1", "X2-6", None)] {
+                let r = r.map(|r| (r.file_name, r.line)).expect_err("X2-6 is no section");
+                assert_eq!(r.part, "section", "{r}");
+                assert!(r.message.contains("has no heading of the section X2-6"), "{r}");
+            }
+        });
     }
 
     /// A made-up file of the library for the grammar's own rules (the test reads no file: its text

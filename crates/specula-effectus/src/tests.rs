@@ -1813,6 +1813,52 @@ fn read_library(name: &str) -> Option<String> {
     std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/research/library").join(name)).ok()
 }
 
+/// The line `line` (from 1) of the one file of the research library whose id is `id`.
+fn library_line(names: &[String], id: &str, line: usize) -> String {
+    let files = crate::fontes::files_of(names, id);
+    assert_eq!(files.len(), 1, "{id}: {files:?}");
+    read_library(files[0]).expect("readable").replace("\r\n", "\n").lines().nth(line - 1).unwrap_or("").to_string()
+}
+
+/// W0's test 1 (EFFECTUS.md, "Wind, as numbers", W0): G1's numbered heading `## 6.` is the section
+/// G1-6, found by its number, over the real file.
+#[test]
+fn g1s_numbered_heading_6_resolves_as_g1_6() {
+    let names = library_names();
+    let read = |n: &str| read_library(n);
+    let lib = crate::fontes::Library { names: &names, read: &read };
+    assert!(library_line(&names, "G1", 114).starts_with("## 6. Wave height against wind"), "G1's heading moved: {}", library_line(&names, "G1", 114));
+    let r = crate::fontes::resolve_tag(&lib, "G1-6").unwrap_or_else(|r| panic!("{r}"));
+    assert_eq!((r.line, r.numbered), (114, true), "{r:?}");
+    assert!(r.file_name.starts_with("G1-"), "{r:?}");
+}
+
+/// W0's test 2: over the real F1, F1-6 is `## 6.` at line 147 and not `## 6.1` at line 158 (a
+/// number is followed by a full stop and a space).
+#[test]
+fn f1_6_is_the_heading_6_and_not_6_1() {
+    let names = library_names();
+    let read = |n: &str| read_library(n);
+    let lib = crate::fontes::Library { names: &names, read: &read };
+    assert!(library_line(&names, "F1", 147).starts_with("## 6. "), "F1's heading moved: {}", library_line(&names, "F1", 147));
+    assert!(library_line(&names, "F1", 158).starts_with("## 6.1 "), "F1's heading moved: {}", library_line(&names, "F1", 158));
+    let r = crate::fontes::resolve_tag(&lib, "F1-6").unwrap_or_else(|r| panic!("{r}"));
+    assert_eq!((r.line, r.numbered), (147, true), "{r:?}");
+}
+
+/// W0's test 3: over the real I3, I3-5b is refused as before W0: `## 5b.` (line 148) is no
+/// numbered heading, its number being followed by a letter.
+#[test]
+fn i3_5b_stays_no_section() {
+    let names = library_names();
+    let read = |n: &str| read_library(n);
+    let lib = crate::fontes::Library { names: &names, read: &read };
+    assert!(library_line(&names, "I3", 148).starts_with("## 5b. "), "I3's heading moved: {}", library_line(&names, "I3", 148));
+    let r = crate::fontes::resolve_tag(&lib, "I3-5b").map(|r| (r.line, r.numbered)).expect_err("I3-5b is no section");
+    assert_eq!(r.part, "section", "{r}");
+    assert!(r.message.contains("has no heading of the section I3-5b"), "{r}");
+}
+
 /// The arguments that still carry `Unsourced`, entry by entry: `<arg>: <part> ...`, the parts being
 /// `means`, `source` (the default's) and `range_from`. A built entry's row may only shrink; a new
 /// entry brings its own row (EFFECTUS.md, "The unsourced list").

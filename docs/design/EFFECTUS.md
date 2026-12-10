@@ -746,7 +746,17 @@ pub enum Source {
   section id has the id form**, the file id's, its last part perhaps ending in one lower-case letter
   (`J11-4a`), **and is not the file's level-1 title** (`# R8-C3.` is R8-C3's title, no section of
   it). **A heading that is not an id is not a section** (`## Sources`), though it ends the section
-  before it. A section's text runs from its heading to the next heading of the same or a higher
+  before it. **Except a numbered level-2 heading**, which is the one heading not of the id form that
+  is a section: a heading `## <n>. ` whose `<n>` is digits alone (`[0-9]+`) followed by a full stop
+  and a space is the section `<file id>-<n>` of its own file, the file id being the file's own and no
+  other (G1's `## 6. Wave height against wind, and the Beaufort table` is the section `G1-6`), where
+  the file has no heading of the id form for that id; where it has both, the id-form heading is the
+  section. A number that names two numbered headings in one file is refused, naming the lines of
+  both. `Resolved.numbered` says that a section was found by its number. A heading whose number is
+  not followed by a full stop and a space is not of this kind and stays no section, as today:
+  `## 6.1 Volcano slopes by type` (F1), `## 5b. Plastics and everyday objects` (I3) and
+  `## 3.1 File C10` to `## 3.5 to 3.7` (R7-3). An id-form heading, a short one such as R8-C3's
+  `## C3-1.` included, is read as before. A section's text runs from its heading to the next heading of the same or a higher
   level. **A section heading that appears twice in one file is refused**, naming the lines of both.
   A table
   that is not a heading (R8-C3's bold "Table C3-1a") is cited by the section it sits in, with its
