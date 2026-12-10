@@ -2772,11 +2772,14 @@ So particles already work in a 2D game; what the 2D variant needs is E7 (no moti
 
 ## Lightning, as numbers
 
-Status: **round 2, text only; nothing of it is built.** Round 1 (written 2026-12-10, lane
-`m6-fx-fulgur`, as one section with the wind) was reviewed (`C:/lv/lanes/rev-fxnum2/1/REPORT.md`,
-verdict "fix first": six majors, eight minors). This round rewrites its lightning half on the owner's
-words and the lead's decisions of 2026-12-10 and **has not been re-reviewed**. The wind half is the
-next section, "Wind, as numbers", as round 1 wrote it.
+Status: **round 3, text only; nothing of it is built.** Round 2 (lane `m6-fx-fulgur`, `a879cee5`) was
+reviewed (`C:/lv/lanes/rev-fxnum2/2/REPORT.md`: six majors, ten minors) and **narrowed on the lead's
+decision of 2026-12-10**: this round keeps what can be built on the engine's safety model as it
+stands and moves the rest to texts of their own (below). It **has not been re-reviewed**. **Not yet
+rewritten in this round** (a hand-back stopped it): the lightning lines of "Budgets and safety"
+(they still say round 2's reading: the 10° field per field and the arc's finest-level re-seed) and
+the first design table's `lightning` and `arc` rows (still the 2026-11-24 design). The wind is
+the next section, "Wind, as numbers", and is not part of this round.
 
 The owner, 2026-12-10: "a temporary line would be linked between a caster and a character, or from
 the sky to the ground, the lightning would be linked, and the appearance would be random during it's
@@ -2790,586 +2793,515 @@ consecutive strikes share a path" is not the owner's**: it is the lead's wording
 those words (Relatum `m6/part4/lanes-2026-11-24/effectus-decisions`, the owner's answers, item 3),
 which round 1 attributed to the owner (its question 2; review finding 3).
 
-Written to the schema of "Each number's source" (1(a) to 1(i)), with the lead's message of
-2026-12-10 on its second review: `Narrowed` and the `Value` kinds `At`, `Class` and `Colour` are
-built by this section's first build item (L1), not by the schema's item A; a `Calculated` source
-names the filed tag it was calculated from, and a calculation from nothing filed is `Own`; an angle
-is `physical` only where a source measured it. Every number below is read from a research file, the
-code (branch `m6-fx-fulgur` at `7e44b71b`) or the review, or calculated here with the calculation
-shown (`C:/lv/lanes/fxnum2/2/calc.py` and its output `calc.out`; not committed). A number that is
-none of these is an `Owed` row and is not printed. R8-C1 and R8-C5 are filed on the working line
-(`m6-una`) only and come across before L5 is coded; J12 and J13 are on this branch.
+**What this round delivers of those words:** a discharge linked between two followed ends (a point
+or an entity), from the sky to the ground and between two things; a new random shape every stroke,
+and new shapes during a held line's life at the rate the flash rule allows (S5); `scatter`, a miss
+"in general direction" by a stated radius, 0 striking the target to the bit; several bolts at once,
+held together by the flash governor's count (S6); and both entries refused until that governor
+exists. **What it defers**, each to a named text of its own ("Deferred", below): (i) re-seeding
+only the finest levels of a line between its strokes; (ii) two bolts that meet, the duel; (iii)
+where a strike attaches, and the striking distance; (iv) an end at a named node of a skeleton (a
+caster's hand); (v) a width floor in the shader. Until (ii) and (iv), the duel is two held lines
+whose targets are a point the game moves, each from an entity the game keeps at a hand.
 
-**What round 2 changes, by the review's findings** (in brackets where each is met below):
-[1] the safety bound is written against `flash.rs`'s `beam_shapes` and the measured check, in
-on-screen pixels, and what `flash.rs` must gain is a build item (L4); [2] the entries refuse to
-compose until the governor exists (`governor_missing`), held by a test, and stage 1c's text gains
-loops and the 5-second clause; [3] a new path every stroke, the line's shape changing during its
-life, the attribution corrected; [4] one generator between two followed ends, with three named
-settings; [5] each relation's corners said (hold, clamp or none); [6] the schema's natures, sources,
-constant names, `Owed`, `Value` and `Narrowed`; minors 7 (red), 10 (onset's unit), 11 (the 16°'s two
-readings, the current's range), 12 (the stroke gap) and 13 (realism).
+Every number below is read from a research file (by the filed-id grammar of 1(a)), from the code
+(this branch at `523eadbe`), from the reviews, or calculated with the calculation shown
+(`C:/lv/lanes/fxnum2/3/calc3.py` and its output `calc3.out`, beside the reviewer's
+`C:/lv/lanes/rev-fxnum2/2/scratch/`; none committed). A number that is none of these is not typed: it
+is pinned by the item that builds it, from a run whose record that item keeps (L5). R8-C1 and R8-C5
+are filed on the working line (`m6-una`) only and come across before L5 is coded; J12 and J13 are on
+this branch.
 
-### What exists, and what an end can be
+**Round 2's review, finding by finding:** 1 (the fine band is √2 larger in 3D) is deferral (i); 2 (the
+refusal reached no file) is L2, with every file and test named; 3 (end A in no build item) is L3's
+end offset and the table of ends; 4 (the 10° field in the camera's degrees) is S6, rewritten in the
+viewer's field and summed over the whole view; 5 (S5 not derived in combination) is S5, derived with
+every change of a held line counted together; 6 (the duel) is deferral (ii); minors 7 to 9 (rows,
+owed numbers, names) are the tables below; 10 and 11 are L5's tests; 12 (the shorter last tail) is
+gone (one life for every stroke); 13 is `scatter`'s two laws; 14 is the first design table's two rows;
+15 is said under the ends; 16 is deferral (iv).
+
+### What exists
 
 Read on this branch:
 
-- **The beam emitter** (`specula-scintilla`, `effect.rs:115-166`, `Beam`): `segments` 4 to 64,
-  `jag`, `branches` 0 to 8, `branch_length`, `reshape` (0 to `MAX_RESHAPE_HZ`, 30), `taper`,
-  `branch_width` (default `BRANCH_WIDTH`, 0.6), `branch_taper`, `branch_brightness`, `branch_from`,
-  `roughness`, `brightness_end`. Each birth of a beam emitter is a **stroke**; its path is drawn
-  from a seed made of the instance, the schedule and the stroke's place in it (`eval.rs:1040-1045`,
-  `PATH_RATE`, `PATH_BURST`), so every stroke is a new path (`every_bolt_is_new_and_strikes_its_target`,
-  `eval.rs:1543`). A reshape (`eval.rs:1071-1073`) draws a new seed `hash3(path_seed, k, ..)` for
-  the whole path: **every level of it changes**, coarse and fine.
-- **End B, where it strikes** (`eval.rs:966-980`, `beam_ends`): the instance's target, a world
-  point (`vfx.to`) or an entity (`vfx.to_entity`, its `world_position()` now, read at every
-  evaluation: `crates/specula/src/vfx.rs:1099-1112`, `aim`), so a moving target is followed; with
-  neither, `length` metres along the emitter's direction. While the target entity is gone the
-  instance's beams are dropped (VFX.md, "A target").
-- **End A, where it starts**: the instance's placement (`inst.placement.position`), which is the
-  entity that carries the `vfx` component, followed as it moves, or the point a cue was played at.
-- **A named node as an end: not built.** A search of `crates/specula/src` and `specula-scintilla`
-  for an effect or an entity held at a bone, a socket or a named node found none (the ragdoll's
-  `bone_world`, `physics/ragdoll.rs:963`, is its own). An entity may have a parent entity, not a
-  bone. So a bolt from a caster's hand starts today at an entity placed where the hand is, which
-  does not follow the hand's animation. **An end at a named node is owed a text of its own**
-  (question 1): it needs the skeleton's or the nerve's nodes (NERVUS.md, `vinculum`) read in world
-  space at every evaluation, deterministically, and it is not designed here.
-- **The checks.** `flash.rs` (`flash::flash`, the analytic rule `Effect::parse` applies) and
-  `pictura` (the measured check, an author's tool on the caller's thread) judge one instance at the
-  reference view; the engine's watch (`vigil`) sees the drawn frame and only warns; the flash
-  governor (stage 1c) is not built.
+- **The beam emitter** (`specula-scintilla`, `effect.rs:115-166`, `Beam`): `segments` 4 to 64, `jag`
+  (at most `MAX_JAG`, 0.6), `branches` 0 to 8, `branch_length`, `reshape` (0 to `MAX_RESHAPE_HZ`, 30),
+  `length`, `taper`, `branch_width` (default `BRANCH_WIDTH`, 0.6), `branch_taper`,
+  `branch_brightness`, `branch_from`, `roughness`, `brightness_end`. Each birth of a beam emitter is a
+  **stroke**, its path drawn from a seed made of the instance, the schedule and the stroke's place
+  in it, never the emitter's (`eval.rs:1040-1045`), so every stroke is a new path and a glow on the
+  same schedule shares it (`every_bolt_is_new_and_strikes_its_target`, `eval.rs:1543`). A reshape
+  (`eval.rs:1071-1073`) draws a new seed for the whole path. A branch leaves its parent at 20° to 50°
+  (`eval.rs:1150`): **Scintilla's own hard-coded number**, not an entry's, and no field.
+- **The ends** (`beam_ends`, `eval.rs:966-980`): end A is the holder (`inst.placement.position`); end
+  B is the target (`vfx.to`, a point, or `vfx.to_entity`, that entity's position now, read at every
+  evaluation: `crates/specula/src/vfx.rs`, `aim`), or with none `length` × the holder's scale along
+  the emitter's direction turned by the holder's rotation (the holder's +Y when none is given). Its
+  path's ends are set, not computed (`displace`, `eval.rs:986-1011`): **the last point is end B to
+  the bit, every seed.** An emitter has no offset (the only one is the light's, `effect.rs:400`).
+- **The light** (`effect.rs:394-415`): one an effect, at the holder plus `offset`, its level its
+  flicker times a dimming over `duration` from the effect's start (`Light::level`).
+- **The checks.** `flash.rs` (`flash::flash`, applied by `Effect::parse`, refusing above 3 flashes a
+  second, `MAX_FLASH_HZ`) and `pictura` (the measured check, an author's tool on the caller's thread)
+  judge one instance at the reference view (3 m, 60° high, 1280 × 720: 207.85 px a metre); the
+  engine's watch (`vigil`) sees the drawn frame and only warns; the flash governor (stage 1c) is not
+  built.
 
-### What the sources give, and what they do not
+### What the sources give
 
-- **J13-1** (the flash and its strokes): the channel at 15,000 to 60,000 °F (HyperPhysics, citing
-  Uman), about 50,000 °F (NOAA); peak current "most measurements 5,000-20,000 A", one tower strike
-  of 100,000 A and "over 200,000 A reported" (Uman), 30 kA for an average negative flash and "up to
-  120 kA" for large positive ones (LLNL via Wikipedia); one stroke "less than a millisecond"; a whole
-  flash "on the order of 0.2 seconds" against a median of 0.52 s (Kákona 2023); a cloud-to-ground
-  channel more than 5 km long; continuing current of about 100 A after strokes; and **where it
-  attaches**: "when the downward leader is within roughly 100 yards (about 90 m) of the ground,
-  trees and buildings send up sparks to meet it" (NOAA NSSL). J13's checker verified every row but
-  the megaflash's duration (`J13-lightning-and-thunder.md.verify.md`).
-- **J13, "Sources disagree"**: "Use about 30,000 K as the round figure and the HyperPhysics range
-  for variation"; the 30 kA figure "is the usual engineering median". This heading has no section
-  id, which the schema's grammar asks for (question 2).
-- **J13-3, J13-3a** (thunder): 1 km in about 3 s; Table J13-3a computed at 343 m/s; close thunder
-  tears and cracks, far thunder rumbles.
-- **J12-2**: blackbody colour by temperature; the rows used are 8,000 K (linear 0.765, 0.802,
-  1.000), 10,000 K, 15,000 K, 20,000 K (0.406, 0.536, 1.000, `#ABC1FF`) and 30,000 K (0.361, 0.497,
-  1.000, `#A2BBFF`), the table's last.
-- **R8-C1/C1-2**: a dart leader follows a stroke after about 30 ms; Glassner's system defaults to
-  four flashes 30 ms apart; L3 draws the next bolt to roughly the same path.
-- **R8-C1/C1-3**: the 16° with two meanings: Hill's mean absolute angle between adjacent short
-  segments, independent of height (S3 p. 90), and, on S3's next page, "Hill's value of a 16-degree
-  mean branching angle" (S3 p. 91); L3 and S4 give 16° as a branch's turn from its parent. L2,
-  which would settle it, was not read (review minor 11). Glassner's fine steps 3 to 5 m (mean 3 m);
-  the skeleton's segments get shorter near the ground, so it branches more there; Ribner and Roy's
-  walk adds a downward bias of 1/20 and a 30° cone; Glassner adds wind shear. No ratio of a branch's
-  length to its parent's.
-- **R8-C1/C1-4**: the main channel radiates 3.9 × 10⁵ to 1.3 × 10⁶ W/m; the plasma is a few
-  centimetres across and the thick look is the glow; side channels are dim, with no data; no law of
-  brightness or width along a branch.
-- **R8-C5/C5-2** (WCAG 2.2): a flash is a pair of opposing changes of 10% of relative luminance
-  with the darker under 0.80; content passes with no more than three flashes in any second, or with
-  the flashes together under 0.006 sr (25%) "within any 10 degree visual field"; a saturated red
-  is R/(R+G+B) ≥ 0.8 (Note 3). **R8-C5/C5-4**: the 10° field is 341 × 256 pixels on 1024 × 768.
-  **R8-C5/C5-5** (BT.1702-3): flashes whose leading edges are at least 360 ms apart (50 Hz) or 334
-  ms (60 Hz) "are always acceptable, whatever their brightness or area"; "a run of flashing longer
-  than 5 seconds may be a risk even if it complies". **R8-C5/C5-6** (IRIS): "Extended flash
-  failure: 2-3 flashes per second (4-6 transitions) sustained over any 5 consecutive seconds".
-- **Not filed, said plainly.** Branching statistics (J13, "Not found"; R8-C1, "Not found or not
-  verified"); the number of strokes in a flash (J13: "commonly quoted as 3-5, but not read in an open
-  source"); thunder's loudness against distance; **the striking distance as a function of the peak
-  current, and the share of flashes with more than one ground contact.** The lead recalls an
-  electrogeometric rule of the form r = 10 · I^0.65 m (I in kA) and that a share of flashes have
-  several ground contacts; neither is filed, so neither is typed here as a source: **request
-  R-fulgur-1 to the research side** asks for both, from an open source. The inclination of a
-  channel from the vertical (a lean): not filed.
+- **J13-1:** "Channel air temperature", about 50,000 °F (NOAA); "Channel temperature range",
+  15,000-60,000 °F (HyperPhysics, citing Uman); "Peak current, typical", most measurements 5,000-20,000
+  A, and "Peak current, average negative flash", 30 kA, large positive flashes up to 120 kA; a
+  stroke under a millisecond; a cloud-to-ground channel over 5 km long.
+- **J13-3a:** the flash-to-bang table, computed at 343 m/s (its heading); its rows' first cells ("1
+  s") are too short to cite, so the speed is a calculation from its rows: 10.3 km at 30 s, 343 m/s.
+- **J12-2:** blackbody colour against temperature, linear sRGB, rows 8,000 to 30,000 K (the table's
+  last, `#A2BBFF`). A row's first cell is one word ("30,000"), so the colour is a calculation from the
+  section, not a filed row.
+- **R8-C1/C1-2:** a dart leader follows a stroke after about 30 ms. **R8-C1/C1-3:** "The 16 degree
+  figure", in two readings: Hill's mean absolute angle between adjacent short segments, independent
+  of height (S3 p. 90), and a branch's mean angle from its parent (S3 p. 91, L3, S4); L2, which would
+  settle it, was not read. No ratio of a branch's length to its parent's. **R8-C1/C1-4:** the main
+  channel radiates 3.9 × 10⁵ to 1.3 × 10⁶ W/m (a list item under the one-word label "Wattage:"); the
+  plasma is a few centimetres across and the thick look is the glow; side channels are dim, with no
+  data.
+- **R8-C5/C5-2** (WCAG 2.2): a flash is a pair of opposing changes of 10% of relative luminance; no
+  more than three flashes in any second; "Note 3", a saturated red is R/(R+G+B) ≥ 0.8.
+  **R8-C5/C5-4:** the 10° field is 341 × 256 px on a 1024 × 768 screen at desktop distance, and G176
+  passes any one flashing area under 21,824 px² there, a quarter of it. **R8-C5/C5-5** (BT.1702-3):
+  flashes whose leading edges are 360 ms apart (50 Hz) or 334 ms (60 Hz) are always acceptable; a
+  run over 5 s may be a risk even if it complies. **R8-C5/C5-6** (IRIS): "Extended flash failure",
+  2-3 flashes a second (4-6 transitions) sustained over any 5 consecutive seconds.
+- **Not filed:** branching statistics; the number of strokes in a flash; thunder's loudness;
+  the striking distance, the share of flashes with several ground contacts and a channel's
+  inclination (all in request R-fulgur-1, deferral (iii)).
 
-**Why not the DBM** (R8-C1/C1-1): it solves Laplace's equation after every cell grown (S1's runs:
-5.5 to 10 CPU hours for 900 to 1,600 points), where an entry is composed on a caller's thread under
-a budget and a stroke is evaluated in closed form every frame. The emitter's seeded midpoint
-displacement is kept and held to the one filed statistic it can be held to, Hill's 16°. S1's
-projected dimension of photographs (about 1.34) stays a measure a later test could take (not owed).
+**Why not the DBM** (R8-C1/C1-1): it solves Laplace's equation after every cell grown (5.5 to 10 CPU
+hours for 900 to 1,600 points), where an entry is composed on a caller's thread under a budget and a
+stroke is evaluated in closed form every frame. The emitter's seeded midpoint displacement is kept
+and held to the one statistic it can be held to, Hill's 16°.
 
-### The channel's process, from `jag`
+### One generator, two entries, and where each end is
 
-As round 1 read it (`eval.rs:986-1011`, `displace`; the review found it sound): the main path runs
-from end A to end B in `n = segments`; its ends are set, not computed, so **its last point is end
-B exactly for every seed**. The middle of a span of `k` segments moves by
-`(u₁ p₁ + u₂ p₂) × jag × len × k / n`, `u₁`, `u₂` uniform on (−½, ½) (`u₂ = 0` in the plane
-variant). Every draw is `noise::unit` of a seed and an index, and every sine, root and rounding is
-`dmath`'s, so the same seed gives the same path on every machine (DETERMINISM.md).
+**One composer, `fulgur`** (`specula-effectus/src/entries/fulgur.rs`), draws a discharge between two
+ends, both followed for the line's life. **Two entries**, because a kind is an entry's and an alias
+only sets numbers (`Alias::sets`, `table.rs:181`: `&[(&str, f64)]`, so an alias cannot set a bool; no
+alias here sets one): `lightning`, a `oneshot` (a flash that ends by itself), and `arc`, a `beam` held
+until removed or for `duration`. Every other case is an alias.
 
-- **The turn from `jag`** (first order, the engine's own geometry): at the finest level
-  `E[θ] ≈ 1.530 jag` rad in 3D and `≈ jag` in the plane. The review simulated `displace` over 400
-  seeds (`C:/lv/lanes/rev-fxnum2/1/scratch/turn.py`): 16° comes at `jag` 0.168 in 3D and 0.27 in the
-  plane; at the emitter's largest `jag`, 0.6, the mean turn is 38.8° (3D, 64 segments) and 28.2°
-  (plane). These are not pinned: the table `TURN_OF_JAG` is owed (below). **At what scale** (review
-  minor 11): Hill's angle is of short segments of a real channel, whose fine steps Glassner draws 3
-  to 5 m long (R8-C1/C1-3); here it is applied at the drawn segment, 30 m / 64 = 0.47 m for the
-  default bolt and 1 m / 64 = 1.6 cm for a 1 m arc. That the wiggle is the same at every scale is
-  the engine's own reading of S3's "does not depend on height"; no source measured it under 3 m.
-- **The length from `jag`**: about `(1 + jag²/3)⁶` at 64 segments, 1.061 at `jag` 0.18 by the
-  review's simulation; `LEN_OF_JAG` is owed with the turn.
-- **How far a level moves** (used by the safety relations below): a point made at the level whose
-  spans are `2^j` segments moves within ±`jag × h × 2^(j−1)` of its parents' chord on each axis, `h
-  = len / n`. **Re-seeding only the finest `m` levels moves a point by at most
-  `s_m = jag × h × (2^m − 1)`** (the sum over `j = 1..m`; a point's parents at those levels add
-  their own moves, scaled by at most 1). The coarse levels, and so the line's overall shape, stay.
+**The end offset** (L3: `Beam::rise`, metres): with `rise` above 0, end A stands `rise` above end B
+and the line runs down to it; with `rise` 0, end A is the holder, as today. `lightning`'s
+`from_height` is its `rise`; `arc` has none. Where each end is (sizes at `size` 1; every length below
+is × `size` as drawn):
 
-### One generator, two entries, three settings
+| Name | Is | `rise` | End B, with a target | End B, with none | End A |
+|---|---|---|---|---|---|
+| `lightning` (`thunder`, `strike`) | entry, `oneshot` | `from_height`, 30 | the target, followed, moved by `scatter` | the holder (the place struck: a cue played there, or an entity standing there), moved by `scatter` | end B + `from_height` up the world's +Y, moved sideways by `lean`: always above the place struck |
+| `lightning_shot` | alias of `lightning`: `from_height` 0, `strikes` 1, `width` 0.02, `branches` 1, `branch_depth` 1, `fade_top` 0, `scatter` 0.25 | 0 | the target, moved by `scatter` | `reach` (10 m) along the holder's direction | the holder (the muzzle) |
+| `arc` (`zap`, `electric`) | entry, `beam` | 0 | the target, moved by `scatter` | `reach` (1 m) along the holder's direction | the holder |
+| `lightning_stream` | alias of `arc`: `width` 0.1, `glow` 0.3, `branches` 3, `branch_depth` 2 | 0 | the target (the other caster) | `reach` along the holder's direction | the holder (an entity the game keeps at the caster's hand, until (iv)) |
 
-**One composer, `fulgur`** (`specula-effectus/src/entries/fulgur.rs`), draws **a discharge linked
-between two ends**, both followed through the line's life:
+A `lightning` given `from_height` 0 by its caller is the shot's geometry. **No line is of length 0:**
+with a rise its length is at least `from_height`, and without one and without a target it is
+`reach`, whose range starts above 0. "The holder's direction" is today's (`eval.rs:970-973`): the
+composer gives the emitter no direction, so a line with no target and no rise runs up the holder's
++Y, and a game aims a gun by turning its holder. The values the aliases set are the engine's own (a
+shot is thin, one stroke, from the muzzle at full brightness; a stream is a bolt's width), each said
+in the alias's `about`; `lean` is not set by the shot, since it acts only with a rise.
 
-- **end A** is the instance's placement raised by `from_height` and leaned by `lean`: the holder
-  itself when `from_height` is 0 (a gun, a caster), a point that high above it otherwise (a cloud
-  base over the place struck, which follows the holder if the holder moves);
-- **end B** is the instance's target (`to`, a point, or `to_entity`, followed), or, with none, the
-  holder's own place; moved by `scatter` and `attach` (below);
-- **an end at a named node** is owed (above; question 1).
+**`scatter`** (m, `look`): end B is moved, once a stroke, from the aim `S` (the target, or the
+no-target end above) by a draw across the line: the axis is from the unmoved end A (the holder, or
+`S` raised by `rise`) to `S`. In 3D the point is uniform on the disc of radius `scatter` at right
+angles to the axis, `r = scatter √u₁`, `φ = 2π u₂`; in the plane variant it is uniform on the
+segment across the axis in the drawing plane, `x = scatter (2u₁ − 1)` (review minor 13: the disc's
+law on a segment is not uniform). `u₁`, `u₂` are `noise::unit` of the stroke's path seed, `sin` and
+`cos` `dmath`'s, so the glow on the same schedule lands with its channel. **0 means it strikes the
+target to the bit**: the offset is not applied. Once a stroke, not once a flash: every stroke is
+already a new path (a real flash's strokes share their channel, R8-C1/C1-2, which no drawn stroke
+does), and one law serves both entries. **Why a radius, not an angle:** a game asks "within 2 m of
+the target", the same at any range.
 
-**Two entries, because an alias cannot change a kind.** The table's rule (`table.rs:178-183`):
-an alias is another word for an entry with numbers set (`sets: &[(&str, f64)]`). A flash that
-ends by itself is a `oneshot`; a bolt held until removed is a `beam` that loops; a kind is the
-entry's, and so are its ranges: a oneshot's strokes are at most three, 0.40 s apart, and a loop's
-restrikes at least 1.05 s apart (S1, S5). So there are two entries over one composer and one set of
-constants, and every other case is an alias that sets numbers:
+**`lean`** (deg, `look`: it orients what is drawn; no source measured it), with a rise only: each
+stroke's end A moves sideways by `rise × tan λ`, `λ` uniform in [0, `lean`], `φ` uniform round the
+vertical (in the plane variant, left or right in the plane), from the stroke's path seed. At 20° a 30
+m line's top moves at most 10.92 m and its length grows to 31.93 m (calc3.out).
 
-| Setting (the owner's case) | Name | Is | Numbers it sets |
-|---|---|---|---|
-| Sky to ground | `lightning` (aliases `thunder`, `strike`) | entry, `oneshot` | its defaults: `from_height` 30, `strikes` 2, `lean` 20, `fade_top` 0.15, `branches` 3, `branch_depth` 2, `width` 0.1 |
-| A lightning gun at a target, a shot | `lightning_shot` | alias of `lightning` | `from_height` 0, `strikes` 1, `width` 0.02, `branches` 1, `branch_depth` 1, `lean` 0, `fade_top` 0, `scatter` 0.25 |
-| A small electric arc between two contacts | `arc` (aliases `zap`, `electric`) | entry, `beam` (a loop) | its defaults: `width` 0.003, `glow` 0.05, `branches` 0, `restrike` 1.5 |
-| Two casters' sustained bolt | `lightning_stream` | alias of `arc` | `width` 0.1, `glow` 0.3, `branches` 3, `branch_depth` 2 |
+**A parameter is never a mode in disguise:** `from_height` 0 is a rise of 0, `scatter` 0 a radius of
+0, each the quantity at 0.
 
-A gun's shot is a oneshot spawned once a shot: a gun that fires again spawns again, and how fast it
-may fire is the several-at-once relation's (S6), not the entry's. The duel is `lightning_stream`
-with the meeting point (below). **`arc` stays an entry only as the loop**: a small arc is the same
-discharge at other numbers, so it is not a thing of its own; the entry is named `arc` because that
-is the word for a sustained discharge between two points, and the casters' bolt is its alias. The
-values the aliases set are the engine's own (they frame the case: a shot is thin, one stroke, from
-the muzzle; a stream is a bolt's width), each said in the alias's `about`. `lightning_shot` leaves
-`thunder` on: close thunder is a crack (J13-3), which suits a shot (whether `Alias::sets` can set a
-bool is not checked: it is not needed). An alias's setting of an argument that arrives with L3
-(`branch_depth`, `lean`, `fade_top`, `scatter`) arrives with it.
+### The line's life: strokes, shapes and brightness
 
-**A parameter is never a choice of mode in disguise:** `from_height` 0 is a channel of height 0
-above the holder, `scatter` 0 a disc of radius 0, `attach` 0 a striking distance of 0; each is the
-quantity at 0, not a switch.
+- **A stroke is a new shape and one flash.** Each stroke is a birth of the channel's emitter with a
+  new path seed (as today). Its alpha rises to its peak at birth, falls over `alpha.decay` (0.08 s) to
+  `alpha.between` of the peak and holds that level flat to the stroke's end; the glow is the same
+  curve on the same schedule; **the light follows the channel** (L3: `Light::follows`), its level the
+  channel's curve and its place the channel's end B, so it changes only when the channel does. Every
+  stroke lives as long as the gap to the next, so the line is linked from its first stroke to its
+  last, and steady between strokes (a continuing current, J13-1, drawn as a flat glow). The last
+  stroke ends from `between` to nothing at the end of its life.
+- **`lightning`:** `strikes` strokes, born 0.40 s apart, each living 0.40 s; nothing else changes
+  (its `reshape` is 0). Round 2's shorter last tail (0.12 s) is gone (review minor 12): one emitter
+  has one lifetime range, drawn at random per particle (`eval.rs:1055`), and a second emitter for the
+  last stroke would need a second glow and be judged apart by `flash.rs`. So a flash lasts `strikes` ×
+  0.40 s (0.80 s at the defaults, where J13-1's median is 0.52 s): the safety's gap, not nature's (a
+  dart leader follows after about 30 ms, R8-C1/C1-2), said in the entry's `about`.
+- **`arc`:** a restrike every `restrike` seconds (`P`), each a stroke as above, living until the next;
+  between restrikes the whole path takes `n − 1` new shapes at even times `q = P / n` apart, with
+  `n = max(1, ⌊P / 0.55⌋)`, at the steady level (Scintilla's `reshape`, written so that it never
+  takes an extra shape: S5). So a held line is random during its life at the rate the flash rule
+  allows when every change of it is counted together.
+- **Every stroke's timing is held at any `size`:** the composer's Froude scaling (`edit::froude`,
+  `edit.rs:98-150`, which scales lifetimes, rates and bursts' times by √`size`) leaves a beam
+  emitter's times alone and scales its lengths (`rise`, `scatter`, `length`) by `size` (L5). Without
+  it, an `arc` at `size` 0.1 would restrike every 0.32 s.
 
-### Where it lands: `scatter` and `attach`
+**Realism, as numbers.**
 
-**`scatter` (m, `look`): a radius about the aim.** End B is moved by a point uniform on the disc of
-radius `scatter` across the line at end B (the plane through B perpendicular to A→B; in the plane
-variant, the segment of that disc in the drawing plane): `r = scatter √u₁`, `φ = 2π u₂`, `u₁`, `u₂`
-from `noise::unit` of the instance's seed and the flash's index, `sin` and `cos` from `dmath`.
-**Why a radius and not an angle:** a game asks "within 2 m of the target", which is the same at any
-range; an angle about the direction makes a bolt between two duellists 30 m apart miss by metres
-and one at 2 m by centimetres, and the miss a game wants is the game's choice of aim, which it can
-make itself. **0 means it always hits its target, to the bit** (the owner's words of 2026-11-24):
-the disc is not applied at all, so the end is the target's position, as today. The offset is drawn
-once **a flash** for `lightning` (its strokes share their ground contact: a dart leader follows the
-channel before it, R8-C1/C1-2, J13-1's stages) and once **a restrike** for `arc` (each restrike is a
-new channel). Default 0 (`Own`: the owner's rule is the default); range 0 to 50 m (`Own`: more than
-the default bolt's height, so a strike "in general direction" can land anywhere a scene shows).
-
-**`attach` (m, `physical`): the striking distance.** When it is above 0, end B is not the aim but
-the first thing the leader would meet: from the leader's tip at height `attach` above the aimed
-point (after `scatter`), the end is the point of any collider within distance `attach` of the tip
-that is nearest to the tip; when the ground below the aim is nearest (it is at exactly `attach`),
-the end is the aim. So a tall thing near the aim takes the strike, as J13-1's attachment describes.
-`means`: `Filed { file: "J13", section: "J13-1", row: "within roughly 100 yards (about 90 m) of the
-ground" }`, the distance at which things send up sparks to meet the leader. Default 0 (`Own`: the
-game aims; a strike that goes elsewhere by default would break the owner's "struck at their
-targets"); range 0 to 90 m (`range_from`: J13-1, the same row). **Owed:** `lightning.law.striking_distance`
-(m, the striking distance as a function of `current`, and the share of flashes with more than one
-ground contact; by request R-fulgur-1, then a text): when it is filed, `attach`'s default may become
-an `Auto` from `current`. **Not designed here:** where the query of the physics world runs and
-when. It must run once a flash, at the tick the flash starts, so that the end is a function of the
-world at that tick (F2), bounded, and off the engine thread if it walks (AGENTS rule 15); build item
-L8 is that text first. **Until L8, `attach` is not an argument** (it arrives with its query), so
-no corner of today's table reaches it.
-
-### The line's life: strokes, re-seeding and brightness
-
-The owner's line is linked for its life and random in appearance during it. As numbers:
-
-1. **A stroke is a new coarse shape and one brightening.** Each stroke is a birth of the channel's
-   emitter with a new path seed (as today). Its brightness rises to its peak in one frame and falls
-   over `lightning.strokes.decay` to `lightning.strokes.between` of the peak, and holds that level
-   steadily until the next stroke (a continuing current, J13-1, drawn as a steady glow: no other
-   rise or fall). The last stroke falls to nothing over `lightning.strokes.tail`. So the line is
-   linked, visible and steady between its strokes, and each stroke is exactly one flash (one rise,
-   one fall, S2).
-2. **Between strokes, only the finest level changes** (`reshape_levels` 1, `lightning.channel.reshape_levels`):
-   the stroke's coarse shape is kept and the finest level of the main path is re-seeded at a named
-   rate (`lightning.channel.fine_reshape`, owed), moving each finest point by at most
-   `s₁ = jag × len / segments` (above). Branches keep their stroke's shape and root on points of the
-   coarser levels (even indices), so a re-seed does not move them. Brightness does not change at a
-   re-seed.
-3. **Large changes of brightness (a stroke's light, a whole-bolt flicker) are at most 3 a second**
-   (S1, S5); a loop's restrikes are at most one in any second (S5).
-
-**What the emitter must gain** (build item L3): `reshape_levels` (0 = the whole path, as today; 1
-or 2 = only the finest levels re-seeded, with branch roots on coarse points), a brightness at
-strokes (the decay and the `between` level are already the colour and alpha curves over a stroke's
-life, so nothing more for that), a **light pulse a stroke** (`Light::duration` dims one pulse from
-the effect's start, `effect.rs:405-406`), and the fields of "Realism" and of the meeting point
-below. **What `flash.rs` must gain** (build item L4): the band-per-level term, S4.
-
-**Until L3 and L4 exist**, the entries may do only what today's emitter and check allow:
-`lightning.channel.reshape` is 0 (one shape a stroke: a whole-path reshape would move the coarse
-shape between strokes, which reads as strokes with no light), the light is one pulse over the first
-stroke (fewer flashes, not more), and every argument that needs a missing field is absent from the
-table until its field lands (said in the entry's notes; no corner reaches it).
-
-### Realism, as numbers (review minor 13)
-
-- **Branches that branch again:** `branch_depth` (count, `look`, 1 or 2): at depth 2 every branch
-  has `lightning.branch.children` (2) branches of its own, leaving its middle (as the trunk's leave
-  the trunk's), each `lightning.branch.length` (0.3) of its parent's length, at
-  `lightning.branch.width` (0.6) of its parent's width there and `lightning.branch.brightness` (0.5)
-  of its parent's brightness there: the same ratios a level, so length, width and brightness fall
-  geometrically with depth. Particles a stroke (`Beam::particles`, extended):
-  `64 + 3 × 32 = 160` at depth 1 and `160 + 3 × 2 × 16 = 256` at depth 2 at the defaults; at the
-  corner of 8 branches and depth 2, `64 + 8 × 32 + 16 × 16 = 576` (calc.out); a glow on the same
-  path doubles it. The drawn length a flash check counts becomes
-  `len × (1 + B × bl × (1 + c × bl))`: 1.9 and 2.44 times the main path at the defaults.
-- **The top fades in, never ends abruptly:** `fade_top` (ratio, `look`): the main path's brightness
-  rises from 0 at end A to full at this share of its length (emitter field `fade_from`). 0.15 for
-  the sky (it comes out of the cloud base), 0 for a gun or a caster (it leaves the muzzle or the hand
-  at full brightness).
-- **A lean, so bolts are not vertical on average:** `lean` (deg, `look`: it orients what is drawn,
-  no source measured it): each flash's end A is moved sideways by `from_height × tan(λ)` at azimuth
-  `φ`, with `λ` uniform in [0, `lean`] and `φ` uniform round the vertical (in the plane variant, left
-  or right), drawn from the instance's seed by `dmath` (emitter field `lean`). At 20°, the most a 30
-  m bolt's top moves is 10.9 m, and its span grows to 31.9 m (calc.out). R8-C1/C1-3's downward bias
-  and wind shear say a channel is not straight down; they give no angle, so 20 is the engine's own.
-- **The stroke gap is safety's, not nature's** (said in the entry's `about`): real strokes follow
-  each other after about 30 ms (R8-C1/C1-2); drawn, they are 0.40 s apart (S1), so a flash reads as
-  slower pulses than a real one.
-- **A width that stays visible at distance:** the drawn width is at least
-  `lightning.channel.min_width` of the view's height (1.5 pixels at 720 lines; emitter field
-  `min_px` and the particle shader, build item L6). At the reference projection a 0.1 m bolt is 2.1
-  px at 30 m, 1.0 px at 62 m and 0.2 px at 300 m (calc.out): under a pixel it breaks into a dotted
-  line. **How it meets the checks:** `pictura` already draws any particle narrower than
-  `MIN_TEXELS × TEXEL` = 1.5 × 8 = 12 px at 12 px and at full brightness (`pictura.rs:72-74`), so
-  a floor under 12 px changes nothing it measures; `flash.rs` takes the width as
-  `max(width × ppm, floor)` in S3 and S4 (L6); the governor sees the drawn width.
+- **Branches that branch again:** `branch_depth` (1 or 2): at 2 every branch has
+  `channel.branch_children` (2) of its own, each `branch_length` (0.3) of its parent's length,
+  `branch_width` (0.6) of its width and `branch_brightness` (0.5) of its brightness: the same ratios
+  a level, so all three fall geometrically with depth. A stroke draws `64 + B × 32 + B × 2 × 16`
+  particles at depth 2 (256 at the defaults, 576 at 8 branches), and its glow 64 more (the glow has no
+  branches); two strokes alive at one instant at the corner are 1,280, under `[vfx] max_per_effect`'s
+  1,500 (calc3.out).
+- **The top comes out of the cloud:** `fade_top` (ratio): the main path's brightness rises from 0 at
+  end A to full at this share of its length (L3: `Beam::fade_from`). 0.15 for the sky; 0 for a shot,
+  which leaves the muzzle at full brightness.
+- **Not vertical on average:** `lean`, above.
 
 ### `lightning` (oneshot): sky to ground, and the shot
 
-Parts: the channel (beam particles), its glow (a wide faint emitter on the same schedule, so it
-shares the path: VFX.md, "Beams"), a light pulse a stroke, a scorch decal, the thunder (owed a text:
-W6, next section), and the `strike` behaviour when asked (stage 10).
+Parts: the channel (beam particles), its glow (a wide faint beam emitter on the same schedule, so
+the same path and ends), and its light (following the channel). The scorch, the thunder's sound and
+the `strike` behaviour are later items ("Also left out", below).
 
 **Arguments.** Source tags as `effectus_get` prints them (1(e)); `means` for each physical one.
 
-| Argument | Unit | Nature | Default (source) | Range (range_from) | `means` |
+| Argument | Unit | Nature | Default (source) | Range (`range_from`) | `means` |
 |---|---|---|---|---|---|
-| `from_height` | m | look | 30 (own: the part of a channel a scene shows; a real one is over 5 km, J13-1, never drawn whole) | 0 .. 300 (own: 0 is the holder itself; 300 the most a scene frames) | |
-| `temperature` | K | physical | 30,000 (J13 "Sources disagree": "Use about 30,000 K as the round figure"; question 2) | 8,589 .. 30,000 (calc: J13-1's 15,000 °F, (15,000 − 32) × 5/9 + 273.15 = 8,589 K; J12-2's last row, 30,000 K; 60,000 °F, 33,589 K, lies past J12-2) | the channel's air temperature, J13-1 "Channel temperature range" |
-| `power` | W/m | physical | 7.12 × 10⁵ (calc: √(3.9 × 10⁵ × 1.3 × 10⁶), R8-C1/C1-4's two figures) | 3.9 × 10⁵ .. 1.3 × 10⁶ (R8-C1/C1-4: "3.9 x 10^5 to 1.3 x 10^6 W/m") | the main channel's radiated power a metre, R8-C1/C1-4 |
-| `current` | kA | physical | 30 (J13-1: "30 kA") | 5 .. 120 (J13-1: "most measurements 5,000-20,000 A"; "up to 120 kA"; J13-1's 100,000 A tower strike lies inside; its "over 200,000 A reported" is left out, a report of an extreme and not a range of flashes, and the current drives only the strike's amount) | a stroke's peak current, J13-1 "Peak current, average negative flash" |
-| `strikes` | count | physical | 2 (own) | 1 .. 3 (limit: the three-flash rule, effectus decision 5) | `Unsourced`: the strokes of one flash, which no open source filed gives (J13, "Not found"); on the unsourced list; request R-fulgur-1 asks for it |
-| `turn` | deg | physical | 16 (R8-C1/C1-3: "the mean absolute angle between adjacent short segments is about 16 degrees") | 0 .. 38 (own, provisional: the review's simulation at `jag` 0.6, 38.8°; replaced by `TURN_OF_JAG`'s last row); **narrowed** when `plane`: 0 .. 28 (own, provisional: 28.2°) | Hill's mean absolute angle between adjacent segments, R8-C1/C1-3 (its other reading, a branch's angle, is not taken: question 4) |
-| `scatter` | m | look | 0 (own) | 0 .. 50 (own) | |
+| `from_height` | m | look | 30 (own: the part of a channel a scene shows; a real one is over 5 km, J13-1) | 0 .. 300 (own: 0 is no rise, the shot's geometry; 300 the most a scene frames) | |
+| `reach` | m | look | 10 (own: a gun's line with no target, as far as a scene's near action) | 0.1 .. 300 (own) | |
+| `temperature` | K | physical | 30,000 (calc: J13-1 "Channel air temperature", (50,000 − 32) × 5/9 + 273.15 = 28,033 K, to one significant figure, as J13's own advice rounds it) | 8,589 .. 30,000 (calc: J13-1 "Channel temperature range"'s 15,000 °F is 8,589 K; J12-2's last row is 30,000 K, and 60,000 °F, 33,589 K, lies past it) | `Filed { J13, J13-1, "Channel air temperature" }` |
+| `power` | W/m | physical | 7.12 × 10⁵ (calc: √(3.9 × 10⁵ × 1.3 × 10⁶), R8-C1/C1-4's two figures) | 3.9 × 10⁵ .. 1.3 × 10⁶ (calc: R8-C1/C1-4's two figures in order; L3 prints them high to low) | `Calculated`: the main channel's radiated power a metre, R8-C1/C1-4 (question 2) |
+| `strikes` | count | physical | 2 (own) | 1 .. 3 (calc: R8-C5/C5-2's three flashes in any second; a stroke is one flash, S2, and three fit in 0.80 s, S1) | `Unsourced`: no filed source gives the strokes of a flash (J13); `lightning` is on the unsourced list for it |
+| `turn` | deg | physical | 16 (`Filed { R8-C1, C1-3, "The 16 degree figure" }`, in Hill's reading) | 0 .. `turn_of_jag`'s last 3D row (about 38.8°); **narrowed** when `plane`: 0 .. its last plane row (about 28.2°) (own: L5's simulation; the review's 400 seeds gave the figures in brackets) | Hill's mean absolute angle between adjacent segments, `Filed { R8-C1, C1-3, "The 16 degree figure" }`; its other reading, a branch's angle, is not taken |
+| `scatter` | m | look | 0 (own: the owner's "always struck at their targets") | 0 .. 50 (own: more than the default line's height) | |
 | `width` | m | look | 0.1 (own: the glow's width, not the plasma's few centimetres, R8-C1/C1-4) | 0.005 .. 1 (own) | |
-| `branches` | count | look | 3 (own: no filed statistic, J13 and R8-C1) | 0 .. 8 (limit: `MAX_BEAM_BRANCHES`) | |
-| `branch_depth` | count | look | 2 (own: branches of branches read as lightning, a fishbone does not) | 1 .. 2 (own: the particle cost, 576 a stroke at the corner) | |
+| `branches` | count | look | 3 (own: nothing filed) | 0 .. 8 (limit: `MAX_BEAM_BRANCHES`) | |
+| `branch_depth` | count | look | 2 (own: branches of branches read as lightning, a fishbone does not) | 1 .. 2 (own: 640 particles a stroke with its glow at the corner) | |
 | `lean` | deg | look | 20 (own) | 0 .. 45 (own) | |
 | `fade_top` | ratio | look | 0.15 (own) | 0 .. 0.5 (own) | |
-| `thunder` | bool | choice | true (own) | | |
-| `scorch` | bool | choice | true (own) | | |
 
-`size`, `intensity`, `seed`, `sound`, `volume`, `light` and `plane` are every entry's. `jag` is no
-argument: it is derived from `turn` and reported as a measure (1(d)). `scatter`, `branch_depth`,
-`lean` and `fade_top` arrive with L3's fields; `attach` with L8.
+`size`, `intensity`, `seed`, `light` and `plane` are every entry's (no `sound` or `volume`: no sound
+part). `jag` is no argument: it is `turn` through `turn_of_jag`, reported as a measure (1(d)).
+**What the physical arguments drive:** `temperature`, the channel's, glow's and light's colour (J12-2's
+linear sRGB, interpolated linearly in 1/T between the two nearest rows: the engine's own choice);
+`power`, brightness, the emissive and the light's intensity × `power` / 7.12 × 10⁵ × `intensity`
+(linear: radiated power at one colour and one geometry; at the default `power` they are the pinned
+constants below); `strikes`, that many strokes; `turn`, `jag`.
 
-**What the physical arguments drive.** `temperature` → the channel's and the light's colour: J12-2's
-linear sRGB interpolated linearly in 1/T between the two nearest rows (the engine's own choice; the
-review checked that between 20,000 and 30,000 K any other choice moves a channel by under 0.045).
-`power` → brightness: emissive and light level × `power / 7.12 × 10⁵` × `intensity`, linear
-(luminance is proportional to radiated power at one colour and one geometry), from the owed
-`lightning.law.channel_glow` at the default. `current` → the `strike` behaviour's amount (stage 10)
-and nothing else (no filed relation ties it to light or thunder). `strikes` → that many strokes.
-`turn` → `jag` by `TURN_OF_JAG`.
+**A colour given** (question 3 of round 2, answered by the review): the role `core` given by the
+caller, else the project palette's `core` for the family `lightning`, else `temperature`'s colour, in
+that order, by the colour rule (effectus decisions, 2026-11-28: a stop the caller gave is drawn as
+given). The `colour` measure says which in its `outside`, and `flash_class` reads the colour as drawn.
 
-**A colour given** (review minor 7): the channel's colour role (`core`) and a palette's `lightning_*`
-colour override `temperature`'s colour, by the colour rule (effectus decisions, 2026-11-28: a stop
-the caller gave is drawn as given). Then `temperature` drives nothing drawn, and the `colour`
-measure's drawn value is the given colour with `outside` saying so. This sets the colour two ways,
-which schema 1(h) forbids for numbers: question 3.
-
-**Named constants** (`lightning.<part>.<field>`, the field as Scintilla names it).
+**Named constants** (`<entry>.<part>.<field>`, the part the emitter's name, `light` or `law`, the
+field as Scintilla's format names it, a curve's key after its field).
 
 | Constant | Value | Unit | Source |
 |---|---|---|---|
-| `lightning.strokes.gap` | 0.40 | s | calc: R8-C5/C5-5's 360 ms between leading edges, plus one frame at 25 frames a second (40 ms): a stroke shown a frame late and the next on time are still 0.36 s apart on the screen at any frame rate of 25 a second or more (calc.out: 0.40 − 1/25 = 0.360; at 60 Hz 0.383, above BT.1702's 0.334) |
-| `lightning.strokes.tail` | 0.12 | s | calc: J13-1's median flash, 0.52 s, less one gap: with the default two strokes a flash lasts 0.52 s |
-| `lightning.strokes.decay` | 0.08 | s | own: a stroke lasts under a millisecond (J13-1); its fall on the screen is the eye's, two thirds of the tail |
-| `lightning.strokes.between` | 0.25 | ratio of a stroke's peak | own: a continuing current follows strokes (J13-1, about 100 A) but no luminance is filed; a quarter keeps the line linked and visible, and its fall from 1 to 0.25 is the stroke's one falling transition (0.75 of the peak: a change of 0.1 of luminance or more whenever the peak is above 0.134) |
-| `lightning.channel.segments` | 64 | count | own: Scintilla's most; S4 lets only 64 segments re-seed their finest level freely (16 cannot: S4's table); Glassner's 3 m step (R8-C1/C1-3) cannot be met at a game's distances by any count |
-| `lightning.channel.reshape_levels` | 1 | count | calc: S4 at the reference view, R8-C5/C5-2's area clause: one level's band changes 1,387 pixel-luminances in a 10° field, two levels' 4,161, against 1,800 |
-| `lightning.channel.reshape` | 0 | /s | own, provisional: until L3 and L4, one shape a stroke. Replaced by the owed `lightning.channel.fine_reshape` |
-| `lightning.channel.taper`, `lightning.channel.brightness_end` | 1, 1 | ratio | own: the main channel carries the stroke whole; L3 gives it one class of brightness (R8-C1/C1-4) |
-| `lightning.channel.roughness` | 0 | ratio | own: Hill's angle is the channel's whole wiggle at its scale |
-| `lightning.channel.min_width` | 0.00208 | ratio of the view's height | own: 1.5 pixels at 720 lines (1.5 / 720): a line under a pixel breaks into dots |
-| `lightning.branch.from` | 0.3, 0.9 | fraction of the main path from end A | own, from R8-C1/C1-3's words (segments shorten near the ground, so it branches more there); a branch that leaves in the last tenth is too short to read |
-| `lightning.branch.length` | 0.3 | ratio of the parent's length | own: no ratio is filed (R8-C1/C1-3); under a third keeps a branch subordinate |
-| `lightning.branch.angle` | 20, 50 | deg | own: the beam lane's choice, hard-coded today (`eval.rs`, `stroke`), so that a branch leaves further than the channel's own wiggle (question 4) |
-| `lightning.branch.width` | 0.6 | ratio of the parent's width | own: Scintilla's `BRANCH_WIDTH` was chosen by eye; a branch reads thinner than its parent |
-| `lightning.branch.brightness` | 0.5 | ratio of the parent's | own: L3 draws side channels dim and found no data (R8-C1/C1-4) |
-| `lightning.branch.taper` | 0 | ratio at the tip | own: L3's "tapering brightness" (R8-C1/C1-4), no law filed: linear to nothing |
-| `lightning.branch.children` | 2 | count | own: branches of a branch at depth 2 |
-| `lightning.scorch.radius` | 0.5 | m | own: 10.4 px from 30 m at the reference projection (0.5 / 0.0481, calc.out) |
-| `lightning.sound.speed` | 343 | m/s | J13-3a: "sound at 343 m/s" |
-| `lightning.law.turn_first_order` | 1.530, 1.0 | rad of mean turn per unit `jag` (3D, plane) | own, provisional, calculated from the displacement's geometry (`(√2 + ln(1 + √2)) / 6 = 0.3826`, × 4): what the composer reads until `TURN_OF_JAG` is pinned. Replaced by the owed `lightning.law.turn_of_jag` |
+| `lightning.channel.bursts.time` | 0.40 × k | s (k, the stroke's index) | calc: R8-C5/C5-5's 360 ms between leading edges plus one frame at 25 frames a second (40 ms): 0.40 − 1/25 = 0.360 on the screen at 25 Hz, 0.367 at 30, 0.383 at 60 (calc3.out) |
+| `lightning.channel.lifetime` | 0.40 | s | own: a stroke lives until the next is born, so the line stays linked |
+| `lightning.channel.alpha.decay` | 0.08 | s | own: a stroke is under a millisecond (J13-1); its fall on the screen is the eye's |
+| `lightning.channel.alpha.between` | 0.25 | ratio of the peak | own: a continuing current follows strokes (J13-1) but no luminance is filed; a quarter keeps the line visible |
+| `lightning.channel.reshape` | 0 | /s | own: three strokes are the three flashes a second allows (S1), so no shape changes within one |
+| `lightning.channel.segments` | 64 | count | own: Scintilla's most, the finest path a stroke draws within the particle count above |
+| `lightning.channel.taper`, `.brightness_end` | 1, 1 | ratio | own: the main channel carries the stroke whole (R8-C1/C1-4 gives it one class of brightness) |
+| `lightning.channel.roughness` | 0 | ratio | own: Hill's angle is the channel's whole wiggle |
+| `lightning.channel.branch_from` | 0.3, 0.9 | share of the main path from end A | own, after R8-C1/C1-3's words (segments shorten near the ground, so it branches more there) |
+| `lightning.channel.branch_length` | 0.3 | ratio of the parent's length | own: no ratio is filed (R8-C1/C1-3); under a third keeps a branch subordinate |
+| `lightning.channel.branch_width` | 0.6 | ratio of the parent's width | own: a branch reads thinner (the beam lane's value by eye, kept) |
+| `lightning.channel.branch_brightness` | 0.5 | ratio of the parent's | own: side channels are dim, with no data (R8-C1/C1-4) |
+| `lightning.channel.branch_taper` | 0 | ratio at the tip | own: "tapering brightness" (R8-C1/C1-4), no law filed: linear to nothing |
+| `lightning.channel.branch_children` | 2 | count | own: branches of a branch at depth 2 |
+| `lightning.glow.branches` | 0 | count | own: the glow lies on the main path (its particle cost) |
+| `lightning.law.sound_speed` | 343 | m/s | calc: J13-3a's rows, computed at 343 m/s: 10.3 km at 30 s is 343.3 m/s |
+| `lightning.law.turn_of_jag` | 13 rows × 2 | deg | own: pinned by L5, which simulates `displace` at 64 segments over seeds 0..1023 at `jag` 0 to 0.6 by 0.05, in 3D and in the plane, and takes the mean absolute angle between adjacent segments; `jag` is read from it by linear interpolation. The review's 400 seeds give 16° at `jag` 0.168 (3D) and 0.27 (plane), 38.8° and 28.2° at 0.6 |
+| `lightning.channel.emissive`, `lightning.glow.size`, `lightning.glow.alpha`, `lightning.light.intensity`, `lightning.light.range` | pinned by L5 | ratio; ratio of the channel's width; ratio; ratio; m | own: set by L5 against a picture check at the reference exposure (the screen's brightness depends on the game's exposure, LIGHT.md, and L3 of R8-C1 did not use the real power because it washes the image out), the pictures kept and looked at by a model that did not take them; each constant's source names that record |
 
-**Owed** (no composer and no measure reads them; 1(b)):
-
-| Owed | Unit | What | By |
-|---|---|---|---|
-| `lightning.law.turn_of_jag` | deg | the mean absolute turn between adjacent segments of the composed main path, at `jag` 0 to 0.6 by 0.05 (13 rows), over seeds 0..1023, at 64 segments, in 3D and in the plane variant; replaces `lightning.law.turn_first_order`, and its last rows become `turn`'s range ends (replacing 38 and 28) | L5 |
-| `lightning.law.len_of_jag` | ratio | the drawn main path's length over its straight length, the same rows and seeds | L5 |
-| `lightning.law.channel_glow` | ratio (emissive at the default `power`) | the channel's brightness: the screen's depends on the game's exposure (LIGHT.md), and L3 did not use the real power because it washes the image out (R8-C1/C1-4); set against the picture check at the reference exposure, with the pictures kept | L5 |
-| `lightning.glow.width`, `lightning.glow.alpha` | ratio of the channel's width; ratio | the glow emitter's width and opacity (the thick look is the glow, R8-C1/C1-4), set with `channel_glow` | L5 |
-| `lightning.light.range` | m | the light pulse's range, set with `channel_glow` | L5 |
-| `lightning.channel.fine_reshape` | /s | the rate at which the finest level is re-seeded between strokes: at most 5 a second under today's count (S3), and more where L4's term and the measured check agree it is not a change (S4); replaces `lightning.channel.reshape` | L4 |
-| `lightning.law.striking_distance` | m | the striking distance against `current`, and the share of flashes with several ground contacts | request R-fulgur-1, then a text |
+**Nothing is owed.** Each number round 2 owed is pinned by the item that builds the entry (review
+minor 8: pinned or owed, not both), or went with a deferral (`fine_reshape` with (i), the striking
+distance with (iii), the path's length factor with (i), whose band measure alone read it). So there is
+no `Owed` row and no `_provisional` constant, and nothing reads one.
 
 **Measures** (closed form, before composing; given at `size` 1, drawn as the composer draws).
 
-| Measure | Unit | Formula | Given at the defaults | Drawn | Source |
+| Measure | Unit | Formula | At the defaults (`lightning_shot`) | Drawn | Source |
 |---|---|---|---|---|---|
-| `jag` | ratio | `turn` through `TURN_OF_JAG` (until it is pinned, `turn / 1.530` in rad) | 0.183 by the first order; 0.168 by the review's simulation | = given | calc: R8-C1/C1-3, the displacement's geometry |
-| `channel_m` | m | `from_height / cos λ × LEN_OF_JAG(jag)`, a `Range` over λ in [0, `lean`] | about 30 × 1.06 to 31.9 × 1.06: 31.8 .. 33.8 (first order) | × `size` | own (the emitter's geometry) |
-| `drawn_m` | m | `channel_m × (1 + 0.75 B bl (1 + 0.75 c bl))` (a branch is ½ to 1 of its longest, ¾ on average) | 31.8 × 1.98 = 63 .. 33.8 × 1.98 = 67 | × `size` | own |
-| `flash_s` | s | `(strikes − 1) × gap + tail` | 0.52 (one stroke 0.12, three 0.92) | = given; `outside`: the strokes' timing is held at any `size` (S1) | calc: J13-1, R8-C5/C5-5 |
-| `flashes` | count | `strikes` | 2 | = given | |
-| `power_w` | W | `power × channel_m` | 2.3 × 10⁷ (at 31.8 m) | × `size` | calc: R8-C1/C1-4 |
-| `colour` | colour | J12-2 at `temperature`, 1/T between rows | `#A2BBFF` | the role's colour when one is given (`outside` says so) | J12-2 |
-| `flash_class` | class of `small`, `general`, `red` | `red` when the drawn channel's R/(R+G+B) ≥ 0.8 (R8-C5/C5-2, Note 3); else `general` when a stroke's `Coverage::onset` (a share of the view) is at least 0.0039, the WCAG area as a share of the reference view: 0.25 × 120² / (1280 × 720) (R8-C5/C5-2, C5-4); else `small` | `general` | as drawn | R8-C5/C5-2 |
-| `thunder_delay(d)` | `At`: d in m, value in s | `d / 343`, d the listener's distance to the channel's nearest point; points d = 100, 343, 1,000, 3,000, 10,000 m (own: J13-3a's span) | 0.292, 1.0, 2.915, 8.746, 29.155 s | = given | J13-3a |
-| `rumble(D)` | `At`: D in m, value in s | `(√(D² + H²) − D) / 343`, H = the drawn channel's height, heard from D along the ground: how long its sound takes to arrive whole; points D = 0, 10, 100, 1,000 m (own) | 0.0875, 0.063, 0.0128, 0.0013 s at H = 30 | H × `size` | calc: J13-3a's speed; J13-3's cause |
+| `jag` | ratio | `turn` through `turn_of_jag` | about 0.168 | = given | own (L5's simulation) |
+| `channel_m` | m | with `from_height` above 0: `from_height / cos λ`, a `Range` over λ in [0, `lean`]; with 0: `reach` | 30 .. 31.93 (10) | × `size`; `outside`: with a target and no rise the length is the distance to the target, the world's | own (the ends' geometry) |
+| `power_w` | W | `power × channel_m` | 2.14 × 10⁷ .. 2.27 × 10⁷ (7.12 × 10⁶) | × `size` | calc: R8-C1/C1-4 |
+| `flash_s` | s | `strikes × 0.40` | 0.80 (0.40) | = given; `outside`: the timing is held at any `size` | calc: R8-C5/C5-5 |
+| `flashes` | count | `strikes` | 2 (1) | = given | |
+| `colour` | colour | J12-2 at `temperature`, 1/T between rows | `#A2BBFF` | the order of "A colour given", said in `outside` | calc: J12-2 |
+| `flash_class` | class of `small`, `general`, `red` | `red` when the drawn `core` has R/(R+G+B) ≥ 0.8; else `general` when `light` is on with a range of at least 0.434 m (its area at the reference view, capped at the view by `flash.rs`'s `light_of`, is then 2.775% of it or more), or when the line's area at the reference diagonal, drawn width × 207.85 × 1,468.6 px, is 2.775% of the view or more (a width of 0.0838 m); else `small` | `general` (`general`) | as drawn | calc: R8-C5/C5-2 ("Note 3", its first condition; the second, a chromaticity difference over 0.2, is not asked, which is stricter), R8-C5/C5-4: 0.25 × 341 × 256 / (1024 × 768) = 0.027751, G176's 21,824 of 786,432 px² |
+| `thunder_delay(d)` | `At`: d in m, value in s | `d / 343`, d the listener's distance to the line's nearest point; points d = 100, 343, 1,000, 3,000, 10,000 m (own: J13-3a's span) | 0.292, 1.0, 2.915, 8.746, 29.155 | = given | calc: J13-3a |
+| `rumble(D)` | `At`: D in m, value in s | `(√(D² + ℓ²) − D) / 343`, ℓ = `channel_m`'s least, heard from D at right angles to the line through end B: how long its sound takes to arrive whole; points D = 0, 10, 100, 1,000 m (own) | 0.0875, 0.0630, 0.0128, 0.0013 (0.0292, 0.0121, 0.0015, 0.0002) | ℓ × `size` | calc: J13-3a's speed; J13-3's cause |
 
 `flash_class` at the library's own colours is never `red`: over `temperature`'s range the channel's
-R/(R+G+B) is at most 0.287 linear (at 8,589 K, interpolated between J12-2's 8,000 and 10,000 K rows,
-calc.out), under 0.8. A caller's or a palette's red makes it `red`, and the caller's measured check
-judges that composition (the effectus decisions' colour rule). The governor is given the class as
-drawn, never a promise. The rumble says what a drawn channel cannot give: a 5 km channel (J13-1)
-heard from 3 km spreads its sound over 8.3 s; the thunder's recipe is owed (W6).
+R/(R+G+B) is at most 0.287 linear (at 8,589 K, `#DBE3FF`, calc3.out). A caller's or a palette's red
+makes it `red`, and the caller's measured check judges that composition. The governor is given the
+class as drawn, never a promise.
 
-### `arc` (a loop): the small arc and the casters' bolt
+### `arc` (a held line): the small arc and the casters' bolt
 
-A discharge held between end A and end B until removed (or for `duration`). Its strokes are
-**restrikes**: every `restrike` seconds a new coarse shape with one brightening, as a stroke of
-`lightning` is; between them the line glows steadily at `arc.strokes.between` and only its finest
-level changes. The same composer, the same constants under `arc.` where they differ.
+A discharge held between end A and end B until removed or for `duration`. Its strokes are
+restrikes; between them its whole shape changes at the slots of S5. The same composer, its constants
+under `arc.` where they differ.
 
-| Argument | Unit | Nature | Default (source) | Range (range_from) | `means` |
+| Argument | Unit | Nature | Default (source) | Range (`range_from`) | `means` |
 |---|---|---|---|---|---|
-| `temperature` | K | physical | 30,000 (own: lightning's channel, J13, for want of an arc's: the library files no arc) | 8,589 .. 30,000 (calc: as `lightning`'s) | the channel's temperature, J13-1 "Channel temperature range" |
-| `turn` | deg | physical | 16 (own: lightning's 16°, R8-C1/C1-3, taken for a spark; no arc's is filed) | 0 .. 38; narrowed when `plane`: 0 .. 28 (own, provisional, as `lightning`'s) | the mean turn between adjacent segments, R8-C1/C1-3 |
-| `restrike` | s | look | 1.5 (own) | 1.05 .. 10 (calc: R8-C5/C5-6's extended clause allows under 4 transitions a second sustained; one restrike is 2; at most one in any one-second window needs a period over 1 s, plus one frame at 25 frames a second: 1.04, taken as 1.05) | |
+| `reach` | m | look | 1 (own: an arc between two contacts) | 0.05 .. 30 (own) | |
+| `temperature` | K | physical | 30,000 (calc: as `lightning`'s; the library files no arc's temperature, so a lightning channel's is taken) | 8,589 .. 30,000 (calc: as `lightning`'s) | `Filed { J13, J13-1, "Channel air temperature" }` |
+| `turn` | deg | physical | 16 (`Filed { R8-C1, C1-3, "The 16 degree figure" }`, taken for a spark: no arc's is filed) | as `lightning`'s, narrowed the same | as `lightning`'s |
+| `restrike` | s | look | 1.5 (own) | 1.0 .. 10 (calc: S5, `P + 0.08` ≥ 1 + 1/25 needs `P` ≥ 0.96, R8-C5/C5-2 and C5-6; 1.0 keeps 0.04 s over it) | |
 | `width` | m | look | 0.003 (own) | 0.0005 .. 0.3 (own) | |
-| `glow` | m | look | 0.05 (own: 10 px at 3 m, 207.85 px a metre) | 0 .. 0.3 (own) | |
+| `glow` | m | look | 0.05 (own: 10 px at 3 m) | 0 .. 0.3 (own) | |
 | `branches` | count | look | 0 (own: one channel between two contacts) | 0 .. 8 (limit) | |
 | `branch_depth` | count | look | 1 (own) | 1 .. 2 (own) | |
 | `scatter` | m | look | 0 (own) | 0 .. 5 (own: an arc lands near its contact) | |
 
-`size`, `intensity`, `seed`, `sound`, `volume`, `light`, `plane` and `duration` are every loop's.
-**The glow lies on the path** (review minor 13: round 1's glow lay straight): it is a second beam
-emitter on the restrikes' schedule with the same `segments`, `jag`, `reshape` and `reshape_levels`,
-so it takes the same path (VFX.md, "Beams").
+`size`, `intensity`, `seed`, `light`, `plane` and `duration` (L5 gives `duration` to a `beam` as to a
+`loop`: `table.rs:217`, `compose.rs:408`). Constants as `lightning`'s under `arc.`, except:
+`arc.channel.bursts.interval` is `restrike` and `arc.channel.lifetime` is `restrike` (arguments, not
+constants); `arc.channel.alpha.between` 0.5 (own: a held arc reads as steadily lit; the fall from 1 to
+0.5 is still one transition); `arc.channel.reshape` 0.55 s, the least time between two shapes, from
+which the field is written as `⌊1000 n / P⌋ / 1000 − 0.001` a second with `n = max(1, ⌊P / 0.55⌋)`
+(calc: S5, R8-C5/C5-6); `arc.glow.size` is `glow`; pinned by L5 as `lightning`'s:
+`arc.channel.emissive`, `arc.glow.alpha`, `arc.light.intensity`, `arc.light.range`; `turn_of_jag` is
+`lightning.law.turn_of_jag`, shared. `arc` has no `power` and no thunder: nothing filed gives an
+arc's.
 
-Constants as `lightning`'s, named `arc.<part>.<field>`, except: `arc.channel.segments` 64 (own: S4
-needs 64; round 1's 16 cannot re-seed its finest level freely); `arc.strokes.decay` 0.08 s and
-`arc.strokes.between` 0.5 (own: a held arc reads as steadily lit; the fall from 1 to 0.5 is still
-one transition); `arc.light.flicker` at most 2.8 changes a second by at most a half (own: as
-`welding`'s, `sparks.rs`, under the rule); `arc.channel.reshape` 0 (own, provisional), replaced by
-the owed `arc.channel.fine_reshape` (by L4), which before L4 is at most `floor(2 × restrike) /
-restrike` a second (S5: 2.0 at the default, 1.90 at 1.05 s). Owed as `lightning`'s:
-`arc.law.channel_glow`, `arc.glow.alpha`, `arc.light.range` (L5); `TURN_OF_JAG` and `LEN_OF_JAG` are
-`lightning.law.*`, shared.
+Measures: `jag`, `colour` and `flash_class` as `lightning`'s (at the defaults: about 0.168, `#A2BBFF`,
+`general` with its light; `small` with `light` off, its line 916 px against 25,575); `channel_m` =
+`reach` (1 m; the same `outside`); `restrikes_per_s` = 1 / `restrike` (0.667); `shapes_per_s` = `n /
+restrike` (1.333: `n` = 2 at 1.5 s).
 
-Measures: `jag`, `colour`, `flash_class` (as `lightning`'s); `restrikes_per_s` (= 1 / `restrike`;
-0.667 at the default); `channel(L)` (`At`: L, the straight distance between the ends, in m; value
-`L × LEN_OF_JAG(jag)` in m; points 0.1, 1, 3, 10, 30 m, own: an arc's span to a duel's; drawn × 1,
-the ends are the world's).
+### Safety
 
-### Two bolts that meet
+Written against the engine's checks as they are coded. The reference view (`flash.rs:46-49`): 3 m,
+60°, 1280 × 720, 207.85 px a metre, the diagonal 1,468.6 px. A stroke and a new shape are counted as
+`flash.rs` counts them (a transition is a change of the summed signal that turns, `changes`,
+`flash.rs:277-313`; a new shape is a transition over the band the path sways in, `beam_shapes`,
+`flash.rs:697-773`).
 
-The duel: two casters, each sending a bolt at the other, meeting between them. **One instance draws
-it**: `lightning_stream` on caster A, `to_entity` caster B, and a **meeting point** given on the
-component: `vfx.meet` (a ratio 0 to 1, the share of the way from A to B; absent, the bolt runs end
-to end as any `arc`). Then the entry draws two bolts, A to M and B to M, `M = A + meet × (B − A)`,
-each its own path seed, and at M a **knot**: a bright point of `arc.knot.radius` = 2 × `width`
-(own) with the arc's steady light, and the `sparks` entry's emitter thrown from M (own rate, under
-its own check).
-
-- **Who is winning is the game's.** The game keeps each caster's number (a strength) and writes
-  `meet`; for two strengths `s_A`, `s_B` the natural rule is `meet = s_A / (s_A + s_B)`, so the
-  stronger pushes the knot towards the weaker (2 against 1: two thirds of the way to B). The effect
-  takes the number and decides nothing.
-- **`meet` is read at every evaluation, not composed**, as `to` and `to_entity` are: hashed only
-  when present, so worlds without it hash as before; a change of it never recomposes (a composition
-  is made once per key, and a number written every tick would make a key every tick). It moves when
-  the game writes it; the effect does not ease it (Scintilla is a closed form of time and keeps no
-  history: easing is the game's).
-- **What the emitter must gain** (L3): the component field `meet`, and a beam emitter's `half`
-  (`a` from end A to M, `b` from end B to M).
-- **Safety:** near M both bolts' finest levels change in one 10° field: S4 with `k` = 2 counts them
-  (2,774 against 1,800, calc.out), so in a duel the fine re-seed runs at the count's rate (S5's
-  bound before L4) unless L4's measurement says otherwise.
-- **Not designed:** what is drawn when `meet` reaches 0 or 1 (one bolt reaches a caster: the game's
-  event, the effect draws a bolt end to end); three or more casters; a sound for the knot; the
-  knot's push on bodies.
-
-### Safety, in on-screen pixels
-
-Written against the engine's two checks as they are. **The reference view** (`flash.rs:46-49`,
-`pictura.rs:65-68`): 3 m, 60° high, 1280 × 720, so `ppm` = 207.85 px a metre at 3 m, `P` = 12 px a
-degree, a 10° field `F` = 120 px, the view's diagonal 1,468.6 px (7.066 m). The WCAG area within a
-10° field is 0.25 × F² = 3,600 px (R8-C5/C5-2, C5-4); `flash.rs`'s smallest change that counts is
-half of it, 1,800 pixel-luminances (`significant_change()`, `flash.rs:82-85`). The watch's frame
-fails when its failing 32-px cells cover 0.25 × 341 × 256 / (1024 × 768) = 2.775% of the view, 25,575
-px at 1280 × 720 (`vigil.rs:28-37`). On another display, `P` is its lines over its field in degrees,
-and every pixel figure below scales with `P` (S6 is written in `P`).
-
-- **S1. The count.** A oneshot's strokes are at most 3 (`strikes`), their leading edges at least
-  `lightning.strokes.gap` = 0.40 s apart: any one second holds at most three flashes (R8-C5/C5-2,
-  clause 1, whatever their area), and on the screen at any frame interval up to 40 ms they stay 0.36
-  s apart (BT.1702's spacing, R8-C5/C5-5). Not 0.38 s (review minor 12's other choice): it holds
-  for frames up to 20 ms, and the reference device may draw slower. Not strokes on whole frames:
-  which frames are presented is the display's timing, and an effect's time is the world's (F2).
-  Holds at every corner by construction: no clamp.
-- **S2. One flash a stroke.** Over a stroke the channel's luminance (colour × alpha × emissive) and
-  its light each have one maximum and no other, and the `between` level is flat; held at every
-  corner by the composer's curves. A whole-bolt flicker is not drawn.
-- **S3. Shapes, as `flash.rs` counts them today** (`beam_shapes`, `flash.rs:697-773`): every new
-  shape of a visible jagged beam is a transition over its whole band, so a beam may take at most 6
-  new shapes a second (`floor((ceil(s) + 1) / 2) ≤ 3`; the tests at `flash.rs:974-978` refuse 7 at
-  any width). With a stroke's life `T` and a reshape rate `r`, a stroke takes `ceil(r T)` shapes
-  (none counted when `r T < 1`): for `lightning` (3 strokes within a second, `T` = 0.40) `r` ≤ 2 / T
-  = 5 a second gives 6 shapes and 3 flashes; 5.1 gives 9 and 5 (calc.out). **Today the entries set
-  `r` = 0** (constants above): 3 shapes, 2 flashes by this count.
-- **S4. The fine band (what `flash.rs` must gain, L4).** A re-seed of the finest `m` levels moves a
-  point by at most `s_m = jag × h × (2^m − 1)` on the screen, `h` the on-screen segment length. It
-  changes at most `A_m = min(w + s_m, 2 s_m) × ℓ_F × k × v` pixel-luminances in one 10° field,
-  where `w` is the drawn width (at least the floor), `ℓ_F = √2 F × LEN_OF_JAG` = 169.7 × 1.06 = 180
-  px the most path one field holds, `k` the paths whose fine levels change in that field, and `v`
-  the peak luminance a pixel (at most 1). **A re-seed whose `A_m` is under 1,800 at every length
-  from the diagonal down is not a new shape; any other is counted as S3 counts.** At the diagonal,
-  64 segments (`h` = 22.95 px), `jag` 0.168, `m` = 1, `k` = 1: `s₁` = 3.86 px, band 7.71 px, `A₁` =
-  1,387: not a change. `m` = 2: 4,161, counted; `k` = 2 (the duel's knot): 2,774, counted; 16
-  segments, `m` = 1: 5,548, counted; the largest `jag` that passes at 64 segments, `m` = 1, `k` = 1,
-  is 0.218 (calc.out). So `turn` above about 20° makes the fine re-seed count: **the composer clamps**
-  `fine_reshape` to S3's rate where S4 counts it (a clamp leaves a note, not the flash-repair note;
-  the corner test holds the clamp). This term reads R8-C5/C5-2's area "within any 10 degree visual
-  field" where `flash.rs` today takes the whole drawn length: it is a model of its own, measured
-  before it is trusted (L4), and the review found today's rule 5 to 12 times stricter than R8-C5.
-- **S5. A loop, sustained.** IRIS fails 4 to 6 transitions a second sustained over any 5 seconds
-  (R8-C5/C5-6), and BT.1702 calls a run over 5 s a possible risk (C5-5). A loop's restrikes are one
-  brightening each (2 transitions): `restrike` > 1 s + one frame keeps any one-second window to one
-  of them. Its new shapes, `s = ceil(r × restrike) / restrike` a second, give `ceil(s) + 1`
-  transitions a window by S3's count; 3 at most needs `s` ≤ 2, so before L4 `r ≤ floor(2 ×
-  restrike) / restrike` (2.0 at 1.5 s, 1.90 at 1.05 s; calc.out). Its light wavers at most 2.8
-  changes a second by at most a half (the `welding` rule).
-- **S6. Several at once (the governor's, not the entry's).** In the drawn frame, at the real camera:
-  (a) **light pulses** across all bolts in view are at most 3 in any second, or each one past the
-  third is dimmed so its change is under 0.1 of relative luminance (R8-C5/C5-2): `flash.rs`'s
-  `light_of` caps a light's area at the view, so every stroke's light is a whole-view flash, and two
-  default `lightning`s started 0.18 s apart give four in a second (review (c)); (b) **thin lines in
-  one 10° field add their changing areas**: `Σᵢ min(wᵢ + sᵢ, 2 sᵢ) × ℓᵢ × vᵢ < 0.125 (10P)²` (1,800
-  at `P` = 12), with `ℓᵢ` the path of line `i` inside the field; past it, their shape changes in that
-  field are counted together and held to 6 a second; (c) **sustained**: no field holds 4 or more
-  transitions in every second of a 5-second run (S5's clause across instances); (d) **repeated
-  shots**: a gun's shots are instances, so shots a second × strokes a shot are held by (a).
-  A camera nearer than 3 m makes `h` and `s_m` larger on the screen (a 30 m bolt seen from 5 m has
-  58 px segments), which only the drawn frame shows.
+- **S1. The count.** A oneshot's strokes are at most 3 (`strikes`), their leading edges 0.40 s
+  apart: any second holds at most three flashes (R8-C5/C5-2, whatever their area), and on the screen
+  at any frame interval up to 40 ms they stay at least 0.36 s apart (BT.1702's spacing, R8-C5/C5-5).
+  Not strokes on whole frames: which frames are presented is the display's timing, and an effect's
+  time is the world's (F2). In `flash.rs`'s summed timeline, three strokes are six transitions within
+  0.88 s: three flashes, the most it passes. Holds at every corner and every `size`, by construction.
+- **S2. One flash a stroke, no flicker.** Over a stroke the channel's luminance (colour × alpha ×
+  emissive), the glow's and the light's each have one maximum, at its birth, and are flat after
+  `alpha.decay` until the stroke ends; the light has no `flicker` and no `duration` (refused beside
+  `follows`, L3). At a stroke's end the line steps to the next stroke's peak (that stroke's own rise)
+  or, for the last, to nothing (the same fall continued, not a transition). So a stroke is two
+  transitions, its rise and its fall, in the sum and in any one pixel. Held by the composer's
+  curves at every corner.
+- **S3. Shapes, as `beam_shapes` counts them today** (as coded, `beam_shapes_per_s`,
+  `flash.rs:756-773`; a beam is refused at 7 shapes a second at any width, `flash.rs:974-978`).
+  `lightning`: `reshape` 0, so a stroke is one shape; 3 strokes are 3 shapes, `⌊(3 + 1)/2⌋` = 2
+  flashes (2 strokes: 1). `arc`: `1/P` births a second, each taking `⌈r P⌉ = n` shapes, so `n / P ≤ 1 /
+  0.55 = 1.82` shapes a second and `⌊(2 + 1)/2⌋` = 1 flash, at every `restrike` (calc3.out: 1.0, 1.05,
+  1.1, 1.2, 1.5, 1.7, 3.3 and 10 s each give 1).
+- **S4.** Deferred with (i): no fine re-seed is drawn, so none is counted.
+- **S5. A held line, every change counted together** (review finding 5). In any one second the
+  `arc`'s restrikes' transitions, its new shapes and its light's changes are counted as one series.
+  Over a period `P`: the restrike's rise at its birth and its fall `d` = 0.08 s later (2), then `n − 1`
+  new shapes `q = P / n` apart (1 each), the last a whole `q` before the next restrike; the light
+  follows the channel and has no change of its own (S2; the welding light's 2.8 Hz waver is not
+  taken). The gaps between successive transitions are `d`, `q − d`, then `q` (`n − 1` times); with
+  `n` = 1, `d` and `P − d`. **Any three successive gaps add to at least `2q` when `n` ≥ 2, and to at
+  least `P + d` when `n` = 1.** By the choice of `n`, `q` ≥ 0.55 s, so four successive transitions are
+  at least 1.10 s apart from first to last (`n` ≥ 2), or 1.08 s (`n` = 1, `P` ≥ 1.0). On the screen
+  each is shown at most one frame late, 40 ms at 25 Hz: still at least 1.04 s. **So any one-second
+  window holds at most three transitions: at most one flash in any second, and never the four a
+  second that IRIS's extended failure sustains** (R8-C5/C5-6, over 5 s or any run), nor BT.1702's
+  long run of flashing (C5-5). **Rounding** (the review's `P` = 1.05, 1.2, 1.7): the composer writes
+  `reshape` as `⌊1000 n / P⌋ / 1000 − 0.001`, so `r P ≤ n − 0.001 P` and `⌈r P⌉ = n` in `f32` (no extra
+  shape just before a restrike, as `1.905 × 1.05 = 2.00025` gave in round 2), and each shape comes a
+  little late, which only lengthens the gaps before it. Checked over `restrike` 1.000 to 10.000 by
+  0.001 in `f32` (calc3.out): `⌈r P⌉ = n` at all 9,001 values; the least span of four transitions is
+  1.0800 s (`n` = 1, `P` = 1.0) and 1.0904 s with `n` ≥ 2 (`P` = 9.901), 1.04 and 1.05 s on the
+  screen. With `r = n / P` and no margin, 837 of those values take an extra shape (the seed L5's test
+  catches). At the defaults (1.5 s): `n` = 2, `q` = 0.75 s, `r` = 1.332, the least span 1.50 s.
+  `lightning` is not held: its strokes are S1, and a game that repeats it is S6's.
+- **S6. Several at once: the governor's** (stage 1c; "Budgets and safety"). In the drawn frame, at
+  the real camera, summed over every instance: (a) **light pulses**: at most three in any second,
+  each past the third dimmed so that its change is under 0.1 of relative luminance (R8-C5/C5-2),
+  because `flash.rs`'s `light_of` caps a light's area at the view, so every stroke's light counts over
+  the whole view (two default `lightning`s 0.18 s apart rise at 0, 0.18, 0.40 and 0.58 s: four in a
+  second, the review's case (c) of round 1); (b) **changing areas**: the new shapes and strokes of
+  every line in view, summed **over the whole view**, as the effectus decisions keep the governor's
+  sums (2026-11-28: stricter than the standard's 10° field, until the governor's own design reasons
+  otherwise), against a threshold read **in the viewer's 10° field**, as R8-C5/C5-4 gives it: 341 ×
+  256 px on 1024 × 768, which the watch reads as 0.25 × 341 × 256 / (1024 × 768) = 2.775% of the view
+  (25,575 px at 1280 × 720, `vigil.rs:28-37`); never in the camera's degrees, which a narrow camera
+  (a zoom) would shrink with no change to the viewer's eye (review finding 4); (c) **sustained**: the
+  view never holds four or more transitions in every second of a five-second run (R8-C5/C5-6;
+  C5-5's 5 s), a loop's restrikes dimmed first; (d) **repeated shots**: a gun's shots are instances,
+  held by (a) to (c). What the governor's own threshold is (the watch's 2.775%, or half of it as
+  `flash.rs` halves its own) is its design's.
 
 **Which check governs.** The entry is held to both `flash.rs` (at `Effect::parse`: a refusal named
-`photosensitive`) and the measured check (a caller's spawn, and the library's tests over every
-corner), at the reference view, one instance. Where they differ, **the stricter governs**, because
-both must pass: today that is `flash.rs`'s S3 for shapes. After L4, S4 decides whether a fine
-re-seed counts in `flash.rs`, and the measured check must also pass at the same corners; where it
-fails and S4 passes, the measured check governs and `fine_reshape` is lowered to what it passes
-(the reason: it draws the frame; `flash.rs` models it). A first estimate of the measured check
-(`pictura` draws the line 12 px wide; a fine move of `d` px changes about `2 d ℓ` pixels of a
-32-px cell crossed over ℓ = 32 to 45 px, and a cell's pattern transition needs a quarter of its
-1,024 pixels, so `d` ≥ 2.8 to 4 px; the fine moves are at most 7.7 px and their difference between
-two re-seeds averages a third of that): it would pass at `m` = 1 — **an estimate, not run**; L4
-measures it. S1, S2, S3, S4 and S5 are the entry's check; S6 is the governor's.
+`photosensitive`) and the measured check, at the reference view, one instance; both must pass, so
+the stricter governs. By S3 and S5 `flash.rs` reads these entries at 1 or 2 flashes, so the measured
+check is the one that can fail; a corner it fails is refused at a spawn with its figure, or the
+entry's range is narrowed (the effectus decisions, 2026-11-28). **Where the measured check runs**
+(review minor 10): at the defaults, over eight seeds, in the ordinary suite (`tests.rs:754`); at
+the corners **only in the ignored test beside it**, which L5's batch runs; and at a spawn **library
+defaults are exempt** (`effectus_compose.rs:446-450`), which is sound only because the defaults test
+holds them.
 
-**At every corner** (review finding 5), relation by relation: S1 and S2 hold by construction; S3
-holds because the entries set `r` by formula; S4 is a clamp of `fine_reshape`; S5 holds by
-`restrike`'s range and the clamp of `r`; `turn` takes its narrowed ends under `plane` (L1's
-`corners()`). No relation of this section refuses a corner of its own box, so the whole-table tests
-take every corner as they are, through the unguarded path (below).
+**At every corner** (round 1's finding 5): S1 and S2 hold by construction; S3 by `reshape` 0 and the
+`arc`'s formula; S5 by `restrike`'s range and `n`'s formula, with no clamp; `turn` takes its narrowed
+ends under `plane` (L1's `corners()`). No relation refuses a corner of its own box.
 
-### Not shown before the governor, enforced
+### Not shown before the governor, enforced (L2)
 
-**`lightning` and `arc` refuse to compose until the flash governor (stage 1c) exists.** An entry
-gains `flashes_by_design: bool` (true for these two); while the crate's `GOVERNOR` constant is
-false, the public `compose` (and so every spawn, set, preview, `vfx_check` and project effect file
-whose `from` is one of them) answers a structured error, `governor_missing`, with the entry, the
-stage that lifts it (`1c`) and the sentence "lightning flashes by design; it is not drawn before the
-flash governor holds the frame". `effectus_list` and `effectus_get` still answer its numbers. The
-crate's whole-table tests compose through `compose_unguarded` (crate-private), so every corner is
-still held. A test holds the refusal through `compose`, a spawn and a project file; **its seeded
-fault is the refusal removed**, and the test fails. Stage 1c sets `GOVERNOR` true in the commit that
-builds the governor. A raw Scintilla effect with a beam is not the library's and is not refused:
-only the governor can guard what is drawn (effectus decisions, 2026-11-25).
+**`lightning` and `arc` are refused until the flash governor (stage 1c) exists, by every public
+path, and still answer their numbers.** An `Entry` gains `flashes_by_design: bool` (true for these two,
+and so for their aliases and for a project file `from` either); the crate gains `pub const GOVERNOR:
+bool = false` and the named predicate `pub fn refused_until_governor(e: &Entry) -> bool`
+(`e.flashes_by_design && !GOVERNOR`). Where:
+
+- **`specula-effectus`:** `compose` and `compose_unrepaired` (`compose.rs:293`, `:308`, both public)
+  answer `ComposeError { code: "governor_missing", field: "effect", message }`, the message naming
+  the entry, stage 1c, and "lightning flashes by design; it is not drawn before the flash governor
+  holds the frame"; a crate-private `compose_unguarded` composes without the check.
+  `catalogue::describe` (`catalogue.rs:135-136`, `effectus_get`) composes through
+  `compose_unguarded` for the `cost` and answers the entry's numbers (arguments, sources, measures,
+  cost, the paste, which it says is refused until stage 1c) as for any entry; for a flagged entry it
+  **never hands back the composed effect, decal or sound, `full` included**: in their place
+  `"composed": "governor_missing"` with the sentence. A project file `from` a flagged entry composes
+  through `compose` (`project.rs:175`) and is refused by it.
+- **The engine:** `effectus::check` (`effectus.rs:406`, a write's check of names and ranges, which
+  never composes) refuses a flagged name, alias or project file with the code `governor_missing`
+  (one flag read), so an agent's and a module's writes are refused alike, at the write, whenever it
+  runs (F2); `compose_now` (`effectus_compose.rs:49` and `:59`) keeps `governor_missing` as its own
+  code instead of folding it into `invalid_effect_args`.
+- **Tests:** `tests.rs`'s own import (`tests.rs:5`) takes `compose_unguarded as compose`, one line, so
+  every whole-table test still composes the flagged entries at every corner; the test crate
+  `tests/sound.rs` walks `entries().iter().filter(|e| e.parts.sound && !refused_until_governor(e))`
+  (today the two have no sound, so nothing changes until W6 gives `lightning` one, and that sound is
+  then tested inside the crate through `compose_unguarded`); `effectus.rs:801` spawns every entry
+  but a flagged one and asserts each flagged one is refused `governor_missing`;
+  `effectus_tools.rs:187-191` keeps "no error", `cost` and `world_spawn` for every entry and adds,
+  for a flagged one, that `full` holds no `effect` and says `governor_missing`.
+
+Stage 1c sets `GOVERNOR` true in the commit that builds the governor. A raw Scintilla effect with a
+beam is not the library's and is not refused: only the governor can guard what is drawn (effectus
+decisions, 2026-11-25). **What L2 can test before L5:** no flagged name is in the table until L5, so
+L2's crate half is held at L2 by a flagged test entry in `tests.rs` (a `static Entry`, `fire`'s
+fields with `flashes_by_design` true: `Entry::make` is `pub(crate)`, so only the crate can build one),
+and its engine half (`check`, `compose_now`, the two engine tests) is written in L2 and first meets a
+flagged name in L5's batch (question 1).
+
+### Deferred, each to a text of its own
+
+- **(i) "Lightning's fine re-seed".** What it must settle: re-seeding only the finest `m` levels of a
+  line between its strokes, with branches rooted on coarse points; the term `flash.rs`'s
+  `beam_shapes` would need so that such a re-seed is not a new shape when its band is under the
+  significant change; that term's field, read in the viewer's field as S6 reads it; `k` lines in one
+  field; and the path's length factor (`len_of_jag`) its band uses. **What the review found**
+  (finding 1): in 3D `displace` moves a midpoint along two axes (`eval.rs:1003-1006`), so its move on
+  the screen is up to √2 × `jag` × the segment (`sway_per_m`, `effect.rs:179-183`, already says √2):
+  at the defaults (64 segments, `jag` 0.168, `m` = 1, at the reference diagonal) `A₁` = 1,961 against
+  1,800, counted; the largest `jag` left uncounted is 0.154 (about 14.7°, under the default 16°); in
+  the plane variant 16° is `jag` 0.27 and `A₁` = 2,231, counted (passing only below about 13°). So at
+  the defaults the fine re-seed would be clamped to S3's rate in both variants: the term buys nothing
+  until the measured check says otherwise, and the text is written only with that measurement.
+- **(ii) "Two bolts that meet".** What it must settle: an emitter placed at the meeting point M (the
+  knot and the sparks thrown from it); what a line drawn in halves is when `vfx.meet` is absent; the
+  halves' path seeds (a seed is the schedule's, never the emitter's, `eval.rs:1040-1045`, so the
+  halves share a path unless the half is hashed in); the count of two lines' new shapes near M, which
+  `beam_shapes` cannot see since it judges each emitter alone (`flash.rs:587-589`) and `meet` is not
+  composed, so a clamp for duels must hold for every `arc` and `lightning_stream`; `meet` at 0 or 1;
+  three casters (finding 6). Until then: two `lightning_stream`s, each with `to` a point the game
+  writes, held together by S6.
+- **(iii) "Where a strike attaches".** What it must settle: research request **R-fulgur-1** (the
+  strokes of a flash; the striking distance against the peak current, which the lead recalls in the
+  form `r = 10 · I^0.65` m with I in kA, not filed; the share of flashes with several ground
+  contacts; and a channel's inclination from the vertical, which would source `lean`), each from an
+  open source; then `attach`, the end at the first thing the leader would meet, a physics query once
+  a flash at the tick it starts (F2), bounded, off the engine thread when it walks (rule 15). **What
+  the review found** (minor 7): J13-1's row is "Where it attaches", and its 90 m is one typical
+  height, not a bound.
+- **(iv) "An end at a named node".** To be written soon: a caster's hand is the owner's own case.
+  What it must settle: which pose an end reads (the animation player keeps each bone's model-space
+  transform every update, `specula-anim` `play.rs:1263`; the ragdoll reads world bone poses,
+  `crates/specula/src/physics/ragdoll.rs:962-965`; the nerve's nodes, NERVUS.md, `vinculum`), read
+  in world space at every evaluation, deterministically, on which thread; and what is drawn when the
+  bone or the skeleton is gone (as a target that is gone: the beams dropped). **What the review
+  found** (minor 16): the poses are there; nothing anchors an effect to them yet, so the deferral is a
+  choice.
+- **(v) "A line's width on the screen".** What it must settle: a floor on a beam's drawn width in
+  `particle.vert` (and its `.spv`, compiled by hand), so that a line under a pixel does not break into
+  dots (a 0.1 m line is 2.1 px at 30 m, 1.0 px at 62 m and 0.2 px at 300 m at the reference
+  projection: round 2's figures); its value (round 2 proposed 1.5 px at 720 lines, own); `flash.rs`
+  and `pictura` taking the larger of the width and the floor; the window check.
+
+**Also left out** (not deferrals of this text): the **scorch** (a decal is placed at its entity,
+`component.rs:302`, so a mark at end B needs a decal placed elsewhere: a later item); the
+**thunder's sound** (W6, the next section's build list), with `thunder`, `sound` and `volume`, which
+arrive with it; the **`strike` behaviour** (stage 10), with `current`, its only reader, whose rows are
+written now so that the stage takes them as they stand: default 30 kA (`Filed { J13, J13-1, "Peak
+current, average negative flash" }`), range 5 .. 120 kA (calc: J13-1 "Peak current, typical"'s 5,000
+A and "Peak current, average negative flash"'s 120 kA; the first row's 100,000 A tower strike lies
+inside, its "over 200,000 A reported" is a report of an extreme), `means` the same filed row.
 
 ### The build list
 
-One coder an item. "Before the merge" means coded on this branch before the effects lane is merged
-with the working line: `specula-effectus` does not exist on the working line, so an item touching
-only it adds no conflict; Scintilla's `effect.rs`, `eval.rs` and `flash.rs` carry the effects lane's
-open review findings, and wait.
+One coder an item, in the order L1, L2, L3, L5. L4 and L6 of round 2 went with (i) and (v), L8 with
+(iii); L7 is stage 1c, the governor, in "Budgets and safety". The names are kept so that the reviews'
+references still find them. "Before the merge" means coded on this branch before the effects lane is
+merged with the working line.
 
-| Item | Files | Tests, each with its seeded fault | Depends on | Before the merge |
+| Item | Files | Tests, each with a seed that fails it | Depends on | Before the merge |
 |---|---|---|---|---|
-| **L1. The schema's parts lightning needs** | `specula-effectus/src/table.rs` (`Narrowed`; `Value::At`, `Class`, `Colour`), `catalogue.rs` (their printing, 1(e)), `args.rs` (a value outside a narrowed range refused naming the choice), `tests.rs:27-43` (`corners()` sets a narrowed argument to its narrowed ends when the choice is on; today it sets the static ends, which a narrowed range then refuses, and `holds` unwraps that) | a value in the static range but outside the narrowed one is refused with the choice named (seed: compare with the static range); `corners()` gives the narrowed ends with `plane` on (seed: the static ends: the corner test panics); `At` prints each point with both units, at most 8 (seed: 9 points accepted); `Class` refuses a word outside its list (seed: no check); `Colour` prints `#rrggbb` (seed: a byte off) | the schema's item A | yes |
-| **L2. Not shown before the governor** | `specula-effectus/src/table.rs` (`flashes_by_design`), `compose.rs` (`governor_missing`, `compose_unguarded`), `lib.rs` (`GOVERNOR`) | `compose`, a spawn's caller check and a project file `from` a flagged entry answer `governor_missing` (seed: the refusal removed); the whole-table tests still compose the entry at every corner (seed: the tests through `compose`: they fail) | none | yes |
-| **L3. The beam's missing fields** | `specula-scintilla/src/effect.rs` (`reshape_levels`, `fade_from`, `branch_depth`, `branch_children`, `lean`, `scatter`, `half`, a light per burst), `eval.rs` (`displace` seeded by level, branch roots on coarse points, `beam_ends` with `scatter`, `lean`, `half`; the light's pulses), `component.rs` (`vfx.meet`, hashed only when present), VFX.md | every older effect evaluates bit for bit (`the_built_in_effects_evaluate_exactly_as_before`; seed: `reshape_levels` 0 read as 1); a fine re-seed leaves every coarse point where it was over 256 seeds (seed: re-seed every level); the last point is the target exactly over 1,000 seeds with `scatter` 0 (seed: the disc applied at 0); `scatter` ends lie within the radius and their mean square is `R²/2` to 1% over 4,096 seeds (seed: `r = R u`); a light pulse at each burst, dark between (seed: one pulse); a world without `meet` hashes as before (seed: always hashed) | the effects lane's review findings closed | no |
-| **L4. The fine band in `flash.rs`, measured** | `specula-scintilla/src/flash.rs` (`beam_shapes`: S4, with `reshape_levels`, depth-2 `drawn_length`, the width floor), `pictura.rs` (the same fields drawn) | the 64-segment, `m` 1, `jag` 0.168 bolt at the diagonal re-seeded 24 a second passes (seed: drop the `(2^m − 1)`: it passes `m` 2 too, which a second assertion refuses); `m` 2 at 24 a second is refused (seed: count the field's length as the whole drawn length divided by 10); the tests at `flash.rs:974-994` unchanged (seed: none needed: they are today's); the measured check run at S4's corners, each figure reported beside S4's verdict, and `fine_reshape` pinned to the lower | L3 | no |
-| **L5. `lightning` and `arc`** | `specula-effectus/src/entries/fulgur.rs`, `entries/mod.rs`, the doc table's rows | every argument, constant, owed row and measure above as data; `TURN_OF_JAG` and `LEN_OF_JAG` computed over seeds 0..1023 and equal to the pinned rows (seed: a row moved by 1°); `turn`'s range ends from the table's last rows; the colour at 30,000 K is `#A2BBFF`, at 20,000 K `#ABC1FF`, at 25,000 K the 1/T interpolation's (seed: interpolate in T); S1, S2, S3 and S5 at every corner (seeds: `strokes.gap` 0.3; a second maximum in a stroke's curve; `r` 5.1; `restrike` 0.9); `flash_s`, `thunder_delay(d)` and `rumble(D)` against the hand values above (seed: speed 340); `flash_class` is `red` for a red `core` (seed: the class from `temperature` alone); the glow owed rows set against a picture check, the pictures kept and looked at by a model that did not take them | L1, L2; L3 for the arguments that need its fields (absent until then, said in the notes) | yes, after L1 and L2 |
-| **L6. The width floor on the screen** | `specula-gpu/shaders/particle.vert` and its `.spv` (compiled by hand, `--target-env=vulkan1.3`), `effect.rs` (`min_px`), `flash.rs`, `pictura.rs` | a beam 0.005 m wide at 300 m is drawn 1.5 px wide at 720 lines (seed: floor 0); `pictura` and `flash.rs` take `max(width, floor)` (seed: the raw width); window check with zero validation messages | L3 | no |
-| **L7. The flash governor** (stage 1c, with the lines added to "Budgets and safety") | `crates/specula/src/vfx.rs`, `vfx_tools.rs` | as stage 1c says, and: two `lightning`s 0.18 s apart give three light pulses in a second and the fourth dimmed (seed: no dimming); an `arc` restriking every 0.6 s for 6 s is held under the extended clause (seed: the clause dropped); after it, `GOVERNOR` true and L2's refusal lifted | `pictura::Coverage::onset`; stage 1c | no |
-| **L8. `attach`** | a text first: where the physics query runs, at which tick, its bound | | request R-fulgur-1 for `Auto` | text only |
+| **L1. The schema's parts lightning needs** | `specula-effectus/src/table.rs` (`Narrowed`, `Arg.narrowed`; `Value::At` with `param_unit`, `Class`, `Colour`), `catalogue.rs` (their printing, 1(e)), `args.rs` (a value outside a narrowed range refused naming the choice), `tests.rs:27-43` (`corners()` sets a narrowed argument to its narrowed ends when the choice is on) | a value in the static range and outside the narrowed one is refused naming `plane` (seed: compare with the static range); `corners()` gives the narrowed ends with `plane` on (seed: the static ends: the corner test panics on the refusal); `At` prints each point with both units and refuses a 9th (seed: 9 accepted); `Class` refuses a word outside its list (seed: no check); `Colour` prints `#rrggbb` (seed: a byte off) | the schema's A and D | yes |
+| **L2. Not shown before the governor** | `specula-effectus/src/table.rs` (`flashes_by_design`), `compose.rs` (the check in `compose` and `compose_unrepaired`; `compose_unguarded`), `lib.rs` (`GOVERNOR`, `refused_until_governor`), `catalogue.rs` (`describe`), `tests.rs` (its import, the test entry), `tests/sound.rs` (its filter); `crates/specula/src/effectus.rs` (`check`; the test at `:801`), `effectus_compose.rs` (`:49`, `:59`), `effectus_tools.rs` (the test at `:187`) | **at L2**, on the test entry: `compose` and `compose_unrepaired` answer `governor_missing` (seeds: the check removed from each, one at a time); `describe` with `full` holds no `effect`, says `governor_missing` and still has `cost` (seed: `describe` pushes the effect for every entry); `refused_until_governor` is true for the test entry and false for every table entry (seed: `GOVERNOR` true); the whole-table tests compose every corner (seed: `tests.rs` imports the public `compose`, and the test entry's corner test fails). **With L5's entries:** `check` refuses `lightning`, `thunder`, `lightning_stream` and a project file `from` `arc` with `governor_missing` (seed: the flag read removed from `check`: `Ok`); `compose_now` answers the code `governor_missing` (seed: today's `invalid_effect_args`); a project file `from` `lightning` is refused by `ProjectEffect::compose` (seed: `project.rs:175` through `compose_unguarded`); `effectus.rs:801`'s refusal assertion (seed: the filter dropped: the spawn's `unwrap` panics); `effectus_tools.rs:187`'s `full` assertion (seed: as `describe`'s) | none (the engine half's tests need L5) | yes |
+| **L3. The beam's fields** | `specula-scintilla/src/effect.rs` (`Beam::rise`, `lean`, `scatter`, `fade_from`, `branch_depth`, `branch_children`; `Light::follows`, an emitter's name, refused beside `flicker` or `duration`; parsing and `to_json`), `eval.rs` (`beam_ends` with the end offset, `lean` and `scatter`, each drawn from the stroke's path seed; branches of branches; the fade; the followed light's level and place), `flash.rs` (the followed light's timeline from its emitter's trains; `Beam::particles` and `drawn_length` with children), `crates/specula/src/vfx.rs` (`light_level` and the light's place, `:1218`, `:2576-2581`, for a followed light), VFX.md "Beams" | every older effect evaluates bit for bit (`the_built_in_effects_evaluate_exactly_as_before`, `eval.rs:1290`; seed: `rise` 0 read as a rise of `length`); with `rise` above 0 and a target, end B is the target to the bit with `scatter` 0 and end A lies `rise` to `rise / cos lean` from it over 1,000 seeds (seed: end A the holder, as today); with `rise` above 0 and none, end B is the holder (seed: `length` along the direction); with `rise` 0 and none, end B is `length` along the direction (seed: the holder: a line of length 0); `scatter` 0 leaves the target to the bit (seed: the radius floored at 0.01 m); over 4,096 seeds the disc's mean square is `R²/2` and the segment's `R²/3`, each within 5% (the mean's spread is 0.9% and 1.4%: calc3.out) and every end within `R` (seeds: `r = R u`, 33% low; the disc's law in the plane, 50% high); `lean` 20 never moves end A more than `rise × tan 20°` (seed: `tan` of the degrees as radians, 2.24 against 0.364); the fade is 0 at end A and full at `fade_from` (seed: fading from end B); `particles()` is `64 + B × 32 + B × c × 16` at depth 2 and equals the evaluated count (seed: children not counted); a followed light's level equals its emitter's alpha at the newest stroke's age and its place is end B (seed: the light at the holder), and `flash.rs` refuses an effect whose line is too faint to count and whose light follows four strokes 0.40 s apart, at 4 flashes (seed: `flash.rs` reading a followed light as steady: it passes) | the effects lane's review findings closed (they touch `effect.rs`, `eval.rs`, `flash.rs`) | no |
+| **L5. `lightning` and `arc`** | `specula-effectus/src/entries/fulgur.rs` (new), `entries/mod.rs`, `table.rs` (the rows, `flashes_by_design`, `duration` for a `beam`, `:217`), `compose.rs` (`duration` for a `beam`, `:408`), `edit.rs` (`froude`: a beam emitter's times held, its lengths scaled), the doc table's rows (its ignored test writes them), the unsourced list's row for `strikes` | every argument, constant and measure above as data, each `Filed` row resolved by D (seed: a row's words changed: D refuses); `turn_of_jag` recomputed over seeds 0..1023 equals the pinned rows, and `turn`'s ends are its last rows (seed: a row moved by 1°); the colour at 30,000 K is `#A2BBFF`, at 20,000 K `#ABC1FF`, at 12,000 K `#C1D1FF` (seed: interpolating in T gives `#C4D3FF` at 12,000 K; at 25,000 K both give `#A6BEFF`, so that point cannot be the seed: calc3.out); **S1**: the strokes are born at `k × (0.36 + 1.0/25.0)` s, written in the test as those two literals, at every corner and at `size` 0.1 and 10 (seeds: `bursts.time` 0.3; `froude` scaling them, 0.126 s at 0.1); **S2**: each stroke's alpha has one maximum and a flat level after `alpha.decay` (seed: a key above `between`); **S3**: `Effect::parse` accepts every corner (seed: `lightning`'s `reshape` 5.1: 9 shapes, 5 flashes, refused); **S5**: for `restrike` 1.000 to 10.000 by 0.001, `⌈r P⌉ = n` in `f32` and every four successive transitions of the composed schedule are at least `1.0 + 1.0/25.0` s apart, written as those literals (seeds: `restrike`'s least 0.9, 0.98 s; `arc.channel.reshape` 0.45 s, 0.90 s; `r = n / P` with no margin, 837 values); `thunder_delay(d)` and `rumble(D)` against the hand values above (seed: 340 m/s); `flash_class` is `red` for a red `core` (seed: the class from `temperature` alone) and `small` for `lightning_shot` with `light` off, 6,105 px (seed: the threshold read as 0.25 × 120² = 3,600 px, the camera-degree field: `general`); a stroke and its glow at the corner are 640 particles (seed: the glow with branches, 1,152); the measured check at the defaults over eight seeds (`tests.rs:754`) and **the ignored corner test beside it, which L5's batch runs**; L2's engine-half tests; the pinned constants set against the picture check, its pictures kept and looked at by a model that did not take them | L1, L2, L3; the schema's B (`Constant`, `Entry.constants`) and C (`Measure`, `Value::Num`, `Entry.measures`), which build those pieces (the schema's build list, opening paragraph): question 1 | no (after L3) |
 
-The thunder's sound is W6 (next section). Every item's batch runs the effects crate's whole-table
-tests, which pick the entries up by their being in the table.
+Every item's batch runs the effects crate's whole-table tests, which pick the entries up by their
+being in the table.
 
 ### Questions for the lead, each with the answer I would choose
 
-1. **An end at a named node.** Nothing anchors an effect, or an entity, to a bone or a node today. I
-   would write it as a text of its own (an end that reads a skeleton's or the nerve's node in world
-   space at every evaluation) after L5, and until then say in `lightning_stream`'s `about` that a
-   caster's end is an entity placed at the hand.
-2. **J13's "Sources disagree" has no section id**, so `temperature`'s default cannot be cited by the
-   schema's grammar. I would let the grammar cite a heading with no id by its words
-   (`J13/Sources disagree`); otherwise the default becomes `calc` from J13-1's NOAA 50,000 °F
-   (28,033 K), which is not the file's round figure.
-3. **A colour given against `temperature`.** The colour rule draws a caller's colour bit for bit;
-   schema 1(h) forbids setting a quantity two ways. I would keep both, with the precedence said in
-   the `colour` measure (`outside`): the look is the project's, and the temperature is then a
-   number of the default look only.
-4. **The branch angle.** I would keep 20° to 50° until R8-C1's source L2 (Reed and Wyvill) is read: at 16° from its parent
-   a branch leaves no further than the channel's own wiggle.
-5. **S4 is a new model** (a 10° field's share, where `flash.rs` counts the whole drawn length). I
-   would build it only with L4's measurement beside it, and keep `fine_reshape` at S3's rate (5 a
-   second for `lightning`, S5's for `arc`) if the measured check disagrees anywhere.
-6. **Request R-fulgur-1 to the research side**: the number of strokes in a flash, the striking
-   distance against peak current (the electrogeometric rule), and the share of flashes with several
-   ground contacts, each from an open source.
+1. **Where L2's engine half and L5's schema pieces fall.** L2 has nothing to refuse until L5 puts a
+   flagged name in the table, and L5 needs `Constant` and `Measure`, which the schema's list gives to
+   its items B and C (C comes after the merge). I would keep the order L1, L2, L3, L5 with L2's engine
+   half tested in L5's batch, and let L5 wait for B and C rather than build those pieces a second
+   way; if lightning must come first, L1 could take `Constant` and `Measure` as "the item that first
+   produces them", which changes the schema's list and is the lead's to say.
+2. **R8-C1/C1-4's wattage has no citable row:** its list item opens with the one-word bold label
+   "Wattage:". `power`'s range and `means` are therefore `Calculated` naming R8-C1/C1-4. I would keep
+   that rather than widen the grammar (as the review advised for J13's "Sources disagree"), or ask the
+   research side to give the item a two-word label.
+3. **`reach` is a new argument** (the line's length with no target and no rise), forced by "no line
+   of length 0". I would keep it, as today's beam `length`, at 10 m for a shot and 1 m for an arc.
+4. **`scatter` once a stroke, not once a flash** (round 2 drew it once a flash for `lightning`). I
+   would keep once a stroke: one law for both entries, and drawn strokes are new paths anyway; a
+   flash with one ground contact is (iii)'s to bring back with the striking distance.
+5. **The arc's restrike between 1.0 and 10 s with new shapes at most every 0.55 s.** Counting every
+   change together (finding 5) allows a held line about 1.8 new shapes a second, against round 2's
+   2.0 counted alone. I would keep it, and let the measured check say whether faster is safe when
+   (i) is written.
+6. **Request R-fulgur-1 to the research side** (strokes per flash, the striking distance against the
+   peak current, the share of flashes with several ground contacts, and a channel's inclination),
+   each from an open source: I would send it now, so that (iii) can be written when it answers.
 
 ## Wind, as numbers
 
