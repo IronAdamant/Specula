@@ -1580,7 +1580,10 @@ trailing drops, as the probe read them (b); every wrist of the 42 is read, so no
 gap.) The run that settles it for the labels (the review
 `rev-cutx/2`): `cutx_probe.rs` again with the crossing, C2, `H_k`, C1, `δ` and the gap test on `L`
 at `κ_j`, printing per direction `(y_p, y_c)` on `L` and on the run, and the count of `L`'s
-samples outside the run in the ramp at `κ_j`; it goes to 2c-2's coder as part of test (x). At the
+samples outside the run in the ramp at `κ_j`; it went to 2c-2's coder as part of test (x).
+(With every gap refused, J2 (a), `L` differs from the run only where it has a gap, and such a
+direction is refused: test (x) counts `RunEnds { why: dropped }` over the grid in its place, and
+no count of samples past a gap is built.) At the
 neck to the head (not read by the build): samples another's in 296 of its 336 directions, from
 `y` = −200 mm up to as little as −117 mm below the joint (the line descends into the trunk), all
 inside the ramp at J1's width. The probe (`probe_detail.txt`) refuses the neck on all 42 bodies:
@@ -2244,9 +2247,9 @@ plumbing, but its tests pin weights, so it lands after 2).
      lead's decision on the review `rev-cutis/4`): `Counts` has no field in 2c-1** and the
      answer writes no `counts` while it has none. Its one field as first built, `gaps_passed`
      (the gaps of `L` that passed C5's test at `κ_j`), went when every gap of `L` was refused
-     (J2, "What a dropped sample can hide"): it would be 0 on every joint. Readers of it that
-     remain are 2c-2's text (its test (vii) continued and its grid test (x)), which are to read
-     the refusal `RunEnds { why: dropped }` instead. 2c-2 adds the fields.
+     (J2, "What a dropped sample can hide"): it would be 0 on every joint. Its readers in 2c-2's
+     text (its test (vii) continued and its grid test (x)) read the refusal
+     `RunEnds { why: dropped }` instead (brought in line 2026-12-11). 2c-2 adds the fields.
    - *The counts of the field readings,* for the calibration row (xii): the reading counts its
      evaluations of the whole field (`Flesh::whole`, the march) and of `part_values_undivided`
      (one a kept sample), per joint, as `nervus::cujus`'s `Rule::evals` counts its own; a count,
@@ -2386,7 +2389,7 @@ plumbing, but its tests pin weights, so it lands after 2).
      order, only which label is kept. `why: another` is now given. The labels' count joins the
      junctura row (xii).
    - *The rest of `Counts`* (per joint, as its definition: each field summed over the joint's
-     eight directions, at most 8 × 801, `u16`; in the joint's answer as `counts`, six numbers,
+     eight directions, at most 8 × 801, `u16`; in the joint's answer as `counts`, four numbers,
      within the answer's ceiling): **`c1_split_directions`**, the directions of the joint in
      which C1 holds on more than one interval of widths at or above `κ_C2,k` (`H_k ∩ [κ_C2,k, ∞)`
      has more than one interval: what J1's *Recomputed* counts, 4 of 2,352 joint-directions);
@@ -2396,9 +2399,13 @@ plumbing, but its tests pin weights, so it lands after 2).
      names as its `part` a part of no bone of `S`. A cujus `Label` names one part, the part read
      least outside that bone's own (cujus.rs:24-29, :145-146), so this is **a lower bound** of
      the samples joined with a part outside `S`: a sample joined with such a part where a part
-     of `S` reads less is not counted; `past_gap_in_ramp`, the samples of `L` past a gap
-     (outside the consecutive samples about the joint) in the ramp at `κ_j`; `fallback_by_c2:
-     bool`, the joint fell back (J4) and the greatest `κ_C2,k` was the greater.
+     of `S` reads less is not counted; `fallback_by_c2: bool`, the joint fell back (J4) and the
+     greatest `κ_C2,k` was the greater. (**`past_gap_in_ramp` is not built** (the lead's
+     decision of 2026-12-11): it was to count the samples of `L` past a gap in the ramp at
+     `κ_j`, but with every gap of `L` refused (J2 (a)) no sample past a gap is ever read; what
+     it was to settle, J2's *Recomputed*, is settled by the grid test (x)'s count of
+     `RunEnds { why: dropped }`. `gaps_passed`, which this list once ended with, went in 2c-1's
+     fix round.)
    - *Tests, each with its seeded fault seen to fail:*
      (v) a list with a sample of another's surface inside the ramp: `RunEnds { why: another }`;
      the same sample outside the ramp: read, with the width of the list without the samples
@@ -2412,12 +2419,13 @@ plumbing, but its tests pin weights, so it lands after 2).
      `RunEnds { why: dropped }` by J2 (a), the gap inside `[y_p, y_c]`; the same with the far
      sample beside an outside gap in the ramp, and with the shares 0 and 1 across it (the
      review's `c5_vs_run.py`, cases A and B): refused by (a); the same gap with the shares alike
-     and nothing in the ramp: read, on `L`, 17.000 mm (seed: the crossing read on the run of
+     and nothing in the ramp: refused `RunEnds { why: dropped }` by (a) (as 2c-1's test (xvi)
+     already holds; until 2026-12-11 this case read 17.000 mm on `L`) (seed: the crossing read on the run of
      consecutive samples, as J2 was first written: the round limb then gives no crossing, not
      `RunEnds`, and the test fails);
      (vii), continued: body 18's `L` of k1 and k7 (left) and k3 and k5 (right) ending at
-     another's surface at `y` = −199.0 mm, the width still 21.930 mm and `gaps_passed` still 1
-     on each elbow;
+     another's surface at `y` = −199.0 mm, the width still 21.930 mm (no count of gaps: every
+     gap is refused, J2 (a), and neither elbow is refused);
      (viii) the neck to the head, read by J1 and J2 in the test only (the build does not read it):
      not read on the median two, `RunEnds` at another's surface, direction 0 (a pin of the lead's
      decision; seed: J2 off: the median man reads 218.176 mm by J1);
@@ -2425,8 +2433,9 @@ plumbing, but its tests pin weights, so it lands after 2).
      `the_face_emits_over_review_4s_grid`), counting per joint, from the joint's `Counts` and its
      `Status`: `c1_split_directions`; `C1AtFinal`, `RunEnds` by `why`, `PastCap`, `NoCrossing`
      and `C2PastCap`; `another_in_window` and `joined_least_outside_in_window`;
-     `past_gap_in_ramp` (the count that settles J2's *Recomputed*); `gaps_passed`; J4 fallbacks,
-     and among them `fallback_by_c2`. Its counts are pinned by the coder and given in the
+     the count of `RunEnds { why: dropped }` (the count that settles J2's *Recomputed*: a
+     direction whose `L` differs from the run of consecutive samples about the joint has a gap,
+     and every gap is refused); J4 fallbacks, and among them `fallback_by_c2`. Its counts are pinned by the coder and given in the
      coder's report (the review `rev-cutx/1`: 42 bodies are not enough; body 18, the one
      failure, has a trait its twin of the other sex did not fail on). **Seed:** the gap test
      (J2 (a)) skipped: the count of `RunEnds { why: dropped }` must move; if it moves none over
@@ -2439,9 +2448,11 @@ plumbing, but its tests pin weights, so it lands after 2).
      −95.0 and −94.5 mm, one sample dropped at −60 mm: refused **`PastCap`** (C1 on `L` fails at
      the pair at −94.75 mm, so `κ_k` lies past the cap), as is the same line with nothing dropped
      (seed: C1, `H_k` and `δ` read on the consecutive samples about the joint only: the dropped
-     line reads 21.000 mm and the test fails).
-   - *Pins:* none moves. That J1 with J2 gives the widths J1 alone gives (2c-1's pins, `δ` and
-     `gaps_passed` included) is the probe's result (`cutx_probe.rs`) under J2 as first written,
+     line's `κ_j` is then 21.000 mm, below the cap, so it is not refused `PastCap` (with every
+     gap refused, J2 (a), it is refused `RunEnds { why: dropped }` instead of read at 21.000 mm,
+     as it was before 2026-12-11) and the test fails).
+   - *Pins:* none moves. That J1 with J2 gives the widths J1 alone gives (2c-1's pins, `δ`
+     included) is the probe's result (`cutx_probe.rs`) under J2 as first written,
      on the run of consecutive samples, and for `L` it is reasoned (J2, *Recomputed*); the
      review's scripts (`one_L.py`) check the rule on hand-made lines only. None of it is a run of
      this code on a person: **2c-2's coder reports any pin that moves**, and does not move it
