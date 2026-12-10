@@ -5315,10 +5315,10 @@ At the ends of the ranges (grid; the forty's in brackets):
 | R1 at `orbit_height`'s human low end (26.655; 26.495) | 0; 3.69 (0; 4.82) | 0; 2.92 (0; 4.47) |
 | R1 at its generator low end (26) | 0; 3.04 (0; 4.17) | 0; 2.42 (0; 3.97) |
 | R4 at its human high end (39.745; 39.105), `drop` 0 (refused by R4, not cut) | 78; −1.78 (0; 0.11) | 165; −2.38 (1; −0.27) |
-| R4 at its human high end, `drop` 0.005 (its top) | not recounted at the new top; −6.78 (not recounted; −4.89) | not recounted; −7.38 (not recounted; −5.27) |
+| R4 at its human high end, `drop` 0.005 (its top) | 2,223; −6.78 (20; −4.89), counted by the coder, 2026-12-10 | 2,225; −7.38 (20; −5.27), counted by the coder, 2026-12-10 |
 | R4 at its generator high end (40), `drop` 0 | 149; −2.04 (1; −0.14) | 584; −3.28 (5; −1.17) |
-| R4 at its generator high end, `drop` 0.005 | not recounted at the new top; −7.04 (not recounted; −5.14) | not recounted; −8.28 (not recounted; −6.17) |
-| R4 at the default margin, `drop` 0.005 | at least 1 (the least is below 0), not recounted at the new top; −0.24 (0; 1.66) | at least 1, not recounted; −1.07 (0; 1.03) |
+| R4 at its generator high end, `drop` 0.005 | 2,226; −7.04 (20; −5.14), counted by the coder, 2026-12-10 | 2,240; −8.28 (20; −6.17), counted by the coder, 2026-12-10 |
+| R4 at the default margin, `drop` 0.005 | 3; −0.24 (0; 1.66), counted by the coder, 2026-12-10 | 14; −1.07 (0; 1.03), counted by the coder, 2026-12-10 |
 | R3 at `rim_back`'s human low end (22.65; 18.14) | 2,087; −5.23 (19; −2.35) | 2,244; −8.24 (20; −5.63) |
 | R3 at its human high end (43.33; 40.98) | 0; 15.45 (0; 18.33) | 0; 14.60 (0; 17.21) |
 | R3 at its generator low end (18) | 2,232; −9.88 (20; −7.00) | 2,244; −8.38 (20; −5.77) |
@@ -5326,8 +5326,13 @@ At the ends of the ranges (grid; the forty's in brackets):
 
 The rows at `drop` 0.005 replace rows the writer counted at `drop` 0.001, the old top: R4's
 reading falls by exactly the change in `drop`, so each least is that row's less 4 (the forty's
-too); the counts of failing bodies cannot be had by arithmetic and are not recounted. At the new
-top R4 refuses some default faces of the grid by name (the smallest heads); it holds on the forty.
+too); the counts of failing bodies cannot be had by arithmetic, and were counted by the coder of
+BR7 on 2026-12-10 over the emitted nodes (the grid test `the_brows_r4_at_the_ends_over_review_4s_grid`,
+the forty's in `the_brows_readings_over_the_forty`), with every least as printed but one: the
+women's least at the generator's high end comes out −3.27 at `drop` 0 and −8.27 at 0.005, the
+printed −3.28 and −8.28 being the writer's probe's −3.275 rounded a second time. At the new top R4
+refuses some default faces of the grid by name (3 men and 14 women, the smallest heads); it holds
+on the forty.
 
 **L6 and K7, counted.** Today L6 fails on **4 of the 40** (the worst by 0.24, body 29) and on
 **676 of the 4,476** (530 men, worst by 1.82, 1.993 m, 172.2 kg, head +3; 146 women, worst by
