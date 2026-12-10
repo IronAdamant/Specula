@@ -43,6 +43,7 @@ pub(crate) const ENTRIES: &[Entry] = &[
         parts: P,
         behaviour: None,
         builtin: true,
+        flashes_by_design: false,
         make: embers,
     },
     Entry {
@@ -55,6 +56,7 @@ pub(crate) const ENTRIES: &[Entry] = &[
         parts: P,
         behaviour: None,
         builtin: true,
+        flashes_by_design: false,
         make: motes,
     },
     Entry {
@@ -67,6 +69,7 @@ pub(crate) const ENTRIES: &[Entry] = &[
         parts: P,
         behaviour: None,
         builtin: true,
+        flashes_by_design: false,
         make: trail,
     },
     Entry {
@@ -79,6 +82,7 @@ pub(crate) const ENTRIES: &[Entry] = &[
         parts: P,
         behaviour: None,
         builtin: true,
+        flashes_by_design: false,
         make: dust_puff,
     },
     Entry {
@@ -91,6 +95,7 @@ pub(crate) const ENTRIES: &[Entry] = &[
         parts: Parts { particles: true, light: true, decal: false, sound: true, behaviour: false },
         behaviour: None,
         builtin: true,
+        flashes_by_design: false,
         make: impact,
     },
 ];

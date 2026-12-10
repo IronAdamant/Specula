@@ -289,9 +289,45 @@ impl Palette {
 }
 
 /// Composes `found` with `args` (from [`Args::parse`]), colours by `palette` where the call gave
-/// none.
+/// none. An entry that flashes by design is refused with `governor_missing` until the flash
+/// governor exists ([`crate::refused_until_governor`]).
 pub fn compose(found: &Found, args: &Args, palette: Option<&Palette>) -> Result<Composite, ComposeError> {
+    governed(found)?;
+    compose_unguarded(found, args, palette)
+}
+
+/// [`compose`] without the governor's refusal: for [`crate::catalogue::describe`]'s numbers
+/// (which never hand back what it composed for a refused entry) and the crate's own whole-table
+/// tests. `pub(crate)` and not re-exported: no caller outside this crate can name it, so nothing
+/// outside composes a refused entry.
+pub(crate) fn compose_unguarded(found: &Found, args: &Args, palette: Option<&Palette>) -> Result<Composite, ComposeError> {
     compose_with(found, args, palette, crate::table::gore_parts(found.entry.name), true)
+}
+
+/// The refusal of an entry that flashes by design while the flash governor does not exist
+/// (`governor_missing`, field `effect`); its message is the sentence [`crate::catalogue::describe`]
+/// answers as `refused`.
+pub(crate) fn governor_refusal(found: &Found) -> ComposeError {
+    let who = match found.alias {
+        Some(a) => format!("'{}' (an alias of '{}')", a.name, found.entry.name),
+        None => format!("'{}'", found.entry.name),
+    };
+    ComposeError {
+        code: "governor_missing".into(),
+        field: "effect".into(),
+        message: format!(
+            "{who} is refused until the flash governor (stage 1c) exists (governor_missing): lightning flashes by design; it is not drawn before the flash governor holds the frame. Its numbers and cost are answered by effectus_get"
+        ),
+    }
+}
+
+/// `Err(`[`governor_refusal`]`)` when the entry is refused until the governor exists.
+fn governed(found: &Found) -> Result<(), ComposeError> {
+    if crate::refused_until_governor(found.entry) {
+        Err(governor_refusal(found))
+    } else {
+        Ok(())
+    }
 }
 
 /// [`compose`], with `parts` as the entry's blood and gore (tests hold the gore setting over
@@ -303,9 +339,11 @@ pub(crate) fn compose_with_gore(found: &Found, args: &Args, palette: Option<&Pal
 
 /// [`compose`] without the flash rule's repair: the effect as the entry made it, parsed without
 /// the photosensitivity refusal, so that a test or a probe can measure what the entry itself
-/// would flash and name the emitter. Never played: the engine composes with [`compose`].
+/// would flash and name the emitter. Never played: the engine composes with [`compose`]. Refused
+/// with `governor_missing` as [`compose`] is.
 #[doc(hidden)]
 pub fn compose_unrepaired(found: &Found, args: &Args, palette: Option<&Palette>) -> Result<Composite, ComposeError> {
+    governed(found)?;
     compose_with(found, args, palette, crate::table::gore_parts(found.entry.name), false)
 }
 
@@ -831,7 +869,8 @@ impl Cost {
     }
 }
 
-/// [`compose`] then [`Cost::of`].
+/// [`compose`] then [`Cost::of`]: refused with `governor_missing` for an entry refused until the
+/// flash governor exists, whose cost only [`crate::catalogue::describe`] answers.
 pub fn cost(found: &Found, args: &Args, palette: Option<&Palette>) -> Result<Cost, ComposeError> {
     compose(found, args, palette).map(|c| Cost::of(&c))
 }

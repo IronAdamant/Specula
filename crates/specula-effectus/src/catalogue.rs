@@ -4,7 +4,7 @@
 //! `effectus_get` answer these as they are.
 
 use crate::args::{value_json, Args, Value};
-use crate::compose::{compose, ComposeError, Composite, Cost, Palette, SoundPart};
+use crate::compose::{compose_unguarded, governor_refusal, ComposeError, Composite, Cost, Palette, SoundPart};
 use crate::table::{aliases, args_of, entries, families, Arg, Default, Entry, Found, Unit};
 use specula_core::Json;
 
@@ -146,8 +146,15 @@ pub fn file(found: &Found, args: &Args) -> Json {
 
 /// One entry, its arguments' values, what it costs at them, and what to paste. `full` adds the
 /// composed Scintilla effect, decal and sound recipe.
+///
+/// An entry refused until the flash governor exists ([`crate::refused_until_governor`]) is
+/// answered as any entry is (its arguments, sources, cost and the paste), with `refused`: the
+/// refusal's sentence (the words [`crate::compose()`]'s `governor_missing` error carries), with
+/// and without `full`; and what was composed (the effect, the decal, the sound) is never handed
+/// back for it, `full` included.
 pub fn describe(found: &Found, args: &Args, palette: Option<&Palette>, full: bool) -> Result<Json, ComposeError> {
-    let c = compose(found, args, palette)?;
+    let refused = crate::refused_until_governor(found.entry).then(|| governor_refusal(found).message);
+    let c = compose_unguarded(found, args, palette)?;
     let cost = Cost::of(&c);
     let e = found.entry;
     let mut f = vec![("name", Json::from(found.name()))];
@@ -177,8 +184,13 @@ pub fn describe(found: &Found, args: &Args, palette: Option<&Palette>, full: boo
     }
     f.push(("component", Json::obj([("vfx", component(found, args))])));
     f.push(("file", file(found, args)));
+    if let Some(why) = &refused {
+        f.push(("refused", Json::from(why.as_str())));
+    }
     if full {
         f.push(("arg_sources", Json::obj(args_of(e).iter().map(|a| (a.name, arg_sources(a))))));
+    }
+    if full && refused.is_none() {
         f.push(("effect", c.effect.to_json()));
         if let Some(d) = &c.decal {
             f.push(("decal", d.to_json()));

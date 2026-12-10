@@ -53,6 +53,7 @@ Entry {
     parts: Parts { particles: true, light: false, decal: false, sound: false, behaviour: false },
     behaviour: None,
     builtin: true,
+    flashes_by_design: false,
     make,
 },
 Entry {
@@ -69,6 +70,7 @@ Entry {
     parts: Parts { particles: true, light: false, decal: false, sound: false, behaviour: false },
     behaviour: None,
     builtin: false,
+    flashes_by_design: false,
     make: steam,
 }];
 
