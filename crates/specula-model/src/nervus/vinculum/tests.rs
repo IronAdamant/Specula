@@ -1483,14 +1483,14 @@ fn rev_tri_dist(p: [f64; 3], a: [f64; 3], b: [f64; 3], c: [f64; 3]) -> f64 {
 /// The distance from `p` to the mesh, every face read.
 fn rev_mesh_dist(p: [f64; 3], m: &MeshData) -> f64 {
     let v = |i: u32| m.positions[i as usize].map(f64::from);
-    m.indices.chunks_exact(3).map(|t| rev_tri_dist(p, v(t[0]), v(t[1]), v(t[2]))).fold(f64::INFINITY, f64::min)
+    m.indices.as_chunks::<3>().0.iter().map(|t| rev_tri_dist(p, v(t[0]), v(t[1]), v(t[2]))).fold(f64::INFINITY, f64::min)
 }
 
 /// Möller–Trumbore: the least `t ≥ 0` over every face, edges taken with a small tolerance.
 fn rev_ray_first(o: [f64; 3], d: [f64; 3], m: &MeshData) -> Option<f64> {
     let v = |i: u32| m.positions[i as usize].map(f64::from);
     let mut best: Option<f64> = None;
-    for t in m.indices.chunks_exact(3) {
+    for t in m.indices.as_chunks::<3>().0 {
         let (a, b, c) = (v(t[0]), v(t[1]), v(t[2]));
         let (e1, e2) = (sub(b, a), sub(c, a));
         let pv = cross(d, e2);

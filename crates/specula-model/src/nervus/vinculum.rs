@@ -2353,9 +2353,9 @@ fn mesh_at_by(read: &dyn Fn([f32; 3]) -> Value, slope: Option<&Flesh>, a: &ToMod
     let places = places_of(level);
     let mut r = Reading { level, known: Level::of(level), p, bbox: (lo, hi), work: MeshWork { places: places.len(), ..MeshWork::default() }, places, sides: BTreeMap::new(), near: Vec::new() };
     if faults().at_half_write {
-        for i in 0..placed.len() {
-            let m = at_node(read, slope, a, &mut r, &placed[i]).map_err(|f| f.at(i))?;
-            placed[i].mesh = m;
+        for (i, n) in placed.iter_mut().enumerate() {
+            let m = at_node(read, slope, a, &mut r, n).map_err(|f| f.at(i))?;
+            n.mesh = m;
         }
         return Ok(r.work);
     }
