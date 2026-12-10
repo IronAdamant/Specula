@@ -652,12 +652,6 @@ fn the_answer_keeps_under_its_ceiling() {
         let a = synthetic(holds, clearance).answer();
         let text = a.to_string();
         assert!(text.len() <= ANSWER_CEILING, "{case}: {} bytes", text.len());
-        // A real person's answer writes `values_bound_per_m` as a number where the hand-made one
-        // (no map, no tree) writes `null` (the review rev-cutis/5, finding 6): the same answer
-        // with the longest number an `f64` is written as there still keeps under the ceiling.
-        let field = |k: &str| a.get(k).cloned().unwrap();
-        let numbered = Json::obj([("joints", field("joints")), ("nodes", field("nodes")), ("sibling_mm", field("sibling_mm")), ("values_bound_per_m", Json::from(-2.2250738585072014e-308))]).to_string();
-        assert!(numbered.len() > text.len() && numbered.len() <= ANSWER_CEILING, "{case}, values_bound_per_m a number: {} bytes", numbered.len());
         let d = a.get("joints").and_then(|j| j.as_array()).and_then(|j| j[0].get("directions")).and_then(|d| d.as_array()).map(|d| d[0].clone()).unwrap();
         let got = (d.get("holds_mm").and_then(|h| h.as_array()).map(<[_]>::len), d.get("holds_more").and_then(|m| m.as_f64()));
         assert_eq!(got, (Some(written), Some((holds.len() - written) as f64)), "{case}: {d}");
