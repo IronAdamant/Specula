@@ -194,9 +194,21 @@ fn the_median_mans_vertices_are_tied_within_budget() {
     let took = start.elapsed();
     let places = tied.vertices.len();
     assert!(places > 0 && tied.readings <= places * specula_model::nervus::vinculum::MAX_VERTEX_READINGS, "{places} places, {} readings", tied.readings);
+    // The count as the tie makes it: each place's slope (six) and its own readings, nothing else.
+    let counted: usize = tied.vertices.iter().map(|v| 6 + v.off.readings).sum();
+    assert_eq!(tied.readings, counted, "{places} places");
+    let unbracketed = tied.vertices.iter().filter(|v| v.off.far.is_none()).count();
+    let two_sided = tied.vertices.iter().filter(|v| v.off.bracket.is_some_and(|b| b.two_sided)).count();
+    let most_near = tied.vertices.iter().map(|v| v.off.near).fold(0.0, f64::max);
     if let Ok(path) = std::env::var("SPECULA_TIE_HOMO_REPORT") {
-        let _ = std::fs::write(&path, format!("{} s, {places} places, {} positions, {} readings\n", took.as_secs_f64(), m.lod0.positions.len(), tied.readings));
+        let _ = std::fs::write(&path, format!("{} s, {places} places, {} positions, {} readings, {unbracketed} not bracketed, {two_sided} two-sided, d_lo at most {most_near:e} m\n", took.as_secs_f64(), m.lod0.positions.len(), tied.readings));
     }
+    // Pinned as the code reads him (2026-12-11, m6-vinculum after review rev-vinc/1; the review's
+    // own figures were the same): 10,558 places, every one bracketed under the cap, 7,368 of them
+    // two-sided (never bisected: there d_hi is the step), and the largest d_lo 2.29487 mm.
+    assert_eq!(unbracketed, 0, "{places} places");
+    assert_eq!((places, two_sided), (10_558, 7_368));
+    assert!((most_near - 2.294_869_185_5e-3).abs() < 1.0e-9, "the largest d_lo is {most_near:e} m");
     // Measured: 0.284 s (best of three runs of this test alone, dev profile, 2026-12-10; other
     // lanes were building on the machine, so not quiet; vinc/1 read 0.3925 s). Five times that.
     assert!(took < specula_core::speed_budget(Duration::from_millis(1420)), "tying {places} places took {took:?}");
