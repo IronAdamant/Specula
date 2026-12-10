@@ -367,8 +367,8 @@ fn assert_reading_holds(positions: &[V3], t: [u32; 3], step: f64, field: &impl F
 
 /// **A face the rule does not judge returns that verdict with its reason**, one for each place
 /// the rule stops: a corner past the positions, a triangle with no area, no step, a field with
-/// no slope at the centroid, a crease with no crossing of the surface within reach, and a
-/// crease whose crossing has no finite slope.
+/// no slope at the centroid, a field not finite where the crease check reads it, a crease with
+/// no crossing of the surface within reach, and a crease whose crossing has no finite slope.
 #[test]
 fn judge_names_why_a_face_is_not_judged() {
     let line: Vec<V3> = vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [2.0, 0.0, 0.0]];
@@ -385,10 +385,23 @@ fn judge_names_why_a_face_is_not_judged() {
     assert_eq!(not(judge(&p, [0, 1, 2], 1e-3, |_| 1.0)), Unjudged::NoSlopeAtCentroid);
     // Off its slope along the normal (a bowl, rising either way), and never crossing 0.
     assert_eq!(not(judge(&p, [0, 1, 2], 1e-3, |q| 1.0 + 0.01 * q[0] + 100.0 * q[2] * q[2])), Unjudged::NoCrossing);
-    // A drop to minus infinity half a metre behind the face: the crossing is there, and the
-    // slope across it is not finite.
-    let cliff = |q: V3| if q[2] <= -0.5 { f32::NEG_INFINITY } else { 1.0 + 0.01 * q[0] };
+    // A bowl with a drop to minus infinity 2 m behind the face (past the crease check's 1 m,
+    // within its 4 m reach): the crossing is there, and the slope across it is not finite.
+    let cliff = |q: V3| if q[2] <= -2.0 { f32::NEG_INFINITY } else { 1.0 + 0.01 * q[0] + 100.0 * q[2] * q[2] };
     assert_eq!(not(judge(&p, [0, 1, 2], 1e-3, cliff)), Unjudged::NoSlopeAtCrossing);
+    // The field not finite where the crease check reads it (review 1, finding 2): 1 m behind
+    // the face; or 1 m in front of it, where, finite, it shows a crease the face is right
+    // against (with NaN there it was judged turned at its centroid, 180 degrees, with no
+    // crossing); or at the centroid itself (it was judged right from the slope's readings).
+    let drop = |q: V3| if q[2] <= -0.5 { f32::NEG_INFINITY } else { 1.0 + 0.01 * q[0] };
+    assert_eq!(not(judge(&p, [0, 1, 2], 1e-3, drop)), Unjudged::FieldNotFinite);
+    let crease_nan = |q: V3| if q[2] > 0.5 { f32::NAN } else if q[2] > -0.6 { 0.25 - q[2] + 1.0 } else { -1.0 };
+    assert_eq!(not(judge(&p, [0, 1, 2], 1e-3, crease_nan)), Unjudged::FieldNotFinite);
+    let finite = |q: V3| if q[2] > 0.5 { 0.25 - q[2] + 1.0 } else { crease_nan(q) };
+    let v = judge(&p, [0, 1, 2], 1e-3, finite);
+    assert!(matches!(v, Verdict::Right(r) if r.crossing.is_some_and(|t| t < 0.0)), "{v:?}");
+    let nan_at_centroid = |q: V3| if q == [0.0, 0.0, 0.0] { f32::NAN } else { q[2] - 0.25 };
+    assert_eq!(not(judge(&p, [0, 1, 2], 1e-3, nan_at_centroid)), Unjudged::FieldNotFinite);
     // A slope that holds across it: judged, at the centroid.
     let Verdict::Right(r) = judge(&p, [0, 1, 2], 1e-3, |q| q[2] - 0.25) else { panic!() };
     assert_eq!(r.crossing, None);

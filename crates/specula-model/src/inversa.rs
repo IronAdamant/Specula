@@ -30,8 +30,9 @@
 //!   centroid's slope, and the verdict is the same either way. A face at a crease with no
 //!   crossing within reach, or two equally near, is not judged.
 //!
-//!   A triangle with no area (its normal undefined), or whose gradient is zero or not finite
-//!   where it is judged, is **not judged**: counted and the first named, never passed in
+//!   A triangle with no area (its normal undefined), whose gradient is zero or not finite
+//!   where it is judged, or where the field is not finite at its centroid or a quarter of its
+//!   longest edge in front or behind (the crease check not read), is **not judged**: counted and the first named, never passed in
 //!   silence.
 //! - **By its winding** ([`by_winding`]: a mesh with no field). The mesh's corners are first
 //!   joined where their positions are the same (as every reader of a mesh joins them). Two
@@ -262,6 +263,10 @@ pub enum Unjudged {
     NoStep,
     /// The field's slope at the centroid is zero or not finite.
     NoSlopeAtCentroid,
+    /// The field is not finite at the centroid or at the crease check's two points (in front
+    /// of the face and behind it, along its normal): whether the centroid's slope holds across
+    /// the face was not read.
+    FieldNotFinite,
     /// At a crease (the centroid's slope does not hold across the face), no crossing of the
     /// surface within the face's longest edge in front or behind, or one each way equally near.
     NoCrossing,
@@ -361,6 +366,9 @@ pub fn judge(positions: &[V3], t: [u32; 3], step: f64, field: impl Fn(V3) -> f32
     let f0 = fld(c);
     let rate = dot(u, g) / (2.0 * step);
     let off = (fld(along(c, u, d)) - (f0 + d * rate)).abs() + (fld(along(c, u, -d)) - (f0 - d * rate)).abs();
+    if !(f0.is_finite() && off.is_finite()) {
+        return Verdict::NotJudged(Unjudged::FieldNotFinite);
+    }
     let mut crossing = None;
     if f0 != 0.0 && off > CREASE_BEND * d * ag / (2.0 * step) {
         let Some(t) = nearest_crossing(&fld, c, u, f0, long) else {
