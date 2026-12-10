@@ -740,9 +740,15 @@ pub enum Source {
   section's text runs from its heading to the next heading of the same or a higher level. A table
   that is not a heading (R8-C3's bold "Table C3-1a") is cited by the section it sits in, with its
   name as the row.
-- **The row** is words that occur, as written, in the section's text, **at least two words and at
-  least six characters** (so `the` and `0.2` cannot pass): `Same, simplified` (J11-4), `Table C3-1a`
-  (R8-C3, C3-1), `L = 0.2126 R + 0.7152 G + 0.0722 B` (R8-C5, C5-3), `Note 3` (R8-C5, C5-2).
+- **The row** is **the opening words of a table row's first cell, of a list item, or of a bold
+  phrase** in the section's text, as written (read after the `|`, after the list marker, or after
+  the `**`; the cited files need no reading past an opening bracket or label), **at least two words
+  and six characters** (so `the` and `0.2` cannot pass); words in the middle of a sentence or of a
+  cell are not a row: `Same, simplified` (J11-4, a table's first cell), `Table C3-1a` (R8-C3, C3-1,
+  a bold phrase), `L = 0.2126 R + 0.7152 G + 0.0722 B` (R8-C5, C5-3, a list item), `Note 3` (R8-C5,
+  C5-2, a list item's bold phrase). Every row this section cites was checked so against the files
+  (J11 on this branch, R8-C3 and R8-C5 on the working line). Nothing is cited from the note under
+  C5-3's matrix.
 - **The printed tag** is the section id where it begins with the file id and a dash (`J11-4`), and
   `<file id>/<section id>` otherwise (`R8-C3/C3-1`). So `Filed { file: "J11", section: "J11-4", row:
   "Same, simplified" }` prints `J11-4`, and `Filed { file: "R8-C3", section: "C3-1", row: "Table
@@ -1480,8 +1486,11 @@ the refusal.
      code only; once B is built, a constant's value in code only also fails it).
   2. **Every `Filed` source, and every filed tag inside a `Calculated` one, holds the grammar of
      1(a):** its file id is the id of exactly one file, with its verify file beside it, and an id of
-     two files is refused naming both; the file has the section's heading; the row's words, at least
-     two words and six characters, occur in the section's text. Seeds that must fail: cite `J11-9`
+     two files is refused naming both; the file has the section's heading; the row, at least two
+     words and six characters, is the opening words of a table row's first cell, a list item or a
+     bold phrase in the section's text. Seeds that must fail: cite the row `ignite from about 10
+     kW/m²` under `J11-4` (it occurs there, in the middle of the `Ignition thresholds` row's cell);
+     cite `J11-9`
      (no `## J11-9.` heading in J11); cite `R8/C3-1` (`R8` names one file on the working line,
      `R8-blocked-downloads-ALTERNATIVES.md`, which has no verify file and no `C3-1`; none on this
      branch); cite the row `Same, simplified` under `J11-3`; cite the row `0.2` under `J11-4`. The
