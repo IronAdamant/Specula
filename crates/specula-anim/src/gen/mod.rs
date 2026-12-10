@@ -490,13 +490,19 @@ fn axis_vec(a: usize) -> V3 {
 
 fn apply_wobbles(f: &mut Frame, body: &Body, s: f32) {
     for w in &body.wobbles {
-        let k = sin_turns(w.cycles * s + w.phase);
         if w.deg != 0.0 {
-            f.rot(w.bone, qaxis(axis_vec(w.axis), w.deg * k));
+            f.rot(w.bone, qaxis(axis_vec(w.axis), w.deg * sin_turns(w.cycles * s + w.phase)));
         }
+    }
+    apply_wobble_scales(f, body, s);
+}
+
+/// The wobbles' scales alone (the `mechanism` generator keys their rotations in f64 itself).
+fn apply_wobble_scales(f: &mut Frame, body: &Body, s: f32) {
+    for w in &body.wobbles {
         if w.scale != 0.0 {
             let mut sc = [1.0; 3];
-            sc[w.axis] = 1.0 + w.scale * k;
+            sc[w.axis] = 1.0 + w.scale * sin_turns(w.cycles * s + w.phase);
             f.scale(w.bone, sc);
         }
     }
@@ -751,7 +757,7 @@ fn generate_inner(spec: &Json, skel: &Skeleton, set: Option<&AnimSet>) -> Result
         duration,
         looping,
         distance: out.distance,
-        tracks: bake(skel, &times, &out.frames),
+        tracks: bake(skel, &times, &out.frames, kind == "mechanism"),
         curves: out.curves,
         events: out.events,
         notes,
@@ -762,7 +768,14 @@ fn generate_inner(spec: &Json, skel: &Skeleton, set: Option<&AnimSet>) -> Result
 }
 
 /// Turns per-key deltas into cubic tracks, skipping channels that never leave rest.
-fn bake(skel: &Skeleton, times: &[f32], frames: &[Frame]) -> Vec<Track> {
+///
+/// `rounded_once`: the frames' rotations are each an exact rotation rounded to f32 once (the
+/// `mechanism` generator's; EXEMPLARIA.md, "The rolling check's limit", build item 2). Such a key
+/// that is unit by the parser's own rule (`|l² − 1| ≤ 10⁻⁶`, `l²` summed x, y, z, w in f32, as
+/// `clip.rs` reads a stored quaternion) keeps its bits: it is not normalised again, and only
+/// `qalign`'s sign flip, which is exact, applies. Every other generator's keys are normalised as
+/// before, bit for bit.
+fn bake(skel: &Skeleton, times: &[f32], frames: &[Frame], rounded_once: bool) -> Vec<Track> {
     let mut tracks = Vec::new();
     for b in 0..skel.len() {
         let moved = frames.iter().any(|f| f.d[b].t.iter().any(|v| v.abs() > 1e-6));
@@ -778,7 +791,9 @@ fn bake(skel: &Skeleton, times: &[f32], frames: &[Frame]) -> Vec<Track> {
             let values = frames
                 .iter()
                 .map(|f| {
-                    let q = math::qalign(prev, qnorm(f.d[b].r));
+                    let r = f.d[b].r;
+                    let l2 = r[0] * r[0] + r[1] * r[1] + r[2] * r[2] + r[3] * r[3];
+                    let q = math::qalign(prev, if rounded_once && (l2 - 1.0).abs() <= 1e-6 { r } else { qnorm(r) });
                     prev = q;
                     q
                 })

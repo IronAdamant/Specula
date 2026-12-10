@@ -26,9 +26,12 @@
 //!   lock, `δ = −deg cos(2π · cycles · t / duration)`. A clip may not both steer and travel: a
 //!   turn's root moves along a curve, which a clip's `distance` (straight ahead) cannot say.
 //! - Deterministic: `specula_core::dmath` for every angle.
+//! - **Every rotation key is its exact rotation rounded to f32 once** (EXEMPLARIA.md, "The
+//!   rolling check's limit", build item 2): angles in f64 from the stored f32 times (a looping
+//!   clip's wheel at `2πN · t/duration`, N its whole turns, so that its last key's exact angle is
+//!   2πN), a bone's rotations composed in f64, and the key kept as rounded (not normalised again).
 
 use super::*;
-use crate::math::qaxis_rad;
 use specula_core::dmath;
 
 /// The most wheels or knuckles one clip turns.
@@ -99,70 +102,128 @@ pub(super) fn mechanism(o: &mut Obj, skel: &Skeleton, body: &Body, times: &[f32]
                     return Err(err(&so.at("deg"), AnimErrorCode::OutOfRange, format!("at {deg} degrees the turn's centre reaches '{}' ({x} m from the centreline): a smaller lock", skel.names[k])));
                 }
             }
-            Some((deg.to_radians(), cycles, centre, span, knuckles))
+            Some((deg, cycles, centre, reference, knuckles))
         }
         None => None,
     };
     if steer.is_some() && distance > 0.0 {
         return Err(err(&o.at("distance"), AnimErrorCode::OutOfRange, "a clip either steers or travels: a turn's root moves along a curve, which a clip's distance (straight ahead) cannot say"));
     }
+    // Each wheel's whole turns a loop (a looping clip's are within WHOLE of a whole number).
+    let mut whole = vec![0.0f64; wheels.len()];
     if looping {
-        for &(b, r) in &wheels {
+        for (i, &(b, r)) in wheels.iter().enumerate() {
             let turns = distance / (std::f32::consts::TAU * r);
             if (turns - dmath::round(turns)).abs() > WHOLE {
                 let near = dmath::round(turns).max(1.0) * std::f32::consts::TAU * r;
                 return Err(err(&o.at("distance"), AnimErrorCode::OutOfRange, format!("'{}' would make {turns} turns a loop: a looping clip's wheels each make whole turns ({near} m loops it)", skel.names[b])));
             }
+            whole[i] = f64::from(dmath::round(turns));
         }
     }
+    // Every rotation key is its exact value rounded to f32 once (EXEMPLARIA.md, "The rolling
+    // check's limit", D1 and build item 2): each angle in f64 from the stored f32 time and the
+    // spec's f32 numbers, each half-angle's sine and cosine by `dmath::sin_cos_f64`, a bone's
+    // rotations composed in f64 in the order they are applied, and the product rounded once;
+    // `bake` keeps such a key's bits (`generate_inner` passes it `rounded_once`).
+    let tau = std::f64::consts::TAU;
+    let dur = f64::from(duration);
     let frames = times
         .iter()
         .map(|&t| {
             let s = t / duration;
+            let t64 = f64::from(t);
             let mut f = Frame::new(skel.len(), body.legs.len());
-            for &(b, r) in &wheels {
-                f.rot(b, qaxis_rad([1.0, 0.0, 0.0], distance * s / r));
+            let mut q: Vec<Option<Q64>> = vec![None; skel.len()];
+            for (i, &(b, r)) in wheels.iter().enumerate() {
+                // θ = distance · (t/duration) / radius; a loop's, 2πN · t/duration, so that the
+                // exact angle at its last key is 2πN.
+                let theta = if looping { tau * whole[i] * t64 / dur } else { f64::from(distance) * (t64 / dur) / f64::from(r) };
+                turn64(&mut q[b], qaxis64(0, theta));
             }
-            if let Some((lock, cycles, centre, span, knuckles)) = &steer {
-                let d = -lock * cos_turns(cycles * s);
+            if let Some((lock, cycles, centre, reference, knuckles)) = &steer {
+                // δ = −lock · cos(2π · cycles · t/duration), lock the spec's degrees in radians.
+                let lock = f64::from(*lock).to_radians();
+                let d = -lock * dmath::cos_f64(tau * f64::from(*cycles) * t64 / dur);
+                let span = f64::from(*reference) - f64::from(*centre);
                 for &k in knuckles {
-                    f.rot(k, qaxis_rad([0.0, 1.0, 0.0], ackermann(d, *span, skel.heads[k][2] - centre, skel.heads[k][0])));
+                    let a = f64::from(skel.heads[k][2]) - f64::from(*centre);
+                    turn64(&mut q[k], qaxis64(1, ackermann_f64(d, span, a, f64::from(skel.heads[k][0]))));
                 }
             }
-            apply_wobbles(&mut f, body, s);
+            for w in body.wobbles.iter().filter(|w| w.deg != 0.0) {
+                // The wobble's angle, deg · sin(2π(cycles · t/duration + phase)), in radians.
+                let k = dmath::sin_f64(tau * (f64::from(w.cycles) * (t64 / dur) + f64::from(w.phase)));
+                turn64(&mut q[w.bone], qaxis64(w.axis, (f64::from(w.deg) * k).to_radians()));
+            }
+            for (b, q) in q.iter().enumerate() {
+                if let Some(q) = q {
+                    f.d[b].r = q.map(|x| x as f32);
+                }
+            }
+            apply_wobble_scales(&mut f, body, s);
             f
         })
         .collect();
     Ok(Out { looping: LoopMode::Loop, distance, events: Vec::new(), curves: Vec::new(), frames })
 }
 
+/// A quaternion in f64, `[x, y, z, w]`.
+type Q64 = [f64; 4];
+
+/// The rotation by `rad` radians about the model's axis `axis` (0 x, 1 y, 2 z), in f64.
+fn qaxis64(axis: usize, rad: f64) -> Q64 {
+    let (s, c) = dmath::sin_cos_f64(rad * 0.5);
+    let mut q = [0.0, 0.0, 0.0, c];
+    q[axis] = s;
+    q
+}
+
+/// `a · b` in f64 (`math::qmul`'s formula).
+fn qmul64(a: Q64, b: Q64) -> Q64 {
+    [
+        a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1],
+        a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
+        a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3],
+        a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2],
+    ]
+}
+
+/// A bone's rotation so far, turned on by `r` (as `Frame::rot` does, in f64).
+fn turn64(q: &mut Option<Q64>, r: Q64) {
+    *q = Some(match *q {
+        Some(p) => qmul64(p, r),
+        None => r,
+    });
+}
+
 /// The angle (radians, positive turning left about +Y) of a wheel whose knuckle is `x` left of
 /// the centreline and `a` ahead of the turn's centre line, when a virtual wheel on the centreline
-/// `span` ahead of it is at `d`: its axle points at the turn's centre.
-pub(super) fn ackermann(d: f32, span: f32, a: f32, x: f32) -> f32 {
-    let (s, c) = dmath::sin_cos(d);
-    dmath::atan2(a * s, span * c - x * s)
+/// `span` ahead of it is at `d`: its axle points at the turn's centre. In f64 (build item 2).
+fn ackermann_f64(d: f64, span: f64, a: f64, x: f64) -> f64 {
+    let (s, c) = dmath::sin_cos_f64(d);
+    dmath::atan2_f64(a * s, span * c - x * s)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::ackermann;
+    use super::ackermann_f64 as ackermann;
 
     /// Each pair of a steered axle meets at one centre: `cot δo − cot δi = track / a`, the inner
     /// wheel turning more; at zero they are straight ahead.
     #[test]
     fn ackermann_meets_at_one_centre() {
-        let (span, track) = (2.6f32, 1.45f32);
-        for deg in [5.0f32, 20.0, 35.0] {
+        let (span, track) = (2.6f64, 1.45f64);
+        for deg in [5.0f64, 20.0, 35.0] {
             let d = deg.to_radians();
             let inner = ackermann(d, span, span, track / 2.0);
             let outer = ackermann(d, span, span, -track / 2.0);
             assert!(inner > d && d > outer && outer > 0.0, "{deg}: {inner} {outer}");
-            let cot = |x: f32| specula_core::dmath::cos(x) / specula_core::dmath::sin(x);
-            assert!((cot(outer) - cot(inner) - track / span).abs() < 1e-4, "{deg}");
+            let cot = |x: f64| specula_core::dmath::cos_f64(x) / specula_core::dmath::sin_f64(x);
+            assert!((cot(outer) - cot(inner) - track / span).abs() < 1e-12, "{deg}");
         }
         assert_eq!(ackermann(0.0, span, span, 0.7), 0.0);
         // A turn to the right is the mirror of one to the left.
-        assert!((ackermann(-0.3, span, span, 0.7) + ackermann(0.3, span, span, -0.7)).abs() < 1e-6);
+        assert!((ackermann(-0.3, span, span, 0.7) + ackermann(0.3, span, span, -0.7)).abs() < 1e-15);
     }
 }

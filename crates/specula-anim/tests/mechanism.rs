@@ -976,3 +976,149 @@ fn the_plans_rolls_keep_their_keys() {
     }
     assert!(moved.is_empty(), "{} rolls moved off n0 (duration, as the plan writes it, intervals, n0), the first: {:?}", moved.len(), &moved[..moved.len().min(8)]);
 }
+
+// ---------------------------------------------------------------------------------------------
+// Build item 2 of "The rolling check's limit" (EXEMPLARIA.md): every rotation the generator
+// writes is its exact rotation rounded to f32 once.
+
+/// A quaternion in f64, `[x, y, z, w]`; the reference below is the test's own arithmetic.
+type Q64 = [f64; 4];
+
+fn mul64(a: Q64, b: Q64) -> Q64 {
+    [
+        a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1],
+        a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
+        a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3],
+        a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2],
+    ]
+}
+
+/// The rotation by `rad` about the model's axis `axis` (0 x, 1 y, 2 z), exact in f64.
+fn about(axis: usize, rad: f64) -> Q64 {
+    let mut q = [0.0, 0.0, 0.0, specula_core::dmath::cos_f64(rad / 2.0)];
+    q[axis] = specula_core::dmath::sin_f64(rad / 2.0);
+    q
+}
+
+/// Half the step between single-precision numbers at `x` (the step above `|x|` rounded, which is
+/// never less than the step the rounding used).
+fn half_step(x: f64) -> f64 {
+    let f = x.abs() as f32;
+    f64::from(f32::from_bits(f.to_bits() + 1) - f) / 2.0
+}
+
+/// Every rotation key of `bone` is `exact(t)` at its stored time rounded to f32 once (within half
+/// a step of it, plus 10⁻¹⁵ for the f64 arithmetic, with either sign); a loop's last key is its
+/// first or its negation, bit for bit. The keys checked and the worst error as a share of what is allowed.
+fn rounded_once(set: &AnimSet, clip: &str, bone: &str, exact: &dyn Fn(f64) -> Q64) -> (usize, f64) {
+    let c = set.clip(set.id(clip).unwrap());
+    let tr = c.tracks.iter().find(|t| t.bone == bone && t.channel == specula_anim::Channel::Rotation).unwrap_or_else(|| panic!("{clip}: no rotation track on {bone}"));
+    let mut worst = 0.0f64;
+    for (k, (&t, v)) in tr.keys.times.iter().zip(&tr.keys.values).enumerate() {
+        let e = exact(f64::from(t));
+        let dot: f64 = (0..4).map(|i| f64::from(v[i]) * e[i]).sum();
+        let sign = if dot < 0.0 { -1.0 } else { 1.0 };
+        for i in 0..4 {
+            let want = sign * e[i];
+            let off = (f64::from(v[i]) - want).abs();
+            assert!(off <= half_step(want) + 1e-15, "{clip}: {bone} key {k} at {t} s, component {i}: {} against the exact {want:e} rounded once ({} half steps off)", v[i], off / half_step(want));
+            worst = worst.max(off / (half_step(want) + 1e-15));
+        }
+    }
+    if c.looping == specula_anim::LoopMode::Loop {
+        let (first, last) = (tr.keys.values[0], *tr.keys.values.last().unwrap());
+        let bits = |q: [f32; 4]| q.map(f32::to_bits);
+        assert!(bits(last) == bits(first) || bits(last) == bits(first.map(|x| -x)), "{clip}: {bone}'s last key {last:?} is neither its first {first:?} nor its negation, bit for bit");
+    }
+    (tr.keys.values.len(), worst)
+}
+
+/// Build item 2 (EXEMPLARIA.md, "The rolling check's limit", D1, "Rounded once is false"): each
+/// key's components are its exact rotation's rounded to f32 once. Its reference is computed and
+/// composed in f64 here, from the spec's single-precision numbers and the stored key times, by the
+/// text's formulas: a wheel at `θ = distance · (t/duration) / radius` (a 170-turn roll played
+/// once), a loop's at `2πN · t/duration` (one, two and three turns: its last key is its first, or
+/// for odd N its negation); a knuckle at Ackermann's angle `atan2(a sin δ, A cos δ − x sin δ)`,
+/// `δ = −lock cos(2π · cycles · t/duration)`; a wobble at `deg · sin(2π(cycles · t/duration +
+/// phase))`; a bone's rotations composed in the order they are applied (spin then wobble,
+/// Ackermann then wobble). Seeds (machina/13): θ in f32; the half-angle's sine and cosine in f32;
+/// bake's f32 `qnorm` kept on unit keys; a loop's angle from `distance/radius`; `ackermann` in
+/// f32; a wobble's `qaxis` in f32; the composition by `qmul` in f32: each fails here.
+#[test]
+fn the_mechanism_keys_are_their_exact_rotations_rounded_once() {
+    use std::f64::consts::TAU;
+    let wheel = |b: &str, r: f32| format!(r#"{{ "bone": "{b}", "radius": {r} }}"#);
+    let mut report = Vec::new();
+    // A roll of 170 turns of a 0.37 m wheel in 10 s, played once.
+    let r = 0.37f32;
+    let d = 170.0 * std::f32::consts::TAU * r;
+    let text = format!(r#"{{ "anims": 1, "clips": [ {{ "name": "far", "kind": "mechanism", "duration": 10, "loop": "once", "distance": {d}, "wheels": [{}, {}] }} ] }}"#, wheel("wheel_1l", r), wheel("wheel_2r", r));
+    let set = AnimSet::load(&text, Skeleton::from_rig(&rig_of(r)).unwrap()).unwrap();
+    assert_eq!(set.clip(set.id("far").unwrap()).distance, d);
+    for b in ["wheel_1l", "wheel_2r"] {
+        report.push(("far", b, rounded_once(&set, "far", b, &|t| about(0, f64::from(d) * (t / 10.0) / f64::from(r)))));
+    }
+    // Loops of one turn (no distance), two and three turns, of 0.3 m wheels in 1.3 s.
+    for n in [1u32, 2, 3] {
+        let distance = if n == 1 { String::new() } else { format!(r#", "distance": {}"#, n as f32 * std::f32::consts::TAU * 0.3) };
+        let set = set_with(&format!(r#"{{ "name": "loop", "kind": "mechanism", "duration": 1.3{distance}, "wheels": {WHEELS} }}"#)).unwrap();
+        for b in ["wheel_1r", "wheel_2l"] {
+            report.push(("loop", b, rounded_once(&set, "loop", b, &|t| about(0, TAU * f64::from(n) * t / f64::from(1.3f32)))));
+        }
+    }
+    // A steer clip (30° lock to lock twice a loop), the left knuckle wobbling about z as it
+    // steers: Ackermann then wobble.
+    let set = set_with(r#"{ "name": "steer", "kind": "mechanism", "duration": 4.0, "steer": { "deg": 30, "cycles": 2, "centre": -1.0, "reference": 1.0, "knuckles": ["knuckle_1l", "knuckle_1r"] }, "wobble": [{ "bone": "knuckle_1l", "axis": "z", "deg": 7.5, "cycles": 3, "phase": 0.1 }] }"#).unwrap();
+    let ackermann = |t: f64, x: f64, z: f64| {
+        let delta = -30f64.to_radians() * specula_core::dmath::cos_f64(TAU * 2.0 * t / 4.0);
+        let (a, span) = (z - -1.0, 1.0 - -1.0);
+        let (s, c) = (specula_core::dmath::sin_f64(delta), specula_core::dmath::cos_f64(delta));
+        specula_core::dmath::atan2_f64(a * s, span * c - x * s)
+    };
+    let wobble = |t: f64, deg: f64, cycles: f64, phase: f64| (deg * specula_core::dmath::sin_f64(TAU * (cycles * (t / 4.0) + phase))).to_radians();
+    let phase = f64::from(0.1f32);
+    report.push(("steer", "knuckle_1l", rounded_once(&set, "steer", "knuckle_1l", &|t| mul64(about(1, ackermann(t, f64::from(0.6f32), 1.0)), about(2, wobble(t, 7.5, 3.0, phase))))));
+    report.push(("steer", "knuckle_1r", rounded_once(&set, "steer", "knuckle_1r", &|t| about(1, ackermann(t, f64::from(-0.6f32), 1.0)))));
+    // A wobble clip: a mechanism that only wobbles a bone, about x.
+    let set = set_with(r#"{ "name": "shake", "kind": "mechanism", "duration": 4.0, "wobble": [{ "bone": "wheel_2r", "axis": "x", "deg": -23.3, "cycles": 5, "phase": 0.37 }] }"#).unwrap();
+    let (deg, phase) = (f64::from(-23.3f32), f64::from(0.37f32));
+    report.push(("shake", "wheel_2r", rounded_once(&set, "shake", "wheel_2r", &|t| about(0, wobble(t, deg, 5.0, phase)))));
+    // A spin with a wobble on the same bone (one turn of 0.3 m wheels in 4 s, the left front
+    // wheel wobbling about y twice a loop): spin then wobble.
+    let set = set_with(&format!(r#"{{ "name": "spin", "kind": "mechanism", "duration": 4.0, "wheels": {WHEELS}, "wobble": [{{ "bone": "wheel_1l", "axis": "y", "deg": 4.25, "cycles": 2, "phase": 0.0 }}] }}"#)).unwrap();
+    report.push(("spin", "wheel_1l", rounded_once(&set, "spin", "wheel_1l", &|t| mul64(about(0, TAU * t / 4.0), about(1, wobble(t, 4.25, 2.0, 0.0))))));
+    report.push(("spin", "wheel_2r", rounded_once(&set, "spin", "wheel_2r", &|t| about(0, TAU * t / 4.0))));
+    for (clip, bone, (keys, worst)) in &report {
+        eprintln!("{clip} {bone}: {keys} keys, the worst {worst:.3} of what is allowed (half a step plus 1e-15) from its exact value");
+    }
+}
+
+/// A loop whose distance is off whole turns by the most `WHOLE` allows (0.999 × 10⁻³ turns,
+/// either way) is accepted, and today's check reads it under its limit. Under the loop's angle
+/// `2πN · t/duration` (build item 2) the difference is a real slip spread over the clip, at most
+/// `10⁻³/N` of the speed, where before it fell hidden in the seam's last key interval
+/// (EXEMPLARIA.md, D1). 0.3 m wheels, one to three turns in 0.05 to 10 s, keyed 48 times a turn
+/// (the 0.05 s turn 48 times in all, held by the 960 a second); the share of the limit is
+/// printed (the re-check measured at most 0.81 at 48 keys a turn or more, read in f64; this
+/// reads through the f32 player, as `rolling` does until build item 5).
+#[test]
+fn a_loop_off_whole_turns_by_whole_passes() {
+    let mut worst = (0.0f32, String::new());
+    for (n, dur) in [(1u32, 0.05f32), (1, 0.1), (1, 0.4), (1, 1.6), (1, 10.0), (2, 0.1), (2, 1.6), (3, 0.2), (3, 2.0)] {
+        for sign in [1.0f64, -1.0] {
+            let turns = f64::from(n) + sign * 0.999e-3;
+            let d = std::f64::consts::TAU * 0.3 * turns;
+            let wheels: Vec<String> = FOUR.iter().map(|b| format!(r#"{{ "bone": "{b}", "radius": 0.3 }}"#)).collect();
+            let text = format!(r#"{{ "anims": 1, "clips": [ {{ "name": "roll", "kind": "mechanism", "duration": {dur}, "distance": {d}, "wheels": [{}] }} ] }}"#, wheels.join(","));
+            let set = AnimSet::load(&text, Skeleton::from_rig(&rig_of(0.3)).unwrap()).unwrap_or_else(|e| panic!("N {n} in {dur} s off by {sign}: {e}"));
+            let c = check_rolling(&set, "off", set.id("roll").unwrap(), &MotionRules::default()).checks[0].clone();
+            let row = format!("N {n} in {dur} s, turns {turns}: {} against {} cm/s, keys a turn {}", c.value, c.limit, detail_of(&c, "keys_per_turn_least"));
+            eprintln!("{row}: {:.3} of the limit", c.value / c.limit);
+            assert!(c.passed && c.value < c.limit, "{row}: {c:?}");
+            if c.value / c.limit > worst.0 {
+                worst = (c.value / c.limit, row);
+            }
+        }
+    }
+    eprintln!("the most: {:.3} of the limit, {}", worst.0, worst.1);
+}
