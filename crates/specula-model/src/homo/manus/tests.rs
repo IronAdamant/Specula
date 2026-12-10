@@ -899,8 +899,8 @@ fn the_depths_are_the_texts_table() {
     }
 }
 
-/// The table of depths at Greiner's means (`MEAN_DEPTH`, `THUMB_IP_MEAN_DEPTH`, review 23 finding
-/// 1) against the solver: each of the eighteen recomputed here by `homo::other_half` from the rows'
+/// The table of depths at Greiner's means (`MEAN_DEPTH`, `THUMB_IP_MEAN_DEPTH`; review 23's
+/// first finding) against the solver: each of the eighteen recomputed here by `homo::other_half` from the rows'
 /// printed breadth and circumference (metres), and equal within 1e-12 m. Not bit for bit: the table
 /// was printed from these very results to 17 significant digits and reads back to the same bits
 /// today, but what it must hold is the depth, not `dmath`'s last bit; 1e-12 m is a millionth of the

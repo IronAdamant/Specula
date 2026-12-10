@@ -143,6 +143,7 @@ const THUMB_IP_GIRTH: [f64; 2] = [7.23, 6.30];
 /// note), the person's depth is `σ` times the depth of Greiner's means". So a person's depth is
 /// `breadth_scale` times this table's, and [`Hand::of`] calls no solver; the test
 /// `the_mean_depths_are_other_halfs` holds every entry to [`super::other_half`] at the means.
+#[allow(clippy::excessive_precision, reason = "printed to 17 significant digits as the solver gave them, not the shortest form that reads back to the same bits")]
 const MEAN_DEPTH: [[[f64; 2]; 4]; 2] = [
     [
         [2.0509136243839765e-2, 1.6345201184661547e-2],
