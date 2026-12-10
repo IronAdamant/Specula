@@ -486,7 +486,7 @@ fn every_bound_holds_off_the_lattice_where_the_normal_rounds() {
     let mut g = Rng::new(0xbad_5eed, 7);
     let units = |x: f64| {
         let v = x / q;
-        assert_eq!(v.fract(), 0.0);
+        assert_eq!(dmath::fract_f64(v), 0.0);
         v as i64
     };
     let draw = |g: &mut Rng| f64::from(g.range_f32(0.001953125, 0.2499));
