@@ -5780,7 +5780,12 @@ sin φ = 0.476548). Its `mtp` from the ball: Δ`u` = 196.60 − 200.93 = −4.33
 Put back together, the tip lands on the ground at 271.18 from the pternion. Converting the tip
 from the ball instead would move it by its base's offset (36.41 across, 4.33 along). The woman:
 `L` = 136.93, φ = 27.27°; the `mtp` `t` = −0.026258, offset [−33.29, −1.85]; the `tip` `t` =
-0.443244, offset [0, 31.29]. Names:
+0.443244, offset [0, 31.29]. **Since section 12 (build item 24b) the `mtp` stands at its joint**,
+`u` = `BL`: Δ`u` = 0, `t` = 0, offset [−36.41, 0]; its tip Δ`u` = 70.24, `t` = 0.403661 (`t`·`L` =
+61.75), offset [0, 33.47]; the woman: the `mtp` offset [−33.29, 0]; the tip Δ`u` = 64.24, `t` =
+0.416986 (`t`·`L` = 57.10), offset [0, 29.44] (the emitted nodes of the median two, read from the
+code; `t` from the built bone's unrounded `L` and pitch). The example above is the conversion as
+built before. Names:
 `foot_l.<word>.<word>` (`planum::emit` names a node by its parent's bone, the digit or feature, and
 the joint or point; each word ASCII letters, digits, `_` or `-`).
 - **`w` = 0 for every node**, the ground plane of the frame's heel, ball and toe: the engine's
@@ -5827,6 +5832,9 @@ two, still wider than their ball). With `c` the base's distance from the medial 
 | `foot_l.toe_3.mtp` | 0.605699; 0.598906 | 182.53; 164.86 | −10.77; −9.17 | 21.77; 19.60 |
 | `foot_l.toe_4.mtp` | 0.789231; 0.783370 | 176.95; 159.56 | −29.46; −26.27 | 15.61; 14.61 |
 | `foot_l.toe_5.mtp` | 0.932937; 0.931073 | 172.59; 155.32 | −44.10; −39.97 | 13.66; 12.78 |
+
+(The joints moved off the ball line: "The toes' joints and the fingers' distal joints", part 3,
+below; the along above is kept there as each `mtp`'s `ball_line_along`.)
 
 The foot's axis then passes between toes 2 and 3. **What the straight ball line does:** it puts
 toe 2's base 7.58; 7.08 behind the hallux's. Whether the heads lie on a line or toe 2's stands
@@ -5891,6 +5899,8 @@ choice). **The hallux's** (Parham 9) on `foot_l.hallux.mtp`: 0.081602; 0.079573 
 0.147252 of `FL` = 39.33; 36.27) and 11 on `ball.lateral` (0.108680; 0.110746 = 29.47; 27.28), each
 read as the height at that point (a reading: where each is taken is not filed, request 8). Toes 3 to
 5 carry no height (not filed); no toe carries a depth or section (owed, part 9).
+(The heights moved: row 9 to `hallux.tip`, row 10 onto the chain's numbers as `greatest_height`:
+"The toes' joints and the fingers' distal joints", part 4, below.)
 
 *6. Nodes and numbers.* A chain `toes` (parent `foot_l.tail`, numbers only, twinned): digits
 `hallux`, `toe_2`, `toe_3`, `toe_4`, `toe_5`, medial to lateral, each with joints `mtp` (a `Place`
@@ -5911,6 +5921,9 @@ placed", 489, under the ceiling of 1,024 (the nodes view still lists at most 256
 | `foot_l.heel.pternion` | `ankle_along` 0.245 (the corpus's `ANKLE_ALONG_FOOT`, its own estimate from one survey) |
 | `foot_l.ball.medial` | `along` (corpus `BL`), `across` (own), `height`, `height_filed` 0.0391; 0.0359 (filed, Parham 8) |
 | `foot_l.ball.lateral` | `along` (derived), `drop` `d` (derived, part 2), `outside_ball_filed` 0.1666; 0.1492, `ball_length_filed` 0.1967; 0.1775 (filed), `across` (own), `height`, `height_filed` 0.0293; 0.0270 (filed, Parham 11) |
+
+(The `mtp` nodes' numbers and the two toe heights changed with build item 24b: "The toes' joints
+and the fingers' distal joints", part 4, below.)
 
 Every Seal number carries its sample (B10 is in `SAMPLED_FILES`): `seal-2025`, Rajasthan, men 128,
 women 77, ages 17 to 26, measured means, licence unclear and used. Parham's carry `parham-1992`,
