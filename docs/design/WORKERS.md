@@ -217,6 +217,505 @@ meanwhile is never given the read: the disk is read again after the replacing wo
 Autosaves and explicit saves share `Lane::World`; an explicit save asked for while one is writing waits in a
 short queue (4), and `world_load` writes the waiting saves first.
 
+### The start mount lands before tick 1
+
+Status: written 2026-12-10; three reviews (`C:/lv/lanes/rev-elemtx/1`, `2`, `3`); rewritten on the
+start gate on 2026-12-11; a queue at the gate was added and taken out again the same day (review 3,
+finding 1; the lead's decision); review 3's named fixes made by a finisher; a short re-check
+(`C:/lv/lanes/rev-elemtx/4`): build after its named fixes, made by a finisher and read from the
+diff by the lead; nothing built. Line numbers are of `9cf71d0d`, whose sources this branch
+carries unchanged (files under `crates/specula/src/` unless named).
+
+The two texts before this one let calls in while the start's read ran and held the ones that
+mattered, by lists that grew each round and still left orders to a worker's timing (second review,
+findings 1 to 3); none of that is kept.
+
+**The fault.** Elementa follows the project's `elements.json` from the store (`elementa.rs`
+1242-1284, `follow_file`, first in every tick: 1559), and only the start's mount brings that file
+into the store (the root mount maps it: `project.rs` 716-721; begun in `run_with`, `lib.rs` 837,
+`project_engine.rs` 1568-1585). The mount reads the disk on a worker and is taken in on the engine
+thread, a slice a pass (`project_engine.rs` 1178-1226, 1248-1303), while the clock runs (`lib.rs`
+3030, 3260). So the tick at which Elementa first sees the file is a worker's timing: a fire lit at
+tick 0 burns under the built-in materials until the file lands, then Elementa starts again from
+the world (`elementa.restarted`, 1261-1268). The write policy's fire rule judges a write by the
+config Elementa last shared (`swarm.fire`, `write_policy.rs` 510-513; `elementa.rs` 2803-2808),
+the built-in one before the first tick (1232-1237): which of the two judges a write is the
+worker's timing too. A hosted game's timelines have the same fault (`timeline.rs` 901-913).
+
+**The decision.** The owner's rule (AGENTS.md, "The gate": "No result may depend on when a worker
+thread runs. The engine thread has the result or does the work itself"). Recording the tick at
+which the file landed, the alternative slice 9's builder offered, makes the difference visible
+and does not remove it. So: **the start gate stays closed until the start mount's release, and
+the simulation clock is held until then.** No call reaches the engine before the release: no
+write, claim, save, camera, query, step or module load, from an agent, the script or `--run`'s
+loader. The loop runs meanwhile (frames, the window, the workers' pumps, the hosted game's frames)
+and ticks nothing. At the release, in one list with no tick between, the files are in the store,
+Elementa follows them, the game's deferred load is finished, its kept timelines are served, and
+then the gate opens and wakes every waiting call, as it does today when it opens (section 8). A
+start mount that fails fails the gate.
+
+#### 1. The gate today, and where it opens now
+
+- **Today.** `run_with` makes the gate closed (`lib.rs` 860) and gives it to the tool handler
+  (892), to `--run`'s loader (872) and to `--script`'s run (917). `Tools::call` waits there
+  first, on its connection's thread, before the input monitor's gate and before anything is sent
+  to the engine (`tools.rs` 680; `await_start`, 504-517); the loader and the script wait there
+  before their first call (`run_modules.rs` 101, `script_run.rs` 990). Each waits at most 120 s
+  (`START_WAIT`: `startgate.rs` 31, `run_modules.rs` 45, `script_run.rs` 48). `starting.done()`
+  opens it as the loop begins (`lib.rs` 1028) and wakes every waiter at once (`notify_all` in
+  `settle`, `startgate.rs` 66-74); `Starting` dropped any other way fails it (131-136), and drops
+  before `server` (`lib.rs` 905-911), whose drop joins the waiting connection threads. The wait at
+  958-966 is a test hook (`SPECULA_TEST_FAIL_START`, for `tests/start_fail.rs`).
+- **Now.** `starting.done()` at 1028 goes. The engine keeps the gate (`start_gate:
+  Option<Arc<StartGate>>`, set at 860; `None` for an engine a test makes without one), and the
+  release opens it (section 2, step 6). `StartGate` keeps its `notify_all`, and `StartGate::wait`
+  and `Tools::await_start` keep their signatures; `startgate.rs` gains only the failed mount
+  (section 4). `starting` stays a local where it is declared, named `_starting` (build row 1).
+  When the loop returns, the gate is failed if it is still closed (section 4, "The end of the loop").
+- **Nothing in a start needs a call served before the mount lands.** The instance file and the
+  project list are written before the gate (`lib.rs` 923-955), so `specula list` lists the engine
+  while it reads (`launch_instances.rs` 223-228) and `specula open` and `new` return
+  (`launch_run.rs` 660-668). `specula stop` and the start screen's hand-over are files a thread of
+  the engine's own looks for (`launch_engine.rs` 263-296). `initialize` and `tools/list` are the
+  server's, not `Tools::call`'s; their orientation says the store is mounting (`project_engine.rs`
+  1584; `launch_run.rs` 367-372). A readiness check needs only the listener
+  (`scripts/specula_mcp.py` 63-67 and 298; `tools/examen/src/native.rs` 265-275), and its first
+  call waits at the gate. Every client waits longer than the gate's 120 s (the scripts 180 s,
+  `specula_mcp.py` 202; `specula call` 300 s, `launch_run.rs` 30; the live checks 300 s,
+  `native.rs` 79), so a read past 120 s is answered `engine_starting` before any client gives up.
+- **The orientation's note depends on when a session opened** (accepted; review 3, finding 13).
+  `initialize`'s instructions tell a session the orientation as it is (`tools.rs` 728-730,
+  `orient.tell`), which during the read says the store is mounting; that session's first answer
+  after the release then carries the note that the orientation moved (`orient.annotate`, 698). A
+  session opened after a short read was told the mounted store and gets no note. The note is
+  words about where things are, inside the answer's ceiling: no world result, no tool's own answer
+  and no journal entry depends on it.
+
+#### 2. The hold and the release
+
+- **The hold** is a field of the engine, never the clock's `paused` (which `time_control`, the
+  game, playtests, scripts, the input monitor and `--paused` move: `lib.rs` 2115-2125, 999,
+  1014-1016): `start_hold: Option<StartHold>`, `Reading { since, landed }` or `Failed { since,
+  error }`. Neither touches the other, so an engine started `--paused` is still paused after it.
+- **Set** in `project_mount_start` (`project_engine.rs` 1568), before `project_mount_begin`
+  (1582), as `Reading { since: now, landed: false }`; should the begin return `None` (a busy slot,
+  1121, never at the start), `Failed` with that reason (second review, finding 12).
+- **The clock**: one check in `advance_clock_ticks` (`lib.rs` 1862), after the navigation block
+  (1870-1881, so a `--world`'s navmeshes go on building) and before `clock.advance` (1882): while
+  `start_hold` is `Some`, it returns, leaving `last_advance` to the release (step 2). Every tick
+  passes there (`advance_clock`, its only caller, 1858; `finish_tick` at 1955, elsewhere only in a
+  unit test of the clock, `game.rs` 943).
+- **The landing only marks itself landed.** For the start's ask, `project_mount_land`
+  (1307-1355) imports the files (1324-1331), answers the start's job (1351-1352) and sets `landed:
+  true`, leaving `project_mount_after` (1354) to the release; each failing arm ends in it as
+  today, which sets `Failed` (section 4). With no worker thread (`workers.rs` 474-479) the landing
+  happens inside the begin at `lib.rs` 837, before the game's clock (840) and `engine.game` (1006)
+  exist, and nothing of the release runs there.
+- **The release runs from one pass function**, `Engine::start_pass(&mut self) -> bool`, called in
+  each loop's pass just before its `advance_clock` (window 3030, headless 3260), in the inline case
+  and the worker case alike. It reads whether the hold is `Some` (`Reading` or `Failed`), runs
+  `start_release_pump`, and returns what it read before the pump: `true` holds the window's input
+  for the rest of the pass (section 3), so the pass that releases still holds it (review 3, finding
+  5), and so does every pass after a failed read (re-check 4, finding 8). The test helper
+  `project_mount_landed_now` (1589) calls `start_pass` last. That both loops call it, and where, is
+  held by a source-order guard (section 7). The pump releases when `start_hold` is
+  `Reading { landed: true, .. }` and no hosted game's `Load` is still reading (row 3). Its list runs
+  on the engine thread with no tick between its steps, because ticks run only in `advance_clock`
+  and none of the steps calls it:
+  1. *(Done at the landing.)* The import: `take_end`, `project_import_as`, and a clean world's
+     `saved_revision` and `saved_seq` brought up to it (`project_engine.rs` 1324-1331).
+  2. The hold ends: `start_hold = None`, `last_advance = now`, and the trace `clock.released
+     {held_ms}`.
+  3. Elementa follows the file once. `Host::follow_now(world, hz)` calls `follow_file`
+     (`elementa.rs` 1242) at the game's hz (its clock exists by now), then `elementa_share_config`
+     (2803). From here `swarm.fire` is the file's config. Tick 1's `follow_file` finds the file
+     already seen (1244) and starts nothing again.
+  4. The hosted game's deferred `Load`, if one was kept, is finished: `finish_load`
+     (`save_tools.rs` 1005), its answer sent to the game (`deliver`, 1176), and
+     `serve_game_requests` (1274). Its `restore` (`elementa.rs` 1981, 2010) reads the landed file,
+     after step 3.
+  5. `project_mount_after` (`project_engine.rs` 1381-1394) runs: the orientation, the engine's
+     own deferred project calls, a sync asked for meanwhile, and the hosted game's kept timeline
+     requests (1389-1393). It comes after the load, so that a cutscene starts on the world the
+     game loaded.
+  6. The gate opens (`StartGate::open`), which wakes every waiting call.
+
+  The calls let through are taken by the next `serve_frame` (window) or `recv` (headless); the
+  advance in the release's pass finds next to no time elapsed (step 2). Each is applied against
+  the landed store and the file's config, at a tick wall-clock time sets on a running clock, as
+  for any call.
+
+#### 3. Every path into the engine that does not pass the gate
+
+| Path | Writes before the release? | Why no result depends on the read's timing |
+|---|---|---|
+| The hosted game's `start` (`start_game`, `lib.rs` 1012; `Exempt::GameStart`) | yes, once | It runs before the loop, before any call, in every run. It is judged by nothing. |
+| The hosted game's frames (`Exempt::Game`, `sim_writes.rs` 59-80) | yes | Exempt from claims and the fire rule. A game reads its assets from the disk (`mount_hold_guard.rs`, `game.rs` row). Frames come at wall-clock time before the release as after it, as between any two ticks today. With the window's input held (below), a frame acts on no press. |
+| The hosted game's requests | `Load`: no. Timelines: no. `Save`, `List`, `Delete`: files only | `Load` is deferred to the release (step 4; `poll_saves` leaves a `Dest::Game` load unfinished while the hold is `Some`). Timeline requests are kept while `Reading` and served by the release (step 5; `timeline.rs` 914-935). Save, list and delete (`save_tools.rs` 1301, 1303 and 1304, in `poll_saves`' loop over the game's requests, 1298-1322) read or write the world's save files, and the landing changes nothing a world file holds (a clean world stays clean: `project_engine.rs` 1327-1331). |
+| The window's input: the editor's edits (`editor_pump`, `editor_engine.rs` 1687-1722, on the engine thread; its draw tools on a thread of their own, 1562-1625, which reach `terrain_tools::call` at 1605; neither passes the gate), text typing, the review and gallery screens, modules' and live Lex's window input, the game's presses | would | **The lead's decision of 2026-12-11.** Otherwise a person's edit would be judged by the built-in config during the read, and land before or after an agent's waiting write as the read's length decides. **In every pass whose `start_pass` returned `true`, the frame clears the window's input after the start screen has read it** (`game_frame`, `lib.rs` 2163-2174: the security toast and the start screen read first, so a start screen works and hands a project over during its own read), feeds the modules idle input and gates the game's pads as under a screen; the game is not told of a modal change. That includes the release's own pass: there `game_frame` and `editor_pump` (3034-3036) run after the release, while the waiting calls are taken only at the next pass's `serve_frame` (2990). Running the release before `serve_frame` instead was not chosen: the woken threads send after the gate opens, so the `serve_frame` right after it would find most of them not yet sent, and a press would still act first. So no press made during the read acts, whatever its length. A press made after the release is not ordered against the calls that waited: it can act before one whose woken thread has not yet sent (`startgate.rs` 73), as section 8 says. The title says why nothing moves (row 3). **Once `Failed`, the input stays cleared** (the lead's decision, re-check 4, finding 8): the editor's commands (`handle_traced`, `editor_engine.rs` 1712-1721) and draw tools (1605) pass no gate, so a window that stays only to say why the start failed takes no press into the world, exactly as during the read (the start screen first, then the clearing). |
+| The watcher (outside edits) | would import a `disk` entry | `project_pump` (`project_engine.rs` 1826-1839) takes nothing while `start_hold` is `Some` (today it waits only while a read runs, 1830); once `Failed`, the store holds nothing of the folders to compare an edit with. An edit made during the read is imported after the release, after the calls that waited are served, in that pass's order (window: `serve_frame` 2990 before `project_pump` 3011; headless: `recv_timeout` 3246 before 3274): its order against an agent's waiting write is not kept (section 8). |
+| Workers' continuations | the start's landing (`disk`, exempt: it is the landing itself); the asset library's scan (`asset_scan.rs` 51-71), which can write `Exempt::AnimReload` (`lib.rs` 2565-2567) | **No scan begins while `Reading`** (`poll_assets_async` returns after the upkeep). An anim set changed during the read is seen by the first scan after the release (second review, finding 11). Model builds that land (`pump_builds`) refresh draw state (`refresh_model_handles`, `world.rs` 2639) and journal nothing. The effects' warm-up parses and writes nothing. The save reader serves the game's `Load` (above). |
+| `--run`'s loader, the script | no | Each waits at the gate before its first call. |
+| The gallery worker (`taste.connect`, `lib.rs` 862) | no | It sends only the renders a taste call asked for. |
+| `Engine::handle` called directly | tests only | In production, `handle` is reached through `handle_traced` (`trace_engine.rs` 284-296), from the loops' channel and the editor. A test that begins a start mount and calls `handle` before the landing meets the store hold as today, and no tick. |
+| Autosave (`autosave_if_due`) | world files | It writes the world as it is, on its own wall-clock interval, and the landing changes nothing a world file holds. |
+
+The other pumps have nothing to do before the release: claims, captures, playtests, studio
+renders and step jobs come only from calls.
+
+#### 4. A start mount that fails
+
+- **What can fail.** A missing folder or an unreadable file lands as empty or as held
+  (`project.rs` 1001-1003, 1253-1267). The start's job ends without landing when its worker panics
+  (`project_engine.rs` 1187-1192), the read refuses (1196-1201), it is stopped (1203-1208, only at
+  shutdown), or the slot no longer holds it (1181-1184, 1251-1255, only after a stop); the start's
+  read is `Offload::engine`, never refused (`workers.rs` 192-193, 470-472).
+- **`Failed` is set in two places, never after `start_end`** (re-check 4, finding 5): in
+  `project_mount_start` when the begin returns `None` (section 2), and while the loop runs in
+  `project_mount_after`, when the hold is `Reading { landed: false, .. }` and the slot is free. The
+  `error` is the job's answer, which today goes to a dropped receiver (`_nobody`, 1580): the start
+  keeps it (`start_answer`, read with `try_recv`); where no answer was left, "the start's mount
+  ended without an answer". After the loop the hold is gone (below), so the drain sets nothing.
+- **The release pump tells it, once**, from the same one place:
+  - **The gate.** `StartGate::fail_mount(error)`: every waiting and later call is refused
+    `start_mount_failed` with the error, `retry: false`, and "the project's folders could not be
+    read at the start, so its simulation does not run: restart the engine". `Refused` gains
+    `MountFailed(String)` and loses `Copy`; `refusal` (`startgate.rs` 139) answers it. An open
+    gate is never failed (`settle`, 66-74), and a failed one is never opened.
+  - **The script**: `script_run.rs` 990 maps the gate's refusals (`engine_starting`,
+    `start_mount_failed`) where it now says `no_engine`, then writes its answer and asks for the
+    stop as after every run (1403-1409). **`--run`'s loader** reports each module not loaded, with
+    the reason (`run_modules.rs` 101, into `run_reports`).
+  - **The hosted game**: the words go into `run_reports`, which `game_sees` hands to `Game::told`
+    (`lib.rs` 2152-2158; the shell's problems line and toast, `shell.rs` 1340-1343). A game `Load`,
+    kept or later, is answered `start_mount_failed` (`deliver`, `Dest::Game`).
+  - **The trace**: `clock.held_failed` (Error), with the error and `held_ms`.
+- **What the engine then does.** The hold stays `Failed`; nothing ticks and no call is let in.
+  Headless with no script, it ends: the loop's condition (`lib.rs` 3209) also reads `start_stop`,
+  which the pump sets, **never with a script** (re-check 4, finding 4): the script's thread, never
+  joined (`script_run.rs` 1401-1409), asks for the stop after its answer, and `main` ends in
+  `process::exit(1)` (`main.rs` 9-12), so a stop set by the pump could lose the answer. With a
+  window it stays open, so that a person can read why; its input stays cleared (section 3), and
+  it ends when closed or stopped. A start screen still hands a project over to a new process.
+- **The end of the loop** (review 3, finding 3). Right after the loop returns (`lib.rs` 1029-1032),
+  before `frame_stall_named` (1034) and `shutdown_workers` (1047), `run_with` calls
+  `engine.start_end() -> Option<String>`: it takes the hold (`start_hold.take()`), returns its
+  error if it was `Failed`, and fails the gate if it is still closed, so that waiting calls are
+  told at once (`engine_start_failed`, "it is stopping") and the server's drop does not wait out
+  their 120 s. A stop during the read (Ctrl+C, `specula stop`, the window closed, the start screen
+  handing over) returns the loop `Ok` with the hold `Reading`, so `start_end` gives `None`. Then
+  `shutdown_workers` stops the mount (`project_mount_stop`, `project_engine.rs` 1137-1146: the
+  slot taken, the job answered `shutting_down`); a worker back within the drain (`workers_drain`,
+  `workers.rs` 619-627, runs `pump_workers`) finds the slot empty (1181-1183) and calls
+  `project_mount_after`, which finds no hold and sets nothing. The run exits 0 either way, and a
+  start screen that handed over starts the project.
+- **The exit** (review 3, finding 14). The loop returns `Ok` after a failed start mount, so no
+  crash report is written (`lib.rs` 1035-1041) and a start screen's chosen project is still
+  started (`respawn`, 1100-1104). The end of `run_with` (1100-1109) becomes `run_end`, a pure
+  function, which gives `Err` with every message that applies, in this order, joined by "; ":
+  (1) the loop's error, when `result` is `Err` (no respawn then, as today); (2) "the project's
+  folders could not be read at the start, so its simulation did not run: {error}"; (3) "the
+  chosen project was not started: {error}", when the respawn fails (its `?` at 1102 goes, so it
+  no longer returns before the rest); (4) the `--strict-budget` error (1105-1108), as worded
+  today, only when `result` is `Ok` (1106), as today. The respawn, a side effect, stays in
+  `run_with` (on `Ok`, 1100) and its outcome is passed in (re-check 4, finding 6). The callers of
+  `run_with` (`run`, `lib.rs` 518-520; `run_game`, 523-525), unchanged:
+
+  | Caller | On `Err` |
+  |---|---|
+  | `specula` (`main.rs` 9-14): served, `--headless`, the start screen, `--script` | "specula: {error}" on standard error, exit 1 |
+  | a hosted game's `main` (`sepulcra-app` `main.rs` 9-14 through its `lib.rs` 46-52; `examples/model_stress.rs` 150-155) | "{name}: {error}", exit 1 |
+  | `specula run` and `check` read the script's answer, not the exit code (`launch_run.rs` 1104, 1287-1321, 1037-1056); `open` and `new` return once the engine is listed (660-668) | the answer's `start_mount_failed`; a first call refused so |
+- **Not ended by time:** a release on a timer would make tick 1's store depend on the disk, the
+  fault itself. The read is bounded by the store's limits (20,000 entries, `project.rs` 67, 69; the
+  landing in at most three times found/`LANDING_SLICE` passes plus two, `project_engine.rs` 196,
+  1275-1300), and begins again only when the world is replaced (`project_mount_again`, 1230-1238),
+  which nothing does before the release. A caller's wait is bounded by the gate's 120 s.
+- **A person at the window.** The title begins "Reading the project's files" while `Reading`, and
+  "The project's files could not be read at the start: {error}; restart the engine" once
+  `Failed`: a function of the hold beside `security_title` (`inputguard_engine.rs` 350), first in
+  the title as that one is (`lib.rs` 3037-3052). No count of files: nothing counts them meanwhile.
+
+#### 5. Every way an engine starts
+
+Every engine `run_with` starts has a start mount: the assets root always (`project_engine.rs`
+1571), and a project's root beside it. So every start holds (Q1).
+
+| How it starts | What the read holds back |
+|---|---|
+| `--project DIR`, with a window or `--headless`; `--run`, `--run-as-is` | Every call. `--run`'s builds begin after the release, so its loads come at ticks its builds' times set, as today on a served engine. |
+| `--script FILE`: `specula run FOLDER --ticks N` (`launch_run.rs` 1186) and `specula check`, which plays each run its checks file lists through the same `run_in` (`launch_run.rs` 964-1034, 1104) | The run's builds, status calls and plays all come after the release. Its clock is paused as well (`lib.rs` 999), so the run's tick 0 is the game's tick 0. |
+| A hosted game (`sepulcra-app`: no project unless its working directory holds a project's marker, `lib.rs` 624-627 and `launch_engine.rs` 163-168, `of_working_directory`; else the assets only) | Every call. Its start (1012) and its frames run during the read. Its intro's timeline request is kept and served by the release, and a `Load` is deferred to it. |
+| The start screen (the working folder as assets, `lib.rs` 686) | Calls only. The screen itself takes input during the read. |
+| `--world NAME` | The world is loaded before the read begins (779-816, before 837), so the read never begins again for it. Its navmeshes hold the clock too (1870-1881). |
+
+There is no flag that restores a save at the start.
+
+#### 6. Mounts that are not the start's
+
+An agent's `project_mount` mounts one module while the world is live and holds no clock (it would
+stop every other agent's run); its calls are held by the store as today (`store_use`,
+`store_hold`, `pump_store_held`), which the start's read never meets. **Elementa is safe:** a
+module mount's files are `modules/<crate>/...` (`project_tools.rs` 762, `project.rs` 709-714), and
+a landing displaces only the project's own kinds (`project.rs` 552, `is_own` 325), of which
+`elements.json` is not one. **Timelines are not, today** (Q4): a hosted game's requests are kept
+while *any* mount is busy (`timeline.rs` 927, 933), so a cutscene asked for during a module mount
+begins at a tick the worker sets; row 2 keeps them only while the start's hold is `Reading`. An
+outside edit of `elements.json` is imported by the watcher at the tick it is taken
+(`project_engine.rs` 1637), an input recorded with its tick, which this text does not change.
+
+#### 7. The guards' rows
+
+- `tests/mount_hold_guard.rs` 57-74 has no row for `elementa.rs`'s four `.files()` sites, so
+  `every_path_to_the_store_is_classified` fails on this branch today (second review, finding 4).
+  It counts call sites and reads no class, so a class's words name each path for the reader.
+  `elementa.rs` gets a new class `AfterStart(&str)`: "read only after the start's files are in the
+  store". The row is `Place { file: "elementa.rs", counts: &[(".files()", 4)], class:
+  AfterStart("follow_file (2: 1243, 1247): inside a tick, and from the release's step 3, after
+  the import; restore (1: 2010): from finish_load, which an agent's save_read reaches only after
+  the release (it waits at the gate) and a hosted game's Load from the release (step 4) or after
+  it; info_json (1: 2056): elementa_info is a call, which waits at the gate and is held by
+  store_use for later mounts; no module mount writes or displaces elements.json") }`. Until build
+  row 3, the `restore` clause says instead: "a hosted game's Load is finished by poll_saves when
+  its read returns". A fifth site fails the count. A new caller of the three functions raises no
+  count (the guard follows no call), which is why the reason names every path.
+- `timeline.rs`, `Kept`, with its reason changed to: "timeline_load: an agent's timeline tools
+  are calls and are held by store_use; a hosted game's requests made while the start reads are
+  kept and served by the release, before tick 1".
+- `tests/wholesale_guard.rs` holds every `Engine` field to one answer (review 3, finding 10). Four
+  rows, each `NoIds`: `start_hold` ("the start's hold: a time, a flag and an error"),
+  `start_gate` ("the start gate, opened or failed once"), `start_answer` ("the start mount's
+  answer, read once"), `start_stop` ("a flag: a headless engine whose start mount failed ends").
+  The seam carries `start_hold`'s row, 1-A the other three (none missing, none twice: 230-237).
+- **A source-order guard, `tests/start_pass_guard.rs`** (review 3, finding 12; review 2, finding
+  6). The pass function lets a test hold what `start_pass` does; the loops' bodies are inline, and
+  only a reading of the source shows they call it. The guard reads `src/lib.rs`: in `fn
+  run_windowed` and `fn run_headless`, `self.start_pass()` occurs once, before
+  `self.advance_clock()`; in `run_windowed` its value is given to `game_frame`; in `fn
+  game_frame`, `self.hold_window_input(` comes after `self.launch_frame(` and before
+  `self.review_frame(`.
+
+#### 8. What a caller sees, and what is not ordered
+
+- **A call sent before the release** waits at the gate, with no deadline running, and is answered
+  after the release; past 120 s, `engine_starting` (`retry: true`) with nothing applied; after a
+  failed read, `start_mount_failed`. No call is answered during the hold.
+- **What this text guarantees, and all it needs to:** on a paused or scripted clock, for a given
+  order of calls reaching the engine, the engine's answers and the world do not depend on the
+  read's length; on a running clock a released call meets the tick the wall clock gives, as any
+  call does (section 2; re-check 4, finding 3). No call is answered against a store without the
+  project's files, nothing is judged by the built-in elements config when the project has its own,
+  and tick 1 runs from the landed state.
+- **Why the gate is not made a queue** (the lead's decision of 2026-12-11, which reverses the
+  lead's own decision of an hour before). A queue that hands on at a route's entry orders only a
+  call's first message; to order whole calls, the waiting calls would have to be drained one whole
+  call at a time, with a named list of routes excepted for their unbounded work, a third list that
+  would grow as the two before it did (review 3, finding 1). And the order in which calls from
+  different connections reach the engine has never been the engine's to guarantee: it is the
+  order of the engine's input, not a result in the sense of "No result may depend on when a worker
+  thread runs". Agents order their work through claims, versions and the journal, never by arrival
+  time. With the queue went review 3's findings 1, 2, 6, 7, 8 and 9.
+- **What is not ordered, as today**, with the read's length in place of the start's:
+  - Calls of different connections waiting at the gate are woken together (`notify_all`,
+    `startgate.rs` 73) and reach the engine's channel in the order the operating system runs their
+    threads. Today two agents that send a second apart to a starting engine are released together
+    too: the gate opens when the loop begins, after a start whose length varies with the machine.
+    The read's length changes how long the gate stays closed, not what it promises.
+  - Beside them: an outside edit made during the read, a press made after the release (section 3).
+  - `--run`'s loader and the script against agents' calls: each waits at the gate, is woken with
+    the others, and sends its first message after work of its own (a module's build; the script's
+    first `logic_build` or `logic_status`, `script_run.rs` 995 and 999).
+- **One connection's calls keep their order**, as today: its requests are handled one at a time
+  on its own thread (`specula-protocol`'s `server.rs` 185-187, 344-397), so its second call
+  reaches the gate only after its first has been answered.
+
+#### 9. Tests
+
+Driven as `project_engine.rs`'s start-mount tests are; a waiting caller on a thread of its own
+through a `Tools` holding the gate (`tools.rs` 3712-3760). Each asserts a property, never a time;
+every seed must fail its test once and be put back.
+
+- *A call sent before the landing is answered after the release.* `time_control {step 3}` on a
+  paused clock, sent before the landing, leaves the engine's channel empty until the release, and
+  is answered `ran: 3` from tick 0. Seed: the gate opened as the loop begins (`ran: 0`).
+- *A write let through at the release is judged by the file.* With the fixture's `elements.json`
+  `{"elements": 1, "tags": {"timber": "wood"}}` and a paused clock, Bob's `claim_take
+  /house/door`, sent before the landing, is answered after the release; then Alice's `world_set
+  /house tags: ["timber"]` is refused `claimed`. Seed: step 3 dropped.
+- *Elementa after N ticks is the same however late the mount landed.* The same fixture, a thing
+  tagged `timber` touching a lit one; steps queued and `advance_clock` called before any worker
+  answer is pumped, against a twin whose mount landed first: the same `elementa.hash()` and
+  `world_hash` at tick N (under the built-in config the timber is not a node, so the fault shows in
+  every run; the gate's slow-worker run repeats it). Seed: the hold's `return` deleted.
+- *Held time does not become ticks*, the clock running (paused, its seed passes: `game.rs` 780-784).
+  `last_advance` pushed back 10 s during the hold; after the release and one `advance_clock`, at
+  most one tick (else the cap of 8, 714-716, 788-790). Seed: step 2's `last_advance = now` dropped.
+- *A paused engine is still paused after the release.* Seed: the release unpauses.
+- *A mount that lands inside its begin is released by the loop.* With no worker thread, after
+  `project_mount_start` the hold is `Reading { landed: true }`, the gate closed; Elementa follows
+  only at `start_pass`. Seed: the landing runs the release.
+- *The release's pass still holds the input* (finding 5). With the hold `Reading { landed: true }`,
+  `start_pass()` returns `true` and the gate is open after it. Seed: `start_pass` returns whether
+  the hold is `Reading` after the pump (`false`).
+- *A failed start mount refuses every call `start_mount_failed`.* The start's job is answered
+  `Err(Failed::Panicked)` through `project_mount_landed`. A caller that was waiting is refused at
+  once with the error, a later caller at once, no tick has run, `start_stop` is set, `start_pass()`
+  returns `true` (on the joined branch, a press then reaches neither game nor editor); under
+  `script_clock`, `start_stop` stays unset. Seeds: the pump opens the gate on `Failed`; the flag not
+  set; set under a script (`specula run` says `no_answer`); the clearing only while `Reading`.
+- In `startgate.rs`, *a failed mount refuses waiting and later calls with its error, and an open
+  gate is never failed.* Seed: `fail_mount` settles `Open`.
+- *A stop during the read is not a failed start* (`project_engine.rs`, finding 3). With the hold
+  `Reading { landed: false }`, `start_end()` returns `None`; then `shutdown_workers`, and the start
+  job's worker answer is delivered through `project_mount_landed` as the drain's continuation
+  would deliver it (the slot already empty); a second case delivers no answer at all. Asserted in
+  both: the hold is `None` and nothing set `Failed`. Seed: `start_end` reads the hold without
+  taking it, and `run_with` reads it again after the drain (`Failed` set from the drain's
+  continuation): the first case fails.
+- *The ending's messages are joined* (`run_end`, a unit test of `lib.rs`, finding 14): the four
+  parts in their order, and each alone. Seeds: a failed respawn returns before the rest (the
+  mount's error lost); the strict-budget error replaces the mount's.
+- *A script's mapped refusal* (a pure test of `script_run.rs`). Seed: `no_engine` put back.
+- `every_path_to_the_store_is_classified`. Seeds: the row dropped; a fifth `.files()` in
+  `elementa.rs`. `tests/wholesale_guard.rs`: a seed drops one of the four rows.
+- 1-B's three, each setting and clearing `start_hold` itself (the pump is 1-A's): *while reading,
+  the window's input reaches only the start screen* (`hold_window_input`, called by the test; seed:
+  it clears nothing), *an outside edit is imported once the hold is cleared* (seed: the check in
+  `project_pump` dropped), and *no asset scan begins while it is set* (seed: the check dropped).
+- `tests/start_pass_guard.rs`. Seeds: the call removed from `run_headless`; moved after
+  `advance_clock` in `run_windowed`; the clearing moved before `launch_frame`.
+- **`tests/start_fail.rs`, three cases of the process** (findings 3 and 12): `run_with`'s `Err` is
+  read here, by the exit code, the only place it can be; its words are held by `run_end`'s test. A
+  test hook beside `SPECULA_TEST_FAIL_START`, inert when unset: `SPECULA_TEST_START_READ`, read
+  once in `project_mount_start`, kept with the hold, and used by `mount_work` for the start's ask
+  only. `panic`: the read panics. `held`: it waits until its stop flag is set and reads nothing
+  (back within the drain). `late`: as `held`, then 15 s more (past the drain's 10 s). **With any
+  value, `panic` included**, `start_pass` runs no release pump (no release, no failure told) until
+  a call waits at the gate or a minute has passed, as the existing hook does (`lib.rs` 958-967), so
+  `panic` cannot race the engine's exit; then `held` and `late` ask for the stop
+  (`interrupt::request`; re-check 4, findings 1 and 7). Headless, on a fixture project, one call sent:
+  - `held`, `late`: the call is answered `engine_start_failed` and the process exits 0 within
+    60 s. Seeds: the gate not failed at the loop's end (the server's drop waits out the call's
+    120 s); `Failed` set from the drain's continuation (`held` exits 1).
+  - `panic`: the call is refused `start_mount_failed`; exit 1, the last line beginning "specula:
+    the project's folders could not be read at the start". Seed: `run_with` returns `result`.
+  A closed window and a hand-over end the loop `Ok` as these stops do; `start_end` reads the hold
+  whatever ended it, so the unit test above holds them too.
+- *Unchanged:* the three tests of `startgate.rs`, the one of `tools.rs` 3712-3760, and the case
+  `tests/start_fail.rs` has today. The live checks (`new_project_check`, `native.rs` 382-384; the
+  `specula run --ticks N` checks) run on the line after row 1, unseeded.
+
+Pins across a start: none was found to move. Of the fourteen tests that begin a start mount
+(`project_engine.rs` 1958, 2932, 2957, 3004, 3043, 3102, 3169, 3196, 3256, 3267, 3387, 3465, 3539,
+3572), none runs a tick before the landing (first review); ten reach the release through
+`project_mount_landed_now`, and four (3102, 3169, 3196, 3387) land through `project_landing_pump`
+and never reach it, which their asserts do not need (3152 reads `store_release` after the
+landing). Elementa's engine tests begin no start mount, and no replay file is committed.
+
+#### 10. Cost
+
+- **A small project** (Sepulcra's 113 asset files; a `specula new` project's few dozen) lands in
+  one pass (`project_engine.rs` 1295-1302), usually within the engine's own start (seconds; 20 to
+  40 s with the validation layer, `ORIENTATION.md` 488-489), and the release follows in that pass:
+  a call waits about one pass longer than today.
+- **The one measured large project** (3,855 files, `ORIENTATION.md` 479-482, release build): 10.7 s
+  and 9.3 s from the begin to the landing on a cold disk, 1.9 s and 2.2 s warm. A call waits that
+  long, less the start-up it overlaps.
+- **Tokens.** A waiting call costs none, and the `mount_landing` answer to be tried again is no
+  longer given at the start. The first-hour figures (`LEVERAGE.md`) are of small projects and
+  should not move by more than a pass; M1 measures them.
+- **Nothing blocking moves onto the engine thread** (rule 15): the waits are on connection threads;
+  the release does today's work (the parse of `elements.json`, `finish_load`,
+  `project_mount_after`) at another moment; the read stays the worker's (`mount_work`,
+  `project_engine.rs` 300-313) and the landing stays in slices.
+
+#### Build list
+
+One item for one coder, in this order, except row 1 (below). Each test names its seeded fault
+(section 9), which must make it fail once and be put back. "The line" is the branch after the row
+is merged and gated.
+
+1. **The gate held to the release, with the window's input, the watcher and the asset scan**
+   (review 3, finding 4: the gate held while the input flows would let a person's edit be judged
+   by the built-in config during the read, and ordered by the read against an agent's waiting
+   write). Too large for one coder (nine files, three guards, about twenty tests), it is cut in
+   two, **built by two coders and merged as one**:
+   - **The seam**, 1-A's first commit, which 1-B branches from: `StartHold`, the `start_hold` field
+     (never set yet) and its `wholesale_guard` row, `start_pass` (whether the hold is `Some`) called
+     in both loops before `advance_clock`, and `game_frame` taking it as `_held` (unused until 1-B).
+   - **1-A, the gate and the clock.** *Files:* `startgate.rs` (`fail_mount`,
+     `Refused::MountFailed`, the refusal). `lib.rs` (the fields `start_hold`, `start_gate`,
+     `start_answer`, `start_stop`; the check in `advance_clock_ticks`; `start_release_pump`;
+     `starting.done()` removed and the binding named `_starting`, never `let _ =`, which drops it
+     at once: `Starting`'s `Drop` fails the gate (`startgate.rs` 131-135) and every call is
+     refused `engine_start_failed`; `start_end` after the loop; `start_stop` in the headless
+     loop's condition; `run_end`; the test hook's wait for a caller and its stop request).
+     `project_engine.rs` (the hold set before the begin, and `Failed` on `None`; the receiver
+     kept; the landing that marks itself; `Failed` in `project_mount_after` while the hold is
+     there; the release's steps 2, 3, 5 and 6; `project_mount_landed_now` calling `start_pass`;
+     `SPECULA_TEST_START_READ` read once, used in `mount_work`). `elementa.rs` (`Host::follow_now`).
+     `script_run.rs` 990 and `run_modules.rs` 101 (the gate's refusals mapped).
+     `tests/mount_hold_guard.rs` (`Class::AfterStart`, the `elementa.rs` row with its `restore`
+     clause as before row 3), `tests/wholesale_guard.rs` (the other three rows),
+     `tests/start_fail.rs` (the three cases). *Tests:* section 9 from "a call sent before the
+     landing" to the guards, and `start_fail.rs`'s cases.
+   - **1-B, what writes without a call.** *Files:* `lib.rs` (`game_frame`'s body:
+     `hold_window_input` after the start screen when `start_pass` said so, the modules idle, the
+     pads gated); `project_engine.rs` (`project_pump` only); `asset_scan.rs` (`poll_assets_async`);
+     `tests/start_pass_guard.rs`. *Tests:* the window's input, the outside edit, the asset scan
+     (each sets and clears `start_hold` itself: the pump is 1-A's), the source-order guard.
+   - *How they land:* each branch passes its own tests; the lead merges 1-B into 1-A, runs the
+     touched crates' tests, and the joined branch is reviewed and merged as one, never either
+     alone. *Waits for:* nothing.
+   - *The line after it:* no call reaches the engine before the release and no tick runs; nothing
+     writes the world before it but the hosted game's start and frames; no press made during the
+     read, or after a failed one, acts; the guards pass; a failed read fails the gate, a headless
+     engine ends with exit 1 and the mount's error, a script's run says `start_mount_failed`; a
+     stop during the read exits 0; `new_project_check` and the `specula run` checks pass. Not
+     yet: the game's `Load`, still finished by `poll_saves` (a worker race this row neither makes
+     nor removes), the title and
+     `Game::told` (row 3: until then presses during the read do nothing and nothing says why);
+     timelines kept while any mount is busy (row 2).
+2. **(Q4) The timelines' keep at the start only.** `timeline.rs` 927 and 933 ask whether the
+   start's hold is `Reading`, not `slot.is_busy()`. Once `Failed`, they are served (nothing more
+   will land). Test: a game timeline asked for during a module mount starts before the next tick.
+   Seed: put `is_busy()` back. *Waits for:* row 1 (the hold). *The line after it:* a module mount
+   no longer delays a game's cutscene; at the start, a game's timeline requests are kept while the
+   start reads and served by the release's step 5.
+3. **The hosted game at the start.**
+   - *Files:* `save_tools.rs` (`poll_saves` leaves a `Dest::Game` load unfinished while the hold
+     is `Some`; its finish as step 4; `start_mount_failed` to the game while `Failed`, and its
+     prepared save dropped); the pump waits for a game load still reading; `lib.rs` (the title's
+     words; the failure into `run_reports`); `tests/mount_hold_guard.rs` (the `restore` clause).
+   - *Tests and seeds:* a game load during the hold restores against the landed file (first
+     review, finding 8), with the save's config equal to the file's (no `differs` note) and not
+     (the note, `restarts` 0 after tick 1; seed: the load finished at once in `poll_saves`, which
+     gives `restarts` 1); a game load still reading at the landing holds the release (seed: release
+     whatever the load does); the title (a pure function of the hold; seed: `None`); a failed start
+     told to a test game that records `told` (seed: nothing pushed into `run_reports`).
+   - *Waits for:* rows 1 and 2: its pump holds the release while a game `Load` reads with the slot
+     already free, so the timelines must by then be kept on `Reading`, or kept requests would be
+     served before steps 4 and 5 (review 3, finding 11). *The line after it:* no save is restored
+     against a store without the project's files; a person at the window is told why nothing moves.
+4. **The documents.** The table under "What a mount holds" says that the start's read holds every
+   call at the gate, with section 8's limits: the guarantee holds on a paused or scripted clock,
+   and an outside edit made during the read, or a press made after the release, is not ordered
+   against the calls that waited. EFFECTUS.md's paragraph on the config (1041-1050) gains: "the
+   start's file is in the store before tick 1, and Elementa follows it before any call is let in
+   (WORKERS.md, 'The start mount lands before tick 1')". `timeline.rs` 901-913's caveat is
+   rewritten; this section's status is updated. *Waits for:* rows 1 to 3. *The line after it:*
+   the texts say what the code does.
+- **M1** (a measurement, not code), after row 1: `clock.released`'s `held_ms`, and the first
+  call's wait from the shell, over three warm starts each of `sepulcra-app --headless` and a
+  `specula new` project, release build.
+
+#### Questions, as answered by the lead (2026-12-11)
+
+- **Q1. Every start mount holds, or only a project's?** Every one: a project-less start's game
+  timelines have the same fault, and one rule is simpler to hold than two. The cost is an assets
+  folder's read at every start, at most 20,000 entries (`project.rs` 67, 69).
+- **Q4. The timelines' keep during a module mount?** Kept only while the start reads (row 2).
+
 ### What stays on the engine thread, and why
 
 - **A capture's preparation and submit** (draw list, subjects' projections, the GPU's own
