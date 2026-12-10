@@ -583,6 +583,35 @@ mod tests {
         });
     }
 
+    /// A numbered section ends at the next level-2 heading, not only at a level-1 one: a row of
+    /// `## 7.` is no row of X1-6 (rev-fxnum/4, finding 4, w0a).
+    #[test]
+    fn a_numbered_section_ends_at_the_next_level_2_heading() {
+        let text = "# X1. Title\n\n## 6. First\n\n- First row here\n\n### Sub\n\n- Sub row here\n\n## 7. Second\n\n- Second row here\n";
+        with_files(&[("X1", text)], |lib| {
+            assert!(resolve(lib, "X1", "X1-6", Some("First row here")).is_ok());
+            assert!(resolve(lib, "X1", "X1-6", Some("Sub row here")).is_ok(), "a level-3 heading is inside it");
+            let r = resolve(lib, "X1", "X1-6", Some("Second row here")).map(|r| r.line).expect_err("a row of ## 7. cited under X1-6");
+            assert_eq!(r.part, "row", "{r}");
+            let ok = resolve(lib, "X1", "X1-7", Some("Second row here")).unwrap_or_else(|r| panic!("{r}"));
+            assert_eq!((ok.line, ok.numbered), (11, true));
+        });
+    }
+
+    /// A level-3 heading `### 6. ` is no numbered heading: under a `## ` section of no number, X1-6
+    /// stays refused (rev-fxnum/4, finding 4, w0b).
+    #[test]
+    fn a_level_3_heading_of_a_number_is_no_numbered_section() {
+        let text = "# X1. Title\n\n## Detailed rows\n\n### 6. A subsection\n\n- A row here\n";
+        assert_eq!(heading_number("### 6. A subsection"), None);
+        assert_eq!(heading_number("## 6. A section"), Some("6"));
+        with_files(&[("X1", text)], |lib| {
+            let r = resolve(lib, "X1", "X1-6", None).map(|r| (r.line, r.numbered)).expect_err("### 6. is no section X1-6");
+            assert_eq!(r.part, "section", "{r}");
+            assert!(r.message.contains("has no heading of the section X1-6"), "{r}");
+        });
+    }
+
     /// A made-up file of the library for the grammar's own rules (the test reads no file: its text
     /// is here), with its verify file beside it.
     const GRAMMAR_FILE: &str = "X1-grammar-test.md";

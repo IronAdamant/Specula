@@ -1859,6 +1859,23 @@ fn i3_5b_stays_no_section() {
     assert!(r.message.contains("has no heading of the section I3-5b"), "{r}");
 }
 
+/// Over the real R7-6, whose `### 1.` to `### 10.` (lines 64 to 134) are subsections of
+/// `## Detailed rows`, R7-6-1 and R7-6-10 are refused, as before W0: a level-3 heading of a
+/// number is no numbered heading (rev-fxnum/4, finding 4, w0b).
+#[test]
+fn r7_6s_level_3_numbered_headings_are_no_sections() {
+    let names = library_names();
+    let read = |n: &str| read_library(n);
+    let lib = crate::fontes::Library { names: &names, read: &read };
+    assert!(library_line(&names, "R7-6", 64).starts_with("### 1. "), "R7-6's heading moved: {}", library_line(&names, "R7-6", 64));
+    assert!(library_line(&names, "R7-6", 134).starts_with("### 10. "), "R7-6's heading moved: {}", library_line(&names, "R7-6", 134));
+    for tag in ["R7-6-1", "R7-6-10"] {
+        let r = crate::fontes::resolve_tag(&lib, tag).map(|r| (r.line, r.numbered)).expect_err(&format!("{tag} is no section"));
+        assert_eq!(r.part, "section", "{r}");
+        assert!(r.message.contains(&format!("has no heading of the section {tag}")), "{r}");
+    }
+}
+
 /// The arguments that still carry `Unsourced`, entry by entry: `<arg>: <part> ...`, the parts being
 /// `means`, `source` (the default's) and `range_from`. A built entry's row may only shrink; a new
 /// entry brings its own row (EFFECTUS.md, "The unsourced list").
