@@ -116,12 +116,18 @@ fn a_slide_of_one_and_a_half_centimetres_a_second_at_walking_pace_fails_by_the_f
 /// its hub's speed is 0, so its limit is the floor, whatever the rim's speed.
 #[test]
 fn a_wheel_that_spins_on_the_spot_fails_by_the_floor() {
-    // Half a turn a second on 0.3 m wheels: the rim, and the contact point, at 94 cm/s.
-    let tracks: Vec<String> = ["wheel_1l", "wheel_1r", "wheel_2l", "wheel_2r"].iter().map(|b| format!(r#"{{ "bone": "{b}", "channel": "rotation", "times": [0, 0.25, 0.5, 0.75, 1], "values": [[0, 0, 0], [45, 0, 0], [90, 0, 0], [135, 0, 0], [180, 0, 0]] }}"#)).collect();
+    // Five turns a second on 0.3 m wheels, keyed 48 times a turn: the rim, and the contact point,
+    // at 9.4 m/s, whose 0.002 (1.9 cm/s) is over the floor: the limit is the floor because the
+    // hub stands still, not because the rim is slow.
+    let n = 240;
+    let times: Vec<String> = (0..=n).map(|k| format!("{}", k as f32 / n as f32)).collect();
+    let turn: Vec<String> = (0..=n).map(|k| format!("[{}, 0, 0]", 1800.0 * k as f32 / n as f32)).collect();
+    let tracks: Vec<String> = ["wheel_1l", "wheel_1r", "wheel_2l", "wheel_2r"].iter().map(|b| format!(r#"{{ "bone": "{b}", "channel": "rotation", "interp": "cubic", "times": [{}], "values": [{}] }}"#, times.join(","), turn.join(","))).collect();
     let set = set_with(&format!(r#"{{ "name": "spin", "duration": 1.0, "loop": "once", "tracks": [{}] }}"#, tracks.join(","))).unwrap();
     let c = check_rolling(&set, "cart", set.id("spin").unwrap(), &MotionRules::default()).checks[0].clone();
     let detail = |k: &str| c.detail.iter().find(|(n, _)| *n == k).map(|(_, v)| *v).unwrap();
-    let rim = 100.0 * std::f32::consts::PI * 0.3;
+    let rim = 100.0 * std::f32::consts::TAU * 0.3 * 5.0;
+    assert!(ROLLING_RATIO * rim > 1.5 * ROLLING_CM_S);
     assert!((c.value - rim).abs() < 0.02 * rim, "{c:?} against {rim}");
     assert!(detail("hub_speed_cm_s") < 1e-3 && detail("ground_speed_cm_s") == 0.0, "{c:?}");
     assert!(!c.passed && c.limit == ROLLING_CM_S && detail("limit_by_ratio") == 0.0, "{c:?}");

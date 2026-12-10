@@ -335,16 +335,19 @@ fn every_library_kind_small_wheels_and_bare_rigs_roll_within_half_their_limit_up
             checks.push((format!("a bare rig on {r} m wheels at Froude {fr}"), c));
         }
     }
-    let mut worst = 0.0f32;
+    // Every roll that does not hold is listed, so a failure says which wheels and speeds.
+    let mut bad = Vec::new();
     for (what, c) in &checks {
+        if !(c.passed && c.value <= 0.5 * c.limit) {
+            bad.push(format!("{what}: {} cm/s against a limit of {} (hub {} cm/s)", c.value, c.limit, detail(c, "hub_speed_cm_s")));
+        }
         // The limit is the greater of the floor and the ratio of the hub's speed at the worst frame.
         let by_ratio = rules.rolling_ratio * detail(c, "hub_speed_cm_s");
-        assert!((c.limit - rules.rolling_cm_s.max(by_ratio)).abs() < 1e-4 * c.limit.max(1.0), "{what}: {c:?}");
-        assert_eq!(detail(c, "limit_by_ratio") == 1.0, by_ratio > rules.rolling_cm_s, "{what}: {c:?}");
-        assert!(c.passed && c.value <= 0.5 * c.limit, "{what}: {} cm/s against a limit of {}: {c:?}", c.value, c.limit);
-        worst = worst.max(c.value / c.limit);
+        if (c.limit - rules.rolling_cm_s.max(by_ratio)).abs() >= 1e-4 * c.limit.max(1.0) || (detail(c, "limit_by_ratio") == 1.0) != (by_ratio > rules.rolling_cm_s) {
+            bad.push(format!("{what}: the limit {} is not the greater of the floor and the ratio of the hub's speed: {c:?}", c.limit));
+        }
     }
-    assert!(worst > 0.0, "the rolls were read");
+    assert!(checks.len() == rolls.len() + 18 && bad.is_empty(), "{}", bad.join("\n"));
 }
 
 /// A slide of 3 cm/s at Froude 20 fails the cart, the car and the truck: their limits at that
@@ -359,7 +362,7 @@ fn a_slide_of_three_centimetres_a_second_fails_each_library_kind_at_froude_20() 
         let (exact, anims) = rolled(name, &at_froude(e.text, 20.0));
         let c = check_rolling(&exact, name, exact.id("roll").unwrap(), &rules).checks[0].clone();
         let v = detail(&c, "ground_speed_cm_s");
-        assert!(c.passed && (c.limit - limit).abs() < 0.005 && detail(&c, "limit_by_ratio") == 1.0, "{name}: the exact roll against {limit}: {c:?}");
+        let exact_c = c.clone();
         // Wheels said to be larger by k turn 1/k as far as the clip travels: the rim slides at
         // v (1 − 1/k), 3 cm/s for k = 1 / (1 − 3 / v).
         let k = 1.0 / (1.0 - 3.0 / f64::from(v));
@@ -367,9 +370,11 @@ fn a_slide_of_three_centimetres_a_second_fails_each_library_kind_at_froude_20() 
         wheels_scaled(&mut j, k, false);
         let skid = AnimSet::load(&j.to_string(), exact.skeleton.clone()).unwrap();
         let c = check_rolling(&skid, name, skid.id("roll").unwrap(), &rules).checks[0].clone();
+        assert!(!c.passed, "{name}: a 3 cm/s slide passed: {c:?}");
         let slide = detail(&c, "ground_speed_cm_s") * (1.0 - 1.0 / k as f32);
         assert!((slide - 3.0).abs() < 0.05 && c.value > 0.95 * slide && c.value < slide + 0.5, "{name}: {c:?} against {slide}");
         assert!(!c.passed && (c.limit - limit).abs() < 0.01 && detail(&c, "limit_by_ratio") == 1.0, "{name}: {c:?} against a limit of {limit}");
+        assert!(exact_c.passed && (exact_c.limit - limit).abs() < 0.005 && detail(&exact_c, "limit_by_ratio") == 1.0, "{name}: the exact roll against {limit}: {exact_c:?}");
     }
 }
 
