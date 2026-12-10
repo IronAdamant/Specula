@@ -66,10 +66,18 @@ fn row_of(man: &Homo) -> (Widths, Row) {
     (w, row)
 }
 
-/// Every read joint read, every other named as an estimate with its reason.
-fn assert_named(label: &str, w: &Widths) {
+/// Every read joint read but those `flagged` (marked suspect, [`Suspect`], and fallen back to
+/// the estimate), every other named as an estimate with its reason.
+fn assert_named(label: &str, w: &Widths, flagged: &[&str]) {
     for name in READ {
         let j = w.joint(name).unwrap();
+        if flagged.contains(&name) {
+            let Status::Estimate { why, refused, suspect: Some(s), radius, .. } = &j.status else { panic!("{label}: {name} not marked: {:?}", j.status) };
+            assert!(!j.read() && refused.is_none() && !s.flags.is_empty(), "{label}: {name}");
+            assert!(why.starts_with("not read: the reading is suspect: "), "{label}: {name}: {why}");
+            assert_eq!(j.width, rho(j.def.bend_deg).unwrap() * radius, "{label}: {name}: the fallback, rho(theta) r");
+            continue;
+        }
         assert!(j.read(), "{label}: {name} not read: {:?}", j.status);
         for (k, parent, child) in j.c2_margins() {
             assert!(parent >= 0.0 && child >= 0.0, "{label}: {name} direction {k}: C2's margin {parent} / {child}");
@@ -77,19 +85,40 @@ fn assert_named(label: &str, w: &Widths) {
     }
     for name in ESTIMATED {
         let j = w.joint(name).unwrap();
-        let Status::Estimate { why, refused, radius, from } = &j.status else { panic!("{label}: {name} read") };
-        assert!(why.starts_with("not read") && !from.is_empty() && refused.is_none(), "{label}: {name}: {why} / {from}");
+        let Status::Estimate { why, refused, suspect, radius, from } = &j.status else { panic!("{label}: {name} read") };
+        assert!(why.starts_with("not read") && !from.is_empty() && refused.is_none() && suspect.is_none(), "{label}: {name}: {why} / {from}");
         assert_eq!(j.width, rho(j.def.bend_deg).unwrap() * radius, "{label}: {name}: rho(theta) r");
     }
     assert_eq!(w.joints.len(), READ.len() + ESTIMATED.len());
+}
+
+/// The joints whose reading completed and was marked suspect, each with its flags (name,
+/// direction or −1, the flag's two numbers in µm).
+fn flagged(w: &Widths) -> Vec<(&'static str, Vec<(&'static str, i64, i64, i64)>)> {
+    w.joints
+        .iter()
+        .filter_map(|j| {
+            j.suspect().map(|s| {
+                let flags = s
+                    .flags
+                    .iter()
+                    .map(|f| match f {
+                        Suspect::PastCap { width, cap } => (f.name(), -1, um(*width), um(*cap)),
+                        Suspect::NotLeast { k, found, least } => (f.name(), *k as i64, um(*found), um(*least)),
+                    })
+                    .collect();
+                (j.def.name, flags)
+            })
+        })
+        .collect()
 }
 
 fn print_widths(label: &str, w: &Widths) -> String {
     let mut s = format!("== {label}\n");
     for j in &w.joints {
         match &j.status {
-            Status::Read { directions, greatest, chord, lips } => {
-                s += &format!("{:<12} read {:7.3} mm (greatest of eight {:7.3}, chord margin {:6.3}, L_U {:.2} L_V {:.2})\n", j.def.name, j.width * 1e3, greatest * 1e3, chord * 1e3, lips.0, lips.1);
+            Status::Read { directions, greatest, chord, lips, delta } => {
+                s += &format!("{:<12} read {:7.3} mm (greatest of eight {:7.3}, chord margin {:6.3}, delta {:.4}, L_U {:.2} L_V {:.2})\n", j.def.name, j.width * 1e3, greatest * 1e3, chord * 1e3, delta * 1e3, lips.0, lips.1);
                 for d in directions {
                     s += &format!(
                         "   k{} r {:6.1} crossing {:+7.2}/{:+7.2} C2 {:6.2}/{:6.2} width {:6.2} delta {:.3} samples {} | C2 margin {:6.2}/{:6.2}\n",
@@ -109,6 +138,9 @@ fn print_widths(label: &str, w: &Widths) -> String {
             }
             Status::Estimate { why, radius, from, .. } => {
                 s += &format!("{:<12} estimate {:7.3} mm = rho({}) x {:.2} mm ({from}); {why}\n", j.def.name, j.width * 1e3, j.def.bend_deg, radius * 1e3);
+                if let Some(sus) = j.suspect() {
+                    s += &format!("   suspect reading: {:.3} mm (greatest {:.3}, chord {:.3}, delta {:.4})\n", sus.width * 1e3, sus.greatest * 1e3, sus.chord * 1e3, sus.delta * 1e3);
+                }
             }
         }
     }
@@ -141,7 +173,10 @@ fn median_pins(sex: Sex, at: usize) {
     let (w, row) = row_of(&man);
     let label = sex.name();
     println!("{}", print_widths(label, &w));
-    assert_named(label, &w);
+    println!("{label}: flagged {:?}", flagged(&w));
+    assert_named(label, &w, &[]);
+    assert_eq!(flagged(&w), [], "{label}: a reading marked suspect");
+    assert_mirrored(label, &w);
     let part = |name: &str| match &w.joint(name).unwrap().status {
         Status::Read { greatest, chord, .. } => (um(*greatest), um(*chord)),
         Status::Estimate { .. } => (-1, -1),
@@ -160,18 +195,64 @@ fn median_pins(sex: Sex, at: usize) {
     let got = (greatest, chord, row);
     println!("{label} pins: {got:?}");
     assert_eq!(got, MEDIAN[at], "{label}: the pins moved");
-    // Jumps (measured 2026-12-10): none on the man; on the woman each wrist's line jumps in two
-    // directions, outside the reading's window (their chord margins are of 0.5 mm steps).
+    // Jumps (measured 2026-12-10): none at the knees and the elbows of either; the wrists' longest
+    // step is pinned as a value ([`JUMP`]: no threshold there is a property of the bodies).
     let field = man.field().unwrap();
-    for name in READ {
+    for name in &READ[..4] {
         let j = w.joint(name).unwrap();
-        if let Status::Read { directions, .. } = &j.status {
-            if directions.iter().any(|d| d.longest_anywhere > JUMP) {
-                print_jumps(label, &man, &field, &j.def);
-            }
+        if j.directions().unwrap().iter().any(|d| d.longest_anywhere > JUMP) {
+            print_jumps(label, &man, &field, &j.def);
         }
     }
-    assert_eq!(jumps(&w), [[0; 6], [0, 0, 0, 0, 2, 2]][at], "{label}: the jumps moved");
+    println!("{label}: the wrists' longest step {} um", wrist_step(&w));
+    assert_eq!(jumps(&w), [0; 4], "{label}: the jumps moved");
+    assert_eq!(wrist_step(&w), MEDIAN_WRIST_STEP[at], "{label}: the wrists' longest step moved");
+}
+
+/// The median two's wrists' longest step anywhere on their lines ([`wrist_step`]), µm.
+const MEDIAN_WRIST_STEP: [i64; 2] = [4228, 6963];
+
+/// The right side's readings under the mirror (FABRICA section 2, step 1): the right's direction
+/// `k` reads what the left's `4 − k` does, direction by direction (each direction's width and its
+/// radius `a(0)`, µm). This does not hold the right's labels: the limbs' readings of the median
+/// two are symmetric under `k → −k` and `k → k + 4` (measured 2026-12-10: their sections are
+/// centred on the axis and symmetric both ways), so a right frame with `s₂` turned reads the same
+/// numbers. The labels are held on the frame itself
+/// ([`the_right_sides_directions_are_the_lefts_mirrored`]).
+fn assert_mirrored(label: &str, w: &Widths) {
+    let at = |ds: &[Direction], k: usize| {
+        let d = ds.iter().find(|d| d.k == k % DIRECTIONS).unwrap();
+        (um(d.width), um(d.radius))
+    };
+    for pair in READ.chunks(2) {
+        let (l, r) = (w.joint(pair[0]).unwrap().directions().unwrap(), w.joint(pair[1]).unwrap().directions().unwrap());
+        for k in 0..DIRECTIONS {
+            assert_eq!(at(r, k), at(l, 12 - k), "{label}: {} direction {k} is not the mirror of {}'s {}", pair[1], pair[0], (12 - k) % 8);
+        }
+    }
+}
+
+/// The right side's labels (FABRICA section 2, step 1): each read joint's right frame is its
+/// left's mirrored (`x → −x`), the joint, the line and the directions, with the right's direction
+/// `k` the left's `4 − k` (`s₁ = d × z` turns over under a mirror, `s₂ = s₁ × d` does not). Not
+/// the left's `k + 4`, which a right frame with `s₂` turned would give (review rev-cutis/2's seed
+/// 3): the two differ in every direction but 0 and 4, asserted. On the median man's rig; no field
+/// is read.
+#[test]
+fn the_right_sides_directions_are_the_lefts_mirrored() {
+    let man = median(Sex::Male);
+    let rig = figure::bones(man.body(), &man.shaping);
+    let mirror = |v: D3| [-v[0], v[1], v[2]];
+    let near = |a: D3, b: D3| norm(sub(a, b)) < 1e-6;
+    for pair in JOINTS[..6].chunks(2) {
+        let (pl, dl, nl) = line_frame(&rig, &pair[0]);
+        let (pr, dr, nr) = line_frame(&rig, &pair[1]);
+        assert!(near(pr, mirror(pl)) && near(dr, mirror(dl)), "{}: the joint or the line is not the mirror", pair[1].name);
+        for k in 0..DIRECTIONS {
+            assert!(near(nr[k], mirror(nl[(12 - k) % 8])), "{}: direction {k} {:?} is not the left's {} mirrored", pair[1].name, nr[k], (12 - k) % 8);
+            assert_eq!(near(nr[k], mirror(nl[(k + 4) % 8])), k % 4 == 0, "{}: direction {k}", pair[1].name);
+        }
+    }
 }
 
 #[test]
@@ -250,6 +331,7 @@ fn the_answer_names_the_estimates() {
         let name = j.get("joint").and_then(|n| n.as_str()).unwrap();
         let read = j.get("read").and_then(|r| r.as_bool()).unwrap();
         assert_eq!(read, READ.contains(&name), "{name}");
+        assert_eq!(j.get("delta_mm").and_then(|d| d.as_f64()).is_some(), read, "{name}: delta in a read joint's answer");
         if !read {
             assert!(j.get("estimate").and_then(|e| e.as_str()).is_some_and(|e| e.starts_with("rho(")), "{name}");
             assert!(j.get("why").and_then(|e| e.as_str()).is_some_and(|e| e.starts_with("not read")), "{name}");
@@ -299,9 +381,9 @@ fn seed_one_side_of_c2_drops_the_knee_below_the_probe() {
 }
 
 /// The forty bodies' pins ([`Row`]), by body (`facies::tests::forty`'s draw).
-/// Measured 2026-12-10. Body 18's elbows (401.562 mm) are a finding, not a width: see
-/// [`body_18s_elbow_line_jumps_to_another_surface`]. No body has a vertex with five or more
-/// weights before reduction.
+/// Measured 2026-12-10. Body 18's elbows (16.757 mm) are the estimate `ρ(90°) r`: their reading
+/// (401.562 mm) is marked suspect and not used ([`body_18s_elbows_are_marked_suspect_and_take_the_estimate`]).
+/// No body has a vertex with five or more weights before reduction.
 const FORTY: [Row; 40] = [
     ([26993, 26993, 16803, 16803, 7255, 7255], [32633, 32633, 16210, 16210, 10260, 10131, 4734, 3976, 5634, 5634], [6350, 0, 4, 0, -1, 0]),
     ([25782, 25782, 19385, 19385, 7914, 7914], [31328, 31328, 18590, 18590, 10450, 10674, 5390, 4637, 6130, 6130], [7106, 0, 3, 0, -1, 0]),
@@ -321,7 +403,7 @@ const FORTY: [Row; 40] = [
     ([35424, 35424, 26474, 26474, 9360, 9360], [46900, 46900, 26756, 26756, 16344, 13358, 6691, 5863, 7191, 7191], [11694, 0, 4, 0, -1, 0]),
     ([34013, 34013, 20490, 20490, 8433, 8433], [42627, 42627, 20968, 20968, 13718, 12228, 5562, 4610, 6686, 6686], [10268, 0, 4, 0, -1, 0]),
     ([32915, 32915, 24158, 24158, 9419, 9419], [43028, 43028, 24377, 24377, 14897, 13145, 6458, 5517, 7489, 7489], [10308, 0, 3, 0, -1, 0]),
-    ([35467, 35467, 401562, 401562, 7951, 7951], [45178, 45178, 22907, 22907, 14804, 12407, 5346, 4639, 6221, 6221], [8570, 0, 4, 0, -1, 0]),
+    ([35467, 35467, 16757, 16757, 7951, 7951], [45178, 45178, 22907, 22907, 14804, 12407, 5346, 4639, 6221, 6221], [8570, 0, 4, 0, -1, 0]),
     ([34728, 34728, 26082, 26082, 8931, 8931], [46640, 46640, 26164, 26164, 16324, 12749, 6410, 5724, 6735, 6735], [9992, 0, 4, 0, -1, 0]),
     ([32679, 32679, 20233, 20233, 8139, 8139], [41605, 41605, 20685, 20685, 13398, 11874, 5400, 4534, 6366, 6366], [9138, 0, 4, 0, -1, 0]),
     ([32134, 32134, 23998, 23998, 9095, 9095], [42237, 42237, 24171, 24171, 14587, 12736, 6338, 5479, 7098, 7098], [10746, 0, 4, 0, -1, 0]),
@@ -345,42 +427,63 @@ const FORTY: [Row; 40] = [
     ([35069, 35069, 25574, 25574, 9411, 9411], [43033, 43033, 25813, 25813, 13424, 12889, 6397, 5508, 7494, 7494], [10556, 0, 4, 0, -1, 0]),
 ];
 
-/// What the jump count takes as a jump: two consecutive samples of a read joint's line (one step
-/// of 0.5 mm apart in `y`, neither dropped) whose surface points are more than 5 mm apart, ten
-/// times the samples' step. A line that stays on one surface steps 0.50 to 1.13 mm on the median
-/// two and the forty; body 18's elbow steps about 111 mm.
+/// What the knees' and elbows' jump count takes as a jump: two consecutive samples of a read
+/// joint's line (one step of 0.5 mm apart in `y`, neither dropped) whose surface points are more
+/// than 5 mm apart, ten times the samples' step. At the knees and the elbows of the median two
+/// and the forty the longest step is under 5 mm but on body 18's elbows, which step 110.657 mm
+/// (the line passes to the chest between two samples). **Not used at the wrists:** their longest
+/// steps (at the fingertip's end, outside the reading's window) run from 0.661 to 7.861 mm over
+/// the forty (the median man's 4.228 mm), with no break at 5 mm (body 31's 4.996 mm and body 1's
+/// 5.001 mm fall either side of it), so a threshold there is not a property of the bodies, and
+/// the wrists' longest step is pinned as a value ([`FORTY_WRIST_STEP`],
+/// [`the_wrists_longest_steps_have_no_break_at_the_jump_threshold`]).
 const JUMP: f64 = 0.005;
 
-/// Per read joint ([`READ`]'s order), how many of its eight directions have a jump ([`JUMP`]).
-fn jumps(w: &Widths) -> [i64; 6] {
-    READ.map(|n| match &w.joint(n).unwrap().status {
-        Status::Read { directions, .. } => directions.iter().filter(|d| d.longest_anywhere > JUMP).count() as i64,
-        Status::Estimate { .. } => -1,
-    })
+/// Per read knee and elbow ([`READ`]'s first four), how many of its eight directions have a jump
+/// ([`JUMP`]), on the joint's reading (read, or marked suspect); −1 for a reading not kept.
+fn jumps(w: &Widths) -> [i64; 4] {
+    [READ[0], READ[1], READ[2], READ[3]].map(|n| w.joint(n).unwrap().directions().map_or(-1, |ds| ds.iter().filter(|d| d.longest_anywhere > JUMP).count() as i64))
 }
 
-/// The forty's jump counts ([`jumps`]), by body, measured 2026-12-10: body 18's elbows (two
-/// directions each, inside the reading's window: [`body_18s_elbow_reads_401_562_mm_a_known_fault`]),
-/// and the wrists of fifteen bodies (two directions each, outside the window: their widths'
-/// chord margins are of 0.5 mm steps). Pinned: a count that moves fails.
-const FORTY_JUMPS: [[i64; 6]; 40] = {
-    let mut j = [[0; 6]; 40];
-    let wrists = [1, 7, 8, 15, 21, 22, 24, 25, 26, 30, 32, 34, 36, 37, 39];
-    let mut i = 0;
-    while i < wrists.len() {
-        j[wrists[i]] = [0, 0, 0, 0, 2, 2];
-        i += 1;
-    }
-    j[18] = [0, 0, 2, 2, 0, 0];
+/// The wrists' longest step between consecutive surface points anywhere on their lines (the
+/// greater of the two wrists' eight directions), µm.
+fn wrist_step(w: &Widths) -> i64 {
+    um([READ[4], READ[5]].iter().flat_map(|n| w.joint(n).unwrap().directions().unwrap()).map(|d| d.longest_anywhere).fold(0.0, f64::max))
+}
+
+/// The forty's knee and elbow jump counts ([`jumps`]), by body, measured 2026-12-10: body 18's
+/// elbows only (two directions each, inside the reading's window:
+/// [`body_18s_elbows_are_marked_suspect_and_take_the_estimate`]). Pinned: a count that moves fails.
+const FORTY_JUMPS: [[i64; 4]; 40] = {
+    let mut j = [[0; 4]; 40];
+    j[18] = [0, 0, 2, 2];
     j
 };
+
+/// The forty's wrists' longest steps ([`wrist_step`]), by body, µm, measured 2026-12-10.
+const FORTY_WRIST_STEP: [i64; 40] = [
+    4430, 5001, 3859, 4275, 4203, 4690, 3962, 5473, 5002, 4246, 4142, 2001, 4509, 4237, 4269, 7399, 4681, 1891, 3727, 3805, 4898, 5002, 5548, 1791, 5224, 7861, 6026, 4077, 4295, 840,
+    6898, 4996, 5761, 4321, 6800, 661, 6422, 5443, 4230, 5505,
+];
+
+/// The forty's marked readings ([`flagged`]): body 18's two elbows, and no other joint of the
+/// forty (measured 2026-12-10).
+fn forty_flagged(k: usize) -> &'static [&'static str] {
+    if k == 18 { &["elbow_l", "elbow_r"] } else { &[] }
+}
 
 fn forty_from(first: usize) {
     let bodies = crate::homo::facies::tests::forty();
     let mut moved = Vec::new();
     for (k, (name, man)) in bodies.iter().enumerate().skip(first).take(5) {
         let (w, row) = row_of(man);
-        assert_named(name, &w);
+        let marked = flagged(&w);
+        println!("{name}: flagged {marked:?}");
+        let names: Vec<&str> = marked.iter().map(|m| m.0).collect();
+        if names != forty_flagged(k) {
+            moved.push(format!("    flagged {marked:?}, // {k}"));
+        }
+        assert_named(name, &w, &names);
         for pair in READ.chunks(2) {
             println!("{name}: {} {:.3} / {} {:.3} mm", pair[0], w.joint(pair[0]).unwrap().width * 1e3, pair[1], w.joint(pair[1]).unwrap().width * 1e3);
         }
@@ -388,20 +491,38 @@ fn forty_from(first: usize) {
             moved.push(format!("    {row:?}, // {k}"));
         }
         let jumped = jumps(&w);
-        println!("{name}: directions with a jump, by read joint {jumped:?}");
+        println!("{name}: directions with a jump, knees and elbows {jumped:?}; the wrists' longest step {} um", wrist_step(&w));
         // Only body 18's elbows jump inside the window the reading uses.
         for n in READ {
-            if let Status::Read { directions, .. } = &w.joint(n).unwrap().status {
-                for d in directions {
-                    assert_eq!(d.delta > JUMP, k == 18 && n.starts_with("elbow") && d.longest_anywhere > JUMP, "{name}: {n} direction {}: a jump in the window", d.k);
-                }
+            for d in w.joint(n).unwrap().directions().unwrap() {
+                assert_eq!(d.delta > JUMP, k == 18 && n.starts_with("elbow") && d.longest_anywhere > JUMP, "{name}: {n} direction {}: a jump in the window", d.k);
             }
         }
         if jumped != FORTY_JUMPS[k] {
             moved.push(format!("    jumps {jumped:?}, // {k}"));
         }
+        if wrist_step(&w) != FORTY_WRIST_STEP[k] {
+            moved.push(format!("    wrist step {}, // {k}", wrist_step(&w)));
+        }
     }
     assert!(moved.is_empty(), "the forty's pins moved from {first}:\n{}", moved.join("\n"));
+}
+
+/// The forty's wrists' longest steps ([`FORTY_WRIST_STEP`], measured 2026-12-10): from 0.661 mm
+/// (body 35) to 7.861 mm (body 25), and **no break at 5 mm**: [`JUMP`]'s threshold falls between
+/// body 31's 4.996 mm and body 1's 5.001 mm, 5 µm apart, with 5.002 mm twice beside them. The one
+/// wide gap of the forty (2.001 to 3.727 mm) is far from it. No field is read.
+#[test]
+fn the_wrists_longest_steps_have_no_break_at_the_jump_threshold() {
+    let mut steps = FORTY_WRIST_STEP;
+    steps.sort_unstable();
+    let gap = steps.windows(2).map(|p| (p[1] - p[0], p[0], p[1])).max().unwrap();
+    let over = steps.iter().position(|&s| s as f64 > JUMP * 1e6).unwrap();
+    let either_side = (steps[over - 1], steps[over]);
+    println!("the wrists' longest steps: {steps:?}; the greatest gap {gap:?}; either side of 5 mm {either_side:?}");
+    assert_eq!((steps[0], steps[39]), (661, 7861), "the wrists' least and greatest longest step moved");
+    assert_eq!(gap, (1726, 2001, 3727), "the greatest gap moved");
+    assert_eq!(either_side, (4996, 5001), "the steps either side of 5 mm moved");
 }
 
 #[test]
@@ -479,35 +600,204 @@ fn print_jumps(label: &str, man: &Homo, field: &Field, def: &JointDef) -> Vec<us
     jumped
 }
 
-/// **A known fault, held by a test** (the lead's decision of 2026-12-10: no rule is added; a jump
-/// of the read line to another surface is a text item of the lead's, reviewed before it is
-/// coded). Body 18 of the forty (a woman of 1.479 m, build +2.20, shoulders −3): in directions 1
-/// and 7 of the left elbow's line (3 and 5 of the right's, its mirror: left `k` is right `4 − k`)
-/// the surface point passes to another surface between two consecutive samples (a step of about
-/// 111 mm), inside the window the reading uses. FABRICA section 2's step 1 names only dropped
-/// samples as gaps, so the reading goes on: C1 asks 117.1 mm on that step, and the chord margin
-/// `(L_U + L_V) δ` with δ the step adds 284.4 mm, for a width of **401.562 mm**, pinned exactly:
-/// the test fails when it moves, up or down. Every other direction reads 20.6 mm, as the other
-/// bodies' elbows do. It prints the samples either side of each jump and whose surface each is on.
+/// What body 18's elbows' marked readings carry ([`flagged`]), the left's then the right's,
+/// measured 2026-12-10: past the cap at 401.562 mm, and in each of the two directions whose line
+/// jumps, the bisection's 117.147 mm against the least grid width at which C1 holds.
+const BODY_18_FLAGS: [[(&str, i64, i64, i64); 3]; 2] = [
+    [("past_cap", -1, 401_562, 400_000), ("not_least", 1, 117_147, 20_636), ("not_least", 7, 117_147, 20_636)],
+    [("past_cap", -1, 401_562, 400_000), ("not_least", 3, 117_147, 20_636), ("not_least", 5, 117_147, 20_636)],
+];
+
+/// **A known fault, marked and not mended** (the lead's decisions of 2026-12-10: no rule is
+/// added; the reading is marked suspect and its width is not used). Body 18 of the forty (a woman
+/// of 1.479 m, build +2.20, shoulders −3): in directions 1 and 7 of the left elbow's line (3 and
+/// 5 of the right's, its mirror: left `k` is right `4 − k`) the surface point passes to another
+/// surface (the chest) between two consecutive samples, a step of 110.657 mm, inside the window
+/// the reading uses. On those lines C1 is **not monotone in `κ`**: it holds at 20.636 mm (as in
+/// the other six directions, and as every other body's elbows read), fails just under 117.147 mm
+/// and holds again there, and the 40 bisections in `[κ_C2, 0.4 m]` land on the upper width. So
+/// the result depends on the cap (review rev-cutis/2's seed 6: with a cap of 0.8 m the same
+/// lines read 20.636 mm and the joint 21.930 mm), and the jump enters the chord margin's window
+/// only because the width landed high: the ramp at 117.147 mm reaches the jump, and `δ` the step
+/// makes the margin `(L_U + L_V) δ` 284.415 mm, for 401.562 mm in all. FABRICA section 2's step 1
+/// names only dropped samples as gaps and its step 4 does not show C1 monotone; the rule for a
+/// line that jumps and for a C1 that is not monotone is a text item being written (the lead's),
+/// and this lane marks and does not mend: both elbows carry [`Suspect::PastCap`] and
+/// [`Suspect::NotLeast`] in the jumping directions ([`BODY_18_FLAGS`]), are not read, and take
+/// the estimate a failed reading takes (`ρ(90°) r` of the upper arm's last station), in `nodes`,
+/// in the tree and in the answer. It prints the samples either side of each jump and whose
+/// surface each is on.
 #[test]
-fn body_18s_elbow_reads_401_562_mm_a_known_fault() {
+fn body_18s_elbows_are_marked_suspect_and_take_the_estimate() {
     let bodies = crate::homo::facies::tests::forty();
     let (name, man) = &bodies[18];
     let field = man.field().unwrap();
-    let flesh = field.flesh();
-    let map = rig_map(&field).unwrap();
-    let rig = figure::bones(man.body(), &man.shaping);
-    for (at, elbow, jumping) in [(2, &JOINTS[2], [1, 7]), (3, &JOINTS[3], [3, 5])] {
-        let j = joint_width(man, flesh, &map, &rig, elbow).unwrap();
-        let Status::Read { directions, greatest, chord, .. } = &j.status else { panic!("{name}: {} not read", elbow.name) };
-        println!("{name}: {} {:.3} mm, greatest of eight {:.3}, chord margin {:.3}", elbow.name, j.width * 1e3, greatest * 1e3, chord * 1e3);
-        assert_eq!((um(j.width), um(*greatest), um(*chord)), (401_562, 117_147, 284_415), "{name}: {}: the known fault moved", elbow.name);
-        assert_eq!(um(j.width), FORTY[18].0[at]);
-        for d in directions {
-            println!("  k{} width {:.2} mm delta {:.3} mm longest step {:.3} mm", d.k, d.width * 1e3, d.delta * 1e3, d.longest_anywhere * 1e3);
-            assert_eq!(d.longest_anywhere > JUMP, jumping.contains(&d.k), "{name}: {} direction {}", elbow.name, d.k);
-            assert_eq!(d.delta > JUMP, jumping.contains(&d.k), "{name}: {} direction {}: the jump in the window", elbow.name, d.k);
+    let w = widths(man, &field).unwrap();
+    let marked = flagged(&w);
+    println!("{name}: flagged {marked:?}");
+    assert_eq!(marked.iter().map(|m| m.0).collect::<Vec<_>>(), ["elbow_l", "elbow_r"], "{name}: the joints marked");
+    let answer = w.answer();
+    let joints = answer.get("joints").and_then(|j| j.as_array()).unwrap();
+    for (at, (side, jumping)) in [("l", [1, 7]), ("r", [3, 5])].into_iter().enumerate() {
+        let elbow = format!("elbow_{side}");
+        let j = w.joint(&elbow).unwrap();
+        let Status::Estimate { why, refused, suspect: Some(s), radius, from } = &j.status else { panic!("{name}: {elbow} not marked: {:?}", j.status) };
+        println!("{name}: {elbow}: {why}; estimate {:.3} mm (rho(90) x {:.3} mm, {from})", j.width * 1e3, radius * 1e3);
+        println!("{name}: {elbow}: the reading {:.3} mm, greatest of eight {:.3}, chord margin {:.3}, delta {:.3}", s.width * 1e3, s.greatest * 1e3, s.chord * 1e3, s.delta * 1e3);
+        assert!(!j.read() && refused.is_none(), "{name}: {elbow}");
+        assert_eq!((um(s.width), um(s.greatest), um(s.chord), um(s.delta)), (401_562, 117_147, 284_415, 110_657), "{name}: {elbow}: the reading moved");
+        assert_eq!(marked[at].1, BODY_18_FLAGS[at], "{name}: {elbow}: the flags moved");
+        // The fallback: the same estimate a failed reading takes, in the joint, the node and the tree.
+        assert_eq!(j.width, rho(90.0).unwrap() * radius, "{name}: {elbow}: rho(theta) r");
+        assert!(from.starts_with("the greater half size of upperarm_l's station"), "{from}");
+        assert!(why.starts_with("not read: the reading is suspect: past the cap: the width read, 401.562 mm"), "{why}");
+        assert_eq!(um(j.width), FORTY[18].0[2 + at]);
+        assert_eq!(w.nodes[rig_index(&format!("upperarm_{side}")).unwrap()], j.width, "{name}: {elbow}: the node's width");
+        assert!(w.tree().is_ok());
+        // The answer: not read, the flags by name with their numbers.
+        let a = joints.iter().find(|a| a.get("joint").and_then(|n| n.as_str()) == Some(elbow.as_str())).unwrap();
+        assert_eq!(a.get("read").and_then(|r| r.as_bool()), Some(false));
+        let flags: Vec<&str> = a.get("suspect").and_then(|f| f.as_array()).unwrap().iter().map(|f| f.get("flag").and_then(|n| n.as_str()).unwrap()).collect();
+        assert_eq!(flags, ["past_cap", "not_least", "not_least"]);
+        assert_eq!(a.get("read_width_mm").and_then(|r| r.as_f64()), Some(401.6));
+        assert_eq!(a.get("width_mm").and_then(|r| r.as_f64()), Some(dmath::round_f64(j.width * 1e4) / 10.0));
+        for d in &s.directions {
+            println!("  k{} width {:.3} mm least {:?} delta {:.3} mm longest step {:.3} mm", d.k, d.width * 1e3, d.least.map(|l| l * 1e3), d.delta * 1e3, d.longest_anywhere * 1e3);
+            assert_eq!(d.longest_anywhere > JUMP, jumping.contains(&d.k), "{name}: {elbow} direction {}", d.k);
+            assert_eq!(d.delta > JUMP, jumping.contains(&d.k), "{name}: {elbow} direction {}: the jump in the window", d.k);
         }
-        assert_eq!(print_jumps(name, man, &field, elbow), jumping.to_vec());
+        assert_eq!(print_jumps(name, man, &field, &j.def), jumping.to_vec());
     }
+}
+
+/// A sample of a hand-made line: its index, its distance `a` from the axis, and `U − V` (`V` = 0);
+/// the surface point at `(a, y, 0)`.
+fn sample(j: i32, a: f64, u: f64) -> Sample {
+    Sample { j, a, x: [a, f64::from(j) * STEP, 0.0], u, v: 0.0 }
+}
+
+/// A right-angle bend (`θ` = 90°), exactly.
+const RIGHT: (f64, f64) = (1.0, 0.0);
+
+/// One direction of a hand-made line, as the reading leaves it before the final width.
+fn partial(samples: Vec<Sample>, crossing: (f64, f64), c2: f64, width: f64) -> Partial {
+    let n = samples.len();
+    Partial { dir: Direction { k: 0, radius: 0.0, crossing, c2: (c2, c2), width, least: None, delta: 0.0, longest_anywhere: 0.0, samples: n }, samples }
+}
+
+/// C5 (FABRICA section 2, step 1): a dropped sample inside `[y_p, y_c]` makes the direction not
+/// read. A round limb of radius 2.25 mm at a right angle (the crossing at `∓ r tan 45°` =
+/// ∓2.25 mm, inside segments), `U − V = y`: read whole, the direction reads; with the sample at
+/// `y` = −1 mm dropped (inside the crossing's interval), it is `Gap` at the sample before it.
+#[test]
+fn a_gap_inside_the_crossing_makes_the_direction_not_read() {
+    let line = |drop: Option<i32>| (-10..=10).filter(|&j| Some(j) != drop).map(|j| sample(j, 0.00225, f64::from(j) * STEP)).collect::<Vec<_>>();
+    let whole = read_samples(line(None), 0, RIGHT, 1.0).map(|p| p.dir).unwrap();
+    println!("whole: crossing {:?}, width {} mm", whole.crossing, whole.width * 1e3);
+    assert!((whole.crossing.0 + 0.00225).abs() < 1e-12 && (whole.crossing.1 - 0.00225).abs() < 1e-12, "{:?}", whole.crossing);
+    let gapped = read_samples(line(Some(-2)), 0, RIGHT, 1.0).map(|p| p.dir);
+    assert_eq!(gapped, Err(NotRead::Gap { k: 0, y: f64::from(-3) * STEP }));
+}
+
+/// C5 and C6 at the final width: a dropped sample outside the crossing's interval, inside the
+/// ramp only once the chord margin has widened it, makes the joint `GapAtFinal`; the same line
+/// whole reads, and a gap the ramp does not reach is not judged. `a` = 0 and `U − V = y`, so C1
+/// holds at every width; the direction's width 1 mm, `L_U + L_V` = 10 and `δ` = 0.5 mm make the
+/// final width 6 mm, whose ramp (`|y| < 6 mm`) reaches the gap at 5 mm.
+#[test]
+fn a_gap_in_the_ramp_at_the_final_width_makes_the_joint_not_read() {
+    let line = |drop: Option<i32>| (-20..=20).filter(|&j| Some(j) != drop).map(|j| sample(j, 0.0, f64::from(j) * STEP)).collect::<Vec<_>>();
+    let finish = |drop| finish_joint(vec![partial(line(drop), (-0.001, 0.001), 0.0, 0.001)], (5.0, 5.0), RIGHT);
+    let whole = finish(None).unwrap();
+    println!("whole: {} mm", whole.0 * 1e3);
+    assert_eq!(um(whole.0), 6000);
+    assert_eq!(finish(Some(10)).map(|r| r.0), Err(NotRead::GapAtFinal { k: 0, y: f64::from(9) * STEP }));
+    assert_eq!(um(finish(Some(-15)).unwrap().0), 6000, "a gap at -7.5 mm, outside the ramp");
+}
+
+/// A line on which C1 is not monotone in `κ`: `U − V` = 1 mm a sample, the surface on the axis
+/// within 1 mm of the joint and 50 mm out beyond it. At a narrow width the ramp stays on the axis
+/// and C1 holds; at 21 mm it reaches the samples 50 mm out with a steep share and fails; toward
+/// the cap the share is shallow and it holds again (from about 100 mm).
+fn not_monotone() -> Vec<Sample> {
+    (-10..=10).map(|j| sample(j, if j.abs() <= 2 { 0.0 } else { 0.05 }, f64::from(j) * 0.001)).collect()
+}
+
+/// C6 (FABRICA section 2, step 5): C1 checked again at the final width. Each direction's width
+/// (1 mm) holds C1, the chord margin (`L_U + L_V` = 40, `δ` = 0.5 mm) raises it to 21 mm, where
+/// C1 fails: the joint is `C1AtFinal`, not read.
+#[test]
+fn c1_failing_at_the_final_width_makes_the_joint_not_read() {
+    let samples = not_monotone();
+    assert!(c1_holds(&samples, 0.001, RIGHT) && !c1_holds(&samples, 0.021, RIGHT) && c1_holds(&samples, CAP, RIGHT));
+    let got = finish_joint(vec![partial(samples, (-0.0005, 0.0005), 0.0005, 0.001)], (20.0, 20.0), RIGHT);
+    assert_eq!(got.map(|r| r.0), Err(NotRead::C1AtFinal { k: 0 }));
+}
+
+/// The scan for a lesser width ([`least_c1`]) and the marks ([`suspects`]): on the line where C1
+/// is not monotone the bisection lands on the upper branch and the scan finds C1 holding at the
+/// grid's first width, so the direction is marked `NotLeast`; on a line where C1 holds at every
+/// width the bisection finds the least and nothing is marked. A final width past the cap is
+/// marked `PastCap`, one at the cap is not.
+#[test]
+fn a_width_that_is_not_the_least_or_past_the_cap_is_marked() {
+    let samples = not_monotone();
+    let found = c1_width(&samples, 0.0005, RIGHT);
+    let least = least_c1(&samples, 0.0005, found, RIGHT);
+    println!("not monotone: the bisection {} mm, the least grid width {least:?}", found * 1e3);
+    assert!(found > 0.05, "{found}");
+    assert_eq!(least, Some(0.0005));
+    let monotone: Vec<Sample> = (-20..=20).map(|j| sample(j, 0.0, f64::from(j) * STEP)).collect();
+    let found_m = c1_width(&monotone, 0.0005, RIGHT);
+    assert!(found_m < 0.0005 + 1e-9, "{found_m}");
+    assert_eq!(least_c1(&monotone, 0.0005, found_m, RIGHT), None);
+    let dir = Direction { least, ..partial(samples, (0.0, 0.0), 0.0005, found).dir };
+    assert_eq!(suspects(found, std::slice::from_ref(&dir)), [Suspect::NotLeast { k: 0, found, least: 0.0005 }]);
+    assert_eq!(suspects(0.401, &[]), [Suspect::PastCap { width: 0.401, cap: CAP }]);
+    assert_eq!(suspects(CAP, &[]), []);
+}
+
+/// C8's tie rule (FABRICA section 2, step 2): for the first child segment that crosses, the
+/// parent's segment nearest the joint. The child's first segment, turned by 90°, runs from
+/// `(−10, 0)` to `(−20, 0.5)` mm; the parent's outline sits 1 mm out but dips to the axis at
+/// `y` = −12 and −18 mm, crossing it four times. The nearest the joint is on the segment from −12
+/// to −11.5 mm, at `y_p` = −0.0245 / 2.05 m (−11.951 mm), `y_c` = 0.5 mm × 0.19512; the farthest
+/// (taken farthest-first) would be at −18.205 mm.
+#[test]
+fn the_crossing_takes_the_parents_segment_nearest_the_joint() {
+    let a = |j: i32| match j {
+        0 => 0.01,
+        1 => 0.02,
+        -24 | -36 => 0.0,
+        _ => 0.001,
+    };
+    let samples: Vec<Sample> = (-40..=1).map(|j| sample(j, a(j), 0.0)).collect();
+    let (yp, yc) = first_crossing(&samples, RIGHT).unwrap();
+    println!("crossing {} / {} mm", yp * 1e3, yc * 1e3);
+    let want = -0.0245 / 2.05;
+    assert!((yp - want).abs() < 1e-12, "y_p {yp}, want {want}");
+    assert!((yc - STEP * (-0.01 - want) / 0.01).abs() < 1e-12, "y_c {yc}");
+}
+
+/// The march's cap (FABRICA section 2, step 1: at most 200 steps of 2 mm, 0.4 m): a surface
+/// 251 mm out is found (past 125 steps, so a cap of 120 would drop it), within the bisection's
+/// 2 mm / 2^40; one 410 mm out is past the cap and the sample is dropped.
+#[test]
+fn the_march_finds_a_surface_up_to_its_cap() {
+    let ball = |r: f64| move |q: D3| norm(q) < r;
+    let found = march(&ball(0.251), [0.0; 3], [1.0, 0.0, 0.0]);
+    println!("251 mm: {found:?}");
+    assert!(found.is_some_and(|a| (a - 0.251).abs() < 1e-9), "{found:?}");
+    assert_eq!(march(&ball(0.41), [0.0; 3], [1.0, 0.0, 0.0]), None);
+}
+
+/// A girth the body does not have refuses the joint's estimate, naming the dimension (review
+/// rev-cutis/2, finding 5: it read as 0).
+#[test]
+fn a_missing_girth_refuses_naming_the_dimension() {
+    let man = median(Sex::Male);
+    let hip = JointDef { how: How::Girth("no_such_girth"), ..JOINTS[6] };
+    assert_eq!(estimate(&man, &hip), Err(Refused::NoDimension("no_such_girth")));
+    assert!(estimate(&man, &JOINTS[6]).is_ok());
+    assert_eq!(Refused::NoDimension("no_such_girth").to_string(), "junctura: the body has no dimension `no_such_girth`");
 }

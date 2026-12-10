@@ -24,7 +24,11 @@
 //! (a sample dropped: no exit within the march's cap, or its axis point outside) inside the
 //! crossing's interval or the ramp, C2 past the cap, C1 failing at the cap or at the final width
 //! makes the joint **not read**, named with its reason; its width is then the estimate of section
-//! 3 (`ρ(θ) r`), named so. Deterministic (fixed samples, `f64`, the parts' order); bounded: at
+//! 3 (`ρ(θ) r`), named so. A reading that completes is **marked suspect** ([`Suspect`]) where its
+//! final width is past the cap, or where C1 holds on its samples at a width more than 1 mm below
+//! the one its bisection found (a scan of a 1 mm grid from `κ_C2`, no field read): a marked joint
+//! is not read either, and takes the same estimate, named with the marks and their numbers. A
+//! mark, not a rule (the text item is the lead's). Deterministic (fixed samples, `f64`, the parts' order); bounded: at
 //! most 8 × 801 × (200 + 40) evaluations of the whole field a joint read, and 42 bisection steps
 //! of 8 × 800 rule tests each. A pure function of the person, charged to its build.
 //!
@@ -147,6 +151,8 @@ pub enum Refused {
     NoBone(&'static str),
     /// The rule's tree refused the widths.
     Tree(CutisError),
+    /// A joint's estimate asks for a girth the body does not have: the dimension's name.
+    NoDimension(&'static str),
 }
 
 impl std::fmt::Display for Refused {
@@ -154,6 +160,7 @@ impl std::fmt::Display for Refused {
         match self {
             Refused::Unmapped(n) => write!(f, "junctura: the part on bone `{n}` has no rig bone"),
             Refused::NoBone(n) => write!(f, "junctura: no bone `{n}`"),
+            Refused::NoDimension(n) => write!(f, "junctura: the body has no dimension `{n}`"),
             Refused::Tree(e) => write!(f, "junctura: {e}"),
         }
     }
@@ -209,6 +216,10 @@ pub struct Direction {
     pub c2: (f64, f64),
     /// The width found by bisection in `[κ_C2, cap]` at which C1 holds.
     pub width: f64,
+    /// The least width of the grid `κ_C2 + i mm` at which C1 holds on the same samples, where it
+    /// lies more than [`LEAST_SLACK`] below [`Direction::width`]: the bisection did not find the
+    /// least width (C1 is not monotone in `κ` on this line). `None` otherwise.
+    pub least: Option<f64>,
     /// The longest step between consecutive surface points of the window the readings use (the
     /// crossing's interval and the ramp at the greatest of the eight).
     pub delta: f64,
@@ -254,6 +265,63 @@ impl std::fmt::Display for NotRead {
     }
 }
 
+/// The grid step of the scan for a lesser width at which C1 holds ([`Direction::least`]), metres.
+pub const LEAST_STEP: f64 = 0.001;
+/// The scan's most grid widths (`CAP / LEAST_STEP`).
+pub const LEAST_WIDTHS: u32 = 400;
+/// How far below the found width a grid width at which C1 holds must lie to mark the reading
+/// ([`Suspect::NotLeast`]), metres.
+pub const LEAST_SLACK: f64 = 0.001;
+
+/// A mark on a reading that otherwise completed: the reading is suspect and its width is not used
+/// (the joint takes the estimate a failed reading takes). A mark, not a rule: the text item on
+/// a read line that passes to another surface, and on a C1 that is not monotone in `κ`, is the
+/// lead's (FABRICA section 2, steps 1 and 4).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Suspect {
+    /// The final width (the greatest of eight plus the chord margin) is greater than the
+    /// reading's own cap ([`CAP`]).
+    PastCap { width: f64, cap: f64 },
+    /// In direction `k` the bisection found `found`, but C1 holds on the same samples at the grid
+    /// width `least`, more than [`LEAST_SLACK`] below it ([`Direction::least`]).
+    NotLeast { k: usize, found: f64, least: f64 },
+}
+
+impl Suspect {
+    /// The flag's name, as the answer writes it.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Suspect::PastCap { .. } => "past_cap",
+            Suspect::NotLeast { .. } => "not_least",
+        }
+    }
+}
+
+impl std::fmt::Display for Suspect {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Suspect::PastCap { width, cap } => write!(f, "past the cap: the width read, {:.3} mm, is greater than the reading's cap of {:.1} mm", width * 1e3, cap * 1e3),
+            Suspect::NotLeast { k, found, least } => {
+                write!(f, "not the least: in direction {k} the bisection found {:.3} mm, but C1 holds at {:.3} mm", found * 1e3, least * 1e3)
+            }
+        }
+    }
+}
+
+/// A reading that completed and was marked ([`Suspect`]): its flags and what it came to, kept
+/// for the instruments and never used as a width.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Suspected {
+    pub flags: Vec<Suspect>,
+    /// The width the reading came to (the greatest of eight plus the chord margin), metres.
+    pub width: f64,
+    pub greatest: f64,
+    pub chord: f64,
+    /// `δ`, the longest step of the window ([`Status::Read`]'s).
+    pub delta: f64,
+    pub directions: Vec<Direction>,
+}
+
 /// How a joint's width was had.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Status {
@@ -266,13 +334,19 @@ pub enum Status {
         chord: f64,
         /// The greatest `L` of the parent bone's parts, and of the child subtree's.
         lips: (f64, f64),
+        /// `δ`, the longest step between consecutive surface points of the window the chord
+        /// margin uses (the greatest of the directions' [`Direction::delta`]); a number, with no
+        /// threshold on it.
+        delta: f64,
     },
     /// An estimate: why not read, and what it is.
     Estimate {
-        /// Why it is not read: the text's reason, or the reading's own refusal.
+        /// Why it is not read: the text's reason, the reading's own refusal, or its marks.
         why: String,
         /// The reading's refusal where the reading was asked for and failed.
         refused: Option<NotRead>,
+        /// The reading's marks where the reading completed and was marked suspect.
+        suspect: Option<Suspected>,
         /// What the estimate is: `ρ(θ)` times this radius, metres.
         radius: f64,
         /// Where the radius comes from.
@@ -290,9 +364,25 @@ pub struct JointWidth {
 }
 
 impl JointWidth {
-    /// Whether the width was read on the field.
+    /// Whether the width was read on the field (a reading marked suspect is not).
     pub fn read(&self) -> bool {
         matches!(self.status, Status::Read { .. })
+    }
+
+    /// The reading's marks, where it completed and was marked suspect.
+    pub fn suspect(&self) -> Option<&Suspected> {
+        match &self.status {
+            Status::Estimate { suspect, .. } => suspect.as_ref(),
+            Status::Read { .. } => None,
+        }
+    }
+
+    /// The directions read: a read joint's, or a suspect reading's (kept as instruments).
+    pub fn directions(&self) -> Option<&[Direction]> {
+        match &self.status {
+            Status::Read { directions, .. } => Some(directions.as_slice()),
+            Status::Estimate { suspect, .. } => suspect.as_ref().map(|s| s.directions.as_slice()),
+        }
     }
 
     /// Per direction, C2's margin: the width less each side's requirement (parent, child).
@@ -330,21 +420,33 @@ impl Widths {
     }
 
     /// The widths as a build's answer writes them: each joint's width in millimetres, read or
-    /// named as an estimate with its reason; each node's; the sibling width; the rule's bound in
-    /// the values `C` ([`Tree::values_bound`]). Bounded: 16 joints, 8 directions each, 18 nodes.
+    /// named as an estimate with its reason (a suspect reading with its flags and their numbers,
+    /// and what it came to); each node's; the sibling width; the rule's bound in the values `C`
+    /// ([`Tree::values_bound`]). Bounded: 16 joints, 8 directions each, at most 9 flags a joint,
+    /// 18 nodes.
     pub fn answer(&self) -> Json {
         let mm = |m: f64| Json::from(dmath::round_f64(m * 1e4) / 10.0);
         let joints = self.joints.iter().map(|j| {
             let mut f = vec![("joint", Json::from(j.def.name)), ("parent", Json::from(j.def.parent)), ("child", Json::from(j.def.child)), ("bend_deg", Json::from(j.def.bend_deg)), ("width_mm", mm(j.width))];
             match &j.status {
-                Status::Read { directions, greatest, chord, .. } => {
+                Status::Read { directions, greatest, chord, delta, .. } => {
                     f.push(("read", Json::from(true)));
                     f.push(("greatest_of_eight_mm", mm(*greatest)));
                     f.push(("chord_margin_mm", mm(*chord)));
+                    f.push(("delta_mm", Json::from(dmath::round_f64(delta * 1e6) / 1e3)));
                     f.push(("c2_margins_mm", Json::arr(directions.iter().map(|d| Json::arr([mm(j.width - d.c2.0), mm(j.width - d.c2.1)])))));
                 }
-                Status::Estimate { why, radius, from, .. } => {
+                Status::Estimate { why, radius, from, suspect, .. } => {
                     f.push(("read", Json::from(false)));
+                    if let Some(s) = suspect {
+                        let flags = s.flags.iter().map(|flag| match flag {
+                            Suspect::PastCap { width, cap } => Json::obj([("flag", Json::from(flag.name())), ("width_mm", mm(*width)), ("cap_mm", mm(*cap))]),
+                            Suspect::NotLeast { k, found, least } => Json::obj([("flag", Json::from(flag.name())), ("direction", Json::from(*k as f64)), ("found_mm", mm(*found)), ("least_mm", mm(*least))]),
+                        });
+                        f.push(("suspect", Json::arr(flags)));
+                        f.push(("read_width_mm", mm(s.width)));
+                        f.push(("delta_mm", Json::from(dmath::round_f64(s.delta * 1e6) / 1e3)));
+                    }
                     f.push(("estimate", Json::from(format!("rho({}) x {from} ({:.1} mm)", j.def.bend_deg, radius * 1e3))));
                     f.push(("why", Json::from(why.as_str())));
                 }
@@ -453,27 +555,9 @@ impl Line<'_> {
             if !inside(q0) {
                 continue;
             }
-            let (mut lo, mut hi) = (0.0, 0.0);
-            let mut found = false;
-            for s in 1..=MARCH_STEPS {
-                hi = f64::from(s) * MARCH_STEP;
-                if !inside(add(q0, scale(n, hi))) {
-                    found = true;
-                    break;
-                }
-                lo = hi;
-            }
-            if !found {
+            let Some(lo) = march(&inside, q0, n) else {
                 continue;
-            }
-            for _ in 0..BISECTIONS {
-                let m = 0.5 * (lo + hi);
-                if inside(add(q0, scale(n, m))) {
-                    lo = m;
-                } else {
-                    hi = m;
-                }
-            }
+            };
             let x = add(q0, scale(n, lo));
             let values = self.flesh.part_values_undivided(f32s(x));
             let least = |set: &[usize]| set.iter().map(|&i| f64::from(values[i].2)).fold(f64::INFINITY, f64::min);
@@ -481,6 +565,34 @@ impl Line<'_> {
         }
         out
     }
+}
+
+/// The first exit from `q0` (inside) outward along `n` (section 2, step 1): [`MARCH_STEPS`] steps
+/// of [`MARCH_STEP`] to the first point outside, then [`BISECTIONS`] bisections; the distance
+/// out of the last point inside. `None` with no exit within the march's cap (a dropped sample).
+fn march(inside: &impl Fn(D3) -> bool, q0: D3, n: D3) -> Option<f64> {
+    let (mut lo, mut hi) = (0.0, 0.0);
+    let mut found = false;
+    for s in 1..=MARCH_STEPS {
+        hi = f64::from(s) * MARCH_STEP;
+        if !inside(add(q0, scale(n, hi))) {
+            found = true;
+            break;
+        }
+        lo = hi;
+    }
+    if !found {
+        return None;
+    }
+    for _ in 0..BISECTIONS {
+        let m = 0.5 * (lo + hi);
+        if inside(add(q0, scale(n, m))) {
+            lo = m;
+        } else {
+            hi = m;
+        }
+    }
+    Some(lo)
 }
 
 /// Two segments' crossing: the shares along each, both in `[0, 1]`.
@@ -551,8 +663,35 @@ struct Partial {
 }
 
 fn read_direction(line: &Line, p: D3, d: D3, n: D3, k: usize, bend: (f64, f64), tan_half: f64) -> Result<Partial, NotRead> {
+    read_samples(line.samples(p, d, n), k, bend, tan_half)
+}
+
+/// The width C1's bisection finds (section 2, step 4): 40 bisections in `[from, cap]`, the cap
+/// tested first by the caller; the upper end, at which C1 holds.
+fn c1_width(samples: &[Sample], from: f64, bend: (f64, f64)) -> f64 {
+    let (mut lo, mut hi) = (from, CAP);
+    for _ in 0..BISECTIONS {
+        let m = 0.5 * (lo + hi);
+        if c1_holds(samples, m, bend) {
+            hi = m;
+        } else {
+            lo = m;
+        }
+    }
+    hi
+}
+
+/// The least width of the grid `from + i` [`LEAST_STEP`] at which C1 holds on these samples,
+/// where it lies more than [`LEAST_SLACK`] below `found` ([`Direction::least`]); `None` where no
+/// such width does. No field is read: C1 is tested on the samples already read, at most
+/// `CAP / LEAST_STEP` widths.
+fn least_c1(samples: &[Sample], from: f64, found: f64, bend: (f64, f64)) -> Option<f64> {
+    (0..=LEAST_WIDTHS).map(|i| from + f64::from(i) * LEAST_STEP).take_while(|&g| g < found - LEAST_SLACK).find(|&g| c1_holds(samples, g, bend))
+}
+
+/// Steps 2 to 4 on one direction's samples (`samples` in order of `y`, dropped samples absent).
+fn read_samples(samples: Vec<Sample>, k: usize, bend: (f64, f64), tan_half: f64) -> Result<Partial, NotRead> {
     let faults = faults();
-    let samples = line.samples(p, d, n);
     let radius = samples.iter().find(|s| s.j == 0).map_or(f64::NAN, |s| s.a);
     let (yp, yc) = if faults.crossing_r_tan {
         if radius.is_nan() {
@@ -579,20 +718,13 @@ fn read_direction(line: &Line, p: D3, d: D3, n: D3, k: usize, bend: (f64, f64), 
     if !c1_holds(&samples, CAP, bend) {
         return Err(NotRead::C1AtCap { k });
     }
-    let (mut lo, mut hi) = (c2.max(0.0), CAP);
-    for _ in 0..BISECTIONS {
-        let m = 0.5 * (lo + hi);
-        if c1_holds(&samples, m, bend) {
-            hi = m;
-        } else {
-            lo = m;
-        }
-    }
+    let hi = c1_width(&samples, c2.max(0.0), bend);
     if let Some(y) = gap_in(&samples, (yp, yc), hi) {
         return Err(NotRead::Gap { k, y });
     }
+    let least = least_c1(&samples, c2.max(0.0), hi, bend);
     let longest_anywhere = samples.windows(2).filter(|p| p[1].j - p[0].j == 1).map(|p| norm(sub(p[1].x, p[0].x))).fold(0.0, f64::max);
-    Ok(Partial { dir: Direction { k, radius, crossing: (yp, yc), c2: (kp, kc), width: hi, delta: 0.0, longest_anywhere, samples: samples.len() }, samples })
+    Ok(Partial { dir: Direction { k, radius, crossing: (yp, yc), c2: (kp, kc), width: hi, least, delta: 0.0, longest_anywhere, samples: samples.len() }, samples })
 }
 
 /// The longest step between consecutive surface points (no gap between them) where either lies
@@ -667,6 +799,8 @@ fn finish_joint(mut partials: Vec<Partial>, lips: (f64, f64), bend: (f64, f64)) 
     // C6: C1 and C2 again at the final width, in every direction.
     for q in &partials {
         let k = q.dir.k;
+        // Cannot fail as built (review rev-cutis/2, finding 6): `width ≥` every direction's
+        // width `≥` its `κ_C2`, the bisection starting there; kept as the text's C6 says.
         if width < q.dir.c2.0.max(q.dir.c2.1) {
             return Err(NotRead::C2AtFinal { k });
         }
@@ -677,7 +811,18 @@ fn finish_joint(mut partials: Vec<Partial>, lips: (f64, f64), bend: (f64, f64)) 
             return Err(NotRead::GapAtFinal { k, y });
         }
     }
-    Ok((width, Status::Read { directions: partials.into_iter().map(|q| q.dir).collect(), greatest, chord, lips }))
+    Ok((width, Status::Read { directions: partials.into_iter().map(|q| q.dir).collect(), greatest, chord, lips, delta }))
+}
+
+/// The marks on a reading that completed (`width` its final width): past the cap, then each
+/// direction whose bisection did not find the least width, in the directions' order.
+fn suspects(width: f64, directions: &[Direction]) -> Vec<Suspect> {
+    let mut flags = Vec::new();
+    if width > CAP {
+        flags.push(Suspect::PastCap { width, cap: CAP });
+    }
+    flags.extend(directions.iter().filter_map(|d| d.least.map(|least| Suspect::NotLeast { k: d.k, found: d.width, least })));
+    flags
 }
 
 /// The estimate `ρ(θ) r` of a joint not read (section 2, "Where the reading does not hold"):
@@ -685,7 +830,7 @@ fn finish_joint(mut partials: Vec<Partial>, lips: (f64, f64), bend: (f64, f64)) 
 fn estimate(man: &Homo, def: &JointDef) -> Result<(f64, String), Refused> {
     match def.how {
         How::Girth(dimension) => {
-            let girth = man.body().dimension(dimension).unwrap_or(0.0) / 1000.0;
+            let girth = man.body().dimension(dimension).ok_or(Refused::NoDimension(dimension))? / 1000.0;
             Ok((girth / (2.0 * dmath::PI), format!("the {dimension} as a circle")))
         }
         How::Read | How::Station => {
@@ -699,20 +844,32 @@ fn estimate(man: &Homo, def: &JointDef) -> Result<(f64, String), Refused> {
     }
 }
 
-/// One joint's width: read where `def` says so and the reading holds; else the estimate, named
-/// with the reading's refusal or the text's reason.
+/// One joint's width: read where `def` says so and the reading holds and is not marked
+/// ([`Suspect`]); else the estimate, named with the reading's refusal, its marks or the text's
+/// reason.
 fn joint_width(man: &Homo, flesh: &Flesh, map: &[usize], rig: &[crate::rig::Bone], def: &JointDef) -> Result<JointWidth, Refused> {
-    let refused = if def.how == How::Read {
+    let (refused, suspect) = if def.how == How::Read {
         match read_joint(flesh, map, rig, def) {
+            Ok((width, Status::Read { directions, greatest, chord, delta, lips })) => {
+                let flags = suspects(width, &directions);
+                if flags.is_empty() {
+                    return Ok(JointWidth { def: *def, width, status: Status::Read { directions, greatest, chord, lips, delta } });
+                }
+                (None, Some(Suspected { flags, width, greatest, chord, delta, directions }))
+            }
             Ok((width, status)) => return Ok(JointWidth { def: *def, width, status }),
-            Err(refused) => Some(refused),
+            Err(refused) => (Some(refused), None),
         }
     } else {
-        None
+        (None, None)
     };
     let (radius, from) = estimate(man, def)?;
-    let why = refused.as_ref().map_or_else(|| def.why_not.to_owned(), |r| format!("not read: {r}"));
-    Ok(JointWidth { def: *def, width: rho(def.bend_deg).unwrap_or(0.0) * radius, status: Status::Estimate { why, refused, radius, from } })
+    let why = match (&refused, &suspect) {
+        (Some(r), _) => format!("not read: {r}"),
+        (None, Some(s)) => format!("not read: the reading is suspect: {}", s.flags.iter().map(ToString::to_string).collect::<Vec<_>>().join("; ")),
+        (None, None) => def.why_not.to_owned(),
+    };
+    Ok(JointWidth { def: *def, width: rho(def.bend_deg).unwrap_or(0.0) * radius, status: Status::Estimate { why, refused, suspect, radius, from } })
 }
 
 /// A person's skin widths (FABRICA section 2, "The skin widths, read on the field"; build item
