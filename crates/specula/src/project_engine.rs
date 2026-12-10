@@ -1955,8 +1955,12 @@ impl Engine {
     pub(crate) fn project_pump(&mut self) {
         self.orient_refresh();
         // While a sync writes, edits found on disk wait (they are compared with what it wrote);
-        // so they do while a mount reads, and are compared with what it read.
-        if self.project_syncing || self.project.mounting.reads > 0 {
+        // so they do while a mount reads, and are compared with what it read. While the start's
+        // hold is there they wait in the watcher's channel (taken by the first pass after the
+        // release, after the calls that waited at the gate: docs/design/WORKERS.md, "The start
+        // mount lands before tick 1", section 3); once it failed, the store holds nothing of the
+        // folders to compare them with.
+        if self.project_syncing || self.project.mounting.reads > 0 || self.start_hold.is_some() {
             return;
         }
         let events = self.project.drain();
@@ -3153,6 +3157,37 @@ mod mount_tests {
         assert!(put_all(&mut e, &seen).is_ok());
         assert_eq!(seen.borrow().as_slice(), [Some("{\"from\": \"disk\"}".to_owned())], "after the landing the edit sees the disk's text");
         assert_eq!(text_of(&e, path).as_deref(), Some("{\"from\": \"agent\"}"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// **An outside edit is imported once the start's hold is cleared, and not before**
+    /// (docs/design/WORKERS.md, "The start mount lands before tick 1", section 3 and build row
+    /// 1-B). The watcher (run by hand) sees an edit while the hold is there: `project_pump` takes
+    /// nothing, for `Reading` and for `Failed`; the first pump after the hold is cleared imports
+    /// it, with no new round of the watcher (what it saw during the hold was kept, not dropped).
+    /// The test sets and clears the hold itself (the release is row 1-A's).
+    #[test]
+    fn an_outside_edit_is_imported_once_the_hold_is_cleared() {
+        let Some((mut e, root)) = engine("outside") else { return };
+        let path = "assets/ui/hud.json";
+        put(&root, path, "{\"v\": 1}");
+        e.project.watch_by_hand();
+        e.project_mount_start(root.join("assets"), None);
+        e.project_mount_landed_now();
+        assert_eq!(text_of(&e, path).as_deref(), Some("{\"v\": 1}"), "the start's mount landed");
+        let since = std::time::Instant::now();
+        e.start_hold = Some(crate::StartHold::Reading { since, landed: true });
+        // (A longer text: the watcher tells the edit by its length, whatever the clock's step.)
+        put(&root, path, "{\"v\": 22222}");
+        e.project.watch_now();
+        e.project_pump();
+        assert_eq!(text_of(&e, path).as_deref(), Some("{\"v\": 1}"), "nothing is taken while the start's mount reads");
+        e.start_hold = Some(crate::StartHold::Failed { since, error: "probe".into() });
+        e.project_pump();
+        assert_eq!(text_of(&e, path).as_deref(), Some("{\"v\": 1}"), "nor after it failed");
+        e.start_hold = None;
+        e.project_pump();
+        assert_eq!(text_of(&e, path).as_deref(), Some("{\"v\": 22222}"), "the edit the watcher saw during the hold is imported after it");
         let _ = std::fs::remove_dir_all(&root);
     }
 
