@@ -295,3 +295,117 @@ fn a_part_inside_another_is_not_judged_unless_the_caller_says_it_is_a_hollow() {
         }
     }
 }
+
+/// **One face's verdict** (NERVUS.md section 8, build item 5): on a ball, every face is judged
+/// right by [`judge`] with the mesh's step, and the same face turned by hand (two corners
+/// swapped) is judged turned, at the same centroid and area, its angle the right one's
+/// supplement.
+#[test]
+fn judge_calls_a_face_turned_by_hand_turned_and_the_face_as_meshed_right() {
+    let tree = sculpts().remove(0).1;
+    let s = meshed(&tree, 32);
+    let step = step_for(&s.positions, s.tris.as_flattened());
+    let field = |q: V3| math_len(q) - 0.5;
+    for t in [0, s.tris.len() / 3, s.tris.len() - 1] {
+        let [a, b, c] = s.tris[t];
+        let right = judge(&s.positions, [a, b, c], step, field);
+        let Verdict::Right(r) = right else { panic!("triangle {t}: {right:?}") };
+        assert!(!right.is_turned() && r.cos > 0.9 && r.degrees < 30.0 && r.crossing.is_none(), "{r:?}");
+        let turned = judge(&s.positions, [a, c, b], step, field);
+        let Verdict::Turned(u) = turned else { panic!("triangle {t} turned: {turned:?}") };
+        assert!(turned.is_turned() && u.cos < -0.9 && u.degrees > 150.0, "{u:?}");
+        for k in 0..3 {
+            assert!((u.centroid[k] - r.centroid[k]).abs() <= 1e-12, "{u:?} {r:?}");
+        }
+        assert!((u.area - r.area).abs() <= 1e-12 * r.area);
+        assert!((u.degrees + r.degrees - 180.0).abs() < 1e-6, "{} + {}", u.degrees, r.degrees);
+        assert_eq!(turned.reading(), Some(&u));
+    }
+}
+
+/// A triangle 4 m across in the plane `z = 0`, facing `+z`, its centroid at the origin.
+fn wide() -> Vec<V3> {
+    vec![[-2.0, -1.0, 0.0], [2.0, -1.0, 0.0], [0.0, 2.0, 0.0]]
+}
+
+/// **A face the rule does not judge returns that verdict with its reason**, one for each place
+/// the rule stops: a corner past the positions, a triangle with no area, no step, a field with
+/// no slope at the centroid, a crease with no crossing of the surface within reach, and a
+/// crease whose crossing has no finite slope.
+#[test]
+fn judge_names_why_a_face_is_not_judged() {
+    let line: Vec<V3> = vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [2.0, 0.0, 0.0]];
+    let ball = |q: V3| math_len(q) - 0.5;
+    let p = wide();
+    let not = |v: Verdict| match v {
+        Verdict::NotJudged(why) => why,
+        other => panic!("judged: {other:?}"),
+    };
+    assert_eq!(not(judge(&p, [0, 1, 7], 1e-3, ball)), Unjudged::Corner);
+    assert_eq!(not(judge(&line, [0, 1, 2], 1e-3, ball)), Unjudged::NoArea);
+    assert_eq!(not(judge(&p, [0, 1, 2], 0.0, ball)), Unjudged::NoStep);
+    assert_eq!(not(judge(&p, [0, 1, 2], f64::NAN, ball)), Unjudged::NoStep);
+    assert_eq!(not(judge(&p, [0, 1, 2], 1e-3, |_| 1.0)), Unjudged::NoSlopeAtCentroid);
+    // Off its slope along the normal (a bowl, rising either way), and never crossing 0.
+    assert_eq!(not(judge(&p, [0, 1, 2], 1e-3, |q| 1.0 + 0.01 * q[0] + 100.0 * q[2] * q[2])), Unjudged::NoCrossing);
+    // A drop to minus infinity half a metre behind the face: the crossing is there, and the
+    // slope across it is not finite.
+    let cliff = |q: V3| if q[2] <= -0.5 { f32::NEG_INFINITY } else { 1.0 + 0.01 * q[0] };
+    assert_eq!(not(judge(&p, [0, 1, 2], 1e-3, cliff)), Unjudged::NoSlopeAtCrossing);
+    // A slope that holds across it: judged, at the centroid.
+    let Verdict::Right(r) = judge(&p, [0, 1, 2], 1e-3, |q| q[2] - 0.25) else { panic!() };
+    assert_eq!(r.crossing, None);
+    let Verdict::Turned(r) = judge(&p, [0, 1, 2], 1e-3, |q| 0.25 - q[2]) else { panic!() };
+    assert_eq!(r.crossing, None);
+}
+
+/// **[`against_field`] is [`judge`] over every face**: on a ball with seven faces turned by
+/// hand (the last face among them) and a face of no area added, and on a box less a ball (three
+/// faces at a crease, judged at their crossing), its count, its area, the faces judged and not
+/// judged and the first not judged are those of [`judge`]'s verdicts, and each listed face is
+/// its reading.
+#[test]
+fn against_field_counts_what_judge_calls_turned() {
+    let ball = sculpts().remove(0).1;
+    let crease = group(Combine::Difference, vec![prim(Prim::Box { half: [0.4, 0.4, 0.4], round: 0.0 }, [0.0; 3]), prim(Prim::Sphere { radius: 0.3 }, [0.3, 0.3, 0.3])], 0.0);
+    for (name, tree, res) in [("ball", &ball, 32), ("crease", &crease, 16)] {
+        let s = meshed(tree, res);
+        let n = s.tris.len();
+        let mut idx = s.tris.as_flattened().to_vec();
+        let mut some = spread(n);
+        some.push(n as u32 - 1);
+        for &t in &some {
+            turn(&mut idx, t as usize);
+        }
+        // A face with no area, at the end.
+        idx.extend_from_slice(&[idx[0], idx[0], idx[1]]);
+        let field = |q: V3| -> f32 {
+            if name == "ball" {
+                return math_len(q) - 0.5;
+            }
+            // The box less the ball, written out (as `a_face_at_a_crease_is_judged_against_the_surface_it_lies_against`).
+            let o = q.map(|x| (x.abs() - 0.4).max(0.0));
+            let boxd = math_len(o) + q.map(|x| x.abs() - 0.4).into_iter().fold(f32::NEG_INFINITY, f32::max).min(0.0);
+            boxd.max(0.3 - math_len([q[0] - 0.3, q[1] - 0.3, q[2] - 0.3]))
+        };
+        let whole = against_field(&s.positions, &idx, field);
+        let step = step_for(&s.positions, &idx);
+        assert_eq!(whole.truth, Truth::Field { step });
+        let verdicts: Vec<Verdict> = idx.as_chunks::<3>().0.iter().map(|t| judge(&s.positions, *t, step, field)).collect();
+        let turned: Vec<(u32, Reading)> = verdicts.iter().enumerate().filter_map(|(i, v)| if let Verdict::Turned(r) = v { Some((i as u32, *r)) } else { None }).collect();
+        let unjudged: Vec<u32> = verdicts.iter().enumerate().filter(|(_, v)| v.reading().is_none()).map(|(i, _)| i as u32).collect();
+        assert_eq!(whole.count, turned.len(), "{name}");
+        assert_eq!(whole.count, some.len(), "{name}: {whole:?}");
+        assert_eq!((whole.unjudged, whole.first_unjudged), (unjudged.len(), unjudged.first().copied()), "{name}");
+        assert_eq!(unjudged, vec![n as u32], "{name}");
+        assert_eq!(whole.judged + whole.unjudged, n + 1, "{name}");
+        assert_eq!(whole.area, turned.iter().map(|(_, r)| r.area).sum::<f64>(), "{name}");
+        if name == "crease" {
+            assert!(verdicts.iter().any(|v| v.reading().is_some_and(|r| r.crossing.is_some())), "no face judged at a crossing");
+        }
+        for f in &whole.faces {
+            let (_, r) = turned.iter().find(|(i, _)| *i == f.triangle).expect("listed and turned");
+            assert_eq!((f.centroid, f.area, f.degrees), (r.centroid, r.area, r.degrees), "{name}: {f:?}");
+        }
+    }
+}
