@@ -38,7 +38,8 @@ const WHOLE: f32 = 1e-3;
 
 /// The turns the fastest wheel of a `mechanism` spec makes over the clip (its `distance`, or one
 /// turn of the first wheel when a looping clip gives none, over the least radius), read from the
-/// spec before it is generated so that its default rate can key it ([`super::keys_a_turn_rate`]).
+/// spec before it is generated so that its default key count can key it (EXEMPLARIA.md, "The
+/// rolling check's limit", D5: [`super::mechanism_intervals`]).
 /// `None` with no wheel or no travel; a spec the generator refuses is refused there, by name.
 pub(super) fn turns_most(spec: &Json, looping: bool) -> Option<f64> {
     let radii: Vec<f64> = spec.get("wheels")?.as_array()?.iter().filter_map(|w| w.get("radius")?.as_f64()).filter(|r| *r > 0.0 && r.is_finite()).collect();

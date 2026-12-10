@@ -86,13 +86,73 @@ pub const KEYS_A_TURN: f32 = 48.0;
 /// The rate (keys a second) that keys a part making `turns` turns in `duration` seconds at least
 /// [`KEYS_A_TURN`] times a turn, where the default rate (48 keys over the clip, at least 30 and
 /// at most [`DEFAULT_RATE_MOST`] a second) keys it fewer: [`KEYS_A_TURN`] a turn, rounded up to a
-/// ten-thousandth, at most [`MAX_RATE`]; `None` where the default already keys it so. The
-/// `mechanism` generator keys its fastest wheel by it when no `rate` is given, and the wheeled
-/// plan (specula-exemplaria) says the rate of its one-turn rolls by it.
+/// ten-thousandth, at most [`MAX_RATE`]; `None` where the default already keys it so. The wheeled
+/// plan (specula-exemplaria) says the rate of its one-turn rolls shorter than 0.4 s by it; the
+/// `mechanism` generator with no `rate` no longer keys by a rate but by a count of key intervals
+/// ([`mechanism_intervals`]).
 pub fn keys_a_turn_rate(turns: f64, duration: f64) -> Option<f64> {
     let wanted = f64::from(KEYS_A_TURN) * turns / duration;
     let default = (48.0 / duration).clamp(30.0, f64::from(DEFAULT_RATE_MOST));
     (wanted > default).then(|| (specula_core::dmath::ceil_f64(wanted * 1e4) / 1e4).min(f64::from(MAX_RATE)))
+}
+
+/// What held a `mechanism` clip with no `rate` under [`KEYS_A_TURN`] keys a turn (EXEMPLARIA.md,
+/// "The rolling check's limit", D5).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Held {
+    /// [`MAX_RATE`] keys a second.
+    Rate,
+    /// A track's `clip::MAX_KEYS` keys.
+    Track,
+    /// [`MAX_CLIP_WORK`] frames × bones a clip.
+    Work,
+}
+
+/// The key intervals of a `mechanism` clip with no `rate` whose fastest wheel makes `turns` turns
+/// (`mechanism::turns_most`) in `duration` seconds on a rig of `bones` bones, given `n0`, the
+/// intervals of the default every generator uses (`round(duration × clamp(48/duration, 30, 120))`
+/// in f32). EXEMPLARIA.md, "The rolling check's limit", D5:
+///
+/// `n = max(n₀, min(⌈48 N (1 − 10⁻⁶)⌉, n_cap))`, with
+/// `n_cap = min(round(duration × 960), MAX_KEYS − 1, ⌊MAX_CLIP_WORK / bones⌋ − 1)`.
+///
+/// `48 N (1 − 10⁻⁶)` is in f64 (N is read from the spec's text in f64); the factor is the spec's
+/// numbers' precision (the generator turns its wheels by f32 distance and radius), so a one-turn
+/// roll whose distance is written as `2πr` in decimal stays at 48 intervals, not 49.
+/// `round(duration × 960)` is in f32, as a given `rate` of 960 is keyed. With the limits that
+/// held it where `n < 48 N (1 − 10⁻⁶)` (those equal to `n_cap`), else none.
+fn mechanism_intervals(turns: f64, duration: f32, bones: usize, n0: usize) -> (usize, Vec<Held>) {
+    let wanted = f64::from(KEYS_A_TURN) * turns * (1.0 - 1e-6);
+    let by_rate = specula_core::dmath::round(duration * MAX_RATE) as usize;
+    let by_track = crate::clip::MAX_KEYS - 1;
+    let by_work = (MAX_CLIP_WORK / (bones as u64).max(1)).saturating_sub(1) as usize;
+    let cap = by_rate.min(by_track).min(by_work);
+    let ceil = specula_core::dmath::ceil_f64(wanted.min(cap as f64 + 1.0)) as usize;
+    let n = n0.max(ceil.min(cap));
+    let held = if (n as f64) < wanted {
+        [(Held::Rate, by_rate), (Held::Track, by_track), (Held::Work, by_work)].into_iter().filter(|&(_, v)| v == cap).map(|(h, _)| h).collect()
+    } else {
+        Vec::new()
+    };
+    (n, held)
+}
+
+/// The note a `mechanism` clip carries where [`mechanism_intervals`] held it under
+/// [`KEYS_A_TURN`] keys a turn, naming the limit that held it.
+fn held_note(held: &[Held], n: usize, turns: f64, duration: f32, bones: usize) -> String {
+    let says = |h: Held| match h {
+        Held::Rate => "the most a generator keys".to_string(),
+        Held::Track => format!("as many as a track's {} keys allow", crate::clip::MAX_KEYS),
+        Held::Work => format!("as many as the {MAX_CLIP_WORK} frames × bones a clip allows ({bones} bones)"),
+    };
+    let rate = if held.first() == Some(&Held::Rate) { f64::from(MAX_RATE) } else { n as f64 / f64::from(duration) };
+    let hint = match held.first() {
+        Some(Held::Track) => "fewer turns",
+        Some(Held::Work) => "fewer turns or fewer bones",
+        _ => "fewer turns or a longer clip",
+    };
+    let held: Vec<String> = held.iter().map(|&h| says(h)).collect();
+    format!("keyed {} times a second, {}: its fastest wheel makes {turns:.3} turns in {duration} s, so {:.1} keys a turn, under the {KEYS_A_TURN} under which `rolling` reads the slip between keys ({hint})", specula_core::dmath::round_f64(rate * 100.0) / 100.0, held.join(", and "), n as f64 / turns)
 }
 
 use specula_model::rig::MAX_BONES;
@@ -606,25 +666,24 @@ fn generate_inner(spec: &Json, skel: &Skeleton, set: Option<&AnimSet>) -> Result
         Some(other) => return Err(err("loop", AnimErrorCode::UnknownName, format!("unknown loop mode '{other}'"))),
     };
     // At least 48 keys per clip, so fast cycles (a 0.5 s sprint) stay smooth and planted; a
-    // mechanism with no `rate` keys its fastest wheel at least KEYS_A_TURN times a turn (a roll
-    // keyed under that slips between its keys as it is played, and `rolling` reads it), up to
-    // MAX_RATE, and says so where MAX_RATE holds it under.
+    // mechanism with no `rate` whose wheels travel keys its fastest wheel at least KEYS_A_TURN
+    // times a turn (a roll keyed under that slips between its keys as it is played, and
+    // `rolling` reads it), up to what MAX_RATE, a track's keys and the clip's work allow, and
+    // says so where one of them holds it under (`mechanism_intervals`).
     let mut notes = Vec::new();
     let given = o.get("rate").is_some();
-    let mut default_rate = (48.0 / duration).clamp(30.0, DEFAULT_RATE_MOST);
+    let default_rate = (48.0 / duration).clamp(30.0, DEFAULT_RATE_MOST);
+    let rate = o.num("rate", default_rate, 4.0, MAX_RATE)?;
+    let mut n = (specula_core::dmath::round(duration * rate) as usize).max(2);
     if kind == "mechanism" && !given {
         if let Some(turns) = mechanism::turns_most(spec, looping == LoopMode::Loop) {
-            if let Some(hz) = keys_a_turn_rate(turns, f64::from(duration)) {
-                default_rate = hz as f32;
-            }
-            let wanted = f64::from(KEYS_A_TURN) * turns / f64::from(duration);
-            if wanted > f64::from(MAX_RATE) {
-                notes.push(format!("keyed {MAX_RATE} times a second, the most a generator keys: its fastest wheel makes {turns:.3} turns in {duration} s, so {:.1} keys a turn, under the {KEYS_A_TURN} under which `rolling` reads the slip between keys (fewer turns or a longer clip)", f64::from(MAX_RATE) * f64::from(duration) / turns));
+            let (keyed, held) = mechanism_intervals(turns, duration, skel.len(), n);
+            n = keyed;
+            if !held.is_empty() {
+                notes.push(held_note(&held, n, turns, duration, skel.len()));
             }
         }
     }
-    let rate = o.num("rate", default_rate, 4.0, MAX_RATE)?;
-    let n = (specula_core::dmath::round(duration * rate) as usize).max(2);
     // A track holds at most clip::MAX_KEYS keys: refused here, by the spec's own names, before
     // anything is generated.
     if n + 1 > crate::clip::MAX_KEYS {

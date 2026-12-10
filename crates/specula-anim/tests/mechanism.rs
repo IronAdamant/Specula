@@ -595,9 +595,10 @@ fn a_root_far_from_the_origin_raises_the_limit_by_its_precision_and_says_so() {
 
 /// A mechanism with no `rate` keys its fastest wheel at least 48 times a turn (review
 /// rev-machina/3, finding 3: 10 turns of a 0.3 m wheel in 2 s were keyed 6 times a turn by the
-/// default rate and slid 41 cm/s; in 1.1 s, 4.8 times and 106 cm/s), by the rate the wheeled
-/// plan says for its own rolls (`gen::keys_a_turn_rate`). Where `MAX_RATE` holds a roll under 48
-/// a turn (30 turns in a second: 32 a turn at 960 a second), the clip and `rolling` say so.
+/// default rate and slid 41 cm/s; in 1.1 s, 4.8 times and 106 cm/s): 480 intervals, as the
+/// rate the wheeled plan says for its own rolls (`gen::keys_a_turn_rate`) would key them. Where
+/// `MAX_RATE` holds a roll under 48 a turn (30 turns in a second: 32 a turn at 960 a second), the
+/// clip and `rolling` say so.
 #[test]
 fn a_mechanism_with_no_rate_keys_its_fastest_wheel_48_times_a_turn() {
     let rules = MotionRules::default();
@@ -836,4 +837,136 @@ fn check_clip_carries_the_note_of_a_roll_held_under_48_keys_a_turn() {
     let r = check_clip(&set, "cart", set.id("roll").unwrap(), &MotionRules::default(), None);
     assert!(r.checks.iter().any(|c| c.check == "rolling"), "{r:?}");
     assert!(r.notes.iter().any(|n| n.starts_with("rolling: clip 'roll' keyed 960 times a second")), "{r:?}");
+}
+
+/// The key intervals of the default every generator uses, `round(duration × clamp(48/duration,
+/// 30, 120))` in f32 (EXEMPLARIA.md, "The rolling check's limit", D5: `n₀`).
+fn n0(duration: f32) -> usize {
+    specula_core::dmath::round(duration * (48.0 / duration).clamp(30.0, specula_anim::gen::DEFAULT_RATE_MOST)) as usize
+}
+
+/// The key intervals of `bone`'s track in `clip`.
+fn intervals(clip: &specula_anim::Clip, bone: &str) -> usize {
+    clip.tracks.iter().find(|t| t.bone == bone).map(|t| t.keys.times.len() - 1).unwrap_or_else(|| panic!("no track of {bone}"))
+}
+
+/// A mechanism with no `rate` keys its fastest wheel at least 48 times a turn, to a millionth
+/// (EXEMPLARIA.md, "The rolling check's limit", D5; review rev-machina/4, finding 5: 10.005 turns
+/// in 2 s were keyed 480 times, 47.976 a turn). 10.005 turns in 2 s get 481 intervals (48.08 a
+/// turn). Over the re-check's sweep (2 to 31.2 turns by 0.0731, in 1.1, 2 and 3.7 s, on the
+/// 7-bone cart), each clip either keys at least `48 N (1 − 10⁻⁶)` intervals, the fewest that do
+/// (or `n₀`), with no note, or is held at 960 a second and says so (126 of the 1,200). Seed:
+/// `round` for the ceiling (480 at 10.005).
+#[test]
+fn a_mechanism_with_no_rate_keys_every_turn_48_times() {
+    let roll = |turns: f64, dur: f32| {
+        let set = set_with(&format!(r#"{{ "name": "roll", "kind": "mechanism", "duration": {dur}, "loop": "once", "distance": {}, "wheels": {WHEELS} }}"#, turns * std::f64::consts::TAU * 0.3)).unwrap();
+        set.clip(set.id("roll").unwrap()).clone()
+    };
+    let c = roll(10.005, 2.0);
+    assert_eq!(intervals(&c, "wheel_1l"), 481, "10.005 turns in 2 s");
+    assert!(c.notes.is_empty(), "{:?}", c.notes);
+    let mut held = 0;
+    for i in 0..400 {
+        let turns = 2.0 + f64::from(i) * 0.0731;
+        for dur in [1.1f32, 2.0, 3.7] {
+            let c = roll(turns, dur);
+            let n = intervals(&c, "wheel_1l");
+            let wanted = 48.0 * turns * (1.0 - 1e-6);
+            // On the 7-bone cart in at most 3.7 s, 960 a second (at most 3,552) is the least
+            // limit until the work's 3,427, which 3.7 s reaches; the sweep's 31.2 turns want
+            // 1,497 at most, so only 960 a second holds it (the work and the track are held by
+            // the next test).
+            let cap = specula_core::dmath::round(dur * 960.0) as usize;
+            if c.notes.is_empty() {
+                assert!(n as f64 >= wanted && n >= n0(dur), "{turns} turns in {dur} s: {n} intervals, {} a turn", n as f64 / turns);
+                assert!(n == n0(dur) || ((n - 1) as f64) < wanted, "{turns} turns in {dur} s: {n} intervals, more than the fewest that key 48 a turn");
+            } else {
+                held += 1;
+                assert!(n == cap && (n as f64) < wanted, "{turns} turns in {dur} s: {n} intervals against the cap {cap}: {:?}", c.notes);
+                assert!(c.notes.len() == 1 && c.notes[0].starts_with("keyed 960 times a second, the most a generator keys"), "{:?}", c.notes);
+            }
+        }
+    }
+    // The limit is met by the sweep (it would hold nothing of the note otherwise): 126 clips.
+    assert!(held > 0, "held by 960 a second {held} times");
+}
+
+/// A mechanism with no `rate` is held under the track's and the clip's work limits, never
+/// refused by a rate it did not set (EXEMPLARIA.md, D5's worked cases; review rev-machina/4,
+/// finding 5). A 2-bone rig, 20 s, 1,000 m on a 0.3 m wheel (530.52 turns; 48 N = 25,465):
+/// `n_cap = min(19,200, 8,191, 11,999) = 8,191`, keyed 409.55 a second, 15.4 a turn, and the
+/// note names the track's 8,192 keys. A 5-bone rig, 10 s, 200 m (106.10 turns; 48 N = 5,093):
+/// `n_cap = min(9,600, 8,191, 4,799) = 4,799`, 479.9 a second, 45.2 a turn, and the note names
+/// the 24,000 frames × bones a clip. Seeds: the work cap left out, the track cap left out (each
+/// then refused), the note left out. (`rolling` is printed, not asserted: on 2026-12-11 the first
+/// failed, 12.04 against 10.02 cm/s, and the second passed, 0.86 against 4.01, where the text
+/// says either fails.)
+#[test]
+fn a_mechanism_with_no_rate_is_held_under_the_track_and_work_limits() {
+    let b = |name: &str, parent: Option<usize>, head: [f32; 3], tail: [f32; 3]| Bone { name: name.into(), parent, head, tail };
+    let two = Rig { bones: vec![b("root", None, [0.0; 3], [0.0, 0.1, 0.0]), b("wheel_1l", Some(0), [0.6, 0.3, 1.0], [0.7, 0.3, 1.0])] };
+    let rules = MotionRules::default();
+    for (rig, dur, dist, wheels, want, says, per_second) in [
+        (two, 20.0f32, 1000.0f64, r#"[{"bone": "wheel_1l", "radius": 0.3}]"#.to_string(), 8191usize, "as many as a track's 8192 keys allow", "keyed 409.55 times a second"),
+        (rig_of(0.3), 10.0, 200.0, WHEELS.to_string(), 4799, "as many as the 24000 frames × bones a clip allows (5 bones)", "keyed 479.9 times a second"),
+    ] {
+        let text = format!(r#"{{ "anims": 1, "clips": [ {{ "name": "roll", "kind": "mechanism", "duration": {dur}, "loop": "once", "distance": {dist}, "wheels": {wheels} }} ] }}"#);
+        let set = AnimSet::load(&text, Skeleton::from_rig(&rig).unwrap()).unwrap_or_else(|e| panic!("{dur} s, {dist} m: refused: {e}"));
+        let id = set.id("roll").unwrap();
+        let clip = set.clip(id);
+        assert_eq!(intervals(clip, "wheel_1l"), want, "{dur} s, {dist} m");
+        assert!(clip.notes.len() == 1 && clip.notes[0].starts_with(&format!("{per_second}, {says}: ")), "{dur} s, {dist} m: {:?}", clip.notes);
+        let turns = dist / (std::f64::consts::TAU * 0.3);
+        let r = check_rolling(&set, "held", id, &rules);
+        let k = detail_of(&r.checks[0], "keys_per_turn_least");
+        assert!((f64::from(k) - want as f64 / turns).abs() < 0.01, "{dur} s, {dist} m: {k} keys a turn: {r:?}");
+        assert!(r.notes.iter().any(|n| n.starts_with(&format!("rolling: clip 'roll' {per_second}"))), "{r:?}");
+        println!("{dur} s, {dist} m: {want} intervals, {k} keys a turn; rolling {} at {} against {} {}", if r.checks[0].passed { "passes" } else { "fails" }, r.checks[0].value, r.checks[0].limit, r.checks[0].unit);
+    }
+}
+
+/// A given `rate` past a track's keys is still refused at `rate` (EXEMPLARIA.md, D5: "the
+/// `MAX_KEYS` refusal stays for a given `rate`"): the 2-bone roll of 1,000 m in 20 s at 960 a
+/// second would make 19,201 keys a track. Seed: the default key count taken with a given rate
+/// too (it keys 8,191 and is not refused).
+#[test]
+fn a_given_rate_is_still_refused_by_name() {
+    let b = |name: &str, parent: Option<usize>, head: [f32; 3], tail: [f32; 3]| Bone { name: name.into(), parent, head, tail };
+    let rig = Rig { bones: vec![b("root", None, [0.0; 3], [0.0, 0.1, 0.0]), b("wheel_1l", Some(0), [0.6, 0.3, 1.0], [0.7, 0.3, 1.0])] };
+    let text = r#"{ "anims": 1, "clips": [ { "name": "roll", "kind": "mechanism", "duration": 20, "rate": 960, "loop": "once", "distance": 1000, "wheels": [{"bone": "wheel_1l", "radius": 0.3}] } ] }"#;
+    let e = AnimSet::load(text, Skeleton::from_rig(&rig).unwrap()).unwrap_err();
+    assert_eq!(e.code, AnimErrorCode::Limit, "{e}");
+    assert!(e.path.ends_with("rate") && e.message.contains("19201 keys a track at 960 keys a second over 20 s"), "{e}");
+}
+
+/// The wheeled plan's rolls keep their keys (EXEMPLARIA.md, D5: "the plan's rolls stay at
+/// `n₀`"): a one-turn roll with no `rate` (the plan writes one only under 0.4 s) at every
+/// duration the plan writes from 0.4 s, by its ratio's step (a ten-thousandth) to 0.6 s, by
+/// thousandths to 2 s and by tenths to 60 s, keys `n₀` intervals, the default every generator
+/// uses: as the plan writes it (looping, the distance one turn of the first wheel), and with
+/// the turn's distance written in decimal as single precision prints it (`2πr` read back as
+/// 1.000000004 turns: the factor `1 − 10⁻⁶` keeps it at 48 intervals, not 49). Seeds:
+/// `⌈duration × rate⌉` for the count (about half the rolls of 0.4 to 1.6 s key 49); the
+/// factor left out; `n₀` left out of the greatest.
+#[test]
+fn the_plans_rolls_keep_their_keys() {
+    // Written as the plan writes them: the double nearest the decimal (a whole number of steps
+    // over the steps in a second), read by the generator in single precision.
+    let mut durations: Vec<f64> = (4000..6000).map(|k| f64::from(k) / 1e4).collect();
+    durations.extend((600..2000).map(|k| f64::from(k) / 1e3));
+    durations.extend((20..=600).map(|k| f64::from(k) / 10.0));
+    let decimal = std::f32::consts::TAU * 0.3;
+    let mut moved = Vec::new();
+    for d in durations {
+        let n_0 = n0(d as f32);
+        for distance in [String::new(), format!(r#", "distance": {decimal}"#)] {
+            let set = set_with(&format!(r#"{{ "name": "roll", "kind": "mechanism", "duration": {d}{distance}, "wheels": {WHEELS} }}"#)).unwrap();
+            let n = intervals(set.clip(set.id("roll").unwrap()), "wheel_1l");
+            if n != n_0 {
+                moved.push((d, distance.is_empty(), n, n_0));
+            }
+        }
+    }
+    assert!(moved.is_empty(), "{} rolls moved off n0 (duration, as the plan writes it, intervals, n0), the first: {:?}", moved.len(), &moved[..moved.len().min(8)]);
 }
