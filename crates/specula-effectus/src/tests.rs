@@ -1874,6 +1874,26 @@ fn the_declaration_check_refuses_each_fault() {
     assert!(!declaration_faults("no_such_entry", &unsourced, &lib).is_empty());
 }
 
+/// The units' printed names, every one, and the physical units are exactly 1(a)'s list
+/// (EFFECTUS.md, "Each number's source": `m`, `s`, `m/s`, `/s`, `hz`, `kW`, `K`, `kW/m2`, `W/m`,
+/// `kA`; `deg`; `ratio` and `count`).
+#[test]
+fn the_units_print_their_names_and_the_physical_ones_are_1as_list() {
+    let names: Vec<&str> = Unit::ALL.iter().map(|u| u.name()).collect();
+    assert_eq!(names, ["m", "s", "m/s", "/s", "deg", "count", "ratio", "hz", "db", "colour", "bool", "kW", "K", "kW/m2", "W/m", "kA", "class"]);
+    let physical: Vec<&str> = Unit::PHYSICAL.iter().map(|u| u.name()).collect();
+    assert_eq!(physical, ["m", "s", "m/s", "/s", "hz", "kW", "K", "kW/m2", "W/m", "kA", "deg", "ratio", "count"]);
+}
+
+/// A calculated source prints `calc` (1(e)), and fire's radius means is one.
+#[test]
+fn a_calculated_source_prints_calc() {
+    use crate::table::Source;
+    assert_eq!(Source::Calculated("D / 2, D the base's diameter in J11-4's Heskestad mean flame height").tag(), "calc");
+    let radius = args_of(crate::table::entry("fire").unwrap())[0];
+    assert_eq!(radius.means.map(|m| m.tag()).as_deref(), Some("calc"));
+}
+
 /// A's test 2: fire's `radius` line, exactly.
 #[test]
 fn fires_radius_line_says_its_nature_and_its_defaults_source() {
