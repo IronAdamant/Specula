@@ -684,7 +684,13 @@ fn a_refused_joint_falls_back_as_j4_says() {
     assert_eq!(j.width, c2, "the greater of rho(theta) r and C2's greatest need: {:?}", j.status);
     let Status::Estimate { refused: Some(NotRead::C1AtFinal { .. }), c2: Some(_), why, .. } = &j.status else { panic!("{:?}", j.status) };
     assert!(!j.possible_c2_miss() && j.counts.is_some(), "{why}");
-    let early = [(limb(0.002, 0..=20, &[]), "no crossing"), ((-20..=20).map(|j| sample(j, 0.002, 300.0 * f64::from(j) * STEP)).collect(), "C2 past the cap")];
+    // `PastCap` is read at the joint's width, after all eight: not early, no possible C2 miss
+    // (review rev-cutis/4, finding 6; seed: `early()` counting `PastCap`).
+    let past = finish_joint(vec![direction(two_intervals(&[]), CAP)], (1000.0, 1000.0), RIGHT, CAP);
+    assert!(past.result.as_ref().is_err_and(|e| matches!(e, NotRead::PastCap { .. }) && !e.early()), "{:?}", past.result.as_ref().map(|r| r.0));
+    let j = settle(&def, Some(past), Evals::default(), est).unwrap();
+    assert!(!j.possible_c2_miss() && j.counts.is_some(), "{:?}", j.status);
+    let early =[(limb(0.002, 0..=20, &[]), "no crossing"), ((-20..=20).map(|j| sample(j, 0.002, 300.0 * f64::from(j) * STEP)).collect(), "C2 past the cap")];
     for (line, case) in early {
         let reading = read_lines([line], (1.0, 1.0), RIGHT, 1.0, CAP);
         assert!(reading.result.as_ref().is_err_and(NotRead::early), "{case}: {:?}", reading.result.map(|r| r.0));
