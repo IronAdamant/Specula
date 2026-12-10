@@ -13,7 +13,7 @@ fn check(text: &str) -> Measured {
     measure_with(&effect(text), &Params::default(), &DRAWN)
 }
 
-const DRAWN: Options = Options { texel: TEXEL, fps: FPS, seeds: SEEDS, widen: true, stop_at_failure: true, max_work: 300_000_000 };
+const DRAWN: Options = Options { texel: TEXEL, fps: FPS, seeds: SEEDS, widen: true, stop_at_failure: true, max_work: 300_000_000, fill_cap: MAX_FILL };
 
 /// One stroke a second, white, bright, additive: the review's beams (scin-review1.md).
 fn beam(jag: f32, branches: u32, reshape: f32, extra: &str) -> String {
@@ -413,4 +413,28 @@ fn the_steady_share_depends_on_the_time_alone() {
     }
     plans(&inst, 1.234, &mut b);
     assert_eq!(a.plans, b.plans);
+}
+
+/// **The check's fill cap is the engine's** (the effects lane's triage of 2026-12-11, F2): 3
+/// screens, the engine's own frame's `fill_cap` on a discrete adapter (`Budget::defaults` in
+/// `crates/specula/src/vfx.rs`), by default in the check's options and in the thinning scratch
+/// alike. 4, the check's own until then, fails it.
+#[test]
+fn the_checks_fill_cap_is_the_engines_by_default() {
+    assert_eq!(MAX_FILL, 3.0);
+    assert_eq!(Options::default().fill_cap, MAX_FILL);
+    assert_eq!(Thin::default().fill_cap, MAX_FILL);
+}
+
+/// The check thins at the cap it is given ([`Options::fill_cap`]): the dense effect, past either
+/// cap, draws fewer texels at 3 screens than at 4, and at the default exactly what it draws at 3.
+/// A check that ignored its option drew the default's at both.
+#[test]
+fn the_check_thins_at_the_cap_it_is_given() {
+    let fx = effect(DENSE);
+    let all = Options { stop_at_failure: false, max_work: u64::MAX, ..Options::default() };
+    let at = |cap: f32| measure_with(&fx, &Params::default(), &Options { fill_cap: cap, ..all });
+    let (three, four) = (at(3.0), at(4.0));
+    assert!(three.work_parts[1] < four.work_parts[1], "texels drawn at 3 screens {:?}, at 4 {:?}", three.work_parts, four.work_parts);
+    assert_eq!(measure_with(&fx, &Params::default(), &all).work_parts, three.work_parts);
 }

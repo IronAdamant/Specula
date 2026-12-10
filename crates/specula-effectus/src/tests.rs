@@ -856,6 +856,35 @@ fn every_entry_passes_the_measured_check_at_its_defaults() {
     assert!(failing.is_empty(), "{failing:#?}");
 }
 
+/// **The check at a fill cap of 4 screens draws what it drew before the cap became an option**
+/// (2026-12-11, F2: the check's own cap was 4, the engine's 3; the cap is now
+/// `pictura::Options::fill_cap`, by default the engine's). Every word at its defaults, at the
+/// eight seeds of the test above, measured with the cap given as 4: what each verdict says (failed,
+/// flashes, red flashes, area, work, frames, unverified) hashed in order, and pinned to the hash of
+/// the same measures on `a42ff61b`, before the change, with the check's default options (cap 4).
+/// So making the cap an option moved nothing else; what the default of 3 moves is the cap's.
+#[test]
+fn the_check_at_a_cap_of_four_draws_what_it_drew_before() {
+    use specula_scintilla::pictura::{self, Options};
+    let four = Options { fill_cap: 4.0, ..Options::default() };
+    let mut digest = 0u64;
+    for w in entries().iter().map(|e| e.name).chain(aliases().iter().map(|a| a.name)) {
+        let f = find(w).unwrap();
+        let c = compose(&f, &Args::defaults(&f), None).unwrap();
+        for s in 0..8u32 {
+            let mut e = c.effect.clone();
+            if s > 0 {
+                e.emitters.iter_mut().for_each(|m| m.name = format!("{}~{s}", m.name));
+            }
+            let v = pictura::measure_with(&e, &Params::default(), &four);
+            for x in [u64::from(v.over), u64::from(v.flashes), u64::from(v.red_flashes), u64::from(v.any_area.to_bits()), v.work, u64::from(v.frames), u64::from(v.unverified.is_some())] {
+                digest = digest.rotate_left(7) ^ x.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+            }
+        }
+    }
+    assert_eq!(format!("{digest:016x}"), "18310db19adc964c");
+}
+
 /// What the engine decides at a spawn of `e` (`specula::effectus_compose::caller_flash`, its memo
 /// and budget left out): the analytic flash rule, then the measured check at the instance's
 /// params (seed 0, the world's exposure taken as 1, no asset textures). `Err`: the code and the
