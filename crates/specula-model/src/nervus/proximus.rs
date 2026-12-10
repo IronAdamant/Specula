@@ -285,8 +285,12 @@ pub struct Nearest {
     /// `hi_T`).
     pub lo: f64,
     pub hi: f64,
-    /// `η_M = max(hi − d̂, d̂ − lo)`, rounded up: for the point given. Without `ρ_A`, which a caller
-    /// that computed the point as `A o` adds (the module's documentation).
+    /// `η_M = max(hi − d̂, d̂ − lo)`, rounded up: for the point given, **without `ρ_A`**. NERVUS
+    /// 8a's `η_M` includes `ρ_A(o)`, the rounding of a point computed as `A o` from a field-frame
+    /// point; this field does not. A caller that computed the point (item 8a.2's `MeshAt`) adds
+    /// its own `ρ_A(o)` to this value by name before using it as `η_M` (`dist(·, M)` is
+    /// 1-Lipschitz, so that sum bounds the distance from the true `A o`). Used as it is, it is the
+    /// `η_M` of the point given only.
     pub eta: f64,
     /// The nearest point computed (model frame).
     pub point: [f64; 3],
