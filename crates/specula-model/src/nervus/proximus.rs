@@ -34,7 +34,7 @@
 //!   three positive exactly when the foot of `y` on the face's plane lies inside the face; computed
 //!   within `ε_i = 2⁻⁴⁸ Ñ |(v_{i+1} − v_i) ⊠ (y − v_i)|`. **Certified inside** where `κ ≤ κ₀ = 2²⁰`
 //!   and every `ŝ_i > ε_i`: the nearest point is the foot, `d̂_T = |n̂ · f| / |n̂|` (`f = y − v₀`),
-//!   and `[lo_T, hi_T] = d̂_T ∓ 2⁻⁴⁸ κ |f|`.
+//!   and `[lo_T, hi_T] = d̂_T ∓ 2⁻⁴⁸ κ |f|`, that spread taken at least `UNDERFLOW_FLOOR` too.
 //! - **Otherwise the edges:** `d̂_T = min d̂_{e_i}`, `hi_T = min (d̂_{e_i} + e_{e_i})`, `lo_T = min
 //!   (d̂_{e_i} − e_{e_i}) − b_T`. **Lemma B:** `dist(y, T) ≥ dist(y, ∂T) − b_T`, `b_T = min(r̄, min over
 //!   the sides not certified of 2⁻⁴⁶ κ |y − v_i|)` where the face test was tried and `b_T = r̄` where
