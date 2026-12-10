@@ -1471,12 +1471,15 @@ finding 2: with the crossing's segments across a gap skipped, the round limb wit
 `y` = 39.5 mm, which is the rule.) A direction with fewer than two samples on `L`, or with no
 crossing on `L`, is refused by name, `NoCrossing`, as built. At
 `κ_j` (the checks (3) and (4) of J1's rule, after C1 in the same direction):
-- (a) **every gap of `L` is judged by C5's test as built** (`gap_in`, junctura.rs:543 at
-  `1577e864`, :655 at `ac021bc0`): a gap is
-  refused when it lies inside `[y_p, y_c]`, when the sample on either side of it is in the ramp,
-  or when the shares at `κ_j` differ across it; refused as `RunEnds { k, y, why: dropped }`,
-  `y` the gap's lower sample (`gap_in` reports `p[0]`: on the parent's side the sample beyond the
-  gap, on the child's the one before it);
+- (a) **every gap of `L` is refused** (the lead's decision of 2026-12-11, after the review
+  `rev-cutis/4`, findings 1 to 3; `gap_in`): a gap (a dropped sample with kept samples on both
+  sides) is refused wherever it lies, as `RunEnds { k, y, why: dropped }`, `y` the gap's lower
+  sample (`gap_in` reports `p[0]`: on the parent's side the sample beyond the gap, on the
+  child's the one before it). (Until then a gap was judged by C5's test as built: refused when
+  its span overlapped `[y_p, y_c]`, which also caught a gap whose dropped samples all lay
+  outside the interval beside a kept neighbour inside it, when the sample on either side of it
+  was in the ramp, or when the shares at `κ_j` differed across it; two of those three clauses
+  were held by no test, the review's seeds 6 and 7. That code is deleted.)
 - (b) **the window lies inside `L`**: `L`'s two end samples with `w` equal to 0 or 1 at `κ_j`
   (that `[y_p, y_c]` lies within `L`'s ends holds by construction, as the crossing is found on
   `L`'s own segments: no branch is written for it); otherwise `RunEnds { k, y, why }`, `y` that
@@ -1493,42 +1496,37 @@ crossing on `L`, is refused by name, `NoCrossing`, as built. At
   outline (it may come back to the arm beyond the chest, or not), and skipping it would join two
   outlines that do not meet. *Why cut and not refuse the direction:* a sample of the chest 199 mm
   up the upper arm, outside every ramp the joint has, says nothing about the elbow. *Why a
-  dropped sample is judged by C5 and the line read on past it:* a dropped sample is not another's
-  surface (the march found no exit, or its axis point fell outside), so the line beyond it may
-  still be the joint's; C1 and `δ` read the pairs beyond it as they read every pair of `L`, and
-  C5's test looks across it (the review `rev-cutx/1`'s `c5_vs_run.py`: a far sample in the ramp,
-  or shares 0 and 1 across the gap). (An earlier wording read C1, `H_k` and `δ` on the run of
+  dropped sample does not cut the line:* a dropped sample is not another's surface (the march
+  found no exit, or its axis point fell outside), so the line beyond it may still be the
+  joint's; C1 and `δ` read the pairs beyond it as they read every pair of `L`, and what lies
+  under the drop is not read, so the direction is refused by (a). (An earlier wording read C1, `H_k` and `δ` on the run of
   consecutive samples about the joint alone; the review `rev-cutx/2` found that one dropped sample
   then turned a refusal into a read: its finding 1, below.)
 
-*What a dropped sample can hide: the guarantee is for the kept samples* (the lead's decision
-after review `rev-cutx/3`, finding 3: not every gap of `L` is refused). Every pair of
+*What a dropped sample can hide: every gap is refused* (the lead's decision of 2026-12-11,
+after the review `rev-cutis/4`, finding 3; it replaces the decision after review `rev-cutx/3`,
+finding 3, that refused only some gaps and reported the rest as `gaps_passed`). Every pair of
 consecutive kept samples on `L` is read, by C1, `H_k` and `δ`. **A dropped sample hides its own
-two pairs** (those it would make with its neighbours), which nothing reads. **Every other effect
-of a drop is refused by the gap test** (a): a dropped sample in `[y_p, y_c]`, which C2 would
-have read, makes a gap inside the crossing's interval, and a drop beside a pair of `δ`'s window
-has a neighbour in the ramp (the review `rev-cutx/3`, finding 3). **So a C1
-failure carried by the hidden sample alone is not seen.** The review's example (`one_L.py`,
-output `one_L.out`): the round limb of 40 mm at 90 degrees with `t = max(0.5 y, −30 mm)`, except
-`t` = +30 mm at the one sample at `y` = −94.5 mm. Read whole, it is refused **`PastCap`** (`κ_k`
-= 4,800.000 mm, from that sample's two pairs). With that one sample dropped, its two neighbours
-are clamped alike at `κ_j` (both shares 0), so the gap passes (a), and the direction reads
-**21.000 mm**. Refusing it would need the gap test to refuse every gap of `L`, which was
-written here to refuse body 18's elbows (a gap at −166.5 mm) and move a pin. **Run (2c-1,
-2026-12-11), that is not so:** body 18's elbows have no gap there (trailing drops: *Recomputed*
-below) and no read joint of the 42 has a gap, so refusing every gap would move no pin of the
-42; the choice not to refuse every gap stays the lead's decision as written, and its stated
-reason no longer holds for these bodies (a finding for the lead, not changed here). **So that a reader
-of the answer can tell**, the joint's counts carry **`gaps_passed`**: how many gaps of `L` the
-gap test passed at `κ_j`, over the joint's eight directions (2c-1). At 0, no drop was read
-across. Above 0, each gap passed is one that can hide its own samples' pairs.
+two pairs** (those it would make with its neighbours), which nothing reads, so a C1 failure
+carried by the hidden sample alone would not be seen. The review's example (`one_L.py`, output
+`one_L.out`): the round limb of 40 mm at 90 degrees with `t = max(0.5 y, −30 mm)`, except `t` =
++30 mm at the one sample at `y` = −94.5 mm. Read whole, it is refused **`PastCap`** (`κ_k` =
+4,800.000 mm, from that sample's two pairs). With that one sample dropped, its two neighbours
+are clamped alike at `κ_j` (both shares 0); C5's test passed such a gap and the direction read
+21.000 mm. **The rule:** any gap of `L` refuses the direction, `RunEnds { why: dropped }`, and
+the joint falls back to J4's estimate with that refusal; drops with no kept sample beyond them
+(trailing drops) are not a gap. **Its reason:** passing a gap was said to keep real bodies read,
+and no read joint of the 42 bodies has a gap (0 of 42: body 18's elbows end in trailing drops,
+*Recomputed* below), while the clauses that passed some gaps were held by no test (the review
+`rev-cutis/4`, seeds 6, 7 and 14). **Its cost:** a lone dropped sample anywhere on `L`, far from
+the crossing with both sides held, sends the joint to J4's estimate. No pin of the 42 moved
+(run, 2c-1's fix round). `gaps_passed` went with it, from `Counts` and from the answer.
 
-*What is kept of C5, and what is added: by construction.* Clause (a) is C5's test unchanged,
-applied once at `κ_j`, and C1 skips the pair across a gap as the code does. On a line with no
-sample of another's surface `L` is the whole line and its crossing is the one C5 read, so
-**every case C5 refused at `κ_j` is still refused**, by (a); where `κ_j` falls below the width as
-built (body 18: 401.562 to 21.930 mm) a gap C5 refused for the larger ramp may pass, which is
-sound, as that ramp is not used. On a line with one, C5 as built read the crossing and the gaps
+*What is kept of C5, and what is added: by construction.* Clause (a) refuses every gap, so it
+refuses every gap C5's test refused at `κ_j`, and C1 skips the pair across a gap as the code
+does. On a line with no sample of another's surface `L` is the whole line and its crossing is
+the one C5 read, so **every case C5 refused at `κ_j` is still refused**, by (a). On a line with
+one, C5 as built read the crossing and the gaps
 past that sample, which the rule does not read: there the rule is not compared with C5. **What
 the line adds is the refusal of another's surface in the window** (b). Judged once: the ramp
 grows with the width (`|U − V| < κ` holds at every larger `κ`), and a pair's shares alike at
@@ -1539,7 +1537,8 @@ the code's helpers transcribed by the review `rev-cutx/2`'s `rule2.py`, the rule
 own): case A (a limb of 4 mm at 90 degrees, a dropped sample at −10.5 mm, the far samples at
 `t` = −5 mm, in the ramp) and case B (shares 0 and 1 across the same gap) are both refused
 `RunEnds { why: dropped }` by (a), at `y` = −11.0 mm; the control (the far side at `t` = −50 mm,
-shares alike, nothing in the ramp) reads 17.000 mm, as built. The round limb of 40 mm
+shares alike, nothing in the ramp), which C5's test passed at 17.000 mm, is now refused too, at
+`y` = −11.0 mm (test (xvi)). The round limb of 40 mm
 (`t` = 0.5 `y`) with one sample dropped at −30.0, −40.0 or −39.5 mm is refused
 `RunEnds { why: dropped }` by (a), at `y` = −30.5, −40.5 and −40.0 mm, and read whole it reads
 21.000 mm, as built. The review's case of its finding 1 (the same limb, `t = clamp(0.5 y, −30 mm)`
@@ -1565,16 +1564,16 @@ mm: none. So with J1 the jump no longer enters the window, and J2 changes no rea
 under J2 as first written (everything on the run of consecutive samples about the joint, no test
 across a gap). **For the wording above, on the whole line (item 2c-1, no labels), they are
 run** (`m6-cutis`, `304ab05f`, test (vii) and the forty's and the median two's pins): no read
-width of the 42 bodies moves, and **no gap is passed on any read joint of the 42
-(`gaps_passed` 0)**. (Written here before it was run: `L` differs from the run only at body
+width of the 42 bodies moves, and **no read joint of the 42 has a gap** (`gaps_passed` 0, as
+it was counted until every gap was refused: J2 (a); refusing every gap moved no pin). (Written here before it was run: `L` differs from the run only at body
 18's elbow_l k0 and elbow_r k4, "a gap at −166.5 mm whose parent segments beyond lie more than
 140 mm from the child's". Run, there is no gap there: in those two directions every sample from
 `j` = −400 to −334, `y` = −200.0 to −167.0 mm, is dropped, and the first kept sample is at
 `j` = −333, −166.5 mm; with no kept sample beyond them the drops are trailing drops, not a gap,
 by (b)'s own definition, and `L`'s parent end there is −166.5 mm with `why` `samples_end`; the
 line has 734 kept samples and no gap. On the child's side the wrists' fingertip lines end in
-trailing drops, as the probe read them (b); with `gaps_passed` 0 on every wrist of the 42, none
-of them is a gap.) The run that settles it for the labels (the review
+trailing drops, as the probe read them (b); every wrist of the 42 is read, so none of them is a
+gap.) The run that settles it for the labels (the review
 `rev-cutx/2`): `cutx_probe.rs` again with the crossing, C2, `H_k`, C1, `δ` and the gap test on `L`
 at `κ_j`, printing per direction `(y_p, y_c)` on `L` and on the run, and the count of `L`'s
 samples outside the run in the ramp at `κ_j`; it goes to 2c-2's coder as part of test (x). At the
@@ -2219,11 +2218,13 @@ plumbing, but its tests pin weights, so it lands after 2).
      `JUMP` instrument and its counts go (review `rev-cutis/2`, finding 4); each line's longest
      step stays as a value. A refused read joint falls back as J4 states.
    - *The joint's counts, begun:* `JointWidth::counts: Option<Counts>` (`None` where the reading
-     stopped before `κ_j`: `NoCrossing`, `C2PastCap`), public, and in the joint's answer as
-     `counts`. 2c-1 gives it one field, **`gaps_passed: u16`**: the gaps of `L` (consecutive kept
-     samples more than one step apart) that pass C5's test at `κ_j`, over the joint's eight
-     directions, counted whatever refusal is named (J2, "What a dropped sample can hide"; at most
-     8 × 801). 2c-2 adds the rest.
+     stopped before `κ_j`: `NoCrossing`, `C2PastCap`), public. **As fixed (2026-12-11, the
+     lead's decision on the review `rev-cutis/4`): `Counts` has no field in 2c-1** and the
+     answer writes no `counts` while it has none. Its one field as first built, `gaps_passed`
+     (the gaps of `L` that passed C5's test at `κ_j`), went when every gap of `L` was refused
+     (J2, "What a dropped sample can hide"): it would be 0 on every joint. Readers of it that
+     remain are 2c-2's text (its test (vii) continued and its grid test (x)), which are to read
+     the refusal `RunEnds { why: dropped }` instead. 2c-2 adds the fields.
    - *The counts of the field readings,* for the calibration row (xii): the reading counts its
      evaluations of the whole field (`Flesh::whole`, the march) and of `part_values_undivided`
      (one a kept sample), per joint, as `nervus::cujus`'s `Rule::evals` counts its own; a count,
@@ -2239,8 +2240,9 @@ plumbing, but its tests pin weights, so it lands after 2).
      naming that band (seed: the next width at which all hold taken: the test fails);
      (iv) a list whose `κ_j` passes the cap: `PastCap` (seed: accepted);
      (vii) body 18: both elbows read **21.930 mm** (greatest 20.636, chord margin 1.294), C1
-     holding there in every direction, and **`gaps_passed` 0 on each elbow** (corrected
-     2026-12-11 from "1 on each", which was reasoned and not run: in elbow_l's k0 and elbow_r's
+     holding there in every direction, and **no gap on either elbow** (`gaps_passed` 0 as it
+     was counted; corrected 2026-12-11 from "1 on each", which was reasoned and not run; with
+     every gap refused, a gap would refuse the elbow: in elbow_l's k0 and elbow_r's
      k4 every sample from `j` = −400 to −334 is dropped and the first kept sample is at
      −166.5 mm, so the drops are trailing, not a gap, and `L`'s parent end there is −166.5 mm,
      `samples_end`; no line of either elbow has a gap: J2, *Recomputed*) (seed: the bisection:
@@ -2306,11 +2308,16 @@ plumbing, but its tests pin weights, so it lands after 2).
      built:** the second case is the same input as the first (a line holds its kept samples
      only, so samples to +20 mm with those past +10 mm dropped are the list that stops at +10
      mm), so it holds that trailing drops leave no trace, and tests nothing the first does not;
-     (xvi) **`gaps_passed`**: the review's control (`c5_vs_run.py`; a limb of 4 mm at 90
-     degrees, `t` = 4 `y` near the joint, one sample dropped at −10.5 mm, the far side at `t` =
-     −50 mm, shares alike and nothing in the ramp): read 17.000 mm, `gaps_passed` 1 (seed: the
-     gap test refusing every gap of `L`, the guarantee the lead did not choose: the control is
-     refused `RunEnds { why: dropped }` and the test fails).
+     (xvi) **every gap refused** (as fixed, 2026-12-11, the lead's decision on the review
+     `rev-cutis/4`; as first built it read 17.000 mm with `gaps_passed` 1): the review's control
+     (`c5_vs_run.py`; a limb of 4 mm at 90 degrees, `t` = 4 `y` near the joint, one sample
+     dropped at −10.5 mm, the far side at `t` = −50 mm, shares alike and nothing in the ramp):
+     refused `RunEnds { why: dropped }` at −11.0 mm, and read 17.000 mm with the sample kept
+     (`a_gap_with_shares_alike_and_nothing_in_the_ramp_is_refused`); beside it, a lone dropped
+     sample far from the crossing with both sides held (the 2 mm limb, at ±17.5 mm) is refused,
+     and trailing drops alone are not (`a_lone_dropped_sample_anywhere_on_the_line_is_refused`),
+     and the ramp test's gap outside the ramp is refused too (seed: only a gap overlapping
+     `(y_p, y_c)` refused: the far gaps pass and both tests fail).
      No test of 2c-1 needs a label: (i) and (vii) read persons on the whole line, the rest are
      hand-made lists with no sample of another's surface.
    - *Pins that move* (from `ac021bc0`): body 18's elbows in the forty's table (`FORTY[18]`,
@@ -2326,7 +2333,8 @@ plumbing, but its tests pin weights, so it lands after 2).
      wrists 7.951), every estimate, every other influence row, the map. `gaps_passed` is 0 on
      every other read joint of the 42 by the probe's reading (no other gap with a kept sample
      beyond it: J2, *Recomputed*); the coder pins what it reads and reports a difference. (As
-     built, `304ab05f`: 0 on every read joint of the 42, body 18's elbows included, (vii).)
+     built, `304ab05f`: 0 on every read joint of the 42, body 18's elbows included, (vii). As
+     fixed, every gap refused: every read joint of the 42 still read, no pin moved.)
    - Cost: J1's arithmetic (J9); no change to the evaluations of the field.
    - *As built* (`m6-cutis`, `304ab05f`; written 2026-12-11 from the code): **what the code
      has beyond this row.** `PastCap` carries the width it refused, **`PastCap { width }`**
@@ -2338,7 +2346,7 @@ plumbing, but its tests pin weights, so it lands after 2).
      (`holds_mm`, then `holds_more`, the count of the rest). **`Why::Another` is declared and
      never given** in 2c-1 (no sample is labelled; 2c-2 gives it), and its name `another` is
      in `Why::name`. Test (xv)'s case of trailing dropped samples is the same input as its
-     case of samples that stop (above). Test (vii)'s `gaps_passed` is 0, not 1, and test
+     case of samples that stop (above). Test (vii)'s gaps are 0, not 1, and test
      (xiv)'s width is `κ*(1 + 44e−9)`, not `κ*(1 + 1e−9)` (each corrected in its place).
 
    **2c-2. J2's labels** (one coder, after 2c-1 has landed; `homo/junctura.rs` and

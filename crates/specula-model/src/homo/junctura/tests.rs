@@ -94,11 +94,6 @@ fn assert_named(label: &str, w: &Widths) {
     assert_eq!(w.joints.len(), READ.len() + ESTIMATED.len());
 }
 
-/// Each read joint's gaps passed at its width ([`Counts::gaps_passed`]), [`READ`]'s order.
-fn gaps(w: &Widths) -> [i64; 6] {
-    READ.map(|n| w.joint(n).unwrap().counts.map_or(-1, |c| i64::from(c.gaps_passed)))
-}
-
 /// One median body's pins, as [`MEDIAN`] lists them.
 type MedianPins = ([i64; 6], [i64; 6], [i64; 6], Row);
 
@@ -148,7 +143,6 @@ fn median_pins(sex: Sex, at: usize) {
     let got = (greatest, chord, delta, row);
     assert_eq!(got, MEDIAN[at], "{label}: the pins moved (greatest, chord, delta, row)");
     assert_eq!(wrist_step(&w), MEDIAN_WRIST_STEP[at], "{label}: the wrists' longest step moved");
-    assert_eq!(gaps(&w), [0; 6], "{label}: gaps passed");
 }
 
 /// The median two's wrists' longest step anywhere on their lines ([`wrist_step`]), µm.
@@ -278,7 +272,7 @@ fn the_answer_names_the_estimates() {
         let read = j.get("read").and_then(|r| r.as_bool()).unwrap();
         assert_eq!(read, READ.contains(&name), "{name}");
         assert_eq!(j.get("delta_mm").and_then(|d| d.as_f64()).is_some(), read, "{name}: delta in a read joint's answer");
-        assert_eq!(j.get("counts").and_then(|c| c.get("gaps_passed")).and_then(|g| g.as_f64()).is_some(), read, "{name}: counts");
+        assert!(j.get("counts").is_none(), "{name}: counts are not written while they have no field: {j}");
         if read {
             let dirs = j.get("directions").and_then(|d| d.as_array()).unwrap();
             assert_eq!(dirs.len(), 8, "{name}");
@@ -395,10 +389,6 @@ const FORTY_WRIST_STEP: [i64; 40] = [
     6898, 4996, 5761, 4321, 6800, 661, 6422, 5443, 4230, 5505,
 ];
 
-/// The forty's gaps passed ([`gaps`]): none on any read joint (measured 2026-12-11; body 18's
-/// elbows too: [`body_18s_elbows_read_the_least_width`]).
-const FORTY_GAPS: [i64; 6] = [0; 6];
-
 fn forty_from(first: usize) {
     let bodies = crate::homo::facies::tests::forty();
     let mut moved = Vec::new();
@@ -411,9 +401,6 @@ fn forty_from(first: usize) {
         }
         if wrist_step(&w) != FORTY_WRIST_STEP[k] {
             moved.push(format!("    wrist step {}, // {k}", wrist_step(&w)));
-        }
-        if gaps(&w) != FORTY_GAPS {
-            moved.push(format!("    gaps passed {:?}, // {k}", gaps(&w)));
         }
     }
     assert!(moved.is_empty(), "the forty's pins moved from {first}:\n{}", moved.join("\n"));
@@ -574,9 +561,10 @@ fn a_joint_width_past_the_cap_is_refused() {
 /// build +2.20, shoulders −3), whose elbows the bisection as built read at 401.562 mm (C1 holding
 /// at 20.636 mm, failing from 71.420 to 117.147 mm in two directions of each, the bisection landing
 /// on the upper branch): both elbows read **21.930 mm** (the greatest of eight 20.636, the chord
-/// margin 1.294), C1 holding at that width in every direction. **No gap is passed** (measured
-/// 2026-12-11; the row of item 2c-1 says one on each, from the text's J2 *Recomputed*, which was
-/// reasoned and not run): in elbow_l's direction 0 and elbow_r's direction 4 every sample from
+/// margin 1.294), C1 holding at that width in every direction. **No line has a gap** (measured
+/// 2026-12-11; the row of item 2c-1 once said one on each, from the text's J2 *Recomputed*, which
+/// was reasoned and not run; a gap would now refuse the elbow): in elbow_l's direction 0 and
+/// elbow_r's direction 4 every sample from
 /// −200 to −167 mm is dropped and the first kept sample is at −166.5 mm, so the drops have no
 /// kept sample beyond them, are not a gap, and `L`'s parent end there is `samples_end`; no line of
 /// either elbow has a gap. In the node, the tree and the answer.
@@ -594,7 +582,7 @@ fn body_18s_elbows_read_the_least_width() {
         let Status::Read { greatest, chord, directions, .. } = &j.status else { panic!("{name}: {elbow} not read: {:?}", j.status) };
         assert_eq!((um(j.width), um(*greatest), um(*chord)), (21_930, 20_636, 1_294), "{name}: {elbow}");
         assert_eq!(um(j.width), FORTY[18].0[if side == "l" { 2 } else { 3 }]);
-        assert_eq!(j.counts, Some(Counts { gaps_passed: 0 }), "{name}: {elbow}");
+        assert_eq!(j.counts, Some(Counts {}), "{name}: {elbow}");
         let bend = dmath::sin_cos_f64(90f64.to_radians());
         let lines = lines_of(man, &j.def);
         for d in directions {
@@ -707,14 +695,35 @@ fn an_end_of_the_line_is_named_by_what_lies_beyond_it() {
 /// Test (xvi) of item 2c-1 (FABRICA J2, "What a dropped sample can hide"; the review's control,
 /// `c5_vs_run.py`): a limb of 4 mm at 90 degrees, `U − V` = 4 `y` near the joint (held within
 /// ±0.2 m), one sample dropped at −10.5 mm, the far side at `U − V` = −50 mm (shares alike across
-/// the gap, nothing in the ramp): read **17.000 mm** (C2's 16 mm and a chord margin of 1 mm), one
-/// gap passed. The guarantee is for the kept samples; the gap is counted.
+/// the gap, nothing in the ramp): **refused** `RunEnds { dropped }` at the sample before the gap
+/// (−11.0 mm), with counts (the reading reached `κ_j`). Every gap of `L` is refused (the lead's
+/// decision of 2026-12-11): with the sample kept the line reads 17.000 mm (C2's 16 mm and a chord
+/// margin of 1 mm), which the gap test once passed.
 #[test]
-fn a_gap_the_gap_test_passes_is_counted() {
+fn a_gap_with_shares_alike_and_nothing_in_the_ramp_is_refused() {
     let t = |y: f64| if y > -0.0105 { (4.0 * y).clamp(-0.2, 0.2) } else { -0.05 };
-    let line: Vec<Sample> = (-SAMPLES_EACH_SIDE..=SAMPLES_EACH_SIDE).filter(|&j| j != -21).map(|j| sample(j, 0.004, t(f64::from(j) * STEP))).collect();
-    let reading = read_lines([line], (1.0, 1.0), RIGHT, 1.0, CAP);
-    assert_eq!((reading.result.as_ref().map(|r| um(r.0)), reading.counts), (Ok(17_000), Some(Counts { gaps_passed: 1 })), "{:?}", reading.result);
+    let line = |dropped: i32| (-SAMPLES_EACH_SIDE..=SAMPLES_EACH_SIDE).filter(|&j| j != dropped).map(|j| sample(j, 0.004, t(f64::from(j) * STEP))).collect::<Vec<_>>();
+    let whole = read_lines([line(SAMPLES_EACH_SIDE + 1)], (1.0, 1.0), RIGHT, 1.0, CAP);
+    assert_eq!(whole.result.as_ref().map(|r| um(r.0)), Ok(17_000), "{:?}", whole.result);
+    let reading = read_lines([line(-21)], (1.0, 1.0), RIGHT, 1.0, CAP);
+    assert_eq!((reading.result.map(|r| r.0), reading.counts), (Err(NotRead::RunEnds { k: 0, y: -22.0 * STEP, why: Why::Dropped }), Some(Counts {})));
+}
+
+/// FABRICA J2, "What a dropped sample can hide": a lone dropped sample **anywhere** on `L` refuses
+/// the direction, far from the crossing and with both sides held. The plain limb of 2 mm, `U − V
+/// = y`, chord margin 8 mm (`κ_j` about 10 mm: the crossing at ∓2 mm, the ramp to about ±10 mm):
+/// with the sample at −17.5 mm dropped (both neighbours held at share 0, outside the crossing and
+/// the ramp), `RunEnds { dropped }` at −18.0 mm; at +17.5 mm (held at 1), at +17.0 mm. Trailing
+/// drops alone (every sample from −20 to −18 mm dropped, none kept beyond them) are not a gap:
+/// read, as the whole line is.
+#[test]
+fn a_lone_dropped_sample_anywhere_on_the_line_is_refused() {
+    let read = |dropped: &[i32]| read_lines([limb(0.002, -40..=40, dropped)], (8.0, 8.0), RIGHT, 1.0, CAP).result.map(|r| r.0);
+    let whole = read(&[]);
+    assert!(whole.as_ref().is_ok_and(|w| *w > 0.009 && *w < 0.011), "{whole:?}");
+    assert_eq!(read(&[-35]), Err(NotRead::RunEnds { k: 0, y: -36.0 * STEP, why: Why::Dropped }));
+    assert_eq!(read(&[35]), Err(NotRead::RunEnds { k: 0, y: 34.0 * STEP, why: Why::Dropped }));
+    assert_eq!(read(&(-40..=-36).collect::<Vec<_>>()), whole, "trailing drops are not a gap");
 }
 
 /// FABRICA J2 (a): a dropped sample inside `[y_p, y_c]` is refused by the gap test at the joint's
@@ -733,15 +742,17 @@ fn a_gap_inside_the_crossing_is_refused() {
 
 /// FABRICA J2 (a), the ramp: a limb of 1 mm, `U − V = y`, reads about 1 mm, and a chord margin of
 /// 5 mm (`L_U + L_V` = 10, `δ` 0.5 mm) widens the ramp to about 6 mm: a dropped sample at 5 mm,
-/// in it, is refused at the sample before it; one at −7.5 mm, outside it, is passed and counted.
+/// in it, is refused at the sample before it; one at −7.5 mm, outside it, is refused too (every
+/// gap of `L` is refused, the lead's decision of 2026-12-11; it was passed and counted before), at
+/// −8.0 mm.
 #[test]
 fn a_gap_in_the_ramp_at_the_joints_width_is_refused() {
     let read = |dropped: &[i32]| read_lines([limb(0.001, -20..=20, dropped)], (5.0, 5.0), RIGHT, 1.0, CAP);
     let whole = read(&[]);
-    assert_eq!((whole.result.as_ref().map(|r| r.0 > 0.0059 && r.0 < 0.0061), whole.counts), (Ok(true), Some(Counts { gaps_passed: 0 })), "{:?}", whole.result);
+    assert_eq!((whole.result.as_ref().map(|r| r.0 > 0.0059 && r.0 < 0.0061), whole.counts), (Ok(true), Some(Counts {})), "{:?}", whole.result);
     assert_eq!(read(&[10]).result.map(|r| r.0), Err(NotRead::RunEnds { k: 0, y: 9.0 * STEP, why: Why::Dropped }));
     let outside = read(&[-15]);
-    assert_eq!((outside.result.is_ok(), outside.counts), (true, Some(Counts { gaps_passed: 1 })), "{:?}", outside.result);
+    assert_eq!((outside.result.map(|r| r.0), outside.counts), (Err(NotRead::RunEnds { k: 0, y: -16.0 * STEP, why: Why::Dropped }), Some(Counts {})));
 }
 
 /// C8's tie rule (FABRICA section 2, step 2): for the first child segment that crosses, the

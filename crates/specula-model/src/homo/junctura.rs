@@ -17,21 +17,23 @@
 //! directions square to `d`; on each, for `y` from −0.2 m to 0.2 m in steps of 0.5 mm, the first
 //! exit of the whole field from the axis point outward (2 mm steps, at most 200, then 40
 //! bisections). The direction is read on its line `L` (J2), here **the whole line** (item 2c-1:
-//! no sample is labelled another's surface until item 2c-2), a dropped sample (no exit within
-//! the march's cap, or its axis point outside) a gap of it. On `L`: the first crossing of the
-//! parent's outline (`y ≤ 0`) with the child's turned by the design bend, joining the kept
-//! samples across a gap; C2's width from the samples on both sides of it; **the set `H_k` of
-//! widths at which C1 holds** (J1: on each pair of consecutive kept samples the model's
-//! `det J` is a polynomial of degree at most 2 in `1/(2κ)` on each of at most three pieces; its
-//! roots are solved and each sub-interval's sign is read by the code's own test at its middle),
-//! exact up to the rounding of each root, a pair across a gap read by neither; and the
+//! no sample is labelled another's surface until item 2c-2); a sample is dropped where there is
+//! no exit within the march's cap or its axis point is outside, and a dropped sample with kept
+//! samples on both sides is a gap of `L` (drops with no kept sample beyond them are not). On
+//! `L`: the first crossing of the parent's outline (`y ≤ 0`) with the child's turned by the
+//! design bend, joining the kept samples across a gap; C2's width from the samples on both sides
+//! of it; **the set `H_k` of widths at which C1 holds** (J1: on each pair of consecutive kept
+//! samples the model's `det J` is a polynomial of degree at most 2 in `1/(2κ)` on each of at most
+//! three pieces; its roots are solved and each sub-interval's sign is read by the code's own test
+//! at its middle), exact up to the rounding of each root (near a double root, about the square
+//! root of the rounding: J1), a pair across a gap read by neither; and the
 //! direction's width `κ_k`, the infimum of `H_k` at or above C2's. Two refusals come first, in
 //! the order the directions are read, the reading stopping at the first: no crossing (or fewer
 //! than two samples), and C2 past the cap ([`CAP`]). The joint's width `κ_j` is the greatest of
 //! the eight raised by the chord margin `(L_U + L_V) δ` (`δ` the longest step of the window,
 //! J5). At `κ_j`, in this order: the cap; then for each direction, k = 0 to 7, C1 (`κ_j` in no
-//! failing band, and the code's own test on every pair of `L`), C5's gap test on every gap of
-//! `L`, and the window inside `L` (its end samples outside the ramp); the first that fails names
+//! failing band, and the code's own test on every pair of `L`), the gap test (any gap of `L` is
+//! refused: J2), and the window inside `L` (its end samples outside the ramp); the first that fails names
 //! the refusal ([`NotRead`]), the joint is **not read**, and it falls back to J4's estimate,
 //! named with that refusal: the greater of section 3's `ρ(θ) r` and the greatest of the eight
 //! directions' C2 needs, or `ρ(θ) r` alone, a possible C2 miss, where the reading stopped before
@@ -48,9 +50,10 @@
 //! **What is proved and what is not** (FABRICA section 2 and section 6): C2 is a necessary
 //! condition (both sides read: a choice), C1 is the round limb's formula applied to the read
 //! line (a check, not a proof), the curve between samples is not proved near its chord, the
-//! greatest of eight directions is an estimate (C9), a dropped sample hides its own two pairs
-//! (J2: the guarantee is for the kept samples; [`Counts::gaps_passed`] says how many gaps were
-//! passed), and nothing is derived where the widths are named estimates.
+//! greatest of eight directions is an estimate (C9), a joint is read only where no line of it
+//! has a gap (J2: a dropped sample would hide its own two pairs; a lone dropped sample anywhere
+//! on `L` sends the joint to J4's estimate), and nothing is derived where the widths are named
+//! estimates.
 
 use std::cell::Cell;
 
@@ -228,7 +231,8 @@ pub enum Why {
     /// The next kept sample is of another part's surface (declared here; given first by item
     /// 2c-2's labels).
     Another,
-    /// A gap of `L` (a dropped sample) the gap test refused (J2 (a)).
+    /// A gap of `L` (a dropped sample with kept samples on both sides), which the gap test
+    /// refuses wherever it lies (J2 (a)).
     Dropped,
     /// The end sample is the line's own end, at ±0.2 m.
     LineEnd,
@@ -300,8 +304,8 @@ pub enum NotRead {
     /// C1 fails at `κ_j` in this direction: `band` the failing band of its `H_k` that holds
     /// `κ_j`, `None` where only the code's own test fails (beside a double root, J1).
     C1AtFinal { k: usize, band: Option<(f64, f64)> },
-    /// In this direction, a gap of `L` the gap test refuses at `κ_j` (`why` [`Why::Dropped`],
-    /// `y` the gap's lower sample), or an end of `L` inside the ramp at `κ_j` (`y` that end
+    /// In this direction, a gap of `L` (`why` [`Why::Dropped`], `y` the gap's lower sample: the
+    /// gap test refuses any gap), or an end of `L` inside the ramp at `κ_j` (`y` that end
     /// sample, `why` what lies beyond it).
     RunEnds { k: usize, y: f64, why: Why },
 }
@@ -340,14 +344,11 @@ impl std::fmt::Display for NotRead {
     }
 }
 
-/// A joint's counts (item 2c-1 begins them; 2c-2 adds the rest).
+/// A joint's counts, where the reading reached `κ_j`: none in item 2c-1 (its one count, the gaps
+/// passed, went when every gap was refused: J2), the fields item 2c-2 gives; not written in the
+/// answer while it has none.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Counts {
-    /// The gaps of `L` (consecutive kept samples more than one step apart) that pass C5's test at
-    /// `κ_j`, over the joint's eight directions, whatever refusal is named (J2, "What a dropped
-    /// sample can hide": each can hide its own samples' pairs). At most 8 × 801.
-    pub gaps_passed: u16,
-}
+pub struct Counts {}
 
 /// The field readings a joint's reading made (the calibration row's counts; never asserted
 /// against a time).
@@ -479,7 +480,7 @@ impl Widths {
     /// The widths as a build's answer writes them: each joint's width in millimetres, read (with
     /// each direction's width, `L`'s ends, its clearance at the joint's width and the first
     /// [`HOLDS_IN_ANSWER`] intervals of its `H_k` with a count of the rest) or named as an
-    /// estimate with its reason and refusal; each joint's counts; each node's width; the sibling
+    /// estimate with its reason and refusal; each node's width; the sibling
     /// width; the rule's bound in the values `C` ([`Tree::values_bound`]). Bounded: 16 joints, 8
     /// directions a read joint, [`HOLDS_IN_ANSWER`] intervals a direction, 18 nodes. An infinite
     /// length is written `null`.
@@ -520,9 +521,6 @@ impl Widths {
                     }
                     f.push(("why", Json::from(why.as_str())));
                 }
-            }
-            if let Some(c) = j.counts {
-                f.push(("counts", Json::obj([("gaps_passed", Json::from(f64::from(c.gaps_passed)))])));
             }
             Json::obj(f)
         });
@@ -856,21 +854,12 @@ fn in_ramp(s: &Sample, kappa: f64) -> bool {
     w > 0.0 && w < 1.0
 }
 
-/// Whether a gap (consecutive kept samples more than one step apart) is refused by C5's test at
-/// `kappa` (J2 (a)): inside `[y_p, y_c]`, either side in the ramp, or the two sides' shares
-/// unlike.
-fn gap_refused(p: &[Sample], (yp, yc): (f64, f64), kappa: f64) -> bool {
-    (p[0].y() < yc && p[1].y() > yp) || in_ramp(&p[0], kappa) || in_ramp(&p[1], kappa) || p[0].w(kappa) != p[1].w(kappa)
-}
-
-/// The first gap of `L` C5's test refuses at `kappa`: its lower sample's `y`.
-fn gap_in(samples: &[Sample], crossing: (f64, f64), kappa: f64) -> Option<f64> {
-    samples.windows(2).find(|p| p[1].j - p[0].j > 1 && gap_refused(p, crossing, kappa)).map(|p| p[0].y())
-}
-
-/// The gaps of `L` C5's test passes at `kappa`.
-fn gaps_passed(samples: &[Sample], crossing: (f64, f64), kappa: f64) -> usize {
-    samples.windows(2).filter(|p| p[1].j - p[0].j > 1 && !gap_refused(p, crossing, kappa)).count()
+/// The first gap of `L` (consecutive kept samples more than one step apart: a dropped sample
+/// with kept samples on both sides), its lower sample's `y`: the gap test refuses any gap (J2
+/// (a), the lead's decision of 2026-12-11). Drops with no kept sample beyond them leave no trace
+/// in the list and are not a gap.
+fn gap_in(samples: &[Sample]) -> Option<f64> {
+    samples.windows(2).find(|p| p[1].j - p[0].j > 1).map(|p| p[0].y())
 }
 
 /// What lies beyond an end sample of `L` on the whole line (item 2c-1: no labels): the line's own
@@ -1024,7 +1013,7 @@ fn check_at(q: &Partial, width: f64, bend: (f64, f64)) -> Result<(), NotRead> {
     if !c1_holds(&q.samples, width, bend) {
         return Err(NotRead::C1AtFinal { k, band: None });
     }
-    if let Some(y) = gap_in(&q.samples, q.dir.crossing, width) {
+    if let Some(y) = gap_in(&q.samples) {
         return Err(NotRead::RunEnds { k, y, why: Why::Dropped });
     }
     for (end, s) in [q.samples.first(), q.samples.last()].into_iter().enumerate() {
@@ -1036,9 +1025,8 @@ fn check_at(q: &Partial, width: f64, bend: (f64, f64)) -> Result<(), NotRead> {
 }
 
 /// Step 5 and J1's checks at the joint's width on the directions read: the greatest of their
-/// widths, `δ` (J5) and the chord margin; the gaps passed at the joint's width (counted whatever
-/// refusal follows); the cap; each direction's checks in order ([`check_at`]); each direction's
-/// clearance.
+/// widths, `δ` (J5) and the chord margin; the cap; each direction's checks in order
+/// ([`check_at`]); each direction's clearance.
 fn finish_joint(mut partials: Vec<Partial>, lips: (f64, f64), bend: (f64, f64), cap: f64) -> Reading {
     let greatest = partials.iter().map(|q| q.dir.width).fold(0.0, f64::max);
     for q in &mut partials {
@@ -1047,8 +1035,7 @@ fn finish_joint(mut partials: Vec<Partial>, lips: (f64, f64), bend: (f64, f64), 
     let delta = partials.iter().map(|q| q.dir.delta).fold(0.0, f64::max);
     let chord = (lips.0 + lips.1) * delta;
     let width = greatest + chord;
-    let passed: usize = partials.iter().map(|q| gaps_passed(&q.samples, q.dir.crossing, width)).sum();
-    let counts = Some(Counts { gaps_passed: u16::try_from(passed).unwrap_or(u16::MAX) });
+    let counts = Some(Counts {});
     let c2 = Some(partials.iter().map(|q| q.dir.c2.0.max(q.dir.c2.1)).fold(f64::NEG_INFINITY, f64::max));
     let refused = |e| Reading { result: Err(e), counts, c2 };
     // A width that is not a number is past the cap too.
