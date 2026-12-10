@@ -1036,7 +1036,7 @@ pub fn plan_with(man: &Homo, face: &Face) -> Result<Plan, Refused> {
     // is refused by the plan's order, by name, as before (the subnasale is above the stomion by the
     // mouth's `upper`, at least 8 mm); a lower lip's middle under the pogonion with the stomion above
     // it is refused here.
-    if y_sto > y_pg && !(y_li > y_pg) {
+    if y_sto > y_pg && y_li <= y_pg {
         return Err(Refused::Relation { feature: "mouth", relation: "lower lip's middle above the pogonion", left: y_li, right: y_pg });
     }
     let f_ls = off_line((y_sn, f_sn), (y_pg, f_pg), y_ls, face.mouth_upper_protrusion);

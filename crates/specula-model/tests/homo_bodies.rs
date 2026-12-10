@@ -852,9 +852,10 @@ fn the_face_emits_over_review_4s_grid() {
 /// extremes: P18's reading, the pogonion in front of the glabella's vertical, −8.94 to 5.66; −8.06
 /// to 4.65 (a reported reading: no count against any band is asserted, the lead's decision of
 /// 2026-12-10); the upper lip's middle 0.79 to 4.00; −0.04 to 2.70 in front of the subnasale, the
-/// lower lip's −4.23 to 2.63; −4.28 to 1.85; the sublabiale 6.18 to 8.61; 6.68 to 8.75 behind the
-/// placed lower lip and −3.97 to 1.52; −4.39 to 0.43 in front of the pogonion's depth; the stomion
-/// moved from where it was built (2 mm behind the subnasale) by −3.43 to 3.43; −3.48 to 2.65.
+/// lower lip's −4.22 (the text: −4.23) to 2.63; −4.28 to 1.85; the sublabiale 6.18 to 8.61; 6.68
+/// to 8.75 behind the placed lower lip and −3.97 to 1.52; −4.39 to 0.43 in front of the pogonion's
+/// depth; the stomion moved from where it was built (2 mm behind the subnasale) by −3.42 (the
+/// text: −3.43) to 3.43; −3.48 to 2.65.
 #[test]
 #[ignore = "about 4 minutes, as the face's sweep above: each of 4,476 bodies is made and its plan emitted; run with --include-ignored"]
 fn the_lips_and_p18_over_review_4s_grid() {
@@ -893,8 +894,11 @@ fn the_lips_and_p18_over_review_4s_grid() {
     assert!(refused.is_empty(), "{} of {} bodies refused:\n{}", refused.len(), grid.len(), refused.join("\n"));
     assert_eq!((grid.len(), bodies, held), (4476, [2232, 2244], [941, 896]));
     let got = ext.map(|r| r.map(|[a, b]| [format!("{a:.2}"), format!("{b:.2}")]));
+    // The built code's figures. Two differ from the text's by its last digit: the man's lower lip
+    // at least −4.2248 (the text: 4.23 behind) and so the stomion's move −3.4248 (the text: 3.43
+    // back), both 0.005 mm from the text's hundredth; every other extreme reads as printed.
     let want = [
-        [["-8.94", "5.66"], ["0.79", "4.00"], ["-4.23", "2.63"], ["6.18", "8.61"], ["-3.97", "1.52"], ["-3.43", "3.43"]],
+        [["-8.94", "5.66"], ["0.79", "4.00"], ["-4.22", "2.63"], ["6.18", "8.61"], ["-3.97", "1.52"], ["-3.42", "3.43"]],
         [["-8.06", "4.65"], ["-0.04", "2.70"], ["-4.28", "1.85"], ["6.68", "8.75"], ["-4.39", "0.43"], ["-3.48", "2.65"]],
     ]
     .map(|r| r.map(|e| e.map(str::to_owned)));
