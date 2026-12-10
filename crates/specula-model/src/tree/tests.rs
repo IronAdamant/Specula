@@ -696,8 +696,8 @@ fn the_bends_bound_keeps_every_triangle_and_leaves_off_what_it_cannot() {
         0.5 * dot(cross(sub(b, a), sub(c, a)), cross(sub(b, a), sub(c, a))).sqrt()
     }).fold(f64::INFINITY, f64::min);
     let mut cases = 0;
-    for order in 1..=MAX_ORDERS {
-        let n = SIDES[order] as usize;
+    for (order, sides) in SIDES.iter().enumerate().skip(1) {
+        let n = *sides as usize;
         for theta in [15.0, 40.0, 70.0] {
             for r in [MIN_RADIUS, 4e-4, 2e-3] {
                 let least = |l: f64| { let b = bend(order, l, theta, r); least_band_area(&b.points, &b.radii, n) };
@@ -857,7 +857,7 @@ fn the_flare_follows_its_cubic_at_two_heights() {
         let y = k * 0.8;
         let i = trunk.along.iter().position(|a| (a - y).abs() < 1e-12).unwrap_or_else(|| panic!("no ring at {y}"));
         let first = i * n + 1;
-        let mean = wood.positions[first..first + n].iter().map(|p| f64::from(p[0]).hypot(f64::from(p[2]))).sum::<f64>() / n as f64;
+        let mean = wood.positions[first..first + n].iter().map(|p| dmath::hypot_f64(f64::from(p[0]), f64::from(p[2]))).sum::<f64>() / n as f64;
         let u = 1.0 - k;
         let want = trunk.radii[i] * (1.0 + 0.5 * u * u * u);
         assert!((mean / want - 1.0).abs() < 1e-6, "at {y} m the ring's mean radius is {mean}, the cubic's {want}");
