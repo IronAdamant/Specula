@@ -60,6 +60,12 @@
 //! starts its rings a share of a side further round than the one before it there ([`PHASE`]):
 //! two level ones would otherwise share their top and bottom points (random_524).
 //!
+//! **The exact weld holds only until a part operation welds again** (review rev-arbor/1, measured
+//! at `9f47da2b`, before the bend rule): a part's `mirror` welds its halves at 1e-5 m and can
+//! join two tubes' points and open the wood (random_370 mirrored across x: 4 open edges), and a
+//! `scale` that takes triangles under the modeller's least (1e-10 m²) drops them (random_370
+//! scaled by 0.01 kept 220 of its 1,410 triangles). Neither is refused.
+//!
 //! **Pruned where the mesh is too fine**: a branch below the trunk is left off, with everything
 //! it would carry, by four rules counted in the stats (`pruned`): **short**, its rule makes it
 //! shorter than [`LEAST_LENGTH`]; **crowded**, it starts nearer than [`LEAST_GAP`] along its

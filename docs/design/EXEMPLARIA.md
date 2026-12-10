@@ -795,6 +795,12 @@ after the others, its name at the end of the `use {...}` line, its arm in the di
   57,856 triangles at their most, under its ceiling of 60,000; the work is counted by vertex
   and envelope test and refused past what the build has left. **No levels of its own**: the
   modeller's simplification makes the recipe's LODs as for any mesh (not tuned for a tree).
+  **The exact weld holds only until a part operation welds again** (review rev-arbor/1, finding
+  8, measured at `9f47da2b`, before the bend rule): a part's `mirror` welds the halves at 1e-5 m
+  and can join two tubes' points and open the wood (random_370 under `{"op": "mirror", "axis":
+  "x"}`: 4 open edges), and a `scale` that takes triangles under the modeller's least (1e-10 m²)
+  drops them (random_370 scaled by 0.01 kept 220 of its 1,410 triangles; that build was closed, but nothing promises it). Neither is
+  refused: a tree is mirrored or scaled small at that risk.
 - **The plan** `tree` (`plans/tree.rs`): the size is the trunk's diameter at breast height,
   the number research E1's allometry is given against; a kind's height and crown radius are
   its curve's value at the kind's mean size with the curve's exponent (`ln y = a + α ln d`:
