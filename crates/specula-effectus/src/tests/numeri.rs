@@ -1361,3 +1361,27 @@ fn a_constants_cursor_past_the_end_is_refused_with_the_count() {
     assert_eq!(page.get("next_cursor"), Some(&Json::Null));
     assert_eq!(catalogue::constants(none, 1).unwrap_err(), catalogue::CursorError { code: "cursor_past_end", cursor: 1, total: 0 });
 }
+
+// ---------------------------------------------------------------------------------------------
+// The words of a number whose reason was never written (rev-fxb/1, finding 11).
+
+/// An argument's source words never name the constants' section 2.4: the arguments' `own` with no
+/// reason keeps its words of 138e643c, before build item B, and a constant's has its own.
+#[test]
+fn an_arguments_source_words_never_name_the_constants_section() {
+    use crate::table::{args_of, OWN_UNWRITTEN, OWN_UNWRITTEN_CONSTANT};
+    assert_eq!(OWN_UNWRITTEN, Source::Own("the engine's own; no reason is written in the code or the design (EFFECTUS.md 2.1)"), "the words of 138e643c");
+    assert_eq!(OWN_UNWRITTEN_CONSTANT, Source::Own("the engine's own; no reason is written in the code or the design (EFFECTUS.md 2.4)"));
+    let mut read = 0;
+    for e in entries() {
+        for a in args_of(e) {
+            for s in [a.means, Some(a.source), Some(a.range_from), a.narrowed.map(|n| n.source)].into_iter().flatten() {
+                read += 1;
+                assert!(!s.words().contains("2.4"), "{}.{}: {}", e.name, a.name, s.words());
+            }
+        }
+    }
+    assert!(read > 100, "the arguments' sources are read: {read}");
+    let fire = entry("fire").unwrap();
+    assert_eq!(fire.constants.iter().find(|c| c.name == "fire.light.min_range").map(|c| c.source), Some(OWN_UNWRITTEN_CONSTANT));
+}

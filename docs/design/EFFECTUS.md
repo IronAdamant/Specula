@@ -1164,23 +1164,23 @@ naming the first line that differs, when the document and the code part.
 |---|---|---|---|---|---|---|---|
 | `radius` | m | 0.16 | 0.03..5 | physical | calculated: D / 2, D the base's diameter in J11-4's Heskestad mean flame height | own: a brazier's bowl (fire.rs, RADIUS) | own: the top: a fire wider than 10 m is many burning things, drawn by Elementa (EFFECTUS.md, "Left out"); the foot: no reason in the code |
 | `height` | ratio | 1 | 0.3..3 | look |  | own: 1: the flame's natural height, its length as Heskestad's L ~ Q^(2/5) with Q ~ area (fire.rs, make) | unsourced |
-| `smoke` | ratio | 0 | 0..1 | look |  | own: no smoke yield is filed; J18-2 gives soot's extinction, not how much a fire makes | own: the engine's own; no reason is written in the code or the design (EFFECTUS.md 2.1; 2.4 for a constant) |
-| `embers` | ratio | 0 | 0..1 | look |  | own: a brazier or a torch throws few; campfire and bonfire set it | own: the engine's own; no reason is written in the code or the design (EFFECTUS.md 2.1; 2.4 for a constant) |
+| `smoke` | ratio | 0 | 0..1 | look |  | own: no smoke yield is filed; J18-2 gives soot's extinction, not how much a fire makes | own: the engine's own; no reason is written in the code or the design (EFFECTUS.md 2.1) |
+| `embers` | ratio | 0 | 0..1 | look |  | own: a brazier or a torch throws few; campfire and bonfire set it | own: the engine's own; no reason is written in the code or the design (EFFECTUS.md 2.1) |
 | `flicker` | ratio | 0.22 | 0..0.6 | look |  | own: the default the sway is scaled from (fl = flicker / 0.22, fire.rs, make) | own: no reason in the code |
-| `carried` | bool | false |  | choice |  | own: the engine's own; no reason is written in the code or the design (EFFECTUS.md 2.1; 2.4 for a constant) | limit: a switch: true or false |
+| `carried` | bool | false |  | choice |  | own: the engine's own; no reason is written in the code or the design (EFFECTUS.md 2.1) | limit: a switch: true or false |
 | `spread` | bool | false |  | choice |  | own: an entry never starts a behaviour unless asked | limit: a switch: true or false |
 | `core` | colour | #ffe6b0 |  | look |  | own: judged by the look lane's picture checks | limit: sRGB #rrggbb, each channel 0 to 255 |
 | `flame` | colour | #ff902a |  | look |  | own: judged by the look lane's picture checks | limit: sRGB #rrggbb, each channel 0 to 255 |
 | `ember` | colour | #a05b08 |  | look |  | own: judged by the look lane's picture checks | limit: sRGB #rrggbb, each channel 0 to 255 |
 | `soot` | colour | #2e2a28 |  | look |  | own: judged by the look lane's picture checks | limit: sRGB #rrggbb, each channel 0 to 255 |
-| `size` | ratio | 1 | 0.1..10; 0.1..6 when light is false | look |  | own: the knob of Froude scaling (the scaling is the law, the multiplier a choice) | own: the engine's own; no reason is written in the code or the design (EFFECTUS.md 2.1; 2.4 for a constant); when light is false: own: measured: with no light, size past 6 draws few, large, slow tongues that flash at up to 8 Hz (radius 0.03; the worst over the fire's other arguments, three grids, is 1 Hz up to size 6 and 4 Hz at 6.5); for a larger fire give radius |
-| `intensity` | ratio | 1 | 0..4 | look |  | own: the engine's own; no reason is written in the code or the design (EFFECTUS.md 2.1; 2.4 for a constant) | own: the engine's own; no reason is written in the code or the design (EFFECTUS.md 2.1; 2.4 for a constant) |
-| `light` | bool | true |  | choice |  | own: the engine's own; no reason is written in the code or the design (EFFECTUS.md 2.1; 2.4 for a constant) | limit: a switch: true or false |
-| `sound` | bool | true |  | choice |  | own: the engine's own; no reason is written in the code or the design (EFFECTUS.md 2.1; 2.4 for a constant) | limit: a switch: true or false |
-| `volume` | db | 0 | -40..6 | look |  | own: the engine's own; no reason is written in the code or the design (EFFECTUS.md 2.1; 2.4 for a constant) | own: the engine's own; no reason is written in the code or the design (EFFECTUS.md 2.1; 2.4 for a constant) |
-| `duration` | s | none | 0.1..3600 | look |  | own: the caller's (until removed) | own: the engine's own; no reason is written in the code or the design (EFFECTUS.md 2.1; 2.4 for a constant) |
-| `plane` | bool | false |  | choice |  | own: the engine's own; no reason is written in the code or the design (EFFECTUS.md 2.1; 2.4 for a constant) | limit: a switch: true or false |
-| `seed` | count | 0 | 0..4294967295 | choice |  | own: the engine's own; no reason is written in the code or the design (EFFECTUS.md 2.1; 2.4 for a constant) | limit: a 32-bit word |
+| `size` | ratio | 1 | 0.1..10; 0.1..6 when light is false | look |  | own: the knob of Froude scaling (the scaling is the law, the multiplier a choice) | own: the engine's own; no reason is written in the code or the design (EFFECTUS.md 2.1); when light is false: own: measured: with no light, size past 6 draws few, large, slow tongues that flash at up to 8 Hz (radius 0.03; the worst over the fire's other arguments, three grids, is 1 Hz up to size 6 and 4 Hz at 6.5); for a larger fire give radius |
+| `intensity` | ratio | 1 | 0..4 | look |  | own: the engine's own; no reason is written in the code or the design (EFFECTUS.md 2.1) | own: the engine's own; no reason is written in the code or the design (EFFECTUS.md 2.1) |
+| `light` | bool | true |  | choice |  | own: the engine's own; no reason is written in the code or the design (EFFECTUS.md 2.1) | limit: a switch: true or false |
+| `sound` | bool | true |  | choice |  | own: the engine's own; no reason is written in the code or the design (EFFECTUS.md 2.1) | limit: a switch: true or false |
+| `volume` | db | 0 | -40..6 | look |  | own: the engine's own; no reason is written in the code or the design (EFFECTUS.md 2.1) | own: the engine's own; no reason is written in the code or the design (EFFECTUS.md 2.1) |
+| `duration` | s | none | 0.1..3600 | look |  | own: the caller's (until removed) | own: the engine's own; no reason is written in the code or the design (EFFECTUS.md 2.1) |
+| `plane` | bool | false |  | choice |  | own: the engine's own; no reason is written in the code or the design (EFFECTUS.md 2.1) | limit: a switch: true or false |
+| `seed` | count | 0 | 0..4294967295 | choice |  | own: the engine's own; no reason is written in the code or the design (EFFECTUS.md 2.1) | limit: a 32-bit word |
 <!-- effectus-numbers: fire end -->
 
 **The fire's mend, as built** (F1, 2026-12-11; built `5de98cf6`, not reviewed). **The cause, in
@@ -1546,7 +1546,7 @@ Reasons, as the code gives them (a reason the code does not give is not invented
 | `fire.light.area_exp` | 1.8, 1.2 | ratio | S = radius / radius_ref × size: to a brazier, above it | own: 1.8: the flame's projected area as drawn (radius × length, S × S^0.8); 1.2: a compromise, said (the engine's lights are not in the units of real daylight) |
 | `fire.light.max` | 1000 | ratio |  | limit: the effect format's ceiling of a light's intensity |
 | `fire.light.fall` | 0.05 | ratio |  | own: the reach where the light falls to a twentieth (EFFECTUS.md, "The look, round 4") |
-| `fire.light.min_range` | 0.3 | m |  | own: the engine's own; no reason is written in the code or the design (EFFECTUS.md 2.1; 2.4 for a constant) |
+| `fire.light.min_range` | 0.3 | m |  | own: the engine's own; no reason is written in the code or the design (EFFECTUS.md 2.4) |
 | `fire.light.offset` | 0.6, 0.03 | m | h, at least the second | own: the flame's centre of brightness |
 | `fire.light.breath_max` | 2.6 | hz |  | own: under the flash rule's 3 a second |
 | `fire.head.rate` | 24 | /s | n | own: a compact knot of the hottest flame, so the fire has a source |

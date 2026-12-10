@@ -2163,7 +2163,7 @@ fn own_unwritten_of(e: &Entry) -> (Vec<String>, Vec<String>) {
         }
     }
     // The entry's constants whose reason was never written (build item B), by name.
-    own.extend(e.constants.iter().filter(|c| c.source == OWN_UNWRITTEN).map(|c| format!("{}: source", c.name)));
+    own.extend(e.constants.iter().filter(|c| c.source == crate::table::OWN_UNWRITTEN_CONSTANT).map(|c| format!("{}: source", c.name)));
     (own, shared)
 }
 

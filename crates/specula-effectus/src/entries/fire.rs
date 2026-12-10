@@ -58,7 +58,7 @@ use crate::args::{hex, hex_of};
 use crate::compose::{Ctx, Made};
 use crate::edit::{self, Notes};
 use crate::heat::{self, Cooling};
-use crate::table::{flag, num, Behaviour, Constant, Entry, Kind, Narrowed, Nature, Owed, Parts, Role, Source, Unit, BOOL_RANGE, OWN_UNWRITTEN, SIZE};
+use crate::table::{flag, num, Behaviour, Constant, Entry, Kind, Narrowed, Nature, Owed, Parts, Role, Source, Unit, BOOL_RANGE, OWN_UNWRITTEN, OWN_UNWRITTEN_CONSTANT, SIZE};
 use specula_core::{dmath, Json};
 use specula_scintilla::effect as fx;
 
@@ -347,7 +347,7 @@ const LIGHT_AREA_EXP: Constant = Constant {
 };
 const LIGHT_MAX: Constant = Constant { name: "fire.light.max", values: &[1000.0], unit: Unit::Ratio, times: "", source: Source::Limit("the effect format's ceiling of a light's intensity") };
 const LIGHT_FALL: Constant = Constant { name: "fire.light.fall", values: &[0.05], unit: Unit::Ratio, times: "", source: Source::Own("the reach where the light falls to a twentieth (EFFECTUS.md, \"The look, round 4\")") };
-const LIGHT_MIN_RANGE: Constant = Constant { name: "fire.light.min_range", values: &[0.3], unit: Unit::Metres, times: "", source: OWN_UNWRITTEN };
+const LIGHT_MIN_RANGE: Constant = Constant { name: "fire.light.min_range", values: &[0.3], unit: Unit::Metres, times: "", source: OWN_UNWRITTEN_CONSTANT };
 const LIGHT_OFFSET: Constant = Constant {
     name: "fire.light.offset",
     values: &[0.6, 0.03],
