@@ -629,6 +629,560 @@ largest particles first, so such a view costs the cap and looks thinner than the
   thread); `vfx_preview` and `vfx_check` take `{effect, args}`. A new project's `notes/world.md`
   says how a module plays one.
 
+## Each number's source
+
+Status: **written 2026-12-10 (lane `m6-fx-numeri`), text only; to be reviewed before anything in it
+is coded. Nothing below is built.** The owner, 2026-12-10: "as for effects like lightning, fire, wind
+blow and all. Good to see it in code but also. I'd like you to use numbers as well so you have
+something to generate them in the near future as well for any games, not just for me but for other
+people too", and, of the lead's reading: "your reading of 'use number' is correct... I know you will
+easily be able to get physical measurements through calculations." The reading: each effect is a
+named thing with a table of named numbers, each with a unit, a range, a default and a source (a
+research file's row, or "the engine's own" with its reason or its calculation), which an agent
+starts from by name and changes by numbers, as the shape library works for shapes.
+
+What the table as built already has: a name, aliases, and every argument's unit, default and range
+(`table::Arg`), read by `effectus_list` and `effectus_get`. What it lacks, and this section adds: a
+source on any number; physical arguments (kW, K); the model's internal numbers by name; physical
+outputs reported before building. Lightning and wind are another writer's item on this schema; where
+they need room, it is said (part 1, "Room left").
+
+Every number below was read from the code (file and line on branch `m6-fx` at `96a9ab30`) or from a
+filed research file (by its id and section), or is worked out here and marked **(calculated)** with
+the calculation. Research files are named by id: J11, J12 and J18 are filed on this branch; R8-C3 and
+R8-C5 are filed on the working line only (`m6-una`) and reach this branch with its merge (build list,
+part 4).
+
+### 1. The schema
+
+**(a) Every argument has a kind and a source.** `table::Arg` gains two fields:
+
+- `nature` (the text calls it the argument's kind; the field cannot be `kind`, which is the entry's
+  `loop`, `oneshot` or `beam`):
+
+  | Kind | What it is | Its unit |
+  |---|---|---|
+  | `physical` | a quantity of the thing itself: a length, a time, a heat release, a temperature, a current, a speed | an SI unit or an SI multiple (`m`, `s`, `m/s`, `hz`, `kW`, `K`, and `kA` reserved); a physical ratio (a radiated fraction) says it is one |
+  | `look` | a knob of appearance: a multiplier on a natural size, how much smoke, a colour | `ratio`, `count`, `colour`, `db` |
+  | `choice` | a switch or a pattern: a part on or off, a behaviour asked for, the 2D variant, the seed | `bool`, `count` |
+
+- `source`, for the default, and `range_from`, for the range (they differ often: a default chosen by
+  eye inside a range set by a budget):
+
+  ```rust
+  pub enum Source {
+      /// A filed research file's id and the row or section read: ("J11-4", "Heskestad, simplified").
+      Filed(&'static str, &'static str),
+      /// Worked out from filed numbers by a stated calculation (the formula, with the ids).
+      Calculated(&'static str),
+      /// The engine's own, with its reason.
+      Own(&'static str),
+      /// A limit of the engine or of a format (Scintilla's, the effect format's), by name.
+      Limit(&'static str),
+      /// Not sourced yet: this section has not reached the entry (every entry but `fire`).
+      Unsourced,
+  }
+  ```
+
+  `Unsourced` is a label, never a default: it says the work is owed, as FABRICA's "not sourced"
+  does, and a test lists the entries that still carry it (the list may only shrink). A filed id names
+  a file in `docs/research/library/` (`<id>-*.md`, the id's section after its first dash); the
+  checker's verdict is the file's `.verify.md`, and a row its checker marked unverifiable is never a
+  `Filed` source.
+
+  `table::Default` gains `Auto(&'static str)`: a default worked out from the other arguments by the
+  named formula (`fire`'s `heat_release`, part 2). It prints `auto`, and the value it came to is one
+  of the entry's measures.
+
+**(b) The model's own numbers are named constants.** Today they are literals in the composers. Each
+becomes a `table::Constant`:
+
+```rust
+pub struct Constant {
+    /// `<entry>.<part>.<field>`: `fire.flames.rate`, `fire.cooling.flames.k`, `fire.light.brazier`.
+    pub name: &'static str,
+    /// One number, or the ends or keys of a pair or a curve, as the code uses them.
+    pub values: &'static [f64],
+    pub unit: Unit,
+    /// The law it is multiplied by, in words: "√L", "n", "radius" ("" when none).
+    pub times: &'static str,
+    pub source: Source,
+}
+```
+
+An entry gains `constants: &'static [Constant]`, and its composer reads each number from its
+constant, never from a literal. **The name is mechanical:** the entry, the emitter (or `light`,
+`cooling.<curve>`, `law`), and the emitter's field as Scintilla's format names it, so an agent that
+reads a composed effect (`effectus_get` with `full`) finds the constant behind any number by the
+field it sits in. An arithmetic guard (a floor against division by nothing, a rounding to 1/1000, a
+byte step of 1/255) is not a number of the model and is not named; part 2 lists the guards so that a
+reader knows they were looked at.
+
+**(c) An entry reports its measures before it is built,** as the shape library reports a shape's
+measures: physical outputs computed from its arguments in closed form, with no composition. An entry
+gains `measures: fn(&Args) -> Vec<Measure>`:
+
+```rust
+pub struct Measure {
+    pub name: &'static str,
+    /// A value, or the ends of a range where a filed number is a range (a radiated fraction).
+    pub value: (f64, f64),
+    pub unit: Unit,
+    /// The formula, in one line.
+    pub formula: &'static str,
+    pub source: Source,
+    /// Where the formula is outside its source's stated range, said; `None` inside it.
+    pub outside: Option<&'static str>,
+}
+```
+
+A measure is of the effect **as drawn**: the common `size` scales it as it scales the composition
+(lengths by `size`, times by its square root: Froude scaling, above), and a heat release by
+`size`^(5/2) **(calculated:** Heskestad's Q* = Q / (ρ c_p T √g D^(5/2)), R8-C3 C3-2, is unchanged
+when D and Q scale so). A correlation's value is not a certified reading: once the working line's
+number record reaches this crate (`specula_core::numerus`, not on this branch), a measure becomes a
+`Reading::estimate` with its source; until then it is a plain number and says its formula.
+
+**(d) A physical argument is the truth, and the look follows it.** Where a physical quantity decides
+a look number, the entry takes the physical one as its argument and derives the look number from it
+by a stated formula; the look number is then no argument (it is reported among the measures, so an
+agent sees what it came to). One number is never set two ways. For `fire`: `heat_release` (kW) is
+the argument and the flame's `height` ratio is derived from it (part 2); `flame_k` (K) is an argument
+and the role colours' **defaults** are derived from it, while a colour given is still drawn as given
+(the per-stop rule above: a caller's colour is a look the caller chose, and no temperature moves it).
+
+**(e) How `effectus_get` prints it, inside its ceilings** (`catalogue.rs`: the short answer under
+`MAX_SHORT_BYTES`, 3 KiB; a page of rows under `MAX_ROWS_BYTES`, 8 KiB; any answer under
+`MAX_ANSWER_BYTES`, 64 KiB):
+
+- **An argument's line** gains its kind and its source's tag, after the range:
+  `radius m 0.16 (0.03..5) physical own`, `heat_release kW auto (0.25..1000000) physical calc`,
+  `flicker ratio 0.22 (0..0.6) look own`, `carried bool false choice`. The tag is the filed id
+  (`J11-4`), `calc`, `own`, `limit` or `unsourced`. The same line in `effectus_list`'s rows.
+- **The short answer** gains `measures`, one line each: `flame_length m 1.00 (0.23 Q^0.4 - 1.02 D;
+  J11-4)`, and `sources`, an object naming each filed id it used once, with its file's title and the
+  row (`"J11-4": "J11 Fireballs and flames, flame height: Heskestad, simplified"`). The reasons of
+  `own` and the calculations of `calc` are not in it.
+- **`full`** adds, besides what it adds today, every argument's and measure's reason or calculation
+  in words.
+- **The constants** are in no answer above: `effectus_get {name, constants: true, cursor}` answers a
+  page of them (`fire.flames.rate 26 /s × nf/√max(√L,1)·(1-b) own`), at most `MAX_ROWS_BYTES` a
+  page, with `next_cursor`. Fire has about 150 numbers; at about 60 bytes each that is two pages.
+- **The ceiling holds by a test, not by this estimate:** today's short answer for `fire` is not
+  measured here; by counting its parts it is about 1.4 KiB, and the additions about 1.2 KiB more
+  (19 argument lines at about 12 bytes, 13 measures at about 70, three sources at about 80). If a
+  test finds an entry's short answer over 3 KiB, its measures past the first six move behind `full`
+  and the answer says so; the test that holds every entry under 3 KiB stays.
+
+**(f) A project's own effect carries its numbers, and may derive from another.** A project file
+`effects/<name>.json` (`project.rs`) keeps an entry with given numbers: `{"effectus": 1, "from":
+"fire", "args": {...}}`. Its numbers' sources:
+
+- a number the file gives prints the tag `project`; the file may give its reasons in an optional
+  `"sources": {"<argument>": "<text>"}` (at most 32 entries, 200 characters each), which reach an
+  agent only under `project_says` (text from a file is never in the engine's sentence: above);
+- a number it does not give is the entry's, with the entry's source;
+- the measures are worked out from the file's numbers as for the entry, and `flame_k` and
+  `heat_release` given in a file are physical arguments like any.
+
+**Chains: proposed, with a limit.** Today `from` names an entry of the table, never another file
+(`project.rs:9`: "there are no chains"). I propose that a file may derive from another file, by a
+separate key, `"from_file": "<name>"` (the other file's name under `effects/`), so that a project's
+torch family (`my_torch`, then `my_torch_blue` from it) follows one change, as a `from` file already
+follows the library's improvements; it is the owner's "generators within generators" (FABRICA.md)
+for effects. The rules: a file gives `from` or `from_file`, not both; a chain is at most 4 files
+long before an entry (the engine's own bound, enough for a family and its variants; past it the
+file is refused by name); a loop is refused naming every file in it; a file's numbers are over its
+parent's; the chain is resolved where the project's effects are read (the watcher's thread builds
+`effectus::Effects`), never at a write or on the engine thread; each number says where it was set
+(`given in effects/my_torch_blue.json`, `from effects/my_torch.json`, or the entry's own source).
+`from_file` and not `from` because a project's file may share an entry's name (a project's names
+resolve before the table's: above), and `from: "fire"` must keep meaning the table's fire. Against
+it: one change recomposes every file below it (each is still one composition a key, cached as
+today). Whether to build it is the lead's (questions, below).
+
+**Room left for the other writer's lightning and wind.** `Unit` gains `kW`, `K` and `kW/m2` here;
+`kA` is reserved for a stroke's current (J13's "Sources disagree": most measurements 5 to 20 kA,
+30 kA for an average negative flash), and `K` serves a channel's temperature too (the same part of
+J13: about 30,000 K as the round figure). A wind is two scalar arguments, a speed (`m/s`, physical) and
+a direction (`deg`), not a vector type: every argument of the table is one number, and how they map
+to `world_env.wind` is that writer's. Elementa's constants (`K_WIND` and the rest, "Elementa as
+built" below) are `Constant`s of the same shape, sourced by that writer.
+
+### 2. Fire, in full
+
+#### 2.1 Its arguments
+
+| Argument | Kind | Unit, default (range) | Source of the default | Source of the range |
+|---|---|---|---|---|
+| `radius` | physical | m 0.16 (0.03..5) | own: a brazier's bowl (`fire.rs:88-89`) | own: the top, a fire wider than 10 m is many burning things drawn by Elementa ("Left out", above); the foot, no reason in the code (the costs table's `min` row shows what it draws) |
+| `heat_release` (new: replaces `height`) | physical | kW auto (0.25..1,000,000) | calc: the heat release whose flame is the radius's natural flame (2.2) | calc: every flame the old `height` range drew at any radius (2.2) |
+| `height` | (no longer an argument) | | derived from `heat_release`: the measure `height_ratio` (2.2) | |
+| `flame_k` (new) | physical | K 2,128 (1,000..3,600) | calc: the colour temperature of the library's own `flame` colour (2.2) | J12-2's 1,000 K row, below which the locus is a clipped red; J11-2, oxyacetylene up to 3,300 °C (3,573 K), rounded up |
+| `smoke` | look | ratio 0 (0..1) | own (no smoke yield is filed; J18-2 gives soot's extinction, not how much a fire makes) | own |
+| `embers` | look | ratio 0 (0..1) | own: "a brazier or a torch throws few" ("The table as built", above) | own |
+| `flicker` | look | ratio 0.22 (0..0.6) | own: the default the sway is scaled from (`fl = flicker / 0.22`, `fire.rs:111`) | own, no reason in the code |
+| `carried` | choice | bool false | own | |
+| `spread` | choice | bool false | the design: an entry never starts a behaviour unless asked | |
+| `core`, `flame`, `ember`, `soot` | look | colour #ffe6b0, #ff902a, #a05b08, #2e2a28 (`fire.rs:80`) | own, judged by the look lane's picture checks; their colour temperatures are measures (2.3) | |
+| `size` | look | ratio 1 (0.1..10) (`table.rs:185`) | own: the knob of Froude scaling (the scaling is the law, the multiplier a choice) | own |
+| `intensity` | look | ratio 1 (0..4) (`table.rs:187`) | own | own |
+| `volume` | look | db 0 (−40..6) (`table.rs:193`) | own | own |
+| `duration` | physical | s none (0.1..3600) (`table.rs:195`) | the caller's | own |
+| `light`, `sound`, `plane`, `seed` | choice | (`table.rs:189-199`) | own | `seed`: a 32-bit word |
+
+#### 2.2 Its physical arguments
+
+**`heat_release` (kW): the flame's length from Heskestad's correlation.**
+
+- **The law:** L = 0.23 Q^(2/5) − 1.02 D, L and D in metres, Q in kW, D the base's diameter (J11-4,
+  "Same, simplified": the ATF paper and the Wiley appendix, Eq. A.6). Valid for 7 < Q^(2/5)/D < 700,
+  not in a crosswind (same row). Why 0.23 and not J11-4's first row, 0.235: R8-C3 C3-3 finds 0.23 is
+  what Heskestad's non-dimensional form L/D = 3.7 Q*^(2/5) − 1.02 (R8-C3 C3-2, NIST SP 1018-3
+  Eq. 3.3, verified) gives in air at 293 K (0.224 to 0.225), and 0.235 is 4 to 5% above it; J11's own
+  "Sources disagree" puts the two forms 2% apart. **A check** (calculated): Q 1,000 kW and D 1 m give
+  0.23 × 1000^0.4 − 1.02 = 2.625 m; the ATF worked example in J11-4 prints 2.6 m for that fire.
+- **The look it decides:** the composer's flame length today is h = s^0.8 × `height`, s = `radius` /
+  0.16 (`fire.rs:102-103`), in units of the default flame. With L₀ the default flame's length in
+  metres, `height_ratio` = L(Q, D) / (L₀ s^0.8), and the composer takes `height_ratio` where it took
+  `height`. **L₀ = 1 m**, `fire.law.flame_length_ref`, read from the code: the light sits "at the
+  flame's centre of brightness (0.6 of the flame length up)" (`fire.rs:22`) and is placed at 0.6 h
+  (`fire.rs:199`), so the code's flame is h metres long (own: no one has measured the drawn flame
+  against it; a question below). `height_ratio` is held to 0.3..3, the old `height` range the
+  composer's sizes were made for, and a hold is said in the composite's notes as every held number is.
+- **The default is a formula** (`Default::Auto`): Q_auto = ((L₀ s^0.8 + 1.02 D) / 0.23)^(5/2), the
+  heat release whose flame is the radius's natural flame, so `height_ratio` is 1. **When
+  `heat_release` is not given the composer takes `height_ratio` = 1 exactly**, without the round
+  trip through Q, so every composition at the defaults is byte for byte today's (the golden hash
+  holds it).
+
+  | `radius` m (alias) | D m | Natural L m | Q_auto kW (calculated) | Q^(2/5)/D (valid 7..700) |
+  |---|---|---|---|---|
+  | 0.03 | 0.06 | 0.262 | 2.34 | 23.4 |
+  | 0.08 (`torch`, `height` 1.2 today) | 0.16 | 0.689 | 26.4 | 23.2 |
+  | 0.16 (default, `brazier`) | 0.32 | 1.000 | 79.9 | 18.0 |
+  | 0.35 (`campfire`) | 0.70 | 1.870 | 423 | 16.1 |
+  | 1.6 (`bonfire`) | 3.2 | 6.310 | 11,180 | 13.0 |
+  | 5 | 10 | 15.70 | 134,600 | 11.3 |
+
+  For comparison, not as a source: J11-4a's illustrative rows (with 0.235) put a 1 MW fire 1 m across
+  at 2.7 m and a 5 MW fire 2 m across at 5.1 m; the bonfire above, 11.2 MW over 3.2 m, at 6.3 m.
+- **The range** 0.25..1,000,000 kW (calculated): the least Q the old range drew is 0.288 kW (radius
+  0.03 at `height` 0.3), the most 979,600 kW (radius 5 at `height` 3). Inside it a Q too small or too
+  large for a radius is held through `height_ratio`, and said. One corner of the old range is outside
+  the correlation's validity: radius 5 at `height` 0.3 (Q 33,800 kW, Q^(2/5)/D = 6.5); the measure
+  `flame_length` says "outside 7 < Q^(2/5)/D < 700 (J11-4)" wherever that is so.
+- **The aliases:** `torch` sets `heat_release` 26.4 in place of `height` 1.2 (calculated, the table
+  above); its `height_ratio` comes to 1.199 against 1.2, so the torch's composition moves in the last
+  rounding of a few numbers, and any pin of the torch is taken again with that reason. `campfire` and
+  `bonfire` set no height and stay `auto`.
+- **`height` given is refused**, with the nearest word and the heat release that draws the same
+  flame at the radius given (`invalid_effect_args`), not taken silently: two ways to set one number
+  is what (d) forbids. (Nothing outside this branch uses `height`: Sepulcra plays whole copies.)
+
+**`flame_k` (K): the flame's colour by its temperature, along the blackbody locus.**
+
+- **Where the library's colours sit** (calculated: each sRGB colour taken to linear light by the
+  WCAG transfer, then to XYZ by the sRGB matrix, both R8-C5 C5-3; (x, y) from XYZ; the nearest point
+  of the polyline through J12-2's blackbody rows, straight between rows):
+
+  | Role | Default | x, y | Nearest locus temperature | Distance off the locus (xy) |
+  |---|---|---|---|---|
+  | `core` | #ffe6b0 | 0.3667, 0.3839 | 4,155 K | 0.0136 (yellower than a blackbody) |
+  | `flame` | #ff902a | 0.5139, 0.4118 | 2,128 K | 0.0016 |
+  | `ember` | #a05b08 | 0.5163, 0.4228 | 2,106 K | 0.0095 |
+  | `soot` | #2e2a28 | 0.3305, 0.3379 | none: soot is not a glow | |
+
+  The library's flame colour lies on the locus at 2,128 K; J11-3 puts a sooty diffusion flame's peak
+  at about 2,000 K (Wikipedia "Flame", secondary): 6% apart. So **`flame_k`'s default is 2,128 K**,
+  the named constant `fire.law.colour_ref_k` (T_ref).
+- **The formula:** each library role colour c has its locus temperature T_c, its offset δ_c from the
+  locus and its luminance Y_c (the table). At `flame_k` = T, its default is drawn at the locus point
+  P(T_c × T / T_ref) plus δ_c, at the luminance Y_c, back to sRGB, and then held out of the flash
+  rule's saturated red by `heat::hold_red` at the emitter's glow (as part of the formula: the
+  library's own colour at that temperature is the held one, so the composer's repair never acts on
+  it). At T = T_ref the composer takes the library's colours without the round trip: identity, and
+  the golden hash holds.
+- **Brightness is kept, on purpose.** Radiance grows as T⁴ (J12-2's note); the formula keeps each
+  colour's luminance, because the engine's emissive and light are not in physical units ("The look,
+  round 4", above). The measure `radiance_ratio` = (T / T_ref)⁴ says what `intensity` a physical
+  fire at that temperature would take; the agent decides.
+- **At the range's ends** (calculated): at 3,600 K the core moves to 4,155 × 3,600 / 2,128 = 7,029 K
+  (blue-white, inside J12-2's rows); at 1,000 K the flame and the ember fall on J12-2's clipped reds,
+  and the hold brings them to its 0.78 share: a fire that cold draws orange-red, never the rule's
+  saturated red. The flash rule wins over the physics there, by design.
+- **θ is not T/T₀, and the text does not make it so.** The brief for this section asked for a
+  temperature in place of the fraction θ (`heat.rs:1-16`). Read against J12, the library's stops at
+  θ = 1, 0.75 and 0.5 sit at 4,155, 2,128 and 2,106 K (the table): not in the ratio 1 : 0.75 : 0.5.
+  Making θ a fraction of an absolute temperature would redraw every approved colour (at T₀ 2,000 K
+  the stops would be J12-2's #FF8B16, #FF6600 and #FF1700, the last a saturated red). So θ stays the
+  cooling model's own coordinate (look, named per curve in 2.4), and kelvin enters by `flame_k` only.
+
+#### 2.3 Its measures
+
+Each is of the fire as drawn: D = 2 × `radius` × `size`, Q as given or auto, times `size`^(5/2).
+
+| Measure | Unit | Formula | Source | At the defaults (calculated) |
+|---|---|---|---|---|
+| `heat_release` | kW | as given, or Q_auto | 2.2 | 79.9 |
+| `flame_length` | m | 0.23 Q^(2/5) − 1.02 D; outside 7 < Q^(2/5)/D < 700 said | J11-4 (Heskestad, simplified); R8-C3 C3-3 | 1.00 (Q^(2/5)/D 18.0) |
+| `flame_persistent` | m | 0.08 Q^(2/5): the continuous flame | J11-4 (McCaffrey) | 0.46 |
+| `flame_intermittent` | m | 0.20 Q^(2/5): the flame tip's reach | J11-4 (McCaffrey) | 1.15 |
+| `height_ratio` | ratio | L / (L₀ s^0.8), held 0.3..3 | 2.2 (the look derived) | 1 |
+| `puffing_hz` | hz | 1.5 / √D | R8-C3 C3-1 (Cetegen and Ahmed, as quoted by Taha et al.) | 2.65 |
+| `puffing_hz_zukoski` | hz | 0.50 √(g / D), g = 9.81 m/s² | R8-C3 C3-1 (NIST SP 1018-3 Eq. 6.7) | 2.77 |
+| `light_breath_hz` | hz | min(`puffing_hz`, 2.6) | own: the flash rule's 3, with room (`fire.rs:201-203`) | 2.6 |
+| `ignites_thin_within` | m | √(χ Q / (4π × 10)), χ from 0.15 to 0.60; a distance under 2 D is "not stated" | J11-4: point-source flux q = χ Q / (4π R²) beyond about two flame diameters; radiated fraction 0.15 to 0.60; thin fuels ignite from about 10 kW/m² (Quintiere pp. 58 and 61, as quoted) | 0.31 to 0.62: both under 2 D = 0.64 m, so not stated |
+| `light_reach` | m | √(I / 0.05) / `size`, I the light's intensity | own ("The look, round 4": the engine's light is not in physical units) | 3.46 (the costs table) |
+| `colour_k` | K | each role's nearest locus temperature and its distance off it | J12-2; R8-C5 C5-3 | core 4,155 (0.0136 off), flame 2,128, ember 2,106 |
+| `radiance_ratio` | ratio | (`flame_k` / T_ref)⁴ | J12-2's note (radiant exitance as T⁴) | 1 |
+
+At the bonfire (radius 1.6, Q 11,180 kW), calculated: `flame_length` 6.31 m, `puffing_hz` 0.84 (the
+light breathes at it: under 2.6), `ignites_thin_within` 3.65 to 7.31 m, of which the part under
+2 D = 6.4 m is not stated.
+
+#### 2.4 Its named constants
+
+Every number `fire.rs`'s composer uses, by the name it would take, with its value read from the code
+and its line. The letters in "times" are the code's own laws: s = `radius` / 0.16; h = s^0.8 ×
+`height_ratio` (the flame length in L₀, `fire.rs:103`); √L is the code's `v` and `tm`, both √h
+(`fire.rs:104-105`); ts = h^0.48, hs = h^0.3 (`:106-107`); n = √max(s, 0.25), nf = max(s, 0.25)^0.12
+(`:108-109`); big = min(max(s, 1)^0.25, 2) (`:110`); fl = `flicker` / 0.22 (`:111`); b the blend
+from tongues to sheets (`:114`); eddies = 1 − 0.7 b (`:411-413`).
+
+Reasons, as the code gives them (a reason the code does not give is not invented here):
+
+- **E1**: a size, time, speed or count of the default fire chosen by eye; the module says "the
+  factor of the eddies, the sheets' count and every size are the engine's own" (`fire.rs:39-40`).
+- **E2**: held so that the measured flash check passes (the code's comments at the line, and the
+  lead's decisions of 2026-11-28 above).
+- **E3**: counts held under one instance's fill at 8 m (`fire.rs:7-8`, `:108`).
+- **Lim**: Scintilla's limit or the effect format's.
+
+| Name | Value | Times | Line | Source |
+|---|---|---|---|---|
+| `fire.law.radius_ref` | 0.16 m | | 89 | own: a brazier's bowl |
+| `fire.law.flame_length_exp` | 0.8 | s | 103 | law: Heskestad's L ~ Q^(2/5) with Q ~ area (J11-4); with `heat_release` it serves only `height_ratio`'s natural flame (2.2) |
+| `fire.law.buoyant_exp` | 0.5 | h | 104-105 | law: speeds and times as √L (Froude) |
+| `fire.law.tongue_exp` | 0.48 | h | 106 | own: "an exponent fitted by eye, not a law" (`:6-7`) |
+| `fire.law.puff_exp` | 0.3 | h | 107 | own, E1 (no reason in the code) |
+| `fire.law.count_floor`, `count_exp` | 0.25, 0.5 | s | 108 | own, E3 |
+| `fire.law.flames_count_exp` | 0.12 | s | 109 | own, E3 |
+| `fire.law.big_exp`, `big_max` | 0.25, 2 | s | 110 | own, E1 |
+| `fire.law.flicker_ref` | 0.22 | | 111 | own: the default `flicker` |
+| `fire.law.sheets_from`, `sheets_to` | 2.5, 6.25 (radius 0.4 m, 1 m) | s | 93-94 | own: the blend from tongues to sheets ("The look, round 4") |
+| `fire.law.flame_length_ref` (new) | 1 m | | 22, 199 | own: read from the light's place (2.2) |
+| `fire.law.colour_ref_k` (new) | 2,128 K | | | calc (2.2) |
+| `fire.law.puffing` | 1.5 hz·√m | 1/√D | 401 | R8-C3 C3-1 |
+| `fire.law.eddies_slow` | 0.7 | b | 412 | own: Taylor's frozen turbulence in kind, "the engine's own estimate of the factor, held by the measured flash check" (`:404-410`) |
+| `fire.bed.radius` | 0.75 | radius | 117 | own, E1 |
+| `fire.dark.mix`, `fire.sheets.dark.mix` | 0.55, 0.5 | ember to soot | 122, 335 | own, E1 |
+| `fire.carried.sway` | 1.6, 0.6 (strength, frequency) | | 131 | own: "a slower, wider curl" for a torch held |
+| `fire.cooling.bed` | stops θ 1, 0.6; k 1.0, ambient 0.75, power 1.5; 3 keys | | 125 | own: "the bed is the hottest and cools little" (`:119-121`) |
+| `fire.cooling.flames` | stops θ 1, 0.75, 0.5, 0.25; k 2.4, ambient 0.12, power 1.4; 7 keys | | 126 | own (the cooling law's form is Newton's, `heat.rs:3-9`; its numbers by eye) |
+| `fire.cooling.licks` | stops θ 1, 0.55, 0.3; k 2.0, ambient 0.15, power 1.4; 5 keys | | 127 | own: "a lick or an ember starts cooler" |
+| `fire.cooling.embers` | stops θ 1, 0.6, 0.35; k 1.4, ambient 0.3, power 1.2; 4 keys | | 128 | own |
+| `fire.cooling.sheets` | stops θ 1, 0.8, 0.5, 0.25; k 1.8, ambient 0.2, power 1.2; 6 keys | | 337 | own |
+| `fire.bed.rate` | 30 /s | n | 152 | own, E3 |
+| `fire.bed.lifetime` | 0.25, 0.45 s | √L | 153-154 | own, E1 |
+| `fire.bed.speed` | 0.05, 0.15 m/s | √L | 156-157 | own, E1 |
+| `fire.bed.size` | 0.2 ts at most 1.25 radius; 0.16 ts at most radius | | 161-162 | own: no glow wider than the bowl, whose blobs flash at a large `size` (`:158-160`), E2 |
+| `fire.bed.size_random`, `alpha` | 0.8..1.2; keys (0, 0), (0.25, 0.6 / √max(n, 1)), (1, 0) | | 136, 163 | own, E1 |
+| `fire.bed.emissive` | 2.2 / max(n, 1)^0.35; to 1.6 as sheets take over | | 164, 385-386 | own, E1 |
+| `fire.bed.blend`, `soft`, `priority` | 0.6; 0.08 h m; 3 | | 137, 165 | own, E1 |
+| `fire.flames.rate` | 26 /s | nf / √max(√L, 1) × (1 − b) | 166 | own, E3 |
+| `fire.flames.lifetime` | 0.5, 0.9 s | √L | 167-168 | own, E1 |
+| `fire.flames.speed`, `spread_deg` | 2, 3 m/s; 6° | √L | 169-170, 139 | own, E1 |
+| `fire.flames.gravity` | 0.9 m/s² up | `height_ratio` | 174 | own: buoyancy, by eye |
+| `fire.flames.drag` | 9 /s | 1/√L | 171 | own: "held near [the bed] by drag (so the base stays put)" (`:10-11`) |
+| `fire.flames.noise` | strength 0.25 × sway × fl^1.5 × √L; frequency 2 × sway / h; speed 1.6 / √L | | 172, 175-176 | own, E1 |
+| `fire.flames.size` | 0.22, 0.42 × big, 0.3 at keys 0, 0.35, 1 | ts × √`height_ratio` | 177-179, 141 | own, E1 |
+| `fire.flames.size_random`, `alpha` | 0.6..1.4; keys (0, 0), (0.12, 1), (0.5, 0.85), (0.8, 0.35), (1, 0) | | 141-142 | own, E1 |
+| `fire.flames.emissive`, `rotation_deg`, `fps` | 3.4; ±16°; 2.5 × fl | | 142, 173 | own, E1 |
+| `fire.flames.blend` | 0.55 | | 143 | own: "the opacity of a flame as its emissivity", e = 1 − exp(−k w), "more cover than glow" (`:16-21`); the blend's number by eye |
+| `fire.flames.flipbook`, `soft`, `priority` | 4 × 4; 0.12 h m; 3 | | 143, 180 | own, E1 |
+| `fire.licks.rate` | 9 /s | n × (1 − b) | 181 | own, E3 |
+| `fire.licks.lifetime`, `speed`, `spread_deg` | 0.3, 0.5 s × √L; 1.2, 1.8 m/s × √L; 12° | | 182-186, 145 | own, E1 |
+| `fire.licks.disc`, `gravity`, `drag` | 0.5 radius; 1.2 m/s² up; 1.5 / √L /s | | 184, 145, 187 | own, E1 |
+| `fire.licks.noise` | strength 0.3 × clamp(fl, 0.001, 1.8)^1.2 × √L; frequency 2.2 / h | | 190-191 | own: held under the tongues' own curl so pieces do not drift off (`:188-189`) |
+| `fire.licks.size` | 0.07, 0.1 × big, 0.03 at keys 0, 0.3, 1 | h | 192-194, 147 | own, E1 |
+| `fire.licks.size_random`, `alpha`, `emissive`, `blend`, `soft`, `priority` | 0.7..1.3; keys (0, 0), (0.2, 0.8), (0.7, 0.4), (1, 0); 3.0; 0.8; 0.1 h m; 2 | | 147-149, 195 | own, E1 |
+| `fire.light.brazier` | 0.6 | A(S) × `height_ratio` | 294 | own: "the most that leaves the ground under it orange, not washed to cream, by day" (`:27-29`) |
+| `fire.light.area_exp` | 1.8 to a brazier, 1.2 above | S = `radius` / 0.16 × `size` | 319, 321 | 1.8: law, the flame's projected area (radius × length, S × S^0.8); 1.2: own, "a compromise, said" (`:24-27`) |
+| `fire.light.max` | 1,000 | | 306 | Lim: the effect format's ceiling |
+| `fire.light.fall` | 0.05 (the reach where it falls to a twentieth) | | 312 | own ("The look, round 4") |
+| `fire.light.min_range` | 0.3 m | | 312 | own, no reason in the code |
+| `fire.light.offset` | 0.6 h, at least 0.03 m | | 199 | own: the flame's centre of brightness (`:22`) |
+| `fire.light.breath_max` | 2.6 /s | | 203 | own: under the flash rule's 3 (`:201-202`) |
+| `fire.head.*` (carried) | rate 24 n /s; lifetime 0.25..0.4 s; sphere 0.55 radius; speed 0.02..0.08 m/s; size 1.5, 1.1 radius; size_random 0.8..1.2; alpha keys (0, 0), (0.3, 0.9), (1, 0); emissive 2.6; blend 0.35; soft 0.5 radius; priority 3 | | 215-222 | own: "a compact knot of the hottest flame, so the fire has a source" (`:212-213`) |
+| `fire.embers.caps` | √L at most 3; h at most 3 | | 227-228 | own, E1 |
+| `fire.embers.rate` | 9 /s | `embers` × n | 236 | own, E3 |
+| `fire.embers.lifetime`, `speed`, `spread_deg` | 1.2, 2.4 s × capped √L; 1.0, 2.2 m/s × √L; 20° | | 237-241, 232 | own, E1 |
+| `fire.embers.gravity`, `drag` | 0.3 m/s² up; 0.8 / √L /s | | 233, 242 | own, E1 |
+| `fire.embers.noise` | strength 0.5 √L; frequency 0.9 / h; speed 0.7 × eddies | | 243-245 | own, E2 (the eddies) |
+| `fire.embers.size` | 0.035, 0.018 m | capped h | 246-247 | own, E1 |
+| `fire.embers.size_random`, `alpha`, `emissive`, `stretch` | 0.4..1.8; keys (0, 0), (0.05, 1), (0.7, 0.8), (1, 0); 2.2; 0.025 | | 234-235 | own: "a coal's glow, not a spark's white" (`:229-230`) |
+| `fire.smoke.cap` | √L at most 2 | | 252 | own, E1 |
+| `fire.smoke.tail_gain` | 1.6 (and, for a soot colour that does not read, the fallback 0.18, 0.16, 0.16) | `soot` | 253 | own; already listed in `DERIVED_BY_A_GAIN` (`table.rs:113`) |
+| `fire.smoke.rate` | (2 + 5 `smoke`) × min(`smoke` / 0.25, 1) /s | nf / (1 + 0.6 b) | 263 | own: "from none at `smoke` 0, full by a quarter" (`:262`) |
+| `fire.smoke.lifetime`, `speed`, `spread_deg` | 3, 4.5 s × capped √L; 1.4, 2.0 m/s × √L; 10° | | 264-268, 257 | own, E1 |
+| `fire.smoke.disc`, `drag`, `gravity` | 0.6 radius; 1.0 / √L /s; 0.15 m/s² up | | 266, 269, 258 | own, E1 |
+| `fire.smoke.noise` | strength 0.2 √L; frequency 0.5 / h; speed 0.25 × eddies | | 270-272 | own, E2 (the eddies) |
+| `fire.smoke.size` | 0.3, 0.9, 1.8 at keys 0, 0.4, 1 | hs | 273-275, 259 | own: the plume widens as it entrains (smoke's model, `smoke.rs:3-5`), by eye |
+| `fire.smoke.alpha` | (0.3 + 0.3 `smoke`) at 0.3, (0.2 + 0.15 `smoke`) at 0.55 | 1 / max(hs, 1) | 276-277, 260 | own: "fades in slowly, so it is thin while it rises through the fire's own light" (`:254-255`) |
+| `fire.smoke.size_random`, `spin_deg`, `emissive`, `soft`, `priority` | 0.7..1.35; ±12°; 1; 0.5 h m; 0.5 | | 259-261, 278 | own, E1 |
+| `fire.sheets.rate` | 14 /s | (s / 10)^0.5 × b / √`height_ratio` × puffs | 365 | own: as many alive at any height (`:363-364`), E2 |
+| `fire.sheets.puffs` | puffing at the radius over puffing at 0.4 m | | 355 | law: R8-C3 C3-1 (sheets come as often as the flame puffs, `:349-354`) |
+| `fire.sheets.lifetime` | 0.52, 0.8 s | √L / puffs | 366-367 | own, E2 |
+| `fire.sheets.disc`, `speed`, `spread_deg` | 0.56 radius; 0.64, 1.04 m/s × √L; 6° | | 368-370, 358 | own, E1 |
+| `fire.sheets.gravity`, `drag` | 0.9 m/s² up × `height_ratio`; 5 / √L /s | | 371-372 | own, E1 |
+| `fire.sheets.noise` | strength 0.12 × fl^1.5 × √L; frequency 1.2 / h; speed 1.6 / √L × eddies | | 373-375 | own, E2 |
+| `fire.sheets.size` | 0.3, 0.5, 0.44 at keys 0, 0.3, 1 | h / √`height_ratio` | 376-378, 360 | own: "a sheet grows as its square root of [height]" (`:347-348`) |
+| `fire.sheets.size_random`, `alpha`, `emissive`, `rotation_deg`, `blend`, `soft`, `priority` | 0.8..1.25; keys (0, 0), (0.35, 0.5), (0.6, 0.44), (0.85, 0.18), (1, 0); 2.6; ±8°; 0.6; 0.12 h m; 3 | | 360-362, 379 | own, E1 |
+| `fire.sheets.bed_colour` | flame and ember mixed at 0.4 b and 0.7 b, darkened by 0.3 b | | 341-343 | own: "a bed of embers glowing orange to deep red with dark between" (`:45-46`) |
+| `fire.hold.*` | Scintilla's `MAX_LIFETIME`, `MAX_SPEED`, `MAX_SIZE`, `MAX_DRAG`, `MAX_RATE`, `MAX_EXTENT`; noise strength 50, frequency 0.001..20, speed 20; soft 10 m | | 418-430 | Lim |
+
+**And in `heat.rs`** (the cooling model `fire` draws its colours with):
+
+| Name | Value | Line | Source |
+|---|---|---|---|
+| `heat.radiance_floor_exp` | 4 (no key dimmer than the first × θ⁴) | 177 | law in form: radiant exitance as T⁴ (J12-2's note); applied to θ, which is the model's coordinate, not T/T₀ (2.2) |
+| `heat.luminance` | 0.2126, 0.7152, 0.0722 | 199 | R8-C5 C5-3 (WCAG's relative luminance; the sRGB matrix's Y row to four decimals) |
+| `heat.red_share` | 0.8 | 209 | R8-C5 C5-2, Note 3 (WCAG 2.2's working definition of a saturated red). The note's second test, the two states more than 0.2 apart in (u′, v′), is not in `saturated_red`, which asks `R − G − B > 0` in its place: a difference, already sent to the governor's lane (the lead, 2026-11-28) |
+| `heat.held_share` | 0.78 (`HELD_SHARE`) | 213 | own: "under the rule's 0.8, with room for rounding" |
+| `heat.max_keys` | 16 (`MAX_KEYS`) | 242 | Lim: Scintilla's most keys a gradient may have |
+
+The guards, looked at and not named: in `fire.rs`, the floors 1e-3 (`:172`, `:190`, `:319`, `:373`,
+`:401`), the scale's clamp at 400 (`:321`), the rounding to 1/1000 (`:129`, `:330`) and the factor 2
+that makes a diameter of a radius (`:401`); in `heat.rs`, the floors 1e-4, 1e-5 and 1e-6 (`:70`,
+`:116`, `:145`, `:158`, `:180-181`), the byte step 1/255 and its 8 tries (`:231-236`, `:291`), the 32
+steps of a blend's search (`:313`) and the rounding of a key's place to 1/1000 (`:72`, `:191`,
+`:319`). The sRGB transfer itself is Scintilla's (`specula_scintilla::curve`), whose numbers
+R8-C5 C5-3 gives; it is that crate's to name.
+
+Not in this list: `sound.rs`'s fire recipe (`crate::sound::fire`, called at `fire.rs:289`): a
+sound's numbers are a part of their own and an item of their own.
+
+### 3. Where the design's first table and the code disagree
+
+The first table above is the design as first written (2026-11-24); "The table as built" says that
+where they differ, the built one is what is built. The survey of 2026-12-10 named three differences;
+read row by row there are more. Every one is the code's on purpose: the first table's numbers were
+the old built-ins' (byte for byte, decision 2), and the look lane changed them on 2026-11-24
+(`8fcf1661`, after Sepulcra carried its own copies), since when they passed the measured flash check
+at eight seeds and are held by the golden hash.
+
+| Entry | Argument | First table | Built | Which the text holds, and why |
+|---|---|---|---|---|
+| `fire` | `embers` | 0.3 | 0 | built: "a brazier or a torch throws few; `campfire` and `bonfire` set it" (above) |
+| `smoke` | `rate` | 4 /s | 7 /s | built: the look lane's plume of widening puffs (`8fcf1661`); 4 was the old built-in's, which Sepulcra keeps in its own copy |
+| `steam` | `rate` | 6 /s (0.5..40) | 10 /s (1..40) | built, as above |
+| `sparks` | `rate`, `speed` | 18 /s (1..200), 3 m/s | 90 /s (1..400), 3.75 m/s | built: a shower of hot streaks (`8fcf1661`; the picture check had read the old sparks "like dust or insects"); 18 and 3 were the old built-in's |
+| `embers` | `rate`, `rise` | 5 /s, 0.8 m/s | 8 /s, 0.7 m/s | built, as above |
+| `blood_hit` | `amount` | 0.5 (0..1) | 1 (0..2) | built (the gore lane's) |
+
+The recommendation: **the code's numbers hold, and the first table gains a line under it** saying
+that its rows for these six entries are the design's first numbers and that "The table as built" is
+the current one (the doc test holds only that one). No number changes in code for this.
+
+### 4. The build list
+
+One coder an item. Each names its files, its tests and a fault to seed for each test (seen to fail,
+then put back, as every builder does). **What waits for what:** `m6-fx` is 584 commits behind the
+working line with three reviews' blockers open (survey 3); items that touch only
+`crates/specula-effectus` add little to the merge's conflicts, but **the fire's mend owed on `m6-fx`**
+(the lead, 2026-11-28: "the sheets scale with the fire's drawn radius", the fire at radius 0.03 and
+size 10) changes the same lines of `fire.rs` as items B and C, and **R8-C3 and R8-C5 are not filed on
+this branch**, so a test that holds a filed id to its file fails here for them.
+
+- **A. The schema** (`table.rs`: `Nature`, `Source`, `Arg.nature`, `Arg.source`, `Arg.range_from`,
+  `Default::Auto`, `Unit` `kW`, `K`, `kW/m2`, `Constant`, `Measure`, `Entry.constants`,
+  `Entry.measures`; `catalogue.rs`: the argument's line, `measures` and `sources` in the short answer,
+  the reasons under `full`, a `constants` page; every `entries/*.rs`: each argument's kind, with
+  `Unsourced` for every entry but `fire`, whose existing arguments get 2.1's sources; nothing of
+  `heat_release` or `flame_k` yet). Tests: (1) a physical argument has an SI unit or says it is a
+  physical ratio, a look argument has none (seed: give `radius` the unit `ratio`); (2) `fire`'s
+  `radius` line is exactly `radius m 0.16 (0.03..5) physical own` (seed: leave the kind out of the
+  line); (3) every entry's short answer stays under 3 KiB (exists; seed: print every source's reason
+  in the short answer); (4) the entries carrying `Unsourced` are exactly a listed set, which may only
+  shrink (seed: mark `fire`'s `smoke` `Unsourced`). **Before the merge: yes** (crate only, no filed
+  id it cites is missing).
+- **B. Fire's constants named** (`fire.rs`, `heat.rs`: 2.4's tables as `Constant`s, the composer
+  reading each from its constant; nothing drawn changes). Tests: (1) the golden hash of the table at
+  its defaults does not move (exists: `the_table_at_its_defaults_is_held_by_a_golden_hash`; seed:
+  `fire.flames.rate` 26 to 27); (2) a guard reads `fire.rs`'s composing functions and finds no
+  numeric literal but the listed guards (seed: write 26.0 back in place of the constant); (3) every
+  constant has a source other than `Unsourced` and a unit (seed: set one `Unsourced`). Depends on A.
+  **Waits** for the fire's mend on `m6-fx`, and for R8-C3 and R8-C5 on the branch (the merge, or the
+  lead bringing the research files across first: a question below).
+- **C. Fire's physical arguments and measures** (`fire.rs`: `heat_release` in place of `height`, its
+  `auto` default and the hold of `height_ratio`, `flame_k` and its colour formula, the measures of
+  2.3, `torch`'s alias; J12-2's blackbody rows (x, y by temperature, 800 to 30,000 K) as data in the
+  crate with their source, and R8-C5's sRGB-to-XYZ matrix; the tests that give fire a `height`:
+  the crate's `tests.rs` at lines 412, 1176, 1229, 1511 and 1538, and two in the engine,
+  `crates/specula/src/effectus.rs:721` and `effectus_compose.rs:694`). Tests: (1) the golden hash at the defaults
+  does not move (seed: take T_ref as 2,100 K, so the identity breaks); (2) the measures at filed
+  points: `flame_length` at 1,000 kW over 1 m is 2.625 m (ATF's 2.6, J11-4); `puffing_hz` at D 0.1,
+  0.3, 1, 3 and 10 m is R8-C3's table C3-1a to its printed 0.01 (4.74, 2.74, 1.50, 0.87, 0.47) (seed:
+  1.5 to 1.55); (3) Q_auto at the six radii of 2.2's table, to three digits (seed: s^0.8 to s^0.75);
+  (4) giving `heat_release` = Q_auto(radius) composes within one rounding step (0.001) of not giving
+  it, at every alias's radius (seed: drop the 1.02 D term in the inverse); (5) the library's colours'
+  locus temperatures are 2.2's (core 4,155, flame 2,128, ember 2,106 K, each within 5 K: the coder
+  recomputes and reports any difference rather than changing this text's numbers) (seed: swap two
+  rows of the matrix); (6) at `flame_k` 1,000 and 3,600 K no library stop is the rule's saturated red,
+  and the long corner test of the measured flash check runs over `flame_k`'s ends (seed: leave out
+  the hold); (7) a colour given is drawn as given at any `flame_k` (the per-stop rule's test, extended;
+  seed: shift a given colour too); (8) `height` given is refused, naming `heat_release` and its value
+  (seed: take `height` silently). Depends on A and B. **Waits** as B does, and **for the merge**:
+  it changes two engine files' tests, which the merge with the working line also touches.
+- **D. The document's numbers held to the code** (`tests/doc_table.rs`: a second generated table
+  between `<!-- effectus-numbers: fire begin -->` and its end marker: every argument with its kind
+  and source tag, every constant with its values, unit, law and tag, every measure with its formula
+  and tag; the hand tables of 2.1, 2.3 and 2.4 are replaced by it, and the reviewer reads the
+  generated table against this text; a filed id must name a file `docs/research/library/<id
+  prefix>-*.md`). Tests: (1) the document's numbers are the crate's (seed: change a constant's value
+  in code only); (2) a filed id with no file fails (seed: cite `J11-9`); (3) the generated table is
+  the crate's whole list (seed: delete one row from the document). Depends on A, and grows with B
+  and C. **Before the merge: with A**, its filed-id check passing for J11 and J12; it holds R8's once
+  they are on the branch.
+- **E. `effectus_get`'s `constants` and `cursor`** (`crates/specula/src/effectus_tools.rs`: the two
+  arguments with their limits in the schema, the page's ceiling, the existing tests of limits and
+  ceilings extended). Tests: the page is at most 8 KiB and `next_cursor` reaches every constant
+  (seed: drop the last page); an unknown key is still refused. Depends on A and B. **After the
+  merge** (an engine file; rule 15's limits; the tool registration lists other lanes add to).
+- **F. Chains of project effects** (`project.rs`, and the engine's reading of a project's effects):
+  only on the lead's word (questions). **After the merge.**
+
+### Questions for the lead, each with my recommendation
+
+1. **`height` goes and `heat_release` takes its place**, with `height` refused and the refusal giving
+   the heat release that draws the same flame. Recommended: yes. The other way (keep `height` as the
+   argument and report Q only as a measure) changes nothing drawn but leaves fire with no physical
+   input, which is what the owner asked for.
+2. **`flame_k` as an argument now, or as a measure only until the look lane's next picture check.**
+   It is the identity at its default (nothing drawn moves), keeps each colour's luminance (so a
+   general flash is not made by it), and the hold keeps its reds out of the flash rule; but every
+   corner of it is a new look nobody has judged. Recommended: an argument, with C's corner test, and
+   pictures at 1,000, 2,128 and 3,600 K checked by a model that did not take them before C is called
+   done.
+3. **The flame-height constant: 0.23 (the simplified form, matching Heskestad's 3.7 at 293 K air) or
+   0.235 (J11-4's first row).** Recommended: 0.23, for R8-C3's check; 0.235 printed beside it as a
+   comparison in `full`.
+4. **L₀ = 1 m is read from where the code puts the light, not measured from the flame drawn.**
+   Whether the drawn flame's height (the height reached half the time, as the experiments define
+   flame height: R8-C3 C3-2) should be held to `flame_length` by a test is a derivation of its own,
+   with an instrument (the particles' heights over time, in closed form), to be written as text
+   first. Recommended: yes, as a text item after C; until then the measure says the flame drawn is
+   the engine's own reading of the law.
+5. **Bring R8-C1 to R8-C5 (research files and their checks only) onto `m6-fx` ahead of its merge**,
+   so that B and D can be coded and their filed ids held before the merge. Recommended: yes, a
+   commit of new files only, which cannot conflict; B still waits for the fire's mend, and C for the
+   merge itself.
+6. **Chains of project effects (`from_file`, at most 4 deep).** Recommended: yes, after the merge, as
+   item F; it is the owner's generators within generators, for effects, and it is bounded.
+7. **The first table's six differing rows** (part 3): a line under that table pointing at the built
+   one. Recommended: yes; no code changes.
+
 ## Cosmetic and behaviour: designed apart, offered under one name
 
 **The line.** Anything an entry draws or plays is cosmetic: it is never hashed, never written
