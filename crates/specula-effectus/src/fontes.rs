@@ -71,15 +71,15 @@ fn more_part(p: &str) -> bool {
     !p.is_empty() && p.bytes().all(|c| c.is_ascii_digit() || c.is_ascii_uppercase())
 }
 
-/// How many further parts a file id may have.
-const MORE_PARTS: usize = usize::MAX;
+/// How many further parts a file id may have (`None`: any number).
+const MORE_PARTS: Option<usize> = None;
 
 /// Whether `s` is a file id by its form, `[A-Z][0-9]+(-[0-9A-Z]+)*`.
 pub fn is_file_id(s: &str) -> bool {
     let mut parts = s.split('-');
     parts.next().is_some_and(first_part) && {
         let rest: Vec<&str> = parts.collect();
-        rest.len() <= MORE_PARTS && rest.iter().all(|p| more_part(p))
+        MORE_PARTS.is_none_or(|m| rest.len() <= m) && rest.iter().all(|p| more_part(p))
     }
 }
 
@@ -97,7 +97,7 @@ pub fn file_id(name: &str) -> Option<&str> {
     }
     // The leading parts that can belong to an id.
     let mut k = 0;
-    while k < MORE_PARTS && k + 1 < parts.len() && more_part(parts[k + 1]) {
+    while MORE_PARTS.is_none_or(|m| k < m) && k + 1 < parts.len() && more_part(parts[k + 1]) {
         k += 1;
     }
     // The longest of those ids that is followed by `-` and a lower-case letter.
@@ -206,14 +206,14 @@ pub fn row_long_enough(row: &str) -> bool {
     row.split_whitespace().count() >= ROW_MIN_WORDS && row.chars().count() >= ROW_MIN_CHARS
 }
 
-fn refuse(file: &str, section: &str, row: &str, part: &'static str, files: Vec<String>, message: String) -> Refusal {
-    Refusal { file: file.into(), section: section.into(), row: row.into(), part, files, message }
+fn refuse(file: &str, section: &str, row: &str, part: &'static str, files: Vec<String>, message: String) -> Box<Refusal> {
+    Box::new(Refusal { file: file.into(), section: section.into(), row: row.into(), part, files, message })
 }
 
 /// Resolves a citation: `file`'s id names exactly one file of the library, which has its verify
 /// file beside it and a section `section`, in whose text `row` (when given) is the opening words of
 /// a table row's first cell, a list item or a bold phrase.
-pub fn resolve(lib: &Library, file: &str, section: &str, row: Option<&str>) -> Result<Resolved, Refusal> {
+pub fn resolve(lib: &Library, file: &str, section: &str, row: Option<&str>) -> Result<Resolved, Box<Refusal>> {
     let r = row.unwrap_or("");
     if !is_file_id(file) {
         return Err(refuse(file, section, r, "file", Vec::new(), format!("'{file}' is not a file id ([A-Z][0-9]+(-[0-9A-Z]+)*)")));
@@ -302,7 +302,7 @@ pub fn split_tag<'t>(names: &[String], tag: &'t str) -> (&'t str, &'t str) {
 }
 
 /// Resolves a tag (no row): its file and its section, by [`split_tag`] and [`resolve`].
-pub fn resolve_tag(lib: &Library, tag: &str) -> Result<Resolved, Refusal> {
+pub fn resolve_tag(lib: &Library, tag: &str) -> Result<Resolved, Box<Refusal>> {
     let (f, s) = split_tag(lib.names, tag);
     resolve(lib, f, s, None)
 }

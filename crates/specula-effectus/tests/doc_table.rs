@@ -132,7 +132,7 @@ fn every_filed_source_resolves_to_one_files_section_and_row() {
     let bad = unresolved(&lib);
     assert!(bad.is_empty(), "{}", bad.join("\n"));
     // At least one citation is checked (fire's radius means J11-4's Heskestad row).
-    let filed = entries().iter().flat_map(|e| args_of(e)).filter(|a| matches!(a.means, Some(Source::Filed { .. }))).count();
+    let filed = entries().iter().flat_map(args_of).filter(|a| matches!(a.means, Some(Source::Filed { .. }))).count();
     assert!(filed >= 1, "no argument cites a filed row");
 }
 
