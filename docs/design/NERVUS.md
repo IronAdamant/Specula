@@ -1878,6 +1878,27 @@ what the count gives, which covers the terms of second order.
   |e|²` (the dot product's error, then the quotient's relative error), so `|e| |t̂ − t*| ≤ 11u |f|`.
   Together `16u (|f| + |e|) < e_e`. ∎ No division by an edge's length survives: an edge of any
   length, 0 included, reads within `e_e`. The corners' regions are the edges' clamped ends.
+  **The underflow floor** (the engine's own, added in the build's fix round, rev-prox/1 finding 5;
+  `UNDERFLOW_FLOOR` in `proximus.rs`). The count above is of relative roundings only; below `2⁻¹⁰²²`
+  a product or a sum is rounded by up to `2⁻¹⁰⁷⁵` absolutely (a face of one point and a query 1e-200
+  m from it read `d̂ = 0` in `[−1.5e-323, 1e-323]`). So `e_e` is taken at least `2⁻⁵⁰⁰` m. *Why that
+  is enough:* where `e·e` underflows, `|e| < 2⁻⁵¹¹` (with `f32` corners only for `e = 0`, above), and
+  any `t` in `[0, 1]` reads within `|e|`; otherwise `f·e`, off by under `2⁻¹⁰⁷³`, moves `t̂` so that
+  the reading moves by under `2⁻¹⁰⁷³ / |e| ≤ 2⁻⁵⁶²`; `w·w`, off by under `2⁻¹⁰⁷²`, moves its root by
+  under `2⁻⁵³⁶`. Every reading is then within `2⁻⁵¹⁰` of Lemma E's, under the floor; `e·t`'s
+  subnormal products and `len_up`'s underflow are each at most about `2⁻¹⁰⁷⁴` or only shrink `e_e`'s
+  own term (the re-check, rev-prox/2). Above about `2⁻⁴⁵²` m (`2⁻⁴⁸ (|f| + |e|) ≥ 2⁻⁵⁰⁰`) the floor
+  moves nothing. The floor must be at least `2⁻⁵¹⁰`: a floor of `2⁻⁵⁶⁰` misses where `w·w` is
+  subnormal but not 0 (`a_distance_whose_square_is_subnormal_is_still_held`; where it is 0,
+  `a_distance_whose_square_underflows_is_still_held`). **The certified face takes the same floor on
+  its spread** (rev-prox/2, finding 1): with `f32` corners each component of `n` is an exact multiple
+  of `2⁻²⁹⁸`, so `|n| ≥ 2⁻²⁹⁸` for a face of any area; `n·f`'s subnormal products put it off by under
+  `2⁻¹⁰⁷³` beyond the count, so `d̂_T = |n̂·f| / |n̂|` by under `2⁻⁷⁷⁵`; a side test `ŝ_i` misjudged by
+  its own subnormal roundings puts the foot outside the face by under `2⁻⁹²⁴ + 2⁻⁷⁷⁵`, the most the
+  plane's distance can then differ from the face's. Both are far under the floor. Without it, a face
+  of `2⁻¹⁰` m tilted off the axes and 400 points a few `1e-308` m from its corner, each certified,
+  read 400 intervals that missed the distance by up to about `2⁻¹⁰⁵⁵` m
+  (`a_certified_reading_whose_products_underflow_is_still_held`).
 - **The face.** `n = (v₁ − v₀) × (v₂ − v₀)`, `Ñ = |(v₁ − v₀) ⊠ (v₂ − v₀)|`, and the face's shape number
   `κ = Ñ / (|n̂| − 2⁻⁵⁰ Ñ)` rounded up (`|n̂ − n| ≤ 8u Ñ < 2⁻⁵⁰ Ñ`), infinite where that denominator
   is not positive (the area not certified above 0); `κ ≥ 1`. **`κ` is the cross product's condition as it is
@@ -1906,7 +1927,10 @@ what the count gives, which covers the terms of second order.
   and the most it can be is the inradius `r_in = |n| / P ≤ |n| / (2ℓ)` (`P` the perimeter, at least
   twice the longest edge). For a side `i` not certified, `s_i ≤ ŝ_i + ε_i ≤ 2ε_i`, so `p` lies within
   `s_i / (|n| |v_{i+1} − v_i|) ≤ 2ε_i / (|n| |v_{i+1} − v_i|) ≤ 2⁻⁴⁶ κ |y − v_i|` of that side's line
-  (the `⊠` bound). ∎ Where the face test is not tried (`κ > κ₀`, a zero area included), `b_T = r̄ ≤
+  (the `⊠` bound). ∎ The per-side term is held by
+  `lemma_bs_per_side_term_holds_a_foot_inside_by_an_uncertified_side` (a sliver at `κ = 2¹⁹`, read
+  inside it by a side not certified: the term four bits smaller, `2⁻⁵⁰`, leaves `lo_T` above the
+  distance). Where the face test is not tried (`κ > κ₀`, a zero area included), `b_T = r̄ ≤
   2⁻²⁰ ℓ` (`Ñ ≤ √2 ℓ²`), under 2e-8 m on a 2 cm face; a face of zero area is the union of its edges
   and reads them within `e_e` (its `r_in` is 0).
 
@@ -1916,8 +1940,11 @@ face), and its edges are points of it: read by them it is never read nearer than
 at most `b_T` farther (`lo_T`). No division by its area is made.
 
 *The mesh:* `d̂ = min d̂_T` (ties to the lower face index: the face named), `dist(y, M) ∈ [min lo_T,
-min hi_T]`, and `η_M = max(min hi_T − d̂, d̂ − min lo_T) + ρ_A`, rounded up; under a micrometre for
-any point within a metre of a person's mesh. *The search* (a bucket grid of the triangles, each in
+min hi_T]`, and `η_M = max(min hi_T − d̂, d̂ − min lo_T)`, rounded up, for the point `y` as given
+(the module's `Nearest::eta`, which leaves `ρ_A` out: `proximus` is given `y`, never `o`); a caller
+that computed `y = A o` adds its own `ρ_A(o)` by name before using it as `η_M` (`dist(·, M)` is
+1-Lipschitz; part 2 does). Under a micrometre for any point within a metre of a person's mesh.
+*The search* (a bucket grid of the triangles, each in
 every bucket its box meets; shells of buckets about `y`'s): it stops at shell `k` only when `s_k (1 −
 2⁻²⁷) − 2⁻²⁷ ℓ_max > d̂` over the faces seen so far, `s_k` the least distance from `y` to the buckets
 past shell `k`, rounded down, `ℓ_max` the mesh's longest edge. *Why that holds:* a face not yet seen
@@ -1930,6 +1957,30 @@ The rounding of which bucket a face is put in is not counted above: **the review
 (round 2, not derived here, as this text does not say how a bucket's index is computed) is that it
 lies far inside the stop's `2⁻²⁷ ℓ_max` margin (the stop's terms leave about `2⁻²⁸ (s_k + ℓ_max)`
 beyond what the bound above needs).
+
+*As built* (`proximus.rs`; the build's fix round and the re-check, rev-prox/1 and rev-prox/2):
+
+- **The shell's pad.** The code takes `s_k = √(|o|² + (k g − pad)²)` rounded down, `g` the cell,
+  `o` the gap per axis from `y` to the grid's box, `pad = 2⁻²⁸ g` for the rounding of a cell index
+  (monotone in the coordinate). The pad is held by `a_face_just_past_the_querys_cell_is_found_within_the_pad`
+  (a query `2⁻³⁰` m inside its cell, the nearer face just past the boundary: the pad added in place
+  of subtracted stops after shell 0 with the wrong face).
+- **The margin is reached in `f64`.** A face read at an edge's clamped far end (`t = 1`, through
+  `(y − a) − (b − a)`) can read below the rounded-down gap to its own box (in the reviewer's 20,000
+  random draws 40 % did, by up to 5,400`u` relative). With another face's reading between the two, a
+  stop without its rounding term (`s_k > d̂`) passes that face over, and the grid names the other:
+  the two exact two-face meshes of `a_face_read_below_its_boxs_rounded_gap_is_still_found` are the
+  stop seed's catcher (`the_stop_counts_the_rounding_as_the_text_gives_it` holds the rule's
+  arithmetic directly).
+- **The search's bound.** The shells' loops are clamped to the grid and walk only planes and rows
+  that hold a cell of the shell, so they pass at most three times for each cell walked, and every
+  shell within the search's reach reads at least one cell
+  (`the_shell_is_the_chebyshev_shell_in_its_old_order_within_three_passes_a_cell`, against brute
+  force; `a_thin_grids_search_walks_no_more_than_its_steps_say`). A step is a cell read or a face
+  entry looked at; past `MOST_STEPS` (`2²⁴`) the reading is refused (`too_much_work`). So a reading
+  is at most `MOST_STEPS` steps and one face reading an entry, and its loops pass at most `3 ·
+  (MOST_STEPS + one shell)` times, a shell being at most `MOST_CELLS` (`2²²`) cells: after the
+  refusal no further cell is read, but the shell under way is walked to its end, uncounted.
 
 #### 2. The mesh at a node (build item 9, written out)
 
@@ -1948,6 +1999,8 @@ level (the level asked; another level is another call), each node gets, by what 
   nearest by distance, ties to the lower face index. For a crossing, the true point lies within its
   bound `e` (`node.surface`'s) of `at`, so the true distance is in `[d̂ − s_max e − η_M, d̂ + s_max e
   + η_M]`; for a joint, within the ball of its three readings' bounds; an asked point is exact.
+  Here **`η_M` is 8a.1's `eta` plus `ρ_A(o)` by name**, `o` the node's field-frame point (`at`, or
+  `point`): `Nearest::eta` leaves `ρ_A` out, as part 1 (c) says, and this item computed `A o`.
 - **The error along the ray** (a crossing only): the ray `c + t d` maps to the model line `A c + t
   A d`; its first hit on `M` from `t = 0` (a watertight test, so a hit on a shared edge or vertex is
   counted once) at `t_M`; the crossing lies at `t ∈ [lo, hi]`, so **the mesh stands `[t_M − hi, t_M
@@ -2191,7 +2244,9 @@ and item 14 is 8a.6. After round 2's review, 8a.2, 8a.3 and 8a.4 may be briefed:
 start after item 6, and 8a.4 after item 5**, both of which are being coded from 2026-12-10; 8a.5
 and 8a.6 after round 2's fixes (made, and read by the lead from the diff).
 
-- **8a.1 `proximus`: the nearest point on a mesh.** New
+- **8a.1 `proximus`: the nearest point on a mesh.** *Status:* built; reviewed (`rev-prox/1`),
+  fixed, re-checked (`rev-prox/2`: merge after named fixes), those made by a finisher and not
+  re-reviewed. New
   `crates/specula-model/src/nervus/proximus.rs` (declared in `nervus.rs`) and its tests: the closest
   point of a triangle in `f64` (by its seven regions, decided as the least of candidates), its
   interval and `η_M` as part 1 (c) derives them (Lemmas E and B; `κ₀ = 2²⁰`; a face of zero or
@@ -2211,8 +2266,12 @@ and 8a.6 after round 2's fixes (made, and read by the lead from the diff).
   bounds: `lo_T` at most that bound); a ray through a shared edge and
   through a vertex hits once; a closed ball's winding 1 inside and 0 outside; two balls one inside
   the other wound alike, wrapped 2 times inside the inner; a ball wound inside out, wrapped −1 times
-  inside; `by_winding`'s pinned answers unchanged. *Seeds:* the search stops one shell early, or
-  without its rounding term (caught by a long thin triangle across buckets, against brute force); an
+  inside; `by_winding`'s pinned answers unchanged. *Seeds:* the search stops one shell early
+  (caught by a long thin triangle across buckets, against brute force; that this seed is caught was
+  checked by neither review); the search stops without its rounding term (caught not by the long
+  thin triangle but by a face read at an edge's clamped far end below the rounded-down gap to its
+  own box, another face's reading between: the two exact meshes of
+  `a_face_read_below_its_boxs_rounded_gap_is_still_found`, part 1 (c), "As built"); an
   edge region taken as a vertex region (caught by the ball's closed form); `b_T` dropped from `lo_T`
   (caught by the sliver at its incentre: `lo_T` above 0); the winding's sign flipped
   (caught by the ball: −1 inside); a wrapped 2 judged inside (caught by the nested balls); the edge
