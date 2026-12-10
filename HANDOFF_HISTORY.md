@@ -3814,3 +3814,71 @@ Seen in pictures and not looked into: red slivers in clay under `grave_rock`, a 
 `statue_mourner`'s head, one loose piece of the fidelity skeleton
 (`gallery-full/part4/mesher/NOTES.md`).
 
+
+# The first bullet of "Right now" as it stood at the pause of 2026-12-09
+
+Replaced on 2026-12-10, when the owner resumed the work; the rest of that section stayed on the page.
+
+## Right now (2026-12-09: paused at the owner's word)
+
+- **Nothing is running:** no agent, no build, no engine. **To resume: the owner says when, and how
+  many agents** (it was two; three before that). The owner watches the usage meter and advises:
+  the lead does not ask for readings, and no agent is shown a count of what it has left (models
+  shown how near a cap they are make mistakes over it; a limit is kept from outside the agent).
+  Then start at "Next, in order" below.
+
+# The mesher's bullet of "Right now" as it stood until 2026-12-10, when the owner reopened it
+
+  - *The mesher is parked* (2026-12-05: "We will return to it eventually, but we need to get to
+    work on building everything else"): no mesher work of any kind, the outline pass (`m6-ora`)
+    and the proof lane's mesher (`m6-probatio`) included, until the owner reopens it, and that
+    only after the nodes, the numbers, the features and the skin work (2026-12-07). A comparison
+    with today's mesher is a number to report, never a reason to build a replacement.
+
+# What the page of 2026-12-10 dropped that evening, word for word
+
+The first wave's list of "Right now", the machine's line of that morning, and the decided notes that closed "Open owner decisions":
+
+What still limits
+  a wave: the machine's memory (the page file), drive C: (49 GB free that morning, so new
+  worktrees go on D:), one builder a worktree, and the gate, which runs one at a time on the
+  working line. **The first wave, from `1f7be6d1`** (each agent's report is in its scratch
+  folder under `C:/lv/lanes/`; none is merged until a model that wrote none of it says so):
+  - the lips coded, item 1 below (`C:/sl-homo`, `m6-homo`; `homo/58`);
+  - the skin's build item 2, the widths and the map read on the field (`C:/sl-nerv3`, a new
+    branch `m6-cutis`; `cutis/1`);
+  - the brow's own rule as text (`D:/sl-brow`, `m6-supercilium`; `brow/1`) and the toes' joints
+    as text (`D:/sl-toes`, `m6-digiti`; `digiti/1`), each to be reviewed before it is coded;
+  - two reviews owed: section 11's lips, chin, B12 and grid parts as text (`rev-nerv4/22`), and
+    the head gauge's fix round with the fingers' depths as code (`rev-nerv4/23`), in the
+    detached worktrees `D:/sl-rev` and `D:/sl-rev2`;
+  - a read-only survey of the six unmerged lanes and the hardening slice's list
+    (`survey/1/REPORT.md`), from which the fix rounds of item 6 are briefed.
+  The lead's reading of "resume everything" (the lead's, not the owner's words): the order
+  below, with item 6's independent lanes run beside the person's work; the mesher stays parked.
+
+- Since 2026-12-10: `C:/sl-nerv3` holds the skin's lane (`m6-cutis`; its old branch
+  `m6-nervus3` is merged), and on D: are `D:/sl-brow` (`m6-supercilium`), `D:/sl-toes`
+  (`m6-digiti`) and the reviewers' detached `D:/sl-rev` and `D:/sl-rev2`. `C:/sf-una/target`
+  alone is 146 GB; removing it is the owner's to say.
+
+(Whether the sculpt mesher may be mended where a sheet is thinner than a cell, though it
+moves the meshes of three approved props (`grave_rock`, `statue_angel`, `statue_mourner`)
+and three of the fidelity set by a few triangles each, was decided on 2026-11-20: "You can
+mend the mesher. Yes it'll take long but the fix needs to be now." A fresh agent is making
+the mend (`.swarmwork/m6/part4/mesher/brief.md`), with the six shown before and after in
+the engine and checked by a model that did not take the pictures.)
+
+(An empty folder a reviewer made by mistake, `C:\sr-k2t`, was removed on 2026-11-20 at the
+owner's word. The reviewer had been refused the permission and asked the lead to do it; the
+lead does not do for an agent what the agent was refused, so it waited for the owner.)
+
+(How long the silhouette measure of shape language is chased was decided on 2026-11-20: the
+rounds go on, recorded at the top of this page.)
+(Whether the two reviews an interrupt stopped are run again was decided on 2026-11-20: they
+are, recorded at the top of this page with the owner's word on removals.)
+(What shape language should become was decided on 2026-11-19: both a fourth silhouette
+measure and the measure from the recipe, recorded at the top of this page.)
+(The reference pictures' place was decided on 2026-11-17: a public repository of
+their own, [specula-imagines](https://github.com/IronAdamant/specula-imagines); the three before it were answered on 2026-11-16. Both are
+recorded at the top of this page.)

@@ -919,7 +919,7 @@ fn the_lips_and_p18_over_review_4s_grid() {
 /// derived", part 6: `σ` from 0.815505 to 1.180868; 0.848812 to 1.162134, and each joint's depth
 /// over the grid as the text's table prints it; every relation of part 5 holds (none refused).
 #[test]
-#[ignore = "about 4 minutes, as the face's sweep above: each of 4,476 bodies is made and its plan emitted; run with --include-ignored"]
+#[ignore = "about 15 minutes (915 s measured on 2026-12-10 with other builds running, after the depths became a table; 3,537 s before): each of 4,476 bodies is made and its plan emitted; run with --include-ignored"]
 fn the_fingers_emit_over_review_4s_grid() {
     use specula_model::nervus::{planum, sectio::Skeleton, vinculum};
     let grid = review_grid();

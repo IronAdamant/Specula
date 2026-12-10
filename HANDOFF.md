@@ -2,24 +2,56 @@
 
 Notes from Claude (Fable 5.2 since 2026-11-12) to whoever picks up Specula next, most likely a new
 Claude conversation with no memory of the earlier ones. This page is **current state and what's
-next** only. Last updated **2026-12-09**.
+next** only. Last updated **2026-12-10**.
 
 **The full record is [HANDOFF_HISTORY.md](HANDOFF_HISTORY.md)**, in two parts: this page as it
 stood on 2026-11-21 (the owner's words by date, how M3 to M5 ran, the measured baselines), and its
 current-state sections as they stood on 2026-12-09 (every lane, review round, merge and gate of
-M6 part 4 from 2026-11-21 on, and the comparison against a plain build). It is not loaded into a
+M6 part 4 from 2026-11-21 on, and the comparison against a plain build); what this page drops
+since then is added at its end, by date. It is not loaded into a
 session; open the part you need, by date. Older history is in [CHANGELOG.md](CHANGELOG.md). The
 page is cut when it grows, because it is read in full at the start of every session: at 228 KB on
 2026-11-21 and at 151 KB on 2026-12-09. **Keep it under about 60 KB: when a new day's state is
 written, the day before goes to the history file, word for word.**
 
-## Right now (2026-12-09: paused at the owner's word)
+## Right now (2026-12-10: resumed at the owner's word)
 
-- **Nothing is running:** no agent, no build, no engine. **To resume: the owner says when, and how
-  many agents** (it was two; three before that). The owner watches the usage meter and advises:
-  the lead does not ask for readings, and no agent is shown a count of what it has left (models
-  shown how near a cap they are make mistakes over it; a limit is kept from outside the agent).
-  Then start at "Next, in order" below.
+- **Resumed on 2026-12-10** ("Resume everything, and limit of 2 agents are lifted"): no cap on
+  how many agents run at once. The owner watches the usage meter and advises: the lead does not
+  ask for readings, and no agent is shown a count of what it has left (models shown how near a
+  cap they are make mistakes over it; a limit is kept from outside the agent). What still limits
+  a wave: the machine's memory (a commit limit of about 35.6 GB; the page file is the owner's
+  to set), one builder a worktree, and the gate, which runs one at a time on the working line.
+  **Where the wave stands, 23:00 on 2026-12-10** (each report is in the scratch folder named,
+  under `C:/lv/lanes/`; nothing merges until a model that wrote none of it says so):
+  - *merged, not gated:* the fingers' cost fix (`m6-manus-celer`, `b9165cf0`: the depths from a
+    typed table, the grid test 915 s where it took 3,537; review 23's second-round texts owed);
+  - *the person:* the lips in review (`rev-homo/58`; clippy fails on three test lines); the
+    toes' joints, item 24b, coded (`m6-digiti`, `D:/sl-toes`, `61bcac24`) and in review
+    (`rev-digiti/2`; the text's `R` has a sign error); the brow's rule, BR7, being coded
+    (`m6-supercilium`, `D:/sl-brow`); the skin's widths (`homo/junctura.rs`): the code's fix
+    round (`m6-cutis`, `C:/sl-nerv3`, `ac021bc0`) reviewed (`rev-cutis/3`), and J1 to J9's text
+    after three reviews (`m6-cutis-textus`, `C:/sl-cutx`, `a38e46c7`; the last ten fixes read by
+    the lead only): 2c-1 (the whole line, no labels) being coded, then 2b and 2c-2 (labels);
+  - *the mesh's faults measured before any mesher code* (NERVUS section 8a; text on `m6-nexus`,
+    `C:/sl-nexus`, corrections owed after the three reviews): item 5, one face's verdict
+    (`m6-inversa`, `C:/sl-inv`, `42798a71`), in review; item 6, distances at the nodes
+    (`m6-vinculum`, `C:/sl-vinc`, `bc137b7d`), in its last batch; 8a.1, the nearest point
+    (`m6-proximus`, `C:/sl-prox`, `5aa3f594`), in review (`rev-prox/1`);
+  - *effects as numbers* (EFFECTUS.md; branches cut from `m6-fx`): the schema's items A and D
+    (`m6-fx-numeri`, `C:/sl-fxnum`, `4b06e508`) reviewed "merge after these fixes"
+    (`rev-fxnum/3`), the eleven with a finisher; lightning's text (`m6-fx-fulgur`,
+    `C:/sl-fxnum2`, `34f0e871`) after five reviews: L1 and L2 "build from it", L3a and L5a
+    after round 6's eight minor fixes (read by the lead only), L3b and L5b after those; L2
+    coded (`m6-fx-l2`, `C:/sl-fxl2`, `fe64aced`), in review. **Both lightning entries stay
+    refused until the flash governor exists and a line's drawn width follows its live
+    length** (review 5: 1.5 to 96 screens of overdraw otherwise). Wind's fix round is owed;
+  - *fix rounds:* machines (`m6-machina`: the review's four fixes and the slip limit made, the
+    last batch running); trees (`m6-arbor`: the last batch, one model test failing, not yet
+    named); the shape library (`m6-formae5`: findings 1, 2, 3 and 7 with a builder; 4, 5, 6, 8
+    and 10 next); Elementa in the engine (`m6-elementa-engine`: slice 9 not committed); `m6-fx`
+    and `m6-margo` not started (builds in `C:/tg/` and `D:/tg/`);
+  - *surveys:* `survey/1` (the unmerged lanes, the hardening list), `survey/2`, `survey/3`.
 - **Where the line is.** Pushed five times on 2026-12-09 at the owner's word; the fifth push
   carries this line, so `origin/main` is the commit that holds it unless `git log origin/main..`
   shows more. The working line is `m6-una` (worktree `C:/sf-una`); the main checkout's
@@ -27,18 +59,39 @@ written, the day before goes to the history file, word for word.**
   itself). The last full gate passed on `7be43bf4` (4,513 tests); the texts after it passed the
   sized gate (`3a03cdf5`, `4eae7473`, `2f7e6bf1`), and so did this page's cut with the agents'
   definitions and AGENTS.md's "Agent tools" (`c3bf896f`: the workspace's tests once and clippy,
-  4,513 tests). The live checks were last run whole on 2026-11-21 (71 of 72), and in part since.
+  4,513 tests). Since the fifth push the line carries `64887d10`, a research file's correction
+  (`157e121c`), the first code merge (`b9165cf0`) and this page's commits: not pushed, and not
+  gated (the full gate is owed, and runs when the wave's builds leave it the memory). The live
+  checks were last run whole on 2026-11-21 (71 of 72), and in part since.
 - **The direction, in the owner's words** (each by date in the history file).
   - *What is being built:* the libraries and the rest of part 4 ("do not push into part 5. I want
     libraries set up", 2026-11-27); "maths as focus for all of this. Generator on generator,
     libraries and all that" (2026-12-06). The measuring against a plain build ended on 2026-11-24
     (about two to three times a plain build on jobs of that size, cheaper on one:
     [LEVERAGE.md](docs/design/LEVERAGE.md)).
-  - *The mesher is parked* (2026-12-05: "We will return to it eventually, but we need to get to
-    work on building everything else"): no mesher work of any kind, the outline pass (`m6-ora`)
-    and the proof lane's mesher (`m6-probatio`) included, until the owner reopens it, and that
-    only after the nodes, the numbers, the features and the skin work (2026-12-07). A comparison
-    with today's mesher is a number to report, never a reason to build a replacement.
+  - *The mesher is reopened, on a condition* (2026-12-10, evening: "Feel free to also work on
+    mesh again, so long as you have nodes and numbers in place"; then: "Proceed. The point is
+    both animation skeleton and nodes need to be one with the mesh, as well as with each other,
+    and using numbers to easily generate models and then animate them"). It was parked from
+    2026-12-05 (that bullet is in the history file). The lead's reading: mesh work starts from
+    faults the instruments locate and size, as text first; the skin's binding and the rig are
+    the same line of work. The survey: `C:/lv/lanes/survey/2/REPORT.md`.
+  - *Effects as numbers* (2026-12-10: "Good to see it in code but also. I'd like you to use
+    numbers as well so you have something to generate them in the near future as well for any
+    games, not just for me but for other people too"). Each effect is a named thing with a
+    table of named numbers (unit, range, default, source), reached by name as the shapes are
+    (the lead's reading, confirmed by the owner; the physical values are worked out and
+    labelled). Part of `m6-fx`'s rounds. A survey: `C:/lv/lanes/survey/3/REPORT.md`.
+    Lightning, the same day: "a temporary line would be linked between a caster and a
+    character, or from the sky to the ground ... the appearance would be random during it's
+    lifetime"; "from a lightning gun to strike at targets, or ... from sky to ground, or ... 2
+    wizards battling each other"; it "doesn't need to be shown striking in the same place,
+    maybe in general direction" (the lead's reading: where it lands is a number, 0 for always
+    on its target).
+  - *The process, from the skeleton* (2026-12-10: "start from skeleton then have mesh around
+    it, then have shapes linked, and so you can easily animate each models. We're not just
+    making this repeatable, but also easily generatable"; shapes linked: detail and attached
+    forms hung on the skeleton's nodes, confirmed).
   - *The mesh tied to the numbers* (2026-12-06: "link the mesh with the numbers and make sure
     they're accurate and in one"): named nodes carry the numbers, a style is a change of numbers
     at the same nodes, and it is an instrument that changes nothing about how a mesh is made. The
@@ -125,7 +178,9 @@ written, the day before goes to the history file, word for word.**
   (request 5) and the fingers' girths (request 6) stay unresolved until it answers.
 - **Branches not merged, each in a worktree of its own** (state and reviews by lane in the
   history file; none is touched without the owner's order of work reaching it): `m6-ora`
-  (`C:/sl-ora`) and `m6-probatio` (`C:/sl-prob`), parked with the mesher; `m6-formae5`
+  (`C:/sl-ora`: never reviewed, its numbers older than the turned-face mends) and
+  `m6-probatio` (`C:/sl-prob`: its default cutting refuted by its own review 4), neither to
+  merge as it stands; `m6-formae5`
   (`C:/sl-f4b`, review "do not merge"); `m6-elementa-engine` (`C:/sl-elem6`, "do not merge");
   `m6-fx` (`C:/sl-fx`), with `m6-effectus-look` (`C:/sl-fxlook`) and `m6-scintilla2`
   (`C:/sl-scin`) joined into it; `m6-arbor` (`C:/sl-tree`); `m6-margo` (`C:/sl-edge`);
@@ -257,6 +312,10 @@ ROADMAP M6 has the fourteen parts and their order; nothing in it may be cut and 
   `m6-una` by a fast-forward. Claude Code is opened here, so the agents' definitions and the
   instruction files it loads are this checkout's.
 - `C:/sf-una`: the working line's worktree (`m6-una`): commits, merges and the gate happen here.
+- Since 2026-12-10: thirteen old `target` folders on C: were removed at the owner's word (C:
+  342 GB free; D: about 100 GB and falling), so new lanes are on C: again and build into
+  `C:/tg/<lane>`. The day's worktrees are named under "Right now". `C:/sf-una/target` alone is
+  146 GB; removing it is the owner's to say.
 - `C:/sl-homo` (`m6-homo`): the person's lane, level with the working line. The unmerged lanes'
   worktrees are listed under "Right now".
 - Merged and removable when the owner is at the machine: `C:/sf-formae` (`m6-formae`),
@@ -592,27 +651,6 @@ name, with a new run offered); `--rules lex` refused for elemental content until
 ported to Lex; the HUD's placeholder strings, charge meter and gamepad picks for nine stones; the
 flash governor before lightning is shown to a person; the engine's tests that read Sepulcra's
 assets; the grass budget.
-
-(Whether the sculpt mesher may be mended where a sheet is thinner than a cell, though it
-moves the meshes of three approved props (`grave_rock`, `statue_angel`, `statue_mourner`)
-and three of the fidelity set by a few triangles each, was decided on 2026-11-20: "You can
-mend the mesher. Yes it'll take long but the fix needs to be now." A fresh agent is making
-the mend (`.swarmwork/m6/part4/mesher/brief.md`), with the six shown before and after in
-the engine and checked by a model that did not take the pictures.)
-
-(An empty folder a reviewer made by mistake, `C:\sr-k2t`, was removed on 2026-11-20 at the
-owner's word. The reviewer had been refused the permission and asked the lead to do it; the
-lead does not do for an agent what the agent was refused, so it waited for the owner.)
-
-(How long the silhouette measure of shape language is chased was decided on 2026-11-20: the
-rounds go on, recorded at the top of this page.)
-(Whether the two reviews an interrupt stopped are run again was decided on 2026-11-20: they
-are, recorded at the top of this page with the owner's word on removals.)
-(What shape language should become was decided on 2026-11-19: both a fourth silhouette
-measure and the measure from the recipe, recorded at the top of this page.)
-(The reference pictures' place was decided on 2026-11-17: a public repository of
-their own, [specula-imagines](https://github.com/IronAdamant/specula-imagines); the three before it were answered on 2026-11-16. Both are
-recorded at the top of this page.)
 
 ## Claude's opinions and thoughts
 
