@@ -500,7 +500,7 @@ fn the_slowest_roll_of_the_largest_rig_is_one_the_anim_library_generates() {
 #[test]
 fn every_roll_the_plan_writes_is_keyed_48_times_a_turn() {
     use crate::plans::wheeled::{keys_a_turn_rate, DEFAULT_RATE_MOST, KEYS_A_TURN, MAX_RATE};
-    assert_eq!((DEFAULT_RATE_MOST as f32, MAX_RATE as f32), (specula_anim::gen::DEFAULT_RATE_MOST, specula_anim::gen::MAX_RATE), "the plan's copies of the anim library's rates");
+    assert_eq!((DEFAULT_RATE_MOST as f32, MAX_RATE as f32, KEYS_A_TURN as f32), (specula_anim::gen::DEFAULT_RATE_MOST, specula_anim::gen::MAX_RATE, specula_anim::gen::KEYS_A_TURN), "the plan's copies of the anim library's rates");
     let style = Style::parse(STYLE).unwrap();
     let mut said = 0;
     for (end, numbers) in [("least", every(&|n| n.range[0])), ("most", every(&|n| n.range[1]))] {
@@ -527,6 +527,15 @@ fn every_roll_the_plan_writes_is_keyed_48_times_a_turn() {
     // (At the shortest roll the rate is the anim library's most: 48 keys in 0.05 s.)
     assert_eq!(keys_a_turn_rate(0.05), Some(MAX_RATE));
     assert_eq!(keys_a_turn_rate(0.4), None);
+    // The anim library's own rule, by which its `mechanism` generator keys a spec with no `rate`
+    // (this crate does not depend on the anim library, so the plan keeps a copy): for one turn,
+    // the same rate at every duration the plan writes, 0.05 s to 60 s by the ratio's step near
+    // the turn and by tenths past it.
+    let mut durations: Vec<f64> = (500..6000).map(|k| f64::from(k) * 1e-4).collect();
+    durations.extend((6..=600).map(|k| f64::from(k) * 0.1));
+    for d in durations {
+        assert_eq!(keys_a_turn_rate(d), specula_anim::gen::keys_a_turn_rate(1.0, d), "a roll of {d} s");
+    }
 }
 
 /// The axles an option's word names.

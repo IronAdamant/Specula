@@ -138,6 +138,9 @@ pub struct Clip {
     pub curves: Vec<Curve>,
     /// Sorted by time (stable).
     pub events: Vec<Event>,
+    /// What the generator that made the clip says about how it made it (a rate held under what a
+    /// part needed): not part of the clip's data, nor of its JSON; `rolling` repeats it.
+    pub notes: Vec<String>,
 }
 
 impl Keys {
@@ -374,7 +377,7 @@ impl Clip {
             Some(other) => return Err(err(&o.at("loop"), AnimErrorCode::UnknownName, format!("unknown loop mode '{other}' (once, loop, ping_pong)"))),
         };
         let distance = o.num("distance", 0.0, 0.0, 1000.0)?;
-        let mut clip = Clip { name, duration, looping, distance, tracks: Vec::new(), curves: Vec::new(), events: Vec::new() };
+        let mut clip = Clip { name, duration, looping, distance, tracks: Vec::new(), curves: Vec::new(), events: Vec::new(), notes: Vec::new() };
         if let Some(items) = o.arr("tracks")? {
             if items.len() > MAX_TRACKS {
                 return Err(err(&o.at("tracks"), AnimErrorCode::Limit, format!("{} tracks; at most {MAX_TRACKS}", items.len())).with_numbers(items.len() as f64, MAX_TRACKS as f64));

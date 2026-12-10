@@ -78,6 +78,22 @@ pub const DEFAULT_RATE_MOST: f32 = 120.0;
 /// bounds the work is [`MAX_CLIP_WORK`], not the rate; the clip format has no rate of its own
 /// (its keys are times, increasing, at most `clip::MAX_KEYS` a track).
 pub const MAX_RATE: f32 = 960.0;
+/// The least keys a turn a turning part is keyed at by default (EXEMPLARIA.md, stage M): a roll
+/// keyed under about 48 keys a turn slips between its keys as it is played, and `rolling` reads
+/// it.
+pub const KEYS_A_TURN: f32 = 48.0;
+
+/// The rate (keys a second) that keys a part making `turns` turns in `duration` seconds at least
+/// [`KEYS_A_TURN`] times a turn, where the default rate (48 keys over the clip, at least 30 and
+/// at most [`DEFAULT_RATE_MOST`] a second) keys it fewer: [`KEYS_A_TURN`] a turn, rounded up to a
+/// ten-thousandth, at most [`MAX_RATE`]; `None` where the default already keys it so. The
+/// `mechanism` generator keys its fastest wheel by it when no `rate` is given, and the wheeled
+/// plan (specula-exemplaria) says the rate of its one-turn rolls by it.
+pub fn keys_a_turn_rate(turns: f64, duration: f64) -> Option<f64> {
+    let wanted = f64::from(KEYS_A_TURN) * turns / duration;
+    let default = (48.0 / duration).clamp(30.0, f64::from(DEFAULT_RATE_MOST));
+    (wanted > default).then(|| (specula_core::dmath::ceil_f64(wanted * 1e4) / 1e4).min(f64::from(MAX_RATE)))
+}
 
 use specula_model::rig::MAX_BONES;
 
@@ -577,8 +593,6 @@ fn generate_inner(spec: &Json, skel: &Skeleton, set: Option<&AnimSet>) -> Result
         (None, None) if kind == "pose" => 1.0,
         (None, None) => return Err(err("duration", AnimErrorCode::MissingField, "missing \"duration\"")),
     };
-    // At least 48 keys per clip, so fast cycles (a 0.5 s sprint) stay smooth and planted.
-    let rate = o.num("rate", (48.0 / duration).clamp(30.0, DEFAULT_RATE_MOST), 4.0, MAX_RATE)?;
     let default_loop = match source {
         Some((set, id)) => set.clip(id).looping,
         None if matches!(kind, "gait" | "idle" | "hover" | "wobble" | "pose" | "breathe" | "mechanism") => LoopMode::Loop,
@@ -591,7 +605,32 @@ fn generate_inner(spec: &Json, skel: &Skeleton, set: Option<&AnimSet>) -> Result
         Some("ping_pong") => LoopMode::PingPong,
         Some(other) => return Err(err("loop", AnimErrorCode::UnknownName, format!("unknown loop mode '{other}'"))),
     };
+    // At least 48 keys per clip, so fast cycles (a 0.5 s sprint) stay smooth and planted; a
+    // mechanism with no `rate` keys its fastest wheel at least KEYS_A_TURN times a turn (a roll
+    // keyed under that slips between its keys as it is played, and `rolling` reads it), up to
+    // MAX_RATE, and says so where MAX_RATE holds it under.
+    let mut notes = Vec::new();
+    let given = o.get("rate").is_some();
+    let mut default_rate = (48.0 / duration).clamp(30.0, DEFAULT_RATE_MOST);
+    if kind == "mechanism" && !given {
+        if let Some(turns) = mechanism::turns_most(spec, looping == LoopMode::Loop) {
+            if let Some(hz) = keys_a_turn_rate(turns, f64::from(duration)) {
+                default_rate = hz as f32;
+            }
+            let wanted = f64::from(KEYS_A_TURN) * turns / f64::from(duration);
+            if wanted > f64::from(MAX_RATE) {
+                notes.push(format!("keyed {MAX_RATE} times a second, the most a generator keys: its fastest wheel makes {turns:.3} turns in {duration} s, so {:.1} keys a turn, under the {KEYS_A_TURN} under which `rolling` reads the slip between keys (fewer turns or a longer clip)", f64::from(MAX_RATE) * f64::from(duration) / turns));
+            }
+        }
+    }
+    let rate = o.num("rate", default_rate, 4.0, MAX_RATE)?;
     let n = (specula_core::dmath::round(duration * rate) as usize).max(2);
+    // A track holds at most clip::MAX_KEYS keys: refused here, by the spec's own names, before
+    // anything is generated.
+    if n + 1 > crate::clip::MAX_KEYS {
+        let at = if given { "rate" } else { "duration" };
+        return Err(err(at, AnimErrorCode::Limit, format!("{} keys a track at {rate} keys a second over {duration} s; at most {}: a lower \"rate\" or a shorter \"duration\"", n + 1, crate::clip::MAX_KEYS)).with_numbers((n + 1) as f64, crate::clip::MAX_KEYS as f64));
+    }
     // Generation work is bounded before any of it is done (it runs on whatever thread loads the
     // set, the engine's included).
     let work = (n as u64 + 1) * skel.len() as u64;
@@ -656,6 +695,7 @@ fn generate_inner(spec: &Json, skel: &Skeleton, set: Option<&AnimSet>) -> Result
         tracks: bake(skel, &times, &out.frames),
         curves: out.curves,
         events: out.events,
+        notes,
     };
     clip.sort_events();
     clip.validate()?;

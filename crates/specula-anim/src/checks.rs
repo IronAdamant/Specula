@@ -957,6 +957,8 @@ pub fn check_rolling(set: &AnimSet, rig: &str, id: ClipId, rules: &MotionRules) 
         out.skipped.push("rolling: no wheels (bones named wheel*)".into());
         return out;
     }
+    // What its generator said about its keys (a rate held under what its wheels needed).
+    out.notes.extend(clip.notes.iter().map(|n| format!("rolling: clip '{}' {n}", clip.name)));
     let v = if set.bound(id).root_t.is_some() { 0.0 } else { clip.speed() };
     let n = frames_for(clip.duration, rules.sample_hz);
     let dt = clip.duration / n as f32;

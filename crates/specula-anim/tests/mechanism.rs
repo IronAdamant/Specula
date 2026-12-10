@@ -571,3 +571,46 @@ fn a_root_far_from_the_origin_raises_the_limit_by_its_precision_and_says_so() {
         assert!(c.passed && detail_of(c, "precision_cm_s") < 0.0125 * ROLLING_CM_S && rep.notes.is_empty(), "root {root}: {rep:?}");
     }
 }
+
+/// A mechanism with no `rate` keys its fastest wheel at least 48 times a turn (review
+/// rev-machina/3, finding 3: 10 turns of a 0.3 m wheel in 2 s were keyed 6 times a turn by the
+/// default rate and slid 41 cm/s; in 1.1 s, 4.8 times and 106 cm/s), by the rate the wheeled
+/// plan says for its own rolls (`gen::keys_a_turn_rate`). Where `MAX_RATE` holds a roll under 48
+/// a turn (30 turns in a second: 32 a turn at 960 a second), the clip and `rolling` say so.
+#[test]
+fn a_mechanism_with_no_rate_keys_its_fastest_wheel_48_times_a_turn() {
+    let rules = MotionRules::default();
+    for dur in [2.0f32, 1.1] {
+        let dist = 10.0 * std::f32::consts::TAU * 0.3;
+        let set = set_with(&format!(r#"{{ "name": "roll", "kind": "mechanism", "duration": {dur}, "loop": "once", "distance": {dist}, "wheels": {WHEELS} }}"#)).unwrap();
+        let id = set.id("roll").unwrap();
+        let c = check_rolling(&set, "cart", id, &rules).checks[0].clone();
+        let k = detail_of(&c, "keys_per_turn_least");
+        assert!(c.passed && (48.0 - 1e-3..49.0).contains(&k), "10 turns in {dur} s: {c:?}");
+        assert!(set.clip(id).notes.is_empty(), "{:?}", set.clip(id).notes);
+    }
+    assert_eq!(specula_anim::gen::keys_a_turn_rate(10.0, 2.0), Some(240.0));
+    assert_eq!(specula_anim::gen::keys_a_turn_rate(1.0, 1.1), None);
+    let dist = 30.0 * std::f32::consts::TAU * 0.3;
+    let set = set_with(&format!(r#"{{ "name": "roll", "kind": "mechanism", "duration": 1.0, "loop": "once", "distance": {dist}, "wheels": {WHEELS} }}"#)).unwrap();
+    let id = set.id("roll").unwrap();
+    assert!(set.clip(id).notes.iter().any(|n| n.starts_with("keyed 960 times a second")), "{:?}", set.clip(id).notes);
+    let r = check_rolling(&set, "cart", id, &rules);
+    assert!((detail_of(&r.checks[0], "keys_per_turn_least") - 32.0).abs() < 0.1, "{r:?}");
+    assert!(r.notes.iter().any(|n| n.starts_with("rolling: clip 'roll' keyed 960 times a second")), "{r:?}");
+}
+
+/// A rate that would make more keys than a track holds (`clip::MAX_KEYS`, 8,192) is refused at
+/// the spec, by `rate` and the duration, before anything is generated (review rev-machina/3,
+/// finding 4: a two-bone rig at rate 960 for 10 s, inside the work limit, was generated and then
+/// refused under `clips[0].tracks[0].times`, a path the spec does not have).
+#[test]
+fn a_rate_that_makes_too_many_keys_is_refused_at_the_spec() {
+    let b = |name: &str, parent: Option<usize>, head: [f32; 3], tail: [f32; 3]| Bone { name: name.into(), parent, head, tail };
+    let rig = Rig { bones: vec![b("root", None, [0.0; 3], [0.0, 0.1, 0.0]), b("wheel_1l", Some(0), [0.6, 0.3, 1.0], [0.7, 0.3, 1.0])] };
+    let spec = |dur: f32| format!(r#"{{ "anims": 1, "clips": [ {{ "name": "roll", "kind": "mechanism", "duration": {dur}, "rate": 960, "wheels": [{{"bone": "wheel_1l", "radius": 0.3}}] }} ] }}"#);
+    let e = AnimSet::load(&spec(10.0), Skeleton::from_rig(&rig).unwrap()).unwrap_err();
+    assert_eq!(e.code, AnimErrorCode::Limit, "{e}");
+    assert!(e.path.ends_with("rate") && e.message.contains("9601 keys a track at 960 keys a second over 10 s"), "{e}");
+    assert!(AnimSet::load(&spec(8.0), Skeleton::from_rig(&rig).unwrap()).is_ok());
+}

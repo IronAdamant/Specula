@@ -36,6 +36,22 @@ pub const MAX_WHEELS: usize = 16;
 /// How near a whole number of turns a looping clip's wheels must be (turns).
 const WHOLE: f32 = 1e-3;
 
+/// The turns the fastest wheel of a `mechanism` spec makes over the clip (its `distance`, or one
+/// turn of the first wheel when a looping clip gives none, over the least radius), read from the
+/// spec before it is generated so that its default rate can key it ([`super::keys_a_turn_rate`]).
+/// `None` with no wheel or no travel; a spec the generator refuses is refused there, by name.
+pub(super) fn turns_most(spec: &Json, looping: bool) -> Option<f64> {
+    let radii: Vec<f64> = spec.get("wheels")?.as_array()?.iter().filter_map(|w| w.get("radius")?.as_f64()).filter(|r| *r > 0.0 && r.is_finite()).collect();
+    let least = radii.iter().copied().fold(f64::INFINITY, f64::min);
+    let distance = match spec.get("distance") {
+        Some(d) => d.as_f64()?,
+        None if looping => std::f64::consts::TAU * *radii.first()?,
+        None => 0.0,
+    };
+    let turns = distance / (std::f64::consts::TAU * least);
+    (turns > 0.0 && turns.is_finite()).then_some(turns)
+}
+
 pub(super) fn mechanism(o: &mut Obj, skel: &Skeleton, body: &Body, times: &[f32], duration: f32, looping: bool) -> Result<Out, AnimError> {
     let mut wheels = Vec::new();
     if let Some(items) = capped(o, "wheels", MAX_WHEELS)? {
