@@ -770,7 +770,7 @@ and the role colours' **defaults** are derived from it, while a colour given is 
   page, with `next_cursor`. Fire has about 150 numbers; at about 60 bytes each that is two pages.
 - **The ceiling holds by a test, not by this estimate:** today's short answer for `fire` is not
   measured here; by counting its parts it is about 1.4 KiB, and the additions about 1.2 KiB more
-  (19 argument lines at about 12 bytes, 13 measures at about 70, three sources at about 80). If a
+  (19 argument lines at about 12 bytes, 12 measures at about 70, three sources at about 80). If a
   test finds an entry's short answer over 3 KiB, its measures past the first six move behind `full`
   and the answer says so; the test that holds every entry under 3 KiB stays.
 
