@@ -395,8 +395,9 @@ pub const PLANE_LIFT: f32 = 0.01;
 /// (EFFECTUS.md, "Wind, as numbers", W1b).
 pub use specula_core::math::WIND_M_PER_S;
 /// The longest an emitter's `wind_lag` may be, in seconds (EFFECTUS.md, "Wind, as numbers", W2):
-/// a lag past a particle's longest life ([`MAX_LIFETIME`], 10 s) changes nothing more, and it
-/// holds `fall` 20's lag, 20 / 9.80665 = 2.0394 s.
+/// a chosen bound, which holds `fall` 20's lag, 20 / 9.80665 = 2.0394 s, with room. A longer lag
+/// would still change the drift (at an age of 10 s, `u` × 3.679 at 10 s and × 2.131 at 20 s), but
+/// only by moving a particle less: the drift after `a` seconds is at most `u a² / (2 τ)`.
 pub const MAX_WIND_LAG: f32 = 10.0;
 
 /// An effect's light: a point light at the emitter, optionally flickering.
