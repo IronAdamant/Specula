@@ -740,6 +740,307 @@ only for now;** a *protect* mode that dims what flashes in the failing cells for
 - State changes that agents or game code make every tick (a `world_set` loop toggling a light or a material) are seen
   only by the watch, on the final image; no per-effect check can know them.
 
+### Three rules the measured check owes
+
+The effects' triage (`rev-fx/triage-1`, on `a42ff61b`) left three questions of the measured check that the code
+leaves open (its T1 to T3, items F3 to F5). Each rule below serves one demand of the
+owner's: an agent gets **the same answer to the same call** (AGENTS.md, "The gate": no result may depend on when a
+worker ran; rule 10), and an effect is a named thing an agent generates by its numbers, so what the check says of
+those numbers must hold for the effect, not for one draw of it. Code places are at `a42ff61b` (`m6-effectus-look`).
+
+**What was measured for this text** (a probe outside the repository: a scratch test in `specula-effectus`, release,
+not committed; its source and figures are in the lane's scratch folder `fxt/1`). As the long corner test does
+(`tests.rs:874`, `at_seed`), "seed `s`" is the effect with every emitter's name suffixed `~s`, which keys each
+particle stream anew; seed 0 is the effect as the spawn measures it. All at the check's own cap (4 screens of fill)
+unless said. Over the 1,888 corners of every entry's numeric arguments (`corners`, `tests.rs:41`) and the 12
+entries' defaults:
+
+- **P1:** the six corners that flashed at another seed in the run of 2026-11-28, at seeds 0 to 31.
+- **P1b:** every corner accepted at spawn (1,588), at seeds 1 to 7: the first that fails.
+- **P2:** the work estimate (`pictura::estimate`) of all 1,900 sets.
+- **P3:** the engine's frame thinning replayed (`pictura::plans` with the cap a parameter, `eval::evaluate`,
+  `rarus::quad_px`, `rarus::fill_cut`) at the engine's cap of 3 screens, one instance at seed `seed_of(1, 0, 0)`, the
+  first 2.5 s at 60 frames a second, from three eyes on the emitter's axis: 3 m (the reference), the framing distance
+  (the bounds' half diagonal at 1 s over tan 30°, clamped to 0.3 to 200 m) and 0.5 m (inside most effects).
+
+#### T1. Which seeds the caller's check measures
+
+**The rule.** A spawn's, a set's and a check's measured verdict is the **worst over a fixed, stated set of eight
+instance seeds**, `eval::seed_of(1, 0.0, s)` for `s` in 0 to 7, the same set for every effect and every call: the
+effect is refused when any of the eight fails, named by the lowest seed that failed. The seed an instance will play
+is not measured and is not part of the verdict's key, which stays the effect's content, its params (seed left out),
+the exposure and its asset files (so a thousand torches with a thousand seeds are still one check). The answer says
+what it measured: "measured at instance seeds 0 to 7 of one instance, still, scale 1, 3 m away (60 degrees,
+1280x720), exposure E: passes", and on a refusal "seed 3 of 0 to 7: 5 flashes a second over 4.1% of the view". It
+does not say "passes" alone.
+
+**What was read.** An instance plays `eval::seed_of(e.id, start, seed)` (`vfx.rs:2351`), with `seed` the params'
+seed XOR the `seed` argument or the composition's (`effectus.rs:443`, `vfx.rs:805`): a 32-bit hash of the entity's
+id and its start time. The caller's check forces params seed 0 (`effectus_compose.rs:225`) and `pictura` draws
+`seed_of(1, 0.0, s)` for one `s` (`pictura.rs:1323`), or two for an effect with beams (`seeds`, `pictura.rs:1259`;
+`SEEDS` 2). The analytic rule reads no seed (`flash.rs` has no reference to one): it is already a statement over all
+seeds, of a model.
+
+**What was measured.** The 22 failures of 2026-11-28 are 22 (corner, seed) pairs of **18 corners**, of two kinds.
+Twelve fire corners failed as `flash_unverified` (the estimate 55.2 to 56.2 M at seed 1 or 3 against the ceiling of
+55 M, under it at seed 0): a fault of the estimate, which samples the seed's own particles (`pictura.rs:916`), and
+F2's to mend. Six flashed: the explosion at radius 30 and size 0.1 with fireball, no smoke and no debris (two
+corners), the trail at width 3, life 0.2, size 10, intensity 4 (two), the impact at radius 3, size 10, intensity 4
+(two). P1 at 32 seeds: **the explosion's fail at 28 of 32 seeds, the trail's at 23, the impact's at 17**; each
+passed at seed 0 (the explosion at 2.72% against the limit of 2.78%; the impact at 2.61% where its other seeds reach
+5.76%), so their acceptance was the measured seed's luck, and no margin on seed 0's figure would have told (the
+impact's seed 0 reads less than seeds that fail by twice the limit). P1b, the first failing seed of the 1,588
+accepted corners: none in 1 to 7 for 1,532; seed 1 for 8, seed 3 for 10, seed 4 for 24, seed 5 for 8, seed 6 for 2,
+seed 7 for 4: **56 corners** fail somewhere in seeds 1 to 7, 28 of them as `flash_unverified` by the estimate (fire,
+embers, smoke at spread 10 by night) and **28 by flashing** at 2.83 to 4.35% (the six above; the fire at radius 0.03,
+flicker 0.6, size 10, intensity 4 lasting 0.1 s, 8 corners, first at seed 5; the explosion at radius 30, size 0.1
+with smoke, 4 corners, seed 7; smoke at rate 0.5, spread 0.2, size 10, intensity 4, 2 corners, seed 6; the blood hit
+at radius 1.5, size 10, intensity 4, 8 corners, seed 4). A set of seeds 0 to 3 catches 6 of the 28 that flash, 0 to
+7 catches all 28 (by construction: it is the set measured); no figure for seeds past 7 was taken.
+
+**What a set promises, in numbers.** A fixed set of `N` seeds is a sample, never a bound: an effect whose played
+instances fail at a share `p` of seeds passes all `N` with chance about `(1 − p)^N` if the hashed seeds fall like
+independent draws, and its accepted instances then flash at share `p`. The most that can come of it, over every `p`,
+is `p (1 − p)^N` at `p = 1 / (N + 1)`: **8.2% of played instances at N = 4, 4.3% at N = 8, 2.2% at N = 16** (and 25%
+at N = 1, today). It is a statement about a population of effects under that assumption, not about one effect.
+
+**The cost.** Measuring `N` seeds is `N` measurements: the estimate and the work grow `N`-fold (each seed's windows
+are drawn and watched anew). P2: of the 1,900 sets, 128 are over the ceiling of 55 M at one seed today (refused as
+unverifiable: the corner table's 60 + 64 + 4); held to 55 M for all `N` seeds together, 653 would be over it at
+N = 4, **927 at N = 8** and 1,122 at N = 16, against the lead's "nothing in the library's own ranges is
+unverifiable". So the ceiling is per seed (55 M each, as today), and the call's measuring budget
+(`CALLER_MEASURE_WORK`, 110 M) becomes `N × MAX_WORK` (440 M at N = 8), enough for one check at its ceiling, counted
+as T3 says. The median set's estimate is 6.3 M and the 90th percentile 48 M; a measurement does about half its
+estimate or less (the estimate's factor, median 2.29). On one core of this laptop 55 M is about 2 s, so the dearest
+check of eight seeds waits about 16 s on the caller's thread and the median about 0.8 s. The eight seeds are
+independent: the caller's thread may run them on up to four scoped threads of its own (never the engine's pool),
+which brings the dearest to about 4 s; the answer stays the same whichever finished first, because it names the
+lowest seed that failed, every seed below it is always finished, and a seed above the first failure may be stopped.
+
+**Alternatives, and why not.**
+- *(a') Fewer or more seeds.* Four catch 6 of the 28 known; sixteen halve the figure above for twice the time and
+  make the dearest check about 32 s on one core. Eight is the least set that catches every failure seen.
+- *(b) A closed-form bound over seeds.* Possible for the quantities that are sums over particles' expected counts
+  and sizes: the work estimate (F2, being built), the expected fill and the fill cap's share (`eval::expected`,
+  `budget::px_per_particle`: already seed-free), an emitter's bounds (`eval::bounds`), and the analytic rule. Not
+  possible for the verdict itself: a cell's transitions depend on where each particle falls in the 32-pixel grid,
+  frame by frame, which is what the seed decides; the analytic rule is the closed form and has holes the measured
+  check exists to close ("This rule has holes the measured check closes", above).
+- *(c) The id reserved before the write, and the played seed measured.* The played seed hashes the entity's id and its
+  start. The id comes from the world's counter at the commit (`World::next_id`, `world.rs:3103`), which a write handle
+  cannot set (WRITE_POLICY.md, point 4) and which other writers move between a call's arrival and its commit; the
+  start, when the call gives none, is the world's time at the commit (`world.rs:3483`; 3794 for a set), which the
+  caller's thread does not know either. Reserving both would be a new write path through the policy, a round trip
+  to the engine thread before the caller's check, and ids skipped by refused calls. And it would answer the wrong
+  question: an agent writes an effect with its numbers once, and a game plays it at every seed (a module's spawns,
+  a loaded world's, the same agent's next spawn), none of them measured; the verdict's key would have to hold the
+  seed, so 64 torches of one kind in a batch would be 64 checks instead of one. Measuring the played seed makes one
+  instance's verdict exact and says nothing of the effect.
+
+**Where this departs from the lead's decision of 2026-11-28** ("the check measures the seed that will be played ...
+No margin stands in for this"): it keeps the second part (P1 shows a margin would not have told) and replaces the
+first, for (c)'s reasons; the corner test's question becomes "is every accepted corner accepted on eight seeds",
+and what other seeds do is reported, not promised.
+
+**Build item (F3).** `crates/specula-scintilla/src/pictura.rs`: `Options::seeds` applies to every effect, not only
+beams (`seeds`, line 1259), default 8 (`SEEDS`); `MAX_WORK` held per seed, the estimate `N` times F2's bound;
+`Measured` names the lowest failing seed; the seeds may run on scoped threads with the answer fixed by seed order.
+`crates/specula/src/effectus_compose.rs`: `CALLER_MEASURE_WORK = SEEDS × MAX_WORK`; the answer's `measured` words
+name the seeds. `crates/specula-effectus/src/tests.rs`: `spawn_decision` is the eight-seed check; the corner test
+asserts that a corner is accepted only if it passes at the eight, and writes, as figures beside its table, how many
+accepted corners fail at seeds 8 to 15. The engine crate is built (`cargo test -p specula --lib effectus`). Tests:
+- `a_spawn_is_refused_when_any_of_the_eight_seeds_flashes` (engine): the impact at radius 3, size 10, intensity 4,
+  which passes at seed 0 and fails at most others, spawned by an agent: refused, naming a seed in 1 to 7. Seed:
+  `Options::seeds` back to one for effects without beams.
+- `the_verdict_names_the_lowest_failing_seed_whatever_finished_first` (scintilla): the same effect measured with the
+  seeds' threads started in two orders (a test hook delays one) gives byte-identical `Measured`. Seed: report the
+  first seed to fail in time.
+- The long corner test with `accepted_failing` empty at seeds 0 to 7. Seed: as the first.
+Waits for: **F2** (the estimate bounded over seeds, and the fill cap of 3 the engine draws with: without it the
+eight seeds are measured at the wrong cap and the fire's twelve stay seed-dependent) and this text's review. The
+probe's seeds were renamed emitters; the build's are instance seeds: other draws of the same kind, so the corners it
+refuses will not be exactly the 28, and the impact named in the first test is to be confirmed at the instance seeds
+before it is pinned.
+
+**What an agent reads.** The words above in `flash_measured` and in a refusal's `measured` field, the failing seed as
+`seed` in a refusal's details. **What is not promised:** that an instance with any other seed passes (a game's
+instances draw their own; by the figures above, up to a few per cent of an accepted effect's instances may flash at
+the reference view), and nothing of other views, scales, several instances, bloom or motion: only the governor,
+which does not exist yet, will be able to say that nothing that flashes is shown.
+
+#### T2. The per-frame cut: measured where it acts, never made steady
+
+**The rule.** `rarus::fill_cut` stays per frame, as the fill cap's backstop on what was evaluated. It is **not**
+given a steady rule. Instead: (1) the measured check cuts at the engine's cap (3 screens, F2), so at the reference
+view the cut it draws is the engine's and whatever the cut does there is inside the measured verdict; (2) the check
+counts the frames in which the cut acted and the particles it dropped and gave back within two frames (a *blink*:
+drawn, cut, drawn in three frames running), and the answer reports both; (3) a test over the library holds that the
+cut **never blinks at the reference view or the framing view** at any entry's defaults or corners. What the cut does
+nearer than that, the eye inside an effect, is the governor's case and is said so.
+
+**When the cut acts, in numbers.** It acts in a frame when the alpha-weighted pixels of everything evaluated,
+`F = Σ quad_px`, pass `C = fill_cap × width × height` (3 × 921,600 = 2,764,800 pixels at 1280 × 720;
+`rarus.rs:161-165`, `vfx.rs:2498`). The steady share (`budget::allocate_steady`) holds the *expected* fill at or under
+`C / 1.25` wherever it thins (the fade's room, `rarus::FADE`), and does not thin where the expectation is under it; so
+the cut acts only where the drawn fill passes its expectation by more than a quarter (or by `C / E` where nothing was
+thinned): a burst whose particles share one age and so one size (the mean over a life misses it), flat quads near the
+eye (`quad_px` takes their own depth, `px_per_particle` the instance's distance), a count above its mean, or an
+expectation that rises between two of the steady share's moments 0.05 s apart.
+
+**What was measured (P3, cap 3, 1,900 sets, 249,436 frames a view).**
+
+| view | sets in which the cut acts | frames it acts in | blinks | greatest `F / C` |
+|---|---|---|---|---|
+| 3 m, the reference | 48, all explosions at radius 30, size 0.1 | 1,296 (13 to 55 of 150 a set) | **0** | 1.29 |
+| framing (0.3 to 200 m) | 0 | 0 | **0** | 0.27 |
+| 0.5 m, inside | 41 (`dust_puff` at its defaults among them) | 437 | 16: welding, size 10, rate 1 | 1.33 |
+
+At the check's own cap of 4 the reference view's 48 do not reach the cap (1.29 × 3 = 3.87 screens): **today the check
+does not draw the cut the engine makes there**, which is F2's to mend (the cap one number, the engine's).
+
+**Why not a steady rule.** The steady form is the share's own: the cut's level at `t` would be
+`H(t) = min over moments s of c(s) + RATE × max(0, |s − t| − HOLD_S)`, interpolated between moments, with a fade
+band at its edge, where `c(s)` is the level `fill_cut` finds for the particles evaluated at moment `s`. The share's
+properties hold for any per-moment level (they are properties of that min-plus form, `rarus.rs:16-32`, stated and
+tested for the share in `pictura/tests.rs:377`, `thinning_past_the_fill_cap_never_blinks`): no dip narrower than
+`2 × HOLD_S` = 0.2 s, a change of at most `RATE` (1) a second beyond the plateaus, a particle leaving and coming back
+by fading. But `allocate_steady` takes its moments' needs from expected counts in closed form, and the cut's need is
+the drawn particles themselves: every moment within `HOLD_S + 1 / RATE + STEP_S` = 1.15 s either side
+(`budget.rs:204`), 48 of them, would be a full evaluation of every instance in view, with the view as it is now (a
+level kept from earlier frames would make what is drawn depend on which frames were drawn, against "whatever an
+instance draws is a function of the world and the time alone"). That is some 48 evaluations a frame, exactly when
+the frame is heaviest, and the cap would hold only at the moments, not between them. For 16 blinks in 1,900 sets,
+all at 0.5 m, none where the check or a framing camera looks, that cost is not paid; if the governor needs the cut
+steady, this is its form.
+
+**Alternatives, and why not.** A proof that the cut never acts on the library: false (the 48 explosions at 3 m).
+Making the expected fill a bound on the drawn one (each emitter at its largest size, its count at its most): then the
+cut could not act, but the share would thin every effect by its worst case where the cap binds (the fire's sheets by
+`size_random`'s top squared over its mean square, and so on): a change of look, not a rule of the check. A refusal at
+spawn for an effect the cut acts on: the 48 explosions are drawn without a blink and measured with the cut, so
+refusing them refuses what is not shown to flash.
+
+**Build item (F4).** `crates/specula-scintilla/src/pictura.rs` and `rarus.rs` only: `Measured` gains `cut_frames`
+(frames the cut acted in) and `cut_blinks` (particles by `Particle::id` drawn, cut and drawn in three frames running,
+over the same frames the check draws: two sorted id lists kept in `Thin`, reused), at the cap F2 gives it; `plans`
+and `draw_frame` take the sight and the cap as arguments (today `Sight::check()` and `MAX_FILL`, `pictura.rs:1521`,
+`1543`, `1563-1567`), the check passing its own.
+`crates/specula/src/effectus_compose.rs`: `measured_answer` adds the two when not zero ("the fill cap's cut acted in
+N frames at the reference view; K particles left and came back within two frames").
+`crates/specula-effectus/src/tests.rs`: an ignored test over every entry's defaults and corners at the reference and framing views (P3 took 24 s
+in release for all three views). Tests:
+- `the_cut_never_blinks_at_the_reference_or_framing_view` (effectus, ignored): `cut_blinks` is 0 for all 1,900 sets
+  at both views, the table of `cut_frames` by entry written beside the corner table. Seed: sort `fill_cut`'s items by
+  pixels, largest first, instead of by rank (the cut then chooses anew each frame); if that seed does not fail it,
+  the builder finds one that does and says so.
+- `the_check_counts_the_cuts_blinks` (scintilla, not ignored): the counter lives in `Thin`, which the check and this
+  test share; the test drives `Thin` over frames from a `rarus::Sight` at 0.5 m (the check itself stands at 3 m), on
+  a composed welding effect at size 10 and rate 1 written into the test as JSON (scintilla cannot reach the effects
+  library): one blink counted; and the same at 3 m: none. Seed: the counter not moved.
+Waits for: **F2** (the cap of 3 in the check: before it the reference view's cut is not drawn at all) and this
+text's review. The engine crate is built only for `measured_answer`'s words.
+
+**What an agent reads.** In `flash_measured` and a refusal's figures: `cut_frames` and `cut_blinks` when not zero,
+with the words above. **What is not promised:** anything at a view other than the reference (the framing figure is
+a test of the library, not a promise for an agent's own effect), anything with several instances in view (the
+engine's cut is across all of them, `vfx.rs:2499-2508`), and that a blink nearer than 3 m is not a flash: that is
+the governor's, which does not exist yet.
+
+#### T3. The call's measuring budget counts what the call asks for
+
+**The rule.** Whether an agent's call is refused is a function of the call and of the world as published, never of
+what a cache holds. The caller's measuring budget is charged by **what the call asks for**: the first
+`CALLER_COMPOSE_BUDGET` (16) distinct compositions of a call (in op order, a repeated name and arguments counted
+once) are composed and flash-checked whether or not the store already holds them, and every component after them is
+answered **not measured, by its op**, every time; each measured check is charged its estimate whether or not its
+answer is remembered, so the same components pass or fall past `CALLER_MEASURE_WORK` (110 M today; 440 M with
+T1's eight seeds) alike. A cache may make
+the same answer cheaper and nothing else.
+
+**What was read.** Two places on the caller's thread decide by cache today:
+
+- `effectus_compose.rs:235-244` (`caller_flash`): a check found in `MEASURED` returns at once and charges nothing;
+  one not found is charged its estimate and, when that is over what the call has left (`estimate > *work_left`) and
+  under `MAX_WORK`, is answered `Flashed::Unmeasured` (accepted on the analytic rule alone). So in a call whose first
+  check is remembered, a later check is measured (and may be refused); in the same call against the same world after
+  the first was let go from the store, the later one is accepted unmeasured.
+- `effectus_compose.rs:458-466` (`on_caller`): an op whose composition `stored(..)` finds costs nothing; one not found
+  is composed while `composed_here < 16`, and past that is counted `waiting` and skipped: not composed, not
+  flash-checked, written on names, units and ranges. The store is shared with the engine's workers
+  (`Engine::compose_effects_later`), other agents' calls and previews (`MAX_STORED` 512, least recently used out), so
+  op 17 of a batch is checked or not according to what a worker or another agent happened to compose, and when.
+
+**What changes.** (1) `caller_flash` looks up or works out the estimate first: `MEASURED` keeps it with the answer
+(the key's value becomes `(used, estimate, answer)`), and an evicted entry's estimate is worked out again (a pure
+function of the effect, its params and the options: the same number). Then, in this order and the same whether
+remembered or not: `MAX_SECONDS` and the estimate over `MAX_WORK` refuse as `flash_unverified` (as `measure_in` does
+now); an estimate over what is left is `Flashed::Unmeasured`; else the budget is charged and the remembered answer
+is returned or the check runs. A remembered refusal past the budget is therefore **not** returned: the call is
+answered "not measured" as it would be with nothing remembered. (2) In `on_caller` the composition budget counts the
+distinct `(name, composed args)` keys of the call, found in the store or not; past 16 an op is `waiting` whether or
+not the store has it (and a stored failure past 16 is not a refusal: the worker's composition says why the instance
+is not drawn, as for any op past the budget). The flash-check budget (`CALLER_FLASH_BUDGET` 64, counted by distinct
+`(key, params)` in the call) already counts the call alone and stays. (3) A remembered refusal is said in this call's
+words: `renamed` (`effectus_compose.rs:263`) rewrites the `effect` detail but not the message, which keeps the first
+caller's `'{name}'` (`measured_answer`, line 286 and 297): the message is made again from the stored figures with this
+call's name, so the same call reads the same words.
+
+**What else on the caller's thread could change an answer, and does not after this rule.** The composition store
+(`MAX_STORED` 512) and `MEASURED`'s 1,024 (`MAX_MEASURED_KEPT`) only decide cost once (1) and (2) hold, because
+`compose_now` and `measure_in` are pure functions of what the keys hold: the effect's canonical JSON (numbers written
+by `specula_core::json::write_number`, which round-trips, hashed by 64-bit FNV), the params' bits, the exposure's
+bits and the asset files' stamp. Two residuals stay and are said: the asset stamp is a file's path, size and time
+(`assets_stamp`, line 189), so a texture rewritten with the same size within one step of the file clock is answered
+from memory for its old pixels (a content hash of the file would close it, at a read of the file a check); and "the
+same world" is the published one (`Published::seen`: its effects, palette and exposure), so a call that races the
+engine's next publish reads the one before or after it, as any read from a connection thread does, and its answer
+says the exposure it used.
+
+**The queue's order (the triage's residual).** Compositions wanted by the world are taken in slot order
+(`Library::take_wanted`, `vfx.rs:634-650`), not instances in view first. It changes how long a capture waits, never
+what a capture that waited shows: at most `MAX_COMPOSED` (256) distinct compositions are held, at most
+`MAX_IN_FLIGHT` (8) at once, the dearest about 17 ms (`effectus_compose.rs:34`), so at most 256 / 8 × 17 ms, about
+0.55 s of a quiet machine, stands ahead of a composition in view, against the capture's wait of 10 s
+(`CAPTURE_BUILD_WAIT`, `lib.rs:255`). Only a capture whose wait is cut (by the caller's deadline less 2 s,
+`capture.rs:373`) can draw fewer instances, and its answer then says how many it did not draw and why
+(`capture.rs:802`). Taking in-view first would shorten that wait; it is not needed for this rule and is not part of
+its item.
+
+**What an agent reads.** A spawn, set or batch whose components were not all measured gets, beside today's
+`effects_checked`, `effects_waiting` and `effects_unmeasured`, the ops themselves: `effects_not_measured` (the op
+indices, the first 64 and a count; a batch holds at most 1,000 ops, `bounds.rs:300`), each with why
+(`compose_budget`: past the call's 16 compositions; `flash_budget`: past 64 flash checks; `work_budget`: past the
+call's units of measuring), and the line: "these were written checked for names, units, ranges and (where composed)
+the analytic flash rule only; measure one with vfx_check {entity: ID} after the write, or send it in a call of its
+own". A `vfx_check` of an entity gets a fresh budget (`vfx_tools.rs:124`), so the agent can always have any one component measured.
+
+**Alternatives, and why not.** A budget charged by time (milliseconds spent) depends on the machine and its load.
+Raising the budgets until no call reaches them leaves a batch of 1,000 distinct effects unbounded on a connection
+thread (rule 15). Refusing every component past the budget fails closed but makes a large batch of plain library
+spawns impossible; the lead's direction is "not measured, by name", and the agent can measure them.
+
+**Build item (F5).** `crates/specula/src/effectus_compose.rs` (`caller_flash`, `MeasuredStore`'s value, `renamed` or
+`measured_answer`, `on_caller`'s composition count and its note), and the answer's words in `vfx_tools.rs` where the
+note is passed through. The engine crate is built: its tests are `cargo test -p specula --lib effectus_compose`.
+Tests, each with the fault that fails it:
+- `the_same_batch_is_refused_alike_with_the_stores_empty_and_full`: a batch of 20 distinct compositions whose 18th
+  flashes at the reference view, sent twice: once with `STORE` and `MEASURED` emptied, once after the 18 are stored
+  and remembered; both answers are byte-identical, and op 18 is in `effects_not_measured` with `compose_budget`. Seed:
+  today's `stored(..)` short cut (the second answer refuses op 18).
+- `a_remembered_check_is_charged_its_estimate`: a call of two checks whose estimates sum past 110 M, the first
+  remembered: the second is answered `Unmeasured` both times. Seed: the early return at line 235.
+- `a_remembered_refusal_names_this_call`: one flashing definition checked under the name `a`, then `b`: the second
+  message names `b`. Seed: `renamed` as it is.
+Waits for: nothing but this text's review. Independent of T1 and T2 (with T1's seeds the estimate it charges is the
+set's).
+
+**What is not promised.** That every component of a large call is measured; that a component answered "not
+measured" does not flash (the analytic rule is all that held it, and only the governor, which does not exist yet,
+can say that nothing that flashes is shown); and anything of a module's, a game's or a loaded world's writes, which
+are never measured (the write policy judges them by the analytic rule alone).
+
+*Status of the three rules: written 2026-12-11; not reviewed; nothing built.*
+
 ## Effect format
 
 ```json

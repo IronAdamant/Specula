@@ -1483,7 +1483,10 @@ working line with three reviews' blockers open (survey 3); items that touch only
 (the lead, 2026-11-28: "the sheets scale with the fire's drawn radius", the fire at radius 0.03 and
 `size` 10) changes the same lines of `fire.rs` as B and C, and **R8-C3 and R8-C5 are not filed on this
 branch** until R8-C1 to R8-C5 and their checks are brought across, a commit of new files only (round
-1's question 5, answered yes by the reviewer).
+1's question 5, answered yes by the reviewer). The measured check's three open rules (which seeds a
+spawn's check measures, the per-frame cut `fill_cut`, a refusal decided by caches: the triage's F3 to
+F5) are a text of their own, VFX.md "Three rules the measured check owes" (written 2026-12-11, not
+reviewed); F3, F4 and F5 wait for its review, F3 also for F2.
 
 **The order:** A and D now, before the merge; L's text now, and its measuring after the fire's mend;
 B after the fire's mend and the R8 files; C after B, L and the merge; E and F after the merge; G
