@@ -1644,7 +1644,8 @@ mod tests {
 
     /// W2: through the wind's changes and its gust envelope, the closed form equals the lag
     /// integrated step by step (1 ms) to 10⁻³, drift and velocity, near world time 0 and far
-    /// from it; and the particle drawn drifts by it.
+    /// from it, and for a particle born before the oldest change kept; and the particle drawn
+    /// drifts by it.
     #[test]
     fn a_lagged_drift_through_changes_and_gusts_equals_a_1_ms_integration() {
         for t_base in [0.0f64, 1000.0] {
@@ -1652,22 +1653,56 @@ mod tests {
             w.change(t_base + 0.8, [0.6, 0.0, 0.8], 2.5, 1.0);
             w.change(t_base + 1.7, [-1.0, 0.0, 0.2], 0.5, 0.0);
             w.change(t_base + 2.9, [0.0, 0.0, 1.0], 3.0, 2.0);
-            let t0 = t_base + 0.3;
+            // Nine changes: the steady wind goes, the oldest change kept (at `t_base + 1`) holds
+            // before its own time too, and the particle is born before it (rev-fxnum/4,
+            // finding 4, w2b: no wind of the other cases reaches that span).
+            let mut nine = Wind::steady([0.0, 0.0, 1.0], 2.0, 0.0);
+            for (i, from) in [1.0f64, 1.4, 1.9, 2.3, 2.8, 3.2, 3.9, 4.5].into_iter().enumerate() {
+                let turn = i as f32 * 0.7;
+                nine.change(t_base + from, [dmath::cos(turn), 0.0, dmath::sin(turn)], 0.5 + 0.3 * i as f32, if i % 2 == 0 { 1.5 } else { 0.0 });
+            }
+            assert_eq!((nine.changes().len(), nine.changes()[0].0), (WIND_CHANGES, t_base + 1.0), "the steady wind is no longer kept");
+            for (w, t0) in [(w, t_base + 0.3), (nine, t_base + 0.2)] {
             for tau in [0.306f32, 0.6, 2.0394, 10.0] {
                 for n in [400usize, 1500, 3500, 6000] {
                     let t1 = t0 + n as f64 * 1e-3;
                     let (d, v) = w.lagged(t0, t1, tau);
                     let (sd, sv) = stepped(&w, t0, n, f64::from(tau));
-                    let off = |a: [f32; 3], b: [f64; 3]| {
+                    // The difference over the length, the length taken as at least `floor` metres.
+                    let off = |a: [f32; 3], b: [f64; 3], floor: f64| {
                         let e = (0..3).map(|i| (f64::from(a[i]) - b[i]) * (f64::from(a[i]) - b[i])).sum::<f64>();
                         let m = (0..3).map(|i| b[i] * b[i]).sum::<f64>();
-                        e.sqrt() / m.sqrt().max(1.0)
+                        e.sqrt() / m.sqrt().max(floor)
                     };
-                    assert!(off(d, sd) <= 1e-3, "base {t_base}, τ {tau}, {n} ms: drift {d:?}, stepped {sd:?}");
-                    assert!(off(v, sv) <= 1e-3, "base {t_base}, τ {tau}, {n} ms: velocity {v:?}, stepped {sv:?}");
+                    assert!(off(d, sd, 1.0) <= 1e-3, "base {t_base}, τ {tau}, {n} ms: drift {d:?}, stepped {sd:?}");
+                    assert!(off(v, sv, 1.0) <= 1e-3, "base {t_base}, τ {tau}, {n} ms: velocity {v:?}, stepped {sv:?}");
                     let p = lone_drift(w, tau, t0, n as f64 * 1e-3);
-                    assert!(off(p, d.map(f64::from)) <= 1e-4, "the particle {p:?}, the closed form {d:?}");
+                    assert!(off(p, d.map(f64::from), 1.0) <= 1e-4, "the particle {p:?}, the closed form {d:?}");
                 }
+            }
+            }
+        }
+    }
+
+    /// W2: a lagged particle's velocity is `Wind::lagged`'s × the emitter's `wind`, so its streak
+    /// (`stretch` 1, speed 0, no gravity) is that velocity and lags with its drift (rev-fxnum/4,
+    /// finding 4, w2d: the 1 ms test reads `lagged` directly and `lone_drift` reads positions).
+    #[test]
+    fn a_lagged_particles_streak_is_the_lagged_velocity_times_its_wind() {
+        let mut w = Wind::steady([1.0, 0.0, 0.0], 1.0, 0.5);
+        w.change(0.8, [0.6, 0.0, 0.8], 2.5, 1.0);
+        let e = effect(r#"{"emitters": [{"bursts": [{"count": 1}], "lifetime": 10, "speed": 0, "stretch": 1, "wind": 0.7, "wind_lag": 2.0394}]}"#);
+        for t in [0.5f64, 1.5, 4.0] {
+            let inst = Instance { wind: w, ..Instance::new(&e, Params::default(), 1, 0.0, Placement::at([0.0; 3])) };
+            let mut out = Vec::new();
+            evaluate(&inst, t, &[], 10, u64::MAX, &mut out, &mut EvalStats::default());
+            assert_eq!(out.len(), 1);
+            // Born at 0: the evaluator's age is `t as f32`.
+            let (_, v) = w.lagged(0.0, f64::from(t as f32), 2.0394);
+            let want = v.map(|x| x * 0.7);
+            let s = out[0].stretch;
+            for j in 0..3 {
+                assert!((s[j] - want[j]).abs() <= 1e-6 * (1.0 + want[j].abs()), "at {t} s the streak is {s:?}, the lagged velocity × 0.7 is {want:?}");
             }
         }
     }
