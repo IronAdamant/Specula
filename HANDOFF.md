@@ -428,9 +428,12 @@ ROADMAP M6 has the fourteen parts and their order; nothing in it may be cut and 
   instruction files it loads are this checkout's.
 - `C:/sf-una`: the working line's worktree (`m6-una`): commits, merges and the gate happen here.
 - Since 2026-12-10: thirteen old `target` folders on C: were removed at the owner's word (C:
-  342 GB free; D: about 100 GB and falling), so new lanes are on C: again and build into
+  342 GB free then), so new lanes are on C: again and build into
   `C:/tg/<lane>`. The day's worktrees are named under "Right now". `C:/sf-una/target` alone is
-  146 GB; removing it is the owner's to say.
+  149 GB; removing it is the owner's to say. On 2026-12-11, at the owner's word, the four lanes'
+  build folders on D: were removed (`D:/tg/elem`, `mach`, `arbor`, `f5`: D: went from 70 to 208 GB
+  free; C: 309 GB free): those lanes rebuild at their next run, into `C:/tg/<lane>`. The owner is
+  considering a drive of its own for this work, perhaps external.
 - `C:/sl-homo` (`m6-homo`): the person's lane, level with the working line. The unmerged lanes'
   worktrees are listed under "Right now".
 - Merged and removable when the owner is at the machine: `C:/sf-formae` (`m6-formae`),
