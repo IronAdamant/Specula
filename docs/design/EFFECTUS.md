@@ -1033,7 +1033,10 @@ under `MAX_SHORT_BYTES`, 3 KiB; a page of rows under `MAX_ROWS_BYTES`, 8 KiB; an
 - **The constants** are in no answer above: `effectus_get {name, constants: true, cursor}` answers a
   page of them (`fire.flames.rate 26 /s × nf/√max(√L,1)·(1-b) own`), the owed rows after them, at
   most `MAX_ROWS_BYTES` a page, with `next_cursor`. Fire has about 150 numbers; at about 60 bytes
-  each that is two pages.
+  each that is two pages. A cursor at or past the entry's count of rows (constants and owed rows
+  together) is one no page gave, and is refused as data (`cursor_past_end`, with the cursor and the
+  count: `catalogue::CursorError`, as built after review rev-fxb/1), but for 0 on an entry with no
+  constants, whose one page is empty.
 - **The ceiling holds by a test, not by an estimate.** Today's short answer for `fire` is not
   measured here; by counting its parts it is about 1.4 KiB, and the additions (19 argument lines at
   about 12 bytes, 13 measures at about 80, three sources at about 80) about 1.5 KiB more. If a test

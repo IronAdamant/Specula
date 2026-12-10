@@ -75,11 +75,33 @@ pub fn owed_line(o: &Owed) -> String {
     format!("{} owed {}: {} (by {}; replaces {})", o.name, o.unit.name(), o.what, o.by, o.replaces.unwrap_or("none"))
 }
 
+/// A cursor [`constants`] never gave: at or past the end of an entry's rows (rev-fxb/1, finding 8).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CursorError {
+    /// `cursor_past_end`.
+    pub code: &'static str,
+    /// The cursor given.
+    pub cursor: usize,
+    /// The entry's rows, constants and owed rows together: a cursor is below it.
+    pub total: usize,
+}
+
+impl std::fmt::Display for CursorError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "'cursor': {} is past the end of the {} rows; a page's next_cursor is the cursor to give ({})", self.cursor, self.total, self.code)
+    }
+}
+
 /// A page of an entry's constants, then its owed rows (EFFECTUS.md 1(e)): from `cursor` (counted
 /// over the constants and then the owed rows), as many as fit under [`MAX_ROWS_BYTES`], with
-/// `next_cursor` (`null` on the last page). `total` counts both.
-pub fn constants(e: &Entry, cursor: usize) -> Json {
+/// `next_cursor` (`null` on the last page). `total` counts both. A cursor at or past `total` is
+/// refused, with the count as data ([`CursorError`]), but for 0 on an entry with no rows: its
+/// one page is empty.
+pub fn constants(e: &Entry, cursor: usize) -> Result<Json, CursorError> {
     let lines: Vec<(bool, String)> = e.constants.iter().map(|c| (false, constant_line(c))).chain(e.owed.iter().map(|o| (true, owed_line(o)))).collect();
+    if cursor >= lines.len() && !(cursor == 0 && lines.is_empty()) {
+        return Err(CursorError { code: "cursor_past_end", cursor, total: lines.len() });
+    }
     let (mut kept, mut owed) = (Vec::new(), Vec::new());
     // The page's own words (its name, keys, counts and cursor), counted before its rows.
     let mut bytes = 96 + e.name.len();
@@ -103,7 +125,7 @@ pub fn constants(e: &Entry, cursor: usize) -> Json {
         f.push(("owed", Json::Arr(owed)));
     }
     f.push(("next_cursor", if at < lines.len() { Json::from(at) } else { Json::Null }));
-    Json::obj(f)
+    Ok(Json::obj(f))
 }
 
 fn aliases_of(e: &Entry) -> Vec<&'static str> {

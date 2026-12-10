@@ -1244,7 +1244,7 @@ fn pages(e: &Entry) -> Vec<Json> {
     let mut out = Vec::new();
     let mut cursor = 0;
     loop {
-        let page = catalogue::constants(e, cursor);
+        let page = catalogue::constants(e, cursor).expect("a cursor the pages gave");
         let next = page.get("next_cursor").and_then(Json::as_u64);
         out.push(page);
         match next {
@@ -1333,4 +1333,31 @@ fn pow_of_takes_the_square_root_for_one_half() {
     for (x, e) in [(2.0, 0.8), (0.3, 0.48), (5.0, 0.12)] {
         assert_eq!(pow_of(x, e).to_bits(), pw(x, e).to_bits(), "{x}^{e}");
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The constants page's cursor (1(e); rev-fxb/1, finding 8).
+
+/// A cursor the pages never gave is refused, with the count as data: past the end, `usize::MAX`
+/// and exactly the count; the last valid cursor answers the last row; 0 on an entry with no
+/// constants is an empty page.
+#[test]
+fn a_constants_cursor_past_the_end_is_refused_with_the_count() {
+    let fire = entry("fire").unwrap();
+    let total = fire.constants.len() + fire.owed.len();
+    for cursor in [total, total + 1, 10_000, usize::MAX] {
+        let err = catalogue::constants(fire, cursor).unwrap_err();
+        assert_eq!(err, catalogue::CursorError { code: "cursor_past_end", cursor, total }, "{cursor}");
+        assert!(err.to_string().contains(&format!("{cursor} is past the end of the {total} rows")), "{err}");
+    }
+    let last = catalogue::constants(fire, total - 1).unwrap();
+    assert_eq!(last.get("total").and_then(Json::as_u64), Some(total as u64));
+    assert_eq!(last.get("owed").and_then(Json::as_array).map(<[Json]>::len), Some(1), "the last row is the owed row");
+    assert_eq!(last.get("next_cursor"), Some(&Json::Null));
+    let none = entries().iter().find(|e| e.constants.is_empty() && e.owed.is_empty()).expect("an entry with no constants");
+    let page = catalogue::constants(none, 0).unwrap();
+    assert_eq!(page.get("total").and_then(Json::as_u64), Some(0));
+    assert_eq!(page.get("constants").and_then(Json::as_array).map(<[Json]>::len), Some(0));
+    assert_eq!(page.get("next_cursor"), Some(&Json::Null));
+    assert_eq!(catalogue::constants(none, 1).unwrap_err(), catalogue::CursorError { code: "cursor_past_end", cursor: 1, total: 0 });
 }
