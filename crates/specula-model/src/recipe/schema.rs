@@ -215,7 +215,6 @@ pub fn schema(of: Option<&str>) -> Result<Json, String> {
             ("shapes", lines(SHAPES)),
             ("ops", Json::arr(OPS.iter().map(|(n, f)| Json::from(format!("{}. It {}", line(n, f), OPS_ABOUT.iter().find(|(a, _)| a == n).map_or("", |(_, what)| *what)))))),
             ("generators", about(GENERATORS_ABOUT)),
-            ("outline", Json::from(format!("an outline is one object with one way of saying it, of: {}", OUTLINE.iter().map(|f| f.name).collect::<Vec<_>>().join(", ")))),
             ("example", example),
             ("more", Json::from("model_schema {\"of\": NAME} says every field of one shape, operation or generator (a generator's fields are said only there; or of: outline, part, recipe) with what each takes. A refusal from model_build names the field and what the shape accepts.")),
         ]));
@@ -224,7 +223,12 @@ pub fn schema(of: Option<&str>) -> Result<Json, String> {
     match name {
         "recipe" => return Ok(fields_about(TOP_ABOUT, "recipe")),
         "part" => return Ok(fields_about(PART_ABOUT, "part")),
-        "outline" => return Ok(one("outline", "outline", OUTLINE)),
+        "outline" => {
+            // The line the first answer carried before it moved here (2026-12-11, for its headroom).
+            let mut out = one("outline", "outline", OUTLINE);
+            out.set("line", Json::from(format!("an outline is one object with one way of saying it, of: {}", OUTLINE.iter().map(|f| f.name).collect::<Vec<_>>().join(", "))));
+            return Ok(out);
+        }
         _ => {}
     }
     for (kind, table) in [("shape", SHAPES), ("op", OPS), ("generator", GENERATORS)] {
@@ -447,6 +451,11 @@ mod tests {
         assert!(form.contains("form (required): name") && form.contains("raise: object with: as"), "{form}");
         let body = schema(Some("body")).unwrap().to_string();
         assert!(body.contains("half depth behind") && body.contains("squareness (2 to 12)") && body.contains("front toward -Z"), "{body}");
+        // The outline's line is said under `of`, and the first answer names `outline` there.
+        let outline = schema(Some("outline")).unwrap();
+        assert!(outline.get("line").and_then(|v| v.as_str()).is_some_and(|l| l.starts_with("an outline is one object with one way of saying it, of: ")), "{outline}");
+        let first = schema(None).unwrap();
+        assert!(first.get("outline").is_none() && first.get("more").and_then(|v| v.as_str()).is_some_and(|m| m.contains("of: outline")), "{first}");
         assert!(schema(Some("collider")).is_err());
         let wrong = schema(Some("extrud")).unwrap_err();
         assert!(wrong.contains("extrude") && wrong.contains("rotate") && wrong.contains("scatter"), "{wrong}");
