@@ -157,45 +157,103 @@ fn faces_of_no_area_are_read_by_their_edges_and_hold_the_distance() {
     assert_eq!(read, 800);
 }
 
-/// A sliver below the floor (altitude 2⁻²² of its length, so κ > κ₀): at its incentre, in its
-/// plane, the true distance is 0 but for the point's own rounding, and the interval's low end is
-/// at most that rounding: Lemma B's `b_T` brings it down from the edges' distance, the inradius.
+/// A sliver below the floor (altitude about 2⁻²² of its length), read at its incentre in its plane,
+/// where the true distance is 0 but for the point's own rounding: the interval's low end is at most
+/// that rounding, twice.
+///
+/// - **Turned off the axes** (its plane's normal is along (1, 1, −2)), so that the face's number
+///   `κ`, the cross product's condition in the model's axes, is past `κ₀` (asserted before it
+///   reads): the face is read by its edges, whose distance is the inradius, and Lemma B's `b_T`
+///   brings `lo_T` down to the rounding.
+/// - **Lying in a coordinate plane** with its long edge along an axis: `κ` is 1 however thin the
+///   face (NERVUS 8a part 1 (c)), so the certified test is used and the foot is the nearest point.
+///
+/// The incentre is computed from the corners (each coordinate at most 1 m): each coordinate within
+/// a few roundings of a point inside the face (the weights are positive, so any rounding of them
+/// still names a point inside), so its distance from the face is under `√3 · 6u` m, and `32u` is
+/// taken.
 #[test]
 fn a_sliver_below_the_floor_reads_at_most_its_points_rounding_at_its_incentre() {
-    let h = two_to(-22);
-    let v = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.5, h, 0.0]];
-    let side = |a: D3, b: D3| dot(sub(a, b), sub(a, b)).sqrt();
-    let (la, lb, lc) = (side(v[1], v[2]), side(v[2], v[0]), side(v[0], v[1]));
-    let p = la + lb + lc;
-    let y = [0, 1, 2].map(|i| (la * v[0][i] + lb * v[1][i] + lc * v[2][i]) / p);
-    // The incentre computed: each coordinate within a few roundings of the true one, which is in
-    // the face (z = 0 exactly; the inradius, about 2⁻²³, is far above the rounding).
-    let rounding = 16.0 * two_to(-53) * 2.0;
-    let r = read_face(v, y);
-    assert!(r.kappa > KAPPA_MOST, "κ {}", r.kappa);
+    let incentre = |v: [D3; 3]| {
+        let side = |a: D3, b: D3| dot(sub(a, b), sub(a, b)).sqrt();
+        let (la, lb, lc) = (side(v[1], v[2]), side(v[2], v[0]), side(v[0], v[1]));
+        let p = la + lb + lc;
+        [0, 1, 2].map(|i| (la * v[0][i] + lb * v[1][i] + lc * v[2][i]) / p)
+    };
+    let rounding = 32.0 * two_to(-53);
+    // Turned: (0,0,0), (1,1,1) and (½ + δ, ½ − δ, ½), δ = 5·2⁻²⁴ (exact in f32); the third corner
+    // lies δ√2 off the long edge's line, along (1, −1, 0): an altitude of 1.02 · 2⁻²² of its √3.
+    let d = 5.0 * two_to(-24);
+    let turned = [[0.0, 0.0, 0.0], [1.0, 1.0, 1.0], [0.5 + d, 0.5 - d, 0.5]];
+    // In the plane z = 0, the long edge along x: altitude 2⁻²² of its length.
+    let flat = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.5, two_to(-22), 0.0]];
+    for v in [turned, flat] {
+        for p in v {
+            for x in p {
+                assert_eq!(f64::from(x as f32), x, "a corner off f32");
+            }
+        }
+    }
+    let r = read_face(turned, incentre(turned));
+    assert!(r.kappa > KAPPA_MOST, "turned off the axes: κ {} not past κ₀", r.kappa);
+    assert_ne!(r.region, Region::Face);
     assert!(r.distance > 1e-8, "the edges' distance is the inradius: {}", r.distance);
-    assert!(r.lo <= rounding, "lo_T {} above the point's own rounding {rounding}", r.lo);
+    assert!(r.lo <= rounding, "turned: lo_T {} above the point's own rounding {rounding}", r.lo);
     assert!(r.hi >= 0.0);
+    let r = read_face(flat, incentre(flat));
+    assert!(r.kappa < 1.0 + 1e-9, "in a coordinate plane: κ {}", r.kappa);
+    assert_eq!(r.region, Region::Face, "in a coordinate plane the certified test is used");
+    assert!(r.lo <= rounding, "in a coordinate plane: lo_T {} above the point's own rounding {rounding}", r.lo);
+    assert!(r.hi >= 0.0);
+}
+
+/// What the exact-reference test saw, per bound: how many readings each bound was tried on, and
+/// the largest share of its bound an error took (error over the bound's half-width on that side).
+#[derive(Default)]
+struct Worst {
+    lemma_e: (usize, f64),
+    certified: (usize, f64),
+    certified_thin: usize,
+    by_edges_above: (usize, f64),
+    lemma_b: (usize, f64),
 }
 
 /// **Each bound tried against the exact distance.** Corners on a lattice of 2⁻²⁴ m (exact in
 /// `f32`), points on it too (exact in `f64`); the distance to each edge and to each face computed
 /// exactly in integers (signs and squares) and then in double-double. Faces random, slivers whose
 /// third corner lies a few steps off the line of the other two (κ up to about 2²⁴, above and below
-/// κ₀), faces of no area, tiny faces; points anywhere near, in the plane, a few steps off it.
-/// Lemma E holds at every edge, and every face's `[lo_T, hi_T]` holds its distance.
+/// κ₀), faces of no area, tiny faces, and slivers lying in a coordinate plane with an edge along an
+/// axis (κ about 1, however thin: read by the certified test); points anywhere near, in the plane
+/// (inside the slivers too), a few steps off it. Lemma E holds at every edge, and every face's
+/// `[lo_T, hi_T]` holds its distance: a certified face's (the foot's), a face read by its edges
+/// above (`hi_T`) and, where the exact foot is inside the face, below by Lemma B (`lo_T`). The
+/// bounds are not widened: the only allowance is the double-double reference's own `2⁻⁹⁰`. With
+/// `SPECULA_PROXIMUS_REPORT` set, the counts and the worst shares are written there.
 #[test]
 fn every_bound_holds_against_the_exact_distance() {
     const S: f64 = 1.0 / 16_777_216.0;
     let mut g = Rng::new(0x5eed_9a7e, 3);
     let (mut faces, mut certified, mut over_floor, mut edges) = (0usize, 0usize, 0usize, 0usize);
-    let mut worst_e = 0.0f64; // the largest |d̂_e − dist| / e_e
-    for case in 0..3000 {
-        let kind = case % 6;
+    let mut w = Worst::default();
+    let share = |worst: &mut (usize, f64), off: f64, bound: f64| {
+        worst.0 += 1;
+        if off > 0.0 {
+            worst.1 = worst.1.max(off / bound);
+        }
+    };
+    for case in 0..3500 {
+        let kind = case % 7;
         let m = 1i64 << 22;
         let a: [i64; 3] = [0, 1, 2].map(|_| 8 * int(-m / 8, m / 8, &mut g));
+        // For the coordinate-plane sliver: the axis its long edge lies along, and the axis it is
+        // thin across (the third coordinate is the same at every corner).
+        let (along, across) = ((case / 7) % 3, (case / 7 + 1 + (case / 21) % 2) % 3);
         let b: [i64; 3] = match kind {
             4 => [0, 1, 2].map(|i| a[i] + 8 * int(-4, 4, &mut g)),
+            6 => {
+                let length = 64 * int(1, m / 64, &mut g);
+                [0, 1, 2].map(|i| a[i] + if i == along { length } else { 0 })
+            }
             _ => [0, 1, 2].map(|_| 8 * int(-m / 8, m / 8, &mut g)),
         };
         let c: [i64; 3] = match kind {
@@ -210,6 +268,11 @@ fn every_bound_holds_against_the_exact_distance() {
                 [0, 1, 2].map(|i| a[i] + (b[i] - a[i]) / 8 * j)
             }
             4 => [0, 1, 2].map(|i| a[i] + 8 * int(-4, 4, &mut g)),
+            // In a coordinate plane, an eighth along the long edge and 8 to 24 steps across it.
+            6 => {
+                let (j, h) = (int(1, 7, &mut g), 8 * int(1, 3, &mut g) * if g.below(2) == 0 { 1 } else { -1 });
+                [0, 1, 2].map(|i| a[i] + if i == along { (b[i] - a[i]) / 8 * j } else if i == across { h } else { 0 })
+            }
             _ => [0, 1, 2].map(|_| 8 * int(-m / 8, m / 8, &mut g)),
         };
         let vi = [a, b, c];
@@ -223,12 +286,14 @@ fn every_bound_holds_against_the_exact_distance() {
             // A point: anywhere near, in the face's plane (a lattice combination of its corners),
             // or a few steps off the plane.
             let yi: [i64; 3] = match q % 4 {
-                0 => [0, 1, 2].map(|_| int(-2 * m, 2 * m, &mut g)),
+                0 if kind != 1 && kind != 2 => [0, 1, 2].map(|_| int(-2 * m, 2 * m, &mut g)),
                 1 | 2 => {
                     let (s, t) = (int(-2, 10, &mut g), int(-2, 10, &mut g));
                     let off = if q % 4 == 2 { int(-5, 5, &mut g) } else { 0 };
                     [0, 1, 2].map(|i| a[i] + (b[i] - a[i]) / 8 * s + (c[i] - a[i]) / 8 * t + off)
                 }
+                // A sliver's centroid, a step or two off (often its foot inside: Lemma B's case).
+                _ if kind == 1 || kind == 2 => [0, 1, 2].map(|i| (a[i] + b[i] + c[i]) / 3 + int(-2, 2, &mut g)),
                 _ => [0, 1, 2].map(|i| (a[i] + b[i] + c[i]) / 3 + int(-1000, 1000, &mut g)),
             };
             let y = yi.map(|x| x as f64 * S);
@@ -236,8 +301,9 @@ fn every_bound_holds_against_the_exact_distance() {
             faces += 1;
             certified += usize::from(r.region == Region::Face);
             over_floor += usize::from(r.kappa > KAPPA_MOST);
-            // Exactly: each edge's distance, and the face's.
-            let mut truth = Dd::new(f64::INFINITY);
+            // Exactly: each edge's distance, and the face's. The least starts at the first edge's
+            // (a double-double infinity is not a number).
+            let mut truth: Option<Dd> = None;
             for k in 0..3 {
                 let (p0, p1) = (vi[k], vi[(k + 1) % 3]);
                 let e: [i128; 3] = [0, 1, 2].map(|i| (p1[i] - p0[i]) as i128);
@@ -256,13 +322,14 @@ fn every_bound_holds_against_the_exact_distance() {
                 let exact = sq.sqrt() * dd(S);
                 let (de, err, _, _) = edge(v[k], v[(k + 1) % 3], y);
                 let off = (dd(de) - exact).hi.abs();
-                worst_e = worst_e.max(off / err);
-                assert!(off <= err * (1.0 + two_to(-40)), "Lemma E fails: face {v:?}, point {y:?}, edge {k}: d̂_e {de}, exact {}, e_e {err}", exact.hi);
+                share(&mut w.lemma_e, off, err);
+                assert!(off <= err + exact.hi * two_to(-90), "Lemma E fails: face {v:?}, point {y:?}, edge {k}: d̂_e {de}, exact {}, e_e {err}", exact.hi);
                 edges += 1;
-                if (exact - truth).hi < 0.0 {
-                    truth = exact;
+                if truth.is_none_or(|t| (exact - t).hi < 0.0) {
+                    truth = Some(exact);
                 }
             }
+            let mut truth = truth.expect("three edges");
             let e01: [i128; 3] = [0, 1, 2].map(|i| (b[i] - a[i]) as i128);
             let e02: [i128; 3] = [0, 1, 2].map(|i| (c[i] - a[i]) as i128);
             let cr = |x: [i128; 3], z: [i128; 3]| [x[1] * z[2] - x[2] * z[1], x[2] * z[0] - x[0] * z[2], x[0] * z[1] - x[1] * z[0]];
@@ -282,10 +349,37 @@ fn every_bound_holds_against_the_exact_distance() {
             }
             assert!(holds(r.lo, r.hi, truth), "a face's interval misses its distance: face {v:?}, point {y:?}: [{}, {}] (d̂ {}, {:?}, κ {}) against {}", r.lo, r.hi, r.distance, r.region, r.kappa, truth.hi);
             assert!(r.lo <= r.distance && r.distance <= r.hi);
+            // How much of each bound the error took.
+            let below = (dd(r.distance) - truth).hi;
+            if r.region == Region::Face {
+                share(&mut w.certified, below.abs(), if below > 0.0 { r.distance - r.lo } else { r.hi - r.distance });
+                w.certified_thin += usize::from(kind == 6);
+            } else if inside {
+                share(&mut w.lemma_b, below, r.distance - r.lo);
+            } else {
+                share(&mut w.by_edges_above, -below, r.hi - r.distance);
+            }
         }
     }
-    // (The draw reached what it means to: faces certified, faces over the floor, every edge.)
-    assert!(certified > 1000 && over_floor > 1500 && edges == 3 * faces, "{certified} certified, {over_floor} over the floor, {edges} edges of {faces} readings; worst Lemma E share {worst_e}");
+    if let Some(path) = std::env::var_os("SPECULA_PROXIMUS_REPORT") {
+        let text = format!(
+            "readings {faces}, edges {edges}, certified {certified}, over the floor {over_floor}\n\
+             Lemma E: {} edges, worst share {:e}\n\
+             certified faces: {} readings ({} coordinate-plane slivers), worst share {:e}\n\
+             read by edges, foot outside (hi_T side): {} readings, worst share {:e}\n\
+             read by edges, foot inside (Lemma B, lo_T side): {} readings, worst share {:e}\n",
+            w.lemma_e.0, w.lemma_e.1, w.certified.0, w.certified_thin, w.certified.1, w.by_edges_above.0, w.by_edges_above.1, w.lemma_b.0, w.lemma_b.1
+        );
+        std::fs::write(path, text).expect("the report's file");
+    }
+    // (The draw reached what it means to: faces certified, thin faces certified in a coordinate
+    // plane, faces over the floor, feet inside faces read by their edges, every edge.)
+    assert!(
+        certified > 1000 && w.certified_thin > 100 && over_floor > 1500 && w.lemma_b.0 > 500 && edges == 3 * faces,
+        "{certified} certified ({} thin), {over_floor} over the floor, {} by Lemma B, {edges} edges of {faces} readings",
+        w.certified_thin,
+        w.lemma_b.0
+    );
 }
 
 /// A whole number in `[lo, hi]`.
@@ -567,6 +661,53 @@ fn two_balls() -> crate::shape::Shape {
     };
     let opt = MeshOptions { resolution: 48, bounds: None, seed: 1, max_triangles: 400_000, max_work: sdf::MAX_WORK, color: [1.0; 4] };
     sdf::mesh(&tree, &opt).unwrap().0
+}
+
+/// The median man at the resolution his stature is built at: the full mesh, its finest level.
+fn full_person() -> crate::mesh::MeshData {
+    let body = Body::typical(Sex::Male);
+    let man = Homo::new(&body, &homo::SHAPING);
+    let shape = man.recipe(homo::resolution_for(&body));
+    let text = format!(r#"{{ "name": "homo", "lods": [], "parts": [ {{ "name": "flesh", "material": "skin", "shape": {shape} }} ] }}"#);
+    let s = style();
+    let lib = BTreeMap::new();
+    crate::build(&text, &crate::BuildParams { library: Some(&lib), ..crate::BuildParams::new(&s) }).unwrap().lods[0].clone()
+}
+
+/// **The costs' ceilings on a full person's mesh.** A ray along the whole diagonal of the mesh's
+/// box (the dearest `hits` reading: its box is the grid) finishes within [`MOST_STEPS`], says how
+/// many it took, and is refused by name one step short of that; it enters and leaves the closed
+/// mesh as many times (an even count). A point past the box's corner is judged outside by `side`,
+/// which reads every face once.
+#[test]
+fn a_long_diagonal_ray_on_a_full_person_finishes_within_its_ceiling() {
+    let person = full_person();
+    let p = Proximus::new(&person.positions, &person.indices).unwrap();
+    let (lo, hi) = (p.lo, p.hi);
+    let origin = [0, 1, 2].map(|i| lo[i] - 0.1);
+    let dir = [0, 1, 2].map(|i| hi[i] - lo[i] + 0.2);
+    let h = p.hits(origin, dir, 1.0).unwrap();
+    assert!(h.steps > 0 && h.steps <= MOST_STEPS, "{} steps", h.steps);
+    assert_eq!(h.count % 2, 0, "a closed mesh crossed {} times from outside to outside", h.count);
+    assert_eq!(p.hits_within(origin, dir, 1.0, h.steps - 1).err(), Some(Refused::TooMuchWork { steps: h.steps, most: h.steps - 1 }));
+    let s = p.side(origin).unwrap();
+    assert_eq!(s.judged, Judged::Outside, "{s:?}");
+}
+
+/// Part 1 (c)'s stop, which counts the rounding: a face known to lie at least `s` from the query
+/// is passed over only when `s (1 − 2⁻²⁷) − 2⁻²⁷ ℓ_max > d̂`, not merely when `s > d̂`. (No mesh in
+/// these tests reaches the margin: it covers the bound's worst case, which `f64`'s own rounding
+/// in practice stays far inside, so the rule's arithmetic is held here directly.)
+#[test]
+fn the_stop_counts_the_rounding_as_the_text_gives_it() {
+    let e = two_to(-27);
+    for (best, longest) in [(1.0, 1.0), (0.01, 0.5), (0.3, 0.0), (2.0, 1e-3)] {
+        let at = |m: f64| best + m * e * (best + longest);
+        // Just past the margin: passed over; just inside it (and past d̂ alone): read.
+        assert!(beyond(at(1.5), best, longest), "{best}, {longest}");
+        assert!(!beyond(at(0.5), best, longest), "{best}, {longest}");
+        assert!(at(0.5) > best);
+    }
 }
 
 /// On a sculpt and on a person's mesh at a coarse level: 1,500 deterministic points each (near the

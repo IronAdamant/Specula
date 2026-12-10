@@ -24,9 +24,12 @@
 //!   an edge of any length, 0 included, reads within `e_e`. A corner's region is an edge's clamped
 //!   end.
 //! - **The face.** `n = (v₁ − v₀) × (v₂ − v₀)` computed (`n̂`), `Ñ = |(v₁ − v₀) ⊠ (v₂ − v₀)|`, and
-//!   the shape number `κ = Ñ / (|n̂| − 2⁻⁵⁰ Ñ)` rounded up (`|n̂ − n| ≤ 8uÑ`), infinite where that
-//!   denominator is not positive (no area certified); `κ` is about the longest edge over the least
-//!   altitude. For each edge `i` (`v_i → v_{i+1}`), `s_i = n · ((v_{i+1} − v_i) × (y − v_i))`, all
+//!   the face's number `κ = Ñ / (|n̂| − 2⁻⁵⁰ Ñ)` rounded up (`|n̂ − n| ≤ 8uÑ`), infinite where that
+//!   denominator is not positive (no area certified). `κ` is the cross product's condition as it is
+//!   computed in the model's axes, not the face's shape: at most about `√2` over the sine of the
+//!   angle at `v₀`, so large only for a thin face, but 1 for a face however thin whose edges lie in
+//!   a coordinate plane with one along an axis (nothing cancels there, and the certified test is
+//!   rightly used). For each edge `i` (`v_i → v_{i+1}`), `s_i = n · ((v_{i+1} − v_i) × (y − v_i))`, all
 //!   three positive exactly when the foot of `y` on the face's plane lies inside the face; computed
 //!   within `ε_i = 2⁻⁴⁸ Ñ |(v_{i+1} − v_i) ⊠ (y − v_i)|`. **Certified inside** where `κ ≤ κ₀ = 2²⁰`
 //!   and every `ŝ_i > ε_i`: the nearest point is the foot, `d̂_T = |n̂ · f| / |n̂|` (`f = y − v₀`),
@@ -47,8 +50,12 @@
 //! # The mesh, its `η_M`, and the grid's exact search
 //!
 //! `d̂ = min d̂_T` (ties to the lower face: the face named); `dist(y, M) ∈ [min lo_T, min hi_T]` over
-//! the faces read; **`η_M = max(min hi_T − d̂, d̂ − min lo_T)`**, rounded up. A caller whose `y` is
-//! itself computed (`y = A o`) adds that rounding, `ρ_A`, to it: this module is given `y`.
+//! the faces read; **`η_M = max(min hi_T − d̂, d̂ − min lo_T)`**, rounded up. The text's `η_M` also
+//! adds `ρ_A`, the rounding of a `y` computed as `A o` from a field-frame point; this module is
+//! given `y` itself, for which `ρ_A` is 0, so [`Nearest::eta`] leaves it out and a caller that
+//! computed `y` (item 8a.2's `MeshAt`) adds its own `ρ_A(o)` to it (`dist(·, M)` is 1-Lipschitz).
+//! Leaving it out here is never unsafe for the `y` this module is given; adding it here would
+//! need `A` and `o`, which this module never sees.
 //!
 //! Each face is listed in every cell of a uniform grid its box meets (in face order). A query reads
 //! shells of cells at Chebyshev distance `k = 0, 1, …` about its own cell (clamped into the grid).
@@ -72,8 +79,12 @@
 //! direction in that plane (the point taken as moved by a fixed infinitesimal vector), so a ray
 //! through a shared edge, or through a corner of a fan of consistently wound faces, hits one face,
 //! once. A ray that grazes a fold's edge (one face toward it, its neighbour away) hits both or
-//! neither, which keeps a count of crossings right. The hit's `t` is the one computed; its rounding
-//! is not bounded here.
+//! neither, which keeps a count of crossings right. **The hit's `t` is the one computed, and its
+//! rounding is not bounded**: the text (part 1 (c), 8a.1) bounds the nearest point's rounding and
+//! says only "exact but for the hit's rounding" of the error along a ray (part 2); a bound on it is
+//! owed to item 8a.2's text, which reads `t_M`, and none is derived here. Which faces are hit, and
+//! how many times, is exact in the sense above (the sheared corners' rounding is the same for two
+//! faces that share them).
 //!
 //! # The winding number, judged
 //!
@@ -81,10 +92,28 @@
 //! angles over `4π`, Van Oosterom and Strackee's formula with `dmath::atan2_f64`), summed over every
 //! face as it is wound, in order. [`Proximus::side`] names its judgement: the integer `k` nearest
 //! the sum, where the sum lies within 1/4 of it (the engine's choice, not derived) and the point is
-//! farther than `η_M` from every face (`d̂ − η_M > η_M`); else **not judged**, with which of the two
-//! failed. `k = 1` **inside**, `k = 0` **outside**, any other `k` **wrapped `k` times** (2 or more: a
-//! fold or two sheets over one place; −1: inside a piece wound inside out), never called inside or
-//! outside.
+//! farther than `η_M` from every face; else **not judged**, with which of the two failed. `k = 1`
+//! **inside**, `k = 0` **outside**, any other `k` **wrapped `k` times** (2 or more: a fold or two
+//! sheets over one place; −1: inside a piece wound inside out), never called inside or outside.
+//!
+//! "Farther than `η_M` from every face" is read as **proved** farther: the interval's low end, a
+//! proved lower bound of `dist(y, M)` rounded down, is above `η_M` (`lo > η_M`). That is the safe
+//! direction: a point the text would judge only on its computed distance (`d̂ > η_M`) and whose true
+//! distance could still be under `η_M` is not judged. (The first coder wrote `d̂ − η_M > η_M`, the
+//! same proof with one more rounding in it, a subtraction that may round up; `lo ≥ d̂ − η_M` by
+//! `η_M`'s definition, so `lo > η_M` holds wherever the exact `d̂ − η_M > η_M` does.)
+//! The text does not say which of `d̂` and `lo` it means: reported to the lead.
+//!
+//! # What each reading costs, and its ceiling
+//!
+//! - [`Proximus::nearest`]: the cells of the shells it reads and the faces listed in them, counted
+//!   as steps; past [`MOST_STEPS`] it is refused ([`Refused::TooMuchWork`]).
+//! - [`Proximus::hits`]: every cell of the segment's box and every face listed in it, counted as
+//!   steps before any face is tried (a long diagonal ray reads most of the grid); past
+//!   [`MOST_STEPS`] it is refused. Each face is then tried once.
+//! - [`Proximus::side`]: a nearest reading, then one solid angle (one `dmath::atan2_f64`) a face of
+//!   the mesh, every face: at most [`MOST_TRIANGLES`] of them, the mesh's own ceiling, checked when
+//!   the mesh was read.
 
 use crate::dmath;
 use crate::inversa;
@@ -243,7 +272,8 @@ pub struct Nearest {
     /// `hi_T`).
     pub lo: f64,
     pub hi: f64,
-    /// `η_M = max(hi − d̂, d̂ − lo)`, rounded up.
+    /// `η_M = max(hi − d̂, d̂ − lo)`, rounded up: for the point given. Without `ρ_A`, which a caller
+    /// that computed the point as `A o` adds (the module's documentation).
     pub eta: f64,
     /// The nearest point computed (model frame).
     pub point: [f64; 3],
@@ -276,6 +306,10 @@ pub fn read_face(v: [[f64; 3]; 3], y: [f64; 3]) -> FaceRead {
     let n = cross(sub(v[1], v[0]), sub(v[2], v[0]));
     let big_n = len_up(abs_cross(sub(v[1], v[0]), sub(v[2], v[0])));
     let len_n = dot(n, n).sqrt();
+    // κ must be at least Ñ / |n| (n the exact normal), so its denominator is a lower bound of
+    // |n| ≥ |n̂| − 8uÑ: |n̂| rounded down, 2⁻⁵⁰ Ñ (Ñ already rounded up) rounded up, the difference
+    // rounded down. The text says only "rounded up" of κ; a κ too large is the safe side (the
+    // face's term widens, and a face past κ₀ is read by its edges, which needs no κ).
     let below = down(down(len_n) - (two_to(-50) * big_n).next_up());
     let kappa = if below > 0.0 { up(big_n / below) } else { f64::INFINITY };
     let tried = kappa <= KAPPA_MOST;
@@ -332,7 +366,10 @@ pub fn read_face(v: [[f64; 3]; 3], y: [f64; 3]) -> FaceRead {
             best = Some((d, region, offset, bary));
         }
     }
-    // Lemma B's b_T.
+    // Lemma B's b_T. r̄ must be at least the inradius |n| / P ≤ |n| / (2ℓ), so its numerator is an
+    // upper bound of |n| ≤ |n̂| + 8uÑ (|n̂| rounded up) and its ℓ̂ a lower bound of the longest
+    // edge (rounded down, as the text says), the quotient rounded up: a b_T too large only lowers
+    // lo_T, the safe side.
     let l_hat = down(longest.sqrt());
     let r_bar = if l_hat > 0.0 { up((up(len_n) + up(two_to(-50) * big_n)) / (2.0 * l_hat)) } else { 0.0 };
     let mut b_t = r_bar;
@@ -422,7 +459,8 @@ fn top_left(p: (f64, f64), q: (f64, f64), s: f64) -> bool {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Hit {
     pub face: u32,
-    /// The ray's parameter at the hit: the point is `origin + t · dir`.
+    /// The ray's parameter at the hit, as computed (its rounding is not bounded: owed to item
+    /// 8a.2's text); the point is `origin + t · dir`.
     pub t: f64,
     /// Barycentric coordinates of the hit, in the face's corner order.
     pub bary: [f64; 3],
@@ -438,6 +476,9 @@ pub struct Hits {
     pub count: usize,
     /// The nearest hit (least `t`, ties to the lower face).
     pub first: Option<Hit>,
+    /// The steps the reading took (the cells of the segment's box and the face entries listed in
+    /// them): at most [`MOST_STEPS`], past which it is refused.
+    pub steps: u64,
 }
 
 fn hit_face(f: &RayFrame, corners: [D3; 3], t_max: f64) -> Option<(f64, D3, bool)> {
@@ -473,7 +514,8 @@ fn hit_face(f: &RayFrame, corners: [D3; 3], t_max: f64) -> Option<(f64, D3, bool
 /// Why a winding number was not judged.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Unjudged {
-    /// The point is not farther than `η_M` from every face (`d̂ − η_M ≤ η_M`).
+    /// The point is not proved farther than `η_M` from every face (the interval's low end is at
+    /// most `η_M`).
     NearFace,
     /// The number lies more than [`WINDING_MARGIN`] from every integer (an open mesh, or rounding).
     OffInteger,
@@ -689,7 +731,8 @@ impl<'m> Proximus<'m> {
 
     /// The faces a ray meets along `origin + t · dir`, `t` in `[0, t_max]`, watertight (the module's
     /// documentation). `dir` need not be a unit vector; `t` is in its units. The faces read are
-    /// those listed in the cells of the segment's box: a long diagonal ray reads most of the grid.
+    /// those listed in the cells of the segment's box: a long diagonal ray reads most of the grid,
+    /// and a reading past [`MOST_STEPS`] is refused before any face is tried.
     pub fn hits(&self, origin: [f64; 3], dir: [f64; 3], t_max: f64) -> Result<Hits, Refused> {
         self.hits_within(origin, dir, t_max, MOST_STEPS)
     }
@@ -707,7 +750,7 @@ impl<'m> Proximus<'m> {
         let pad = two_to(-40) * (1.0 + origin.iter().chain(end.iter()).fold(0.0f64, |m, x| m.max(x.abs())));
         let lo = [0, 1, 2].map(|i| origin[i].min(end[i]) - pad);
         let hi = [0, 1, 2].map(|i| origin[i].max(end[i]) + pad);
-        let mut out = Hits { count: 0, first: None };
+        let mut out = Hits { count: 0, first: None, steps: 0 };
         if (0..3).any(|i| hi[i] < self.lo[i] || lo[i] > self.hi[i]) {
             return Ok(out);
         }
@@ -728,6 +771,7 @@ impl<'m> Proximus<'m> {
                 }
             }
         }
+        out.steps = steps;
         faces.sort_unstable();
         faces.dedup();
         let frame = RayFrame::new(origin, dir);
@@ -749,7 +793,9 @@ impl<'m> Proximus<'m> {
         let nearest = self.nearest(y)?;
         let winding = inversa::winding_number(y, (0..self.tris.len()).map(|f| self.corners(f)));
         let k = dmath::round_f64(winding);
-        let judged = if nearest.distance - nearest.eta <= nearest.eta {
+        // Judged only where the point is proved farther than η_M from every face (the module's
+        // documentation): `lo`, a proved lower bound of the distance, above η_M.
+        let judged = if nearest.lo <= nearest.eta {
             Judged::NotJudged(Unjudged::NearFace)
         } else if (winding - k).abs() > WINDING_MARGIN {
             Judged::NotJudged(Unjudged::OffInteger)
