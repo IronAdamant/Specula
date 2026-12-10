@@ -1758,9 +1758,10 @@ The filed sources give neither the camera's nor the eye's threshold for "luminou
 "at z" for a flame torn into pieces; (2), (3) and (5) say what the engine takes for each, as its own.
 
 **How the result is worded, everywhere** (this text, the constant's source, a report, an answer):
-"L₀(τ = 0.1) = x m, the 50% height of the drawn default fire's luminous image; a m at τ/2, b m at
-2τ". Never "the fire's flame height" bare: the number is a property of the engine's drawing, read
-through a floor that is a convention ((3)).
+"L₀(τ = 0.1) = x m, the 50% height of the drawn default fire's luminous image (pixels 2.5 mm ×
+s^0.8, nearest texel); a m at τ/2, b m at 2τ". Never "the fire's flame height" bare: the number is
+a property of the engine's drawing, read through a floor and a pixel that are conventions ((2),
+(3)).
 
 **(1) Which emitters are the flame.** From the composer, by emitter name:
 
@@ -1816,10 +1817,12 @@ one:**
   *Why s^0.8:* the composer's law draws the flame L₀ s^0.8 long, so the flame spans about the same
   number of rows at every radius (about 110). At the default a pixel is finer than most texels it
   shows (a tongue's texel is its side over 96: 1.4 to 6.1 mm over `fire.flames.size` and
-  `size_random`; the bed's is its side over 64, 2.5 to 3.1 mm). **The pixel's share is measured, not
-  assumed:** the measuring draws the default and the bonfire's radius again at p / 2 (7), and the
-  image stands when halving the pixel moves L₀ by at most **0.0015 m × s^0.8**; otherwise item L
-  stops for the lead (the coder does not choose a smaller pixel). A specification run (32 seeds × 32
+  `size_random`; the bed's is its side over 64, 2.5 to 3.1 mm). **The pixel is part of the
+  convention, as τ is** (the re-check's judgement, adopted): p = 2.5 mm × s^0.8 and the nearest
+  texel ((2) below) are in L₀'s definition, so L₀ is specified at that pixel, and the halved pixel's
+  L is printed beside it (7). The stop at **0.0015 m × s^0.8** guards against a pixel too coarse for
+  the flame (halving it moves L₀ by more: item L stops for the lead, and the coder does not choose
+  a smaller pixel); it claims no convergence. A specification run (32 seeds × 32
   instants, the instants of (7)): at the default, L₀ (A) 0.2812 m at 2.5 mm and 0.2819 at 1.25 mm
   (+0.0007); (B) 0.2818 and 0.2823; at radius 1.6 (8 seeds × 32 instants), (A) 1.1823 m at 15.8 mm and 1.1860 at 7.9 mm (+0.0037, under the bound's 0.0095); (B) 1.1863 and 1.1917.
 - **What is drawn:** the flame emitters' particles ((1)), as `eval::evaluate` gives them with no
@@ -1839,11 +1842,22 @@ one:**
   every texel). *Why nearest:* as the pixel shrinks the image tends to the texels' own picture, which
   no GPU decides. *The engine's sampler, sized:* `vfx.rs`'s `sampler()` is `TextureSampler::default()`
   with clamp to edge (bilinear, trilinear mipmaps, anisotropy), which in this view is bilinear at the
-  base level wherever a pixel is smaller than a texel. A specification run drew the default both
-  ways (the same 1,024 instants): bilinear reads L₀ (A) 0.2798 m against nearest's 0.2812 at 2.5 mm
-  (−0.0014), and 0.2802 against 0.2819 at 1.25 mm (−0.0017). Where a texel is smaller than a pixel (the licks' texels, 0.3
-  to 1 mm at the default) the GPU takes a coarser mip level; the licks stand under L₀ ((6)), and
-  mipmaps are among what is left unsized ((10)).
+  base level wherever a pixel is smaller than a texel, and a coarser mip level wherever a texel is
+  smaller than a pixel. **The gap, sized by the re-check** (`rev-fxl/2`: its CPU model of the
+  engine's filter, the trilinear filter over box mips as `specula_gpu::generate_mips` makes them,
+  lod = log₂(p × cell texels / size), grey mips kept in float; **no GPU capture**), 32 seeds × 32
+  instants:
+
+  | L₀ (A), m | nearest | bilinear at the base level | the engine's trilinear |
+  |---|---|---|---|
+  | the default (p 2.5 mm) | 0.2812 | 0.2798 | 0.2797 (−1.5 mm) |
+  | radius 1.6 (p 15.8 mm) | 1.1453 | | 1.1323 (−13 mm, 1.1% of L) |
+
+  At the default it is not only the licks (100% of them) whose texel is under the pixel: 13.7% of
+  the tongues' particles and 23% of the bed's are too; at radius 1.6 the sheets are magnified (lod
+  ≤ 0 in every one), so the gap there is nearest against bilinear. **The measuring prints the
+  engine-filter reading** ((7) 6) at the default and at item S's radii, so that C's drawn value and
+  S can say how far the engine's own filter differs. Nearest stays the convention (above).
 - **What a covered pixel takes.** a = clamp(α_t · clamp(α_p, 0, 1), 0, 1), α_p the particle's
   `color[3]` (`particle.vert` clamps it, `particle.frag` multiplies and clamps); **when a < 1/512
   the fragment writes nothing** (`particle.frag`'s discard). Otherwise it writes the light
@@ -2152,7 +2166,8 @@ place when `carried` makes the emitter's `space` the world). So it moves every p
     times "s^0.8: the default flame the law scales", source `Own("L₀(τ = fire.law.luminous_floor):
     the 50% height, reading (A), of the drawn default fire's luminous image over black (the bed, the
     tongues and the licks drawn as the engine blends them, orthographic from the side, 2.5 mm
-    pixels), over seeds 0..1023 at 64 instants each (EFFECTUS.md 2.5); a m at τ/2 and b m at 2τ")`,
+    pixels, nearest texel), over seeds 0..1023 at 64 instants each (EFFECTUS.md 2.5); a m at τ/2
+    and b m at 2τ")`,
     a and b the measured values. It replaces item B's `Owed` row of the same name: fire then owes
     nothing. Until C no composer reads it (the light stays at `fire.light.offset`'s 0.6 h).
   - **`fire.law.flame_length_drawn`** (decided by the lead after `rev-fxl/2`): unit `ratio`, times
@@ -2301,7 +2316,8 @@ place when `carried` makes the emitter's `space` the world). So it moves every p
 **(10) Left out, and not sized** (one line each; none is in L₀):
 
 - **Mipmaps at a distance:** a camera far enough that a tongue's texel is under a pixel takes a
-  coarser mip level, which blurs the tongues' thin tips and lowers the top the GPU draws.
+  coarser mip level, which blurs the tongues' thin tips and lowers the top the GPU draws (sized by
+  the re-check's CPU model at the image's own pixel only, (2); at other distances not).
 - **Bloom:** added before ACES in `composite.frag`; it lifts the pixels round bright ones and raises
   the top a person sees through the post.
 - **Fog:** `particle.vert` fades an added particle's light into the fog by its distance; in fog the
