@@ -350,6 +350,17 @@ fn under_a_transform_that_is_no_similarity_the_interval_holds() {
             assert!(seeded < truth, "s_max as s_min: {seeded} against {truth}");
         }
     }
+    // The same ellipsoid's vertex moved `ε` off the pole of its short axis (x, scale 1): the pole is
+    // its nearest point (the ellipsoid is convex and the point lies on the pole's normal), so the
+    // truth is `1 · ε`, and only `s_min` (1) in D1 keeps `d_lo` under it; `s_max` (2) would put it
+    // near `2 ε` (review rev-vinc/1, finding 2, seed R5).
+    let a = ToModel::of(&affine([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 2.0]], [0.01, -0.02, 0.5])).unwrap();
+    let p = [f64::from(CENTRE[0]) + f64::from(R) + eps, f64::from(CENTRE[1]), f64::from(CENTRE[2])];
+    let y = f32s(a.apply(p));
+    let o = off(&ball, &a, y, [1.0, 0.0, 0.0], FAR_CAP).unwrap();
+    let hi = o.far.unwrap();
+    assert!(o.near <= eps && eps <= hi, "short axis: [{}, {hi}] against {eps}", o.near);
+    assert!(eps - o.near < 1.0e-3, "short axis: d_lo {} against {eps}", o.near);
 }
 
 /// The bisection stops at its ceiling or where the midpoint rounds to an end: a reading with no
