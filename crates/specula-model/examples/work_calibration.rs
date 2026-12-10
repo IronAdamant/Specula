@@ -268,4 +268,50 @@ fn main() {
         let r = bake(&g, 1);
         report(name, t0, work, if r.is_ok() { "ok" } else { "refused" });
     }
+    junctura();
+}
+
+/// The junctura row (FABRICA section 5, item 2c-1's test (xii); "What item 3 needs" (b)): the
+/// median man's build at his own grid, its time and its charged units (so the build's ns a unit);
+/// then the skin widths' reading alone on the same man (`homo::junctura::widths`, his field made
+/// before the clock starts), its time, its field readings for the person and for `knee_l`, and the
+/// units they come to at the build's ns a unit (the joint's time taken as the person's in
+/// proportion to its field readings). Nothing about time is asserted.
+fn junctura() {
+    use specula_corpus::{Body, Sex};
+    use specula_model::homo::{junctura, resolution_for, Homo, SHAPING};
+    let man = Homo::new(&Body::typical(Sex::Male), &SHAPING);
+    let style = Style::parse(r##"{ "style": "t", "palette": { "dark": "#202020" }, "materials": { "skin": { "color": "#c8a08a", "roughness": 0.7 } } }"##).unwrap();
+    let text = format!(r#"{{ "name": "homo", "lods": [], "parts": [ {{ "name": "flesh", "material": "skin", "shape": {} }} ] }}"#, man.recipe(resolution_for(man.body())));
+    let lib = std::collections::BTreeMap::new();
+    let t0 = Instant::now();
+    let built = specula_model::build(&text, &specula_model::BuildParams { library: Some(&lib), ..specula_model::BuildParams::new(&style) });
+    let build_ns = t0.elapsed().as_nanos() as f64;
+    let work = built.as_ref().map_or(0, |m| m.extras.work);
+    report("junctura: the median man's build at his grid", t0, work, if built.is_ok() { "ok" } else { "refused" });
+    let ns_a_unit = build_ns / work.max(1) as f64;
+    let field = man.field().unwrap();
+    let t0 = Instant::now();
+    let read = junctura::widths(&man, &field);
+    let ns = t0.elapsed().as_nanos() as f64;
+    match read {
+        Ok(w) => {
+            let (all, knee) = (w.evals(), w.joint("knee_l").map(|j| j.evals).unwrap_or_default());
+            let readings = |e: junctura::Evals| (e.whole + e.undivided) as f64;
+            let units = ns / ns_a_unit;
+            let knee_units = units * readings(knee) / readings(all).max(1.0);
+            println!(
+                "junctura: the median man's widths read alone {:>12.0} ms  field readings: person {} whole + {} undivided, knee_l {} + {}  units at the build's {:.2} ns a unit: person {:.0}, knee_l {:.0}",
+                ns / 1e6,
+                all.whole,
+                all.undivided,
+                knee.whole,
+                knee.undivided,
+                ns_a_unit,
+                units,
+                knee_units
+            );
+        }
+        Err(e) => println!("junctura: the median man's widths read alone {:>12.0} ms  refused: {e}", ns / 1e6),
+    }
 }
