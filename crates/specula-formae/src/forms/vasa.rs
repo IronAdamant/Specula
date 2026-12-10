@@ -28,7 +28,7 @@ use crate::detail::segments;
 use crate::error::{refuse, Refusal};
 use crate::geom::{Geom, Seg};
 use crate::maths::*;
-use crate::mesh::{Face, Mesh, Surface};
+use crate::mesh::{Face, Mesh, SolidFault, Surface};
 use crate::solid::Gen;
 use crate::spec::Args;
 use crate::table::{count, deg, len, ratio, Alias, Form, Param};
@@ -790,7 +790,7 @@ fn handle_error(h: &Handle, detail: u32) -> f64 {
 /// A handle as a solid of its own: its count, build, exact measures (a section swept along a
 /// plane curve: its area times the line's length, its perimeter times it and the two ends) and
 /// error.
-fn handle_geom(h: Handle, side: f64) -> Geom {
+fn handle_geom(h: Handle, side: f64, wall: Option<Rc<dyn crate::solid::Make>>) -> Geom {
     let length: f64 = h.line.iter().map(|e| match (e, e.seg()) {
         (El::Arc { r, .. }, Seg::Arc { sweep, .. }) => r * sweep.abs(),
         (El::Line(a, b), _) => dist(*a, *b),
@@ -809,9 +809,24 @@ fn handle_geom(h: Handle, side: f64) -> Geom {
         exact,
         error: Rc::new(move |d| Some(handle_error(&he, d))),
         genus: 0,
-        check: None,
+        // (A vessel's handle: its end faces in the wall as the wall is built at the detail.)
+        check: wall.map(|body| -> crate::solid::Check { Rc::new(move |m: &Mesh, d: u32| ends_out_of(m, &body.build(d).0)) }),
         field: None,
     }))
+}
+
+/// The first point of a handle's end faces (its surface 1) that is not inside `body` as built
+/// (its winding number), if any.
+fn ends_out_of(handle: &Mesh, body: &Mesh) -> Option<SolidFault> {
+    let mut seen = vec![false; handle.points.len()];
+    for f in handle.faces.iter().filter(|f| f.surface == 1) {
+        for &v in &f.verts {
+            if !std::mem::replace(&mut seen[v as usize], true) && !body.contains(handle.points[v as usize]) {
+                return Some(SolidFault::EndOutOfWall { point: v as usize });
+            }
+        }
+    }
+    None
 }
 
 // ---------------------------------------------------------------- the handle as a form
@@ -859,7 +874,7 @@ fn handle_form(a: &Args) -> Result<(Handle, f64), Refusal> {
 }
 
 fn handle_form_geom(a: &Args) -> Result<Geom, Refusal> {
-    Ok(handle_geom(handle_form(a)?.0, 1.0))
+    Ok(handle_geom(handle_form(a)?.0, 1.0, None))
 }
 
 fn handle_form_anchors(a: &Args) -> Vec<Anchor> {
@@ -1070,7 +1085,10 @@ fn vessel_geom(a: &Args, form: &'static str) -> Result<Geom, Refusal> {
     let bd = body(&v.wall, v.under.clone(), &v.nums)?;
     let hs = handles_of(&v, &bd)?;
     match hs.into_iter().nth(v.part.wrapping_sub(1)) {
-        Some(h) if v.part > 0 => Ok(handle_geom(h, if v.part == 2 { -1.0 } else { 1.0 })),
+        Some(h) if v.part > 0 => {
+            let Geom::Solid(body) = turned_els(&bd.els)? else { unreachable!("a turned body is a solid") };
+            Ok(handle_geom(h, if v.part == 2 { -1.0 } else { 1.0 }, Some(body)))
+        }
         _ => turned_els(&bd.els),
     }
 }

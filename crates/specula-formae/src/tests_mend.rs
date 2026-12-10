@@ -132,26 +132,61 @@ fn a_handles_ends_are_in_the_wall_as_built_at_every_detail() {
         ("double_cup", vec![], 2),
         ("tyg", vec![], 2),
         ("handled_jar", vec![], 2),
+        ("tankard", vec![], 1),
+        ("pitcher", vec![], 1),
+        ("lighthouse_jug", vec![], 1),
         ("mug", vec![("wall", 0.002)], 1),
         ("mug", vec![("handle_shape", 2.0)], 1),
     ] {
-        for d in [8, 16, 32, 64] {
-            let body = match Spec::of(found(name), &[g.clone(), vec![("part", 0.0)]].concat()).unwrap().build(d) {
+        // The points of a handle's end faces at `d` that are out of its body as built there.
+        let out_at = |gg: &[(&'static str, f64)], d: u32| -> Result<usize, Error> {
+            // (The body of the same numbers.)
+            let bg: Vec<(&'static str, f64)> = gg.iter().map(|x| if x.0 == "part" { ("part", 0.0) } else { *x }).collect();
+            let body = match Spec::of(found(name), &bg).unwrap().build(d) {
                 Ok(Built::Mesh(m)) => m,
-                other => panic!("{name} {g:?} at {d}: the body {:?}", other.err()),
+                other => panic!("{name} {bg:?} at {d}: the body {:?}", other.err()),
             };
+            match Spec::of(found(name), gg).unwrap().build(d)? {
+                Built::Mesh(h) => {
+                    let ends = h.surfaces.iter().position(|s| s.name == "handle_ends").unwrap();
+                    Ok(h.faces.iter().filter(|f| f.surface as usize == ends).flat_map(|f| f.verts.iter()).filter(|v| wind(&body, h.points[**v as usize]) < 0.5).count())
+                }
+                _ => panic!("a handle is a solid"),
+            }
+        };
+        for d in [8, 16, 32, 64] {
             for part in 1..=parts {
                 let gg = [g.clone(), vec![("part", part as f64)]].concat();
-                match Spec::of(found(name), &gg).unwrap().build(d) {
-                    Ok(Built::Mesh(h)) => {
-                        let ends = h.surfaces.iter().position(|s| s.name == "handle_ends").unwrap();
-                        let out = h.faces.iter().filter(|f| f.surface as usize == ends).flat_map(|f| f.verts.iter()).filter(|v| wind(&body, h.points[**v as usize]) < 0.5).count();
-                        if out > 0 {
-                            bad.push(format!("{name} {gg:?} at detail {d}: {out} points of its end faces stand out of the wall as built"));
+                match out_at(&gg, d) {
+                    Ok(0) => {}
+                    Ok(out) => bad.push(format!("{name} {gg:?} at detail {d}: {out} points of its end faces stand out of the wall as built")),
+                    // (Refused: the least finer detail that holds is named, it builds with the
+                    // ends in, and the detail under it is refused.)
+                    Err(e @ Error::Constraint { rule: "handle_end_out_of_the_wall", .. }) => {
+                        // (And each number suggested holds at this detail.)
+                        let near = Spec::of(found(name), &gg).unwrap().nearest_passing(&e, d);
+                        if near.is_empty() {
+                            bad.push(format!("{name} {gg:?} at detail {d}: refused and no number suggested: {e}"));
+                        }
+                        for (k, v) in near {
+                            let mut g2: Vec<(&'static str, f64)> = gg.iter().filter(|x| x.0 != k).copied().collect();
+                            g2.push((k, v));
+                            if !matches!(out_at(&g2, d), Ok(0)) {
+                                bad.push(format!("{name} {gg:?} at detail {d}: suggested {k} = {v}, which does not hold"));
+                            }
+                        }
+                        let Error::Constraint { values, .. } = e else { unreachable!() };
+                        let Some(h) = values.iter().find(|v| v.0 == "finer_detail_that_holds").map(|v| v.1 as u32) else {
+                            bad.push(format!("{name} {gg:?} at detail {d}: refused and no finer detail named: {values:?}"));
+                            continue;
+                        };
+                        if !matches!(out_at(&gg, h), Ok(0)) {
+                            bad.push(format!("{name} {gg:?} at detail {d}: the detail named, {h}, does not hold"));
+                        }
+                        if h - 1 > d && !matches!(out_at(&gg, h - 1), Err(Error::Constraint { rule: "handle_end_out_of_the_wall", .. })) {
+                            bad.push(format!("{name} {gg:?} at detail {d}: {h} is named, and {} under it holds too", h - 1));
                         }
                     }
-                    Ok(_) => panic!("a handle is a solid"),
-                    Err(Error::Constraint { rule: "handle_end_out_of_the_wall", .. }) => {}
                     Err(e) => bad.push(format!("{name} {gg:?} at detail {d}: refused {e}")),
                 }
             }

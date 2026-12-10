@@ -205,7 +205,9 @@ impl Spec {
     /// that pass the rules are tried nearest the given value first, and the first of at most
     /// [`NEAREST_TRIES`] that builds is the far end. The value is then halved toward the given
     /// one 40 times on the rules (where the given value breaks a rule), and where the edge so
-    /// found does not build, 40 times more on the build. So it is the nearest value that builds
+    /// found does not build, 40 times more on the build; where the given value passes the rules
+    /// (the build refused it: a handle's end out of its wall as built), 40 times on the build
+    /// from the given value. So it is the nearest value that builds
     /// between the given value and that end (to a part in 1e12 of the way), not always the
     /// nearest of all: a value that builds between two steps of the range, nearer than the end,
     /// is not searched for. A number with no such value is left out, as is every other refusal
@@ -246,7 +248,10 @@ impl Spec {
             tries.dedup();
             let Some(end) = tries.into_iter().take(NEAREST_TRIES).find(|x| builds(*x)) else { continue };
             let (mut bad, mut good) = (given, end);
-            if !rules(given) {
+            // (Where the given value passes the rules, it is the build that refused it: the
+            // halving is on the build, from the given value.)
+            let mut on_build = rules(given);
+            if !on_build {
                 for _ in 0..40 {
                     let mid = 0.5 * (bad + good);
                     if rules(mid) {
@@ -255,9 +260,11 @@ impl Spec {
                         bad = mid;
                     }
                 }
+                if !builds(good) {
+                    (bad, good, on_build) = (good, end, true);
+                }
             }
-            if !builds(good) {
-                (bad, good) = (good, end);
+            if on_build {
                 for _ in 0..40 {
                     let mid = 0.5 * (bad + good);
                     if builds(mid) {
@@ -319,7 +326,8 @@ impl Spec {
         let end = c0.iter().zip(&c1).map(|(a, b)| [*a, *b]).filter(|x| rules(x)).take(NEAREST_TRIES).find(|x| builds(x))?;
         let at = |t: f64| [given[0] + t * (end[0] - given[0]), given[1] + t * (end[1] - given[1])];
         let (mut bad, mut good) = (0.0, 1.0);
-        if !rules(&given) {
+        let mut on_build = rules(&given);
+        if !on_build {
             for _ in 0..40 {
                 let mid = 0.5 * (bad + good);
                 if rules(&at(mid)) {
@@ -328,9 +336,11 @@ impl Spec {
                     bad = mid;
                 }
             }
+            if !builds(&at(good)) {
+                (bad, good, on_build) = (good, 1.0, true);
+            }
         }
-        if !builds(&at(good)) {
-            (bad, good) = (good, 1.0);
+        if on_build {
             for _ in 0..40 {
                 let mid = 0.5 * (bad + good);
                 if builds(&at(mid)) {
@@ -442,10 +452,22 @@ impl Spec {
     /// the `cos` of the angle to the face's own normal, and the coarsest of `detail × 2`,
     /// `× 4`, ... that holds as `finer_detail_that_holds`). The table's forms are built so that
     /// it cannot happen (each form's construction says why); a tube swept along a curve is
-    /// refused by it where a detail is too coarse for its bends.
+    /// refused by it where a detail is too coarse for its bends. And a vessel's handle (its
+    /// `part` 1 or 2), **`handle_end_out_of_the_wall`**: a point of its end faces is not inside
+    /// the body as the body is built at this detail (its winding number), since the wall's
+    /// chords lie inside the true wall by `r (1 − cos π/n)`; its `point`, the least finer detail
+    /// that holds as `finer_detail_that_holds` (the doubling search's, halved back), and the
+    /// `wall` and `handle_thickness` it read, for [`Spec::nearest_passing`].
     fn solid_not_well_made(&self, g: &Geom, detail: u32, b: &Mesh, f: SolidFault) -> Error {
         let Geom::Solid(m) = g else { unreachable!("a solid's geometry") };
-        solid_refusal(self.form.name, m.as_ref(), detail, b, f)
+        let end = matches!(f, SolidFault::EndOutOfWall { .. });
+        let mut e = solid_refusal(self.form.name, m.as_ref(), detail, b, f);
+        // (A handle's end out of its wall reads the wall and the handle's thickness: named, so
+        // that the nearest value of each that holds at this detail is found for it.)
+        if let (true, Error::Constraint { values, .. }) = (end, &mut e) {
+            values.extend(["wall", "handle_thickness"].into_iter().filter(|w| self.args.has(w)).map(|w| (w, self.args.f(w))));
+        }
+        e
     }
 }
 
@@ -518,6 +540,29 @@ pub(crate) fn solid_refusal(form: &'static str, m: &dyn Make, detail: u32, b: &M
                 None if !searched => constraint("inset_too_deep", &format!("the figure's outline, inset this far, collapses an edge or stops being simple (its parts would meet); the deepest {param} that holds was not searched for (its search builds the form again up to {} times, and the caller's budget had no room for it): ask for a shallower {param}, or for this form alone where its budget allows the search", crate::raise::SEARCH_BUILDS), vec![("inset", inset), ("detail", d)]),
                 None => constraint("inset_too_deep", &format!("the figure's outline, inset this far, collapses an edge or stops being simple (its parts would meet), and so does every inset that may be asked for: no {param} from the least length up holds at this detail (a corner too sharp, or parts too near, for any inset); raise it as a slab, or at another detail"), vec![("inset", inset), ("least_length", crate::table::LEN_MIN), ("detail", d)]),
             },
+            SolidFault::EndOutOfWall { point } => {
+                // A handle's end out of its wall as built: the wall's chords lie inside the true
+                // wall by its sag, which a finer detail makes less.
+                // The sag falls as the detail rises, so the doubling search's first detail that
+                // holds is halved toward the last that did not (at most 12 builds more): the
+                // detail named holds and the one under it does not.
+                let mut v = vec![("point", point as f64), ("detail", d)];
+                let (holds, last) = search(true);
+                if let Some(h) = holds {
+                    let (mut lo, mut hi) = ((h / 2).max(detail), h);
+                    while hi - lo > 1 {
+                        let mid = lo + (hi - lo) / 2;
+                        if class_of_solid(&solid_build(m, mid).1).is_none() {
+                            hi = mid;
+                        } else {
+                            lo = mid;
+                        }
+                    }
+                    v.push(("finer_detail_that_holds", hi as f64));
+                }
+                v.push(("searched_to", last as f64));
+                constraint("handle_end_out_of_the_wall", "a point of the handle's end faces stands out of the wall as the wall is built at this detail (its chords lie inside the true wall, which the handle's sink was laid out against): the least finer detail that holds is named where one holds under the ceiling; or a thinner handle_thickness, or a thicker wall (each named with its nearest value that holds at this detail, where one does)", v)
+            }
             SolidFault::ApexOutside { edge } => constraint("apex_not_over_the_figure", "the apex must see every edge of the figure from inside it (each edge turning counter-clockwise about the origin under the apex), or the faces fold through each other: move the figure so that its origin is inside it and sees all of it", vec![("edge", edge as f64), ("detail", d)]),
             SolidFault::ZeroArea { face, area } => {
                 // A face thinner than the floor (its area over its longest edge): a needle's, whose
@@ -728,7 +773,7 @@ fn class_of_solid(f: &Option<SolidFault>) -> Option<Bad> {
     f.as_ref().map(|f| match f {
         SolidFault::ShortEdge { .. } | SolidFault::SectionShortEdge { .. } | SolidFault::SectionGap { .. } | SolidFault::ZeroArea { .. } => Bad::Short,
         // (A crossing and a normal behind its face are both mended by a finer detail.)
-        SolidFault::Crossing { .. } | SolidFault::SectionCrossing { .. } | SolidFault::NormalBehind { .. } => Bad::Cross,
+        SolidFault::Crossing { .. } | SolidFault::SectionCrossing { .. } | SolidFault::NormalBehind { .. } | SolidFault::EndOutOfWall { .. } => Bad::Cross,
         _ => Bad::Other,
     })
 }

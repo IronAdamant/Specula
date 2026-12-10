@@ -219,6 +219,12 @@ pub enum SolidFault {
     /// A flat cap with holes could not be cut into triangles that tile it (a mistake: the
     /// outline was checked first).
     CapNotCut,
+    /// A point of a handle's end faces lies outside the wall it sinks into, as that wall is
+    /// built at this detail (its chords lie inside the true wall between their corners).
+    EndOutOfWall {
+        /// The point of the handle's build.
+        point: usize,
+    },
 }
 
 /// How far, as a multiple of the machine epsilon times the solid's reach `R` (its greatest

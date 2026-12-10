@@ -555,7 +555,15 @@ moved on purpose; stage 4's pin is now one a form (`PINNED_4_EACH`), and no othe
   `handle_through_the_body` (within half
   its thickness of the body between its ends), `handle_bends_too_tight` (an arc of its line
   tighter than half its thickness), `handle_end_out_of_the_wall` (an end's section standing out
-  of the wall or into the vessel), `no_such_part`. The body's anchors `handle_top` and
+  of the wall or into the vessel; and, at the build, a point of the handle's end faces outside
+  the body **as built at the asked detail**, by its winding number: the wall's chords lie
+  inside the true wall by `r (1 − cos π/n)`, 3 mm at detail 8 against a sink of half a 4 mm
+  wall. Refused at that detail, it names the least finer detail that holds,
+  `finer_detail_that_holds`, and the `wall` and `handle_thickness` it read, so that the
+  nearest of each that holds is suggested; no geometry moves. With their defaults every handled
+  vessel, mug, cup, jug, jar with handles, tankard, tyg, double_cup, pitcher, lighthouse_jug and
+  handled_jar, is refused so at detail 8, and builds at 16 and at the default 64),
+  `no_such_part`. The body's anchors `handle_top` and
   `handle_foot` (`handle_1_…`, `handle_2_…` with two) are where the handle meets the wall, the
   same points as the handle's own, and the handle has its `grip`.
 - **`handle` is also a form of its own** (the lead's decision: a lid, a drawer or a door can use
