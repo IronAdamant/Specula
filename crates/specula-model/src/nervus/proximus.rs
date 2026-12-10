@@ -111,8 +111,10 @@
 //!   as steps; past [`MOST_STEPS`] it is refused ([`Refused::TooMuchWork`]). The shells' loops are
 //!   clamped to the grid and never walk a plane or a row with no cell of the shell in it, so they
 //!   pass at most three times for each cell read, and every shell read reads at least one cell:
-//!   a reading is at most [`MOST_STEPS`] steps, about `3 ·` [`MOST_STEPS`] passes of the loops and
-//!   one face reading an entry, however thin the grid. (Before rev-prox/1 the loops walked every
+//!   a reading is at most [`MOST_STEPS`] steps and one face reading an entry, however thin the
+//!   grid. The loops' passes are at most `3 · (MOST_STEPS + one shell)`, a shell at most
+//!   [`MOST_CELLS`] cells: once the steps pass [`MOST_STEPS`] no further cell is read, but the
+//!   shell under way is walked to its end, uncounted (rev-prox/2, finding 4). (Before rev-prox/1 the loops walked every
 //!   row of `[−k, k]²` and skipped those outside the grid uncounted: on a grid one cell thick the
 //!   work grew as the square of the cells along it while the steps grew as their number, 9.7 s
 //!   at 65,535 cells and never refused.)
@@ -146,7 +148,9 @@ pub const MOST_ENTRIES: usize = 1 << 25;
 
 /// The most steps one query may take (a step is a cell visited or a face entry looked at); past
 /// it the query is refused ([`Refused::TooMuchWork`]). A nearest search's loops pass at most three
-/// times a cell visited (`Grid::shell`), so the steps bound its whole work.
+/// times a cell visited (`Grid::shell`), and the shell under way when the steps pass this is walked
+/// to its end without reading a cell, so its whole work is at most `3 · (MOST_STEPS + MOST_CELLS)`
+/// passes.
 pub const MOST_STEPS: u64 = 1 << 24;
 
 /// `κ₀`: the largest shape number at which a face's own region is tried (2²⁰, the engine's
@@ -715,7 +719,8 @@ impl<'m> Proximus<'m> {
     }
 
     /// As [`Proximus::nearest_within`], with the search's own count of what it walked: its steps
-    /// and the passes of the shells' loops (`Grid::shell`: at most three times the cells read).
+    /// and the passes of the shells' loops (`Grid::shell`: at most three times the cells walked, which after a refusal include the rest of
+    /// the shell under way, walked and not read).
     pub(crate) fn nearest_counted(&self, y: [f64; 3], most: u64) -> Result<(Nearest, Walk), Refused> {
         check_point(y, "point")?;
         let g = self.grid();
