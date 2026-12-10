@@ -278,6 +278,17 @@ impl Mesh {
         scale3(s, 0.5)
     }
 
+    /// The permanent of [`Mesh::area_vector`]: the sum of its fan's cross products' permanents,
+    /// halved (what bounds its rounding).
+    fn area_perm(&self, f: &Face) -> P3 {
+        let p0 = self.p(f.verts[0]);
+        let mut s = [0.0; 3];
+        for i in 1..f.verts.len().saturating_sub(1) {
+            s = add3(s, cross_perm(sub3(self.p(f.verts[i]), p0), sub3(self.p(f.verts[i + 1]), p0)));
+        }
+        scale3(s, 0.5)
+    }
+
     /// The measures of what was built: the volume and its centroid by the divergence theorem
     /// (each face a fan of triangles, each with a tetrahedron to a point near the middle: exact
     /// for planar faces), the surface area (the summed faces' areas) and the bounds.
@@ -681,7 +692,10 @@ impl Mesh {
     ///    number below cannot: a reversed face leaves that field jumping by one across it, as at
     ///    every face, and only spreads the error over the inside.
     /// 2. **A triangle the face is cut into ([`Mesh::triangles`]) turned against the face**: the
-    ///    cosine between the triangle's normal and the face's area vector under −1e-9.
+    ///    product of the triangle's normal and the face's area vector negative past a true
+    ///    bound on its rounding ([`ROUND`] and the fan's sums times the products' permanents). A
+    ///    triangle whose normal is within its rounding of nothing (a fan's triangle across a
+    ///    point on an edge) is passed: it has no side.
     /// 3. **A normal given at a corner at or behind the face's plane** (its cosine with the face's
     ///    unit normal at most 0, as [`Mesh::validate`] holds).
     /// 4. **The face's front is not outside**: the winding number at a point just off the face's
@@ -732,12 +746,28 @@ impl Mesh {
             return out;
         }
         let cut = self.triangles();
-        // Rule 2: a triangle turned against its face. (Past rounding: a sliver's cross product
-        // is all rounding.)
+        // Rule 2: a triangle turned against its face, decided past a true bound on the rounding
+        // of the two normals. (A triangle with no area past rounding, as a fan across a point on
+        // an edge makes, has no side to turn: its cross product is all rounding, and passes.)
         for (fi, t) in &cut {
             let [a, b, c] = t.map(|v| self.p(v));
-            let (n, f) = (cross3(sub3(b, a), sub3(c, a)), self.area_vector(&self.faces[*fi as usize]));
-            if dot3(n, f) < -1e-9 * len3(n) * len3(f) {
+            let face = &self.faces[*fi as usize];
+            let (e1, e2) = (sub3(b, a), sub3(c, a));
+            let (n, np) = (cross3(e1, e2), cross_perm(e1, e2));
+            let (f, fp) = (self.area_vector(face), self.area_perm(face));
+            // The bound, with u = ε / 2 (see ROUND): each component of n is within 4u of np's
+            // (a cross product of differences). The face's area vector f is half a sum of its
+            // fan's k − 2 cross products (k its corners), each within 4u of its permanent, and
+            // the k − 3 additions add at most (k − 3) u of the sum of those permanents: so f is
+            // within (k + 1) u of fp, componentwise. Then n · f is within
+            //   Σ |n_i| (k + 1) u fp_i + Σ |f_i| 4u np_i + 3u Σ |n_i f_i|   (its three products
+            //   and two additions), and |n_i| ≤ np_i:
+            // under (k + 4) u np · fp + 4u |f| · np, to terms in u². (ROUND + k ε) = (32 + 2k) u
+            // times both is a true bound with room. A triangle whose normal is all rounding (a
+            // fan's triangle across a point on an edge, np the size of its edges' product and n
+            // within 4u of it) is never decided turned.
+            let err = (ROUND + face.verts.len() as f64 * f64::EPSILON) * (dot3(np, fp) + dot_abs(f, np));
+            if dot3(n, f) < -err {
                 out.turned_in = Some(*fi as usize);
                 return out;
             }
@@ -826,6 +856,39 @@ const RAYS: [P3; 6] = [
     [0.913, 0.129, -0.387],
     [-0.701, -0.612, 0.366],
 ];
+
+/// The bound on a sign's rounding, as a share of its permanent (the same sum with every product
+/// taken in absolute value). Every sign the fold check reads is a sum of products of
+/// differences of the mesh's points: a triple product `a · (b × c)`, or a product of two cross
+/// products `(a × b) · (c × d)`. With `u = ε / 2` (each operation's rounding, relative to its
+/// result):
+///
+/// - a difference of two points is within `u` of itself;
+/// - a cross product's component `a_y b_z − a_z b_y`, of two such differences, is within
+///   `4u` of its permanent `|a_y b_z| + |a_z b_y|` ([`cross_perm`]): `u` from each difference
+///   and `u` from each product, on each of its two products, and `u` from the subtraction;
+/// - a triple product `Σ a_i (b × c)_i` is then within `(u + 4u + u) Σ |a_i| perm_i` from its
+///   terms and `2u` of it from its two additions: `8u = 4ε` times `Σ |a_i| perm_i`
+///   ([`dot_abs`]);
+/// - a product of two cross products, within `(4u + 4u + u + 2u) = 11u` (5.5 ε) times the
+///   product of their permanents.
+///
+/// So 16 ε (32 u) is a true bound on either, with room for the terms in `u²` and for the
+/// rounding of the permanents themselves (each within `4u` of its own). It is not one when
+/// taken from the lengths of a sliver's normal (16 ε times its length and the others'): that
+/// normal is mostly rounding, which goes with its two edges' lengths, not with its area.
+const ROUND: f64 = 16.0 * f64::EPSILON;
+
+/// The permanent of the cross product `a × b`: each component's two products in absolute value.
+/// It is no less than the component, and [`ROUND`] times it bounds the component's rounding.
+fn cross_perm(a: P3, b: P3) -> P3 {
+    [(a[1] * b[2]).abs() + (a[2] * b[1]).abs(), (a[2] * b[0]).abs() + (a[0] * b[2]).abs(), (a[0] * b[1]).abs() + (a[1] * b[0]).abs()]
+}
+
+/// `Σ |a_i| b_i`, for `b` of absolute values (a permanent).
+fn dot_abs(a: P3, b: P3) -> f64 {
+    a[0].abs() * b[0] + a[1].abs() * b[1] + a[2].abs() * b[2]
+}
 
 /// The sign of `v` past its rounding bound `err`: 1, −1, or 0 within it.
 fn sign_past(v: f64, err: f64) -> i32 {
