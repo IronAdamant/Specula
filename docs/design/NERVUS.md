@@ -1654,16 +1654,22 @@ by its field (half of the old item 11) and the smooth-angle split skipped for a 
 field (the old item 12). They change normals, vertex buffers and `Model::hash`, and through a
 person's reserve possibly the grid; the mesher is parked.
 
-### 8a. The mesh's faults, located and measured (written 2026-12-10; round 2, not re-reviewed)
+### 8a. The mesh's faults, located and measured (written 2026-12-10; round 2 reviewed, its fixes not re-reviewed)
 
 **Where this text stands.** Round 1 was reviewed (`C:/lv/lanes/rev-nexus/1/REPORT.md`): Lemma C,
 `reach_box(0)` holding `{H ≤ 0}` given B, and the capsule test's bound were found sound; the verdict
-was "fix first" on the rule (R0 to R2) and on 8a.3's tests. This is round 2, rewritten on the lead's
-decisions of 2026-12-10 on that review's thirteen findings, and **not re-reviewed**. Build item 8a.1
-was started from round 1 with the review's findings 8 and 9 in its brief; its text below agrees with
-them and is otherwise round 1's. Figures marked **the reviewer's model** come from that review's own
-simulation (`sim/cover.rs`: `f64`, exact ball fields, lat-long meshes, brute-force nearest faces), not
-from the engine and not from this lane.
+was "fix first" on the rule (R0 to R2) and on 8a.3's tests. Round 2, rewritten on the lead's
+decisions of 2026-12-10 on that review's thirteen findings, **was reviewed**
+(`C:/lv/lanes/rev-nexus/1/round2.md`): part 1 (c)'s lemmas held on the reviewer's model (2 million
+edges and 2 million faces against a double-double reference); 8a.3's tests (iv) to (vii) each caught
+its seed on the reviewer's model; the verdict was "8a.2, 8a.3 and 8a.4 may be briefed; 8a.5 and 8a.6
+after these fixes" (R0's gate, finding N1; the mesh side's expected outcome, N2; one seed of 8a.1,
+A1; a wording in part 1 (c)). **Those fixes were made by a finisher, to be checked by the lead from
+the diff**, and are not re-reviewed. Build item 8a.1 was started from round 1 with the review's
+findings 8 and 9 in its brief; its text below agrees with them and is otherwise round 1's, less the
+seed A1 removes. Figures marked **the reviewer's model** come from the reviews' own simulations
+(round 1's `sim/cover.rs`, round 2's `sim/prox.rs` and `sim/cover2.rs`: `f64`, exact ball fields,
+lat-long meshes, brute-force nearest faces), not from the engine and not from this lane.
 
 **Why now.** The owner reopened the mesh on 2026-12-10: "Feel free to also work on mesh again, so
 long as you have nodes and numbers in place", and "both animation skeleton and nodes need to be one
@@ -1909,10 +1915,15 @@ any point within a metre of a person's mesh. *The search* (a bucket grid of the 
 every bucket its box meets; shells of buckets about `y`'s): it stops at shell `k` only when `s_k (1 −
 2⁻²⁷) − 2⁻²⁷ ℓ_max > d̂` over the faces seen so far, `s_k` the least distance from `y` to the buckets
 past shell `k`, rounded down, `ℓ_max` the mesh's longest edge. *Why that holds:* a face not yet seen
-lies past shell `k`, so `dist(y, T) > s_k`; its `hi_T − d̂_T ≤ 2⁻²⁸ (dist(y, T) + ℓ_max) + 2⁻⁴⁸ ℓ_max`
-(the larger of the two upper terms, with `|f| ≤ dist + ℓ`), so its `d̂_T` passes the best `d̂`: the
+lies past shell `k`, so `dist(y, T) > s_k`; its `d̂_T ≥ dist(y, T) − (2⁻²⁸ (dist(y, T) + ℓ_max) +
+2⁻⁴⁸ ℓ_max)` (the larger of the two error terms, with `|f| ≤ dist + ℓ`; round 2's review corrected the
+quantity's name, the inequality was right), so its `d̂_T` passes the best `d̂`: the
 search names the face brute force names, with the same `d̂` to the bit; and every face not seen is
 farther than `d̂ ≥ min lo_T` over those seen, so the interval from the faces seen holds `dist(y, M)`.
+The rounding of which bucket a face is put in is not counted above: **the reviewer's statement**
+(round 2, not derived here, as this text does not say how a bucket's index is computed) is that it
+lies far inside the stop's `2⁻²⁷ ℓ_max` margin (the stop's terms leave about `2⁻²⁸ (s_k + ℓ_max)`
+beyond what the bound above needs).
 
 #### 2. The mesh at a node (build item 9, written out)
 
@@ -2051,7 +2062,8 @@ rests on (`side`'s source: caro's slack today, `[E]` later; B):
   run at another `g_sample` compares alike. (`g²` is not the area of `Z` in the cube, which nothing
   here measures; on a smooth surface that is about `g²/√3` a kept cube by the count in part 1, an
   estimate. Both sides of one comparison use the same measure, so the factor cancels.) Each way,
-  the report gives the faults' extent and the unsettled extent, and never adds the two ways.
+  the report gives the faults' extent and the unsettled extent, and the unsettled share of the whole
+  (a printed figure, never a gate: R0), and never adds the two ways.
 - **By part:** for each part, the same pair `[L, U]` each way, its sites and unsettled places with
   their extents, its turned faces by class.
 - **Turned faces** by class (part 3), each listed with its triangle, centroid, angle and part.
@@ -2089,26 +2101,37 @@ whose `D′` a rule reads; a quicker locating run may take `g_sample = 4 T`, and
 made**, full or coarse (each at its own `T_L`), as the header says; never a simplified level, and
 never a level whose making is `not known` (R4).
 
-- **(R0) What counts, and when the instrument can decide.** Only faults (sites) and turned faces
-  decide anything; clean and unsettled samples decide nothing (part 4's words). Turned faces are
-  exact counts and always decide. For distance, the instrument **can decide at this `T`** only where,
-  on the levels read, the unsettled extent is at most the faults' extent **each way** (mesh side by
-  area, field side by `g²`: part 4). Where it is not:
+- **(R0) What counts, and when the instrument can decide** (round 2's finding N1, the lead's
+  decision of 2026-12-10). Only faults (sites) and turned faces decide anything; clean and unsettled
+  samples decide nothing (part 4's words). Turned faces are exact counts and always decide. **A
+  proved fault site always decides**: R2's trigger and R3 fire on any proved site, whatever the
+  unsettled extent, as each rests on a point proved farther than `T` and needs no completeness.
+  **R0's gate applies only to the two rules that claim something is absent: R1's ratio and R2's
+  adoption.** For those, the instrument **can decide at this `T`** only where, on the levels read,
+  the unsettled extent is at most the faults' extent on the way concerned (mesh side by area, field
+  side by `g²`: part 4). Where it is not:
   1. **one tightening, and one only:** the reading function moved to the enclosure's readers (build
      item 13) once they exist, and the run made again at `T₀` = 1 mm. Faces at `n = 8` or `g_min`
      halved are not a tightening here: neither moves the reading's own width;
-  2. if the unsettled extent still exceeds the faults' (or item 13 does not yet exist), the report
-     says **"the instrument cannot decide at this `T`"**, no distance part of R1 to R3 is applied, and
-     the decision goes to the lead. There is no loop.
+  2. if the unsettled extent still exceeds the faults' on that way (or item 13 does not yet exist),
+     the report says **"the instrument cannot decide at this `T`"** for R1's ratio or R2's adoption,
+     that rule is not applied, and the decision goes to the lead. There is no loop.
+
+  **Where a level has no fault site**, the report says **"no distance fault proved at `T`"** and
+  prints the unsettled share of the whole each way (the unsettled extent over the sum of the fault,
+  unsettled and clean extents on that way: part 4). The share is **a printed figure, never a gate**;
+  no threshold is named.
 - **(R1) Mend today's mesher where the field is thin within a cell's span** (7.11's third cause and
   its end: sample finer there), written as text first, if the **thin sites** are at least half of
-  all sites, over the seven bodies' levels read. Sites are counted in one unit, each once (part 4):
+  all sites, over the seven bodies' levels read (a ratio, so R0's gate applies to it). Sites are
+  counted in one unit, each once (part 4):
   a thin turned face inside a thin fault place is one site, not two. Under half: the class with the
   most sites is written up first instead.
 - **(R2) The outline pass (`m6-ora`)** is reviewed, brought level with the working line in its own
   worktree and measured again by this instrument if any level read has a **site that holds a fault
   sample and is not thin** (distance error the thin mend does not reach, which is what the pass is
-  for). It is adopted for distance only if, on every body and level measured, **by the sites' proved
+  for; any proved site triggers it, R0's gate not applying). It is adopted for distance (R0's gate
+  applying to the adoption) only if, on every body and level measured, **by the sites' proved
   lower readings**: the count of sites holding a fault sample does not rise, the largest proved lower
   reading among them does not rise, and on at least one level one of the two falls; `inversa`'s
   turned count does not rise; and a level certified within `T` before (`D′ ≤ T`, read from a run at
@@ -2119,7 +2142,8 @@ never a level whose making is `not known` (R4).
   level read that neither reaches: an **unclassed** site (a turned face that is not thin, not a
   sliver and not other split), or **a site that is not thin, holds a field-side fault sample, and
   spans at least the level's cell `h`** (a part of the surface the mesh lacks that the mesher's grid
-  was fine enough to sample). Class, sides and span are fields of the report. Its cost goes beside it (5 to 10 times the triangles and 10 to 41
+  was fine enough to sample). Any such proved site fires it, R0's gate not applying. Class, sides
+  and span are fields of the report. Its cost goes beside it (5 to 10 times the triangles and 10 to 41
   times the time, as measured on that lane).
 - **(R4) Coarse levels.** A simplified level's faults go to the levels-of-detail work (`lod.rs`,
   owed), not to the mesher, and no rule here reads it; a level the mesher made coarse is read by R0
@@ -2130,12 +2154,36 @@ never a level whose making is `not known` (R4).
   bone weighs nothing at its mesh point, goes to the binding's work; a node wrapped `k` times (part 2)
   is reported beside the turned faces and, like every node, decides nothing alone.
 
+**Why R0's gate reads only claims of absence (round 2, finding N1).** The reviewer's model: a
+ball's mesh shrunk uniformly by `δ`, at `T` = 2 mm, `g_min` = 0.5 mm, `σ` = 0.2 mm, field side,
+shares by `Σ g²` of the kept cubes (`sim/summary2.txt`):
+
+| `δ` (mm) | Faults | Unsettled |
+|---|---|---|
+| 0 or 0.5 | 0 | 0 |
+| 1.0 | 0 | 0.107 |
+| 1.5 | 0 | 0.454 |
+| 2.0 | 0 | 0.826 |
+| 2.25 | 0.129 | 0.871 |
+| 2.5 | 0.475 | 0.525 |
+| 3.0 | 0.681 | 0.319 |
+
+The gate as round 2 wrote it (unsettled at most faults each way, gating every rule) read "cannot
+decide" for a mesh uniformly 25% beyond `T` (`δ` = 2.5 mm), and a level with no fault read
+unsettled from about `δ = T/2`; the unsettled band is set mostly by the cover's geometry (`(√3/2)
+g_min` and the bracket's `w/2`), not only by the slack. The caveat, in the reviewer's words: "my
+model gives no bracket where the centre's side is unknown (T4 (a)'s two-sided bracket is missing),
+which inflates unsettled near the surface. The fix (cover3.rs) is written and not run. It would
+lower the δ >= 2.25 unsettled shares and not the δ <= 2.0 ones, where nothing is a fault anyway."
+
 #### 6. The build list (one coder an item; none changes how a mesh is made)
 
 Each item: its files, its tests, a seeded fault for each test (seen to fail, then put back), what it
 waits for. **Every seed names a listed test it fails** (review 1, finding 3). With section 8's items:
 8a.1, item 5 and item 6 can go side by side; build item 9 is 8a.2, item 10's aggregates are 8a.5's,
-and item 14 is 8a.6.
+and item 14 is 8a.6. After round 2's review, 8a.2, 8a.3 and 8a.4 may be briefed: **8a.2 and 8a.3
+start after item 6, and 8a.4 after item 5**, both of which are being coded from 2026-12-10; 8a.5
+and 8a.6 after round 2's fixes (made, to be checked by the lead from the diff).
 
 - **8a.1 `proximus`: the nearest point on a mesh.** New
   `crates/specula-model/src/nervus/proximus.rs` (declared in `nervus.rs`) and its tests: the closest
@@ -2158,10 +2206,17 @@ and item 14 is 8a.6.
   inside; `by_winding`'s pinned answers unchanged. *Seeds:* the search stops one shell early, or
   without its rounding term (caught by a long thin triangle across buckets, against brute force); an
   edge region taken as a vertex region (caught by the ball's closed form); `b_T` dropped from `lo_T`
-  (caught by the sliver at its incentre: `lo_T` above 0); the face's plane tried at every `κ` (caught
-  by the faces of no area: NaN or an interval that misses the distance); the winding's sign flipped
+  (caught by the sliver at its incentre: `lo_T` above 0); the winding's sign flipped
   (caught by the ball: −1 inside); a wrapped 2 judged inside (caught by the nested balls); the edge
-  hit counted twice (caught by the ray through the shared edge). Waits for nothing.
+  hit counted twice (caught by the ray through the shared edge). **`κ₀` has no seed** (round 2,
+  finding A1): "the face's plane tried at every `κ`" is not a fault (in a face of no area the exact
+  `s_i` are 0, so it is never certified inside; the reviewer's model certified 15,912 faces with `κ`
+  above `2²⁰` with no NaN and no miss), and a `κ₀` of `2⁶⁰`, which the reviewer suggested, fails no
+  test listed here by anything this text shows (the sliver's interval only widens, and the search's
+  agreement with brute force rests on the actual roundings, not on the bound). What `κ₀` is for: it
+  makes the face's bound tighter (`2⁻⁴⁸ κ |f|` under `2⁻²⁸ |f|`) and keeps the first-order count
+  valid (`8uκ` far under 1); the bound stays sound without it for `κ` up to about `2⁴⁰` (the
+  reviewer's model). Waits for nothing.
 - **8a.2 The mesh at a node** (part 2; build item 9). `vinculum.rs` (`MeshAt` widened, `mesh_at`)
   and `vinculum/tests.rs`. *Tests:* a capsule's nodes on a capsule's ring mesh with every vertex on
   the surface (each distance within the chord's sag in closed form); the same mesh with the vertices
@@ -2249,9 +2304,10 @@ and item 14 is 8a.6.
   turned face inside a thin fault place: one site**; unsettled places formed from samples that
   straddle `T`, and none from clean or fault samples; **the extents**: a vertex's shares add up to
   the mesh's area, and on a ball meshed at a known offset the fault, unsettled and clean extents each
-  way against their closed forms; R0's verdict "cannot decide at this `T`" on a case whose unsettled
-  extent exceeds its faults'; by part on the two balls; every ceiling (pages of 256, the bytes, the
-  readings) cuts with `cut` said; the same report twice to the bit. *Seeds:* `U` taken without `D′`
+  way against their closed forms; R0's verdict "cannot decide at this `T`", for R1's ratio and R2's
+  adoption only, on a case whose unsettled extent exceeds its faults' on that way; on a level with no
+  fault site, "no distance fault proved at `T`" with the unsettled share printed each way; by part
+  on the two balls; every ceiling (pages of 256, the bytes, the readings) cuts with `cut` said; the same report twice to the bit. *Seeds:* `U` taken without `D′`
   (the lost ball passes the `[L, U]` test); a sample's lower reading taken as its upper (a clean place
   called a fault: the extents test); places joined across `2h` (the counted-once test); a site's
   thin turned face counted again as a turned face (the one-site test: two); an unsettled sample
@@ -2265,8 +2321,15 @@ and item 14 is 8a.6.
   what the design guarantees (`L ≤ U`, the reports deterministic); the measuring agent copies the
   reports into its own scratch folder with the run (the target folder is not kept) and the numbers
   written into this page come from that copy, beside the probe's; R0 to R5 applied in words, the
-  decision named, or R0's "cannot decide at this `T`" and the decision left to the lead. Waits for
-  8a.5 and item 12 (which keeps how each level was made).
+  decision named, or, for R1's ratio or R2's adoption, R0's "cannot decide at this `T`" and that
+  decision left to the lead. Waits for 8a.5 and item 12 (which keeps how each level was made).
+  **The mesh side's expected outcome at `T₀` = 2 mm, predicted, not run** (round 2's finding N2,
+  the review's prediction from section 1's probe of the median man): faults need `d_lo` above 2 mm
+  and `d_lo` is at most 2.30 mm there, so a handful of mesh-side faults at most; at least 1% of the
+  vertices have `d_hi` at or above 4.0 mm (doubling only), so about 120 or more are unsettled. The
+  mesh side would then read "cannot decide at this `T`" for R1's ratio and R2's adoption. Item 6's
+  bisection may shrink `d_hi` and so the unsettled count. Under R0 as now written this outcome blocks
+  nothing that a proved site decides (R2's trigger, R3).
 
 #### 7. Proved, sampled, estimated
 
@@ -2287,11 +2350,11 @@ and item 14 is 8a.6.
 
 **Decided by the lead (2026-12-10):** `T₀` = 2 mm under the slack, 1 mm on `[E]`; `g_min = T/4`;
 `g_sample = g_min` for every run a rule reads; the reports from an ignored integration test, a copy
-kept with the run's scratch; a level keeps how it was made (build item 12).
-**Open, for the lead:** the 64 KiB page; `κ₀ = 2²⁰` and the winding's 1/4 (the engine's choices);
-R0 where no fault is found at all: as written, any unsettled extent then exceeds the faults' (0),
-so a level with no fault and a little unsettled reads "cannot decide" (a share of the whole under
-which "no distance fault proved" is said instead is the lead's to set, or not).
+kept with the run's scratch; a level keeps how it was made (build item 12); R0's gate applies only
+to R1's ratio and R2's adoption, R2's trigger and R3 fire on any proved site, and a level with no
+fault site reads "no distance fault proved at `T`" with the unsettled share of the whole printed
+each way, a figure and never a gate (after round 2's finding N1).
+**Open, for the lead:** the 64 KiB page; `κ₀ = 2²⁰` and the winding's 1/4 (the engine's choices).
 
 ### 9. What stays unproved, and what this does not do
 
@@ -2300,8 +2363,10 @@ which "no distance fault proved" is said instead is the lead's to set, or not).
   the angle between the mesh and the true surface (V7, F1's agreement), until G2; a second-order bound
   on a face; **that every point of the surface lies near the mesh** (section 4), and so any
   Hausdorff bound, `δ_P`, and the body's volume and area from a mesh (the distance one way is
-  bounded by section 8a's cover, written 2026-12-10, its Lemma C found sound by review 1 and its
-  round 2 not re-reviewed; the topology, `δ_P` as
+  bounded by section 8a's cover, written 2026-12-10, its Lemma C found sound by review 1, its round
+  2 reviewed (part 1 (c)'s lemmas and 8a.3's tests (iv) to (vii) held on the reviewer's model; "8a.2,
+  8a.3 and 8a.4 may be briefed; 8a.5 and 8a.6 after these fixes"), the fixes made by a finisher, to
+  be checked by the lead from the diff; the topology, `δ_P` as
   `sectio` uses it, volume and area stay unproved); the absence of a thin place
   where V8 finds none; every cost above but the probe's 0.136 s; the shares where the join width is
   0 or `k − Λ d_hi ≤ 0` (a step, or not bounded: T6).
