@@ -1478,7 +1478,8 @@ and where `n < 48 N (1 − 10⁻⁶)` the clip carries the note the `MAX_RATE` c
 naming the limit that held it (960 a second, a track's 8,192 keys, or the 24,000 frames × bones
 a clip). This is "ceil, not round" applied to the turns rather than to `duration × rate`:
 `⌈duration × rate⌉` keeps 48 a turn too, but `duration × (48/duration)` in f32 is 48 ± a step
-and would key about half the plan's rolls of 0.4 to 1.6 s 49 times, and the rolls of 1.6 s or
+and would key 750 of the 12,001 durations from 0.4 to 1.6 s by 10⁻⁴ (6%; measured by
+rev-machina/5, where this text said "about half") 49 times, and the rolls of 1.6 s or
 more whose `30 × duration` has a fraction under a half one key more than today. The form above
 changes exactly the clips now keyed under 48 a turn, and the ones refused today by a rate they
 never set. With no travel, `n = n₀`, as for every generator. The factor
@@ -1516,26 +1517,75 @@ out); `a_given_rate_is_still_refused_by_name` (a `rate` past the track's keys is
 `rate`); `the_plans_rolls_keep_their_keys` (the plan's one-turn rolls over its durations keep
 `n₀`; seed: `⌈duration × rate⌉`).
 
-**Build items, in order, each one coder's size:**
+**Build items, in order, each one coder's size** (rev-machina/5's order; the tests named are
+those in the sections above, with their seeds):
 
-1. D5, the default key count (`gen/mod.rs`) and its tests. Independent of the rest.
-2. The `mechanism` generator's wheel angle in f64 from the stored f32 time
-   (`θ = distance · (t/duration) / radius`), the half-angle's sine and cosine by
-   `dmath::sin_cos_f64`, rounded to f32 once. Test
-   `the_mechanism_keys_are_their_exact_rotations_rounded_once` (a 170-turn roll: every key's
-   component within half a step of the f64 one, plus 10⁻¹⁵); seeds: θ in f32 again, the sine and
-   cosine in f32. The roll's text does not change; its keys do, by an ulp or so.
-3. The f64 reading (`Keys::sample_f64`, the chain's f64 pose for one wheel) and
-   `the_f64_pose_is_the_players_pose_within_its_rounding`. Nothing reads it yet.
-4. `check_rolling` reads through item 3; D1's rotation term (with `turned_at_most` returning its
-   least h, and the `h < 10⁻³` case read as too fast); D3's fields and note; the docs of
-   `check_rolling` and `ROLLING_RATIO`; D1's and D3's tests.
-5. D2's translation term in place of `2 ulp/span`, and its tests.
-6. D4's contact point, a wheel lying flat, each wheel's worst kept apart, and its tests.
-7. The texts and the figures again (a finisher): this document's measured figures of stage M
-   through the f64 reading (the plan's corner, "Measured 2026-12-11", the re-check's table); the
-   plan's doc comment on `keys_a_turn_rate` (it says the two functions round differently: they
-   do not); `ROLLING_RATIO`'s measured shares.
+1. **D5**, the default key count (`gen/mod.rs`) and its tests:
+   `a_mechanism_with_no_rate_keys_every_turn_48_times`,
+   `a_mechanism_with_no_rate_is_held_under_the_track_and_work_limits`,
+   `a_given_rate_is_still_refused_by_name`, `the_plans_rolls_keep_their_keys`. Independent of
+   the rest.
+2. **Every rotation the generator writes rounded once** (D1, "Rounded once is false"): the
+   wheel's angle in f64 from the stored f32 time (`θ = distance · (t/duration) / radius`; a
+   loop's `θ = 2πN · t/duration`, N its whole turns), the knuckles' Ackermann angle and the
+   wobbles' angle in f64, each half-angle's sine and cosine by `dmath::sin_cos_f64`, rounded to
+   f32 once; bake's `qnorm` bypassed for a key already unit by the parser's rule
+   (`|l² − 1| ≤ 10⁻⁶`, `clip.rs:659-664`). Test
+   `the_mechanism_keys_are_their_exact_rotations_rounded_once`, over a 170-turn roll, a loop, a
+   steer clip and a wobble clip: every key's component is the f64 value rounded to f32 (within
+   half a step of it, plus 10⁻¹⁵), and a loop's last key equals its first bit for bit. Seeds: θ
+   in f32 again; the sine and cosine in f32; bake's f32 `qnorm` kept on unit keys; a loop's angle
+   from `distance/radius` again (its last key no longer the rounding of its exact value);
+   `ackermann` in f32; a wobble's `qaxis` in f32. Each fails. The rolls' text does not change;
+   their keys do, by an ulp or so. Lands before item 5 or with it.
+3. **The f64 reading** (`Keys::sample_f64`, the chain's f64 pose for one wheel) and
+   `the_f64_pose_is_the_players_pose_within_its_rounding` (its seed of the hemisphere in f64
+   among the others). Nothing reads it yet.
+4. **The engine's `anim_check` carries what `rolling` says** (re-check rev-machina/4, finding
+   4): for a clip subject, `crates/specula/src/anim_tools/anim_steps.rs:127` keeps the report's
+   notes and `skipped` beside its check lines, as the state subject does at `:133` (within the
+   answer's ceiling: `Report::to_json` shows at most `MAX_NOTES` of each,
+   `crates/specula-anim/src/checks.rs:346` and `:355`). Test
+   `anim_check_carries_rollings_notes_and_skipped_wheels` (in the engine's `anim_tools` tests):
+   an agent's `anim_check` answer on a clip of a rig with wheels, one of them too fast and the
+   clip keyed under 48 a turn by a limit, **contains** the clip's note ("rolling: clip '…' …"),
+   the `skipped` line naming the too-fast wheel, and the `rolling` line with `wheels_too_fast`
+   in its detail; items 5 and 7 add their fields and notes to this test (`resolution_cm_s`,
+   `player_rotation_cm_s`, `player_translation_cm_s`, the resolution note, "lying flat", "axle
+   is not the bone's X axis", `wheels_lying_flat`, `wheels_scaled_above`). Seed: line 127 as it
+   is (the note and the name are missing). **An engine change: gated in full by the lead.** Until
+   it lands, stage M's "reaches an agent only through `rolling`" is false.
+5. **The check through f64**: `check_rolling` reads through item 3; D1's rotation term Θ (with
+   `turned_at_most` returning its least h, and the `h < 10⁻³` case read as too fast); D3's
+   fields and note; the player's two figures (D3); the docs of `check_rolling` and
+   `ROLLING_RATIO`. The translation part of the limit stays today's term until item 6. Tests:
+   `the_rotation_term_is_its_formula`, `the_rotation_term_holds_every_sample_it_bounds`,
+   `every_exact_roll_the_generator_makes_passes`, `the_rotation_term_left_out_fails_a_phased_roll`,
+   `a_one_per_cent_slide_fails_the_plans_20_m_wheels`, `a_large_wheel_says_its_resolution`,
+   `the_players_figures_are_reported_and_never_gate`.
+6. **D2**: the translation term in place of `2 ulp/span` in the limit (which stays as
+   `player_translation_cm_s`). Tests: `a_slide_fails_on_an_in_place_rig_far_from_the_origin`,
+   `the_translation_term_is_zero_only_without_tracks_that_move_the_hub`,
+   `a_hub_moving_under_a_step_is_still_counted`,
+   `an_exact_roll_carried_far_from_the_origin_passes`.
+7. **D4** with the lead's two decisions: the lowest point only for a wheel whose keys turn it
+   about its bone's X axis, others judged as upright with their note; a wheel lying flat, and a
+   wheel with a scale track above it, not judged, named and counted, and the line failing when
+   no wheel is judged; each wheel's worst kept apart. Tests: the seven of D4. Before it is
+   coded, the lead settles D4's two open points (a wheel with no rotation track; the failing
+   line's value when no wheel among those not judged is too fast).
+8. **The texts and the figures again** (a finisher): this document's measured figures of stage
+   M through the f64 reading (the plan's corner, "Measured 2026-12-11", the re-check's table);
+   the plan's doc comment on `keys_a_turn_rate` (it says the two functions round differently:
+   they do not); `ROLLING_RATIO`'s measured shares; stage M's sentence on a clip's note, once
+   item 4 has landed.
+
+**What this text's review did not check** (rev-machina/5's own list): random closed-loop cubic
+tracks; turned rests; chains longer than 2 bones; h near 10⁻³ (its random set never went under
+0.9); P_trans and D4 by measurement (P_trans checked by arithmetic only; D4's algebra re-derived
+and found correct); a rocking rig made by a wobble; the engine and the workspace tests. **This
+fix round** (machina/11: the text brought in line with rev-machina/5 and the lead's decisions on
+it) **is not re-reviewed until the lead says so.**
 
 ### The size
 
