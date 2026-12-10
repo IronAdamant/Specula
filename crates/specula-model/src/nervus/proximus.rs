@@ -107,7 +107,14 @@
 //! # What each reading costs, and its ceiling
 //!
 //! - [`Proximus::nearest`]: the cells of the shells it reads and the faces listed in them, counted
-//!   as steps; past [`MOST_STEPS`] it is refused ([`Refused::TooMuchWork`]).
+//!   as steps; past [`MOST_STEPS`] it is refused ([`Refused::TooMuchWork`]). The shells' loops are
+//!   clamped to the grid and never walk a plane or a row with no cell of the shell in it, so they
+//!   pass at most three times for each cell read, and every shell read reads at least one cell:
+//!   a reading is at most [`MOST_STEPS`] steps, about `3 ·` [`MOST_STEPS`] passes of the loops and
+//!   one face reading an entry, however thin the grid. (Before rev-prox/1 the loops walked every
+//!   row of `[−k, k]²` and skipped those outside the grid uncounted: on a grid one cell thick the
+//!   work grew as the square of the cells along it while the steps grew as their number, 9.7 s
+//!   at 65,535 cells and never refused.)
 //! - [`Proximus::hits`]: every cell of the segment's box and every face listed in it, counted as
 //!   steps before any face is tried (a long diagonal ray reads most of the grid); past
 //!   [`MOST_STEPS`] it is refused. Each face is then tried once.
@@ -133,7 +140,8 @@ pub const MOST_CELLS: usize = 1 << 22;
 pub const MOST_ENTRIES: usize = 1 << 25;
 
 /// The most steps one query may take (a step is a cell visited or a face entry looked at); past
-/// it the query is refused ([`Refused::TooMuchWork`]).
+/// it the query is refused ([`Refused::TooMuchWork`]). A nearest search's loops pass at most three
+/// times a cell visited (`Grid::shell`), so the steps bound its whole work.
 pub const MOST_STEPS: u64 = 1 << 24;
 
 /// `κ₀`: the largest shape number at which a face's own region is tried (2²⁰, the engine's
@@ -668,6 +676,12 @@ impl<'m> Proximus<'m> {
     }
 
     pub(crate) fn nearest_within(&self, y: [f64; 3], most: u64) -> Result<Nearest, Refused> {
+        self.nearest_counted(y, most).map(|(n, _)| n)
+    }
+
+    /// As [`Proximus::nearest_within`], with the search's own count of what it walked: its steps
+    /// and the passes of the shells' loops (`Grid::shell`: at most three times the cells read).
+    pub(crate) fn nearest_counted(&self, y: [f64; 3], most: u64) -> Result<(Nearest, Walk), Refused> {
         check_point(y, "point")?;
         let g = self.grid();
         let c = g.index(y);
@@ -676,9 +690,11 @@ impl<'m> Proximus<'m> {
         let reach = (0..3).map(|i| c[i].max(g.n[i] - 1 - c[i])).max().unwrap_or(0);
         let mut acc = Acc::default();
         let mut steps = 0u64;
+        let mut walk = Walk::default();
         for k in 0..=reach {
             let mut work = Ok(());
-            g.shell(c, k, |cell| {
+            walk.shells += 1;
+            walk.passes += g.shell(c, k, |cell| {
                 if work.is_err() {
                     return;
                 }
@@ -702,7 +718,8 @@ impl<'m> Proximus<'m> {
                 }
             }
         }
-        Ok(acc.finish(y))
+        walk.steps = steps;
+        Ok((acc.finish(y), walk))
     }
 
     /// Reads face `f` unless its box is certainly beyond the best found.
@@ -808,6 +825,15 @@ impl<'m> Proximus<'m> {
         };
         Ok(Side { winding, nearest, judged })
     }
+}
+
+/// What a nearest search walked: the shells, the passes of their loops, and the steps counted
+/// against [`MOST_STEPS`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Walk {
+    pub(crate) shells: u64,
+    pub(crate) passes: u64,
+    pub(crate) steps: u64,
 }
 
 /// The faces read so far: the best (least `d̂`, ties to the lower face) and the least `lo` and `hi`.
@@ -925,33 +951,77 @@ impl Grid {
         (start, items)
     }
 
-    /// Visits, in a fixed order, the cells at Chebyshev distance exactly `k` from `c` inside the grid.
-    fn shell(&self, c: [usize; 3], k: usize, mut visit: impl FnMut(usize)) {
+    /// Visits, in a fixed order (`z`, then `y`, then `x`, each ascending), the cells at Chebyshev
+    /// distance exactly `k` from `c` inside the grid, and returns how many times its loops ran (each
+    /// plane, row and cell walked). Every offset is clamped to the grid, and a plane or a row that
+    /// holds no cell at distance `k` inside the grid is never walked: every plane walked holds a
+    /// row walked and every row walked a cell visited, so the count is at most three times the
+    /// cells visited, and a shell `k` up to the search's reach visits at least one cell.
+    fn shell(&self, c: [usize; 3], k: usize, mut visit: impl FnMut(usize)) -> u64 {
         let k = k as i64;
         let c = c.map(|x| x as i64);
         let n = self.n.map(|x| x as i64);
-        for dz in -k..=k {
-            let z = c[2] + dz;
-            if z < 0 || z >= n[2] {
-                continue;
+        // The offsets that stay in the grid, per axis, and whether the ends at −k and +k do.
+        let r = [0, 1, 2].map(|i| ((-k).max(-c[i]), k.min(n[i] - 1 - c[i])));
+        let (low, high) = ([0, 1, 2].map(|i| r[i].0 == -k), [0, 1, 2].map(|i| r[i].1 == k));
+        let mut walked = 0u64;
+        // A row at (dy, dz): every cell in it where it is on the shell's rim, else its two ends.
+        let mut row = |dy: i64, dz: i64, rim: bool| {
+            walked += 1;
+            let (y, z) = ((c[1] + dy) as usize, (c[2] + dz) as usize);
+            let mut cell = |dx: i64| {
+                walked += 1;
+                visit(self.flat([(c[0] + dx) as usize, y, z]));
+            };
+            if rim || k == 0 {
+                for dx in r[0].0..=r[0].1 {
+                    cell(dx);
+                }
+            } else {
+                if low[0] {
+                    cell(-k);
+                }
+                if high[0] {
+                    cell(k);
+                }
             }
-            for dy in -k..=k {
-                let y = c[1] + dy;
-                if y < 0 || y >= n[1] {
-                    continue;
+        };
+        let x_ends = low[0] || high[0];
+        let mut plane = |dz: i64, walked_planes: &mut u64| {
+            *walked_planes += 1;
+            if k == 0 || dz.abs() == k {
+                for dy in r[1].0..=r[1].1 {
+                    row(dy, dz, true);
                 }
-                let rim = dz.abs() == k || dy.abs() == k;
-                let mut dx = -k;
-                while dx <= k {
-                    let x = c[0] + dx;
-                    if x >= 0 && x < n[0] {
-                        visit(self.flat([x as usize, y as usize, z as usize]));
-                    }
-                    // Off the rim in z and y, only the two ends in x are at distance k.
-                    dx += if rim || k == 0 { 1 } else { 2 * k };
+            } else if x_ends {
+                for dy in r[1].0..=r[1].1 {
+                    row(dy, dz, dy.abs() == k);
                 }
+            } else {
+                // Off the rim in z with neither end in x inside the grid: only the rim rows in y.
+                if low[1] {
+                    row(-k, dz, true);
+                }
+                if high[1] {
+                    row(k, dz, true);
+                }
+            }
+        };
+        let mut planes = 0u64;
+        if k == 0 || x_ends || low[1] || high[1] {
+            for dz in r[2].0..=r[2].1 {
+                plane(dz, &mut planes);
+            }
+        } else {
+            // Neither end in x nor in y inside the grid: only the planes at dz = ±k hold cells.
+            if low[2] {
+                plane(-k, &mut planes);
+            }
+            if high[2] {
+                plane(k, &mut planes);
             }
         }
+        walked + planes
     }
 }
 

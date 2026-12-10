@@ -451,6 +451,30 @@ fn a_long_thin_face_across_buckets_is_found_past_the_querys_own_cell() {
     assert_eq!(n.distance.to_bits(), p.nearest_by_every_face(y).unwrap().distance.to_bits());
 }
 
+/// **The search's work is bounded by its steps, however thin the grid** (rev-prox/1, finding 1).
+/// Two tiny faces 1 m apart on a line, the query between them: the grid is one cell thick and
+/// about `2¹⁰` or `2¹²` cells long, and the search walks out about half of it. Its loops pass at
+/// most three times a cell read (each plane and row walked holds a cell of the shell), so the
+/// passes grow as the steps do, and four times the cells along the grid is about four times the
+/// passes, not sixteen. What is asserted is what the code walked (its own count), not a time.
+#[test]
+fn a_thin_grids_search_walks_no_more_than_its_steps_say() {
+    let mut passes = Vec::new();
+    for pw in [10i64, 12] {
+        let e = two_to(-pw) as f32;
+        let pos: Vec<V3> = vec![[0.0, 0.0, 0.0], [e, 0.0, 0.0], [e / 2.0, e / 4.0, 0.0], [1.0 - e, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0 - e / 2.0, e / 4.0, 0.0]];
+        let idx: Vec<u32> = (0..6).collect();
+        let p = Proximus::new(&pos, &idx).unwrap();
+        assert!(p.n[0] as u64 >= (1 << pw) - 1 && p.n[1] == 1 && p.n[2] == 1, "a grid one cell thick: {:?}", p.n);
+        let (n, walk) = p.nearest_counted([0.5, 0.0, 0.0], MOST_STEPS).unwrap();
+        assert_eq!(n.face, 0);
+        assert!(walk.shells as usize >= p.n[0] / 2 - 2, "the search walked out about half the grid: {walk:?} of {:?}", p.n);
+        assert!(walk.passes <= 3 * walk.steps, "{} cells along: {walk:?}", p.n[0]);
+        passes.push(walk.passes);
+    }
+    assert!(passes[1] <= 5 * passes[0], "four times the cells along, {} times the passes: {passes:?}", passes[1] as f64 / passes[0] as f64);
+}
+
 /// A point on a face (corners and point on a dyadic lattice, so the point is exactly on it): its
 /// distance is within `η_M`.
 #[test]
