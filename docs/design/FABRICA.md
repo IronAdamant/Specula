@@ -6191,7 +6191,9 @@ what each names):
 
 **The toes' joints and the fingers' distal joints (text item `fabrica.12.toe_joints`, its
 metatarsophalangeal part; and the rule build item 27 is owed, `fabrica.6.distal`)** (2026-12-10;
-written for review before any code). **Reviewed twice** (`C:/lv/lanes/rev-digiti/1/REPORT.md`,
+written for review before any code). **Build item 24b: built (`61bcac24`), reviewed
+(`C:/lv/lanes/rev-digiti/2/REPORT.md`: merge after fixes), fixed; the fix round not
+re-reviewed.** **Reviewed twice** (`C:/lv/lanes/rev-digiti/1/REPORT.md`,
 ten findings, "fix first"; `C:/lv/lanes/rev-digiti/1/round2.md`, verdict "build 24b from it");
 **round 2's five fixes made after it and checked by the lead from the diff** (R0's two
 observations, each said to decide nothing, and the conclusion resting on the unfiled
@@ -6698,7 +6700,9 @@ and of the grid test that print them. If ANSUR's lengths are border projections 
 foot turns: a text first, not this item. It names no tests or seeds yet: it is written in full
 when request 23 is answered.
 
-**24b, for one coder: the toes' joints, numbers only.** Depends on 24 (built) and on the lead's
+**24b, for one coder: the toes' joints, numbers only.** Built (`61bcac24`), reviewed
+(`C:/lv/lanes/rev-digiti/2/REPORT.md`: merge after fixes), fixed; the fix round not re-reviewed.
+Depends on 24 (built) and on the lead's
 answers to round 1's questions (2026-12-10): the `mtp` nodes move and keep their name (question
 1); row 9's height to the hallux's tip and row 10's onto the chain's numbers (question 2).
 Questions 3 to 5 concern item 27 and this text only. Everything is written in terms of `drop`,
