@@ -635,11 +635,11 @@ fn the_literal_guard_finds_what_1b_names() {
     assert!(literal_faults("t", ok, &[rows[0], rows[1], ("2.0", "x * 2.0", "gone")]).iter().any(|f| f.contains("no longer in the file")));
     // A template's number, and its structural forms.
     let t = |s: &str| template_faults(s, true);
-    assert!(t(r#"{"emissive": 3.4}"#)[0].contains("3.4"));
-    assert!(t(r#"{"direction": [0, 1, 0], "gravity": [0, {g}, 0], "rotation_deg": [0, 360], "fps": 0, "alpha": [[0, 0], [{a}, {b}], [1, 0]], "color": [[0, "{c}"], [1, "{d}"]]}"#).is_empty());
-    assert!(!t(r#"{"alpha": [[0, 0], [0.5, {b}], [1, 0]]}"#).is_empty(), "a key's place inside a curve is a placeholder");
-    assert!(!t(r#"{"size": [[0, 0], [1, {b}]]}"#).is_empty(), "a size's end value 0 is no structural form (alpha's alone)");
-    assert!(!t(r#"{"flipbook": {"cols": 4, "rows": {r}}}"#).is_empty());
+    assert!(t(r#"{{"emissive": 3.4}}"#)[0].contains("3.4"));
+    assert!(t(r#"{{"direction": [0, 1, 0], "gravity": [0, {g}, 0], "rotation_deg": [0, 360], "fps": 0, "alpha": [[0, 0], [{a}, {b}], [1, 0]], "color": [[0, "{c}"], [1, "{d}"]]}}"#).is_empty());
+    assert!(!t(r#"{{"alpha": [[0, 0], [0.5, {b}], [1, 0]]}}"#).is_empty(), "a key's place inside a curve is a placeholder");
+    assert!(!t(r#"{{"size": [[0, 0], [1, {b}]]}}"#).is_empty(), "a size's end value 0 is no structural form (alpha's alone)");
+    assert!(!t(r#"{{"flipbook": {{"cols": 4, "rows": {r}}}}}"#).is_empty());
     assert!(t(r#"{{"priority": {pri}{space}}}"#).is_empty(), "a placeholder that stands for nothing is read");
 }
 
