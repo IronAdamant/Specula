@@ -391,6 +391,26 @@ fn the_bisection_is_bounded() {
     }
 }
 
+/// The bisection's ceiling reached. An exact reading of the plane `x = c`, `c = 1e-12` m, read from
+/// the origin along `+x`: the origin is certified inside, the first step's ends are inside (−0.25 mm)
+/// and outside (+0.25 mm), and every midpoint after is certified (no slack) and near the origin, where
+/// `f32`'s step (about `1e-19` m at `c`) is far under the interval left after 40 halvings (`2.3e-16`
+/// m): so the bisection ends by its ceiling, never by rounding. The readings are counted exactly: the
+/// point, the first step's two and the 40 bisections, which is the vertex's bound less the slope's
+/// six and the six doubling steps not taken (review rev-vinc/1, finding 5, seeds R8 and R9).
+#[test]
+fn the_bisection_runs_into_its_ceiling_and_the_readings_are_counted() {
+    let c = 1.0e-12;
+    let plane = move |q: [f32; 3]| Value::about(f64::from(q[0]) - c, 0.0);
+    let o = off_by(&plane, &ToModel::identity(), [0.0; 3], [1.0, 0.0, 0.0], FAR_CAP).unwrap();
+    let b = o.bracket.expect("a bracket at the first step");
+    assert_eq!(o.side, Sided::Inside);
+    assert_eq!(b.bisections, MAX_BISECTIONS, "{b:?}");
+    assert_eq!(o.readings, MAX_VERTEX_READINGS - 6 - 2 * (STEPS.len() - 1), "{b:?}");
+    assert_eq!(o.readings, 1 + 2 + 40);
+    assert!(o.near <= c && c <= o.far.unwrap(), "[{}, {:?}] against {c}", o.near, o.far);
+}
+
 /// A mesh of the ball's 26 vertices, one moved 2 mm out (index 7) and one copied (index 3 again
 /// at the end).
 fn ball_mesh() -> MeshData {
