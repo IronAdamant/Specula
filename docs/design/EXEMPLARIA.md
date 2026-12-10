@@ -1600,6 +1600,20 @@ those in the sections above, with their seeds):
 3. **The f64 reading** (`Keys::sample_f64`, the chain's f64 pose for one wheel) and
    `the_f64_pose_is_the_players_pose_within_its_rounding` (its seed of the hemisphere in f64
    among the others). Nothing reads it yet.
+   *Built* (machina/14, `ecbd44bd`, not reviewed): `Keys::sample_f64` (`clip.rs`) and
+   `checks::chain_pose_f64` (the chain's model transforms from the root to a bone, in f64, as
+   `Affine64`: what items 5 to 7 read, the hub, the wheel's columns, the chain's translations and
+   column lengths); the rest's rotation is made unit in f64, as a held key is (the text is
+   silent; Θ counts a turned rest only by its rounding). The test holds the plans' rigs and 400
+   random clips: the player's rotation at most 0.263 of the f32 term (with the coder's terms for
+   a turned rest: its `qmul` 4 and its length 2), the f64 pose within 0.0036 of 10⁻¹² relative of
+   the test's own reading. **"4 steps of its largest coordinate" does not hold** for the
+   translation: u's rounding times a pair of keys larger than the pose reads up to 3.48 times it
+   on random clips (0.28 on the plans' rigs); the test holds the coder's bound instead (4 steps of
+   the larger of that coordinate and twice the chain's largest translation key, plus each
+   rotation term above over its lever: at most 0.61), for the re-check. Thirteen seeds, each
+   failing; four (the wrap, u widened from f32, a held key or the rest not made unit) only
+   against the test's own reading at 10⁻¹², being within the player's rounding.
 4. **The engine's `anim_check` carries what `rolling` says** (re-check rev-machina/4, finding
    4): for a clip subject, `crates/specula/src/anim_tools/anim_steps.rs:127` keeps the report's
    notes and `skipped` beside its check lines, as the state subject does at `:133` (within the
