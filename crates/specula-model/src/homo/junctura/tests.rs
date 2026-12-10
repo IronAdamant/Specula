@@ -613,7 +613,7 @@ fn the_answer_keeps_under_its_ceiling() {
         let text = a.to_string();
         assert!(text.len() <= ANSWER_CEILING, "{case}: {} bytes", text.len());
         let d = a.get("joints").and_then(|j| j.as_array()).and_then(|j| j[0].get("directions")).and_then(|d| d.as_array()).map(|d| d[0].clone()).unwrap();
-        let got = (d.get("holds_mm").and_then(|h| h.as_array()).map(Vec::len), d.get("holds_more").and_then(|m| m.as_f64()));
+        let got = (d.get("holds_mm").and_then(|h| h.as_array()).map(<[_]>::len), d.get("holds_more").and_then(|m| m.as_f64()));
         assert_eq!(got, (Some(written), Some((holds.len() - written) as f64)), "{case}: {d}");
     }
 }
