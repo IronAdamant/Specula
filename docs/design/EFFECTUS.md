@@ -2012,8 +2012,8 @@ place when `carried` makes the emitter's `space` the world). So it moves every p
   At the bonfire a frame's brightest pixel is 0.19 by one particle alone and 0.81 on the image
   (medians over instants): the sheets light each other. **The stand-in is no measure of the drawn
   flame**, and nothing rests on it. It is kept because the formula below computes it exactly, from
-  code written apart from the evaluator's, which checks the evaluator, the top rule and the instants
-  ((8), test 3).
+  code written apart from the evaluator's, which checks the evaluator and the instants ((8), test
+  3); the top rule, the one function the two share, is held by the brute scan ((8), test 2 (i)).
 - *What the stand-in's top is, by the textures* (the first text's readings, upright, r = 0, the
   luminous top above the centre in sides): `flames` (16 frames of two to four tongues, levelled to
   equal cover): at T ≥ 0.1, 0.189 on average (0.016 to 0.349), never above 0.38; a frame's brightest
@@ -2224,45 +2224,88 @@ place when `carried` makes the emitter's `space` the world). So it moves every p
   the same reading, not a fault a test could see; it is left out for that reason.
 - **The tests** (`crates/specula-effectus/tests/flamma.rs`, four functions; the measuring is a fifth,
   ignored, in the same file, so the test and the measuring draw one image with one code):
-  1. **`the_drawn_default_flame_is_l0`:** the default fire, block 0 (seeds 0..63) at the instants of
-     (7), the image of (2) at p = 2.5 mm drawn only on the rows within 0.06 m of
+  1. **`the_drawn_default_flame_is_l0`:** the default fire, block 0 (seeds 0..63) at the instants
+     t = 1 s + j / 8 s, j = 0..63 (**T₀ fixed at 1 s**, the unseeded default's ℓ_max + 0.1, not
+     derived from a lifetime a seed may change), the image of (2) at p = 2.5 mm drawn only on the rows within 0.06 m of
      `fire.law.flame_length_ref` (a pixel takes only the particles that cover it, so those rows are
      the whole image's), reading (A) at τ read from `fire.law.luminous_floor`; asserts that I_A is at
      least ½ at the band's lowest row and under ½ at its highest (the crossing is inside the band; the
      measuring shows I_A under ½ on every row above it, (7) 1), and **|L_test − `fire.law.flame_length_ref`| ≤ 0.004 m**. *The tolerance:* over sixteen
      disjoint blocks of 64 seeds × 64 instants the review's stand-in had a standard deviation of
      0.0007 m (0.2705 to 0.2732), so 0.004 m is about six of them, with room for e. **It is final
-     only when the measuring, on the image, finds the blocks' standard deviation at most 0.0008 m
-     and |e| at most 0.0015 m;** otherwise item L stops for the lead (the coder does not widen it).
-     A redraw of the hashes (a refactor, a new noise hash) behaves as another block: no false failure
-     at a tolerance above about 0.003 m (the review's). *Its seeds,* each a change to a constant in `fire.rs`, which at the
-     default composes to the change of the tongues' field that (7) 7 makes (the coder checks the
-     seeded composition's field against it, and says so): **required to fail:** `fire.flames.speed` × 1.1 (the review's shift, one particle at
-     a time: +0.0218 m), `fire.flames.emissive` × 1.15 (+0.0111) and `fire.flames.lifetime` × 1.05
-     (+0.0069); **reported, not required:** `fire.flames.size` × 1.1 (+0.0046) and
-     `fire.flames.gravity` × 1.5 (+0.0038), each failing or not as |e + shift| passes 0.004 m. The
-     shifts are taken again on the image ((7) 7); a required seed that the image puts inside the
-     tolerance stops item L for the lead. *What it does not hold:* τ itself (written in the constant
+     only when the measuring, on the image, finds |e| + 3 · SD ≤ 0.004 m**, SD the sixteen blocks'
+     standard deviation and **e = L(block 0) − `fire.law.flame_length_ref`, taken against the
+     rounded constant** (not the unrounded L₀: the rounding adds up to 0.5 mm) (the re-check's
+     finding 4: separate stops on SD and |e| would trip by chance, about one run in five at a true SD
+     of 0.0007 m); otherwise item L stops for the lead (the coder does not widen it). A redraw of the
+     hashes (a refactor, a new noise hash) behaves as another block: no false failure at a tolerance
+     above about 0.003 m (the review's). *Its seeds go in by one route:* each is a change to a
+     constant in `fire.rs`, built, and reaching the image through the composer as any change of
+     fire's numbers does (`compose.rs`'s `hold_reds`, which re-holds a large emitter's gradient as a
+     function of its `emissive`, included), the test run unchanged at its fixed instants. **Required
+     to fail:** `fire.flames.speed` × 1.1, `fire.flames.emissive` × 1.15 and `fire.flames.lifetime`
+     × 1.05; **reported, not required:** `fire.flames.size` × 1.1 and `fire.flames.gravity` × 1.5,
+     each failing or not as it does. Their shifts are **forecasts**: the review's, one particle at a
+     time (+0.0218, +0.0111, +0.0069, +0.0046 and +0.0038 m), and (7) 7's on the image, made to the
+     composed tongues after composing, which `hold_reds` does not see. **The seeded runs of L-3
+     decide: a required seed that does not fail test 1 stops item L for the lead.** *What it does
+     not hold:* τ itself (written in the constant
      and read here, so a change to it moves both: the reviewer reads it against this text); the other
      radii (reports).
   2. **`the_image_top_is_the_texels_own`** (not resting on the image's code): constructed frames, each
      drawn by the image's code and read by a brute scan written apart, which walks every texel of
      every particle (not every pixel), maps the texel's cell to its rotated square in (x, y), and
-     finds the highest pixel centre inside a luminous texel's square: (i) one tongue upright and one
-     turned by 0.7 rad, apart: the image's top row is the scan's; (ii) two `soft` quads at the same
-     place, additive 1, each with P = 0.06 (under τ alone): the image's top is
-     y + (size / 2) · √(1 − √(τ / (2 P))) to a texel and a pixel, where the scan of either alone
-     finds none; (iii) a dark quad (`soft`, colour black, alpha 1, additive 0) nearer than a lit one
-     and covering it: the lit one's top is hidden, and drawn in the other order (the dark one
-     farther) it is not. Seeds: the order turned (near to far) fails (iii); the cover written
-     a · additive fails (ii) and (iii); q_y's sign turned (the texel row read bottom to top) fails (i).
+     finds the highest pixel centre inside a luminous texel's square. Pixels of p = 2.5 mm on the
+     grid of (2), τ = 0.1; colours white (Y = 1) unless said.
+     - **(i) Two tongues** (`flames`, side 0.6 m, so a texel is 6.25 mm, 2.5 pixels: a texel larger
+       than a pixel), additive 1, apart: one upright (r = 0, frame 0) centred at (0.1013, 0.2013),
+       one turned (r = 0.7 rad, frame 5) at (−0.6013, 0.2013), so that no texel edge falls on the
+       pixel grid. Each one's P is set so that its top texel is barely luminous: P = τ / (0.99 T*),
+       T* the largest α_t · g in the frame's highest texel row with any α_t > 0 (its alpha, `color[3]`,
+       is P, its colour white); the test asserts that row is not the cell's top row (so the texel
+       above it is transparent, and inside the cell). Asserted: the image's top row is the scan's;
+       and **the stand-in's hull top ((6)) is the scan's highest luminous texel centre** (the
+       largest y_p + size · (q_x sin r + q_y cos r) over the texel centres with T ≥ τ / P, which the
+       scan finds on its way) within 10⁻⁶ m, for both tongues; and the same, as the support alone (in
+       sides), for every frame of `flames`, `billow` and `blaze` at the thresholds 0.1, 0.2 and 0.4
+       and the angles 0, 0.7 and 2.0 rad.
+     - **(ii) Two `soft` quads** at the same place, additive 1, each with P = 0.06 (under τ alone):
+       the image's top is y + (size / 2) · √(1 − √(τ / (2 P))) to a texel and a pixel, where the scan
+       of either alone finds none.
+     - **(iii) A dark quad over a lit one.** The lit: `soft`, side 0.1 m, centred at (0, 0.5), z = 0,
+       alpha 1, additive 1 (P = 1; `soft`'s grey is 1 and its alpha (1 − ρ²)², ρ = 2 d / side, d the
+       distance from the centre). Alone, its top is 0.5 + 0.05 × √(1 − √0.1) = **0.5413 m**. The
+       dark: `soft`, side 0.2 m (twice), on the lit one's centre, colour black, alpha 1 (its centre
+       texel's alpha is 1), additive 0, at z = +0.1 (nearer the eye: drawn after the lit one). Drawn
+       so, a pixel at distance d keeps L = (1 − (d / 0.05)²)² × (1 − (1 − (d / 0.1)²)²), at most
+       **about 0.071** (at d ≈ 0.028 m) by the closed forms, the texels' values within a few
+       thousandths of them: **no luminous pixel** (asserted). Drawn with the dark one at z = −0.1
+       (farther: drawn first, over black, it leaves 0), the lit one's top is 0.5413 m to a texel
+       (1.6 mm) and a pixel (asserted).
+     Seeds: the order turned (near to far) fails (iii); the cover written a · additive fails (ii) and
+     (iii); q_y's sign turned (the texel row read bottom to top) fails (i); **sample bilinear** (the
+     image reads the texel by bilinear interpolation at the base level, clamped to the cell, in place
+     of the nearest) fails (i): the top texel is barely luminous and the texel above it transparent,
+     so the pixel centres in its upper half, of which a texel 2.5 pixels tall always holds one, are
+     expected to fall under τ (expected, not proved: the interpolated grey may differ from the top
+     texel's); the hull built from the threshold's prefix one texel short fails (i)'s support check.
+     A seed that does not fail its case stops item L for the lead.
   3. **`the_stand_in_without_noise_is_the_product_formula`:** the stand-in of (6), noise off, over
      seeds 0..255 at the instants of (7), against the exact product's 50% height computed in the test
      by the quadrature of (6); asserts **|L_pp − z_product| ≤ 0.002 m** (the stand-in's standard
      error at 256 seeds is about 0.0004 m, the review's per-seed spread of 0.0065 m over √256; the
      review's pair differs by 0.0006 m). Seeds: the quadrature's S₂ written (a − S₁) without its
      1/k (fails: the tongues' drag is 9 /s); Scintilla's `ballistic` S₂ halved (fails here as the
-     evaluator moves and the quadrature does not, and the main test fails with it).
+     evaluator moves and the quadrature does not, and the main test fails with it). **What the
+     stand-in and the quadrature share, and why it is safe** (the re-check's finding 7): one
+     function, the hull support S(f, r; t) of (6), which both call (the quadrature reads it at every
+     draw of every age, and a brute maximum over a frame's 9,216 texels there would cost about 10¹⁰
+     reads); it is held apart by test 2 (i), against the brute scan, at the two tongues and at every
+     frame of the three textures. Both also read the texels (`textures::builtin`) and the curves
+     (`Curve::eval`, `Gradient::eval`): inputs, held by Scintilla's own tests, not what test 3
+     checks. Nothing else is shared: the quadrature's ages, draws, `ballistic` form and product are
+     written in the test apart from the evaluator. So test 3 checks the evaluator's particles and
+     the instants, and test 2 the top rule.
   4. **`the_flame_emitters_are_the_classified_seven`:** the emitter names fire composes at radius
      0.03, 0.08, 0.16, 0.35, 0.6, 1.6 and 5, with `carried` true, `embers` 1 and `smoke` 1, and at
      each alias as composed: every name is one of the seven of (1), and over them all the names are
@@ -2302,15 +2345,17 @@ place when `carried` makes the emitter's `space` the world). So it moves every p
 - **The bonfire, measured, not mended** (the review's finding 3). The first text's "the bonfire's
   sheets draw 0.40 of the law" is struck, with the finding for the look it built on: one particle at
   a time the bonfire's ratio to L₀(τ) s^0.8 swings 0.57, 0.39 and 0.00 at τ = 0.05, 0.1 and 0.2, an
-  artefact of the stand-in. **On the image the bonfire (radius 1.6) reads 1.165 m, 0.68 of L₀ s^0.8**
-  (the review's raster and figure, the law taken with the per-particle L₀ 0.2706 m; with the image's
-  own 0.2787 m it is 0.66, and a specification run reads 1.182 m, 0.67 of its 0.2812 m × 10^0.8; the
-  campfire holds at 0.99 to 1.02): the
-  drawing falls about a third short of the composer's own s^0.8 above radius 0.4 m, where the sheets
-  take over. That is a fault of the drawing against the composer's law, not of Heskestad's law.
-  Nothing is mended in L. **2.3's `flame_length` drawn is stated from the measurement above radius
-  0.4 m** (2.3), and **item S** (section 4) settles the sheets against the law, from the measured
-  curve at 0.4, 0.6, 1.0, 1.6, 3 and 5 m.
+  artefact of the stand-in. **On the image the bonfire (radius 1.6) reads about 0.65 to 0.68 of L₀
+  s^0.8 (small runs: 1.182 m at 8 seeds, the specification run; 1.165 at 16, the review's; 1.145 at
+  32, the re-check's; ratios 0.67, 0.66 and 0.65 of 0.2812 m × 10^0.8)**; the campfire holds at 0.99
+  to 1.02. The seed spread at 1.6 is large (the 8-seed and 32-seed means differ by 3.7 cm), so
+  (7) prints each radius's standard error. At radius 1.6, where the sheets have taken over, the
+  drawing falls about a third short of the composer's own s^0.8; the other radii above 0.4 m are
+  not drawn yet, and "a third short" is said of 1.6 alone until L's curve is measured. That is a
+  fault of the drawing against the composer's law, not of Heskestad's law. Nothing is mended in L.
+  **2.3's `flame_length` drawn above radius 0.4 m is the measured one, through
+  `fire.law.flame_length_drawn`** ((8); 2.3), and **item S** (section 4) settles the sheets against
+  the law, from the measured curve at 0.4, 0.6, 1.0, 1.6, 3 and 5 m.
 - **B's test 4** is rewritten by L's build ((8)).
 
 **(10) Left out, and not sized** (one line each; none is in L₀):
