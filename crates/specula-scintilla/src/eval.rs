@@ -1708,7 +1708,7 @@ mod tests {
 
     /// W2: `wind_lag` is held to [`crate::effect::MAX_WIND_LAG`], 10 s: 10 and `fall` 20's lag,
     /// 2.0394 s, are accepted and written back; the next `f32` above 10 is refused, as is a
-    /// negative lag.
+    /// negative lag, and a lag with `wind` 0 or on a beam's strokes, where it does nothing.
     #[test]
     fn wind_lag_is_held_to_its_limit() {
         assert_eq!(crate::effect::MAX_WIND_LAG, 10.0);
@@ -1726,6 +1726,19 @@ mod tests {
         }
         let none = with("0").unwrap();
         assert!(!none.to_json().to_string().contains("wind_lag"), "a lag of 0 is not written");
+        // A lag that does nothing is refused, as `stretch` on a flat particle is (rev-fxnum/4,
+        // finding 1): with `wind` 0 there is no drift to slow, and a beam's strokes take no wind.
+        let refused = |text: &str, says: &str| {
+            let err = Effect::parse(&Json::parse(text).unwrap()).expect_err(&format!("{text} accepted"));
+            assert_eq!((err.code, err.field.as_str()), ("invalid_value", "emitters[0].wind_lag"), "{text}: {err:?}");
+            assert!(err.message.contains(says), "{text}: the message {:?} does not say {says:?}", err.message);
+        };
+        refused(r#"{"emitters": [{"rate": 2, "lifetime": 3, "wind_lag": 5}]}"#, "with 'wind' 0 there is none");
+        refused(r#"{"emitters": [{"rate": 2, "lifetime": 3, "wind": 0, "wind_lag": 0.5}]}"#, "with 'wind' 0 there is none");
+        refused(
+            r##"{"emitters": [{"bursts": [{"count": 1, "cycles": 0, "interval": 0.5}], "lifetime": 0.5, "size": 0.04, "color": "#ffffff", "texture": "soft", "beam": {"segments": 16, "jag": 0.3}, "wind_lag": 1}]}"##,
+            "a beam's strokes",
+        );
     }
 
     const ARC: &str = r##""lifetime": 0.5, "size": 0.04, "color": "#bfe6ff", "emissive": 3, "alpha": [[0, 1], [1, 1]], "texture": "soft""##;

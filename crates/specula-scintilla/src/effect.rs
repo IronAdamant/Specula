@@ -808,6 +808,7 @@ impl Emitter {
                 ("inherit_velocity", self.inherit_velocity > 0.0),
                 ("orbit_deg", self.orbit_deg != [0.0, 0.0]),
                 ("wind", self.wind > 0.0),
+                ("wind_lag", self.wind_lag > 0.0),
                 ("space", self.space == Space::World),
                 ("facing", self.facing != Facing::Camera),
                 ("shape", self.shape != Shape::Point),
@@ -823,6 +824,9 @@ impl Emitter {
                     "a beam's strokes run from the emitter to its target (or 'beam.length' along 'direction'), segment by segment, drawn facing the camera, unrotated, on one picture: they take no motion, spawn shape, world space, flat facing, flipbook, rotation or spin; leave it out",
                 );
             }
+        }
+        if self.wind_lag > 0.0 && self.wind == 0.0 {
+            return refuse("wind_lag", "a lag slows the wind's drift, and with 'wind' 0 there is none; give it 'wind' above 0 or leave 'wind_lag' out");
         }
         Ok(())
     }

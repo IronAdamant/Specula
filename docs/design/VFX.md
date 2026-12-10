@@ -229,7 +229,8 @@ form of time, and every particle still joins the one instanced draw.
   envelope the drift and the velocity are in closed form too, change by change (`eval::Wind::lagged`: with
   `λ = 1/τ`, `v(t1) = λ ∫ u(s) e^(λ(s − t1)) ds` and the drift `∫ u(s) (1 − e^(λ(s − t1))) ds` over the age; on a
   change's span the wind is `B (1 + 0.4 gust sin(2π 0.07 s))`, whose product with the exponential integrates exactly).
-  Tests: `eval::tests::a_lagged_particle_in_a_steady_wind_drifts_as_the_closed_form`,
+  A lag that would do nothing is refused (`invalid_value` at the emitter's `wind_lag`): with `wind` 0 there is no drift
+  to slow, and a beam's strokes take no wind. Tests: `eval::tests::a_lagged_particle_in_a_steady_wind_drifts_as_the_closed_form`,
   `a_lagged_drift_through_changes_and_gusts_equals_a_1_ms_integration`, `wind_lag_0_is_bit_for_bit_todays_drift`
   (0, or the key left out, is the drift without a lag, bit for bit) and `wind_lag_is_held_to_its_limit`.
   **A plume in wind** stays a plume when each puff is longer along the wind than the gap between
