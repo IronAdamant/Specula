@@ -1,12 +1,14 @@
 //! The table of built entries in docs/design/EFFECTUS.md is the crate's own: this test makes it
 //! from the crate and holds the document's against it, so the document cannot go stale. When an
-//! entry is added or changed, `cargo test -p specula-effectus --test doc_table -- --ignored`
-//! writes it into the document again (between its two markers; nothing else is touched).
+//! entry is added or changed, `cargo test -p specula-effectus --test doc_table -- --ignored
+//! --exact <writer>` writes it into the document again (between its two markers; nothing else is
+//! touched). Run the writers one at a time: run in one call, they read and write the one file at
+//! once, and one's table is lost.
 
 use specula_effectus::catalogue::arg_line;
 use specula_effectus::fontes::{self, Library};
 use specula_effectus::table::{own_args, Default as ArgDefault, DERIVED_BY_A_GAIN};
-use specula_effectus::{aliases, args_of, entries, Arg, Entry, Source, Unit};
+use specula_effectus::{aliases, args_of, entries, Arg, Constant, Entry, Source, Unit};
 
 const BEGIN: &str = "<!-- effectus-table: begin -->";
 const END: &str = "<!-- effectus-table: end -->";
@@ -190,7 +192,7 @@ fn the_documents_table_of_fires_numbers_is_the_crates() {
 #[test]
 fn each_marker_is_in_the_document_once() {
     let doc = std::fs::read_to_string(document()).expect("docs/design/EFFECTUS.md").replace("\r\n", "\n");
-    for m in [BEGIN, END, FIRE_BEGIN, FIRE_END] {
+    for m in [BEGIN, END, FIRE_BEGIN, FIRE_END, CONSTANTS_BEGIN, CONSTANTS_END] {
         once(&doc, m);
     }
     let twice = format!("{doc}\n{FIRE_BEGIN}\n| `radius` | m | 9 |\n{FIRE_END}\n");
@@ -212,6 +214,60 @@ fn write_fires_numbers() {
 }
 
 // ---------------------------------------------------------------------------------------------
+// Fire's named constants and its owed rows (EFFECTUS.md 2.4; build item B's part of D's generated
+// table): every constant with its values, unit, law and source, then every owed row, made from
+// the crate and held against the document between their own two markers.
+
+const CONSTANTS_BEGIN: &str = "<!-- effectus-numbers: fire constants begin -->";
+const CONSTANTS_END: &str = "<!-- effectus-numbers: fire constants end -->";
+
+fn constant_row(c: &Constant) -> String {
+    let values: Vec<String> = c.values.iter().map(|v| format!("{v}")).collect();
+    format!("| `{}` | {} | {} | {} | {} |\n", c.name, values.join(", "), c.unit.name(), cell(c.times), cell(&c.source.words()))
+}
+
+fn fire_constants() -> String {
+    let fire = entries().iter().find(|e| e.name == "fire").expect("the table has fire");
+    const HEAD: &str = "| Name | Values | Unit | Times | Source |\n|---|---|---|---|---|\n";
+    let mut out = String::from(HEAD);
+    let mut heat = false;
+    for c in fire.constants {
+        if !heat && c.name.starts_with("heat.") {
+            heat = true;
+            out.push_str("\nThe cooling model's own (`heat.rs`), listed under fire, the entry it was first named for; `explosion`, `sparks`, the old built-ins and the flash rule's hold of every entry read them too:\n\n");
+            out.push_str(HEAD);
+        }
+        out.push_str(&constant_row(c));
+    }
+    out.push_str("\nOwed (1(b): a number nobody has worked out; no composer reads it):\n\n| Name | Unit | What | By | Replaces |\n|---|---|---|---|---|\n");
+    for o in fire.owed {
+        out.push_str(&format!("| `{}` | {} | {} | {} | {} |\n", o.name, o.unit.name(), cell(o.what), o.by, o.replaces.map_or("none".to_string(), |r| format!("`{r}`"))));
+    }
+    out
+}
+
+/// B's part of D's tests 1 and 3: the document's table of fire's constants and owed rows (2.4) is
+/// the crate's, row for row and whole (a constant's value changed in code only fails it, and so
+/// does a row deleted from the document).
+#[test]
+fn the_documents_table_of_fires_constants_is_the_crates() {
+    let doc = std::fs::read_to_string(document()).expect("docs/design/EFFECTUS.md").replace("\r\n", "\n");
+    let (_, between, _) = split_at(&doc, CONSTANTS_BEGIN, CONSTANTS_END);
+    if let Some(diff) = first_difference(between, &fire_constants()) {
+        panic!("docs/design/EFFECTUS.md's table of fire's constants (2.4) is not the crate's ({diff}): write it again with `cargo test -p specula-effectus --test doc_table -- --ignored --exact write_fires_constants`");
+    }
+}
+
+#[test]
+#[ignore = "writes fire's constants and owed rows into docs/design/EFFECTUS.md 2.4 (run when a constant of fire changes; one writer at a time, with --exact)"]
+fn write_fires_constants() {
+    let path = document();
+    let doc = std::fs::read_to_string(&path).expect("docs/design/EFFECTUS.md").replace("\r\n", "\n");
+    let (head, _, tail) = split_at(&doc, CONSTANTS_BEGIN, CONSTANTS_END);
+    std::fs::write(&path, format!("{head}\n{}\n{tail}", fire_constants().trim())).expect("written");
+}
+
+// ---------------------------------------------------------------------------------------------
 // Filed ids checked (EFFECTUS.md, "Each number's source", build item D's test 2).
 
 fn library_dir() -> std::path::PathBuf {
@@ -229,29 +285,49 @@ fn read_library(name: &str) -> Option<String> {
     std::fs::read_to_string(library_dir().join(name)).ok()
 }
 
-/// Every citation of the table that does not resolve: each `Filed` source (an argument's means,
-/// its default's and its range's), and each filed tag inside a `Calculated` one.
-fn unresolved(lib: &Library) -> Vec<String> {
+/// Every source the table cites, by what cites it: each argument's means, default's, range's and
+/// narrowed range's source, and each constant's (build item B).
+fn cited_sources() -> Vec<(String, Source)> {
     let mut out = Vec::new();
     for e in entries() {
         for a in args_of(e) {
             for (what, s) in [("means", a.means), ("source", Some(a.source)), ("range_from", Some(a.range_from)), ("narrowed", a.narrowed.map(|n| n.source))] {
-                match s {
-                    Some(Source::Filed { file, section, row }) => {
-                        if let Err(r) = fontes::resolve(lib, file, section, Some(row)) {
-                            out.push(format!("{}.{} {what}: {r}", e.name, a.name));
-                        }
-                    }
-                    Some(Source::Calculated(c)) => {
-                        for t in fontes::tags_in(c) {
-                            if let Err(r) = fontes::resolve_tag(lib, t) {
-                                out.push(format!("{}.{} {what}: {r}", e.name, a.name));
-                            }
-                        }
-                    }
-                    _ => {}
+                if let Some(s) = s {
+                    out.push((format!("{}.{} {what}", e.name, a.name), s));
                 }
             }
+        }
+        for c in e.constants {
+            out.push((format!("{} (a constant of {}) source", c.name, e.name), c.source));
+        }
+    }
+    out
+}
+
+/// Every citation of the table that does not resolve: each `Filed` source (an argument's means,
+/// its default's and its range's, and a constant's), and each filed tag inside a `Calculated` one;
+/// a constant's `Calculated` with no filed tag is named too (1(a): a calculation holds at least one).
+fn unresolved(lib: &Library) -> Vec<String> {
+    let mut out = Vec::new();
+    for (who, s) in cited_sources() {
+        match s {
+            Source::Filed { file, section, row } => {
+                if let Err(r) = fontes::resolve(lib, file, section, Some(row)) {
+                    out.push(format!("{who}: {r}"));
+                }
+            }
+            Source::Calculated(c) => {
+                let tags = fontes::tags_in(c);
+                if tags.is_empty() && who.contains("(a constant of") {
+                    out.push(format!("{who}: a calculation with no filed tag: {c}"));
+                }
+                for t in tags {
+                    if let Err(r) = fontes::resolve_tag(lib, t) {
+                        out.push(format!("{who}: {r}"));
+                    }
+                }
+            }
+            _ => {}
         }
     }
     out
@@ -278,6 +354,10 @@ fn every_filed_source_resolves_to_one_files_section_and_row() {
         })
         .count();
     assert!(cited >= 1, "no argument cites a filed row or calculates from a filed tag");
+    // And fire's constants' citations are among those read (R8-C3/C3-1's puffing, R8-C5's two
+    // rows, and the tags J11-4 and J12-2 in two calculations).
+    let constants = cited_sources().into_iter().filter(|(who, s)| who.contains("(a constant of") && matches!(s, Source::Filed { .. } | Source::Calculated(_))).count();
+    assert!(constants >= 5, "fire's constants cite {constants} filed rows or calculations, not the five 2.4 gives");
 }
 
 /// The rows 1(a) cites resolve against the files, and the citations D(2) names are refused at the

@@ -5,7 +5,7 @@
 
 use crate::args::{value_json, Args, Value};
 use crate::compose::{compose_unguarded, governor_refusal, ComposeError, Composite, Cost, Palette, SoundPart};
-use crate::table::{aliases, args_of, entries, families, Arg, Default, Entry, Found, Unit};
+use crate::table::{aliases, args_of, entries, families, Arg, Constant, Default, Entry, Found, Owed, Unit};
 use specula_core::Json;
 
 /// The first answer (nothing asked), bytes.
@@ -58,6 +58,74 @@ pub fn arg_sources(a: &Arg) -> Json {
         f.push(("narrowed_from", Json::from(n.source.words())));
     }
     Json::obj(f)
+}
+
+/// One constant as a line (EFFECTUS.md 1(e)): its name, its values, its unit, the law it is
+/// multiplied by and its source's tag: `fire.flames.rate 26 /s × nf / √max(√L, 1) × (1 − b) own`.
+pub fn constant_line(c: &Constant) -> String {
+    let values: Vec<String> = c.values.iter().map(|v| num(*v)).collect();
+    let times = if c.times.is_empty() { String::new() } else { format!(" × {}", c.times) };
+    format!("{} {} {}{times} {}", c.name, values.join(", "), c.unit.name(), c.source.tag())
+}
+
+/// One owed number as a line (EFFECTUS.md 1(b), 1(e)): its name, `owed`, its unit, what must be
+/// worked out, the item that owes it and the provisional constant it replaces:
+/// `fire.law.flame_length_ref owed m: <what> (by item L; replaces none)`.
+pub fn owed_line(o: &Owed) -> String {
+    format!("{} owed {}: {} (by {}; replaces {})", o.name, o.unit.name(), o.what, o.by, o.replaces.unwrap_or("none"))
+}
+
+/// A cursor [`constants`] never gave: at or past the end of an entry's rows (rev-fxb/1, finding 8).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CursorError {
+    /// `cursor_past_end`.
+    pub code: &'static str,
+    /// The cursor given.
+    pub cursor: usize,
+    /// The entry's rows, constants and owed rows together: a cursor is below it.
+    pub total: usize,
+}
+
+impl std::fmt::Display for CursorError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "'cursor': {} is past the end of the {} rows; a page's next_cursor is the cursor to give ({})", self.cursor, self.total, self.code)
+    }
+}
+
+/// A page of an entry's constants, then its owed rows (EFFECTUS.md 1(e)): from `cursor` (counted
+/// over the constants and then the owed rows), as many as fit under [`MAX_ROWS_BYTES`], with
+/// `next_cursor` (`null` on the last page). `total` counts both. A cursor at or past `total` is
+/// refused, with the count as data ([`CursorError`]), but for 0 on an entry with no rows: its
+/// one page is empty.
+pub fn constants(e: &Entry, cursor: usize) -> Result<Json, CursorError> {
+    let lines: Vec<(bool, String)> = e.constants.iter().map(|c| (false, constant_line(c))).chain(e.owed.iter().map(|o| (true, owed_line(o)))).collect();
+    if cursor >= lines.len() && !(cursor == 0 && lines.is_empty()) {
+        return Err(CursorError { code: "cursor_past_end", cursor, total: lines.len() });
+    }
+    let (mut kept, mut owed) = (Vec::new(), Vec::new());
+    // The page's own words (its name, keys, counts and cursor), counted before its rows.
+    let mut bytes = 96 + e.name.len();
+    let mut at = cursor;
+    while at < lines.len() {
+        let (is_owed, line) = &lines[at];
+        let n = Json::from(line.as_str()).to_string().len() + 1;
+        if (!kept.is_empty() || !owed.is_empty()) && bytes + n > MAX_ROWS_BYTES - 128 {
+            break;
+        }
+        bytes += n;
+        if *is_owed {
+            owed.push(Json::from(line.as_str()));
+        } else {
+            kept.push(Json::from(line.as_str()));
+        }
+        at += 1;
+    }
+    let mut f = vec![("name", Json::from(e.name)), ("total", Json::from(lines.len())), ("constants", Json::Arr(kept))];
+    if !owed.is_empty() {
+        f.push(("owed", Json::Arr(owed)));
+    }
+    f.push(("next_cursor", if at < lines.len() { Json::from(at) } else { Json::Null }));
+    Ok(Json::obj(f))
 }
 
 fn aliases_of(e: &Entry) -> Vec<&'static str> {
@@ -202,6 +270,10 @@ pub fn describe(found: &Found, args: &Args, palette: Option<&Palette>, full: boo
     }
     if full {
         f.push(("arg_sources", Json::obj(args_of(e).iter().map(|a| (a.name, arg_sources(a))))));
+        // The entry's owed numbers (EFFECTUS.md 1(e)); its constants are on their own pages.
+        if !e.owed.is_empty() {
+            f.push(("owed", Json::arr(e.owed.iter().map(|o| Json::from(owed_line(o))))));
+        }
     }
     if let (true, Some(why)) = (full, &refused) {
         // In the place of the effect, the decal and the sound: the refusal's code (EFFECTUS.md,
