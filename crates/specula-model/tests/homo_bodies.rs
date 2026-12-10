@@ -839,6 +839,67 @@ fn the_face_emits_over_review_4s_grid() {
     assert_eq!(printed, [["8.120", "14.662"], ["8.629", "15.868"]].map(|r| r.map(str::to_owned)), "{set:?}");
 }
 
+/// The lips in depth and P18's reading over review 4's grid (FABRICA section 11, "The lips in
+/// depth", M1 to M3; C2 of "The chin against Celebi"; the figures of "The chin's reading and the
+/// lips' placement over the grid", counted there by the lead with a throwaway test and pinned here
+/// from the built code, mm to the text's hundredths, man; woman): every body emits, none refused
+/// (2,232 men, 941 held; 2,244 women, 896 held). On every body the stomion stands 1.2 mm behind the
+/// rearmost lip's middle (to 1e-3 mm), so behind both, and the sublabiale behind the placed lower
+/// lip; **no relation "the sublabiale behind the pogonion" is held**: the sulcus point stands in
+/// front of the pogonion's depth on 120 men and 5 women (the text's re-review's count). The
+/// extremes: P18's reading, the pogonion in front of the glabella's vertical, −8.94 to 5.66; −8.06
+/// to 4.65 (a reported reading: no count against any band is asserted, the lead's decision of
+/// 2026-12-10); the upper lip's middle 0.79 to 4.00; −0.04 to 2.70 in front of the subnasale, the
+/// lower lip's −4.23 to 2.63; −4.28 to 1.85; the sublabiale 6.18 to 8.61; 6.68 to 8.75 behind the
+/// placed lower lip and −3.97 to 1.52; −4.39 to 0.43 in front of the pogonion's depth; the stomion
+/// moved from where it was built (2 mm behind the subnasale) by −3.43 to 3.43; −3.48 to 2.65.
+#[test]
+#[ignore = "about 4 minutes, as the face's sweep above: each of 4,476 bodies is made and its plan emitted; run with --include-ignored"]
+fn the_lips_and_p18_over_review_4s_grid() {
+    use specula_model::nervus::caput;
+    let grid = review_grid();
+    let mut refused = Vec::new();
+    // Per sex (male, female): [least, most] of each reading, and the counts.
+    let mut ext = [[[f64::INFINITY, f64::NEG_INFINITY]; 6]; 2];
+    let (mut bodies, mut held, mut sulcus_ahead) = ([0usize; 2], [0usize; 2], [0usize; 2]);
+    for (name, body) in &grid {
+        let man = Homo::new(body, &homo::SHAPING);
+        let at = match caput::asked_points(&man) {
+            Ok(at) => at,
+            Err(e) => {
+                refused.push(format!("{name}: {e:?}"));
+                continue;
+            }
+        };
+        let row = usize::from(body.sex() == Sex::Female);
+        bodies[row] += 1;
+        held[row] += usize::from(homo::held(body));
+        let f = |n: &str| at[n][2] * 1000.0;
+        let (sn, pg, ls, li, sl, sto) = (f("head.face.subnasale"), f("head.chin.pogonion"), f("head.mouth.upper_mid"), f("head.mouth.lower_mid"), f("head.mouth.sublabiale"), f("head.mouth.stomion"));
+        if !((ls.min(li) - sto - 1.2).abs() < 1e-3 && sto < ls && sto < li) {
+            refused.push(format!("{name}: the stomion {sto} not 1.2 behind the rearmost of the lips {ls} {li}"));
+        }
+        if !(sl < li) {
+            refused.push(format!("{name}: the sublabiale {sl} not behind the lower lip {li}"));
+        }
+        sulcus_ahead[row] += usize::from(sl > pg);
+        let p18 = pg - f("head.face.glabella");
+        for (k, v) in [p18, ls - sn, li - sn, li - sl, sl - pg, sto - (sn - 2.0)].into_iter().enumerate() {
+            ext[row][k] = [ext[row][k][0].min(v), ext[row][k][1].max(v)];
+        }
+    }
+    assert!(refused.is_empty(), "{} of {} bodies refused:\n{}", refused.len(), grid.len(), refused.join("\n"));
+    assert_eq!((grid.len(), bodies, held), (4476, [2232, 2244], [941, 896]));
+    let got = ext.map(|r| r.map(|[a, b]| [format!("{a:.2}"), format!("{b:.2}")]));
+    let want = [
+        [["-8.94", "5.66"], ["0.79", "4.00"], ["-4.23", "2.63"], ["6.18", "8.61"], ["-3.97", "1.52"], ["-3.43", "3.43"]],
+        [["-8.06", "4.65"], ["-0.04", "2.70"], ["-4.28", "1.85"], ["6.68", "8.75"], ["-4.39", "0.43"], ["-3.48", "2.65"]],
+    ]
+    .map(|r| r.map(|e| e.map(str::to_owned)));
+    assert_eq!(got, want, "P18, the upper lip and the lower lip against the subnasale, the sublabiale behind the lower lip and against the pogonion, the stomion's move: {ext:?}");
+    assert_eq!(sulcus_ahead, [120, 5], "the sublabiale in front of the pogonion's depth, men and women");
+}
+
 /// The fingers over review 4's grid (FABRICA, "Features at the nodes", build item 23): every body
 /// the corpus accepts makes the hands' numbers, no relation refused, and the person's whole plan
 /// (face and hands) emits on its skeleton, the right hand the left's twins, 58 hand nodes on each

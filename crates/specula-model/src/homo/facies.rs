@@ -25,8 +25,16 @@
 //! estimates are labelled likewise: the zygion's depth 0.4 of the menton's (`f_c`: `depth`) at the
 //! tragion's height (A3: `rise`); the tragion at the head joint's depth (A5: `depth`); the gonion
 //! midway between the chin station and the stomion (`rise`); the chin's end
-//! radius (`r_ch`: `end_radius`), from which the chin's `forward` follows (it receded about 10 mm
-//! behind the lips before build item (L-a), 4.2; 3.8 mm on the median two on the anchor).
+//! radius (`r_ch`: `end_radius`). The stomion the mouth's `cleft_depth` behind the rearmost of the
+//! lips' middles (M3 below; the engine's own, 1.2 mm).
+//!
+//! **The lips in depth** (FABRICA section 11, M1 to M3; the lead's decisions of 2026-12-10 after
+//! the text's re-review): the upper and lower lips' middles stand Celebi's distances in front of
+//! the line from the subnasale to the pogonion, perpendicular to it, at their own heights, by sex
+//! and not scaled (the mouth's `upper_protrusion` and `lower_protrusion`); the sublabiale his
+//! sulcus's depth behind the line from the placed lower lip to the pogonion, likewise (the mouth's
+//! `sulcus_depth`); each filed under [`B10_CELEBI`] with his sample and his human range. The
+//! stomion (`cleft_depth`) and the mouth's corners follow the lips; the chin does not move (C1).
 //!
 //! **Scaled filed numbers** carry beside them the file's own value (`<name>_filed`, the file's id)
 //! and the scale (`<name>_scale`, the ratio of the person's corpus dimension to the same table's
@@ -40,8 +48,12 @@
 //! on the eye, and P5 on the sum `set + back` ([`corner_range`]; F4's is the same sum), on `set`
 //! and on both corners' `back`; P6 on the nose tip's `rise`, P11 on the ear's `centre_rise` and
 //! P12 on the gonion's `depth` (build item (c)); P1 on the glabella's `skull_forward`, read as
-//! the glabella's depth less the sellion's (build item (L-a)). P18 (the chin's `forward`) carries
-//! none, unresolved, naming the text item that resolves it. Every other number is "not sourced" (F9, the ear's `tilt`, among them: the text
+//! the glabella's depth less the sellion's (build item (L-a)); Celebi's human ranges on the mouth's
+//! `upper_protrusion`, `lower_protrusion` and `sulcus_depth` (the lips in depth). P18 is a reading
+//! (C2; one of build item (d)'s comparisons): the chin's `forward_of_glabella`, the pogonion in
+//! front of the glabella's vertical, with Celebi's mean, his range by the rule
+//! ([`pogonion_range`]) and how many of his SDs the reading lies from his mean beside it, not
+//! attached: it refuses no body, and its own range is unresolved, naming the text item. Every other number is "not sourced" (F9, the ear's `tilt`, among them: the text
 //! reads Acharya's printed 0.77° as a standard error). The person's defaults outside a source range refuse the plan by name
 //! ([`Refused::Source`]); any other face's number outside is reported ([`outside_sources`]).
 //!
@@ -114,6 +126,10 @@ const GONION_RISE: f64 = 0.5;
 const TIP_RISE_BEFORE: f64 = 0.15;
 /// The mouth's corners behind the stomion's depth (the engine's own).
 const CORNER_BACK: f64 = 0.010;
+/// M3 (FABRICA section 11, "The lips in depth"): the mouth's `cleft_depth` by default, the stomion
+/// behind the rearmost of the two lips' middles, metres (the engine's own figure: Celebi's means
+/// rounded leave 1.29; 1.09 mm), so that "the stomion behind both lips" holds by construction.
+const CLEFT_DEPTH: f64 = 0.0012;
 /// The cheek's apex behind the sellion's depth, before its prominence (the engine's own).
 const CHEEK_BACK: f64 = 0.020;
 /// The cheek's apex beyond the pupil, a share of the eye's opening (under its outer corner).
@@ -156,6 +172,66 @@ pub const B11_MENTON: &str = "B11-eye-height-sellion-orbit-toes-fingers.section1
 pub const ITEM_CHIN: &str = "fabrica.11.g";
 /// Acharya 2025's ear inclination, Table 2 (B10 section 1.7).
 pub const B10_ACHARYA: &str = "B10-measured-landmarks-hands-feet-trunk.section1_7";
+/// Celebi 2013's soft-tissue rows, Table 2 (B10 section 1.1; B12 section 5).
+pub const B10_CELEBI: &str = "B10-measured-landmarks-hands-feet-trunk.section1_1";
+
+// Celebi 2013, Table 2 (B10 section 1.1; B12 section 5), mm as printed (to 0.1), mean and SD,
+// (man, woman). Filed as printed: the paper states a radiographic magnification of 1.09 and does
+// not say its lengths were corrected for it (B12 section 3); uncorrected, each length would be up
+// to 0.5 mm less (FABRICA section 11, "What research file B12 gives the chin and the lips").
+/// M1: the upper lip (Ls) in front of the line from the subnasale to the soft pogonion.
+const CELEBI_UPPER_LIP: [(f64, f64); 2] = [(3.9, 1.7), (2.8, 2.1)];
+/// M1: the lower lip (Li) in front of the same line.
+const CELEBI_LOWER_LIP: [(f64, f64); 2] = [(2.4, 1.9), (2.1, 1.6)];
+/// M2: the mentolabial sulcus (Si) behind the line from the lower lip to the soft pogonion: the
+/// depth, the magnitude of the printed −5.4; −5.9 (the minus sign is the paper's convention: B12).
+const CELEBI_SULCUS: [(f64, f64); 2] = [(5.4, 1.6), (5.9, 1.6)];
+/// C2 (P18): mandibular prognathism, the soft pogonion in front of the glabella's vertical, in his
+/// frame (a horizontal 7 degrees from sella-nasion: B12).
+const CELEBI_POGONION: [(f64, f64); 2] = [(-1.9, 7.6), (-3.5, 6.9)];
+/// Half the last printed digit of Celebi's values (printed to 0.1 mm).
+const HALF_TENTH: f64 = 0.05;
+/// The samples, as a human range names them.
+const CELEBI_SAMPLE: [&str; 2] = ["celebi-2013-turkish-men-n48", "celebi-2013-turkish-women-n48"];
+
+/// Celebi 2013's measured means, the person's sex's row (0 men, 1 women): Turkish adults of an
+/// orthodontic clinic, Class I occlusion, 48 men and 48 women, 20 to 27 years; CC BY 3.0.
+pub fn celebi_sample(row: usize) -> Sample {
+    Sample {
+        study: "celebi-2013".into(),
+        population: "Turkish adults, orthodontic clinic patients, Class I occlusion, lateral cephalograms, lips at rest".into(),
+        sex: if row == 0 { Sexes::Men } else { Sexes::Women },
+        size: Size::BySex { men: Count::Of(48), women: Count::Of(48) },
+        age: Age::Years { least: 20, most: 27 },
+        statistic: Statistic::MeasuredMean,
+        licence: Licence::CcBy,
+    }
+}
+
+/// The range beside P18's reading (FABRICA section 11, C2; the lead's decision of 2026-12-10): the
+/// rule's, Celebi's mean ± 3 SD, mean and SD each widened by half the last printed digit
+/// ([`human`]), mm, in his frame as printed: −24.9 to 21.1 for the men, −24.4 to 17.4 for the
+/// women. Reported beside the reading, never attached: it refuses no body.
+pub fn pogonion_range(row: usize) -> (f64, f64) {
+    let (mean, sd) = CELEBI_POGONION[row];
+    human(mean, sd, HALF_TENTH)
+}
+
+/// How many of Celebi's SDs P18's reading (mm) lies from his mean, for the sex's row: signed, +
+/// in front of it (in his frame as printed; B12's shift is not applied).
+pub fn pogonion_sds(row: usize, reading: f64) -> f64 {
+    let (mean, sd) = CELEBI_POGONION[row];
+    (reading - mean) / sd
+}
+
+/// The point at height `y` standing `d` in front of the line through `a` and `b` (each `(height,
+/// depth)`, `a` above `b`), `d` the perpendicular distance in the face's middle plane (FABRICA
+/// section 11, M1 and M2: the depth is the line's at `y` plus `d` over the cosine of the line's
+/// lean). Negative `d`: behind it.
+fn off_line(a: (f64, f64), b: (f64, f64), y: f64, d: f64) -> f64 {
+    let (dy, df) = (a.0 - b.0, a.1 - b.1);
+    a.1 + (y - a.0) * df / dy + d * (dy * dy + df * df).sqrt() / dy
+}
 
 /// The rule a number made from the man's rows and given to the woman carries (FABRICA section 11,
 /// "How a value is scaled to the person": Young has no women), as the text words it.
@@ -626,7 +702,14 @@ pub struct Face {
     pub mouth_lower: f64,
     pub mouth_red_upper: f64,
     pub mouth_red_lower: f64,
-    pub mouth_forward: f64,
+    /// M1: the upper lip's middle in front of the subnasale-to-pogonion line (Celebi's, by sex).
+    pub mouth_upper_protrusion: f64,
+    /// M1: the lower lip's middle in front of the same line.
+    pub mouth_lower_protrusion: f64,
+    /// M2: the sublabiale behind the line from the placed lower lip to the pogonion.
+    pub mouth_sulcus_depth: f64,
+    /// M3: the stomion behind the rearmost of the two lips' middles (the engine's own).
+    pub mouth_cleft_depth: f64,
     pub mouth_open: f64,
     pub ear_length: f64,
     pub ear_breadth: f64,
@@ -748,7 +831,12 @@ impl Face {
             mouth_lower: filed(NORMS_LOWER_LIP) * msl / by_face,
             mouth_red_upper: filed(NORMS_RED_UPPER),
             mouth_red_lower: filed(NORMS_RED_LOWER),
-            mouth_forward: -0.002,
+            // M1 and M2 (FABRICA section 11, "The lips in depth"): Celebi's means by sex, not
+            // scaled (the line they hang from scales with the face).
+            mouth_upper_protrusion: CELEBI_UPPER_LIP[row].0 / 1000.0,
+            mouth_lower_protrusion: CELEBI_LOWER_LIP[row].0 / 1000.0,
+            mouth_sulcus_depth: CELEBI_SULCUS[row].0 / 1000.0,
+            mouth_cleft_depth: CLEFT_DEPTH,
             mouth_open: 0.0,
             ear_length: dim(man, "ear_length")?,
             ear_breadth: dim(man, "ear_breadth")?,
@@ -801,7 +889,13 @@ impl Face {
             ("mouth", "lower", self.mouth_lower, Unit::M, fl(B1_T3), 0.008, 0.035),
             ("mouth", "red_upper", self.mouth_red_upper, Unit::M, fl(B1_T3), 0.0, 0.020),
             ("mouth", "red_lower", self.mouth_red_lower, Unit::M, fl(B1_T3), 0.0, 0.020),
-            ("mouth", "forward", self.mouth_forward, Unit::M, e(), -0.015, 0.015),
+            // M1 and M2: Celebi's, by sex; their sample and source ranges are given in
+            // [`plan_with`]. The generator's ranges are the engine's own.
+            ("mouth", "upper_protrusion", self.mouth_upper_protrusion, Unit::M, fl(B10_CELEBI), -0.010, 0.015),
+            ("mouth", "lower_protrusion", self.mouth_lower_protrusion, Unit::M, fl(B10_CELEBI), -0.010, 0.015),
+            ("mouth", "sulcus_depth", self.mouth_sulcus_depth, Unit::M, fl(B10_CELEBI), 0.0, 0.015),
+            // M3: the engine's own (the lead's generator range, 2026-12-10).
+            ("mouth", "cleft_depth", self.mouth_cleft_depth, Unit::M, e(), 0.0, 0.006),
             // The lead's choice (a closed mouth), refused above 0 until carving exists (G1).
             ("mouth", "open", self.mouth_open, Unit::M, e(), 0.0, 0.0),
             ("ear", "length", self.ear_length, Unit::M, c("ear_length"), 0.030, 0.090),
@@ -929,7 +1023,24 @@ pub fn plan_with(man: &Homo, face: &Face) -> Result<Plan, Refused> {
     let f_m = fp(d_m, y_m);
     let y_1 = y_m + R_CHIN;
     let (bizyg, f_c) = (dim(man, "bizygomatic_breadth")?, F_C * f_m);
-    let f_sto = f_sn + face.mouth_forward;
+    // The lips in depth (FABRICA section 11, M1 to M3): each lip's middle Celebi's distance in
+    // front of the line from the subnasale to the pogonion, at its own height (the vermilion's
+    // border: the stomion plus and minus the filed red heights); the sublabiale his sulcus's depth
+    // behind the line from the placed lower lip to the pogonion, at its own height; the stomion
+    // the mouth's `cleft_depth` behind the rearmost of the two lips' middles.
+    let (y_pg, f_pg) = (y_m + R_CHIN, f_m + R_CHIN);
+    let (y_ls, y_li, y_sl) = (y_sto + face.mouth_red_upper, y_sto - face.mouth_red_lower, y_sto - face.mouth_lower);
+    // Each line's upper end above its lower. A stomion at or under the pogonion (the chin station)
+    // is refused by the plan's order, by name, as before (the subnasale is above the stomion by the
+    // mouth's `upper`, at least 8 mm); a lower lip's middle under the pogonion with the stomion above
+    // it is refused here.
+    if y_sto > y_pg && !(y_li > y_pg) {
+        return Err(Refused::Relation { feature: "mouth", relation: "lower lip's middle above the pogonion", left: y_li, right: y_pg });
+    }
+    let f_ls = off_line((y_sn, f_sn), (y_pg, f_pg), y_ls, face.mouth_upper_protrusion);
+    let f_li = off_line((y_sn, f_sn), (y_pg, f_pg), y_li, face.mouth_lower_protrusion);
+    let f_sl = off_line((y_li, f_li), (y_pg, f_pg), y_sl, -face.mouth_sulcus_depth);
+    let f_sto = f_ls.min(f_li) - face.mouth_cleft_depth;
     let (x_p, y_p, f_p) = (face.eye_spacing / 2.0, y_s - face.eye_drop, f_s - face.eye_set);
     let (sin_e, cos_e) = dmath::sin_cos_f64(face.eye_tilt.to_radians());
     let (sin_a, cos_a) = dmath::sin_cos_f64(face.ear_tilt.to_radians());
@@ -975,7 +1086,7 @@ pub fn plan_with(man: &Homo, face: &Face) -> Result<Plan, Refused> {
     let f_go = go_ratio * f_m;
     let gonion = [x_go, (1.0 - GONION_RISE) * y_1 + GONION_RISE * y_sto, f_go];
     let b_chin = face.chin_breadth / 2.0;
-    let pogonion = [0.0, y_m + R_CHIN, f_m + R_CHIN];
+    let pogonion = [0.0, y_pg, f_pg];
     let corner = [face.mouth_breadth / 2.0, y_sto, f_sto - CORNER_BACK];
     let ala_x = if faults().twin_sign { face.nose_breadth / 2.0 } else { -face.nose_breadth / 2.0 };
 
@@ -1060,6 +1171,19 @@ pub fn plan_with(man: &Homo, face: &Face) -> Result<Plan, Refused> {
     mouth_numbers.extend(scaled("breadth", NIOSH_LIP_LENGTH, B1_T2, zyg_scale, "bizygomatic_breadth"));
     mouth_numbers.extend(scaled("upper", NORMS_UPPER_LIP, B1_T3, face_scale, "menton_sellion_length"));
     mouth_numbers.extend(scaled("lower", NORMS_LOWER_LIP, B1_T3, face_scale, "menton_sellion_length"));
+    // M1 and M2 (FABRICA section 11, "The lips in depth"): Celebi's sample, and his human range on
+    // each by the one rounding rule (mean ± 3 SD, each printed value widened by half its last
+    // digit), in metres. Each default is his mean, the same on every body, so inside it.
+    let celebi_human = |(mean, sd): (f64, f64)| {
+        let (a, b) = human(mean, sd, HALF_TENTH);
+        range(RangeKind::Human { sample: CELEBI_SAMPLE[sex_row].to_owned() }, (a / 1000.0, b / 1000.0), B10_CELEBI, celebi_sample(sex_row), None)
+    };
+    for (name, row) in [("upper_protrusion", CELEBI_UPPER_LIP), ("lower_protrusion", CELEBI_LOWER_LIP), ("sulcus_depth", CELEBI_SULCUS)] {
+        for n in mouth_numbers.iter_mut().filter(|n| n.name == name) {
+            n.sample = Some(celebi_sample(sex_row));
+            n.range = celebi_human(row[sex_row]);
+        }
+    }
     let mut jaw_numbers = face.numbers("jaw");
     jaw_numbers.extend(scaled("breadth", NIOSH_BIGONIAL, B1_T2, zyg_scale, "bizygomatic_breadth"));
     // P6's file values beside it (build item (c)): Young's mid size as printed, below the top of
@@ -1089,7 +1213,23 @@ pub fn plan_with(man: &Homo, face: &Face) -> Result<Plan, Refused> {
         table_a("pitch_filed", robbins_pitch(row), Unit::Deg),
     ]);
     let mut chin_numbers = face.numbers("chin");
-    chin_numbers.push(own("forward", pogonion[2] - f_sto, m).with_range(unresolved(ITEM_CHIN)));
+    // P18 as a reading (FABRICA section 11, C2; the lead's decisions after the grid's count and of
+    // 2026-12-10: one of build item (d)'s comparisons): the pogonion in front of the glabella's
+    // vertical (on the asked points, the face's scale applied), reported with Celebi's printed mean,
+    // his range by the rule ([`pogonion_range`]) and how many of his SDs the reading lies from his
+    // mean ([`pogonion_sds`]) beside it, in his frame, and not attached: it refuses no body; its own
+    // range stays unresolved, naming item (g). B12 puts his frame within 0.28; 1.06 degrees of ours
+    // on average: 0.63; 2.19 mm at the pogonion, said here and not applied.
+    let p18 = face.scale * (pogonion[2] - glabella[2]);
+    let (p18_least, p18_most) = pogonion_range(sex_row);
+    let celebi = |name: &str, mm: f64| Number::new(name, mm / 1000.0, m, Source::Filed(B10_CELEBI.to_owned())).with_sample(celebi_sample(sex_row));
+    chin_numbers.extend([
+        own("forward_of_glabella", p18, m).with_range(unresolved(ITEM_CHIN)),
+        own("forward_of_glabella_sds", pogonion_sds(sex_row, p18 * 1000.0), r),
+        celebi("forward_of_glabella_filed", CELEBI_POGONION[sex_row].0),
+        celebi("forward_of_glabella_least", p18_least),
+        celebi("forward_of_glabella_most", p18_most),
+    ]);
     let mut eye_numbers = face.numbers("eye");
     attach(&mut eye_numbers, "set", p5.clone());
     for n in eye_numbers.iter_mut().filter(|n| n.name == "set") {
@@ -1154,9 +1294,9 @@ pub fn plan_with(man: &Homo, face: &Face) -> Result<Plan, Refused> {
             point("stomion", pl, stomion, subnasale, fwd),
             with(point("corner_l", ex, corner, subnasale, side), corner_own()),
             with(point("corner_r", ex, mirror(corner), subnasale, left), corner_own()),
-            point("upper_mid", pl, [0.0, y_sto + face.mouth_red_upper, f_sto], subnasale, fwd),
-            point("lower_mid", pl, [0.0, y_sto - face.mouth_red_lower, f_sto], subnasale, fwd),
-            point("sublabiale", pl, [0.0, y_sto - face.mouth_lower, f_sto], subnasale, fwd),
+            point("upper_mid", pl, [0.0, y_ls, f_ls], subnasale, fwd),
+            point("lower_mid", pl, [0.0, y_li, f_li], subnasale, fwd),
+            point("sublabiale", pl, [0.0, y_sl, f_sl], subnasale, fwd),
         ], mouth_numbers, false),
         feature("ear_l", "head.face.tragion_l", vec![
             with(point("top", ex, [ear_c[0], ear_c[1] + ear_up[1], ear_c[2] + ear_up[2]], tragion, up), ear_own()),
