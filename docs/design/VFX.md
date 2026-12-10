@@ -769,17 +769,24 @@ only for now;** a *protect* mode that dims what flashes in the failing cells for
 
 #### The pattern rule, corrected to its source (build item FW)
 
-*Status: written 2026-12-11 on the investigation `rev-fxt/2` and the lead's decision of the same day (its candidate
-K1); not reviewed; nothing built. Code places are at `a80285da` (`m6-effectus-look`). Every figure here marked
-"`rev-fxt/2`" is that investigation's, read for general luminance only, at instance seeds 0 to 7, with texels taken
-as the mean of their pixels; the measurer's table (lane scratch `fxw/2`, being taken beside this text) re-takes the
-library under the old and the new rule, red included, and the claims that wait for it are listed under "What
-moves".*
+*Status: written 2026-12-11 (`ac8a325a`) on the investigation `rev-fxt/2` and the lead's decision of the same day
+(its candidate K1); reviewed (`rev-fxw/1`: "code from it after these named changes"); the changes it named are made
+in this round, by the lead's decisions on the review (2026-12-11), and are **not re-reviewed**; nothing built. FW is
+two build items: **FW-a** (the CPU: `vigil`, `pictura`, the captures' path) **waits for the measurement `fxw/3`**
+(lane scratch, taken beside this round: the sparks' texel against the check's widening, K5 over the library, the
+chase below); **FW-b** (the window's GPU form) is **owed as text**: its details are written and reviewed in a round of
+its own before it is coded. Code places are at `a80285da` (`m6-effectus-look`). A figure marked "`rev-fxt/2`" is that
+investigation's, read for general luminance only, at instance seeds 0 to 7, with texels taken as the mean of their
+pixels; a figure marked "`fxw/2`" is the measurer's table (instance seeds 0 to 31, caps 3 and 1.5, red included, on
+the check's own drawing), placed under "What moves".*
 
 **Why.** As built, a cell's pattern counts *frames* (`vigil.rs` 509-514): every frame in which texels standing for a
 quarter of the cell's pixels make a transition is one mark in the cell's ring (329-352), and the marks are paired
-into flashes whatever their direction and whichever texels made them. The source counts flashes *at a location*,
-from peak to valley (below). So a change that takes several frames to cross a cell is counted once in each of them,
+into flashes whatever their direction and whichever texels made them. The engine reads the source as counting
+flashes *at a location*, from peak to valley (below). That is the engine's reading, not the source's words: the
+source defines a flash and a transition on "the luminance-against-time plot" of nothing named; the per-pixel analyser
+of the research note (R8-C5, C5-6) is its writer's sketch, "not taken from any source"; and IRIS, the one open
+analyser, works from a frame-average difference over the flashing area ("What FW misses", the chase). So a change that takes several frames to cross a cell is counted once in each of them,
 and changes that do not oppose are paired: an edge that crosses a cell and comes back, 4 frames each way, is 8 marks,
 read as 4 flashes, and fails the cell, though each texel turns twice (case (b) below); 8 frames each way fails with
 the check's 8-pixel texels and passes with the window's 2-pixel ones. In the default explosion's failing runs
@@ -789,7 +796,8 @@ in the second, and at most 3 of the 26 to 28 failing cells have a quarter of the
 the 26 the area needs. Cell (34, 5) at seed 1: every texel goes and comes back once (one flash each), 7 marks, read as
 4 flashes.
 
-**The rule, as a person applies it by hand** (luminance and red alike, each kind on its own; `step` is unchanged):
+**The rule, as a person applies it by hand** (luminance and red alike, each kind's transitions counted on its own
+and the quarter taken over both kinds together; `step` is unchanged):
 
 1. *A texel.* The window's is a 2 × 2 block of pixels, its value the exact mean of their linear colours; a capture's
    is the top-left pixel of each 2 × 2 block; the measured check's is 8 pixels across, sampled at its centre (a
@@ -804,57 +812,89 @@ the 26 the area needs. Cell (34, 5) at seed 1: every texel goes and comes back o
    (`counts_lum`, 161-163), and `|E − r| > 20/320` for red (`counts_red`, 165-167). So every transition is the
    opposite of the one before it (a peak to a valley or a valley to a peak), a change in one direction is one
    transition however many frames it takes, and the first move from rest counts.
-4. *A texel's flashes:* `n`, its transitions in frames whose time is in `(t − 1 s, t]`; its flashes `⌈n / 2⌉`. It
-   flashes more than three times when `n ≥ 7`.
+4. *A texel's flashes:* `n`, its transitions in the frames of the last second; its flashes `⌈n / 2⌉`. It flashes
+   more than three times when `n ≥ 7`. **The last second** is counted in frames where the frame rate is known (the
+   measured check, which draws at a fixed rate): the last `round(rate)` frames, the current one included (60 at
+   60 Hz). For captures and the window, which are fed times, a frame is in the second when its time `tᵢ` satisfies
+   `tᵢ > t − 1 s + h / 2`, `h` a frame's time at the nominal rate: times are compared with a tolerance of half a
+   frame, so a frame that is a second old, give or take a rounding, is out. **The cell's mean track uses the same
+   window.** As built, the window is `(t − 1 s, t]` compared in f64 on times `a + i / 60` (`vigil.rs` 345, 517;
+   `pictura.rs` 1343), and frame `i − 60` falls inside it at 53 of the 341 frames `i = 60` to `400` (`rev-fxw/1`,
+   recomputed in IEEE doubles): a second of 61 frames, in which a 3 Hz strobe (a turn every 10 frames, BT.1702's
+   always-acceptable 334 ms) reads seven turns at those frames and fails. Today's code already does this, on the mean
+   track and the pattern ring alike; it is mended with FW-a.
 5. *A cell's pattern* (32 × 32 pixels, partial at odd edges): its pattern flashes are the largest `k` from 0 to 4
    such that texels standing for at least a quarter of its pixels each made at least `k` flashes (`n ≥ 2k − 1`); 4
-   reads "more than three". **A cell fails by its pattern when texels standing for at least a quarter of its pixels
-   each made seven or more transitions in the last second.** A texel weighs the pixels it stands for (fewer at an
-   odd edge).
+   reads "more than three" (each kind's pattern flashes are reported on their own). **A cell fails by its pattern
+   when texels standing for at least a quarter of its pixels each made seven or more transitions of either kind,
+   general or red, in the last second**: a texel counts toward the quarter when either of its two counts reaches
+   seven, as the source weighs "all the flashes ... together" and as the engine decided for the cells on 2026-11-28
+   (`general_and_red_flashes_are_weighed_together`). So a cell with 20% of its pixels flashing general and another
+   20% red fails; with 12% and 12% it passes. A texel weighs the pixels it stands for (fewer at an odd edge).
 6. *Unchanged:* the cell's mean track (its mean luminance and red value followed as a texel's are, from the range it
    has seen while it has no direction), the cell's limit (it fails with more than three flashes by its mean or its
    pattern, general or red), and the frame's area (the cells failing of either kind together cover at least `AREA`,
    a quarter of 341 × 256 on 1024 × 768: 2.775% of the view).
 
 By hand, for one cell: for each of its texels, write down the frames in which it turned (rule 3) and count those in
-the second just past; mark the texels with seven or more; if the marked texels stand for a quarter of the cell's
-pixels, the cell fails. Which way each texel turned needs no checking: rule 3 makes every turn oppose the one before.
+the second just past, general and red apart; mark the texels with seven or more of either kind; if the marked
+texels stand for a quarter of the cell's pixels, the cell fails. Which way each texel turned needs no checking: rule 3 makes every turn oppose the one before.
 The research note's sketch of an analyser (R8-C5, C5-6, marked "(mine)": its writer's, "not taken from any
 source") does the same at each pixel and then sums the area in each 10° window, as the source's area clause reads;
-the engine keeps its cells and sums the whole view (below).
+the engine keeps its cells and sums the whole view (below). Counting at each location is the engine's reading of
+the source, as "Why" says.
 
 **What is kept per texel, and its memory.** For each kind, the sequence numbers of its last seven transitions and
 how many of them are in the window (0 to 7). Seven are enough and needed: seven or more transitions in the window is
 the same as the seventh newest being in it, and when a newer one comes the oldest goes. A sequence number is the
 frame counter of the texel's own `History` (16 bits, wrapping); the window is given in frames: the `History` is told
-how many of its frames, this one included, have a time in `(t − 1 s, t]` (`Watch::frames_in(t)`, new: the frames it
-was fed after `t − 1 s`, plus one). A number is in the window when `(now − seq) mod 2^16 < frames_in`. That is exact
-while no kept number is 65,536 frames old when it is read: captures and the window visit every texel every frame
-and drop a number as it leaves the window, and a check's `History` lives one window of the check, at most 24 s
-(1,440 frames). That is `2 × (7 × 2 + 1) = 30` bytes a texel, 32 with alignment (the CPU's `Texel`, 20 bytes today,
+how many of its frames, this one included, are in the last second by rule 4 (`Watch::frames_in(t)`, new: `round(rate)`
+where the rate is known; else the frames it accepted whose time is over `t − 1 s + h / 2`, plus this one). A number
+is in the window when `(now − seq) mod 2^16 < frames_in`. The comparison is exact in frames; which frames are in the
+second is rule 4's (counted, or read from times with half a frame's tolerance). The wrap is safe while no kept
+number is 65,536 frames old when it is read: captures and the window visit every texel of the hull every frame and
+drop a number as it leaves the window, and a check's `History` lives one window of the check, at most 24 s (1,440
+frames). **The `History` and the `Watch` count the same frames:**
+- the `History`'s frame counter advances only on a frame the `Watch` accepts: a repeated capture time, which
+  `Watch::feed` returns from early (`vigil.rs` 501), advances neither the `Watch` nor the `History`'s frame number;
+- a `Watch` reset (time going back, a new grid) resets the `History`'s numbers, its counts and its hull;
+- the drop of numbers that leave the window runs for every texel of the hull, the texels whose value did not change
+  included: it runs before the test that skips an unchanged texel (`t.last`, `vigil.rs` 291), so a still texel's
+  count falls as its turns grow old.
+
+That is `2 × (7 × 2 + 1) = 30` bytes a texel, 32 with alignment (the CPU's `Texel`, 20 bytes today,
 becomes 52), allocated with the texels at a new size and never per frame. The cell keeps, per kind, four sums (the
-pixels whose texels made at least 1, 3, 5 and 7 transitions) where it keeps one share today; the watch's per-cell
-pattern rings go (two rings of 16 times, 288 bytes a cell). On a 1920 × 1080 view:
+pixels whose texels made at least 1, 3, 5 and 7 transitions), and one more, the pixels whose texels made 7 or more
+of either kind (the verdict's), where it keeps one share today; the watch's per-cell pattern rings go (two rings of
+16 times, 288 bytes a cell), except for the window's path until FW-b (below). On a 1920 × 1080 view:
 
 | texels | where | texels | today | added by FW |
 |---|---|---|---|---|
 | 8 px | the measured check, per layer (it draws at 1280 × 720: 14,400 texels, +0.46 MB a layer, four layers +1.84 MB) | 32,400 | 0.65 MB | +1.04 MB |
-| 2 px, CPU | one capture view (up to 8 kept) | 518,400 | 10.4 MB | +16.6 MB (8 views: +133 MB) |
-| 2 px, GPU | the window | 518,400 | 8.3 MB (two RGBA16F images, alternating) | +16.6 MB with the history moved in place by a compute pass (two RGBA32UI, each a kind's seven numbers and a spare), +33.2 MB if it alternates as the state does; +0.5 MB for the counts (R8UI) |
+| 2 px, CPU | one capture view (up to 8 kept) | 518,400 | 10.4 MB (8 views: 83 MB) | +16.6 MB (8 views: +133 MB, so 83 MB become 216 MB) |
+| 2 px, GPU | the window (FW-b) | 518,400 | 8.3 MB (two RGBA16F images, alternating) | +33.2 MB, the history alternating as the state does (decided: no compute pass; per frame two RGBA32UI, each a kind's seven numbers and a spare: FW-b's round states the formats); +0.5 MB for the counts |
+
+The capture views' 216 MB at 1080p is not bounded by anything written for the low-end reference: **the bound (the
+memory, or fewer kept views) is the lead's to set with FW-b's text.**
 
 **Cost a frame: an estimate**, scaled from what the same work costs today (VFX.md, "Measured (2026-10-22)"); nothing
 was measured for it.
 - *Captures* (CPU, on an encode worker, never the engine thread): 2.5 to 3 ms at 1280 × 720 today, 11 to 13 ns a
   texel (reading the pixel, decoding it, `measure`, two `step`s, adding it to its cell). FW adds to each texel, per
   kind, one comparison of its oldest number with the window (a shift when it leaves), a push when it turns, and one
-  sum's add: about 2 to 4 ns. So +0.5 to 0.9 ms at 1280 × 720; at 1920 × 1080 about 5.6 to 6.8 ms today (scaled by
-  texels) and +1.0 to 2.1 ms. No frame budget holds it; a capture's report comes that much later.
+  sum's add: about 2 to 4 ns by that count. So +0.5 to 0.9 ms at 1280 × 720; at 1920 × 1080 about 5.6 to 6.8 ms today
+  (scaled by texels) and +1.0 to 2.1 ms. **That count is under the one measurement there is:** the measurer's
+  analyser (`fxw/2`, CPU, release, a loaded machine), which computes the coded rule, K1 and the means together, cost
+  1.3 to 1.8 times the coded watch; on 11 to 13 ns a texel that is 4 to 10 ns more, +2.1 to 5.2 ms at 1920 × 1080. An
+  upper bound for K1 alone, not a measurement of it. No frame budget holds it; a capture's report comes that much
+  later.
 - *The window* (GPU; the Intel reference): today `flash` 0.13 to 0.14 ms, `flash_cells` 0.05 ms and `flash_copy`
   0.005 ms at 1280 × 720. Per texel the state pass moves about 32 bytes (the frame's 2 × 2 pixels read, the state
   read and written) and the cells pass reads 8. FW adds the history read and written (64 bytes) and the counts
-  written and read (2), and the blocks read back grow from 8 to 16 bytes (below). If the passes' time follows their
-  bytes (they read and write each texel once), about 0.5 ms at 1280 × 720 and **1.1 ms at 1920 × 1080** (about 0.45 ms
-  there today, scaled): 6.6% of a 60 Hz frame on the reference. **No budget is written for the watch;** whether
+  written and read (2), and the blocks read back grow from 8 to 16 bytes or more (FW-b). **Assuming the passes are
+  bandwidth-bound, which nobody has measured** (their time following their bytes: they read and write each texel
+  once), about 0.5 ms at 1280 × 720 and 1.1 ms at 1920 × 1080 (about 0.45 ms there today, scaled): 6.6% of a 60 Hz
+  frame on the reference. FW-b's round measures them. **No budget is written for the watch;** whether
   1.1 ms fits one is the lead's. The cheaper choice weighed: the window's history kept at 4-pixel texels (a quarter
   of the history's bytes, about 0.5 ms less at 1920 × 1080), which makes the window's watch no longer the 2-pixel
   reference the check is measured against.
@@ -871,15 +911,41 @@ it has seen and then never allocates). A texel outside that hull made no transit
 outside every region, so its value stayed `outside` and it was not stepped): its count is 0, and leaving it out is
 exact. The estimate charges the hull as texels watched (`pictura::estimate`, "watched").
 
-**The window.** Its state pass (`flash_state.frag`) keeps each texel's history beside its state and writes the two
-counts (0 to 7 each, one byte); the blocks pass (`flash_cells.frag`) sums, per 8 × 8 block, the pixels whose texels
-reached 1, 3, 5 and 7 transitions, for each kind: eight counts of at most 64, read back as whole numbers (one RGBA16UI,
-two counts a channel) beside the block's two means (today's RGBA16F, its last two channels freed), 16 bytes a block,
-so that a cell's quarter is compared on whole pixel counts, never on half-float shares. The engine gives the state
-pass the frame's sequence number and `frames_in` taken from the frames' render times, and feeds its watch each
-frame's blocks at that frame's render time (today `feed_window` feeds the wall time of the read-back). If a frame's
-blocks are never read back (the loop reads the latest), its pattern marks are lost today; under FW the texels' counts
-are kept on the GPU every frame and lose nothing (the mean track still sees only the frames fed).
+**The window: FW-b, owed as text.** Decided here:
+- the state pass (`flash_state.frag`) keeps each texel's history beside its state in **alternating colour
+  attachments**, as the state alternates today, and writes the two counts (0 to 7 each) to one byte. No compute pass:
+  `specula-gpu` has no compute dispatch, and the state pass is one fullscreen pipeline of one format
+  (`render.rs:1384`, `fullscreen(Shader::FlashStateFrag, FLASH_STATE_FORMAT, ...)`), so it becomes a pass with
+  several colour targets;
+- the history and count images are **cleared when created and when resized** (counts left from another size, or
+  never written, would read as transitions);
+- the blocks pass (`flash_cells.frag`) sums, per 8 × 8 block, the pixels whose texels reached 1, 3, 5 and 7
+  transitions of each kind and 7 of either kind (one count per block more than the eight per kind), read back as
+  whole numbers beside the block's two means, so that a cell's quarter is compared on whole pixel counts, never on
+  half-float shares;
+- the engine gives the state pass the frame's sequence number and `frames_in` by rule 4, and feeds its watch each
+  frame's blocks at that frame's render time (today `feed_window` feeds the wall time of the read-back);
+- the texels' counts are kept on the GPU every frame, so the window **loses no transition; a verdict at the margin
+  can still fall between read-backs** (a cell's verdict is read only on frames read back, and a texel's count can
+  stand at seven for a single frame). The mean track still sees only the frames fed.
+
+**What FW-b's round must state before it is coded:** how the two counts pack into one byte, and its format; the
+attachment count and the formats of the state pass (the state RGBA16F, the two kinds' histories, the counts), against
+the device's limit on colour attachments; the blocks' layout with nine counts of at most 64 (16 bytes held eight);
+how the frame number and `frames_in` given to the shader follow rule 4's times; the memory (+33.2 MB at 1080p, above)
+and the capture views' bound (the lead's); the passes' time measured on the reference iGPU; the tests (the GPU test,
+the count image left uncleared on a resize, `feed_window` fed at the read-back time instead of the render time), and
+the window's live checks after it (`window_check`, `vfx_check`'s part 3c).
+
+**Between FW-a and FW-b the window keeps today's pattern rule.** `vigil` keeps the frame-mark ring for the window's
+path only, named as temporary in the code and in FW-a's report ("window: frame-mark pattern until FW-b"); captures
+and the check judge by FW. That is **a known difference between the window and the check** in the gap, by the hand
+cases and the measurer's table: the window (the old rule, 2-pixel texels) is the stricter on a change that crosses a
+cell over several frames (case (b), 4 + 4 frames, fails it; the default explosion's failures were of that kind: 5 of
+32 seeds under the old rule at the check's 8 pixels, none under K1, `fxw/2`); the check under FW is the stricter on a
+quarter of a cell's texels flashing out of step (case (g) passes the old rule at both texel sizes and fails FW; the
+default sparks pass the old rule at every seed and fail K1 at 16 of 32 at the check's 8 pixels). A window that
+passes what the check refuses, or the reverse, in that gap is this difference until shown otherwise.
 
 **Each clause against its source** (R8-C5, rows of its second check, `.verify.md`, all VERIFIED):
 
