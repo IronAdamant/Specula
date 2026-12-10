@@ -96,6 +96,38 @@ fn a_wheel_that_cannot_be_followed_is_named_and_not_counted() {
     assert!(c.passed, "the three others stand still: {c:?}");
 }
 
+/// `check_clip` runs `rolling` on a rig with wheels (review rev-machina/1, finding 2: no engine
+/// path ran it), with its limit from `[motion] rolling_cm_s` (1 cm/s by default) and its
+/// exemptions from `[motion.allow]`; a rig without wheels gets no `rolling` line at all.
+#[test]
+fn check_clip_runs_rolling_where_the_rig_has_wheels() {
+    let rules = MotionRules::default();
+    assert_eq!((rules.rolling_cm_s, ROLLING_CM_S), (1.0, 1.0), "the default limit");
+    let roll = set_with(&format!(r#"{{ "name": "roll", "kind": "mechanism", "duration": 1.1, "wheels": {WHEELS} }}"#)).unwrap();
+    let r = check_clip(&roll, "cart", roll.id("roll").unwrap(), &rules, None);
+    let c = r.checks.iter().find(|c| c.check == "rolling").unwrap_or_else(|| panic!("rolling ran: {r:?}"));
+    assert!(c.passed && c.limit == 1.0, "{c:?}");
+    assert!(r.failures().next().is_none(), "{:?}", r.failures().collect::<Vec<_>>());
+    // The skid of the test above fails the clip's checks, by name.
+    let wrong = WHEELS.replace("0.3", "0.6");
+    let skid = set_with(&format!(r#"{{ "name": "skid", "kind": "mechanism", "duration": 1.0, "wheels": {wrong} }}"#)).unwrap();
+    let id = skid.id("skid").unwrap();
+    let r = check_clip(&skid, "cart", id, &rules, None);
+    assert_eq!(r.failures().map(|c| c.check).collect::<Vec<_>>(), vec!["rolling"], "{r:?}");
+    // The limit and the exemptions come from style.toml.
+    let loose = MotionRules::from_toml("[motion]\nrolling_cm_s = 200\n", "t").unwrap();
+    assert!(check_clip(&skid, "cart", id, &loose, None).passed());
+    let allowed = MotionRules::from_toml("[motion.allow]\n\"cart/skid\" = [\"rolling\"]\n", "t").unwrap();
+    let r = check_clip(&skid, "cart", id, &allowed, None);
+    assert!(r.passed() && r.checks.iter().any(|c| c.check == "rolling" && c.exempt), "{r:?}");
+    assert!(MotionRules::from_toml("[motion]\nrolling_cm_s = -1\n", "t").is_err());
+    // A rig without wheels (the same bones named hub_*): no rolling, run or skipped.
+    let hubs = Rig { bones: rig().bones.into_iter().map(|mut b| { b.name = b.name.replace("wheel", "hub"); b }).collect() };
+    let set = AnimSet::load(r#"{ "anims": 1, "clips": [{ "name": "spin", "duration": 1.0, "tracks": [ { "bone": "hub_1l", "channel": "rotation", "times": [0, 1], "values": [[0, 0, 0], [90, 0, 0]] } ] }] }"#, Skeleton::from_rig(&hubs).unwrap()).unwrap();
+    let r = check_clip(&set, "cart", set.id("spin").unwrap(), &rules, None);
+    assert!(!r.checks.iter().any(|c| c.check == "rolling") && !r.skipped.iter().any(|s| s.starts_with("rolling")), "{r:?}");
+}
+
 /// Steering lock to lock: at each lock the inner wheel turns more, and the two front wheels'
 /// axles meet the rear axle's line at one point (`cot δo − cot δi = track / wheelbase`).
 #[test]

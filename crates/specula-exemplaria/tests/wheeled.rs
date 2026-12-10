@@ -87,7 +87,7 @@ fn every_wheeled_kind_rolls_steers_and_passes_through_nothing() {
             // The anim library's checks that apply, with the built mesh.
             for (_, id) in set.clips().map(|(id, c)| (c.name.clone(), id)).collect::<Vec<_>>() {
                 let rep = check_clip(&set, e.name(), id, &rules, Some(&model.lods[0]));
-                for name in ["ground_penetration", "loop_seam", "root_drift"] {
+                for name in ["ground_penetration", "loop_seam", "root_drift", "rolling"] {
                     let k = rep.checks.iter().find(|c| c.check == name).unwrap_or_else(|| panic!("{name} did not run: {rep:?}"));
                     assert!(k.passed, "{} {seed:?}: {k:?}", e.name());
                 }
@@ -144,6 +144,43 @@ fn every_wheeled_kind_rolls_steers_and_passes_through_nothing() {
     // read the rim's upward acceleration as slip at the clip's first and last frame. With slip
     // measured in the ground plane, what is left is the cubic keys between samples.)
     assert!(fastest < 0.6 * specula_anim::checks::ROLLING_CM_S, "the fastest contact point: {fastest} cm/s");
+}
+
+/// Every wheel radius under a clip's `wheels`, times `by`.
+fn wheels_scaled(j: &mut Json, by: f64, under_wheels: bool) {
+    match j {
+        Json::Obj(pairs) => {
+            for (k, v) in pairs.iter_mut() {
+                match (k.as_str(), &mut *v) {
+                    ("radius", Json::Num(r)) if under_wheels => *r *= by,
+                    _ => wheels_scaled(v, by, under_wheels || k == "wheels"),
+                }
+            }
+        }
+        Json::Arr(items) => items.iter_mut().for_each(|v| wheels_scaled(v, by, under_wheels)),
+        _ => {}
+    }
+}
+
+/// A library specimen's roll passes the anim library's own `check_clip`, `rolling` among its
+/// checks (the engine's path: review rev-machina/1, finding 2), and the same clip with its wheels
+/// said to be twice their size (they turn half as fast as it travels) fails it, naming `rolling`.
+#[test]
+fn a_specimens_roll_passes_check_clip_and_its_skid_fails_it_by_name() {
+    let style = Style::parse(STYLE).unwrap();
+    let rules = MotionRules::default();
+    let e = library::ENTRIES.iter().find(|e| e.path.starts_with("wheeled/") && e.name() == "small_car").unwrap();
+    let x = expand(&e.resolved().unwrap(), None, &ByStyle(&style), &e.from()).unwrap();
+    let model = build(&x.recipe, &BuildParams { seed: None, ..BuildParams::new(&style) }).unwrap();
+    let skel = || Skeleton::from_rig(model.rig.as_ref().unwrap()).unwrap();
+    let set = AnimSet::load(x.anims.as_deref().unwrap(), skel()).unwrap();
+    let r = check_clip(&set, "small_car", set.id("roll").unwrap(), &rules, Some(&model.lods[0]));
+    assert!(r.passed() && r.checks.iter().any(|c| c.check == "rolling"), "{r:?}");
+    let mut j = Json::parse(x.anims.as_deref().unwrap()).unwrap();
+    wheels_scaled(&mut j, 2.0, false);
+    let skid = AnimSet::load(&j.to_string(), skel()).unwrap();
+    let r = check_clip(&skid, "small_car", skid.id("roll").unwrap(), &rules, Some(&model.lods[0]));
+    assert_eq!(r.failures().map(|c| c.check).collect::<Vec<_>>(), vec!["rolling"], "{r:?}");
 }
 
 /// Each library kind rolled faster than its own pace, up to Froude 8 (kinds accept up to 20):

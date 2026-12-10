@@ -762,11 +762,17 @@ beyond the code's own notes (`plans/wheeled.rs`, `gen/mechanism.rs`):
   that loops), knuckles about Y by Ackermann's geometry toward one centre on the rear group's
   middle line, lock to lock; a clip either steers or travels (a turn's root moves on a curve,
   which a clip's straight `distance` cannot say).
-- **The check `rolling`** (`checks::check_rolling`, limit `ROLLING_CM_S`, 1 cm/s): each `wheel*`
-  bone's rim point touching the ground, followed as a point of the wheel a millisecond either
-  side of each frame, against the ground the clip travels. It is not one of `CHECKS` (those run
-  on every clip, and the Sepulcra test holds that each of them runs there): whether `check_clip`
-  should run it for every rig with wheels is the lead's to decide. The foot-sliding check does
+- **The check `rolling`** (`checks::check_rolling`; its limit is `[motion] rolling_cm_s` in
+  `style.toml`, 1 cm/s by default, `ROLLING_CM_S`): each `wheel*` bone's rim point touching the
+  ground, followed as a point of the wheel a millisecond either side of each frame, against the
+  ground the clip travels, in the ground plane (the contact point's upward acceleration is not
+  slip). It is one of `CHECKS` (so `[motion.allow]` can exempt it), and `check_clip` runs it on
+  every clip of a rig with wheels, so the engine's checks run it too; a rig without wheels gets
+  no `rolling` line (the lead's decision of 2026-11-28; the Sepulcra test holds that every check
+  that applies runs there). A wheel that cannot be followed (its matrix has no inverse) is named
+  in `skipped` and left out of `wheels_checked`. A roll is held under the limit up to Froude 8;
+  above that the cubic keys between samples read about 1 cm/s at Froude 20 (the cart 1.31, the
+  car 1.05), which the limit does not allow. The foot-sliding check does
   not hold a wheel: it measures a foot bone's head, which on a wheel is the hub, moving at the
   ground speed.
 - **Tests** (`src/tests_wheeled.rs`, `tests/wheeled.rs`): every number at its least and at its

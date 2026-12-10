@@ -13,7 +13,7 @@
 //! | `pops` | at a transition: the largest per-frame joint jump beyond what the states moved on their own, scaled to a 1.8 m figure (a giant's hand may travel further in a frame than a person's) | cm/frame |
 //! | `root_drift` | root-motion travel per cycle against the clip's declared `distance` (in-place clips: the root leaving home) | cm |
 //! | `loop_seam` | the joint gap between a looping clip's last and first frame | mm |
-//! | `rolling` | for machines, by [`check_rolling`] (not run on every clip): each `wheel*` bone's point touching the ground, followed as a point of the wheel, against the ground the clip travels over; the fastest frame | cm/s |
+//! | `rolling` | for machines: a rig with bones named `wheel*` ([`check_clip`] runs it there by [`check_rolling`], and not for a rig without wheels): each wheel's point touching the ground, followed as a point of the wheel, against the ground the clip travels over, in the ground plane; the fastest frame | cm/s |
 //!
 //! Subjects are clips (moving over the ground at their natural speed), graph states held with
 //! parameters (moving at their `match_speed` parameter), and transitions between two parameter
@@ -33,6 +33,7 @@
 //! root_drift_cm = 2.0
 //! loop_seam_mm = 1.0
 //! leap_apex_cm = 5.0
+//! rolling_cm_s = 1.0
 //! sample_hz = 60
 //!
 //! [motion.allow]          # what a subject is exempt from: "rig/subject" (* matches anything)
@@ -68,7 +69,7 @@ pub const MAX_FRAMES: usize = 2400;
 /// Most notes a report's JSON lists.
 pub const MAX_NOTES: usize = 16;
 /// Check names, in report order.
-pub const CHECKS: [&str; 9] = ["foot_sliding", "floating", "ground_penetration", "joint_limits", "pops", "root_drift", "loop_seam", "hover", "leap_apex"];
+pub const CHECKS: [&str; 10] = ["foot_sliding", "floating", "ground_penetration", "joint_limits", "pops", "root_drift", "loop_seam", "hover", "leap_apex", "rolling"];
 
 /// Thresholds (the `[motion]` table of `style.toml`).
 #[derive(Clone, Debug, PartialEq)]
@@ -82,6 +83,8 @@ pub struct MotionRules {
     pub root_drift_cm: f32,
     pub loop_seam_mm: f32,
     pub leap_apex_cm: f32,
+    /// A wheel's contact point's fastest speed against the ground (`rolling`).
+    pub rolling_cm_s: f32,
     pub sample_hz: f32,
     /// `(subject pattern, checks it is exempt from)`.
     pub allow: Vec<(String, Vec<String>)>,
@@ -103,6 +106,7 @@ impl Default for MotionRules {
             root_drift_cm: 2.0,
             loop_seam_mm: 1.0,
             leap_apex_cm: 5.0,
+            rolling_cm_s: ROLLING_CM_S,
             sample_hz: 60.0,
             allow: Vec::new(),
             hover: Vec::new(),
@@ -136,6 +140,7 @@ impl MotionRules {
                 "root_drift_cm" => r.root_drift_cm = num(0.0, 1e5)?,
                 "loop_seam_mm" => r.loop_seam_mm = num(0.0, 1e5)?,
                 "leap_apex_cm" => r.leap_apex_cm = num(0.0, 1e4)?,
+                "rolling_cm_s" => r.rolling_cm_s = num(0.0, 1e4)?,
                 "sample_hz" => r.sample_hz = num(10.0, 480.0)?,
                 "allow" => {
                     let allow = v.as_object().ok_or_else(|| err(&p, AnimErrorCode::WrongType, "[motion.allow] maps \"rig/subject\" to a list of check names"))?;
@@ -163,7 +168,7 @@ impl MotionRules {
                         r.hover.push((subject.clone(), [lo, hi]));
                     }
                 }
-                other => return Err(err(&p, AnimErrorCode::UnknownField, format!("'{other}' is not a motion rule (contact_m, foot_sliding_cm_s, floating_cm, ground_penetration_cm, joint_limits_deg, pops_cm, root_drift_cm, loop_seam_mm, leap_apex_cm, sample_hz, allow, hover)"))),
+                other => return Err(err(&p, AnimErrorCode::UnknownField, format!("'{other}' is not a motion rule (contact_m, foot_sliding_cm_s, floating_cm, ground_penetration_cm, joint_limits_deg, pops_cm, root_drift_cm, loop_seam_mm, leap_apex_cm, rolling_cm_s, sample_hz, allow, hover)"))),
             }
         }
         Ok(r)
@@ -192,6 +197,7 @@ impl MotionRules {
             "floating" => self.floating_cm,
             "hover" => 0.0,
             "leap_apex" => self.leap_apex_cm,
+            "rolling" => self.rolling_cm_s,
             "ground_penetration" => self.ground_penetration_cm,
             "joint_limits" => self.joint_limits_deg,
             "pops" => self.pops_cm,
@@ -212,6 +218,7 @@ impl MotionRules {
             ("root_drift_cm", Json::Num(self.root_drift_cm as f64)),
             ("loop_seam_mm", Json::Num(self.loop_seam_mm as f64)),
             ("leap_apex_cm", Json::Num(self.leap_apex_cm as f64)),
+            ("rolling_cm_s", Json::Num(self.rolling_cm_s as f64)),
             ("sample_hz", Json::Num(self.sample_hz as f64)),
             ("allow", Json::obj(self.allow.iter().map(|(p, c)| (p.clone(), Json::arr(c.iter().map(|n| Json::Str(n.clone()))))))),
             ("hover", Json::obj(self.hover.iter().map(|(p, b)| (p.clone(), Json::arr([Json::Num(b[0] as f64), Json::Num(b[1] as f64)]))))),
@@ -845,11 +852,19 @@ pub fn check_clip(set: &AnimSet, rig: &str, id: ClipId, rules: &MotionRules, mes
     joint_limits(&ctx, &s, &limits_of(set), &mut out);
     loop_and_drift(&ctx, id, &s, &mut out);
     leap_apex(&ctx, clip, &s, 1.0 / clip.duration.max(1e-6) as f64, &mut out);
+    // A machine's wheels roll without slipping; a rig without wheels has nothing to roll, and its
+    // report is as it was before the check existed.
+    if has_wheels(set) {
+        let rolled = check_rolling(set, rig, id, rules);
+        out.checks.extend(rolled.checks);
+        out.skipped.extend(rolled.skipped);
+    }
     skip_missing(&mut out, expect);
     out
 }
 
-/// The fastest a wheel's contact point may move against the ground while it rolls (cm/s).
+/// The default of `[motion] rolling_cm_s`: the fastest a wheel's contact point may move against
+/// the ground while it rolls (cm/s).
 pub const ROLLING_CM_S: f32 = 1.0;
 
 /// `rolling`: a machine's wheels roll without slipping (docs/design/EXEMPLARIA.md, stage M). For
@@ -859,10 +874,10 @@ pub const ROLLING_CM_S: f32 = 1.0;
 /// `sample_hz`, from the clip sampled a millisecond either side (a rolling wheel's contact point
 /// is at rest only at that instant, so a frame-to-frame difference would read the rim's arc),
 /// in the ground plane (x, z) only: the contact point accelerates upwards (v²/r), which is not
-/// slip. The worst wheel's fastest frame is the check, against [`ROLLING_CM_S`]; `wheels_checked`
-/// in its detail counts the wheels followed (a wheel whose matrix has no inverse is named in
-/// `skipped` and not counted). It is not one of
-/// [`CHECKS`] (those run on every clip): a machine's clips ask for it.
+/// slip. The worst wheel's fastest frame is the check, against the rules' `rolling_cm_s` (by
+/// default [`ROLLING_CM_S`]); `wheels_checked` in its detail counts the wheels followed (a wheel
+/// whose matrix has no inverse is named in `skipped` and not counted). [`check_clip`] runs it on
+/// every clip of a rig with wheels, and not on a rig without them.
 pub fn check_rolling(set: &AnimSet, rig: &str, id: ClipId, rules: &MotionRules) -> Report {
     let clip = set.clip(id);
     let skel = &set.skeleton;
@@ -922,20 +937,15 @@ pub fn check_rolling(set: &AnimSet, rig: &str, id: ClipId, rules: &MotionRules) 
         out.skipped.push("rolling: no wheel could be followed".into());
         return out;
     }
-    let value = worst * 100.0;
-    out.checks.push(Check {
-        check: "rolling",
-        subject: format!("{rig}/{}", clip.name),
-        value,
-        limit: ROLLING_CM_S,
-        unit: "cm/s",
-        passed: value.is_finite() && value <= ROLLING_CM_S,
-        exempt: false,
-        at_s: Some(when),
-        bone: Some(skel.names[bone].clone()),
-        detail: vec![("ground_speed_cm_s", v * 100.0), ("wheels", wheels.len() as f32), ("wheels_checked", checked as f32)],
-    });
+    let ctx = Ctx { set, rules, subject: format!("{rig}/{}", clip.name), also: Vec::new() };
+    let detail = vec![("ground_speed_cm_s", v * 100.0), ("wheels", wheels.len() as f32), ("wheels_checked", checked as f32)];
+    ctx.check(&mut out, "rolling", worst * 100.0, "cm/s", Some(when), Some(bone), detail);
     out
+}
+
+/// Whether the rig declares wheels (bones named `wheel*`): `rolling` applies to it.
+fn has_wheels(set: &AnimSet) -> bool {
+    set.skeleton.names.iter().any(|n| n.starts_with("wheel"))
 }
 
 /// Checks poses recorded from outside the animation (a ragdoll's, from physics; A4): `poses`
