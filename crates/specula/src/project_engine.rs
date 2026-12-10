@@ -331,8 +331,7 @@ fn mount_work(ask: &MountAsk, limits: project::Limits, content: Option<&crate::b
         if test == StartRead::Late {
             std::thread::sleep(Duration::from_secs(15));
         }
-        let mut read = project::MountRead::default();
-        read.cancelled = true;
+        let read = project::MountRead { cancelled: true, ..Default::default() };
         return Worked::Read { mounts: ask.mounts.clone(), read, workspace: false };
     }
     let mut workspace = false;
