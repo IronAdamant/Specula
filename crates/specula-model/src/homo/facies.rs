@@ -208,7 +208,7 @@ const CELEBI_SULCUS: [(f64, f64); 2] = [(5.4, 1.6), (5.9, 1.6)];
 /// C2 (P18): mandibular prognathism, the soft pogonion in front of the glabella's vertical, in his
 /// frame (a horizontal 7 degrees from sella-nasion: B12).
 const CELEBI_POGONION: [(f64, f64); 2] = [(-1.9, 7.6), (-3.5, 6.9)];
-/// Half the last printed digit of Celebi's values (printed to 0.1 mm).
+/// Half the last printed digit of a value printed to 0.1 (Celebi's values; Scarlat's means).
 const HALF_TENTH: f64 = 0.05;
 /// The samples, as a human range names them.
 const CELEBI_SAMPLE: [&str; 2] = ["celebi-2013-turkish-men-n48", "celebi-2013-turkish-women-n48"];
@@ -460,8 +460,6 @@ const VASANTHAKUMAR_TILT: [(f64, f64); 2] = [(5.05, 2.47), (6.10, 2.85)];
 const VASANTHAKUMAR_SAMPLE: [&str; 2] = ["vasanthakumar-2013-south-indian-men-n100", "vasanthakumar-2013-south-indian-women-n100"];
 /// Half the last printed digit of Vasanthakumar's values (printed to 0.01).
 const HALF_CENTI: f64 = 0.005;
-/// Half the last printed digit of a value printed to 0.1 (Scarlat's means).
-const HALF_DECI: f64 = 0.05;
 
 // The brow's own rule (FABRICA section 11, "The brow's own rule", BR3 to BR5), each typed against
 // B11 as entered.
@@ -1259,7 +1257,7 @@ pub fn plan_with(man: &Homo, face: &Face) -> Result<Plan, Refused> {
     let mut brow_numbers = face.numbers("brow");
     let orbit_range = {
         let (mean, sd) = SCARLAT_OBH[sex_row];
-        let (a, b) = human_halves(mean, sd, HALF_DECI, HALF_CENTI);
+        let (a, b) = human_halves(mean, sd, HALF_TENTH, HALF_CENTI);
         range(RangeKind::Human { sample: SCARLAT_SAMPLE[sex_row].to_owned() }, (a / 1000.0, b / 1000.0), B11_ORBIT, scarlat_sample(sex_row), None)
     };
     let rim_range = {
