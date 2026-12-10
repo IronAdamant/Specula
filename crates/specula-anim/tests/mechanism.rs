@@ -1487,7 +1487,7 @@ fn random_clip(draw: &mut Draw) -> (Skeleton, Clip, Vec<u16>) {
         ts.dedup_by(|a, b| a.to_bits() == b.to_bits());
         ts
     };
-    for b in 0..n {
+    for (b, name) in names.iter().enumerate() {
         if draw.next() < 0.85 {
             let count = 1 + draw.below(8);
             let ts = times(draw, count);
@@ -1503,21 +1503,21 @@ fn random_clip(draw: &mut Draw) -> (Skeleton, Clip, Vec<u16>) {
                 let (s, c) = specula_core::dmath::sin_cos_f64(draw.range(0.0, std::f64::consts::PI) / 2.0);
                 q = mul64(q, [axis[0] * s, axis[1] * s, axis[2] * s, c]);
             }
-            tracks.push(Track { bone: names[b].clone(), channel: Channel::Rotation, keys: Keys { interp: interp(draw), times: ts, values } });
+            tracks.push(Track { bone: name.clone(), channel: Channel::Rotation, keys: Keys { interp: interp(draw), times: ts, values } });
             bones.push(b as u16);
         }
         if draw.next() < 0.4 {
             let count = 1 + draw.below(6);
             let ts = times(draw, count);
             let values = ts.iter().map(|_| [draw.range(-1.0, 1.0) as f32, draw.range(-1.0, 1.0) as f32, draw.range(-1.0, 1.0) as f32, 0.0]).collect();
-            tracks.push(Track { bone: names[b].clone(), channel: Channel::Translation, keys: Keys { interp: interp(draw), times: ts, values } });
+            tracks.push(Track { bone: name.clone(), channel: Channel::Translation, keys: Keys { interp: interp(draw), times: ts, values } });
             bones.push(b as u16);
         }
         if b + 1 == n && draw.next() < 0.3 {
             let count = 1 + draw.below(5);
             let ts = times(draw, count);
             let values = ts.iter().map(|_| [draw.range(0.5, 2.0) as f32, draw.range(0.5, 2.0) as f32, draw.range(0.5, 2.0) as f32, 0.0]).collect();
-            tracks.push(Track { bone: names[b].clone(), channel: Channel::Scale, keys: Keys { interp: interp(draw), times: ts, values } });
+            tracks.push(Track { bone: name.clone(), channel: Channel::Scale, keys: Keys { interp: interp(draw), times: ts, values } });
             bones.push(b as u16);
         }
     }
@@ -1590,7 +1590,7 @@ fn the_f64_pose_is_the_players_pose_within_its_rounding() {
     }
     sets.push((
         "steer".into(),
-        set_with(&format!(r#"{{ "name": "steer", "kind": "mechanism", "duration": 4.0, "steer": {{ "deg": 30, "cycles": 2, "centre": -1.0, "reference": 1.0, "knuckles": ["knuckle_1l", "knuckle_1r"] }}, "wobble": [{{ "bone": "knuckle_1l", "axis": "z", "deg": 7.5, "cycles": 3, "phase": 0.1 }}] }}"#)).unwrap(),
+        set_with(r#"{ "name": "steer", "kind": "mechanism", "duration": 4.0, "steer": { "deg": 30, "cycles": 2, "centre": -1.0, "reference": 1.0, "knuckles": ["knuckle_1l", "knuckle_1r"] }, "wobble": [{ "bone": "knuckle_1l", "axis": "z", "deg": 7.5, "cycles": 3, "phase": 0.1 }] }"#).unwrap(),
     ));
     {
         // A cubic roll keyed by hand, 30 keys a second, its root carried to 900 m along z.
