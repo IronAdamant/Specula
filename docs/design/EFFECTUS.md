@@ -694,7 +694,9 @@ across before B and D are coded (part 4).
   `choice`.
 - `means: Option<Source>`, for a physical argument only (above).
 - `source: Source`, for the default, and `range_from: Source`, for the range (they differ often: a
-  default chosen by eye inside a range set by a budget).
+  default chosen by eye inside a range set by a budget). As item A built them, a boolean's and a
+  colour's `range_from` is a `Limit`, the format's: `a switch: true or false` (`table::BOOL_RANGE`)
+  and `sRGB #rrggbb, each channel 0 to 255` (`table::COLOUR_RANGE`).
 - `narrowed: Option<Narrowed>`, a range a choice narrows (1(g)).
 
 Each definition of this schema is built by the build item named for it in part 4, with the test that
@@ -1472,8 +1474,11 @@ the refusal.
   `range_from`, through D's one resolver: A and D land together); `catalogue.rs`: the argument's line
   with its nature and its default's tag, and under `full` each argument's `means`, `source` and
   `range_from` in words; every `entries/*.rs` and the common arguments (`table.rs:185-199`): each
-  argument's nature declared, `Unsourced` for every entry but `fire`, whose existing arguments get
-  2.1's sources (with `height` as `look`; nothing of `heat_release` yet); **and this document's table
+  argument's nature declared, and `fire`'s existing arguments 2.1's sources (with `height` as `look`;
+  nothing of `heat_release` yet). As built, the common arguments carry 2.1's sources in every entry;
+  every other entry's own numbers are `Unsourced` but three defaults that are `Own` with the reason
+  the code gives (`smoke.night`, `blood_hit.radius`, `explosion.blast`); and fire's `height` range is
+  `Unsourced` until C (fire's row of the unsourced list); **and this document's table
   of built entries written again** (`cargo test -p specula-effectus --test doc_table -- --ignored`),
   since `arg_line` changes the lines `tests/doc_table.rs` holds [21]. Tests:
   1. **The declaration holds:** a physical argument's unit is one of 1(a)'s physical units and its
