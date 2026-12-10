@@ -16,6 +16,11 @@ use std::path::Path;
 /// the head behind and above the neck), so the mean's text moved too. Nothing had shipped.
 /// (Before: moved on 2026-11-24 for review 1's streams.) The machines' rows were added on
 /// 2026-11-28 (stage M's first slice: the cart, the car and the truck of the plan `wheeled`).
+/// They moved on 2026-12-10 (review rev-machina/1, findings 3 and 7): every kind's file changed,
+/// and a specimen's description names its file's hash, so all twelve rows moved; the cart by its
+/// reasons alone (no number changed), the car by its size, wheelbase and overhangs (the Corolla
+/// hatchback's) and its steering lock (35.69), the truck by its wheelbase (3.7204) and its lock
+/// (40.32). The box creature's rows did not move.
 const TABLE: &[(&str, Option<u64>, u64)] = &[
     ("box_creature", None, 0x0a1027edc258978b),
     ("box_creature", Some(0), 0x3f639edfc4ea243e),
@@ -24,18 +29,18 @@ const TABLE: &[(&str, Option<u64>, u64)] = &[
     ("box_creature", Some(42), 0x9c62f0dd481a002e),
     ("box_creature", Some(123_456_789), 0x984671fd77be4ee5),
     ("box_creature", Some(9_007_199_254_740_991), 0x23ac80452470e66e),
-    ("hand_cart", None, 0x9a84116f84c2da74),
-    ("hand_cart", Some(1), 0x21fc9ad56439bad5),
-    ("hand_cart", Some(7), 0x1ca92515ab74f34b),
-    ("hand_cart", Some(42), 0x9b3c0114bb1d9a17),
-    ("small_car", None, 0x1b848c38b37c5f04),
-    ("small_car", Some(1), 0x0a3aa979b00e089a),
-    ("small_car", Some(7), 0xaf7c09739dfd85bd),
-    ("small_car", Some(42), 0x3bf0a6752e94fcf6),
-    ("flatbed_truck", None, 0x6d4f71c68fbf8193),
-    ("flatbed_truck", Some(1), 0x65256def5fee6605),
-    ("flatbed_truck", Some(7), 0xb3941ce3a76d0ad4),
-    ("flatbed_truck", Some(42), 0x8046dad2489b4d29),
+    ("hand_cart", None, 0xf0b9149ae75df7be),
+    ("hand_cart", Some(1), 0xc3d37cc174fa17c6),
+    ("hand_cart", Some(7), 0x765988440bf78741),
+    ("hand_cart", Some(42), 0x394bf8a74e26f138),
+    ("small_car", None, 0x5a29fa2ed9d166d0),
+    ("small_car", Some(1), 0x089787ae44179751),
+    ("small_car", Some(7), 0xc98926ae476d8892),
+    ("small_car", Some(42), 0x73a01ccbb272b236),
+    ("flatbed_truck", None, 0x9d971bcb12ee346d),
+    ("flatbed_truck", Some(1), 0x8c6265b7b487aa79),
+    ("flatbed_truck", Some(7), 0xb76c894701615863),
+    ("flatbed_truck", Some(42), 0x30b31869b01651bf),
 ];
 
 fn written(name: &str, seed: Option<u64>) -> u64 {

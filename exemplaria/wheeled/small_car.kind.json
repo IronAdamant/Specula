@@ -9,25 +9,25 @@
   "steering": "front",
   "top": "cabin",
   "size": {
-    "length": { "mean": 4.284, "unit": "m",
-      "source": "VW Golf Mk8 hatchback, 4,284 mm long (Wikipedia infobox, CC BY-SA 4.0; research J22-7)" }
+    "length": { "mean": 4.37, "unit": "m",
+      "source": "Toyota Corolla hatchback (2025 UK), 4,370 mm long (Toyota (GB) technical specifications, 'Exterior dimensions'; research R7-2G Q33, source M1): its wheelbase and two overhangs below add to it, 935 + 2,640 + 795 = 4,370 mm" }
   },
   "numbers": {
-    "wheelbase": { "mean": 2.524, "spread": 0.058, "source": "Passenger, small class average 2.524 m (Sommer, Penn State ME 481 notes, citing Heydinger et al. 1999, SAE 1999-01-1336; research J22-1); spread: the CV of the three small cars of the NHTSA table, Tercel 2.375, Civic 2.621, Neon 2.642 m (J22-1, computed)" },
+    "wheelbase": { "mean": 2.64, "spread": 0.058, "source": "Toyota Corolla hatchback (2025 UK), 2,640 mm (research R7-2G Q29, the wheelbase row's note 'hatchback 2,640 mm', source M1); the small class's average 2.524 m (J22-1) is a comparison; spread: the CV of the NHTSA table's three small cars, Tercel 2.375, Civic 2.621, Neon 2.642 m (J22-1, computed)" },
     "track": { "mean": 1.446, "spread": 0.026, "source": "Passenger, small class average 1.446 m (Sommer, citing SAE 1999-01-1336; research J22-1); spread: the CV of the front tracks of the Tercel 1.400, Civic 1.471 and Neon 1.458 m (J22-1, computed)" },
     "hull_width": { "mean": 1.789, "source": "VW Golf Mk8, 1,789 mm wide (Wikipedia infobox; research J22-7)" },
     "axle_spread": { "mean": 1.0, "own": "unused with two axles; set inside the wheels' room so that the plan's relations, which hold every axle count, are kept" },
     "wheel_radius": { "mean": 0.315, "own": "no tyre size is delivered (J22 gives none): a 63 cm tyre, as a 205/55 R16" },
     "wheel_width": { "mean": 0.205, "own": "no tyre size is delivered: a 205 mm section" },
-    "clearance": { "mean": 0.15, "own": "no ground clearance of a car is delivered (J22-7 gives the Abrams' only)" },
+    "clearance": { "mean": 0.15, "own": "the plan's: the library has the Corolla hatchback's ground clearance, 135 mm (research R7-2G Q33, source M1), but the plan keeps the hull above the tyres' tops because it has no wheel arches (the next slice's text), so the frame's underside here is the engine's own" },
     "deck_height": { "mean": 0.68, "own": "the hull's underside 5 cm above the tyres' tops: the plan's box car has its wheels under the hull, where a car has them in arches" },
     "hull_depth": { "mean": 0.32, "own": "no section of a car's body is delivered: the waist about a metre up" },
     "cabin_height": { "mean": 0.472, "own": "so that the roof is at the Golf's 1,456 mm (J22-7) over the engine's own deck and hull" },
-    "front_overhang": { "mean": 0.88, "own": "the Golf's two overhangs together are 1,648 mm (its length less its wheelbase, J22-7, computed): how they split is the engine's own" },
-    "rear_overhang": { "mean": 0.77, "own": "as front_overhang" },
+    "front_overhang": { "mean": 0.935, "source": "Toyota Corolla hatchback (2025 UK), front overhang 935 mm (research R7-2G Q33, source M1 'Exterior dimensions')" },
+    "rear_overhang": { "mean": 0.795, "source": "Toyota Corolla hatchback (2025 UK), rear overhang 795 mm (research R7-2G Q33, source M1 'Exterior dimensions')" },
     "cabin_share": { "mean": 0.5, "own": "no cabin length is delivered: about half the car's length" },
     "cabin_place": { "mean": 0.42, "own": "no cabin place is delivered: a little behind the middle, as a hatchback's" },
-    "steer_lock": { "mean": 35.0, "own": "no steering lock is delivered (research D1, Not found: Ackermann and steering)" }
+    "steer_lock": { "mean": 35.69, "source": "the built inner wheel turns 41.8 deg at full lock, the Corolla hatchback's (R7-2G Q29, computed: ideal Ackermann from the 5.2 m tyre radius, M1). The lock is a centreline wheel: cot(lock) = cot(41.8) + track / (2 wheelbase) = 1.11844 + 1.446 / 5.280 = 1.39230, 35.687 deg. The outer wheel then turns 30.97; Q29's outer 30.5 is a comparison (on the Corolla's 1,530 mm track)" }
   },
   "vary": {
     "width": { "spread": 0.0, "own": "the track's measured spread is its own: the width does not vary beyond it" },

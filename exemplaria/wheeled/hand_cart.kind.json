@@ -27,7 +27,7 @@
     "wall_height": { "mean": 0.3, "spread": 0.08, "own": "no cart is measured: sides of 30 cm" }
   },
   "vary": {
-    "width": { "spread": 0.04, "own": "a length's spread of 4 in a hundred (research R7-CHECK (f): lengths' CV 4 to 12 per cent, of animals: the engine's choice for a made thing)" },
+    "width": { "spread": 0.04, "own": "a length's spread of 4 in a hundred: the engine's own (no spread of a made cart's widths is delivered; a made thing's sizes vary little)" },
     "height": { "spread": 0.03, "own": "as width" },
     "wheels": { "spread": 0.06, "own": "carts are sold with wheels of several sizes: the engine's choice" }
   },

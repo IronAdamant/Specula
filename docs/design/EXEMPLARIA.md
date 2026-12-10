@@ -752,7 +752,9 @@ beyond the code's own notes (`plans/wheeled.rs`, `gen/mechanism.rs`):
   every axle count at once** (a plan's relations do not read its options): a two-axle kind's
   `axle_spread` is unused and set inside its wheels' room. Three numbers have exponent 0 (two
   ratios of the cabin, the steering's lock in degrees): a kind sets them by `mean`, since a share
-  is of the size. **Suspension: none**: J22-4 gives ride frequencies and damping, no travel.
+  is of the size. **Suspension: none**: J22-4 gives ride frequencies and damping, and R7-6 item
+  19 the 2021 F-150 Raptor's travel (14.0 in front, 15.0 in rear), the off-road class's only; no
+  travel of a car, a cart or a lorry is delivered.
 - **The plan's recipe category** (`Plan::category`, `creature` by default): a machine's is
   `machine`. A new project's style gains the role `tyre` (`scaffold.rs`, one word in its
   `"roles"` line), so every plan role resolves in it.

@@ -161,6 +161,50 @@ fn every_wheeled_kind_rolls_steers_and_passes_through_nothing() {
     assert!(fastest < 0.6 * specula_anim::checks::ROLLING_CM_S, "the fastest contact point: {fastest} cm/s");
 }
 
+/// The kinds' numbers against their sources (review rev-machina/1, findings 3 and 7): the car's
+/// wheelbase and overhangs are the Corolla hatchback's and add to its length to the millimetre
+/// (R7-2G Q29 and Q33); at full lock the built inner wheel turns the angle the kind cites (the
+/// Corolla's computed 41.8 degrees, the Isuzu NRR EV's 46.5), within 0.05 degrees, and the outer
+/// wheel the angle the kind's reason states.
+#[test]
+fn the_kinds_numbers_hold_their_sources() {
+    let style = Style::parse(STYLE).unwrap();
+    // (kind, inner angle cited, outer angle stated in the reason), degrees.
+    for (name, inner_cited, outer_stated) in [("small_car", 41.8f32, 30.97f32), ("flatbed_truck", 46.5, 35.39)] {
+        let e = library::entry(name).unwrap();
+        let r = e.resolved().unwrap();
+        let x = expand(&r, None, &ByStyle(&style), &e.from()).unwrap();
+        let s = &x.specimen;
+        if name == "small_car" {
+            let mm = |v: f64| (v * 1000.0).round() as i64;
+            let size = Json::parse(e.text).unwrap().get("size").and_then(|v| v.get("length")).and_then(|v| v.get("mean")).and_then(Json::as_f64).unwrap();
+            assert_eq!((mm(s.get("wheelbase")), mm(s.get("front_overhang")), mm(s.get("rear_overhang")), mm(size)), (2640, 935, 795, 4370));
+            assert_eq!(mm(s.get("wheelbase")) + mm(s.get("front_overhang")) + mm(s.get("rear_overhang")), mm(size), "the Corolla's wheelbase and overhangs add to its length");
+        }
+        let model = build(&x.recipe, &BuildParams { seed: None, ..BuildParams::new(&style) }).unwrap();
+        let set = AnimSet::load(x.anims.as_deref().unwrap(), Skeleton::from_rig(model.rig.as_ref().unwrap()).unwrap()).unwrap();
+        let steer = set.id("steer").unwrap();
+        let clip = set.clip(steer);
+        let yaw = |bone: &str, t: f32| {
+            let mut pose = set.skeleton.rest_pose();
+            specula_anim::blend::sample(&set.skeleton, clip, set.track_bones(steer), t, specula_anim::blend::Base::Rest, &mut pose);
+            euler_of(pose.local[set.skeleton.find(bone).unwrap()].r)[1]
+        };
+        // Full lock: the most the left (inner) wheel turns over the clip, sampled finely.
+        let (mut inner, mut at) = (0.0f32, 0.0f32);
+        for k in 0..=4000 {
+            let t = clip.duration * k as f32 / 4000.0;
+            let v = yaw("knuckle_1l", t);
+            if v > inner {
+                (inner, at) = (v, t);
+            }
+        }
+        let outer = yaw("knuckle_1r", at);
+        assert!((inner - inner_cited).abs() < 0.05, "{name}: the built inner wheel turns {inner} degrees at full lock, the source {inner_cited}");
+        assert!((outer - outer_stated).abs() < 0.05, "{name}: the built outer wheel turns {outer} degrees at full lock, the reason says {outer_stated}");
+    }
+}
+
 /// Every wheel radius under a clip's `wheels`, times `by`.
 fn wheels_scaled(j: &mut Json, by: f64, under_wheels: bool) {
     match j {

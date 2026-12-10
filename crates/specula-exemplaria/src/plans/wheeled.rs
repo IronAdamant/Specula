@@ -12,8 +12,9 @@
 //! contact point is still against the ground (the `rolling` check); `steer`, the steered wheels
 //! from lock to lock, each turned so that its axle points at the one centre of the turn on the
 //! rear axle's line (the middle of a rear tandem). **Suspension: none.** The research gives ride
-//! frequencies and damping (J22-4) but no travel; a wheel's travel would be the engine's own
-//! guess, so it is left out until it is measured.
+//! frequencies and damping (J22-4), and one travel, the off-road class's only (the 2021 F-150
+//! Raptor's 14.0 in front and 15.0 in rear, R7-6 item 19, for Q31); a car's, a cart's or a
+//! lorry's travel would be the engine's own guess, so it is left out until it is measured.
 //!
 //! **The axles.** `wheelbase` is from the front group's last axle to the rear group's first
 //! (with two axles, the wheelbase); `axle_spread` is between the two axles of a group (three
