@@ -32,7 +32,9 @@
 //! **Thickness** (section 12, "The fingers' thickness, derived"; [`depth_of`]): at the nine joints
 //! that have both a breadth and a circumference (the thumb's IP, every finger's PIP and DIP), the
 //! `girth` is Greiner's circumference scaled as the breadth is, and the `depth` the depth of the
-//! ellipse of that breadth and girth, by [`super::other_half`] (the ellipse is the engine's own
+//! ellipse of that breadth and girth: by part 1's "One scale", `breadth_scale` times the depth at
+//! Greiner's means (`MEAN_DEPTH`, held by a test to [`super::other_half`] at the means), so no
+//! solver runs for a person (the ellipse is the engine's own
 //! choice of section, part 3; the source label covers the two rows). Both are filed under A9's id
 //! ([`A9_GREINER`]) and carry no source range until request 6 says whether the circumferences were
 //! measured or predicted ([`GIRTH_UNRESOLVED`]). Nothing clamps or swaps a depth greater than its
@@ -133,6 +135,31 @@ const PIP_GIRTH: [[f64; 4]; 2] = [[6.84, 6.96, 6.49, 5.78], [6.12, 6.13, 5.74, 5
 const DIP_GIRTH: [[f64; 4]; 2] = [[5.74, 5.78, 5.38, 4.92], [5.08, 5.09, 4.68, 4.25]];
 /// The thumb's IP circumference (A9 dimension 5), cm, [men, women].
 const THUMB_IP_GIRTH: [f64; 2] = [7.23, 6.30];
+/// The PIP and DIP depths at Greiner's means (A9 section 1, [`A9_GREINER`]: the ellipse of each
+/// joint's printed breadth and circumference), metres, [men, women], digits index, middle, ring,
+/// little, each [PIP, DIP]: `2 other_half(B/2, C)` with `B` and `C` in metres, printed to 17
+/// significant digits. FABRICA section 12, "The fingers' thickness, derived", part 1, "One scale":
+/// "`P(σa, σb)` = σ `P(a, b)`, so with breadth and girth both scaled by `σ` (section 6; A9's join
+/// note), the person's depth is `σ` times the depth of Greiner's means". So a person's depth is
+/// `breadth_scale` times this table's, and [`Hand::of`] calls no solver; the test
+/// `the_mean_depths_are_other_halfs` holds every entry to [`super::other_half`] at the means.
+const MEAN_DEPTH: [[[f64; 2]; 4]; 2] = [
+    [
+        [2.0509136243839765e-2, 1.6345201184661547e-2],
+        [2.1806019741726575e-2, 1.6940983799218365e-2],
+        [1.9903059834192806e-2, 1.5692489867565895e-2],
+        [1.7578755086742094e-2, 1.3818913253732957e-2],
+    ],
+    [
+        [1.9056565715096681e-2, 1.4999302255337790e-2],
+        [1.9723643265817326e-2, 1.5278319154404666e-2],
+        [1.8141518771451936e-2, 1.3965534632802885e-2],
+        [1.5708093436196155e-2, 1.2303126467096796e-2],
+    ],
+];
+/// The thumb's IP depth at Greiner's means (A9 dimensions 4 and 5, [`A9_GREINER`]), metres, [men,
+/// women]: as [`MEAN_DEPTH`].
+const THUMB_IP_MEAN_DEPTH: [f64; 2] = [2.2006002162001298e-2, 1.9499495679929615e-2];
 /// Crotch heights 2 to 4 (index–middle, middle–ring, ring–little).
 const CROTCH: [[f64; 3]; 2] = [[11.04, 10.99, 9.66], [10.05, 10.03, 8.79]];
 /// The middle finger's tip to wrist crease (dimension 24): the hand link's scale.
@@ -455,9 +482,10 @@ impl Thumb {
         let segments = [metacarpal, proximal, THUMB_DISTAL[row].0].map(|l| scale * cm(l));
         let ip_breadth = breadth_scale * cm(THUMB_IP_BREADTH[row].0);
         // The IP's circumference on the breadths' scale, and the depth of their ellipse (section
-        // 12, "The fingers' thickness, derived").
+        // 12, "The fingers' thickness, derived": `breadth_scale` times the depth at Greiner's
+        // means, part 1's "One scale").
         let ip_girth = if faults().girth == Some(GirthFault::ThumbAsBreadth) { ip_breadth } else { breadth_scale * cm(THUMB_IP_GIRTH[row]) };
-        let ip_depth = depth_of(THUMB, ip_breadth, ip_girth, depth_guard())?;
+        let ip_depth = scaled_depth(THUMB, ip_breadth, ip_girth, depth_guard(), breadth_scale, THUMB_IP_MEAN_DEPTH[row])?;
         // Web 1 closes at crotch 1's height: the thumb's ulnar border (half its IP breadth off its
         // axis) meets the index's radial border (half its PIP breadth off its axis).
         let crotch = match fault {
@@ -503,8 +531,25 @@ pub fn depth_guard() -> [f64; 2] {
 /// section 12, "The fingers' thickness, derived", part 1), by [`super::other_half`]. The existence
 /// relation and the guard (`guard`: [`depth_guard`]) are checked first and refused by name as
 /// `digit`'s: `other_half` returns a value pinned at its bracket's end, with no error, for an input
-/// outside it. A depth greater than the breadth is returned as it is (no clamp, no swap).
+/// outside it. A depth greater than the breadth is returned as it is (no clamp, no swap). What
+/// `MEAN_DEPTH` is held to; [`Hand::of`] reads that table (by `scaled_depth`) and calls no solver.
 pub fn depth_of(digit: &'static str, breadth: f64, girth: f64, guard: [f64; 2]) -> Result<f64, Refused> {
+    depth_relations(digit, breadth, girth, guard)?;
+    Ok(2.0 * super::other_half(breadth / 2.0, girth))
+}
+
+/// A person's depth by "One scale" (section 12, "The fingers' thickness, derived", part 1): `sigma`
+/// times `at_means`, the depth at Greiner's means ([`MEAN_DEPTH`]), with no solver. The existence
+/// relation and the guard are checked first on the person's `breadth` and `girth`, as [`depth_of`]
+/// checks them, and refused by name as `digit`'s: a mistyped row is still refused.
+fn scaled_depth(digit: &'static str, breadth: f64, girth: f64, guard: [f64; 2], sigma: f64, at_means: f64) -> Result<f64, Refused> {
+    depth_relations(digit, breadth, girth, guard)?;
+    Ok(sigma * at_means)
+}
+
+/// The existence relation (`C` > 2`B`; false on a NaN) and the engine's guard (`guard`:
+/// [`depth_guard`]), each refused by name as `digit`'s, with the girth and the bound its two sides.
+fn depth_relations(digit: &'static str, breadth: f64, girth: f64, guard: [f64; 2]) -> Result<(), Refused> {
     let fail = |relation: &'static str, left: f64, right: f64| Err(Refused::Relation { digit, relation, left, right });
     if !above(girth, 2.0 * breadth) {
         return fail(GIRTH_EXISTS, girth, 2.0 * breadth);
@@ -516,7 +561,7 @@ pub fn depth_of(digit: &'static str, breadth: f64, girth: f64, guard: [f64; 2]) 
     if !at_most(girth, most) {
         return fail(DEPTH_GUARD, girth, most);
     }
-    Ok(2.0 * super::other_half(breadth / 2.0, girth))
+    Ok(())
 }
 
 /// The index's distal link, cm: derived (link − proximal − medial) unless the seeded fault reads
@@ -585,7 +630,8 @@ impl Hand {
             let across = if fault.little_out && d == 3 { -breadth } else { first + (last - first) * d as f64 / 3.0 };
             let breadths = [pip(d), breadth_scale * cm(DIP_BREADTH[row][d])];
             // The circumferences on the breadths' scale (section 12, "The fingers' thickness,
-            // derived", part 1: one scale), and the depth of each joint's ellipse.
+            // derived", part 1: one scale), and the depth of each joint's ellipse: `breadth_scale`
+            // times the depth at Greiner's means ("One scale"), no solver.
             let mut girths = [PIP_GIRTH[row][d], DIP_GIRTH[row][d]].map(|c| breadth_scale * cm(c));
             match (fault.girth, d) {
                 (Some(GirthFault::IndexPipAsBreadth), 0) => girths[0] = breadths[0],
@@ -594,7 +640,13 @@ impl Hand {
                 (Some(GirthFault::LittleDipTenfold), 3) => girths[1] *= 10.0,
                 _ => {}
             }
-            let depths = [depth_of(DIGITS[d], breadths[0], girths[0], guard)?, depth_of(DIGITS[d], breadths[1], girths[1], guard)?];
+            let at = |k: usize| scaled_depth(DIGITS[d], breadths[k], girths[k], guard, breadth_scale, MEAN_DEPTH[row][d][k]);
+            let mut depths = [at(0)?, at(1)?];
+            // The seeded ring DIP has the PIP's girth, inside the guard: its depth is that girth's
+            // ellipse's (the table holds the typed rows only), so the DIP comes out deeper.
+            if (fault.girth, d) == (Some(GirthFault::RingDipOfPip), 2) {
+                depths[1] = depth_of(DIGITS[d], breadths[1], girths[1], guard)?;
+            }
             Ok(Finger { from_wrist, tip_from_wrist, length, segments, breadths, girths, depths, across, turn: TURN[d] })
         };
         let fingers = [finger(0)?, finger(1)?, finger(2)?, finger(3)?];
