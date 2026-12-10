@@ -46,8 +46,10 @@ fn whole(r: &Resolved, seed: Option<u64>, style: &Style) -> Result<Model, String
     // ground is at most as much again (random_1035: cards 3.6 m on a tree 0.2 m tall).
     let card = s.get("leaf_card");
     let reach = h + card + (2.0 * widest + card) * dmath::sin_f64(lean.to_radians()) + 1e-3;
-    // Standing on the ground: the foot's highest point at it, its lowest at most `2 r sin(lean)`
-    // below, `r` the foot's widest (a low card may hang a side below).
+    // Standing on the ground: its lowest point no higher than a millimetre and at most
+    // `2 r sin(lean)` below, `r` the foot's widest (a low card may hang a side below). (That no
+    // point of the foot is above the ground and its axis is `r sin(lean)` below it, the generator's
+    // test holds: `a_leaning_trees_foot_stands_on_the_ground`.)
     let low = f64::from(m.bounds.min[1]);
     let sunk = 2.0 * base * dmath::sin_f64(lean.to_radians());
     if low > 1e-3 || low < -sunk - s.get("leaf_card") - 1e-3 {

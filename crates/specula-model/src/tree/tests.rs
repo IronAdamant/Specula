@@ -553,7 +553,8 @@ fn every_spray_is_seen_from_every_side() {
 
 /// The trunk meets the ground in a flare: its mean radius at the ground is `1 + flare` of the
 /// trunk's own there (the lobes average out), its diameter at breast height is the one given,
-/// its foot stands on the ground (highest point at it, lowest at most `2 r sin(lean)` below), its
+/// its foot's lowest point at most `2 r sin(lean)` below the ground (that no point of it is above
+/// the ground: `a_leaning_trees_foot_stands_on_the_ground`), its
 /// sides are by its girth, and every face of it looks out (upright, from its axis).
 #[test]
 fn the_trunk_meets_the_ground_in_a_flare_and_looks_out() {
@@ -751,3 +752,32 @@ fn every_trunk_triangle_keeps_the_margin_at_the_ranges_corners() {
     }
 }
 
+
+/// A leaning tree's foot stands on the ground (review rev-arbor/1, finding 2): its lowest ring is
+/// sunk `r tan(lean)`, `r` its widest radius, so the lean takes the highest point of the circle of
+/// that radius to the ground. No point of the ring is above the ground, the point on its axis is
+/// `r sin(lean)` below it, and the ring's highest point comes within the polygon's sag and its
+/// lobes of the ground (`r sin(lean)` times what a side's sag and the narrowest lobe leave). The
+/// first `sides` points of the wood are that ring and the next is its axis's (the raise for a low
+/// branch moves neither). (A polygon's highest point is on the ground only where a corner of its
+/// widest lies toward the lean: within 1e-6 of it is not what a ring of corners can promise.)
+#[test]
+fn a_leaning_trees_foot_stands_on_the_ground() {
+    let lobed = TreeSpec { lean: 30.0, flare: 0.5, flare_height: 0.6, ..broadleaf(11.0, 0.6, 2) };
+    let round = TreeSpec { lean: LEAN[1], ..broadleaf(12.0, 0.4, 7) };
+    for (name, spec) in [("lobed", lobed), ("round", round), ("conifer", TreeSpec { lean: 12.0, ..conifer(4) }), ("random_462", random_462())] {
+        let t = spec.build(u64::MAX).unwrap();
+        let n = t.stats.trunk_sides as usize;
+        let (sl, _) = sin_cos(spec.lean);
+        let r = t.stats.base_radius;
+        let highest = t.wood.positions[..n].iter().map(|p| f64::from(p[1])).fold(f64::NEG_INFINITY, f64::max);
+        let axis = f64::from(t.wood.positions[n][1]);
+        assert!(highest <= 1e-6, "{name}: the foot's highest point at {highest}, above the ground");
+        assert!((axis + r * sl).abs() <= 1e-6, "{name}: the foot's axis at {axis}, not -r sin(lean) = {}", -r * sl);
+        // The narrowest corner's radius against the widest, and a side's sag.
+        let sag = 1.0 - dmath::cos_f64(dmath::PI / n as f64);
+        let narrowest = t.wood.positions[..n].iter().map(|p| { let q = sub(p.map(f64::from), t.wood.positions[n].map(f64::from)); dot(q, q).sqrt() }).fold(f64::INFINITY, f64::min);
+        let room = r * sl * sag + (r - narrowest) * sl + 1e-6;
+        assert!(highest >= -room, "{name}: the foot's highest point at {highest}, more than {room} below the ground");
+    }
+}

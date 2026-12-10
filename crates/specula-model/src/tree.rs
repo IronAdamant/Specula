@@ -42,7 +42,8 @@
 //!   one given) as `(1 - y/height)³`, its slope and bend meeting the trunk's at the top, with
 //!   [`LOBES`] buttress lobes by the seed; the trunk's sides are by its foot's girth (one every
 //!   [`TRUNK_EDGE`], [`TRUNK_SIDES`]), its foot's cap a fan from its axis; the foot is sunk so the
-//!   lean takes its highest point to the ground and its lowest at most `2 r sin(lean)` below.
+//!   lean takes the highest point of the circle round its widest to the ground (so no point of it is
+//!   above the ground, and its axis is `r sin(lean)` below) and its lowest at most `2 r sin(lean)` below.
 //!
 //! **Closed**: every branch is a closed tube (a capped base and a point at its tip) that starts
 //! on its parent's axis, its radius at most 0.85 of what the parent's polygon holds there, so
