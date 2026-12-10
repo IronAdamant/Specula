@@ -645,6 +645,47 @@ fn a_point_on_a_face_is_within_eta_m() {
     }
 }
 
+/// **The shell's pad for a cell index's rounding is subtracted** (`s_k` uses `k g − pad`). The grid's
+/// corner is at −1 and its cell 1 m, so the boundary between the cells 0 and 1 along x is at x = 0,
+/// where `f32` corners and the query can lie within `pad = 2⁻²⁸` m of it. The query is in cell 0,
+/// `2⁻³⁰` m before the boundary; face 0, in its own cell, is `2⁻²⁹` from it; face 1, on the
+/// boundary and so in cell 1, is `2⁻³⁰` from it and nearer. Shell 0 has read face 0 only, and its
+/// bound on what lies past it is 0: the search goes on to shell 1 and names face 1. A pad added in
+/// place of subtracted makes that bound `2⁻²⁸` m, past face 0's `2⁻²⁹`, and the search would stop
+/// after shell 0 with face 0.
+#[test]
+fn a_face_just_past_the_querys_cell_is_found_within_the_pad() {
+    let x0 = -3.0 * two_to(-30);
+    let pos: Vec<V3> = vec![
+        // Face 0: in the plane x = −3·2⁻³⁰, in cell 0 along x.
+        [x0 as f32, 0.49, 0.49],
+        [x0 as f32, 0.52, 0.49],
+        [x0 as f32, 0.49, 0.52],
+        // Face 1: in the plane x = 0, the boundary: cell 1 along x.
+        [0.0, 0.49, 0.49],
+        [0.0, 0.52, 0.49],
+        [0.0, 0.49, 0.52],
+        // Two small faces at the grid's far corners: its corner at −1, three cells along each axis.
+        [-1.0, -1.0, -1.0],
+        [-0.99, -1.0, -1.0],
+        [-1.0, -0.99, -1.0],
+        [1.5, 1.5, 1.5],
+        [1.49, 1.5, 1.5],
+        [1.5, 1.49, 1.5],
+    ];
+    let idx: Vec<u32> = (0..12).collect();
+    let p = Proximus::with_cell(&pos, &idx, Some(1.0)).unwrap();
+    assert_eq!((p.cell(), p.n), (1.0, [3, 3, 3]));
+    let y = [-two_to(-30), 0.5, 0.5];
+    let grid = p.grid();
+    assert_eq!(grid.index(y), [0, 1, 1], "the query is in cell 0 along x");
+    assert_eq!(grid.span(p.corners(0)), ([0, 1, 1], [0, 1, 1]), "face 0 is in the query's cell only");
+    assert_eq!(grid.span(p.corners(1)), ([1, 1, 1], [1, 1, 1]), "face 1 is in the next cell only");
+    let (a, b) = (p.nearest(y).unwrap(), p.nearest_by_every_face(y).unwrap());
+    assert_eq!(b.face, 1, "{b:?}");
+    assert_eq!((a.face, a.distance.to_bits()), (b.face, b.distance.to_bits()), "the grid stopped before the face every face names");
+}
+
 /// A lat-long ball: points out from its vertices (nearest: the vertex), from its faces' centroids
 /// onto the sphere (nearest: the face's plane, where its foot is inside), and from its edges'
 /// middles onto the sphere (nearest: the edge, where the edge's normal cone holds the point): each
