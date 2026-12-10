@@ -807,3 +807,20 @@ fn exact_rolls_near_1400_rad_s_are_judged_mid_clip_and_past_the_bound_all_are_sk
     assert!(c.unit == "rad/s" && !c.passed && (c.limit - std::f32::consts::PI / 2e-3).abs() < 0.5, "{c:?}");
     assert!(c.value > 1_571.0 && c.value < 1_576.0, "{c:?}");
 }
+
+/// With wheels of two radii and no `rate`, the generator keys the smallest wheel, the fastest
+/// turner, 48 times a turn (review rev-machina/4, finding 2, seed RADMAX: keyed by the largest,
+/// and every test had wheels of one radius). Rear wheels of 0.15 m and front wheels of 0.3 m
+/// over 10 turns of the front ones in 2 s: the rear make 20 turns, keyed at 480 a second, 961
+/// keys a track (48 a turn of the rear wheels). By the largest it would key 240 a second, 481
+/// keys, 24 a turn of the rear wheels.
+#[test]
+fn a_mechanism_with_two_radii_and_no_rate_keys_its_smallest_wheel_48_times_a_turn() {
+    let mixed = r#"[{"bone": "wheel_1l", "radius": 0.3}, {"bone": "wheel_1r", "radius": 0.3}, {"bone": "wheel_2l", "radius": 0.15}, {"bone": "wheel_2r", "radius": 0.15}]"#;
+    let dist = 10.0 * std::f32::consts::TAU * 0.3;
+    let set = set_with(&format!(r#"{{ "name": "roll", "kind": "mechanism", "duration": 2.0, "loop": "once", "distance": {dist}, "wheels": {mixed} }}"#)).unwrap();
+    let clip = set.clip(set.id("roll").unwrap());
+    let wheels: Vec<usize> = clip.tracks.iter().filter(|t| t.bone.starts_with("wheel")).map(|t| t.keys.times.len()).collect();
+    assert_eq!(wheels, vec![961; 4], "{:?}", clip.tracks.iter().map(|t| (&t.bone, t.keys.times.len())).collect::<Vec<_>>());
+    assert!(clip.notes.is_empty(), "{:?}", clip.notes);
+}
