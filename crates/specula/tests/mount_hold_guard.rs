@@ -45,6 +45,9 @@ enum Class {
     Kept(&'static str),
     /// A read whose result reaches no answer and no world (a budget, a figure).
     Figure(&'static str),
+    /// Read only after the start's files are in the store (docs/design/WORKERS.md, "The start
+    /// mount lands before tick 1").
+    AfterStart(&'static str),
 }
 use Class::*;
 
@@ -57,6 +60,7 @@ struct Place {
 const PLACES: &[Place] = &[
     Place { file: "asset_scan.rs", counts: &[(".files()", 1)], class: Own("assets_written: the texts a store write just made reach the model library; called after a held call's or the landing's write") },
     Place { file: "disk_tools.rs", counts: &[(".files()", 1), (".files_revision()", 1)], class: Figure("disk_pump: the store's size for the disk budget and what it must never prune; a smaller store during a mount only delays a prune") },
+    Place { file: "elementa.rs", counts: &[(".files()", 4)], class: AfterStart("follow_file (2: 1243, 1247): inside a tick, and from the release's step 3, after the import; restore (1: 2010): from finish_load, which an agent's save_read reaches only after the release (it waits at the gate), and a hosted game's Load is finished by poll_saves when its read returns; info_json (1: 2056): elementa_info is a call, which waits at the gate and is held by store_use for later mounts; no module mount writes or displaces elements.json") },
     Place { file: "game.rs", counts: &[(".files()", 1)], class: NotLive("GameWorld::files (deprecated): the files are lent out while the game's calls run, so it is empty; a game reads its assets from disk") },
     Place { file: "journal.rs", counts: &[(".files()", 1), (".put_file_raw(", 1)], class: Held("undo of a file entry: reached from world_undo and review_decide, both held") },
     Place { file: "lex_live.rs", counts: &[(".undo(", 1)], class: NotLive("a live Lex run's own simulation undo, not the journal") },
@@ -339,7 +343,7 @@ fn every_path_to_the_store_is_classified() {
             }
         }
         let why = match pl.class {
-            Held(w) | Refused(w) | ReadAgain(w) | Own(w) | NotLive(w) | Kept(w) | Figure(w) => w,
+            Held(w) | Refused(w) | ReadAgain(w) | Own(w) | NotLive(w) | Kept(w) | Figure(w) | AfterStart(w) => w,
         };
         assert!(!why.trim().is_empty(), "{}: say why", pl.file);
     }

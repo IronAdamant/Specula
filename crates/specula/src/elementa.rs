@@ -1237,6 +1237,14 @@ impl Host {
         }
     }
 
+    /// The start's release (docs/design/WORKERS.md, "The start mount lands before tick 1",
+    /// section 2, step 3): the start's files are in the store, and Elementa follows the
+    /// project's `elements.json` once, at the game's `hz`, before any call is let in and before
+    /// tick 1 (whose own `follow_file` then finds the file already seen).
+    pub(crate) fn follow_now(&mut self, world: &World, hz: u32) {
+        self.follow_file(world, hz);
+    }
+
     /// Reads the project's `elements.json` from the store when it changed. A new config starts
     /// the simulation again (from the world, at this tick).
     fn follow_file(&mut self, world: &World, hz: u32) {

@@ -98,7 +98,18 @@ fn failure(dir: &str, is_error: bool, answer: &Json) -> Option<String> {
 /// sources an owner or a granted lead last built here ([`crate::approved`]).
 pub(crate) fn start(to_engine: Sender<Request>, gate: Arc<StartGate>, modules: Vec<String>, reports: Reports, as_is: bool) {
     let spawned = std::thread::Builder::new().name("specula-run-modules".into()).spawn(move || {
-        if gate.wait(START_WAIT).is_err() {
+        if let Err(why) = gate.wait(START_WAIT) {
+            // Each module is reported not loaded, with the gate's reason (a failed start mount
+            // among them: docs/design/WORKERS.md, "The start mount lands before tick 1").
+            let said = crate::startgate::refusal(why);
+            let reason = said.get("message").and_then(Json::as_str).unwrap_or("the engine did not start");
+            let code = said.get("error").and_then(Json::as_str).unwrap_or_default();
+            let mut lines = reports.lock().unwrap_or_else(|p| p.into_inner());
+            for dir in modules.iter().take(MAX_MODULES) {
+                let line = format!("{dir} was not loaded: {code}: {reason}");
+                specula_core::trace_event!(&crate::trace_sink::ENGINE, Error, "run.module", module = dir.as_str(), loaded = false, why = line.as_str());
+                lines.push(if line.chars().count() > MAX_REPORT { format!("{} ...", line.chars().take(MAX_REPORT).collect::<String>()) } else { line });
+            }
             return;
         }
         let session = session();

@@ -294,10 +294,47 @@ fn module_check(ask: &ModuleAsk, name: &str) -> Result<bool, ToolOutput> {
     Ok(specula_logic::build::workspace_root(dir) == cwd)
 }
 
+/// Tests only: what the start's read does instead of reading (`SPECULA_TEST_START_READ`, read
+/// once by the first start mount; inert when unset). With any value, the loop's `start_pass`
+/// runs no release pump until a call waits at the gate or a minute has passed (`lib.rs`,
+/// `start_hook_lets_go`), and then `held` and `late` ask for the engine's stop.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum StartRead {
+    /// The read panics.
+    Panic,
+    /// It waits until its stop flag is set and reads nothing.
+    Held,
+    /// As `Held`, then 15 s more (past the shutdown's drain of 10 s).
+    Late,
+}
+
+static START_READ: std::sync::OnceLock<Option<StartRead>> = std::sync::OnceLock::new();
+
+/// The test hook, as the first start mount read it (`None` before it, and when unset).
+pub(crate) fn start_read() -> Option<StartRead> {
+    START_READ.get().copied().flatten()
+}
+
 /// A mount's whole disk work, on its worker: the module's checks, the roots made canonical (a
 /// start's), the folders listed and the files read within the store's limits. It is given the
 /// folders and the limits, and sees neither the world nor the store.
 fn mount_work(ask: &MountAsk, limits: project::Limits, content: Option<&crate::blobs::ContentStore>, stop: &dyn Fn() -> bool) -> Worked {
+    // Tests only (`SPECULA_TEST_START_READ`, tests/start_fail.rs): the start's read panics, or
+    // waits for its stop and reads nothing (`late`: then 15 s more, past the shutdown's drain).
+    if let (Some(test), Some(_)) = (start_read(), ask.start) {
+        if test == StartRead::Panic {
+            panic!("the start's read panicked on purpose (SPECULA_TEST_START_READ=panic: tests only)");
+        }
+        while !stop() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        if test == StartRead::Late {
+            std::thread::sleep(Duration::from_secs(15));
+        }
+        let mut read = project::MountRead::default();
+        read.cancelled = true;
+        return Worked::Read { mounts: ask.mounts.clone(), read, workspace: false };
+    }
     let mut workspace = false;
     if let Some(m) = &ask.module {
         match module_check(m, &ask.mounts[0].name) {
@@ -1351,6 +1388,15 @@ impl Engine {
         if let Some(j) = self.project.mounting.slot.take() {
             j.answer(out);
         }
+        // The start's landing only marks itself landed: the rest (Elementa following the file,
+        // what waited for the mount, the gate) is the release's, from the loop's next pass
+        // (docs/design/WORKERS.md, "The start mount lands before tick 1", section 2).
+        if ask.start.is_some() {
+            if let Some(crate::StartHold::Reading { landed, .. }) = self.start_hold.as_mut() {
+                *landed = true;
+                return;
+            }
+        }
         self.project_mount_after();
     }
 
@@ -1379,6 +1425,12 @@ impl Engine {
     /// After a mount ends (landed, refused or cancelled): the orientation brought up to date,
     /// the calls held for it run in order, and a sync asked for meanwhile starts.
     fn project_mount_after(&mut self) {
+        // The start's mount ended without landing (its worker panicked, its read was refused,
+        // it was stopped): the hold fails, with the job's answer (section 4). Never after
+        // `start_end`, which takes the hold.
+        if matches!(self.start_hold, Some(crate::StartHold::Reading { landed: false, .. })) && !self.project.mounting.slot.is_busy() {
+            self.start_failed();
+        }
         self.orient.set_mounting(false);
         self.orient_refresh();
         self.project_run_deferred();
@@ -1577,14 +1629,75 @@ impl Engine {
         // nothing is served from a store that is not yet the project's, and the window and
         // every other tool go on meanwhile.
         let clean = (!self.dirty()).then(|| self.world.revision());
-        let (reply, _nobody) = crate::jobs::channel();
+        // The gate stays closed and the clock held until the release (docs/design/WORKERS.md,
+        // "The start mount lands before tick 1"): set before the begin, which lands the mount
+        // inside itself when there is no worker thread. The job's answer is kept: a mount that
+        // ends without landing fails the hold with it.
+        START_READ.get_or_init(|| match std::env::var("SPECULA_TEST_START_READ").as_deref() {
+            Ok("panic") => Some(StartRead::Panic),
+            Ok("held") => Some(StartRead::Held),
+            Ok("late") => Some(StartRead::Late),
+            _ => None,
+        });
+        self.start_hold = Some(crate::StartHold::Reading { since: Instant::now(), landed: false });
+        let (reply, answer) = crate::jobs::channel();
+        self.start_answer = Some(answer);
         let ask = MountAsk { mounts, module: None, start: Some((Instant::now(), clean)), agent: None };
-        let _ = self.project_mount_begin(crate::jobs::JobOwner::engine(START_MOUNT_OWNER), reply, ask);
+        if self.project_mount_begin(crate::jobs::JobOwner::engine(START_MOUNT_OWNER), reply, ask).is_none() {
+            // (A busy slot, never at the start: its refusal is the job's answer.)
+            self.start_failed();
+        }
         // (Said to agent_hello, which does not wait for it: review 6, finding 8.)
         self.orient.set_mounting(self.project.mounting.slot.is_busy());
     }
 
-    /// Waits for the mount in progress to land (tests: they read the store a start mounted).
+    /// The start's mount ended without landing: the hold is `Failed`, with the start job's
+    /// answer (read once), told by the loop's next release pump (section 4).
+    fn start_failed(&mut self) {
+        let since = match &self.start_hold {
+            Some(crate::StartHold::Reading { since, .. }) => *since,
+            _ => return,
+        };
+        let answered = self.start_answer.take().and_then(|rx| rx.try_recv().ok());
+        let error = answered
+            .and_then(|out| out.content.into_iter().find_map(|c| match c {
+                specula_protocol::Content::Text(t) => Some(t),
+                specula_protocol::Content::Image { .. } => None,
+            }))
+            .unwrap_or_else(|| "the start's mount ended without an answer".to_owned());
+        // (Bounded: it goes into every refusal's answer.)
+        let error = crate::bounds::echo(&error);
+        self.start_hold = Some(crate::StartHold::Failed { since, error });
+    }
+
+    /// The release's steps on this side (section 2): the hold ends (step 2), Elementa follows
+    /// the landed `elements.json` once (step 3), what waited for the mount runs (step 5), and
+    /// the gate opens (step 6), with no tick between them: none of them calls `advance_clock`.
+    /// Step 1, the import, was the landing's; step 4, the hosted game's deferred load, is build
+    /// row 3's.
+    pub(crate) fn start_release(&mut self) {
+        let Some(crate::StartHold::Reading { since, landed: true }) = self.start_hold else { return };
+        // 2. The hold ends; the time held never becomes ticks.
+        self.start_hold = None;
+        self.start_answer = None;
+        self.last_advance = Instant::now();
+        specula_core::trace_event!(&crate::trace_sink::ENGINE, Info, "clock.released", held_ms = since.elapsed().as_secs_f64() * 1e3);
+        // 3. Elementa follows the file once, at the game's hz; from here the write policy's fire
+        // rule judges by the file's config.
+        let hz = self.clock.hz();
+        self.elementa.follow_now(&self.world, hz);
+        self.elementa_share_config();
+        // 5. The orientation, the engine's deferred project calls, a sync asked for meanwhile,
+        // the hosted game's kept timeline requests.
+        self.project_mount_after();
+        // 6. The gate opens and wakes every waiting call.
+        if let Some(gate) = self.start_gate.take() {
+            gate.open();
+        }
+    }
+
+    /// Waits for the mount in progress to land, then runs the loop's pass that releases the
+    /// start (tests: they read the store a start mounted).
     #[cfg(test)]
     pub(crate) fn project_mount_landed_now(&mut self) {
         let until = Instant::now() + Duration::from_secs(60);
@@ -1593,6 +1706,22 @@ impl Engine {
             self.workers_wait_one(Duration::from_millis(50));
         }
         assert!(!self.project.mounting.slot.is_busy(), "the mount landed within a minute");
+        self.start_pass();
+    }
+
+    /// The mount in progress's job (tests).
+    #[cfg(test)]
+    pub(crate) fn project_mount_id(&self) -> Option<u64> {
+        self.project.mounting.slot.get().map(|j| j.id)
+    }
+
+    /// Job `id`'s worker answer `failed`, delivered through `project_mount_landed` as its
+    /// worker's continuation delivers it (tests: the read itself is left unpumped).
+    #[cfg(test)]
+    pub(crate) fn project_mount_answered(&mut self, id: u64, failed: crate::workers::Failed) {
+        let ask = MountAsk { mounts: Vec::new(), module: None, start: Some((Instant::now(), None)), agent: None };
+        let generation = self.world_generation;
+        self.project_mount_landed(id, generation, ask, Err(failed));
     }
 
     /// Imports what the disk holds (edits made outside the engine, mounts, races found while
@@ -2939,6 +3068,9 @@ mod mount_tests {
         assert_eq!(json(&busy).get("owner").and_then(Json::as_str), Some(super::START_MOUNT_OWNER), "{busy:?}");
         assert!(snap.try_recv().is_err() && list.try_recv().is_err(), "held while the start's mount reads");
         drop(go);
+        // (The held calls run at the start's release, which the loop's next pass runs: docs/
+        // design/WORKERS.md, "The start mount lands before tick 1".)
+        e.project_mount_landed_now();
         let s = answer(&mut e, &snap);
         assert!(s.current.as_ref().is_some_and(|f| f.text.contains("Probe")), "the game file, read after the mount landed");
         let l = json(&answer(&mut e, &list));

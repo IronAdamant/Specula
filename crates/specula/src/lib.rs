@@ -168,6 +168,8 @@ mod terrain_tools;
 pub mod water;
 mod sim_writes;
 mod startgate;
+#[cfg(test)]
+mod start_tests;
 mod hash_verify;
 mod steps;
 mod workers;
@@ -856,8 +858,11 @@ fn run_with(mut game: Option<Box<dyn Game>>) -> Result<(), String> {
     let (to_engine, requests) = mpsc::channel();
     // (Built once, here: engine_info copies it.)
     authority::warm_access_json();
-    // Calls that arrive before the loop begins wait for it (the server listens first).
+    // Calls that arrive before the start mount's release wait for it (the server listens first;
+    // docs/design/WORKERS.md, "The start mount lands before tick 1"): the engine keeps the gate,
+    // and the release opens it.
     let start_gate = startgate::StartGate::closed();
+    engine.start_gate = Some(Arc::clone(&start_gate));
     // The gallery worker sends its renders through the same channel as agents.
     engine.taste.connect(to_engine.clone(), Arc::clone(&engine.studio.shared));
     // `--run`: the operator says this project's code is theirs to run, so the module folders
@@ -903,12 +908,13 @@ fn run_with(mut game: Option<Box<dyn Game>>) -> Result<(), String> {
     )
     .map_err(|e| format!("MCP server: {e}"))?;
     // A start that ends without its loop (an error below, a panic) fails the gate as
-    // `starting` is dropped: no call waits for a loop that will not come. DECLARED AFTER
+    // `_starting` is dropped: no call waits for a loop that will not come. (Named, never `let _
+    // =`, which would drop it, and fail the gate, at once.) DECLARED AFTER
     // `server`, so that it is dropped before it: the server joins its connection threads when
     // it is dropped, and those are the threads waiting at the gate. Declared before it, the
     // failed engine and its port lived on for the calls' two minutes
     // (tests/start_fail.rs runs the executable and holds this order).
-    let starting = startgate::Starting::new(Arc::clone(&start_gate));
+    let _starting = startgate::Starting::new(Arc::clone(&start_gate));
     // `--script`: the run is played by a caller of its own, as the operator who started this
     // engine, through the tools an agent would use; it ends the engine when it has answered.
     if let Some(spec) = script {
@@ -1024,12 +1030,15 @@ fn run_with(mut game: Option<Box<dyn Game>>) -> Result<(), String> {
     // (After the stages are marked: its three busy milliseconds are not a stage.)
     let thread_clock = engine.watch_own_time();
     startup.report(thread_clock);
-    // The loop begins: calls that waited for the start go on now.
-    starting.done();
+    // The loop begins. Calls that waited for the start go on at the start mount's release, which
+    // the loop's own pass runs (`Engine::start_pass`), never before.
     let result = match &window {
         Some(ui) => engine.run_windowed(ui, &requests, &server),
         None => engine.run_headless(&requests, &server),
     };
+    // The start's hold, whatever ended the loop: a failed start mount's error, and the gate
+    // failed if it is still closed (its waiting calls told at once, before the drain).
+    let mount_failed = engine.start_end();
     // (A slow last frame is still reported: its zones were never collected.)
     engine.frame_stall_named();
     if let Err(e) = &result {
@@ -1097,22 +1106,43 @@ fn run_with(mut game: Option<Box<dyn Game>>) -> Result<(), String> {
     interrupt::finished();
     // A project chosen on the start screen (or handed to it by `specula open`): this engine
     // has shut down, its port and window are free, and the executable starts again there.
+    let mut respawned = None;
     if result.is_ok() {
         if let Some((folder, quiet)) = engine.start.take_chosen() {
-            launch_run::respawn(&argv, &folder, quiet)?;
+            respawned = launch_run::respawn(&argv, &folder, quiet).err();
         }
     }
     let strict = trace_engine::strict_failures();
-    if result.is_ok() && engine.watch.strict && strict > 0 {
-        return Err(format!("--strict-budget: {strict} engine-thread stall(s) past their budget (trace_incidents {{code: \"engine.stall\"}} lists them)"));
+    let strict = (engine.watch.strict && strict > 0).then(|| format!("--strict-budget: {strict} engine-thread stall(s) past their budget (trace_incidents {{code: \"engine.stall\"}} lists them)"));
+    run_end(result, mount_failed, respawned, strict)
+}
+
+/// How a run ends (docs/design/WORKERS.md, "The start mount lands before tick 1", section 4):
+/// `Err` with every message that applies, in this order, joined by "; ": the loop's error; a
+/// failed start mount's; a chosen project that was not started (`respawn`); the
+/// `--strict-budget` error, only when the loop ended `Ok`.
+fn run_end(result: Result<(), String>, mount: Option<String>, respawn: Option<String>, strict: Option<String>) -> Result<(), String> {
+    let ok = result.is_ok();
+    let mut said: Vec<String> = result.err().into_iter().collect();
+    if let Some(e) = mount {
+        said.push(format!("the project's folders could not be read at the start, so its simulation did not run: {e}"));
     }
-    result
+    if let Some(e) = respawn {
+        said.push(format!("the chosen project was not started: {e}"));
+    }
+    if let Some(e) = strict.filter(|_| ok) {
+        said.push(e);
+    }
+    if said.is_empty() {
+        Ok(())
+    } else {
+        Err(said.join("; "))
+    }
 }
 
 /// The start's hold (docs/design/WORKERS.md, "The start mount lands before tick 1", section 2):
 /// while it is there no tick runs and no call passes the start gate.
 #[derive(Debug)]
-#[allow(dead_code, reason = "the seam: the start mount sets it in build row 1-A")]
 enum StartHold {
     /// The start mount reads the disk (`landed`: its files are in the store, and the release
     /// is the next pass's).
@@ -1343,6 +1373,14 @@ struct Engine {
     /// begin to its release (docs/design/WORKERS.md, "The start mount lands before tick 1").
     /// Never the clock's `paused`: neither touches the other.
     start_hold: Option<StartHold>,
+    /// The start gate, kept until the release opens it or a failed start mount fails it (taken
+    /// then: told once); `None` for an engine a test makes without one.
+    start_gate: Option<Arc<startgate::StartGate>>,
+    /// The start mount's job's answer, read once: the error a failed start mount is told with.
+    start_answer: Option<mpsc::Receiver<ToolOutput>>,
+    /// A headless engine with no script whose start mount failed ends (the headless loop's
+    /// condition reads it).
+    start_stop: bool,
     /// World folders saved in this run, and the identity key that first saved each (its creator
     /// may overwrite it; anyone else needs the lead).
     world_folders: std::collections::BTreeMap<String, String>,
@@ -1612,6 +1650,9 @@ impl Engine {
             game_holds_clock: false,
             run_reports: run_modules::Reports::default(),
             start_hold: None,
+            start_gate: None,
+            start_answer: None,
+            start_stop: false,
             world_folders: std::collections::BTreeMap::new(),
             commits: authority::CallCommits::default(),
             multi_commit_calls: 0,
@@ -1870,7 +1911,66 @@ impl Engine {
     /// there as the pass began (docs/design/WORKERS.md, "The start mount lands before tick 1",
     /// section 2). `true` holds the window's input for the rest of the pass.
     fn start_pass(&mut self) -> bool {
-        self.start_hold.is_some()
+        let held = self.start_hold.is_some();
+        if held && self.start_hook_lets_go() {
+            self.start_release_pump();
+        }
+        held
+    }
+
+    /// Releases the start when its files are in the store (`Reading { landed: true }`), or tells
+    /// a failed start mount, once: the gate refuses every call `start_mount_failed`, the trace
+    /// says it, and a headless engine with no script ends (with a script, its own thread asks
+    /// for the stop after its answer; with a window, the window stays to say why). An engine
+    /// without a gate (a test's) has nobody to tell.
+    fn start_release_pump(&mut self) {
+        match &self.start_hold {
+            Some(StartHold::Reading { landed: true, .. }) => self.start_release(),
+            Some(StartHold::Failed { since, error }) => {
+                let Some(gate) = self.start_gate.take() else { return };
+                let (held_ms, error) = (since.elapsed().as_secs_f64() * 1e3, error.clone());
+                specula_core::trace_event!(&trace_sink::ENGINE, Error, "clock.held_failed", error = error.as_str(), held_ms = held_ms);
+                gate.fail_mount(error);
+                if !self.windowed && self.script_clock.is_none() {
+                    self.start_stop = true;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Tests only (`SPECULA_TEST_START_READ`, tests/start_fail.rs; inert when unset): no release
+    /// pump runs until a call waits at the gate or a minute has passed (so a read that panics
+    /// cannot race the engine's exit); then `held` and `late` ask for the engine's stop.
+    fn start_hook_lets_go(&self) -> bool {
+        let Some(test) = project_engine::start_read() else { return true };
+        let since = match &self.start_hold {
+            Some(StartHold::Reading { since, .. } | StartHold::Failed { since, .. }) => *since,
+            None => return true,
+        };
+        let waiting = self.start_gate.as_ref().is_some_and(|g| g.waiting() > 0);
+        if !waiting && since.elapsed() < Duration::from_secs(60) {
+            return false;
+        }
+        if test != project_engine::StartRead::Panic {
+            interrupt::request();
+        }
+        true
+    }
+
+    /// When the loop has returned, whatever ended it: takes the start's hold and returns its
+    /// error if the start mount failed, and fails the gate if it is still closed, so that its
+    /// waiting calls are told at once (`engine_start_failed`: the engine is stopping) and the
+    /// server's drop does not wait out their two minutes. A stop during the read gives `None`.
+    fn start_end(&mut self) -> Option<String> {
+        let hold = self.start_hold.take();
+        if let Some(gate) = self.start_gate.take() {
+            gate.fail();
+        }
+        match hold {
+            Some(StartHold::Failed { error, .. }) => Some(error),
+            _ => None,
+        }
     }
 
     /// Turns the real time since the last call into whole ticks and runs them.
@@ -1902,6 +2002,11 @@ impl Engine {
             if self.nav.loading() {
                 return;
             }
+        }
+        // The start's hold: no tick until the start mount's release, which sets `last_advance`
+        // (docs/design/WORKERS.md, "The start mount lands before tick 1").
+        if self.start_hold.is_some() {
+            return;
         }
         let ticks = self.clock.advance(now - self.last_advance);
         self.last_advance = now;
@@ -3232,7 +3337,8 @@ impl Engine {
         // below end on time instead of the 15.6 ms default tick (a capture's view lands a pass
         // after it renders). Idle, the engine leaves the system's timer alone.
         let mut fine: Option<(specula_platform::timer::FineTimer, Instant)> = None;
-        while !interrupt::requested() {
+        // (A failed start mount ends a headless engine with no script: `start_stop`.)
+        while !interrupt::requested() && !self.start_stop {
             if self.captures.busy() || !self.capture_waiters.is_empty() {
                 match &mut fine {
                     Some((_, at)) => *at = Instant::now(),

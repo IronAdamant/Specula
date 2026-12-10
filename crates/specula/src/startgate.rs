@@ -30,7 +30,7 @@ use specula_core::Json;
 /// (`scripts/specula_mcp.py` waits longer than this plus a call's own 30 s for its answer.)
 pub const START_WAIT: Duration = Duration::from_secs(120);
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug)]
 enum State {
     /// The engine is starting.
     Closed,
@@ -38,15 +38,20 @@ enum State {
     Open,
     /// Its start ended without the loop.
     Failed,
+    /// The start's mount could not read the project's folders (the error): the engine runs no
+    /// simulation (docs/design/WORKERS.md, "The start mount lands before tick 1", section 4).
+    MountFailed(String),
 }
 
 /// Why a call that waited was not let through.
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Debug)]
 pub enum Refused {
     /// The engine had not started within the wait's limit (how long it waited).
     Slow(Duration),
     /// The engine's start failed: it is stopping.
     Failed,
+    /// The start's mount failed (its error): the engine runs no simulation.
+    MountFailed(String),
 }
 
 /// Closed until the engine's loop begins.
@@ -65,10 +70,11 @@ impl StartGate {
 
     fn settle(&self, to: State) {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        // (An open gate stays open: the loop began, whatever ends later.)
+        // (An open gate stays open: the loop began, whatever ends later; a failed one is never
+        // opened.)
         if state.0 == State::Closed {
-            state.0 = to;
             self.open.store(to == State::Open, Ordering::Release);
+            state.0 = to;
         }
         self.changed.notify_all();
     }
@@ -82,6 +88,12 @@ impl StartGate {
     /// later one.
     pub fn fail(&self) {
         self.settle(State::Failed);
+    }
+
+    /// The start's mount failed (`error`): every waiting call is refused now, and so is every
+    /// later one, `start_mount_failed` with the error. An open gate is never failed.
+    pub fn fail_mount(&self, error: String) {
+        self.settle(State::MountFailed(error));
     }
 
     /// Calls waiting for the start now.
@@ -102,17 +114,19 @@ impl StartGate {
             state = self.changed.wait_timeout(state, left).unwrap_or_else(PoisonError::into_inner).0;
         }
         state.1 -= 1;
-        match state.0 {
+        match &state.0 {
             State::Open => Ok(()),
             State::Failed => Err(Refused::Failed),
+            State::MountFailed(error) => Err(Refused::MountFailed(error.clone())),
             State::Closed => Err(Refused::Slow(asked.elapsed())),
         }
     }
 }
 
-/// The engine's start, as a value: [`Starting::done`] opens the gate when the loop begins, and
-/// dropping it any other way (an error returned from the start, a panic unwinding through it)
-/// fails the gate, so no call is left waiting for a loop that will not come.
+/// The engine's start, as a value: the engine opens the gate at the start mount's release
+/// (docs/design/WORKERS.md, "The start mount lands before tick 1"), and dropping this value
+/// while the gate is still closed (an error returned from the start, a panic unwinding through
+/// it) fails the gate, so no call is left waiting for a loop that will not come.
 pub struct Starting {
     gate: Arc<StartGate>,
 }
@@ -122,7 +136,9 @@ impl Starting {
         Starting { gate }
     }
 
-    /// The loop begins.
+    /// The gate opens (tests: the engine opens it at the start mount's release, through the
+    /// gate itself, and keeps its `Starting` to fail it should the run end otherwise).
+    #[cfg(test)]
     pub fn done(self) {
         self.gate.open();
     }
@@ -146,6 +162,12 @@ pub fn refusal(why: Refused) -> Json {
         Refused::Failed => Json::obj([
             ("error", Json::from("engine_start_failed")),
             ("message", Json::from("the engine's start failed and it is stopping; the call was not applied: its console output and trace say why")),
+            ("retry", Json::Bool(false)),
+        ]),
+        Refused::MountFailed(error) => Json::obj([
+            ("error", Json::from("start_mount_failed")),
+            ("message", Json::from("the project's folders could not be read at the start, so its simulation does not run: restart the engine; the call was not applied")),
+            ("mount_error", Json::from(error)),
             ("retry", Json::Bool(false)),
         ]),
     }
@@ -232,5 +254,41 @@ mod tests {
         .join();
         assert!(unwound.is_err());
         assert_eq!(gate.wait(START_WAIT), Err(Refused::Failed));
+    }
+
+    /// docs/design/WORKERS.md, "The start mount lands before tick 1", section 4: a failed start
+    /// mount refuses the waiting calls and every later one with its error, `retry: false`; an
+    /// open gate is never failed, and a failed one never opened. (Seed: `fail_mount` settles
+    /// `Open`.)
+    #[test]
+    fn a_failed_mount_refuses_waiting_and_later_calls_with_its_error() {
+        let gate = StartGate::closed();
+        let callers: Vec<_> = (0..2)
+            .map(|_| {
+                let gate = Arc::clone(&gate);
+                std::thread::spawn(move || gate.wait(START_WAIT))
+            })
+            .collect();
+        while gate.waiting() < 2 {
+            std::thread::yield_now();
+        }
+        gate.fail_mount("the read panicked".into());
+        let failed = Err(Refused::MountFailed("the read panicked".into()));
+        for c in callers {
+            assert_eq!(c.join().unwrap(), failed, "a waiting call, told at once");
+        }
+        assert_eq!(gate.wait(START_WAIT), failed, "a later call, at once");
+        gate.open();
+        gate.fail();
+        assert_eq!(gate.wait(Duration::ZERO), failed, "a failed gate is never opened, nor failed again");
+        let j = refusal(Refused::MountFailed("the read panicked".into()));
+        assert_eq!(j.get("error").and_then(Json::as_str), Some("start_mount_failed"));
+        assert_eq!(j.get("mount_error").and_then(Json::as_str), Some("the read panicked"));
+        assert_eq!(j.get("retry"), Some(&Json::Bool(false)));
+        // An open gate is never failed.
+        let gate = StartGate::closed();
+        gate.open();
+        gate.fail_mount("late".into());
+        assert_eq!(gate.wait(Duration::ZERO), Ok(()));
     }
 }

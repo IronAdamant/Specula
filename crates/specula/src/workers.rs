@@ -662,6 +662,14 @@ pub(crate) mod charge_tests {
         Some(Engine::new(gpu, &captures, crate::models::Library::new(assets, None)).expect("engine"))
     }
 
+    /// As [`engine_at`], with no worker thread: offloaded work runs inline, inside the offload
+    /// (as when no worker thread could be started).
+    pub(crate) fn engine_inline_at(assets: &std::path::Path) -> Option<Engine> {
+        let mut e = engine_at(assets)?;
+        e.workers.no_threads = true;
+        Some(e)
+    }
+
     /// Offloads a job as tool call `call` whose continuation spawns `n` boxes as `who`.
     fn job(e: &mut Engine, call: u64, who: &'static str, n: usize) {
         e.dispatch_call = call;
