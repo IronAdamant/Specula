@@ -1751,3 +1751,417 @@ model; the frame is kept outside the repository, with the lane's other probe pic
 
 So particles already work in a 2D game; what the 2D variant needs is E7 (no motion along Z),
 `soft` 0 and a small z offset, and E2 for marks; nothing in the drawing path.
+
+## Lightning and wind, as numbers
+
+Status: **written 2026-12-10 (lane `m6-fx-fulgur`), not reviewed; nothing of it is built.** The
+owner, 2026-12-10: "as for effects like lightning, fire, wind blow and all. Good to see it in code
+but also. I'd like you to use numbers as well so you have something to generate them in the near
+future as well for any games, not just for me but for other people too", and "I know you will
+easily be able to get physical measurements through calculations."
+
+Each entry below is written to the schema of named numbers that another text sets out (with `fire`
+as its example), and does not redefine it: every **argument** has a unit, a default, a range, a
+kind (`physical`, in an SI unit or degrees; or `look`, a knob of appearance) and a source; every
+entry has **named constants** (the model's own numbers) and **measures** (physical outputs
+computed from the arguments before anything is composed). Where a physical number decides a look
+number, the entry takes the physical one and derives the look by the formula given. Sources are
+the research library's files by id and row: J12, J13, J19, J23 and G1 are on this branch; R8-C1
+and R8-C5 are on the working line (`m6-una`) and not yet on this branch, and are cited by id.
+"The engine's own" gives its reason or shows its calculation. A number that is neither read nor
+calculated is not printed: where one is owed, the text says so.
+
+What exists (read on this branch at `96a9ab30`): no `lightning`, `arc`, `wind_gust`, `whirlwind`
+or `leaves` entry. Scintilla's beam emitter (`effect.rs`, `Beam`: `segments`, `jag`, `branches`,
+`branch_length`, `reshape`, `taper`, `branch_width`, `branch_taper`, `branch_brightness`,
+`branch_from`, `roughness`, `brightness_end`) and its path (`eval.rs`: `displace`, `roughen`,
+`stroke`). The particles' wind (`eval::Wind`, `wind_at`, `effect::WIND_M_PER_S`). Elementa's wind
+(`sim.rs`: `K_WIND`, `EMBER_M`, `EMBER_WIND`, `MAX_WIND`, `set_wind`). The measured flash check's
+`pictura::Coverage`, whose `onset` is what a governor needs of one effect. The flash governor
+(stage 1c) is not built.
+
+### Lightning: what the sources give, and what they do not
+
+- **J13-1:** the channel at about 30,000 K as the round figure (J13, "Sources disagree": NOAA's
+  50,000 °F is 28,033 K, Wikipedia's 30,000 °C is 30,273 K, HyperPhysics' 15,000 to 60,000 °F is
+  8,589 to 33,589 K, each computed here). Peak current: most measurements 5 to 20 kA (HyperPhysics,
+  citing Uman); 30 kA for an average negative flash and up to 120 kA for large positive ones
+  (Wikipedia, citing LLNL). One stroke lasts under a millisecond; a whole flash about 0.2 s
+  (HyperPhysics) against a median of 0.52 s (Kákona 2023, via Wikipedia). The return stroke runs
+  at about 100,000 km/s. A cloud-to-ground channel is more than 5 km long.
+- **J13-3:** thunder is 1 km in about 3 s; Table J13-3a uses 343 m/s (the 20 °C speed of sound,
+  round-two J9). Close thunder tears and cracks, far thunder rumbles, because the far parts of the
+  channel are heard later and the air takes the high frequencies first.
+- **R8-C1:** the dielectric breakdown model (DBM) and its exponent η (C1-1; S1 matches photographs
+  at η about 6, L3 works between 1 and 4). Glassner's timing (C1-2): a dart leader follows a
+  stroke after about 30 ms, and his system defaults to four flashes 30 ms apart. Hill's mean
+  absolute angle between adjacent short segments of a channel, about 16°, independent of height
+  (C1-3, via Glassner, S3 printed pp. 90-91); L3 and S4 report the same 16° as a branch's turn from
+  its parent, so the sources disagree on what it measures (L2 was not read). Glassner's fine steps,
+  3 to 5 m, mean 3 m (C1-3). The main channel radiates 3.9 × 10⁵ to 1.3 × 10⁶ W/m (C1-4, Rakov and
+  Uman via L3). The plasma channel is a few centimetres across, and its thick look is the glow
+  (C1-4).
+- **Not filed, said plainly.** Branching statistics: J13 ("Not found") has no open source for the
+  number of branches or their angles, and R8-C1 ("Not found or not verified") has no ratio of a
+  branch's length to its parent's and no law of brightness or width along a branch. The number of
+  strokes in a flash (J13: "commonly quoted as 3-5, but not read in an open source"). Thunder's
+  loudness against distance (J13). **Every number of the branching below is the engine's own**,
+  each with its reason.
+
+**Why not the DBM.** The DBM grows a channel cell by cell and solves Laplace's equation after every
+cell (C1-1: S1's runs took 5.5 to 10 CPU hours for 900 to 1,600 points). An entry is composed on a
+caller's thread under a stated budget, and a beam stroke is evaluated in closed form every frame.
+The entry keeps Scintilla's process (seeded midpoint displacement, below) and holds it to the one
+filed statistic it can be held to, Hill's 16°. The DBM stays a reference: S1's projected fractal
+dimension of photographs (about 1.34) is a measure a later test could take of the composed path
+(not owed here).
+
+### The channel's process, as the emitter builds it
+
+Read in `eval.rs` (`displace`, `roughen`, `stroke`):
+
+1. The main path runs from the emitter's point `a` to the target `b` in `n = segments` (4 to 64).
+   Its ends are set, not computed (`out[0] = a`, `out[n] = b`, and `roughen` leaves both), so its
+   last point is the target exactly, for every seed: the owner's "always struck at their targets"
+   holds by construction.
+2. Midpoints are displaced level by level. The middle of a span of `k` segments moves by
+   `r = (u₁ p₁ + u₂ p₂) × jag × len × k / n`, where `len` is the path's straight length, `p₁` and
+   `p₂` are the two unit directions across the whole path's axis, and `u₁`, `u₂` are independent
+   and uniform on (−½, ½) (`unit(seed, i, F_SHAPE) − 0.5`). In the plane variant `u₂ = 0`. **The
+   deviation's distribution** is that square, uniform.
+3. Fine jitter (`roughness`) moves every inner point by up to `roughness × len / n` on each axis.
+4. **Branches:** exactly `branches` (0 to 8; no chance in the count). Branch `j` leaves the main
+   path at its point `round(f × n)`, with `f = lo + (hi − lo)(j + u)/branches` and
+   `[lo, hi] = branch_from` (without `branch_from`: uniformly in the middle half). It turns off the
+   main path by an angle uniform in 20° to 50° (hard-coded: `20.0 + 30.0 × unit(..)`), to a side
+   uniform round the axis. Its length is `branch_length × len × (½ + ½u)`, in `max(n/2, 2)`
+   segments displaced the same way. Its width at its root is `branch_width` of the main path's
+   there and its brightness `branch_brightness` of the main path's; both fall linearly to
+   `branch_taper` of that at its tip.
+5. **Deterministic from the seed:** every draw is a hash of the path's seed and the point's index
+   (`noise::unit`), sines and rounding are `dmath`'s, so the same seed gives the same path on
+   every machine (DETERMINISM.md, "Rules" and "Deterministic maths"). The path's seed is the
+   instance's and the stroke's place in its schedule (`PATH_RATE`, `PATH_BURST`): each burst's
+   stroke takes a new path.
+
+**The turn between adjacent segments, from `jag`** (the engine's own calculation, first order). At
+the finest level a span of two segments, each about `h = len/n` long, has its middle moved by
+`|r| = 2 jag h ρ` with `ρ = √(u₁² + u₂²)`, and the two segments turn by `θ = 2 atan(2 jag ρ)`. The
+mean distance from the centre of a unit square to a point uniform in it is
+`E[ρ] = (√2 + ln(1 + √2)) / 6 = 0.3826`, so for small angles `E[θ] ≈ 1.530 jag` radians; in the
+plane variant (`ρ = |u₁|`, `E = 0.25`), `E[θ] ≈ jag`. Points made at coarser levels turn more
+(the later displacements on both sides add to their chords' own turn), so the mean over a whole
+path is larger, and the `jag` that gives a mean of 16° (0.2793 rad) is **at most about 0.18** in
+3D and 0.28 in the plane variant. The exact relation is measured, not printed (`TURN_OF_JAG`,
+below).
+
+**The path's length, from `jag`** (the engine's own calculation, first order). One level of
+displacement makes a span's two halves `√(1 + 4 jag² ρ²)` times the span; with `E[ρ²] = 1/6` a
+level multiplies the expected length by about `1 + jag²/3`, and 64 segments are six levels:
+about `(1 + jag²/3)⁶`, 1.067 at `jag` 0.18. Measured with the turn (`LEN_OF_JAG`, below).
+
+### `lightning` (thunder, strike): a strike from height to ground
+
+A oneshot. Its parts: the channel (beam particles), one light pulse a stroke, a scorch decal, a
+sound (owed: below), and the `strike` behaviour when asked (stage 10). The path runs from
+`from_height` above the strike point to the strike point, which is its target (E4).
+
+| Argument | Unit | Default | Range | Kind | Source |
+|---|---|---|---|---|---|
+| `from_height` | m | 30 | 5 .. 300 | physical | the engine's own (the first table's row): the part of a channel a scene shows; a real one runs more than 5 km (J13-1) and is never drawn whole |
+| `temperature` | K | 30,000 | 8,589 .. 30,000 | physical | J13, "Sources disagree" (about 30,000 K as the round figure). The least is HyperPhysics' 15,000 °F: (15,000 − 32) × 5/9 + 273.15 = 8,589 K. The greatest is J12-2's last row: HyperPhysics' upper end (60,000 °F, 33,589 K) lies past the filed colour table |
+| `power` | W/m | 7.12 × 10⁵ | 3.9 × 10⁵ .. 1.3 × 10⁶ | physical | R8-C1-4 (the main channel's radiated power). The default is the range's geometric mean, √(3.9 × 10⁵ × 1.3 × 10⁶) = 7.12 × 10⁵: the engine's own middle for a range that spans a factor of 3.3 |
+| `current` | kA | 30 | 5 .. 120 | physical | J13-1: 30 kA for an average negative flash (J13: "the usual engineering median"); 5 kA the low end of Uman's 5 to 20 kA; 120 kA large positive flashes |
+| `strikes` | count | 2 | 1 .. 3 | physical (the return strokes of one flash) | the engine's own: no open count is filed (J13, "Not found"); 3 is the three-flash rule (the effectus decisions, 5); 2 is the first table's |
+| `turn` | deg | 16 | 0 .. `TURN_MAX` | physical | R8-C1-3: Hill's mean absolute angle between adjacent segments (via Glassner) |
+| `branches` | count | 3 | 0 .. 8 | look | the engine's own: no filed statistic (J13, R8-C1). 8 is the emitter's `MAX_BEAM_BRANCHES`; 3 is the first table's |
+| `width` | m | 0.1 | 0.01 .. 1 | look | the engine's own: the drawn width is the glow's, not the channel's (R8-C1-4: a few centimetres). At the reference projection (`flash.rs`: 720 lines, 60° high) a pixel at distance `d` is `2 d tan 30° / 720 = 0.0016 d` m, so 0.1 m is a pixel at 62 m: a bolt stays at least a pixel wide from the distances a scene shows it at |
+| `thunder` | bool | true | | look | the first table's |
+| `scorch` | bool | true | | look | the engine's own (the first table lists a decal) |
+
+`size`, `intensity`, `seed`, `sound`, `volume`, `light` and `plane` are every entry's (the first
+table). The first table's `jag` is no longer an argument: it is derived from `turn`.
+
+**Named constants.**
+
+| Constant | Value | Unit | Source |
+|---|---|---|---|
+| `STROKE_GAP_S` | 0.36 | s | R8-C5-5 (ITU-R BT.1702-3, Annex 1: flashes whose leading edges are at least 360 ms apart at 50 Hz, or 334 ms at 60 Hz, are always acceptable, whatever their brightness or area); the larger, so it holds on both. It replaces the real gap of about 30 ms (R8-C1-2) |
+| `STROKE_LIFE_S` | 0.16 | s | the engine's own, calculated: with the default two strokes a flash lasts `STROKE_GAP_S + STROKE_LIFE_S`, set to J13-1's median flash (0.52 s): 0.52 − 0.36 = 0.16. A stroke lasts microseconds (J13-1): its drawn life is the eye's and the display's |
+| `SEGMENTS` | 64 | count | the engine's own: the emitter's most (`MAX_BEAM_SEGMENTS`). Glassner's rule (R8-C1-3: a 3 m step subtends less than a pixel at 3 km) cannot be met at a game's distances by any count the emitter allows; 64 segments and 8 branches of 32 are 320 particles, about a fifth of `[vfx] max_per_effect` (1,500) |
+| `BRANCH_FROM` | 0.3 .. 0.9 | fraction of the main path from the top | the engine's own, from R8-C1-3's report in words (segments get shorter nearer the ground, so the skeleton branches more there: S3 printed p. 91); a branch that leaves in the last tenth is too short to read |
+| `BRANCH_LENGTH` | 0.3 | ratio of the main path | the emitter's default, the engine's own: no ratio is filed (R8-C1); under a third keeps a branch subordinate to its channel |
+| `BRANCH_ANGLE` | 20 .. 50, uniform | deg | the emitter's own, hard-coded (`eval.rs`, `stroke`). The 16° that L3 and S4 give a branch is not taken (question 3, below) |
+| `BRANCH_WIDTH` | 0.6 | ratio | the emitter's `BRANCH_WIDTH` |
+| `BRANCH_GLOW` | 0.5 | ratio | the engine's own: L3 draws side channels dim beside the main one and found no data for them (R8-C1-4); a half still reads |
+| `BRANCH_TAPER` | 0 | ratio at the tip | the engine's own, from L3's "tapering brightness" of side branches (R8-C1-4, its Fig. 15 caption): no law is filed, so the simplest that ends at nothing, linear |
+| `MAIN_EVEN` | `taper` 1, `brightness_end` 1 | ratio | the engine's own: the main channel carries the return stroke whole, and L3 gives it one class of brightness (R8-C1-4) |
+| `ROUGHNESS` | 0 | ratio | the engine's own: Hill's angle is the channel's whole wiggle at its scale; jitter would add to it |
+| `TURN_OF_JAG`, `LEN_OF_JAG` | 13 rows each, `jag` 0 to 0.6 by 0.05 | deg; ratio | measured by the coder and pinned by a test: the mean absolute turn between adjacent segments of the composed main path, and its drawn length over its straight length, over 1,024 seeds at `SEGMENTS`, in 3D and in the plane variant. A `turn` gives its `jag` by linear interpolation. `TURN_MAX` is the last row: about 49° by the first-order formula (`2 atan(2 × 0.6 × 0.3826)`), which the measurement replaces |
+| `CHANNEL_GLOW` | owed | emissive at the default `power` | not chosen here: brightness on screen depends on the exposure, which is the game's (LIGHT.md), and L3 did not use the real power because it washes the image out (R8-C1-4). The coder sets it against the picture check and names it |
+| `SCORCH_M` | 0.5 | m (radius) | the engine's own, calculated: from 30 m it is 0.5 / (0.0016 × 30) = 10 pixels at the reference projection |
+| `SOUND_C` | 343 | m/s | J13-3a (round-two J9's 20 °C value; J23-1's standard atmosphere gives 340.3 at 15 °C) |
+
+**What the physical arguments drive.**
+
+- `temperature` → the colour of the channel and of its light: J12-2's linear sRGB at that
+  temperature, interpolated linearly in 1/T between its two nearest rows (the engine's own choice;
+  between 20,000 and 30,000 K the two rows differ by at most 0.045 in a channel, so another choice
+  moves a channel by less than that). At 30,000 K it is J12-2's row: linear (0.361, 0.497, 1.000),
+  `#A2BBFF`. A channel's light has lines, not a blackbody's spectrum: the blackbody's colour at the
+  channel's temperature is the engine's own model.
+- `power` → brightness: the channel's emissive and the light's level are
+  `CHANNEL_GLOW × (power / 7.12 × 10⁵) × intensity`, linear because for one colour and one geometry
+  luminance is proportional to radiated power.
+- `current` → the `strike` behaviour's amount (stage 10, `element.shocked {id, amount}`) and nothing
+  else: no filed relation ties the current to the light or to the thunder, so it changes neither.
+- `strikes` → that many bursts of one stroke each, `STROKE_GAP_S` apart, each `STROKE_LIFE_S` long,
+  each with one light pulse.
+- `turn` → `jag`, by `TURN_OF_JAG`.
+
+**Measures**, computed from the arguments before anything is composed:
+
+| Measure | Formula | At the defaults | Source |
+|---|---|---|---|
+| `channel_m` | `from_height × LEN_OF_JAG(jag)` | about 30 × 1.07 = 32 m (first order) | the emitter's process |
+| `branches` | `branches` exactly; per metre of channel, `branches / ((0.9 − 0.3) × from_height)` | 3; 0.17 a metre | the emitter's process |
+| `drawn_m` | `channel_m × (1 + 0.75 × branches × BRANCH_LENGTH)` (a branch is ½ to 1 of its longest, ¾ on average) | 32 × 1.675 = 53.6 m | the emitter's process |
+| `flash_s` | `(strikes − 1) × STROKE_GAP_S + STROKE_LIFE_S` | 0.52 s (one stroke 0.16 s, three 0.88 s) | above |
+| `power_w` | `power × channel_m`: what the drawn channel would radiate | 2.3 × 10⁷ W | R8-C1-4 |
+| `colour` | J12-2 at `temperature` | `#A2BBFF` | J12-2 |
+| `thunder_delay_s(d)` | `d / SOUND_C`, `d` the listener's distance to the channel's nearest point | 2.9 s at 1 km | J13-3a |
+| `rumble_s(D)` | `(√(D² + H²) − D) / SOUND_C` for a vertical channel `H` high heard from `D` along the ground: how long its sound takes to arrive whole | 0.087 s at `D` 0 | the engine's own, from J13-3's cause |
+| `flashes` | `strikes`, all inside 0.72 s | 2 | above |
+| `flash_class` | `general` when a stroke's onset changes at least the significant area by a transition (0.1 of relative luminance, R8-C5-2) at the reference view (`pictura::Coverage::onset`), else `small`; never `red`: R/(R+G+B) is at most about 0.32 over the range (J12-2's 8,000 K row: 0.765 / 2.567 linear, 227 / 713 encoded), under the red test's 0.8 (R8-C5-2, note 3) | `general` | R8-C5-2 |
+
+The rumble says what a drawn channel cannot give: a 30 m channel spreads its sound over less than
+a tenth of a second, while a 5 km one (J13-1) heard from 3 km spreads it over
+`(√(3,000² + 5,000²) − 3,000) / 343 = 8.3 s`. The thunder a person knows comes from the channel
+that is not drawn. **The thunder's sound is owed a text of its own**: J13-3 gives its character by
+distance in words and no loudness, so its recipe's numbers (and the cloud height it would hear the
+rest of the channel from) are not printed here.
+
+**Safety: the relation the entry's check enforces.**
+
+1. **The count.** Every two strokes' leading edges are at least `STROKE_GAP_S` apart, so any one
+   second holds at most three of them (0, 0.36 and 0.72 s; the next, at 1.08 s, is outside it).
+   That passes WCAG 2.3.1's count clause whatever the flash's area (R8-C5-1 and C5-2) and
+   BT.1702's spacing clause (C5-5). `strikes ≤ 3` keeps a whole flash under one second, so one
+   entry cannot make IRIS's "extended" failure (2 to 3 flashes a second over 5 seconds, R8-C5-6).
+2. **One flash a stroke.** A stroke's brightness over its life (its colour and alpha curves) and its
+   light pulse each have one maximum and no other: a stroke is one rise and one fall, never two.
+3. **No reshape inside a stroke** (`reshape` 0): a new path appears only at a stroke's onset,
+   inside the flash it belongs to.
+
+The entry's tests compose it at its defaults and at every corner of its arguments and hold (1) to
+(3), and the existing checks (`flash::flash`, and the measured check) at 3 a second or fewer.
+Several instances at once are the governor's (stage 1c, "Budgets and safety"); the entry gives it
+`flashes`, their times and `flash_class`. **No lightning is shown to a person before the governor
+is built** (the effectus decisions, 2026-11-25).
+
+**What the emitter lacks for it.**
+
+- *One path for the strokes of a flash.* A dart leader follows the channel the stroke before it
+  left (R8-C1-2; J13-1's stages), so a flash's strokes share one path; each burst's stroke takes a
+  new one today (`PATH_BURST`). An option to key the path by the instance alone is needed, or the
+  strokes differ (question 2).
+- *A light pulse a stroke.* `Light::duration` dims one pulse from the effect's start; a second
+  stroke has no light of its own. Without the addition, the entry's light is one pulse over the
+  first stroke (the engine's own fallback, and fewer flashes, not more).
+- *A field for the branch angle*, if question 3 is answered for 16°.
+
+### `arc` (zap, electric): a discharge between two points
+
+A beam that plays until removed, from the emitter to its target (E4). No temperature, current or
+power of a small electric arc is filed (the library has none); every number of its own is the
+engine's own.
+
+| Argument | Unit | Default | Range | Kind | Source |
+|---|---|---|---|---|---|
+| `temperature` | K | 30,000 | 8,589 .. 30,000 | physical | the engine's own default: lightning's channel (J13), for want of an arc's; the colour by J12-2 as for `lightning` |
+| `turn` | deg | 16 | 0 .. `TURN_MAX` | physical | R8-C1-3, taken for a spark's channel as for lightning's: the engine's own reading (no arc's is filed) |
+| `reshape` | hz | 12 | 1 .. 30 | look | the first table's; 30 is the emitter's `MAX_RESHAPE_HZ` |
+| `width` | m | 0.003 | 0.0005 .. 0.03 | look | the engine's own, under the safety bound below (the first table's 0.03 m passes it only when dim) |
+| `glow` | m | 0.05 | 0 .. 0.3 | look | the engine's own: a steady soft band along the straight line between the ends; at the reference view (3 m away: 0.0048 m a pixel) 0.05 m is 10 pixels wide |
+
+Constants: `SEGMENTS` 16 (the emitter's default: an arc is seldom more than a few metres, and 16
+segments turning 16° read as a crackle), no branches (an arc between two contacts is one channel;
+branches are lightning's), `ROUGHNESS` 0, `TURN_OF_JAG` as for `lightning` (measured at 16
+segments too). The light: at the arc's middle, in its colour, wavering at most 2.8 changes a second
+by at most a half, as `welding`'s does (`sparks.rs`).
+
+**Safety: the bound on a reshape** (the engine's own calculation). At the reference view (3 m
+away, 720 lines, 60° high: 207.85 pixels a metre; 1,280 pixels, so 6.158 m, across) the measured
+check draws a beam across the view (`pictura::Coverage`). A reshape turns the old path off and the
+new one on where they do not overlap: up to `2 × width × 6.158` m² of view. `flash.rs`'s smallest
+change that counts is 1,800 pixel-luminances (`significant_change()`: half of a quarter of the 10°
+field, at full brightness). So a reshape stays under it when
+`2 × width × 6.158 × 207.85² × L ≤ 1,800`, that is **`width × L ≤ 0.00338 m`**, with `L` the
+relative luminance the core adds (at most 1). At 3 reshapes a second or fewer, any width passes by
+the count. The check enforces `reshape ≤ 3` **or** `width × min(1, L) ≤ 0.00338 m`. The first
+table's default (`width` 0.03 m at 12 Hz) passes only at `L` 0.11 or less: hence the thin core
+here, with the wide glow carrying the look. The glow does not reshape (it lies along the straight
+line, not the path), so it changes once, at the arc's start. The measured check judges by the share
+of the view whose texels change by 0.1 of luminance, a different model: the coder runs both at
+every corner and reports any corner on which they disagree.
+
+Measures: `colour` (J12-2), `reshapes` a second, `margin` = `0.00338 / (width × min(1, L))` (at or
+above 1 passes when `reshape > 3`), `flash_class` as for `lightning`.
+
+### Wind: one unit, and what it drives
+
+**One source of truth for the unit.** `world_env.wind.strength` 1 is 4 m/s (question 6 above;
+FOLIAGE.md, "Its unit"). It is written three times today: Scintilla's `WIND_M_PER_S` (`effect.rs`);
+Elementa's ember distance, `(speed * 0.25).min(4.0)` in `ember_at` (`sim.rs`), where 0.25 is
+1 / (4 m/s); and the engine's `set_wind(strength × 4)` (stage 6, on its own branch). It becomes one
+constant in `specula-core` (which both crates depend on), read by all three. `K_WIND` (0.25 per
+m/s), `EMBER_WIND` (1 m/s) and `MAX_WIND` (64 m/s) are already in m/s and stay as they are.
+`K_WIND` equals 1 / `WIND_M_PER_S` because it was chosen so ("a 4 m/s wind doubles the heat given
+downwind", "Elementa's numbers"); it stays a number of its own, so that a change of the unit
+never changes how fire leans.
+
+**The steady wind** is the world's, not an entry: `world_env.wind` (FOLIAGE.md).
+
+| Number | Unit | Range | Kind | Source |
+|---|---|---|---|---|
+| `strength` | ratio | 0 .. 4 | physical, through `WIND_M_PER_S` | FOLIAGE.md |
+| its speed | m/s | 0 .. 16 | physical | `strength × 4` |
+| `direction` | a horizontal vector | | physical | FOLIAGE.md (its horizontal part, unit length: `wind_at`) |
+| `gust` | ratio | 0 .. 1 | look | the slow envelope `1 + 0.4 × gust × sin(2π × 0.07 t)` (`eval.rs`, `wind_at`, the foliage's `frame.glsl`): ±40 % at `gust` 1, a period of 1 / 0.07 = 14.3 s; the engine's own |
+| `frequency` | Hz | 0 .. 4 | look | the foliage's sway only |
+
+**Measures of a wind of speed `u`** (the world's, or a gust's at its peak):
+
+| Measure | Formula | Values | Source |
+|---|---|---|---|
+| `beaufort` | the force whose interval of the wind at 10 m holds `u`, rounded to 0.1 m/s | 4 m/s: force 3 (3.4 to 5.4, "gentle breeze"); 16 m/s: 7 (13.9 to 17.1); 22.4 m/s (strength 4 at the gust envelope's top, 16 × 1.4): 9 (20.8 to 24.4) | G1-6 (W8, JMA, and W9, the Met Office) |
+| `at_1m` | `u × (1/10)^(1/7) = 0.720 u`, when `u` is read as the wind at 10 m | 4 m/s: 2.9 m/s | J23-6 (power law, α = 1/7) |
+| `pressure` | `q = ½ ρ u²`, ρ = 1.225 kg/m³ | 4 m/s: 9.8 Pa; 8: 39.2 Pa; 16: 156.8 Pa | J23-1 (sea level), J4 (drag `F = q C A`) |
+| `lean` | Elementa's downwind lean, `1 + K_WIND × u` | 4 m/s: 2; 16 m/s: 5 | "Elementa as built" |
+| `drift(a, v_t)` | metres a particle of terminal speed `v_t`, at rest when born, is carried in `a` seconds of a steady `u`: quadratic drag, `u a − L ln(1 + u a / L)` with `L = v_t² / g`; or the linear lag, `u (a − τ (1 − e^(−a/τ)))` with `τ = v_t / g` | `v_t` 3 m/s, `u` 4 m/s, `a` 4 s: 13.3 m quadratic, 14.8 m linear | J19-4 and J4 (terminal speed and drag); the solutions are the engine's own |
+
+The quadratic drift, worked: across the wind only (the fall's share of the drag is left out: the
+engine's own approximation), the air's speed past the particle `w = u − v` obeys
+`dw/dt = −(g / v_t²) w²` (drag ½ ρ C A w² over the mass, with `v_t² = 2 m g / (ρ C A)`, J19-4);
+from `w(0) = u`, `w = u / (1 + u t / L)`, and the integral of `v = u − w` is the formula. The
+linear lag has the same terminal speed and a closed form over every change of a wind that changes
+(it is linear, so it adds over `eval::Wind`'s changes), which the quadratic has not; it carries a
+particle about 11 % further at the values in the table (14.8 against 13.3 m).
+
+**What the world's wind drives, as built:** particles of emitters with a `wind` factor drift with it
+(`eval.rs`, E8: the drift is the wind integrated over the particle's age, times the factor, with no
+lag); foliage sways; Elementa leans fire and carries embers once stage 6 calls `set_wind`. A push on
+bodies is stage 9's ("wind zones pushing bodies and leaning fire"): the design names it and does not
+give its formula, and this text does not either; `pressure` is the measure stage 9's text would
+start from.
+
+### `wind_gust`: a gust that passes
+
+A oneshot: air that rises to a peak and falls again over a box, drawn as streaks and debris, with
+the `push` behaviour when asked (stage 9).
+
+**Its profile** (the engine's own). Everywhere in its box at once,
+`u(t) = speed × ½ (1 − cos(2π t / T))` for `0 ≤ t ≤ T`, then nothing: it rises from nothing to
+`speed` at `T/2` and back, with no jump in its speed or in its rate of change at either end, and
+its integral is closed: a mote carried by it moves `x(t) = speed × (t/2 − T sin(2π t/T) / (4π))`,
+`speed × T / 2` over the whole gust. **It does not travel:** a pattern that moved at its own peak
+speed would hold a mote at its peak for ever (a mote there moves with it), so a travelling gust
+needs a speed of travel of its own, which no filed source gives.
+
+| Argument | Unit | Default | Range | Kind | Source |
+|---|---|---|---|---|---|
+| `speed` | m/s | 8 | 0.5 .. 32.6 | physical | the engine's own default: twice the strength-1 breeze, force 5 (8.0 to 10.7, "fresh breeze": G1-6); 32.6 m/s tops force 11, the last force with an upper bound (G1-6) |
+| `direction` | deg | 0 | 0 .. 360 | physical | the first table's |
+| `length` | m | 8 | 1 .. 50 | physical | the first table's, read as the run of the air: a mote carried by the gust moves `length`, so `T = 2 × length / speed` |
+| `width` | m | 4 | 0.5 .. 50 | look | the engine's own: half the run, so a gust reads as a stream; the box is `length` along, `width` across and `width / 2` high from where it stands |
+| `streaks` | count | 30 | 0 .. 200 | look | the first table's |
+| `debris` | bool | true | | look | the first table's |
+| `fall` | m/s | 3.0 | 0.1 .. 20 | physical | the debris's terminal speed: J19-4's card plate (20 × 20 cm, 1 mm, 700 kg/m³, falling flat, `C` 1.28: 3.0 m/s), the nearest filed flat thing; no leaf's mass per area is filed (E2) |
+
+**Relation:** `T = 2 × length / speed` lies in 0.5 .. 10 s, else the arguments are refused
+(`gust_time`, naming `T` and both limits). The engine's own: under 0.5 s the rise is a blink of a
+quarter of a second; past 10 s it is a steady wind, which is the world's. At the defaults `T` is 2 s.
+
+**Named constants:** `STREAK_S` 0.05 s, the stretch along velocity `sparks` uses (`sparks.rs`): a
+streak is its speed × 0.05 s long, 0.4 m at the default peak; `PROFILE`, the raised cosine above.
+
+**What it drives.** Its streaks are tracers: born uniformly in its box over `0 .. T`, each moves
+`x(t) − x(t₀)` from its birth `t₀` (the closed form above). Its debris moves in the same air with
+the lag of `fall` (`τ = fall / g`, 0.31 s at the default). **Not today:** other effects' particles,
+Elementa's lean and bodies. `eval::Wind` holds the world's wind only (one history of changes), and
+Elementa reads only `set_wind`. A gust reaches them as stage 9's wind zone: its `u(t)` over its box,
+in m/s, added to the world's wind there; Elementa's lean takes that through `K_WIND` unchanged, and
+how a body is pushed is stage 9's. For other effects' particles, `eval::Wind` would need a local
+term, not designed here.
+
+**Measures:** `gust_s` = `2 × length / speed` (2 s); `beaufort` at the peak (5); `pressure` at the
+peak (39.2 Pa); `lean` at the peak in still air, `1 + K_WIND × speed` (3); `streak_m` =
+`speed × STREAK_S` (0.4 m); `lag_s` = `fall / g` (0.31 s).
+
+The gust's sound (a rush that rises and falls with `u(t)`) is owed a text of its own, as thunder is.
+
+### `leaves` and `whirlwind`: what is drawn when the air is not
+
+Air cannot be seen; what is drawn is what it carries. Dust is a tracer (no terminal speed of a
+grain is filed; a fine grain falls slowly and follows the air), leaves lag, streaks are the gust's.
+
+**`leaves`** (a loop): `rate` /s 3 (0.2 .. 30) and `area` m 10 (1 .. 50), both look, the first
+table's; and `fall` m/s 3.0 (0.1 .. 20), physical, J19-4's card plate as above. Each leaf is born
+already falling at `fall` (the engine's own: it starts at its terminal speed) and drifts with the
+world's wind with the lag `τ = fall / g`. Its turning is a look, the engine's own: J19-3 says a
+falling flat thing flutters, tumbles or falls steadily by its I* and Reynolds number, and files the
+boundaries only as a plot. Measures: `lag_s` (0.31 s), `drift(a, fall)` in the world's wind, and the
+time to fall a height `h`, `h / fall`.
+
+**`whirlwind`** (dust_devil, vortex; a loop): `radius` m 1.5 (0.3 .. 10), `height` m 5 (1 .. 30) and
+`turn` hz 0.8 (0.1 .. 3), the first table's and the engine's own (no dust devil's size or speed is
+filed). Its dust orbits (E3, `orbit_deg`) as tracers. Measures: the speed at its rim,
+`2π × radius × turn` (7.5 m/s at the defaults: force 4, 5.5 to 7.9, G1-6), its `beaufort` and
+`pressure`. **Relation:** the rim's speed is at most 32.6 m/s, the top of force 11 (the engine's
+own: the arguments' corners reach `2π × 10 × 3` = 188 m/s, past any filed class).
+
+### The build list
+
+One coder an item. "Before the merge" means coded on this branch before the effects lane is
+merged with the working line; `specula-effectus` does not exist on the working line, so an item
+that touches only it adds no conflict, while Scintilla's `effect.rs` and `eval.rs` carry the
+effects lane's open review findings and wait.
+
+| Item | Files | Tests, each with a seeded fault | Depends on | Before the merge |
+|---|---|---|---|---|
+| **W1. One wind unit** | a constant in `specula-core`; `specula-scintilla/src/effect.rs` (`WIND_M_PER_S` reads it); `specula-elementa/src/sim.rs` (`ember_at` reads it instead of 0.25); FOLIAGE.md's sentence | Elementa's ember distance in an 8 m/s wind is `reach + frac × EMBER_M × 2` (seed: the unit changed to 5 with 0.25 left in `ember_at`: the test fails); the readers take the one constant (seed: a literal 4.0 back in `wind_at`, with the constant changed in the test's build) | none | no: it touches three crates |
+| **W2. The lag in wind drift** | `specula-scintilla/src/effect.rs` (an emitter's `wind_lag`, seconds, 0 = none, as today), `eval.rs` (the linear lag in closed form over `Wind`'s changes and its gust envelope) | a steady wind's drift equals `u (a − τ(1 − e^(−a/τ)))` to 1e-4 (seed: `e^(+a/τ)`); a changing wind's equals a 1 ms step-by-step integration to 1e-3 (seed: lag only the last change); `wind_lag` 0 is bit for bit today's drift (seed: lag always on) | none | no: `eval.rs` |
+| **W3. The beam's flash options** | `specula-scintilla/src/effect.rs`, `eval.rs`: a path per instance for all its strokes; a light pulse per burst | two strokes of one instance share every point (seed: key by burst); two instances never share a path over 256 seeds (seed: drop the instance's seed); the light pulses at each burst and is dark between (seed: one pulse) | question 2 | no: `eval.rs` |
+| **W4. `lightning` and `arc`** | `specula-effectus/src/entries/fulgur.rs`, `entries/mod.rs`, the doc table's rows | every argument, constant and measure above as data; `TURN_OF_JAG` and `LEN_OF_JAG` recomputed and equal to the pinned rows (seed: one row moved by 1°); the last point is the target exactly over 1,000 seeds (seed: `roughen` the end); the colour at 30,000 K is `#A2BBFF` and at 20,000 K `#ABC1FF` (J12-2), and at 25,000 K the 1/T interpolation's (seed: interpolate in T); safety (1) to (3) at every corner (seeds: `STROKE_GAP_S` 0.3; a second maximum in a stroke's curve; `reshape` 1); `flash_s`, `thunder_delay_s` and `rumble_s` against hand values (seed: `SOUND_C` 340); the arc's bound refuses `width` 0.03 at 12 Hz at full brightness and passes 0.003 (seed: drop the factor 2) | the schema's item; W3 (else its fallbacks, said in the entry's notes) | yes, after the schema's item |
+| **W5. `wind_gust`, `leaves`, `whirlwind`** | `specula-effectus/src/entries/ventus.rs`, `entries/mod.rs`, the doc table's rows; `beaufort`, `at_1m`, `pressure` and `drift` as functions the three share | the raised cosine's run equals `length` (seed: `T = length / speed`); `gust_time` refuses `T` under 0.5 s and over 10 s (seed: no upper check); `beaufort` at both ends of every interval of G1-6 (seed: round up); `drift` against hand values (seed: `L = v_t / g`); the whirlwind's rim relation (seed: `radius × turn` without 2π) | the schema's item; W2 for the debris' and leaves' lag (else the emitter's `wind` factor, said in the notes); a `leaf` texture (E5; the built-in textures are `soft` to `shard`, with no leaf) | yes, after the schema's item |
+| **W6. Thunder's and the gust's sounds** | a text first | | J13 has no loudness | text only |
+
+The flash governor (stage 1c) is not on this list and is owed before any lightning is shown to a
+person. Every item's batch runs the effects crate's whole-table tests (corners, cost, flash), which
+pick new entries up by their being in the table.
+
+### Questions for the lead, each with the answer I would choose
+
+1. **The strokes' spacing: 0.36 s or 0.34 s?** "Budgets and safety" says 0.34 s; BT.1702 accepts
+   334 ms only at 60 Hz and asks 360 ms at 50 Hz (R8-C5-5). I would take 0.36 s: it holds on both,
+   and the default flash still lasts J13's median.
+2. **One path for a flash's strokes, or a new one each?** Physically one: a dart leader follows the
+   channel before it (R8-C1-2). The owner's words ("no two consecutive strikes share a path",
+   2026-11-24) read to me as of strikes on a target, one spawn each, not of the strokes inside one
+   flash. I would share the path inside a flash and keep every spawn new, and ask the owner if
+   that reading is wrong.
+3. **The branch angle.** The emitter turns a branch 20° to 50°; L3 and S4 give 16° from the parent,
+   but Glassner's 16° is Hill's angle between neighbouring segments, and L2 was not read (R8-C1-3).
+   I would keep 20° to 50° until L2 is read: a branch at 16° leaves no further from its channel
+   than the channel's own wiggle, and does not read as a branch.
+4. **The arc's width.** The bound makes the first table's 0.03 m too wide to reshape at 12 Hz unless
+   it is dim. I would take the thin core with a steady glow, as above, rather than slow the arc to
+   3 reshapes a second, which reads as sluggish.
+5. **The wind's height.** Beaufort's speeds are at 10 m (G1-6). I would read `strength × 4 m/s` as
+   the 10 m wind for the `beaufort` measure only, report `at_1m` beside it, and give the simulation
+   no height profile now (Elementa's numbers were chosen for "a 4 m/s wind" with no height).
+6. **The governor and storms.** One entry cannot pass 3 flashes a second, but a storm of them can
+   flash 2 to 3 times a second for longer than 5 s, which BT.1702 (Annex 1) calls a possible risk
+   and IRIS fails (R8-C5-5, C5-6). I would add that clause to stage 1c's text before it is built.
+7. **The lag: linear or quadratic?** I would build the linear lag: it adds over the wind's changes in
+   closed form, and it differs from the quadratic by about 11 % of the drift at the leaves' values.
