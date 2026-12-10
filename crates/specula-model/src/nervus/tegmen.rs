@@ -75,6 +75,7 @@ use super::cujus::rounding;
 use super::proximus::{self, Nearest, Proximus};
 use super::vinculum::{bracket_by, Bracket, ToModel, Value, FAR_CAP, MAX_TIE_READINGS, MAX_VERTEX_READINGS};
 use crate::caro::Flesh;
+use crate::dmath;
 use specula_core::numerus::{up, U};
 use std::cell::RefCell;
 use std::fmt;
@@ -159,7 +160,9 @@ pub enum Refused {
     /// A nearest reading on the mesh was refused (8a.1's own ceiling or a bad point).
     Nearest { point: [f64; 3], why: proximus::Refused },
     /// The next cube could pass the ceiling: refused with the share done.
-    Ceiling { readings: usize, most: usize, cubes: u64, roots_done: u64, roots: u64 },
+    /// The next cube could pass the ceiling: refused with the share done (`counts`: what was spent,
+    /// by kind).
+    Ceiling { readings: usize, most: usize, cubes: u64, roots_done: u64, roots: u64, counts: Box<Counts> },
 }
 
 impl Refused {
@@ -182,7 +185,7 @@ impl fmt::Display for Refused {
             Refused::Box { lo, hi } => write!(f, "the start box {lo:?} to {hi:?} is not finite, is inverted or reaches past {MOST_COORDINATE} m"),
             Refused::NoBox => write!(f, "the flesh gives no box holding its surface at level 0"),
             Refused::Nearest { point, why } => write!(f, "the nearest reading at {point:?} was refused: {}", why.code()),
-            Refused::Ceiling { readings, most, cubes, roots_done, roots } => {
+            Refused::Ceiling { readings, most, cubes, roots_done, roots, .. } => {
                 write!(f, "{cubes} cubes visited and {roots_done} of {roots} start cubes done in {readings} readings: the next cube could pass the ceiling of {most}")
             }
         }
@@ -344,7 +347,7 @@ impl Lattice {
             return Err(Refused::Box { lo, hi });
         }
         // g_min in whole quanta (a division by a power of two is exact).
-        let g_min = (opts.g_min / QUANTUM).round();
+        let g_min = dmath::round_f64(opts.g_min / QUANTUM);
         if !(1.0..=MOST_COORDINATE / QUANTUM).contains(&g_min) {
             return Err(Refused::Option { what: "g_min", value: opts.g_min });
         }
@@ -357,12 +360,12 @@ impl Lattice {
             }
         }
         let side = g_min << levels;
-        let anchor = lo.map(|v| (v / QUANTUM).floor() as i64);
+        let anchor = lo.map(|v| dmath::floor_f64(v / QUANTUM) as i64);
         let roots = [0, 1, 2].map(|c| {
-            let span = (hi[c] / QUANTUM).ceil() as i64 - anchor[c];
+            let span = dmath::ceil_f64(hi[c] / QUANTUM) as i64 - anchor[c];
             (span.max(1) as u64).div_ceil(side as u64)
         });
-        let sample = (opts.g_sample / QUANTUM).round().min(i64::MAX as f64) as i64;
+        let sample = dmath::round_f64(opts.g_sample / QUANTUM).min(i64::MAX as f64) as i64;
         Ok(Lattice { anchor, g_min, levels, roots, sample })
     }
 
@@ -420,7 +423,7 @@ pub(crate) fn cover_by(field: &Field, a: &ToModel, mesh: &Proximus, b0: ([f64; 3
                 stack.push(([ix * step, iy * step, iz * step], lattice.levels));
                 while let Some((at, s)) = stack.pop() {
                     if out.counts.readings() + MAX_VERTEX_READINGS > opts.most_readings {
-                        return Err(Refused::Ceiling { readings: out.counts.readings(), most: opts.most_readings, cubes: out.counts.visited, roots_done: done, roots });
+                        return Err(Refused::Ceiling { readings: out.counts.readings(), most: opts.most_readings, cubes: out.counts.visited, roots_done: done, roots, counts: Box::new(out.counts) });
                     }
                     if visit(field, a, mesh, opts, &lattice, at, s, &mut out)? {
                         // Split: the eight children, pushed so that they are visited in order.
